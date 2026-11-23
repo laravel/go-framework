@@ -33,9 +33,9 @@
 <a name="introduction"></a>
 ## Introduction
 
-Tables are often related to each other. A blog post belongs to the user who wrote it, and it has many comments. Relationships let you declare these connections on your [models](models.md) once, then load and filter by the related models without writing those queries yourself.
+Database tables are often related to one another. For example, a blog post belongs to the user who wrote it, and it may have many comments. Relationships let you declare these connections on your [models](models.md) once. You may then load the related models, filter by them, and create them without writing the join queries yourself.
 
-A relationship is a field of a model with a `model` tag. This `Post` belongs to a user and has many comments:
+A relationship is a field of a model with a `model` tag that names the kind of relationship. This `Post` belongs to a user and has many comments:
 
 ```go
 // models/post.go
@@ -44,11 +44,13 @@ package models
 import "time"
 
 type Post struct {
-	ID        int64     `json:"id"`
-	UserID    int64     `json:"user_id"`
-	Title     string    `json:"title"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ID          int64      `json:"id"`
+	UserID      int64      `json:"user_id"`
+	Title       string     `json:"title"`
+	Votes       int64      `json:"votes" db:",default"`
+	PublishedAt *time.Time `json:"published_at"`
+	CreatedAt   time.Time  `json:"created_at"`
+	UpdatedAt   time.Time  `json:"updated_at"`
 
 	User     *User     `json:"user,omitzero" model:"belongs_to"`
 	Comments []Comment `json:"comments,omitzero" model:"has_many"`
@@ -70,7 +72,7 @@ type Comment struct {
 }
 ```
 
-A relationship field isn't a column. A query leaves it empty until you ask for it with [`With`](#eager-loading). This handler loads a post with its author and its comments, then reads them as the struct's own fields:
+A relationship field isn't a database column, so a query leaves the field empty until you ask for the relationship with [`With`](#eager-loading). This handler loads a post with its author and its comments, then reads the author and comments as the post's own fields:
 
 ```go
 package posts
@@ -98,14 +100,14 @@ func Show(r *web.Request) *web.Response {
 }
 ```
 
-Reading a relationship field never runs a query. Every query takes a context, so you can always see where one runs.
+Reading a relationship field never runs a query. Every query takes a context, such as `r`, so you can always see where your code talks to the database.
 
-The shorter examples on the rest of this page run in a handler like this one, with the same imports. Examples with a form struct also import `validation` and `validation/rule`, examples that name `db.Values` import `db`, and examples that print import `fmt`.
+The shorter examples on the rest of this page run in a handler like this one and use the same imports. Examples with a form struct also import `validation` and `validation/rule`. Examples that name `db.Values` import `db`, and examples that print import `fmt`.
 
 <a name="declaring-relationships"></a>
 ## Declaring relationships
 
-Tag a field with the kind of relationship, and give it the matching type:
+Each kind of relationship holds either one related model or many of them. For example, a post has one author but many comments, so its `User` field is a pointer and its `Comments` field is a slice. To declare a relationship, tag a field with the kind of relationship and give the field the type that this table lists:
 
 | Tag | Field type | Holds |
 | --- | --- | --- |
@@ -113,30 +115,30 @@ Tag a field with the kind of relationship, and give it the matching type:
 | `model:"has_one"` | `*Profile` | The model whose foreign key refers to this one |
 | `model:"has_many"` | `[]Comment` | The models whose foreign keys refer to this one |
 | `model:"belongs_to_many"` | `[]Tag` | The models a join table links to this one |
-| `model:"morph_to"` | `Commentable`, an interface | The model of any of several types that this one's type and key columns refer to |
+| `model:"morph_to"` | `Commentable`, an interface | The model that this one's type and key columns refer to, which may be one of several types |
 | `model:"morph_one,name=imageable"` | `*Image` | The model whose type and key columns refer to this one |
 | `model:"morph_many,name=commentable"` | `[]Comment` | The models whose type and key columns refer to this one |
 | `model:"morph_to_many,name=taggable"` | `[]Tag` | The models a polymorphic join table links to this one |
 | `model:"morphed_by_many,name=taggable"` | `[]Post` | The models of one type that a polymorphic join table links to this one |
-| `model:"has_one_through,through=car.owner"` | `*Owner` | The model that another model's relationship holds, through this one's relationship to that model |
-| `model:"has_many_through,through=environments.deployments"` | `[]Deployment` | The models that other models' relationships hold, through this one's relationship to those models |
+| `model:"has_one_through,through=car.owner"` | `*Owner` | The model reached through another relationship, such as the owner of a mechanic's car |
+| `model:"has_many_through,through=environments.deployments"` | `[]Deployment` | The models reached through another relationship, such as the deployments of a project's environments |
 
 The `morph` kinds are [polymorphic relationships](#polymorphic-relationships), which refer to more than one kind of model, such as a comment on either a post or a video.
 
-A relationship's name is its field's name in snake case, as a column's is, so `Comments` is `comments` and `BlogPosts` is `blog_posts`. You pass that name to `With`, `Has`, and the other methods on this page. A name the model doesn't have panics with the relationships it does have, the way an [unknown column](models.md#column-names-are-checked) does:
+A relationship's name is its field's name in snake case, as a column's name is, so `Comments` is `comments` and `BlogPosts` is `blog_posts`. You pass that name to `With`, `Has`, and the other methods on this page. If you misspell a relationship's name, Laravel panics and lists the relationships the model does have:
 
 ```text
 model: Post has no relationship "coments": its relationships are user, comments
 ```
 
-A nil pointer or a nil slice means the relationship wasn't loaded. A loaded `has_many` or `belongs_to_many` relationship with no models is an empty slice that isn't nil, and a loaded `belongs_to` or `has_one` relationship with no model stays nil.
+A nil pointer or a nil slice means that the relationship wasn't loaded. Once a `has_many` or `belongs_to_many` relationship is loaded, its field holds a slice that isn't nil, even when there are no related models. A loaded `belongs_to` or `has_one` relationship with no related model stays nil.
 
-Relationships follow Laravel's naming conventions for keys and tables. When your columns don't, name them in the tag, after the kind and a comma, as in `model:"belongs_to,foreign_key=author_id"`.
+Relationships follow Laravel's naming conventions for keys and tables. If your columns have other names, you may name them in the tag after the kind and a comma, as in `model:"belongs_to,foreign_key=author_id"`.
 
 <a name="belongs-to"></a>
 ### Belongs to
 
-A `belongs_to` relationship reads a foreign key column of this model. By default, the foreign key is the relationship's name followed by `_id`, and it holds the related model's ID, so `User` reads `user_id`. A pointer field for a nullable column, such as `EditorID *int64`, works too, and a post without an editor loads a nil `Editor`:
+A `belongs_to` relationship reads a foreign key column on this model that holds the related model's ID. By default, the foreign key is the relationship's name followed by `_id`, so `User` reads `user_id`. If the column is nullable, such as a post's `editor_id`, make the key field a pointer. A post without an editor then loads a nil `Editor`:
 
 ```go
 type Post struct {
@@ -149,7 +151,7 @@ type Post struct {
 }
 ```
 
-When your columns don't follow the convention, name them. `foreign_key` is this model's column, and `owner_key` is the related model's column that it matches. This `Author` reads the post's `author_email` column, which holds a user's `email` instead of their ID:
+If your columns don't follow the convention, name them in the tag. `foreign_key` is this model's column, and `owner_key` is the related model's column that it matches. For example, this `Author` relationship reads the post's `author_email` column, which holds a user's `email` instead of their ID:
 
 ```go
 Author *User `json:"author,omitzero" model:"belongs_to,foreign_key=author_email,owner_key=email"`
@@ -158,7 +160,7 @@ Author *User `json:"author,omitzero" model:"belongs_to,foreign_key=author_email,
 <a name="has-one-and-has-many"></a>
 ### Has one and has many
 
-A `has_many` relationship is the other side of a `belongs_to`. A user has many posts, and each post's `user_id` column holds the user's ID. By default, the foreign key is this model's type name in snake case followed by `_id`, such as `user_id` for `User` and `blog_post_id` for `BlogPost`. To give the skeleton's `User` its posts, add a field:
+A `has_many` relationship is the other side of a `belongs_to`. For example, a user has many posts, and each post's `user_id` column holds the user's ID. By default, Laravel expects the foreign key on the related table to be this model's type name in snake case followed by `_id`, such as `user_id` for `User` and `blog_post_id` for `BlogPost`. To give the `User` model in your application its posts, add a field:
 
 ```go
 // models/user.go
@@ -166,19 +168,19 @@ type User struct {
 	ID    int64  `json:"id"`
 	Name  string `json:"name"`
 	Email string `json:"email"`
-	// The skeleton's other fields...
+	// Other fields...
 
 	Posts []Post `json:"posts,omitzero" model:"has_many"`
 }
 ```
 
-A `has_one` relationship works the same way, for a model with at most one row per user, such as a `Profile` with a `user_id` column. Its field is a pointer, which stays nil when the user has no profile:
+A `has_one` relationship follows the same convention as `has_many` when each user has at most one related row, such as a `Profile` with a `user_id` column. Its field is a pointer, which stays nil when the user has no profile:
 
 ```go
 Profile *Profile `json:"profile,omitzero" model:"has_one"`
 ```
 
-When the related model's column has another name, or holds something other than this model's ID, name them with `foreign_key` and `local_key`. These are the posts whose `author_email` column holds the user's `email`:
+If the related model's column has another name, or holds something other than this model's ID, name the columns with `foreign_key` and `local_key`. For example, this relationship holds the posts whose `author_email` column matches the user's `email`:
 
 ```go
 AuthoredPosts []Post `json:"authored_posts,omitzero" model:"has_many,foreign_key=author_email,local_key=email"`
@@ -187,7 +189,7 @@ AuthoredPosts []Post `json:"authored_posts,omitzero" model:"has_many,foreign_key
 <a name="belongs-to-many"></a>
 ### Belongs to many
 
-Some relationships go both ways. A post has many tags, and each tag is on many posts. A `belongs_to_many` relationship links two models like these through a join table, where each row holds one key of each model:
+Some relationships go both ways. For example, a post may have many tags, and each tag may be on many posts. A `belongs_to_many` relationship links two models like these through a join table, where each row holds the key of one post and the key of one tag. Declare the relationship on both models:
 
 ```go
 // models/post.go
@@ -209,7 +211,7 @@ type Tag struct {
 }
 ```
 
-The relationship expects these names for the join table and its columns:
+By default, Laravel expects these names for the join table and its columns:
 
 | Option | Default | For `Post` and `Tag` |
 | --- | --- | --- |
@@ -217,7 +219,7 @@ The relationship expects these names for the join table and its columns:
 | `parent_column` | This model's type name in snake case, followed by `_id` | `post_id` |
 | `related_column` | The related model's type name in snake case, followed by `_id` | `tag_id` |
 
-Create the join table in a [migration](migrations.md). Give its two key columns a unique index, so a post can't get the same tag twice:
+Create the join table in a [migration](migrations.md). Give its two key columns a unique index so that a post can't get the same tag twice:
 
 ```go
 // database/migrations/2026_11_10_130000_create_post_tag_table.go
@@ -239,7 +241,7 @@ func createPostTagTable(ctx context.Context) error {
 }
 ```
 
-To use other names, pass the options:
+If your join table or its columns have other names, pass the options in the tag. For example, this relationship reads a user's roles from a `role_user` table whose user column is `member_id`:
 
 ```go
 Roles []Role `json:"roles,omitzero" model:"belongs_to_many,table=role_user,parent_column=member_id,related_column=role_id"`
@@ -248,7 +250,7 @@ Roles []Role `json:"roles,omitzero" model:"belongs_to_many,table=role_user,paren
 <a name="has-one-of-many"></a>
 ### Has one of many
 
-Sometimes a model has many related models, but you often need only one of them, such as a user's latest order. Declare a `has_one` field with the `of_many` option, next to the `has_many`:
+Sometimes a model has many related models, but you often need only one of them. For example, a user may have placed many orders, while their account page shows only the latest one. Declare a `has_one` field with the `of_many` option next to the `has_many` field:
 
 ```go
 // models/user.go
@@ -261,16 +263,16 @@ type User struct {
 }
 ```
 
-`LatestOrder` holds the order with the largest ID, and `of_many=oldest` picks the smallest. To pick by another column, name it after `max:` or `min:`. These pick the most recently placed order and the most expensive one:
+`LatestOrder` holds the order with the largest ID, and `of_many=oldest` would pick the order with the smallest ID. To pick by another column, name the column after `max:` or `min:`. These relationships pick the most recently placed order and the most expensive order:
 
 ```go
 LatestOrder  *Order `json:"latest_order,omitzero" model:"has_one,of_many=max:placed_at"`
 LargestOrder *Order `json:"largest_order,omitzero" model:"has_one,of_many=max:price"`
 ```
 
-When two orders share the largest price, the one with the larger ID wins, and `min:` breaks ties toward the smaller ID. Orders whose column is NULL are never picked. A `morph_one` and a [`has_one_through`](#has-many-through) relationship take `of_many` too.
+If two orders share the largest price, Laravel picks the order with the larger ID, and `min:` picks the order with the smaller ID. An order whose column is NULL is never picked. `morph_one` and [`has_one_through`](#has-many-through) relationships accept `of_many` too.
 
-The relationship works like any `has_one`. You may load it with `With`, count it, query it with `model.Related`, and filter by it with `WhereHas`. A condition applies to the order the relationship picked, so this finds the users whose latest order is still pending, not the users with any pending order:
+A `has_one` relationship with `of_many` works like any other `has_one` relationship. You may load it with `With`, count it, query it with `model.Related`, and filter by it with `WhereHas`. A condition applies to the order that the relationship picked. For example, this query finds the users whose latest order is still pending, not the users who have any pending order:
 
 ```go
 waiting, err := model.Query[models.User]().
@@ -281,14 +283,12 @@ waiting, err := model.Query[models.User]().
 	Get(r)
 ```
 
-The same goes for [constrained eager loads](#constraining-eager-loads): `WithQuery("latest_order", ...)` loads the latest order only when it meets the clauses. To declare the latest order that meets a condition, such as the latest paid order, give the relationship a [`scope`](#filtered-relationships), which applies before the pick.
-
-Each query picks the order for every user at once, with a window function, so loading the latest orders of 25 users is one query.
+[Constrained eager loads](#constraining-eager-loads) also apply after Laravel picks the order, so `WithQuery("latest_order", ...)` loads each user's latest order only when that order meets the clauses. If you want the latest order among the orders that meet a condition, such as the latest paid order, give the relationship a [`scope`](#filtered-relationships). Laravel applies the scope before it picks the order.
 
 <a name="filtered-relationships"></a>
 ### Filtered relationships
 
-Some relationships hold only some of the related rows, such as a user's published posts or the roles a user administers. Write a method of the related model that adds the conditions, shaped like a [scope](models.md#scopes), and name it in the relationship's `scope` option:
+Sometimes you want a relationship that holds only some of the related rows. For example, a user's profile page may list only their published posts, and the admin page may need only the roles a user administers. Write a method on the related model that adds the conditions, shaped like a [scope](models.md#scopes), and name the method in the relationship's `scope` option:
 
 ```go
 // models/post.go
@@ -308,15 +308,15 @@ type User struct {
 }
 ```
 
-`PublishedPosts` works like any `has_many`. `model.Related[models.Post](&user, "published_posts")` queries only the published posts, and `With`, `WithCount`, `Has`, `WhereHas`, `DoesntHave`, and the [aggregates](#sums-extremes-averages-and-existence) read only them. This lists the users who have published a post, with their published posts:
+`PublishedPosts` works like any other `has_many` relationship, but it reads only published posts. The same goes for `model.Related`, `With`, `WithCount`, `Has`, `WhereHas`, `DoesntHave`, and the [aggregates](#sums-extremes-averages-and-existence). For example, this query lists the users who have published a post and loads their published posts:
 
 ```go
 authors, err := model.Query[models.User]().Has("published_posts").With("published_posts").Get(r)
 ```
 
-A method named in a tag that doesn't exist, or doesn't take and return the related model's builder, panics the first time the relationship is used, naming the method it expects. Every relationship tag takes `scope`, except `morph_to`.
+Every kind of relationship except `morph_to` accepts `scope`. If the tag names a method that doesn't exist, or a method that doesn't take and return the related model's builder, Laravel panics the first time you use the relationship and names the method it expects.
 
-A `belongs_to_many` scope may name the columns of the join table. These are the roles whose `role_user` row holds the level `admin`:
+A `belongs_to_many` scope may also filter by the columns of the join table. For example, this scope keeps the roles whose `role_user` row holds the level `admin`:
 
 ```go
 // models/role.go
@@ -329,16 +329,22 @@ func (Role) Administered(q *model.Builder[Role]) *model.Builder[Role] {
 AdminRoles []Role `json:"admin_roles,omitzero" model:"belongs_to_many,table=role_user,scope=Administered"`
 ```
 
-`model.Detach`, `Sync`, `Toggle`, and `UpdateJoinRow` through a filtered `belongs_to_many` touch only the join rows of the roles the scope keeps, so `model.Sync(r, &user, "admin_roles", form.RoleIDs)` leaves the user's other roles alone.
+When you [sync join rows](#attaching-and-syncing-join-rows) through a filtered `belongs_to_many` relationship, `model.Detach`, `Sync`, `Toggle`, and `UpdateJoinRow` change only the join rows of the roles that the scope keeps. So `model.Sync(r, &user, "admin_roles", form.RoleIDs)` leaves the user's other roles alone.
 
-A write through a filtered relationship doesn't set the columns its scope compares. `model.CreateRelated(r, &user, "published_posts", &post)` creates a draft until you set its `PublishedAt`, and `model.Attach(r, &user, "admin_roles", role.ID)` inserts a join row whose `level` is the column's default. Set those columns yourself, as with `model.AttachWith(r, &user, "admin_roles", map[int64]db.Values{role.ID: {"level": "admin"}})`.
+A write through a filtered relationship doesn't set the columns that its scope checks, so you need to set those columns yourself. For example, `model.CreateRelated(r, &user, "published_posts", &post)` creates a draft unless you set the post's `PublishedAt`. Likewise, `model.Attach(r, &user, "admin_roles", role.ID)` inserts a join row whose `level` is the column's default. To grant the role as an admin, pass the level with `model.AttachWith`:
 
-The scope applies wherever the relationship does. `model:"has_one,of_many=latest,scope=Published"` holds the latest published post, and a [through relationship](#has-many-through) such as `model:"has_many_through,through=published_posts.comments"` reads only the comments on published posts.
+```go
+err := model.AttachWith(r, &user, "admin_roles", map[int64]db.Values{
+	role.ID: {"level": "admin"},
+})
+```
+
+The scope applies wherever you use the relationship. For example, `model:"has_one,of_many=latest,scope=Published"` holds the latest published post, and a [through relationship](#has-many-through) such as `model:"has_many_through,through=published_posts.comments"` reads only the comments on published posts.
 
 <a name="has-many-through"></a>
 ### Has one through and has many through
 
-A through relationship reaches distant rows through an intermediate model. Say a project has many environments, and each environment has many deployments. A project has no column that deployments refer to, but its deployments are the deployments of its environments:
+A through relationship reaches distant rows through an intermediate model. For example, a project may have many environments, and each environment may have many deployments. The `deployments` table has no column that refers to a project, but a project's deployments are the deployments of its environments. Declare a `has_many_through` relationship that goes through the project's environments:
 
 ```go
 // models/project.go
@@ -362,16 +368,16 @@ type Environment struct {
 }
 ```
 
-The `through` option names two relationships, joined by a dot: this model's relationship to the intermediate model, then the intermediate model's relationship to the related model. Each may be a `has_one`, `has_many`, `morph_one`, or `morph_many` without `of_many`, and the keys and columns come from them, so a through relationship takes no key or column options. It does take [`scope`](#filtered-relationships), and `has_one_through` takes [`of_many`](#has-one-of-many). The first relationship's scope applies to the intermediate rows, so `through=production_environments.deployments` reads the deployments of the environments that scope keeps.
+The `through` option names two relationships joined by a dot. The first is this model's relationship to the intermediate model, and the second is the intermediate model's relationship to the related model. Each may be a `has_one`, `has_many`, `morph_one`, or `morph_many` relationship without `of_many`. Laravel takes the keys and columns from those two relationships, so a through relationship has no key or column options. It does accept [`scope`](#filtered-relationships), and `has_one_through` accepts [`of_many`](#has-one-of-many).
 
-`has_one_through` works the same way when there's at most one related row, such as a mechanic's car's owner, where a mechanic has one car and a car has one owner. To pick one of many rows through the intermediate model, such as a project's latest deployment in any environment, give the through relationship `of_many` itself:
+A `has_one_through` relationship follows the same pattern when there's at most one related row. For example, a mechanic has one car and a car has one owner, so a mechanic's `CarOwner` goes through the mechanic's `car` relationship. To pick one of many rows through the intermediate model, such as a project's latest deployment in any environment, put `of_many` on the through relationship itself:
 
 ```go
 CarOwner         *Owner      `json:"car_owner,omitzero" model:"has_one_through,through=car.owner"`
 LatestDeployment *Deployment `json:"latest_deployment,omitzero" model:"has_one_through,through=environments.deployments,of_many=latest"`
 ```
 
-A through relationship reads like a `has_many` or `has_one`: `With`, `WithCount`, `Has`, `WhereHas`, and `model.Related` work with it. Its query joins the intermediate table, so you may filter by that table's columns. These are the project's production deployments:
+You may use a through relationship with `With`, `WithCount`, `Has`, `WhereHas`, and `model.Related`, as you would a `has_many` or `has_one` relationship. Its query joins the intermediate table, so you may also filter by that table's columns. For example, this query reads only the project's production deployments:
 
 ```go
 deployments, err := model.Related[models.Deployment](&project, "deployments").
@@ -379,12 +385,12 @@ deployments, err := model.Related[models.Deployment](&project, "deployments").
 	Get(r)
 ```
 
-A through relationship only reads, since it can't choose which environment a new deployment belongs to. Create a deployment through its environment, as in `model.CreateRelated(r, &environment, "deployments", &deployment)`. `model.CreateRelated` and `model.Relate` through `deployments` panic, naming `Environment`'s `deployments` relationship.
+A through relationship is read-only, because Laravel can't tell which environment a new deployment should belong to. Create the deployment through its environment instead, as in `model.CreateRelated(r, &environment, "deployments", &deployment)`. If you call `model.CreateRelated` through the project's `deployments` relationship, Laravel panics and points you to `Environment`'s `deployments` relationship.
 
 <a name="eager-loading"></a>
 ## Eager loading
 
-Say you list 25 posts with each author's name. If you found each post's author in a loop, you'd run 26 queries: one for the posts and one for each author. Eager loading needs two. `With` loads a relationship into every model a query returns:
+Eager loading keeps the number of queries small when you list models with their related models. For example, a page might list 25 posts with each author's name. If you found each post's author in a loop, you'd run 26 queries: one for the posts and one for each author. Eager loading needs only two queries. Pass the relationship's name to `With`, and Laravel loads the relationship into every model the query returns:
 
 ```go
 posts, err := model.Query[models.Post]().With("user").Latest("created_at").Get(r)
@@ -397,25 +403,25 @@ for _, post := range posts {
 }
 ```
 
-The query of posts runs first. Then one query loads the users of all those posts, and puts each user in its post's `User` field. To load several relationships, name each one, as in `With("user", "comments", "tags")`. Each relationship runs one query, however many posts there are.
+The query for the posts runs first. Then one more query loads the authors of all those posts, and Laravel puts each author in its post's `User` field. To load several relationships, name each one, as in `With("user", "comments", "tags")`. Each relationship runs one query, however many posts there are.
 
-`With` works with every method that reads models: `Get`, `First`, `Find`, `Sole`, `ChunkByID`, `LazyByID`, and the [paginators](pagination.md).
+`With` works with every method that reads models, including `Get`, `First`, `Find`, `Sole`, `ChunkByID`, `LazyByID`, and the [paginators](pagination.md).
 
 <a name="nested-eager-loading"></a>
 ### Nested eager loading
 
-To load the relationships of the related models, join the names with a dot. This loads each post's comments, and each comment's author:
+Sometimes you need the relationships of the related models too, such as the author of each comment on a post. To load them, join the relationship names with a dot. This query loads each post's author, each post's comments, and each comment's author:
 
 ```go
 posts, err := model.Query[models.Post]().With("user", "comments.user").Get(r)
 ```
 
-Each level runs one query, so this is four queries: the posts, their authors, their comments, and the comments' authors.
+Each level runs one query, so this example runs four queries: the posts, their authors, their comments, and the comments' authors.
 
 <a name="constraining-eager-loads"></a>
 ### Constraining eager loads
 
-To load only some related models, use `WithQuery`, which takes the relationship's name and a function that adds clauses to the query that loads them. The function receives a builder of the related model. This loads each user's three newest posts, with their comments:
+Sometimes you don't need every related model. For example, a list of authors might show only each author's three newest posts. To load only some related models, use `WithQuery`. It takes the relationship's name and a function that receives a builder for the related model and adds clauses to the query that loads them. This query loads each user's three newest posts and those posts' comments:
 
 ```go
 users, err := model.Query[models.User]().
@@ -425,14 +431,14 @@ users, err := model.Query[models.User]().
 	Get(r)
 ```
 
-A `Limit` or `Offset` applies to each user's posts, not to all the posts together, so every user gets their own three. Give a limited load an order, so you choose which posts each user gets.
+A `Limit` or `Offset` applies to each user's posts, not to all the posts together, so every user gets three posts of their own. When you limit a load, also give it an order so that you choose which posts each user gets.
 
-With a dotted name, the clauses apply to the last relationship, and the ones before it load whole. `WithQuery("posts.comments", ...)` loads every post of each user, and only the comments that match.
+If you pass a dotted name, the clauses apply only to the last relationship, and Laravel loads the relationships before it in full. For example, `WithQuery("posts.comments", ...)` loads every post of each user, but only the comments that match the clauses.
 
 <a name="counting-related-models"></a>
 ### Counting related models
 
-To show how many comments each post has without loading them, use `WithCount`. It sets the field named for the relationship followed by `Count`, tagged `model:"count"`:
+Sometimes you need to know how many related models there are without loading them. For example, a list of posts might show how many comments each post has. Give the model a field named for the relationship followed by `Count`, and tag the field `model:"count"`:
 
 ```go
 type Post struct {
@@ -442,6 +448,8 @@ type Post struct {
 	CommentsCount int       `json:"comments_count" model:"count"`
 }
 ```
+
+Then pass the relationship to `WithCount`, and Laravel sets each post's `CommentsCount` field:
 
 ```go
 posts, err := model.Query[models.Post]().WithCount("comments").Get(r)
@@ -454,7 +462,7 @@ for _, post := range posts {
 }
 ```
 
-To count only some comments, use `WithCountQuery`, which takes a function as `WithQuery` does. This counts each post's approved comments:
+If you only want to count some of the comments, use `WithCountQuery`. Like `WithQuery`, it takes a function that adds clauses to the related model's query. This query counts each post's approved comments:
 
 ```go
 posts, err := model.Query[models.Post]().
@@ -464,12 +472,12 @@ posts, err := model.Query[models.Post]().
 	Get(r)
 ```
 
-A count field may be an `*int`, which stays nil until a query counts it. Tag it `json:"comments_count,omitzero"` when a page should leave out a count it didn't load.
+If a page should leave out a count that the query didn't load, declare the count field as an `*int` and tag it `json:"comments_count,omitzero"`. The field stays nil until a query counts the comments.
 
 <a name="sums-extremes-averages-and-existence"></a>
 ### Sums, extremes, averages, and existence
 
-Besides counting, you may add up, average, or pick the largest or smallest value of a related model's column, without loading the related models. A list of authors may show each author's total votes across their posts, and when they last published. Give the model a field for each value, tagged with the function, the relationship, and the related model's column:
+Besides counting related models, you may add up, average, or pick the largest or smallest value of a related model's column without loading the related models. For example, a list of authors might show each author's total votes across their posts and when they last published. Give the model a field for each value, and tag the field with the function, the relationship, and the related model's column:
 
 ```go
 // models/user.go
@@ -477,14 +485,14 @@ type User struct {
 	ID int64 `json:"id"`
 	// ...
 
-	Posts          []Post     `json:"posts,omitzero" model:"has_many"`
-	PostsVotes     int64      `json:"posts_votes" model:"sum=posts.votes"`
-	LastPublished  *time.Time `json:"last_published" model:"max=posts.published_at"`
-	HasPosts       bool       `json:"has_posts" model:"exists=posts"`
+	Posts         []Post     `json:"posts,omitzero" model:"has_many"`
+	PostsVotes    int64      `json:"posts_votes" model:"sum=posts.votes"`
+	LastPublished *time.Time `json:"last_published" model:"max=posts.published_at"`
+	HasPosts      bool       `json:"has_posts" model:"exists=posts"`
 }
 ```
 
-Then pass the relationship and the column to `WithSum`, `WithAvg`, `WithMin`, or `WithMax`, and the relationships to `WithExists`:
+Then pass the relationship and the column to `WithSum`, `WithAvg`, `WithMin`, or `WithMax`. To check whether any related models exist, pass the relationship to `WithExists`:
 
 ```go
 users, err := model.Query[models.User]().
@@ -501,6 +509,8 @@ for _, user := range users {
 }
 ```
 
+Each function needs a field of a type that can hold its result. This table lists the field type for each tag, and the value that the field holds when the user has no posts:
+
 | Tag | Field | Without related models |
 | --- | --- | --- |
 | `sum=posts.votes` | An integer or a float | 0 |
@@ -508,12 +518,12 @@ for _, user := range users {
 | `min=posts.votes`, `max=posts.votes` | The column's type, usually a pointer to it | `nil`, or the zero value |
 | `exists=posts` | `bool` | `false` |
 
-Each aggregate runs one query, whatever the number of users. A missing field panics with the tag to add. The column may be a [join-row column](#reading-join-row-columns), named with the join table, as in `max=roles.role_user.expires_at` with `WithMax("roles", "role_user.expires_at")`. To aggregate only some of the related rows, such as the votes on published posts, aggregate a [filtered relationship](#filtered-relationships), as in `sum=published_posts.votes`.
+Each aggregate runs one query, however many users there are. If the model has no field for an aggregate, Laravel panics and names the tag to add. To aggregate only some of the related rows, such as the votes on published posts, aggregate a [filtered relationship](#filtered-relationships), as in `sum=published_posts.votes`.
 
 <a name="loading-into-models-you-already-have"></a>
 ### Loading into models you already have
 
-When you already have a model, such as one that a helper returned, `model.Load` loads its relationships. It takes the same names as `With`, including dotted ones:
+Sometimes you already have a model, such as a user from the route, and then need its relationships. Pass the model to `model.Load` with the relationship names, which may be dotted names like the names you pass to `With`:
 
 ```go
 func Show(r *web.Request) *web.Response {
@@ -530,13 +540,13 @@ func Show(r *web.Request) *web.Response {
 }
 ```
 
-`model.LoadMany` loads relationships into a slice of models, with one query per relationship, as `With` does:
+To load relationships into a slice of models, use `model.LoadMany`. Like `With`, it runs one query for each relationship, however many models the slice holds:
 
 ```go
 err := model.LoadMany(r, users, "posts")
 ```
 
-Both replace what the relationship fields already hold, and run their queries every time. When some of your models may already hold a relationship, use `model.LoadMissing` or `model.LoadManyMissing` instead. Say a helper prepares a feed of posts with their authors, and some of its callers loaded the authors with `With`. `LoadManyMissing` loads the authors only into the posts that don't hold one yet, and runs no query when every post holds its author:
+`Load` and `LoadMany` run their queries every time and replace whatever the relationship fields already hold. If some of your models may already hold a relationship, use `model.LoadMissing` or `model.LoadManyMissing` instead. For example, a helper might prepare a feed of posts with their authors, while some of its callers already loaded the authors with `With`. `LoadManyMissing` loads authors only into the posts whose `User` field is nil, and runs no query when every post already holds its author:
 
 ```go
 func withAuthors(ctx context.Context, posts []models.Post) error {
@@ -544,7 +554,9 @@ func withAuthors(ctx context.Context, posts []models.Post) error {
 }
 ```
 
-`model.LoadCount` counts a model's related models, as `WithCount` does in a query. `model.LoadSum`, `LoadAvg`, `LoadMin`, `LoadMax`, and `LoadExists` fill the [aggregate fields](#sums-extremes-averages-and-existence) the same way. This handler shows a user from the route with their number of posts and the posts' total votes:
+Because a loaded `belongs_to` or `has_one` relationship with no related model stays nil, `LoadMissing` and `LoadManyMissing` query for that relationship again.
+
+You may also count related models or [aggregate their columns](#sums-extremes-averages-and-existence) for a model you already have. `model.LoadCount` sets the model's count field as `WithCount` does in a query, and `model.LoadSum`, `LoadAvg`, `LoadMin`, `LoadMax`, and `LoadExists` set the aggregate fields. For example, this handler shows a user from the route with their `PostsCount` and the total votes on their posts:
 
 ```go
 func Show(r *web.Request) *web.Response {
@@ -564,14 +576,12 @@ func Show(r *web.Request) *web.Response {
 }
 ```
 
-They load into one model. When you read many models, add `WithCount` and the other aggregates to the query instead, which counts them all in one query.
-
-A relationship field that isn't nil holds its relationship. A loaded `belongs_to` or `has_one` relationship without a model is nil too, so these functions query for it again.
+These functions load into one model at a time. When you read many models, add `WithCount` and the other aggregates to the query instead, so that one query counts the related models of every model.
 
 <a name="querying-related-models"></a>
 ## Querying related models
 
-Sometimes you want one model's related models with clauses of their own, such as a post's newest approved comments, or only how many there are. `model.Related` starts a query of them. Its type argument is the related model, and it takes the model and the relationship's name:
+Sometimes you want one model's related models with clauses of their own. For example, a post's page might show only its ten newest approved comments. `model.Related` starts a query of one model's related models. Its type argument is the related model, and it takes a pointer to the model and the relationship's name:
 
 ```go
 post, err := model.FromRoute[models.Post](r, "post")
@@ -586,27 +596,37 @@ comments, err := model.Related[models.Comment](&post, "comments").
 	Get(r)
 ```
 
-The query is a [model query](models.md#retrieving-models) that already keeps only this post's comments, so every clause and read works on it, including `Count`, `Pluck`, and `With`:
+The query is a [model query](models.md#retrieving-models) that already keeps only this post's comments, so you may use every clause and read method on it, including `Count`, `Pluck`, and `With`. For example, this query counts the post's approved comments:
 
 ```go
 approved, err := model.Related[models.Comment](&post, "comments").Where("approved", "=", true).Count(r)
 ```
 
-`Related` works on each kind of relationship, so `model.Related[models.Tag](&post, "tags")` queries the post's tags through the join table, and `model.Related[models.User](&post, "user").First(r)` reads its author.
+`Related` works with every kind of relationship except `morph_to`. For example, `model.Related[models.Tag](&post, "tags")` queries the post's tags through the join table, and `model.Related[models.User](&post, "user").First(r)` reads the post's author.
 
-The query's own conditions are joined to the post's with `and`. A condition you add with `OrWhere` is joined to the post's with `or`, though, and would match other posts' comments, so group conditions that use `or` with `WhereGroup`.
+Laravel joins your conditions to the condition that keeps this post's comments with `and`. A condition that you add with `OrWhere` would be joined with `or` instead, and would match other posts' comments too. To combine conditions with `or`, put them in a `WhereGroup`. For example, this query reads the post's approved comments and the signed-in user's own comments on the post:
+
+```go
+viewer := r.User[models.User]()
+
+comments, err := model.Related[models.Comment](&post, "comments").
+	WhereGroup(func(q *model.Builder[models.Comment]) *model.Builder[models.Comment] {
+		return q.Where("approved", "=", true).OrWhere("user_id", "=", viewer.ID)
+	}).
+	Get(r)
+```
 
 <a name="filtering-by-related-models"></a>
 ## Filtering by related models
 
-You may want only the models that have related models, such as the users who have written a post. Pass the relationship to `Has`:
+Sometimes you want only the models that have related models. For example, an authors page might list only the users who have written a post. Pass the relationship to `Has`. To find the users who haven't written a post, use `DoesntHave`:
 
 ```go
 authors, err := model.Query[models.User]().Has("posts").Get(r)
 lurkers, err := model.Query[models.User]().DoesntHave("posts").Get(r)
 ```
 
-To keep the models whose related models match conditions, use `WhereHas`, which takes a function as `WithQuery` does. This finds the users who have written a popular post:
+To keep the models whose related models match conditions, use `WhereHas`. Like `WithQuery`, it takes a function that adds clauses to the related model's query. This query finds the users who have written a popular post:
 
 ```go
 popular, err := model.Query[models.User]().
@@ -616,6 +636,8 @@ popular, err := model.Query[models.User]().
 	Get(r)
 ```
 
+`WhereDoesntHave` is the opposite of `WhereHas`. This table lists what each method keeps when you filter users by their posts:
+
 | Method | Keeps the models that have |
 | --- | --- |
 | `Has("posts")` | At least one post |
@@ -623,18 +645,18 @@ popular, err := model.Query[models.User]().
 | `DoesntHave("posts")` | No posts |
 | `WhereDoesntHave("posts", query)` | No post that `query` matches, which includes having no posts |
 
-A dotted name looks through each relationship, so `Has("posts.comments")` keeps the users who have a post with a comment.
+A dotted name looks through each relationship in turn. For example, `Has("posts.comments")` keeps the users who have a post with at least one comment.
 
 <a name="filtering-by-the-number-of-related-models"></a>
 ### Filtering by the number of related models
 
-Sometimes one related model isn't enough, such as when a leaderboard lists only the users who have written three posts or more. `HasCount` compares the number of related models with a count:
+Sometimes one related model isn't enough. For example, a leaderboard might list only the users who have written three posts or more. Pass `HasCount` the relationship, an operator, and a count, and Laravel compares each user's number of posts with the count:
 
 ```go
 prolific, err := model.Query[models.User]().HasCount("posts", ">=", 3).Get(r)
 ```
 
-To count only some of the related models, use `WhereHasCount`, which takes a function as `WhereHas` does. This finds the users with at least three posts that have more than 10 votes:
+To count only some of the related models, use `WhereHasCount`, which also takes a function that adds clauses to the related model's query. This query finds the users who have at least three posts with more than 10 votes each:
 
 ```go
 popular, err := model.Query[models.User]().
@@ -644,12 +666,12 @@ popular, err := model.Query[models.User]().
 	Get(r)
 ```
 
-The operator is `=`, `<>`, `<`, `<=`, `>`, or `>=`. A comparison that zero meets, such as `HasCount("posts", "<", 3)`, keeps the users with no posts too. With a dotted name, the count is of the last relationship's models, so `HasCount("posts.comments", ">=", 5)` keeps the users who have a post with five comments or more.
+The operator may be `=`, `<>`, `<`, `<=`, `>`, or `>=`. If zero meets the comparison, as in `HasCount("posts", "<", 3)`, the query also keeps the users who have no posts at all.
 
 <a name="creating-related-models"></a>
 ## Creating related models
 
-When a reader comments on a post, the new comment's `post_id` must hold the post's ID. `model.CreateRelated` sets it for you. It takes the post, the relationship's name, and the comment, then creates the comment as [`model.Create`](models.md#creating-models) does:
+When a reader comments on a post, the new comment's `post_id` column must hold the post's ID. Rather than set the ID yourself, you may create the comment through the post's `comments` relationship. Pass `model.CreateRelated` the post, the relationship's name, and the comment, and Laravel sets `post_id` before it creates the comment, as [`model.Create`](models.md#creating-models) would:
 
 ```go
 type StoreComment struct {
@@ -682,9 +704,9 @@ func Store(r *web.Request) *web.Response {
 }
 ```
 
-Afterward `comment` holds its new ID and `post_id`. A relationship that names its own keys, such as `foreign_key=author_email,local_key=email`, sets those columns instead. `model.CreateRelated` works through `has_one`, `has_many`, and `belongs_to_many` relationships.
+Afterward, `comment` holds its new ID and its `post_id`. If the relationship names its own keys, such as `foreign_key=author_email,local_key=email`, Laravel sets those columns instead. `model.CreateRelated` works through `has_one`, `has_many`, and `belongs_to_many` relationships.
 
-A `belongs_to` relationship works the other way, because the foreign key is on the model you're writing. To set a post's author, pass the user to `model.Associate`. It sets the post's `user_id` to the user's ID and puts a copy of the user in the `User` field. Then create or save the post as usual:
+A `belongs_to` relationship works the other way, because the foreign key is on the model you're writing. To set a post's author, pass the user to `model.Associate`. It sets the post's `user_id` to the user's ID and puts a copy of the user in the post's `User` field. Then create or save the post as usual:
 
 ```go
 user := r.User[models.User]()
@@ -697,7 +719,7 @@ if err := model.Create(r, &post); err != nil {
 }
 ```
 
-Through a `belongs_to_many` relationship, `model.CreateRelated` inserts the related model and the join row that links it, in one transaction. If the join row fails, the tag doesn't stay either:
+Through a `belongs_to_many` relationship, `model.CreateRelated` inserts the related model and the join row that links it in one transaction. For example, this code creates a tag and links it to the post. If inserting the join row fails, Laravel removes the new tag too:
 
 ```go
 tag := models.Tag{Name: "Go"}
@@ -706,7 +728,7 @@ if err := model.CreateRelated(r, &post, "tags", &tag); err != nil {
 }
 ```
 
-To create several related models at once, pass a slice to `model.CreateManyRelated`. It creates them all in one transaction, or none of them, as [`model.CreateMany`](models.md#creating-many-models) does:
+To create several related models at once, pass a slice to `model.CreateManyRelated`. Like [`model.CreateMany`](models.md#creating-many-models), it creates every model in one transaction, so if one insert fails, Laravel creates none of them:
 
 ```go
 tags := []models.Tag{{Name: "Go"}, {Name: "Laravel"}}
@@ -715,12 +737,12 @@ if err := model.CreateManyRelated(r, &post, "tags", tags); err != nil {
 }
 ```
 
-Each created model runs its `Creating` [hook](models.md#hooks) and dispatches its `model.Created` [event](models.md#events), as `model.Create` does.
+As with `model.Create`, each model you create through a relationship runs its `Creating` [hook](models.md#hooks) and dispatches its `model.Created` [event](models.md#events).
 
 <a name="attaching-and-syncing-join-rows"></a>
 ## Attaching and syncing join rows
 
-A `belongs_to_many` relationship's join rows are yours to write. When a user saves a post with the tags they picked, `model.Sync` links exactly those tags:
+A `belongs_to_many` relationship links models through join rows, and your application decides when to add or remove those rows. For example, a post's edit form may let the author pick its tags. When the author saves the form, pass the picked tag IDs to `model.Sync`, and Laravel links the post to exactly those tags:
 
 ```go
 type PostTags struct {
@@ -753,6 +775,8 @@ func UpdateTags(r *web.Request) *web.Response {
 }
 ```
 
+`model.Sync` is one of four functions that write a relationship's join rows. Each function takes a context, a pointer to the model, the relationship's name, and the IDs of the related models. The IDs have the same Go type as the join table's key column:
+
 | Function | What it does |
 | --- | --- |
 | `model.Attach(ctx, &post, "tags", ids...)` | Inserts a join row for each ID |
@@ -760,7 +784,7 @@ func UpdateTags(r *web.Request) *web.Response {
 | `model.Sync(ctx, &post, "tags", ids)` | Links exactly `ids`. It attaches the IDs that aren't linked, and detaches the linked IDs that aren't in `ids`, in a transaction |
 | `model.Toggle(ctx, &post, "tags", ids)` | Detaches the IDs in `ids` that are linked, and attaches the others, in a transaction |
 
-Each takes the related models' IDs, of the type of the join table's column. This handler adds one tag to a post, from a route such as `/posts/{post}/tags/{tag}`:
+Sometimes a page adds or removes one tag at a time, such as a tag picker that saves each click. This handler adds one tag to a post, from a route such as `/posts/{post}/tags/{tag}`:
 
 ```go
 func AddTag(r *web.Request) *web.Response {
@@ -782,11 +806,11 @@ func AddTag(r *web.Request) *web.Response {
 }
 ```
 
-Removing it is the same, with `model.Detach(r, &post, "tags", tag.ID)`.
+A handler that removes the tag looks the same, but calls `model.Detach(r, &post, "tags", tag.ID)` instead.
 
-`Attach` inserts a row even when the tag is already linked, which fails on the join table's unique index, so use `Sync` when some of the tags may be linked already. To detach every tag, sync an empty list.
+`Attach` inserts a join row even when the tag is already linked, and that insert fails on the join table's unique index. If some of the tags may already be linked, use `Sync` instead. To detach every tag, sync an empty list.
 
-`Sync` and `Toggle` return a `model.Changes`, with the IDs they `Attached` and `Detached`:
+`Sync` and `Toggle` return a `model.Changes`, whose `Attached` and `Detached` fields list the IDs that the call linked and unlinked. For example, you might notify the followers of each newly added tag:
 
 ```go
 changes, err := model.Sync(r, &post, "tags", form.TagIDs)
@@ -802,7 +826,7 @@ if len(changes.Attached) > 0 {
 <a name="writing-join-row-columns"></a>
 ### Writing join-row columns
 
-A join table often holds more than the two keys. A user's role may have a level, so `role_user` has a `level` column next to `user_id` and `role_id`, and the admin page sets each user's level as it grants a role. `model.AttachWith` and `model.SyncWith` take a map from each related model's ID to the values of its join row:
+A join table often holds more than the two keys. For example, a user may hold each role at a level, so `role_user` has a `level` column next to `user_id` and `role_id`. When an admin grants a user a role, the admin page also sets the level. `model.AttachWith` and `model.SyncWith` take a map from each related model's ID to the column values of its join row:
 
 ```go
 type GrantRole struct {
@@ -839,7 +863,7 @@ func Grant(r *web.Request) *web.Response {
 }
 ```
 
-`SyncWith` sets each ID's values on the join rows it inserts, and on the rows it keeps, so a form that sends every role with its level both links the roles and updates their levels. It returns a `model.Changes`, as `Sync` does. Here `owner` and `editor` are `models.Role` values:
+`SyncWith` writes each ID's column values to the join rows it inserts and to the join rows it keeps. So a form that sends every role with its level both links the roles and updates their levels. Like `Sync`, `SyncWith` returns a `model.Changes`. In this example, `owner` and `editor` are `models.Role` values:
 
 ```go
 changes, err := model.SyncWith(r, &user, "roles", map[int64]db.Values{
@@ -848,18 +872,18 @@ changes, err := model.SyncWith(r, &user, "roles", map[int64]db.Values{
 })
 ```
 
-To change the columns of one join row, pass the related model's ID and the values to `model.UpdateJoinRow`. A user who isn't linked to the role is left as they are:
+To change the columns of one join row, pass the related model's ID and the new column values to `model.UpdateJoinRow`. If the user doesn't hold the role, `UpdateJoinRow` changes nothing:
 
 ```go
 err := model.UpdateJoinRow(r, &user, "roles", owner.ID, db.Values{"level": "member"})
 ```
 
-The values may name any column of the join table. To have Laravel set a join row's `created_at` and `updated_at`, declare them on the relationship's join row, as [reading join-row columns](#reading-join-row-columns) shows.
+The `db.Values` map may name any column of the join table. If you'd like Laravel to set a join row's `created_at` and `updated_at` columns, declare `CreatedAt` and `UpdatedAt` fields on the relationship's join row, as the next section shows.
 
 <a name="reading-join-row-columns"></a>
 ## Reading join-row columns
 
-Once a join row holds a user's level, the admin page wants to show each role with it. To read join-row columns with the related models, declare a struct with a field for each column you use, and an element type that embeds the related model and holds the join row in a field tagged `model:"join"`:
+Once a join row holds a user's level, the admin page will want to show each of the user's roles with that level. To read join-row columns along with the related models, declare two structs. The first struct has a field for each join-row column you use. The second struct is the relationship's element type, which embeds the related model and holds the join row in a field tagged `model:"join"`:
 
 ```go
 // models/role.go
@@ -885,11 +909,11 @@ type UserRole struct {
 }
 ```
 
-The join row's fields map to columns as a model's do, so `CreatedAt` reads `created_at`. List only the columns you need. The key columns, `user_id` and `role_id`, may be fields too.
+The join row's fields map to columns as a model's fields do, so `CreatedAt` reads `created_at`. List only the columns you need. You may include the key columns, `user_id` and `role_id`, as fields too.
 
-As on a model, `CreatedAt` and `UpdatedAt` fields turn on timestamps. The relationship's writes set both columns when they insert a join row, and `updated_at` when they change one, unless you pass a value for the column. A relationship whose field holds plain `[]Role` declares no join row, so its writes leave these columns alone.
+As on a model, `CreatedAt` and `UpdatedAt` fields turn on timestamps. When the relationship's write functions insert a join row, they set both columns, and when they change a join row, they set `updated_at`, unless you pass your own value for the column. A relationship whose field holds plain `[]Role` declares no join row, so its writes leave these columns alone.
 
-Then give the relationship field the element type. The relationship still reads the `Role` table, with `role_user` as its join table:
+Then give the relationship field the element type. The relationship still reads the `roles` table, with `role_user` as its join table:
 
 ```go
 // models/user.go
@@ -901,7 +925,7 @@ type User struct {
 }
 ```
 
-Loading the relationship reads each role's join row with it. A `UserRole` reads like a `Role`, because it embeds one, and holds its row in `Join`:
+When you load the relationship, Laravel reads each role's join row along with the role. Because a `UserRole` embeds a `Role`, you may read the role's fields directly, and read the join row from its `Join` field:
 
 ```go
 func Show(r *web.Request) *web.Response {
@@ -921,7 +945,7 @@ func Show(r *web.Request) *web.Response {
 
 To pass a role to a function that takes a `models.Role`, or to a write such as `model.Update`, pass `role.Role`.
 
-To read one user's roles with their join rows without loading them into the user, such as a page of them, pass the element type to `model.Related`. This works on every `belongs_to_many` relationship, including one whose field holds plain `[]Role`, so a relationship that only some pages need join rows for can stay plain:
+Sometimes you want a user's roles with their join rows without loading the roles into the user, such as to show one page of a long list. Pass the element type to `model.Related`. This works on every `belongs_to_many` relationship, including one whose field holds plain `[]Role`. So if only a few pages need the join rows, the relationship field may stay `[]Role`:
 
 ```go
 roles, err := model.Related[models.UserRole](&user, "roles").
@@ -929,12 +953,12 @@ roles, err := model.Related[models.UserRole](&user, "roles").
 	Paginate(r, r.Page(15))
 ```
 
-The query is a model query of roles, so `Get`, `First`, `Find`, the paginators, and `ChunkByID` return `UserRole` values. You may still read plain roles with `model.Related[models.Role]`.
+The query reads the `roles` table, but its read methods, such as `Get`, `First`, `Find`, `ChunkByID`, and the paginators, return `UserRole` values. You may still read plain roles with `model.Related[models.Role]`.
 
 <a name="filtering-and-ordering-by-join-row-columns"></a>
 ### Filtering and ordering by join-row columns
 
-A query of a `belongs_to_many` relationship joins the join table, so its columns work in clauses when you name them with the table, as in `role_user.level`. That's true of `model.Related`, of the function you pass to `WithQuery` and `WithCountQuery`, and of the one you pass to `WhereHas`. This loads each user's owner roles, newest first:
+Sometimes you need only the related models whose join rows match a condition, such as the roles a user owns. A query of a `belongs_to_many` relationship joins the join table, so you may use the join table's columns in clauses when you prefix them with the table's name, as in `role_user.level`. This works in `model.Related` queries and in the functions you pass to `WithQuery`, `WithCountQuery`, and `WhereHas`. For example, this query loads each user's owner roles, newest first:
 
 ```go
 users, err := model.Query[models.User]().
@@ -944,7 +968,7 @@ users, err := model.Query[models.User]().
 	Get(r)
 ```
 
-To check one user's level without loading their roles, such as in a policy, filter the relationship's query:
+To check one user's level without loading their roles, such as in an [ability that queries the database](authorization.md#abilities-that-query-the-database), filter the relationship's query. This query checks whether the user owns the `billing` role:
 
 ```go
 isOwner, err := model.Related[models.Role](&user, "roles").
@@ -953,7 +977,7 @@ isOwner, err := model.Related[models.Role](&user, "roles").
 	Exists(r)
 ```
 
-And to find the users who own any role, filter `WhereHas` by the join table's column:
+To find the users who own any role, filter `WhereHas` by the join table's column:
 
 ```go
 owners, err := model.Query[models.User]().
@@ -963,14 +987,14 @@ owners, err := model.Query[models.User]().
 	Get(r)
 ```
 
-A column without a table is the related model's, and Laravel checks it against the model's fields. A column of the join table isn't checked, so a misspelled one fails in the database.
+Laravel reads a column name without a table prefix as a column of the related model, and checks the name against the model's fields. Laravel doesn't check the names of join-table columns, so a misspelled join-table column fails when the database runs the query.
 
 <a name="polymorphic-relationships"></a>
 ## Polymorphic relationships
 
-Sometimes one kind of model belongs to more than one kind of parent. Say your application lets users comment on both blog posts and videos. Rather than a `comments` table for each, a polymorphic relationship keeps every comment in one table, and each row says which kind of model it belongs to and which one.
+Sometimes one kind of model belongs to more than one kind of parent. For example, your application might let users comment on both blog posts and videos. Rather than keep a separate comments table for each kind of parent, a polymorphic relationship keeps every comment in one `comments` table. Each row says which kind of model the comment belongs to, and the key of that model.
 
-The `comments` table holds a type column and a key column for the parent. The schema builder's `Morphs` adds both, with an index on the pair:
+The `comments` table holds a type column and a key column for the parent. In the table's migration, the schema builder's `Morphs` method adds both columns and an index on the pair:
 
 ```go
 // database/migrations/2026_11_13_090000_create_comments_table.go
@@ -997,7 +1021,7 @@ func createCommentsTable(ctx context.Context) error {
 <a name="declaring-polymorphic-relationships"></a>
 ### Declaring polymorphic relationships
 
-A comment's parent may be a post or a video, so its relationship field holds an interface that both of them implement. Declare the interface beside the model, give it an unexported method, and tag the field `model:"morph_to"`:
+A comment's parent may be a post or a video, so the comment's relationship field holds an interface that both `*Post` and `*Video` implement. Declare the interface beside the `Comment` model, give the interface an unexported method, and tag the field `model:"morph_to"`:
 
 ```go
 // models/comment.go
@@ -1020,7 +1044,7 @@ type Comment struct {
 }
 ```
 
-Then give each parent the interface's method, so the compiler knows which models a comment may belong to:
+Then give each parent model the interface's method. With that method in place, the compiler rejects any other model that you try to set as a comment's parent:
 
 ```go
 // models/post.go
@@ -1032,17 +1056,15 @@ func (*Post) commentable() {}
 func (*Video) commentable() {}
 ```
 
-A `morph_to` field reads the two columns named after it, so `Commentable` reads `commentable_type` and `commentable_id`. When those columns are nullable, make both fields pointers, `*string` and `*int64`.
+A `morph_to` field reads the two columns named after the field, so `Commentable` reads `commentable_type` and `commentable_id`. If those columns are nullable, make both column fields pointers, `*string` and `*int64`.
 
-The type column stores each model's morph name. A model's morph name is its type's name in snake case, so `Post` stores `post` and `BlogPost` stores `blog_post`. To store another name, such as one that rows already hold, give the model a `MorphName` method:
+The type column stores each model's morph name. By default, a model's morph name is its type's name in snake case, so a comment on a `Post` stores `post` and a comment on a `BlogPost` stores `blog_post`. Renaming a Go type therefore changes the name its rows need. To keep a name that rows already hold, such as after you rename `Clip` to `Video`, give the model a `MorphName` method:
 
 ```go
 func (Video) MorphName() string { return "clip" }
 ```
 
-Renaming a type changes its morph name, so a model that rows already refer to keeps its old name with `MorphName`.
-
-Go can't list the types that implement an interface, so you list the models a type column may name in `Morphs`, in `bootstrap/app.go`. Each `morph_to` relationship reads the ones that implement its interface:
+Go can't list the types that implement an interface, so you list every model that a type column may name in the `Morphs` field of your application's options, in `bootstrap/app.go`. Each `morph_to` relationship reads the models in `Morphs` that implement its interface:
 
 ```go
 // bootstrap/app.go
@@ -1052,9 +1074,9 @@ return laravel.Options{
 }
 ```
 
-Reading a row whose type column holds any other name fails, and two models that implement one interface can't share a morph name.
+If a row's type column holds a name that no model in `Morphs` uses, reading that row fails with an error.
 
-Then declare the other side on each parent. A `morph_many` field names the `morph_to` relationship that points back, with `name`:
+Then declare the other side of the relationship on each parent. A `morph_many` field's `name` option names the `morph_to` relationship on the related model, so `name=commentable` refers to `Comment`'s `Commentable` field:
 
 ```go
 // models/post.go
@@ -1067,14 +1089,14 @@ type Post struct {
 }
 ```
 
-`morph_one` works the same way for a parent with at most one related row, such as a post's cover image. Here `Image` has `ImageableType` and `ImageableID` columns and a `morph_to` field, `Imageable`, as `Comment` has `Commentable`.
+A `morph_one` relationship follows the same pattern as `morph_many` when a parent has at most one related row, such as a post's cover image. In this example, `Image` has `ImageableType` and `ImageableID` fields and a `morph_to` field named `Imageable`, as `Comment` has `Commentable`.
 
-`morph_many` and `morph_one` read like `has_many` and `has_one`, so `With`, `Has`, `WhereHas`, `WithCount`, `model.Related`, and `model.CreateRelated` take them. They read only the rows whose type column holds the parent's morph name, so a video's comments never show up under the post with the same ID.
+You may use `morph_many` and `morph_one` relationships with `With`, `Has`, `WhereHas`, `WithCount`, `model.Related`, and `model.CreateRelated`, as you would `has_many` and `has_one` relationships. They read only the rows whose type column holds the parent's morph name, so a video's comments never show up under the post with the same ID.
 
 <a name="loading-polymorphic-relationships"></a>
 ### Loading polymorphic relationships
 
-Load a `morph_to` relationship with `With`, like any other. The field holds a pointer to the parent, so switch on its type to reach the model:
+You load a `morph_to` relationship with `With`, as you load any other relationship. For example, a page of recent comments might show the title of the post or the name of the video under each comment. Because the `Commentable` field holds a pointer to either kind of parent, use a type switch to reach the model:
 
 ```go
 func Index(r *web.Request) *web.Response {
@@ -1100,9 +1122,9 @@ func Index(r *web.Request) *web.Response {
 }
 ```
 
-The load runs one query for each type the comments refer to, so 50 comments on posts and videos take three queries. A comment whose parent is gone loads a nil `Commentable`.
+Laravel runs one query for each type that the comments refer to, so loading 50 comments on posts and videos takes three queries. If a comment's parent has been deleted, the comment loads a nil `Commentable`.
 
-Each parent has relationships of its own. To load them, pass `WithQuery` a function for each model whose relationships you need. Each function runs on that model's query only:
+Each kind of parent has relationships of its own, such as a post's author or a video's channel. To load those relationships, call `WithQuery` once for each parent model whose relationships you need. Laravel runs each function only on the query for that function's model:
 
 ```go
 comments, err := model.Query[models.Comment]().
@@ -1115,12 +1137,12 @@ comments, err := model.Query[models.Comment]().
 	Get(r)
 ```
 
-A dotted name can't go past a `morph_to` relationship, because each parent's type has different relationships, so `With("commentable.user")` panics and points to `WithQuery`. `model.Load` and `model.LoadMissing` take `morph_to` relationships too. A `morph_to` relationship refers to one model, so it has no count. Filter with `Has` instead.
+A dotted name can't go past a `morph_to` relationship, because each kind of parent has different relationships. So `With("commentable.user")` panics and points you to `WithQuery`. You may also load `morph_to` relationships with `model.Load` and `model.LoadMissing`.
 
 <a name="filtering-polymorphic-relationships"></a>
 ### Filtering by the model a relationship refers to
 
-`Has("commentable")` keeps the comments whose parent exists, and `DoesntHave("commentable")` keeps the rest. To filter by the parent's columns, pass `WhereHas` a function of one model's builder. It keeps only the comments on that kind of model, so this skips every comment on a video:
+You may filter by a `morph_to` relationship as you filter by other relationships. `Has("commentable")` keeps the comments whose parent still exists, and `DoesntHave("commentable")` keeps the comments whose parent doesn't. To filter by the parent's columns, pass `WhereHas` a function that takes one parent model's builder. `WhereHas` then keeps only the comments on that kind of model. For example, this query finds the comments on posts whose titles mention Go, and skips every comment on a video:
 
 ```go
 aboutGo, err := model.Query[models.Comment]().
@@ -1130,7 +1152,7 @@ aboutGo, err := model.Query[models.Comment]().
 	Get(r)
 ```
 
-To find the comments of one model you already have, query from its side, with `model.Related[models.Comment](&post, "comments")`. To filter by type without a model, compare the type column with `model.MorphName`, which returns a model's morph name:
+To find the comments on one model you already have, query from the parent's side with `model.Related[models.Comment](&post, "comments")`. To filter by the kind of parent without a model in hand, compare the type column with the morph name that `model.MorphName` returns. This query finds every comment on a video:
 
 ```go
 onVideos, err := model.Query[models.Comment]().
@@ -1141,7 +1163,7 @@ onVideos, err := model.Query[models.Comment]().
 <a name="writing-polymorphic-relationships"></a>
 ### Writing polymorphic relationships
 
-Creating a comment through its parent's relationship sets both columns:
+When you [create a comment through its parent's relationship](#creating-related-models), Laravel sets both the type column and the key column. For example, this code creates a comment on a post:
 
 ```go
 comment := models.Comment{Body: form.Body}
@@ -1150,7 +1172,7 @@ if err := model.CreateRelated(r, &post, "comments", &comment); err != nil {
 }
 ```
 
-To set the parent directly, pass any model that implements the interface to `model.Associate`. It sets the type and key columns, and puts a copy of the parent in the field, so reading `comment.Commentable` runs no query:
+To set the parent directly, pass any model that implements the interface to `model.Associate`. It sets the type and key columns and puts a copy of the parent in the `Commentable` field, so reading `comment.Commentable` afterward runs no query:
 
 ```go
 comment := models.Comment{Body: "Great video!"}
@@ -1161,9 +1183,9 @@ if err := model.Create(r, &comment); err != nil {
 }
 ```
 
-To move a comment to another parent, associate the new one and save the comment, with `model.Save(r, &comment)`.
+To move a comment to another parent, associate the new parent and then save the comment with `model.Save(r, &comment)`.
 
-When a form names the parent, such as an image's owner picked from a list, take the type and key as fields and find the model with `model.FindMorph`. Its type argument is the `morph_to` relationship's interface, and it finds only the models in `Morphs` that implement it:
+Sometimes a form names the parent. For example, an image's edit form might let the user pick the post or user that owns the image from a list. Take the parent's type and key as form fields, and find the parent with `model.FindMorph`. Its type argument is the `morph_to` relationship's interface, and it only finds models in `Morphs` that implement that interface:
 
 ```go
 type ImageOwner struct {
@@ -1203,12 +1225,12 @@ func UpdateOwner(r *web.Request) *web.Response {
 }
 ```
 
-`FindMorph` returns a `*db.NotFoundError`, which responds with a 404, when no row of that model has the key, or when the type names none of the interface's models.
+If the type names none of the interface's models, or no row of that model has the key, `FindMorph` returns a `*db.NotFoundError`. Passing that error to `web.Fail` responds with a 404.
 
 <a name="many-to-many-polymorphic-relationships"></a>
 ### Many-to-many polymorphic relationships
 
-Tags are a common use of a polymorphic many-to-many relationship. A post has many tags and a video has many tags, and each tag belongs to many posts and many videos. One `taggables` join table holds every link, with the tag's key and the type and key of the model it tags:
+Tags are a common use of a polymorphic many-to-many relationship. For example, a post may have many tags and a video may have many tags, while each tag may be on many posts and many videos. One `taggables` join table holds every link. Each row holds the tag's key, along with the type and key of the model that the tag is on:
 
 ```go
 func createTaggablesTable(ctx context.Context) error {
@@ -1221,7 +1243,7 @@ func createTaggablesTable(ctx context.Context) error {
 }
 ```
 
-Each model that can be tagged declares a `morph_to_many` relationship, and the tag declares one `morphed_by_many` relationship for each type it tags. `name` is the prefix of the join table's type and key columns:
+Each model that can be tagged declares a `morph_to_many` relationship, and the `Tag` model declares one `morphed_by_many` relationship for each type that it tags. The `name` option is the prefix of the join table's type and key columns, so `name=taggable` reads `taggable_type` and `taggable_id`:
 
 ```go
 // models/post.go
@@ -1239,9 +1261,9 @@ type Tag struct {
 }
 ```
 
-The join table is `name` made plural, `taggables`, and the tag's column is the tag model's name followed by `_id`, `tag_id`. Name others with `table`, and with `related_column` on `morph_to_many` or `parent_column` on `morphed_by_many`. Each side names its model types, so these relationships need no interface and no `Morphs`.
+By default, the join table's name is `name` made plural, so `taggable` becomes `taggables`. The tag's column is the tag model's name in snake case followed by `_id`, so `Tag` reads `tag_id`. If your table or column has another name, set `table`, and set `related_column` on `morph_to_many` or `parent_column` on `morphed_by_many`. Each side of these relationships names its model types in its field, so they need no interface and no entry in `Morphs`.
 
-These relationships work as [`belongs_to_many`](#belongs-to-many) does, including an element type that [holds the join row](#reading-join-row-columns), and read only the join rows that hold the model's morph name. `model.Attach`, `Detach`, `Sync`, `Toggle`, `UpdateJoinRow`, and `CreateRelated` write the `taggable_type` column for you, so syncing a video's tags never touches a post's:
+These relationships work as [`belongs_to_many`](#belongs-to-many) relationships do, including an element type that [holds the join row](#reading-join-row-columns). They read only the join rows that hold the model's morph name. `model.Attach`, `Detach`, `Sync`, `Toggle`, `UpdateJoinRow`, and `CreateRelated` write the `taggable_type` column for you, so syncing a post's tags never touches a video's tags:
 
 ```go
 if _, err := model.Sync(r, &post, "tags", form.TagIDs); err != nil {
@@ -1252,7 +1274,7 @@ if _, err := model.Sync(r, &post, "tags", form.TagIDs); err != nil {
 <a name="relationships-in-json"></a>
 ## Relationships in JSON
 
-A loaded relationship encodes under its field's `json` name, so a page gets the related models without a response struct of its own. With `omitzero` in the tag, an unloaded relationship is left out, because it's nil, and a page gets only what you loaded. A loaded relationship with no models encodes as `[]`:
+When you return a model as JSON, each loaded relationship encodes under its field's `json` name. So a page gets the related models without a response struct of its own. Because an unloaded relationship is nil, `omitzero` in the `json` tag leaves it out, and the page gets only the relationships you loaded. A loaded relationship with no models encodes as `[]`:
 
 ```go
 func Show(r *web.Request) *web.Response {
@@ -1266,9 +1288,9 @@ func Show(r *web.Request) *web.Response {
 }
 ```
 
-A loaded `belongs_to` or `has_one` relationship whose model is missing is nil too, so `omitzero` leaves it out as well. Without `omitzero`, every unloaded relationship encodes as `null`.
+A loaded `belongs_to` or `has_one` relationship with no related model is nil too, so `omitzero` leaves it out as well. Without `omitzero`, every unloaded relationship encodes as `null`.
 
-A loaded `morph_to` relationship encodes as the model it holds, with no tag. The row's type column, such as `"commentable_type":"post"`, says which model it is:
+A loaded `morph_to` relationship encodes as the model it holds, without a field that names the model's type. To tell which kind of model the parent is, read the comment's type column, such as `"commentable_type":"clip"` for a video:
 
 ```json
 {"id":4,"body":"Great video!","commentable_type":"clip","commentable_id":1,"commentable":{"id":1,"name":"Intro"}}
