@@ -7,12 +7,12 @@
 <a name="introduction"></a>
 ## Introduction
 
-Sometimes you want code to run on only a share of your requests, such as logging extra detail for 1 request in 100, or asking 1 visitor in 20 to fill in a feedback survey. A lottery decides whether that code runs, with odds that you choose. Laravel uses one itself to clean up expired [database sessions](session.md#the-database-session-table) on about 1 request in 50.
+Sometimes you want code to run on only a share of your requests, such as logging extra detail for 1 request in 100, or asking 1 visitor in 20 to fill in a feedback survey. A lottery decides whether that code runs, with odds that you choose. Laravel draws a lottery itself to clean up expired [database sessions](session.md#the-database-session-table) on 1 request in 50.
 
 <a name="drawing"></a>
 ## Drawing
 
-`lottery.Odds(wins, outOf)` returns the odds, and `Draw` reports whether this draw wins. It takes the context, as a query does, so a test can decide the result. You may draw anywhere in your application, such as in a handler, middleware, or a job. This dashboard handler asks for feedback on 1 visit in 20:
+`lottery.Odds(wins, outOf)` returns the odds, and `Draw` reports whether this draw wins. `Draw` takes a context, as a query does, so that a test can decide the draw's result. You may draw anywhere in your application, such as in a handler, middleware, or a job. For example, this dashboard handler asks for feedback on 1 visit in 20:
 
 ```go
 package dashboard
@@ -30,9 +30,7 @@ func Show(r *web.Request) *web.Response {
 }
 ```
 
-Odds of no wins, or out of none, never win, and odds whose wins are at least their total always win.
-
-A [feature flag](feature-flags.md#defining-features) that rolls out to a share of your users draws the same way, in the function that decides each user's first value.
+Every call to `Draw` is a new draw, so the same user sees the survey on some visits and not on others. When each user should get one draw and keep its result, such as when you roll a new feature out to 1 user in 10, draw inside a [feature flag](feature-flags.md#defining-features) instead. Laravel stores the flag's result for each user.
 
 <a name="testing"></a>
 ## Testing
@@ -58,7 +56,7 @@ func TestTheDashboardAsksForFeedback(t *testing.T) {
 }
 ```
 
-These decide every draw in the test's application, including the session cleanup draw and the draws in your feature flags:
+`laraveltest.Lottery` takes one of these results, which decide every draw in the test's application, including the session cleanup draw and the draws in your feature flags:
 
 ```go
 // Every draw wins, whatever its odds...
@@ -73,4 +71,4 @@ laraveltest.Lottery(lottery.Fix(true, false))
 
 Each test builds its own application, so one test's `AlwaysWin` doesn't change the draws in another test running in parallel.
 
-`lottery.Fix` gives its results to the application's draws in order, whichever code makes them. In an HTTP test, the session middleware may draw for cleanup before your handler runs. To decide a handler's draw, use `AlwaysWin` or `AlwaysLose`. To pin one feature's value, use [`laraveltest.FakeFeature`](feature-flags.md#testing).
+`lottery.Fix` gives its results to the application's draws in order, whichever code makes the draws. In an HTTP test, the session middleware may draw for cleanup before your handler runs. To decide a handler's draw, use `AlwaysWin` or `AlwaysLose`. To pin one feature's value, use [`laraveltest.FakeFeature`](feature-flags.md#testing).

@@ -24,9 +24,9 @@
 <a name="introduction"></a>
 ## Introduction
 
-Some of the work your application does is slow, such as a report that takes seconds to compute, or a call to an API that limits how often you may call it. When the result doesn't change on every request, you may cache it for a while, so later requests read the stored result instead of doing the work again.
+Some of the work your application does is slow, such as a report that takes seconds to compute, or a call to an API that limits how often you may call it. When the answer doesn't change on every request, you may cache it for a while, so later requests read the stored value instead of doing the work again.
 
-Laravel gives you one API for every cache store, so you may start with the memory store and move to the database without changing your code. This dashboard handler counts the users at most once every 10 minutes:
+Laravel gives you one API for every cache store, so you may start with the memory store and move to a database or Redis without changing your code. For example, this dashboard handler counts the users at most once every 10 minutes:
 
 ```go
 package dashboard
@@ -56,14 +56,14 @@ func Show(r *web.Request) *web.Response {
 <a name="configuration"></a>
 ## Configuration
 
-`CACHE_STORE` in your `.env` file chooses where the cache keeps its values:
+The `CACHE_STORE` variable in your `.env` file chooses where the cache keeps its values. Laravel includes these stores:
 
 | Store | Keeps values |
 | --- | --- |
-| `memory` | In each process's memory, for as long as the process runs. The default. |
-| `database` | In a database table that every server shares. See [The database store](#the-database-store). |
-| `redis` | In Redis, which every server shares. See [The Redis store](#the-redis-store). |
-| `failover` | In the first of several stores that works. See [The failover store](#the-failover-store). |
+| `memory` | In each process's memory, for as long as the process runs. This is the default. |
+| `database` | In a database table that every server shares, which you create as [the database store](#the-database-store) describes. |
+| `redis` | In a [Redis](#the-redis-store) server that every server shares. |
+| `failover` | In the first of several stores that works, as [the failover store](#the-failover-store) describes. |
 | `discard` | Nowhere. Every read misses, which turns caching off. |
 
 The `memory` store is fine while your application runs on one server. Once you run several servers that should share cached values, [locks](#atomic-locks), and [rate limits](rate-limiting.md), switch to the `database` store, or to `redis` when you run a Redis server:
@@ -72,18 +72,18 @@ The `memory` store is fine while your application runs on one server. Once you r
 CACHE_STORE=database
 ```
 
-`CACHE_PREFIX` goes in front of every key, so applications that share a store don't read each other's values. It defaults to your application's name, as in `laravel_cache_`.
+Laravel puts `CACHE_PREFIX` in front of every key, so applications that share a store don't read each other's values. The prefix defaults to one built from your application's name, such as `laravel_cache_`.
 
 <a name="the-database-store"></a>
 ### The database store
 
-The `database` store keeps values in a `cache` table and locks in a `cache_locks` table, on the database that `DATABASE_URL` names. Before you switch to the store, create both tables. Generate a [migration](migrations.md), which `make:migration` adds to your migrations' `All` list:
+The `database` store keeps values in a `cache` table and [locks](#atomic-locks) in a `cache_locks` table, on the database that `DATABASE_URL` names. New applications don't include these tables, so create both before you switch to the store. Generate a [migration](migrations.md) first. The `make:migration` command creates the file and adds it to the `All` list in `database/migrations/migrations.go`:
 
 ```shell
 go run . make:migration create_cache_table
 ```
 
-Then give it both tables, and run `go run . migrate`:
+Then create both tables in the migration's function, and run `go run . migrate`:
 
 ```go
 // database/migrations/2026_11_10_000001_create_cache_table.go
@@ -113,37 +113,40 @@ func createCacheTable(ctx context.Context) error {
 }
 ```
 
-`DB_CACHE_TABLE` and `DB_CACHE_LOCK_TABLE` name other tables. To keep the cache on another database, add the database to [`cfg.Database.Connections`](database.md#using-more-than-one-database) and name it in `DB_CACHE_CONNECTION`. The store deletes expired rows for you, so you don't need to schedule a cleanup.
+If you'd like other table names, set `DB_CACHE_TABLE` and `DB_CACHE_LOCK_TABLE`. To keep the cache on another database, add the database to [`cfg.Database.Connections`](database.md#using-more-than-one-database) and name it in `DB_CACHE_CONNECTION`. The store deletes expired rows about once an hour, so you don't need to schedule a cleanup.
 
 <a name="the-redis-store"></a>
 ### The Redis store
 
-Redis keeps values in memory, so reads and writes are faster than a database's, and it expires each value by itself. Set the store, and the [Redis connections](redis.md#connections) do the rest:
+Redis keeps values in memory, so reads and writes are faster than a database's, and Redis expires each value on its own schedule. Managed Valkey on [Laravel Cloud](https://laravel.com/cloud) works as well. Once your [Redis connections](redis.md#connections) are configured, choose the store in your `.env` file:
 
 ```ini
 CACHE_STORE=redis
 ```
 
-The store keeps values on the `cache` [Redis connection](redis.md#connections), which uses database 1 unless `REDIS_CACHE_DB` says otherwise, and locks on the `default` connection. Flushing the cache empties the cache connection's database, so keep your own keys elsewhere. Locks stay on `default`, so a flush doesn't release them. `REDIS_CACHE_CONNECTION` and `REDIS_CACHE_LOCK_CONNECTION` name other connections.
+The store keeps values on the `cache` Redis connection, which uses database 1 unless you set `REDIS_CACHE_DB`. It keeps locks on the `default` connection. If you'd like to use other connections, name them in `REDIS_CACHE_CONNECTION` and `REDIS_CACHE_LOCK_CONNECTION`.
+
+> [!WARNING]
+> Flushing the `redis` store empties the whole Redis database of the `cache` connection, whatever each key's prefix. Keep your own Redis keys in another database. Locks stay on the `default` connection, so a flush doesn't release them.
 
 <a name="the-failover-store"></a>
 ### The failover store
 
-When the cache's server goes down, every request that reads the cache fails with it. The `failover` store keeps values in the first of several stores that works, so the cache carries on in the next store during an outage:
+When your cache's server goes down, every request that reads the cache fails too. The `failover` store keeps values in the first of several stores that works, so during an outage your application keeps caching in the next store:
 
 ```ini
 CACHE_STORE=failover
 CACHE_FAILOVER_STORES=redis,database
 ```
 
-`CACHE_FAILOVER_STORES` lists the stores in order, and defaults to `database,memory`. When a store fails, the cache logs a warning and moves on to the next. The last store is always tried, so a full outage returns its error.
+`CACHE_FAILOVER_STORES` lists the stores in order, and defaults to `database,memory`. When a store fails, Laravel logs a warning and tries the next store. Laravel always tries the last store, so when every store is down, the call returns the last store's error.
 
-Locks stay in the first store and don't fail over, so taking a lock fails while the first store is down. A lock in the second store couldn't stop another process from taking the same lock in the first store once it recovers.
+Locks don't fail over. They always use the first store, so taking a lock fails while that store is down. A lock in the second store couldn't stop another process from taking the same lock in the first store once the first store recovers.
 
 <a name="using-several-stores"></a>
 ### Using several stores
 
-`CACHE_STORE` chooses the store that the `cache` package's functions use. To reach another store as well, such as to keep reports in the database while everything else is in Redis, name it with `cache.Named`. It returns a `*cache.Cache`, whose methods are the functions this page describes:
+`CACHE_STORE` chooses the store that the `cache` package's functions use. Sometimes you'll want a second store as well, such as to keep reports in the database while everything else is in Redis. Pass the store's name to `cache.Named`, which returns a `*cache.Cache` with a method for each function on this page:
 
 ```go
 reports := cache.Named(r, "database")
@@ -153,17 +156,17 @@ total, err := reports.Remember[int](r, "reports:total", time.Hour, func(ctx cont
 })
 ```
 
-`cache.Named` takes the name of any store in the table above, or of a store a [package](packages.md) added. Each store opens the first time you name it, and keeps its values for as long as the application runs, so a `memory` store named twice is the same store. The store that `CACHE_STORE` names is the application's cache itself. Naming a store that doesn't exist, or the `database` store in an application without a database, panics with what to fix.
+`cache.Named` takes the name of any store in the [table of stores](#configuration), or of a store that a [package](packages.md) added. Each store opens the first time you name it and stays open while the application runs, so naming the `memory` store twice gives you the same values both times. Naming a store that doesn't exist, or the `database` store in an application without a database, panics with a message that says what to fix.
 
 <a name="using-the-cache"></a>
 ## Using the cache
 
-The `cache` package's functions use the cache of the application that their context carries. In a handler, pass the request. A [job](queues.md), a [listener](events.md), or a [command](console.md) passes the `ctx` it receives, so the same code works in each of them.
+The `cache` package's functions, such as `Get` and `Remember`, take a context first and use the cache of the application that the context carries. In a handler, pass the request, `r`. A [job](queues.md), a [listener](events.md), or a [command](console.md) passes the `ctx` it receives, so the same caching code works in each of them.
 
 <a name="retrieving-items"></a>
 ### Retrieving items
 
-`Get` returns a value as the type you ask for, and reports `false` when the key is missing or expired. Write the type in brackets, because Go can't tell it from a key. `Has` tells you whether a key has a value:
+`Get` returns a value as the type you ask for, and reports `false` when the key is missing or expired. Go can't work out the type from a key, so write the type in brackets. `Has` tells you whether a key has a value:
 
 ```go
 name, ok, err := cache.Get[string](r, "user:42:name")
@@ -171,13 +174,13 @@ name, ok, err := cache.Get[string](r, "user:42:name")
 has, err := cache.Has(r, "user:42:name")
 ```
 
-`Many` reads several keys at once, and returns the values it found by key. A key without a value isn't in the map:
+`Many` reads several keys at once and returns a map from each key it found to that key's value. A key with no value is missing from the map:
 
 ```go
 names, err := cache.Many[string](r, "user:1:name", "user:2:name")
 ```
 
-`Pull` retrieves a value and removes it, which suits a value you use once:
+`Pull` retrieves a value and removes it in one call. Use it for a value that's good for only one use, such as an invitation code:
 
 ```go
 code, ok, err := cache.Pull[string](r, "invitation:42:code")
@@ -188,7 +191,7 @@ The cache stores values as JSON, so you may cache anything that `encoding/json` 
 <a name="retrieve-and-store"></a>
 ### Retrieve and store
 
-Most often, you'll want to read a value and compute it when it's missing. `Remember` does both. It returns the cached value, or calls your function and caches what the function returns. This caches the titles of your published posts for an hour:
+Most often, you'll want to read a value and compute it when it's missing. `Remember` does both: it returns the cached value, or calls your function and caches what the function returns. For example, this caches the titles of your published posts for an hour:
 
 ```go
 titles, err := cache.Remember(r, "posts:titles", time.Hour, func(ctx context.Context) ([]string, error) {
@@ -199,12 +202,14 @@ titles, err := cache.Remember(r, "posts:titles", time.Hour, func(ctx context.Con
 })
 ```
 
-When the function fails, `Remember` returns its error and caches nothing. When several requests miss at the same time, each of them calls the function, so if the work must happen only once, use a [lock](#atomic-locks).
+When the function fails, `Remember` returns its error and caches nothing. A cached value that no longer decodes as the type you ask for, such as after a deploy changes a struct's fields, counts as missing, so `Remember` calls the function again.
+
+When several requests miss at the same time, each of them calls the function. If the work must happen only once at a time, coordinate it with a [lock](#atomic-locks).
 
 <a name="stale-while-revalidate"></a>
 ### Stale while revalidate
 
-With `Remember`, the request that finds the value expired waits while the function runs. When the function takes seconds, that request is slow. `Flexible` instead serves the old value while it computes a new one in the background. It takes how long the value stays fresh, and how long after that it may still serve the value:
+With `Remember`, the first request that finds an expired value waits while your function runs. When the function takes seconds, that request is slow. `Flexible` avoids the wait by serving the old value while it computes a new one in the background. Pass how long the value stays fresh, then how long Laravel may serve the value in total:
 
 ```go
 posts, err := cache.Flexible(r, "posts:count", 5*time.Minute, 10*time.Minute, func(ctx context.Context) (int, error) {
@@ -214,7 +219,7 @@ posts, err := cache.Flexible(r, "posts:count", 5*time.Minute, 10*time.Minute, fu
 
 For the first 5 minutes, `Flexible` returns the cached value. Between 5 and 10 minutes, it returns the cached value right away and calls the function in a new goroutine to replace it, so no request waits. After 10 minutes, the value has expired, and the function runs before `Flexible` returns, as with `Remember`.
 
-The background call may finish after the response is sent, so it receives a context that the end of the request doesn't cancel. Use that context, not the request's, for the work inside the function. When the background call fails, the stale value stays and the error is logged.
+The background call may finish after the response is sent, so it receives a context that the end of the request doesn't cancel. Use that context, not the request's, for the work inside the function. If the background call fails, Laravel logs the error and keeps serving the stale value.
 
 <a name="storing-items"></a>
 ### Storing items
@@ -227,15 +232,13 @@ err := cache.Put(r, "user:42:name", "Taylor", 10*time.Minute)
 err = cache.Put(r, "settings", map[string]string{"theme": "dark"}, 24*time.Hour)
 ```
 
-`PutMany` stores several values with one lifetime:
+To store several values with the same lifetime, pass a map of keys and values to `PutMany`:
 
 ```go
 err = cache.PutMany(r, map[string]any{"user:1:name": "Taylor", "user:2:name": "Abigail"}, 10*time.Minute)
 ```
 
-The Redis store reads and writes the keys of `Many` and `PutMany` in one round trip. The other stores take one key at a time.
-
-`Add` stores a value only if the key doesn't have one, and tells you whether it stored the value. The check and the write happen in one step, so when several requests race, exactly one of them wins:
+`Add` stores a value only when the key doesn't have one, and reports whether it stored the value. Laravel checks and writes in one step, so when several requests race, exactly one of them wins. For example, this lets only one request start generating the monthly report:
 
 ```go
 started, err := cache.Add(r, "report:monthly:started", true, 10*time.Minute)
@@ -247,7 +250,7 @@ if started {
 }
 ```
 
-`Touch` gives a value that's already cached a new lifetime without changing it, and reports whether the key had one:
+`Touch` gives a cached value a new lifetime without changing the value, and reports whether the key had a value to touch:
 
 ```go
 touched, err := cache.Touch(r, "report:monthly", 30*time.Minute)
@@ -256,24 +259,26 @@ touched, err := cache.Touch(r, "report:monthly", 30*time.Minute)
 <a name="counters"></a>
 ### Counters
 
-`IncrementOrAdd` adds to a counter, or creates it with that amount and lifetime when it's missing, and returns the new value. This counts a client's requests in the minute since its first one:
+`IncrementOrAdd` adds to a counter and returns the new value. When the counter is missing, `IncrementOrAdd` creates it with the amount and lifetime you give. For example, this counts a client's requests in the minute after the client's first request:
 
 ```go
 hits, err := cache.IncrementOrAdd(r, "hits:"+r.IP(), 1, time.Minute)
 ```
 
-`Increment` changes only a counter that already exists, and keeps its lifetime. Pass a negative amount to subtract. It reports `false` when the key is missing:
+`Increment` changes only a counter that already exists, and keeps the counter's lifetime. It reports `false` when the key is missing. To subtract, pass a negative amount:
 
 ```go
 visits, ok, err := cache.Increment(r, "visits", 1)
+
+credits, ok, err := cache.Increment(r, "credits", -1)
 ```
 
-Counters add up when requests race, on every store.
+Every store adds to a counter in one step, so when two requests increment the same counter at once, both of them count.
 
 <a name="removing-items"></a>
 ### Removing items
 
-`Forget` removes a key. `Flush` removes every value in the store:
+`Forget` removes one key, and `Flush` removes every value in the store:
 
 ```go
 err := cache.Forget(r, "user:42:name")
@@ -281,24 +286,26 @@ err := cache.Forget(r, "user:42:name")
 err = cache.Flush(r)
 ```
 
-> [!WARNING]
-> Flushing ignores the cache prefix. Flushing a `database` store empties its whole table, including other applications' values in it.
-
-To flush the cache after a deploy, run [`cache:clear`](console.md#clearing-the-cache):
+To flush the cache from the command line, such as after a deploy, run [`cache:clear`](console.md#clearing-the-cache):
 
 ```shell
 go run . cache:clear
 ```
 
+Each process has a `memory` store of its own, so `cache:clear` can't empty the `memory` store of a server that's already running. Restart the server instead.
+
+> [!WARNING]
+> Flushing ignores `CACHE_PREFIX`. Flushing a `database` store empties its whole table, including values that other applications keep in the table.
+
 <a name="atomic-locks"></a>
 ## Atomic locks
 
-Sometimes only one process should do a piece of work at a time, such as generating a report that several requests ask for at once. A lock lets the first process claim the work, and tells the others that it's taken. Every server that uses the `database` or `redis` store shares its locks. The `memory` store's locks cover only one process, and the `discard` store's locks exclude nothing.
+Sometimes only one process should do a piece of work at a time, such as generating a report that several users ask for at once. A lock lets the first process claim the work, and tells the other processes that the work is taken. Locks in the `database` and `redis` stores are shared by every server. The `memory` store's locks cover only one process, and the `discard` store's locks never stop anyone.
 
 <a name="managing-locks"></a>
 ### Managing locks
 
-`Lock` takes a name and how long to hold the lock once you take it. `Acquire` tries to take the lock and tells you whether it did:
+`Lock` takes a name and how long to hold the lock once you take it. `Acquire` tries to take the lock and reports whether it did. In this example, a request that arrives while the report is being generated gets a message instead of generating the report a second time:
 
 ```go
 package reports
@@ -328,12 +335,12 @@ func Generate(r *web.Request) *web.Response {
 }
 ```
 
-Release a lock you take. A lock you don't release stays held until its time runs out, so choose a time longer than the work the lock protects.
+Release every lock you take. A deferred `Release` runs even when the handler returns early or the client disconnects. A lock you don't release stays held until its time runs out, so choose a time longer than the work the lock protects.
 
 <a name="waiting-for-a-lock"></a>
 ### Waiting for a lock
 
-To wait for a lock that someone else holds, call `Block` with how long to wait. When the lock isn't free in time, `Block` returns a `*cache.LockTimeoutError`, which responds with `423 Locked` when you pass it to `web.Fail`:
+When another process holds the lock, you may wait for it with `Block`, passing how long to wait. If the lock isn't free in time, `Block` returns a `*cache.LockTimeoutError`. Pass that error to `web.Fail`, and the client gets a `423 Locked` response:
 
 ```go
 lock := cache.Lock(r, "reports", 10*time.Second)
@@ -343,7 +350,7 @@ if err := lock.Block(r, 5*time.Second); err != nil {
 defer lock.Release(r)
 ```
 
-To handle the timeout yourself, check the error with `errors.AsType`:
+To handle the timeout yourself, such as to ask the user to try again later, check for the error with `errors.AsType`:
 
 ```go
 if _, ok := errors.AsType[*cache.LockTimeoutError](err); ok {
@@ -351,12 +358,12 @@ if _, ok := errors.AsType[*cache.LockTimeoutError](err); ok {
 }
 ```
 
-To protect a database transaction with a lock, take the lock first and run the transaction inside it, so the lock is released only after the commit.
+To protect a [database transaction](database.md#transactions) with a lock, take the lock before you start the transaction, and release the lock after the transaction commits.
 
 <a name="managing-locks-across-processes"></a>
 ### Managing locks across processes
 
-Sometimes you take a lock in one request and release it in another, such as a handler that starts a video encoding and the webhook handler that the encoding service calls when it's done. `Owner` returns the token that identifies the lock's holder. Pass it along, and the other side restores the lock with `RestoreLock`:
+Sometimes you take a lock in one request and release it in another, such as a handler that starts a video encoding and the webhook handler that the encoding service calls when it's done. `Owner` returns the token that identifies the lock's holder. Pass the owner token along with the work, and the other side restores the lock with `RestoreLock`:
 
 ```go
 lock := cache.Lock(r, "processing", 2*time.Minute)
@@ -372,18 +379,22 @@ if acquired {
 }
 ```
 
-The webhook handler reads the owner from the request and releases the lock:
+The webhook handler reads the owner token from the request, restores the lock, and releases it:
 
 ```go
 released, err := cache.RestoreLock(r, "processing", r.String("lock_owner")).Release(r)
 ```
 
-To release a lock whoever holds it, call `ForceRelease`.
+If a lock gets stuck, such as when the encoding service never calls back, you may release the lock no matter who holds it with `ForceRelease`:
+
+```go
+err := cache.RestoreLock(r, "processing", "").ForceRelease(r)
+```
 
 <a name="refreshing-locks"></a>
 ### Refreshing locks
 
-For long work, take a short lock and extend it as the work makes progress, rather than guessing a long time up front. `Refresh` extends the lock by its lifetime from now, and returns `false` when someone else holds the lock:
+For long work, take a short lock and extend it as the work makes progress, rather than guessing a long time up front. `Refresh` extends the lock by its lifetime from now, and returns `false` when someone else holds the lock. In this example, the lock lasts a minute, and each month's report refreshes it before the report starts:
 
 ```go
 lock := cache.Lock(r, "yearly-reports", time.Minute)
@@ -415,7 +426,7 @@ When the lock has expired and nobody else has taken it, `Refresh` takes it again
 <a name="cache-stores-of-your-own"></a>
 ## Cache stores of your own
 
-To keep values in a backend that Laravel has no store for, such as Memcached or DynamoDB, implement `cache.Store`. A store keeps encoded values by key. `cache.Cache` handles the prefix and JSON for you:
+To keep values in a backend that Laravel has no store for, such as Memcached or DynamoDB, implement the `cache.Store` interface. Your store only keeps bytes by key, because Laravel adds the prefix and encodes each value as JSON before the value reaches the store:
 
 ```go
 type Store interface {
@@ -430,9 +441,9 @@ type Store interface {
 }
 ```
 
-Each method's Go doc comment says what it must do. `CompareAndSwap` must check and write in one step, because `Add` and [rate limiting](rate-limiting.md) depend on it. A store that can read and write several keys in one round trip may also implement `cache.ManyStore`'s `GetMany` and `PutMany`, which `Many` and `PutMany` then use.
+Each method's Go doc comment says what the method must do. `CompareAndSwap` must check and write in one step, because `Add` and [rate limiting](rate-limiting.md) depend on it. If your backend can read and write several keys in one round trip, you may also implement the `GetMany` and `PutMany` methods of `cache.ManyStore`, and the cache's `Many` and `PutMany` functions will use them.
 
-Give the store to your application in the `Cache` option of `bootstrap/app.go`. Laravel adds the prefix, and the `cache` package's functions reach the store as before. In this example, `stores` is a package of your own that holds the Memcached store:
+Give the store to your application in the `Cache` option of `bootstrap/app.go`. Laravel adds `CACHE_PREFIX` in front of every key, and the `cache` package's functions use your store. In this example, `stores` is a package of your own that holds the Memcached store:
 
 ```go
 return laravel.Options{
@@ -442,14 +453,14 @@ return laravel.Options{
 }
 ```
 
-With the `Cache` option set, `CACHE_STORE` is ignored. To use your store as one of the failover store's, wrap them yourself, as in `Cache: cache.NewFailoverStore(stores.NewMemcachedStore("127.0.0.1:11211"), cache.NewMemoryStore())`.
+When you set the `Cache` option, Laravel ignores `CACHE_STORE`. To fail over from your store to another store, wrap both stores yourself, as in `Cache: cache.NewFailoverStore(stores.NewMemcachedStore("127.0.0.1:11211"), cache.NewMemoryStore())`.
 
 <a name="testing"></a>
 ## Testing
 
-Tests that use [`laraveltest.Config`](testing.md#configuring-your-tests), as the skeleton's do, use the `memory` store. Each call to `laraveltest.New` builds a new application with an empty cache, so tests share no values.
+Tests use the `memory` store, as [configuring your tests](testing.md#configuring-your-tests) describes. Each test builds its own application with an empty cache, so one test never sees another test's values.
 
-`client.Context()` carries the test's application, so a test reads the cache the way a handler does:
+`client.Context()` carries the test's application, so you may pass it to any function in the `cache` package and read the cache as a handler would:
 
 ```go
 package feature_test

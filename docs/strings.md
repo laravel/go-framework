@@ -20,7 +20,7 @@
 <a name="introduction"></a>
 ## Introduction
 
-While building your application, you'll often reshape a value before you store or show it. A post's title becomes the slug in its URL, a column's name becomes a heading, a long post becomes a one-line preview, and an order's total in cents becomes `$1,999.50`. The `str`, `number`, and `date` packages hold functions for this work, and you may call them anywhere: in handlers, views, mail, and commands. Given a `models.Post` loaded from your database:
+While building your application, you'll often reshape a value before you store or show it. A post's title becomes the slug in its URL, a column's name becomes a heading, a long post becomes a one-line preview, and an order's total in cents becomes `$1,999.50`. The `str`, `number`, and `date` packages hold functions for this work, and you may call them anywhere, such as in handlers, views, mail, and commands. For example, given a `models.Post` loaded from your database:
 
 ```go
 import (
@@ -63,7 +63,7 @@ Case functions move a name from one convention to another, such as a type's name
 | `str.SlugWith("Hello World!", "_")` | `hello_world` |
 | `str.ASCII("Ünïcödé Straße")` | `Unicode Strasse` |
 
-Capitals in a row stay together, so `str.Snake("UserID")` is `user_id`. A slug keeps accented letters, so `str.Slug("Café")` is `café`. For a slug of ASCII letters only, such as a file name that another system reads, transliterate first: `str.Slug(str.ASCII("Café"))` is `cafe`. `str.ASCII` knows the Latin, Greek, and Cyrillic alphabets, and drops characters it doesn't know, such as Chinese ones.
+Capitals in a row stay together, so `str.Snake("UserID")` is `user_id`. A slug keeps accented letters, so `str.Slug("Café")` is `café`. For a slug of ASCII letters only, such as a file name that another system reads, transliterate first: `str.Slug(str.ASCII("Café"))` is `cafe`. `str.ASCII` transliterates the Latin, Greek, and Cyrillic alphabets, and drops the characters of other scripts, such as Chinese.
 
 <a name="plurals"></a>
 ### Plurals
@@ -114,7 +114,7 @@ if number != invoice.Number {
 }
 ```
 
-`str.Start` and `str.Finish` make sure text starts or ends with exactly one copy of a prefix or a suffix, such as the slash of a path:
+`str.Start` and `str.Finish` make sure text starts or ends with exactly one copy of a prefix or a suffix, such as the slash of a path. `str.ReplaceLast` replaces the last match of a search, and `str.ReplaceStart` and `str.ReplaceEnd` replace a match only at the start or the end of the text:
 
 | Function | Result |
 | --- | --- |
@@ -134,10 +134,12 @@ str.Swap("Tacos are great!", map[string]string{
 }) // Burritos are fantastic!
 ```
 
-`str.Resembles` checks text against a pattern in which `*` stands for any characters, such as to match a path a user may visit: `str.Resembles("posts/1/edit", "posts/*")` is `true`. It's case-sensitive.
+To check text against a pattern, such as the paths where your application shows a banner, use `str.Resembles`. In the pattern, `*` stands for any characters, so `str.Resembles("posts/1/edit", "posts/*")` is `true`. The match is case-sensitive.
 
 <a name="shortening-and-cleaning"></a>
 ### Shortening and cleaning
+
+When you show a long post or comment in a list, you'll want a preview that fits. `str.Limit` cuts text to a number of characters, and `str.Words` cuts it to a number of words. The other functions tidy text before you show or store it, such as a phone number that you keep as digits only:
 
 | Function | Result |
 | --- | --- |
@@ -209,7 +211,7 @@ str.ULID()  // 01ARZ3NDEKTSV4RRFFQ69G5FAV
 <a name="numbers"></a>
 ## Numbers
 
-The `number` package formats numbers for people to read. Each function takes any integer or floating-point type, so a model's `int64` count and a `float64` average format the same way:
+The `number` package formats numbers for people to read. Each function takes any integer or floating-point type, so you may pass a model's `int64` count or a `float64` average without converting it:
 
 | Function | Result |
 | --- | --- |
@@ -220,7 +222,7 @@ The `number` package formats numbers for people to read. Each function takes any
 | `number.Percentage(87.25, 1)` | `87.3%` |
 | `number.Ordinal(22)` | `22nd` |
 
-A half rounds away from zero, so `number.Format(1234.5)` is `1,235`. The formats are English ones, with a comma between thousands.
+A half rounds away from zero, so `number.Format(1234.5)` is `1,235`. Every function formats numbers in English, which puts a comma between thousands.
 
 <a name="money"></a>
 ### Money
@@ -269,11 +271,11 @@ For arithmetic, use `time.Time`'s own methods: `t.Add(2 * time.Hour)`, and `t.Ad
 <a name="comparing-dates"></a>
 ### Comparing dates
 
-To check whether a date has passed, use `date.IsPast`, or `date.IsFuture` for one that hasn't come yet. Both compare with the current time from the context. This handler sends users to the billing page once their 30-day trial is over:
+To check whether a date has passed, use `date.IsPast`, or `date.IsFuture` for one that hasn't come yet. Both compare with the current time from the context. For example, this handler sends users to the billing page once their 30-day trial is over:
 
 ```go
 func Show(r *web.Request) *web.Response {
-	user := auth.User[models.User](r)
+	user := r.User[models.User]()
 	if date.IsPast(r, user.CreatedAt.AddDate(0, 0, 30)) {
 		return web.Redirect("/billing")
 	}
@@ -308,7 +310,7 @@ daysLeft := date.DiffInDays(date.TodayIn(r, chicago), due)
 today := date.TodayIn(r, chicago)
 ```
 
-The checks between times need no context:
+The checks that compare times with each other, rather than with the current time, need no context:
 
 | Function | Reports whether |
 | --- | --- |
@@ -354,7 +356,7 @@ Both follow the calendar, not a count of hours. A day ends at the same time on t
 <a name="testing-dates"></a>
 ### Testing dates
 
-`date.ForHumans` and the checks against now read the application's clock, so a test moves them with the client's [time travel](testing.md#time-travel):
+`date.Now`, `date.ForHumans`, and the checks against the current time read the application's clock. To test what your pages show a day later, move the clock forward with the client's [time travel](testing.md#time-travel):
 
 ```go
 client := tests.New(t).Travel(25 * time.Hour)
@@ -363,7 +365,7 @@ client := tests.New(t).Travel(25 * time.Hour)
 <a name="in-views"></a>
 ## In views
 
-Every view can call `upper`, `lower`, `title`, `date`, `forHumans`, `now`, `default`, and `round`, along with list functions such as `join` and `sum`. [Formatting values](templates.md#formatting-values) lists them. To call another function from this page in your views, add it to `ViewFuncs` in `bootstrap/app.go`, under the name your views call. A generic function needs its type in brackets:
+Every view can call `upper`, `lower`, `title`, `date`, `forHumans`, `now`, `default`, and `round`, along with list functions such as `join` and `sum`. To learn what each of them does, check out the templates guide's section on [formatting values](templates.md#formatting-values). To call another function from this page in your views, add the function to `ViewFuncs` in `bootstrap/app.go`, under the name your views call. A generic function, such as `number.Abbreviate`, needs its type in brackets:
 
 ```go
 ViewFuncs: func(ctx context.Context) template.FuncMap {

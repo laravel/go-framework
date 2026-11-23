@@ -19,17 +19,17 @@
 
 Sooner or later, a client asks more of your application than it should. A bot guesses passwords on your login form, or one busy API client slows the site down for everyone else. A rate limit allows each client a number of attempts within a span of time, such as 60 requests a minute, and turns away the attempts over it.
 
-The `middleware.Throttle` middleware limits the requests to a route, and the functions in the `rate` package limit any code you write.
+Laravel gives you two ways to apply a limit. The `middleware.Throttle` middleware limits the requests to a route, and the functions in the `rate` package limit any piece of code, such as a handler that posts comments or a job that calls another service's API.
 
 <a name="cache-configuration"></a>
 ### Cache configuration
 
-Laravel counts attempts in your application's [cache](cache.md). The `memory` store keeps counts in one process, so when you run more than one server, use the `database` or `redis` store so that every server shares the counts. The `discard` store keeps no counts, so with it nothing is throttled.
+Laravel counts attempts in your application's [cache](cache.md). The `memory` store keeps counts in one process, so when you run more than one server, use the `database` or `redis` store so that every server shares the counts. The `discard` store keeps no counts, so with the `discard` store, Laravel throttles nothing.
 
 <a name="defining-limits"></a>
 ## Defining limits
 
-A `rate.Limit` is a number of attempts and a span of time:
+Every limit is a `rate.Limit`, which allows a number of attempts within a span of time. The `rate` package has a function for each common span, and `rate.Per` takes any span you need:
 
 ```go
 import (
@@ -45,12 +45,12 @@ rate.PerDay(10000)
 rate.Per(100, 5*time.Minute)
 ```
 
-A client may use all of a limit's attempts at once, then gets them back one at a time. A client that makes 60 requests to a `PerMinute(60)` route in a few seconds may make its next request about a second later, and one more each second after that.
+A limit doesn't reset all at once at the end of each span. Instead, a client may use all of a limit's attempts at once, then gets them back one at a time. For example, a client that makes 60 requests to a `PerMinute(60)` route in a few seconds may make its next request about a second later, and one more each second after that.
 
 <a name="throttling-routes"></a>
 ## Throttling routes
 
-To limit the requests to a route, put a `middleware.Throttle` in front of it in a route file:
+To limit how often clients may call a route, attach a `middleware.Throttle` to the route in your route file. For example, this route allows each client to post 60 messages a minute:
 
 ```go
 package routes
@@ -69,7 +69,7 @@ func API(route *routing.Router, cfg *config.Config) {
 }
 ```
 
-A `Throttle` goes anywhere [middleware](middleware.md) go, so you may also attach it to a group of routes, or to every route in the `api` group in `bootstrap/app.go`:
+Because `Throttle` is ordinary [middleware](middleware.md), you may also attach it to a group of routes. To limit every route in your API, append a throttle to the `api` middleware group in `bootstrap/app.go`:
 
 ```go
 Middleware: func(m *laravel.Middleware, cfg *config.Config) {
@@ -77,18 +77,22 @@ Middleware: func(m *laravel.Middleware, cfg *config.Config) {
 },
 ```
 
-Routes with the same limit share each client's count. A client that makes 60 requests to `/messages` above is also out of requests on every other route throttled at `PerMinute(60)`. To give a route a count of its own, put its throttle in a bucket:
+Routes with the same limit share each client's count. For example, a client that makes 60 requests to `/messages` above is also out of requests on every other route throttled at `PerMinute(60)`. To give a route a count of its own, name a bucket for the route's throttle:
 
 ```go
 route.Post("/uploads", uploads.Store).Middleware(middleware.Throttle{Limit: rate.PerMinute(60), Bucket: "uploads"})
 ```
 
-When a route has throttles from several groups, each one counts the request. To keep a group's throttle off one route, use [`Without(middleware.Throttle{})`](middleware.md#excluding-middleware).
+If a route sits in several groups that each have a throttle, every throttle counts the request. To keep a group's throttle off one route, such as a health check that your monitoring service polls, call [`Without`](middleware.md#excluding-middleware) on the route:
+
+```go
+route.Get("/status", status.Show).Without(middleware.Throttle{})
+```
 
 <a name="who-a-throttle-counts"></a>
 ### Who a throttle counts
 
-A throttle counts each logged-in user's requests together, from any device or IP address. It counts each guest by IP address, as your [trusted proxies](middleware.md#trusting-proxies) report it. Behind a load balancer, name the balancer as a trusted proxy, or every guest counts as the balancer.
+A throttle counts each logged-in user's requests together, from any device or IP address. It counts each guest's requests by IP address, as your [trusted proxies](middleware.md#trusting-proxies) report the address. If your application runs behind a load balancer, add the balancer to your trusted proxies. Otherwise, every guest's requests count as the balancer's.
 
 The logged-in user comes from the session, or from a [request guard](authentication.md#authenticating-requests-without-a-session), such as the `apitokens.User` guard that reads API tokens. A request guard authenticates the user in its own middleware, so put the throttle after `auth.Via`. Otherwise the throttle runs first and counts every request by IP address:
 
@@ -100,7 +104,7 @@ route.Middleware(auth.Via(apitokens.User), middleware.Throttle{Limit: rate.PerMi
 <a name="several-limits"></a>
 ### Several limits
 
-To require several limits at once, list the others in `And`. A request must be within every limit:
+Sometimes one span isn't enough. For example, an export route might allow bursts of 10 exports a minute, but no more than 100 a day. List the other limits in `And`, and a request reaches the handler only when it's within every limit:
 
 ```go
 route.Prefix("/exports").
@@ -113,7 +117,7 @@ route.Prefix("/exports").
 <a name="one-limit-for-every-client"></a>
 ### One limit for every client
 
-To count every client's requests together, set `Global`. Give the throttle a bucket too, so that it doesn't share its count with another route's global throttle. This route allows 1,000 sign-ups a minute in total, whoever makes them:
+Sometimes a limit should protect your whole application rather than each client, such as a cap on sign-ups across all of your traffic. To count every client's requests together, set `Global`. Give the throttle a bucket too, so that it doesn't share its count with another route's global throttle. For example, this route allows 1,000 sign-ups a minute in total, whoever makes them:
 
 ```go
 route.Post("/signups", signups.Store).
@@ -123,7 +127,7 @@ route.Post("/signups", signups.Store).
 <a name="choosing-a-limit-for-each-request"></a>
 ### Choosing a limit for each request
 
-To choose a limit from the request, write a [middleware](middleware.md#defining-middleware) that builds a `Throttle` and calls its `Handle` method. Say your API clients send a key, and each key's plan allows a number of requests a minute. This middleware counts each key's requests together, and gives requests without a key a lower limit:
+When the right limit depends on who's calling, such as higher quotas on paid plans, write a [middleware](middleware.md#defining-middleware) that builds a `Throttle` for each request and calls its `Handle` method. For example, say your API clients send a key, and each key's plan allows a number of requests a minute. This middleware counts each key's requests together, from whichever IP address they come, and gives requests without a valid key a lower limit:
 
 ```go
 package apikeys
@@ -152,21 +156,28 @@ func Throttle(r *web.Request, next web.Next) *web.Response {
 }
 ```
 
-Attach the function like any other middleware: `.Middleware(web.MiddlewareFunc(apikeys.Throttle))`.
+`apikeys.Throttle` is a plain function, so wrap it in `web.MiddlewareFunc` when you attach it to your routes:
+
+```go
+route.Middleware(web.MiddlewareFunc(apikeys.Throttle)).Group(func(route *routing.Router) {
+	route.Get("/projects", projects.Index)
+	route.Post("/projects", projects.Store)
+})
+```
 
 <a name="responses"></a>
 ### Responses
 
-A throttled route's responses tell the client how many requests it has left:
+Every response from a throttled route tells the client the route's limit and how many requests the client has left:
 
 ```text
 X-RateLimit-Limit: 60
 X-RateLimit-Remaining: 42
 ```
 
-A request over the limit doesn't reach the handler. It gets a `429 Too Many Requests` instead, with a `Retry-After` header that gives the number of seconds until the client may try again.
+A request over the limit never reaches your handler. Instead, Laravel responds with `429 Too Many Requests` and a `Retry-After` header, which gives the number of seconds until the client may try again.
 
-The `429` is a `*rate.TooManyAttempts` [error](errors.md), so it renders as JSON for requests that expect JSON, and as an error page otherwise. To show your own page, check for it in the `Errors.Render` option of `bootstrap/app.go`. This one renders a `TooManyAttempts` [view](views.md) of your own that tells the visitor how long to wait, and Laravel adds the rate limit headers to its response:
+The `429` comes from a `*rate.TooManyAttempts` [error](errors.md), so Laravel renders it as JSON for requests that expect JSON, and as an error page otherwise. To show a page of your own, such as one that tells the visitor how long to wait, check for the error in the `Errors.Render` option of `bootstrap/app.go`. Laravel still adds the rate limit headers to your response. This renderer shows an `errors.too-many-attempts` [view](views.md) of your own and gives it the number of seconds:
 
 ```go
 Errors: web.Errors{
@@ -186,9 +197,9 @@ Errors: web.Errors{
 <a name="limiting-your-own-code"></a>
 ## Limiting your own code
 
-The functions in the `rate` package take a context, a key, and a `rate.Limit`, and count in the cache of the application that the context carries. In a handler, pass the request. The key may be any string you choose that names what you're limiting, such as `comments:` and the user's ID.
+Not every limit belongs on a whole route. You might limit how often a user may post comments inside a handler, or how often a job calls another service's API. For these cases, call the functions in the `rate` package. Each function takes a context, a key, and a `rate.Limit`, and counts in the cache of the application that the context carries. In a handler, pass the request. The key is any string that names what you're limiting, such as `comments:` followed by the user's ID.
 
-`rate.Attempt` counts an attempt. It returns the quota that's left when the attempt is within the limit, or a `*rate.TooManyAttempts` when it isn't. Pass that error to `web.Fail`, and the client gets the same `429` that `Throttle` responds with.
+`rate.Attempt` counts an attempt. It returns the quota that's left when the attempt is within the limit, or a `*rate.TooManyAttempts` error when it isn't. Pass that error to `web.Fail`, and the client gets the same `429` response that `Throttle` sends.
 
 On a form, a `429` page replaces the page the visitor was on, and they lose what they typed. Answer with an error on the form's field instead, which sends them back to the form with their input. The error's `On` method returns that field error, with `:seconds` in the message replaced by the wait, rounded up to whole seconds. This handler, on a route that requires a logged-in user, lets each user post 5 comments a minute:
 
@@ -222,14 +233,18 @@ func Store(r *web.Request) *web.Response {
 }
 ```
 
-`rate.Attempt` also takes more limits after the first, such as `rate.PerMinute(5), rate.PerDay(100)`, as a throttle's `And` does.
+To require several limits at once, as a throttle's `And` does, pass the other limits after the first:
+
+```go
+_, err := rate.Attempt(r, fmt.Sprintf("comments:%d", user.ID), rate.PerMinute(5), rate.PerDay(100))
+```
 
 <a name="counting-only-some-attempts"></a>
 ### Counting only some attempts
 
-Sometimes only some outcomes should count, such as failed logins. To check the limit without counting an attempt, call `rate.Check`, then count it afterward with `rate.Hit`. `rate.Clear` forgets a key's attempts.
+Sometimes only some outcomes should count against a limit. On a login form, for example, you want to throttle repeated wrong passwords without counting the logins that succeed. Call `rate.Check` to check the limit without counting an attempt, call `rate.Hit` to count the attempt once it fails, and call `rate.Clear` to forget the key's attempts once the user succeeds.
 
-This login handler allows 5 failed attempts a minute for each email address and IP address, and forgets the failures once the user logs in:
+For example, this login handler allows 5 failed attempts a minute for each email address and IP address, and forgets the failures once the user logs in:
 
 ```go
 package sessions
@@ -291,7 +306,7 @@ func Store(r *web.Request) *web.Response {
 <a name="outside-a-request"></a>
 ### Outside a request
 
-Outside a handler, check the error yourself. A [queued job](queues.md) can put itself back on the queue until the limit allows it to run. This job sends at most 14 newsletters a second, however many workers run it:
+A [queued job](queues.md) has no client to send a `429` to, so check for the error yourself. The job may put itself back on the queue until the limit allows it to run. For example, this job stays within a mail provider's limit of 14 sends a second, however many workers run it:
 
 ```go
 // jobs/send_newsletter.go
@@ -329,12 +344,12 @@ func (j SendNewsletter) Handle(ctx context.Context) error {
 }
 ```
 
-A job that releases itself often needs a `RetryFor` rather than a number of tries, as [Queues](queues.md#limiting-errors) describes. When several kinds of job share one limit, put the check in [job middleware](queues.md#job-middleware) instead.
+Because a rate-limited job may be released many times before it runs, give the job a `RetryFor` rather than a number of tries. To learn more, check out the queues guide's section on [limiting errors](queues.md#limiting-errors). When several kinds of job share one limit, put the check in [job middleware](queues.md#job-middleware) instead.
 
 <a name="testing"></a>
 ## Testing
 
-Each test application has its own memory cache, so counts don't carry over between tests. To test what happens later, [travel in time](testing.md#time-travel) rather than wait:
+Each test builds its own application with an empty `memory` cache, so one test's counts never reach another test. To test that a limit recovers as time passes, [travel in time](testing.md#time-travel) rather than wait:
 
 ```go
 package feature_test
@@ -362,4 +377,10 @@ func TestMessagesAreThrottled(t *testing.T) {
 }
 ```
 
-Requests from a test come from `192.0.2.1`, the address `httptest` gives them. To send requests from another client, use `client.WithIP("203.0.113.7")`. To send requests as a logged-in user, whose requests a throttle counts together, use `client.ActingAs(&user)`.
+Requests from a test come from `192.0.2.1`, the address that `httptest` gives them. To send requests from another guest, call `WithIP`, which returns a client whose requests come from the address you give:
+
+```go
+client.WithIP("203.0.113.7").PostJSON("/api/messages", map[string]any{"body": "Hello"}).AssertOK()
+```
+
+To test a limit for a logged-in user, whose requests a throttle counts together, send the requests from `client.ActingAs(&user)`.

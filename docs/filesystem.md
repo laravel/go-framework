@@ -24,12 +24,12 @@
 <a name="introduction"></a>
 ## Introduction
 
-Applications store all kinds of files: avatars that users upload, invoices you generate, exports for a nightly report. The `storage` package gives you one API for files on your server's disk and in S3-compatible object storage, so your code reads and writes a file the same way wherever it lives. Moving from local storage in development to S3 in production takes only a change to your `.env` file.
+Applications store all kinds of files, such as avatars that users upload, invoices you generate, and exports for a nightly report. The `storage` package gives you one API for files on your server's disk and in S3-compatible object storage, so the code that reads and writes a file doesn't change when the file moves. To move from local storage in development to S3 in production, you change only your `.env` file.
 
 <a name="configuration"></a>
 ## Configuration
 
-Files live on named disks. Each disk is a directory on your server or a bucket in S3-compatible storage. `FILESYSTEM_DISK` names the default disk, which `storage.From(ctx)` returns. Laravel defines these disks for you:
+Files live on named disks. Each disk is a directory on your server or a bucket in S3-compatible storage. The `FILESYSTEM_DISK` variable names the default disk, which the `storage` package's functions use. Laravel defines these disks for you:
 
 | Disk | Keeps files | Who may download them |
 | --- | --- | --- |
@@ -37,7 +37,7 @@ Files live on named disks. Each disk is a directory on your server or a bucket i
 | `public` | In `storage/app/public` | Anyone, from `/storage` |
 | `s3` | In the bucket that the `AWS_*` variables configure. It's there once you set `AWS_BUCKET` | Whoever your bucket's policy allows |
 
-`config.Filesystems.Disks` holds the disks, by name, and you may add disks of your own to it in your options' [`configure` function](configuration.md#changing-laravels-configuration), which Laravel runs for your application and its tests. A local disk's root is relative to your application's [base path](configuration.md#the-base-path):
+Most applications only need these disks. To add another disk, such as a directory for documents, add the disk to `cfg.Filesystems.Disks` in your options' [`configure` function](configuration.md#changing-laravels-configuration), which Laravel runs for your application and its tests. A local disk's root is relative to your application's [base path](configuration.md#the-base-path):
 
 ```go
 // bootstrap/app.go
@@ -49,15 +49,17 @@ func configure(cfg *config.Config, env *config.Env) {
 <a name="the-public-disk"></a>
 ### The public disk
 
-The `public` disk is for files that anyone may download, such as avatars. Your application serves its files at `/storage`, so a file stored at `avatars/1.png` is at `https://example.com/storage/avatars/1.png`. You don't need to create a symbolic link.
+The `public` disk is for files that anyone may download, such as avatars. Your application serves its files at `/storage`, so a file stored at `avatars/1.png` is at `https://example.com/storage/avatars/1.png`.
 
-A local disk that you add isn't served at all until you give it a `Mount`, the URL path that serves its files. With a mount alone, only [temporary URLs](#temporary-urls) can download its files. Set `Public` to let anyone download them:
+A local disk that you add isn't served at all until you give it a `Mount`, which is the URL path that serves the disk's files. With a mount alone, only [temporary URLs](#temporary-urls) can download the disk's files. Set `Public` to let anyone download them:
 
 ```go
 cfg.Filesystems.Disks["images"] = config.LocalDisk{Root: "storage/app/images", Mount: "/images", Public: true}
 
 cfg.Filesystems.Disks["documents"] = config.LocalDisk{Root: "storage/app/documents", Mount: "/documents"}
 ```
+
+With this configuration, anyone may download a file stored at `banners/hero.png` on the `images` disk from `https://example.com/images/banners/hero.png`. Files on the `documents` disk download from `/documents` only through temporary URLs.
 
 A mount serves files only to requests that match none of your routes, so if one of your routes uses the same path as a file, the route wins. `route:list` shows each mount as a route named after its disk, such as `storage.public`.
 
@@ -75,9 +77,9 @@ AWS_DEFAULT_REGION=us-east-1
 AWS_BUCKET=your-bucket
 ```
 
-Laravel talks to S3 over its HTTP API and signs each request itself, so you don't need an AWS SDK. On a server that runs with an IAM role, such as an EC2 instance, an ECS task, or an EKS pod, leave out the keys: Laravel finds the role's credentials, as the [next section](#aws-credentials) describes.
+Laravel talks to S3 over its HTTP API and signs each request itself, so you don't need an AWS SDK. On a server that runs with an IAM role, such as an EC2 instance, an ECS task, or an EKS pod, leave out the keys, and Laravel finds the role's credentials, as [AWS credentials](#aws-credentials) describes.
 
-The `s3` disk also works with other S3-compatible services, such as Cloudflare R2, DigitalOcean Spaces, and MinIO. Set `AWS_ENDPOINT` to the service's endpoint. MinIO and some other services also need `AWS_USE_PATH_STYLE_ENDPOINT`:
+The `s3` disk also works with other S3-compatible services, such as [Laravel Cloud Object Storage](https://laravel.com/cloud/docs/resources/object-storage), Cloudflare R2, DigitalOcean Spaces, and MinIO. Set `AWS_ENDPOINT` to the service's endpoint. MinIO and some other services also need `AWS_USE_PATH_STYLE_ENDPOINT`:
 
 ```ini
 AWS_ENDPOINT=https://objects.example.com
@@ -89,7 +91,7 @@ AWS_URL=https://cdn.example.com
 
 For Cloudflare R2, set `AWS_ENDPOINT` to your account's endpoint, `https://<ACCOUNT_ID>.r2.cloudflarestorage.com`, and `AWS_DEFAULT_REGION` to `auto`.
 
-To add another S3 disk, such as a second bucket, add a `config.S3Disk` in your options' [`configure` function](configuration.md#changing-laravels-configuration), and read its keys from its `env`:
+To add another S3 disk, such as a second bucket, add a `config.S3Disk` in your options' [`configure` function](configuration.md#changing-laravels-configuration), and read the disk's keys from the `env` that `configure` receives:
 
 ```go
 cfg.Filesystems.Disks["documents"] = config.S3Disk{
@@ -115,7 +117,7 @@ AWS_PROFILE=acme-staging
 AWS_BUCKET=acme-staging-uploads
 ```
 
-When Laravel finds no credentials, or your SSO session has ended, the disk's operations fail with an error that says where it looked or tells you to log in again. The application still starts, so a machine that never uses S3 needn't have credentials. Without `AWS_DEFAULT_REGION`, Laravel finds the region the same way, and uses `us-east-1` when nothing sets one.
+When Laravel finds no credentials, or your SSO session has ended, the disk's operations fail with an error that says where Laravel looked or tells you to log in again. The application still starts, so a machine that never uses S3 doesn't need credentials. Without `AWS_DEFAULT_REGION`, Laravel looks for the region in the same places as the credentials, and uses `us-east-1` when nothing sets one.
 
 <a name="read-through-disks"></a>
 ### Read-through disks
@@ -133,7 +135,7 @@ Deleting a file deletes it from both disks, so an old copy can't come back from 
 <a name="obtaining-disk-instances"></a>
 ## Obtaining disk instances
 
-The functions of the `storage` package work on the default disk, and take the request as their context. This handler writes a report to the default disk:
+The `storage` package's functions work on the default disk. In a handler, pass the request as their context. For example, this handler writes a report to the default disk:
 
 ```go
 package reports
@@ -153,22 +155,22 @@ func Store(r *web.Request) *web.Response {
 }
 ```
 
-To use another disk, pass its name to `storage.Use`. The disk it returns has a method for each of the package's functions:
+To use another disk, pass the disk's name to `storage.Use`. The disk that `storage.Use` returns has a method for each of the package's functions:
 
 ```go
-err := storage.Use("s3").Put(r, "reports/monthly.csv", report)
+err := storage.Use("s3").Put(r, "reports/monthly.csv", []byte("name,total\nTaylor,42\n"))
 ```
 
-A call panics when no disk has the name, since disk names are part of your program. Outside a request, such as in a [command](console.md) or a [queued job](queues.md), pass the `ctx` you received, and the same disks answer.
+A call panics when no disk has the name, because disk names come from your code rather than from a request. Outside a request, such as in a [command](console.md) or a [queued job](queues.md), pass the `ctx` you received, and you reach the same disks.
 
-A few functions take a disk rather than a context, such as `web.DiskDownload`. `storage.From(ctx)` returns the default disk itself, and its `Disk` method returns another by its name.
+A few functions take a disk rather than a context, such as `web.DiskDownload`. For those, `storage.From(ctx)` returns the default disk itself, and the disk's `Disk` method returns another disk by its name, as in `storage.From(r).Disk("public")`.
 
 Paths are relative to the disk's root and use slashes, so on the `local` disk, `reports/monthly.csv` is `storage/app/private/reports/monthly.csv`.
 
 <a name="on-demand-disks"></a>
 ### On-demand disks
 
-Sometimes you need a disk that your configuration doesn't define, such as a directory that a console command receives as an argument. Pass its configuration to `Build`:
+Sometimes you need a disk that your configuration doesn't define, such as a directory that a console command receives as an argument. Pass the disk's configuration to the `Build` method of `storage.From(ctx)`:
 
 ```go
 imports, err := storage.From(ctx).Build(config.LocalDisk{Root: "/var/imports"})
@@ -179,21 +181,30 @@ if err != nil {
 orders, err := imports.Get(ctx, "orders.csv")
 ```
 
-A built disk isn't served, so it has no mount and no URLs. It can still send [downloads](#downloading-files).
+Laravel doesn't serve a built local disk, so the disk has no mount and no URLs. A built disk can still send [downloads](#downloading-files).
 
 <a name="retrieving-files"></a>
 ## Retrieving files
 
-`Get` reads a file's contents, and `JSON` decodes a JSON file into a value:
+`Get` reads a file's contents as bytes, and `JSON` decodes a JSON file into a value you pass, such as a struct of your own settings:
 
 ```go
+type Settings struct {
+	Theme         string `json:"theme"`
+	Notifications bool   `json:"notifications"`
+}
+
 contents, err := storage.Get(r, "reports/monthly.csv")
 
 var settings Settings
 err = storage.JSON(r, "settings.json", &settings)
 ```
 
-`Get` and `JSON` read the whole file into memory, so they refuse a file over 8 MiB with an error that matches `storage.ErrTooLarge`. To read a larger file, raise the limit with `GetWithLimit`, or [stream](#streaming-large-files) the file.
+`Get` and `JSON` read the whole file into memory, so they refuse a file over 8 MiB with an error that matches `storage.ErrTooLarge`. To read a larger file, raise the limit with `GetWithLimit`, or [stream](#streaming-large-files) the file:
+
+```go
+contents, err := storage.GetWithLimit(r, "exports/orders.csv", 32<<20)
+```
 
 `Exists` and `Missing` tell you whether a file is there:
 
@@ -228,7 +239,7 @@ func Show(r *web.Request) *web.Response {
 }
 ```
 
-A disk is also an `fs.FS`, so it works with `fs.ReadFile` and anything else that reads from one, such as a mail attachment. Its reads have no deadline, so in a handler, prefer the methods above, which take the request's context.
+The disk that `storage.From(ctx)` returns is also an `fs.FS`, so you may pass the disk to `fs.ReadFile` or to anything else that reads from an `fs.FS`, such as a mail attachment. Reads through `fs.FS` have no deadline, so in a handler, prefer the functions above, which take the request's context.
 
 <a name="downloading-files"></a>
 ### Downloading files
@@ -252,12 +263,12 @@ func Download(r *web.Request) *web.Response {
 }
 ```
 
-Because every download goes through your handler, you may check the user's permission each time. Use a download for private files, such as invoices, rather than a URL that anyone could share. Both responses answer range requests, so a browser can resume a large download or seek in a video.
+Because every download goes through your handler, you may check the user's permission each time. Use a download for private files, such as invoices, rather than a URL that anyone could share. Both responses support range requests, so a browser can resume a large download or skip ahead in a video.
 
 <a name="file-urls"></a>
 ### File URLs
 
-`URL` returns a file's public URL. It works for the `public` disk, other local disks with `Public`, and S3 disks:
+When anyone may download a file, such as a user's avatar, you may link to the file directly. `URL` returns a file's public URL on the `public` disk, on other local disks with `Public` set, and on S3 disks:
 
 ```go
 link, err := storage.Use("public").URL(r, "avatars/1.png")
@@ -292,12 +303,20 @@ On a local disk, the upload counts against the [uploads limit](routing.md#reques
 <a name="file-metadata"></a>
 ### File metadata
 
-`Size`, `LastModified`, and `MimeType` return a file's details, and `Metadata` returns all three at once:
+`Size`, `LastModified`, and `MimeType` each return one of a file's details:
 
 ```go
 size, err := storage.Size(r, "reports/monthly.csv")
 
 modified, err := storage.LastModified(r, "reports/monthly.csv")
+
+mimeType, err := storage.MimeType(r, "reports/monthly.csv")
+```
+
+To read all three in one call, use the `Metadata` method of a disk. It returns a `storage.Metadata` with `Size`, `ContentType`, and `LastModified` fields:
+
+```go
+metadata, err := storage.From(r).Metadata(r, "reports/monthly.csv")
 ```
 
 The MIME type comes from the file's name or from the storage service, not from the file's contents, so don't trust it to tell you what the file holds.
@@ -305,7 +324,7 @@ The MIME type comes from the file's name or from the storage service, not from t
 <a name="storing-files"></a>
 ## Storing files
 
-`Put` writes a file, and replaces any file already at the path:
+`Put` writes a file's contents, and replaces any file already at the path:
 
 ```go
 err := storage.Put(r, "reports/monthly.csv", []byte("name,total\nTaylor,42\n"))
@@ -314,7 +333,7 @@ err := storage.Put(r, "reports/monthly.csv", []byte("name,total\nTaylor,42\n"))
 <a name="streaming-large-files"></a>
 ### Streaming large files
 
-`Put` holds the whole file in memory. For a large file, such as a video or a database export, use `WriteStream`, which writes what an `io.Reader` reads as it arrives, so the file never has to fit in memory. This function, which an import command calls, [streams](http-client.md#streaming-responses) a large export from a partner's API to S3:
+`Put` holds the whole file in memory. For a large file, such as a video or a database export, use `WriteStream`, which writes the contents of an `io.Reader` as they arrive, so the file never has to fit in memory. For example, this function, which an import command calls, [streams](http-client.md#streaming-responses) a large export from a partner's API to S3:
 
 ```go
 package commands
@@ -338,12 +357,24 @@ func importOrders(ctx context.Context) error {
 }
 ```
 
-`ReadStream` opens a file for reading, whatever its size. The `*storage.File` it returns is an `io.ReadSeekCloser` with the file's `Size`, `ContentType`, and `LastModified`. Close it when you're done. You may pass it to `WriteStream` on another disk, or to `io.Copy`.
+To read a large file, open it with `ReadStream`, whatever its size. The `*storage.File` that `ReadStream` returns is an `io.ReadSeekCloser`, so you may pass the file to anything that reads an `io.Reader`, such as `csv.NewReader`, without holding the whole file in memory. Close the file when you're done:
+
+```go
+file, err := storage.ReadStream(ctx, "exports/orders.csv")
+if err != nil {
+	return err
+}
+defer file.Close()
+
+orders := csv.NewReader(file)
+
+// Read each order...
+```
 
 <a name="copying-and-moving-files"></a>
 ### Copying and moving files
 
-`Copy` and `Move` copy or move a file within a disk. `CopyToDisk` and `MoveToDisk` copy or move a file to another disk, at the path you give, or at the same path when you give `""`:
+`Copy` and `Move` copy or move a file within one disk. `CopyToDisk` and `MoveToDisk` copy or move a file to another disk, at the path you give, or at the same path when you give `""`:
 
 ```go
 err := storage.Copy(r, "reports/annual.pdf", "archive/annual.pdf")
@@ -352,12 +383,12 @@ err = storage.CopyToDisk(r, "reports/annual.pdf", storage.Use("s3"), "")
 err = storage.Use("local").MoveToDisk(r, "reports/annual.pdf", storage.Use("s3"), "archive/annual.pdf")
 ```
 
-Moving a file to another disk copies it, then deletes the original. If the copy fails, the original stays where it was.
+Moving a file to another disk copies the file, then deletes the original. If the copy fails, the original stays where it was.
 
 <a name="file-uploads"></a>
 ### File uploads
 
-Most files that your users send you, such as avatars and documents, arrive as uploads. Declare the upload as a `*web.Upload` field of a [validated struct](validation.md#files), then call `Store` with a disk and a directory. `Store` saves the file in that directory under a random name, with an extension that matches its contents. It returns the file's path on the disk, for you to keep in your database. Say your `User` model has an `AvatarPath` field for an `avatar_path` column:
+Most files that your users send you, such as avatars and documents, arrive as uploads. Declare the upload as a `*web.Upload` field of a [validated struct](validation.md#files), then call `Store` with a disk and a directory. `Store` saves the file in that directory under a random name, and gives the name an extension that matches the file's contents. `Store` returns the file's path on the disk, which you keep in your database. For example, say your `User` model has an `AvatarPath` field for an `avatar_path` column:
 
 ```go
 package avatars
@@ -403,7 +434,7 @@ func Update(r *web.Request) *web.Response {
 }
 ```
 
-Pass `storage.From(r)` to store the file on the default disk, or `storage.Use` with a disk's name for another. To choose the file's name, use `StoreAs`. This handler, for a route such as `POST /users/{user}/avatar`, names each user's avatar after their ID:
+To store the file on the default disk, pass `storage.From(r)`, and for another disk, pass `storage.Use` with the disk's name. To choose the file's name yourself, use `StoreAs`. For example, this handler, for the route `POST /users/{user}/avatar`, names each user's avatar after the user's ID:
 
 ```go
 import (
@@ -435,9 +466,9 @@ func UpdateFor(r *web.Request) *web.Response {
 }
 ```
 
-`Extension` comes from the file's bytes, not from the name the user gave it, so a user can't choose it. Once the `Image` rule passes, it's always an image type, such as `png` or `jpg`.
+`Extension` comes from the file's bytes, not from the name the user gave the file, so a user can't choose the extension. Once the `Image` rule passes, the extension is always an image type, such as `png` or `jpg`.
 
-Never pass the upload's `Name` to `StoreAs`. The user chooses that name, so one user could name their upload after another user's avatar and replace it. [Requests](requests.md#files) describes the other details of an upload.
+Never pass the upload's `Name` to `StoreAs`. The user chooses that name, so one user could name their upload after another user's avatar and replace it. To learn more about reading an upload's other details, check out the requests guide's section on [files](requests.md#files).
 
 <a name="deleting-files"></a>
 ## Deleting files
@@ -451,7 +482,7 @@ err := storage.Delete(r, "avatars/1.png")
 <a name="directories"></a>
 ## Directories
 
-`Files` lists the files in a directory, and `AllFiles` also lists the files in its subdirectories. `Directories` and `AllDirectories` list directories the same way. Each returns an iterator of paths and errors, which you range over:
+`Files` lists the files in a directory, and `AllFiles` also lists the files in the directory's subdirectories. `Directories` lists a directory's subdirectories, and `AllDirectories` also lists the subdirectories inside them. Each function returns an iterator of paths and errors, which you range over:
 
 ```go
 for path, err := range storage.Files(r, "reports") {
@@ -462,12 +493,20 @@ for path, err := range storage.Files(r, "reports") {
 }
 ```
 
-`MakeDirectory` creates a directory, `DirectoryExists` tells you whether one is there, and `DeleteDirectory` deletes a directory with everything in it.
+`MakeDirectory` creates a directory, `DirectoryExists` tells you whether a directory is there, and `DeleteDirectory` deletes a directory with everything in it:
+
+```go
+err := storage.MakeDirectory(r, "reports/2026")
+
+exists, err := storage.DirectoryExists(r, "reports/2026")
+
+err = storage.DeleteDirectory(r, "reports/2025")
+```
 
 <a name="testing"></a>
 ## Testing
 
-`laraveltest.FakeDisk` replaces disks with empty temporary directories for the test, even disks that use S3, so a test never touches your real files. `client.Disk` returns a disk with assertions about its files. This test uploads an avatar to the `UpdateFor` handler from [File uploads](#file-uploads):
+A test shouldn't touch your real files. Pass `laraveltest.FakeDisk` when you build the client, and Laravel replaces the disks you name with empty temporary directories for the test, even disks that use S3. Then `client.Disk` returns a disk with assertions about its files. For example, this test uploads an avatar to the `UpdateFor` handler from [File uploads](#file-uploads):
 
 ```go
 package feature_test
@@ -496,4 +535,4 @@ func TestUsersCanUploadAnAvatar(t *testing.T) {
 }
 ```
 
-`AssertMissing` checks that a file isn't there, and `AssertContents` checks a file's contents. A faked disk keeps its mount, so its URLs still work, and a faked S3 disk serves its files at `/<name>`. Each test's fake is a directory of its own, so tests that run at the same time never share files. [Testing](testing.md) describes how to send other kinds of request.
+`AssertMissing` checks that a file isn't there, and `AssertContents` checks a file's contents. A faked disk keeps its mount, so its URLs still work, and a faked S3 disk serves its files at `/<name>`. Each test's fake is a directory of its own, so tests that run at the same time never share files. To learn more about sending other kinds of request, check out the [testing guide](testing.md#making-requests).
