@@ -12,14 +12,14 @@
 <a name="introduction"></a>
 ## Introduction
 
-Many applications ask new users to prove that their email address is theirs before they use the whole site, such as before they may post or pay. Laravel emails users a signed verification link, checks the link when they open it, and keeps unverified users out of the routes you choose. Your application provides the routes and the pages.
+Many applications ask new users to prove that their email address is theirs before they use the whole site. For example, a store might let a new user browse right away, but wait until they've verified their address before they may pay. Laravel emails users a signed verification link, checks the link when they open it, and keeps unverified users out of the routes you choose. Your application provides the routes and the pages.
 
 Before you start, set up [authentication](authentication.md), so users can log in.
 
 <a name="setting-up-verification"></a>
 ## Setting up verification
 
-Laravel reads the user's `Email` and `EmailVerifiedAt` fields. The skeleton's `User` has both, and its migration creates the nullable `email_verified_at` column. Laravel sets the column when a user verifies. If you [wrote your own users](authentication.md#choosing-who-can-log-in) by embedding `auth.ModelUsers`, they store verifications already.
+Laravel reads the user's `Email` and `EmailVerifiedAt` fields, and sets the `email_verified_at` column when a user verifies. New applications already have both fields on `User`, and their `users` migration creates the nullable `email_verified_at` column. If you [wrote your own users](authentication.md#choosing-who-can-log-in) by embedding `auth.ModelUsers`, your users store verifications already.
 
 Verification needs three routes, in your `routes/web.go`. Name the notice page `verification.notice` and the link's handler `verification.verify`, since Laravel sends users to them, and put them behind `Authenticate`, since only a logged-in user can verify:
 
@@ -41,12 +41,12 @@ route.Middleware(auth.Authenticate{}).Group(func(route *routing.Router) {
 })
 ```
 
-The link's route needs the `{id}` and `{hash}` parameters. The throttle keeps one user from sending themselves thousands of emails.
+Each link carries the user's ID and a hash of their email address, so the `verification.verify` route needs the `{id}` and `{hash}` parameters. The throttle on the resend route keeps one user from sending themselves thousands of emails.
 
 <a name="sending-verification-links"></a>
 ## Sending verification links
 
-Send the first link right after a user signs up, and let them ask for another from the notice page. `auth.SendVerificationLink` emails the user a signed link, unless they have verified already:
+Send the first link right after a user signs up. Emails get lost and links expire, so let the user ask for another link from the notice page too. `auth.SendVerificationLink` emails the user a signed link, unless they have verified already. These handlers render the notice page and send a new link when the user asks for one:
 
 ```go
 package verification
@@ -77,14 +77,14 @@ func Send(r *web.Request) *web.Response {
 
 Inertia pages receive flashed messages in their `flash` field, as [Flash data](inertia.md#flash-data) describes, so the handler flashes its status with `inertia.Flash` before it redirects.
 
-`SendVerificationLink` sends Laravel's verification email through your [mailer](mail.md), with your application's name, a **Verify email address** button, and the link for mail clients where the button doesn't work. It goes to the address that your `User` model's `MailAddress` method returns, which the skeleton's model has. `SendVerificationLink` [queues](queues.md) the email, so the request doesn't wait for your mail provider, and a worker sends it.
+`SendVerificationLink` sends Laravel's verification email through your [mailer](mail.md). The email has your application's name, a **Verify email address** button, and the link for mail clients where the button doesn't work. It goes to the address that your `User` model's `MailAddress` method returns. The `User` model in new applications already has this method. `SendVerificationLink` [queues](queues.md) the email, so the request doesn't wait for your mail provider, and a worker sends it.
 
 The link works for 60 minutes, and stops working if the user changes their email address.
 
 <a name="sending-your-own-email"></a>
 ### Sending your own email
 
-To send an email of your own, call `auth.SendVerificationLinkWith`. It takes a function that receives the user and their link, and skips a user who has verified already, as `SendVerificationLink` does:
+You may want to send a verification email of your own, such as one that greets the user by name. To do so, call `auth.SendVerificationLinkWith` in place of `SendVerificationLink`. It takes a function that receives the user and their link. Like `SendVerificationLink`, it skips a user who has verified already:
 
 ```go
 err := auth.SendVerificationLinkWith(r, user, func(ctx context.Context, user *models.User, link string) error {
@@ -92,12 +92,12 @@ err := auth.SendVerificationLinkWith(r, user, func(ctx context.Context, user *mo
 })
 ```
 
-`mails.VerifyEmail` is a [mailable](mail.md#writing-mailables) of your own, with the link in a field. To put the link in another email without the check, such as a welcome email, call `auth.VerificationLink(r, user)`.
+In this example, `mails.VerifyEmail` is a [mailable](mail.md#writing-mailables) of your own that holds the link in a `Link` field. To put the link in another email without checking whether the user has verified, such as a welcome email, call `auth.VerificationLink(r, user)`, which returns the link.
 
 <a name="verifying-the-email"></a>
 ## Verifying the email
 
-The link opens your `verification.verify` route. Call `auth.VerifyEmail` in its handler. It checks the link's signature and that the link belongs to the logged-in user, marks the email as verified, and returns the user:
+When the user opens the link, it runs the handler of your `verification.verify` route. Call `auth.VerifyEmail` there. It checks the link's signature, checks that Laravel sent the link to the logged-in user at their current address, marks the email as verified, and returns the user:
 
 ```go
 func Verify(r *web.Request) *web.Response {
@@ -109,12 +109,12 @@ func Verify(r *web.Request) *web.Response {
 }
 ```
 
-A link that has expired, was changed, or belongs to another user gets a `403`. A guest who opens the link goes to the login page first, and [`RedirectIntended`](authentication.md#attempting-a-login) brings them back to the link once they log in.
+A link that has expired, was changed, or was sent to another user gets a `403`. A guest who opens the link goes to the login page first, and [`RedirectIntended`](authentication.md#attempting-a-login) brings them back to the link once they log in.
 
 <a name="requiring-a-verified-email"></a>
 ## Requiring a verified email
 
-The `auth.EnsureEmailIsVerified` middleware keeps out users who haven't verified their email. Put it after `Authenticate`:
+Some pages, such as billing, should wait until the user has verified their email. The `auth.EnsureEmailIsVerified` middleware lets only those users through. Put it after `Authenticate`, since it needs a logged-in user:
 
 ```go
 route.Middleware(auth.Authenticate{}, auth.EnsureEmailIsVerified{}).Group(func(route *routing.Router) {
@@ -122,12 +122,12 @@ route.Middleware(auth.Authenticate{}, auth.EnsureEmailIsVerified{}).Group(func(r
 })
 ```
 
-An unverified user goes to your `verification.notice` page, and the session remembers the page they asked for, so `Verify` above can send them back to it. A request that expects JSON gets a `403` with "Your email address is not verified."
+`EnsureEmailIsVerified` sends an unverified user to your `verification.notice` page and stores the page they asked for in the session. Once they open the link, `RedirectIntended` in your `Verify` handler sends them back to that page. A request that expects JSON gets a `403` with "Your email address is not verified."
 
 <a name="changing-the-email"></a>
 ## Changing a user's email
 
-A new address needs verifying too. When a user changes their email, clear `email_verified_at` in the same update, then send a link to the new address:
+A new address needs verifying too. When a user changes their email address on your profile page, clear `email_verified_at` in the same update, then send a link to the new address:
 
 ```go
 package profile
@@ -171,12 +171,12 @@ func UpdateEmailAddress(r *web.Request) *web.Response {
 }
 ```
 
-`model.Update` sets the user's `Email` and `EmailVerifiedAt` fields to what it stored, so `SendVerificationLink` sees an unverified user and sends the link to the new address. Links sent to the old address stop working, because each link works only while the user still has the address it was sent to.
+`model.Update` sets the user's `Email` and `EmailVerifiedAt` fields to what it stored, so `SendVerificationLink` sees an unverified user and sends the link to the new address. Links that Laravel sent to the old address stop working, because each link works only while the user still has the address Laravel sent it to.
 
 <a name="testing"></a>
 ## Testing
 
-The skeleton's [`User` factory](factories.md) creates users who have verified their email, so a test of a page for verified users sends its request with [`ActingAs`](authentication.md#testing). The `factories.Unverified` state creates a user who hasn't. To test the link itself, give your application a [mail fake](mail.md#testing), send the link, and request the URL of the `auth.VerificationEmail` that the fake recorded as queued, as the same user:
+The [`User` factory](factories.md) in new applications creates users who have verified their email, and its `factories.Unverified` state creates a user who hasn't. To test a page for verified users, create one of each and send their requests with [`ActingAs`](authentication.md#testing). To test the link itself, give your application a [mail fake](mail.md#testing), ask for a link, and request the URL of the `auth.VerificationEmail` that the fake recorded as queued, as the same user:
 
 ```go
 package feature_test

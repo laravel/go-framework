@@ -16,7 +16,7 @@
 <a name="introduction"></a>
 ## Introduction
 
-[Authentication](authentication.md) tells you who the user is, but being logged in doesn't let a user do everything. In a blog, any user may read a published post, while only its author may edit or delete it. Authorization is how your application decides.
+[Authentication](authentication.md) tells you who the user is, but being logged in doesn't let a user do everything. For example, in a blog, any user may read a published post, while only its author may edit or delete it. Authorization is how your application decides what each user may do.
 
 Laravel keeps each of these rules in an ability. An ability is a function that takes the user and returns `nil` to allow the action, or a denial. You write a policy as plain functions that build abilities from the records they're about, and check them in your handlers:
 
@@ -62,7 +62,7 @@ Name each function after the action and the record, such as `ViewPost`, `CreateP
 <a name="denying-with-a-message"></a>
 ### Denying with a message
 
-To tell the user why, return a denial of your own:
+A plain "This action is unauthorized." doesn't tell the user what went wrong. To tell them why they can't act, return a denial of your own with `auth.Deny`:
 
 ```go
 func UpdatePost(post *models.Post) auth.Ability[models.User] {
@@ -76,14 +76,14 @@ func UpdatePost(post *models.Post) auth.Ability[models.User] {
 }
 ```
 
-The response a denied user gets depends on the function:
+Each denial function gives the denied user a different response. Choose the function that fits what the user should see:
 
 | Function | What a denied user gets |
 | --- | --- |
 | `auth.Allow(false)` | A `403` with "This action is unauthorized." |
 | `auth.Deny("...")` | A `403` with the message. |
 | `auth.DenyAsNotFound()` | A `404`, as if the record didn't exist. |
-| `auth.DenyWithStatus(401)` | The status, with the status's own message. |
+| `auth.DenyWithStatus(401)` | The given status and its standard message, such as "Unauthorized". |
 
 Use `DenyAsNotFound` to hide records from users who shouldn't know they exist, such as another team's projects.
 
@@ -151,7 +151,7 @@ The wrapper runs before the ability it wraps. It may return `nil` to allow the a
 <a name="abilities-that-query-the-database"></a>
 ### Abilities that query the database
 
-Some decisions need a query. Take the context as the policy function's first argument, and run the query with it. This ability lets authors delete a post only until someone comments on it:
+Sometimes an ability needs to look something up before it decides. For example, you may want authors to delete a post only until someone comments on it. Take the context as the policy function's first argument, and run the query with it:
 
 ```go
 import (
@@ -187,7 +187,7 @@ A handler passes `r`, as in `policies.DeletePost(r, &post)`. An error that isn't
 <a name="checking-abilities"></a>
 ## Checking abilities
 
-Once you've written a policy, check it in the handler before you act. `auth.Authorize` returns `nil` when the logged-in user may act, and the denial otherwise. `auth.Can` reports whether the user may act, so you can decide what happens next yourself:
+Once you've written a policy, check its abilities in your handlers before they act. `auth.Authorize` returns `nil` when the logged-in user may act, and the denial otherwise. `auth.Can` returns a `bool` saying whether the user may act, so you can decide what happens next yourself. In this example, only a user who may update the post sees its edit page, and the post's page tells the frontend whether to show a **Delete** button:
 
 ```go
 package posts
