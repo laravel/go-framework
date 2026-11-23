@@ -32,9 +32,9 @@
 <a name="introduction"></a>
 ## Introduction
 
-Most pages need more than fixed HTML. An orders page lists the signed-in user's orders, a sign-up form shows the errors from its last submission, and every page shares the same header and footer. Laravel's [views](views.md) are written with Go's own [`html/template`](https://pkg.go.dev/html/template), which escapes every value for the place it appears. It has layouts, named blocks, `if` and `range`, and Laravel adds functions for the work most pages share.
+Most pages need more than fixed HTML. For example, an orders page lists the logged-in user's orders, a sign-up form shows the errors from its last submission, and every page shares the same header and footer. Laravel's [views](views.md) are written with Go's own [`html/template`](https://pkg.go.dev/html/template) package, which escapes every value for the place it appears. The package gives you layouts, named blocks, conditions, and loops, and Laravel adds functions for the work most pages share, such as links, forms, and assets.
 
-This page covers what you'll use day to day. For the rest of the syntax, see the [`text/template`](https://pkg.go.dev/text/template) package's documentation, which `html/template` shares.
+This page covers what you'll use day to day. For the rest of the syntax, check out the documentation of the [`text/template`](https://pkg.go.dev/text/template) package, whose syntax `html/template` shares.
 
 A view is an `.html` file in `resources/views`. Its name is its path without the extension, with dots for slashes, so `resources/views/posts/show.html` is `posts.show`. The handler gives it one value, which the view calls `.`:
 
@@ -61,9 +61,9 @@ To display a value, write it between double braces. `.` is the data the handler 
 <p>You have {{len .Orders}} orders, placed since {{.User.CreatedAt.Format "January 2, 2006"}}.</p>
 ```
 
-A function takes its arguments after its name, separated by spaces, and parentheses group a call inside another, as in `{{len (index .Orders 0).Items}}`. A method that returns a value and an error fails the render when the error isn't nil.
+A function takes its arguments after its name, separated by spaces, and parentheses group a call inside another call, as in `{{len (index .Orders 0).Items}}`. If a method returns a value and an error, the render fails when the error isn't nil.
 
-An attribute's value goes between quotes, as in HTML:
+You may also display values inside HTML attributes, such as an image's URL or its alt text. Quote the attribute's value as you would in plain HTML:
 
 ```html
 <img src="{{.User.AvatarURL}}" alt="{{.User.Name}}">
@@ -72,7 +72,9 @@ An attribute's value goes between quotes, as in HTML:
 <a name="escaping"></a>
 ### Escaping
 
-Every value is escaped for where it appears, so a comment that contains a `<script>` tag shows as text and never runs, and a `javascript:` link that a user typed renders as `#ZgotmplZ`, which goes nowhere. A value in a `style` attribute is checked too, so a user can't add a background image of their own. To display HTML you trust as it is, such as the output of your own Markdown renderer, [pass it as markup](views.md#passing-markup).
+Every value is escaped for the place it appears. For example, a comment that contains a `<script>` tag shows as text and never runs. A `javascript:` link that a user typed renders as `#ZgotmplZ`, which goes nowhere, and a value in a `style` attribute can't add a background image of the user's choosing.
+
+To display HTML that you trust as it is, such as the output of your own Markdown renderer, check out the views guide's section on [passing markup](views.md#passing-markup).
 
 <a name="passing-data-to-scripts"></a>
 ### Passing data to scripts
@@ -94,14 +96,14 @@ For an attribute that holds JavaScript, such as Alpine's `x-data`, encode the va
 <a name="comments"></a>
 ### Comments
 
-`html/template` drops every HTML comment from a view, so `<!-- ... -->` never reaches the browser. For notes about the view itself, write a template comment:
+`html/template` removes every HTML comment from a view, so `<!-- ... -->` never reaches the browser. When you want to leave a note for whoever edits the view next, write a template comment instead:
 
 ```html
 {{/* The public page of a published post. */}}
 <h1>{{.Title}}</h1>
 ```
 
-A mail view that needs Outlook's conditional comments writes them with [`mso`](mail.md#outlook).
+If a mail view needs Outlook's conditional comments, write them with the [`mso`](mail.md#outlook) function.
 
 <a name="control-structures"></a>
 ## Control structures
@@ -109,7 +111,7 @@ A mail view that needs Outlook's conditional comments writes them with [`mso`](m
 <a name="if-statements"></a>
 ### If statements
 
-`if`, `else if`, and `else` choose what to render. `eq`, `ne`, `lt`, `le`, `gt`, and `ge` compare, and `and`, `or`, and `not` combine:
+Most pages show something different depending on their data, such as a message for a customer who hasn't ordered anything yet. Use `if`, `else if`, and `else` to choose what to render. Comparisons are functions, so write `eq`, `ne`, `lt`, `le`, `gt`, or `ge` before the two values, and combine conditions with `and`, `or`, and `not`:
 
 ```html
 {{if eq (len .Orders) 1}}
@@ -121,7 +123,7 @@ A mail view that needs Outlook's conditional comments writes them with [`mso`](m
 {{end}}
 ```
 
-An empty value is false, so `{{if .Orders}}` checks for any orders, and `{{if .Notes}}` for notes that aren't empty.
+An empty value counts as false, so `{{if .Orders}}` checks whether there are any orders, and `{{if .Notes}}` checks whether the notes aren't empty.
 
 To render something only in one environment, such as an analytics script in production, compare the application's [environment](configuration.md) from `config`:
 
@@ -134,7 +136,7 @@ To render something only in one environment, such as an analytics script in prod
 <a name="loops"></a>
 ### Loops
 
-`range` loops over a slice, a map, or a number. Inside it, `.` is the item, and `$` is still the view's data. `else` renders when there's nothing to loop over:
+To render a list, loop over a slice, a map, or a number with `range`. Inside the loop, `.` is the current item, and `$` is still the view's data. You may name the index and the item, as in `$i, $user`, and add an `else` that renders when there's nothing to loop over:
 
 ```html
 <ul>
@@ -149,7 +151,7 @@ To render something only in one environment, such as an analytics script in prod
 <a name="setting-variables"></a>
 ### Setting variables
 
-To name a value you use more than once, assign it to a variable. `with` does the same for one value, and skips its body when the value is empty:
+When you use a value more than once, such as an order total, assign it to a variable with `:=`. `with` sets `.` to one value for its body instead, and skips the body when that value is empty:
 
 ```html
 {{$total := orderTotal .Orders}}
@@ -184,7 +186,7 @@ Most pages share the same structure, such as a header, a navigation bar, and a f
 </html>
 ```
 
-A page renders the layout, and defines its own `content`:
+Each page then renders the layout with `template`, and fills the layout's `content` block with `define`:
 
 ```html
 <!-- resources/views/users/index.html -->
@@ -200,28 +202,28 @@ A page renders the layout, and defines its own `content`:
 {{end}}
 ```
 
-Each view renders from a set of its own, made of the view's file and the files it includes. So the `content` that `users.index` defines never shows in another page, and a page that defines no `content` keeps the layout's.
+Laravel parses each view together with the files it includes, so the `content` that `users.index` defines never shows up in another page. If a page doesn't define a block, the page keeps the layout's default content for that block.
 
 `head` renders the page's `<title>` through your application's title template, as in `Users · Laravel`, along with the description and social tags that the page's [head metadata](head.md) sets. The handler sets the title with `head.Merge(r, head.Head{Title: "Users"})`.
 
-A page may set its own title by giving `head` one, as in `{{head "Users"}}`. `head` writes its tags where it's called, and the layout renders its `<head>` before the page's `content`, so a call inside `content` lands in the body. Wrap the layout's `head` in a block:
+A page may also set its own title by passing one to `head`, as in `{{head "Users"}}`. `head` writes its tags where you call it, so a call inside the page's `content` block would put the tags in the `<body>`. To let pages set the title, wrap the layout's `head` call in a block of its own:
 
 ```html
 {{block "head" .}}{{head}}{{end}}
 ```
 
-Then the page defines the block, and may build the title from its data:
+Then a page defines the `head` block, and may build the title from its data:
 
 ```html
 {{define "head"}}{{head (print "Orders for " .Customer.Name)}}{{end}}
 ```
 
-A layout may extend another layout. An `admin/layout.html` renders `layout` and defines `content` as its menu and a `{{block "admin" .}}{{end}}`, which its pages fill.
+A layout may extend another layout. For example, `resources/views/admin/layout.html` might render `layout` and define `content` as the admin menu followed by `{{block "admin" .}}{{end}}`. Each admin page then renders `admin.layout` and fills the `admin` block.
 
 <a name="named-slots"></a>
 ### Named slots
 
-Some layouts have more than one place for a page to fill, such as a sidebar beside the content. Give each its own `block`, with the default inside it:
+Sometimes you'll want a page to fill more than one place in a layout, such as a sidebar beside the content. Give each place its own `block`, and put the default content inside the block:
 
 ```html
 <aside>
@@ -232,7 +234,7 @@ Some layouts have more than one place for a page to fill, such as a sidebar besi
 </main>
 ```
 
-A page fills the blocks it needs, and keeps the defaults of the rest:
+A page defines only the blocks it needs to change, and the layout's defaults fill the others:
 
 ```html
 {{template "layout" .}}
@@ -245,7 +247,7 @@ A page fills the blocks it needs, and keeps the defaults of the rest:
 <a name="including-views"></a>
 ### Including views
 
-To include one view in another, name it with `template`, and give it the data it needs:
+Some markup repeats within a page, such as a card for each post in a list. To include one view in another, name the view with `template`, and pass it the data it needs:
 
 ```html
 {{range .Posts}}
@@ -253,12 +255,16 @@ To include one view in another, name it with `template`, and give it the data it
 {{end}}
 ```
 
-`template` passes one value. To pass several, build a map with `dict`, which takes names and values in pairs: `{{template "posts.card" (dict "Post" . "Compact" true)}}`.
+`template` passes one value. To pass several values, build a map with `dict`, which takes names and values in pairs:
+
+```html
+{{template "posts.card" (dict "Post" . "Compact" true)}}
+```
 
 <a name="components"></a>
 ## Components
 
-Most applications repeat small pieces of markup, such as buttons and cards, across many pages. Write each piece once as a view, and include it wherever you need it. A component that wraps other markup takes it as one of its values:
+Most applications repeat small pieces of markup, such as buttons and cards, across many pages. Write each piece once as a view in `resources/views/components`, and include it wherever you need it. A component that wraps other markup, such as a card around its content, takes that markup as one of its values:
 
 ```html
 <!-- resources/views/components/card.html -->
@@ -269,7 +275,7 @@ Most applications repeat small pieces of markup, such as buttons and cards, acro
 </section>
 ```
 
-A view can't pass markup inline, so the page writes each card's content as a block of its own, and `render` turns the block into the value the card shows. The block reads the data that `render` gives it, here the page's:
+A view can't write the card's content inside the `template` call. Instead, the page writes each card's content as a block of its own, and `render` turns the block into HTML for the card to show. The block reads the data that you pass to `render`, which is the page's own data in this example:
 
 ```html
 {{template "components.card" (dict "Title" "Orders" "Content" (render "orders" .))}}
@@ -279,12 +285,12 @@ A view can't pass markup inline, so the page writes each card's content as a blo
 {{define "invoices"}}<p>{{len .Invoices}} unpaid</p>{{end}}
 ```
 
-`render` escapes the block's values as it renders them, so the card shows the result as it is.
+`render` escapes the block's values as it renders the block, so the card displays the HTML that `render` returns without escaping it again.
 
 <a name="component-attributes"></a>
 ### Component attributes
 
-A component often needs to accept extra HTML attributes, such as a class or a `data-` attribute. Take them as a map, and write them on the component's element with `merge`, which adds the component's defaults. A given `class` or `style` adds to its default, and any other given attribute replaces its default:
+A component often needs to accept extra HTML attributes, such as a class or a `data-` attribute. Take the attributes as a map, and write them on the component's element with `merge`, which adds the component's defaults. A `class` or `style` that the page passes adds to the default, and any other attribute the page passes replaces the default:
 
 ```html
 <!-- resources/views/components/button.html -->
@@ -300,12 +306,12 @@ A component often needs to accept extra HTML attributes, such as a class or a `d
 <button class="btn mr-2" data-order="42" disabled type="submit">Ship order</button>
 ```
 
-`true` writes the bare name, as in `disabled`, and `false` leaves the attribute out. The attributes are escaped like any other value.
+A value of `true` writes the bare name, as in `disabled`, and `false` leaves the attribute out. `merge` escapes each attribute's value, as `{{...}}` does.
 
 <a name="laravels-helpers"></a>
 ## Laravel's helpers
 
-Laravel gives every view functions for the work most pages share, such as loading assets, linking to routes, and protecting forms. Each reads what it needs, such as the current request, from the render, so you call it without passing anything along:
+Laravel gives every view functions for the work most pages share, such as loading assets, linking to routes, and protecting forms. Each helper reads what it needs, such as the current request, from the render, so you don't pass the request along yourself:
 
 | Helper | What it returns |
 | --- | --- |
@@ -318,7 +324,7 @@ Laravel gives every view functions for the work most pages share, such as loadin
 | `{{methodField "PUT"}}` | The hidden `_method` field that makes a form's POST act as `PUT` |
 | `{{old "title"}}`, `{{old "title" .Post.Title}}` | The value the user submitted before a failed validation, or a default |
 | `{{selected "rating" 3 .Book.Rating}}` | Whether an option is the field's choice, from old input or the current value |
-| `{{checked "tags" "go" .Post.Tags}}` | Whether a checkbox or radio button is checked, the same way |
+| `{{checked "tags" "go" .Post.Tags}}` | Whether a checkbox or radio button is checked, from old input or the current value |
 | `{{error "title"}}` | The field's first validation error, or `""` |
 | `{{errors}}` | Every field's validation errors, in the order the form declares its fields |
 | `{{session "status"}}` | A value from the session, or nothing |
@@ -333,12 +339,14 @@ Laravel gives every view functions for the work most pages share, such as loadin
 | `{{dict "Title" "Orders"}}`, `{{render "orders" .}}`, `{{merge ...}}` | A map, a block's HTML, and a component's attributes, for [components](#components) |
 | `{{json .Chart}}` | The value as JSON |
 
-The helpers work in views that `web.View` renders, and that [`view.Render`](views.md#rendering-a-view-to-a-string) renders with a request. A [mail view](mail.md#mail-views), or a view that a job or a command renders, has no request, so the helpers that read it fail the render there: `csrfField`, `csrfToken`, `old`, `selected`, `checked`, `error`, `errors`, `session`, `auth`, `guest`, `can`, `cannot`, and `head`. `user` returns nothing there. `vite`, `viteAsset`, and `vendorAsset` need only the application, so they work there. `route` and `url` still work there, with URLs rooted at `APP_URL`.
+Every helper works in views that `web.View` renders, and in views that [`view.Render`](views.md#rendering-a-view-to-a-string) renders with a request. A [mail view](mail.md#mail-views), or a view that a job or a command renders, has no request. There, these helpers fail the render: `csrfField`, `csrfToken`, `old`, `selected`, `checked`, `error`, `errors`, `session`, `auth`, `guest`, `can`, `cannot`, and `head`.
+
+The other helpers still work without a request. `user` returns nothing, `route` and `url` build URLs that start with `APP_URL`, and `vite`, `viteAsset`, and `vendorAsset` need only the application.
 
 <a name="assets-with-vite"></a>
 ### Assets with Vite
 
-`vite` writes the `<script>` and `<link>` tags for your [Vite](vite.md) entry points, and `viteAsset` returns the URL of an image or font that Vite versioned:
+Your layout loads its scripts and styles through [Vite](vite.md). `vite` writes the `<script>` and `<link>` tags for your entry points, and `viteAsset` returns the URL of an image or font that Vite versioned:
 
 ```html
 <head>
@@ -348,24 +356,26 @@ The helpers work in views that `web.View` renders, and that [`view.Render`](view
 <img src="{{viteAsset "resources/images/logo.png"}}" alt="Acme">
 ```
 
-[Asset bundling](vite.md) covers running Vite, listing entry points, and the files `viteAsset` can find.
+To learn how to run Vite, list your entry points, and choose the files `viteAsset` can find, check out the [asset bundling guide](vite.md).
 
 <a name="urls"></a>
 ### URLs
 
-`route` builds a URL to a [named route](routing.md#named-routes), on the host the request arrived at. Give the parameters as names and values in pairs. A parameter that isn't in the route's path goes in the query string:
+Writing URLs by hand means editing every view when a route's path changes. Instead, build the URL to a [named route](routing.md#named-routes) with `route`, which uses the host that the request arrived at. Give the route's parameters as names and values in pairs. A parameter that isn't in the route's path goes in the query string:
 
 ```html
 <a href="{{route "posts.show" "post" .ID}}">{{.Title}}</a>
 <a href="{{route "posts.index" "page" 2}}">Next page</a>
 ```
 
-A route that doesn't exist, or a parameter that's missing, fails the render, so a broken link shows up as an error rather than a dead link.
+If the route doesn't exist or a parameter is missing, the render fails, so a broken link shows up as an error in your tests rather than as a dead link on your site.
+
+For a path that has no route name, such as a page that `route.View` registers, `url` builds the full URL, as in `{{url "/about"}}`.
 
 <a name="forms-and-csrf"></a>
 ### Forms and CSRF
 
-Each form that posts to your application includes the [CSRF](csrf.md) token, which `csrfField` writes for you. HTML forms can only send `GET` and `POST`, so a form that updates or deletes adds `methodField`:
+Each form that posts to your application must include the [CSRF](csrf.md) token, and `csrfField` writes the hidden field that holds it. HTML forms can only send `GET` and `POST`, so a form that updates or deletes a record also adds `methodField` with the method the route expects:
 
 ```html
 <form method="POST" action="{{route "posts.update" "post" .ID}}">
@@ -378,7 +388,7 @@ Each form that posts to your application includes the [CSRF](csrf.md) token, whi
 <a name="validation-errors-and-old-input"></a>
 ### Validation errors and old input
 
-After a form fails [validation](validation.md), Laravel sends the user back to it, and the page shows what went wrong and what they typed:
+After a form fails [validation](validation.md), Laravel redirects the user back to the form. `error` returns a field's first message, and `old` returns what the user typed, so the page can show both:
 
 ```html
 <label for="title">Title</label>
@@ -389,7 +399,7 @@ After a form fails [validation](validation.md), Laravel sends the user back to i
 
 Name a nested field with dots, as in `{{old "address.city"}}`. `old` never returns password fields.
 
-An edit form starts with the record's current values. Give `old` the value as its default, whatever its type, and it shows the value until the form is submitted. A number shows as text, and a `nil` pointer shows nothing. After a failed submission, the field shows what the user typed, and a field the user emptied stays empty:
+An edit form starts with the record's current values. Pass the current value to `old` as its default, whatever its type, and the field shows that value until the user submits the form. A number shows as text, and a `nil` pointer shows nothing. After a failed submission, the field shows what the user typed, and a field the user emptied stays empty:
 
 ```html
 <input name="title" value="{{old "title" .Book.Title}}">
@@ -397,7 +407,7 @@ An edit form starts with the record's current values. Give `old` the value as it
 <textarea name="notes">{{old "notes" .Book.Notes}}</textarea>
 ```
 
-For a select, `selected` reports whether an option is the field's choice: what the user submitted, or else the current value. For checkboxes and radio buttons, `checked` does the same. Values match when they display the same, so the number `3` matches the submitted text `"3"`, and a list, such as a post's tags, matches any of its items:
+Select menus and checkboxes need a little more, because each option decides on its own whether it's chosen. For a select menu, `selected` reports whether an option is the field's choice, from what the user submitted or else from the current value. For checkboxes and radio buttons, `checked` reports whether the box is checked, from the same two sources. Values match when they display as the same text, so the number `3` matches the submitted text `"3"`, and a list, such as a post's tags, matches any of its items:
 
 ```html
 <select name="rating">
@@ -428,12 +438,12 @@ To list every message above the form, loop over `errors`. It lists the fields in
 {{end}}
 ```
 
-For a form whose errors go in a [named bag](validation.md#pages-with-several-forms), pass the bag's name last: `{{error "email" "login"}}` and `{{errors "login"}}`. To show a form's errors without a redirect, such as for a form that htmx swaps in place, see [Rendering fragments](views.md#rendering-fragments).
+If a page has [several forms](validation.md#pages-with-several-forms) whose errors go in named bags, pass the bag's name last, as in `{{error "email" "login"}}` and `{{errors "login"}}`. To learn how to show a form's errors without a redirect, such as for a form that htmx swaps in place, check out the views guide's section on [rendering fragments](views.md#rendering-fragments).
 
 <a name="users-and-abilities"></a>
 ### Users and abilities
 
-Most layouts show something different to a logged-in user, such as their name and a **Log out** button in place of **Log in**. `auth` reports a logged-in user, and `guest` a guest. `user` returns the user, so `with` shows it only when there is one:
+Most layouts show something different to a logged-in user, such as their name in place of a **Log in** link. `auth` reports whether a user is logged in, and `guest` reports whether the visitor is a guest. `user` returns the logged-in user, or nothing for a guest, so `with` shows the user's name only when there is a user:
 
 ```html
 <nav>
@@ -445,7 +455,7 @@ Most layouts show something different to a logged-in user, such as their name an
 </nav>
 ```
 
-To show a link only to users who may follow it, such as **Edit** on a post its author is reading, give `can` an [ability](authorization.md). `cannot` does the opposite. A view can only call the functions you give it, so add your policies to `ViewFuncs` in `bootstrap/app.go`, as [Functions of your own](#functions-of-your-own) shows. A view's values aren't pointers, so take the post as a value and pass its address on:
+Some links make sense only to users who may follow them, such as **Edit** on a post that its author is reading. To show a link only to those users, pass an [ability](authorization.md) to `can`, and `cannot` does the opposite. A view can only call the functions you give it, so add your policies to `ViewFuncs` in `bootstrap/app.go`, as the section on [functions of your own](#functions-of-your-own) shows. A view's values aren't pointers, so take the post as a value and pass its address to the policy:
 
 ```go
 "updatePost": func(post models.Post) auth.Ability[models.User] { return policies.UpdatePost(&post) },
@@ -460,23 +470,26 @@ To show a link only to users who may follow it, such as **Edit** on a post its a
 {{end}}
 ```
 
-`can` checks the ability as `auth.Can` does in a handler, so your handler doesn't need to work out what each post's user may do. A hidden link doesn't protect anything, so the handler for the action still calls [`auth.Authorize`](authorization.md#checking-abilities).
+`can` checks the ability as `auth.Can` does in a handler, so your handler doesn't need to work out which posts the user may edit.
+
+> [!WARNING]
+> Hiding a link doesn't protect the action behind it. The handler for the action must still call [`auth.Authorize`](authorization.md#checking-abilities).
 
 <a name="session-data"></a>
 ### Session data
 
-`session` reads a value from the session, such as a status message that a redirect [flashed](responses.md#redirecting-with-flashed-session-data). It returns nothing when the session has no value, so `with` skips its body:
+After a form saves, you'll often show a status message that the redirect [flashed](responses.md#redirecting-with-flashed-session-data) to the session. `session` reads a value from the session, and returns nothing when the session has no such value, so `with` skips its body:
 
 ```html
 {{with session "status"}}<div class="alert">{{.}}</div>{{end}}
 ```
 
-`csrfField`, `old`, `selected`, `checked`, `error`, and `session` need a session, so they render nothing, or return nothing, on routes outside the `web` group.
+`csrfField`, `old`, `selected`, `checked`, `error`, and `session` need a session. On routes outside the `web` middleware group, they render or return nothing.
 
 <a name="formatting-values"></a>
 ## Formatting values
 
-Other template languages have filters, such as one that capitalizes a title. In a view, a function does that job, and Laravel gives every view the ones most pages need. A function that takes options takes the value last, so you may pass the value through a pipeline with `|`, as in `{{.Price | round 2}}`:
+Values often need formatting before they reach the page, such as a date in your customer's format or a name in title case. Laravel gives every view the formatting functions most pages need. A function that takes options takes the value last, so you may also pass the value through a pipeline with `|`, as in `{{.Price | round 2}}`:
 
 ```html
 <tr>
@@ -498,12 +511,12 @@ Other template languages have filters, such as one that capitalizes a title. In 
 | `default` | A fallback for an empty value, such as `""`, `0`, `nil`, or a zero `time.Time`: `{{.Bio \| default "No bio yet."}}`. |
 | `round` | A number rounded to whole numbers, or to the decimals you give: `{{round 2 .Average}}`. A [`numeric.Decimal`](database.md#dates-times-and-decimals) rounds exactly and keeps those decimals, so `{{round 2 .Price}}` of `19.5` is `19.50`. |
 
-`date` and `forHumans` render nothing for a nil `*time.Time`, so a nullable column such as `PublishedAt` needs no `if`.
+`date` and `forHumans` render nothing for a nil `*time.Time`, so a nullable column such as `PublishedAt` doesn't need an `if` around it.
 
 <a name="working-with-lists"></a>
 ### Working with lists
 
-`len`, `index`, and `slice` come with `html/template`. Laravel adds these list functions to every view:
+A page often needs a list in a different shape than your handler loaded it, such as orders grouped by their status. `len`, `index`, and `slice` come with `html/template`, and Laravel adds these list functions to every view:
 
 | Function | Result |
 | --- | --- |
@@ -518,7 +531,9 @@ Other template languages have filters, such as one that capitalizes a title. In 
 | `sum`, `min`, `max` | The total, smallest, or largest of the numbers, or of a field: `{{sum "Total" .Orders}}`. |
 | `seq` | The numbers from 1 to a last one, or from a first to a last: `{{range seq 1 5}}`. |
 
-A field may name a field of a field, such as `Author.Name`, and a key of a map. Money kept as [`numeric.Decimal`](database.md#dates-times-and-decimals) works in each of them: `sum` adds Decimals exactly, `sort`, `min`, and `max` compare them as numbers, and `unique` and `groupBy` treat `8.25` and `8.250` as one value. `sum` returns a Decimal even for an empty list, so a [function of your own](#functions-of-your-own) that formats a Decimal also works for a month without orders. `min` and `max` of an empty list return nothing, for `default` or `with` to handle. Here's an orders page that groups orders by their status and shows each group's total:
+A field may name a nested field, such as `Author.Name`, or a key of a map. Money kept as [`numeric.Decimal`](database.md#dates-times-and-decimals) works with each function, so `sum` adds amounts exactly, and `sort`, `min`, and `max` compare them as numbers. `min` and `max` of an empty list return nothing, so pair them with `default` or `with`.
+
+For example, this orders page groups the orders by their status and shows each group's total:
 
 ```html
 {{range groupBy "Status" .Orders}}
@@ -533,7 +548,7 @@ A field may name a field of a field, such as `Author.Name`, and a key of a map. 
 <a name="more-formatting-functions"></a>
 ### More formatting functions
 
-The `str`, `number`, and `date` packages have more functions than every view gets, such as `str.Slug`, `str.Limit`, and `number.Cents`. To use one in your views, add it to `ViewFuncs` in `bootstrap/app.go`. A generic function needs its type in brackets:
+The `str`, `number`, and `date` packages have more functions than every view gets, such as `str.Limit` for shortening a description and `number.Cents` for showing an amount of money. To use one in your views, add it to `ViewFuncs` in `bootstrap/app.go`. A generic function needs its type in brackets, as in `number.Cents[int64]`:
 
 ```go
 ViewFuncs: func(ctx context.Context) template.FuncMap {
@@ -551,12 +566,12 @@ ViewFuncs: func(ctx context.Context) template.FuncMap {
 <td>{{cents .TotalCents "USD"}}</td>
 ```
 
-For the rest of the functions you may add, such as `str.Excerpt` and `number.FileSize`, see [Strings, numbers, and dates](strings.md).
+To find the other functions you may add, such as `str.Excerpt` and `number.FileSize`, check out the [strings, numbers, and dates guide](strings.md).
 
 <a name="functions-of-your-own"></a>
 ## Functions of your own
 
-A helper of your own, such as one that names an order's status for your customers, is an ordinary function that you add to `ViewFuncs`. `ViewFuncs` receives `ctx`, the context of each render, so a function that needs the request or the application reads it from there, as Laravel's helpers do. Data a [middleware put on the context](views.md#sharing-data-with-all-views) is there too:
+Sometimes your views need a helper that only your application has, such as one that names an order's status for your customers. A helper is an ordinary Go function that you add to the `ViewFuncs` option in `bootstrap/app.go`. `ViewFuncs` receives `ctx`, the context of each render, so a function that needs the request or the application reads it from `ctx`, as Laravel's helpers do. Data that a [middleware put on the context](views.md#sharing-data-with-all-views) is in `ctx`, too:
 
 ```go
 // bootstrap/app.go
@@ -573,9 +588,9 @@ ViewFuncs: func(ctx context.Context) template.FuncMap {
 {{with team}}<span>{{.Name}}</span>{{end}}
 ```
 
-A function of yours with the same name as one of Laravel's replaces it in your views.
+If your function has the same name as one of Laravel's helpers, your views use your function instead.
 
-Templates pass a value to a function as it is, without converting it. A function that takes a `string` fails on a named string type, such as a `Status` of `type Status string`, with "wrong type for value; expected string". Take `any` and format the value with `fmt.Sprint`, or take your own type:
+A view passes each value to a function as it is, without converting it. So a function that takes a `string` fails on a named string type, such as `type Status string`, with the error "wrong type for value; expected string". To accept such values, take `any` and format the value with `fmt.Sprint`, or take your own type:
 
 ```go
 "title": func(value any) string { return str.Headline(fmt.Sprint(value)) },
@@ -584,12 +599,14 @@ Templates pass a value to a function as it is, without converting it. A function
 <a name="catching-mistakes"></a>
 ## Catching mistakes
 
-Laravel parses every view when the application starts, so a view that doesn't parse, or that calls a function no one defined, stops the application with an error that names the file. A field or a view name that doesn't exist, such as `{{.Titel}}`, parses fine and fails only when that line renders, as a `500` with the view's name and line. Mistakes in a branch that rarely runs, such as an `{{if .Refunded}}`, can wait a long time to show up, so give each view a [test](views.md#testing-views) that renders it with each branch it has.
+Laravel parses every view when the application starts. A view that doesn't parse, or that calls a function no one defined, stops the application with an error that names the file.
+
+A misspelled field or view name, such as `{{.Titel}}`, parses fine and fails only when that line renders, with a `500` that names the view and the line. A mistake in a branch that rarely runs, such as inside `{{if .Refunded}}`, can wait a long time to show up. To catch it early, give each view a [test](views.md#testing-views) that renders each of its branches.
 
 <a name="dumping-values"></a>
 ### Dumping values
 
-When a view doesn't show what you expect, look at the data it has. `dump` renders a value in Go syntax, inside a `<pre>`, with each field on a line of its own. It shows what a pointer points to, so a nullable column reads `&"Pays by ACH"` and the logged-in user from `{{dump user}}` shows its fields:
+When a view doesn't show what you expect, look at the data it has. `dump` renders a value in Go syntax inside a `<pre>` element, and puts each field on a line of its own. For a pointer, `dump` shows the value it points to, so a nullable column reads `&"Pays by ACH"`, and `{{dump user}}` shows the logged-in user's fields:
 
 ```html
 {{dump .Invoice.LineItems}}
@@ -606,12 +623,12 @@ When a view doesn't show what you expect, look at the data it has. `dump` render
 }
 ```
 
-`dump` renders only in [debug mode](errors.md#debug-mode), so one you forget in a view never shows in production.
+`dump` renders only in [debug mode](errors.md#debug-mode), so a `dump` call that you forget in a view never shows in production.
 
 <a name="what-isnt-supported"></a>
 ## What isn't supported
 
-Some things that other template languages offer aren't available:
+A few features that you might look for in a template language aren't available in views:
 
 - **Inline content for components.** A component can't wrap markup written in place. Write the content as a block, and pass it with `render`, as [Components](#components) shows.
 - **Views chosen at run time.** `template` takes a name written in the view, not a value, so a view can't pick a component from its data.
