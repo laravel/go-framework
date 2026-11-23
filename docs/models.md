@@ -35,9 +35,9 @@
 <a name="introduction"></a>
 ## Introduction
 
-Nearly every page of an application reads or writes rows, such as the users who sign up and the posts they write. A model is a Go struct that stands for one table. Each field is a column, and each value of the struct is one row. The `model` package reads rows into your structs and writes your structs back. A query returns your own types, so a query for posts returns a `[]Post`.
+Nearly every page of your application reads or writes rows, such as the users who sign up and the posts they write. A model is a Go struct that represents one table. Each field is a column, and each value of the struct is one row. The `model` package reads rows into your structs and writes your structs back, so a query for posts returns a `[]Post`.
 
-Before you start, [configure your database](database.md), and create the model's table in a [migration](migrations.md). Models usually live in a `models` package, one file per model. Here's a `Post` model, which the examples on this page use:
+Before you start, [configure your database](database.md) and create the model's table in a [migration](migrations.md). Models live in your application's `models` package, one file per model. For example, here's a `Post` model for a blog:
 
 ```go
 // models/post.go
@@ -57,9 +57,9 @@ type Post struct {
 }
 ```
 
-A model needs nothing besides its fields: no base type to embed and no methods to write. `Body` and `PublishedAt` are pointers because their columns may be NULL, which reads as `nil`. `db:",default"` marks a column that has a default in the database, as [Database defaults](#database-defaults) explains.
+A model needs nothing besides its fields. You don't embed a base type or write any methods. `Body` and `PublishedAt` are pointers because their columns may be NULL, which Go reads as `nil`. The `db:",default"` tag marks a column that has a default in the database, as the [database defaults](#database-defaults) section explains.
 
-A handler queries the model and uses the rows it gets back. Each function in the `model` package takes a context and runs on the database it carries, so a handler passes the request:
+Once the model exists, your handlers may query it. Each function in the `model` package takes a context and runs on the database that the context carries. A handler's `*web.Request` is a context, so the handler passes `r`:
 
 ```go
 package posts
@@ -85,14 +85,12 @@ func Index(r *web.Request) *web.Response {
 }
 ```
 
-`Get` returns a `[]models.Post`. When no post matches, it's an empty slice, so the JSON is `[]` rather than `null`.
-
-The shorter examples on the rest of this page run in a handler like this one, with the same imports. Examples that name `db.Values` also import `github.com/laravel/go-framework/db`.
+`Get` returns a `[]models.Post`. When no post matches, `Get` returns an empty slice, so the JSON response is `[]` rather than `null`.
 
 <a name="declaring-models"></a>
 ## Declaring models
 
-Each column of a model's table becomes a field, with a Go type you already use. A field may be any type that `database/sql` reads and writes: integers, floats, `bool`, `string`, `[]byte`, `time.Time`, a pointer to one of them for a nullable column, and [a type of your own](database.md#json-columns-and-types-of-your-own) that implements `sql.Scanner` and `driver.Valuer`. A [`db.JSON`](database.md#json-columns-and-types-of-your-own) field, such as `db.JSON[[]string]`, holds a `json` column's value as the Go type you name. A field may also be a [`crypt.Encrypted`](encryption.md#encrypting-model-columns), such as `crypt.Encrypted[string]`, for a column that the database stores encrypted. An embedded struct adds its fields as columns, so several models can share a set of columns.
+Each column of a model's table becomes a field whose type is one you already use in Go. A field may be any type that `database/sql` reads and writes: integers, floats, `bool`, `string`, `[]byte`, `time.Time`, a pointer to one of them for a nullable column, and [a type of your own](database.md#json-columns-and-types-of-your-own) that implements `sql.Scanner` and `driver.Valuer`. A [`db.JSON`](database.md#json-columns-and-types-of-your-own) field, such as `db.JSON[[]string]`, holds a `json` column's value as the Go type you name. A field may also be a [`crypt.Encrypted`](encryption.md#encrypting-model-columns), such as `crypt.Encrypted[string]`, for a column that the database stores encrypted. An embedded struct adds its fields as columns, so several models can share a set of columns.
 
 A model encodes every field when you return it as JSON. Tag a field that must stay on the server `json:"-"`, such as a password hash or an encrypted token. An `Encrypted` field without the tag makes the model fail to encode, so the secret doesn't reach the browser.
 
@@ -131,14 +129,14 @@ The key may be a `string` instead, or a type of your own, such as a UUID type. T
 <a name="timestamps"></a>
 ### Timestamps
 
-When a model has `CreatedAt` and `UpdatedAt` fields, `Create` sets both, and every update sets `UpdatedAt`, so you don't need to set them yourself. The fields may be `time.Time` or `*time.Time`. A create that sets a timestamp itself keeps your value, which lets an import keep the original times.
+When a model has `CreatedAt` and `UpdatedAt` fields, `model.Create` sets both, and every update sets `UpdatedAt`, so you don't need to set them yourself. The fields may be `time.Time` or `*time.Time`. If you set a timestamp before you create the model, Laravel keeps your value, so an import can keep each row's original times.
 
 <a name="database-defaults"></a>
 ### Database defaults
 
-A create writes every column, including fields you left at their zero value, so a post created without a `Body` gets NULL. When a column has a default of its own in the database, such as an order's status that starts as `'draft'`, writing the zero value would replace the default with an empty string.
+`model.Create` writes every column, including fields you left at their zero value, so a post created without a `Body` gets NULL. When a column has a default of its own in the database, such as an order's status that starts as `'draft'`, writing the zero value would replace the default with an empty string.
 
-Tag those fields `db:",default"`. A create leaves the field out of the insert when it's zero, so the database's default applies, and the created model holds the value the database chose:
+Tag those fields `db:",default"`. When a tagged field is zero, `model.Create` leaves the column out of the insert, so the database's default applies, and the created model holds the value that the database chose:
 
 ```go
 type Order struct {
@@ -149,14 +147,14 @@ type Order struct {
 }
 ```
 
-A create that sets the field, such as `Order{Status: "paid"}`, writes it. The tag may follow a column name, as in `db:"state,default"`.
+When you set the field, such as `Order{Status: "paid"}`, `model.Create` writes your value. The tag may follow a column name, as in `db:"state,default"`.
 
-A create can't tell a zero value you chose from a field you left unset, so it never writes `false` or `""` to a field tagged `db:",default"`. When you need to write the zero value, such as an inactive account when the `active` column defaults to true, make the field a pointer. A nil `Active *bool` takes the default, and a pointer to `false` writes `false`.
+`model.Create` can't tell a zero value you chose from a field you left unset, so it never writes `false` or `""` to a field tagged `db:",default"`. When you need to write the zero value, such as an inactive account when the `active` column defaults to true, make the field a pointer. A nil `Active *bool` takes the default, and a pointer to `false` writes `false`.
 
 <a name="values-over-several-columns"></a>
 ### Values over several columns
 
-Some values need more than one column. A price is an amount and a currency, and storing them apart lets the database sum the amounts and index the currency. Declare a struct whose fields are those columns, and tag the model's field that holds it `db:",embed"`:
+Sometimes you need to store one value in more than one column. For example, a price is an amount and a currency, and storing the two apart lets the database sum the amounts and index the currency. Declare a struct whose fields are those columns, and tag the model's field that holds it `db:",embed"`:
 
 ```go
 // models/order.go
@@ -174,7 +172,7 @@ type Order struct {
 
 The columns take the field's column as a prefix, so `Total` reads and writes `total_amount` and `total_currency`, and `Refunded`, whose tag names the column `refund`, reads and writes `refund_amount` and `refund_currency`. To use the struct's columns without a prefix, embed it in the model as an anonymous field, as in `struct { ID int64; Money }`.
 
-One value sets every column, in `model.Create` and in the values of an update, where the field's column names it, and a condition compares every column with `=`:
+You write and compare a `Money` as one value. `model.Create` writes both of its columns, and an update names the value by the field's column, such as `refund`. A `Where` on `total` compares both columns with `=`. To filter, order, or pluck by one of the columns, name that column, such as `total_amount`:
 
 ```go
 order := models.Order{Total: models.Money{Amount: 1500, Currency: "USD"}}
@@ -186,12 +184,12 @@ paid, err := model.Query[models.Order]().Where("total", "=", order.Total).Get(r)
 large, err := model.Query[models.Order]().Where("total_amount", ">", 1000).Get(r)
 ```
 
-Name a single column, such as `total_amount`, to filter, order, or pluck by it. A model returned as JSON holds the value as an object, such as `"total": {"amount": 1500, "currency": "USD"}`. The `db:",embed"` tag works in [`db.Table`](queries.md) queries too, which scan rows into the same structs.
+A model returned as JSON holds the value as an object, such as `"total": {"amount": 1500, "currency": "USD"}`. The `db:",embed"` tag works in [`db.Table`](queries.md) queries too, which scan rows into the same structs.
 
 <a name="retrieving-models"></a>
 ## Retrieving models
 
-Once you've declared a model and created its table, you may retrieve its rows. Start a query with `model.Query`, whose type argument is the model. Every clause of the [query builder](queries.md) that filters or orders rows works on it, so `Where`, `WhereIn`, `Join`, and the rest read the same way here. These methods run the query:
+Once you've declared a model and created its table, you may retrieve its rows. Start a query with `model.Query`, whose type argument is the model. The [query builder's](queries.md) clauses that filter or order rows, such as `Where`, `WhereIn`, and `Join`, work on a model query as they do on a `db.Table` query. The query doesn't touch the database until you call one of these methods, which run the query and return its rows in different shapes:
 
 | Method | Returns |
 | --- | --- |
@@ -207,7 +205,7 @@ Once you've declared a model and created its table, you may retrieve its rows. S
 | `Sum[V](ctx, column)` | `V`, the column's total, which is 0 when no post matches |
 | `Avg[V](ctx, column)`, `Min[V]`, `Max[V]` | `V`, the column's average, smallest, or largest value |
 
-A `*db.NotFoundError` responds with a 404, so a handler passes it to `web.Fail` like any other error and needs no check of its own:
+A `*db.NotFoundError` responds with a 404. A handler passes the error to `web.Fail` like any other error and needs no check of its own:
 
 ```go
 post, err := model.Query[models.Post]().Where("title", "=", "Hello").First(r)
@@ -218,18 +216,18 @@ if err != nil {
 
 To handle a missing row yourself, such as in code that skips a post someone deleted, check `errors.Is(err, sql.ErrNoRows)`, which matches a `*db.NotFoundError`.
 
-`Pluck` takes the type of the column's values, because Go can't infer it from the column's name:
+`Pluck`, `Value`, and the aggregates take the type of the column's values as a type argument, because Go can't infer the type from the column's name:
 
 ```go
 titles, err := model.Query[models.Post]().OrderBy("title").Pluck[string](r, "title")
 votes, err := model.Query[models.Post]().Where("user_id", "=", user.ID).Sum[int64](r, "votes")
 ```
 
-The average, smallest, and largest value of no posts is NULL. When no post may match, ask for a pointer, such as `Avg[*float64]`, which is then `nil`.
+When no post matches, the database returns NULL for an average, a smallest value, or a largest value. If no post may match, ask for a pointer, such as `Avg[*float64]`, which is then `nil`.
 
-A model query reads every column, so its rows fill the whole struct. To read some of the columns, to total rows by group, or to map them into another type, start with [`db.Table`](queries.md) instead. To filter by another model's rows, use its query as a [subquery](#subqueries).
+A model query reads every column, so its rows fill the whole struct. To read only some of the columns, total rows by group, or map rows into another type, start with [`db.Table`](queries.md) instead. To filter by another model's rows, use that model's query as a [subquery](#subqueries).
 
-A model query with a `Union` orders all of its models together, so name the order after the union. Its columns then name the model's own, without a table. A union compares whole rows, and so does `Distinct`, which PostgreSQL can't do for a `json` column, so give a model that's read this way [`table.JSONB`](schema.md#column-types) columns:
+Sometimes one list combines two sets of posts, such as the popular posts and the drafts. `Union` adds a second model query's rows to the first. Call `Latest` or `OrderBy` after the union, so the order applies to all of the posts together:
 
 ```go
 posts, err := model.Query[models.Post]().
@@ -239,7 +237,7 @@ posts, err := model.Query[models.Post]().
 	Get(r)
 ```
 
-Like the query builder's queries, a model query is a value. Each clause returns a new query, so you may keep one and build several queries from it.
+A model query is a value, like a `db.Table` query. Each clause returns a new query and leaves the one you call it on unchanged, so you may keep a query in a variable and build several queries from it.
 
 <a name="subqueries"></a>
 ### Subqueries
@@ -252,20 +250,20 @@ banned := model.Query[models.User]().Where("banned", "=", true).Select("id")
 posts, err := model.Query[models.Post]().WhereIn("user_id", banned).Get(r)
 ```
 
-The subquery runs inside the outer query, as part of one statement, so the users never load into your application. `Select` checks its columns against the model's fields, as clauses do.
+The subquery runs inside the outer query as part of one statement, so the users never load into your application. `Select` [checks its columns](#column-names-are-checked) against the model's fields, as every other clause does.
 
 <a name="column-names-are-checked"></a>
 ### Column names are checked
 
-A clause names its columns as strings, such as `"votes"`. A model query checks each one against the model's fields when you add the clause, and a column the model doesn't have panics:
+A clause names its columns as strings, such as `"votes"`, so a typo would otherwise reach the database. A model query checks each column against the model's fields when you add the clause, and panics when the model has no such column:
 
 ```text
 model: Post has no column "vots": its columns are id, user_id, title, body, votes, published_at, created_at, updated_at
 ```
 
-A typo is a mistake in your code, so the first test that runs the query finds it. Because a column from a request could panic too, check a sort parameter against the columns you allow before you pass it to a clause.
+A typo is a mistake in your code, so the first test that runs the query finds it. A column name from a request would panic too, so check a sort parameter against the columns you allow before you pass it to a clause.
 
-To filter by another table, join it and name its columns with the table. A column without a table is the model's:
+To filter by another table, join the table and prefix its columns with the table's name. A column without a prefix belongs to the model:
 
 ```go
 posts, err := model.Query[models.Post]().
@@ -279,7 +277,7 @@ The check skips raw SQL, such as `WhereRaw("extract(dow from created_at) = 1")`.
 <a name="comparing-models"></a>
 ### Comparing models
 
-Sometimes you hold two models and need to know whether they're the same row, such as whether a comment's author also wrote the post. `model.Is` takes two pointers to models, so a loaded `belongs_to` or `has_one` [relationship](model-relationships.md) works as it is:
+Sometimes you hold two models and need to know whether they're the same row, such as whether a comment's author also wrote the post. `model.Is` takes two pointers to models. A loaded `belongs_to` or `has_one` [relationship](model-relationships.md) field is already a pointer, so you may pass the field directly:
 
 ```go
 post, err := model.Query[models.Post]().With("user", "comments.user").Find(r, r.PathValue("post"))
@@ -293,7 +291,7 @@ for _, comment := range post.Comments {
 }
 ```
 
-`Is` compares the models' IDs and ignores their other fields, so a model you changed is still the row you read. A model without an ID, or a nil pointer, isn't any row. A model doesn't know which connection it came from, so compare models of the same database. To check a model's values, as a test does, compare the structs with `==` or `cmp.Diff` instead.
+`Is` compares the models' IDs and ignores their other fields, so a model you changed in memory still matches the row you read. `Is` returns false when either pointer is nil or either model has a zero ID. To check a model's values, as a test does, compare the structs with `==` or `cmp.Diff` instead.
 
 <a name="ordering-results"></a>
 ### Ordering results
@@ -364,7 +362,7 @@ posts, err := model.Query[models.Post]().
 <a name="chunking-and-streaming"></a>
 ### Chunking and streaming
 
-Code that cleans up old posts or backfills a column may need to work through tens of thousands of rows, more than you want to hold in memory at once. Read them in pages instead. `ChunkByID` reads the models in pages ordered by their ID, and each page starts after the last ID of the page before, so the loop may change or delete the rows it reads. Code below a handler, such as a function that a [command](console.md) calls, takes the context as its first argument and passes it to each query:
+Code that cleans up old posts or backfills a column may need to work through tens of thousands of rows, more than you want to hold in memory at once. Instead, read the rows in pages. `ChunkByID` reads the models in pages ordered by their ID, and each page starts after the last ID of the page before, so the loop may change or delete the rows it reads. For example, a function that a [command](console.md) calls takes the context as its first argument and passes the context to each query:
 
 ```go
 func DeleteUnvotedPosts(ctx context.Context) error {
@@ -387,9 +385,9 @@ func DeleteUnvotedPosts(ctx context.Context) error {
 
 `LazyByID` reads the same pages and yields one model at a time, as in `for post, err := range unvoted.LazyByID(ctx, 100)`. `ChunkByIDDesc` and `LazyByIDDesc` walk the IDs from highest to lowest, so the newest rows come first.
 
-`Chunk` reads pages in the query's own order, such as the most popular posts first. Each page skips the posts of the pages before it, so a loop that deletes posts, or changes the columns the query filters or orders by, would skip some. Use `ChunkByID` for those. Each of these loads the query's [relationships](model-relationships.md#eager-loading) into every page.
+`Chunk` reads pages in the query's own order, such as the most popular posts first. Each page skips as many posts as the pages before it held. If the loop deletes posts, or changes the columns that the query filters or orders by, later pages would skip some rows, so use `ChunkByID` for that work. `Chunk`, `ChunkByID`, and `LazyByID` load the query's [relationships](model-relationships.md#eager-loading) into every page.
 
-`Cursor` runs one query and yields each model as the database returns it, so it holds only one model at a time. It loads no relationships, and the query stays open until the loop ends, so keep the loop's work short.
+`Cursor` runs one query and yields each model as the database returns it, so your application holds only one model at a time. `Cursor` loads no relationships, and the query stays open until the loop ends, so keep the loop's work short.
 
 <a name="finding-a-model-from-a-route"></a>
 ## Finding a model from a route
@@ -412,13 +410,19 @@ func Show(r *web.Request) *web.Response {
 }
 ```
 
-`FromRoute` parses the parameter to the type of the model's `ID` field. An ID with no row responds with a 404, and so does a parameter that doesn't parse, such as `/posts/hello`. To add conditions, pass the parameter to a query's `Find` method, which parses it the same way. This finds only a published post:
+`FromRoute` parses the parameter to the type of the model's `ID` field. An ID with no row responds with a 404, and so does a parameter that doesn't parse, such as `/posts/hello`.
+
+Sometimes the route should only find some of the posts, such as a public page that shows only published posts. Pass the parameter to a query's `Find` method, which parses the parameter as `FromRoute` does and responds with a 404 when no published post has the ID:
 
 ```go
 post, err := model.Query[models.Post]().Scope(models.Published).Find(r, r.PathValue("post"))
 ```
 
-When you already have the ID, such as a post's `UserID`, pass it to `model.Find`: `model.Find[models.User](r, post.UserID)`.
+When you already have the ID, such as a post's `UserID`, pass the ID to `model.Find`:
+
+```go
+author, err := model.Find[models.User](r, post.UserID)
+```
 
 A blog may link to its posts by slug, such as `/blog/hello-world`, while its admin pages keep using the ID. When `Post` has a `Slug` field, query its column and call `First`, which responds with a 404 when no post has the slug:
 
@@ -426,7 +430,7 @@ A blog may link to its posts by slug, such as `/blog/hello-world`, while its adm
 post, err := model.Query[models.Post]().Where("slug", "=", r.PathValue("post")).First(r)
 ```
 
-In a nested route such as `/users/{user}/posts/{post}`, find the post through the user's [relationship](model-relationships.md#querying-related-models). A request for another user's post then gets a 404, the same as a missing one, so a handler can't show one user's post under another user's URL:
+In a nested route such as `/users/{user}/posts/{post}`, find the post through the user's [relationship](model-relationships.md#querying-related-models). A request for another user's post then gets a 404, as a missing post does, so your application never shows one user's post under another user's URL:
 
 ```go
 func Show(r *web.Request) *web.Response {
@@ -447,7 +451,7 @@ func Show(r *web.Request) *web.Response {
 <a name="creating-models"></a>
 ## Creating models
 
-Applications don't only read rows. They add new ones too, such as the post a user just wrote. `model.Create` inserts a model and sets its fields to the row the database stored. Afterward the model holds its new ID, its [timestamps](#timestamps), and the [database's defaults](#database-defaults):
+Besides reading rows, your application adds new ones, such as a post that a user wrote. `model.Create` inserts a model and sets its fields to the row that the database stored. Afterward, the model holds its new ID, its [timestamps](#timestamps), and the [database's defaults](#database-defaults):
 
 ```go
 post := models.Post{Title: "My first post"}
@@ -458,12 +462,12 @@ if err := model.Create(r, &post); err != nil {
 return web.RedirectRoute("posts.show", "post", post.ID)
 ```
 
-When a write breaks a unique index, such as a second user with an email address that's taken, the error matches `db.IsUniqueViolation(err)`, so a handler can tell the user instead of failing.
+When a write breaks a unique index, such as a second user with an email address that's taken, `db.IsUniqueViolation(err)` returns true for the error. Check it when you'd rather tell the user what went wrong than fail the request.
 
 <a name="taking-values-from-a-form"></a>
 ### Taking values from a form
 
-Most creates take their values from a form, and a request can send fields that your form never showed. A request that sets every field it sends could add `votes=1000`, or make itself an administrator. The struct literal you write decides which columns a request writes. [Validate](validation.md) the input into a form struct of its own, then copy the fields you allow into the model:
+Most creates take their values from a form, and a request can send fields that your form never showed. If your application wrote every field a request sent, a request could add `votes=1000` or make its user an administrator. Instead, the struct literal you write decides which columns a request may set. [Validate](validation.md) the input into a form struct of its own, then copy the fields you allow into the model:
 
 ```go
 package posts
@@ -504,12 +508,12 @@ func Store(r *web.Request) *web.Response {
 }
 ```
 
-A request can't set a column that the handler doesn't copy, such as `votes` here, whatever it sends. Don't validate input into the model struct itself, because then every field is one the request may set.
+Whatever the request sends, it can't set a column that the handler doesn't copy, such as `votes`. Don't validate input into the model struct itself, because then the request may set every field of the model.
 
 <a name="creating-many-models"></a>
 ### Creating many models
 
-Sometimes one action creates several rows, such as an import that adds a few posts at once. `model.CreateMany` creates each model in a slice, as `model.Create` does, in one transaction. If any insert fails, none of the rows stay, and the slice keeps the values it had:
+Sometimes one action creates several rows, such as an import that adds a few posts at once. `model.CreateMany` creates each model in a slice as `model.Create` does, all in one transaction. If any insert fails, none of the rows stay, and the slice keeps the values it had before the call:
 
 ```go
 posts := []models.Post{
@@ -523,9 +527,9 @@ if err := model.CreateMany(r, posts); err != nil {
 // posts[0].ID and posts[1].ID hold the new IDs.
 ```
 
-For thousands of rows, such as in a seeder, `model.InsertMany` writes them with multi-row inserts, which is faster. It doesn't read the rows back, so the models keep a zero ID, and it runs no [hooks](#hooks) and dispatches no [events](#events).
+For thousands of rows, such as in a seeder, `model.InsertMany` is faster, because it writes the rows with multi-row inserts. `InsertMany` doesn't read the rows back, so the models keep a zero ID. It also runs no [hooks](#hooks) and dispatches no [events](#events).
 
-To create a model through a relationship, such as a comment on a post, see [creating related models](model-relationships.md#creating-related-models).
+To learn more about creating a model through a relationship, such as a comment on a post, check out the model relationships guide's section on [creating related models](model-relationships.md#creating-related-models).
 
 <a name="finding-or-creating-models"></a>
 ### Finding or creating models
@@ -543,7 +547,7 @@ type Tag struct {
 }
 ```
 
-`model.FirstOrCreate` returns the first model whose columns equal the first set of values, or creates one from both sets when none does. In this handler, a `StoreTag` form struct has the tag's name, such as `Go Tips`, and its slug, such as `go-tips`:
+`model.FirstOrCreate` takes two sets of values. It returns the first model whose columns equal the first set, and when no row matches, it creates a model from both sets. In this handler, a `StoreTag` form struct holds the tag's name, such as `Go Tips`, and its slug, such as `go-tips`:
 
 ```go
 package tags
@@ -574,9 +578,9 @@ func Store(r *web.Request) *web.Response {
 }
 ```
 
-The first values find the row, and a new row gets both. The second values may be `nil`.
+The slug finds an existing tag, and a new tag gets both the slug and the name. When a new row needs no values beyond the ones that find it, pass `nil` as the second set.
 
-`model.UpdateOrCreate` takes the same arguments. When it finds the row, it updates the row with the second values, as [`model.Update`](#updating-models) does, instead of returning it unchanged:
+`model.UpdateOrCreate` takes the same arguments. When it finds the row, `UpdateOrCreate` writes the second set of values to the row, as [`model.Update`](#updating-models) does, instead of returning the row unchanged:
 
 ```go
 tag, err := model.UpdateOrCreate[models.Tag](r,
@@ -585,12 +589,12 @@ tag, err := model.UpdateOrCreate[models.Tag](r,
 )
 ```
 
-Give the columns that find the row a unique index, such as on `slug`. When two requests add the same tag at once, the index makes the second insert fail, and that call returns the tag the first one created. Without the index, you get two tags.
+Give the columns that find the row a unique index, such as on `slug`. When two requests add the same tag at once, the index makes the second insert fail, and the second call returns the tag that the first call created. Without the index, you get two tags.
 
 <a name="upserts"></a>
 ### Upserts
 
-When you import a batch of rows, such as products from a supplier's feed in a nightly command, some of them may already exist. `model.Upsert` inserts the models in one statement, and updates the rows that already exist. Here's a `Product` model, whose `sku` column has a unique index:
+When you import a batch of rows, such as products from a supplier's feed in a nightly command, some of the products may already exist. `model.Upsert` inserts the models in one statement and updates the rows that already exist. For example, here's a `Product` model whose `sku` column has a unique index:
 
 ```go
 // models/product.go
@@ -604,7 +608,7 @@ type Product struct {
 }
 ```
 
-Pass the models, the columns that identify an existing row, and the columns to update:
+An import command's function passes `Upsert` the products, the columns that identify an existing row, and the columns to update:
 
 ```go
 func ImportProducts(ctx context.Context) error {
@@ -619,14 +623,14 @@ func ImportProducts(ctx context.Context) error {
 }
 ```
 
-`Upsert` inserts a product with a new SKU. For a SKU that exists, it updates `name`, `price`, and `updated_at`, and keeps the rest of the row. The identifying columns need a unique index, such as on `sku`. Without update columns, `Upsert` updates every column but the ID, `created_at`, and the identifying columns.
+`Upsert` inserts a product with a new SKU. For a SKU that exists, `Upsert` updates `name`, `price`, and `updated_at`, and keeps the rest of the row. The identifying columns need a unique index, such as on `sku`. When you pass no update columns, `Upsert` updates every column except the ID, `created_at`, and the identifying columns.
 
 `Upsert` writes the rows without reading them back, so the models you pass keep a zero ID.
 
 <a name="replicating-models"></a>
 ### Replicating models
 
-Sometimes a new row shares most of its columns with a row you already have, such as a billing address that matches the shipping address. `model.Replicate` returns a copy of a model to create, with a zero ID and zero timestamps. Change the fields that differ, then create it:
+Sometimes a new row shares most of its columns with a row you already have, such as a billing address that matches the shipping address. `model.Replicate` returns a copy of a model whose ID and timestamps are zero. Change the fields that differ, then create the copy:
 
 ```go
 billing := model.Replicate(shipping)
@@ -637,17 +641,20 @@ if err := model.Create(r, &billing); err != nil {
 }
 ```
 
-The copy gets its own ID and timestamps when you create it. It holds none of the relationships or counts that `shipping` loaded, since a relationship such as the address's orders belongs to the original row. To leave a column out of the copy, set its field to the zero value, and the new row takes NULL or, for a field tagged `db:",default"`, the column's default:
+The copy gets its own ID and timestamps when you create it. The copy holds none of the relationships or counts that `shipping` loaded, because a relationship such as the address's orders belongs to the original row.
+
+To leave a column out of the copy, such as delivery instructions that only apply to shipping, set its field to the zero value. The new row then gets NULL, or the column's default for a field tagged `db:",default"`:
 
 ```go
-copied := model.Replicate(flight)
-copied.LastFlownAt = nil
+billing := model.Replicate(shipping)
+billing.Kind = "billing"
+billing.Instructions = nil
 ```
 
 <a name="updating-models"></a>
 ## Updating models
 
-When a user edits their post, only the columns they changed need writing. `model.Update` writes the columns you name, along with `updated_at`, then sets those fields on the model to what the database stored. This handler finds the post from the route and changes its title from an `UpdatePost` form, a form struct like `StorePost` above:
+When a user edits their post, your application only needs to write the columns they changed. `model.Update` writes the columns you name, along with `updated_at`, then sets those fields on the model to the values that the database stored. For example, this handler finds the post from the route and changes its title from an `UpdatePost` form struct, which validates the input as `StorePost` does:
 
 ```go
 package posts
@@ -679,9 +686,9 @@ func Update(r *web.Request) *web.Response {
 }
 ```
 
-The model's other fields keep the values they have, including changes you made to the struct and didn't write. When the row is gone, `Update` returns a `*db.NotFoundError`.
+The model's other fields keep their current values, including changes you made to the struct and didn't write. When the row is gone, `Update` returns a `*db.NotFoundError`.
 
-To update many rows without loading them, run `Update` on a query. It sets `updated_at` too, and returns how many rows it changed. This publishes every draft:
+Sometimes you need to change many rows at once, such as publishing every draft. Loading each post only to update it would run a query per post, so call `Update` on a query instead. The query's `Update` sets `updated_at` too, and returns how many rows it changed:
 
 ```go
 published, err := model.Query[models.Post]().
@@ -692,17 +699,17 @@ published, err := model.Query[models.Post]().
 <a name="saving-every-column"></a>
 ### Saving every column
 
-When your code has changed several fields of a model, `model.Save` writes every column but the ID and `created_at`, sets `updated_at`, and reads the stored row back:
+When your code has changed several fields of a model, listing each column in `db.Values` would repeat every change. Instead, `model.Save` writes every column except the ID and `created_at`, sets `updated_at`, and reads the stored row back:
 
 ```go
 published := date.Now(r)
-post.Title = "Laravel for Go"
+post.Title = "Release notes"
 post.PublishedAt = &published
 
 err := model.Save(r, &post)
 ```
 
-`Save` only updates. A model with a zero ID returns an error, so use `model.Create` for a new one.
+`Save` only updates rows. It returns an error for a model with a zero ID, so use `model.Create` for a new model.
 
 <a name="incrementing-a-column"></a>
 ### Incrementing a column
@@ -714,18 +721,18 @@ err := model.Increment(r, &post, "votes", 1)
 err = model.Decrement(r, &post, "votes", 1)
 ```
 
-Both write `updated_at` too, and run [hooks](#hooks) and [events](#events) as `model.Update` does. A query has `Increment` and `Decrement` as well, which change every matching row and return how many they changed:
+`Increment` and `Decrement` write `updated_at` too, and run [hooks](#hooks) and [events](#events) as `model.Update` does. To change every matching row, call `Increment` or `Decrement` on a query, which returns how many rows changed:
 
 ```go
 changed, err := model.Query[models.Post]().Where("user_id", "=", user.ID).Increment(r, "votes", 1)
 ```
 
-They add whole numbers. For another change that SQL computes, such as a float, set the column with `db.Raw`, as in `db.Values{"rating": db.Raw("rating * ?", 1.1)}`.
+`Increment` and `Decrement` add whole numbers. For another change that SQL computes, such as raising a rating by 10%, set the column with `db.Raw`, as in `db.Values{"rating": db.Raw("rating * ?", 1.1)}`.
 
 <a name="reloading-from-the-database"></a>
 ### Reloading from the database
 
-After a query update, or another request, changes a row, the model you hold still has the old values. `model.Refresh` reads the model's row again and replaces the struct with it:
+When a query update or another request changes a row, the model you hold still has the old values. `model.Refresh` reads the model's row again and replaces the struct's fields with the stored values:
 
 ```go
 if err := model.Refresh(r, &post); err != nil {
@@ -736,7 +743,7 @@ if err := model.Refresh(r, &post); err != nil {
 <a name="deleting-models"></a>
 ## Deleting models
 
-When a user deletes a post they wrote, pass the post to `model.Delete`, which deletes its row. When the row is already gone, such as when two requests delete the same post, it returns a `*db.NotFoundError`:
+When a user deletes a post they wrote, pass the post to `model.Delete`, which deletes the post's row. When the row is already gone, such as when two requests delete the same post, `Delete` returns a `*db.NotFoundError`:
 
 ```go
 func Destroy(r *web.Request) *web.Response {
@@ -753,12 +760,16 @@ func Destroy(r *web.Request) *web.Response {
 }
 ```
 
-To delete many rows without loading them, run `Delete` on a query, as in `model.Query[models.Post]().WhereNull("published_at").Delete(r)`. It returns how many rows it deleted.
+To delete many rows without loading them, such as every draft, call `Delete` on a query. The query's `Delete` returns how many rows it deleted:
+
+```go
+deleted, err := model.Query[models.Post]().WhereNull("published_at").Delete(r)
+```
 
 <a name="models-in-transactions"></a>
 ## Models in transactions
 
-Some actions write several rows that must all stay or all go, such as a reader's vote and the post's count of votes. Every function in the `model` package runs on the database its context carries, and inside [`db.Transaction`](database.md#transactions) that's the transaction. Pass the function's context to the writes that belong to it. This handler records a reader's vote, with a `Vote` model that has `ID`, `PostID`, and `CreatedAt` fields, and counts it on the post. If either write fails, neither stays:
+Some actions write several rows that must all stay or all go, such as a reader's vote and the post's count of votes. Every function in the `model` package runs on the database that its context carries. Inside [`db.Transaction`](database.md#transactions), the function's context carries the transaction, so pass that context to the writes that belong to the transaction. For example, this handler records a reader's vote with a `Vote` model that has `ID`, `PostID`, and `CreatedAt` fields, then adds the vote to the post's count. If either write fails, neither write stays:
 
 ```go
 func Vote(r *web.Request) *web.Response {
@@ -783,12 +794,12 @@ func Vote(r *web.Request) *web.Response {
 }
 ```
 
-A write that receives `r` instead of `ctx` runs outside the transaction, and doesn't roll back with it. A function of your own that you call with `ctx` joins the transaction the same way.
+A write that receives `r` instead of `ctx` runs outside the transaction and doesn't roll back with the transaction. Your own functions join the transaction too, when you pass them `ctx`.
 
 <a name="hooks"></a>
 ## Hooks
 
-Some rules apply to every write of a model, wherever the write comes from, such as a slug that always follows an article's title, or a locked article that nobody may change. A hook is a method on the model's pointer that runs inside the model's own writes, before the row changes. It may change what's written, or return an error to stop the write, and the caller gets the error. Implement only the hooks you need:
+Some rules apply to every write of a model, wherever the write comes from, such as a slug that always follows an article's title, or a locked article that nobody may change. A hook is a method on the model's pointer type that runs inside each write of the model, before the row changes. A hook may change the values that the write stores. It may also return an error to stop the write, and the caller then gets that error. Implement only the hooks you need:
 
 ```go
 // models/article.go
@@ -850,18 +861,18 @@ func slug(title string) string {
 | `Updating(ctx, values)` | The model as it was, and the columns about to be written | Before an update. The update writes the entries the hook adds to `values` or changes |
 | `Deleting(ctx)` | The model | Before the delete |
 
-The slug needs both hooks. `Creating` sets it on the new model, and `Updating` sets it again when the title changes. `Updating` receives the values because the model still holds its old fields. `model.Update` writes only the columns it names, so the hook reads the new title from `values`, not from `a.Title`. For `model.Save`, `values` holds every column.
+The slug needs both hooks. `Creating` sets the slug on the new model, and `Updating` sets the slug again when the title changes. While `Updating` runs, the model still holds its old fields, and `model.Update` writes only the columns it names. So the hook reads the new title from `values`, not from `a.Title`. For `model.Save`, `values` holds every column.
 
-A handler passes a hook's error to `web.Fail` like any other, which answers with a `500`. To answer a locked article with a `409` instead, check `errors.Is(err, models.ErrLocked)` and return `web.Abort(http.StatusConflict)`, or give the error a [status of its own](errors.md#errors-with-their-own-status) with a `StatusCode` method.
+When a handler passes a hook's error to `web.Fail`, Laravel responds with a `500`, as it does for any other error. To respond to a locked article with a `409` instead, check `errors.Is(err, models.ErrLocked)` and return `web.Abort(http.StatusConflict)`. You may also give the error a [status of its own](errors.md#errors-with-their-own-status) with a `StatusCode` method.
 
-The hook and the write run in one transaction, and the hook's `ctx` is in it. Run the hook's own queries with `ctx`, such as a row in an audit table, so they roll back when the write fails.
+The hook and the write run in one transaction, and the hook's `ctx` carries that transaction. Run the hook's own queries with `ctx`, such as an insert into an audit table, so those queries roll back when the write fails.
 
-Query writes, `model.Upsert`, and `model.InsertMany` change rows without reading them as models, so they skip hooks, as the [table below](#which-writes-run-hooks) shows.
+Query writes, `model.Upsert`, and `model.InsertMany` change rows without reading them as models, so they skip hooks, as the [table of writes](#which-writes-run-hooks) shows.
 
 <a name="events"></a>
 ## Events
 
-Hooks run inside a write. Sometimes you want to react to a write without changing the code that makes it, such as to send a welcome email when a user signs up. After each write of one model, Laravel dispatches an [event](events.md) with the write's context: `model.Created`, `model.Updated`, or `model.Deleted`, each with the model's type. A listener takes the event as it takes any other:
+Hooks run inside a write. Sometimes you want to react to a write without changing the code that makes it, such as sending a welcome email when a user signs up. After each write of one model, Laravel dispatches a `model.Created`, `model.Updated`, or `model.Deleted` [event](events.md) with the write's context. Each event's type argument is the model, so a listener for new users takes a `model.Created[models.User]`:
 
 ```go
 // listeners/send_welcome_email.go
@@ -882,7 +893,7 @@ func SendWelcomeEmail(ctx context.Context, e model.Created[models.User]) error {
 }
 ```
 
-Then register it in `listeners.All`:
+Then register the listener in `listeners.All`:
 
 ```go
 // listeners/listeners.go
@@ -891,9 +902,9 @@ var All = []laravel.Listener{
 }
 ```
 
-Each event has a `Model` field. `Created` and `Updated` hold the row as the database stored it, and `Deleted` holds the model whose row is gone. Inside a [transaction](#models-in-transactions), the listener waits until the transaction commits, and doesn't run after a rollback, so the email never goes out for a user who doesn't exist. A listener registered with [`laravel.ListenAtDispatch`](events.md#running-listeners-in-the-transaction) runs during the write instead, so its own writes roll back with the transaction.
+Each event has a `Model` field. In `Created` and `Updated`, `Model` holds the row as the database stored it, and in `Deleted`, `Model` holds the model whose row is gone. When the write runs inside a [transaction](#models-in-transactions), the listener waits until the transaction commits and doesn't run after a rollback, so the email never goes out for a user who doesn't exist. A listener registered with [`laravel.ListenAtDispatch`](events.md#running-listeners-in-the-transaction) runs during the write instead, so its own writes roll back with the transaction.
 
-`Updated` also has `Changes`, the columns whose values the write changed, each with its `Column` name and its `Old` and `New` values. `Changed` finds one column's change:
+Sometimes a listener only cares about one column, such as telling a user's previous email address that the address changed. `Updated` has a `Changes` field that lists each column the write changed. Each `model.Change` holds the column's name in `Column` and the column's values before and after the write in `Old` and `New`. To find one column's change, call `Changed`:
 
 ```go
 func NotifyPreviousEmail(ctx context.Context, e model.Updated[models.User]) error {
@@ -902,14 +913,17 @@ func NotifyPreviousEmail(ctx context.Context, e model.Updated[models.User]) erro
 		return nil
 	}
 
-	return store.NotifyEmailChanged(ctx, change.Old.(string), e.Model.Email)
+	// Tell change.Old.(string), the previous address, that the account
+	// now uses e.Model.Email...
+
+	return nil
 }
 ```
 
 <a name="muting-events"></a>
 ### Muting events
 
-To write without dispatching events, such as in a [seeder](seeding.md) that shouldn't send welcome emails, pass the writes a context from `event.Muted`. Hooks still run, so a slug that `Creating` sets is still written:
+Sometimes you need to write models without dispatching events, such as in a [seeder](seeding.md) that shouldn't send welcome emails. Pass the writes a context from `event.Muted`. Hooks still run, so a slug that `Creating` sets is still written:
 
 ```go
 // database/seeders/users.go
@@ -934,12 +948,12 @@ func users(ctx context.Context) error {
 }
 ```
 
-List the seeder in `seeders.All` as `{Name: "users", Run: users}`, as [Seeding](seeding.md) shows.
+Then list the seeder in `seeders.All` as `{Name: "users", Run: users}`, as the [seeding guide](seeding.md) describes.
 
 <a name="which-writes-run-hooks"></a>
 ### Which writes run hooks and events
 
-Hooks and events follow the same rule: the writes of one model run them, and query writes, `model.Upsert`, and `model.InsertMany` don't.
+Hooks and events run for the writes of one model. Query writes, `model.Upsert`, and `model.InsertMany` change rows without loading them, so they run neither. This table lists each write and the hook and event it runs:
 
 | Write | Hook | Event |
 | --- | --- | --- |
