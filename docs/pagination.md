@@ -19,7 +19,9 @@
 <a name="introduction"></a>
 ## Introduction
 
-Your users table may start with a dozen rows, but a list of every user soon grows past what one response should hold. Laravel paginates [query builder](queries.md) results and [models](models.md) with no configuration. A handler reads the page the request asks for with `r.Page`, and the query's `Paginate` reads only that page's rows and builds the links to the other pages. You may return a paginator from an API, pass it to an [Inertia](inertia.md) page, or render its links in a [view](views.md).
+Your users table may start with a dozen rows, but a list of every user soon grows past what one response should hold. Laravel's paginator works with the [query builder](queries.md) and [models](models.md) with no configuration. For example, a handler reads the page the request asks for with `r.Page`, and the query's `Paginate` method reads only that page's rows and builds the links to the pages around it.
+
+You may return a paginator from an API handler as JSON, pass it to an [Inertia](inertia.md) page, or render its links in a [view](views.md).
 
 <a name="basic-usage"></a>
 ## Basic usage
@@ -27,7 +29,7 @@ Your users table may start with a dozen rows, but a list of every user soon grow
 <a name="paginating-query-results"></a>
 ### Paginating query results
 
-To paginate a query, pass the request and `r.Page` to `Paginate`, with the type of each row in brackets. `r.Page(15)` reads the page number from the request's `page` query parameter, with 15 rows a page. Order the query, so each row appears on exactly one page. This handler responds with a page of subscribers as JSON:
+To paginate a query, call `Paginate` with the request and the page you want, and give the type of each row in brackets. `r.Page(15)` reads the page number from the request's `page` query parameter and puts 15 rows on each page. Always order the query, so each row lands on the same page from one request to the next. For example, this handler responds with 15 subscribers at a time as JSON:
 
 ```go
 package subscribers
@@ -52,9 +54,9 @@ func Index(r *web.Request) *web.Response {
 }
 ```
 
-`Paginate` returns a `*pagination.Paginator[Subscriber]`. A missing page, or one that isn't a whole number of at least 1, such as `?page=abc`, reads page 1. A page past the last one is empty.
+`Paginate` returns a `*pagination.Paginator[Subscriber]`. When the request has no `page` parameter, or one that isn't a page number, such as `?page=abc`, the paginator reads page 1.
 
-`Paginate` runs a second query to count the matching rows, so it knows how many pages there are. If you only show "Previous" and "Next" links, you don't need that count. `SimplePaginate` skips it, which saves counting every matching row of a large table, and returns a `SimplePaginator`:
+Because `Paginate` reports how many pages there are, it runs a second query that counts every matching row. If your page only shows "Previous" and "Next" links, you don't need that count. Use `SimplePaginate` instead, which skips the count query on a large table and returns a `SimplePaginator`:
 
 ```go
 subscribers, err := db.Table("subscribers").OrderBy("id").SimplePaginate[Subscriber](r, r.Page(15))
@@ -63,7 +65,7 @@ subscribers, err := db.Table("subscribers").OrderBy("id").SimplePaginate[Subscri
 <a name="paginating-models"></a>
 ### Paginating models
 
-Model queries paginate the same way, without the brackets, because each row is a model. The examples on the rest of this page use the `Post` model from the [models guide](models.md):
+You may also paginate a model query. Each row of a model query is already a model, so `Paginate` needs no brackets. For example, this handler lists published posts, newest first, using the `Post` model from the [models guide](models.md):
 
 ```go
 package posts
@@ -88,7 +90,7 @@ func Index(r *web.Request) *web.Response {
 }
 ```
 
-To send something other than the model, such as a smaller response struct, `Map` the paginator's items:
+Sometimes you won't want to send every field of the model, such as a list page that only needs each post's title. `Map` builds a new paginator with each item replaced by what your function returns, and keeps the page numbers and links:
 
 ```go
 type PostSummary struct {
@@ -104,9 +106,9 @@ summaries := posts.Map(func(post models.Post) PostSummary {
 <a name="cursor-pagination"></a>
 ### Cursor pagination
 
-`Paginate` and `SimplePaginate` skip rows with an SQL `offset`. On page 500, the database reads and discards every row before it. And when a new post arrives while someone reads, every row shifts down one place, so the next page repeats the last post of the page before.
+`Paginate` and `SimplePaginate` skip rows with an SQL `offset`. On page 500, the database still reads and discards every row before that page. And when a new post arrives while someone pages through a feed, every row shifts down one place, so the next page repeats the last post of the page before.
 
-`CursorPaginate` avoids both problems. Each page carries a cursor that holds the ordered values of its last row, and the next page starts after that row. It returns a `CursorPaginator`:
+`CursorPaginate` avoids both problems. Each page link carries a cursor that holds the ordered values of the page's last row, and the next page starts right after that row. `CursorPaginate` returns a `CursorPaginator`:
 
 ```go
 posts, err := model.Query[models.Post]().
@@ -115,13 +117,13 @@ posts, err := model.Query[models.Post]().
 	CursorPaginate(r, r.Page(15))
 ```
 
-The two kinds of query show the difference. On page 500, `Paginate` asks the database to skip 7,485 rows:
+For example, on page 500, `Paginate` asks the database to read and skip 7,485 rows:
 
 ```sql
 select * from posts order by created_at desc, id desc limit 15 offset 7485
 ```
 
-`CursorPaginate` asks for the rows after the last one it showed, which an index on the ordered columns finds directly. It reads one extra row to learn whether there's a next page:
+`CursorPaginate` asks for the rows after the last row of the previous page, which an index on the ordered columns finds directly. The query reads one extra row to learn whether a next page exists:
 
 ```sql
 select * from posts
@@ -130,14 +132,14 @@ order by created_at desc, id desc
 limit 16
 ```
 
-We recommend cursor pagination for feeds, infinite scroll, and large tables. It links only to the previous and next pages, so use `Paginate` when your page shows numbered links.
+We recommend cursor pagination for feeds, infinite scroll, and large tables. A cursor paginator links only to the previous and next pages, so use `Paginate` when your page shows numbered links.
 
-Order by columns that together hold a different value for each row, such as a timestamp followed by the ID, and that can't hold `NULL`. A query without an order pages by `id`. Each row needs a field for every ordered column, since the paginator reads the next page's cursor from the last row. `r.Page` reads the cursor from the request's `cursor` query parameter.
+Order by columns that together hold a different value for each row and can't hold `NULL`, such as a timestamp followed by the ID. A query without an order pages by `id`. The paginator reads the next page's cursor from the last row, so your row type needs a field for every ordered column. In a handler, `r.Page` reads the cursor from the request's `cursor` query parameter.
 
 <a name="customizing-pagination-urls"></a>
 ### Customizing pagination URLs
 
-Page URLs use the request's URL and add the page, as in `https://example.com/users?page=2`. They leave out the request's other query parameters, so a link to page 2 of a search drops the search. To keep the whole query string, such as a search and a sort order, call `WithQueryString`:
+Page URLs start from the request's URL and add the page, as in `https://example.com/users?page=2`. They leave out the request's other query parameters, so a link to page 2 of a search results page drops the search. To keep the whole query string, such as a search term and a sort order, call `WithQueryString`:
 
 ```go
 users, err := model.Query[models.User]().OrderBy("name").Paginate(r, r.Page(15))
@@ -148,7 +150,7 @@ if err != nil {
 return web.JSON(users.WithQueryString())
 ```
 
-To keep only the parameters you read, pass them to `Appends` as `url.Values`, from the standard `net/url` package:
+`WithQueryString` keeps every parameter in the request, including ones your handler never reads. If you'd rather keep only the parameters your handler uses, pass them to `Appends` as `url.Values`, from the standard `net/url` package. For example, this handler searches users by name and keeps the search in every page link:
 
 ```go
 search := r.Query("search")
@@ -165,16 +167,20 @@ if err != nil {
 return web.JSON(users.Appends(url.Values{"search": {search}}))
 ```
 
-`Appends` leaves out empty values, so when the request has no search, the page URLs have no `search=` either.
+`Appends` leaves out empty values, so when the request has no search, the page URLs have no `search=` parameter either.
 
-To build page URLs from another path, such as `/admin/users?page=2`, call `WithPath("/admin/users")`.
+Sometimes the page links should point somewhere other than the current request, such as an admin page that loads its list from another route. To build page URLs from another path, such as `/admin/users?page=2`, call `WithPath`:
 
-Each of these methods returns a new paginator and leaves the one you called it on as it was.
+```go
+return web.JSON(users.WithPath("/admin/users"))
+```
+
+`WithQueryString`, `Appends`, and `WithPath` each return a new paginator and leave the paginator you called them on unchanged.
 
 <a name="multiple-paginators-per-page"></a>
 ### Multiple paginators per page
 
-To show two paginated lists on one page, give each its own query parameter with `r.PageNamed`. It reads the page number, or a cursor for `CursorPaginate`, from the parameter you name, and puts the page there in page URLs. Keep the request's query string, so a link for one list doesn't reset the other:
+A dashboard might show a paginated list of users beside a paginated list of posts. Both lists can't read the same `page` parameter, so give each list its own query parameter with `r.PageNamed`. `r.PageNamed` reads the page number, or a cursor for `CursorPaginate`, from the parameter you name, and writes the page to that parameter in page URLs. Call `WithQueryString` on both paginators, so a link that moves one list keeps the other list on its current page:
 
 ```go
 users, err := model.Query[models.User]().OrderBy("name").Paginate(r, r.PageNamed("users", 15))
@@ -196,7 +202,7 @@ return inertia.Render("Dashboard", inertia.Props{
 <a name="reading-a-page-from-elsewhere"></a>
 ### Reading a page from elsewhere
 
-`r.Page` reads the page from the query string. When the page comes from somewhere else, such as a JSON body, set the `Number` of the page `r.Page` returns:
+`r.Page` reads the page number from the query string. When the page number comes from somewhere else, such as a JSON request body, set the `Number` field of the `pagination.Page` that `r.Page` returns:
 
 ```go
 type UserSearch struct {
@@ -220,9 +226,9 @@ func Search(r *web.Request) *web.Response {
 }
 ```
 
-For a cursor from a body, parse the text with `pagination.ParseCursor` and set `page.Cursor`. The zero cursor that it returns on an error reads the first page.
+For a cursor in the request body, parse the text with `pagination.ParseCursor` and set `page.Cursor`. If the text doesn't parse, `ParseCursor` returns the zero cursor with its error, and the zero cursor reads the first page.
 
-A command or a test has no request, so it builds the page itself. Without a `URL`, page URLs start from `/`:
+A [console command](console.md) or a test has no request to read, so build the `pagination.Page` yourself. Without a `URL`, page URLs start from `/`:
 
 ```go
 posts, err := model.Query[models.Post]().OrderBy("id").Paginate(ctx, pagination.Page{Number: 2, Size: 15})
@@ -231,7 +237,7 @@ posts, err := model.Query[models.Post]().OrderBy("id").Paginate(ctx, pagination.
 <a name="manually-creating-a-paginator"></a>
 ### Manually creating a paginator
 
-Sometimes your rows come from somewhere the query builder can't reach, such as a raw SQL query. Read one page of them yourself, then pass the page's rows, the total count, and the page to `pagination.New`. `page.Offset()` returns the number of rows before the page:
+Sometimes your rows come from somewhere the query builder can't reach, such as a raw SQL query. Read one page of rows yourself, then pass the page's rows, the total count, and the page to `pagination.New`. `page.Offset()` returns the number of rows that come before the page, for your query's `offset`:
 
 ```go
 package subscribers
@@ -265,7 +271,7 @@ func Index(r *web.Request) *web.Response {
 }
 ```
 
-Without a count, `pagination.NewSimple` builds a simple paginator instead. Read one row more than the page holds, so it knows whether another page follows.
+If you'd rather skip the count query, build a simple paginator with `pagination.NewSimple(subscribers, page)`. Read one row more than the page holds, so the simple paginator can tell whether another page follows.
 
 <a name="displaying-pagination-results"></a>
 ## Displaying pagination results
@@ -273,7 +279,7 @@ Without a count, `pagination.NewSimple` builds a simple paginator instead. Read 
 <a name="converting-results-to-json"></a>
 ### Converting results to JSON
 
-A paginator encodes its items under `data`, beside its page numbers and URLs. Return it from a handler with `web.JSON`. Page 2 of `r.Page(15)` looks like this:
+An API client needs the page's items and the links to other pages in one response. A paginator encodes its items under `data`, beside its page numbers and URLs, so you may return the paginator from a handler with `web.JSON`. For example, page 2 of `r.Page(15)` looks like this:
 
 ```json
 {
@@ -299,14 +305,18 @@ A paginator encodes its items under `data`, beside its page numbers and URLs. Re
 }
 ```
 
-With many pages, `links` shows three pages on each side of the current page, and `...` for the pages it leaves out. `OnEachSide(1)` shows one instead.
+When there are many pages, `links` shows three pages on each side of the current page, and a `...` entry for each gap. To show fewer page links on a narrow layout, call `OnEachSide`:
 
-A simple paginator leaves out `last_page`, `last_page_url`, `links`, and `total`, and adds `current_page_url`. A cursor paginator has `data`, `path`, `per_page`, `next_cursor`, `next_page_url`, `prev_cursor`, and `prev_page_url`.
+```go
+return web.JSON(users.OnEachSide(1))
+```
+
+A simple paginator leaves out `last_page`, `last_page_url`, `links`, and `total`, and adds `current_page_url`. A cursor paginator encodes `data`, `path`, `per_page`, `next_cursor`, `next_page_url`, `prev_cursor`, and `prev_page_url`.
 
 <a name="rendering-links-with-inertia"></a>
 ### Rendering links with Inertia
 
-Pass the paginator as an [Inertia](inertia.md) prop, such as `inertia.Props{"users": users}`, and render its `links` with Inertia's `Link` component. The "Previous" and "Next" labels contain HTML entities, so render labels as HTML:
+If your application uses [Inertia](inertia.md), pass the paginator as a prop, such as `inertia.Props{"users": users}`, and render its `links` with Inertia's `Link` component. Each link visits the next page without a full page reload. The "Previous" and "Next" labels contain HTML entities, so render each label as HTML:
 
 ```tsx
 import { Link } from '@inertiajs/react';
@@ -329,7 +339,7 @@ export default function Index({ users }) {
 <a name="infinite-scroll"></a>
 ### Infinite scroll
 
-A feed often reads better as one long list that grows as the user scrolls than as numbered pages. Inertia's `<InfiniteScroll>` component loads the next page when the user nears the end of the list. Pass a function that reads the page to `inertia.Scroll`:
+A feed often reads better as one long list that grows as the user scrolls than as numbered pages. Inertia's `<InfiniteScroll>` component loads the next page when the user nears the end of the list. To feed the component, pass `inertia.Scroll` a function that reads the page. In this example, the `posts` prop scrolls and the `authors` prop loads once:
 
 ```go
 package posts
@@ -354,9 +364,9 @@ func Index(r *web.Request) *web.Response {
 }
 ```
 
-To load the next page, the component asks the server for the `posts` prop alone. Inertia runs a function prop only when the response includes it, so that request runs the posts query and skips the authors query. The client then appends the page's items to the ones it has, or puts them first when the user scrolls up to an earlier page.
+To load the next page, the component asks the server for the `posts` prop alone. Inertia runs a function prop only when the response includes that prop, so the scroll request runs the posts query and skips the authors query. The client then appends the new posts to the list, or puts them first when the user scrolls up to an earlier page.
 
-`inertia.Scroll` also takes a paginator you already read, such as `inertia.Scroll(posts)`. Because the handler then runs every query before Inertia sees which props the request asked for, each scroll request runs every query on the page. Pass a paginator only when the page has no other props.
+`inertia.Scroll` also takes a paginator you already read, such as `inertia.Scroll(posts)`. The handler then runs every query on the page before Inertia sees which props the request asked for, so each scroll request repeats every query. Pass a paginator only when the page has no other props.
 
 On the page, wrap the items in `<InfiniteScroll>`, and set `data` to the prop's name:
 
@@ -374,12 +384,12 @@ export default function Index({ posts }) {
 }
 ```
 
-See [Inertia's infinite scroll docs](https://inertiajs.com/docs/v3/data-props/infinite-scroll) for manual loading, loading states, and tables.
+To learn more about "Load more" buttons, loading indicators, and table layouts, check out [Inertia's infinite scroll documentation](https://inertiajs.com/docs/v3/data-props/infinite-scroll).
 
 <a name="rendering-links-in-views"></a>
 ### Rendering links in views
 
-In a [view](views.md), give the paginator as the view's data, and render its links with Laravel's `pagination::links` view. It renders numbered links styled with Tailwind, with **Previous** and **Next** at either end, and nothing when every item fits on one page:
+If your application renders HTML with [views](views.md), Laravel includes a `pagination::links` view that renders a paginator's links for you. Pass the paginator as the view's data, and include `pagination::links` where the links belong. The view renders numbered links styled with Tailwind CSS, with **Previous** and **Next** at either end, and renders nothing when every item fits on one page:
 
 ```go
 return web.View("posts.index", posts)
@@ -395,15 +405,19 @@ return web.View("posts.index", posts)
 {{template "pagination::links" .}}
 ```
 
-`pagination::simple` renders only **Previous** and **Next**, and suits every paginator, including one from [`SimplePaginate`](#paginating-query-results) or [`CursorPaginate`](#cursor-pagination), which doesn't count its pages.
+A paginator from [`SimplePaginate`](#paginating-query-results) or [`CursorPaginate`](#cursor-pagination) doesn't count its pages, so it can't render numbered links. Include `pagination::simple` instead, which renders only **Previous** and **Next** and works with every kind of paginator:
 
-Tailwind generates only the classes it finds in your own files, so the skeleton's `resources/css/app.css` names the classes that these links use. If your application started without it, add this line, or the links render unstyled:
+```html
+{{template "pagination::simple" .}}
+```
+
+Tailwind CSS generates only the classes it finds in your own files, so `resources/css/app.css` in new applications names the classes that these links use. If your application's stylesheet doesn't have this line, add it, or the links render unstyled:
 
 ```css
 @source inline("flex items-center justify-between gap-1 rounded-md border border-gray-200 border-gray-300 border-gray-900 bg-gray-900 hover:bg-gray-50 px-3 py-1.5 text-sm text-white text-gray-400 text-gray-700");
 ```
 
-For markup of your own, link to the pages around the current one with the paginator's `PreviousPageURL` and `NextPageURL` methods, which return `""` at either end:
+You may also write the pagination markup yourself. For example, to link to the pages around the current one, call the paginator's `PreviousPageURL` and `NextPageURL` methods, which return `""` on the first and last pages:
 
 ```html
 <nav>
@@ -413,9 +427,7 @@ For markup of your own, link to the pages around the current one with the pagina
 </nav>
 ```
 
-To change the links in every view, copy Laravel's into your application with `go run . vendor:publish pagination`, and edit `resources/views/vendor/pagination/link.html`.
-
-For numbered links, loop over `.Links`. Each link has a `URL`, a `Label`, a `Page`, and `Active`. The labels are text, such as `« Previous`, `2`, and `Next »`, and a gap's label is `...`:
+For numbered links, loop over `.Links`. Each link has a `URL`, a `Label`, a `Page` number, and an `Active` flag that marks the current page. The labels are plain text, such as `« Previous`, `2`, and `Next »`, and a gap's label is `...`:
 
 ```html
 <nav>
@@ -425,10 +437,16 @@ For numbered links, loop over `.Links`. Each link has a `URL`, a `Label`, a `Pag
 </nav>
 ```
 
+If you'd like to restyle the links that `pagination::links` and `pagination::simple` render across your application, copy Laravel's pagination views into your application with `vendor:publish`, then edit `resources/views/vendor/pagination/link.html`:
+
+```shell
+go run . vendor:publish pagination
+```
+
 <a name="paginator-methods"></a>
 ## Paginator methods
 
-Every paginator has these methods:
+Besides encoding as JSON, a paginator has methods your handlers and views may call. Every kind of paginator has these methods:
 
 | Method | Description |
 | --- | --- |
@@ -439,7 +457,7 @@ Every paginator has these methods:
 | `Map(fn)` | A paginator with each item replaced by what `fn` returns. |
 | `WithQueryString()`, `Appends(values)`, `WithPath(path)` | A paginator with other page URLs. |
 
-Each kind of paginator adds a few of its own:
+Each kind of paginator also adds a few methods of its own:
 
 | Method | Paginators | Description |
 | --- | --- | --- |
