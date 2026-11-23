@@ -10,6 +10,7 @@
 - [Using the encrypter](#using-the-encrypter)
     - [Encrypting a value](#encrypting-a-value)
     - [Decrypting a value](#decrypting-a-value)
+    - [Encrypting other types](#encrypting-other-types)
 - [Testing](#testing)
 
 <a name="introduction"></a>
@@ -84,7 +85,7 @@ The `db` tag names the column, since the field's name in snake case would be `gi
 
 Like a [password hash](hashing.md#storing-hashes), an encrypted value stays on the server, so tag the field `json:"-"`. An `Encrypted` value refuses to encode as JSON, so a page or a JSON response that includes the model fails with an error until you add the tag.
 
-A create or an update takes the plain value. This handler stores the token from a settings form for the logged-in user:
+A create or an update takes the plain value. For example, this handler stores the GitHub token that the logged-in user pastes into a settings form:
 
 ```go
 package settings
@@ -122,7 +123,7 @@ func StoreGitHubToken(r *web.Request) *web.Response {
 }
 ```
 
-A loaded model holds the decrypted value in the field's `Value`. This handler calls GitHub's API with the token through the [HTTP client](http-client.md):
+A loaded model holds the decrypted value in the field's `Value`. This handler reads the user's GitHub token and calls GitHub's API with it through the [HTTP client](http-client.md):
 
 ```go
 import "github.com/laravel/go-framework/httpclient"
@@ -142,7 +143,7 @@ func Repositories(r *web.Request) *web.Response {
 }
 ```
 
-To set the field yourself, such as before `model.Create`, assign an `Encrypted` that holds the plain value, as in `user.GitHubToken = &crypt.Encrypted[string]{Value: token}`. Queries that you write with `db.Table` or raw SQL encrypt and decrypt an `Encrypted` the same way.
+To set the field yourself, such as before `model.Create`, assign an `Encrypted` that holds the plain value, as in `user.GitHubToken = &crypt.Encrypted[string]{Value: token}`. Queries that you write with `db.Table` or raw SQL also encrypt an `Encrypted` when they write it, and decrypt it when they scan it.
 
 When no key decrypts a value, such as one you encrypted with a key you no longer have, the query fails with an error that names the column.
 
@@ -187,12 +188,12 @@ for user, err := range users.LazyByID(ctx, 100) {
 <a name="using-the-encrypter"></a>
 ## Using the encrypter
 
-A model column is best stored as an [`Encrypted` field](#encrypting-model-columns). For anything else, such as a value you send to the browser and read back later, use the `crypt` package's functions. They find your key in the context, so a handler passes `r`, and a job or a command passes the `ctx` it received.
+Not every secret lives in a model. For example, you may want to put a value in a link that you send to someone, and read it back when they open the link. For a model column, use an [`Encrypted` field](#encrypting-model-columns). For anything else, use the `crypt` package's functions. They find your key in the context, so a handler passes `r`, and a job or a command passes the `ctx` it received.
 
 <a name="encrypting-a-value"></a>
 ### Encrypting a value
 
-`crypt.EncryptString` encrypts a string. Say your application invites people to a team by email, and you'd like the invitation link to carry the invitee's address without showing it. This handler encrypts the address into the link:
+You may encrypt a string with `crypt.EncryptString`. For example, say your application invites people to a team by email, and you'd like the invitation link to carry the invitee's address without showing it. This handler encrypts the address into the link:
 
 ```go
 package invitations
@@ -226,8 +227,6 @@ func Store(r *web.Request) *web.Response {
 
 `EncryptString` fails only when the application has no valid `APP_KEY`, and its error tells whoever reads the log to run `key:generate`.
 
-To encrypt any other value that encodes to JSON, such as a struct, use `crypt.Encrypt`, and decrypt the result with `crypt.Decrypt` into a value you point it at.
-
 <a name="decrypting-a-value"></a>
 ### Decrypting a value
 
@@ -251,6 +250,34 @@ func Accept(r *web.Request) *web.Response {
 A value from your own database that doesn't decrypt is a server error instead, because either the data is damaged or a key is missing, so pass that error to `web.Fail`.
 
 For a link that only needs to prove it came from you, a [signed URL](urls.md#signed-urls) is usually the better tool. It doesn't hide what the link says, but it can expire.
+
+<a name="encrypting-other-types"></a>
+### Encrypting other types
+
+Sometimes a link needs to carry more than one value, such as the invitee's address and the role they'll have on the team. To encrypt any value that encodes to JSON, such as a struct, use `crypt.Encrypt`:
+
+```go
+type Invitation struct {
+	Email string `json:"email"`
+	Role  string `json:"role"`
+}
+
+invitation, err := crypt.Encrypt(r, Invitation{Email: r.String("email"), Role: "editor"})
+if err != nil {
+	return web.Fail(err)
+}
+```
+
+To read the value back, pass `crypt.Decrypt` a pointer to the same type:
+
+```go
+import "net/http"
+
+var invitation Invitation
+if err := crypt.Decrypt(r, r.Query("invitation"), &invitation); err != nil {
+	return web.Abortf(http.StatusForbidden, "This invitation is not valid.")
+}
+```
 
 <a name="testing"></a>
 ## Testing

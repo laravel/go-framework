@@ -13,7 +13,7 @@
 <a name="introduction"></a>
 ## Introduction
 
-Most web applications let users reset a forgotten password. A user asks for a reset link, opens the email, and picks a new password. Laravel makes and checks the reset tokens and saves the new password, so your application provides the routes, the forms, and the email.
+Most web applications let users reset a forgotten password. For example, a user who can't remember their password asks for a reset link on your forgot password page, opens the email that Laravel sends them, and picks a new password. Laravel creates and checks the reset tokens, sends the email, and saves the new password, so your application only provides the routes and the forms.
 
 Before you start, set up [authentication](authentication.md), so users can log in.
 
@@ -22,7 +22,7 @@ Before you start, set up [authentication](authentication.md), so users can log i
 
 Laravel keeps reset tokens in your [cache](cache.md). When you run more than one server, use a store that every server shares, such as `database`, not `memory`.
 
-Reset links start with the request's host. The [`TrustHosts`](middleware.md#trusting-hosts) middleware, which runs by default, rejects requests for hosts other than your `APP_URL`'s host and its subdomains, so set `APP_URL` to your production URL and a forged `Host` header can't point a link at another site.
+Reset links start with the request's host. The [`TrustHosts`](middleware.md#trusting-hosts) middleware, which runs by default, rejects requests for hosts other than your `APP_URL`'s host and its subdomains. Set `APP_URL` to your production URL, so a forged `Host` header can't point a reset link at another site.
 
 <a name="routing"></a>
 ## Routing
@@ -50,7 +50,7 @@ route.Middleware(auth.RedirectIfAuthenticated{}).Group(func(route *routing.Route
 
 The throttle on `POST /forgot-password` matters. Laravel ignores repeat requests for the same user, but without a limit one client could send reset emails to thousands of addresses.
 
-The rest of this page writes those four handlers, in a `passwords` package of your own.
+The rest of this page writes the four handlers in a `passwords` package of your own.
 
 <a name="sending-reset-links"></a>
 ## Sending reset links
@@ -100,18 +100,18 @@ func SendResetLink(r *web.Request) *web.Response {
 
 Inertia pages receive flashed messages in their `flash` field, as [Flash data](inertia.md#flash-data) describes, so the handler flashes its status with `inertia.Flash` before it redirects.
 
-`SendResetLink` sends Laravel's reset email through your [mailer](mail.md), so set up a mailer before you go to production. The email has your application's name, a **Reset password** button, and the link for mail clients where the button doesn't work. It goes to the address that your `User` model's `MailAddress` method returns, which the skeleton's model has. `SendResetLink` [queues](queues.md) the email, so the request doesn't wait for your mail provider, and a worker sends it.
+`SendResetLink` sends Laravel's reset email through your [mailer](mail.md), so set up a mailer before you go to production. The email has your application's name, a **Reset password** button, and the link for mail clients where the button doesn't work. It goes to the address that your `User` model's `MailAddress` method returns. The `User` model in new applications already has this method. `SendResetLink` [queues](queues.md) the email, so the request doesn't wait for your mail provider, and a worker sends it.
 
-The link opens your `password.reset` route, with the token in its `{token}` parameter and the email in the query string, as in `https://acme.test/reset-password/4Fq…?email=taylor%40laravel.com`. It works once, for 60 minutes.
+The link opens your `password.reset` route. The reset token arrives in the route's `{token}` parameter, and the email address arrives in the query string, as in `https://acme.test/reset-password/4Fq…?email=taylor%40laravel.com`. Each link works once, for 60 minutes.
 
-When no user has the email, `SendResetLink` sends nothing and returns `nil`, so the response doesn't tell anyone who has an account. Word your status message the same way. If the user asks again within a minute of their last link, `SendResetLink` sends nothing. Otherwise, the new link replaces their previous one.
+When no user has the email, `SendResetLink` sends nothing and returns `nil`, so the response doesn't tell anyone who has an account. Keep your status message the same whether or not the account exists, as the handler above does. If the user asks again within a minute of their last link, `SendResetLink` sends nothing. Otherwise, the new link replaces their previous one.
 
-The link resets the user's password, so keep it out of your logs.
+Anyone with the reset link can change the user's password, so keep reset links out of your logs.
 
 <a name="sending-your-own-email"></a>
 ### Sending your own email
 
-To send an email of your own, such as one in your application's style, call `auth.SendResetLinkWith`. It takes a function that receives the user and their link, and sends nothing in the same cases as `SendResetLink`:
+You may want to send a reset email of your own, such as one that greets the user by name in your application's style. To do so, call `auth.SendResetLinkWith` in place of `SendResetLink`. It takes a function that receives the user and their reset link. Like `SendResetLink`, it calls your function only when the email belongs to a user who hasn't asked for a link within the last minute:
 
 ```go
 err := auth.SendResetLinkWith(r, form.Email, func(ctx context.Context, user *models.User, link string) error {
@@ -119,7 +119,7 @@ err := auth.SendResetLinkWith(r, form.Email, func(ctx context.Context, user *mod
 })
 ```
 
-`mails.ResetPassword` is a [mailable](mail.md#writing-mailables) of your own, with the link in a field.
+In this example, `mails.ResetPassword` is a [mailable](mail.md#writing-mailables) of your own that holds the link in a `Link` field.
 
 <a name="resetting-the-password"></a>
 ## Resetting the password
@@ -166,7 +166,7 @@ func ResetPassword(r *web.Request) *web.Response {
 
 Make the email field read-only, with `autocomplete="username"`, so a password manager saves the new password for that account.
 
-`ResetPassword` checks the token, stores the new password, and returns the user. When the token is wrong, has expired, or was used already, it returns a validation error, with "This password reset token is invalid." on the `email` field, so show that field's errors. Like [changing a password](authentication.md#changing-a-password), a reset logs the user out on every device.
+`ResetPassword` checks the reset token, stores the new password, and returns the user. When the reset token is wrong, has expired, or was used already, `ResetPassword` returns a validation error that puts "This password reset token is invalid." on the `email` field, so show that field's errors on your reset page. Like [changing a password](authentication.md#changing-a-password), a reset logs the user out on every device.
 
 <a name="logging-the-user-in-after-a-reset"></a>
 ### Logging the user in after a reset
@@ -189,7 +189,7 @@ return web.RedirectRoute("dashboard")
 <a name="checking-a-link-before-showing-the-form"></a>
 ### Checking a link before showing the form
 
-A user may open a link that has expired, or one they already used. To tell them before they type a new password, check the link with `auth.ValidateResetToken` on the reset page. It returns the user the token belongs to, or nil, and leaves the token working:
+A user may open a link that has expired, or one they already used. To tell them before they type a new password, check the link with `auth.ValidateResetToken` in the reset page's handler. It returns the user whose reset token the link holds, or nil, and leaves the reset token working:
 
 ```go
 func ShowResetPassword(r *web.Request) *web.Response {
@@ -210,7 +210,7 @@ func ShowResetPassword(r *web.Request) *web.Response {
 <a name="testing"></a>
 ## Testing
 
-To test the whole flow, give your application a [mail fake](mail.md#testing), post the email, read the link from the `auth.ResetPasswordEmail` it recorded as queued, and post the reset form with the link's token. The test client's database and cache start empty for each test, so tokens from one test never reach another:
+A test of your reset flow shouldn't send real email, but it does need the link from that email. Give your application a [mail fake](mail.md#testing), which records each email instead of sending it. Then post the email address to `/forgot-password`, read the link from the `auth.ResetPasswordEmail` that the fake recorded as queued, and post the reset form with the reset token from that link:
 
 ```go
 package feature_test

@@ -13,18 +13,18 @@
 
 The `hash` package hashes your users' passwords with bcrypt. Bcrypt is a great choice for passwords because you can tune how long a hash takes, and raise it as hardware gets faster. Slow is good when hashing passwords: the longer each guess takes, the longer an attacker needs to crack a stolen hash.
 
-Most applications rarely call the package directly. [Authentication](authentication.md) checks passwords when users log in and hashes them when users change them. You'll hash a password yourself when you create a user, such as in a sign-up handler or a seeder.
+In most applications, you won't call the `hash` package often. [Authentication](authentication.md) checks passwords when users log in, and hashes them when users change them. You'll hash a password yourself when you create a user, such as in a sign-up handler or a seeder.
 
 <a name="configuration"></a>
 ## Configuration
 
-`BCRYPT_ROUNDS` sets bcrypt's work factor. Each extra round doubles the time a hash takes. The default of `12` is fine for most applications:
+By default, Laravel hashes passwords with 12 rounds of bcrypt, which is fine for most applications. You may change the work factor with `BCRYPT_ROUNDS`. Each extra round doubles the time a hash takes:
 
 ```ini
 BCRYPT_ROUNDS=12
 ```
 
-Tests that use [`laraveltest.New`](testing.md), as the skeleton's do, hash with 4 rounds to stay fast.
+Tests that use [`laraveltest.New`](testing.md), as the tests in new applications do, hash with 4 rounds so they stay fast.
 
 <a name="basic-usage"></a>
 ## Basic usage
@@ -86,18 +86,18 @@ A handler passes `r`. A [seeder](seeding.md), a [command](console.md), or a [que
 <a name="password-length"></a>
 #### Password length
 
-Bcrypt uses only the first 72 bytes of a password, so `Make` refuses a longer one with `hash.ErrTooLong`, which responds with a `422`. Give your password fields `rule.Max(72)`, as above, so a long password fails validation instead, with a message on the field that you can show the user.
+Bcrypt uses only the first 72 bytes of a password, so `Make` refuses a longer one with `hash.ErrTooLong`, which responds with a `422`. Give your password fields `rule.Max(72)`, as the sign-up form above does. A long password then fails validation instead, and the user sees an error message on the password field.
 
 <a name="storing-hashes"></a>
 ### Storing hashes
 
-Store the hash in a `string` field of your user model, and tag it `json:"-"`, as the skeleton's `User` does:
+Store the hash in a `string` field of your user model, and tag the field `json:"-"`. The `User` model in new applications already does:
 
 ```go
 Password string `json:"-"`
 ```
 
-The tag keeps the hash out of every page and JSON response that includes the user.
+The `json:"-"` tag keeps the hash out of every page and JSON response that includes the user, so keep it.
 
 <a name="verifying-that-a-password-matches-a-hash"></a>
 ### Verifying that a password matches a hash
@@ -117,7 +117,7 @@ To log a user in, use [`auth.Attempt`](authentication.md#attempting-a-login) ins
 <a name="determining-if-a-password-needs-to-be-rehashed"></a>
 ### Determining if a password needs to be rehashed
 
-`hash.NeedsRehash` tells you when a hash was made with different rounds from your configuration. Hash the password again right after `Check` accepts it, while you still have the plain text:
+When you raise `BCRYPT_ROUNDS`, the hashes already in your database keep their old rounds. `hash.NeedsRehash` returns `true` for a hash made with rounds other than your current setting. Hash the password again right after `Check` accepts it, while you still have the plain text:
 
 ```go
 import (

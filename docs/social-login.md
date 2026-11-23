@@ -19,7 +19,7 @@
 <a name="introduction"></a>
 ## Introduction
 
-Someone trying your application for the first time may not want to make up yet another password. A **Continue with Google** button lets them sign up with an account they already have, and log back in later with one click. The `auth/social` package lets your users log in with their Google, GitHub, or Microsoft accounts. It sends the user to the provider, checks the response that comes back, and gives you the user's ID, name, and email address. You decide what to store, then log the user in with [`auth.Login`](authentication.md#logging-in-a-user-you-already-have), as you would after any other login.
+Someone trying your application for the first time may not want to make up yet another password. For example, a **Continue with Google** button lets them sign up with an account they already have, and log back in later with one click. The `auth/social` package lets your users log in with their Google, GitHub, or Microsoft accounts. It sends the user to the provider, checks the response that comes back, and gives you the user's ID, name, and email address. You decide what to store, then log the user in with [`auth.Login`](authentication.md#logging-in-a-user-you-already-have), as you would after any other login.
 
 Social login keeps each login's state in the [session](session.md), so put its routes in your `web` routes.
 
@@ -76,7 +76,7 @@ Under **Token configuration**, add the `xms_edov` optional claim to the ID token
 <a name="preparing-your-users-table"></a>
 ## Preparing your users table
 
-Your users table needs to record which provider account belongs to each user, so add `provider` and `provider_id` columns. Users who sign up through a provider have no password, so make the `password` column nullable too. This migration changes the skeleton's `users` table:
+Your users table needs to record which provider account belongs to each user, so add `provider` and `provider_id` columns. Users who sign up through a provider have no password, so make the `password` column nullable too. This migration changes the `users` table that new applications create:
 
 ```go
 // database/migrations/2026_11_12_000000_add_social_login_to_users_table.go
@@ -156,7 +156,7 @@ func Redirect(r *web.Request) *web.Response {
 }
 ```
 
-`social.Redirect` accepts `google`, `github`, and `microsoft`, so a request for any other provider gets a `404`. A provider whose client ID and secret you haven't set gets a `404` too, and a warning in your log names the variables to set.
+`social.Redirect` accepts `google`, `github`, and `microsoft`, so a request for any other provider name in the URL gets a `404`. A provider whose client ID and secret you haven't set gets a `404` too, and a warning in your log names the variables to set.
 
 Link to the redirect route from your login page, with Inertia's `<Link>` or a plain `<a>` tag. `social.Redirect` tells Inertia to leave your application with a full page load:
 
@@ -325,7 +325,7 @@ Don't put `state`, `scope`, or `redirect_uri` in `Params`. Social login sets the
 | `Token` | `social.Token` | The access token, for calling the provider's API on the user's behalf |
 | `Raw` | `map[string]any` | Everything the provider said about the user |
 
-A field the provider didn't send is empty. The token's `Access` field is the token itself. `Refresh` and `ExpiresAt` are set when the provider sends them, and `Scopes` lists the scopes the user granted. Printing a token hides it, but encoding it as JSON doesn't, so if you call the provider's API later, store the token in an [encrypted column](encryption.md#encrypting-model-columns).
+A field the provider didn't send is empty. The `social.Token` in the `Token` field holds the access token itself in `Access`. Its `Refresh` and `ExpiresAt` fields are set when the provider sends them, and `Scopes` lists the scopes the user granted. Printing a `social.Token` hides the access token, but encoding it as JSON doesn't. If you call the provider's API later, store the `social.Token` in an [encrypted column](encryption.md#encrypting-model-columns).
 
 For anything else the provider sends, read `Raw` in your callback. For Google and Microsoft, `Raw` holds the claims of the user's ID token. For GitHub, it holds the response of GitHub's `/user` API, which includes the user's company:
 
