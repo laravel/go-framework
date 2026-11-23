@@ -44,14 +44,14 @@ type OrderPlaced struct {
 }
 ```
 
-An event needs no methods and no tags. Copy the values listeners need into it, rather than a `*web.Request`, so that the listeners also work when a command or a test dispatches the event.
+An event needs no methods and no tags. Copy the IDs and values that listeners need into the event, rather than a `*web.Request`, so that the listeners also work when a command or a test dispatches the event.
 
-An event with a `BroadcastOn` method also reaches the browser when you dispatch it, before its listeners run. [Broadcasting](broadcasting.md#dispatching-broadcast-events) describes it.
+An event with a `BroadcastOn` method also reaches the browser when you dispatch it, before its listeners run. To learn more about sending events to the browser, check out the broadcasting guide's section on [dispatching broadcast events](broadcasting.md#dispatching-broadcast-events).
 
 <a name="defining-listeners"></a>
 ## Defining listeners
 
-A listener is a function that takes a context and an event, and returns an error. The skeleton keeps its listeners in the `listeners` package. This one emails a receipt, where `receipts.Send` stands for your own mail code:
+A listener is a function that takes a context and an event, and returns an error. New applications keep their listeners in the `listeners` package. For example, this listener emails a receipt for each order, where `receipts.Send` stands for your own mail code:
 
 ```go
 // listeners/send_receipt.go
@@ -74,7 +74,7 @@ A listener reaches the rest of your application through its `ctx`, as a handler 
 <a name="registering-listeners"></a>
 ### Registering listeners
 
-The skeleton lists its listeners in `listeners.All`, which `bootstrap.Options` passes to the application as `Listeners`. `laravel.Listen` makes a listener of your function, and finds the event's type from the function's last argument:
+A listener runs only after you register it. New applications list their listeners in `listeners.All`, which `bootstrap.Options` passes to the application as `Listeners`. Wrap each function in `laravel.Listen`, which finds the event's type from the function's last argument:
 
 ```go
 // listeners/listeners.go
@@ -93,7 +93,7 @@ An event may have any number of listeners. They run one after another, in the or
 <a name="listening-for-several-events"></a>
 ### Listening for several events
 
-When the event type of a listener is an interface, the listener receives every event that implements it. Say each of your auditable events has an `AuditEntry` method. One listener can record all of them:
+Sometimes one listener should react to several kinds of events, such as recording an audit entry for every change a user makes. When the event type of a listener is an interface, the listener receives every event that implements the interface. For example, if each of your auditable events has an `AuditEntry` method, one listener can record all of them:
 
 ```go
 // listeners/record_audit_entry.go
@@ -119,7 +119,7 @@ A listener of `any` receives every event the application dispatches.
 <a name="listeners-from-packages"></a>
 ### Listeners from packages
 
-A [package](packages.md) registers its listeners from its `Register` method:
+A [package](packages.md) may react to your application's events too, such as greeting each new user with a quote. A package registers its listeners from its `Register` method with `app.Listeners`:
 
 ```go
 func (p *Inspire) Register(app *laravel.Registrar) error {
@@ -134,7 +134,7 @@ A package's listeners run before the application's own listeners of the same eve
 <a name="dispatching-events"></a>
 ## Dispatching events
 
-To dispatch an event, pass it to `event.Dispatch` with the request. Say your application has an `Order` model with `ID`, `Email`, and `Total` fields. This handler places an order and tells the rest of your application about it:
+To dispatch an event, pass the event to `event.Dispatch` with the request. For example, say your application has an `Order` model with `ID`, `Email`, and `Total` fields. This handler places an order and tells the rest of your application about the order:
 
 ```go
 // handlers/orders/orders.go
@@ -174,7 +174,7 @@ func Store(r *web.Request) *web.Response {
 }
 ```
 
-`Dispatch` runs the event's listeners one after another, and returns once they've all finished, so the visitor waits for them. Each listener receives the context you pass, so its queries stop when the visitor leaves, as the handler's do. For slow work, use a [queued listener](#queued-listeners).
+`Dispatch` runs the event's listeners one after another, and returns once they've all finished, so the visitor waits for the listeners. Each listener receives the context you pass, so the listener's queries stop when the visitor leaves, as the handler's queries do. For slow work, use a [queued listener](#queued-listeners).
 
 <a name="failures"></a>
 ### Failures
@@ -194,7 +194,7 @@ return web.Created(order)
 <a name="dispatching-outside-a-request"></a>
 ### Dispatching outside a request
 
-A [command](console.md), a job, or code deeper in your application dispatches the same way, with the `ctx` it received in place of the request, and the same listeners run:
+Events aren't only for handlers. A [command](console.md), a job, or code deeper in your application dispatches an event with the `ctx` it received in place of the request, and the event's listeners run as they do for a handler. For example, this command announces how many orders it imported:
 
 ```go
 func (ImportOrders) Run(ctx context.Context, c *console.Console) error {
@@ -206,13 +206,12 @@ func (ImportOrders) Run(ctx context.Context, c *console.Console) error {
 }
 ```
 
-Inside a transaction, the listeners wait for the commit, as the next section describes.
+If you dispatch inside a transaction, the listeners wait for the commit, as [Database transactions](#database-transactions) describes.
 
 <a name="dispatching-in-the-background"></a>
-<a name="running-listeners-after-the-response"></a>
 ### Dispatching in the background
 
-Every listener runs while something waits for it, unless it's a [queued listener](#queued-listeners). For a listener that's quick but shouldn't hold up the visitor, you may dispatch the event as [background work](context.md#background-work) instead. The handler returns without waiting for the listeners:
+Every listener runs while something waits for it, unless the listener is a [queued listener](#queued-listeners). For a listener that's quick but shouldn't hold up the visitor, such as one that pings an analytics service, you may dispatch the event as [background work](context.md#background-work) instead. The handler then returns without waiting for the listeners:
 
 ```go
 placed := events.OrderPlaced{OrderID: order.ID, Email: order.Email, Total: order.Total}
@@ -227,9 +226,9 @@ Because nobody waits for the listeners, Laravel reports their errors. The server
 <a name="database-transactions"></a>
 ## Database transactions
 
-An event about a write should only go out once the write is saved. A listener that emails a receipt for an order that then rolls back sends a receipt for an order that doesn't exist. Dispatch with the context of a [transaction](database.md#transactions), the one `db.Transaction` gives its function, and the listeners wait until the outermost transaction commits. A rollback discards them, so they see only committed rows.
+An event about a write should only go out once the write is saved. A listener that emails a receipt for an order that then rolls back sends a receipt for an order that doesn't exist. To prevent this, dispatch the event with the `ctx` that `db.Transaction` passes to its function. The listeners then wait until the outermost [transaction](database.md#transactions) commits, and a rollback discards them, so they see only committed rows.
 
-Say your application also has a `Payment` model. This function creates an order and its payment together, and announces the order only once both are saved:
+For example, say your application also has a `Payment` model. This function creates an order and its payment together, and announces the order only once both are saved:
 
 ```go
 // orders/orders.go
@@ -263,7 +262,7 @@ func Place(ctx context.Context, email string, total int64) (models.Order, error)
 }
 ```
 
-Inside the transaction, `Dispatch` returns `nil` right away and holds the event until the commit. When a held listener fails, the order already exists, so `Transaction` [reports](errors.md#reporting-and-carrying-on) the listener's error and returns `nil`. A handler that calls `orders.Place` handles its error as it handles any other:
+Inside the transaction, `Dispatch` returns `nil` right away and holds the event until the commit. When a held listener fails, the order already exists, so `Transaction` [reports](errors.md#reporting-and-carrying-on) the listener's error and returns `nil`. A handler that calls `orders.Place` passes the function's error to `web.Fail`, as it would any other error:
 
 ```go
 order, err := orders.Place(r, form.Email, form.Total)
@@ -279,7 +278,7 @@ A dispatch with `r` inside the function, rather than its `ctx`, runs the listene
 <a name="running-listeners-in-the-transaction"></a>
 ### Running listeners in the transaction
 
-Some listeners belong inside the transaction. A listener that reserves stock for the order should succeed or fail with the order. Register such a listener with `laravel.ListenAtDispatch`. It runs when you dispatch the event, instead of after the commit, with the dispatch's context, which is in the transaction:
+Some listeners belong inside the transaction. A listener that reserves stock for the order should succeed or fail with the order. Register such a listener with `laravel.ListenAtDispatch`. The listener then runs when you dispatch the event, instead of after the commit, and receives the dispatch's context, which is in the transaction:
 
 ```go
 // listeners/reserve_stock.go
@@ -306,14 +305,14 @@ var All = []laravel.Listener{
 }
 ```
 
-Run the listener's queries with its `ctx`, so that its writes commit or roll back with the order. Its error fails `Dispatch`, and returning that error from the transaction rolls the transaction back. The event's other listeners still wait for the commit. Keep these listeners fast, because the transaction holds its row locks while they run. Outside a transaction, the listener runs like any other.
+Run the listener's queries with its `ctx`, so that its writes commit or roll back with the order. Its error fails `Dispatch`, and returning that error from the transaction rolls the transaction back. The event's other listeners still wait for the commit. Keep these listeners fast, because the transaction holds its row locks while they run. Outside a transaction, the listener runs when you dispatch the event, as a listener registered with `laravel.Listen` does.
 
 <a name="queued-listeners"></a>
 ## Queued listeners
 
 When a listener does slow work, such as sending an email or calling another service, run it on the [queue](queues.md) instead. A queued listener turns each event into a [job](queues.md#creating-jobs), which the queue stores until a worker runs it, so the visitor doesn't wait, and a failure retries.
 
-A queued listener is two things: a job, with the fields the work needs and a `Handle` method, and a function that builds the job from the event. This one emails a receipt, where `receipts.Send` stands for your own mail code:
+A queued listener has two parts. The first is a job, whose fields hold what the work needs and whose `Handle` method does the work. The second is a function that builds the job from the event. For example, this queued listener emails a receipt, where `receipts.Send` stands for your own mail code:
 
 ```go
 // listeners/send_receipt.go
@@ -350,20 +349,22 @@ var All = []laravel.Listener{
 
 Dispatching `OrderPlaced` now pushes a `SendReceipt` job, and a [queue worker](queues.md#running-the-worker) runs it. The event's other listeners run in the dispatch as usual. You don't need to add the job to `jobs.All`, because Laravel adds the job of each queued listener to the queue's jobs.
 
-The job is an ordinary job, so it may have everything a job has: [retries and timeouts](queues.md#job-options), a [`Failed` method](queues.md#handling-failures), [middleware](queues.md#job-middleware), and [debouncing](queues.md#debounced-jobs). The queue stores the job's fields as JSON, so copy the values the work needs out of the event, as `QueueReceipt` does. When the event holds a model, put it in a [model field](queues.md#models-in-jobs), and the worker reads the row again before `Handle` runs.
+The job is an ordinary job, so it may have everything a job has: [retries and timeouts](queues.md#job-options), a [`Failed` method](queues.md#handling-failures), [middleware](queues.md#job-middleware), and [debouncing](queues.md#debounced-jobs). The queue stores the job's fields as JSON, so copy the IDs and values that the work needs out of the event, as `QueueReceipt` does. When the event holds a model, put the model in a [model field](queues.md#models-in-jobs), and the worker reads the row again before `Handle` runs.
 
-An event dispatched [in a transaction](#database-transactions) pushes the job once the transaction commits, and a rollback drops it, so a worker never emails a receipt for an order that doesn't exist. If the queue can't take the job, the push's error is the listener's error, as any listener's is.
+An event dispatched [in a transaction](#database-transactions) pushes the job once the transaction commits, and a rollback drops it, so a worker never emails a receipt for an order that doesn't exist. If the queue can't take the job, the push's error becomes the listener's error.
 
 <a name="queue-options"></a>
 ### Queue options
 
-Give the job a `JobOptions` method to choose its queue, tries, backoff, and timeout, as for any job. To push to another connection, or to delay the job, call `Connection` and `Delay` on the listener when you register it:
+A receipt email might belong on an `emails` queue, with a few retries in case your mail provider is down. Give the job a `JobOptions` method to choose its queue, tries, backoff, and timeout, as for any job:
 
 ```go
 func (SendReceipt) JobOptions() queue.Options {
 	return queue.Options{Queue: "emails", Tries: 3, Backoff: []time.Duration{time.Minute}}
 }
 ```
+
+To push the job to another connection, or to delay the job, call `Connection` and `Delay` on the listener when you register it in `listeners.All`:
 
 ```go
 laravel.ListenQueued(QueueReceipt).Connection("reports").Delay(10 * time.Minute)
@@ -374,7 +375,7 @@ The queue stores the job under its type's name, such as `app/listeners.SendRecei
 <a name="skipping-the-queue"></a>
 ### Skipping the queue
 
-Some events don't need the listener's work. Say your application gives a gift card for each order of $50 or more, where `Total` is in cents. Give the job a `ShouldQueue` method, and the listener pushes the job only when it returns `true`:
+Some events don't need the listener's work. For example, say your application gives a gift card for each order of $50 or more, where `Total` is in cents. Give the job a `ShouldQueue` method, and the listener pushes the job only when `ShouldQueue` returns `true`:
 
 ```go
 type RewardGiftCard struct {
@@ -400,7 +401,7 @@ func (j RewardGiftCard) Handle(ctx context.Context) error {
 <a name="model-events"></a>
 ## Model events
 
-After each write of one model, Laravel dispatches `model.Created`, `model.Updated`, or `model.Deleted` with the write's context, so a write inside a transaction holds its event for the commit. Listen for them to react to a write without changing the code that makes it. This listener welcomes each new user:
+Sometimes you want to react to a write without changing the code that makes the write, such as welcoming every new user however they signed up. After each write of one model, Laravel dispatches `model.Created`, `model.Updated`, or `model.Deleted` with the write's context, so a write inside a transaction holds its event for the commit. For example, this listener welcomes each new user:
 
 ```go
 func SendWelcomeEmail(ctx context.Context, e model.Created[models.User]) error {
@@ -409,12 +410,12 @@ func SendWelcomeEmail(ctx context.Context, e model.Created[models.User]) error {
 }
 ```
 
-[Models](models.md#events) describes the events and which writes dispatch them.
+To learn which writes dispatch model events, check out the models guide's section on [events](models.md#events).
 
 <a name="testing-events"></a>
 ## Testing events
 
-When you test code that dispatches an event, you usually want to check that it dispatched the right event, and test the listeners on their own. `eventtest.New` installs a fake in your test's application that records its events instead of running their listeners. Build the client, pass it to `eventtest.New`, then make assertions on the fake. This test places an order through your `/orders` route:
+When you test code that dispatches an event, you usually want to check that the code dispatched the right event, and test the listeners on their own. `eventtest.New` installs a fake in your test's application that records its events instead of running their listeners. Build the client, pass the client to `eventtest.New`, then make assertions on the fake. For example, this test places an order through your `/api/orders` route:
 
 ```go
 package feature_test
@@ -442,7 +443,7 @@ func TestPlacingAnOrderDispatchesAnEvent(t *testing.T) {
 }
 ```
 
-`AssertNotDispatched` checks that no event of a type was dispatched, or none that matches, and `AssertNothingDispatched()` checks that none was at all. To inspect the events yourself, `dispatched.Dispatched[events.OrderPlaced]()` returns them in the order they were dispatched.
+`AssertNotDispatched` checks that no event of a type was dispatched, or none that matches, and `AssertNothingDispatched()` checks that no event was dispatched at all. To inspect the events yourself, `dispatched.Dispatched[events.OrderPlaced]()` returns the recorded events in the order they were dispatched.
 
 The fake records model events too, so `dispatched.AssertDispatched[model.Created[models.User]]()` checks that a user was created. Inside a transaction, the fake records an event once the transaction commits, so an event that rolled back isn't recorded.
 
@@ -461,7 +462,7 @@ dispatched.AssertNothingDispatched()
 <a name="faking-selected-events"></a>
 ### Faking selected events
 
-To fake only some events, name them with `eventtest.Only`. Other events run their listeners, and the fake doesn't record them:
+Sometimes a test should run most listeners and fake only a few events, such as an event whose listener calls a shipping provider. To fake only some events, name them with `eventtest.Only`. Other events run their listeners, and the fake doesn't record them:
 
 ```go
 dispatched := eventtest.New(client, eventtest.Only(events.OrderPlaced{}, events.OrderCancelled{}))
@@ -472,7 +473,7 @@ To fake every event except some, use `eventtest.Except`, as in `eventtest.New(cl
 <a name="testing-a-listener"></a>
 ### Testing a listener
 
-A listener is a function, so a test calls it with an event. Pass it `client.Context()`, which carries the application under test and, with `RefreshDatabase`, the test's transaction:
+A listener is a function, so a test calls the listener with an event. Pass the listener `client.Context()`, which carries the application under test and, with `RefreshDatabase`, the test's transaction:
 
 ```go
 func TestReservingStock(t *testing.T) {
@@ -491,7 +492,7 @@ With [`RefreshDatabase`](testing.md#refreshing-the-database), listeners that wai
 <a name="testing-queued-listeners"></a>
 ### Testing queued listeners
 
-A queued listener pushes a job, so check it with the [queue fake](queues.md#faking-the-queue). This test checks that placing an order queues the receipt on the `emails` queue:
+A queued listener pushes a job, so check the job with the [queue fake](queues.md#faking-the-queue). For example, this test checks that placing an order queues the receipt on the `emails` queue:
 
 ```go
 func TestPlacingAnOrderQueuesTheReceipt(t *testing.T) {
@@ -506,7 +507,7 @@ func TestPlacingAnOrderQueuesTheReceipt(t *testing.T) {
 }
 ```
 
-An event fake records the event without running any listener, so nothing reaches the queue. Use the queue fake on its own when you test queued listeners. To test the job's work, build it with your function and run it with [`client.Attempt`](queues.md#testing-a-job), as for any job:
+An event fake records the event without running any listener, so nothing reaches the queue. Use the queue fake on its own when you test queued listeners. To test the job's work, build the job with your function and run the job with [`client.Attempt`](queues.md#testing-a-job), as for any job:
 
 ```go
 client.Attempt(listeners.QueueReceipt(events.OrderPlaced{OrderID: 42, Email: "taylor@example.com"})).AssertSucceeded()
