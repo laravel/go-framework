@@ -31,14 +31,20 @@ You may use the `make:migration` command to generate a migration. It writes a fi
 go run . make:migration create_posts_table
 ```
 
-The command also adds the migration to the `All` list in `database/migrations/migrations.go`, which is how your application finds it. [Registering migrations](#registering-migrations) explains the list.
+The command also adds the migration to the `All` list in `database/migrations/migrations.go`, which is how your application finds the migration. To learn why Go migrations need a list and how your application reads it, check out [Registering migrations](#registering-migrations).
 
-`make:migration` uses the migration's name to guess the table and whether the migration creates it. A name such as `create_posts_table` starts the migration with a new `posts` table that has an `id` and timestamps, ready for your columns. A name such as `add_slug_to_posts_table` starts it with an empty `Alter` of `posts` for you to fill in. When the name doesn't say which table, you may name it yourself, with `--create=posts` for a new table or `--table=posts` for an existing one.
+`make:migration` uses the migration's name to guess the table and whether the migration creates that table. A name such as `create_posts_table` starts the migration with a new `posts` table that has an `id` and timestamps, ready for your columns. A name such as `add_slug_to_posts_table` starts the migration with an empty `Alter` of `posts` for you to fill in.
+
+If the name doesn't say which table, you may name the table yourself, with `--create=posts` for a new table or `--table=posts` for an existing one:
+
+```shell
+go run . make:migration add_featured_flag --table=posts
+```
 
 <a name="migration-structure"></a>
 ## Migration structure
 
-A migration is a function that takes a context and returns an error, and Laravel calls it once on each database. `make:migration` names the function after the migration, so `create_posts_table` is `createPostsTable`. Here it is after you add a post's columns. The [schema builder](schema.md) writes the SQL for your database, so the same migration runs on PostgreSQL, MySQL, MariaDB, and SQLite:
+A migration is a function that takes a context and returns an error, and Laravel calls the function once on each database. `make:migration` names the function after the migration, so `create_posts_table` becomes `createPostsTable`. For example, this is the `create_posts_table` migration after you add a post's columns. The [schema builder](schema.md) writes the SQL for your database, so the same migration runs on PostgreSQL, MySQL, MariaDB, and SQLite:
 
 ```go
 // database/migrations/2026_11_10_120000_create_posts_table.go
@@ -63,9 +69,9 @@ func createPostsTable(ctx context.Context) error {
 }
 ```
 
-The schema builder guide covers every column type, index, and foreign key you can add. A migration may also run SQL with `db.Exec`, or read and write rows with [`db.Table`](queries.md) or [models](models.md), such as to fill in a new column for existing rows. The migration's `ctx` carries its transaction, so the schema builder, queries, and model writes that run with `ctx` all join it.
+To see every column type, index, and foreign key you may add, check out the [schema builder guide](schema.md). A migration may also run SQL with `db.Exec`, or read and write rows with [`db.Table`](queries.md) or [models](models.md), such as to fill in a new column for existing rows. The migration's `ctx` carries its transaction, so the schema builder calls, queries, and model writes that run with `ctx` all join that transaction.
 
-Laravel records the migration in that same transaction. On PostgreSQL and SQLite, a failed migration leaves neither its changes nor its record behind, so you can fix the migration and run it again.
+Laravel records the migration in the same transaction. On PostgreSQL and SQLite, a failed migration leaves neither its changes nor its record behind, so you can fix the migration and run `migrate` again.
 
 MySQL and MariaDB commit the transaction when they run a statement that changes a table, such as `CREATE TABLE`. On those databases, a failed migration can leave its earlier changes behind for you to undo by hand, so give each table change its own migration.
 
@@ -83,7 +89,9 @@ func dropPostsPublishedAt(ctx context.Context) error {
 }
 ```
 
-Laravel records each migration by the `Name` that `All` gives it, which `make:migration` sets to the file's name without `.go`. Once another database, such as production, has run a migration, don't edit or rename it. That database never runs an edited migration, and it runs a renamed one a second time. When only your development database has run it, you may edit the migration, then rebuild the database with [`migrate:fresh`](#dropping-all-tables).
+Laravel records each migration by the `Name` that `All` gives it, which `make:migration` sets to the file's name without `.go`. Once another database, such as production, has run a migration, don't edit or rename that migration. The other database never runs an edited migration again, and it runs a renamed migration a second time.
+
+If only your development database has run the migration, you may edit the migration, then rebuild your database with [`migrate:fresh`](#dropping-all-tables).
 
 <a name="running-a-migration-without-a-transaction"></a>
 ### Running a migration without a transaction
@@ -98,7 +106,7 @@ var All = []db.Migration{
 }
 ```
 
-Its `ctx` then carries the connection pool, not a transaction:
+The migration's `ctx` then carries the connection pool instead of a transaction. For example, this migration builds an index on PostgreSQL without blocking writes to `posts`:
 
 ```go
 // database/migrations/2026_11_10_160000_index_posts_slug.go
@@ -114,12 +122,12 @@ func indexPostsSlug(ctx context.Context) error {
 }
 ```
 
-Each statement commits on its own, and Laravel records the migration once the function returns nil. If the migration fails partway, the statements that already ran stay, and the next `migrate` runs the whole migration again. Write these migrations so they're safe to run twice, as the `if exists` above does.
+Each statement commits on its own, and Laravel records the migration once the function returns nil. If the migration fails partway, the statements that already ran stay applied, and the next `migrate` runs the whole migration again. Write these migrations so they're safe to run twice, such as with the `if exists` in this example.
 
 <a name="supporting-several-databases"></a>
 ### Supporting several databases
 
-Most applications run on one database and can skip this section. A package's migrations, though, run on whichever database each application uses. The schema builder writes each database's SQL for you, but Laravel doesn't translate the SQL you pass to `Exec`. When a migration needs SQL that the schema builder doesn't write, switch on the database's dialect:
+Most applications run on one database and can skip this section. A [package's](packages.md) migrations, though, run on whichever database each application uses. The schema builder writes each database's SQL for you, but Laravel sends the SQL you pass to `db.Exec` exactly as you wrote it. When a migration needs SQL that the schema builder doesn't write, check the connection's dialect with `db.From(ctx).Dialect()`:
 
 ```go
 // database/migrations/2026_11_11_090000_index_published_posts.go
@@ -147,17 +155,17 @@ go run . migrate
 
 `migrate` creates the `migrations` table the first time, then runs the pending migrations in name order. If a migration fails, `migrate` stops and prints the database's error with the SQL that caused it. The migrations before it stay applied, so once you fix the failing migration, run `migrate` again to run the rest.
 
-When several servers deploy at once, each may run `migrate`. The command locks the database while it runs, so each migration runs only once.
+When several servers deploy at once, each server may run `migrate`. The command holds a database lock while it runs, so each migration still runs only once.
 
 <a name="creating-a-missing-database"></a>
 ### Creating a missing database
 
-On a new machine, `DATABASE_URL` may name a database that doesn't exist yet. `migrate` and `migrate:fresh` offer to create it, and `--force` creates it without asking. Laravel creates the database with the URL's credentials, so the URL's user needs permission to create databases. A SQLite database is never missing, because SQLite creates the file when it opens it.
+On a new machine, `DATABASE_URL` may name a database that doesn't exist yet. `migrate` and `migrate:fresh` offer to create the database, and `--force` creates the database without asking. Laravel connects with the URL's credentials, so the URL's user needs permission to create databases. A SQLite database is never missing, because SQLite creates the file when it opens the database.
 
 <a name="checking-which-migrations-have-run"></a>
 ### Checking which migrations have run
 
-`migrate:status` lists every migration and whether it has run. Each time you run `migrate`, the migrations it runs share one batch number:
+To see which migrations a database has run, use the `migrate:status` command. Each time you run `migrate`, the migrations that run together share one batch number:
 
 ```text
 Migration                                Batch  Status
@@ -181,9 +189,13 @@ While you develop, you'll sometimes want to start over from an empty database. `
 go run . migrate:fresh
 ```
 
-`migrate:fresh` drops tables that no migration created too, and deletes all of their data, so don't run it against a database that another application shares.
+`migrate:fresh` also drops tables that no migration created, and deletes all of their data, so don't run the command against a database that another application shares.
 
-To fill the new tables with rows to work with, pass `--seed`, which runs your [seeders](seeding.md) after the migrations. `migrate` takes `--seed` too.
+To fill the new tables with rows to work with, pass `--seed`, which runs your [seeders](seeding.md) after the migrations. `migrate` takes `--seed` too:
+
+```shell
+go run . migrate:fresh --seed
+```
 
 <a name="choosing-a-connection"></a>
 ### Choosing a connection
@@ -194,23 +206,23 @@ Migrations run on the default database, the one that `DATABASE_URL` names. When 
 go run . migrate --database reporting
 ```
 
-The command runs every migration in `All` on that connection, and keeps its own `migrations` table there, so each database records which migrations it has run. A migration runs on the connection its `ctx` carries, so it changes whichever database the command chose.
+The command runs every migration in `All` on that connection and keeps a separate `migrations` table there, so each database records which migrations it has run. Each migration runs on the connection its `ctx` carries, so the migration changes whichever database the command chose.
 
 <a name="running-migrations-in-production"></a>
 ### Running migrations in production
 
-Some migrations destroy data, such as one that drops a column. To protect your production database, `migrate` and `migrate:fresh` ask for confirmation when `APP_ENV` is `production` or isn't set. To run without the prompt, such as in a deploy script, pass `--force`. On a server, you run your compiled binary instead of `go run .`:
+Some migrations destroy data, such as a migration that drops a column. To protect your production database, `migrate` and `migrate:fresh` ask for confirmation when `APP_ENV` is `production` or isn't set. To run without the prompt, such as in a deploy script, pass `--force`. On a server, run your compiled binary instead of `go run .`:
 
 ```shell
 ./app migrate --force
 ```
 
-Without a terminal to ask at, the command stops, so a deploy script without `--force` fails rather than waiting.
+If there's no terminal to ask for confirmation, the command stops, so a deploy script without `--force` fails rather than waiting.
 
 <a name="registering-migrations"></a>
 ## Registering migrations
 
-Go has no way to find the functions in a directory, so `database/migrations/migrations.go` lists them. `make:migration` adds each migration to the end of `All`:
+Go can't discover the functions in a directory at run time, so `database/migrations/migrations.go` lists your migrations in `All`. `make:migration` adds each new migration to the end of the list:
 
 ```go
 // database/migrations/migrations.go
@@ -225,7 +237,7 @@ var All = []db.Migration{
 }
 ```
 
-The skeleton passes the list to the application in `bootstrap/app.go`:
+New applications pass the list to Laravel in `bootstrap/app.go`:
 
 ```go
 return laravel.Options{
@@ -234,11 +246,11 @@ return laravel.Options{
 }
 ```
 
-`migrate` runs the migrations in name order, whatever their order in `All`, so a migration you merge from another branch may go anywhere in the list. Two migrations with the same name are a mistake, and `migrate` refuses to run either.
+`migrate` runs the migrations in name order, whatever their order in `All`, so a migration you merge from another branch may go anywhere in the list. If two migrations share a name, `migrate` refuses to run either one.
 
-An installed [package](packages.md#migrations) may add migrations of its own, such as the tables a billing package stores invoices in. `migrate` runs them with yours, in name order.
+An installed [package](packages.md#migrations) may add migrations of its own, such as the table a billing package stores invoices in. `migrate` runs the package's migrations together with yours, in name order.
 
 <a name="testing"></a>
 ## Testing
 
-Tests that use [`laraveltest.RefreshDatabase`](testing.md#refreshing-the-database) build their database from your migrations. A test binary rebuilds its copy of the test database from every migration whenever your code has changed, so you don't need to migrate the test database after you add or edit a migration.
+Tests that use [`laraveltest.RefreshDatabase`](testing.md#refreshing-the-database) build their database from your migrations. Whenever your code has changed, the test binary rebuilds its test database from every migration, so you don't need to migrate the test database yourself after you add or edit a migration.

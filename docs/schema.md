@@ -25,9 +25,9 @@
 <a name="introduction"></a>
 ## Introduction
 
-Each database spells `CREATE TABLE` and `ALTER TABLE` a little differently, so a table written in SQL for PostgreSQL may not run on the SQLite database on a teammate's laptop. The schema builder lets you describe a table once in Go, and Laravel writes the SQL for your database, so the same code runs on PostgreSQL, MySQL, MariaDB, and SQLite.
+Each database spells `CREATE TABLE` and `ALTER TABLE` a little differently, so a table written in SQL for PostgreSQL may not run on the SQLite database on a teammate's laptop. Laravel's schema builder lets you describe your tables, columns, and indexes once in Go. Laravel then writes the SQL for your database, so the same code runs on PostgreSQL, MySQL, MariaDB, and SQLite.
 
-You'll use it in [migrations](migrations.md) most of the time. The functions of the `schema` package change the tables of the database that `ctx` runs on, which in a migration is the migration's transaction. Pass `schema.Create` a function that describes the table:
+You'll use the schema builder in [migrations](migrations.md) most of the time. The functions of the `schema` package change the tables of the database that `ctx` runs on, which in a migration is the migration's transaction. For example, this migration passes `schema.Create` a function that describes a `posts` table:
 
 ```go
 // database/migrations/2026_11_10_120000_create_posts_table.go
@@ -54,7 +54,15 @@ func createPostsTable(ctx context.Context) error {
 }
 ```
 
-The other examples on this page go in a migration function like this one. Each method of `Schema` runs its change as soon as you call it, and returns an error.
+Each function in the `schema` package runs its change as soon as you call it and returns an error, so a migration that makes several changes checks each error before it makes the next change:
+
+```go
+if err := schema.DropIfExists(ctx, "drafts"); err != nil {
+	return err
+}
+
+return schema.Rename(ctx, "articles", "posts")
+```
 
 <a name="tables"></a>
 ## Tables
@@ -62,7 +70,7 @@ The other examples on this page go in a migration function like this one. Each m
 <a name="creating-tables"></a>
 ### Creating tables
 
-`Create` takes the table's name and a function. The function receives a `*schema.Blueprint` and adds the table's columns, indexes, and foreign keys to it:
+To create a new table, pass `schema.Create` the table's name and a function. The function receives a `*schema.Blueprint`, and you add the table's columns, indexes, and foreign keys to the blueprint:
 
 ```go
 return schema.Create(ctx, "flights", func(table *schema.Blueprint) {
@@ -76,7 +84,7 @@ return schema.Create(ctx, "flights", func(table *schema.Blueprint) {
 <a name="changing-tables"></a>
 ### Changing tables
 
-To change a table that already exists, call `Alter` with the same kind of function. `Alter` adds each column you define to the table, and methods such as `RenameColumn` and `DropColumn` change what the table already has:
+To change a table that already exists, call `schema.Alter` with the same kind of function. `Alter` adds each column you define to the table, while methods such as `RenameColumn` and `DropColumn` change the columns the table already has:
 
 ```go
 return schema.Alter(ctx, "users", func(table *schema.Blueprint) {
@@ -86,27 +94,27 @@ return schema.Alter(ctx, "users", func(table *schema.Blueprint) {
 })
 ```
 
-SQLite can't change or drop a column, or add a foreign key, in place, so Laravel rebuilds the table with its rows for you. Make these changes in a [migration](migrations.md), which lets SQLite rebuild a table that other tables refer to.
+SQLite can't change a column, drop a column, or add a foreign key in place. For those changes, Laravel rebuilds the table and copies its rows for you. Make these changes in a [migration](migrations.md), so SQLite can rebuild a table that other tables refer to.
 
 <a name="renaming-and-dropping-tables"></a>
 ### Renaming and dropping tables
 
-`Rename` gives a table a new name, and `Drop` deletes a table with its rows. When a migration makes several changes, check each one's error before you make the next:
+To give a table a new name, call `schema.Rename`. To delete a table and its rows, call `schema.Drop` or `schema.DropIfExists`:
 
 ```go
 if err := schema.Rename(ctx, "articles", "posts"); err != nil {
 	return err
 }
 
-return schema.DropIfExists(ctx, "drafts")
+return schema.Drop(ctx, "legacy_posts")
 ```
 
-`Drop` fails when the table doesn't exist, and `DropIfExists` doesn't. A renamed table's indexes and foreign keys keep the names they had, such as `articles_user_id_foreign`, so drop them by those names afterward.
+`Drop` returns an error when the table doesn't exist, and `DropIfExists` doesn't. Renaming a table doesn't rename its indexes or foreign keys, so a later migration drops them by their old names, such as `articles_user_id_foreign`.
 
 <a name="table-options"></a>
 ### Table options
 
-You may set these options in `Create`. MySQL and MariaDB use all of them, and other databases ignore the options they don't support:
+You may set these options on the blueprint in `Create`. MySQL and MariaDB use all of them, and other databases ignore the options they don't support:
 
 | Method | Effect |
 | --- | --- |
@@ -122,7 +130,7 @@ You may set these options in `Create`. MySQL and MariaDB use all of them, and ot
 <a name="column-types"></a>
 ### Column types
 
-Each column type is a blueprint method that takes the column's name:
+The blueprint has a method for each common column type. Unless the method is shown with `()`, it takes the column's name:
 
 | Method | Column |
 | --- | --- |
@@ -134,8 +142,8 @@ Each column type is a blueprint method that takes the column's name:
 | `Boolean` | A boolean |
 | `Char`, `String` | Text of up to 255 characters. Set another length with `.Length(n)` |
 | `TinyText`, `Text`, `MediumText`, `LongText` | Longer text. Only MySQL and MariaDB distinguish the sizes |
-| `Enum(name, "draft", "published")` | Text that must be one of the values |
-| `Set(name, "parking", "wifi")` | Any number of the values, on MySQL and MariaDB |
+| `Enum(name, "draft", "published")` | Text that must be one of the listed values |
+| `Set(name, "parking", "wifi")` | Any number of the listed values, on MySQL and MariaDB |
 | `JSON`, `JSONB` | A JSON document. Only PostgreSQL distinguishes `JSONB` |
 | `Date`, `Time`, `TimeTZ`, `DateTime`, `DateTimeTZ`, `Timestamp`, `TimestampTZ` | Dates and times. Only PostgreSQL stores the time zone of the `TZ` types |
 | `Timestamps()`, `TimestampsTZ()` | Nullable `created_at` and `updated_at` columns |
@@ -150,7 +158,7 @@ Each column type is a blueprint method that takes the column's name:
 | `Morphs`, `UUIDMorphs`, `ULIDMorphs`, and their `Nullable` forms | `{name}_type` and `{name}_id` columns, with an index on both, for a row of any of several tables |
 | `RememberToken()` | A nullable `remember_token` of 100 characters |
 
-Each column reads into the same Go type on every database, in a struct field that a query scans into:
+Each column reads into the same Go type on every database, whether you scan it into a [model](models.md) or your own struct:
 
 | Columns | Go type |
 | --- | --- |
@@ -166,12 +174,12 @@ Each column reads into the same Go type on every database, in a struct field tha
 | `Binary` | `[]byte` |
 | `Vector` | `db.Vector` |
 
-A nullable column reads into a pointer to its type, such as `*string` or `*time.Time`, which is nil for NULL.
+When a column is `.Nullable()`, read it into a pointer to its type, such as `*string` or `*time.Time`. The pointer is nil when the column holds NULL.
 
 <a name="column-modifiers"></a>
 ### Column modifiers
 
-Columns are `not null` unless you say otherwise. Modifiers chain onto a column to change it:
+Columns are `not null` unless you say otherwise. To change a column's definition, chain modifiers onto the column. For example, this column holds up to 50 characters, allows NULL, and has a comment:
 
 ```go
 return schema.Alter(ctx, "users", func(table *schema.Blueprint) {
@@ -200,7 +208,7 @@ return schema.Alter(ctx, "users", func(table *schema.Blueprint) {
 <a name="defaults"></a>
 ### Defaults
 
-A default fills a column when an insert leaves it out. `.Default` takes a string, a number, a bool, or an expression from `db.Raw`. Laravel writes a string, number, or bool as a quoted literal for each database. It copies an expression into the SQL as you wrote it, so write one that runs on each of your databases:
+A default fills a column when an insert leaves the column out. `.Default` takes a string, a number, a bool, or an expression from `db.Raw`. Laravel writes a string, number, or bool as a literal that each database understands. Laravel copies an expression into the SQL exactly as you wrote it, so write an expression that runs on each of your databases:
 
 ```go
 return schema.Create(ctx, "flights", func(table *schema.Blueprint) {
@@ -214,12 +222,12 @@ return schema.Create(ctx, "flights", func(table *schema.Blueprint) {
 })
 ```
 
-MySQL needs an expression default in parentheses, as `(current_date)` is here. PostgreSQL and SQLite accept the parentheses too.
+MySQL needs an expression default in parentheses, such as `(current_date)` in this example. PostgreSQL and SQLite accept the parentheses too.
 
 <a name="generated-columns"></a>
 ### Generated columns
 
-A generated column computes its value from other columns. Pass the SQL expression to `StoredAs` or `VirtualAs`:
+Sometimes a column's value always follows from other columns in the same row, such as a line item's total. A generated column lets the database compute that value for you. Pass the SQL expression to `StoredAs` or `VirtualAs`:
 
 ```go
 return schema.Create(ctx, "line_items", func(table *schema.Blueprint) {
@@ -230,12 +238,12 @@ return schema.Create(ctx, "line_items", func(table *schema.Blueprint) {
 })
 ```
 
-`StoredAs` computes the value when you write the row and stores it. `VirtualAs` computes it each time you read the column, and needs version 18 or later on PostgreSQL.
+`StoredAs` computes the value whenever a row is inserted or updated, and stores the value in the table. `VirtualAs` computes the value each time you read the column, and needs PostgreSQL 18 or later on PostgreSQL.
 
 <a name="changing-columns"></a>
 ### Changing columns
 
-To change an existing column, define it again in `Alter` and end with `.Change()`:
+To change an existing column's type or modifiers, define the column again in `Alter` and end the chain with `.Change()`:
 
 ```go
 return schema.Alter(ctx, "users", func(table *schema.Blueprint) {
@@ -243,9 +251,9 @@ return schema.Alter(ctx, "users", func(table *schema.Blueprint) {
 })
 ```
 
-The new definition replaces the old one, so list every modifier the column should keep. A nullable column that you don't mark `Nullable` again becomes `not null`.
+The new definition replaces the old one, so list every modifier the column should keep. For example, a nullable column that you don't mark `.Nullable()` again becomes `not null`.
 
-When the type changes on PostgreSQL, `.Using` converts the existing values:
+When PostgreSQL can't convert a column's existing values to the new type on its own, pass a cast to `.Using`:
 
 ```go
 table.Date("birthday").Change().Using("birthday::date")
@@ -254,7 +262,7 @@ table.Date("birthday").Change().Using("birthday::date")
 <a name="renaming-and-dropping-columns"></a>
 ### Renaming and dropping columns
 
-Rename and drop columns in `Alter`:
+To rename or remove columns, call `RenameColumn` and `DropColumn` in `Alter`:
 
 ```go
 return schema.Alter(ctx, "users", func(table *schema.Blueprint) {
@@ -263,7 +271,7 @@ return schema.Alter(ctx, "users", func(table *schema.Blueprint) {
 })
 ```
 
-`DropColumn` takes one name or several, and drops the indexes on those columns too. `DropTimestamps`, `DropSoftDeletes`, and `DropRememberToken` drop the columns their counterparts add.
+`DropColumn` takes one name or several, and also drops the indexes on those columns. You may also call `DropTimestamps`, `DropSoftDeletes`, `DropRememberToken`, and `DropMorphs` to drop the columns that `Timestamps`, `SoftDeletes`, `RememberToken`, and `Morphs` add.
 
 <a name="indexes"></a>
 ## Indexes
@@ -271,7 +279,7 @@ return schema.Alter(ctx, "users", func(table *schema.Blueprint) {
 <a name="creating-indexes"></a>
 ### Creating indexes
 
-An index lets the database find rows without reading the whole table, and a unique index also refuses a second row with the same value. Add an index on one column with a modifier, or on several columns with a blueprint method:
+An index lets the database find rows without reading the whole table, and a unique index also refuses a second row with the same value. You may add an index on one column with a column modifier, or an index on several columns with a blueprint method:
 
 ```go
 return schema.Create(ctx, "users", func(table *schema.Blueprint) {
@@ -293,26 +301,30 @@ return schema.Create(ctx, "users", func(table *schema.Blueprint) {
 | `SpatialIndex(columns...)` | A spatial index on a `Geometry` or `Geography` column, except on SQLite |
 | `VectorIndex(column)` | A cosine-distance index for [vector similarity](queries.md#vector-similarity) search, on PostgreSQL and MariaDB |
 
-Laravel names an index `{table}_{columns}_{kind}`, such as `users_email_unique` or `users_team_id_created_at_index`. Give it another name with `.Name`:
+Laravel names an index `{table}_{columns}_{kind}`, such as `users_email_unique` or `users_team_id_created_at_index`. To give an index another name, call `.Name`:
 
 ```go
 table.Unique("team_id", "email").Name("users_team_email_unique")
 ```
 
-`.Algorithm` picks the kind of index, such as `gin` for a PostgreSQL `JSONB` column:
+To choose an index algorithm, such as `gin` for a PostgreSQL `JSONB` column, call `.Algorithm`:
 
 ```go
 table.Index("attributes").Algorithm("gin")
 ```
 
-A full-text index on PostgreSQL uses the `english` text search configuration. To use another, set it with `.Language("simple")`, and give the search the same `Language`, so searches use the index.
+On PostgreSQL, a full-text index uses the `english` text search configuration. To use another configuration, call `.Language("simple")` on the index, and give your [full-text search](queries.md#full-text-search) the same language so the search uses the index.
 
-On PostgreSQL, building an index blocks writes to the table until the index is built. `.Online()` builds it without blocking writes. It can't run inside a transaction, so put it in a [migration without one](migrations.md#running-a-migration-without-a-transaction). Other databases ignore `.Online()`.
+On PostgreSQL, building an index blocks writes to the table until the index is ready, which can stall a busy production table for minutes. Call `.Online()` to build the index while writes continue. PostgreSQL can't build an index this way inside a transaction, so put the index in a [migration that runs without a transaction](migrations.md#running-a-migration-without-a-transaction). Other databases ignore `.Online()`:
+
+```go
+table.Index("last_seen_at").Online()
+```
 
 <a name="renaming-and-dropping-indexes"></a>
 ### Renaming and dropping indexes
 
-Drop an index by its name:
+To drop or rename an index, pass the index's name in `Alter`:
 
 ```go
 return schema.Alter(ctx, "users", func(table *schema.Blueprint) {
@@ -322,12 +334,12 @@ return schema.Alter(ctx, "users", func(table *schema.Blueprint) {
 })
 ```
 
-Use `DropUnique` for a unique index, `DropFullText`, `DropSpatialIndex`, and `DropVectorIndex` for those kinds, and `DropIndex` for the others, because PostgreSQL keeps a unique index as a constraint. `DropPrimary()` takes no arguments, because a table has only one primary key.
+Use the drop method that matches the kind of index: `DropUnique` for a unique index, `DropFullText`, `DropSpatialIndex`, or `DropVectorIndex` for those kinds, and `DropIndex` for any other index. `DropPrimary()` takes no arguments, because a table has only one primary key.
 
 <a name="foreign-keys"></a>
 ## Foreign keys
 
-A foreign key makes the database check that a row's key refers to a row that exists. `Constrained` adds one to a key column, and finds the table from the column's name, so `user_id` references `id` on `users`:
+A foreign key makes the database check that a row's key refers to a row that exists. For example, every post belongs to a user, so a post's `user_id` should always match a user's `id`. `Constrained` adds a foreign key to a key column, and finds the referenced table from the column's name, so `user_id` references `id` on `users`:
 
 ```go
 return schema.Create(ctx, "posts", func(table *schema.Blueprint) {
@@ -336,7 +348,7 @@ return schema.Create(ctx, "posts", func(table *schema.Blueprint) {
 })
 ```
 
-`References` names the table instead, and may name the columns it references. `Foreign` takes several columns. Chain column modifiers such as `.Nullable()` before `Constrained` or `References`, which return the foreign key rather than the column:
+When the column's name doesn't match the table, call `References` with the table's name, and the referenced column if it isn't `id`. To add a foreign key on columns you've already defined, such as a key made of several columns, pass the columns to `Foreign`. Chain column modifiers such as `.Nullable()` before `Constrained` or `References`, because those methods return the foreign key rather than the column:
 
 ```go
 table.ForeignID("author_id").Nullable().References("users").NullOnDelete()
@@ -344,7 +356,7 @@ table.ForeignUUID("team_uuid").References("teams", "uuid")
 table.Foreign("order_number").References("orders", "number").CascadeOnUpdate()
 ```
 
-These methods choose what happens when the referenced row is deleted or its key changes:
+When the referenced row is deleted or its key changes, the database needs to know what to do with the rows that refer to it. Choose with these methods:
 
 | Method | Effect |
 | --- | --- |
@@ -353,7 +365,7 @@ These methods choose what happens when the referenced row is deleted or its key 
 | `NullOnDelete()`, `NullOnUpdate()` | Sets the key to NULL |
 | `NoActionOnDelete()`, `NoActionOnUpdate()` | Refuses the change, checked at the end of the statement |
 
-Laravel names a foreign key `{table}_{columns}_foreign`, such as `posts_user_id_foreign`. Give it another name with `.Name`. Drop it by its name, or drop the foreign key and its column together with `DropConstrainedForeignID`:
+Laravel names a foreign key `{table}_{columns}_foreign`, such as `posts_user_id_foreign`, and you may give it another name with `.Name`. To drop a foreign key, pass its name to `DropForeign`. To drop a foreign key and its column together, call `DropConstrainedForeignID` with the column's name:
 
 ```go
 table.DropForeign("posts_user_id_foreign")
@@ -363,7 +375,7 @@ table.DropConstrainedForeignID("author_id")
 <a name="turning-foreign-key-checks-off"></a>
 ### Turning foreign key checks off
 
-When you clear or seed tables, foreign keys decide the order for you, so you must delete the comments before the posts they belong to. `WithoutForeignKeyConstraints` runs your work in a transaction with the checks off, and turns them back on when the transaction ends, even if the work fails. You may call it in a [seeder](seeding.md) or a console command too:
+When you clear or seed related tables, foreign keys force an order on you. For example, you'd have to delete the comments before the posts they belong to. `schema.WithoutForeignKeyConstraints` runs your function in a transaction with foreign key checks off, and turns the checks back on when the transaction ends, even if your function returns an error. You may call it in a migration, a [seeder](seeding.md), or a console command:
 
 ```go
 err := schema.WithoutForeignKeyConstraints(ctx, func(ctx context.Context) error {
@@ -377,7 +389,9 @@ err := schema.WithoutForeignKeyConstraints(ctx, func(ctx context.Context) error 
 })
 ```
 
-Run the queries inside with the function's `ctx`, because the checks are off only on the transaction's connection. On PostgreSQL and SQLite, leave every reference valid by the time the work ends. SQLite checks every reference before the commit. PostgreSQL can't turn checks off, so it delays only the checks of foreign keys created with `.Deferrable()` until the commit:
+Run the queries inside with the function's `ctx`, because the checks are off only on the transaction's connection.
+
+On PostgreSQL and SQLite, every reference must be valid again by the time your function returns. SQLite checks every reference before the commit. PostgreSQL can't turn checks off, so it only delays the checks of foreign keys created with `.Deferrable()` until the commit:
 
 ```go
 table.ForeignID("post_id").Constrained().Deferrable()
@@ -386,7 +400,7 @@ table.ForeignID("post_id").Constrained().Deferrable()
 <a name="check-constraints"></a>
 ## Check constraints
 
-A check constraint is a condition every row must meet, such as a price that's never negative. The database refuses an insert or an update that breaks it, whichever code writes the row. Give the check a name, and write its condition in SQL:
+A check constraint is a condition every row must meet, such as a product price that's never negative. The database refuses any insert or update that breaks the condition, no matter which code writes the row. Give the check a name, and write its condition in SQL:
 
 ```go
 return schema.Create(ctx, "products", func(table *schema.Blueprint) {
@@ -396,12 +410,14 @@ return schema.Create(ctx, "products", func(table *schema.Blueprint) {
 })
 ```
 
-Write values into the condition, since it can't bind them. Drop a check by its name with `table.DropCheck("products_price_check")`. SQLite adds and drops a check by rebuilding the table, as it does when a column changes.
+A check's condition can't take bound arguments, so write each value into the SQL. To remove a check, pass its name to `table.DropCheck("products_price_check")` in `Alter`.
 
 <a name="vector-columns"></a>
 ## Vector columns
 
-A vector column stores an embedding for [vector similarity](queries.md#vector-similarity) search, with the number of dimensions your AI model's embeddings have. Vector columns work on PostgreSQL with the pgvector extension, and on MariaDB 11.7 or later. On PostgreSQL, `EnsureVectorExtension` installs pgvector if the database doesn't have it yet. MariaDB has vectors built in, so there it does nothing:
+If your application searches documents by meaning, such as finding help articles similar to a user's question, you'll store an embedding for each document in a vector column. A vector column holds the number of dimensions your AI model's embeddings have, and works with [vector similarity](queries.md#vector-similarity) queries. Vector columns work on PostgreSQL with the pgvector extension, and on MariaDB 11.7 or later.
+
+On PostgreSQL, `schema.EnsureVectorExtension` installs pgvector if the database doesn't have the extension yet. MariaDB has vectors built in, so on MariaDB the function does nothing:
 
 ```go
 func createDocumentsTable(ctx context.Context) error {
@@ -417,12 +433,12 @@ func createDocumentsTable(ctx context.Context) error {
 }
 ```
 
-`.Index()` on a vector column adds a cosine-distance index, as `table.VectorIndex("embedding")` does, so similarity searches don't read every row.
+Calling `.Index()` on a vector column adds a cosine-distance index, so similarity searches don't read every row. To index a vector column that already exists, call `table.VectorIndex("embedding")` in `Alter`.
 
 <a name="inspecting-the-schema"></a>
 ## Inspecting the schema
 
-Sometimes a migration needs to know what's already there. `HasTable` and `HasColumn` read the database's current schema:
+Sometimes a migration needs to know what the database already has, such as whether an earlier deploy added a column by hand. `schema.HasTable` and `schema.HasColumn` read the database's current schema:
 
 ```go
 has, err := schema.HasColumn(ctx, "users", "email")
@@ -438,7 +454,7 @@ if !has {
 return nil
 ```
 
-These functions read more of the schema:
+The `schema` package has these functions for reading the database's schema:
 
 | Function | Returns |
 | --- | --- |
@@ -449,8 +465,10 @@ These functions read more of the schema:
 | `Columns(ctx, table)`, `Indexes(ctx, table)`, `ForeignKeys(ctx, table)` | The table's columns, indexes, and foreign keys |
 | `Types(ctx)` | A PostgreSQL database's own types, such as its enums |
 
+`HasIndex` takes either an index's name or the columns it covers, in order:
+
 ```go
 indexed, err := schema.HasIndex(ctx, "orders", "user_id", "created_at")
 ```
 
-Column types and defaults come back as each database reports them, so they differ between databases.
+`Columns` returns each column's type and default as the database reports them, so the same column reads differently on PostgreSQL, MySQL, MariaDB, and SQLite.
