@@ -34,7 +34,7 @@ In Laravel, a feature is a function that decides the feature's first value for a
 <a name="configuration"></a>
 ## Configuration
 
-By default, Laravel stores feature values in your database, so every server agrees on each user's value and the values survive deploys. These environment variables choose where the values go:
+By default, Laravel stores feature values in your database, so every server agrees on each user's value and stored values survive deploys. These environment variables choose where Laravel stores feature values:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -42,7 +42,7 @@ By default, Laravel stores feature values in your database, so every server agre
 | `DB_FEATURE_CONNECTION` | the default database | The `database` store's connection, one of [`cfg.Database.Connections`](database.md#using-more-than-one-database) |
 | `DB_FEATURE_TABLE` | `features` | The `database` store's table |
 
-The `memory` store keeps values in each process's memory and loses them when the process stops. Use it for local work. Tests use it too, so they need no features table.
+The `memory` store keeps values in each process's memory and loses them when the process stops. It's fine for local development, and tests use it too, so your tests need no features table.
 
 <a name="the-features-table"></a>
 ### The features table
@@ -82,7 +82,7 @@ Keep the unique index on `name` and `scope`. When two requests check a feature f
 <a name="defining-features"></a>
 ## Defining features
 
-To define a feature, call `feature.Define` with the feature's name and its function. You may keep your features together in a `features` package. The function takes a context and the scope it decides for, usually your `*models.User`, and returns whether the feature is active. Say your `User` model has an `IsStaff` field. This feature rolls a new API out to staff, then to one customer in a hundred:
+To define a feature, call `feature.Define` with the feature's name and its function. You may keep your features together in a `features` package. The function takes a context and the scope it decides for, usually your `*models.User`, and returns whether the feature is active. For example, say your `User` model has an `IsStaff` field. This feature rolls a new API out to staff, then to one customer in a hundred:
 
 ```go
 // features/features.go
@@ -109,7 +109,7 @@ When the function returns an error, the check fails with it, nothing is stored, 
 <a name="listing-your-features"></a>
 ### Listing your features
 
-List every feature in `Options.Features`, so Laravel can check that their names differ, list them for your pages, and keep them when you [purge](#purging-features) the ones you removed. Keep the list next to the features:
+List every feature in `Options.Features`. Laravel uses the list to check that no two features share a name, to [share](#sharing-features-with-pages) every feature with your pages, and to keep the listed features' values when you [purge](#purging-features) the features you removed. You may keep the list next to the features:
 
 ```go
 // features/features.go
@@ -124,17 +124,17 @@ return laravel.Options{
 }
 ```
 
-Checking a feature that isn't in the list panics, with a message that says to add it. A [package](packages.md#feature-flags) adds its own features with `app.Features` when it registers, so you don't list those.
+Checking a feature that isn't in the list panics, and the panic's message tells you to add the feature. A [package](packages.md#feature-flags) adds its own features with `app.Features` when it registers, so you don't list a package's features yourself.
 
 <a name="names"></a>
 ### Names
 
-Laravel stores each value under the feature's name. Renaming it would lose every stored value, so keep a name once the feature ships, even when you rename the variable. A name may be any text, such as `purchase-button`, which suits your pages and admin screens.
+Laravel stores each value under the feature's name. Renaming a feature would lose every stored value, so keep the feature's name once the feature ships, even when you rename its Go variable. A name may be any text, such as `purchase-button`. Your pages and admin screens show the name, so you may choose one that reads well there.
 
 <a name="features-with-dependencies"></a>
 ### Features with dependencies
 
-A feature's function receives the context of the check, which carries the application, so it may reach your application's [services](configuration.md#your-own-settings) with `services.From(ctx)`. Say your services hold a client for your billing provider. This feature gives the new invoices to users on the business plan:
+A feature's function receives the context of the check, which carries the application, so it may reach your application's [services](configuration.md#your-own-settings) with `services.From(ctx)`. For example, say your services hold a client for your billing provider. This feature gives the new invoices to users on the business plan:
 
 ```go
 // features/features.go
@@ -162,7 +162,7 @@ var NewInvoices = feature.Define("new_invoices", func(ctx context.Context, user 
 <a name="rich-values"></a>
 ## Rich values
 
-Not every feature is on or off. Say you're testing three colors for your "Buy now" button. Each user should see one color, and keep seeing it. Return the value from the function, in any type that `encoding/json` encodes. The type's zero value, such as `""` or a nil pointer, means the feature is inactive:
+Not every feature is on or off. Say you're testing three colors for your "Buy now" button. Each user should see one color, and keep seeing it. Return the color from the function, in any type that `encoding/json` can encode. The type's zero value, such as `""` or a nil pointer, means the feature is inactive:
 
 ```go
 // features/features.go
@@ -184,7 +184,7 @@ var PurchaseButton = feature.Define("purchase-button", func(ctx context.Context,
 <a name="checking-features"></a>
 ## Checking features
 
-Every check names a feature and a scope, which is the user, team, or other value that the feature decides for. Call `feature.For(scope)`, then `Active` or `Value` with the request or another context.
+Every check names a feature and a scope, which is the user, team, or other value that the feature decides for. To check a feature, pass the scope to `feature.For`, then call `Active` or `Value` with the request or another context.
 
 <a name="users"></a>
 ### Users
@@ -240,12 +240,12 @@ if color == "" {
 }
 ```
 
-Laravel remembers each value for the rest of the request, so checking a feature twice for one user reads the store once and gives the same answer both times. A [command](console.md) or a [queued job](queues.md) checks features the same way, with the `ctx` it receives, and each run of a command and each attempt of a job remembers values of its own.
+Laravel keeps each value in memory for the rest of the request, so checking a feature twice for one user reads the store once and gives the same answer both times. A [command](console.md) or a [queued job](queues.md) checks features with the `ctx` it receives, as a handler checks them with `r`. Each run of a command and each attempt of a job reads the store again.
 
 <a name="teams-and-other-scopes"></a>
 ### Teams and other scopes
 
-Some features belong to a whole team, such as a new billing page that every member of a team should see at once. Give your `Team` model a `FeatureScope` method too:
+Sometimes a feature should reach a whole team at once, such as a new billing page that every member of a team should see together. Give your `Team` model a `FeatureScope` method too:
 
 ```go
 // models/team.go
@@ -254,7 +254,7 @@ func (t *Team) FeatureScope() string {
 }
 ```
 
-Use a short kind that never changes, such as `"Team"`. Changing the key loses every stored value of the type.
+Pass `feature.KeyOf` a short kind that never changes, such as `"Team"`. Changing the kind loses every stored value for your teams.
 
 A team feature's function takes a `*models.Team`. This one gives the new billing page to every team with 50 seats or more, and to one smaller team in a hundred:
 
@@ -264,7 +264,7 @@ var BillingV2 = feature.Define("billing_v2", func(ctx context.Context, team *mod
 })
 ```
 
-Then check the feature for a team, such as one your handler loaded:
+Then pass a team to `feature.For` to check the feature for that team:
 
 ```go
 active, err := feature.For(team).Active(r, features.BillingV2)
@@ -281,7 +281,7 @@ Each feature checks one scope type, so checking a team feature for a user doesn'
 <a name="guests"></a>
 ### Guests
 
-A nil user is a guest, such as a visitor who isn't logged in. `r.User` returns nil for one, so the handlers above work on pages that guests may also see. A feature is inactive for guests, and its function doesn't run for them. To decide for guests too, call `ForGuests` where you define the feature. The function then runs with a nil user for a guest, and every guest shares one stored value:
+When nobody is logged in, `r.User` returns a nil user, so the handlers above also work on pages that guests may see. A feature is inactive for a nil user, and Laravel doesn't run the feature's function. To decide a feature for guests too, call `ForGuests` where you define the feature. The function then runs with a nil user for a guest, and every guest shares one stored value:
 
 ```go
 var HolidayBanner = feature.Define("holiday_banner", func(ctx context.Context, user *models.User) (bool, error) {
@@ -292,7 +292,7 @@ var HolidayBanner = feature.Define("holiday_banner", func(ctx context.Context, u
 <a name="application-wide-features"></a>
 ### Application-wide features
 
-Some features have one value for everyone, such as a banner that announces scheduled maintenance. A function that takes `feature.Global` decides one value for the whole application:
+Sometimes a feature has one value for everyone, such as a banner that announces scheduled maintenance. Define the feature with a function that takes `feature.Global`, and Laravel decides one value for the whole application:
 
 ```go
 var MaintenanceBanner = feature.Define("maintenance_banner", func(ctx context.Context, _ feature.Global) (bool, error) {
@@ -343,18 +343,18 @@ route.Middleware(middleware.EnsureFeatureIsActive(features.NewAPI, loggedIn).Oth
 })).Get("/servers", servers.Index)
 ```
 
-For an application-wide feature, pass `nil` in place of the function. For a team feature, pass a function that loads the request's team, with the signature `func(r *web.Request) (*models.Team, error)`.
+For an application-wide feature, pass `nil` in place of the function. For a team feature, pass a function that loads the request's team. That function's signature is `func(r *web.Request) (*models.Team, error)`.
 
 <a name="sharing-features-with-pages"></a>
 ### Sharing features with pages
 
-Your pages often need features too, to show a link or pick a button's color. `All` returns the value of every feature of the scope's type, by name. Inactive features are `false`, so the map encodes as JSON your pages can read:
+Your pages often need feature values too, such as to show a link or pick a button's color. `All` returns the value of every feature of the scope's type, keyed by the feature's name. Inactive features are `false`, so the map encodes as JSON that your pages can read:
 
 ```json
 { "new_api": true, "purchase-button": "seafoam-green", "holiday_banner": false }
 ```
 
-With [Inertia](inertia.md), return the map from the `share` function in `bootstrap/app.go`, so every page receives it:
+If your application uses [Inertia](inertia.md), add the map to the props that the `share` function in `bootstrap/app.go` returns, so every page receives it:
 
 ```go
 func share(r *web.Request) (inertia.Props, error) {
@@ -364,11 +364,15 @@ func share(r *web.Request) (inertia.Props, error) {
 		return nil, err
 	}
 
-	return inertia.Props{"name": config.From(r).App.Name, "features": flags}, nil
+	return inertia.Props{
+		"name":      config.From(r).App.Name,
+		"auth.user": user,
+		"features":  flags,
+	}, nil
 }
 ```
 
-`feature.All` lists the application-wide features, so add them to the same map when your pages need them. For a [view](views.md), pass the values the view needs in its data, as you pass any other data.
+The map from `feature.For(user).All` leaves out application-wide features. If your pages need those too, add the map that `feature.All(r)` returns. For a [view](views.md), pass the feature values the view needs in its data, as you pass any other data.
 
 > [!WARNING]
 > Hiding a link doesn't protect the page behind it. Check the feature in that page's handler too, or give its route [`EnsureFeatureIsActive`](#middleware).
@@ -376,7 +380,7 @@ func share(r *web.Request) (inertia.Props, error) {
 <a name="eager-loading"></a>
 ### Eager loading
 
-A page that lists many teams and checks a feature for each would query the store once per team. To read every team's value in one query, call `Load` before the loop:
+A page that lists many teams and checks a feature for each team would query the store once per team. To read every team's value in one query, call `feature.Load` with the teams before the loop:
 
 ```go
 if err := feature.Load(r, features.BillingV2, teams...); err != nil {
@@ -393,7 +397,7 @@ for _, team := range teams {
 <a name="before-hooks"></a>
 ## Before hooks
 
-Say you find a bug in the new checkout halfway through its rollout. You want to hide it from everyone except staff while you fix it, then give each user their stored value back. A before hook does this. It runs on every check, before Laravel reads the stored value, so it can override the value without changing it.
+Say you find a bug in the new checkout halfway through its rollout. You want to hide the checkout from everyone except staff while you fix it, then give each user their stored value back. A before hook runs on every check, before Laravel reads the stored value, so the hook can override a user's value without changing what's stored. Add one to the feature with `Before`.
 
 While `CHECKOUT_PAUSED` is `true` in your `.env` file, only staff see the new checkout:
 
@@ -410,7 +414,7 @@ var NewCheckout = feature.Define("new_checkout", func(ctx context.Context, user 
 })
 ```
 
-The hook takes the feature's scope and returns a value and whether the value decides. When it reports `true`, its value is the check's, and the store keeps the value it had. When it reports `false`, the stored value decides, so once you unset `CHECKOUT_PAUSED`, every user gets their stored value back. Laravel reads `.env` into the process's environment when the application starts, so `os.Getenv` sees its variables.
+The hook takes the feature's scope and returns a value and whether that value decides the check. When the hook reports `true`, the check returns the hook's value, and the store keeps the value it had. When the hook reports `false`, the stored value decides, so once you unset `CHECKOUT_PAUSED`, every user gets their stored value back. Laravel reads `.env` into the process's environment when the application starts, so `os.Getenv` sees its variables.
 
 <a name="updating-values"></a>
 ## Updating values
@@ -439,18 +443,18 @@ err := feature.ForEveryone().Activate(r, features.NewAPI)
 err = feature.ForEveryone().ActivateWith(r, features.PurchaseButton, features.SeafoamGreen)
 ```
 
-`Activate`, `ActivateWith`, and `Deactivate` change only the values already stored. A user who hasn't been checked yet still gets the function's value on their first check, so when a rollout is final, change the function too. `Forget` deletes every stored value, so every user gets the function's value on their next check.
+`Activate`, `ActivateWith`, and `Deactivate` change only values that are already stored. A user who hasn't been checked yet still gets the function's value on their first check, so when a rollout is final, change the function too. `Forget` deletes every stored value of the feature, so every user gets the function's value on their next check.
 
 <a name="purging-features"></a>
 ### Purging features
 
-When you remove a feature from your code, its values stay in the store. The `feature:purge` command deletes them by name, so you may run it as part of a deploy:
+When you remove a feature from your code, its stored values stay behind. The `feature:purge` command deletes the stored values of the features you name, so you may run the command as part of a deploy:
 
 ```shell
 go run . feature:purge new_api purchase-button
 ```
 
-Without names, it purges every stored feature. To keep some features, pass `--except` once for each. `--except-defined` keeps every feature in `Options.Features`, so it purges only the ones you removed:
+Without names, `feature:purge` purges every stored feature. To keep some features, pass `--except` once for each feature you keep. The `--except-defined` option keeps every feature in `Options.Features`, so the command purges only the features you removed:
 
 ```shell
 go run . feature:purge --except-defined
@@ -459,9 +463,9 @@ go run . feature:purge --except-defined
 <a name="features-by-name"></a>
 ## Features by name
 
-An admin page or API receives a feature's name as text, so it can't name the feature's variable. `Find` returns the feature with that name as a `feature.Definition`, and reports `false` when your application doesn't list one. `ValueOf` and `Set` take a `Definition` and work with untyped values, such as JSON from a request.
+An admin page or API receives a feature's name as text, so your code can't refer to the feature's Go variable. `Find` returns the feature with that name as a `feature.Definition`, and reports `false` when your application doesn't list a feature by that name. `ValueOf` and `Set` take a `Definition` and work with untyped values, such as JSON from a request.
 
-This handler sets a feature for the user in its route, such as `PUT /admin/users/{user}/features`. Put the route behind middleware that only lets admins through:
+For example, this handler sets a feature for the user in its route, `PUT /admin/users/{user}/features`. Put the route behind middleware that lets only admins through:
 
 ```go
 package admin
@@ -503,12 +507,12 @@ func UpdateFeature(r *web.Request) *web.Response {
 }
 ```
 
-The value must be what the feature's type encodes to, such as `"seafoam-green"` for `features.SeafoamGreen`, and `false` or `null` deactivates the feature. A value that doesn't fit responds with a `422` that names the feature, and nothing is stored. To list every feature your application defines, such as on a page that shows them all, call `feature.Defined(r)`.
+The value must be what the feature's type encodes to, such as `"seafoam-green"` for `features.SeafoamGreen`, and `false` or `null` deactivates the feature. When the value doesn't fit the feature's type, Laravel responds with a `422` that names the feature, and stores nothing. To list every feature your application defines, such as on a page that shows them all, call `feature.Defined(r)`.
 
 <a name="feature-stores-of-your-own"></a>
 ## Feature stores of your own
 
-To keep values somewhere else, such as Redis, implement `feature.Store`. Each value is a feature's JSON for one scope, so your store keeps the bytes and returns them unchanged:
+To keep feature values somewhere else, such as Redis, implement the `feature.Store` interface. Each value is a feature's JSON for one scope, so your store keeps the bytes and returns them unchanged:
 
 ```go
 type Store interface {
@@ -522,7 +526,7 @@ type Store interface {
 }
 ```
 
-Each method's Go doc comment says what it must do. `Add` must check and store in one atomic step, such as an insert that ignores a conflict on a unique key, so that two requests that check a feature at once agree on one value.
+Each method's Go doc comment says what the method must do. `Add` must check and store in one atomic step, such as an insert that ignores a conflict on a unique key, so that two requests that check a feature at once agree on one value.
 
 Give the store to your application in the `FeatureStore` option of `bootstrap/app.go`. In this example, `stores` is a package of your own that holds the Redis store:
 
@@ -535,14 +539,14 @@ return laravel.Options{
 }
 ```
 
-With the `FeatureStore` option set, `FEATURE_STORE` is ignored.
+When you set the `FeatureStore` option, Laravel ignores `FEATURE_STORE`.
 
 <a name="testing"></a>
 ## Testing
 
 Tests use the `memory` store, and each test builds its own application, so every test starts with no stored values and needs no features table.
 
-To control a feature's value in a test, pass `laraveltest.FakeFeature` when you build the client. It pins the value for every scope, for the whole test:
+To control a feature's value in a test, pass `laraveltest.FakeFeature` when you build the client. `FakeFeature` pins the feature's value for every scope, for the whole test:
 
 ```go
 package feature_test
@@ -566,7 +570,7 @@ func TestTheNewAPIListsServers(t *testing.T) {
 }
 ```
 
-To change a value partway through a test, call `feature.Fake` with the client's context, as in `feature.Fake(client.Context(), features.NewAPI, false)`. To give each user a different value, call `feature.FakeUsing` with a function. It takes the feature's scope and returns its value:
+To change a value partway through a test, call `feature.Fake` with the client's context, as in `feature.Fake(client.Context(), features.NewAPI, false)`. To give each user a different value, call `feature.FakeUsing` with a function that takes the feature's scope and returns the scope's value:
 
 ```go
 feature.FakeUsing(client.Context(), features.NewAPI, func(user *models.User) bool {
@@ -574,4 +578,4 @@ feature.FakeUsing(client.Context(), features.NewAPI, func(user *models.User) boo
 })
 ```
 
-A fake also decides features whose functions draw at random, so a test never depends on the draw.
+A fake also decides features whose functions draw a [lottery](lottery.md), so your test never depends on a random draw.
