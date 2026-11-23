@@ -1,6 +1,7 @@
 # Requests
 
 - [Introduction](#introduction)
+- [Typed, validated input](#typed-validated-input)
 - [Accessing the request](#accessing-the-request)
 - [Request path, host, and method](#request-path-host-and-method)
 - [Request headers](#request-headers)
@@ -22,14 +23,54 @@
 <a name="introduction"></a>
 ## Introduction
 
-Every handler starts from the same place: what did the visitor send? A sign-up form posts a name and an email address, a search page puts its terms in the query string, and a mobile app sends JSON. Laravel's `web.Request` reads all of them, and uploaded files, through one set of methods, so a handler reads `r.String("email")` wherever the value came from.
+Laravel's `web.Request` lets you work with the HTTP request your application is currently handling. Through it, you may read the request's URL, headers, and cookies, as well as the input and files the client submitted. For example, a sign-up form's handler might read the name and email address the user typed, a search page might read its terms from the query string, and an API endpoint might read the JSON its client sent.
 
-For most forms and API endpoints, describe the input as a struct and check it with [`r.Validate`](validation.md). When the input fails its rules, Laravel redirects a browser back to the form with its errors and gives an API client a `422`. The methods on this page suit everything else: headers, cookies, uploads, and input that no struct describes.
+You read every kind of input with the same methods, so `r.String("email")` returns the email address whether it arrived in a form, a query string, or a JSON body. For most forms and API endpoints, you won't read fields one at a time. Instead, you may describe the input you expect as a struct and let Laravel validate it.
+
+<a name="typed-validated-input"></a>
+## Typed, validated input
+
+To receive a form's input as a type of your own, describe the fields in a struct with `json` tags, give the struct a `Rules` method, and call `r.Validate` in your handler. For example, this handler receives a new user's name and email address:
+
+```go
+package users
+
+import (
+	"github.com/laravel/go-framework/validation"
+	"github.com/laravel/go-framework/validation/rule"
+	"github.com/laravel/go-framework/web"
+)
+
+type NewUser struct {
+	Name  string `json:"name"`
+	Email string `json:"email"`
+}
+
+func (NewUser) Rules() validation.Rules {
+	return validation.Rules{
+		"name":  {rule.Required, rule.Max(100)},
+		"email": {rule.Required, rule.Email},
+	}
+}
+
+func Store(r *web.Request) *web.Response {
+	var user NewUser
+	if err := r.Validate(&user); err != nil {
+		return web.Fail(err)
+	}
+
+	// Store the user...
+
+	return web.RedirectRoute("users.index")
+}
+```
+
+When the input passes its rules, `Validate` fills the struct and your handler carries on. Otherwise, pass the error to `web.Fail` as it is. Laravel redirects a browser back to the form with the errors and the input the user typed, and gives an API client a `422` JSON response that lists the errors. To learn more about the rules you may use, check out the [validation guide](validation.md).
 
 <a name="accessing-the-request"></a>
 ## Accessing the request
 
-The request is the argument of every [handler](handlers.md) and [middleware](middleware.md):
+Sometimes a handler needs more than a form's fields, such as a header, a cookie, or input that no struct describes. Every [handler](handlers.md) and [middleware](middleware.md) receives the current request as its first argument, so you read these values from `r`:
 
 ```go
 package users
@@ -43,12 +84,14 @@ func Index(r *web.Request) *web.Response {
 }
 ```
 
-A `web.Request` embeds Go's `*http.Request`, so everything you know from `net/http` is there under its usual name: `r.Method`, `r.URL`, `r.Header`, and `r.PathValue`. You may pass `r.Request` to any library that takes a standard request. The request is also a `context.Context`, so you pass `r` itself to a query, a cache call, or any function of your own that takes a `ctx`.
+A `web.Request` embeds Go's `*http.Request`, so the fields and methods you know from `net/http` keep their usual names, such as `r.Method`, `r.URL`, `r.Header`, and `r.PathValue`. If a library takes a standard request, you may pass it `r.Request`.
+
+The request is also a `context.Context`. When you run a query, call the cache, or call a function of your own that takes a `ctx`, pass `r` itself.
 
 <a name="request-path-host-and-method"></a>
 ## Request path, host, and method
 
-The path and the method are the standard request's fields. `r.Is` tests the path against patterns, where `*` stands for any text:
+Your handlers will often need to know where a request was sent. For example, you might highlight the current page in your navigation based on the request's path. The path and the method are fields of the standard request, and `r.Is` checks the path against patterns where `*` matches any text, so `admin/*` matches `/admin/users` and `/admin/users/1`:
 
 ```go
 import "net/http"
@@ -64,22 +107,22 @@ if r.Method == http.MethodPost {
 }
 ```
 
-To test the route's name in place of the path, use [`r.RouteIs`](routing.md#accessing-the-current-route).
+If you'd rather check which named route matched the request, use `r.RouteIs`. To learn more, check out the routing guide's section on [accessing the current route](routing.md#accessing-the-current-route).
 
-The request also describes how the visitor reached your application:
+To build a link from the request's URL, or to check how the client reached your application, the request offers these methods and fields:
 
-| Method | Returns |
+| Method or field | Returns |
 | --- | --- |
 | `r.Root()` | The scheme and host, such as `https://example.com`. |
-| `r.FullURL()` | The whole URL, with its query string. |
-| `r.Host` | The host, with its port when the URL has one. |
+| `r.FullURL()` | The whole URL, including the query string. |
+| `r.Host` | The host, including the port when the URL has one. |
 | `r.Hostname()` | The host without its port. |
 | `r.IsSecure()` | Whether the request arrived over HTTPS. |
-| `r.IP()` | The visitor's address. |
+| `r.IP()` | The client's IP address, such as `203.0.113.5`. |
 
-Behind a load balancer, the scheme, the host, and the address come from the balancer's `X-Forwarded-*` headers, which Laravel believes only once you [trust the proxy](middleware.md#trusting-proxies). Until then, every request seems to come from the load balancer over plain HTTP.
+If your application runs behind a load balancer, these methods describe the load balancer's request to your application, not the client's original request. So every request looks like it came from the load balancer over plain HTTP. Once you [trust the load balancer as a proxy](middleware.md#trusting-proxies), Laravel reads the client's scheme, host, and IP address from the load balancer's `X-Forwarded-*` headers.
 
-To link to the current page with its query string changed, such as for sorting or pagination, `r.FullURLWithQuery` sets parameters and `r.FullURLWithoutQuery` removes them. On `https://example.com/users?page=2`:
+Sometimes you'll want to link to the current page with a different query string, such as for sorting a list or moving between pages. Use `r.FullURLWithQuery` to add or replace query parameters, and `r.FullURLWithoutQuery` to remove them. For example, on `https://example.com/users?page=2`:
 
 ```go
 import "net/url"
@@ -88,35 +131,42 @@ r.FullURLWithQuery(url.Values{"sort": {"name"}}) // "https://example.com/users?p
 r.FullURLWithoutQuery("page")                    // "https://example.com/users"
 ```
 
-To read a route parameter, such as the `{user}` in `/users/{user}`, use `r.PathValue` or `r.PathInt`, as [Route parameters](routing.md#route-parameters) shows.
+To read a route parameter, such as the `{user}` in `/users/{user}`, use `r.PathValue` or `r.PathInt`. To learn more, check out the routing guide's section on [route parameters](routing.md#route-parameters).
 
 <a name="request-headers"></a>
 ## Request headers
 
-Read a header with the standard `r.Header.Get`, which returns `""` when the request has no such header:
+To read a header the client sent, such as the `User-Agent` of the browser that made the request, use the standard `r.Header.Get`. It returns `""` when the client didn't send the header. If your API authenticates clients with tokens, `r.BearerToken` reads the token from an `Authorization: Bearer` header, and also returns `""` when there is none:
 
 ```go
 agent := r.Header.Get("User-Agent")
-```
 
-`r.BearerToken` returns the token of an `Authorization: Bearer` header, or `""`:
-
-```go
 token := r.BearerToken()
 ```
 
 <a name="content-negotiation"></a>
 ## Content negotiation
 
-One route sometimes serves both a page and its data. The `Accept` header says which the client wants. `r.Accepts` reports whether the client accepts a content type, and `r.Prefers` picks the one it likes most among those you offer:
+Sometimes one URL serves several kinds of clients, such as a browser that wants an HTML page and a script that wants JSON. Each client lists the types of response it can handle in its `Accept` header, and the request offers a few methods for reading that list.
+
+To check whether the client accepts a type at all, use `r.Accepts`. For example, before you offer a CSV export of a report, you might check that the client can receive CSV:
 
 ```go
+if r.Accepts("text/csv") {
+	// Offer the CSV export...
+}
+```
+
+To respond in whichever format the client prefers, pass the types you offer to `r.Prefers`. It follows the order and quality values in the client's `Accept` header, and returns `""` when the client accepts none of your types. A request without an `Accept` header prefers the first type you list. For example, this handler returns a user as JSON to clients that prefer JSON, and as a page to browsers:
+
+```go
+package users
+
 import (
 	"github.com/laravel/go-framework/model"
 	"github.com/laravel/go-framework/web"
 
 	"app/models"
-	"app/resources/views"
 )
 
 func Show(r *web.Request) *web.Response {
@@ -133,26 +183,28 @@ func Show(r *web.Request) *web.Response {
 }
 ```
 
-`Prefers` follows the `Accept` header's order and quality values. A request without an `Accept` header prefers the first type you list, and one that accepts none of them gets `""`.
-
-To check whether the client accepts a type at all, such as before you offer a CSV export, use `r.Accepts("text/csv")`.
-
-Most often the question is whether to answer with JSON, or what kind of client sent the request. These methods answer it:
+If you only need to know whether the client wants JSON, use `r.WantsJSON`. It returns `true` when the type the client prefers most is JSON, such as for an API client that sends `Accept: application/json`:
 
 ```go
-r.ExpectsJSON() // An API route, a client that prefers JSON, or a script that accepts anything
-r.WantsJSON()   // JSON is the client's preferred type
-r.IsJSON()      // The request's body is JSON
-r.IsAJAX()      // An X-Requested-With: XMLHttpRequest request
-r.IsPrefetch()  // The browser is loading the page ahead of a visit
+if r.WantsJSON() {
+	return web.JSON(user)
+}
 ```
 
-Laravel uses `r.ExpectsJSON` to choose between an error page and [JSON errors](errors.md), so clients of API routes get JSON errors even without an `Accept` header.
+You don't need these methods to choose how errors look. When a handler fails, Laravel gives routes in the `api` group and clients that ask for JSON a [JSON error](errors.md), and gives browsers an error page.
+
+Browsers and some frontend libraries, including Inertia, can load a page before the user clicks a link to it, so the page appears instantly when they do. `r.IsPrefetch` returns `true` for these requests. The user may never see a prefetched page, so skip side effects such as counting a page view:
+
+```go
+if !r.IsPrefetch() {
+	// Count the page view...
+}
+```
 
 <a name="cookies"></a>
 ## Cookies
 
-To read a cookie the browser sent, such as the theme a visitor picked, use `r.Cookie`. Like the standard request's method, it returns `http.ErrNoCookie` when the browser didn't send one:
+To read a cookie the browser sent, such as the color theme a user picked, use `r.Cookie`. Like the standard request's method, it returns `http.ErrNoCookie` when the browser didn't send the cookie:
 
 ```go
 theme := "light"
@@ -161,7 +213,7 @@ if c, err := r.Cookie("theme"); err == nil {
 }
 ```
 
-On routes in the `web` middleware group, Laravel encrypts cookies, so `c.Value` is the decrypted value, and a cookie the browser changed reads as missing. To send or delete cookies, attach them to the response, as the [cookies guide](cookies.md#sending-cookies) describes.
+On routes in the `web` middleware group, Laravel encrypts your cookies, so `c.Value` holds the decrypted value. If the browser changed the cookie's value, `r.Cookie` returns `http.ErrNoCookie` as if the browser hadn't sent it. To learn more about setting and deleting cookies, check out the cookies guide's section on [sending cookies](cookies.md#sending-cookies).
 
 <a name="input"></a>
 ## Input
@@ -169,30 +221,29 @@ On routes in the `web` middleware group, Laravel encrypts cookies, so `c.Value` 
 <a name="retrieving-input"></a>
 ### Retrieving input
 
-The request's input is its query string merged with its body, whether the body is a form, a multipart form, or JSON. `r.All` returns the whole of it, and `r.Input` returns one value:
+A request's input combines the query string with the fields of a JSON, URL-encoded, or `multipart/form-data` body. So you read input with the same methods, whichever HTTP method or content type the client used. Use `r.All` to retrieve every field as a `map[string]any`, or `r.Input` to retrieve one:
 
 ```go
-input := r.All() // map[string]any
+input := r.All()
 
 name := r.Input("name")
 ```
 
-A key is a dot path, so it reaches into nested JSON and into form fields named with brackets, such as `user[name]` and `tags[]`:
+To reach nested input, use "dot" notation. For example, `user.name` reads the `name` field inside a JSON body's `user` object, or a form field named `user[name]`, and `tags.0` reads the first value of a form's `tags[]` fields:
 
 ```go
 name := r.Input("user.name")
-first := r.Input("tags.0")
+
+firstTag := r.Input("tags.0")
 ```
 
-Numbered fields, such as `items[0][description]` and `items[1][description]`, arrive as a list, the same as a JSON array, so a form's rows read as a `[]any`:
+Form fields with numbered keys, such as `items[0][description]` and `items[1][description]`, arrive as a list, the same as a JSON array. So `r.Input("items")` returns the form's rows as a `[]any`:
 
 ```go
 items, _ := r.Input("items").([]any)
 ```
 
-The numbers must run from 0 with no gaps. When they don't, such as after a script removes row 1, the rows stay a `map[string]any` keyed `"0"` and `"2"`, so an error still names the row that the form sent.
-
-`r.Only` and `r.Except` return part of the input, which suits passing it on:
+To retrieve some of the input's top-level fields, use `r.Only` to keep the fields you list, or `r.Except` to drop them. Both return a new map, which you might pass on to a function that stores the data:
 
 ```go
 credentials := r.Only("email", "password")
@@ -200,7 +251,7 @@ credentials := r.Only("email", "password")
 profile := r.Except("_token", "_method")
 ```
 
-When a value must come from the query string and not the body, use `r.Query`. It takes a dot path too, and returns `""` when the query string doesn't have the key:
+To read only the query string, ignoring the body, use `r.Query`. It takes "dot" notation too, and returns `""` when the query string doesn't have the key:
 
 ```go
 page := r.Query("page")
@@ -208,12 +259,12 @@ page := r.Query("page")
 author := r.Query("filter.author")
 ```
 
-By default, Laravel trims the white space around each string of input and turns empty strings into `nil`, so a field that a form left blank reads as missing. The [default middleware](middleware.md#customizing-the-defaults) section shows how to exclude a field.
+Laravel's default middleware trim whitespace from every string of input and turn empty strings into `nil`, so a field the user left blank reads as missing. To learn more about exempting a field, check out the middleware guide's section on [customizing the defaults](middleware.md#customizing-the-defaults).
 
 <a name="determining-if-input-is-present"></a>
 ### Determining if input is present
 
-`r.Has` reports whether the input has a key, and takes several keys when all of them must be there. `r.HasAny` needs one of them:
+To check whether the client sent a field, use `r.Has`. It returns `true` even when the field's value is empty. If you pass several fields, `r.Has` returns `true` only when the client sent all of them:
 
 ```go
 if r.Has("name") {
@@ -223,16 +274,16 @@ if r.Has("name") {
 if r.Has("name", "email") {
 	// ...
 }
-
-if r.HasAny("phone", "email") {
-	// ...
-}
 ```
 
-`r.Filled` is stricter: the key must be there with a value that isn't `nil`, blank text, or an empty list. `r.Missing` is the opposite of `r.Has`:
+To also require a value, use `r.Filled`, which returns `false` for a field that's `nil`, blank, or an empty list. To check whether the client sent any of several fields, use `r.HasAny`. To check whether a field is absent, use `r.Missing`:
 
 ```go
 if r.Filled("coupon") {
+	// ...
+}
+
+if r.HasAny("phone", "email") {
 	// ...
 }
 
@@ -244,7 +295,7 @@ if r.Missing("newsletter") {
 <a name="typed-input-values"></a>
 ### Typed input values
 
-`r.Input` returns an `any`: a string from a form or a query string, and the value's JSON type from a JSON body. Most of the time you know the type you want, so the request has a method for each common one. Each returns the type's zero value when the input is missing or isn't that type:
+`r.Input` returns an `any`, which holds a string for a form or query string field, and the value's JSON type for a field of a JSON body. Most of the time you know the type you want, so the request has a method for each common type. Each method returns the type's zero value when the field is missing or can't be read as that type:
 
 ```go
 name := r.String("name")
@@ -253,11 +304,11 @@ price := r.Float("price")
 remember := r.Bool("remember")
 ```
 
-`r.Bool` is true for `true`, `1`, `"1"`, `"true"`, `"on"`, and `"yes"`, which covers an HTML checkbox and a JSON boolean alike.
+`r.Int` and `r.Float` parse the text that forms send, so `quantity=3` reads as `3`.
 
-`r.Int` and `r.Float` parse the text a form sends, so `quantity=3` reads as `3`.
+The `r.Bool` method is especially useful for checkboxes. A checked checkbox usually sends a value such as `"on"`, and an unchecked checkbox sends nothing at all. So `r.Bool` returns `true` for `true`, `1`, `"1"`, `"true"`, `"on"`, and `"yes"`, and `false` for any other value, including a missing field.
 
-For a default, use Go's `cmp.Or`, which returns its first argument that isn't zero:
+If you'd like a default for a missing field, use Go's `cmp.Or`, which returns the first of its arguments that isn't the zero value:
 
 ```go
 import "cmp"
@@ -270,7 +321,7 @@ For any other type, such as a date or a list, [bind the input to a struct](#bind
 <a name="binding-input-to-a-struct"></a>
 ### Binding input to a struct
 
-When a handler reads more than a couple of fields, describe them as a struct and let `r.Bind` fill it. It matches fields by their `json` tag and reads the same merged input, so one struct serves a form, a JSON body, and a query string:
+When a handler needs several fields but no validation rules, you may fill a struct of your own with `r.Bind`. It matches fields by their `json` tags and reads the same input as the other methods, so one struct works for a form, a JSON body, and a query string:
 
 ```go
 package users
@@ -291,13 +342,13 @@ func Store(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	// ...
+	// Store the user...
 }
 ```
 
-A field the request doesn't send keeps its zero value. A value of the wrong type, such as `age=abc`, makes `Bind` return an error that answers with a `422 Unprocessable Content` and names the field, so pass the error to `web.Fail` as it is.
+If the request doesn't send a field, the struct's field keeps its zero value. If a value doesn't fit the field's type, such as `age=abc`, `Bind` returns an error that names the field. Pass the error to `web.Fail` as it is, and Laravel responds as it does to failed validation: it redirects a browser back to the form, and gives other clients a `422` response.
 
-`Bind` checks types and nothing else. To check input against rules, such as a required field or a maximum length, use [`r.Validate`](validation.md) instead, which binds the same way. To reject input for a reason of your own, return `web.Invalid` with the field and its message, which answers as a failed validation does. The [error handling guide](errors.md#invalid-input) describes what the visitor receives:
+`Bind` only checks types. To check input against rules, such as a required field or a maximum length, use [`r.Validate`](#typed-validated-input) instead. If you'd like to reject input for a reason of your own, return `web.Invalid` with the field and its message, and Laravel responds as it does to failed validation:
 
 ```go
 if input.Email == "" {
@@ -308,15 +359,7 @@ if input.Email == "" {
 <a name="the-raw-body"></a>
 ### The raw body and JSON lists
 
-Laravel reads a form or JSON body before your handler runs, and leaves the bytes in place. A handler that needs them, such as one that verifies a webhook's signature, reads `r.Body` as it would in any Go program:
-
-```go
-import "io"
-
-payload, err := io.ReadAll(r.Body)
-```
-
-Input is always a map of fields, so a JSON body that's a list or a single value, such as `[{"sku": "A-1", "quantity": 2}]`, gives the request no input. Decode the body yourself instead:
+Input is always a map of fields. So a JSON body that's a list or a single value, such as `[{"sku": "A-1", "quantity": 2}]`, gives the request no input. To decode the whole body into any type, read `r.Body` with `encoding/json/v2`:
 
 ```go
 package orders
@@ -343,22 +386,40 @@ func Import(r *web.Request) *web.Response {
 }
 ```
 
+Sometimes you need the exact bytes the client sent, such as to verify the signature on a webhook from Stripe. Laravel reads a form or JSON body before your handler runs, but leaves the body's bytes in place, so you may read `r.Body` as you would in any Go program:
+
+```go
+import "io"
+
+payload, err := io.ReadAll(r.Body)
+if err != nil {
+	return web.Fail(err)
+}
+
+signature := r.Header.Get("Stripe-Signature")
+
+// Verify the signature against the payload...
+```
+
 <a name="old-input"></a>
 ### Old input
 
-When a form fails and you send the visitor back to it, they expect to find what they typed. Flash the input to the [session](session.md#flash-data) with the redirect, and it's there for the next request only:
+When a form fails validation, Laravel flashes the form's input to the [session](session.md#flash-data), so the form can show the user what they typed. Your views usually read this old input with `old`. To learn more, check out the templates guide's section on [validation errors and old input](templates.md#validation-errors-and-old-input).
 
-```go
-return web.Back().WithInput(r.All())
-```
-
-A [view](views.md) shows it with [`view.Old`](templates.md#validation-errors-and-old-input). Elsewhere, read it with `OldInput`, which also reports whether the input had the field:
+If you'd like to read old input in a handler instead, use the session's `OldInput` method. It returns the field's value and whether the old input had the field:
 
 ```go
 email, ok := r.Session().OldInput("email")
 ```
 
-Laravel never keeps the `password`, `password_confirmation`, and `current_password` fields in old input, so you may flash the whole input.
+To flash input yourself, such as after a check of your own fails, redirect back with the request's input. Laravel never keeps the `password`, `password_confirmation`, and `current_password` fields in old input, so you may flash the whole input:
+
+```go
+return web.Back().WithInput(r.All())
+```
+
+> [!NOTE]
+> If your application uses [Inertia](inertia.md), you don't need old input. Inertia forms keep the user's input in the browser.
 
 <a name="files"></a>
 ## Files
@@ -366,7 +427,7 @@ Laravel never keeps the `password`, `password_confirmation`, and `current_passwo
 <a name="retrieving-uploaded-files"></a>
 ### Retrieving uploaded files
 
-`r.File` returns an uploaded file, or `nil` when the request has none at that key:
+When a user uploads an avatar or attaches photos to a post, the files arrive in a `multipart/form-data` body, so the form needs `enctype="multipart/form-data"`. You read the form's other fields as ordinary input. To retrieve an uploaded file, use `r.File`, which returns a `*web.Upload`, or `nil` when the request has no file under that name:
 
 ```go
 import "net/http"
@@ -377,9 +438,15 @@ if avatar == nil {
 }
 ```
 
-`r.HasFile` reports whether the request has a file at a key. A file input left empty uploads nothing, so `r.HasFile("avatar")` is `false` for it.
+You may also check whether the user uploaded a file with `r.HasFile`. If the user didn't choose a file before submitting the form, `r.HasFile` returns `false`:
 
-For a field that sends several files, such as `<input type="file" name="photos[]" multiple>`, use `r.Files`:
+```go
+if r.HasFile("avatar") {
+	// ...
+}
+```
+
+For a field that uploads several files, such as `<input type="file" name="photos[]" multiple>`, use `r.Files` to retrieve all of them at once:
 
 ```go
 for _, photo := range r.Files("photos") {
@@ -387,28 +454,39 @@ for _, photo := range r.Files("photos") {
 }
 ```
 
-A form that uploads files needs `enctype="multipart/form-data"`. Uploads count against the route's [request limits](routing.md#request-limits), which allow 16 MiB and 20 files per request by default.
-
 To check a file's type and size before you use it, declare it as a `*web.Upload` field of a [validated struct](validation.md#files).
+
+By default, a request may be up to 16 MiB and upload at most 20 files. To learn more about allowing larger uploads on a route, check out the routing guide's section on [request limits](routing.md#request-limits).
 
 <a name="file-names-types-and-extensions"></a>
 ### File names, types, and extensions
 
-The client chooses a file's name and claims its type, and neither can be trusted. `Name` is what the client sent, with any directory removed. `ContentType` and `Extension` come from the file's own bytes:
+A `*web.Upload` tells you about the file the user uploaded, such as its size and type:
 
 ```go
 avatar.Name          // "holiday photo.PNG"
-avatar.Size          // 482113
+avatar.Size          // 482113, in bytes
 avatar.ContentType() // "image/png"
 avatar.Extension()   // "png"
 ```
 
-Decide what to accept from `ContentType`, and build the stored file's name yourself. Don't use `Name` as a path.
+Laravel determines `ContentType` and `Extension` by reading the file's own bytes, not by trusting the name the user gave it. So decide what to accept from `ContentType`.
+
+> [!WARNING]
+> `Name` is the name the user's browser sent, with any directory removed. Never trust it to decide what a file is, and never use it as a path.
+
+Sometimes you'll want to read an uploaded file's contents yourself, such as to import the contacts in a CSV file. Laravel saves each upload to a temporary file, and `Path` returns where that file is. For a small file, you may read the whole file with `os.ReadFile`. For a large file, pass the path to a library that reads the file itself, such as a CSV parser:
+
+```go
+import "os"
+
+contents, err := os.ReadFile(avatar.Path())
+```
 
 <a name="keeping-uploaded-files"></a>
 ### Keeping uploaded files
 
-Laravel keeps an upload in a temporary file and deletes it once the response has been sent. To keep the file, store it on one of your [storage disks](filesystem.md) before your handler returns. `Store` saves it in a directory under a random name with the right extension, and returns its path on the disk:
+Laravel deletes each upload's temporary file once the response has been sent. To keep an upload, store it on one of your [storage disks](filesystem.md) with `Store` before your handler returns. Pass the disk and the directory to store the file in, and Laravel gives the file a random name with the right extension. For example, this handler stores a user's new avatar on the `public` disk:
 
 ```go
 package avatars
@@ -437,24 +515,26 @@ func Store(r *web.Request) *web.Response {
 }
 ```
 
-`StoreAs` takes the name to store the file under. [File uploads](filesystem.md#file-uploads) covers both.
-
-`avatar.Path()` returns the temporary file's location, for a library that takes a path. To read a small file whole, such as a CSV to import, pass the path to `os.ReadFile`:
+`Store` returns the file's path on the disk, which you may save in your database to find the file again later. If you'd like to choose the file's name yourself, use `StoreAs` and pass the name after the directory:
 
 ```go
-contents, err := os.ReadFile(avatar.Path())
+path, err := avatar.StoreAs(r, storage.Use("public"), "avatars", "profile.png")
 ```
+
+To learn more about storing uploads, check out the file storage guide's section on [file uploads](filesystem.md#file-uploads).
 
 <a name="input-in-middleware"></a>
 ## Input in middleware
 
-A [middleware](middleware.md) may change the input for everything that runs after it. `r.Merge` adds values, replacing the keys the input already has, and `r.Replace` swaps the whole input:
+A [middleware](middleware.md) may change the input that the rest of your application sees, such as to add a field that every handler behind it reads. Use `r.Merge` to add fields, which replaces any fields with the same names, or `r.Replace` to replace all of the input:
 
 ```go
-r.Merge(map[string]any{"locale": "en"})
+r.Merge(map[string]any{"source": "api"})
+
+r.Replace(map[string]any{"source": "api"})
 ```
 
-`r.Transform` applies a function to every value, and receives each value's dot path. This middleware lowercases every email address before a handler sees it:
+Sometimes a middleware should change a field's value wherever it appears, such as lowercasing every email address. For that, use `r.Transform`. Laravel calls your function with each value's "dot" notation key and the value, and uses the value your function returns. For example, this middleware lowercases the `email` field before a handler reads it:
 
 ```go
 package input
@@ -478,4 +558,4 @@ func LowercaseEmails(r *web.Request, next web.Next) *web.Response {
 }
 ```
 
-In [global middleware](middleware.md#global-middleware), which runs before the route's [limits](routing.md#request-limits) are known, use `Transform`. It waits for the body to be read, while `Merge` and the input methods read the body as soon as you call them.
+`r.Merge`, `r.Replace`, and the methods that read input read the body as soon as you call them, while `r.Transform` waits until something reads the body. A [global middleware](middleware.md#global-middleware) runs before Laravel has read the route's [request limits](routing.md#request-limits), so use `r.Transform` there.

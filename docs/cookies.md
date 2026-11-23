@@ -12,14 +12,14 @@
 <a name="introduction"></a>
 ## Introduction
 
-Sometimes your application needs to remember a small choice in the visitor's own browser, such as the theme they picked or whether they dismissed a banner. A cookie holds that value, and the browser sends it back with every request. A cookie in Laravel is Go's own `http.Cookie`, and the `cookie` package builds one with the attributes most cookies want.
+Cookies let your application store small pieces of data in a visitor's browser and read them back on later requests, such as their preferred color theme or whether they dismissed a product tour. You read incoming cookies from the request and attach outgoing cookies to the response your handler returns. A cookie in Laravel is Go's own `http.Cookie`, and the `cookie` package builds one with the attributes most cookies need.
 
-Routes in the `web` [middleware group](middleware.md#middleware-groups) encrypt their cookies, so visitors can't read or change the values. Routes outside it, such as your API's, send cookies as they are. For data that should stay on your server, use the [session](session.md).
+Routes in the `web` [middleware group](middleware.md#middleware-groups) encrypt their cookies, so visitors can't read or change the cookies' values. Routes outside the `web` group, such as those in `routes/api.go`, send cookies unencrypted. For data that should stay on your server, use the [session](session.md) instead.
 
 <a name="reading-cookies"></a>
 ## Reading cookies
 
-To read a cookie in a handler, call `r.Cookie`. It returns `http.ErrNoCookie` when the browser didn't send the cookie:
+To retrieve a cookie from an incoming request, call `r.Cookie`. Like the standard request's method, it returns `http.ErrNoCookie` when the browser didn't send the cookie:
 
 ```go
 package settings
@@ -36,12 +36,12 @@ func Show(r *web.Request) *web.Response {
 }
 ```
 
-On routes in the `web` group, the value is the decrypted one. `r.Cookies()` returns every cookie the request sent.
+On routes in the `web` middleware group, `c.Value` holds the decrypted value. To retrieve every cookie the request sent, call `r.Cookies`.
 
 <a name="sending-cookies"></a>
 ## Sending cookies
 
-To send a cookie, attach it to the response with `WithCookie`. `cookie.New` makes a cookie that lasts until the visitor closes their browser:
+To attach a cookie to an outgoing response, call `WithCookie`. The `cookie.New` function builds a cookie that lasts until the visitor closes their browser:
 
 ```go
 package settings
@@ -56,18 +56,18 @@ func Update(r *web.Request) *web.Response {
 }
 ```
 
-Every response has `WithCookie`, so a handler that redirects after a form sets the cookie on the redirect:
+Every response has `WithCookie`, including redirects, views, and JSON. For example, a handler that redirects after updating settings may attach the cookie to the redirect:
 
 ```go
 return web.Redirect("/settings").WithCookie(cookie.New("theme", "dark"))
 ```
 
-A cookie replaces any cookie on the response with the same name, path, and domain. [Middleware](middleware.md#middleware-and-responses) may also attach cookies to the response that `next` returns.
+Attaching a cookie replaces any cookie already on the response with the same name, path, and domain. [Middleware](middleware.md#middleware-and-responses) may also attach cookies to the response that `next` returns.
 
 <a name="cookie-attributes"></a>
 ### Cookie attributes
 
-Most cookies should outlive the browser window. `cookie.Lasting` takes a lifetime, and `cookie.Forever` keeps the cookie for 400 days, the longest that browsers allow:
+Most cookies should outlive the browser window. To give a cookie a lifetime, build it with `cookie.Lasting`. To keep a cookie for 400 days, the longest that browsers allow, use `cookie.Forever`:
 
 ```go
 import "time"
@@ -77,9 +77,9 @@ return web.Text("Saved").
 	WithCookie(cookie.Forever("cookie_consent", "accepted"))
 ```
 
-The cookies that the `cookie` package builds are `HttpOnly`, so JavaScript can't read them. When Laravel sends a response, each cookie takes your [session cookie's](session.md#configuration) `Path`, `Domain`, `Secure`, and `SameSite` attributes unless you set them yourself. These defaults are right for most cookies, so you'll usually choose only the name, the value, and the lifetime.
+The `cookie` package builds `HttpOnly` cookies, so JavaScript can't read them. Unless you set them yourself, Laravel gives each cookie the `Path`, `Domain`, `Secure`, and `SameSite` attributes of your [session cookie](session.md#configuration). Those defaults are safe for most cookies, so you'll usually choose only the name, the value, and the lifetime.
 
-Each function returns a standard `*http.Cookie`, so you may set any other attribute on its fields. This cookie is for a page that other sites embed in a frame:
+Each function returns a standard `*http.Cookie`, so you may set any other attribute on its fields. For example, a page that other sites embed in a frame needs a cookie with `SameSite=None` that's sent only over HTTPS:
 
 ```go
 import "net/http"
@@ -91,12 +91,12 @@ embed.Secure = true
 return web.Text("Saved").WithCookie(embed)
 ```
 
-Browsers ignore a cookie over 4 KB, so keep values short. A cookie past that limit fails the request in [debug mode](errors.md#debug-mode) and in tests, and Laravel reports the error otherwise.
+Browsers ignore a cookie larger than 4 KB, so keep values short. A cookie past that limit fails the request in [debug mode](errors.md#debug-mode) and in tests, and Laravel reports the error otherwise.
 
 <a name="deleting-cookies"></a>
 ### Deleting cookies
 
-To remove a cookie from the browser, send `cookie.Forget`, which is an expired cookie with the same name:
+To remove a cookie from the browser, attach the cookie that `cookie.Forget` builds. It's an expired cookie with the same name, so the browser deletes its copy:
 
 ```go
 func Dismiss(r *web.Request) *web.Response {
@@ -104,7 +104,7 @@ func Dismiss(r *web.Request) *web.Response {
 }
 ```
 
-If you set the cookie with a path or a domain of its own, the browser deletes it only when the expired cookie has the same ones:
+If you set the cookie with a path or a domain of its own, the browser deletes the cookie only when the expired cookie has the same path and domain:
 
 ```go
 tour := cookie.Forget("tour")
@@ -116,7 +116,7 @@ return web.Text("Dismissed").WithCookie(tour)
 <a name="cookies-and-encryption"></a>
 ## Cookies and encryption
 
-The `EncryptCookies` middleware, the first in the `web` middleware group, encrypts the cookies on each response with your application's [encryption key](encryption.md#configuration). When the browser sends them back, the middleware decrypts them before your handler runs. If a value doesn't decrypt, such as one the visitor edited, the middleware drops the cookie, and `r.Cookie` returns `http.ErrNoCookie` as if the browser hadn't sent it.
+The `EncryptCookies` middleware, the first in the `web` middleware group, encrypts the cookies on each response with your application's [encryption key](encryption.md#configuration). When the browser sends those cookies back, `EncryptCookies` decrypts them before your handler runs. If a cookie doesn't decrypt, such as one the visitor edited, `EncryptCookies` drops the cookie, and `r.Cookie` returns `http.ErrNoCookie` as if the browser hadn't sent it.
 
 Encryption makes a value about twice as long, so an encrypted cookie reaches the [4 KB limit](#cookie-attributes) of browsers sooner.
 
@@ -140,14 +140,14 @@ Middleware: func(m *laravel.Middleware, cfg *config.Config) {
 },
 ```
 
-A script can only read a cookie that isn't `HttpOnly`, so clear that field when you build the cookie:
+For JavaScript to read the cookie in the browser, also clear its `HttpOnly` field when you build it:
 
 ```go
 theme := cookie.Forever("theme", "dark")
 theme.HttpOnly = false
 ```
 
-Anyone can read and change a cookie that isn't encrypted, so treat its value as you treat any other input.
+Visitors can read and change a cookie that isn't encrypted, so only exclude cookies that hold nothing sensitive, and treat the cookie's value as untrusted input.
 
 <a name="testing"></a>
 ## Testing
@@ -175,4 +175,4 @@ func TestTheThemeIsRemembered(t *testing.T) {
 }
 ```
 
-`AssertCookieMissing` checks that a response doesn't mention a cookie, and `res.Cookie(name)` returns the `*http.Cookie` for anything else, such as its lifetime.
+To check that a response doesn't set a cookie at all, use `AssertCookieMissing`. To check anything else about a cookie, such as its lifetime, `res.Cookie` returns the `*http.Cookie` the response set.

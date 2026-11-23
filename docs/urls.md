@@ -18,17 +18,27 @@
 <a name="introduction"></a>
 ## Introduction
 
-Your application links to itself all the time, such as a "View post" link in a page, a `Location` header in an API response, or an unsubscribe link in an email. The `urls` package builds these links as absolute URLs. Its functions take a `ctx`, so a handler passes `r`, and a job or a command passes the `ctx` it received.
+The `urls` package provides functions for generating absolute URLs to your application's routes and paths. For example, when you build an API response that links to a post's comments, or send a customer an email with an unsubscribe link, `urls` builds the full URL with the right scheme and host.
+
+You may also generate signed URLs that protect route and query parameters from tampering, or that expire after a period of time. Each function takes a `ctx` as its first argument. In a handler, pass `r`. In a job or a command, pass the `ctx` that Laravel gave it.
 
 <a name="configuration"></a>
 ## Configuration
 
-URLs start with the scheme and host the request arrived with, so a link made while serving `https://example.com` points to `https://example.com`. When your application runs behind a load balancer, the request arrives from the balancer over plain HTTP, and the links would say `http`. [Trust the proxy](middleware.md#trusting-proxies), and Laravel uses the scheme and host that the visitor used.
+During an HTTP request, generated URLs use the scheme and host that the request arrived with, so a link made while serving `https://example.com` points to `https://example.com`. Outside of a request, such as in a [queued job](queues.md) or a [console command](console.md), Laravel uses the `APP_URL` environment variable instead. Set `APP_URL` to your application's public URL in production, so links sent from background jobs don't point to `http://localhost`:
+
+```ini
+APP_URL=https://example.com
+```
+
+If your application runs behind a load balancer, each request arrives from the load balancer over plain HTTP, so your links would start with `http`. Once you [trust the load balancer as a proxy](middleware.md#trusting-proxies), Laravel uses the scheme and host that the user's browser used.
 
 <a name="urls-for-routes"></a>
 ## URLs for routes
 
-Give a route a [name](routing.md#named-routes), and the rest of your application links to it without repeating its path. When you change the path later, every link follows. For a route registered as `route.Get("/users/{user}", users.Show).Name("users.show")`, a handler links to user `1` like this:
+You may generate a URL to any of your application's [named routes](routing.md#named-routes) by passing the route's name to `urls.Route`. Because the link names the route rather than repeating its path, every generated URL follows the route if you change its path later.
+
+For example, given a route registered as `route.Get("/users/{user}", users.Show).Name("users.show")`, a handler links to user `1` like this:
 
 ```go
 package users
@@ -131,18 +141,18 @@ marketing.To("/pricing") // "https://laravel.com/pricing"
 <a name="package-assets"></a>
 ### Package assets
 
-A [package](packages.md#assets) may serve its own CSS, JavaScript, and images. `view.VendorAsset` generates the URL of one of those files, with a hash of the file in the query string. The URL changes whenever the file does, so browsers never use a stale copy:
+A [package](packages.md#assets) may serve its own CSS, JavaScript, and images. To generate the URL for one of those files, call `view.VendorAsset` with the package's asset namespace and the file's path. Laravel adds a hash of the file to the query string, so browsers fetch a fresh copy whenever the file changes:
 
 ```go
 view.VendorAsset(r, "inspire", "inspire.css") // "http://example.com/vendor/inspire/inspire.css?id=34b6aba934cd2bfe"
 ```
 
-In a view, pass its `ctx`. Outside a request, such as in a mail view, the URL starts at `APP_URL`.
+Outside a request, such as in a mail view, the URL starts at `APP_URL`.
 
 <a name="urls-outside-a-request"></a>
 ## URLs outside a request
 
-Some links are made where there is no request to take a host from, such as a [console command](console.md) that prints a link to this month's report for your support team, or a [queued job](queues.md) that emails one. Pass the `ctx` that the command or job received, and the URL starts at `APP_URL`:
+Sometimes you'll generate a link where there is no request to take a host from, such as in a [console command](console.md) that prints a link to this month's report for your support team, or a [queued job](queues.md) that emails one. Pass the `ctx` that the command or job received, and the URL starts at `APP_URL`. For example, this command prints a signed link to the current month's report:
 
 ```go
 package commands
@@ -173,12 +183,10 @@ func (ReportLink) Run(ctx context.Context, c *console.Console) error {
 }
 ```
 
-Set `APP_URL` to the address your visitors use, such as `https://example.com`, so these links work outside your own machine.
-
 <a name="the-current-url"></a>
 ## The current URL
 
-The request describes the URL it arrived at. These methods suit links that change one thing about the current page, such as a pagination link or a filter:
+To read the URL of the incoming request in a handler, call `r.Root` or `r.FullURL`. If you're building a link that changes one thing about the current page, such as a pagination link or a filter, use `r.FullURLWithQuery` to add or replace query parameters and `r.FullURLWithoutQuery` to remove them:
 
 ```go
 // For a request to http://example.com/posts?page=2&sort=new
@@ -190,14 +198,14 @@ r.FullURLWithQuery(url.Values{"page": {"3"}}) // "http://example.com/posts?page=
 r.FullURLWithoutQuery("page")                 // "http://example.com/posts?sort=new"
 ```
 
-The [requests guide](requests.md#request-path-host-and-method) lists the methods that read the path, the host, and the scheme on their own.
+To learn more about reading the request's path, host, and scheme, check out the requests guide's section on [request path, host, and method](requests.md#request-path-host-and-method).
 
 <a name="signed-urls"></a>
 ## Signed URLs
 
-Some links have to work for a visitor who hasn't signed in: an unsubscribe link in an email, an invitation, a link that downloads one invoice. A signed URL carries a signature made with your [application key](encryption.md#configuration), so your application can tell that nobody has changed the URL since it made it.
+Some links act on the user's behalf without asking them to log in, such as an unsubscribe link in a newsletter. Because the route is public, you need to know that nobody changed the user ID or other parameters in the URL. A signed URL carries a signature made with your [application key](encryption.md#configuration), so your application can tell whether anyone has changed the URL since your application made it.
 
-`SignedRoute` takes the same arguments as `Route`:
+To create a signed URL to a route, call `urls.SignedRoute`, which takes the same arguments as `urls.Route`:
 
 ```go
 link, err := urls.SignedRoute(r, "unsubscribe", "user", 1)
@@ -205,7 +213,7 @@ link, err := urls.SignedRoute(r, "unsubscribe", "user", 1)
 // "http://example.com/unsubscribe/1?signature=6f1e..."
 ```
 
-A link that should stop working takes a lifetime. `TemporarySignedRoute` adds the time it expires to the URL and signs that too:
+If the link should expire after a period of time, such as a temporary invoice download, use `urls.TemporarySignedRoute` with the link's lifetime. Laravel adds the time the link expires to the URL and signs that time too:
 
 ```go
 import "time"
@@ -221,17 +229,17 @@ When the link should stop working at a known time rather than after a lifetime, 
 link, err := urls.TemporarySignedRouteUntil(r, "invoices.pay", invoice.DueAt, "invoice", invoice.ID)
 ```
 
-For a path that no named route has, `TemporarySignedURL` signs the path itself, with any query parameters you give it, and `TemporarySignedURLUntil` signs it until a time. [Storage disks](filesystem.md#temporary-urls) use `TemporarySignedURL` for their temporary URLs.
+To sign a path that has no named route, use `urls.TemporarySignedURL` with the path, a lifetime, and any query parameters, or `urls.TemporarySignedURLUntil` with a time instead of a lifetime. [Storage disks](filesystem.md#temporary-urls) use `TemporarySignedURL` for their temporary URLs.
 
-The signature covers the whole URL. It proves that your application made the link, but it doesn't hide what's in it, so don't put a secret in a parameter.
+The signature proves that your application made the link, but anyone who has the link can still read its parameters. So don't put a secret in a signed URL.
 
 > [!NOTE]
-> Because the scheme is signed, an application behind a proxy must [trust the proxy](middleware.md#trusting-proxies). Otherwise it signs `http` links, or checks an `https` link as if it were `http`, and every signed URL fails.
+> The signature covers the URL's scheme. If your application runs behind a load balancer that terminates TLS, [trust the load balancer](middleware.md#trusting-proxies). Otherwise every request appears to arrive over `http`, and a URL signed for `https` fails its signature check.
 
 <a name="validating-signed-route-requests"></a>
 ### Validating signed route requests
 
-Add the `ValidateSignature` middleware to the route. It answers with a `403` when the signature is missing, doesn't match the URL, or has expired, so the handler only runs for a link your application made:
+To reject requests without a valid signature, add the `ValidateSignature` [middleware](middleware.md) to the route in `routes/web.go`. It responds with a `403` when the signature is missing, doesn't match the URL, or has expired, so your handler only runs for a link your application made:
 
 ```go
 package routes
@@ -251,7 +259,7 @@ func Web(route *routing.Router, cfg *config.Config) {
 }
 ```
 
-Some services add parameters to the links people click, such as `utm_source` from an email provider, and those would break the signature. Name the parameters that may change:
+Some email providers add tracking parameters, such as `utm_source`, to the links in the emails you send, which breaks the signature. To allow specific query parameters on a single route, list them in the middleware's `Ignore` field:
 
 ```go
 route.Middleware(middleware.ValidateSignature{Ignore: []string{"utm_source", "utm_medium"}}).
@@ -259,18 +267,15 @@ route.Middleware(middleware.ValidateSignature{Ignore: []string{"utm_source", "ut
 	Name("unsubscribe")
 ```
 
-To ignore the same parameters on every signed route, list them in your `.env` file:
+To ignore tracking parameters on every signed URL across your application, list them in the `APP_SIGNED_URL_IGNORE` environment variable instead:
 
 ```ini
 APP_SIGNED_URL_IGNORE=utm_source,utm_medium,fbclid
 ```
 
-Anyone may change an ignored parameter, so don't trust its value.
+Because the signature doesn't cover ignored parameters, anyone can change them, so never trust their values.
 
-> [!WARNING]
-> The signature covers the URL, not the request body. A form or JSON field with the same name as a query parameter replaces it in `r.Input` and `r.String`, so read signed values from route parameters with `r.PathValue`, or from the query string with `r.Query`.
-
-When a handler needs to decide for itself, such as a page that shows more to a visitor with a signed link, it may ask the request:
+If you'd rather check the signature inside a handler, such as on a page that shows more to a visitor with a signed link, call `r.HasValidSignature`:
 
 ```go
 if !r.HasValidSignature() {
@@ -280,10 +285,13 @@ if !r.HasValidSignature() {
 
 When you [rotate your application key](encryption.md#rotating-your-encryption-key), links signed with a previous key keep working for as long as that key stays in `APP_PREVIOUS_KEYS`.
 
+> [!WARNING]
+> The signature covers the URL, not the request body. A form or JSON field with the same name as a query parameter replaces it in `r.Input` and `r.String`, so read signed values from route parameters with `r.PathValue`, or from the query string with `r.Query`.
+
 <a name="responding-to-invalid-signed-routes"></a>
 ### Responding to invalid signed routes
 
-A visitor who follows an expired link sees the `403` page, which says "This link has expired." To show a page of your own, such as one that offers to send a new link, [render the error yourself](errors.md#customizing-the-error-handler). The middleware's error wraps `urls.ErrExpired` or `urls.ErrInvalidSignature`, so `errors.Is` tells the two apart:
+A visitor who follows an expired link sees the `403` page, which says "This link has expired." To show a page of your own, such as one that offers to send a new link, [render the error yourself](errors.md#customizing-the-error-handler). The `ValidateSignature` middleware's error wraps `urls.ErrExpired` or `urls.ErrInvalidSignature`, so `errors.Is` tells the two apart:
 
 ```go
 package bootstrap

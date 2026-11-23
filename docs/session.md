@@ -17,26 +17,26 @@
 <a name="introduction"></a>
 ## Introduction
 
-HTTP doesn't remember a visitor from one request to the next, so an application that needs to know who is signed in, what is in their cart, or which message to show after a form succeeds keeps those values in a session. A session holds a small set of values for one visitor, and Laravel loads it with each of their requests.
+Since HTTP is stateless, sessions provide a way to store information about a user across multiple requests. For example, a session keeps track of who is logged in, stores what is in a shopping cart, or carries a status message across a redirect.
 
-Routes in the `web` [middleware group](middleware.md#middleware-groups) have a session, which the `StartSession` middleware loads before your handler runs and saves afterward. Routes in the `api` group don't, because an API's clients identify themselves with each request.
+Laravel's `StartSession` middleware loads the session before your handler runs and saves it afterward. Because the `web` [middleware group](middleware.md#middleware-groups) includes `StartSession`, every route in `routes/web.go` has a session. Routes in the `api` group don't start a session, because API clients identify themselves with each request.
 
 <a name="configuration"></a>
 ### Configuration
 
-`SESSION_DRIVER` in your `.env` file chooses where session data is kept:
+The `SESSION_DRIVER` environment variable configures where Laravel stores session data. New applications use the `database` driver, which is the right choice for most applications, because every server shares the same sessions and sessions survive deploys. Laravel includes these drivers:
 
 | Driver | Where the data is kept |
 | --- | --- |
-| `cookie` | In the visitor's own cookie, encrypted. It needs no storage on the server, and it's the framework's default when `SESSION_DRIVER` isn't set. |
+| `cookie` | In an encrypted cookie in the user's browser. It needs no storage on the server, and it's the default when `SESSION_DRIVER` isn't set. |
 | `file` | In files under `storage/framework/sessions`. |
-| `database` | In a [table](#the-database-session-table) in the database that `DATABASE_URL` names. The skeleton's `.env.example` selects this driver. |
+| `database` | In a [table](#the-database-session-table) in the database that `DATABASE_URL` names. New applications select this driver in `.env.example`. |
 | `redis` | In [Redis](#redis-sessions). |
-| `memory` | In the process's memory, where it is lost on restart. Tests use this driver. |
+| `memory` | In the process's memory, which Laravel clears when the server restarts. Tests use this driver. |
 
-The `cookie` driver is fine for small sessions, but a browser keeps at most 4 KB in a cookie, and a session that grows past that fails the request. Use the `database` or `redis` driver for larger sessions, for applications that must be able to end a session from the server, and for applications that run on several servers, which can't share the `file` driver's disk.
+The `cookie` driver works well as long as your sessions stay small. Browsers ignore cookies larger than 4 KB, and that limit includes any old input and validation errors flashed after a failed form, so a single long text field can overflow the cookie. A session past the limit fails the request. Use the `database` or `redis` driver if your sessions grow larger, if your application must be able to end a session from the server, or if your application runs on several servers, which can't share the `file` driver's disk.
 
-These variables configure the session. The framework reads them once at startup into [`cfg.Session`](configuration.md#the-built-in-settings):
+You may configure the session with these environment variables. Laravel reads them once at startup into [`cfg.Session`](configuration.md#the-built-in-settings):
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
@@ -47,12 +47,12 @@ These variables configure the session. The framework reads them once at startup 
 | `SESSION_CONNECTION` | none | The `database` driver's [connection](database.md#using-more-than-one-database), or the `redis` driver's [connection](redis.md#connections), when it isn't the default one. |
 | `SESSION_TABLE` | `sessions` | The `database` driver's table. |
 
-The other `SESSION_` variables set the cookie's name and attributes, such as `SESSION_SECURE_COOKIE` and `SESSION_SAME_SITE`. Their defaults suit most applications, and `config.Session` describes each one.
+The other `SESSION_` variables set the cookie's name and attributes, such as `SESSION_SECURE_COOKIE` and `SESSION_SAME_SITE`. Their defaults work for most applications, and the `config.Session` documentation describes each one.
 
 <a name="the-database-session-table"></a>
 ### The database session table
 
-The `database` driver needs a table to hold the sessions. The skeleton's first migration creates it, so a new application needs nothing more. An application without it may generate a migration for it:
+The `database` driver stores sessions in a `sessions` table. New applications create this table in their first migration, alongside the `users` table. If your application doesn't have it yet, generate a migration:
 
 ```shell
 go run . make:migration create_sessions_table
@@ -154,9 +154,9 @@ s.Exists("status") // true when the key is present, even when its value is nil
 s.All()            // a copy of everything in the session
 ```
 
-Keys are dot paths, so `"cart.items"` reads the `items` key of the `cart` map.
+You may use "dot" notation to read nested values, so `"cart.items"` reads the `items` key of the `cart` map.
 
-`Pull` returns a value and removes it in one step, which suits a value you use once:
+To retrieve a value and remove it from the session in one step, such as a value you only use once, call `Pull`:
 
 ```go
 intended, _ := r.Session().Pull("url.intended").(string)
@@ -165,21 +165,21 @@ intended, _ := r.Session().Pull("url.intended").(string)
 <a name="storing-data"></a>
 ### Storing data
 
-`Put` stores a value, which stays until you remove it or the session expires:
+To store a value in the session, call `Put` with a key and the value. The value stays until you remove it or the session expires:
 
 ```go
 r.Session().Put("locale", "fr")
 r.Session().Put("cart.items", []string{"keyboard", "mouse"})
 ```
 
-Store values that JSON can encode: strings, numbers, booleans, slices, maps, and structs with exported fields. `Put` stores a copy, so changing a slice after you store it leaves the session alone until you `Put` it again.
+The session stores values as JSON, so store strings, numbers, booleans, slices, maps, and structs with exported fields. `Put` stores a copy, so changing a slice after you store it leaves the session alone until you `Put` it again.
 
-Keep the session small. It is loaded and saved with every request, and it isn't the place for data that belongs in your database.
+Keep the session small. Laravel loads and saves the whole session with every request, so data that belongs in your database should stay there.
 
 <a name="flash-data"></a>
 ### Flash data
 
-Some values are for the next request only, such as a status message after a form submission. `Flash` stores a value for this request and the next one, and then the session deletes it:
+Sometimes you only want to store a value for the next request, such as a confirmation banner after a form submission. The `Flash` method stores a value for the current request and the next one, after which Laravel deletes it:
 
 ```go
 package posts
@@ -195,7 +195,7 @@ func Store(r *web.Request) *web.Response {
 }
 ```
 
-The next page reads the message with `Get` or `session.Value`, like any other value. You may also flash data as part of the redirect, with [`With`](responses.md#redirecting-with-flashed-session-data):
+On the next request, read the flashed message with `Get` or `session.Value`, as you would read a value you stored with `Put`. You may also flash data as part of the redirect, with [`With`](responses.md#redirecting-with-flashed-session-data):
 
 ```go
 return web.Redirect("/posts").With("status", "Post published!")
@@ -289,9 +289,9 @@ func (s DynamoStore) Destroy(ctx context.Context, id string) error {
 
 Here, the `store` functions stand for your own DynamoDB code. Each method receives the request's context, so that code may reach a DynamoDB client in your [services](handlers.md#handlers-with-dependencies) with `services.From(ctx)`.
 
-`Read` returns `nil` and no error when it has no session with that ID or the session has expired. The store is responsible for expiry: `Write` is called with every request, so setting the lifetime on each write expires a session once it has been idle that long.
+`Read` returns `nil` and no error when it has no session with that ID or the session has expired. The store is responsible for expiring sessions. Laravel calls `Write` with every request, so if you set the lifetime on each write, the session expires once it has been idle that long.
 
-When `write.Existing` is `true`, store the payload only if the session is still there, as `SetIfExists` does above. Another request may have signed the visitor out since this one started, and an unconditional write would bring the signed-out session back. `session.Write` also carries the client's IP address, user agent, and user ID, for a store that keeps them.
+When `write.Existing` is `true`, store the payload only if the session is still there, as `store.DynamoPutIfExists` does above. Another request may have signed the visitor out since this one started, and an unconditional write would bring the signed-out session back. `session.Write` also carries the client's IP address, user agent, and user ID, for a store that keeps them.
 
 Register the store by replacing the `StartSession` middleware in your application's [`Middleware` option](middleware.md#customizing-the-defaults), in `bootstrap/app.go`:
 
