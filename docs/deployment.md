@@ -19,14 +19,18 @@ When you're ready to put your application in front of real users, you'll build i
 <a name="building-for-production"></a>
 ## Building for production
 
-Your application compiles to a single binary, with your migrations, seeders, and [views](views.md) built in. Build your frontend's assets, then the binary:
+Your application compiles to a single binary, with your migrations, seeders, and [views](views.md) built in. Build your frontend assets first, then the binary:
 
 ```shell
 npm run build
 go build -o app .
 ```
 
-`go build` writes the binary to `app` in your application's directory. To build for a server with another operating system or processor, set `GOOS` and `GOARCH`, as in `GOOS=linux GOARCH=amd64 go build -o app .`.
+`go build` writes the binary to `app` in your application's directory. If your server runs a different operating system or processor than your machine, such as Linux on an x86 server while you work on a Mac, set `GOOS` and `GOARCH` when you build:
+
+```shell
+GOOS=linux GOARCH=amd64 go build -o app .
+```
 
 If you use Inertia's [server-side rendering](inertia.md#server-side-rendering), build with `npm run build:ssr` instead, and set `INERTIA_SSR=true` in your production environment.
 
@@ -47,7 +51,7 @@ Start the binary from your application's directory, the one that contains `publi
 <a name="environment-configuration"></a>
 ## Environment configuration
 
-Your production environment needs its own settings, either in a `.env` file next to the binary or in your host's environment variables. At a minimum, set these:
+Your production environment needs its own settings, either in a `.env` file next to the binary or in your host's environment variables. When both set the same variable, Laravel uses the host's value. At a minimum, set these:
 
 ```ini
 APP_ENV=production
@@ -57,7 +61,7 @@ APP_URL=https://example.com
 DATABASE_URL=postgres://app:secret@db.internal/example
 ```
 
-Use a different key in production than on your machine. On [Laravel Cloud](#deploying-to-laravel-cloud), each environment gets its own key automatically. On your own servers, generate one with `./app key:generate --show`. As your application grows, the [configuration guide](configuration.md) shows you how to add settings of your own and read them anywhere in your code.
+Use a different key in production than on your machine. On [Laravel Cloud](#deploying-to-laravel-cloud), Cloud generates a separate key for each environment. On your own servers, generate one with `./app key:generate --show`. As your application grows, the [configuration guide](configuration.md) shows you how to add settings of your own and read them anywhere in your code.
 
 > [!WARNING]
 > Always set `APP_DEBUG` to `false` in production. With debug mode on, a server error's page shows the error's message, and a panic's stack, to anyone who visits it.
@@ -78,12 +82,14 @@ SERVER_HOST=0.0.0.0
 SERVER_PORT=8000
 ```
 
-Run the server under a process manager, such as systemd or your container platform, so it starts with the machine and restarts if it stops. To deploy a new version, replace the binary and restart the process. The server [stops gracefully](lifecycle.md#shutting-down): on `SIGTERM`, it gives the requests in progress up to 20 seconds to finish before it exits, and `SERVER_SHUTDOWN_TIMEOUT` changes that.
+Run the server under a process manager, such as systemd or your container platform, so it starts with the machine and restarts if it stops. To deploy a new version, replace the binary and restart the process.
+
+When your process manager stops the old server with `SIGTERM`, Laravel stops accepting new connections and gives the requests in progress up to 20 seconds to finish. To change that limit, set `SERVER_SHUTDOWN_TIMEOUT` to a number of seconds a little below the time your process manager waits before it kills the process. To learn what else happens while the server stops, check out the request lifecycle guide's section on [shutting down](lifecycle.md#shutting-down).
 
 <a name="behind-a-load-balancer"></a>
 ### Behind a load balancer
 
-Most production servers sit behind a load balancer that handles HTTPS. Tell Laravel to trust it, so `r.IP()` returns the visitor's address and the URLs your application generates start with `https://`:
+Most production servers sit behind a load balancer that handles HTTPS. Tell Laravel to trust the load balancer in `bootstrap/app.go`, so `r.IP()` returns the visitor's address and the URLs your application generates start with `https://`:
 
 ```go
 // bootstrap/app.go
@@ -92,12 +98,12 @@ Middleware: func(m *laravel.Middleware, cfg *config.Config) {
 },
 ```
 
-Not sure what to put in that list? The [trusting proxies](middleware.md#trusting-proxies) section of the middleware guide explains when it's safe to trust every proxy instead.
+Not sure what to put in that list? The [trusting proxies](middleware.md#trusting-proxies) section of the middleware guide explains which addresses to list, and when it's safe to trust every proxy instead.
 
 <a name="health-checks"></a>
 ### Health checks
 
-Load balancers and uptime monitors often need a way to tell whether your application is running. The skeleton's application answers at `/up`, which responds with a `200` once your application has started. Point your load balancer's health check at this URL. If `/up` clashes with one of your routes, or your load balancer expects another path, the [routing guide](routing.md#the-health-route) shows you how to change it.
+Load balancers and uptime monitors often need a way to tell whether your application is running. Your application answers at `/up`, which responds with a `200` once your application has started. Point your load balancer's health check at this URL. If `/up` clashes with one of your routes, or your load balancer expects another path, the [routing guide](routing.md#the-health-route) shows you how to change it.
 
 <a name="running-migrations"></a>
 ## Running migrations
@@ -113,13 +119,13 @@ If you deploy to several servers, run `migrate` from only one of them. On [Larav
 <a name="queue-workers-and-the-scheduler"></a>
 ## Queue workers and the scheduler
 
-If your application dispatches [queued jobs](queues.md), run at least one queue worker under your process manager, next to the server, as [Running workers in production](queues.md#running-workers-in-production) shows:
+If your application dispatches [queued jobs](queues.md), run at least one queue worker under your process manager, next to the server:
 
 ```shell
 ./app queue:work
 ```
 
-A worker runs the code it was built with, so restart your workers on every deploy, just as you restart the server. `./app queue:restart` tells every worker to finish its running jobs and exit, and your process manager starts it again with the new binary.
+A worker runs the code it was built with, so restart your workers on every deploy, as you restart the server. Run `./app queue:restart` after you replace the binary. Every worker finishes the jobs it's running and exits, and your process manager starts each worker again with the new binary. To learn more, check out the queues guide's section on [running workers in production](queues.md#running-workers-in-production).
 
 If your application has [scheduled tasks](scheduling.md), add one cron entry that runs the scheduler every minute:
 
@@ -143,7 +149,7 @@ Cloud takes care of the parts of production that are hardest to get right:
 - Managed [WebSocket servers](https://laravel.com/cloud/docs/resources/websockets)
 - HTTPS, a global [edge network](https://laravel.com/cloud/docs/network), [logs](https://laravel.com/cloud/docs/logs), and [metrics](https://laravel.com/cloud/docs/metrics/overview), with nothing to configure
 
-Laravel already knows how to run on Cloud. When your application starts there, it listens on the address and port Cloud gives it, with no `SERVER_HOST` or `SERVER_PORT` to set, and it [trusts Cloud's proxies](middleware.md#trusting-proxies). Each environment gets its own `APP_KEY`. When you create your Cloud environment, add your build to its build commands and your migrations to its deploy commands:
+You don't need to configure Laravel for Cloud. When your application starts there, it listens on the address and port that Cloud gives it, so you don't set `SERVER_HOST` or `SERVER_PORT`, and it [trusts Cloud's proxies](middleware.md#trusting-proxies). Cloud also generates a separate `APP_KEY` for each environment. When you create your Cloud environment, add your frontend and Go builds to its build commands and your migrations to its deploy commands:
 
 ```shell
 # Build commands

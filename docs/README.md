@@ -1,13 +1,13 @@
 # Laravel for Go documentation
 
-Welcome to Laravel for Go! It's a web framework built on Go's `net/http` package, with routing, middleware, validation, sessions, encrypted cookies, a database layer with models and migrations, a cache, authentication and authorization, file storage, mail, notifications, text messages, Slack, events, broadcasting, feature flags, queues, task scheduling, an HTTP client, processes, tracing, and a test client.
+Welcome to Laravel for Go! Laravel for Go is a web application framework built on Go's `net/http` package. It includes the routing, validation, sessions, database tools, queues, and testing helpers that every web application needs, so you can spend your time on what your application does.
 
-If you're new here, start with [Installation](installation.md), then read [Routing](routing.md).
+If you're new to Laravel, start with the [installation guide](installation.md) to create your first application, then read [Routing](routing.md) to add your first pages.
 
 <a name="imports"></a>
 ### Imports
 
-The framework's module is `github.com/laravel/go-framework`. Its root package is named `laravel`, and each part of the HTTP layer has a package of its own:
+Each guide's examples import the packages they use. The framework's module is `github.com/laravel/go-framework`, and its root package is named `laravel`. Each part of the framework has a package of its own. For example, code that uses the application, its router, and its requests imports these three packages:
 
 ```go
 import (
@@ -16,6 +16,8 @@ import (
 	"github.com/laravel/go-framework/web"
 )
 ```
+
+When an example imports a package you haven't met yet, this table tells you what the package is for:
 
 | Package | What it holds |
 | --- | --- |
@@ -32,12 +34,13 @@ import (
 | `mail`, `mailtest` | Mail, its transports in `mail/resend`, `mail/ses`, and `mail/smtp`, and the test fake. |
 | `rate` | Rate limits. |
 | `feature` | Feature flags. |
+| `lottery` | Odds that decide whether code runs, such as on 1 request in 100. |
 | `view` | Rendering views, which are `html/template` files, and the functions Laravel gives them. |
-| `head` | Head metadata: titles, descriptions, and social tags. |
-| `vite` | Your Vite build: the tags that load it, and the URLs of its files. |
+| `head` | Head metadata, such as titles, descriptions, and social tags. |
+| `vite` | The tags that load your Vite build, and the URLs of its files. |
 | `pagination` | Paginators, and the page links in the `view` package. |
 | `console` | A command's output, progress bars, and prompts. |
-| `str`, `number`, `date` | Text, numbers, and dates: helpers, random strings and IDs, and formatting for people to read. |
+| `str`, `number`, `date` | Helpers for text, numbers, and dates, random strings and IDs, and formatting for people to read. |
 | `numeric` | Exact decimal numbers, for money and `NUMERIC` columns. |
 | `log` | Values that every log line, queued job, and error report of a unit of work carries. |
 | `inertia` | Inertia pages. |
@@ -61,11 +64,11 @@ import (
 | `process`, `processtest` | Running other programs, and the fake that answers them in tests. |
 | `tracing` | Spans of your own in the traces that Laravel exports with OpenTelemetry. |
 
-Each section's first example shows its imports, and the shorter examples after it assume them.
+The first example in each section shows its imports, and the shorter examples after it assume them.
 
-Examples also assume your own application's packages. The skeleton's module is named `app`, so its handlers are in packages such as `app/handlers/users`, and a route file refers to them as `users.Show`. Examples that load data use the [models](models.md) in `app/models`: the skeleton's `models.User`, and models of your own, such as the `models.Post` that the models guide defines, or a `models.Team`. A few call an `app/store` package, which stands for code of your own that the example doesn't need to show, such as signing a user in or placing an order.
+Examples also import your application's own packages. New applications name their module `app`, so your handlers live in packages such as `app/handlers/users`, and a route file refers to a handler as `users.Show`. Examples that load data use the [models](models.md) in `app/models`, such as the `models.User` that new applications start with, the `models.Post` that the models guide defines, or a `models.Team` of your own. A few examples call an `app/store` package, which stands for your own code that the example doesn't need to show, such as placing an order.
 
-Code reaches the application through its context. A handler passes `r`, which is a context, and code below it takes a `ctx context.Context` as its first parameter and passes that on, as [The context](context.md) describes.
+Your code reaches the application through a `context.Context`. A handler passes its request, `r`, which is a context, and the functions it calls take a `ctx context.Context` as their first parameter and pass it on. To learn more, check out [the context guide](context.md).
 
 ## Getting started
 
@@ -154,8 +157,9 @@ Code reaches the application through its context. A handler passes `r`, which is
 <a name="whats-next"></a>
 ## What's next
 
-Laravel for Go is new, and these guides cover everything it has today. Some features aren't built yet:
+Laravel for Go is new, and these guides cover everything it has today. A few features aren't built yet:
 
-- Binding a model to a route parameter automatically. For now, load it with [`model.FromRoute`](routing.md#models-in-route-parameters).
-- Route parameter constraints and maintenance mode.
+- Binding a model to a route parameter automatically. Until then, your handler loads the model with [`model.FromRoute`](routing.md#models-in-route-parameters).
+- Constraints on route parameters, such as a parameter that must be a number.
+- Maintenance mode.
 - Workflows, which run multi-step work that waits days between steps.
