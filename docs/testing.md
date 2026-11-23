@@ -28,7 +28,7 @@
 <a name="introduction"></a>
 ## Introduction
 
-Every change you make to an application can break a page you didn't touch, and tests catch that before your visitors do. A Laravel test sends requests through your whole application without starting a server, then checks the responses, so a test that proves a page works is three lines:
+Every change you make to an application can break a page you didn't touch, and tests catch that before your visitors do. A Laravel test sends requests through your whole application without starting a server, then checks the responses. For example, a test that proves your welcome page works takes three lines:
 
 ```go
 package feature_test
@@ -51,9 +51,9 @@ func TestTheWelcomePageRenders(t *testing.T) {
 <a name="writing-tests"></a>
 ## Writing tests
 
-Tests are Go tests, so there is nothing new to install or learn. A test is a function whose name starts with `Test`, in a file whose name ends in `_test.go`.
+Laravel tests are ordinary Go tests, so you run them with the tools you already use. A test is a function whose name starts with `Test`, in a file whose name ends in `_test.go`.
 
-Your application's tests live in the `tests/feature` directory, in the `feature_test` package. The skeleton starts you with one, `tests/feature/welcome_test.go`, which checks the welcome page. Add a file beside it for each part of your application, such as `posts_test.go` for your posts. Each test builds your application with `tests.New`, from the skeleton's `tests/tests.go`:
+Your application's tests live in the `tests/feature` directory, in the `feature_test` package. New applications start with one test file, `tests/feature/welcome_test.go`, which checks the welcome page. Add a file beside it for each part of your application, such as `posts_test.go` for your posts. Each test builds your application with `tests.New`, which `tests/tests.go` defines:
 
 ```go
 package tests
@@ -73,11 +73,13 @@ func New(t testing.TB, with ...laraveltest.Option) *laraveltest.Client {
 }
 ```
 
-`laraveltest.New` builds the application as `main.go` does, from [`bootstrap.Options`](structure.md#the-bootstrap-directory), including your [services](structure.md#the-services-directory), and each of `with` changes it, such as [`laraveltest.FakeDisk`](filesystem.md#testing). The skeleton's `tests.New` adds [`RefreshDatabase`](#refreshing-the-database), so every test gets a database of its own. Keep what every test needs in `tests.New`, so each test only names what it changes. Tests of your jobs, listeners, and commands use `tests.New` too, so they belong in `tests/feature` as well. Only a test that doesn't need the application sits beside the code it tests, as [Testing without the application](#testing-without-the-application) shows.
+`laraveltest.New` builds the application as `main.go` does, from [`bootstrap.Options`](structure.md#the-bootstrap-directory), including your [services](structure.md#the-services-directory). Each option in `with` changes the application for one test, such as [`laraveltest.FakeDisk`](filesystem.md#testing). Your application's `tests.New` adds [`RefreshDatabase`](#refreshing-the-database), so every test gets a database of its own. Keep what every test needs in `tests.New`, so each test only names what it changes.
+
+Tests of your jobs, listeners, and commands use `tests.New` too, so they belong in `tests/feature` as well. Only a test that doesn't need the application sits beside the code it tests, as [Testing without the application](#testing-without-the-application) shows.
 
 Each call to `tests.New` builds a new application. Tests share no sessions, cookies, or configuration, so one test can't change what another sees, and tests may run in parallel with `t.Parallel()`.
 
-An assertion that fails reports the failure on the test, with what it expected and the response it got, and the test carries on. Each assertion returns the response, so assertions chain:
+When an assertion fails, it reports the failure on the test, with what it expected and the response it got, and the test carries on. Each assertion returns the response, so you may chain them:
 
 ```go
 client.Get("/").AssertOK().AssertSee("Laravel").AssertHeader("Content-Type", "text/html; charset=utf-8")
@@ -159,7 +161,7 @@ client := tests.New(t).WithHeader("Authorization", "Bearer test-token")
 client.GetJSON("/api/user").AssertOK()
 ```
 
-The new client shares its cookies with the one it came from, so you may add a header for a single request without losing the session:
+The new client shares its cookies with the client it came from, so you may add a header for a single request without losing the session:
 
 ```go
 client.WithHeader("X-Requested-With", "XMLHttpRequest").Get("/notifications").AssertOK()
@@ -258,7 +260,7 @@ client.WithCookie("theme", "dark").Get("/settings").AssertSee("Dark mode")
 client.Post("/settings", url.Values{"theme": {"light"}}).AssertCookie("theme", "light")
 ```
 
-A client is one browser: all the clients you make from it with `WithHeader`, `From`, or `ActingAs` share its cookies, and so its session. To follow a second visitor, or the same user on a second device, call `NewBrowser`. It returns a client of the same application, with its database, clock, and fakes, and with a cookie jar of its own. This test checks that changing a password logs the user out on their other devices:
+A client acts as one browser. Every client you make from it with `WithHeader`, `From`, or `ActingAs` shares its cookies, and so shares its session. To follow a second visitor, or the same user on a second device, call `NewBrowser`. It returns a client of the same application, with the same database, clock, and fakes, but with a cookie jar of its own. For example, this test checks that changing a password logs the user out on their other devices:
 
 ```go
 func TestChangingThePasswordLogsOutOtherDevices(t *testing.T) {
@@ -282,12 +284,12 @@ func TestChangingThePasswordLogsOutOtherDevices(t *testing.T) {
 }
 ```
 
-A second call to `tests.New` doesn't do the same: it builds another application, with another encryption key, database transaction, and clock.
+Calling `tests.New` a second time doesn't give you a second browser. It builds a separate application, with its own encryption key, database transaction, and clock.
 
 <a name="following-redirects"></a>
 ### Following redirects
 
-A form usually answers with a redirect, and the visitor sees the page it leads to. The client follows redirects the same way, so one request checks both: `AssertRedirect` checks where the request you sent redirected, and the assertions after it check the page the visitor lands on, including its [flash message](session.md#flash-data):
+A form usually answers with a redirect, and the visitor sees the page the redirect leads to. The client follows redirects as a browser does, so one request checks both steps. `AssertRedirect` checks where the request you sent redirected, and the assertions after it check the page the visitor lands on, including its [flash message](session.md#flash-data):
 
 ```go
 client.Post("/login", url.Values{"email": {"taylor@laravel.com"}, "password": {"secret"}}).
@@ -361,7 +363,7 @@ func TestSignUpsNeedAValidEmail(t *testing.T) {
 | `AssertSee(text)`, `AssertDontSee(text)` | That the body contains the text, or doesn't, as written or as a template escapes it. |
 | `AssertSeeInOrder(texts...)` | That the body contains the texts in order. |
 | `AssertSeeHTML(markup)`, `AssertDontSeeHTML(markup)` | That the body contains the markup exactly as written, or doesn't. |
-| `AssertRenders(name, data)` | That the body is the view with that data, rendered with the response's request. See [Testing views](views.md#testing-views). |
+| `AssertRenders(name, data)` | That the body is the view with that data, rendered with the response's request, as [Testing views](views.md#testing-views) describes. |
 | `AssertViewIs(name)`, `AssertViewHas(path, want)` | The [view](views.md#testing-views) the response rendered, and its data. |
 | `AssertViewWhere(path, check)`, `AssertViewMissing(path)` | That a value of the view's data passes your check, or that the data has nothing at the path. |
 | `AssertJSON(want)` and the other JSON assertions | The JSON body, as [Testing JSON APIs](#testing-json-apis) describes. |
@@ -376,7 +378,7 @@ func TestSignUpsNeedAValidEmail(t *testing.T) {
 | `AssertError(target)`, `AssertErrorWhere(check)` | The [error](#testing-errors) the response was rendered from. |
 | `AssertReported(target)`, `AssertReportedWhere(check)`, `AssertNotReported(target)`, `AssertNothingReported()` | The errors the request reported. |
 
-The assertions with a `check` take a function whose argument's type is the one to read the value as, such as `func(items []int) bool`.
+The assertions with a `check` take a function, and Laravel reads the value as that function's argument type, such as `func(items []int) bool`.
 
 To check an [Inertia page](inertia.md#testing-pages) and its props, use `AssertInertia`, `AssertProp`, `AssertPropMissing`, `AssertDeferred`, `AssertFlash`, and `AssertInertiaMatches`, which checks the props as [fluent JSON assertions](#fluent-json-assertions) do. `Prop` decodes a prop for the test to use, as `JSON` decodes the body, and `Flash` decodes the page's flash data. To check a page's title, description, and social tags, use `AssertTitle`, `AssertMeta`, `AssertMetaMissing`, and `AssertLink`, which [Testing the head](head.md#testing-the-head) describes.
 
@@ -538,14 +540,14 @@ client.GetJSON("/api/users").AssertJSONMatches(func(j *webtest.JSON) {
 | `Contains(path, item)` | That a list or object has the item. |
 | `Count(path, n)`, `CountBetween(path, least, most)` | How many items a list or object has. |
 | `Scope(path, check)`, `First(path, check)`, `Each(path, check)` | The value at a path, a list's first item, or each item, with a function of its own. |
-| `Etc()` | Nothing: it allows the keys the function doesn't check. |
+| `Etc()` | Nothing. It allows the keys the function doesn't check. |
 
 `AssertInertiaMatches` checks an [Inertia page's](inertia.md#testing-pages) props with the same methods.
 
 <a name="testing-errors"></a>
 ## Testing errors
 
-An error response is a response like any other, so assert on its status and body:
+To test an error page, assert on the error response's status and body, as you would for any other response:
 
 ```go
 client.Get("/users/999").AssertNotFound()
@@ -553,7 +555,7 @@ client.Get("/users/999").AssertNotFound()
 client.GetJSON("/api/users/999").AssertNotFound().AssertJSONPath("message", "Not Found")
 ```
 
-Because the application under test runs in debug mode and logs to the test, a `500` you didn't expect explains itself: the failing test's output includes the error that the application reported.
+Because the application under test runs in debug mode and logs to the test, a `500` you didn't expect explains itself. The failing test's output includes the error that the application reported.
 
 To check which error a response came from, use `AssertError`, which matches it as `errors.Is` does. `AssertReported` and `AssertNothingReported` check the errors the request reported. The client has both too, for every error the application reported during the test, including those that `laravel.Report` reported from a job or a command. The [error handling guide](errors.md#testing-errors) shows them, and how to test an error handler of your own.
 
@@ -565,7 +567,7 @@ A test that signs a user up or publishes a post needs a database with your table
 <a name="refreshing-the-database"></a>
 ### Refreshing the database
 
-The skeleton's `tests.New` passes `laraveltest.RefreshDatabase` to `laraveltest.New`, so every test that it builds has a database:
+Your application's `tests.New` passes `laraveltest.RefreshDatabase` to `laraveltest.New`, so every test that it builds has a database:
 
 ```go
 package feature_test
@@ -588,7 +590,7 @@ func TestPublishingAPostSavesIt(t *testing.T) {
 }
 ```
 
-Tests don't run against the database that `DATABASE_URL` names, because they would change your development data. They use a numbered copy of a test database beside it, whose name adds `_test` and a number: when `DATABASE_URL` is `postgres://postgres@127.0.0.1/laravel`, tests use `laravel_test_1`. `RefreshDatabase` reads `DATABASE_URL` from your `.env` file or the process's environment, even though the rest of the test's configuration ignores them, and creates the copies when they're missing.
+Tests don't run against the database that `DATABASE_URL` names, because they would change your development data. Instead, they use a numbered test database beside it, whose name adds `_test` and a number. For example, when `DATABASE_URL` is `postgres://postgres@127.0.0.1/laravel`, tests use `laravel_test_1`. `RefreshDatabase` reads `DATABASE_URL` from your `.env` file or the process's environment, even though the rest of the test's configuration ignores them, and creates the copies when they're missing.
 
 On SQLite, each client gets a new database in memory, and your migrations run for each client.
 
@@ -637,7 +639,7 @@ func TestThePostPageShowsThePost(t *testing.T) {
 }
 ```
 
-The skeleton has a factory for `User`. [Model factories](factories.md) shows how to write one for `Post`. To check that a model's row exists or is gone, use `AssertModelExists` and `AssertModelMissing`, which the [assertions below](#database-assertions) list. To write rows another way, such as with the [query builder](queries.md), pass it [`client.Context()`](#calling-your-code-directly).
+New applications include a factory for `User`. [Model factories](factories.md) shows how to write one for `Post`. To check that a model's row exists or is gone, use `AssertModelExists` and `AssertModelMissing`, which the [assertions below](#database-assertions) list. To write rows another way, such as with the [query builder](queries.md), pass it [`client.Context()`](#calling-your-code-directly).
 
 <a name="seeding-the-database"></a>
 ### Seeding the database
@@ -791,7 +793,7 @@ For code that reads the logged-in user with `auth.User`, take the context from a
 <a name="replacing-dependencies"></a>
 ## Replacing dependencies
 
-Your handlers and jobs get what they depend on, such as a payment provider's client, from your [services](structure.md#the-services-directory): `services.New` builds them, and `services.From(ctx)` returns them from the application in the context. A test's application builds the same services, from the test's environment. That environment is empty, so each setting that `services.New` reads gets its fallback. Each test builds its own application, so a test changes only what it needs, and has nothing to swap back afterwards.
+Your handlers and jobs get what they depend on, such as a payment provider's client, from your [services](structure.md#the-services-directory). `services.New` builds the services, and `services.From(ctx)` returns them from the application in the context. A test's application builds the same services, from the test's environment. That environment is empty, so each setting that `services.New` reads gets its fallback. Each test builds its own application, so a test changes only what it needs, and has nothing to swap back afterwards.
 
 To give a service other settings, pass them with `laraveltest.Env`, and `services.New` reads them as it reads `.env`:
 
@@ -833,7 +835,7 @@ func TestInvoicesAreListed(t *testing.T) {
 }
 ```
 
-The other services stay as `services.New` built them. Replace a service before the first request that uses it, and don't change it while a request is running. When a handler depends on an interface, set its field to a small type of your own that implements it. Either way, the test builds the whole application, and only the edge of it that leaves your process is fake.
+The other services stay as `services.New` built them. Replace a service before the first request that uses it, and don't change it while a request is running. When a handler depends on an interface, set its field to a small type of your own that implements it. Whether you replace a client or an interface, the test builds the whole application, and only the edge of it that leaves your process is fake.
 
 <a name="laravels-fakes"></a>
 ### Laravel's fakes
@@ -906,7 +908,7 @@ func TestInvitationsExpireAfterADay(t *testing.T) {
 - `FreezeSecond()` stops time at the start of the current second, so a time your test compares with one the database stored to the second matches exactly.
 - `TravelBack()` returns to the present.
 
-Laravel reads the moved time wherever it checks a time: sessions, cache values and locks, [signed URLs](urls.md#signed-urls), [rate limits](rate-limiting.md), [password reset links](passwords.md), delayed jobs and their [`RetryFor`](queues.md#job-options), model timestamps, and the minute that [`schedule:run`](scheduling.md#testing) runs the tasks of. Each test's application has its own clock, so tests running in parallel don't move each other's time. In your own code, read the time with `date.Now(ctx)`, not `time.Now()`, so tests can move it. `date.Today(ctx)` returns the start of the current day, and `date.TodayIn(ctx, loc)` the start of the day in a user's location. In a factory's definition, `fake.Now()` reads the same clock:
+Laravel reads the moved time wherever it checks a time: sessions, cache values and locks, [signed URLs](urls.md#signed-urls), [rate limits](rate-limiting.md), [password reset links](passwords.md), delayed jobs and their [`RetryFor`](queues.md#job-options), model timestamps, and the minute that [`schedule:run`](scheduling.md#testing) runs the tasks of. Each test's application has its own clock, so tests running in parallel don't move each other's time. In your own code, read the time with `date.Now(ctx)`, not `time.Now()`, so tests can move it. `date.Today(ctx)` returns the start of the current day, and `date.TodayIn(ctx, loc)` returns the start of the day in a user's location. In a factory's definition, `fake.Now()` reads the same clock:
 
 ```go
 import "github.com/laravel/go-framework/date"
@@ -919,7 +921,7 @@ if invitation.ExpiresAt.Before(date.Now(r)) {
 <a name="testing-without-the-application"></a>
 ## Testing without the application
 
-Not every test needs a request. Code that works something out, such as a function that prices an order, is plain Go, so test it with a plain Go test beside it:
+Not every test needs a request. Code that only computes a value, such as a function that prices an order, is plain Go, so test it with a plain Go test in the same package:
 
 ```go
 package orders
