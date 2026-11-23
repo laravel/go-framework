@@ -24,14 +24,14 @@
 <a name="introduction"></a>
 ## Introduction
 
-Some work in your application happens on a clock instead of in response to a request, such as sending a weekly digest or deleting stale records every night. In the past, you may have written a cron entry on your server for each of these tasks. Then your schedule lives on the server instead of in source control, and you have to log in to the server to see or change it.
+Some work in your application happens on a clock instead of in response to a request, such as sending a weekly digest or deleting stale records every night. In the past, you may have written a cron entry on your server for each of these tasks. That keeps your schedule on the server instead of in source control, and you have to log in to the server whenever you want to see or change it.
 
 Laravel's scheduler lets you define your schedule in your application's code, next to the commands it runs. The schedule goes through code review and deploys with the rest of your application, and your server needs only one cron entry, which runs the scheduler every minute.
 
 <a name="defining-schedules"></a>
 ## Defining schedules
 
-The skeleton defines its schedule in the `Schedule` function in `commands/schedule.go`, which `bootstrap/app.go` passes to the application as `Options.Schedule`. The function receives the schedule, and a context that carries the application, so it may read your configuration with `config.From(ctx)`. Each task's function receives a `ctx` of its own when it runs, and reaches the database, the queue, and the rest of the application through it. This schedule clears a table every day at midnight:
+New applications define their schedule in the `Schedule` function in `commands/schedule.go`, which `bootstrap/app.go` passes to the application as `Options.Schedule`. The function receives the schedule and a context that carries the application, so it may read your configuration with `config.From(ctx)`. When a task runs, its function receives a `ctx` of its own, and reaches the database, the queue, and the rest of your application through that context. For example, this schedule clears a table every day at midnight:
 
 ```go
 package commands
@@ -52,25 +52,25 @@ func Schedule(ctx context.Context, s *schedule.Schedule) {
 }
 ```
 
-`Call` takes the task's name, which `schedule:list`, the log, and the scheduler's locks use, and a function. When the function returns an error or panics, the task fails.
+`Call` takes a name for the task and the function to run. The name identifies the task in `schedule:list`, in the log, and in the scheduler's locks. If the function returns an error or panics, the task fails.
 
 <a name="scheduling-commands-and-programs"></a>
 ### Scheduling commands and programs
 
-Besides functions, you may schedule your own [console commands](console.md#writing-commands) and other programs. `Command` runs one of your commands in a new process of your application. Write the command line as you'd type it after `go run .`. The scheduler splits it into words the way a shell does, but it doesn't run a shell, so `$HOME` and `*` stay as written:
+In addition to functions, you may schedule your own [console commands](console.md#writing-commands) and other programs. `Command` runs one of your commands in a new process of your application. Write the command line as you'd type it after `go run .`. The scheduler splits the line into words the way a shell does, but it doesn't start a shell, so `$HOME` and `*` reach the command exactly as written:
 
 ```go
 s.Command("emails:send Taylor --force").DailyAt("08:00")
 ```
 
-When your code computes an argument, such as a value from configuration, pass it after the command line instead. Those arguments follow the command line's own exactly as given, so spaces, quotes, and `$` need no escaping. `Exec` runs another program and takes its arguments the same way:
+When your code computes an argument, such as a value from configuration, pass the value after the command line instead. The scheduler adds each of those arguments exactly as given, so spaces, quotes, and `$` need no escaping. To run another program, use `Exec`, which takes the program's name followed by its arguments:
 
 ```go
 s.Command("backup:run --disk", config.From(ctx).Filesystems.Default).Daily()
 s.Exec("node", "scripts/report.js").Hourly()
 ```
 
-To run a shell command line, with pipes or redirects, use `Shell`:
+If a command line needs a shell's pipes or redirects, use `Shell`:
 
 ```go
 s.Shell("node scripts/report.js | gzip > storage/report.gz").Daily()
@@ -81,13 +81,13 @@ Pass `Shell` only command lines you wrote, never user input. Every process runs 
 <a name="scheduling-queued-jobs"></a>
 ### Scheduling queued jobs
 
-A function runs inside the `schedule:run` process, so a deploy or a crash can stop it partway through. For work that takes more than a few seconds, schedule a [queued job](queues.md) with `Job`. The scheduler pushes the job onto your queue when it's due, and a worker runs it:
+A scheduled function runs inside the `schedule:run` process, so a deploy or a crash can stop the function partway through. For work that takes more than a few seconds, schedule a [queued job](queues.md) with `Job`. When the task is due, the scheduler pushes the job onto your queue, and a worker runs it:
 
 ```go
 s.Job(jobs.SendWeeklyDigest{}).WeeklyOn(time.Monday, "08:00")
 ```
 
-The job's type must be in `jobs.All`, as for any job you dispatch.
+List the job's type in `jobs.All`, as you would for any job you dispatch.
 
 <a name="running-the-scheduler"></a>
 ## Running the scheduler
@@ -98,18 +98,18 @@ The `schedule:run` command starts every task that's due in the current minute. O
 * * * * * cd /path/to/your-app && ./app schedule:run >> /dev/null 2>&1
 ```
 
-Due tasks run at the same time, and `schedule:run` waits for all of them to finish before it exits. When a task fails, the scheduler logs the error and still runs the other tasks, then exits with status 1. The scheduler doesn't catch up on minutes it missed, such as while the server was down.
+Due tasks run at the same time, and `schedule:run` waits for all of them to finish before it exits. If a task fails, the scheduler logs the error, still runs the other tasks, and then exits with status 1. The scheduler doesn't catch up on minutes it missed, such as while the server was down.
 
 <a name="running-the-scheduler-locally"></a>
 ### Running the scheduler locally
 
-You usually won't add a cron entry on your local machine. Run `schedule:work` instead. It runs the due tasks at the start of every minute and shows their output until you stop it:
+You usually won't add a cron entry on your local machine. Instead, run `schedule:work`, which runs the due tasks at the start of every minute and shows their output until you stop it:
 
 ```shell
 go run . schedule:work
 ```
 
-The skeleton's `npm run dev` already runs `schedule:work` alongside your server and queue worker, and restarts it when your code changes.
+In new applications, `npm run dev` already runs `schedule:work` alongside your server and queue worker, and restarts the scheduler when your code changes.
 
 <a name="listing-tasks"></a>
 ### Listing tasks
@@ -123,7 +123,7 @@ go run . schedule:list
 <a name="frequencies-and-constraints"></a>
 ## Frequencies and constraints
 
-A task runs every minute unless you give it another frequency. You may choose any of these:
+A task runs every minute unless you give it another frequency. You may choose any of these frequency methods:
 
 | Method | Schedule |
 | --- | --- |
@@ -152,7 +152,7 @@ s.Command("reports:generate").Weekly().Mondays().At("13:00")
 <a name="additional-constraints"></a>
 ### Additional constraints
 
-`Between` runs a task only within a window of time, and `UnlessBetween` skips it within one. Both include the end times, and the window may cross midnight, such as `23:00` to `04:00`:
+Sometimes a task should run only at certain times, such as sending emails during business hours. `Between` runs a task only within a window of time, and `UnlessBetween` skips the task within one. Both methods include the end times, and the window may cross midnight, such as `23:00` to `04:00`:
 
 ```go
 s.Command("emails:send").Hourly().Between("08:00", "17:00")
@@ -164,7 +164,7 @@ s.Command("emails:send").Hourly().Between("08:00", "17:00")
 s.Command("emails:send").Daily().Environments("staging", "production")
 ```
 
-`When` runs a task only when a function returns `true`, and `Skip` skips the task when one does. When you add several `When` functions, the task runs only if they all return `true`. An error fails the task:
+`When` runs a task only when a function of yours returns `true`, and `Skip` skips the task when its function returns `true`. If you add several `When` functions, the task runs only when every one of them returns `true`. A function that returns an error fails the task. For example, this task skips Christmas Day:
 
 ```go
 s.Command("emails:send").Daily().Skip(func(ctx context.Context) (bool, error) {
@@ -177,13 +177,13 @@ s.Command("emails:send").Daily().Skip(func(ctx context.Context) (bool, error) {
 <a name="timezones"></a>
 ### Timezones
 
-The scheduler reads every time in UTC unless you give a task a time zone. Say a report should go out at 8:00 in Chicago all year, which is 13:00 UTC in summer and 14:00 UTC in winter. `Timezone` reads the task's times in Chicago, so the task follows daylight saving time:
+The scheduler reads every time in UTC unless you give a task a time zone. For example, a report that should go out at 8:00 in Chicago all year is due at 13:00 UTC in summer and 14:00 UTC in winter. `Timezone` reads the task's times in Chicago, so the task follows daylight saving time:
 
 ```go
 s.Command("reports:send").Timezone("America/Chicago").DailyAt("08:00")
 ```
 
-On the days the clocks change, a time in the hour the clocks skip doesn't run, and a time in the hour they repeat runs twice. Keep tasks that must run once a day out of the small hours, or schedule them in UTC.
+On the days the clocks change, a task scheduled in the hour the clocks skip doesn't run, and a task scheduled in the hour they repeat runs twice. Keep tasks that must run exactly once a day out of the small hours, or schedule them in UTC.
 
 <a name="preventing-overlap"></a>
 ## Preventing overlap
@@ -194,9 +194,9 @@ By default, a task starts even if its previous run is still going. To skip a run
 s.Command("emails:send").EveryMinute().WithoutOverlapping()
 ```
 
-`WithoutOverlapping` holds a lock in your [cache](cache.md) while the task runs. Each `schedule:run` is its own process, so the lock needs a store that every process shares, such as the [`database` store](cache.md#the-database-store) with its lock table. The `memory` store keeps the lock inside one process, where the next minute's `schedule:run` can't see it, and `schedule:list` warns you when you use it with a lock.
+`WithoutOverlapping` holds a lock in your [cache](cache.md) while the task runs. Each `schedule:run` is its own process, so the lock needs a store that every process shares, such as the [`database` store](cache.md#the-database-store) with its lock table. The `memory` store keeps the lock inside one process, where the next minute's `schedule:run` can't see it. If you use a lock with the `memory` store, `schedule:list` warns you.
 
-The lock expires after 24 hours, in case a crash leaves it behind. To choose a shorter time, use `WithoutOverlappingFor`, and pick a length longer than the task's longest run:
+The lock expires after 24 hours, in case a crash leaves it behind. To choose a shorter time, use `WithoutOverlappingFor` with a length longer than the task's longest run:
 
 ```go
 s.Call("prune-recent-users", pruneRecentUsers).EveryMinute().WithoutOverlappingFor(10 * time.Minute)
@@ -211,20 +211,27 @@ go run . schedule:clear-cache
 <a name="running-on-one-runner"></a>
 ## Running on one runner
 
-When `schedule:run` runs on several servers, every server runs every task. Say you generate a report every Friday night, and three servers run the scheduler. You get three reports. `OnOneRunner` makes sure that only one server runs the task each minute:
+When `schedule:run` runs on several servers, every server runs every task. For example, if three servers run the scheduler, your Friday evening report is generated three times. `OnOneRunner` lets only one server run the task each minute:
 
 ```go
 s.Command("reports:generate").Fridays().At("17:00").OnOneRunner()
 ```
 
-The first server to reach the task takes a lock in your cache for that minute, and the others skip the task. Every server must share the same cache store, so set it up as [preventing overlap](#preventing-overlap) describes. Servers recognize a task by its name, schedule, and the command it runs, so when you schedule one function or job type several times with different values, give each task its own name. A job's task takes one from `Name`, such as `s.Job(jobs.SendDigest{Plan: "pro"}).Name("pro-digest")`.
+The first server to reach the task takes a lock in your cache for that minute, and the other servers skip the task. Every server must share the same cache store, so set the store up as [preventing overlap](#preventing-overlap) describes.
+
+Servers recognize a task by its name, its schedule, and the command it runs. If you schedule one function or job type several times with different values, give each task its own name. For a job, set the name with `Name`:
+
+```go
+s.Job(jobs.SendDigest{Plan: "pro"}).Name("pro-digest").Daily().OnOneRunner()
+s.Job(jobs.SendDigest{Plan: "free"}).Name("free-digest").Daily().OnOneRunner()
+```
 
 `OnOneRunner` doesn't stop a long task from overlapping the next minute's run, so combine it with `WithoutOverlapping` when a run may last longer than a minute.
 
 <a name="running-tasks-in-order"></a>
 ## Running tasks in order
 
-Due tasks start in the order you defined them, but they run at the same time, so they may finish in any order. When the tasks after one should wait for it to finish, mark it `Sequential`:
+Due tasks start in the order you defined them, but they run at the same time, so they may finish in any order. Sometimes a later task needs an earlier one's results, such as sending statements only after the accounts are reconciled. Mark the earlier task `Sequential`, and the tasks defined after it wait for it to finish:
 
 ```go
 s.Command("reports:generate").Hourly()
@@ -232,38 +239,38 @@ s.Command("accounts:reconcile").Hourly().Sequential()
 s.Command("statements:send").Hourly()
 ```
 
-Here, `statements:send` waits for reconciliation to finish, but reconciliation doesn't wait for the report that started before it. If several steps must always run together, put them in one function or command.
+Here, `statements:send` waits for `accounts:reconcile` to finish, but `accounts:reconcile` doesn't wait for `reports:generate`, which started before it. If several steps must always run together, put them in one function or command.
 
 <a name="sub-minute-tasks"></a>
 ## Sub-minute tasks
 
-Cron starts a command at most once a minute, but a scheduled task may run as often as every second:
+Cron starts `schedule:run` at most once a minute, but a scheduled task may run as often as every second:
 
 ```go
 s.Command("orders:sync").EveryTenSeconds()
 ```
 
-When a sub-minute task is due, `schedule:run` keeps running for the rest of the minute and repeats the task within it. The other frequency methods still pick the minutes, so `EveryTenSeconds().Weekdays()` repeats only on weekdays. If a repeat comes due while the previous run is still going, the scheduler skips it. Keep sub-minute tasks short by [scheduling a queued job](#scheduling-queued-jobs) for longer work, and use [`OnOneRunner`](#running-on-one-runner) when several servers run the scheduler.
+When a sub-minute task is due, `schedule:run` keeps running for the rest of the minute and repeats the task within it. The other frequency methods still pick the minutes, so `EveryTenSeconds().Weekdays()` repeats only on weekdays. If a repeat comes due while the previous run is still going, the scheduler skips that repeat. Keep sub-minute tasks short by [scheduling a queued job](#scheduling-queued-jobs) for longer work, and use [`OnOneRunner`](#running-on-one-runner) when several servers run the scheduler.
 
-Because `schedule:run` keeps running, a process that started before a deploy runs your old code until its minute ends. To stop it sooner, send it `SIGTERM` from your deploy script. It then stops starting repeats and waits for the runs in progress.
+Because `schedule:run` keeps running, a process that started before a deploy runs your old code until its minute ends. To stop the process sooner, send it `SIGTERM` from your deploy script. The process then stops starting repeats and waits for the runs in progress to finish.
 
 For work that repeats inside each server process, such as flushing counts buffered in memory, use a [tick](#ticks) instead. Ticks run inside `serve` and need no cron entry.
 
 <a name="task-output"></a>
 ## Task output
 
-The scheduler discards what a command, program, or shell command prints. To keep it, use `SendOutputTo`, which replaces a file's contents with the output, or `AppendOutputTo`, which adds the output to the end of a file. A relative path starts at your application's base directory, and the file's directory must exist:
+The scheduler discards what a command, program, or shell command prints. To keep the output, use `SendOutputTo`, which replaces a file's contents with the output, or `AppendOutputTo`, which adds the output to the end of a file. A relative path starts at your application's base directory, and the file's directory must already exist:
 
 ```go
 s.Command("emails:send").Daily().SendOutputTo("storage/logs/emails.log")
 ```
 
-A function or a job has no output to capture, so [log](logging.md) from it instead.
+A function or a job has no output to capture, so write [log](logging.md) entries from it instead.
 
 <a name="task-hooks"></a>
 ## Task hooks
 
-You may run code before a task with `Before`, and after it with `After`, `OnSuccess`, and `OnFailure`. A task fails when it returns an error, panics, or exits with a status other than 0. If a `Before` hook fails, the task doesn't run. The other hooks receive a `schedule.Result`, which holds the task's `Err`, `ExitCode`, `Duration`, and `Output` file:
+Sometimes you need to know how a task went, such as alerting someone when a nightly import fails. You may run code before a task with `Before`, and after the task with `After`, `OnSuccess`, and `OnFailure`. A task fails when it returns an error, panics, or exits with a status other than 0. If a `Before` hook fails, the task doesn't run. The other hooks receive a `schedule.Result`, which holds the task's `Err`, `ExitCode`, `Duration`, and the path of its `Output` file:
 
 ```go
 s.Command("emails:send").Daily().
@@ -277,12 +284,12 @@ s.Command("emails:send").Daily().
 	})
 ```
 
-Here `notifications.TaskFailed` and `admin` stand for a notification and a notifiable of your own. Hooks run in the order you add them, and one hook's error doesn't stop the next.
+Here, `notifications.TaskFailed` and `admin` stand for a notification and a notifiable of your own. Hooks run in the order you add them, and a hook that fails doesn't stop the hooks after it.
 
 <a name="events"></a>
 ## Events
 
-The scheduler dispatches these [events](events.md) from the `schedule` package as tasks run. Listen for `schedule.TaskFailed` to handle every task's failures in one place:
+Hooks handle one task at a time. To handle every task's failures in one place, such as reporting them all to your team's chat, listen for the [events](events.md) that the scheduler dispatches from the `schedule` package as tasks run:
 
 | Event | Dispatched when |
 | --- | --- |
@@ -299,12 +306,12 @@ func ReportFailedTask(ctx context.Context, e schedule.TaskFailed) error {
 }
 ```
 
-List it in `listeners.All` with `laravel.Listen(ReportFailedTask)`, as the [events guide](events.md) describes.
+To register the listener, add `laravel.Listen(ReportFailedTask)` to `listeners.All`. To learn more about listeners, check out the [events guide](events.md).
 
 <a name="scheduling-from-packages"></a>
 ## Scheduling from packages
 
-A package may ship tasks of its own, such as a report it generates every morning. It schedules them from its `Register` method, before the application's own schedule:
+A package may ship tasks of its own, such as a report it generates every morning. The package schedules them from its `Register` method with `app.Schedule`, and Laravel defines them before the application's own schedule:
 
 ```go
 func (Package) Register(app *laravel.Registrar) error {
@@ -317,10 +324,12 @@ func (Package) Register(app *laravel.Registrar) error {
 }
 ```
 
+Here, `GenerateReport` is the package's command. To learn more about writing packages, check out the [package guide](packages.md).
+
 <a name="ticks"></a>
 ## Ticks
 
-Some state lives in each server's memory, such as view counts you buffer so that you don't write to the database on every request. A tick runs a function at an interval inside each server process, which lets you flush that state on a timetable. List ticks in `Options.Ticks` in `bootstrap/app.go`:
+Some state lives in each server's memory, such as view counts you buffer so that you don't write to the database on every request. A tick runs a function at an interval inside each server process, so you may flush that state on a timetable. List your ticks in `Options.Ticks` in `bootstrap/app.go`:
 
 ```go
 Ticks: []laravel.Tick{
@@ -330,7 +339,7 @@ Ticks: []laravel.Tick{
 
 `counts.Flush` stands for a function of your own, `func(ctx context.Context) error`. Laravel logs a tick's errors and panics, and the next tick runs as usual. A package adds ticks with `app.Ticks` in its `Register` method.
 
-The interval counts from when the previous tick finishes, so ticks never overlap. These fields adjust a tick:
+The interval counts from when the previous tick finishes, so ticks never overlap. You may adjust a tick with these fields:
 
 | Field | Effect |
 | --- | --- |
@@ -339,7 +348,7 @@ The interval counts from when the previous tick finishes, so ticks never overlap
 | `Jitter` | Waits up to this much longer or shorter than the interval, at random, so servers started together don't tick at once |
 | `RunOnShutdown` | Runs the tick once more when the server stops, after the requests and [background work](context.md#background-work) in progress finish, so what they buffered isn't lost |
 
-Only `serve` runs ticks. Other commands, the scheduler, and tests don't. To run one in a test, call the client's `Tick` with its name. It returns the tick's error, and with [`RefreshDatabase`](testing.md#refreshing-the-database) the tick's queries run in the client's transaction:
+Only `serve` runs ticks. Other commands, the scheduler, and tests don't, so to run a tick in a test, call the client's `Tick` with the tick's name. `Tick` returns the tick's error, and with [`RefreshDatabase`](testing.md#refreshing-the-database), the tick's queries run in the client's transaction:
 
 ```go
 func TestFlushingSavesViewCounts(t *testing.T) {
@@ -359,7 +368,7 @@ func TestFlushingSavesViewCounts(t *testing.T) {
 <a name="testing"></a>
 ## Testing
 
-To test your schedule, [travel](testing.md#time-travel) to the minute a task should run, then run `schedule:run` with the [test client](console.md#testing-commands). The scheduler runs the tasks due at your application's time:
+Most scheduled work is a command, a job, or a function, and you may test each of those directly, as the console guide's section on [testing commands](console.md#testing-commands) shows. When the timing matters too, such as a cleanup that must run at midnight, [travel](testing.md#time-travel) to the minute the task should run, then run `schedule:run` with the test client. The scheduler runs the tasks that are due at your application's time:
 
 ```go
 package feature_test
@@ -387,6 +396,6 @@ func TestRecentUsersArePrunedAtMidnight(t *testing.T) {
 }
 ```
 
-Functions, jobs, and programs run as usual. Scheduled commands run in the test's own process instead of a new one, with the test's database.
+Functions, jobs, and programs run as usual. Scheduled commands run in the test's own process instead of a new one, so they use the test's database.
 
-Sub-minute repeats wait in real time for the rest of the minute, so a test of an `EveryTenSeconds` task would wait up to a minute. Run that test in a `testing/synctest` bubble instead, whose clock starts at midnight UTC on January 1st, 2000, and where `time.Sleep` moves time forward at once. Leave out `Travel` there, and sleep to the minute you want, as in `time.Sleep(time.Until(time.Date(2000, 1, 2, 0, 0, 0, 0, time.UTC)))`, so repeats return at once too.
+A sub-minute task repeats in real time for the rest of the minute, so a test of an `EveryTenSeconds` task would wait up to a minute. To skip the wait, run that test inside a `testing/synctest` bubble, where `time.Sleep` moves the clock forward at once. The bubble's clock starts at midnight UTC on January 1st, 2000, so instead of calling `TravelTo`, sleep until the minute you want to test, as in `time.Sleep(time.Until(time.Date(2000, 1, 2, 0, 0, 0, 0, time.UTC)))`.
