@@ -21,14 +21,14 @@
 <a name="introduction"></a>
 ## Introduction
 
-Some work belongs to many routes at once, such as checking that the visitor has signed in, or adding a header to every response. Middleware runs around a handler, so you write that work once and choose the routes it applies to. For example, Laravel's `auth.Authenticate` middleware sends visitors who haven't signed in to the login page, and lets the request through when the visitor has signed in.
+Middleware let you inspect and filter the HTTP requests that enter your application. For example, Laravel includes a middleware that checks whether the user is signed in. If they aren't, the middleware redirects them to your application's login page. If they are, the middleware lets the request continue on to your handler.
 
-Laravel includes the middleware most applications need, such as sessions, encrypted cookies, CSRF protection, and [authentication](authentication.md#protecting-routes). This page shows how to write your own and how to change [the defaults](#laravels-default-middleware). The limits on a request's body and the time a route may take are settings of the route rather than middleware, as [request limits](routing.md#request-limits) and [timeouts](routing.md#timeouts) show.
+You may write middleware of your own for all kinds of tasks besides authentication. For example, one middleware might check that the user has a paid subscription, and another might add a header to every response. Laravel includes several middleware of its own, such as the ones that start the session and protect your forms from cross-site request forgery. Each request's body size and running time also have limits, which you set on the route rather than with middleware. To learn more, check out the routing guide's sections on [request limits](routing.md#request-limits) and [timeouts](routing.md#timeouts).
 
 <a name="defining-middleware"></a>
 ## Defining middleware
 
-A middleware receives the request and a `next` function that calls the rest of the application. Put each one in the package of the feature it belongs to, such as `app/billing`, so a route reads `billing.Subscribed{}`. This one sends users without a subscription to the pricing page, and lets everyone else through. It reads the signed-in user, so it runs on routes behind `auth.Authenticate`:
+A middleware is a type with a `Handle` method. `Handle` receives the request and `next`, a function that passes the request on to the rest of your application, and it returns the response. Put each middleware in the package of the feature it belongs to, such as `billing`, so a route reads `billing.Subscribed{}`. For example, this middleware sends users without a subscription to the pricing page:
 
 ```go
 package billing
@@ -58,9 +58,11 @@ func (Subscribed) Handle(r *web.Request, next web.Next) *web.Response {
 }
 ```
 
-Any type with this `Handle` method is a middleware. It may answer without calling `next`, as `Subscribed` does with its redirect, or fail with `web.Fail(err)`, which Laravel turns into an [error response](errors.md) as it does for a handler. Otherwise it calls `next` to pass the request on. To hand the handler a value, such as the account a subdomain names, put it in the request's context, as [adding values of your own](context.md#adding-values-of-your-own) shows.
+If the user has no subscription, the middleware answers with a redirect and never calls `next`, so the handler doesn't run. If the lookup fails, `web.Fail(err)` turns the error into an [error response](errors.md), as it does in a handler. Otherwise, `next(r)` passes the request deeper into your application, and the middleware returns the response that comes back.
 
-When a middleware needs no type of its own, write it as a function and convert it with `web.MiddlewareFunc`:
+`Subscribed` reads the signed-in user, so it must run on routes behind `auth.Authenticate`. To hand a value to the handler, such as the account that a subdomain names, put the value in the request's context. To learn how, check out the context guide's section on [adding values of your own](context.md#adding-values-of-your-own).
+
+Some middleware are short enough that a type of their own would be clutter. You may write such a middleware as a function and convert it with `web.MiddlewareFunc`. For example, this middleware asks search engines not to index a preview page:
 
 ```go
 func noIndex(r *web.Request, next web.Next) *web.Response {
@@ -73,7 +75,7 @@ route.Middleware(web.MiddlewareFunc(noIndex)).Get("/preview", preview.Show)
 <a name="middleware-with-settings"></a>
 ### Middleware with settings
 
-A middleware that takes settings holds them in its fields. This one answers with a `403` unless the signed-in user's plan is the one it names:
+Some middleware need a value from the route that uses them, such as the plan a user must have to see a page. Hold these settings in the middleware's fields. For example, this middleware answers with a `403` unless the signed-in user's plan is the one in its `Name` field:
 
 ```go
 package billing
@@ -107,7 +109,7 @@ func (m Plan) Handle(r *web.Request, next web.Next) *web.Response {
 }
 ```
 
-The route sets the fields where it uses the middleware. Both of these middleware read the signed-in user, so they run after `auth.Authenticate`:
+The route sets the fields where it uses the middleware. In this example, only users on the team plan may see the team's members. `Plan` reads the signed-in user, so it comes after `auth.Authenticate`:
 
 ```go
 import "github.com/laravel/go-framework/auth"
@@ -118,7 +120,7 @@ route.Middleware(auth.Authenticate{}, billing.Plan{Name: "team"}).Get("/team/mem
 <a name="middleware-and-responses"></a>
 ### Middleware and responses
 
-Work that comes before `next` runs before the handler, and work that comes after runs once the handler has answered. Middleware may change the response's status, headers, and cookies on the way out:
+Some middleware do their work after the handler, such as adding a header to every response. Code before `next` runs before your handler, and code after it runs once the response is ready. For example, this middleware measures how long the request took, and adds a `Server-Timing` header to the response:
 
 ```go
 package metrics
@@ -143,9 +145,9 @@ func (Timing) Handle(r *web.Request, next web.Next) *web.Response {
 }
 ```
 
-`next` always returns a response. When the handler fails, Laravel has already turned the error into its error page, so your middleware sees a `404` or a `500` in `res.Status`, and the headers it adds reach error pages too.
+`next` always returns a response, even when the handler fails. By then, Laravel has already turned the handler's error into an error page, so your middleware sees a status such as `404` or `500` in `res.Status`, and the headers it adds reach error pages too.
 
-To do something after the response has been sent, such as removing a temporary file, register a function with [`r.OnFinish`](context.md#running-work-after-the-response).
+To do something after the response has been sent, such as removing a temporary file, register a function with `r.OnFinish`. To learn more, check out the context guide's section on [running work after the response](context.md#running-work-after-the-response).
 
 <a name="registering-middleware"></a>
 ## Registering middleware
@@ -153,7 +155,7 @@ To do something after the response has been sent, such as removing a temporary f
 <a name="global-middleware"></a>
 ### Global middleware
 
-Global middleware runs on every request. Add yours in the `Middleware` option of `bootstrap/app.go`, which receives Laravel's defaults:
+To run a middleware on every HTTP request to your application, such as a middleware that adds security headers, append it to the global middleware. Use the `Middleware` option in `bootstrap/app.go`, whose function receives Laravel's default middleware:
 
 ```go
 package bootstrap
@@ -176,14 +178,14 @@ func Options() laravel.Options {
 }
 ```
 
-`Append` adds the middleware after the defaults, closest to the handler. `Prepend` adds it before them.
+`Append` adds the middleware to the end of the global middleware, closest to the handler, and `Prepend` adds it to the beginning. The function's second argument is your application's [configuration](configuration.md), so you may add a middleware only in some environments.
 
-Global middleware runs before Laravel chooses a route, so it also answers requests that no route matches. That's what you want for a security header, but it means global middleware can't read the [current route](routing.md#accessing-the-current-route) or the session.
+Global middleware run before Laravel chooses a route, so they also run for requests that match no route. That's what you want for a security header. It also means global middleware can't read the [current route](routing.md#accessing-the-current-route) or the session. A middleware that needs either one belongs on your routes or in the `web` group.
 
 <a name="assigning-middleware-to-routes"></a>
 ### Assigning middleware to routes
 
-To run middleware on one route, chain `Middleware` onto it:
+Most middleware belong on some routes rather than all of them. To assign a middleware to a single route, chain `Middleware` onto the route's definition in your route file:
 
 ```go
 import (
@@ -199,7 +201,7 @@ func Web(route *routing.Router, cfg *config.Config) {
 }
 ```
 
-To run it on several routes, ask the router for a [group](routing.md#route-groups) that has it:
+To assign a middleware to several routes, call `Middleware` on the router. It returns a [route group](routing.md#route-groups) whose routes all run the middleware:
 
 ```go
 account := route.Middleware(auth.Authenticate{})
@@ -211,7 +213,7 @@ account.Get("/invoices", invoices.Index)
 <a name="middleware-groups"></a>
 ### Middleware groups
 
-Laravel has two groups of middleware, one for each [route file](routing.md#the-default-route-files). The `web` group runs on the routes of `routes/web.go`, and the `api` group runs on the routes of `routes/api.go`. Add middleware to a group in the `Middleware` option, as you do for global middleware:
+Laravel has two middleware groups of its own, one for each [route file](routing.md#the-default-route-files). Routes in `routes/web.go` run within the `web` group, and routes in `routes/api.go` run within the `api` group. To add a middleware to either group, append it in the `Middleware` option of `bootstrap/app.go`. Here, every web page reads the visitor's language from the session, and every API request must carry an API key:
 
 ```go
 Middleware: func(m *laravel.Middleware, cfg *config.Config) {
@@ -220,7 +222,7 @@ Middleware: func(m *laravel.Middleware, cfg *config.Config) {
 },
 ```
 
-A group of your own needs no registration. Write a function that returns the list, and pass it to `Middleware`:
+When several routes share the same set of middleware, such as reports that need a signed-in, verified subscriber, you may bundle the middleware in a function of your own. A group like this needs no registration. Return the list from the function, and pass it to `Middleware`:
 
 ```go
 func subscribers() []web.Middleware {
@@ -235,7 +237,7 @@ route.Prefix("/reports").Middleware(subscribers()...).Group(func(route *routing.
 <a name="excluding-middleware"></a>
 ### Excluding middleware
 
-When one route in a group must skip a middleware, chain `Without` onto the route:
+Sometimes a route shouldn't run one of its group's middleware. For example, a user whose subscription has lapsed still needs to reach the billing page to renew it. Chain `Without` onto that route:
 
 ```go
 account := route.Middleware(auth.Authenticate{}, billing.Subscribed{})
@@ -244,18 +246,27 @@ account.Get("/invoices", invoices.Index)
 account.Get("/billing", subscriptions.Edit).Without(billing.Subscribed{})
 ```
 
-`Without` on a router excludes the middleware from every route you register on the result. It removes middleware of the `web` and `api` groups too, so `route.Without(middleware.ValidateCSRFToken{})` gives you routes with no CSRF protection. It can't remove global middleware, which has already run by the time Laravel knows the route.
+If several routes need the same exception, call `Without` on the router instead, and every route you register on the router it returns skips the middleware. `Without` also removes middleware from the `web` and `api` groups. For example, `route.Without(middleware.ValidateCSRFToken{})` gives you routes without [CSRF protection](csrf.md#excluding-uris-from-protection).
 
-A middleware's type is what `Without` matches, so `billing.Plan{}` excludes a `billing.Plan` with any `Name`.
+`Without` matches middleware by type, so `Without(billing.Plan{})` excludes a `billing.Plan` whatever its `Name` is.
+
+`Without` can't exclude a global middleware, because global middleware run before Laravel matches a route. To change a global middleware, [replace or remove](#customizing-the-defaults) it.
 
 <a name="ordering"></a>
 ### Ordering
 
-Middleware runs in the order you'd read it: the global middleware, then the route's group, then the middleware of the routers the route was registered through, and last the middleware on the route itself. Responses travel back in the reverse order.
+When a request reaches a route, its middleware run in this order:
 
-When your middleware reads the session or the signed-in user, it must run after `StartSession` and `auth.Session`. Middleware you add to a route, or append to the `web` group below the skeleton's own lines, always does.
+1. The global middleware, which run on every request.
+2. The `web` or `api` middleware group, depending on whether the route is defined in `routes/web.go` or `routes/api.go`.
+3. Any middleware you assigned to a [route group](routing.md#route-groups) that contains the route. When groups are nested, the outer group's middleware run before the inner group's.
+4. Any middleware attached directly to the route's definition, such as `route.Get(...).Middleware(auth.Authenticate{})`.
 
-To check the order on a route, list the routes with their middleware. Each route's middleware appears under its handler, in the order it runs, without the global middleware:
+Within each step, middleware run in the order you added them. On the way out, they see the response in the reverse order.
+
+A middleware that reads the session or the signed-in user must run after `StartSession` and `auth.Session`. Middleware on your routes always do. If you append a middleware to the `web` group, append it after the lines in `bootstrap/app.go` that add `auth.Session`.
+
+To check the order on your routes, list them with their middleware. Each route's middleware appear under its handler, in the order they run, without the global middleware:
 
 ```shell
 go run . route:list --middleware
@@ -264,25 +275,26 @@ go run . route:list --middleware
 <a name="laravels-default-middleware"></a>
 ## Laravel's default middleware
 
-A new application runs these middleware without any setup. Each is a type in the `middleware` package:
+A new Laravel application comes with several middleware already registered. Some run on every request, such as the ones that trim whitespace from form input and answer cross-origin requests to your API. Others run only for routes in the `web` group, where they start the session, encrypt your cookies, and protect your forms from cross-site request forgery. You don't need to set any of them up yourself, but it helps to know what each one does. They run in the order listed, and each is a type in the `middleware` package:
 
-| Middleware | Runs | What it does |
+| Middleware | Where | What it does |
 | --- | --- | --- |
-| `TrustHosts` | Globally | Rejects requests for a host the application doesn't serve. See [Trusting hosts](#trusting-hosts). |
-| `HandleCORS` | Globally | Answers [CORS](routing.md#cors) preflight requests and adds the `Access-Control` headers. |
-| `SpoofMethods` | Globally | Lets a form [send `PUT`, `PATCH`, and `DELETE`](routing.md#form-method-spoofing). |
-| `TrimStrings` | Globally | Removes the white space around every string of input, apart from passwords. |
-| `ConvertEmptyStrings` | Globally | Turns empty strings of input into `nil`, so a blank field reads as missing. |
-| `EncryptCookies` | `web` | [Encrypts the cookies](cookies.md) the application sets, and decrypts the ones it receives. |
-| `StartSession` | `web` | Loads the visitor's [session](session.md) and saves it after the handler. |
-| `ValidateCSRFToken` | `web` | Rejects [cross-site requests](csrf.md) that change state. |
+| Trusted proxies | Before all others | Removes `X-Forwarded-*` headers unless the request came through a [trusted proxy](#trusting-proxies). |
+| `TrustHosts` | Global | Rejects requests for [hosts your application doesn't serve](#trusting-hosts). |
+| `HandleCORS` | Global | Answers [cross-origin requests](routing.md#cors) to your API. |
+| `SpoofMethods` | Global | Lets [HTML forms](routing.md#form-method-spoofing) send `PUT`, `PATCH`, and `DELETE` requests. |
+| `TrimStrings` | Global | Trims whitespace from string input, except passwords. |
+| `ConvertEmptyStrings` | Global | Turns empty string input into `nil`, so a blank field reads as missing. |
+| `EncryptCookies` | `web` | Encrypts the [cookies](cookies.md) you set, and decrypts them when they come back. |
+| `StartSession` | `web` | Loads the [session](session.md) before the request and saves it after. |
+| `ValidateCSRFToken` | `web` | Rejects cross-site requests that change state, as [CSRF protection](csrf.md) explains. |
 
-The `api` group is empty. The skeleton's `bootstrap/app.go` appends two more to the `web` group: [`auth.Session`](authentication.md#the-session-middleware), which finds the signed-in user, and [`inertia.Middleware`](inertia.md#the-inertia-middleware). Before any of these run, Laravel removes the `X-Forwarded-*` headers of a request that didn't come through a [trusted proxy](#trusting-proxies).
+The `api` group is empty. New applications also append two middleware to the `web` group in `bootstrap/app.go`. [`auth.Session`](authentication.md#the-session-middleware) finds the signed-in user, and [`inertia.Middleware`](inertia.md#the-inertia-middleware) renders your Inertia pages.
 
 <a name="customizing-the-defaults"></a>
 ### Customizing the defaults
 
-The `Middleware` option changes the defaults before your application starts. `m.Replace` swaps a default for one with other settings and keeps its place, and `m.Remove` takes one out. Both find the middleware wherever it runs, so you don't name its group:
+Sometimes a default middleware needs a different setting, or isn't needed at all. For example, you may want CSRF protection everywhere except your webhooks, keep a user's bio from being trimmed, or keep empty strings as strings. `m.Replace` swaps in a middleware with other settings, in the original's place, and `m.Remove` takes one out. Both look through the global middleware and the `web` and `api` groups, so you don't need to name the group:
 
 ```go
 import (
@@ -292,21 +304,21 @@ import (
 )
 
 Middleware: func(m *laravel.Middleware, cfg *config.Config) {
-	m.Replace(middleware.TrimStrings{Except: []string{"profile.bio"}})
 	m.Replace(middleware.ValidateCSRFToken{Except: []string{"webhooks/*"}})
+	m.Replace(middleware.TrimStrings{Except: []string{"profile.bio"}})
 
 	m.Remove(middleware.ConvertEmptyStrings{})
 },
 ```
 
-`TrimStrings` and `ConvertEmptyStrings` take the fields to leave alone in `Except`, as dot paths. The option also receives your application's [configuration](configuration.md), for settings that depend on the environment.
+`TrimStrings` and `ConvertEmptyStrings` take the fields to leave alone in `Except`. Name a nested field with dots, so `profile.bio` is the `bio` field inside `profile`.
 
 <a name="trusting-proxies"></a>
 ### Trusting proxies
 
-Behind a load balancer, every request arrives from the balancer's address over plain HTTP, and the balancer reports the visitor's real address and scheme in the `X-Forwarded-*` headers. Anyone can send those headers, so Laravel ignores them unless the request comes from a proxy you trust. Until you name your proxies, `r.IP()` returns the balancer's address and the URLs your application generates start with `http://`.
+When your application runs behind a load balancer that terminates TLS, the load balancer describes the original request in `X-Forwarded-*` headers: the visitor's IP address, and whether they used HTTPS. Any client can send those headers, so Laravel ignores them unless the request came through a proxy you trust. Without a trusted proxy, `r.IP()` returns your load balancer's address, and the URLs your application generates start with `http://`.
 
-Name your proxies' addresses or networks in the `Middleware` option:
+List your load balancer's IP addresses or networks in the `Middleware` option of `bootstrap/app.go`:
 
 ```go
 Middleware: func(m *laravel.Middleware, cfg *config.Config) {
@@ -314,17 +326,19 @@ Middleware: func(m *laravel.Middleware, cfg *config.Config) {
 },
 ```
 
-When the proxy's address changes, as it does behind many cloud load balancers, and your application can't be reached except through it, trust every proxy with `"*"`. The visitor's address is then the first one in `X-Forwarded-For`. Laravel Cloud applications trust every proxy by default.
+If you don't know your load balancer's address, such as behind a cloud load balancer whose address changes, you may trust every proxy with `"*"`. The visitor's IP address is then the first one in `X-Forwarded-For`.
+
+On [Laravel Cloud](https://laravel.com/cloud), you don't need to configure anything. Unless you list proxies yourself, Laravel trusts every proxy there.
 
 > [!WARNING]
-> Trust `"*"` only when your load balancer replaces any `X-Forwarded-For` header the visitor sent. A balancer that adds to the visitor's header instead lets the visitor choose the first address, and with it the address that [rate limits](rate-limiting.md) count.
+> Trust `"*"` only when your load balancer replaces any `X-Forwarded-For` header the visitor sent. Otherwise, the first address is whatever the visitor claims, and the visitor may choose the address that [rate limits](rate-limiting.md) count.
 
 <a name="trusting-hosts"></a>
 ### Trusting hosts
 
-A request names the host it wants in its `Host` header, and the sender chooses that header. Your application uses the host to build absolute URLs, so a forged host could end up in the link of a password reset email. `TrustHosts` answers with a `400` when a request names a host the application doesn't serve.
+Laravel builds absolute URLs, such as password reset links, from the request's host, so a forged `Host` header could point those links at another site. In production, Laravel answers only requests for the host in your `APP_URL` and its subdomains, and other hosts get a `400 Bad Request`. In the `local` and `testing` environments, Laravel doesn't check hosts, so you may develop on any address.
 
-By default, the trusted hosts are the host of `APP_URL` and its subdomains. Replace the middleware to name others. A `*.` prefix trusts every subdomain:
+If your application also serves other hosts, replace `TrustHosts` with one that lists them. The list replaces the default, so include your `APP_URL`'s host too. `*.example.com` means every subdomain of `example.com`, but not `example.com` itself:
 
 ```go
 Middleware: func(m *laravel.Middleware, cfg *config.Config) {
@@ -334,12 +348,10 @@ Middleware: func(m *laravel.Middleware, cfg *config.Config) {
 },
 ```
 
-Laravel doesn't check hosts in the `local` and `testing` environments, so you may develop on any address.
-
 <a name="rate-limiting"></a>
 ## Rate limiting
 
-To limit how many requests each visitor may make to a route, add a `Throttle`. A visitor over the limit gets a `429 Too Many Requests`:
+Some routes are easy to abuse, such as a contact form that sends you an email or an API endpoint that does expensive work. To protect them, you may limit how many requests each client can make by adding a `Throttle` middleware to the route. Once a client goes over the limit, Laravel responds with a `429 Too Many Requests` until enough time has passed. For example, this route accepts up to 60 messages a minute from each client:
 
 ```go
 import (
@@ -350,12 +362,12 @@ import (
 route.Post("/messages", messages.Store).Middleware(middleware.Throttle{Limit: rate.PerMinute(60)})
 ```
 
-[Rate limiting](rate-limiting.md) covers whom a throttle counts, several limits on one route, and limits that depend on the request.
+To learn more, including how to limit each user separately and how to set several limits on one route, check out the [rate limiting documentation](rate-limiting.md).
 
 <a name="cache-headers"></a>
 ## Cache headers
 
-A response that's the same for every visitor, such as the list of plans your pricing page shows, doesn't need your application to build it for each request. The `CacheHeaders` middleware sets the `Cache-Control` header on a route's successful answers to `GET` requests, which tells browsers and CDNs how long they may reuse the response. This route is in `routes/api.go`:
+Some responses look the same to every visitor, such as the list of plans your pricing page shows. Your application doesn't need to build such a response for each request. To let browsers and CDNs cache a route's responses, add `CacheHeaders` to the route or a group. `CacheHeaders` sets the `Cache-Control` header on successful responses to `GET` and `HEAD` requests, so error pages are never cached. For example, this route in `routes/api.go` lets any cache keep the plans for an hour:
 
 ```go
 import (
@@ -371,17 +383,17 @@ route.Get("/plans", plans.Index).Middleware(middleware.CacheHeaders{
 })
 ```
 
-`Public` lets shared caches such as a CDN store the response, and `Private` lets only the visitor's browser store it. Don't mark a response public when it shows anything about the signed-in visitor. `MaxAge` is how long the response stays fresh. The other fields, such as `NoStore` and `SharedMaxAge`, are the rest of the `Cache-Control` directives.
+`Public` lets shared caches such as a CDN store the response, and `Private` lets only the visitor's browser store it. Don't mark a response public when it shows anything about the signed-in user. `MaxAge` is how long the response stays fresh. The other fields, such as `NoStore` and `SharedMaxAge`, set the rest of the `Cache-Control` directives.
+
+With `ETag`, a browser that already has the current version of a response gets an empty `304 Not Modified` instead of the body. Your handler still runs, so an ETag saves bandwidth, but not the work of building the response.
 
 > [!WARNING]
-> The `web` group sets cookies on its responses, such as the session cookie, and a shared cache shouldn't keep a response that sets cookies. Use `Public` only on routes outside the `web` group, such as your API's.
-
-With `ETag`, Laravel answers a browser that already has the current version with an empty `304 Not Modified`. The handler still runs, so an ETag saves bandwidth, not work.
+> The `web` group sets cookies, such as the session cookie, on its responses, and shared caches shouldn't keep a response that sets cookies. Use `Public` only on routes outside the `web` group, such as your API's.
 
 <a name="standard-middleware"></a>
 ## Standard middleware
 
-Much of Go's middleware is written for `net/http`, as a function that takes an `http.Handler` and returns one. `web.WrapMiddleware` makes such a function a Laravel middleware, so you may use it anywhere this page uses one:
+Much of Go's middleware is written for `net/http`, as a function that takes an `http.Handler` and returns another one. To use one of these functions as a Laravel middleware, wrap it with `web.WrapMiddleware`. You may then use the wrapped middleware anywhere this page uses a middleware. For example, this adds the `unrolled/secure` package's security headers to every response:
 
 ```go
 import (
@@ -402,6 +414,6 @@ Middleware: func(m *laravel.Middleware, cfg *config.Config) {
 },
 ```
 
-The function you wrap is the middleware's identity, as a type is for other middleware. To [exclude](#excluding-middleware) or [remove](#customizing-the-defaults) a wrapped middleware, wrap the same function again, as in `Without(web.WrapMiddleware(headers.Handler))`.
+Laravel tells wrapped middleware apart by the function you wrapped. To [exclude](#excluding-middleware) or [remove](#customizing-the-defaults) a wrapped middleware, wrap the same function again, as in `Without(web.WrapMiddleware(headers.Handler))`.
 
-To go the other way and serve a standard `http.Handler` from a route, see [standard handlers](handlers.md#standard-handlers).
+If you'd like to serve a standard `http.Handler` from a route instead, check out the handlers guide's section on [standard handlers](handlers.md#standard-handlers).
