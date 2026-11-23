@@ -13,21 +13,21 @@
 <a name="introduction"></a>
 ## Introduction
 
-When a page is slow, a trace shows you where the time went. A trace is a timeline of one request. Each query, cache read, and outgoing request is a timed span inside the request's span, so you can see which one took the longest. Laravel exports traces with [OpenTelemetry](https://opentelemetry.io) to any tool that accepts OTLP, such as Sentry, Honeycomb, Grafana Tempo, or Jaeger.
+When a page or API endpoint is slow, a trace shows you where the time went. A trace is a timeline of one request. Each database query, cache read, and outgoing request is a timed span inside the request's span, so you can see which step took the longest. Laravel exports traces with [OpenTelemetry](https://opentelemetry.io) to any tool that accepts OTLP, such as Sentry, Honeycomb, Grafana Tempo, or Jaeger.
 
-You don't add any code to get these spans. Requests, console commands, queued jobs, queries, and the rest of the work in [What's traced](#whats-traced) are already spans, so you may turn on the exporter and start reading traces.
+You don't need to add any code to get started. Laravel already records spans for requests, console commands, queued jobs, queries, and the rest of the work listed in [What's traced](#whats-traced). Once you set an exporter's endpoint, your traces appear in your tracing tool.
 
 <a name="exporting-traces"></a>
 ## Exporting traces
 
-To export traces, set OpenTelemetry's standard environment variables in your `.env`. Laravel starts exporting once you set an endpoint:
+To export traces, set OpenTelemetry's standard environment variables in your `.env` file. Laravel starts exporting as soon as you set an endpoint:
 
 ```ini
 OTEL_SERVICE_NAME=storefront
 OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
 ```
 
-To try tracing on your own machine, you may run [Jaeger](https://www.jaegertracing.io) in Docker. It accepts traces at the endpoint above, and shows them at `http://localhost:16686`:
+To try tracing on your own machine, you may run [Jaeger](https://www.jaegertracing.io) in Docker. Jaeger accepts traces at the endpoint above and shows them at `http://localhost:16686`:
 
 ```shell
 docker run --rm -p 4318:4318 -p 16686:16686 jaegertracing/jaeger
@@ -44,36 +44,36 @@ These are the variables most applications set:
 | `OTEL_RESOURCE_ATTRIBUTES` | More attributes for your service, such as `deployment.environment.name=production`. |
 | `OTEL_SDK_DISABLED` | Set to `true` to stop exporting without removing the endpoint. |
 
-Laravel exports spans in batches in the background, so a request never waits for your tracing tool. If the tool is unreachable, your application keeps running and logs a warning. Before a console command exits or the server stops, Laravel exports the spans that are still waiting. An application without an endpoint starts no spans at all, so tracing costs it nothing until you turn it on.
+Laravel exports spans in batches in the background, so a request never waits for your tracing tool. If the tool is unreachable, your application keeps running and logs a warning. Before a console command exits or the server stops, Laravel exports the spans that are still waiting. Until you set an endpoint, Laravel doesn't record spans at all, so tracing adds no cost to your application.
 
 <a name="sentry"></a>
 ### Sentry
 
-[Sentry](https://sentry.io) accepts traces over OTLP. You'll find your project's OTLP traces endpoint and public key under **Client Keys (DSN)** in the project's settings. Set them in your `.env`:
+[Sentry](https://sentry.io) accepts traces over OTLP. You'll find your project's OTLP traces endpoint and public key under **Client Keys (DSN)** in the project's settings. Add the endpoint and key to your `.env` file:
 
 ```ini
 OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=https://o123456.ingest.us.sentry.io/api/7891011/integration/otlp/v1/traces
 OTEL_EXPORTER_OTLP_TRACES_HEADERS="x-sentry-auth=sentry sentry_key=your-public-key"
 ```
 
-To send errors to Sentry too, give your application a logger with the `slog` handler from Sentry's Go SDK, as [Sending logs elsewhere](logging.md#sending-logs-elsewhere) shows.
+To send your application's errors to Sentry as well, check out the logging guide's section on [Sentry](logging.md#sentry).
 
 <a name="sampling"></a>
 ### Sampling
 
-By default, Laravel exports every trace. A busy application can produce more traces than you want to pay to store, so you may keep a share of them with a sampler:
+By default, Laravel exports every trace. A busy production application can produce more traces than you want to pay to store, so you may configure a sampler that keeps a share of them:
 
 ```ini
 OTEL_TRACES_SAMPLER=parentbased_traceidratio
 OTEL_TRACES_SAMPLER_ARG=0.1
 ```
 
-With these settings, Laravel keeps one in ten of the traces that start in your service. A request that continues another service's trace follows that service's decision instead, so a trace is either kept whole or dropped whole.
+With these settings, Laravel keeps one in ten of the traces that start in your service. When a request continues a trace from another service, Laravel follows that service's decision instead, so each trace is either kept whole or dropped whole.
 
 <a name="whats-traced"></a>
 ## What's traced
 
-Laravel names each span the way tracing tools expect, and gives it the attributes from OpenTelemetry's semantic conventions:
+Laravel records a span for each kind of work in the table below. It names each span the way tracing tools expect, and gives each span the attributes from OpenTelemetry's semantic conventions:
 
 | Span | Name |
 | --- | --- |
@@ -84,16 +84,16 @@ Laravel names each span the way tracing tools expect, and gives it the attribute
 | Each [database](database.md) query | The statement, such as `SELECT` |
 | Each [cache](cache.md) operation | The operation, such as `cache.get` |
 
-Laravel marks a span as failed when its request responds with a `5xx` status, its command or job attempt fails, its query fails, or its outgoing request gets a `4xx` or `5xx` response or none. Spans never include the values bound to a query or the values you cache.
+Laravel marks a span as failed when its request responds with a `5xx` status, its command or job attempt fails, its query fails, or its outgoing request gets a `4xx` or `5xx` response or none. Spans never include a query's bound parameters or the data you store in the cache.
 
-Spans follow the context. A query, cache operation, or outgoing request becomes a span when the context you pass it belongs to a request, command, job, or [span of your own](#your-own-spans). Pass `r`, or the `ctx` your command or job receives, down to the code that does the work. A new `context.Background()` carries neither the span nor the application, so pass along the context you received rather than starting a new one.
+Laravel finds the current span through the `context.Context` you pass. A query, cache operation, or outgoing request appears in a trace only when you call it with the context of a request, command, job, or [span of your own](#your-own-spans). So pass `r`, or the `ctx` your command or job receives, down to the code that does the work. A new `context.Background()` carries neither the span nor your application.
 
 <a name="your-own-spans"></a>
 ## Your own spans
 
-The framework's spans tell you which query was slow, but not which part of your own code ran it. To see that, start a span of your own with `tracing.Start`. Your span becomes a child of the current request's or command's span, and the queries and outgoing requests you run with the context it returns become its children.
+Laravel's spans tell you which query was slow, but not which part of your own code ran it. To see your own functions in a trace, start a span of your own with `tracing.Start`. Your span becomes a child of the current request's or command's span. The queries and outgoing requests that you run with the context `tracing.Start` returns become children of your span.
 
-This function, from an application's weekly email, finds a user's most popular posts:
+For example, this function finds a user's most popular posts for a weekly digest email:
 
 ```go
 package digest
@@ -123,12 +123,12 @@ func PopularPosts(ctx context.Context, user models.User) ([]models.Post, error) 
 
 A span records only the attributes you give it. This span records the user's ID, so their email address stays out of your traces. The span is OpenTelemetry's own `trace.Span`, so you may add attributes as you go with `span.SetAttributes`, or mark the span as failed with `span.SetStatus(codes.Error, err.Error())`.
 
-Messages you [log](logging.md) with a span's context, at or above your log level, become the span's events. [Background work](context.md#background-work) that you start with `r.Background` or `laravel.Background` stays in the span that started it.
+When you [log](logging.md) a message with a span's context, at or above your log level, Laravel attaches the message to the span as an event. [Background work](context.md#background-work) that you start with `r.Background` or `laravel.Background` stays in the span that started it.
 
 <a name="spans-in-long-running-commands"></a>
 ### Spans in long-running commands
 
-A [long-running command](console.md#long-running-commands) has no span, so its queries aren't traced. In one, `tracing.Start` begins a new trace instead. Start a span for each pass through the work, so each pass is a trace of its own. This `WatchFeeds` command refreshes your feeds every five minutes:
+A [long-running command](console.md#long-running-commands) has no span of its own, so Laravel doesn't trace its queries. Inside a long-running command, `tracing.Start` begins a new trace instead of a child span. Start one span for each pass through the work, and each pass becomes a trace of its own. For example, this `WatchFeeds` command refreshes your feeds every five minutes, and each refresh appears as its own trace:
 
 ```go
 package commands
@@ -168,25 +168,25 @@ func refresh(ctx context.Context) error {
 }
 ```
 
-Here, `refreshFeeds` is your application's own code, which fetches each feed and stores its new posts.
+In this example, `refreshFeeds` stands for your application's own code that fetches each feed and stores its new posts.
 
 <a name="traces-across-services"></a>
 ## Traces across services
 
-When one of your services calls another, you'll want a single trace that follows the request through both. Laravel uses W3C Trace Context headers for this. A request that arrives with a `traceparent` header continues the trace the header names, and each [outgoing request](http-client.md) sends the header, so the services you call can continue your trace.
+When one of your services calls another, you'll want a single trace that follows the request through both services. Laravel connects them with W3C Trace Context headers. A request that arrives with a `traceparent` header continues the trace that the header names. Each [outgoing request](http-client.md) sends the header too, so the services you call can continue your trace.
 
 A [queued job](queues.md) continues the trace of the request or command that dispatched it, even when a worker on another server runs the job. Each job in a [chain](queues.md#job-chains) continues the trace of the job before it.
 
 <a name="exporting-another-way"></a>
 ## Exporting another way
 
-The `OTEL_*` variables configure an exporter that sends traces over HTTP. To export spans another way, such as with an exporter from your tracing vendor's Go module, build your own OpenTelemetry tracer provider. First, add OpenTelemetry's SDK and the exporter to your module:
+The `OTEL_*` variables configure an exporter that sends traces over HTTP. If you need a different exporter, such as one from your tracing vendor's Go module, build your own OpenTelemetry tracer provider. First, add OpenTelemetry's SDK and the exporter to your module:
 
 ```shell
 go get go.opentelemetry.io/otel/sdk go.opentelemetry.io/otel/exporters/stdout/stdouttrace
 ```
 
-Then set your provider as the `TracerProvider` option in `main.go`. This provider prints each span to your terminal, which helps while you debug a span's attributes:
+Then set your provider as the `TracerProvider` option in `main.go`. For example, this provider prints each span to your terminal while you check a span's attributes on your own machine:
 
 ```go
 package main
@@ -214,6 +214,6 @@ func main() {
 }
 ```
 
-Laravel then uses your provider instead of the exporter that the `OTEL_*` variables configure, and shuts it down when your application exits. Setting it in `main.go` rather than `bootstrap/app.go` keeps your tests from printing spans.
+Laravel then uses your provider instead of the exporter that the `OTEL_*` variables configure, and shuts your provider down when your application exits. Setting the provider in `main.go` rather than `bootstrap/app.go` keeps your tests from printing spans.
 
-`main` builds your provider before Laravel reads `.env`, so OpenTelemetry's SDK reads variables such as `OTEL_SERVICE_NAME` and `OTEL_TRACES_SAMPLER` for it only from the process's environment. To name your service in code instead, pass the provider a resource with `sdktrace.WithResource`.
+Because `main` builds your provider before Laravel reads `.env`, OpenTelemetry's SDK reads variables such as `OTEL_SERVICE_NAME` and `OTEL_TRACES_SAMPLER` only from the process's environment, not from your `.env` file. To name your service in code instead, pass the provider a resource with `sdktrace.WithResource`.

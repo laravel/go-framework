@@ -27,7 +27,7 @@ Laravel writes your logs to standard error, to a file for each day, or to both. 
 <a name="configuration"></a>
 ## Configuration
 
-Variables in your `.env` file configure the logger. A new application's `.env` writes `info` messages and above to your terminal, and keeps only warnings and errors in its daily files:
+You configure logging with environment variables in your `.env` file. A new application's `.env` writes `info` messages and above to your terminal, and keeps only warnings and errors in its daily log files:
 
 ```ini
 LOG_CHANNEL=stderr,daily
@@ -35,7 +35,7 @@ LOG_LEVEL=info
 LOG_DAILY_LEVEL=warning
 ```
 
-The logger reads these variables:
+Laravel reads these variables when it sets up logging:
 
 | Variable | What it sets | Default |
 | --- | --- | --- |
@@ -49,7 +49,7 @@ The logger reads these variables:
 <a name="log-levels"></a>
 ### Log levels
 
-`LOG_LEVEL` is the lowest level that is written. Messages below it are dropped:
+`LOG_LEVEL` sets the lowest level that Laravel writes, so `info` writes `info`, `warning`, and `error` messages and drops `debug` messages. Choose each message's level by what the message tells you:
 
 | Level | Use it for |
 | --- | --- |
@@ -61,13 +61,13 @@ The logger reads these variables:
 <a name="formats"></a>
 ### Formats
 
-`LOG_FORMAT` is `text` or `json`. The `text` format, which is the default, writes each message as `key=value` pairs that are comfortable to read in a terminal:
+`LOG_FORMAT` is `text` or `json`. The `text` format, which is the default, writes each message as `key=value` pairs that you can read at a glance in your terminal:
 
 ```text
 time=2026-11-10T03:53:15.478Z level=INFO msg="GET /api/version 200" status=200 duration_ms=0.309 request_id=ab42b08da41e7b2ddd21a1bf552b06d7
 ```
 
-The `json` format writes each message as one JSON object, which log services parse into fields you can search. Use it in production:
+The `json` format writes each message as one JSON object. A log service parses each object into fields you can search, so use `json` in production when a service collects your logs:
 
 ```json
 {"time":"2026-11-10T03:53:15.478Z","level":"INFO","msg":"GET /api/version 200","status":200,"duration_ms":0.309,"request_id":"ab42b08da41e7b2ddd21a1bf552b06d7"}
@@ -76,22 +76,22 @@ The `json` format writes each message as one JSON object, which log services par
 <a name="channels"></a>
 ### Channels
 
-Channels decide where the logger writes:
+Channels decide where Laravel writes your logs:
 
-| Channel | Where |
+| Channel | Destination |
 | --- | --- |
 | `stderr` | Standard error, where process managers and containers collect logs. The default. |
 | `stdout` | Standard output. |
 | `daily` | A file for each day in `storage/logs`, such as `laravel-2026-11-12.log`. |
 
-To write to more than one channel, list them with commas, as a new application's `LOG_CHANNEL=stderr,daily` does. Every channel receives every message at or above its level.
+To write to more than one channel at once, separate the channel names with commas, as a new application's `LOG_CHANNEL=stderr,daily` does. Each channel receives every message at or above its level.
 
-The `daily` channel keeps `LOG_DAILY_DAYS` days of files and deletes older ones. On a host that collects standard error, such as Laravel Cloud, you may leave `daily` out, since the host already keeps your logs.
+The `daily` channel keeps `LOG_DAILY_DAYS` days of files and deletes older ones. On a host that collects standard error, such as [Laravel Cloud](https://laravel.com/cloud), you may leave `daily` out, because the host already keeps your logs.
 
 <a name="channel-levels-and-formats"></a>
 ### Channel levels and formats
 
-`LOG_LEVEL` and `LOG_FORMAT` apply to every channel, unless the channel has its own. Name the channel in the variable to give it a level or format of its own. This `.env` shows `debug` messages in your terminal, and writes only errors to the daily files, as JSON:
+By default, `LOG_LEVEL` and `LOG_FORMAT` apply to every channel. To give one channel a different level or format, put the channel's name in the variable, as in `LOG_DAILY_LEVEL` or `LOG_DAILY_FORMAT`. For example, this `.env` shows `debug` messages in your terminal, while the daily files keep only errors, written as JSON:
 
 ```ini
 LOG_CHANNEL=stderr,daily
@@ -100,12 +100,12 @@ LOG_DAILY_LEVEL=error
 LOG_DAILY_FORMAT=json
 ```
 
-The variables fill [`cfg.Log`](configuration.md#the-built-in-settings), where each channel is a `config.LogChannel`.
+If you'd rather configure the channels in code, the variables fill [`cfg.Log`](configuration.md#the-built-in-settings), where each channel is a `config.LogChannel`.
 
 <a name="writing-log-messages"></a>
 ## Writing log messages
 
-Log with the functions of `log/slog`. In a handler, use the ones that take a context, and pass the request's:
+You write log messages with the functions in `log/slog`. In a handler, use the functions that take a context, and pass the request `r` as the context, so each message carries the request's ID. For example, this handler logs each order a customer places:
 
 ```go
 package orders
@@ -132,51 +132,59 @@ func Store(r *web.Request) *web.Response {
 
 There is a function for each level: `slog.DebugContext`, `slog.InfoContext`, `slog.WarnContext`, and `slog.ErrorContext`.
 
-Code that runs below your handlers logs the same way, with the context it was given. That's one more reason to [pass the context](context.md) to every function that does work for a request.
+Code that your handlers call logs with the same functions, passing the `ctx` it receives. To learn more about passing the context down to that code, check out the [context guide](context.md).
 
 <a name="structured-fields"></a>
 ### Structured fields
 
-Put the values that vary in fields, not in the message. A message that stays the same is one you can search for and count, and the fields are what you filter by. These lines would go in the handler above, with `ctx` set to `r`:
+When a message refers to a specific record, such as an order, put the record's details in fields rather than in the message's text. A message whose text never changes is one you can search for and count, and the fields let you filter those messages, such as by one customer's email address. Compare these two lines in the handler above:
 
 ```go
-// Every order makes a different message, so they can't be grouped.
-slog.InfoContext(ctx, fmt.Sprintf("Order %d placed for %s.", order.ID, order.Email))
+// Every order makes a different message, so the messages can't be grouped.
+slog.InfoContext(r, fmt.Sprintf("Order %d placed for %s.", order.ID, order.Email))
 
 // One message, with the details in fields.
-slog.InfoContext(ctx, "Order placed.", "order", order.ID, "email", order.Email)
+slog.InfoContext(r, "Order placed.", "order", order.ID, "email", order.Email)
 ```
 
-Fields are pairs of a key and a value. For several fields that belong together, `slog.Group` nests them under one key:
+Each field is a key followed by its value. To nest several fields that belong together under one key, such as a customer's ID and email address, use `slog.Group`:
 
 ```go
-slog.InfoContext(ctx, "Order placed.",
+slog.InfoContext(r, "Order placed.",
 	"order", order.ID,
 	slog.Group("customer", "id", order.UserID, "email", order.Email),
 )
 ```
 
-Don't log secrets or personal data that you wouldn't store, such as passwords, tokens, and card numbers. Logs often live longer and travel further than the database they describe.
+Don't log secrets or personal data that you wouldn't store, such as passwords, tokens, and card numbers. Logs are often kept longer, and copied to more services, than the data they describe.
 
 <a name="adding-context"></a>
 ### Adding context
 
-To add the same fields to several messages in one function, make a logger that has them with `slog.With`, and log through it:
+When several messages in one function describe the same order, you may make a logger with `slog.With` that adds the order's fields to each message, then log through that logger:
 
 ```go
-log := slog.With("order", order.ID, "customer", order.UserID)
+logger := slog.With("order", order.ID, "customer", order.UserID)
 
-log.InfoContext(ctx, "Payment authorized.")
-log.InfoContext(ctx, "Receipt sent.")
+logger.InfoContext(ctx, "Payment authorized.")
+logger.InfoContext(ctx, "Receipt sent.")
 ```
 
-Sometimes every message a request writes should say who it was for, such as the tenant in a multi-tenant application. A logger made with `slog.With` only reaches the code you hand it to. Add the value to the request's context with [`log.With`](context.md#values-for-log-lines-and-jobs) from Laravel's `log` package instead, and every message logged with that context carries it. The value reaches the code the request calls, the error the request reports, and the [queued jobs](queues.md) it dispatches. The values follow the message's own fields:
+Sometimes every message a request writes should say who the request was for, such as the tenant in a multi-tenant application. A logger made with `slog.With` only reaches the code you hand that logger to. Instead, add the value to the request's context with `log.With` from Laravel's `log` package. A [middleware](middleware.md) is a good place to do this:
+
+```go
+return next(r.WithContext(log.With(r, "tenant", tenant)))
+```
+
+Every message logged with that context carries the value, including messages from the code the request calls, the error the request reports, and the [queued jobs](queues.md) the request dispatches. In each line, the `tenant` field comes after the message's own fields:
 
 ```text
 level=INFO msg="Order placed." order=1042 request_id=ab42b08da41e7b2ddd21a1bf552b06d7 tenant=acme
 ```
 
-The line Laravel writes as the request finishes is logged with the context the request started with, so it carries the request's ID but not the values that a middleware adds. To keep a value out of the logs but still pass it to queued jobs, add it with [`log.WithHidden`](context.md#hidden-values).
+To learn more about adding values to the context, check out the context guide's section on [values for log lines and jobs](context.md#values-for-log-lines-and-jobs).
+
+The [request log](#the-request-log) line is the exception. Laravel writes that line with the context the request started with, so the line carries the request's ID but not a `tenant` or any other value that a middleware adds. To keep a value out of your logs but still pass it to queued jobs, add it with [`log.WithHidden`](context.md#hidden-values).
 
 <a name="request-ids"></a>
 ## Request IDs
@@ -189,54 +197,54 @@ level=ERROR msg="sending the receipt for order 1042: connection refused" method=
 level=INFO msg="POST /orders 500" status=500 duration_ms=48.2 request_id=ab42b08da41e7b2ddd21a1bf552b06d7
 ```
 
-A message logged without the request's context, as with `slog.Info`, has no ID. That is what the functions ending in `Context` are for.
+A message logged without the request's context, such as with `slog.Info`, has no ID. To keep the ID, use the functions whose names end in `Context`.
 
-When a request arrives with an `X-Request-Id` header, as it does behind most load balancers, Laravel keeps that ID, so one ID follows the request through every service that handles it. Otherwise it makes a new one. Either way, the response carries the ID in its `X-Request-Id` header, which is what to ask a customer for when they report a problem.
+When a request arrives with an `X-Request-Id` header, as it does behind most load balancers, Laravel keeps that ID, so one ID follows the request through every service that handles it. Otherwise, Laravel makes a new ID. In both cases, the response carries the ID in its `X-Request-Id` header. When a customer reports a problem, ask them for that header's value and search your logs for it.
 
-A handler reads the ID with `r.ID()`, and code that has only a context reads it with `web.RequestID(ctx)`.
+To read the ID yourself, such as to show it on a support page, call `r.ID()` in a handler, or `web.RequestID(ctx)` in code that has only a context.
 
 <a name="command-context"></a>
 ### Commands, jobs, and scheduled tasks
 
-Work outside a request is tagged too. Every line logged with a [command's](console.md) context names the command, and every line a [queued job](queues.md) logs names the job and its ID:
+Laravel tags work outside a request too. Every line logged with a [command's](console.md) context names the command, and every line a [queued job](queues.md) logs names the job and its ID:
 
 ```text
 level=INFO msg="Generating the monthly report." command=reports:generate
 level=ERROR msg="the invoice couldn't be sent" attempt=3 job=app/jobs.SendInvoice job_id=019a7c41-6f0e-7b2a-9d1e-3c5b8f2a4e60 tenant=acme
 ```
 
-A [scheduled task's](scheduling.md) lines carry `task`, its name, and a [tick's](scheduling.md#ticks) lines carry `tick`. [Long-running commands](console.md#long-running-commands), such as `serve`, `queue:work`, and `schedule:work`, don't name themselves, so the lines of the requests, jobs, and tasks they run name only those.
+Lines from a [scheduled task](scheduling.md) carry the task's name as `task`, and lines from a [tick](scheduling.md#ticks) carry `tick`. [Long-running commands](console.md#long-running-commands), such as `serve`, `queue:work`, and `schedule:work`, don't add their own name, so each line names only the request, job, or task that wrote it.
 
 <a name="errors-and-panics"></a>
 ## Errors and panics
 
-You don't log an error that a handler passes to `web.Fail`. Laravel [reports](errors.md#reporting-errors) each server error at the `error` level, except a status you chose with `web.Abort`, with the error's message and the request's method and path. A panic is reported the same way, and its log line has a `stack` field that shows where it happened.
+You don't need to log an error that a handler passes to `web.Fail`, because Laravel [reports](errors.md#reporting-errors) each server error for you. The error's log line, at the `error` level, holds the error's message and the request's method and path. Laravel reports a panic too, and the panic's log line has a `stack` field that shows where the panic happened. A status that you chose with `web.Abort`, such as a `403`, isn't a fault, so Laravel doesn't log it.
 
-Log an error yourself only when you handle it and carry on. [`r.Report`](errors.md#reporting-and-carrying-on) in a handler, and `laravel.Report(ctx, err)` everywhere else, do that and also pass the error to your error tracker.
+When you handle an error and carry on, report the error instead of logging it yourself. Call [`r.Report`](errors.md#reporting-and-carrying-on) in a handler, or `laravel.Report(ctx, err)` in other code. Both functions log the error and pass it to your error tracker.
 
 Log an error or return it, and not both. An error that is logged at every level it passes through appears in your logs several times, and each copy looks like a separate failure.
 
 <a name="the-request-log"></a>
 ## The request log
 
-Laravel writes one `info` line when each request finishes, with the method, the path, the status, and how long the response took in milliseconds:
+Laravel writes one `info` line when each request finishes. The line holds the method, the path, the status, and how long the response took in milliseconds:
 
 ```text
 level=INFO msg="GET /users/7 200" status=200 duration_ms=1.482 request_id=3f9c2a6e5b1d4c7f8a0e9d2b6c4f1a3e
 ```
 
-While you develop, with `APP_ENV=local` and the `text` format, the request lines on standard error and standard output show only the method, path, status, and duration. The daily files keep every field:
+While you develop, with `APP_ENV=local` and the `text` format, Laravel shortens the request lines on standard error and standard output to the method, path, status, and duration. The daily files keep every field:
 
 ```text
 GET     /users/7  200  1.5ms
 ```
 
-To quiet the request lines, raise `LOG_LEVEL` to `warning`. You'll still see every reported error. Requests to the [health route](routing.md#the-health-route) are logged at the `debug` level, so a load balancer that checks every few seconds doesn't fill your logs.
+If you'd like to hide the request lines, raise `LOG_LEVEL` to `warning`. You'll still see every reported error. Requests to the [health route](routing.md#the-health-route) are logged at the `debug` level, so a load balancer that checks every few seconds doesn't fill your logs.
 
 <a name="sending-logs-elsewhere"></a>
 ## Sending logs elsewhere
 
-The channels suit most applications. To send some of your logs to a service as well, such as your errors to an error tracker, add a handler beside the channels with the `LogHandler` option, as the [Sentry](#sentry) example below does. To replace the channels with a handler from another package, give your application a logger of your own with the `Logger` option in `bootstrap/app.go`:
+Most applications only need the channels. If you'd like to send some of your logs to a service as well, such as your errors to an error tracker, add a handler beside the channels with the `LogHandler` option, as the [Sentry](#sentry) section shows. To replace the channels entirely with a handler from another package, give your application a logger of your own with the `Logger` option in `bootstrap/app.go`:
 
 ```go
 package bootstrap
@@ -260,20 +268,20 @@ func Options() laravel.Options {
 }
 ```
 
-`web.LogHandler` wraps any `slog.Handler` and adds the request's ID, the command, job, or task, and the [context's values](#adding-context) to each message, so keep it around the handler you choose. A logger you supply replaces the channels, and ignores the `LOG_` variables, because its handler carries its own settings.
+`web.LogHandler` wraps any `slog.Handler` and adds the request's ID, the command, job, or task, and the [context's values](#adding-context) to each message, so keep `web.LogHandler` around the handler you choose. A logger you supply replaces the channels and ignores the `LOG_` variables, because its handler carries its own settings.
 
-When your application starts, Laravel makes its logger the default for `log/slog`, so the `slog` functions and the application write to the same place.
+When your application starts, Laravel makes your application's logger the default logger for `log/slog`, so the `slog` functions and Laravel write to the same place.
 
 <a name="sentry"></a>
 ### Sentry
 
-Your logs show you a failure once you go looking for it. An error tracker such as [Sentry](https://sentry.io) tells your team when one happens. To send your errors to Sentry, add Sentry's Go SDK and its `slog` handler to your application:
+Your logs show you a failure once you go looking for it, while an error tracker such as [Sentry](https://sentry.io) alerts your team when the failure happens. To send your errors to Sentry, add Sentry's Go SDK and its `slog` handler to your application:
 
 ```shell
 go get github.com/getsentry/sentry-go github.com/getsentry/sentry-go/slog
 ```
 
-Then start Sentry with the `LogHandler` option in `bootstrap/app.go`, with the DSN from your `.env`. An empty `SENTRY_DSN`, as in development and tests, sends nothing. The handler it returns adds Sentry's `slog` handler beside your channels, which sends your error lines to Sentry as Sentry logs, with each line's attributes:
+Then start Sentry with the `LogHandler` option in `bootstrap/app.go`, reading the DSN from your `.env` file. When `SENTRY_DSN` is empty, as in development and tests, Sentry sends nothing. The handler that `errorTracking` returns keeps writing to your channels, and also sends each `error` line and its attributes to Sentry as a Sentry log:
 
 ```go
 package bootstrap
@@ -319,11 +327,13 @@ func errorTracking(next slog.Handler, env *config.Env) (slog.Handler, error) {
 }
 ```
 
-A `SENTRY_DSN` that isn't valid stops your application from starting. The sync transport sends each error before the report returns, so an error isn't lost when a deploy stops the server right after it.
+In this example, `next` is your application's own handler, which keeps writing every line to your channels. Wrapping Sentry's handler with `web.LogHandler` gives each line that Sentry receives the job, the job's ID, and the [values you added](#adding-context), such as `tenant`. A job or a scheduled task that fails doesn't call the report hook below, so the job's failure reaches Sentry only through this handler.
 
-A job or a scheduled task that fails doesn't call the report hook below, so its failure reaches Sentry through this handler. `next` is your application's own handler, which keeps writing every line to your channels. Wrapping Sentry's handler with `web.LogHandler` gives each of its lines the job, its ID, and the [values you added](#adding-context), such as `tenant`. Start Sentry in `LogHandler`, as here, rather than in `services.New`: Sentry's handler sends through the client that exists when the handler is made, and Laravel makes your logger before it builds your services.
+The sync transport sends each error before the report returns, so an error isn't lost when a deploy stops the server right after the error. A `SENTRY_DSN` that isn't valid stops your application from starting.
 
-Laravel calls your [report hook](errors.md#reporting-errors) with each server error that a request, `r.Report`, or `laravel.Report` reports. Send the error to Sentry there, tagged with the request's ID and the [values you added](#adding-context) to its context:
+Start Sentry in `LogHandler`, as this example does, rather than in `services.New`. Laravel makes your logger before it builds your services, and Sentry's handler sends through the client that exists when the handler is made.
+
+To get a Sentry issue with a stack for each server error, send the error from your [report hook](errors.md#reporting-errors) too. Laravel calls the hook with each server error that a request, `r.Report`, or `laravel.Report` reports. This hook tags the error with the request's ID and the [values you added](#adding-context) to the request's context:
 
 ```go
 package bootstrap
@@ -351,14 +361,14 @@ func reportError(ctx context.Context, err error) {
 }
 ```
 
-Name it in `bootstrap/app.go` with `Errors: web.Errors{Report: reportError}`. Each reported error then reaches Sentry twice: as an issue from the report hook, with its stack, and as a log line from the handler. To export traces to Sentry too, see [Tracing](tracing.md#sentry).
+Then set the hook in `bootstrap/app.go` with `Errors: web.Errors{Report: reportError}`. Each reported error reaches Sentry twice: once as an issue from the report hook, and once as a log line from the handler. To export traces to Sentry too, check out the tracing guide's section on [Sentry](tracing.md#sentry).
 
 <a name="testing"></a>
 ## Testing
 
-An application built with [`laraveltest.New`](testing.md#writing-tests) writes its request lines and its reported errors to the test. `go test` shows a test's log when the test fails, or always with `-v`, so a failing test comes with the requests it sent and the errors that led up to the failure.
+An application built with [`laraveltest.New`](testing.md#writing-tests) writes its request lines and its reported errors to the test's log. `go test` shows a test's log when the test fails, or always with `-v`, so a failing test's output includes the requests it sent and the errors that led up to the failure.
 
-The messages your own code logs go to the default logger of `log/slog`. Only [running the application](#sending-logs-elsewhere) points that logger at the application's, so in a test those messages go to standard error. To assert on what your code logged, make a logger that writes to a buffer the default one for the length of the test:
+The messages your own code logs go to the default logger of `log/slog`. In a test, Laravel doesn't make the application's logger the default, so those messages go to standard error. To check what your code logged, make a logger that writes to a buffer, and set it as the default logger for the length of the test:
 
 ```go
 package feature_test
@@ -389,4 +399,4 @@ func TestPlacingAnOrderIsLogged(t *testing.T) {
 }
 ```
 
-The default logger belongs to the whole process, so don't call `t.Parallel()` in a test that replaces it.
+Every test in the package shares one default logger, so don't call `t.Parallel()` in a test that replaces the default logger.
