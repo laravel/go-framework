@@ -378,7 +378,7 @@ func (a application) Logger() *slog.Logger {
 // outside a request, such as a job or a command.
 func (a application) Report(ctx context.Context, err error) {
 	if isFault(err) {
-		a.k.report(ctx, err, true, "")
+		a.k.report(ctx, err, true, nil)
 	}
 }
 
@@ -387,7 +387,7 @@ func (a application) Report(ctx context.Context, err error) {
 // one the application reported itself.
 func (a application) ReportFailure(ctx context.Context, err error, attrs ...any) {
 	if isFault(err) {
-		a.k.report(ctx, err, false, "", attrs...)
+		a.k.report(ctx, err, false, nil, attrs...)
 	}
 }
 
@@ -399,7 +399,7 @@ func (a requestApplication) Background(ctx context.Context, work func(ctx contex
 // context but not the request.
 func (a requestApplication) Report(ctx context.Context, err error) {
 	if isFault(err) {
-		a.k.report(a.request.WithContext(ctx), err, true, "")
+		a.k.report(a.request.WithContext(ctx), err, true, nil)
 	}
 }
 
@@ -439,7 +439,7 @@ func cloudContext(ctx context.Context, cfg *config.Config, traceID string) conte
 // request.
 func (a requestApplication) ReportFailure(ctx context.Context, err error, attrs ...any) {
 	if isFault(err) {
-		a.k.report(a.request.WithContext(ctx), err, false, "", attrs...)
+		a.k.report(a.request.WithContext(ctx), err, false, nil, attrs...)
 	}
 }
 
@@ -575,12 +575,12 @@ func (k *Kernel) ServeHTTP(w http.ResponseWriter, hr *http.Request) {
 	case k.isReloadStream(r):
 		res, level = k.reloadStream(r), slog.LevelDebug
 	case k.Handler == nil:
-		res = k.renderError(r, &Error{Status: http.StatusNotFound}, "")
+		res = k.renderError(r, &Error{Status: http.StatusNotFound}, nil)
 	default:
 		res = k.Handler.Respond(r)
 	}
 	if err := r.ensureBrowsersKeep(res.cookies); err != nil {
-		res = k.renderError(r, err, "")
+		res = k.renderError(r, err, nil)
 	}
 
 	if res.Header.Get(RequestIDHeader) == "" {

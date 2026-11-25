@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -60,13 +61,11 @@ type Report struct {
 	Handled bool
 	// Request is the request the error happened in, or nil.
 	Request *Request
-	// Location is the file and line that failed with the error, such as
-	// routes/web.go:12, or "".
-	Location string
 	// Stack is the stack of a goroutine that panicked, as debug.Stack
 	// writes it, or nil.
 	Stack []byte
-	// Callers are the frames that reported a handled error, or nil.
+	// Callers are the frames that called Fail with the error, or that
+	// reported a handled error, from the innermost, or nil.
 	Callers []uintptr
 }
 
@@ -328,17 +327,14 @@ type frame struct {
 	line           int
 }
 
-// trace returns the frames where the error happened: where it failed, then
-// the stack of the panic or of the handled report, starting at the first
-// frame outside the framework and without the standard library's frames.
-// An error that has none of these, such as one a job returned, starts at
-// the function that the job, task, or command ran.
+// trace returns the error's trace in Laravel Classic's frames: where the
+// error happened, then each line further out with the function called
+// there. The lines come from the stack of the panic, or of the call to Fail
+// or of the handled report, starting at the first frame outside the
+// framework and without the standard library's frames. An error that has
+// none of these, such as one a job returned, starts at the function that
+// the job, task, or command ran.
 func (r *Reporter) trace(ctx context.Context, report Report) []map[string]any {
-	trace := []map[string]any{}
-	if file, line, ok := splitLocation(report.Location); ok {
-		trace = append(trace, map[string]any{"file": r.relative(file), "line": line})
-	}
-
 	var frames []frame
 	switch {
 	case report.Stack != nil:
@@ -354,6 +350,7 @@ func (r *Reporter) trace(ctx context.Context, report Report) []map[string]any {
 		}
 	}
 
+	var sites []frame
 	recording := true
 	for _, f := range frames {
 		pkg := packageOf(f.function)
@@ -364,19 +361,71 @@ func (r *Reporter) trace(ctx context.Context, report Report) []map[string]any {
 		if recording {
 			continue
 		}
-		trace = append(trace, map[string]any{"function": f.function, "file": r.relative(f.file), "line": f.line})
-		if len(trace) >= maxFrames {
+		sites = append(sites, frame{f.function, r.relative(f.file), f.line})
+		if len(sites) >= maxFrames {
 			break
 		}
 	}
-	if len(trace) == 0 {
+	if len(sites) == 0 {
 		if fn := entryOf(ctx); fn != nil {
 			file, line := fn.FileLine(fn.Entry())
-			trace = append(trace, map[string]any{"function": fn.Name(), "file": r.relative(file), "line": line})
+			sites = append(sites, frame{fn.Name(), r.relative(file), line})
 		}
 	}
 
+	return classicFrames(sites)
+}
+
+// classicFrames returns Laravel Classic's frames for a stack's lines, from
+// the innermost out. A PHP frame names the function called at its line, so
+// Laravel Cloud labels each line with the next frame's function, the one
+// the line is in: the first frame has only where the error happened, each
+// frame after it the function the line before it is in, and a last frame
+// without a file the outermost line's function.
+func classicFrames(sites []frame) []map[string]any {
+	trace := make([]map[string]any, 0, len(sites)+1)
+	called := ""
+	for _, site := range sites {
+		f := map[string]any{"file": site.file, "line": site.line}
+		if called != "" {
+			maps.Copy(f, callable(called))
+		}
+		trace = append(trace, f)
+		called = site.function
+	}
+	if called != "" {
+		trace = append(trace, callable(called))
+	}
+
 	return trace
+}
+
+// callable returns a frame's class, type, and function for a Go function's
+// name: its package, or its package and receiver type for a method, and its
+// name, such as github.com/laravel/go-framework/web.Kernel and serve for
+// github.com/laravel/go-framework/web.(*Kernel).serve. A closure is known
+// by the function it's in, and type parameters are left out.
+func callable(function string) map[string]any {
+	pkg := packageOf(function)
+	name := strings.TrimSuffix(strings.TrimPrefix(function[len(pkg):], "."), "-fm")
+	parts := strings.Split(strings.ReplaceAll(name, "[...]", ""), ".")
+	for len(parts) > 1 && isClosure(parts[len(parts)-1]) {
+		parts = parts[:len(parts)-1]
+	}
+	class := pkg
+	if len(parts) > 1 {
+		class, parts = pkg+"."+strings.Trim(parts[0], "(*)"), parts[1:]
+	}
+
+	return map[string]any{"class": class, "type": ".", "function": strings.Join(parts, ".")}
+}
+
+// isClosure reports whether part of a function's name names a closure in
+// it, such as func1, or a closure in that closure, such as 2.
+func isClosure(part string) bool {
+	digits := strings.TrimPrefix(part, "func")
+
+	return strings.Trim(digits, "0123456789") == ""
 }
 
 // entryOf returns the function that the job, task, or command that ctx
@@ -399,13 +448,30 @@ func entryOf(ctx context.Context) *runtime.Func {
 }
 
 // relative returns file relative to the application's base path when it's
-// inside it, or to the module cache that holds the module it's in.
+// inside it. A dependency's file is under vendor/, where Laravel Cloud
+// collapses a trace's frames as it does a PHP application's Composer
+// packages, at its module's path and version, such as
+// vendor/github.com/laravel/go-framework@v0.1.0/web/web.go.
 func (r *Reporter) relative(file string) string {
 	if rel, err := filepath.Rel(r.basePath, file); err == nil && filepath.IsAbs(file) && !strings.HasPrefix(rel, "..") {
 		return filepath.ToSlash(rel)
 	}
-	if _, module, ok := strings.Cut(filepath.ToSlash(file), "/pkg/mod/"); ok {
-		return module
+	slash := filepath.ToSlash(file)
+	if _, module, ok := strings.Cut(slash, "/pkg/mod/"); ok {
+		return "vendor/" + module
+	}
+	// A binary built with -trimpath names a file by its module's path, such
+	// as app/routes/web.go for the application's own, with the version for a
+	// dependency's...
+	if !filepath.IsAbs(file) {
+		if all := modules(); len(all) > 0 {
+			if rel, ok := strings.CutPrefix(slash, all[0]+"/"); ok {
+				return rel
+			}
+		}
+		if strings.Contains(slash, "@") {
+			return "vendor/" + slash
+		}
 	}
 
 	return file
