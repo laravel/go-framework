@@ -27,12 +27,11 @@ You write log messages with `log/slog`, Go's structured logger. When your applic
 <a name="configuration"></a>
 ## Configuration
 
-Logging is configured through environment variables. A new application's `.env` file writes `info` messages and above to your terminal, while keeping only warnings and errors in daily log files:
+A new application's `.env` file configures Laravel to write `info` messages and above to standard error. Laravel doesn't write log files unless you enable the `daily` channel.
 
 ```ini
-LOG_CHANNEL=stderr,daily
+LOG_CHANNEL=stderr
 LOG_LEVEL=info
-LOG_DAILY_LEVEL=warning
 ```
 
 Laravel reads these environment variables when configuring logging:
@@ -73,12 +72,20 @@ Channels control where Laravel writes your logs:
 | `stdout` | Standard output. |
 | `daily` | A file for each day in `storage/logs`, such as `laravel-2026-11-12.log`. |
 
-To write to more than one channel at once, separate them with commas, as a new application's `LOG_CHANNEL=stderr,daily` does.
+To write to more than one channel at once, separate the channel names with commas in `LOG_CHANNEL`.
 
 <a name="channel-levels-and-formats"></a>
 ### Channel levels and formats
 
-By default, `LOG_LEVEL` and `LOG_FORMAT` apply to every channel. To give a specific channel a different minimum level, set `LOG_DAILY_LEVEL`, `LOG_STDERR_LEVEL`, or `LOG_STDOUT_LEVEL`. For example, a new application sets `LOG_DAILY_LEVEL=warning` so daily files skip the `info` lines printed to your terminal.
+By default, `LOG_LEVEL` and `LOG_FORMAT` apply to every channel. To give a specific channel a different minimum level, set `LOG_DAILY_LEVEL`, `LOG_STDERR_LEVEL`, or `LOG_STDOUT_LEVEL`.
+
+If you want to keep a local copy of warnings and errors, add `daily` to `LOG_CHANNEL` in your `.env` file. This configuration keeps `info` messages and above on standard error but saves only warnings and errors to disk:
+
+```ini
+LOG_CHANNEL=stderr,daily
+LOG_LEVEL=info
+LOG_DAILY_LEVEL=warning
+```
 
 To give a channel its own format, set `LOG_DAILY_FORMAT`, `LOG_STDERR_FORMAT`, or `LOG_STDOUT_FORMAT`. For example, this configuration keeps `stderr` as text while writing daily files as JSON:
 
