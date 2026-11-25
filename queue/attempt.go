@@ -190,6 +190,9 @@ const (
 	Deleted
 	// Debounced is a job that a later dispatch replaced.
 	Debounced
+	// MissingModels is a job deleted without running because the row of
+	// one of its models is gone, which ends its chain.
+	MissingModels
 	// Retrying is a job that failed, and runs again after its backoff.
 	Retrying
 	// Failed is a job that failed for good.
@@ -198,7 +201,7 @@ const (
 
 // String is how the worker prints the outcome.
 func (o Outcome) String() string {
-	return [...]string{"succeeded", "released", "deleted", "debounced", "retrying", "failed"}[o]
+	return [...]string{"succeeded", "released", "deleted", "debounced", "missing models", "retrying", "failed"}[o]
 }
 
 // resultKind is how a run ended, before the worker settles it.
@@ -209,11 +212,13 @@ const (
 	ranReleased
 	ranDeleted
 	ranFailed
-	// ranSkipped is a job that didn't run, because its batch was cancelled
-	// or its models' rows are gone.
+	// ranSkipped is a job that didn't run, because its batch was cancelled.
 	ranSkipped
 	// ranDebounced is a job that a later dispatch replaced.
 	ranDebounced
+	// ranMissingModels is a job that didn't run, because its models' rows
+	// are gone.
+	ranMissingModels
 )
 
 // result is how a run ended: its kind, a release's delay, and a failure's
@@ -228,7 +233,7 @@ type result struct {
 // outcome is how the worker reports a run that ended as k, unless it
 // failed and is retried.
 func (k resultKind) outcome() Outcome {
-	return [...]Outcome{ranSucceeded: Succeeded, ranReleased: Released, ranDeleted: Deleted, ranFailed: Failed, ranSkipped: Deleted, ranDebounced: Debounced}[k]
+	return [...]Outcome{ranSucceeded: Succeeded, ranReleased: Released, ranDeleted: Deleted, ranFailed: Failed, ranSkipped: Deleted, ranDebounced: Debounced, ranMissingModels: MissingModels}[k]
 }
 
 // waitForLimit turns a rate limit's refusal into a release until the limit

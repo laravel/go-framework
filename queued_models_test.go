@@ -150,16 +150,27 @@ func modelsClient(t *testing.T, cfg *config.Config, conn *db.DB, jobs ...any) *l
 	return client
 }
 
-// loggedModelsClient is a modelsClient that also returns what it logs.
+// loggedModelsClient is a modelsClient that also returns what it logs. It
+// notes each processed job's outcome under processedKey(t).
 func loggedModelsClient(t *testing.T, cfg *config.Config, conn *db.DB, jobs ...any) (*laraveltest.Client, *lockedBuffer) {
 	t.Helper()
 	useQueueTables(t, cfg, conn)
 	createJobModelTables(t, conn)
 	logs := &lockedBuffer{}
 	logger := slog.New(slog.NewTextHandler(logs, nil))
+	processed := laravel.Listen(func(_ context.Context, e queue.JobProcessed) error {
+		note(processedKey(t), fmt.Sprintf("%s %s", jobLabelOf(e.Job.Name), e.Outcome))
+		return nil
+	})
 
-	return laraveltest.New(t, laravel.Options{Config: cfg, Jobs: append(jobs, modelJobs...), Drivers: databaseDrivers, Logger: logger}), logs
+	return laraveltest.New(t, laravel.Options{Config: cfg, Jobs: append(jobs, modelJobs...), Drivers: databaseDrivers, Logger: logger, Listeners: []laravel.Listener{processed}}), logs
 }
+
+// processedKey is the key loggedModelsClient notes outcomes under.
+func processedKey(t *testing.T) string { return t.Name() + "/processed" }
+
+// jobLabelOf is a job's name without its package path.
+func jobLabelOf(name string) string { return name[strings.LastIndex(name, ".")+1:] }
 
 func create[T any](t *testing.T, conn *db.DB, m T) T {
 	t.Helper()
@@ -266,6 +277,9 @@ func TestAJobWhoseModelIsGoneIsDeletedAndEndsItsChain(t *testing.T) {
 			t.Errorf("the worker logged\n%s\nwant it to log the deleted job, as in %s", logs, want)
 		}
 		client.AssertDatabaseCount("apptest_jobs", 0).AssertDatabaseCount("apptest_failed_jobs", 0)
+		if got := noted(processedKey(t)); !slices.Equal(got, []string{"forgetJob missing models"}) {
+			t.Errorf("JobProcessed reported %q, want the job's outcome to be missing models", got)
+		}
 
 		key = noteKey(t) + "/batch"
 		grace := create(t, conn, jobUser{Name: "Grace"})

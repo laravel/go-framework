@@ -337,9 +337,11 @@ type SummarizeRegion struct {
 }
 ```
 
-If a model's row no longer exists when the job runs, the worker deletes the job without running it. For example, there's no reason to send a welcome email to a user who has already deleted their account, and retrying the job couldn't bring the row back anyway. The worker logs each job it deletes this way at the `INFO` level, naming the missing model and its IDs. For a slice field, the worker leaves out the models whose rows are gone, and the job runs with the rest.
+If a model's row no longer exists when the job runs, the worker deletes the job without running it. For example, there's no reason to send a welcome email to a user who has already deleted their account, and retrying the job couldn't bring the row back anyway. The worker logs each job it deletes this way at the `INFO` level, naming the missing model and its IDs, and the [`JobProcessed`](#events) event for the job reports the `queue.MissingModels` outcome. For a slice field, the worker leaves out the models whose rows are gone, and the job runs with the rest.
 
-If a deleted row means something went wrong, such as a payment job whose invoice should never disappear, set the `FailWhenMissingModels` option to fail the job permanently with a `*queue.MissingModelsError` instead. The failed job's `Failed` method doesn't run, since the worker can't read the job's models to pass to it:
+When the deleted job is part of a [chain](#job-chains), the rest of the chain doesn't run, and the [chain's `Catch` callback](#chain-failures) isn't called, since no job failed. In a [batch](#job-batches), the job and the rest of its chain count as skipped, so the batch can still finish and run its `Then` callbacks.
+
+If a deleted row means something went wrong, such as a payment job whose invoice should never disappear, or a chain that must undo its earlier steps in `Catch`, set the `FailWhenMissingModels` option to fail the job permanently with a `*queue.MissingModelsError` instead. The failed job's `Failed` method doesn't run, since the worker can't read the job's models to pass to it:
 
 ```go
 func (ChargeInvoice) JobOptions() queue.Options {
@@ -1300,7 +1302,7 @@ laravel queue:clear database --queue=emails
 
 Workers dispatch [events](events.md) as they process jobs, so you may record how long jobs take or report failed jobs to a service of your own. Both `queue.JobProcessed` and `queue.JobFailed` have a `Job` field of type `queue.JobInfo` describing the job: its `ID`, `Name`, `Connection`, `Queue`, and `Attempt` number, starting at 1.
 
-`JobProcessed` fires after every attempt with `Duration` and `Outcome`, which is one of `queue.Succeeded`, `queue.Released`, `queue.Deleted`, `queue.Debounced`, `queue.Retrying`, or `queue.Failed`. For example, this listener logs a warning whenever a job takes longer than 30 seconds:
+`JobProcessed` fires after every attempt with `Duration` and `Outcome`, which is one of `queue.Succeeded`, `queue.Released`, `queue.Deleted`, `queue.Debounced`, `queue.MissingModels`, `queue.Retrying`, or `queue.Failed`. A job the worker deleted because [a model's row was gone](#models-in-jobs) reports `queue.MissingModels`, so you may count or alert on those jobs without failing them. For example, this listener logs a warning whenever a job takes longer than 30 seconds:
 
 ```go
 // listeners/warn_about_slow_jobs.go

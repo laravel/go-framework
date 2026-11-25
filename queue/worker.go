@@ -375,7 +375,7 @@ func (q *Queue) attempt(ctx context.Context, p *payload, pl place, options Optio
 	}
 
 	res, a := q.run(ctx, p, pl, options)
-	if res.kind == ranSkipped && p.Batch != "" {
+	if (res.kind == ranSkipped || res.kind == ranMissingModels) && p.Batch != "" {
 		if err := q.recordMember(ctx, p, memberSkipped, p.Chain.memberIDs(), nil, nil); err != nil {
 			return failure(err, true)
 		}
@@ -444,7 +444,7 @@ func (q *Queue) unrestorable(ctx context.Context, options Options, err error) re
 	switch {
 	case missing && !options.FailWhenMissingModels:
 		q.shared.logger.InfoContext(ctx, "queue: deleted a job whose models are gone", "error", err)
-		return result{kind: ranSkipped}
+		return result{kind: ranMissingModels}
 	case missing || undecodable:
 		return failure(err, false)
 	}

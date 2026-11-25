@@ -8,7 +8,7 @@ import (
 // Attempted is how one attempt of a job ended, as [Queue.Attempt] reports
 // it.
 type Attempted struct {
-	// Outcome is Succeeded, Released, Deleted, or Failed.
+	// Outcome is Succeeded, Released, Deleted, MissingModels, or Failed.
 	Outcome Outcome
 	// Delay is a release's delay.
 	Delay time.Duration
