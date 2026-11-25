@@ -310,7 +310,7 @@ func TestTheLogConnectionLogsWhatItWouldPublish(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	want := `level=INFO msg="Broadcasting event" event=OrderShipped channels="private-orders.42, shipping" payload="{\"order_id\":42,\"tracking_number\":\"\"}" socket_id=1.2`
+	want := `level=INFO msg="broadcasting event" event=OrderShipped channels="private-orders.42, shipping" payload="{\"order_id\":42,\"tracking_number\":\"\"}" socket_id=1.2`
 	if got := out.String(); !strings.Contains(got, want) {
 		t.Errorf("the log is %s, want %s", got, want)
 	}

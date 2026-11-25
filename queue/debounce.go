@@ -74,7 +74,7 @@ func (q *Queue) superseded(ctx context.Context, p *payload) bool {
 	latest, waitingSince := debounceKeys(p.Job, p.DebounceID)
 	current, ok, err := q.shared.cache.Get[JobID](ctx, latest)
 	if err != nil {
-		q.shared.logger.WarnContext(ctx, "queue: a debounced job couldn't be checked in the cache", "error", err)
+		q.shared.logger.WarnContext(ctx, "a debounced job couldn't be checked in the cache", "error", err)
 		return false
 	}
 	if ok && current != p.ID {

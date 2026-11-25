@@ -110,7 +110,7 @@ func TestAQueuedEmailIsEncryptedAndTheWorkerSendsIt(t *testing.T) {
 			t.Fatalf("the worker sent %+v, want the order email to taylor@laravel.com", sent.emails)
 		}
 		client.AssertDatabaseCount("apptest_jobs", 0)
-		if !strings.Contains(written.String(), "msg=\"Mail sent\" mailer=log id="+sent.emails[0].ID+" mailable=laravel_test.orderShipped") {
+		if !strings.Contains(written.String(), "msg=\"mail sent\" mailer=log id="+sent.emails[0].ID+" mailable=laravel_test.orderShipped") {
 			t.Errorf("the worker's log doesn't name the mailable:\n%s", written.String())
 		}
 	})

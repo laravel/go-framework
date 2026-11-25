@@ -200,7 +200,7 @@ func (l Log) Publish(ctx context.Context, message Message) error {
 	if message.Socket != "" {
 		attrs = append(attrs, "socket_id", message.Socket)
 	}
-	cmp.Or(l.Logger, slog.Default()).InfoContext(ctx, "Broadcasting event", attrs...)
+	cmp.Or(l.Logger, slog.Default()).InfoContext(ctx, "broadcasting event", attrs...)
 
 	return nil
 }

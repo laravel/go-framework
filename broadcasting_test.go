@@ -192,7 +192,7 @@ func TestRefusedSubscriptionsLogWhy(t *testing.T) {
 	logged := func(t *testing.T, logs *bytes.Buffer, channel, want string) {
 		t.Helper()
 		for line := range strings.Lines(logs.String()) {
-			if strings.Contains(line, "Broadcast subscription refused") && strings.Contains(line, "channel="+channel+" ") {
+			if strings.Contains(line, "broadcast subscription refused") && strings.Contains(line, "channel="+channel+" ") {
 				if !strings.Contains(line, want) {
 					t.Errorf("the refusal of %s logs\n%s\nwant it to contain %s", channel, line, want)
 				}
@@ -207,8 +207,8 @@ func TestRefusedSubscriptionsLogWhy(t *testing.T) {
 	subscribe(client.Client, "private-invoices.42").AssertForbidden()
 	subscribe(client.Client, "presence-orders.42").AssertForbidden()
 
-	logged(t, logs, "private-orders.7", `level=INFO msg="Broadcast subscription refused." channel=private-orders.7 reason="the channel's callback refused the user"`)
-	logged(t, logs, "private-invoices.42", `level=WARN msg="Broadcast subscription refused." channel=private-invoices.42 reason="no private channel in Routes.Channels matches it"`)
+	logged(t, logs, "private-orders.7", `level=INFO msg="broadcast subscription refused" channel=private-orders.7 reason="the channel's callback refused the user"`)
+	logged(t, logs, "private-invoices.42", `level=WARN msg="broadcast subscription refused" channel=private-invoices.42 reason="no private channel in Routes.Channels matches it"`)
 	logged(t, logs, "presence-orders.42", `reason="no presence channel in Routes.Channels matches it"`)
 
 	cfg := reverbConfig()
@@ -216,7 +216,7 @@ func TestRefusedSubscriptionsLogWhy(t *testing.T) {
 	client, logs = refusals(t, cfg)
 	subscribe(client.Client, "private-orders.42").AssertForbidden()
 
-	logged(t, logs, "private-orders.42", `level=WARN msg="Broadcast subscription refused." channel=private-orders.42 reason="broadcast: the connection \"log\" can't authorize subscriptions: only a Reverb connection can"`)
+	logged(t, logs, "private-orders.42", `level=WARN msg="broadcast subscription refused" channel=private-orders.42 reason="broadcast: the connection \"log\" can't authorize subscriptions: only a Reverb connection can"`)
 }
 
 func TestChannelsSignWithTheConnectionTheyAreVia(t *testing.T) {

@@ -216,7 +216,7 @@ func refused(r *web.Request, level slog.Level, channel string, err error) *web.R
 // refuse logs why the subscription to channel was refused, and responds
 // with a 403, which tells the browser nothing more.
 func refuse(r *web.Request, level slog.Level, channel, reason string) *web.Response {
-	appscope.Logger(r).Log(r, level, "Broadcast subscription refused.", "channel", channel, "reason", reason)
+	appscope.Logger(r).Log(r, level, "broadcast subscription refused", "channel", channel, "reason", reason)
 
 	return web.Abort(http.StatusForbidden)
 }

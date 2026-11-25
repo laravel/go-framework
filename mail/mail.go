@@ -479,7 +479,7 @@ func (m *Mailer) SendEmail(ctx context.Context, email *Email) error {
 	if err != nil {
 		return fmt.Errorf("mail: the %s mailer didn't send the email: %w", m.name, err)
 	}
-	m.app.logger.DebugContext(ctx, "Mail sent", "mailer", m.name, "id", email.ID, "mailable", email.MailableName)
+	m.app.logger.DebugContext(ctx, "mail sent", "mailer", m.name, "id", email.ID, "mailable", email.MailableName)
 
 	return nil
 }

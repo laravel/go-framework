@@ -245,10 +245,10 @@ LOG_LEVEL=debug
 | The method, path, and status, such as `GET /users/7 200` | `info` locally, `debug` otherwise | Each completed request, including `status` and `duration_ms`. Requests to the [health route](routing.md#the-health-route) always log at `debug`. |
 | `command finished` | `debug` | Each completed [console command](console.md), including `exit_code` and `duration_ms` |
 | The job's or task's error | `error` | Each failed attempt of a [queued job](queues.md), including `attempt`, and each failed [scheduled task](scheduling.md) |
-| `A workflow step failed, and will be tried again.` | `warning` | Each failed [workflow](workflows.md) step attempt that will be retried, including `run`, `workflow`, `step`, `try`, and `error` |
+| `a workflow step failed and will be tried again` | `warning` | Each failed [workflow](workflows.md) step attempt that will be retried, including `run`, `workflow`, `step`, `try`, and `error` |
 | The method, URL, and status, such as `GET https://api.example.com/rates 200` | `debug` | Each completed [outgoing request](http-client.md#logging), including `status` or `error` and `duration_ms` |
 | `cache hit`, `cache missed`, `cache written`, `cache forgotten` | `debug` | Each key the [cache](cache.md#logging) reads, writes, or removes |
-| `Mail sent` | `debug` | Each email sent by a [mailer](mail.md#tracing-and-logging), including `mailer`, `id`, and `mailable` |
+| `mail sent` | `debug` | Each email sent by a [mailer](mail.md#tracing-and-logging), including `mailer`, `id`, and `mailable` |
 | `SMS sent` | `debug` | Each text message sent by an [SMS](sms.md) sender, including `sender` and `id` |
 | `Slack message posted` | `debug` | Each [Slack](slack.md) message posted, including `route` |
 | `process finished` | `debug` | Each [process](processes.md) your application runs, including `program`, `exit_code`, and `duration_ms` |

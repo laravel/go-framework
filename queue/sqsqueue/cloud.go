@@ -491,12 +491,12 @@ func (e *events) emit(ctx context.Context, event map[string]any) {
 func (e *events) dropped(ctx context.Context, event map[string]any, err error) {
 	logger := e.options.Logger
 	if event["_cloud_event"] != "failed_job" {
-		logger.DebugContext(ctx, "A Laravel Cloud queue event couldn't be sent", "socket", e.address, "error", err)
+		logger.DebugContext(ctx, "a Laravel Cloud queue event couldn't be sent", "socket", e.address, "error", err)
 		return
 	}
 	job, _ := event["job_name"].(string)
 	if job == "" {
 		job, _ = event["id"].(string)
 	}
-	logger.ErrorContext(ctx, "A Laravel Cloud queue event couldn't be sent", "socket", e.address, "error", err, "job", job, "queue", event["queue"])
+	logger.ErrorContext(ctx, "a Laravel Cloud queue event couldn't be sent", "socket", e.address, "error", err, "job", job, "queue", event["queue"])
 }

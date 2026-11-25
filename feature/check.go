@@ -98,7 +98,7 @@ func (flag *Flag[S, V]) settle(ctx context.Context, f *Features, scope S, key st
 		}
 	}
 	if replace {
-		slog.WarnContext(ctx, fmt.Sprintf("feature: the stored value of %s for %s no longer decodes as a %s, so it was decided again", flag.name, key, reflect.TypeFor[V]()))
+		slog.WarnContext(ctx, fmt.Sprintf("the stored value of feature %s for %s no longer decodes as a %s, so it was decided again", flag.name, key, reflect.TypeFor[V]()))
 		if err := f.shared.store.Set(ctx, flag.name, key, encoded); err != nil {
 			return value, err
 		}
