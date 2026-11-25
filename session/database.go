@@ -9,10 +9,10 @@ import (
 )
 
 // DatabaseStore keeps sessions in a database table with Laravel's columns:
-// id, user_id, ip_address, user_agent, payload, and last_activity, a Unix
-// time in seconds. Each write records the logged-in user's ID, and the
-// client's IP address and user agent, as of the session's latest request,
-// so the table shows the devices each user is logged in on.
+// id, user_id, ip_address, user_agent, payload, and last_activity, a
+// date-time. Each write records the logged-in user's ID, and the client's
+// IP address and user agent, as of the session's latest request, so the
+// table shows the devices each user is logged in on.
 type DatabaseStore struct {
 	conn     *db.DB
 	table    string
@@ -28,10 +28,10 @@ func NewDatabaseStore(conn *db.DB, table string, lifetime time.Duration) *Databa
 func (d *DatabaseStore) Read(ctx context.Context, id string) ([]byte, error) {
 	var rows []struct {
 		Payload      string
-		LastActivity int64
+		LastActivity time.Time
 	}
 	err := db.Table(d.table).On(d.conn).Select("payload", "last_activity").Where("id", "=", id).Get(ctx, &rows)
-	if err != nil || len(rows) == 0 || rows[0].LastActivity < d.idleSince(ctx) {
+	if err != nil || len(rows) == 0 || rows[0].LastActivity.Before(d.idleSince(ctx)) {
 		return nil, err
 	}
 
@@ -43,7 +43,7 @@ func (d *DatabaseStore) Read(ctx context.Context, id string) ([]byte, error) {
 func (d *DatabaseStore) Write(ctx context.Context, id string, payload []byte, write Write) error {
 	row := db.Values{
 		"payload":       string(payload),
-		"last_activity": scope.Now(ctx).Unix(),
+		"last_activity": scope.Now(ctx),
 		"ip_address":    nullable(write.IP),
 		"user_agent":    nullable(write.UserAgent),
 		"user_id":       nullable(write.UserID),
@@ -90,8 +90,8 @@ func (d *DatabaseStore) CollectGarbage(ctx context.Context) error {
 	return err
 }
 
-// idleSince returns the Unix time before which a session's last activity
-// means it has expired.
-func (d *DatabaseStore) idleSince(ctx context.Context) int64 {
-	return scope.Now(ctx).Add(-d.lifetime).Unix()
+// idleSince returns the time before which a session's last activity means
+// it has expired.
+func (d *DatabaseStore) idleSince(ctx context.Context) time.Time {
+	return scope.Now(ctx).Add(-d.lifetime)
 }

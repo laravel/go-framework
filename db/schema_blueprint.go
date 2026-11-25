@@ -120,7 +120,7 @@ func (b *Blueprint) Comment(comment string) {
 func (b *Blueprint) column(kind columnKind, name string) *Column {
 	c := &Column{blueprint: b, kind: kind, name: name}
 	switch kind {
-	case timeColumn, timeTZColumn, dateTimeColumn, dateTimeTZColumn, timestampColumn, timestampTZColumn:
+	case timeColumn, timeTZColumn, dateTimeColumn, timestampColumn:
 		c.precision = b.timePrecision
 	}
 	b.add(&schemaCommand{kind: addColumn, column: c})
@@ -256,21 +256,21 @@ func (b *Blueprint) Time(name string) *Column { return b.column(timeColumn, name
 // PostgreSQL.
 func (b *Blueprint) TimeTZ(name string) *Column { return b.column(timeTZColumn, name) }
 
-// DateTime adds a date and time column.
+// DateTime adds a date and time column for a wall-clock time without a
+// time zone, such as an appointment at 9:00 wherever it takes place. For a
+// moment in time, use [Blueprint.Timestamp].
 func (b *Blueprint) DateTime(name string) *Column { return b.column(dateTimeColumn, name) }
 
-// DateTimeTZ adds a date and time column, which keeps its time zone on
-// PostgreSQL.
-func (b *Blueprint) DateTimeTZ(name string) *Column { return b.column(dateTimeTZColumn, name) }
-
-// Timestamp adds a timestamp column. It keeps the fractional seconds of the
-// connection's [Config.TimePrecision], microseconds unless the connection
-// says otherwise, or those of [Column.Precision].
+// Timestamp adds a timestamp column, for a moment in time such as a
+// [time.Time]. It keeps the fractional seconds of the connection's
+// [Config.TimePrecision], microseconds unless the connection says
+// otherwise, or those of [Column.Precision].
+//
+// It is timestamp without time zone on PostgreSQL, and datetime on MySQL
+// and MariaDB, whose timestamp type ends in 2038 and converts values
+// through the session's time zone, and on SQLite. Laravel writes times to
+// them in UTC and reads them back in UTC.
 func (b *Blueprint) Timestamp(name string) *Column { return b.column(timestampColumn, name) }
-
-// TimestampTZ adds a timestamp column, which keeps its time zone on
-// PostgreSQL.
-func (b *Blueprint) TimestampTZ(name string) *Column { return b.column(timestampTZColumn, name) }
 
 // Year adds a year column.
 func (b *Blueprint) Year(name string) *Column { return b.column(yearColumn, name) }
@@ -408,21 +408,9 @@ func (b *Blueprint) Timestamps() {
 	b.Timestamp("updated_at").Nullable()
 }
 
-// TimestampsTZ adds nullable created_at and updated_at timestamps with time
-// zones.
-func (b *Blueprint) TimestampsTZ() {
-	b.TimestampTZ("created_at").Nullable()
-	b.TimestampTZ("updated_at").Nullable()
-}
-
 // SoftDeletes adds a nullable deleted_at timestamp.
 func (b *Blueprint) SoftDeletes() {
 	b.Timestamp("deleted_at").Nullable()
-}
-
-// SoftDeletesTZ adds a nullable deleted_at timestamp with a time zone.
-func (b *Blueprint) SoftDeletesTZ() {
-	b.TimestampTZ("deleted_at").Nullable()
 }
 
 // RememberToken adds a nullable remember_token of 100 characters.
@@ -730,9 +718,7 @@ const (
 	timeColumn
 	timeTZColumn
 	dateTimeColumn
-	dateTimeTZColumn
 	timestampColumn
-	timestampTZColumn
 	yearColumn
 	binaryColumn
 	uuidColumn

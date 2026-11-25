@@ -16,8 +16,8 @@ const (
 
 // DatabaseDriver keeps jobs in a database table with Laravel's columns:
 // id, queue, payload, attempts, reserved_at, available_at, and created_at,
-// where the times are Unix seconds. Several workers may share the table:
-// each job goes to one of them.
+// where the times are date-times. Several workers may share the table: each
+// job goes to one of them.
 type DatabaseDriver struct {
 	conn  *db.DB
 	table string
@@ -29,23 +29,18 @@ func NewDatabaseDriver(conn *db.DB, table string) *DatabaseDriver {
 	return &DatabaseDriver{conn: conn, table: table}
 }
 
-// seconds rounds a delay up to whole seconds, so a job never runs early.
-func seconds(d time.Duration) int64 {
-	return int64((max(d, 0) + time.Second - 1) / time.Second)
-}
-
-func (d *DatabaseDriver) row(queue string, payload []byte, available, created int64) db.Values {
+func (d *DatabaseDriver) row(queue string, payload []byte, available, created time.Time) db.Values {
 	return db.Values{"queue": queue, "payload": string(payload), "attempts": 0, "available_at": available, "created_at": created}
 }
 
 func (d *DatabaseDriver) Push(ctx context.Context, queue string, payload []byte, delay time.Duration) error {
-	now := scope.Now(ctx).Unix()
+	now := scope.Now(ctx)
 
-	return db.Table(d.table).On(d.conn).Insert(ctx, d.row(queue, payload, now+seconds(delay), now))
+	return db.Table(d.table).On(d.conn).Insert(ctx, d.row(queue, payload, now.Add(max(delay, 0)), now))
 }
 
 func (d *DatabaseDriver) PushBulk(ctx context.Context, queue string, payloads [][]byte) error {
-	now := scope.Now(ctx).Unix()
+	now := scope.Now(ctx)
 	for start := 0; start < len(payloads); start += bulkRows {
 		chunk := payloads[start:min(start+bulkRows, len(payloads))]
 		rows := make([]db.Values, len(chunk))
@@ -62,11 +57,11 @@ func (d *DatabaseDriver) PushBulk(ctx context.Context, queue string, payloads []
 
 // available selects the jobs a worker may take now: those due and not
 // reserved, and those whose reservation lapsed.
-func available(now int64) func(q *db.Query) *db.Query {
+func available(now time.Time) func(q *db.Query) *db.Query {
 	return func(q *db.Query) *db.Query {
 		return q.WhereGroup(func(q *db.Query) *db.Query {
 			return q.WhereNull("reserved_at").Where("available_at", "<=", now)
-		}).OrWhere("reserved_at", "<=", now-int64(Lease/time.Second))
+		}).OrWhere("reserved_at", "<=", now.Add(-Lease))
 	}
 }
 
@@ -75,7 +70,7 @@ func available(now int64) func(q *db.Query) *db.Query {
 func (d *DatabaseDriver) Reserve(ctx context.Context, queues []string) (Reserved, error) {
 	for _, queue := range queues {
 		for {
-			now := scope.Now(ctx).Unix()
+			now := scope.Now(ctx)
 			var found []struct {
 				ID       int64
 				Attempts int
@@ -102,7 +97,7 @@ func (d *DatabaseDriver) Reserve(ctx context.Context, queues []string) (Reserved
 	return nil, nil
 }
 
-func (d *DatabaseDriver) claim(ctx context.Context, id int64, attempts int, now int64) (Reserved, error) {
+func (d *DatabaseDriver) claim(ctx context.Context, id int64, attempts int, now time.Time) (Reserved, error) {
 	claimed, err := d.attempt(id, attempts).WhereGroup(available(now)).
 		Update(ctx, db.Values{"attempts": db.Raw("attempts + 1"), "reserved_at": now})
 	if err != nil || claimed == 0 {
@@ -131,7 +126,7 @@ func (d *DatabaseDriver) Clear(ctx context.Context, queue string) (int64, error)
 }
 
 func (d *DatabaseDriver) Sizes(ctx context.Context, queue string) (Sizes, error) {
-	now := scope.Now(ctx).Unix()
+	now := scope.Now(ctx)
 	jobs := db.Table(d.table).On(d.conn).Where("queue", "=", queue)
 	pending := jobs.WhereGroup(available(now))
 
@@ -148,16 +143,16 @@ func (d *DatabaseDriver) Sizes(ctx context.Context, queue string) (Sizes, error)
 	}
 	sizes.Pending = count(pending)
 	sizes.Delayed = count(jobs.WhereNull("reserved_at").Where("available_at", ">", now))
-	sizes.Reserved = count(jobs.Where("reserved_at", ">", now-int64(Lease/time.Second)))
+	sizes.Reserved = count(jobs.Where("reserved_at", ">", now.Add(-Lease)))
 	if err != nil {
 		return Sizes{}, err
 	}
-	oldest, err := pending.OrderBy("id").Limit(1).Pluck[int64](ctx, "created_at")
+	oldest, err := pending.OrderBy("id").Limit(1).Pluck[time.Time](ctx, "created_at")
 	if err != nil {
 		return Sizes{}, err
 	}
 	if len(oldest) > 0 {
-		sizes.OldestPending = time.Unix(oldest[0], 0)
+		sizes.OldestPending = oldest[0]
 	}
 
 	return sizes, nil
@@ -177,7 +172,7 @@ func (j *databaseJob) Attempts() int   { return j.attempts }
 
 func (j *databaseJob) Renew(ctx context.Context) (bool, error) {
 	renewed, err := j.driver.attempt(j.id, j.attempts).WhereNotNull("reserved_at").
-		Update(ctx, db.Values{"reserved_at": scope.Now(ctx).Unix()})
+		Update(ctx, db.Values{"reserved_at": scope.Now(ctx)})
 
 	return renewed > 0, err
 }
@@ -190,7 +185,7 @@ func (j *databaseJob) Delete(ctx context.Context) (bool, error) {
 
 func (j *databaseJob) Release(ctx context.Context, delay time.Duration) (bool, error) {
 	released, err := j.driver.attempt(j.id, j.attempts).
-		Update(ctx, db.Values{"reserved_at": nil, "available_at": scope.Now(ctx).Unix() + seconds(delay)})
+		Update(ctx, db.Values{"reserved_at": nil, "available_at": scope.Now(ctx).Add(max(delay, 0))})
 
 	return released > 0, err
 }

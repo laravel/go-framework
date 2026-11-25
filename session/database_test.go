@@ -30,9 +30,16 @@ func eachDatabase(t *testing.T, test func(t *testing.T, conn *db.DB, store *sess
 			}
 			t.Cleanup(func() { _ = conn.Close() })
 
+			datetime := "datetime"
+			switch conn.Dialect() {
+			case db.Postgres:
+				datetime = "timestamp(6)"
+			case db.MySQL, db.MariaDB:
+				datetime = "datetime(6)"
+			}
 			for _, statement := range []string{
 				"drop table if exists sessiontest_sessions",
-				"create table sessiontest_sessions (id varchar(255) primary key, user_id bigint null, ip_address varchar(45) null, user_agent text null, payload text not null, last_activity integer not null)",
+				"create table sessiontest_sessions (id varchar(255) primary key, user_id bigint null, ip_address varchar(45) null, user_agent text null, payload text not null, last_activity " + datetime + " not null)",
 			} {
 				if _, err := conn.Exec(t.Context(), statement); err != nil {
 					t.Fatal(err)
@@ -60,7 +67,7 @@ func TestTheDatabaseStoreCollectsOnlyExpiredSessions(t *testing.T) {
 		if err := store.Destroy(ctx, gone); err != nil {
 			t.Fatal(err)
 		}
-		idle := time.Now().Add(-time.Hour - time.Minute).Unix()
+		idle := time.Now().Add(-time.Hour - time.Minute)
 		if _, err := conn.Exec(ctx, "update sessiontest_sessions set last_activity = ? where id = ?", idle, stale); err != nil {
 			t.Fatal(err)
 		}

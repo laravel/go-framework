@@ -359,6 +359,12 @@ func (d *DB) Dialect() Dialect {
 	return d.dialect
 }
 
+// TimePrecision returns how finely the database keeps times, its
+// [Config.TimePrecision]. Queries truncate the times they write to it.
+func (d *DB) TimePrecision() time.Duration {
+	return d.precision
+}
+
 // Pool returns the underlying pool, for a library that needs a *sql.DB, or
 // nil when the database is [Unavailable]. It's the writer's pool. Its
 // queries don't join a transaction this DB is on.

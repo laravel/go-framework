@@ -12,8 +12,8 @@ import (
 
 // FailedJobs keeps the jobs that failed for good in a database table with
 // Laravel's columns: id, job_id, connection, queue, payload, error, and
-// failed_at, a Unix time in seconds. queue:failed lists them, and
-// queue:retry runs them again.
+// failed_at, a date-time. queue:failed lists them, and queue:retry runs
+// them again.
 type FailedJobs struct {
 	conn  *db.DB
 	table string
@@ -54,11 +54,11 @@ type failedRow struct {
 	Queue      string
 	Payload    string
 	Error      string
-	FailedAt   int64
+	FailedAt   time.Time
 }
 
 func (r failedRow) job() FailedJob {
-	return FailedJob{ID: JobID(r.JobID), Connection: r.Connection, Queue: r.Queue, Payload: []byte(r.Payload), Error: r.Error, FailedAt: time.Unix(r.FailedAt, 0)}
+	return FailedJob{ID: JobID(r.JobID), Connection: r.Connection, Queue: r.Queue, Payload: []byte(r.Payload), Error: r.Error, FailedAt: r.FailedAt}
 }
 
 var failedColumns = []string{"job_id", "connection", "queue", "payload", "error", "failed_at"}
@@ -74,7 +74,7 @@ func (f *FailedJobs) record(ctx context.Context, job FailedJob) error {
 		"queue":      job.Queue,
 		"payload":    string(job.Payload),
 		"error":      job.Error,
-		"failed_at":  job.FailedAt.Unix(),
+		"failed_at":  job.FailedAt,
 	})
 }
 
@@ -116,7 +116,8 @@ func (f *FailedJobs) Forget(ctx context.Context, id JobID) (bool, error) {
 func (f *FailedJobs) Flush(ctx context.Context, before time.Time) (int64, error) {
 	q := db.Table(f.table).On(f.conn)
 	if !before.IsZero() {
-		q = q.Where("failed_at", "<", before.Unix())
+		q = q.Where("failed_at", "<", before)
+
 	}
 
 	return q.Delete(ctx)

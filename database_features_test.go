@@ -64,12 +64,12 @@ var databaseDrivers = []db.Driver{sqlite.Driver, postgres.Driver, mysql.Driver}
 func createFeatureTables(t *testing.T, conn *db.DB) {
 	t.Helper()
 
-	id, text := "integer primary key autoincrement", "text"
+	id, text, datetime := "integer primary key autoincrement", "text", "datetime"
 	switch conn.Dialect() {
 	case db.Postgres:
-		id = "bigserial primary key"
+		id, datetime = "bigserial primary key", "timestamp(6)"
 	case db.MySQL, db.MariaDB:
-		id, text = "bigint unsigned auto_increment primary key", "mediumtext"
+		id, text, datetime = "bigint unsigned auto_increment primary key", "mediumtext", "datetime(6)"
 	}
 	key := conn.Dialect().Quote("key")
 
@@ -81,9 +81,9 @@ func createFeatureTables(t *testing.T, conn *db.DB) {
 		"drop table if exists apptest_cache_locks",
 		"create table apptest_teams (id " + id + ", name varchar(255) not null, archived_at varchar(255) null)",
 		"create table apptest_users (id " + id + ", email varchar(255) not null unique)",
-		"create table apptest_sessions (id varchar(255) primary key, user_id bigint null, ip_address varchar(45) null, user_agent text null, payload " + text + " not null, last_activity integer not null)",
-		"create table apptest_cache (" + key + " varchar(255) primary key, value " + text + " not null, expiration bigint not null)",
-		"create table apptest_cache_locks (" + key + " varchar(255) primary key, owner varchar(255) not null, expiration bigint not null)",
+		"create table apptest_sessions (id varchar(255) primary key, user_id bigint null, ip_address varchar(45) null, user_agent text null, payload " + text + " not null, last_activity " + datetime + " not null)",
+		"create table apptest_cache (" + key + " varchar(255) primary key, value " + text + " not null, expiration " + datetime + " not null)",
+		"create table apptest_cache_locks (" + key + " varchar(255) primary key, owner varchar(255) not null, expiration " + datetime + " not null)",
 		"insert into apptest_teams (name) values ('Laravel')",
 		"insert into apptest_teams (name, archived_at) values ('Forge', '2026-01-01')",
 		"insert into apptest_users (email) values ('taylor@laravel.com')",
@@ -252,7 +252,7 @@ func TestTheDatabaseSessionDriverKeepsSessionsInTheTable(t *testing.T) {
 		}
 
 		// A session idle past its lifetime is gone.
-		stale := time.Now().Add(-cfg.Session.Lifetime - time.Minute).Unix()
+		stale := time.Now().Add(-cfg.Session.Lifetime - time.Minute)
 		if _, err := conn.Exec(t.Context(), "update apptest_sessions set last_activity = ?", stale); err != nil {
 			t.Fatal(err)
 		}
@@ -263,7 +263,7 @@ func TestTheDatabaseSessionDriverKeepsSessionsInTheTable(t *testing.T) {
 func TestTheSessionLotteryDecidesWhenExpiredSessionsAreRemoved(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
 		cfg.Session.Driver = "database"
-		stale := time.Now().Add(-cfg.Session.Lifetime - time.Minute).Unix()
+		stale := time.Now().Add(-cfg.Session.Lifetime - time.Minute)
 		insert := "insert into apptest_sessions (id, payload, last_activity) values ('" + strings.Repeat("s", 40) + "', '{}', ?)"
 		if _, err := conn.Exec(t.Context(), insert, stale); err != nil {
 			t.Fatal(err)

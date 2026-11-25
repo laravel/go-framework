@@ -221,7 +221,7 @@ func TestLaravelCloudKeepsTheJobsThatFailForGood(t *testing.T) {
 		table.String("queue")
 		table.LongText("payload")
 		table.LongText("error")
-		table.BigInteger("failed_at")
+		table.Timestamp("failed_at")
 	})
 	_ = conn.Close()
 	if err != nil {

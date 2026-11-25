@@ -54,7 +54,7 @@ func each(t *testing.T, test func(t *testing.T, c *cache.Cache, expire func())) 
 			conn := open(t, u.url)
 			expire := func() {
 				for _, table := range []string{"cachetest_cache", "cachetest_locks"} {
-					if _, err := conn.Exec(t.Context(), "update "+table+" set expiration = ?", time.Now().Unix()-1); err != nil {
+					if _, err := conn.Exec(t.Context(), "update "+table+" set expiration = ?", time.Now().Add(-time.Second)); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -108,15 +108,18 @@ func open(t *testing.T, url string) *db.DB {
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 
-	value := "text"
-	if conn.Dialect() == db.MySQL {
-		value = "mediumtext"
+	value, datetime := "text", "datetime"
+	switch conn.Dialect() {
+	case db.Postgres:
+		datetime = "timestamp(6)"
+	case db.MySQL, db.MariaDB:
+		value, datetime = "mediumtext", "datetime(6)"
 	}
 	for _, statement := range []string{
 		"drop table if exists cachetest_cache",
 		"drop table if exists cachetest_locks",
-		"create table cachetest_cache (" + conn.Dialect().Quote("key") + " varchar(255) primary key, value " + value + " not null, expiration bigint not null)",
-		"create table cachetest_locks (" + conn.Dialect().Quote("key") + " varchar(255) primary key, owner varchar(255) not null, expiration bigint not null)",
+		"create table cachetest_cache (" + conn.Dialect().Quote("key") + " varchar(255) primary key, value " + value + " not null, expiration " + datetime + " not null)",
+		"create table cachetest_locks (" + conn.Dialect().Quote("key") + " varchar(255) primary key, owner varchar(255) not null, expiration " + datetime + " not null)",
 	} {
 		if _, err := conn.Exec(t.Context(), statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
@@ -506,6 +509,35 @@ func TestFlexibleRefreshesOutsideTheCallersTransaction(t *testing.T) {
 	}
 }
 
+func TestADatabaseValueLivesAtLeastItsLifetimeOnAConnectionOfWholeSeconds(t *testing.T) {
+	conn, err := db.Open(db.Config{URL: "sqlite::memory:", TimePrecision: time.Second}, sqlite.Driver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	for _, statement := range []string{
+		`create table cache ("key" varchar(255) primary key, value text not null, expiration datetime not null)`,
+		`create table cache_locks ("key" varchar(255) primary key, owner varchar(255) not null, expiration datetime not null)`,
+	} {
+		if _, err := conn.Exec(t.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := cache.New(cache.NewDatabaseStore(conn, "cache", "cache_locks"), "")
+
+	before := time.Now()
+	if err := c.Put(t.Context(), "invoice", "paid", 1500*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	expirations, err := db.Table("cache").On(conn).Pluck[time.Time](t.Context(), "expiration")
+	if err != nil || len(expirations) != 1 {
+		t.Fatalf("the cache holds the expirations %v (%v), want one", expirations, err)
+	}
+	if at := expirations[0]; at.Before(before.Add(1500*time.Millisecond)) || at.Nanosecond() != 0 {
+		t.Errorf("the value expires at %v, want the first whole second 1.5s after %v or later", at, before)
+	}
+}
+
 func TestDatabaseCacheWritesJoinTheCallersTransaction(t *testing.T) {
 	for _, u := range []struct{ name, url string }{
 		{"sqlite", "sqlite:" + t.TempDir() + "/database.sqlite"},
@@ -521,7 +553,7 @@ func TestDatabaseCacheWritesJoinTheCallersTransaction(t *testing.T) {
 			rolledBack := errors.New("rolled back")
 
 			err := db.Transaction(conn.Context(t.Context()), func(ctx context.Context) error {
-				if _, err := db.Exec(ctx, "insert into cachetest_locks values ('held', 'someone', 0)"); err != nil {
+				if _, err := db.Exec(ctx, "insert into cachetest_locks values ('held', 'someone', '2000-01-01 00:00:00')"); err != nil {
 					return err
 				}
 				if err := c.Put(ctx, "user:1", "Taylor", time.Minute); err != nil {
@@ -751,8 +783,8 @@ func TestPruneDeletesExpiredRowsAtOnce(t *testing.T) {
 		t.Fatal("the lock wasn't acquired")
 	}
 	for _, statement := range []string{
-		"update cachetest_cache set expiration = 1 where " + conn.Dialect().Quote("key") + " = 'app_stale'",
-		"update cachetest_locks set expiration = 1",
+		"update cachetest_cache set expiration = '2000-01-01 00:00:00' where " + conn.Dialect().Quote("key") + " = 'app_stale'",
+		"update cachetest_locks set expiration = '2000-01-01 00:00:00'",
 	} {
 		if _, err := conn.Exec(ctx, statement); err != nil {
 			t.Fatal(err)

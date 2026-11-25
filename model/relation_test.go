@@ -172,9 +172,9 @@ func related(t *testing.T, conn *db.DB) blog {
 	id, timestamp := "integer primary key autoincrement", "datetime"
 	switch conn.Dialect() {
 	case db.Postgres:
-		id, timestamp = "bigserial primary key", "timestamp(0)"
+		id, timestamp = "bigserial primary key", "timestamp(6)"
 	case db.MySQL, db.MariaDB:
-		id = "bigint unsigned auto_increment primary key"
+		id, timestamp = "bigint unsigned auto_increment primary key", "datetime(6)"
 	}
 	tables := map[string]string{
 		"modeltest_users":    "id " + id + ", name varchar(255) not null, email varchar(255) not null",

@@ -146,9 +146,11 @@ The blueprint has a method for each common column type. Unless the method is sho
 | `Enum(name, "draft", "published")` | Text that must be one of the listed values |
 | `Set(name, "parking", "wifi")` | Any number of the listed values, on MySQL and MariaDB |
 | `JSON`, `JSONB` | A JSON document. Only PostgreSQL distinguishes `JSONB` |
-| `Date`, `Time`, `TimeTZ`, `DateTime`, `DateTimeTZ`, `Timestamp`, `TimestampTZ` | Dates and times. Time columns keep the connection's [time precision](database.md#time-precision) (microseconds by default), and only PostgreSQL stores the time zone of the `TZ` types |
-| `Timestamps()`, `TimestampsTZ()` | Nullable `created_at` and `updated_at` columns |
-| `SoftDeletes()`, `SoftDeletesTZ()` | A nullable `deleted_at` column |
+| `Date`, `Time`, `TimeTZ` | A calendar date or a time of day. Only PostgreSQL stores the time zone of `TimeTZ` |
+| `DateTime` | A wall-clock date and time without a time zone, such as an appointment at 9:00 wherever it takes place |
+| `Timestamp` | A moment in time, which Laravel writes in UTC: `timestamp` on PostgreSQL, and `datetime` on MySQL, MariaDB, and SQLite |
+| `Timestamps()` | Nullable `created_at` and `updated_at` timestamps |
+| `SoftDeletes()` | A nullable `deleted_at` timestamp |
 | `Year` | A year |
 | `Binary` | Binary data |
 | `UUID`, `ULID` | A UUID or ULID |
@@ -172,7 +174,7 @@ Each column reads into the same Go type on every database, whether you scan it i
 | `IPAddress` | `netip.Addr`, from `net/netip` |
 | `JSON`, `JSONB` | Your own type in [`db.JSON`](database.md#json-columns-and-types-of-your-own), or `string` or `[]byte` |
 | `Date` | [`date.Date`](time.md#calendar-dates), or `time.Time` |
-| `DateTime`, `Timestamp`, and their `TZ` forms, and the columns of `Timestamps()` and `SoftDeletes()` | `time.Time` |
+| `DateTime`, `Timestamp`, and the columns of `Timestamps()` and `SoftDeletes()` | `time.Time` |
 | `Time`, `TimeTZ` | `string` |
 | `Year` | `int64` |
 | `Binary` | `[]byte` |

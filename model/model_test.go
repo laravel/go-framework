@@ -67,9 +67,9 @@ func each(t *testing.T, test func(t *testing.T, conn *db.DB)) {
 			id, timestamp := "integer primary key autoincrement", "datetime"
 			switch conn.Dialect() {
 			case db.Postgres:
-				id, timestamp = "bigserial primary key", "timestamp(0)"
+				id, timestamp = "bigserial primary key", "timestamp(6)"
 			case db.MySQL, db.MariaDB:
-				id = "bigint unsigned auto_increment primary key"
+				id, timestamp = "bigint unsigned auto_increment primary key", "datetime(6)"
 			}
 			for _, statement := range []string{
 				"drop table if exists modeltest_posts",
@@ -431,7 +431,7 @@ func TestFindParsesKeysThatUnmarshalText(t *testing.T) {
 func TestCreateReadsBackTheKeyTimestampsAndDefaults(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())
-		before := time.Now().UTC().Truncate(time.Second)
+		before := time.Now().UTC().Truncate(time.Microsecond)
 
 		post := Post{Title: "New", Slug: "new"}
 		if err := model.Create(ctx, &post); err != nil {

@@ -309,9 +309,9 @@ func TestSessionsAndTheCacheMayUseANamedConnection(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = state.Close() })
 	for _, statement := range []string{
-		"create table sessions (id varchar(255) primary key, user_id bigint, ip_address varchar(45), user_agent text, payload text not null, last_activity integer not null)",
-		"create table cache (key varchar(255) primary key, value text not null, expiration bigint not null)",
-		"create table cache_locks (key varchar(255) primary key, owner varchar(255) not null, expiration bigint not null)",
+		"create table sessions (id varchar(255) primary key, user_id bigint, ip_address varchar(45), user_agent text, payload text not null, last_activity datetime not null)",
+		"create table cache (key varchar(255) primary key, value text not null, expiration datetime not null)",
+		"create table cache_locks (key varchar(255) primary key, owner varchar(255) not null, expiration datetime not null)",
 	} {
 		if _, err := state.Exec(t.Context(), statement); err != nil {
 			t.Fatal(err)

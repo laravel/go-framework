@@ -21,7 +21,7 @@ const (
 
 // A DatabaseStore keeps runs in five tables: workflow_runs,
 // workflow_steps, workflow_waits, workflow_resumes, and
-// workflow_attributes. Times are Unix milliseconds. Every statement commits
+// workflow_attributes. Times are date-times. Every statement commits
 // by itself, which Wait and Resume depend on: each writes its own row and
 // then reads the other's, so at least one of them sees the other.
 type DatabaseStore struct {
@@ -71,33 +71,33 @@ func (s *DatabaseStore) remembered() *db.Query {
 }
 
 type runRow struct {
-	ID         string  `db:"id"`
-	Workflow   string  `db:"workflow"`
-	Input      string  `db:"input"`
-	Context    string  `db:"context"`
-	Connection string  `db:"connection"`
-	Queue      string  `db:"queue"`
-	Status     string  `db:"status"`
-	Output     *string `db:"output"`
-	Error      *string `db:"error"`
-	WakeAt     *int64  `db:"wake_at"`
-	CreatedAt  int64   `db:"created_at"`
-	FinishedAt *int64  `db:"finished_at"`
-	PurgeData  bool    `db:"purge_data"`
+	ID         string     `db:"id"`
+	Workflow   string     `db:"workflow"`
+	Input      string     `db:"input"`
+	Context    string     `db:"context"`
+	Connection string     `db:"connection"`
+	Queue      string     `db:"queue"`
+	Status     string     `db:"status"`
+	Output     *string    `db:"output"`
+	Error      *string    `db:"error"`
+	WakeAt     *time.Time `db:"wake_at"`
+	CreatedAt  time.Time  `db:"created_at"`
+	FinishedAt *time.Time `db:"finished_at"`
+	PurgeData  bool       `db:"purge_data"`
 }
 
 var runColumns = []string{"id", "workflow", "input", "context", "connection", "queue", "status", "output", "error", "wake_at", "created_at", "finished_at", "purge_data"}
 
 type entryRow struct {
-	Kind       string  `db:"kind"`
-	Name       string  `db:"name"`
-	Status     string  `db:"status"`
-	Tries      int     `db:"tries"`
-	Output     *string `db:"output"`
-	Error      *string `db:"error"`
-	WakeAt     *int64  `db:"wake_at"`
-	StartedAt  int64   `db:"started_at"`
-	FinishedAt *int64  `db:"finished_at"`
+	Kind       string     `db:"kind"`
+	Name       string     `db:"name"`
+	Status     string     `db:"status"`
+	Tries      int        `db:"tries"`
+	Output     *string    `db:"output"`
+	Error      *string    `db:"error"`
+	WakeAt     *time.Time `db:"wake_at"`
+	StartedAt  time.Time  `db:"started_at"`
+	FinishedAt *time.Time `db:"finished_at"`
 }
 
 type attributeRow struct {
@@ -106,21 +106,13 @@ type attributeRow struct {
 	Value string `db:"value"`
 }
 
-// millis returns t in Unix milliseconds, or nil for the zero time.
-func millis(t time.Time) any {
+// timeOrNull returns t, or nil for the zero time.
+func timeOrNull(t time.Time) any {
 	if t.IsZero() {
 		return nil
 	}
 
-	return t.UnixMilli()
-}
-
-func fromMillis(ms *int64) time.Time {
-	if ms == nil {
-		return time.Time{}
-	}
-
-	return time.UnixMilli(*ms)
+	return t
 }
 
 // nullable returns s, or nil when it's empty.
@@ -132,12 +124,14 @@ func nullable(s string) any {
 	return s
 }
 
-func deref(s *string) string {
-	if s == nil {
-		return ""
+// deref returns *p, or the zero value when p is nil.
+func deref[T any](p *T) T {
+	if p == nil {
+		var zero T
+		return zero
 	}
 
-	return *s
+	return *p
 }
 
 func (row runRow) record() (RunRecord, error) {
@@ -156,9 +150,9 @@ func (row runRow) record() (RunRecord, error) {
 		Status:     status,
 		Output:     deref(row.Output),
 		Error:      deref(row.Error),
-		WakeAt:     fromMillis(row.WakeAt),
-		CreatedAt:  time.UnixMilli(row.CreatedAt),
-		FinishedAt: fromMillis(row.FinishedAt),
+		WakeAt:     deref(row.WakeAt),
+		CreatedAt:  row.CreatedAt,
+		FinishedAt: deref(row.FinishedAt),
 		Attributes: map[string]string{},
 		Purge:      row.PurgeData,
 	}, nil
@@ -236,7 +230,7 @@ func (s *DatabaseStore) finish(ctx context.Context, record RunRecord, from ...St
 		"output":       nullable(record.Output),
 		"error":        nullable(record.Error),
 		"wake_at":      nil,
-		"finished_at":  millis(record.FinishedAt),
+		"finished_at":  timeOrNull(record.FinishedAt),
 		"leased_until": nil,
 		"unique_key":   nil,
 	})
@@ -271,8 +265,8 @@ func (s *DatabaseStore) Create(ctx context.Context, run NewRun) (RunID, error) {
 		"connection": record.Connection,
 		"queue":      record.Queue,
 		"status":     string(record.Status),
-		"wake_at":    millis(record.WakeAt),
-		"created_at": record.CreatedAt.UnixMilli(),
+		"wake_at":    timeOrNull(record.WakeAt),
+		"created_at": record.CreatedAt,
 		"unique_key": nullable(run.Unique),
 		"purge_data": record.Purge,
 	}
@@ -310,9 +304,9 @@ func (s *DatabaseStore) Claim(ctx context.Context, id RunID, lease time.Duration
 	claimed, err := s.run(id).
 		WhereIn("status", []string{string(Pending), string(Waiting), string(Running)}).
 		WhereGroup(func(q *db.Query) *db.Query {
-			return q.WhereNull("leased_until").OrWhere("leased_until", "<=", now.UnixMilli())
+			return q.WhereNull("leased_until").OrWhere("leased_until", "<=", now)
 		}).
-		Update(ctx, db.Values{"status": string(Running), "leased_until": now.Add(lease).UnixMilli()})
+		Update(ctx, db.Values{"status": string(Running), "leased_until": now.Add(lease)})
 	if err != nil {
 		return Claim{}, err
 	}
@@ -352,9 +346,9 @@ func (s *DatabaseStore) Record(ctx context.Context, id RunID, entry Entry) (bool
 		"tries":       entry.Tries,
 		"output":      nullable(entry.Output),
 		"error":       nullable(entry.Error),
-		"wake_at":     millis(entry.WakeAt),
-		"started_at":  entry.StartedAt.UnixMilli(),
-		"finished_at": millis(entry.FinishedAt),
+		"wake_at":     timeOrNull(entry.WakeAt),
+		"started_at":  entry.StartedAt,
+		"finished_at": timeOrNull(entry.FinishedAt),
 	}}, []string{"run_id", "kind", "name"}, []string{"status", "tries", "output", "error", "wake_at", "finished_at"})
 
 	return err == nil, err
@@ -397,7 +391,7 @@ func (s *DatabaseStore) Resume(ctx context.Context, token, value string) ([]RunI
 		if last != nil {
 			next = *last + 1
 		}
-		inserted, err := s.table(resumesTable).InsertOrIgnore(ctx, db.Values{"token": token, "number": next, "value": value, "created_at": time.Now().UnixMilli()})
+		inserted, err := s.table(resumesTable).InsertOrIgnore(ctx, db.Values{"token": token, "number": next, "value": value, "created_at": time.Now()})
 		if err != nil {
 			return nil, err
 		}
@@ -416,7 +410,7 @@ func (s *DatabaseStore) Resume(ctx context.Context, token, value string) ([]RunI
 	answered := func() *db.Query {
 		return s.table(waitsTable).Where("token", "=", token).Where("number", "=", next)
 	}
-	if _, err := answered().Update(ctx, db.Values{"resumed_at": time.Now().UnixMilli()}); err != nil {
+	if _, err := answered().Update(ctx, db.Values{"resumed_at": time.Now()}); err != nil {
 		return nil, err
 	}
 	runs, err := answered().OrderBy("run_id").Pluck[string](ctx, "run_id")
@@ -451,14 +445,14 @@ func (s *DatabaseStore) SetAttributes(ctx context.Context, id RunID, attributes 
 }
 
 func (s *DatabaseStore) Renew(ctx context.Context, id RunID, lease time.Duration) (bool, error) {
-	renewed, err := s.running(id).Update(ctx, db.Values{"leased_until": time.Now().Add(lease).UnixMilli()})
+	renewed, err := s.running(id).Update(ctx, db.Values{"leased_until": time.Now().Add(lease)})
 
 	return renewed > 0, err
 }
 
 func (s *DatabaseStore) Release(ctx context.Context, id RunID, outcome Outcome, now time.Time) (bool, error) {
 	if outcome.Status != Completed && outcome.Status != Failed {
-		released, err := s.running(id).Update(ctx, db.Values{"status": string(Waiting), "wake_at": millis(outcome.WakeAt), "leased_until": nil})
+		released, err := s.running(id).Update(ctx, db.Values{"status": string(Waiting), "wake_at": timeOrNull(outcome.WakeAt), "leased_until": nil})
 		return released > 0, err
 	}
 
@@ -497,9 +491,9 @@ func (s *DatabaseStore) Entries(ctx context.Context, id RunID) ([]Entry, error) 
 			Tries:      row.Tries,
 			Output:     deref(row.Output),
 			Error:      deref(row.Error),
-			WakeAt:     fromMillis(row.WakeAt),
-			StartedAt:  time.UnixMilli(row.StartedAt),
-			FinishedAt: fromMillis(row.FinishedAt),
+			WakeAt:     deref(row.WakeAt),
+			StartedAt:  row.StartedAt,
+			FinishedAt: deref(row.FinishedAt),
 		}
 	}
 
@@ -538,7 +532,7 @@ func (s *DatabaseStore) Cancel(ctx context.Context, id RunID, reason string, now
 
 func (s *DatabaseStore) Retry(ctx context.Context, id RunID, now time.Time) (bool, error) {
 	retried, err := s.run(id).Where("status", "=", string(Failed)).Where("purge_data", "=", false).Update(ctx, db.Values{
-		"status": string(Pending), "error": nil, "wake_at": now.UnixMilli(), "finished_at": nil,
+		"status": string(Pending), "error": nil, "wake_at": now, "finished_at": nil,
 	})
 	if err != nil || retried == 0 {
 		return false, err
@@ -553,10 +547,10 @@ func (s *DatabaseStore) Overdue(ctx context.Context, now time.Time) ([]RunRecord
 	if err != nil {
 		return nil, err
 	}
-	system := time.Now().UnixMilli()
+	system := time.Now()
 	q := s.table(runsTable).WhereGroup(func(q *db.Query) *db.Query {
 		q = q.WhereGroup(func(q *db.Query) *db.Query {
-			return q.WhereIn("status", []string{string(Pending), string(Waiting)}).Where("wake_at", "<=", now.UnixMilli())
+			return q.WhereIn("status", []string{string(Pending), string(Waiting)}).Where("wake_at", "<=", now)
 		}).OrWhereGroup(func(q *db.Query) *db.Query {
 			return q.Where("status", "=", string(Running)).WhereGroup(func(q *db.Query) *db.Query {
 				return q.WhereNull("leased_until").OrWhere("leased_until", "<=", system)
@@ -576,7 +570,7 @@ func (s *DatabaseStore) Overdue(ctx context.Context, now time.Time) ([]RunRecord
 func (s *DatabaseStore) Prune(ctx context.Context, before time.Time) (int64, error) {
 	var deleted int64
 	for {
-		ids, err := s.table(runsTable).Where("finished_at", "<", before.UnixMilli()).OrderBy("finished_at").Limit(chunk).Pluck[string](ctx, "id")
+		ids, err := s.table(runsTable).Where("finished_at", "<", before).OrderBy("finished_at").Limit(chunk).Pluck[string](ctx, "id")
 		if err != nil || len(ids) == 0 {
 			return deleted, err
 		}
@@ -598,5 +592,5 @@ func (s *DatabaseStore) Prune(ctx context.Context, before time.Time) (int64, err
 }
 
 func (s *DatabaseStore) PruneResumes(ctx context.Context, before time.Time) (int64, error) {
-	return s.table(resumesTable).Where("created_at", "<", before.UnixMilli()).WhereNotIn("token", s.remembered()).Delete(ctx)
+	return s.table(resumesTable).Where("created_at", "<", before).WhereNotIn("token", s.remembered()).Delete(ctx)
 }
