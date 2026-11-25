@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/web"
 )
 
 // file returns the static file the request names, or nil when there is

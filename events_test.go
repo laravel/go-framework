@@ -8,15 +8,15 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/db/sqlite"
-	"github.com/laravel/go-framework/event"
-	"github.com/laravel/go-framework/eventtest"
-	"github.com/laravel/go-framework/laraveltest"
-	"github.com/laravel/go-framework/routing"
-	"github.com/laravel/go-framework/web"
+	laravel "go.laravel.com"
+	"go.laravel.com/config"
+	"go.laravel.com/db"
+	"go.laravel.com/db/sqlite"
+	"go.laravel.com/event"
+	"go.laravel.com/eventtest"
+	"go.laravel.com/laraveltest"
+	"go.laravel.com/routing"
+	"go.laravel.com/web"
 )
 
 type orderPlaced struct {

@@ -105,8 +105,8 @@ For example, to add a second database connection for a reporting database, add t
 package bootstrap
 
 import (
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/config"
+	laravel "go.laravel.com"
+	"go.laravel.com/config"
 )
 
 func Options() laravel.Options {
@@ -163,8 +163,8 @@ You may read your configuration anywhere in your application, such as in a handl
 package welcome
 
 import (
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/config"
+	"go.laravel.com/web"
 )
 
 func Show(r *web.Request) *web.Response {
@@ -204,8 +204,8 @@ import (
 	"context"
 	"time"
 
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/config"
+	laravel "go.laravel.com"
+	"go.laravel.com/config"
 )
 
 type Services struct {
@@ -245,8 +245,8 @@ package payments
 import (
 	"net/url"
 
-	"github.com/laravel/go-framework/httpclient"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/httpclient"
+	"go.laravel.com/web"
 
 	"app/services"
 )
@@ -318,7 +318,7 @@ package feature_test
 import (
 	"testing"
 
-	"github.com/laravel/go-framework/laraveltest"
+	"go.laravel.com/laraveltest"
 
 	"app/bootstrap"
 )

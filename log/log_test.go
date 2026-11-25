@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/laravel/go-framework/log"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/log"
+	"go.laravel.com/web"
 )
 
 func TestValuesReachEveryLineLoggedWithTheContext(t *testing.T) {

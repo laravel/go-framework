@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/laravel/go-framework/internal/scope"
+	"go.laravel.com/internal/scope"
 )
 
 // MemoryStore keeps values in the process's memory, for as long as the

@@ -10,7 +10,7 @@ import (
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 
-	"github.com/laravel/go-framework/internal/telemetry"
+	"go.laravel.com/internal/telemetry"
 )
 
 // startSpan starts the request's span, which continues the trace that the

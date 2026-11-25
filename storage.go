@@ -7,12 +7,12 @@ import (
 	"net/http"
 	"slices"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/internal/scope"
-	"github.com/laravel/go-framework/routing"
-	"github.com/laravel/go-framework/storage"
-	"github.com/laravel/go-framework/urls"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/config"
+	"go.laravel.com/internal/scope"
+	"go.laravel.com/routing"
+	"go.laravel.com/storage"
+	"go.laravel.com/urls"
+	"go.laravel.com/web"
 )
 
 // mountDisks serves each local disk that has a mount at its mount, after

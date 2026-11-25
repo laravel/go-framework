@@ -5,9 +5,9 @@ import (
 	"maps"
 	"testing"
 
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/storage"
+	laravel "go.laravel.com"
+	"go.laravel.com/config"
+	"go.laravel.com/storage"
 )
 
 // FakeDisk replaces each named disk with an empty directory that lasts as

@@ -29,8 +29,8 @@ For example, suppose your application has a `Team` model. This notification aler
 package notifications
 
 import (
-	"github.com/laravel/go-framework/notification"
-	"github.com/laravel/go-framework/slack"
+	"go.laravel.com/notification"
+	"go.laravel.com/slack"
 
 	"app/models"
 )
@@ -150,10 +150,10 @@ import (
 	"crypto/rand"
 	"net/http"
 
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/slack"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/db"
+	"go.laravel.com/model"
+	"go.laravel.com/slack"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -382,10 +382,10 @@ import (
 	"database/sql"
 	"errors"
 
-	"github.com/laravel/go-framework/date"
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/slack"
+	"go.laravel.com/date"
+	"go.laravel.com/db"
+	"go.laravel.com/model"
+	"go.laravel.com/slack"
 
 	"app/models"
 )
@@ -555,9 +555,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/notificationtest"
-	"github.com/laravel/go-framework/slack"
+	"go.laravel.com/model"
+	"go.laravel.com/notificationtest"
+	"go.laravel.com/slack"
 
 	"app/models"
 	"app/notifications"

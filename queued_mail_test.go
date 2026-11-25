@@ -13,15 +13,15 @@ import (
 	"testing/fstest"
 	"time"
 
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/laraveltest"
-	"github.com/laravel/go-framework/mail"
-	"github.com/laravel/go-framework/mailtest"
-	"github.com/laravel/go-framework/routing"
-	"github.com/laravel/go-framework/web"
-	"github.com/laravel/go-framework/webtest"
+	laravel "go.laravel.com"
+	"go.laravel.com/config"
+	"go.laravel.com/db"
+	"go.laravel.com/laraveltest"
+	"go.laravel.com/mail"
+	"go.laravel.com/mailtest"
+	"go.laravel.com/routing"
+	"go.laravel.com/web"
+	"go.laravel.com/webtest"
 )
 
 type orderShipped struct{ Order int }

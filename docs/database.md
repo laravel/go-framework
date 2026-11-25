@@ -59,9 +59,9 @@ Each database driver is a package of its own, so your program compiles only the 
 package bootstrap
 
 import (
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/db/postgres"
+	laravel "go.laravel.com"
+	"go.laravel.com/db"
+	"go.laravel.com/db/postgres"
 )
 
 func Options() laravel.Options {
@@ -100,7 +100,7 @@ When your application talks to more than one database, such as a separate report
 // bootstrap/app.go
 package bootstrap
 
-import "github.com/laravel/go-framework/config"
+import "go.laravel.com/config"
 
 func configure(cfg *config.Config, env *config.Env) {
 	cfg.Database.Connections = map[string]config.Connection{
@@ -185,8 +185,8 @@ Once your connection is configured, you may run queries with `db.Select`, `db.Se
 package users
 
 import (
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/db"
+	"go.laravel.com/web"
 )
 
 func Show(r *web.Request) *web.Response {
@@ -218,7 +218,7 @@ package orders
 import (
 	"context"
 
-	"github.com/laravel/go-framework/db"
+	"go.laravel.com/db"
 )
 
 func Ship(ctx context.Context, id int64) error {
@@ -242,7 +242,7 @@ package users
 import (
 	"context"
 
-	"github.com/laravel/go-framework/db"
+	"go.laravel.com/db"
 
 	"app/models"
 )
@@ -407,7 +407,7 @@ To get whole rows back from an insert, update, or delete, including the defaults
 Some data has a shape but no columns of its own, such as a user's notification preferences. Store it in a `json` column, and declare its field as a `db.JSON` of the Go type it holds:
 
 ```go
-import "github.com/laravel/go-framework/db"
+import "go.laravel.com/db"
 
 type Preferences struct {
 	Theme         string `json:"theme"`
@@ -495,7 +495,7 @@ import (
 	"net/netip"
 	"uuid"
 
-	"github.com/laravel/go-framework/db"
+	"go.laravel.com/db"
 )
 
 func RecordLogin(ctx context.Context, userID int64, ip netip.Addr) error {
@@ -520,8 +520,8 @@ import (
 	"context"
 	"time"
 
-	"github.com/laravel/go-framework/date"
-	"github.com/laravel/go-framework/db"
+	"go.laravel.com/date"
+	"go.laravel.com/db"
 )
 
 type Order struct {
@@ -556,8 +556,8 @@ For exact decimals such as prices or account balances, use `numeric.Decimal` rat
 import (
 	"context"
 
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/numeric"
+	"go.laravel.com/db"
+	"go.laravel.com/numeric"
 )
 
 func AddShipping(ctx context.Context, id int64) error {
@@ -611,10 +611,10 @@ For example, this handler subscribes an email address to a newsletter. When the 
 package subscribers
 
 import (
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/validation"
-	"github.com/laravel/go-framework/validation/rule"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/db"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
+	"go.laravel.com/web"
 )
 
 type Subscribe struct {
@@ -667,7 +667,7 @@ package accounts
 import (
 	"context"
 
-	"github.com/laravel/go-framework/db"
+	"go.laravel.com/db"
 )
 
 func Transfer(ctx context.Context, from, to, amount int64) error {
@@ -721,7 +721,7 @@ Some work should happen only once the data it describes is committed, such as em
 import (
 	"context"
 
-	"github.com/laravel/go-framework/db"
+	"go.laravel.com/db"
 
 	"app/store"
 )
@@ -795,7 +795,7 @@ import (
 	"errors"
 	"sync"
 
-	"github.com/laravel/go-framework/db"
+	"go.laravel.com/db"
 
 	"app/inventory"
 	"app/models"
@@ -935,8 +935,8 @@ import (
 	"log/slog"
 	"time"
 
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/db"
+	laravel "go.laravel.com"
+	"go.laravel.com/db"
 )
 
 func Options() laravel.Options {

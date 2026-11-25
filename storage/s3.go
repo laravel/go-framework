@@ -17,8 +17,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/internal/aws"
+	"go.laravel.com/config"
+	"go.laravel.com/internal/aws"
 )
 
 // partSize is how much of a stream an S3 write sends at a time. A stream

@@ -6,9 +6,9 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/laravel/go-framework/broadcast"
-	"github.com/laravel/go-framework/queue"
-	"github.com/laravel/go-framework/storage"
+	"go.laravel.com/broadcast"
+	"go.laravel.com/queue"
+	"go.laravel.com/storage"
 )
 
 // TestEveryContextMethodOfAHandleHasAPackageFunction keeps calls such as

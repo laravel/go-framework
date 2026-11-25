@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/laravel/go-framework/console"
+	"go.laravel.com/console"
 )
 
 func TestMarkupWithoutColorsShowsTheText(t *testing.T) {

@@ -8,8 +8,8 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/laravel/go-framework/notification"
-	"github.com/laravel/go-framework/queue"
+	"go.laravel.com/notification"
+	"go.laravel.com/queue"
 )
 
 // A Notifiable receives text message notifications at a phone number in

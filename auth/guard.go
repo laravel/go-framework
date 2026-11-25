@@ -15,14 +15,14 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/laravel/go-framework/cookie"
-	"github.com/laravel/go-framework/crypt"
-	"github.com/laravel/go-framework/hash"
-	"github.com/laravel/go-framework/internal/authguard"
-	"github.com/laravel/go-framework/internal/scope"
-	"github.com/laravel/go-framework/session"
-	"github.com/laravel/go-framework/validation"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/cookie"
+	"go.laravel.com/crypt"
+	"go.laravel.com/hash"
+	"go.laravel.com/internal/authguard"
+	"go.laravel.com/internal/scope"
+	"go.laravel.com/session"
+	"go.laravel.com/validation"
+	"go.laravel.com/web"
 )
 
 const (

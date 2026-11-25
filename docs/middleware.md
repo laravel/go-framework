@@ -37,7 +37,7 @@ A middleware is a type with a `Handle` method. `Handle` receives the request and
 package billing
 
 import (
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/web"
 
 	"app/models"
 	"app/store"
@@ -90,7 +90,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/web"
 )
 
 // Timing reports how long the application took in the Server-Timing header.
@@ -122,8 +122,8 @@ To run a middleware on every HTTP request to your application, such as the `metr
 package bootstrap
 
 import (
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/config"
+	laravel "go.laravel.com"
+	"go.laravel.com/config"
 
 	"app/metrics"
 )
@@ -156,9 +156,9 @@ Most middleware belong on some routes rather than all of them. To assign a middl
 
 ```go
 import (
-	"github.com/laravel/go-framework/auth"
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/routing"
+	"go.laravel.com/auth"
+	"go.laravel.com/config"
+	"go.laravel.com/routing"
 
 	"app/handlers/profile"
 )
@@ -222,7 +222,7 @@ account.Get("/billing", subscriptions.Edit).Without(billing.Subscribed{})
 `Without` also removes middleware from the `web` and `api` groups. For example, Stripe can't send a CSRF token with its webhook requests, so your webhook routes need to skip the `web` group's [CSRF protection](csrf.md#excluding-uris-from-protection). If several routes need the same exception, such as all of your webhooks, call `Without` on the router instead. Every route you register on the router it returns skips the middleware:
 
 ```go
-import "github.com/laravel/go-framework/middleware"
+import "go.laravel.com/middleware"
 
 hooks := route.Prefix("/webhooks").Without(middleware.ValidateCSRFToken{})
 
@@ -265,7 +265,7 @@ package billing
 import (
 	"net/http"
 
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/web"
 
 	"app/models"
 	"app/store"
@@ -294,7 +294,7 @@ func (m Plan) Handle(r *web.Request, next web.Next) *web.Response {
 To use `Plan` on a route, set its `Name` to the plan the route requires, such as `billing.Plan{Name: "team"}`. `Plan` reads the signed-in user, so list it after `auth.Authenticate`. In this example, users on the team plan may see the team's members, but only users on the enterprise plan may see its audit log:
 
 ```go
-import "github.com/laravel/go-framework/auth"
+import "go.laravel.com/auth"
 
 team := route.Middleware(auth.Authenticate{})
 
@@ -329,9 +329,9 @@ Sometimes a default middleware needs a different setting, or isn't needed at all
 
 ```go
 import (
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/middleware"
+	laravel "go.laravel.com"
+	"go.laravel.com/config"
+	"go.laravel.com/middleware"
 )
 
 Middleware: func(m *laravel.Middleware, cfg *config.Config) {
@@ -419,8 +419,8 @@ Some routes are easy to abuse, such as a contact form that sends you an email or
 
 ```go
 import (
-	"github.com/laravel/go-framework/middleware"
-	"github.com/laravel/go-framework/rate"
+	"go.laravel.com/middleware"
+	"go.laravel.com/rate"
 )
 
 route.Post("/messages", messages.Store).Middleware(middleware.Throttle{Limit: rate.PerMinute(60)})
@@ -437,7 +437,7 @@ Some responses look the same to every visitor, such as the list of plans your pr
 import (
 	"time"
 
-	"github.com/laravel/go-framework/middleware"
+	"go.laravel.com/middleware"
 )
 
 route.Get("/plans", plans.Index).Middleware(middleware.CacheHeaders{
@@ -463,9 +463,9 @@ Much of Go's middleware is written for `net/http`, as a function that takes an `
 import (
 	"github.com/unrolled/secure"
 
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/web"
+	laravel "go.laravel.com"
+	"go.laravel.com/config"
+	"go.laravel.com/web"
 )
 
 Middleware: func(m *laravel.Middleware, cfg *config.Config) {

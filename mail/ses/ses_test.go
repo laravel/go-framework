@@ -12,9 +12,9 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/mail"
-	"github.com/laravel/go-framework/mail/ses"
+	"go.laravel.com/config"
+	"go.laravel.com/mail"
+	"go.laravel.com/mail/ses"
 )
 
 func render(t *testing.T, message mail.Message) *mail.Email {

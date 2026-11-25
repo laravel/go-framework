@@ -8,7 +8,7 @@ import (
 
 	goredis "github.com/redis/go-redis/v9"
 
-	"github.com/laravel/go-framework/cache"
+	"go.laravel.com/cache"
 )
 
 // CacheStore keeps the cache's values in Redis, each under its prefixed key

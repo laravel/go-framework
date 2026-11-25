@@ -9,15 +9,15 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
 
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/event"
-	"github.com/laravel/go-framework/laraveltest"
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/queue"
-	"github.com/laravel/go-framework/routing"
-	"github.com/laravel/go-framework/web"
+	laravel "go.laravel.com"
+	"go.laravel.com/config"
+	"go.laravel.com/db"
+	"go.laravel.com/event"
+	"go.laravel.com/laraveltest"
+	"go.laravel.com/model"
+	"go.laravel.com/queue"
+	"go.laravel.com/routing"
+	"go.laravel.com/web"
 )
 
 type txOrder struct {

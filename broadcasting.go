@@ -7,9 +7,9 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/laravel/go-framework/broadcast"
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/queue"
+	"go.laravel.com/broadcast"
+	"go.laravel.com/config"
+	"go.laravel.com/queue"
 )
 
 // newBroadcaster returns the broadcaster config.Broadcasting describes. The

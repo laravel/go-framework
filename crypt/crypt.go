@@ -34,7 +34,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/laravel/go-framework/internal/scope"
+	"go.laravel.com/internal/scope"
 )
 
 // A Cipher is the algorithm an [Encrypter] uses. The zero value is [AES256CBC].

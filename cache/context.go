@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/laravel/go-framework/internal/scope"
+	"go.laravel.com/internal/scope"
 )
 
 // application is what package cache reads from the application that a

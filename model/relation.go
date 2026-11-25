@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/laravel/go-framework/db"
+	"go.laravel.com/db"
 )
 
 // A relation is a relationship field of a model, which a model tag

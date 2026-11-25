@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"reflect"
 
-	"github.com/laravel/go-framework/db"
+	"go.laravel.com/db"
 )
 
 // Request is what FromRoute reads from a request: its context, which

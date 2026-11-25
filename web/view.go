@@ -9,10 +9,10 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/laravel/go-framework/head"
-	"github.com/laravel/go-framework/internal/reload"
-	"github.com/laravel/go-framework/internal/viewrequest"
-	"github.com/laravel/go-framework/session"
+	"go.laravel.com/head"
+	"go.laravel.com/internal/reload"
+	"go.laravel.com/internal/viewrequest"
+	"go.laravel.com/session"
 )
 
 // Views renders the application's views by name, such as posts.show for

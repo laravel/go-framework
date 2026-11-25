@@ -11,7 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/laravel/go-framework/internal/scope"
+	"go.laravel.com/internal/scope"
 )
 
 // Transaction runs fn in a transaction on ctx's connection, and gives fn

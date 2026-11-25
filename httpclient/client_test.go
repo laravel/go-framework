@@ -16,7 +16,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
-	"github.com/laravel/go-framework/httpclient"
+	"go.laravel.com/httpclient"
 )
 
 // echo starts a server that answers each request with its method, URL,

@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/laravel/go-framework/internal/values"
+	"go.laravel.com/internal/values"
 )
 
 // A Tick runs a function at an interval inside each server process, such as

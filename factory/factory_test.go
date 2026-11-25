@@ -8,12 +8,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/db/mysql"
-	"github.com/laravel/go-framework/db/postgres"
-	"github.com/laravel/go-framework/db/sqlite"
-	"github.com/laravel/go-framework/factory"
-	"github.com/laravel/go-framework/model"
+	"go.laravel.com/db"
+	"go.laravel.com/db/mysql"
+	"go.laravel.com/db/postgres"
+	"go.laravel.com/db/sqlite"
+	"go.laravel.com/factory"
+	"go.laravel.com/model"
 )
 
 type User struct {

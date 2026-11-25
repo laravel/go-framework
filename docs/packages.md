@@ -39,7 +39,7 @@ Create a module for your package, then add Laravel to it:
 
 ```shell
 go mod init github.com/example/inspire
-go get github.com/laravel/go-framework
+go get go.laravel.com
 ```
 
 <a name="the-register-method"></a>
@@ -54,7 +54,7 @@ package inspire
 import (
 	"math/rand/v2"
 
-	laravel "github.com/laravel/go-framework"
+	laravel "go.laravel.com"
 )
 
 // Quotes are inspiring quotes. Install them with laravel.Options.Packages.
@@ -141,7 +141,7 @@ package bootstrap
 
 import (
 	"github.com/example/inspire"
-	laravel "github.com/laravel/go-framework"
+	laravel "go.laravel.com"
 )
 
 func Options() laravel.Options {
@@ -624,8 +624,8 @@ package inspire_test
 import (
 	"testing"
 
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/laraveltest"
+	laravel "go.laravel.com"
+	"go.laravel.com/laraveltest"
 
 	"github.com/example/inspire"
 )

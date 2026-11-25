@@ -37,10 +37,10 @@ import (
 	"strings"
 	"uuid"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/internal/fake"
-	"github.com/laravel/go-framework/internal/scope"
-	"github.com/laravel/go-framework/internal/viewrequest"
+	"go.laravel.com/config"
+	"go.laravel.com/internal/fake"
+	"go.laravel.com/internal/scope"
+	"go.laravel.com/internal/viewrequest"
 )
 
 // A Mailable is a kind of email, such as an order confirmation. Build

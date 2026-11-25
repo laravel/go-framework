@@ -10,9 +10,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/event"
-	"github.com/laravel/go-framework/internal/scope"
+	"go.laravel.com/db"
+	"go.laravel.com/event"
+	"go.laravel.com/internal/scope"
 )
 
 // Find returns the model of type T whose ID is key, as [Builder.Find] does:

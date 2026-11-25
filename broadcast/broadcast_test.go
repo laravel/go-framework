@@ -19,8 +19,8 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
-	"github.com/laravel/go-framework/broadcast"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/broadcast"
+	"go.laravel.com/web"
 )
 
 type OrderShipped struct {

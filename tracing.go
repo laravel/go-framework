@@ -13,12 +13,12 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/internal/telemetry"
+	"go.laravel.com/config"
+	"go.laravel.com/internal/telemetry"
 )
 
 // tracerScope is the instrumentation scope of the framework's spans.
-const tracerScope = "github.com/laravel/go-framework"
+const tracerScope = "go.laravel.com"
 
 // startTracing gives the application its tracer: own's, or else the OTLP
 // exporter's that config.Tracing describes. Without either, the

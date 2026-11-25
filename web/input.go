@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/laravel/go-framework/internal/dot"
+	"go.laravel.com/internal/dot"
 )
 
 // input is a request's query and body, merged. The body is read the first

@@ -9,8 +9,8 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
-	"github.com/laravel/go-framework/mail"
-	"github.com/laravel/go-framework/notification"
+	"go.laravel.com/mail"
+	"go.laravel.com/notification"
 )
 
 type user struct {

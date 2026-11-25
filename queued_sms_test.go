@@ -4,13 +4,13 @@ import (
 	"strings"
 	"testing"
 
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/httpclienttest"
-	"github.com/laravel/go-framework/laraveltest"
-	"github.com/laravel/go-framework/queuetest"
-	"github.com/laravel/go-framework/sms"
+	laravel "go.laravel.com"
+	"go.laravel.com/config"
+	"go.laravel.com/db"
+	"go.laravel.com/httpclienttest"
+	"go.laravel.com/laraveltest"
+	"go.laravel.com/queuetest"
+	"go.laravel.com/sms"
 )
 
 var telnyxCreated = httpclienttest.JSON(map[string]any{"data": map[string]string{"id": "msg-1"}})

@@ -67,7 +67,7 @@ package events
 import (
 	"fmt"
 
-	"github.com/laravel/go-framework/broadcast"
+	"go.laravel.com/broadcast"
 )
 
 type OrderShipped struct {
@@ -87,8 +87,8 @@ Dispatch the event as you normally would, such as from the handler that marks th
 package orders
 
 import (
-	"github.com/laravel/go-framework/event"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/event"
+	"go.laravel.com/web"
 
 	"app/events"
 )
@@ -162,7 +162,7 @@ package events
 import (
 	"fmt"
 
-	"github.com/laravel/go-framework/broadcast"
+	"go.laravel.com/broadcast"
 )
 
 type OrderUpdated struct {
@@ -205,10 +205,10 @@ package routes
 import (
 	"strconv"
 
-	"github.com/laravel/go-framework/broadcast"
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/routing"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/broadcast"
+	"go.laravel.com/model"
+	"go.laravel.com/routing"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -442,8 +442,8 @@ Often, the browser that triggered an action already reflects the change and does
 
 ```go
 import (
-	"github.com/laravel/go-framework/broadcast"
-	"github.com/laravel/go-framework/event"
+	"go.laravel.com/broadcast"
+	"go.laravel.com/event"
 )
 
 err := event.Dispatch(broadcast.ToOthers(r), events.OrderShipped{
@@ -482,7 +482,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/laravel/go-framework/broadcast"
+	"go.laravel.com/broadcast"
 )
 
 type ExportReport struct {
@@ -544,8 +544,8 @@ package feature_test
 import (
 	"testing"
 
-	"github.com/laravel/go-framework/broadcast"
-	"github.com/laravel/go-framework/broadcasttest"
+	"go.laravel.com/broadcast"
+	"go.laravel.com/broadcasttest"
 
 	"app/events"
 	"app/tests"

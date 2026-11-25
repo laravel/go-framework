@@ -38,17 +38,17 @@ import (
 	"strings"
 	"time"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/date"
-	"github.com/laravel/go-framework/head"
-	"github.com/laravel/go-framework/internal/scope"
-	"github.com/laravel/go-framework/internal/viewrequest"
-	"github.com/laravel/go-framework/mail"
-	"github.com/laravel/go-framework/str"
-	"github.com/laravel/go-framework/urls"
-	"github.com/laravel/go-framework/validation"
-	"github.com/laravel/go-framework/vite"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/config"
+	"go.laravel.com/date"
+	"go.laravel.com/head"
+	"go.laravel.com/internal/scope"
+	"go.laravel.com/internal/viewrequest"
+	"go.laravel.com/mail"
+	"go.laravel.com/str"
+	"go.laravel.com/urls"
+	"go.laravel.com/validation"
+	"go.laravel.com/vite"
+	"go.laravel.com/web"
 )
 
 // Render renders the view named name with data and returns its HTML, such

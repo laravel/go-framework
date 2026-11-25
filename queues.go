@@ -8,13 +8,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/internal/authguard"
-	"github.com/laravel/go-framework/queue"
-	"github.com/laravel/go-framework/queue/redisqueue"
-	"github.com/laravel/go-framework/queue/sqsqueue"
-	"github.com/laravel/go-framework/redis"
+	"go.laravel.com/config"
+	"go.laravel.com/db"
+	"go.laravel.com/internal/authguard"
+	"go.laravel.com/queue"
+	"go.laravel.com/queue/redisqueue"
+	"go.laravel.com/queue/sqsqueue"
+	"go.laravel.com/redis"
 )
 
 // newQueue builds the application's queue from config.Queue: a database

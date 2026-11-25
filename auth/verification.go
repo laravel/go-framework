@@ -10,9 +10,9 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/laravel/go-framework/mail"
-	"github.com/laravel/go-framework/urls"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/mail"
+	"go.laravel.com/urls"
+	"go.laravel.com/web"
 )
 
 // verificationLifetime is how long an email verification link works.

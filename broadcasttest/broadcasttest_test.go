@@ -5,10 +5,10 @@ import (
 	"strings"
 	"testing"
 
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/broadcast"
-	"github.com/laravel/go-framework/broadcasttest"
-	"github.com/laravel/go-framework/laraveltest"
+	laravel "go.laravel.com"
+	"go.laravel.com/broadcast"
+	"go.laravel.com/broadcasttest"
+	"go.laravel.com/laraveltest"
 )
 
 // recorder keeps a test's failures instead of failing it.

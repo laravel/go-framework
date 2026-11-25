@@ -15,12 +15,12 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/console"
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/db/sqlite"
-	"github.com/laravel/go-framework/routing"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/config"
+	"go.laravel.com/console"
+	"go.laravel.com/db"
+	"go.laravel.com/db/sqlite"
+	"go.laravel.com/routing"
+	"go.laravel.com/web"
 )
 
 // lockedBuffer is a log that background goroutines may write to while the

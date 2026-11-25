@@ -10,9 +10,9 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
-	"github.com/laravel/go-framework/routing"
-	"github.com/laravel/go-framework/web"
-	"github.com/laravel/go-framework/webtest"
+	"go.laravel.com/routing"
+	"go.laravel.com/web"
+	"go.laravel.com/webtest"
 )
 
 func TestTheClosestLimitWins(t *testing.T) {

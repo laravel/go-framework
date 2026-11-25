@@ -15,7 +15,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/laravel/go-framework/mail"
+	"go.laravel.com/mail"
 )
 
 // Transport sends email through an SMTP server.

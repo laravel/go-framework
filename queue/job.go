@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/laravel/go-framework/str"
+	"go.laravel.com/str"
 )
 
 // A JobID identifies one dispatch of a job, across its runs. It is a

@@ -16,11 +16,11 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/db/sqlite"
-	"github.com/laravel/go-framework/event"
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/pagination"
+	"go.laravel.com/db"
+	"go.laravel.com/db/sqlite"
+	"go.laravel.com/event"
+	"go.laravel.com/model"
+	"go.laravel.com/pagination"
 )
 
 type User struct {

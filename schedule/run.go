@@ -15,10 +15,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/laravel/go-framework/internal/cloud"
-	"github.com/laravel/go-framework/internal/querylog"
-	"github.com/laravel/go-framework/internal/scope"
-	"github.com/laravel/go-framework/internal/values"
+	"go.laravel.com/internal/cloud"
+	"go.laravel.com/internal/querylog"
+	"go.laravel.com/internal/scope"
+	"go.laravel.com/internal/values"
 )
 
 // Run runs the tasks due in the current minute, and returns how many were

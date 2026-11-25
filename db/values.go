@@ -10,8 +10,8 @@ import (
 	"reflect"
 	"time"
 
-	"github.com/laravel/go-framework/crypt"
-	"github.com/laravel/go-framework/internal/scope"
+	"go.laravel.com/crypt"
+	"go.laravel.com/internal/scope"
 )
 
 // A clock is a value that a relative date condition, such as

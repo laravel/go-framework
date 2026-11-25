@@ -31,6 +31,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"go.laravel.com/internal/symbol"
 )
 
 // A Handler responds to a request. To respond with an error, return
@@ -177,7 +179,7 @@ func (s *Stack) Replace(m Middleware) bool {
 }
 
 // Names returns the full names of the stack's middleware in the order they
-// run, such as github.com/laravel/go-framework/middleware.ValidateCSRFToken: each one's
+// run, such as go.laravel.com/middleware.ValidateCSRFToken: each one's
 // type, or the function it was made from with [MiddlewareFunc] or
 // [WrapMiddleware].
 func (s Stack) Names() []string {
@@ -208,7 +210,7 @@ func name(m Middleware) string {
 // funcName returns a function's name, such as app/routes.noIndex. A method
 // value, such as headers.Handler, is named for its method.
 func funcName(f any) string {
-	return strings.TrimSuffix(runtime.FuncForPC(reflect.ValueOf(f).Pointer()).Name(), "-fm")
+	return strings.TrimSuffix(symbol.Unescape(runtime.FuncForPC(reflect.ValueOf(f).Pointer()).Name()), "-fm")
 }
 
 // sameType reports whether two middleware are the same kind: of the same

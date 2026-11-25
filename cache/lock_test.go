@@ -7,7 +7,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/laravel/go-framework/cache"
+	"go.laravel.com/cache"
 )
 
 func TestALockHasOneOwnerAtATime(t *testing.T) {

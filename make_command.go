@@ -13,8 +13,8 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/laravel/go-framework/console"
-	"github.com/laravel/go-framework/str"
+	"go.laravel.com/console"
+	"go.laravel.com/str"
 )
 
 // commandsDir is where make:command writes commands, relative to the
@@ -121,7 +121,7 @@ func isSeparator(r rune) bool {
 // commandsFile is a new commands.go, with %s for its first entry.
 const commandsFile = `package commands
 
-import laravel "github.com/laravel/go-framework"
+import laravel "go.laravel.com"
 
 var All = []laravel.Command{
 	%s
@@ -136,7 +136,7 @@ import (
 	"context"
 	"flag"
 
-	"github.com/laravel/go-framework/console"
+	"go.laravel.com/console"
 )
 
 type %[2]s struct {

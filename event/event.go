@@ -25,9 +25,9 @@ import (
 	"reflect"
 	"sync"
 
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/internal/fake"
-	"github.com/laravel/go-framework/internal/scope"
+	"go.laravel.com/db"
+	"go.laravel.com/internal/fake"
+	"go.laravel.com/internal/scope"
 )
 
 // A Listener reacts to the events of one type. [Listen] and

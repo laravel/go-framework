@@ -6,8 +6,8 @@ import (
 	"time"
 	_ "time/tzdata" // Timezone works on servers without a zoneinfo database.
 
-	"github.com/laravel/go-framework/date"
-	"github.com/laravel/go-framework/validation"
+	"go.laravel.com/date"
+	"go.laravel.com/validation"
 )
 
 var (

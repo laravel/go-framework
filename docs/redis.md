@@ -80,8 +80,8 @@ package posts
 import (
 	"fmt"
 
-	"github.com/laravel/go-framework/redis"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/redis"
+	"go.laravel.com/web"
 )
 
 func View(r *web.Request) *web.Response {
@@ -124,8 +124,8 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/laravel/go-framework/redis"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/redis"
+	"go.laravel.com/web"
 )
 
 type Preferences struct {

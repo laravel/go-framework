@@ -27,12 +27,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/internal/fake"
-	"github.com/laravel/go-framework/internal/scope"
-	"github.com/laravel/go-framework/internal/telemetry"
-	"github.com/laravel/go-framework/queue"
+	"go.laravel.com/config"
+	"go.laravel.com/db"
+	"go.laravel.com/internal/fake"
+	"go.laravel.com/internal/scope"
+	"go.laravel.com/internal/telemetry"
+	"go.laravel.com/queue"
 )
 
 // A Sender sends checked text messages to a provider, such as Telnyx, or

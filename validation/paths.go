@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/laravel/go-framework/internal/dot"
+	"go.laravel.com/internal/dot"
 )
 
 // A part is one segment of a field's place among the struct's fields: a

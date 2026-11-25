@@ -3,10 +3,10 @@ package laravel_test
 import (
 	"testing"
 
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/laraveltest"
-	"github.com/laravel/go-framework/routing"
+	laravel "go.laravel.com"
+	"go.laravel.com/config"
+	"go.laravel.com/laraveltest"
+	"go.laravel.com/routing"
 )
 
 func TestBareRoutesRunNeitherMiddlewareGroup(t *testing.T) {

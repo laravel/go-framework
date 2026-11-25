@@ -4,8 +4,8 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/laravel/go-framework/str"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/str"
+	"go.laravel.com/web"
 )
 
 // A Resource is the handlers for the conventional actions on one kind of

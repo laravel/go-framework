@@ -7,9 +7,9 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/event"
-	"github.com/laravel/go-framework/model"
+	"go.laravel.com/db"
+	"go.laravel.com/event"
+	"go.laravel.com/model"
 )
 
 func TestFreshReadsTheRowIntoANewModel(t *testing.T) {

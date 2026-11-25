@@ -1,6 +1,6 @@
 package view
 
-import "github.com/laravel/go-framework/pagination"
+import "go.laravel.com/pagination"
 
 // A pageLink is one of the links that pagination::links shows, with the
 // rel of the previous and next links.

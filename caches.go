@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/laravel/go-framework/cache"
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/redis"
+	"go.laravel.com/cache"
+	"go.laravel.com/config"
+	"go.laravel.com/db"
+	"go.laravel.com/redis"
 )
 
 // cacheStore returns the cache with the application's own store, or else

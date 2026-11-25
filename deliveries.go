@@ -6,8 +6,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/laravel/go-framework/crypt"
-	"github.com/laravel/go-framework/queue"
+	"go.laravel.com/crypt"
+	"go.laravel.com/queue"
 )
 
 // The jobs that hand an email, a text message, a notification, a

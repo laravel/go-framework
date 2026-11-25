@@ -11,17 +11,17 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/httpclienttest"
-	"github.com/laravel/go-framework/internal/telemetry"
-	"github.com/laravel/go-framework/laraveltest"
-	"github.com/laravel/go-framework/notification"
-	"github.com/laravel/go-framework/notificationtest"
-	"github.com/laravel/go-framework/queuetest"
-	"github.com/laravel/go-framework/sms"
-	"github.com/laravel/go-framework/smstest"
-	"github.com/laravel/go-framework/tracing"
+	laravel "go.laravel.com"
+	"go.laravel.com/config"
+	"go.laravel.com/httpclienttest"
+	"go.laravel.com/internal/telemetry"
+	"go.laravel.com/laraveltest"
+	"go.laravel.com/notification"
+	"go.laravel.com/notificationtest"
+	"go.laravel.com/queuetest"
+	"go.laravel.com/sms"
+	"go.laravel.com/smstest"
+	"go.laravel.com/tracing"
 )
 
 func TestNumbersNormalizeToE164AndNationalOrMalformedNumbersFail(t *testing.T) {

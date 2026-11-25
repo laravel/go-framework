@@ -16,7 +16,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/laravel/go-framework/config"
+	"go.laravel.com/config"
 )
 
 // Credentials sign requests to AWS.

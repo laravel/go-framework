@@ -6,7 +6,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
-	"github.com/laravel/go-framework/config"
+	"go.laravel.com/config"
 )
 
 func TestTracingReadsOpenTelemetrysVariables(t *testing.T) {

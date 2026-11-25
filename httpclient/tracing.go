@@ -11,7 +11,7 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
-	"github.com/laravel/go-framework/internal/telemetry"
+	"go.laravel.com/internal/telemetry"
 )
 
 // startSpan starts the span of a request and its retries, as a child of

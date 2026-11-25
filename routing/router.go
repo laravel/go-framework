@@ -38,9 +38,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/laravel/go-framework/head"
-	"github.com/laravel/go-framework/inertia"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/head"
+	"go.laravel.com/inertia"
+	"go.laravel.com/internal/symbol"
+	"go.laravel.com/web"
 )
 
 // A Router registers routes. [Router.Prefix], [Router.Name],
@@ -434,7 +435,7 @@ func join(prefix, uri string) string {
 	return "/" + strings.Trim(joined, "/")
 }
 
-const packagePath = "github.com/laravel/go-framework/routing."
+const packagePath = "go.laravel.com/routing."
 
 // caller returns the file and line that registered a route, for the errors
 // reported when the application starts.
@@ -466,5 +467,5 @@ func functionName(handler web.Handler) string {
 	}
 
 	// A method value's name ends in -fm.
-	return strings.TrimSuffix(function.Name(), "-fm")
+	return strings.TrimSuffix(symbol.Unescape(function.Name()), "-fm")
 }

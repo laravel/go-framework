@@ -7,11 +7,11 @@ import (
 	"testing/fstest"
 	"time"
 
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/date"
-	"github.com/laravel/go-framework/laraveltest"
-	"github.com/laravel/go-framework/numeric"
-	"github.com/laravel/go-framework/view"
+	laravel "go.laravel.com"
+	"go.laravel.com/date"
+	"go.laravel.com/laraveltest"
+	"go.laravel.com/numeric"
+	"go.laravel.com/view"
 )
 
 type status string

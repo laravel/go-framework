@@ -3,9 +3,9 @@ package laravel
 import (
 	"context"
 
-	"github.com/laravel/go-framework/internal/scope"
-	"github.com/laravel/go-framework/notification"
-	"github.com/laravel/go-framework/queue"
+	"go.laravel.com/internal/scope"
+	"go.laravel.com/notification"
+	"go.laravel.com/queue"
 )
 
 // queueNotification dispatches a job that sends a message on a package

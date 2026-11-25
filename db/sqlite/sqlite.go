@@ -22,7 +22,7 @@ import (
 
 	"modernc.org/sqlite"
 
-	"github.com/laravel/go-framework/db"
+	"go.laravel.com/db"
 )
 
 // Driver opens SQLite databases.

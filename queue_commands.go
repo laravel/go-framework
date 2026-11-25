@@ -10,13 +10,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/laravel/go-framework/cache"
-	"github.com/laravel/go-framework/console"
-	"github.com/laravel/go-framework/internal/querylog"
-	"github.com/laravel/go-framework/internal/scope"
-	"github.com/laravel/go-framework/internal/terminal"
-	"github.com/laravel/go-framework/queue"
-	"github.com/laravel/go-framework/queue/sqsqueue"
+	"go.laravel.com/cache"
+	"go.laravel.com/console"
+	"go.laravel.com/internal/querylog"
+	"go.laravel.com/internal/scope"
+	"go.laravel.com/internal/terminal"
+	"go.laravel.com/queue"
+	"go.laravel.com/queue/sqsqueue"
 )
 
 // queueCommands are the queue:* commands.

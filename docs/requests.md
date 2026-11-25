@@ -38,9 +38,9 @@ To receive a form's input as a type of your own, describe the fields in a struct
 package users
 
 import (
-	"github.com/laravel/go-framework/validation"
-	"github.com/laravel/go-framework/validation/rule"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
+	"go.laravel.com/web"
 )
 
 type NewUser struct {
@@ -80,7 +80,7 @@ package users
 import (
 	"net/http"
 
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/web"
 )
 
 func Store(r *web.Request) *web.Response {
@@ -188,7 +188,7 @@ To respond in whichever format the client prefers, pass the types you offer to `
 ```go
 package docs
 
-import "github.com/laravel/go-framework/web"
+import "go.laravel.com/web"
 
 func Show(r *web.Request) *web.Response {
 	markdown := "# Installation\n\nRun `laravel new example-app`."
@@ -207,8 +207,8 @@ If you only need to know whether the client wants JSON, use `r.WantsJSON`. It re
 package posts
 
 import (
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/model"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -345,7 +345,7 @@ When a handler needs several fields but no validation rules, you may fill a stru
 ```go
 package users
 
-import "github.com/laravel/go-framework/web"
+import "go.laravel.com/web"
 
 type newUser struct {
 	Name      string   `json:"name"`
@@ -383,7 +383,7 @@ package orders
 import (
 	"fmt"
 
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/web"
 )
 
 type item struct {
@@ -449,7 +449,7 @@ When a user uploads an avatar or attaches photos to a post, the files arrive in 
 ```go
 package avatars
 
-import "github.com/laravel/go-framework/web"
+import "go.laravel.com/web"
 
 func Update(r *web.Request) *web.Response {
 	if avatar := r.File("avatar"); avatar != nil {
@@ -508,8 +508,8 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/db"
+	"go.laravel.com/web"
 )
 
 func Import(r *web.Request) *web.Response {
@@ -558,7 +558,7 @@ path := upload.Path()
 Laravel saves each upload in a temporary file, and deletes it once the response has been sent. To keep an upload, store it on one of your [storage disks](filesystem.md) with `Store` before your handler returns. Pass the request, the disk, and the directory to store the file in, and Laravel gives the file a unique, randomly generated name with the right extension:
 
 ```go
-import "github.com/laravel/go-framework/storage"
+import "go.laravel.com/storage"
 
 path, err := avatar.Store(r, storage.Use("public"), "avatars")
 ```
@@ -584,7 +584,7 @@ package auth
 import (
 	"log/slog"
 
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/web"
 )
 
 type LogLoginAttempts struct{}
@@ -620,7 +620,7 @@ package input
 import (
 	"strings"
 
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/web"
 )
 
 type LowercaseEmails struct{}

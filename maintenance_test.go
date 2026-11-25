@@ -8,9 +8,9 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/internal/maintenance"
-	"github.com/laravel/go-framework/webtest"
+	"go.laravel.com/config"
+	"go.laravel.com/internal/maintenance"
+	"go.laravel.com/webtest"
 )
 
 func TestDownAnswersEveryRequestWithA503UntilUp(t *testing.T) {

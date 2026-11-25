@@ -24,7 +24,7 @@ import (
 
 	driverpkg "github.com/go-sql-driver/mysql"
 
-	"github.com/laravel/go-framework/db"
+	"go.laravel.com/db"
 )
 
 // Driver opens MySQL and MariaDB databases.

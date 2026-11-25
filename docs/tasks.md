@@ -29,9 +29,9 @@ package dashboard
 import (
 	"context"
 
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/task"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/db"
+	"go.laravel.com/task"
+	"go.laravel.com/web"
 )
 
 func Show(r *web.Request) *web.Response {
@@ -68,9 +68,9 @@ package rates
 import (
 	"context"
 
-	"github.com/laravel/go-framework/httpclient"
-	"github.com/laravel/go-framework/task"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/httpclient"
+	"go.laravel.com/task"
+	"go.laravel.com/web"
 )
 
 func Latest(r *web.Request) *web.Response {
@@ -103,9 +103,9 @@ package organizations
 import (
 	"context"
 
-	"github.com/laravel/go-framework/httpclient"
-	"github.com/laravel/go-framework/task"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/httpclient"
+	"go.laravel.com/task"
+	"go.laravel.com/web"
 )
 
 func Index(r *web.Request) *web.Response {
@@ -143,9 +143,9 @@ import (
 	"context"
 	"time"
 
-	"github.com/laravel/go-framework/httpclient"
-	"github.com/laravel/go-framework/task"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/httpclient"
+	"go.laravel.com/task"
+	"go.laravel.com/web"
 )
 
 func Latest(r *web.Request) *web.Response {
@@ -202,8 +202,8 @@ package orders
 import (
 	"context"
 
-	"github.com/laravel/go-framework/httpclient"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/httpclient"
+	"go.laravel.com/web"
 )
 
 func Ship(r *web.Request) *web.Response {
@@ -242,9 +242,9 @@ Sometimes you want to start some work, do something else in the meantime, and co
 package dashboard
 
 import (
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/task"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/db"
+	"go.laravel.com/task"
+	"go.laravel.com/web"
 )
 
 func Show(r *web.Request) *web.Response {

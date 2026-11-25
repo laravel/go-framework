@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/laravel/go-framework/str"
+	"go.laravel.com/str"
 )
 
 func TestStrings(t *testing.T) {

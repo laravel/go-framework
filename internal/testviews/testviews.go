@@ -7,7 +7,7 @@ import (
 	"html/template"
 	"io/fs"
 
-	"github.com/laravel/go-framework/auth"
+	"go.laravel.com/auth"
 )
 
 //go:embed files

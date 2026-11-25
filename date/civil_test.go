@@ -6,11 +6,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/laravel/go-framework/date"
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/db/mysql"
-	"github.com/laravel/go-framework/db/postgres"
-	"github.com/laravel/go-framework/db/sqlite"
+	"go.laravel.com/date"
+	"go.laravel.com/db"
+	"go.laravel.com/db/mysql"
+	"go.laravel.com/db/postgres"
+	"go.laravel.com/db/sqlite"
 )
 
 func TestDateArithmeticFollowsTheCalendar(t *testing.T) {

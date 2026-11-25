@@ -33,10 +33,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/inertia"
-	"github.com/laravel/go-framework/urls"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/config"
+	"go.laravel.com/inertia"
+	"go.laravel.com/urls"
+	"go.laravel.com/web"
 )
 
 // A Provider is a service users log in with. Converting a route parameter

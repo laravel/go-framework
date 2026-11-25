@@ -16,11 +16,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/internal/terminal"
-	"github.com/laravel/go-framework/log"
-	"github.com/laravel/go-framework/routing"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/config"
+	"go.laravel.com/internal/terminal"
+	"go.laravel.com/log"
+	"go.laravel.com/routing"
+	"go.laravel.com/web"
 )
 
 func TestLocalRequestLogLinesAreShort(t *testing.T) {
@@ -139,13 +139,13 @@ func TestPackageLogLevelsFilterByCallerPackage(t *testing.T) {
 		Handler: base,
 		base:    slog.LevelWarn,
 		overrides: map[string]slog.Level{
-			"go-framework": slog.LevelDebug,
+			"go.laravel.com": slog.LevelDebug,
 		},
 	}
 	logger := slog.New(handler)
-	logger.Debug("visible from go-framework")
+	logger.Debug("visible from the framework")
 
-	if !strings.Contains(buf.String(), "visible from go-framework") {
+	if !strings.Contains(buf.String(), "visible from the framework") {
 		t.Errorf("log output = %q, want debug line from matched package", buf.String())
 	}
 

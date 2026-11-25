@@ -13,14 +13,14 @@ import (
 	"testing/synctest"
 	"time"
 
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/db/sqlite"
-	"github.com/laravel/go-framework/laraveltest"
-	"github.com/laravel/go-framework/routing"
-	"github.com/laravel/go-framework/task"
-	"github.com/laravel/go-framework/web"
+	laravel "go.laravel.com"
+	"go.laravel.com/config"
+	"go.laravel.com/db"
+	"go.laravel.com/db/sqlite"
+	"go.laravel.com/laraveltest"
+	"go.laravel.com/routing"
+	"go.laravel.com/task"
+	"go.laravel.com/web"
 )
 
 type key struct{}

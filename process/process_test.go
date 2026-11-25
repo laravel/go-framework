@@ -18,7 +18,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
-	"github.com/laravel/go-framework/process"
+	"go.laravel.com/process"
 )
 
 func runner(t *testing.T) *process.Runner {

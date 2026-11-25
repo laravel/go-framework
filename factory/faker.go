@@ -10,10 +10,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/hash"
-	"github.com/laravel/go-framework/internal/scope"
-	"github.com/laravel/go-framework/numeric"
+	"go.laravel.com/config"
+	"go.laravel.com/hash"
+	"go.laravel.com/internal/scope"
+	"go.laravel.com/numeric"
 )
 
 type fakerKey struct{}

@@ -24,11 +24,11 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/head"
-	"github.com/laravel/go-framework/session"
-	"github.com/laravel/go-framework/vite"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/config"
+	"go.laravel.com/head"
+	"go.laravel.com/session"
+	"go.laravel.com/vite"
+	"go.laravel.com/web"
 )
 
 // Middleware serves Inertia pages on the routes it runs on. Add it to the

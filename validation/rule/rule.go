@@ -19,7 +19,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/laravel/go-framework/validation"
+	"go.laravel.com/validation"
 )
 
 // check is a rule built from a test. Its name picks its message.

@@ -5,7 +5,7 @@ package viewrequest
 import (
 	"context"
 
-	"github.com/laravel/go-framework/validation"
+	"go.laravel.com/validation"
 )
 
 type key struct{}

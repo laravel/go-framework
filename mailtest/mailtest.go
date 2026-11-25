@@ -25,8 +25,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/laravel/go-framework/internal/fake"
-	"github.com/laravel/go-framework/mail"
+	"go.laravel.com/internal/fake"
+	"go.laravel.com/mail"
 )
 
 // A Fake is a mail transport that records each email in place of sending

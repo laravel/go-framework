@@ -12,7 +12,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/laravel/go-framework/console"
+	"go.laravel.com/console"
 )
 
 type vendorPublishCommand struct{ app *App }

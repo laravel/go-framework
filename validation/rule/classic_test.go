@@ -14,8 +14,8 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
-	"github.com/laravel/go-framework/validation"
-	"github.com/laravel/go-framework/validation/rule"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
 )
 
 // The fixtures in testdata hold the errors that Laravel's PHP framework

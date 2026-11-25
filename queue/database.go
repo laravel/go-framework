@@ -4,9 +4,9 @@ import (
 	"context"
 	"time"
 
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/internal/querylog"
-	"github.com/laravel/go-framework/internal/scope"
+	"go.laravel.com/db"
+	"go.laravel.com/internal/querylog"
+	"go.laravel.com/internal/scope"
 )
 
 const (

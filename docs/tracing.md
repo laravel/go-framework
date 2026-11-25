@@ -104,8 +104,8 @@ package digest
 import (
 	"context"
 
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/tracing"
+	"go.laravel.com/model"
+	"go.laravel.com/tracing"
 	"go.opentelemetry.io/otel/attribute"
 
 	"app/models"
@@ -165,7 +165,7 @@ package main
 import (
 	"log"
 
-	laravel "github.com/laravel/go-framework"
+	laravel "go.laravel.com"
 	"go.opentelemetry.io/otel/exporters/stdout/stdouttrace"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 

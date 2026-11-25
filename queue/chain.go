@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/laravel/go-framework/db"
+	"go.laravel.com/db"
 )
 
 // A Chain is a list of jobs that run one after another. Each job is

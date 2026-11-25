@@ -12,14 +12,14 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
-	"github.com/laravel/go-framework/broadcast"
-	"github.com/laravel/go-framework/broadcasttest"
-	"github.com/laravel/go-framework/internal/fake"
-	"github.com/laravel/go-framework/internal/viewset"
-	"github.com/laravel/go-framework/session"
-	"github.com/laravel/go-framework/validation"
-	"github.com/laravel/go-framework/web"
-	"github.com/laravel/go-framework/webtest"
+	"go.laravel.com/broadcast"
+	"go.laravel.com/broadcasttest"
+	"go.laravel.com/internal/fake"
+	"go.laravel.com/internal/viewset"
+	"go.laravel.com/session"
+	"go.laravel.com/validation"
+	"go.laravel.com/web"
+	"go.laravel.com/webtest"
 )
 
 func TestHeadersAndCookiesChainedOntoAnErrorAreSent(t *testing.T) {

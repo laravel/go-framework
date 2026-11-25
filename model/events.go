@@ -6,7 +6,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/laravel/go-framework/db"
+	"go.laravel.com/db"
 )
 
 // Created is the event that [Create], and the writes that insert as it

@@ -8,7 +8,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/web"
 )
 
 var identifier = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)

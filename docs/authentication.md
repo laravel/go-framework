@@ -67,7 +67,7 @@ package migrations
 import (
 	"context"
 
-	"github.com/laravel/go-framework/schema"
+	"go.laravel.com/schema"
 )
 
 func createUsersTable(ctx context.Context) error {
@@ -90,9 +90,9 @@ The `auth.Session` middleware keeps the logged-in user's ID in the session, and 
 
 ```go
 import (
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/auth"
-	"github.com/laravel/go-framework/config"
+	laravel "go.laravel.com"
+	"go.laravel.com/auth"
+	"go.laravel.com/config"
 
 	"app/models"
 )
@@ -123,8 +123,8 @@ package models
 import (
 	"context"
 
-	"github.com/laravel/go-framework/auth"
-	"github.com/laravel/go-framework/model"
+	"go.laravel.com/auth"
+	"go.laravel.com/model"
 )
 
 type Users struct {
@@ -187,10 +187,10 @@ In that handler, validate the form and pass the email and password to `auth.Atte
 package sessions
 
 import (
-	"github.com/laravel/go-framework/auth"
-	"github.com/laravel/go-framework/validation"
-	"github.com/laravel/go-framework/validation/rule"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/auth"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
+	"go.laravel.com/web"
 )
 
 type Login struct {
@@ -251,12 +251,12 @@ To log in a user without checking a password, such as immediately after registra
 package registrations
 
 import (
-	"github.com/laravel/go-framework/auth"
-	"github.com/laravel/go-framework/hash"
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/validation"
-	"github.com/laravel/go-framework/validation/rule"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/auth"
+	"go.laravel.com/hash"
+	"go.laravel.com/model"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -312,8 +312,8 @@ For example, say your `users` table has a nullable `suspended_at` column, which 
 import (
 	"log/slog"
 
-	"github.com/laravel/go-framework/auth"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/auth"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -354,8 +354,8 @@ Most pages need the user who's looking at them, to greet them by name or to show
 package dashboard
 
 import (
-	"github.com/laravel/go-framework/inertia"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/inertia"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -377,7 +377,7 @@ package dashboard
 import (
 	"context"
 
-	"github.com/laravel/go-framework/auth"
+	"go.laravel.com/auth"
 
 	"app/models"
 )
@@ -423,7 +423,7 @@ package jobs
 import (
 	"context"
 
-	"github.com/laravel/go-framework/auth"
+	"go.laravel.com/auth"
 
 	"app/models"
 	"app/posts"
@@ -452,9 +452,9 @@ The `auth.Authenticate` middleware lets only logged-in users through. Attach it 
 package routes
 
 import (
-	"github.com/laravel/go-framework/auth"
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/routing"
+	"go.laravel.com/auth"
+	"go.laravel.com/config"
+	"go.laravel.com/routing"
 
 	"app/handlers/dashboard"
 	"app/handlers/settings"
@@ -494,9 +494,9 @@ To log the user out, call `auth.Logout`. It removes the session's data, gives th
 
 ```go
 import (
-	"github.com/laravel/go-framework/auth"
-	"github.com/laravel/go-framework/inertia"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/auth"
+	"go.laravel.com/inertia"
+	"go.laravel.com/web"
 )
 
 func Destroy(r *web.Request) *web.Response {
@@ -527,11 +527,11 @@ A user who stayed logged in on a shared computer may want to log out there from 
 
 ```go
 import (
-	"github.com/laravel/go-framework/auth"
-	"github.com/laravel/go-framework/inertia"
-	"github.com/laravel/go-framework/validation"
-	"github.com/laravel/go-framework/validation/rule"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/auth"
+	"go.laravel.com/inertia"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
+	"go.laravel.com/web"
 )
 
 type LogoutOtherDevices struct {
@@ -569,12 +569,12 @@ To change the logged-in user's password, call `auth.UpdatePassword`. It hashes t
 
 ```go
 import (
-	"github.com/laravel/go-framework/auth"
-	"github.com/laravel/go-framework/hash"
-	"github.com/laravel/go-framework/inertia"
-	"github.com/laravel/go-framework/validation"
-	"github.com/laravel/go-framework/validation/rule"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/auth"
+	"go.laravel.com/hash"
+	"go.laravel.com/inertia"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
+	"go.laravel.com/web"
 )
 
 type UpdatePassword struct {
@@ -627,9 +627,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 
-	"github.com/laravel/go-framework/auth"
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/auth"
+	"go.laravel.com/model"
+	"go.laravel.com/web"
 
 	"app/models"
 )

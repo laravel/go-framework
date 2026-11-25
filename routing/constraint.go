@@ -7,7 +7,7 @@ import (
 	"regexp"
 	"slices"
 
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/web"
 )
 
 // A Constraint reports whether a route parameter's value is one the route

@@ -19,7 +19,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/laravel/go-framework/internal/scope"
+	"go.laravel.com/internal/scope"
 )
 
 // Params are the values for a route's parameters, by name. A route's

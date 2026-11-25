@@ -16,14 +16,14 @@ import (
 	"testing"
 	"time"
 
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/db/sqlite"
-	"github.com/laravel/go-framework/laraveltest"
-	"github.com/laravel/go-framework/queue"
-	"github.com/laravel/go-framework/queue/sqsqueue"
-	"github.com/laravel/go-framework/queuetest"
+	laravel "go.laravel.com"
+	"go.laravel.com/config"
+	"go.laravel.com/db"
+	"go.laravel.com/db/sqlite"
+	"go.laravel.com/laraveltest"
+	"go.laravel.com/queue"
+	"go.laravel.com/queue/sqsqueue"
+	"go.laravel.com/queuetest"
 )
 
 // creating is a driver that creates each queue before its first use,

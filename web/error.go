@@ -14,11 +14,11 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/internal/authguard"
-	"github.com/laravel/go-framework/internal/cloud"
-	"github.com/laravel/go-framework/internal/dot"
-	"github.com/laravel/go-framework/validation"
+	"go.laravel.com/config"
+	"go.laravel.com/internal/authguard"
+	"go.laravel.com/internal/cloud"
+	"go.laravel.com/internal/dot"
+	"go.laravel.com/validation"
 )
 
 // ErrShutdown is the cause of a request's context ending when the server's

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/laravel/go-framework/config"
+	"go.laravel.com/config"
 )
 
 func TestRootIsTheDirectoryOfTheNearestGoMod(t *testing.T) {

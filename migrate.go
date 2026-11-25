@@ -21,10 +21,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/console"
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/str"
+	"go.laravel.com/config"
+	"go.laravel.com/console"
+	"go.laravel.com/db"
+	"go.laravel.com/str"
 )
 
 // errCancelled is a command that someone declined at its prompt. It exits
@@ -457,7 +457,7 @@ const migrationsFile = `// Package migrations holds the application's database m
 // make:migration writes each one and adds it to All.
 package migrations
 
-import "github.com/laravel/go-framework/db"
+import "go.laravel.com/db"
 
 // All are the application's migrations, which migrate runs in name order.
 var All = []db.Migration{
@@ -487,7 +487,7 @@ func migrationStub(pkg, function, name, create, table string) []byte {
 		body = fmt.Sprintf("return schema.Alter(ctx, %q, func(table *schema.Blueprint) {\n})", table)
 	}
 	if body != "return nil" {
-		imports = "import (\n\"context\"\n\n\"github.com/laravel/go-framework/schema\"\n)"
+		imports = "import (\n\"context\"\n\n\"go.laravel.com/schema\"\n)"
 	}
 
 	var source bytes.Buffer

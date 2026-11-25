@@ -10,16 +10,16 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/db/sqlite"
-	"github.com/laravel/go-framework/event"
-	"github.com/laravel/go-framework/laraveltest"
-	"github.com/laravel/go-framework/queue"
-	"github.com/laravel/go-framework/queuetest"
-	"github.com/laravel/go-framework/routing"
-	"github.com/laravel/go-framework/web"
+	laravel "go.laravel.com"
+	"go.laravel.com/config"
+	"go.laravel.com/db"
+	"go.laravel.com/db/sqlite"
+	"go.laravel.com/event"
+	"go.laravel.com/laraveltest"
+	"go.laravel.com/queue"
+	"go.laravel.com/queuetest"
+	"go.laravel.com/routing"
+	"go.laravel.com/web"
 )
 
 // receiptJob is the job of a queued listener of orderPlaced. Names that
@@ -219,7 +219,7 @@ func TestTheWorkersQueueEventsReachTheApplicationsListeners(t *testing.T) {
 		}
 		client.Command("queue:work --queue=emails --stop-when-empty").AssertSuccessful()
 
-		name := "github.com/laravel/go-framework_test.receiptJob"
+		name := "go.laravel.com_test.receiptJob"
 		want := []string{
 			"receipt 3 for Taylor", "processed " + name + " on emails: " + queue.Succeeded.String(),
 			"receipt 3 for Failing", "failed: the mail server is down", "job failed: the mail server is down", "processed " + name + " on emails: " + queue.Failed.String(),

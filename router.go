@@ -8,10 +8,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/routing"
-	"github.com/laravel/go-framework/web"
-	"github.com/laravel/go-framework/workflow"
+	"go.laravel.com/config"
+	"go.laravel.com/routing"
+	"go.laravel.com/web"
+	"go.laravel.com/workflow"
 )
 
 // newRouter returns the application's router: the web, API, and bare

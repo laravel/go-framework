@@ -20,8 +20,8 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/laravel/go-framework/internal/dot"
-	"github.com/laravel/go-framework/validation"
+	"go.laravel.com/internal/dot"
+	"go.laravel.com/validation"
 )
 
 const (

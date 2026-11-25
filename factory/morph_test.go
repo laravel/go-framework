@@ -5,9 +5,9 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/factory"
-	"github.com/laravel/go-framework/model"
+	"go.laravel.com/db"
+	"go.laravel.com/factory"
+	"go.laravel.com/model"
 )
 
 type Notable interface{ notable() }

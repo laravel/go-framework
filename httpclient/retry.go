@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/laravel/go-framework/internal/scope"
+	"go.laravel.com/internal/scope"
 )
 
 // retry is how often a client tries a request, and how long it waits

@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/laravel/go-framework/str"
+	"go.laravel.com/str"
 )
 
 // The hidden context values that carry what Laravel Cloud ties a queued

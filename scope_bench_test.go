@@ -4,15 +4,15 @@ import (
 	"context"
 	"testing"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/db/sqlite"
-	"github.com/laravel/go-framework/laraveltest"
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/routing"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/config"
+	"go.laravel.com/db"
+	"go.laravel.com/db/sqlite"
+	"go.laravel.com/laraveltest"
+	"go.laravel.com/model"
+	"go.laravel.com/routing"
+	"go.laravel.com/web"
 
-	laravel "github.com/laravel/go-framework"
+	laravel "go.laravel.com"
 )
 
 var sink *config.Config

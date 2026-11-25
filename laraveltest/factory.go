@@ -7,12 +7,12 @@ import (
 	"testing"
 	"time"
 
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/date"
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/factory"
-	"github.com/laravel/go-framework/hash"
-	"github.com/laravel/go-framework/model"
+	laravel "go.laravel.com"
+	"go.laravel.com/date"
+	"go.laravel.com/db"
+	"go.laravel.com/factory"
+	"go.laravel.com/hash"
+	"go.laravel.com/model"
 )
 
 // Create inserts a model that the factory builds, with each of states

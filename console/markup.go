@@ -7,7 +7,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/laravel/go-framework/internal/terminal"
+	"go.laravel.com/internal/terminal"
 )
 
 // Markup writes text to standard output, styled by its tags, and a newline.

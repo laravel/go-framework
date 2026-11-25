@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/laravel/go-framework/crypt"
+	"go.laravel.com/crypt"
 )
 
 func TestEncryptedReadsLaravelClassicsCiphertextAndReportsAPreviousKey(t *testing.T) {

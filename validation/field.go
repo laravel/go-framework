@@ -8,7 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/laravel/go-framework/numeric"
+	"go.laravel.com/numeric"
 )
 
 // A Kind is what a field holds, which decides how size rules measure it:

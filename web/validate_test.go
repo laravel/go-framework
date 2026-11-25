@@ -7,10 +7,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/laravel/go-framework/validation"
-	"github.com/laravel/go-framework/validation/rule"
-	"github.com/laravel/go-framework/web"
-	"github.com/laravel/go-framework/webtest"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
+	"go.laravel.com/web"
+	"go.laravel.com/webtest"
 )
 
 type updateProfile struct {

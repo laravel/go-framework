@@ -4,8 +4,8 @@ import (
 	"context"
 	"time"
 
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/internal/scope"
+	"go.laravel.com/db"
+	"go.laravel.com/internal/scope"
 )
 
 // DatabaseStore keeps sessions in a database table with Laravel's columns:

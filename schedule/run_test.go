@@ -11,9 +11,9 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/laravel/go-framework/cache"
-	"github.com/laravel/go-framework/event"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/cache"
+	"go.laravel.com/event"
+	"go.laravel.com/web"
 )
 
 // recorder collects what the tasks did, in order.

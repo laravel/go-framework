@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/web"
 )
 
 // defaultTimeout is how long a route may take to answer unless it or its

@@ -6,10 +6,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/routing"
-	"github.com/laravel/go-framework/web"
-	"github.com/laravel/go-framework/webtest"
+	"go.laravel.com/config"
+	"go.laravel.com/routing"
+	"go.laravel.com/web"
+	"go.laravel.com/webtest"
 )
 
 var testKey = "base64:" + base64.StdEncoding.EncodeToString([]byte(strings.Repeat("\x01", 32)))

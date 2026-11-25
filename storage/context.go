@@ -6,7 +6,7 @@ import (
 	"iter"
 	"time"
 
-	"github.com/laravel/go-framework/internal/scope"
+	"go.laravel.com/internal/scope"
 )
 
 // Put does what [Disk.Put] does, on the default disk of the

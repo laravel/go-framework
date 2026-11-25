@@ -1,6 +1,6 @@
 package middleware
 
-import "github.com/laravel/go-framework/web"
+import "go.laravel.com/web"
 
 // SecurityHeaders adds two security headers to every response:
 //

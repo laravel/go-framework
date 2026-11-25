@@ -71,7 +71,7 @@ package migrations
 import (
 	"context"
 
-	"github.com/laravel/go-framework/schema"
+	"go.laravel.com/schema"
 )
 
 func createSessionsTable(ctx context.Context) error {
@@ -94,8 +94,8 @@ You don't need to schedule a cleanup job, because Laravel automatically deletes 
 
 ```go
 import (
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/lottery"
+	"go.laravel.com/config"
+	"go.laravel.com/lottery"
 )
 
 func configure(cfg *config.Config, env *config.Env) {
@@ -125,7 +125,7 @@ package settings
 import (
 	"fmt"
 
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/web"
 )
 
 func Show(r *web.Request) *web.Response {
@@ -214,7 +214,7 @@ Sometimes you only want to store an item in the session for the next request, su
 ```go
 package posts
 
-import "github.com/laravel/go-framework/web"
+import "go.laravel.com/web"
 
 func Store(r *web.Request) *web.Response {
 	// Create the post...
@@ -284,7 +284,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/laravel/go-framework/session"
+	"go.laravel.com/session"
 )
 
 type MemcachedStore struct {

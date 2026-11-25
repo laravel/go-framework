@@ -136,8 +136,8 @@ package security
 import (
 	"crypto/rand"
 
-	"github.com/laravel/go-framework/vite"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/vite"
+	"go.laravel.com/web"
 )
 
 // ContentSecurityPolicy lets each page run only the scripts that carry

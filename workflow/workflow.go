@@ -36,9 +36,9 @@ import (
 	"log/slog"
 	"reflect"
 
-	"github.com/laravel/go-framework/internal/fake"
-	"github.com/laravel/go-framework/internal/scope"
-	"github.com/laravel/go-framework/str"
+	"go.laravel.com/internal/fake"
+	"go.laravel.com/internal/scope"
+	"go.laravel.com/str"
 )
 
 // A RunID identifies a workflow run. It is a version 7 UUID, so IDs sort in

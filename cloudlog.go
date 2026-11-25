@@ -7,10 +7,10 @@ import (
 	"log/slog"
 	"slices"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/internal/cloud"
-	"github.com/laravel/go-framework/internal/values"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/config"
+	"go.laravel.com/internal/cloud"
+	"go.laravel.com/internal/values"
+	"go.laravel.com/web"
 )
 
 // cloudLines writes the laravel-cloud-socket channel's lines to Laravel

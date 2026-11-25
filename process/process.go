@@ -36,8 +36,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/laravel/go-framework/internal/fake"
-	"github.com/laravel/go-framework/internal/scope"
+	"go.laravel.com/internal/fake"
+	"go.laravel.com/internal/scope"
 )
 
 // A Runner runs processes. The package's functions, such as [Dir] and

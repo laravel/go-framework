@@ -5,7 +5,7 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/laravel/go-framework/config"
+	"go.laravel.com/config"
 )
 
 // CreateBucket creates the bucket that cfg names, for tests against an

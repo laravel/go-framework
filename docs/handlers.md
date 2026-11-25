@@ -25,11 +25,11 @@ A handler reads what it needs from the [request](requests.md) and returns a [res
 package posts
 
 import (
-	"github.com/laravel/go-framework/inertia"
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/validation"
-	"github.com/laravel/go-framework/validation/rule"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/inertia"
+	"go.laravel.com/model"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -95,8 +95,8 @@ Once you've written a handler, point a route at it in a route file, such as `rou
 package routes
 
 import (
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/routing"
+	"go.laravel.com/config"
+	"go.laravel.com/routing"
 
 	"app/handlers/posts"
 )
@@ -113,7 +113,7 @@ A route's name lets the rest of your application link to it without repeating it
 Some handlers should only run for certain users, such as a handler that creates posts, which only logged-in users should reach. To check the request before the handler runs, attach a [middleware](middleware.md#assigning-middleware-to-routes) to the handler's route. For example, `auth.Authenticate` redirects guests to your login page:
 
 ```go
-import "github.com/laravel/go-framework/auth"
+import "go.laravel.com/auth"
 
 route.Post("/posts", posts.Store).Name("posts.store").Middleware(auth.Authenticate{})
 ```
@@ -143,11 +143,11 @@ Laravel reads the request's body before your handler runs, so a body that's malf
 package profile
 
 import (
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/validation"
-	"github.com/laravel/go-framework/validation/rule"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/db"
+	"go.laravel.com/model"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -189,7 +189,7 @@ Many handlers need something that lives longer than a request, such as a payment
 package invoices
 
 import (
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/web"
 
 	"app/services"
 )
@@ -219,8 +219,8 @@ Much of Go's ecosystem is written for `net/http`, and many libraries give you an
 import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/routing"
+	"go.laravel.com/config"
+	"go.laravel.com/routing"
 )
 
 func Web(route *routing.Router, cfg *config.Config) {

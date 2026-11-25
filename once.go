@@ -3,7 +3,7 @@ package laravel
 import (
 	"context"
 
-	"github.com/laravel/go-framework/internal/scope"
+	"go.laravel.com/internal/scope"
 )
 
 // onceID names one function that Once or OnceFor returns. It isn't empty,

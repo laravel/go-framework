@@ -9,9 +9,9 @@ import (
 	"reflect"
 	"time"
 
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/internal/scope"
-	"github.com/laravel/go-framework/model"
+	"go.laravel.com/db"
+	"go.laravel.com/internal/scope"
+	"go.laravel.com/model"
 )
 
 // Users finds and updates the users that log in. [ModelUsers] keeps them in

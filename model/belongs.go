@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"reflect"
 
-	"github.com/laravel/go-framework/db"
+	"go.laravel.com/db"
 )
 
 // WhereBelongsTo keeps the models whose belongs_to or morph_to relationship

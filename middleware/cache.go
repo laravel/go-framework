@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/web"
 )
 
 // etagLimit is the largest body that gets an ETag.

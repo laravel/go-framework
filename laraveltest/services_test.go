@@ -5,14 +5,14 @@ import (
 	"strings"
 	"testing"
 
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/httpclient"
-	"github.com/laravel/go-framework/httpclienttest"
-	"github.com/laravel/go-framework/laraveltest"
-	"github.com/laravel/go-framework/queue"
-	"github.com/laravel/go-framework/routing"
-	"github.com/laravel/go-framework/web"
+	laravel "go.laravel.com"
+	"go.laravel.com/config"
+	"go.laravel.com/httpclient"
+	"go.laravel.com/httpclienttest"
+	"go.laravel.com/laraveltest"
+	"go.laravel.com/queue"
+	"go.laravel.com/routing"
+	"go.laravel.com/web"
 )
 
 // alerts posts alerts to a webhook with a client that sends with the

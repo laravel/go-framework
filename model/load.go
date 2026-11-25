@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/laravel/go-framework/db"
+	"go.laravel.com/db"
 )
 
 // loading is what a read loads into the models it returns: relationships,

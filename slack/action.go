@@ -19,10 +19,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/queue"
+	"go.laravel.com/config"
+	"go.laravel.com/queue"
 
-	"github.com/laravel/go-framework/internal/scope"
+	"go.laravel.com/internal/scope"
 )
 
 // An Action is what a [Button] or menu does when someone uses it: a type

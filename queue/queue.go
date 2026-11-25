@@ -33,10 +33,10 @@ import (
 	"slices"
 	"time"
 
-	"github.com/laravel/go-framework/cache"
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/internal/fake"
-	"github.com/laravel/go-framework/internal/scope"
+	"go.laravel.com/cache"
+	"go.laravel.com/db"
+	"go.laravel.com/internal/fake"
+	"go.laravel.com/internal/scope"
 )
 
 // Config describes the queue that [New] builds. The laravel package builds

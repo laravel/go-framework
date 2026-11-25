@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/laravel/go-framework/str"
+	"go.laravel.com/str"
 )
 
 // A Blueprint describes a table that [SchemaBuilder.Create] creates or the changes

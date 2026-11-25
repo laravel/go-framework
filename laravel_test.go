@@ -11,16 +11,16 @@ import (
 	"testing"
 	"time"
 
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/console"
-	"github.com/laravel/go-framework/crypt"
-	"github.com/laravel/go-framework/laraveltest"
-	"github.com/laravel/go-framework/middleware"
-	"github.com/laravel/go-framework/routing"
-	"github.com/laravel/go-framework/session"
-	"github.com/laravel/go-framework/urls"
-	"github.com/laravel/go-framework/web"
+	laravel "go.laravel.com"
+	"go.laravel.com/config"
+	"go.laravel.com/console"
+	"go.laravel.com/crypt"
+	"go.laravel.com/laraveltest"
+	"go.laravel.com/middleware"
+	"go.laravel.com/routing"
+	"go.laravel.com/session"
+	"go.laravel.com/urls"
+	"go.laravel.com/web"
 )
 
 func text(body string) web.Handler {

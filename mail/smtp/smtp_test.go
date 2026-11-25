@@ -12,9 +12,9 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/mail"
-	"github.com/laravel/go-framework/mail/smtp"
+	"go.laravel.com/config"
+	"go.laravel.com/mail"
+	"go.laravel.com/mail/smtp"
 )
 
 // session is what an SMTP server received in one session.

@@ -13,9 +13,9 @@ import (
 
 	"golang.org/x/net/netutil"
 
-	"github.com/laravel/go-framework/console"
-	"github.com/laravel/go-framework/crypt"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/console"
+	"go.laravel.com/crypt"
+	"go.laravel.com/web"
 )
 
 // Serve answers requests at addr, such as ":8080", as the serve command

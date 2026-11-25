@@ -38,8 +38,8 @@ package notifications
 import (
 	"fmt"
 
-	"github.com/laravel/go-framework/notification"
-	"github.com/laravel/go-framework/sms"
+	"go.laravel.com/notification"
+	"go.laravel.com/sms"
 
 	"app/mails"
 	"app/models"
@@ -75,7 +75,7 @@ package mails
 import (
 	"fmt"
 
-	"github.com/laravel/go-framework/mail"
+	"go.laravel.com/mail"
 )
 
 type InvoicePaidEmail struct {
@@ -113,8 +113,8 @@ A Slack message is a [`slack.Message`](slack.md#writing-messages) in the notific
 package notifications
 
 import (
-	"github.com/laravel/go-framework/notification"
-	"github.com/laravel/go-framework/slack"
+	"go.laravel.com/notification"
+	"go.laravel.com/slack"
 
 	"app/models"
 )
@@ -178,9 +178,9 @@ To send a notification, pass the request, the notification, and its notifiables 
 package invoices
 
 import (
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/notification"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/model"
+	"go.laravel.com/notification"
+	"go.laravel.com/web"
 
 	"app/models"
 	"app/notifications"
@@ -325,8 +325,8 @@ import (
 	"context"
 	"errors"
 
-	"github.com/laravel/go-framework/httpclient"
-	"github.com/laravel/go-framework/notification"
+	"go.laravel.com/httpclient"
+	"go.laravel.com/notification"
 )
 
 // Notifiable receives Discord notifications at a webhook URL.
@@ -390,8 +390,8 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/notificationtest"
+	"go.laravel.com/model"
+	"go.laravel.com/notificationtest"
 
 	"app/models"
 	"app/notifications"

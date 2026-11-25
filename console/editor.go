@@ -10,7 +10,7 @@ import (
 
 	"golang.org/x/term"
 
-	"github.com/laravel/go-framework/internal/terminal"
+	"go.laravel.com/internal/terminal"
 )
 
 // maxSuggestions is how many suggestions show under the answer at once.

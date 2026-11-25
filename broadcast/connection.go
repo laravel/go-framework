@@ -20,7 +20,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/laravel/go-framework/httpclient"
+	"go.laravel.com/httpclient"
 )
 
 // Reverb publishes to a [Reverb] server, or another server that speaks the

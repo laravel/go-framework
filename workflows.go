@@ -11,11 +11,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/console"
-	"github.com/laravel/go-framework/internal/scope"
-	"github.com/laravel/go-framework/internal/terminal"
-	"github.com/laravel/go-framework/workflow"
+	"go.laravel.com/config"
+	"go.laravel.com/console"
+	"go.laravel.com/internal/scope"
+	"go.laravel.com/internal/terminal"
+	"go.laravel.com/workflow"
 )
 
 // Workflows adds the package's workflow types, alongside

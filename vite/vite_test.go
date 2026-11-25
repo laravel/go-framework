@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/laravel/go-framework/vite"
+	"go.laravel.com/vite"
 )
 
 // build writes a manifest with one entry and the given modification time.

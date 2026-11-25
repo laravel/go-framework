@@ -14,9 +14,9 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/laravel/go-framework/internal/terminal"
+	"go.laravel.com/internal/terminal"
 
-	"github.com/laravel/go-framework/console"
+	"go.laravel.com/console"
 )
 
 // screen is a pseudo-terminal: the console reads keys from it and draws on

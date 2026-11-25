@@ -73,7 +73,7 @@ package tests
 import (
 	"testing"
 
-	"github.com/laravel/go-framework/laraveltest"
+	"go.laravel.com/laraveltest"
 
 	"app/bootstrap"
 )
@@ -654,7 +654,7 @@ package feature_test
 import (
 	"testing"
 
-	"github.com/laravel/go-framework/webtest"
+	"go.laravel.com/webtest"
 
 	"app/tests"
 )
@@ -777,7 +777,7 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/laravel/go-framework/db"
+	"go.laravel.com/db"
 
 	"app/tests"
 )
@@ -1056,7 +1056,7 @@ package digest
 import (
 	"context"
 
-	"github.com/laravel/go-framework/model"
+	"go.laravel.com/model"
 
 	"app/models"
 )

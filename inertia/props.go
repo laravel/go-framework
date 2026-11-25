@@ -8,7 +8,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/laravel/go-framework/broadcast"
+	"go.laravel.com/broadcast"
 )
 
 // Props are a page's props, by name. A value may be any value that encodes

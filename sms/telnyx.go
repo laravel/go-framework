@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/httpclient"
+	"go.laravel.com/config"
+	"go.laravel.com/httpclient"
 )
 
 // LogSender sends messages nowhere. It logs each message's ID, sender, and

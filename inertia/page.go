@@ -16,11 +16,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/head"
-	"github.com/laravel/go-framework/view"
-	"github.com/laravel/go-framework/vite"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/config"
+	"go.laravel.com/head"
+	"go.laravel.com/view"
+	"go.laravel.com/vite"
+	"go.laravel.com/web"
 )
 
 // Session keys, the same as Inertia's Laravel adapter uses.

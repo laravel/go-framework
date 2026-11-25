@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"reflect"
 
-	"github.com/laravel/go-framework/internal/authguard"
+	"go.laravel.com/internal/authguard"
 )
 
 // loggedIn reports whether the request has a logged-in user, without

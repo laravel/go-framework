@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"sync"
 
-	"github.com/laravel/go-framework/httpclient"
+	"go.laravel.com/httpclient"
 )
 
 // An Answer is how a fake answers a request: a [Response], a [Sequence],

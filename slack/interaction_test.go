@@ -17,16 +17,16 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/httpclienttest"
-	"github.com/laravel/go-framework/laraveltest"
-	"github.com/laravel/go-framework/notification"
-	"github.com/laravel/go-framework/queue"
-	"github.com/laravel/go-framework/queuetest"
-	"github.com/laravel/go-framework/routing"
-	"github.com/laravel/go-framework/slack"
-	"github.com/laravel/go-framework/slacktest"
+	laravel "go.laravel.com"
+	"go.laravel.com/config"
+	"go.laravel.com/httpclienttest"
+	"go.laravel.com/laraveltest"
+	"go.laravel.com/notification"
+	"go.laravel.com/queue"
+	"go.laravel.com/queuetest"
+	"go.laravel.com/routing"
+	"go.laravel.com/slack"
+	"go.laravel.com/slacktest"
 )
 
 const secret = "shh-secret"
@@ -143,7 +143,7 @@ func TestButtonsAndMenusRunTheirActionsWithTheInteraction(t *testing.T) {
 		t.Fatal(err)
 	}
 	elements := posted.Blocks[0].Elements
-	if got := elements[3]["action_id"]; got != `github.com/laravel/go-framework/slack_test.assign#{"incident":42}` {
+	if got := elements[3]["action_id"]; got != `go.laravel.com/slack_test.assign#{"incident":42}` {
 		t.Errorf("the users menu's action ID is %v, want the action's name and fields", got)
 	}
 	options := elements[2]["options"].([]any)
@@ -239,7 +239,7 @@ func TestAPackagesActionsRunWhenClicked(t *testing.T) {
 		}},
 	})
 	api := httpclienttest.New(client).Respond("hooks.slack.com/actions/*", slackAccepts)
-	button := map[string]any{"type": "button", "action_id": "github.com/laravel/go-framework/slack_test.refund#0"}
+	button := map[string]any{"type": "button", "action_id": "go.laravel.com/slack_test.refund#0"}
 
 	client.Do(signed(clicked(button, map[string]any{"value": `{"invoice":7}`}), 0, secret)).AssertOK()
 
@@ -251,7 +251,7 @@ func TestAPackagesActionsRunWhenClicked(t *testing.T) {
 func TestInteractionsSlackDidntSignJustNowAreRefused(t *testing.T) {
 	client := interactive(t)
 	api := httpclienttest.New(client).PreventStrayRequests()
-	payload := clicked(map[string]any{"type": "button", "action_id": "github.com/laravel/go-framework/slack_test.refund#0"}, map[string]any{"value": `{"invoice":1}`})
+	payload := clicked(map[string]any{"type": "button", "action_id": "go.laravel.com/slack_test.refund#0"}, map[string]any{"value": `{"invoice":1}`})
 
 	forged := signed(payload, 0, secret)
 	forged.Header.Set("X-Slack-Signature", "v0=00")
@@ -270,7 +270,7 @@ func TestAnEmptySigningSecretLetsNoRequestThrough(t *testing.T) {
 	client := laraveltest.New(t, laravel.Options{Config: cfg, SlackActions: []slack.Action{refund{}}, Routes: laravel.Routes{API: func(route *routing.Router, _ *config.Config) {
 		route.Handle("POST /slack/interactions", slack.Interactions{})
 	}}})
-	payload := clicked(map[string]any{"type": "button", "action_id": "github.com/laravel/go-framework/slack_test.refund#0"}, map[string]any{"value": `{"invoice":1}`})
+	payload := clicked(map[string]any{"type": "button", "action_id": "go.laravel.com/slack_test.refund#0"}, map[string]any{"value": `{"invoice":1}`})
 
 	client.Do(signed(payload, 0, "")).AssertStatus(http.StatusInternalServerError)
 }
@@ -281,7 +281,7 @@ func TestUnknownOrUndecodableActionsAreAnsweredAndSkipped(t *testing.T) {
 
 	for _, payload := range []map[string]any{
 		clicked(map[string]any{"type": "button", "action_id": "app/actions.Gone#0"}, map[string]any{"value": `{}`}),
-		clicked(map[string]any{"type": "button", "action_id": "github.com/laravel/go-framework/slack_test.refund#0"}, map[string]any{"value": `{"invoice":"forty-two"}`}),
+		clicked(map[string]any{"type": "button", "action_id": "go.laravel.com/slack_test.refund#0"}, map[string]any{"value": `{"invoice":"forty-two"}`}),
 	} {
 		client.Do(signed(payload, 0, secret)).AssertOK()
 	}
@@ -363,7 +363,7 @@ func TestAQueuedActionKeepsItsResponseURLEncryptedAndAWorkerRunsIt(t *testing.T)
 	client := interactive(t)
 	api := httpclienttest.New(client).Respond("hooks.slack.com/actions/*", slackAccepts)
 	jobs := queuetest.New(client)
-	button := map[string]any{"type": "button", "action_id": "github.com/laravel/go-framework/slack_test.refund#0"}
+	button := map[string]any{"type": "button", "action_id": "go.laravel.com/slack_test.refund#0"}
 
 	client.Do(signed(clicked(button, map[string]any{"value": `{"invoice":42}`}), 0, secret)).AssertOK()
 
@@ -389,7 +389,7 @@ func TestAQueuedActionKeepsItsResponseURLEncryptedAndAWorkerRunsIt(t *testing.T)
 func TestAQueuedActionRunsWithItsOwnJobOptions(t *testing.T) {
 	client := interactive(t)
 	jobs := queuetest.New(client)
-	button := map[string]any{"type": "button", "action_id": "github.com/laravel/go-framework/slack_test.escalate#0"}
+	button := map[string]any{"type": "button", "action_id": "go.laravel.com/slack_test.escalate#0"}
 
 	client.Do(signed(clicked(button, map[string]any{"value": `{"incident":7}`}), 0, secret)).AssertOK()
 

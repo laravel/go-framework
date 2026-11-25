@@ -40,8 +40,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/laravel/go-framework/crypt"
-	"github.com/laravel/go-framework/internal/querylog"
+	"go.laravel.com/crypt"
+	"go.laravel.com/internal/querylog"
 )
 
 // A Dialect is the SQL a database speaks. The query builder writes each

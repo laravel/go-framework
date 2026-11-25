@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/laravel/go-framework/event"
-	"github.com/laravel/go-framework/queue"
+	"go.laravel.com/event"
+	"go.laravel.com/queue"
 )
 
 // A Listener is one of the application's event listeners, which

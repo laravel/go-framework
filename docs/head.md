@@ -26,9 +26,9 @@ You describe metadata with a `head.Head`. Your application sets defaults for eve
 package posts
 
 import (
-	"github.com/laravel/go-framework/head"
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/head"
+	"go.laravel.com/model"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -95,8 +95,8 @@ Out of the box, Laravel adds your application's name to every page title, such a
 package bootstrap
 
 import (
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/head"
+	laravel "go.laravel.com"
+	"go.laravel.com/head"
 )
 
 func Options() laravel.Options {
@@ -165,9 +165,9 @@ When a page's metadata never changes, such as a contact page's title or a robots
 package routes
 
 import (
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/head"
-	"github.com/laravel/go-framework/routing"
+	"go.laravel.com/config"
+	"go.laravel.com/head"
+	"go.laravel.com/routing"
 
 	"app/handlers/dashboard"
 )
@@ -195,9 +195,9 @@ For example, this handler sets a post's Open Graph image from its `image_url` an
 package posts
 
 import (
-	"github.com/laravel/go-framework/head"
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/head"
+	"go.laravel.com/model"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -318,9 +318,9 @@ On paginated pages, you may add `<link rel="prev">` and `<link rel="next">` tags
 package posts
 
 import (
-	"github.com/laravel/go-framework/head"
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/head"
+	"go.laravel.com/model"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -356,10 +356,10 @@ Search engines read JSON-LD structured data to display rich results, such as a p
 package products
 
 import (
-	"github.com/laravel/go-framework/head"
-	"github.com/laravel/go-framework/head/jsonld"
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/head"
+	"go.laravel.com/head/jsonld"
+	"go.laravel.com/model"
+	"go.laravel.com/web"
 
 	"app/models"
 )

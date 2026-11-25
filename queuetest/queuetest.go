@@ -24,8 +24,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/laravel/go-framework/internal/fake"
-	"github.com/laravel/go-framework/queue"
+	"go.laravel.com/internal/fake"
+	"go.laravel.com/queue"
 )
 
 // A Fake is a fake queue: it records dispatched jobs and batches in

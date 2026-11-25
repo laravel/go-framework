@@ -6,7 +6,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/laravel/go-framework/db"
+	"go.laravel.com/db"
 )
 
 // replicated opens a connection whose writer is the MySQL server and whose

@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/laravel/go-framework/internal/terminal"
+	"go.laravel.com/internal/terminal"
 )
 
 // A Progress shows how far along a command's work is, as a bar that fills

@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/laravel/go-framework/mail"
+	"go.laravel.com/mail"
 )
 
 // A QueuedMessage is a message on a package channel on its way to the

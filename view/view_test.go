@@ -4,12 +4,12 @@ import (
 	"testing"
 	"testing/fstest"
 
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/laraveltest"
-	"github.com/laravel/go-framework/routing"
-	"github.com/laravel/go-framework/view"
-	"github.com/laravel/go-framework/web"
+	laravel "go.laravel.com"
+	"go.laravel.com/config"
+	"go.laravel.com/laraveltest"
+	"go.laravel.com/routing"
+	"go.laravel.com/view"
+	"go.laravel.com/web"
 )
 
 func TestAViewDoesntBorrowTheBlocksOfAViewItOnlyNames(t *testing.T) {

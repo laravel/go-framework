@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/laravel/go-framework/pagination"
+	"go.laravel.com/pagination"
 )
 
 // Paginate reads the page of rows that page asks for, as T, and counts

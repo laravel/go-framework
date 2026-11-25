@@ -4,8 +4,8 @@ import (
 	"context"
 	"slices"
 
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/validation"
+	"go.laravel.com/db"
+	"go.laravel.com/validation"
 )
 
 // Unique fails when a row of table already has the field's value in

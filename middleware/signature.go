@@ -4,8 +4,8 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/laravel/go-framework/urls"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/urls"
+	"go.laravel.com/web"
 )
 
 // ValidateSignature answers with a 403 unless the request's URL carries a

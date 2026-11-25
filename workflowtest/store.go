@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/laravel/go-framework/workflow"
+	"go.laravel.com/workflow"
 )
 
 // StoreContract checks that store keeps the contract of [workflow.Store]:

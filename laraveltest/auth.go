@@ -4,9 +4,9 @@ import (
 	"context"
 	"slices"
 
-	"github.com/laravel/go-framework/auth"
-	"github.com/laravel/go-framework/auth/social"
-	"github.com/laravel/go-framework/webtest"
+	"go.laravel.com/auth"
+	"go.laravel.com/auth/social"
+	"go.laravel.com/webtest"
 )
 
 // ActingAs returns a client whose requests are sent as user, logged in

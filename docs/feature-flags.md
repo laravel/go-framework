@@ -56,7 +56,7 @@ package migrations
 import (
 	"context"
 
-	"github.com/laravel/go-framework/schema"
+	"go.laravel.com/schema"
 )
 
 func createFeaturesTable(ctx context.Context) error {
@@ -91,8 +91,8 @@ package features
 import (
 	"context"
 
-	"github.com/laravel/go-framework/feature"
-	"github.com/laravel/go-framework/lottery"
+	"go.laravel.com/feature"
+	"go.laravel.com/lottery"
 
 	"app/models"
 )
@@ -149,8 +149,8 @@ package features
 import (
 	"context"
 
-	"github.com/laravel/go-framework/feature"
-	"github.com/laravel/go-framework/model"
+	"go.laravel.com/feature"
+	"go.laravel.com/model"
 
 	"app/models"
 )
@@ -219,8 +219,8 @@ In a handler, pass the logged-in user that `r.User` returns to `feature.For`, an
 package servers
 
 import (
-	"github.com/laravel/go-framework/feature"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/feature"
+	"go.laravel.com/web"
 
 	"app/features"
 	"app/handlers/servers/v1"
@@ -339,10 +339,10 @@ To restrict a route to users who have a feature, attach the `middleware.RequireF
 package routes
 
 import (
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/middleware"
-	"github.com/laravel/go-framework/routing"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/config"
+	"go.laravel.com/middleware"
+	"go.laravel.com/routing"
+	"go.laravel.com/web"
 
 	"app/features"
 	"app/handlers/servers"
@@ -530,9 +530,9 @@ package admin
 import (
 	"net/http"
 
-	"github.com/laravel/go-framework/feature"
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/feature"
+	"go.laravel.com/model"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -611,7 +611,7 @@ package feature_test
 import (
 	"testing"
 
-	"github.com/laravel/go-framework/feature"
+	"go.laravel.com/feature"
 
 	"app/features"
 	"app/tests"

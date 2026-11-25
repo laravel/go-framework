@@ -4,10 +4,10 @@ import (
 	"context"
 	"log/slog"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/internal/scope"
-	"github.com/laravel/go-framework/queue"
-	"github.com/laravel/go-framework/sms"
+	"go.laravel.com/config"
+	"go.laravel.com/internal/scope"
+	"go.laravel.com/queue"
+	"go.laravel.com/sms"
 )
 
 // newTexter returns the application's texter, with Laravel's senders and

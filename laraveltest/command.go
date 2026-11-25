@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/laravel/go-framework/console"
+	"go.laravel.com/console"
 )
 
 // A CommandOption changes how [Client.Command] runs a command, such as with

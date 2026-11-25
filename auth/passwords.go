@@ -4,12 +4,12 @@ import (
 	"context"
 	"time"
 
-	"github.com/laravel/go-framework/cache"
-	"github.com/laravel/go-framework/internal/scope"
-	"github.com/laravel/go-framework/mail"
-	"github.com/laravel/go-framework/urls"
-	"github.com/laravel/go-framework/validation"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/cache"
+	"go.laravel.com/internal/scope"
+	"go.laravel.com/mail"
+	"go.laravel.com/urls"
+	"go.laravel.com/validation"
+	"go.laravel.com/web"
 )
 
 const (

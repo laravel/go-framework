@@ -20,8 +20,8 @@ Laravel includes a variety of string helpers in the `str` package for common tas
 
 ```go
 import (
-	"github.com/laravel/go-framework/number"
-	"github.com/laravel/go-framework/str"
+	"go.laravel.com/number"
+	"go.laravel.com/str"
 )
 
 slug := str.Slug("My First Post")                                      // my-first-post

@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/laravel/go-framework/internal/dot"
+	"go.laravel.com/internal/dot"
 )
 
 // A group is the rules that one struct's Rules method gives a pattern.

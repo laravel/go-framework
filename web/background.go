@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 
-	"github.com/laravel/go-framework/db"
+	"go.laravel.com/db"
 )
 
 // Background runs work in a goroutine of its own, so the response doesn't

@@ -8,10 +8,10 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/internal/views"
-	"github.com/laravel/go-framework/internal/viewset"
-	"github.com/laravel/go-framework/view"
+	"go.laravel.com/config"
+	"go.laravel.com/internal/views"
+	"go.laravel.com/internal/viewset"
+	"go.laravel.com/view"
 )
 
 // viewNamespaces returns the views of Laravel and its packages, by

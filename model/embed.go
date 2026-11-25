@@ -8,7 +8,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/laravel/go-framework/db"
+	"go.laravel.com/db"
 )
 
 // An embed is a field tagged db:",embed", whose value spans several

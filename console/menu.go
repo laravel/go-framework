@@ -9,7 +9,7 @@ import (
 
 	"golang.org/x/term"
 
-	"github.com/laravel/go-framework/internal/terminal"
+	"go.laravel.com/internal/terminal"
 )
 
 // interrupted is Ctrl+C pressed while a menu has the terminal, which then

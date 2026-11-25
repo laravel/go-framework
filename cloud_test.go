@@ -14,16 +14,16 @@ import (
 	"testing"
 	"time"
 
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/console"
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/db/sqlite"
-	"github.com/laravel/go-framework/laraveltest"
-	"github.com/laravel/go-framework/queue"
-	"github.com/laravel/go-framework/routing"
-	"github.com/laravel/go-framework/schedule"
-	"github.com/laravel/go-framework/web"
+	laravel "go.laravel.com"
+	"go.laravel.com/config"
+	"go.laravel.com/console"
+	"go.laravel.com/db"
+	"go.laravel.com/db/sqlite"
+	"go.laravel.com/laraveltest"
+	"go.laravel.com/queue"
+	"go.laravel.com/routing"
+	"go.laravel.com/schedule"
+	"go.laravel.com/web"
 )
 
 // fakeCloud listens where Laravel Cloud's socket would, and returns its
@@ -218,11 +218,11 @@ func TestErrorsReachLaravelCloudInsteadOfTheLogs(t *testing.T) {
 
 		event := nextEvent(t, events)
 		execution := event["execution_context"].(map[string]any)
-		if event["execution_type"] != "job" || event["message"] != errImport.Error() || execution["name"] != "github.com/laravel/go-framework_test.importJob" {
+		if event["execution_type"] != "job" || event["message"] != errImport.Error() || execution["name"] != "go.laravel.com_test.importJob" {
 			t.Errorf("Laravel Cloud received %v, want the import job's failure", event)
 		}
 		if trace := mustJSON(t, event["trace"]); !strings.Contains(trace, `[{"file":"cloud_test.go","line":`) ||
-			!strings.Contains(trace, `{"class":"github.com/laravel/go-framework_test.importJob","function":"Handle","type":"."}`) {
+			!strings.Contains(trace, `{"class":"go.laravel.com_test.importJob","function":"Handle","type":"."}`) {
 			t.Errorf("the job's trace is %s, want its Handle method's line, labeled Handle, since its error holds no line", trace)
 		}
 		if event["trace_id"] != "0197d1b0-7e5c-7a1f-9c43-2b6f0e8d4a11" {

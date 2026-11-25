@@ -4,7 +4,7 @@ import (
 	"context"
 	"sync"
 
-	"github.com/laravel/go-framework/internal/scope"
+	"go.laravel.com/internal/scope"
 )
 
 // Memos holds the values that memoized caches, from [Cache.Memo], read in

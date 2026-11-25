@@ -57,7 +57,7 @@ package listeners
 import (
 	"context"
 
-	"github.com/laravel/go-framework/mail"
+	"go.laravel.com/mail"
 
 	"app/events"
 	"app/mails"
@@ -81,7 +81,7 @@ A listener runs only once you register it. New applications list their listeners
 // listeners/listeners.go
 package listeners
 
-import laravel "github.com/laravel/go-framework"
+import laravel "go.laravel.com"
 
 var All = []laravel.Listener{
 	laravel.Listen(SendReceipt),
@@ -103,7 +103,7 @@ package listeners
 import (
 	"context"
 
-	"github.com/laravel/go-framework/db"
+	"go.laravel.com/db"
 )
 
 type Auditable interface {
@@ -144,8 +144,8 @@ package store
 import (
 	"context"
 
-	"github.com/laravel/go-framework/event"
-	"github.com/laravel/go-framework/model"
+	"go.laravel.com/event"
+	"go.laravel.com/model"
 
 	"app/events"
 	"app/models"
@@ -219,7 +219,7 @@ package listeners
 import (
 	"context"
 
-	"github.com/laravel/go-framework/mail"
+	"go.laravel.com/mail"
 
 	"app/events"
 	"app/mails"
@@ -300,8 +300,8 @@ import (
 	"context"
 	"log/slog"
 
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/queue"
+	"go.laravel.com/model"
+	"go.laravel.com/queue"
 
 	"app/events"
 	"app/models"
@@ -351,9 +351,9 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/laravel/go-framework/mail"
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/queue"
+	"go.laravel.com/mail"
+	"go.laravel.com/model"
+	"go.laravel.com/queue"
 
 	"app/mails"
 	"app/models"
@@ -398,9 +398,9 @@ package store
 import (
 	"context"
 
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/event"
-	"github.com/laravel/go-framework/model"
+	"go.laravel.com/db"
+	"go.laravel.com/event"
+	"go.laravel.com/model"
 
 	"app/events"
 	"app/models"
@@ -445,7 +445,7 @@ package listeners
 import (
 	"context"
 
-	"github.com/laravel/go-framework/model"
+	"go.laravel.com/model"
 
 	"app/events"
 	"app/models"
@@ -489,7 +489,7 @@ package feature_test
 import (
 	"testing"
 
-	"github.com/laravel/go-framework/eventtest"
+	"go.laravel.com/eventtest"
 
 	"app/database/factories"
 	"app/events"

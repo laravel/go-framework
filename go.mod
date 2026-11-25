@@ -1,4 +1,4 @@
-module github.com/laravel/go-framework
+module go.laravel.com
 
 go 1.27
 

@@ -5,10 +5,10 @@ import (
 	"strings"
 	"testing"
 
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/laraveltest"
-	"github.com/laravel/go-framework/mail"
-	"github.com/laravel/go-framework/mailtest"
+	laravel "go.laravel.com"
+	"go.laravel.com/laraveltest"
+	"go.laravel.com/mail"
+	"go.laravel.com/mailtest"
 )
 
 // recorder is a testing.TB that keeps the failures reported to it.

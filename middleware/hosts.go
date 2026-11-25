@@ -6,8 +6,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/config"
+	"go.laravel.com/web"
 )
 
 // TrustHosts rejects a request whose Host header names a host the

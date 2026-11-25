@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/laravel/go-framework/crypt"
-	"github.com/laravel/go-framework/db"
+	"go.laravel.com/crypt"
+	"go.laravel.com/db"
 )
 
 func vaults(t *testing.T, conn *db.DB) {

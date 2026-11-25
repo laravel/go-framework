@@ -33,8 +33,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/laravel/go-framework/internal/fake"
-	"github.com/laravel/go-framework/workflow"
+	"go.laravel.com/internal/fake"
+	"go.laravel.com/workflow"
 )
 
 // A Fake holds the runs an application started, in place of saving and

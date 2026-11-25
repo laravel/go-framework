@@ -19,14 +19,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/laravel/go-framework/cache"
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/console"
-	"github.com/laravel/go-framework/crypt"
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/db/sqlite"
-	"github.com/laravel/go-framework/routing"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/cache"
+	"go.laravel.com/config"
+	"go.laravel.com/console"
+	"go.laravel.com/crypt"
+	"go.laravel.com/db"
+	"go.laravel.com/db/sqlite"
+	"go.laravel.com/routing"
+	"go.laravel.com/web"
 )
 
 func show(*web.Request) *web.Response {
@@ -85,11 +85,11 @@ func TestRouteListPrintsATable(t *testing.T) {
 	want := "" +
 		"Method    URI                                   Name            Handler\n" +
 		"GET|HEAD  /up                                                   health check\n" +
-		"GET|HEAD  /users/{user}                         users.show      go-framework.show\n" +
-		"POST      /api/orders                                           go-framework.show\n" +
-		"ANY       /api/{fallback...}                                    go-framework.notFound\n" +
-		"ANY       /storage/private/local/{fallback...}  storage.local   go-framework.mountedDisk.serve\n" +
-		"ANY       /storage/{fallback...}                storage.public  go-framework.mountedDisk.serve\n"
+		"GET|HEAD  /users/{user}                         users.show      go.laravel.com.show\n" +
+		"POST      /api/orders                                           go.laravel.com.show\n" +
+		"ANY       /api/{fallback...}                                    go.laravel.com.notFound\n" +
+		"ANY       /storage/private/local/{fallback...}  storage.local   go.laravel.com.mountedDisk.serve\n" +
+		"ANY       /storage/{fallback...}                storage.public  go.laravel.com.mountedDisk.serve\n"
 	if stdout != want {
 		t.Errorf("route:list printed:\n%s\nwant:\n%s", stdout, want)
 	}
@@ -103,8 +103,8 @@ func TestRouteListFiltersAndPrintsJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	want := `[{"domain":"","methods":["POST"],"uri":"/api/orders","name":"","handler":"github.com/laravel/go-framework.show","middleware":[]},` +
-		`{"domain":"","methods":[],"uri":"/api/{fallback...}","name":"","handler":"github.com/laravel/go-framework.notFound","middleware":[]}]` + "\n"
+	want := `[{"domain":"","methods":["POST"],"uri":"/api/orders","name":"","handler":"go.laravel.com.show","middleware":[]},` +
+		`{"domain":"","methods":[],"uri":"/api/{fallback...}","name":"","handler":"go.laravel.com.notFound","middleware":[]}]` + "\n"
 	if stdout != want {
 		t.Errorf("route:list --json printed %s, want %s", stdout, want)
 	}
@@ -130,7 +130,7 @@ func TestRouteListShowsEachRoutesMiddleware(t *testing.T) {
 
 	want := "" +
 		"Method    URI            Name        Handler\n" +
-		"GET|HEAD  /users/{user}  users.show  go-framework.show\n" +
+		"GET|HEAD  /users/{user}  users.show  go.laravel.com.show\n" +
 		"                                     ⇂ middleware.EncryptCookies\n" +
 		"                                     ⇂ middleware.StartSession\n" +
 		"                                     ⇂ middleware.ValidateCSRFToken\n"
@@ -139,8 +139,8 @@ func TestRouteListShowsEachRoutesMiddleware(t *testing.T) {
 	}
 
 	stdout, _, err = runCommand(t, app, "route:list", "--json", "--name=users")
-	want = `"middleware":["github.com/laravel/go-framework/middleware.EncryptCookies",` +
-		`"github.com/laravel/go-framework/middleware.StartSession","github.com/laravel/go-framework/middleware.ValidateCSRFToken"]`
+	want = `"middleware":["go.laravel.com/middleware.EncryptCookies",` +
+		`"go.laravel.com/middleware.StartSession","go.laravel.com/middleware.ValidateCSRFToken"]`
 	if err != nil || !strings.Contains(stdout, want) {
 		t.Errorf("route:list --json printed %s with error %v, want it to contain %s", stdout, err, want)
 	}
@@ -167,7 +167,7 @@ func TestRouteListNamesGenericMiddlewareByTheirLastElements(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "⇂ go-framework.gate[config.Config]\n"; !strings.HasSuffix(stdout, want) {
+	if want := "⇂ go.laravel.com.gate[config.Config]\n"; !strings.HasSuffix(stdout, want) {
 		t.Errorf("route:list -v printed:\n%s\nwant it to end with %q", stdout, want)
 	}
 }
@@ -1146,7 +1146,7 @@ func TestRouteListShowsMoreAtEachVerbosity(t *testing.T) {
 	stdout, _, err := runCommand(t, app, "route:list", "-v", "--name=users")
 	want := "" +
 		"Method    URI            Name        Handler\n" +
-		"GET|HEAD  /users/{user}  users.show  go-framework.show\n" +
+		"GET|HEAD  /users/{user}  users.show  go.laravel.com.show\n" +
 		"                                     ⇂ middleware.EncryptCookies\n" +
 		"                                     ⇂ middleware.StartSession\n" +
 		"                                     ⇂ middleware.ValidateCSRFToken\n"
@@ -1157,10 +1157,10 @@ func TestRouteListShowsMoreAtEachVerbosity(t *testing.T) {
 	stdout, _, err = runCommand(t, app, "route:list", "-vv", "--name=users")
 	want = "" +
 		"Method    URI            Name        Handler\n" +
-		"GET|HEAD  /users/{user}  users.show  github.com/laravel/go-framework.show\n" +
-		"                                     ⇂ github.com/laravel/go-framework/middleware.EncryptCookies\n" +
-		"                                     ⇂ github.com/laravel/go-framework/middleware.StartSession\n" +
-		"                                     ⇂ github.com/laravel/go-framework/middleware.ValidateCSRFToken\n"
+		"GET|HEAD  /users/{user}  users.show  go.laravel.com.show\n" +
+		"                                     ⇂ go.laravel.com/middleware.EncryptCookies\n" +
+		"                                     ⇂ go.laravel.com/middleware.StartSession\n" +
+		"                                     ⇂ go.laravel.com/middleware.ValidateCSRFToken\n"
 	if err != nil || stdout != want {
 		t.Errorf("route:list -vv printed:\n%s\nwith error %v, want:\n%s", stdout, err, want)
 	}

@@ -3,7 +3,7 @@ package notification
 import (
 	"context"
 
-	"github.com/laravel/go-framework/mail"
+	"go.laravel.com/mail"
 )
 
 const mailChannel = "mail"

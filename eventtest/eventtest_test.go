@@ -7,10 +7,10 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/event"
-	"github.com/laravel/go-framework/eventtest"
-	"github.com/laravel/go-framework/laraveltest"
+	laravel "go.laravel.com"
+	"go.laravel.com/event"
+	"go.laravel.com/eventtest"
+	"go.laravel.com/laraveltest"
 )
 
 type orderPlaced struct{ Total int }

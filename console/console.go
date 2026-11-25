@@ -27,7 +27,7 @@ import (
 	"os"
 	"sync/atomic"
 
-	"github.com/laravel/go-framework/internal/terminal"
+	"go.laravel.com/internal/terminal"
 )
 
 // Verbosity says which of a command's output shows.

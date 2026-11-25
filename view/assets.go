@@ -6,11 +6,11 @@ import (
 	"html/template"
 	"strings"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/internal/reload"
-	"github.com/laravel/go-framework/internal/scope"
-	"github.com/laravel/go-framework/urls"
-	"github.com/laravel/go-framework/vite"
+	"go.laravel.com/config"
+	"go.laravel.com/internal/reload"
+	"go.laravel.com/internal/scope"
+	"go.laravel.com/urls"
+	"go.laravel.com/vite"
 )
 
 // VendorAsset returns the URL of a file that a package serves, such as its

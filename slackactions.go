@@ -3,9 +3,9 @@ package laravel
 import (
 	"context"
 
-	"github.com/laravel/go-framework/internal/scope"
-	"github.com/laravel/go-framework/queue"
-	"github.com/laravel/go-framework/slack"
+	"go.laravel.com/internal/scope"
+	"go.laravel.com/queue"
+	"go.laravel.com/slack"
 )
 
 // queueSlackAction dispatches a job that runs a Slack action, encrypted

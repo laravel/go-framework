@@ -13,9 +13,9 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/console"
-	"github.com/laravel/go-framework/schedule"
+	"go.laravel.com/config"
+	"go.laravel.com/console"
+	"go.laravel.com/schedule"
 )
 
 type reportsPackage struct{}

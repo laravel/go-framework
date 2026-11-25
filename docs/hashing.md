@@ -38,11 +38,11 @@ You may hash a password by calling `hash.Make` with the context and the password
 package registrations
 
 import (
-	"github.com/laravel/go-framework/hash"
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/validation"
-	"github.com/laravel/go-framework/validation/rule"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/hash"
+	"go.laravel.com/model"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -114,7 +114,7 @@ The `json:"-"` tag keeps the hash out of every Inertia page and JSON response th
 `hash.Check` verifies that a plain-text password, such as the one from your form, matches the user's stored hash. It returns `false` for a wrong password, and for a hash it can't read:
 
 ```go
-import "github.com/laravel/go-framework/hash"
+import "go.laravel.com/hash"
 
 if hash.Check(form.Password, user.Password) {
 	// The passwords match...
@@ -130,10 +130,10 @@ When you raise `BCRYPT_ROUNDS`, the hashes already in your database keep their o
 
 ```go
 import (
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/hash"
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/db"
+	"go.laravel.com/hash"
+	"go.laravel.com/model"
+	"go.laravel.com/web"
 )
 
 if hash.Check(form.Password, user.Password) {

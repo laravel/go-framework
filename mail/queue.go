@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/httpclient"
+	"go.laravel.com/db"
+	"go.laravel.com/httpclient"
 )
 
 // A QueuedEmail is a rendered email on its way to the queue, and where it

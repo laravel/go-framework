@@ -24,7 +24,7 @@ To retrieve a cookie from an incoming request, call `Cookie` on the request. It 
 ```go
 package settings
 
-import "github.com/laravel/go-framework/web"
+import "go.laravel.com/web"
 
 func Show(r *web.Request) *web.Response {
 	theme := "light"
@@ -47,8 +47,8 @@ To attach a cookie to an outgoing response, call `WithCookie`. The `cookie.New` 
 package settings
 
 import (
-	"github.com/laravel/go-framework/cookie"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/cookie"
+	"go.laravel.com/web"
 )
 
 func Update(r *web.Request) *web.Response {
@@ -78,8 +78,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/laravel/go-framework/cookie"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/cookie"
+	"go.laravel.com/web"
 )
 
 func Update(r *web.Request) *web.Response {
@@ -141,9 +141,9 @@ Sometimes JavaScript or another application needs to read a cookie, such as a sc
 
 ```go
 import (
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/middleware"
+	laravel "go.laravel.com"
+	"go.laravel.com/config"
+	"go.laravel.com/middleware"
 )
 
 Middleware: func(m *laravel.Middleware, cfg *config.Config) {

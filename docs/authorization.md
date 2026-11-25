@@ -40,7 +40,7 @@ For example, suppose each `Post` model stores the `UserID` of its author. This p
 package policies
 
 import (
-	"github.com/laravel/go-framework/auth"
+	"go.laravel.com/auth"
 
 	"app/models"
 )
@@ -138,7 +138,7 @@ Abilities that don't involve a specific model, such as viewing an admin dashboar
 package policies
 
 import (
-	"github.com/laravel/go-framework/auth"
+	"go.laravel.com/auth"
 
 	"app/models"
 )
@@ -215,8 +215,8 @@ package policies
 import (
 	"context"
 
-	"github.com/laravel/go-framework/auth"
-	"github.com/laravel/go-framework/model"
+	"go.laravel.com/auth"
+	"go.laravel.com/model"
 
 	"app/models"
 )
@@ -254,10 +254,10 @@ In this example, the handlers find the post with [`model.FromRoute`](models.md#f
 package posts
 
 import (
-	"github.com/laravel/go-framework/auth"
-	"github.com/laravel/go-framework/inertia"
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/auth"
+	"go.laravel.com/inertia"
+	"go.laravel.com/model"
+	"go.laravel.com/web"
 
 	"app/models"
 	"app/policies"
@@ -337,11 +337,11 @@ A [form type](validation.md#authorizing-the-request) can authorize the incoming 
 package posts
 
 import (
-	"github.com/laravel/go-framework/auth"
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/validation"
-	"github.com/laravel/go-framework/validation/rule"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/auth"
+	"go.laravel.com/model"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
+	"go.laravel.com/web"
 
 	"app/models"
 	"app/policies"
@@ -498,7 +498,7 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/laravel/go-framework/model"
+	"go.laravel.com/model"
 
 	"app/database/factories"
 	"app/models"

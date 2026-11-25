@@ -38,9 +38,9 @@ When someone visits a page in your application or submits a form, Laravel looks 
 package routes
 
 import (
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/routing"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/config"
+	"go.laravel.com/routing"
+	"go.laravel.com/web"
 )
 
 func Web(route *routing.Router, cfg *config.Config) {
@@ -54,8 +54,8 @@ Function literals are handy for a quick page, but as your application grows, a r
 
 ```go
 import (
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/routing"
+	"go.laravel.com/config"
+	"go.laravel.com/routing"
 
 	"app/handlers/users"
 )
@@ -76,7 +76,7 @@ Your routes live in two functions in the `routes` package, `Web` and `API`. Your
 package bootstrap
 
 import (
-	laravel "github.com/laravel/go-framework"
+	laravel "go.laravel.com"
 
 	"app/routes"
 )
@@ -125,8 +125,8 @@ Routes: laravel.Routes{
 package routes
 
 import (
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/routing"
+	"go.laravel.com/config"
+	"go.laravel.com/routing"
 
 	"app/handlers/webhooks"
 	"app/stripe"
@@ -239,7 +239,7 @@ package comments
 import (
 	"fmt"
 
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/web"
 )
 
 func Show(r *web.Request) *web.Response {
@@ -292,7 +292,7 @@ func Show(r *web.Request) *web.Response {
 A parameter matches any text in its segment, but many routes only make sense for some values. For example, a user's ID is a number, so `/users/taylor` should be a `404` rather than reach your handler. Chain `Where` onto the route with the parameter's name and a constraint from the `routing` package:
 
 ```go
-import "github.com/laravel/go-framework/routing"
+import "go.laravel.com/routing"
 
 route.Get("/users/{user}", users.Show).Where("user", routing.Number)
 ```
@@ -340,8 +340,8 @@ When a parameter holds a [model](models.md)'s ID, such as the post's ID in `/pos
 package posts
 
 import (
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/model"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -371,8 +371,8 @@ In a handler or middleware, pass the name and the route's parameters to `urls.Ro
 
 ```go
 import (
-	"github.com/laravel/go-framework/urls"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/urls"
+	"go.laravel.com/web"
 )
 
 link, err := urls.Route(r, "users.show", "user", 7) // http://localhost/users/7
@@ -411,7 +411,7 @@ To learn more about generating URLs, including adding query strings and creating
 Routes often share a prefix, middleware, or a domain. For example, every route in an admin area may start with `/admin` and need a signed-in user. Rather than repeat those settings on each route, ask the router for another router that has them. `Prefix`, `Name`, `Middleware`, and `Domain` each return a new router that registers routes into the same application, so you may keep a group of routes in a variable. Here, [`auth.Authenticate`](authentication.md#protecting-routes) sends visitors who haven't signed in to the login page:
 
 ```go
-import "github.com/laravel/go-framework/auth"
+import "go.laravel.com/auth"
 
 admin := route.Prefix("/admin").Middleware(auth.Authenticate{})
 
@@ -530,7 +530,7 @@ To learn more, check out the URL generation guide's section on [domain parameter
 `WithHead` gives a route or a group its [head metadata](head.md#metadata-for-routes), such as a page title or a robots rule. For example, search engines shouldn't index an admin area, and its dashboard needs a title:
 
 ```go
-import "github.com/laravel/go-framework/head"
+import "go.laravel.com/head"
 
 admin := route.Prefix("/admin").WithHead(head.Head{Robots: "noindex, nofollow"})
 
@@ -546,7 +546,7 @@ Most applications have models that need the same set of create, read, update, an
 
 ```go
 import (
-	"github.com/laravel/go-framework/routing"
+	"go.laravel.com/routing"
 
 	"app/handlers/photos"
 )
@@ -752,7 +752,7 @@ A server that accepts request bodies of any size lets one client fill its memory
 The defaults suit most routes, but some routes need more room, such as a video upload. Call `Limits` on that route to raise its limit, and the rest of your application keeps the defaults:
 
 ```go
-import "github.com/laravel/go-framework/web"
+import "go.laravel.com/web"
 
 route.Post("/videos", videos.Store).Limits(web.Limits{Uploads: 512 << 20})
 ```
@@ -790,9 +790,9 @@ To change who may call your application, replace the middleware in the `Middlewa
 import (
 	"time"
 
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/middleware"
+	laravel "go.laravel.com"
+	"go.laravel.com/config"
+	"go.laravel.com/middleware"
 )
 
 Middleware: func(m *laravel.Middleware, cfg *config.Config) {

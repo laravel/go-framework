@@ -5,9 +5,9 @@ import (
 	"net/http"
 	"reflect"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/feature"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/config"
+	"go.laravel.com/feature"
+	"go.laravel.com/web"
 )
 
 // RequireFeature keeps requests out of the routes it runs on unless
