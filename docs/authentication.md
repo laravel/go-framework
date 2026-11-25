@@ -102,14 +102,14 @@ Middleware: func(m *laravel.Middleware, cfg *config.Config) {
 },
 ```
 
-The type parameter names your user type. Without other settings, `auth.Session` finds users in that model's table, and users log in with their email address. To log them in by another column, such as a username, set `Username`: `auth.Session[models.User]{Username: "username"}`. If you need to keep specific accounts out of your application, such as suspended users, register [your own user lookups](#finding-users-yourself).
+The type parameter names your user type. Without other settings, `auth.Session` finds users in that model's table, and users log in with their email address. To log them in by another column, such as a username, set `Username`: `auth.Session[models.User]{Username: "username"}`. If you need to keep specific accounts out of your application, such as suspended users, you may [find users yourself](#finding-users-yourself).
 
 An application has one `auth.Session` middleware, for one user type. For roles, such as administrators, store the role on your `User` and check it in an [ability](authorization.md).
 
 <a name="finding-users-yourself"></a>
 ### Finding users yourself
 
-Laravel finds the user who logs in, loads the logged-in user on each request, and stores new passwords with `auth.ModelUsers`, which reads and writes your user model's table. Sometimes you'll want a say in that, such as keeping suspended accounts from logging in at all. To do that, write a type that embeds `auth.ModelUsers` and replaces the methods you need. For example, this type in `models/users.go` leaves out users whose account is suspended:
+Laravel finds the user who logs in, loads the logged-in user on each request, and stores new passwords with `auth.ModelUsers`, which reads and writes your user model's table. If you need to customize those queries, such as to keep suspended accounts from logging in, write a type that embeds `auth.ModelUsers` and replaces the methods you need. For example, if your `users` table has a nullable `suspended_at` column, this type in `models/users.go` excludes suspended accounts:
 
 ```go
 package models
@@ -138,13 +138,13 @@ func (Users) FindForLogin(ctx context.Context, email string) (*User, error) {
 }
 ```
 
-Then register the type in `bootstrap/app.go`, with your user type in brackets:
+Then register the type in `bootstrap/app.go` with your user type as the type parameter:
 
 ```go
 Users: []laravel.UserProvider{laravel.Users[models.User](models.Users{})},
 ```
 
-Every route then finds users with your type: logins through `auth.Session`, routes that a [request guard](#authenticating-requests-without-a-session) authenticates, [password resets](passwords.md), and [email verification](verification.md). A suspended user who was logged in is logged out on their next request. If your application has more than one user type, such as customers and staff, add one entry for each type that needs its own lookups. Laravel refuses to start when two entries name the same type.
+Laravel then uses your type on every route: logins through `auth.Session`, routes authenticated by a [request guard](#authenticating-requests-without-a-session), [password resets](passwords.md), and [email verification](verification.md). A suspended user who was logged in is logged out on their next request. If your application has more than one user type, such as customers and staff, add one entry for each type that needs custom queries. Laravel refuses to start when two entries name the same type.
 
 <a name="naming-pages"></a>
 ### Naming pages
@@ -667,7 +667,7 @@ func Me(r *web.Request) *web.Response {
 }
 ```
 
-A request guard needs no session, so it works on routes in the `api` group. Because there's no session there, `Attempt`, `Login`, `Logout`, and `UpdatePassword` fail on those routes. [Password resets](passwords.md) and [email verification](verification.md) work there, and find users with the type you [registered](#finding-users-yourself), or with `auth.ModelUsers` if you registered none.
+A request guard needs no session, so it works on routes in the `api` group. Because there's no session there, `Attempt`, `Login`, `Logout`, and `UpdatePassword` fail on those routes. [Password resets](passwords.md) and [email verification](verification.md) work there, and find users with the [`auth.Users` type you registered](#finding-users-yourself), or with `auth.ModelUsers` if you haven't registered one.
 
 <a name="testing"></a>
 ## Testing

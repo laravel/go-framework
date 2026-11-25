@@ -42,8 +42,8 @@ const (
 //		m.Web.Append(auth.Session[models.User]{})
 //	},
 //
-// Session finds users with the application's [Users] for U, which
-// laravel.Options.Users registers, or else [ModelUsers].
+// Session finds users with the [Users] registered for U in
+// laravel.Options.Users, or with [ModelUsers] if none is registered.
 //
 // The session holds the logged-in user's ID and a fingerprint of their
 // password hash, so changing a password logs the user out of every other

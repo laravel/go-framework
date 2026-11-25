@@ -99,16 +99,16 @@ type Options struct {
 	// Middleware changes the middleware the application runs. It receives
 	// Laravel's defaults.
 	Middleware func(m *Middleware, cfg *config.Config)
-	// Users are the application's own [auth.Users], one for each user type
-	// that needs them, such as one that leaves suspended accounts out:
+	// Users registers custom [auth.Users] implementations, one per user type
+	// that needs custom lookups, such as leaving out suspended accounts:
 	//
 	//	Users: []laravel.UserProvider{laravel.Users[models.User](models.Users{})},
 	//
-	// Every route finds and updates its users with them: logins through
-	// auth.Session, routes that auth.Via authenticates, password resets,
-	// and email verification. A user type without one uses
-	// [auth.ModelUsers]. Two for one user type stop the application from
-	// starting.
+	// Laravel uses the registered provider on every route: logins through
+	// auth.Session, routes authenticated by auth.Via, password resets, and
+	// email verification. Any user type without a registered provider uses
+	// [auth.ModelUsers]. Registering two providers for the same user type
+	// stops the application from starting.
 	Users []UserProvider
 	// Views are the application's views, the html/template files in
 	// resources/views, which the skeleton embeds as resources.Views. A
