@@ -11,6 +11,7 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"sync"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/laravel/go-framework/crypt"
 	"github.com/laravel/go-framework/hash"
 	"github.com/laravel/go-framework/internal/authguard"
+	"github.com/laravel/go-framework/internal/scope"
 	"github.com/laravel/go-framework/session"
 	"github.com/laravel/go-framework/validation"
 	"github.com/laravel/go-framework/web"
@@ -40,6 +42,9 @@ const (
 //		m.Web.Append(auth.Session[models.User]{})
 //	},
 //
+// Session finds users with the [Users] registered for U in
+// laravel.Options.Users, or with [ModelUsers] if none is registered.
+//
 // The session holds the logged-in user's ID and a fingerprint of their
 // password hash, so changing a password logs the user out of every other
 // session. A remembered user also gets an encrypted cookie that lasts 400
@@ -48,11 +53,9 @@ const (
 // Session loads the logged-in user before the handler runs, so reading the
 // user with Request.User can't fail. A failed query fails the request.
 type Session[U any] struct {
-	// Users finds the users who log in. Nil uses [ModelUsers], which finds
-	// them in U's table.
-	Users Users[U]
-	// Username is the input field and column users log in with, which a
-	// failed [Attempt] puts its error on. Empty means email.
+	// Username is the input field users log in with, which a failed
+	// [Attempt] puts its error on, and the column that [ModelUsers] finds
+	// them by. Empty means email.
 	Username string
 }
 
@@ -66,12 +69,8 @@ func (m Session[U]) Handle(r *web.Request, next web.Next) *web.Response {
 	}
 
 	username := cmp.Or(m.Username, "email")
-	users := m.Users
-	if users == nil {
-		users = ModelUsers[U]{Username: username}
-	}
 	g := &guard[U]{
-		accounts: accounts[U]{users: users, signer: encrypter.Keys(), hasher: hash.From(r)},
+		accounts: accounts[U]{users: usersOf[U](r, username), signer: encrypter.Keys(), hasher: hash.From(r)},
 		username: username,
 		session:  r.Session(),
 	}
@@ -110,11 +109,24 @@ type accounts[U any] struct {
 	hasher hash.Hasher
 }
 
+// usersOf returns the application's Users for U, or else ModelUsers that
+// finds users by the username column.
+func usersOf[U any](ctx context.Context, username string) Users[U] {
+	if app, ok := scope.Find[interface {
+		Users(user reflect.Type) (any, bool)
+	}](ctx); ok {
+		if users, ok := app.Users(reflect.TypeFor[U]()); ok {
+			return users.(Users[U])
+		}
+	}
+
+	return ModelUsers[U]{Username: username}
+}
+
 // accountsOf returns the accounts that password resets and email
-// verification use: those of the request's auth.Session, or else
-// ModelUsers with the application's keys and hasher, as an auth.Session
-// without Users has, on routes that auth.Via authenticates or that have no
-// authentication.
+// verification use: those of the request's auth.Session, or else the
+// application's Users with its keys and hasher, on routes that auth.Via
+// authenticates or that have no authentication.
 func accountsOf[U any](r *web.Request) (accounts[U], error) {
 	if g, ok := authguard.Find(r).(*guard[U]); ok && g.session != nil {
 		return g.accounts, nil
@@ -124,7 +136,7 @@ func accountsOf[U any](r *web.Request) (accounts[U], error) {
 		return accounts[U]{}, err
 	}
 
-	return accounts[U]{users: ModelUsers[U]{}, signer: encrypter.Keys(), hasher: hash.From(r)}, nil
+	return accounts[U]{users: usersOf[U](r, "email"), signer: encrypter.Keys(), hasher: hash.From(r)}, nil
 }
 
 // remembered is the remember cookie's value.

@@ -1,0 +1,40 @@
+package laravel
+
+import (
+	"fmt"
+	"reflect"
+
+	"github.com/laravel/go-framework/auth"
+)
+
+// A UserProvider pairs a user type with its [auth.Users] for
+// [Options.Users]. Build one with [Users].
+type UserProvider struct {
+	user  reflect.Type
+	users any
+}
+
+// Users builds a [UserProvider] that registers users for the user type U in
+// [Options.Users]:
+//
+//	laravel.Users[models.User](models.Users{})
+func Users[U any](users auth.Users[U]) UserProvider {
+	return UserProvider{user: reflect.TypeFor[U](), users: users}
+}
+
+// usersByType indexes each provider's users by its user type. Two providers
+// for the same user type return an error.
+func usersByType(providers []UserProvider) (map[reflect.Type]any, error) {
+	byType := make(map[reflect.Type]any, len(providers))
+	for _, provider := range providers {
+		if provider.users == nil {
+			return nil, fmt.Errorf("laravel: Options.Users has nil for %s: pass its Users, or leave it out to use auth.ModelUsers", provider.user)
+		}
+		if other, ok := byType[provider.user]; ok {
+			return nil, fmt.Errorf("laravel: Options.Users has two for %s, %T and %T: keep one", provider.user, other, provider.users)
+		}
+		byType[provider.user] = provider.users
+	}
+
+	return byType, nil
+}

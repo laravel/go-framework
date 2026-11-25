@@ -79,7 +79,8 @@ func (EnsureEmailIsVerified) Handle(r *web.Request, next web.Next) *web.Response
 // Request.User, [Can], and the other functions then return the guard's
 // user. The route needs no session, so it works on API routes, but
 // [Attempt], [Login], [Logout], and [UpdatePassword] fail there. Password
-// resets and [VerifyEmail] work there, and find users with [ModelUsers].
+// resets and [VerifyEmail] work there, and find users with the
+// application's [Users], as auth.Session does.
 func Via[U any](user func(r *web.Request) (*U, error)) web.Middleware {
 	return via[U]{user}
 }

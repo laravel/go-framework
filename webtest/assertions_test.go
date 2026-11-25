@@ -336,8 +336,9 @@ func shop(t testing.TB) *laraveltest.Client {
 	return laraveltest.New(t, laravel.Options{
 		Views:     testviews.Files,
 		ViewFuncs: testviews.Funcs,
+		Users:     []laravel.UserProvider{laravel.Users[member](members{})},
 		Middleware: func(m *laravel.Middleware, _ *config.Config) {
-			m.Web.Append(auth.Session[member]{Users: members{}})
+			m.Web.Append(auth.Session[member]{})
 		},
 		Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
 			route.Get("/profile/edit", func(*web.Request) *web.Response { return web.Text("edit") })
