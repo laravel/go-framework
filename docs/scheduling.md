@@ -57,7 +57,7 @@ func Schedule(ctx context.Context, s *schedule.Schedule) {
 <a name="scheduling-commands-and-programs"></a>
 ### Scheduling commands and programs
 
-In addition to functions, you may schedule your own [console commands](console.md#writing-commands) and other programs. `Command` runs one of your commands in a new process of your application. Write the command line as you'd type it after `go run .`. The scheduler splits the line into words the way a shell does, but it doesn't start a shell, so `$HOME` and `*` reach the command exactly as written:
+In addition to functions, you may schedule your own [console commands](console.md#writing-commands) and other programs. `Command` runs one of your commands in a new process of your application. Write the command line as you'd type it after `laravel`. The scheduler splits the line into words the way a shell does, but it doesn't start a shell, so `$HOME` and `*` reach the command exactly as written:
 
 ```go
 s.Command("emails:send Taylor --force").DailyAt("08:00")
@@ -109,7 +109,7 @@ Due tasks run at the same time, and `schedule:run` waits for all of them to fini
 You usually won't add a cron entry on your local machine. Instead, run `schedule:work`, which runs the due tasks at the start of every minute and shows their output until you stop it:
 
 ```shell
-go run . schedule:work
+laravel schedule:work
 ```
 
 In new applications, `npm run dev` already runs `schedule:work` alongside your server and queue worker, and restarts the scheduler when your code changes.
@@ -120,7 +120,7 @@ In new applications, `npm run dev` already runs `schedule:work` alongside your s
 To see every task with its schedule and next run time, run `schedule:list`. Add `-v` to include each task's full command line, or `--json` for output that other tools can read:
 
 ```shell
-go run . schedule:list
+laravel schedule:list
 ```
 
 <a name="frequencies-and-constraints"></a>
@@ -218,7 +218,7 @@ s.Call("prune-recent-users", pruneRecentUsers).EveryMinute().WithoutOverlappingF
 If a crash leaves a task's lock behind, the `schedule:clear-cache` command releases the overlap locks of every task. Run it only to recover from a crash, because it also releases the locks of tasks that are still running:
 
 ```shell
-go run . schedule:clear-cache
+laravel schedule:clear-cache
 ```
 
 <a name="running-on-one-runner"></a>

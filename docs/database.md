@@ -936,7 +936,7 @@ func main() {
 }
 ```
 
-`laravel.New` reads your `.env` file and opens the pool, and `app.Close` closes the pool. For most work of this kind, write a [console command](console.md) instead. A command such as `go run . orders:pending` receives a context that carries the application, so it needs no `main` of its own.
+`laravel.New` reads your `.env` file and opens the pool, and `app.Close` closes the pool. For most work of this kind, write a [console command](console.md) instead. A command such as `laravel orders:pending` receives a context that carries the application, so it needs no `main` of its own.
 
 <a name="logging-queries"></a>
 ## Logging queries

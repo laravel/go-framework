@@ -368,7 +368,7 @@ A [package](packages.md#views) ships its views in a namespace of its own, and yo
 Sometimes you'll want to change how a package's page looks, such as to match your layout. Put your own file with the same name in `resources/views/vendor/<namespace>`, such as `resources/views/vendor/inspire/quote.html`. Your file replaces that view everywhere, and the package's other views stay as they are. To start from the package's copy, run `vendor:publish` with the namespace and the view, and edit the file it writes:
 
 ```shell
-go run . vendor:publish inspire quote
+laravel vendor:publish inspire quote
 ```
 
 <a name="testing-views"></a>

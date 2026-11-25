@@ -325,7 +325,7 @@ app.ViewFuncs(func(ctx context.Context) template.FuncMap {
 })
 ```
 
-An application that wants your page in its own design may replace the view with its own file at `resources/views/vendor/inspire/quote.html`. To start from a copy of your view, the developer runs `go run . vendor:publish inspire quote`. The file replaces only that one view, so document the data each of your views receives, and keep each view small enough that an application can copy and change it in a few minutes.
+An application that wants your page in its own design may replace the view with its own file at `resources/views/vendor/inspire/quote.html`. To start from a copy of your view, the developer runs `laravel vendor:publish inspire quote`. The file replaces only that one view, so document the data each of your views receives, and keep each view small enough that an application can copy and change it in a few minutes.
 
 <a name="assets"></a>
 ## Assets
@@ -443,7 +443,7 @@ In `Register`, add the command with the package's own value in that field:
 app.Commands(&ListQuotes{quotes: q})
 ```
 
-Start your commands' names with your package's name, as `inspire:list` does, so `go run . list` shows them together. An application may replace one of your commands by adding its own command with the same name.
+Start your commands' names with your package's name, as `inspire:list` does, so `laravel list` shows them together. An application may replace one of your commands by adding its own command with the same name.
 
 <a name="jobs-listeners-and-scheduled-tasks"></a>
 ## Jobs, listeners, and scheduled tasks

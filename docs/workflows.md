@@ -213,7 +213,7 @@ func createWorkflowTables(ctx context.Context) error {
 }
 ```
 
-Add the migration to `migrations.All`, then run `go run . migrate`. To keep these tables on another database connection, set `DB_WORKFLOW_CONNECTION` to that connection's name.
+Add the migration to `migrations.All`, then run `laravel migrate`. To keep these tables on another database connection, set `DB_WORKFLOW_CONNECTION` to that connection's name.
 
 <a name="choosing-a-store"></a>
 ### Choosing a store
@@ -1003,7 +1003,7 @@ Pass `--json` to `workflow:list` or `workflow:show` to print one line of JSON, f
 Without IDs, `workflow:cancel` cancels the unfinished runs that `--status`, `--name`, and `--attribute` select, up to `--limit`, which is 50 by default. It asks before it cancels them, unless you pass `--force`:
 
 ```shell
-go run . workflow:cancel --attribute tenant=acme --reason "the tenant closed their account"
+laravel workflow:cancel --attribute tenant=acme --reason "the tenant closed their account"
 ```
 
 Wake-ups are delayed queue jobs, so a worker that crashes between saving a run and queueing its wake-up, or a queue that someone cleared, can leave a run stranded. [Schedule](scheduling.md) `workflow:recover` and `workflow:prune` in `commands/schedule.go` to recover stranded runs and keep your workflow tables small:

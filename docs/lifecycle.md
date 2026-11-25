@@ -49,8 +49,8 @@ Before it runs the command, `Run` makes your application's logger the default `s
 Not every task starts with a web request. For example, you may need to delete stale drafts every night, or fix a few rows in production. Create a command for the task with `make:command`, which adds the command to the `commands.All` list that `bootstrap/app.go` registers. Your application then runs the command by name, and the command uses the same configuration and database as your routes:
 
 ```shell
-go run . make:command posts:prune
-go run . posts:prune
+laravel make:command posts:prune
+laravel posts:prune
 ```
 
 When the process is told to stop, Laravel cancels the command's context, so the command may finish the work in hand and return. To learn how to write and test commands, check out the [console guide](console.md).

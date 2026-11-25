@@ -50,7 +50,7 @@ The `memory` store keeps values in each process's memory and loses them when the
 The `database` store keeps values in a `features` table. A new application already has the [migration](migrations.md) that creates it, so run your migrations before you check your first feature:
 
 ```shell
-go run . migrate
+laravel migrate
 ```
 
 The migration is `database/migrations/0001_01_01_000001_create_features_table.go`. When your application doesn't have it, such as one that started before feature flags existed, add it yourself and list it in [`migrations.All`](migrations.md#registering-migrations):
@@ -484,13 +484,13 @@ err = feature.ForEveryone().ActivateWith(r, features.PurchaseButton, features.Se
 When you remove a feature from your code, its stored values stay behind. The `feature:purge` command deletes the stored values of the features you name, so you may run the command as part of a deploy:
 
 ```shell
-go run . feature:purge new_api purchase-button
+laravel feature:purge new_api purchase-button
 ```
 
 Without names, `feature:purge` purges every stored feature. To keep some features, pass `--except` once for each feature you keep. The `--except-defined` option keeps every feature in `Options.Features`, so the command purges only the features you removed:
 
 ```shell
-go run . feature:purge --except-defined
+laravel feature:purge --except-defined
 ```
 
 <a name="features-by-name"></a>

@@ -115,7 +115,7 @@ Anyone with the reset link can change the user's password, so keep reset links o
 You may want the reset email to sound like the rest of your application, such as a line that tells the user who to contact if they didn't ask for a reset. Laravel renders the email from its `auth::reset-password` view, and your application may replace that view with its own. Run `vendor:publish` with the `auth` namespace and the view's name to copy Laravel's view into your application:
 
 ```shell
-go run . vendor:publish auth reset-password
+laravel vendor:publish auth reset-password
 ```
 
 The command writes `resources/views/vendor/auth/reset-password.html`. Edit that file, and Laravel renders your copy whenever it sends a reset email. The view receives the reset link as `.URL` and how many minutes the link works as `.Minutes`:

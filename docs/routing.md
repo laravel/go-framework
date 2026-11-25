@@ -237,17 +237,17 @@ The view receives the data you pass, here `nil`, along with the data [shared wit
 The `route:list` command gives you an overview of every route your application defines. Each route in the list shows its method, URI, handler, and [name](#named-routes):
 
 ```shell
-go run . route:list
+laravel route:list
 ```
 
 You may also narrow the list. `--path` keeps the routes whose URI contains some text, `--name` and `--handler` keep the routes whose name or handler contains it, and `--method` keeps the routes that answer a method. `--middleware` lists the middleware each route runs under its handler, and `--json` prints the routes as JSON for scripts and other tools:
 
 ```shell
-go run . route:list --path=api
+laravel route:list --path=api
 
-go run . route:list --name=users --method=POST
+laravel route:list --name=users --method=POST
 
-go run . route:list --handler=photos --middleware
+laravel route:list --handler=photos --middleware
 ```
 
 <a name="checking-your-routes"></a>

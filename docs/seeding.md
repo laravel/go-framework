@@ -43,7 +43,7 @@ return laravel.Options{
 To run every seeder in the list, use the `db:seed` command:
 
 ```shell
-go run . db:seed
+laravel db:seed
 ```
 
 <a name="writing-seeders"></a>
@@ -178,7 +178,7 @@ func comments(ctx context.Context) error {
 }
 ```
 
-Each seeder runs at most once each time you seed, even when `All` lists the seeder and other seeders call it too. So `go run . db:seed comments` seeds the posts first, and `go run . db:seed` with `posts` and `comments` both in `All` still writes the posts only once. The seeder you call runs with the `ctx` you pass, so passing `event.Muted(ctx)` mutes that seeder's events too.
+Each seeder runs at most once each time you seed, even when `All` lists the seeder and other seeders call it too. So `laravel db:seed comments` seeds the posts first, and `laravel db:seed` with `posts` and `comments` both in `All` still writes the posts only once. The seeder you call runs with the `ctx` you pass, so passing `event.Muted(ctx)` mutes that seeder's events too.
 
 `CallSeeder` returns an error for a name that isn't one of your seeders. It needs a seeding run's `ctx`, so call it from a seeder, not from a command or a handler.
 
@@ -199,8 +199,8 @@ Rows that your code needs before it can run, such as a setting it reads on every
 `db:seed` runs every seeder in `All`, in order. To run only one seeder, pass its name:
 
 ```shell
-go run . db:seed
-go run . db:seed roles
+laravel db:seed
+laravel db:seed roles
 ```
 
 `db:seed` prints each seeder as it finishes, with how long it took. A seeder that [calls another](#calling-other-seeders) finishes after the seeder it calls:
@@ -223,13 +223,13 @@ Every seeder in a run shares one transaction, so if one seeder fails, Laravel ke
 To rebuild your development database and seed it in one step, pass `--seed` to `migrate:fresh`. `migrate` takes `--seed` too, and seeds the database after it runs the pending migrations:
 
 ```shell
-go run . migrate:fresh --seed
+laravel migrate:fresh --seed
 ```
 
 To run one seeder instead of every seeder in `All`, such as the seeder that fills your posts, pass its name to `--seeder`. Laravel checks the name before it migrates, so a misspelled seeder doesn't leave you with an empty database:
 
 ```shell
-go run . migrate:fresh --seeder posts
+laravel migrate:fresh --seeder posts
 ```
 
 <a name="choosing-a-connection"></a>
@@ -238,13 +238,13 @@ go run . migrate:fresh --seeder posts
 Seeders write to the default database. To seed another [connection](database.md#using-more-than-one-database), such as a reporting database, pass its name to `--database`. The seeders' `ctx` then carries a transaction on that connection:
 
 ```shell
-go run . db:seed --database reporting
+laravel db:seed --database reporting
 ```
 
 <a name="forcing-seeders-to-run-in-production"></a>
 ### Forcing seeders to run in production
 
-Seeding can change or replace data, so `db:seed` asks for confirmation in production, as `migrate` does. To seed without the prompt, such as in a deploy script, pass `--force`. On a server, run your compiled binary instead of `go run .`:
+Seeding can change or replace data, so `db:seed` asks for confirmation in production, as `migrate` does. To seed without the prompt, such as in a deploy script, pass `--force`. On a server, run your compiled binary instead of `laravel`:
 
 ```shell
 ./app db:seed roles --force

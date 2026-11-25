@@ -28,7 +28,7 @@ Each migration is a Go function in `database/migrations` that changes your schem
 You may use the `make:migration` command to generate a migration. It writes a file in `database/migrations` whose name starts with the current UTC time, so your migrations run in the order you create them:
 
 ```shell
-go run . make:migration create_posts_table
+laravel make:migration create_posts_table
 ```
 
 The command also adds the migration to the `All` list in `database/migrations/migrations.go`, which is how your application finds the migration. To learn why Go migrations need a list and how your application reads it, check out [Registering migrations](#registering-migrations).
@@ -38,7 +38,7 @@ The command also adds the migration to the `All` list in `database/migrations/mi
 If the name doesn't say which table, you may name the table yourself, with `--create=posts` for a new table or `--table=posts` for an existing one:
 
 ```shell
-go run . make:migration add_featured_flag --table=posts
+laravel make:migration add_featured_flag --table=posts
 ```
 
 <a name="migration-structure"></a>
@@ -150,7 +150,7 @@ func indexPublishedPosts(ctx context.Context) error {
 To run every migration that hasn't run yet, use the `migrate` command:
 
 ```shell
-go run . migrate
+laravel migrate
 ```
 
 `migrate` creates the `migrations` table the first time, then runs the pending migrations in name order. If a migration fails, `migrate` stops and prints the database's error with the SQL that caused it. The migrations before it stay applied, so once you fix the failing migration, run `migrate` again to run the rest.
@@ -186,7 +186,7 @@ When `database/migrations` has a migration file that `All` doesn't list, `migrat
 While you develop, you'll sometimes want to start over from an empty database. `migrate:fresh` drops every table and view in the database, then runs every migration:
 
 ```shell
-go run . migrate:fresh
+laravel migrate:fresh
 ```
 
 `migrate:fresh` also drops tables that no migration created, and deletes all of their data, so don't run the command against a database that another application shares.
@@ -194,13 +194,13 @@ go run . migrate:fresh
 To fill the new tables with rows to work with, pass `--seed`, which runs your [seeders](seeding.md) after the migrations. `migrate` takes `--seed` too:
 
 ```shell
-go run . migrate:fresh --seed
+laravel migrate:fresh --seed
 ```
 
 To run one seeder instead of all of them, such as the seeder that fills your posts, pass its name to `--seeder`:
 
 ```shell
-go run . migrate:fresh --seeder posts
+laravel migrate:fresh --seeder posts
 ```
 
 <a name="choosing-a-connection"></a>
@@ -209,7 +209,7 @@ go run . migrate:fresh --seeder posts
 Migrations run on the default database, the one that `DATABASE_URL` names. When your application has [another connection](database.md#using-more-than-one-database), such as a reporting database, pass its name to `--database`, which `migrate`, `migrate:fresh`, and `migrate:status` all take:
 
 ```shell
-go run . migrate --database reporting
+laravel migrate --database reporting
 ```
 
 The command runs every migration in `All` on that connection and keeps a separate `migrations` table there, so each database records which migrations it has run. Each migration runs on the connection its `ctx` carries, so the migration changes whichever database the command chose.
@@ -217,7 +217,7 @@ The command runs every migration in `All` on that connection and keeps a separat
 <a name="running-migrations-in-production"></a>
 ### Running migrations in production
 
-Some migrations destroy data, such as a migration that drops a column. To protect your production database, `migrate` and `migrate:fresh` ask for confirmation when `APP_ENV` is `production` or isn't set. To run without the prompt, such as in a deploy script, pass `--force`. On a server, run your compiled binary instead of `go run .`:
+Some migrations destroy data, such as a migration that drops a column. To protect your production database, `migrate` and `migrate:fresh` ask for confirmation when `APP_ENV` is `production` or isn't set. To run without the prompt, such as in a deploy script, pass `--force`. On a server, run your compiled binary instead of `laravel`:
 
 ```shell
 ./app migrate --force

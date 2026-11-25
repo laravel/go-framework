@@ -440,7 +440,7 @@ For numbered links, loop over `.Links`. Each link has a `URL`, a `Label`, a `Pag
 If you'd like to restyle the links that `pagination::links` and `pagination::simple` render across your application, copy Laravel's pagination views into your application with `vendor:publish`, then edit `resources/views/vendor/pagination/link.html`:
 
 ```shell
-go run . vendor:publish pagination
+laravel vendor:publish pagination
 ```
 
 <a name="paginator-methods"></a>

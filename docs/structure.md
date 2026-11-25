@@ -138,12 +138,12 @@ You'll come back to `bootstrap/app.go` whenever you [change the default middlewa
 <a name="the-commands-directory"></a>
 ### The `commands` directory
 
-The `commands` directory holds your [console commands](console.md), one file each, and `commands.go`, which lists them in `All`. Your application starts with an example `inspire` command in `inspire.go`, which prints an inspiring quote when you run `go run . inspire`. It's there to show you a command's shape, so you may delete it once you've written your own. Remove `&Inspire{}` from `All` too.
+The `commands` directory holds your [console commands](console.md), one file each, and `commands.go`, which lists them in `All`. Your application starts with an example `inspire` command in `inspire.go`, which prints an inspiring quote when you run `laravel inspire`. It's there to show you a command's shape, so you may delete it once you've written your own. Remove `&Inspire{}` from `All` too.
 
 To create a command, run `make:command` with the command's name. It writes the new command's file and adds the command to `All`:
 
 ```shell
-go run . make:command posts:prune
+laravel make:command posts:prune
 ```
 
 `schedule.go` holds the `Schedule` function, which defines your [scheduled tasks](scheduling.md), such as a command that runs every night. Your application's schedule starts empty.
@@ -151,7 +151,7 @@ go run . make:command posts:prune
 <a name="the-database-directory"></a>
 ### The `database` directory
 
-The `database/migrations` directory holds your [migrations](migrations.md), one file each, and `migrations.go`, which lists them in `All`. Your application starts with migrations that create the `users` table, the `features` table for [feature flags](feature-flags.md), and the `jobs` table for the [database queue](queues.md#the-jobs-table). `go run . make:migration` writes a new migration and adds it to the list.
+The `database/migrations` directory holds your [migrations](migrations.md), one file each, and `migrations.go`, which lists them in `All`. Your application starts with migrations that create the `users` table, the `features` table for [feature flags](feature-flags.md), and the `jobs` table for the [database queue](queues.md#the-jobs-table). `laravel make:migration` writes a new migration and adds it to the list.
 
 The `database/seeders` directory holds your [seeders](seeding.md), which fill your tables with data for development. `seeders.go` lists them in `All`, in the order that `db:seed` runs them, and the list starts empty.
 
@@ -182,7 +182,7 @@ Your application starts with the `welcome` package, whose `Show` handler renders
 <a name="the-jobs-directory"></a>
 ### The `jobs` directory
 
-The `jobs` directory holds your [queued jobs](queues.md#creating-jobs), and `jobs.go` lists a value of each job type in `All`. A worker runs only the job types that `All` lists, and the list starts empty. `go run . make:job ProcessPodcast` writes a new job and adds it to the list.
+The `jobs` directory holds your [queued jobs](queues.md#creating-jobs), and `jobs.go` lists a value of each job type in `All`. A worker runs only the job types that `All` lists, and the list starts empty. `laravel make:job ProcessPodcast` writes a new job and adds it to the list.
 
 A job that one of your own packages dispatches may live in that package instead, and `All` lists the job from there. To learn why, check out the section on [business logic](#business-logic).
 

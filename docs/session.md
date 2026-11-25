@@ -55,7 +55,7 @@ The other `SESSION_` variables set the cookie's name and attributes, such as `SE
 The `database` driver stores sessions in a `sessions` table. New applications create this table in their first migration, alongside the `users` table. If your application doesn't have it yet, generate a migration:
 
 ```shell
-go run . make:migration create_sessions_table
+laravel make:migration create_sessions_table
 ```
 
 Then replace the columns the migration starts with by the ones the driver reads and writes:
@@ -82,7 +82,7 @@ func createSessionsTable(ctx context.Context) error {
 }
 ```
 
-Run `go run . migrate` to create the table, then select the driver:
+Run `laravel migrate` to create the table, then select the driver:
 
 ```ini
 SESSION_DRIVER=database

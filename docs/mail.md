@@ -362,7 +362,7 @@ To change one part of the frame for a single email, define the layout's block of
 To change a part of every email, replace Laravel's view of that part. The `vendor:publish` command copies a component's view into `resources/views/vendor/mail` for you to edit:
 
 ```shell
-go run . vendor:publish mail button
+laravel vendor:publish mail button
 ```
 
 Run the command without a component's name to copy every component. Laravel then renders your copy wherever an email uses that component, including Laravel's own password reset and verification emails, and uses its own view for each component you didn't copy. For example, this `resources/views/vendor/mail/button.html` makes every button a rose-red pill:
@@ -516,7 +516,7 @@ if err := mail.To(customer).Queue(r, mails.OrderShipped{Order: order}); err != n
 }
 ```
 
-`Queue` renders the email right away, so a view that fails to render or a missing recipient returns an error in the handler, as it does with `Send`. The job holds the rendered email, encrypted with your application key, and a worker sends it through the same mailer. The worker tries three times, ten seconds and then a minute apart. When the provider rejects the email for good, such as for an address that doesn't exist, the job fails without another try, and `go run . queue:failed` lists it.
+`Queue` renders the email right away, so a view that fails to render or a missing recipient returns an error in the handler, as it does with `Send`. The job holds the rendered email, encrypted with your application key, and a worker sends it through the same mailer. The worker tries three times, ten seconds and then a minute apart. When the provider rejects the email for good, such as for an address that doesn't exist, the job fails without another try, and `laravel queue:failed` lists it.
 
 The job stores where each attachment's file is, not the file itself, so the file must still exist when the worker sends the email. `AttachData` and `AttachUpload` are the exceptions, because the job keeps their bytes. `Queue` returns an error for an attachment from `AttachFS`, which the job can't store, so attach that file with `AttachDisk`, `AttachFile`, or `AttachData` instead.
 

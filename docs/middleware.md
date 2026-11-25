@@ -270,7 +270,7 @@ A middleware that reads the session or the signed-in user must run after `StartS
 To check the order on your routes, list them with their middleware. Each route's middleware appear under its handler, in the order they run, without the global middleware:
 
 ```shell
-go run . route:list --middleware
+laravel route:list --middleware
 ```
 
 <a name="laravels-default-middleware"></a>

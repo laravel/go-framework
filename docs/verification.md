@@ -100,7 +100,7 @@ The link works for 60 minutes, and stops working if the user changes their email
 You may want the verification email to match your brand's wording, such as a friendlier greeting or a line about what verifying unlocks. Laravel renders the email from its `auth::verify-email` view, and your application may replace that view with its own. Run `vendor:publish` with the `auth` namespace and the view's name to copy Laravel's view into your application:
 
 ```shell
-go run . vendor:publish auth verify-email
+laravel vendor:publish auth verify-email
 ```
 
 The command writes `resources/views/vendor/auth/verify-email.html`. Edit that file, and Laravel renders your copy whenever it sends a verification email. The view receives the signed link as `.URL` and how many minutes the link works as `.Minutes`:

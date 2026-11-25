@@ -54,7 +54,7 @@
 
 While building your web application, you may have work that takes too long to do while a user waits, such as transcoding an uploaded podcast or sending a batch of emails. Queues let you hand that work to a worker as a job, so your application responds right away and the worker does the work a moment later, in another process.
 
-A job is a struct with a `Handle` method that does the work, and its fields hold the data that the work needs. Your handler dispatches the job with `queue.Dispatch`, and a worker that you start with `go run . queue:work` runs it. Laravel can keep queued jobs in your database, Redis, Amazon SQS, or Laravel Cloud's managed queues, and your jobs need no changes when you move from one to another.
+A job is a struct with a `Handle` method that does the work, and its fields hold the data that the work needs. Your handler dispatches the job with `queue.Dispatch`, and a worker that you start with `laravel queue:work` runs it. Laravel can keep queued jobs in your database, Redis, Amazon SQS, or Laravel Cloud's managed queues, and your jobs need no changes when you move from one to another.
 
 For quick work that you can afford to lose in a crash, [`r.Background`](context.md#background-work) runs the work in the same process without a queue. Some features also queue their work for you. [Mail](mail.md#queueing-mail) and [notifications](notifications.md#queueing-notifications) send from a worker when you call `Queue` in place of `Send`, and a [queued listener](events.md#queued-listeners) runs an event's listener on the queue.
 
@@ -66,7 +66,7 @@ Before you dispatch a job, you need to know the difference between connections a
 Every connection has a default queue, named `default`, and a job joins it unless you send the job to another queue. Separate queues let you prioritize work. For example, you may send urgent jobs to a `high` queue and have the worker run them first:
 
 ```shell
-go run . queue:work --queue=high,default
+laravel queue:work --queue=high,default
 ```
 
 <a name="configuration"></a>
@@ -120,7 +120,7 @@ The `sync` connection is handy in local development when you don't want to run a
 The `database` driver keeps jobs in a `jobs` table, and moves the jobs that [fail for good](#failed-jobs) to a `failed_jobs` table, so you can retry them later. Your application's `create_jobs_table` migration creates both tables. The migration also creates the `job_batches` and `job_batch_jobs` tables, where [batches](#job-batches) keep their progress. Run your migrations before you dispatch jobs:
 
 ```shell
-go run . migrate
+laravel migrate
 ```
 
 If you change `DB_QUEUE_TABLE` or `DB_QUEUE_FAILED_TABLE`, change the table names in that migration too. If you'd rather not keep failed jobs at all, set `cfg.Queue.Failed.Discard = true`.
@@ -225,7 +225,7 @@ Managed queues are SQS queues, so they work as the [`sqs` driver](#amazon-sqs) d
 A job is a struct with a `Handle(ctx context.Context) error` method. New applications keep their jobs in the `jobs` package, and list a value of each job type in `jobs.All`, so a worker can find a job's type when it runs. The `make:job` command writes a new job and adds it to that list:
 
 ```shell
-go run . make:job ProcessPodcast
+laravel make:job ProcessPodcast
 ```
 
 For example, consider a podcast publishing application that processes each uploaded podcast before it's published. This job receives a podcast's ID, and reads the `models.Podcast` when it runs:
@@ -271,7 +271,7 @@ var All = []any{
 A job may also live in your own package, beside the code that dispatches it. For example, a `FulfillOrder` job may live in `store`, beside the `store.PlaceOrder` function that queues it. If `FulfillOrder` lived in `jobs`, it would import `store` for its work while `store` imported `jobs` to dispatch it, and Go doesn't allow that import cycle. To write such a job, name its package before the type:
 
 ```shell
-go run . make:job store.FulfillOrder
+laravel make:job store.FulfillOrder
 ```
 
 The command writes `store/fulfill_order.go` and lists `store.FulfillOrder{}` in `jobs.All`. To learn more about where this code goes, check out the structure guide's section on [business logic](structure.md#business-logic).
@@ -953,7 +953,7 @@ _, err := queue.NewBatch(
 A batch that allows failures calls its `Catch` callbacks after its first failure, and calls its `Then` callbacks only once a retry of each failed job succeeds. To retry every failed job of a batch, pass the batch's ID to `queue:retry-batch`, which also takes several IDs at once. A batch that doesn't allow failures was cancelled at its first failure, so it can't be retried this way:
 
 ```shell
-go run . queue:retry-batch 01a1cd68-56b9-78a0-97cb-35ffb6a41b05
+laravel queue:retry-batch 01a1cd68-56b9-78a0-97cb-35ffb6a41b05
 ```
 
 A retried job may add jobs to its finished batch, or continue its chain. The batch then stays open until those jobs finish, and calls its `Finally` callbacks again, so write `Finally` callbacks that are safe to run twice.
@@ -977,7 +977,7 @@ func Schedule(ctx context.Context, s *schedule.Schedule) {
 A dispatched job waits on its queue until a worker takes it. The `queue:work` command starts a worker, which runs jobs as they become available:
 
 ```shell
-go run . queue:work
+laravel queue:work
 ```
 
 The worker keeps running until you stop it. After each run of a job, the worker prints the job's name and how long the run took. When the run didn't succeed, the worker also prints how the run ended and its error:
@@ -996,8 +996,8 @@ The worker runs the code it was built with, so restart the worker after you chan
 By default, the worker takes jobs from the default connection's queue. You may name another connection, or list several queues in priority order. In the second command below, the worker takes a job from `default` only when `high` is empty:
 
 ```shell
-go run . queue:work reports
-go run . queue:work --queue=high,default
+laravel queue:work reports
+laravel queue:work --queue=high,default
 ```
 
 | Option | Meaning | Default |
@@ -1046,7 +1046,7 @@ On [Laravel Cloud](#laravel-cloud), managed queues run your workers for you, so 
 Workers keep running the code they started with, so restart them on each deploy. The `queue:restart` command tells every worker to finish its running jobs and exit, and your process manager then starts each worker again with the new code:
 
 ```shell
-go run . queue:restart
+laravel queue:restart
 ```
 
 The command reaches the workers through your [cache](cache.md), so use a store that every worker can reach, such as `database`.
@@ -1057,14 +1057,14 @@ The command reaches the workers through your [cache](cache.md), so use a store t
 To stop workers from taking a queue's jobs without stopping the workers, such as during maintenance, pause the queue. Name the connection and the queue, or only the queue to use the default connection:
 
 ```shell
-go run . queue:pause database:emails
-go run . queue:pause emails
+laravel queue:pause database:emails
+laravel queue:pause emails
 ```
 
 The workers finish the jobs they're running, then leave the paused queue's jobs waiting. To resume the queue, run `queue:continue`:
 
 ```shell
-go run . queue:continue database:emails
+laravel queue:continue database:emails
 ```
 
 `queue:pause --all` pauses every queue on every connection, and `queue:continue --all` resumes every queue. Like `queue:restart`, pauses reach the workers through your cache.
@@ -1092,27 +1092,27 @@ if ok && sizes.Pending > 1000 {
 Things don't always go as planned. When a job fails for good, the worker keeps it in the `failed_jobs` table. The `queue:failed` command lists those jobs, the most recent first:
 
 ```shell
-go run . queue:failed
+laravel queue:failed
 ```
 
 To run a failed job again, pass its ID to `queue:retry`, or pass `all` to retry every failed job. The job goes back onto its connection and queue with all its tries:
 
 ```shell
-go run . queue:retry 01a1cd68-56b9-7d71-b378-e1ee2d238aa1
-go run . queue:retry all
+laravel queue:retry 01a1cd68-56b9-7d71-b378-e1ee2d238aa1
+laravel queue:retry all
 ```
 
 To delete a failed job, pass its ID to `queue:forget`. The `queue:flush` command deletes every failed job. With `--hours=48`, `queue:flush` deletes only the jobs that failed more than 48 hours ago:
 
 ```shell
-go run . queue:forget 01a1cd68-56b9-7d71-b378-e1ee2d238aa1
-go run . queue:flush --hours=48
+laravel queue:forget 01a1cd68-56b9-7d71-b378-e1ee2d238aa1
+laravel queue:flush --hours=48
 ```
 
 Sometimes you'll want to throw away jobs that haven't run yet, such as emails queued by mistake. To delete the jobs waiting on a queue, pass the connection and the `--queue` to `queue:clear`:
 
 ```shell
-go run . queue:clear database --queue=emails
+laravel queue:clear database --queue=emails
 ```
 
 <a name="queue-events"></a>

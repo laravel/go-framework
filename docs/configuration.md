@@ -251,7 +251,7 @@ invoice := config.From(ctx).App.StoragePath("app", "invoices", "1234.pdf")
 logo := config.From(ctx).App.PublicPath("images", "logo.svg")
 ```
 
-Laravel looks for these directories in your application's base path, and resolves the relative paths you give to [`web.File` and `web.Download`](responses.md#files) against the base path too. While you develop, the base path is the directory that holds your `go.mod` file, whichever directory you run `go run` or `go test` from. A deployed binary has no `go.mod` file beside it, so its base path is the directory you start it from.
+Laravel looks for these directories in your application's base path, and resolves the relative paths you give to [`web.File` and `web.Download`](responses.md#files) against the base path too. While you develop, the base path is the directory that holds your `go.mod` file, whichever directory you run `laravel` or `go test` from. A deployed binary has no `go.mod` file beside it, so its base path is the directory you start it from.
 
 If a process manager starts your binary from somewhere else, set `APP_BASE_PATH` to the directory that holds `public` and `storage`:
 

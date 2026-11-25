@@ -82,10 +82,10 @@ Laravel puts `CACHE_PREFIX` in front of every key, so applications that share a 
 The `database` store keeps values in a `cache` table and [locks](#atomic-locks) in a `cache_locks` table, on the database that `DATABASE_URL` names. New applications don't include these tables, so create both before you switch to the store. Generate a [migration](migrations.md) first. The `make:migration` command creates the file and adds it to the `All` list in `database/migrations/migrations.go`:
 
 ```shell
-go run . make:migration create_cache_table
+laravel make:migration create_cache_table
 ```
 
-Then create both tables in the migration's function, and run `go run . migrate`:
+Then create both tables in the migration's function, and run `laravel migrate`:
 
 ```go
 // database/migrations/2026_11_10_000001_create_cache_table.go
@@ -120,8 +120,8 @@ If you'd like other table names, set `DB_CACHE_TABLE` and `DB_CACHE_LOCK_TABLE`.
 The store deletes expired rows about once an hour, so you don't need to schedule a cleanup. If you'd like the expired rows gone at once, such as before you check the table's size, run `cache:prune`. Pass a store's name to prune that store instead of the store that `CACHE_STORE` names:
 
 ```shell
-go run . cache:prune
-go run . cache:prune database
+laravel cache:prune
+laravel cache:prune database
 ```
 
 > [!NOTE]
@@ -298,8 +298,8 @@ err = cache.Flush(r)
 To flush the cache from the command line, such as after a deploy, run [`cache:clear`](console.md#clearing-the-cache). Pass a store's name to flush that store instead of the store that `CACHE_STORE` names:
 
 ```shell
-go run . cache:clear
-go run . cache:clear database
+laravel cache:clear
+laravel cache:clear database
 ```
 
 Each process has a `memory` store of its own, so `cache:clear` can't empty the `memory` store of a server that's already running. Restart the server instead.

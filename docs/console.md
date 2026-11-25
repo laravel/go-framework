@@ -29,13 +29,13 @@
 
 Not all of your application's work starts with a web request. You may need to import a CSV file every night, delete stale drafts, or fix a few rows in production. Console commands handle this work. They're part of your application's own binary, so a command reads the same configuration and database as your routes.
 
-When you run the binary without a command, it serves your application. When you name a command, it runs that command instead:
+When you run the binary without a command, it serves your application. When you name a command, it runs that command instead. While you develop, run commands through the [Laravel CLI](installation.md#installing-the-laravel-cli), which builds your application and then runs the command you name:
 
 ```shell
-go run .                       # serve the application
-go run . route:list            # run a command
-go run . list                  # list every command
-go run . help route:list       # show a command's help
+laravel serve                 # serve the application
+laravel route:list            # run a command
+laravel list                  # list every command
+laravel help route:list       # show a command's help
 ```
 
 In production, you run the binary you built with the same arguments, such as `./app migrate --force`.
@@ -45,11 +45,11 @@ This page covers serving your application and writing commands of your own. Each
 <a name="serving-your-application"></a>
 ## Serving your application
 
-The `serve` command runs when you don't name one. It serves your application on `127.0.0.1:8000` until you press Ctrl+C. You may pass `--host` and `--port` to listen somewhere else:
+The `serve` command serves your application on `127.0.0.1:8000` until you press Ctrl+C. It's also what your binary runs when you don't name a command, such as `./app` on a server. You may pass `--host` and `--port` to listen somewhere else:
 
 ```shell
-go run .
-go run . serve --host=0.0.0.0 --port=8080
+laravel serve
+laravel serve --host=0.0.0.0 --port=8080
 ```
 
 Without those options, the host and port come from the `SERVER_HOST` and `SERVER_PORT` [environment variables](configuration.md). In a container, set `SERVER_HOST=0.0.0.0` so the server listens on every interface. On Laravel Cloud, the server listens on the port that Cloud gives it, unless you set `SERVER_HOST` or `SERVER_PORT` yourself.
@@ -104,7 +104,7 @@ The application is also a standard `http.Handler`, so you may pass it to an `htt
 After a deploy that changes what your application caches, you may want to start from an empty cache. The `cache:clear` command removes every value from your application's [cache](cache.md) store:
 
 ```shell
-go run . cache:clear
+laravel cache:clear
 ```
 
 The default `memory` store lives inside each process, so `cache:clear` can only empty the copy in its own process, and the command warns you about that. To empty the cache of a running server, restart the server.
@@ -115,7 +115,7 @@ The default `memory` store lives inside each process, so `cache:clear` can only 
 Besides the built-in commands, you may write your own. New applications keep them in the `commands` package, and each command gets its own file. To start a new command, run `make:command` with the name you'll type to run it:
 
 ```shell
-go run . make:command posts:prune
+laravel make:command posts:prune
 ```
 
 `make:command` writes `commands/prune_posts.go` and adds the new command to the `All` list in `commands/commands.go`, which `bootstrap/app.go` [registers](#registering-commands). A command is a type with four methods. `Name` is what you type to run it, `Description` is its line in `list` and `--help`, `Flags` declares its options, and `Run` does the work. For example, this command deletes drafts that nobody has edited in a while:
@@ -161,8 +161,8 @@ func (p *PrunePosts) Run(ctx context.Context, c *console.Console) error {
 Once the command is in the `All` list, you may run it and read its help:
 
 ```shell
-go run . posts:prune --days=90
-go run . posts:prune --help
+laravel posts:prune --days=90
+laravel posts:prune --help
 ```
 
 The `ctx` that `Run` receives carries your application, as `r` does in a handler. That means `config.From(ctx)` returns your configuration, and the queries and models you run with `ctx` use your application's database. `services.From(ctx)` returns your application's own [services](structure.md#the-services-directory), such as a payment provider's client. A command has no HTTP request, so it has no session or cookies. The `*console.Console` writes the command's [output](#writing-output) and asks its [questions](#prompting-for-input).
@@ -204,7 +204,7 @@ func (*PublishPosts) Run(ctx context.Context, c *console.Console) error {
 ```
 
 ```shell
-go run . posts:publish 3 7 12
+laravel posts:publish 3 7 12
 ```
 
 Without an `Arguments` method, a command takes no arguments, and Laravel rejects any it receives.
@@ -262,7 +262,7 @@ func (*PublishPosts) Aliases() []string { return []string{"publish"} }
 ```
 
 ```shell
-go run . publish 3 7 12
+laravel publish 3 7 12
 ```
 
 An alias can't be the name or alias of another command, so the application refuses to start when two commands claim the same name.
@@ -343,9 +343,9 @@ A color may be an ANSI name such as `red` or `bright-blue`, one of the [Tailwind
 Every command accepts `-q`, or `--quiet`, which hides everything except `c.Error` and the command's failure. Every command also accepts `-v`, or `--verbose`, for more detail, and `-vv` and `-vvv` for more still. If a script builds the command line, `--verbose=2` and `--verbose=3` set the level with a number:
 
 ```shell
-go run . users:import -v
-go run . users:import -vvv
-go run . users:import --quiet
+laravel users:import -v
+laravel users:import -vvv
+laravel users:import --quiet
 ```
 
 To write a line that only appears with more detail, use `Verbose`, `VeryVerbose`, or `Debug`, or their versions ending in `f`. Each line shows only at its own level or higher:
@@ -732,7 +732,7 @@ Here `webhooks` stands for code of your own that calls another service. Laravel 
 <a name="testing-commands"></a>
 ## Testing commands
 
-To run a command in a test, build a test client with [`laraveltest.New`](testing.md), then call its `Command` method with the command line as you'd type it after `go run .`:
+To run a command in a test, build a test client with [`laraveltest.New`](testing.md), then call its `Command` method with the command line as you'd type it after `laravel`:
 
 ```go
 package feature_test
