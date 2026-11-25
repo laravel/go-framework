@@ -34,10 +34,10 @@ To limit how often clients can call a route, attach the `middleware.Throttle` mi
 package routes
 
 import (
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/middleware"
-	"github.com/laravel/go-framework/rate"
-	"github.com/laravel/go-framework/routing"
+	"go.laravel.com/config"
+	"go.laravel.com/middleware"
+	"go.laravel.com/rate"
+	"go.laravel.com/routing"
 
 	"app/handlers/messages"
 )
@@ -81,7 +81,7 @@ A throttle keeps a separate count for each client. For a logged-in user, Laravel
 Laravel finds the logged-in user from the session, or from a [request guard](authentication.md#stateless-authentication) such as an `apitokens.User` guard that reads API tokens. Because a request guard logs the user in inside `auth.Via`, put the throttle after `auth.Via`, so the throttle can identify the user rather than falling back to their IP address:
 
 ```go
-import "github.com/laravel/go-framework/auth"
+import "go.laravel.com/auth"
 
 route.Middleware(auth.Via(apitokens.User), middleware.Throttle{Limit: rate.PerMinute(60)}).
 	Get("/me", users.Me)
@@ -123,11 +123,11 @@ package teams
 import (
 	"fmt"
 
-	"github.com/laravel/go-framework/auth"
-	"github.com/laravel/go-framework/middleware"
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/rate"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/auth"
+	"go.laravel.com/middleware"
+	"go.laravel.com/model"
+	"go.laravel.com/rate"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -164,8 +164,8 @@ Then attach `teams.ThrottleAPI` to your routes or route groups in `routes/web.go
 package routes
 
 import (
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/routing"
+	"go.laravel.com/config"
+	"go.laravel.com/routing"
 
 	"app/handlers/projects"
 	"app/teams"
@@ -200,9 +200,9 @@ import (
 	"errors"
 	"math"
 
-	"github.com/laravel/go-framework/inertia"
-	"github.com/laravel/go-framework/rate"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/inertia"
+	"go.laravel.com/rate"
+	"go.laravel.com/web"
 )
 
 Errors: web.Errors{
@@ -233,8 +233,8 @@ package messages
 import (
 	"fmt"
 
-	"github.com/laravel/go-framework/rate"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/rate"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -272,11 +272,11 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/laravel/go-framework/auth"
-	"github.com/laravel/go-framework/rate"
-	"github.com/laravel/go-framework/validation"
-	"github.com/laravel/go-framework/validation/rule"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/auth"
+	"go.laravel.com/rate"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
+	"go.laravel.com/web"
 )
 
 type Login struct {
@@ -341,8 +341,8 @@ import (
 	"context"
 	"time"
 
-	"github.com/laravel/go-framework/queue"
-	"github.com/laravel/go-framework/rate"
+	"go.laravel.com/queue"
+	"go.laravel.com/rate"
 )
 
 type SendNewsletter struct {

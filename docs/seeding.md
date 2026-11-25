@@ -27,7 +27,7 @@ package seeders
 import (
 	"context"
 
-	laravel "github.com/laravel/go-framework"
+	laravel "go.laravel.com"
 
 	"app/database/factories"
 	"app/models"
@@ -65,7 +65,7 @@ package seeders
 import (
 	"context"
 
-	"github.com/laravel/go-framework/db"
+	"go.laravel.com/db"
 )
 
 func roles(ctx context.Context) error {
@@ -154,8 +154,8 @@ package seeders
 import (
 	"context"
 
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/model"
+	laravel "go.laravel.com"
+	"go.laravel.com/model"
 
 	"app/database/factories"
 	"app/models"
@@ -194,7 +194,7 @@ package seeders
 import (
 	"context"
 
-	"github.com/laravel/go-framework/event"
+	"go.laravel.com/event"
 
 	"app/database/factories"
 )

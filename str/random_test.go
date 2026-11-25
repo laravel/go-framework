@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/laravel/go-framework/str"
+	"go.laravel.com/str"
 )
 
 func TestRandomUsesEveryLetterAndDigit(t *testing.T) {

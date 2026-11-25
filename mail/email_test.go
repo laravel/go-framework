@@ -19,11 +19,11 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
 
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/mail"
-	"github.com/laravel/go-framework/mail/resend"
-	"github.com/laravel/go-framework/mailtest"
+	laravel "go.laravel.com"
+	"go.laravel.com/config"
+	"go.laravel.com/mail"
+	"go.laravel.com/mail/resend"
+	"go.laravel.com/mailtest"
 )
 
 // part is a MIME part as a mail client reads it.

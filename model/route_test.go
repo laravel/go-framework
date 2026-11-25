@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/model"
+	"go.laravel.com/db"
+	"go.laravel.com/model"
 )
 
 // request is a route's request, with its parameters.

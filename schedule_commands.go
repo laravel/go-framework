@@ -17,11 +17,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/laravel/go-framework/cache"
-	"github.com/laravel/go-framework/console"
-	"github.com/laravel/go-framework/internal/cloud"
-	"github.com/laravel/go-framework/internal/terminal"
-	"github.com/laravel/go-framework/schedule"
+	"go.laravel.com/cache"
+	"go.laravel.com/console"
+	"go.laravel.com/internal/cloud"
+	"go.laravel.com/internal/terminal"
+	"go.laravel.com/schedule"
 )
 
 // buildSchedule builds the application's schedule from the packages' and

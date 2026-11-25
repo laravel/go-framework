@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/laravel/go-framework/crypt"
+	"go.laravel.com/crypt"
 )
 
 var (

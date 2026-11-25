@@ -7,15 +7,15 @@ import (
 	"net/url"
 	"testing"
 
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/laraveltest"
-	"github.com/laravel/go-framework/numeric"
-	"github.com/laravel/go-framework/routing"
-	"github.com/laravel/go-framework/validation"
-	"github.com/laravel/go-framework/validation/rule"
-	"github.com/laravel/go-framework/web"
-	"github.com/laravel/go-framework/webtest"
+	laravel "go.laravel.com"
+	"go.laravel.com/config"
+	"go.laravel.com/laraveltest"
+	"go.laravel.com/numeric"
+	"go.laravel.com/routing"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
+	"go.laravel.com/web"
+	"go.laravel.com/webtest"
 )
 
 type signUp struct {

@@ -16,23 +16,23 @@ import (
 	"testing/fstest"
 	"time"
 
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/auth"
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/db/sqlite"
-	"github.com/laravel/go-framework/hash"
-	"github.com/laravel/go-framework/laraveltest"
-	"github.com/laravel/go-framework/mail"
-	"github.com/laravel/go-framework/mailtest"
-	"github.com/laravel/go-framework/middleware"
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/rate"
-	"github.com/laravel/go-framework/routing"
-	"github.com/laravel/go-framework/urls"
-	"github.com/laravel/go-framework/validation"
-	"github.com/laravel/go-framework/validation/rule"
-	"github.com/laravel/go-framework/web"
+	laravel "go.laravel.com"
+	"go.laravel.com/auth"
+	"go.laravel.com/config"
+	"go.laravel.com/db"
+	"go.laravel.com/db/sqlite"
+	"go.laravel.com/hash"
+	"go.laravel.com/laraveltest"
+	"go.laravel.com/mail"
+	"go.laravel.com/mailtest"
+	"go.laravel.com/middleware"
+	"go.laravel.com/model"
+	"go.laravel.com/rate"
+	"go.laravel.com/routing"
+	"go.laravel.com/urls"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
+	"go.laravel.com/web"
 )
 
 type User struct {
@@ -635,7 +635,7 @@ func TestTwoUsersForOneUserTypeStopTheApplicationFromStarting(t *testing.T) {
 
 	_, err := laravel.New(app)
 
-	want := "laravel: Options.Users has two for auth_test.User, auth_test.activeUsers and auth.ModelUsers[github.com/laravel/go-framework/auth_test.User]: keep one"
+	want := "laravel: Options.Users has two for auth_test.User, auth_test.activeUsers and auth.ModelUsers[go.laravel.com/auth_test.User]: keep one"
 	if err == nil || err.Error() != want {
 		t.Errorf("New returned %v, want %q", err, want)
 	}

@@ -26,9 +26,9 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/laravel/go-framework/crypt"
-	"github.com/laravel/go-framework/internal/scope"
-	"github.com/laravel/go-framework/lottery"
+	"go.laravel.com/crypt"
+	"go.laravel.com/internal/scope"
+	"go.laravel.com/lottery"
 )
 
 // Config is an application's configuration. Every request shares it, so

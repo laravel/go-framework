@@ -23,8 +23,8 @@ import (
 
 	goredis "github.com/redis/go-redis/v9"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/internal/scope"
+	"go.laravel.com/config"
+	"go.laravel.com/internal/scope"
 )
 
 // Client is a go-redis client, which runs every Redis command, so code that

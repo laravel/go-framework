@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"iter"
 
-	"github.com/laravel/go-framework/internal/scope"
+	"go.laravel.com/internal/scope"
 )
 
 // connectionKey is the context key of the connection or transaction that a

@@ -24,9 +24,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/laravel/go-framework/internal/fake"
-	"github.com/laravel/go-framework/mail"
-	"github.com/laravel/go-framework/notification"
+	"go.laravel.com/internal/fake"
+	"go.laravel.com/mail"
+	"go.laravel.com/notification"
 )
 
 // A Fake records notifications for one test. It is a

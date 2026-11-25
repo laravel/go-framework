@@ -4,9 +4,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/laravel/go-framework/auth"
-	"github.com/laravel/go-framework/rate"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/auth"
+	"go.laravel.com/rate"
+	"go.laravel.com/web"
 )
 
 // Throttle limits how many requests each client may make to the routes it

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/laravel/go-framework/crypt"
+	"go.laravel.com/crypt"
 )
 
 var ciphers = []crypt.Cipher{crypt.AES128CBC, crypt.AES256CBC, crypt.AES128GCM, crypt.AES256GCM}

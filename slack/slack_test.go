@@ -10,13 +10,13 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/httpclienttest"
-	"github.com/laravel/go-framework/laraveltest"
-	"github.com/laravel/go-framework/notification"
-	"github.com/laravel/go-framework/notificationtest"
-	"github.com/laravel/go-framework/slack"
-	"github.com/laravel/go-framework/slacktest"
+	laravel "go.laravel.com"
+	"go.laravel.com/httpclienttest"
+	"go.laravel.com/laraveltest"
+	"go.laravel.com/notification"
+	"go.laravel.com/notificationtest"
+	"go.laravel.com/slack"
+	"go.laravel.com/slacktest"
 )
 
 func TestTextFromUsersIsEscapedAndMarkdownIsNot(t *testing.T) {

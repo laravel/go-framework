@@ -1,6 +1,6 @@
 # Laravel for Go
 
-A Go web framework that keeps Laravel's conventions and developer experience. This module is the framework. New applications start from the [`laravel/go`](../go) skeleton.
+A Go web framework that keeps Laravel's conventions and developer experience. This module, `go.laravel.com`, is the framework. New applications start from the [`laravel/go`](../go) skeleton.
 
 Laravel for Go is built on Go's `net/http` package. Your application is an `http.Handler`, a request embeds the standard `*http.Request`, and standard handlers and middleware from other Go libraries work in it. Applications program against Laravel's own API: its router, requests, responses, middleware, errors, and test client.
 
@@ -10,9 +10,9 @@ package routes
 import (
 	"net/http"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/routing"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/config"
+	"go.laravel.com/routing"
+	"go.laravel.com/web"
 )
 
 func Web(route *routing.Router, cfg *config.Config) {

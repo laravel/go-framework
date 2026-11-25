@@ -9,7 +9,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
-	"github.com/laravel/go-framework/session"
+	"go.laravel.com/session"
 )
 
 func TestSessionReadsAndWritesDotPaths(t *testing.T) {

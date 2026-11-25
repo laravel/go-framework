@@ -13,11 +13,11 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 
-	"github.com/laravel/go-framework/event"
-	"github.com/laravel/go-framework/internal/scope"
-	"github.com/laravel/go-framework/internal/telemetry"
-	"github.com/laravel/go-framework/internal/values"
-	"github.com/laravel/go-framework/queue"
+	"go.laravel.com/event"
+	"go.laravel.com/internal/scope"
+	"go.laravel.com/internal/telemetry"
+	"go.laravel.com/internal/values"
+	"go.laravel.com/queue"
 )
 
 const (

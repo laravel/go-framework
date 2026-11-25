@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strconv"
 
-	"github.com/laravel/go-framework/hash"
+	"go.laravel.com/hash"
 )
 
 // Hashing holds the password hasher's settings.

@@ -8,8 +8,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/model"
+	"go.laravel.com/db"
+	"go.laravel.com/model"
 )
 
 // A MissingModelsError is a job whose models' rows are gone by the time it

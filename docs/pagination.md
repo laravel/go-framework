@@ -33,8 +33,8 @@ To paginate a query, call `Paginate` with the request and the page you want, and
 package subscribers
 
 import (
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/db"
+	"go.laravel.com/web"
 )
 
 type Subscriber struct {
@@ -79,8 +79,8 @@ You may also paginate a model query. Each row of a model query is already a mode
 package posts
 
 import (
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/model"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -286,9 +286,9 @@ Sometimes items come from a source outside the query builder, such as raw SQL or
 package subscribers
 
 import (
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/pagination"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/db"
+	"go.laravel.com/pagination"
+	"go.laravel.com/web"
 )
 
 func Index(r *web.Request) *web.Response {
@@ -460,9 +460,9 @@ package posts
 import (
 	"context"
 
-	"github.com/laravel/go-framework/inertia"
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/inertia"
+	"go.laravel.com/model"
+	"go.laravel.com/web"
 
 	"app/models"
 )

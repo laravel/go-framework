@@ -6,9 +6,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/laravel/go-framework/middleware"
-	"github.com/laravel/go-framework/routing"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/middleware"
+	"go.laravel.com/routing"
+	"go.laravel.com/web"
 )
 
 func TestSecurityHeadersReachEveryResponseAndKeepTheResponsesOwn(t *testing.T) {

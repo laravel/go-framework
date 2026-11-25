@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"reflect"
 
-	"github.com/laravel/go-framework/db"
+	"go.laravel.com/db"
 )
 
 // KeyField returns the ID field of the model type t, for code that knows a

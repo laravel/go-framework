@@ -11,9 +11,9 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/laravel/go-framework/routing"
-	"github.com/laravel/go-framework/urls"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/routing"
+	"go.laravel.com/urls"
+	"go.laravel.com/web"
 )
 
 const (

@@ -53,8 +53,8 @@ For example, say your application lets users write blog posts. In `routes/web.go
 package routes
 
 import (
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/routing"
+	"go.laravel.com/config"
+	"go.laravel.com/routing"
 
 	"app/handlers/posts"
 )
@@ -74,8 +74,8 @@ Next, in the package that holds your post handlers, describe the form's input as
 package posts
 
 import (
-	"github.com/laravel/go-framework/validation"
-	"github.com/laravel/go-framework/validation/rule"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
 )
 
 type StorePost struct {
@@ -106,8 +106,8 @@ Now call `r.Validate` with a pointer to the struct in your `Store` handler. `Val
 package posts
 
 import (
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/model"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -163,9 +163,9 @@ Declare those fields as `validation.Sometimes[T]`. When the request leaves a fie
 package profile
 
 import (
-	"github.com/laravel/go-framework/validation"
-	"github.com/laravel/go-framework/validation/rule"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
+	"go.laravel.com/web"
 )
 
 type EditProfile struct {
@@ -322,10 +322,10 @@ Sometimes a form needs more than fixed rules. For example, a form that renames a
 package teams
 
 import (
-	"github.com/laravel/go-framework/auth"
-	"github.com/laravel/go-framework/validation"
-	"github.com/laravel/go-framework/validation/rule"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/auth"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -423,10 +423,10 @@ Sometimes a rule needs a record that the URL names. For example, say customers o
 package orders
 
 import (
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/validation"
-	"github.com/laravel/go-framework/validation/rule"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/model"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -481,7 +481,7 @@ package coupons
 import (
 	"errors"
 
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/web"
 )
 
 func Apply(r *web.Request) *web.Response {
@@ -514,10 +514,10 @@ Sometimes a rule needs a value that only the handler has, such as the team the h
 package teams
 
 import (
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/validation"
-	"github.com/laravel/go-framework/validation/rule"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/model"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -563,11 +563,11 @@ For checks like that, validate what the rules can, then do the rest in your hand
 package bookings
 
 import (
-	"github.com/laravel/go-framework/date"
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/validation"
-	"github.com/laravel/go-framework/validation/rule"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/date"
+	"go.laravel.com/model"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -662,10 +662,10 @@ To do that, call `r.ValidateLenient` instead of `r.Validate`. `ValidateLenient` 
 package issues
 
 import (
-	"github.com/laravel/go-framework/inertia"
-	"github.com/laravel/go-framework/validation"
-	"github.com/laravel/go-framework/validation/rule"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/inertia"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
+	"go.laravel.com/web"
 )
 
 type IssueFilters struct {
@@ -701,7 +701,7 @@ The handler passes the filters back to the page, so the page can show which ones
 <a name="rules"></a>
 ## Available rules
 
-The sections below list every rule Laravel includes, grouped by the kind of value each rule checks. The rules are in the `github.com/laravel/go-framework/validation/rule` package. You call a rule that takes settings as a function, such as `rule.Max(100)`, and use a rule without settings as a value, such as `rule.Required`:
+The sections below list every rule Laravel includes, grouped by the kind of value each rule checks. The rules are in the `go.laravel.com/validation/rule` package. You call a rule that takes settings as a function, such as `rule.Max(100)`, and use a rule without settings as a value, such as `rule.Required`:
 
 ```go
 func (StorePost) Rules() validation.Rules {
@@ -806,9 +806,9 @@ func (PriceRange) Rules() validation.Rules {
 package products
 
 import (
-	"github.com/laravel/go-framework/numeric"
-	"github.com/laravel/go-framework/validation"
-	"github.com/laravel/go-framework/validation/rule"
+	"go.laravel.com/numeric"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
 )
 
 type StoreProduct struct {
@@ -845,15 +845,15 @@ For money and other exact amounts, declare the field as a `numeric.Decimal` rath
 | `BeforeToday` | A date before today |
 | `TodayOrBefore` | Today or an earlier date |
 
-An HTML `<input type="date">` submits a date such as `2024-02-29`. Declare the field as a [`date.Date`](time.md#calendar-dates) from `github.com/laravel/go-framework/date`, and Laravel checks that the value is a real calendar date, as the `Date` rule does. Your handler then receives a typed date:
+An HTML `<input type="date">` submits a date such as `2024-02-29`. Declare the field as a [`date.Date`](time.md#calendar-dates) from `go.laravel.com/date`, and Laravel checks that the value is a real calendar date, as the `Date` rule does. Your handler then receives a typed date:
 
 ```go
 package bookings
 
 import (
-	"github.com/laravel/go-framework/date"
-	"github.com/laravel/go-framework/validation"
-	"github.com/laravel/go-framework/validation/rule"
+	"go.laravel.com/date"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
 )
 
 type StoreBooking struct {
@@ -908,9 +908,9 @@ package profile
 import (
 	"time"
 
-	"github.com/laravel/go-framework/validation"
-	"github.com/laravel/go-framework/validation/rule"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
+	"go.laravel.com/web"
 )
 
 type UpdateProfile struct {
@@ -1015,9 +1015,9 @@ Use `Accepted` for a checkbox that the user must tick, such as accepting your te
 package auth
 
 import (
-	"github.com/laravel/go-framework/hash"
-	"github.com/laravel/go-framework/validation"
-	"github.com/laravel/go-framework/validation/rule"
+	"go.laravel.com/hash"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
 )
 
 type Register struct {
@@ -1073,9 +1073,9 @@ When users update their profile, their current email address is already in the `
 package profile
 
 import (
-	"github.com/laravel/go-framework/validation"
-	"github.com/laravel/go-framework/validation/rule"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -1120,9 +1120,9 @@ When a condition needs a route parameter, build the rules from the request. Here
 package invitations
 
 import (
-	"github.com/laravel/go-framework/validation"
-	"github.com/laravel/go-framework/validation/rule"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
+	"go.laravel.com/web"
 )
 
 type StoreInvitation struct {
@@ -1162,10 +1162,10 @@ func Store(r *web.Request) *web.Response {
 package profile
 
 import (
-	"github.com/laravel/go-framework/auth"
-	"github.com/laravel/go-framework/hash"
-	"github.com/laravel/go-framework/validation"
-	"github.com/laravel/go-framework/validation/rule"
+	"go.laravel.com/auth"
+	"go.laravel.com/hash"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
 )
 
 type UpdatePassword struct {
@@ -1194,12 +1194,12 @@ To validate an [uploaded file](requests.md#files), declare it as a `*web.Upload`
 package profile
 
 import (
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/storage"
-	"github.com/laravel/go-framework/validation"
-	"github.com/laravel/go-framework/validation/rule"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/db"
+	"go.laravel.com/model"
+	"go.laravel.com/storage"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -1516,7 +1516,7 @@ import (
 	"context"
 	"strings"
 
-	"github.com/laravel/go-framework/validation"
+	"go.laravel.com/validation"
 )
 
 type Slug struct{}
@@ -1577,9 +1577,9 @@ package rules
 import (
 	"context"
 
-	"github.com/laravel/go-framework/date"
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/validation"
+	"go.laravel.com/date"
+	"go.laravel.com/db"
+	"go.laravel.com/validation"
 )
 
 type ValidCoupon struct{}
@@ -1615,8 +1615,8 @@ import (
 	"context"
 	"reflect"
 
-	"github.com/laravel/go-framework/validation"
-	"github.com/laravel/go-framework/validation/rule"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
 )
 
 type ImportedUser struct {

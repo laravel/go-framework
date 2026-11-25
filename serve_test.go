@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/console"
+	"go.laravel.com/config"
+	"go.laravel.com/console"
 )
 
 func TestServeRefusesAKeyThatIsntValid(t *testing.T) {

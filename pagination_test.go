@@ -6,14 +6,14 @@ import (
 	"slices"
 	"testing"
 
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/laraveltest"
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/pagination"
-	"github.com/laravel/go-framework/routing"
-	"github.com/laravel/go-framework/web"
+	laravel "go.laravel.com"
+	"go.laravel.com/config"
+	"go.laravel.com/db"
+	"go.laravel.com/laraveltest"
+	"go.laravel.com/model"
+	"go.laravel.com/pagination"
+	"go.laravel.com/routing"
+	"go.laravel.com/web"
 )
 
 type pagedPost struct {

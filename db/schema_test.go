@@ -12,7 +12,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
-	"github.com/laravel/go-framework/db"
+	"go.laravel.com/db"
 )
 
 // eachDatabase runs test on a SQLite file, and on PostgreSQL and MySQL when

@@ -82,8 +82,8 @@ Resend can store an email's design as a hosted template, and lets recipients uns
 
 ```go
 import (
-	"github.com/laravel/go-framework/mail"
-	"github.com/laravel/go-framework/mail/resend"
+	"go.laravel.com/mail"
+	"go.laravel.com/mail/resend"
 )
 
 welcome := mail.Message{
@@ -183,7 +183,7 @@ package mails
 import (
 	"fmt"
 
-	"github.com/laravel/go-framework/mail"
+	"go.laravel.com/mail"
 
 	"app/models"
 )
@@ -428,9 +428,9 @@ While designing an email, you can preview it in your browser without sending it.
 package mailpreview
 
 import (
-	"github.com/laravel/go-framework/mail"
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/mail"
+	"go.laravel.com/model"
+	"go.laravel.com/web"
 
 	"app/mails"
 	"app/models"
@@ -460,9 +460,9 @@ To send a mailable, name its recipients with `mail.To` and call `Queue` or `Send
 package orders
 
 import (
-	"github.com/laravel/go-framework/mail"
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/mail"
+	"go.laravel.com/model"
+	"go.laravel.com/web"
 
 	"app/mails"
 	"app/models"
@@ -568,8 +568,8 @@ package jobs
 import (
 	"context"
 
-	"github.com/laravel/go-framework/mail"
-	"github.com/laravel/go-framework/model"
+	"go.laravel.com/mail"
+	"go.laravel.com/model"
 
 	"app/mails"
 	"app/models"
@@ -718,8 +718,8 @@ import (
 	"context"
 	"strings"
 
-	"github.com/laravel/go-framework/httpclient"
-	"github.com/laravel/go-framework/mail"
+	"go.laravel.com/httpclient"
+	"go.laravel.com/mail"
 )
 
 type Postmark struct {
@@ -816,8 +816,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/laravel/go-framework/mail"
-	"github.com/laravel/go-framework/mailtest"
+	"go.laravel.com/mail"
+	"go.laravel.com/mailtest"
 
 	"app/mails"
 	"app/tests"

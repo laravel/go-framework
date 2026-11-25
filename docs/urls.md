@@ -40,8 +40,8 @@ For example, given a route registered as `route.Get("/users/{user}", users.Show)
 package users
 
 import (
-	"github.com/laravel/go-framework/urls"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/urls"
+	"go.laravel.com/web"
 )
 
 func Store(r *web.Request) *web.Response {
@@ -119,9 +119,9 @@ For example, this API handler returns a post along with the URL to its comments:
 package posts
 
 import (
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/urls"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/model"
+	"go.laravel.com/urls"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -170,7 +170,7 @@ link, err := urls.Route(r, "articles.category", "category", Engineering)
 Sometimes you need an absolute URL for a path that has no named route, such as a static file in your `public` directory. Pass the path to `urls.To`, and Laravel prepends your application's scheme and host. If you pass a full URL such as `https://laravel.com`, `urls.To` returns it unchanged:
 
 ```go
-import "github.com/laravel/go-framework/urls"
+import "go.laravel.com/urls"
 
 link := urls.To(r, "/about") // "http://example.com/about"
 ```
@@ -210,7 +210,7 @@ Some links act on the user's behalf without asking them to log in, such as an un
 To create a signed URL to a route, call `urls.SignedRoute`, which accepts the same parameters as `urls.Route`:
 
 ```go
-import "github.com/laravel/go-framework/urls"
+import "go.laravel.com/urls"
 
 // "http://example.com/unsubscribe/1?signature=…"
 link, err := urls.SignedRoute(r, "unsubscribe", "user", 1)
@@ -234,7 +234,7 @@ Laravel signs URLs using your application's `APP_KEY`, so signing fails if `APP_
 To reject requests without a valid signature, assign the `ValidateSignature` [middleware](middleware.md#assigning-middleware-to-routes) to the route in `routes/web.go`. It responds with a `403` when the signature is missing, invalid, or expired:
 
 ```go
-import "github.com/laravel/go-framework/middleware"
+import "go.laravel.com/middleware"
 
 route.Get("/unsubscribe/{user}", newsletter.Unsubscribe).
 	Name("unsubscribe").
@@ -290,8 +290,8 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/laravel/go-framework/urls"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/urls"
+	"go.laravel.com/web"
 )
 
 func renderError(r *web.Request, err error) *web.Response {

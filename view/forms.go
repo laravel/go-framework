@@ -6,9 +6,9 @@ import (
 	"html/template"
 	"reflect"
 
-	"github.com/laravel/go-framework/internal/viewrequest"
-	"github.com/laravel/go-framework/session"
-	"github.com/laravel/go-framework/validation"
+	"go.laravel.com/internal/viewrequest"
+	"go.laravel.com/session"
+	"go.laravel.com/validation"
 )
 
 // csrfToken returns the session's CSRF token. It's empty on a route without

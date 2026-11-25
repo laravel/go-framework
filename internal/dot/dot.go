@@ -127,5 +127,5 @@ func Name(field reflect.StructField) (string, bool) {
 // input has the field. The validation package imports this one, so the type
 // is found by its package and name.
 func Sometimes(t reflect.Type) bool {
-	return t.Kind() == reflect.Struct && t.PkgPath() == "github.com/laravel/go-framework/validation" && strings.HasPrefix(t.Name(), "Sometimes[")
+	return t.Kind() == reflect.Struct && t.PkgPath() == "go.laravel.com/validation" && strings.HasPrefix(t.Name(), "Sometimes[")
 }

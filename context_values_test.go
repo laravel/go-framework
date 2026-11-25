@@ -11,14 +11,14 @@ import (
 	"sync"
 	"testing"
 
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/laraveltest"
-	"github.com/laravel/go-framework/log"
-	"github.com/laravel/go-framework/queue"
-	"github.com/laravel/go-framework/routing"
-	"github.com/laravel/go-framework/web"
+	laravel "go.laravel.com"
+	"go.laravel.com/config"
+	"go.laravel.com/db"
+	"go.laravel.com/laraveltest"
+	"go.laravel.com/log"
+	"go.laravel.com/queue"
+	"go.laravel.com/routing"
+	"go.laravel.com/web"
 )
 
 // tenantJob notes the context values it runs with, and fails when Fail is
@@ -87,7 +87,7 @@ func TestContextValuesCrossIntoQueuedJobsAndTheirLogLines(t *testing.T) {
 				failure = line
 			}
 		}
-		for _, want := range []string{"job=github.com/laravel/go-framework_test.tenantJob job_id=", "tenant=acme"} {
+		for _, want := range []string{"job=go.laravel.com_test.tenantJob job_id=", "tenant=acme"} {
 			if !strings.Contains(failure, want) {
 				t.Errorf("the failure was logged as %q, want it to contain %q\n%s", failure, want, logs.String())
 			}

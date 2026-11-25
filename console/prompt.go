@@ -15,7 +15,7 @@ import (
 
 	"golang.org/x/term"
 
-	"github.com/laravel/go-framework/internal/terminal"
+	"go.laravel.com/internal/terminal"
 )
 
 // An Option changes a prompt: its default, or the answers it accepts.

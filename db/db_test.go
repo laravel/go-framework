@@ -18,13 +18,13 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/db/mysql"
-	"github.com/laravel/go-framework/db/postgres"
-	"github.com/laravel/go-framework/db/sqlite"
-	"github.com/laravel/go-framework/internal/scope"
-	"github.com/laravel/go-framework/numeric"
-	"github.com/laravel/go-framework/str"
+	"go.laravel.com/db"
+	"go.laravel.com/db/mysql"
+	"go.laravel.com/db/postgres"
+	"go.laravel.com/db/sqlite"
+	"go.laravel.com/internal/scope"
+	"go.laravel.com/numeric"
+	"go.laravel.com/str"
 )
 
 var drivers = []db.Driver{postgres.Driver, mysql.Driver, sqlite.Driver}

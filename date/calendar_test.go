@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/date"
-	"github.com/laravel/go-framework/laraveltest"
+	laravel "go.laravel.com"
+	"go.laravel.com/date"
+	"go.laravel.com/laraveltest"
 )
 
 func at(t *testing.T, now time.Time) context.Context {

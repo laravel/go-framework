@@ -37,8 +37,8 @@ To run a program and wait for it to finish, call `process.Run` with the context,
 package deploys
 
 import (
-	"github.com/laravel/go-framework/process"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/process"
+	"go.laravel.com/web"
 )
 
 func Show(r *web.Request) *web.Response {
@@ -333,7 +333,7 @@ package feature_test
 import (
 	"testing"
 
-	"github.com/laravel/go-framework/processtest"
+	"go.laravel.com/processtest"
 
 	"app/tests"
 )

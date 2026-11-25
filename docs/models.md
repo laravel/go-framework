@@ -76,8 +76,8 @@ Once the model exists, your handlers may query it. Each function in the `model` 
 package posts
 
 import (
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/model"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -151,8 +151,8 @@ import (
 	"time"
 	"uuid"
 
-	"github.com/laravel/go-framework/date"
-	"github.com/laravel/go-framework/numeric"
+	"go.laravel.com/date"
+	"go.laravel.com/numeric"
 )
 
 type Invoice struct {
@@ -173,17 +173,17 @@ Laravel reads and writes the following field types, and a pointer to any of them
 | --- | --- | --- |
 | `int64`, `int32`, and the other integer types | Built in | Integers |
 | `float32`, `float64` | Built in | Floating-point numbers |
-| `numeric.Decimal` | `github.com/laravel/go-framework/numeric` | Exact [decimals](database.md#dates-times-and-decimals), such as money |
+| `numeric.Decimal` | `go.laravel.com/numeric` | Exact [decimals](database.md#dates-times-and-decimals), such as money |
 | `bool` | Built in | Booleans |
 | `string`, or a string type of your own | Built in | Text, and [enums](#enum-columns) |
 | `[]byte` | Built in | Binary |
 | `time.Time` | `time` | Timestamps |
-| `date.Date` | `github.com/laravel/go-framework/date` | Calendar dates |
+| `date.Date` | `go.laravel.com/date` | Calendar dates |
 | `uuid.UUID` | `uuid` | [UUIDs](database.md#enums-uuids-and-ip-addresses) |
 | `netip.Addr` | `net/netip` | [IP addresses](database.md#enums-uuids-and-ip-addresses) |
-| `db.JSON[T]` | `github.com/laravel/go-framework/db` | [JSON columns](#json-columns) |
-| `db.Vector` | `github.com/laravel/go-framework/db` | Vector embeddings, for [similarity search](queries.md#vector-similarity) |
-| `crypt.Encrypted[T]` | `github.com/laravel/go-framework/crypt` | [Encrypted columns](encryption.md#encrypting-model-columns) |
+| `db.JSON[T]` | `go.laravel.com/db` | [JSON columns](#json-columns) |
+| `db.Vector` | `go.laravel.com/db` | Vector embeddings, for [similarity search](queries.md#vector-similarity) |
+| `crypt.Encrypted[T]` | `go.laravel.com/crypt` | [Encrypted columns](encryption.md#encrypting-model-columns) |
 
 A field may also be [a type of your own](database.md#json-columns-and-types-of-your-own) with `Value` and `Scan` methods, which are the standard library's `driver.Valuer` and `sql.Scanner` interfaces.
 
@@ -336,8 +336,8 @@ To retrieve a single model by its ID, pass the ID to `model.Find`. When no row h
 package posts
 
 import (
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/model"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -777,10 +777,10 @@ Most creates take their values from a form, and a request can send fields that y
 package posts
 
 import (
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/validation"
-	"github.com/laravel/go-framework/validation/rule"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/model"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -857,9 +857,9 @@ type Tag struct {
 package tags
 
 import (
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/db"
+	"go.laravel.com/model"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -980,9 +980,9 @@ When a user edits their post, your application only needs to write the columns t
 package posts
 
 import (
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/db"
+	"go.laravel.com/model"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -1021,11 +1021,11 @@ To tell a field the request left out from one it sent as `null`, declare the fie
 package profile
 
 import (
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/validation"
-	"github.com/laravel/go-framework/validation/rule"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/db"
+	"go.laravel.com/model"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -1105,10 +1105,10 @@ When you need to apply the same change to every row that matches a query, such a
 package posts
 
 import (
-	"github.com/laravel/go-framework/date"
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/date"
+	"go.laravel.com/db"
+	"go.laravel.com/model"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -1272,7 +1272,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/laravel/go-framework/db"
+	"go.laravel.com/db"
 )
 
 var ErrLocked = errors.New("the article is locked")
@@ -1342,7 +1342,7 @@ package listeners
 import (
 	"context"
 
-	"github.com/laravel/go-framework/model"
+	"go.laravel.com/model"
 
 	"app/models"
 )
@@ -1393,8 +1393,8 @@ package seeders
 import (
 	"context"
 
-	"github.com/laravel/go-framework/event"
-	"github.com/laravel/go-framework/model"
+	"go.laravel.com/event"
+	"go.laravel.com/model"
 
 	"app/models"
 )

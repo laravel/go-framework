@@ -16,7 +16,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"go.opentelemetry.io/otel/trace/noop"
 
-	"github.com/laravel/go-framework/internal/telemetry"
+	"go.laravel.com/internal/telemetry"
 )
 
 // Start starts a span named name, with attrs, and returns a copy of ctx

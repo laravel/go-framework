@@ -8,7 +8,7 @@ import (
 
 	"github.com/rs/cors"
 
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/web"
 )
 
 // HandleCORS lets pages on other origins call the application, by answering

@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/laravel/go-framework/internal/scope"
+	"go.laravel.com/internal/scope"
 )
 
 // A Store keeps session payloads between requests. The framework has stores

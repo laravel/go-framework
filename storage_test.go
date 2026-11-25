@@ -9,13 +9,13 @@ import (
 	"testing"
 	"time"
 
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/laraveltest"
-	"github.com/laravel/go-framework/routing"
-	"github.com/laravel/go-framework/storage"
-	"github.com/laravel/go-framework/web"
-	"github.com/laravel/go-framework/webtest"
+	laravel "go.laravel.com"
+	"go.laravel.com/config"
+	"go.laravel.com/laraveltest"
+	"go.laravel.com/routing"
+	"go.laravel.com/storage"
+	"go.laravel.com/web"
+	"go.laravel.com/webtest"
 )
 
 func storageApp(t *testing.T, change ...func(cfg *config.Config)) *laraveltest.Client {

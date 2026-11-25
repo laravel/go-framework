@@ -10,8 +10,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/laravel/go-framework/pagination"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/pagination"
+	"go.laravel.com/web"
 )
 
 // Request headers that the Inertia client sends.

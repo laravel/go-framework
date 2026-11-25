@@ -5,11 +5,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/db/mysql"
-	"github.com/laravel/go-framework/db/postgres"
-	"github.com/laravel/go-framework/db/sqlite"
-	"github.com/laravel/go-framework/session"
+	"go.laravel.com/db"
+	"go.laravel.com/db/mysql"
+	"go.laravel.com/db/postgres"
+	"go.laravel.com/db/sqlite"
+	"go.laravel.com/session"
 )
 
 // eachDatabase runs test with a sessions table on SQLite, and on PostgreSQL

@@ -9,7 +9,7 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/web"
 )
 
 // peeked is how much of a body SpoofMethods reads to find the _method

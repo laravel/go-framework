@@ -33,9 +33,9 @@ import (
 	"net/http"
 	"reflect"
 
-	"github.com/laravel/go-framework/internal/authguard"
-	"github.com/laravel/go-framework/urls"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/internal/authguard"
+	"go.laravel.com/urls"
+	"go.laravel.com/web"
 )
 
 // current is what the request's guard does for code that doesn't name the

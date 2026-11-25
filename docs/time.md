@@ -35,7 +35,7 @@ The `date` package adds what the standard library leaves out: the current time o
 `date.Now` returns the current time as a `time.Time`. It reads the application's clock from the context you pass, which in a handler is `r`, and in a command or a job is its `ctx`:
 
 ```go
-import "github.com/laravel/go-framework/date"
+import "go.laravel.com/date"
 
 now := date.Now(r)
 
@@ -244,8 +244,8 @@ Whenever a Laravel function accepts a length of time, such as a cache entry's li
 import (
 	"time"
 
-	"github.com/laravel/go-framework/cache"
-	"github.com/laravel/go-framework/db"
+	"go.laravel.com/cache"
+	"go.laravel.com/db"
 )
 
 count, err := db.Table("users").Count(r)

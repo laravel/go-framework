@@ -258,7 +258,7 @@ package jobs
 import (
 	"context"
 
-	"github.com/laravel/go-framework/model"
+	"go.laravel.com/model"
 
 	"app/models"
 	"app/store"
@@ -410,9 +410,9 @@ Once you've written a job, dispatch it by passing it to `queue.Dispatch`, which 
 package podcasts
 
 import (
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/queue"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/model"
+	"go.laravel.com/queue"
+	"go.laravel.com/web"
 
 	"app/jobs"
 	"app/models"
@@ -683,7 +683,7 @@ package jobs
 import (
 	"context"
 
-	"github.com/laravel/go-framework/rate"
+	"go.laravel.com/rate"
 )
 
 func MailRateLimit(ctx context.Context, next func(ctx context.Context) error) error {
@@ -888,7 +888,7 @@ package jobs
 import (
 	"context"
 
-	"github.com/laravel/go-framework/db"
+	"go.laravel.com/db"
 )
 
 type PodcastFailed struct {
@@ -969,7 +969,7 @@ package jobs
 import (
 	"context"
 
-	"github.com/laravel/go-framework/db"
+	"go.laravel.com/db"
 )
 
 type ImportFinished struct {
@@ -1048,8 +1048,8 @@ package jobs
 import (
 	"context"
 
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/queue"
+	"go.laravel.com/db"
+	"go.laravel.com/queue"
 )
 
 type SplitImport struct {
@@ -1315,7 +1315,7 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/laravel/go-framework/queue"
+	"go.laravel.com/queue"
 )
 
 func WarnAboutSlowJobs(ctx context.Context, e queue.JobProcessed) error {
@@ -1384,8 +1384,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/laravel/go-framework/httpclient"
-	"github.com/laravel/go-framework/queue"
+	"go.laravel.com/httpclient"
+	"go.laravel.com/queue"
 )
 
 type Driver struct {
@@ -1574,8 +1574,8 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/queuetest"
+	"go.laravel.com/model"
+	"go.laravel.com/queuetest"
 
 	"app/jobs"
 	"app/models"

@@ -13,14 +13,14 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
-	"github.com/laravel/go-framework/cache"
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/db/mysql"
-	"github.com/laravel/go-framework/db/postgres"
-	"github.com/laravel/go-framework/db/sqlite"
-	"github.com/laravel/go-framework/rate"
-	"github.com/laravel/go-framework/validation"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/cache"
+	"go.laravel.com/db"
+	"go.laravel.com/db/mysql"
+	"go.laravel.com/db/postgres"
+	"go.laravel.com/db/sqlite"
+	"go.laravel.com/rate"
+	"go.laravel.com/validation"
+	"go.laravel.com/web"
 )
 
 // inBubble runs test with a context whose application has a memory cache,

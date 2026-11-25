@@ -10,11 +10,11 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/db/mysql"
-	"github.com/laravel/go-framework/db/postgres"
-	"github.com/laravel/go-framework/db/sqlite"
-	"github.com/laravel/go-framework/feature"
+	"go.laravel.com/db"
+	"go.laravel.com/db/mysql"
+	"go.laravel.com/db/postgres"
+	"go.laravel.com/db/sqlite"
+	"go.laravel.com/feature"
 )
 
 // eachStore runs test on a memory store, and on a database store on SQLite,

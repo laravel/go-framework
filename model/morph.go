@@ -6,7 +6,7 @@ import (
 	"reflect"
 	"slices"
 
-	"github.com/laravel/go-framework/db"
+	"go.laravel.com/db"
 )
 
 // MorphName returns the name that a polymorphic relationship's type column

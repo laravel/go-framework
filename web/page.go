@@ -4,7 +4,7 @@ import (
 	"net/url"
 	"strconv"
 
-	"github.com/laravel/go-framework/pagination"
+	"go.laravel.com/pagination"
 )
 
 // Page returns the page of a list that the request asks for, with size

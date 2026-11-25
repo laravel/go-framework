@@ -12,16 +12,16 @@ import (
 	"testing"
 	"time"
 
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/console"
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/laraveltest"
-	"github.com/laravel/go-framework/queue"
-	"github.com/laravel/go-framework/queuetest"
-	"github.com/laravel/go-framework/rate"
-	"github.com/laravel/go-framework/routing"
-	"github.com/laravel/go-framework/web"
+	laravel "go.laravel.com"
+	"go.laravel.com/config"
+	"go.laravel.com/console"
+	"go.laravel.com/db"
+	"go.laravel.com/laraveltest"
+	"go.laravel.com/queue"
+	"go.laravel.com/queuetest"
+	"go.laravel.com/rate"
+	"go.laravel.com/routing"
+	"go.laravel.com/web"
 )
 
 // notes records what jobs and callbacks did, by test key, since a job is
@@ -620,7 +620,7 @@ func TestTheWorkerRunsTheJobsOnADatabaseQueue(t *testing.T) {
 
 		client.Command("queue:work --stop-when-empty").AssertSuccessful().
 			AssertOutputContains("Processing jobs from `database:default`.").
-			AssertOutputContains("github.com/laravel/go-framework_test.noteJob")
+			AssertOutputContains("go.laravel.com_test.noteJob")
 
 		if got := noted(key); !slices.Equal(got, []string{"a", "b", "c"}) {
 			t.Errorf("the worker ran %q, want a, b, and c in order", got)

@@ -3,9 +3,9 @@ package auth
 import (
 	"net/http"
 
-	"github.com/laravel/go-framework/internal/authguard"
-	"github.com/laravel/go-framework/urls"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/internal/authguard"
+	"go.laravel.com/urls"
+	"go.laravel.com/web"
 )
 
 // intendedKey is the session key of the page a guest tried to visit before

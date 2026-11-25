@@ -18,7 +18,7 @@ package schema
 import (
 	"context"
 
-	"github.com/laravel/go-framework/db"
+	"go.laravel.com/db"
 )
 
 // A Blueprint describes a table's columns, indexes, and foreign keys, for

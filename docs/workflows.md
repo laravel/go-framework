@@ -45,7 +45,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/laravel/go-framework/workflow"
+	"go.laravel.com/workflow"
 )
 
 type OnboardUser struct {
@@ -129,7 +129,7 @@ package migrations
 import (
 	"context"
 
-	"github.com/laravel/go-framework/schema"
+	"go.laravel.com/schema"
 )
 
 func createWorkflowTables(ctx context.Context) error {
@@ -254,9 +254,9 @@ package workflows
 import (
 	"context"
 
-	"github.com/laravel/go-framework/mail"
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/workflow"
+	"go.laravel.com/mail"
+	"go.laravel.com/model"
+	"go.laravel.com/workflow"
 
 	"app/mails"
 	"app/models"
@@ -348,8 +348,8 @@ To start a run, pass the workflow to `workflow.Start`, as you'd dispatch a job. 
 package registration
 
 import (
-	"github.com/laravel/go-framework/web"
-	"github.com/laravel/go-framework/workflow"
+	"go.laravel.com/web"
+	"go.laravel.com/workflow"
 
 	"app/models"
 	"app/workflows"
@@ -683,7 +683,7 @@ package workflows
 import (
 	"fmt"
 
-	"github.com/laravel/go-framework/workflow"
+	"go.laravel.com/workflow"
 )
 
 type Decision string
@@ -1040,7 +1040,7 @@ import (
 	"context"
 	"log/slog"
 
-	"github.com/laravel/go-framework/workflow"
+	"go.laravel.com/workflow"
 )
 
 func LogFailedWorkflow(ctx context.Context, e workflow.RunFailed) error {
@@ -1064,7 +1064,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/laravel/go-framework/workflow"
+	"go.laravel.com/workflow"
 )
 
 type Store struct {

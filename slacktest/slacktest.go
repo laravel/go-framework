@@ -24,8 +24,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/laravel/go-framework/internal/fake"
-	"github.com/laravel/go-framework/slack"
+	"go.laravel.com/internal/fake"
+	"go.laravel.com/slack"
 )
 
 // A Fake records what the application posts to Slack in place of posting

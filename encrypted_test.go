@@ -5,15 +5,15 @@ import (
 	"fmt"
 	"testing"
 
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/crypt"
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/db/sqlite"
-	"github.com/laravel/go-framework/laraveltest"
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/routing"
-	"github.com/laravel/go-framework/web"
+	laravel "go.laravel.com"
+	"go.laravel.com/config"
+	"go.laravel.com/crypt"
+	"go.laravel.com/db"
+	"go.laravel.com/db/sqlite"
+	"go.laravel.com/laraveltest"
+	"go.laravel.com/model"
+	"go.laravel.com/routing"
+	"go.laravel.com/web"
 )
 
 func TestHandlersEncryptColumnsWithTheApplicationsKey(t *testing.T) {

@@ -8,11 +8,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/crypt"
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/db/sqlite"
-	"github.com/laravel/go-framework/event"
+	"go.laravel.com/config"
+	"go.laravel.com/crypt"
+	"go.laravel.com/db"
+	"go.laravel.com/db/sqlite"
+	"go.laravel.com/event"
 )
 
 // seeded replaces the time db:seed prints after each seeder with <time>.

@@ -26,7 +26,7 @@ package models
 import (
 	"context"
 
-	"github.com/laravel/go-framework/urls"
+	"go.laravel.com/urls"
 )
 
 func (u *User) ProfileURL(ctx context.Context) (string, error) {
@@ -62,8 +62,8 @@ package tenants
 import (
 	"strings"
 
-	"github.com/laravel/go-framework/log"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/log"
+	"go.laravel.com/web"
 )
 
 func Identify(r *web.Request, next web.Next) *web.Response {
@@ -114,8 +114,8 @@ package teams
 import (
 	"context"
 
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/model"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -155,8 +155,8 @@ package models
 import (
 	"context"
 
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/model"
+	laravel "go.laravel.com"
+	"go.laravel.com/model"
 )
 
 var UserCount = laravel.Once(func(ctx context.Context) (int, error) {
@@ -211,7 +211,7 @@ package reports
 import (
 	"os"
 
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/web"
 )
 
 func Download(r *web.Request) *web.Response {
@@ -239,7 +239,7 @@ package orders
 import (
 	"context"
 
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/web"
 
 	"app/store"
 	"app/webhooks"

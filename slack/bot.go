@@ -28,8 +28,8 @@ import (
 	"log/slog"
 	"reflect"
 
-	"github.com/laravel/go-framework/internal/fake"
-	"github.com/laravel/go-framework/internal/scope"
+	"go.laravel.com/internal/fake"
+	"go.laravel.com/internal/scope"
 )
 
 // A Recorder receives what the application would post to Slack, in place

@@ -45,8 +45,8 @@ Most applications only need these disks. To add another disk, such as a director
 package bootstrap
 
 import (
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/config"
+	laravel "go.laravel.com"
+	"go.laravel.com/config"
 )
 
 func Options() laravel.Options {
@@ -182,8 +182,8 @@ The `storage` package's functions work on your default disk. Each one takes a co
 package reports
 
 import (
-	"github.com/laravel/go-framework/storage"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/storage"
+	"go.laravel.com/web"
 )
 
 func Store(r *web.Request) *web.Response {
@@ -213,8 +213,8 @@ When you need a disk that isn't defined in your configuration, such as a directo
 
 ```go
 import (
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/storage"
+	"go.laravel.com/config"
+	"go.laravel.com/storage"
 )
 
 imports, err := storage.From(ctx).Build(config.LocalDisk{Root: "/var/imports"})
@@ -233,7 +233,7 @@ Laravel doesn't serve a built local disk, so it has no mount and can't generate 
 Use `storage.Get` to read a file's bytes, or `storage.JSON` to decode a JSON file into a value you pass, such as a struct of your own settings:
 
 ```go
-import "github.com/laravel/go-framework/storage"
+import "go.laravel.com/storage"
 
 type Settings struct {
 	Theme         string `json:"theme"`
@@ -278,8 +278,8 @@ import (
 	"io/fs"
 	"net/http"
 
-	"github.com/laravel/go-framework/storage"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/storage"
+	"go.laravel.com/web"
 )
 
 func Show(r *web.Request) *web.Response {
@@ -304,8 +304,8 @@ Return `web.DiskDownload` from a handler to prompt the browser to save a file. T
 package invoices
 
 import (
-	"github.com/laravel/go-framework/storage"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/storage"
+	"go.laravel.com/web"
 )
 
 func Download(r *web.Request) *web.Response {
@@ -378,8 +378,8 @@ Use `storage.Put` to write a file, replacing any file already at that path. For 
 
 ```go
 import (
-	"github.com/laravel/go-framework/httpclient"
-	"github.com/laravel/go-framework/storage"
+	"go.laravel.com/httpclient"
+	"go.laravel.com/storage"
 )
 
 err := storage.Put(r, "reports/monthly.csv", []byte("name,total\nTaylor,42\n"))
@@ -404,8 +404,8 @@ import (
 	"context"
 	"net/http"
 
-	"github.com/laravel/go-framework/httpclient"
-	"github.com/laravel/go-framework/storage"
+	"go.laravel.com/httpclient"
+	"go.laravel.com/storage"
 )
 
 func importOrders(ctx context.Context) error {
@@ -449,10 +449,10 @@ User uploads such as avatars and documents arrive as `*web.Upload` fields on a [
 package avatars
 
 import (
-	"github.com/laravel/go-framework/storage"
-	"github.com/laravel/go-framework/validation"
-	"github.com/laravel/go-framework/validation/rule"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/storage"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
+	"go.laravel.com/web"
 )
 
 type UpdateAvatar struct {
@@ -488,8 +488,8 @@ To store the file on the default disk, pass `storage.From(r)`. To choose the fil
 import (
 	"fmt"
 
-	"github.com/laravel/go-framework/storage"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/storage"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -562,8 +562,8 @@ import (
 	"os"
 	"testing"
 
-	"github.com/laravel/go-framework/laraveltest"
-	"github.com/laravel/go-framework/webtest"
+	"go.laravel.com/laraveltest"
+	"go.laravel.com/webtest"
 
 	"app/database/factories"
 	"app/tests"

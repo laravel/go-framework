@@ -17,14 +17,14 @@ import (
 	"net/http"
 	"testing"
 
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/crypt"
-	"github.com/laravel/go-framework/factory"
-	"github.com/laravel/go-framework/internal/fake"
-	"github.com/laravel/go-framework/lottery"
-	"github.com/laravel/go-framework/web"
-	"github.com/laravel/go-framework/webtest"
+	laravel "go.laravel.com"
+	"go.laravel.com/config"
+	"go.laravel.com/crypt"
+	"go.laravel.com/factory"
+	"go.laravel.com/internal/fake"
+	"go.laravel.com/lottery"
+	"go.laravel.com/web"
+	"go.laravel.com/webtest"
 )
 
 // An Option changes the application that [New] builds, such as

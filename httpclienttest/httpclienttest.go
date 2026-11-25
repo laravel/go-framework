@@ -34,8 +34,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/laravel/go-framework/httpclient"
-	"github.com/laravel/go-framework/internal/fake"
+	"go.laravel.com/httpclient"
+	"go.laravel.com/internal/fake"
 )
 
 // A Fake answers an application's requests in place of the network, and

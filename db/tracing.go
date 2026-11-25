@@ -9,7 +9,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 
-	"github.com/laravel/go-framework/internal/telemetry"
+	"go.laravel.com/internal/telemetry"
 )
 
 // trace records a query that started at start as a span of ctx's span.

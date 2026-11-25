@@ -41,7 +41,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/laravel/go-framework/internal/dot"
+	"go.laravel.com/internal/dot"
 )
 
 // A Rule checks one field. It returns nil when the field passes, a

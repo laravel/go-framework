@@ -7,11 +7,11 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/factory"
-	"github.com/laravel/go-framework/hash"
-	"github.com/laravel/go-framework/laraveltest"
-	"github.com/laravel/go-framework/model"
+	"go.laravel.com/db"
+	"go.laravel.com/factory"
+	"go.laravel.com/hash"
+	"go.laravel.com/laraveltest"
+	"go.laravel.com/model"
 )
 
 type flight struct {

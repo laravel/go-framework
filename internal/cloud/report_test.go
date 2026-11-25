@@ -6,27 +6,29 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
-	"github.com/laravel/go-framework/config"
+	"go.laravel.com/config"
 )
 
 func TestATracesFramesStartWhereTheApplicationPanicked(t *testing.T) {
 	// A binary built with -trimpath names the standard library's files as it
 	// names a module's, and the application's files by its module, app...
 	defer func(all func() []string) { modules = all }(modules)
-	modules = func() []string { return []string{"app", "github.com/laravel/go-framework"} }
+	modules = func() []string { return []string{"app", "go.laravel.com"} }
 	stack := `goroutine 7 [running]:
 runtime/debug.Stack()
 	runtime/debug/stack.go:26 +0x5e
-github.com/laravel/go-framework/web.newPanicError(...)
-	github.com/laravel/go-framework@v0.1.0/web/error.go:210
-github.com/laravel/go-framework/web.(*Kernel).recover.func1()
-	github.com/laravel/go-framework@v0.1.0/web/kernel.go:280 +0x45
+go.laravel.com/web.newPanicError(...)
+	go.laravel.com@v0.1.0/web/error.go:210
+go.laravel.com/web.(*Kernel).recover.func1()
+	go.laravel.com@v0.1.0/web/kernel.go:280 +0x45
 panic({0x55baf8?, 0x4a5930?})
 	runtime/panic.go:859 +0x125
 app/routes.ShipOrder(0xc000123456)
 	app/routes/orders.go:12 +0x3f
-github.com/laravel/go-framework/web.(*Kernel).serve.func2(0xc000)
-	/root/go/pkg/mod/github.com/laravel/go-framework@v0.1.0/web/kernel.go:300 +0x3f
+go%2elaravel%2ecom.runRecovered({0x5c1d40, 0xc000})
+	/root/go/pkg/mod/go.laravel.com@v0.1.0/background.go:60 +0x6b
+go.laravel.com/web.(*Kernel).serve.func2(0xc000)
+	/root/go/pkg/mod/go.laravel.com@v0.1.0/web/kernel.go:300 +0x3f
 net/http.(*conn).serve(0xc000)
 	net/http/server.go:2000 +0x10
 created by net/http.(*Server).Serve in goroutine 1
@@ -40,8 +42,9 @@ created by net/http.(*Server).Serve in goroutine 1
 	// frame names the function called at its line...
 	want := []map[string]any{
 		{"file": "routes/orders.go", "line": 12},
-		{"file": "vendor/github.com/laravel/go-framework@v0.1.0/web/kernel.go", "line": 300, "class": "app/routes", "type": ".", "function": "ShipOrder"},
-		{"class": "github.com/laravel/go-framework/web.Kernel", "type": ".", "function": "serve"},
+		{"file": "vendor/go.laravel.com@v0.1.0/background.go", "line": 60, "class": "app/routes", "type": ".", "function": "ShipOrder"},
+		{"file": "vendor/go.laravel.com@v0.1.0/web/kernel.go", "line": 300, "class": "go.laravel.com", "type": ".", "function": "runRecovered"},
+		{"class": "go.laravel.com/web.Kernel", "type": ".", "function": "serve"},
 	}
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("trace mismatch (-want +got):\n%s", diff)

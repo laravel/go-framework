@@ -4,7 +4,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/web"
 )
 
 // passwordFields are never trimmed, since a password may begin or end with

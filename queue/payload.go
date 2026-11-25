@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"log/slog"
 
-	"github.com/laravel/go-framework/internal/scope"
-	"github.com/laravel/go-framework/internal/telemetry"
-	"github.com/laravel/go-framework/internal/values"
+	"go.laravel.com/internal/scope"
+	"go.laravel.com/internal/telemetry"
+	"go.laravel.com/internal/values"
 )
 
 // payload is a job as the queue stores it.

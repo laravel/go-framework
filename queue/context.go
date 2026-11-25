@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/laravel/go-framework/internal/scope"
+	"go.laravel.com/internal/scope"
 )
 
 // From returns the queue of the application that ctx carries, for what the

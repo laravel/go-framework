@@ -11,9 +11,9 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
-	"github.com/laravel/go-framework/factory"
-	"github.com/laravel/go-framework/hash"
-	"github.com/laravel/go-framework/numeric"
+	"go.laravel.com/factory"
+	"go.laravel.com/hash"
+	"go.laravel.com/numeric"
 )
 
 func TestFakersWithTheSameSeedMakeTheSameValues(t *testing.T) {

@@ -32,8 +32,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/db"
+	"go.laravel.com/web"
 )
 
 // Run runs the functions concurrently, waits for all of them, and returns

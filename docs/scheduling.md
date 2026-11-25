@@ -41,8 +41,8 @@ package commands
 import (
 	"context"
 
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/schedule"
+	"go.laravel.com/db"
+	"go.laravel.com/schedule"
 )
 
 func Schedule(ctx context.Context, s *schedule.Schedule) {
@@ -431,7 +431,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/laravel/go-framework/db"
+	"go.laravel.com/db"
 
 	"app/tests"
 )

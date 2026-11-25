@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/date"
-	"github.com/laravel/go-framework/numeric"
+	"go.laravel.com/config"
+	"go.laravel.com/date"
+	"go.laravel.com/numeric"
 )
 
 // defaultDateLayout is the layout date formats with when a view gives none,

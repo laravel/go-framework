@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"iter"
 
-	"github.com/laravel/go-framework/db"
+	"go.laravel.com/db"
 )
 
 // RightJoin adds a right join, as [db.Query.RightJoin] does.

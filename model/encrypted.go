@@ -5,8 +5,8 @@ import (
 	"maps"
 	"reflect"
 
-	"github.com/laravel/go-framework/crypt"
-	"github.com/laravel/go-framework/db"
+	"go.laravel.com/crypt"
+	"go.laravel.com/db"
 )
 
 var encryptedType = reflect.TypeFor[interface {

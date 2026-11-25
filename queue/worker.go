@@ -11,10 +11,10 @@ import (
 	"slices"
 	"time"
 
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/internal/cloud"
-	"github.com/laravel/go-framework/internal/scope"
-	"github.com/laravel/go-framework/internal/values"
+	"go.laravel.com/db"
+	"go.laravel.com/internal/cloud"
+	"go.laravel.com/internal/scope"
+	"go.laravel.com/internal/values"
 )
 
 // errorsTTL is how long the worker counts a job's errors for MaxErrors.

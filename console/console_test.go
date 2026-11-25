@@ -11,7 +11,7 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/laravel/go-framework/console"
+	"go.laravel.com/console"
 )
 
 // answering returns a console whose prompts read input, and its two

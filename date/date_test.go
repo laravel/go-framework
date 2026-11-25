@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/laravel/go-framework/date"
+	"go.laravel.com/date"
 )
 
 func TestForHumans(t *testing.T) {

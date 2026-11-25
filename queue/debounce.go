@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/laravel/go-framework/internal/scope"
+	"go.laravel.com/internal/scope"
 )
 
 // minDebounceTTL keeps a debounce ID's latest dispatch long enough to

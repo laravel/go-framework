@@ -69,9 +69,9 @@ import (
 	"context"
 	"flag"
 
-	"github.com/laravel/go-framework/console"
-	"github.com/laravel/go-framework/date"
-	"github.com/laravel/go-framework/db"
+	"go.laravel.com/console"
+	"go.laravel.com/date"
+	"go.laravel.com/db"
 )
 
 // PrunePosts deletes stale drafts.
@@ -126,10 +126,10 @@ import (
 	"context"
 	"flag"
 
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/console"
-	"github.com/laravel/go-framework/date"
-	"github.com/laravel/go-framework/db"
+	laravel "go.laravel.com"
+	"go.laravel.com/console"
+	"go.laravel.com/date"
+	"go.laravel.com/db"
 )
 
 // PublishPosts publishes draft posts.
@@ -337,9 +337,9 @@ package commands
 import (
 	"context"
 
-	"github.com/laravel/go-framework/console"
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/hash"
+	"go.laravel.com/console"
+	"go.laravel.com/db"
+	"go.laravel.com/hash"
 )
 
 // CreateUser creates a user.
@@ -516,8 +516,8 @@ package commands
 import (
 	"context"
 
-	"github.com/laravel/go-framework/console"
-	"github.com/laravel/go-framework/model"
+	"go.laravel.com/console"
+	"go.laravel.com/model"
 
 	"app/models"
 )
@@ -621,8 +621,8 @@ import (
 	"os"
 	"syscall"
 
-	"github.com/laravel/go-framework/console"
-	"github.com/laravel/go-framework/db"
+	"go.laravel.com/console"
+	"go.laravel.com/db"
 )
 
 // PrunePosts deletes unpublished drafts.
@@ -675,7 +675,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/laravel/go-framework/console"
+	"go.laravel.com/console"
 
 	"app/feeds"
 )
@@ -718,10 +718,10 @@ package commands
 import (
 	"context"
 
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/console"
-	"github.com/laravel/go-framework/httpclient"
-	"github.com/laravel/go-framework/model"
+	laravel "go.laravel.com"
+	"go.laravel.com/console"
+	"go.laravel.com/httpclient"
+	"go.laravel.com/model"
 
 	"app/models"
 )
@@ -769,8 +769,8 @@ package feature_test
 import (
 	"testing"
 
-	"github.com/laravel/go-framework/date"
-	"github.com/laravel/go-framework/db"
+	"go.laravel.com/date"
+	"go.laravel.com/db"
 
 	"app/tests"
 )

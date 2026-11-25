@@ -4,9 +4,9 @@ import (
 	"context"
 	"testing"
 
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/laraveltest"
-	"github.com/laravel/go-framework/lottery"
+	laravel "go.laravel.com"
+	"go.laravel.com/laraveltest"
+	"go.laravel.com/lottery"
 )
 
 // draws counts the wins of n draws at odds.

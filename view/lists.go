@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/laravel/go-framework/numeric"
+	"go.laravel.com/numeric"
 )
 
 // A group is the items of a list that share a field's value, as a view's

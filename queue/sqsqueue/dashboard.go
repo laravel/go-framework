@@ -11,9 +11,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/crypt"
-	"github.com/laravel/go-framework/queue"
+	"go.laravel.com/config"
+	"go.laravel.com/crypt"
+	"go.laravel.com/queue"
 )
 
 // IsCloudURL reports whether id, an argument of queue:retry, is a URL of

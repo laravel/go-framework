@@ -21,7 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/stdlib"
 
-	"github.com/laravel/go-framework/db"
+	"go.laravel.com/db"
 )
 
 // Driver opens PostgreSQL databases.

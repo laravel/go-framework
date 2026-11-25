@@ -18,7 +18,7 @@ import (
 
 	"golang.org/x/net/idna"
 
-	"github.com/laravel/go-framework/validation"
+	"go.laravel.com/validation"
 )
 
 var (

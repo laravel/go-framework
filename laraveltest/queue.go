@@ -1,6 +1,6 @@
 package laraveltest
 
-import "github.com/laravel/go-framework/queuetest"
+import "go.laravel.com/queuetest"
 
 // Attempt runs one attempt of job on the application under test, through
 // its middleware, as a worker would, and returns how it ended, as

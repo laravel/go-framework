@@ -43,8 +43,8 @@ To make a request, call `Get`, `Post`, `Put`, `Patch`, `Delete`, or `Head` with 
 package profiles
 
 import (
-	"github.com/laravel/go-framework/httpclient"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/httpclient"
+	"go.laravel.com/web"
 )
 
 func Show(r *web.Request) *web.Response {
@@ -230,8 +230,8 @@ A handler then reads the token with [`services.From(r)`](handlers.md#handlers-wi
 package profiles
 
 import (
-	"github.com/laravel/go-framework/httpclient"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/httpclient"
+	"go.laravel.com/web"
 
 	"app/services"
 )
@@ -408,9 +408,9 @@ package releases
 import (
 	"context"
 
-	"github.com/laravel/go-framework/httpclient"
-	"github.com/laravel/go-framework/task"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/httpclient"
+	"go.laravel.com/task"
+	"go.laravel.com/web"
 )
 
 func Show(r *web.Request) *web.Response {
@@ -484,8 +484,8 @@ package chat
 import (
 	"net/http"
 
-	"github.com/laravel/go-framework/httpclient"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/httpclient"
+	"go.laravel.com/web"
 
 	"app/services"
 )
@@ -652,7 +652,7 @@ package feature_test
 import (
 	"testing"
 
-	"github.com/laravel/go-framework/httpclienttest"
+	"go.laravel.com/httpclienttest"
 
 	"app/tests"
 )

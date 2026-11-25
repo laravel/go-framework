@@ -16,9 +16,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/internal/aws"
-	"github.com/laravel/go-framework/mail"
+	"go.laravel.com/config"
+	"go.laravel.com/internal/aws"
+	"go.laravel.com/mail"
 )
 
 // Transport sends email through Amazon SES.

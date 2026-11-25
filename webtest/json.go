@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/laravel/go-framework/internal/dot"
+	"go.laravel.com/internal/dot"
 )
 
 // AssertJSON checks that the body is JSON that contains want, which may be

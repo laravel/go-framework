@@ -8,11 +8,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/laravel/go-framework/console"
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/event"
-	"github.com/laravel/go-framework/factory"
-	"github.com/laravel/go-framework/internal/terminal"
+	"go.laravel.com/console"
+	"go.laravel.com/db"
+	"go.laravel.com/event"
+	"go.laravel.com/factory"
+	"go.laravel.com/internal/terminal"
 )
 
 // A Seeder fills a database with rows to work with, such as a user to log

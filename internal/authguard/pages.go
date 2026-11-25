@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/laravel/go-framework/urls"
+	"go.laravel.com/urls"
 )
 
 // pages are the named routes that package auth's emails link to, with the

@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/web"
 )
 
 // vendorPrefix is the path that packages' assets are served under.

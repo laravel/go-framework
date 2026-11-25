@@ -36,8 +36,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/laravel/go-framework/cookie"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/cookie"
+	"go.laravel.com/web"
 )
 
 // A Client sends requests to a handler and remembers its cookies. It's

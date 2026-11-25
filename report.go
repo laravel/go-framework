@@ -3,7 +3,7 @@ package laravel
 import (
 	"context"
 
-	"github.com/laravel/go-framework/internal/scope"
+	"go.laravel.com/internal/scope"
 )
 
 // Report reports err without failing the work in progress, for code that

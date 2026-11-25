@@ -10,7 +10,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/laravel/go-framework/numeric"
+	"go.laravel.com/numeric"
 )
 
 // Insert inserts rows. Every row must have the same columns. Each value is

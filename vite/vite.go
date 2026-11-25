@@ -34,7 +34,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/laravel/go-framework/internal/scope"
+	"go.laravel.com/internal/scope"
 )
 
 // ErrNoManifest means the build's manifest can't be read.

@@ -8,7 +8,7 @@ import (
 	"reflect"
 	"strings"
 
-	"github.com/laravel/go-framework/db"
+	"go.laravel.com/db"
 )
 
 // A Builder is a query whose rows are models of type T. It has the clauses

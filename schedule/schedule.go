@@ -21,7 +21,7 @@
 // development, schedule:work runs it every minute instead. See the
 // scheduling guide for each of the task's settings.
 //
-// [laravel.Options]: https://pkg.go.dev/github.com/laravel/go-framework#Options
+// [laravel.Options]: https://pkg.go.dev/go.laravel.com#Options
 package schedule
 
 import (
@@ -33,8 +33,8 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/laravel/go-framework/cache"
-	"github.com/laravel/go-framework/event"
+	"go.laravel.com/cache"
+	"go.laravel.com/event"
 )
 
 // A Schedule holds an application's tasks, in the order they were added.

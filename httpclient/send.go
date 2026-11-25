@@ -13,7 +13,7 @@ import (
 
 	"go.opentelemetry.io/otel/propagation"
 
-	"github.com/laravel/go-framework/internal/telemetry"
+	"go.laravel.com/internal/telemetry"
 )
 
 // errorBodyLimit is how much of a failed streamed response's body its

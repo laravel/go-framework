@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/laravel/go-framework/crypt"
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/model"
+	"go.laravel.com/crypt"
+	"go.laravel.com/db"
+	"go.laravel.com/model"
 )
 
 type DeployHook struct {

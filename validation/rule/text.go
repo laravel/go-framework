@@ -9,7 +9,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/laravel/go-framework/validation"
+	"go.laravel.com/validation"
 )
 
 // A Scalar is a value that rules such as [In] and [RequiredIf] compare a

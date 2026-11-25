@@ -22,8 +22,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/laravel/go-framework/event"
-	"github.com/laravel/go-framework/internal/fake"
+	"go.laravel.com/event"
+	"go.laravel.com/internal/fake"
 )
 
 // A Fake holds the events an application dispatched, in place of running

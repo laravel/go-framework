@@ -54,7 +54,7 @@ package migrations
 import (
 	"context"
 
-	"github.com/laravel/go-framework/schema"
+	"go.laravel.com/schema"
 )
 
 func createPostsTable(ctx context.Context) error {
@@ -237,7 +237,7 @@ Go can't discover the functions in a directory at run time, so `database/migrati
 // database/migrations/migrations.go
 package migrations
 
-import "github.com/laravel/go-framework/db"
+import "go.laravel.com/db"
 
 // All are the application's migrations, which migrate runs in name order.
 var All = []db.Migration{

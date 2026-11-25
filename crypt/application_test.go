@@ -6,11 +6,11 @@ import (
 	"strings"
 	"testing"
 
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/console"
-	"github.com/laravel/go-framework/crypt"
-	"github.com/laravel/go-framework/laraveltest"
+	laravel "go.laravel.com"
+	"go.laravel.com/config"
+	"go.laravel.com/console"
+	"go.laravel.com/crypt"
+	"go.laravel.com/laraveltest"
 )
 
 // sealToken is a command that encrypts a token with the application's key.

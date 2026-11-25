@@ -10,10 +10,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/laravel/go-framework/date"
-	"github.com/laravel/go-framework/internal/dot"
-	"github.com/laravel/go-framework/numeric"
-	"github.com/laravel/go-framework/validation"
+	"go.laravel.com/date"
+	"go.laravel.com/internal/dot"
+	"go.laravel.com/numeric"
+	"go.laravel.com/validation"
 )
 
 // Bind decodes the request's input into the struct that dst points to. It

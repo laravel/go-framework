@@ -14,7 +14,7 @@ import (
 	"math/rand/v2"
 	"sync"
 
-	"github.com/laravel/go-framework/internal/scope"
+	"go.laravel.com/internal/scope"
 )
 
 // A Lottery is odds of winning a draw, such as 2 in 100. Odds of no wins,

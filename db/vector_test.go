@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/laravel/go-framework/db"
+	"go.laravel.com/db"
 )
 
 func TestVectorSearchesFindTheNearestRowsByDirection(t *testing.T) {

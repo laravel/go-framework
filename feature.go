@@ -6,8 +6,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/laravel/go-framework/console"
-	"github.com/laravel/go-framework/feature"
+	"go.laravel.com/console"
+	"go.laravel.com/feature"
 )
 
 type featurePurgeCommand struct {

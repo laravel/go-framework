@@ -11,7 +11,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
-	"github.com/laravel/go-framework/pagination"
+	"go.laravel.com/pagination"
 )
 
 func page(t *testing.T, number, size int, rawURL string) pagination.Page {

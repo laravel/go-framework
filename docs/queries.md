@@ -44,8 +44,8 @@ package posts
 import (
 	"time"
 
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/db"
+	"go.laravel.com/web"
 )
 
 type Post struct {
@@ -154,7 +154,7 @@ When no row matches, `Sum` returns `0`, but `Avg`, `Min`, and `Max` read `NULL`.
 Sum a `decimal` column, such as an order's total, into a [`numeric.Decimal`](database.md#dates-times-and-decimals), which keeps every digit that a `float64` would round:
 
 ```go
-import "github.com/laravel/go-framework/numeric"
+import "go.laravel.com/numeric"
 
 revenue, err := db.Table("orders").Where("status", "=", "paid").Sum[numeric.Decimal](ctx, "total")
 ```

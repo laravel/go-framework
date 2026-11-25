@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/laravel/go-framework/inspiring"
+	"go.laravel.com/inspiring"
 )
 
 func TestQuoteReturnsABuiltInQuote(t *testing.T) {

@@ -12,8 +12,8 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/numeric"
+	"go.laravel.com/db"
+	"go.laravel.com/numeric"
 )
 
 func titles(t *testing.T, q *db.Query) []string {

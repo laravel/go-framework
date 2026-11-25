@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/laravel/go-framework/validation"
+	"go.laravel.com/validation"
 )
 
 // RequiredIf makes a field required when another field holds one of the

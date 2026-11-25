@@ -5,9 +5,9 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/middleware"
-	"github.com/laravel/go-framework/routing"
+	"go.laravel.com/config"
+	"go.laravel.com/middleware"
+	"go.laravel.com/routing"
 )
 
 func TestOnlyTrustedHostsAreAnswered(t *testing.T) {

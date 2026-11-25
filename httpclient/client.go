@@ -30,8 +30,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/laravel/go-framework/internal/fake"
-	"github.com/laravel/go-framework/internal/scope"
+	"go.laravel.com/internal/fake"
+	"go.laravel.com/internal/scope"
 )
 
 // A Client sends HTTP requests. The package's functions, such as [BaseURL]

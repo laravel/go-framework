@@ -22,7 +22,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/laravel/go-framework/mail"
+	"go.laravel.com/mail"
 )
 
 // A Template sends an email with a template that Resend hosts, which

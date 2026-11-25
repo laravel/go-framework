@@ -25,8 +25,8 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
-	"github.com/laravel/go-framework/internal/scope"
-	"github.com/laravel/go-framework/queue"
+	"go.laravel.com/internal/scope"
+	"go.laravel.com/queue"
 )
 
 // bulkJobs is how many jobs one script stores.

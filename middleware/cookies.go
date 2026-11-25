@@ -5,9 +5,9 @@ import (
 	"net/http"
 	"slices"
 
-	"github.com/laravel/go-framework/cookie"
-	"github.com/laravel/go-framework/crypt"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/cookie"
+	"go.laravel.com/crypt"
+	"go.laravel.com/web"
 )
 
 // EncryptCookies encrypts the cookies a response sets and decrypts the

@@ -16,11 +16,11 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/laravel/go-framework/cache"
-	"github.com/laravel/go-framework/console"
-	"github.com/laravel/go-framework/crypt"
-	"github.com/laravel/go-framework/internal/terminal"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/cache"
+	"go.laravel.com/console"
+	"go.laravel.com/crypt"
+	"go.laravel.com/internal/terminal"
+	"go.laravel.com/web"
 )
 
 // commands returns Laravel's commands and the application's own.
@@ -345,7 +345,7 @@ func handlerLabel(handler string, handlers []string) string {
 		return strings.Join(parts[max(len(parts)-elements, 0):], "/") + args
 	}
 	base, _, _ := strings.Cut(handler, "[")
-	for elements := 1; elements < strings.Count(base, "/")+1; elements++ {
+	for elements := 1; elements <= strings.Count(base, "/")+1; elements++ {
 		label := last(handler, elements)
 		if !slices.ContainsFunc(handlers, func(other string) bool { return other != handler && last(other, elements) == label }) {
 			return label

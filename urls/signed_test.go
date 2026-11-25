@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/laravel/go-framework/crypt"
+	"go.laravel.com/crypt"
 )
 
 // Laravel Classic signed this URL with this key, so both frameworks accept

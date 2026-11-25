@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"reflect"
 
-	"github.com/laravel/go-framework/db"
+	"go.laravel.com/db"
 )
 
 // An aggregateLoad is an aggregate of a relationship's rows to load into

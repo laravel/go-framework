@@ -24,13 +24,13 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/date"
-	"github.com/laravel/go-framework/middleware"
-	"github.com/laravel/go-framework/routing"
-	"github.com/laravel/go-framework/session"
-	"github.com/laravel/go-framework/web"
-	"github.com/laravel/go-framework/webtest"
+	"go.laravel.com/config"
+	"go.laravel.com/date"
+	"go.laravel.com/middleware"
+	"go.laravel.com/routing"
+	"go.laravel.com/session"
+	"go.laravel.com/web"
+	"go.laravel.com/webtest"
 )
 
 // kernel returns a kernel that runs handler and logs to the returned buffer.

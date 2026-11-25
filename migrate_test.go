@@ -16,12 +16,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/console"
-	"github.com/laravel/go-framework/crypt"
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/db/postgres"
-	"github.com/laravel/go-framework/db/sqlite"
+	"go.laravel.com/config"
+	"go.laravel.com/console"
+	"go.laravel.com/crypt"
+	"go.laravel.com/db"
+	"go.laravel.com/db/postgres"
+	"go.laravel.com/db/sqlite"
 )
 
 func createTable(name string) func(ctx context.Context) error {

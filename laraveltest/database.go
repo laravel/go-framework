@@ -15,10 +15,10 @@ import (
 	"sync"
 	"testing"
 
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/internal/scope"
+	laravel "go.laravel.com"
+	"go.laravel.com/config"
+	"go.laravel.com/db"
+	"go.laravel.com/internal/scope"
 )
 
 // RefreshDatabase gives the client a database that the application's

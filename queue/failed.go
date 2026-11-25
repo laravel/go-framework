@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/internal/scope"
+	"go.laravel.com/db"
+	"go.laravel.com/internal/scope"
 )
 
 // FailedJobs keeps the jobs that failed for good in a database table with

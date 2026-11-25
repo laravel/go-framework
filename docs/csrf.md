@@ -92,9 +92,9 @@ To exclude several URIs at once, such as every webhook route, replace the `Valid
 
 ```go
 import (
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/middleware"
+	laravel "go.laravel.com"
+	"go.laravel.com/config"
+	"go.laravel.com/middleware"
 )
 
 Middleware: func(m *laravel.Middleware, cfg *config.Config) {
@@ -105,7 +105,7 @@ Middleware: func(m *laravel.Middleware, cfg *config.Config) {
 To exclude a single route, you may instead chain `Without` onto the route's definition in your route file. This keeps the exclusion next to the route it applies to:
 
 ```go
-import "github.com/laravel/go-framework/middleware"
+import "go.laravel.com/middleware"
 
 route.Post("/stripe/webhook", webhooks.Stripe).Without(middleware.ValidateCSRFToken{})
 ```
@@ -117,9 +117,9 @@ Some applications span several subdomains that post to each other. For example, 
 
 ```go
 import (
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/middleware"
+	laravel "go.laravel.com"
+	"go.laravel.com/config"
+	"go.laravel.com/middleware"
 )
 
 Middleware: func(m *laravel.Middleware, cfg *config.Config) {

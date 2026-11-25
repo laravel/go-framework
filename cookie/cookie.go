@@ -23,7 +23,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/laravel/go-framework/crypt"
+	"go.laravel.com/crypt"
 )
 
 // New returns a cookie that lasts until the visitor closes their browser.

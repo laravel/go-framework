@@ -9,9 +9,9 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/httpclient"
-	"github.com/laravel/go-framework/notification"
+	"go.laravel.com/config"
+	"go.laravel.com/httpclient"
+	"go.laravel.com/notification"
 )
 
 // A Route is where a notifiable receives Slack messages: a channel that a

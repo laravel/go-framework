@@ -9,7 +9,7 @@ import (
 	"reflect"
 	"time"
 
-	"github.com/laravel/go-framework/db"
+	"go.laravel.com/db"
 )
 
 // A Batch is a group of jobs that run in parallel and that you track as

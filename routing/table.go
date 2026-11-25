@@ -9,9 +9,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/laravel/go-framework/head"
-	"github.com/laravel/go-framework/urls"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/head"
+	"go.laravel.com/urls"
+	"go.laravel.com/web"
 )
 
 // Handler returns the handler that dispatches requests to the registered

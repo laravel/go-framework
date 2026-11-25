@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/laravel/go-framework/middleware"
-	"github.com/laravel/go-framework/routing"
-	"github.com/laravel/go-framework/web"
-	"github.com/laravel/go-framework/webtest"
+	"go.laravel.com/middleware"
+	"go.laravel.com/routing"
+	"go.laravel.com/web"
+	"go.laravel.com/webtest"
 )
 
 func api(route *routing.Router) {

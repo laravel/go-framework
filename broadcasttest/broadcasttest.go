@@ -25,8 +25,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/laravel/go-framework/broadcast"
-	"github.com/laravel/go-framework/internal/fake"
+	"go.laravel.com/broadcast"
+	"go.laravel.com/internal/fake"
 )
 
 // A Fake is a broadcast connection that records each broadcast in place of

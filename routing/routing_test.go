@@ -15,10 +15,10 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
-	"github.com/laravel/go-framework/routing"
-	"github.com/laravel/go-framework/urls"
-	"github.com/laravel/go-framework/web"
-	"github.com/laravel/go-framework/webtest"
+	"go.laravel.com/routing"
+	"go.laravel.com/urls"
+	"go.laravel.com/web"
+	"go.laravel.com/webtest"
 )
 
 // say returns a handler that answers with text and the given path values.
@@ -218,7 +218,7 @@ func TestRoutesListTheMiddlewareTheyRun(t *testing.T) {
 		got = append(got, route.Middleware)
 	}
 	want := [][]string{
-		{"github.com/laravel/go-framework/routing_test.poweredBy", "github.com/laravel/go-framework/routing_test.tag.func1"},
+		{"go.laravel.com/routing_test.poweredBy", "go.laravel.com/routing_test.tag.func1"},
 		nil,
 	}
 	if diff := cmp.Diff(want, got); diff != "" {
@@ -357,8 +357,8 @@ func TestRoutesDescribeTheirHandlers(t *testing.T) {
 
 	got := router.Routes()
 	want := []web.Route{
-		{Name: "users.show", URI: "/users/{user}", Methods: []string{"GET", "HEAD"}, Handler: "github.com/laravel/go-framework/routing_test.showUser"},
-		{URI: "/", Domain: "{account}.example.com", Methods: []string{"POST"}, Handler: "github.com/laravel/go-framework/routing_test.say.func1"},
+		{Name: "users.show", URI: "/users/{user}", Methods: []string{"GET", "HEAD"}, Handler: "go.laravel.com/routing_test.showUser"},
+		{URI: "/", Domain: "{account}.example.com", Methods: []string{"POST"}, Handler: "go.laravel.com/routing_test.say.func1"},
 		{URI: "/metrics", Handler: "http.HandlerFunc", Standard: true},
 		{URI: "/here", Handler: "redirect to /there"},
 		{URI: "/about", Methods: []string{"GET", "HEAD"}, Handler: "view"},
@@ -366,11 +366,11 @@ func TestRoutesDescribeTheirHandlers(t *testing.T) {
 		{
 			URI:        "/audited",
 			Methods:    []string{"GET", "HEAD"},
-			Handler:    "github.com/laravel/go-framework/routing_test.showUser",
-			Middleware: []string{"github.com/laravel/go-framework/routing_test.audit", "github.com/laravel/go-framework/routing_test.tag.func1"},
+			Handler:    "go.laravel.com/routing_test.showUser",
+			Middleware: []string{"go.laravel.com/routing_test.audit", "go.laravel.com/routing_test.tag.func1"},
 		},
-		{URI: "/{fallback...}", Handler: "github.com/laravel/go-framework/routing_test.say.func1"},
-		{URI: "/api/{fallback...}", Handler: "github.com/laravel/go-framework/routing_test.showUser"},
+		{URI: "/{fallback...}", Handler: "go.laravel.com/routing_test.say.func1"},
+		{URI: "/api/{fallback...}", Handler: "go.laravel.com/routing_test.showUser"},
 	}
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("routes (-want +got):\n%s", diff)

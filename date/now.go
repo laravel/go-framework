@@ -7,7 +7,7 @@ import (
 	// database, such as a container built from scratch.
 	_ "time/tzdata"
 
-	"github.com/laravel/go-framework/internal/scope"
+	"go.laravel.com/internal/scope"
 )
 
 // Now returns the current time on the clock of the application that ctx

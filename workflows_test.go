@@ -14,15 +14,15 @@ import (
 
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/eventtest"
-	"github.com/laravel/go-framework/laraveltest"
-	"github.com/laravel/go-framework/routing"
-	"github.com/laravel/go-framework/web"
-	"github.com/laravel/go-framework/workflow"
-	"github.com/laravel/go-framework/workflowtest"
+	laravel "go.laravel.com"
+	"go.laravel.com/config"
+	"go.laravel.com/db"
+	"go.laravel.com/eventtest"
+	"go.laravel.com/laraveltest"
+	"go.laravel.com/routing"
+	"go.laravel.com/web"
+	"go.laravel.com/workflow"
+	"go.laravel.com/workflowtest"
 )
 
 // receipt is what checkoutFlow's charge step returns.
@@ -1024,7 +1024,7 @@ func TestStartingAndResumingARunContinueTheCallersTrace(t *testing.T) {
 	spans := exporter.GetSpans()
 	var advances []tracetest.SpanStub
 	for _, span := range spans {
-		if span.Name == "workflow github.com/laravel/go-framework_test.approvalFlow" {
+		if span.Name == "workflow go.laravel.com_test.approvalFlow" {
 			advances = append(advances, span)
 		}
 	}

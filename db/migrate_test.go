@@ -10,7 +10,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
-	"github.com/laravel/go-framework/db"
+	"go.laravel.com/db"
 )
 
 func createTable(name string) func(ctx context.Context) error {

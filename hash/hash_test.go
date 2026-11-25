@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/laravel/go-framework/hash"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/hash"
+	"go.laravel.com/web"
 )
 
 func TestHashesAreBcryptsY(t *testing.T) {

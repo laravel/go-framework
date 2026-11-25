@@ -43,8 +43,8 @@ Name the reset form's route `password.reset`, because the links in reset emails 
 
 ```go
 import (
-	"github.com/laravel/go-framework/auth"
-	"github.com/laravel/go-framework/routing"
+	"go.laravel.com/auth"
+	"go.laravel.com/routing"
 
 	"app/handlers/passwords"
 )
@@ -66,11 +66,11 @@ Your forgot password page should show a form with an `email` field. When the use
 package passwords
 
 import (
-	"github.com/laravel/go-framework/auth"
-	"github.com/laravel/go-framework/inertia"
-	"github.com/laravel/go-framework/validation"
-	"github.com/laravel/go-framework/validation/rule"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/auth"
+	"go.laravel.com/inertia"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -118,12 +118,12 @@ Your reset page should show a form with the email, a new password and its confir
 package passwords
 
 import (
-	"github.com/laravel/go-framework/auth"
-	"github.com/laravel/go-framework/hash"
-	"github.com/laravel/go-framework/inertia"
-	"github.com/laravel/go-framework/validation"
-	"github.com/laravel/go-framework/validation/rule"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/auth"
+	"go.laravel.com/hash"
+	"go.laravel.com/inertia"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -251,8 +251,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/laravel/go-framework/auth"
-	"github.com/laravel/go-framework/mailtest"
+	"go.laravel.com/auth"
+	"go.laravel.com/mailtest"
 
 	"app/database/factories"
 	"app/tests"

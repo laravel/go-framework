@@ -8,12 +8,12 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/crypt"
-	"github.com/laravel/go-framework/internal/scope"
-	"github.com/laravel/go-framework/session"
-	"github.com/laravel/go-framework/str"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/config"
+	"go.laravel.com/crypt"
+	"go.laravel.com/internal/scope"
+	"go.laravel.com/session"
+	"go.laravel.com/str"
+	"go.laravel.com/web"
 )
 
 // StartSession loads the visitor's session before the handler runs and

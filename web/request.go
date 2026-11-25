@@ -14,11 +14,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/cookie"
-	"github.com/laravel/go-framework/internal/authguard"
-	"github.com/laravel/go-framework/session"
-	"github.com/laravel/go-framework/urls"
+	"go.laravel.com/config"
+	"go.laravel.com/cookie"
+	"go.laravel.com/internal/authguard"
+	"go.laravel.com/session"
+	"go.laravel.com/urls"
 )
 
 // A Request is an HTTP request. It embeds the standard *http.Request, so
@@ -103,7 +103,7 @@ type Route struct {
 	// app/handlers/users.Show.
 	Handler string
 	// Middleware names the middleware the route runs, outermost first,
-	// such as github.com/laravel/go-framework/middleware.ValidateCSRFToken. Global
+	// such as go.laravel.com/middleware.ValidateCSRFToken. Global
 	// middleware runs before routing, so it isn't listed.
 	Middleware []string
 	// Standard reports whether a standard [http.Handler] answers the route,

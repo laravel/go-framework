@@ -10,10 +10,10 @@ import (
 	"net/http"
 	"os"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/console"
-	"github.com/laravel/go-framework/internal/maintenance"
-	"github.com/laravel/go-framework/urls"
+	"go.laravel.com/config"
+	"go.laravel.com/console"
+	"go.laravel.com/internal/maintenance"
+	"go.laravel.com/urls"
 )
 
 // IsDownForMaintenance reports whether the application that ctx carries is

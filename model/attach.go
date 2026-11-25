@@ -8,7 +8,7 @@ import (
 	"reflect"
 	"slices"
 
-	"github.com/laravel/go-framework/db"
+	"go.laravel.com/db"
 )
 
 // Attach links the model to the related models whose keys are given, on a

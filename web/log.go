@@ -5,7 +5,7 @@ import (
 	"log/slog"
 	"slices"
 
-	"github.com/laravel/go-framework/internal/values"
+	"go.laravel.com/internal/values"
 )
 
 // LogHandler returns a handler that adds what the context knows to every

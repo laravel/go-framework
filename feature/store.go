@@ -7,8 +7,8 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/laravel/go-framework/db"
-	appscope "github.com/laravel/go-framework/internal/scope"
+	"go.laravel.com/db"
+	appscope "go.laravel.com/internal/scope"
 )
 
 // A Pair names one stored value: a feature, for a scope.

@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"reflect"
 
-	"github.com/laravel/go-framework/auth"
+	"go.laravel.com/auth"
 )
 
 // A UserProvider pairs a user type with its [auth.Users] for

@@ -8,8 +8,8 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/pagination"
+	"go.laravel.com/db"
+	"go.laravel.com/pagination"
 )
 
 func postTitles(posts []Post) []string {

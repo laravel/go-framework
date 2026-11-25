@@ -13,8 +13,8 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/internal/dot"
+	"go.laravel.com/config"
+	"go.laravel.com/internal/dot"
 )
 
 // An inertiaPage is the page object an Inertia response carries.

@@ -3,7 +3,7 @@ package model
 import (
 	"fmt"
 
-	"github.com/laravel/go-framework/db"
+	"go.laravel.com/db"
 )
 
 // hops returns the relationships that r, a through relationship of parent,

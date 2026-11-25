@@ -120,7 +120,7 @@ package orders
 import (
 	"log/slog"
 
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/web"
 
 	"app/store"
 )
@@ -198,8 +198,8 @@ package middleware
 import (
 	"strings"
 
-	"github.com/laravel/go-framework/log"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/log"
+	"go.laravel.com/web"
 )
 
 func IdentifyTenant(r *web.Request, next web.Next) *web.Response {
@@ -303,9 +303,9 @@ import (
 	"github.com/getsentry/sentry-go"
 	sentryslog "github.com/getsentry/sentry-go/slog"
 
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/web"
+	laravel "go.laravel.com"
+	"go.laravel.com/config"
+	"go.laravel.com/web"
 )
 
 func Options() laravel.Options {
@@ -349,8 +349,8 @@ import (
 
 	"github.com/getsentry/sentry-go"
 
-	"github.com/laravel/go-framework/log"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/log"
+	"go.laravel.com/web"
 )
 
 func reportError(ctx context.Context, err error) {

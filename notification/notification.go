@@ -28,9 +28,9 @@ import (
 	"reflect"
 	"time"
 
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/internal/fake"
-	"github.com/laravel/go-framework/mail"
+	"go.laravel.com/db"
+	"go.laravel.com/internal/fake"
+	"go.laravel.com/mail"
 )
 
 // A Notification builds the messages that each notifiable of type N

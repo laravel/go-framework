@@ -5,10 +5,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/date"
-	"github.com/laravel/go-framework/internal/maintenance"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/config"
+	"go.laravel.com/date"
+	"go.laravel.com/internal/maintenance"
+	"go.laravel.com/web"
 )
 
 // PreventRequestsDuringMaintenance answers every request with a 503 while

@@ -7,9 +7,9 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/db/sqlite"
-	"github.com/laravel/go-framework/schema"
+	"go.laravel.com/db"
+	"go.laravel.com/db/sqlite"
+	"go.laravel.com/schema"
 )
 
 // TestEveryBuilderMethodHasAFunction keeps a migration from needing

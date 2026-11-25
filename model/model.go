@@ -101,8 +101,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/internal/scope"
+	"go.laravel.com/db"
+	"go.laravel.com/internal/scope"
 )
 
 // schema is what the package knows about a model type, or about an element

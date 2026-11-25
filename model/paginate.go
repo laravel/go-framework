@@ -3,8 +3,8 @@ package model
 import (
 	"context"
 
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/pagination"
+	"go.laravel.com/db"
+	"go.laravel.com/pagination"
 )
 
 // Paginate returns the page of models that page asks for, and counts every

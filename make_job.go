@@ -17,8 +17,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/laravel/go-framework/console"
-	"github.com/laravel/go-framework/str"
+	"go.laravel.com/console"
+	"go.laravel.com/str"
 )
 
 // jobsDir is where make:job writes jobs, relative to the application's base

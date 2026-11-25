@@ -20,9 +20,10 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/internal/values"
-	"github.com/laravel/go-framework/str"
+	"go.laravel.com/config"
+	"go.laravel.com/internal/symbol"
+	"go.laravel.com/internal/values"
+	"go.laravel.com/str"
 )
 
 // A Reporter sends reported errors to Laravel Cloud's exceptions page, with
@@ -402,12 +403,12 @@ func classicFrames(sites []frame) []map[string]any {
 
 // callable returns a frame's class, type, and function for a Go function's
 // name: its package, or its package and receiver type for a method, and its
-// name, such as github.com/laravel/go-framework/web.Kernel and serve for
-// github.com/laravel/go-framework/web.(*Kernel).serve. A closure is known
+// name, such as go.laravel.com/web.Kernel and serve for
+// go.laravel.com/web.(*Kernel).serve. A closure is known
 // by the function it's in, and type parameters are left out.
 func callable(function string) map[string]any {
 	pkg := packageOf(function)
-	name := strings.TrimSuffix(strings.TrimPrefix(function[len(pkg):], "."), "-fm")
+	name := strings.TrimSuffix(strings.TrimPrefix(symbol.Unescape(function)[len(pkg):], "."), "-fm")
 	parts := strings.Split(strings.ReplaceAll(name, "[...]", ""), ".")
 	for len(parts) > 1 && isClosure(parts[len(parts)-1]) {
 		parts = parts[:len(parts)-1]
@@ -451,7 +452,7 @@ func entryOf(ctx context.Context) *runtime.Func {
 // inside it. A dependency's file is under vendor/, where Laravel Cloud
 // collapses a trace's frames as it does a PHP application's Composer
 // packages, at its module's path and version, such as
-// vendor/github.com/laravel/go-framework@v0.1.0/web/web.go.
+// vendor/go.laravel.com@v0.1.0/web/web.go.
 func (r *Reporter) relative(file string) string {
 	if rel, err := filepath.Rel(r.basePath, file); err == nil && filepath.IsAbs(file) && !strings.HasPrefix(rel, "..") {
 		return filepath.ToSlash(rel)
@@ -520,17 +521,17 @@ func splitLocation(location string) (file string, line int, ok bool) {
 func packageOf(function string) string {
 	slash := strings.LastIndexByte(function, '/')
 	if dot := strings.IndexByte(function[slash+1:], '.'); dot >= 0 {
-		return function[:slash+1+dot]
+		return symbol.Unescape(function[:slash+1+dot])
 	}
 
-	return function
+	return symbol.Unescape(function)
 }
 
 // isFramework reports whether pkg is one of the framework's packages, whose
 // frames come first in a trace: recovering the panic, or reporting the
 // error.
 func isFramework(pkg string) bool {
-	return pkg == "github.com/laravel/go-framework" || strings.HasPrefix(pkg, "github.com/laravel/go-framework/")
+	return pkg == "go.laravel.com" || strings.HasPrefix(pkg, "go.laravel.com/")
 }
 
 // isStandard reports whether a frame of pkg, in file, is the standard

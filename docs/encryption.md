@@ -68,12 +68,12 @@ You may encrypt a string with `crypt.EncryptString`. Suppose your `users` table 
 package settings
 
 import (
-	"github.com/laravel/go-framework/crypt"
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/validation"
-	"github.com/laravel/go-framework/validation/rule"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/crypt"
+	"go.laravel.com/db"
+	"go.laravel.com/model"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -112,7 +112,7 @@ func StoreGitHubToken(r *web.Request) *web.Response {
 You may decrypt a value with `crypt.DecryptString`. It returns an error when the value can't be decrypted, such as when someone changed it, or when it was encrypted with a key you no longer have. This handler decrypts the token that the handler above stored, and calls GitHub's API with it through the [HTTP client](http-client.md) to sync the user's repositories:
 
 ```go
-import "github.com/laravel/go-framework/httpclient"
+import "go.laravel.com/httpclient"
 
 func SyncRepositories(r *web.Request) *web.Response {
 	user := r.User[models.User]()
@@ -144,11 +144,11 @@ To encrypt a value that isn't a string, such as a struct, use `crypt.Encrypt`. I
 package github
 
 import (
-	"github.com/laravel/go-framework/auth/social"
-	"github.com/laravel/go-framework/crypt"
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/auth/social"
+	"go.laravel.com/crypt"
+	"go.laravel.com/db"
+	"go.laravel.com/model"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -195,7 +195,7 @@ Ciphertext is longer than the value it encrypts, and its length varies, so give 
 // models/user.go
 package models
 
-import "github.com/laravel/go-framework/crypt"
+import "go.laravel.com/crypt"
 
 type User struct {
 	ID          int64                    `json:"id"`
@@ -214,11 +214,11 @@ A create or an update takes the plain value. For example, this handler stores an
 package settings
 
 import (
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/validation"
-	"github.com/laravel/go-framework/validation/rule"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/db"
+	"go.laravel.com/model"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -251,7 +251,7 @@ To set the field yourself, such as before you call `model.Create`, assign an `En
 A loaded model holds the decrypted value in the field's `Value`, so you can pass it to any function that takes a `string`:
 
 ```go
-import "github.com/laravel/go-framework/httpclient"
+import "go.laravel.com/httpclient"
 
 func SyncRepositories(r *web.Request) *web.Response {
 	user := r.User[models.User]()
@@ -287,7 +287,7 @@ To encrypt a struct of your own, give its fields `json` tags, as you would for a
 ```go
 package models
 
-import "github.com/laravel/go-framework/crypt"
+import "go.laravel.com/crypt"
 
 type DeployHook struct {
 	URL    string `json:"url"`
@@ -328,9 +328,9 @@ package commands
 import (
 	"context"
 
-	"github.com/laravel/go-framework/console"
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/model"
+	"go.laravel.com/console"
+	"go.laravel.com/db"
+	"go.laravel.com/model"
 
 	"app/models"
 )

@@ -26,8 +26,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/laravel/go-framework/internal/fake"
-	"github.com/laravel/go-framework/process"
+	"go.laravel.com/internal/fake"
+	"go.laravel.com/process"
 )
 
 // A Fake answers an application's processes in place of running them, and

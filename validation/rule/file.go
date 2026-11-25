@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/laravel/go-framework/validation"
+	"go.laravel.com/validation"
 )
 
 var (

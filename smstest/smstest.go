@@ -24,8 +24,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/laravel/go-framework/internal/fake"
-	"github.com/laravel/go-framework/sms"
+	"go.laravel.com/internal/fake"
+	"go.laravel.com/sms"
 )
 
 // A Fake is a sender that records each message in place of sending it.

@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"reflect"
 
-	"github.com/laravel/go-framework/session"
+	"go.laravel.com/session"
 )
 
 // AssertAuthenticated checks that a user is logged in to the session once

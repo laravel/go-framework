@@ -5,9 +5,9 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/pagination"
+	"go.laravel.com/db"
+	"go.laravel.com/model"
+	"go.laravel.com/pagination"
 )
 
 func TestModelQueriesPaginate(t *testing.T) {

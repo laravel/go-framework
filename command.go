@@ -18,14 +18,14 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/console"
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/internal/cloud"
-	"github.com/laravel/go-framework/internal/scope"
-	"github.com/laravel/go-framework/internal/terminal"
-	"github.com/laravel/go-framework/internal/values"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/config"
+	"go.laravel.com/console"
+	"go.laravel.com/db"
+	"go.laravel.com/internal/cloud"
+	"go.laravel.com/internal/scope"
+	"go.laravel.com/internal/terminal"
+	"go.laravel.com/internal/values"
+	"go.laravel.com/web"
 )
 
 // Run builds the application that options describe and runs the command

@@ -81,8 +81,8 @@ Once a relationship is declared, you can [eager-load](#eager-loading) it when yo
 package posts
 
 import (
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/model"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -228,7 +228,7 @@ package migrations
 import (
 	"context"
 
-	"github.com/laravel/go-framework/schema"
+	"go.laravel.com/schema"
 )
 
 func createPostTagTable(ctx context.Context) error {
@@ -1184,7 +1184,7 @@ package migrations
 import (
 	"context"
 
-	"github.com/laravel/go-framework/schema"
+	"go.laravel.com/schema"
 )
 
 func createCommentsTable(ctx context.Context) error {

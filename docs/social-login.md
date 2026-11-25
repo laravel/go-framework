@@ -85,7 +85,7 @@ package migrations
 import (
 	"context"
 
-	"github.com/laravel/go-framework/schema"
+	"go.laravel.com/schema"
 )
 
 func addSocialLoginToUsersTable(ctx context.Context) error {
@@ -114,7 +114,7 @@ package models
 import (
 	"time"
 
-	"github.com/laravel/go-framework/auth/social"
+	"go.laravel.com/auth/social"
 )
 
 type User struct {
@@ -146,9 +146,9 @@ To log users in with a provider, you need two routes: one that sends the user to
 package routes
 
 import (
-	"github.com/laravel/go-framework/auth"
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/routing"
+	"go.laravel.com/auth"
+	"go.laravel.com/config"
+	"go.laravel.com/routing"
 
 	"app/handlers/sociallogin"
 )
@@ -168,8 +168,8 @@ The redirect handler, in a `sociallogin` package of your own, passes the provide
 package sociallogin
 
 import (
-	"github.com/laravel/go-framework/auth/social"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/auth/social"
+	"go.laravel.com/web"
 )
 
 func Redirect(r *web.Request) *web.Response {
@@ -202,13 +202,13 @@ import (
 	"database/sql"
 	"errors"
 
-	"github.com/laravel/go-framework/auth"
-	"github.com/laravel/go-framework/auth/social"
-	"github.com/laravel/go-framework/date"
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/inertia"
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/auth"
+	"go.laravel.com/auth/social"
+	"go.laravel.com/date"
+	"go.laravel.com/db"
+	"go.laravel.com/inertia"
+	"go.laravel.com/model"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -362,8 +362,8 @@ A field the provider didn't send is empty. The `social.Token` in the `Token` fie
 package models
 
 import (
-	"github.com/laravel/go-framework/auth/social"
-	"github.com/laravel/go-framework/crypt"
+	"go.laravel.com/auth/social"
+	"go.laravel.com/crypt"
 )
 
 type User struct {
@@ -418,8 +418,8 @@ package feature_test
 import (
 	"testing"
 
-	"github.com/laravel/go-framework/auth/social"
-	"github.com/laravel/go-framework/db"
+	"go.laravel.com/auth/social"
+	"go.laravel.com/db"
 
 	"app/tests"
 )

@@ -3,7 +3,7 @@ package laraveltest
 import (
 	"time"
 
-	"github.com/laravel/go-framework/internal/scope"
+	"go.laravel.com/internal/scope"
 )
 
 // Travel moves the application's time forward by d, and stops it there, to

@@ -7,7 +7,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/laravel/go-framework/db"
+	"go.laravel.com/db"
 )
 
 const (

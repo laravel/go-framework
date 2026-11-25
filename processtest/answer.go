@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/laravel/go-framework/process"
+	"go.laravel.com/process"
 )
 
 // An Answer is how a fake answers a process: a [Result], a [Sequence],

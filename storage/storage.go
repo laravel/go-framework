@@ -33,8 +33,8 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/urls"
+	"go.laravel.com/config"
+	"go.laravel.com/urls"
 )
 
 // ErrTooLarge means a file is larger than [Disk.Get] reads into memory.

@@ -43,7 +43,7 @@ To create a view, place a file with the `.html` extension in `resources/views`, 
 ```go
 package greetings
 
-import "github.com/laravel/go-framework/web"
+import "go.laravel.com/web"
 
 func Show(r *web.Request) *web.Response {
 	return web.View("greeting", "James")
@@ -90,9 +90,9 @@ Sometimes you need a view's rendered HTML rather than an HTTP response, such as 
 package reports
 
 import (
-	"github.com/laravel/go-framework/storage"
-	"github.com/laravel/go-framework/view"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/storage"
+	"go.laravel.com/view"
+	"go.laravel.com/web"
 )
 
 type Summary struct {
@@ -128,8 +128,8 @@ A view receives one value from your handler. Most pages show more than one thing
 package users
 
 import (
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/model"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -180,9 +180,9 @@ For data that varies per request, such as the team the user is working in, call 
 package teams
 
 import (
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/view"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/model"
+	"go.laravel.com/view"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -221,8 +221,8 @@ package posts
 import (
 	"html/template"
 
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/model"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -296,9 +296,9 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/laravel/go-framework/validation"
-	"github.com/laravel/go-framework/validation/rule"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
+	"go.laravel.com/web"
 )
 
 type StorePost struct {

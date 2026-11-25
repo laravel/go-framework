@@ -17,9 +17,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/laravel/go-framework/cache"
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/queue"
+	"go.laravel.com/cache"
+	"go.laravel.com/config"
+	"go.laravel.com/queue"
 )
 
 // emulator returns a driver for the SQS emulator in LARAVEL_TEST_SQS_URL,

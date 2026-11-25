@@ -7,9 +7,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/internal/scope"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/db"
+	"go.laravel.com/internal/scope"
+	"go.laravel.com/web"
 )
 
 // Background runs work in a goroutine of its own and returns at once, for

@@ -9,13 +9,13 @@ import (
 	"strings"
 	"testing"
 
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/laraveltest"
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/queue"
-	"github.com/laravel/go-framework/queuetest"
+	laravel "go.laravel.com"
+	"go.laravel.com/config"
+	"go.laravel.com/db"
+	"go.laravel.com/laraveltest"
+	"go.laravel.com/model"
+	"go.laravel.com/queue"
+	"go.laravel.com/queuetest"
 )
 
 type jobUser struct {
@@ -251,7 +251,7 @@ func TestFailWhenMissingModelsFailsTheJobForGoodWithoutItsFailedMethod(t *testin
 		client.AssertDatabaseCount("apptest_jobs", 0)
 		client.AssertDatabaseHas("apptest_failed_jobs", db.Values{
 			"job_id": string(id),
-			"error":  fmt.Sprintf("queue: the job github.com/laravel/go-framework_test.greetJob can't run, because no laravel_test.jobUser has the ID %d any more", grace.ID),
+			"error":  fmt.Sprintf("queue: the job go.laravel.com_test.greetJob can't run, because no laravel_test.jobUser has the ID %d any more", grace.ID),
 		})
 	})
 }
@@ -273,7 +273,7 @@ func TestAJobWhoseModelIsGoneIsDeletedAndEndsItsChain(t *testing.T) {
 		if got := noted(key); len(got) != 0 {
 			t.Errorf("noted %q, want the job deleted without running, and its chain ended", got)
 		}
-		if want := fmt.Sprintf("level=INFO msg=\"deleted a queued job whose models are gone\" error=\"queue: the job github.com/laravel/go-framework_test.forgetJob can't run, because no laravel_test.jobUser has the ID %d any more\"", ada.ID); !strings.Contains(logs.String(), want) {
+		if want := fmt.Sprintf("level=INFO msg=\"deleted a queued job whose models are gone\" error=\"queue: the job go.laravel.com_test.forgetJob can't run, because no laravel_test.jobUser has the ID %d any more\"", ada.ID); !strings.Contains(logs.String(), want) {
 			t.Errorf("the worker logged\n%s\nwant it to log the deleted job, as in %s", logs, want)
 		}
 		client.AssertDatabaseCount("apptest_jobs", 0).AssertDatabaseCount("apptest_failed_jobs", 0)
@@ -319,8 +319,8 @@ func TestACallbackWhoseModelIsGoneIsSkippedUnlessItAsksToFail(t *testing.T) {
 			t.Errorf("noted %q, want the callbacks whose user is gone skipped", got)
 		}
 		missing := fmt.Sprintf("Callback can't run, because no laravel_test.jobUser has the ID %d any more", grace.ID)
-		skipped := `level=INFO msg="skipped a batch callback whose models are gone" callback=github.com/laravel/go-framework_test.welcomeCallback error="queue: the job github.com/laravel/go-framework_test.welcome` + missing
-		failed := `level=ERROR msg="queue: the job github.com/laravel/go-framework_test.strictWelcome` + missing
+		skipped := `level=INFO msg="skipped a batch callback whose models are gone" callback=go.laravel.com_test.welcomeCallback error="queue: the job go.laravel.com_test.welcome` + missing
+		failed := `level=ERROR msg="queue: the job go.laravel.com_test.strictWelcome` + missing
 		if got := logs.String(); !strings.Contains(got, skipped) || !strings.Contains(got, failed) {
 			t.Errorf("the worker logged\n%s\nwant\n%s\nand\n%s", got, skipped, failed)
 		}

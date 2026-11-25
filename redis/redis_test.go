@@ -13,16 +13,16 @@ import (
 
 	goredis "github.com/redis/go-redis/v9"
 
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/cache"
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/console"
-	"github.com/laravel/go-framework/laraveltest"
-	"github.com/laravel/go-framework/queue"
-	"github.com/laravel/go-framework/redis"
-	"github.com/laravel/go-framework/routing"
-	"github.com/laravel/go-framework/session"
-	"github.com/laravel/go-framework/web"
+	laravel "go.laravel.com"
+	"go.laravel.com/cache"
+	"go.laravel.com/config"
+	"go.laravel.com/console"
+	"go.laravel.com/laraveltest"
+	"go.laravel.com/queue"
+	"go.laravel.com/redis"
+	"go.laravel.com/routing"
+	"go.laravel.com/session"
+	"go.laravel.com/web"
 )
 
 // These tests keep their keys in databases 10 and 11, so they can't touch

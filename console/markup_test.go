@@ -3,7 +3,7 @@ package console
 import (
 	"testing"
 
-	"github.com/laravel/go-framework/internal/terminal"
+	"go.laravel.com/internal/terminal"
 )
 
 func TestMarkupStylesForEachTerminal(t *testing.T) {

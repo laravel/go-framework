@@ -10,7 +10,7 @@ import (
 	"log/slog"
 	"os"
 
-	"github.com/laravel/go-framework/config"
+	"go.laravel.com/config"
 )
 
 // readThrough reads from its primary, or from its fallback when the

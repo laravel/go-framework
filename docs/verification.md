@@ -46,10 +46,10 @@ Email verification needs three routes behind `Authenticate`, in your `routes/web
 
 ```go
 import (
-	"github.com/laravel/go-framework/auth"
-	"github.com/laravel/go-framework/middleware"
-	"github.com/laravel/go-framework/rate"
-	"github.com/laravel/go-framework/routing"
+	"go.laravel.com/auth"
+	"go.laravel.com/middleware"
+	"go.laravel.com/rate"
+	"go.laravel.com/routing"
 
 	"app/handlers/verification"
 )
@@ -76,12 +76,12 @@ Send the first link as soon as a user signs up, by passing the new user to `auth
 package registrations
 
 import (
-	"github.com/laravel/go-framework/auth"
-	"github.com/laravel/go-framework/hash"
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/validation"
-	"github.com/laravel/go-framework/validation/rule"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/auth"
+	"go.laravel.com/hash"
+	"go.laravel.com/model"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -136,9 +136,9 @@ Emails get lost and links expire, so the notice page has a form that asks for a 
 package verification
 
 import (
-	"github.com/laravel/go-framework/auth"
-	"github.com/laravel/go-framework/inertia"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/auth"
+	"go.laravel.com/inertia"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -201,10 +201,10 @@ Rather than show a `403` error page for an expired or invalid link, you may chec
 import (
 	"errors"
 
-	"github.com/laravel/go-framework/auth"
-	"github.com/laravel/go-framework/inertia"
-	"github.com/laravel/go-framework/urls"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/auth"
+	"go.laravel.com/inertia"
+	"go.laravel.com/urls"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -259,12 +259,12 @@ Whenever a user changes their email address, clear `email_verified_at` in the sa
 package profile
 
 import (
-	"github.com/laravel/go-framework/auth"
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/validation"
-	"github.com/laravel/go-framework/validation/rule"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/auth"
+	"go.laravel.com/db"
+	"go.laravel.com/model"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -330,10 +330,10 @@ To send a [mailable](mail.md#writing-mailables) of your own, such as one with an
 import (
 	"context"
 
-	"github.com/laravel/go-framework/auth"
-	"github.com/laravel/go-framework/inertia"
-	"github.com/laravel/go-framework/mail"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/auth"
+	"go.laravel.com/inertia"
+	"go.laravel.com/mail"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -384,8 +384,8 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/laravel/go-framework/auth"
-	"github.com/laravel/go-framework/mailtest"
+	"go.laravel.com/auth"
+	"go.laravel.com/mailtest"
 
 	"app/database/factories"
 	"app/tests"

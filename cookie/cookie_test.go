@@ -9,8 +9,8 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
-	"github.com/laravel/go-framework/cookie"
-	"github.com/laravel/go-framework/crypt"
+	"go.laravel.com/cookie"
+	"go.laravel.com/crypt"
 )
 
 const (

@@ -7,8 +7,8 @@ import (
 	"reflect"
 	"strings"
 
-	"github.com/laravel/go-framework/internal/dot"
-	"github.com/laravel/go-framework/validation"
+	"go.laravel.com/internal/dot"
+	"go.laravel.com/validation"
 )
 
 // Validate binds the request's input into the struct that dst points to, as

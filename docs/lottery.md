@@ -19,9 +19,9 @@ Define a lottery with `lottery.Odds(wins, outOf)` and call `Draw`, which returns
 package dashboard
 
 import (
-	"github.com/laravel/go-framework/inertia"
-	"github.com/laravel/go-framework/lottery"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/inertia"
+	"go.laravel.com/lottery"
+	"go.laravel.com/web"
 )
 
 func Show(r *web.Request) *web.Response {
@@ -55,8 +55,8 @@ package feature_test
 import (
 	"testing"
 
-	"github.com/laravel/go-framework/laraveltest"
-	"github.com/laravel/go-framework/lottery"
+	"go.laravel.com/laraveltest"
+	"go.laravel.com/lottery"
 
 	"app/database/factories"
 	"app/tests"

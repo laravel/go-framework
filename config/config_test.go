@@ -13,9 +13,9 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/crypt"
-	"github.com/laravel/go-framework/lottery"
+	"go.laravel.com/config"
+	"go.laravel.com/crypt"
+	"go.laravel.com/lottery"
 )
 
 func TestDefault(t *testing.T) {

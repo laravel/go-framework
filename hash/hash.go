@@ -26,8 +26,8 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
-	"github.com/laravel/go-framework/internal/scope"
-	"github.com/laravel/go-framework/validation"
+	"go.laravel.com/internal/scope"
+	"go.laravel.com/validation"
 )
 
 // MaxBytes is the longest password bcrypt hashes. It ignores the bytes

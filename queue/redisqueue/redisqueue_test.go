@@ -8,8 +8,8 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
-	"github.com/laravel/go-framework/queue/redisqueue"
-	"github.com/laravel/go-framework/queuetest"
+	"go.laravel.com/queue/redisqueue"
+	"go.laravel.com/queuetest"
 )
 
 // server returns the URL of the Redis server in LARAVEL_TEST_REDIS_URL, and

@@ -14,9 +14,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/cookie"
-	"github.com/laravel/go-framework/urls"
+	"go.laravel.com/config"
+	"go.laravel.com/cookie"
+	"go.laravel.com/urls"
 )
 
 // A Response is what a handler returns. It is a plain value until the kernel

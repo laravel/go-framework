@@ -3,12 +3,12 @@ package laraveltest
 import (
 	"slices"
 
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/cookie"
-	"github.com/laravel/go-framework/crypt"
-	"github.com/laravel/go-framework/middleware"
-	"github.com/laravel/go-framework/session"
+	laravel "go.laravel.com"
+	"go.laravel.com/config"
+	"go.laravel.com/cookie"
+	"go.laravel.com/crypt"
+	"go.laravel.com/middleware"
+	"go.laravel.com/session"
 )
 
 // WithSession starts a session that holds data, and makes it the session

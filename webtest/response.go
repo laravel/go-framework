@@ -15,10 +15,10 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
-	"github.com/laravel/go-framework/cookie"
-	"github.com/laravel/go-framework/crypt"
-	"github.com/laravel/go-framework/urls"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/cookie"
+	"go.laravel.com/crypt"
+	"go.laravel.com/urls"
+	"go.laravel.com/web"
 )
 
 // A Response is what the handler sent back.

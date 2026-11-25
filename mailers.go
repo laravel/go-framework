@@ -8,13 +8,13 @@ import (
 	"log/slog"
 	"maps"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/mail"
-	"github.com/laravel/go-framework/mail/resend"
-	"github.com/laravel/go-framework/mail/ses"
-	"github.com/laravel/go-framework/mail/smtp"
-	"github.com/laravel/go-framework/queue"
-	"github.com/laravel/go-framework/storage"
+	"go.laravel.com/config"
+	"go.laravel.com/mail"
+	"go.laravel.com/mail/resend"
+	"go.laravel.com/mail/ses"
+	"go.laravel.com/mail/smtp"
+	"go.laravel.com/queue"
+	"go.laravel.com/storage"
 )
 
 // newMailer returns the application's mailer, with Laravel's mailers and

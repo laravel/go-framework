@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/laravel/go-framework/str"
+	"go.laravel.com/str"
 )
 
 // A Field is a struct field that maps to a column.

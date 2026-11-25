@@ -7,7 +7,7 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/laravel/go-framework/config"
+	"go.laravel.com/config"
 )
 
 // An Installation is your app in a workspace that added it through

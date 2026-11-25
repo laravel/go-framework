@@ -8,8 +8,8 @@ import (
 
 	"github.com/gabriel-vasile/mimetype"
 
-	"github.com/laravel/go-framework/httpclient"
-	"github.com/laravel/go-framework/storage"
+	"go.laravel.com/httpclient"
+	"go.laravel.com/storage"
 )
 
 // An Upload is an uploaded file. The framework keeps it in a temporary file

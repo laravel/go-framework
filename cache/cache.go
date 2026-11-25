@@ -26,8 +26,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/internal/scope"
+	"go.laravel.com/db"
+	"go.laravel.com/internal/scope"
 )
 
 // A Store keeps encoded values by key. The framework's stores are

@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"reflect"
 
-	"github.com/laravel/go-framework/db"
+	"go.laravel.com/db"
 )
 
 // CreatingHook is a model with a Creating method, which [Create],

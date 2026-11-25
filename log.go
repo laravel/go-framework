@@ -15,9 +15,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/internal/terminal"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/config"
+	"go.laravel.com/internal/symbol"
+	"go.laravel.com/internal/terminal"
+	"go.laravel.com/web"
 )
 
 // newLogger returns the logger of an application without one of its own,
@@ -279,22 +280,14 @@ func (h packageLevels) WithGroup(name string) slog.Handler {
 }
 
 // callerPackage returns the Go import path of the package that defined fn,
-// such as "github.com/laravel/go-framework/sms".
+// such as "go.laravel.com/sms".
 func callerPackage(fn string) string {
 	slash := strings.LastIndexByte(fn, '/')
-	if slash < 0 {
-		dot := strings.IndexByte(fn, '.')
-		if dot < 0 {
-			return fn
-		}
-		return fn[:dot]
-	}
-	dot := strings.IndexByte(fn[slash+1:], '.')
-	if dot < 0 {
-		return fn
+	if dot := strings.IndexByte(fn[slash+1:], '.'); dot >= 0 {
+		fn = fn[:slash+1+dot]
 	}
 
-	return fn[:slash+1+dot]
+	return symbol.Unescape(fn)
 }
 
 // matchPackageLevel finds the most specific override matching pkg, by full

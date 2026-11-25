@@ -36,10 +36,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/laravel/go-framework/cache"
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/internal/aws"
-	"github.com/laravel/go-framework/queue"
+	"go.laravel.com/cache"
+	"go.laravel.com/config"
+	"go.laravel.com/internal/aws"
+	"go.laravel.com/queue"
 )
 
 const (

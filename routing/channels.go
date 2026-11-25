@@ -6,9 +6,9 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/laravel/go-framework/broadcast"
-	appscope "github.com/laravel/go-framework/internal/scope"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/broadcast"
+	appscope "go.laravel.com/internal/scope"
+	"go.laravel.com/web"
 )
 
 // Channels decides who may subscribe to an application's private and

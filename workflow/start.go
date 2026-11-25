@@ -8,9 +8,9 @@ import (
 	"maps"
 	"time"
 
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/internal/scope"
-	"github.com/laravel/go-framework/queue"
+	"go.laravel.com/db"
+	"go.laravel.com/internal/scope"
+	"go.laravel.com/queue"
 )
 
 // A PendingStart chooses where a run's jobs go and how it starts, before

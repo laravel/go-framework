@@ -14,14 +14,14 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/console"
-	"github.com/laravel/go-framework/laraveltest"
-	"github.com/laravel/go-framework/process"
-	"github.com/laravel/go-framework/processtest"
-	"github.com/laravel/go-framework/routing"
-	"github.com/laravel/go-framework/web"
+	laravel "go.laravel.com"
+	"go.laravel.com/config"
+	"go.laravel.com/console"
+	"go.laravel.com/laraveltest"
+	"go.laravel.com/process"
+	"go.laravel.com/processtest"
+	"go.laravel.com/routing"
+	"go.laravel.com/web"
 )
 
 // recorder is a testing.TB that keeps the failures reported to it.

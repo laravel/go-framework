@@ -15,7 +15,7 @@
 // context, as [context.WithValue] does. The values reach the log lines of
 // the application's logger, which [web.LogHandler] wraps.
 //
-// [web.LogHandler]: https://pkg.go.dev/github.com/laravel/go-framework/web#LogHandler
+// [web.LogHandler]: https://pkg.go.dev/go.laravel.com/web#LogHandler
 package log
 
 import (
@@ -23,7 +23,7 @@ import (
 	"log/slog"
 	"slices"
 
-	"github.com/laravel/go-framework/internal/values"
+	"go.laravel.com/internal/values"
 )
 
 // With returns a copy of ctx that carries the values, which every line

@@ -16,16 +16,16 @@ import (
 
 	goredis "github.com/redis/go-redis/v9"
 
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/cache"
-	"github.com/laravel/go-framework/console"
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/db/mysql"
-	"github.com/laravel/go-framework/db/postgres"
-	"github.com/laravel/go-framework/db/sqlite"
-	"github.com/laravel/go-framework/laraveltest"
-	"github.com/laravel/go-framework/redis"
-	"github.com/laravel/go-framework/web"
+	laravel "go.laravel.com"
+	"go.laravel.com/cache"
+	"go.laravel.com/console"
+	"go.laravel.com/db"
+	"go.laravel.com/db/mysql"
+	"go.laravel.com/db/postgres"
+	"go.laravel.com/db/sqlite"
+	"go.laravel.com/laraveltest"
+	"go.laravel.com/redis"
+	"go.laravel.com/web"
 )
 
 // each runs test on a memory store, and on a database store on SQLite, and

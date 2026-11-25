@@ -54,8 +54,8 @@ Handlers and middleware return a `*web.Response`. When a handler gets an error b
 package users
 
 import (
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/model"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -161,7 +161,7 @@ package billing
 import (
 	"net/http"
 
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/web"
 )
 
 // ErrSubscriptionRequired sends the user to the plans page.
@@ -209,8 +209,8 @@ package posts
 import (
 	"net/http"
 
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/model"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -319,9 +319,9 @@ package products
 import (
 	"fmt"
 
-	"github.com/laravel/go-framework/httpclient"
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/httpclient"
+	"go.laravel.com/model"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -405,8 +405,8 @@ To customize how your application reports and renders errors, set the `Errors` o
 package bootstrap
 
 import (
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/web"
+	laravel "go.laravel.com"
+	"go.laravel.com/web"
 )
 
 func Options() laravel.Options {
@@ -539,9 +539,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/laravel/go-framework/httpclient"
-	"github.com/laravel/go-framework/httpclienttest"
-	"github.com/laravel/go-framework/model"
+	"go.laravel.com/httpclient"
+	"go.laravel.com/httpclienttest"
+	"go.laravel.com/model"
 
 	"app/billing"
 	"app/models"

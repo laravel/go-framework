@@ -40,10 +40,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/laravel/go-framework/cache"
-	"github.com/laravel/go-framework/internal/scope"
-	"github.com/laravel/go-framework/validation"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/cache"
+	"go.laravel.com/internal/scope"
+	"go.laravel.com/validation"
+	"go.laravel.com/web"
 )
 
 // A Limit is a number of attempts within a span of time.

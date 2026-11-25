@@ -19,8 +19,8 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/storage"
+	"go.laravel.com/config"
+	"go.laravel.com/storage"
 )
 
 // s3Config returns the S3 disk that LARAVEL_TEST_S3_URL names, such as

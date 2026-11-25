@@ -14,8 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/internal/scope"
+	"go.laravel.com/config"
+	"go.laravel.com/internal/scope"
 )
 
 // A provider is what social login knows about one [Provider]: its client in

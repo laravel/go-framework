@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/laravel/go-framework/queue"
+	"go.laravel.com/queue"
 )
 
 // TestDriver checks that driver keeps the [queue.Driver] contract: the

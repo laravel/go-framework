@@ -42,7 +42,7 @@ New applications include a factory for the `User` model in `database/factories/u
 package factories
 
 import (
-	"github.com/laravel/go-framework/factory"
+	"go.laravel.com/factory"
 
 	"app/models"
 )
@@ -87,7 +87,7 @@ A post belongs to a user, so a post's factory needs a user for each post it crea
 package factories
 
 import (
-	"github.com/laravel/go-framework/factory"
+	"go.laravel.com/factory"
 
 	"app/models"
 )

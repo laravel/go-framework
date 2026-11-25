@@ -3,7 +3,7 @@ package laraveltest
 import (
 	"log/slog"
 
-	"github.com/laravel/go-framework/internal/values"
+	"go.laravel.com/internal/values"
 )
 
 // Tick runs the application's tick named name once, as the server would,

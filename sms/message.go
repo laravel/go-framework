@@ -6,7 +6,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/laravel/go-framework/httpclient"
+	"go.laravel.com/httpclient"
 )
 
 // A Message is a text message as a sender receives it: checked, with its

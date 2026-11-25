@@ -7,7 +7,7 @@ import (
 
 	goredis "github.com/redis/go-redis/v9"
 
-	"github.com/laravel/go-framework/session"
+	"go.laravel.com/session"
 )
 
 // SessionStore keeps each session in Redis under the prefix and its ID,

@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"path"
 
-	"github.com/laravel/go-framework/storage"
+	"go.laravel.com/storage"
 )
 
 // DiskFile returns a file on a storage disk, shown in the browser, such as

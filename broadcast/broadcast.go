@@ -42,8 +42,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/internal/fake"
+	"go.laravel.com/db"
+	"go.laravel.com/internal/fake"
 )
 
 // A Channel is a channel to broadcast on. [Public], [Private], and

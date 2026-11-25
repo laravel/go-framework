@@ -42,9 +42,9 @@ The most basic response is plain text, which you return with `web.Text`:
 package routes
 
 import (
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/routing"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/config"
+	"go.laravel.com/routing"
+	"go.laravel.com/web"
 )
 
 func Web(route *routing.Router, cfg *config.Config) {
@@ -59,7 +59,7 @@ When building an API or returning structured data, pass any value to `web.JSON`.
 ```go
 package health
 
-import "github.com/laravel/go-framework/web"
+import "go.laravel.com/web"
 
 type Health struct {
 	Status  string `json:"status"`
@@ -83,8 +83,8 @@ Since [models](models.md) are structs with `json` tags, you may also return a mo
 package users
 
 import (
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/model"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -109,7 +109,7 @@ When you want to render an HTML page on the server, return a [view](views.md) wi
 ```go
 package pages
 
-import "github.com/laravel/go-framework/web"
+import "go.laravel.com/web"
 
 func About(r *web.Request) *web.Response {
 	return web.View("about", map[string]any{"Company": "Laravel"})
@@ -124,7 +124,7 @@ package legal
 import (
 	_ "embed"
 
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/web"
 )
 
 //go:embed terms.html
@@ -144,9 +144,9 @@ If you'd like to build your frontend in React, Vue, or Svelte without building a
 package posts
 
 import (
-	"github.com/laravel/go-framework/inertia"
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/inertia"
+	"go.laravel.com/model"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -174,10 +174,10 @@ In this `posts` handler package, `StorePost` is the post's [validated input](val
 package posts
 
 import (
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/validation"
-	"github.com/laravel/go-framework/validation/rule"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/model"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -244,7 +244,7 @@ package exports
 import (
 	"net/http"
 
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/web"
 )
 
 func Store(r *web.Request) *web.Response {
@@ -299,8 +299,8 @@ Sometimes a handler needs to store a small value in the user's browser, such as 
 package settings
 
 import (
-	"github.com/laravel/go-framework/cookie"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/cookie"
+	"go.laravel.com/web"
 )
 
 func UpdateTheme(r *web.Request) *web.Response {
@@ -382,8 +382,8 @@ When a guest visits a page that requires authentication, the [`Authenticate`](au
 package login
 
 import (
-	"github.com/laravel/go-framework/auth"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/auth"
+	"go.laravel.com/web"
 )
 
 func Store(r *web.Request) *web.Response {
@@ -435,7 +435,7 @@ package invoices
 import (
 	"fmt"
 
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/web"
 )
 
 func Show(r *web.Request) *web.Response {
@@ -492,8 +492,8 @@ import (
 	"encoding/csv"
 	"strings"
 
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/model"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -525,7 +525,7 @@ package invoices
 import (
 	"net/http"
 
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/web"
 )
 
 func Download(r *web.Request) *web.Response {
@@ -561,7 +561,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/web"
 )
 
 func Deploy(r *web.Request) *web.Response {
@@ -603,8 +603,8 @@ import (
 	"io"
 	"strconv"
 
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/model"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -672,8 +672,8 @@ Pass `web.StreamJSON` an iterator, such as a model query's [`LazyByID`](models.m
 package users
 
 import (
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/model"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -732,8 +732,8 @@ package posts
 import (
 	"time"
 
-	"github.com/laravel/go-framework/model"
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/model"
+	"go.laravel.com/web"
 
 	"app/models"
 )
@@ -817,7 +817,7 @@ package responses
 import (
 	"net/http"
 
-	"github.com/laravel/go-framework/web"
+	"go.laravel.com/web"
 )
 
 // Accepted answers a request whose work was queued.

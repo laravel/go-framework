@@ -3,7 +3,7 @@ package auth
 import (
 	"context"
 
-	"github.com/laravel/go-framework/validation"
+	"go.laravel.com/validation"
 )
 
 // CurrentPassword is the rule that the field matches the logged-in user's

@@ -4,7 +4,7 @@ import (
 	"encoding/json/v2"
 	"testing"
 
-	"github.com/laravel/go-framework/db"
+	"go.laravel.com/db"
 )
 
 type Preferences struct {

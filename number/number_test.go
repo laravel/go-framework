@@ -3,7 +3,7 @@ package number_test
 import (
 	"testing"
 
-	"github.com/laravel/go-framework/number"
+	"go.laravel.com/number"
 )
 
 func TestNumbers(t *testing.T) {

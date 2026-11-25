@@ -18,17 +18,17 @@ import (
 	"testing/fstest"
 	"time"
 
-	laravel "github.com/laravel/go-framework"
-	"github.com/laravel/go-framework/cache"
-	"github.com/laravel/go-framework/config"
-	"github.com/laravel/go-framework/db"
-	"github.com/laravel/go-framework/feature"
-	"github.com/laravel/go-framework/laraveltest"
-	"github.com/laravel/go-framework/queue"
-	"github.com/laravel/go-framework/routing"
-	"github.com/laravel/go-framework/session"
-	"github.com/laravel/go-framework/view"
-	"github.com/laravel/go-framework/web"
+	laravel "go.laravel.com"
+	"go.laravel.com/cache"
+	"go.laravel.com/config"
+	"go.laravel.com/db"
+	"go.laravel.com/feature"
+	"go.laravel.com/laraveltest"
+	"go.laravel.com/queue"
+	"go.laravel.com/routing"
+	"go.laravel.com/session"
+	"go.laravel.com/view"
+	"go.laravel.com/web"
 )
 
 // quotes is a package as an author would write one: it reads its settings
