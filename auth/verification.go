@@ -99,9 +99,8 @@ type linkEmail struct {
 // [ErrInvalidVerificationLink]. A user who verified already is returned as
 // they are.
 //
-// The [Session]'s Users stores the verification, so it must be an
-// [EmailVerifier], as ModelUsers is. On a route without auth.Session, such
-// as one that [Via] authenticates, ModelUsers stores it.
+// The application's [Users] for U stores the verification, so it must be
+// an [EmailVerifier], as ModelUsers is.
 func VerifyEmail[U any](r *web.Request) (*U, error) {
 	ctx := r.Context()
 	g := guardOf[U](ctx)
@@ -136,7 +135,7 @@ func VerifyEmail[U any](r *web.Request) (*U, error) {
 	}
 	verifier, ok := a.users.(EmailVerifier[U])
 	if !ok {
-		return nil, fmt.Errorf("auth: VerifyEmail stores the verification with the Session's Users, but %T has no MarkEmailAsVerified method: add one, or embed auth.ModelUsers", a.users)
+		return nil, fmt.Errorf("auth: VerifyEmail stores the verification with the application's Users, but %T has no MarkEmailAsVerified method: add one, or embed auth.ModelUsers", a.users)
 	}
 	if err := verifier.MarkEmailAsVerified(ctx, user); err != nil {
 		return nil, err

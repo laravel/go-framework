@@ -576,6 +576,71 @@ func TestRequestGuardRoutesResetPasswordsAndVerifyEmails(t *testing.T) {
 	client.AssertDatabaseMissing("users", db.Values{"id": user.ID, "email_verified_at": nil})
 }
 
+// activeUsers leaves out users named Suspended.
+type activeUsers struct {
+	auth.ModelUsers[User]
+}
+
+func (u activeUsers) Find(ctx context.Context, id string) (*User, error) {
+	return active(u.ModelUsers.Find(ctx, id))
+}
+
+func (u activeUsers) FindForLogin(ctx context.Context, login string) (*User, error) {
+	return active(u.ModelUsers.FindForLogin(ctx, login))
+}
+
+func active(user *User, err error) (*User, error) {
+	if user != nil && user.Name == "Suspended" {
+		return nil, nil
+	}
+
+	return user, err
+}
+
+func TestEveryRouteFindsUsersWithTheApplicationsUsers(t *testing.T) {
+	app := options()
+	app.Users = []laravel.UserProvider{laravel.Users[User](activeUsers{})}
+	client := laraveltest.New(t, app, laraveltest.RefreshDatabase)
+	fake := mailtest.New(client)
+	createUser(t, client, "Taylor", "taylor@laravel.com", "secret")
+	suspended := createUser(t, client, "Suspended", "suspended@laravel.com", "secret")
+	if _, err := db.Table("users").Where("id", "=", suspended.ID).Update(client.Context(), db.Values{"api_token": "token-2"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// The session's logins...
+	client.Post("/login", url.Values{"email": {"suspended@laravel.com"}, "password": {"secret"}}).
+		AssertInvalidMessage("email", "These credentials do not match our records.")
+	client.Post("/login", url.Values{"email": {"taylor@laravel.com"}, "password": {"secret"}}).AssertRedirect("/dashboard")
+
+	// ...and a route that a request guard authenticates.
+	client.WithToken("token-2").PostJSON("/api/password/reset-link", nil).AssertOK().AssertSee("sent")
+	if links := resetLinks(fake); len(links) != 0 {
+		t.Errorf("sent %d reset links to a user the application's Users leave out, want none", len(links))
+	}
+}
+
+type Admin struct {
+	ID    int64
+	Email string
+}
+
+func TestTwoUsersForOneUserTypeStopTheApplicationFromStarting(t *testing.T) {
+	app := options()
+	app.Users = []laravel.UserProvider{
+		laravel.Users[User](activeUsers{}),
+		laravel.Users[Admin](auth.ModelUsers[Admin]{}),
+		laravel.Users[User](auth.ModelUsers[User]{}),
+	}
+
+	_, err := laravel.New(app)
+
+	want := "laravel: Options.Users has two for auth_test.User, auth_test.activeUsers and auth.ModelUsers[github.com/laravel/go-framework/auth_test.User]: keep one"
+	if err == nil || err.Error() != want {
+		t.Errorf("New returned %v, want %q", err, want)
+	}
+}
+
 func TestThrottlesCountEachUserRatherThanTheirAddress(t *testing.T) {
 	client, _ := newClient(t)
 	taylor := createUser(t, client, "Taylor", "taylor@laravel.com", "secret")

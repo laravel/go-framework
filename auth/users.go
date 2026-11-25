@@ -16,7 +16,8 @@ import (
 
 // Users finds and updates the users that log in. [ModelUsers] keeps them in
 // a model's table. Write your own to choose who can log in, such as to leave
-// out suspended accounts, and give it to [Session].
+// out suspended accounts, and register it in laravel.Options.Users, so every
+// route uses it.
 //
 // Find and FindForLogin return nil, nil when no user matches. Each method
 // receives the request's context, so model queries run on the

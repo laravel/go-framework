@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -151,6 +152,10 @@ type Kernel struct {
 	// chance.
 	Lottery lottery.Results
 
+	// Users are the application's auth.Users, by the user type each finds.
+	// A user type without one uses auth.ModelUsers.
+	Users map[reflect.Type]any
+
 	// Services are the services that the application's packages registered,
 	// then the application's own, which laravel.ServicesOf finds by type.
 	Services []any
@@ -211,6 +216,12 @@ func (a application) Config() *config.Config {
 
 func (a application) Clock() *scope.Clock {
 	return &a.k.clock
+}
+
+func (a application) Users(user reflect.Type) (any, bool) {
+	users, ok := a.k.Users[user]
+
+	return users, ok
 }
 
 func (a application) Services() []any {

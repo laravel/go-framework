@@ -99,6 +99,17 @@ type Options struct {
 	// Middleware changes the middleware the application runs. It receives
 	// Laravel's defaults.
 	Middleware func(m *Middleware, cfg *config.Config)
+	// Users are the application's own [auth.Users], one for each user type
+	// that needs them, such as one that leaves suspended accounts out:
+	//
+	//	Users: []laravel.UserProvider{laravel.Users[models.User](models.Users{})},
+	//
+	// Every route finds and updates its users with them: logins through
+	// auth.Session, routes that auth.Via authenticates, password resets,
+	// and email verification. A user type without one uses
+	// [auth.ModelUsers]. Two for one user type stop the application from
+	// starting.
+	Users []UserProvider
 	// Views are the application's views, the html/template files in
 	// resources/views, which the skeleton embeds as resources.Views. A
 	// file's path without its extension and with dots for slashes names it,
@@ -420,8 +431,10 @@ func New(options Options) (*App, error) {
 	}
 	ticks := slices.Concat(packages.ticks, options.Ticks)
 	ticksErr := checkTicks(ticks)
+	users, usersErr := usersByType(options.Users)
 	err := errors.Join(
 		ticksErr,
+		usersErr,
 		prepareErr,
 		loggerErr,
 		dbErr,
@@ -495,6 +508,7 @@ func New(options Options) (*App, error) {
 			Process:   process.New(process.Options{BasePath: cfg.App.BasePath, Logger: logger}),
 			Lottery:   options.Lottery,
 
+			Users:    users,
 			Services: slices.Concat(packages.services, []any{workflows}),
 
 			Background: app.background.start,
