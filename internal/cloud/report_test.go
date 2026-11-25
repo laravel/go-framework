@@ -1,6 +1,7 @@
 package cloud
 
 import (
+	"context"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -33,7 +34,7 @@ created by net/http.(*Server).Serve in goroutine 1
 `
 	reporter := &Reporter{basePath: "/srv"}
 
-	got := reporter.trace(Report{Stack: []byte(stack)})
+	got := reporter.trace(context.Background(), Report{Stack: []byte(stack)})
 
 	want := []map[string]any{
 		{"function": "app/routes.ShipOrder", "file": "app/routes/orders.go", "line": 12},

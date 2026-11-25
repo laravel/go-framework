@@ -33,9 +33,16 @@ type Socket struct {
 	dropping bool
 }
 
-// NewSocket returns the socket at address.
-func NewSocket(address string) *Socket {
-	return &Socket{address: address}
+// sockets holds the process's Socket for each address.
+var sockets sync.Map
+
+// SocketAt returns the process's socket at address. The log channel and
+// the error reports share it, so the process holds one connection, and an
+// unreachable socket is reported on standard error once.
+func SocketAt(address string) *Socket {
+	socket, _ := sockets.LoadOrStore(address, &Socket{address: address})
+
+	return socket.(*Socket)
 }
 
 // Send writes line, which ends with a newline. The error says why the line

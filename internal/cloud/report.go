@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"runtime/debug"
 	"slices"
@@ -44,7 +45,7 @@ func NewReporter(cfg *config.Config) *Reporter {
 	}
 
 	return &Reporter{
-		socket:         NewSocket(cfg.Cloud.Socket),
+		socket:         SocketAt(cfg.Cloud.Socket),
 		config:         *cfg.Cloud.Exceptions,
 		basePath:       basePath,
 		commandTraceID: CommandTraceID(cfg.Cloud.CommandUUID),
@@ -143,7 +144,7 @@ func (r *Reporter) payload(ctx context.Context, report Report) map[string]any {
 		"class":             class(report.Err),
 		"code":              "0",
 		"message":           report.Err.Error(),
-		"trace":             r.trace(report),
+		"trace":             r.trace(ctx, report),
 		"previous":          previous,
 	}
 }
@@ -330,7 +331,9 @@ type frame struct {
 // trace returns the frames where the error happened: where it failed, then
 // the stack of the panic or of the handled report, starting at the first
 // frame outside the framework and without the standard library's frames.
-func (r *Reporter) trace(report Report) []map[string]any {
+// An error that has none of these, such as one a job returned, starts at
+// the function that the job, task, or command ran.
+func (r *Reporter) trace(ctx context.Context, report Report) []map[string]any {
 	trace := []map[string]any{}
 	if file, line, ok := splitLocation(report.Location); ok {
 		trace = append(trace, map[string]any{"file": r.relative(file), "line": line})
@@ -366,8 +369,33 @@ func (r *Reporter) trace(report Report) []map[string]any {
 			break
 		}
 	}
+	if len(trace) == 0 {
+		if fn := entryOf(ctx); fn != nil {
+			file, line := fn.FileLine(fn.Entry())
+			trace = append(trace, map[string]any{"function": fn.Name(), "file": r.relative(file), "line": line})
+		}
+	}
 
 	return trace
+}
+
+// entryOf returns the function that the job, task, or command that ctx
+// runs ran, or nil.
+func entryOf(ctx context.Context) *runtime.Func {
+	var entry any
+	switch {
+	case jobOf(ctx) != nil:
+		entry = jobOf(ctx).Entry
+	case taskOf(ctx) != nil:
+		entry = taskOf(ctx).Entry
+	case commandOf(ctx) != nil:
+		entry = commandOf(ctx).Entry
+	}
+	if fn := reflect.ValueOf(entry); fn.Kind() == reflect.Func {
+		return runtime.FuncForPC(fn.Pointer())
+	}
+
+	return nil
 }
 
 // relative returns file relative to the application's base path when it's

@@ -199,7 +199,11 @@ func (a *App) call(ctx context.Context, program string, args []string, c *consol
 			switched, ok := f.Value.(interface{ IsBoolFlag() bool })
 			options = append(options, cloud.Option{Name: f.Name, Value: f.Value.String(), Switch: ok && switched.IsBoolFlag()})
 		})
-		ctx = cloud.WithCommand(ctx, cloud.Command{StartedAt: started, Name: command.Name(), Line: cloud.CommandLine(exceptions, command.Name(), options, rest)})
+		run, _ := reflect.TypeOf(command).MethodByName("Run")
+		ctx = cloud.WithCommand(ctx, cloud.Command{
+			StartedAt: started, Name: command.Name(), Line: cloud.CommandLine(exceptions, command.Name(), options, rest),
+			Entry: run.Func.Interface(),
+		})
 	}
 	ctx, span := a.startCommandSpan(ctx, command)
 	// A panic becomes a *web.PanicError, so it's reported and exits with

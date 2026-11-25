@@ -36,7 +36,7 @@ type groupedAttr struct {
 }
 
 func newCloudLines(cfg *config.Config, level slog.Leveler) *cloudLines {
-	return &cloudLines{socket: cloud.NewSocket(cfg.Cloud.Socket), level: level, channel: string(cfg.App.Env)}
+	return &cloudLines{socket: cloud.SocketAt(cfg.Cloud.Socket), level: level, channel: string(cfg.App.Env)}
 }
 
 func (h *cloudLines) Enabled(_ context.Context, level slog.Level) bool {

@@ -96,7 +96,14 @@ func (w *Worker) Process(ctx context.Context, job Reserved) (Processed, error) {
 		return w.unreadable(ctx, job, err, started)
 	}
 	pl := place{connection: w.connection, queue: job.Queue(), number: job.Attempts()}
-	ctx = cloud.WithJob(ctx, cloud.Job{StartedAt: started, Attempt: pl.number, UUID: string(p.ID), Name: p.Job, Connection: pl.connection, Queue: pl.queue})
+	var handle any
+	if d, ok := w.q.shared.byName[p.Job]; ok && d.handle.IsValid() {
+		handle = d.handle.Interface()
+	}
+	ctx = cloud.WithJob(ctx, cloud.Job{
+		StartedAt: started, Attempt: pl.number, UUID: string(p.ID), Name: p.Job, Connection: pl.connection, Queue: pl.queue,
+		Entry: handle,
+	})
 	options := w.q.options(p.Job, p.Data)
 	var counted *errorCount
 	if options.MaxErrors > 0 {

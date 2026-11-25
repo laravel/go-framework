@@ -155,6 +155,7 @@ func (r *run) attempt(ctx context.Context, task *Task) (failed bool) {
 	ctx = cloud.WithTask(ctx, cloud.Task{
 		StartedAt: time.Now(), Name: info.Name, Cron: info.Expression, Timezone: info.Timezone,
 		RepeatSeconds: int(info.Repeat / time.Second), WithoutOverlapping: task.overlapFor > 0, OnOneServer: info.OnOneRunner,
+		Entry: task.run,
 	})
 	fail := func(result Result) bool {
 		r.reportFailure(ctx, result.Err)

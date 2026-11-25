@@ -126,7 +126,7 @@ func TestErrorsReachLaravelCloudInsteadOfTheLogs(t *testing.T) {
 	}
 	logs := &lockedBuffer{}
 	reported := make(chan error, 8)
-	failLine, panicLine := 0, 0
+	failLine, panicLine, taskLine := 0, 0, 0
 	client := laraveltest.New(t, laravel.Options{
 		Config:   cfg,
 		Drivers:  databaseDrivers,
@@ -135,6 +135,8 @@ func TestErrorsReachLaravelCloudInsteadOfTheLogs(t *testing.T) {
 		Jobs:     []any{importJob{}},
 		Commands: []laravel.Command{&importOrders{}},
 		Schedule: func(_ context.Context, s *schedule.Schedule) {
+			_, _, line, _ := runtime.Caller(0)
+			taskLine = line + 2
 			s.Call("prune-carts", func(context.Context) error { return errPrune })
 		},
 		Routes: laravel.Routes{API: func(route *routing.Router, _ *config.Config) {
@@ -215,6 +217,9 @@ func TestErrorsReachLaravelCloudInsteadOfTheLogs(t *testing.T) {
 		if event["execution_type"] != "job" || event["message"] != errImport.Error() || execution["name"] != "github.com/laravel/go-framework_test.importJob" {
 			t.Errorf("Laravel Cloud received %v, want the import job's failure", event)
 		}
+		if first := mustJSON(t, event["trace"].([]any)[0]); !strings.Contains(first, `"file":"cloud_test.go","function":"github.com/laravel/go-framework_test.importJob.Handle"`) {
+			t.Errorf("the job's trace starts at %s, want its Handle method, since its error holds no line", first)
+		}
 		if event["trace_id"] != "0197d1b0-7e5c-7a1f-9c43-2b6f0e8d4a11" {
 			t.Errorf("the job's trace_id is %v, want the command's", event["trace_id"])
 		}
@@ -230,6 +235,9 @@ func TestErrorsReachLaravelCloudInsteadOfTheLogs(t *testing.T) {
 		execution := event["execution_context"].(map[string]any)
 		if event["execution_type"] != "scheduled_task" || execution["name"] != "prune-carts" || execution["cron"] != "* * * * *" {
 			t.Errorf("Laravel Cloud received %v, want the task's failure", event)
+		}
+		if first := event["trace"].([]any)[0].(map[string]any); first["file"] != "cloud_test.go" || first["line"] != float64(taskLine) {
+			t.Errorf("the task's trace starts at %v, want its function on line %d", first, taskLine)
 		}
 		if err := <-reported; err != errPrune {
 			t.Errorf("the report hook received %v, want the task's failure", err)

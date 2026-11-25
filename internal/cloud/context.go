@@ -24,6 +24,9 @@ type Command struct {
 	Name      string
 	// Line is the command line, with the configured options redacted.
 	Line string
+	// Entry is the function the work runs, such as a command's Run method,
+	// whose line a trace without frames of its own starts at, or nil.
+	Entry any
 }
 
 // A Task is a scheduled task, as Laravel Cloud's exceptions page shows it.
@@ -35,6 +38,9 @@ type Task struct {
 	RepeatSeconds      int
 	WithoutOverlapping bool
 	OnOneServer        bool
+	// Entry is the function the work runs, such as a command's Run method,
+	// whose line a trace without frames of its own starts at, or nil.
+	Entry any
 }
 
 // A Job is one attempt of a queued job, as Laravel Cloud's exceptions page
@@ -47,6 +53,9 @@ type Job struct {
 	Name       string
 	Connection string
 	Queue      string
+	// Entry is the function the work runs, such as a command's Run method,
+	// whose line a trace without frames of its own starts at, or nil.
+	Entry any
 }
 
 type (
