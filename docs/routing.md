@@ -461,7 +461,7 @@ You may also assign middleware to a single route. Inside a group, the route runs
 admin := route.Prefix("/admin").Middleware(auth.Authenticate{})
 
 admin.Get("/", dashboard.Show)
-admin.Get("/billing", billing.Show).Middleware(auth.EnsureEmailIsVerified{})
+admin.Get("/billing", billing.Show).Middleware(auth.RequireVerifiedEmail{})
 ```
 
 Sometimes one route in a group shouldn't run one of the group's middleware. Call `Without` on that route. This status page lives under `/admin`, but anyone may see it:
@@ -668,7 +668,7 @@ signedIn.Resource("photos", routing.Resource{
 	Show:  photos.Show,
 })
 
-signedIn.Middleware(auth.EnsureEmailIsVerified{}).Resource("photos", routing.Resource{
+signedIn.Middleware(auth.RequireVerifiedEmail{}).Resource("photos", routing.Resource{
 	Store:   photos.Store,
 	Update:  photos.Update,
 	Destroy: photos.Destroy,

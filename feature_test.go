@@ -382,7 +382,7 @@ func TestLoadReadsManyScopesAtOnceAndAllReadsEveryFeatureAtOnce(t *testing.T) {
 	}
 }
 
-func TestEnsureFeatureIsActiveKeepsRequestsWithoutTheFeatureOut(t *testing.T) {
+func TestRequireFeatureKeepsRequestsWithoutTheFeatureOut(t *testing.T) {
 	staffOnly := feature.Define("new_api", func(ctx context.Context, user *flagUser) (bool, error) {
 		return user.Staff, nil
 	})
@@ -391,11 +391,11 @@ func TestEnsureFeatureIsActiveKeepsRequestsWithoutTheFeatureOut(t *testing.T) {
 	client := laraveltest.New(t, laravel.Options{
 		Features: []feature.Definition{staffOnly, maintenance},
 		Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
-			route.Middleware(middleware.EnsureFeatureIsActive(staffOnly, requestUser)).Get("/servers", ok)
-			route.Middleware(middleware.EnsureFeatureIsActive(staffOnly, requestUser).Otherwise(func(r *web.Request) *web.Response {
+			route.Middleware(middleware.RequireFeature(staffOnly, requestUser)).Get("/servers", ok)
+			route.Middleware(middleware.RequireFeature(staffOnly, requestUser).Otherwise(func(r *web.Request) *web.Response {
 				return web.Redirect("/upgrade")
 			})).Get("/billing", ok)
-			route.Middleware(middleware.EnsureFeatureIsActive(maintenance, nil)).Get("/maintenance", ok)
+			route.Middleware(middleware.RequireFeature(maintenance, nil)).Get("/maintenance", ok)
 		}},
 	})
 
@@ -409,15 +409,15 @@ func TestEnsureFeatureIsActiveKeepsRequestsWithoutTheFeatureOut(t *testing.T) {
 	client.Get("/maintenance").AssertOK()
 }
 
-func TestEnsureFeatureIsActiveNeedsAScopeForAScopedFeature(t *testing.T) {
+func TestRequireFeatureNeedsAScopeForAScopedFeature(t *testing.T) {
 	staffOnly := feature.Define("new_api", func(ctx context.Context, user *flagUser) (bool, error) { return true, nil })
 
 	defer func() {
 		if recover() == nil {
-			t.Error("EnsureFeatureIsActive took a nil scope for a user feature")
+			t.Error("RequireFeature took a nil scope for a user feature")
 		}
 	}()
-	middleware.EnsureFeatureIsActive(staffOnly, nil)
+	middleware.RequireFeature(staffOnly, nil)
 }
 
 func TestFakesPinValuesWithoutTheStore(t *testing.T) {

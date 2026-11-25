@@ -162,7 +162,7 @@ Laravel needs to know which routes serve a few core authentication pages, so it 
 | `login` | The login page | [`Authenticate`](#redirecting-guests), for guests |
 | `dashboard`, or else `home` | The logged-in user's home | [`RedirectIfAuthenticated`](#pages-for-guests-only), for logged-in users |
 | `password.reset` | The form that sets a new password | The link in [password reset emails](passwords.md#sending-reset-links) |
-| `verification.notice` | The page that asks the user to verify their email | [`EnsureEmailIsVerified`](verification.md#requiring-a-verified-email) |
+| `verification.notice` | The page that asks the user to verify their email | [`RequireVerifiedEmail`](verification.md#requiring-a-verified-email) |
 | `verification.verify` | The handler that verifies the email | The link in [verification emails](verification.md#sending-verification-links) |
 
 For example, this route in `routes/web.go` names your login page:

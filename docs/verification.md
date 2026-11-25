@@ -232,15 +232,15 @@ You may also handle these errors for every route by [rendering errors yourself](
 <a name="requiring-a-verified-email"></a>
 ## Requiring a verified email
 
-Some pages, such as billing, should wait until the user has verified their email. The `auth.EnsureEmailIsVerified` middleware lets only those users through. Put it after `Authenticate`, since it needs a logged-in user:
+Some pages, such as billing, should wait until the user has verified their email. The `auth.RequireVerifiedEmail` middleware lets only those users through. Put it after `Authenticate`, since it needs a logged-in user:
 
 ```go
-route.Middleware(auth.Authenticate{}, auth.EnsureEmailIsVerified{}).Group(func(route *routing.Router) {
+route.Middleware(auth.Authenticate{}, auth.RequireVerifiedEmail{}).Group(func(route *routing.Router) {
 	route.Get("/billing", billing.Show)
 })
 ```
 
-`EnsureEmailIsVerified` redirects an unverified user to your `verification.notice` page. Once they open the link, `RedirectIntended` in your `Verify` handler sends them back to the page they originally requested. A request that expects JSON gets a `403` instead.
+`RequireVerifiedEmail` redirects an unverified user to your `verification.notice` page. Once they open the link, `RedirectIntended` in your `Verify` handler sends them back to the page they originally requested. A request that expects JSON gets a `403` instead.
 
 To check whether a user has verified their email in your own code, check their `EmailVerifiedAt` field:
 

@@ -230,7 +230,7 @@ func routes() func(route *routing.Router, cfg *config.Config) {
 
 				return web.Text("Hello, " + user.Name)
 			}).Name("dashboard")
-			route.Middleware(auth.EnsureEmailIsVerified{}).Get("/billing", func(*web.Request) *web.Response { return web.Text("billing") })
+			route.Middleware(auth.RequireVerifiedEmail{}).Get("/billing", func(*web.Request) *web.Response { return web.Text("billing") })
 			route.Get("/email/verify", func(*web.Request) *web.Response { return web.Text("verify your email") }).Name("verification.notice")
 			route.Get("/email/verify/{id}/{hash}", func(r *web.Request) *web.Response {
 				switch _, err := auth.VerifyEmail[User](r); {

@@ -47,14 +47,14 @@ func (RedirectIfAuthenticated) Handle(r *web.Request, next web.Next) *web.Respon
 	return web.Redirect(urls.To(r, "/"))
 }
 
-// EnsureEmailIsVerified is the middleware that keeps out users who haven't
+// RequireVerifiedEmail is the middleware that keeps out users who haven't
 // verified their email address. A browser goes to the route named
 // verification.notice, and the session remembers the page a GET request was
 // for. A request that expects JSON, or an application without that route,
 // gets a 403. A guest gets [ErrUnauthenticated].
-type EnsureEmailIsVerified struct{}
+type RequireVerifiedEmail struct{}
 
-func (EnsureEmailIsVerified) Handle(r *web.Request, next web.Next) *web.Response {
+func (RequireVerifiedEmail) Handle(r *web.Request, next web.Next) *web.Response {
 	verified, loggedIn := currentOf(r.Context()).emailVerified()
 	switch {
 	case !loggedIn:

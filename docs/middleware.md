@@ -177,10 +177,10 @@ account.Get("/profile", profile.Show)
 account.Get("/invoices", invoices.Index)
 ```
 
-To assign several middleware at once, pass them all to `Middleware`. Laravel runs them in the order you list them, so in this example, `auth.Authenticate` makes sure the user is signed in before `auth.EnsureEmailIsVerified` checks their email address:
+To assign several middleware at once, pass them all to `Middleware`. Laravel runs them in the order you list them, so in this example, `auth.Authenticate` makes sure the user is signed in before `auth.RequireVerifiedEmail` checks their email address:
 
 ```go
-route.Get("/billing", subscriptions.Edit).Middleware(auth.Authenticate{}, auth.EnsureEmailIsVerified{})
+route.Get("/billing", subscriptions.Edit).Middleware(auth.Authenticate{}, auth.RequireVerifiedEmail{})
 ```
 
 <a name="middleware-groups"></a>
@@ -190,7 +190,7 @@ When several routes share the same set of middleware, such as reports that need 
 
 ```go
 func subscribers() []web.Middleware {
-	return []web.Middleware{auth.Authenticate{}, auth.EnsureEmailIsVerified{}, billing.Subscribed{}}
+	return []web.Middleware{auth.Authenticate{}, auth.RequireVerifiedEmail{}, billing.Subscribed{}}
 }
 
 route.Prefix("/reports").Middleware(subscribers()...).Group(func(route *routing.Router) {

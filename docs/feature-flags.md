@@ -333,7 +333,7 @@ if active {
 <a name="middleware"></a>
 ### Middleware
 
-To restrict a route to users who have a feature, attach the `middleware.EnsureFeatureIsActive` middleware in your route file. It takes the feature and a function that finds the scope in the request, such as the logged-in user. When the feature is inactive, Laravel responds with `400 Bad Request`:
+To restrict a route to users who have a feature, attach the `middleware.RequireFeature` middleware in your route file. It takes the feature and a function that finds the scope in the request, such as the logged-in user. When the feature is inactive, Laravel responds with `400 Bad Request`:
 
 ```go
 package routes
@@ -350,7 +350,7 @@ import (
 )
 
 func API(route *routing.Router, cfg *config.Config) {
-	route.Middleware(middleware.EnsureFeatureIsActive(features.NewAPI, loggedIn)).
+	route.Middleware(middleware.RequireFeature(features.NewAPI, loggedIn)).
 		Get("/servers", servers.Index)
 }
 
@@ -359,10 +359,10 @@ func loggedIn(r *web.Request) (*models.User, error) {
 }
 ```
 
-To require several features, attach one `EnsureFeatureIsActive` for each. To return a different response when the feature is inactive, such as a redirect to an upgrade page, pass a handler to `Otherwise`, which runs in place of the route's handler:
+To require several features, attach one `RequireFeature` for each. To return a different response when the feature is inactive, such as a redirect to an upgrade page, pass a handler to `Otherwise`, which runs in place of the route's handler:
 
 ```go
-route.Middleware(middleware.EnsureFeatureIsActive(features.NewAPI, loggedIn).Otherwise(func(r *web.Request) *web.Response {
+route.Middleware(middleware.RequireFeature(features.NewAPI, loggedIn).Otherwise(func(r *web.Request) *web.Response {
 	return web.Redirect("/upgrade")
 })).Get("/servers", servers.Index)
 ```
@@ -431,7 +431,7 @@ Any view may then check a feature by its stored name. An inactive feature is `fa
 ```
 
 > [!WARNING]
-> Hiding a link or button doesn't protect the route behind it. Always check the feature in the route's handler too, or guard the route with [`EnsureFeatureIsActive`](#middleware).
+> Hiding a link or button doesn't protect the route behind it. Always check the feature in the route's handler too, or guard the route with [`RequireFeature`](#middleware).
 
 <a name="eager-loading"></a>
 ### Eager loading

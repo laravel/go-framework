@@ -10,11 +10,11 @@ import (
 	"github.com/laravel/go-framework/web"
 )
 
-// EnsureFeatureIsActive keeps requests out of the routes it runs on unless
+// RequireFeature keeps requests out of the routes it runs on unless
 // the feature is active for the scope that scope finds in the request, such
 // as the logged-in user:
 //
-//	route.Middleware(middleware.EnsureFeatureIsActive(features.NewAPI, loggedIn)).
+//	route.Middleware(middleware.RequireFeature(features.NewAPI, loggedIn)).
 //		Get("/api/servers", servers.Index)
 //
 //	func loggedIn(r *web.Request) (*models.User, error) {
@@ -22,22 +22,22 @@ import (
 //	}
 //
 // A request without the feature gets a 400 Bad Request, unless
-// [EnsureFeature.Otherwise] gives it a handler. A guest, for whom scope
+// [FeatureRequirement.Otherwise] gives it a handler. A guest, for whom scope
 // returns a nil pointer, has the features that run for guests. An
 // application-wide feature takes a nil scope.
 //
-// EnsureFeatureIsActive panics when scope is nil and the feature isn't
+// RequireFeature panics when scope is nil and the feature isn't
 // application-wide.
-func EnsureFeatureIsActive[S feature.Scope, V any](flag *feature.Flag[S, V], scope func(r *web.Request) (S, error)) EnsureFeature[S, V] {
+func RequireFeature[S feature.Scope, V any](flag *feature.Flag[S, V], scope func(r *web.Request) (S, error)) FeatureRequirement[S, V] {
 	if scope == nil && reflect.TypeFor[S]() != reflect.TypeFor[feature.Global]() {
-		panic(fmt.Sprintf("middleware: EnsureFeatureIsActive needs a scope for %s, which is checked for %s: pass a function that finds one in the request", flag.Name(), reflect.TypeFor[S]()))
+		panic(fmt.Sprintf("middleware: RequireFeature needs a scope for %s, which is checked for %s: pass a function that finds one in the request", flag.Name(), reflect.TypeFor[S]()))
 	}
 
-	return EnsureFeature[S, V]{flag: flag, scope: scope}
+	return FeatureRequirement[S, V]{flag: flag, scope: scope}
 }
 
-// EnsureFeature is the middleware that [EnsureFeatureIsActive] returns.
-type EnsureFeature[S feature.Scope, V any] struct {
+// FeatureRequirement is the middleware that [RequireFeature] returns.
+type FeatureRequirement[S feature.Scope, V any] struct {
 	flag      *feature.Flag[S, V]
 	scope     func(r *web.Request) (S, error)
 	otherwise web.Handler
@@ -46,16 +46,16 @@ type EnsureFeature[S feature.Scope, V any] struct {
 // Otherwise returns the middleware with a handler that answers in place of
 // the route's when the feature isn't active, such as a redirect:
 //
-//	middleware.EnsureFeatureIsActive(features.NewAPI, loggedIn).Otherwise(func(r *web.Request) *web.Response {
+//	middleware.RequireFeature(features.NewAPI, loggedIn).Otherwise(func(r *web.Request) *web.Response {
 //		return web.Redirect("/upgrade")
 //	})
-func (m EnsureFeature[S, V]) Otherwise(handler web.Handler) EnsureFeature[S, V] {
+func (m FeatureRequirement[S, V]) Otherwise(handler web.Handler) FeatureRequirement[S, V] {
 	m.otherwise = handler
 
 	return m
 }
 
-func (m EnsureFeature[S, V]) Handle(r *web.Request, next web.Next) *web.Response {
+func (m FeatureRequirement[S, V]) Handle(r *web.Request, next web.Next) *web.Response {
 	var scope S
 	if m.scope != nil {
 		var err error
