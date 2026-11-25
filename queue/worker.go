@@ -149,7 +149,7 @@ func (w *Worker) exhausted(ctx context.Context, job Reserved, p *payload, option
 	if counted == nil || counted.started(ctx) {
 		return nil
 	}
-	w.q.shared.logger.WarnContext(ctx, "queue: the worker running this job stopped before it finished, which counts as an error")
+	w.q.shared.logger.WarnContext(ctx, "the worker running this job stopped before it finished, which counts as an error")
 	if counted.exceeded(ctx) {
 		r := failure(fmt.Errorf("queue: %s stopped its worker, and that was the last of its %d MaxErrors", p.Job, counted.max), false)
 		return &r
@@ -186,9 +186,9 @@ func (w *Worker) heartbeat(ctx context.Context, job Reserved) (stop func()) {
 				held, err := job.Renew(ctx)
 				switch {
 				case err != nil:
-					w.q.shared.logger.WarnContext(ctx, "queue: the job's reservation couldn't be renewed", "error", err)
+					w.q.shared.logger.WarnContext(ctx, "the job's reservation couldn't be renewed", "error", err)
 				case !held:
-					w.q.shared.logger.WarnContext(ctx, "queue: another worker took over this job after its reservation lapsed, so it may run twice")
+					w.q.shared.logger.WarnContext(ctx, "another worker took over this job after its reservation lapsed, so it may run twice")
 					return
 				}
 			}
@@ -309,7 +309,7 @@ func (q *Queue) recordFailed(ctx context.Context, job FailedJob) {
 		return
 	}
 	if err := failed.record(ctx, job); err != nil {
-		q.shared.logger.ErrorContext(ctx, "queue: a failed job couldn't be kept: "+err.Error())
+		q.shared.logger.ErrorContext(ctx, "a failed job couldn't be kept: "+err.Error())
 	}
 }
 
@@ -321,7 +321,7 @@ func (q *Queue) failChainAndBatch(ctx context.Context, p *payload, err error) {
 		return
 	}
 	if recordErr := q.recordMember(ctx, p, memberFailed, p.Chain.memberIDs(), nil, err); recordErr != nil {
-		q.shared.logger.ErrorContext(ctx, "queue: the job's failure couldn't be recorded in its batch: "+recordErr.Error(), "batch", p.Batch)
+		q.shared.logger.ErrorContext(ctx, "the job's failure couldn't be recorded in its batch: "+recordErr.Error(), "batch", p.Batch)
 	}
 }
 
@@ -340,7 +340,7 @@ func (q *Queue) runFailed(ctx context.Context, p *payload, pl place, options Opt
 		return
 	}
 	if hookErr := call(d.failed, job, ctx, reflect.ValueOf(&err).Elem()); hookErr != nil {
-		q.shared.logger.ErrorContext(ctx, "queue: the job's Failed method failed: "+hookErr.Error())
+		q.shared.logger.ErrorContext(ctx, "the job's Failed method failed: "+hookErr.Error())
 	}
 }
 
@@ -443,7 +443,7 @@ func (q *Queue) unrestorable(ctx context.Context, options Options, err error) re
 	_, undecodable := errors.AsType[*UndecodableError](err)
 	switch {
 	case missing && !options.FailWhenMissingModels:
-		q.shared.logger.InfoContext(ctx, "queue: deleted a job whose models are gone", "error", err)
+		q.shared.logger.InfoContext(ctx, "deleted a queued job whose models are gone", "error", err)
 		return result{kind: ranMissingModels}
 	case missing || undecodable:
 		return failure(err, false)
@@ -639,5 +639,5 @@ func (e *errorCount) forget(ctx context.Context) {
 }
 
 func (e *errorCount) warn(ctx context.Context, err error) {
-	e.q.shared.logger.WarnContext(ctx, "queue: a job's errors couldn't be counted in the cache", "error", err)
+	e.q.shared.logger.WarnContext(ctx, "a job's errors couldn't be counted in the cache", "error", err)
 }

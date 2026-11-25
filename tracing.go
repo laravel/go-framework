@@ -130,7 +130,7 @@ type loggedExporter struct {
 
 func (e loggedExporter) ExportSpans(ctx context.Context, spans []sdktrace.ReadOnlySpan) error {
 	if err := e.SpanExporter.ExportSpans(ctx, spans); err != nil {
-		e.logger.WarnContext(ctx, "tracing: spans couldn't be exported", "error", err, "spans", len(spans))
+		e.logger.WarnContext(ctx, "tracing spans couldn't be exported", "error", err, "spans", len(spans))
 	}
 
 	return nil

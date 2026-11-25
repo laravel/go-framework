@@ -23,7 +23,7 @@ func (t LogTransport) Send(ctx context.Context, email *Email) error {
 		logger = slog.Default()
 	}
 
-	logger.InfoContext(ctx, "Mail logged",
+	logger.InfoContext(ctx, "mail logged",
 		"id", email.ID,
 		"from", email.From.String(),
 		"to", addressList(email.To),
@@ -32,7 +32,7 @@ func (t LogTransport) Send(ctx context.Context, email *Email) error {
 		"subject", email.Subject,
 		"attachments", len(email.Attachments),
 	)
-	logger.DebugContext(ctx, "Mail logged bodies", "id", email.ID, "html", email.HTML, "text", email.Text)
+	logger.DebugContext(ctx, "mail logged bodies", "id", email.ID, "html", email.HTML, "text", email.Text)
 
 	return nil
 }
@@ -60,7 +60,7 @@ func (f failover) Send(ctx context.Context, email *Email) error {
 		if ctx.Err() != nil {
 			return err
 		}
-		f.logger.WarnContext(ctx, "The "+mailer.name+" mailer failed, so the failover mailer is trying the next one", "id", email.ID, "error", err)
+		f.logger.WarnContext(ctx, "the "+mailer.name+" mailer failed, so the failover mailer is trying the next one", "id", email.ID, "error", err)
 		errs = append(errs, fmt.Errorf("the %s mailer: %w", mailer.name, err))
 	}
 

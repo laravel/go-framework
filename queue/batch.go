@@ -281,7 +281,7 @@ func (q *Queue) callback(ctx context.Context, callback encoded, method string, b
 	}
 	value, err := q.decode(ctx, d, callback.Data)
 	if _, missing := errors.AsType[*MissingModelsError](err); missing && !d.failWhenMissingModels {
-		q.shared.logger.InfoContext(ctx, "queue: skipped a callback whose models are gone", "callback", callback.Job, "error", err)
+		q.shared.logger.InfoContext(ctx, "skipped a batch callback whose models are gone", "callback", callback.Job, "error", err)
 		return nil
 	}
 	if err != nil {

@@ -419,7 +419,7 @@ func (c *Cache) refreshFlexible[T any](ctx context.Context, key string, created 
 		return c.putFlexible(ctx, key, value, stale)
 	}()
 	if err != nil {
-		slog.ErrorContext(ctx, fmt.Sprintf("cache: refreshing %s: %v", key, err))
+		slog.ErrorContext(ctx, fmt.Sprintf("refreshing the cache key %s failed: %v", key, err))
 	}
 }
 

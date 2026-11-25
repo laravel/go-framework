@@ -345,7 +345,7 @@ func (d *Driver) open(ctx context.Context, body string, received int) (opened, e
 			return opened{}, err
 		}
 		if !ok {
-			d.options.Logger.WarnContext(ctx, "A queued job's payload is missing from the cache", "key", payload)
+			d.options.Logger.WarnContext(ctx, "a queued job's payload is missing from the cache", "key", payload)
 		}
 		payload = cached
 	}

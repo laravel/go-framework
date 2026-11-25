@@ -314,7 +314,7 @@ func TestTheFailoverMailerTriesEachMailerInTurn(t *testing.T) {
 	if len(backup.sent()) != 1 {
 		t.Errorf("the backup sent %d, want 1", len(backup.sent()))
 	}
-	if !strings.Contains(logs.String(), "The resend mailer failed") || !strings.Contains(logs.String(), "Resend is down") {
+	if !strings.Contains(logs.String(), "the resend mailer failed") || !strings.Contains(logs.String(), "Resend is down") {
 		t.Errorf("logs lack the failover warning:\n%s", logs.String())
 	}
 }

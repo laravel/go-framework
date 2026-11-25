@@ -140,7 +140,7 @@ func (i *interruption) sent(ctx context.Context) bool {
 	signal, ok, err := i.schedule.config.Cache.Get[string](querylog.Quiet(ctx), interruptKey)
 	switch {
 	case err != nil:
-		i.schedule.config.Logger.WarnContext(ctx, "The scheduler couldn't read the interrupt signal from the cache", "error", err)
+		i.schedule.config.Logger.WarnContext(ctx, "the scheduler couldn't read the interrupt signal from the cache", "error", err)
 
 		return false
 	case !i.read:

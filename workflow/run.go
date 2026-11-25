@@ -320,7 +320,7 @@ func (r *Run) step(name string, recorded Entry, found bool, work func(ctx contex
 			wakeAt = r.now().Add(retry.after)
 		}
 	}
-	r.logger.WarnContext(r, "A workflow step failed, and will be tried again.", "run", string(r.id), "workflow", r.workflow, "step", name, "try", entry.Tries, "error", entry.Error)
+	r.logger.WarnContext(r, "a workflow step failed and will be tried again", "run", string(r.id), "workflow", r.workflow, "step", name, "try", entry.Tries, "error", entry.Error)
 	entry.Status, entry.WakeAt = Pending, wakeAt
 	if err := r.record(entry); err != nil {
 		return "", err

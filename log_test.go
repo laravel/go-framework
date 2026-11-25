@@ -27,8 +27,10 @@ func TestLocalRequestLogLinesAreShort(t *testing.T) {
 	var logged bytes.Buffer
 	logger := slog.New(requestLines{slog.NewTextHandler(&logged, nil), &logged, terminal.Plain})
 	t.Chdir(t.TempDir())
+	cfg := config.Default()
+	cfg.App.Env = config.Local
 	app, err := New(Options{
-		Config: config.Default(),
+		Config: cfg,
 		Logger: logger,
 		Routes: Routes{API: func(route *routing.Router, _ *config.Config) {
 			route.Get("/users/{user}", show)

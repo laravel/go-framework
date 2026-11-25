@@ -574,7 +574,7 @@ func TestAFailedRefreshKeepsTheStaleValue(t *testing.T) {
 			}
 			synctest.Wait()
 		}
-		if n := strings.Count(logged.String(), "cache: refreshing weather: the API is down"); n != 2 {
+		if n := strings.Count(logged.String(), "refreshing the cache key weather failed: the API is down"); n != 2 {
 			t.Errorf("the failed refreshes logged %d errors, want 2:\n%s", n, logged.String())
 		}
 

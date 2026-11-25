@@ -226,7 +226,7 @@ func (Interactions) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	bot := from(ctx, "slack.Interactions")
 	secret := config.From(ctx).Slack.SigningSecret
 	if secret == "" {
-		bot.logger.ErrorContext(ctx, "slack: interactions need a signing secret: set SLACK_SIGNING_SECRET")
+		bot.logger.ErrorContext(ctx, "Slack interactions need a signing secret: set SLACK_SIGNING_SECRET")
 		http.Error(w, "Server Error", http.StatusInternalServerError)
 		return
 	}
@@ -247,7 +247,7 @@ func (Interactions) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if queued != nil {
 		if err := bot.dispatch(ctx, *queued); err != nil {
-			bot.logger.ErrorContext(ctx, "slack: the action can't be queued", "action", queued.Action, "error", err)
+			bot.logger.ErrorContext(ctx, "the Slack action can't be queued", "action", queued.Action, "error", err)
 			http.Error(w, "Server Error", http.StatusInternalServerError)
 			return
 		}
@@ -321,7 +321,7 @@ func (b *Bot) interaction(ctx context.Context, body []byte) (*QueuedAction, erro
 		return nil, nil
 	}
 	if _, ok := b.actions[name]; !ok {
-		b.logger.WarnContext(ctx, "A Slack interaction names an action that isn't registered", "action", name)
+		b.logger.WarnContext(ctx, "a Slack interaction names an action that isn't registered", "action", name)
 		return nil, nil
 	}
 	value := used.Value
@@ -342,7 +342,7 @@ func (b *Bot) interaction(ctx context.Context, body []byte) (*QueuedAction, erro
 	}
 	action, err := b.decode(name, []byte(value))
 	if err != nil {
-		b.logger.WarnContext(ctx, "A Slack interaction's action couldn't be decoded", "action", name, "error", err)
+		b.logger.WarnContext(ctx, "a Slack interaction's action couldn't be decoded", "action", name, "error", err)
 		return nil, nil
 	}
 	var options queue.Options

@@ -59,7 +59,7 @@ func (t *readThrough) open(ctx context.Context, path string) (*File, error) {
 			spooled.Close()
 			return nil, err
 		}
-		cmp.Or(t.logger, slog.Default()).ErrorContext(ctx, "storage: copying a file to a read-through disk's primary failed", "path", path, "error", err)
+		cmp.Or(t.logger, slog.Default()).ErrorContext(ctx, "copying a file to a read-through disk's primary failed", "path", path, "error", err)
 	}
 	if _, err := spool.Seek(0, io.SeekStart); err != nil {
 		spooled.Close()

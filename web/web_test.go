@@ -585,6 +585,8 @@ func TestACookieTooLargeForBrowsersFailsUntilProduction(t *testing.T) {
 
 func TestHealthCheckSkipsTheHandler(t *testing.T) {
 	k, logs := kernel(func(*web.Request) *web.Response { return web.Text("handled") })
+	k.Config = config.Default()
+	k.Config.App.Env = config.Local
 	k.Health = "/up"
 	c := webtest.New(t, k)
 
@@ -593,6 +595,27 @@ func TestHealthCheckSkipsTheHandler(t *testing.T) {
 
 	if !strings.Contains(logs.String(), `level=DEBUG msg="GET /up 200"`) || !strings.Contains(logs.String(), `level=INFO msg="POST /up 200"`) {
 		t.Errorf("unexpected request log:\n%s", logs)
+	}
+}
+
+func TestRequestsAreLoggedQuietlyOutsideLocalDevelopment(t *testing.T) {
+	for _, test := range []struct {
+		env   config.Environment
+		level string
+	}{
+		{config.Local, "INFO"},
+		{config.Staging, "DEBUG"},
+		{config.Production, "DEBUG"},
+	} {
+		k, logs := kernel(func(*web.Request) *web.Response { return web.Text("handled") })
+		k.Config = config.Default()
+		k.Config.App.Env = test.env
+
+		webtest.New(t, k).Get("/users/7").AssertOK()
+
+		if want := "level=" + test.level + ` msg="GET /users/7 200"`; !strings.Contains(logs.String(), want) {
+			t.Errorf("%s: the request log doesn't contain %s:\n%s", test.env, want, logs)
+		}
 	}
 }
 
