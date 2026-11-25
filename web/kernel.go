@@ -540,7 +540,12 @@ func (k *Kernel) ServeHTTP(w http.ResponseWriter, hr *http.Request) {
 	hr, span := k.startSpan(hr)
 	r := k.request(hr)
 	status := http.StatusInternalServerError
-	level := slog.LevelInfo
+	// Outside local development, the platform's access logs already record
+	// each request.
+	level := slog.LevelDebug
+	if k.config().App.Env == config.Local {
+		level = slog.LevelInfo
+	}
 
 	defer func() {
 		// Cleanup happens after the visitor has the response, so it stays
