@@ -259,12 +259,18 @@ func databaseStore(t *testing.T, url string) cache.Store {
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 
-	key := conn.Dialect().Quote("key")
+	key, datetime := conn.Dialect().Quote("key"), "datetime"
+	switch conn.Dialect() {
+	case db.Postgres:
+		datetime = "timestamptz(6)"
+	case db.MySQL, db.MariaDB:
+		datetime = "datetime(6)"
+	}
 	for _, statement := range []string{
 		"drop table if exists ratetest_cache",
 		"drop table if exists ratetest_locks",
-		"create table ratetest_cache (" + key + " varchar(255) primary key, value text not null, expiration bigint not null)",
-		"create table ratetest_locks (" + key + " varchar(255) primary key, owner varchar(255) not null, expiration bigint not null)",
+		"create table ratetest_cache (" + key + " varchar(255) primary key, value text not null, expiration " + datetime + " not null)",
+		"create table ratetest_locks (" + key + " varchar(255) primary key, owner varchar(255) not null, expiration " + datetime + " not null)",
 	} {
 		if _, err := conn.Exec(t.Context(), statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)

@@ -391,10 +391,10 @@ func (s *schema) keyOf(v reflect.Value) any {
 	return s.key.Value(v).Interface()
 }
 
-// stampTime is the time a write stamps: now, in UTC, to the second, as the
-// columns that the schema builder's Timestamps creates store it.
+// stampTime is the time a write stamps: now, in UTC, truncated to the
+// database's time precision, so the model holds the time the row stores.
 func stampTime(ctx context.Context) time.Time {
-	return scope.Now(ctx).UTC().Truncate(time.Second)
+	return scope.Now(ctx).UTC().Truncate(db.From(ctx).TimePrecision())
 }
 
 // stamp sets a timestamp field to at. With onlyZero, it keeps a time the

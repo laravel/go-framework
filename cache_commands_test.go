@@ -27,8 +27,8 @@ func databaseCacheApplication(t *testing.T) *App {
 	}
 	t.Cleanup(func() { _ = app.Close() })
 	for _, statement := range []string{
-		`create table cache ("key" varchar(255) primary key, value text not null, expiration bigint not null)`,
-		`create table cache_locks ("key" varchar(255) primary key, owner varchar(255) not null, expiration bigint not null)`,
+		`create table cache ("key" varchar(255) primary key, value text not null, expiration datetime not null)`,
+		`create table cache_locks ("key" varchar(255) primary key, owner varchar(255) not null, expiration datetime not null)`,
 	} {
 		if _, err := app.kernel.DB.Exec(t.Context(), statement); err != nil {
 			t.Fatal(err)
@@ -74,7 +74,7 @@ func TestCachePruneDeletesExpiredRows(t *testing.T) {
 	if err := store.Put(ctx, "fresh", "new", time.Hour); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := app.kernel.DB.Exec(t.Context(), `update cache set expiration = 1 where "key" like '%stale'`); err != nil {
+	if _, err := app.kernel.DB.Exec(t.Context(), `update cache set expiration = '2000-01-01 00:00:00' where "key" like '%stale'`); err != nil {
 		t.Fatal(err)
 	}
 

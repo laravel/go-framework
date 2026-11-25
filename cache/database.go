@@ -13,8 +13,8 @@ import (
 // DatabaseStore keeps values in a database table that every server shares,
 // and locks in a second table. The tables have Laravel's columns: key,
 // value, and expiration for values, and key, owner, and expiration for
-// locks, where expiration is a Unix time in seconds. A lifetime rounds up
-// to the next whole second.
+// locks, where expiration is a date-time. A lifetime rounds up to the
+// connection's time precision, so a value lives at least its lifetime.
 //
 // The store deletes expired rows about once an hour. Inside a transaction
 // on the store's connection, its writes join the transaction, and roll
@@ -36,19 +36,25 @@ func NewDatabaseStore(conn *db.DB, table, lockTable string) *DatabaseStore {
 	return d
 }
 
-// expiration returns the Unix second at which a value written now with ttl
-// expires. It rounds up, so a value lives at least ttl.
-func expiration(now time.Time, ttl time.Duration) int64 {
-	return now.Add(ttl + time.Second - 1).Unix()
+// expiration returns when a value written now with ttl expires. It rounds
+// up to the connection's precision, which would otherwise truncate the
+// time and shorten the value's life.
+func (d *DatabaseStore) expiration(now time.Time, ttl time.Duration) time.Time {
+	expires := now.Add(ttl)
+	if truncated := expires.Truncate(d.conn.TimePrecision()); !truncated.Equal(expires) {
+		return truncated.Add(d.conn.TimePrecision())
+	}
+
+	return expires
 }
 
 func (d *DatabaseStore) Get(ctx context.Context, key string) ([]byte, error) {
 	var rows []struct {
 		Value      string
-		Expiration int64
+		Expiration time.Time
 	}
 	err := db.Table(d.table).On(d.conn.Within(ctx)).Select("value", "expiration").Where("key", "=", key).Get(ctx, &rows)
-	if err != nil || len(rows) == 0 || rows[0].Expiration <= scope.Now(ctx).Unix() {
+	if err != nil || len(rows) == 0 || !rows[0].Expiration.After(scope.Now(ctx)) {
 		return nil, err
 	}
 
@@ -57,7 +63,7 @@ func (d *DatabaseStore) Get(ctx context.Context, key string) ([]byte, error) {
 
 func (d *DatabaseStore) Put(ctx context.Context, key string, value []byte, ttl time.Duration) error {
 	now := scope.Now(ctx)
-	row := db.Values{"key": key, "value": string(value), "expiration": expiration(now, ttl)}
+	row := db.Values{"key": key, "value": string(value), "expiration": d.expiration(now, ttl)}
 	if _, err := db.Table(d.table).On(d.conn.Within(ctx)).Upsert(ctx, []db.Values{row}, []string{"key"}, nil); err != nil {
 		return err
 	}
@@ -68,7 +74,7 @@ func (d *DatabaseStore) Put(ctx context.Context, key string, value []byte, ttl t
 
 func (d *DatabaseStore) CompareAndSwap(ctx context.Context, key string, old, value []byte, ttl time.Duration) (bool, error) {
 	now := scope.Now(ctx)
-	expires := expiration(now, ttl)
+	expires := d.expiration(now, ttl)
 	values := db.Values{"value": string(value), "expiration": expires}
 
 	if old == nil {
@@ -78,7 +84,7 @@ func (d *DatabaseStore) CompareAndSwap(ctx context.Context, key string, old, val
 		}
 
 		// The key has a row, which may have expired and may be replaced.
-		replaced, err := db.Table(d.table).On(d.conn.Within(ctx)).Where("key", "=", key).Where("expiration", "<=", now.Unix()).Update(ctx, values)
+		replaced, err := db.Table(d.table).On(d.conn.Within(ctx)).Where("key", "=", key).Where("expiration", "<=", now).Update(ctx, values)
 		if err != nil || replaced == 0 {
 			return false, err
 		}
@@ -93,7 +99,7 @@ func (d *DatabaseStore) CompareAndSwap(ctx context.Context, key string, old, val
 	if dialect := d.conn.Dialect(); dialect == db.MySQL || dialect == db.MariaDB {
 		current = db.Raw("cast(? as binary)", string(old))
 	}
-	live := db.Table(d.table).On(d.conn.Within(ctx)).Where("key", "=", key).Where("value", "=", current).Where("expiration", ">", now.Unix())
+	live := db.Table(d.table).On(d.conn.Within(ctx)).Where("key", "=", key).Where("value", "=", current).Where("expiration", ">", now)
 	swapped, err := live.Update(ctx, values)
 
 	return swapped > 0, err
@@ -105,7 +111,7 @@ func (d *DatabaseStore) Increment(ctx context.Context, key string, by int64) (in
 	var total int64
 	var found bool
 	err := db.Transaction(d.conn.Within(ctx).Context(ctx), func(ctx context.Context) error {
-		rows, err := db.Table(d.table).Where("key", "=", key).Where("expiration", ">", scope.Now(ctx).Unix()).LockForUpdate().Pluck[string](ctx, "value")
+		rows, err := db.Table(d.table).Where("key", "=", key).Where("expiration", ">", scope.Now(ctx)).LockForUpdate().Pluck[string](ctx, "value")
 		if err != nil || len(rows) == 0 {
 			return err
 		}
@@ -139,7 +145,7 @@ func (d *DatabaseStore) Flush(ctx context.Context) error {
 // expired or that owner already holds.
 func (d *DatabaseStore) AcquireLock(ctx context.Context, name, owner string, ttl time.Duration) (bool, error) {
 	now := scope.Now(ctx)
-	expires := expiration(now, ttl)
+	expires := d.expiration(now, ttl)
 
 	inserted, err := db.Table(d.lockTable).On(d.conn.Within(ctx)).InsertOrIgnore(ctx, db.Values{"key": name, "owner": owner, "expiration": expires})
 	if err != nil || inserted > 0 {
@@ -149,7 +155,7 @@ func (d *DatabaseStore) AcquireLock(ctx context.Context, name, owner string, ttl
 	taken, err := db.Table(d.lockTable).On(d.conn.Within(ctx)).
 		Where("key", "=", name).
 		WhereGroup(func(q *db.Query) *db.Query {
-			return q.Where("owner", "=", owner).OrWhere("expiration", "<=", now.Unix())
+			return q.Where("owner", "=", owner).OrWhere("expiration", "<=", now)
 		}).
 		Update(ctx, db.Values{"owner": owner, "expiration": expires})
 	if err != nil || taken == 0 {
@@ -161,7 +167,7 @@ func (d *DatabaseStore) AcquireLock(ctx context.Context, name, owner string, ttl
 }
 
 func (d *DatabaseStore) ReleaseLock(ctx context.Context, name, owner string) (bool, error) {
-	q := db.Table(d.lockTable).On(d.conn.Within(ctx)).Where("key", "=", name).Where("expiration", ">", scope.Now(ctx).Unix())
+	q := db.Table(d.lockTable).On(d.conn.Within(ctx)).Where("key", "=", name).Where("expiration", ">", scope.Now(ctx))
 	if owner != "" {
 		q = q.Where("owner", "=", owner)
 	}
@@ -171,7 +177,7 @@ func (d *DatabaseStore) ReleaseLock(ctx context.Context, name, owner string) (bo
 }
 
 func (d *DatabaseStore) LockOwner(ctx context.Context, name string) (string, error) {
-	owners, err := db.Table(d.lockTable).On(d.conn.Within(ctx)).Where("key", "=", name).Where("expiration", ">", scope.Now(ctx).Unix()).Pluck[string](ctx, "owner")
+	owners, err := db.Table(d.lockTable).On(d.conn.Within(ctx)).Where("key", "=", name).Where("expiration", ">", scope.Now(ctx)).Pluck[string](ctx, "owner")
 	if err != nil || len(owners) == 0 {
 		return "", err
 	}
@@ -201,8 +207,8 @@ func (d *DatabaseStore) prune(ctx context.Context, now time.Time) {
 }
 
 func (d *DatabaseStore) deleteExpired(ctx context.Context, now time.Time) error {
-	_, valuesErr := db.Table(d.table).On(d.conn.Within(ctx)).Where("expiration", "<=", now.Unix()).Delete(ctx)
-	_, locksErr := db.Table(d.lockTable).On(d.conn.Within(ctx)).Where("expiration", "<=", now.Unix()).Delete(ctx)
+	_, valuesErr := db.Table(d.table).On(d.conn.Within(ctx)).Where("expiration", "<=", now).Delete(ctx)
+	_, locksErr := db.Table(d.lockTable).On(d.conn.Within(ctx)).Where("expiration", "<=", now).Delete(ctx)
 
 	return errors.Join(valuesErr, locksErr)
 }

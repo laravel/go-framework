@@ -343,9 +343,9 @@ func createQueueTables(t *testing.T, conn *db.DB) {
 			table.String("queue").Index()
 			table.LongText("payload")
 			table.Integer("attempts").Default(0)
-			table.BigInteger("reserved_at").Nullable()
-			table.BigInteger("available_at")
-			table.BigInteger("created_at")
+			table.Timestamp("reserved_at").Nullable()
+			table.Timestamp("available_at")
+			table.Timestamp("created_at")
 		}},
 		{"apptest_failed_jobs", func(table *db.Blueprint) {
 			table.ID()
@@ -354,7 +354,7 @@ func createQueueTables(t *testing.T, conn *db.DB) {
 			table.String("queue")
 			table.LongText("payload")
 			table.LongText("error")
-			table.BigInteger("failed_at")
+			table.Timestamp("failed_at")
 		}},
 		{"apptest_job_batches", func(table *db.Blueprint) {
 			table.String("id").Length(36).Primary()
@@ -363,9 +363,9 @@ func createQueueTables(t *testing.T, conn *db.DB) {
 			table.Integer("pending_jobs")
 			table.Integer("failed_jobs")
 			table.LongText("options")
-			table.BigInteger("created_at")
-			table.BigInteger("cancelled_at").Nullable()
-			table.BigInteger("finished_at").Nullable()
+			table.Timestamp("created_at")
+			table.Timestamp("cancelled_at").Nullable()
+			table.Timestamp("finished_at").Nullable()
 		}},
 		{"apptest_job_batch_jobs", func(table *db.Blueprint) {
 			table.String("batch_id").Length(36)
@@ -938,7 +938,7 @@ func TestOnlyTheLatestDebouncedDispatchRuns(t *testing.T) {
 		client.AssertDatabaseCount("apptest_jobs", 4)
 
 		// The jobs wait out their debounce first.
-		if _, err := db.Table("apptest_jobs").On(conn).Update(t.Context(), db.Values{"available_at": time.Now().Unix()}); err != nil {
+		if _, err := db.Table("apptest_jobs").On(conn).Update(t.Context(), db.Values{"available_at": time.Now()}); err != nil {
 			t.Fatal(err)
 		}
 		client.Command("queue:work --stop-when-empty").AssertSuccessful().AssertOutputContains("debouncedJob debounced")

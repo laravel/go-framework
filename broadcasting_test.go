@@ -592,7 +592,7 @@ func TestAWorkerPublishesAQueuedBroadcastAndRetriesIt(t *testing.T) {
 
 		client.Command("queue:work --stop-when-empty").AssertSuccessful().AssertErrorOutputContains("reverb is down")
 		client.AssertDatabaseCount("apptest_jobs", 1)
-		if _, err := db.Table("apptest_jobs").On(conn).Update(t.Context(), db.Values{"available_at": time.Now().Unix()}); err != nil {
+		if _, err := db.Table("apptest_jobs").On(conn).Update(t.Context(), db.Values{"available_at": time.Now()}); err != nil {
 			t.Fatal(err)
 		}
 		client.Command("queue:work --stop-when-empty").AssertSuccessful()

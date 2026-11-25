@@ -100,7 +100,7 @@ func createCacheTable(ctx context.Context) error {
 	err := schema.Create(ctx, "cache", func(table *schema.Blueprint) {
 		table.String("key").Primary()
 		table.MediumText("value")
-		table.BigInteger("expiration").Index()
+		table.Timestamp("expiration").Index()
 	})
 	if err != nil {
 		return err
@@ -109,7 +109,7 @@ func createCacheTable(ctx context.Context) error {
 	return schema.Create(ctx, "cache_locks", func(table *schema.Blueprint) {
 		table.String("key").Primary()
 		table.String("owner")
-		table.BigInteger("expiration").Index()
+		table.Timestamp("expiration").Index()
 	})
 }
 ```

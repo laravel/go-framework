@@ -49,7 +49,7 @@ func (s *BatchStore) create(ctx context.Context, spec *batchSpec) error {
 		return fmt.Errorf("queue: the batch couldn't be encoded: %w", err)
 	}
 	members := spec.memberIDs()
-	now := scope.Now(ctx).Unix()
+	now := scope.Now(ctx)
 	row := db.Values{
 		"id": string(spec.ID), "name": spec.Name, "total_jobs": len(members), "pending_jobs": len(members),
 		"failed_jobs": 0, "options": string(options), "created_at": now, "finished_at": nil,
@@ -162,8 +162,8 @@ func (s *BatchStore) record(ctx context.Context, id BatchID, member string, to m
 		var rows []struct {
 			PendingJobs int64
 			FailedJobs  int64
-			CancelledAt *int64
-			FinishedAt  *int64
+			CancelledAt *time.Time
+			FinishedAt  *time.Time
 			Options     string
 		}
 		err = db.Table(s.table).Select("pending_jobs", "failed_jobs", "cancelled_at", "finished_at", "options").
@@ -179,7 +179,7 @@ func (s *BatchStore) record(ctx context.Context, id BatchID, member string, to m
 
 		wasPending, wasFailed := row.PendingJobs+pendingBy, row.FailedJobs-failedBy
 		cancelled, finished := row.CancelledAt != nil, row.FinishedAt != nil
-		now := scope.Now(ctx).Unix()
+		now := scope.Now(ctx)
 		failedNow := to == memberFailed && changed > 0
 		if failedNow && !options.AllowFailures && !cancelled {
 			if _, err := db.Table(s.table).Where("id", "=", string(id)).Update(ctx, db.Values{"cancelled_at": now}); err != nil {
@@ -228,7 +228,7 @@ func (s *BatchStore) setStatus(ctx context.Context, id BatchID, members []string
 
 func (s *BatchStore) cancel(ctx context.Context, id BatchID) error {
 	_, err := db.Table(s.table).On(s.conn).Where("id", "=", string(id)).WhereNull("cancelled_at").
-		Update(ctx, db.Values{"cancelled_at": scope.Now(ctx).Unix()})
+		Update(ctx, db.Values{"cancelled_at": scope.Now(ctx)})
 
 	return err
 }
@@ -246,12 +246,12 @@ func (s *BatchStore) prune(ctx context.Context, which Prune, before time.Time) (
 	selected := func(q *db.Query) *db.Query {
 		switch which {
 		case PruneUnfinished:
-			return q.WhereNull("finished_at").Where("created_at", "<", before.Unix())
+			return q.WhereNull("finished_at").Where("created_at", "<", before)
 		case PruneCancelled:
-			return q.WhereNotNull("cancelled_at").Where("created_at", "<", before.Unix())
+			return q.WhereNotNull("cancelled_at").Where("created_at", "<", before)
 		}
 
-		return q.WhereNotNull("finished_at").Where("finished_at", "<", before.Unix())
+		return q.WhereNotNull("finished_at").Where("finished_at", "<", before)
 	}
 	var deleted int64
 	for {
@@ -284,9 +284,9 @@ func (s *BatchStore) Find(ctx context.Context, id BatchID) (*Batch, bool, error)
 		TotalJobs   int
 		PendingJobs int
 		FailedJobs  int
-		CreatedAt   int64
-		CancelledAt *int64
-		FinishedAt  *int64
+		CreatedAt   time.Time
+		CancelledAt *time.Time
+		FinishedAt  *time.Time
 	}
 	err := db.Table(s.table).On(s.conn).Select("name", "total_jobs", "pending_jobs", "failed_jobs", "created_at", "cancelled_at", "finished_at").
 		Where("id", "=", string(id)).Get(ctx, &rows)
@@ -294,18 +294,11 @@ func (s *BatchStore) Find(ctx context.Context, id BatchID) (*Batch, bool, error)
 		return nil, false, err
 	}
 	row := rows[0]
-	at := func(seconds *int64) *time.Time {
-		if seconds == nil {
-			return nil
-		}
-		t := time.Unix(*seconds, 0)
-
-		return &t
-	}
 	batch := &Batch{
 		ID: id, TotalJobs: row.TotalJobs, PendingJobs: row.PendingJobs, FailedJobs: row.FailedJobs,
-		CreatedAt: time.Unix(row.CreatedAt, 0), CancelledAt: at(row.CancelledAt), FinishedAt: at(row.FinishedAt),
+		CreatedAt: row.CreatedAt, CancelledAt: row.CancelledAt, FinishedAt: row.FinishedAt,
 	}
+
 	if row.Name != nil {
 		batch.Name = *row.Name
 	}

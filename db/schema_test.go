@@ -836,19 +836,19 @@ func testTimePrecision(t *testing.T, conn *db.DB, want time.Time) {
 	create(t, conn, "dbtest_moments", func(table *db.Blueprint) {
 		table.ID()
 		table.Timestamp("at")
-		table.DateTimeTZ("zoned")
+		table.DateTime("local")
 	})
 
 	written := time.Date(2026, 11, 10, 12, 0, 0, 999_999_999, time.UTC).Add(-876_543_210)
-	if err := db.Table("dbtest_moments").Insert(ctx, db.Values{"at": written, "zoned": &written}); err != nil {
+	if err := db.Table("dbtest_moments").Insert(ctx, db.Values{"at": written, "local": &written}); err != nil {
 		t.Fatal(err)
 	}
-	var got struct{ At, Zoned time.Time }
-	if err := db.Table("dbtest_moments").Select("at", "zoned").First(ctx, &got); err != nil {
+	var got struct{ At, Local time.Time }
+	if err := db.Table("dbtest_moments").Select("at", "local").First(ctx, &got); err != nil {
 		t.Fatal(err)
 	}
-	if !got.At.Equal(want) || !got.Zoned.Equal(want) {
-		t.Errorf("wrote %v and read %v and %v, want %v", written, got.At, got.Zoned, want)
+	if !got.At.Equal(want) || !got.Local.Equal(want) {
+		t.Errorf("wrote %v and read %v and %v, want %v", written, got.At, got.Local, want)
 	}
 	if found, err := db.Table("dbtest_moments").Where("at", "<=", written).Exists(ctx); err != nil || !found {
 		t.Errorf("the row isn't at or before the time it was written at (%v)", err)
