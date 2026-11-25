@@ -114,7 +114,7 @@ func (a *App) runScheduledCommand(ctx context.Context, args []string, output io.
 }
 
 func (a *App) scheduleCommands() []Command {
-	return []Command{&scheduleRunCommand{app: a}, &scheduleWorkCommand{app: a}, &scheduleListCommand{app: a}, &scheduleClearCacheCommand{app: a}}
+	return []Command{&scheduleRunCommand{app: a}, &scheduleWorkCommand{app: a}, &scheduleListCommand{app: a}, &scheduleClearCacheCommand{app: a}, &scheduleInterruptCommand{app: a}}
 }
 
 type scheduleRunCommand struct{ app *App }
@@ -383,4 +383,26 @@ func (cmd *scheduleClearCacheCommand) Run(ctx context.Context, c *console.Consol
 	}
 
 	return err
+}
+
+type scheduleInterruptCommand struct{ app *App }
+
+func (*scheduleInterruptCommand) Name() string { return "schedule:interrupt" }
+func (*scheduleInterruptCommand) Description() string {
+	return "Stop the sub-minute repeats of the scheduler runs in progress"
+}
+
+func (cmd *scheduleInterruptCommand) Run(ctx context.Context, c *console.Console) error {
+	switch cmd.app.schedule.Cache().Store().(type) {
+	case cache.DiscardStore, *cache.DiscardStore:
+		return errors.New("the `discard` cache store keeps nothing, so no scheduler would see this; set `CACHE_STORE` to a shared store, such as `database`, or call `UseCache` with one")
+	case *cache.MemoryStore:
+		c.Warn("The `memory` cache store only reaches this process. Set `CACHE_STORE` to a shared store, such as `database`, or call `UseCache` with one.")
+	}
+	if err := cmd.app.schedule.Interrupt(ctx); err != nil {
+		return err
+	}
+	c.Success("Interrupt signal sent.")
+
+	return nil
 }

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/laravel/go-framework/internal/cloud"
+	"github.com/laravel/go-framework/internal/querylog"
 	"github.com/laravel/go-framework/internal/scope"
 	"github.com/laravel/go-framework/internal/values"
 )
@@ -28,7 +29,8 @@ import (
 // it. A sub-minute task keeps Run going for the rest of the minute, and
 // repeats within it; a repeat that comes due while the previous run is in
 // progress is skipped. When ctx ends, Run starts nothing more, and waits
-// for the tasks in progress, whose context carries on. report receives each
+// for the tasks in progress, whose context carries on. It starts no more
+// repeats after [Schedule.Interrupt], either. report receives each
 // task that ran or failed, as it finishes.
 //
 // The current minute is the one on the clock of the application that ctx
@@ -52,6 +54,11 @@ func (s *Schedule) Run(ctx context.Context, report func(Result)) (due int, err e
 	r := &run{schedule: s, minute: minute, report: report, active: map[*Task]bool{}, elections: map[*Task]*election{}}
 	work := context.WithoutCancel(ctx)
 
+	interrupt := &interruption{schedule: s}
+	if slices.ContainsFunc(tasks, func(task *Task) bool { return task.repeat > 0 }) {
+		interrupt.sent(ctx)
+	}
+
 	next := map[*Task]time.Time{}
 	for _, task := range tasks {
 		if ctx.Err() != nil {
@@ -74,11 +81,14 @@ func (s *Schedule) Run(ctx context.Context, report func(Result)) (due int, err e
 			break
 		}
 
-		timer := time.NewTimer(time.Until(at))
+		timer := time.NewTimer(min(time.Until(at), interruptPoll))
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 		case <-timer.C:
+		}
+		if ctx.Err() != nil || interrupt.sent(ctx) {
+			break
 		}
 
 		now := time.Now()
@@ -96,6 +106,51 @@ func (s *Schedule) Run(ctx context.Context, report func(Result)) (due int, err e
 	}
 
 	return len(tasks), err
+}
+
+const (
+	// interruptKey is the cache key of [Schedule.Interrupt]'s signal.
+	interruptKey = "laravel:schedule-interrupt"
+	// interruptPoll is how often a run with sub-minute tasks checks for
+	// the signal.
+	interruptPoll = time.Second
+)
+
+// Interrupt tells the runs in progress, in every process that shares the
+// schedule's cache, to start no more repeats of their sub-minute tasks.
+// Each run waits for its tasks in progress, as when its context ends, and
+// sees the signal within a second. A run that starts later isn't
+// interrupted. The schedule:interrupt command calls Interrupt, such as
+// after a deploy, so the runs of the previous build stop repeating.
+func (s *Schedule) Interrupt(ctx context.Context) error {
+	// The signal outlasts every run that it interrupts.
+	return s.config.Cache.Put(ctx, interruptKey, time.Now().Format(time.RFC3339Nano), time.Hour)
+}
+
+// An interruption watches for [Schedule.Interrupt]'s signal during one run.
+type interruption struct {
+	schedule    *Schedule
+	read        bool
+	startedWith string
+}
+
+// sent reports whether a new signal arrived since the first successful
+// check.
+func (i *interruption) sent(ctx context.Context) bool {
+	signal, ok, err := i.schedule.config.Cache.Get[string](querylog.Quiet(ctx), interruptKey)
+	switch {
+	case err != nil:
+		i.schedule.config.Logger.WarnContext(ctx, "The scheduler couldn't read the interrupt signal from the cache", "error", err)
+
+		return false
+	case !i.read:
+		i.read, i.startedWith = true, signal
+
+		return false
+	}
+
+	// A signal that expired or that cache:clear removed doesn't interrupt.
+	return ok && signal != i.startedWith
 }
 
 // A run is one call of [Schedule.Run].

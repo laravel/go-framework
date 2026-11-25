@@ -49,7 +49,7 @@ type Schedule struct {
 // the application's schedule, so applications don't need it.
 type Config struct {
 	// Cache holds the locks of [Task.WithoutOverlapping] and
-	// [Task.OnOneRunner].
+	// [Task.OnOneRunner], and the signal of [Schedule.Interrupt].
 	Cache *cache.Cache
 	// Events receives the events in this package as tasks run. Nil
 	// dispatches none.
@@ -91,7 +91,7 @@ func New(config Config) *Schedule {
 }
 
 // UseCache keeps the locks of [Task.WithoutOverlapping] and
-// [Task.OnOneRunner] in c, in place of the application's cache, such as when
+// [Task.OnOneRunner], and the signal of [Schedule.Interrupt], in c, in place of the application's cache, such as when
 // CACHE_STORE names a store that only one process sees:
 //
 //	s.UseCache(cache.Named(ctx, "database"))
@@ -101,7 +101,8 @@ func (s *Schedule) UseCache(c *cache.Cache) {
 	s.config.Cache = c
 }
 
-// Cache returns the cache that holds the tasks' locks.
+// Cache returns the cache that holds the tasks' locks and the interrupt
+// signal.
 func (s *Schedule) Cache() *cache.Cache {
 	return s.config.Cache
 }

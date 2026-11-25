@@ -179,6 +179,52 @@ func TestRunStopsStartingRepeatsWhenItsContextEnds(t *testing.T) {
 	})
 }
 
+func TestInterruptStopsTheRepeatsOfRunsInProgressAndNotOfLaterRuns(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var ran recorder
+		store := cache.NewMemoryStore()
+		s := newSchedule(store, nil, nil)
+		s.Call("first", func(context.Context) error {
+			time.Sleep(2 * time.Second)
+			ran.add("first" + time.Now().Format(":05"))
+			return nil
+		}).Blocking()
+		s.Call("tick", func(context.Context) error { ran.add("tick" + time.Now().Format(":05")); return nil }).EverySecond()
+		s.Call("slow", func(context.Context) error {
+			time.Sleep(3 * time.Second)
+			ran.add("slow" + time.Now().Format(":05"))
+			return nil
+		})
+		// Another process with the same cache sends the signal.
+		deploy := newSchedule(store, nil, nil)
+
+		toMinute(t, "2026-10-06 12:00")
+		time.Sleep(10 * time.Second)
+		go func() {
+			time.Sleep(1500 * time.Millisecond)
+			if err := deploy.Interrupt(t.Context()); err != nil {
+				t.Error(err)
+			}
+		}()
+		if _, err := s.Run(t.Context(), nil); err != nil {
+			t.Fatal(err)
+		}
+		// The tasks after first still start, but tick doesn't repeat.
+		if want := "first:12 tick:12 slow:15"; ran.String() != want {
+			t.Errorf("ran %q, want %q", ran.String(), want)
+		}
+
+		ran = recorder{}
+		time.Sleep(41 * time.Second)
+		if _, err := s.Run(t.Context(), nil); err != nil {
+			t.Fatal(err)
+		}
+		if want := "first:58 tick:58 tick:59 slow:01"; ran.String() != want {
+			t.Errorf("ran %q after the signal, want %q", ran.String(), want)
+		}
+	})
+}
+
 func TestBlockingTasksHoldBackTheTasksAfterThem(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var ran recorder

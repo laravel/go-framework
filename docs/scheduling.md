@@ -15,6 +15,7 @@
     - [Naming tasks](#naming-tasks)
 - [Running tasks in order](#running-tasks-in-order)
 - [Sub-minute tasks](#sub-minute-tasks)
+    - [Interrupting sub-minute tasks](#interrupting-sub-minute-tasks)
 - [Task output](#task-output)
 - [Task hooks](#task-hooks)
 - [Events](#events)
@@ -296,6 +297,17 @@ s.Command("orders:sync").EveryTenSeconds()
 When a sub-minute task is due, `schedule:run` keeps running for the rest of the minute and repeats the task within it. The other frequency methods still pick the minutes, so `EveryTenSeconds().Weekdays()` repeats only on weekdays. If a repeat comes due while the previous run is still going, the scheduler skips that repeat. Keep sub-minute tasks short by [scheduling a queued job](#scheduling-queued-jobs) for longer work, and use [`OnOneRunner`](#running-on-one-runner) when several servers run the scheduler.
 
 For work that repeats inside each server process, such as flushing counts buffered in memory, use a [tick](#ticks) instead. Ticks run inside `serve` and need no cron entry.
+
+<a name="interrupting-sub-minute-tasks"></a>
+### Interrupting sub-minute tasks
+
+Because `schedule:run` keeps running for the rest of the minute when a sub-minute task is due, a run that started before you deployed keeps repeating its tasks with your previous build until the minute ends. To stop it sooner, add the `schedule:interrupt` command to your deployment script, after the new binary is in place:
+
+```shell
+./app schedule:interrupt
+```
+
+Each `schedule:run` in progress, on every server, notices the signal within a second. It starts no more repeats, waits for the tasks already running to finish, and exits. The next minute's `schedule:run` uses your new binary. The signal travels through the same cache store as the scheduler's [overlap locks](#preventing-overlap), so that store must be one every process shares, such as `database` or `redis`, rather than `memory`.
 
 <a name="task-output"></a>
 ## Task output
