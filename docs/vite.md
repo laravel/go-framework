@@ -21,7 +21,7 @@ Browsers can't load TypeScript, JSX, or Tailwind CSS as you write them. Every fi
 <a name="running-vite"></a>
 ## Running Vite
 
-While you work on your application, run `npm run dev`. It starts Vite's development server alongside your application, as the installation guide's section on [running the application](installation.md#running-the-application) describes. Vite watches the `resources` directory, and your open pages update as you save. If you'd rather run Vite on its own, run `npm run dev:vite`.
+While you work on your application, run `laravel dev`. It starts Vite's development server alongside your application, as the installation guide's section on [running the application](installation.md#running-the-application) describes. Vite watches the `resources` directory, and your open pages update as you save. If you'd rather run Vite on its own, run `npm run dev:vite`.
 
 Before you deploy, build your assets for production:
 

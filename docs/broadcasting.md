@@ -301,7 +301,7 @@ configureEcho({
 
 By default, Echo puts an `App.Events` namespace in front of every event name, which Laravel's events don't have. `namespace: false` turns the namespace off, so you listen for an event by the name it broadcasts with, such as `'OrderShipped'`.
 
-Finally, rebuild your assets with `npm run build`, or run `npm run dev` while you develop.
+Finally, rebuild your assets with `npm run build`, or run `laravel dev` while you develop.
 
 <a name="listening-for-events"></a>
 ### Listening for events

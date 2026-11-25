@@ -2,6 +2,8 @@
 
 - [Meet Laravel](#meet-laravel)
 - [Creating an application](#creating-an-application)
+    - [Installing the Laravel CLI](#installing-the-laravel-cli)
+    - [Creating your application](#creating-your-application)
     - [Databases and migrations](#databases-and-migrations)
     - [Running the application](#running-the-application)
 - [Running in production](#running-in-production)
@@ -19,20 +21,41 @@ Laravel is built on Go's `net/http` package. Your application is an `http.Handle
 <a name="creating-an-application"></a>
 ## Creating an application
 
-Before you create your first Laravel application, install Go 1.27 or later, Node.js 22.18 or later, and PostgreSQL on your machine. You may download Go from the [Go website](https://go.dev/dl/), and the LTS release of Node.js from the [Node.js website](https://nodejs.org/en/download).
+Before you create your first Laravel application, install Go 1.27 or later, Node.js 22.18 or later, and PostgreSQL on your machine. You may download Go from the [Go website](https://go.dev/dl/), and the LTS release of Node.js from the [Node.js website](https://nodejs.org/en/download). You'll also need Git, which most machines already have. If yours doesn't, download it from the [Git website](https://git-scm.com/downloads).
 
-New applications start from the [`laravel/go`](https://github.com/laravel/go) repository. Your new application comes set up with [Inertia](inertia.md), React, TypeScript, Tailwind, and [Vite Plus](https://viteplus.dev/). It also has a welcome page, an API route, a few tests, and migrations that create the tables for your users, feature flags, and queued jobs.
+<a name="installing-the-laravel-cli"></a>
+### Installing the Laravel CLI
 
-> [!NOTE]
-> Until Laravel for Go has a tagged release, new applications build against a local copy of the framework through a `replace` line in `go.mod`. Clone [`laravel/go-framework`](https://github.com/laravel/go-framework) and `laravel/go` side by side, and work in the `go/` directory.
-
-From your application's directory, generate an encryption key:
+The Laravel CLI creates new applications and runs your application's commands. On macOS and Linux, install it with this command:
 
 ```shell
-go run . key:generate
+curl -fsSL https://laravel.com/install.sh | sh
 ```
 
-The `key:generate` command creates your `.env` file from `.env.example` and sets `APP_KEY` in it. This key encrypts your cookies and sessions, so keep it secret. To change it later, follow the [key rotation guide](encryption.md#rotating-your-encryption-key).
+On Windows, run this command in PowerShell instead:
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://laravel.com/install.ps1 | iex"
+```
+
+The installer puts the `laravel` command in `~/.laravel/bin` and adds that directory to your `PATH`, so open a new terminal before you use it. When a newer version of the CLI comes out, `laravel new` tells you and offers to update it for you.
+
+> [!NOTE]
+> [Laravel Herd](https://herd.laravel.com) also provides a `laravel` command. If you use Herd, run `laravel --version` in your new terminal and check that it prints `Laravel CLI`. If it doesn't, Herd's directory comes before `~/.laravel/bin` on your `PATH`. On macOS and Linux, move the line the installer added to your shell profile, such as `~/.zshrc`, below Herd's lines. On Windows, move `%USERPROFILE%\.laravel\bin` above Herd's directory in your user `Path` environment variable. Then open a new terminal.
+
+<a name="creating-your-application"></a>
+### Creating your application
+
+Now create your application with `laravel new`. When it asks which language you'd like to use, choose Go. If you'd rather skip the question, such as in a script, pass `--go`:
+
+```shell
+laravel new example-app
+cd example-app
+```
+
+The CLI downloads a new application into the `example-app` directory, creates its `.env` file, installs its frontend dependencies, and compiles it, so your first command starts right away. Your new application comes set up with [Inertia](inertia.md), React, TypeScript, Tailwind, and [Vite Plus](https://viteplus.dev/). It also has a welcome page, an API route, a few tests, and migrations that create the tables for your users, feature flags, and queued jobs.
+
+The CLI also generates your application's encryption key and sets it as `APP_KEY` in `.env`. This key encrypts your cookies and sessions, so keep it secret. To change it later, follow the [key rotation guide](encryption.md#rotating-your-encryption-key).
 
 Your `.env` file holds the settings that change between your machine and your servers, such as your database's address and your API keys. Since it holds your secrets, don't commit it to source control. The [configuration guide](configuration.md) covers `.env` and the settings Laravel reads from it.
 
@@ -48,10 +71,10 @@ Your application stores its users, queued jobs, and other data in a database, so
 DATABASE_URL=postgres://postgres@127.0.0.1/laravel
 ```
 
-You may change the URL to match your PostgreSQL server. Then run your [migrations](migrations.md) to create the `users`, `features`, and `jobs` tables:
+You may change the URL to match your PostgreSQL server. Then run your [migrations](migrations.md) from your application's directory to create the `users`, `features`, and `jobs` tables:
 
 ```shell
-go run . migrate
+laravel migrate
 ```
 
 If the `laravel` database doesn't exist yet, `migrate` offers to create it. To use MySQL, MariaDB, or SQLite instead, check out the database guide's section on [configuration](database.md#configuration).
@@ -59,22 +82,23 @@ If the `laravel` database doesn't exist yet, `migrate` offers to create it. To u
 <a name="running-the-application"></a>
 ### Running the application
 
-Next, install your frontend dependencies with npm, and start everything your application needs while you work on it with `npm run dev`:
+Next, start everything your application needs while you work on it with `laravel dev`:
 
 ```shell
-npm install
-npm run dev
+laravel dev
 ```
 
-Once the application starts, visit `http://127.0.0.1:8000` in your browser to see its welcome page. `npm run dev` runs four processes side by side: your application's server, a [queue worker](queues.md#running-the-worker), the [scheduler](scheduling.md#running-the-scheduler-locally), and Vite. When you change a `.go` file or your `.env` file, the first three restart. While Vite runs, your edits to the files in `resources/js` appear in the browser right away, and the page reloads when you save a [view](views.md#reloading-and-deploying-views).
+Once the application starts, visit `http://127.0.0.1:8000` in your browser to see its welcome page. `laravel dev` runs four processes side by side: your application's server, a [queue worker](queues.md#running-the-worker), the [scheduler](scheduling.md#running-the-scheduler-locally), and Vite. When you change a `.go` file or your `.env` file, the first three restart. While Vite runs, your edits to the files in `resources/js` appear in the browser right away, and the page reloads when you save a [view](views.md#reloading-and-deploying-views).
 
-Sometimes you only need the server, such as when you're working on an API. Run `go run .` to start it without Vite, and your pages load the assets from your last `npm run build`. With no command name, `go run .` runs the `serve` command. To listen on another address or port, name the command and pass `--host` or `--port`:
+Your application has console commands of its own, such as `route:list`, which [lists your routes](routing.md#listing-your-routes), and `make:migration`. Run them through `laravel` from your application's directory or any directory inside it. The CLI compiles your application first, and only shows the compiler's output when the build fails. To see every command, run `laravel list`.
+
+Sometimes you only need the server, such as when you're working on an API. Run `laravel serve` to start it without Vite, and your pages load the assets from your last `npm run build`. To listen on another address or port, pass `--host` or `--port`:
 
 ```shell
-go run . serve --port 8080
+laravel serve --port 8080
 ```
 
-To see your application's other commands, such as `route:list`, which [lists your routes](routing.md#listing-your-routes), and `make:migration`, run `go run . list`. Your tests run with Go's own test runner, as the [testing guide](testing.md) describes:
+Your tests run with Go's own test runner, as the [testing guide](testing.md) describes:
 
 ```shell
 go test ./...
@@ -83,7 +107,7 @@ go test ./...
 <a name="running-in-production"></a>
 ## Running in production
 
-When you're ready to see how your application runs in production, stop `npm run dev`, build your frontend assets, and build your application into one binary. Then run your migrations with the binary, and start it:
+When you're ready to see how your application runs in production, stop `laravel dev`, build your frontend assets, and build your application into one binary. Then run your migrations with the binary, and start it:
 
 ```shell
 npm run build

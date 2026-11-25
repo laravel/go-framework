@@ -23,7 +23,7 @@ Laravel gives your code the settings as a typed `config.Config` struct. Each set
 
 It's often helpful to have different settings depending on where your application runs. For example, you may use the memory cache on your machine and Redis in production.
 
-Laravel reads environment variables from the process and from the `.env` file in your application's root directory. A new application includes a `.env.example` file with the most common variables, and `go run . key:generate` copies it to `.env` for you:
+Laravel reads environment variables from the process and from the `.env` file in your application's root directory. A new application includes a `.env.example` file with the most common variables, and `laravel new` copies it to `.env` for you:
 
 ```ini
 APP_NAME=Laravel
