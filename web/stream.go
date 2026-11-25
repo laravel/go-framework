@@ -144,7 +144,7 @@ func (f *flusher) Write(p []byte) (int, error) {
 func (k *Kernel) produce(w http.ResponseWriter, r *Request, status int, produce func(w io.Writer) error) {
 	defer func() {
 		if value := recover(); value != nil {
-			k.report(r, recovered(value), false, "")
+			k.report(r, recovered(value), false, nil)
 			panic(http.ErrAbortHandler)
 		}
 	}()
@@ -158,7 +158,7 @@ func (k *Kernel) produce(w http.ResponseWriter, r *Request, status int, produce 
 		return
 	}
 
-	k.report(r, err, false, "")
+	k.report(r, err, false, nil)
 	panic(http.ErrAbortHandler)
 }
 

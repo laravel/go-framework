@@ -71,43 +71,54 @@ type Error struct {
 // A test that calls a handler itself gets the response before it is
 // rendered: its Status is [StatusOf] err, and [Response.Cause] returns err.
 func Fail(err error) *Response {
-	return fail(err, callerOf())
+	return fail(err)
 }
 
-func fail(err error, location string) *Response {
+// fail returns the response for err, which Fail, Abort, or Abortf return.
+// A server error's response holds the stack that called them, for its
+// report.
+func fail(err error) *Response {
 	if err == nil {
 		err = errors.New("web: Fail needs an error, but it was given nil")
 	}
 
 	res := newResponse("", nil)
-	res.Status, res.err, res.location = StatusOf(err), err, location
+	res.Status, res.err = StatusOf(err), err
+	if isFault(err) {
+		// Skip runtime.Callers, fail, and the exported function...
+		res.callers = make([]uintptr, maxCallers)
+		res.callers = res.callers[:runtime.Callers(3, res.callers)]
+	}
 
 	return res
 }
 
-// callerOf returns the file and line that called the exported function
-// that calls it, such as a handler's call to Fail.
-func callerOf() string {
-	_, file, line, ok := runtime.Caller(2)
-	if !ok {
+// maxCallers is the most frames of a stack that a report holds.
+const maxCallers = 64
+
+// location returns the file and line of the innermost of callers, such as
+// /app/routes/web.go:12, or "".
+func location(callers []uintptr) string {
+	if len(callers) == 0 {
 		return ""
 	}
+	f, _ := runtime.CallersFrames(callers).Next()
 
-	return file + ":" + strconv.Itoa(line)
+	return f.File + ":" + strconv.Itoa(f.Line)
 }
 
 // Abort returns the error response for the given status, such as a 404:
 //
 //	return web.Abort(http.StatusNotFound)
 func Abort(status int) *Response {
-	return fail(&Error{Status: status}, callerOf())
+	return fail(&Error{Status: status})
 }
 
 // Abortf returns the error response for the given status, with a formatted
 // message for the visitor, as [Errorf] builds the error. An error argument
 // formatted with %w is kept as the cause.
 func Abortf(status int, format string, args ...any) *Response {
-	return fail(Errorf(status, format, args...), callerOf())
+	return fail(Errorf(status, format, args...))
 }
 
 // Errorf returns an [Error] with the status and a formatted message for
@@ -290,8 +301,8 @@ func statusText(status int) string {
 const statusClientClosed = 499
 
 // renderError returns the response for err, and reports err when it is a
-// fault. location is the file and line that called Fail, or "".
-func (k *Kernel) renderError(r *Request, err error, location string) *Response {
+// fault. callers are the frames that called Fail, or nil.
+func (k *Kernel) renderError(r *Request, err error, callers []uintptr) *Response {
 	r.state.captured.record(func() { r.state.captured.Cause = err })
 
 	if ctx := r.Context(); ctx.Err() != nil && (errors.Is(err, ctx.Err()) || errors.Is(err, context.Cause(ctx))) {
@@ -307,7 +318,7 @@ func (k *Kernel) renderError(r *Request, err error, location string) *Response {
 		}
 		err = &Error{Status: http.StatusServiceUnavailable, Err: cause}
 	} else if isFault(err) {
-		k.report(r, err, false, location)
+		k.report(r, err, false, callers)
 	}
 
 	res := k.errorResponse(r, err)
@@ -346,17 +357,18 @@ func isFault(err error) bool {
 // a 404, isn't reported.
 func (r *Request) Report(err error) {
 	if isFault(err) {
-		r.state.kernel.report(r, err, true, "")
+		r.state.kernel.report(r, err, true, nil)
 	}
 }
 
 // report sends err to Laravel Cloud, logs it, and passes it to the report
 // hook. ctx is a *Request during a request, which adds the request's method
 // and path to the log line and records err for a test. handled says the
-// application reported err itself, location is the file and line that
-// failed with err, or "", and attrs go on the log line. Once Laravel Cloud
-// has err, it isn't logged, unless Laravel Cloud says to log it too.
-func (k *Kernel) report(ctx context.Context, err error, handled bool, location string, attrs ...any) {
+// application reported err itself, callers are the frames that failed with
+// err, from the innermost, or nil, and attrs go on the log line. Once
+// Laravel Cloud has err, it isn't logged, unless Laravel Cloud says to log
+// it too.
+func (k *Kernel) report(ctx context.Context, err error, handled bool, callers []uintptr, attrs ...any) {
 	if k.Errors.Ignore != nil && k.Errors.Ignore(err) {
 		return
 	}
@@ -366,8 +378,8 @@ func (k *Kernel) report(ctx context.Context, err error, handled bool, location s
 		r.state.captured.record(func() { r.state.captured.Reported = append(r.state.captured.Reported, err) })
 		attrs = append([]any{"method", r.Method, "path", r.URL.Path}, attrs...)
 	}
-	if location != "" {
-		attrs = append(attrs, "location", location)
+	if at := location(callers); at != "" {
+		attrs = append(attrs, "location", at)
 	}
 	stack := cloud.Stack(ctx)
 	if panicked, ok := errors.AsType[*PanicError](err); ok {
@@ -377,12 +389,12 @@ func (k *Kernel) report(ctx context.Context, err error, handled bool, location s
 
 	sent := false
 	if reporter := k.cloudReporter(); reporter != nil {
-		report := cloud.Report{Err: err, Handled: handled, Location: location, Stack: stack}
+		report := cloud.Report{Err: err, Handled: handled, Stack: stack, Callers: callers}
 		if isRequest {
 			report.Request = cloudRequest(r)
 		}
-		if handled && stack == nil {
-			report.Callers = make([]uintptr, 64)
+		if handled && stack == nil && callers == nil {
+			report.Callers = make([]uintptr, maxCallers)
 			report.Callers = report.Callers[:runtime.Callers(2, report.Callers)]
 		}
 		sent = reporter.Report(ctx, report)

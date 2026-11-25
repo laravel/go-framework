@@ -172,6 +172,7 @@ func TestErrorsReachLaravelCloudInsteadOfTheLogs(t *testing.T) {
 			"payload":        mustJSON(t, execution["payload"]),
 			"route":          execution["route"].(map[string]any)["path"],
 			"failed at":      mustJSON(t, event["trace"].([]any)[0]),
+			"failed in":      event["trace"].([]any)[1].(map[string]any)["function"],
 		} {
 			want := map[string]any{
 				"_cloud_event":   "exception",
@@ -184,6 +185,9 @@ func TestErrorsReachLaravelCloudInsteadOfTheLogs(t *testing.T) {
 				"payload":        `{"item":"book","password":"[7 bytes redacted]"}`,
 				"route":          "/api/orders",
 				"failed at":      `{"file":"cloud_test.go","line":` + strconv.Itoa(failLine) + `}`,
+				// Laravel Cloud labels a line with the next frame's function, as
+				// a PHP frame names the function called at its line...
+				"failed in": "TestErrorsReachLaravelCloudInsteadOfTheLogs",
 			}[name]
 			if got != want {
 				t.Errorf("%s = %v, want %v", name, got, want)
@@ -217,8 +221,9 @@ func TestErrorsReachLaravelCloudInsteadOfTheLogs(t *testing.T) {
 		if event["execution_type"] != "job" || event["message"] != errImport.Error() || execution["name"] != "github.com/laravel/go-framework_test.importJob" {
 			t.Errorf("Laravel Cloud received %v, want the import job's failure", event)
 		}
-		if first := mustJSON(t, event["trace"].([]any)[0]); !strings.Contains(first, `"file":"cloud_test.go","function":"github.com/laravel/go-framework_test.importJob.Handle"`) {
-			t.Errorf("the job's trace starts at %s, want its Handle method, since its error holds no line", first)
+		if trace := mustJSON(t, event["trace"]); !strings.Contains(trace, `[{"file":"cloud_test.go","line":`) ||
+			!strings.Contains(trace, `{"class":"github.com/laravel/go-framework_test.importJob","function":"Handle","type":"."}`) {
+			t.Errorf("the job's trace is %s, want its Handle method's line, labeled Handle, since its error holds no line", trace)
 		}
 		if event["trace_id"] != "0197d1b0-7e5c-7a1f-9c43-2b6f0e8d4a11" {
 			t.Errorf("the job's trace_id is %v, want the command's", event["trace_id"])
