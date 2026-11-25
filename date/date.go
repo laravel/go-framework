@@ -34,55 +34,65 @@ import (
 // them, so 30 days from October 5 is "in 4 weeks", and February 1 to
 // March 1 is a month.
 func ForHumans(ctx context.Context, t time.Time) string {
-	return relative(t, Now(ctx).In(t.Location()), "just now")
+	return relative(t, Now(ctx).In(t.Location()), "just now", false)
 }
 
-// relative returns how long before or after now t is, as "3 minutes ago" or
-// "in 2 hours", or same when that's under a second.
-func relative(t, now time.Time, same string) string {
+// CompactForHumans returns [ForHumans] with an abbreviated unit, such as
+// "4m ago" or "in 2h". It keeps "just now" unchanged.
+func CompactForHumans(ctx context.Context, t time.Time) string {
+	return relative(t, Now(ctx).In(t.Location()), "just now", true)
+}
+
+func relative(t, now time.Time, same string, compact bool) string {
 	earlier, later := t, now
 	future := earlier.After(later)
 	if future {
 		earlier, later = later, earlier
 	}
 
-	amount, unit := calendarUnit(earlier, later)
-	switch {
-	case amount == 0:
+	amount, unit, short := calendarUnit(earlier, later)
+	if amount == 0 {
 		return same
-	case amount != 1:
-		unit += "s"
 	}
-	if future {
-		return fmt.Sprintf("in %d %s", amount, unit)
+	if compact {
+		unit = short
+	} else {
+		unit = " " + unit
+		if amount != 1 {
+			unit += "s"
+		}
 	}
 
-	return fmt.Sprintf("%d %s ago", amount, unit)
+	if future {
+		return fmt.Sprintf("in %d%s", amount, unit)
+	}
+
+	return fmt.Sprintf("%d%s ago", amount, unit)
 }
 
-// calendarUnit returns the time from earlier to later in its largest whole
-// unit, or zero when it's under a second.
-func calendarUnit(earlier, later time.Time) (int, string) {
+// calendarUnit returns the count in the largest whole calendar unit, its name,
+// and its abbreviation. The count is zero when the difference is under a second.
+func calendarUnit(earlier, later time.Time) (int, string, string) {
 	if months := DiffInMonths(earlier, later); months >= 12 {
-		return months / 12, "year"
+		return months / 12, "year", "y"
 	} else if months > 0 {
-		return months, "month"
+		return months, "month", "mo"
 	}
 	if days := DiffInDays(earlier, later); days >= 7 {
-		return days / 7, "week"
+		return days / 7, "week", "w"
 	} else if days > 0 {
-		return days, "day"
+		return days, "day", "d"
 	}
 
 	d := later.Sub(earlier)
 	switch {
 	case d >= time.Hour:
-		return int(d / time.Hour), "hour"
+		return int(d / time.Hour), "hour", "h"
 	case d >= time.Minute:
-		return int(d / time.Minute), "minute"
+		return int(d / time.Minute), "minute", "m"
 	}
 
-	return int(d / time.Second), "second"
+	return int(d / time.Second), "second", "s"
 }
 
 // DurationForHumans describes a length of time in its largest whole unit:

@@ -88,6 +88,24 @@ func TestNowReadsTheApplicationsClock(t *testing.T) {
 	}
 }
 
+func TestCompactForHumansRendersTimestampsAndCalendarDates(t *testing.T) {
+	now := time.Date(2026, 10, 5, 18, 0, 0, 0, time.UTC)
+	due := date.Of(now.AddDate(0, 0, 15))
+	client := laraveltest.New(t, laravel.Options{
+		Views: fstest.MapFS{"page.html": {Data: []byte(`{{compactForHumans .Posted}} · {{compactForHumans .Due}} · {{compactForHumans .Today}} · [{{compactForHumans .Missing}}]`)}},
+	}).TravelTo(now)
+
+	html, err := view.Render(client.Context(), "page", map[string]any{
+		"Posted":  now.Add(-4*time.Minute - 30*time.Second),
+		"Due":     &due,
+		"Today":   date.Of(now),
+		"Missing": (*date.Date)(nil),
+	})
+	if want := "4m ago · in 2w · today · []"; err != nil || string(html) != want {
+		t.Errorf("rendered %q, %v, want %q", html, err, want)
+	}
+}
+
 func TestListFunctions(t *testing.T) {
 	ada, grace := &author{"Ada"}, &author{"Grace"}
 	paidAt := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)

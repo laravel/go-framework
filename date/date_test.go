@@ -27,6 +27,23 @@ func TestForHumans(t *testing.T) {
 	}
 }
 
+func TestCompactForHumans(t *testing.T) {
+	now := time.Date(2024, 3, 1, 12, 0, 0, 0, time.UTC)
+	ctx := at(t, now)
+	tests := map[time.Time]string{
+		now.Add(500 * time.Millisecond):          "just now",
+		now.Add(-4*time.Minute - 30*time.Second): "4m ago",
+		now.Add(2*time.Hour + 45*time.Minute):    "in 2h",
+		now.AddDate(0, -1, 0):                    "1mo ago",
+		now.AddDate(0, -1, 0).Add(time.Second):   "4w ago",
+	}
+	for then, want := range tests {
+		if got := date.CompactForHumans(ctx, then); got != want {
+			t.Errorf("CompactForHumans(%s) = %q, want %q", then, got, want)
+		}
+	}
+}
+
 func TestForHumansFollowsTheCalendar(t *testing.T) {
 	now := time.Date(2026, 10, 5, 14, 30, 0, 0, time.UTC)
 	ctx := at(t, now)

@@ -628,11 +628,12 @@ Values often need formatting before they reach the page, such as a date in your 
 | `title` | Each word capitalized: `{{title "a nice title"}}` is `A Nice Title`. |
 | `date` | A `time.Time` in a [layout](https://pkg.go.dev/time#pkg-constants), `January 2, 2006` unless you give another: `{{date "Jan 2, 15:04" .PlacedAt}}`. Give a location after the layout to show it there: `{{date "Jan 2, 15:04" "America/Chicago" .PlacedAt}}`. Leave the location out for a `date` column, which holds a day rather than a moment. |
 | `forHumans` | How long ago, or until, a time is: `3 minutes ago`, or `in 2 hours`. |
+| `compactForHumans` | How long ago, or until, a time is, with an abbreviated unit: `{{compactForHumans .CreatedAt}}` renders `3m ago` instead of `3 minutes ago`. |
 | `now` | The current time on the application's clock, which [time travel](testing.md#time-travel) moves in tests: `{{date "2006" now}}`. |
 | `default` | A fallback for an empty value, such as `""`, `0`, `nil`, or a zero `time.Time`: `{{.Bio \| default "No bio yet."}}`. |
 | `round` | A number rounded to whole numbers, or to the decimals you give: `{{round 2 .Average}}`. A [`numeric.Decimal`](database.md#dates-times-and-decimals) rounds exactly and keeps those decimals, so `{{round 2 .Price}}` of `19.5` is `19.50`. |
 
-`date` and `forHumans` also take a [`date.Date`](time.md#calendar-dates), for which `forHumans` says `today`, `in 3 days`, or `2 weeks ago`. Both render nothing for a nil `*time.Time` or `*date.Date`, so a nullable column such as `PublishedAt` doesn't need an `if` around it.
+`date`, `forHumans`, and `compactForHumans` also take a [`date.Date`](time.md#calendar-dates). Both relative formats show `today` for today's date. All three render nothing for a nil `*time.Time` or `*date.Date`, so a nullable column such as `PublishedAt` doesn't need an `if` around it.
 
 <a name="working-with-lists"></a>
 ### Working with lists

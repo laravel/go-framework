@@ -190,6 +190,12 @@ date.ForHumans(r, user.CreatedAt)                   // 3 minutes ago
 date.ForHumans(r, user.CreatedAt.AddDate(0, 0, 30)) // in 4 weeks
 ```
 
+In a table or activity feed, use `date.CompactForHumans` to shorten the unit while keeping `ago` or `in`:
+
+```go
+date.CompactForHumans(r, user.CreatedAt) // 3m ago
+```
+
 To describe a length of time instead, such as how long an outage lasted, pass a `time.Duration` to `date.DurationForHumans`:
 
 ```go

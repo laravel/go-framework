@@ -51,20 +51,24 @@ func formatDate(args ...any) (string, error) {
 
 // forHumans says how long ago, or until, a time is, or nothing for a nil
 // time.
-func forHumans(ctx context.Context, value any) (string, error) {
-	switch value := value.(type) {
-	case date.Date:
-		return value.ForHumans(ctx), nil
-	case *date.Date:
-		if value != nil {
-			return value.ForHumans(ctx), nil
+func forHumans(ctx context.Context, value any, compact bool) (string, error) {
+	if d, ok := value.(*date.Date); ok && d != nil {
+		value = *d
+	}
+	if d, ok := value.(date.Date); ok {
+		if compact {
+			return d.CompactForHumans(ctx), nil
 		}
+		return d.ForHumans(ctx), nil
 	}
 	t, ok, err := timeOf(value)
 	if err != nil || !ok {
 		return "", err
 	}
 
+	if compact {
+		return date.CompactForHumans(ctx, t), nil
+	}
 	return date.ForHumans(ctx, t), nil
 }
 

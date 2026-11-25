@@ -92,7 +92,13 @@ func (d Date) DaysUntil(other Date) int {
 // "2 weeks ago", "in 1 month". For a user's day, compare in their location
 // with [TodayIn] and [Date.DaysUntil] instead.
 func (d Date) ForHumans(ctx context.Context) string {
-	return relative(d.In(time.UTC), Today(ctx).In(time.UTC), "today")
+	return relative(d.In(time.UTC), Today(ctx).In(time.UTC), "today", false)
+}
+
+// CompactForHumans returns [Date.ForHumans] with an abbreviated unit, such
+// as "in 3d" or "2w ago". It keeps "today" unchanged.
+func (d Date) CompactForHumans(ctx context.Context) string {
+	return relative(d.In(time.UTC), Today(ctx).In(time.UTC), "today", true)
 }
 
 // Before reports whether d is earlier than other.
