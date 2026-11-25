@@ -698,8 +698,6 @@ func (b *Blueprint) columnType(c *Column) string {
 		return "time"
 	case dateTimeColumn, timestampColumn:
 		switch {
-		case pg && c.kind == timestampColumn:
-			return "timestamp(" + strconv.Itoa(c.precision) + ") with time zone"
 		case pg:
 			return "timestamp(" + strconv.Itoa(c.precision) + ") without time zone"
 		case sqlite:

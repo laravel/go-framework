@@ -262,7 +262,7 @@ func databaseStore(t *testing.T, url string) cache.Store {
 	key, datetime := conn.Dialect().Quote("key"), "datetime"
 	switch conn.Dialect() {
 	case db.Postgres:
-		datetime = "timestamptz(6)"
+		datetime = "timestamp(6)"
 	case db.MySQL, db.MariaDB:
 		datetime = "datetime(6)"
 	}

@@ -67,7 +67,7 @@ func createFeatureTables(t *testing.T, conn *db.DB) {
 	id, text, datetime := "integer primary key autoincrement", "text", "datetime"
 	switch conn.Dialect() {
 	case db.Postgres:
-		id, datetime = "bigserial primary key", "timestamptz(6)"
+		id, datetime = "bigserial primary key", "timestamp(6)"
 	case db.MySQL, db.MariaDB:
 		id, text, datetime = "bigint unsigned auto_increment primary key", "mediumtext", "datetime(6)"
 	}

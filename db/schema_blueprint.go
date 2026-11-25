@@ -266,10 +266,10 @@ func (b *Blueprint) DateTime(name string) *Column { return b.column(dateTimeColu
 // [Config.TimePrecision], microseconds unless the connection says
 // otherwise, or those of [Column.Precision].
 //
-// It is timestamp with time zone on PostgreSQL, which stores the moment in
-// UTC. It is datetime on MySQL and MariaDB, whose timestamp type ends in
-// 2038 and converts values through the session's time zone, and on SQLite.
-// Laravel writes times to them in UTC.
+// It is timestamp without time zone on PostgreSQL, and datetime on MySQL
+// and MariaDB, whose timestamp type ends in 2038 and converts values
+// through the session's time zone, and on SQLite. Laravel writes times to
+// them in UTC and reads them back in UTC.
 func (b *Blueprint) Timestamp(name string) *Column { return b.column(timestampColumn, name) }
 
 // Year adds a year column.

@@ -111,7 +111,7 @@ func open(t *testing.T, url string) *db.DB {
 	value, datetime := "text", "datetime"
 	switch conn.Dialect() {
 	case db.Postgres:
-		datetime = "timestamptz(6)"
+		datetime = "timestamp(6)"
 	case db.MySQL, db.MariaDB:
 		value, datetime = "mediumtext", "datetime(6)"
 	}

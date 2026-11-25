@@ -148,7 +148,7 @@ The blueprint has a method for each common column type. Unless the method is sho
 | `JSON`, `JSONB` | A JSON document. Only PostgreSQL distinguishes `JSONB` |
 | `Date`, `Time`, `TimeTZ` | A calendar date or a time of day. Only PostgreSQL stores the time zone of `TimeTZ` |
 | `DateTime` | A wall-clock date and time without a time zone, such as an appointment at 9:00 wherever it takes place |
-| `Timestamp` | A moment in time: `timestamp with time zone` on PostgreSQL, and `datetime` on MySQL, MariaDB, and SQLite, where Laravel writes it in UTC |
+| `Timestamp` | A moment in time, which Laravel writes in UTC: `timestamp` on PostgreSQL, and `datetime` on MySQL, MariaDB, and SQLite |
 | `Timestamps()` | Nullable `created_at` and `updated_at` timestamps |
 | `SoftDeletes()` | A nullable `deleted_at` timestamp |
 | `Year` | A year |

@@ -33,7 +33,7 @@ func eachDatabase(t *testing.T, test func(t *testing.T, conn *db.DB, store *sess
 			datetime := "datetime"
 			switch conn.Dialect() {
 			case db.Postgres:
-				datetime = "timestamptz(6)"
+				datetime = "timestamp(6)"
 			case db.MySQL, db.MariaDB:
 				datetime = "datetime(6)"
 			}
