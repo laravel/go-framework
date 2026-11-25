@@ -251,7 +251,7 @@ var All = []laravel.Listener{
 
 Dispatching `OrderPlaced` now pushes a `SendReceipt` job, so a [queue worker](queues.md#running-the-worker) runs the listener's work, while the event's other listeners still run in the dispatch. Laravel adds the job type of each queued listener to your queue's jobs, so you don't list it in `jobs.All`. Inside a database transaction, the job is pushed only after the transaction commits, like any [queued job](queues.md#jobs-and-database-transactions).
 
-The job is an ordinary job, so its `Handle` may [release, delete, or fail](queues.md#releasing-deleting-and-failing) its run. The queue stores the job's fields as JSON, so copy the IDs and values the work needs out of the event, as `QueueReceipt` does. A job field may also hold a [model](queues.md#models-in-jobs), which the worker reads from the database again before `Handle` runs.
+The job is an ordinary job, so its `Handle` may [release, delete, or fail](queues.md#releasing-deleting-and-failing) its run. The queue stores the job's fields as JSON, so copy the IDs and values the work needs out of the event, as `QueueReceipt` does. A job field may also hold a [model](queues.md#models-in-jobs), which the worker reads from the database again before `Handle` runs. If the model's row has been deleted by then, the worker deletes the job without running it, unless the job's options set `FailWhenMissingModels`.
 
 <a name="queue-options"></a>
 ### Queue options

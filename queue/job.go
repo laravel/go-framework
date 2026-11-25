@@ -63,25 +63,25 @@ type Options struct {
 	// MaxWait runs a debounced dispatch without waiting once the oldest
 	// waiting dispatch is this old.
 	MaxWait time.Duration
-	// DeleteWhenMissingModels deletes the job without running it when the
-	// row of a field tagged queue:"model" is gone, in place of failing it
-	// for good with a [*MissingModelsError]. Its chain ends there, and its
-	// batch counts it as skipped.
-	DeleteWhenMissingModels bool
+	// FailWhenMissingModels fails the job for good with a
+	// [*MissingModelsError] when the row of a field tagged queue:"model" is
+	// gone. Without it, the worker deletes the job without running it, its
+	// chain ends there, and its batch counts it as skipped.
+	FailWhenMissingModels bool
 }
 
 // optionsJSON is Options as a job's payload holds them, with each length
 // of time as a string such as "1m30s", since JSON has no duration type.
 type optionsJSON struct {
-	Queue                   string   `json:"queue,omitzero"`
-	Tries                   int      `json:"tries,omitzero"`
-	Backoff                 []string `json:"backoff,omitzero"`
-	Timeout                 string   `json:"timeout,omitzero"`
-	RetryFor                string   `json:"retry_for,omitzero"`
-	MaxErrors               int      `json:"max_errors,omitzero"`
-	DebounceFor             string   `json:"debounce_for,omitzero"`
-	MaxWait                 string   `json:"max_wait,omitzero"`
-	DeleteWhenMissingModels bool     `json:"delete_when_missing_models,omitzero"`
+	Queue                 string   `json:"queue,omitzero"`
+	Tries                 int      `json:"tries,omitzero"`
+	Backoff               []string `json:"backoff,omitzero"`
+	Timeout               string   `json:"timeout,omitzero"`
+	RetryFor              string   `json:"retry_for,omitzero"`
+	MaxErrors             int      `json:"max_errors,omitzero"`
+	DebounceFor           string   `json:"debounce_for,omitzero"`
+	MaxWait               string   `json:"max_wait,omitzero"`
+	FailWhenMissingModels bool     `json:"fail_when_missing_models,omitzero"`
 }
 
 // MarshalJSON encodes the options for a job that carries them in a field.
@@ -100,7 +100,7 @@ func (o Options) MarshalJSON() ([]byte, error) {
 	return json.Marshal(optionsJSON{
 		Queue: o.Queue, Tries: o.Tries, Backoff: backoff, Timeout: duration(o.Timeout), RetryFor: duration(o.RetryFor),
 		MaxErrors: o.MaxErrors, DebounceFor: duration(o.DebounceFor), MaxWait: duration(o.MaxWait),
-		DeleteWhenMissingModels: o.DeleteWhenMissingModels,
+		FailWhenMissingModels: o.FailWhenMissingModels,
 	})
 }
 
@@ -122,7 +122,7 @@ func (o *Options) UnmarshalJSON(data []byte) error {
 	*o = Options{
 		Queue: in.Queue, Tries: in.Tries, Timeout: duration(in.Timeout), RetryFor: duration(in.RetryFor),
 		MaxErrors: in.MaxErrors, DebounceFor: duration(in.DebounceFor), MaxWait: duration(in.MaxWait),
-		DeleteWhenMissingModels: in.DeleteWhenMissingModels,
+		FailWhenMissingModels: in.FailWhenMissingModels,
 	}
 	for _, wait := range in.Backoff {
 		o.Backoff = append(o.Backoff, duration(wait))
@@ -198,6 +198,10 @@ type definition struct {
 	debounceID func(job any) string
 	// models are the job's fields tagged queue:"model", or nil.
 	models *jobModels
+	// failWhenMissingModels is a callback's FailWhenMissingModels option,
+	// which its JobOptions method gives. A job's options travel in its
+	// payload instead.
+	failWhenMissingModels bool
 }
 
 var (
@@ -221,6 +225,7 @@ func define(job any) (*definition, error) {
 	}
 	_, d.hasOptions = job.(interface{ JobOptions() Options })
 	options := optionsOf(job)
+	d.failWhenMissingModels = options.FailWhenMissingModels
 	if _, ok := job.(interface{ DebounceID() string }); ok {
 		d.debounceID = func(job any) string { return job.(interface{ DebounceID() string }).DebounceID() }
 	}

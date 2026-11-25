@@ -337,11 +337,13 @@ type SummarizeRegion struct {
 }
 ```
 
-If a model's row no longer exists when the job runs, the job fails permanently with a `*queue.MissingModelsError`, since retrying can't restore the deleted row, and its `Failed` method doesn't run. For a slice field, the worker leaves out the models whose rows are gone, and the job runs with the rest. When a deleted row means the job no longer matters, such as a welcome email for a user who has already deleted their account, set the `DeleteWhenMissingModels` option to discard the job silently instead:
+If a model's row no longer exists when the job runs, the worker deletes the job without running it. For example, there's no reason to send a welcome email to a user who has already deleted their account, and retrying the job couldn't bring the row back anyway. The worker logs each job it deletes this way at the `INFO` level, naming the missing model and its IDs. For a slice field, the worker leaves out the models whose rows are gone, and the job runs with the rest.
+
+If a deleted row means something went wrong, such as a payment job whose invoice should never disappear, set the `FailWhenMissingModels` option to fail the job permanently with a `*queue.MissingModelsError` instead. The failed job's `Failed` method doesn't run, since the worker can't read the job's models to pass to it:
 
 ```go
-func (SendWelcomeEmail) JobOptions() queue.Options {
-	return queue.Options{DeleteWhenMissingModels: true}
+func (ChargeInvoice) JobOptions() queue.Options {
+	return queue.Options{FailWhenMissingModels: true}
 }
 ```
 
@@ -571,7 +573,7 @@ With these options, a failing job waits 10 seconds before its second attempt and
 | `RetryFor` | Time window after dispatch during which the job may be retried, replacing `Tries` | No limit |
 | `MaxErrors` | Maximum failed attempts before [stopping retries](#limiting-errors) | Governed by `Tries` |
 | `DebounceFor`, `MaxWait` | Deduplication window for [debounced jobs](#debounced-jobs) | Not debounced |
-| `DeleteWhenMissingModels` | Discards the job when [a model row is missing](#models-in-jobs) | Fails the job |
+| `FailWhenMissingModels` | Fails the job when [a model row is missing](#models-in-jobs) | Deletes the job |
 
 The worker calls `JobOptions` on the job it reads from the queue, so updating the method applies to jobs already sitting on the queue once you deploy the new code. Because the method receives the job, it may also return options from the job's fields, such as a `Tries` that the dispatching code chose.
 
@@ -898,7 +900,7 @@ func (c PodcastFailed) Catch(ctx context.Context, err error) error {
 }
 ```
 
-The worker calls `Catch` immediately, before running the failed job's [`Failed` method](#handling-failures). Because callbacks run inline rather than as queued jobs, they aren't retried, and the worker logs any error they return. For long-running or retryable cleanup, dispatch a job from the callback instead.
+The worker calls `Catch` immediately, before running the failed job's [`Failed` method](#handling-failures). Because callbacks run inline rather than as queued jobs, they aren't retried, and the worker logs any error they return. If one of a callback's model rows is gone, the worker skips the callback, unless its `JobOptions` method sets `FailWhenMissingModels` to log a `*queue.MissingModelsError` instead. For long-running or retryable cleanup, dispatch a job from the callback instead.
 
 If you later [retry the failed job](#failed-jobs) and it succeeds, the chain resumes with the remaining jobs.
 
@@ -1331,13 +1333,11 @@ Register the listener in `listeners.All` with `laravel.Listen(WarnAboutSlowJobs)
 
 ```go
 func NotifyOnJobFailure(ctx context.Context, e queue.JobFailed) error {
-	if _, ok := errors.AsType[*queue.MissingModelsError](e.Err); ok {
-		return nil
-	}
-
 	reason := "failed"
 	if _, ok := errors.AsType[*queue.TimeoutError](e.Err); ok {
 		reason = "timed out"
+	} else if _, ok := errors.AsType[*queue.MissingModelsError](e.Err); ok {
+		reason = "lost its models"
 	}
 
 	slog.ErrorContext(ctx, "job "+reason,
@@ -1357,7 +1357,7 @@ Common error types you may match on `Err` include:
 | Error type | Cause |
 | --- | --- |
 | `*queue.TimeoutError` | The attempt exceeded the job's configured `Timeout` |
-| `*queue.MissingModelsError` | A [model field](#models-in-jobs)'s database row was deleted before the job ran |
+| `*queue.MissingModelsError` | A [model field](#models-in-jobs)'s database row was deleted before a job with `FailWhenMissingModels` ran |
 | `*queue.PanicError` | The job panicked |
 | `*rate.TooManyAttemptsError` | A rate-limited job couldn't run before its `RetryFor` window expired |
 | Application errors | Any error returned from `Handle` or passed to `queue.Fail(err)` |

@@ -3,6 +3,7 @@ package laravel_test
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -41,7 +42,9 @@ type greetJob struct {
 	Posts  []jobPost `queue:"model"`
 }
 
-func (greetJob) JobOptions() queue.Options { return queue.Options{Tries: 3} }
+func (greetJob) JobOptions() queue.Options {
+	return queue.Options{Tries: 3, FailWhenMissingModels: true}
+}
 
 func (j greetJob) Handle(ctx context.Context) error {
 	editor := "none"
@@ -67,8 +70,6 @@ type forgetJob struct {
 	User jobUser `queue:"model"`
 }
 
-func (forgetJob) JobOptions() queue.Options { return queue.Options{DeleteWhenMissingModels: true} }
-
 func (j forgetJob) Handle(ctx context.Context) error {
 	note(j.Key, "forgot "+j.User.Name)
 	return nil
@@ -91,7 +92,31 @@ func (j summarizeJob) Handle(ctx context.Context) error {
 	return nil
 }
 
-var modelJobs = []any{greetJob{}, forgetJob{}, noteJob{}, batchNotes{}}
+// welcomeCallback notes the user's name when its batch finishes.
+type welcomeCallback struct {
+	Key  string
+	User jobUser `queue:"model"`
+}
+
+func (c welcomeCallback) Then(ctx context.Context, batch *queue.Batch) error {
+	note(c.Key, "welcome "+c.User.Name)
+	return nil
+}
+
+// strictWelcomeCallback is a welcomeCallback that fails when its user is
+// gone.
+type strictWelcomeCallback welcomeCallback
+
+func (strictWelcomeCallback) JobOptions() queue.Options {
+	return queue.Options{FailWhenMissingModels: true}
+}
+
+func (c strictWelcomeCallback) Then(ctx context.Context, batch *queue.Batch) error {
+	note(c.Key, "strict welcome "+c.User.Name)
+	return nil
+}
+
+var modelJobs = []any{greetJob{}, forgetJob{}, noteJob{}, batchNotes{}, welcomeCallback{}, strictWelcomeCallback{}}
 
 func createJobModelTables(t *testing.T, conn *db.DB) {
 	t.Helper()
@@ -120,10 +145,20 @@ func createJobModelTables(t *testing.T, conn *db.DB) {
 // jobs in conn's database, with the job models' tables there.
 func modelsClient(t *testing.T, cfg *config.Config, conn *db.DB, jobs ...any) *laraveltest.Client {
 	t.Helper()
+	client, _ := loggedModelsClient(t, cfg, conn, jobs...)
+
+	return client
+}
+
+// loggedModelsClient is a modelsClient that also returns what it logs.
+func loggedModelsClient(t *testing.T, cfg *config.Config, conn *db.DB, jobs ...any) (*laraveltest.Client, *lockedBuffer) {
+	t.Helper()
 	useQueueTables(t, cfg, conn)
 	createJobModelTables(t, conn)
+	logs := &lockedBuffer{}
+	logger := slog.New(slog.NewTextHandler(logs, nil))
 
-	return laraveltest.New(t, laravel.Options{Config: cfg, Jobs: append(jobs, modelJobs...), Drivers: databaseDrivers})
+	return laraveltest.New(t, laravel.Options{Config: cfg, Jobs: append(jobs, modelJobs...), Drivers: databaseDrivers, Logger: logger}), logs
 }
 
 func create[T any](t *testing.T, conn *db.DB, m T) T {
@@ -182,7 +217,7 @@ func TestModelFieldsAreStoredAsKeysAndReadAgainBeforeTheJobRuns(t *testing.T) {
 	})
 }
 
-func TestAJobWhoseModelIsGoneFailsForGoodWithoutItsFailedMethod(t *testing.T) {
+func TestFailWhenMissingModelsFailsTheJobForGoodWithoutItsFailedMethod(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
 		client, key := modelsClient(t, cfg, conn), noteKey(t)
 		ctx := client.Context()
@@ -210,9 +245,10 @@ func TestAJobWhoseModelIsGoneFailsForGoodWithoutItsFailedMethod(t *testing.T) {
 	})
 }
 
-func TestDeleteWhenMissingModelsDeletesTheJobAndEndsItsChain(t *testing.T) {
+func TestAJobWhoseModelIsGoneIsDeletedAndEndsItsChain(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
-		client, key := modelsClient(t, cfg, conn), noteKey(t)
+		client, logs := loggedModelsClient(t, cfg, conn)
+		key := noteKey(t)
 		ctx := client.Context()
 		ada := create(t, conn, jobUser{Name: "Ada"})
 		if _, err := queue.NewChain(forgetJob{Key: key, User: ada}, noteJob{Key: key, Note: "next"}).Dispatch(ctx); err != nil {
@@ -225,6 +261,9 @@ func TestDeleteWhenMissingModelsDeletesTheJobAndEndsItsChain(t *testing.T) {
 		client.Command("queue:work --stop-when-empty").AssertSuccessful()
 		if got := noted(key); len(got) != 0 {
 			t.Errorf("noted %q, want the job deleted without running, and its chain ended", got)
+		}
+		if want := fmt.Sprintf("level=INFO msg=\"queue: deleted a job whose models are gone\" error=\"queue: the job github.com/laravel/go-framework_test.forgetJob can't run, because no laravel_test.jobUser has the ID %d any more\"", ada.ID); !strings.Contains(logs.String(), want) {
+			t.Errorf("the worker logged\n%s\nwant it to log the deleted job, as in %s", logs, want)
 		}
 		client.AssertDatabaseCount("apptest_jobs", 0).AssertDatabaseCount("apptest_failed_jobs", 0)
 
@@ -241,6 +280,35 @@ func TestDeleteWhenMissingModelsDeletesTheJobAndEndsItsChain(t *testing.T) {
 		client.Command("queue:work --stop-when-empty").AssertSuccessful()
 		if got := noted(key); len(got) != 3 || got[0] != "b" || !strings.HasPrefix(got[1], "then ") || got[2] != "finally cancelled=false" {
 			t.Errorf("noted %q, want the batch to skip the deleted job and finish", got)
+		}
+	})
+}
+
+func TestACallbackWhoseModelIsGoneIsSkippedUnlessItAsksToFail(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
+		client, logs := loggedModelsClient(t, cfg, conn)
+		key := noteKey(t)
+		ctx := client.Context()
+		ada, grace := create(t, conn, jobUser{Name: "Ada"}), create(t, conn, jobUser{Name: "Grace"})
+		_, err := queue.NewBatch(noteJob{Key: key, Note: "job"}).
+			Then(welcomeCallback{Key: key, User: grace}, strictWelcomeCallback{Key: key, User: grace}, welcomeCallback{Key: key, User: ada}).
+			Dispatch(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := model.Delete(ctx, &grace); err != nil {
+			t.Fatal(err)
+		}
+
+		client.Command("queue:work --stop-when-empty").AssertSuccessful()
+		if got := noted(key); !slices.Equal(got, []string{"job", "welcome Ada"}) {
+			t.Errorf("noted %q, want the callbacks whose user is gone skipped", got)
+		}
+		missing := fmt.Sprintf("Callback can't run, because no laravel_test.jobUser has the ID %d any more", grace.ID)
+		skipped := `level=INFO msg="queue: skipped a callback whose models are gone" callback=github.com/laravel/go-framework_test.welcomeCallback error="queue: the job github.com/laravel/go-framework_test.welcome` + missing
+		failed := `level=ERROR msg="queue: the job github.com/laravel/go-framework_test.strictWelcome` + missing
+		if got := logs.String(); !strings.Contains(got, skipped) || !strings.Contains(got, failed) {
+			t.Errorf("the worker logged\n%s\nwant\n%s\nand\n%s", got, skipped, failed)
 		}
 	})
 }

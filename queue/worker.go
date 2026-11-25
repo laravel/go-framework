@@ -406,7 +406,7 @@ func (q *Queue) run(ctx context.Context, p *payload, pl place, options Options) 
 	ctx = q.runContext(context.WithValue(ctx, attemptKey{}, a))
 	job, err := q.decode(ctx, d, p.Data)
 	if err != nil {
-		return unrestorable(options, err), nil
+		return q.unrestorable(ctx, options, err), nil
 	}
 
 	err = runSafely(ctx, func(ctx context.Context) error {
@@ -435,13 +435,15 @@ func (q *Queue) run(ctx context.Context, p *payload, pl place, options Options) 
 }
 
 // unrestorable is how a job ends when it couldn't be read back: deleted
-// when its models are gone and its options allow it, failed for good when
-// they're gone or its data doesn't decode, and retried when a query failed.
-func unrestorable(options Options, err error) result {
+// when its models are gone, unless its options ask to fail, failed for
+// good when they're gone or its data doesn't decode, and retried when a
+// query failed.
+func (q *Queue) unrestorable(ctx context.Context, options Options, err error) result {
 	_, missing := errors.AsType[*MissingModelsError](err)
 	_, undecodable := errors.AsType[*UndecodableError](err)
 	switch {
-	case missing && options.DeleteWhenMissingModels:
+	case missing && !options.FailWhenMissingModels:
+		q.shared.logger.InfoContext(ctx, "queue: deleted a job whose models are gone", "error", err)
 		return result{kind: ranSkipped}
 	case missing || undecodable:
 		return failure(err, false)

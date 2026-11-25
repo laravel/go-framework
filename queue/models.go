@@ -13,8 +13,10 @@ import (
 )
 
 // A MissingModelsError is a job whose models' rows are gone by the time it
-// runs. A retry can't bring them back, so the job fails for good without
-// running its Failed method, or, with DeleteWhenMissingModels, is deleted.
+// runs. The worker deletes the job, or skips the callback, without running
+// it. With the FailWhenMissingModels option, the job fails for good with
+// this error instead, since a retry can't bring the rows back, without
+// running its Failed method, and a callback logs it.
 type MissingModelsError struct {
 	Job string
 	// Model is the model's type, such as models.User.
