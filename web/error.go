@@ -15,6 +15,8 @@ import (
 	"strings"
 
 	"github.com/laravel/go-framework/config"
+	"github.com/laravel/go-framework/internal/authguard"
+	"github.com/laravel/go-framework/internal/cloud"
 	"github.com/laravel/go-framework/internal/dot"
 	"github.com/laravel/go-framework/validation"
 )
@@ -305,11 +307,7 @@ func (k *Kernel) renderError(r *Request, err error, location string) *Response {
 		}
 		err = &Error{Status: http.StatusServiceUnavailable, Err: cause}
 	} else if isFault(err) {
-		var attrs []any
-		if location != "" {
-			attrs = append(attrs, "location", location)
-		}
-		k.report(r, err, attrs...)
+		k.report(r, err, false, location)
 	}
 
 	res := k.errorResponse(r, err)
@@ -348,30 +346,81 @@ func isFault(err error) bool {
 // a 404, isn't reported.
 func (r *Request) Report(err error) {
 	if isFault(err) {
-		r.state.kernel.report(r, err)
+		r.state.kernel.report(r, err, true, "")
 	}
 }
 
-// report logs err with attrs and passes it to the report hook. ctx is a
-// *Request during a request, which adds the request's method and path to
-// the log line and records err for a test.
-func (k *Kernel) report(ctx context.Context, err error, attrs ...any) {
+// report sends err to Laravel Cloud, logs it, and passes it to the report
+// hook. ctx is a *Request during a request, which adds the request's method
+// and path to the log line and records err for a test. handled says the
+// application reported err itself, location is the file and line that
+// failed with err, or "", and attrs go on the log line. Once Laravel Cloud
+// has err, it isn't logged, unless Laravel Cloud says to log it too.
+func (k *Kernel) report(ctx context.Context, err error, handled bool, location string, attrs ...any) {
 	if k.Errors.Ignore != nil && k.Errors.Ignore(err) {
 		return
 	}
 
-	if r, ok := ctx.(*Request); ok {
+	r, isRequest := ctx.(*Request)
+	if isRequest {
 		r.state.captured.record(func() { r.state.captured.Reported = append(r.state.captured.Reported, err) })
 		attrs = append([]any{"method", r.Method, "path", r.URL.Path}, attrs...)
 	}
-	var panicked *PanicError
-	if errors.As(err, &panicked) {
-		attrs = append(attrs, "stack", string(panicked.Stack))
+	if location != "" {
+		attrs = append(attrs, "location", location)
 	}
-	k.logger().ErrorContext(ctx, err.Error(), attrs...)
+	stack := cloud.Stack(ctx)
+	if panicked, ok := errors.AsType[*PanicError](err); ok {
+		stack = panicked.Stack
+		attrs = append(attrs, "stack", string(stack))
+	}
+
+	sent := false
+	if reporter := k.cloudReporter(); reporter != nil {
+		report := cloud.Report{Err: err, Handled: handled, Location: location, Stack: stack}
+		if isRequest {
+			report.Request = cloudRequest(r)
+		}
+		if handled && stack == nil {
+			report.Callers = make([]uintptr, 64)
+			report.Callers = report.Callers[:runtime.Callers(2, report.Callers)]
+		}
+		sent = reporter.Report(ctx, report)
+	}
+	if !sent {
+		k.logger().ErrorContext(ctx, err.Error(), attrs...)
+	}
 	if k.Errors.Report != nil {
 		k.Errors.Report(ctx, err)
 	}
+}
+
+// cloudReporter returns the reporter that sends errors to Laravel Cloud, or
+// nil when Laravel Cloud doesn't receive them.
+func (k *Kernel) cloudReporter() *cloud.Reporter {
+	k.init()
+
+	return k.cloud
+}
+
+// cloudRequest describes r as Laravel Cloud's exceptions page shows it.
+func cloudRequest(r *Request) *cloud.Request {
+	request := &cloud.Request{
+		ReceivedAt: r.state.received,
+		Method:     r.Method,
+		URL:        r.FullURL(),
+		IP:         r.IP(),
+		Header:     r.Header,
+		Input:      r.All,
+	}
+	if route := r.Route(); route.URI != "" {
+		request.Route = &cloud.Route{Name: route.Name, Methods: route.Methods, Domain: route.Domain, Path: route.URI, Action: route.Handler}
+	}
+	if guard := authguard.Find(r.Context()); guard != nil {
+		request.UserID = guard.UserID()
+	}
+
+	return request
 }
 
 func (k *Kernel) errorResponse(r *Request, err error) *Response {

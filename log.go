@@ -29,6 +29,7 @@ import (
 func newLogger(cfg *config.Config) (*slog.Logger, *dailyFiles, error) {
 	var (
 		handlers []slog.Handler
+		cloud    slog.Handler
 		files    *dailyFiles
 		errs     []error
 		listed   = map[string]bool{}
@@ -39,6 +40,9 @@ func newLogger(cfg *config.Config) (*slog.Logger, *dailyFiles, error) {
 		switch {
 		case listed[channel.Name]:
 			errs = append(errs, fmt.Errorf("log: the %s channel is listed twice", channel.Name))
+		case channel.Name == "laravel-cloud-socket":
+			// The channel writes Laravel Cloud's JSON whatever the format...
+			cloud = channelLevels(cfg, channel, newCloudLines(cfg, minLevel(cfg, channel)))
 		case format != "text" && format != "json":
 			errs = append(errs, fmt.Errorf("log: the %s channel's format is %q, which isn't text or json", channel.Name, format))
 		case channel.Name == "stderr":
@@ -53,25 +57,14 @@ func newLogger(cfg *config.Config) (*slog.Logger, *dailyFiles, error) {
 			}
 			w = files
 		default:
-			errs = append(errs, fmt.Errorf("log: %q isn't a log channel: stderr, stdout, or daily", channel.Name))
+			errs = append(errs, fmt.Errorf("log: %q isn't a log channel: stderr, stdout, daily, or laravel-cloud-socket", channel.Name))
 		}
 		listed[channel.Name] = true
 		if w == nil {
 			continue
 		}
 
-		baseLevel := cmp.Or[slog.Leveler](channel.Level, cfg.Log.Level)
-		minLevel := baseLevel
-		if len(cfg.Log.Levels) > 0 {
-			lowest := baseLevel.Level()
-			for _, lvl := range cfg.Log.Levels {
-				if lvl < lowest {
-					lowest = lvl
-				}
-			}
-			minLevel = lowest
-		}
-		options := &slog.HandlerOptions{Level: minLevel}
+		options := &slog.HandlerOptions{Level: minLevel(cfg, channel)}
 		var handler slog.Handler = slog.NewTextHandler(w, options)
 		switch {
 		case format == "json":
@@ -79,15 +72,43 @@ func newLogger(cfg *config.Config) (*slog.Logger, *dailyFiles, error) {
 		case cfg.App.Env == config.Local && channel.Name != "daily":
 			handler = requestLines{handler, w, terminal.Detect(w)}
 		}
-		if len(cfg.Log.Levels) > 0 {
-			handler = packageLevels{Handler: handler, base: baseLevel, overrides: cfg.Log.Levels}
-		}
+		handler = channelLevels(cfg, channel, handler)
 		if channel.Name != "daily" {
 			handler = consoleChannel{handler}
 		}
 		handlers = append(handlers, handler)
 	}
-	return slog.New(web.LogHandler(slog.NewMultiHandler(handlers...))), files, errors.Join(errs...)
+
+	logger := web.LogHandler(slog.NewMultiHandler(handlers...))
+	if cloud != nil {
+		// Laravel Cloud's lines keep the context's values apart from the
+		// record's, so its channel reads them from the context itself...
+		logger = slog.NewMultiHandler(logger, cloud)
+	}
+
+	return slog.New(logger), files, errors.Join(errs...)
+}
+
+// minLevel returns the lowest level the channel writes: its own level, or
+// a lower one that a package's override asks for.
+func minLevel(cfg *config.Config, channel config.LogChannel) slog.Level {
+	lowest := cmp.Or[slog.Leveler](channel.Level, cfg.Log.Level).Level()
+	for _, lvl := range cfg.Log.Levels {
+		lowest = min(lowest, lvl)
+	}
+
+	return lowest
+}
+
+// channelLevels filters the channel's records by its level and the
+// packages' overrides, when the configuration has some. Without them, the
+// handler's own level filters the records.
+func channelLevels(cfg *config.Config, channel config.LogChannel, handler slog.Handler) slog.Handler {
+	if len(cfg.Log.Levels) == 0 {
+		return handler
+	}
+
+	return packageLevels{Handler: handler, base: cmp.Or[slog.Leveler](channel.Level, cfg.Log.Level), overrides: cfg.Log.Levels}
 }
 
 // dailyFiles writes to a file for each day in dir, such as

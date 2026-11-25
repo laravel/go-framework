@@ -34,7 +34,10 @@ import (
 	"github.com/laravel/go-framework/hash"
 	"github.com/laravel/go-framework/head"
 	"github.com/laravel/go-framework/httpclient"
+	"github.com/laravel/go-framework/internal/authguard"
+	"github.com/laravel/go-framework/internal/cloud"
 	"github.com/laravel/go-framework/internal/scope"
+	"github.com/laravel/go-framework/internal/values"
 	"github.com/laravel/go-framework/lottery"
 	"github.com/laravel/go-framework/mail"
 	"github.com/laravel/go-framework/notification"
@@ -169,6 +172,8 @@ type Kernel struct {
 	generator    *urls.Generator
 	assets       *vite.Vite
 	storageErr   error
+	// cloud sends reported errors to Laravel Cloud, or is nil.
+	cloud *cloud.Reporter
 }
 
 func (k *Kernel) config() *config.Config {
@@ -360,7 +365,7 @@ func (a application) Notifier() *notification.Notifier {
 }
 
 func (a application) Background(ctx context.Context, work func(ctx context.Context) error) {
-	a.k.background(ctx, work, func(err error) { a.Report(ctx, err) })
+	a.k.background(ctx, work, func(err error) { a.ReportFailure(ctx, err) })
 }
 
 // Logger returns the application's logger, which a test points at the
@@ -373,19 +378,68 @@ func (a application) Logger() *slog.Logger {
 // outside a request, such as a job or a command.
 func (a application) Report(ctx context.Context, err error) {
 	if isFault(err) {
-		a.k.report(ctx, err)
+		a.k.report(ctx, err, true, "")
+	}
+}
+
+// ReportFailure reports err as Report does, as the error that failed the
+// work ctx runs, such as a job, a scheduled task, or a command, rather than
+// one the application reported itself.
+func (a application) ReportFailure(ctx context.Context, err error, attrs ...any) {
+	if isFault(err) {
+		a.k.report(ctx, err, false, "", attrs...)
 	}
 }
 
 func (a requestApplication) Background(ctx context.Context, work func(ctx context.Context) error) {
-	a.k.background(ctx, work, func(err error) { a.Report(ctx, err) })
+	a.k.background(ctx, work, func(err error) { a.ReportFailure(ctx, err) })
 }
 
 // Report reports err as r.Report does, for code that has the request's
 // context but not the request.
 func (a requestApplication) Report(ctx context.Context, err error) {
 	if isFault(err) {
-		a.k.report(a.request.WithContext(ctx), err)
+		a.k.report(a.request.WithContext(ctx), err, true, "")
+	}
+}
+
+// CloudContext returns ctx carrying what Laravel Cloud ties the errors of
+// the jobs it dispatches to, as hidden values: the trace ID of the command
+// that dispatched them, unless ctx carries one already, and the logged-in
+// user.
+func (a application) CloudContext(ctx context.Context) context.Context {
+	cfg := a.k.config()
+
+	return cloudContext(ctx, cfg, cloud.CommandTraceID(cfg.Cloud.CommandUUID))
+}
+
+// CloudContext returns ctx as application.CloudContext does, with the
+// request's Cloud-Request-ID as the trace ID.
+func (a requestApplication) CloudContext(ctx context.Context) context.Context {
+	return cloudContext(ctx, a.k.config(), cloud.RequestID(ctx))
+}
+
+func cloudContext(ctx context.Context, cfg *config.Config, traceID string) context.Context {
+	if cfg.Cloud.Exceptions == nil {
+		return ctx
+	}
+	if _, ok := values.Hidden[string](ctx, cloud.TraceID); !ok && traceID != "" {
+		ctx = values.WithHidden(ctx, cloud.TraceID, traceID)
+	}
+	if guard := authguard.Find(ctx); guard != nil {
+		if id := guard.UserID(); id != "" {
+			ctx = values.WithHidden(ctx, cloud.UserID, id)
+		}
+	}
+
+	return ctx
+}
+
+// ReportFailure reports err as application.ReportFailure does, during the
+// request.
+func (a requestApplication) ReportFailure(ctx context.Context, err error, attrs ...any) {
+	if isFault(err) {
+		a.k.report(a.request.WithContext(ctx), err, false, "", attrs...)
 	}
 }
 
@@ -402,6 +456,7 @@ func (k *Kernel) init() {
 		if k.Config == nil {
 			k.Config = config.Default()
 		}
+		k.cloud = cloud.NewReporter(k.Config)
 		if k.Cache == nil {
 			k.Cache = cache.New(cache.NewMemoryStore(), "")
 		}
@@ -587,6 +642,9 @@ func (k *Kernel) request(hr *http.Request) *Request {
 	id := requestID(hr.Header)
 	ctx, cancel := context.WithCancel(db.TrackWrites(hr.Context()))
 	hr = hr.WithContext(context.WithValue(ctx, requestIDKey{}, id))
+	if cloudID := hr.Header.Get("Cloud-Request-ID"); cloudID != "" {
+		hr = hr.WithContext(cloud.WithRequestID(hr.Context(), cloudID))
+	}
 	ip, secure := k.Proxies.apply(hr)
 	k.trimTrailingSlashes(hr)
 	r := &Request{}
@@ -603,13 +661,14 @@ func (k *Kernel) request(hr *http.Request) *Request {
 	}
 
 	st := &state{
-		kernel:  k,
-		id:      id,
-		ip:      ip,
-		secure:  secure,
-		cookies: cookies,
-		cancel:  cancel,
-		cleanup: &cleanup{},
+		kernel:   k,
+		received: time.Now(),
+		id:       id,
+		ip:       ip,
+		secure:   secure,
+		cookies:  cookies,
+		cancel:   cancel,
+		cleanup:  &cleanup{},
 
 		limits: &Limits{
 			Body:    2 << 20,

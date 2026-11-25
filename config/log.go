@@ -33,16 +33,19 @@ type Log struct {
 
 // LogChannel is a destination for log lines.
 type LogChannel struct {
-	// Name is where the channel writes: stderr, stdout, or daily, which
+	// Name is where the channel writes: stderr, stdout, daily, which
 	// writes a file per day in storage/logs, such as
-	// laravel-2026-11-12.log. A daily file starts at midnight in the
-	// server's time zone.
+	// laravel-2026-11-12.log, or laravel-cloud-socket, which writes to
+	// Laravel Cloud's Logs page through [LaravelCloud.Socket]. A daily file
+	// starts at midnight in the server's time zone.
 	Name string
 	// Level is the lowest level the channel writes, from
-	// LOG_<NAME>_LEVEL, such as LOG_DAILY_LEVEL. Nil means [Log.Level].
+	// LOG_<NAME>_LEVEL, such as LOG_DAILY_LEVEL or
+	// LOG_LARAVEL_CLOUD_SOCKET_LEVEL. Nil means [Log.Level].
 	Level slog.Leveler
 	// Format is text or json, from LOG_<NAME>_FORMAT, such as
-	// LOG_DAILY_FORMAT. Empty means [Log.Format].
+	// LOG_DAILY_FORMAT. Empty means [Log.Format]. The laravel-cloud-socket
+	// channel always writes Laravel Cloud's JSON.
 	Format string
 }
 
@@ -51,7 +54,7 @@ func logFromEnv(env *Env) Log {
 	channels := make([]LogChannel, len(names))
 	for i, name := range names {
 		channels[i].Name = name
-		prefix := "LOG_" + strings.ToUpper(name)
+		prefix := "LOG_" + strings.ToUpper(strings.ReplaceAll(name, "-", "_"))
 		if _, ok := env.Lookup(prefix + "_LEVEL"); ok {
 			channels[i].Level = Value(env, prefix+"_LEVEL", slog.LevelInfo, parseLevel)
 		}
@@ -114,14 +117,14 @@ func parseLogLevels(value string) (parsedLevels, error) {
 	return out, nil
 }
 
-var errChannels = errors.New("isn't a list of the log channels stderr, stdout, and daily")
+var errChannels = errors.New("isn't a list of the log channels stderr, stdout, daily, and laravel-cloud-socket")
 
 func parseLogChannels(value string) ([]string, error) {
 	var names []string
 	for name := range strings.SplitSeq(value, ",") {
 		switch name = strings.ToLower(strings.TrimSpace(name)); {
 		case name == "":
-		case name != "stderr" && name != "stdout" && name != "daily":
+		case !slices.Contains([]string{"stderr", "stdout", "daily", "laravel-cloud-socket"}, name):
 			return nil, errChannels
 		case slices.Contains(names, name):
 			return nil, fmt.Errorf("lists %s twice", name)

@@ -1,8 +1,11 @@
 package laravel
 
 import (
+	"bufio"
 	"bytes"
+	"encoding/json/v2"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,7 +18,9 @@ import (
 
 	"github.com/laravel/go-framework/config"
 	"github.com/laravel/go-framework/internal/terminal"
+	"github.com/laravel/go-framework/log"
 	"github.com/laravel/go-framework/routing"
+	"github.com/laravel/go-framework/web"
 )
 
 func TestLocalRequestLogLinesAreShort(t *testing.T) {
@@ -115,7 +120,7 @@ func TestInvalidLogChannelsAreAllReported(t *testing.T) {
 		t.Fatal("New succeeded, want the invalid channels reported")
 	}
 	for _, want := range []string{
-		`log: "slack" isn't a log channel: stderr, stdout, or daily`,
+		`log: "slack" isn't a log channel: stderr, stdout, daily, or laravel-cloud-socket`,
 		`log: the stdout channel's format is "xml", which isn't text or json`,
 		`log: the stderr channel is listed twice`,
 	} {
@@ -152,5 +157,70 @@ func TestPackageLogLevelsFilterByCallerPackage(t *testing.T) {
 	strict.Warn("visible warn")
 	if strings.Contains(buf.String(), "suppressed info") || !strings.Contains(buf.String(), "visible warn") {
 		t.Errorf("log output = %q, want warn only", buf.String())
+	}
+}
+
+func TestLaravelCloudSocketChannelWritesMonologLinesWithTheContextsValuesApart(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	received := make(chan map[string]any, 8)
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		lines := bufio.NewScanner(conn)
+		for lines.Scan() {
+			var line map[string]any
+			if json.Unmarshal(lines.Bytes(), &line) == nil {
+				received <- line
+			}
+		}
+	}()
+
+	t.Chdir(t.TempDir())
+	cfg := config.Default()
+	cfg.Log.Format = "json"
+	cfg.Log.Channels = []config.LogChannel{{Name: "laravel-cloud-socket"}}
+	cfg.Cloud.Socket = "tcp://" + listener.Addr().String()
+	var app *App
+	app, err = New(Options{
+		Config: cfg,
+		Routes: Routes{API: func(route *routing.Router, _ *config.Config) {
+			route.Get("/orders/{order}", func(r *web.Request) *web.Response {
+				app.kernel.Logger.With("shipment", "ups").InfoContext(log.With(r, "tenant", "acme"), "order shipped", slog.Group("order", "id", 42))
+
+				return web.NoContent()
+			})
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	request := httptest.NewRequest(http.MethodGet, "http://localhost/api/orders/42", nil)
+	request.Header.Set("Cloud-Request-ID", "11111111-2222-3333-4444-555555555555")
+	app.ServeHTTP(httptest.NewRecorder(), request)
+
+	var line map[string]any
+	select {
+	case line = <-received:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Laravel Cloud's socket received no line")
+	}
+	extra, _ := line["extra"].(map[string]any)
+	if id, _ := extra["request_id"].(string); id == "" {
+		t.Errorf("the line's extra is %v, want the request's ID", extra)
+	}
+	delete(extra, "request_id")
+	delete(line, "datetime")
+	got, _ := json.Marshal(line, json.Deterministic(true))
+	want := `{"channel":"production","cloud_request_id":"11111111-2222-3333-4444-555555555555",` +
+		`"context":{"order":{"id":42},"shipment":"ups"},"extra":{"tenant":"acme"},"level":200,"level_name":"INFO","message":"order shipped"}`
+	if string(got) != want {
+		t.Errorf("the socket received\n%s\nwant\n%s", got, want)
 	}
 }

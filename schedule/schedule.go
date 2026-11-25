@@ -71,6 +71,10 @@ type Config struct {
 	RunCommand func(ctx context.Context, args []string, output io.Writer) (int, error)
 	// Dispatch pushes a job onto the application's queue.
 	Dispatch func(ctx context.Context, job any) error
+	// Output returns where a command, program, or shell command without an
+	// output file writes, such as Laravel Cloud's Logs page, or nil to
+	// discard what it prints. Nil discards every such task's output.
+	Output func() io.WriteCloser
 	// Unit starts a unit of work for one run of a task, such as with fresh
 	// feature values and values that laravel.Once remembers. Nil runs
 	// every task in the run's ctx.

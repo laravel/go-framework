@@ -10,6 +10,8 @@ type Guard interface {
 	// User returns a copy of the logged-in user as a *U, or a nil *U for a
 	// guest.
 	User() any
+	// UserID returns the logged-in user's ID as text, or "" for a guest.
+	UserID() string
 }
 
 type key struct{}

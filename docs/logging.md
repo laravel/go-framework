@@ -322,9 +322,9 @@ func errorTracking(next slog.Handler, env *config.Env) (slog.Handler, error) {
 
 Initialize Sentry in `LogHandler` rather than in `services.New`. Laravel builds your logger before your services, and Sentry's handler sends through the client that exists when the handler is made. The function receives your `.env` file's values, so `SENTRY_DSN` is read from there. When `SENTRY_DSN` is empty, as in development and tests, Sentry sends nothing, and a `SENTRY_DSN` that isn't valid stops your application from starting.
 
-Because the error handler logs every server failure at the `error` level, failures arrive in Sentry as log lines alongside errors you log yourself. Wrapping Sentry's handler with `web.LogHandler` gives each line the request ID, the job or task, and the [values you added to the request context](#adding-context). A queued job or a scheduled task that fails reaches Sentry only through this handler.
+Because the error handler logs every server failure at the `error` level, failures arrive in Sentry as log lines alongside errors you log yourself. Wrapping Sentry's handler with `web.LogHandler` gives each line the request ID, the job or task, and the [values you added to the request context](#adding-context).
 
-To also open a Sentry issue with a stack for each server error, send the error from your [report hook](errors.md#reporting-errors). Laravel calls the hook with each server error that a request, `r.Report`, or `laravel.Report` reports. This hook tags the error with the request's ID and the values you added to the request's context:
+To also open a Sentry issue with a stack for each server error, send the error from your [report hook](errors.md#reporting-errors). Laravel calls the hook with each server error that a request, `r.Report`, or `laravel.Report` reports, and with the error that fails a command, a queued job, or a scheduled task. This hook tags the error with the request's ID and the values you added to the request's context:
 
 ```go
 package bootstrap

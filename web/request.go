@@ -43,6 +43,7 @@ type Request struct {
 // limits, which the body reads, and the cleanup, which still runs.
 type state struct {
 	kernel       *Kernel
+	received     time.Time
 	id           string
 	ip           string
 	secure       bool

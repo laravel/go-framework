@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/laravel/go-framework/db"
+	"github.com/laravel/go-framework/internal/cloud"
 	"github.com/laravel/go-framework/internal/scope"
 	"github.com/laravel/go-framework/internal/values"
 )
@@ -95,6 +96,7 @@ func (w *Worker) Process(ctx context.Context, job Reserved) (Processed, error) {
 		return w.unreadable(ctx, job, err, started)
 	}
 	pl := place{connection: w.connection, queue: job.Queue(), number: job.Attempts()}
+	ctx = cloud.WithJob(ctx, cloud.Job{StartedAt: started, Attempt: pl.number, UUID: string(p.ID), Name: p.Job, Connection: pl.connection, Queue: pl.queue})
 	options := w.q.options(p.Job, p.Data)
 	var counted *errorCount
 	if options.MaxErrors > 0 {
@@ -200,8 +202,13 @@ func (w *Worker) settle(ctx context.Context, job Reserved, p *payload, pl place,
 		_, err := job.Release(ctx, res.delay)
 		return Released, err
 	case ranFailed:
+		// The failure's report and a failed job's event share its ID...
+		ctx = cloud.WithReportID(ctx)
+		if panicked, ok := errors.AsType[*PanicError](res.err); ok {
+			ctx = cloud.WithStack(ctx, panicked.Stack)
+		}
 		if res.retry && !w.outOfRetries(ctx, job, p, options, counted) {
-			w.q.shared.logger.ErrorContext(ctx, res.err.Error(), "attempt", pl.number)
+			w.q.reportFailure(ctx, res.err, "attempt", pl.number)
 			_, err := job.Release(ctx, options.backoff(job.Attempts()))
 			return Retrying, err
 		}
@@ -261,7 +268,7 @@ func (w *Worker) unreadable(ctx context.Context, job Reserved, err error, starte
 		})
 	}
 	if held {
-		w.q.shared.logger.ErrorContext(ctx, err.Error())
+		w.q.reportFailure(ctx, err)
 	}
 
 	return Processed{Name: name, Outcome: Failed, Duration: time.Since(started), Err: err}, nil
@@ -273,7 +280,20 @@ func (q *Queue) failForGood(ctx context.Context, p *payload, pl place, options O
 	q.failChainAndBatch(ctx, p, err)
 	q.runFailed(ctx, p, pl, options, err)
 	q.emit(ctx, JobFailed{Job: info(p, pl), Err: err})
-	q.shared.logger.ErrorContext(ctx, err.Error(), "attempt", pl.number)
+	q.reportFailure(ctx, err, "attempt", pl.number)
+}
+
+// reportFailure reports err as the job's failure to the application that
+// ctx carries, which logs it, sends it to Laravel Cloud, and passes it to
+// its Errors.Report hook, or logs it with attrs when ctx carries none.
+func (q *Queue) reportFailure(ctx context.Context, err error, attrs ...any) {
+	if app, ok := scope.Find[interface {
+		ReportFailure(ctx context.Context, err error, attrs ...any)
+	}](ctx); ok {
+		app.ReportFailure(ctx, err, attrs...)
+		return
+	}
+	q.shared.logger.ErrorContext(ctx, err.Error(), attrs...)
 }
 
 func (q *Queue) recordFailed(ctx context.Context, job FailedJob) {

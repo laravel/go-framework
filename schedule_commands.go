@@ -19,6 +19,7 @@ import (
 
 	"github.com/laravel/go-framework/cache"
 	"github.com/laravel/go-framework/console"
+	"github.com/laravel/go-framework/internal/cloud"
 	"github.com/laravel/go-framework/internal/terminal"
 	"github.com/laravel/go-framework/schedule"
 )
@@ -39,6 +40,7 @@ func (a *App) buildSchedule(define ...func(ctx context.Context, s *schedule.Sche
 		BasePath:    a.Config().App.BasePath,
 		Commands:    names,
 		RunCommand:  a.runScheduledCommand,
+		Output:      a.scheduledOutput(),
 		Unit:        a.Context,
 		Dispatch: func(ctx context.Context, job any) error {
 			_, err := a.kernel.Queue.Dispatch(ctx, job)
@@ -54,6 +56,25 @@ func (a *App) buildSchedule(define ...func(ctx context.Context, s *schedule.Sche
 	}
 
 	return a.schedule.Check()
+}
+
+// scheduledOutput returns where a task without an output file writes: on
+// Laravel Cloud, a connection of its own to Cloud's socket, so the Logs page
+// shows what the task prints. Elsewhere it's nil, which discards it.
+func (a *App) scheduledOutput() func() io.WriteCloser {
+	cfg := a.Config()
+	if !cfg.App.Cloud {
+		return nil
+	}
+
+	return func() io.WriteCloser {
+		conn, err := cloud.Dial(cfg.Cloud.Socket)
+		if err != nil {
+			return nil
+		}
+
+		return conn
+	}
 }
 
 // runScheduledCommand runs a scheduled command in a new process of the

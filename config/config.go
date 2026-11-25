@@ -55,6 +55,10 @@ type Config struct {
 	Redis       Redis
 	Tracing     Tracing
 	Workflow    Workflow
+
+	// Cloud is where the application sends Laravel Cloud its log lines and
+	// errors.
+	Cloud LaravelCloud
 }
 
 // Cache holds the cache's settings.
@@ -312,6 +316,8 @@ func FromEnv(env *Env) *Config {
 		Redis:       redisFromEnv(env),
 		Tracing:     tracingFromEnv(env),
 		Workflow:    workflowFromEnv(env),
+
+		Cloud: cloudFromEnv(env),
 	}
 }
 

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/laravel/go-framework/config"
+	"github.com/laravel/go-framework/internal/cloud"
 	"github.com/laravel/go-framework/queue"
 )
 
@@ -209,7 +210,7 @@ func (j *cloudJob) Fail(ctx context.Context, err error) (bool, error) {
 	for cause := errors.Unwrap(err); cause != nil; cause = errors.Unwrap(cause) {
 		described += "\nCaused by: " + cause.Error()
 	}
-	j.driver.events.emit(ctx, map[string]any{
+	event := map[string]any{
 		"_cloud_event":      "failed_job",
 		"id":                queue.NewID(),
 		"queue":             j.queue,
@@ -219,7 +220,12 @@ func (j *cloudJob) Fail(ctx context.Context, err error) (bool, error) {
 		"exception_preview": truncate(preview, 1001),
 		"job_name":          stored.Job,
 		"exception":         described,
-	})
+	}
+	// The failure's report on Laravel Cloud's exceptions page has this ID...
+	if id := cloud.ReportID(ctx); id != "" {
+		event["exception_id"] = id
+	}
+	j.driver.events.emit(ctx, event)
 	j.finished(ctx, "failed", failedAt)
 
 	return true, nil

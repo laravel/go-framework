@@ -94,6 +94,7 @@ func TestDefault(t *testing.T) {
 			"cache":   {URL: "redis://127.0.0.1:6379", DB: 1},
 		}},
 		Tracing: config.Tracing{Sampler: "parentbased_always_on", SamplerRatio: 1},
+		Cloud:   config.LaravelCloud{Socket: "unix:///tmp/cloud-init.sock"},
 	}
 
 	if diff := cmp.Diff(want, config.Default(), cmp.AllowUnexported(lottery.Lottery{})); diff != "" {
@@ -214,6 +215,8 @@ func TestFromEnv(t *testing.T) {
 		"SQS_OVERFLOW_ENABLED":         "true",
 		"CLOUD_QUEUE_OVERFLOW_ENABLED": "true",
 		"LARAVEL_CLOUD_LOG_SOCKET":     "unix:///run/cloud-events.sock",
+		"LARAVEL_CLOUD_EXCEPTIONS":     `{"capture_request_payload":true,"redact_headers":["X-Api-Key"]}`,
+		"LARAVEL_CLOUD_COMMAND_UUID":   "comm-0197d1b0-7e5c-7a1f-9c43-2b6f0e8d4a11",
 		"LARAVEL_CLOUD_MANAGED_QUEUES_CONFIG": `{"driver":"cloud","connection":{"driver":"sqs","region":"us-east-2",
 			"prefix":"https://sqs.us-east-2.amazonaws.com/1234567","suffix":"-env-8280","queue":"default"},
 			"queues":{"default":{},"emails":{}},"agent":{"enabled":true}}`,
@@ -342,6 +345,18 @@ func TestFromEnv(t *testing.T) {
 			"cache":   {URL: "rediss://app:secret@redis.internal:6380", DB: 4},
 		}},
 		Tracing: config.Tracing{Sampler: "parentbased_always_on", SamplerRatio: 1},
+		Cloud: config.LaravelCloud{
+			Socket: "unix:///run/cloud-events.sock",
+			// Laravel Cloud's JSON replaces only the defaults it names...
+			Exceptions: &config.CloudExceptions{
+				Stop:                       true,
+				CaptureRequestPayload:      true,
+				RedactRequestPayloadFields: []string{"_token", "password", "password_confirmation", "current_password"},
+				RedactHeaders:              []string{"X-Api-Key"},
+				RedactCommandInputFields:   []string{"token", "password", "key", "secret"},
+			},
+			CommandUUID: "comm-0197d1b0-7e5c-7a1f-9c43-2b6f0e8d4a11",
+		},
 	}
 
 	if diff := cmp.Diff(want, config.FromEnv(env), cmp.AllowUnexported(lottery.Lottery{})); diff != "" {
@@ -382,7 +397,7 @@ func TestInvalidSettingsKeepTheirDefaultsAndAreAllReported(t *testing.T) {
 		`config: SESSION_LIFETIME is set to "-5", which isn't a whole number of zero or more`,
 		`config: SESSION_SAME_SITE is set to "loose", which isn't lax, strict, or none`,
 		`config: LOG_LEVEL is set to "verbose", which isn't a log level`,
-		`config: LOG_CHANNEL is set to "stderr,slack", which isn't a list of the log channels stderr, stdout, and daily`,
+		`config: LOG_CHANNEL is set to "stderr,slack", which isn't a list of the log channels stderr, stdout, daily, and laravel-cloud-socket`,
 		`config: BCRYPT_ROUNDS is set to "40", which isn't a whole number from 4 to 31`,
 	} {
 		if !strings.Contains(err.Error(), want) {

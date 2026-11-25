@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/laravel/go-framework/internal/cloud"
 	"github.com/laravel/go-framework/internal/scope"
 	"github.com/laravel/go-framework/internal/values"
 )
@@ -150,10 +151,13 @@ func (r *run) attempt(ctx context.Context, task *Task) (failed bool) {
 		ctx = unit(ctx)
 	}
 	ctx = values.WithEntry(ctx, slog.String("task", task.name))
-	logger := r.schedule.config.Logger
 	info := task.info()
+	ctx = cloud.WithTask(ctx, cloud.Task{
+		StartedAt: time.Now(), Name: info.Name, Cron: info.Expression, Timezone: info.Timezone,
+		RepeatSeconds: int(info.Repeat / time.Second), WithoutOverlapping: task.overlapFor > 0, OnOneServer: info.OnOneRunner,
+	})
 	fail := func(result Result) bool {
-		logger.ErrorContext(ctx, result.Err.Error())
+		r.reportFailure(ctx, result.Err)
 		r.emit(ctx, TaskFailed{Result: result})
 		if r.report != nil {
 			r.report(result)
@@ -184,6 +188,24 @@ func (r *run) attempt(ctx context.Context, task *Task) (failed bool) {
 	}
 
 	return failed
+}
+
+// reportFailure reports a task's error to the application that ctx carries,
+// which logs it, sends it to Laravel Cloud, and passes it to its
+// Errors.Report hook. A command or program that exited with a status other
+// than 0 is only logged, as is every error when ctx carries no application.
+func (r *run) reportFailure(ctx context.Context, err error) {
+	app, ok := scope.Find[interface {
+		ReportFailure(ctx context.Context, err error, attrs ...any)
+	}](ctx)
+	if _, exited := errors.AsType[*ExitError](err); exited || !ok {
+		r.schedule.config.Logger.ErrorContext(ctx, err.Error())
+		return
+	}
+	if panicked, isPanic := errors.AsType[*PanicError](err); isPanic {
+		ctx = cloud.WithStack(ctx, panicked.Stack)
+	}
+	app.ReportFailure(ctx, err)
 }
 
 // admit checks the task's constraints and takes its locks. release
@@ -337,9 +359,15 @@ func (t *Task) perform(ctx context.Context, config Config) (int, error) {
 		return -1, err
 	}
 	var w io.Writer
-	if output != nil {
+	switch {
+	case output != nil:
 		defer output.Close()
 		w = output
+	case config.Output != nil:
+		if fallback := config.Output(); fallback != nil {
+			defer fallback.Close()
+			w = fallback
+		}
 	}
 
 	if t.kind == runCommand {
@@ -361,8 +389,8 @@ func (t *Task) perform(ctx context.Context, config Config) (int, error) {
 		cmd = exec.Command("sh", "-c", t.command)
 	}
 	cmd.Dir = config.BasePath
-	if output != nil {
-		cmd.Stdout, cmd.Stderr = output, output
+	if w != nil {
+		cmd.Stdout, cmd.Stderr = w, w
 	}
 	err = cmd.Run()
 	if exit, ok := errors.AsType[*exec.ExitError](err); ok {

@@ -428,7 +428,7 @@ The sections below define each of these functions in the `bootstrap` package.
 <a name="reporting-errors"></a>
 ### Reporting errors
 
-Laravel logs every server failure automatically, at the `error` level. To also send failures to an external service, set the `Report` function. Laravel calls it with each reported error and the context it was reported in. During a request, the context is the `*web.Request` itself, so you may read the request's route. An error that `laravel.Report` reports from a job or a command has no request, and neither does the error a [command](console.md#exit-status) fails with, which Laravel reports too:
+Laravel logs every server failure automatically, at the `error` level. To also send failures to an external service, set the `Report` function. Laravel calls it with each reported error and the context it was reported in. During a request, the context is the `*web.Request` itself, so you may read the request's route. An error that `laravel.Report` reports from a job or a command has no request, and neither does the error that a [command](console.md#exit-status), a [queued job](queues.md), or a [scheduled task](scheduling.md) fails with, which Laravel reports too:
 
 ```go
 func reportError(ctx context.Context, err error) {

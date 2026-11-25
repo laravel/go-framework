@@ -21,6 +21,8 @@ import (
 	"github.com/laravel/go-framework/config"
 	"github.com/laravel/go-framework/console"
 	"github.com/laravel/go-framework/db"
+	"github.com/laravel/go-framework/internal/cloud"
+	"github.com/laravel/go-framework/internal/scope"
 	"github.com/laravel/go-framework/internal/terminal"
 	"github.com/laravel/go-framework/internal/values"
 	"github.com/laravel/go-framework/web"
@@ -191,6 +193,14 @@ func (a *App) call(ctx context.Context, program string, args []string, c *consol
 		ctx = values.WithEntry(ctx, slog.String("command", command.Name()))
 	}
 	started := time.Now()
+	if exceptions := a.Config().Cloud.Exceptions; exceptions != nil {
+		var options []cloud.Option
+		flags.Visit(func(f *flag.Flag) {
+			switched, ok := f.Value.(interface{ IsBoolFlag() bool })
+			options = append(options, cloud.Option{Name: f.Name, Value: f.Value.String(), Switch: ok && switched.IsBoolFlag()})
+		})
+		ctx = cloud.WithCommand(ctx, cloud.Command{StartedAt: started, Name: command.Name(), Line: cloud.CommandLine(exceptions, command.Name(), options, rest)})
+	}
 	ctx, span := a.startCommandSpan(ctx, command)
 	// A panic becomes a *web.PanicError, so it's reported and exits with
 	// status 1, as a returned error does.
@@ -218,7 +228,9 @@ func (a *App) finishCommand(ctx context.Context, err error, started time.Time) {
 	_, chose := errors.AsType[*console.ExitError](err)
 	stopped := ctx.Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded))
 	if err != nil && !chose && !stopped {
-		Report(context.WithValue(ctx, printedKey{}, true), err)
+		scope.Get[interface {
+			ReportFailure(ctx context.Context, err error, attrs ...any)
+		}](ctx, "laravel.App.Call").ReportFailure(context.WithValue(ctx, printedKey{}, true), err)
 	}
 
 	a.kernel.Logger.DebugContext(ctx, "command finished",
