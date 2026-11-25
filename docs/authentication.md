@@ -144,7 +144,7 @@ Then register the type in `bootstrap/app.go` with your user type as the type par
 Users: []laravel.UserProvider{laravel.Users[models.User](models.Users{})},
 ```
 
-Laravel then uses your type on every route: logins through `auth.Session`, routes that a [request guard](#authenticating-requests-without-a-session) protects, [password resets](passwords.md), and [email verification](verification.md). A suspended user who was logged in is logged out on their next request. If your application has more than one user type, such as customers and staff, add one entry for each type that needs custom queries. Laravel refuses to start when two entries name the same type.
+Laravel then uses your type on every route: logins through `auth.Session`, routes authenticated by a [request guard](#authenticating-requests-without-a-session), [password resets](passwords.md), and [email verification](verification.md). A suspended user who was logged in is logged out on their next request. If your application has more than one user type, such as customers and staff, add one entry for each type that needs custom queries. Laravel refuses to start when two entries name the same type.
 
 <a name="naming-pages"></a>
 ### Naming pages
