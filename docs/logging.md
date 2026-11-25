@@ -262,7 +262,7 @@ GET     /users/7  200  1.5ms
 
 If you'd like to hide the request lines, raise `LOG_LEVEL` to `warning`. You'll still see every reported error.
 
-Request lines log at `info` only while `APP_ENV` is `local`. In production, your hosting platform's access logs already record each request, so Laravel logs these lines at `debug` to avoid writing every request twice. If nothing in front of your application keeps access logs, you may turn the lines back on:
+Request lines log at `info` only while `APP_ENV` is `local`. In production, your hosting platform's access logs typically already record each request, so Laravel logs these lines at `debug` to avoid writing every request twice. If nothing in front of your application keeps access logs, you may turn the lines back on:
 
 ```ini
 LOG_LEVEL=info,web=debug
