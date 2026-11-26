@@ -18,6 +18,7 @@ import (
 
 	"go.laravel.com/internal/scope"
 	"go.laravel.com/internal/telemetry"
+	"go.laravel.com/internal/values"
 )
 
 const (
@@ -317,7 +318,7 @@ func (r *Run) step(name string, recorded Entry, found bool, work func(ctx contex
 			wakeAt = r.now().Add(retry.after)
 		}
 	}
-	r.logger.WarnContext(r, "a workflow step failed and will be tried again", "run", string(r.id), "workflow", r.workflow, "step", name, "try", entry.Tries, "error", entry.Error)
+	r.logger.WarnContext(r, "a workflow step failed and will be tried again", "step", name, "attempt", entry.Tries, "error", entry.Error)
 	entry.Status, entry.WakeAt = Pending, wakeAt
 	if err := r.record(entry); err != nil {
 		return "", err
@@ -337,13 +338,18 @@ func backoffAfter(backoff []time.Duration, tries int) time.Duration {
 	return backoff[min(max(tries-1, 0), len(backoff)-1)]
 }
 
+// errStepTimeout marks a step context canceled by its own Timeout option,
+// distinguishing it from a parent context deadline.
+var errStepTimeout = errors.New("workflow: step timeout")
+
 // attempt tries a step's work once, within its timeout, and returns its
 // value as JSON. A panic in the work counts as a failed try.
 func (r *Run) attempt(name string, number int, timeout time.Duration, work func(ctx context.Context) (any, error)) (output string, err error) {
-	ctx := context.WithValue(r.Context, attemptKey{}, Attempt{Key: string(r.id) + ":" + name, Step: name, Number: number})
+	ctx := values.WithEntry(r.Context, slog.String("step", name), slog.Int("attempt", number))
+	ctx = context.WithValue(ctx, attemptKey{}, Attempt{Key: string(r.id) + ":" + name, Step: name, Number: number})
 	var cancel context.CancelFunc
 	if timeout > 0 {
-		ctx, cancel = context.WithTimeout(ctx, timeout)
+		ctx, cancel = context.WithTimeoutCause(ctx, timeout, errStepTimeout)
 	} else {
 		ctx, cancel = context.WithCancel(ctx)
 	}
@@ -354,7 +360,7 @@ func (r *Run) attempt(name string, number int, timeout time.Duration, work func(
 			attribute.String("workflow.run", string(r.id)),
 			attribute.String("workflow.name", r.workflow),
 			attribute.String("workflow.step", name),
-			attribute.Int("workflow.try", number),
+			attribute.Int("workflow.attempt", number),
 		))
 		defer func() { telemetry.End(span, err) }()
 	}
@@ -394,6 +400,9 @@ func (r *Run) attempt(name string, number int, timeout time.Duration, work func(
 		return "", fmt.Errorf("the step ran longer than its timeout of %s", timeout)
 	}
 	if res.err != nil {
+		if timeout > 0 && errors.Is(context.Cause(ctx), errStepTimeout) && (errors.Is(res.err, context.DeadlineExceeded) || errors.Is(res.err, errStepTimeout)) {
+			return "", fmt.Errorf("the step ran longer than its timeout of %s", timeout)
+		}
 		return "", res.err
 	}
 
