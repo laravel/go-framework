@@ -72,6 +72,7 @@ func TestExpressionsFindTheirNextMinute(t *testing.T) {
 		{"0 0 29 2 *", "2026-03-01 00:00 UTC", time.UTC, "2028-02-29 00:00 UTC"},
 		{"0 8 * * *", "2026-10-05 13:45 UTC", chicago, "2026-10-06 13:00 UTC"}, // CDT
 		{"0 8 * * *", "2026-12-05 13:45 UTC", chicago, "2026-12-05 14:00 UTC"}, // CST
+		{"30 1 * * *", "2026-11-01 07:15 UTC", chicago, "2026-11-01 07:30 UTC"},
 		// 02:30 doesn't exist on the day clocks spring forward.
 		{"30 2 * * *", "2027-03-14 00:00 CST", chicago, "2027-03-15 07:30 UTC"},
 	}

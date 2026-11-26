@@ -936,6 +936,19 @@ func TestAStartInATransactionWaitsForTheCommit(t *testing.T) {
 		if err != nil || !found || info.Status != workflow.Waiting {
 			t.Errorf("the committed run is %+v, %v, %v, want waiting", info, found, err)
 		}
+
+		fake := workflowtest.New(client)
+		if err := db.Transaction(ctx, func(ctx context.Context) error {
+			started, err := workflow.StartOnce(ctx, "users.2", signupFlow{})
+			if started.Outcome != workflow.StartedOnCommit {
+				t.Errorf("faked StartOnce returned %q, want StartedOnCommit", started.Outcome)
+			}
+			fake.AssertNothingStarted()
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		fake.AssertStartedTimes[signupFlow](1)
 	})
 }
 
