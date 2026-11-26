@@ -414,6 +414,22 @@ func TestLoggingInGivesTheSessionANewID(t *testing.T) {
 	}
 }
 
+type failingRememberUsers struct{ auth.ModelUsers[User] }
+
+func (failingRememberUsers) UpdateRememberToken(context.Context, *User, string) error {
+	return errors.New("cannot save remember token")
+}
+
+func TestRememberTokenWriteFailureLeavesTheGuestSignedOut(t *testing.T) {
+	app := options()
+	app.Users = []laravel.UserProvider{laravel.Users[User](failingRememberUsers{})}
+	client := laraveltest.New(t, app, laraveltest.RefreshDatabase)
+	createUser(t, client, "Taylor", "taylor@laravel.com", "secret")
+
+	client.Post("/login", url.Values{"email": {"taylor@laravel.com"}, "password": {"secret"}, "remember": {"1"}}).AssertStatus(http.StatusInternalServerError)
+	client.Get("/whoami").AssertOK().AssertSee("guest")
+}
+
 func TestRememberedUsersLogInAgainAfterTheirSessionEnds(t *testing.T) {
 	client, _ := newClient(t)
 	createUser(t, client, "Taylor", "taylor@laravel.com", "secret")
