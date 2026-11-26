@@ -381,12 +381,13 @@ func New(options Options) (*App, error) {
 	connections, connectionsErr := openConnections(cfg, logger, options.Drivers, options.QueryListener)
 
 	cacheConn, cacheConnErr := storeConnection(conn, connections, "DB_CACHE_CONNECTION", cfg.Cache.Connection)
+	cacheLockConn, cacheLockConnErr := storeConnection(cacheConn, connections, "DB_CACHE_LOCK_CONNECTION", cfg.Cache.LockConnection)
 	redisConnections := redis.New(cfg.Redis)
 	cacheStores := map[string]cache.Store{}
 	maps.Copy(cacheStores, packages.cacheStores)
 	maps.Copy(cacheStores, options.CacheStores)
-	appCache, cacheErr := cacheStore(cfg, cacheConn, redisConnections, cacheStores, options.Cache)
-	namedCache := namedCaches(cfg, cacheConn, redisConnections, cacheStores, appCache)
+	appCache, cacheErr := cacheStore(cfg, cacheConn, cacheLockConn, redisConnections, cacheStores, options.Cache)
+	namedCache := namedCaches(cfg, cacheConn, cacheLockConn, redisConnections, cacheStores, appCache)
 	sessionConn, sessionConnErr := storeConnection(conn, connections, "SESSION_CONNECTION", cfg.Session.Connection)
 	sessionStores := map[string]session.Store{}
 	maps.Copy(sessionStores, packages.sessionStores)
@@ -459,6 +460,7 @@ func New(options Options) (*App, error) {
 		dbErr,
 		connectionsErr,
 		cacheConnErr,
+		cacheLockConnErr,
 		cacheErr,
 		sessionConnErr,
 		sessionsErr,

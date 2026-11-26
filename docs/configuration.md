@@ -83,6 +83,8 @@ Each part of the framework has a section of `config.Config`, and each of its fie
 | `Session.Driver` | `SESSION_DRIVER` | `cookie` | Where [session](session.md#configuration) data is kept. |
 | `Session.Lifetime` | `SESSION_LIFETIME` | `120` minutes | How long an idle session lasts. |
 | `Cache.Store` | `CACHE_STORE` | `memory` | Where the [cache](cache.md#configuration) keeps its values. |
+| `Cache.Connection` | `DB_CACHE_CONNECTION` | The default database | The [`database` cache store](cache.md#the-database-store)'s connection, one of [`cfg.Database.Connections`](database.md#using-more-than-one-database). |
+| `Cache.LockConnection` | `DB_CACHE_LOCK_CONNECTION` | `Cache.Connection` | The connection for the `database` cache store's [locks](cache.md#atomic-locks). |
 | `Filesystems.Default` | `FILESYSTEM_DISK` | `local` | The default [storage disk](filesystem.md#configuration). |
 | `Log.Level` | `LOG_LEVEL` | `info` | The lowest [log level](logging.md#log-levels) that Laravel writes. |
 | `Log.Channels` | `LOG_CHANNEL` | `stderr` | Where Laravel writes [log lines](logging.md#channels): `stderr`, `stdout`, `daily`, or a comma-separated list of them. |

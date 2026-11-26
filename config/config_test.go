@@ -135,6 +135,7 @@ func TestFromEnv(t *testing.T) {
 		"CACHE_STORE":                  "Database",
 		"DB_CACHE_CONNECTION":          "cache",
 		"DB_CACHE_TABLE":               "app_cache",
+		"DB_CACHE_LOCK_CONNECTION":     "locks",
 		"DB_CACHE_LOCK_TABLE":          "app_cache_locks",
 		"LOG_LEVEL":                    "warning",
 		"LOG_FORMAT":                   "JSON",
@@ -249,7 +250,7 @@ func TestFromEnv(t *testing.T) {
 		},
 		Database: config.Database{URL: "postgres://orders@db.internal/orders", MaxConnections: 25, TimePrecision: time.Millisecond},
 		Cache: config.Cache{
-			Store: "database", Connection: "cache", Prefix: "caf_orders_eu_cache_", Table: "app_cache", LockTable: "app_cache_locks",
+			Store: "database", Connection: "cache", Prefix: "caf_orders_eu_cache_", Table: "app_cache", LockConnection: "locks", LockTable: "app_cache_locks",
 			RedisConnection: "values", RedisLockConnection: "locks", FailoverStores: []string{"redis", "database"},
 		},
 		Log: config.Log{

@@ -78,6 +78,10 @@ type Cache struct {
 	// Table names the database table for cached values, read from
 	// DB_CACHE_TABLE.
 	Table string
+	// LockConnection names the database connection in [Database.Connections]
+	// for the database cache store's locks, read from
+	// DB_CACHE_LOCK_CONNECTION. When empty, locks use [Cache.Connection].
+	LockConnection string
 	// LockTable names the database table for cache locks, read from
 	// DB_CACHE_LOCK_TABLE.
 	LockTable string
@@ -305,11 +309,12 @@ func FromEnv(env *Env) *Config {
 		},
 		Database: databaseFromEnv(env),
 		Cache: Cache{
-			Store:      strings.ToLower(env.String("CACHE_STORE", "memory")),
-			Connection: env.String("DB_CACHE_CONNECTION", ""),
-			Prefix:     env.String("CACHE_PREFIX", slug(name)+"_cache_"),
-			Table:      env.String("DB_CACHE_TABLE", "cache"),
-			LockTable:  env.String("DB_CACHE_LOCK_TABLE", "cache_locks"),
+			Store:          strings.ToLower(env.String("CACHE_STORE", "memory")),
+			Connection:     env.String("DB_CACHE_CONNECTION", ""),
+			Prefix:         env.String("CACHE_PREFIX", slug(name)+"_cache_"),
+			Table:          env.String("DB_CACHE_TABLE", "cache"),
+			LockConnection: env.String("DB_CACHE_LOCK_CONNECTION", ""),
+			LockTable:      env.String("DB_CACHE_LOCK_TABLE", "cache_locks"),
 
 			RedisConnection:     env.String("REDIS_CACHE_CONNECTION", "cache"),
 			RedisLockConnection: env.String("REDIS_CACHE_LOCK_CONNECTION", "default"),

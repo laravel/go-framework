@@ -277,7 +277,7 @@ func databaseStore(t *testing.T, url string) cache.Store {
 		}
 	}
 
-	return cache.NewDatabaseStore(conn, "ratetest_cache", "ratetest_locks")
+	return cache.NewDatabaseStore(conn, "ratetest_cache", conn, "ratetest_locks")
 }
 
 func TestOnReportsTheWaitAsAFieldError(t *testing.T) {
