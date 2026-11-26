@@ -12,7 +12,6 @@ import (
 	"go.laravel.com/mail"
 	"go.laravel.com/mail/resend"
 	"go.laravel.com/mail/ses"
-	"go.laravel.com/mail/smtp"
 	"go.laravel.com/queue"
 	"go.laravel.com/storage"
 )
@@ -24,14 +23,6 @@ func newMailer(cfg *config.Config, logger *slog.Logger, disks *storage.Disk, app
 		"log":    mail.LogTransport{Logger: logger},
 		"resend": &resend.Transport{Key: cfg.Mail.Resend.Key},
 		"ses":    ses.New(cfg.Mail.SES),
-		"smtp": &smtp.Transport{
-			Scheme:      cfg.Mail.SMTP.Scheme,
-			Host:        cfg.Mail.SMTP.Host,
-			Port:        cfg.Mail.SMTP.Port,
-			Username:    cfg.Mail.SMTP.Username,
-			Password:    cfg.Mail.SMTP.Password,
-			LocalDomain: cfg.Mail.SMTP.LocalDomain,
-		},
 	}
 	maps.Copy(transports, packages)
 	maps.Copy(transports, options.Mailers)

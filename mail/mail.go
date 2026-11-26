@@ -1,5 +1,5 @@
 // Package mail renders and sends transactional email through configured
-// transports such as Resend, Amazon SES, SMTP, failover, or the local
+// transports such as Resend, Amazon SES, failover, or the local
 // [LogTransport].
 //
 // Define each email type by implementing [Mailable] with a Build method that
@@ -64,8 +64,7 @@ type Options struct {
 	// Config supplies the application's mail settings, including the default
 	// mailer name, default sender address, and failover order.
 	Config *config.Config
-	// Transports maps mailer names (such as "resend", "ses", "smtp", and
-	// "log") to their [Transport] implementations.
+	// Transports maps mailer names (such as "resend", "ses", and "log") to their [Transport] implementations.
 	Transports map[string]Transport
 	// Views renders HTML and text email templates. Nil causes messages with a
 	// View or TextView to return an error during render.

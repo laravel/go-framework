@@ -214,7 +214,7 @@ type Options struct {
 	// FEATURE_STORE.
 	FeatureStore feature.Store
 	// Mailers registers custom mail transports by name. MAIL_MAILER can select
-	// them, and a mailer using a built-in name such as smtp replaces the
+	// them, and a mailer using a built-in name such as ses replaces the
 	// built-in mailer.
 	Mailers map[string]mail.Transport
 	// SlackActions registers a zero value of each [slack.Action] type handled
