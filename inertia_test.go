@@ -504,6 +504,10 @@ func TestValidationErrorsReachThePageThatSentTheForm(t *testing.T) {
 func TestErrorsRenderAsTheErrorPage(t *testing.T) {
 	routes := func(route *routing.Router, _ *config.Config) {
 		route.Get("/forbidden", func(*web.Request) *web.Response { return web.Abort(http.StatusForbidden) })
+		route.Get("/edit", func(*web.Request) *web.Response {
+			return web.Abortf(http.StatusForbidden, "Only the author may edit it.")
+		})
+		route.Get("/upgrade", func(*web.Request) *web.Response { return web.Abortf(http.StatusPaymentRequired, "Upgrade your plan.") })
 		route.Get("/broken", func(*web.Request) *web.Response { return web.Fail(errors.New("the disk is full")) })
 		route.Post("/checkout", func(*web.Request) *web.Response { return web.Fail(cardDeclined{code: "insufficient_funds"}) })
 		route.Fallback(func(*web.Request) *web.Response { return web.Abort(http.StatusNotFound) })
@@ -514,6 +518,11 @@ func TestErrorsRenderAsTheErrorPage(t *testing.T) {
 		AssertProp("exception", map[string]any{"status": 404, "message": "Not Found"})
 	visit(client).Get("/forbidden").AssertForbidden().AssertHeader("X-Inertia", "true").AssertProp("exception.status", 403)
 	client.WithHeader("Accept", "application/json").Get("/forbidden").AssertForbidden().AssertJSONPath("message", "Forbidden")
+	// The page shows the status's reason phrase, except a 403's message.
+	visit(client).Get("/upgrade").AssertStatus(http.StatusPaymentRequired).
+		AssertProp("exception", map[string]any{"status": 402, "message": "Payment Required"})
+	visit(client).Get("/edit").AssertForbidden().
+		AssertProp("exception", map[string]any{"status": 403, "message": "Only the author may edit it."})
 
 	// An error that renders its own page keeps it.
 	client.Post("/checkout", nil).AssertStatus(http.StatusPaymentRequired).

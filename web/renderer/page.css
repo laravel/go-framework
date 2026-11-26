@@ -9,6 +9,16 @@
     color: #1c1917;
     text-align: left;
 }
+.laravel-error .center {
+    min-height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 1rem;
+    color: #78716c;
+    font-size: 1.1rem;
+}
+.laravel-error .center strong { color: #1c1917; padding-right: 1rem; border-right: 1px solid #d6d3d1; }
 
 .laravel-error.debug { background: #fafafa; color: #171717; line-height: 1.5; }
 .laravel-error.debug .header-section { padding-top: 0; padding-bottom: 0; }
@@ -52,6 +62,7 @@
 }
 @media (prefers-color-scheme: dark) {
     .laravel-error { background: #0c0a09; color: #e7e5e4; }
+    .laravel-error .center strong { color: #fafaf9; }
     .laravel-error.debug { background: #171717; color: #fff; }
     .laravel-error.debug .source-line:nth-child(even) { background: #ffffff05; }
     .laravel-error.debug .source-line[aria-current] { background: #881337; }

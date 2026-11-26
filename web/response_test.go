@@ -30,7 +30,7 @@ func TestHeadersAndCookiesChainedOntoAnErrorAreSent(t *testing.T) {
 	})
 
 	c.Get("/").AssertStatus(http.StatusServiceUnavailable).AssertHeader("Retry-After", "60").AssertCookieExpired("import")
-	c.GetJSON("/").AssertStatus(http.StatusServiceUnavailable).AssertHeader("Retry-After", "60").AssertJSON(map[string]any{"message": "Server Error"})
+	c.GetJSON("/").AssertStatus(http.StatusServiceUnavailable).AssertHeader("Retry-After", "60").AssertJSON(map[string]any{"message": "Service Unavailable"})
 }
 
 func TestStreamedDownloadsAndKeyedJSONStreams(t *testing.T) {

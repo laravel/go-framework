@@ -16,6 +16,7 @@ import (
 
 	"go.laravel.com/config"
 	"go.laravel.com/internal/dot"
+	"go.laravel.com/internal/reason"
 	"go.laravel.com/validation"
 )
 
@@ -139,10 +140,10 @@ func Errorf(status int, format string, args ...any) error {
 // see only Message or the standard status text.
 func (e *Error) Error() string {
 	if e.Message == "" && e.Err != nil {
-		return statusText(e.Status) + ": " + e.Err.Error()
+		return reason.Phrase(e.Status) + ": " + e.Err.Error()
 	}
 
-	return cmp.Or(e.Message, statusText(e.Status))
+	return cmp.Or(e.Message, reason.Phrase(e.Status))
 }
 
 // Unwrap returns the underlying cause e.Err.
@@ -291,17 +292,6 @@ func statusSource(err error) (int, error) {
 	return http.StatusInternalServerError, nil
 }
 
-func statusText(status int) string {
-	switch status {
-	case 419:
-		return "Page Expired"
-	case http.StatusInternalServerError:
-		return "Server Error"
-	}
-
-	return cmp.Or(http.StatusText(status), "Error")
-}
-
 // statusClientClosed is the status the request log shows for a visitor who
 // left before the response was ready. It is nginx's, and no client reads it.
 const statusClientClosed = 499
@@ -428,6 +418,7 @@ func (k *Kernel) errorResponse(r *Request, err error, caller uintptr) *Response 
 	case detail != nil:
 		res = HTML(k.debugErrorPage(r, err, detail, status, message, caller))
 	default:
+		message = reason.Page(status, message)
 		if res = k.errorView(r, status, message); res == nil {
 			res = HTML(errorPage(status, message))
 		}
@@ -471,22 +462,31 @@ func (r *Request) flashInput(input map[string]any) {
 // PublicMessage returns the visitor-facing message for err: the message from
 // the error in err's chain that chose its HTTP status, stripping outer
 // wrapping context (so a 404 wrapped with "loading post 7: %w" yields "Not
-// Found"). Outside debug mode, server errors return "Server Error" and
-// [sql.ErrNoRows] returns "Not Found" to avoid exposing internal details. In
-// debug mode, unannotated server errors return err.Error().
+// Found").
+//
+// Outside debug mode, internal details stay hidden: a server error returns
+// "Server Error", and [sql.ErrNoRows] returns "Not Found". A server error you
+// chose for the visitor, an [*Error] without a cause such as one from [Abort]
+// or [Abortf], still returns its message. In debug mode, unannotated server
+// errors return err.Error().
+//
+// JSON error responses show this message. HTML error pages show the status's
+// reason phrase, such as "Not Found", except a 403's page, which shows this
+// message.
 func PublicMessage(r *Request, err error) string {
 	status, source := statusSource(err)
 	debug := config.From(r).App.Debug
+	withStatus, abort := source.(*Error)
 	switch {
-	case status >= 500 && !debug:
+	case status >= 500 && !debug && !(abort && withStatus.Err == nil):
 		return "Server Error"
 	case source == nil:
 		return err.Error()
 	case errors.Is(source, sql.ErrNoRows) && !debug:
-		return statusText(http.StatusNotFound)
+		return reason.Phrase(http.StatusNotFound)
 	}
-	if withStatus, ok := source.(*Error); ok {
-		return cmp.Or(withStatus.Message, statusText(withStatus.Status))
+	if abort {
+		return cmp.Or(withStatus.Message, reason.Phrase(withStatus.Status))
 	}
 
 	return source.Error()
@@ -539,43 +539,19 @@ func errorJSON(err error, message string, detail *errorDetail) map[string]any {
 	return body
 }
 
-var errorTemplate = template.Must(template.New("error").Parse(`<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{{.Title}}</title>
-<style>
-body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; font-family: ui-sans-serif, system-ui, sans-serif; color: #6b7280; background: #f9fafb; }
-main { max-width: 60rem; padding: 2rem; }
-h1 { display: flex; gap: 1rem; margin: 0; font-size: 1.125rem; font-weight: 400; letter-spacing: .05em; text-transform: uppercase; }
-h1 span + span { padding-left: 1rem; border-left: 1px solid #9ca3af; }
-p { color: #111827; }
-@media (prefers-color-scheme: dark) { body { color: #9ca3af; background: #111827; } p { color: #f3f4f6; } }
-</style>
-</head>
-<body>
-<main>
-<h1><span>{{.Status}}</span><span>{{.Title}}</span></h1>
-{{if .Detail}}<p>{{.Detail}}</p>{{end}}
-</main>
-</body>
-</html>
-`))
+var errorTemplate = template.Must(template.New("error").Parse(`<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{.Status}} {{.Reason}}</title><style>body{margin:0}{{.Style}}</style></head><body><div class="laravel-error"><div class="center"><strong>{{.Status}}</strong><span>{{.Message}}</span></div></div></body></html>`))
 
+// errorPage returns the built-in page for status, which shows message.
 func errorPage(status int, message string) string {
 	page := struct {
-		Status        int
-		Title, Detail string
-	}{Status: status, Title: statusText(status)}
-
-	if message != page.Title {
-		page.Detail = message
-	}
+		Status          int
+		Reason, Message string
+		Style           template.CSS
+	}{status, reason.Phrase(status), message, template.CSS(errorStyle)}
 
 	var html strings.Builder
 	if err := errorTemplate.Execute(&html, page); err != nil {
-		return statusText(status)
+		return reason.Phrase(status)
 	}
 
 	return html.String()

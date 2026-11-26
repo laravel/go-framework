@@ -842,7 +842,7 @@ m.Web.Append(inertia.Middleware{
 })
 ```
 
-Your `Error` component in `resources/js/pages/Error.tsx` receives an `exception` prop holding the error's `status` and `message`, such as `{"status": 404, "message": "Not Found"}`, along with your shared props. Requests that expect JSON still receive JSON, and server errors in [debug mode](errors.md#debug-mode) still display the debug page.
+Your `Error` component in `resources/js/pages/Error.tsx` receives your shared props and an `exception` prop holding the error's `status` and the `message` to show, such as `{"status": 404, "message": "Not Found"}`. The message is the status's reason phrase, except on a `403`, where it's the error's message, such as a policy's denial. Requests that expect JSON still receive JSON, and server errors in [debug mode](errors.md#debug-mode) still display the debug page.
 
 On routes that run `inertia.Middleware`, this component replaces your HTML [error views](errors.md#error-pages). Because an unmatched URL doesn't run route middleware, new applications end `routes/web.go` with a [fallback route](routing.md#fallback-routes) so `404` pages render through your Inertia `Error` component as well:
 

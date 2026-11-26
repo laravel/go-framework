@@ -400,7 +400,7 @@ func TestRequireFeatureKeepsRequestsWithoutTheFeatureOut(t *testing.T) {
 	})
 
 	client.WithHeader("X-User", "1").Get("/servers").AssertOK().AssertSee("servers")
-	client.WithHeader("X-User", "2").Get("/servers").AssertStatus(http.StatusBadRequest).AssertSee("The new_api feature isn&#39;t active.")
+	client.WithHeader("X-User", "2").GetJSON("/servers").AssertStatus(http.StatusBadRequest).AssertJSONPath("message", "The new_api feature isn't active.")
 	client.Get("/servers").AssertStatus(http.StatusBadRequest)
 	client.WithHeader("X-User", "2").Get("/billing").AssertRedirect("/upgrade")
 	client.Get("/maintenance").AssertStatus(http.StatusBadRequest)

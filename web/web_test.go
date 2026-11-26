@@ -475,12 +475,15 @@ func TestClientErrorsAreShownAndNotReported(t *testing.T) {
 	})
 	k.Errors.Report = func(_ context.Context, err error) { t.Errorf("reported %v", err) }
 
-	webtest.New(t, k).Get("/").
+	c := webtest.New(t, k)
+	c.GetJSON("/").AssertStatus(http.StatusPaymentRequired).AssertJSON(map[string]any{"message": "Upgrade <now>."})
+	// A page shows the status's reason phrase.
+	c.Get("/").
 		AssertStatus(http.StatusPaymentRequired).
 		AssertHeader("Content-Type", "text/html; charset=utf-8").
 		AssertHeader("X-Plan", "free").
-		AssertSee("Payment Required").
-		AssertSee("Upgrade &lt;now&gt;.")
+		AssertSee("<title>402 Payment Required</title>").
+		AssertDontSee("Upgrade")
 }
 
 type teapot struct{}
@@ -498,8 +501,11 @@ func TestAnErrorChoosesItsStatusAndVisitorsSeeOnlyItsMessage(t *testing.T) {
 	})
 
 	c.GetJSON("/").AssertStatus(http.StatusTeapot).AssertJSON(map[string]any{"message": "short and stout"})
-	c.Get("/").AssertStatus(http.StatusTeapot).AssertSee("short and stout").AssertDontSee("order 7")
+	c.Get("/").AssertStatus(http.StatusTeapot).AssertSee("I'm a teapot").AssertDontSee("short and stout")
 	c.GetJSON("/forbidden").AssertForbidden().AssertJSON(map[string]any{"message": "Only the owner may delete it."})
+	// A 403's page shows the message, which can explain why access was
+	// refused.
+	c.Get("/forbidden").AssertForbidden().AssertSee("Only the owner may delete it.").AssertDontSee("tenant acme")
 }
 
 func TestErrorHooksRenderAndWrapResponses(t *testing.T) {
@@ -1064,24 +1070,24 @@ func TestBodyAndFieldLimits(t *testing.T) {
 	c.Post("/", url.Values{"a": {"1"}, "b": {"2"}}).AssertOK()
 	c.Post("/", url.Values{"a": {"1"}, "b": {"2"}, "c": {"3"}}).
 		AssertStatus(http.StatusRequestEntityTooLarge).
-		AssertJSON(map[string]any{"message": "The request may not have more than 2 fields."})
+		AssertJSON(map[string]any{"message": "The POST data is too large."})
 	c.Post("/", url.Values{"a": {strings.Repeat("x", 64)}}).
 		AssertStatus(http.StatusRequestEntityTooLarge).
-		AssertJSON(map[string]any{"message": "The request body may not be larger than 64 bytes."})
+		AssertJSON(map[string]any{"message": "The POST data is too large."})
 
 	// A multipart body is held to the larger upload limit.
 	c.Upload("/", nil, webtest.File{Field: "a", Name: "a.txt", Content: bytes.Repeat([]byte("x"), 1024)}).
 		AssertStatus(http.StatusRequestEntityTooLarge).
-		AssertJSON(map[string]any{"message": "The request body may not be larger than 1 KB."})
+		AssertJSON(map[string]any{"message": "The POST data is too large."})
 	c.Upload("/", nil, webtest.File{Field: "a", Name: "a.txt", Content: bytes.Repeat([]byte("x"), 512)}).AssertOK()
 	// A form's text fields share the body limit, since they are held in
 	// memory.
 	c.Upload("/", url.Values{"bio": {strings.Repeat("x", 65)}}).
 		AssertStatus(http.StatusRequestEntityTooLarge).
-		AssertJSON(map[string]any{"message": "The request body may not be larger than 64 bytes."})
+		AssertJSON(map[string]any{"message": "The POST data is too large."})
 	c.Upload("/", nil, webtest.File{Field: "a", Name: "a.txt"}, webtest.File{Field: "b", Name: "b.txt"}).
 		AssertStatus(http.StatusRequestEntityTooLarge).
-		AssertJSON(map[string]any{"message": "The request may not upload more than 1 file."})
+		AssertJSON(map[string]any{"message": "The POST data is too large."})
 }
 
 func TestUploadsAreSniffedAndRemovedAfterTheResponse(t *testing.T) {

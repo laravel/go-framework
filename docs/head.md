@@ -137,7 +137,7 @@ head.Merge(r, head.Head{Title: "Laravel News: Every update in one place", TitleT
 <a name="error-pages"></a>
 ### Error pages
 
-By default, every error page uses its status's text as its title, such as `Not Found · Laravel`. Since search engines shouldn't index error pages, and a `404` page benefits from a clearer description, give `head.Config` an `Errors` function. Laravel calls it with the response's status, and it returns the error page's metadata:
+By default, every error page uses its status's reason phrase as its title, such as `Not Found · Laravel`. Since search engines shouldn't index error pages, and a `404` page benefits from a clearer description, give `head.Config` an `Errors` function. Laravel calls it with the response's status, and it returns the error page's metadata:
 
 ```go
 Head: head.Config{
@@ -246,7 +246,7 @@ Laravel merges metadata from six layers, from lowest priority to highest:
 3. Metadata attached to route groups, followed by metadata attached directly to the route.
 4. Each `head.Merge` call made during the request, in the order called.
 5. The title a view passes to `head`, as in `{{head "Users"}}`.
-6. On error pages, the status's text as the title, followed by the metadata from the `Errors` function.
+6. On error pages, the status's reason phrase as the title, followed by the metadata from the `Errors` function.
 
 For each field, such as `Title` or `Description`, the highest layer that sets it takes precedence, while lower layers keep their other fields. So a route's description stays in place when a handler only sets the title. `Meta` entries and `Links` are combined, unless a higher layer sets the same `Meta` name, or a link with the same `Rel` and `Hreflang`. A page's `Images` replace those from the lower layers, so a post's photo isn't rendered alongside your site's default social image.
 

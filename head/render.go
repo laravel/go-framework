@@ -9,13 +9,13 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
-	"html"
 	"maps"
-	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
+
+	"go.laravel.com/internal/reason"
 )
 
 // Page describes the application and request URL context used when rendering
@@ -68,7 +68,7 @@ func Tags(ctx context.Context) ([]string, error) {
 
 	keyed := make([]string, len(tags))
 	for i, t := range tags {
-		keyed[i] = "<" + t.element + ` data-inertia="` + html.EscapeString(t.key) + `"` + t.rest
+		keyed[i] = "<" + t.element + ` data-inertia="` + escape(t.key) + `"` + t.rest
 	}
 
 	return keyed, nil
@@ -96,7 +96,7 @@ func (st *state) tags(above []Head) ([]tag, error) {
 	}
 	var failure Head
 	if status != 0 {
-		failure = Head{Title: http.StatusText(status)}
+		failure = Head{Title: reason.Phrase(status)}
 		if st.config.Errors != nil {
 			failure = overlay(failure, st.config.Errors(status))
 		}
@@ -121,7 +121,7 @@ func (st *state) tags(above []Head) ([]tag, error) {
 	}
 
 	b := builder{entries: h.Meta, root: page.Root}
-	b.add(tag{"title", "title", ">" + html.EscapeString(title) + "</title>"})
+	b.add(tag{"title", "title", ">" + escape(title) + "</title>"})
 	b.meta("description", h.Description)
 	if canonical != nil {
 		b.link(Link{Rel: "canonical", Href: canonical.href(page)}, "canonical")
@@ -279,7 +279,7 @@ func property(name string) bool {
 func attributes(pairs ...string) string {
 	var b strings.Builder
 	for i := 0; i < len(pairs); i += 2 {
-		b.WriteString(" " + pairs[i] + `="` + html.EscapeString(pairs[i+1]) + `"`)
+		b.WriteString(" " + pairs[i] + `="` + escape(pairs[i+1]) + `"`)
 	}
 
 	return b.String()
@@ -362,3 +362,7 @@ func empty(value any, path string) (string, string) {
 
 	return "", ""
 }
+
+// escape escapes text for the head's markup with the entities Laravel Classic
+// and Laravel Rust write, such as &#039; for an apostrophe.
+var escape = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;", "'", "&#039;").Replace

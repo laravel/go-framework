@@ -27,6 +27,7 @@ import (
 
 	"go.laravel.com/config"
 	"go.laravel.com/head"
+	"go.laravel.com/internal/reason"
 	"go.laravel.com/session"
 	"go.laravel.com/vite"
 	"go.laravel.com/web"
@@ -216,7 +217,7 @@ func (m Middleware) errorPage(r *web.Request, res *web.Response) *web.Response {
 	page := web.HTML("").WithStatus(res.Status)
 	// One nested prop leaves shared props named status or message, such as
 	// a flashed status, as they are.
-	props := Props{"exception": map[string]any{"status": res.Status, "message": web.PublicMessage(r, cause)}}
+	props := Props{"exception": map[string]any{"status": res.Status, "message": reason.Page(res.Status, web.PublicMessage(r, cause))}}
 	head.ErrorPage(r, res.Status)
 	if err := render(r, page, m.ErrorPage, props); err != nil {
 		r.Report(err)

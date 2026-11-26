@@ -362,11 +362,11 @@ func TestFilesWithIndexedKeysBindInIndexOrder(t *testing.T) {
 	).AssertOK().AssertSee("c.txt d.txt e.txt")
 
 	// ...and the list's rules see every file.
-	c.Upload("/", nil,
+	c.WithHeader("Accept", "application/json").Upload("/", nil,
 		webtest.File{Field: "attachments[0]", Name: "a.txt", Content: []byte("a")},
 		webtest.File{Field: "attachments[1]", Name: "b.txt", Content: []byte("b")},
 		webtest.File{Field: "attachments[2]", Name: "c.txt", Content: []byte("c")},
-	).AssertStatus(http.StatusUnprocessableEntity).AssertSee("The attachments field must not have more than 2 items.")
+	).AssertStatus(http.StatusUnprocessableEntity).AssertJSONPath("message", "The attachments field must not have more than 2 items.")
 }
 
 func TestValidateUsesFormFieldAsErrorBag(t *testing.T) {

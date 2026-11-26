@@ -10,6 +10,7 @@ import (
 	"net/http"
 
 	"go.laravel.com/head"
+	"go.laravel.com/internal/reason"
 	"go.laravel.com/internal/reload"
 	"go.laravel.com/internal/viewrequest"
 	"go.laravel.com/session"
@@ -185,10 +186,11 @@ func (r *Request) viewContext() context.Context {
 type ErrorPage struct {
 	// Status is the HTTP status code, such as 404.
 	Status int
-	// Title is the status text, such as "Not Found".
+	// Title is the status's reason phrase, such as "Not Found".
 	Title string
-	// Message is the visitor-facing error message, or "Server Error" for 5xx
-	// responses outside debug mode.
+	// Message is what the page shows: the status's reason phrase, such as
+	// "Not Found", or for a 403 the error's message, such as a policy's
+	// denial.
 	Message string
 }
 
@@ -207,7 +209,7 @@ func (k *Kernel) errorView(r *Request, status int, message string) *Response {
 	}
 
 	head.ErrorPage(r, status)
-	res := View(name, ErrorPage{Status: status, Title: statusText(status), Message: message})
+	res := View(name, ErrorPage{Status: status, Title: reason.Phrase(status), Message: message})
 	if err := res.finish(r); err != nil {
 		k.logger().ErrorContext(r.Context(), "the error view failed, so the built-in page was shown", "status", status, "error", err)
 		return nil
