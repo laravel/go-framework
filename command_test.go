@@ -845,6 +845,9 @@ func (g *greetCommand) Flags(flags *flag.FlagSet) {
 }
 
 func (g *greetCommand) Run(ctx context.Context, c *console.Console) error {
+	if strings.Contains(g.greeting, " ") {
+		return console.Usagef("`--greeting` must be one word, not `%s`", g.greeting)
+	}
 	c.Info("Greeting...")
 	c.Verbose("Using " + g.greeting)
 	if g.greeting == "Goodbye" {
@@ -905,6 +908,22 @@ func TestACommandChoosesItsExitStatus(t *testing.T) {
 	_, _, err = runCommand(t, app, "greet", "--greeting", "Goodbye", "Taylor")
 	if exit, ok := errors.AsType[*console.ExitError](err); !ok || exit.Code != 3 || exit.Err != nil {
 		t.Errorf("greet returned %v, want console.Exit(3)", err)
+	}
+}
+
+func TestACommandReportsAUsageErrorWithItsUsage(t *testing.T) {
+	app, err := packagedApp(t, &greetCommand{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stdout, stderr, err := runCommand(t, app, "greet", "--greeting", "Good day", "Taylor")
+	want := "`--greeting` must be one word, not `Good day`\n\nUsage: app greet [OPTIONS] <NAME>\n\nFor more information, try `--help`."
+	if exit, ok := errors.AsType[*console.ExitError](err); !ok || exit.Code != 2 || err.Error() != want {
+		t.Errorf("greet returned %v, want status 2 with the usage error:\n%s", err, want)
+	}
+	if stdout != "" || stderr != "" {
+		t.Errorf("greet printed %q and %q before returning its usage error", stdout, stderr)
 	}
 }
 
