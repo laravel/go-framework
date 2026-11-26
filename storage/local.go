@@ -160,6 +160,13 @@ func (l *local) rename(name, destination string) error {
 	}
 	defer root.Close()
 
+	info, err := root.Stat(name)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return &fs.PathError{Op: "rename", Path: name, Err: fs.ErrNotExist}
+	}
 	if dir := path.Dir(destination); dir != "." {
 		if err := root.MkdirAll(dir, 0o755); err != nil {
 			return err

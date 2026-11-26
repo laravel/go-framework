@@ -267,6 +267,9 @@ func TestCopyingAndMoving(t *testing.T) {
 		must(t, disk.Put(ctx, dir+"/annual.pdf", []byte("report")))
 
 		must(t, disk.Copy(ctx, dir+"/annual.pdf", dir+"/archive/annual.pdf"))
+		if err := disk.Move(ctx, dir+"/archive", dir+"/relocated"); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("Move of directory = %v, want fs.ErrNotExist", err)
+		}
 		must(t, disk.Move(ctx, dir+"/annual.pdf", dir+"/moved/annual.pdf"))
 
 		for path, want := range map[string]bool{"annual.pdf": false, "archive/annual.pdf": true, "moved/annual.pdf": true} {
