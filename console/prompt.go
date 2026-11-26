@@ -279,7 +279,7 @@ func Select[T comparable](ctx context.Context, c *Console, question string, item
 		}
 	}
 
-	if file, ok := c.Input.(*os.File); ok && c.marks.stderr {
+	if file, ok := c.Input.(*os.File); ok && c.marks {
 		indexes, err := c.menu(ctx, file, p, menu.lines, false, max(at, 0), nil, menu.accept)
 		if err != nil {
 			return zero, err
@@ -365,7 +365,7 @@ func MultiSelect[T comparable](ctx context.Context, c *Console, question string,
 		return result
 	}
 
-	if file, ok := c.Input.(*os.File); ok && c.marks.stderr {
+	if file, ok := c.Input.(*os.File); ok && c.marks {
 		indexes, err := c.menu(ctx, file, p, menu.lines, true, 0, picked, menu.accept)
 		if err != nil {
 			return nil, err
@@ -590,7 +590,7 @@ func (c *Console) ask(ctx context.Context, p *prompt) (string, error) {
 		return value, nil
 	}
 
-	if file, ok := c.Input.(*os.File); ok && c.marks.stderr && (p.suggest != nil || p.multiline || p.placeholder != "" || p.hint != "") && !p.secret {
+	if file, ok := c.Input.(*os.File); ok && c.marks && (p.suggest != nil || p.multiline || p.placeholder != "" || p.hint != "") && !p.secret {
 		return c.edit(ctx, file, p)
 	}
 
@@ -601,7 +601,7 @@ func (c *Console) ask(ctx context.Context, p *prompt) (string, error) {
 	if p.suffix != "" {
 		question += " " + terminal.Muted.Paint(p.suffix, c.colors.stderr)
 	}
-	if c.marks.stderr {
+	if c.marks {
 		question = terminal.Accent.Paint("›", c.colors.stderr) + " " + question
 	}
 

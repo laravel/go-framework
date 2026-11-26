@@ -574,10 +574,10 @@ func TestADelayedStartWaitsForRecover(t *testing.T) {
 	if info, _, _ := workflow.Find(ctx, later); !info.WakeAt.Equal(trialEnds) {
 		t.Errorf("the run delayed until %s wakes at %s", trialEnds, info.WakeAt)
 	}
-	client.Command("workflow:recover").AssertSuccessful().AssertOutputContains("No overdue workflow runs found.")
+	client.Command("workflow:recover").AssertSuccessful().AssertErrorOutputContains("No overdue workflow runs found.")
 
 	client.Travel(time.Hour + time.Second)
-	client.Command("workflow:recover").AssertSuccessful().AssertOutputContains("1 workflow run woken.")
+	client.Command("workflow:recover").AssertSuccessful().AssertErrorOutputContains("1 workflow run woken.")
 	info, _, _ = workflow.Find(ctx, id)
 	if info.Status != workflow.Failed {
 		t.Errorf("the recovered run is %s, want failed", info.Status)
@@ -697,7 +697,7 @@ func TestTheWorkflowCommandsListShowCancelRetryAndPruneRuns(t *testing.T) {
 	client.Command("workflow:list --attribute team=7").AssertSuccessful().
 		AssertOutputContains(string(sleeping)).AssertOutputMissing(string(failed))
 	client.Command("workflow:list --status sleeping").AssertFailed()
-	client.Command("workflow:list --name nothing").AssertSuccessful().AssertOutputContains("No workflow runs found.")
+	client.Command("workflow:list --name nothing").AssertSuccessful().AssertErrorOutputContains("No workflow runs found.")
 
 	client.Command("workflow:show " + string(sleeping)).AssertSuccessful().
 		AssertOutputContains("Status    waiting").AssertOutputContains("Attribute team=7").AssertOutputContains("grace period")
@@ -707,29 +707,36 @@ func TestTheWorkflowCommandsListShowCancelRetryAndPruneRuns(t *testing.T) {
 		AssertErrorOutputContains("no workflow run has the ID")
 
 	client.Command("workflow:cancel --status waiting").AssertFailed()
+	client.Command("workflow:cancel 1 --status waiting").AssertExitCode(2).
+		AssertErrorOutputContains("give either the IDs of the runs to cancel or filters, not both\n\nUsage: ")
+	client.Command("workflow:cancel").AssertExitCode(2).
+		AssertErrorOutputContains("give the IDs of the runs to cancel, or select them with `--status`, `--name`, or `--attribute`\n\nUsage: ")
+	client.Command("workflow:cancel --status completed").AssertExitCode(2).
+		AssertErrorOutputContains("a run that has completed, failed, or been cancelled can't be cancelled\n\nUsage: ").
+		AssertErrorOutputContains("For more information, try `--help`.")
 	client.Command("workflow:cancel --name signup --force --reason closed").AssertSuccessful().
-		AssertOutputContains("Workflow run `" + string(sleeping) + "` cancelled.").AssertOutputMissing(string(failed))
+		AssertErrorOutputContains("Workflow run `" + string(sleeping) + "` cancelled.").AssertOutputMissing(string(failed))
 	client.Command("workflow:show " + string(sleeping)).AssertOutputContains("Reason    closed")
 	client.Command("workflow:cancel " + string(sleeping)).AssertFailed().AssertErrorOutputContains("has already ended")
 	client.Command("workflow:cancel " + string(waiting)).AssertSuccessful()
 
 	client.Command("workflow:retry " + string(sleeping)).AssertFailed().AssertErrorOutputContains("hasn't failed")
-	client.Command("workflow:retry " + string(failed)).AssertSuccessful().AssertOutputContains("retried.")
+	client.Command("workflow:retry " + string(failed)).AssertSuccessful().AssertErrorOutputContains("retried.")
 	info, _, _ := workflow.Find(ctx, failed)
 	if info.Status != workflow.Failed {
 		t.Errorf("the retried run is %s, want failed again", info.Status)
 	}
 
-	client.Command("workflow:prune").AssertSuccessful().AssertOutputContains("No finished workflow runs found.")
+	client.Command("workflow:prune").AssertSuccessful().AssertErrorOutputContains("No finished workflow runs found.")
 	client.Travel(25 * time.Hour)
-	client.Command("workflow:prune").AssertSuccessful().AssertOutputContains("3 workflow runs deleted.")
-	client.Command("workflow:list").AssertSuccessful().AssertOutputContains("No workflow runs found.")
+	client.Command("workflow:prune").AssertSuccessful().AssertErrorOutputContains("3 workflow runs deleted.")
+	client.Command("workflow:list").AssertSuccessful().AssertErrorOutputContains("No workflow runs found.")
 
 	if _, err := workflow.Resume(ctx, decisionToken(99), "approved"); err != nil {
 		t.Fatal(err)
 	}
 	client.Travel(2 * time.Hour)
-	client.Command("workflow:prune --resumes 1").AssertSuccessful().AssertOutputContains("1 unclaimed resume deleted.")
+	client.Command("workflow:prune --resumes 1").AssertSuccessful().AssertErrorOutputContains("1 unclaimed resume deleted.")
 }
 
 func TestTheFakeRecordsStartsInPlaceOfRunningThem(t *testing.T) {
@@ -872,7 +879,7 @@ func TestARunInTheDatabaseStoreSurvivesANewApplication(t *testing.T) {
 
 		later := laraveltest.New(t, options())
 		later.TravelTo(client.Now().Add(time.Hour))
-		later.Command("workflow:recover").AssertSuccessful().AssertOutputContains("1 workflow run woken.")
+		later.Command("workflow:recover").AssertSuccessful().AssertErrorOutputContains("1 workflow run woken.")
 		later.Command("workflow:show " + string(id)).AssertSuccessful().
 			AssertOutputContains("Status    waiting").AssertOutputContains("Attribute order=5").AssertOutputContains("sleep 1")
 		if _, err := workflow.Resume(later.Context(), decisionToken(40), "approved"); err != nil {
@@ -922,7 +929,7 @@ func TestAStartInATransactionWaitsForTheCommit(t *testing.T) {
 		if !errors.Is(err, rollback) {
 			t.Fatal(err)
 		}
-		client.Command("workflow:list").AssertOutputContains("No workflow runs found.")
+		client.Command("workflow:list").AssertErrorOutputContains("No workflow runs found.")
 
 		var id workflow.RunID
 		if err := db.Transaction(ctx, func(ctx context.Context) error {

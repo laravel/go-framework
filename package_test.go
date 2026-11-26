@@ -705,8 +705,8 @@ func TestVendorPublishSkipsNonViewFiles(t *testing.T) {
 
 	client := laraveltest.New(t, laravel.Options{Config: cfg, Packages: []laravel.Package{pkg}})
 	client.Command("vendor:publish docs").AssertSuccessful().
-		AssertOutputContains("Copied `resources/views/vendor/docs/page.html`.").
-		AssertOutputContains("Copied `resources/views/vendor/docs/note.txt`.")
+		AssertErrorOutputContains("View copied to `resources/views/vendor/docs/page.html`.").
+		AssertErrorOutputContains("View copied to `resources/views/vendor/docs/note.txt`.")
 
 	if _, err := os.Stat(filepath.Join(cfg.App.BasePath, "resources", "views", "vendor", "docs", "README.md")); !os.IsNotExist(err) {
 		t.Errorf("vendor:publish copied README.md (err=%v)", err)

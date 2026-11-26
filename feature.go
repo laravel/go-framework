@@ -73,7 +73,7 @@ func (p *featurePurgeCommand) Run(ctx context.Context, c *console.Console) error
 	}
 
 	if _, ok := store.(*feature.MemoryStore); ok {
-		c.Warn("The `memory` feature store only reaches this process, so other processes keep their values.")
+		c.Warn("Feature store `memory` only reaches this process, so other processes keep their values.")
 	}
 	if len(names) == 1 {
 		c.Successf("Feature `%s` purged.", names[0])

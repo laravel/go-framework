@@ -172,6 +172,9 @@ type migrationTarget struct {
 	conn *db.DB
 	// url is the writer's URL, where a missing database is created.
 	url string
+	// connection is the connection's name: the one --database gives, the
+	// configured default, or default.
+	connection string
 }
 
 // migrationTarget returns the connection called name, or the default
@@ -179,19 +182,20 @@ type migrationTarget struct {
 // since it comes from the command line.
 func (a *App) migrationTarget(name string) (migrationTarget, error) {
 	if name == "" {
-		return migrationTarget{a.kernel.DB, cmp.Or(a.Config().Database.WriteURL, a.Config().Database.URL)}, nil
+		database := a.Config().Database
+		return migrationTarget{a.kernel.DB, cmp.Or(database.WriteURL, database.URL), cmp.Or(database.Default, "default")}, nil
 	}
 	connection, ok := a.Config().Database.Connections[name]
 	if !ok {
 		names := slices.Sorted(maps.Keys(a.Config().Database.Connections))
 		if len(names) == 0 {
-			return migrationTarget{}, fmt.Errorf("the application has no database connection named `%s`; add it to config.Database.Connections", name)
+			return migrationTarget{}, fmt.Errorf("database connection `%s` isn't defined; add it to config.Database.Connections", name)
 		}
 
-		return migrationTarget{}, fmt.Errorf("the application has no database connection named `%s`; its connections are `%s`", name, strings.Join(names, "`, `"))
+		return migrationTarget{}, fmt.Errorf("database connection `%s` isn't defined; the connections are `%s`", name, strings.Join(names, "`, `"))
 	}
 
-	return migrationTarget{a.kernel.Connection(name), cmp.Or(connection.WriteURL, connection.URL)}, nil
+	return migrationTarget{a.kernel.Connection(name), cmp.Or(connection.WriteURL, connection.URL), name}, nil
 }
 
 // confirmInProduction asks before a command changes a production database,
@@ -227,9 +231,9 @@ func (a *App) createMissingDatabase(ctx context.Context, c *console.Console, tar
 	name := databaseName(target.url)
 	if !force {
 		if c.Input == nil {
-			return fmt.Errorf("database `%s` doesn't exist; use `--force` to create it", name)
+			return fmt.Errorf("database `%s` doesn't exist on connection `%s`; use `--force` to create it", name, target.connection)
 		}
-		c.Warn("The database `" + name + "` doesn't exist.")
+		c.Warnf("Database `%s` doesn't exist on connection `%s`.", name, target.connection)
 		create, err := c.Confirm(ctx, "Would you like to create it?", true)
 		if err != nil {
 			return err
@@ -267,7 +271,7 @@ func (a *App) migrationStatus(ctx context.Context, c *console.Console, database 
 	}
 	statuses, err := db.Migrator{DB: target.conn, Migrations: a.migrations}.Status(ctx)
 	if db.FailureOf(err) == db.MissingDatabase {
-		return fmt.Errorf("database `%s` doesn't exist; run `migrate` to create it", databaseName(target.url))
+		return fmt.Errorf("database `%s` doesn't exist on connection `%s`; run `migrate` to create it", databaseName(target.url), target.connection)
 	}
 	if err != nil {
 		return err
@@ -282,14 +286,14 @@ func (a *App) migrationStatus(ctx context.Context, c *console.Console, database 
 
 	rows := make([][]string, len(statuses))
 	for i, status := range statuses {
-		batch, label, tone := "", "Ran", console.Success
+		batch, label, tone := "", "ran", console.Success
 		switch {
 		case status.Batch > 0 && !status.Registered:
-			label, tone = "Ran, not registered", console.Warning
+			label, tone = "ran, not registered", console.Warning
 		case status.Batch == 0 && status.Name < latest:
-			label, tone = "Pending, out of order", console.Warning
+			label, tone = "pending, out of order", console.Warning
 		case status.Batch == 0:
-			label, tone = "Pending", console.Warning
+			label, tone = "pending", console.Warning
 		}
 		if status.Batch > 0 {
 			batch = strconv.Itoa(status.Batch)
@@ -300,7 +304,7 @@ func (a *App) migrationStatus(ctx context.Context, c *console.Console, database 
 	if len(rows) == 0 {
 		c.Info("No migrations found.")
 	} else {
-		c.Table([]string{"Migration", "Batch", "Status"}, rows)
+		table(c, []string{"Migration", "Batch", "Status"}, rows)
 	}
 
 	for _, name := range a.unlistedMigrations() {

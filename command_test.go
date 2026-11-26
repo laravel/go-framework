@@ -110,7 +110,7 @@ func TestRouteListFiltersAndPrintsJSON(t *testing.T) {
 	}
 
 	stdout, stderr, err := runCommand(t, app, "route:list", "--path=missing")
-	if err != nil || stdout != "No routes found.\n" || stderr != "" {
+	if err != nil || stdout != "" || stderr != "No routes found.\n" {
 		t.Errorf("an empty list printed %q and %q with error %v", stdout, stderr, err)
 	}
 
@@ -247,7 +247,7 @@ func TestKeyGenerateSetsTheKeyInDotEnv(t *testing.T) {
 			}
 
 			stdout, stderr, err := runCommand(t, application(t, dir, withoutKey), "key:generate")
-			if err != nil || stdout != "Application key set.\n" || stderr != "" {
+			if err != nil || stdout != "" || stderr != "Application key set.\n" {
 				t.Fatalf("key:generate printed %q and %q with error %v", stdout, stderr, err)
 			}
 
@@ -366,7 +366,7 @@ func TestHelpDescribesTheCommands(t *testing.T) {
 		}
 		stdout, _, err := runCommand(t, app, args...)
 		if err != nil || !strings.HasPrefix(stdout, "Laravel for Go\n\nUsage: app [OPTIONS] <COMMAND>\n") ||
-			!strings.Contains(stdout, "\nOptions:\n  -q, --quiet           Print only errors\n  -v, --verbose         Print more detail, or more still with -vv and -vvv\n  -n, --no-interaction  Answer every prompt with its default\n  -h, --help            Print help\n") ||
+			!strings.Contains(stdout, "\nOptions:\n  -q, --quiet           Show errors only\n  -v, --verbose         Increase output detail (-v, -vv, -vvv)\n  -n, --no-interaction  Use prompt defaults without asking questions\n  -h, --help            Print help\n") ||
 			!strings.Contains(stdout, "\n  serve                 Serve the application\n  up                    Bring the application out of maintenance mode\n\n cache\n  cache:clear           Clear the application cache\n  cache:prune           Remove expired values and locks from the cache\n\n db\n  db:seed               Seed the database with rows\n\n feature\n  feature:purge         Purge features from storage\n\n key\n  key:generate          Generate an application key\n\n make\n  make:command          Create a command\n  make:job              Create a queued job\n  make:migration        Create a migration\n\n migrate\n  migrate:fresh         Drop all tables and run every migration\n  migrate:status        Show whether each migration has run\n\n queue\n  queue:clear           Delete the jobs waiting on a queue\n  queue:continue        Let the workers take a paused queue's jobs again\n  queue:failed          List the failed jobs\n  queue:flush           Delete the failed jobs\n  queue:forget          Delete a failed job\n  queue:pause           Stop the workers from taking a queue's jobs\n  queue:prune-batches   Delete old batches from the batches tables\n  queue:restart         Tell the workers to exit once their running jobs finish\n  queue:retry           Put failed jobs back on their queues\n  queue:retry-batch     Retry the failed jobs of batches\n  queue:work            Run the jobs on a queue connection as they become available\n\n route\n  route:list            List registered routes\n") {
 			t.Errorf("%v printed %q with error %v", args, stdout, err)
 		}
@@ -381,9 +381,9 @@ func TestHelpDescribesTheCommands(t *testing.T) {
 		"      --middleware\n          Show each route's middleware under its handler, as -v does\n\n" +
 		"      --name <TEXT>\n          Only include names containing this text\n\n" +
 		"      --path <TEXT>\n          Only include URIs containing this text\n\n" +
-		"  -q, --quiet\n          Print only errors\n\n" +
-		"  -v, --verbose\n          Print more detail, or more still with -vv and -vvv\n\n" +
-		"  -n, --no-interaction\n          Answer every prompt with its default\n\n" +
+		"  -q, --quiet\n          Show errors only\n\n" +
+		"  -v, --verbose\n          Increase output detail (-v, -vv, -vvv)\n\n" +
+		"  -n, --no-interaction\n          Use prompt defaults without asking questions\n\n" +
 		"  -h, --help\n          Print help\n"
 	for _, args := range [][]string{{"route:list", "--help"}, {"route:list", "-help"}, {"route:list", "-h"}, {"help", "route:list"}} {
 		if stdout, _, err := runCommand(t, app, args...); err != nil || stdout != want {
@@ -751,13 +751,13 @@ func TestMigrateRunsThePackagesMigrationsInNameOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	stdout, _, err := runCommand(t, app, "migrate")
+	_, stderr, err := runCommand(t, app, "migrate")
 	want := "Migrating `2026_11_10_120000_create_users_table`...\n" +
 		"Migrating `2026_11_10_125000_create_quotes_table`...\n" +
 		"Migrating `2026_11_10_130000_create_posts_table`...\n" +
 		"3 migrations ran.\n"
-	if err != nil || stdout != want {
-		t.Errorf("migrate printed:\n%s\nwith error %v, want:\n%s", stdout, err, want)
+	if err != nil || stderr != want {
+		t.Errorf("migrate printed:\n%s\nwith error %v, want:\n%s", stderr, err, want)
 	}
 }
 
@@ -775,9 +775,10 @@ func TestCacheClearEmptiesTheCache(t *testing.T) {
 	if has, _ := cache.Has(ctx, "greeting"); has {
 		t.Error("cache:clear kept the cached value")
 	}
-	warning := "The `memory` cache store only reaches this process, so other processes keep their entries.\n"
-	if stdout != "Cache cleared.\n" || stderr != warning {
-		t.Errorf("cache:clear printed %q and %q, want %q and %q", stdout, stderr, "Cache cleared.\n", warning)
+	want := "Cache store `memory` only reaches this process, so other processes keep their entries.\n" +
+		"Cache store `memory` cleared.\n"
+	if stdout != "" || stderr != want {
+		t.Errorf("cache:clear printed %q and %q, want only %q", stdout, stderr, want)
 	}
 }
 
@@ -872,10 +873,10 @@ func TestEveryCommandAcceptsQuietVerboseAndNoInteraction(t *testing.T) {
 		args           []string
 		stdout, stderr string
 	}{
-		{[]string{"greet", "Taylor"}, "Greeting...\nHello, Taylor\n", ""},
+		{[]string{"greet", "Taylor"}, "Hello, Taylor\n", "Greeting...\n"},
 		{[]string{"greet", "-q", "Taylor"}, "", ""},
-		{[]string{"greet", "Taylor", "--verbose", "--greeting=Hi"}, "Greeting...\nUsing Hi\nHi, Taylor\n", ""},
-		{[]string{"greet", "-v", "--", "-Taylor"}, "Greeting...\nUsing Hello\nHello, -Taylor\n", ""},
+		{[]string{"greet", "Taylor", "--verbose", "--greeting=Hi"}, "Hi, Taylor\n", "Greeting...\nUsing Hi\n"},
+		{[]string{"greet", "-v", "--", "-Taylor"}, "Hello, -Taylor\n", "Greeting...\nUsing Hello\n"},
 	} {
 		stdout, stderr, err := runCommand(t, app, test.args...)
 		if err != nil || stdout != test.stdout || stderr != test.stderr {
@@ -886,12 +887,12 @@ func TestEveryCommandAcceptsQuietVerboseAndNoInteraction(t *testing.T) {
 	// With -n, a prompt takes its default even when someone could answer.
 	var stdout, stderr bytes.Buffer
 	c := console.New(strings.NewReader("yes\n"), &stdout, &stderr)
-	if err := app.run(t.Context(), "app", []string{"greet", "-n", "Taylor"}, c); err != nil || stdout.String() != "Greeting...\nHello, Taylor\n" {
+	if err := app.run(t.Context(), "app", []string{"greet", "-n", "Taylor"}, c); err != nil || stdout.String() != "Hello, Taylor\n" {
 		t.Errorf("greet -n printed %q with error %v", stdout.String(), err)
 	}
 	stdout.Reset()
 	c = console.New(strings.NewReader("yes\n"), &stdout, &stderr)
-	if err := app.run(t.Context(), "app", []string{"greet", "Taylor"}, c); err != nil || stdout.String() != "Greeting...\nHello friend, Taylor\n" {
+	if err := app.run(t.Context(), "app", []string{"greet", "Taylor"}, c); err != nil || stdout.String() != "Hello friend, Taylor\n" {
 		t.Errorf("greet answered yes printed %q with error %v", stdout.String(), err)
 	}
 }
@@ -918,7 +919,7 @@ func TestHelpListsACommandsOptionsAndDefaults(t *testing.T) {
 	want := "Greet someone\n\n" +
 		"Usage: app greet [OPTIONS] <NAME>\n\n" +
 		"Arguments:\n  <NAME>\n          Who to greet\n\n" +
-		"Options:\n      --greeting <WORD>\n          Greet with this word [default: Hello]\n\n" +
+		"Options:\n      --greeting <WORD>\n          Greet with this word\n\n          [default: Hello]\n\n" +
 		"  -q, --quiet\n"
 	if err != nil || !strings.HasPrefix(help, want) {
 		t.Errorf("greet --help printed:\n%s\nwith error %v, want it to start with:\n%s", help, err, want)
@@ -933,12 +934,12 @@ func TestMakeCommandWritesTheCommandAndListsIt(t *testing.T) {
 	dir := t.TempDir()
 	app := migratingApp(t, dir, "", config.Local, nil)
 
-	stdout, _, err := runCommand(t, app, "make:command", "posts:prune")
-	if err != nil || stdout != "Command created at `commands/prune_posts.go`.\nRegister your commands with `Commands: commands.All` in `bootstrap/app.go`.\n" {
-		t.Fatalf("make:command printed %q with error %v", stdout, err)
+	_, stderr, err := runCommand(t, app, "make:command", "posts:prune")
+	if err != nil || stderr != "Command created at `commands/prune_posts.go`.\nRegister your commands with `Commands: commands.All` in `bootstrap/app.go`.\n" {
+		t.Fatalf("make:command printed %q with error %v", stderr, err)
 	}
-	if stdout, _, err := runCommand(t, app, "make:command", "SendNewsletter"); err != nil || stdout != "Command created at `commands/send_newsletter.go`.\n" {
-		t.Fatalf("the second make:command printed %q with error %v", stdout, err)
+	if _, stderr, err := runCommand(t, app, "make:command", "SendNewsletter"); err != nil || stderr != "Command created at `commands/send_newsletter.go`.\n" {
+		t.Fatalf("the second make:command printed %q with error %v", stderr, err)
 	}
 	if _, _, err := runCommand(t, app, "make:command", "PrunePosts"); err == nil || err.Error() != "a command already exists in `commands/prune_posts.go`" {
 		t.Errorf("make:command for an existing command returned %v", err)
@@ -981,12 +982,12 @@ func TestMakeJobWritesTheJobAndListsIt(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = app.Close() })
 
-	stdout, _, err := runCommand(t, app, "make:job", "ProcessPodcast")
-	if err != nil || stdout != "Job created at `jobs/process_podcast.go`.\nRegister your jobs with `Jobs: jobs.All` in `bootstrap/app.go`.\n" {
-		t.Fatalf("make:job printed %q with error %v", stdout, err)
+	_, stderr, err := runCommand(t, app, "make:job", "ProcessPodcast")
+	if err != nil || stderr != "Job created at `jobs/process_podcast.go`.\nRegister your jobs with `Jobs: jobs.All` in `bootstrap/app.go`.\n" {
+		t.Fatalf("make:job printed %q with error %v", stderr, err)
 	}
-	if stdout, _, err := runCommand(t, app, "make:job", "charge_invoice"); err != nil || stdout != "Job created at `jobs/charge_invoice.go`.\n" {
-		t.Fatalf("the second make:job printed %q with error %v", stdout, err)
+	if _, stderr, err := runCommand(t, app, "make:job", "charge_invoice"); err != nil || stderr != "Job created at `jobs/charge_invoice.go`.\n" {
+		t.Fatalf("the second make:job printed %q with error %v", stderr, err)
 	}
 	if _, _, err := runCommand(t, app, "make:job", "ProcessPodcast"); err == nil || err.Error() != "a job already exists in `jobs/process_podcast.go`" {
 		t.Errorf("make:job for an existing job returned %v", err)
@@ -1021,8 +1022,8 @@ func TestMakeJobWritesTheJobAndListsIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	for line, created := range map[string]string{"orders.Fulfill": "orders/fulfill.go", "orders.Refund": "orders/refund.go", "billing/invoices.Send": "billing/invoices/send.go"} {
-		if stdout, _, err := runCommand(t, app, "make:job", line); err != nil || stdout != "Job created at `"+created+"`.\n" {
-			t.Fatalf("make:job %s printed %q with error %v", line, stdout, err)
+		if _, stderr, err := runCommand(t, app, "make:job", line); err != nil || stderr != "Job created at `"+created+"`.\n" {
+			t.Fatalf("make:job %s printed %q with error %v", line, stderr, err)
 		}
 	}
 	list := read("jobs.go")
@@ -1080,9 +1081,9 @@ func TestVendorPublishCopiesViewsToChange(t *testing.T) {
 	dir := t.TempDir()
 	app := application(t, dir, func(cfg *config.Config) { cfg.App.BasePath = dir })
 
-	stdout, _, err := runCommand(t, app, "vendor:publish", "mail", "button")
-	if err != nil || stdout != "Copied `resources/views/vendor/mail/button.html`.\n" {
-		t.Fatalf("vendor:publish printed %q with error %v", stdout, err)
+	_, stderr, err := runCommand(t, app, "vendor:publish", "mail", "button")
+	if err != nil || stderr != "View copied to `resources/views/vendor/mail/button.html`.\n" {
+		t.Fatalf("vendor:publish printed %q with error %v", stderr, err)
 	}
 	copied, err := os.ReadFile(filepath.Join(dir, "resources", "views", "vendor", "mail", "button.html"))
 	if err != nil || !strings.Contains(string(copied), `class="button-cell"`) {
@@ -1093,7 +1094,7 @@ func TestVendorPublishCopiesViewsToChange(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "resources", "views", "vendor", "mail", "button.html"), []byte("mine"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if stdout, stderr, err := runCommand(t, app, "vendor:publish", "mail"); err != nil || !strings.Contains(stderr, "`resources/views/vendor/mail/button.html` already exists") || !strings.Contains(stdout, "Copied `resources/views/vendor/mail/layout.html`.") {
+	if stdout, stderr, err := runCommand(t, app, "vendor:publish", "mail"); err != nil || !strings.Contains(stderr, "View `resources/views/vendor/mail/button.html` already exists") || !strings.Contains(stderr, "View copied to `resources/views/vendor/mail/layout.html`.") {
 		t.Errorf("publishing every mail view printed %q and %q with error %v", stdout, stderr, err)
 	}
 	if mine, _ := os.ReadFile(filepath.Join(dir, "resources", "views", "vendor", "mail", "button.html")); string(mine) != "mine" {
@@ -1248,8 +1249,8 @@ func TestATrappedSignalReachesTheCommandInPlaceOfEndingItsContext(t *testing.T) 
 			}
 			done := make(chan ran, 1)
 			go func() {
-				stdout, _, err := runCommand(t, app, "posts:prune")
-				done <- ran{stdout, err}
+				_, stderr, err := runCommand(t, app, "posts:prune")
+				done <- ran{stderr, err}
 			}()
 			<-pages
 			if err := syscall.Kill(os.Getpid(), sig); err != nil {

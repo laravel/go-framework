@@ -70,17 +70,17 @@ func (*queueWorkCommand) Arguments() []Argument {
 }
 
 func (w *queueWorkCommand) Flags(flags *flag.FlagSet) {
-	flags.StringVar(&w.queues, "queue", "", "The `QUEUES` to work, in priority order, such as high,default")
-	flags.IntVar(&w.concurrency, "concurrency", 1, "Run this many jobs at the same `COUNT`")
-	flags.IntVar(&w.sleep, "sleep", 3, "Wait this many `SECONDS` before checking again when no job is available")
-	flags.IntVar(&w.maxJobs, "max-jobs", 0, "Stop after this many jobs, the `COUNT`")
-	flags.IntVar(&w.maxTime, "max-time", 0, "Stop after this many `SECONDS`")
+	flags.StringVar(&w.queues, "queue", "", "The `queues` to work, in priority order, such as high,default")
+	flags.IntVar(&w.concurrency, "concurrency", 1, "The `count` of jobs to run at the same time")
+	flags.IntVar(&w.sleep, "sleep", 3, "How many `seconds` to wait before checking again when no job is available")
+	flags.IntVar(&w.maxJobs, "max-jobs", 0, "Stop after taking this `count` of jobs, once they finish")
+	flags.IntVar(&w.maxTime, "max-time", 0, "Stop after this many `seconds`, once running jobs finish")
 	flags.BoolVar(&w.stopWhenEmpty, "stop-when-empty", false, "Stop once the queues are empty")
 }
 
 func (w *queueWorkCommand) Run(ctx context.Context, c *console.Console) error {
-	if w.concurrency < 1 {
-		return errors.New("--concurrency must be at least 1")
+	if w.concurrency < 1 || w.concurrency > 65535 {
+		return usage(usageError{message: fmt.Sprintf("invalid value `%d` for `--concurrency`\nexpected a number from 1 to 65535", w.concurrency)})
 	}
 	q := queue.From(ctx)
 	connection := q.DefaultConnection()
@@ -213,13 +213,7 @@ func (w *queueWorkCommand) process(ctx context.Context, worker *queue.Worker, jo
 	if processed.Outcome != queue.Succeeded {
 		line += " " + processed.Outcome.String()
 	}
-	// A job that succeeded prints to standard output, and the others to
-	// standard error, as warnings and errors.
-	stream := c.Stderr()
-	if processed.Outcome == queue.Succeeded {
-		stream = c.Stdout()
-	}
-	line += "  " + terminal.Muted.Paint(terminal.Elapsed(processed.Duration), terminal.Detect(stream))
+	line += "  " + terminal.Muted.Paint(terminal.Elapsed(processed.Duration), terminal.Detect(c.Stderr()))
 	if processed.Err != nil {
 		line += "\n" + processed.Err.Error()
 	}
@@ -301,7 +295,7 @@ func (*queueClearCommand) Arguments() []Argument {
 }
 
 func (q *queueClearCommand) Flags(flags *flag.FlagSet) {
-	flags.StringVar(&q.queue, "queue", "", "The `QUEUE` to clear; omit it for the connection's queue")
+	flags.StringVar(&q.queue, "queue", "", "The `queue` to clear; omit it for the connection's queue")
 }
 
 func (q *queueClearCommand) Run(ctx context.Context, c *console.Console) error {
@@ -334,9 +328,9 @@ func (q *queueClearCommand) Run(ctx context.Context, c *console.Console) error {
 func sharedCache(app *App, c *console.Console) (*cache.Cache, error) {
 	switch app.kernel.Cache.Store().(type) {
 	case cache.DiscardStore, *cache.DiscardStore:
-		return nil, fmt.Errorf("the cache store `%s` keeps nothing, so no worker would see this; set `CACHE_STORE` to a shared store, such as `database`", app.Config().Cache.Store)
+		return nil, fmt.Errorf("cache store `%s` keeps nothing, so no worker would see this; set `CACHE_STORE` to a shared store, such as `database`", app.Config().Cache.Store)
 	case *cache.MemoryStore:
-		c.Warnf("The `%s` cache store only reaches this process. Set `CACHE_STORE` to a shared store, such as `database`.", app.Config().Cache.Store)
+		c.Warnf("Cache store `%s` only reaches this process. Set `CACHE_STORE` to a shared store, such as `database`.", app.Config().Cache.Store)
 	}
 
 	return app.kernel.Cache, nil
@@ -397,9 +391,9 @@ func (p *queuePauseCommand) Run(ctx context.Context, c *console.Console) error {
 	key, label := allPausedKey, "All queues"
 	switch {
 	case p.all && len(c.Args) > 0:
-		return errors.New("pass a queue or --all, not both")
+		return rejected(p, "give a queue or `--all`, not both")
 	case !p.all && len(c.Args) == 0:
-		return errors.New("missing required argument `QUEUE`")
+		return rejected(p, "missing required argument `<QUEUE>`")
 	case !p.all:
 		connection, name, ok := strings.Cut(c.Args[0], ":")
 		if !ok {
@@ -448,7 +442,12 @@ func (p *queuePauseCommand) Run(ctx context.Context, c *console.Console) error {
 	return nil
 }
 
-const failedNotKept = "Failed jobs aren't kept. The application has no database, or config.Queue.Failed.Discard is set."
+// failedNotKept is what queue:failed and queue:flush warn when failed jobs
+// aren't kept, and errFailedNotKept is the error of the commands that need
+// them.
+const failedNotKept = "Failed jobs aren't kept. The application has no database, or `config.Queue.Failed.Discard` is set."
+
+var errFailedNotKept = errors.New("failed jobs aren't kept; the application has no database, or `config.Queue.Failed.Discard` is set")
 
 type queueFailedCommand struct{ app *App }
 
@@ -473,7 +472,7 @@ func (q *queueFailedCommand) Run(ctx context.Context, c *console.Console) error 
 	for i, job := range jobs {
 		rows[i] = []string{string(job.ID), job.Connection + ":" + job.Queue, jobLabel(job.Name()), job.FailedAt.Local().Format(time.DateTime)}
 	}
-	c.Table([]string{"ID", "Queue", "Job", "Failed at"}, rows)
+	table(c, []string{"ID", "Queue", "Job", "Failed at"}, rows)
 
 	return nil
 }
@@ -509,11 +508,7 @@ func (q *queueRetryCommand) Run(ctx context.Context, c *console.Console) error {
 
 	failed := queue.From(ctx).Failed()
 	if failed == nil {
-		c.Warn(failedNotKept)
-		return console.Exit(1)
-	}
-	if len(c.Args) == 0 {
-		return errors.New("missing required argument `ID`")
+		return errFailedNotKept
 	}
 
 	var jobs []queue.FailedJob
@@ -611,11 +606,7 @@ func (*queueForgetCommand) Arguments() []Argument {
 func (q *queueForgetCommand) Run(ctx context.Context, c *console.Console) error {
 	failed := queue.From(ctx).Failed()
 	if failed == nil {
-		c.Warn(failedNotKept)
-		return console.Exit(1)
-	}
-	if len(c.Args) == 0 {
-		return errors.New("missing required argument `ID`")
+		return errFailedNotKept
 	}
 	forgotten, err := failed.Forget(ctx, queue.JobID(c.Args[0]))
 	switch {
@@ -638,7 +629,7 @@ func (*queueFlushCommand) Name() string        { return "queue:flush" }
 func (*queueFlushCommand) Description() string { return "Delete the failed jobs" }
 
 func (f *queueFlushCommand) Flags(flags *flag.FlagSet) {
-	flags.IntVar(&f.hours, "hours", 0, "Only delete the jobs that failed more than this many `HOURS` ago")
+	flags.IntVar(&f.hours, "hours", 0, "Only delete the jobs that failed more than this many `hours` ago")
 }
 
 func (f *queueFlushCommand) Run(ctx context.Context, c *console.Console) error {
@@ -676,8 +667,8 @@ func (*queueRetryBatchCommand) Arguments() []Argument {
 }
 
 func (q *queueRetryBatchCommand) Run(ctx context.Context, c *console.Console) error {
-	if len(c.Args) == 0 {
-		return errors.New("missing required argument `ID`")
+	if queue.From(ctx).Failed() == nil {
+		return errFailedNotKept
 	}
 	failing := false
 	for _, id := range c.Args {
@@ -712,31 +703,36 @@ func (*queuePruneBatchesCommand) Description() string {
 }
 
 func (p *queuePruneBatchesCommand) Flags(flags *flag.FlagSet) {
-	flags.IntVar(&p.hours, "hours", 24, "Delete the batches that finished more than this many `HOURS` ago")
-	flags.IntVar(&p.unfinished, "unfinished", 0, "Also delete unfinished batches created more than this many `HOURS` ago")
-	flags.IntVar(&p.cancelled, "cancelled", 0, "Also delete cancelled batches created more than this many `HOURS` ago")
+	flags.IntVar(&p.hours, "hours", 24, "Delete the batches that finished more than this many `hours` ago")
+	flags.IntVar(&p.unfinished, "unfinished", 0, "Also delete unfinished batches created more than this many `hours` ago")
+	flags.IntVar(&p.cancelled, "cancelled", 0, "Also delete cancelled batches created more than this many `hours` ago")
 }
 
 func (p *queuePruneBatchesCommand) Run(ctx context.Context, c *console.Console) error {
-	ago := func(hours int) time.Time { return scope.Now(ctx).Add(-time.Duration(hours) * time.Hour) }
-	deleted, err := queue.From(ctx).PruneBatches(ctx, ago(p.hours), queue.PruneFinished)
-	if err == nil && p.unfinished > 0 {
-		var n int64
-		n, err = queue.From(ctx).PruneBatches(ctx, ago(p.unfinished), queue.PruneUnfinished)
-		deleted += n
-	}
-	if err == nil && p.cancelled > 0 {
-		var n int64
-		n, err = queue.From(ctx).PruneBatches(ctx, ago(p.cancelled), queue.PruneCancelled)
-		deleted += n
-	}
-	switch {
-	case err != nil:
-		return err
-	case deleted == 1:
-		c.Success("1 batch pruned.")
-	default:
-		c.Successf("%d batches pruned.", deleted)
+	for _, prune := range []struct {
+		hours int
+		kind  queue.Prune
+		name  string
+	}{
+		{p.hours, queue.PruneFinished, "finished"},
+		{p.unfinished, queue.PruneUnfinished, "unfinished"},
+		{p.cancelled, queue.PruneCancelled, "cancelled"},
+	} {
+		// Only finished batches are pruned unless an option asks for more.
+		if prune.hours == 0 && prune.kind != queue.PruneFinished {
+			continue
+		}
+		deleted, err := queue.From(ctx).PruneBatches(ctx, scope.Now(ctx).Add(-time.Duration(prune.hours)*time.Hour), prune.kind)
+		switch {
+		case err != nil:
+			return err
+		case deleted == 0:
+			c.Infof("No %s batches found.", prune.name)
+		case deleted == 1:
+			c.Successf("1 %s batch deleted.", prune.name)
+		default:
+			c.Successf("%d %s batches deleted.", deleted, prune.name)
+		}
 	}
 
 	return nil

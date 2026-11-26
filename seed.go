@@ -134,10 +134,10 @@ func (a *App) seeder(name string) ([]Seeder, error) {
 		names[i] = seeder.Name
 	}
 	if len(names) == 0 {
-		return nil, fmt.Errorf("the application has no seeder named `%s`; add it to Options.Seeders", name)
+		return nil, fmt.Errorf("seeder `%s` isn't defined; add it to Options.Seeders", name)
 	}
 
-	return nil, fmt.Errorf("the application has no seeder named `%s`; its seeders are `%s`", name, strings.Join(names, "`, `"))
+	return nil, fmt.Errorf("seeder `%s` isn't defined; the seeders are `%s`", name, strings.Join(names, "`, `"))
 }
 
 // runSeeders runs the seeders in order, in one transaction, so that when
@@ -149,8 +149,13 @@ func (a *App) runSeeders(ctx context.Context, c *console.Console, conn *db.DB, s
 		return nil
 	}
 
-	ctx, run := a.seeding(ctx, func(name string, took time.Duration) {
-		c.Successf("%s  %s", name, terminal.Muted.Paint(terminal.Elapsed(took), terminal.Detect(c.Stdout())))
+	ctx, run := a.seeding(ctx, func(name string, took time.Duration, err error) {
+		elapsed := terminal.Muted.Paint(terminal.Elapsed(took), terminal.Detect(c.Stderr()))
+		if err != nil {
+			c.Errorf("%s failed  %s", name, elapsed)
+		} else {
+			c.Successf("%s  %s", name, elapsed)
+		}
 	})
 	err := db.Transaction(conn.Context(ctx), func(ctx context.Context) error {
 		for _, seeder := range seeders {
@@ -202,8 +207,9 @@ type seedRunKey struct{}
 // A seedRun is one run of seeders, which runs each seeder at most once.
 type seedRun struct {
 	app *App
-	// done reports a seeder that finished and how long it took, or is nil.
-	done func(name string, took time.Duration)
+	// done reports a seeder that finished, how long it took, and its error,
+	// or is nil.
+	done func(name string, took time.Duration, err error)
 	ran  map[string]bool
 }
 
@@ -218,19 +224,17 @@ func (run *seedRun) call(ctx context.Context, seeder Seeder) error {
 	if seeder.WithoutEvents {
 		runCtx = event.Muted(runCtx)
 	}
-	if err := seeder.Run(runCtx); err != nil {
-		return err
-	}
+	err := seeder.Run(runCtx)
 	if run.done != nil {
-		run.done(seeder.Name, time.Since(start))
+		run.done(seeder.Name, time.Since(start), err)
 	}
 
-	return nil
+	return err
 }
 
 // seeding starts a seeding run in ctx, with a faker that the run's
 // factories share, unless ctx has one, such as a test's.
-func (a *App) seeding(ctx context.Context, done func(name string, took time.Duration)) (context.Context, *seedRun) {
+func (a *App) seeding(ctx context.Context, done func(name string, took time.Duration, err error)) (context.Context, *seedRun) {
 	run := &seedRun{app: a, done: done, ran: map[string]bool{}}
 	ctx = factory.WithFaker(ctx, factory.FakerOf(ctx))
 

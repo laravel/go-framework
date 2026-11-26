@@ -487,8 +487,9 @@ func (d *dailyFiles) Close() error {
 }
 
 // requestLines writes the request log as short lines, such as
-// GET /users/7  200  1.5ms, and passes every other record to the handler
-// it wraps.
+// GET     200  /users/7  1.5ms, and passes every other record to the handler
+// it wraps. The status follows the padded method so it lines up whatever the
+// path's length.
 type requestLines struct {
 	slog.Handler
 	w      io.Writer
@@ -519,8 +520,8 @@ func (h requestLines) Handle(ctx context.Context, record slog.Record) error {
 	elapsed := terminal.Elapsed(time.Duration(duration * float64(time.Millisecond)))
 	line := fmt.Sprintf("%s %s  %s  %s\n",
 		terminal.Accent.Paint(fmt.Sprintf("%-7s", method), h.colors),
-		path,
 		tone.Paint(strconv.FormatInt(status, 10), h.colors),
+		path,
 		terminal.Muted.Paint(elapsed, h.colors),
 	)
 	_, err := io.WriteString(h.w, line)

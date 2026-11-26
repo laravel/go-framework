@@ -165,11 +165,11 @@ func (c *Client) CommandArgs(args []string, options ...CommandOption) *CommandRe
 // command run through [Client.Command] or [Client.CommandArgs]. Assertion
 // methods report failures on the test and return r for chaining.
 type CommandResult struct {
-	// Stdout holds everything written to standard output, including Line,
-	// Table, Info, and Success output.
+	// Stdout holds the command's results, written to standard output, such
+	// as Line and Table output.
 	Stdout string
-	// Stderr holds everything written to standard error, including Warn,
-	// Error, and any returned error formatted by the framework.
+	// Stderr holds the command's messages, written to standard error, such as
+	// Info, Success, Warn, and Error output, and the error Run returned.
 	Stderr string
 	// Err is the error returned by the command, or nil if it succeeded.
 	Err error
@@ -216,7 +216,7 @@ func (r *CommandResult) AssertOutputContains(text string) *CommandResult {
 	if !strings.Contains(r.Stdout, text) {
 		hint := ""
 		if strings.Contains(r.Stderr, text) {
-			hint = "\nthe text is in its warnings and errors, on standard error: check them with AssertErrorOutputContains"
+			hint = "\nthe text is in its messages, on standard error: check them with AssertErrorOutputContains"
 		}
 		r.t.Errorf("the command's output doesn't contain %q%s\n%s", text, hint, r.output())
 	}
@@ -234,7 +234,7 @@ func (r *CommandResult) AssertErrorOutputContains(text string) *CommandResult {
 		if strings.Contains(r.Stdout, text) {
 			hint = "\nthe text is in its output, on standard output: check it with AssertOutputContains"
 		}
-		r.t.Errorf("the command's warnings and errors don't contain %q%s\n%s", text, hint, r.output())
+		r.t.Errorf("the command's messages don't contain %q%s\n%s", text, hint, r.output())
 	}
 
 	return r
@@ -256,7 +256,7 @@ func (r *CommandResult) AssertErrorOutputMissing(text string) *CommandResult {
 	r.t.Helper()
 
 	if strings.Contains(r.Stderr, text) {
-		r.t.Errorf("the command's warnings and errors contain %q\n%s", text, r.output())
+		r.t.Errorf("the command's messages contain %q\n%s", text, r.output())
 	}
 
 	return r

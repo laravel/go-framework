@@ -36,16 +36,16 @@ func TestVerbosityLevelsShowTheirDetail(t *testing.T) {
 		{console.VeryVerbose, "v\nvv 2\n"},
 		{console.Debug, "v\nvv 2\ndebug 3\n"},
 	} {
-		var stdout bytes.Buffer
-		c := console.New(nil, &stdout, &bytes.Buffer{})
+		var stderr bytes.Buffer
+		c := console.New(nil, &bytes.Buffer{}, &stderr)
 		c.Verbosity = test.level
 
 		c.Verbose("v")
 		c.VeryVerbosef("vv %d", 2)
 		c.Debugf("debug %d", 3)
 
-		if stdout.String() != test.want {
-			t.Errorf("at level %d the details were %q, want %q", test.level, stdout.String(), test.want)
+		if stderr.String() != test.want {
+			t.Errorf("at level %d the details were %q, want %q", test.level, stderr.String(), test.want)
 		}
 	}
 }
@@ -59,8 +59,8 @@ func TestNoteAndNewLine(t *testing.T) {
 	c.Line("Next steps...")
 	c.Note("Next steps", "Review your configuration.")
 
-	if want := "Import complete.\n\nNext steps...\nNext steps\nReview your configuration.\n"; stdout.String() != want || stderr.Len() != 0 {
-		t.Errorf("printed %q and %q, want %q", stdout.String(), stderr.String(), want)
+	if stdout.String() != "Import complete.\n\nNext steps...\n" || stderr.String() != "Next steps\nReview your configuration.\n" {
+		t.Errorf("printed %q and %q", stdout.String(), stderr.String())
 	}
 }
 
@@ -144,9 +144,7 @@ func TestProgressEachRunsEachItemAndStopsAtAnError(t *testing.T) {
 		t.Errorf("ProgressEach returned %v, want the context's error", err)
 	}
 
-	// A finished run's message is output; a failed or cancelled one's is
-	// a problem, on standard error.
-	if stdout.String() != "Importing users...\n" || stderr.String() != "Importing row 2...\nWaiting...\n" {
+	if stdout.Len() != 0 || stderr.String() != "Importing users...\nImporting row 2...\nWaiting...\n" {
 		t.Errorf("ProgressEach printed %q and %q", stdout.String(), stderr.String())
 	}
 }
@@ -162,7 +160,7 @@ func TestAProgressGroupOffATerminalShowsEachEnd(t *testing.T) {
 	group.Finish("Ready.")
 	group.Spinner("Too late.").Finish("Not shown.")
 
-	if stdout.String() != "Records imported.\n" || stderr.String() != "Assets skipped.\nReady.\n" {
+	if stdout.Len() != 0 || stderr.String() != "Records imported.\nAssets skipped.\nReady.\n" {
 		t.Errorf("the group printed %q and %q", stdout.String(), stderr.String())
 	}
 }

@@ -1113,11 +1113,11 @@ func TestStaleDraftsArePruned(t *testing.T) {
 
 	client.Command("posts:prune --days=30").
 		AssertSuccessful().
-		AssertOutputContains("Deleted 2 drafts.")
+		AssertErrorOutputContains("Deleted 2 drafts.")
 }
 ```
 
-Results and messages, such as those from `Line`, `Table`, `Info`, and `Success`, go to standard output, so check them with `AssertOutputContains`. Warnings and errors from `Warn` and `Error`, and the error that `Run` returns, go to standard error, so check them with `AssertErrorOutputContains`. You may also check that output is absent with `AssertOutputMissing`, `AssertErrorOutputMissing`, and `AssertNoOutput`.
+Results from `Line` and `Table` go to standard output, so check them with `AssertOutputContains`. Messages from `Info`, `Success`, `Warn`, and `Error`, and the error that `Run` returns, go to standard error, so check them with `AssertErrorOutputContains`. You may also check that output is absent with `AssertOutputMissing`, `AssertErrorOutputMissing`, and `AssertNoOutput`.
 
 To answer a command's prompts, pass a `laraveltest.Answer` for each one, in the order the command asks:
 

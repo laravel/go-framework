@@ -48,9 +48,9 @@ func TestCacheClearEmptiesTheStoreItIsGiven(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	stdout, _, err := runCommand(t, app, "cache:clear", "database")
-	if err != nil || stdout != "Cache store `database` cleared.\n" {
-		t.Errorf("cache:clear database printed %q (%v), want %q", stdout, err, "Cache store `database` cleared.\n")
+	_, stderr, err := runCommand(t, app, "cache:clear", "database")
+	if err != nil || stderr != "Cache store `database` cleared.\n" {
+		t.Errorf("cache:clear database printed %q (%v), want %q", stderr, err, "Cache store `database` cleared.\n")
 	}
 	if has, _ := cache.Named(ctx, "database").Has(ctx, "report"); has {
 		t.Error("cache:clear database kept the database store's value")
@@ -78,17 +78,17 @@ func TestCachePruneDeletesExpiredRows(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	stdout, _, err := runCommand(t, app, "cache:prune", "database")
-	if err != nil || stdout != "Expired cache values pruned.\n" {
-		t.Errorf("cache:prune database printed %q (%v), want %q", stdout, err, "Expired cache values pruned.\n")
+	_, stderr, err := runCommand(t, app, "cache:prune", "database")
+	if want := "Expired entries pruned from cache store `database`.\n"; err != nil || stderr != want {
+		t.Errorf("cache:prune database printed %q (%v), want %q", stderr, err, want)
 	}
 	rows, err := db.Table("cache").On(app.kernel.DB).Count(t.Context())
 	if err != nil || rows != 1 {
 		t.Errorf("the cache table has %d rows (%v), want only the fresh one", rows, err)
 	}
 
-	stdout, _, err = runCommand(t, app, "cache:prune")
-	if want := "The cache store expires its values itself, so there's nothing to prune.\n"; err != nil || stdout != want {
-		t.Errorf("cache:prune on the memory store printed %q (%v), want %q", stdout, err, want)
+	_, stderr, err = runCommand(t, app, "cache:prune")
+	if want := "Cache store `memory` expires its entries itself, so there's nothing to prune.\n"; err != nil || stderr != want {
+		t.Errorf("cache:prune on the memory store printed %q (%v), want %q", stderr, err, want)
 	}
 }

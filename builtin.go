@@ -307,7 +307,7 @@ func (a *App) listRoutes(c *console.Console, filter routeFilter, asJSON, withMid
 			}
 		}
 	}
-	c.Table(headers, cells)
+	table(c, headers, cells)
 
 	return nil
 }
@@ -405,7 +405,7 @@ func (a *App) generateKey(c *console.Console, show, force bool) error {
 }
 
 func (a *App) clearCache(ctx context.Context, c *console.Console) error {
-	store, err := a.commandCache(c.Args)
+	store, name, err := a.commandCache(c.Args)
 	if err != nil {
 		return err
 	}
@@ -414,19 +414,15 @@ func (a *App) clearCache(ctx context.Context, c *console.Console) error {
 	}
 
 	if _, ok := store.Store().(*cache.MemoryStore); ok {
-		c.Warn("The `memory` cache store only reaches this process, so other processes keep their entries.")
+		c.Warnf("Cache store `%s` only reaches this process, so other processes keep their entries.", name)
 	}
-	if len(c.Args) == 0 {
-		c.Success("Cache cleared.")
-	} else {
-		c.Success("Cache store `" + c.Args[0] + "` cleared.")
-	}
+	c.Successf("Cache store `%s` cleared.", name)
 
 	return nil
 }
 
 func (a *App) pruneCache(ctx context.Context, c *console.Console) error {
-	store, err := a.commandCache(c.Args)
+	store, name, err := a.commandCache(c.Args)
 	if err != nil {
 		return err
 	}
@@ -435,20 +431,30 @@ func (a *App) pruneCache(ctx context.Context, c *console.Console) error {
 		return err
 	}
 	if !prunes {
-		c.Info("The cache store expires its values itself, so there's nothing to prune.")
+		c.Infof("Cache store `%s` expires its entries itself, so there's nothing to prune.", name)
 		return nil
 	}
-	c.Success("Expired cache values pruned.")
+	c.Successf("Expired entries pruned from cache store `%s`.", name)
 
 	return nil
 }
 
 // commandCache returns the cache store that a cache command's arguments
-// name, or the application's cache without one.
-func (a *App) commandCache(args []string) (*cache.Cache, error) {
+// name, or the application's cache without one, and the store's name.
+func (a *App) commandCache(args []string) (*cache.Cache, string, error) {
 	if len(args) == 0 {
-		return a.kernel.Cache, nil
+		return a.kernel.Cache, a.Config().Cache.Store, nil
 	}
+	store, err := a.kernel.NamedCache(args[0])
 
-	return a.kernel.NamedCache(args[0])
+	return store, args[0], err
+}
+
+// table writes a built-in listing to standard output: borderless aligned
+// columns under muted headers, wrapping all but the first column to the
+// terminal's width. Applications' tables, from [console.Console.Table], have
+// a border.
+func table(c *console.Console, headers []string, rows [][]string) {
+	out := c.Stdout()
+	c.Line(strings.TrimSuffix(terminal.Table(headers, rows, terminal.Detect(out), terminal.Columns(out)), "\n"))
 }

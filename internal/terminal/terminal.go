@@ -124,13 +124,34 @@ func Bold(text string, colors Colors) string {
 	return "\x1b[1m" + text + "\x1b[0m"
 }
 
-// Elapsed formats how long something took, as 12.3ms or 1.25s.
+// Elapsed formats how long something took, as 12.3ms or 1.25s, and from a
+// minute up as its two largest units, leaving out a second unit of zero:
+// 1m 5s, 3m, 2h 15m, or 4d 6h.
 func Elapsed(d time.Duration) string {
-	if d < time.Second {
+	switch {
+	case d < time.Second:
 		return fmt.Sprintf("%.1fms", float64(d.Microseconds())/1000)
+	case d < time.Minute:
+		return fmt.Sprintf("%.2fs", d.Seconds())
 	}
 
-	return fmt.Sprintf("%.2fs", d.Seconds())
+	units := []struct {
+		size time.Duration
+		name string
+	}{{24 * time.Hour, "d"}, {time.Hour, "h"}, {time.Minute, "m"}, {time.Second, "s"}}
+	for i, unit := range units {
+		if d < unit.size {
+			continue
+		}
+		text := fmt.Sprintf("%d%s", d/unit.size, unit.name)
+		if next := units[i+1]; d%unit.size/next.size > 0 {
+			text += fmt.Sprintf(" %d%s", d%unit.size/next.size, next.name)
+		}
+
+		return text
+	}
+
+	return ""
 }
 
 // Marked returns message with the marker before its first line and its
@@ -166,44 +187,4 @@ func StripEscapes(text string) string {
 // its escape sequences.
 func Width(text string) int {
 	return utf8.RuneCountInString(StripEscapes(text))
-}
-
-// Table returns rows as aligned columns two spaces apart, under muted
-// headers, each line ending in a newline. Each row has a cell for each
-// column. A cell may be painted already, and lines up by the text it shows.
-func Table(headers []string, rows [][]string, colors Colors) string {
-	widths := make([]int, len(headers))
-	for i, header := range headers {
-		widths[i] = Width(header)
-	}
-	for _, row := range rows {
-		for i, cell := range row {
-			widths[i] = max(widths[i], Width(cell))
-		}
-	}
-
-	var b strings.Builder
-	write := func(cells []string) {
-		var line strings.Builder
-		for i, cell := range cells {
-			if i > 0 {
-				line.WriteString(strings.Repeat(" ", widths[i-1]-Width(cells[i-1])+2))
-			}
-			line.WriteString(cell)
-		}
-		b.WriteString(strings.TrimRight(line.String(), " ") + "\n")
-	}
-
-	painted := make([]string, len(headers))
-	for i, header := range headers {
-		if header != "" {
-			painted[i] = Muted.Paint(header, colors)
-		}
-	}
-	write(painted)
-	for _, row := range rows {
-		write(row)
-	}
-
-	return b.String()
 }

@@ -81,7 +81,7 @@ type workflowSelection struct {
 }
 
 func (s *workflowSelection) flags(flags *flag.FlagSet) {
-	flags.Func("status", "Only runs with this `STATUS`: pending, running, waiting, completed, failed, or cancelled", func(value string) error {
+	flags.Func("status", "Only runs with this `status`: pending, running, waiting, completed, failed, or cancelled", func(value string) error {
 		status, err := workflow.ParseStatus(value)
 		if err != nil {
 			return errors.New("expected pending, running, waiting, completed, failed, or cancelled")
@@ -90,7 +90,7 @@ func (s *workflowSelection) flags(flags *flag.FlagSet) {
 
 		return nil
 	})
-	flags.StringVar(&s.name, "name", "", "Only runs of the workflow with this registered `NAME`")
+	flags.StringVar(&s.name, "name", "", "Only runs of the workflow with this registered `name`")
 	flags.Func("attribute", "Only runs with this attribute, as `NAME=VALUE`; repeat it to require several", func(value string) error {
 		name, v, ok := strings.Cut(value, "=")
 		if !ok {
@@ -103,7 +103,7 @@ func (s *workflowSelection) flags(flags *flag.FlagSet) {
 
 		return nil
 	})
-	flags.IntVar(&s.limit, "limit", 50, "Select at most this many runs, the `COUNT`")
+	flags.IntVar(&s.limit, "limit", 50, "Select at most this `count` of runs")
 }
 
 func (s *workflowSelection) empty() bool {
@@ -172,7 +172,7 @@ func (l *workflowListCommand) Run(ctx context.Context, c *console.Console) error
 	for i, run := range runs {
 		rows[i] = []string{string(run.ID), jobLabel(run.Workflow), paintStatus(c, run.Status), localTime(run.CreatedAt)}
 	}
-	c.Table([]string{"ID", "Workflow", "Status", "Started at"}, rows)
+	table(c, []string{"ID", "Workflow", "Status", "Started at"}, rows)
 
 	return nil
 }
@@ -279,7 +279,7 @@ func (s *workflowShowCommand) Run(ctx context.Context, c *console.Console) error
 		}
 		rows[i] = []string{string(entry.Kind), entry.Name, paintStatus(c, entry.Status), tries, took, entry.Error}
 	}
-	c.Table([]string{"Kind", "Name", "Status", "Tries", "Took", "Error"}, rows)
+	table(c, []string{"Kind", "Name", "Status", "Tries", "Took", "Error"}, rows)
 
 	return nil
 }
@@ -344,7 +344,7 @@ func (*workflowCancelCommand) Arguments() []Argument {
 
 func (k *workflowCancelCommand) Flags(flags *flag.FlagSet) {
 	k.selection.flags(flags)
-	flags.StringVar(&k.reason, "reason", "", "Why the runs are cancelled, the `REASON`, which workflow:show shows")
+	flags.StringVar(&k.reason, "reason", "", "The `reason` the runs are cancelled, which workflow:show shows")
 	flags.BoolVar(&k.force, "force", false, "Cancel the runs a filter selects without asking")
 }
 
@@ -353,15 +353,15 @@ func (k *workflowCancelCommand) Run(ctx context.Context, c *console.Console) err
 	var ids []workflow.RunID
 	switch {
 	case len(c.Args) > 0 && !k.selection.empty():
-		return errors.New("give either the IDs of the runs to cancel or filters, not both")
+		return rejected(k, "give either the IDs of the runs to cancel or filters, not both")
 	case len(c.Args) > 0:
 		for _, given := range c.Args {
 			ids = append(ids, workflow.RunID(given))
 		}
 	case k.selection.empty():
-		return errors.New("give the IDs of the runs to cancel, or select them with --status, --name, or --attribute")
+		return rejected(k, "give the IDs of the runs to cancel, or select them with `--status`, `--name`, or `--attribute`")
 	case k.selection.status.Ended():
-		return errors.New("a run that has completed, failed, or been cancelled can't be cancelled")
+		return rejected(k, "a run that has completed, failed, or been cancelled can't be cancelled")
 	default:
 		runs, err := workflows.Store().List(ctx, k.selection.filter())
 		if err != nil {
@@ -450,8 +450,8 @@ func (*workflowPruneCommand) Name() string        { return "workflow:prune" }
 func (*workflowPruneCommand) Description() string { return "Delete old workflow runs" }
 
 func (p *workflowPruneCommand) Flags(flags *flag.FlagSet) {
-	flags.IntVar(&p.hours, "hours", 24, "Delete runs that finished more than this many `HOURS` ago")
-	flags.IntVar(&p.resumes, "resumes", 0, "Also delete resumed values that no run has taken in this many `HOURS`")
+	flags.IntVar(&p.hours, "hours", 24, "Delete runs that finished more than this many `hours` ago")
+	flags.IntVar(&p.resumes, "resumes", 0, "Also delete resumed values that no run has taken in this many `hours`")
 }
 
 func (p *workflowPruneCommand) Run(ctx context.Context, c *console.Console) error {
