@@ -36,6 +36,7 @@ import (
 
 	"go.opentelemetry.io/otel/trace"
 
+	"go.laravel.com/auth/social"
 	"go.laravel.com/cache"
 	"go.laravel.com/config"
 	"go.laravel.com/crypt"
@@ -46,6 +47,7 @@ import (
 	"go.laravel.com/httpclient"
 	"go.laravel.com/internal/authguard"
 	"go.laravel.com/internal/scope"
+	"go.laravel.com/internal/socialdrivers"
 	"go.laravel.com/internal/version"
 	"go.laravel.com/lottery"
 	"go.laravel.com/mail"
@@ -253,6 +255,19 @@ type Options struct {
 	// [notification.NewChannel].
 	NotificationChannels []notification.Channel
 
+	// SocialProviders adds social login providers under the names that
+	// [social.Redirect] and [social.User] accept, such as an [social.OpenID]
+	// provider for GitLab:
+	//
+	//	SocialProviders: map[social.Provider]social.Driver{
+	//		"gitlab": social.OpenID{Issuer: "https://gitlab.com", ClientID: id, ClientSecret: secret},
+	//	},
+	//
+	// A provider with the name of a package's replaces the package's, and one
+	// named google, github, or microsoft replaces Laravel's. A nil driver
+	// causes [New] to return an error.
+	SocialProviders map[social.Provider]social.Driver
+
 	// HTTP customizes the application's HTTP client used by package
 	// httpclient. It receives Laravel's default client and returns the client
 	// to use, for example with a custom timeout or hooks. Build on the client
@@ -452,9 +467,11 @@ func New(options Options) (*App, error) {
 	ticks := slices.Concat(packages.ticks, options.Ticks)
 	ticksErr := checkTicks(ticks)
 	users, usersErr := usersByType(options.Users)
+	socialProviders, socialErr := socialDrivers(packages.socialProviders, options.SocialProviders)
 	err := errors.Join(
 		ticksErr,
 		usersErr,
+		socialErr,
 		prepareErr,
 		loggerErr,
 		dbErr,
@@ -533,7 +550,7 @@ func New(options Options) (*App, error) {
 			Lottery:   options.Lottery,
 
 			Users:    users,
-			Services: slices.Concat(packages.services, []any{workflows}),
+			Services: slices.Concat(packages.services, []any{workflows, socialProviders}),
 
 			Background: app.background.start,
 		},
@@ -773,6 +790,25 @@ func prepare(options Options, root string) (*config.Config, *config.Env, *Regist
 	defaultErr := useDefaultConnection(&own.Database)
 
 	return &own, env, packages, errors.Join(envErr, packagesErr, defaultErr)
+}
+
+// socialDrivers returns the social login providers that packages and then
+// the application add, so the application's replace the packages'.
+func socialDrivers(packages, own map[social.Provider]social.Driver) (socialdrivers.Drivers, error) {
+	drivers := socialdrivers.Drivers{}
+	for name, driver := range packages {
+		drivers[string(name)] = driver
+	}
+	var errs []error
+	for _, name := range slices.Sorted(maps.Keys(own)) {
+		if own[name] == nil {
+			errs = append(errs, fmt.Errorf("laravel: Options.SocialProviders[%q] is nil: give it a social.OpenID or social.OAuth2", name))
+			continue
+		}
+		drivers[string(name)] = own[name]
+	}
+
+	return drivers, errors.Join(errs...)
 }
 
 // useDefaultConnection makes the connection that DB_CONNECTION names the

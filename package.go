@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	"go.laravel.com/auth/social"
 	"go.laravel.com/cache"
 	"go.laravel.com/config"
 	"go.laravel.com/db"
@@ -86,6 +87,8 @@ type Registrar struct {
 
 	workflows      []any
 	workflowStores map[string]workflow.Store
+
+	socialProviders map[social.Provider]social.Driver
 
 	// problems are the mistakes found while the current package
 	// registers, such as a namespace another package has.
@@ -220,6 +223,29 @@ func (r *Registrar) Mailer(name string, transport mail.Transport) {
 			r.mailers = map[string]mail.Transport{}
 		}
 		r.mailers[name] = transport
+	}
+}
+
+// SocialProvider adds a social login provider under name, such as an
+// [social.OpenID] provider for GitLab, that [social.Redirect] and
+// [social.User] accept. A provider with the same name in
+// [Options.SocialProviders] replaces the package's provider. Passing a nil
+// driver, an empty name, the name of one of Laravel's providers (google,
+// github, or microsoft), or a name already taken by another package causes
+// [New] to return an error.
+func (r *Registrar) SocialProvider(name social.Provider, driver social.Driver) {
+	switch {
+	case name == "" || name == social.Google || name == social.GitHub || name == social.Microsoft:
+		r.problems = append(r.problems, fmt.Errorf("the social provider name %q is Laravel's: give the package's provider a name of its own", name))
+	case driver == nil:
+		r.problems = append(r.problems, fmt.Errorf("the social provider %s is nil: give it a social.OpenID or social.OAuth2", name))
+	case r.socialProviders[name] != nil:
+		r.problems = append(r.problems, fmt.Errorf("the social provider %s is already taken by another package", name))
+	default:
+		if r.socialProviders == nil {
+			r.socialProviders = map[social.Provider]social.Driver{}
+		}
+		r.socialProviders[name] = driver
 	}
 }
 

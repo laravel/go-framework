@@ -1,5 +1,7 @@
 package config
 
+import "strings"
+
 // Social holds the OAuth client credentials for social login providers. Each
 // provider pointer stays nil until both its client ID and client secret are
 // set.
@@ -10,6 +12,10 @@ type Social struct {
 	// GitHub holds GitHub's OAuth app, read from GITHUB_CLIENT_ID,
 	// GITHUB_CLIENT_SECRET, and GITHUB_REDIRECT_URI.
 	GitHub *OAuthClient
+	// GitHubURL is the address of a GitHub Enterprise Server that GitHub
+	// users log in through, such as https://github.example.com, read from
+	// GITHUB_URL. When empty, they log in through github.com.
+	GitHubURL string
 	// Microsoft holds Microsoft's app registration, read from
 	// MICROSOFT_CLIENT_ID, MICROSOFT_CLIENT_SECRET, and
 	// MICROSOFT_REDIRECT_URI.
@@ -37,6 +43,7 @@ func socialFromEnv(env *Env) Social {
 	return Social{
 		Google:          oauthClientFromEnv(env, "GOOGLE"),
 		GitHub:          oauthClientFromEnv(env, "GITHUB"),
+		GitHubURL:       strings.TrimRight(env.String("GITHUB_URL", ""), "/"),
 		Microsoft:       oauthClientFromEnv(env, "MICROSOFT"),
 		MicrosoftTenant: env.String("MICROSOFT_TENANT", "common"),
 	}
