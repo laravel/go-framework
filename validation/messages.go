@@ -15,19 +15,28 @@ func (r *run) message(field Field, failure *Failure) string {
 	}
 
 	label := field.Label()
-	values := map[string]string{
-		"attribute": label,
-		"Attribute": upperFirst(label),
-		"ATTRIBUTE": strings.ToUpper(label),
-	}
-	if len(field.stars) > 0 {
-		first := field.stars[0]
-		if index, err := strconv.Atoi(first); err == nil {
-			values["index"], values["position"] = first, strconv.Itoa(index+1)
-		}
-	}
+	values := field.positions()
+	values["attribute"], values["Attribute"], values["ATTRIBUTE"] = label, upperFirst(label), strings.ToUpper(label)
 	maps.Copy(values, failure.Replace)
 
+	return replace(text, values)
+}
+
+// positions returns the :index and :position of the list item that holds
+// the field, counted from 0 and from 1, or nothing outside a list.
+func (f Field) positions() map[string]string {
+	values := map[string]string{}
+	if len(f.stars) > 0 {
+		if index, err := strconv.Atoi(f.stars[0]); err == nil {
+			values["index"], values["position"] = f.stars[0], strconv.Itoa(index+1)
+		}
+	}
+
+	return values
+}
+
+// replace fills in each :name placeholder in text with values[name].
+func replace(text string, values map[string]string) string {
 	// The longest placeholder goes first, so :values isn't read as :value.
 	// One pass replaces them all, so a value that holds a placeholder, such
 	// as a key named :values, stays as it is.

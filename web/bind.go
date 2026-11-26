@@ -169,7 +169,7 @@ func (b *binder) decode(target reflect.Value, value any, path string) {
 		}
 		target.Set(reflect.MakeSlice(target.Type(), len(items), len(items)))
 		for i, item := range items {
-			b.decode(target.Index(i), item, join(path, keys[i]))
+			b.decodeItem(target.Index(i), item, join(path, keys[i]))
 		}
 	case reflect.Map:
 		fields, ok := value.(map[string]any)
@@ -180,10 +180,35 @@ func (b *binder) decode(target reflect.Value, value any, path string) {
 		target.Set(reflect.MakeMapWithSize(target.Type(), len(fields)))
 		for key, item := range fields {
 			element := reflect.New(target.Type().Elem()).Elem()
-			b.decode(element, item, join(path, key))
+			b.decodeItem(element, item, join(path, key))
 			target.SetMapIndex(reflect.ValueOf(key).Convert(target.Type().Key()), element)
 		}
 	}
+}
+
+// decodeItem decodes an item of a list or map. Rules skip a null item, so
+// one that a value type such as int64 would hold as its zero, an ID the
+// rules never checked, fails as required instead. A pointer, interface,
+// list, or map item holds the null as nil, and a struct item's own rules
+// check its fields. A struct that decodes text, such as a time.Time, is a
+// value.
+func (b *binder) decodeItem(target reflect.Value, item any, path string) {
+	if item == nil && len(b.files[path]) == 0 && holdsValue(target.Type()) {
+		b.fail(path, "required")
+		return
+	}
+	b.decode(target, item, path)
+}
+
+func holdsValue(t reflect.Type) bool {
+	switch t.Kind() {
+	case reflect.Pointer, reflect.Interface, reflect.Slice, reflect.Map:
+		return false
+	case reflect.Struct:
+		return reflect.PointerTo(t).Implements(textUnmarshaler)
+	}
+
+	return true
 }
 
 func (b *binder) decodeStruct(target reflect.Value, fields map[string]any, path string) {

@@ -56,7 +56,10 @@ import (
 // rule and skip remaining rules on that field: string, integer (or min for
 // negative values in unsigned types), numeric for floats, boolean, array for
 // structs and maps, list for slices, file for uploads, and invalid for
-// [encoding.TextUnmarshaler] types such as [time.Time].
+// [encoding.TextUnmarshaler] types such as [time.Time]. A null item in a
+// list or map of values, such as a null in []int64, fails the required rule,
+// because rules skip null and the item would otherwise hold a zero no rule
+// checked. Declare pointer items, such as []*int64, to accept null items.
 //
 // Validate panics if dst is not a non-nil pointer or if a rule names a field
 // that the struct does not declare.

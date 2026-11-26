@@ -149,7 +149,22 @@ func (updateEmail) Rules(r *web.Request) (validation.Rules, error) {
 	return validation.Rules{"email": {rule.Required, rule.Unique("apptest_users", "email").Ignore(id)}}, nil
 }
 
+type tagTeams struct {
+	TeamIDs []int64 `json:"team_ids"`
+}
+
+func (tagTeams) Rules() validation.Rules {
+	return validation.Rules{"team_ids.*": {rule.Distinct, rule.Exists("apptest_teams", "id")}}
+}
+
 func membershipRoutes(route *routing.Router, _ *config.Config) {
+	route.Post("/tagged-teams", func(r *web.Request) *web.Response {
+		var form tagTeams
+		if err := r.Validate(&form); err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(form.TeamIDs)
+	})
 	route.Post("/members", func(r *web.Request) *web.Response {
 		var form joinTeam
 		if err := r.Validate(&form); err != nil {
@@ -217,6 +232,18 @@ func TestUniqueAndExistsQueryTheRequestsDatabase(t *testing.T) {
 			AssertStatus(422).
 			AssertValid("email").
 			AssertInvalidMessage("team", "The selected team is invalid.")
+
+		// An item a list leaves empty has no ID that Exists could check, so
+		// it fails rather than reach the handler as team 0.
+		client.PostJSON("/api/tagged-teams", map[string]any{"team_ids": []any{1, nil}}).
+			AssertStatus(422).
+			AssertJSONPath("errors", map[string][]string{"team_ids.1": {"The team_ids.1 field is required."}})
+		client.Post("/api/tagged-teams", url.Values{"team_ids[]": {"1", ""}}).
+			AssertStatus(422).
+			AssertJSONPath("errors", map[string][]string{"team_ids.1": {"The team_ids.1 field is required."}})
+		client.PostJSON("/api/tagged-teams", map[string]any{"team_ids": []any{1, 0}}).
+			AssertJSONPath("errors", map[string][]string{"team_ids.1": {"The selected team_ids.1 is invalid."}})
+		client.PostJSON("/api/tagged-teams", map[string]any{"team_ids": []any{1}}).AssertJSON([]int64{1})
 
 		// Each user's own address is ignored, but not another user's.
 		client.PutJSON("/api/users/1/email", map[string]any{"email": "taylor@laravel.com"}).AssertNoContent()

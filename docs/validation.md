@@ -1483,14 +1483,14 @@ Messages may use these placeholders:
 
 | Placeholder | Value |
 | --- | --- |
-| `:attribute` | The field's label. Without one, its path in lowercase words, so `last_name` and `lastName` read "last name" |
+| `:attribute` | The field's label |
 | `:Attribute`, `:ATTRIBUTE` | The label with its first letter capitalized, or in capitals |
 | `:min`, `:max`, `:size`, `:value`, `:digits`, `:decimal` | The rule's limit |
 | `:other`, `:date` | The label of the field that a rule compares with |
 | `:values` | The values that a rule compares with |
 | `:format` | The layout of `DateFormat` |
 | `:unexpected` | The keys that `AllowedKeys` rejected |
-| `:index`, `:position` | The list item's index, from 0, or its position, from 1, for the key's first `*` |
+| `:index`, `:position` | The list item's index, from 0, or its position, from 1, for the key's first `*`. |
 
 A field's type checks its value too, even without a rule. For example, an `int` field rejects `"two"` with the `integer` rule's message, and a `bool` field rejects `"maybe"` with the `boolean` rule's message. To change the message for that check, give the form a message for the rule the type stands for:
 
