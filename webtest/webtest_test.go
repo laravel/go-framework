@@ -60,6 +60,19 @@ func TestAssertRedirectMatchesTheHomePage(t *testing.T) {
 	webtest.New(t, redirectTo("http://example.com?page=2")).Get("/old").AssertRedirect("/?page=2")
 }
 
+func TestClientResolvesRelativeRedirectsAgainstTheRequestURL(t *testing.T) {
+	client := webtest.New(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/posts/new" {
+			w.Header().Set("Location", "42?tab=comments#latest")
+			w.WriteHeader(http.StatusSeeOther)
+			return
+		}
+		fmt.Fprintf(w, "%s %s %t", r.Host, r.URL.RequestURI(), r.TLS != nil)
+	}))
+
+	client.Get("https://team.example.org/posts/new").AssertOK().AssertSee("team.example.org /posts/42?tab=comments true")
+}
+
 func TestAssertSeeFindsTextATemplateEscaped(t *testing.T) {
 	page := template.Must(template.New("page").Parse(`<h1>{{.}}</h1>`))
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
