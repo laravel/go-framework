@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/url"
 	"os"
+	"strings"
 	"testing"
 
 	"go.laravel.com/db"
@@ -143,5 +144,140 @@ func TestReadHostsNeedAServersURL(t *testing.T) {
 	_, err := db.Open(db.Config{URL: "sqlite::memory:", ReadHosts: []string{"replica-1"}}, drivers...)
 	if err == nil {
 		t.Error("read hosts on SQLite opened, want an error")
+	}
+}
+
+// endpoints returns the URLs of three databases on each PostgreSQL and MySQL
+// server: base, writer, and replica. Each database's dbtest_servers table
+// holds its own name, so a read shows which one answered.
+func endpoints(t *testing.T) map[string]map[string]string {
+	t.Helper()
+
+	servers := map[string]map[string]string{}
+	for name, env := range map[string]string{"postgres": "LARAVEL_TEST_POSTGRES_URL", "mysql": "LARAVEL_TEST_MYSQL_URL"} {
+		u, err := url.Parse(os.Getenv(env))
+		if err != nil || u.Host == "" {
+			continue
+		}
+		servers[name] = map[string]string{}
+		for _, database := range []string{"base", "writer", "replica"} {
+			endpoint := *u
+			endpoint.Path = "/dbtest_" + database
+			servers[name][database] = endpoint.String()
+			cfg := db.Config{URL: endpoint.String()}
+			conn := open(t, cfg.URL)
+			ctx := t.Context()
+			if _, err := conn.Exec(ctx, "select 1"); db.FailureOf(err) == db.MissingDatabase {
+				if err := db.CreateDatabase(ctx, cfg, drivers...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, statement := range []string{"drop table if exists dbtest_servers", "create table dbtest_servers (name varchar(20))"} {
+				if _, err := conn.Exec(ctx, statement); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := db.Table("dbtest_servers").On(conn).Insert(ctx, db.Values{"name": database}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if len(servers) == 0 {
+		t.Skip("LARAVEL_TEST_POSTGRES_URL or LARAVEL_TEST_MYSQL_URL names a server")
+	}
+
+	return servers
+}
+
+func host(t *testing.T, rawURL string) string {
+	t.Helper()
+
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return u.Host
+}
+
+func TestAWriteURLTakesWritesWhileHostReplicasKeepTheBaseURL(t *testing.T) {
+	for name, urls := range endpoints(t) {
+		t.Run(name, func(t *testing.T) {
+			conn, err := db.Open(db.Config{URL: urls["base"], WriteURL: urls["writer"], ReadHosts: []string{host(t, urls["base"])}, Sticky: true}, drivers...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = conn.Close() })
+			ctx := db.TrackWrites(t.Context())
+
+			if got := server(t, ctx, conn); got != "base" {
+				t.Errorf("a host replica read from %s, want the base URL's database", got)
+			}
+			if got := server(t, ctx, conn.Writer()); got != "writer" {
+				t.Errorf("Writer() read from %s, want the write URL's database", got)
+			}
+			err = db.Transaction(conn.Context(ctx), func(ctx context.Context) error {
+				if got := server(t, ctx, db.From(ctx)); got != "writer" {
+					t.Errorf("a transaction read from %s, want the write URL's database", got)
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			sticky := db.TrackWrites(t.Context())
+			if _, err := db.Table("dbtest_servers").On(conn).Update(sticky, db.Values{"name": "written"}); err != nil {
+				t.Fatal(err)
+			}
+			if got := server(t, sticky, conn); got != "written" {
+				t.Errorf("a sticky read after a write read %q, want the write URL's updated row", got)
+			}
+			if got := server(t, t.Context(), open(t, urls["base"])); got != "base" {
+				t.Errorf("the write changed the base URL's database to %q, want it unchanged", got)
+			}
+		})
+	}
+}
+
+func TestReadHostsMayBeFullURLsMixedWithHosts(t *testing.T) {
+	for name, urls := range endpoints(t) {
+		t.Run(name, func(t *testing.T) {
+			conn, err := db.Open(db.Config{URL: urls["base"], ReadHosts: []string{urls["replica"], host(t, urls["base"])}}, drivers...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = conn.Close() })
+
+			read := map[string]bool{}
+			for range 64 {
+				read[server(t, t.Context(), conn)] = true
+			}
+			if !read["replica"] || !read["base"] || len(read) != 2 {
+				t.Errorf("selects read from %v, want the full URL's replica and the host's base database", read)
+			}
+			if got := server(t, t.Context(), conn.Writer()); got != "base" {
+				t.Errorf("without a write URL, Writer() read from %s, want the base URL's database", got)
+			}
+		})
+	}
+}
+
+func TestEndpointErrorsHideTheirPasswords(t *testing.T) {
+	cases := map[string]db.Config{
+		"a write URL of another driver":    {URL: "postgres://app@primary/app", WriteURL: "mysql://app:hunter2@primary/app"},
+		"a replica URL of another driver":  {URL: "postgres://app@primary/app", ReadHosts: []string{"mysql://reader:hunter2@replica/app"}},
+		"a write URL the driver rejects":   {URL: "postgres://app@primary/app", WriteURL: "postgres://app:hunter2@primary:port/app"},
+		"a replica URL the driver rejects": {URL: "mysql://app@primary/app", ReadHosts: []string{"mysql://reader:hunter2@replica/app?tls=nope"}},
+	}
+	for name, cfg := range cases {
+		_, err := db.Open(cfg, drivers...)
+		if err == nil {
+			t.Errorf("%s opened, want an error", name)
+			continue
+		}
+		if strings.Contains(err.Error(), "hunter2") {
+			t.Errorf("%s: the error %q shows the password", name, err)
+		}
 	}
 }
