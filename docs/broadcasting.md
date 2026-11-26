@@ -17,7 +17,7 @@
 - [One-off broadcasts](#one-off-broadcasts)
 - [Queues and transactions](#delivery-and-transactions)
 - [Testing](#testing)
-    - [Testing channel authorization](#testing-channel-authorization)
+
 
 <a name="introduction"></a>
 ## Introduction
@@ -39,7 +39,7 @@ The `BROADCAST_CONNECTION` environment variable controls how Laravel publishes b
 | `log` | Writes each broadcast's event name, channels, and payload to the log instead of publishing. New applications use this for local development. |
 | `discard` | Drops all broadcasts without logging. Selected when `BROADCAST_CONNECTION` is unset. |
 
-Only a Reverb server can sign subscriptions, so with `log` or `discard`, Laravel refuses every subscription to a private or presence channel with a `403`, even when your callback allows it. To try private channels in the browser, run Reverb locally and switch to the `reverb` connection. To test your channel callbacks without a server, check out [testing channel authorization](#testing-channel-authorization).
+Only a Reverb server can sign subscriptions, so with `log` or `discard`, Laravel refuses every subscription to a private or presence channel with a `403`, even when your callback allows it. To try private channels in the browser, run Reverb locally and switch to the `reverb` connection.
 
 To publish to Reverb, you need a running Reverb server. [Reverb's documentation](https://laravel.com/docs/reverb) walks through running one, or you may use managed WebSockets on [Laravel Cloud](https://laravel.com/cloud). Once Reverb is running, configure the matching credentials in your `.env` file:
 
@@ -454,9 +454,9 @@ err := event.Dispatch(broadcast.ToOthers(r), events.OrderShipped{
 })
 ```
 
-`ToOthers` reads the socket ID from the request's `X-Socket-ID` header and excludes only that browser tab, leaving the user's other open tabs subscribed. If the request carries no socket ID, `ToOthers` excludes nobody.
+`ToOthers` reads the socket ID from the request's `X-Socket-ID` header and excludes only that browser tab, leaving the user's other open tabs subscribed. If the request carries no socket ID, `ToOthers` does not exclude anyone.
 
-Inertia's `echo()` transport for [live props](inertia.md#live-props) only sends the header from a page that has a live prop, because it reads the socket ID from the Echo connection that the live prop subscribes with. For example, a chat room page that listens with `useEcho` and posts messages with `useForm` would receive its own messages back. To send the socket ID on every Inertia request, tell Inertia to read it from Echo in `resources/js/app.tsx`, below the call to `configureEcho`:
+To send the socket ID on every Inertia request, tell Inertia to read it from Echo in `resources/js/app.tsx`:
 
 ```js
 import { socketId } from '@inertiajs/react';
@@ -592,49 +592,3 @@ if len(progress) != 1 || progress[0].Payload()["percent"] != 75.0 {
 ```
 
 An [event fake](events.md#testing-events) records the event without broadcasting it, so use `broadcasttest.New` on its own when testing broadcasts. If the test also fakes the [queue](queues.md#testing), install the broadcast fake too, since the queue fake would otherwise hold each broadcast's job without running it.
-
-<a name="testing-channel-authorization"></a>
-### Testing channel authorization
-
-Your channel callbacks decide who may listen to private data, so they deserve tests of their own. Because only a Reverb connection can sign subscriptions, the `log` and `discard` connections refuse every request to `/broadcasting/auth` with a `403`, whatever your callback returns. To test the callbacks, point the test's configuration at a `reverb` connection with placeholder credentials. Laravel signs a subscription with the connection's secret without contacting a Reverb server, so the test needs no server running.
-
-For example, this test checks that the `orders.{order}` channel from [authorizing subscriptions](#authorizing-subscriptions) lets a user subscribe to their own order and refuses everyone else:
-
-```go
-package feature_test
-
-import (
-	"net/url"
-	"strconv"
-	"testing"
-
-	"go.laravel.com/laraveltest"
-
-	"app/bootstrap"
-	"app/database/factories"
-)
-
-func TestUsersSubscribeOnlyToTheirOwnOrders(t *testing.T) {
-	options := bootstrap.Options()
-	options.Config = laraveltest.Config()
-	options.Config.Broadcasting.Connection = "reverb"
-	reverb := options.Config.Broadcasting.Connections["reverb"]
-	reverb.AppID, reverb.Key, reverb.Secret = "testing", "testing", "testing"
-	options.Config.Broadcasting.Connections["reverb"] = reverb
-	client := laraveltest.New(t, options, laraveltest.RefreshDatabase)
-
-	ada := client.Create(factories.User)
-	mallory := client.Create(factories.User)
-	order := client.Create(factories.Order.For("user", ada))
-
-	subscription := url.Values{
-		"socket_id":    {"123.456"},
-		"channel_name": {"private-orders." + strconv.FormatInt(order.ID, 10)},
-	}
-
-	client.ActingAs(&ada).Post("/broadcasting/auth", subscription).AssertOK()
-	client.ActingAs(&mallory).Post("/broadcasting/auth", subscription).AssertForbidden()
-}
-```
-
-Echo sends the channel's full name, including the `private-` or `presence-` prefix, so the test does too. A presence channel's response also includes the member data your callback returned, under `channel_data`.

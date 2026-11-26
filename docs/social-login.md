@@ -19,7 +19,7 @@
 <a name="introduction"></a>
 ## Introduction
 
-Someone trying your application for the first time may not want to make up yet another password. For example, a **Continue with Google** button lets them sign up with an account they already have, and log back in later with one click. The `auth/social` package lets your users log in with their Google, GitHub, or Microsoft accounts. It sends the user to the provider, checks the response that comes back, and gives you the user's ID, name, and email address. You decide what to store, then log the user in with [`auth.Login`](authentication.md#logging-in-a-user-you-already-have), as you would after any other login. These are the only providers it supports. It always uses each provider's public endpoints, so you can't point it at GitHub Enterprise or at a mock provider for end-to-end tests.
+Someone trying your application for the first time may not want to make up yet another password. For example, a **Continue with Google** button lets them sign up with an account they already have, and log back in later with one click. The `auth/social` package lets your users log in with their Google, GitHub, or Microsoft accounts. It sends the user to the provider, checks the response that comes back, and gives you the user's ID, name, and email address. You decide what to store, then log the user in with [`auth.Login`](authentication.md#logging-in-a-user-you-already-have), as you would after any other login.
 
 Because social login keeps each login's state in the [session](session.md), add its routes to `routes/web.go`, whose routes run in the `web` middleware group.
 
@@ -437,8 +437,6 @@ func TestPeopleCanSignUpWithGoogle(t *testing.T) {
 ```
 
 The fake client shares its cookies with `client`, so the user it logged in stays logged in for `client`'s requests.
-
-Because the provider endpoints can't be changed, a browser test or a staging environment can only complete a social login against the real provider. Test your callback handler's logic with `FakeSocial` instead.
 
 A fake profile's `Raw` is `nil`, so code that reads it, such as the [`hd` check](#restricting-logins-to-your-organization), finds no claims and refuses the user. Give the fake profile the claims the provider would send in `Raw`:
 
