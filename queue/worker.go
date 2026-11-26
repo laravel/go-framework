@@ -11,6 +11,8 @@ import (
 	"slices"
 	"time"
 
+	"go.opentelemetry.io/otel/trace"
+
 	"go.laravel.com/db"
 	"go.laravel.com/internal/scope"
 	"go.laravel.com/internal/values"
@@ -117,10 +119,22 @@ func (w *Worker) Process(ctx context.Context, job Reserved) (Processed, error) {
 		counted = &errorCount{q: w.q, max: options.MaxErrors, id: p.ID}
 	}
 
+	var span trace.Span
+	spanCtx := ctx
 	res := w.exhausted(ctx, job, p, options, counted)
 	if res == nil {
+		spanCtx, span = startSpan(ctx, p, pl)
+		defer func() {
+			if span != nil {
+				var r result
+				if res != nil {
+					r = *res
+				}
+				endSpan(span, r)
+			}
+		}()
 		stop := w.heartbeat(ctx, job)
-		ran := w.q.attempt(ctx, p, pl, options)
+		ran := w.q.attempt(spanCtx, p, pl, options)
 		stop()
 		if counted != nil {
 			counted.finished(ctx)
@@ -129,7 +143,9 @@ func (w *Worker) Process(ctx context.Context, job Reserved) (Processed, error) {
 		res = &ran
 	}
 
-	outcome, err := w.settle(ctx, job, p, pl, options, counted, *res)
+	outcome, err := w.settle(ctx, spanCtx, job, p, pl, options, counted, *res)
+	endSpan(span, *res)
+	span = nil
 	if err != nil {
 		return Processed{}, err
 	}
@@ -208,16 +224,19 @@ func (w *Worker) heartbeat(ctx context.Context, job Reserved) (stop func()) {
 	}
 }
 
-// settle carries out how the run ended.
-func (w *Worker) settle(ctx context.Context, job Reserved, p *payload, pl place, options Options, counted *errorCount, res result) (Outcome, error) {
+// settle carries out how the run ended. Queue bookkeeping uses ctx (outside
+// the job's span), while failure reporting and Failed hooks use spanCtx so
+// error logs and panic stacks attach as span events.
+func (w *Worker) settle(ctx, spanCtx context.Context, job Reserved, p *payload, pl place, options Options, counted *errorCount, res result) (Outcome, error) {
 	ctx = context.WithoutCancel(ctx)
+	spanCtx = context.WithoutCancel(spanCtx)
 	switch res.kind {
 	case ranReleased:
 		_, err := job.Release(ctx, res.delay)
 		return Released, err
 	case ranFailed:
 		if res.retry && !w.outOfRetries(ctx, job, p, options, counted) {
-			w.q.reportFailure(ctx, res.err, "attempt", pl.number)
+			w.q.reportFailure(spanCtx, res.err, "attempt", pl.number)
 			_, err := job.Release(ctx, options.backoff(job.Attempts()))
 			return Retrying, err
 		}
@@ -229,7 +248,7 @@ func (w *Worker) settle(ctx context.Context, job Reserved, p *payload, pl place,
 			if !kept {
 				w.q.recordFailed(ctx, FailedJob{ID: p.ID, Connection: pl.connection, Queue: pl.queue, Payload: job.Payload(), Error: res.err.Error(), FailedAt: scope.Now(ctx)})
 			}
-			w.q.failForGood(ctx, p, pl, options, res.err)
+			w.q.failForGood(spanCtx, p, pl, options, res.err)
 		}
 		if counted != nil {
 			counted.forget(ctx)
@@ -361,9 +380,6 @@ func (q *Queue) runContext(ctx context.Context) context.Context {
 // attempt runs one attempt of the job: its middleware and Handle, then the
 // rest of its chain and its batch's bookkeeping.
 func (q *Queue) attempt(ctx context.Context, p *payload, pl place, options Options) (res result) {
-	ctx, span := startSpan(ctx, p, pl)
-	defer func() { endSpan(span, res) }()
-
 	if p.Batch != "" && q.shared.cfg.Batches != nil {
 		cancelled, err := q.shared.cfg.Batches.cancelled(ctx, p.Batch)
 		switch {
@@ -566,7 +582,10 @@ func (q *Queue) runOnce(ctx context.Context, job routed) error {
 	p := job.p
 	ctx = p.entry(ctx)
 	pl := place{connection: job.connection, queue: job.queue, number: 1}
-	res := q.attempt(ctx, p, pl, job.options)
+	ctx, span := startSpan(ctx, p, pl)
+	var res result
+	defer func() { endSpan(span, res) }()
+	res = q.attempt(ctx, p, pl, job.options)
 	if res.kind != ranFailed {
 		return nil
 	}

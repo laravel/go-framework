@@ -28,13 +28,15 @@ import (
 // Because background work is not persisted or retried on process crash, use a
 // queued job for work that must not be lost.
 func (r *Request) Background(work func(ctx context.Context) error) {
-	r.state.kernel.background(r.Context(), work, r.Report)
+	r.state.kernel.background(r.Context(), work, func(ctx context.Context, err error) {
+		r.WithContext(ctx).Report(err)
+	})
 }
 
 // background runs work in a goroutine, once ctx's transaction commits, with
 // ctx's values but not its cancellation or its transaction, and passes the work's error, or its
 // panic, to report, unless the shutdown deadline ended the work.
-func (k *Kernel) background(ctx context.Context, work func(ctx context.Context) error, report func(err error)) {
+func (k *Kernel) background(ctx context.Context, work func(ctx context.Context) error, report func(ctx context.Context, err error)) {
 	run := func(ctx context.Context) {
 		err := func() (err error) {
 			defer func() {
@@ -46,7 +48,7 @@ func (k *Kernel) background(ctx context.Context, work func(ctx context.Context) 
 			return work(ctx)
 		}()
 		if err != nil && !(ctx.Err() != nil && errors.Is(context.Cause(ctx), ErrShutdown)) {
-			report(err)
+			report(ctx, err)
 		}
 	}
 
@@ -64,6 +66,6 @@ func (k *Kernel) background(ctx context.Context, work func(ctx context.Context) 
 		return nil
 	})
 	if err != nil {
-		report(err)
+		report(ctx, err)
 	}
 }

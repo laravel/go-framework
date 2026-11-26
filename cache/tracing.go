@@ -31,12 +31,12 @@ func (c *Cache) ops() traced {
 func (t traced) Get(ctx context.Context, key string) ([]byte, error) {
 	ctx, span := t.start(ctx, "cache.get", key)
 	value, err := t.store.Get(ctx, key)
+	if err == nil {
+		t.log(ctx, read(value), key)
+	}
 	if span != nil {
 		span.SetAttributes(attribute.Bool("cache.hit", value != nil))
 		telemetry.End(span, err)
-	}
-	if err == nil {
-		t.log(ctx, read(value), key)
 	}
 
 	return value, err
@@ -45,12 +45,12 @@ func (t traced) Get(ctx context.Context, key string) ([]byte, error) {
 func (t traced) GetMany(ctx context.Context, keys []string) ([][]byte, error) {
 	ctx, span := t.start(ctx, "cache.get", "")
 	values, err := t.store.(ManyStore).GetMany(ctx, keys)
-	t.end(span, err)
 	if err == nil {
 		for i, key := range keys {
 			t.log(ctx, read(values[i]), key)
 		}
 	}
+	t.end(span, err)
 
 	return values, err
 }
@@ -58,10 +58,10 @@ func (t traced) GetMany(ctx context.Context, keys []string) ([][]byte, error) {
 func (t traced) Put(ctx context.Context, key string, value []byte, ttl time.Duration) error {
 	ctx, span := t.start(ctx, "cache.put", key)
 	err := t.store.Put(ctx, key, value, ttl)
-	t.end(span, err)
 	if err == nil {
 		t.log(ctx, "cache written", key)
 	}
+	t.end(span, err)
 
 	return err
 }
@@ -69,12 +69,12 @@ func (t traced) Put(ctx context.Context, key string, value []byte, ttl time.Dura
 func (t traced) PutMany(ctx context.Context, values map[string][]byte, ttl time.Duration) error {
 	ctx, span := t.start(ctx, "cache.put", "")
 	err := t.store.(ManyStore).PutMany(ctx, values, ttl)
-	t.end(span, err)
 	if err == nil {
 		for key := range values {
 			t.log(ctx, "cache written", key)
 		}
 	}
+	t.end(span, err)
 
 	return err
 }
@@ -82,10 +82,10 @@ func (t traced) PutMany(ctx context.Context, values map[string][]byte, ttl time.
 func (t traced) CompareAndSwap(ctx context.Context, key string, old, value []byte, ttl time.Duration) (bool, error) {
 	ctx, span := t.start(ctx, "cache.put", key)
 	swapped, err := t.store.CompareAndSwap(ctx, key, old, value, ttl)
-	t.end(span, err)
 	if swapped {
 		t.log(ctx, "cache written", key)
 	}
+	t.end(span, err)
 
 	return swapped, err
 }
@@ -93,10 +93,10 @@ func (t traced) CompareAndSwap(ctx context.Context, key string, old, value []byt
 func (t traced) Increment(ctx context.Context, key string, by int64) (int64, bool, error) {
 	ctx, span := t.start(ctx, "cache.increment", key)
 	n, ok, err := t.store.Increment(ctx, key, by)
-	t.end(span, err)
 	if ok {
 		t.log(ctx, "cache written", key)
 	}
+	t.end(span, err)
 
 	return n, ok, err
 }
@@ -104,10 +104,10 @@ func (t traced) Increment(ctx context.Context, key string, by int64) (int64, boo
 func (t traced) Forget(ctx context.Context, key string) error {
 	ctx, span := t.start(ctx, "cache.remove", key)
 	err := t.store.Forget(ctx, key)
-	t.end(span, err)
 	if err == nil {
 		t.log(ctx, "cache forgotten", key)
 	}
+	t.end(span, err)
 
 	return err
 }
@@ -115,10 +115,10 @@ func (t traced) Forget(ctx context.Context, key string) error {
 func (t traced) Flush(ctx context.Context) error {
 	ctx, span := t.start(ctx, "cache.flush", "")
 	err := t.store.Flush(ctx)
-	t.end(span, err)
 	if err == nil {
 		t.log(ctx, "cache flushed", "")
 	}
+	t.end(span, err)
 
 	return err
 }

@@ -36,6 +36,7 @@ import (
 	"go.laravel.com/httpclient"
 	"go.laravel.com/internal/cloud"
 	"go.laravel.com/internal/scope"
+	"go.laravel.com/internal/telemetry"
 	"go.laravel.com/lottery"
 	"go.laravel.com/mail"
 	"go.laravel.com/notification"
@@ -186,8 +187,12 @@ func (k *Kernel) Encrypter() (*crypt.Encrypter, error) {
 // flag and cache memoization.
 func (k *Kernel) Context(ctx context.Context) context.Context {
 	k.init()
+	ctx = scope.With(ctx, k.application())
+	if k.Tracer != nil && telemetry.Tracer(ctx) == nil {
+		ctx = telemetry.WithTracer(ctx, k.Tracer)
+	}
 
-	return scope.With(ctx, k.application())
+	return ctx
 }
 
 // application returns the application for one unit of work, with fresh
@@ -355,7 +360,7 @@ func (a application) Notifier() *notification.Notifier {
 }
 
 func (a application) Background(ctx context.Context, work func(ctx context.Context) error) {
-	a.k.background(ctx, work, func(err error) { a.ReportFailure(ctx, err) })
+	a.k.background(ctx, work, func(ctx context.Context, err error) { a.ReportFailure(ctx, err) })
 }
 
 // Logger returns the application's logger, which a test points at the
@@ -382,7 +387,7 @@ func (a application) ReportFailure(ctx context.Context, err error, attrs ...any)
 }
 
 func (a requestApplication) Background(ctx context.Context, work func(ctx context.Context) error) {
-	a.k.background(ctx, work, func(err error) { a.ReportFailure(ctx, err) })
+	a.k.background(ctx, work, func(ctx context.Context, err error) { a.ReportFailure(ctx, err) })
 }
 
 // Report reports err as r.Report does, for code that has the request's
@@ -530,7 +535,7 @@ func (k *Kernel) ServeHTTP(w http.ResponseWriter, hr *http.Request) {
 	var res *Response
 	switch {
 	case k.isHealthCheck(r):
-		res, level = HTML(healthy), slog.LevelDebug
+		r.state.route.URI, res, level = k.Health, HTML(healthy), slog.LevelDebug
 	case k.isReloadStream(r):
 		res, level = k.reloadStream(r), slog.LevelDebug
 	case k.Handler == nil:

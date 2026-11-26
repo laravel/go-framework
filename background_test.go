@@ -72,6 +72,7 @@ func TestRequestBackgroundWorkOutlivesTheResponse(t *testing.T) {
 		canceled error
 	}
 	ran := make(chan seen, 1)
+	reported := make(chan seen, 1)
 
 	app, logs := backgroundApp(t, func(route *routing.Router, _ *config.Config) {
 		route.Post("/orders", func(r *web.Request) *web.Response {
@@ -84,7 +85,11 @@ func TestRequestBackgroundWorkOutlivesTheResponse(t *testing.T) {
 
 			return web.Text("placed")
 		})
-	}, nil)
+	}, func(options *Options) {
+		options.Errors.Report = func(ctx context.Context, err error) {
+			reported <- seen{web.RequestID(ctx), ctx.Err()}
+		}
+	})
 
 	req := httptest.NewRequest(http.MethodPost, "/api/orders", nil)
 	req.Header.Set(web.RequestIDHeader, "order-request")
@@ -102,6 +107,10 @@ func TestRequestBackgroundWorkOutlivesTheResponse(t *testing.T) {
 
 	if got.id != "order-request" || got.canceled != nil {
 		t.Errorf("the work saw the request ID %q and the context error %v, want order-request and none", got.id, got.canceled)
+	}
+	rep := <-reported
+	if rep.id != "order-request" || rep.canceled != nil {
+		t.Errorf("Errors.Report saw the request ID %q and the context error %v, want order-request and none", rep.id, rep.canceled)
 	}
 	if log := logs.String(); !strings.Contains(log, "the webhook answered 502") || !strings.Contains(log, "path=/api/orders") {
 		t.Errorf("the work's error wasn't reported with its request:\n%s", log)

@@ -152,25 +152,32 @@ func levelName(level slog.Level) string {
 
 // spanEvents attaches every handled record (including pre-attached WithAttrs
 // and WithGroup attributes) as an event on ctx's active span once, regardless
-// of which channels or Options.LogHandler wrappers are configured.
+// of which channels or Options.LogHandler wrappers are configured. When
+// overrides is set, records suppressed by package-level filtering are skipped.
 type spanEvents struct {
 	slog.Handler
 
-	group string
-	attrs []attribute.KeyValue
+	base      slog.Leveler
+	overrides map[string]slog.Level
+	group     string
+	attrs     []attribute.KeyValue
 }
 
 func (h spanEvents) Handle(ctx context.Context, record slog.Record) error {
-	ctx = telemetry.AddLogEvent(ctx, record, h.group, h.attrs)
+	if len(h.overrides) == 0 || record.Level >= packageLevel(record.PC, h.base, h.overrides) {
+		ctx = telemetry.AddLogEvent(ctx, record, h.group, h.attrs)
+	}
 
 	return h.Handler.Handle(ctx, record)
 }
 
 func (h spanEvents) WithAttrs(attrs []slog.Attr) slog.Handler {
 	return spanEvents{
-		Handler: h.Handler.WithAttrs(attrs),
-		group:   h.group,
-		attrs:   append(slices.Clip(h.attrs), telemetry.EventAttrs(h.group, attrs...)...),
+		Handler:   h.Handler.WithAttrs(attrs),
+		base:      h.base,
+		overrides: h.overrides,
+		group:     h.group,
+		attrs:     append(slices.Clip(h.attrs), telemetry.EventAttrs(h.group, attrs...)...),
 	}
 }
 
@@ -180,9 +187,11 @@ func (h spanEvents) WithGroup(name string) slog.Handler {
 	}
 
 	return spanEvents{
-		Handler: h.Handler.WithGroup(name),
-		group:   telemetry.JoinGroup(h.group, name),
-		attrs:   h.attrs,
+		Handler:   h.Handler.WithGroup(name),
+		base:      h.base,
+		overrides: h.overrides,
+		group:     telemetry.JoinGroup(h.group, name),
+		attrs:     h.attrs,
 	}
 }
 
@@ -280,6 +289,20 @@ func minLevel(cfg *config.Config, channel config.LogChannel) slog.Level {
 	lowest := cmp.Or[slog.Leveler](channel.Level, cfg.Log.Level).Level()
 	for _, lvl := range cfg.Log.Levels {
 		lowest = min(lowest, lvl)
+	}
+
+	return lowest
+}
+
+// minBaseLevel returns the lowest non-overridden level across cfg's configured
+// log channels, or cfg.Log.Level when no channels are configured.
+func minBaseLevel(cfg *config.Config) slog.Level {
+	if len(cfg.Log.Channels) == 0 {
+		return cfg.Log.Level
+	}
+	lowest := cmp.Or[slog.Leveler](cfg.Log.Channels[0].Level, cfg.Log.Level).Level()
+	for _, channel := range cfg.Log.Channels[1:] {
+		lowest = min(lowest, cmp.Or[slog.Leveler](channel.Level, cfg.Log.Level).Level())
 	}
 
 	return lowest
@@ -545,20 +568,25 @@ type packageLevels struct {
 }
 
 func (h packageLevels) Handle(ctx context.Context, record slog.Record) error {
-	need := h.base.Level()
-	if record.PC != 0 {
-		frame, _ := runtime.CallersFrames([]uintptr{record.PC}).Next()
-		if pkg := callerPackage(frame.Function); pkg != "" {
-			if lvl, ok := matchPackageLevel(pkg, h.overrides); ok {
-				need = lvl
-			}
-		}
-	}
-	if record.Level < need {
+	if record.Level < packageLevel(record.PC, h.base, h.overrides) {
 		return nil
 	}
 
 	return h.Handler.Handle(ctx, record)
+}
+
+func packageLevel(pc uintptr, base slog.Leveler, overrides map[string]slog.Level) slog.Level {
+	need := base.Level()
+	if pc != 0 {
+		frame, _ := runtime.CallersFrames([]uintptr{pc}).Next()
+		if pkg := callerPackage(frame.Function); pkg != "" {
+			if lvl, ok := matchPackageLevel(pkg, overrides); ok {
+				need = lvl
+			}
+		}
+	}
+
+	return need
 }
 
 func (h packageLevels) WithAttrs(attrs []slog.Attr) slog.Handler {

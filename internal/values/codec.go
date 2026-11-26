@@ -53,8 +53,8 @@ func encodeValue(value slog.Value) jsontext.Value {
 	if value.Kind() == slog.KindDuration {
 		return text(value.String())
 	}
-	if err, ok := value.Any().(error); ok {
-		return text(err.Error())
+	if _, ok := value.Any().(error); ok {
+		return text(value.String())
 	}
 	raw, err := json.Marshal(value.Any())
 	if err != nil {

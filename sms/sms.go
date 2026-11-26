@@ -361,13 +361,12 @@ func (t *Texter) message(id, text string) (Message, error) {
 func (t *Texter) deliver(ctx context.Context, name string, sender Sender, message Message) error {
 	ctx, span := startSend(ctx, name, sender, message)
 	err := sender.Send(ctx, message)
+	if err == nil {
+		t.app.logger.DebugContext(ctx, "SMS sent", "sender", name, "id", message.ID)
+	}
 	if span != nil {
 		telemetry.End(span, err)
 	}
-	if err != nil {
-		return err
-	}
-	t.app.logger.DebugContext(ctx, "SMS sent", "sender", name, "id", message.ID)
 
-	return nil
+	return err
 }
