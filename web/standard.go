@@ -17,7 +17,7 @@ import (
 func WrapHandler(handler http.Handler) Handler {
 	return func(r *Request) *Response {
 		res := newResponse("", nil)
-		res.stream = func(w http.ResponseWriter, r *Request) { handler.ServeHTTP(w, r.Request) }
+		res.stream = func(w http.ResponseWriter, _ *Request) { handler.ServeHTTP(w, r.Request) }
 
 		return res
 	}

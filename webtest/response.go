@@ -69,27 +69,32 @@ func (res *Response) chain() []*Response {
 	return append(slices.Clip(res.Redirects), res)
 }
 
-// followWith returns the method a browser follows the response to request
-// with, and false when it doesn't follow it: when the response isn't a
-// redirect to a path on the request's host, or is a 307 or 308 that would
-// send the request's body again.
-func (res *Response) followWith(request *http.Request) (string, bool) {
-	location, err := url.Parse(res.Header.Get("Location"))
-	if err != nil || location.String() == "" || location.Host != "" && location.Host != request.Host {
-		return "", false
-	}
-	bodiless := request.Method == http.MethodGet || request.Method == http.MethodHead
+// redirect returns the method and URL for a followed redirect.
+func (res *Response) redirect(method string) (string, *url.URL) {
 	switch res.Status {
 	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther:
-		if request.Method == http.MethodHead {
-			return http.MethodHead, true
+		if method != http.MethodHead {
+			method = http.MethodGet
 		}
-		return http.MethodGet, true
 	case http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
-		return request.Method, bodiless
+		if method != http.MethodGet && method != http.MethodHead {
+			return "", nil
+		}
+	default:
+		return "", nil
 	}
 
-	return "", false
+	raw := res.Header.Get("Location")
+	if raw == "" {
+		return "", nil
+	}
+	location, err := res.url.Parse(raw)
+	if err != nil || !strings.EqualFold(location.Host, res.url.Host) || (location.Scheme != "http" && location.Scheme != "https") {
+		return "", nil
+	}
+	location.Fragment, location.RawFragment = "", ""
+
+	return method, location
 }
 
 // Cookie returns the last [*http.Cookie] set under name by res or any redirect
