@@ -85,7 +85,7 @@ func New(t testing.TB, with ...laraveltest.Option) *laraveltest.Client {
 }
 ```
 
-`laraveltest.New` builds the application as `main.go` does, from [`bootstrap.Options`](structure.md#configuring-your-application), including your [services](structure.md#services-and-settings). Each option in `with` changes the application for one test, such as [`laraveltest.FakeDisk("public")`](filesystem.md#testing). Your application's `tests.New` adds [`RefreshDatabase`](#refreshing-the-database), so every test gets a database of its own. Keep what every test needs in `tests.New`, so each test only names what it changes. Tests of your jobs, listeners, and commands use `tests.New` too, so they belong in `tests/feature` as well.
+`laraveltest.New` builds the application as `main.go` does, from [`bootstrap.Options`](structure.md#configuring-your-application), including your [services](services.md). Each option in `with` changes the application for one test, such as [`laraveltest.FakeDisk("public")`](filesystem.md#testing). Your application's `tests.New` adds [`RefreshDatabase`](#refreshing-the-database), so every test gets a database of its own. Keep what every test needs in `tests.New`, so each test only names what it changes. Tests of your jobs, listeners, and commands use `tests.New` too, so they belong in `tests/feature` as well.
 
 Code that only computes a value, such as a function that prices an order, doesn't need the application. Test it with a plain Go test beside the code, in the same package:
 

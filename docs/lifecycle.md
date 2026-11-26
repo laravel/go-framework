@@ -40,7 +40,7 @@ Whether your application is serving requests or running a test, Laravel puts it 
 3. **Your application registers.** Laravel builds its [default middleware](middleware.md#laravels-default-middleware), lets your packages change the lists, and then passes them to your `Middleware` function, so your changes come last. Your route files in `routes/` run after your packages' routes. Laravel also prepares the [database](database.md), cache, sessions, and queue that your configuration describes, though it doesn't connect to the database until the first query.
 4. **Laravel checks the result.** A mistake such as an invalid environment variable or two routes that answer the same request stops the application. Laravel lists every problem at once, and `laravel.Run` prints them and exits before your application accepts a single request.
 
-Finally, Laravel calls `services.New`, which builds your application's own [services](structure.md#services-and-settings), such as the clients for the APIs it calls. It builds them once, and every request, job, and command shares them from then on.
+Finally, Laravel calls `services.New`, which builds your application's own [services](services.md), such as the clients for the APIs it calls. It builds them once, and every request, job, and command shares them from then on.
 
 Laravel keeps none of the application's state in global variables. Instead, it puts the application in the [context](context.md) of each request, job, and command it runs. That's why each of your tests may build an application of its own, with its own routes, sessions, and configuration, and run in parallel with the others.
 

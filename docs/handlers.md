@@ -183,7 +183,7 @@ Because the request embeds `*http.Request`, you may also call its standard metho
 <a name="handlers-with-dependencies"></a>
 ## Handlers with dependencies
 
-Many handlers need something that lives longer than a request, such as a payment provider's client or a search index. These are your application's [services](structure.md#services-and-settings). Laravel builds them from [your settings](configuration.md#your-own-settings) when your application starts, and a handler reaches them with `services.From(r)`. For example, this handler lists the user's invoices from your billing service:
+Many handlers need something that lives longer than a request, such as a payment provider's client or a search index. These are your application's [services](services.md). Laravel builds them from [your settings](configuration.md#your-own-settings) when your application starts, and a handler reaches them with `services.From(r)`. For example, this handler lists the user's invoices from your billing service:
 
 ```go
 package invoices

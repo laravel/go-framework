@@ -356,7 +356,7 @@ The job of a [queued listener](events.md#queued-listeners) may hold models in `q
 <a name="services-in-jobs"></a>
 ### Services in jobs
 
-A job's fields hold data and models, so a job that needs a service of your own, such as a payment provider's client, can't carry it. It reaches your application's [services](structure.md#services-and-settings) from its `ctx` instead, with `services.From`:
+A job's fields hold data and models, so a job that needs a service of your own, such as a payment provider's client, can't carry it. It reaches your application's [services](services.md) from its `ctx` instead, with `services.From`:
 
 ```go
 // jobs/charge_invoice.go

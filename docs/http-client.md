@@ -249,7 +249,7 @@ func Show(r *web.Request) *web.Response {
 <a name="base-urls-and-reusable-clients"></a>
 ### Base URLs and reusable clients
 
-When you call the same API from several places, configure the client once. Each option returns a new client and leaves the client you called it on unchanged, so a configured client is a template that every request to the API starts from. A client is safe to share between goroutines, so you may build it once in your [services](structure.md#services-and-settings) with its base URL, token, and error handling:
+When you call the same API from several places, configure the client once. Each option returns a new client and leaves the client you called it on unchanged, so a configured client is a template that every request to the API starts from. A client is safe to share between goroutines, so you may build it once in your [services](services.md) with its base URL, token, and error handling:
 
 ```go
 // services/services.go
@@ -600,7 +600,7 @@ A client with a transport of its own keeps its own connections, apart from the r
 
 Sometimes a single integration needs its own `User-Agent`, a longer timeout, private certificates, or a redirect policy that you don't want on every request. In those cases, build a dedicated client from a function of the `httpclient` package, and send that integration's requests from it.
 
-Because a client with its own transport keeps its own connections, don't build one inside each handler. Instead, build it once in your [services](structure.md#services-and-settings), and read it wherever you need it:
+Because a client with its own transport keeps its own connections, don't build one inside each handler. Instead, build it once in your [services](services.md), and read it wherever you need it:
 
 ```go
 // services/services.go

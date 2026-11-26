@@ -56,7 +56,7 @@ func Schedule(ctx context.Context, s *schedule.Schedule) {
 
 `Call` takes a name for the task and the function to run. The name identifies the task in `schedule:list`, in the log, and in the scheduler's locks. If the function returns an error or panics, the task fails.
 
-Each time the task runs, its function receives a `ctx` of its own, which carries your application. Pass that `ctx` to reach the database, the queue, and your application's [services](configuration.md#your-own-settings) with `services.From(ctx)`. For example, this task syncs the invoices that are due with your billing provider every hour:
+Each time the task runs, its function receives a `ctx` of its own, which carries your application. Pass that `ctx` to reach the database, the queue, and your application's [services](services.md) with `services.From(ctx)`. For example, this task syncs the invoices that are due with your billing provider every hour:
 
 ```go
 func Schedule(ctx context.Context, s *schedule.Schedule) {

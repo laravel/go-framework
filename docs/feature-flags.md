@@ -170,7 +170,7 @@ var NewEditor = feature.Define("new_editor", func(ctx context.Context, user *mod
 
 If the function returns an error, the check fails with that error, nothing is stored, and the next check runs the function again.
 
-The context also carries the application, so the function may reach your application's [services](configuration.md#your-own-settings) with `services.From(ctx)` and its configuration with `config.From(ctx)`. The function runs only on a scope's first check, so changing your configuration later doesn't change values that are already stored.
+The context also carries the application, so the function may reach your application's [services](services.md) with `services.From(ctx)` and its configuration with `config.From(ctx)`. The function runs only on a scope's first check, so changing your configuration later doesn't change values that are already stored.
 
 <a name="rich-values"></a>
 ## Rich values

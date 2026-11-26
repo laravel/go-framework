@@ -199,7 +199,7 @@ Every request shares the same `config.Config`, so treat it as read-only once you
 
 When your application calls a third-party service such as Stripe, it needs the service's key, and perhaps settings of its own, such as how long to wait for a response. Read those settings from the same environment Laravel reads, so they come from `.env` on your machine and from the process's environment on your servers.
 
-Laravel passes that environment to `services.New`, the function in `services/services.go` that builds your application's [services](structure.md#services-and-settings). Read each setting where you build the service that uses it. To add Stripe, add a field to `Services` and set it from the environment:
+Laravel passes that environment to `services.New`, the function in `services/services.go` that builds your application's [services](services.md). Read each setting where you build the service that uses it. For a few settings without a dedicated client, you may define a small struct directly in `services/services.go`, add a field to `Services`, and set it from the environment:
 
 ```go
 // services/services.go
@@ -238,7 +238,7 @@ func From(ctx context.Context) *Services {
 }
 ```
 
-New applications already have the `From` function, which returns your services from a context. The `env` argument has the same [methods](#reading-environment-variables) as `configure`'s. If a variable holds a value they can't read, such as `STRIPE_TIMEOUT=soon`, your application refuses to start and lists the problem.
+New applications already have the `From` function, which returns your services from a context. The `env` argument has the same [methods](#reading-environment-variables) as `configure`'s. If a variable holds a value they can't read, such as `STRIPE_TIMEOUT=soon`, your application refuses to start and lists the problem. Once an integration grows into a full client of its own, move it to its own package and wire it in `services.New`, as the services guide's section on [organizing services as your application grows](services.md#organizing-services-as-your-application-grows) describes.
 
 The `Timeout` field shows how to read a length of time. Environment variables hold plain text, so `time.Second` says that `STRIPE_TIMEOUT=30` means 30 seconds. Without the variable, the timeout is 10 seconds. The field always holds a `time.Duration` that you may pass straight to the [HTTP client](http-client.md), as the handler below does.
 
