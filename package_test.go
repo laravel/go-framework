@@ -730,6 +730,29 @@ func (*packageTestCommand) Run(context.Context, *console.Console) error {
 	return nil
 }
 
+type packageCommandWithAliases struct {
+	*packageTestCommand
+	aliases []string
+	message string
+}
+
+func (c packageCommandWithAliases) Aliases() []string { return c.aliases }
+func (c packageCommandWithAliases) Run(_ context.Context, out *console.Console) error {
+	out.Line(c.message)
+	return nil
+}
+
+func TestReplacingAPackageCommandCanKeepItsAlias(t *testing.T) {
+	command := packageCommandWithAliases{&packageTestCommand{}, []string{"pkg"}, "package"}
+	replacement := command
+	replacement.message = "application"
+	client := laraveltest.New(t, laravel.Options{
+		Packages: []laravel.Package{registerFunc(func(app *laravel.Registrar) { app.Commands(command) })},
+		Commands: []laravel.Command{replacement},
+	})
+	client.Command("pkg").AssertSuccessful().AssertOutputContains("application")
+}
+
 type badReplacementCommand struct{ packageTestCommand }
 
 func (*badReplacementCommand) Flags(flags *flag.FlagSet) {

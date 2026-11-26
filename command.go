@@ -473,7 +473,7 @@ func checkCommands(packages, application []Command, builtIn []Command) ([]Comman
 		aliasesTaken := func() bool {
 			taken := false
 			for _, alias := range aliases(c) {
-				if other := find(slices.Concat(builtIn, commands), alias); alias == name || badName(alias) || other != nil && (at < 0 || other != commands[at]) {
+				if other := find(slices.Concat(builtIn, commands), alias); alias == name || badName(alias) || other != nil && other.Name() != name {
 					errs = append(errs, fmt.Errorf("laravel: %s has the command %s with the alias %q, which isn't a name of its own: give it another alias", from, name, alias))
 					taken = true
 				}
