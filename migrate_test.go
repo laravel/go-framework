@@ -396,6 +396,7 @@ func TestSchemaDumpPrunesTheMigrationsAndMigrateLoadsTheDump(t *testing.T) {
 		files := map[string]string{
 			"migrations.go": "package migrations\n\nimport \"go.laravel.com/db\"\n\n// All are the migrations.\nvar All = []db.Migration{\n\t{Name: \"2026_11_10_120000_create_users_table\", Run: createUsersTable},\n}\n",
 			"2026_11_10_120000_create_users_table.go": "package migrations\n",
+			"2026_11_10_110000_create_teams_table.go": "package migrations\n",
 			"helpers.go":         "package migrations\n",
 			"migrations_test.go": "package migrations\n",
 			"testdata/keep.sql":  "",
@@ -411,8 +412,9 @@ func TestSchemaDumpPrunesTheMigrationsAndMigrateLoadsTheDump(t *testing.T) {
 			t.Fatal(err)
 		}
 
+		// helpers.go goes too, but isn't a migration, so it isn't counted.
 		_, stderr, err := runCommand(t, app, "schema:dump", "--prune")
-		if err != nil || stderr != "Database schema dumped and pruned successfully.\n" {
+		if err != nil || stderr != "Database schema dumped to `database/schema/default-schema.sql`.\n2 migrations pruned.\n" {
 			t.Fatalf("schema:dump --prune printed %q with error %v", stderr, err)
 		}
 		left, _ := filepath.Glob(filepath.Join(migrations, "*"))
@@ -428,6 +430,10 @@ func TestSchemaDumpPrunesTheMigrationsAndMigrateLoadsTheDump(t *testing.T) {
 			t.Fatalf("the dump at %s (%v) doesn't record the migration:\n%s", path, err, dump)
 		}
 
+		if _, stderr, err := runCommand(t, app, "schema:dump", "--path", "dumps/schema.sql"); err != nil || stderr != "Database schema dumped to `dumps/schema.sql`.\n" {
+			t.Errorf("schema:dump --path printed %q with error %v", stderr, err)
+		}
+
 		// The users migration is squashed into the dump, which migrate:fresh
 		// loads before the posts migration that's still pending.
 		app = migratingApp(t, dir, databaseURL, config.Local, commandMigrations[1:])
@@ -437,7 +443,7 @@ func TestSchemaDumpPrunesTheMigrationsAndMigrateLoadsTheDump(t *testing.T) {
 		}
 
 		_, stderr, err = runCommand(t, app, "migrate:fresh")
-		want := "Dropping all tables...\nLoading stored database schemas.\nLoading `database/schema/default-schema.sql`...\nMigrating `2026_11_10_130000_create_posts_table`...\n1 migration ran.\n"
+		want := "Dropping all tables...\nLoading schema dump `database/schema/default-schema.sql`...\nMigrating `2026_11_10_130000_create_posts_table`...\n1 migration ran.\n"
 		if err != nil || stderr != want {
 			t.Fatalf("migrate:fresh printed %q with error %v, want %q", stderr, err, want)
 		}
@@ -510,7 +516,7 @@ func TestMigrateLoadsTheEmbeddedOrGivenDump(t *testing.T) {
 	// --schema-path reads the file, and --schema-only runs no migrations.
 	app = open(embedded)
 	_, stderr, err := runCommand(t, app, "migrate:fresh", "--schema-path", "given.sql", "--schema-only")
-	if err != nil || stderr != "Dropping all tables...\nLoading stored database schemas.\nLoading `given.sql`...\n" {
+	if err != nil || stderr != "Dropping all tables...\nLoading schema dump `given.sql`...\n" {
 		t.Errorf("migrate:fresh --schema-path given.sql --schema-only printed %q with error %v", stderr, err)
 	}
 	if got := tables(app); got != "ferries migrations" {

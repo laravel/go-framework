@@ -105,8 +105,7 @@ func (m *migrateCommand) Run(ctx context.Context, c *console.Console) error {
 		Starting:   func(name string) { c.Step("Migrating `" + name + "`...") },
 		Schema:     dump,
 		Loading: func(path string) {
-			c.Info("Loading stored database schemas.")
-			c.Step("Loading `" + path + "`...")
+			c.Step("Loading schema dump `" + path + "`...")
 		},
 	}
 	if m.schemaOnly {
@@ -164,7 +163,7 @@ type schemaDumpCommand struct {
 }
 
 func (*schemaDumpCommand) Name() string        { return "schema:dump" }
-func (*schemaDumpCommand) Description() string { return "Dump the given database schema" }
+func (*schemaDumpCommand) Description() string { return "Dump the database schema to a file" }
 
 func (s *schemaDumpCommand) Flags(flags *flag.FlagSet) {
 	flags.StringVar(&s.database, "database", "", "Dump the connection with this `name`, instead of the default database")
@@ -188,23 +187,28 @@ func (s *schemaDumpCommand) Run(ctx context.Context, c *console.Console) error {
 		return err
 	}
 
+	c.Success("Database schema dumped to `" + filepath.ToSlash(path) + "`.")
 	if !s.prune {
-		c.Success("Database schema dumped successfully.")
-
 		return nil
 	}
-	if err := s.app.pruneMigrations(); err != nil {
+
+	pruned, err := s.app.pruneMigrations()
+	if err != nil {
 		return err
 	}
-	c.Success("Database schema dumped and pruned successfully.")
+	if pruned == 1 {
+		c.Success("1 migration pruned.")
+	} else {
+		c.Success(strconv.Itoa(pruned) + " migrations pruned.")
+	}
 
 	return nil
 }
 
 // pruneMigrations deletes every Go file of the migrations directory except
 // migrations.go and tests, and empties its All list, so the package still
-// builds.
-func (a *App) pruneMigrations() error {
+// builds. It returns how many of the deleted files were migrations.
+func (a *App) pruneMigrations() (int, error) {
 	dir := filepath.Join(a.Config().App.BasePath, migrationsDir)
 	list := filepath.Join(dir, "migrations.go")
 	display := filepath.ToSlash(filepath.Join(migrationsDir, "migrations.go"))
@@ -213,43 +217,47 @@ func (a *App) pruneMigrations() error {
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 	case err != nil:
-		return err
+		return 0, err
 	default:
 		parsed, err := parser.ParseFile(token.NewFileSet(), list, source, parser.ParseComments)
 		if err != nil {
-			return fmt.Errorf("`%s` can't be read: %w", display, err)
+			return 0, fmt.Errorf("`%s` can't be read: %w", display, err)
 		}
 		all := findAll(parsed)
 		if all == nil {
-			return fmt.Errorf("`%s` has no `All` list to empty", display)
+			return 0, fmt.Errorf("`%s` has no `All` list to empty", display)
 		}
 		if emptied, err = format.Source(slices.Concat(source[:all.Lbrace-parsed.FileStart+1], source[all.Rbrace-parsed.FileStart:])); err != nil {
-			return fmt.Errorf("`%s` can't be formatted: %w", display, err)
+			return 0, fmt.Errorf("`%s` can't be formatted: %w", display, err)
 		}
 	}
 
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+		return 0, nil
 	}
 	if err != nil {
-		return err
+		return 0, err
 	}
+	pruned := 0
 	for _, entry := range entries {
 		name := entry.Name()
 		if entry.IsDir() || filepath.Ext(name) != ".go" || name == "migrations.go" || strings.HasSuffix(name, "_test.go") {
 			continue
 		}
 		if err := os.Remove(filepath.Join(dir, name)); err != nil {
-			return err
+			return pruned, err
+		}
+		if migrationFile.MatchString(name) {
+			pruned++
 		}
 	}
 
 	if emptied == nil {
-		return nil
+		return pruned, nil
 	}
 
-	return os.WriteFile(list, emptied, 0o644)
+	return pruned, os.WriteFile(list, emptied, 0o644)
 }
 
 type makeMigrationCommand struct {
