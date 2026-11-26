@@ -149,6 +149,24 @@ func TestRichValuesAreStoredAsJSONAndTheZeroValueIsInactive(t *testing.T) {
 	}
 }
 
+func TestAnInterfaceFeatureCanRememberAnInactiveValue(t *testing.T) {
+	var calls int
+	variant := feature.Define("variant", func(context.Context, feature.Global) (any, error) {
+		calls++
+		return nil, nil
+	})
+	client, _ := flagApp(t, variant)
+	ctx := client.Context()
+	for _, check := range []context.Context{ctx, ctx, client.Context()} {
+		if value, err := feature.Value(check, variant); value != nil || err != nil {
+			t.Fatalf("Value = %v, %v; want nil, nil", value, err)
+		}
+	}
+	if calls != 1 {
+		t.Errorf("resolver ran %d times, want 1", calls)
+	}
+}
+
 func TestAStoredValueThatNoLongerFitsTheTypeIsDecidedAgain(t *testing.T) {
 	type plan struct {
 		Seats int `json:"seats"`
