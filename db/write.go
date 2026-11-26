@@ -584,7 +584,7 @@ func (q *Query) returning(ctx context.Context, conn *DB, verb, statement string,
 		return fmt.Errorf("db: %s has no returning clause for %s statements: run the %[2]s, then read the rows", databaseName(d), verb)
 	}
 
-	columns, err := compile(conn, q.columns)
+	columns, err := compile(conn, fragments(q.columns))
 	if err != nil {
 		return err
 	}

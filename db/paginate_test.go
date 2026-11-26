@@ -268,8 +268,15 @@ func TestCursorPaginateNeedsColumnsWithoutNull(t *testing.T) {
 		if _, err := posts.OrderByRaw("votes * 2").CursorPaginate[Post](ctx, page); err == nil || !strings.Contains(err.Error(), "columns only") {
 			t.Errorf("a raw order returned %v, want an error", err)
 		}
-		if _, err := posts.Select("title").OrderBy("votes").CursorPaginate[struct{ Title string }](ctx, page); err == nil || !strings.Contains(err.Error(), "no field") {
-			t.Errorf("a row without the ordered column returned %v, want an error", err)
+		// The page reads its keys itself, so a row needn't hold them.
+		byVotes := posts.Select("title").OrderBy("votes")
+		titled, err := byVotes.CursorPaginate[struct{ Title string }](ctx, pagination.Page{Size: 2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rest, err := byVotes.CursorPaginate[struct{ Title string }](ctx, pagination.Page{Size: 2, Cursor: titled.NextCursor()})
+		if err != nil || len(rest.Items()) != 1 || rest.Items()[0].Title != "Draft" || titled.NextCursor().Values["votes"] != int64(99) {
+			t.Errorf("rows without the ordered column paged to %v after %v (%v), want [Draft] after votes 99", rest, titled.NextCursor().Values, err)
 		}
 
 		// A query without an order pages by id, and a cursor of another

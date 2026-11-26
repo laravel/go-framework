@@ -188,7 +188,7 @@ for users, err := range inactive.ChunkByID[User](ctx, 100, "id") {
 }
 ```
 
-The query must read the key column, and the row type needs a field for it. To walk the keys from highest to lowest, use `ChunkByIDDesc`. `LazyByID` and `LazyByIDDesc` take the same arguments and yield one row at a time, while still querying one page at a time:
+To walk the keys from highest to lowest, use `ChunkByIDDesc`. `LazyByID` and `LazyByIDDesc` take the same arguments and yield one row at a time, while still querying one page at a time:
 
 ```go
 for user, err := range db.Table("users").LazyByIDDesc[User](ctx, 500, "id") {

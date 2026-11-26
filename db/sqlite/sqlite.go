@@ -15,7 +15,8 @@
 //
 // Connections enable foreign key enforcement, a five-second busy timeout, UTC
 // timestamp formatting, immediate write transactions, and WAL journaling for
-// file-backed databases.
+// file-backed databases. A double-quoted name is always an identifier, so a
+// misspelled column fails instead of reading as text.
 package sqlite
 
 import (
@@ -57,6 +58,9 @@ func (driver) Open(cfg db.Config) (*sql.DB, db.Dialect, error) {
 	params.Set("_time_format", "sqlite")
 	params.Set("_timezone", "UTC")
 	params.Set("_txlock", "immediate")
+	// A double-quoted name is an identifier, never text: by default SQLite
+	// reads an unknown "column" as the string 'column'.
+	params.Set("_dqs", "0")
 
 	memory := path == ":memory:"
 	if !memory {

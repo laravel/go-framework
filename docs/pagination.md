@@ -142,7 +142,7 @@ limit 16
 
 We recommend cursor pagination for feeds, infinite scroll, and large tables. Because a cursor paginator only links to the previous and next pages, use `Paginate` when your page shows numbered page links.
 
-Order by a combination of columns that uniquely identifies every row, such as a timestamp followed by the ID. A query without an order pages by `id`. Ordered columns can't hold `NULL`, and your row type needs a field for every ordered column, so the paginator can build the cursor from the page's last row.
+Order by a combination of columns that uniquely identifies every row, such as a timestamp followed by the ID. A query without an order pages by `id`. Ordered columns can't hold `NULL`.
 
 <a name="paginator-methods"></a>
 ### Paginator methods

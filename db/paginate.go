@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
-	"strings"
 	"time"
 
 	"go.laravel.com/pagination"
@@ -75,8 +74,9 @@ func (q *Query) SimplePaginateFunc[T any](ctx context.Context, page pagination.P
 // with an offset, deep pages remain fast and concurrent inserts do not cause
 // rows to shift between pages. Order by non-null columns that uniquely identify
 // each row, such as a timestamp followed by id; a query with no order defaults
-// to id. Each scanned row must include a field for every ordered column, and
-// raw SQL orders or select aliases are rejected with an error. If page.Cursor
+// to id. Each page reads the ordered columns alongside the query's columns,
+// so T needs no field for them, and raw SQL orders or select aliases are
+// rejected with an error. If page.Cursor
 // does not match the query's order or holds an invalid value for a column,
 // CursorPaginate falls back to the first page.
 func (q *Query) CursorPaginate[T any](ctx context.Context, page pagination.Page) (*pagination.CursorPaginator[T], error) {
@@ -84,7 +84,9 @@ func (q *Query) CursorPaginate[T any](ctx context.Context, page pagination.Page)
 }
 
 // CursorPaginateFunc paginates like [Query.CursorPaginate], calling get to load
-// the page's rows from the cursor-filtered query.
+// the page's rows from the cursor-filtered query. get reads them with
+// [Query.Get], which records each row's ordered columns for the cursors, and
+// returns them in the order Get read them.
 func (q *Query) CursorPaginateFunc[T any](ctx context.Context, page pagination.Page, get func(context.Context, *Query) ([]T, error)) (*pagination.CursorPaginator[T], error) {
 	orders := q.orders
 	if len(orders) == 0 {
@@ -98,14 +100,14 @@ func (q *Query) CursorPaginateFunc[T any](ctx context.Context, page pagination.P
 	}
 
 	cursor := page.Cursor
-	if !cursorFits(cursor, orders, reflect.TypeFor[T]()) {
+	if !cursorFits(q, cursor, orders, reflect.TypeFor[T]()) {
 		cursor = pagination.Cursor{}
 	}
 	size := max(page.Size, 1)
-	rows, err := cursorRows(ctx, q, orders, cursor, size, get)
+	rows, keys, err := cursorRows(ctx, q, orders, cursor, size, get)
 	if FailureOf(err) == InvalidValue && !cursor.IsZero() {
 		cursor = pagination.Cursor{}
-		rows, err = cursorRows(ctx, q, orders, cursor, size, get)
+		rows, keys, err = cursorRows(ctx, q, orders, cursor, size, get)
 	}
 	if err != nil {
 		return nil, err
@@ -115,14 +117,15 @@ func (q *Query) CursorPaginateFunc[T any](ctx context.Context, page pagination.P
 
 	hasMore := len(rows) > size
 	if hasMore {
-		rows = rows[:size]
+		rows, keys = rows[:size], keys[:size]
 	}
 	if backwards {
 		slices.Reverse(rows)
+		slices.Reverse(keys)
 	}
 
 	values := make([]map[string]any, len(rows))
-	for i, row := range rows {
+	for i, row := range keys {
 		if values[i], err = cursorValues(row, orders); err != nil {
 			return nil, err
 		}
@@ -148,7 +151,7 @@ func (q *Query) CursorPaginateFunc[T any](ctx context.Context, page pagination.P
 // that anyone may edit, and a value that doesn't fit, such as "abc" for an
 // integer ID, fails the query on some databases, so it reads the first
 // page instead.
-func cursorFits(cursor pagination.Cursor, orders []order, row reflect.Type) bool {
+func cursorFits(q *Query, cursor pagination.Cursor, orders []order, row reflect.Type) bool {
 	var fields []Field
 	if row.Kind() == reflect.Struct && row != timeType {
 		fields = Fields(row)
@@ -165,7 +168,11 @@ func cursorFits(cursor pagination.Cursor, orders []order, row reflect.Type) bool
 			}
 			continue
 		}
-		column := o.column[strings.LastIndex(o.column, ".")+1:]
+		// Another table's column has no field of the row's type to check.
+		if !q.ownColumn(o.column) {
+			continue
+		}
+		column := withoutTable(o.column)
 		// A row without the column's field fails later, with an error that names it.
 		if i := slices.IndexFunc(fields, func(f Field) bool { return f.Column == column }); i >= 0 && !fits(value, row.FieldByIndex(fields[i].Index).Type) {
 			return false
@@ -216,27 +223,39 @@ func fits(value any, t reflect.Type) bool {
 	return false
 }
 
-// cursorRows reads the rows of the page past cursor, and one more. A
-// cursor's value may fit the row's field, as "abc" fits a string, but not
-// the column, such as a PostgreSQL uuid, which fails the query with an
-// InvalidValue. On PostgreSQL, a failed query aborts the transaction it's
-// in, so the query runs in a savepoint there, and the transaction carries
-// on when it fails.
-func cursorRows[T any](ctx context.Context, q *Query, orders []order, cursor pagination.Cursor, size int, get func(context.Context, *Query) ([]T, error)) ([]T, error) {
+// cursorRows reads the rows of the page past cursor, and one more, with
+// the values of each row's ordered columns. A cursor's value may fit the
+// row's field, as "abc" fits a string, but not the column, such as a
+// PostgreSQL uuid, which fails the query with an InvalidValue. On
+// PostgreSQL, a failed query aborts the transaction it's in, so the query
+// runs in a savepoint there, and the transaction carries on when it fails.
+func cursorRows[T any](ctx context.Context, q *Query, orders []order, cursor pagination.Cursor, size int, get func(context.Context, *Query) ([]T, error)) ([]T, [][]any, error) {
 	page := q.cursorPage(orders, cursor, !cursor.IsZero() && cursor.Before, size)
-	conn := q.conn(ctx)
-	if cursor.IsZero() || conn.tx == nil || conn.dialect != Postgres || conn.statementSavepoints {
-		return get(ctx, page)
+	columns := make([]string, len(orders))
+	for i, o := range orders {
+		columns[i] = o.column
 	}
+	keys := &pageKeys{columns: columns, types: keyTypes(q, reflect.TypeFor[T](), columns)}
+	page.keys = keys
 
 	var rows []T
-	err := conn.transaction(ctx, func(savepoint *DB) error {
-		var err error
-		rows, err = get(savepoint.Context(ctx), page.On(savepoint))
-		return err
-	})
+	var err error
+	conn := q.conn(ctx)
+	if cursor.IsZero() || conn.tx == nil || conn.dialect != Postgres || conn.statementSavepoints {
+		rows, err = get(ctx, page)
+	} else {
+		err = conn.transaction(ctx, func(savepoint *DB) error {
+			var err error
+			rows, err = get(savepoint.Context(ctx), page.On(savepoint))
+			return err
+		})
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	values, err := rowKeys("CursorPaginate", keys, rows)
 
-	return rows, err
+	return rows, values, err
 }
 
 // cursorPage returns q limited to one row more than a page, past cursor in
@@ -305,38 +324,19 @@ func getRows[T any](ctx context.Context, q *Query) ([]T, error) {
 	return rows, err
 }
 
-// cursorValues returns the values a row holds in the ordered columns, for
-// a cursor. A struct row holds a column in its field for the column, and
-// any other row is the value of its only column.
-func cursorValues(row any, orders []order) (map[string]any, error) {
-	v := reflect.ValueOf(row)
-	var fields []Field
-	if v.Kind() == reflect.Struct && v.Type() != timeType {
-		fields = Fields(v.Type())
-		addressable := reflect.New(v.Type()).Elem()
-		addressable.Set(v)
-		v = addressable
-	} else if len(orders) > 1 {
-		return nil, fmt.Errorf("db: CursorPaginate orders by %d columns, so each row must be a struct with a field for each, but a row is a %s", len(orders), v.Type())
-	}
-
+// cursorValues returns a row's values of the ordered columns, as a cursor
+// holds them.
+func cursorValues(row []any, orders []order) (map[string]any, error) {
 	values := make(map[string]any, len(orders))
-	for _, o := range orders {
-		value := v
-		if fields != nil {
-			column := o.column[strings.LastIndex(o.column, ".")+1:]
-			i := slices.IndexFunc(fields, func(f Field) bool { return f.Column == column })
-			if i < 0 {
-				return nil, fmt.Errorf("db: CursorPaginate reads %s from each row for its cursor, but %s has no field for it", o.column, v.Type())
-			}
-			value = fields[i].Value(v)
+	for i, o := range orders {
+		if row[i] == nil {
+			return nil, fmt.Errorf("db: CursorPaginate can't order by %s: %w", o.column, errNullCursor)
 		}
-
-		cursorValue, err := cursorValueOf(value)
+		value, err := cursorValueOf(reflect.ValueOf(row[i]))
 		if err != nil {
 			return nil, fmt.Errorf("db: CursorPaginate can't order by %s: %w", o.column, err)
 		}
-		values[o.column] = cursorValue
+		values[o.column] = value
 	}
 
 	return values, nil
