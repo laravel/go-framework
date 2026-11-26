@@ -188,7 +188,7 @@ for users, err := range inactive.ChunkByID[User](ctx, 100, "id") {
 }
 ```
 
-Each page reads the key column alongside the query's columns, so the row type doesn't need a field for it. On a joined query, qualify the key with its table, as in `"posts.id"`. To walk the keys from highest to lowest, use `ChunkByIDDesc`. `LazyByID` and `LazyByIDDesc` take the same arguments and yield one row at a time, while still querying one page at a time:
+To walk the keys from highest to lowest, use `ChunkByIDDesc`. `LazyByID` and `LazyByIDDesc` take the same arguments and yield one row at a time, while still querying one page at a time:
 
 ```go
 for user, err := range db.Table("users").LazyByIDDesc[User](ctx, 500, "id") {
