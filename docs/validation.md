@@ -303,7 +303,7 @@ if err := r.ValidateIn("login", &form); err != nil {
 }
 ```
 
-Errors that the handler reports after `r.ValidateIn` go in the same bag. For example, when `auth.Attempt` rejects the login form's password, or a [rate limit](rate-limiting.md)'s `On` method turns too many attempts into an error, the message lands in the `login` bag next to the form's other errors. An `InputError` that sets its own `Bag` still goes in that bag.
+Additional errors that the handler reports after `r.ValidateIn` go in the same bag. For example, when `auth.Attempt` rejects the login form's password, or a [rate limit](rate-limiting.md)'s `On` method turns too many attempts into an error, the message lands in the `login` bag next to the form's other errors.
 
 In your view, pass the bag's name to `error` or `errors` to read that form's messages. Without a name, they read the default bag, where `r.Validate` puts its errors. When a page repeats one form per item (such as an inline edit form for each comment), include a hidden `_form` input with a unique name like `comment-42`; `r.Validate` automatically uses `_form` as the error bag and leaves it out of old input:
 
