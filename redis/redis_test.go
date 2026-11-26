@@ -440,12 +440,12 @@ func TestTheWorkerRunsTheJobsOnARedisQueue(t *testing.T) {
 	}
 
 	client.Command("queue:work --stop-when-empty").AssertSuccessful().
-		AssertOutputContains("Processing jobs from `redis:" + redisQueue.Queue + "`.")
+		AssertErrorOutputContains("Processing jobs from `redis:" + redisQueue.Queue + "`.")
 	if got := noted(key); !slices.Equal(got, []string{"a", "b"}) {
 		t.Errorf("the worker ran %q, want a and b in order", got)
 	}
 
-	client.Command("queue:clear redis").AssertSuccessful().AssertOutputContains("1 job cleared from `redis:" + redisQueue.Queue + "`.")
+	client.Command("queue:clear redis").AssertSuccessful().AssertErrorOutputContains("1 job cleared from `redis:" + redisQueue.Queue + "`.")
 }
 
 func TestAddingTheSameSettingsAgainKeepsTheClient(t *testing.T) {

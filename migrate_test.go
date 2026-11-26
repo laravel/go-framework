@@ -212,20 +212,20 @@ func TestMigrateCreatesAMissingDatabase(t *testing.T) {
 	})
 	app := migratingApp(t, t.TempDir(), u.String(), config.Local, commandMigrations)
 
-	if _, _, err := runCommand(t, app, "migrate:status"); err == nil || err.Error() != "database `"+name+"` doesn't exist; run `migrate` to create it" {
+	if _, _, err := runCommand(t, app, "migrate:status"); err == nil || err.Error() != "database `"+name+"` doesn't exist on connection `default`; run `migrate` to create it" {
 		t.Errorf("migrate:status failed with %v", err)
 	}
 	_, _, err = runCommand(t, app, "migrate")
-	if err == nil || err.Error() != "database `"+name+"` doesn't exist; use `--force` to create it" {
+	if err == nil || err.Error() != "database `"+name+"` doesn't exist on connection `default`; use `--force` to create it" {
 		t.Errorf("migrate without a terminal failed with %v", err)
 	}
-	if _, stderr, err := answering(t, app, "n\n", "migrate"); !errors.Is(err, errCancelled) || !strings.HasPrefix(stderr, "The database `"+name+"` doesn't exist.\n") {
+	if _, stderr, err := answering(t, app, "n\n", "migrate"); !errors.Is(err, errCancelled) || !strings.HasPrefix(stderr, "Database `"+name+"` doesn't exist on connection `default`.\n") {
 		t.Errorf("declining printed %q and returned %v", stderr, err)
 	}
 
-	stdout, _, err := answering(t, app, "\n", "migrate")
-	if err != nil || !strings.HasPrefix(stdout, "Database `"+name+"` created.\n") || !strings.HasSuffix(stdout, "2 migrations ran.\n") {
-		t.Errorf("accepting the default printed %q with error %v", stdout, err)
+	_, stderr, err := answering(t, app, "\n", "migrate")
+	if err != nil || !strings.Contains(stderr, "Database `"+name+"` created.\n") || !strings.HasSuffix(stderr, "2 migrations ran.\n") {
+		t.Errorf("accepting the default printed %q with error %v", stderr, err)
 	}
 }
 
