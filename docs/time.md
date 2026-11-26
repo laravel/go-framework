@@ -273,6 +273,8 @@ func Options() laravel.Options {
 
 To learn more, check out the configuration guide's section on [changing Laravel's configuration](configuration.md#changing-laravels-configuration).
 
+A queued job's or a workflow's fields can't hold a `time.Duration`, though. Go's JSON encoding has no representation for one, so dispatching a job or starting a workflow with a `time.Duration` field fails. To learn what to store instead, such as a whole number of seconds, check out the queue guide's section on [creating jobs](queues.md#creating-jobs) and the workflow guide's section on [defining workflows](workflows.md#defining-workflows).
+
 <a name="parsing-dates"></a>
 ## Parsing dates
 

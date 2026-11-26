@@ -299,6 +299,38 @@ The command writes `store/fulfill_order.go` and lists `store.FulfillOrder{}` in 
 
 Because the queue stores a job's exported fields as JSON until a worker runs it, a job should carry plain data or [models](#models-in-jobs) rather than database connections or open files. A `json` tag renames a field, and `json:"-"` leaves one out.
 
+A `time.Duration` field is the common exception, even though Laravel's own functions take lengths of time as `time.Duration` values. Go's JSON encoding has no representation for one, so dispatching a job with a `time.Duration` field fails with `json: cannot marshal from Go time.Duration ... no default representation`, and a `format:nano` tag doesn't help. Store the length of time as a whole number of seconds instead, and turn it back into a `time.Duration` in `Handle`:
+
+```go
+// jobs/snooze_reminder.go
+package jobs
+
+import (
+	"context"
+	"time"
+
+	"go.laravel.com/date"
+	"go.laravel.com/db"
+)
+
+type SnoozeReminder struct {
+	ReminderID int64
+	ForSeconds int
+}
+
+func (j SnoozeReminder) Handle(ctx context.Context) error {
+	snooze := time.Duration(j.ForSeconds) * time.Second
+
+	_, err := db.Table("reminders").
+		Where("id", "=", j.ReminderID).
+		Update(ctx, db.Values{"remind_at": date.Now(ctx).Add(snooze)})
+
+	return err
+}
+```
+
+Dispatch it with `jobs.SnoozeReminder{ReminderID: reminder.ID, ForSeconds: 30 * 60}`. If the job needs the moment a length of time ends rather than the length itself, such as when a snooze is over, store a `time.Time` instead, such as `date.Now(r).Add(30 * time.Minute)`, which survives encoding as it is.
+
 `Handle` returns `nil` when the job succeeds, or an error to fail it. Its `ctx` carries your application, so the job reaches the database, the cache, the queue, and your configuration through `ctx`, as a command does, though there is no HTTP request, session, or logged-in user. Laravel carries the [log values](context.md#adding-to-the-context) of the context that dispatched the job, such as the active tenant, into the job's `ctx`.
 
 <a name="models-in-jobs"></a>

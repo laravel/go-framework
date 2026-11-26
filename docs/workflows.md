@@ -315,6 +315,27 @@ func (c Checkout) sendReceipt(receipt Receipt) func(context.Context) error {
 }
 ```
 
+A `time.Duration` field looks like plain data, but it doesn't survive that encoding: `workflow.Start` fails with `json: cannot marshal from Go time.Duration ... no default representation`, and a `format:nano` tag doesn't help. Store a length of time as a whole number of seconds instead, and turn it back into a `time.Duration` where you use it. For example, a workflow that waits out a cooling-off period before refunding an order might look like this:
+
+```go
+type Refund struct {
+	OrderID           int64 `json:"order_id"`
+	CoolingOffSeconds int   `json:"cooling_off_seconds"`
+}
+
+func (r Refund) Handle(run *workflow.Run) error {
+	if err := run.Sleep(time.Duration(r.CoolingOffSeconds) * time.Second); err != nil {
+		return err
+	}
+
+	// Refund the order...
+
+	return nil
+}
+```
+
+If you'd rather store the moment the period ends, use a `time.Time` field and call `run.SleepUntil`. The same goes for the values your steps return and the values you pass to `workflow.Resume`, which go through JSON too.
+
 Laravel names a workflow after its package path and type, such as `app/workflows.Checkout`, and stores that name with each run. Renaming or moving the type would leave its runs with a name that nothing answers to, so give a workflow you might move a `WorkflowName` method. To send a workflow's jobs to a queue of their own, add a `WorkflowOptions` method too:
 
 ```go
@@ -465,7 +486,7 @@ total, err := run.Step("total the order", func(ctx context.Context) (int64, erro
 })
 ```
 
-The value goes through JSON on every advance, the first one included, so return a type that survives encoding to JSON and back, such as a struct with `json` tags. For a step that returns nothing but an error, use `run.Do`:
+The value goes through JSON on every advance, the first one included, so return a type that survives encoding to JSON and back, such as a struct with `json` tags, and not a `time.Duration`. For a step that returns nothing but an error, use `run.Do`:
 
 ```go
 if err := run.Do("send receipt", c.sendReceipt(receipt)); err != nil {
