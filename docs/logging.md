@@ -278,8 +278,6 @@ While you develop, with `APP_ENV=local` and the `text` format, Laravel shortens 
 GET     /users/7  200  1.5ms
 ```
 
-When the visitor leaves before the whole response has been sent, such as by closing the page during a download or a [stream](responses.md#streamed-responses), the line shows status `499` instead of the status the response started with.
-
 If you'd like to hide the request lines, raise `LOG_LEVEL` to `warning`. You'll still see every reported error.
 
 Request lines log at `info` only while `APP_ENV` is `local`. In production, your hosting platform's access logs typically already record each request, so Laravel logs these lines at `debug` to avoid writing every request twice. If nothing in front of your application keeps access logs, you may turn the lines back on:
