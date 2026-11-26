@@ -154,6 +154,19 @@ func TestClosingTheApplicationClosesTheClients(t *testing.T) {
 	}
 }
 
+func TestIncrementReturnsTheExactRedisCounter(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.Cache.Store = "redis"
+	ctx := laraveltest.New(t, laravel.Options{Config: cfg}).Context()
+	const start int64 = 1 << 53
+	if err := cache.Put(ctx, "counter", start, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if got, found, err := cache.Increment(ctx, "counter", 1); err != nil || !found || got != start+1 {
+		t.Errorf("Increment = %d, %t, %v; want %d, true, nil", got, found, err, start+1)
+	}
+}
+
 func TestTheRedisCacheStoreKeepsValuesAndLocksApart(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.Cache.Store = "redis"
