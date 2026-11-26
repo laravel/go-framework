@@ -34,7 +34,7 @@ Whenever you need to customize how your application reports or renders errors, s
 <a name="debug-mode"></a>
 ## Debug mode
 
-The `APP_DEBUG` environment variable controls how much detail Laravel exposes when a server failure occurs. When `APP_DEBUG=true`, a failure's error page shows the error's message and its Go type, along with the stack for a panic, while JSON responses include the type in an `exception` key and a panic's stack in a `trace` key.
+The `APP_DEBUG` environment variable controls how much detail Laravel exposes when a server failure occurs. When `APP_DEBUG=true`, a failure's error page shows the error's message and its Go type, the source around the line that failed or panicked, the errors it wraps, and the request's headers and route, along with the stack for a panic. JSON responses include the type in an `exception` key and a panic's stack in a `trace` key. The type is the one beneath any context you added with `fmt.Errorf`, so a `*db.QueryError` wrapped as `loading post 7: %w` is still shown as a `*db.QueryError`.
 
 When `APP_DEBUG=false`, Laravel replaces every failure's message with "Server Error", so internal messages written for your logs never leak to users. Whatever the setting, Laravel [logs](logging.md) the full error. Debug mode is off unless you turn it on, and new applications enable it in `.env` for local development:
 

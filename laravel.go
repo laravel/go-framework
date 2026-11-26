@@ -46,6 +46,7 @@ import (
 	"go.laravel.com/httpclient"
 	"go.laravel.com/internal/authguard"
 	"go.laravel.com/internal/scope"
+	"go.laravel.com/internal/version"
 	"go.laravel.com/lottery"
 	"go.laravel.com/mail"
 	"go.laravel.com/middleware"
@@ -65,7 +66,7 @@ import (
 )
 
 // Version is the current framework release version.
-const Version = "0.1.0"
+const Version = version.Version
 
 // Options configures a Laravel application passed to [New] or [Run]. Every
 // field is optional.
