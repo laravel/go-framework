@@ -70,7 +70,8 @@ type Messages map[string]string
 
 // Labels maps field paths to human-readable names used in validation messages
 // in place of the raw field path. Keys may contain * wildcards, just like
-// [Rules].
+// [Rules], and a label may use :index and :position for the list item that
+// holds the field, as in "invites.*": "invite #:position".
 type Labels map[string]string
 
 // File represents an uploaded file inspected by file validation rules.

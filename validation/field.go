@@ -318,15 +318,16 @@ func sameness(value any) string {
 }
 
 // Label returns the human-readable field name used in error messages: the
-// matching entry from [Labels], or the field path converted to lowercase words
-// (so "last_name" and "lastName" become "last name").
+// matching entry from [Labels], with its :index and :position filled in, or
+// the field path converted to lowercase words (so "last_name" and
+// "lastName" become "last name").
 func (f Field) Label() string {
 	var labels Labels
 	if f.run != nil {
 		labels = f.run.labels
 	}
 
-	return labels.of(f.Path)
+	return replace(labels.of(f.Path), f.positions())
 }
 
 // Fail returns a [*Failure] with the given message template for use in custom

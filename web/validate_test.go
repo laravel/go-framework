@@ -100,7 +100,7 @@ type storeOrder struct {
 }
 
 func (storeOrder) Labels() validation.Labels {
-	return validation.Labels{"items.*.quantity": "quantity"}
+	return validation.Labels{"items.*.quantity": "quantity of item #:position"}
 }
 
 func (storeOrder) Messages() validation.Messages {
@@ -121,7 +121,7 @@ func TestValueOfTheWrongTypeFailsAsARuleWithTheFormsMessages(t *testing.T) {
 		AssertStatus(http.StatusUnprocessableEntity).
 		AssertJSONPath("errors", map[string][]string{
 			"items.1.quantity": {"Item #2 needs a whole number."},
-			"items.2.quantity": {"The quantity field must be at least 0."},
+			"items.2.quantity": {"The quantity of item #3 field must be at least 0."},
 		})
 }
 
