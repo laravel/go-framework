@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"maps"
 	"mime"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -554,13 +555,29 @@ func (k *Kernel) ServeHTTP(w http.ResponseWriter, hr *http.Request) {
 	written := &statusWriter{ResponseWriter: w}
 	res.write(written, r)
 	status = cmp.Or(written.status, res.status())
+	// The visitor may also leave after the handler has returned, part way
+	// through a stream or a download. The server ends the request's context
+	// when it notices, but a file sent with sendfile fails without telling
+	// it, so the writer notices too.
+	if ctx := hr.Context(); written.left || ctx.Err() != nil && context.Cause(ctx) == context.Canceled {
+		status = statusClientClosed
+	}
 }
 
 // statusWriter records the status that was sent, which only the writer
-// knows for a file, a range request, or a standard handler.
+// knows for a file, a range request, or a standard handler, and whether the
+// connection failed while it was sent.
 type statusWriter struct {
 	http.ResponseWriter
 	status int
+	left   bool
+}
+
+// sent notes a write to the connection that failed.
+func (w *statusWriter) sent(err error) {
+	if _, ok := errors.AsType[*net.OpError](err); ok {
+		w.left = true
+	}
 }
 
 func (w *statusWriter) WriteHeader(status int) {
@@ -574,8 +591,10 @@ func (w *statusWriter) Write(p []byte) (int, error) {
 	if w.status == 0 {
 		w.status = http.StatusOK
 	}
+	n, err := w.ResponseWriter.Write(p)
+	w.sent(err)
 
-	return w.ResponseWriter.Write(p)
+	return n, err
 }
 
 // ReadFrom keeps the connection's fast path for sending a file.
@@ -583,8 +602,10 @@ func (w *statusWriter) ReadFrom(src io.Reader) (int64, error) {
 	if w.status == 0 {
 		w.status = http.StatusOK
 	}
+	n, err := io.Copy(w.ResponseWriter, src)
+	w.sent(err)
 
-	return io.Copy(w.ResponseWriter, src)
+	return n, err
 }
 
 // Flush supports handlers that ask the writer itself to flush.
