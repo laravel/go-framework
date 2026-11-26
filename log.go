@@ -17,6 +17,8 @@ import (
 	"sync"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+
 	"go.laravel.com/config"
 	"go.laravel.com/internal/cloud"
 	"go.laravel.com/internal/symbol"
@@ -101,7 +103,7 @@ func newLogger(cfg *config.Config) (*slog.Logger, io.Closer, error) {
 		branches = append(branches, newContextHandler(slog.NewMultiHandler(jsonHandlers...), true))
 	}
 
-	return slog.New(spanEvents{slog.NewMultiHandler(branches...)}), outputs, errors.Join(errs...)
+	return slog.New(slog.NewMultiHandler(branches...)), outputs, errors.Join(errs...)
 }
 
 // newJSONHandler returns a JSON [slog.Handler] writing to w with UTC
@@ -147,22 +149,40 @@ func levelName(level slog.Level) string {
 	return "error"
 }
 
-// spanEvents attaches every handled record as an event on ctx's active span
-// once, regardless of which text or JSON channels are configured.
-type spanEvents struct{ slog.Handler }
+// spanEvents attaches every handled record (including pre-attached WithAttrs
+// and WithGroup attributes) as an event on ctx's active span once, regardless
+// of which channels or Options.LogHandler wrappers are configured.
+type spanEvents struct {
+	slog.Handler
+
+	group string
+	attrs []attribute.KeyValue
+}
 
 func (h spanEvents) Handle(ctx context.Context, record slog.Record) error {
-	telemetry.AddLogEvent(ctx, record)
+	ctx = telemetry.AddLogEvent(ctx, record, h.group, h.attrs)
 
 	return h.Handler.Handle(ctx, record)
 }
 
 func (h spanEvents) WithAttrs(attrs []slog.Attr) slog.Handler {
-	return spanEvents{h.Handler.WithAttrs(attrs)}
+	return spanEvents{
+		Handler: h.Handler.WithAttrs(attrs),
+		group:   h.group,
+		attrs:   append(slices.Clip(h.attrs), telemetry.EventAttrs(h.group, attrs...)...),
+	}
 }
 
 func (h spanEvents) WithGroup(name string) slog.Handler {
-	return spanEvents{h.Handler.WithGroup(name)}
+	if name == "" {
+		return h
+	}
+
+	return spanEvents{
+		Handler: h.Handler.WithGroup(name),
+		group:   telemetry.JoinGroup(h.group, name),
+		attrs:   h.attrs,
+	}
 }
 
 // contextHandler attaches request IDs, work tags, and log.With values at the

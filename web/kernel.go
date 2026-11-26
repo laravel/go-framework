@@ -606,7 +606,7 @@ func (k *Kernel) request(hr *http.Request) *Request {
 	id := requestID(hr.Header)
 	ctx, cancel := context.WithCancel(db.TrackWrites(hr.Context()))
 	hr = hr.WithContext(context.WithValue(ctx, requestIDKey{}, id))
-	if cloudID := hr.Header.Get("Cloud-Request-ID"); cloudID != "" {
+	if cloudID := hr.Header.Get("Cloud-Request-ID"); isReasonableID(cloudID) {
 		hr = hr.WithContext(cloud.WithRequestID(hr.Context(), cloudID))
 	}
 	ip, secure := k.Proxies.apply(hr)

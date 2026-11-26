@@ -199,8 +199,8 @@ func (a *App) call(ctx context.Context, program string, args []string, c *consol
 		err = errInterrupted
 	}
 	a.waitForBackground(ctx, c.Warnf)
-	endCommandSpan(span, err)
 	a.finishCommand(ctx, err, started)
+	endCommandSpan(span, err)
 
 	return err
 }

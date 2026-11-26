@@ -485,3 +485,36 @@ func TestCloudWriterFlushesBeforeCloseAndExitsCleanly(t *testing.T) {
 		}
 	}
 }
+
+func TestInvalidCloudRequestIDHeaderIsIgnored(t *testing.T) {
+	var logs bytes.Buffer
+	app, err := New(Options{
+		Config: config.Default(),
+		Logger: slog.New(web.LogHandler(slog.NewJSONHandler(&logs, nil))),
+		Routes: Routes{API: func(route *routing.Router, _ *config.Config) {
+			route.Get("/ping", func(r *web.Request) *web.Response {
+				r.Report(errors.New("probe"))
+				return web.NoContent()
+			})
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = app.Close() }()
+
+	for _, bad := range []string{"bad id with spaces", "line1\nforged=1", strings.Repeat("a", 129)} {
+		logs.Reset()
+		req := httptest.NewRequest(http.MethodGet, "http://localhost/api/ping", nil)
+		req.Header.Set("Cloud-Request-ID", bad)
+		app.ServeHTTP(httptest.NewRecorder(), req)
+
+		var entry map[string]any
+		if err := json.Unmarshal(logs.Bytes(), &entry); err != nil {
+			t.Fatalf("invalid JSON %q: %v", logs.String(), err)
+		}
+		if got, ok := entry["cloud_request_id"]; ok {
+			t.Errorf("invalid Cloud-Request-ID %q was logged as %v, want it ignored", bad, got)
+		}
+	}
+}

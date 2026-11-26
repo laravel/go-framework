@@ -102,18 +102,52 @@ func Provider(v any) string {
 	return path.Base(typ.PkgPath())
 }
 
-// AddLogEvent records a log record as an event of ctx's active span.
-func AddLogEvent(ctx context.Context, record slog.Record) {
+type logEventKey struct{}
+
+// AddLogEvent records record (along with any pre-attached attributes and active
+// group prefix) as an event on ctx's active span, and returns a context marking
+// that this record has been recorded so nested handlers do not duplicate it.
+func AddLogEvent(ctx context.Context, record slog.Record, group string, pre []attribute.KeyValue) context.Context {
+	if ctx.Value(logEventKey{}) != nil {
+		return ctx
+	}
 	span := trace.SpanFromContext(ctx)
 	if !span.IsRecording() {
-		return
+		return ctx
 	}
-	attrs := []attribute.KeyValue{attribute.String("level", record.Level.String())}
+	attrs := make([]attribute.KeyValue, 0, 1+len(pre)+record.NumAttrs())
+	attrs = append(attrs, attribute.String("level", record.Level.String()))
+	attrs = append(attrs, pre...)
 	record.Attrs(func(attr slog.Attr) bool {
-		attrs = appendEventAttr(attrs, "", attr)
+		attrs = appendEventAttr(attrs, group, attr)
 		return true
 	})
 	span.AddEvent(record.Message, trace.WithTimestamp(record.Time), trace.WithAttributes(attrs...))
+
+	return context.WithValue(ctx, logEventKey{}, true)
+}
+
+// EventAttrs converts attrs to span event attributes under prefix, flattening
+// groups using dot-separated keys.
+func EventAttrs(prefix string, attrs ...slog.Attr) []attribute.KeyValue {
+	out := make([]attribute.KeyValue, 0, len(attrs))
+	for _, attr := range attrs {
+		out = appendEventAttr(out, prefix, attr)
+	}
+
+	return out
+}
+
+// JoinGroup appends name to an existing dot-separated group prefix.
+func JoinGroup(prefix, name string) string {
+	if prefix == "" {
+		return name
+	}
+	if name == "" {
+		return prefix
+	}
+
+	return prefix + "." + name
 }
 
 func appendEventAttr(attrs []attribute.KeyValue, prefix string, attr slog.Attr) []attribute.KeyValue {
@@ -122,13 +156,7 @@ func appendEventAttr(attrs []attribute.KeyValue, prefix string, attr slog.Attr) 
 		return attrs
 	}
 	if attr.Value.Kind() == slog.KindGroup {
-		next := prefix
-		if attr.Key != "" {
-			if next != "" {
-				next += "."
-			}
-			next += attr.Key
-		}
+		next := JoinGroup(prefix, attr.Key)
 		for _, member := range attr.Value.Group() {
 			attrs = appendEventAttr(attrs, next, member)
 		}
