@@ -889,7 +889,7 @@ DB_READ_HOSTS=replica-1.internal,replica-2.internal:5433
 DB_STICKY=true
 ```
 
-Each replica connects with `DATABASE_URL`'s credentials, database, and options, and changes only the host. Laravel picks a replica at random for each select.
+Each replica connects with `DATABASE_URL`'s credentials, database, and options, and changes only the host. A host without a port, such as `replica-1.internal`, uses `DATABASE_URL`'s port. Laravel picks a replica at random for each select.
 
 Sometimes a replica needs its own credentials, such as a read-only user, or a different database name. For that replica, list its full URL instead of its host, and Laravel uses the URL as written. You may mix both forms in one list:
 

@@ -2,12 +2,15 @@ package db_test
 
 import (
 	"context"
+	"database/sql"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
 	"go.laravel.com/db"
+	"go.laravel.com/db/postgres"
 )
 
 // replicated opens a connection whose writer is the MySQL server and whose
@@ -137,6 +140,41 @@ func TestStickyReadsUseTheWriterAfterAWriteInTheSameContext(t *testing.T) {
 	}
 	if got := server(t, transaction, conn); got != "written" {
 		t.Errorf("after a transaction, a select read %q, want the writer's row", got)
+	}
+}
+
+// recordingDriver opens connections with postgres.Driver and records the URL
+// of each.
+type recordingDriver struct {
+	db.Driver
+	urls *[]string
+}
+
+func (d recordingDriver) Open(cfg db.Config) (*sql.DB, db.Dialect, error) {
+	*d.urls = append(*d.urls, cfg.URL)
+	return d.Driver.Open(cfg)
+}
+
+func TestReadHostsWithoutAPortKeepTheURLsPort(t *testing.T) {
+	var urls []string
+	conn, err := db.Open(db.Config{
+		URL:       "postgres://app@primary:6432/app",
+		ReadHosts: []string{"replica-1", "replica-2:7432", "[::1]", "postgres://reader@replica-3/app"},
+	}, recordingDriver{postgres.Driver, &urls})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	want := []string{
+		"postgres://app@primary:6432/app",
+		"postgres://app@replica-1:6432/app",
+		"postgres://app@replica-2:7432/app",
+		"postgres://app@[::1]:6432/app",
+		"postgres://reader@replica-3/app",
+	}
+	if !slices.Equal(urls, want) {
+		t.Errorf("opened %q, want %q", urls, want)
 	}
 }
 

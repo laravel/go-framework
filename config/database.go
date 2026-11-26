@@ -25,7 +25,7 @@ type Database struct {
 	// SELECT statements outside a transaction to a replica and sends all other
 	// statements to the writer. A full URL entry is used as written, and a host
 	// entry reuses URL's credentials, database name, and options with only the
-	// host changed. When empty, every query uses the writer.
+	// host changed, and URL's port when the entry names none. When empty, every query uses the writer.
 	ReadHosts []string
 	// Sticky routes a request's or command's subsequent reads to the writer
 	// once it has executed a write, read from DB_STICKY, so code reads its own

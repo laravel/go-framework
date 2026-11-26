@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"math/rand/v2"
+	"net"
 	"net/url"
 	"regexp"
 	"slices"
@@ -31,7 +32,8 @@ func openWriter(cfg Config, driver Driver) (*sql.DB, Dialect, error) {
 // openReaders opens a pool for each of cfg.ReadHosts. An entry with a
 // scheme, such as postgres://reader@replica-1/app, is the replica's URL. Any
 // other entry is a host: cfg.URL with its host replaced, so the replica keeps
-// that URL's credentials, database, and options.
+// that URL's credentials, database, and options, and its port unless the
+// entry names one.
 func openReaders(cfg Config, driver Driver) ([]*sql.DB, error) {
 	var base *url.URL
 	var readers []*sql.DB
@@ -47,7 +49,7 @@ func openReaders(cfg Config, driver Driver) ([]*sql.DB, error) {
 				}
 				base = u
 			}
-			base.Host = entry
+			base.Host = withPort(entry, cfg.URL)
 			replica.URL = base.String()
 		}
 		pool, _, err := openEndpoint(replica, driver)
@@ -59,6 +61,17 @@ func openReaders(cfg Config, driver Driver) ([]*sql.DB, error) {
 	}
 
 	return readers, nil
+}
+
+// withPort returns host with rawURL's port when host names none, so a replica
+// listed as replica-1 shares the primary's port.
+func withPort(host, rawURL string) string {
+	u, _ := url.Parse(rawURL)
+	if (&url.URL{Host: host}).Port() != "" || u.Port() == "" {
+		return host
+	}
+
+	return net.JoinHostPort(strings.Trim(host, "[]"), u.Port())
 }
 
 // openEndpoint opens cfg.URL with driver, which must handle its scheme, since
