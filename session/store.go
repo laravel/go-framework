@@ -190,7 +190,7 @@ func (f *FileStore) Read(ctx context.Context, id string) ([]byte, error) {
 // Write atomically writes payload to the session file for id. It returns an
 // error if id is invalid or the filesystem write fails. If write.Existing is
 // true and the file has been removed, Write leaves it deleted and returns nil.
-func (f *FileStore) Write(_ context.Context, id string, payload []byte, write Write) error {
+func (f *FileStore) Write(ctx context.Context, id string, payload []byte, write Write) error {
 	path, err := f.path(id)
 	if err != nil {
 		return err
@@ -211,6 +211,10 @@ func (f *FileStore) Write(_ context.Context, id string, payload []byte, write Wr
 		return err
 	}
 	if err := temp.Close(); err != nil {
+		return err
+	}
+	now := scope.Now(ctx)
+	if err := os.Chtimes(temp.Name(), now, now); err != nil {
 		return err
 	}
 
