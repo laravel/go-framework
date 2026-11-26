@@ -356,6 +356,8 @@ return web.JSON(map[string]any{
 })
 ```
 
+The browser then sends the file's bytes as the request body, such as with `fetch(url, { method, headers, body: file })`. On a local disk, Laravel stores the body exactly as it arrives, whatever its `Content-Type`, so the browser code you write for S3 works locally too.
+
 <a name="file-metadata"></a>
 ### File metadata
 

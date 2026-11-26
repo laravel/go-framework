@@ -21,9 +21,22 @@ import (
 func mountDisks(router *routing.Router, cfg config.Filesystems) {
 	for _, name := range slices.Sorted(maps.Keys(cfg.Disks)) {
 		if local, ok := cfg.Disks[name].(config.LocalDisk); ok && local.Mount != "" {
-			router.Prefix(local.Mount).Fallback(mountedDisk{name: name, public: local.Public}.serve).Name("storage." + name)
+			router.Prefix(local.Mount).Fallback(mountedDisk{name: name, public: local.Public}.serve).
+				Middleware(web.MiddlewareFunc(unparsedBody)).
+				Name("storage." + name)
 		}
 	}
+}
+
+// unparsedBody leaves the request body unread for the handler, as on a route
+// that [routing.Router.Handle] registers, so an upload stores the bytes it
+// sent even when its content type is one the router would parse as a form.
+func unparsedBody(r *web.Request, next web.Next) *web.Response {
+	route := r.Route()
+	route.Standard = true
+	r.SetRoute(route)
+
+	return next(r)
 }
 
 // A mountedDisk is a local disk that the application serves.
