@@ -18,8 +18,11 @@ package number
 
 import (
 	"math"
+	"reflect"
 	"strconv"
 	"strings"
+
+	"go.laravel.com/numeric"
 )
 
 // Number constrains generic formatting functions to any signed integer,
@@ -39,8 +42,38 @@ func Format[N Number](n N, decimals ...int) string {
 	if len(decimals) > 0 {
 		places = decimals[0]
 	}
-	text := strconv.FormatFloat(round(float64(n), places), 'f', places, 64)
+	if reflect.ValueOf(n).CanFloat() {
+		return grouped(strconv.FormatFloat(round(float64(n), places), 'f', places, 64))
+	}
+	sign, magnitude := signMagnitude(n)
+	var tail string
+	if places > 0 {
+		tail = "." + strings.Repeat("0", places)
+	} else if places < 0 {
+		for p := places; p < 0 && magnitude != 0; p++ {
+			digit := magnitude % 10
+			magnitude /= 10
+			if p == -1 && digit >= 5 {
+				magnitude++
+			}
+		}
+		if magnitude == 0 {
+			return "0"
+		}
+		tail = strings.Repeat("0", -places)
+	}
 
+	return sign + grouped(strconv.FormatUint(magnitude, 10)+tail)
+}
+
+func signMagnitude[N Number](integer N) (string, uint64) {
+	if integer < 0 {
+		return "-", -uint64(integer)
+	}
+	return "", uint64(integer)
+}
+
+func grouped(text string) string {
 	sign := ""
 	if text[0] == '-' {
 		sign, text = "-", text[1:]
@@ -80,7 +113,10 @@ var zeroDecimal = map[string]bool{
 // amount is stored in minor units such as cents, use [Cents] instead.
 func Currency[N Number](amount N, currency string) string {
 	currency = strings.ToUpper(currency)
-	text := Format(amount, decimals(currency))
+	return money(Format(amount, decimals(currency)), currency)
+}
+
+func money(text, currency string) string {
 	sign := ""
 	if unsigned, ok := strings.CutPrefix(text, "-"); ok {
 		sign, text = "-", unsigned
@@ -97,7 +133,9 @@ func Currency[N Number](amount N, currency string) string {
 // without a minor unit, such as JPY, are treated as whole units, so
 // Cents(1999, "JPY") returns "¥1,999".
 func Cents[N ~int | ~int32 | ~int64](cents N, currency string) string {
-	return Currency(float64(cents)/math.Pow10(decimals(strings.ToUpper(currency))), currency)
+	currency = strings.ToUpper(currency)
+	amount := numeric.New(int64(cents), int32(decimals(currency)))
+	return money(grouped(amount.String()), currency)
 }
 
 func decimals(currency string) int {
@@ -154,9 +192,10 @@ func Percentage[N Number](n N, decimals ...int) string {
 // Ordinal formats a whole number with its English ordinal suffix, such as
 // "1st", "2nd", "3rd", "4th", "11th", and "22nd".
 func Ordinal[N ~int | ~int32 | ~int64 | ~uint | ~uint32 | ~uint64](n N) string {
+	sign, magnitude := signMagnitude(n)
 	suffix := "th"
-	if mod100 := int64(n) % 100; mod100 < 11 || mod100 > 13 {
-		switch int64(n) % 10 {
+	if mod100 := magnitude % 100; mod100 < 11 || mod100 > 13 {
+		switch magnitude % 10 {
 		case 1:
 			suffix = "st"
 		case 2:
@@ -166,5 +205,5 @@ func Ordinal[N ~int | ~int32 | ~int64 | ~uint | ~uint32 | ~uint64](n N) string {
 		}
 	}
 
-	return strconv.FormatInt(int64(n), 10) + suffix
+	return sign + strconv.FormatUint(magnitude, 10) + suffix
 }
