@@ -1409,8 +1409,6 @@ func (OrderItem) Rules() validation.Rules {
 
 Rules on `tags` apply to the list itself, so `rule.Max(10)` limits how many tags it holds, and `rule.Required` would reject an empty list. Laravel reports an item's errors in "dot" notation, with the item's position in the list, such as `items.2.quantity` for the quantity of the third item, or `tags.3` for the fourth tag. Forms submit lists with brackets, as in `tags[]=go` or `items[0][quantity]=2`, and JSON clients send arrays.
 
-An item of a list can't be empty unless its type can hold "nothing". For example, a cleared `<input name="tags[]">` sends a blank item, which `ConvertEmptyStrings` turns into `null`, and a JSON client may send `"tags": ["go", null]`. Rules skip a `null` value, but an `int64` or `string` has no value for it, so Laravel fails the item with the `required` message, such as "The tags.1 field is required.", whatever the item's rules are. That way, a `[]int64` of IDs never reaches your handler holding a `0` that its `Exists` rule didn't check. If a list may hold empty items, declare them as pointers, such as `[]*string`, and each empty item is `nil`.
-
 `GT("cost")` in `OrderItem`'s rules compares each item's price with that item's own cost. If you'd rather keep every rule in the form, write `"items.*.price": {rule.GT("items.*.cost")}`, and Laravel matches the two `*`s to the same item.
 
 | Rule | Passes when the list |
@@ -1485,7 +1483,7 @@ Messages may use these placeholders:
 
 | Placeholder | Value |
 | --- | --- |
-| `:attribute` | The field's label. Without one, its path with underscores and capital letters turned into lowercase words, so `last_name` and `lastName` read "last name", and `settings.time_zone` reads "settings.time zone". A path into a list stays exactly as it is, such as `tasks.1.estimate_minutes`, so give those fields a label |
+| `:attribute` | The field's label |
 | `:Attribute`, `:ATTRIBUTE` | The label with its first letter capitalized, or in capitals |
 | `:min`, `:max`, `:size`, `:value`, `:digits`, `:decimal` | The rule's limit |
 | `:other`, `:date` | The label of the field that a rule compares with |
