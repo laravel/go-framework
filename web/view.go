@@ -41,7 +41,7 @@ func View(name string, data any) *Response {
 	return res.Then(func(r *Request, res *Response) error {
 		ctx := r.viewContext()
 		if invalid := res.view.errors; invalid != nil {
-			ctx = viewrequest.WithErrors(ctx, cmp.Or(invalid.Bag, session.DefaultBag), invalid.Fields)
+			ctx = viewrequest.WithErrors(ctx, cmp.Or(invalid.Bag, r.errorBag(), session.DefaultBag), invalid.Fields)
 		}
 		rendered := &renderedView{ctx: ctx, views: r.state.kernel.views(), name: res.view.name, data: res.view.data, fragments: res.view.fragments}
 		// A test renders the view again after the session has dropped its

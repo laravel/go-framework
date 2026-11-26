@@ -162,6 +162,27 @@ func routes() func(route *routing.Router, cfg *config.Config) {
 
 			return auth.RedirectIntended("/dashboard")
 		})
+		route.Post("/login-or-register", func(r *web.Request) *web.Response {
+			var form login
+			if err := r.ValidateIn("login", &form); err != nil {
+				return web.Fail(err)
+			}
+			limit, key := rate.PerMinute(1), "login:"+form.Email
+			if _, err := rate.Check(r, key, limit); err != nil {
+				if tooMany, ok := errors.AsType[*rate.TooManyAttemptsError](err); ok {
+					return web.Fail(tooMany.On("email", "Too many login attempts."))
+				}
+				return web.Fail(err)
+			}
+			if err := auth.Attempt(r, form.Email, form.Password, false); err != nil {
+				if hitErr := rate.Hit(r, key, limit); hitErr != nil {
+					return web.Fail(hitErr)
+				}
+				return web.Fail(err)
+			}
+
+			return web.Redirect("/dashboard")
+		})
 		route.Post("/logout", func(r *web.Request) *web.Response {
 			if err := auth.Logout(r); err != nil {
 				return web.Fail(err)
@@ -385,6 +406,19 @@ func TestUsersLogInAndReturnToTheirIntendedPage(t *testing.T) {
 	client.Get("/whoami").AssertSee("guest")
 	client.Get("/billing").AssertRedirect("/login")
 	client.Post("/login", url.Values{"email": {"taylor@laravel.com"}, "password": {"secret"}}).AssertRedirect("/billing")
+}
+
+func TestALoginFormsErrorsStayInItsBag(t *testing.T) {
+	client, _ := newClient(t)
+	createUser(t, client, "Taylor", "taylor@laravel.com", "secret")
+	wrong := url.Values{"email": {"taylor@laravel.com"}, "password": {"wrong"}}
+
+	client.Post("/login-or-register", wrong).
+		AssertInvalidMessageIn("login", "email", "These credentials do not match our records.").
+		AssertValid()
+	client.Post("/login-or-register", wrong).
+		AssertInvalidMessageIn("login", "email", "Too many login attempts.").
+		AssertValid()
 }
 
 func TestAUserWhoFailsToLoadFailsTheRequestRatherThanBecomingAGuest(t *testing.T) {

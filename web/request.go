@@ -56,6 +56,9 @@ type state struct {
 	captured     *Captured
 	cancel       context.CancelFunc
 	cleanup      *cleanup
+
+	// bag is the error bag that the request's last ValidateIn chose.
+	bag string
 }
 
 // cleanup is what runs once the response has been sent. A handler that

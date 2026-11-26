@@ -33,7 +33,7 @@ import (
 // type returns an [*InputError], which renders a 422 response naming the
 // field. Bind panics if dst is not a non-nil pointer.
 func (r *Request) Bind(dst any) error {
-	return r.check("", dst, nil)
+	return r.check(dst, nil)
 }
 
 // A binder decodes input into a struct. A value it can't store fails as

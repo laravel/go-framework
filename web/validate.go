@@ -66,15 +66,18 @@ func (r *Request) Validate(dst any) error {
 
 // ValidateIn works like [Request.Validate] and stores validation errors under
 // the named error bag so multiple forms on one page display their own errors
-// independently.
+// independently. Input errors the request reports later without a bag of
+// their own, such as a failed auth.Attempt or [Invalid], go in the same
+// bag.
 func (r *Request) ValidateIn(bag string, dst any) error {
+	r.state.bag = bag
 	if form, ok := dst.(interface{ Authorize(r *Request) error }); ok {
 		if err := form.Authorize(r); err != nil {
 			return err
 		}
 	}
 
-	return r.check(bag, dst, func() (validation.Validator, error) {
+	return r.check(dst, func() (validation.Validator, error) {
 		var v validation.Validator
 		switch form := dst.(type) {
 		case interface{ Rules() validation.Rules }:
@@ -167,7 +170,7 @@ func Invalid(field, message string) *Response {
 // check binds the input into dst and runs the validator that validator
 // returns once the input is bound, and reports every problem as one
 // InputError. A nil validator checks only that the input fits dst.
-func (r *Request) check(bag string, dst any, validator func() (validation.Validator, error)) error {
+func (r *Request) check(dst any, validator func() (validation.Validator, error)) error {
 	if err := r.ParseInput(); err != nil {
 		return err
 	}
@@ -204,13 +207,20 @@ func (r *Request) check(bag string, dst any, validator func() (validation.Valida
 	if len(failed) == 0 {
 		return nil
 	}
-	if bag == "" {
-		if form, ok := in.data["_form"].(string); ok {
-			bag = form
-		}
-	}
 
-	return &InputError{Fields: failed, Bag: bag}
+	return &InputError{Fields: failed, Bag: r.errorBag()}
+}
+
+// errorBag returns the bag that the request's input errors go in when they
+// don't name one: the bag its last ValidateIn chose, or else the form's
+// _form input.
+func (r *Request) errorBag() string {
+	if r.state.bag != "" {
+		return r.state.bag
+	}
+	form, _ := r.data()["_form"].(string)
+
+	return form
 }
 
 // uploadFile is an upload as the file rules see it.

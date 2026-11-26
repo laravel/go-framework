@@ -165,7 +165,8 @@ type InputError struct {
 	// order.
 	Fields validation.Errors
 	// Bag names the error bag for pages with multiple forms. Empty uses the
-	// default bag.
+	// bag that the request's [Request.ValidateIn] chose, or else the form's
+	// _form input, or else the default bag.
 	Bag string
 }
 
@@ -436,7 +437,7 @@ func (k *Kernel) errorResponse(r *Request, err error, caller uintptr) *Response 
 // redirectInvalid sends a form back where it came from, with its errors and
 // input flashed, so the form shows both.
 func redirectInvalid(r *Request, invalid *InputError) *Response {
-	r.Session().FlashErrors(invalid.Bag, invalid.Fields)
+	r.Session().FlashErrors(cmp.Or(invalid.Bag, r.errorBag()), invalid.Fields)
 	r.flashInput(r.All())
 
 	// The previous URL comes from a header or the session, which can't
