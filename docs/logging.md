@@ -272,10 +272,10 @@ LOG_LEVEL=debug
 | `process finished` | `debug` | Each [process](processes.md) your application runs, including `program`, `exit_code`, and `duration_ms` |
 | `query` | `debug` | Each [database](database.md#logging-queries) statement, including `sql` and `duration_ms` |
 
-While you develop, with `APP_ENV=local` and the `text` format, Laravel shortens the request lines on standard error and standard output to the method, path, status, and duration. The daily files keep every field:
+While you develop, with `APP_ENV=local` and the `text` format, Laravel shortens the request lines on standard error and standard output to the method, status, path, and duration. The daily files keep every field:
 
 ```text
-GET     /users/7  200  1.5ms
+GET     200  /users/7  1.5ms
 ```
 
 If you'd like to hide the request lines, raise `LOG_LEVEL` to `warning`. You'll still see every reported error.
