@@ -196,6 +196,12 @@ func TestATestCarriesOnAfterAStatementFails(t *testing.T) {
 		}
 		client.PostJSON("/api/flights", map[string]any{"name": "JFK"}).AssertNoContent()
 		client.AssertDatabaseCount("laraveltest_flights", 2)
+
+		// A transaction that starts right after a failed statement, with no
+		// query between them, carries on too.
+		client.PostJSON("/api/flights", map[string]any{"name": "LAX"}).AssertStatus(500)
+		client.PostJSON("/api/bookings", map[string]any{"name": "SEA"}).AssertOK().AssertSee("booked")
+		client.AssertDatabaseCount("laraveltest_flights", 3)
 	})
 }
 

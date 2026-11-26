@@ -140,6 +140,9 @@ func (d *DB) Begin(ctx context.Context) (*DB, error) {
 		if err != nil {
 			return nil, err
 		}
+		// The savepoint's statements don't guard this level, so a failed
+		// statement on this level ends its aborted state here.
+		d.guard(ctx)
 		savepoint := d.child(transaction{Tx: d.tx.Tx, depth: d.tx.depth + 1, frame: &frame{parent: d.tx.frame}, releaseParent: release})
 		hold, err := savepoint.tx.level.take(ctx, statementHold)
 		if err != nil {
