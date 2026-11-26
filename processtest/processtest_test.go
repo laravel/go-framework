@@ -233,6 +233,17 @@ func TestFakedFailures(t *testing.T) {
 	fake.AssertRan("convert photo.png thumbnail.png")
 }
 
+func TestCanceledContextDoesNotStartAFakedProcess(t *testing.T) {
+	client := deployer(t)
+	fake := processtest.New(client)
+	ctx, cancel := context.WithCancel(client.Context())
+	cancel()
+	if _, err := process.Start(ctx, "npm", "run", "build"); !errors.Is(err, context.Canceled) {
+		t.Errorf("Start = %v, want context.Canceled", err)
+	}
+	fake.AssertNothingRan()
+}
+
 func TestFakedOutputArrivesALineAtATime(t *testing.T) {
 	client := deployer(t)
 	processtest.New(client).Respond("npm run build", processtest.Result{Output: "building\nbuilt\n", ErrorOutput: "warning\n"})
@@ -244,6 +255,11 @@ func TestFakedOutputArrivesALineAtATime(t *testing.T) {
 	}
 
 	var chunks []string
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for chunk := range running.Chunks(ctx) {
+		t.Fatalf("canceled iterator consumed %q", chunk)
+	}
 	running.WaitUntil(t.Context(), func(chunk string) bool {
 		chunks = append(chunks, chunk)
 		return false
