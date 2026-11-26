@@ -156,9 +156,7 @@ func (ThrottleAPI) Handle(r *web.Request, next web.Next) *web.Response {
 }
 ```
 
-Whereas `Bucket` names the feature or group of routes being counted, `By` chooses whose requests the count tracks, in place of the logged-in user or IP address, and `Global` shares one count across all clients. You may combine `Bucket` and `By` to keep separate counts for each feature with the same key.
-
-Without a bucket, as in this example, a throttle's count is named after its limit, so when a team's plan changes, the team starts counting again under the new limit with its full allowance. A bucket names the count without the limit, so the count carries over, but as the share of the limit the team has used, not as a number of requests. For example, a team that has made all 5 of its requests this minute and then upgrades to 20 a minute has used all 20 as well. Its next request still waits, though only about 3 seconds instead of 12, because the new limit refills faster. If you'd like an upgrade to take effect at once while keeping a bucket, name a bucket for each plan, so each plan has its own count:
+Whereas `Bucket` names the feature or group of routes being counted, `By` chooses whose requests the count tracks, in place of the logged-in user or IP address, and `Global` shares one count across all clients. You may combine `Bucket` and `By` to keep separate counts for each feature with the same key. A bucket also carries a team's usage over when their plan's limit changes, because a throttle with a bucket names its count without its limits.
 
 ```go
 throttle := middleware.Throttle{
