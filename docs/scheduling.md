@@ -422,32 +422,65 @@ For work that repeats every few seconds inside each server process, such as flus
 <a name="testing"></a>
 ## Testing
 
-In most cases, you don't need to run the scheduler in your tests. Most scheduled work is a command, a job, or a function, and you may test each of those directly, as the console guide's section on [testing commands](console.md#testing-commands) and the queue guide's section on [testing a job](queues.md#testing-a-job) show. When the timing matters too, such as a cleanup that must run at midnight, [travel](testing.md#time-travel) to the minute the task should run, then run `schedule:run` with the test client. The scheduler runs the tasks that are due at your application's time:
+The scheduler only decides when your tasks run, so your tests don't need to run it. Each task is a command, a job, or a function, and you may test each of those directly with the test client. For each one, write the test you'd write if nothing scheduled it.
+
+A function written inline in `Schedule` can't be called from a test, so give the function you pass to `Call` a name of its own, and schedule it by that name. For example, the nightly cleanup from [Defining schedules](#defining-schedules) might move into a `PruneRecentUsers` function in `commands/schedule.go`:
+
+```go
+package commands
+
+import (
+	"context"
+
+	"go.laravel.com/db"
+	"go.laravel.com/schedule"
+)
+
+func Schedule(ctx context.Context, s *schedule.Schedule) {
+	s.Call("prune-recent-users", PruneRecentUsers).Daily()
+}
+
+func PruneRecentUsers(ctx context.Context) error {
+	_, err := db.Table("recent_users").Delete(ctx)
+
+	return err
+}
+```
+
+Your test then calls the function with the test client's context, which carries the test's application and database:
 
 ```go
 package feature_test
 
 import (
 	"testing"
-	"time"
 
 	"go.laravel.com/db"
 
+	"app/commands"
 	"app/tests"
 )
 
-func TestRecentUsersArePrunedAtMidnight(t *testing.T) {
+func TestPruningRecentUsersEmptiesTheTable(t *testing.T) {
 	client := tests.New(t)
 
 	if err := db.Table("recent_users").Insert(client.Context(), db.Values{"name": "Taylor"}); err != nil {
 		t.Fatal(err)
 	}
 
-	client.TravelTo(time.Date(2026, 11, 19, 0, 0, 0, 0, time.UTC))
-	client.Command("schedule:run").AssertSuccessful()
+	if err := commands.PruneRecentUsers(client.Context()); err != nil {
+		t.Fatal(err)
+	}
 
 	client.AssertDatabaseCount("recent_users", 0)
 }
 ```
 
-Functions, jobs, and programs run as usual. Scheduled commands run in the test's own process instead of a new one, so they use the test's database.
+To test a scheduled command, run its command line with `client.Command`, as the console guide's section on [testing commands](console.md#testing-commands) shows. To test a scheduled job, run one attempt of it with `client.Attempt`, as the queue guide's section on [testing a job](queues.md#testing-a-job) shows:
+
+```go
+client.Command("emails:send Taylor --force").AssertSuccessful()
+client.Attempt(jobs.SendWeeklyDigest{}).AssertSucceeded()
+```
+
+If your task's work depends on the date, such as a report that covers the previous month, [travel](testing.md#time-travel) to that date before you call the function, command, or job. To check when each task runs, run [`schedule:list`](#listing-tasks), which shows every task's next run time.
