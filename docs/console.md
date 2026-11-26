@@ -178,28 +178,6 @@ Without an `Arguments` method, a command takes no arguments, and Laravel rejects
 
 A command whose `Run` returns `nil` exits with status 0. If `Run` returns an error or panics, Laravel prints the error, [reports](errors.md#reporting-errors) it through your report hook, and exits with status 1. So if a nightly import can't reach the server it reads from, the error reaches your error tracker as well as the cron log, and you don't need to report it yourself before you return it. A mistake on the command line, such as an option the command doesn't have, exits with status 2 and shows the command's usage.
 
-Some mistakes only your command can spot, such as a post ID that isn't a number or an option that accepts only a few values. Return `console.Usagef` with an error message, and Laravel prints it with the command's usage and exits with status 2 without reporting it, as it does for an option the command doesn't have. For example, the `posts:publish` command above might check its IDs before it updates any posts:
-
-```go
-for _, id := range c.Args {
-	if _, err := strconv.Atoi(id); err != nil {
-		return console.Usagef("post ID `%s` isn't a number", id)
-	}
-}
-```
-
-```shell
-laravel posts:publish 3 seven
-```
-
-```text
-post ID `seven` isn't a number
-
-Usage: app posts:publish [OPTIONS] <ID>...
-
-For more information, try `--help`.
-```
-
 Sometimes a script that runs your command needs a status of its own, such as a check that exits with 3 when it finds problems. Return `console.Exit` with the status, and Laravel exits with that status without printing or reporting anything more:
 
 ```go
