@@ -1442,6 +1442,11 @@ func TestStandardMiddlewareWrapsTheResponse(t *testing.T) {
 	}
 	c.Get("/blocked").AssertForbidden().AssertSee("blocked")
 	c.Get("/stream").AssertOK().AssertSee("streamed").AssertHeader("X-Shout", "on")
+
+	standard := web.WrapHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, r.Context().Value(shoutKey{}))
+	})).Through(web.WrapMiddleware(shout))
+	client(t, standard).Get("/").AssertOK().AssertSee("seen")
 }
 
 type shoutKey struct{}
