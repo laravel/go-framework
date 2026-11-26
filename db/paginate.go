@@ -241,7 +241,7 @@ func cursorRows[T any](ctx context.Context, q *Query, orders []order, cursor pag
 	var rows []T
 	var err error
 	conn := q.conn(ctx)
-	if cursor.IsZero() || conn.tx == nil || conn.dialect != Postgres || conn.statementSavepoints {
+	if cursor.IsZero() || conn.tx == nil || conn.dialect != Postgres || conn.guarded() {
 		rows, err = get(ctx, page)
 	} else {
 		err = conn.transaction(ctx, func(savepoint *DB) error {

@@ -186,7 +186,9 @@ type Config struct {
 	// StatementSavepoints wraps each statement inside a PostgreSQL transaction
 	// with a savepoint so a failed statement leaves the transaction usable,
 	// matching MySQL and SQLite at the cost of an extra round trip per
-	// statement.
+	// statement. Statements in a savepoint of the transaction, such as a
+	// nested [Transaction], aren't wrapped: a failed one aborts the
+	// savepoint, which then fails to release and rolls back.
 	StatementSavepoints bool
 }
 
