@@ -132,6 +132,7 @@ func TestListFunctions(t *testing.T) {
 		{"reverse", `{{reverse . | join ""}}`, []string{"a", "b", "c"}, "cba"},
 		{"unique", `{{unique . | join ""}}`, []string{"a", "b", "a", "c", "b"}, "abc"},
 		{"pluck through a nil pointer", `{{pluck "Author.Name" . | join ","}}`, orders, "Grace,Ada,"},
+		{"pluck a promoted field", `{{pluck "Name" . | join ","}}`, []struct{ *author }{{ada}, {}, {grace}}, "Ada,,Grace"},
 		{"pluck from maps", `{{pluck "name" . | join ","}}`, []map[string]any{{"name": "a"}, {"name": "b"}}, "a,b"},
 		{"groupBy in order of first appearance", `{{range groupBy "Status" .}}{{.Key}}:{{len .Items}} {{end}}`, orders, "paid:2 open:1 "},
 		{"groupBy keeps the items", `{{range groupBy "Status" .}}{{range .Items}}{{.Number}}{{end}} {{end}}`, orders, "13 2 "},
