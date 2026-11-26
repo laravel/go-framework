@@ -6,8 +6,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -393,9 +391,9 @@ func (p *queuePauseCommand) Run(ctx context.Context, c *console.Console) error {
 	key, label := allPausedKey, "All queues"
 	switch {
 	case p.all && len(c.Args) > 0:
-		return errors.New("pass a queue or --all, not both")
+		return rejected(p, "give a queue or `--all`, not both")
 	case !p.all && len(c.Args) == 0:
-		return missingArgument(filepath.Base(os.Args[0]), p, "QUEUE")
+		return rejected(p, "missing required argument `<QUEUE>`")
 	case !p.all:
 		connection, name, ok := strings.Cut(c.Args[0], ":")
 		if !ok {

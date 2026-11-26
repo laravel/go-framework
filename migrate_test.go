@@ -101,9 +101,9 @@ func TestMigrateRunsThePendingMigrationsAndStatusListsThem(t *testing.T) {
 	stdout, stderr, err := runCommand(t, app, "migrate:status")
 	want := "" +
 		"Migration                             Batch  Status\n" +
-		"2026_11_09_090000_create_teams_table         Pending, out of order\n" +
-		"2026_11_10_120000_create_users_table  1      Ran, not registered\n" +
-		"2026_11_10_130000_create_posts_table  2      Ran\n"
+		"2026_11_09_090000_create_teams_table         pending, out of order\n" +
+		"2026_11_10_120000_create_users_table  1      ran, not registered\n" +
+		"2026_11_10_130000_create_posts_table  2      ran\n"
 	if err != nil || stdout != want {
 		t.Errorf("migrate:status printed:\n%s\nwith error %v, want:\n%s", stdout, err, want)
 	}
@@ -157,7 +157,7 @@ func TestMigrateRunsOnTheConnectionThatDatabaseNames(t *testing.T) {
 	}
 
 	stdout, _, err := runCommand(t, app, "migrate:status", "--database", "reporting")
-	if err != nil || !strings.Contains(stdout, "2026_11_10_130000_create_posts_table  1      Ran") {
+	if err != nil || !strings.Contains(stdout, "2026_11_10_130000_create_posts_table  1      ran") {
 		t.Errorf("migrate:status --database reporting printed:\n%s\nwith error %v", stdout, err)
 	}
 	if _, stderr, err := runCommand(t, app, "migrate:fresh", "--database", "reporting"); err != nil || !strings.HasSuffix(stderr, "2 migrations ran.\n") {

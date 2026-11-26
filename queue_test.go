@@ -916,6 +916,8 @@ func TestQueueCommandsReportWhatTheyCouldNotDo(t *testing.T) {
 			AssertErrorOutputMissing("unfinished")
 		client.Command("queue:pause").AssertExitCode(2).
 			AssertErrorOutputContains("missing required argument `<QUEUE>`\n\nUsage: ")
+		client.Command("queue:pause default --all").AssertExitCode(2).
+			AssertErrorOutputContains("give a queue or `--all`, not both\n\nUsage: ")
 		client.Command("queue:work --concurrency=0").AssertExitCode(2).
 			AssertErrorOutputContains("invalid value `0` for `--concurrency`\nexpected a number from 1 to 65535")
 

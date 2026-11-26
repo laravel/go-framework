@@ -175,14 +175,14 @@ SQLite creates the database file itself the first time your application opens it
 
 ```text
 Migration                                Batch  Status
-2026_09_01_120000_create_audits_table    1      Ran, not registered
-2026_10_20_090000_create_teams_table     1      Ran
-2026_10_21_110000_add_team_to_users             Pending, out of order
-2026_10_27_143000_create_posts_table     2      Ran
-2026_10_28_101500_create_comments_table         Pending
+2026_09_01_120000_create_audits_table    1      ran, not registered
+2026_10_20_090000_create_teams_table     1      ran
+2026_10_21_110000_add_team_to_users             pending, out of order
+2026_10_27_143000_create_posts_table     2      ran
+2026_10_28_101500_create_comments_table         pending
 ```
 
-`Pending, out of order` marks a pending migration that's older than one that has already run, such as a migration merged from another branch, and `migrate` will still run it. `Ran, not registered` marks a migration that the database has run but `All` no longer lists, usually because you renamed or deleted it.
+`pending, out of order` marks a pending migration that's older than one that has already run, such as a migration merged from another branch, and `migrate` will still run it. `ran, not registered` marks a migration that the database has run but `All` no longer lists, usually because you renamed or deleted it.
 
 When `database/migrations` has a migration file that `All` doesn't list, such as one you added by hand, `migrate:status` warns you about it, because `migrate` won't run it until you add it to `All`.
 

@@ -707,6 +707,10 @@ func TestTheWorkflowCommandsListShowCancelRetryAndPruneRuns(t *testing.T) {
 		AssertErrorOutputContains("no workflow run has the ID")
 
 	client.Command("workflow:cancel --status waiting").AssertFailed()
+	client.Command("workflow:cancel 1 --status waiting").AssertExitCode(2).
+		AssertErrorOutputContains("give either the IDs of the runs to cancel or filters, not both\n\nUsage: ")
+	client.Command("workflow:cancel").AssertExitCode(2).
+		AssertErrorOutputContains("give the IDs of the runs to cancel, or select them with `--status`, `--name`, or `--attribute`\n\nUsage: ")
 	client.Command("workflow:cancel --name signup --force --reason closed").AssertSuccessful().
 		AssertErrorOutputContains("Workflow run `" + string(sleeping) + "` cancelled.").AssertOutputMissing(string(failed))
 	client.Command("workflow:show " + string(sleeping)).AssertOutputContains("Reason    closed")

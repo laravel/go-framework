@@ -631,7 +631,7 @@ func parse(program string, c Command, flags *flag.FlagSet, args []string) (rest 
 	many := len(described) > 0 && described[len(described)-1].Many
 	switch {
 	case len(rest) < required:
-		return nil, false, missingArgument(program, c, described[len(rest)].Name)
+		return nil, false, rejectArguments(program, c, "missing required argument `<%s>`", described[len(rest)].Name)
 	case len(rest) > len(described) && !many:
 		return nil, false, unexpected("unexpected argument `%s`", rest[len(described)])
 	}
@@ -639,11 +639,19 @@ func parse(program string, c Command, flags *flag.FlagSet, args []string) (rest 
 	return rest, false, nil
 }
 
-// missingArgument returns the usage error for a required argument that
-// the command line leaves out, such as a command's own check of an argument
-// that's required only without an option.
-func missingArgument(program string, c Command, name string) error {
-	return usage(usageError{fmt.Sprintf("missing required argument `<%s>`", name), usageLine(program, c, terminal.Plain)})
+// rejectArguments returns the usage error, with the command's usage line,
+// for arguments the command can't run with, such as a missing required
+// argument or two options that can't be given together. A command that
+// checks its own arguments returns it from Run, so the mistake exits with
+// status 2 like a parse error.
+func rejectArguments(program string, c Command, format string, args ...any) error {
+	return usage(usageError{fmt.Sprintf(format, args...), usageLine(program, c, terminal.Plain)})
+}
+
+// rejected is [rejectArguments] for a command's Run, which gets the
+// program's name from the command line.
+func rejected(c Command, format string, args ...any) error {
+	return rejectArguments(filepath.Base(os.Args[0]), c, format, args...)
 }
 
 func isBool(f *flag.Flag) bool {

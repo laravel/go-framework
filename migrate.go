@@ -286,14 +286,14 @@ func (a *App) migrationStatus(ctx context.Context, c *console.Console, database 
 
 	rows := make([][]string, len(statuses))
 	for i, status := range statuses {
-		batch, label, tone := "", "Ran", console.Success
+		batch, label, tone := "", "ran", console.Success
 		switch {
 		case status.Batch > 0 && !status.Registered:
-			label, tone = "Ran, not registered", console.Warning
+			label, tone = "ran, not registered", console.Warning
 		case status.Batch == 0 && status.Name < latest:
-			label, tone = "Pending, out of order", console.Warning
+			label, tone = "pending, out of order", console.Warning
 		case status.Batch == 0:
-			label, tone = "Pending", console.Warning
+			label, tone = "pending", console.Warning
 		}
 		if status.Batch > 0 {
 			batch = strconv.Itoa(status.Batch)

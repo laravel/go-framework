@@ -353,15 +353,15 @@ func (k *workflowCancelCommand) Run(ctx context.Context, c *console.Console) err
 	var ids []workflow.RunID
 	switch {
 	case len(c.Args) > 0 && !k.selection.empty():
-		return errors.New("give either the IDs of the runs to cancel or filters, not both")
+		return rejected(k, "give either the IDs of the runs to cancel or filters, not both")
 	case len(c.Args) > 0:
 		for _, given := range c.Args {
 			ids = append(ids, workflow.RunID(given))
 		}
 	case k.selection.empty():
-		return errors.New("give the IDs of the runs to cancel, or select them with --status, --name, or --attribute")
+		return rejected(k, "give the IDs of the runs to cancel, or select them with `--status`, `--name`, or `--attribute`")
 	case k.selection.status.Ended():
-		return errors.New("a run that has completed, failed, or been cancelled can't be cancelled")
+		return rejected(k, "a run that has completed, failed, or been cancelled can't be cancelled")
 	default:
 		runs, err := workflows.Store().List(ctx, k.selection.filter())
 		if err != nil {
