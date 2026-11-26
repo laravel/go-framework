@@ -20,34 +20,38 @@ import (
 // Faked local disks keep their original mount path and visibility. Faked S3
 // disks become public and serve files at /<name>. Faked Laravel Cloud buckets
 // also mount at /<name>, with private buckets serving files only through
-// temporary URLs. FakeDisk fails the test if any named disk does not exist in
-// config.Filesystems.Disks.
+// temporary URLs. FakeDisk replaces the disks after [laravel.Options.Configure]
+// runs, so it fakes disks that Configure adds, and it fails the test if any
+// named disk does not exist in the final config.Filesystems.Disks.
 func FakeDisk(names ...string) Option {
 	return OptionFunc(func(t testing.TB, options *laravel.Options) {
 		t.Helper()
 
-		cfg := *options.Config
-		cfg.Filesystems.Disks = maps.Clone(cfg.Filesystems.Disks)
-		if len(names) == 0 {
-			names = []string{cfg.Filesystems.Default}
-		}
-		for _, name := range names {
-			disk, ok := cfg.Filesystems.Disks[name]
-			if !ok {
-				t.Fatalf("laraveltest: there's no disk named %s to fake in config.Filesystems.Disks", name)
+		configureLast(options, func(cfg *config.Config) {
+			t.Helper()
+
+			cfg.Filesystems.Disks = maps.Clone(cfg.Filesystems.Disks)
+			names := names
+			if len(names) == 0 {
+				names = []string{cfg.Filesystems.Default}
 			}
-			fake := config.LocalDisk{Root: t.TempDir()}
-			switch disk := disk.(type) {
-			case config.LocalDisk:
-				fake.Mount, fake.Public = disk.Mount, disk.Public
-			case config.S3Disk:
-				fake.Mount, fake.Public = "/"+name, true
-			case config.CloudDisk:
-				fake.Mount, fake.Public = "/"+name, disk.URL != ""
+			for _, name := range names {
+				disk, ok := cfg.Filesystems.Disks[name]
+				if !ok {
+					t.Fatalf("laraveltest: there's no disk named %s to fake in config.Filesystems.Disks", name)
+				}
+				fake := config.LocalDisk{Root: t.TempDir()}
+				switch disk := disk.(type) {
+				case config.LocalDisk:
+					fake.Mount, fake.Public = disk.Mount, disk.Public
+				case config.S3Disk:
+					fake.Mount, fake.Public = "/"+name, true
+				case config.CloudDisk:
+					fake.Mount, fake.Public = "/"+name, disk.URL != ""
+				}
+				cfg.Filesystems.Disks[name] = fake
 			}
-			cfg.Filesystems.Disks[name] = fake
-		}
-		options.Config = &cfg
+		})
 	})
 }
 

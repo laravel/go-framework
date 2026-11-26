@@ -181,15 +181,28 @@ func Env(vars map[string]string) Option {
 //
 //	client := laraveltest.New(t, bootstrap.Options(), laraveltest.RefreshDatabase, laraveltest.Queue("database"))
 //
-// Queue fails the test if name is not a configured queue connection.
+// Queue applies after [laravel.Options.Configure], so it replaces a default
+// that Configure sets. Queue fails the test if name is not a configured queue
+// connection.
 func Queue(name string) Option {
 	return OptionFunc(func(t testing.TB, options *laravel.Options) {
-		t.Helper()
-
-		cfg := *options.Config
-		cfg.Queue.Default = name
-		options.Config = &cfg
+		configureLast(options, func(cfg *config.Config) {
+			cfg.Queue.Default = name
+		})
 	})
+}
+
+// configureLast runs change on the application's configuration after
+// [laravel.Options.Configure], so an option changes the configuration that
+// the application starts with.
+func configureLast(options *laravel.Options, change func(cfg *config.Config)) {
+	configure := options.Configure
+	options.Configure = func(cfg *config.Config, env *config.Env) {
+		if configure != nil {
+			configure(cfg, env)
+		}
+		change(cfg)
+	}
 }
 
 // Lottery replaces random lottery outcomes with results for the test

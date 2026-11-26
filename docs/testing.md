@@ -152,6 +152,8 @@ func TestErrorsHideTheirDetailsInProduction(t *testing.T) {
 }
 ```
 
+Your application's `Configure` function in `bootstrap/app.go` still runs on this configuration, after your changes, so a setting that `Configure` assigns replaces the one you set here. Options such as `laraveltest.FakeDisk` and `laraveltest.Queue` apply after `Configure`, so `laraveltest.FakeDisk("vault")` fakes a `vault` disk that your `Configure` function adds.
+
 To change a setting for every test, set it on the configuration that `New` builds in `tests/tests.go`:
 
 ```go
