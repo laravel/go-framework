@@ -61,7 +61,7 @@ func headApp(t *testing.T) *webtest.Client {
 			route.Get("/posts/{post}", func(r *web.Request) *web.Response {
 				head.Merge(r, head.Head{
 					Title:  "Hello <World>",
-					Images: []head.Image{{URL: "/images/hero.jpg", Alt: "A sunrise", Width: 1200, Height: 630}},
+					Images: []head.Image{{URL: "/images/hero.jpg", Alt: `Taylor's "sunrise"`, Width: 1200, Height: 630}},
 					Meta:   map[string]string{"twitter:title": "Hello"},
 				})
 				return web.View("page", "")
@@ -101,14 +101,15 @@ func TestAPagesHeadLayersItsDefaultsRoutesAndHandler(t *testing.T) {
 		AssertMeta("og:title", "Hello <World> · Laravel").
 		AssertMeta("og:description", "Build something great.").
 		AssertMeta("og:image", "http://example.com/images/hero.jpg").
-		AssertMeta("og:image:alt", "A sunrise").
+		AssertMeta("og:image:alt", `Taylor's "sunrise"`).
 		AssertMeta("og:image:width", "1200").
 		AssertMeta("twitter:card", "summary_large_image").
 		AssertMeta("twitter:title", "Hello").
 		AssertMeta("twitter:description", "Build something great.").
 		AssertMeta("twitter:image", "http://example.com/images/hero.jpg").
 		AssertMetaMissing("robots").
-		AssertSee(`<meta property="og:title" content="Hello &lt;World&gt; · Laravel">`)
+		AssertSee(`<meta property="og:title" content="Hello &lt;World&gt; · Laravel">`).
+		AssertSee(`<meta property="og:image:alt" content="Taylor&#039;s &quot;sunrise&quot;">`)
 
 	// A route's metadata, and a title the layout gives the head.
 	client.Get("/about").AssertTitle("About · Laravel").AssertMeta("description", "Who we are.")

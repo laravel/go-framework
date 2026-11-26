@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 
+	"go.laravel.com/internal/reason"
 	"go.laravel.com/internal/version"
 )
 
@@ -25,7 +26,7 @@ var (
 	//go:embed renderer/dist/styles.css
 	debugUpstreamStyle string
 	//go:embed renderer/page.css
-	debugStyle string
+	errorStyle string
 	//go:embed renderer/dist/scripts.js
 	debugScript string
 
@@ -64,7 +65,7 @@ type contextSection struct {
 // the PC that failed with err, or 0.
 func (k *Kernel) debugErrorPage(r *Request, err error, detail *errorDetail, status int, message string, caller uintptr) string {
 	page := debugPage{
-		StatusTitle:   statusText(status),
+		StatusTitle:   reason.Phrase(status),
 		Type:          detail.kind,
 		Message:       message,
 		Version:       version.Version,
@@ -74,7 +75,7 @@ func (k *Kernel) debugErrorPage(r *Request, err error, detail *errorDetail, stat
 		URL:           r.FullURL(),
 		Context:       requestContext(r),
 		UpstreamStyle: template.CSS(debugUpstreamStyle),
-		Style:         template.CSS(debugStyle),
+		Style:         template.CSS(errorStyle),
 		Script:        template.JS(debugScript),
 	}
 

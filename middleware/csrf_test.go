@@ -59,7 +59,8 @@ func TestRequestsThatChangeStateNeedTheSessionsToken(t *testing.T) {
 	client := serveCSRF(t, middleware.ValidateCSRFToken{})
 	token := csrfToken(client)
 
-	client.Post("/profile", nil).AssertStatus(419).AssertSee("CSRF token mismatch.")
+	client.Post("/profile", nil).AssertStatus(419).AssertSee("Page Expired")
+	client.PostJSON("/profile", nil).AssertStatus(419).AssertJSONPath("message", "CSRF token mismatch.")
 	client.Post("/profile", url.Values{"_token": {"wrong"}}).AssertStatus(419)
 	client.WithHeader("X-CSRF-TOKEN", token+"x").Post("/profile", nil).AssertStatus(419)
 

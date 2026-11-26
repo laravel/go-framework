@@ -36,7 +36,7 @@ Whenever you need to customize how your application reports or renders errors, s
 
 The `APP_DEBUG` environment variable controls how much detail Laravel exposes when a server failure occurs. When `APP_DEBUG=true`, a failure's error page shows the error's message and its Go type, the source around the line that failed or panicked, the errors it wraps, and the request's headers and route, along with the stack for a panic. JSON responses include the type in an `exception` key and a panic's stack in a `trace` key. The type is the one beneath any context you added with `fmt.Errorf`, so a `*db.QueryError` wrapped as `loading post 7: %w` is still shown as a `*db.QueryError`.
 
-When `APP_DEBUG=false`, Laravel replaces every failure's message with "Server Error", so internal messages written for your logs never leak to users. Whatever the setting, Laravel [logs](logging.md) the full error. Debug mode is off unless you turn it on, and new applications enable it in `.env` for local development:
+When `APP_DEBUG=false`, Laravel replaces failure messages with "Server Error", so internal messages written for your logs never leak to users. The only exception is a failure you raised intentionally for clients with `web.Abort` or `web.Abortf`, such as `web.Abortf(http.StatusServiceUnavailable, "We're upgrading. Back in a minute.")`, whose message JSON responses include. Whatever the setting, Laravel [logs](logging.md) the full error. Debug mode is off unless you turn it on, and new applications enable it in `.env` for local development:
 
 ```ini
 APP_DEBUG=true
@@ -302,7 +302,7 @@ To learn more about defining validation rules and returning validation errors, c
 Laravel handles errors differently depending on their HTTP status code:
 
 - **Failures** have a `5xx` server status, such as `500` or `503`. Laravel reports them by logging the error and passing it to your [report hook](#reporting-errors), and hides their message from users outside debug mode.
-- **Expected outcomes** have any other status, usually a `4xx` client status such as `404`, `403`, or `422`. Laravel doesn't report them, and both JSON responses and HTML error pages show the error's message.
+- **Expected outcomes** have any other status, usually a `4xx` client status such as `404`, `403`, or `422`. Laravel doesn't report them. JSON responses include the error's message, while HTML error pages display its status.
 
 A status you chose with `web.Abort`, `web.Abortf`, or a `web.Error` without an `Err` field isn't a fault, so Laravel doesn't report it, even a `503`. When something went wrong behind the status, give the error its cause with `%w` or the `Err` field, and Laravel reports the failure with its cause.
 
@@ -373,15 +373,17 @@ If a handler or a middleware panics, Laravel recovers the panic, reports a `*web
 
 Requests that [expect JSON](requests.md#content-negotiation), along with every request to a route in `routes/api.go`, receive errors as JSON, such as `{"message": "Not Found"}`. All other requests receive an HTML error page.
 
-In both forms, the message comes from the error that set the status code, whether passed to `web.Abortf` or `web.Errorf`, or returned by the `Error` method of an error with a [`StatusCode` method](#errors-with-their-own-status):
+In JSON, the message comes from the error that set the status code, whether passed to `web.Abortf` or `web.Errorf`, or returned by the `Error` method of an error with a [`StatusCode` method](#errors-with-their-own-status):
 
 ```go
 return web.Abortf(http.StatusNotFound, "That post doesn't exist.")
 ```
 
-For example, failing with a `*billing.DeclinedError` (`402`) produces "The card was declined: insufficient funds", even if you wrapped context around it. `web.Abort` produces the status's standard text, such as "Not Found" or "Page Expired", and a missing database row produces "Not Found" outside debug mode. Server failures produce "Server Error" unless debug mode is on, in which case they render the debug page instead.
+For example, failing with a `*billing.DeclinedError` (`402`) produces "The card was declined: insufficient funds", even if you wrapped context around it. `web.Abort` produces the status's reason phrase, such as "Not Found" or "Page Expired", and a missing database row produces "Not Found" outside debug mode. Server failures produce "Server Error" unless debug mode is on or you used `web.Abort` or `web.Abortf`.
 
-To customize your error pages, create a [view](views.md) named after the status code, such as `resources/views/errors/404.html`. You may also create fallback views at `errors/4xx.html` and `errors/5xx.html` for any status without a dedicated view. Each view receives a `web.ErrorPage` with the `Status`, its `Title`, such as "Not Found", and the `Message`:
+HTML error pages display the status code and reason phrase, such as "404 Not Found" or "419 Page Expired", whether debug mode is on or off. A `403` page displays the error's message instead so a [policy's denial](authorization.md#denying-with-a-message) can explain why access was refused. When debug mode is on, server failures render the debug page instead.
+
+To customize your error pages, create a [view](views.md) named after the status code, such as `resources/views/errors/404.html`. You may also create fallback views at `errors/4xx.html` and `errors/5xx.html` for any status without a dedicated view. Each view receives a `web.ErrorPage` with the `Status`, its `Title`, such as "Not Found", and the `Message` the page shows:
 
 ```html
 {{template "layout" .}}

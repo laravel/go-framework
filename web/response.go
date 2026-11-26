@@ -17,6 +17,7 @@ import (
 
 	"go.laravel.com/config"
 	"go.laravel.com/cookie"
+	"go.laravel.com/internal/reason"
 	"go.laravel.com/urls"
 )
 
@@ -373,14 +374,14 @@ func fileResponse(path, kind, name string) *Response {
 func serveFile(w http.ResponseWriter, r *Request, path string) {
 	file, err := os.Open(path)
 	if err != nil {
-		http.Error(w, statusText(http.StatusNotFound), http.StatusNotFound)
+		http.Error(w, reason.Phrase(http.StatusNotFound), http.StatusNotFound)
 		return
 	}
 	defer file.Close()
 
 	info, err := file.Stat()
 	if err != nil {
-		http.Error(w, statusText(http.StatusNotFound), http.StatusNotFound)
+		http.Error(w, reason.Phrase(http.StatusNotFound), http.StatusNotFound)
 		return
 	}
 

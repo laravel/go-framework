@@ -82,12 +82,7 @@ func TestARowThatIsntFoundIsAPlain404OutsideDebugMode(t *testing.T) {
 				message = "db: no row in posts matched the query"
 			}
 			client.Get("/api/posts/7").AssertNotFound().AssertJSON(map[string]string{"message": message})
-			page := client.Get("/posts/7").AssertNotFound().AssertSee("Not Found")
-			if debug {
-				page.AssertSee(message)
-			} else {
-				page.AssertDontSee("posts")
-			}
+			client.Get("/posts/7").AssertNotFound().AssertSee("Not Found").AssertDontSee("posts")
 		})
 	}
 }

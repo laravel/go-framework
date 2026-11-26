@@ -176,14 +176,14 @@ func (r *Request) readMultipart(boundary string) (map[string]any, error) {
 				return nil, bodyError(err)
 			}
 			if text += int64(len(value)); limits.Body >= 0 && text > limits.Body {
-				return nil, tooLarge(limits.Body)
+				return nil, postTooLarge(fmt.Sprintf("the form's text fields are larger than their %s limit (Limits.Body)", size(limits.Body)))
 			}
 			values.Add(part.FormName(), string(value))
 			continue
 		}
 
 		if uploads++; limits.Files >= 0 && uploads > limits.Files {
-			return nil, &Error{Status: http.StatusRequestEntityTooLarge, Message: fmt.Sprintf("The request may not upload more than %s.", count(limits.Files, "file"))}
+			return nil, postTooLarge(fmt.Sprintf("the form uploads more than %s (Limits.Files)", count(limits.Files, "file")))
 		}
 		file, err := r.saveUpload(part)
 		if err != nil {
@@ -258,7 +258,13 @@ func (r *Request) saveUpload(part *multipart.Part) (*Upload, error) {
 }
 
 func tooManyFields(limit int) error {
-	return &Error{Status: http.StatusRequestEntityTooLarge, Message: fmt.Sprintf("The request may not have more than %s.", count(limit, "field"))}
+	return postTooLarge(fmt.Sprintf("the form has more than %s (Limits.Fields)", count(limit, "field")))
+}
+
+// postTooLarge returns the 413 for a request over one of its limits: a short
+// message for the user, with the limit it broke as context for developers.
+func postTooLarge(limit string) error {
+	return fmt.Errorf("%s: %w", limit, &Error{Status: http.StatusRequestEntityTooLarge, Message: "The POST data is too large."})
 }
 
 func count(n int, noun string) string {
@@ -299,16 +305,12 @@ func (b *limitedBody) Read(p []byte) (int, error) {
 		// The bytes past the limit are withheld, so a parser that buffers
 		// its reads can't finish the body before it sees the error.
 		n -= int(min(b.read-limit, int64(n)))
-		b.err = tooLarge(limit)
+		b.err = postTooLarge(fmt.Sprintf("the request body is larger than its %s limit (Limits.Body or Limits.Uploads)", size(limit)))
 
 		return n, b.err
 	}
 
 	return n, err
-}
-
-func tooLarge(limit int64) error {
-	return &Error{Status: http.StatusRequestEntityTooLarge, Message: fmt.Sprintf("The request body may not be larger than %s.", size(limit))}
 }
 
 func (b *limitedBody) Close() error {

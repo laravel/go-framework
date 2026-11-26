@@ -307,7 +307,7 @@ func TestErrorViewsReplaceTheBuiltInPage(t *testing.T) {
 	client.GetJSON("/nothing-here").AssertNotFound().AssertJSON(map[string]any{"message": "Not Found"})
 
 	// Without error views, the built-in page shows.
-	laraveltest.New(t, laravel.Options{Config: laraveltest.Config()}).Get("/nothing-here").AssertNotFound().AssertSee("<title>Not Found</title>")
+	laraveltest.New(t, laravel.Options{Config: laraveltest.Config()}).Get("/nothing-here").AssertNotFound().AssertSee("<title>404 Not Found</title>")
 }
 
 func TestViewsLoadTheViteBuild(t *testing.T) {
