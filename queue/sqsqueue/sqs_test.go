@@ -193,9 +193,22 @@ type cloudAgent struct {
 	results []map[string]any
 }
 
+// tempSocketPath returns a Unix socket path inside a short temporary directory
+// so macOS's 104-byte SUN_LEN limit isn't exceeded by long test names.
+func tempSocketPath(t *testing.T, name string) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "sqs-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+
+	return filepath.Join(dir, name)
+}
+
 func (a *cloudAgent) serve(t *testing.T) string {
 	t.Helper()
-	socket := filepath.Join(t.TempDir(), "agent.sock")
+	socket := tempSocketPath(t, "agent.sock")
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
 		t.Fatal(err)
@@ -228,7 +241,7 @@ func (a *cloudAgent) serve(t *testing.T) string {
 // cloudEvents listens on a Unix socket for Laravel Cloud's events.
 func cloudEvents(t *testing.T) (address string, received func() []map[string]any) {
 	t.Helper()
-	socket := filepath.Join(t.TempDir(), "events.sock")
+	socket := tempSocketPath(t, "events.sock")
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
 		t.Fatal(err)
@@ -340,5 +353,65 @@ func TestCloudFailedJobPagesAreReadByVersion(t *testing.T) {
 	}
 	if _, err := readPage("2", "{}"); err == nil || err.Error() != "sqsqueue: unsupported payload version: 2" {
 		t.Errorf("readPage(2) returned %v", err)
+	}
+}
+
+func TestCloudEventsReconnectsOnceAfterPeerDisconnect(t *testing.T) {
+	socketPath := tempSocketPath(t, "events.sock")
+	listener, err := net.Listen("unix", socketPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+
+	received := make(chan map[string]any, 4)
+	closedFirst := make(chan struct{})
+	go func() {
+		first, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		if line, err := bufio.NewReader(first).ReadBytes('\n'); err == nil {
+			var event map[string]any
+			if json.Unmarshal(line, &event) == nil {
+				received <- event
+			}
+		}
+		_ = first.Close()
+		close(closedFirst)
+
+		second, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer second.Close()
+		if line, err := bufio.NewReader(second).ReadBytes('\n'); err == nil {
+			var event map[string]any
+			if json.Unmarshal(line, &event) == nil {
+				received <- event
+			}
+		}
+	}()
+
+	e := newEvents("unix://"+socketPath, Options{Logger: slog.New(slog.DiscardHandler)})
+	e.emit(t.Context(), map[string]any{"_cloud_event": "queue", "type": "queued"})
+	select {
+	case got := <-received:
+		if got["type"] != "queued" {
+			t.Fatalf("first event = %v, want queued", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for first event")
+	}
+	<-closedFirst
+
+	e.emit(t.Context(), map[string]any{"_cloud_event": "queue", "type": "processed"})
+	select {
+	case got := <-received:
+		if got["type"] != "processed" {
+			t.Fatalf("second event = %v, want processed", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for retried second event")
 	}
 }

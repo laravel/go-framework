@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 
 	"go.laravel.com/config"
 	"go.laravel.com/internal/cloud"
@@ -222,6 +223,14 @@ func (h contextHandler) Handle(ctx context.Context, record slog.Record) error {
 
 func (h contextHandler) contextAttrs(ctx context.Context) []slog.Attr {
 	var attrs []slog.Attr
+	if h.groupContext {
+		if sc := trace.SpanContextFromContext(ctx); sc.IsValid() {
+			attrs = append(attrs,
+				slog.String("trace_id", sc.TraceID().String()),
+				slog.String("span_id", sc.SpanID().String()),
+			)
+		}
+	}
 	if id := web.RequestID(ctx); id != "" {
 		attrs = append(attrs, slog.String("request_id", id))
 	}

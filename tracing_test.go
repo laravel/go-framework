@@ -2,16 +2,19 @@ package laravel_test
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -541,4 +544,83 @@ func TestJSONChannelsRecordSpanEventsOnce(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestJSONLogLinesIncludeTraceAndSpanIDsWhenTracingIsActive(t *testing.T) {
+	base := t.TempDir()
+	cfg := laraveltest.Config()
+	cfg.App.BasePath = base
+	cfg.Log.Channels = []config.LogChannel{{Name: "daily", Level: slog.LevelInfo, Format: "json"}}
+
+	options := laravel.Options{
+		Config: cfg,
+		Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
+			route.Get("/orders", func(r *web.Request) *web.Response {
+				r.Report(errors.New("traced failure"))
+				return web.NoContent()
+			})
+		}},
+	}
+	exporter := traced(&options)
+	app, err := laravel.New(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "http://localhost/orders", nil)
+	req.Header.Set("traceparent", "00-"+incomingTrace+"-"+incomingParent+"-01")
+	app.ServeHTTP(httptest.NewRecorder(), req)
+	requestSpan := spanNamed(t, exporter.GetSpans(), "GET /orders")
+	if err := app.Close(); err != nil {
+		t.Fatal(err)
+	}
+	today := filepath.Join(base, "storage", "logs", "laravel-"+time.Now().Format(time.DateOnly)+".log")
+	written, err := os.ReadFile(today)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var entry map[string]any
+	if err := json.Unmarshal([]byte(strings.TrimSpace(string(written))), &entry); err != nil {
+		t.Fatalf("invalid JSON %q: %v", written, err)
+	}
+	if entry["trace_id"] != incomingTrace || entry["span_id"] != requestSpan.SpanContext.SpanID().String() {
+		t.Errorf("traced JSON line has trace_id=%v span_id=%v, want %s and %s",
+			entry["trace_id"], entry["span_id"], incomingTrace, requestSpan.SpanContext.SpanID())
+	}
+
+	// Without tracing, JSON log lines omit trace_id and span_id.
+	base2 := t.TempDir()
+	cfg2 := laraveltest.Config()
+	cfg2.App.BasePath = base2
+	cfg2.Log.Channels = []config.LogChannel{{Name: "daily", Level: slog.LevelInfo, Format: "json"}}
+	app2, err := laravel.New(laravel.Options{
+		Config: cfg2,
+		Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
+			route.Get("/orders", func(r *web.Request) *web.Response {
+				r.Report(errors.New("untraced failure"))
+				return web.NoContent()
+			})
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app2.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "http://localhost/orders", nil))
+	if err := app2.Close(); err != nil {
+		t.Fatal(err)
+	}
+	written2, err := os.ReadFile(filepath.Join(base2, "storage", "logs", "laravel-"+time.Now().Format(time.DateOnly)+".log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var entry2 map[string]any
+	if err := json.Unmarshal([]byte(strings.TrimSpace(string(written2))), &entry2); err != nil {
+		t.Fatalf("invalid JSON %q: %v", written2, err)
+	}
+	if _, ok := entry2["trace_id"]; ok {
+		t.Errorf("untraced JSON line unexpectedly includes trace_id: %v", entry2)
+	}
+	if _, ok := entry2["span_id"]; ok {
+		t.Errorf("untraced JSON line unexpectedly includes span_id: %v", entry2)
+	}
 }
