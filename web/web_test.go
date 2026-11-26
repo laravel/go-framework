@@ -231,6 +231,50 @@ func TestAVisitorWhoLeavesIsNotAServerError(t *testing.T) {
 	}
 }
 
+func TestAVisitorWhoLeavesDuringTheBodyIsLogged499(t *testing.T) {
+	router := routing.New()
+	router.Get("/stream", func(r *web.Request) *web.Response {
+		return web.Stream(func(w io.Writer) error {
+			for {
+				if _, err := io.WriteString(w, "line\n"); err != nil {
+					return err
+				}
+			}
+		})
+	})
+	router.Get("/events", func(r *web.Request) *web.Response {
+		return web.Events(func(yield func(web.Event) bool) {
+			if yield(web.Event{Data: "ready"}) {
+				<-r.Context().Done()
+			}
+		})
+	})
+	handler, err := router.Handler()
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, logs := kernel(handler)
+	server := httptest.NewServer(k)
+
+	for _, path := range []string{"/stream", "/events"} {
+		res, err := http.Get(server.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := res.Body.Read(make([]byte, 1)); err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+	}
+	server.Close()
+
+	for _, path := range []string{"/stream", "/events"} {
+		if want := `msg="GET ` + path + ` 499"`; !strings.Contains(logs.String(), want) {
+			t.Errorf("the request log doesn't show %s:\n%s", want, logs)
+		}
+	}
+}
+
 func TestARequestCutOffAtShutdownIsUnavailableAndNotReported(t *testing.T) {
 	started := make(chan struct{})
 	k, _ := kernel(func(r *web.Request) *web.Response {
