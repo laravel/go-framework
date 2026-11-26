@@ -7,6 +7,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 
 	"go.laravel.com/config"
+	"go.laravel.com/internal/scope"
 )
 
 func TestATracesFramesStartWhereTheApplicationPanicked(t *testing.T) {
@@ -68,5 +69,22 @@ func TestRedactedValuesKeepTheirLengthAndThePartsCloudShows(t *testing.T) {
 		if c.got != c.want {
 			t.Errorf("got %q, want %q", c.got, c.want)
 		}
+	}
+}
+
+type configured struct{ cfg *config.Config }
+
+func (a configured) Config() *config.Config { return a.cfg }
+
+func TestFailuresHaveAReportIDOnlyWhenLaravelCloudReceivesThem(t *testing.T) {
+	off := config.Default()
+	on := config.Default()
+	on.Cloud.Exceptions = &config.CloudExceptions{}
+
+	if id := ReportID(WithReportID(scope.With(t.Context(), configured{off}))); id != "" {
+		t.Errorf("without Laravel Cloud's exceptions page, the failure has the report ID %q, which no report has", id)
+	}
+	if id := ReportID(WithReportID(scope.With(t.Context(), configured{on}))); len(id) != 36 {
+		t.Errorf("the failure's report ID is %q, want a UUID", id)
 	}
 }

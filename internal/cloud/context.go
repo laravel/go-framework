@@ -6,6 +6,8 @@ import (
 	"sync"
 	"time"
 
+	"go.laravel.com/config"
+	"go.laravel.com/internal/scope"
 	"go.laravel.com/str"
 )
 
@@ -118,8 +120,13 @@ func Stack(ctx context.Context) []byte {
 }
 
 // WithReportID returns ctx with a new ID for the error it reports, which a
-// failed job's event shares with the error's report.
+// failed job's event shares with the error's report, or ctx itself when its
+// application doesn't report errors to Laravel Cloud.
 func WithReportID(ctx context.Context) context.Context {
+	if app, ok := scope.Find[interface{ Config() *config.Config }](ctx); !ok || app.Config().Cloud.Exceptions == nil {
+		return ctx
+	}
+
 	return context.WithValue(ctx, reportIDKey{}, str.UUID7())
 }
 
