@@ -78,40 +78,10 @@ Laravel puts `CACHE_PREFIX` in front of every cache key, so applications that sh
 <a name="the-database-store"></a>
 ### The database store
 
-The `database` store keeps cached values in a `cache` table and [atomic locks](#atomic-locks) in a `cache_locks` table. New applications don't include these tables, so create both in a [migration](migrations.md) before you switch to the `database` store. The `make:migration` command creates the migration's file and adds it to the `All` list in `database/migrations/migrations.go`:
+The `database` store keeps cached values in a `cache` table and [atomic locks](#atomic-locks) in a `cache_locks` table. Your application's `create_cache_table` migration creates both tables, so run your migrations before you switch to the `database` store:
 
 ```shell
-laravel make:migration create_cache_table
-```
-
-Then create both tables in the migration's function, and run `laravel migrate`:
-
-```go
-// database/migrations/2026_11_10_000001_create_cache_table.go
-package migrations
-
-import (
-	"context"
-
-	"go.laravel.com/schema"
-)
-
-func createCacheTable(ctx context.Context) error {
-	err := schema.Create(ctx, "cache", func(table *schema.Blueprint) {
-		table.String("key").Primary()
-		table.MediumText("value")
-		table.Timestamp("expiration").Index()
-	})
-	if err != nil {
-		return err
-	}
-
-	return schema.Create(ctx, "cache_locks", func(table *schema.Blueprint) {
-		table.String("key").Primary()
-		table.String("owner")
-		table.Timestamp("expiration").Index()
-	})
-}
+laravel migrate
 ```
 
 By default, the `database` store uses the database that `DATABASE_URL` names. You may give the tables other names with `DB_CACHE_TABLE` and `DB_CACHE_LOCK_TABLE`. To keep the cache on another database, add the database to [`cfg.Database.Connections`](database.md#using-more-than-one-database) and name it in `DB_CACHE_CONNECTION`.
