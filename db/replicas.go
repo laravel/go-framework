@@ -7,38 +7,75 @@ import (
 	"math/rand/v2"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 )
 
-// openReaders opens a pool for each of cfg.ReadHosts: cfg.URL with its host
-// replaced, so a replica keeps the writer's credentials, database, and
-// options.
-func openReaders(cfg Config, driver Driver) ([]*sql.DB, error) {
-	if len(cfg.ReadHosts) == 0 {
-		return nil, nil
+// openWriter opens the pool that runs writes and transactions: cfg.WriteURL
+// when it's set, and cfg.URL otherwise.
+func openWriter(cfg Config, driver Driver) (*sql.DB, Dialect, error) {
+	if cfg.WriteURL == "" {
+		return driver.Open(cfg)
 	}
-	u, err := url.Parse(cfg.URL)
-	if err != nil || u.Host == "" {
-		return nil, fmt.Errorf("db: read hosts need a database server's URL, such as postgres://user@primary/app, but the URL is %s", redact(cfg.URL))
+	writer := cfg
+	writer.URL = cfg.WriteURL
+	pool, dialect, err := openEndpoint(writer, driver)
+	if err != nil {
+		return nil, 0, fmt.Errorf("db: the write URL %s: %w", redact(cfg.WriteURL), err)
 	}
 
+	return pool, dialect, nil
+}
+
+// openReaders opens a pool for each of cfg.ReadHosts. An entry with a
+// scheme, such as postgres://reader@replica-1/app, is the replica's URL. Any
+// other entry is a host: cfg.URL with its host replaced, so the replica keeps
+// that URL's credentials, database, and options.
+func openReaders(cfg Config, driver Driver) ([]*sql.DB, error) {
+	var base *url.URL
 	var readers []*sql.DB
-	for _, host := range cfg.ReadHosts {
-		u.Host = host
+	for _, entry := range cfg.ReadHosts {
 		replica := cfg
-		replica.URL = u.String()
-		pool, _, err := driver.Open(replica)
-		if err != nil {
-			for _, reader := range readers {
-				_ = reader.Close()
+		replica.URL = entry
+		if !strings.Contains(entry, "://") {
+			if base == nil {
+				u, err := url.Parse(cfg.URL)
+				if err != nil || u.Host == "" {
+					closeAll(readers)
+					return nil, fmt.Errorf("db: the read host %s needs a database server's URL to take the rest of its URL from, such as postgres://user@primary/app, but the URL is %s", entry, redact(cfg.URL))
+				}
+				base = u
 			}
-			return nil, fmt.Errorf("db: the read host %s: %w", host, err)
+			base.Host = entry
+			replica.URL = base.String()
+		}
+		pool, _, err := openEndpoint(replica, driver)
+		if err != nil {
+			closeAll(readers)
+			return nil, fmt.Errorf("db: the read host %s: %w", redact(entry), err)
 		}
 		readers = append(readers, pool)
 	}
 
 	return readers, nil
+}
+
+// openEndpoint opens cfg.URL with driver, which must handle its scheme, since
+// one connection's writer and replicas share a dialect.
+func openEndpoint(cfg Config, driver Driver) (*sql.DB, Dialect, error) {
+	scheme, _, _ := strings.Cut(cfg.URL, ":")
+	if !slices.Contains(driver.Schemes(), strings.ToLower(scheme)) {
+		return nil, 0, fmt.Errorf("its scheme is %s, but the connection's driver opens %s", scheme, strings.Join(driver.Schemes(), ", "))
+	}
+
+	return driver.Open(cfg)
+}
+
+func closeAll(pools []*sql.DB) {
+	for _, pool := range pools {
+		_ = pool.Close()
+	}
 }
 
 // Writer returns a shallow copy of d that routes all reads to the primary
@@ -47,6 +84,7 @@ func openReaders(cfg Config, driver Driver) ([]*sql.DB, error) {
 //
 //	err := db.Table("orders").On(db.From(r).Writer()).Find(r, &order, id)
 //
+// The writer is [Config.WriteURL] when it's set, and [Config.URL] otherwise.
 // When d has no configured [Config.ReadHosts], Writer returns d unchanged.
 func (d *DB) Writer() *DB {
 	if len(d.readers) == 0 {

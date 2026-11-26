@@ -164,10 +164,20 @@ type Config struct {
 	// Listener receives an [ExecutedQuery] after every query that completes
 	// without error. When nil, no listener runs.
 	Listener Listener
-	// ReadHosts lists read replica addresses, such as "replica-1:5432". Select
-	// queries outside a transaction run on a randomly chosen replica using
-	// URL's credentials, database, and options, while writes and transactions
-	// use URL's host. When empty, every query runs on URL.
+	// WriteURL is the writer's connection string, such as
+	// postgres://app@primary/app. When set, writes and transactions run on
+	// WriteURL instead of URL, and URL remains the base that host-only
+	// ReadHosts entries take their credentials, database, and options from.
+	// Its scheme must be one of the driver's that URL selects. When empty,
+	// URL is the writer.
+	WriteURL string
+	// ReadHosts lists read replicas. Select queries outside a transaction run
+	// on a randomly chosen replica, while writes and transactions use the
+	// writer. An entry is either a full URL, such as
+	// "postgres://reader@replica-1/app", which the replica uses as written,
+	// or a host, such as "replica-1:5432", which replaces URL's host and keeps
+	// its credentials, database, and options. When empty, every query runs on
+	// the writer.
 	ReadHosts []string
 	// Sticky routes subsequent reads in the same request or command to the
 	// writer after a write occurs, so callers read their own writes while
@@ -274,7 +284,7 @@ func Open(cfg Config, drivers ...Driver) (*DB, error) {
 	var schemes []string
 	for _, driver := range drivers {
 		if slices.Contains(driver.Schemes(), scheme) {
-			pool, dialect, err := driver.Open(cfg)
+			pool, dialect, err := openWriter(cfg, driver)
 			if err != nil {
 				return nil, err
 			}

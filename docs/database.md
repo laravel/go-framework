@@ -889,9 +889,26 @@ DB_READ_HOSTS=replica-1.internal,replica-2.internal:5433
 DB_STICKY=true
 ```
 
-Each replica connects with `DATABASE_URL`'s credentials, database, and options, and changes only the host. Laravel picks a replica at random for each select. For a named connection, set the `ReadHosts` and `Sticky` fields of its `config.Connection` instead.
+Each replica connects with `DATABASE_URL`'s credentials, database, and options, and changes only the host. Laravel picks a replica at random for each select.
 
-A select outside a transaction reads from a replica, unless it locks rows with `LockForUpdate` or `SharedLock`. Every other statement, and every query in a transaction, uses the primary. Raw queries, the query builder, and models all follow these rules.
+Sometimes a replica needs its own credentials, such as a read-only user, or a different database name. For that replica, list its full URL instead of its host, and Laravel uses the URL as written. You may mix both forms in one list:
+
+```ini
+DATABASE_URL=postgres://app:secret@primary.internal/app
+DB_READ_HOSTS=replica-1.internal,postgres://reader:secret@replica-2.internal/app
+```
+
+If your provider gives the primary its own URL, such as a writer endpoint that fails over to a new primary, set it in `DB_WRITE_URL`. Writes and transactions then use `DB_WRITE_URL`, while host-only replicas still take their credentials, database, and options from `DATABASE_URL`:
+
+```ini
+DATABASE_URL=postgres://app:secret@db.internal/app
+DB_WRITE_URL=postgres://app:secret@writer.db.internal/app
+DB_READ_HOSTS=reader-1.db.internal,reader-2.db.internal
+```
+
+Every URL on a connection must use the same database driver, so you can't pair a PostgreSQL writer with MySQL replicas. For a named connection, set the `WriteURL`, `ReadHosts`, and `Sticky` fields of its `config.Connection` instead.
+
+A select outside a transaction reads from a replica, unless it locks rows with `LockForUpdate` or `SharedLock`. Every other statement, and every query in a transaction, uses the primary: `DB_WRITE_URL` when it's set, and `DATABASE_URL` otherwise. Raw queries, the query builder, and models all follow these rules.
 
 Replicas can lag briefly behind the primary. With `DB_STICKY` set to `true`, once a request, queued job, or console command writes to a connection, its later reads on that connection use the primary, so it always reads its own writes. To force a single query onto the primary, such as one that reads a row another request wrote a moment ago, run the query on the connection's `Writer`:
 

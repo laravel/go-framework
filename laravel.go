@@ -681,6 +681,7 @@ func openDatabase(cfg *config.Config, logger *slog.Logger, drivers []db.Driver, 
 		URL:            cfg.Database.URL,
 		BasePath:       cfg.App.BasePath,
 		MaxConnections: cfg.Database.MaxConnections,
+		WriteURL:       cfg.Database.WriteURL,
 		ReadHosts:      cfg.Database.ReadHosts,
 		Sticky:         cfg.Database.Sticky,
 		TimePrecision:  cfg.Database.TimePrecision,
@@ -707,6 +708,7 @@ func openConnections(cfg *config.Config, logger *slog.Logger, drivers []db.Drive
 			URL:            connection.URL,
 			BasePath:       cfg.App.BasePath,
 			MaxConnections: connection.MaxConnections,
+			WriteURL:       connection.WriteURL,
 			ReadHosts:      connection.ReadHosts,
 			Sticky:         connection.Sticky,
 			TimePrecision:  connection.TimePrecision,
@@ -783,7 +785,8 @@ func useDefaultConnection(database *config.Database) error {
 	if !ok {
 		return fmt.Errorf("laravel: DB_CONNECTION is set to %q, which isn't a connection in config.Database.Connections", database.Default)
 	}
-	database.URL, database.MaxConnections, database.ReadHosts, database.Sticky = connection.URL, connection.MaxConnections, connection.ReadHosts, connection.Sticky
+	database.URL, database.WriteURL, database.ReadHosts, database.Sticky = connection.URL, connection.WriteURL, connection.ReadHosts, connection.Sticky
+	database.MaxConnections = connection.MaxConnections
 	database.TimePrecision, database.MaxLifetime = connection.TimePrecision, connection.MaxLifetime
 
 	return nil
