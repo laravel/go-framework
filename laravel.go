@@ -360,6 +360,7 @@ func New(options Options) (*App, error) {
 			logger = slog.New(handler)
 		}
 	}
+	logger = slog.New(spanEvents{Handler: logger.Handler()})
 
 	conn, dbErr := options.DB, error(nil)
 	if conn == nil && cfg.Database.URL != "" {

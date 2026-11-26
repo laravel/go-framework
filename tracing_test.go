@@ -241,6 +241,16 @@ func TestACommandIsASpanUnlessItIsLongRunning(t *testing.T) {
 	if summaries := slices.DeleteFunc(slices.Clone(spans), func(s tracetest.SpanStub) bool { return s.Name != "Summarize" }); len(summaries) != 3 || summaries[0].Parent.SpanID() != spanNamed(t, spans, "reports:generate").SpanContext.SpanID() {
 		t.Errorf("got %d Summarize spans, want one inside each command's span", len(summaries))
 	}
+	failed := spanNamed(t, spans, "reports:fail")
+	var recordedFailure bool
+	for _, event := range failed.Events {
+		if event.Name == "the report's data is missing" {
+			recordedFailure = true
+		}
+	}
+	if !recordedFailure {
+		t.Errorf("reports:fail span events = %v, want the command's reported error", failed.Events)
+	}
 
 	var refreshes []trace.TraceID
 	for _, span := range spans {
@@ -416,16 +426,11 @@ func TestJSONChannelsRecordSpanEventsOnce(t *testing.T) {
 		cfg.App.BasePath = t.TempDir()
 		cfg.Log.Channels = []config.LogChannel{{Name: "daily", Level: slog.LevelInfo, Format: "json"}}
 
-		var logger *slog.Logger
 		options := laravel.Options{
 			Config: cfg,
-			LogHandler: func(next slog.Handler, _ *config.Env) (slog.Handler, error) {
-				logger = slog.New(next)
-				return next, nil
-			},
 			Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
 				route.Get("/orders", func(r *web.Request) *web.Response {
-					logger.InfoContext(r, "order placed", "order", 42)
+					r.Report(errors.New("order failed"))
 					return web.NoContent()
 				})
 			}},
@@ -442,16 +447,16 @@ func TestJSONChannelsRecordSpanEventsOnce(t *testing.T) {
 		request := spanNamed(t, exporter.GetSpans(), "GET /orders")
 		var count int
 		for _, event := range request.Events {
-			if event.Name == "order placed" {
+			if event.Name == "order failed" {
 				count++
 			}
 		}
 		if count != 1 {
-			t.Errorf("got %d 'order placed' span events, want 1 (events: %v)", count, request.Events)
+			t.Errorf("got %d 'order failed' span events, want 1 (events: %v)", count, request.Events)
 		}
 	})
 
-	t.Run("mixed text and json channels", func(t *testing.T) {
+	t.Run("mixed text and json channels with Options.LogHandler wrapping web.LogHandler", func(t *testing.T) {
 		cfg := laraveltest.Config()
 		cfg.App.BasePath = t.TempDir()
 		cfg.Log.Channels = []config.LogChannel{
@@ -459,17 +464,24 @@ func TestJSONChannelsRecordSpanEventsOnce(t *testing.T) {
 			{Name: "daily", Level: slog.LevelInfo, Format: "json"},
 		}
 
-		var logger *slog.Logger
+		var forwarded bool
 		options := laravel.Options{
 			Config: cfg,
 			LogHandler: func(next slog.Handler, _ *config.Env) (slog.Handler, error) {
-				logger = slog.New(next)
-				return next, nil
+				extra := slog.NewTextHandler(io.Discard, &slog.HandlerOptions{
+					Level: slog.LevelError,
+					ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
+						if a.Key == slog.MessageKey && a.Value.String() == "payment failed" {
+							forwarded = true
+						}
+						return a
+					},
+				})
+				return slog.NewMultiHandler(next, web.LogHandler(extra)), nil
 			},
 			Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
 				route.Get("/orders", func(r *web.Request) *web.Response {
-					logger.InfoContext(r, "order placed", "order", 42)
-					logger.ErrorContext(r, "payment failed", "code", "declined")
+					r.Report(errors.New("payment failed"))
 					return web.NoContent()
 				})
 			}},
@@ -483,13 +495,50 @@ func TestJSONChannelsRecordSpanEventsOnce(t *testing.T) {
 
 		app.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "http://localhost/orders", nil))
 
-		request := spanNamed(t, exporter.GetSpans(), "GET /orders")
-		counts := map[string]int{}
-		for _, event := range request.Events {
-			counts[event.Name]++
+		if !forwarded {
+			t.Fatal("extra LogHandler never received the error record")
 		}
-		if counts["order placed"] != 1 || counts["payment failed"] != 1 {
-			t.Errorf("span event counts = %v, want 1 each for order placed and payment failed", counts)
+		request := spanNamed(t, exporter.GetSpans(), "GET /orders")
+		var count int
+		for _, event := range request.Events {
+			if event.Name == "payment failed" {
+				count++
+			}
+		}
+		if count != 1 {
+			t.Errorf("got %d 'payment failed' span events, want 1 (events: %v)", count, request.Events)
+		}
+	})
+
+	t.Run("pre-attached With and WithGroup attributes appear on span events", func(t *testing.T) {
+		exporter := tracetest.NewInMemoryExporter()
+		provider := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
+		ctx, span := provider.Tracer("test").Start(context.Background(), "charge")
+
+		logger := slog.New(web.LogHandler(slog.NewTextHandler(io.Discard, nil))).
+			With("service", "shop").
+			WithGroup("billing").
+			With("currency", "usd")
+		logger.InfoContext(ctx, "charged", "cents", 500)
+		span.End()
+
+		got := spanNamed(t, exporter.GetSpans(), "charge")
+		if len(got.Events) != 1 {
+			t.Fatalf("got %d events, want 1", len(got.Events))
+		}
+		attrs := map[string]string{}
+		for _, kv := range got.Events[0].Attributes {
+			attrs[string(kv.Key)] = kv.Value.AsString()
+		}
+		for key, want := range map[string]string{
+			"level":            "INFO",
+			"service":          "shop",
+			"billing.currency": "usd",
+			"billing.cents":    "500",
+		} {
+			if attrs[key] != want {
+				t.Errorf("span event attribute %q = %q, want %q (all: %v)", key, attrs[key], want, attrs)
+			}
 		}
 	})
 }

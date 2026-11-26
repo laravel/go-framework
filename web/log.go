@@ -5,6 +5,8 @@ import (
 	"log/slog"
 	"slices"
 
+	"go.opentelemetry.io/otel/attribute"
+
 	"go.laravel.com/internal/cloud"
 	"go.laravel.com/internal/telemetry"
 	"go.laravel.com/internal/values"
@@ -29,12 +31,14 @@ func LogHandler(inner slog.Handler) slog.Handler {
 type logHandler struct {
 	slog.Handler
 
-	ungrouped slog.Handler
-	grouped   []func(slog.Handler) slog.Handler
+	ungrouped  slog.Handler
+	grouped    []func(slog.Handler) slog.Handler
+	eventGroup string
+	eventAttrs []attribute.KeyValue
 }
 
 func (h logHandler) Handle(ctx context.Context, record slog.Record) error {
-	telemetry.AddLogEvent(ctx, record)
+	ctx = telemetry.AddLogEvent(ctx, record, h.eventGroup, h.eventAttrs)
 	attrs := contextAttrs(ctx)
 	switch {
 	case len(attrs) == 0:
@@ -70,11 +74,16 @@ func contextAttrs(ctx context.Context) []slog.Attr {
 }
 
 func (h logHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	eventAttrs := append(slices.Clip(h.eventAttrs), telemetry.EventAttrs(h.eventGroup, attrs...)...)
 	if len(h.grouped) == 0 {
-		return LogHandler(h.Handler.WithAttrs(attrs))
+		inner := h.Handler.WithAttrs(attrs)
+		return logHandler{Handler: inner, ungrouped: inner, eventGroup: h.eventGroup, eventAttrs: eventAttrs}
 	}
 
-	return h.with(func(inner slog.Handler) slog.Handler { return inner.WithAttrs(attrs) })
+	next := h.with(func(inner slog.Handler) slog.Handler { return inner.WithAttrs(attrs) })
+	next.eventAttrs = eventAttrs
+
+	return next
 }
 
 func (h logHandler) WithGroup(name string) slog.Handler {
@@ -82,9 +91,18 @@ func (h logHandler) WithGroup(name string) slog.Handler {
 		return h
 	}
 
-	return h.with(func(inner slog.Handler) slog.Handler { return inner.WithGroup(name) })
+	next := h.with(func(inner slog.Handler) slog.Handler { return inner.WithGroup(name) })
+	next.eventGroup = telemetry.JoinGroup(h.eventGroup, name)
+
+	return next
 }
 
 func (h logHandler) with(apply func(slog.Handler) slog.Handler) logHandler {
-	return logHandler{Handler: apply(h.Handler), ungrouped: h.ungrouped, grouped: append(slices.Clip(h.grouped), apply)}
+	return logHandler{
+		Handler:    apply(h.Handler),
+		ungrouped:  h.ungrouped,
+		grouped:    append(slices.Clip(h.grouped), apply),
+		eventGroup: h.eventGroup,
+		eventAttrs: h.eventAttrs,
+	}
 }
