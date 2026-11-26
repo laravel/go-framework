@@ -117,7 +117,12 @@ A platform that notifies its customers, such as with deployment messages in each
 1. In your app's settings, open **OAuth & Permissions**. Under **Redirect URLs**, add your callback URL, such as `https://example.com/slack/callback`. It must use HTTPS.
 2. Add the bot token scopes your app needs, such as `chat:write` and `incoming-webhook`. With `incoming-webhook`, the person who adds the app picks a channel on Slack's consent screen.
 3. Open **Manage Distribution** and activate public distribution. Other workspaces can then add your app without a listing in the Slack Marketplace.
-4. Copy the **Client ID** and **Client Secret** from **Basic Information** into `SLACK_CLIENT_ID` and `SLACK_CLIENT_SECRET`.
+4. Copy the **Client ID** and **Client Secret** from **Basic Information**, and add them to your `.env` file:
+
+```ini
+SLACK_CLIENT_ID=1234567890.1234567890
+SLACK_CLIENT_SECRET=your-client-secret
+```
 
 Laravel reads both values for you, and the `slack` functions in the next section use them, so your application doesn't pass them around itself.
 
