@@ -482,11 +482,13 @@ func (m *Mailer) SendEmail(ctx context.Context, email *Email) error {
 	transport := m.transport()
 	ctx, span := startSend(ctx, m.name, transport, email)
 	err := transport.Send(ctx, email)
+	if err == nil {
+		m.app.logger.DebugContext(ctx, "mail sent", "mailer", m.name, "id", email.ID, "mailable", email.MailableName)
+	}
 	endSpan(span, err)
 	if err != nil {
 		return fmt.Errorf("mail: the %s mailer didn't send the email: %w", m.name, err)
 	}
-	m.app.logger.DebugContext(ctx, "mail sent", "mailer", m.name, "id", email.ID, "mailable", email.MailableName)
 
 	return nil
 }

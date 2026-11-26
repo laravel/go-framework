@@ -62,18 +62,24 @@ func TestAHiddenValueThatIsntJSONNamesItsKey(t *testing.T) {
 	}
 }
 
+type nilReceiverError struct{ msg string }
+
+func (e *nilReceiverError) Error() string { return e.msg }
+
 func TestLoggedValuesThatArentJSONTravelAsTheirText(t *testing.T) {
+	var typedNilErr *nilReceiverError
 	ctx := WithLogged(context.Background(),
 		slog.Duration("elapsed", 1500*time.Millisecond),
 		slog.Any("cause", errors.New("connection reset")),
 		slog.Uint64("big", 1<<63),
+		slog.Any("nil_err", typedNilErr),
 	)
 
 	logged, _, err := Encode(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := `{"elapsed":"1.5s","cause":"connection reset","big":9223372036854775808}`; string(logged) != want {
+	if want := `{"elapsed":"1.5s","cause":"connection reset","big":9223372036854775808,"nil_err":"<nil>"}`; string(logged) != want {
 		t.Errorf("Encode returned %s, want %s", logged, want)
 	}
 

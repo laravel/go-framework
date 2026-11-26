@@ -32,8 +32,10 @@ import (
 	"go.laravel.com/httpclient"
 	"go.laravel.com/httpclienttest"
 	"go.laravel.com/laraveltest"
+	"go.laravel.com/mail"
 	"go.laravel.com/queue"
 	"go.laravel.com/routing"
+	"go.laravel.com/sms"
 	"go.laravel.com/tracing"
 	"go.laravel.com/web"
 )
@@ -334,6 +336,15 @@ func TestAJobContinuesTheTraceThatDispatchedIt(t *testing.T) {
 		if jobs[1].Status.Code != codes.Error || jobs[1].Status.Description != "the report couldn't be built" {
 			t.Errorf("the failing job's span has status %v, want its error", jobs[1].Status)
 		}
+		var recordedFailure bool
+		for _, event := range jobs[1].Events {
+			if event.Name == "the report couldn't be built" {
+				recordedFailure = true
+			}
+		}
+		if !recordedFailure {
+			t.Errorf("the failing job's span events = %v, want its reported error", jobs[1].Events)
+		}
 	})
 }
 
@@ -623,4 +634,167 @@ func TestJSONLogLinesIncludeTraceAndSpanIDsWhenTracingIsActive(t *testing.T) {
 	if _, ok := entry2["span_id"]; ok {
 		t.Errorf("untraced JSON line unexpectedly includes span_id: %v", entry2)
 	}
+}
+
+type tracedMail struct{}
+
+func (tracedMail) Build() mail.Message {
+	return mail.Message{Subject: "Hello", Text: "Hi there"}
+}
+
+func TestPackageLogLevelsFilterSpanEvents(t *testing.T) {
+	cfg := laraveltest.Config()
+	cfg.App.Env = config.Production
+	cfg.App.BasePath = t.TempDir()
+	cfg.Database.URL = "sqlite://" + filepath.Join(t.TempDir(), "database.sqlite")
+	cfg.Log.Level = slog.LevelInfo
+	cfg.Log.Levels = map[string]slog.Level{"sms": slog.LevelDebug}
+	cfg.Log.Channels = []config.LogChannel{{Name: "daily", Format: "json"}}
+
+	options := laravel.Options{
+		Config:  cfg,
+		Drivers: databaseDrivers,
+		Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
+			route.Get("/orders", func(r *web.Request) *web.Response {
+				var n int
+				if err := db.From(r).SelectOne(r, &n, "select 1"); err != nil {
+					return web.Fail(err)
+				}
+				if err := sms.To("+15555550199").Send(r, "hello"); err != nil {
+					return web.Fail(err)
+				}
+				return web.NoContent()
+			})
+		}},
+	}
+	exporter := traced(&options)
+	app, err := laravel.New(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = app.Close() }()
+
+	app.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "http://localhost/orders", nil))
+
+	spans := exporter.GetSpans()
+	request := spanNamed(t, spans, "GET /orders")
+	for _, event := range request.Events {
+		if event.Name == "query" || strings.HasPrefix(event.Name, "GET /orders") {
+			t.Errorf("request span recorded suppressed debug log event %q (all: %v)", event.Name, request.Events)
+		}
+	}
+
+	smsSpan := spanNamed(t, spans, "sms.send")
+	var gotSMSSent bool
+	for _, event := range smsSpan.Events {
+		if event.Name == "SMS sent" {
+			gotSMSSent = true
+		}
+	}
+	if !gotSMSSent {
+		t.Errorf("sms.send span events = %v, want SMS sent debug event enabled by sms=debug", smsSpan.Events)
+	}
+}
+
+func TestCacheMailAndSMSLogsAttachToTheirSpans(t *testing.T) {
+	cfg := laraveltest.Config()
+	cfg.App.BasePath = t.TempDir()
+	cfg.Log.Level = slog.LevelDebug
+	cfg.Log.Channels = []config.LogChannel{{Name: "daily", Format: "json"}}
+
+	options := laravel.Options{
+		Config: cfg,
+		Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
+			route.Get("/notify", func(r *web.Request) *web.Response {
+				if err := cache.Put(r, "k", "v", time.Minute); err != nil {
+					return web.Fail(err)
+				}
+				if _, _, err := cache.Get[string](r, "k"); err != nil {
+					return web.Fail(err)
+				}
+				if err := cache.Forget(r, "k"); err != nil {
+					return web.Fail(err)
+				}
+				if err := mail.To(mail.Address{Email: "user@example.com"}).Send(r, tracedMail{}); err != nil {
+					return web.Fail(err)
+				}
+				if err := sms.To("+15555550199").Send(r, "hi"); err != nil {
+					return web.Fail(err)
+				}
+				return web.NoContent()
+			})
+		}},
+	}
+	exporter := traced(&options)
+	app, err := laravel.New(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = app.Close() }()
+
+	app.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "http://localhost/notify", nil))
+
+	spans := exporter.GetSpans()
+	for spanName, wantEvent := range map[string]string{
+		"cache.put":    "cache written",
+		"cache.get":    "cache hit",
+		"cache.remove": "cache forgotten",
+		"mail.send":    "mail sent",
+		"sms.send":     "SMS sent",
+	} {
+		span := spanNamed(t, spans, spanName)
+		var found bool
+		for _, event := range span.Events {
+			if event.Name == wantEvent {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("%s span events = %v, want %q", spanName, span.Events, wantEvent)
+		}
+	}
+}
+
+func TestHealthRouteSpanIncludesRouteName(t *testing.T) {
+	options := laravel.Options{
+		Config: laraveltest.Config(),
+		Routes: laravel.Routes{Health: "/up"},
+	}
+	exporter := traced(&options)
+	client := laraveltest.New(t, options)
+
+	client.Get("/up").AssertOK()
+
+	span := spanNamed(t, exporter.GetSpans(), "GET /up")
+	if got := attr(span, "http.route").AsString(); got != "/up" {
+		t.Errorf("http.route = %q, want /up", got)
+	}
+}
+
+func TestAppContextAndTicksCarryTheTracer(t *testing.T) {
+	options := laravel.Options{
+		Config: laraveltest.Config(),
+		Ticks: []laravel.Tick{{
+			Name:  "flush-counts",
+			Every: time.Hour,
+			Run: func(ctx context.Context) error {
+				_, span := tracing.Start(ctx, "flush-counts.run")
+				span.End()
+				return nil
+			},
+		}},
+	}
+	exporter := traced(&options)
+	client := laraveltest.New(t, options)
+
+	_, directSpan := tracing.Start(client.Context(), "direct.work")
+	directSpan.End()
+
+	if err := client.Tick("flush-counts"); err != nil {
+		t.Fatal(err)
+	}
+
+	spans := exporter.GetSpans()
+	spanNamed(t, spans, "direct.work")
+	spanNamed(t, spans, "flush-counts.run")
 }
