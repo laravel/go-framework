@@ -150,6 +150,16 @@ func TestBrowsersUploadToTemporaryUploadURLs(t *testing.T) {
 	client.Do(httptest.NewRequest(http.MethodPut, link, strings.NewReader(video))).AssertNoContent()
 	client.Disk("local").AssertContents("incoming/video.mp4", video)
 
+	// The body is stored as sent whatever its content type, even one
+	// that other routes parse as input, such as curl's default form type.
+	for _, kind := range []string{"application/x-www-form-urlencoded", "application/json", "multipart/form-data"} {
+		upload := httptest.NewRequest(http.MethodPut, link, strings.NewReader(string(png)+"%zz"+video))
+		upload.Header.Set("Content-Type", kind)
+		client.Do(upload).AssertNoContent()
+		client.Disk("local").AssertContents("incoming/video.mp4", string(png)+"%zz"+video)
+	}
+
+	client.Do(httptest.NewRequest(http.MethodPut, link, strings.NewReader(video))).AssertNoContent()
 	client.Do(httptest.NewRequest(http.MethodPut, link, strings.NewReader(strings.Repeat("v", 17<<20)))).AssertStatus(http.StatusRequestEntityTooLarge)
 	client.Do(httptest.NewRequest(http.MethodPut, "/storage/private/local/incoming/video.mp4", strings.NewReader("x"))).AssertNotFound()
 	client.Disk("local").AssertContents("incoming/video.mp4", video)
