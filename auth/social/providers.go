@@ -18,49 +18,84 @@ import (
 	"go.laravel.com/internal/scope"
 )
 
-// A provider is what social login knows about one [Provider]: its client in
-// the configuration, and where it authorizes users and issues tokens.
-type provider struct {
-	label        string
-	client       func(social config.Social) *config.OAuthClient
-	authorizeURL func(social config.Social) string
-	tokenURL     func(social config.Social) string
-	// scopes are asked for on every login.
-	scopes []string
-}
+// builtins are Laravel's own providers.
+var builtins = map[Provider]driver{Google: googleDriver{}, GitHub: gitHubDriver{}, Microsoft: microsoftDriver{}}
 
-func fixed(url string) func(config.Social) string {
-	return func(config.Social) string { return url }
-}
+// openIDScopes are what Google and Microsoft logins ask for.
+var openIDScopes = []string{"openid", "email", "profile"}
 
-func microsoftURL(path string) func(config.Social) string {
-	return func(social config.Social) string {
-		return "https://login.microsoftonline.com/" + url.PathEscape(social.MicrosoftTenant) + path
+type googleDriver struct{}
+
+func (googleDriver) flow(ctx context.Context, provider Provider) (*flow, error) {
+	client := config.From(ctx).Social.Google
+	if client == nil {
+		return nil, unconfigured(provider)
 	}
+
+	return &flow{
+		client:       *client,
+		authorizeURL: "https://accounts.google.com/o/oauth2/v2/auth",
+		tokenURL:     "https://oauth2.googleapis.com/token",
+		scopes:       openIDScopes,
+		profile: func(ctx context.Context, issued *tokens) (*Profile, error) {
+			return google(client, issued)
+		},
+	}, nil
 }
 
-var providers = map[Provider]provider{
-	Google: {
-		label:        "Google",
-		client:       func(social config.Social) *config.OAuthClient { return social.Google },
-		authorizeURL: fixed("https://accounts.google.com/o/oauth2/v2/auth"),
-		tokenURL:     fixed("https://oauth2.googleapis.com/token"),
-		scopes:       []string{"openid", "email", "profile"},
-	},
-	GitHub: {
-		label:        "GitHub",
-		client:       func(social config.Social) *config.OAuthClient { return social.GitHub },
-		authorizeURL: fixed("https://github.com/login/oauth/authorize"),
-		tokenURL:     fixed("https://github.com/login/oauth/access_token"),
+type gitHubDriver struct{}
+
+func (gitHubDriver) flow(ctx context.Context, provider Provider) (*flow, error) {
+	cfg := config.From(ctx)
+	client := cfg.Social.GitHub
+	if client == nil {
+		return nil, unconfigured(provider)
+	}
+	// GitHub Enterprise Server serves its API under /api/v3.
+	site, api := "https://github.com", "https://api.github.com"
+	if cfg.Social.GitHubURL != "" {
+		site = strings.TrimRight(cfg.Social.GitHubURL, "/")
+		api = site + "/api/v3"
+	}
+
+	return &flow{
+		client:       *client,
+		authorizeURL: site + "/login/oauth/authorize",
+		tokenURL:     site + "/login/oauth/access_token",
 		scopes:       []string{"read:user", "user:email"},
-	},
-	Microsoft: {
-		label:        "Microsoft",
-		client:       func(social config.Social) *config.OAuthClient { return social.Microsoft },
-		authorizeURL: microsoftURL("/oauth2/v2.0/authorize"),
-		tokenURL:     microsoftURL("/oauth2/v2.0/token"),
-		scopes:       []string{"openid", "email", "profile"},
-	},
+		profile: func(ctx context.Context, issued *tokens) (*Profile, error) {
+			return github(ctx, api, issued, cfg.App.Name)
+		},
+	}, nil
+}
+
+type microsoftDriver struct{}
+
+func (microsoftDriver) flow(ctx context.Context, provider Provider) (*flow, error) {
+	social := config.From(ctx).Social
+	client := social.Microsoft
+	if client == nil {
+		return nil, unconfigured(provider)
+	}
+	tenant := "https://login.microsoftonline.com/" + url.PathEscape(social.MicrosoftTenant)
+
+	return &flow{
+		client:       *client,
+		authorizeURL: tenant + "/oauth2/v2.0/authorize",
+		tokenURL:     tenant + "/oauth2/v2.0/token",
+		scopes:       openIDScopes,
+		profile: func(ctx context.Context, issued *tokens) (*Profile, error) {
+			return microsoft(client, issued)
+		},
+	}, nil
+}
+
+// unconfigured is the error of a built-in provider whose variables aren't
+// set.
+func unconfigured(provider Provider) error {
+	prefix := strings.ToUpper(string(provider))
+
+	return &notConfigured{fmt.Sprintf("set %s_CLIENT_ID and %s_CLIENT_SECRET to log in with %s", prefix, prefix, provider.label())}
 }
 
 // microsoftConsumers is the tenant of personal Microsoft accounts, whose
@@ -71,7 +106,16 @@ const microsoftConsumers = "9188040d-6c67-4c5b-b112-36a304b66dad"
 const maxResponse = 1 << 20
 
 func (p Provider) label() string {
-	return providers[p].label
+	switch p {
+	case Google:
+		return "Google"
+	case GitHub:
+		return "GitHub"
+	case Microsoft:
+		return "Microsoft"
+	}
+
+	return string(p)
 }
 
 // transportKey is the context key of a transport that replaces the
@@ -114,18 +158,18 @@ func (t *tokens) token() Token {
 }
 
 // exchange trades the callback's code for the provider's tokens.
-func exchange(ctx context.Context, provider Provider, social config.Social, client *config.OAuthClient, login pendingLogin, code string) (*tokens, error) {
+func exchange(ctx context.Context, provider Provider, flow *flow, login pendingLogin, code string) (*tokens, error) {
 	form := url.Values{
 		"grant_type":    {"authorization_code"},
 		"code":          {code},
 		"redirect_uri":  {login.CallbackURL},
-		"client_id":     {client.ClientID},
-		"client_secret": {client.ClientSecret},
 		"code_verifier": {login.Verifier},
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, providers[provider].tokenURL(social), strings.NewReader(form.Encode()))
+	form.Set("client_id", flow.client.ClientID)
+	form.Set("client_secret", flow.client.ClientSecret)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, flow.tokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
-		return nil, err
+		return nil, providerError(provider, "%s's token endpoint is invalid: %v", provider.label(), err)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
@@ -170,19 +214,6 @@ func send(ctx context.Context, req *http.Request) (int, []byte, error) {
 	body, err := io.ReadAll(io.LimitReader(res.Body, maxResponse))
 
 	return res.StatusCode, body, err
-}
-
-// profileOf returns the user's profile, from the ID token's claims or the
-// provider's API.
-func profileOf(ctx context.Context, provider Provider, client *config.OAuthClient, issued *tokens, appName string) (*Profile, error) {
-	switch provider {
-	case GitHub:
-		return github(ctx, issued, appName)
-	case Microsoft:
-		return microsoft(client, issued)
-	}
-
-	return google(client, issued)
 }
 
 func google(client *config.OAuthClient, issued *tokens) (*Profile, error) {
@@ -255,9 +286,9 @@ func microsoft(client *config.OAuthClient, issued *tokens) (*Profile, error) {
 	}, nil
 }
 
-func github(ctx context.Context, issued *tokens, appName string) (*Profile, error) {
+func github(ctx context.Context, api string, issued *tokens, appName string) (*Profile, error) {
 	get := func(path string, dst any) error {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.github.com"+path, nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, api+path, nil)
 		if err != nil {
 			return err
 		}

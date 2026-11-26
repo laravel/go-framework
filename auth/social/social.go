@@ -1,5 +1,5 @@
-// Package social authenticates users through Google, GitHub, and Microsoft
-// using OAuth and OpenID Connect.
+// Package social authenticates users through Google, GitHub, Microsoft, and
+// the providers an application adds, using OAuth and OpenID Connect.
 //
 // [Redirect] starts the login flow by sending the user to the provider, and
 // [User] validates the callback and returns the user's [Profile]. Your
@@ -19,6 +19,9 @@
 //		// Find or create the user by profile.Provider and profile.ID, then
 //		// sign them in with auth.Login.
 //	})
+//
+// An application adds other providers, such as GitLab or Okta, as an
+// [OAuth2] providers in laravel.Options.SocialProviders.
 package social
 
 import (
@@ -27,6 +30,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -41,9 +45,10 @@ import (
 	"go.laravel.com/web"
 )
 
-// Provider identifies a supported social authentication provider. Converting a
-// route parameter directly to Provider is safe, because [Redirect] and [User]
-// reject any value other than [Google], [GitHub], or [Microsoft] with HTTP 404.
+// Provider names a social authentication provider: [Google], [GitHub],
+// [Microsoft], or an [OAuth2] provider the application or a package adds.
+// Converting a route parameter directly to Provider is safe, because
+// [Redirect] and [User] reject any other name with HTTP 404.
 type Provider string
 
 const (
@@ -66,8 +71,8 @@ type Profile struct {
 	ID string
 	// Name is the user's full display name, if provided.
 	Name string
-	// Nickname is the user's GitHub username. Google and Microsoft leave it
-	// empty.
+	// Nickname is the user's username, such as their GitHub username.
+	// Google and Microsoft leave it empty.
 	Nickname string
 	// Email is the user's email address as reported by the provider, whether
 	// or not it is verified. Use [Profile.VerifiedEmail] when matching
@@ -76,13 +81,15 @@ type Profile struct {
 	// EmailVerified reports whether the provider verified that the user owns
 	// Email.
 	EmailVerified bool
-	// Avatar is the URL of the user's profile picture from Google or GitHub.
+	// Avatar is the URL of the user's profile picture. Microsoft leaves it
+	// empty.
 	Avatar string
 	// Token holds the OAuth tokens issued for calling the provider's API as
 	// the user.
 	Token Token
 	// Raw contains the full provider payload: ID token claims for Google and
-	// Microsoft, or the /user JSON response for GitHub.
+	// Microsoft, the /user JSON response for GitHub, or what an [OAuth2]
+	// provider's User function sets.
 	Raw map[string]any
 }
 
@@ -210,41 +217,52 @@ func RedirectWith(r *web.Request, provider Provider, options Options) *web.Respo
 			panic(fmt.Sprintf("social: social login sets the %s parameter itself", name))
 		}
 	}
-	if _, ok := providers[provider]; !ok {
+	driver, ok := driverOf(r, provider)
+	if !ok {
 		return web.Abort(http.StatusNotFound)
 	}
 	if _, faked := fakeOf(r.Context(), provider); faked {
 		return inertia.Location("https://social.fake/" + string(provider) + "/authorize")
 	}
-	client, err := clientOf(r, provider)
+	flow, err := flowOf(r, provider, driver)
 	if err != nil {
 		return web.Fail(err)
 	}
+	authorize, err := url.Parse(flow.authorizeURL)
+	if err != nil {
+		return web.Fail(providerError(provider, "%s's authorization URL is invalid: %v", provider.label(), err))
+	}
 
-	login := pendingLogin{State: rand.Text(), Verifier: rand.Text() + rand.Text(), CallbackURL: callbackURL(r, provider, client)}
-	scopes := slices.Clone(providers[provider].scopes)
+	login := pendingLogin{State: rand.Text(), Verifier: rand.Text() + rand.Text(), CallbackURL: callbackURL(r, provider, &flow.client)}
+	scopes := slices.Clone(flow.scopes)
 	for _, scope := range options.Scopes {
 		if !slices.Contains(scopes, scope) {
 			scopes = append(scopes, scope)
 		}
 	}
 	challenge := sha256.Sum256([]byte(login.Verifier))
-	query := url.Values{
-		"client_id":             {client.ClientID},
-		"redirect_uri":          {login.CallbackURL},
-		"response_type":         {"code"},
-		"scope":                 {strings.Join(scopes, " ")},
-		"state":                 {login.State},
-		"code_challenge":        {base64.RawURLEncoding.EncodeToString(challenge[:])},
-		"code_challenge_method": {"S256"},
-	}
+	// The authorization URL may carry parameters of its own, such as a
+	// tenant, which the login's parameters join.
+	query := authorize.Query()
 	for name, values := range options.Params {
 		query[name] = values
 	}
+	for name, value := range map[string]string{
+		"client_id":             flow.client.ClientID,
+		"redirect_uri":          login.CallbackURL,
+		"response_type":         "code",
+		"scope":                 strings.Join(scopes, " "),
+		"state":                 login.State,
+		"code_challenge":        base64.RawURLEncoding.EncodeToString(challenge[:]),
+		"code_challenge_method": "S256",
+	} {
+		query.Set(name, value)
+	}
+	authorize.RawQuery = query.Encode()
 
 	r.Session().Put(sessionKey(provider), login)
 
-	return inertia.Location(providers[provider].authorizeURL(config.From(r).Social) + "?" + query.Encode())
+	return inertia.Location(authorize.String())
 }
 
 // User validates the OAuth callback on r, exchanges the authorization code for
@@ -258,13 +276,14 @@ func RedirectWith(r *web.Request, provider Provider, options Options) *web.Respo
 // an HTTP 404 [*web.Error] for an unknown provider. It panics if r has no
 // session.
 func User(r *web.Request, provider Provider) (*Profile, error) {
-	if _, ok := providers[provider]; !ok {
+	driver, ok := driverOf(r, provider)
+	if !ok {
 		return nil, &web.Error{Status: http.StatusNotFound}
 	}
 	if fake, faked := fakeOf(r.Context(), provider); faked {
 		return fake.profile, fake.err
 	}
-	client, err := clientOf(r, provider)
+	flow, err := flowOf(r, provider, driver)
 	if err != nil {
 		return nil, err
 	}
@@ -273,12 +292,12 @@ func User(r *web.Request, provider Provider) (*Profile, error) {
 		return nil, err
 	}
 
-	tokens, err := exchange(r.Context(), provider, config.From(r).Social, client, login, code)
+	tokens, err := exchange(r, provider, flow, login, code)
 	if err != nil {
 		return nil, err
 	}
 
-	return profileOf(r.Context(), provider, client, tokens, config.From(r).App.Name)
+	return flow.profile(r, tokens)
 }
 
 // A pendingLogin is a login waiting for its callback, kept in the session.
@@ -316,18 +335,17 @@ func callback(r *web.Request, provider Provider) (pendingLogin, string, error) {
 	return login, code, nil
 }
 
-// clientOf returns the provider's OAuth client, or ErrNotConfigured with a
-// warning that names the variables to set.
-func clientOf(r *web.Request, provider Provider) (*config.OAuthClient, error) {
-	client := providers[provider].client(config.From(r).Social)
-	if client == nil {
-		prefix := strings.ToUpper(string(provider))
-		slog.WarnContext(r, fmt.Sprintf("set %s_CLIENT_ID and %s_CLIENT_SECRET to log in with %s", prefix, prefix, provider.label()))
+// flowOf returns how provider logs users in, or ErrNotConfigured with a
+// warning that says what to set.
+func flowOf(r *web.Request, provider Provider, driver driver) (*flow, error) {
+	flow, err := driver.flow(r, provider)
+	if missing, ok := errors.AsType[*notConfigured](err); ok {
+		slog.WarnContext(r, missing.warning)
 
 		return nil, ErrNotConfigured
 	}
 
-	return client, nil
+	return flow, err
 }
 
 func callbackURL(r *web.Request, provider Provider, client *config.OAuthClient) string {
