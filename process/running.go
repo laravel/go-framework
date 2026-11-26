@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"go.laravel.com/internal/cause"
 )
 
 // drain is how long a run waits for the pipes to close once the process
@@ -169,7 +171,7 @@ func (r *Running) WaitUntil(ctx context.Context, match func(chunk string) bool) 
 
 func (r *Runner) start(ctx context.Context, cmd *Command, waitable bool) (*Running, error) {
 	if ctx.Err() != nil {
-		return nil, ended(cmd, context.Cause(ctx))
+		return nil, ended(cmd, cause.Of(ctx))
 	}
 	out := &output{quietly: r.quietly, writers: [2]io.Writer{r.stdout, r.stderr}, keep: waitable}
 	running := &Running{cmd: cmd, output: out, ensureSuccessful: r.ensureSuccessful, done: make(chan struct{})}
@@ -211,10 +213,10 @@ func (r *Runner) start(ctx context.Context, cmd *Command, waitable bool) (*Runni
 	go func() {
 		waitErr := process.Wait()
 		stopTimers()
-		cause := context.Cause(ctx)
+		stopped := cause.Of(ctx)
 		cancel(nil)
 
-		running.result, running.err = finish(cmd, out, process.ProcessState, waitErr, killed.Load(), cause)
+		running.result, running.err = finish(cmd, out, process.ProcessState, waitErr, killed.Load(), stopped)
 		r.log(ctx, cmd, process.ProcessState, killed.Load(), running.err, started)
 		out.close()
 		close(running.done)
@@ -295,7 +297,7 @@ func environment(cmd *Command) []string {
 }
 
 // finish returns the result or the error of a process that has exited.
-func finish(cmd *Command, out *output, state *os.ProcessState, waitErr error, killed bool, cause error) (*Result, error) {
+func finish(cmd *Command, out *output, state *os.ProcessState, waitErr error, killed bool, stopped error) (*Result, error) {
 	if state == nil {
 		return nil, fmt.Errorf("process: can't wait for `%s`: %w", cmd, waitErr)
 	}
@@ -303,14 +305,14 @@ func finish(cmd *Command, out *output, state *os.ProcessState, waitErr error, ki
 	result := out.result(cmd.String(), state.ExitCode())
 	if killed {
 		result.ExitCode = -1
-		switch cause {
-		case errTimedOut:
+		switch {
+		case errors.Is(stopped, errTimedOut):
 			return nil, &TimeoutError{Result: result, Timeout: cmd.Timeout}
-		case errIdle:
+		case errors.Is(stopped, errIdle):
 			return nil, &TimeoutError{Result: result, Timeout: cmd.IdleTimeout, Idle: true}
-		case errStopped:
+		case errors.Is(stopped, errStopped):
 		default:
-			return nil, ended(cmd, cause)
+			return nil, ended(cmd, stopped)
 		}
 	}
 	if err := out.err(); err != nil {
@@ -347,6 +349,6 @@ func writeError(cmd *Command, err error) error {
 
 // ended returns the error of a process that was killed, or never started,
 // because its context ended.
-func ended(cmd *Command, cause error) error {
-	return fmt.Errorf("process: `%s` was stopped because its context ended: %w", cmd, cause)
+func ended(cmd *Command, err error) error {
+	return fmt.Errorf("process: `%s` was stopped because its context ended: %w", cmd, err)
 }

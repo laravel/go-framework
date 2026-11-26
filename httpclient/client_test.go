@@ -380,6 +380,32 @@ func TestTimeoutsAreConnectionErrors(t *testing.T) {
 	}
 }
 
+func TestAContextEndedWithACauseMatchesBoth(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	t.Cleanup(server.Close)
+	slow := errors.New("routing: GET /probe took longer than 100ms to answer")
+
+	for name, client := range map[string]*httpclient.Client{
+		"waiting for a response": httpclient.New(httpclient.Options{}),
+		"waiting to retry":       httpclient.New(httpclient.Options{}).Timeout(50*time.Millisecond).Retry(2, time.Hour),
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancelCause(t.Context())
+			time.AfterFunc(100*time.Millisecond, func() { cancel(slow) })
+
+			_, err := client.Get(ctx, server.URL)
+			if _, ok := errors.AsType[*httpclient.ConnectionError](err); !ok || !errors.Is(err, context.Canceled) || !errors.Is(err, slow) {
+				t.Errorf("err = %v, want a connection error matching context.Canceled and the cause", err)
+			}
+			if want := "httpclient: the request to " + server.URL + " failed: " + slow.Error(); err.Error() != want {
+				t.Errorf("message = %q, want %q", err, want)
+			}
+		})
+	}
+}
+
 func TestUnreachableHostsAreConnectionErrors(t *testing.T) {
 	server := httptest.NewServer(http.NotFoundHandler())
 	server.Close()
