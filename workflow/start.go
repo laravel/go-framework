@@ -201,17 +201,15 @@ func (p *PendingStart) start(ctx context.Context, key string, workflow any) (Sta
 		return Started{}, err
 	}
 	run.Unique = key
-	if f, ok := w.starts.Get(); ok && f.Records(workflow) {
-		return Started{ID: run.ID, Outcome: StartedNew}, db.AfterCommit(ctx, func(context.Context) error {
-			f.Record(Recorded{Workflow: workflow, Name: run.Workflow, Connection: run.Connection, Queue: run.Queue, Attributes: run.Attributes, Unique: key, WakeAt: run.WakeAt})
-			return nil
-		})
-	}
-
+	f, ok := w.starts.Get()
+	faked := ok && f.Records(workflow)
 	var started Started
-	ran := false
 	err = db.AfterCommit(ctx, func(ctx context.Context) error {
-		ran = true
+		if faked {
+			f.Record(Recorded{Workflow: workflow, Name: run.Workflow, Connection: run.Connection, Queue: run.Queue, Attributes: run.Attributes, Unique: key, WakeAt: run.WakeAt})
+			started = Started{ID: run.ID, Outcome: StartedNew}
+			return nil
+		}
 		existing, err := w.store.Create(ctx, run)
 		switch {
 		case err != nil:
@@ -224,8 +222,8 @@ func (p *PendingStart) start(ctx context.Context, key string, workflow any) (Sta
 
 		return w.schedule(ctx, run.ID, run.Connection, run.Queue, run.WakeAt)
 	})
-	if !ran && err == nil {
-		started = Started{ID: run.ID, Outcome: StartedOnCommit}
+	if started.Outcome == "" && err == nil {
+		return Started{ID: run.ID, Outcome: StartedOnCommit}, nil
 	}
 
 	return started, err

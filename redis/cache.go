@@ -34,7 +34,8 @@ func NewCacheStore(values, locks Client) *CacheStore {
 
 var increment = goredis.NewScript(`
 if redis.call('exists', KEYS[1]) == 1 then
-	return redis.call('incrby', KEYS[1], ARGV[1])
+	redis.call('incrby', KEYS[1], ARGV[1])
+	return redis.call('get', KEYS[1])
 end
 return false
 `)

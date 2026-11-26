@@ -183,11 +183,7 @@ func Load[S Scope, V any](ctx context.Context, flag *Flag[S, V], scopes ...S) er
 	f := owned(ctx, "feature.Load", flag)
 	keys := map[string]S{}
 	for _, scope := range scopes {
-		if isGuest(scope) {
-			continue
-		}
-		key := scope.FeatureScope()
-		if _, ok := f.memo.get(flag.name, key); !ok {
+		if _, key, decided := flag.lookup(ctx, f, scope); !decided {
 			keys[key] = scope
 		}
 	}
@@ -518,21 +514,23 @@ type memo struct {
 	values map[Pair]any
 }
 
-func (m *memo) get(feature, scope string) (any, bool) {
+func (m *memo) get[V any](feature, scope string) (V, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	value, ok := m.values[Pair{feature, scope}]
+	typed, _ := value.(V)
 
-	return value, ok
+	return typed, ok
 }
 
 // publish keeps the value unless the memo has one already, and returns the
 // one it keeps, so checks that race agree.
-func (m *memo) publish(feature, scope string, value any) any {
+func (m *memo) publish[V any](feature, scope string, value V) V {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if earlier, ok := m.values[Pair{feature, scope}]; ok {
-		return earlier
+		typed, _ := earlier.(V)
+		return typed
 	}
 	if m.values == nil {
 		m.values = map[Pair]any{}

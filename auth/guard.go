@@ -310,7 +310,6 @@ func (g *guard[U]) login(ctx context.Context, user *U, remember bool) error {
 	if err := g.requireSession("Login"); err != nil {
 		return err
 	}
-	g.startSession(user)
 
 	if remember {
 		token := fieldsOf(user).rememberToken()
@@ -323,6 +322,7 @@ func (g *guard[U]) login(ctx context.Context, user *U, remember bool) error {
 		g.queueRememberCookie(user, token)
 	}
 
+	g.startSession(user)
 	copied := *user
 	g.set(&copied)
 

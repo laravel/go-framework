@@ -111,11 +111,11 @@ func Hidden[T any](ctx context.Context, key string) (T, bool) {
 	}
 
 	value := from(ctx).hidden[at].value
-	if value, ok := value.(T); ok {
-		return value, true
-	}
 	raw, isEncoded := value.(encoded)
 	if !isEncoded {
+		if value, ok := value.(T); ok {
+			return value, true
+		}
 		marshaled, err := json.Marshal(value)
 		if err != nil {
 			return zero, false

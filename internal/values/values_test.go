@@ -21,6 +21,7 @@ func TestValuesSurviveTheirJSON(t *testing.T) {
 		slog.Group("team", slog.String("slug", "core")),
 	)
 	ctx = WithHidden(ctx, "plan", plan{"pro", 5})
+	ctx = WithHidden(ctx, "region", "eu")
 	ctx = WithEntry(ctx, slog.String("command", "posts:prune"))
 
 	logged, hidden, err := Encode(ctx)
@@ -44,6 +45,9 @@ func TestValuesSurviveTheirJSON(t *testing.T) {
 	}
 	if p, ok := Hidden[plan](restored, "plan"); !ok || p != (plan{"pro", 5}) {
 		t.Errorf("the hidden value came back as %+v, %t", p, ok)
+	}
+	if region, ok := Hidden[any](restored, "region"); !ok || region != "eu" {
+		t.Errorf("the hidden region came back as %T %v, want the string eu", region, region)
 	}
 	if len(Entry(restored)) != 0 {
 		t.Error("the entry attributes crossed into the restored context")

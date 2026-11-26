@@ -951,6 +951,24 @@ func TestOnlyTheLatestDebouncedDispatchRuns(t *testing.T) {
 	})
 }
 
+func TestDebouncedBatchMembersFinishWithoutRunningTheirChain(t *testing.T) {
+	eachQueueDatabase(t, func(t *testing.T, client *laraveltest.Client, conn *db.DB) {
+		ctx, key := client.Freeze().Context(), noteKey(t)
+		id, err := queue.NewBatch(
+			queue.NewChain(debouncedJob{Key: key, Post: 7, N: 1}, noteJob{Key: key, Note: "superseded chain"}),
+			debouncedJob{Key: key, Post: 7, N: 2},
+		).Finally(batchNotes{Key: key}).Dispatch(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		client.Travel(2 * time.Second)
+		client.Command("queue:work --stop-when-empty").AssertSuccessful()
+		if want := []string{"post 7 dispatch 2", "finally cancelled=false"}; !slices.Equal(noted(key), want) {
+			t.Errorf("batch %s noted %q, want %q", id, noted(key), want)
+		}
+	})
+}
+
 func TestAChainRunsInOrderAndStopsAtAFailure(t *testing.T) {
 	q := queue.From(syncClient(t).Context())
 	key := noteKey(t)

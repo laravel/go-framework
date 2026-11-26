@@ -88,7 +88,7 @@ func field(item reflect.Value, path string) (reflect.Value, error) {
 			if !ok || !f.IsExported() {
 				return reflect.Value{}, fmt.Errorf("%s has no exported field %s", item.Type(), name)
 			}
-			item = item.FieldByIndex(f.Index)
+			item, _ = item.FieldByIndexErr(f.Index)
 		case reflect.Map:
 			if item.Type().Key().Kind() != reflect.String {
 				return reflect.Value{}, fmt.Errorf("%s has no field %s, because its keys aren't strings", item.Type(), name)

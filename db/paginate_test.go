@@ -56,6 +56,24 @@ func TestPaginateCountsEveryRowAndReadsOnePage(t *testing.T) {
 	})
 }
 
+func TestCursorPaginateUsesTheReturnedIntegerCursor(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		votes := db.Table("dbtest_posts").Select("votes").OrderBy("votes")
+		page, err := votes.CursorPaginate[int](ctx, pagination.Page{Size: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		next, err := votes.CursorPaginate[int](ctx, pagination.Page{Size: 1, Cursor: page.NextCursor()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := next.Items(); !cmp.Equal(got, []int{99}) {
+			t.Errorf("next page = %v, want [99]", got)
+		}
+	})
+}
+
 func TestCursorPaginateWalksTiedRowsForwardAndBack(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())

@@ -58,8 +58,8 @@ func (flag *Flag[S, V]) lookup(ctx context.Context, f *Features, scope S) (V, st
 	}
 
 	key := keyOf(scope)
-	if value, ok := f.memo.get(flag.name, key); ok {
-		return value.(V), key, true
+	if value, ok := f.memo.get[V](flag.name, key); ok {
+		return value, key, true
 	}
 
 	return zero, key, false
@@ -71,7 +71,7 @@ func (flag *Flag[S, V]) lookup(ctx context.Context, f *Features, scope S) (V, st
 func (flag *Flag[S, V]) settle(ctx context.Context, f *Features, scope S, key string, stored []byte, found bool) (V, error) {
 	if found {
 		if value, ok := decode[V](stored); ok {
-			return f.memo.publish(flag.name, key, value).(V), nil
+			return f.memo.publish(flag.name, key, value), nil
 		}
 	}
 
@@ -92,7 +92,7 @@ func (flag *Flag[S, V]) settle(ctx context.Context, f *Features, scope S, key st
 		}
 		if earlier != nil {
 			if won, ok := decode[V](earlier); ok {
-				return f.memo.publish(flag.name, key, won).(V), nil
+				return f.memo.publish(flag.name, key, won), nil
 			}
 			replace = true
 		}
@@ -104,7 +104,7 @@ func (flag *Flag[S, V]) settle(ctx context.Context, f *Features, scope S, key st
 		}
 	}
 
-	return f.memo.publish(flag.name, key, value).(V), nil
+	return f.memo.publish(flag.name, key, value), nil
 }
 
 // write stores the value for the scope.

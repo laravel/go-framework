@@ -165,8 +165,7 @@ func has(set uint64, v int) bool {
 // loc, or false when there's none in the next four years, such as for
 // February 30.
 func (e expression) next(t time.Time, loc *time.Location) (time.Time, bool) {
-	t = t.In(loc)
-	t = time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), 0, 0, loc).Add(time.Minute)
+	t = t.In(loc).Truncate(time.Minute).Add(time.Minute)
 	end := t.AddDate(4, 0, 0)
 	for t.Before(end) {
 		var next time.Time

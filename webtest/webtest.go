@@ -355,15 +355,16 @@ func (c *Client) Do(request *http.Request) *Response {
 
 	res := c.do(request)
 	for hops := 0; !c.stay; hops++ {
-		method, ok := res.followWith(request)
-		if !ok {
+		method, location := res.redirect(request.Method)
+		if location == nil {
 			break
 		}
 		if hops == maxRedirects {
 			res.fail("webtest: the client followed %d redirects without reaching a page", maxRedirects)
 			c.t.FailNow()
 		}
-		next := httptest.NewRequest(method, res.Header.Get("Location"), nil)
+		next := httptest.NewRequest(method, location.String(), nil)
+		next.RequestURI = location.RequestURI()
 		next.Header = request.Header.Clone()
 		for _, key := range []string{"Content-Type", "Content-Length", "Cookie"} {
 			next.Header.Del(key)

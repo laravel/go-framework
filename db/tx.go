@@ -239,6 +239,9 @@ func (d *DB) Commit(ctx context.Context) error {
 	}
 	if d.tx.depth > 1 {
 		_, err = d.execHeld(ctx, release, "release savepoint "+d.savepoint())
+		if err != nil {
+			return errors.Join(err, d.Rollback(ctx))
+		}
 	} else {
 		start := time.Now()
 		commitErr := d.tx.Commit()
@@ -271,7 +274,8 @@ func (d *DB) Rollback(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		_, err = d.execHeld(ctx, release, "rollback to savepoint "+d.savepoint())
+		// The outer transaction can still commit after the child context is canceled.
+		_, err = d.execHeld(context.WithoutCancel(ctx), release, "rollback to savepoint "+d.savepoint())
 		d.end()
 		return err
 	}

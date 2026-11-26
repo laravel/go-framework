@@ -480,7 +480,7 @@ func TestRedirectPolicy(t *testing.T) {
 }
 
 func TestEventsFollowTheSpecification(t *testing.T) {
-	body := ": a comment\r\nevent: added\r\nid: 7\r\ndata: first\r\ndata:second\r\n\r\ndata\n\nevent: ignored\n\ndata: unfinished"
+	body := "\uFEFFevent: added\r\n: a comment\r\nid: 7\r\ndata: first\r\ndata:second\r\n\r\ndata\n\nevent: ignored\n\ndata: unfinished"
 
 	var events []httpclient.Event
 	for event, err := range httpclient.Events(strings.NewReader(body)) {

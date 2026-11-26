@@ -348,6 +348,7 @@ func TestTheFileSessionDriverKeepsSessionsInStorage(t *testing.T) {
 	t.Chdir(dir)
 
 	client := laraveltest.New(t, laravel.Options{Config: cfg, Routes: routes()})
+	client.Travel(24 * time.Hour)
 	client.Post("/name", url.Values{"name": {"Taylor"}}).AssertNoContent()
 	client.Get("/name").AssertSee("name: Taylor")
 
@@ -358,6 +359,7 @@ func TestTheFileSessionDriverKeepsSessionsInStorage(t *testing.T) {
 	if len(sessions) != 1 {
 		t.Errorf("found %d session files, want 1", len(sessions))
 	}
+	client.Travel(cfg.Session.Lifetime + time.Second).Get("/name").AssertOK().AssertDontSee("Taylor")
 }
 
 func TestASessionStoreOfYourOwnTakesAnyDriverName(t *testing.T) {

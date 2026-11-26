@@ -86,7 +86,7 @@ func (t *Transport) Send(ctx context.Context, email *mail.Email) error {
 	}
 	w, err := client.Data()
 	if err != nil {
-		return fmt.Errorf("smtp: %w", err)
+		return rejected(fmt.Errorf("smtp: %w", err))
 	}
 	if _, err := w.Write(message); err != nil {
 		return fmt.Errorf("smtp: %w", err)
@@ -95,7 +95,9 @@ func (t *Transport) Send(ctx context.Context, email *mail.Email) error {
 		return rejected(fmt.Errorf("smtp: the server didn't accept the email: %w", err))
 	}
 
-	return client.Quit()
+	// The relay accepted DATA. Retrying after a failed QUIT would send it again.
+	_ = client.Quit()
+	return nil
 }
 
 func (t *Transport) dial(ctx context.Context) (*smtp.Client, error) {

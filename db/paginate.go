@@ -187,6 +187,10 @@ func fits(value any, t reflect.Type) bool {
 		return reflect.New(t).Interface().(sql.Scanner).Scan(value) == nil
 	}
 
+	value, err := driver.DefaultParameterConverter.ConvertValue(value)
+	if err != nil {
+		return false
+	}
 	switch value := value.(type) {
 	case int64:
 		switch t.Kind() {
@@ -197,8 +201,6 @@ func fits(value any, t reflect.Type) bool {
 		case reflect.Float32, reflect.Float64:
 			return true
 		}
-	case uint64:
-		return false
 	case float64:
 		return t.Kind() == reflect.Float32 || t.Kind() == reflect.Float64
 	case string:

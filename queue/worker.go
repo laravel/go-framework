@@ -396,7 +396,7 @@ func (q *Queue) attempt(ctx context.Context, p *payload, pl place, options Optio
 	}
 
 	res, a := q.run(ctx, p, pl, options)
-	if (res.kind == ranSkipped || res.kind == ranMissingModels) && p.Batch != "" {
+	if (res.kind == ranDebounced || res.kind == ranMissingModels) && p.Batch != "" {
 		if err := q.recordMember(ctx, p, memberSkipped, p.Chain.memberIDs(), nil, nil); err != nil {
 			return failure(err, true)
 		}
