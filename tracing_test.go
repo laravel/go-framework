@@ -149,6 +149,9 @@ func TestARequestIsASpanWithTheWorkItDoesInside(t *testing.T) {
 	if got := attr(query, "db.system.name").AsString(); got != "sqlite" {
 		t.Errorf("db.system.name is %q, want sqlite", got)
 	}
+	if got := attr(query, "db.collection.name").AsString(); got != "" {
+		t.Errorf("db.collection.name is %q, want omitted for tableless SELECT", got)
+	}
 
 	cached := spanNamed(t, spans, "cache.get")
 	assertChild(t, cached, request)
@@ -310,10 +313,16 @@ func TestAJobContinuesTheTraceThatDispatchedIt(t *testing.T) {
 
 		spans := exporter.GetSpans()
 		request := spanNamed(t, spans, "POST /reports")
-		insert := spanNamed(t, spans, "INSERT")
+		insert := spanNamed(t, spans, "INSERT apptest_jobs")
 		assertChild(t, insert, request)
 		if got := attr(insert, "db.system.name").AsString(); got != systems[t.Name()[strings.LastIndex(t.Name(), "/")+1:]] {
 			t.Errorf("db.system.name is %q", got)
+		}
+		if got := attr(insert, "db.operation.name").AsString(); got != "INSERT" {
+			t.Errorf("db.operation.name is %q, want INSERT", got)
+		}
+		if got := attr(insert, "db.collection.name").AsString(); got != "apptest_jobs" {
+			t.Errorf("db.collection.name is %q, want apptest_jobs", got)
 		}
 
 		var jobs []tracetest.SpanStub
@@ -321,7 +330,7 @@ func TestAJobContinuesTheTraceThatDispatchedIt(t *testing.T) {
 			switch {
 			case span.Name == "reports.build":
 				jobs = append(jobs, span)
-			case span.Name != "INSERT" && span.Name != "POST /reports":
+			case span.Name != "INSERT apptest_jobs" && span.Name != "POST /reports":
 				t.Errorf("the worker sent a span %q, want only the jobs' spans and the chain's insert", span.Name)
 			}
 		}
@@ -797,4 +806,60 @@ func TestAppContextAndTicksCarryTheTracer(t *testing.T) {
 	spans := exporter.GetSpans()
 	spanNamed(t, spans, "direct.work")
 	spanNamed(t, spans, "flush-counts.run")
+}
+
+func TestDatabaseSpansIncludeTableNames(t *testing.T) {
+	cfg := laraveltest.Config()
+	cfg.Database.URL = "sqlite://" + filepath.Join(t.TempDir(), "database.sqlite")
+	options := laravel.Options{
+		Config:  cfg,
+		Drivers: databaseDrivers,
+		Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
+			route.Get("/orders", func(r *web.Request) *web.Response {
+				d := db.From(r)
+				if _, err := d.Exec(r, `create table "orders" ("id" integer primary key, "status" text)`); err != nil {
+					return web.Fail(err)
+				}
+				if _, err := d.Exec(r, `insert into "orders" ("id", "status") values (?, ?)`, 1, "pending"); err != nil {
+					return web.Fail(err)
+				}
+				var status string
+				if err := d.SelectOne(r, &status, `select "status" from "orders" where "id" = ?`, 1); err != nil {
+					return web.Fail(err)
+				}
+				if _, err := d.Exec(r, `update "orders" set "status" = ? where "id" = ?`, "paid", 1); err != nil {
+					return web.Fail(err)
+				}
+				if _, err := d.Exec(r, `delete from "orders" where "id" = ?`, 1); err != nil {
+					return web.Fail(err)
+				}
+				return web.NoContent()
+			})
+		}},
+	}
+	exporter := traced(&options)
+	client := laraveltest.New(t, options)
+
+	client.Get("/orders").AssertNoContent()
+
+	spans := exporter.GetSpans()
+	for _, want := range []struct {
+		spanName string
+		op       string
+		table    string
+	}{
+		{"CREATE orders", "CREATE", "orders"},
+		{"INSERT orders", "INSERT", "orders"},
+		{"SELECT orders", "SELECT", "orders"},
+		{"UPDATE orders", "UPDATE", "orders"},
+		{"DELETE orders", "DELETE", "orders"},
+	} {
+		span := spanNamed(t, spans, want.spanName)
+		if got := attr(span, "db.operation.name").AsString(); got != want.op {
+			t.Errorf("%s: db.operation.name = %q, want %q", want.spanName, got, want.op)
+		}
+		if got := attr(span, "db.collection.name").AsString(); got != want.table {
+			t.Errorf("%s: db.collection.name = %q, want %q", want.spanName, got, want.table)
+		}
+	}
 }
