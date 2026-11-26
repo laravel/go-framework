@@ -8,9 +8,9 @@ import (
 	"time"
 )
 
-// Lock returns the named lock, which is held for ttl once it's taken. A
-// lock lets one process claim work that others must not do at the same
-// time. Lock panics when ttl isn't positive.
+// Lock creates a named [AtomicLock] with a random owner token that stays held
+// for ttl once acquired. Use locks to ensure only one process runs a critical
+// section at a time. Lock panics if ttl is not positive.
 func (c *Cache) Lock(name string, ttl time.Duration) *AtomicLock {
 	if ttl <= 0 {
 		panic(fmt.Sprintf("cache: the lock %s needs a positive lifetime, but it was given %s", name, ttl))
@@ -19,16 +19,17 @@ func (c *Cache) Lock(name string, ttl time.Duration) *AtomicLock {
 	return &AtomicLock{cache: c, name: name, owner: rand.Text(), ttl: ttl}
 }
 
-// RestoreLock returns the named lock as owner holds it, so a process other
-// than the one that took the lock can release it. Owner comes from
-// [AtomicLock.Owner].
+// RestoreLock reconstructs a named [AtomicLock] with an existing owner token
+// from [AtomicLock.Owner] so a different process or job can refresh or release
+// the lock.
 func (c *Cache) RestoreLock(name, owner string) *AtomicLock {
 	return &AtomicLock{cache: c, name: name, owner: owner}
 }
 
-// An AtomicLock is a lock in a cache's store, from [Lock]. Every process that uses a database
-// or Redis store shares its locks. A memory store's locks cover one
-// process, and a discard store's locks exclude nothing.
+// AtomicLock coordinates mutually exclusive access to a named resource using a
+// [Cache] store. Locks on [DatabaseStore] and Redis stores are shared across
+// processes, [MemoryStore] locks apply within a single process, and
+// [DiscardStore] locks do not block callers.
 type AtomicLock struct {
 	cache *Cache
 	name  string
@@ -36,14 +37,19 @@ type AtomicLock struct {
 	ttl   time.Duration
 }
 
-// Owner returns the token that identifies this holder of the lock.
+// Owner returns the opaque token identifying this lock holder. Pass it to
+// [Cache.RestoreLock] when another process needs to release or refresh the
+// lock.
 func (l *AtomicLock) Owner() string {
 	return l.owner
 }
 
-// Acquire takes the lock, unless someone else holds it, and reports
-// whether it took it. Release a lock you take: it otherwise stays held
-// until its lifetime runs out.
+// Acquire attempts to take the lock immediately and reports whether it
+// succeeded. Always pair a successful Acquire with [AtomicLock.Release] so the
+// lock does not stay held until its TTL expires.
+//
+// Acquire returns an error on a restored lock from [Cache.RestoreLock] because
+// restored locks have no TTL.
 func (l *AtomicLock) Acquire(ctx context.Context) (bool, error) {
 	if l.ttl <= 0 {
 		return false, fmt.Errorf("cache: the lock %s was restored, so it has no lifetime to be acquired for", l.name)
@@ -52,9 +58,9 @@ func (l *AtomicLock) Acquire(ctx context.Context) (bool, error) {
 	return l.cache.store.AcquireLock(ctx, l.cache.prefix+l.name, l.owner, l.ttl)
 }
 
-// Block waits up to wait for the lock, and takes it. When the lock isn't
-// free in time, Block returns a [*LockTimeoutError], which responds with a
-// 423.
+// Block polls for the lock until it is acquired, wait elapses, or ctx is
+// canceled. If wait elapses without acquiring the lock, Block returns a
+// [*LockTimeoutError], which maps to HTTP 423 Locked.
 func (l *AtomicLock) Block(ctx context.Context, wait time.Duration) error {
 	deadline := time.Now().Add(wait)
 	for {
@@ -76,32 +82,31 @@ func (l *AtomicLock) Block(ctx context.Context, wait time.Duration) error {
 	}
 }
 
-// Refresh extends the lock by its lifetime from now, for work that takes a
-// short lock and keeps it while it makes progress. It reports false when
-// someone else holds the lock. A lock that expired, and that nobody else
-// took meanwhile, is taken again and reports true, so check the result
-// before each step that the lock protects:
+// Refresh extends the lock's expiration to its original TTL from now while
+// this owner holds it, returning false if another owner holds the lock. If the
+// lock expired and nobody else claimed it, Refresh reacquires it and returns
+// true. Check the boolean result before each protected step:
 //
 //	for _, month := range months {
 //		if ok, err := lock.Refresh(ctx); err != nil || !ok {
 //			return err
 //		}
-//		// Generate the month's report...
+//		// Generate the month's report.
 //	}
 //
-// A restored lock has no lifetime, so Refresh fails for it, as
-// [AtomicLock.Acquire] does. Refresh a restored lock with
-// [AtomicLock.RefreshFor].
+// Refresh returns an error on a restored lock because it has no TTL; call
+// [AtomicLock.RefreshFor] instead.
 func (l *AtomicLock) Refresh(ctx context.Context) (bool, error) {
 	return l.Acquire(ctx)
 }
 
-// RefreshFor extends the lock to ttl from now, as [AtomicLock.Refresh]
-// extends it by its own lifetime. A restored lock refreshes with it:
+// RefreshFor extends the lock's expiration to ttl from now while this owner
+// holds it, returning false if another owner holds the lock. Use RefreshFor to
+// extend a restored lock:
 //
 //	refreshed, err := cache.RestoreLock(ctx, "processing", owner).RefreshFor(ctx, time.Minute)
 //
-// RefreshFor panics when ttl isn't positive, as [Cache.Lock] does.
+// RefreshFor panics if ttl is not positive.
 func (l *AtomicLock) RefreshFor(ctx context.Context, ttl time.Duration) (bool, error) {
 	if ttl <= 0 {
 		panic(fmt.Sprintf("cache: the lock %s needs a positive lifetime, but it was given %s", l.name, ttl))
@@ -110,44 +115,46 @@ func (l *AtomicLock) RefreshFor(ctx context.Context, ttl time.Duration) (bool, e
 	return l.cache.store.AcquireLock(ctx, l.cache.prefix+l.name, l.owner, ttl)
 }
 
-// IsLocked reports whether anyone holds the lock.
+// IsLocked reports whether any owner currently holds the lock.
 func (l *AtomicLock) IsLocked(ctx context.Context) (bool, error) {
 	owner, err := l.cache.store.LockOwner(ctx, l.cache.prefix+l.name)
 
 	return owner != "", err
 }
 
-// IsOwned reports whether this owner holds the lock.
+// IsOwned reports whether this lock's owner token currently holds the lock.
 func (l *AtomicLock) IsOwned(ctx context.Context) (bool, error) {
 	owner, err := l.cache.store.LockOwner(ctx, l.cache.prefix+l.name)
 
 	return owner != "" && owner == l.owner, err
 }
 
-// Release releases the lock when this owner holds it, and reports whether
-// it did. It ignores ctx's cancellation, so a deferred Release still
-// releases the lock after the client disconnects.
+// Release frees the lock if this owner still holds it and reports whether it
+// was released. Release detaches from ctx cancellation so a deferred release
+// still runs if a client disconnects.
 func (l *AtomicLock) Release(ctx context.Context) (bool, error) {
 	return l.cache.store.ReleaseLock(context.WithoutCancel(ctx), l.cache.prefix+l.name, l.owner)
 }
 
-// ForceRelease releases the lock, whoever holds it. Like [AtomicLock.Release],
-// it ignores ctx's cancellation.
+// ForceRelease deletes the lock regardless of who holds it. Like
+// [AtomicLock.Release], it detaches from ctx cancellation.
 func (l *AtomicLock) ForceRelease(ctx context.Context) error {
 	_, err := l.cache.store.ReleaseLock(context.WithoutCancel(ctx), l.cache.prefix+l.name, "")
 
 	return err
 }
 
-// LockTimeoutError is the error of a [AtomicLock.Block] that gave up waiting. It
-// responds with a 423.
+// LockTimeoutError is returned by [AtomicLock.Block] when the lock cannot be
+// acquired before the wait duration expires. It reports HTTP status 423 Locked.
 type LockTimeoutError struct {
+	// Name is the lock name that could not be acquired.
 	Name string
 }
 
+// Error returns a message naming the lock that timed out.
 func (e *LockTimeoutError) Error() string {
 	return "cache: the lock " + e.Name + " is held by someone else"
 }
 
-// StatusCode returns 423.
+// StatusCode returns [http.StatusLocked] (423).
 func (e *LockTimeoutError) StatusCode() int { return http.StatusLocked }

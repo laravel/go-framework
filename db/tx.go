@@ -14,10 +14,10 @@ import (
 	"go.laravel.com/internal/scope"
 )
 
-// Transaction runs fn in a transaction on ctx's connection, and gives fn
-// a context that's in the transaction. Everything that runs with that
-// context joins the transaction: queries, model writes and their hooks,
-// factories, ListenAtDispatch listeners, and the functions it calls:
+// Transaction executes fn inside a database transaction on ctx's connection,
+// passing fn a context bound to that transaction. Queries, model writes, hooks,
+// factories, and synchronous event listeners using that context all join the
+// transaction:
 //
 //	err := db.Transaction(r, func(ctx context.Context) error {
 //		if err := model.Create(ctx, &order); err != nil {
@@ -27,21 +27,21 @@ import (
 //		return orders.ReserveStock(ctx, order)
 //	})
 //
-// It commits when fn returns nil, and rolls back when fn returns an error
-// or panics. Inside another transaction, Transaction is a savepoint: when
-// fn fails, only its writes roll back, and the outer transaction carries
-// on.
+// Transaction commits when fn returns nil, and rolls back when fn returns an
+// error or panics (re-panicking after rollback). Inside an existing
+// transaction, Transaction creates a savepoint so a failure in fn rolls back
+// only its own writes and lets the outer transaction continue.
 //
-// Work that outlives fn, such as a goroutine it starts, mustn't use its
-// context once Transaction returns: its queries fail with
-// [ErrTransactionEnded]. Give such work [Outside], or hold it with
-// [AfterCommit].
+// Work that outlives fn, such as a goroutine started inside fn, must not use
+// the transaction context after Transaction returns because queries on an ended
+// transaction fail with [ErrTransactionEnded]. Pass [Outside] for work that
+// must run independently, or schedule post-commit work with [AfterCommit].
 //
-// When work that [AfterCommit] held fails after the commit, such as an
-// event's listener or a queued job's push, the data stays committed, so
-// Transaction returns nil. It reports the failure as an [*AfterCommitError]
-// to the application's report hook, as laravel.Report does, or logs it
-// when ctx carries no application.
+// If a callback registered with [AfterCommit] fails after the commit succeeds,
+// Transaction still returns nil because the database changes are already
+// committed. It reports the failure as an [*AfterCommitError] to the
+// application's error reporter, or logs it when ctx carries no application.
+// Transaction panics if ctx carries no database connection.
 func Transaction(ctx context.Context, fn func(ctx context.Context) error) error {
 	return connection(ctx, "db.Transaction").transaction(ctx, func(tx *DB) error {
 		return fn(tx.Context(ctx))
@@ -94,16 +94,17 @@ func (d *DB) report(ctx context.Context, err error) {
 	cmp.Or(d.logger, slog.Default()).ErrorContext(ctx, err.Error())
 }
 
-// TransactionWithAttempts runs fn as [Transaction] does, and runs it again
-// when the database cancels it to break a deadlock or a lock wait, up to
-// attempts times in all. Other errors don't retry. Keep work that can't run
-// twice, such as sending an email, out of fn, or hold it with
-// [AfterCommit]: a failed attempt discards it, and once the transaction
-// commits, an error from the held work doesn't retry.
+// TransactionWithAttempts runs fn in a transaction like [Transaction] and
+// retries it up to attempts times when the database returns a [Deadlock] or
+// [LockTimeout] failure. Other errors and canceled contexts are not retried.
+// Keep side effects that cannot safely repeat, such as sending emails, out of
+// fn or defer them with [AfterCommit], which discards callbacks from failed
+// attempts and does not retry after commit.
 //
-// Inside another transaction, fn runs once, as a savepoint, and a deadlock
-// returns to the outer transaction: MySQL rolls back the whole transaction
-// on a deadlock, so only the outermost one can run again.
+// Inside an existing transaction, fn runs once as a savepoint so any deadlock
+// propagates to the outermost transaction, because MySQL rolls back the entire
+// transaction on a deadlock. TransactionWithAttempts panics if ctx carries no
+// database connection.
 func TransactionWithAttempts(ctx context.Context, attempts int, fn func(ctx context.Context) error) error {
 	conn := connection(ctx, "db.TransactionWithAttempts")
 	if conn.tx != nil {
@@ -123,9 +124,10 @@ func TransactionWithAttempts(ctx context.Context, attempts int, fn func(ctx cont
 	return err
 }
 
-// Begin starts a transaction for code that holds a *DB and commits or
-// rolls back itself. Most code should use [Transaction], which does both.
-// On a transaction, Begin starts a savepoint.
+// Begin starts a transaction on d for callers that manage [DB.Commit] and
+// [DB.Rollback] manually. Most application code should use [Transaction],
+// which handles committing and rolling back on errors or panics. Calling Begin
+// on an active transaction starts a savepoint.
 func (d *DB) Begin(ctx context.Context) (*DB, error) {
 	if err := d.usable(); err != nil {
 		return nil, err
@@ -200,10 +202,9 @@ func (d *DB) child(t transaction) *DB {
 	return &DB{database: d.database, tx: &t}
 }
 
-// ErrTransactionEnded is the error of a query on a transaction that has
-// committed or rolled back. The work that ran the query outlived the
-// transaction, such as a goroutine started inside [Transaction] that kept
-// its context.
+// ErrTransactionEnded is returned when a query runs on a transaction that has
+// already committed or rolled back, typically because a goroutine outlived a
+// [Transaction] callback while retaining its context.
 var ErrTransactionEnded = errors.New("db: the query ran on a transaction that has ended, so the work that ran it outlived the transaction: give work that outlives a transaction db.Outside(ctx), or run it after the commit with db.AfterCommit")
 
 // usable returns the error that every query on d fails with, if any.
@@ -218,11 +219,12 @@ func (d *DB) usable() error {
 	return nil
 }
 
-// Commit commits a transaction from [DB.Begin], or releases a savepoint.
-// Once the outermost transaction commits, Commit runs the work that
-// [AfterCommit] holds, and returns its error as an [*AfterCommitError].
-// The transaction ends either way, so its later queries fail with
-// [ErrTransactionEnded].
+// Commit commits a transaction started with [DB.Begin], or releases a
+// savepoint. When the outermost transaction commits, Commit runs any callbacks
+// registered with [AfterCommit] in registration order and returns the first
+// failure wrapped in an [*AfterCommitError]. Calling Commit on a connection
+// pool or an already-ended transaction returns an error. Once Commit finishes,
+// any further queries on d fail with [ErrTransactionEnded].
 func (d *DB) Commit(ctx context.Context) error {
 	if d.tx == nil {
 		return errors.New("db: Commit needs a transaction, but this DB is a connection pool")
@@ -251,8 +253,10 @@ func (d *DB) Commit(ctx context.Context) error {
 	return d.tx.frame.commit()
 }
 
-// Rollback rolls back a transaction from [DB.Begin], or the writes since a
-// savepoint began. Rolling back a transaction that has ended does nothing.
+// Rollback rolls back a transaction started with [DB.Begin], or rolls back
+// writes made since a savepoint began, discarding any [AfterCommit] callbacks
+// registered at that level. Calling Rollback on an already-ended transaction is
+// a no-op; calling it on a connection pool returns an error.
 func (d *DB) Rollback(ctx context.Context) error {
 	if d.tx == nil {
 		return errors.New("db: Rollback needs a transaction, but this DB is a connection pool")
@@ -311,8 +315,9 @@ func (d *DB) guard(ctx context.Context) {
 	}
 }
 
-// AfterCommit runs fn once the transaction that ctx is in commits, such as
-// to send an email only for an order that was saved:
+// AfterCommit registers fn to run once ctx's outermost transaction commits, so
+// side effects such as sending emails happen only after the database write is
+// durable:
 //
 //	err := db.Transaction(r, func(ctx context.Context) error {
 //		if err := model.Create(ctx, &order); err != nil {
@@ -324,16 +329,16 @@ func (d *DB) guard(ctx context.Context) {
 //		})
 //	})
 //
-// Inside a savepoint, fn waits for the outermost transaction, and a
-// rollback of the savepoint or the transaction discards it. Outside a
-// transaction, AfterCommit runs fn at once and returns its error. Held
-// functions run in the order they were registered, once the commit has
-// succeeded, with ctx outside the transaction, as [Outside] returns it. The
-// first one to fail stops the rest. [Transaction] reports its error in an
-// [*AfterCommitError] and returns nil, since the data is committed, and
-// [DB.Commit] returns it.
+// Inside a savepoint, fn waits for the outermost transaction to commit, and
+// rolling back either the savepoint or the outer transaction discards it.
+// Outside a transaction, AfterCommit invokes fn immediately and returns its
+// error. Registered callbacks run in registration order with ctx bound outside
+// the transaction (see [Outside]), stopping at the first error. [Transaction]
+// reports that error as an [*AfterCommitError] and returns nil, whereas
+// [DB.Commit] returns it directly.
 //
-// AfterCommit fails in a transaction that has rolled back.
+// AfterCommit returns an error if called on a transaction that has already
+// rolled back.
 func AfterCommit(ctx context.Context, fn func(ctx context.Context) error) error {
 	ctx, conn := Outside(ctx), inside(ctx)
 	if conn == nil || conn.tx == nil {
@@ -347,13 +352,12 @@ func AfterCommit(ctx context.Context, fn func(ctx context.Context) error) error 
 	return fn(ctx)
 }
 
-// AsCommitted returns a copy of the transaction for which [AfterCommit]
-// doesn't wait: it runs functions at once, and those registered in a
-// savepoint that the copy begins run when the savepoint is released. The
-// copy is for a transaction that a test rolls back, so that the code under
-// test, which runs in savepoints of it, sees its own commits.
-// laraveltest.RefreshDatabase gives the application its test transaction
-// this way, and [Outside] leaves code in it.
+// AsCommitted returns a shallow copy of the transaction d where [AfterCommit]
+// callbacks run immediately instead of waiting for d to commit, and callbacks
+// registered inside nested savepoints run when their savepoint is released.
+// Test harnesses such as laraveltest.RefreshDatabase use AsCommitted so code
+// under test sees its own post-commit hooks while running inside a test
+// transaction that rolls back at the end of the test.
 func (d *DB) AsCommitted() *DB {
 	committed := *d.tx
 	committed.frame = nil
@@ -362,18 +366,22 @@ func (d *DB) AsCommitted() *DB {
 	return &DB{database: d.database, tx: &committed}
 }
 
-// An AfterCommitError is the error of a function that [AfterCommit]
-// held until a commit. The transaction's data is committed, so running the
-// transaction again would write it twice. [Transaction] reports it, and
-// [DB.Commit] returns it.
+// AfterCommitError wraps an error returned by an [AfterCommit] callback after
+// the database transaction has already committed. Because the writes are
+// durable, callers must not retry the transaction. [Transaction] reports this
+// error to the application's error reporter, and [DB.Commit] returns it.
 type AfterCommitError struct {
+	// Err is the error returned by the failing callback.
 	Err error
 }
 
+// Error returns a message indicating that the transaction committed before the
+// callback failed.
 func (e *AfterCommitError) Error() string {
 	return "db: the transaction committed, but work that waited for the commit failed: " + e.Err.Error()
 }
 
+// Unwrap returns the underlying callback error.
 func (e *AfterCommitError) Unwrap() error {
 	return e.Err
 }

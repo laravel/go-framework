@@ -7,9 +7,8 @@ import (
 	"strings"
 )
 
-// Proxy returns a response that passes another service's response on to
-// the client as it arrives, with its status, headers, and body, such as a
-// file that a storage API serves, read with httpclient's Stream:
+// Proxy streams an upstream [*http.Response] directly to the client with its
+// status code, headers, and body:
 //
 //	res, err := httpclient.EnsureSuccessful().Stream(r, http.MethodGet, "https://files.example.com/reports/42.pdf")
 //	if err != nil {
@@ -18,12 +17,11 @@ import (
 //
 //	return web.Proxy(res)
 //
-// The body is sent as it's read, so it needn't fit in memory, and it is
-// closed once it's sent or the client leaves. Proxy leaves out the headers
-// that describe one connection, such as Connection and Transfer-Encoding,
-// and Set-Cookie, which would set the other service's cookies on the
-// application's domain. Change the response's status and headers as for
-// any other, such as to name a download.
+// The upstream body is streamed without buffering the full payload in memory
+// and is closed when streaming finishes or the client disconnects. Proxy
+// strips hop-by-hop headers (such as Connection and Transfer-Encoding) and
+// Set-Cookie so upstream cookies cannot be set on your domain. You can chain
+// status or header changes on the returned [*Response] before returning it.
 func Proxy(res *http.Response) *Response {
 	out := Stream(func(w io.Writer) error {
 		defer res.Body.Close()

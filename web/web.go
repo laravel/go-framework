@@ -1,8 +1,8 @@
-// Package web holds the types every part of the HTTP layer shares: the
-// request, the response, handlers, middleware, and errors.
+// Package web provides the core HTTP types shared across Laravel: [Request],
+// [Response], [Handler], [Middleware], [Kernel], and [Error].
 //
-// A handler takes a request and returns a response. [Fail] turns an error
-// into its response:
+// A [Handler] receives a [*Request] and returns a [*Response]. Pass errors to
+// [Fail] to render the appropriate HTTP error response:
 //
 //	func Show(r *web.Request) *web.Response {
 //		user, err := find(r, r.PathValue("user"))
@@ -13,12 +13,11 @@
 //		return web.JSON(user)
 //	}
 //
-// A [Request] embeds the standard *http.Request, so its headers and URL are
-// the ones every Go library expects. A Request is also the request's
-// context.Context, so a handler passes r to the code it calls, as Show passes
-// it to find. A [Response] is a value until the kernel writes it, so
-// middleware can change its status, headers, and cookies after the handler
-// returns.
+// [Request] embeds [*http.Request] and implements [context.Context], so you
+// can pass r directly to database queries, HTTP clients, and other
+// context-aware calls. [Response] is a mutable value until the [Kernel] writes
+// it, allowing middleware to inspect or modify its status, headers, and
+// cookies after the handler returns.
 package web
 
 import (
@@ -35,30 +34,30 @@ import (
 	"go.laravel.com/internal/symbol"
 )
 
-// A Handler responds to a request. To respond with an error, return
-// [Fail]: see [Error] for how the status is chosen.
+// Handler processes an HTTP request and returns a [*Response]. Return [Fail]
+// or [Abort] to respond with an error; see [Error] for status code resolution.
 type Handler func(r *Request) *Response
 
-// Next calls the rest of the middleware and the handler. It returns a
-// response even when the handler fails, because the error has been turned
-// into its response by then.
+// Next invokes the next middleware or the route's [Handler]. It always returns
+// a finished [*Response], because handler errors and panics are already
+// rendered into error responses before Next returns.
 type Next func(r *Request) *Response
 
-// Middleware runs around a handler. It can respond without calling next,
-// change the request it passes on, and change the response that comes back.
+// Middleware wraps a [Handler] to inspect or modify requests and responses, or
+// short-circuit execution without calling next.
 type Middleware interface {
 	Handle(r *Request, next Next) *Response
 }
 
-// MiddlewareFunc makes a function a [Middleware].
+// MiddlewareFunc adapts a plain function into a [Middleware].
 type MiddlewareFunc func(r *Request, next Next) *Response
 
+// Handle calls f(r, next).
 func (f MiddlewareFunc) Handle(r *Request, next Next) *Response {
 	return f(r, next)
 }
 
-// Through returns h wrapped in the given middleware. The first runs
-// outermost.
+// Through wraps h in middleware, with the first element running outermost.
 func (h Handler) Through(middleware ...Middleware) Handler {
 	for _, m := range slices.Backward(middleware) {
 		inner := h
@@ -70,9 +69,9 @@ func (h Handler) Through(middleware ...Middleware) Handler {
 	return h
 }
 
-// Respond runs h and returns its finished response. A [Fail] response or a
-// panic becomes the error's response, and is reported when it is a server
-// error. A nil response is a 204.
+// Respond executes h and returns its finished [*Response]. Any [Fail] response
+// or panic is rendered as an error response and reported when it is a server
+// error. A nil return value becomes a 204 No Content response.
 func (h Handler) Respond(r *Request) (res *Response) {
 	defer func() {
 		if value := recover(); value != nil {
@@ -101,15 +100,13 @@ func (h Handler) Respond(r *Request) (res *Response) {
 	return res
 }
 
-// Within returns h, answering with a 503 for cause when h takes longer than
-// timeout, or is still running at the server's shutdown deadline. The
-// request's context is canceled with cause at the deadline. The router runs
-// each route this way.
+// Within returns a [Handler] that cancels the request context with cause and
+// responds with 503 Service Unavailable if h exceeds timeout or is still
+// running at the server's shutdown deadline.
 //
-// h runs on its own copy of the request's state, which becomes the
-// request's when h answers. A handler that outlives the deadline keeps its
-// copy, so it can't change the session, input, or cookies of the request
-// that answers with the 503.
+// Within executes h against an isolated copy of the request state and commits
+// that state back only if h finishes in time. A handler that outlives the
+// deadline cannot mutate the session, input, or cookies of the 503 response.
 func (h Handler) Within(timeout time.Duration, cause error) Handler {
 	return func(r *Request) *Response {
 		// The context stays live after an answer in time, since a streamed
@@ -141,7 +138,8 @@ func (h Handler) Within(timeout time.Duration, cause error) Handler {
 	}
 }
 
-// A Stack is an ordered list of middleware.
+// Stack is an ordered list of [Middleware], executed from index 0 (outermost)
+// toward the handler.
 type Stack []Middleware
 
 // Append adds middleware to the end of the stack, closest to the handler.
@@ -149,23 +147,23 @@ func (s *Stack) Append(middleware ...Middleware) {
 	*s = append(*s, middleware...)
 }
 
-// Prepend adds middleware to the start of the stack, furthest from the
+// Prepend adds middleware to the beginning of the stack, outermost from the
 // handler.
 func (s *Stack) Prepend(middleware ...Middleware) {
 	*s = append(slices.Clone(middleware), *s...)
 }
 
-// Remove takes every middleware of the same type as one of the given out of
-// the stack. The values' fields don't matter, so middleware.TrimStrings{}
-// removes a TrimStrings with any settings.
+// Remove deletes every middleware from the stack matching the concrete type of
+// any entry in middleware. Struct field values are ignored, so passing
+// middleware.TrimStrings{} removes any TrimStrings regardless of its settings.
 func (s *Stack) Remove(middleware ...Middleware) {
 	*s = slices.DeleteFunc(*s, func(m Middleware) bool {
 		return slices.ContainsFunc(middleware, func(other Middleware) bool { return sameType(m, other) })
 	})
 }
 
-// Replace swaps the middleware of the same type as m for m, keeping its
-// place. It reports whether the stack had one.
+// Replace swaps every middleware in the stack matching m's concrete type with
+// m in place, and reports whether any entry was replaced.
 func (s *Stack) Replace(m Middleware) bool {
 	replaced := false
 	for i, current := range *s {
@@ -178,10 +176,8 @@ func (s *Stack) Replace(m Middleware) bool {
 	return replaced
 }
 
-// Names returns the full names of the stack's middleware in the order they
-// run, such as go.laravel.com/middleware.ValidateCSRFToken: each one's
-// type, or the function it was made from with [MiddlewareFunc] or
-// [WrapMiddleware].
+// Names returns the qualified type or function name of each middleware in s in
+// execution order, such as "go.laravel.com/middleware.ValidateCSRFToken".
 func (s Stack) Names() []string {
 	var names []string
 	for _, m := range s {

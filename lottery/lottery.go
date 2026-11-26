@@ -1,12 +1,15 @@
-// Package lottery runs code on a share of the times it's reached, such as
-// logging extra detail for 1 request in 100, with odds that a test can
-// decide:
+// Package lottery runs probabilistic operations according to configured odds,
+// such as sampling 1 in 100 requests for extra logging or pruning expired
+// sessions on a fraction of requests.
+//
+// Create odds with [Odds] and evaluate them with [Lottery.Draw]:
 //
 //	if lottery.Odds(1, 20).Draw(r) {
 //		// Ask this visitor for feedback...
 //	}
 //
-// Laravel draws one itself to clean up expired sessions.
+// In tests, supply a [Results] function such as [AlwaysWin], [AlwaysLose], or
+// [Fix] via laravel.Options.Lottery to make draws deterministic.
 package lottery
 
 import (
@@ -17,21 +20,24 @@ import (
 	"go.laravel.com/internal/scope"
 )
 
-// A Lottery is odds of winning a draw, such as 2 in 100. Odds of no wins,
-// or out of none, never win, and odds whose wins are at least their total
-// always do.
+// Lottery represents the probability of winning a draw, expressed as wins out
+// of outOf chances (for example, 2 in 100). When wins is zero or negative, or
+// outOf is zero or negative, draws never win. When wins is greater than or
+// equal to outOf and outOf is positive, draws always win.
 type Lottery struct {
 	wins, outOf int
 }
 
-// Odds returns odds of wins in outOf.
+// Odds returns a [Lottery] that wins wins times out of outOf draws.
 func Odds(wins, outOf int) Lottery {
 	return Lottery{wins: wins, outOf: outOf}
 }
 
-// Draw reports whether this draw wins. In an application whose
-// laravel.Options.Lottery decides the results, as a test's may, the
-// Results decides it. Otherwise it's chance.
+// Draw evaluates the lottery and reports whether this draw wins. If the
+// application in ctx configures a [Results] override via
+// laravel.Options.Lottery and that function decides the outcome, Draw returns
+// its decision. Otherwise, Draw picks an outcome at random using the configured
+// odds.
 func (l Lottery) Draw(ctx context.Context) bool {
 	if app, ok := scope.Find[interface{ Lottery() Results }](ctx); ok {
 		if results := app.Lottery(); results != nil {
@@ -44,21 +50,24 @@ func (l Lottery) Draw(ctx context.Context) bool {
 	return l.outOf > 0 && rand.IntN(l.outOf) < l.wins
 }
 
-// Results decides draws in place of chance, in tests: [AlwaysWin],
-// [AlwaysLose], or [Fix]. It returns the next draw's result, and false
-// when chance should decide the draw.
+// Results overrides random lottery draws in tests. Use [AlwaysWin],
+// [AlwaysLose], or [Fix] to construct one. Returning decided as false falls
+// back to random chance for that draw.
 type Results func() (won, decided bool)
 
-// AlwaysWin makes every draw win, whatever its odds.
+// AlwaysWin returns a [Results] outcome that causes every draw to win,
+// regardless of its odds.
 func AlwaysWin() (won, decided bool) { return true, true }
 
-// AlwaysLose makes every draw lose, whatever its odds.
+// AlwaysLose returns a [Results] outcome that causes every draw to lose,
+// regardless of its odds.
 func AlwaysLose() (won, decided bool) { return false, true }
 
-// Fix gives its results to the next draws in order, whichever code makes
-// them, and then leaves draws to chance:
+// Fix returns a [Results] function that yields the given outcomes in order for
+// subsequent draws across the application, then falls back to random chance
+// once the sequence is exhausted:
 //
-//	lottery.Fix(true, false) // The next draw wins, the one after loses.
+//	lottery.Fix(true, false) // The next draw wins, and the one after loses.
 func Fix(results ...bool) Results {
 	var mu sync.Mutex
 

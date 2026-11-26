@@ -13,13 +13,14 @@ import (
 	"go.laravel.com/queue"
 )
 
-// A PendingStart chooses where a run's jobs go and how it starts, before
-// its Start or StartOnce saves it. Its methods return a copy, so one may be
-// shared:
+// PendingStart configures queue placement, initial delay, attributes, and
+// purge behavior before starting a workflow run with [PendingStart.Start] or
+// [PendingStart.StartOnce]. Each builder method returns a modified copy so a
+// PendingStart can be shared safely:
 //
 //	id, err := workflow.OnConnection("redis").OnQueue("workflows").Delay(time.Hour).Start(ctx, workflows.OnboardUser{UserID: user.ID})
 //
-// The connection and queue apply for the run's whole life.
+// The chosen connection and queue apply to every advance of the run.
 type PendingStart struct {
 	connection string
 	queue      string
@@ -29,24 +30,27 @@ type PendingStart struct {
 	purge      bool
 }
 
-// OnConnection starts a run whose jobs go to the queue connection named
-// name.
+// OnConnection returns a [PendingStart] whose advance jobs use the queue
+// connection named name instead of the default connection.
 func OnConnection(name string) *PendingStart { return new(PendingStart).OnConnection(name) }
 
-// OnQueue starts a run whose jobs join the queue named name.
+// OnQueue returns a [PendingStart] whose advance jobs use the queue named
+// name.
 func OnQueue(name string) *PendingStart { return new(PendingStart).OnQueue(name) }
 
-// Delay starts a run that first advances after d.
+// Delay returns a [PendingStart] that delays the run's first advance by d.
 func Delay(d time.Duration) *PendingStart { return new(PendingStart).Delay(d) }
 
-// DelayUntil starts a run that first advances at t.
+// DelayUntil returns a [PendingStart] that schedules the run's first advance
+// at time t.
 func DelayUntil(t time.Time) *PendingStart { return new(PendingStart).DelayUntil(t) }
 
-// Attribute starts a run with a label, as [PendingStart.Attribute] does.
+// Attribute returns a [PendingStart] with the given initial label, as
+// [PendingStart.Attribute] does.
 func Attribute(name, value string) *PendingStart { return new(PendingStart).Attribute(name, value) }
 
-// PurgeWhenFinished starts a run whose data is deleted when it finishes,
-// as [PendingStart.PurgeWhenFinished] does.
+// PurgeWhenFinished returns a [PendingStart] that deletes the run's payload
+// data upon completion, as [PendingStart.PurgeWhenFinished] does.
 func PurgeWhenFinished() *PendingStart { return new(PendingStart).PurgeWhenFinished() }
 
 func (p *PendingStart) copy() *PendingStart {
@@ -56,8 +60,8 @@ func (p *PendingStart) copy() *PendingStart {
 	return &c
 }
 
-// OnConnection sends the run's jobs to the queue connection named name, in
-// place of the default connection.
+// OnConnection returns a copy of p whose advance jobs use the queue connection
+// named name instead of the default connection.
 func (p *PendingStart) OnConnection(name string) *PendingStart {
 	c := p.copy()
 	c.connection = name
@@ -65,8 +69,8 @@ func (p *PendingStart) OnConnection(name string) *PendingStart {
 	return c
 }
 
-// OnQueue sends the run's jobs to the queue named name, in place of the
-// queue that the workflow or the connection chooses.
+// OnQueue returns a copy of p whose advance jobs use the queue named name
+// instead of the workflow's or connection's default queue.
 func (p *PendingStart) OnQueue(name string) *PendingStart {
 	c := p.copy()
 	c.queue = name
@@ -74,7 +78,7 @@ func (p *PendingStart) OnQueue(name string) *PendingStart {
 	return c
 }
 
-// Delay makes the run first advance after d.
+// Delay returns a copy of p that delays the run's first advance by d.
 func (p *PendingStart) Delay(d time.Duration) *PendingStart {
 	c := p.copy()
 	c.delay, c.at = d, time.Time{}
@@ -82,7 +86,7 @@ func (p *PendingStart) Delay(d time.Duration) *PendingStart {
 	return c
 }
 
-// DelayUntil makes the run first advance at t.
+// DelayUntil returns a copy of p that schedules the run's first advance at t.
 func (p *PendingStart) DelayUntil(t time.Time) *PendingStart {
 	c := p.copy()
 	c.delay, c.at = 0, t
@@ -90,10 +94,10 @@ func (p *PendingStart) DelayUntil(t time.Time) *PendingStart {
 	return c
 }
 
-// Attribute labels the run, such as with its tenant, so
-// workflow:list --attribute tenant=acme finds it. The workflow may change
-// its labels with [Run.SetAttribute]. Keep values short and free of secrets,
-// since the run keeps them for its whole life.
+// Attribute returns a copy of p with the label name set to value so
+// workflow:list --attribute can find the run. Workflows can update labels
+// later with [Run.SetAttribute]. Keep attribute values short and free of
+// secrets because they persist for the lifetime of the run.
 func (p *PendingStart) Attribute(name, value string) *PendingStart {
 	c := p.copy()
 	if c.attributes == nil {
@@ -104,11 +108,11 @@ func (p *PendingStart) Attribute(name, value string) *PendingStart {
 	return c
 }
 
-// PurgeWhenFinished deletes the run's data when it completes, fails, or is
-// cancelled: its input and output, and its steps' outputs and errors. The
-// run keeps its ID, status, attributes, and its steps' names and times, so
-// workflow:list still shows it, but a failed run can't be retried. Use it
-// for a run that handles data you must not keep, such as bank details.
+// PurgeWhenFinished returns a copy of p that deletes the run's input, context,
+// output, and step outputs and errors once the run completes, fails, or is
+// cancelled. The run keeps its ID, status, attributes, and step names and
+// timestamps for auditing, but a purged failed run cannot be retried. Use it
+// for workflows handling sensitive data that must not remain in storage.
 func (p *PendingStart) PurgeWhenFinished() *PendingStart {
 	c := p.copy()
 	c.purge = true
@@ -116,16 +120,18 @@ func (p *PendingStart) PurgeWhenFinished() *PendingStart {
 	return c
 }
 
-// Start saves a run of workflow and queues its first advance, and returns
-// the run's ID, as [Start] does.
+// Start saves a new run of workflow, enqueues its first advance, and returns
+// its [RunID], as [Start] does. It panics if ctx does not carry an application
+// scope.
 func (p *PendingStart) Start(ctx context.Context, workflow any) (RunID, error) {
 	started, err := p.start(ctx, "", workflow)
 
 	return started.ID, err
 }
 
-// StartOnce starts a run of workflow unless an unfinished run holds key, as
-// [StartOnce] does.
+// StartOnce starts a run of workflow unless an unfinished run already holds
+// key, as [StartOnce] does. It returns an error if key is empty and panics if
+// ctx does not carry an application scope.
 func (p *PendingStart) StartOnce(ctx context.Context, key string, workflow any) (Started, error) {
 	if key == "" {
 		return Started{}, fmt.Errorf("workflow: StartOnce needs a key, such as expenses.42")
@@ -134,57 +140,57 @@ func (p *PendingStart) StartOnce(ctx context.Context, key string, workflow any) 
 	return p.start(ctx, key, workflow)
 }
 
-// Start saves a run of workflow, one of the application's workflows, and
-// queues its first advance, as dispatching a job does. It returns the run's
-// ID:
+// Start saves a new run of workflow, enqueues its first advance job, and
+// returns its [RunID]:
 //
 //	id, err := workflow.Start(r, workflows.OnboardUser{UserID: user.ID})
 //
-// The run captures ctx's context values, such as the active tenant, and
-// restores them on every advance. When ctx is in a transaction, the run
-// starts once the transaction commits, and not at all when it rolls back.
-// It panics when ctx doesn't carry the application.
+// The run captures context values from ctx (such as the active tenant) and
+// restores them on every advance. Inside a database transaction, the run
+// starts after the transaction commits and is discarded if it rolls back.
+// Start panics if ctx does not carry an application scope.
 func Start(ctx context.Context, workflow any) (RunID, error) {
 	return new(PendingStart).Start(ctx, workflow)
 }
 
 // StartOnce starts a run of workflow unless an unfinished run already holds
-// key, such as when a form is submitted twice. A run holds its key until it
-// completes, fails, or is cancelled:
+// key, preventing duplicate runs from double submissions. A run holds key
+// until it completes, fails, or is cancelled:
 //
 //	started, err := workflow.StartOnce(r, fmt.Sprintf("expenses.%d", id), workflows.ApproveExpense{ExpenseID: id})
 //	if started.Outcome == workflow.StartedExisting {
 //		// The expense is already waiting for approval...
 //	}
 //
-// When ctx is in a transaction, the run starts once the transaction
-// commits, unless an unfinished run holds the key by then, and StartOnce
-// returns [StartedOnCommit].
+// Inside a database transaction, StartOnce defers creation until commit and
+// returns [StartedOnCommit]. StartOnce panics if ctx does not carry an
+// application scope.
 func StartOnce(ctx context.Context, key string, workflow any) (Started, error) {
 	return new(PendingStart).StartOnce(ctx, key, workflow)
 }
 
-// Started is what a start did, and the ID of the run it's about.
+// Started reports the [RunID] and [StartOutcome] of a [StartOnce] call.
 type Started struct {
-	// ID is the new run's, the ID of the run that holds the key, or the ID
-	// of the run that starts when the transaction commits.
-	ID      RunID        `json:"id"`
+	// ID is the new run's ID, the existing run's ID holding the key, or the
+	// pending run's ID when deferred until transaction commit.
+	ID RunID `json:"id"`
+	// Outcome indicates whether the run was created, deduplicated, or deferred.
 	Outcome StartOutcome `json:"outcome"`
 }
 
-// A StartOutcome is what [StartOnce] did. Its value is its name, as in
-// existing, so logs and JSON show it by name.
+// StartOutcome describes what [StartOnce] did with a start request. Its string
+// values serialize directly to logs and JSON.
 type StartOutcome string
 
 const (
-	// StartedNew means the start saved a new run and queued its first
-	// advance.
+	// StartedNew indicates that a new run was saved and its first advance was
+	// enqueued.
 	StartedNew StartOutcome = "new"
-	// StartedExisting means an unfinished run already held the key, so the
-	// start saved nothing.
+	// StartedExisting indicates that an unfinished run already held the unique
+	// key, so no new run was created.
 	StartedExisting StartOutcome = "existing"
-	// StartedOnCommit means the start waits for ctx's transaction to
-	// commit.
+	// StartedOnCommit indicates that creation waits for the active database
+	// transaction on ctx to commit.
 	StartedOnCommit StartOutcome = "on_commit"
 )
 
@@ -269,9 +275,9 @@ func (w *Workflows) newRun(ctx context.Context, workflow any, p *PendingStart) (
 	}, nil
 }
 
-// Save saves a run of workflow without queueing its first advance, and
-// returns its ID, for a test that advances the run itself with
-// [Workflows.Advance], as workflowtest does.
+// Save stores a new run of workflow without enqueueing its first advance and
+// returns its [RunID]. Tests such as workflowtest use Save together with
+// [Workflows.Advance] to step through a run manually.
 func (w *Workflows) Save(ctx context.Context, workflow any) (RunID, error) {
 	run, err := w.newRun(ctx, workflow, new(PendingStart))
 	if err != nil {
@@ -284,22 +290,21 @@ func (w *Workflows) Save(ctx context.Context, workflow any) (RunID, error) {
 	return run.ID, nil
 }
 
-// Resume gives value to the runs that wait for token, with [Run.WaitFor] or
-// an [Inbox], and queues their next advance:
+// Resume delivers value to any runs waiting on token via [Run.WaitFor],
+// [Run.WaitWithin], or [Run.Inbox] and enqueues their next advance:
 //
 //	resumed, err := workflow.Resume(r, workflows.Decision(expenseID), workflows.Approved)
 //
-// The store adds the value to the token's list. When no run waits for the
-// token yet, the value stays in the list for the runs that wait later, so a
-// webhook that arrives before its run reaches the wait isn't lost, and
-// Resume returns [ResumeKept]. A run that has already taken its value, has
-// ended, or was cancelled no longer waits, so a second click of a link
-// returns ResumeKept too. When ctx is in a transaction, the resume happens
-// once the transaction commits, and Resume returns [ResumeOnCommit].
+// The store appends value to the token's list. If no run is waiting yet, the
+// value is retained for future waits so early webhooks are not lost, and
+// Resume returns [ResumeKept]. Duplicate resumes for runs that already took
+// their value or ended also return [ResumeKept]. Inside a database
+// transaction, Resume defers delivery until commit and returns
+// [ResumeOnCommit].
 //
-// A token is an identifier, not a secret: anyone who can reach the code that
-// calls Resume can resume the run, so protect that route with a policy or a
-// signed URL.
+// A token is an identifier, not a secret. Authorize the caller or use a signed
+// URL before calling Resume. Resume panics if ctx does not carry an
+// application scope.
 func Resume[T any](ctx context.Context, token Token[T], value T) (Resumed, error) {
 	encoded, err := json.Marshal(value)
 	if err != nil {
@@ -309,19 +314,19 @@ func Resume[T any](ctx context.Context, token Token[T], value T) (Resumed, error
 	return from(ctx, "workflow.Resume").resume(ctx, string(token), string(encoded))
 }
 
-// A Resumed is what [Resume] did with its value. Its value is its name, as
-// in kept, so logs and JSON show it by name.
+// Resumed reports the outcome of a [Resume] call. Its string values serialize
+// directly to logs and JSON.
 type Resumed string
 
 const (
-	// ResumeDelivered means a run waiting for the token took the value, and
-	// its next advance is queued.
+	// ResumeDelivered indicates that at least one waiting run received the
+	// value and its next advance was enqueued.
 	ResumeDelivered Resumed = "delivered"
-	// ResumeKept means no run waits for the token, so the store keeps the
-	// value for the first run that waits.
+	// ResumeKept indicates that no run was waiting, so the store kept the
+	// value for a future wait.
 	ResumeKept Resumed = "kept"
-	// ResumeOnCommit means the resume waits for ctx's transaction to
-	// commit.
+	// ResumeOnCommit indicates that delivery waits for the active database
+	// transaction on ctx to commit.
 	ResumeOnCommit Resumed = "on_commit"
 )
 
@@ -352,9 +357,9 @@ func (w *Workflows) resume(ctx context.Context, token, value string) (Resumed, e
 	return resumed, err
 }
 
-// Find returns the run with the ID, with its steps, and false when no run
-// has it. [RunInfo] encodes as JSON, so a handler may return it for a
-// progress page:
+// Find loads the [RunInfo] for run id along with its recorded steps, returning
+// false if no run matches id. [RunInfo] encodes directly to JSON for progress
+// endpoints:
 //
 //	run, found, err := workflow.Find(r, id)
 //	if err != nil {
@@ -365,6 +370,8 @@ func (w *Workflows) resume(ctx context.Context, token, value string) (Resumed, e
 //	}
 //
 //	return web.JSON(run)
+//
+// Find panics if ctx does not carry an application scope.
 func Find(ctx context.Context, id RunID) (RunInfo, bool, error) {
 	return from(ctx, "workflow.Find").find(ctx, id)
 }
@@ -382,10 +389,9 @@ func (w *Workflows) find(ctx context.Context, id RunID) (RunInfo, bool, error) {
 	return NewRunInfo(record, entries), true, nil
 }
 
-// WaitingFor returns the runs that wait for a value of token now, with a
-// wait or an inbox, in the order of their IDs, such as to check that the
-// signed-in user may decide on the expense a run is for before resuming it.
-// Runs that haven't reached their wait yet aren't among them.
+// WaitingFor returns the runs currently waiting on token via a wait or inbox,
+// ordered by [RunID]. Runs that have not yet reached their wait are not
+// included. WaitingFor panics if ctx does not carry an application scope.
 func WaitingFor[S ~string](ctx context.Context, token S) ([]RunInfo, error) {
 	w := from(ctx, "workflow.WaitingFor")
 	ids, err := w.store.Waiting(ctx, string(token))
@@ -406,15 +412,15 @@ func WaitingFor[S ~string](ctx context.Context, token S) ([]RunInfo, error) {
 	return runs, nil
 }
 
-// Cancel cancels a run, so nothing advances it again, and dispatches
-// [RunCancelled]. A step that is running finishes, but no step starts
-// after it. The reason, which may be empty, shows in workflow:show, in
-// [RunInfo], and in the event:
+// Cancel marks run id as [Cancelled] so it will not advance again, and
+// dispatches [RunCancelled]. Any step currently running finishes, but no later
+// step starts. The optional reason is stored on [RunInfo.Error] and included
+// in [RunCancelled]:
 //
 //	cancelled, err := workflow.Cancel(ctx, id, "the customer closed their account")
 //
-// It reports false when the run doesn't exist or has already completed,
-// failed, or been cancelled.
+// Cancel returns false if the run does not exist or has already ended. It
+// panics if ctx does not carry an application scope.
 func Cancel(ctx context.Context, id RunID, reason string) (bool, error) {
 	w := from(ctx, "workflow.Cancel")
 	cancelled, err := w.store.Cancel(ctx, id, reason, scope.Now(ctx))
@@ -430,31 +436,37 @@ func Cancel(ctx context.Context, id RunID, reason string) (bool, error) {
 	return true, nil
 }
 
-// A Recorder records the runs an application starts, in place of saving
-// and running them. workflowtest.Fake is one.
+// Recorder captures workflow starts in tests instead of persisting and
+// executing them, such as workflowtest.Fake.
 type Recorder interface {
-	// Records reports whether the recorder takes a run of workflow.
+	// Records reports whether this recorder should intercept starts of
+	// workflow.
 	Records(workflow any) bool
-	// Record records a start.
+	// Record stores a captured start.
 	Record(start Recorded)
 }
 
-// Recorded is a start that a [Recorder] recorded.
+// Recorded holds the metadata of a workflow start captured by a [Recorder].
 type Recorded struct {
-	// Workflow is the workflow value that was started.
-	Workflow   any
-	Name       string
+	// Workflow is the workflow struct value passed to [Start] or [StartOnce].
+	Workflow any
+	// Name is the workflow's registered name.
+	Name string
+	// Connection is the queue connection chosen for the run.
 	Connection string
-	Queue      string
+	// Queue is the queue name chosen for the run.
+	Queue string
+	// Attributes holds the initial labels set on the run.
 	Attributes map[string]string
-	// Unique is the key of StartOnce, or empty.
+	// Unique is the [StartOnce] deduplication key, or empty for [Start].
 	Unique string
+	// WakeAt is the scheduled time of the run's first advance.
 	WakeAt time.Time
 }
 
-// Fake makes r record the runs that the application starts, in place of
-// saving and running them, and reports false when it records with another
-// recorder already. workflowtest.New installs it.
+// Fake installs r to capture workflow starts instead of persisting and running
+// them. It returns false without making changes if a fake is already
+// installed.
 func (w *Workflows) Fake(r Recorder) bool {
 	return w.starts.Set(r)
 }

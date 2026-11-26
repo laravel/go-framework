@@ -17,56 +17,61 @@ import (
 )
 
 var (
-	// ErrInvalidSignature means a URL's signature is missing or doesn't
-	// match the URL.
+	// ErrInvalidSignature reports that a URL's signature is missing, malformed,
+	// or does not match the URL.
 	ErrInvalidSignature = errors.New("urls: invalid signature")
-	// ErrExpired means a signed URL is intact but past its expiry.
+	// ErrExpired reports that a signed URL has a valid signature but is past
+	// its expiration time.
 	ErrExpired = errors.New("urls: signed URL has expired")
 )
 
-// SignedRoute returns the URL to a named route with a signature, with the
-// route's parameters given as [Generator.Route] takes them:
+// SignedRoute builds a signed URL for the named route, accepting parameters
+// the same way as [Generator.Route]:
 //
 //	link, err := g.SignedRoute("unsubscribe", "user", user.ID)
 //
-// The ValidateSignature middleware rejects the URL once anything in it
-// changes. It fails as Route does, when a parameter is named signature or
-// expires, which a signed URL keeps for itself, and with
-// [crypt.ErrMissingKey] when there is no Key.
+// The [go.laravel.com/middleware.ValidateSignature] middleware rejects the URL
+// if any part of it changes. SignedRoute returns [crypt.ErrMissingKey] if
+// g.Key is empty, an error if any parameter is named "signature" or "expires",
+// or any error returned by [Generator.Route].
 func (g *Generator) SignedRoute(name string, params ...any) (string, error) {
 	return g.signedRoute(name, params, Params{})
 }
 
-// TemporarySignedRoute returns a signed URL that stops working after
-// lifetime:
+// TemporarySignedRoute builds a signed URL for the named route that expires
+// after lifetime:
 //
 //	link, err := g.TemporarySignedRoute("invitations.accept", 7*24*time.Hour, "event", event.ID)
+//
+// It returns the same errors as [Generator.SignedRoute].
 func (g *Generator) TemporarySignedRoute(name string, lifetime time.Duration, params ...any) (string, error) {
 	return g.TemporarySignedRouteUntil(name, g.time().Add(lifetime), params...)
 }
 
-// TemporarySignedRouteUntil returns a signed URL that stops working at
-// expires, such as when an invoice falls due:
+// TemporarySignedRouteUntil builds a signed URL for the named route that
+// expires at expires, such as when an invoice falls due:
 //
 //	link, err := g.TemporarySignedRouteUntil("invoices.pay", invoice.DueAt, "invoice", invoice.ID)
+//
+// It returns the same errors as [Generator.SignedRoute].
 func (g *Generator) TemporarySignedRouteUntil(name string, expires time.Time, params ...any) (string, error) {
 	return g.signedRoute(name, params, Params{"expires": expires.Unix()})
 }
 
-// TemporarySignedURL returns the URL to path, with query, signed so that it
-// stops working after lifetime. Give path escaped, as a request sends it:
+// TemporarySignedURL builds a signed URL for path and query that expires after
+// lifetime. Pass path already URL-escaped, as an incoming request sends it:
 //
 //	link, err := g.TemporarySignedURL("/downloads/report%201.pdf", time.Hour, nil)
 //
-// It fails when query has a signature or expires parameter, which a signed
-// URL keeps for itself, and with [crypt.ErrMissingKey] when there is no Key.
+// It returns [crypt.ErrMissingKey] if g.Key is empty, or an error if query
+// contains the reserved "signature" or "expires" keys.
 func (g *Generator) TemporarySignedURL(path string, lifetime time.Duration, query url.Values) (string, error) {
 	return g.TemporarySignedURLUntil(path, g.time().Add(lifetime), query)
 }
 
-// TemporarySignedURLUntil returns the URL to path, with query, signed so
-// that it stops working at expires, as [Generator.TemporarySignedURL]
-// does.
+// TemporarySignedURLUntil builds a signed URL for path and query that expires
+// at expires. See [Generator.TemporarySignedURL] for path escaping and error
+// conditions.
 func (g *Generator) TemporarySignedURLUntil(path string, expires time.Time, query url.Values) (string, error) {
 	if g.Key == "" {
 		return "", crypt.ErrMissingKey
@@ -127,11 +132,12 @@ func (g *Generator) sign(link string) string {
 	return link + separator + "signature=" + hex.EncodeToString(mac(g.Key, link))
 }
 
-// Verify checks the signature of the URL a request arrived with, its path
-// as sent and its raw query. It returns [ErrInvalidSignature] or [ErrExpired] when
-// the URL can't be trusted, and [crypt.ErrMissingKey] when there is no Key.
-// The query parameters named in ignore may have changed, as those in
-// g.Ignore may.
+// Verify checks the HMAC signature and optional expiration timestamp of link
+// using its escaped path and raw query string. Query parameters listed in
+// ignore or g.Ignore are excluded from signature verification. Verify returns
+// [crypt.ErrMissingKey] if g.Key is empty, [ErrInvalidSignature] if the
+// signature is missing or invalid, or [ErrExpired] if the signature is valid
+// but the URL has expired.
 func (g *Generator) Verify(link *url.URL, ignore ...string) error {
 	if g.Key == "" {
 		return crypt.ErrMissingKey

@@ -1,12 +1,15 @@
-// Package numeric holds [Decimal], an exact decimal number for prices,
-// balances, and other amounts that a float64 would round:
+// Package numeric provides [Decimal], an arbitrary-precision decimal type for
+// prices, balances, and other exact amounts where float64 rounding is
+// unacceptable.
+//
+// Construct values with [Parse], [MustParse], [FromInt], or [New]:
 //
 //	price, err := numeric.Parse("19.99")
 //	total := price.Mul(numeric.FromInt(3)) // 59.97
 //
-// A Decimal reads and writes NUMERIC and DECIMAL columns, decodes from form
-// fields and JSON, and encodes to JSON as a string, so a client keeps every
-// digit.
+// [Decimal] scans from and writes to SQL NUMERIC and DECIMAL columns, decodes
+// from form fields and JSON, and encodes to JSON as a string so clients retain
+// every digit.
 package numeric
 
 import (
@@ -19,16 +22,18 @@ import (
 	"strings"
 )
 
-// maxExponent is the largest exponent that [Parse] reads, so input such as
-// 1e999999999 can't make a number of a billion digits.
+// maxExponent limits the exponent accepted by [Parse] so inputs such as
+// 1e999999999 cannot allocate a billion-digit integer.
 const maxExponent = 1000
 
-// A Decimal is an exact decimal number with a fixed number of digits after
-// its point, its scale: 19.990 has a scale of 3. The zero value is 0.
+// Decimal is an exact decimal number with a fixed scale, which is the number of
+// digits after the decimal point (for example, 19.990 has a scale of 3). The
+// zero value represents 0.
 //
-// A Decimal is immutable, so its methods return a new Decimal, and a copy is
-// safe to share. Compare Decimals with [Decimal.Cmp] or [Decimal.Equal],
-// not ==, since 1.5 and 1.50 are equal numbers with different scales.
+// Decimal values are immutable, so arithmetic methods return a new Decimal and
+// values are safe to share across goroutines. Compare values with [Decimal.Cmp]
+// or [Decimal.Equal] rather than ==, because equal numbers such as 1.5 and 1.50
+// may have different scales.
 type Decimal struct {
 	// unscaled is the number times 10 to the power of scale. Nil is zero.
 	unscaled *big.Int
@@ -37,8 +42,10 @@ type Decimal struct {
 
 var ten = big.NewInt(10)
 
-// Parse reads a decimal such as "19.99", "-0.5", or "1.5e3". It keeps the
-// digits as written, so "19.90" has a scale of 2.
+// Parse parses a decimal string such as "19.99", "-0.5", or "1.5e3". It
+// preserves trailing fractional zeros, so "19.90" has a scale of 2. Parse
+// returns an error if s is not a valid decimal or if its exponent is outside
+// the range -1000 to 1000.
 func Parse(s string) (Decimal, error) {
 	text := s
 	exponent := 0
@@ -74,8 +81,8 @@ func syntaxError(s string) error {
 	return fmt.Errorf("numeric: %q isn't a decimal number, such as 19.99", s)
 }
 
-// MustParse is [Parse] for a decimal your code writes, such as a constant.
-// It panics when s isn't a decimal.
+// MustParse parses s like [Parse] and panics if s is not a valid decimal
+// number. Use it for constant values written directly in source code.
 func MustParse(s string) Decimal {
 	d, err := Parse(s)
 	if err != nil {
@@ -85,13 +92,14 @@ func MustParse(s string) Decimal {
 	return d
 }
 
-// FromInt returns n as a Decimal with no digits after the point.
+// FromInt returns n as a [Decimal] with a scale of 0.
 func FromInt(n int64) Decimal {
 	return Decimal{big.NewInt(n), 0}
 }
 
-// New returns unscaled divided by 10 to the power of scale, so New(1999, 2)
-// is 19.99, for an amount kept in cents. A negative scale counts as 0.
+// New returns unscaled divided by 10 to the power of scale. For example,
+// New(1999, 2) returns 19.99, which is convenient for amounts stored in cents.
+// A negative scale is treated as 0.
 func New(unscaled int64, scale int32) Decimal {
 	return Decimal{big.NewInt(unscaled), max(scale, 0)}
 }
@@ -117,33 +125,35 @@ func (d Decimal) rescaled(scale int32) *big.Int {
 	return new(big.Int).Mul(d.int(), pow10(int(scale-d.scale)))
 }
 
-// Scale returns how many digits d has after its point.
+// Scale returns the number of digits after the decimal point in d.
 func (d Decimal) Scale() int {
 	return int(d.scale)
 }
 
-// Add returns d + other, with the larger of their scales.
+// Add returns the exact sum d + other, using the larger of their two scales.
 func (d Decimal) Add(other Decimal) Decimal {
 	scale := max(d.scale, other.scale)
 
 	return Decimal{new(big.Int).Add(d.rescaled(scale), other.rescaled(scale)), scale}
 }
 
-// Sub returns d - other, with the larger of their scales.
+// Sub returns the exact difference d - other, using the larger of their two
+// scales.
 func (d Decimal) Sub(other Decimal) Decimal {
 	scale := max(d.scale, other.scale)
 
 	return Decimal{new(big.Int).Sub(d.rescaled(scale), other.rescaled(scale)), scale}
 }
 
-// Mul returns d × other, exactly, with the sum of their scales.
+// Mul returns the exact product d * other, with a scale equal to the sum of
+// their scales.
 func (d Decimal) Mul(other Decimal) Decimal {
 	return Decimal{new(big.Int).Mul(d.int(), other.int()), d.scale + other.scale}
 }
 
-// Div returns d ÷ other, rounded half away from zero to places digits after
-// the point. It panics when other is zero, as integer division does, so
-// check a divisor that comes from input first.
+// Div returns d divided by other, rounded half away from zero to places digits
+// after the decimal point. Div panics if other is zero, so check any divisor
+// coming from untrusted input before calling it.
 func (d Decimal) Div(other Decimal, places int) Decimal {
 	if other.IsZero() {
 		panic("numeric: division by zero")
@@ -159,7 +169,7 @@ func (d Decimal) Div(other Decimal, places int) Decimal {
 	return Decimal{divRound(numerator, denominator), int32(places)}
 }
 
-// divRound returns n ÷ d rounded half away from zero.
+// divRound returns n / d rounded half away from zero.
 func divRound(n, d *big.Int) *big.Int {
 	quotient, remainder := new(big.Int).QuoRem(n, d, new(big.Int))
 	twice := new(big.Int).Abs(remainder)
@@ -172,8 +182,9 @@ func divRound(n, d *big.Int) *big.Int {
 }
 
 // Round returns d rounded half away from zero to places digits after the
-// point, adding zeros when d has fewer, so Round(2) of 1.005 is 1.01 and of
-// 1.5 is 1.50.
+// decimal point. If d has fewer fractional digits than places, Round pads it
+// with trailing zeros. For example, Round(2) turns 1.005 into 1.01 and 1.5 into
+// 1.50.
 func (d Decimal) Round(places int) Decimal {
 	places = max(places, 0)
 	if int32(places) >= d.scale {
@@ -183,49 +194,50 @@ func (d Decimal) Round(places int) Decimal {
 	return Decimal{divRound(d.int(), pow10(int(d.scale)-places)), int32(places)}
 }
 
-// Neg returns -d.
+// Neg returns the negated value -d with the same scale.
 func (d Decimal) Neg() Decimal {
 	return Decimal{new(big.Int).Neg(d.int()), d.scale}
 }
 
-// Abs returns d without its sign.
+// Abs returns the absolute value of d with the same scale.
 func (d Decimal) Abs() Decimal {
 	return Decimal{new(big.Int).Abs(d.int()), d.scale}
 }
 
-// Sign returns -1 when d is negative, 0 when it's zero, and 1 when it's
-// positive.
+// Sign returns -1 if d is negative, 0 if d is zero, and 1 if d is positive.
 func (d Decimal) Sign() int {
 	return d.int().Sign()
 }
 
-// IsZero reports whether d is zero, at any scale.
+// IsZero reports whether d equals zero, regardless of its scale.
 func (d Decimal) IsZero() bool {
 	return d.Sign() == 0
 }
 
-// Cmp returns -1 when d is less than other, 0 when they're equal, and 1
-// when d is greater. Scale doesn't matter, so 1.5 equals 1.50.
+// Cmp compares d and other numerically, ignoring scale, and returns -1 if d is
+// less than other, 0 if they are equal, and 1 if d is greater. For example,
+// 1.5 and 1.50 compare equal.
 func (d Decimal) Cmp(other Decimal) int {
 	scale := max(d.scale, other.scale)
 
 	return d.rescaled(scale).Cmp(other.rescaled(scale))
 }
 
-// Equal reports whether d and other are the same number, at any scale.
+// Equal reports whether d and other represent the same numeric value,
+// regardless of scale.
 func (d Decimal) Equal(other Decimal) bool {
 	return d.Cmp(other) == 0
 }
 
-// Float64 returns the float64 nearest to d.
+// Float64 returns the nearest float64 representation of d.
 func (d Decimal) Float64() float64 {
 	f, _ := strconv.ParseFloat(d.String(), 64)
 
 	return f
 }
 
-// String returns d with all its digits after the point, such as "19.90",
-// and no exponent.
+// String formats d with all of its fractional digits (such as "19.90") and
+// without scientific notation.
 func (d Decimal) String() string {
 	digits := new(big.Int).Abs(d.int()).String()
 	sign := ""
@@ -243,19 +255,19 @@ func (d Decimal) String() string {
 	return sign + digits[:point] + "." + digits[point:]
 }
 
-// GoString returns d as the Go code that makes it, such as
-// numeric.MustParse("19.90"), so %#v, a test's failure, and a view's dump
-// show its number.
+// GoString formats d as a Go expression such as numeric.MustParse("19.90") so
+// %#v output, test failures, and debug dumps display the exact value.
 func (d Decimal) GoString() string {
 	return `numeric.MustParse("` + d.String() + `")`
 }
 
-// MarshalText returns d as [Decimal.String] writes it.
+// MarshalText encodes d as UTF-8 text matching [Decimal.String].
 func (d Decimal) MarshalText() ([]byte, error) {
 	return []byte(d.String()), nil
 }
 
-// UnmarshalText reads a decimal as [Parse] does, such as from a form field.
+// UnmarshalText parses a decimal string using [Parse], such as when decoding a
+// form field. It returns an error if text is not a valid decimal.
 func (d *Decimal) UnmarshalText(text []byte) error {
 	parsed, err := Parse(string(text))
 	if err != nil {
@@ -266,14 +278,15 @@ func (d *Decimal) UnmarshalText(text []byte) error {
 	return nil
 }
 
-// MarshalJSON returns d as a JSON string, such as "19.99", so a client that
-// reads JSON numbers as floats keeps every digit.
+// MarshalJSON encodes d as a JSON string such as "19.99" so clients that parse
+// JSON numbers as floating-point values preserve every digit.
 func (d Decimal) MarshalJSON() ([]byte, error) {
 	return json.Marshal(d.String())
 }
 
-// UnmarshalJSON reads a JSON string or number, such as "19.99" or 19.99.
-// JSON null leaves d as it is.
+// UnmarshalJSON decodes a JSON string or number such as "19.99" or 19.99 into
+// d. A JSON null leaves d unchanged. UnmarshalJSON returns an error if data is
+// not a valid decimal.
 func (d *Decimal) UnmarshalJSON(data []byte) error {
 	data = bytes.TrimSpace(data)
 	if string(data) == "null" {
@@ -290,16 +303,17 @@ func (d *Decimal) UnmarshalJSON(data []byte) error {
 	return d.UnmarshalText(data)
 }
 
-// Value writes d to a column as text, which every database converts to its
-// decimal type exactly.
+// Value implements [driver.Valuer] by returning d formatted as text, which
+// databases convert to their exact decimal column types.
 func (d Decimal) Value() (driver.Value, error) {
 	return d.String(), nil
 }
 
-// Scan reads a column: the text or bytes that NUMERIC and DECIMAL columns
-// return, or the integer or float that SQLite returns. A float keeps the
-// shortest digits that read back as the same float. NULL is an error, so
-// scan a column that may be NULL into a *Decimal.
+// Scan implements [database/sql.Scanner], reading text or bytes from NUMERIC
+// and DECIMAL columns as well as integer or floating-point values returned by
+// SQLite. Floating-point values keep the shortest decimal representation that
+// parses back to the same float. Scan returns an error for NULL values or
+// unsupported types; scan nullable columns into a *Decimal instead.
 func (d *Decimal) Scan(src any) error {
 	switch src := src.(type) {
 	case string:

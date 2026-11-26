@@ -13,45 +13,44 @@ import (
 	"go.laravel.com/internal/values"
 )
 
-// A Tick runs a function at an interval inside each server process, such as
-// flushing view counts that requests buffer in memory. List ticks in
-// [Options.Ticks]:
+// Tick runs a function at a fixed interval inside each server process, such as
+// flushing buffered metrics or view counts. Register ticks in [Options.Ticks]:
 //
 //	Ticks: []laravel.Tick{
 //		{Name: "flush-view-counts", Every: 10 * time.Second, Run: counts.Flush, RunOnShutdown: true},
 //	},
 //
-// Only the serve command runs ticks. Other commands and tests don't, so a
-// test runs a tick with laraveltest's Client.Tick. Every server process
-// runs every tick: for work that should run once across your servers, or at
-// a time of day, use the scheduler.
+// Only the serve command and [App.Serve] run ticks. Other commands and tests
+// do not; call laraveltest's Client.Tick to exercise a tick in tests. Because
+// every server process runs every tick, use the scheduler for work that must
+// run once across your fleet or at a specific time of day.
 type Tick struct {
-	// Name names the tick in its log lines. Each tick needs a name of its
-	// own, so a package should start its ticks' names with its own name.
+	// Name identifies the tick in logs. Every tick must have a unique name;
+	// packages should prefix names with their package name.
 	Name string
-	// Every is how long to wait between ticks, counted from when the
-	// previous one finishes, so ticks never overlap.
+	// Every sets the delay between consecutive runs, measured from when the
+	// previous run finishes so runs never overlap.
 	Every time.Duration
-	// Jitter waits up to this much longer or shorter than Every, at random,
-	// so servers started together don't all tick at once. It must be
-	// shorter than Every.
+	// Jitter adds or subtracts a random duration up to this amount from
+	// [Tick.Every] so servers started together do not tick in lockstep. Jitter
+	// must be shorter than Every.
 	Jitter time.Duration
-	// Immediately runs the first tick as soon as the server starts, rather
-	// than one interval later. The server takes requests without waiting
-	// for it.
+	// Immediately runs the first tick as soon as the server starts rather than
+	// waiting one interval. The server begins accepting requests without
+	// waiting for the first run to finish.
 	Immediately bool
-	// RunOnShutdown runs the tick once more when the server stops, after
-	// the requests and background work in progress finish, so what they
-	// buffered isn't lost.
+	// RunOnShutdown runs the tick one final time during graceful shutdown,
+	// after in-flight requests and background work finish, so buffered state
+	// is not lost.
 	RunOnShutdown bool
-	// Run is the tick's work. Its error, or a panic in it, is reported as a
-	// handler's is, and the next tick runs as usual. Its context ends when
-	// the server's shutdown deadline passes.
+	// Run executes the tick's work. Laravel reports returned errors and panics
+	// the same way it reports handler failures, then schedules the next run as
+	// usual. Its context is canceled if the server's shutdown timeout expires.
 	Run func(ctx context.Context) error
 }
 
-// Ticks returns the application's ticks: its packages' ticks, then those
-// of [Options.Ticks].
+// Ticks returns a copy of the application's registered ticks, with package
+// ticks followed by [Options.Ticks].
 func (a *App) Ticks() []Tick {
 	return slices.Clone(a.ticks)
 }

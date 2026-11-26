@@ -11,9 +11,8 @@ import (
 	"strings"
 )
 
-// A Migration changes the database's schema once. The migrate command runs
-// each migration that the database hasn't run, in name order, and records it
-// in the migrations table:
+// Migration defines a single schema change that [Migrator.Migrate] runs once
+// in ascending name order and records in the migrations table:
 //
 //	var All = []db.Migration{
 //		{Name: "2026_11_10_120000_create_posts_table", Run: createPostsTable},
@@ -27,50 +26,50 @@ import (
 //		})
 //	}
 type Migration struct {
-	// Name identifies the migration in the migrations table. Names start
-	// with the time the migration was made, so they sort in that order.
+	// Name uniquely identifies the migration in the migrations table. Prefixing
+	// names with a timestamp ensures they run in creation order.
 	Name string
-	// Run makes the migration's changes. Its ctx carries a transaction that
-	// also records the migration, so [Schema], queries, and model writes
-	// that run with ctx join it, and a migration that fails leaves neither
-	// its changes nor its record behind. MySQL and MariaDB commit a
-	// transaction when a statement changes a table, though, so on those a
-	// failed migration can leave its earlier changes.
+	// Run applies the schema changes. Its ctx is bound to a transaction that
+	// also records the migration, so schema calls, queries, and model writes
+	// join it and roll back together on failure. On MySQL and MariaDB, DDL
+	// statements commit implicitly, so a failing migration can leave earlier
+	// DDL statements applied.
 	Run func(ctx context.Context) error
-	// NoTransaction runs the migration on the connection pool instead, for
-	// statements that can't run in a transaction, such as a PostgreSQL index
-	// built concurrently. Each statement commits on its own, and the
-	// migration is recorded once Run returns nil, so write it to run safely
-	// twice.
+	// NoTransaction runs the migration on the connection pool instead of inside
+	// a transaction. Use it for statements that cannot run in a transaction,
+	// such as building a PostgreSQL index with [Index.Online]. Because each
+	// statement commits on its own and the migration is recorded only after Run
+	// returns nil, write NoTransaction migrations to be idempotent.
 	NoTransaction bool
 }
 
-// A Migrator runs migrations on a database. The migrate commands use one,
-// and so may code of your own, such as a test helper:
+// Migrator executes pending [Migration] entries against a database connection
+// pool:
 //
 //	ran, err := db.Migrator{DB: conn, Migrations: migrations.All}.Migrate(ctx)
 type Migrator struct {
-	// DB is the database to migrate. It must be a connection pool, not a
-	// transaction.
+	// DB is the target database connection pool. Passing a transaction causes
+	// [Migrator.Migrate] and [Migrator.Fresh] to return an error.
 	DB *DB
-	// Migrations are the application's migrations, in any order.
+	// Migrations lists the application's migrations in any order.
 	Migrations []Migration
-	// Starting, when set, is called with each migration's name before it
-	// runs.
+	// Starting, when non-nil, is called with each migration's name immediately
+	// before it runs.
 	Starting func(name string)
 }
 
 // migrationsTable is the table that records which migrations have run.
 const migrationsTable = "migrations"
 
-// Migrate runs the migrations that haven't run, in name order, and returns
-// how many ran. Those it runs share one batch number. It stops at the first
-// migration that fails, and the ones before it stay applied.
+// Migrate runs every pending migration in ascending name order and returns the
+// number of migrations applied. All migrations applied in a single call share
+// one batch number. If a migration fails, Migrate stops immediately while
+// keeping earlier migrations applied.
 //
-// Migrate holds a lock for as long as it runs, so two servers deploying at
-// once don't run the same migration: an advisory lock on PostgreSQL, a named
-// lock on MySQL and MariaDB, and SQLite's write lock while each migration
-// runs.
+// Migrate acquires a database lock for its duration so concurrent deployments
+// do not run the same migration twice: an advisory lock on PostgreSQL, a named
+// lock on MySQL and MariaDB (requiring at least two pool connections), and
+// SQLite's write lock per migration.
 func (m Migrator) Migrate(ctx context.Context) (int, error) {
 	unlock, err := m.lock(ctx)
 	if err != nil {
@@ -81,8 +80,9 @@ func (m Migrator) Migrate(ctx context.Context) (int, error) {
 	return m.migrate(ctx)
 }
 
-// Fresh drops every table and view in the database, as
-// [SchemaBuilder.DropAllTables] does, then runs every migration.
+// Fresh drops every table and view in the database using
+// [SchemaBuilder.DropAllTables], then runs every migration from scratch and
+// returns the number applied.
 func (m Migrator) Fresh(ctx context.Context) (int, error) {
 	unlock, err := m.lock(ctx)
 	if err != nil {
@@ -236,18 +236,22 @@ func (m Migrator) check() error {
 	return nil
 }
 
-// MigrationStatus is whether a migration has run.
+// MigrationStatus reports whether a migration has run and whether it is still
+// registered in [Migrator.Migrations].
 type MigrationStatus struct {
+	// Name is the migration's unique name.
 	Name string
-	// Batch is the batch the migration ran in, or 0 when it hasn't run.
+	// Batch is the batch number in which the migration ran, or 0 if it is
+	// pending.
 	Batch int
-	// Registered is false for a migration that the database has run but
-	// Migrations doesn't list, such as one that was renamed.
+	// Registered reports whether the migration appears in [Migrator.Migrations].
+	// It is false for migrations recorded in the database that are no longer
+	// registered, such as a renamed or removed migration.
 	Registered bool
 }
 
-// Status returns every migration that Migrations lists or the database has
-// run, in name order.
+// Status returns the status of every registered or previously recorded
+// migration in ascending name order.
 func (m Migrator) Status(ctx context.Context) ([]MigrationStatus, error) {
 	if err := m.check(); err != nil {
 		return nil, err
@@ -341,11 +345,11 @@ func (m Migrator) lock(ctx context.Context) (unlock func(), err error) {
 	}, nil
 }
 
-// CreateDatabase creates the database that cfg.URL names on its server, for
-// a new machine whose server doesn't have it yet. It connects with the URL's
-// credentials to a database every server has, so the URL's user needs
-// permission to create databases. SQLite creates its database file when it
-// opens it, so CreateDatabase takes only PostgreSQL, MySQL, and MariaDB URLs.
+// CreateDatabase creates the database named in cfg.URL on its server, using the
+// URL's credentials to connect to an administrative database first. The user in
+// cfg.URL must have permission to create databases. Because SQLite creates its
+// database file automatically when opened, CreateDatabase supports only
+// PostgreSQL, MySQL, and MariaDB URLs and returns an error for other schemes.
 func CreateDatabase(ctx context.Context, cfg Config, drivers ...Driver) error {
 	u, err := url.Parse(cfg.URL)
 	if err != nil {

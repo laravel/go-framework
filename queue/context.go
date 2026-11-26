@@ -7,13 +7,14 @@ import (
 	"go.laravel.com/internal/scope"
 )
 
-// From returns the queue of the application that ctx carries, for what the
-// package's functions don't cover, such as counting a queue's jobs:
+// From returns the [*Queue] of the application carried by ctx. Use it for
+// operations that do not have package-level helpers, such as inspecting queue
+// sizes:
 //
 //	sizes, ok, err := queue.From(ctx).Sizes(ctx, "redis", "emails")
 //
-// It panics when ctx doesn't carry the application, such as
-// context.Background().
+// From panics if ctx does not carry an application scope, such as
+// [context.Background].
 func From(ctx context.Context) *Queue {
 	return from(ctx, "queue.From")
 }
@@ -24,34 +25,35 @@ func from(ctx context.Context, function string) *Queue {
 	return scope.Get[interface{ Queue() *Queue }](ctx, function).Queue()
 }
 
-// Dispatch pushes the job to its connection on the queue of the
-// application that ctx carries, and returns its ID, as [Queue.Dispatch]
-// does:
+// Dispatch pushes job onto the application queue carried by ctx and returns
+// its [JobID], matching [Queue.Dispatch]:
 //
 //	_, err := queue.Dispatch(r, jobs.ProcessPodcast{PodcastID: podcast.ID})
 //
-// When ctx is in a transaction, the job is pushed once the transaction
-// commits, and dropped if it rolls back. It panics when ctx doesn't carry
-// the application.
+// Inside a database transaction, the job is pushed after the outermost
+// transaction commits and is discarded if the transaction rolls back. Dispatch
+// panics if ctx does not carry an application scope.
 func Dispatch(ctx context.Context, job any) (JobID, error) {
 	return from(ctx, "queue.Dispatch").Dispatch(ctx, job)
 }
 
-// DispatchSync runs the job now, in this process, as a worker of the
-// application that ctx carries would run it, and returns its error.
+// DispatchSync runs job immediately in the current process using the
+// application queue carried by ctx and returns its error. DispatchSync panics
+// if ctx does not carry an application scope.
 func DispatchSync(ctx context.Context, job any) error {
 	return from(ctx, "queue.DispatchSync").DispatchSync(ctx, job)
 }
 
-// Bulk dispatches the jobs on the queue of the application that ctx
-// carries, as [Queue.Bulk] does.
+// Bulk dispatches multiple jobs on the application queue carried by ctx,
+// matching [Queue.Bulk]. Bulk panics if ctx does not carry an application
+// scope.
 func Bulk(ctx context.Context, jobs ...any) ([]JobID, error) {
 	return from(ctx, "queue.Bulk").Bulk(ctx, jobs...)
 }
 
-// NewChain returns a chain of the jobs, in order. A step may also be a
-// batch from [NewBatch], and the chain continues once every job of the batch has
-// run:
+// NewChain creates a [Chain] that runs jobs sequentially in order. A step may
+// also be a [*PendingBatch] from [NewBatch], in which case the chain continues
+// after every job in that batch completes:
 //
 //	_, err := queue.NewChain(
 //		jobs.ProcessPodcast{PodcastID: id},
@@ -59,82 +61,81 @@ func Bulk(ctx context.Context, jobs ...any) ([]JobID, error) {
 //		jobs.ReleasePodcast{PodcastID: id},
 //	).Dispatch(ctx)
 //
-// The chain dispatches on the queue of the application that its Dispatch's
-// ctx carries.
+// Calling [Chain.Dispatch] uses the application queue carried by ctx.
 func NewChain(jobs ...any) *Chain {
 	return (&PendingDispatch{}).Chain(jobs...)
 }
 
-// NewBatch returns a batch of the jobs. A job may also be a chain from
-// [NewChain], whose jobs run one after another, in parallel with the batch's
-// other jobs:
+// NewBatch creates a [*PendingBatch] that runs jobs concurrently and tracks
+// their progress together. A job may also be a [*Chain] from [NewChain], whose
+// steps run sequentially while other jobs in the batch run in parallel:
 //
 //	id, err := queue.NewBatch(
 //		jobs.ImportCsv{ImportID: id, From: 1, To: 100},
 //		jobs.ImportCsv{ImportID: id, From: 101, To: 200},
 //	).Name("Import CSV").Then(jobs.ImportFinished{ImportID: id}).Dispatch(ctx)
 //
-// The batch dispatches on the queue of the application that its Dispatch's
-// ctx carries. Batches keep their progress in the job_batches and
-// job_batch_jobs tables, on the default database.
+// Calling [PendingBatch.Dispatch] uses the application queue carried by ctx
+// and stores batch progress in the job_batches and job_batch_jobs tables on
+// the default database.
 func NewBatch(jobs ...any) *PendingBatch {
 	return (&PendingDispatch{}).Batch(jobs...)
 }
 
-// A PendingDispatch chooses where and when jobs go, for a dispatch on the
-// queue of the application that its ctx carries. Start one with
-// [OnConnection], [OnQueue], [Delay], [DelayUntil], [OnGroup], or
-// [DeduplicationID], and chain the others:
+// PendingDispatch builds dispatch routing and timing options for the
+// application queue carried by ctx. Start a chain with [OnConnection],
+// [OnQueue], [Delay], [DelayUntil], [OnGroup], or [DeduplicationID], and
+// finish with [PendingDispatch.Dispatch], [PendingDispatch.Bulk],
+// [PendingDispatch.Chain], or [PendingDispatch.Batch]:
 //
 //	_, err := queue.OnConnection("reports").OnQueue("podcasts").Delay(10*time.Minute).Dispatch(r, job)
 //
-// Each method that chooses returns a copy.
+// Each configuration method returns a new copy.
 type PendingDispatch struct {
 	settings
 }
 
-// OnConnection starts a dispatch to the connection named name. The
-// dispatch panics when the application has no such connection.
+// OnConnection starts a [*PendingDispatch] targeting the named connection.
+// Dispatching panics if the application does not configure that connection.
 func OnConnection(name string) *PendingDispatch {
 	return (&PendingDispatch{}).OnConnection(name)
 }
 
-// OnQueue starts a dispatch to the queue named name, in place of the job's
-// own queue and the connection's.
+// OnQueue starts a [*PendingDispatch] targeting the named queue instead of the
+// job's or connection's default queue.
 func OnQueue(name string) *PendingDispatch {
 	return (&PendingDispatch{}).OnQueue(name)
 }
 
-// Delay starts a dispatch whose jobs wait d before they may run. The sync
-// connection runs them straight away.
+// Delay starts a [*PendingDispatch] whose jobs wait d before becoming
+// available to workers. Jobs on [SyncDriver] still run immediately.
 func Delay(d time.Duration) *PendingDispatch {
 	return (&PendingDispatch{}).Delay(d)
 }
 
-// DelayUntil starts a dispatch whose jobs wait until t, on the
-// application's clock, before they may run:
+// DelayUntil starts a [*PendingDispatch] whose jobs wait until t on the
+// application's clock before becoming available to workers:
 //
 //	_, err := queue.DelayUntil(event.StartsAt.Add(-time.Hour)).Dispatch(r, jobs.SendReminder{EventID: event.ID})
 //
-// A t that has passed runs the jobs without waiting.
+// If t is in the past, the jobs become available immediately.
 func DelayUntil(t time.Time) *PendingDispatch {
 	return (&PendingDispatch{}).DelayUntil(t)
 }
 
-// OnGroup starts a dispatch whose jobs join the message group named group
-// on an SQS queue, as [Queue.OnGroup] describes.
+// OnGroup starts a [*PendingDispatch] whose jobs join the named SQS message
+// group, matching [Queue.OnGroup].
 func OnGroup(group string) *PendingDispatch {
 	return (&PendingDispatch{}).OnGroup(group)
 }
 
-// DeduplicationID starts a dispatch whose job has the deduplication ID id
-// on an SQS FIFO queue, as [Queue.DeduplicationID] describes.
+// DeduplicationID starts a [*PendingDispatch] that assigns id as the SQS FIFO
+// message deduplication ID, matching [Queue.DeduplicationID].
 func DeduplicationID(id string) *PendingDispatch {
 	return (&PendingDispatch{}).DeduplicationID(id)
 }
 
-// OnConnection returns a copy of the dispatch that goes to the connection
-// named name.
+// OnConnection returns a copy of p targeting the named connection.
 func (p *PendingDispatch) OnConnection(name string) *PendingDispatch {
 	copied := *p
 	copied.connection = name
@@ -142,8 +143,7 @@ func (p *PendingDispatch) OnConnection(name string) *PendingDispatch {
 	return &copied
 }
 
-// OnQueue returns a copy of the dispatch that goes to the queue named
-// name.
+// OnQueue returns a copy of p targeting the named queue.
 func (p *PendingDispatch) OnQueue(name string) *PendingDispatch {
 	copied := *p
 	copied.queue = name
@@ -151,8 +151,7 @@ func (p *PendingDispatch) OnQueue(name string) *PendingDispatch {
 	return &copied
 }
 
-// Delay returns a copy of the dispatch whose jobs wait d before they may
-// run.
+// Delay returns a copy of p whose jobs wait d before becoming available.
 func (p *PendingDispatch) Delay(d time.Duration) *PendingDispatch {
 	copied := *p
 	copied.delay, copied.until = d, time.Time{}
@@ -160,7 +159,8 @@ func (p *PendingDispatch) Delay(d time.Duration) *PendingDispatch {
 	return &copied
 }
 
-// DelayUntil returns a copy of the dispatch whose jobs wait until t.
+// DelayUntil returns a copy of p whose jobs wait until t before becoming
+// available.
 func (p *PendingDispatch) DelayUntil(t time.Time) *PendingDispatch {
 	copied := *p
 	copied.delay, copied.until = 0, t
@@ -168,8 +168,7 @@ func (p *PendingDispatch) DelayUntil(t time.Time) *PendingDispatch {
 	return &copied
 }
 
-// OnGroup returns a copy of the dispatch whose jobs join the message group
-// named group.
+// OnGroup returns a copy of p whose jobs join the named SQS message group.
 func (p *PendingDispatch) OnGroup(group string) *PendingDispatch {
 	copied := *p
 	copied.group = group
@@ -177,8 +176,8 @@ func (p *PendingDispatch) OnGroup(group string) *PendingDispatch {
 	return &copied
 }
 
-// DeduplicationID returns a copy of the dispatch whose job has the
-// deduplication ID id.
+// DeduplicationID returns a copy of p with the SQS FIFO message deduplication
+// ID set to id.
 func (p *PendingDispatch) DeduplicationID(id string) *PendingDispatch {
 	copied := *p
 	copied.deduplicationID = id
@@ -186,61 +185,67 @@ func (p *PendingDispatch) DeduplicationID(id string) *PendingDispatch {
 	return &copied
 }
 
-// Dispatch pushes the job as [Dispatch] does, where and when p chooses.
+// Dispatch pushes job onto the application queue carried by ctx using p's
+// routing and timing settings. It panics if ctx does not carry an application
+// scope or if p names an unknown connection.
 func (p *PendingDispatch) Dispatch(ctx context.Context, job any) (JobID, error) {
 	return from(ctx, "queue.Dispatch").with(p.settings).Dispatch(ctx, job)
 }
 
-// Bulk dispatches the jobs as [Bulk] does, where and when p chooses.
+// Bulk dispatches multiple jobs onto the application queue carried by ctx
+// using p's routing and timing settings. It panics if ctx does not carry an
+// application scope or if p names an unknown connection.
 func (p *PendingDispatch) Bulk(ctx context.Context, jobs ...any) ([]JobID, error) {
 	return from(ctx, "queue.Bulk").with(p.settings).Bulk(ctx, jobs...)
 }
 
-// Chain returns a chain of the jobs, as [NewChain] does. p's connection and
-// queue apply to every job in the chain, and its delay to the first.
+// Chain creates a [Chain] with p's connection and queue applied to every job
+// in the chain and p's delay applied to the first job.
 func (p *PendingDispatch) Chain(jobs ...any) *Chain {
 	return &Chain{q: &Queue{settings: p.settings}, steps: jobs}
 }
 
-// Batch returns a batch of the jobs, as [NewBatch] does, on p's connection
-// and queue.
+// Batch creates a [*PendingBatch] with p's connection, queue, delay, and SQS
+// settings applied to its jobs.
 func (p *PendingDispatch) Batch(jobs ...any) *PendingBatch {
 	return &PendingBatch{q: &Queue{settings: p.settings}, jobs: jobs}
 }
 
-// FindBatch reads the batch with the ID from the queue of the application
-// that ctx carries, as [Queue.FindBatch] does. It reports false when there
-// is none:
+// FindBatch loads the [Batch] with the given id from the application queue
+// carried by ctx, matching [Queue.FindBatch]. It returns false with a nil
+// error if no batch has that id:
 //
 //	batch, ok, err := queue.FindBatch(r, id)
 func FindBatch(ctx context.Context, id BatchID) (*Batch, bool, error) {
 	return from(ctx, "queue.FindBatch").FindBatch(ctx, id)
 }
 
-// CancelBatch cancels the batch, as [Queue.CancelBatch] does.
+// CancelBatch cancels the batch with the given id on the application queue
+// carried by ctx, matching [Queue.CancelBatch].
 func CancelBatch(ctx context.Context, id BatchID) error {
 	return from(ctx, "queue.CancelBatch").CancelBatch(ctx, id)
 }
 
-// RetryBatch retries every failed job of the batch, as [Queue.RetryBatch]
-// does, and returns how many it retried.
+// RetryBatch re-dispatches every failed job in the batch with the given id and
+// returns how many jobs were retried, matching [Queue.RetryBatch].
 func RetryBatch(ctx context.Context, id BatchID) (int, error) {
 	return from(ctx, "queue.RetryBatch").RetryBatch(ctx, id)
 }
 
-// PruneBatches deletes old batches, as [Queue.PruneBatches] does, and
-// returns how many it deleted.
+// PruneBatches deletes batches older than before that match which and returns
+// the number of deleted batches, matching [Queue.PruneBatches].
 func PruneBatches(ctx context.Context, before time.Time, which Prune) (int64, error) {
 	return from(ctx, "queue.PruneBatches").PruneBatches(ctx, before, which)
 }
 
-// Clear deletes the jobs waiting on a connection's queue, as [Queue.Clear]
-// does, and returns how many there were.
+// Clear deletes all jobs waiting on the named connection and queue and returns
+// the number of removed jobs, matching [Queue.Clear].
 func Clear(ctx context.Context, connection, queue string) (int64, error) {
 	return from(ctx, "queue.Clear").Clear(ctx, connection, queue)
 }
 
-// Retry puts a failed job back on its queue, as [Queue.Retry] does.
+// Retry re-dispatches a permanently failed job onto its original connection
+// and queue, matching [Queue.Retry].
 func Retry(ctx context.Context, job FailedJob) error {
 	return from(ctx, "queue.Retry").Retry(ctx, job)
 }

@@ -12,33 +12,36 @@ import (
 	"go.laravel.com/httpclient"
 )
 
-// A QueuedEmail is a rendered email on its way to the queue, and where it
-// goes.
+// QueuedEmail pairs a rendered [*Email] with its target mailer and queue
+// placement.
 type QueuedEmail struct {
 	*Email
-	// Mailer names the mailer that sends the email once a worker takes it.
+	// Mailer names the configured mailer that delivers the email when a worker
+	// runs the job.
 	Mailer string
-	// Connection and Queue are where the delivery job goes. Empty means
-	// the queue's default connection, and that connection's default queue.
+	// Connection names the queue connection. An empty string uses the default
+	// queue connection.
 	Connection string
-	Queue      string
-	// Delay is how long the email waits before a worker may send it.
+	// Queue names the queue on that connection. An empty string uses the
+	// connection's default queue.
+	Queue string
+	// Delay specifies how long the email waits before a worker can deliver it.
 	Delay time.Duration
 }
 
-// QueueFunc pushes a queued email to the queue, as [Options.Queue].
-// encoded is the email as JSON, which the job stores.
+// QueueFunc pushes a queued email onto the queue. Pass one in [Options.Queue].
+// The encoded slice holds the JSON-encoded [Email] stored with the job.
 type QueueFunc func(ctx context.Context, email QueuedEmail, encoded []byte) error
 
-// A QueueRecorder is a transport that records queued email in place of
-// queueing it, as mailtest's fake does. Inside a transaction, the mailer
-// records the email once the transaction commits, as it would queue it.
+// QueueRecorder is an optional interface implemented by fake transports that
+// record queued emails instead of pushing them onto a queue. Inside a database
+// transaction, [Mailer.Queue] records the email after the transaction commits.
 type QueueRecorder interface {
 	RecordQueued(ctx context.Context, email QueuedEmail) error
 }
 
-// OnConnection returns a mailer whose [Mailer.Queue] pushes to the queue
-// connection named name, in place of MAIL_QUEUE_CONNECTION.
+// OnConnection returns a copy of m whose [Mailer.Queue] pushes jobs to the
+// queue connection named name instead of MAIL_QUEUE_CONNECTION.
 func (m *Mailer) OnConnection(name string) *Mailer {
 	c := m.clone()
 	c.placement.connection = name
@@ -46,8 +49,8 @@ func (m *Mailer) OnConnection(name string) *Mailer {
 	return c
 }
 
-// OnQueue returns a mailer whose [Mailer.Queue] pushes to the queue named
-// name, in place of MAIL_QUEUE.
+// OnQueue returns a copy of m whose [Mailer.Queue] pushes jobs to the queue
+// named name instead of MAIL_QUEUE.
 func (m *Mailer) OnQueue(name string) *Mailer {
 	c := m.clone()
 	c.placement.queue = name
@@ -55,8 +58,8 @@ func (m *Mailer) OnQueue(name string) *Mailer {
 	return c
 }
 
-// Delay returns a mailer whose [Mailer.Queue] holds email for d before a
-// worker may send it. Send doesn't wait.
+// Delay returns a copy of m whose [Mailer.Queue] delays delivery by d. It has
+// no effect on [Mailer.Send].
 func (m *Mailer) Delay(d time.Duration) *Mailer {
 	c := m.clone()
 	c.placement.delay = d
@@ -64,20 +67,20 @@ func (m *Mailer) Delay(d time.Duration) *Mailer {
 	return c
 }
 
-// Queue renders the mailable now and queues the email, so a worker sends
-// it through m's mailer:
+// Queue renders mailable and pushes a delivery job onto the queue so a worker
+// sends it through m's mailer:
 //
 //	err := mail.To(customer).Queue(r, mails.OrderShipped{Order: order})
 //
-// The job holds the rendered email encrypted with the application key. It
-// tries three times, ten seconds and then a minute apart, and fails
-// without another try when the provider rejects the email for good: an
-// error whose Permanent method reports true, such as a [RejectedError] for
-// an HTTP provider's 4xx answer, or an SMTP server's 5xx reply.
+// The queued job encrypts the rendered email with the application key. Workers
+// retry up to three times (10 seconds, then 1 minute apart) and stop
+// immediately on a permanent error whose Permanent() bool method returns true,
+// such as a [*RejectedError] for a 4xx HTTP response or an SMTP 5xx refusal.
 //
-// Queue fails when the view fails to render, the email has no recipients,
-// an attachment can't be stored, such as one from AttachFS, or the job
-// can't be pushed.
+// Queue returns an error if rendering fails, if the email has no recipients,
+// if an attachment cannot be serialized (such as one from [AttachFS]), or if
+// pushing the job fails. Queue panics if m is unbound and ctx does not carry
+// an application scope.
 func (m *Mailer) Queue(ctx context.Context, mailable Mailable) error {
 	m = m.bind(ctx, "mail.Mailer.Queue")
 	email, err := m.Render(ctx, mailable)
@@ -88,8 +91,10 @@ func (m *Mailer) Queue(ctx context.Context, mailable Mailable) error {
 	return m.QueueEmail(ctx, email)
 }
 
-// QueueEmail queues an email that [Mailer.Render] returned, as
-// [Mailer.Queue] does, such as a notification's email.
+// QueueEmail enqueues a previously rendered [*Email] for background delivery
+// like [Mailer.Queue]. It returns an error if email has no recipients, cannot
+// encode as JSON, or cannot be pushed to the queue. QueueEmail panics if m is
+// unbound and ctx does not carry an application scope.
 func (m *Mailer) QueueEmail(ctx context.Context, email *Email) error {
 	m = m.bind(ctx, "mail.Mailer.QueueEmail")
 	if len(email.To)+len(email.CC)+len(email.BCC) == 0 {
@@ -117,23 +122,28 @@ func (m *Mailer) QueueEmail(ctx context.Context, email *Email) error {
 	return m.app.queue(ctx, queued, encoded)
 }
 
-// A RejectedError is a provider's refusal of an email, with the HTTP
-// status it answered.
+// RejectedError reports that an HTTP email provider refused an email with a
+// non-2xx status.
 type RejectedError struct {
+	// Status is the HTTP status code returned by the provider.
 	Status int
-	Err    error
+	// Err describes the provider's rejection.
+	Err error
 }
 
+// Error returns the rejection message.
 func (e *RejectedError) Error() string {
 	return e.Err.Error()
 }
 
+// Unwrap returns the underlying rejection error.
 func (e *RejectedError) Unwrap() error {
 	return e.Err
 }
 
-// Permanent reports whether sending again can't succeed: a 4xx status
-// other than 408, 409, and 429. A queued email fails without another try.
+// Permanent reports whether retrying cannot succeed, which is true for 4xx
+// responses other than 408, 409, and 429. Queued email jobs stop retrying when
+// Permanent returns true.
 func (e *RejectedError) Permanent() bool {
 	return httpclient.PermanentStatus(e.Status)
 }

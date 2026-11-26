@@ -7,14 +7,14 @@ import (
 	"go.laravel.com/auth"
 )
 
-// A UserProvider pairs a user type with its [auth.Users] for
-// [Options.Users]. Build one with [Users].
+// UserProvider pairs a user model type with its [auth.Users] implementation
+// for [Options.Users]. Construct one with [Users].
 type UserProvider struct {
 	user  reflect.Type
 	users any
 }
 
-// Users builds a [UserProvider] that registers users for the user type U in
+// Users creates a [UserProvider] that registers users for user type U in
 // [Options.Users]:
 //
 //	laravel.Users[models.User](models.Users{})

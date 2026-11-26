@@ -7,10 +7,10 @@ import (
 	"go.laravel.com/session"
 )
 
-// AssertAuthenticated checks that a user is logged in to the session once
-// the request the test sent has finished, such as after a login form. A
-// client from laraveltest's ActingAs doesn't log its user in to the
-// session, so its requests count only when the handler logs a user in.
+// AssertAuthenticated fails the test unless a user is signed in to the session
+// after the initial request finishes (for example, after submitting a login
+// form), and returns res for chaining. Because laraveltest's ActingAs does not
+// write to the session, its requests pass only if the handler signs a user in.
 func (res *Response) AssertAuthenticated() *Response {
 	res.t.Helper()
 
@@ -21,11 +21,13 @@ func (res *Response) AssertAuthenticated() *Response {
 	return res
 }
 
-// AssertAuthenticatedAs checks that user is logged in to the session once
-// the request the test sent has finished, by the ID field that package auth
-// keeps in the session:
+// AssertAuthenticatedAs fails the test unless user is signed in to the session
+// after the initial request finishes, comparing user's ID field against the
+// user ID stored in the session, and returns res for chaining:
 //
 //	client.Post("/login", form).AssertAuthenticatedAs(&user)
+//
+// It fails the test immediately if type U has no exported ID field.
 func (res *Response) AssertAuthenticatedAs[U any](user *U) *Response {
 	res.t.Helper()
 
@@ -45,9 +47,9 @@ func (res *Response) AssertAuthenticatedAs[U any](user *U) *Response {
 	return res
 }
 
-// AssertGuest checks that no user is logged in to the session once the
-// request the test sent has finished, such as after logging out or a failed
-// login.
+// AssertGuest fails the test if any user is signed in to the session after the
+// initial request finishes (for example, after logging out or a failed login),
+// and returns res for chaining.
 func (res *Response) AssertGuest() *Response {
 	res.t.Helper()
 

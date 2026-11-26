@@ -9,26 +9,27 @@ import (
 	"go.laravel.com/str"
 )
 
-// A Field is a struct field that maps to a column.
+// Field maps an exported struct field to its database column name and
+// reflection index path.
 type Field struct {
-	// Column is the column's name.
+	// Column is the database column name for this field.
 	Column string
-	// Index is the field's index, for [reflect.Value.FieldByIndex].
+	// Index is the field index path passed to [reflect.Value.FieldByIndex].
 	Index []int
 }
 
-// Fields returns the columns of a struct type. A field's column is its name
-// in snake case, so PublishedAt is published_at, unless a db tag names
-// another column, as in db:"email_address". A db:"-" field isn't a column,
-// nor is a field with a model tag, which holds a relationship or a count
-// that the model package loads. An embedded struct or pointer to a struct
-// adds its fields, as encoding/json does.
+// Fields returns the database column mappings for struct type t. Each exported
+// field maps to the snake-case form of its name (for example, PublishedAt maps
+// to published_at) unless a db struct tag specifies another name such as
+// `db:"email_address"`. Fields tagged `db:"-"` and fields with a model tag are
+// skipped. Anonymous embedded structs and pointers to structs contribute their
+// fields, matching encoding/json behavior.
 //
-// A struct field tagged db:",embed" holds a value over several columns,
-// such as a price's amount and currency. Its columns are its fields', each
-// after the field's own column and _, so Total Money reads total_amount
-// and total_currency, and db:"price,embed" reads price_amount and
-// price_currency.
+// A struct field tagged `db:",embed"` flattens its fields into prefixed columns
+// using the outer column name followed by an underscore. For example, a Total
+// Money field maps to total_amount and total_currency, and `db:"price,embed"`
+// maps to price_amount and price_currency. Fields panics if `db:",embed"` is
+// applied to a non-struct field or a [time.Time].
 func Fields(t reflect.Type) []Field {
 	var out []Field
 	for i := range t.NumField() {
@@ -73,8 +74,8 @@ func Fields(t reflect.Type) []Field {
 	return out
 }
 
-// ColumnName returns the column for a Go field name: the name in snake
-// case, so UserID is user_id and PublishedAt is published_at.
+// ColumnName converts a Go struct field name to its snake-case database column
+// name, turning UserID into user_id and PublishedAt into published_at.
 func ColumnName(name string) string {
 	return str.Snake(name)
 }
@@ -199,8 +200,8 @@ func scanRow(rows *rows, fields [][]int, ptr reflect.Value) error {
 	return rows.Scan(dests...)
 }
 
-// Value returns the field in the struct v, which must be addressable,
-// allocating the nil embedded pointers on the way to it.
+// Value returns the field within addressable struct v, allocating any nil
+// embedded struct pointers along [Field.Index].
 func (f Field) Value(v reflect.Value) reflect.Value {
 	return field(v, f.Index)
 }

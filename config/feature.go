@@ -2,17 +2,19 @@ package config
 
 import "strings"
 
-// Features holds the settings of feature flags.
+// Features holds the feature flag storage settings.
 type Features struct {
-	// Store is where feature values are kept, from FEATURE_STORE: database,
-	// memory, or a store that a package added. Empty means database when the application has a database,
-	// and memory otherwise.
+	// Store names where Laravel stores resolved feature flag values, read from
+	// FEATURE_STORE. Built-in stores are database and memory, and packages may
+	// register additional stores. When empty, Laravel uses database if the
+	// application has a database configured, and memory otherwise.
 	Store string
-	// Connection names the database store's connection in
-	// [Database.Connections], from DB_FEATURE_CONNECTION. Empty means the
-	// default database.
+	// Connection names the database connection in [Database.Connections] for
+	// the database store, read from DB_FEATURE_CONNECTION. When empty, Laravel
+	// uses the default database.
 	Connection string
-	// Table is the database store's table, from DB_FEATURE_TABLE.
+	// Table names the database table for the database store, read from
+	// DB_FEATURE_TABLE.
 	Table string
 }
 

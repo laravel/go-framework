@@ -11,19 +11,18 @@ import (
 	"go.laravel.com/db"
 )
 
-// Attach links the model to the related models whose keys are given, on a
-// belongs_to_many relationship, by inserting a join row for each:
+// Attach inserts join table rows linking m to the related records identified
+// by keys on a belongs_to_many, morph_to_many, or morphed_by_many relationship:
 //
 //	err := model.Attach(ctx, &post, "tags", tag.ID)
 //
-// A key that's already linked gets a second join row, or fails on the join
-// table's unique index. To link only the keys that aren't linked yet, use
-// [Sync]. To set the join rows' other columns, use [AttachWith].
+// Passing a key that is already attached inserts a duplicate row (or fails on
+// a unique index). Use [Sync] to reconcile a full list, or [AttachWith] to set
+// extra join table columns. If the relationship's join-row struct declares
+// CreatedAt or UpdatedAt fields, Attach sets them automatically.
 //
-// When the relationship's element type holds a join row with CreatedAt or
-// UpdatedAt fields, as model:"join" describes, every write of its join rows
-// sets those columns to the current time, unless the values set them: an
-// insert sets both, and an update sets updated_at.
+// Attach returns an error if m has a zero ID, and panics if relation is not a
+// join-table relationship.
 func Attach[T, K any](ctx context.Context, m *T, relation string, keys ...K) error {
 	join, err := joinOf(m, relation, "Attach")
 	if err != nil {
@@ -33,9 +32,8 @@ func Attach[T, K any](ctx context.Context, m *T, relation string, keys ...K) err
 	return join.insert(ctx, keys, nil)
 }
 
-// AttachWith links the model to the related models whose keys are given,
-// as [Attach] does, and sets the other columns of each key's join row from
-// its values, such as the level of a user's role:
+// AttachWith inserts join table rows like [Attach] while setting additional
+// join table columns for each related key from links:
 //
 //	err := model.AttachWith(ctx, &user, "roles", map[int64]db.Values{
 //		admin.ID: {"level": "owner", "expires_at": expires},
@@ -49,15 +47,13 @@ func AttachWith[T any, K comparable](ctx context.Context, m *T, relation string,
 	return join.insert(ctx, sortedKeys(links), func(key K) db.Values { return links[key] })
 }
 
-// UpdateJoinRow sets columns of the join row that links the model to the
-// related model whose key is given, such as when a user's role changes
-// level:
+// UpdateJoinRow updates extra columns on the join table row linking m to key:
 //
 //	err := model.UpdateJoinRow(ctx, &user, "roles", admin.ID, db.Values{"level": "member"})
 //
-// It sets updated_at too, when the relationship's join row has an
-// UpdatedAt field and values doesn't name the column. When the model isn't
-// linked to the key, it changes nothing.
+// If the join-row struct declares an UpdatedAt field and values does not set
+// updated_at, UpdateJoinRow updates it automatically. If m is not linked to
+// key, UpdateJoinRow makes no changes and returns nil.
 func UpdateJoinRow[T, K any](ctx context.Context, m *T, relation string, key K, values db.Values) error {
 	join, err := joinOf(m, relation, "UpdateJoinRow")
 	if err != nil || len(values) == 0 {
@@ -67,9 +63,9 @@ func UpdateJoinRow[T, K any](ctx context.Context, m *T, relation string, key K, 
 	return join.update(ctx, key, values)
 }
 
-// Detach unlinks the model from the related models whose keys are given, by
-// deleting their join rows, and returns how many it deleted. To unlink
-// every related model, [Sync] an empty list.
+// Detach deletes the join table rows linking m to keys and returns the number
+// of rows removed. To detach every linked record, call [Sync] with an empty
+// slice.
 func Detach[T, K any](ctx context.Context, m *T, relation string, keys ...K) (int64, error) {
 	join, err := joinOf(m, relation, "Detach")
 	if err != nil || len(keys) == 0 {
@@ -84,29 +80,31 @@ func Detach[T, K any](ctx context.Context, m *T, relation string, keys ...K) (in
 	return rows.WhereIn(join.relatedColumn, keys).Delete(ctx)
 }
 
-// Changes are the keys that [Sync], [SyncWith], or [Toggle] linked and
-// unlinked, and the already linked keys whose join rows [SyncWith] wrote.
+// Changes reports which related keys were attached, detached, or updated by
+// [Sync], [SyncWith], or [Toggle].
 type Changes[K any] struct {
+	// Attached holds the keys for which new join rows were inserted.
 	Attached []K `json:"attached"`
+	// Detached holds the keys whose existing join rows were deleted.
 	Detached []K `json:"detached"`
-	Updated  []K `json:"updated"`
+	// Updated holds the keys whose existing join rows had columns updated.
+	Updated []K `json:"updated"`
 }
 
-// Sync links the model to exactly the related models whose keys are given,
-// such as the tags a form picked. It attaches the keys that aren't linked
-// and detaches the linked keys that aren't given, in a transaction:
+// Sync reconciles m's join-table relationship inside a transaction so it links
+// to exactly keys, attaching missing keys and detaching any others:
 //
 //	changes, err := model.Sync(ctx, &post, "tags", form.TagIDs)
 //
-// An empty list unlinks every related model. To set the join rows' other
-// columns, use [SyncWith].
+// Pass an empty slice to detach all linked records. Use [SyncWith] to set
+// extra join table columns on attached and kept rows.
 func Sync[T, K any](ctx context.Context, m *T, relation string, keys []K) (Changes[K], error) {
 	return relink(ctx, m, relation, "Sync", syncing(keys, nil), nil)
 }
 
-// SyncWith links the model to exactly the related models whose keys are
-// given, as [Sync] does, and sets the other columns of each key's join row
-// from its values: on the rows it inserts, and on the rows it keeps:
+// SyncWith reconciles m's join-table relationship like [Sync] while writing
+// the extra join table columns in links on both newly attached rows and
+// existing rows that remain linked:
 //
 //	changes, err := model.SyncWith(ctx, &user, "roles", map[int64]db.Values{
 //		owner.ID:  {"level": "owner"},
@@ -154,9 +152,8 @@ func syncing[K any](keys []K, values func(K) db.Values) func(linked []K) Changes
 	}
 }
 
-// Toggle flips whether the model links to each related model whose key is
-// given, such as the tags a user clicks on and off. It detaches the keys
-// that are linked and attaches the others, in a transaction:
+// Toggle flips the attachment state of each key in keys inside a transaction:
+// currently attached keys are detached, and unattached keys are attached:
 //
 //	changes, err := model.Toggle(ctx, &post, "tags", []int64{tag.ID})
 func Toggle[T, K any](ctx context.Context, m *T, relation string, keys []K) (Changes[K], error) {

@@ -6,16 +6,16 @@ import (
 	"go.laravel.com/internal/values"
 )
 
-// Tick runs the application's tick named name once, as the server would,
-// and returns its error:
+// Tick runs the application's scheduled tick named name once and returns its
+// error:
 //
 //	if err := client.Tick("flush-view-counts"); err != nil {
 //		t.Fatal(err)
 //	}
 //
-// The tick runs with [Client.Context], so with [RefreshDatabase] its
-// queries run in the client's transaction, and its log lines carry its
-// name as tick, as the server's do. The test fails when the
+// The tick executes with [Client.Context], so its queries share the client's
+// transaction under [RefreshDatabase], and its log entries include the tick
+// name attribute just as the server adds it. Tick fails the test if the
 // application has no tick named name.
 func (c *Client) Tick(name string) error {
 	c.t.Helper()

@@ -7,10 +7,11 @@ import (
 	"go.laravel.com/hash"
 )
 
-// Hashing holds the password hasher's settings.
+// Hashing holds the password hashing configuration.
 type Hashing struct {
-	// Rounds is bcrypt's work factor, from BCRYPT_ROUNDS, between 4 and 31.
-	// Each extra round doubles the time a hash takes.
+	// Rounds is the bcrypt cost factor, read from BCRYPT_ROUNDS, between
+	// [hash.MinRounds] and [hash.MaxRounds]. Each increment doubles the time
+	// required to compute a hash.
 	Rounds int
 }
 

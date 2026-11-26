@@ -22,15 +22,15 @@ const (
 	runJob
 )
 
-// A Task is one scheduled function, command, program, shell command, or
-// job. [Schedule]'s methods return one, and its methods set when and how it
-// runs, and return the task, so they chain:
+// Task represents a single scheduled function, command, program, shell script,
+// or job. Methods on [Schedule] return a *Task whose configuration methods
+// return the same *Task so calls can be chained:
 //
 //	s.Command("emails:send").Weekdays().At("08:00").WithoutOverlapping()
 //
-// A task runs every minute unless a frequency says otherwise. A task that
-// can't run, such as one with a time that isn't a time, stops the
-// application from starting.
+// By default a task runs every minute in UTC unless you configure a frequency
+// or time zone. Configuration errors, such as an invalid time of day, are
+// reported by [Schedule.Check] and prevent the application from booting.
 type Task struct {
 	kind kind
 	// name is the task's name in schedule:list, events, and the log: the
@@ -81,18 +81,18 @@ func (t *Task) fail(format string, args ...any) *Task {
 	return t
 }
 
-// Name names the task for schedule:list, events, and the log, in place of
-// its command line or job type.
+// Name sets the task name shown in schedule:list, dispatched events, and logs,
+// overriding the default command line or job type name.
 func (t *Task) Name(name string) *Task {
 	t.name, t.named = name, true
 
 	return t
 }
 
-// Timezone reads the task's times in the named time zone, such as
-// America/Chicago, rather than UTC. A day with a change of daylight saving
-// time may run a task twice or skip it, so prefer UTC for tasks that run in
-// the small hours.
+// Timezone evaluates the task's schedule and time windows in the named IANA
+// time zone, such as "America/Chicago", instead of UTC. Prefer UTC for tasks
+// that run during overnight hours, because daylight saving transitions can
+// cause a local time to occur twice or not at all.
 func (t *Task) Timezone(name string) *Task {
 	location, err := time.LoadLocation(name)
 	if err != nil {
@@ -103,43 +103,43 @@ func (t *Task) Timezone(name string) *Task {
 	return t
 }
 
-// Blocking makes the tasks scheduled after this one wait for it, and its
-// hooks, to finish before they start. It doesn't wait for the tasks
-// scheduled before it.
+// Blocking makes tasks registered after this one wait for it and its hooks to
+// finish before they start. It does not wait for tasks registered earlier.
 func (t *Task) Blocking() *Task {
 	t.blocking = true
 
 	return t
 }
 
-// OnOneRunner runs the task, and its repeats within the minute, on only one
-// of the servers that run the scheduler each minute. The first to reach the
-// task takes a lock in the application's cache for the minute, and the
-// others skip it, so every server must share a cache store, such as the
-// database store. It doesn't stop a run from overlapping the next minute's:
-// add [Task.WithoutOverlapping] for that.
+// OnOneRunner ensures that only one server running the scheduler executes the
+// task and its sub-minute repeats during a given minute. The first server to
+// reach the task acquires a cache lock for that minute, and other servers skip
+// it, so all servers must share a cache store such as the database or Redis
+// store. To prevent a long run from overlapping the next minute, also call
+// [Task.WithoutOverlapping].
 //
-// Servers tell tasks apart by their name, schedule, and command line, so a
-// function or job type scheduled more than once with different values
-// needs a name of its own for each task.
+// Servers identify a task by its name, schedule, and command line. If you
+// schedule the same function or job type more than once with different
+// arguments, give each task a distinct name with [Task.Name].
 func (t *Task) OnOneRunner() *Task {
 	t.onOneRunner = true
 
 	return t
 }
 
-// WithoutOverlapping skips a run while the task's previous run is still in
-// progress. The run holds a lock in the application's cache, which expires
-// after 24 hours in case a crash leaves it behind, and which
-// schedule:clear-cache releases.
+// WithoutOverlapping skips a scheduled run when a previous run of the same
+// task is still in progress. The run holds a cache lock that expires after 24
+// hours in case the process crashes, and schedule:clear-cache releases it
+// manually.
 func (t *Task) WithoutOverlapping() *Task {
 	return t.WithoutOverlappingFor(24 * time.Hour)
 }
 
-// WithoutOverlappingFor skips a run while the previous one is in progress,
-// as [Task.WithoutOverlapping] does, with a lock that expires after d. Pick
-// a d longer than the task's longest run: once the lock expires, another
-// run may start.
+// WithoutOverlappingFor skips a scheduled run while a previous run is still in
+// progress, holding a cache lock that expires after d. Choose a duration
+// longer than the task's maximum runtime, because another run can start once
+// the lock expires. Passing a duration less than or equal to zero causes
+// [Schedule.Check] to fail.
 func (t *Task) WithoutOverlappingFor(d time.Duration) *Task {
 	if d <= 0 {
 		return t.fail("the overlap lock needs a lifetime longer than zero, but it was given %s", d)
@@ -149,23 +149,23 @@ func (t *Task) WithoutOverlappingFor(d time.Duration) *Task {
 	return t
 }
 
-// Environments runs the task only in these environments, as APP_ENV names
-// them, such as "staging" and "production".
+// Environments restricts the task to run only when APP_ENV matches one of the
+// given environment names, such as "staging" or "production".
 func (t *Task) Environments(environments ...string) *Task {
 	t.environments = environments
 
 	return t
 }
 
-// Between runs the task only from start to end, such as "08:00" and
-// "17:00", both included. The window may cross midnight, such as "23:00"
-// to "04:00".
+// Between restricts the task to run only between start and end, inclusive,
+// formatted as 24-hour times such as "08:00" and "17:00". The window may cross
+// midnight, such as "23:00" to "04:00".
 func (t *Task) Between(start, end string) *Task {
 	return t.window(start, end, true)
 }
 
-// UnlessBetween skips the task from start to end, both included, as
-// [Task.Between] reads them.
+// UnlessBetween skips the task between start and end, inclusive, using the
+// same 24-hour time format as [Task.Between].
 func (t *Task) UnlessBetween(start, end string) *Task {
 	return t.window(start, end, false)
 }
@@ -184,67 +184,74 @@ func (t *Task) window(start, end string, inside bool) *Task {
 	return t
 }
 
-// When runs the task only when check reports true. Every When check must
-// pass, and an error fails the task.
+// When adds a condition that must return true for the task to run. All When
+// checks must pass before the task starts, and returning an error marks the
+// task as failed.
 func (t *Task) When(check func(ctx context.Context) (bool, error)) *Task {
 	t.when = append(t.when, check)
 
 	return t
 }
 
-// Skip skips the task when check reports true. Skip checks run after the
-// When checks, and an error fails the task.
+// Skip adds a condition that skips the task when it returns true. Skip checks
+// run after [Task.When] checks, and returning an error marks the task as
+// failed.
 func (t *Task) Skip(check func(ctx context.Context) (bool, error)) *Task {
 	t.skip = append(t.skip, check)
 
 	return t
 }
 
-// Before runs a function before the task. Its error fails the task, which
-// then doesn't run.
+// Before registers a hook to run immediately before the task. If the hook
+// returns an error, the task is marked as failed and its body does not run.
 func (t *Task) Before(run func(ctx context.Context) error) *Task {
 	t.before = append(t.before, run)
 
 	return t
 }
 
-// After runs a function once the task has run, whether it succeeded or
-// failed. Hooks run in the order they were added, and one's error doesn't
-// stop the next.
+// After registers a hook to run after the task finishes, whether it succeeded
+// or failed. Hooks run in registration order, and an error from one hook does
+// not stop later hooks from running.
 func (t *Task) After(run func(ctx context.Context, result Result) error) *Task {
 	t.after = append(t.after, hook{func(bool) bool { return true }, run})
 
 	return t
 }
 
-// OnSuccess runs a function once the task has succeeded, as [Task.After]
-// does.
+// OnSuccess registers a hook to run after the task succeeds. Hooks run in
+// registration order, and an error from one hook does not stop later hooks
+// from running.
 func (t *Task) OnSuccess(run func(ctx context.Context, result Result) error) *Task {
 	t.after = append(t.after, hook{func(succeeded bool) bool { return succeeded }, run})
 
 	return t
 }
 
-// OnFailure runs a function once the task has failed, as [Task.After]
-// does.
+// OnFailure registers a hook to run after the task fails. Hooks run in
+// registration order, and an error from one hook does not stop later hooks
+// from running.
 func (t *Task) OnFailure(run func(ctx context.Context, result Result) error) *Task {
 	t.after = append(t.after, hook{func(succeeded bool) bool { return !succeeded }, run})
 
 	return t
 }
 
-// SendOutputTo writes what a command, program, or shell command prints to
-// the file at path, replacing what the file held. A relative path starts at
-// the application's base path, and the file's directory must exist. The
-// scheduler otherwise discards the output.
+// SendOutputTo writes the combined stdout and stderr of a command, program, or
+// shell task to path, truncating any existing contents. Relative paths resolve
+// against the application's base path, and the parent directory must already
+// exist. Without an output file, output goes to [Config.Output] or is
+// discarded.
 func (t *Task) SendOutputTo(path string) *Task {
 	t.output, t.appendOutput = path, false
 
 	return t
 }
 
-// AppendOutputTo adds what a command, program, or shell command prints to
-// the end of the file at path, as [Task.SendOutputTo] does.
+// AppendOutputTo appends the combined stdout and stderr of a command, program,
+// or shell task to path, creating the file if it does not exist. Relative
+// paths resolve against the application's base path, and the parent directory
+// must already exist.
 func (t *Task) AppendOutputTo(path string) *Task {
 	t.output, t.appendOutput = path, true
 

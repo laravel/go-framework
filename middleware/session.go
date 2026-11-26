@@ -16,17 +16,20 @@ import (
 	"go.laravel.com/web"
 )
 
-// StartSession loads the visitor's session before the handler runs and
-// saves it afterward, before any of the response is sent. The handler
-// reads the session with r.Session().
+// StartSession loads the visitor's [session.Session] before the handler runs
+// and persists it before the response is sent. Handlers access the session
+// through [web.Request.Session].
 type StartSession struct {
-	// Store keeps the sessions' data. Nil keeps each session in its own
-	// cookie, which needs SESSION_DRIVER to be cookie and the
-	// [EncryptCookies] middleware around this one. With a Store,
-	// SESSION_DRIVER may name any driver, such as redis.
+	// Store persists session payloads on the server. When Store is nil,
+	// StartSession stores the entire session inside the session cookie, which
+	// requires SESSION_DRIVER=cookie and [EncryptCookies] running outside
+	// StartSession. With a non-nil Store, SESSION_DRIVER may be any driver.
 	Store session.Store
 }
 
+// Handle loads the session from the cookie or Store, attaches it to r, calls
+// next, ages flash data, saves the session, and attaches the session cookie to
+// the response.
 func (m StartSession) Handle(r *web.Request, next web.Next) *web.Response {
 	cfg := config.From(r).Session
 

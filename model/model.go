@@ -1,7 +1,8 @@
-// Package model reads and writes rows as Go structs. A model is a plain
-// struct with an ID field, and its table is its type's name in snake case,
-// made plural, so BlogPost is blog_posts. A TableName method names another
-// table. Its columns are its fields, as the db package maps them.
+// Package model reads and writes database rows as Go structs. A model is a
+// plain struct with an ID field, and its table name defaults to the plural
+// snake_case form of the type name (for example, BlogPost maps to blog_posts).
+// Define a TableName() string method to use a different table name. Columns
+// map to struct fields using the same rules as the db package.
 //
 //	type Post struct {
 //		ID          int64      `json:"id"`
@@ -17,14 +18,16 @@
 //	err = model.Create(ctx, &post)
 //	err = model.Update(ctx, &post, db.Values{"title": form.Title})
 //
-// Each function and query runs on the database that its ctx carries, so
-// inside db.Transaction it joins the transaction. [Builder.On] runs a query
-// on a connection you hold instead. A missing row is a [*db.NotFoundError],
-// which responds with a 404.
+// Entry points such as [Query], [Find], [Create], [Update], and [Delete] run
+// on the database carried by ctx, joining any open transaction started with
+// db.Transaction. Call [Builder.On] to target a specific connection instead.
+// Missing rows return [*db.NotFoundError], which maps to HTTP 404.
 //
-// A field tagged model:"belongs_to", "has_one", "has_many", or
-// "belongs_to_many" is a relationship, not a column. A query loads it with
-// [Builder.With]:
+// # Relationships
+//
+// Struct fields tagged with model:"belongs_to", "has_one", "has_many", or
+// "belongs_to_many" represent relationships rather than table columns. Eager
+// load them with [Builder.With] or [Load]:
 //
 //	type Post struct {
 //		// ...
@@ -34,9 +37,9 @@
 //
 //	posts, err := model.Query[Post]().With("user", "comments.user").Get(ctx)
 //
-// A belongs_to_many relationship may hold each related model with its row
-// of the join table, in an element type that embeds the model and has a
-// field tagged model:"join" for the join table's columns:
+// A belongs_to_many relationship can also include columns from the join table
+// by using a wrapper struct that embeds the related model alongside a struct
+// field tagged model:"join":
 //
 //	type PostTag struct {
 //		Tag
@@ -47,12 +50,11 @@
 //
 //	tags, err := model.Related[PostTag](&post, "tags").Where("post_tag.pinned", "=", true).Get(ctx)
 //
-// A polymorphic relationship refers to models of several types. A field
-// tagged model:"morph_to" holds an interface that those models implement,
-// and reads the type and key columns named after it. The application lists
-// the models in laravel.Options.Morphs. The other side is a morph_one or
-// morph_many field that names it, and a join table links models through
-// morph_to_many and morphed_by_many fields:
+// Polymorphic relationships point to models of multiple types. A field tagged
+// model:"morph_to" holds an interface implemented by those models and reads
+// matching type and ID columns. Register polymorphic models in
+// laravel.Options.Morphs. The inverse side uses morph_one or morph_many, and
+// polymorphic many-to-many relationships use morph_to_many and morphed_by_many:
 //
 //	type Comment struct {
 //		ID              int64
@@ -63,13 +65,13 @@
 //
 //	Comments []Comment `model:"morph_many,name=commentable"`
 //
-// The name option of a morph_one or morph_many field must be a morph_to
-// relationship of the related model whose interface the parent
-// implements. Otherwise using the relationship panics.
+// The name option on a morph_one or morph_many field must match a morph_to
+// relationship on the related model whose interface the parent implements, or
+// using the relationship panics.
 //
-// A relationship's keys and join table follow conventions, such as user_id
-// for a belongs_to field named User. Options after the kind, as in
-// model:"belongs_to,foreign_key=author_id", name others:
+// Relationship keys and join table names follow naming conventions (such as
+// user_id for a belongs_to field named User). Override them with tag options
+// after the relationship kind, such as model:"belongs_to,foreign_key=author_id":
 //
 //   - belongs_to: foreign_key, owner_key
 //   - has_one and has_many: foreign_key, local_key
@@ -78,16 +80,16 @@
 //   - morph_to_many: name, table, related_column
 //   - morphed_by_many: name, table, parent_column
 //
-// A has_one_through or has_many_through field reaches its models through
-// another model, by the relationships its through option names, as in
+// A has_one_through or has_many_through field reaches distant models across
+// intermediate relationships named by the through option, such as
 // model:"has_many_through,through=environments.deployments".
 //
-// Every kind but morph_to takes scope, which names a method of the related
-// model that keeps the rows the relationship holds, as in
-// model:"has_many,scope=Published" with func (Post) Published(q
-// *Builder[Post]) *Builder[Post]. A has_one, morph_one, or has_one_through
-// field takes of_many, which picks one of many related rows: latest,
-// oldest, max:column, or min:column, as in model:"has_one,of_many=latest".
+// Every relationship kind except morph_to accepts a scope option naming a
+// method on the related model that constrains its query, such as
+// model:"has_many,scope=Published" for func (Post) Published(*Builder[Post])
+// *Builder[Post]. A has_one, morph_one, or has_one_through field also accepts
+// of_many (latest, oldest, max:column, or min:column), such as
+// model:"has_one,of_many=latest", to select a single row from many.
 package model
 
 import (

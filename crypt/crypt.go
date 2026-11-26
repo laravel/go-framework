@@ -1,22 +1,32 @@
-// Package crypt encrypts and decrypts values with the application's keys.
+// Package crypt encrypts and decrypts values using AES with the application's
+// keys.
 //
-// [EncryptString] and [DecryptString] use the keys of the application that
-// ctx carries, from the request in a handler, or the ctx of a job,
+// [EncryptString] and [DecryptString] use the keys configured on the
+// application in ctx, passing the request in a handler or the context of a job,
 // listener, or command:
 //
 //	payload, err := crypt.EncryptString(r, token)
-//	token, err := crypt.DecryptString(ctx, payload)
+//	if err != nil {
+//		return web.Fail(err)
+//	}
 //
-// An [Encrypter] encrypts with AES, either in CBC mode with an HMAC-SHA256 MAC
-// or in GCM mode, into a base64-encoded JSON payload. Decrypting tries the
-// current key, then each previous key, so an application can rotate its key
-// without losing data. [New] makes one with keys of your own:
+//	token, err := crypt.DecryptString(r, payload)
+//
+// [Encrypter] encrypts values into base64-encoded JSON payloads using AES-CBC
+// with an HMAC-SHA256 MAC or AES-GCM. Decryption tries the current key first
+// and then each previous key, so you can rotate APP_KEY without invalidating
+// existing ciphertexts. Call [New] to build an [Encrypter] with your own keys:
 //
 //	encrypter, err := crypt.New(key, crypt.AES256CBC)
+//	if err != nil {
+//		return err
+//	}
+//
 //	payload, err := encrypter.EncryptString("secret")
 //	secret, err := encrypter.DecryptString(payload)
 //
-// A model field of type [Encrypted] stores its column encrypted.
+// To encrypt database columns automatically on read and write, use the
+// [Encrypted] generic field type on your models.
 package crypt
 
 import (
@@ -37,14 +47,19 @@ import (
 	"go.laravel.com/internal/scope"
 )
 
-// A Cipher is the algorithm an [Encrypter] uses. The zero value is [AES256CBC].
+// Cipher identifies the AES encryption algorithm used by an [Encrypter]. The
+// zero value is [AES256CBC].
 type Cipher int
 
 const (
-	AES256CBC Cipher = iota // AES-256 in CBC mode, with an HMAC-SHA256 MAC
-	AES128CBC               // AES-128 in CBC mode, with an HMAC-SHA256 MAC
-	AES256GCM               // AES-256 in GCM mode
-	AES128GCM               // AES-128 in GCM mode
+	// AES256CBC selects AES-256 in CBC mode authenticated with HMAC-SHA256.
+	AES256CBC Cipher = iota
+	// AES128CBC selects AES-128 in CBC mode authenticated with HMAC-SHA256.
+	AES128CBC
+	// AES256GCM selects AES-256 in GCM authenticated encryption mode.
+	AES256GCM
+	// AES128GCM selects AES-128 in GCM authenticated encryption mode.
+	AES128GCM
 )
 
 var cipherNames = map[Cipher]string{
@@ -54,8 +69,8 @@ var cipherNames = map[Cipher]string{
 	AES128GCM: "aes-128-gcm",
 }
 
-// ParseCipher returns the cipher with the given name, such as "aes-256-gcm",
-// ignoring case.
+// ParseCipher parses a cipher name such as "aes-256-gcm", ignoring case. It
+// returns an error if name is not a supported cipher.
 func ParseCipher(name string) (Cipher, error) {
 	for c, n := range cipherNames {
 		if strings.EqualFold(n, name) {
@@ -66,12 +81,13 @@ func ParseCipher(name string) (Cipher, error) {
 	return 0, fmt.Errorf("crypt: the cipher %q isn't supported; supported ciphers are aes-128-cbc, aes-256-cbc, aes-128-gcm, and aes-256-gcm", name)
 }
 
-// String returns the cipher's name in upper case, such as "AES-256-CBC".
+// String returns the cipher's uppercase name, such as "AES-256-CBC".
 func (c Cipher) String() string {
 	return strings.ToUpper(cipherNames[c])
 }
 
-// KeySize returns the cipher's key size in bytes.
+// KeySize returns the required key length in bytes for c (16 for AES-128, 32
+// for AES-256).
 func (c Cipher) KeySize() int {
 	if c == AES128CBC || c == AES128GCM {
 		return 16
@@ -80,7 +96,8 @@ func (c Cipher) KeySize() int {
 	return 32
 }
 
-// UnmarshalText parses a cipher name, as [ParseCipher] does.
+// UnmarshalText parses text as a cipher name using [ParseCipher] and stores the
+// result in c.
 func (c *Cipher) UnmarshalText(text []byte) error {
 	parsed, err := ParseCipher(string(text))
 	if err != nil {
@@ -105,30 +122,36 @@ func (c Cipher) ivSize() int {
 
 const gcmTagSize = 16
 
-// Errors that decrypting returns. Match them with [errors.Is].
+// Sentinel errors returned by encryption and decryption operations. Match them
+// with [errors.Is].
 var (
-	// ErrInvalidPayload means the payload isn't an encrypted payload.
+	// ErrInvalidPayload is returned when a payload is not valid base64-encoded
+	// encrypted JSON or has an IV of the wrong length.
 	ErrInvalidPayload = errors.New("crypt: the payload is invalid")
-	// ErrInvalidMAC means a CBC payload's MAC matches no key, so the payload
-	// was changed or encrypted with another key.
+	// ErrInvalidMAC is returned when a CBC payload's HMAC does not match any
+	// configured key, indicating tampering or a wrong key.
 	ErrInvalidMAC = errors.New("crypt: the MAC is invalid")
-	// ErrDecrypt means the ciphertext didn't decrypt. A GCM payload that was
-	// changed or encrypted with another key fails this way.
+	// ErrDecrypt is returned when ciphertext decryption, padding verification,
+	// GCM tag authentication, or JSON decoding fails.
 	ErrDecrypt = errors.New("crypt: could not decrypt the data")
-	// ErrMissingKey means the application has no APP_KEY.
+	// ErrMissingKey is returned when no application encryption key (APP_KEY) is
+	// configured.
 	ErrMissingKey = errors.New("crypt: no application encryption key has been specified; run `go run . key:generate` to create one")
 )
 
-// An Encrypter encrypts values with its current key, and decrypts them with
-// the current key or a previous one. It is safe for concurrent use.
+// Encrypter encrypts values with its current key and decrypts payloads using
+// the current key or any configured previous key. It is safe for concurrent
+// use.
 type Encrypter struct {
 	keys   [][]byte // the current key, then the previous keys
 	cipher Cipher
 }
 
-// New returns an encrypter for key and any previous keys. A key is either the
-// raw key bytes or "base64:" followed by the encoded key, the form
-// [GenerateKey] returns and APP_KEY holds.
+// New returns an [Encrypter] configured with cipher, current key, and optional
+// previous keys for decrypting rotated payloads. Each key may be raw bytes or a
+// "base64:"-prefixed string as returned by [GenerateKey] and stored in APP_KEY.
+// New returns [ErrMissingKey] if key is empty, or an error if any key is not
+// valid base64 or does not match [Cipher.KeySize].
 func New(key string, cipher Cipher, previous ...string) (*Encrypter, error) {
 	if key == "" {
 		return nil, ErrMissingKey
@@ -168,8 +191,8 @@ func parseKey(key string, cipher Cipher) ([]byte, error) {
 	return raw, nil
 }
 
-// GenerateKey returns a new random key for the cipher, as "base64:..." for
-// APP_KEY.
+// GenerateKey generates a random key sized for cipher and returns it in the
+// "base64:..." format expected by APP_KEY.
 func GenerateKey(cipher Cipher) string {
 	key := make([]byte, cipher.KeySize())
 	rand.Read(key)
@@ -177,33 +200,36 @@ func GenerateKey(cipher Cipher) string {
 	return "base64:" + base64.StdEncoding.EncodeToString(key)
 }
 
-// Cipher returns the encrypter's cipher.
+// Cipher returns the [Cipher] configured on e.
 func (e *Encrypter) Cipher() Cipher {
 	return e.cipher
 }
 
-// Keys returns the encrypter's keys: the current key, which encrypts, then
-// the previous keys, which still decrypt.
+// Keys returns the raw encryption keys held by e. The first element is the
+// current key used for encryption, followed by any previous keys accepted
+// during decryption.
 func (e *Encrypter) Keys() [][]byte {
 	return e.keys
 }
 
-// EncryptString encrypts a string.
+// EncryptString encrypts value with the current key and returns the
+// base64-encoded payload.
 func (e *Encrypter) EncryptString(value string) (string, error) {
 	return e.encrypt([]byte(value))
 }
 
-// DecryptString decrypts a payload from [Encrypter.EncryptString], trying the
-// current key, then each previous key. The error is [ErrInvalidPayload],
-// [ErrInvalidMAC], or [ErrDecrypt].
+// DecryptString decrypts a payload produced by [Encrypter.EncryptString],
+// trying the current key first and then each previous key. It returns
+// [ErrInvalidPayload], [ErrInvalidMAC], or [ErrDecrypt] if decryption fails.
 func (e *Encrypter) DecryptString(payload string) (string, error) {
 	plaintext, _, err := e.decrypt(payload)
 
 	return string(plaintext), err
 }
 
-// Encrypt encrypts any value, as JSON. Use [Encrypter.EncryptString] for a
-// string without JSON encoding.
+// Encrypt encodes value as JSON and encrypts it with the current key. Use
+// [Encrypter.EncryptString] when encrypting a plain string without JSON
+// encoding.
 func (e *Encrypter) Encrypt(value any) (string, error) {
 	plaintext, err := json.Marshal(value)
 	if err != nil {
@@ -213,8 +239,9 @@ func (e *Encrypter) Encrypt(value any) (string, error) {
 	return e.encrypt(plaintext)
 }
 
-// Decrypt decrypts a payload from [Encrypter.Encrypt] into the value dst
-// points to.
+// Decrypt decrypts a payload produced by [Encrypter.Encrypt] and decodes its
+// JSON into the value pointed to by dst. It returns [ErrInvalidPayload],
+// [ErrInvalidMAC], or [ErrDecrypt] if decryption or JSON decoding fails.
 func (e *Encrypter) Decrypt(payload string, dst any) error {
 	plaintext, _, err := e.decrypt(payload)
 	if err != nil {
@@ -227,10 +254,9 @@ func (e *Encrypter) Decrypt(payload string, dst any) error {
 	return nil
 }
 
-// EncryptString encrypts a string with the keys of the application that ctx
-// carries, as [Encrypter.EncryptString] does. It fails with
-// [ErrMissingKey] when the application has no APP_KEY, and panics when ctx
-// doesn't carry the application.
+// EncryptString encrypts value using the keys of the application in ctx, as
+// [Encrypter.EncryptString] does. It returns [ErrMissingKey] if the application
+// has no APP_KEY, and panics if ctx does not carry an application scope.
 func EncryptString(ctx context.Context, value string) (string, error) {
 	e, err := encrypter(ctx, "crypt.EncryptString")
 	if err != nil {
@@ -240,8 +266,11 @@ func EncryptString(ctx context.Context, value string) (string, error) {
 	return e.EncryptString(value)
 }
 
-// DecryptString decrypts a payload from [EncryptString] with the keys of the
-// application that ctx carries, as [Encrypter.DecryptString] does.
+// DecryptString decrypts a payload produced by [EncryptString] using the keys
+// of the application in ctx, as [Encrypter.DecryptString] does. It returns
+// [ErrMissingKey] if the application has no APP_KEY, or [ErrInvalidPayload],
+// [ErrInvalidMAC], or [ErrDecrypt] if decryption fails. It panics if ctx does
+// not carry an application scope.
 func DecryptString(ctx context.Context, payload string) (string, error) {
 	e, err := encrypter(ctx, "crypt.DecryptString")
 	if err != nil {
@@ -251,8 +280,10 @@ func DecryptString(ctx context.Context, payload string) (string, error) {
 	return e.DecryptString(payload)
 }
 
-// Encrypt encrypts any value, as JSON, with the keys of the application that
-// ctx carries, as [Encrypter.Encrypt] does.
+// Encrypt encodes value as JSON and encrypts it using the keys of the
+// application in ctx, as [Encrypter.Encrypt] does. It returns [ErrMissingKey]
+// if the application has no APP_KEY, and panics if ctx does not carry an
+// application scope.
 func Encrypt(ctx context.Context, value any) (string, error) {
 	e, err := encrypter(ctx, "crypt.Encrypt")
 	if err != nil {
@@ -262,9 +293,11 @@ func Encrypt(ctx context.Context, value any) (string, error) {
 	return e.Encrypt(value)
 }
 
-// Decrypt decrypts a payload from [Encrypt] into the value dst points to,
-// with the keys of the application that ctx carries, as [Encrypter.Decrypt]
-// does.
+// Decrypt decrypts a payload produced by [Encrypt] and decodes its JSON into
+// the value pointed to by dst, using the keys of the application in ctx. It
+// returns [ErrMissingKey] if the application has no APP_KEY, or
+// [ErrInvalidPayload], [ErrInvalidMAC], or [ErrDecrypt] if decryption or JSON
+// decoding fails. It panics if ctx does not carry an application scope.
 func Decrypt(ctx context.Context, payload string, dst any) error {
 	e, err := encrypter(ctx, "crypt.Decrypt")
 	if err != nil {
@@ -274,9 +307,9 @@ func Decrypt(ctx context.Context, payload string, dst any) error {
 	return e.Decrypt(payload, dst)
 }
 
-// From returns the encrypter of the application that ctx carries. It fails
-// with [ErrMissingKey] when the application has no APP_KEY, and panics when
-// ctx doesn't carry the application.
+// From returns the [Encrypter] configured for the application in ctx. It
+// returns [ErrMissingKey] if the application has no APP_KEY, and panics if ctx
+// does not carry an application scope.
 func From(ctx context.Context) (*Encrypter, error) {
 	return encrypter(ctx, "crypt.From")
 }

@@ -8,16 +8,18 @@ import (
 	"go.laravel.com/web"
 )
 
-// ValidateSignature answers with a 403 unless the request's URL carries a
-// signature that matches it and hasn't expired. Generate such a URL with
-// urls.SignedRoute and urls.TemporarySignedRoute. Without an
-// application key, it fails with a server error.
+// ValidateSignature rejects requests with 403 Forbidden unless the request URL
+// carries a valid, unexpired signature produced by [urls.SignedRoute] or
+// [urls.TemporarySignedRoute]. If no application key is configured, it fails
+// the request with a server error.
 type ValidateSignature struct {
-	// Ignore names query parameters that may change without breaking the
-	// signature, in addition to the application's own list.
+	// Ignore lists query parameter names that may change without invalidating
+	// the signature, in addition to the application's configured ignore list.
 	Ignore []string
 }
 
+// Handle verifies r.URL with [urls.Verify] and forwards r to next when valid,
+// or fails with 403 Forbidden when the signature is invalid or expired.
 func (m ValidateSignature) Handle(r *web.Request, next web.Next) *web.Response {
 	switch err := urls.Verify(r, r.URL, m.Ignore...); {
 	case errors.Is(err, urls.ErrExpired):

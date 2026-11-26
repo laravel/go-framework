@@ -25,9 +25,10 @@ type payload struct {
 	contentType string
 }
 
-// An Attachment is a file to send in a multipart form with
-// [Client.Attach]. A file the application received becomes one with the
-// upload's Attachment method.
+// Attachment represents a file uploaded in a multipart form request through
+// [Client.Attach]. Create one from in-memory bytes with [AttachData], from a
+// file on disk with [AttachFile], or from an incoming upload's Attachment
+// method.
 type Attachment struct {
 	name        string
 	contentType string
@@ -35,37 +36,39 @@ type Attachment struct {
 	path        string
 }
 
-// AttachData returns contents you have in memory, sent with this file
-// name.
+// AttachData creates an [Attachment] from in-memory bytes sent under the given
+// file name.
 func AttachData(data []byte, name string) Attachment {
 	return Attachment{name: name, data: data}
 }
 
-// AttachFile returns a file on disk, streamed as the request is sent and
-// read again for each retry. A relative path is relative to the
-// application's base path. It's sent with the path's file name.
+// AttachFile creates an [Attachment] backed by a file on disk, streamed as the
+// request is sent and reopened on each retry. Relative paths are resolved
+// against the application's base path, and the uploaded filename defaults to
+// the base name of path.
 func AttachFile(path string) Attachment {
 	return Attachment{name: filepath.Base(path), path: path}
 }
 
-// As returns the attachment sent with another file name. A name with a
-// line break or another control character fails the request.
+// As returns a copy of a sent under a different filename. Filenames containing
+// line breaks or other control characters cause sending the request to fail.
 func (a Attachment) As(name string) Attachment {
 	a.name = name
 
 	return a
 }
 
-// WithMime returns the attachment sent with this content type, in place of
-// the one its file name suggests.
+// WithMime returns a copy of a sent with contentType instead of the MIME type
+// inferred from its filename.
 func (a Attachment) WithMime(contentType string) Attachment {
 	a.contentType = contentType
 
 	return a
 }
 
-// ContentType returns the content type the attachment is sent with: the
-// one given to [Attachment.WithMime], or the one its file name suggests.
+// ContentType returns the MIME type used when sending a: the value set with
+// [Attachment.WithMime], the type inferred from its filename extension, or
+// "application/octet-stream".
 func (a Attachment) ContentType() string {
 	if a.contentType != "" {
 		return a.contentType

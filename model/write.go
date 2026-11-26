@@ -15,29 +15,30 @@ import (
 	"go.laravel.com/internal/scope"
 )
 
-// Find returns the model of type T whose ID is key, as [Builder.Find] does:
+// Find returns the model of type T whose primary key equals key, as described
+// by [Builder.Find]. If no row matches, Find returns [*db.NotFoundError],
+// which maps to HTTP 404:
 //
 //	post, err := model.Find[Post](r, r.PathValue("post"))
 //	if err != nil {
-//		return web.Fail(err) // a 404 when no post has the key
+//		return web.Fail(err)
 //	}
 func Find[T any](ctx context.Context, key any) (T, error) {
 	return Query[T]().Find(ctx, key)
 }
 
-// Create inserts the model and sets its fields to the row the database
-// stored, so they hold the new ID and the database's defaults. It sets
-// CreatedAt and UpdatedAt first, to the current time in UTC truncated to the
-// second, unless they're already set.
+// Create inserts m into the database and populates its fields with the stored
+// row, including the generated ID and any database defaults. If CreatedAt or
+// UpdatedAt is zero, Create sets it to the current UTC time truncated to the
+// connection's precision.
 //
-// Every column is written, zero values included, except a zero ID and a
-// zero field tagged db:",default", which take the column's default. On
-// PostgreSQL and SQLite, the insert returns the stored row. On MySQL and
-// MariaDB, Create reads it back by its ID in a second query.
+// Every column is written, including zero values, except a zero ID and zero
+// fields tagged db:",default", which let the database apply column defaults.
+// PostgreSQL and SQLite return the stored row via RETURNING *; MySQL and
+// MariaDB read it back by ID in a second query.
 //
-// A model with a Creating method runs it first, in a transaction with the
-// insert, as [CreatingHook] describes. Create then dispatches a [Created]
-// event.
+// If *T implements [CreatingHook], Creating runs inside a transaction with the
+// insert. Create then dispatches a [Created] event.
 func Create[T any](ctx context.Context, m *T) error {
 	s := writeSchema[T]("Create")
 	create := func(ctx context.Context) error {
@@ -62,35 +63,35 @@ func Create[T any](ctx context.Context, m *T) error {
 	})
 }
 
-// CreateMany inserts each of the models as [Create] does, in one
-// transaction, and sets each to the row the database stored:
+// CreateMany inserts each element of models using [Create] inside a single
+// transaction and updates each element with the stored row:
 //
 //	posts := []models.Post{{Title: "One", UserID: user.ID}, {Title: "Two", UserID: user.ID}}
 //	err := model.CreateMany(ctx, posts)
 //
-// Each model runs its Creating hook, and its [Created] event waits for the
-// transaction to commit. An error rolls back every insert, dispatches no
-// events, and leaves the models as they were.
+// Each model runs its [CreatingHook] and queues a [Created] event until the
+// transaction commits. If any insert fails, the transaction rolls back, no
+// events are dispatched, and models is left unchanged.
 func CreateMany[T any](ctx context.Context, models []T) error {
 	return createAll(ctx, models, Create[T])
 }
 
-// CreateRelated creates a model through one of m's relationships, such as a
-// comment on a post. It sets the comment's foreign key, post_id, to the
-// post's ID, then inserts the comment as [Create] does:
+// CreateRelated inserts related through one of m's relationships, setting its
+// foreign key (and morph type for polymorphic relationships) from m before
+// inserting it with [Create]:
 //
 //	comment := models.Comment{UserID: user.ID, Body: form.Body}
 //	err := model.CreateRelated(ctx, &post, "comments", &comment)
 //
-// Through a belongs_to_many relationship, it inserts the related model and
-// the join row that links it to m, in one transaction:
+// For a belongs_to_many or morph_to_many relationship, CreateRelated inserts
+// both the related model and the join table row in one transaction:
 //
 //	tag := models.Tag{Name: "Go"}
 //	err := model.CreateRelated(ctx, &post, "tags", &tag)
 //
-// R is the relationship's model. It runs its Creating hook and dispatches a
-// [Created] event, as Create does. A belongs_to relationship panics, since
-// its foreign key is m's: create the related model, then set the key.
+// CreateRelated runs [CreatingHook] and dispatches [Created] for related. It
+// returns an error if m has a zero ID, and panics if relation is belongs_to,
+// morph_to, read-only, or does not hold type R.
 func CreateRelated[T, R any](ctx context.Context, m *T, relation string, related *R) error {
 	create, err := creator[T, R](m, relation, "CreateRelated")
 	if err != nil {
@@ -100,10 +101,9 @@ func CreateRelated[T, R any](ctx context.Context, m *T, relation string, related
 	return create(ctx, related)
 }
 
-// CreateManyRelated creates each of the models through one of m's
-// relationships, as [CreateRelated] does, in one transaction, and sets each
-// to the row the database stored. An error rolls back every insert and
-// leaves the models as they were:
+// CreateManyRelated inserts every element of related through one of m's
+// relationships in a single transaction, as described by [CreateRelated]. If
+// any insert fails, the transaction rolls back and related is left unchanged:
 //
 //	tags := []models.Tag{{Name: "Go"}, {Name: "Laravel"}}
 //	err := model.CreateManyRelated(ctx, &post, "tags", tags)
@@ -254,12 +254,13 @@ func (s *schema) create(ctx context.Context, v reflect.Value) error {
 	return s.insert(ctx, v, values)
 }
 
-// Save writes every column of a model that exists, sets UpdatedAt, and
-// sets its fields to the row the database stored. A model whose row is gone
-// is a [*db.NotFoundError]. A model with an Updating method runs it first,
-// as [UpdatingHook] describes. Save then dispatches an [Updated] event.
-// When the event has a listener, Save reads the row first,
-// in a transaction with the update, to know which columns it changes.
+// Save updates every non-key, non-created_at column of an existing model,
+// updates UpdatedAt, and reloads m from the stored row. It returns an error if
+// m has a zero ID, or [*db.NotFoundError] if the row no longer exists.
+//
+// If *T implements [UpdatingHook], Updating runs first. Save then dispatches
+// an [Updated] event; when listeners are registered, Save locks and reads the
+// previous row in the same transaction to populate [Updated.Changes].
 func Save[T any](ctx context.Context, m *T) error {
 	s := writeSchema[T]("Save")
 	v := reflect.ValueOf(m).Elem()
@@ -289,19 +290,18 @@ func Save[T any](ctx context.Context, m *T) error {
 	})
 }
 
-// Update writes the columns of values whose fields hold other values, and
-// updated_at unless values names it, then sets the model's fields for those
-// columns to what the database stored. A value may be a [db.Expr], which
-// runs in the database and is always written:
+// Update writes only the columns in values whose new value differs from m's
+// current field (plus updated_at unless values sets it), then refreshes those
+// fields on m from the database. Values may include [db.Expr] expressions,
+// which are always written:
 //
 //	err := model.Update(ctx, &post, db.Values{"title": form.Title, "views": db.Raw("views + 1")})
 //
-// When every value equals its field, as when a form sends a post back
-// unchanged, Update runs no query and no hook, and dispatches no event.
-// The model's other fields keep the values they have. A model whose row is
-// gone is a [*db.NotFoundError]. A model with an Updating method runs it
-// first, as [UpdatingHook] describes. Update then dispatches an [Updated]
-// event.
+// If every entry in values matches m's current fields, Update runs no query,
+// skips hooks, and dispatches no event. Update returns an error if m has a
+// zero ID, or [*db.NotFoundError] if the row no longer exists. If *T
+// implements [UpdatingHook], Updating runs before the write, and Update
+// dispatches an [Updated] event afterward.
 func Update[T any](ctx context.Context, m *T, values db.Values) error {
 	s := writeSchema[T]("Update")
 	v := reflect.ValueOf(m).Elem()
@@ -318,21 +318,20 @@ func Update[T any](ctx context.Context, m *T, values db.Values) error {
 	return updating(ctx, m, values, true, &before)
 }
 
-// Increment adds by to the column of the model's row, in the database, as
-// in votes = votes + 1, so two requests that increment at once don't
-// overwrite each other. It then sets the field to the value the database
-// stored:
+// Increment atomically adds by to column on m's database row (column = column
+// + by) so concurrent requests do not overwrite each other, then updates that
+// field on m with the stored value:
 //
 //	err := model.Increment(ctx, &post, "views", 1)
 //
-// It writes updated_at too, and runs hooks and dispatches an [Updated]
-// event, as [Update] does.
+// Increment updates updated_at, runs [UpdatingHook], and dispatches [Updated]
+// just like [Update].
 func Increment[T any](ctx context.Context, m *T, column string, by int64) error {
 	return Update(ctx, m, db.Values{column: adding(ctx, column, by)})
 }
 
-// Decrement subtracts by from the column of the model's row, as
-// [Increment] adds to it.
+// Decrement atomically subtracts by from column on m's database row and
+// updates that field on m, as described by [Increment].
 func Decrement[T any](ctx context.Context, m *T, column string, by int64) error {
 	return Update(ctx, m, db.Values{column: adding(ctx, column, -by)})
 }
@@ -389,10 +388,10 @@ func updating[T any](ctx context.Context, m *T, values db.Values, named bool, be
 	})
 }
 
-// Delete deletes the model's row. A row that's already gone is a
-// [*db.NotFoundError]. A model with a Deleting method runs it first, in a
-// transaction with the delete, as [DeletingHook] describes. Delete then
-// dispatches a [Deleted] event.
+// Delete removes m's row from the database. If the row no longer exists,
+// Delete returns [*db.NotFoundError]. If *T implements [DeletingHook],
+// Deleting runs inside a transaction with the delete. Delete then dispatches a
+// [Deleted] event.
 func Delete[T any](ctx context.Context, m *T) error {
 	s := writeSchema[T]("Delete")
 	remove := func(ctx context.Context) error {
@@ -421,14 +420,12 @@ func Delete[T any](ctx context.Context, m *T) error {
 	})
 }
 
-// Is reports whether a and b are the same row: each has an ID, and the IDs
-// are equal. It ignores their other fields, so a model you changed is
-// still the row you read. A model doesn't know the connection it was read
-// from, so compare models of one database:
+// Is reports whether a and b represent the same database row by comparing
+// their non-zero primary keys while ignoring other fields:
 //
 //	fromAuthor := model.Is(comment.User, post.User)
 //
-// A nil model is no row, so it is no other model either.
+// Is returns false if either pointer is nil or has a zero primary key.
 func Is[T any](a, b *T) bool {
 	if a == nil || b == nil {
 		return false
@@ -440,17 +437,15 @@ func Is[T any](a, b *T) bool {
 	return okA && okB && !reflect.ValueOf(ka).IsZero() && keyString(ka) == keyString(kb)
 }
 
-// Replicate returns a copy of m to create as a new row, such as a billing
-// address that matches the shipping address. The copy has a zero ID and
-// zero timestamps, so [Create] gives it its own, and holds none of m's
-// relationships or counts, which belong to m's row:
+// Replicate returns a copy of m prepared for insertion as a new row, with its
+// ID, timestamps, loaded relationships, and aggregate counts cleared:
 //
 //	billing := model.Replicate(shipping)
 //	billing.Kind = "billing"
 //	err := model.Create(ctx, &billing)
 //
-// To leave a column out of the copy, set its field to the zero value, and
-// the new row takes the column's default or NULL.
+// Zero out any additional fields before calling [Create] to let the database
+// apply their default or NULL values.
 func Replicate[T any](m T) T {
 	s := writeSchema[T]("Replicate")
 	v := WithoutRelations(reflect.ValueOf(m))
@@ -482,10 +477,9 @@ func unshared(v reflect.Value, index []int) reflect.Value {
 	return v
 }
 
-// Refresh reads the model's row again, such as after a query changed it,
-// and reloads the relationships the model holds, so a post that holds its
-// comments holds the comments the database has now. A row that's gone is a
-// [*db.NotFoundError], and leaves the model as it was.
+// Refresh reloads m's row from the database in place and re-fetches any
+// relationships that are currently loaded on m. If the row no longer exists,
+// Refresh returns [*db.NotFoundError] and leaves m unchanged.
 func Refresh[T any](ctx context.Context, m *T) error {
 	s := writeSchema[T]("Refresh")
 	var held []string
@@ -503,9 +497,8 @@ func Refresh[T any](ctx context.Context, m *T) error {
 	return err
 }
 
-// Fresh reads the model's row again into a new model, and leaves m as it
-// is, such as to compare a model with the row that another request
-// changed. It loads no relationships. A row that's gone is a
+// Fresh fetches a fresh copy of m's row from the database without modifying m
+// or loading relationships. If the row no longer exists, Fresh returns
 // [*db.NotFoundError].
 func Fresh[T any](ctx context.Context, m *T) (T, error) {
 	s := writeSchema[T]("Fresh")
@@ -513,15 +506,14 @@ func Fresh[T any](ctx context.Context, m *T) (T, error) {
 	return Query[T]().Where(s.key.Column, "=", s.keyOf(reflect.ValueOf(m).Elem())).First(ctx)
 }
 
-// Destroy deletes the models whose IDs are keys, such as the posts that a
-// bulk action selects, and returns how many it deleted:
+// Destroy loads and deletes the models whose primary keys are in keys inside a
+// single transaction, returning the number of deleted rows:
 //
 //	deleted, err := model.Destroy[Post](ctx, form.PostIDs...)
 //
-// It reads each model and deletes it with [Delete], in one transaction, so
-// each runs its Deleting hook and dispatches its [Deleted] event. A key
-// with no row is skipped. To delete rows without reading them, call
-// Delete on a query.
+// Each matched model runs its [DeletingHook] and dispatches [Deleted]. Missing
+// keys are skipped. To delete rows directly without running hooks or events,
+// call [Builder.Delete].
 func Destroy[T any, K any](ctx context.Context, keys ...K) (int64, error) {
 	s := writeSchema[T]("Destroy")
 	if len(keys) == 0 {
@@ -550,8 +542,7 @@ func Destroy[T any, K any](ctx context.Context, keys ...K) (int64, error) {
 	return deleted, nil
 }
 
-// Keys returns the IDs of the models, in order, such as to find the posts
-// of a page of users:
+// Keys extracts the primary key of each model in models in order:
 //
 //	posts, err := model.Query[Post]().WhereIn("user_id", model.Keys(users)).Get(ctx)
 func Keys[T any](models []T) []any {
@@ -564,17 +555,16 @@ func Keys[T any](models []T) []any {
 	return keys
 }
 
-// FirstOrCreate returns the first model whose columns equal attributes, or
-// creates one from attributes and values when none does, and dispatches a
-// [Created] event for it. created reports whether it created the model,
-// such as to send a welcome email only to a new user:
+// FirstOrCreate returns the first model matching attributes, or inserts a new
+// model combining attributes and values if none exists, dispatching [Created].
+// The created return value reports whether a new row was inserted:
 //
 //	user, created, err := model.FirstOrCreate[User](ctx, db.Values{"email": email}, db.Values{"name": name})
 //
-// The new row gets the timestamps and the database's defaults. Give the
-// attributes' columns a unique index: when two requests both find no row,
-// the second insert fails on the index, and FirstOrCreate returns the row
-// the first one inserted, with created false.
+// Add a unique index on the attributes columns so concurrent calls race
+// safely: if another request inserts the same row first, FirstOrCreate catches
+// the unique constraint violation and returns the existing row with created
+// set to false.
 func FirstOrCreate[T any](ctx context.Context, attributes, values db.Values) (m T, created bool, err error) {
 	s := schemaOf[T]()
 	query := Query[T]()
@@ -637,10 +627,10 @@ func FirstOrCreate[T any](ctx context.Context, attributes, values db.Values) (m 
 	return m, err == nil, err
 }
 
-// UpdateOrCreate updates the first model whose columns equal attributes
-// with values, as [Update] does, or creates one from attributes and values
-// when none does, as [FirstOrCreate] does. created reports whether it
-// created the model.
+// UpdateOrCreate updates the first model matching attributes with values using
+// [Update], or creates a new model from attributes and values using
+// [FirstOrCreate] when none exists. The created return value reports whether a
+// new row was inserted.
 func UpdateOrCreate[T any](ctx context.Context, attributes, values db.Values) (m T, created bool, err error) {
 	m, created, err = FirstOrCreate[T](ctx, attributes, values)
 	if err != nil || created || len(values) == 0 {
@@ -650,16 +640,14 @@ func UpdateOrCreate[T any](ctx context.Context, attributes, values db.Values) (m
 	return m, false, Update(ctx, &m, values)
 }
 
-// Upsert inserts the models, and updates the rows that already exist
-// instead. unique names the columns that identify a row, which need a
-// unique index, and update names the columns to set from the model. With
-// no update columns, it sets every column but the ID, created_at, and
-// unique's. It sets the timestamps that aren't set, and updated_at on the
-// rows it updates. It returns the rows affected, as the database counts
-// them.
+// Upsert inserts models and updates conflicting rows identified by the unique
+// columns (which must have a unique index), returning the number of affected
+// rows reported by the database.
 //
-// The ID and the db:",default" fields are left out of the insert when
-// they're zero in every model.
+// Pass update to choose which columns are overwritten on conflict; when update
+// is empty, Upsert updates every column except ID, created_at, and unique
+// columns. Zero IDs and zero db:",default" fields are omitted when zero across
+// all models, and timestamps are populated automatically.
 func Upsert[T any](ctx context.Context, models []T, unique []string, update ...string) (int64, error) {
 	s := writeSchema[T]("Upsert")
 	for _, column := range slices.Concat(unique, update) {
@@ -685,16 +673,15 @@ func Upsert[T any](ctx context.Context, models []T, unique []string, update ...s
 	return db.Table(s.table).Upsert(ctx, rows, unique, update)
 }
 
-// InsertMany inserts the models with multi-row inserts, in one
-// transaction, for writing many rows fast, such as in a seeder:
+// InsertMany bulk-inserts models using multi-row INSERT statements inside a
+// single transaction, suitable for seeding large datasets:
 //
 //	err := model.InsertMany(ctx, comments)
 //
-// It runs no hooks, dispatches no events, and leaves the models as they
-// were, so their IDs stay zero. It sets each row's timestamps to the
-// current time, unless the model sets them. The ID and the db:",default"
-// fields are left out when they're zero in every model. Each statement
-// binds at most 30,000 values, below every supported database's limit.
+// InsertMany skips hooks and events and leaves models unmodified (their IDs
+// remain zero). Unset timestamps are set to the current time, zero IDs and
+// zero db:",default" fields are omitted when zero across all models, and
+// batches stay under 30,000 bound parameters per statement.
 func InsertMany[T any](ctx context.Context, models []T) error {
 	s := writeSchema[T]("InsertMany")
 	if len(models) == 0 {

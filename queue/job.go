@@ -12,61 +12,65 @@ import (
 	"go.laravel.com/str"
 )
 
-// A JobID identifies one dispatch of a job, across its runs. It is a
-// version 7 UUID, so IDs sort in the order the jobs were dispatched.
+// JobID identifies a single dispatched job across all of its attempts. It is a
+// version 7 UUID, so IDs sort chronologically by dispatch time.
 type JobID string
 
-// A BatchID identifies a [Batch].
+// BatchID identifies a [Batch].
 type BatchID string
 
-// NewID returns a version 7 UUID, as job and batch IDs are: 48 bits of
-// Unix milliseconds, then random bits, with the version and variant set.
+// NewID generates a version 7 UUID using 48 bits of Unix millisecond timestamp
+// followed by random bits, matching the format of [JobID] and [BatchID].
 func NewID() string {
 	return str.UUID7()
 }
 
-// Options are a job's retry, timeout, and routing settings. A job type
-// gives them with a JobOptions method:
+// Options configures a job's retry, timeout, debouncing, and routing behavior.
+// Provide options on a job type by defining a JobOptions() queue.Options
+// method:
 //
 //	func (ProcessPodcast) JobOptions() queue.Options {
 //		return queue.Options{Queue: "podcasts", Tries: 3, Backoff: []time.Duration{10 * time.Second, time.Minute}}
 //	}
 //
-// The worker calls JobOptions on the job it reads from the queue, so a
-// change to the method also changes the jobs already on the queue, and two
-// values of one type may have different options, such as from a field:
+// The worker evaluates JobOptions on the job value decoded from the queue, so
+// updating the method applies to already-queued jobs, and individual instances
+// can return different options from their fields:
 //
 //	func (j RunAction) JobOptions() queue.Options { return j.Options }
 type Options struct {
-	// Queue is the queue the job joins, unless its dispatch names another.
-	// Empty means the connection's queue.
+	// Queue is the default queue name for this job when the dispatch does not
+	// override it with [OnQueue]. An empty string uses the connection's default
+	// queue.
 	Queue string
-	// Tries is how many times the job may run, releases included. Zero
-	// means 1.
+	// Tries is the maximum number of attempts allowed for the job, including
+	// releases. Zero means 1 attempt.
 	Tries int
-	// Backoff is how long to wait before each retry. Each retry takes the
-	// next wait, and the last one repeats. Empty means no wait.
+	// Backoff specifies the delay before each retry attempt. Each retry uses
+	// the next entry, and the final entry repeats for any later retries. An
+	// empty slice retries immediately.
 	Backoff []time.Duration
-	// Timeout is how long one run may take, middleware included. Zero
-	// means 60 seconds.
+	// Timeout is the maximum duration for a single attempt, including
+	// middleware. Zero defaults to 60 seconds.
 	Timeout time.Duration
-	// RetryFor is how long after its dispatch the job may keep running
-	// again. It replaces Tries.
+	// RetryFor is the time window after dispatch during which the job may be
+	// retried. When positive, it replaces Tries as the retry limit.
 	RetryFor time.Duration
-	// MaxErrors is how many runs may fail, apart from Tries. Zero means no
-	// limit besides Tries. The worker counts errors in the cache.
+	// MaxErrors limits how many attempts may fail with an error, tracked in
+	// the queue's cache. Zero imposes no separate error limit beyond Tries or
+	// RetryFor.
 	MaxErrors int
-	// DebounceFor makes each dispatch wait this long before it may run, and
-	// removes it without running it when a later dispatch with the same
-	// debounce ID is waiting. See [Queue.Dispatch].
+	// DebounceFor delays each dispatch by this duration and discards it
+	// without running if a newer dispatch with the same DebounceID arrives
+	// before it runs.
 	DebounceFor time.Duration
-	// MaxWait runs a debounced dispatch without waiting once the oldest
-	// waiting dispatch is this old.
+	// MaxWait runs a debounced job immediately once the oldest waiting
+	// dispatch for the same DebounceID reaches this age.
 	MaxWait time.Duration
-	// FailWhenMissingModels fails the job for good with a
-	// [*MissingModelsError] when the row of a field tagged queue:"model" is
-	// gone. Without it, the worker deletes the job without running it, its
-	// chain ends there, and its batch counts it as skipped.
+	// FailWhenMissingModels permanently fails the job with a
+	// [*MissingModelsError] when a row referenced by a queue:"model" field no
+	// longer exists. When false, the worker deletes the job without running
+	// it, stops its chain, and counts it as skipped in its batch.
 	FailWhenMissingModels bool
 }
 
@@ -158,9 +162,9 @@ func (o Options) backoff(attempt int) time.Duration {
 	return o.Backoff[min(max(attempt-1, 0), len(o.Backoff)-1)]
 }
 
-// A Middleware wraps code around a job's Handle, such as a rate limit. It
-// calls next to run the rest of the job, and may return [Release],
-// [Delete], or [Fail] in place of running it:
+// Middleware wraps a job's Handle method to add cross-cutting behavior such as
+// rate limiting or overlap locks. Call next to continue execution, or return
+// [Release], [Delete], or [Fail] to short-circuit the attempt:
 //
 //	func MailRateLimit(ctx context.Context, next func(ctx context.Context) error) error {
 //		if _, err := rate.Attempt(ctx, "mail", rate.PerSecond(14)); err != nil {
@@ -170,15 +174,15 @@ func (o Options) backoff(attempt int) time.Duration {
 //		return next(ctx)
 //	}
 //
-// A job lists its middleware in a method Middleware() []queue.Middleware,
-// which the worker calls on the job it read from the queue. They run in
-// that order, the first outermost.
+// Attach middleware to a job by defining a Middleware() []queue.Middleware
+// method. The worker invokes them in slice order, with the first element
+// running outermost.
 //
-// When a job or its middleware returns a *rate.TooManyAttemptsError, or another
-// error that responds with 429 Too Many Requests and a Retry-After header,
-// the worker releases the job until the limit allows it, as [Release]
-// would. It fails the job for good when that wait runs past the job's
-// RetryFor.
+// If a job or its middleware returns a *rate.TooManyAttemptsError, or any
+// error reporting HTTP 429 with a Retry-After header in seconds, the worker
+// releases the job until that wait elapses, as if [Release] had been returned.
+// If the wait extends past [Options.RetryFor], the worker fails the job
+// permanently.
 type Middleware func(ctx context.Context, next func(ctx context.Context) error) error
 
 // A definition is a job or callback type that the queue may store: how to
@@ -418,16 +422,21 @@ func call(method reflect.Value, job any, ctx context.Context, args ...reflect.Va
 	return nil
 }
 
-// An UndecodableError is a job whose stored data doesn't decode as its
-// type, such as after a field changed type. Retrying can't help, so the job
-// fails for good.
+// UndecodableError reports that a queued job's stored JSON payload could not
+// be decoded into its registered Go type, such as after an incompatible field
+// change. Because retrying cannot fix a malformed payload, the worker fails
+// the job permanently.
 type UndecodableError struct {
+	// Job is the registered name of the job that could not be decoded.
 	Job string
+	// Err is the underlying JSON decoding error.
 	Err error
 }
 
+// Error returns a message naming the job and the decoding failure.
 func (e *UndecodableError) Error() string {
 	return fmt.Sprintf("queue: the job %s couldn't be read back: %v", e.Job, e.Err)
 }
 
+// Unwrap returns the underlying decoding error.
 func (e *UndecodableError) Unwrap() error { return e.Err }

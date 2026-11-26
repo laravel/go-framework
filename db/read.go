@@ -10,8 +10,9 @@ import (
 	"strings"
 )
 
-// ToSQL returns the select statement the query runs with ctx, written for
-// the connection's database, and the values bound to it.
+// ToSQL compiles the query into a SELECT statement for ctx's dialect and
+// returns the SQL string along with its bound argument values without executing
+// the query.
 func (q *Query) ToSQL(ctx context.Context) (string, []any, error) {
 	conn := q.conn(ctx)
 	sql, args, err := q.compileSelect(conn)
@@ -385,8 +386,9 @@ func (q *Query) query(ctx context.Context, kind holdKind) (*rows, source, error)
 	return rows, q.source(conn), err
 }
 
-// Get scans every row into dst, which points to a slice of structs or of
-// single values.
+// Get executes the query and scans every matching row into dst, which must be
+// a pointer to a slice of structs or scalar values. Get panics if dst is not a
+// pointer to a slice.
 func (q *Query) Get(ctx context.Context, dst any) error {
 	rows, source, err := q.query(ctx, statementHold)
 	if err != nil {
@@ -396,8 +398,9 @@ func (q *Query) Get(ctx context.Context, dst any) error {
 	return scanAll(rows, dst, source)
 }
 
-// First scans the first row into dst, which points to a struct or a single
-// value. No row is a [*NotFoundError], which responds with a 404.
+// First executes the query with a limit of 1 and scans the first matching row
+// into dst, which must be a pointer to a struct or scalar value. If no row
+// matches, First returns a [*NotFoundError], which maps to HTTP 404.
 func (q *Query) First(ctx context.Context, dst any) error {
 	rows, source, err := q.Limit(1).query(ctx, statementHold)
 	if err != nil {
@@ -407,7 +410,8 @@ func (q *Query) First(ctx context.Context, dst any) error {
 	return scanOne(rows, dst, source)
 }
 
-// Find scans the row whose id column is id into dst.
+// Find looks up the row whose id column equals id and scans it into dst. If no
+// row matches, Find returns a [*NotFoundError].
 func (q *Query) Find(ctx context.Context, dst any, id any) error {
 	return q.grouped().Where(q.qualify("id"), "=", id).First(ctx, dst)
 }
@@ -437,8 +441,9 @@ func (q *Query) qualify(column string) string {
 	return q.table + "." + column
 }
 
-// Sole scans the only matching row into dst. No row is a [*NotFoundError],
-// and more than one is a [*MultipleRowsError].
+// Sole scans the sole matching row into dst, which must be a pointer. It
+// returns a [*NotFoundError] when no rows match, a [*MultipleRowsError] when
+// more than one row matches, and panics if dst is not a pointer.
 func (q *Query) Sole(ctx context.Context, dst any) error {
 	target := reflect.ValueOf(dst)
 	if target.Kind() != reflect.Pointer {
@@ -460,9 +465,9 @@ func (q *Query) Sole(ctx context.Context, dst any) error {
 	return &MultipleRowsError{Table: q.table}
 }
 
-// Value returns one column of the first row, as V. No row is a
-// [*NotFoundError]. For a column that may be null, V is a pointer, such as
-// *string, which is then nil:
+// Value fetches a single column from the first matching row and returns it as
+// V. If no row matches, Value returns a [*NotFoundError]. Use a pointer type
+// such as *string when the column may be NULL:
 //
 //	email, err := db.Table("users").Where("name", "=", "Taylor").Value[string](ctx, "email")
 func (q *Query) Value[V any](ctx context.Context, column string) (V, error) {
@@ -472,7 +477,8 @@ func (q *Query) Value[V any](ctx context.Context, column string) (V, error) {
 	return value, err
 }
 
-// Pluck returns one column of every row, as V:
+// Pluck fetches a single column from every matching row and returns the values
+// as a slice of V:
 //
 //	titles, err := db.Table("posts").OrderBy("title").Pluck[string](ctx, "title")
 func (q *Query) Pluck[V any](ctx context.Context, column string) ([]V, error) {
@@ -507,7 +513,7 @@ func (q *Query) only(column string) *Query {
 	return outer
 }
 
-// Exists reports whether any row matches.
+// Exists reports whether at least one row matches the query.
 func (q *Query) Exists(ctx context.Context) (bool, error) {
 	conn := q.conn(ctx)
 	c := q.clone()
@@ -532,9 +538,10 @@ func (q *Query) Exists(ctx context.Context) (bool, error) {
 	return exists, rows.Err()
 }
 
-// Count returns how many rows match. A query that groups, limits, or reads
-// distinct rows counts the rows it would return, so Count on a grouped query
-// returns the number of groups.
+// Count returns the number of matching rows. When the query uses
+// [Query.GroupBy], [Query.Distinct], [Query.Limit], or [Query.Union], Count
+// returns the number of rows the query itself would produce (such as the number
+// of groups).
 func (q *Query) Count(ctx context.Context) (int, error) {
 	var count int
 	err := q.aggregate(ctx, "count(*)", "", &count)
@@ -542,8 +549,8 @@ func (q *Query) Count(ctx context.Context) (int, error) {
 	return count, err
 }
 
-// CountDistinct returns how many different values the column holds in
-// the matching rows, leaving out null:
+// CountDistinct returns the number of distinct non-null values in column across
+// matching rows:
 //
 //	buyers, err := db.Table("orders").CountDistinct(ctx, "user_id")
 func (q *Query) CountDistinct(ctx context.Context, column string) (int, error) {
@@ -553,29 +560,31 @@ func (q *Query) CountDistinct(ctx context.Context, column string) (int, error) {
 	return count, err
 }
 
-// Sum returns the sum of the column, as V, which is 0 when no row matches:
+// Sum returns the sum of column across matching rows as V, or 0 when no rows
+// match:
 //
 //	votes, err := db.Table("posts").Where("user_id", "=", 42).Sum[int64](ctx, "votes")
 //
-// Sum a decimal column into a numeric.Decimal, which keeps every digit.
+// Scan decimal columns into a [numeric.Decimal] to preserve exact precision.
 func (q *Query) Sum[V any](ctx context.Context, column string) (V, error) {
 	return aggregated[V](ctx, q, "coalesce(sum(%s), 0)", column)
 }
 
-// Avg returns the average of the column, as V. When no row may match, which
-// averages to null, V is a pointer, such as *float64, which is then nil.
+// Avg returns the average of column across matching rows as V. Because an empty
+// result averages to SQL NULL, use a pointer type such as *float64 when no rows
+// may match.
 func (q *Query) Avg[V any](ctx context.Context, column string) (V, error) {
 	return aggregated[V](ctx, q, "avg(%s)", column)
 }
 
-// Min returns the column's smallest value, as V. When no row may match, V
-// is a pointer, which is then nil.
+// Min returns the minimum value of column across matching rows as V. Use a
+// pointer type when no rows may match so SQL NULL scans as nil.
 func (q *Query) Min[V any](ctx context.Context, column string) (V, error) {
 	return aggregated[V](ctx, q, "min(%s)", column)
 }
 
-// Max returns the column's largest value, as V. When no row may match, V
-// is a pointer, which is then nil:
+// Max returns the maximum value of column across matching rows as V. Use a
+// pointer type when no rows may match so SQL NULL scans as nil:
 //
 //	highest, err := db.Table("posts").Max[*int64](ctx, "votes")
 func (q *Query) Max[V any](ctx context.Context, column string) (V, error) {
@@ -668,9 +677,9 @@ func withoutTable(column string) string {
 	return name[strings.LastIndex(name, ".")+1:] + path
 }
 
-// ChunkByID reads the matching rows in pages of size, ordered by the
-// integer column key. Each page starts after the last key of the page
-// before, so the loop may change or delete the rows it reads:
+// ChunkByID iterates over matching rows in slices of at most size, ordered by
+// ascending key. Because each page filters past the previous page's last key,
+// the loop body can safely update or delete rows without skipping records:
 //
 //	inactive := db.Table("users").Where("active", "=", false)
 //	for users, err := range inactive.ChunkByID[User](ctx, 100, "id") {
@@ -680,31 +689,29 @@ func withoutTable(column string) string {
 //		// ...
 //	}
 //
-// The query must read the key column. On a query with joins, a key without
-// a table is the first table's, and a key such as "posts.id" names
-// another. The pages are ordered by the key in place of any order the
-// query has. The query's own limit and offset still apply, to the rows of
-// every page together. Reading stops when the loop ends, so a
-// break or return runs no more queries.
+// The query must select key, and T must expose a field for it. On joined
+// queries, an unqualified key resolves against the base table; qualify it (such
+// as "posts.id") to key on another table. ChunkByID replaces any existing
+// ORDER BY clauses while respecting the query's overall limit and offset.
+// Breaking out of the loop stops fetching further pages.
 func (q *Query) ChunkByID[T any](ctx context.Context, size int, key string) iter.Seq2[[]T, error] {
 	return q.ChunkByIDFunc(ctx, size, key, getRows[T])
 }
 
-// ChunkByIDFunc reads pages as [Query.ChunkByID] does, with get reading
-// each page's rows from the query for the page.
+// ChunkByIDFunc iterates in key-ordered pages like [Query.ChunkByID], calling
+// get to load each page's rows.
 func (q *Query) ChunkByIDFunc[T any](ctx context.Context, size int, key string, get func(context.Context, *Query) ([]T, error)) iter.Seq2[[]T, error] {
 	return q.chunkByID(ctx, size, key, false, get)
 }
 
-// ChunkByIDDesc reads the matching rows in pages of size, as
-// [Query.ChunkByID] does, from the largest key to the smallest, such as
-// the newest rows first.
+// ChunkByIDDesc iterates over matching rows in slices of at most size in
+// descending key order, otherwise behaving like [Query.ChunkByID].
 func (q *Query) ChunkByIDDesc[T any](ctx context.Context, size int, key string) iter.Seq2[[]T, error] {
 	return q.chunkByID(ctx, size, key, true, getRows[T])
 }
 
-// ChunkByIDDescFunc reads pages as [Query.ChunkByIDDesc] does, with get
-// reading each page's rows from the query for the page.
+// ChunkByIDDescFunc iterates in descending key-ordered pages like
+// [Query.ChunkByIDDesc], calling get to load each page's rows.
 func (q *Query) ChunkByIDDescFunc[T any](ctx context.Context, size int, key string, get func(context.Context, *Query) ([]T, error)) iter.Seq2[[]T, error] {
 	return q.chunkByID(ctx, size, key, true, get)
 }
@@ -762,14 +769,14 @@ func (q *Query) chunkByID[T any](ctx context.Context, size int, key string, desc
 	}
 }
 
-// LazyByID reads the rows a page at a time, as [Query.ChunkByID] does, and
-// yields them one at a time.
+// LazyByID fetches rows in pages of size like [Query.ChunkByID] and yields
+// each row individually.
 func (q *Query) LazyByID[T any](ctx context.Context, size int, key string) iter.Seq2[T, error] {
 	return rowByRow(q.ChunkByID[T](ctx, size, key))
 }
 
-// LazyByIDDesc reads the rows a page at a time, as [Query.ChunkByIDDesc]
-// does, and yields them one at a time.
+// LazyByIDDesc fetches rows in descending pages of size like
+// [Query.ChunkByIDDesc] and yields each row individually.
 func (q *Query) LazyByIDDesc[T any](ctx context.Context, size int, key string) iter.Seq2[T, error] {
 	return rowByRow(q.ChunkByIDDesc[T](ctx, size, key))
 }
@@ -792,22 +799,23 @@ func rowByRow[T any](pages iter.Seq2[[]T, error]) iter.Seq2[T, error] {
 	}
 }
 
-// Chunk reads the matching rows in pages of size, in the query's order,
-// with a limit and an offset:
+// Chunk iterates over matching rows in slices of at most size using LIMIT and
+// OFFSET in the query's existing order:
 //
 //	for emails, err := range db.Table("users").Select("email").OrderBy("id").Chunk[string](ctx, 100) {
 //		// ...
 //	}
 //
-// The query needs an order, so the pages don't overlap. A loop that
-// changes which rows match makes later pages skip rows, so use
-// [Query.ChunkByID] for one. The query's own limit and offset still apply.
+// Chunk yields an error if the query has no ORDER BY clause or if size is less
+// than 1. If the loop body modifies columns that affect which rows match, use
+// [Query.ChunkByID] instead so rows are not skipped. The query's own limit and
+// offset still apply.
 func (q *Query) Chunk[T any](ctx context.Context, size int) iter.Seq2[[]T, error] {
 	return q.ChunkFunc(ctx, size, getRows[T])
 }
 
-// ChunkFunc reads pages as [Query.Chunk] does, with get reading each
-// page's rows from the query for the page.
+// ChunkFunc iterates in offset-based pages like [Query.Chunk], calling get to
+// load each page's rows.
 func (q *Query) ChunkFunc[T any](ctx context.Context, size int, get func(context.Context, *Query) ([]T, error)) iter.Seq2[[]T, error] {
 	return func(yield func([]T, error) bool) {
 		switch {
@@ -849,8 +857,8 @@ func (q *Query) ChunkFunc[T any](ctx context.Context, size int, get func(context
 	}
 }
 
-// Cursor runs the query once and yields its rows one at a time, scanned
-// into T, without holding them all in memory:
+// Cursor executes the query once and streams matching rows one at a time
+// scanned into T without loading the entire result set into memory:
 //
 //	for email, err := range db.Table("subscribers").Select("email").Cursor[string](ctx) {
 //		if err != nil {
@@ -859,9 +867,10 @@ func (q *Query) ChunkFunc[T any](ctx context.Context, size int, get func(context
 //		// Send the newsletter...
 //	}
 //
-// It holds a connection until the loop ends, so keep slow work out of the
-// loop. Inside a transaction, a query inside the loop fails with
-// [ErrCursorOpen], since the rows hold the transaction's connection.
+// Cursor holds a database connection open until iteration ends, so keep slow
+// work out of the loop. Inside a transaction, running another query while
+// iterating fails with [ErrCursorOpen] because the cursor holds the
+// transaction's connection.
 func (q *Query) Cursor[T any](ctx context.Context) iter.Seq2[T, error] {
 	return func(yield func(T, error) bool) {
 		rows, source, err := q.query(ctx, cursorHold)

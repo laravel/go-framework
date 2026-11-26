@@ -11,19 +11,19 @@ import (
 	"go.laravel.com/queue"
 )
 
-// TestDriver checks that driver keeps the [queue.Driver] contract: the
-// order jobs come out in, delays, attempts, releases, reservations that
-// another worker took over, clearing, and, when the driver implements
-// them, [queue.BulkPusher] and [queue.Sizer]. A driver of your own runs it
-// in a test of its own:
+// TestDriver runs the contract test suite against a [queue.Driver]. It
+// verifies queue priority and job ordering, delayed jobs, attempt counts,
+// releases, stale reservations taken over by another worker, clearing,
+// concurrent workers, and (when implemented) [queue.BulkPusher] and
+// [queue.Sizer]:
 //
-//	func TestTheDriverKeepsTheContract(t *testing.T) {
+//	func TestDriverContract(t *testing.T) {
 //		queuetest.TestDriver(t, beanstalkd.New("127.0.0.1:11300"))
 //	}
 //
-// Each check uses queues of its own, named after the test, so the driver
-// may hold other jobs. Delays are two seconds, so a driver that keeps
-// whole seconds passes, and the checks of them wait up to four.
+// Each subtest creates uniquely named queues, so the driver may safely contain
+// unrelated jobs. Delayed-job checks use two-second delays (so drivers with
+// whole-second resolution pass) and poll for up to four seconds.
 func TestDriver(t *testing.T, driver queue.Driver, options ...DriverOption) {
 	t.Helper()
 	var o driverOptions
@@ -216,14 +216,14 @@ func TestDriver(t *testing.T, driver queue.Driver, options ...DriverOption) {
 	}
 }
 
-// A DriverOption changes what [TestDriver] expects of a driver.
+// DriverOption configures what [TestDriver] expects from a [queue.Driver].
 type DriverOption func(o *driverOptions)
 
 type driverOptions struct{ unordered bool }
 
-// Unordered expects each job to come out once, in any order, as from an
-// SQS standard queue, which keeps order only as best it can. Queues still
-// come out in the order a worker lists them.
+// Unordered relaxes [TestDriver]'s per-queue FIFO ordering checks so each job
+// must be delivered once in any order, as with an SQS standard queue. Queue
+// priority order is still enforced.
 func Unordered() DriverOption {
 	return func(o *driverOptions) { o.unordered = true }
 }

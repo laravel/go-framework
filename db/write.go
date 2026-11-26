@@ -13,17 +13,19 @@ import (
 	"go.laravel.com/numeric"
 )
 
-// Insert inserts rows. Every row must have the same columns. Each value is
-// one bound parameter, and a statement may bind at most 65,535 on PostgreSQL
-// and MySQL and 32,766 on SQLite, so split a larger insert into several calls.
+// Insert inserts one or more rows into the table. Every row must specify the
+// exact same set of columns, or Insert returns an error before executing any
+// SQL. Each column value uses one bound parameter (at most 65,535 per statement
+// on PostgreSQL and MySQL, and 32,766 on SQLite), so split large batches across
+// multiple calls.
 func (q *Query) Insert(ctx context.Context, rows ...Values) error {
 	_, err := q.insert(ctx, "insert into", "", rows)
 
 	return err
 }
 
-// InsertOrIgnore inserts rows, skipping the ones that would break a unique
-// index, and returns how many it inserted.
+// InsertOrIgnore inserts rows while skipping any that violate a unique
+// constraint, returning the number of rows inserted.
 func (q *Query) InsertOrIgnore(ctx context.Context, rows ...Values) (int64, error) {
 	conn := q.conn(ctx)
 	switch conn.dialect {
@@ -36,8 +38,8 @@ func (q *Query) InsertOrIgnore(ctx context.Context, rows ...Values) (int64, erro
 	return q.insert(ctx, "insert into", " on conflict do nothing", rows)
 }
 
-// InsertGetID inserts a row and returns its integer id column. On MySQL and
-// MariaDB, id must be the table's auto-increment column.
+// InsertGetID inserts a single row and returns its generated integer id. On
+// MySQL and MariaDB, id must be the table's auto-increment column.
 func (q *Query) InsertGetID(ctx context.Context, values Values) (int64, error) {
 	conn := q.conn(ctx)
 	sql, args, err := q.insertSQL(conn, "insert into", []Values{values})
@@ -63,14 +65,13 @@ func (q *Query) InsertGetID(ctx context.Context, values Values) (int64, error) {
 	return result.LastInsertId()
 }
 
-// Upsert inserts rows, and updates the rows that already exist instead.
-// unique names the columns that identify a row, which need a unique index,
-// and update names the columns to update from the incoming row. Nil update
-// updates every column that isn't in unique, and an empty update leaves the
-// rows that exist as they are. It returns the rows affected as the database
-// counts them, which on MySQL and MariaDB is two for each row it updates.
-// To compute the new values instead, such as to add to a count, use
-// [Query.UpsertSet].
+// Upsert inserts rows and updates existing rows that conflict on unique, which
+// must match a unique index or primary key. update lists the columns to
+// overwrite from each incoming row: a nil slice updates every column not in
+// unique, while an empty non-nil slice leaves conflicting rows unchanged.
+// Upsert returns the database's affected-row count (on MySQL and MariaDB, each
+// updated row counts as two). To compute updated values with SQL expressions,
+// use [Query.UpsertSet].
 func (q *Query) Upsert(ctx context.Context, rows []Values, unique, update []string) (int64, error) {
 	if len(rows) == 0 {
 		return 0, nil
@@ -90,11 +91,9 @@ func (q *Query) Upsert(ctx context.Context, rows []Values, unique, update []stri
 	return q.upsert(ctx, rows, unique, sets)
 }
 
-// UpsertSet inserts rows, and sets the columns of set on the rows that
-// already exist instead, as [Query.Upsert] does. A value of set may be an
-// [Expr] that refers to the row's current columns, and to the incoming
-// row's with [Excluded]. For example, this upsert counts a page's views,
-// adding the incoming count to the stored one:
+// UpsertSet inserts rows and updates conflicting rows (matched by unique)
+// using the expressions or values in set. Values in set may be [Expr] values
+// that reference existing columns and incoming values via [Excluded]:
 //
 //	_, err := db.Table("page_views").UpsertSet(ctx,
 //		[]db.Values{{"path": "/", "views": 1}},
@@ -102,9 +101,9 @@ func (q *Query) Upsert(ctx context.Context, rows []Values, unique, update []stri
 //		db.Values{"views": db.Raw("page_views.views + ?", db.Excluded("views"))},
 //	)
 //
-// Qualify the current row's columns with the table's name, as the example
-// does, since PostgreSQL can't tell an unqualified column from the incoming
-// one. An empty set leaves the rows that exist as they are.
+// Qualify existing columns with the table name (as shown above) so PostgreSQL
+// can distinguish them from incoming columns. An empty set leaves conflicting
+// rows unchanged.
 func (q *Query) UpsertSet(ctx context.Context, rows []Values, unique []string, set Values) (int64, error) {
 	sets := make([]upsertSet, 0, len(set))
 	for _, column := range slices.Sorted(maps.Keys(set)) {
@@ -173,10 +172,10 @@ func (q *Query) upsert(ctx context.Context, rows []Values, unique []string, upda
 // reads in place of the deprecated values() function.
 const mysqlUpsertAlias = "laravel_upsert"
 
-// Excluded returns the value that an upsert's incoming row holds for
-// column, for a value of [Query.UpsertSet]'s set. It's excluded.column on
-// PostgreSQL and SQLite, and the incoming row's column on MySQL and
-// MariaDB. Any other query that binds it fails.
+// Excluded returns an [Expr] referencing column on the incoming row inside
+// [Query.UpsertSet]'s set map. It compiles to excluded.column on PostgreSQL and
+// SQLite, the aliased incoming column on MySQL, and values(column) on MariaDB.
+// Binding Excluded in any other query returns an error.
 func Excluded(column string) Expr {
 	return Expr{SQL: "?", Args: []any{excluded(column)}}
 }
@@ -278,9 +277,9 @@ func (q *Query) into(conn *DB) string {
 	return conn.quote(q.table)
 }
 
-// InsertUsing inserts the rows another query reads, into the columns,
-// in the order the query selects them, or into every column of the table
-// when columns is empty, and returns how many it inserted:
+// InsertUsing inserts the rows selected by query into columns (in select order)
+// or into all columns of the table when columns is empty, returning the number
+// of inserted rows:
 //
 //	inactive := db.Table("users").Select("id", "email").Where("active", "=", false)
 //	n, err := db.Table("archived_users").InsertUsing(ctx, []string{"user_id", "email"}, inactive)
@@ -307,13 +306,14 @@ func (q *Query) InsertUsing(ctx context.Context, columns []string, query *Query)
 	return result.RowsAffected()
 }
 
-// Update sets the columns of every matching row and returns how many rows
-// matched, including rows that already held the values. A value may be an
-// [Expr], such as db.Raw("votes + 1").
+// Update updates all matching rows with values and returns the number of
+// matched rows, including rows whose values were already equal. Values may be
+// raw [Expr] expressions such as db.Raw("votes + 1").
 //
-// A column with a JSON path, such as "options->language", sets that key
-// of the column's document and keeps its other keys. Values are written as
-// JSON, so a number stays a number.
+// Keys containing a JSON path such as "options->language" update only that path
+// within the JSON document while preserving other keys, encoding numbers,
+// booleans, and strings with their JSON types. Update returns an error if the
+// query has joins, groups, orders, limits, or offsets.
 func (q *Query) Update(ctx context.Context, values Values) (int64, error) {
 	conn := q.conn(ctx)
 	if len(values) == 0 {
@@ -381,10 +381,9 @@ func unqualified(column string) string {
 	return column[strings.LastIndex(column, ".")+1:]
 }
 
-// Increment adds by to the column of every matching row, in the database,
-// so two requests that increment at once don't overwrite each other. It
-// returns how many rows matched. by may be any integer or float, or a
-// [numeric.Decimal] for an exact amount, such as a balance:
+// Increment atomically adds by to column on every matching row in the database
+// and returns the number of matched rows. by may be any integer, float, or
+// [numeric.Decimal] for exact arithmetic such as account balances:
 //
 //	_, err := db.Table("accounts").Where("id", "=", id).Increment(ctx, "balance", numeric.MustParse("25.00"))
 func (q *Query) Increment[N Number](ctx context.Context, column string, by N) (int64, error) {
@@ -392,20 +391,22 @@ func (q *Query) Increment[N Number](ctx context.Context, column string, by N) (i
 	return q.On(conn).Update(ctx, Values{column: Raw(conn.quote(column)+" + ?", by)})
 }
 
-// Decrement subtracts by from the column of every matching row, as
-// [Query.Increment] adds to it.
+// Decrement atomically subtracts by from column on every matching row in the
+// database and returns the number of matched rows, mirroring [Query.Increment].
 func (q *Query) Decrement[N Number](ctx context.Context, column string, by N) (int64, error) {
 	conn := q.conn(ctx)
 	return q.On(conn).Update(ctx, Values{column: Raw(conn.quote(column)+" - ?", by)})
 }
 
-// Number is an amount that [Query.Increment] and [Query.Decrement] add or
-// subtract: an integer, a float, or an exact [numeric.Decimal].
+// Number constrains the delta types accepted by [Query.Increment] and
+// [Query.Decrement]: any integer, floating-point type, or [numeric.Decimal].
 type Number interface {
 	~int | ~int8 | ~int16 | ~int32 | ~int64 | ~uint | ~uint8 | ~uint16 | ~uint32 | ~uint64 | ~float32 | ~float64 | numeric.Decimal
 }
 
-// Delete deletes every matching row and returns how many it deleted.
+// Delete removes every matching row and returns the number of deleted rows.
+// Delete returns an error if the query has joins, groups, orders, limits, or
+// offsets.
 func (q *Query) Delete(ctx context.Context) (int64, error) {
 	conn := q.conn(ctx)
 	statement, args, err := q.writeSQL(conn, "delete from "+conn.quote(q.table), nil)
@@ -416,8 +417,8 @@ func (q *Query) Delete(ctx context.Context) (int64, error) {
 	return q.exec(ctx, conn, statement, args)
 }
 
-// Truncate deletes every row of the table and resets its auto-increment
-// counter.
+// Truncate deletes every row in the table and resets its auto-increment
+// sequence.
 func (q *Query) Truncate(ctx context.Context) error {
 	conn := q.conn(ctx)
 	err := q.writable()
@@ -489,13 +490,14 @@ func (q *Query) writable() error {
 	return nil
 }
 
-// UpdateOrInsert updates the rows that match attributes with values, or
-// inserts attributes and values together as a row when none match:
+// UpdateOrInsert updates rows matching attributes with values, or inserts a new
+// row combining attributes and values when no row matches:
 //
 //	err := db.Table("users").UpdateOrInsert(ctx, db.Values{"email": "taylor@laravel.com"}, db.Values{"name": "Taylor"})
 //
-// It checks, then writes, so two requests at the same moment can both
-// insert. Use [Query.Upsert], with a unique index, when that matters.
+// Because UpdateOrInsert checks existence before writing, concurrent callers
+// can both insert a row. Use [Query.Upsert] backed by a unique index when
+// atomic deduplication is required.
 func (q *Query) UpdateOrInsert(ctx context.Context, attributes, values Values) error {
 	conn := q.conn(ctx)
 	matching := q.grouped().On(conn.Writer())
@@ -518,16 +520,16 @@ func (q *Query) UpdateOrInsert(ctx context.Context, attributes, values Values) e
 	return q.On(conn).Insert(ctx, row)
 }
 
-// InsertReturning inserts rows and scans them, as the database stored
-// them with their defaults and generated keys, into dst: a pointer to a
-// slice for every row, or to a struct or a single value for the first. It
-// reads the columns the query selects, or every column:
+// InsertReturning inserts rows and scans the stored rows (including defaults
+// and generated keys) into dst: a pointer to a slice for all inserted rows, or
+// a pointer to a struct or scalar for the first row. It returns the columns
+// chosen with [Query.Select], or all columns by default:
 //
 //	var post Post
 //	err := db.Table("posts").InsertReturning(ctx, &post, db.Values{"title": "Hello"})
 //
-// It runs on PostgreSQL, SQLite, and MariaDB, whose insert has a returning
-// clause. MySQL's doesn't, so it fails there.
+// InsertReturning works on PostgreSQL, SQLite, and MariaDB. It returns an error
+// on MySQL or when rows is empty.
 func (q *Query) InsertReturning(ctx context.Context, dst any, rows ...Values) error {
 	conn := q.conn(ctx)
 	if len(rows) == 0 {
@@ -541,10 +543,12 @@ func (q *Query) InsertReturning(ctx context.Context, dst any, rows ...Values) er
 	return q.returning(ctx, conn, "insert", sql, args, dst)
 }
 
-// UpdateReturning updates the matching rows, as [Query.Update] does, and
-// scans them as they are after the update into dst, as
-// [Query.InsertReturning] does. With a struct, no matching row is a
-// [*NotFoundError]. It runs on PostgreSQL and SQLite.
+// UpdateReturning updates matching rows like [Query.Update] and scans the
+// updated rows into dst, following the same scanning rules as
+// [Query.InsertReturning]. When dst is a pointer to a struct or scalar and no
+// row matches, UpdateReturning returns a [*NotFoundError]. It works on
+// PostgreSQL and SQLite, and returns an error on MySQL, MariaDB, or when values
+// is empty.
 func (q *Query) UpdateReturning(ctx context.Context, dst any, values Values) error {
 	conn := q.conn(ctx)
 	if len(values) == 0 {
@@ -558,9 +562,11 @@ func (q *Query) UpdateReturning(ctx context.Context, dst any, values Values) err
 	return q.returning(ctx, conn, "update", sql, args, dst)
 }
 
-// DeleteReturning deletes the matching rows and scans them as they were
-// into dst, as [Query.InsertReturning] does. With a struct, no matching
-// row is a [*NotFoundError]. It runs on PostgreSQL, SQLite, and MariaDB.
+// DeleteReturning deletes matching rows and scans the deleted rows into dst,
+// following the same scanning rules as [Query.InsertReturning]. When dst is a
+// pointer to a struct or scalar and no row matches, DeleteReturning returns a
+// [*NotFoundError]. It works on PostgreSQL, SQLite, and MariaDB, and returns an
+// error on MySQL.
 func (q *Query) DeleteReturning(ctx context.Context, dst any) error {
 	conn := q.conn(ctx)
 	sql, args, err := q.writeSQL(conn, "delete from "+conn.quote(q.table), nil)

@@ -11,14 +11,16 @@ import (
 // a space.
 var passwordFields = []string{"password", "password_confirmation", "current_password"}
 
-// TrimStrings removes the white space around every string in the request's
-// input. Password fields are left as they were sent.
+// TrimStrings trims leading and trailing whitespace from every string value in
+// the request input. Password fields (password, password_confirmation, and
+// current_password) are never trimmed.
 type TrimStrings struct {
-	// Except lists more fields to leave alone, as dot paths such as
+	// Except lists additional field dot paths to leave untrimmed, such as
 	// "profile.bio".
 	Except []string
 }
 
+// Handle registers the string-trimming input transform on r and calls next.
 func (m TrimStrings) Handle(r *web.Request, next web.Next) *web.Response {
 	r.Transform(func(key string, value any) any {
 		text, ok := value.(string)
@@ -32,14 +34,15 @@ func (m TrimStrings) Handle(r *web.Request, next web.Next) *web.Response {
 	return next(r)
 }
 
-// ConvertEmptyStrings turns every empty string in the request's input into
-// nil, so a field that a form left blank reads as missing instead of as "".
+// ConvertEmptyStrings converts empty string values in the request input to
+// nil so blank form fields are treated as missing rather than "".
 type ConvertEmptyStrings struct {
-	// Except lists fields to leave alone, as dot paths such as
+	// Except lists field dot paths to preserve as empty strings, such as
 	// "profile.bio".
 	Except []string
 }
 
+// Handle registers the empty-string input transform on r and calls next.
 func (m ConvertEmptyStrings) Handle(r *web.Request, next web.Next) *web.Response {
 	r.Transform(func(key string, value any) any {
 		if value != "" || slices.Contains(m.Except, key) {

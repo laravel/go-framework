@@ -7,58 +7,69 @@ import (
 	"time"
 )
 
-// RunInfo is a run's status, steps, and output or error, as [Find] reads
-// it. It encodes as JSON, so a handler may return it for a progress page.
+// RunInfo summarizes a workflow run's status, steps, attributes, and output or
+// error as returned by [Find] and [WaitingFor]. It encodes directly to JSON so
+// HTTP handlers can return it for status or progress views.
 type RunInfo struct {
-	ID       RunID  `json:"id"`
+	// ID is the run's unique identifier.
+	ID RunID `json:"id"`
+	// Workflow is the workflow's registered name.
 	Workflow string `json:"workflow"`
-	Status   Status `json:"status"`
-	// Output is what the workflow returned, as JSON, or nil when the run
-	// hasn't completed or its data was deleted.
+	// Status is the run's current lifecycle [Status].
+	Status Status `json:"status"`
+	// Output holds the workflow's JSON-encoded return value, or nil if the run
+	// has not completed or its data was purged.
 	Output jsontext.Value `json:"output"`
-	// Error is the error the run failed with, or the reason it was
-	// cancelled.
+	// Error holds the failure message for a [Failed] run or the cancellation
+	// reason for a [Cancelled] run.
 	Error string `json:"error,omitempty"`
-	// WakeAt is when the run next has something to do, or the zero time
-	// when it has ended or waits only for a resume.
-	WakeAt     time.Time `json:"wake_at,omitzero"`
-	CreatedAt  time.Time `json:"created_at"`
+	// WakeAt is the next scheduled wake-up time, or the zero time if the run
+	// has ended or is waiting only for a resume.
+	WakeAt time.Time `json:"wake_at,omitzero"`
+	// CreatedAt is when the run started.
+	CreatedAt time.Time `json:"created_at"`
+	// FinishedAt is when the run completed, failed, or was cancelled, or the
+	// zero time if it is still active.
 	FinishedAt time.Time `json:"finished_at,omitzero"`
-	// Attributes are the run's labels, from its start and
-	// [Run.SetAttribute].
+	// Attributes holds the labels set at start or via [Run.SetAttribute].
 	Attributes map[string]string `json:"attributes"`
-	// Purged reports that the run's data was deleted when it finished,
-	// since it started with [PendingStart.PurgeWhenFinished].
+	// Purged reports whether the run's payload data was deleted on completion
+	// because it started with [PendingStart.PurgeWhenFinished].
 	Purged bool `json:"purged"`
-	// Steps are the run's steps, sleeps, waits, and inbox reads, in the
-	// order the run first reached them.
+	// Steps lists the run's steps, sleeps, waits, and inbox reads in the order
+	// the run first reached them.
 	Steps []StepInfo `json:"steps"`
 }
 
-// StepInfo is one step, sleep, wait, or inbox read of a [RunInfo].
+// StepInfo describes a single step, sleep, wait, or inbox read recorded in a
+// [RunInfo].
 type StepInfo struct {
+	// Kind identifies whether this entry is a step, sleep, wait, or inbox read.
 	Kind Kind `json:"kind"`
-	// Name is the step's or sleep's name, the wait's token, or the inbox's
-	// token and the read's number, as in expenses.7.votes #2.
-	Name   string `json:"name"`
+	// Name is the step or sleep name, the wait token, or the inbox token and
+	// read number (such as "expenses.7.votes #2").
+	Name string `json:"name"`
+	// Status is the entry's current [Status].
 	Status Status `json:"status"`
-	// Tries is how many times the step has been tried. A step whose output
-	// a test replaced has 0.
+	// Tries is how many attempts the step has made. Replaced steps in tests
+	// report 0.
 	Tries int `json:"tries"`
-	// Error is the error from the step's last failed try.
+	// Error holds the error message from the step's most recent failed try.
 	Error string `json:"error,omitempty"`
-	// WakeAt is when the sleep ends, the wait times out, or the step is
-	// tried again, or the zero time.
-	WakeAt     time.Time `json:"wake_at,omitzero"`
-	StartedAt  time.Time `json:"started_at"`
+	// WakeAt is when the sleep ends, the wait times out, or the next retry is
+	// scheduled, or the zero time.
+	WakeAt time.Time `json:"wake_at,omitzero"`
+	// StartedAt is when the run first reached this entry.
+	StartedAt time.Time `json:"started_at"`
+	// FinishedAt is when the entry completed or failed, or the zero time.
 	FinishedAt time.Time `json:"finished_at,omitzero"`
-	// TimedOut reports a wait or inbox read that timed out before a resume
-	// gave it a value.
+	// TimedOut reports whether a wait or inbox read timed out without
+	// receiving a value.
 	TimedOut bool `json:"timed_out"`
 }
 
-// NewRunInfo returns the info of a run that a store keeps, with its
-// entries.
+// NewRunInfo builds a [RunInfo] snapshot from a stored [RunRecord] and its
+// journal entries.
 func NewRunInfo(run RunRecord, entries []Entry) RunInfo {
 	info := RunInfo{
 		ID:         run.ID,
@@ -98,7 +109,8 @@ func NewRunInfo(run RunRecord, entries []Entry) RunInfo {
 	return info
 }
 
-// WaitingFor returns the tokens the run waits for, with a wait or an inbox.
+// WaitingFor returns the token names that the run is currently waiting on via
+// [Run.WaitFor], [Run.WaitWithin], or an [Inbox].
 func (r RunInfo) WaitingFor() []string {
 	var tokens []string
 	for _, step := range r.Steps {
@@ -118,8 +130,8 @@ func (r RunInfo) WaitingFor() []string {
 	return tokens
 }
 
-// Step returns the run's step, sleep, wait, or inbox read of the kind with
-// the name, and false when the run hasn't reached it.
+// Step looks up a recorded step, sleep, wait, or inbox read by kind and name,
+// returning false if the run has not reached it.
 func (r RunInfo) Step(kind Kind, name string) (StepInfo, bool) {
 	for _, step := range r.Steps {
 		if step.Kind == kind && step.Name == name {

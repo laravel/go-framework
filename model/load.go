@@ -42,15 +42,13 @@ func constrain[R any](query func(*Builder[R]) *Builder[R]) constraint {
 	}
 }
 
-// With loads relationships into every model the query returns, such as a
-// post's author and its comments:
+// With eager-loads the named relationships into every model returned by the
+// query using one query per relationship, avoiding N+1 queries:
 //
 //	posts, err := model.Query[Post]().With("user", "comments").Get(ctx)
 //
-// Each relationship takes one more query, whatever the number of models. A
-// dotted name loads the relationships of the related models, so
-// comments.user loads each comment's author too. A name the model doesn't
-// have panics with the relationships it does have.
+// Use dot notation such as "comments.user" to load nested relationships. With
+// panics if any relationship name does not exist on the corresponding model.
 func (b *Builder[T]) With(relations ...string) *Builder[T] {
 	loads := make([]load, len(relations))
 	for i, relation := range relations {
@@ -61,8 +59,8 @@ func (b *Builder[T]) With(relations ...string) *Builder[T] {
 	return b.withLoading(loading{loads: loads})
 }
 
-// WithQuery loads a relationship with query's clauses, such as each user's
-// three newest posts:
+// WithQuery eager-loads relation with additional query clauses applied to the
+// related models, such as loading each user's three newest posts:
 //
 //	users, err := model.Query[User]().
 //		WithQuery("posts", func(q *model.Builder[Post]) *model.Builder[Post] {
@@ -70,13 +68,11 @@ func (b *Builder[T]) With(relations ...string) *Builder[T] {
 //		}).
 //		Get(ctx)
 //
-// The function's builder reads the relationship's models. A Limit or
-// Offset applies to each model's related models, not to all of them
-// together, and a With loads into them. With a dotted name, the clauses
-// apply to the last relationship's models. Through a morph_to relationship,
-// the function's builder reads one of the models that implement the
-// relationship's interface, and its clauses apply to that model's query
-// only, so a WithQuery for each model loads each one's relationships.
+// Limit and Offset apply per parent model rather than across the whole result
+// set, and nested [Builder.With] calls inside query load further levels. For a
+// dotted path, query constrains the final segment. For a morph_to
+// relationship, set R to one of the concrete models implementing the
+// relationship interface; query applies only to rows of type R.
 func (b *Builder[T]) WithQuery[R any](relation string, query func(*Builder[R]) *Builder[R]) *Builder[T] {
 	checkRelated[R](b.schema, relation, "WithQuery")
 
@@ -90,25 +86,26 @@ func (b *Builder[T]) withLoading(l loading) *Builder[T] {
 	return &c
 }
 
-// Load loads relationships into a model you already have, as [Builder.With]
-// does, replacing what its relationship fields hold:
+// Load eager-loads relations onto an already-loaded model, replacing any
+// values already stored in those relationship fields:
 //
 //	post, err := model.Find[Post](ctx, r.PathValue("post"))
-//	// ...
+//	if err != nil {
+//		return web.Fail(err)
+//	}
 //	err = model.Load(ctx, &post, "comments.user")
 func Load[T any](ctx context.Context, m *T, relations ...string) error {
 	return query[T]().With(relations...).load(ctx, values(m))
 }
 
-// LoadMany loads relationships into each of the models, as [Load] does,
-// with one query per relationship.
+// LoadMany eager-loads relations onto every model in models using one query
+// per relationship, replacing any values already stored in those fields.
 func LoadMany[T any](ctx context.Context, models []T, relations ...string) error {
 	return query[T]().With(relations...).loadAll(ctx, models)
 }
 
-// LoadQuery loads a relationship into a model you already have, with the
-// clauses that clauses adds, as [Builder.WithQuery] does, such as a
-// user's five newest posts:
+// LoadQuery eager-loads relation onto an already-loaded model with additional
+// clauses, as described by [Builder.WithQuery]:
 //
 //	err := model.LoadQuery(ctx, &user, "posts", func(q *model.Builder[Post]) *model.Builder[Post] {
 //		return q.Latest("id").Limit(5)
@@ -117,34 +114,30 @@ func LoadQuery[T, R any](ctx context.Context, m *T, relation string, clauses fun
 	return query[T]().WithQuery(relation, clauses).load(ctx, values(m))
 }
 
-// LoadManyQuery loads a relationship into each of the models, as
-// [LoadQuery] does, with one query. A Limit applies to each model's
-// related models.
+// LoadManyQuery eager-loads relation onto every model in models with
+// additional clauses using a single query, applying Limit per parent model.
 func LoadManyQuery[T, R any](ctx context.Context, models []T, relation string, clauses func(*Builder[R]) *Builder[R]) error {
 	return query[T]().WithQuery(relation, clauses).loadAll(ctx, models)
 }
 
-// LoadMissing loads the relationships that the model doesn't hold yet, as
-// [Load] does, and keeps the ones it holds. A helper that renders a post
-// with its author can call it whether or not its caller loaded the author,
-// and it runs no query when the post holds one:
+// LoadMissing loads only the requested relationships whose fields on m are
+// currently nil, preserving already-loaded relationships without running extra
+// queries:
 //
 //	err := model.LoadMissing(ctx, &post, "user")
 //
-// A relationship field that isn't nil holds its relationship. A loaded
-// belongs_to or has_one relationship without a model is nil, so
-// LoadMissing reads it again. A dotted name loads the nested relationship
-// into every related model that doesn't hold it, including the ones the
-// model already held.
+// Because a missing belongs_to or has_one record leaves the pointer field nil,
+// LoadMissing queries it again. For dotted paths, nested relationships are
+// loaded onto every related model whose nested field is nil, even if the
+// parent relationship was already loaded.
 func LoadMissing[T any](ctx context.Context, m *T, relations ...string) error {
 	b := query[T]().With(relations...)
 
 	return b.schema.loadMissing(ctx, values(m), b.loading.loads)
 }
 
-// LoadManyMissing loads the relationships that each of the models doesn't
-// hold yet, as [LoadMissing] does, with one query per relationship for the
-// models that need it.
+// LoadManyMissing loads only the missing relationships across models, running
+// one query per relationship for the subset of models that need it.
 func LoadManyMissing[T any](ctx context.Context, models []T, relations ...string) error {
 	b := query[T]().With(relations...)
 

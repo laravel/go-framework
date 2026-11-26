@@ -7,8 +7,8 @@ import (
 	"strings"
 )
 
-// A Message is a Slack message: its text, the Block Kit blocks that lay it
-// out, and options such as the thread it replies in.
+// Message represents a Slack message with fallback [Markdown] text, Block Kit
+// blocks, and delivery options such as thread replies:
 //
 //	slack.Message{
 //		Text: "Invoice #42 was paid",
@@ -20,31 +20,38 @@ import (
 //		},
 //	}
 //
-// Slack shows the text in notifications and reads it to screen readers in
-// place of the blocks, so it should say what the blocks say. Plain text,
-// such as headers and button labels, isn't read as markup.
+// Slack displays Text in push notifications and screen readers instead of
+// Blocks, so summarize the message clearly in Text. Plain-text fields such as
+// headers and button labels are not parsed as markup.
 //
-// The message encodes to the JSON that Slack's API takes. Sending it
-// checks it against Slack's limits, such as 50 blocks and 3,000 characters
-// of section text, and fails with every problem it finds before it posts
-// anything.
+// Before posting, Laravel validates the message with [Message.Validate]
+// against Slack's Block Kit limits, reporting every violation before sending
+// any network request.
 type Message struct {
-	Text   Markdown
+	// Text is the fallback mrkdwn shown in notifications and screen readers,
+	// or the entire message when Blocks is empty.
+	Text Markdown
+	// Blocks holds up to 50 Block Kit blocks that define the message layout.
 	Blocks []Block
 
-	// Thread replies in the thread of the message with this timestamp,
-	// its ts. ReplyBroadcast shows the reply in the channel too.
-	Thread         string
+	// Thread posts the message as a reply in the thread identified by this
+	// parent message timestamp ("ts").
+	Thread string
+	// ReplyBroadcast also posts a thread reply to the parent channel when
+	// Thread is set.
 	ReplyBroadcast bool
-	// Username, IconEmoji, such as ":rocket:", and IconURL post under
-	// another name or icon. They need the chat:write.customize scope, and
-	// webhooks ignore them.
-	Username  string
+	// Username overrides the bot's display name. Requires the
+	// chat:write.customize scope and is ignored by incoming webhooks.
+	Username string
+	// IconEmoji overrides the bot's avatar with an emoji such as ":rocket:".
+	// Requires chat:write.customize and is ignored by incoming webhooks.
 	IconEmoji string
-	IconURL   string
-	// HideLinkPreviews and HideMediaPreviews turn off Slack's previews of
-	// the message's links and media.
-	HideLinkPreviews  bool
+	// IconURL overrides the bot's avatar with an image URL. Requires
+	// chat:write.customize and is ignored by incoming webhooks.
+	IconURL string
+	// HideLinkPreviews disables Slack link unfurling for this message.
+	HideLinkPreviews bool
+	// HideMediaPreviews disables Slack media unfurling for this message.
 	HideMediaPreviews bool
 }
 
@@ -61,7 +68,7 @@ type wireMessage struct {
 	UnfurlMedia    *bool            `json:"unfurl_media,omitzero"`
 }
 
-// MarshalJSON encodes the message as Slack's API takes it.
+// MarshalJSON encodes m into the JSON payload expected by Slack's API.
 func (m Message) MarshalJSON() ([]byte, error) {
 	w := wireMessage{
 		Text:           string(m.Text),
@@ -89,8 +96,9 @@ func (m Message) MarshalJSON() ([]byte, error) {
 	return json.Marshal(w)
 }
 
-// UnmarshalJSON decodes a message that MarshalJSON encoded, such as for a
-// queued notification. Each block keeps the JSON it was encoded as.
+// UnmarshalJSON decodes a message produced by [Message.MarshalJSON], such as
+// when a queue worker loads a queued notification. Decoded blocks retain their
+// raw JSON representation.
 func (m *Message) UnmarshalJSON(data []byte) error {
 	var w wireMessage
 	if err := json.Unmarshal(data, &w); err != nil {
@@ -113,8 +121,8 @@ func (m *Message) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// BuilderURL returns a link to Slack's Block Kit Builder that previews the
-// message's blocks, for while you design them.
+// BuilderURL returns a Slack Block Kit Builder URL that previews m.Blocks in
+// the browser while designing a message layout.
 func (m Message) BuilderURL() (string, error) {
 	data, err := m.MarshalJSON()
 	if err != nil {

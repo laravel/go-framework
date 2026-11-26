@@ -14,17 +14,17 @@ const (
 	candidates = 5
 )
 
-// DatabaseDriver keeps jobs in a database table with Laravel's columns:
-// id, queue, payload, attempts, reserved_at, available_at, and created_at,
-// where the times are date-times. Several workers may share the table: each
-// job goes to one of them.
+// DatabaseDriver is a [Driver], [BulkPusher], and [Sizer] that stores queued
+// jobs in a SQL database table with columns id, queue, payload, attempts,
+// reserved_at, available_at, and created_at. Multiple workers can share the
+// table safely, and each job is claimed by only one worker at a time.
 type DatabaseDriver struct {
 	conn  *db.DB
 	table string
 }
 
-// NewDatabaseDriver returns a driver that keeps jobs in table, such as
-// jobs, on conn.
+// NewDatabaseDriver returns a [*DatabaseDriver] that stores jobs in table
+// (typically "jobs") on conn.
 func NewDatabaseDriver(conn *db.DB, table string) *DatabaseDriver {
 	return &DatabaseDriver{conn: conn, table: table}
 }
@@ -33,12 +33,16 @@ func (d *DatabaseDriver) row(queue string, payload []byte, available, created ti
 	return db.Values{"queue": queue, "payload": string(payload), "attempts": 0, "available_at": available, "created_at": created}
 }
 
+// Push inserts payload into the jobs table so it becomes available on queue
+// after delay.
 func (d *DatabaseDriver) Push(ctx context.Context, queue string, payload []byte, delay time.Duration) error {
 	now := scope.Now(ctx)
 
 	return db.Table(d.table).On(d.conn).Insert(ctx, d.row(queue, payload, now.Add(max(delay, 0)), now))
 }
 
+// PushBulk inserts payloads into the jobs table in batches so they are
+// immediately available on queue.
 func (d *DatabaseDriver) PushBulk(ctx context.Context, queue string, payloads [][]byte) error {
 	now := scope.Now(ctx)
 	for start := 0; start < len(payloads); start += bulkRows {
@@ -65,8 +69,10 @@ func available(now time.Time) func(q *db.Query) *db.Query {
 	}
 }
 
-// Reserve takes a candidate by bumping its attempts only when they're still
-// what it read, so of several workers that race for one job, one wins.
+// Reserve claims the next available job from the first non-empty queue in
+// queues using an optimistic update on attempts so competing workers never
+// reserve the same job simultaneously. It returns nil with a nil error when no
+// job is available.
 func (d *DatabaseDriver) Reserve(ctx context.Context, queues []string) (Reserved, error) {
 	for _, queue := range queues {
 		for {
@@ -121,10 +127,13 @@ func (d *DatabaseDriver) attempt(id int64, attempts int) *db.Query {
 	return db.Table(d.table).On(d.conn).Where("id", "=", id).Where("attempts", "=", attempts)
 }
 
+// Clear deletes all rows on queue and returns the number of deleted jobs.
 func (d *DatabaseDriver) Clear(ctx context.Context, queue string) (int64, error) {
 	return db.Table(d.table).On(d.conn).Where("queue", "=", queue).Delete(ctx)
 }
 
+// Sizes counts the pending, delayed, and reserved jobs on queue and looks up
+// the oldest pending job's creation time.
 func (d *DatabaseDriver) Sizes(ctx context.Context, queue string) (Sizes, error) {
 	now := scope.Now(ctx)
 	jobs := db.Table(d.table).On(d.conn).Where("queue", "=", queue)

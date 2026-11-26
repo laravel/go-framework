@@ -14,41 +14,45 @@ import (
 	"go.laravel.com/model"
 )
 
-// Users finds and updates the users that log in. [ModelUsers] keeps them in
-// a model's table. Write your own to choose who can log in, such as to leave
-// out suspended accounts, and register it in laravel.Options.Users, so every
-// route uses it.
+// Users loads and updates accounts for authentication. By default, [ModelUsers]
+// queries the table for model type U. Implement Users and register it in
+// laravel.Options.Users to customize which accounts can sign in, such as
+// excluding suspended users.
 //
-// Find and FindForLogin return nil, nil when no user matches. Each method
-// receives the request's context, so model queries run on the
-// application's database.
+// Find and FindForLogin must return nil, nil when no user matches. Every
+// method receives the request context so queries run against the application's
+// database.
 type Users[U any] interface {
-	// Find returns the user whose ID is id, as text. It loads the logged-in
-	// user on each request, from the ID in the session or the remember
-	// cookie, so a user it leaves out is logged out.
+	// Find returns the user with the given string ID, or nil, nil if none
+	// matches. [Session] calls Find on every request using the ID stored in
+	// the session or remember cookie, so omitting a user signs them out.
 	Find(ctx context.Context, id string) (*U, error)
-	// FindForLogin returns the user who logs in with login, such as an
-	// email address. A user it leaves out can't log in.
+	// FindForLogin returns the user matching the login identifier (such as an
+	// email address), or nil, nil if none matches. Omitting a user prevents
+	// them from signing in.
 	FindForLogin(ctx context.Context, login string) (*U, error)
-	// UpdatePassword stores hash as the user's password and sets it on
-	// user.
+	// UpdatePassword persists the bcrypt hash for user and updates the field
+	// on user.
 	UpdatePassword(ctx context.Context, user *U, hash string) error
-	// UpdateRememberToken stores the user's remember token and sets it on
-	// user.
+	// UpdateRememberToken persists the remember token for user and updates
+	// the field on user.
 	UpdateRememberToken(ctx context.Context, user *U, token string) error
 }
 
-// EmailVerifier is a [Users] that stores email verifications, for
-// [VerifyEmail]. ModelUsers is one.
+// EmailVerifier is an optional interface implemented by [Users] providers
+// (including [ModelUsers]) that persist email verification timestamps for
+// [VerifyEmail].
 type EmailVerifier[U any] interface {
+	// MarkEmailAsVerified marks user's email address as verified in storage.
 	MarkEmailAsVerified(ctx context.Context, user *U) error
 }
 
-// ModelUsers finds users with the model package, in U's table. Users log in
-// with their email column, or the column Username names.
+// ModelUsers implements [Users] and [EmailVerifier] using the model package to
+// query U's database table. Users sign in by their email column, or by the
+// column configured in [ModelUsers.Username].
 //
-// To leave some users out, embed it in a type of your own and replace Find
-// and FindForLogin:
+// Embed ModelUsers in your own type and override Find and FindForLogin to
+// filter which accounts may sign in:
 //
 //	type Users struct {
 //		auth.ModelUsers[models.User]
@@ -59,28 +63,35 @@ type EmailVerifier[U any] interface {
 //		return auth.Found(&user, err)
 //	}
 type ModelUsers[U any] struct {
-	// Username is the column users log in with. Empty means email.
+	// Username is the column queried by [ModelUsers.FindForLogin]. An empty
+	// string defaults to "email".
 	Username string
 }
 
+// Find loads the user with primary key id from U's table, returning nil, nil
+// when no row exists.
 func (m ModelUsers[U]) Find(ctx context.Context, id string) (*U, error) {
 	user, err := model.Find[U](ctx, id)
 
 	return Found(&user, err)
 }
 
+// FindForLogin loads the first user matching login on [ModelUsers.Username]
+// ("email" by default), returning nil, nil when no row exists.
 func (m ModelUsers[U]) FindForLogin(ctx context.Context, login string) (*U, error) {
 	user, err := model.Query[U]().Where(cmp.Or(m.Username, "email"), "=", login).First(ctx)
 
 	return Found(&user, err)
 }
 
+// UpdatePassword updates the password column for user in U's table.
 func (m ModelUsers[U]) UpdatePassword(ctx context.Context, user *U, hash string) error {
 	return model.Update(ctx, user, db.Values{"password": hash})
 }
 
-// UpdateRememberToken leaves updated_at alone, so logging in and out
-// doesn't count as changing the user.
+// UpdateRememberToken updates the remember_token column for user without
+// modifying updated_at, so signing in and out does not count as an account
+// edit.
 func (m ModelUsers[U]) UpdateRememberToken(ctx context.Context, user *U, token string) error {
 	values := db.Values{"remember_token": token}
 	if _, ok := reflect.TypeFor[U]().FieldByName("UpdatedAt"); ok {
@@ -94,12 +105,15 @@ func (m ModelUsers[U]) UpdateRememberToken(ctx context.Context, user *U, token s
 	return nil
 }
 
+// MarkEmailAsVerified sets the email_verified_at column for user to the
+// current application time.
 func (m ModelUsers[U]) MarkEmailAsVerified(ctx context.Context, user *U) error {
 	return model.Update(ctx, user, db.Values{"email_verified_at": scope.Now(ctx)})
 }
 
-// Found returns a [Users] query's result: the user, or nil, nil when the
-// query found no row.
+// Found adapts a model query result to the [Users] contract, returning nil, nil
+// when err matches [sql.ErrNoRows], nil, err for any other error, or user, nil
+// on success.
 func Found[U any](user *U, err error) (*U, error) {
 	switch {
 	case errors.Is(err, sql.ErrNoRows):

@@ -17,20 +17,21 @@ import (
 	"time"
 )
 
-// AttachmentLimit is the most bytes an email's attachments may hold
-// together: 25 MiB, which most providers accept.
+// AttachmentLimit is the maximum combined byte size of all attachments on one
+// email (25 MiB).
 const AttachmentLimit = 25 << 20
 
-// An Attachment is a file attached to an email, or an image its HTML body
-// shows inline. Make one with [AttachData], [AttachUpload], [AttachFile],
-// [AttachDisk], [AttachFS], or [AttachURL]. AttachData holds its bytes,
-// AttachUpload reads its file when the email renders, and the others read
-// theirs when the email sends.
+// Attachment represents a file attached to an email or an inline image shown
+// in its HTML body. Construct one with [AttachData], [AttachUpload],
+// [AttachFile], [AttachDisk], [AttachFS], or [AttachURL]. [AttachData] holds
+// bytes in memory, [AttachUpload] reads its file during render before the
+// request cleans up the temporary upload, and the other constructors read
+// their contents when the email is sent.
 //
-// An attachment encodes to JSON with its source, such as a file's path or
-// a disk's name, rather than its contents, so a queued email holds only
-// the path of a file on a disk. One made with AttachFS doesn't encode,
-// since an fs.FS has no name to keep.
+// Attachments serialize to JSON by their source (such as a file path, disk
+// name, or URL) rather than raw file bytes so queued emails stay small.
+// Attachments created with [AttachFS] cannot be encoded as JSON because an
+// [fs.FS] has no serializable name.
 type Attachment struct {
 	data []byte
 	file string
@@ -49,73 +50,76 @@ type Attachment struct {
 	contentID   string
 }
 
-// AttachData attaches bytes you already have, such as a PDF your
-// application rendered, under the given file name.
+// AttachData attaches in-memory bytes, such as a generated PDF, under the
+// given file name.
 func AttachData(data []byte, name string) Attachment {
 	return Attachment{data: data, name: name}
 }
 
-// An Upload is a file that a visitor uploaded, such as the *web.Upload that
-// r.File returns.
+// Upload represents an uploaded file from an HTTP request, such as the
+// *web.Upload returned by r.File.
 type Upload interface {
-	// Path returns the upload's temporary file.
+	// Path returns the path to the temporary uploaded file on disk.
 	Path() string
-	// ContentType returns the content type of what the file holds.
+	// ContentType returns the detected MIME content type of the file.
 	ContentType() string
 }
 
-// AttachUpload attaches a file that a visitor uploaded, under the given
-// file name, with the content type of what the file holds:
+// AttachUpload attaches an uploaded file under the given file name using its
+// detected content type:
 //
 //	mail.AttachUpload(r.File("contract"), "Contract.pdf")
 //
-// The application deletes an upload once the response is sent, so the
-// email reads the file when it renders, and a queued email holds its
-// bytes.
+// Because request uploads are deleted after the response finishes, Laravel
+// reads the file during [Mailer.Render] so queued emails retain its bytes.
 func AttachUpload(upload Upload, name string) Attachment {
 	return Attachment{file: upload.Path(), upload: true, name: name, contentType: upload.ContentType()}
 }
 
-// AttachFile attaches a file on disk, such as one that ships with your
-// application. A relative path is relative to the application's base path.
+// AttachFile attaches a file from the local filesystem. Relative paths are
+// resolved against the application's base path.
 func AttachFile(name string) Attachment {
 	return Attachment{file: name}
 }
 
-// AttachDisk attaches the file at name on the application's storage disk
-// named disk. Unlike AttachFS, an email that attaches it can be queued.
+// AttachDisk attaches the file at name from the configured storage disk named
+// disk. Unlike [AttachFS], emails with disk attachments can be queued.
 func AttachDisk(disk, name string) Attachment {
 	return Attachment{disk: disk, file: name}
 }
 
-// AttachFS attaches the file at name in fsys, such as files you embed.
+// AttachFS attaches the file at name from fsys, such as an embedded
+// filesystem. Emails containing an AttachFS attachment cannot be queued
+// because [fs.FS] values cannot be serialized to JSON.
 func AttachFS(fsys fs.FS, name string) Attachment {
 	return Attachment{fsys: fsys, file: name}
 }
 
-// AttachURL attaches the file at an HTTPS URL. Transports that can fetch it
-// themselves, such as Resend's, pass the URL on, and others download it.
+// AttachURL attaches the file at an HTTPS URL. Transports that fetch remote
+// attachments directly (such as Resend) forward the URL; other transports
+// download the file when building the MIME message.
 func AttachURL(link string) Attachment {
 	return Attachment{url: link}
 }
 
-// As returns the attachment with the file name the recipient sees, in
-// place of the last part of its path or URL.
+// As returns a copy of a with the file name shown to recipients, overriding
+// the base name inferred from its path or URL.
 func (a Attachment) As(name string) Attachment {
 	a.name = name
 
 	return a
 }
 
-// WithMime returns the attachment with a content type, such as
-// application/pdf, in place of the one its file name suggests.
+// WithMime returns a copy of a with an explicit MIME content type, such as
+// "application/pdf", overriding the type inferred from its file name.
 func (a Attachment) WithMime(contentType string) Attachment {
 	a.contentType = contentType
 
 	return a
 }
 
-// Name returns the file name the recipient sees.
+// Name returns the file name shown to recipients, falling back to "attachment"
+// if no name can be inferred.
 func (a Attachment) Name() string {
 	if a.name != "" {
 		return a.name
@@ -139,9 +143,9 @@ func (a Attachment) Name() string {
 	return name
 }
 
-// ContentType returns the attachment's content type: the one WithMime set,
-// or else the one its file name suggests, or else
-// application/octet-stream.
+// ContentType returns the attachment's MIME type: the value set by
+// [Attachment.WithMime], the type inferred from its file extension, or
+// "application/octet-stream".
 func (a Attachment) ContentType() string {
 	if a.contentType != "" {
 		return a.contentType
@@ -150,19 +154,20 @@ func (a Attachment) ContentType() string {
 	return cmp.Or(mime.TypeByExtension(path.Ext(a.Name())), "application/octet-stream")
 }
 
-// ContentID returns the content ID of an inline image, which the HTML body
-// shows as cid:<id>, or "" for an attachment.
+// ContentID returns the content ID for an inline image referenced in HTML as
+// "cid:<id>", or an empty string for a regular attachment.
 func (a Attachment) ContentID() string {
 	return a.contentID
 }
 
-// URL returns the URL of an attachment made with [AttachURL], or "".
+// URL returns the HTTPS URL for an attachment created with [AttachURL], or an
+// empty string for other attachment sources.
 func (a Attachment) URL() string {
 	return a.url
 }
 
-// Read returns the attachment's contents, reading or downloading the file.
-// It fails when the file is larger than [AttachmentLimit].
+// Read reads or downloads the attachment's bytes, returning an error if the
+// source cannot be read or exceeds [AttachmentLimit].
 func (a Attachment) Read(ctx context.Context) ([]byte, error) {
 	return a.readWithin(ctx, AttachmentLimit)
 }
@@ -265,8 +270,8 @@ type attachmentJSON struct {
 	ContentID   string `json:"content_id,omitzero"`
 }
 
-// MarshalJSON encodes the attachment's source and names. It fails for an
-// attachment made with [AttachFS].
+// MarshalJSON encodes the attachment's source and metadata. It returns an
+// error for attachments created with [AttachFS].
 func (a Attachment) MarshalJSON() ([]byte, error) {
 	if a.fsys != nil && a.disk == "" {
 		return nil, fmt.Errorf("mail: the attachment %s reads from an fs.FS, which can't be encoded: attach it with AttachDisk, AttachFile, or AttachData", a.Name())
@@ -278,7 +283,7 @@ func (a Attachment) MarshalJSON() ([]byte, error) {
 	})
 }
 
-// UnmarshalJSON decodes an attachment that MarshalJSON encoded.
+// UnmarshalJSON decodes an attachment produced by [Attachment.MarshalJSON].
 func (a *Attachment) UnmarshalJSON(data []byte) error {
 	var w attachmentJSON
 	if err := json.Unmarshal(data, &w); err != nil {

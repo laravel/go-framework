@@ -6,14 +6,14 @@ import (
 	"slices"
 )
 
-// WrapHandler makes a standard handler a [Handler]. The handler writes
-// straight to the connection once the middleware has returned, so middleware
-// can add headers and cookies to its response but can't see its status or
-// its body.
+// WrapHandler adapts a standard [http.Handler] into a [Handler]. The wrapped
+// handler writes directly to the response writer after middleware returns, so
+// middleware can add headers and cookies to the response but cannot inspect
+// its status code or body.
 //
-// Mount a standard handler with the router's Handle, which leaves the body
-// for it to read, for every method or for one, as in "POST /webhooks". A
-// route registered with Post reads a form's body first.
+// To mount a standard handler without automatic request body parsing, register
+// it with [go.laravel.com/routing.Router.Handle] rather than a verb method
+// such as Post.
 func WrapHandler(handler http.Handler) Handler {
 	return func(r *Request) *Response {
 		res := newResponse("", nil)
@@ -23,18 +23,18 @@ func WrapHandler(handler http.Handler) Handler {
 	}
 }
 
-// WrapMiddleware makes a standard middleware a [Middleware], so the
-// middleware written for net/http works here:
+// WrapMiddleware adapts a standard net/http middleware function into a
+// [Middleware]:
 //
 //	route.Middleware(web.WrapMiddleware(nosurf.NewPure))
 //
-// The middleware sees the status, headers, and body of the response from
-// the handlers inside it, and what it writes becomes the response. A file
-// or a stream has no body to show it, so the middleware can change only the
-// headers of those.
+// For buffered responses, the wrapped middleware observes the inner status,
+// headers, and body, and its output becomes the returned [*Response]. For
+// streamed responses and files, the middleware can modify headers only.
 //
-// The function is the wrapped middleware's identity, so wrapping the same
-// function again removes, replaces, or excludes it.
+// The wrapped function pointer serves as the middleware's identity in a
+// [Stack], so passing WrapMiddleware with the same function removes, replaces,
+// or excludes it.
 func WrapMiddleware(middleware func(http.Handler) http.Handler) Middleware {
 	return wrapped{middleware}
 }

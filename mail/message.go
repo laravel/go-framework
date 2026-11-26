@@ -11,19 +11,21 @@ import (
 	"golang.org/x/net/idna"
 )
 
-// An Address is an email address, with the name its owner goes by.
+// Address represents an email address and an optional display name.
 type Address struct {
-	Name  string
+	// Name is the optional display name, such as "Taylor Otwell".
+	Name string
+	// Email is the email address, such as "taylor@laravel.com".
 	Email string
 }
 
-// MailAddress returns a, so an Address is a [Recipient].
+// MailAddress returns a so [Address] implements [Recipient].
 func (a Address) MailAddress() Address {
 	return a
 }
 
-// String returns the address as an email header shows it, such as
-// "Taylor Otwell" <taylor@laravel.com>, or the bare address without a name.
+// String formats a for email headers, such as
+// `"Taylor Otwell" <taylor@laravel.com>`, or returns Email when Name is empty.
 func (a Address) String() string {
 	if a.Name == "" {
 		return a.Email
@@ -53,8 +55,8 @@ func (a Address) check(role string) error {
 	return checkLine(a.Name, "the "+role+" name")
 }
 
-// A Recipient is someone to send email to, such as a user. Give your user
-// model a MailAddress method, and pass the user to To:
+// Recipient represents a value that can receive email, such as a user model.
+// Implement MailAddress on your model to pass it directly to [To]:
 //
 //	func (u User) MailAddress() mail.Address {
 //		return mail.Address{Name: u.Name, Email: u.Email}
@@ -63,58 +65,62 @@ type Recipient interface {
 	MailAddress() Address
 }
 
-// A Message describes an email: its subject, its body, and its
-// attachments. A mailable's Build method returns one, and a Message is a
-// [Mailable] too, for an email that needs no type of its own:
+// Message describes an email's headers, body, and attachments. A [Mailable]'s
+// Build method returns a Message, and Message itself implements [Mailable] for
+// one-off emails:
 //
 //	err := mail.To(mail.Address{Email: "ops@example.com"}).Send(ctx, mail.Message{
 //		Subject: "Import finished",
 //		Text:    "The nightly import finished.",
 //	})
 type Message struct {
-	// From is the sender. Empty means MAIL_FROM_ADDRESS and MAIL_FROM_NAME.
+	// From overrides the default sender configured by MAIL_FROM_ADDRESS and
+	// MAIL_FROM_NAME.
 	From Address
-	// ReplyTo are the addresses that replies go to.
+	// ReplyTo lists optional Reply-To addresses.
 	ReplyTo []Address
-	// To, CC, and BCC are recipients, added to those the mailer names.
-	To, CC, BCC []Address
-	// Subject is the email's subject.
+	// To lists primary recipients added alongside any set on the [Mailer].
+	To []Address
+	// CC lists carbon-copy recipients added alongside any set on the [Mailer].
+	CC []Address
+	// BCC lists blind carbon-copy recipients added alongside any set on the
+	// [Mailer].
+	BCC []Address
+	// Subject is the email subject line.
 	Subject string
-	// View names the view that renders the HTML body, such as
-	// mails/order-shipped for resources/views/mails/order-shipped.html.
-	// Unless Text or TextView is set, the email's plain text body is
-	// generated from it.
+	// View names the HTML template under resources/views (such as
+	// "mails.order-shipped"). Unless Text or TextView is set, Laravel
+	// generates a plain-text alternative from the rendered view.
 	View string
-	// Data is what View and TextView render.
+	// Data is passed to View and TextView during template rendering.
 	Data any
-	// HTML is an HTML body that the application built itself, such as
-	// with a Markdown renderer, sent as it is when there's no View. Unless
-	// Text or TextView is set, the plain text body is generated from it.
+	// HTML provides pre-rendered HTML sent as-is when View is empty. Unless
+	// Text or TextView is set, Laravel generates a plain-text alternative from
+	// it.
 	HTML string
-	// TextView names a text view that renders the plain text body, a .txt
-	// file that text/template renders, such as mails.order-shipped for
-	// resources/views/mails/order-shipped.txt.
+	// TextView names a plain-text .txt template rendered with text/template,
+	// such as "mails.order-shipped" for resources/views/mails/order-shipped.txt.
 	TextView string
-	// Text is the plain text body. Empty means the text that TextView
-	// renders, or else the text generated from View. With Text and no
-	// View, the email has only a text body.
+	// Text provides the plain-text body directly. When Text is set without
+	// View or HTML, the email is sent as plain text only.
 	Text string
-	// Attachments are the files attached to the email.
+	// Attachments lists files attached to the email.
 	Attachments []Attachment
-	// Inline are images that the HTML body shows, by content ID, as in
-	// <img src="cid:logo">.
+	// Inline maps content IDs to inline image attachments referenced from HTML
+	// as <img src="cid:logo">.
 	Inline map[string]Attachment
-	// Headers are custom headers, such as List-Unsubscribe.
+	// Headers sets custom RFC 5322 headers such as List-Unsubscribe. Reserved
+	// headers such as From, To, Subject, and Date cannot be set here.
 	Headers map[string]string
-	// Tags are names and values that the provider stores with the email,
-	// for filtering and webhooks.
+	// Tags sets key-value metadata passed to providers that support tagging,
+	// such as Resend and Amazon SES.
 	Tags map[string]string
-	// Options are options that only one transport reads, such as a
-	// resend.Template. Other transports ignore them.
+	// Options passes provider-specific options such as resend.Template.
+	// Transports that do not recognize an option ignore it.
 	Options []TransportOption
 }
 
-// Build returns m, so a Message is a [Mailable].
+// Build returns m so [Message] implements [Mailable].
 func (m Message) Build() Message {
 	return m
 }

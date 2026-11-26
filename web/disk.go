@@ -10,27 +10,27 @@ import (
 	"go.laravel.com/storage"
 )
 
-// DiskFile returns a file on a storage disk, shown in the browser, such as
-// a PDF or an image:
+// DiskFile streams a file from disk for inline display in the browser, such as
+// a PDF or image:
 //
 //	return web.DiskFile(storage.From(r), "reports/monthly.pdf")
 //
-// Its content type is the one the disk reports unless you set the
-// Content-Type header. The response answers range and conditional requests,
-// and a path that names no file is a 404. The browser may not run what the
-// file holds, so a stored HTML file can't run scripts on your site.
+// DiskFile uses the content type reported by disk unless you set Content-Type
+// on the response. It supports HTTP Range and conditional requests, returns
+// 404 Not Found when path does not exist, and sets a sandboxed
+// Content-Security-Policy header so stored HTML cannot execute scripts on your
+// origin.
 func DiskFile(disk *storage.Disk, path string) *Response {
 	return diskResponse(disk, path, "inline", "")
 }
 
-// DiskDownload returns a file on a storage disk as a download, which the
-// browser saves under name, or under the last segment of path when name is
-// "". It answers as [DiskFile] does:
+// DiskDownload streams a file from disk as a browser download saved under
+// name, or under the base name of path when name is empty. Range requests,
+// conditional requests, and error handling behave like [DiskFile]:
 //
 //	return web.DiskDownload(storage.From(r), fmt.Sprintf("invoices/%d.pdf", invoice.ID), "Invoice.pdf")
 //
-// Every download goes through your handler, so check that the visitor may
-// have the file first.
+// Authorize the visitor before returning DiskDownload.
 func DiskDownload(disk *storage.Disk, path, name string) *Response {
 	return diskResponse(disk, path, "attachment", name)
 }

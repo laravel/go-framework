@@ -1,6 +1,8 @@
-// Package routing maps requests to handlers by method, host, and path.
+// Package routing maps HTTP requests to handlers by method, host, and path.
 //
-// A routes function registers the application's routes on a [Router]:
+// Register application routes on a [Router] using HTTP verb methods, prefixes,
+// middleware, [Resource] collections, [Singleton] resources, and parameter
+// [Constraint] functions:
 //
 //	func Web(route *routing.Router, cfg *config.Config) {
 //		route.Get("/", home.Show).Name("home")
@@ -10,22 +12,27 @@
 //		admin.Get("/", dashboard.Show)
 //	}
 //
-// Paths use the standard library's pattern syntax: {user} matches one
-// segment and {path...} matches the rest of the path. A trailing {page?} may
-// be left out. Handlers read parameters with the request's PathValue method.
+// Route paths use Go's [http.ServeMux] pattern syntax: {user} matches one path
+// segment and {path...} matches the remainder of the path. Trailing optional
+// parameters such as {page?} may be omitted. Handlers read captured parameters
+// with [web.Request.PathValue].
 //
-// Matching is done by [http.ServeMux], so the most specific route wins
-// whatever the order of registration, and two routes that could answer the
-// same request are an error when the application starts.
+// Because matching delegates to [http.ServeMux], the most specific pattern
+// wins regardless of registration order, and conflicting routes return an
+// error from [Router.Handler] when the application boots.
 //
-// A parameter fills a whole segment and its name holds letters, digits, and
-// underscores. A {path...} parameter's value is decoded, so %2e%2e reaches
-// the handler as "..": open files it names with [os.OpenInRoot].
+// Parameter names contain ASCII letters, digits, and underscores, and each
+// parameter fills a whole segment. Wildcard {path...} values are URL-decoded,
+// so "%2e%2e" reaches your handler as ".."; open files named by wildcards with
+// [os.OpenInRoot].
 //
-// A path that has routes, but none for the request's method, answers with a
-// 405 and an Allow header that lists the methods that work. An OPTIONS
-// request to it gets the same header with a 200, unless an OPTIONS route
-// answers it.
+// When a path matches registered routes for other methods, the router responds
+// with 405 Method Not Allowed and an Allow header listing the supported
+// methods. OPTIONS requests to that path receive 200 OK with the same Allow
+// header unless an explicit OPTIONS route handles it.
+//
+// Use [Channels] to authorize private and presence broadcast channel
+// subscriptions.
 package routing
 
 import (
@@ -44,10 +51,10 @@ import (
 	"go.laravel.com/web"
 )
 
-// A Router registers routes. [Router.Prefix], [Router.Name],
-// [Router.Domain], [Router.Middleware], and [Router.Without] each return a
-// router that registers into the same table with one more setting, so a
-// group of routes is a variable:
+// Router registers HTTP routes into a shared route table. Scoping methods such
+// as [Router.Prefix], [Router.Name], [Router.Domain], [Router.Middleware], and
+// [Router.Without] return a new Router that shares the same table with the
+// additional setting applied:
 //
 //	api := route.Prefix("/api").Middleware(throttle)
 //	api.Get("/users", users.Index)
@@ -79,12 +86,12 @@ type scope struct {
 	wheres     map[string]Constraint
 }
 
-// New returns a router with no routes.
+// New returns an empty [Router].
 func New() *Router {
 	return &Router{table: &table{}}
 }
 
-// Get registers a route for GET requests. It also answers HEAD.
+// Get registers a route for GET and HEAD requests.
 func (rt *Router) Get(uri string, handler web.Handler) *Route {
 	return rt.Match([]string{http.MethodGet}, uri, handler)
 }
@@ -114,12 +121,13 @@ func (rt *Router) Options(uri string, handler web.Handler) *Route {
 	return rt.Match([]string{http.MethodOptions}, uri, handler)
 }
 
-// Any registers a route for every method.
+// Any registers a route matching every HTTP method.
 func (rt *Router) Any(uri string, handler web.Handler) *Route {
 	return rt.Match(nil, uri, handler)
 }
 
-// Match registers a route for the given methods, in any case.
+// Match registers a route for the specified HTTP methods, matched
+// case-insensitively. Pass nil or an empty slice to match every method.
 func (rt *Router) Match(methods []string, uri string, handler web.Handler) *Route {
 	methods = slices.Clone(methods)
 	for i, method := range methods {
@@ -133,14 +141,14 @@ func (rt *Router) Match(methods []string, uri string, handler web.Handler) *Rout
 	return route
 }
 
-// Handle registers a standard handler, such as a metrics endpoint or a file
-// server, for every method. A pattern that starts with a method, as an
-// [http.ServeMux] pattern may, registers it for that method alone:
+// Handle registers a standard [http.Handler], such as a metrics endpoint or
+// file server, for every HTTP method. Prefix pattern with a method name (as in
+// [http.ServeMux]) to restrict it to that method:
 //
 //	route.Handle("POST /webhooks/stripe", webhook)
 //
-// The handler writes straight to the connection and reads the request's
-// body itself.
+// The handler writes directly to the response writer and reads the request
+// body itself without automatic input parsing.
 func (rt *Router) Handle(pattern string, handler http.Handler) *Route {
 	var methods []string
 	if method, uri, ok := strings.Cut(pattern, " "); ok {
@@ -154,19 +162,22 @@ func (rt *Router) Handle(pattern string, handler http.Handler) *Route {
 	return route
 }
 
-// Redirect registers a route that redirects to another URI with a 302. The
-// destination may use the route's parameters:
+// Redirect registers a route for all HTTP methods that redirects to to with
+// status 302 Found. The destination may reference parameters captured from
+// from:
 //
 //	route.Redirect("/blog/{slug...}", "https://blog.example.com/{slug...}")
 //
-// An optional parameter that the request leaves out drops its segment with
-// its slash, so /archive/{page?} to /posts/{page?} sends /archive to /posts.
+// When an optional parameter is omitted from the request, its preceding slash
+// is dropped as well, so redirecting "/archive/{page?}" to "/posts/{page?}"
+// sends "/archive" to "/posts".
 func (rt *Router) Redirect(from, to string) *Route {
 	return rt.redirect(from, to, http.StatusFound)
 }
 
-// PermanentRedirect registers a route that redirects to another URI with a
-// 301.
+// PermanentRedirect registers a route for all HTTP methods that redirects to
+// to with status 301 Moved Permanently. See [Router.Redirect] for parameter
+// substitution rules.
 func (rt *Router) PermanentRedirect(from, to string) *Route {
 	return rt.redirect(from, to, http.StatusMovedPermanently)
 }
@@ -181,8 +192,8 @@ func (rt *Router) redirect(from, to string, status int) *Route {
 	return route
 }
 
-// View registers a GET route that renders a view, for a page that needs no
-// handler of its own:
+// View registers a GET route that renders the named view with data, avoiding a
+// boilerplate handler for static template pages:
 //
 //	route.View("/about", "about", nil)
 func (rt *Router) View(uri, name string, data any) *Route {
@@ -194,9 +205,9 @@ func (rt *Router) View(uri, name string, data any) *Route {
 	return route
 }
 
-// Inertia registers a GET route that renders an Inertia page component,
-// such as About, with no props, for pages without a handler. The route
-// needs [inertia.Middleware].
+// Inertia registers a GET route that renders an Inertia page component (such
+// as "About") with no props. Routes registered with Inertia require
+// [inertia.Middleware].
 func (rt *Router) Inertia(uri, component string) *Route {
 	route := rt.Get(uri, func(*web.Request) *web.Response {
 		return inertia.Render(component, nil)
@@ -206,13 +217,14 @@ func (rt *Router) Inertia(uri, component string) *Route {
 	return route
 }
 
-// Fallback registers the handler for requests that match no route. In a
-// router with a prefix or a domain, it answers only requests under that
-// prefix or on that domain, and reads their parameters with PathValue. The
-// rest of the path is its fallback parameter, so a fallback under /api reads
-// users/7 for /api/users/7. The longest prefix wins, and a fallback with a
-// domain wins over one without. A file in the public directory is served
-// first.
+// Fallback registers a handler for requests that match no explicit route. On a
+// router with a prefix or domain, the fallback handles only unmatched requests
+// under that prefix or domain and exposes their parameters via
+// [web.Request.PathValue]. The remaining unmatched path is available in the
+// "fallback" parameter (so a fallback under "/api" reads "users/7" for
+// "/api/users/7"). Longer prefixes take precedence, and domain-scoped
+// fallbacks take precedence over domainless ones. Static files in the public
+// directory are served before fallbacks run.
 func (rt *Router) Fallback(handler web.Handler) *Route {
 	route := rt.route(nil, "{fallback...}", handler)
 	route.action = functionName(handler)
@@ -221,13 +233,14 @@ func (rt *Router) Fallback(handler web.Handler) *Route {
 	return route
 }
 
-// Static serves the files in dir to GET and HEAD requests that match no
-// route. A directory is answered with its index.html.
+// Static configures dir as the public directory served for unmatched GET and
+// HEAD requests. Requests for a directory serve its index.html file.
 func (rt *Router) Static(dir string) {
 	rt.table.static = dir
 }
 
-// Prefix returns a router whose routes' paths start with prefix.
+// Prefix returns a derived [Router] that prepends prefix to every route URI
+// registered through it.
 func (rt *Router) Prefix(prefix string) *Router {
 	scoped := rt.derive()
 	scoped.scope.prefix = join(rt.scope.prefix, prefix)
@@ -235,12 +248,11 @@ func (rt *Router) Prefix(prefix string) *Router {
 	return scoped
 }
 
-// Name returns a router whose routes' names start with prefix, after any
-// prefix the router already has, so a group's names don't collide with the
-// rest of the application's:
+// Name returns a derived [Router] that appends prefix to the current route
+// name prefix so grouped route names stay scoped:
 //
 //	admin := route.Prefix("/admin").Name("admin.")
-//	admin.Get("/", dashboard.Show).Name("dashboard") // admin.dashboard
+//	admin.Get("/", dashboard.Show).Name("dashboard") // "admin.dashboard"
 func (rt *Router) Name(prefix string) *Router {
 	scoped := rt.derive()
 	scoped.scope.names = rt.scope.names + prefix
@@ -248,14 +260,15 @@ func (rt *Router) Name(prefix string) *Router {
 	return scoped
 }
 
-// Domain returns a router whose routes answer only on the given host. A
-// label in braces is a parameter, read with PathValue as a path's are:
+// Domain returns a derived [Router] whose routes match only requests for the
+// given host pattern. Labels in braces capture host parameters readable via
+// [web.Request.PathValue]:
 //
 //	route.Domain("{account}.example.com").Get("/", accounts.Show)
 //
-// Routes with a domain are tried before routes without one, and a domain
-// with fewer parameters before one with more, so admin.example.com answers
-// before {account}.example.com whatever the order of registration.
+// Domain-scoped routes match before routes without a domain, and domains with
+// fewer parameters match first, so "admin.example.com" wins over
+// "{account}.example.com" regardless of registration order.
 func (rt *Router) Domain(domain string) *Router {
 	scoped := rt.derive()
 	scoped.scope.domain = domain
@@ -263,8 +276,8 @@ func (rt *Router) Domain(domain string) *Router {
 	return scoped
 }
 
-// Middleware returns a router whose routes run the given middleware, after
-// any the router already has.
+// Middleware returns a derived [Router] that appends middleware to every route
+// registered through it.
 func (rt *Router) Middleware(middleware ...web.Middleware) *Router {
 	scoped := rt.derive()
 	scoped.scope.middleware = slices.Concat(rt.scope.middleware, middleware)
@@ -272,11 +285,11 @@ func (rt *Router) Middleware(middleware ...web.Middleware) *Router {
 	return scoped
 }
 
-// Without returns a router whose routes skip middleware of the given types,
-// wherever it was added: on a router, a route, or a middleware group. The
-// type alone matches, so middleware.Throttle{} skips a middleware.Throttle
-// with any limit. Global middleware has already run when the route is known,
-// so it can't be skipped.
+// Without returns a derived [Router] whose routes exclude middleware matching
+// the concrete types in middleware, whether attached on a router, route, or
+// middleware group. Matching compares types only, so middleware.Throttle{}
+// excludes any middleware.Throttle regardless of its fields. Global middleware
+// runs before routing and cannot be excluded here:
 //
 //	route.Without(middleware.ValidateCSRFToken{}).Post("/webhooks/stripe", webhooks.Stripe)
 func (rt *Router) Without(middleware ...web.Middleware) *Router {
@@ -286,13 +299,14 @@ func (rt *Router) Without(middleware ...web.Middleware) *Router {
 	return scoped
 }
 
-// WithHead returns a router whose routes' pages have the head metadata,
-// over any the router already has, such as robots rules for an admin area:
+// WithHead returns a derived [Router] that merges h into the page head
+// metadata of every route registered through it, such as robots rules for an
+// admin section:
 //
 //	admin := route.Prefix("/admin").WithHead(head.Head{Robots: "noindex, nofollow"})
 //
-// A route's own metadata wins over its routers', and what a handler merges
-// with head.Merge wins over both.
+// Metadata set on a [Route] overrides its router's metadata, and [head.Merge]
+// called inside a handler overrides both.
 func (rt *Router) WithHead(h head.Head) *Router {
 	scoped := rt.derive()
 	scoped.scope.heads = append(slices.Clone(rt.scope.heads), h)
@@ -300,8 +314,8 @@ func (rt *Router) WithHead(h head.Head) *Router {
 	return scoped
 }
 
-// JSON returns a router whose routes answer errors as JSON whatever the
-// request accepts, as API routes do.
+// JSON returns a derived [Router] whose routes always render errors as JSON
+// regardless of the request's Accept header.
 func (rt *Router) JSON() *Router {
 	scoped := rt.derive()
 	scoped.scope.json = true
@@ -309,8 +323,7 @@ func (rt *Router) JSON() *Router {
 	return scoped
 }
 
-// Group calls register with rt, which reads well when a group's routes are
-// declared in place:
+// Group invokes register with rt so grouped routes can be declared inline:
 //
 //	route.Prefix("/admin").Group(func(route *routing.Router) {
 //		route.Get("/", dashboard.Show)
@@ -333,9 +346,9 @@ func (rt *Router) route(methods []string, uri string, handler web.Handler) *Rout
 	}
 }
 
-// A Route is a registered route, returned so it can be named and given
-// middleware, limits, and a timeout of its own. It starts with its router's
-// scope, and its own settings change only it.
+// Route represents a single registered route. Chain methods on Route to name
+// it or attach route-specific middleware, constraints, body limits, head
+// metadata, or a timeout without affecting other routes on its [Router].
 type Route struct {
 	scope
 	methods  []string
@@ -351,8 +364,8 @@ type Route struct {
 	own []string
 }
 
-// Name names the route, after its router's name prefix, so URLs can be
-// generated to it:
+// Name assigns a route name, prefixed by any name prefix on its [Router], so
+// you can generate URLs to it with [urls.Route]:
 //
 //	route.Get("/users/{user}", users.Show).Name("users.show")
 func (route *Route) Name(name string) *Route {
@@ -361,30 +374,34 @@ func (route *Route) Name(name string) *Route {
 	return route
 }
 
-// Middleware adds middleware to the route, after its router's.
+// Middleware appends middleware to the route after any middleware inherited
+// from its [Router].
 func (route *Route) Middleware(middleware ...web.Middleware) *Route {
 	route.middleware = slices.Concat(route.middleware, middleware)
 
 	return route
 }
 
-// Without makes the route skip middleware of the given types.
+// Without excludes middleware of the given concrete types from running on this
+// route. See [Router.Without] for matching rules.
 func (route *Route) Without(middleware ...web.Middleware) *Route {
 	route.without = slices.Concat(route.without, middleware)
 
 	return route
 }
 
-// WithHead gives the route's page head metadata, over its routers':
+// WithHead merges h into the route's page head metadata, overriding metadata
+// inherited from its [Router]:
 //
-//	route.View("/contact", views.Contact()).WithHead(head.Head{Title: "Contact Us"})
+//	route.View("/contact", "contact", nil).WithHead(head.Head{Title: "Contact Us"})
 func (route *Route) WithHead(h head.Head) *Route {
 	route.heads = append(slices.Clone(route.heads), h)
 
 	return route
 }
 
-// String returns the route's methods and URI, such as "GET /users/{user}".
+// String formats the route as its HTTP methods and URI, such as
+// "GET /users/{user}".
 func (route *Route) String() string {
 	methods := "ANY"
 	if len(route.methods) > 0 {

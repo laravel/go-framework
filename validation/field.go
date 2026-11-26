@@ -11,22 +11,23 @@ import (
 	"go.laravel.com/numeric"
 )
 
-// A Kind is what a field holds, which decides how size rules measure it:
-// characters for text, the value for a number, items for a list, and
-// kilobytes for an upload.
+// Kind classifies a field's value so size rules measure it appropriately:
+// character count for [Text], numeric value for [Number], element count for
+// [List], and kilobytes for [Upload].
 type Kind int
 
 const (
-	// Unknown is a field whose type and value say nothing about its size,
-	// such as a bool.
+	// Unknown represents a field whose type and value have no size measure, such
+	// as a bool.
 	Unknown Kind = iota
-	// Text is a string.
+	// Text represents a string field measured in Unicode characters.
 	Text
-	// Number is an integer, a float, or a numeric.Decimal.
+	// Number represents an integer, float, or [numeric.Decimal] field measured
+	// by its numeric value.
 	Number
-	// List is a slice, an array, or a map.
+	// List represents a slice, array, or map field measured by its item count.
 	List
-	// Upload is an uploaded file.
+	// Upload represents an uploaded [File] measured in kilobytes.
 	Upload
 )
 
@@ -43,15 +44,17 @@ func (k Kind) messageKey() string {
 	return "string"
 }
 
-// A Field is the field a rule checks.
+// Field carries the path, value, and context of a single field being checked
+// by a [Rule].
 type Field struct {
-	// Path is the field's dot path in the input, such as items.2.sku.
+	// Path is the field's dot-separated path in the input, such as "items.2.sku".
 	Path string
-	// Value is the field's value as the request sent it: nil, a string, a
-	// float64, a bool, a []any, a map[string]any, or a [File]. A form sends
-	// only strings, so a number from a form is a string here.
+	// Value is the raw value sent by the request: nil, string, float64, bool,
+	// []any, map[string]any, or [File]. HTML forms send all scalar values as
+	// strings, so a form number arrives here as a string.
 	Value any
-	// Present reports whether the request sent the field, even as null.
+	// Present reports whether the request included the field, even with a null
+	// value.
 	Present bool
 
 	pattern string
@@ -63,9 +66,9 @@ type Field struct {
 	run   *run
 }
 
-// Kind returns what the field holds. It comes from the Go type the field
-// binds to, or from the value when the type doesn't say, as for an any
-// field.
+// Kind returns the field's [Kind], inferred from the target Go struct field
+// type or from f.Value when the target type does not specify one (such as an
+// any field).
 func (f Field) Kind() Kind {
 	if kind := kindOfType(f.typ); kind != Unknown {
 		return kind
@@ -112,9 +115,8 @@ func kindOfType(t reflect.Type) Kind {
 	return Unknown
 }
 
-// String returns the field's value as text: a string as it is, and a number
-// or a bool as it would be written in a form. It returns "" for anything
-// else.
+// String returns the field's value as text: strings verbatim, numbers and
+// booleans formatted as text, and an empty string for all other types.
 func (f Field) String() string {
 	switch value := f.Value.(type) {
 	case string:
@@ -130,8 +132,9 @@ func (f Field) String() string {
 	return ""
 }
 
-// Number returns the field's value as a number, from a JSON number or from
-// text such as "42.5". Text such as "NaN" or "Infinity" isn't a number.
+// Number parses the field's value as a finite float64 from a JSON number or a
+// numeric string such as "42.5". Strings such as "NaN" or "Infinity" return
+// false.
 func (f Field) Number() (float64, bool) {
 	switch value := f.Value.(type) {
 	case float64:
@@ -146,9 +149,10 @@ func (f Field) Number() (float64, bool) {
 	return 0, false
 }
 
-// Size returns the field's size as its [Kind] measures it: characters, the
-// value, items, or kilobytes. It reports false when the value doesn't fit
-// the kind, such as text in a number field.
+// Size returns the field's size according to its [Kind]: Unicode characters
+// for [Text], numeric value for [Number], element count for [List], or
+// kilobytes for [Upload]. It returns false when f.Value does not match its
+// kind, such as non-numeric text in a number field.
 func (f Field) Size() (float64, bool) {
 	switch f.Kind() {
 	case Text:
@@ -172,15 +176,16 @@ func (f Field) Size() (float64, bool) {
 	return 0, false
 }
 
-// File returns the uploaded file the field holds.
+// File returns the uploaded [File] held by the field and reports whether
+// f.Value is a File.
 func (f Field) File() (File, bool) {
 	file, ok := f.Value.(File)
 
 	return file, ok
 }
 
-// Empty reports whether the field is missing, null, blank text, or an empty
-// list. Zero and false are not empty.
+// Empty reports whether the field is missing, null, whitespace-only text, or
+// an empty slice or map. Zero numbers and false booleans are not empty.
 func (f Field) Empty() bool {
 	switch value := f.Value.(type) {
 	case nil:
@@ -196,7 +201,7 @@ func (f Field) Empty() bool {
 	return false
 }
 
-// Items returns the fields inside a list or map field, in order.
+// Items returns the child fields of a list or map field in order.
 func (f Field) Items() []Field {
 	var typ reflect.Type
 	if f.typ != nil {
@@ -214,11 +219,11 @@ func (f Field) Items() []Field {
 	return items
 }
 
-// Other returns another field of the struct whose Rules method checks this
-// field, such as the one a rule compares with. A * in path stands for the
-// same item as in this field's path, so from items.2.price, items.*.cost
-// is items.2.cost. A rule of an OrderItem's own Rules method names its
-// fields, so from items.2.price, cost is items.2.cost.
+// Other looks up a sibling field relative to the struct whose Rules method is
+// currently running, such as a field used for comparison. Each * segment in
+// path expands to the same index or key as in f.Path: from "items.2.price",
+// Other("items.*.cost") resolves to "items.2.cost", and inside an OrderItem's
+// own Rules method, Other("cost") resolves to "items.2.cost".
 func (f Field) Other(path string) Field {
 	stars := f.stars[min(strings.Count(f.scope, "*"), len(f.stars)):]
 	segments := strings.Split(path, ".")
@@ -239,9 +244,9 @@ func (f Field) Other(path string) Field {
 	return other
 }
 
-// Input returns the whole input, with uploads at their paths, for a rule
-// that reads a field outside the struct that holds this one, such as a
-// top-level currency from inside an OrderItem's rules.
+// Input returns the full input map, including uploaded files at their dot
+// paths, so a rule can inspect fields outside the current nested struct (such
+// as a top-level currency from inside an OrderItem rule).
 func (f Field) Input() map[string]any {
 	if f.run == nil {
 		return nil
@@ -250,10 +255,10 @@ func (f Field) Input() map[string]any {
 	return f.run.data
 }
 
-// Name returns the field's path from the struct whose Rules method checks
-// it, as [Field.Other] names fields: quantity for an OrderItem's rule at
-// items.2.quantity, and items.2.quantity for a rule that the form's own
-// Rules method gives items.*.quantity.
+// Name returns the field's path relative to the struct whose Rules method is
+// checking it, matching the path format used by [Field.Other]. For example, a
+// rule on an OrderItem at "items.2.quantity" sees "quantity", whereas a rule
+// on the root form for "items.*.quantity" sees "items.2.quantity".
 func (f Field) Name() string {
 	if f.scope == "" {
 		return f.Path
@@ -273,12 +278,12 @@ func (f Field) base() string {
 	return strings.Join(strings.Split(f.Path, ".")[:strings.Count(f.scope, ".")+1], ".")
 }
 
-// Repeated reports whether another field that the same rule key names holds
-// the same value, such as another items.*.sku for items.2.sku. A key of a
-// nested struct's Rules method names the fields of the same struct, so a
-// track's artists.* compares only with that track's artists. Text and
-// numbers compare by how they read, so "1" and 1 repeat each other, and
-// lists and objects compare in full.
+// Repeated reports whether another field matched by the same wildcard rule key
+// holds the same value, such as another "items.*.sku" entry matching
+// "items.2.sku". Inside a nested struct's Rules method, comparisons stay
+// within that struct instance (so a track's "artists.*" compares only against
+// that track's artists). Scalars compare by their string representation so "1"
+// and 1 count as equal, while slices and maps compare structurally.
 func (f Field) Repeated() bool {
 	if f.run == nil {
 		return false
@@ -312,9 +317,9 @@ func sameness(value any) string {
 	return "=" + Field{Value: value}.String()
 }
 
-// Label returns the field's name as messages show it: its label from
-// [Labels], or else its path in lowercase words, so lastName reads "last
-// name".
+// Label returns the human-readable field name used in error messages: the
+// matching entry from [Labels], or the field path converted to lowercase words
+// (so "last_name" and "lastName" become "last name").
 func (f Field) Label() string {
 	var labels Labels
 	if f.run != nil {
@@ -324,8 +329,9 @@ func (f Field) Label() string {
 	return labels.of(f.Path)
 }
 
-// Fail returns a [Failure] with a message, for a rule of your own. The
-// message may use :attribute for the field's label.
+// Fail returns a [*Failure] with the given message template for use in custom
+// [Rule] implementations. The message may contain :attribute for the field's
+// label.
 func (f Field) Fail(message string) error {
 	return &Failure{Message: message}
 }

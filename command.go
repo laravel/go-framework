@@ -28,19 +28,18 @@ import (
 	"go.laravel.com/web"
 )
 
-// Run builds the application that options describe and runs the command
-// the command line names, as [App.Run] does. It is all that main needs:
+// Run builds an [App] from options and executes the command named on the
+// command line, as [App.Run] does. It is the standard entry point for main:
 //
 //	func main() {
 //		laravel.Run(bootstrap.Options())
 //	}
 //
-// Run closes the application once the command returns, which exports the
-// spans still waiting. When the application can't be built or the command
-// fails, Run prints the error to standard error and exits with status 1, or
-// with status 2 when the command line is wrong. A command that returns a
-// [console.ExitError] exits with its code, and one that stops because the
-// process was told to stop exits with status 130.
+// Run closes the application after the command finishes, flushing any pending
+// trace spans. If building the application or running the command fails, Run
+// prints the error to stderr and exits with status 1 (or status 2 for invalid
+// CLI usage). A command that returns a [*console.ExitError] exits with its
+// status code, and a command interrupted by a signal exits with status 130.
 func Run(options Options) {
 	app, err := New(options)
 	if err == nil {
@@ -64,17 +63,17 @@ func Run(options Options) {
 	os.Exit(code)
 }
 
-// Run runs the command the command line names and returns when it is done.
-// With no command it serves the application until ctx is done or the
-// process is told to stop.
+// Run parses [os.Args] and executes the requested command. When no command is
+// given, it runs serve until ctx is canceled or the process receives SIGINT or
+// SIGTERM.
 //
-// The command's context ends when the process gets SIGINT or SIGTERM, such
-// as when someone presses Ctrl+C, so the command may finish the work in
-// hand and return. A second signal ends the process at once.
+// On SIGINT or SIGTERM, Run cancels the command's context so the command can
+// finish in-flight work and return cleanly. A second signal terminates the
+// process immediately.
 //
-// Run makes the application's logger the default one and sets the .env
-// file's variables in the process's environment, so call it from main,
-// before the program starts other goroutines.
+// Run installs the application's logger as the default [slog] logger and
+// exports .env variables into the process environment, so call it from main
+// before starting other goroutines.
 func (a *App) Run(ctx context.Context) error {
 	slog.SetDefault(a.kernel.Logger)
 	ctx = db.TrackWrites(ctx)
@@ -86,10 +85,10 @@ func (a *App) Run(ctx context.Context) error {
 	return a.run(ctx, filepath.Base(os.Args[0]), os.Args[1:], console.New(os.Stdin, os.Stdout, os.Stderr))
 }
 
-// Call runs a command line, such as "migrate", "--force", with c as its
-// console, and returns the command's error. A command line without a
-// command serves the application, as [App.Run] does. Unlike Run, Call
-// doesn't listen for signals: the command stops when ctx ends.
+// Call runs a command with explicit arguments (such as "migrate", "--force")
+// using c for console I/O and returns the command's error. When args is empty,
+// Call runs serve just as [App.Run] does. Unlike [App.Run], Call does not
+// install signal handlers, so the command stops only when ctx is canceled.
 func (a *App) Call(ctx context.Context, c *console.Console, args ...string) error {
 	return a.call(ctx, filepath.Base(os.Args[0]), args, c, false)
 }
@@ -255,8 +254,8 @@ func exitCode(err error) int {
 	return 0
 }
 
-// A Command is a command that the application runs by name, as it runs
-// migrate. Add one with [Options.Commands]:
+// Command defines a CLI command invoked by name, like migrate. Register custom
+// commands in [Options.Commands]:
 //
 //	// PrunePosts deletes stale drafts.
 //	type PrunePosts struct {
@@ -278,58 +277,54 @@ func exitCode(err error) int {
 //		return err
 //	}
 //
-// A command with options also has a method Flags(flags *flag.FlagSet),
-// which declares them, usually bound to the command's fields. Laravel
-// parses them before Run, lists them in the command's help, and exits with
-// status 2 on a mistake. Every command also accepts -q, -v, -vv, -vvv, -n,
-// and -h, so a command can't declare options with those names.
+// Commands can opt into additional behavior by implementing optional methods:
 //
-// A command that handles signals itself, such as to finish the page of work
-// at hand, also has a method Signals() []os.Signal, which lists the signals
-// it traps. They reach [console.Console.Signals] instead of ending the
-// command's context. A command that traps SIGINT or SIGTERM stops when it
-// decides to, even on a second Ctrl+C.
+//   - Flags(flags *flag.FlagSet) declares CLI flags, usually bound to struct
+//     fields. Laravel parses them before Run, includes them in help output,
+//     and exits with status 2 on invalid flags. Every command reserves -q, -v,
+//     -vv, -vvv, -n, and -h, so do not declare flags with those names.
+//   - Arguments() []Argument describes positional arguments, which Run reads
+//     from [console.Console.Args]. Commands without this method accept no
+//     positional arguments.
+//   - Signals() []os.Signal traps the listed signals and delivers them on
+//     [console.Console.Signals] instead of canceling the command's context. A
+//     command that traps SIGINT or SIGTERM controls its own shutdown, even on
+//     a second Ctrl+C.
+//   - LongRunning() bool returning true omits the root trace span so
+//     long-lived workers do not create a single span lasting the lifetime of
+//     the process.
+//   - Aliases() []string lists alternate names for invoking the command, such
+//     as publish for posts:publish, which also appear in help output.
 //
-// A command that takes arguments, such as a post's ID, also has a method
-// Arguments() []Argument, which describes them. Run reads them in
-// [console.Console.Args]. A command without the method takes none.
-//
-// A command that runs until something stops it, such as a worker, also has
-// a method LongRunning() bool that returns true. Laravel then runs it
-// without a span, so its work isn't one trace that lasts as long as the
-// process. See package tracing.
-//
-// A command that runs by other names too, such as publish for
-// posts:publish, also has a method Aliases() []string, which lists them.
-// Its help shows them.
-//
-// A command that is a pointer to a struct runs as a copy of the struct, so
-// the options of one run don't stay for the next.
+// When a Command is a pointer to a struct, Laravel runs each invocation on a
+// fresh copy so flag values from one run never leak into the next.
 type Command interface {
-	// Name is the name the command line uses, such as posts:prune. A
-	// colon groups the command with others of the same prefix in list.
+	// Name returns the CLI command name, such as posts:prune. A colon groups
+	// commands with the same prefix in the list output.
 	Name() string
-	// Description is the command's line in list and the first line of
-	// its help.
+	// Description returns the one-line summary shown in list and at the top of
+	// the command's help output.
 	Description() string
-	// Run runs the command. The context ends when the process gets
-	// SIGINT or SIGTERM. An error is printed and exits with status 1,
-	// except a [console.ExitError], which exits with its code, and one
-	// that wraps the context's error after a signal, which exits with
-	// status 130 and prints nothing.
+	// Run executes the command. Its context is canceled when the process
+	// receives SIGINT or SIGTERM. Returning an error prints it and exits with
+	// status 1, except for [*console.ExitError] (which exits with its code)
+	// and context cancellation caused by a signal (which exits with status 130
+	// without printing).
 	Run(ctx context.Context, c *console.Console) error
 }
 
-// An Argument is one of a command's arguments, as its help describes it.
+// Argument describes a positional argument declared by a [Command]'s
+// Arguments method.
 type Argument struct {
-	// Name is the argument's name in help, such as ID.
+	// Name is the argument's placeholder name in help output, such as ID.
 	Name string
-	// Description explains the argument.
+	// Description explains what the argument represents.
 	Description string
-	// Required makes the argument one the command can't run without.
+	// Required causes command parsing to fail when the caller omits the
+	// argument.
 	Required bool
-	// Many lets the last argument take any number of values, such as
-	// several IDs.
+	// Many allows the final argument to accept one or more values, such as a
+	// list of IDs.
 	Many bool
 }
 

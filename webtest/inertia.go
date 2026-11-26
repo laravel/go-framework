@@ -60,10 +60,11 @@ func (res *Response) page() (*inertiaPage, bool) {
 // clients render.
 var pageExtensions = []string{".tsx", ".jsx", ".ts", ".js", ".vue", ".svelte"}
 
-// AssertInertia checks that the response is an Inertia page of the
-// component, such as Users/Show. When the application has a
-// resources/js/pages directory, it also checks that the component has a
-// file there, such as Users/Show.tsx, so a misspelled name fails the test.
+// AssertInertia fails the test unless the response is an Inertia page for
+// component (such as "Users/Show"), and returns res for chaining. When the
+// application has a resources/js/pages directory, AssertInertia also verifies
+// that a matching component file exists there (such as Users/Show.tsx) so
+// misspelled component names fail the test.
 func (res *Response) AssertInertia(component string) *Response {
 	res.t.Helper()
 
@@ -93,8 +94,9 @@ func (res *Response) AssertInertia(component string) *Response {
 	return res
 }
 
-// AssertProp checks the Inertia page's prop at a dot path, such as
-// user.name. want may be any value that encodes to JSON.
+// AssertProp fails the test unless the Inertia page has a prop at dot path
+// (such as "user.name") equal to want after normalizing want through JSON
+// encoding, and returns res for chaining.
 func (res *Response) AssertProp(path string, want any) *Response {
 	res.t.Helper()
 
@@ -105,18 +107,18 @@ func (res *Response) AssertProp(path string, want any) *Response {
 	return res
 }
 
-// AssertInertiaMatches checks the Inertia page's props with the assertions
-// of a [JSON], as [Response.AssertJSONMatches] checks a JSON body:
+// AssertInertiaMatches inspects the Inertia page's props with a fluent
+// [*JSON] assertion callback (just as [Response.AssertJSONMatches] inspects a
+// JSON body), and returns res for chaining:
 //
 //	client.Get("/users").AssertInertia("Users/Index").AssertInertiaMatches(func(props *webtest.JSON) {
 //		props.Count("users", 3).
 //			First("users", func(user *webtest.JSON) { user.Equals("name", "Taylor").Missing("password").Etc() })
 //	})
 //
-// The function may leave props unchecked, such as the errors prop and the
-// props every page shares, but each function given to [JSON.Scope],
-// [JSON.First], or [JSON.Each] must check every key of its value, or call
-// [JSON.Etc].
+// Top-level props may be left unchecked so shared props and errors do not need
+// to be listed, while callbacks passed to [JSON.Scope], [JSON.First], and
+// [JSON.Each] must check every key of their value or call [JSON.Etc].
 func (res *Response) AssertInertiaMatches(assert func(props *JSON)) *Response {
 	res.t.Helper()
 
@@ -127,9 +129,9 @@ func (res *Response) AssertInertiaMatches(assert func(props *JSON)) *Response {
 	return res
 }
 
-// AssertFlash checks the data that [inertia.Flash] flashed to the Inertia
-// page, at a dot path, such as toast. want may be any value that encodes to
-// JSON.
+// AssertFlash fails the test unless the Inertia page carries flash data (set
+// via inertia.Flash) at dot path (such as "toast") equal to want after
+// normalizing want through JSON encoding, and returns res for chaining.
 func (res *Response) AssertFlash(path string, want any) *Response {
 	res.t.Helper()
 
@@ -140,8 +142,8 @@ func (res *Response) AssertFlash(path string, want any) *Response {
 	return res
 }
 
-// AssertFlashMissing checks that the Inertia page has no flash data at a
-// dot path, such as a toast that only a successful save flashes.
+// AssertFlashMissing fails the test if the Inertia page carries flash data at
+// dot path, and returns res for chaining.
 func (res *Response) AssertFlashMissing(path string) *Response {
 	res.t.Helper()
 
@@ -169,10 +171,10 @@ func (res *Response) assertAt(kind string, values map[string]any, path string, w
 	}
 }
 
-// Prop decodes the Inertia page's prop at a dot path into the value that dst
-// points to, as [Response.JSON] decodes the body, for a test that goes on to
-// use the prop, such as a link to follow. It stops the test when the page has
-// no such prop or the prop doesn't decode into dst.
+// Prop decodes the Inertia page's prop at dot path into dst, similar to
+// [Response.JSON]. Use it when the test needs a prop value for a later step,
+// such as a URL to visit. Prop stops the test immediately if the response is
+// not an Inertia page, the prop is missing, or decoding into dst fails.
 func (res *Response) Prop(path string, dst any) {
 	res.t.Helper()
 
@@ -183,16 +185,15 @@ func (res *Response) Prop(path string, dst any) {
 	}
 }
 
-// Flash decodes the data that [inertia.Flash] flashed to the Inertia page,
-// at a dot path, into the value that dst points to, as [Response.Prop]
-// decodes a prop. Use it for a value the test goes on to use, such as an
-// API token that the page shows once:
+// Flash decodes the Inertia page's flash data (set via inertia.Flash) at dot
+// path into dst, similar to [Response.Prop]. Use it when the test needs a
+// flashed value such as a one-time API token:
 //
 //	var token string
 //	client.Post("/profile/token", nil).Flash("token", &token)
 //
-// It stops the test when the page has no such flash data or it doesn't
-// decode into dst.
+// Flash stops the test immediately if the response is not an Inertia page, the
+// flash key is missing, or decoding into dst fails.
 func (res *Response) Flash(path string, dst any) {
 	res.t.Helper()
 
@@ -224,8 +225,9 @@ func (res *Response) decodeAt(kind string, values map[string]any, path string, d
 	}
 }
 
-// AssertPropMissing checks that the Inertia page has no prop at a dot path,
-// as for a deferred prop on the first visit.
+// AssertPropMissing fails the test if the Inertia page has a prop at dot path
+// (such as a deferred prop on the initial visit), and returns res for
+// chaining.
 func (res *Response) AssertPropMissing(path string) *Response {
 	res.t.Helper()
 
@@ -238,8 +240,9 @@ func (res *Response) AssertPropMissing(path string) *Response {
 	return res
 }
 
-// AssertDeferred checks that the Inertia page loads each prop after it
-// renders, as [inertia.Defer] makes it.
+// AssertDeferred fails the test unless every prop in props is listed in the
+// Inertia page's deferred props (configured with inertia.Defer), and returns
+// res for chaining.
 func (res *Response) AssertDeferred(props ...string) *Response {
 	res.t.Helper()
 
@@ -264,9 +267,8 @@ func (res *Response) AssertDeferred(props ...string) *Response {
 	return res
 }
 
-// AssertDeferredIn checks that the Inertia page loads each prop after it
-// renders, in the group that [inertia.Defer] named, as the client loads
-// each group in a request of its own:
+// AssertDeferredIn fails the test unless every prop in props is deferred in
+// the named Inertia deferred group, and returns res for chaining:
 //
 //	client.Get("/dashboard").AssertDeferredIn("sidebar", "teams", "projects")
 func (res *Response) AssertDeferredIn(group string, props ...string) *Response {
@@ -289,42 +291,47 @@ func (res *Response) AssertDeferredIn(group string, props ...string) *Response {
 	return res
 }
 
-// ReloadOnly sends the partial reload that asks the response's Inertia
-// page for some of its props, as the client does to load deferred props or
-// to refresh a list:
+// ReloadOnly sends an Inertia partial reload request asking only for props
+// (via X-Inertia-Partial-Data) and returns the new [*Response]:
 //
 //	client.Get("/users/1").AssertDeferred("activity").
 //		ReloadOnly("activity").AssertProp("activity.0.title", "Signed in")
+//
+// It stops the test immediately if res is not an Inertia page.
 func (res *Response) ReloadOnly(props ...string) *Response {
 	res.t.Helper()
 
 	return res.reload("X-Inertia-Partial-Data", props)
 }
 
-// ReloadExcept sends the partial reload that asks the response's Inertia
-// page for every prop but some.
+// ReloadExcept sends an Inertia partial reload request excluding props (via
+// X-Inertia-Partial-Except) and returns the new [*Response]. It stops the test
+// immediately if res is not an Inertia page.
 func (res *Response) ReloadExcept(props ...string) *Response {
 	res.t.Helper()
 
 	return res.reload("X-Inertia-Partial-Except", props)
 }
 
-// Reload visits the response's Inertia page again, as the client does
-// when it reloads the whole page, and returns the new page's response:
+// Reload sends a full Inertia visit to the current page's URL and returns the
+// new [*Response]:
 //
 //	client.Get("/dashboard").AssertProp("visits", 1).Reload().AssertProp("visits", 2)
+//
+// It stops the test immediately if res is not an Inertia page.
 func (res *Response) Reload() *Response {
 	res.t.Helper()
 
 	return res.reload("", nil)
 }
 
-// LoadDeferredProps sends the partial reload that loads every prop the
-// response's Inertia page defers, as the client does after the page first
-// renders:
+// LoadDeferredProps sends an Inertia partial reload request for every deferred
+// prop declared on the page and returns the new [*Response]:
 //
 //	client.Get("/dashboard").AssertPropMissing("stats").
 //		LoadDeferredProps().AssertProp("stats.visits", 42)
+//
+// It stops the test immediately if res is not an Inertia page.
 func (res *Response) LoadDeferredProps() *Response {
 	res.t.Helper()
 
@@ -336,12 +343,13 @@ func (res *Response) LoadDeferredProps() *Response {
 	return res.LoadDeferredGroups(slices.Sorted(maps.Keys(page.DeferredProps))...)
 }
 
-// LoadDeferredGroups sends the partial reload that loads the props of the
-// named deferred groups, as the client does for each group:
+// LoadDeferredGroups sends an Inertia partial reload request for the props in
+// the named deferred groups and returns the new [*Response]:
 //
 //	client.Get("/dashboard").LoadDeferredGroups("sidebar").AssertProp("teams.0.name", "Laravel")
 //
-// A group the page doesn't defer fails the test.
+// It stops the test immediately if res is not an Inertia page or if any group
+// is not declared on the page.
 func (res *Response) LoadDeferredGroups(groups ...string) *Response {
 	res.t.Helper()
 

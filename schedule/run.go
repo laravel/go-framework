@@ -21,24 +21,25 @@ import (
 	"go.laravel.com/internal/values"
 )
 
-// Run runs the tasks due in the current minute, and returns how many were
-// due and whether any failed, after every task it started has finished.
+// Run executes all tasks due in the current minute, waits for every started
+// task to finish, and returns the count of due tasks along with an error if
+// any task failed.
 //
-// Due tasks start in the order they were added, and run at the same time,
-// except that a [Task.Blocking] task makes the tasks after it wait for
-// it. A sub-minute task keeps Run going for the rest of the minute, and
-// repeats within it; a repeat that comes due while the previous run is in
-// progress is skipped. When ctx ends, Run starts nothing more, and waits
-// for the tasks in progress, whose context carries on. It starts no more
-// repeats after [Schedule.Interrupt], either. report receives each
-// task that ran or failed, as it finishes.
+// Due tasks start in registration order and run concurrently, except that a
+// [Task.Blocking] task finishes before later tasks start. Sub-minute tasks
+// keep Run active for the remainder of the minute and repeat on their
+// configured interval. If a previous repeat is still running when the next one
+// comes due, that repeat is skipped. When ctx is canceled or
+// [Schedule.Interrupt] is called, Run stops starting new tasks or repeats and
+// waits for in-flight tasks to finish with an uncanceled context. If report is
+// non-nil, it is called with each completed or failed task's [Result].
 //
-// The current minute is the one on the clock of the application that ctx
-// carries, so a test that travels in time runs the tasks due then. Repeats
-// wait in real time for the rest of that minute.
+// The current minute is read from the application clock carried by ctx, so
+// time travel in tests runs the tasks due at the simulated time. Sub-minute
+// repeats wait in real time for the remainder of that minute.
 //
-// When a task fails, Run logs the error and still runs the other tasks. It
-// doesn't catch up on minutes it missed.
+// If a task fails, Run logs and reports the error and continues running the
+// remaining due tasks. Missed minutes are not replayed.
 func (s *Schedule) Run(ctx context.Context, report func(Result)) (due int, err error) {
 	now := scope.Now(ctx)
 	minute := now.Truncate(time.Minute)
@@ -116,12 +117,12 @@ const (
 	interruptPoll = time.Second
 )
 
-// Interrupt tells the runs in progress, in every process that shares the
-// schedule's cache, to start no more repeats of their sub-minute tasks.
-// Each run waits for its tasks in progress, as when its context ends, and
-// sees the signal within a second. A run that starts later isn't
-// interrupted. The schedule:interrupt command calls Interrupt, such as
-// after a deploy, so the runs of the previous build stop repeating.
+// Interrupt signals every running [Schedule.Run] sharing the schedule's cache
+// to stop starting further repeats of sub-minute tasks. Each active run waits
+// for in-flight tasks to finish and observes the signal within one second.
+// Runs started after Interrupt are not affected. The schedule:interrupt
+// command calls Interrupt during deploys so the previous release stops
+// repeating tasks.
 func (s *Schedule) Interrupt(ctx context.Context) error {
 	// The signal outlasts every run that it interrupts.
 	return s.config.Cache.Put(ctx, interruptKey, time.Now().Format(time.RFC3339Nano), time.Hour)
@@ -476,12 +477,15 @@ func (c Config) path(name string) string {
 	return filepath.Join(c.BasePath, name)
 }
 
-// An ExitError is a scheduled command or program that exited with a status
-// other than 0, or that a signal ended, with the status -1.
+// ExitError reports that a scheduled command or external program exited with a
+// non-zero status code or was terminated by a signal.
 type ExitError struct {
+	// Code is the process exit status, or -1 if the process was terminated by
+	// a signal.
 	Code int
 }
 
+// Error returns a message describing the exit status or signal termination.
 func (e *ExitError) Error() string {
 	if e.Code < 0 {
 		return "schedule: a signal ended the process"
@@ -490,14 +494,15 @@ func (e *ExitError) Error() string {
 	return fmt.Sprintf("schedule: the process exited with status %d", e.Code)
 }
 
-// PanicError is a scheduled function, check, or hook that panicked.
+// PanicError reports that a scheduled function, check, or hook panicked.
 type PanicError struct {
-	// Value is what the code panicked with.
+	// Value is the recovered panic value.
 	Value any
-	// Stack is the stack of the goroutine that panicked.
+	// Stack is the stack trace of the goroutine that panicked.
 	Stack []byte
 }
 
+// Error returns a message containing the recovered panic value.
 func (e *PanicError) Error() string {
 	return fmt.Sprintf("panic: %v", e.Value)
 }
@@ -513,24 +518,26 @@ func recovered[T any](ctx context.Context, fn func(ctx context.Context) (T, erro
 	return fn(ctx)
 }
 
-// Listed is a task as schedule:list shows it.
+// Listed describes a scheduled task for schedule:list, including its next run
+// time and overlap lock status.
 type Listed struct {
 	TaskInfo
-	// Next is when the task runs next, in its time zone. It is zero for a
-	// task that doesn't run in the next four years.
+	// Next is the next time the task will run in its configured time zone, or
+	// the zero [time.Time] if the expression does not match within four years.
 	Next time.Time
-	// WithoutOverlapping reports whether a run of the task holds a lock
-	// that the next run waits for.
+	// WithoutOverlapping reports whether the task uses an overlap lock to
+	// prevent concurrent runs.
 	WithoutOverlapping bool
-	// Locked reports whether a run of the task holds its overlap lock.
+	// Locked reports whether a run of the task currently holds its overlap
+	// lock.
 	Locked bool
-	// Named reports whether the task was given its name, rather than
-	// taking its command line's.
+	// Named reports whether the task has an explicit name rather than one
+	// derived from its command line or job type.
 	Named bool
 }
 
-// List describes each task with when it runs next after now, and whether
-// a run holds its overlap lock.
+// List returns each scheduled task along with its next run time after now and
+// whether its overlap lock is currently held.
 func (s *Schedule) List(ctx context.Context, now time.Time) ([]Listed, error) {
 	listed := make([]Listed, len(s.tasks))
 	for i, task := range s.tasks {
@@ -550,8 +557,8 @@ func (s *Schedule) List(ctx context.Context, now time.Time) ([]Listed, error) {
 	return listed, nil
 }
 
-// ClearLocks releases the overlap locks that runs of the tasks hold, and
-// returns the names of the tasks whose locks it released.
+// ClearLocks forcefully releases any held overlap locks across the schedule's
+// tasks and returns the names of the tasks whose locks were cleared.
 func (s *Schedule) ClearLocks(ctx context.Context) ([]string, error) {
 	var cleared []string
 	for _, task := range s.tasks {

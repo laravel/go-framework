@@ -27,11 +27,13 @@ var (
 	errStopped  = errors.New("process: stopped")
 )
 
-// A Running is a process started with [Runner.Start] or
-// [Runner.StartShell]. Its output is read as the process runs, so the
-// process never waits on a full pipe. [Running.Wait] for it to finish, or
-// [Running.Stop] it gracefully. The process is killed when the context it
-// started with ends.
+// Running represents an in-flight process started with [Runner.Start] or
+// [Runner.StartShell]. Its standard output and standard error are drained
+// continuously so the process never blocks on a full pipe.
+//
+// Call [Running.Wait] to await completion or [Running.Stop] to terminate the
+// process gracefully. If the context passed to Start or StartShell is canceled,
+// the process is killed automatically.
 type Running struct {
 	cmd              *Command
 	process          *exec.Cmd
@@ -44,8 +46,7 @@ type Running struct {
 	err    error
 }
 
-// PID returns the operating system's ID for the process, or 0 for a faked
-// process.
+// PID returns the operating-system process ID, or 0 for a faked process.
 func (r *Running) PID() int {
 	if r.process == nil {
 		return 0
@@ -54,14 +55,14 @@ func (r *Running) PID() int {
 	return r.process.Process.Pid
 }
 
-// Done returns a channel that's closed once the process has finished and
-// its output has been read.
+// Done returns a channel that closes once the process exits and all of its
+// output has been read.
 func (r *Running) Done() <-chan struct{} {
 	return r.done
 }
 
-// Wait waits for the process to finish, and returns its result. It fails
-// as [Runner.Run] does.
+// Wait blocks until the process finishes and returns its [*Result], applying
+// the same error rules as [Runner.Run].
 func (r *Running) Wait() (*Result, error) {
 	<-r.done
 	if r.err != nil {
@@ -74,12 +75,14 @@ func (r *Running) Wait() (*Result, error) {
 	return r.result, nil
 }
 
-// Stop stops the process gracefully, and returns its result. On Unix, it
-// sends SIGTERM to the process and the programs it started, and kills them
-// if they're still running once grace has passed. On Windows, it kills the
-// process at once. A process that finishes on its own first returns its
-// result as usual. Stop doesn't apply [Runner.EnsureSuccessful]: the
-// result of a killed process has an ExitCode of -1.
+// Stop terminates the process gracefully and returns its [*Result]. On Unix,
+// Stop sends SIGTERM to the process group and escalates to SIGKILL if it is
+// still running after grace elapses. On Windows, Stop kills the process
+// immediately.
+//
+// If the process exits on its own before being killed, Stop returns its normal
+// result. Stop does not enforce [Runner.EnsureSuccessful]; a killed process
+// returns a result with ExitCode set to -1.
 func (r *Running) Stop(grace time.Duration) (*Result, error) {
 	select {
 	case <-r.done:
@@ -102,9 +105,9 @@ func (r *Running) Stop(grace time.Duration) (*Result, error) {
 	return r.result, r.err
 }
 
-// Signal sends sig to the process and, on Unix, to the programs it
-// started. A faked process ignores signals. It fails once the process has
-// finished, and on Windows.
+// Signal delivers sig to the running process and, on Unix, to its entire
+// process group. Faked processes ignore signals and return nil. Signal returns
+// an error if the process has already finished or on Windows.
 func (r *Running) Signal(sig os.Signal) error {
 	if r.process == nil {
 		return nil
@@ -118,16 +121,15 @@ func (r *Running) Signal(sig os.Signal) error {
 	return signal(r.process, sig)
 }
 
-// Chunks returns an iterator over the process's output, one chunk at a
-// time as it's read, such as to show an import's progress as it runs. It
-// ends when the process closes its output, or when ctx ends.
+// Chunks returns an iterator over output chunks from standard output and
+// standard error as they arrive, ending when the process closes its output or
+// ctx is canceled.
 //
-// It yields the output from both streams since the process started, in
-// the order it was read, except chunks that an earlier Chunks or
-// [Running.WaitUntil] read, so stopping early and ranging again picks up
-// where the first loop stopped. A chunk is whatever the process wrote at
-// once, so it may hold part of a line or several lines. Chunks that
-// nothing has read stay in memory until the process is discarded.
+// Chunks yields unread chunks in arrival order, resuming where any previous
+// Chunks loop or [Running.WaitUntil] call left off. Each chunk contains
+// whatever bytes the process wrote in a single read, which may be part of a
+// line or multiple lines. Unread chunks remain buffered in memory until the
+// Running handle is discarded.
 func (r *Running) Chunks(ctx context.Context) iter.Seq[string] {
 	return func(yield func(string) bool) {
 		for {
@@ -150,11 +152,11 @@ func (r *Running) Chunks(ctx context.Context) iter.Seq[string] {
 	}
 }
 
-// WaitUntil passes each chunk of output to match until it returns true,
-// such as for the chunk where a server says it's ready, and reports
-// whether one did. It returns false when the output ends first, or when
-// ctx ends. It reads the chunks that [Running.Chunks] yields, so text split
-// across two chunks doesn't match.
+// WaitUntil consumes output chunks from [Running.Chunks] until match returns
+// true, such as waiting for a dev server to log that it is ready. It returns
+// false if the process closes its output or ctx is canceled before a match is
+// found. Because match inspects one chunk at a time, text split across chunk
+// boundaries does not match.
 func (r *Running) WaitUntil(ctx context.Context, match func(chunk string) bool) bool {
 	for chunk := range r.Chunks(ctx) {
 		if match(chunk) {

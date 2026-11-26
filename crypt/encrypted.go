@@ -8,12 +8,11 @@ import (
 	"reflect"
 )
 
-// Encrypted is a column that the database stores encrypted with the
-// application's key, such as a user's token for another service. An
-// Encrypted[string] stores its text, and an Encrypted of another type, such
-// as a slice, a map, or a struct, stores its JSON, each encrypted as
-// [Encrypter.EncryptString] encrypts it. Store the column as text. Declare
-// the field as a pointer when the column is nullable, so that nil is NULL:
+// Encrypted wraps a model field whose database column is stored encrypted with
+// the application's key, such as a third-party API token. An Encrypted[string]
+// stores encrypted text, while Encrypted with any other type (such as a slice,
+// map, or struct) stores encrypted JSON. Store the column as text, and declare
+// the field as a pointer when the column is nullable so that nil maps to NULL:
 //
 //	type User struct {
 //		ID            int64                     `json:"id"`
@@ -21,28 +20,27 @@ import (
 //		RecoveryCodes crypt.Encrypted[[]string] `json:"-"`
 //	}
 //
-// The db package encrypts an Encrypted value that a query binds, and
-// decrypts a column that a query scans into one, with the encrypter of the
-// *db.DB that runs the query. The application gives its connections its
-// encrypter. A model write also takes the plain value, as in
+// The db package encrypts Encrypted values when binding query parameters and
+// decrypts columns when scanning into them, using the connection's [Encrypter].
+// Model writes also accept the plain value directly, such as
 // db.Values{"github_token": token}.
 //
-// Decrypting tries the current key, then each previous key, and
-// [Encrypted.UsesPreviousKey] reports which one worked. Every write encrypts
-// with the current key.
+// Decryption tries the current key first and then each previous key.
+// [Encrypted.UsesPreviousKey] reports whether a previous key was used. Every
+// write encrypts with the current key.
 //
-// An Encrypted value fails to encode as JSON, and prints as
-// Encrypted([redacted]), so its secret doesn't reach a response or a log
-// line by accident. Tag the field json:"-".
+// Encrypted refuses to marshal to JSON and formats as Encrypted([redacted]) so
+// secrets cannot leak into responses or logs by accident. Tag Encrypted fields
+// with json:"-".
 type Encrypted[T any] struct {
-	// Value is the plain value.
+	// Value holds the decrypted plain value.
 	Value T
 
 	previousKey bool
 }
 
-// Encrypt returns the value encrypted with the encrypter's current key, as
-// its column stores it.
+// Encrypt encrypts [Encrypted.Value] with encrypter's current key and returns
+// the ciphertext string stored in the database column.
 func (e Encrypted[T]) Encrypt(encrypter *Encrypter) (string, error) {
 	if value := reflect.ValueOf(&e.Value).Elem(); value.Kind() == reflect.String {
 		return encrypter.EncryptString(value.String())
@@ -51,9 +49,10 @@ func (e Encrypted[T]) Encrypt(encrypter *Encrypter) (string, error) {
 	return encrypter.Encrypt(e.Value)
 }
 
-// Decrypt sets the value to what payload, a column's ciphertext, decrypts
-// to. It fails as [Encrypter.DecryptString] does, or when the plaintext of
-// a value that isn't text doesn't decode as JSON into T.
+// Decrypt decrypts payload using encrypter and stores the result in
+// [Encrypted.Value]. It returns [ErrInvalidPayload], [ErrInvalidMAC], or
+// [ErrDecrypt] if decryption fails, or an error if a non-string value cannot be
+// decoded from JSON into T.
 func (e *Encrypted[T]) Decrypt(encrypter *Encrypter, payload string) error {
 	plaintext, previousKey, err := encrypter.decrypt(payload)
 	if err != nil {
@@ -71,20 +70,21 @@ func (e *Encrypted[T]) Decrypt(encrypter *Encrypter, payload string) error {
 	return nil
 }
 
-// UsesPreviousKey reports whether a key in APP_PREVIOUS_KEYS, rather than
-// the current key, decrypted the value. Writing the value again encrypts it
-// with the current key.
+// UsesPreviousKey reports whether [Encrypted.Decrypt] decrypted the value with
+// a key from APP_PREVIOUS_KEYS instead of the current key. Saving the value
+// again re-encrypts it with the current key.
 func (e Encrypted[T]) UsesPreviousKey() bool {
 	return e.previousKey
 }
 
-// MarshalJSON returns an error, so that a model whose Encrypted field isn't
-// tagged json:"-" fails to encode instead of revealing the value.
+// MarshalJSON always returns an error so that a model whose Encrypted field
+// lacks a json:"-" tag fails to encode instead of exposing the secret.
 func (Encrypted[T]) MarshalJSON() ([]byte, error) {
 	return nil, errors.New(`crypt: an Encrypted value doesn't encode as JSON, so that it stays on the server; tag the field json:"-"`)
 }
 
-// Format writes Encrypted([redacted]) for every verb.
+// Format writes Encrypted([redacted]) for every [fmt] verb so the secret stays
+// out of logs.
 func (Encrypted[T]) Format(f fmt.State, _ rune) {
 	_, _ = io.WriteString(f, "Encrypted([redacted])")
 }

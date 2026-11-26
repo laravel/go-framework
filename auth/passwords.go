@@ -27,25 +27,25 @@ type resetEntry struct {
 	Created   int64  `json:"created"`
 }
 
-// SendResetLink emails a [ResetPasswordEmail] to the user who logs in with
-// email, with a link to the route named password.reset that works for 60
+// SendResetLink queues a [ResetPasswordEmail] to the user matching email,
+// containing a link to the route named "password.reset" that expires after 60
 // minutes:
 //
 //	err := auth.SendResetLink[models.User](r, form.Email)
 //
-// The route takes a {token} parameter, without which the application fails
-// to start, and the link puts the email in the query string. The email is queued to the user's MailAddress through the
-// application's mailer, so a worker sends it and the request doesn't wait
-// for the mail provider.
+// The "password.reset" route must accept a {token} parameter, and the generated
+// link includes email as a query parameter. Queuing the email lets a worker
+// deliver it without blocking the HTTP request.
 //
-// When no user has the email, SendResetLink sends nothing and returns nil,
-// so the response doesn't tell anyone who has an account. A user who asks
-// again within a minute of their last link gets nothing, and otherwise a new
-// link replaces the old one. When the email can't be queued, the token is
-// forgotten, so the user may ask again at once.
+// If no account matches email, SendResetLink does nothing and returns nil so
+// responses do not disclose whether an account exists. Repeat requests within
+// one minute of the previous link are ignored. After one minute, a new link
+// replaces the old one. If queuing fails, the token is removed from the cache
+// so the user can retry immediately.
 //
-// The token lives in the application's cache, so servers that share a
-// cache share tokens. To send an email of your own, use [SendResetLinkWith].
+// Tokens are stored in the application's cache, so multiple servers sharing a
+// cache validate each other's links. To customize the email, use
+// [SendResetLinkWith].
 func SendResetLink[U any, P interface {
 	*U
 	mail.Recipient
@@ -55,16 +55,17 @@ func SendResetLink[U any, P interface {
 	})
 }
 
-// SendResetLinkWith is [SendResetLink] with an email of your own: it calls
-// send with the user and the link, in place of sending a
-// [ResetPasswordEmail]:
+// SendResetLinkWith generates a password reset token and link like
+// [SendResetLink], then calls send with the matched user and link instead of
+// queuing [ResetPasswordEmail]:
 //
 //	err := auth.SendResetLinkWith(r, form.Email, func(ctx context.Context, user *models.User, link string) error {
 //		return mail.To(user).Send(ctx, mails.ResetPassword{Link: link})
 //	})
 //
-// It sends nothing in the cases SendResetLink describes, and when send
-// fails, the token is forgotten.
+// It skips unknown accounts and enforces the same one-minute resend cooldown
+// as [SendResetLink]. If send returns an error, the token is removed from the
+// cache.
 func SendResetLinkWith[U any](r *web.Request, email string, send func(ctx context.Context, user *U, link string) error) error {
 	ctx := r.Context()
 	a, err := accountsOf[U](r)
@@ -105,23 +106,24 @@ func SendResetLinkWith[U any](r *web.Request, email string, send func(ctx contex
 	return nil
 }
 
-// A ResetPasswordEmail is the email that [SendResetLink] sends: a button
-// that opens URL, the link to the reset page, and how long the link works.
-// To send it with a link of your own, pass it to the mailer in
-// [SendResetLinkWith]'s send function.
+// ResetPasswordEmail is the default mailable queued by [SendResetLink],
+// rendering a reset button for URL and noting how long the link remains valid.
+// You can also construct and send it directly inside [SendResetLinkWith].
 type ResetPasswordEmail struct {
+	// URL is the password reset link shown in the email.
 	URL string
 }
 
-// Build returns the email, with the subject "Reset your password".
+// Build constructs the password reset [mail.Message] with the subject "Reset
+// your password".
 func (m ResetPasswordEmail) Build() mail.Message {
 	return mail.Message{Subject: "Reset your password", View: "auth::reset-password", Data: linkEmail{URL: m.URL, Minutes: int(resetLifetime.Minutes())}}
 }
 
-// ValidateResetToken returns the user that a password reset link's email
-// and token belong to, or nil when the token is wrong or has expired. It
-// leaves the token working, so the reset page can tell the user that a link
-// has expired before they type a new password.
+// ValidateResetToken checks whether email and token match an active password
+// reset link and returns the user, or nil if the token is invalid or expired.
+// It does not consume the token, so your reset page can warn users about an
+// expired link before they fill out the form.
 func ValidateResetToken[U any](r *web.Request, email, token string) (*U, error) {
 	a, err := accountsOf[U](r)
 	if err != nil {
@@ -132,11 +134,12 @@ func ValidateResetToken[U any](r *web.Request, email, token string) (*U, error) 
 	return user, err
 }
 
-// ResetPassword checks a password reset link's email and token, stores the
-// new password, and returns the user. A token works once. A wrong or expired
-// token is a [*web.InputError] with "This password reset token is
-// invalid." on the email field. The reset logs the user out on every
-// device. It doesn't log them in: pass the user to [Login] to do that.
+// ResetPassword verifies email and token, hashes and saves password, consumes
+// the one-time token, and returns the updated user. Invalid or expired tokens
+// return a [*web.InputError] with "This password reset token is invalid." on
+// the email field. Resetting a password signs the user out of all devices and
+// does not sign them into the current session. Pass the returned user to
+// [Login] if you want to sign them in automatically.
 func ResetPassword[U any](r *web.Request, email, token, password string) (*U, error) {
 	ctx := r.Context()
 	a, err := accountsOf[U](r)

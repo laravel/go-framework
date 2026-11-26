@@ -15,9 +15,9 @@ import (
 	"go.laravel.com/internal/terminal"
 )
 
-// A Seeder fills a database with rows to work with, such as a user to log
-// in as, or the roles an application expects. The db:seed command runs an
-// application's seeders, which the skeleton lists in database/seeders:
+// Seeder populates the database with initial or sample data, such as a
+// default user or application roles. Register seeders in [Options.Seeders]
+// (typically defined in database/seeders) so db:seed can run them:
 //
 //	var All = []laravel.Seeder{
 //		{Name: "users", Run: users},
@@ -32,16 +32,16 @@ import (
 //		return db.Table("users").Insert(ctx, db.Values{"email": "taylor@laravel.com", "password": password})
 //	}
 type Seeder struct {
-	// Name is the name that db:seed takes to run only this seeder.
+	// Name identifies the seeder when passed to db:seed, [App.Seed], or
+	// [CallSeeder].
 	Name string
-	// WithoutEvents mutes model and application events while this seeder
+	// WithoutEvents suppresses model and application events while this seeder
 	// runs, as [event.Muted] does.
 	WithoutEvents bool
-	// Run writes the seeder's rows through ctx, which is in a transaction
-	// that every seeder of the run shares, so when one fails, nothing the
-	// run wrote is kept. Queries, models, and factories that run with ctx
-	// join it, and its factories share one faker. Its ctx reaches the rest
-	// of the application too, such as its hasher and storage.
+	// Run inserts the seeder's rows using ctx. Every seeder in a run shares
+	// one database transaction so a failure rolls back the entire run, and
+	// factories share one faker instance. The context also carries the
+	// application scope for services such as hashing and storage.
 	Run func(ctx context.Context) error
 }
 
@@ -83,12 +83,14 @@ func (s *dbSeedCommand) Run(ctx context.Context, c *console.Console) error {
 	return s.app.runSeeders(ctx, c, target.conn, seeders)
 }
 
-// Seed runs the seeders called names, in order, or every seeder when names
-// is empty, as db:seed does, with ctx, so they write their rows in the
-// transaction that ctx is in, if any. laraveltest's client.Seed seeds a
-// test's transaction with it:
+// Seed runs the named seeders in order, or every registered seeder when names
+// is empty, using ctx so writes join any active transaction (such as a test
+// transaction from laraveltest's client.Seed):
 //
 //	err := app.Seed(ctx, "roles", "products")
+//
+// It returns an error if any name does not match a registered seeder or if a
+// seeder returns an error.
 func (a *App) Seed(ctx context.Context, names ...string) error {
 	seeders := a.seeders
 	if len(names) > 0 {
@@ -167,8 +169,8 @@ func (a *App) runSeeders(ctx context.Context, c *console.Console, conn *db.DB, s
 	return nil
 }
 
-// CallSeeder runs the application's seeder called name from another
-// seeder, with ctx, so its rows join the run's transaction:
+// CallSeeder runs the named seeder from inside another seeder using ctx so
+// both share the same seeding transaction:
 //
 //	func comments(ctx context.Context) error {
 //		if err := laravel.CallSeeder(ctx, "posts"); err != nil {
@@ -178,11 +180,10 @@ func (a *App) runSeeders(ctx context.Context, c *console.Console, conn *db.DB, s
 //		// Add comments to the posts...
 //	}
 //
-// Each seeder runs at most once in a seeding run, whether db:seed runs it,
-// another seeder calls it, or both, so a seeder may call the seeders it
-// depends on and their rows are still written once. It fails when the
-// application has no seeder called name, and panics when ctx isn't a
-// seeding run's, such as a command's.
+// Each seeder runs at most once per seeding run, even when invoked by both
+// db:seed and CallSeeder, so seeders can declare dependencies safely without
+// inserting duplicate rows. CallSeeder returns an error if no seeder has the
+// given name, and panics when ctx is not from an active seeding run.
 func CallSeeder(ctx context.Context, name string) error {
 	run, ok := ctx.Value(seedRunKey{}).(*seedRun)
 	if !ok {

@@ -8,9 +8,9 @@ import (
 	"time"
 )
 
-// A MemoryStore keeps runs in the application's memory, for tests and
-// local experiments. It loses every run when the process exits, so never
-// use it in production. Its methods are safe for concurrent use.
+// MemoryStore is an in-memory [Store] intended for tests and local
+// development. All runs are lost when the process exits, so use
+// [DatabaseStore] in production. Its methods are safe for concurrent use.
 type MemoryStore struct {
 	mu sync.Mutex
 	// runs are by ID, and order lists them oldest first, since IDs sort by
@@ -38,7 +38,7 @@ type arrived struct {
 	at    time.Time
 }
 
-// NewMemoryStore returns an empty memory store.
+// NewMemoryStore constructs an empty [MemoryStore].
 func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{
 		runs:   map[RunID]*kept{},
@@ -105,6 +105,7 @@ func clone(record RunRecord) RunRecord {
 	return record
 }
 
+// Create implements [Store.Create].
 func (s *MemoryStore) Create(_ context.Context, run NewRun) (RunID, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -122,6 +123,7 @@ func (s *MemoryStore) Create(_ context.Context, run NewRun) (RunID, error) {
 	return "", nil
 }
 
+// Claim implements [Store.Claim].
 func (s *MemoryStore) Claim(_ context.Context, id RunID, lease time.Duration) (Claim, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -139,6 +141,7 @@ func (s *MemoryStore) Claim(_ context.Context, id RunID, lease time.Duration) (C
 	return Claim{State: Claimed, Run: clone(k.run), Entries: slices.Clone(k.entries)}, nil
 }
 
+// Record implements [Store.Record].
 func (s *MemoryStore) Record(_ context.Context, id RunID, entry Entry) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -157,6 +160,7 @@ func (s *MemoryStore) Record(_ context.Context, id RunID, entry Entry) (bool, er
 	return true, nil
 }
 
+// Wait implements [Store.Wait].
 func (s *MemoryStore) Wait(_ context.Context, id RunID, token string, number int) (string, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -174,6 +178,7 @@ func (s *MemoryStore) Wait(_ context.Context, id RunID, token string, number int
 	return "", false, nil
 }
 
+// StopWaiting implements [Store.StopWaiting].
 func (s *MemoryStore) StopWaiting(_ context.Context, id RunID, token string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -187,6 +192,7 @@ func (s *MemoryStore) StopWaiting(_ context.Context, id RunID, token string) err
 	return nil
 }
 
+// Resume implements [Store.Resume].
 func (s *MemoryStore) Resume(_ context.Context, token, value string) ([]RunID, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -206,6 +212,7 @@ func (s *MemoryStore) Resume(_ context.Context, token, value string) ([]RunID, e
 	return resumed, nil
 }
 
+// Waiting implements [Store.Waiting].
 func (s *MemoryStore) Waiting(_ context.Context, token string) ([]RunID, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -221,6 +228,7 @@ func (s *MemoryStore) Waiting(_ context.Context, token string) ([]RunID, error) 
 	return waiting, nil
 }
 
+// SetAttributes implements [Store.SetAttributes].
 func (s *MemoryStore) SetAttributes(_ context.Context, id RunID, attributes map[string]string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -232,6 +240,7 @@ func (s *MemoryStore) SetAttributes(_ context.Context, id RunID, attributes map[
 	return nil
 }
 
+// Renew implements [Store.Renew].
 func (s *MemoryStore) Renew(_ context.Context, id RunID, lease time.Duration) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -245,6 +254,7 @@ func (s *MemoryStore) Renew(_ context.Context, id RunID, lease time.Duration) (b
 	return true, nil
 }
 
+// Release implements [Store.Release].
 func (s *MemoryStore) Release(_ context.Context, id RunID, outcome Outcome, now time.Time) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -262,6 +272,7 @@ func (s *MemoryStore) Release(_ context.Context, id RunID, outcome Outcome, now 
 	return true, nil
 }
 
+// Find implements [Store.Find].
 func (s *MemoryStore) Find(_ context.Context, id RunID) (RunRecord, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -274,6 +285,7 @@ func (s *MemoryStore) Find(_ context.Context, id RunID) (RunRecord, bool, error)
 	return clone(k.run), true, nil
 }
 
+// Entries implements [Store.Entries].
 func (s *MemoryStore) Entries(_ context.Context, id RunID) ([]Entry, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -285,6 +297,7 @@ func (s *MemoryStore) Entries(_ context.Context, id RunID) ([]Entry, error) {
 	return nil, nil
 }
 
+// List implements [Store.List].
 func (s *MemoryStore) List(_ context.Context, filter Filter) ([]RunRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -302,6 +315,7 @@ func (s *MemoryStore) List(_ context.Context, filter Filter) ([]RunRecord, error
 	return runs, nil
 }
 
+// Cancel implements [Store.Cancel].
 func (s *MemoryStore) Cancel(_ context.Context, id RunID, reason string, now time.Time) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -317,6 +331,7 @@ func (s *MemoryStore) Cancel(_ context.Context, id RunID, reason string, now tim
 	return true, nil
 }
 
+// Retry implements [Store.Retry].
 func (s *MemoryStore) Retry(_ context.Context, id RunID, now time.Time) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -331,6 +346,7 @@ func (s *MemoryStore) Retry(_ context.Context, id RunID, now time.Time) (bool, e
 	return true, nil
 }
 
+// Overdue implements [Store.Overdue].
 func (s *MemoryStore) Overdue(_ context.Context, now time.Time) ([]RunRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -365,6 +381,7 @@ func (s *MemoryStore) Overdue(_ context.Context, now time.Time) ([]RunRecord, er
 	return overdue, nil
 }
 
+// Prune implements [Store.Prune].
 func (s *MemoryStore) Prune(_ context.Context, before time.Time) (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -385,6 +402,7 @@ func (s *MemoryStore) Prune(_ context.Context, before time.Time) (int64, error) 
 	return deleted, nil
 }
 
+// PruneResumes implements [Store.PruneResumes].
 func (s *MemoryStore) PruneResumes(_ context.Context, before time.Time) (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

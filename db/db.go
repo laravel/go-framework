@@ -1,32 +1,34 @@
-// Package db runs an application's queries on PostgreSQL, MySQL, MariaDB,
-// and SQLite, through [database/sql].
+// Package db runs database queries on PostgreSQL, MySQL, MariaDB, and SQLite
+// on top of [database/sql].
 //
-// Queries run on the connection of the context they're given: the
-// application's database, or the transaction the context is in. A function
-// that takes a ctx joins its caller's transaction:
+// Top-level functions such as [Table], [Select], [SelectOne], [Exec], and
+// [Transaction] run against the connection carried by their context, whether
+// that is the application's default database, a named connection from
+// [Connection], or an open transaction. Any helper that accepts ctx joins its
+// caller's transaction automatically:
 //
 //	err := db.Transaction(r, func(ctx context.Context) error {
 //		return orders.Place(ctx, cart)
 //	})
 //
-// Queries are built with [Table], or written with ? placeholders on every
-// database:
+// You can build queries with [Table] or write SQL directly with ? placeholders
+// on every dialect:
 //
 //	var users []User
 //	err := db.Table("users").Where("votes", ">", 100).OrderBy("name").Get(ctx, &users)
 //
 //	err = db.Select(ctx, &users, "select * from users where active = ?", true)
 //
-// A ? inside quotes is part of the string, so 'why?' stays as it is. Write ??
-// for a question mark outside quotes, such as PostgreSQL's ? operator for
-// jsonb columns.
+// A ? inside quotes is treated as literal text, so 'why?' stays unchanged.
+// Write ?? for a literal question mark outside quotes, such as PostgreSQL's
+// jsonb ? operator.
 //
-// Times are written and read in UTC, whatever their location, and each
-// connection's session uses UTC, so a column that defaults to the current
-// time holds the same clock as the times an application writes.
+// Times are written and read in UTC regardless of their Go location, and each
+// connection configures its session time zone to UTC so database defaults like
+// CURRENT_TIMESTAMP match the timestamps your application writes.
 //
-// The drivers live in their own packages, db/postgres, db/mysql, and
-// db/sqlite, so an application compiles only the ones it lists.
+// Database drivers live in their own subpackages (db/postgres, db/mysql, and
+// db/sqlite) so your binary only compiles the drivers you register.
 package db
 
 import (
@@ -44,17 +46,23 @@ import (
 	"go.laravel.com/internal/querylog"
 )
 
-// A Dialect is the SQL a database speaks. The query builder writes each
-// dialect's SQL.
+// Dialect identifies the SQL dialect a database speaks. The query builder and
+// schema builder use it to generate dialect-specific SQL.
 type Dialect int
 
 const (
+	// Postgres is the PostgreSQL dialect.
 	Postgres Dialect = iota + 1
+	// MySQL is the MySQL dialect.
 	MySQL
+	// MariaDB is the MariaDB dialect.
 	MariaDB
+	// SQLite is the SQLite dialect.
 	SQLite
 )
 
+// String returns the lowercase name of the dialect, such as "postgres" or
+// "sqlite".
 func (d Dialect) String() string {
 	switch d {
 	case Postgres:
@@ -70,109 +78,110 @@ func (d Dialect) String() string {
 	return fmt.Sprintf("Dialect(%d)", int(d))
 }
 
-// A Driver opens connections to one kind of database. The framework's drivers
-// are postgres.Driver, mysql.Driver, and sqlite.Driver.
+// Driver opens connections to a database engine and classifies its errors. The
+// framework provides postgres.Driver, mysql.Driver, and sqlite.Driver.
 type Driver interface {
-	// Schemes are the URL schemes the driver opens, such as postgres.
+	// Schemes returns the URL schemes this driver handles, such as "postgres".
 	Schemes() []string
-	// Open returns a pool for the database that cfg.URL names, and the
-	// dialect it speaks. Like [sql.Open], it doesn't connect.
+	// Open configures and returns a connection pool for cfg.URL along with its
+	// SQL dialect. Like [sql.Open], Open validates the configuration without
+	// opening a network connection.
 	Open(cfg Config) (*sql.DB, Dialect, error)
-	// Failure classifies an error the driver returned.
+	// Failure classifies an error returned by the underlying database driver.
 	Failure(err error) Failure
 }
 
-// A Failure is a kind of error that code may want to handle, such as a
-// duplicate key.
+// Failure classifies a database error so application code can react to common
+// conditions such as duplicate keys or deadlocks using [FailureOf].
 type Failure int
 
 const (
-	// OtherFailure is every error that isn't one of the others.
+	// OtherFailure represents any error that does not match a more specific
+	// failure category.
 	OtherFailure Failure = iota
-	// UniqueViolation is a row that a unique index already has.
+	// UniqueViolation indicates that an insert or update violated a unique
+	// index or primary key constraint.
 	UniqueViolation
-	// ForeignKeyViolation is a row whose foreign key matches nothing, or a
-	// delete of a row that others refer to.
+	// ForeignKeyViolation indicates that a row referenced a missing parent key
+	// or a delete attempted to remove a row still referenced by another table.
 	ForeignKeyViolation
-	// Deadlock is a transaction the database cancelled to break a deadlock
-	// or a serialization conflict. Running it again may succeed.
+	// Deadlock indicates that the database canceled a transaction to break a
+	// deadlock or serialization conflict. Retrying the transaction may succeed.
 	Deadlock
-	// LockTimeout is a statement that gave up waiting for a lock, or SQLite
-	// reporting that the database is busy. Running it again may succeed.
+	// LockTimeout indicates that a statement timed out waiting for a lock, or
+	// that SQLite reported the database as busy. Retrying may succeed.
 	LockTimeout
-	// MissingDatabase is a connection to a database that doesn't exist.
+	// MissingDatabase indicates that the configured database does not exist on
+	// the server.
 	MissingDatabase
-	// ConnectionFailure is any other connection that couldn't open, such as
-	// to a server that's down, or with a password it refused.
+	// ConnectionFailure indicates any other failure while opening a connection,
+	// such as an unreachable server or rejected credentials.
 	ConnectionFailure
-	// InvalidValue is a value that a column's type can't hold, such as
-	// "abc" for a PostgreSQL uuid or date column, or a number past its
-	// range.
+	// InvalidValue indicates that a value cannot be converted to its column
+	// type, such as "abc" for a PostgreSQL UUID column or an out-of-range
+	// number.
 	InvalidValue
-	// CheckViolation is a row that a check constraint refuses, such as a
-	// negative price where [Blueprint.Check] requires price >= 0.
+	// CheckViolation indicates that a row violated a check constraint, such as
+	// a negative price where [Blueprint.Check] requires price >= 0.
 	CheckViolation
-	// LostConnection is a connection that broke while a query used it,
-	// such as when the server restarted, or one that reached a server that
-	// can no longer write, such as a primary that a failover demoted to a
-	// replica. Running the query again on a new connection may succeed.
+	// LostConnection indicates that a connection dropped while executing a
+	// query, such as after a server restart or failover to a read-only replica.
+	// Retrying on a fresh connection may succeed.
 	LostConnection
 )
 
-// Config describes a connection.
+// Config configures a database connection pool opened with [Open].
 type Config struct {
-	// URL names the database, such as postgres://user@host/app,
+	// URL is the database connection URL, such as postgres://user@host/app,
 	// mysql://user:secret@host/app, mariadb://user@host/app, or
-	// sqlite:storage/database.sqlite. Its scheme picks the driver.
+	// sqlite:storage/database.sqlite. The URL scheme selects the driver.
 	URL string
-	// BasePath is the directory that a relative SQLite path is relative
-	// to. Empty means the working directory.
+	// BasePath is the directory used to resolve relative SQLite paths. When
+	// empty, relative paths resolve against the current working directory.
 	BasePath string
-	// MaxConnections is the most connections the pool opens at once. Zero
-	// means 10.
+	// MaxConnections limits how many connections the pool can open at once.
+	// Zero defaults to 10.
 	MaxConnections int
-	// IdleTimeout is how long an unused connection stays open. Zero means
-	// five minutes.
+	// IdleTimeout sets how long an unused connection stays open in the pool.
+	// Zero defaults to five minutes.
 	IdleTimeout time.Duration
-	// MaxLifetime is how long a connection stays open before the pool
-	// replaces it, such as to spread connections across a database's
-	// replicas after a failover. Zero keeps connections open while they're
-	// in use.
+	// MaxLifetime sets how long a connection can remain open before the pool
+	// replaces it, which helps rebalance connections across replicas after a
+	// failover. Zero keeps connections open indefinitely while in use.
 	MaxLifetime time.Duration
-	// TimePrecision is how finely the connection keeps times: a power of ten
-	// from [time.Microsecond] to [time.Second]. Each time a query binds is
-	// truncated to it, rather than rounded by the database, so a row
-	// written now is never stored a moment in the future, and the schema
-	// builder's time columns keep as many fractional digits. Zero means
-	// time.Microsecond, the finest PostgreSQL and MySQL keep.
+	// TimePrecision sets the timestamp precision for the connection as a power
+	// of ten from [time.Microsecond] to [time.Second]. Bound timestamps are
+	// truncated to this precision instead of rounded by the database, and the
+	// schema builder creates time columns with matching fractional digits. Zero
+	// defaults to [time.Microsecond].
 	TimePrecision time.Duration
-	// Name is the connection's name, such as "reporting", which
-	// [ExecutedQuery] reports to a listener. The application names its
-	// connections, and its default database is "default".
+	// Name identifies this connection in [ExecutedQuery], such as "default" for
+	// the application's primary database or "reporting" for a named connection.
 	Name string
-	// Logger receives each query at the debug level, with its SQL and how
-	// long it took, but not its values. Nil logs nothing.
+	// Logger logs executed queries at debug level with their SQL, duration, and
+	// dialect, omitting bound parameter values. When nil, query logging is off.
 	Logger *slog.Logger
-	// Listener is called after each query that runs without an error. Nil
-	// calls nothing.
+	// Listener receives an [ExecutedQuery] after every query that completes
+	// without error. When nil, no listener runs.
 	Listener Listener
-	// ReadHosts are read replicas, such as replica-1:5432. Selects outside a
-	// transaction go to one of them at random, and every other statement
-	// goes to URL's host. A replica connects with URL's credentials,
-	// database, and options. Empty sends every query to URL.
+	// ReadHosts lists read replica addresses, such as "replica-1:5432". Select
+	// queries outside a transaction run on a randomly chosen replica using
+	// URL's credentials, database, and options, while writes and transactions
+	// use URL's host. When empty, every query runs on URL.
 	ReadHosts []string
-	// Sticky sends a request's or command's reads to the writer once it
-	// has written, so it reads its own writes while the replicas catch up.
+	// Sticky routes subsequent reads in the same request or command to the
+	// writer after a write occurs, so callers read their own writes while
+	// replicas catch up.
 	Sticky bool
-	// StatementSavepoints runs each statement of a PostgreSQL transaction
-	// after a savepoint, so a statement that fails leaves the transaction
-	// usable, as it does on MySQL and SQLite. It costs a round trip a
-	// statement. laraveltest.RefreshDatabase sets it, so a test carries on
-	// after a write that fails on purpose.
+	// StatementSavepoints wraps each statement inside a PostgreSQL transaction
+	// with a savepoint so a failed statement leaves the transaction usable,
+	// matching MySQL and SQLite at the cost of an extra round trip per
+	// statement.
 	StatementSavepoints bool
 }
 
-// Apply sets the pool's limits from cfg. Drivers call it from Open.
+// Apply configures pool limits on pool from cfg. Drivers call Apply inside
+// [Driver.Open].
 func (cfg Config) Apply(pool *sql.DB) {
 	connections := cmpOr(cfg.MaxConnections, 10)
 	pool.SetMaxOpenConns(connections)
@@ -203,10 +212,10 @@ func cmpOr[T comparable](value, fallback T) T {
 	return value
 }
 
-// DB runs queries on a connection pool, or on a transaction when it came
-// from [Transaction] or [DB.Begin]. A *DB is safe for concurrent use. A
-// transaction runs one query at a time, so concurrent queries on it wait for
-// each other, as [Concurrent] describes.
+// DB runs queries against a connection pool, or against a transaction when
+// created by [Transaction] or [DB.Begin]. DB is safe for concurrent use. Inside
+// a transaction, queries serialize on the transaction's single connection, as
+// described on [Concurrent].
 type DB struct {
 	*database
 	// tx is the transaction or savepoint that d runs on, or nil for the
@@ -246,8 +255,10 @@ func (d *DB) with(set func(c *database)) *DB {
 	return &DB{database: &c, tx: d.tx}
 }
 
-// Open returns the database that cfg.URL names, using the driver among
-// drivers that opens its scheme. It doesn't connect: the first query does.
+// Open configures a [DB] for cfg.URL using the matching driver from drivers.
+// Like [sql.Open], Open does not establish a network connection until the first
+// query runs. It returns an error if the URL is invalid, cfg.TimePrecision is
+// unsupported, or no registered driver handles the URL scheme.
 func Open(cfg Config, drivers ...Driver) (*DB, error) {
 	scheme, _, ok := strings.Cut(cfg.URL, ":")
 	if !ok || scheme == "" {
@@ -312,14 +323,16 @@ func redact(rawURL string) string {
 	return rawURL
 }
 
-// Unavailable returns a DB whose every query fails with err. An application
-// without a database URL gets one, so a query explains what's missing.
+// Unavailable returns a [DB] whose every query fails with err. Applications
+// without a configured database URL use Unavailable so any query reports why
+// the database is missing.
 func Unavailable(err error) *DB {
 	return &DB{database: &database{err: err}}
 }
 
-// Close closes the pool and its read replicas' pools. Closing a
-// transaction does nothing: commit it or roll it back.
+// Close closes the primary connection pool and all read replica pools. Calling
+// Close on a transaction does nothing; use [DB.Commit] or [DB.Rollback]
+// instead.
 func (d *DB) Close() error {
 	if d.pool == nil || d.tx != nil {
 		return nil
@@ -332,52 +345,51 @@ func (d *DB) Close() error {
 	return errors.Join(errs...)
 }
 
-// WithEncrypter returns a copy of d that encrypts and decrypts
-// [crypt.Encrypted] values with encrypter. A query binds an Encrypted value
-// as its ciphertext, and decrypts a column it scans into an Encrypted field.
-// The application gives its connections its encrypter this way.
+// WithEncrypter returns a shallow copy of d that encrypts and decrypts
+// [crypt.Encrypted] values using encrypter. Bound encrypted values serialize as
+// ciphertext, and scanned columns decrypt into the target field.
 func (d *DB) WithEncrypter(encrypter *crypt.Encrypter) *DB {
 	return d.with(func(c *database) { c.encrypter = encrypter })
 }
 
-// Morphs returns the models that the type columns of d's polymorphic
-// relationships may name, which [DB.WithMorphs] sets. The model package
-// reads them to find the model a type column names.
+// Morphs returns the model types registered with [DB.WithMorphs] for resolving
+// polymorphic relationship type columns.
 func (d *DB) Morphs() []any {
 	return d.morphs
 }
 
-// WithMorphs returns a copy of d whose polymorphic relationships may refer
-// to models, such as models.Post{}. The application gives its databases
-// laravel.Options.Morphs this way.
+// WithMorphs returns a shallow copy of d that registers models, such as
+// models.Post{}, for resolving polymorphic relationship type columns.
 func (d *DB) WithMorphs(models ...any) *DB {
 	return d.with(func(c *database) { c.morphs = models })
 }
 
-// Dialect returns the SQL the database speaks.
+// Dialect returns the SQL [Dialect] this connection speaks.
 func (d *DB) Dialect() Dialect {
 	return d.dialect
 }
 
-// TimePrecision returns how finely the database keeps times, its
-// [Config.TimePrecision]. Queries truncate the times they write to it.
+// TimePrecision returns the configured [Config.TimePrecision] for this
+// connection. Queries truncate bound timestamps to this precision.
 func (d *DB) TimePrecision() time.Duration {
 	return d.precision
 }
 
-// Pool returns the underlying pool, for a library that needs a *sql.DB, or
-// nil when the database is [Unavailable]. It's the writer's pool. Its
-// queries don't join a transaction this DB is on.
+// Pool returns the underlying writer [*sql.DB] for libraries that require one,
+// or nil when the database was created with [Unavailable]. Queries run directly
+// on the returned pool do not join any transaction active on d.
 func (d *DB) Pool() *sql.DB {
 	return d.pool
 }
 
-// InTransaction reports whether d is a transaction.
+// InTransaction reports whether d represents an active transaction or
+// savepoint.
 func (d *DB) InTransaction() bool {
 	return d.tx != nil
 }
 
-// Exec runs a statement and returns its result.
+// Exec runs a SQL statement with ? placeholders, expanding any [Expr] arguments
+// such as [In] or [Rows], and returns its [sql.Result].
 func (d *DB) Exec(ctx context.Context, query string, args ...any) (sql.Result, error) {
 	query, args, err := expand(query, args)
 	if err != nil {
@@ -387,11 +399,13 @@ func (d *DB) Exec(ctx context.Context, query string, args ...any) (sql.Result, e
 	return d.ExecContext(ctx, d.rebind(query), args...)
 }
 
-// Select runs a query and scans its rows into dst, which points to a slice
-// of structs or of single values:
+// Select runs a query with ? placeholders and scans every row into dst, which
+// must be a pointer to a slice of structs or scalar values:
 //
 //	var titles []string
 //	err := conn.Select(ctx, &titles, "select title from posts where user_id = ?", id)
+//
+// Select panics if dst is not a pointer to a slice.
 func (d *DB) Select(ctx context.Context, dst any, query string, args ...any) error {
 	query, args, err := expand(query, args)
 	if err != nil {
@@ -405,8 +419,9 @@ func (d *DB) Select(ctx context.Context, dst any, query string, args ...any) err
 	return scanAll(rows, dst, source{})
 }
 
-// SelectOne scans the first row into dst, which points to a struct or a
-// single value. No row is a [*NotFoundError], which responds with a 404.
+// SelectOne runs a query with ? placeholders and scans the first row into dst,
+// which must be a pointer to a struct or scalar value. If no row matches,
+// SelectOne returns a [*NotFoundError], which maps to HTTP 404.
 func (d *DB) SelectOne(ctx context.Context, dst any, query string, args ...any) error {
 	query, args, err := expand(query, args)
 	if err != nil {
@@ -420,17 +435,16 @@ func (d *DB) SelectOne(ctx context.Context, dst any, query string, args ...any) 
 	return scanOne(rows, dst, source{})
 }
 
-// SelectSets runs a query that returns several result sets, such as a
-// call of a stored procedure, and scans each set's rows into the slice
-// that the element of dsts in its place points to:
+// SelectSets runs a query that returns multiple result sets, such as a MySQL or
+// MariaDB stored procedure call, and scans each result set into the
+// corresponding slice pointer in dsts:
 //
 //	var users []User
 //	var orders []Order
 //	err := conn.SelectSets(ctx, []any{&users, &orders}, "call customer_summary(?)", id)
 //
-// MySQL's and MariaDB's procedures return several sets. A query that
-// returns fewer sets than dsts is an error, and the sets after them are
-// left unread.
+// SelectSets returns an error if the query produces fewer result sets than
+// len(dsts), and ignores any extra result sets beyond len(dsts).
 func (d *DB) SelectSets(ctx context.Context, dsts []any, query string, args ...any) error {
 	query, args, err := expand(query, args)
 	if err != nil {
@@ -461,7 +475,8 @@ func (d *DB) SelectSets(ctx context.Context, dsts []any, query string, args ...a
 // driver as written, without rewriting ? placeholders, so a *DB serves
 // libraries that take these methods, such as code that sqlc generates.
 
-// ExecContext runs a statement as written.
+// ExecContext runs query as written without rewriting ? placeholders, matching
+// the [database/sql] interface for libraries such as sqlc.
 func (d *DB) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
 	if err := d.usable(); err != nil {
 		return nil, err
@@ -511,9 +526,10 @@ func (d *DB) hold(ctx context.Context, kind holdKind) (func(), error) {
 	return release, nil
 }
 
-// QueryContext runs a query as written. In a transaction, it reads every
-// row before it returns, as the transaction's connection runs one query at
-// a time, so stream a large result with [Cursor] instead.
+// QueryContext runs query as written without rewriting ? placeholders, matching
+// the [database/sql] interface. Inside a transaction, QueryContext reads all
+// rows into memory before returning so the transaction connection stays free
+// for subsequent queries. Use [Cursor] to stream large result sets.
 func (d *DB) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
 	if d.tx == nil {
 		rows, _, err := d.query(ctx, statementHold, query, args...)
@@ -596,8 +612,9 @@ func (r *rows) Close() error {
 	return err
 }
 
-// QueryRowContext runs a query that returns at most one row, as written.
-// The row's Scan returns any error.
+// QueryRowContext runs a query expected to return at most one row without
+// rewriting ? placeholders, matching the [database/sql] interface. Any error is
+// deferred until the caller calls Scan on the returned [*sql.Row].
 func (d *DB) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
 	if d.tx != nil {
 		rows, err := d.rows(ctx, statementHold, query, args...)
@@ -621,10 +638,10 @@ func (d *DB) QueryRowContext(ctx context.Context, query string, args ...any) *sq
 	return d.reader(ctx, query).QueryRowContext(ctx, query, args...)
 }
 
-// PrepareContext prepares a statement as written. In a transaction, the
-// statement's queries take turns with the transaction's other work, as
-// [Concurrent] describes, and read every row before they return, as
-// [DB.QueryContext] does. The statement lasts until the transaction ends.
+// PrepareContext prepares query as written without rewriting ? placeholders,
+// matching the [database/sql] interface. Inside a transaction, the prepared
+// statement serializes with other transaction work (see [Concurrent]), buffers
+// query rows like [DB.QueryContext], and closes when the transaction ends.
 func (d *DB) PrepareContext(ctx context.Context, query string) (*sql.Stmt, error) {
 	if err := d.usable(); err != nil {
 		return nil, err
@@ -669,15 +686,20 @@ func (d *DB) wrap(query string, err error) error {
 	return &QueryError{SQL: query, Err: err, Failure: failure}
 }
 
-// QueryError is a query that failed. Its message has the SQL, without the
-// values bound to it, unless the query failed connecting, before the SQL
-// reached the database.
+// QueryError wraps an error returned by the database driver along with the SQL
+// statement and its classified [Failure]. Bound parameter values are omitted
+// from the error message so sensitive data stays out of logs.
 type QueryError struct {
-	SQL     string
-	Err     error
+	// SQL is the statement sent to the database with dialect placeholders.
+	SQL string
+	// Err is the underlying driver error.
+	Err error
+	// Failure classifies Err for callers checking [FailureOf].
 	Failure Failure
 }
 
+// Error returns the underlying driver error along with the SQL statement,
+// unless the query failed before reaching the database.
 func (e *QueryError) Error() string {
 	if e.Failure == ConnectionFailure || e.Failure == MissingDatabase {
 		return e.Err.Error()
@@ -686,12 +708,13 @@ func (e *QueryError) Error() string {
 	return fmt.Sprintf("%v (SQL: %s)", e.Err, e.SQL)
 }
 
+// Unwrap returns the underlying driver error.
 func (e *QueryError) Unwrap() error {
 	return e.Err
 }
 
-// FailureOf returns the kind of failure err is, or OtherFailure when it
-// isn't a query's error.
+// FailureOf returns the classified [Failure] for err, or [OtherFailure] if err
+// does not wrap a [*QueryError].
 func FailureOf(err error) Failure {
 	if queryErr, ok := errors.AsType[*QueryError](err); ok {
 		return queryErr.Failure
@@ -700,20 +723,20 @@ func FailureOf(err error) Failure {
 	return OtherFailure
 }
 
-// IsUniqueViolation reports whether err is a write that a unique index
-// refused, such as a second account with one email address.
+// IsUniqueViolation reports whether err is a [UniqueViolation], such as a
+// duplicate email address rejected by a unique index.
 func IsUniqueViolation(err error) bool {
 	return FailureOf(err) == UniqueViolation
 }
 
-// NotFoundError is the error for a query that found no row. It responds with
-// a 404, which says "Not Found" outside debug mode, and errors.Is matches
-// it with [sql.ErrNoRows].
+// NotFoundError is returned when a query expecting a row finds none. It maps to
+// an HTTP 404 response and matches [sql.ErrNoRows] with [errors.Is].
 type NotFoundError struct {
-	// Table is the table the query read, or "".
+	// Table is the queried table name, or empty for raw queries.
 	Table string
 }
 
+// Error returns a message describing the missing row.
 func (e *NotFoundError) Error() string {
 	if e.Table == "" {
 		return "db: no row matched the query"
@@ -725,15 +748,17 @@ func (e *NotFoundError) Error() string {
 // StatusCode returns 404.
 func (e *NotFoundError) StatusCode() int { return 404 }
 
-// Is reports whether target is sql.ErrNoRows.
+// Is reports whether target is [sql.ErrNoRows].
 func (e *NotFoundError) Is(target error) bool { return target == sql.ErrNoRows }
 
-// MultipleRowsError is the error for a query that expected one row and
-// found several.
+// MultipleRowsError is returned by [Query.Sole] when a query expecting a single
+// row matches more than one.
 type MultipleRowsError struct {
+	// Table is the queried table name.
 	Table string
 }
 
+// Error returns a message naming the table that returned multiple rows.
 func (e *MultipleRowsError) Error() string {
 	return "db: more than one row in " + e.Table + " matched a query that expected one"
 }

@@ -12,12 +12,12 @@ import (
 	"github.com/joho/godotenv"
 )
 
-// An Env reads environment variables: the process's, then those a .env file
-// sets, or a fixed set in tests.
+// Env reads environment variables from the process environment, a .env file,
+// or an explicit map in tests.
 //
-// A variable that's set to an invalid value doesn't fail where it's read. The
-// read returns its fallback and the Env records the problem, so [Env.Err]
-// reports every problem at once, at startup:
+// When a variable holds an invalid value, the read returns its fallback and
+// records the error instead of failing immediately. Call [Env.Err] at startup
+// to report every configuration problem at once:
 //
 //	env := config.NewEnv(map[string]string{"SESSION_LIFETIME": "60", "APP_DEBUG": "maybe"})
 //
@@ -25,8 +25,8 @@ import (
 //	env.Bool("APP_DEBUG", false)     // false
 //	env.Err()                        // config: APP_DEBUG is set to "maybe", ...
 //
-// A variable that is empty, or set to null, (null), empty, or (empty), counts
-// as unset.
+// An empty value, or one set to null, (null), empty, or (empty), counts as
+// unset.
 type Env struct {
 	vars   map[string]string
 	dotenv map[string]string
@@ -35,15 +35,15 @@ type Env struct {
 	reported map[string]bool
 }
 
-// NewEnv returns an Env that holds only vars, for tests.
+// NewEnv returns an [Env] populated only from vars, intended for tests.
 func NewEnv(vars map[string]string) *Env {
 	return &Env{vars: vars}
 }
 
-// ReadEnv returns the process's environment along with the variables that the
-// .env file in dir sets. Variables already set in the process take precedence
-// over .env, and a missing .env is fine. A .env that can't be read or parsed
-// sets nothing, and [Env.Err] reports why.
+// ReadEnv loads the process environment and any variables from the .env file
+// in dir. Process environment variables take precedence over .env, and a
+// missing .env file is ignored. If .env exists but cannot be read or parsed,
+// [Env.Err] reports the error.
 func ReadEnv(dir string) *Env {
 	env := &Env{vars: map[string]string{}}
 
@@ -67,11 +67,10 @@ func ReadEnv(dir string) *Env {
 	return env
 }
 
-// Root returns the application's root directory, which holds its .env file
-// and is where Laravel reads it: the directory of the go.mod at or above the
-// working directory, so that a process started in a subdirectory of the
-// source finds it, or the working directory when there is none, as on a
-// server that has only the binary.
+// Root returns the application's root directory, where Laravel looks for .env.
+// It walks upward from the working directory until it finds go.mod so a
+// process started in a subdirectory still locates the project root. When no
+// go.mod is found, Root returns the working directory.
 func Root() string {
 	working, err := os.Getwd()
 	if err != nil {
@@ -88,9 +87,10 @@ func Root() string {
 	}
 }
 
-// Export sets the .env file's variables in the process's environment, without
-// replacing variables that are already set, so that libraries that read the
-// process's environment see them too.
+// Export copies variables loaded from .env into the process environment so
+// libraries that call [os.Getenv] directly can read them. It leaves variables
+// already present in the process environment unchanged, and returns an error
+// if [os.Setenv] fails.
 func (e *Env) Export() error {
 	for name, value := range e.dotenv {
 		if _, set := os.LookupEnv(name); set {
@@ -104,7 +104,7 @@ func (e *Env) Export() error {
 	return nil
 }
 
-// Lookup returns a variable's value, and whether it is set to one.
+// Lookup returns the trimmed, unquoted value of name and whether it is set.
 func (e *Env) Lookup(name string) (string, bool) {
 	value := unquote(strings.TrimSpace(e.vars[name]))
 	if isBlank(value) {
@@ -114,7 +114,7 @@ func (e *Env) Lookup(name string) (string, bool) {
 	return value, true
 }
 
-// String returns a variable's value, or fallback when it isn't set.
+// String returns the value of name, or fallback when name is unset.
 func (e *Env) String(name, fallback string) string {
 	if value, ok := e.Lookup(name); ok {
 		return value
@@ -123,8 +123,8 @@ func (e *Env) String(name, fallback string) string {
 	return fallback
 }
 
-// Require returns a variable's value. When the variable isn't set, Require
-// returns an empty string and env records the problem so startup reports it.
+// Require returns the value of name. When name is unset, Require returns an
+// empty string and records an error on e so [Env.Err] reports it at startup.
 func (e *Env) Require(name string) string {
 	if value, ok := e.Lookup(name); ok {
 		return value
@@ -134,13 +134,15 @@ func (e *Env) Require(name string) string {
 	return ""
 }
 
-// Bool returns a variable as a boolean, or fallback when it isn't set. True
-// is true, 1, on, or yes, and false is false, 0, off, or no, in any case.
+// Bool parses name as a boolean, returning fallback when name is unset or
+// invalid. It accepts true, 1, on, yes, and (true) for true, and false, 0,
+// off, no, and (false) for false, in any letter case.
 func (e *Env) Bool(name string, fallback bool) bool {
 	return Value(e, name, fallback, parseBool)
 }
 
-// Int returns a variable as an integer, or fallback when it isn't set.
+// Int parses name as a base-10 integer, returning fallback when name is unset
+// or invalid.
 func (e *Env) Int(name string, fallback int) int {
 	return Value(e, name, fallback, func(value string) (int, error) {
 		n, err := strconv.Atoi(value)
@@ -152,8 +154,8 @@ func (e *Env) Int(name string, fallback int) int {
 	})
 }
 
-// List returns a variable's comma-separated items, trimmed, without empty
-// items.
+// List splits name on commas, trims whitespace from each element, and drops
+// empty items.
 func (e *Env) List(name string) []string {
 	value, _ := e.Lookup(name)
 
@@ -167,9 +169,10 @@ func (e *Env) List(name string) []string {
 	return items
 }
 
-// Value returns a variable as parse reads it, or fallback when the variable
-// isn't set. When parse fails, Value returns fallback and env records the
-// error, which should complete the sentence "NAME is set to "value", which":
+// Value parses name with parse, returning fallback when name is unset or when
+// parse returns an error. On a parse error, env records the failure so
+// [Env.Err] reports it; the error text should complete the phrase
+// `NAME is set to "value", which ...`:
 //
 //	level := config.Value(env, "COMPRESSION", gzip.DefaultCompression, func(value string) (int, error) {
 //		if level, err := strconv.Atoi(value); err == nil && level <= gzip.BestCompression {
@@ -194,8 +197,8 @@ func Value[T any](env *Env, name string, fallback T, parse func(string) (T, erro
 	return value
 }
 
-// Err returns every problem recorded so far, joined, or nil when there are
-// none.
+// Err returns all recorded configuration errors joined with [errors.Join], or
+// nil when every read succeeded.
 func (e *Env) Err() error {
 	return errors.Join(e.problems...)
 }

@@ -41,10 +41,10 @@ func (d *DB) rebind(query string) string {
 	return out.String()
 }
 
-// Quote quotes an identifier for the dialect: posts.user_id is
-// "posts"."user_id" on PostgreSQL and SQLite and `posts`.`user_id` on MySQL.
-// A * stays as it is, and an alias such as "users as u" is quoted on both
-// sides.
+// Quote quotes a SQL identifier for the dialect, turning "posts.user_id" into
+// "posts"."user_id" on PostgreSQL and SQLite and `posts`.`user_id` on MySQL
+// and MariaDB. Wildcards (*) remain unquoted, and aliases such as "users as u"
+// are quoted on both sides.
 func (d Dialect) Quote(identifier string) string {
 	if name, alias, ok := cutAlias(identifier); ok {
 		return d.Quote(name) + " as " + d.quotePart(alias)

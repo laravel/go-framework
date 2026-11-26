@@ -5,26 +5,25 @@ import (
 	"time"
 )
 
-// An ExecutedQuery is a query that ran without an error, as a [Listener]
-// sees it.
+// ExecutedQuery describes a query that completed without error, passed to a
+// [Listener].
 type ExecutedQuery struct {
-	// SQL is the query as the database received it, with the dialect's
-	// placeholders. It leaves out the values bound to them, so passwords
-	// and tokens stay out of what a listener logs.
+	// SQL is the query sent to the database with dialect placeholders. Bound
+	// parameter values are excluded so secrets stay out of listener logs.
 	SQL string
-	// Duration is how long the query took, until its first row for a
-	// select.
+	// Duration is the elapsed time until the query completed, or until the
+	// first row became ready for a select query.
 	Duration time.Duration
-	// Dialect is the SQL the connection speaks.
+	// Dialect is the SQL dialect of the connection that ran the query.
 	Dialect Dialect
-	// Connection is the name of the connection that ran the query, such as
-	// "default" for the application's default database or "reporting" for
-	// a named one. It's empty for a connection whose [Config] has no Name.
+	// Connection is the configured name of the connection, such as "default"
+	// or "reporting". It is empty when [Config.Name] is unset.
 	Connection string
 }
 
-// A Listener is called after each query that runs without an error, with
-// the context that ran it, such as to log slow queries:
+// Listener is invoked after every query that completes without error, receiving
+// the query's context and metadata. Use a listener to log slow queries or
+// collect metrics:
 //
 //	func(ctx context.Context, q db.ExecutedQuery) {
 //		if q.Duration > 500*time.Millisecond {
@@ -32,7 +31,8 @@ type ExecutedQuery struct {
 //		}
 //	}
 //
-// It runs before the query returns, so keep it fast.
+// The listener runs synchronously before the query returns, so keep its work
+// brief.
 type Listener func(ctx context.Context, q ExecutedQuery)
 
 // listen calls the connection's listener for a query that started at

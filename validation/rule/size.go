@@ -13,14 +13,14 @@ import (
 )
 
 var (
-	// Numeric passes a number, or text that holds one, for a field of type
-	// any or string.
+	// Numeric requires a finite number or a string that parses as one, useful
+	// for fields typed as string or any.
 	Numeric validation.Rule = check{name: "numeric", passes: func(f validation.Field) bool {
 		_, ok := f.Number()
 		return ok
 	}}
-	// Integer passes a whole number that fits an int64, or text that holds
-	// one without leading zeros, as Laravel's does: 42 and "-7" pass, and
+	// Integer requires a whole number that fits in an int64, or a string
+	// representation without leading zeros. For example, 42 and "-7" pass, while
 	// "042" fails.
 	Integer validation.Rule = check{name: "integer", passes: func(f validation.Field) bool {
 		switch value := f.Value.(type) {
@@ -36,11 +36,12 @@ var (
 		}
 		return false
 	}}
-	// Boolean passes true, false, 1, 0, "1", and "0".
+	// Boolean requires true, false, 1, 0, "1", or "0".
 	Boolean validation.Rule = check{name: "boolean", passes: func(f validation.Field) bool {
 		return f.Value != nil && slices.Contains([]string{"true", "false", "1", "0"}, f.String())
 	}}
-	// List passes a list whose keys run 0, 1, 2, and so on.
+	// List requires an array or an object whose keys are consecutive integers
+	// starting at 0.
 	List validation.Rule = check{name: "list", passes: func(f validation.Field) bool {
 		switch value := f.Value.(type) {
 		case []any:
@@ -55,30 +56,32 @@ var (
 		}
 		return false
 	}}
-	// Distinct fails a list item that another item of the same list
-	// repeats, as in "tags.*": {rule.Distinct}.
+	// Distinct requires each element matched by a wildcard rule to be unique
+	// within its list, such as "tags.*": {rule.Distinct}.
 	Distinct validation.Rule = check{name: "distinct", passes: func(f validation.Field) bool {
 		return !f.Repeated()
 	}}
 )
 
-// Min passes a size of at least n: n characters of text, a number of at
-// least n, n items, or n kilobytes.
+// Min requires a field's size to be at least n: Unicode characters for strings,
+// numeric value for numbers, item count for slices and maps, or kilobytes for
+// uploaded files.
 func Min[T Number](n T) validation.Rule {
 	limit := float64(n)
 
 	return sized("min", map[string]string{"min": format(limit)}, func(size float64) bool { return size >= limit })
 }
 
-// Max passes a size of at most n: n characters of text, a number of at most
-// n, n items, or n kilobytes.
+// Max requires a field's size to be at most n: Unicode characters for strings,
+// numeric value for numbers, item count for slices and maps, or kilobytes for
+// uploaded files.
 func Max[T Number](n T) validation.Rule {
 	limit := float64(n)
 
 	return sized("max", map[string]string{"max": format(limit)}, func(size float64) bool { return size <= limit })
 }
 
-// Between passes a size from min to max, inclusive.
+// Between requires a field's size to fall between min and max, inclusive.
 func Between[T Number](min, max T) validation.Rule {
 	low, high := float64(min), float64(max)
 
@@ -87,43 +90,47 @@ func Between[T Number](min, max T) validation.Rule {
 	})
 }
 
-// Size passes a size of exactly n.
+// Size requires a field's size to equal n exactly.
 func Size[T Number](n T) validation.Rule {
 	want := float64(n)
 
 	return sized("size", map[string]string{"size": format(want)}, func(size float64) bool { return size == want })
 }
 
-// GT passes a size greater than another field's, which must be of the
-// same kind.
+// GT requires the field's size to be strictly greater than other's. Both
+// fields must have the same [validation.Kind].
 func GT(other string) validation.Rule {
 	return compared("gt", other, func(size, limit float64) bool { return size > limit })
 }
 
-// GTE passes a size greater than or equal to another field's.
+// GTE requires the field's size to be greater than or equal to other's. Both
+// fields must have the same [validation.Kind].
 func GTE(other string) validation.Rule {
 	return compared("gte", other, func(size, limit float64) bool { return size >= limit })
 }
 
-// LT passes a size less than another field's.
+// LT requires the field's size to be strictly less than other's. Both fields
+// must have the same [validation.Kind].
 func LT(other string) validation.Rule {
 	return compared("lt", other, func(size, limit float64) bool { return size < limit })
 }
 
-// LTE passes a size less than or equal to another field's.
+// LTE requires the field's size to be less than or equal to other's. Both
+// fields must have the same [validation.Kind].
 func LTE(other string) validation.Rule {
 	return compared("lte", other, func(size, limit float64) bool { return size <= limit })
 }
 
 var decimalPlaces = regexp.MustCompile(`^[+-]?\d*\.?(\d*)$`)
 
-// Decimal passes a number with exactly places decimal places, as the
-// request wrote it, so Decimal(2) passes "9.99" and fails "9.9" and "9".
+// Decimal requires a number with exactly places decimal digits as submitted,
+// so Decimal(2) accepts "9.99" and rejects "9.9" and "9".
 func Decimal(places int) validation.Rule {
 	return decimal(strconv.Itoa(places), places, places)
 }
 
-// DecimalBetween passes a number with from min to max decimal places.
+// DecimalBetween requires a number with between min and max decimal digits,
+// inclusive.
 func DecimalBetween(min, max int) validation.Rule {
 	return decimal(strconv.Itoa(min)+"-"+strconv.Itoa(max), min, max)
 }
@@ -142,8 +149,9 @@ func decimal(places string, min, max int) validation.Rule {
 	}
 }
 
-// MultipleOf passes a number that is a multiple of n, computed exactly,
-// so 0.3 is a multiple of 0.1 and 9007199254740993 isn't a multiple of 2.
+// MultipleOf requires a number that is an exact multiple of n using rational
+// arithmetic, so 0.3 passes MultipleOf(0.1) and 9007199254740993 fails
+// MultipleOf(2).
 func MultipleOf[T Number](n T) validation.Rule {
 	step, _ := new(big.Rat).SetString(format(float64(n)))
 
@@ -160,11 +168,11 @@ func MultipleOf[T Number](n T) validation.Rule {
 	}
 }
 
-// Contains passes a list that includes every one of the values.
+// Contains requires a list or map field to include every value in values.
 //
-// Items compare as the request sent them, so a list of text values doesn't
-// pass the number 1 for "1". A form sends only text, so for a form write
-// Contains("1").
+// Values are matched against items as sent by the request, so Contains(1) does
+// not match the string "1". Because HTML forms send all values as strings,
+// pass string arguments such as Contains("1") for form submissions.
 func Contains[T Scalar](values ...T) validation.Rule {
 	wanted := texts(values)
 
@@ -174,7 +182,7 @@ func Contains[T Scalar](values ...T) validation.Rule {
 	}, replace: fixed(map[string]string{"values": joined(wanted)})}
 }
 
-// DoesntContain passes a list that includes none of the values.
+// DoesntContain requires a list or map field to contain none of values.
 func DoesntContain[T Scalar](values ...T) validation.Rule {
 	forbidden := texts(values)
 
@@ -184,12 +192,13 @@ func DoesntContain[T Scalar](values ...T) validation.Rule {
 	}, replace: fixed(map[string]string{"values": joined(forbidden)})}
 }
 
-// AllowedKeys passes a map or object whose keys are all among keys, such as
-// a field of settings that accepts only the ones you expect:
+// AllowedKeys requires every key in a map or object field to appear in keys,
+// such as restricting a settings payload to known options:
 //
 //	"preferences": {rule.AllowedKeys("theme", "locale")},
 //
-// Its message may name the keys that aren't allowed with :unexpected.
+// Custom messages can reference the rejected keys using the :unexpected
+// placeholder.
 func AllowedKeys(keys ...string) validation.Rule {
 	return check{
 		name: "allowed_keys",
@@ -205,8 +214,9 @@ func AllowedKeys(keys ...string) validation.Rule {
 	}
 }
 
-// RequiredKeys passes a map or object that has every one of keys. It
-// doesn't require the field itself, so add [Required] for that.
+// RequiredKeys requires a map or object field to contain every key listed in
+// keys. It does not require the field itself to be present, so combine it with
+// [Required] when needed.
 func RequiredKeys(keys ...string) validation.Rule {
 	return check{
 		name: "required_keys",

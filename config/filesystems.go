@@ -5,133 +5,142 @@ import (
 	"errors"
 )
 
-// Filesystems holds file storage's settings: the disks that files are kept
-// on, by name.
+// Filesystems holds file storage settings, mapping disk names to their
+// backing storage configuration.
 type Filesystems struct {
-	// Default names the disk that storage.From returns, from FILESYSTEM_DISK.
+	// Default names the disk in [Filesystems.Disks] that storage.From returns,
+	// read from FILESYSTEM_DISK.
 	Default string
-	// Disks are the application's disks, by name. FromEnv defines local and
-	// public, s3 when AWS_BUCKET is set, and on Laravel Cloud, a disk for
-	// each bucket attached to the environment. Add disks of your own:
+	// Disks maps disk names to their configuration. [FromEnv] defines local and
+	// public, adds s3 when AWS_BUCKET is set, and on Laravel Cloud adds a disk
+	// for each bucket attached to the environment. Register additional disks
+	// by adding entries to this map:
 	//
 	//	cfg.Filesystems.Disks["documents"] = config.LocalDisk{Root: "storage/app/documents"}
 	Disks map[string]Disk
 }
 
-// A Disk is where a named disk keeps its files: a [LocalDisk], an [S3Disk],
-// a [CloudDisk], or a [ReadThroughDisk].
+// Disk configures where a named storage disk keeps its files. The supported
+// implementations are [LocalDisk], [S3Disk], [CloudDisk], and
+// [ReadThroughDisk].
 type Disk interface {
 	disk()
 }
 
-// A LocalDisk keeps its files in a directory on the server. Paths can't
-// reach outside it.
+// LocalDisk stores files in a directory on the local filesystem. Storage
+// operations reject paths that escape [LocalDisk.Root].
 type LocalDisk struct {
-	// Root is the directory that holds the files. A relative root resolves
-	// against the application's base path.
+	// Root is the directory that holds the disk's files. A relative path
+	// resolves against [App.BasePath].
 	Root string
-	// Mount is the URL path that serves the files, such as /storage. Only
-	// temporary URLs reach a disk with a mount, unless it's Public. Empty
-	// means the disk isn't served at all.
+	// Mount is the URL path prefix that serves files from this disk, such as
+	// /storage. When [LocalDisk.Public] is false, only signed temporary URLs
+	// can access files under Mount. When empty, the HTTP server does not serve
+	// files from this disk.
 	Mount string
-	// Public lets anyone download the files at the mount, and gives the
-	// disk public URLs.
+	// Public allows unauthenticated downloads at [LocalDisk.Mount] and enables
+	// public file URLs for the disk.
 	Public bool
 }
 
-// An S3Disk keeps its files in a bucket of Amazon S3 or another
-// S3-compatible service, such as Cloudflare R2 or MinIO.
+// S3Disk stores files in an Amazon S3 bucket or an S3-compatible service such
+// as Cloudflare R2 or MinIO.
 type S3Disk struct {
-	// Bucket is the bucket's name, from AWS_BUCKET.
+	// Bucket is the bucket name, read from AWS_BUCKET.
 	Bucket string
-	// Region is the bucket's region, from AWS_DEFAULT_REGION. Empty means the region
-	// the AWS SDKs find: AWS_REGION, the AWS profile's region, or the EC2
-	// instance's region, and otherwise us-east-1. A disk with an Endpoint
-	// never asks the instance metadata service. The disk looks the region
-	// up on its first request, and when the metadata service fails to
-	// answer, it uses us-east-1 and asks again a minute later.
+	// Region is the bucket's AWS region, read from AWS_DEFAULT_REGION. When
+	// empty, the disk resolves the region using the standard AWS chain
+	// (AWS_REGION, the AWS profile, or EC2 instance metadata) and falls back to
+	// us-east-1. Disks with a custom [S3Disk.Endpoint] skip instance metadata.
+	// If instance metadata fails on the first request, the disk uses us-east-1
+	// and retries one minute later.
 	Region string
-	// Endpoint is the service's URL, from AWS_ENDPOINT, for a service other
-	// than Amazon S3. Empty means Amazon S3.
+	// Endpoint is the service URL for S3-compatible providers, read from
+	// AWS_ENDPOINT. When empty, the disk uses Amazon S3.
 	Endpoint string
-	// PathStyle puts the bucket in the URL's path rather than its host,
-	// from AWS_USE_PATH_STYLE_ENDPOINT. MinIO needs it.
+	// PathStyle places the bucket name in the URL path instead of the host,
+	// read from AWS_USE_PATH_STYLE_ENDPOINT. Enable this for services such as
+	// MinIO.
 	PathStyle bool
-	// URL is the start of the disk's public URLs, such as a CDN's URL, from
-	// AWS_URL. Empty means the bucket's own URL.
+	// URL is the base URL for public file links, such as a CDN origin, read
+	// from AWS_URL. When empty, Laravel builds URLs from the bucket itself.
 	URL string
-	// Credentials sign the disk's requests. Without an access key ID and a
-	// secret access key, the disk finds credentials as the AWS SDKs do: in
-	// the environment, the shared config and credentials files, a web
-	// identity token, the ECS container endpoint, and the EC2 instance
-	// metadata service. A profile may hold keys, assume a role with
-	// role_arn and source_profile, use an aws sso login, or run a
-	// credential_process. The disk fetches new temporary credentials a few
-	// minutes before they expire, and refreshes an SSO login's token as the
-	// AWS command line tool does, writing it back to ~/.aws/sso/cache. When
-	// it finds no credentials, the disk's operations fail with an error
-	// that lists where it looked, but the application still starts.
+	// Credentials holds explicit AWS keys for signing requests. When the access
+	// key ID or secret access key is empty, the disk resolves credentials using
+	// the standard AWS chain: environment variables, shared config and
+	// credentials files (including role assumption, AWS SSO, and
+	// credential_process), web identity tokens, ECS container credentials, and
+	// EC2 instance metadata. Temporary credentials refresh a few minutes before
+	// expiry, and refreshed SSO tokens write back to ~/.aws/sso/cache. If no
+	// credentials are found, the application still starts, and disk operations
+	// return an error listing the locations checked.
 	Credentials AWSCredentials
 }
 
-// AWSCredentials are the keys that sign requests to AWS, such as to S3,
-// SQS, and SES.
+// AWSCredentials holds the keys used to sign requests to AWS services such as
+// S3, SQS, and SES.
 type AWSCredentials struct {
-	// AccessKeyID is from AWS_ACCESS_KEY_ID.
+	// AccessKeyID is the AWS access key ID, read from AWS_ACCESS_KEY_ID.
 	AccessKeyID string
-	// SecretAccessKey is from AWS_SECRET_ACCESS_KEY.
+	// SecretAccessKey is the AWS secret access key, read from
+	// AWS_SECRET_ACCESS_KEY.
 	SecretAccessKey string
-	// SessionToken is from AWS_SESSION_TOKEN, for temporary credentials.
+	// SessionToken is the optional session token for temporary credentials,
+	// read from AWS_SESSION_TOKEN.
 	SessionToken string
 }
 
-// A CloudDisk keeps its files in a Laravel Cloud Object Storage bucket.
-// On Laravel Cloud, FromEnv adds one for each bucket attached to the
-// environment, under the disk name chosen in the dashboard, so you only
-// add one yourself to reach a bucket from elsewhere, such as your own
-// machine. The disk talks to the bucket's S3-compatible API with path-style
-// URLs, and never changes a file's permissions, because a bucket's
-// visibility applies to all of its files.
+// CloudDisk stores files in a Laravel Cloud Object Storage bucket. On Laravel
+// Cloud, [FromEnv] registers one CloudDisk for each bucket attached to the
+// environment under the disk name configured in the dashboard, so you only
+// need to construct a CloudDisk manually to reach a bucket from outside
+// Laravel Cloud. Requests use path-style S3 URLs and do not modify object
+// ACLs, because bucket visibility governs all files in the bucket.
 type CloudDisk struct {
-	// Bucket is the bucket's name.
+	// Bucket is the bucket name.
 	Bucket string
-	// Endpoint is the bucket's S3-compatible endpoint, without the bucket's
+	// Endpoint is the bucket's S3-compatible endpoint URL without the bucket
 	// name, such as https://<account>.r2.cloudflarestorage.com.
 	Endpoint string
-	// Region is the region that requests are signed for. Empty means auto.
+	// Region is the signing region for requests. When empty, it defaults to
+	// auto.
 	Region string
-	// Credentials are the bucket's access key, from the dashboard.
+	// Credentials holds the bucket access keys from the Laravel Cloud
+	// dashboard.
 	Credentials AWSCredentials
-	// URL is the start of a public bucket's file URLs, such as
-	// https://avatars.laravel.cloud. Empty means a private bucket, whose
-	// files are only reached through temporary URLs.
+	// URL is the base URL for a public bucket, such as
+	// https://avatars.laravel.cloud. When empty, the bucket is private and
+	// files are accessible only through temporary URLs.
 	URL string
 }
 
-// A ReadThroughDisk reads from a fallback disk while you move files to a
-// primary disk. Reads try the primary first, writes go to the primary, and
-// deletes remove a file from both.
+// ReadThroughDisk reads from a fallback disk while you migrate files to a
+// primary disk. Reads check [ReadThroughDisk.Primary] first and fall back to
+// [ReadThroughDisk.Fallback], writes go to Primary, and deletes remove files
+// from both disks.
 type ReadThroughDisk struct {
-	// Primary names the disk the files are moving to.
+	// Primary names the destination disk that files are migrating to.
 	Primary string
-	// Fallback names the disk the files are moving from.
+	// Fallback names the source disk that files are migrating from.
 	Fallback string
-	// Promotion says what a read that finds a file on the fallback does.
+	// Promotion controls whether a read satisfied by [ReadThroughDisk.Fallback]
+	// copies the file to [ReadThroughDisk.Primary].
 	Promotion Promotion
 }
 
-// A Promotion says whether a [ReadThroughDisk] copies a file it read from
-// its fallback to its primary.
+// Promotion controls whether a [ReadThroughDisk] copies a file read from its
+// fallback disk onto its primary disk.
 type Promotion int
 
 const (
-	// PromoteBestEffort copies the file to the primary, and reports a copy
-	// that fails while the read still returns the file. It's the default.
+	// PromoteBestEffort copies the file to the primary disk and reports any
+	// copy error while still returning the file from the read. This is the
+	// default.
 	PromoteBestEffort Promotion = iota
-	// PromoteRequired copies the file to the primary, and fails the read
-	// when the copy fails.
+	// PromoteRequired copies the file to the primary disk and fails the read if
+	// the copy returns an error.
 	PromoteRequired
-	// PromoteNever leaves the file on the fallback.
+	// PromoteNever leaves the file on the fallback disk without copying it.
 	PromoteNever
 )
 

@@ -35,15 +35,14 @@ type ownAsset struct {
 	hash     string
 }
 
-// Assets serves files, such as a package's stylesheets and scripts, at
-// /vendor/<namespace>/ to GET and HEAD requests that match no route and no
-// static file. A file of the same name in the static directory's
-// vendor/<namespace> answers in its place, so an application may replace a
-// package's file with its own.
+// Assets mounts files (such as a package's stylesheets and scripts) at
+// /vendor/<namespace>/ for unmatched GET and HEAD requests that do not match a
+// static file. Placing a file with the same relative path under the static
+// directory's vendor/<namespace> overrides the mounted asset.
 //
-// A request whose id query parameter is the file's hash, as the URL from
-// [Router.AssetHash] has, may be cached for a year. Others must be checked
-// with the server each time.
+// Requests whose "id" query parameter matches the hash from [Router.AssetHash]
+// receive a one-year immutable Cache-Control header. Other requests receive
+// Cache-Control: no-cache and an ETag header.
 func (rt *Router) Assets(namespace string, files fs.FS) {
 	if rt.table.assets.namespaces == nil {
 		rt.table.assets.namespaces = map[string]fs.FS{}
@@ -51,9 +50,10 @@ func (rt *Router) Assets(namespace string, files fs.FS) {
 	rt.table.assets.namespaces[namespace] = files
 }
 
-// AssetHash returns a hash of the file that /vendor/<namespace>/<name>
-// serves, which changes when the file does, and reports whether there is
-// one.
+// AssetHash returns a content hash for the asset served at
+// /vendor/<namespace>/<name> and reports whether that asset exists. If the
+// application overrides the asset in its static directory, AssetHash hashes
+// the override.
 func (rt *Router) AssetHash(namespace, name string) (string, bool) {
 	return rt.table.assets.hash(rt.table.static, namespace, strings.TrimPrefix(name, "/"))
 }

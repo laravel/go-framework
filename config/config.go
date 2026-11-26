@@ -1,15 +1,15 @@
 // Package config holds an application's configuration.
 //
-// A [Config] has a section for each part of the framework. Laravel builds it
-// once, from environment variables and the application's .env file, when it
-// builds the application, and code reads it with [From] from the context it
-// receives:
+// [Config] groups settings for each part of the framework. Laravel builds a
+// [Config] once at startup from environment variables and the application's
+// .env file using [FromEnv]. Inside a request, job, or command, call [From] to
+// read it from the context:
 //
 //	debug := config.From(ctx).App.Debug
 //
-// An application reads settings of its own from the [Env] that Laravel passes
-// to the constructor of its services. The application doesn't start when one
-// of those variables holds a value that Env can't read:
+// To read settings of your own, use the [Env] that Laravel passes to your
+// services constructor. [Env.Err] collects and reports every invalid value at
+// once so the application does not start with broken settings:
 //
 //	func New(env *config.Env, app *laravel.App) Services {
 //		return Services{Billing: billing.NewClient(env.String("STRIPE_KEY", ""))}
@@ -31,8 +31,8 @@ import (
 	"go.laravel.com/lottery"
 )
 
-// Config is an application's configuration. Every request shares it, so
-// treat it as read-only once the application is built.
+// Config holds an application's configuration. Every request shares the same
+// Config instance, so treat it as read-only after the application starts.
 type Config struct {
 	App      App
 	Server   Server
@@ -56,202 +56,220 @@ type Config struct {
 	Tracing     Tracing
 	Workflow    Workflow
 
-	// Cloud is where the application sends Laravel Cloud its log lines and
-	// errors.
+	// Cloud holds the endpoints and reporting settings that Laravel Cloud uses
+	// for log lines and errors.
 	Cloud LaravelCloud
 }
 
-// Cache holds the cache's settings.
+// Cache holds the cache configuration.
 type Cache struct {
-	// Store is where cached values are kept, from CACHE_STORE: memory,
-	// database, redis, failover, discard, or a store that a package added.
+	// Store names the default cache store, read from CACHE_STORE. Built-in
+	// stores are memory, database, redis, failover, and discard, and packages
+	// may register additional stores.
 	Store string
-	// Connection names the database store's connection in
-	// [Database.Connections], from DB_CACHE_CONNECTION. Empty means the
-	// default database.
+	// Connection names the database connection in [Database.Connections] for
+	// the database cache store, read from DB_CACHE_CONNECTION. When empty, the
+	// store uses the default database.
 	Connection string
-	// Prefix goes in front of every key, from CACHE_PREFIX, so applications
-	// that share a store don't read each other's values. The default comes
-	// from the application's name, such as laravel_cache_.
+	// Prefix is prepended to every cache key, read from CACHE_PREFIX, so
+	// applications that share a store do not read each other's values. By
+	// default, Laravel derives it from [App.Name], such as laravel_cache_.
 	Prefix string
-	// Table is the database store's table, from DB_CACHE_TABLE.
+	// Table names the database table for cached values, read from
+	// DB_CACHE_TABLE.
 	Table string
-	// LockTable is the database store's table for locks, from
+	// LockTable names the database table for cache locks, read from
 	// DB_CACHE_LOCK_TABLE.
 	LockTable string
-	// RedisConnection names the redis store's connection in
-	// [Redis.Connections], from REDIS_CACHE_CONNECTION. The default is
-	// cache, which keeps values in their own database, so flushing the
-	// cache leaves the application's other keys alone.
+	// RedisConnection names the Redis connection in [Redis.Connections] for
+	// the redis cache store, read from REDIS_CACHE_CONNECTION. It defaults to
+	// cache so flushing the cache leaves the application's other Redis keys
+	// intact.
 	RedisConnection string
-	// RedisLockConnection names the connection that the redis store keeps
-	// locks on, from REDIS_CACHE_LOCK_CONNECTION. The default is default,
-	// so flushing the cache doesn't release locks.
+	// RedisLockConnection names the Redis connection in [Redis.Connections]
+	// for cache locks, read from REDIS_CACHE_LOCK_CONNECTION. It defaults to
+	// default so flushing the cache does not release active locks.
 	RedisLockConnection string
-	// FailoverStores are the stores that the failover store tries in
-	// order, from CACHE_FAILOVER_STORES, such as redis,database. The
-	// default is database,memory.
+	// FailoverStores lists the store names that the failover store tries in
+	// order, read from CACHE_FAILOVER_STORES, such as redis,database. It
+	// defaults to database and memory.
 	FailoverStores []string
 }
 
-// App holds the settings that describe the application itself.
+// App holds core settings that describe the application itself.
 type App struct {
-	// Name is the application's name, from APP_NAME.
+	// Name is the application's display name, read from APP_NAME.
 	Name string
-	// Env is where the application runs, from APP_ENV.
+	// Env names the environment the application runs in, read from APP_ENV.
 	Env Environment
-	// Debug shows error details in responses, from APP_DEBUG. Keep it off in
-	// production.
+	// Debug controls whether error responses include diagnostic details, read
+	// from APP_DEBUG. Keep it false in production.
 	Debug bool
-	// URL is where the application is served, from APP_URL, without a
-	// trailing slash.
+	// URL is the application's base URL without a trailing slash, read from
+	// APP_URL.
 	URL string
-	// Key is the encryption key, from APP_KEY.
+	// Key is the encryption key used to encrypt cookies, sessions, and
+	// payloads, read from APP_KEY.
 	Key string
-	// PreviousKeys are keys the application used before, from the
-	// comma-separated APP_PREVIOUS_KEYS. They decrypt, but never encrypt.
+	// PreviousKeys lists older encryption keys, read from the comma-separated
+	// APP_PREVIOUS_KEYS. Laravel uses them to decrypt existing payloads during
+	// key rotation, but never to encrypt new ones.
 	PreviousKeys []string
-	// Cipher is the encryption algorithm, from APP_CIPHER.
+	// Cipher selects the encryption algorithm, read from APP_CIPHER.
 	Cipher crypt.Cipher
-	// SignedURLIgnore names query parameters that signed URLs ignore, from
-	// the comma-separated APP_SIGNED_URL_IGNORE.
+	// SignedURLIgnore lists query parameters that signed URL verification
+	// ignores, read from the comma-separated APP_SIGNED_URL_IGNORE.
 	SignedURLIgnore []string
-	// BasePath is the application's root directory, from APP_BASE_PATH.
-	// Relative paths, such as public, resolve against it.
+	// BasePath is the application's root directory, read from APP_BASE_PATH.
+	// Relative paths such as public and storage resolve against it.
 	BasePath string
-	// Cloud says the application runs on Laravel Cloud, which sets
-	// LARAVEL_CLOUD. The application then trusts Cloud's proxies.
+	// Cloud reports whether the application runs on Laravel Cloud, read from
+	// LARAVEL_CLOUD. When true, the application trusts Laravel Cloud's proxies.
 	Cloud bool
 }
 
-// StoragePath returns the path of elem in the storage directory beneath
-// the base path, where the application keeps the files it writes:
+// StoragePath joins elem onto the storage directory beneath [App.BasePath],
+// where the application keeps files it writes at runtime:
 //
 //	invoice := cfg.App.StoragePath("app", "invoices", "1234.pdf")
 func (a App) StoragePath(elem ...string) string {
 	return filepath.Join(append([]string{a.BasePath, "storage"}, elem...)...)
 }
 
-// PublicPath returns the path of elem in the public directory beneath the
-// base path, which the application serves as static files:
+// PublicPath joins elem onto the public directory beneath [App.BasePath],
+// which the application serves as static files:
 //
 //	logo := cfg.App.PublicPath("images", "logo.svg")
 func (a App) PublicPath(elem ...string) string {
 	return filepath.Join(append([]string{a.BasePath, "public"}, elem...)...)
 }
 
-// An Environment names where the application runs. Any name is an
-// environment; these are the ones the framework knows.
+// Environment names where the application runs. Any string is a valid
+// environment name; these constants cover the environments the framework
+// recognizes directly.
 type Environment string
 
 const (
-	Local      Environment = "local"
-	Testing    Environment = "testing"
-	Staging    Environment = "staging"
+	// Local marks a developer's local machine.
+	Local Environment = "local"
+	// Testing marks an automated test run.
+	Testing Environment = "testing"
+	// Staging marks a pre-production environment.
+	Staging Environment = "staging"
+	// Production marks a live production environment.
 	Production Environment = "production"
 )
 
-// Server holds the HTTP server's settings.
+// Server holds the HTTP server settings.
 type Server struct {
-	// Host is the address to listen on, from SERVER_HOST.
+	// Host is the network address the server listens on, read from SERVER_HOST.
 	Host string
-	// Port is the port to listen on, from SERVER_PORT.
+	// Port is the TCP port the server listens on, read from SERVER_PORT.
 	Port int
-	// ShutdownTimeout is how long requests in flight get to finish once the
-	// server is told to stop, from SERVER_SHUTDOWN_TIMEOUT in seconds.
+	// ShutdownTimeout is how long in-flight requests have to finish after the
+	// server receives a shutdown signal, read from SERVER_SHUTDOWN_TIMEOUT in
+	// seconds.
 	ShutdownTimeout time.Duration
-	// MaxFileUploads is how many files one request may upload, from
-	// SERVER_MAX_FILE_UPLOADS.
+	// MaxFileUploads limits how many files a single request may upload, read
+	// from SERVER_MAX_FILE_UPLOADS.
 	MaxFileUploads int
-	// MaxInputVars is how many fields one request may send, from
-	// SERVER_MAX_INPUT_VARS.
+	// MaxInputVars limits how many form fields a single request may send, read
+	// from SERVER_MAX_INPUT_VARS.
 	MaxInputVars int
-	// MaxConnections is how many concurrent TCP connections the server
-	// accepts at once, from SERVER_MAX_CONNECTIONS. Zero disables the limit.
+	// MaxConnections limits how many concurrent TCP connections the server
+	// accepts, read from SERVER_MAX_CONNECTIONS. Zero disables the limit.
 	MaxConnections int
 }
 
-// Session holds the session's settings. Cookies the application sets copy
-// Path, Domain, Secure, and SameSite.
+// Session holds the session configuration. Cookies the application sets copy
+// Path, Domain, Secure, and SameSite from this struct.
 type Session struct {
-	// Driver is where session data is kept, from SESSION_DRIVER: cookie,
-	// file, database, redis, memory, or a store that a package added.
+	// Driver names the session store, read from SESSION_DRIVER. Built-in
+	// drivers are cookie, file, database, redis, and memory, and packages may
+	// register additional drivers.
 	Driver string
-	// Connection names the database driver's connection in
-	// [Database.Connections], or the redis driver's in
-	// [Redis.Connections], from SESSION_CONNECTION. Empty means the default
-	// database, or the default Redis connection.
+	// Connection names the database connection in [Database.Connections] for
+	// the database driver, or the Redis connection in [Redis.Connections] for
+	// the redis driver, read from SESSION_CONNECTION. When empty, the driver
+	// uses the default database or Redis connection.
 	Connection string
-	// Table is the database driver's table, from SESSION_TABLE.
+	// Table names the database table for the database driver, read from
+	// SESSION_TABLE.
 	Table string
-	// Lottery is the odds that a request also deletes the sessions that
-	// have been idle longer than Lifetime, for a store that keeps them
-	// until then, such as the database driver's. The default is 2 in 100.
+	// Lottery sets the probability that a request sweeps sessions idle longer
+	// than [Session.Lifetime] for stores that do not expire them automatically,
+	// such as the database driver. It defaults to 2 in 100.
 	Lottery lottery.Lottery
-	// Lifetime is how long an idle session lasts, from SESSION_LIFETIME in
-	// minutes.
+	// Lifetime sets how long an idle session remains valid, read from
+	// SESSION_LIFETIME in minutes.
 	Lifetime time.Duration
-	// ExpireOnClose ends the session when the browser closes, from
-	// SESSION_EXPIRE_ON_CLOSE.
+	// ExpireOnClose ends the session when the user closes their browser, read
+	// from SESSION_EXPIRE_ON_CLOSE.
 	ExpireOnClose bool
-	// Encrypt encrypts session data before it is stored, from
-	// SESSION_ENCRYPT. The cookie driver always encrypts.
+	// Encrypt encrypts session payloads before storing them, read from
+	// SESSION_ENCRYPT. The cookie driver always encrypts regardless of this
+	// setting.
 	Encrypt bool
-	// Cookie is the session cookie's name, from SESSION_COOKIE. The default
-	// comes from the application's name, such as laravel_session.
+	// Cookie names the session cookie, read from SESSION_COOKIE. By default,
+	// Laravel derives it from [App.Name], such as laravel_session.
 	Cookie string
-	// Path is the cookie's path, from SESSION_PATH.
+	// Path sets the cookie's Path attribute, read from SESSION_PATH.
 	Path string
-	// Domain is the cookie's domain, from SESSION_DOMAIN.
+	// Domain sets the cookie's Domain attribute, read from SESSION_DOMAIN.
 	Domain string
-	// Secure says when the cookie is sent only over HTTPS, from
-	// SESSION_SECURE_COOKIE.
+	// Secure controls when browsers send the session cookie only over HTTPS,
+	// read from SESSION_SECURE_COOKIE.
 	Secure Secure
-	// HTTPOnly hides the cookie from JavaScript, from SESSION_HTTP_ONLY.
+	// HTTPOnly hides the session cookie from client-side JavaScript, read from
+	// SESSION_HTTP_ONLY.
 	HTTPOnly bool
-	// SameSite is the cookie's SameSite attribute, from SESSION_SAME_SITE:
-	// lax, strict, or none.
+	// SameSite sets the cookie's SameSite attribute, read from
+	// SESSION_SAME_SITE: lax, strict, or none.
 	SameSite http.SameSite
 }
 
-// Secure says when a cookie is sent only over HTTPS. The zero value,
-// [SecureAuto], follows the request.
+// Secure controls when a cookie carries the Secure attribute. The zero value,
+// [SecureAuto], matches the incoming request's scheme.
 type Secure int
 
 const (
-	SecureAuto   Secure = iota // when the request arrived over HTTPS
-	SecureAlways               // always
-	SecureNever                // never
+	// SecureAuto sets the Secure attribute when the request arrived over HTTPS.
+	SecureAuto Secure = iota
+	// SecureAlways always sets the Secure attribute.
+	SecureAlways
+	// SecureNever omits the Secure attribute.
+	SecureNever
 )
 
-// Inertia holds the settings of Inertia's server-side rendering.
+// Inertia holds server-side rendering settings for Inertia responses.
 type Inertia struct {
-	// SSR renders Inertia pages on the server first, from INERTIA_SSR.
+	// SSR enables server-side rendering for Inertia pages, read from
+	// INERTIA_SSR.
 	SSR bool
-	// SSRURL is where the server-side rendering server listens, from
-	// INERTIA_SSR_URL.
+	// SSRURL is the address of the Inertia SSR server without a trailing slash,
+	// read from INERTIA_SSR_URL.
 	SSRURL string
 }
 
-// From returns the configuration of the application that ctx belongs to,
-// such as a request, a job, or a command:
+// From returns the [Config] for the application attached to ctx, such as a
+// request, job, or command:
 //
 //	name := config.From(ctx).App.Name
 //
-// It panics when ctx doesn't carry the application, such as
-// context.Background().
+// It panics when ctx does not carry an application scope, such as
+// [context.Background].
 func From(ctx context.Context) *Config {
 	return scope.Get[interface{ Config() *Config }](ctx, "config.From").Config()
 }
 
-// Default returns the configuration of an application with no environment
+// Default returns a [Config] populated with default values and no environment
 // variables set.
 func Default() *Config {
 	return FromEnv(NewEnv(nil))
 }
 
-// FromEnv returns the configuration that env describes. Check [Env.Err]
-// afterward for the settings that are invalid.
+// FromEnv builds a [Config] from the values in env. Check [Env.Err] afterward
+// to see any variables that failed to parse.
 func FromEnv(env *Env) *Config {
 	name := env.String("APP_NAME", "Laravel")
 	cloud := env.Bool("LARAVEL_CLOUD", false)

@@ -6,54 +6,55 @@ import (
 	"strings"
 )
 
-// A FullText is a full-text search: rows whose columns hold the terms as
-// words, rather than as an exact substring. Pass it to
-// [Query.WhereFullText] to keep the matching rows, and to
-// [Query.OrderByRelevance] to put the best matches first:
+// FullText describes a full-text search that matches words rather than exact
+// substrings. Pass it to [Query.WhereFullText] to filter matching rows and to
+// [Query.OrderByRelevance] to sort the closest matches first:
 //
 //	search := db.FullText{Columns: []string{"title", "body"}, Terms: "query builder"}
 //
 //	err := db.Table("articles").WhereFullText(search).OrderByRelevance(search).Limit(10).Get(ctx, &articles)
 //
-// Searches run on PostgreSQL, MySQL, and MariaDB, on columns with a full-text
-// index on exactly the searched columns, which [Blueprint.FullText] creates.
+// Full-text search runs on PostgreSQL, MySQL, and MariaDB over columns covered
+// by a full-text index on the exact same columns (see [Blueprint.FullText]).
 type FullText struct {
-	// Columns are the columns to search.
+	// Columns lists the columns to search. At least one column is required.
 	Columns []string
-	// Terms are the words to search for.
+	// Terms contains the search query text.
 	Terms string
-	// Mode is how the database reads the terms. The zero value reads them as
-	// words, on every database.
+	// Mode controls how the database parses Terms. The zero value
+	// ([NaturalLanguage]) works on every supported database.
 	Mode SearchMode
-	// Language is PostgreSQL's text search configuration, english when
-	// empty. Search with the language of the columns' index, so the search
-	// uses it. Other databases ignore it.
+	// Language sets PostgreSQL's text search configuration, defaulting to
+	// "english" when empty. Match the language used on the full-text index so
+	// PostgreSQL can use that index. Other dialects ignore Language.
 	Language string
 }
 
-// A SearchMode is how a [FullText] search reads its terms.
+// SearchMode controls how a [FullText] search interprets its terms.
 type SearchMode int
 
 const (
-	// NaturalLanguage reads the terms as words to find.
+	// NaturalLanguage parses Terms as ordinary search words on every supported
+	// database.
 	NaturalLanguage SearchMode = iota
-	// Phrase finds the words next to each other, in order, on PostgreSQL.
+	// Phrase matches words appearing adjacent and in order on PostgreSQL.
 	Phrase
-	// WebSearch reads the terms as a search engine does, on PostgreSQL:
-	// quotes around a phrase, or between alternatives, and - before a word
-	// to leave out.
+	// WebSearch parses Terms with web search syntax on PostgreSQL, supporting
+	// quoted phrases, "or" alternatives, and "-" to exclude words.
 	WebSearch
-	// Boolean reads + before a required word, - before a word to leave
-	// out, and * after a prefix, on MySQL and MariaDB. Ordinary input such
-	// as taylor@example.com is a syntax error in this mode, so use it only
-	// for terms that your application writes.
+	// Boolean parses MySQL and MariaDB boolean search operators: "+" for
+	// required words, "-" for excluded words, and "*" for prefixes. Because
+	// characters like "@" in email addresses cause syntax errors in this mode,
+	// use Boolean only for application-controlled terms.
 	Boolean
-	// Expanded searches for the terms and for words from the best matches,
-	// on MySQL and MariaDB.
+	// Expanded searches for Terms and related words from the top matches on
+	// MySQL and MariaDB.
 	Expanded
 )
 
-// WhereFullText adds a condition that the search's columns match its terms.
+// WhereFullText filters rows whose columns match search. It returns an error
+// when the query runs on SQLite, when search.Columns is empty, or when
+// search.Mode is not supported by the connection's dialect.
 func (q *Query) WhereFullText(search FullText) *Query {
 	return q.add("and", func(conn *DB) (Expr, error) {
 		d := conn.dialect
@@ -62,8 +63,8 @@ func (q *Query) WhereFullText(search FullText) *Query {
 	})
 }
 
-// OrderByRelevance sorts the rows by how well they match the search, best
-// first.
+// OrderByRelevance orders rows by descending full-text relevance score for
+// search, placing the best matches first.
 func (q *Query) OrderByRelevance(search FullText) *Query {
 	return q.order(order{sql: func(conn *DB) (Expr, error) {
 		d := conn.dialect

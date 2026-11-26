@@ -10,31 +10,34 @@ import (
 	"go.laravel.com/httpclient"
 )
 
-// An Answer is how a fake answers a request: a [Response], a [Sequence],
-// [FailedConnection], or an [AnswerFunc].
+// Answer produces a fake response or error for an outgoing [Request]. Build
+// one with [Status], [Text], [JSON], [NewSequence], [FailedConnection], or
+// [AnswerFunc].
 type Answer interface {
 	answer(req *Request) (Response, error)
 }
 
-// A Response is a fake response. [Status], [Text], and [JSON] make one.
+// Response is a scripted HTTP response returned by a [Fake]. Construct one
+// with [Status], [Text], or [JSON], then customize it with
+// [Response.WithStatus], [Response.WithHeader], and [Response.WithBody].
 type Response struct {
 	status int
 	header http.Header
 	body   []byte
 }
 
-// Status returns an empty response with this status.
+// Status returns an empty [Response] with the given HTTP status code.
 func Status(status int) Response {
 	return Response{status: status, header: http.Header{}}
 }
 
-// Text returns a 200 with this body.
+// Text returns a 200 OK [Response] with body as its response body.
 func Text(body string) Response {
 	return Status(http.StatusOK).WithBody([]byte(body))
 }
 
-// JSON returns a 200 with body encoded as JSON. It panics when body can't
-// be encoded.
+// JSON returns a 200 OK [Response] with Content-Type set to application/json
+// and body encoded as JSON. It panics if body cannot be marshaled to JSON.
 func JSON(body any) Response {
 	encoded, err := json.Marshal(body)
 	if err != nil {
@@ -44,15 +47,15 @@ func JSON(body any) Response {
 	return Status(http.StatusOK).WithHeader("Content-Type", "application/json").WithBody(encoded)
 }
 
-// WithStatus returns the response with another status.
+// WithStatus returns a copy of r with its HTTP status code set to status.
 func (r Response) WithStatus(status int) Response {
 	r.status = status
 
 	return r
 }
 
-// WithHeader returns the response with a header, in place of any earlier
-// value.
+// WithHeader returns a copy of r with header name set to value, replacing any
+// existing value for that header.
 func (r Response) WithHeader(name, value string) Response {
 	header := r.header.Clone()
 	if header == nil {
@@ -64,7 +67,7 @@ func (r Response) WithHeader(name, value string) Response {
 	return r
 }
 
-// WithBody returns the response with another body.
+// WithBody returns a copy of r with its response body replaced by body.
 func (r Response) WithBody(body []byte) Response {
 	r.body = body
 
@@ -75,9 +78,9 @@ func (r Response) answer(*Request) (Response, error) {
 	return r, nil
 }
 
-// FailedConnection returns an answer that fails to connect, as an
-// unreachable host does. The request fails with a
-// [*httpclient.ConnectionError].
+// FailedConnection returns an [Answer] that simulates a network connection
+// failure, as if the remote host were unreachable. The outgoing request fails
+// with [*httpclient.ConnectionError].
 func FailedConnection() Answer {
 	return failedConnection{}
 }
@@ -88,8 +91,8 @@ func (failedConnection) answer(*Request) (Response, error) {
 	return Response{}, errors.New("the connection failed (faked)")
 }
 
-// AnswerFunc answers each request with the answer it returns, for when
-// the answer depends on the request:
+// AnswerFunc adapts a function to an [Answer] when the fake response depends
+// on the incoming [Request]:
 //
 //	httpclienttest.AnswerFunc(func(req *httpclienttest.Request) httpclienttest.Answer {
 //		if req.HasHeader("Authorization", "Bearer secret") {
@@ -103,26 +106,33 @@ func (f AnswerFunc) answer(req *Request) (Response, error) {
 	return f(req).answer(req)
 }
 
-// A Sequence answers each request with the next of its answers.
+// Sequence answers successive matching requests with each [Answer] in order.
+// Create one with [NewSequence]. Sequence is safe for concurrent use.
 type Sequence struct {
 	mu        sync.Mutex
 	answers   []Answer
 	whenEmpty Answer
 }
 
-// NewSequence returns a sequence of these answers, such as one that fails
-// twice and then succeeds:
+// NewSequence returns a [Sequence] that serves answers in order, such as
+// failing twice before succeeding:
 //
-//	httpclienttest.NewSequence(httpclienttest.FailedConnection(), httpclienttest.Status(503), httpclienttest.JSON(user))
+//	httpclienttest.NewSequence(
+//		httpclienttest.FailedConnection(),
+//		httpclienttest.Status(503),
+//		httpclienttest.JSON(user),
+//	)
 //
-// Once it runs out, its requests fail with [httpclient.ErrNotFaked],
-// unless it has an answer for [Sequence.WhenEmpty].
+// Once all answers are consumed, further requests fail with
+// [httpclient.ErrNotFaked] unless a fallback is configured with
+// [Sequence.WhenEmpty].
 func NewSequence(answers ...Answer) *Sequence {
 	return &Sequence{answers: answers}
 }
 
-// WhenEmpty answers with answer once every other answer is used, in place
-// of failing.
+// WhenEmpty configures answer as the fallback response once every answer in s
+// has been consumed, instead of failing with [httpclient.ErrNotFaked], and
+// returns s for chaining.
 func (s *Sequence) WhenEmpty(answer Answer) *Sequence {
 	s.mu.Lock()
 	defer s.mu.Unlock()

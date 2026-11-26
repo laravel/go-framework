@@ -11,32 +11,34 @@ import (
 // its end.
 const outputLimit = 2000
 
-// A Result is what a finished process wrote, and how it exited.
+// Result holds the exit status and captured output of a completed process.
 type Result struct {
-	// Command is the command line that ran, as [Command.String] returns it.
+	// Command is the formatted command line returned by [Command.String].
 	Command string
-	// ExitCode is the exit code, or -1 when the process was killed by a
+	// ExitCode is the process exit code, or -1 if the process was killed by a
 	// signal or timed out.
 	ExitCode int
-	// Output is standard output. It's empty for a [Runner.Quietly] process.
+	// Output contains captured standard output. It is empty when [Runner.Quietly]
+	// is enabled.
 	Output string
-	// ErrorOutput is standard error. It's empty for a [Runner.Quietly]
-	// process.
+	// ErrorOutput contains captured standard error. It is empty when
+	// [Runner.Quietly] is enabled.
 	ErrorOutput string
 }
 
-// Successful reports whether the process exited with code 0.
+// Successful reports whether the process exited with status code 0.
 func (r *Result) Successful() bool {
 	return r.ExitCode == 0
 }
 
-// Failed reports whether the process exited with another code, or was
-// killed.
+// Failed reports whether the process exited with a non-zero status code or was
+// killed by a signal.
 func (r *Result) Failed() bool {
 	return !r.Successful()
 }
 
-// EnsureSuccessful returns an [*ExitError] unless the process succeeded.
+// EnsureSuccessful returns an [*ExitError] if the process failed, or nil if it
+// exited with status code 0.
 func (r *Result) EnsureSuccessful() error {
 	if r.Failed() {
 		return &ExitError{Result: r}
@@ -45,14 +47,15 @@ func (r *Result) EnsureSuccessful() error {
 	return nil
 }
 
-// An ExitError is the error of a process that failed, from
-// [Result.EnsureSuccessful] or a runner set to [Runner.EnsureSuccessful].
-// Its message names the command and its exit code, followed by the end of
-// its output.
+// ExitError is returned by [Result.EnsureSuccessful] or a runner configured
+// with [Runner.EnsureSuccessful] when a process fails or is terminated by a
+// signal. Its message includes the command, exit status, and the tail of its
+// output.
 type ExitError struct {
 	Result *Result
 }
 
+// Error formats the exit failure along with the tail of the process output.
 func (e *ExitError) Error() string {
 	if e.Result.ExitCode < 0 {
 		return fmt.Sprintf("process: `%s` was killed by a signal", e.Result.Command) + describe(e.Result)
@@ -61,20 +64,21 @@ func (e *ExitError) Error() string {
 	return fmt.Sprintf("process: `%s` failed with exit code %d", e.Result.Command, e.Result.ExitCode) + describe(e.Result)
 }
 
-// A TimeoutError is the error of a process that ran past its
-// [Runner.Timeout] or [Runner.IdleTimeout] and was killed. Its message
-// names the command and the limit, followed by the end of its output.
+// TimeoutError is returned when a process exceeds its [Runner.Timeout] or
+// [Runner.IdleTimeout] and is killed. Its message includes the command,
+// duration limit, and the tail of its output.
 type TimeoutError struct {
-	// Result holds what the process wrote before it was killed. Its
+	// Result holds any output captured before the process was killed. Its
 	// ExitCode is -1.
 	Result *Result
-	// Timeout is the limit that the process ran past.
+	// Timeout is the duration limit that elapsed.
 	Timeout time.Duration
-	// Idle reports whether the process went too long without output,
-	// rather than running too long.
+	// Idle reports whether the process exceeded [Runner.IdleTimeout] rather
+	// than [Runner.Timeout].
 	Idle bool
 }
 
+// Error formats the timeout failure along with the tail of the process output.
 func (e *TimeoutError) Error() string {
 	if e.Idle {
 		return fmt.Sprintf("process: `%s` wrote no output for %s and was killed", e.Result.Command, e.Timeout) + describe(e.Result)
@@ -83,22 +87,25 @@ func (e *TimeoutError) Error() string {
 	return fmt.Sprintf("process: `%s` ran past its timeout of %s and was killed", e.Result.Command, e.Timeout) + describe(e.Result)
 }
 
-// A StartError is the error of a process that couldn't start, such as a
-// program that isn't installed. It wraps the error from os/exec, so
-// errors.Is(err, exec.ErrNotFound) reports a missing program.
+// StartError is returned when a process cannot be started, such as when the
+// executable is missing. It wraps the underlying [os/exec] error, so
+// errors.Is(err, exec.ErrNotFound) detects a missing binary.
 type StartError struct {
-	// Command is the command line, as [Command.String] returns it.
+	// Command is the formatted command line returned by [Command.String].
 	Command string
-	// Dir is the directory the process was to start in.
+	// Dir is the working directory in which the process attempted to start.
 	Dir string
-	// Err is why it couldn't start.
+	// Err is the underlying error from starting the process.
 	Err error
 }
 
+// Error formats the startup failure with the command, working directory, and
+// underlying error.
 func (e *StartError) Error() string {
 	return fmt.Sprintf("process: can't start `%s` in %s: %v", e.Command, e.Dir, e.Err)
 }
 
+// Unwrap returns the underlying error that prevented the process from starting.
 func (e *StartError) Unwrap() error {
 	return e.Err
 }

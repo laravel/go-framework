@@ -5,32 +5,34 @@ import (
 	"time"
 )
 
-// Attempted is how one attempt of a job ended, as [Queue.Attempt] reports
-// it.
+// Attempted records the outcome of a single job attempt executed by
+// [Queue.Attempt] in tests.
 type Attempted struct {
-	// Outcome is Succeeded, Released, Deleted, MissingModels, or Failed.
+	// Outcome is one of [Succeeded], [Released], [Deleted], [MissingModels],
+	// or [Failed].
 	Outcome Outcome
-	// Delay is a release's delay.
+	// Delay is the release delay when Outcome is [Released].
 	Delay time.Duration
-	// Err is a failure's error.
+	// Err is the error returned by the job when Outcome is [Failed].
 	Err error
-	// Retryable reports whether the worker would retry the failure, when
-	// the job's options allow another try.
+	// Retryable reports whether a worker would retry this failure if the job's
+	// options allow another attempt.
 	Retryable bool
-	// Chained holds the jobs the attempt added to its chain, in the order
-	// they would run.
+	// Chained holds the jobs prepended or appended to the chain during the
+	// attempt, in execution order.
 	Chained []any
-	// AddedToBatch holds the jobs the attempt added to its batch.
+	// AddedToBatch holds the jobs added to the batch with
+	// [Attempt.AddToBatch] during the attempt.
 	AddedToBatch []any
-	// CancelledBatch reports whether the attempt cancelled its batch.
+	// CancelledBatch reports whether the attempt called [Attempt.CancelBatch].
 	CancelledBatch bool
 }
 
-// Attempt runs one attempt of job through its middleware, as a worker
-// would, for tests. It doesn't retry the job, run its Failed method, or
-// dispatch the jobs it chains. number sets [Attempt.Number], and a batch
-// other than "" makes it a job of that batch. queuetest.Attempt wraps it
-// with assertions.
+// Attempt runs a single attempt of job through its middleware for testing,
+// without retrying, calling Failed, or dispatching chained or batched jobs.
+// Pass number to set [Attempt.Number] (values below 1 default to 1), and pass
+// a non-empty batch to simulate running inside that batch. Tests typically
+// call queuetest.Attempt to assert on the returned [Attempted].
 func (q *Queue) Attempt(ctx context.Context, job any, number int, batch BatchID) Attempted {
 	e, options, err := q.encode(job)
 	if err != nil {

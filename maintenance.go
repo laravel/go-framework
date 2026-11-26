@@ -16,15 +16,14 @@ import (
 	"go.laravel.com/urls"
 )
 
-// IsDownForMaintenance reports whether the application that ctx carries is
-// down for maintenance, which the down command starts and the up command
-// ends:
+// IsDownForMaintenance reports whether the application attached to ctx is in
+// maintenance mode, started by the down command and ended by the up command:
 //
 //	if laravel.IsDownForMaintenance(ctx) {
-//		return nil // Try again once the application is back up.
+//		return nil
 //	}
 //
-// It panics when ctx doesn't carry the application.
+// It panics when ctx does not carry an application scope.
 func IsDownForMaintenance(ctx context.Context) bool {
 	_, err := os.Stat(maintenance.Path(config.From(ctx).App.StoragePath()))
 

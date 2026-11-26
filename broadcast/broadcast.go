@@ -1,9 +1,9 @@
-// Package broadcast sends an application's events to the browser over
-// WebSockets, so a page updates when an order ships or a teammate joins a
-// room.
+// Package broadcast sends application events to browsers over WebSockets so
+// pages update when an order ships or a teammate joins a room.
 //
-// An event broadcasts when it has a BroadcastOn method that names its
-// channels. Its JSON encoding is the payload that subscribers receive:
+// An event broadcasts when it implements [Event] by defining a BroadcastOn
+// method that returns its channels. Its JSON encoding is the payload that
+// subscribers receive:
 //
 //	type OrderShipped struct {
 //		OrderID        int64  `json:"order_id"`
@@ -20,14 +20,13 @@
 //
 //	err := event.Dispatch(r, OrderShipped{OrderID: 42, TrackingNumber: "TRACK-123"})
 //
-// [Send] broadcasts a message that isn't an event. A broadcast goes through
-// the application's queue: a job publishes it, and tries again when the
-// server is down. An event with a BroadcastNow method that returns true,
-// and [SendNow], publish before the call returns instead, and return the
-// server's error. [ToOthers] leaves
-// out the browser tab that sent the request.
-// The routing package's Channels decides who may subscribe to private and
-// presence channels.
+// Use [Send] to broadcast a message that is not an event. By default,
+// broadcasts run through the application's queue so a job publishes them and
+// retries if the server is unavailable. An event whose BroadcastNow method
+// returns true, or a call to [SendNow], publishes before returning and reports
+// any server error directly. Use [ToOthers] to exclude the browser tab that
+// sent the current request. Channel authorization for private and presence
+// channels is configured through the routing package's Channels method.
 package broadcast
 
 import (
@@ -46,61 +45,63 @@ import (
 	"go.laravel.com/internal/fake"
 )
 
-// A Channel is a channel to broadcast on. [Public], [Private], and
-// [Presence] make one from its name, which leaves out the private- or
-// presence- prefix, such as orders.42.
+// Channel identifies a WebSocket channel to broadcast on. Construct one with
+// [Public], [Private], or [Presence] using the base name without the private-
+// or presence- prefix, such as "orders.42".
 //
-// A name holds ASCII letters, digits, and _ - = @ , . ;, and the name with
-// its prefix may be up to 200 bytes. A broadcast to an invalid channel
-// fails.
+// Channel names may contain ASCII letters, digits, and _ - = @ , . ;, and the
+// full name including any prefix may be at most 200 bytes. Broadcasting to an
+// invalid channel returns an error.
 type Channel struct {
 	kind Kind
 	name string
 }
 
-// Kind says who may subscribe to a [Channel].
+// Kind identifies who may subscribe to a [Channel].
 type Kind int
 
 const (
-	// PublicChannel lets anyone subscribe.
+	// PublicChannel allows anyone to subscribe.
 	PublicChannel Kind = iota
-	// PrivateChannel lets only those subscribe whom the application
-	// authorizes.
+	// PrivateChannel allows only subscribers authorized by the application.
 	PrivateChannel
-	// PresenceChannel authorizes subscribers as PrivateChannel does, and
-	// tells each of them who else is subscribed.
+	// PresenceChannel authorizes subscribers like [PrivateChannel] and shares
+	// the list of active subscribers with each member.
 	PresenceChannel
 )
 
-// Public returns the channel name that anyone may subscribe to.
+// Public returns a public [Channel] that anyone may subscribe to.
 func Public(name string) Channel {
 	return Channel{PublicChannel, name}
 }
 
-// Private returns the private channel name, such as orders.42, whose
-// subscribers the application authorizes.
+// Private returns a private [Channel] whose subscribers the application
+// authorizes. Pass the base name without the "private-" prefix, such as
+// "orders.42".
 func Private(name string) Channel {
 	return Channel{PrivateChannel, name}
 }
 
-// Presence returns the presence channel name, such as teams.7, which
-// tells each authorized subscriber who else is subscribed.
+// Presence returns a presence [Channel] that authorizes subscribers and shares
+// active member information with them. Pass the base name without the
+// "presence-" prefix, such as "teams.7".
 func Presence(name string) Channel {
 	return Channel{PresenceChannel, name}
 }
 
-// Kind returns who may subscribe to the channel.
+// Kind returns the channel's visibility [Kind].
 func (c Channel) Kind() Kind {
 	return c.kind
 }
 
-// Name returns the channel's name, without its prefix.
+// Name returns the channel's base name without its "private-" or "presence-"
+// prefix.
 func (c Channel) Name() string {
 	return c.name
 }
 
-// String returns the name subscribers use, with its prefix, such as
-// private-orders.42.
+// String returns the full channel name that subscribers use, including its
+// "private-" or "presence-" prefix when present, such as "private-orders.42".
 func (c Channel) String() string {
 	switch c.kind {
 	case PrivateChannel:
@@ -112,14 +113,15 @@ func (c Channel) String() string {
 	return c.name
 }
 
-// MarshalText returns the channel's name with its prefix, as
-// [Channel.String] does, so a channel encodes as a JSON string.
+// MarshalText returns the full channel name with its prefix, matching
+// [Channel.String], so a channel encodes as a JSON string.
 func (c Channel) MarshalText() ([]byte, error) {
 	return []byte(c.String()), nil
 }
 
-// UnmarshalText reads a channel from its name with its prefix, such as
-// private-orders.42. It fails for a name that [Channel.Validate] rejects.
+// UnmarshalText parses a channel from its full name, including any "private-"
+// or "presence-" prefix. It returns an error if [Channel.Validate] rejects the
+// parsed channel.
 func (c *Channel) UnmarshalText(text []byte) error {
 	name := string(text)
 	if private, ok := strings.CutPrefix(name, "private-"); ok {
@@ -133,8 +135,9 @@ func (c *Channel) UnmarshalText(text []byte) error {
 	return c.Validate()
 }
 
-// Validate reports whether the channel's name is one that subscribers can
-// use.
+// Validate returns an error if the channel name is empty, exceeds 200 bytes
+// with its prefix, or contains characters other than ASCII letters, digits,
+// and _ - = @ , . ;.
 func (c Channel) Validate() error {
 	valid := c.name != "" && len(c.String()) <= 200 && !strings.ContainsFunc(c.name, func(r rune) bool {
 		return !isAlphanumeric(r) && !strings.ContainsRune("_-=@,.;", r)
@@ -150,49 +153,53 @@ func isAlphanumeric(r rune) bool {
 	return 'a' <= r && r <= 'z' || 'A' <= r && r <= 'Z' || '0' <= r && r <= '9'
 }
 
-// An Event is an event that broadcasts. BroadcastOn returns the channels to
-// publish it on, and an empty list skips the broadcast.
+// Event is an event that can be broadcast over WebSockets. BroadcastOn returns
+// the channels to publish on; returning an empty slice skips the broadcast.
 //
-// The event's JSON encoding is its payload, so json tags rename fields and
-// leave them out. An event may also have any of these methods:
+// By default, the event's JSON encoding is its payload, so struct json tags
+// rename or omit fields. An event may also define any of these optional
+// methods:
 //
-//	BroadcastAs() string   // the name subscribers listen for, instead of the type's name
-//	BroadcastWith() any    // the payload, instead of the event itself
-//	BroadcastWhen() bool   // false skips this broadcast
-//	BroadcastVia() string  // the connection to publish through, instead of the default
-//	BroadcastNow() bool    // true publishes at once, without the queue
-//	BroadcastQueue() (connection, queue string) // where its job goes, or "" for the default
-//	BroadcastProps() any   // new values for the Inertia live props that listen for it, by prop path
+//	BroadcastAs() string                        // event name subscribers listen for instead of the type name
+//	BroadcastWith() any                         // custom payload instead of the event itself
+//	BroadcastWhen() bool                        // returns false to skip the broadcast
+//	BroadcastVia() string                       // connection name instead of the default
+//	BroadcastNow() bool                         // returns true to publish immediately without the queue
+//	BroadcastQueue() (connection, queue string) // queue connection and queue name, or "" for defaults
+//	BroadcastProps() any                        // updated values for Inertia live props, keyed by prop path
 //
-// The payload must encode as a JSON object, which every subscriber
-// receives, so it should hold only what each of them may see. The values
-// that BroadcastProps returns travel in the payload under __inertia, as
-// {"__inertia":{"props":{...}}}, so a payload with an __inertia field
-// fails to broadcast, and an empty object adds nothing.
+// The payload must encode as a JSON object. Every subscriber on the channel
+// receives the payload, so include only data that all subscribers may see.
+// Values returned by BroadcastProps are merged into the payload under the
+// "__inertia" key as {"__inertia":{"props":{...}}}. Returning a payload that
+// already contains an "__inertia" key causes broadcasting to return an error,
+// while an empty props object adds nothing.
 type Event interface {
 	BroadcastOn() []Channel
 }
 
-// A Message is one broadcast on its way to subscribers, which a
-// [Connection] publishes. It encodes as JSON, without its Event, so a
-// connection may store it and publish it later.
+// Message is a prepared broadcast ready for a [Connection] to publish. It
+// encodes as JSON without its Event field so a connection or queue job can
+// store and publish it later.
 type Message struct {
-	// Event is the event that broadcast, or nil for a message that
-	// [Broadcaster.Send] sent, or one decoded from JSON.
+	// Event is the original event, or nil for messages sent with
+	// [Broadcaster.Send] or decoded from JSON.
 	Event any `json:"-"`
 	// Name is the event name that subscribers listen for.
 	Name string `json:"name"`
-	// Channels are the channels to publish on.
+	// Channels lists the channels to publish on.
 	Channels []Channel `json:"channels"`
-	// Data is the payload, a JSON object.
+	// Data holds the encoded JSON object payload.
 	Data jsontext.Value `json:"data"`
-	// Socket is the socket to leave out, such as 123.456, or "".
+	// Socket is the socket ID to exclude from delivery, such as "123.456", or
+	// empty to deliver to all subscribers.
 	Socket string `json:"socket,omitzero"`
-	// Connection names the connection the message publishes through.
+	// Connection names the broadcasting connection that publishes the message.
 	Connection string `json:"connection"`
 }
 
-// Payload returns the message's payload, decoded.
+// Payload decodes and returns the message's JSON payload as a map. It returns
+// nil if Data cannot be unmarshaled into a map.
 func (m Message) Payload() map[string]any {
 	var payload map[string]any
 	_ = json.Unmarshal(m.Data, &payload)
@@ -200,39 +207,43 @@ func (m Message) Payload() map[string]any {
 	return payload
 }
 
-// A QueuedMessage is a message on its way to the queue, and where the job
-// that publishes it goes.
+// QueuedMessage pairs a [Message] with the queue connection and queue name
+// that should deliver it.
 type QueuedMessage struct {
 	Message
-	// QueueConnection and Queue are where the job goes. Empty means the
-	// queue's default connection, and that connection's default queue.
+	// QueueConnection names the queue connection. An empty string uses the
+	// default queue connection.
 	QueueConnection string
-	Queue           string
+	// Queue names the queue on that connection. An empty string uses the
+	// connection's default queue.
+	Queue string
 }
 
-// QueueFunc pushes a job to the queue that publishes the message with
-// [Broadcaster.Publish], as the broadcaster's Enqueue option does.
+// QueueFunc pushes a job onto the queue to publish a message with
+// [Broadcaster.Publish]. Pass one in [Options.Enqueue].
 type QueueFunc func(ctx context.Context, message QueuedMessage) error
 
-// A QueueRecorder is a fake connection that records queued messages in
-// place of queueing them, as package broadcasttest's does. Inside a
-// transaction, the broadcaster records a message once the transaction
-// commits, as it would queue it.
+// QueueRecorder is an optional interface implemented by fake connections that
+// record queued messages instead of pushing them to a queue, such as the fake
+// in package broadcasttest. Inside a database transaction, the broadcaster
+// records the message after the transaction commits.
 type QueueRecorder interface {
 	RecordQueued(ctx context.Context, message QueuedMessage) error
 }
 
-// A Connection publishes messages: [Reverb], [Log], [Discard], or a test's
-// fake, such as the one package broadcasttest provides.
+// Connection publishes broadcast messages to a backend such as [Reverb],
+// [Log], [Discard], or a test fake.
 type Connection interface {
 	Publish(ctx context.Context, message Message) error
 }
 
-// A Broadcaster publishes events and messages through its connections. The
-// laravel package builds the application's from config.Broadcasting. Each
-// of its methods that chooses returns a copy and leaves the one it's called
-// on as it was, so one broadcaster can be shared freely, and its methods are
-// safe for concurrent use.
+// Broadcaster publishes events and messages through configured connections.
+// The laravel package constructs the application's broadcaster from
+// config.Broadcasting.
+//
+// Builder methods such as [Broadcaster.Via], [Broadcaster.OnConnection], and
+// [Broadcaster.OnQueue] return a modified copy without changing the receiver,
+// so a broadcaster can be shared safely across goroutines.
 type Broadcaster struct {
 	// app is nil in a broadcaster that [Via], [OnConnection], or [OnQueue]
 	// started, until a ctx gives it the application's.
@@ -249,41 +260,41 @@ type app struct {
 	fake    fake.Slot[Connection]
 }
 
-// Options configure the broadcaster that [New] returns.
+// Options configures the [Broadcaster] returned by [New].
 type Options struct {
-	// Default names the connection that broadcasts publish through, unless
-	// an event's BroadcastVia or [Broadcaster.Via] names another.
+	// Default names the connection used when neither an event's BroadcastVia
+	// method nor [Broadcaster.Via] selects one.
 	Default string
-	// Connections are the connections, by name.
+	// Connections maps connection names to their [Connection] implementations.
 	Connections map[string]Connection
-	// Enqueue pushes queued broadcasts to the queue. laravel.New sets it.
-	// Nil publishes every broadcast at once.
+	// Enqueue pushes queued broadcasts onto the queue. Nil publishes every
+	// broadcast immediately.
 	Enqueue QueueFunc
-	// QueueConnection and Queue are where queued broadcasts go, unless an
-	// event's BroadcastQueue or [Broadcaster.OnQueue] names another:
-	// BROADCAST_QUEUE_CONNECTION and BROADCAST_QUEUE. Empty means the
-	// queue's defaults.
+	// QueueConnection names the default queue connection for queued broadcasts
+	// (BROADCAST_QUEUE_CONNECTION). An empty string uses the queue's default.
 	QueueConnection string
-	Queue           string
+	// Queue names the default queue for queued broadcasts (BROADCAST_QUEUE).
+	// An empty string uses the queue connection's default.
+	Queue string
 }
 
-// New returns a broadcaster that publishes through options.Connections.
+// New returns a [Broadcaster] configured with options.
 func New(options Options) *Broadcaster {
 	return &Broadcaster{app: &app{options: options}}
 }
 
-// Fake makes conn publish every broadcast in place of its connection, from
-// now on, as a test's fake does. A fake that is a [QueueRecorder] records
-// queued broadcasts in place of queueing them. Subscriptions are still
-// authorized with the connection's credentials. It reports false, and
-// changes nothing, when the broadcaster has a fake already.
-// broadcasttest.New calls it.
+// Fake replaces the active connection with conn for all subsequent broadcasts.
+// If conn implements [QueueRecorder], queued broadcasts are recorded instead
+// of enqueued. Channel subscription authorization still uses the configured
+// connection's credentials.
+//
+// Fake returns false without making changes if a fake is already installed.
 func (b *Broadcaster) Fake(conn Connection) bool {
 	return b.app.fake.Set(conn)
 }
 
-// Via returns a broadcaster that publishes through the connection named
-// name, as an event's BroadcastVia method does.
+// Via returns a copy of b that publishes through the connection named name,
+// overriding the default connection unless an event defines BroadcastVia.
 func (b *Broadcaster) Via(name string) *Broadcaster {
 	other := *b
 	other.via = name
@@ -291,8 +302,8 @@ func (b *Broadcaster) Via(name string) *Broadcaster {
 	return &other
 }
 
-// OnConnection returns a broadcaster that queues broadcasts on the queue
-// connection named name, unless an event's BroadcastQueue names another.
+// OnConnection returns a copy of b that queues broadcasts on the queue
+// connection named name, unless an event's BroadcastQueue specifies another.
 func (b *Broadcaster) OnConnection(name string) *Broadcaster {
 	other := *b
 	other.queueConnection = name
@@ -300,8 +311,8 @@ func (b *Broadcaster) OnConnection(name string) *Broadcaster {
 	return &other
 }
 
-// OnQueue returns a broadcaster that queues broadcasts on the queue named
-// name, unless an event's BroadcastQueue names another.
+// OnQueue returns a copy of b that queues broadcasts on the queue named name,
+// unless an event's BroadcastQueue specifies another.
 func (b *Broadcaster) OnQueue(name string) *Broadcaster {
 	other := *b
 	other.queue = name
@@ -335,12 +346,14 @@ func (b *Broadcaster) queued(message Message) QueuedMessage {
 	}
 }
 
-// Event queues event's broadcast, or publishes it at once when its
-// BroadcastNow method returns true. It broadcasts nothing when its
-// BroadcastWhen method returns false or it has no channels. It fails when a
-// channel, the event's name, the payload, the socket to leave out, or the
-// connection is invalid, and when the job can't be queued or the
-// connection fails to publish.
+// Event queues event for broadcasting, or publishes it immediately when its
+// BroadcastNow method returns true. It does nothing when BroadcastWhen returns
+// false or BroadcastOn returns no channels.
+//
+// Event returns an error if any channel, the event name, the payload, the
+// excluded socket ID, or the connection name is invalid, or if queueing or
+// publishing fails. If b was created with [Via], [OnConnection], or [OnQueue],
+// Event panics when ctx does not carry an application scope.
 func (b *Broadcaster) Event(ctx context.Context, event Event) error {
 	b = b.bind(ctx, "broadcast.Broadcaster.Event")
 	if conditional, ok := event.(interface{ BroadcastWhen() bool }); ok && !conditional.BroadcastWhen() {
@@ -382,13 +395,16 @@ func (b *Broadcaster) Event(ctx context.Context, event Event) error {
 	return b.enqueue(ctx, queued)
 }
 
-// Send queues a message that isn't an event, such as an export's progress,
-// on channel. Subscribers listen for name and receive payload, which must
-// encode as a JSON object:
+// Send queues a standalone message on channel without defining an [Event] type.
+// Subscribers listen for name and receive payload, which must encode as a JSON
+// object:
 //
 //	err := broadcaster.Send(ctx, broadcast.Private("exports.42"), "export.progress", map[string]any{"percent": 75})
 //
-// It fails as [Broadcaster.Event] does.
+// Send returns an error if the channel, name, payload, excluded socket ID, or
+// connection is invalid, or if queueing fails. If b was created with [Via],
+// [OnConnection], or [OnQueue], Send panics when ctx does not carry an
+// application scope.
 func (b *Broadcaster) Send(ctx context.Context, channel Channel, name string, payload any) error {
 	b = b.bind(ctx, "broadcast.Broadcaster.Send")
 	message, err := b.message(ctx, b.connectionName(), nil, name, []Channel{channel}, payload, nil)
@@ -399,8 +415,11 @@ func (b *Broadcaster) Send(ctx context.Context, channel Channel, name string, pa
 	return b.enqueue(ctx, b.queued(message))
 }
 
-// SendNow publishes a message as [Broadcaster.Send] does, but at once,
-// without the queue, and returns the connection's error.
+// SendNow publishes a standalone message on channel immediately without using
+// the queue, returning any validation or connection error directly.
+//
+// If b was created with [Via], [OnConnection], or [OnQueue], SendNow panics
+// when ctx does not carry an application scope.
 func (b *Broadcaster) SendNow(ctx context.Context, channel Channel, name string, payload any) error {
 	b = b.bind(ctx, "broadcast.Broadcaster.SendNow")
 	message, err := b.message(ctx, b.connectionName(), nil, name, []Channel{channel}, payload, nil)
@@ -411,8 +430,13 @@ func (b *Broadcaster) SendNow(ctx context.Context, channel Channel, name string,
 	return b.Publish(ctx, message)
 }
 
-// Publish publishes a message through the connection it names, at once, as
-// the job of a queued broadcast does. Event and Send prepare the messages.
+// Publish sends a prepared [Message] immediately through the connection named
+// by message.Connection. Queued broadcast jobs call Publish to deliver
+// messages prepared by [Broadcaster.Event] or [Broadcaster.Send].
+//
+// Publish returns an error if the connection does not exist or refuses the
+// message. If b was created with [Via], [OnConnection], or [OnQueue], Publish
+// panics when ctx does not carry an application scope.
 func (b *Broadcaster) Publish(ctx context.Context, message Message) error {
 	b = b.bind(ctx, "broadcast.Broadcaster.Publish")
 	conn, err := b.connection(message.Connection)
@@ -490,9 +514,10 @@ func (b *Broadcaster) connection(name string) (Connection, error) {
 	return conn, nil
 }
 
-// EventName returns the name that subscribers listen for event as: what
-// its BroadcastAs method returns, or else its type's name, without its
-// package, as in OrderShipped.
+// EventName returns the name that subscribers listen for when event is
+// broadcast. If event defines a BroadcastAs() string method, EventName returns
+// its result; otherwise it returns the event's unqualified Go type name, such
+// as "OrderShipped".
 func EventName(event Event) string {
 	if named, ok := event.(interface{ BroadcastAs() string }); ok {
 		return named.BroadcastAs()
@@ -565,27 +590,33 @@ func validateName(name string) error {
 	return nil
 }
 
-// A Member is who a presence channel's subscriber is: an ID, and the
-// information that the channel's other subscribers see. Take both from the
-// authenticated user, never from the request's input.
+// Member describes a subscriber on a presence channel. Populate both fields
+// from the authenticated user rather than untrusted request input.
 type Member struct {
-	ID   string
+	// ID uniquely identifies the subscriber on the channel.
+	ID string
+	// Info holds JSON-serializable metadata visible to other subscribers on
+	// the channel.
 	Info any
 }
 
-// A Grant lets one socket subscribe to a private or presence channel. It's
-// the JSON body that answers the client's authorization request.
+// Grant authorizes one WebSocket connection to subscribe to a private or
+// presence channel. It encodes directly as the JSON response body for channel
+// authorization requests.
 type Grant struct {
-	Auth        string `json:"auth"`
+	// Auth is the signed authorization token for the socket and channel.
+	Auth string `json:"auth"`
+	// ChannelData is the JSON-encoded member payload for presence channels.
 	ChannelData string `json:"channel_data,omitzero"`
 }
 
-// Authorize returns the grant that lets socket subscribe to channel, which
-// must be private or presence, signed with the connection's credentials. A
-// presence channel's grant carries member, which must have an ID.
+// Authorize signs a [Grant] allowing socket to subscribe to a private or
+// presence channel. For a presence channel, member must be non-nil with a
+// non-empty ID.
 //
-// Only a [Reverb] connection signs grants, so for another connection the
-// error responds with a 403.
+// Authorize returns an error if socket is invalid, the connection is missing,
+// member data cannot encode as JSON, or the active connection is not a
+// [Reverb] connection (in which case the error carries HTTP status 403).
 func (b *Broadcaster) Authorize(socket string, channel Channel, member *Member) (Grant, error) {
 	if err := ValidateSocket(socket); err != nil {
 		return Grant{}, err

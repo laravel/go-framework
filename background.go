@@ -12,39 +12,37 @@ import (
 	"go.laravel.com/web"
 )
 
-// Background runs work in a goroutine of its own and returns at once, for
-// work that nobody needs to wait for, such as telling a webhook that a
-// command finished. ctx is the context of the code that starts the work,
-// such as the one a command or a job received. Handlers use
-// [web.Request.Background]:
+// Background runs work in a separate goroutine and returns immediately, for
+// non-critical tasks that do not need to finish before the caller returns,
+// such as notifying a webhook after a command completes. Pass the scoped
+// context from a command, job, or listener; HTTP handlers should call
+// [web.Request.Background] instead:
 //
 //	laravel.Background(ctx, func(ctx context.Context) error {
 //		return webhooks.PostPublished(ctx, post.ID)
 //	})
 //
-// In a transaction, the work starts once the outermost transaction
-// commits, so it reads what the transaction wrote, and a rollback discards
-// it. The work's context keeps ctx's values, but not its cancellation or
-// its transaction, so the work carries on after the code that started it
-// returns. The application logs the work's error, and recovers and logs a
-// panic.
+// When called inside a database transaction, Background waits until the
+// outermost transaction commits so work can read committed rows, and discards
+// work if the transaction rolls back. The goroutine's context preserves
+// values from ctx while dropping its cancellation and transaction. Laravel
+// logs any error returned by work and recovers and logs panics.
 //
-// The serve command waits for background work when it stops, and every
-// command waits for it once it returns, both up to SERVER_SHUTDOWN_TIMEOUT.
-// Work still running at that deadline has its context canceled with
-// [web.ErrShutdown]. Background work isn't a queue: nothing retries it, and
-// a crash loses it. Background panics when ctx doesn't carry the
-// application, such as context.Background().
+// The serve command and every CLI command wait for in-flight background work
+// up to SERVER_SHUTDOWN_TIMEOUT before exiting, canceling any remaining work
+// with [web.ErrShutdown]. Background work is not durable: Laravel does not
+// retry failures, and a process crash loses in-flight tasks. Background panics
+// when ctx does not carry an application scope, such as [context.Background].
 func Background(ctx context.Context, work func(ctx context.Context) error) {
 	scope.Get[interface {
 		Background(ctx context.Context, work func(ctx context.Context) error)
 	}](ctx, "laravel.Background").Background(ctx, work)
 }
 
-// WaitBackground waits until no background work is running, or until ctx
-// ends, and returns ctx's error then. The serve command and every command
-// already wait, so only a main of your own that starts background work
-// outside them needs it. laraveltest waits after each request.
+// WaitBackground blocks until all background work completes or ctx is
+// canceled, returning ctx.Err() if ctx ends first. The serve command, CLI
+// commands, and laraveltest already wait automatically, so call WaitBackground
+// only from a custom main function that starts background work directly.
 func (a *App) WaitBackground(ctx context.Context) error {
 	return a.background.wait(ctx)
 }

@@ -7,28 +7,32 @@ import (
 	"go.laravel.com/process"
 )
 
-// An Answer is how a fake answers a process: a [Result], a [Sequence],
-// [TimedOut], [FailedToStart], or an [AnswerFunc].
+// Answer produces a fake process result or error for a [process.Command].
+// Build one with [Result], [NewSequence], [TimedOut], [FailedToStart], or
+// [AnswerFunc].
 type Answer interface {
 	answer(cmd *process.Command) (*process.Result, error)
 }
 
-// A Result is a faked process's result: what it writes, and its exit code.
-// The zero Result succeeds with no output. A non-zero ExitCode makes the
-// run's result failed, as a real process's would.
+// Result is a scripted process outcome. The zero value succeeds with exit code
+// 0 and empty output. Setting a non-zero ExitCode marks the returned
+// [process.Result] as failed.
 type Result struct {
-	Output      string
+	// Output is the text written to standard output.
+	Output string
+	// ErrorOutput is the text written to standard error.
 	ErrorOutput string
-	ExitCode    int
+	// ExitCode is the process exit status code.
+	ExitCode int
 }
 
 func (r Result) answer(cmd *process.Command) (*process.Result, error) {
 	return &process.Result{Command: cmd.String(), ExitCode: r.ExitCode, Output: r.Output, ErrorOutput: r.ErrorOutput}, nil
 }
 
-// TimedOut returns an answer that runs past the process's timeout, after
-// writing result's output. The run fails with a [*process.TimeoutError]
-// whose Result holds that output.
+// TimedOut returns an [Answer] that simulates a process exceeding its timeout
+// after producing result's output. The run fails with [*process.TimeoutError],
+// whose Result contains that output.
 func TimedOut(result Result) Answer {
 	return timedOut{result}
 }
@@ -48,9 +52,9 @@ func (a timedOut) answer(cmd *process.Command) (*process.Result, error) {
 	return nil, &process.TimeoutError{Result: res, Timeout: timeout, Idle: idle}
 }
 
-// FailedToStart returns an answer that can't start, as a program that
-// isn't installed can't. The run fails with a [*process.StartError] that
-// wraps err, such as exec.ErrNotFound.
+// FailedToStart returns an [Answer] that simulates a command that cannot
+// start, such as a missing executable. The run fails with [*process.StartError]
+// wrapping err (for example, exec.ErrNotFound).
 func FailedToStart(err error) Answer {
 	return failedToStart{err}
 }
@@ -63,8 +67,8 @@ func (a failedToStart) answer(cmd *process.Command) (*process.Result, error) {
 	return nil, &process.StartError{Command: cmd.String(), Dir: cmd.Dir, Err: a.err}
 }
 
-// AnswerFunc answers each process with the answer it returns, for when the
-// answer depends on the command:
+// AnswerFunc adapts a function to an [Answer] when the fake result depends on
+// the [process.Command] being run:
 //
 //	processtest.AnswerFunc(func(cmd *process.Command) processtest.Answer {
 //		return processtest.Result{Output: fmt.Sprintf("%d\n", strings.Count(cmd.Input, "\n"))}
@@ -75,26 +79,32 @@ func (f AnswerFunc) answer(cmd *process.Command) (*process.Result, error) {
 	return f(cmd).answer(cmd)
 }
 
-// A Sequence answers each run with the next of its answers.
+// Sequence answers successive matching commands with each [Answer] in order.
+// Create one with [NewSequence]. Sequence is safe for concurrent use.
 type Sequence struct {
 	mu        sync.Mutex
 	answers   []Answer
 	whenEmpty Answer
 }
 
-// NewSequence returns a sequence of these answers, such as one that times
-// out and then succeeds:
+// NewSequence returns a [Sequence] that serves answers in order, such as
+// timing out once before succeeding:
 //
-//	processtest.NewSequence(processtest.TimedOut(processtest.Result{}), processtest.Result{Output: "Synced\n"})
+//	processtest.NewSequence(
+//		processtest.TimedOut(processtest.Result{}),
+//		processtest.Result{Output: "Synced\n"},
+//	)
 //
-// Once it runs out, its runs fail with [process.ErrNotFaked], unless it
-// has an answer for [Sequence.WhenEmpty].
+// Once all answers are consumed, further commands fail with
+// [process.ErrNotFaked] unless a fallback is configured with
+// [Sequence.WhenEmpty].
 func NewSequence(answers ...Answer) *Sequence {
 	return &Sequence{answers: answers}
 }
 
-// WhenEmpty answers with answer once every other answer is used, in place
-// of failing.
+// WhenEmpty configures answer as the fallback result once every answer in s
+// has been consumed, instead of failing with [process.ErrNotFaked], and
+// returns s for chaining.
 func (s *Sequence) WhenEmpty(answer Answer) *Sequence {
 	s.mu.Lock()
 	defer s.mu.Unlock()

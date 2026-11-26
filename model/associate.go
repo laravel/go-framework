@@ -6,22 +6,20 @@ import (
 	"strings"
 )
 
-// Associate sets m's belongs_to relationship to parent, a model or a
-// pointer to one: m's foreign key takes the parent's key, and the
-// relationship's field holds a copy of the parent, so it reads without a
-// query:
+// Associate sets m's belongs_to or morph_to foreign key (and morph type for
+// morph_to) from parent and stores a copy of parent in m's relationship field
+// without writing to the database:
 //
 //	model.Associate(&post, "user", &user)
 //	err := model.Create(ctx, &post)
 //
-// Through a morph_to relationship, parent is any model that implements the
-// relationship's interface, and Associate sets the type column to its
-// morph name and the key column to its key:
+// For a morph_to relationship, pass any model (value or pointer) whose pointer
+// implements the relationship interface:
 //
 //	model.Associate(&comment, "commentable", &video)
 //
-// It doesn't save m. It panics when the relationship isn't belongs_to or
-// morph_to, or when parent isn't one of the relationship's models.
+// Associate panics if relation is not a belongs_to or morph_to relationship on
+// T, or if parent is not a matching model type.
 func Associate[T any](m *T, relation string, parent any) {
 	s, r := parentOf[T](relation, "Associate")
 	if r.kind == morphTo {
@@ -55,10 +53,9 @@ func Associate[T any](m *T, relation string, parent any) {
 	v.FieldByIndex(r.index).Set(copied)
 }
 
-// Associated reports whether m's belongs_to or morph_to relationship has a
-// parent: whether its foreign key, or a morph_to relationship's key
-// column, holds a value other than zero or NULL. It panics when the
-// relationship is of another kind.
+// Associated reports whether m's belongs_to or morph_to relationship currently
+// has a non-zero, non-NULL foreign key value. Associated panics if relation is
+// not a belongs_to or morph_to relationship on T.
 func Associated[T any](m *T, relation string) bool {
 	s, r := parentOf[T](relation, "Associated")
 	var column field
@@ -72,18 +69,15 @@ func Associated[T any](m *T, relation string) bool {
 	return ok && !reflect.ValueOf(key).IsZero()
 }
 
-// Relate sets related's foreign key to m's key, through m's has_one,
-// has_many, morph_one, or morph_many relationship, without saving related,
-// as [CreateRelated] does before it inserts. Through a morph_one or
-// morph_many relationship, it sets related's type column to m's morph name
-// too:
+// Relate sets related's foreign key (and morph type for morph_one or
+// morph_many) from m's local key in memory without saving related:
 //
 //	err := model.Relate(&post, "comments", &comment)
 //
-// A relationship through a join table links the models with a join row,
-// not a column of related, so Relate changes nothing. It returns an error
-// when m's key is null. It panics when the relationship is belongs_to or
-// morph_to, or doesn't read R models.
+// For join-table relationships (belongs_to_many, morph_to_many, and
+// morphed_by_many), Relate is a no-op because the link lives in the join
+// table. Relate returns an error if m's local key is NULL, and panics if
+// relation is belongs_to, morph_to, read-only, or does not hold type R.
 func Relate[T, R any](m *T, relation string, related *R) error {
 	s := writeSchema[T]("Relate")
 	r := s.relation(relation)

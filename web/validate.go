@@ -11,10 +11,10 @@ import (
 	"go.laravel.com/validation"
 )
 
-// Validate binds the request's input into the struct that dst points to, as
-// [Request.Bind] does, and checks it against the struct's rules. The struct
-// declares its rules with a Rules method, and may name its fields in
-// messages with Labels and replace messages with Messages:
+// Validate binds request input into the struct pointed to by dst (as
+// [Request.Bind] does) and validates it against the struct's rules. Define
+// rules via a Rules method, optional field display names via Labels, and
+// custom error messages via Messages:
 //
 //	func (StorePost) Rules() validation.Rules {
 //		return validation.Rules{
@@ -27,18 +27,17 @@ import (
 //		return web.Fail(err)
 //	}
 //
-// A struct with an Authorize method decides who may submit it. Validate
-// calls it first, and returns its error without binding the input, such as
-// package auth's error for a guest:
+// If the struct implements Authorize(r *web.Request) error, Validate calls it
+// first and returns any authorization error without binding input:
 //
 //	func (UpdatePassword) Authorize(r *web.Request) error {
 //		return auth.Authenticated(r)
 //	}
 //
-// Rules that depend on the request, such as on the logged-in user or a
-// feature flag, come from a Rules method that takes the request. Validate
-// calls it once the input is bound, so it can read the struct's fields too,
-// and returns its error without validating:
+// If rules depend on the request or bound fields (such as the signed-in user
+// or a feature flag), implement Rules(r *web.Request) (validation.Rules, error).
+// Validate calls it after binding input and returns its error without running
+// validation:
 //
 //	func (form StoreMonitor) Rules(r *web.Request) (validation.Rules, error) {
 //		target := rule.Regex(`^[A-Za-z0-9.-]+$`)
@@ -49,24 +48,25 @@ import (
 //		return validation.Rules{"target": {rule.Required, target}}, nil
 //	}
 //
-// Input that fails is an [InputError]: pass it to [Fail], and a form goes
-// back to its page with the errors, while a request that expects JSON gets
-// a 422.
+// Validation failures return an [*InputError]. Passed to [Fail], browser forms
+// redirect back with flashed errors and old input, while JSON requests receive
+// a 422 Unprocessable Entity response.
 //
-// A value that doesn't fit its field's type fails the rule the type stands
-// for, and the field's other rules don't run: string for a string, integer
-// for an integer type, or min for a negative number in an unsigned one,
-// numeric for a float, boolean for a bool, array for a struct or a map,
-// list for a slice, file for an upload, and invalid for a type with an
-// UnmarshalText method, such as time.Time.
+// Values that do not fit their target field type fail the corresponding type
+// rule and skip remaining rules on that field: string, integer (or min for
+// negative values in unsigned types), numeric for floats, boolean, array for
+// structs and maps, list for slices, file for uploads, and invalid for
+// [encoding.TextUnmarshaler] types such as [time.Time].
 //
-// Validate panics when a rule names a field the struct doesn't have.
+// Validate panics if dst is not a non-nil pointer or if a rule names a field
+// that the struct does not declare.
 func (r *Request) Validate(dst any) error {
 	return r.ValidateIn("", dst)
 }
 
-// ValidateIn is [Request.Validate] for one of several forms on a page. Its
-// errors go in the named bag, so each form shows only its own.
+// ValidateIn works like [Request.Validate] and stores validation errors under
+// the named error bag so multiple forms on one page display their own errors
+// independently.
 func (r *Request) ValidateIn(bag string, dst any) error {
 	if form, ok := dst.(interface{ Authorize(r *Request) error }); ok {
 		if err := form.Authorize(r); err != nil {
@@ -93,20 +93,20 @@ func (r *Request) ValidateIn(bag string, dst any) error {
 	})
 }
 
-// ValidateLenient is [Request.Validate] for input that is better dropped
-// than refused, such as a list page's filters from a bookmarked URL. Each
-// field whose value fails its rules or doesn't fit its type is left at its
-// zero value, and the rest are bound:
+// ValidateLenient binds and validates request input like [Request.Validate],
+// resetting any invalid top-level field to its zero value instead of returning
+// an [*InputError]. Use it for optional input such as list filters from a
+// bookmarked URL:
 //
 //	var filters IssueFilters
 //	if err := r.ValidateLenient(&filters); err != nil {
 //		return web.Fail(err)
 //	}
 //
-// A field fails as a whole, so one bad item empties a list, and a
-// [validation.Sometimes] that fails is left out. The error is only one that
-// stopped validation, such as a rule's failed query, or a body that doesn't
-// parse.
+// A failing top-level field is zeroed as a whole (so one invalid element
+// clears a slice, and a failing [validation.Sometimes] field is omitted).
+// ValidateLenient returns only non-validation errors, such as a malformed body
+// or a database error from a validation rule.
 func (r *Request) ValidateLenient(dst any) error {
 	err := r.Validate(dst)
 	var invalid *InputError
@@ -151,15 +151,15 @@ func structField(target reflect.Value, name string) (reflect.Value, bool) {
 	return reflect.Value{}, false
 }
 
-// Invalid returns the response for input that fails a check of the
-// handler's own, such as a date that can't be in the past. It answers as a
-// failed validation does, with the message as the field's error:
+// Invalid returns a failed [*Response] attaching message as a validation error
+// on field, matching the response produced by a failed [Request.Validate]:
 //
 //	if startsOn.Before(today) {
 //		return web.Invalid("starts_on", "The arrival date can't be in the past.")
 //	}
 //
-// For several fields, or a form's named bag, fail with an [InputError].
+// To report errors on multiple fields or in a named error bag, call [Fail]
+// with an [*InputError].
 func Invalid(field, message string) *Response {
 	return Fail(&InputError{Fields: validation.Errors{{Field: field, Messages: []string{message}}}})
 }

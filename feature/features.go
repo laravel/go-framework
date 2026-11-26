@@ -12,16 +12,15 @@ import (
 	"go.laravel.com/internal/scope"
 )
 
-// Features is an application's features: the store that keeps their
-// values, the flags it defines, and its fakes. laravel.New builds it from
-// the application's options.
+// Features holds an application's feature [Store], registered [Flag]
+// definitions, and test fakes. laravel.New constructs it from the application's
+// options.
 //
-// The context of each request, job attempt, command run, and test carries
-// a [Features.Fresh] copy, which remembers every value it reads or
-// decides, so each check of a feature for one scope sees the same value and
-// reads the store once. The package's functions, such as [Active] and
-// [For], check the features of the context they're given. Its methods are
-// safe for concurrent use.
+// Each request, job attempt, command run, and test receives a [Features.Fresh]
+// instance on its context. That instance caches resolved values in memory so
+// repeated checks for the same feature and scope return a consistent value and
+// read the store only once. Package functions such as [Active] and [For] read
+// from the Features carried by ctx. All methods are safe for concurrent use.
 type Features struct {
 	shared *shared
 	memo   *memo
@@ -38,9 +37,9 @@ type shared struct {
 	fakes map[string]any
 }
 
-// New returns features that keep their values in store, for the flags the
-// application defines. It fails when two flags share a name, or a flag has
-// none. laravel.New builds the application's features from its options.
+// New constructs a [Features] manager backed by store for the given flags. It
+// returns an error if any flag has an empty name or if two flags share the same
+// name. laravel.New calls New automatically from the application's options.
 func New(store Store, flags ...Definition) (*Features, error) {
 	s := &shared{store: store, flags: map[string]Definition{}, fakes: map[string]any{}}
 	var errs []error
@@ -61,14 +60,15 @@ func New(store Store, flags ...Definition) (*Features, error) {
 	return &Features{shared: s, memo: &memo{}}, errors.Join(errs...)
 }
 
-// Fresh returns features that share f's store, flags, and fakes, and
-// remember values of their own. The framework gives each request, job
-// attempt, command, and test context fresh features.
+// Fresh returns a [Features] instance that shares f's store, flag definitions,
+// and fakes while starting with an empty per-unit-of-work cache. The framework
+// attaches a fresh instance to every request, job attempt, command, and test
+// context.
 func (f *Features) Fresh() *Features {
 	return &Features{shared: f.shared, memo: &memo{}}
 }
 
-// Store returns the store the features keep their values in.
+// Store returns the underlying [Store] that persists feature values.
 func (f *Features) Store() Store {
 	return f.shared.store
 }
@@ -85,14 +85,15 @@ func from(ctx context.Context, function string) *Features {
 	return scope.Get[application](ctx, function).Features()
 }
 
-// Defined returns every feature the application defines, in name order.
+// Defined returns every feature registered on the application in ctx, sorted by
+// name. It panics if ctx does not carry an application scope.
 func Defined(ctx context.Context) []Definition {
 	return slices.Clone(from(ctx, "feature.Defined").shared.defined)
 }
 
-// Find returns the feature named name, and reports false when the
-// application defines none, for code that receives a feature's name as
-// text, such as an admin page.
+// Find looks up a registered feature by name and reports whether it exists. Use
+// it when handling dynamic feature names, such as from an admin interface. It
+// panics if ctx does not carry an application scope.
 func Find(ctx context.Context, name string) (Definition, bool) {
 	flag, ok := from(ctx, "feature.Find").shared.flags[name]
 
@@ -107,8 +108,8 @@ func own(f *Features, flag Definition) {
 	}
 }
 
-// For returns the features of one scope, such as a user. A nil pointer is a
-// guest:
+// For returns a [Scoped] handle for checking and updating features for scope,
+// such as a user or a team. A nil pointer represents a guest:
 //
 //	if active, err := feature.For(user).Active(r, features.NewAPI); err != nil {
 //		return web.Fail(err)
@@ -119,48 +120,61 @@ func For[S Scope](scope S) Scoped[S] {
 	return Scoped[S]{scope: scope}
 }
 
-// Active reports whether the application-wide feature is active.
+// Active reports whether the [Global] feature flag is active in ctx. It panics
+// if ctx does not carry an application scope or if flag is not registered.
 func Active[V any](ctx context.Context, flag *Flag[Global, V]) (bool, error) {
 	return active(flag.value(ctx, owned(ctx, "feature.Active", flag), Global{}))
 }
 
-// Value returns the application-wide feature's value.
+// Value returns the resolved value of the [Global] feature flag in ctx. It
+// panics if ctx does not carry an application scope or if flag is not
+// registered.
 func Value[V any](ctx context.Context, flag *Flag[Global, V]) (V, error) {
 	return flag.value(ctx, owned(ctx, "feature.Value", flag), Global{})
 }
 
-// Activate stores true for the application-wide feature.
+// Activate stores true for the [Global] boolean feature flag. It panics if ctx
+// does not carry an application scope or if flag is not registered.
 func Activate(ctx context.Context, flag *Flag[Global, bool]) error {
 	return flag.write(ctx, owned(ctx, "feature.Activate", flag), Global{}, true)
 }
 
-// ActivateWith stores the value for the application-wide feature.
+// ActivateWith stores value for the [Global] rich-value feature flag. It
+// returns an error if value is the zero value. Call [Deactivate] instead. It
+// panics if ctx does not carry an application scope or if flag is not
+// registered.
 func ActivateWith[V any](ctx context.Context, flag *Flag[Global, V], value V) error {
 	return activateWith(ctx, owned(ctx, "feature.ActivateWith", flag), Global{}, flag, value)
 }
 
-// Deactivate stores the inactive value for the application-wide feature.
+// Deactivate stores the inactive zero value for the [Global] feature flag. It
+// panics if ctx does not carry an application scope or if flag is not
+// registered.
 func Deactivate[V any](ctx context.Context, flag *Flag[Global, V]) error {
 	var zero V
 
 	return flag.write(ctx, owned(ctx, "feature.Deactivate", flag), Global{}, zero)
 }
 
-// Forget deletes the application-wide feature's stored value, so the next
-// check decides it again.
+// Forget deletes the stored value of the [Global] feature flag so the next
+// check runs its resolver again. It panics if ctx does not carry an application
+// scope or if flag is not registered.
 func Forget[V any](ctx context.Context, flag *Flag[Global, V]) error {
 	return flag.forget(ctx, owned(ctx, "feature.Forget", flag), Global{})
 }
 
-// All returns the value of every application-wide feature, by name.
+// All returns a map of every registered [Global] feature's value keyed by name,
+// using a single [Store.Get] call for any uncached features. Inactive values
+// are represented as false. It panics if ctx does not carry an application
+// scope.
 func All(ctx context.Context) (map[string]any, error) {
 	return all(ctx, from(ctx, "feature.All"), Global{})
 }
 
-// Load reads the feature's values for many scopes with one store read, and
-// decides the missing ones, so later checks for those scopes don't read the
-// store. Scopes that ctx's features have already checked keep their
-// values:
+// Load preloads flag for multiple scopes in a single [Store.Get] call and
+// resolves any missing scopes, so subsequent checks for those scopes do not hit
+// the store. Scopes already cached in ctx keep their cached values. It panics
+// if ctx does not carry an application scope or if flag is not registered:
 //
 //	if err := feature.Load(r, features.BillingV2, teams...); err != nil {
 //		return web.Fail(err)
@@ -200,26 +214,27 @@ func Load[S Scope, V any](ctx context.Context, flag *Flag[S, V], scopes ...S) er
 	return nil
 }
 
-// ForEveryone returns changes to a feature's stored values for every scope
-// at once.
+// ForEveryone returns an [Everyone] handle for updating or purging a feature's
+// stored values across all scopes at once.
 func ForEveryone() Everyone {
 	return Everyone{}
 }
 
-// Fake makes every check of the feature return value, for every scope, for
-// the rest of the application's life, without reading or writing the
-// store. It's meant for tests, where each test builds an application of its
-// own:
+// Fake overrides flag to return value for every scope for the remainder of the
+// application's lifetime, without reading or writing the [Store]. Use it in
+// tests, where each test runs against its own isolated application. It panics
+// if ctx does not carry an application scope or if flag is not registered:
 //
 //	feature.Fake(client.Context(), features.NewAPI, true)
 func Fake[S Scope, V any](ctx context.Context, flag *Flag[S, V], value V) {
 	owned(ctx, "feature.Fake", flag).shared.setFake(flag.name, &fake[S, V]{value: value})
 }
 
-// FakeUsing makes every check of the feature return what using returns
-// for the scope, so a test gives scopes different values. It runs on every
-// check, and nothing is stored. Like the feature's function, it doesn't run
-// for a guest unless the feature is for guests:
+// FakeUsing overrides flag to call using on every check without reading or
+// writing the [Store], allowing tests to return different values per scope.
+// Like a flag's resolver, using does not run for guests unless the flag called
+// [Flag.ForGuests]. It panics if ctx does not carry an application scope or if
+// flag is not registered:
 //
 //	feature.FakeUsing(client.Context(), features.NewAPI, func(user *models.User) bool {
 //		return user.ID == 1
@@ -256,15 +271,17 @@ func (s *shared) fake(name string) any {
 	return s.fakes[name]
 }
 
-// Scoped is the features of one scope, from [For]. Each method takes a
-// feature of the scope's type, which the compiler checks, or a
-// [Definition], whose scope type the method checks when it runs.
+// Scoped evaluates and updates features for a single [Scope], obtained from
+// [For]. Typed methods accept a [Flag] matching S at compile time, while
+// [Scoped.ValueOf] and [Scoped.Set] accept a [Definition] and verify the scope
+// type at runtime.
 type Scoped[S Scope] struct {
 	scope S
 }
 
-// Active reports whether the feature is active for the scope: true, or a
-// rich value other than the zero value.
+// Active reports whether flag is active for the scope, meaning true for boolean
+// flags or any non-zero value for rich-value flags. It panics if ctx does not
+// carry an application scope or if flag is not registered.
 func (s Scoped[S]) Active[V any](ctx context.Context, flag *Flag[S, V]) (bool, error) {
 	return active(flag.value(ctx, owned(ctx, "feature.Scoped.Active", flag), s.scope))
 }
@@ -274,20 +291,25 @@ func active[V any](value V, err error) (bool, error) {
 	return err == nil && !isZero(value), err
 }
 
-// Value returns the feature's value for the scope:
+// Value returns the resolved value of flag for the scope. It panics if ctx does
+// not carry an application scope or if flag is not registered:
 //
 //	color, err := feature.For(user).Value(r, features.PurchaseButton)
 func (s Scoped[S]) Value[V any](ctx context.Context, flag *Flag[S, V]) (V, error) {
 	return flag.value(ctx, owned(ctx, "feature.Scoped.Value", flag), s.scope)
 }
 
-// Activate stores true for the scope.
+// Activate stores true for flag on the scope. It returns an error if the scope
+// is a guest and flag did not call [Flag.ForGuests]. It panics if ctx does not
+// carry an application scope or if flag is not registered.
 func (s Scoped[S]) Activate(ctx context.Context, flag *Flag[S, bool]) error {
 	return flag.write(ctx, owned(ctx, "feature.Scoped.Activate", flag), s.scope, true)
 }
 
-// ActivateWith stores the rich value for the scope. The zero value is
-// inactive, so store it with [Scoped.Deactivate] instead.
+// ActivateWith stores value for flag on the scope. It returns an error if value
+// is the zero value (call [Scoped.Deactivate] instead) or if the scope is a
+// guest and flag did not call [Flag.ForGuests]. It panics if ctx does not carry
+// an application scope or if flag is not registered.
 func (s Scoped[S]) ActivateWith[V any](ctx context.Context, flag *Flag[S, V], value V) error {
 	return activateWith(ctx, owned(ctx, "feature.Scoped.ActivateWith", flag), s.scope, flag, value)
 }
@@ -310,24 +332,29 @@ func activating[V any](name string, value V) error {
 	return nil
 }
 
-// Deactivate stores the inactive value for the scope: false, or the zero
-// value.
+// Deactivate stores the inactive zero value for flag on the scope. It returns
+// an error if the scope is a guest and flag did not call [Flag.ForGuests]. It
+// panics if ctx does not carry an application scope or if flag is not
+// registered.
 func (s Scoped[S]) Deactivate[V any](ctx context.Context, flag *Flag[S, V]) error {
 	var zero V
 
 	return flag.write(ctx, owned(ctx, "feature.Scoped.Deactivate", flag), s.scope, zero)
 }
 
-// Forget deletes the scope's stored value, so the next check decides it
-// again.
+// Forget deletes the stored value of flag for the scope so the next check runs
+// its resolver again. It returns an error if the scope is a guest and flag did
+// not call [Flag.ForGuests]. It panics if ctx does not carry an application
+// scope or if flag is not registered.
 func (s Scoped[S]) Forget[V any](ctx context.Context, flag *Flag[S, V]) error {
 	return flag.forget(ctx, owned(ctx, "feature.Scoped.Forget", flag), s.scope)
 }
 
-// All returns the value of every feature of the scope's type, by name,
-// reading the stored values with one store read. An inactive value is
-// false, so the map encodes as JSON that pages may read, as in
-// {"new_api": true, "purchase-button": "seafoam-green"}.
+// All returns the value of every registered feature for scope type S, keyed by
+// name, loading uncached values in a single [Store.Get] call. Inactive values
+// are returned as false so the map encodes cleanly to JSON for frontend pages,
+// such as {"new_api": true, "purchase_button": "seafoam-green"}. It panics if
+// ctx does not carry an application scope.
 func (s Scoped[S]) All(ctx context.Context) (map[string]any, error) {
 	return all(ctx, from(ctx, "feature.Scoped.All"), s.scope)
 }
@@ -384,8 +411,10 @@ func shown(value any) any {
 	return value
 }
 
-// ValueOf returns the value of a feature found by name, as [Scoped.Value]
-// does. It fails when the feature is for another scope type.
+// ValueOf returns the value of a dynamically looked-up [Definition] for the
+// scope, returning false when inactive. It returns an error if flag expects a
+// different scope type than S, and panics if ctx does not carry an application
+// scope or if flag is not registered.
 func (s Scoped[S]) ValueOf(ctx context.Context, flag Definition) (any, error) {
 	f := from(ctx, "feature.Scoped.ValueOf")
 	if err := fits[S](f, flag); err != nil {
@@ -396,11 +425,12 @@ func (s Scoped[S]) ValueOf(ctx context.Context, flag Definition) (any, error) {
 	return shown(value), err
 }
 
-// Set stores a value of a feature found by name, such as one an admin page
-// sends as JSON. The value must fit the feature's type: a bool, or what the
-// rich value encodes as. False, nil, and the zero value deactivate the
-// feature. A value that doesn't fit is a [*ValueError], and nothing is
-// stored. It fails when the feature is for another scope type.
+// Set stores a dynamically supplied value for a [Definition] looked up by name,
+// such as JSON submitted from an admin page. Pass false, nil, or the zero value
+// to deactivate the feature. Set returns a [*ValueError] without modifying the
+// store if value does not match the feature's type, or an error if flag expects
+// a different scope type than S. It panics if ctx does not carry an application
+// scope or if flag is not registered.
 func (s Scoped[S]) Set(ctx context.Context, flag Definition, value any) error {
 	f := from(ctx, "feature.Scoped.Set")
 	if err := fits[S](f, flag); err != nil {
@@ -422,19 +452,22 @@ func fits[S Scope](f *Features, flag Definition) error {
 	return nil
 }
 
-// Everyone changes a feature's stored values for every scope at once, from
-// [ForEveryone]. Scopes without a stored value still decide the feature on
-// their next check, so change the feature's function too when a rollout is
-// final.
+// Everyone updates or deletes a feature's stored values across all scopes at
+// once, obtained from [ForEveryone]. Scopes that have no stored value yet still
+// run the feature's resolver on their next check, so update the resolver as
+// well when making a rollout permanent.
 type Everyone struct{}
 
-// Activate stores true over every stored value of the feature.
+// Activate overwrites every stored value of flag with true. It panics if ctx
+// does not carry an application scope or if flag is not registered.
 func (Everyone) Activate[S Scope](ctx context.Context, flag *Flag[S, bool]) error {
 	return updateAll(ctx, owned(ctx, "feature.Everyone.Activate", flag), flag.name, true)
 }
 
-// ActivateWith stores the rich value over every stored value of the
-// feature.
+// ActivateWith overwrites every stored value of flag with value. It returns an
+// error if value is the zero value. Call [Everyone.Deactivate] instead. It
+// panics if ctx does not carry an application scope or if flag is not
+// registered.
 func (Everyone) ActivateWith[S Scope, V any](ctx context.Context, flag *Flag[S, V], value V) error {
 	f := owned(ctx, "feature.Everyone.ActivateWith", flag)
 	if err := activating(flag.name, value); err != nil {
@@ -444,16 +477,18 @@ func (Everyone) ActivateWith[S Scope, V any](ctx context.Context, flag *Flag[S, 
 	return updateAll(ctx, f, flag.name, value)
 }
 
-// Deactivate stores the inactive value over every stored value of the
-// feature.
+// Deactivate overwrites every stored value of flag with the inactive zero
+// value. It panics if ctx does not carry an application scope or if flag is not
+// registered.
 func (Everyone) Deactivate[S Scope, V any](ctx context.Context, flag *Flag[S, V]) error {
 	var zero V
 
 	return updateAll(ctx, owned(ctx, "feature.Everyone.Deactivate", flag), flag.name, zero)
 }
 
-// Forget deletes every stored value of the feature, so every scope decides
-// it again on its next check.
+// Forget deletes every stored value of flag across all scopes so every scope
+// runs the resolver again on its next check. It panics if ctx does not carry an
+// application scope or if flag is not registered.
 func (Everyone) Forget[S Scope, V any](ctx context.Context, flag *Flag[S, V]) error {
 	f := owned(ctx, "feature.Everyone.Forget", flag)
 	if err := f.shared.store.Purge(ctx, flag.name); err != nil {

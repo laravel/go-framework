@@ -18,31 +18,29 @@ import (
 // verificationLifetime is how long an email verification link works.
 const verificationLifetime = time.Hour
 
-// ErrInvalidVerificationLink is the 403 that [VerifyEmail] fails with when
-// a link is intact but isn't the logged-in user's, or was sent to an
-// address they no longer have. Match it with errors.Is to render a page
-// that offers a new link.
+// ErrInvalidVerificationLink is the HTTP 403 error returned by [VerifyEmail]
+// when a signed link belongs to a different user or to an email address the
+// user no longer has. Match it with [errors.Is] to show a page that offers to
+// resend the verification link.
 var ErrInvalidVerificationLink error = &web.Error{Status: http.StatusForbidden, Message: "This verification link is invalid."}
 
-// VerificationLink returns a signed link to the route named
-// verification.verify, which works for 60 minutes. The route takes {id} and
-// {hash} parameters: the user's ID, and a hash of their email address, so
-// a link stops working once the address changes. An application whose
-// verification.verify route lacks either parameter fails to start.
+// VerificationLink generates a 60-minute signed URL for the route named
+// "verification.verify". That route must declare {id} and {hash} parameters
+// holding the user's ID and a hash of their email address, so changing the
+// email invalidates existing links.
 func VerificationLink[U any](r *web.Request, user *U) (string, error) {
 	f := fieldsOf(user)
 
 	return urls.TemporarySignedRoute(r, "verification.verify", verificationLifetime, "id", f.id(), "hash", emailHash(f.email()))
 }
 
-// SendVerificationLink queues a [VerificationEmail] with the user's
-// [VerificationLink] to their MailAddress, unless they have verified their
-// email already:
+// SendVerificationLink queues a [VerificationEmail] containing
+// [VerificationLink] to user unless their email address is already verified:
 //
 //	err := auth.SendVerificationLink(r, user)
 //
-// A worker sends the email, so the request doesn't wait for the mail
-// provider. To send an email of your own, use [SendVerificationLinkWith].
+// Queuing lets a background worker send the email without blocking the HTTP
+// request. To send a custom mailable, use [SendVerificationLinkWith].
 func SendVerificationLink[U any, P interface {
 	*U
 	mail.Recipient
@@ -52,9 +50,8 @@ func SendVerificationLink[U any, P interface {
 	})
 }
 
-// SendVerificationLinkWith is [SendVerificationLink] with an email of your
-// own: it calls send with the user and their [VerificationLink], unless they
-// have verified their email already:
+// SendVerificationLinkWith generates a [VerificationLink] for user and passes
+// it to send unless the user's email address is already verified:
 //
 //	err := auth.SendVerificationLinkWith(r, user, func(ctx context.Context, user *models.User, link string) error {
 //		return mail.To(user).Send(ctx, mails.VerifyEmail{Link: link})
@@ -71,14 +68,16 @@ func SendVerificationLinkWith[U any](r *web.Request, user *U, send func(ctx cont
 	return send(r.Context(), user, link)
 }
 
-// A VerificationEmail is the email that [SendVerificationLink] sends: a
-// button that opens URL, the link that verifies the address, and how long
-// the link works.
+// VerificationEmail is the default mailable queued by [SendVerificationLink],
+// rendering a verification button for URL and noting how long the link remains
+// valid.
 type VerificationEmail struct {
+	// URL is the signed email verification link shown in the email.
 	URL string
 }
 
-// Build returns the email, with the subject "Verify your email address".
+// Build constructs the verification [mail.Message] with the subject "Verify
+// your email address".
 func (m VerificationEmail) Build() mail.Message {
 	return mail.Message{Subject: "Verify your email address", View: "auth::verify-email", Data: linkEmail{URL: m.URL, Minutes: int(verificationLifetime.Minutes())}}
 }
@@ -90,17 +89,19 @@ type linkEmail struct {
 	Minutes int
 }
 
-// VerifyEmail verifies the logged-in user's email from the link that
-// [VerificationLink] made, and returns the user. Call it in the handler of
-// the route named verification.verify. A guest gets [ErrUnauthenticated].
-// A link that has expired or was changed gets a 403 that wraps
-// [urls.ErrExpired] or [urls.ErrInvalidSignature], and a link that is
-// another user's, or for an address they no longer have, gets
-// [ErrInvalidVerificationLink]. A user who verified already is returned as
-// they are.
+// VerifyEmail validates the signed verification link on r for the
+// authenticated user, marks their email as verified, and returns the updated
+// user. Call it inside the handler for the route named "verification.verify".
 //
-// The application's [Users] for U stores the verification, so it must be
-// an [EmailVerifier], as ModelUsers is.
+// Guests receive [ErrUnauthenticated]. Expired or tampered links return an
+// HTTP 403 error wrapping [urls.ErrExpired] or [urls.ErrInvalidSignature], and
+// links belonging to another user or an old email address return
+// [ErrInvalidVerificationLink]. If the user is already verified, VerifyEmail
+// returns them unchanged.
+//
+// The application's [Users] provider for U must implement [EmailVerifier], as
+// [ModelUsers] does. VerifyEmail panics if r has no authentication guard for
+// type U.
 func VerifyEmail[U any](r *web.Request) (*U, error) {
 	ctx := r.Context()
 	g := guardOf[U](ctx)

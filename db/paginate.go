@@ -13,20 +13,22 @@ import (
 	"go.laravel.com/pagination"
 )
 
-// Paginate reads the page of rows that page asks for, as T, and counts
-// every matching row, so the paginator links to every page:
+// Paginate fetches the requested page of rows scanned into T along with the
+// total count of matching rows so the paginator can generate numbered page
+// links:
 //
 //	subscribers, err := db.Table("subscribers").OrderBy("email").Paginate[Subscriber](ctx, r.Page(15))
 //
-// Order the query, so each row appears on one page. The page sets the
-// query's limit and offset, and the count leaves them out.
+// Add a deterministic [Query.OrderBy] so rows stay on consistent pages.
+// Paginate applies the page's limit and offset to the row query while ignoring
+// them for the total count.
 func (q *Query) Paginate[T any](ctx context.Context, page pagination.Page) (*pagination.Paginator[T], error) {
 	return q.PaginateFunc(ctx, page, getRows[T])
 }
 
-// PaginateFunc paginates as [Query.Paginate] does, with get reading the
-// page's rows from the query for the page. A package that reads rows its
-// own way passes its own get, as the model package does to read models.
+// PaginateFunc paginates like [Query.Paginate], calling get to load the page's
+// rows from the bounded query. Higher-level packages such as model pass a
+// custom loader to hydrate models and eager-loaded relationships.
 func (q *Query) PaginateFunc[T any](ctx context.Context, page pagination.Page, get func(context.Context, *Query) ([]T, error)) (*pagination.Paginator[T], error) {
 	counted := q.clone()
 	counted.limit, counted.offset = nil, 0
@@ -45,15 +47,15 @@ func (q *Query) PaginateFunc[T any](ctx context.Context, page pagination.Page, g
 	return pagination.New(items, total, page), nil
 }
 
-// SimplePaginate reads the page of rows that page asks for, as T, and one
-// row more to learn whether another page follows, instead of counting
-// every row. It suits large tables and "load more" lists.
+// SimplePaginate fetches the requested page of rows scanned into T plus one
+// extra row to determine whether a next page exists, avoiding a full count
+// query. Use SimplePaginate for large tables or "load more" interfaces.
 func (q *Query) SimplePaginate[T any](ctx context.Context, page pagination.Page) (*pagination.SimplePaginator[T], error) {
 	return q.SimplePaginateFunc(ctx, page, getRows[T])
 }
 
-// SimplePaginateFunc paginates as [Query.SimplePaginate] does, with get
-// reading the page's rows from the query for the page.
+// SimplePaginateFunc paginates like [Query.SimplePaginate], calling get to load
+// the page's rows from the bounded query.
 func (q *Query) SimplePaginateFunc[T any](ctx context.Context, page pagination.Page, get func(context.Context, *Query) ([]T, error)) (*pagination.SimplePaginator[T], error) {
 	items, err := get(ctx, q.Offset(page.Offset()).Limit(max(page.Size, 1)+1))
 	if err != nil {
@@ -63,28 +65,26 @@ func (q *Query) SimplePaginateFunc[T any](ctx context.Context, page pagination.P
 	return pagination.NewSimple(items, page), nil
 }
 
-// CursorPaginate reads the page of rows after page.Cursor, or before it
-// for a cursor that points back, as T. Each page links to the next and
-// previous pages with the cursor of its last or first row: the values
-// that row holds in the columns the query is ordered by.
+// CursorPaginate fetches the page of rows after page.Cursor (or before it for a
+// backward cursor) scanned into T. Each page encodes cursors for its first and
+// last rows from the values of the query's ordered columns:
 //
 //	posts, err := db.Table("posts").Latest("created_at").Latest("id").CursorPaginate[Post](ctx, r.Page(15))
 //
-// Unlike Paginate, a page doesn't skip rows with an offset, so a page deep
-// in a large table is as fast as the first, and rows added while someone
-// reads don't shift the pages. Order by columns that together hold a
-// different value for each row, such as a time and then the id, and that
-// hold no NULL. A query without an order is ordered by id. Each row needs
-// a field for every ordered column, and the order must name columns, not
-// raw SQL or select aliases. A cursor from another order, or with a value
-// that the row's field or the column's type can't hold, such as "abc" for a
-// uuid column, reads the first page.
+// Because cursor pagination filters by column values rather than skipping rows
+// with an offset, deep pages remain fast and concurrent inserts do not cause
+// rows to shift between pages. Order by non-null columns that uniquely identify
+// each row, such as a timestamp followed by id; a query with no order defaults
+// to id. Each scanned row must include a field for every ordered column, and
+// raw SQL orders or select aliases are rejected with an error. If page.Cursor
+// does not match the query's order or holds an invalid value for a column,
+// CursorPaginate falls back to the first page.
 func (q *Query) CursorPaginate[T any](ctx context.Context, page pagination.Page) (*pagination.CursorPaginator[T], error) {
 	return q.CursorPaginateFunc(ctx, page, getRows[T])
 }
 
-// CursorPaginateFunc paginates as [Query.CursorPaginate] does, with get
-// reading the page's rows from the query for the page.
+// CursorPaginateFunc paginates like [Query.CursorPaginate], calling get to load
+// the page's rows from the cursor-filtered query.
 func (q *Query) CursorPaginateFunc[T any](ctx context.Context, page pagination.Page, get func(context.Context, *Query) ([]T, error)) (*pagination.CursorPaginator[T], error) {
 	orders := q.orders
 	if len(orders) == 0 {

@@ -14,38 +14,44 @@ import (
 // etagLimit is the largest body that gets an ETag.
 const etagLimit = 1 << 20
 
-// CacheHeaders tells browsers and proxies how to cache a route's successful
-// answers to GET and HEAD requests. A Cache-Control header that the handler
-// set itself is kept.
+// CacheHeaders sets HTTP caching headers on successful (2xx) GET and HEAD
+// responses. If the handler already set a Cache-Control header, CacheHeaders
+// leaves it unchanged.
 //
 //	route.Middleware(middleware.CacheHeaders{Public: true, MaxAge: time.Hour, ETag: true}).
 //		Get("/pricing", pricing.Show)
 type CacheHeaders struct {
-	// Public lets shared caches, such as a CDN, store the response.
+	// Public allows shared caches, such as a CDN, to store the response.
 	Public bool
-	// Private lets only the visitor's browser store the response. It wins
-	// over Public.
+	// Private restricts caching to the visitor's browser. Private takes
+	// precedence over Public.
 	Private bool
-	// NoCache makes caches check with the application before each reuse.
+	// NoCache requires caches to revalidate the response with your application
+	// before reusing it.
 	NoCache bool
-	// NoStore forbids storing the response at all.
+	// NoStore forbids all caches from storing the response.
 	NoStore bool
-	// MustRevalidate forbids reusing the response once it is stale.
+	// MustRevalidate forbids caches from serving a stale response without
+	// revalidating it first.
 	MustRevalidate bool
-	// MaxAge is how long the response stays fresh.
+	// MaxAge sets how long the response remains fresh in caches.
 	MaxAge time.Duration
-	// SharedMaxAge is how long the response stays fresh in shared caches,
-	// in place of MaxAge.
+	// SharedMaxAge sets how long the response remains fresh in shared caches,
+	// overriding MaxAge for proxies and CDNs.
 	SharedMaxAge time.Duration
-	// Immutable promises the response won't change while it is fresh.
+	// Immutable tells caches that the response body will not change while it
+	// is fresh.
 	Immutable bool
-	// ETag adds an ETag header made from the body, and answers with an
-	// empty 304 when the request's If-None-Match header already has it.
-	// An ETag that the handler set itself is kept and compared instead.
-	// Files and streams, and bodies over 1 MiB, get none.
+	// ETag generates an ETag header from the response body and returns an
+	// empty 304 Not Modified response when the request's If-None-Match header
+	// matches. If the handler already set an ETag header, CacheHeaders keeps
+	// and compares that value instead. Streamed responses, files, and bodies
+	// larger than 1 MiB do not receive generated ETags.
 	ETag bool
 }
 
+// Handle applies the configured Cache-Control and ETag headers to successful
+// GET and HEAD responses.
 func (m CacheHeaders) Handle(r *web.Request, next web.Next) *web.Response {
 	res := next(r)
 

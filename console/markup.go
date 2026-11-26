@@ -10,33 +10,34 @@ import (
 	"go.laravel.com/internal/terminal"
 )
 
-// Markup writes text to standard output, styled by its tags, and a newline.
-// A tag sets the foreground with fg, the background with bg, and options
-// separated by commas, joined by semicolons, and </> closes it:
+// Markup renders inline style tags in text and writes the result followed by a
+// newline to standard output. Opening tags combine semicolon-separated
+// attributes (fg, bg, and comma-separated options) and close with </>:
 //
 //	c.Markup("<fg=black;bg=cyan> Notice </> <fg=emerald-400;options=bold>Ready</>")
 //
-// A color is an ANSI name such as red or bright-blue, a Tailwind CSS shade
-// such as emerald-400, or a hex value such as #ff8800. The options are
-// bold, underscore, blink, reverse, and conceal. A terminal without 24-bit
-// color shows the nearest color it has.
+// Colors accept ANSI names (such as "red" or "bright-blue"), Tailwind CSS
+// shades (such as "emerald-400"), or hex values (such as "#ff8800"). Supported
+// options are bold, underscore, blink, reverse, and conceal. On terminals
+// without 24-bit color support, colors fall back to the nearest available
+// palette entry.
 //
-// A tag nested in another adds to its style, and its </> returns to the
-// outer style. A tag that isn't valid stays as text, and so does a </>
-// that closes nothing. \< and \\ write < and \. Escape sequences and
-// control characters other than newlines and tabs are removed. Output that
-// isn't a terminal, or under NO_COLOR, shows the text without styles, and
-// -q hides it, as it hides [Console.Line].
+// Nested tags inherit and extend outer styles until their closing </>. Invalid
+// tags and unmatched </> tokens remain literal text. Use \< and \\ for literal
+// < and \ characters. Raw ANSI escape sequences and control characters other
+// than newlines and tabs are stripped. When standard output is not a terminal
+// or NO_COLOR is set, tags are removed and plain text is written; [Quiet] (-q)
+// suppresses output like [Console.Line].
 //
-// Pass text you didn't write, such as an answer to a prompt, through
-// [Escape], so that a < in it isn't read as a tag.
+// Pass untrusted or dynamic text through [Escape] before interpolating it into
+// markup so literal < characters are not parsed as tags.
 func (c *Console) Markup(text string) {
 	c.Line(render(text, c.colors.stdout))
 }
 
-// Escape returns text for [Console.Markup] to show as it is: its < and \
-// are escaped, and its escape sequences and control characters other than
-// newlines and tabs are removed:
+// Escape prepares dynamic text for safe inclusion in [Console.Markup] by
+// escaping < and \ characters and stripping raw ANSI escape sequences and
+// control characters other than newlines and tabs:
 //
 //	c.Markup("<fg=sky-400>Hello, " + console.Escape(name) + ".</>")
 func Escape(text string) string {

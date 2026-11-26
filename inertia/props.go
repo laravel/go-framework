@@ -11,19 +11,20 @@ import (
 	"go.laravel.com/broadcast"
 )
 
-// Props are a page's props, by name. A value may be any value that encodes
-// as JSON, nested Props, a function that takes a context and returns a
-// value and an error, which runs only when the page needs the prop, such
-// as a query's Get method, or a [Prop] such as [Defer]. A key with dots,
-// such as "auth.permissions", sets a nested prop.
+// Props maps prop names to values passed to an Inertia page component. A value
+// may be any JSON-serializable value, a nested Props map, a function with
+// signature func(context.Context) (T, error) that runs only when the prop is
+// needed, or a [*Prop] returned by [Always], [Optional], [Defer], [Merge],
+// [DeepMerge], [Once], [Scroll], or [Live]. Keys containing dots, such as
+// "auth.permissions", merge into nested objects.
 type Props map[string]any
 
-// A Func computes a prop when the page needs it. A partial reload that
-// doesn't ask for the prop doesn't run it.
+// Func computes a prop value on demand. Partial reloads that do not request
+// the prop skip calling it.
 type Func func(ctx context.Context) (any, error)
 
-// Lazy returns a prop that runs fn only when the page needs the prop, as a
-// [Func] does, for a function that returns any type.
+// Lazy wraps a typed function as a [*Prop] that runs only when the page needs
+// the prop, matching the behavior of [Func].
 func Lazy[T any](fn func(ctx context.Context) (T, error)) *Prop {
 	return &Prop{value: lazy(fn)}
 }
@@ -34,9 +35,9 @@ func lazy[T any](fn func(ctx context.Context) (T, error)) Func {
 	}
 }
 
-// A Prop is a prop with a behavior, made by [Always], [Optional], [Defer],
-// [Merge], [DeepMerge], [Once], [Scroll], or [Live]. Its methods add more behaviors, so a
-// deferred prop may also merge:
+// Prop configures how Inertia loads, merges, caches, or reloads a prop value.
+// Construct one with [Always], [Optional], [Defer], [Merge], [DeepMerge],
+// [Once], [Scroll], or [Live], and chain methods to combine behaviors:
 //
 //	"comments": inertia.Defer(loadComments).Merge().MatchOn("id"),
 type Prop struct {
@@ -88,24 +89,24 @@ const (
 	deepMerge
 )
 
-// Always returns a prop that a partial reload includes even when it doesn't
-// ask for it.
+// Always returns a [*Prop] that partial reloads include even when the client
+// does not request it.
 func Always(value any) *Prop {
 	return &Prop{value: value, load: loadAlways}
 }
 
-// Optional returns a prop that a page receives only when a partial reload
-// asks for it. fn may return any type, so a query's Get method works as it
-// is:
+// Optional returns a [*Prop] that is excluded from initial page visits and
+// evaluated only when a partial reload requests it. Any function returning
+// (T, error) works directly, such as a model query's Get method:
 //
 //	"posts": inertia.Optional(model.Query[models.Post]().Latest("id").Get),
 func Optional[T any](fn func(ctx context.Context) (T, error)) *Prop {
 	return &Prop{value: lazy(fn), load: loadOptional}
 }
 
-// Defer returns a prop that the page loads in a request of its own, right
-// after it renders, so a slow query doesn't hold up the page. Props in the
-// same group load together, and no group is the group "default".
+// Defer returns a [*Prop] that the client fetches in a separate request right
+// after the page renders so slow queries do not block the initial response.
+// Props in the same group load in one request. Omitting group uses "default":
 //
 //	"posts": inertia.Defer(model.Query[models.Post]().Latest("id").Get),
 func Defer[T any](fn func(ctx context.Context) (T, error), group ...string) *Prop {
@@ -117,61 +118,60 @@ func Defer[T any](fn func(ctx context.Context) (T, error), group ...string) *Pro
 	return p
 }
 
-// Merge returns a prop whose items a partial reload appends to the ones the
-// page has, as for a list that loads more.
+// Merge returns a [*Prop] whose items are appended to the client's existing
+// value on partial reloads, such as a list that loads more items.
 func Merge(value any) *Prop {
 	return &Prop{value: value, merge: appendItems}
 }
 
-// DeepMerge returns a prop that a partial reload merges into the page's
-// value at every depth.
+// DeepMerge returns a [*Prop] that partial reloads recursively merge into the
+// client's existing value at every depth.
 func DeepMerge(value any) *Prop {
 	return &Prop{value: value, merge: deepMerge}
 }
 
-// Scroll returns an infinite scroll prop, for Inertia's <InfiniteScroll>
-// component. Its value is a page of items, such as a
-// pagination.CursorPaginator, or a [Func] that reads one:
+// Scroll returns an infinite-scroll [*Prop] for Inertia's <InfiniteScroll>
+// component. Pass a paginator value that implements ScrollMetadata (such as a
+// cursor paginator) or a [Func] that returns one:
 //
 //	"posts": inertia.Scroll(func(ctx context.Context) (any, error) {
 //		return model.Query[models.Post]().Latest("id").CursorPaginate(ctx, r.Page(15))
 //	}),
 //
-// To load another page, the component asks for the prop alone, and the
-// client appends the page's data items to the ones it has, or prepends
-// them for a previous page. Pass a Func, so that request skips the other
-// props' queries. A page is any value with a ScrollMetadata method, as the
-// pagination package's paginators have.
+// When loading the next or previous page, the client requests only this prop
+// and appends or prepends its items. Passing a [Func] avoids running queries
+// for other props on those requests. If the resolved value does not implement
+// ScrollMetadata, rendering the page fails with an error.
 func Scroll(page any) *Prop {
 	return &Prop{value: page, scroll: true}
 }
 
-// Once returns a prop that the client keeps after its first load and reuses
-// on later pages that have it, until it expires. Its value may be a
-// function, as a value in [Props] may, which then runs only when the client
-// doesn't have the prop yet:
+// Once returns a [*Prop] that the client caches after its first load and
+// reuses across subsequent page visits until it expires. If value is a
+// function, it runs only when the client does not already hold the prop:
 //
 //	"plans": inertia.Once(model.Query[models.Plan]().OrderBy("price").Get).As("billing.plans"),
 func Once(value any) *Prop {
 	return &Prop{value: value, once: true}
 }
 
-// Live returns a prop that the page reloads whenever it receives one of
-// the broadcast events, as [Prop.Live] does.
+// Live returns a [*Prop] that the client reloads whenever it receives any of
+// the given broadcast events, equivalent to calling [Prop.Live] on a new prop.
 func Live(value any, events ...broadcast.Event) *Prop {
 	return (&Prop{value: value}).Live(events...)
 }
 
-// Live makes the page reload the prop whenever it receives one of the
-// broadcast events, on each channel the event's BroadcastOn returns:
+// Live configures the prop to reload on the client whenever any of the given
+// broadcast events arrive on the channels returned by each event's BroadcastOn
+// method:
 //
 //	"order": inertia.Optional(loadOrder).Live(events.OrderUpdated{OrderID: id}),
 //
-// Live only reads each event's channels and name, from its BroadcastAs
-// method or its type. It doesn't broadcast the event or call its
-// BroadcastWhen. The client reloads the props that listen for one event
-// together, in one request. An event that broadcasts on no channels, or a
-// live prop that merges, fails the page when it renders.
+// Live inspects only each event's channels and event name. It does not
+// broadcast the event or call BroadcastWhen. Props listening for the same
+// event reload together in a single request. Passing no events, an event with
+// no channels, an invalid channel, or combining Live with merging causes page
+// rendering to fail with an error.
 func (p *Prop) Live(events ...broadcast.Event) *Prop {
 	if len(events) == 0 {
 		p.liveErrs = append(p.liveErrs, errors.New("Live needs at least one event"))
@@ -189,11 +189,14 @@ func (p *Prop) Live(events ...broadcast.Event) *Prop {
 	return p
 }
 
-// LiveOn makes the page reload the prop whenever it receives one of the
-// events on channel alone, rather than on every channel the events
-// broadcast on. An event's zero value names it:
+// LiveOn configures the prop to reload whenever any of the given events arrive
+// on channel, rather than on every channel returned by BroadcastOn. A zero
+// value of the event type is enough to identify the event name:
 //
 //	"orders": inertia.Defer(loadOrders).LiveOn(broadcast.Private("orders"), events.OrderUpdated{}),
+//
+// Passing no events or an invalid channel causes page rendering to fail with
+// an error.
 func (p *Prop) LiveOn(channel broadcast.Channel, events ...broadcast.Event) *Prop {
 	if len(events) == 0 {
 		p.liveErrs = append(p.liveErrs, errors.New("LiveOn needs at least one event"))
@@ -205,9 +208,10 @@ func (p *Prop) LiveOn(channel broadcast.Channel, events ...broadcast.Event) *Pro
 	return p
 }
 
-// Throttle makes the client reload a live prop at most once per d, in
-// place of once a second. It reloads once for all the events it receives
-// in that time.
+// Throttle limits how often the client reloads a live prop to at most once per
+// d instead of the default one-second interval, coalescing all matching events
+// received within that window. Calling Throttle on a prop without [Prop.Live]
+// or [Prop.LiveOn] causes page rendering to fail with an error.
 func (p *Prop) Throttle(d time.Duration) *Prop {
 	ms := d.Milliseconds()
 	p.throttle = &ms
@@ -240,27 +244,28 @@ var channelTypes = map[broadcast.Kind]string{
 	broadcast.PresenceChannel: "presence",
 }
 
-// Merge makes a partial reload append the prop's items to the page's.
+// Merge configures the prop so partial reloads append its items to the
+// client's existing list.
 func (p *Prop) Merge() *Prop {
 	p.merge = appendItems
 
 	return p
 }
 
-// Prepend makes a partial reload put the prop's items before the page's.
+// Prepend configures the prop so partial reloads prepend its items before the
+// client's existing list.
 func (p *Prop) Prepend() *Prop {
 	p.merge = prependItems
 
 	return p
 }
 
-// AppendAt makes a partial reload append the items at path inside the
-// prop to the page's, such as the data of a paginator, and replace the
-// rest of the prop:
+// AppendAt configures partial reloads to append the nested list at path (such
+// as a paginator's "data" field) while replacing the rest of the prop:
 //
 //	"users": inertia.Merge(paginator).AppendAt("data"),
 //
-// Call it again to append at several paths.
+// Call AppendAt more than once to append at additional paths.
 func (p *Prop) AppendAt(path string) *Prop {
 	p.appendsAt = append(p.appendsAt, path)
 	if p.merge == noMerge {
@@ -270,8 +275,8 @@ func (p *Prop) AppendAt(path string) *Prop {
 	return p
 }
 
-// PrependAt makes a partial reload put the items at path inside the prop
-// before the page's, as [Prop.AppendAt] appends them.
+// PrependAt configures partial reloads to prepend the nested list at path
+// before the client's existing items, while replacing the rest of the prop.
 func (p *Prop) PrependAt(path string) *Prop {
 	p.prependsAt = append(p.prependsAt, path)
 	if p.merge == noMerge {
@@ -281,23 +286,24 @@ func (p *Prop) PrependAt(path string) *Prop {
 	return p
 }
 
-// DeepMerge makes a partial reload merge the prop at every depth.
+// DeepMerge configures partial reloads to merge the prop recursively at every
+// depth.
 func (p *Prop) DeepMerge() *Prop {
 	p.merge = deepMerge
 
 	return p
 }
 
-// MatchOn names the fields that identify a merged prop's items, such as id,
-// so the client replaces an item it has instead of adding it again.
+// MatchOn names the key fields (such as "id") used to identify items during a
+// merge so the client replaces matching items instead of appending duplicates.
 func (p *Prop) MatchOn(fields ...string) *Prop {
 	p.matchOn = append(p.matchOn, fields...)
 
 	return p
 }
 
-// Wrapper names the key that holds a scroll prop's items, which the client
-// appends or prepends, for a page whose items aren't in data:
+// Wrapper sets the JSON field name that holds a scroll prop's items when the
+// paginator uses a key other than "data":
 //
 //	"posts": inertia.Scroll(loadPosts).Wrapper("items"),
 func (p *Prop) Wrapper(key string) *Prop {
@@ -306,15 +312,16 @@ func (p *Prop) Wrapper(key string) *Prop {
 	return p
 }
 
-// Once makes the client keep the prop after its first load.
+// Once marks the prop to be cached by the client after its first load and
+// reused on later visits.
 func (p *Prop) Once() *Prop {
 	p.once = true
 
 	return p
 }
 
-// As makes the prop a once prop that the client keeps under key, in place
-// of the prop's name, so pages that name it differently share it:
+// As marks the prop as a once prop cached under key instead of its prop name
+// so pages using different prop names share the same cached value:
 //
 //	"plans": inertia.Once(loadPlans).As("billing.plans"),
 func (p *Prop) As(key string) *Prop {
@@ -324,8 +331,8 @@ func (p *Prop) As(key string) *Prop {
 	return p
 }
 
-// Until makes a once prop expire at t, after which the client loads it
-// again.
+// Until marks the prop as a once prop that expires at t, after which the
+// client reloads it on the next visit.
 func (p *Prop) Until(t time.Time) *Prop {
 	p.once = true
 	p.expires = t
@@ -333,16 +340,17 @@ func (p *Prop) Until(t time.Time) *Prop {
 	return p
 }
 
-// Fresh sends a once prop even when the client already has it, such as
-// after the data behind it changed.
+// Fresh forces a once prop to be sent on this response even if the client
+// already has it cached, such as after the underlying data changed.
 func (p *Prop) Fresh() *Prop {
 	p.fresh = true
 
 	return p
 }
 
-// Rescue makes a deferred prop that fails report its error and leave the
-// prop out, so the page shows its fallback instead of an error.
+// Rescue catches errors returned while evaluating a deferred prop, reports
+// them to the application error handler, and omits the prop so the page can
+// render its fallback UI instead of failing the request.
 func (p *Prop) Rescue() *Prop {
 	p.rescue = true
 

@@ -7,10 +7,11 @@ import (
 	"go.laravel.com/internal/scope"
 )
 
-// Memos holds the values that memoized caches, from [Cache.Memo], read in
-// one unit of work, such as a request. The framework gives each request,
-// job attempt, command, and test context its own Memos. The zero Memos is
-// empty and ready to use, and its methods are safe for concurrent use.
+// Memos stores the values read by memoized caches created with [Cache.Memo]
+// for a single unit of work, such as an HTTP request or job attempt. The
+// framework attaches a fresh Memos to each request, job, command, and test
+// context. The zero value of Memos is ready to use and safe for concurrent
+// access.
 type Memos struct {
 	mu sync.Mutex
 	// values holds each cache's remembered values by key, with nil for a

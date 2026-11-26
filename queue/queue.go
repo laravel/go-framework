@@ -1,24 +1,30 @@
-// Package queue runs slow work in a worker process, as jobs, so that a
-// request can respond right away.
+// Package queue runs slow work asynchronously in background worker processes
+// so HTTP requests can respond immediately.
 //
-// A job is a struct whose fields are its data, with a Handle method that
-// does the work. The application lists its job types in
-// laravel.Options.Jobs, a handler dispatches a job with [Dispatch], and a
-// worker started with queue:work runs it:
+// Define a job as a struct holding its input data with a Handle(ctx
+// context.Context) error method, register the job type in
+// laravel.Options.Jobs, dispatch it with [Dispatch], and run queue:work to
+// process it:
 //
 //	_, err := queue.Dispatch(r, jobs.ProcessPodcast{PodcastID: podcast.ID})
 //
-// A field tagged queue:"model" holds a model, a pointer to one, or a slice
-// of them. The queue stores each model's ID, and the worker reads the rows
-// again before Handle runs, from the writer of the default database, so it
-// finds a row just created even with read replicas. A model in another
-// database names its connection, as in queue:"model,connection=reporting",
-// and a connection the application doesn't have stops it from starting.
-// See [MissingModelsError].
+// Use [OnConnection], [OnQueue], [Delay], [DelayUntil], [OnGroup], and
+// [DeduplicationID] to customize routing and timing, or compose multiple jobs
+// with [NewChain] and [NewBatch].
 //
-// A job's Handle returns nil when it succeeds, an error to fail (and retry,
-// if its options allow), or one of [Release], [Delete], and [Fail] to
-// choose what happens next.
+// A struct field tagged queue:"model" may hold a model, a pointer to a model,
+// or a slice of models. The queue stores only each model's primary key and
+// reloads the rows from the default database's writer connection before Handle
+// runs, so a worker finds rows created right before dispatch even when read
+// replicas are configured. For a model on another database, name its
+// connection in the tag, such as queue:"model,connection=reporting". By
+// default, if a referenced row no longer exists when the job runs, the worker
+// deletes the job without running it. Set [Options.FailWhenMissingModels] to
+// fail the job with a [*MissingModelsError] instead.
+//
+// A job's Handle method returns nil on success, an error to fail and retry
+// according to its [Options], or the sentinel errors from [Release], [Delete],
+// or [Fail] to control what happens next.
 package queue
 
 import (
@@ -39,65 +45,68 @@ import (
 	"go.laravel.com/internal/scope"
 )
 
-// Config describes the queue that [New] builds. The laravel package builds
-// it from the application's configuration and options.
+// Config configures a [Queue] created by [New]. The laravel package builds
+// this automatically from the application's configuration and options.
 type Config struct {
-	// Default names the connection that jobs go to unless their dispatch
-	// names another.
+	// Default names the connection used when a dispatch does not specify one.
 	Default string
-	// Connections are the queue connections by name.
+	// Connections maps connection names to their backend drivers and default
+	// queues.
 	Connections map[string]Connection
-	// Testing sends every dispatch to the default connection, whichever
-	// connection it names, so tests run every job on the default,
-	// usually sync, connection.
+	// Testing routes every dispatch to the Default connection regardless of
+	// the connection named by the dispatch, so tests execute all jobs on the
+	// default (usually sync) connection.
 	Testing bool
-	// Jobs are a value of each job and callback type that the queue may
-	// store, such as jobs.ProcessPodcast{}.
+	// Jobs lists a zero value of each job and callback type the queue may
+	// serialize and run, such as jobs.ProcessPodcast{}.
 	Jobs []any
-	// Cache keeps the queue's shared state: debounced dispatches, error
-	// counts, and the restart and pause signals of queue:restart and
-	// queue:pause. Nil keeps it in memory.
+	// Cache stores shared queue state including debounced dispatches, error
+	// counts, and the restart and pause signals used by queue:restart and
+	// queue:pause. If nil, [New] uses an in-memory cache.
 	Cache *cache.Cache
-	// Failed keeps the jobs that fail for good. Nil keeps none.
+	// Failed stores jobs that have failed permanently. If nil, permanently
+	// failed jobs are not recorded.
 	Failed *FailedJobs
-	// Batches keeps the progress of job batches. Nil makes every batch
-	// fail to dispatch.
+	// Batches persists job batch progress. If nil, dispatching a batch returns
+	// an error.
 	Batches *BatchStore
-	// Databases are the database connections that jobs' fields tagged
-	// queue:"model" read their rows from, by name, with "" for the default
-	// database.
+	// Databases maps database connection names to their [*db.DB] handles for
+	// reloading fields tagged queue:"model". Use "" for the default database.
 	Databases map[string]*db.DB
-	// Logger receives the errors of failed jobs and of the worker. Nil
-	// means [slog.Default].
+	// Logger receives errors from failed jobs and workers. If nil, [New] uses
+	// [slog.Default].
 	Logger *slog.Logger
-	// Events receives a [JobProcessed] after each run of a job on a
-	// worker, and a [JobFailed] after a job that fails for good.
+	// Events receives [JobProcessed] after each worker run and [JobFailed]
+	// after a job fails permanently. If nil, no events are emitted.
 	Events func(ctx context.Context, event any)
-	// Unit starts a unit of work for one run of a job, which its
-	// middleware and its Failed method share, from the context of the code
-	// that runs it, such as one that carries the application. Nil runs
-	// every job in that context.
+	// Unit wraps ctx to start a fresh unit of work for each job attempt,
+	// shared across the job's middleware and Failed method. If nil, jobs run
+	// with the caller's context.
 	Unit func(ctx context.Context) context.Context
 }
 
-// A Connection is a backend that keeps jobs, and the queue its jobs join by
-// default. A driver that holds connections of its own, such as a Redis
-// client, implements [io.Closer], and [Queue.Close] closes it.
+// Connection pairs a [Driver] backend with the default queue name used when a
+// dispatch does not specify one. If Driver implements [io.Closer],
+// [Queue.Close] closes it when the application shuts down.
 type Connection struct {
+	// Driver stores and reserves jobs for this connection.
 	Driver Driver
-	Queue  string
+	// Queue is the default queue name for this connection, or "default" when
+	// empty.
+	Queue string
 }
 
-// SyncDriver is a connection's driver whose jobs run as they're dispatched,
-// in the same process, and whose dispatch returns the job's error.
+// SyncDriver runs each job synchronously in the calling process during
+// dispatch and returns the job's error directly.
 var SyncDriver Driver = syncDriver{}
 
-// DiscardDriver is a connection's driver that discards every job.
+// DiscardDriver drops every dispatched job without storing or running it.
 var DiscardDriver Driver = discardDriver{}
 
-// A Queue dispatches jobs. Its methods that choose a connection, a queue,
-// or a delay return a copy, so a Queue may be shared. Its
-// methods are safe for concurrent use. [From] returns the application's.
+// Queue dispatches jobs, chains, and batches. Configuration methods such as
+// [Queue.Connection], [Queue.OnQueue], and [Queue.Delay] return a new copy so
+// a Queue can be shared safely across goroutines. Obtain the application's
+// Queue from a context with [From].
 type Queue struct {
 	// shared is nil for the queue of a [Chain] or [PendingBatch] that a
 	// package function started, which dispatches on the queue of the
@@ -126,9 +135,10 @@ type shared struct {
 	testing bool
 }
 
-// New returns the queue that cfg describes. It fails when a job type is
-// invalid, two job types share a name, or the default connection isn't one
-// of the connections.
+// New constructs a [Queue] from cfg. It returns a joined error if any job or
+// callback type has an invalid signature, two types share a job name, a model
+// tag references an unknown database connection, or [Config.Default] is not in
+// [Config.Connections].
 func New(cfg Config) (*Queue, error) {
 	s := &shared{
 		cfg:     cfg,
@@ -169,9 +179,8 @@ func New(cfg Config) (*Queue, error) {
 	return &Queue{shared: s}, errors.Join(errs...)
 }
 
-// Connection returns a copy of the queue that dispatches to the connection
-// named name. It panics when there is no such connection, since connection
-// names are part of the program.
+// Connection returns a copy of q that dispatches to the named connection. It
+// panics if no connection with that name is configured.
 func (q *Queue) Connection(name string) *Queue {
 	s := q.settings
 	s.connection = name
@@ -213,8 +222,8 @@ func (q *Queue) adopt(other *Queue) *Queue {
 	return q.with(other.settings)
 }
 
-// OnQueue returns a copy of the queue that dispatches to the queue named
-// name, in place of the job's own queue and the connection's.
+// OnQueue returns a copy of q that dispatches to the named queue instead of
+// the job's or connection's default queue.
 func (q *Queue) OnQueue(name string) *Queue {
 	copied := *q
 	copied.queue = name
@@ -222,8 +231,8 @@ func (q *Queue) OnQueue(name string) *Queue {
 	return &copied
 }
 
-// Delay returns a copy of the queue whose jobs wait d before they may run.
-// The sync connection runs them straight away.
+// Delay returns a copy of q whose dispatched jobs wait d before becoming
+// available to workers. Jobs on [SyncDriver] still run immediately.
 func (q *Queue) Delay(d time.Duration) *Queue {
 	copied := *q
 	copied.delay, copied.until = d, time.Time{}
@@ -231,8 +240,9 @@ func (q *Queue) Delay(d time.Duration) *Queue {
 	return &copied
 }
 
-// DelayUntil returns a copy of the queue whose jobs wait until t, on the
-// application's clock, before they may run, as [Queue.Delay] does.
+// DelayUntil returns a copy of q whose dispatched jobs wait until t on the
+// application's clock before becoming available to workers. If t is in the
+// past, jobs become available immediately.
 func (q *Queue) DelayUntil(t time.Time) *Queue {
 	copied := *q
 	copied.delay, copied.until = 0, t
@@ -250,11 +260,11 @@ func (q *Queue) delayAt(ctx context.Context) time.Duration {
 	return max(q.until.Sub(scope.Now(ctx)), 0)
 }
 
-// OnGroup returns a copy of the queue whose jobs join the message group
-// named group on an SQS queue, including every job of a chain or batch it
-// dispatches. A FIFO queue runs a group's jobs one at a time, in the order
-// they were dispatched, and a standard queue shares itself fairly between
-// groups. Other drivers ignore the group.
+// OnGroup returns a copy of q whose dispatched jobs, including every job in a
+// chain or batch, belong to the named SQS message group. On an SQS FIFO queue,
+// jobs in the same group run one at a time in dispatch order. On a standard
+// SQS queue, the group enables fair queueing across groups. Other drivers
+// ignore the group.
 func (q *Queue) OnGroup(group string) *Queue {
 	copied := *q
 	copied.group = group
@@ -262,14 +272,15 @@ func (q *Queue) OnGroup(group string) *Queue {
 	return &copied
 }
 
-// DeduplicationID returns a copy of the queue whose job has the
-// deduplication ID id on an SQS FIFO queue, which drops a job dispatched
-// with the same ID in the next five minutes. Without one, each job gets an
-// ID of its own. Other queues ignore it.
+// DeduplicationID returns a copy of q that assigns id as the SQS FIFO message
+// deduplication ID, causing SQS to drop duplicate dispatches with the same ID
+// within five minutes. Without a deduplication ID, each job receives a unique
+// ID automatically. Other drivers ignore this setting.
 //
-// The ID names one job: a chain's first job has it, and a bulk dispatch
-// or batch of more than one job fails, since a FIFO queue would keep only
-// the first of them.
+// A deduplication ID applies to a single job. For a [Chain], it attaches to
+// the first job. Calling [Queue.Bulk] or dispatching a [PendingBatch] with
+// more than one job returns an error, because a FIFO queue would keep only the
+// first job.
 func (q *Queue) DeduplicationID(id string) *Queue {
 	copied := *q
 	copied.deduplicationID = id
@@ -296,8 +307,8 @@ func (q *Queue) payload(ctx context.Context, e encoded) *payload {
 	return p
 }
 
-// Close closes the drivers of q's connections that implement [io.Closer],
-// once each. laravel.App.Close calls it.
+// Close closes every connection driver that implements [io.Closer], closing
+// each shared driver instance once. The application calls Close on shutdown.
 func (q *Queue) Close() error {
 	var errs []error
 	closed := map[io.Closer]bool{}
@@ -313,11 +324,10 @@ func (q *Queue) Close() error {
 	return errors.Join(errs...)
 }
 
-// CheckConnection reports whether the connection named name can take jobs.
-// It fails when there's no such connection, or when its driver is
-// [Unavailable]. An application checks the connections it routes jobs to
-// when it starts, so a missing driver stops it there rather than at the
-// first dispatch.
+// CheckConnection verifies that the named connection exists and has a working
+// driver. It returns an error if the connection is not configured or uses a
+// driver created by [Unavailable]. Applications call this during startup so a
+// missing driver fails at boot rather than on the first dispatch.
 func (q *Queue) CheckConnection(name string) error {
 	conn, ok := q.shared.cfg.Connections[name]
 	if !ok {
@@ -330,19 +340,20 @@ func (q *Queue) CheckConnection(name string) error {
 	return nil
 }
 
-// DefaultConnection names the connection that jobs go to unless they name
-// another.
+// DefaultConnection returns the name of the default queue connection.
 func (q *Queue) DefaultConnection() string {
 	return q.shared.cfg.Default
 }
 
-// Dispatch pushes the job to its connection and returns its ID. On the sync
-// connection, the job runs now and Dispatch returns its error.
+// Dispatch pushes job onto its configured connection and returns its [JobID].
+// On [SyncDriver], the job runs immediately in the current process and
+// Dispatch returns its error. Inside a database transaction, the job is pushed
+// after the outermost transaction commits and is discarded if it rolls back.
 //
-// A job type with DebounceFor in its options and a DebounceID method waits
-// that long, and is removed without running when a later dispatch with the
-// same debounce ID is waiting, so only the latest of many quick dispatches
-// runs.
+// If the job sets [Options.DebounceFor], each dispatch waits for that duration
+// before running. If a later dispatch with the same DebounceID arrives before
+// the earlier one runs, the worker discards the earlier job so only the latest
+// dispatch executes.
 func (q *Queue) Dispatch(ctx context.Context, job any) (JobID, error) {
 	e, options, err := q.encode(job)
 	if err != nil {
@@ -355,8 +366,8 @@ func (q *Queue) Dispatch(ctx context.Context, job any) (JobID, error) {
 	})
 }
 
-// DispatchSync runs the job now, in this process, as a worker would run it,
-// and returns its error.
+// DispatchSync runs job immediately in the current process with its middleware
+// and returns its error, bypassing asynchronous drivers and debouncing.
 func (q *Queue) DispatchSync(ctx context.Context, job any) error {
 	e, options, err := q.encode(job)
 	if err != nil {
@@ -372,11 +383,11 @@ func (q *Queue) DispatchSync(ctx context.Context, job any) error {
 	return q.runOnce(ctx, out)
 }
 
-// Bulk dispatches the jobs in as few requests to the backend as it can,
-// and returns their IDs in order. Delayed jobs take a request each, since
-// a driver pushes a bulk of jobs without a delay. When a job can't be
-// pushed, the jobs before it may be on the queue. To track the jobs
-// together, use [Queue.Batch].
+// Bulk dispatches multiple jobs in as few backend round trips as possible and
+// returns their [JobID] values in order. Jobs with a delay, debouncing, or a
+// sync driver are sent individually because [BulkPusher.PushBulk] sends
+// immediate payloads. If a push fails partway through, earlier jobs may
+// already be queued. Use [Queue.Batch] to track a group of jobs together.
 func (q *Queue) Bulk(ctx context.Context, jobs ...any) ([]JobID, error) {
 	if err := q.deduplicates(len(jobs)); err != nil {
 		return nil, err
@@ -469,8 +480,9 @@ func (q *Queue) pushAll(ctx context.Context, all []routed) error {
 	return flush()
 }
 
-// Sizes counts the jobs on a connection's queue. It reports false when the
-// connection's driver can't count its jobs.
+// Sizes returns job counts for the named connection and queue. It returns
+// false with a nil error when the connection's driver does not implement
+// [Sizer]. Pass an empty queue name to inspect the connection's default queue.
 func (q *Queue) Sizes(ctx context.Context, connection, queue string) (Sizes, bool, error) {
 	conn, ok := q.shared.cfg.Connections[connection]
 	if !ok {
@@ -485,8 +497,9 @@ func (q *Queue) Sizes(ctx context.Context, connection, queue string) (Sizes, boo
 	return sizes, err == nil, err
 }
 
-// Clear deletes the jobs waiting on a connection's queue, and returns how
-// many there were. An empty queue means the connection's queue.
+// Clear deletes all jobs waiting on the named connection and queue and returns
+// the number of deleted jobs. Pass an empty queue name to clear the
+// connection's default queue.
 func (q *Queue) Clear(ctx context.Context, connection, queue string) (int64, error) {
 	conn, ok := q.shared.cfg.Connections[connection]
 	if !ok {
@@ -496,26 +509,26 @@ func (q *Queue) Clear(ctx context.Context, connection, queue string) (int64, err
 	return conn.Driver.Clear(ctx, cmp.Or(queue, conn.Queue))
 }
 
-// Delays reports whether the jobs dispatched to the connection named
-// connection wait on a queue for a worker, so a delay holds them back,
-// rather than running as they're dispatched, as the sync connection's do.
-// An empty name means the default connection, and in testing every
-// connection's jobs go to the default connection, as a dispatch's do.
+// Delays reports whether jobs dispatched to connection wait on a backend queue
+// for a worker rather than running immediately on [SyncDriver]. Pass an empty
+// name to check the default connection. When [Config.Testing] is enabled,
+// Delays checks the default connection just as dispatches do.
 func (q *Queue) Delays(connection string) bool {
 	connection, _ = q.routeTo(connection, "")
 
 	return q.shared.cfg.Connections[connection].Driver != SyncDriver
 }
 
-// QueueOf names the default queue of a connection, and reports whether the
-// connection exists.
+// QueueOf returns the default queue name for connection and reports whether
+// that connection is configured.
 func (q *Queue) QueueOf(connection string) (string, bool) {
 	conn, ok := q.shared.cfg.Connections[connection]
 
 	return cmp.Or(conn.Queue, "default"), ok
 }
 
-// Failed returns where failed jobs are kept, or nil when none are.
+// Failed returns the [*FailedJobs] store configured for permanently failed
+// jobs, or nil if failed job storage is disabled.
 func (q *Queue) Failed() *FailedJobs {
 	return q.shared.cfg.Failed
 }

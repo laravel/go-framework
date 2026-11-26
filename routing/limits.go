@@ -16,9 +16,9 @@ const defaultTimeout = 30 * time.Second
 // it means the route inherits its router's timeout.
 const noTimeout time.Duration = -1
 
-// Limits returns a router whose routes accept bodies up to the given
-// limits. A field left zero keeps the limit the router already has, and a
-// field below zero removes the limit:
+// Limits returns a derived [Router] that overrides request body limits for
+// routes registered through it. Zero fields inherit the current limit, and
+// negative fields remove the limit:
 //
 //	uploads := route.Limits(web.Limits{Uploads: 512 << 20})
 //	uploads.Post("/videos", videos.Store)
@@ -29,8 +29,9 @@ func (rt *Router) Limits(limits web.Limits) *Router {
 	return scoped
 }
 
-// Timeout returns a router whose routes answer with a 503 when they take
-// longer than timeout. Zero or less lets them take as long as they like.
+// Timeout returns a derived [Router] whose routes respond with 503 Service
+// Unavailable if they exceed timeout. Pass zero or a negative duration to
+// disable the timeout.
 func (rt *Router) Timeout(timeout time.Duration) *Router {
 	scoped := rt.derive()
 	scoped.scope.timeout = atLeast(timeout)
@@ -38,21 +39,20 @@ func (rt *Router) Timeout(timeout time.Duration) *Router {
 	return scoped
 }
 
-// Limits changes the limits on the bodies the route accepts. A field left
-// zero keeps its router's limit, and a field below zero removes the limit.
+// Limits overrides request body limits for this route. Zero fields inherit the
+// router's limit, and negative fields remove the limit.
 func (route *Route) Limits(limits web.Limits) *Route {
 	route.limits = override(route.limits, limits)
 
 	return route
 }
 
-// Timeout makes the route answer with a 503 when it takes longer than
-// timeout, whatever its router's timeout is. Zero or less lets it take as
-// long as it likes, which suits a long download or an event stream's setup.
+// Timeout overrides the handler timeout for this route, responding with 503
+// Service Unavailable if exceeded. Pass zero or a negative duration to disable
+// the timeout, such as for long downloads or event streams.
 //
-// The request's context is canceled at the deadline. A handler that is still
-// running keeps running until it notices, so pass r to the work it waits
-// on.
+// When the timeout fires, Laravel cancels the request context. Pass r to
+// blocking calls so your handler stops promptly on cancellation.
 func (route *Route) Timeout(timeout time.Duration) *Route {
 	route.timeout = atLeast(timeout)
 

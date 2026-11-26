@@ -1,6 +1,7 @@
-// Package inertia renders Inertia pages: a handler returns a page component
-// and its props, and Inertia's client renders them with React, Vue, or
-// Svelte, with no API in between.
+// Package inertia implements the server side of the Inertia v3 protocol. A
+// handler returns a page component name and its props with [Render], and
+// Inertia's client renders the component in React, Vue, or Svelte without a
+// separate API layer:
 //
 //	func Show(r *web.Request) *web.Response {
 //		user, err := model.FromRoute[models.User](r, "user")
@@ -11,8 +12,8 @@
 //		return inertia.Render("Users/Show", inertia.Props{"user": user})
 //	}
 //
-// Pages need the [Middleware] on their routes. The package implements the
-// server side of the Inertia v3 protocol.
+// Attach [Middleware] to the routes that render Inertia pages to enable shared
+// props, asset versioning, validation error bags, and protocol headers.
 package inertia
 
 import (
@@ -31,55 +32,51 @@ import (
 	"go.laravel.com/web"
 )
 
-// Middleware serves Inertia pages on the routes it runs on. Add it to the
-// web middleware group:
+// Middleware enables Inertia responses on the routes it wraps. Append it to
+// the web middleware group:
 //
 //	m.Web.Append(inertia.Middleware{Share: share, ErrorPage: "Error"})
 //
-// Every field is optional.
-//
-// After a PUT, PATCH, or DELETE request from Inertia's client, the
-// middleware turns a 302 into a 303, so the client follows the redirect with
-// a GET request.
+// Every field is optional. For Inertia PUT, PATCH, DELETE, and QUERY visits,
+// Middleware converts 302 redirects into 303 See Other responses so the client
+// follows the redirect with a GET request.
 type Middleware struct {
-	// RootView is the name of the view that holds a full page visit's
-	// HTML, which renders a [Root]. Empty means app, the skeleton's
-	// resources/views/app.html.
+	// RootView is the name of the HTML template rendered on full page visits,
+	// receiving a [Root] value as its data. When empty, it defaults to "app"
+	// (resources/views/app.html).
 	RootView string
-	// Share returns the props every page receives, such as the signed-in
-	// user. It runs before the handler, and an error it returns fails the
-	// request. A page's own prop replaces a shared prop of the same name,
-	// and a page's key with dots adds to one, so a page's auth.can joins a
-	// shared auth, even when auth is a Func.
+	// Share returns props included on every Inertia page, such as the signed-in
+	// user. It runs before the handler, and any error it returns fails the
+	// request. A page's own prop replaces a shared prop with the same name, while
+	// a dotted key such as "auth.can" merges into a shared "auth" prop even when
+	// "auth" is a [Func].
 	Share func(r *web.Request) (Props, error)
-	// Version returns the asset version. When it changes, the client loads
-	// the next page in full, to pick up the new assets. The middleware
-	// answers that visit without running the handler, and the session keeps
-	// its flash data for the reload. Nil means a hash of the Vite build's
-	// manifest.
+	// Version returns the current asset version string. When an Inertia GET visit
+	// sends a different version, Middleware replies with a 409 Conflict and
+	// X-Inertia-Location header without running the handler, and reflashes
+	// session data so it survives the full reload. When nil, Version defaults to
+	// [vite.Vite.ManifestHash].
 	Version func(r *web.Request) string
-	// ErrorPage is the page component that renders error responses, such
-	// as Error. It receives an exception prop that holds the status and the
-	// message, along with the shared props. A request that expects JSON,
-	// and a server error in debug mode, render as they do on other routes.
-	// When the page itself fails, such as when a shared prop returns an
-	// error, the failure is reported and the error renders as it would
-	// without the page. Empty means errors render as they do on other
-	// routes.
+	// ErrorPage is the component name used to render HTTP error responses, such
+	// as "Error". It receives an "exception" prop containing "status" and
+	// "message" alongside shared props. Requests that expect JSON and 5xx errors
+	// in debug mode bypass ErrorPage. If rendering ErrorPage itself fails,
+	// Middleware reports the error and falls back to the original response. When
+	// empty, errors render through the application's standard error handler.
 	ErrorPage string
-	// EncryptHistory encrypts every page's state in the browser's history.
+	// EncryptHistory encrypts every page's state in browser history.
 	EncryptHistory bool
-	// RootID is the id of the element that the page mounts in, which must
-	// match the id option of the client's createInertiaApp. Empty means
-	// app.
+	// RootID is the HTML id attribute of the mount element, matching the id
+	// option passed to the client's createInertiaApp. When empty, it defaults to
+	// "app".
 	RootID string
-	// AllErrors sends each field's validation messages as a list, in
-	// place of its first message alone.
+	// AllErrors sends all validation error messages for each field as a slice
+	// instead of only the first message.
 	AllErrors bool
-	// PreserveBigIntegers sends each integer in the props and flash data
-	// that JavaScript can't hold exactly, beyond 2^53-1 either way, as
-	// {"$bigint": "digits"}, which the client turns into a BigInt.
-	// Without it, the browser rounds such an integer, such as a large ID.
+	// PreserveBigIntegers encodes integers in props and flash data outside
+	// JavaScript's safe integer range (beyond 2^53-1 or below -(2^53-1)) as
+	// {"$bigint": "digits"}, which the client decodes into a BigInt instead of
+	// rounding them.
 	PreserveBigIntegers bool
 }
 
@@ -119,8 +116,8 @@ func mustFrom(r *web.Request, caller string) *state {
 	return st
 }
 
-// Handle shares the middleware's props and settings with the request's
-// pages, and adapts the response to Inertia's protocol.
+// Handle attaches Inertia state and shared props to r, runs next, and adapts
+// the resulting response to the Inertia protocol.
 func (m Middleware) Handle(r *web.Request, next web.Next) *web.Response {
 	visit := r.Header.Get(headerInertia) != ""
 	version := m.version(r)

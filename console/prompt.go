@@ -18,20 +18,21 @@ import (
 	"go.laravel.com/internal/terminal"
 )
 
-// An Option changes a prompt: its default, or the answers it accepts.
+// Option configures the behavior, default value, presentation, or validation
+// of an interactive prompt.
 type Option func(*prompt)
 
-// Default is the answer a prompt takes when someone presses Enter, or when
-// nobody can answer, as with -n. It's of the type of the prompt's answers: a
-// string for [Console.Ask] and [Console.Choice], and the type of the items'
-// values for [Select].
+// Default sets the answer used when the user submits an empty response or when
+// the command runs non-interactively (such as with -n). Pass a value matching
+// the prompt's answer type: string for [Console.Ask] and [Console.Choice], or
+// type T for [Select].
 func Default(answer any) Option {
 	return func(p *prompt) { p.answer, p.hasAnswer = answer, true }
 }
 
-// Defaults are the choices that [Console.MultiChoice] and [MultiSelect]
-// pick when someone presses Enter, or when nobody can answer, as with -n.
-// Defaults() with no choices picks none.
+// Defaults sets the initial selections for [Console.MultiChoice] and
+// [MultiSelect] when the user submits without changes or when running
+// non-interactively. Calling Defaults() with no arguments selects nothing.
 func Defaults(choices ...any) Option {
 	return func(p *prompt) {
 		p.values = append(p.values, choices...)
@@ -39,42 +40,43 @@ func Defaults(choices ...any) Option {
 	}
 }
 
-// Required rejects an empty answer, and a [Console.MultiChoice] without a
-// choice picked.
+// Required rejects an empty text answer or a [Console.MultiChoice] /
+// [MultiSelect] submission with no items selected.
 func Required() Option {
 	return func(p *prompt) { p.required = true }
 }
 
-// Placeholder shows text in the empty answer on a terminal, such as an
-// example of what to type. Unlike [Default], it isn't an answer.
+// Placeholder displays dimmed example text inside an empty prompt on an
+// interactive terminal. Unlike [Default], placeholder text is not submitted as
+// an answer.
 func Placeholder(text string) Option {
 	return func(p *prompt) { p.placeholder = text }
 }
 
-// Hint shows text with the question, such as what the answer is for: under
-// it on a terminal, and before it elsewhere.
+// Hint displays supporting guidance alongside the prompt question, shown
+// beneath the question on a terminal and above it on non-terminal output.
 func Hint(text string) Option {
 	return func(p *prompt) { p.hint = text }
 }
 
-// Searchable lets the person filter a menu's choices by typing on a
-// terminal, for [Console.Choice] and [Console.MultiChoice] with many
-// choices. Elsewhere, the answer is a choice or its number, as always.
+// Searchable enables type-to-filter searching on interactive terminal menus
+// for [Console.Choice], [Console.MultiChoice], [Select], and [MultiSelect]. On
+// non-terminal input, users still answer by label or option number.
 func Searchable() Option {
 	return func(p *prompt) { p.searchable = true }
 }
 
-// Validate checks each answer, or each choice picked from a menu. An
-// error's message is shown, and the question is asked again. The check takes
-// the type of the prompt's answers, as [Default] does.
+// Validate registers a validation callback run on each submitted answer (or on
+// each selected item in a menu). If check returns an error, the prompt displays
+// the error message and asks again. Type T must match the prompt's answer type.
 func Validate[T any](check func(answer T) error) Option {
 	return func(p *prompt) { p.validators = append(p.validators, check) }
 }
 
-// Suggest offers suggestions as the person types: the ones that start
-// with what they've typed, ignoring case. Tab takes the highlighted
-// suggestion, and the arrow keys move between them. Suggestions don't
-// restrict the answer, so add [Validate] when it must be one of them.
+// Suggest displays case-insensitive prefix completions from suggestions as the
+// user types on an interactive terminal. Users navigate matches with the arrow
+// keys and accept one with Tab. Suggestions do not restrict free-form input;
+// combine with [Validate] to enforce a fixed set of values.
 func Suggest(suggestions ...string) Option {
 	return SuggestFunc(func(input string) []string {
 		var matches []string
@@ -88,16 +90,17 @@ func Suggest(suggestions ...string) Option {
 	})
 }
 
-// SuggestFunc offers the suggestions that suggest returns for what the
-// person has typed so far, as [Suggest] does. It runs on every key, so keep
-// it fast.
+// SuggestFunc displays dynamic completions returned by suggest for the current
+// input text, following [Suggest]. Because suggest runs on every keystroke,
+// keep it fast.
 func SuggestFunc(suggest func(input string) []string) Option {
 	return func(p *prompt) { p.suggest = suggest }
 }
 
-// Multiline accepts an answer of several lines. On a terminal, Enter starts
-// a new line, then Escape shows the answer and Enter submits it. Elsewhere,
-// the answer ends at an empty line.
+// Multiline allows multi-line answers in [Console.Ask]. On an interactive
+// terminal, Enter inserts a newline, Escape toggles review mode, and Enter in
+// review mode submits. On non-terminal input, an empty line terminates the
+// answer.
 func Multiline() Option {
 	return func(p *prompt) { p.multiline = true }
 }
@@ -146,14 +149,13 @@ type answerer interface {
 	Answer(question string) (string, error)
 }
 
-// Ask asks a question and returns the answer, without the spaces around
-// it:
+// Ask prompts the user with question and returns their trimmed text answer:
 //
 //	name, err := c.Ask(ctx, "What is the user's name?", console.Required())
 //
-// When nobody can answer, Ask returns the [Default], or an error when the
-// prompt has none. When ctx ends first, such as on Ctrl+C, Ask returns
-// ctx's error.
+// When [Console.Input] is nil, Ask returns the value set with [Default] or an
+// error if no default was provided. If ctx is canceled before an answer is
+// submitted, Ask returns ctx.Err().
 func (c *Console) Ask(ctx context.Context, question string, options ...Option) (string, error) {
 	p, err := newTextPrompt(question, options)
 	if err != nil {
@@ -166,8 +168,8 @@ func (c *Console) Ask(ctx context.Context, question string, options ...Option) (
 	return c.ask(ctx, p)
 }
 
-// Secret asks for an answer that isn't shown as it's typed, such as a
-// password.
+// Secret prompts the user with question while hiding typed characters on an
+// interactive terminal, such as for passwords or API tokens.
 func (c *Console) Secret(ctx context.Context, question string, options ...Option) (string, error) {
 	p, err := newTextPrompt(question, options)
 	if err != nil {
@@ -178,8 +180,8 @@ func (c *Console) Secret(ctx context.Context, question string, options ...Option
 	return c.ask(ctx, p)
 }
 
-// Confirm asks a yes or no question and returns the answer. An empty
-// answer, or nobody to answer, is fallback.
+// Confirm asks a yes-or-no question and returns the boolean result. An empty
+// submission or non-interactive execution returns fallback.
 func (c *Console) Confirm(ctx context.Context, question string, fallback bool) (bool, error) {
 	p := newPrompt(question, nil)
 	p.suffix, p.fallback = "[y/N]", new("no")
@@ -202,32 +204,31 @@ func (c *Console) Confirm(ctx context.Context, question string, fallback bool) (
 	return answer == "yes", err
 }
 
-// Choice asks for one of the choices and returns it. On a terminal, the
-// choices are a menu to pick from with the arrow keys. Elsewhere, the
-// answer is a choice or its number in the list. To show a label that
-// differs from the value returned, or a hint beside each choice, use
-// [Select].
+// Choice prompts the user to pick one string from choices. On an interactive
+// terminal, choices appear as an arrow-key menu; otherwise the user enters a
+// choice name or its 1-based number. To separate display labels from returned
+// values or show per-choice hints, use [Select].
 func (c *Console) Choice(ctx context.Context, question string, choices []string, options ...Option) (string, error) {
 	return Select(ctx, c, question, stringItems(choices), options...)
 }
 
-// MultiChoice asks for any number of the choices and returns those picked,
-// in the order of choices. On a terminal, the choices are a menu where the
-// space bar picks each one and Enter submits. Elsewhere, the answer is the
-// choices or their numbers, separated by commas:
+// MultiChoice prompts the user to select zero or more strings from choices and
+// returns them in the order they appear in choices. On an interactive terminal,
+// Space toggles items and Enter submits; otherwise the user enters
+// comma-separated names or 1-based numbers:
 //
 //	roles, err := c.MultiChoice(ctx, "Which roles?", []string{"admin", "editor", "viewer"}, console.Defaults("editor"))
 //
-// [Defaults] picks choices to start from, and [Required] rejects an answer
-// that picks none. [Validate] checks each choice picked. For labels and
-// hints, use [MultiSelect].
+// Use [Defaults] to preselect choices, [Required] to reject an empty selection,
+// and [Validate] to validate each selected choice. For custom labels, hints, or
+// non-string values, use [MultiSelect].
 func (c *Console) MultiChoice(ctx context.Context, question string, choices []string, options ...Option) ([]string, error) {
 	return MultiSelect(ctx, c, question, stringItems(choices), options...)
 }
 
-// An Item is one choice of a [Select] or [MultiSelect] menu: the value the
-// prompt returns, the label it shows, and a hint shown dimmed beside the
-// label. An empty Label shows the value.
+// Item describes one option in a [Select] or [MultiSelect] menu. Value is
+// returned when the item is chosen, Label is displayed (defaulting to
+// fmt.Sprint(Value) when empty), and Hint is shown dimmed beside Label.
 type Item[T comparable] struct {
 	Value T
 	Label string
@@ -251,16 +252,18 @@ func stringItems(choices []string) []Item[string] {
 	return items
 }
 
-// Select asks for one of the items and returns its value, as
-// [Console.Choice] does, showing each item's label and hint:
+// Select prompts the user to choose one option from items and returns its
+// Value, displaying each item's Label and Hint:
 //
 //	env, err := console.Select(ctx, c, "Which environment?", []console.Item[Environment]{
 //		{Value: Production, Label: "Production", Hint: "Live customer traffic"},
 //		{Value: Staging, Label: "Staging", Hint: "Testing environment"},
 //	}, console.Default(Staging))
 //
-// [Default] and [Validate] take an item's value. Off a terminal, and in a
-// test's scripted answers, the answer is an item's label or its number.
+// Pass values of type T to [Default] and [Validate]. Off a terminal or in
+// scripted tests, answers match an item's label or 1-based number. Select
+// returns an error if a configured default is not among items, if no input is
+// available without a default, or if ctx is canceled.
 func Select[T comparable](ctx context.Context, c *Console, question string, items []Item[T], options ...Option) (T, error) {
 	var zero T
 	p, menu, err := newMenu(question, items, options)
@@ -319,11 +322,13 @@ func Select[T comparable](ctx context.Context, c *Console, question string, item
 	return items[picked].Value, nil
 }
 
-// MultiSelect asks for any number of the items and returns the values of
-// those picked, in the order of items, as [Console.MultiChoice] does,
-// showing each item's label and hint. [Defaults] and [Validate] take items'
-// values. Off a terminal, and in a test's scripted answers, the answer is
-// the items' labels or numbers, separated by commas.
+// MultiSelect prompts the user to select zero or more options from items and
+// returns their values in item order, displaying each item's Label and Hint.
+//
+// Pass values of type T to [Defaults] and [Validate]. Off a terminal or in
+// scripted tests, answers are comma-separated labels or 1-based numbers.
+// MultiSelect returns an error if a configured default is not among items, if
+// no input is available without defaults, or if ctx is canceled.
 func MultiSelect[T comparable](ctx context.Context, c *Console, question string, items []Item[T], options ...Option) ([]T, error) {
 	p, menu, err := newMenu(question, items, options)
 	if err != nil {

@@ -9,9 +9,10 @@ import (
 	"go.laravel.com/db"
 )
 
-// MorphName returns the name that a polymorphic relationship's type column
-// stores for the model T: its MorphName method's, or its type's name in
-// snake case, so BlogPost is blog_post:
+// MorphName returns the morph type string stored in polymorphic type columns
+// for model T. It returns T's MorphName() string method result if defined, or
+// the snake_case form of T's type name (for example, BlogPost returns
+// "blog_post"):
 //
 //	onVideos, err := model.Query[Comment]().Where("commentable_type", "=", model.MorphName[Video]()).Get(ctx)
 func MorphName[T any]() string {
@@ -26,16 +27,16 @@ func morphNameOf(t reflect.Type) string {
 	return db.ColumnName(t.Name())
 }
 
-// FindMorph returns the model that a morph name and a key refer to, such as
-// a form's imageable_type and imageable_id, as a value of the morph_to
-// relationship's interface I:
+// FindMorph resolves a polymorphic model by its morph type name and primary
+// key, returning it as the morph_to interface type I:
 //
 //	owner, err := model.FindMorph[models.Imageable](ctx, form.ImageableType, form.ImageableID)
 //
-// It finds the models in the morphs of ctx's connection, which laravel.Options.Morphs lists,
-// whose pointers implement I. A name that none of them has, or a key that
-// no row of that model has, is a [*db.NotFoundError]. A string key is
-// parsed to the ID field's type, as [Builder.Find] does.
+// FindMorph looks up models registered in laravel.Options.Morphs whose pointer
+// implements I. String keys are parsed into the matched model's ID type like
+// [Builder.Find]. If no registered model matches name or no row matches key,
+// FindMorph returns [*db.NotFoundError]. FindMorph panics if I is not an
+// interface or if no registered models implement I.
 func FindMorph[I any](ctx context.Context, name string, key any) (I, error) {
 	var zero I
 	iface := reflect.TypeFor[I]()

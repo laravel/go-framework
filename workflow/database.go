@@ -19,24 +19,22 @@ const (
 	numberTries = 10
 )
 
-// A DatabaseStore keeps runs in five tables: workflow_runs,
-// workflow_steps, workflow_waits, workflow_resumes, and
-// workflow_attributes. Times are date-times. Every statement commits
-// by itself, which Wait and Resume depend on: each writes its own row and
-// then reads the other's, so at least one of them sees the other.
+// DatabaseStore implements [Store] using five database tables: workflow_runs,
+// workflow_steps, workflow_waits, workflow_resumes, and workflow_attributes.
+// Each statement commits independently so concurrent [DatabaseStore.Wait] and
+// [DatabaseStore.Resume] calls observe each other's writes.
 type DatabaseStore struct {
 	conn   *db.DB
 	prefix string
 }
 
-// NewDatabaseStore returns a store that keeps runs in conn's workflow
-// tables.
+// NewDatabaseStore constructs a [DatabaseStore] backed by conn.
 func NewDatabaseStore(conn *db.DB) *DatabaseStore {
 	return &DatabaseStore{conn: conn}
 }
 
-// WithPrefix returns a copy of the store whose tables' names start with
-// prefix, such as app_ for app_workflow_runs.
+// WithPrefix returns a copy of s whose table names are prefixed with prefix,
+// such as "app_" for "app_workflow_runs".
 func (s *DatabaseStore) WithPrefix(prefix string) *DatabaseStore {
 	return &DatabaseStore{conn: s.conn, prefix: prefix}
 }
@@ -255,6 +253,7 @@ func (s *DatabaseStore) finish(ctx context.Context, record RunRecord, from ...St
 	return err == nil, s.forget(ctx, []string{id})
 }
 
+// Create implements [Store.Create].
 func (s *DatabaseStore) Create(ctx context.Context, run NewRun) (RunID, error) {
 	record := NewRecord(run)
 	row := db.Values{
@@ -299,6 +298,7 @@ func (s *DatabaseStore) Create(ctx context.Context, run NewRun) (RunID, error) {
 	return "", fmt.Errorf("workflow: the run with the unique key `%s` couldn't be saved", run.Unique)
 }
 
+// Claim implements [Store.Claim].
 func (s *DatabaseStore) Claim(ctx context.Context, id RunID, lease time.Duration) (Claim, error) {
 	now := time.Now()
 	claimed, err := s.run(id).
@@ -333,6 +333,7 @@ func (s *DatabaseStore) Claim(ctx context.Context, id RunID, lease time.Duration
 	return Claim{State: Claimed, Run: run, Entries: entries}, nil
 }
 
+// Record implements [Store.Record].
 func (s *DatabaseStore) Record(ctx context.Context, id RunID, entry Entry) (bool, error) {
 	running, err := s.running(id).Exists(ctx)
 	if err != nil || !running {
@@ -354,6 +355,7 @@ func (s *DatabaseStore) Record(ctx context.Context, id RunID, entry Entry) (bool
 	return err == nil, err
 }
 
+// Wait implements [Store.Wait].
 func (s *DatabaseStore) Wait(ctx context.Context, id RunID, token string, number int) (string, bool, error) {
 	_, err := s.table(waitsTable).Upsert(ctx, []db.Values{{
 		"token": token, "run_id": string(id), "number": number, "resumed_at": nil,
@@ -373,12 +375,14 @@ func (s *DatabaseStore) Wait(ctx context.Context, id RunID, token string, number
 	return values[0], true, s.StopWaiting(ctx, id, token)
 }
 
+// StopWaiting implements [Store.StopWaiting].
 func (s *DatabaseStore) StopWaiting(ctx context.Context, id RunID, token string) error {
 	_, err := s.table(waitsTable).Where("token", "=", token).Where("run_id", "=", string(id)).Update(ctx, db.Values{"number": nil, "resumed_at": nil})
 
 	return err
 }
 
+// Resume implements [Store.Resume].
 func (s *DatabaseStore) Resume(ctx context.Context, token, value string) ([]RunID, error) {
 	numbered := false
 	var next int64
@@ -421,6 +425,7 @@ func (s *DatabaseStore) Resume(ctx context.Context, token, value string) ([]RunI
 	return runIDs(runs), nil
 }
 
+// Waiting implements [Store.Waiting].
 func (s *DatabaseStore) Waiting(ctx context.Context, token string) ([]RunID, error) {
 	runs, err := s.table(waitsTable).Where("token", "=", token).WhereNotNull("number").OrderBy("run_id").Pluck[string](ctx, "run_id")
 
@@ -436,6 +441,7 @@ func runIDs(ids []string) []RunID {
 	return runs
 }
 
+// SetAttributes implements [Store.SetAttributes].
 func (s *DatabaseStore) SetAttributes(ctx context.Context, id RunID, attributes map[string]string) error {
 	if _, err := s.table(attributesTable).Where("run_id", "=", string(id)).Delete(ctx); err != nil {
 		return err
@@ -444,12 +450,14 @@ func (s *DatabaseStore) SetAttributes(ctx context.Context, id RunID, attributes 
 	return s.writeAttributes(ctx, id, attributes)
 }
 
+// Renew implements [Store.Renew].
 func (s *DatabaseStore) Renew(ctx context.Context, id RunID, lease time.Duration) (bool, error) {
 	renewed, err := s.running(id).Update(ctx, db.Values{"leased_until": time.Now().Add(lease)})
 
 	return renewed > 0, err
 }
 
+// Release implements [Store.Release].
 func (s *DatabaseStore) Release(ctx context.Context, id RunID, outcome Outcome, now time.Time) (bool, error) {
 	if outcome.Status != Completed && outcome.Status != Failed {
 		released, err := s.running(id).Update(ctx, db.Values{"status": string(Waiting), "wake_at": timeOrNull(outcome.WakeAt), "leased_until": nil})
@@ -465,6 +473,7 @@ func (s *DatabaseStore) Release(ctx context.Context, id RunID, outcome Outcome, 
 	return s.finish(ctx, record, Running)
 }
 
+// Find implements [Store.Find].
 func (s *DatabaseStore) Find(ctx context.Context, id RunID) (RunRecord, bool, error) {
 	runs, err := s.selectRuns(ctx, s.run(id))
 	if err != nil || len(runs) == 0 {
@@ -474,6 +483,7 @@ func (s *DatabaseStore) Find(ctx context.Context, id RunID) (RunRecord, bool, er
 	return runs[0], true, nil
 }
 
+// Entries implements [Store.Entries].
 func (s *DatabaseStore) Entries(ctx context.Context, id RunID) ([]Entry, error) {
 	var rows []entryRow
 	err := s.table(stepsTable).Where("run_id", "=", string(id)).
@@ -500,6 +510,7 @@ func (s *DatabaseStore) Entries(ctx context.Context, id RunID) ([]Entry, error) 
 	return entries, nil
 }
 
+// List implements [Store.List].
 func (s *DatabaseStore) List(ctx context.Context, filter Filter) ([]RunRecord, error) {
 	q := s.table(runsTable)
 	if filter.Status != "" {
@@ -520,6 +531,7 @@ func (s *DatabaseStore) List(ctx context.Context, filter Filter) ([]RunRecord, e
 	return s.selectRuns(ctx, q)
 }
 
+// Cancel implements [Store.Cancel].
 func (s *DatabaseStore) Cancel(ctx context.Context, id RunID, reason string, now time.Time) (bool, error) {
 	record, found, err := s.Find(ctx, id)
 	if err != nil || !found || record.Status.Ended() {
@@ -530,6 +542,7 @@ func (s *DatabaseStore) Cancel(ctx context.Context, id RunID, reason string, now
 	return s.finish(ctx, record, Pending, Waiting, Running)
 }
 
+// Retry implements [Store.Retry].
 func (s *DatabaseStore) Retry(ctx context.Context, id RunID, now time.Time) (bool, error) {
 	retried, err := s.run(id).Where("status", "=", string(Failed)).Where("purge_data", "=", false).Update(ctx, db.Values{
 		"status": string(Pending), "error": nil, "wake_at": now, "finished_at": nil,
@@ -542,6 +555,7 @@ func (s *DatabaseStore) Retry(ctx context.Context, id RunID, now time.Time) (boo
 	return err == nil, err
 }
 
+// Overdue implements [Store.Overdue].
 func (s *DatabaseStore) Overdue(ctx context.Context, now time.Time) ([]RunRecord, error) {
 	resumed, err := s.table(waitsTable).WhereNotNull("number").WhereNotNull("resumed_at").Pluck[string](ctx, "run_id")
 	if err != nil {
@@ -567,6 +581,7 @@ func (s *DatabaseStore) Overdue(ctx context.Context, now time.Time) ([]RunRecord
 	return s.selectRuns(ctx, q.OrderBy("id"))
 }
 
+// Prune implements [Store.Prune].
 func (s *DatabaseStore) Prune(ctx context.Context, before time.Time) (int64, error) {
 	var deleted int64
 	for {
@@ -591,6 +606,7 @@ func (s *DatabaseStore) Prune(ctx context.Context, before time.Time) (int64, err
 	}
 }
 
+// PruneResumes implements [Store.PruneResumes].
 func (s *DatabaseStore) PruneResumes(ctx context.Context, before time.Time) (int64, error) {
 	return s.table(resumesTable).Where("created_at", "<", before).WhereNotIn("token", s.remembered()).Delete(ctx)
 }

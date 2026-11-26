@@ -1,20 +1,17 @@
-// Package vite writes the <script> and <link> tags that load a Vite build,
-// or Vite's development server while it runs:
+// Package vite renders the <script> and <link> tags that load assets from a
+// Vite build or from Vite's development server while it is running:
 //
 //	assets := vite.New("public")
 //	tags, err := assets.Tags(ctx, "resources/css/app.css", "resources/js/app.ts")
 //
-// The tags for a build come from its manifest: public/build/manifest.json,
-// where laravel-vite-plugin writes it, or Vite's own
-// public/build/.vite/manifest.json. While the development server runs,
-// laravel-vite-plugin writes the server's URL to public/hot, and the tags
-// load the entry points from the server.
+// Production tags come from the build manifest at public/build/.vite/manifest.json
+// or public/build/manifest.json. While the development server runs, it writes its
+// URL to public/hot, and [Vite.Tags] loads entry points directly from that server.
 //
-// The package doesn't build assets or start the development server.
-// Applications reach it through the vite helper in their views, so few
-// import it, other than to give a request a [Content Security Policy]
-// nonce with [WithCSPNonce]. Code that holds a context reaches the
-// application's Vite with [From].
+// This package does not compile assets or start the development server. Most
+// applications call it through view helpers rather than importing it directly,
+// except to attach a [Content Security Policy] nonce with [WithCSPNonce] or
+// look up the application's [Vite] instance with [From].
 //
 // [Content Security Policy]: https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/CSP
 package vite
@@ -37,23 +34,23 @@ import (
 	"go.laravel.com/internal/scope"
 )
 
-// ErrNoManifest means the build's manifest can't be read.
+// ErrNoManifest reports that the Vite build manifest could not be read.
 var ErrNoManifest = errors.New("vite: the manifest can't be read: run `npm run build`, or `npm run dev` for the development server")
 
-// Vite finds the tags for a public directory's build. Use it through a
-// pointer: it remembers the manifest it last read.
+// Vite resolves asset URLs and HTML tags for a public directory's Vite build.
+// Pass a pointer to Vite because it caches the last manifest it loaded.
 type Vite struct {
-	// PublicDir is the directory the application serves its files from.
+	// PublicDir is the directory from which the application serves public files.
 	PublicDir string
-	// BuildDir is the build's directory inside PublicDir, as Vite's
-	// build.outDir names it. Empty means PublicDir itself.
+	// BuildDir is the build output directory inside PublicDir, matching Vite's
+	// build.outDir option. Leave it empty when build files live directly in PublicDir.
 	BuildDir string
-	// HotFile is the file the development server writes its URL to.
+	// HotFile is the path to the file where the Vite development server writes its URL.
 	HotFile string
-	// Cache keeps the first answers of the hot file and the manifest, for
-	// production, where neither changes while the application runs. Without
-	// it, the hot file is read on every call and the manifest whenever its
-	// modification time changes.
+	// Cache retains the first hot-file lookup and manifest read for the lifetime
+	// of the process. Enable it in production where neither file changes while the
+	// application runs. When false, HotFile is read on every call and the manifest
+	// is reloaded whenever its modification time changes.
 	Cache bool
 
 	mu     sync.Mutex
@@ -61,16 +58,15 @@ type Vite struct {
 	loaded *manifest
 }
 
-// From returns the Vite of the application that ctx carries, which reads
-// the application's public directory. It panics when ctx doesn't carry the
-// application.
+// From returns the [Vite] instance attached to ctx, configured for the
+// application's public directory. It panics if ctx does not carry an
+// application scope.
 func From(ctx context.Context) *Vite {
 	return scope.Get[interface{ Vite() *Vite }](ctx, "vite.From").Vite()
 }
 
-// New returns a Vite for the public directory, with the build in its build
-// directory and the hot file at its root, where laravel-vite-plugin writes
-// them.
+// New returns a [Vite] configured for publicDir, expecting build output in
+// publicDir/build and the development server's hot file at publicDir/hot.
 func New(publicDir string) *Vite {
 	return &Vite{PublicDir: publicDir, BuildDir: "build", HotFile: filepath.Join(publicDir, "hot")}
 }
@@ -101,10 +97,10 @@ type manifest struct {
 
 type nonceKey struct{}
 
-// WithCSPNonce returns a copy of ctx in which the tags that load Vite's
-// assets, and React Fast Refresh's script, carry nonce as their nonce
-// attribute. A middleware gives each request a fresh nonce, and allows it
-// in the response's Content-Security-Policy header:
+// WithCSPNonce returns a copy of ctx carrying nonce so [Vite.Tags] and
+// [Vite.ReactRefresh] include it as the nonce attribute on every generated
+// tag. Middleware can generate a fresh nonce per request and allow it in the
+// Content-Security-Policy response header:
 //
 //	nonce := rand.Text()
 //	res := next(r.WithContext(vite.WithCSPNonce(r.Context(), nonce)))
@@ -114,8 +110,9 @@ func WithCSPNonce(ctx context.Context, nonce string) context.Context {
 	return context.WithValue(ctx, nonceKey{}, nonce)
 }
 
-// CSPNonce returns the nonce that [WithCSPNonce] gave ctx, or "" when it
-// gave none. Views read it with cspNonce, for a script of their own.
+// CSPNonce returns the nonce attached to ctx by [WithCSPNonce], or an empty
+// string if none was set. Views can read this value through the cspNonce
+// template function for inline scripts.
 func CSPNonce(ctx context.Context) string {
 	nonce, _ := ctx.Value(nonceKey{}).(string)
 
@@ -135,8 +132,8 @@ func (v *Vite) manifestPath() string {
 	return current
 }
 
-// HotURL returns the development server's URL, and reports whether the
-// server is running.
+// HotURL returns the Vite development server's base URL and reports whether
+// the server is currently running.
 func (v *Vite) HotURL() (string, bool) {
 	if !v.Cache {
 		return readHot(v.HotFile)
@@ -153,14 +150,16 @@ func (v *Vite) HotURL() (string, bool) {
 	return v.hot.url, v.hot.ok
 }
 
-// Tags returns the tags that load the entry points, such as
-// resources/js/app.tsx, with their stylesheets and the modules they import.
-// While the development server runs, the tags load them from the server.
-// Each tag carries the nonce that [WithCSPNonce] gave ctx, and the
-// integrity hash that the build's manifest has for its file.
+// Tags returns the HTML tags that load the given entry points, such as
+// "resources/js/app.tsx", along with their stylesheets and imported module
+// preloads. While the development server is running, Tags points to the server
+// instead of the build manifest. Every tag includes any nonce attached to ctx
+// with [WithCSPNonce] and any Subresource Integrity hash recorded in the
+// manifest.
 //
-// Tags returns an error wrapping [ErrNoManifest] when there is no build, and
-// an error when an entry point isn't in the build.
+// Tags returns an error wrapping [ErrNoManifest] if the manifest cannot be
+// read, or an error if the manifest is invalid JSON or omits a requested entry
+// point.
 func (v *Vite) Tags(ctx context.Context, entries ...string) (template.HTML, error) {
 	nonce := CSPNonce(ctx)
 	if url, ok := v.HotURL(); ok {
@@ -236,9 +235,10 @@ func collect(chunks map[string]chunk, key string, visited map[string]bool, style
 	}
 }
 
-// ReactRefresh returns the script that sets up React Fast Refresh while the
-// development server runs, and nothing otherwise. Put it before the tags.
-// The script carries the nonce that [WithCSPNonce] gave ctx.
+// ReactRefresh returns the module script that enables React Fast Refresh while
+// the development server is running, or an empty string in production. Place
+// its output before [Vite.Tags]. The script carries any nonce attached to ctx
+// with [WithCSPNonce].
 func (v *Vite) ReactRefresh(ctx context.Context) template.HTML {
 	url, ok := v.HotURL()
 	if !ok {
@@ -254,14 +254,13 @@ window.__vite_plugin_react_preamble_installed__ = true
 </script>`)
 }
 
-// Asset returns the URL of a file that the build processed, such as an
-// image in resources/images that the plugin's assets option lists. The
-// file keeps its path in the source, as in resources/images/logo.png, and
-// the URL names the build's copy, with a hash of its contents. While the
-// development server runs, the URL is the server's.
+// Asset returns the public URL for a Vite-processed asset such as
+// "resources/images/logo.png". In production it resolves the hashed filename
+// from the build manifest. While the development server is running it returns
+// the server URL.
 //
-// Asset returns an error wrapping [ErrNoManifest] when there is no build,
-// and an error when the file isn't in the build.
+// Asset returns an error wrapping [ErrNoManifest] if the manifest cannot be
+// read, or an error if the manifest is invalid JSON or does not contain path.
 func (v *Vite) Asset(path string) (string, error) {
 	path = strings.TrimPrefix(path, "/")
 	if url, ok := v.HotURL(); ok {
@@ -280,8 +279,12 @@ func (v *Vite) Asset(path string) (string, error) {
 	return v.asset(c.File), nil
 }
 
-// ManifestHash returns a hash of the build's manifest, which changes with
-// every build that changes an asset. It suits Inertia's asset version.
+// ManifestHash returns a hex hash of the build manifest contents. The value
+// changes whenever a build updates any asset, making it suitable as an Inertia
+// asset version.
+//
+// ManifestHash returns an error wrapping [ErrNoManifest] if the manifest
+// cannot be read, or an error if the manifest is invalid JSON.
 func (v *Vite) ManifestHash() (string, error) {
 	m, err := v.load()
 	if err != nil {

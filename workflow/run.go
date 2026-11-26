@@ -33,23 +33,22 @@ const (
 // [Backoff]. The last wait repeats.
 var defaultBackoff = []time.Duration{10 * time.Second, time.Minute}
 
-// A Run is one advance of a workflow run, which the workflow's Handle
-// receives. Every durable operation is a method of the run: [Run.Step],
-// [Run.Do], [Run.Go], [Run.Sleep], [Run.SleepUntil], [Run.WaitFor],
-// [Run.WaitWithin], and [Run.Inbox].
+// Run represents a single advance of a workflow run passed to the workflow's
+// Handle method. Perform all durable operations through its methods:
+// [Run.Step], [Run.Do], [Run.Go], [Run.Sleep], [Run.SleepUntil],
+// [Run.WaitFor], [Run.WaitWithin], and [Run.Inbox].
 //
-// Each advance calls Handle from the top. An operation that the run's
-// journal already recorded returns its recorded result at once, and the
-// first operation that isn't recorded does its work. When the run must wait
-// for a sleep, a token, or a step's retry, the operation suspends the run:
-// it never returns, the advance ends, and a later advance continues from
-// there. Code after a suspending operation doesn't run in that advance, and
-// deferred functions do.
+// Each advance calls Handle from the top. Operations already recorded in the
+// run's journal return their saved results immediately without re-executing,
+// while the first unrecorded operation performs its work. When an operation
+// must wait for a sleep, a token, or a retry backoff, it suspends the run
+// without returning, runs deferred functions, and ends the advance so a later
+// worker job resumes from that point.
 //
-// A Run is a [context.Context] that carries the application, and the
-// context values the run started with, so Handle may pass it where a ctx is
-// needed, as in services.From(run). Do I/O inside steps, which receive a
-// ctx of their own.
+// Run embeds [context.Context] with the application scope and context values
+// captured when the run started, so Handle can pass run to helpers such as
+// services.From(run). Perform I/O inside step functions using the context
+// passed to each step.
 type Run struct {
 	context.Context
 
@@ -133,19 +132,19 @@ func newRun(ctx context.Context, w *Workflows, record RunRecord, entries []Entry
 	}
 }
 
-// ID returns the run's ID, which is the same in every advance, so with a
-// step's name it makes a stable idempotency key.
+// ID returns the run's stable [RunID], which stays the same across every
+// advance and can be combined with a step name as an idempotency key.
 func (r *Run) ID() RunID {
 	return r.id
 }
 
-// StartedAt returns when the run started, which is the same in every
-// advance.
+// StartedAt returns the timestamp when the run started, which stays the same
+// across every advance.
 func (r *Run) StartedAt() time.Time {
 	return r.startedAt
 }
 
-// Attributes returns the run's labels, from its start and
+// Attributes returns a copy of the run's labels from start and
 // [Run.SetAttribute].
 func (r *Run) Attributes() map[string]string {
 	r.mu.Lock()
@@ -154,15 +153,14 @@ func (r *Run) Attributes() map[string]string {
 	return maps.Clone(r.attributes)
 }
 
-// SetAttribute labels the run, such as with the phase it has reached, which
-// workflow:list --attribute finds runs by and workflow:show shows. When the
-// same name is set twice, the last value wins:
+// SetAttribute sets a label on the run, such as its current phase, for
+// filtering with workflow:list --attribute and viewing in workflow:show.
+// Setting the same name again replaces the previous value:
 //
 //	run.SetAttribute("phase", "shipping")
 //
-// The run saves its attributes when the advance ends, whether it suspends,
-// completes, or fails. A replay sets each attribute again in the same
-// order, so it ends with the same values and writes nothing.
+// Changed attributes are persisted when the advance ends (whether it suspends,
+// completes, or fails). Replaying the same assignments produces no extra write.
 func (r *Run) SetAttribute(name, value string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -176,7 +174,8 @@ func (r *Run) now() time.Time {
 	return scope.Now(r.Context)
 }
 
-// A StepOption changes how a step runs, such as with [Tries].
+// StepOption configures retry and timeout behavior for [Run.Step], [Run.Do],
+// and [Run.Go].
 type StepOption func(o *stepOptions)
 
 type stepOptions struct {
@@ -185,41 +184,40 @@ type stepOptions struct {
 	timeout time.Duration
 }
 
-// Tries sets how many times a step may run, which is at least 1 and
-// defaults to 3.
+// Tries sets the maximum number of attempts for a step (at least 1, defaulting
+// to 3).
 func Tries(tries int) StepOption {
 	return func(o *stepOptions) { o.tries = max(tries, 1) }
 }
 
-// Backoff sets how long a step waits before each retry, in order. The last
-// wait repeats once the list runs out. The default is 10 seconds, then a
-// minute.
+// Backoff sets the delay before each retry attempt in order, repeating the
+// final duration once the slice is exhausted. The default is 10 seconds, then
+// 1 minute.
 func Backoff(waits ...time.Duration) StepOption {
 	return func(o *stepOptions) { o.backoff = waits }
 }
 
-// Timeout sets how long one try of a step may run. The work's ctx ends
-// then, and the try fails.
+// Timeout caps how long a single attempt of a step may run before its context
+// is canceled and the attempt fails.
 func Timeout(timeout time.Duration) StepOption {
 	return func(o *stepOptions) { o.timeout = timeout }
 }
 
-// Step runs work once and records what it returns under name, which must be
-// unique within the run. On later advances, Step returns the recorded value
-// without running work:
+// Step executes work once and records its return value under name, which must
+// be unique within the run. On subsequent advances, Step returns the recorded
+// value without running work again:
 //
 //	receipt, err := run.Step("charge card", o.chargeCard, workflow.Tries(5), workflow.Timeout(30*time.Second))
 //
-// The value goes through JSON on every advance, the first one included, so
-// T must survive encoding to JSON and back.
+// Values round-trip through JSON on every advance, including the first, so T
+// must encode and decode cleanly with encoding/json/v2.
 //
-// A step that fails runs again, for up to three tries: it waits 10 seconds
-// before the second try and a minute before the third, unless its error
-// comes from [RetryAfter] or [RetryAt]. The run suspends while it waits, so
-// no worker is held. A panic in work counts as a failed try. A step that
-// returns a [Fatal] error, or runs out of tries, fails with a
-// [*StepFailedError], on that advance and on every later one, so code that
-// branches on it takes the same branch in each replay.
+// Failed attempts retry up to three times by default (10 seconds, then 1
+// minute apart, unless overridden by [RetryAfter], [RetryAt], [Tries], or
+// [Backoff]). The run suspends between retries without holding a worker. A
+// panic in work counts as a failed attempt. Returning a [Fatal] error or
+// exhausting tries records a [*StepFailedError] that is replayed on later
+// advances so error-handling branches stay deterministic.
 func (r *Run) Step[T any](name string, work func(ctx context.Context) (T, error), options ...StepOption) (T, error) {
 	recorded, found, err := r.reach(KindStep, name)
 	if err != nil {
@@ -244,8 +242,7 @@ func runStep[T any](r *Run, name string, recorded Entry, found bool, work func(c
 	return value, nil
 }
 
-// Do runs work once, as [Run.Step] does, for a step that returns nothing
-// but an error:
+// Do runs work once like [Run.Step] for a step that returns only an error:
 //
 //	if err := run.Do("send welcome email", o.sendWelcomeEmail); err != nil {
 //		return err
@@ -408,30 +405,30 @@ func (r *Run) attempt(name string, number int, timeout time.Duration, work func(
 	return string(encoded), nil
 }
 
-// An Attempt is a try of a step whose work is running, which [CurrentStep]
-// returns.
+// Attempt describes the currently executing attempt of a workflow step, as
+// returned by [CurrentStep].
 type Attempt struct {
-	// Key is the same on every try of the step, and differs between steps
-	// and runs: the run's ID and the step's name, as in
-	// 0193b1a2-…:charge card. Pass it as an API's idempotency key, so a try
-	// that runs again after a crash doesn't repeat the call.
+	// Key uniquely identifies this step within this run ("<runID>:<stepName>")
+	// and stays identical across retries. Pass it as an API idempotency key so
+	// retries after a crash do not duplicate side effects.
 	Key string
 	// Step is the step's name.
 	Step string
-	// Number is the try's number, counting from 1.
+	// Number is the 1-based attempt number.
 	Number int
 }
 
 type attemptKey struct{}
 
-// CurrentStep returns the try of the step whose work ctx belongs to, with a
-// stable key to pass as an idempotency key:
+// CurrentStep returns the [Attempt] metadata for the running step, including
+// a stable idempotency key:
 //
 //	func (o Checkout) chargeCard(ctx context.Context) (Receipt, error) {
 //		return payments.Charge(ctx, o.OrderID, workflow.CurrentStep(ctx).Key)
 //	}
 //
-// It panics when ctx isn't a step's, such as the run in Handle itself.
+// CurrentStep panics if ctx is not the context passed to a step function (for
+// example, if called directly with *Run inside Handle).
 func CurrentStep(ctx context.Context) Attempt {
 	attempt, ok := ctx.Value(attemptKey{}).(Attempt)
 	if !ok {
@@ -441,8 +438,8 @@ func CurrentStep(ctx context.Context) Attempt {
 	return attempt
 }
 
-// Fatal marks a step's error as final, so the step fails without another
-// try, such as for a card the bank declined:
+// Fatal wraps err to mark a step failure as permanent so the step fails
+// immediately without retrying, such as for a declined card:
 //
 //	receipt, err := gateway.Charge(ctx, o.OrderID)
 //	if errors.Is(err, gateway.ErrDeclined) {
@@ -457,9 +454,9 @@ type fatalError struct{ err error }
 func (e *fatalError) Error() string { return e.err.Error() }
 func (e *fatalError) Unwrap() error { return e.err }
 
-// RetryAfter marks a step's error with how long to wait before the step's
-// next try, in place of its backoff, such as when an API's rate limit says
-// when to come back. The failed try still counts toward the step's tries:
+// RetryAfter wraps err to schedule the step's next attempt after wait instead
+// of the configured [Backoff], such as when honoring an API rate-limit header.
+// The failed attempt still counts toward [Tries]:
 //
 //	if response.Status() == http.StatusTooManyRequests {
 //		return workflow.RetryAfter(time.Minute, errors.New("the CRM is busy"))
@@ -468,8 +465,8 @@ func RetryAfter(wait time.Duration, err error) error {
 	return &retryError{err: err, after: wait}
 }
 
-// RetryAt marks a step's error with when to try the step again, as
-// [RetryAfter] does.
+// RetryAt wraps err to schedule the step's next attempt at time at instead of
+// the configured [Backoff]. The failed attempt still counts toward [Tries].
 func RetryAt(at time.Time, err error) error {
 	return &retryError{err: err, at: at}
 }
@@ -483,9 +480,9 @@ type retryError struct {
 func (e *retryError) Error() string { return e.err.Error() }
 func (e *retryError) Unwrap() error { return e.err }
 
-// A StepFailedError is the error of a step that failed for good, because it
-// ran out of tries or returned a [Fatal] error. The step returns it on the
-// advance where it fails and on every later one:
+// StepFailedError reports that a step failed permanently after exhausting its
+// [Tries] or returning a [Fatal] error. The step returns the same error on
+// subsequent replays so compensation logic runs deterministically:
 //
 //	flight, err := run.Step("book flight", o.bookFlight)
 //	if err != nil {
@@ -499,17 +496,19 @@ func (e *retryError) Unwrap() error { return e.err }
 //		return err
 //	}
 type StepFailedError struct {
-	// Step is the step's name.
+	// Step is the name of the failed step.
 	Step string
-	// Err is the error message of the step's last try.
+	// Err is the error message from the step's final attempt.
 	Err string
 }
 
+// Error returns a formatted message naming the failed step and its error.
 func (e *StepFailedError) Error() string {
 	return fmt.Sprintf("the step `%s` failed: %s", e.Step, e.Err)
 }
 
-// A Task is a step that [Run.Go] runs alongside the run's other steps.
+// Task represents a concurrent step started with [Run.Go]. Call [Task.Wait] to
+// retrieve its result.
 type Task[T any] struct {
 	run       *Run
 	done      chan struct{}
@@ -519,8 +518,8 @@ type Task[T any] struct {
 	suspended bool
 }
 
-// Go runs a step as [Run.Step] does, in its own goroutine, so several steps
-// run at the same time. Wait returns what the step returned:
+// Go starts a durable step in its own goroutine so multiple steps can execute
+// concurrently. Call [Task.Wait] to collect each result:
 //
 //	projects := run.Go("count projects", o.countProjects)
 //	teammates := run.Go("count teammates", o.countTeammates)
@@ -531,10 +530,10 @@ type Task[T any] struct {
 //	}
 //	t, err := teammates.Wait()
 //
-// When one of the steps suspends the run, such as to wait before a retry,
-// the others finish their tries first, and their results are kept for the
-// next advance. Wait for every task, since a sleep without a name, or a
-// generated token, while a task is outstanding fails the run.
+// If one concurrent step suspends for a retry, sibling tasks finish their
+// current attempts first and keep their recorded results for the next advance.
+// Wait for all tasks before calling an unnamed [Run.Sleep] or [NewToken],
+// because doing so while a task is outstanding fails the run.
 func (r *Run) Go[T any](name string, work func(ctx context.Context) (T, error), options ...StepOption) *Task[T] {
 	task := &Task[T]{run: r, done: make(chan struct{})}
 	// Reach the step before its goroutine starts, so a sibling that
@@ -564,8 +563,8 @@ func (r *Run) Go[T any](name string, work func(ctx context.Context) (T, error), 
 	return task
 }
 
-// Wait waits for the task's step and returns what it returned. When the
-// step suspended the run, Wait suspends it too, and doesn't return.
+// Wait blocks until the task's step completes and returns its value and error.
+// If the step suspended the run, Wait suspends the caller without returning.
 func (t *Task[T]) Wait() (T, error) {
 	<-t.done
 	t.waited.Do(func() {
@@ -580,25 +579,25 @@ func (t *Task[T]) Wait() (T, error) {
 	return t.value, t.err
 }
 
-// A SleepOption changes a sleep, as [Named] does.
+// SleepOption configures [Run.Sleep] and [Run.SleepUntil].
 type SleepOption func(name *string)
 
-// Named names a sleep, so workflow:show lists it by name, in place of its
-// number, such as sleep 2:
+// Named assigns a custom journal name to a sleep so workflow:show displays
+// that name instead of an automatic number such as "sleep 2":
 //
 //	err := run.Sleep(time.Hour, workflow.Named("trial grace period"))
 func Named(name string) SleepOption {
 	return func(n *string) { *n = name }
 }
 
-// Sleep suspends the run for d, such as 3 * 24 * time.Hour. No worker
-// holds the run while it sleeps. The run numbers its sleeps in the order
-// it reaches them, and [Named] names one.
+// Sleep suspends the run for duration d without holding a worker. Unnamed
+// sleeps are numbered in the order reached; pass [Named] to assign a stable
+// name.
 func (r *Run) Sleep(d time.Duration, options ...SleepOption) error {
 	return r.sleep(func(now time.Time) time.Time { return now.Add(d) }, options)
 }
 
-// SleepUntil suspends the run until t, such as the end of a trial.
+// SleepUntil suspends the run until time t without holding a worker.
 func (r *Run) SleepUntil(t time.Time, options ...SleepOption) error {
 	return r.sleep(func(time.Time) time.Time { return t }, options)
 }
@@ -644,13 +643,13 @@ func (r *Run) sleep(until func(now time.Time) time.Time, options []SleepOption) 
 	return r.record(entry)
 }
 
-// WaitFor suspends the run until [Resume] gives the token a value, then
-// returns the value:
+// WaitFor suspends the run until [Resume] delivers a value for token, then
+// returns that value:
 //
 //	decision, err := run.WaitFor(Decision(o.ExpenseID))
 //
-// A run waits for each token once. A resume that arrives before the run
-// reaches the wait is kept, and the wait returns it at once.
+// Each run can wait on a given token once. If a resume arrived before the run
+// reached WaitFor, the stored value is returned immediately.
 func (r *Run) WaitFor[T any](token Token[T]) (T, error) {
 	value, ok, err := receive[T](r, KindWait, string(token), string(token), 1, 0)
 	if err == nil && !ok {
@@ -660,25 +659,24 @@ func (r *Run) WaitFor[T any](token Token[T]) (T, error) {
 	return value, err
 }
 
-// WaitWithin waits for the token as [Run.WaitFor] does, for at most
-// timeout. It reports false when the time passes before a resume:
+// WaitWithin waits for token like [Run.WaitFor], timing out after timeout and
+// returning false if no resume arrives in time:
 //
 //	decision, decided, err := run.WaitWithin(Decision(o.ExpenseID), 3*24*time.Hour)
 func (r *Run) WaitWithin[T any](token Token[T], timeout time.Duration) (T, bool, error) {
 	return receive[T](r, KindWait, string(token), string(token), 1, timeout)
 }
 
-// NewToken returns a token that the run generates, for a wait or an inbox
-// that needs no token of your own, such as one that only resume URLs reach:
+// NewToken generates a deterministic [Token] scoped to run r, useful when only
+// [ResumeURL] or [WebhookURL] needs the token:
 //
 //	decision := workflow.NewToken[Decision](run)
 //
-// The token is the run's ID and a number, so every advance generates the
-// same tokens in the same order. A new wait before an existing one changes
-// the existing wait's token, so a URL that a run in progress already sent
-// no longer reaches it; give such waits a token of your own. Generating a
-// token while a task from [Run.Go] is outstanding fails the run, since the
-// order could change on a replay.
+// Generated tokens combine the run ID with a sequence number, so every replay
+// produces the same tokens in the same order. Inserting a new wait ahead of an
+// existing one shifts later numbers and invalidates URLs already sent out; use
+// an explicit domain token when workflow code may change mid-flight. Calling
+// NewToken while a [Run.Go] task is outstanding fails the run.
 func NewToken[T any](r *Run) Token[T] {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -748,8 +746,9 @@ func receive[T any](r *Run, kind Kind, name, token string, number int, timeout t
 	return value, true, nil
 }
 
-// An Inbox is a token that takes many values, which [Run.Inbox] opens.
-// Read its values in the order they arrived with [Inbox.Next].
+// Inbox receives an ordered stream of values delivered to a [Token] by
+// [Resume]. Open one with [Run.Inbox] and read values with [Inbox.Next] or
+// [Inbox.NextWithin].
 type Inbox[T any] struct {
 	run   *Run
 	token Token[T]
@@ -758,8 +757,8 @@ type Inbox[T any] struct {
 	reads, received int
 }
 
-// Inbox opens an inbox for the token: a wait that takes many values, such
-// as votes, replies, or webhook deliveries. [Resume] adds a value to it:
+// Inbox opens a multi-value [Inbox] for token to receive repeated signals such
+// as votes, replies, or webhook events sent via [Resume]:
 //
 //	votes := run.Inbox(Votes(o.ExpenseID))
 //	for {
@@ -770,16 +769,16 @@ type Inbox[T any] struct {
 //		// ...
 //	}
 //
-// The inbox also returns values that arrived before the run reached it, and
-// every run that reads a token reads all of the token's values. A run may
-// read one inbox at most 1,000 times.
+// Values delivered before the run opens the inbox are still returned in order,
+// and multiple runs reading the same token each see every value. A run may
+// read an inbox at most 1,000 times.
 func (r *Run) Inbox[T any](token Token[T]) *Inbox[T] {
 	return &Inbox[T]{run: r, token: token}
 }
 
-// Next suspends the run until the inbox's next value arrives, and returns
-// it. The run records each read as the token and the read's number, as in
-// expenses.7.votes #2.
+// Next suspends the run until the inbox's next value arrives and returns it.
+// Each read is recorded in the journal under "<token> #<read>", such as
+// "expenses.7.votes #2".
 func (i *Inbox[T]) Next() (T, error) {
 	name, number := i.next()
 	value, ok, err := receive[T](i.run, KindInbox, name, string(i.token), number, 0)
@@ -790,9 +789,9 @@ func (i *Inbox[T]) Next() (T, error) {
 	return value, err
 }
 
-// NextWithin waits for the inbox's next value as [Inbox.Next] does, for at
-// most timeout, and reports false when the time passes first. A value that
-// arrives after a read timed out goes to the next read.
+// NextWithin waits up to timeout for the inbox's next value, returning false
+// if no value arrives in time. A value that arrives after a timeout is
+// delivered to the next read.
 func (i *Inbox[T]) NextWithin(timeout time.Duration) (T, bool, error) {
 	name, number := i.next()
 

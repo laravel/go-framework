@@ -9,80 +9,77 @@ import (
 	"go.laravel.com/validation"
 )
 
-// RequiredIf makes a field required when another field holds one of the
-// values, such as RequiredIf("delivery", "ship"). A bool also matches a
-// checked box, so RequiredIf("gift", true) applies to "on" and "1" too.
+// RequiredIf requires the field when other equals any of values, such as
+// RequiredIf("delivery", "ship"). Boolean values also match form checkbox
+// representations, so RequiredIf("gift", true) matches "on" and "1" as well.
 func RequiredIf[T Scalar](other string, values ...T) validation.Rule {
 	return when("required_if", other, holds(values), filled, otherAndValue(other))
 }
 
-// RequiredUnless makes a field required unless another field holds one of
-// the values.
+// RequiredUnless requires the field unless other equals one of values.
 func RequiredUnless[T Scalar](other string, values ...T) validation.Rule {
 	return when("required_unless", other, not(holds(values)), filled, otherAndValues(other, values))
 }
 
-// RequiredIfAccepted makes a field required when another field is
-// [Accepted].
+// RequiredIfAccepted requires the field when other satisfies [Accepted].
 func RequiredIfAccepted(other string) validation.Rule {
 	return when("required_if_accepted", other, accepted, filled, otherLabel(other))
 }
 
-// RequiredIfDeclined makes a field required when another field is
-// [Declined].
+// RequiredIfDeclined requires the field when other satisfies [Declined].
 func RequiredIfDeclined(other string) validation.Rule {
 	return when("required_if_declined", other, declined, filled, otherLabel(other))
 }
 
-// RequiredWith makes a field required when any of the other fields isn't
-// empty.
+// RequiredWith requires the field when at least one field in others is
+// non-empty.
 func RequiredWith(others ...string) validation.Rule {
 	return withOthers("required_with", others, filled, func(f validation.Field) bool { return countFilled(f, others) > 0 })
 }
 
-// RequiredWithAll makes a field required when none of the other fields is
-// empty.
+// RequiredWithAll requires the field when every field in others is non-empty.
 func RequiredWithAll(others ...string) validation.Rule {
 	return withOthers("required_with_all", others, filled, func(f validation.Field) bool { return countFilled(f, others) == len(others) })
 }
 
-// RequiredWithout makes a field required when any of the other fields is
-// empty.
+// RequiredWithout requires the field when at least one field in others is
+// missing or empty.
 func RequiredWithout(others ...string) validation.Rule {
 	return withOthers("required_without", others, filled, func(f validation.Field) bool { return countFilled(f, others) < len(others) })
 }
 
-// RequiredWithoutAll makes a field required when all the other fields are
-// empty.
+// RequiredWithoutAll requires the field when every field in others is missing
+// or empty.
 func RequiredWithoutAll(others ...string) validation.Rule {
 	return withOthers("required_without_all", others, filled, func(f validation.Field) bool { return countFilled(f, others) == 0 })
 }
 
-// ProhibitedIf makes a field [Prohibited] when another field holds one of
-// the values.
+// ProhibitedIf applies [Prohibited] to the field when other equals any of
+// values.
 func ProhibitedIf[T Scalar](other string, values ...T) validation.Rule {
 	return prohibited(when("prohibited_if", other, holds(values), empty, otherAndValue(other)))
 }
 
-// ProhibitedUnless makes a field [Prohibited] unless another field holds one
-// of the values.
+// ProhibitedUnless applies [Prohibited] to the field unless other equals one
+// of values.
 func ProhibitedUnless[T Scalar](other string, values ...T) validation.Rule {
 	return prohibited(when("prohibited_unless", other, not(holds(values)), empty, otherAndValues(other, values)))
 }
 
-// ProhibitedIfAccepted makes a field [Prohibited] when another field is
+// ProhibitedIfAccepted applies [Prohibited] to the field when other satisfies
 // [Accepted].
 func ProhibitedIfAccepted(other string) validation.Rule {
 	return prohibited(when("prohibited_if_accepted", other, accepted, empty, otherLabel(other)))
 }
 
-// ProhibitedIfDeclined makes a field [Prohibited] when another field is
+// ProhibitedIfDeclined applies [Prohibited] to the field when other satisfies
 // [Declined].
 func ProhibitedIfDeclined(other string) validation.Rule {
 	return prohibited(when("prohibited_if_declined", other, declined, empty, otherLabel(other)))
 }
 
-// Prohibits requires the other fields to be empty when this one isn't.
+// Prohibits requires every field in others to be missing or empty whenever the
+// validated field is non-empty.
 func Prohibits(others ...string) validation.Rule {
 	return check{
 		name:   "prohibits",
@@ -93,64 +90,64 @@ func Prohibits(others ...string) validation.Rule {
 	}
 }
 
-// AcceptedIf makes a field [Accepted] when another field holds one of the
+// AcceptedIf requires the field to satisfy [Accepted] when other equals any of
 // values.
 func AcceptedIf[T Scalar](other string, values ...T) validation.Rule {
 	return when("accepted_if", other, holds(values), accepted, otherAndValue(other))
 }
 
-// DeclinedIf makes a field [Declined] when another field holds one of the
+// DeclinedIf requires the field to satisfy [Declined] when other equals any of
 // values.
 func DeclinedIf[T Scalar](other string, values ...T) validation.Rule {
 	return when("declined_if", other, holds(values), declined, otherAndValue(other))
 }
 
-// PresentIf makes a field [Present] when another field holds one of the
-// values. Unlike [RequiredIf], it passes a field that the request sends
-// empty.
+// PresentIf requires the field to satisfy [Present] when other equals any of
+// values. Unlike [RequiredIf], an empty value passes as long as the key is
+// present.
 func PresentIf[T Scalar](other string, values ...T) validation.Rule {
 	return when("present_if", other, holds(values), present, otherAndValue(other))
 }
 
-// PresentUnless makes a field [Present] unless another field holds one of
-// the values.
+// PresentUnless requires the field to satisfy [Present] unless other equals
+// one of values.
 func PresentUnless[T Scalar](other string, values ...T) validation.Rule {
 	return when("present_unless", other, not(holds(values)), present, otherAndValueOf(other, values))
 }
 
-// PresentWith makes a field [Present] when the request sends any of the
-// other fields.
+// PresentWith requires the field to satisfy [Present] when at least one field
+// in others is present in the request.
 func PresentWith(others ...string) validation.Rule {
 	return withOthers("present_with", others, present, func(f validation.Field) bool { return countPresent(f, others) > 0 })
 }
 
-// PresentWithAll makes a field [Present] when the request sends every one of
-// the other fields.
+// PresentWithAll requires the field to satisfy [Present] when every field in
+// others is present in the request.
 func PresentWithAll(others ...string) validation.Rule {
 	return withOthers("present_with_all", others, present, func(f validation.Field) bool { return countPresent(f, others) == len(others) })
 }
 
-// MissingIf makes a field [Missing] when another field holds one of the
-// values. Unlike [ProhibitedIf], it fails a field that the request sends
-// empty.
+// MissingIf requires the field to satisfy [Missing] when other equals any of
+// values. Unlike [ProhibitedIf], an empty or null value fails when the key is
+// present.
 func MissingIf[T Scalar](other string, values ...T) validation.Rule {
 	return when("missing_if", other, holds(values), missing, otherAndValue(other))
 }
 
-// MissingUnless makes a field [Missing] unless another field holds one of
-// the values.
+// MissingUnless requires the field to satisfy [Missing] unless other equals
+// one of values.
 func MissingUnless[T Scalar](other string, values ...T) validation.Rule {
 	return when("missing_unless", other, not(holds(values)), missing, otherAndValueOf(other, values))
 }
 
-// MissingWith makes a field [Missing] when the request sends any of the
-// other fields.
+// MissingWith requires the field to satisfy [Missing] when at least one field
+// in others is present in the request.
 func MissingWith(others ...string) validation.Rule {
 	return withOthers("missing_with", others, missing, func(f validation.Field) bool { return countPresent(f, others) > 0 })
 }
 
-// MissingWithAll makes a field [Missing] when the request sends every one of
-// the other fields.
+// MissingWithAll requires the field to satisfy [Missing] when every field in
+// others is present in the request.
 func MissingWithAll(others ...string) validation.Rule {
 	return withOthers("missing_with_all", others, missing, func(f validation.Field) bool { return countPresent(f, others) == len(others) })
 }

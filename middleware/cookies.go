@@ -10,17 +10,21 @@ import (
 	"go.laravel.com/web"
 )
 
-// EncryptCookies encrypts the cookies a response sets and decrypts the
-// cookies a request sends, so a visitor can neither read nor change them.
-// A cookie that doesn't decrypt is dropped, as though it was never sent.
+// EncryptCookies encrypts outgoing response cookies with [cookie.Encrypt] and
+// decrypts incoming request cookies with [cookie.Decrypt] so visitors cannot
+// read or tamper with cookie values. Any incoming cookie that fails decryption
+// is discarded before the handler runs.
 type EncryptCookies struct {
-	// Except names the cookies that are sent and read as plain text, such
-	// as one that JavaScript or another application reads.
+	// Except lists cookie names to send and read as plain text, such as
+	// cookies accessed by client-side JavaScript or another service.
 	Except []string
 }
 
 type encryptedCookiesKey struct{}
 
+// Handle decrypts incoming cookies before calling next and encrypts outgoing
+// cookies on the returned response. It fails the request if the application's
+// encrypter is unavailable or encryption fails.
 func (m EncryptCookies) Handle(r *web.Request, next web.Next) *web.Response {
 	encrypter, err := crypt.From(r)
 	if err != nil {

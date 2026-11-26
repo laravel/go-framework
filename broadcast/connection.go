@@ -23,30 +23,31 @@ import (
 	"go.laravel.com/httpclient"
 )
 
-// Reverb publishes to a [Reverb] server, or another server that speaks the
-// Pusher HTTP API, and signs the grants that let browsers subscribe to its
-// private and presence channels.
+// Reverb publishes broadcasts to a [Laravel Reverb] server, or any server that
+// implements the Pusher HTTP API, and signs subscription grants for private
+// and presence channels.
 //
-// [Reverb]: https://reverb.laravel.com
+// [Laravel Reverb]: https://reverb.laravel.com
 type Reverb struct {
-	// AppID is the application's ID, which holds ASCII letters, digits,
+	// AppID is the application's ID, containing only ASCII letters, digits,
 	// underscores, and hyphens.
 	AppID string
-	// Key is the application's key, which the browser also has.
+	// Key is the public application key shared with browser clients.
 	Key string
-	// Secret signs requests and grants. Keep it on the server.
+	// Secret signs API requests and channel grants. Keep it on the server.
 	Secret string
-	// URL is the server's HTTP or HTTPS origin, such as
-	// http://localhost:8080, without a path.
+	// URL is the server's HTTP or HTTPS origin without a path, such as
+	// "http://localhost:8080".
 	URL string
-	// Timeout is how long each request to the server may take. Zero means
-	// ten seconds.
+	// Timeout caps how long each HTTP request to the server may take. Zero
+	// defaults to 10 seconds.
 	Timeout time.Duration
-	// Client sends the requests. Nil means [http.DefaultClient].
+	// Client sends the HTTP requests. Nil uses [http.DefaultClient].
 	Client *http.Client
 }
 
-// Validate reports whether the connection's settings can work.
+// Validate checks that the connection's AppID, Key, Secret, and URL are
+// configured and well-formed, returning an error if any field is invalid.
 func (r *Reverb) Validate() error {
 	if r.AppID == "" || strings.ContainsFunc(r.AppID, func(c rune) bool { return !isAlphanumeric(c) && c != '_' && c != '-' }) {
 		return errors.New("broadcast: Reverb needs an application ID of ASCII letters, digits, underscores, or hyphens: set REVERB_APP_ID")
@@ -62,9 +63,8 @@ func (r *Reverb) Validate() error {
 	return nil
 }
 
-// Publish sends the message to the server, 100 channels at a time, as the
-// API allows. When a later request fails, the earlier channels have the
-// message already.
+// Publish sends message to the Reverb server in batches of up to 100 channels.
+// If a later batch fails, earlier batches have already been published.
 func (r *Reverb) Publish(ctx context.Context, message Message) error {
 	if err := r.Validate(); err != nil {
 		return err
@@ -129,25 +129,28 @@ func (r *Reverb) post(ctx context.Context, endpoint string, body []byte) error {
 	return nil
 }
 
-// A RejectedError is the server's refusal of a broadcast, with the HTTP
-// status it answered and the reason it gave, such as a 401 for a wrong
-// REVERB_APP_SECRET.
+// RejectedError reports that the broadcast server rejected a publish request
+// with a non-2xx HTTP status, such as 401 for an invalid REVERB_APP_SECRET.
 type RejectedError struct {
+	// Status is the HTTP status code returned by the server.
 	Status int
-	Err    error
+	// Err describes the rejection and includes any response body snippet.
+	Err error
 }
 
+// Error returns the rejection message.
 func (e *RejectedError) Error() string {
 	return e.Err.Error()
 }
 
+// Unwrap returns the underlying rejection error.
 func (e *RejectedError) Unwrap() error {
 	return e.Err
 }
 
-// Permanent reports whether publishing again can't succeed: a 4xx status
-// other than 408, 409, and 429. A queued broadcast fails without another
-// try.
+// Permanent reports whether retrying the publish cannot succeed, which is true
+// for 4xx responses other than 408, 409, and 429. Queued broadcast jobs stop
+// retrying when Permanent returns true.
 func (e *RejectedError) Permanent() bool {
 	return httpclient.PermanentStatus(e.Status)
 }
@@ -183,14 +186,15 @@ func (r *Reverb) sign(message string) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-// Log writes each message to its logger at the info level, with its event
-// name, channels, payload, and the socket it leaves out, and publishes
-// nothing. It suits local development.
+// Log is a [Connection] that writes each broadcast to Logger at the info level
+// without sending it over the network. It records the event name, channels,
+// payload, and excluded socket ID, making it useful during local development.
 type Log struct {
+	// Logger receives logged broadcasts. Nil uses [slog.Default].
 	Logger *slog.Logger
 }
 
-// Publish logs the message.
+// Publish logs message at the info level and returns nil.
 func (l Log) Publish(ctx context.Context, message Message) error {
 	names := make([]string, len(message.Channels))
 	for i, channel := range message.Channels {
@@ -205,10 +209,11 @@ func (l Log) Publish(ctx context.Context, message Message) error {
 	return nil
 }
 
-// Discard publishes nothing and logs nothing.
+// Discard is a [Connection] that drops every broadcast without publishing or
+// logging it.
 type Discard struct{}
 
-// Publish does nothing.
+// Publish discards the message and returns nil.
 func (Discard) Publish(context.Context, Message) error {
 	return nil
 }

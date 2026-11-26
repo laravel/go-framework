@@ -7,13 +7,14 @@ import (
 	"net/http"
 )
 
-// An Ability decides whether a user may do something, such as update a
-// post. It returns nil to allow it, a denial from [Deny] or [Allow] to deny
-// it, or another error, such as a failed query, which fails the request
-// rather than denying it. A guest is denied without the ability running.
+// Ability is an authorization function that decides whether an authenticated
+// user may perform an action, such as updating a post. Return nil to allow the
+// action, a [*Denial] from [Allow] or [Deny] to deny it, or any other error
+// (such as a database failure) to fail the request. Guests are denied
+// automatically without calling the function.
 //
-// Write a policy as functions that return abilities, taking the records the
-// decision needs:
+// Express policies as constructor functions that capture the records needed
+// for the check:
 //
 //	func UpdatePost(post *models.Post) auth.Ability[models.User] {
 //		return func(user *models.User) error {
@@ -26,14 +27,14 @@ import (
 //	}
 type Ability[U any] func(user *U) error
 
-// Allowed reports whether the logged-in user may do what a decides, as
-// [Can] does. A view's can and cannot call it.
+// Allowed reports whether the authenticated user in ctx satisfies a, as [Can]
+// does. Template helpers such as can and cannot call Allowed.
 func (a Ability[U]) Allowed(ctx context.Context) (bool, error) {
 	return Can(ctx, a)
 }
 
-// A GuestAbility is an [Ability] that decides for guests too, whom it
-// receives as nil.
+// GuestAbility is an [Ability] that also runs for guests, receiving a nil user
+// pointer:
 //
 //	func ViewPost(post *models.Post) auth.GuestAbility[models.User] {
 //		return func(user *models.User) error {
@@ -42,26 +43,31 @@ func (a Ability[U]) Allowed(ctx context.Context) (bool, error) {
 //	}
 type GuestAbility[U any] func(user *U) error
 
-// Allowed reports whether the logged-in user, or a guest, may do what a
-// decides, as [Can] does. A view's can and cannot call it.
+// Allowed reports whether the authenticated user or guest in ctx satisfies a,
+// as [Can] does. Template helpers such as can and cannot call Allowed.
 func (a GuestAbility[U]) Allowed(ctx context.Context) (bool, error) {
 	return Can(ctx, a)
 }
 
-// A Denial is an ability's answer that the user may not act. It responds
-// with its status, a 403 unless [DenyAsNotFound] or [DenyWithStatus] chose
-// another.
+// Denial is the error returned by an [Ability] or [GuestAbility] when an
+// action is not permitted. Handlers that fail with a Denial respond with
+// [Denial.Status], which is HTTP 403 Forbidden unless [DenyAsNotFound] or
+// [DenyWithStatus] chose another code.
 type Denial struct {
+	// Status is the HTTP status code sent in the error response.
 	Status int
-	// Message is shown to the user. Empty shows the status's text.
+	// Message is shown to the caller. An empty message falls back to the
+	// standard HTTP status text for Status.
 	Message string
 }
 
+// Error returns [Denial.Message], or the standard HTTP status text for
+// [Denial.Status] when Message is empty.
 func (d *Denial) Error() string {
 	return cmp.Or(d.Message, http.StatusText(d.Status))
 }
 
-// StatusCode returns the denial's status.
+// StatusCode returns [Denial.Status].
 func (d *Denial) StatusCode() int {
 	return d.Status
 }
@@ -69,8 +75,8 @@ func (d *Denial) StatusCode() int {
 // unauthorized is the message of a denial without one of its own.
 const unauthorized = "This action is unauthorized."
 
-// Allow returns nil when allowed is true, and otherwise a 403 denial with
-// the message "This action is unauthorized."
+// Allow returns nil when allowed is true, or a 403 [*Denial] with the message
+// "This action is unauthorized." when allowed is false.
 func Allow(allowed bool) error {
 	if allowed {
 		return nil
@@ -79,59 +85,62 @@ func Allow(allowed bool) error {
 	return &Denial{Status: http.StatusForbidden, Message: unauthorized}
 }
 
-// Deny returns a 403 denial that tells the user why.
+// Deny returns a 403 [*Denial] with a custom message explaining why the action
+// was denied.
 func Deny(message string) error {
 	return &Denial{Status: http.StatusForbidden, Message: message}
 }
 
-// DenyAsNotFound returns a denial that responds with a 404, as though the
-// record didn't exist, to hide it from users who shouldn't know about it.
+// DenyAsNotFound returns a 404 [*Denial] so unauthorized users cannot tell
+// whether a protected record exists.
 func DenyAsNotFound() error {
 	return DenyWithStatus(http.StatusNotFound)
 }
 
-// DenyWithStatus returns a denial that responds with status and its text.
+// DenyWithStatus returns a [*Denial] with the given HTTP status code and its
+// standard status text.
 func DenyWithStatus(status int) error {
 	return &Denial{Status: status}
 }
 
-// Can reports whether the logged-in user may do what ability decides:
+// Can reports whether the authenticated user in ctx satisfies ability:
 //
 //	canDelete, err := auth.Can(r, policies.DeletePost(&post))
 //
-// A guest may only do what a [GuestAbility] allows. The error is a failure,
-// such as a failed query, never a denial. Like [User], it reads the user
-// from ctx, so code below the handler may check abilities too.
+// Guests are denied unless ability is a [GuestAbility]. Can returns a non-nil
+// error only when ability itself returns a non-denial failure, such as a
+// database error. Like [User], Can reads from ctx and panics if ctx has no
+// authentication guard for type U.
 func Can[U any, A ~func(user *U) error](ctx context.Context, ability A) (bool, error) {
 	err := Authorize(ctx, ability)
 
 	return allowed(err)
 }
 
-// Authorize returns nil when the logged-in user may do what ability
-// decides, and otherwise the denial, which responds with a 403 and its
-// message:
+// Authorize checks ability for the authenticated user in ctx and returns nil
+// if allowed, a [*Denial] if denied, or any error returned by ability:
 //
 //	if err := auth.Authorize(r, policies.UpdatePost(&post)); err != nil {
 //		return web.Fail(err)
 //	}
 //
-// Like [User], it reads the user from ctx.
+// Like [User], Authorize reads from ctx and panics if ctx has no
+// authentication guard for type U.
 func Authorize[U any, A ~func(user *U) error](ctx context.Context, ability A) error {
 	return decide(User[U](ctx), ability)
 }
 
-// Allows reports whether user may do what ability decides, for a user other
-// than the logged-in one, or for another type that a policy checks, such as
-// a team. A nil user is a guest.
+// Allows reports whether user satisfies ability without reading a user from
+// context. Use it to check permissions for another user or for a non-user
+// subject such as a team. A nil user represents a guest.
 func Allows[U any, A ~func(user *U) error](user *U, ability A) (bool, error) {
 	return allowed(decide(user, ability))
 }
 
-// AuthorizeFor returns nil when user may do what ability decides, and
-// otherwise the denial, which responds with a 403 and its message. Use it
-// for a user other than the logged-in one, or for another type that a
-// policy checks, such as a team. A nil user is a guest.
+// AuthorizeFor checks ability for user without reading a user from context,
+// returning nil if allowed or the denial or error otherwise. Use it for a user
+// other than the current request's user, or for another subject type such as a
+// team. A nil user represents a guest.
 func AuthorizeFor[U any, A ~func(user *U) error](user *U, ability A) error {
 	return decide(user, ability)
 }

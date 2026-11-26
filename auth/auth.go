@@ -1,16 +1,16 @@
-// Package auth logs users in and out, protects routes, and checks what users
-// may do.
+// Package auth handles user authentication, route protection, authorization
+// policies, password resets, and email verification.
 //
-// The [Session] middleware, in the web middleware group after StartSession,
-// keeps the logged-in user's ID in the session:
+// Append the [Session] middleware to the web middleware group after
+// StartSession to authenticate users with the session:
 //
 //	m.Web.Append(auth.Session[models.User]{})
 //
-// Handlers then log users in with [Attempt] or [Login], read them with
-// r.User[models.User](), and log them out with [Logout]. Code below the
-// handler reads them from the request's context with [User]. The
-// [Authenticate] middleware keeps guests out of routes, and [Can] and
-// [Authorize] check abilities, which are plain functions of the user:
+// Handlers log users in with [Attempt] or [Login], inspect the current user
+// with r.User, and log users out with [Logout]. Code below the handler reads
+// the authenticated user from context with [User]. Protect routes with
+// [Authenticate] or [Via], and check permissions with [Can] and [Authorize]
+// using plain policy functions:
 //
 //	func UpdatePost(post *models.Post) auth.Ability[models.User] {
 //		return func(user *models.User) error {
@@ -22,9 +22,10 @@
 //		return web.Fail(err)
 //	}
 //
-// The user type is a struct, usually a model, with an ID field, a Password
-// field that holds the bcrypt hash, and a RememberToken field of type string
-// or *string. Email verification reads Email and EmailVerifiedAt too.
+// Your user type is a struct, usually a model, with an ID field, a Password
+// field holding the bcrypt hash, and a RememberToken field of type string or
+// *string. Email verification also reads Email and EmailVerifiedAt (or a
+// boolean EmailVerified field).
 package auth
 
 import (
@@ -49,8 +50,8 @@ type current interface {
 	emailVerified() (verified, loggedIn bool)
 }
 
-// User returns the logged-in user, or nil for a guest, from the context of
-// a request, as r.User does in a handler. Name your user type in brackets:
+// User returns a copy of the authenticated user from ctx, or nil if the
+// visitor is a guest. Specify your user struct type as the type parameter:
 //
 //	func Greeting(ctx context.Context) string {
 //		if user := auth.User[models.User](ctx); user != nil {
@@ -60,24 +61,24 @@ type current interface {
 //		return "Welcome"
 //	}
 //
-// A listener receives the context the event was dispatched with, so it
-// reads the user who dispatched it. A queued job, a command, and a
-// scheduled task have no logged-in user until [WithUser] gives their ctx
-// one. User panics when ctx has no authentication, or when it logs in
-// users of another type.
+// Event listeners receive the context that dispatched the event, so they can
+// read the dispatching user directly. Queued jobs, commands, and scheduled
+// tasks have no authenticated user until you attach one with [WithUser].
+// User panics if ctx has no authentication guard or if the guard authenticates
+// a different user type than U.
 func User[U any](ctx context.Context) *U {
 	return guardOf[U](ctx).User().(*U)
 }
 
-// Check reports whether a user is logged in. It panics when ctx has no
-// authentication.
+// Check reports whether a user is authenticated in ctx. It panics if ctx has
+// no authentication guard.
 func Check(ctx context.Context) bool {
 	return currentOf(ctx).userID() != ""
 }
 
-// ID returns the logged-in user's ID as text, or "" for a guest or a
-// context without authentication, such as a job's. The Throttle middleware
-// counts each user's requests by it.
+// ID returns the authenticated user's ID as text, or an empty string for a
+// guest or a context without authentication (such as a background job). The
+// rate-limiting middleware uses ID to key per-user limits.
 func ID(ctx context.Context) string {
 	g, ok := find(ctx)
 	if !ok {
@@ -87,13 +88,15 @@ func ID(ctx context.Context) string {
 	return g.userID()
 }
 
-// Authenticated returns nil when a user is logged in, or else
-// [ErrUnauthenticated], which sends a guest to the login page. A form's
-// Authorize method returns it to let any logged-in user submit the form:
+// Authenticated returns nil when a user is authenticated in ctx, or
+// [ErrUnauthenticated] for a guest. Use it in a form's Authorize method to
+// allow any signed-in user to submit the form:
 //
 //	func (UpdatePassword) Authorize(r *web.Request) error {
 //		return auth.Authenticated(r)
 //	}
+//
+// Authenticated panics if ctx has no authentication guard.
 func Authenticated(ctx context.Context) error {
 	if Check(ctx) {
 		return nil
@@ -102,11 +105,11 @@ func Authenticated(ctx context.Context) error {
 	return ErrUnauthenticated
 }
 
-// ErrUnauthenticated is the error for a guest on a page that needs a
-// logged-in user. A request that expects JSON gets a 401. A browser goes to
-// the route named login, when there is one, and the session remembers the
-// page a GET request was for, so [RedirectIntended] can send the user back
-// once they log in.
+// ErrUnauthenticated is returned when a guest attempts to access a resource
+// that requires an authenticated user. Requests expecting JSON receive HTTP
+// 401 Unauthorized. Browser requests redirect to the route named "login" when
+// one is registered, and GET requests save the target URL in the session so
+// [RedirectIntended] can return the user there after login.
 var ErrUnauthenticated error = unauthenticated{}
 
 type unauthenticated struct{}
@@ -160,19 +163,17 @@ func find(ctx context.Context) (current, bool) {
 	return c, ok
 }
 
-// WithUser returns a copy of ctx in which user is logged in, without a
-// session and without running a request guard. Code outside a request,
-// such as a queued job or a command, uses it to run shared code that reads
-// the user with [User] or checks an ability with [Authorize]:
+// WithUser returns a copy of ctx with user set as the authenticated user,
+// without requiring a session or running a request guard. Use it in queued
+// jobs, console commands, or handlers to invoke shared code that calls [User]
+// or [Authorize]:
 //
 //	func (j PublishPost) Handle(ctx context.Context) error {
 //		return posts.Publish(auth.WithUser(ctx, &j.Author), &j.Post)
 //	}
 //
-// A handler may use it too, to run code as a user other than the one
-// logged in. laraveltest's ActingAs uses it, so a test can send a request
-// as a user. No client can set a request's context, so this doesn't open a
-// way in.
+// Test helpers such as laraveltest's ActingAs also use WithUser to send
+// requests as a specific user.
 func WithUser[U any](ctx context.Context, user *U) context.Context {
 	return authguard.With(ctx, &guard[U]{user: user, acting: true})
 }

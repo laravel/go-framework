@@ -13,14 +13,17 @@ import (
 	"go.laravel.com/vite"
 )
 
-// VendorAsset returns the URL of a file that a package serves, such as its
-// stylesheet, with a hash of the file so browsers fetch it again only when
-// it changes, as a view's vendorAsset does:
+// VendorAsset returns the public URL for a file published by a package under
+// namespace, such as a stylesheet, matching the vendorAsset template helper:
 //
 //	link := view.VendorAsset(r, "inspire", "inspire.css")
 //
-// URLs are rooted at the request's host in a request and at APP_URL
-// elsewhere. A file that doesn't exist gets a URL without a hash.
+// When the file exists, VendorAsset appends a content hash (?id=...) so
+// browsers bust their cache only when the file changes. If the file does not
+// exist, the URL is returned without a hash. URLs are rooted at the current
+// request's host during a request and at APP_URL otherwise.
+//
+// VendorAsset panics if ctx does not carry an application scope.
 func VendorAsset(ctx context.Context, namespace, name string) string {
 	name = strings.TrimPrefix(name, "/")
 	link := urls.To(ctx, "vendor/"+namespace+"/"+name)

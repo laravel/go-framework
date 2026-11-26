@@ -8,22 +8,22 @@ import (
 	"time"
 )
 
-// Metadata describes a stored file.
+// Metadata describes the attributes of a stored file.
 type Metadata struct {
-	// Size is the file's length in bytes.
+	// Size is the file length in bytes.
 	Size int64
-	// ContentType comes from the file's name or the storage service, not
-	// from its contents, so don't trust it to say what the file holds. It's
-	// "" when neither says.
+	// ContentType is derived from the file extension or storage service
+	// metadata rather than inspecting file contents, so do not rely on it to
+	// validate untrusted uploads. It is empty when neither provides a type.
 	ContentType string
-	// LastModified is when the file last changed, or the zero time when the
-	// disk doesn't say.
+	// LastModified is when the file was last modified, or the zero time if the
+	// disk does not report one.
 	LastModified time.Time
 }
 
-// A File is a stored file, open for reading. It reads from the disk as you
-// read, and Seek moves without reading, so [http.ServeContent] answers
-// range requests from it without reading the rest of the file.
+// File is an open stored file supporting streaming reads and seeking. Seeking
+// repositions without downloading skipped bytes, so [net/http.ServeContent] can
+// answer range requests without reading the whole file.
 type File struct {
 	Metadata
 
@@ -31,22 +31,22 @@ type File struct {
 	content io.ReadSeekCloser
 }
 
-// Read reads the file's next bytes.
+// Read reads up to len(p) bytes from the file into p.
 func (f *File) Read(p []byte) (int, error) {
 	return f.content.Read(p)
 }
 
-// Seek sets where the next Read starts, as [io.Seeker] describes.
+// Seek sets the offset for the next Read, following [io.Seeker].
 func (f *File) Seek(offset int64, whence int) (int64, error) {
 	return f.content.Seek(offset, whence)
 }
 
-// Close closes the file.
+// Close closes the underlying file or HTTP stream.
 func (f *File) Close() error {
 	return f.content.Close()
 }
 
-// Stat describes the file, for the io/fs package.
+// Stat returns an [fs.FileInfo] describing f, implementing [fs.File].
 func (f *File) Stat() (fs.FileInfo, error) {
 	return fileInfo{name: path.Base(f.path), metadata: f.Metadata}, nil
 }
@@ -63,10 +63,11 @@ func (info fileInfo) ModTime() time.Time { return info.metadata.LastModified }
 func (info fileInfo) IsDir() bool        { return false }
 func (info fileInfo) Sys() any           { return nil }
 
-// Open opens a file for the io/fs package, so a disk works wherever an
-// [fs.FS] does, such as with [fs.ReadFile] or as a mail attachment's
-// source. It opens files, not directories. Its reads have no deadline: in a
-// handler, use [Disk.ReadStream] and pass it the request.
+// Open implements [fs.FS] so a [*Disk] works with [fs.ReadFile], mail
+// attachments, and other standard library helpers. Open opens regular files
+// only, not directories, and reads without a context deadline. In HTTP
+// handlers, prefer [Disk.ReadStream] so reads respect the request context.
+// Open returns an error if called on a lazy disk from [Use].
 func (d *Disk) Open(name string) (fs.File, error) {
 	if !fs.ValidPath(name) || name == "." {
 		return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrInvalid}

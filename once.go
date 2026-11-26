@@ -16,22 +16,21 @@ type onceKey[K comparable] struct {
 	key K
 }
 
-// Once returns a function that calls fn once per unit of work: once per
-// request, job attempt, command, scheduled task, or client.Context()
-// in a test. Later calls in the same unit of work get the first call's value and
-// error, and calls at the same time wait for the first, so a handler and
-// the middleware before it may both ask for a value that one query loads:
+// Once wraps fn so it runs at most once per unit of work (each HTTP request,
+// job attempt, command, scheduled task, or test client.Context). Subsequent
+// calls in the same unit of work return the cached value and error, and
+// concurrent calls wait for the first execution to finish so middleware and
+// handlers can share one query:
 //
 //	var UserCount = laravel.Once(func(ctx context.Context) (int64, error) {
 //		return model.Query[models.User]().Count(ctx)
 //	})
 //
-// Background work that a request starts shares the request's values. A call
-// that panics, or that fails because its ctx ended, isn't remembered. The
-// returned function panics when ctx doesn't carry the application, and
-// when fn needs its own value, such as by calling the returned function
-// with the ctx it received, or through another value that a goroutine is
-// computing at the same time, since it would wait for itself forever.
+// Background work started from a request shares that request's memoized
+// values. Results from panics or canceled contexts are not cached. The
+// returned function panics when ctx does not carry an application scope, or
+// when fn re-enters itself (directly or through a mutual dependency), which
+// would otherwise deadlock.
 func Once[T any](fn func(ctx context.Context) (T, error)) func(ctx context.Context) (T, error) {
 	id := new(onceID)
 
@@ -43,8 +42,9 @@ func Once[T any](fn func(ctx context.Context) (T, error)) func(ctx context.Conte
 	}
 }
 
-// OnceFor returns a function that calls fn once per key in each unit of
-// work, as [Once] does, so each key's value is remembered on its own:
+// OnceFor wraps fn so it runs at most once per key in each unit of work,
+// memoizing each key independently with the same lifecycle and panic rules as
+// [Once]:
 //
 //	var FindUser = laravel.OnceFor(func(ctx context.Context, id int64) (*models.User, error) {
 //		return model.Find[models.User](ctx, id)

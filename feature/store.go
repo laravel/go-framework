@@ -11,57 +11,59 @@ import (
 	appscope "go.laravel.com/internal/scope"
 )
 
-// A Pair names one stored value: a feature, for a scope.
+// Pair identifies a single stored feature value by feature name and scope key.
 type Pair struct {
+	// Feature is the feature's storage name.
 	Feature string
-	Scope   string
+	// Scope is the scope's storage key from [Scope.FeatureScope].
+	Scope string
 }
 
-// A Store keeps feature values. Each value is a feature's JSON, for one
-// scope, which the store keeps and returns unchanged. The framework's
-// stores are [MemoryStore] and [DatabaseStore], and laravel.Options takes a
-// store of your own, such as one that keeps values in Redis.
+// Store persists resolved feature values as raw JSON bytes keyed by feature
+// name and scope key. The framework provides [MemoryStore] and [DatabaseStore],
+// and laravel.Options accepts any custom Store implementation such as one
+// backed by Redis.
 type Store interface {
-	// Get returns the stored values of these features for these scopes,
-	// in one read, leaving out the pairs without a value. A single check
-	// reads one feature for one scope. [Scoped.All] reads every feature of
-	// a scope type, and [Load] one feature for many scopes.
+	// Get loads stored values for every combination of features and scopes in a
+	// single read, omitting pairs that have no stored value. Single checks read
+	// one feature and one scope, [Scoped.All] reads all features for a scope
+	// type, and [Load] reads one feature for multiple scopes.
 	Get(ctx context.Context, features, scopes []string) (map[Pair][]byte, error)
-	// Add stores the value unless the scope has one, and returns the value
-	// it had, or nil when it stored this one. When two requests check a
-	// feature for the same scope for the first time at once, both call
-	// Add, and both use the value the first one stored, so the check and
-	// the write must be one atomic step, such as an insert that ignores a
-	// conflict on a unique key.
+	// Add stores value for feature and scope only if no value is stored yet,
+	// returning nil when value was written or the existing value when another
+	// caller stored one first. Because concurrent first checks race to call
+	// Add, the existence check and write must be atomic, such as an insert that
+	// ignores a unique-key conflict.
 	Add(ctx context.Context, feature, scope string, value []byte) ([]byte, error)
-	// Set stores the value, replacing any value the scope had.
+	// Set stores value for feature and scope, overwriting any existing value.
 	Set(ctx context.Context, feature, scope string, value []byte) error
-	// UpdateAll replaces the value of every scope that has one, and leaves
-	// scopes without one as they are.
+	// UpdateAll overwrites the stored value for every scope that currently has
+	// a value for feature, leaving scopes without a stored value unchanged.
 	UpdateAll(ctx context.Context, feature string, value []byte) error
-	// Forget deletes the scope's value, if it has one.
+	// Forget deletes the stored value for feature and scope if one exists.
 	Forget(ctx context.Context, feature, scope string) error
-	// Purge deletes every value of these features, for every scope. With
-	// no features, it deletes nothing.
+	// Purge deletes all stored values for the named features across every
+	// scope. Calling Purge with no feature names deletes nothing.
 	Purge(ctx context.Context, features ...string) error
-	// Names returns the names of the features with a stored value, in any
-	// order.
+	// Names returns the names of all features that currently have at least one
+	// stored value, in any order.
 	Names(ctx context.Context) ([]string, error)
 }
 
-// MemoryStore keeps values in the process's memory, and loses them when the
-// process stops. Each application gets a store of its own, so tests share
-// no values. Its methods are safe for concurrent use.
+// MemoryStore is an in-memory [Store] whose values live only for the lifetime
+// of the process. Each application receives its own MemoryStore, so tests stay
+// isolated from one another. All methods are safe for concurrent use.
 type MemoryStore struct {
 	mu     sync.Mutex
 	values map[Pair][]byte
 }
 
-// NewMemoryStore returns an empty memory store.
+// NewMemoryStore returns an empty [MemoryStore].
 func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{values: map[Pair][]byte{}}
 }
 
+// Get returns cloned copies of all stored values matching features and scopes.
 func (m *MemoryStore) Get(_ context.Context, features, scopes []string) (map[Pair][]byte, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -77,6 +79,8 @@ func (m *MemoryStore) Get(_ context.Context, features, scopes []string) (map[Pai
 	return found, nil
 }
 
+// Add stores value for feature and scope if absent and returns nil, or returns
+// a clone of the existing value without overwriting it.
 func (m *MemoryStore) Add(_ context.Context, feature, scope string, value []byte) ([]byte, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -88,6 +92,7 @@ func (m *MemoryStore) Add(_ context.Context, feature, scope string, value []byte
 	return nil, nil
 }
 
+// Set stores value for feature and scope, replacing any existing value.
 func (m *MemoryStore) Set(_ context.Context, feature, scope string, value []byte) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -96,6 +101,8 @@ func (m *MemoryStore) Set(_ context.Context, feature, scope string, value []byte
 	return nil
 }
 
+// UpdateAll replaces the stored value for every scope that has an entry for
+// feature.
 func (m *MemoryStore) UpdateAll(_ context.Context, feature string, value []byte) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -108,6 +115,7 @@ func (m *MemoryStore) UpdateAll(_ context.Context, feature string, value []byte)
 	return nil
 }
 
+// Forget removes the stored value for feature and scope if present.
 func (m *MemoryStore) Forget(_ context.Context, feature, scope string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -116,6 +124,7 @@ func (m *MemoryStore) Forget(_ context.Context, feature, scope string) error {
 	return nil
 }
 
+// Purge removes all stored values for the named features across every scope.
 func (m *MemoryStore) Purge(_ context.Context, features ...string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -126,6 +135,7 @@ func (m *MemoryStore) Purge(_ context.Context, features ...string) error {
 	return nil
 }
 
+// Names returns the distinct names of all features currently stored in m.
 func (m *MemoryStore) Names(context.Context) ([]string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -139,22 +149,23 @@ func (m *MemoryStore) Names(context.Context) ([]string, error) {
 	return names, nil
 }
 
-// DatabaseStore keeps values in a database table that every server shares,
-// with Laravel's columns: name, scope, value, created_at, and updated_at,
-// and a unique index on name and scope. Inside a transaction on the
-// store's connection, its writes join the transaction, and roll back with
-// it.
+// DatabaseStore persists feature values in a shared SQL table with name, scope,
+// value, created_at, and updated_at columns and a unique index on (name,
+// scope). When ctx carries an open transaction on the store's connection,
+// writes participate in that transaction and roll back with it.
 type DatabaseStore struct {
 	conn  *db.DB
 	table string
 }
 
-// NewDatabaseStore returns a store that keeps values in table, such as
-// features.
+// NewDatabaseStore returns a [DatabaseStore] that reads and writes feature
+// values in table (typically "features") on conn.
 func NewDatabaseStore(conn *db.DB, table string) *DatabaseStore {
 	return &DatabaseStore{conn: conn, table: table}
 }
 
+// Get loads all stored rows matching features and scopes from the database
+// table in a single query.
 func (d *DatabaseStore) Get(ctx context.Context, features, scopes []string) (map[Pair][]byte, error) {
 	var rows []struct {
 		Name  string
@@ -173,8 +184,10 @@ func (d *DatabaseStore) Get(ctx context.Context, features, scopes []string) (map
 	return found, nil
 }
 
-// Add tries the insert again when the row that won is deleted before it's
-// read, a few times.
+// Add inserts value for feature and scope if no row exists, or reads and
+// returns the winning row's value on a unique-key conflict. If the conflicting
+// row is deleted before it can be read, Add retries up to three times before
+// returning an error.
 func (d *DatabaseStore) Add(ctx context.Context, feature, scope string, value []byte) ([]byte, error) {
 	for range 3 {
 		now := appscope.Now(ctx)
@@ -198,6 +211,7 @@ func (d *DatabaseStore) Add(ctx context.Context, feature, scope string, value []
 	return nil, fmt.Errorf("feature: can't store the value of %s for %s: another process keeps deleting it", feature, scope)
 }
 
+// Set upserts value for feature and scope in the database table.
 func (d *DatabaseStore) Set(ctx context.Context, feature, scope string, value []byte) error {
 	now := appscope.Now(ctx)
 	row := db.Values{"name": feature, "scope": scope, "value": string(value), "created_at": now, "updated_at": now}
@@ -206,18 +220,21 @@ func (d *DatabaseStore) Set(ctx context.Context, feature, scope string, value []
 	return err
 }
 
+// UpdateAll updates the value column for every stored row matching feature.
 func (d *DatabaseStore) UpdateAll(ctx context.Context, feature string, value []byte) error {
 	_, err := db.Table(d.table).On(d.conn.Within(ctx)).Where("name", "=", feature).Update(ctx, db.Values{"value": string(value), "updated_at": appscope.Now(ctx)})
 
 	return err
 }
 
+// Forget deletes the row for feature and scope from the database table.
 func (d *DatabaseStore) Forget(ctx context.Context, feature, scope string) error {
 	_, err := d.pair(ctx, feature, scope).Delete(ctx)
 
 	return err
 }
 
+// Purge deletes all rows for the named features from the database table.
 func (d *DatabaseStore) Purge(ctx context.Context, features ...string) error {
 	if len(features) == 0 {
 		return nil
@@ -227,6 +244,8 @@ func (d *DatabaseStore) Purge(ctx context.Context, features ...string) error {
 	return err
 }
 
+// Names returns the distinct feature names currently stored in the database
+// table.
 func (d *DatabaseStore) Names(ctx context.Context) ([]string, error) {
 	return db.Table(d.table).On(d.conn.Within(ctx)).Distinct().Pluck[string](ctx, "name")
 }

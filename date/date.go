@@ -1,24 +1,29 @@
-// Package date answers calendar questions about times, and describes them
-// for people to read.
+// Package date provides calendar helpers, human-readable relative time
+// formatting, an application-scoped clock, and a calendar [Date] type without a
+// time of day.
 //
-//	date.ForHumans(ctx, post.CreatedAt)          // 3 minutes ago, or in 2 hours
-//	date.DurationForHumans(incident.Duration())  // 4 minutes
+// Use [ForHumans], [DurationForHumans], [IsPast], [IsWeekend], [StartOfDay],
+// [EndOfDay], and [DiffInDays] to inspect and describe [time.Time] values:
+//
+//	date.ForHumans(ctx, post.CreatedAt)          // "3 minutes ago" or "in 2 hours"
+//	date.DurationForHumans(incident.Duration())  // "4 minutes"
 //	date.IsPast(ctx, trialEndsAt)                // true once the trial is over
-//	date.IsWeekend(order.PlacedAt)               // true on a Saturday or a Sunday
-//	date.StartOfDay(t), date.EndOfDay(t)         // the day's first and last moments
+//	date.IsWeekend(order.PlacedAt)               // true on a Saturday or Sunday
+//	date.StartOfDay(t), date.EndOfDay(t)         // the day's first and last instants
 //	date.DiffInDays(user.CreatedAt, trialEndsAt) // 30
 //
-// A [Date] is a day on the calendar without a time, such as a due date,
-// and [TodayIn] returns today's date in a user's location.
+// Represent a calendar date without a time of day, such as a due date or
+// birthday, with [Date]. Call [Now], [Today], or [TodayIn] to read the current
+// time from the application clock carried in ctx.
 //
-// The functions that compare a time with now take a context, and read the
-// application's clock from it. Calendar questions, such as which day a time
-// is on, are answered in the time's own location.
+// Functions that compare a time against the current instant take a
+// [context.Context] and read the application's clock from it. Calendar
+// operations evaluate dates in the time's own [time.Location].
 //
-// To format a time, use its Format method with a layout, as in
-// post.CreatedAt.Format("January 2, 2006"). For arithmetic, use its Add
-// and AddDate methods, or [AddMonths] and [AddYears] for months and years
-// that stop at the end of a shorter month.
+// For custom string formatting, call [time.Time.Format] with a Go layout such
+// as "January 2, 2006". For duration arithmetic, call [time.Time.Add] or
+// [time.Time.AddDate], or use [AddMonths] and [AddYears] to clamp overflowing
+// days to the end of shorter months.
 package date
 
 import (
@@ -27,18 +32,22 @@ import (
 	"time"
 )
 
-// ForHumans returns how long ago a time was, or how long until it comes,
-// measured from now, in its largest whole unit: "just now", "3 minutes
-// ago", "in 2 hours", "1 year ago". Days, weeks, months, and years follow
-// the calendar in t's location, as [DiffInDays] and [DiffInMonths] count
-// them, so 30 days from October 5 is "in 4 weeks", and February 1 to
-// March 1 is a month.
+// ForHumans describes how far in the past or future t is relative to [Now],
+// expressed in the largest whole unit, such as "just now", "3 minutes ago",
+// "in 2 hours", or "1 year ago".
+//
+// Days, weeks, months, and years follow the calendar in t's location, matching
+// [DiffInDays] and [DiffInMonths]. For example, 30 days from October 5 returns
+// "in 4 weeks", and February 1 to March 1 counts as 1 month. ForHumans panics
+// if ctx does not carry an application scope.
 func ForHumans(ctx context.Context, t time.Time) string {
 	return relative(t, Now(ctx).In(t.Location()), "just now", false)
 }
 
-// CompactForHumans returns [ForHumans] with an abbreviated unit, such as
-// "4m ago" or "in 2h". It keeps "just now" unchanged.
+// CompactForHumans formats the relative time like [ForHumans] using abbreviated
+// unit suffixes such as "4m ago" or "in 2h". Values under one second still
+// return "just now". CompactForHumans panics if ctx does not carry an
+// application scope.
 func CompactForHumans(ctx context.Context, t time.Time) string {
 	return relative(t, Now(ctx).In(t.Location()), "just now", true)
 }
@@ -95,9 +104,9 @@ func calendarUnit(earlier, later time.Time) (int, string, string) {
 	return int(d / time.Second), "second", "s"
 }
 
-// DurationForHumans describes a length of time in its largest whole unit:
-// "less than a second", "45 seconds", "4 minutes", "1 hour", "2 weeks".
-// A negative duration reads as its length.
+// DurationForHumans formats a [time.Duration] in its largest whole unit, such
+// as "less than a second", "45 seconds", "4 minutes", "1 hour", or "2 weeks".
+// Negative durations are formatted using their absolute length.
 func DurationForHumans(d time.Duration) string {
 	d = d.Abs()
 	if d < time.Second {

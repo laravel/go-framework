@@ -10,14 +10,14 @@ import (
 	"go.laravel.com/web"
 )
 
-// A Constraint reports whether a route parameter's value is one the route
-// answers. [Route.Where] and [Router.Where] restrict parameters with one:
+// Constraint reports whether a captured route parameter value is valid for a
+// route. Attach constraints with [Route.Where] or [Router.Where]:
 //
 //	route.Get("/users/{user}", users.Show).Where("user", routing.Number)
 //
-// A request whose parameter doesn't fit gets a 404, and the route's handler
-// never runs. An optional parameter that the request leaves out isn't
-// checked.
+// When a parameter fails its constraint, the router responds with 404 Not
+// Found before running the route's middleware or handler. Omitted optional
+// parameters are not checked.
 type Constraint func(value string) bool
 
 var (
@@ -28,23 +28,25 @@ var (
 	ulid         = regexp.MustCompile(`^[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$`)
 )
 
-// Number accepts digits only, such as 42.
+// Number matches non-empty ASCII digit strings, such as "42".
 func Number(value string) bool { return number.MatchString(value) }
 
-// Alpha accepts ASCII letters only, such as taylor.
+// Alpha matches non-empty ASCII letter strings, such as "taylor".
 func Alpha(value string) bool { return alpha.MatchString(value) }
 
-// AlphaNumeric accepts ASCII letters and digits only, such as abc123.
+// AlphaNumeric matches non-empty ASCII letter and digit strings, such as
+// "abc123".
 func AlphaNumeric(value string) bool { return alphaNumeric.MatchString(value) }
 
-// UUID accepts a UUID in any case, such as
-// 9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d.
+// UUID matches a canonical UUID in any letter case, such as
+// "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d".
 func UUID(value string) bool { return uuid.MatchString(value) }
 
-// ULID accepts a ULID in any case, such as 01ARZ3NDEKTSV4RRFFQ69G5FAV.
+// ULID matches a canonical ULID in any letter case, such as
+// "01ARZ3NDEKTSV4RRFFQ69G5FAV".
 func ULID(value string) bool { return ulid.MatchString(value) }
 
-// In accepts the given values only, compared exactly:
+// In returns a [Constraint] that accepts only exact matches from values:
 //
 //	route.Get("/categories/{category}", categories.Show).
 //		Where("category", routing.In("movies", "songs", "paintings"))
@@ -54,13 +56,12 @@ func In(values ...string) Constraint {
 	return func(value string) bool { return slices.Contains(values, value) }
 }
 
-// Matches accepts values that the regular expression matches as a whole,
-// as if it began with ^ and ended with $:
+// Matches returns a [Constraint] that requires the entire parameter value to
+// match the regular expression pattern (implicitly anchored with ^ and $):
 //
 //	route.Get("/posts/{slug}", posts.Show).Where("slug", routing.Matches(`[a-z0-9-]+`))
 //
-// It panics when the expression doesn't compile, as a route that can't
-// work should stop the application where it's registered.
+// Matches panics if pattern is not a valid regular expression.
 func Matches(pattern string) Constraint {
 	compiled, err := regexp.Compile(`^(?:` + pattern + `)$`)
 	if err != nil {
@@ -70,15 +71,15 @@ func Matches(pattern string) Constraint {
 	return compiled.MatchString
 }
 
-// Where returns a router whose routes restrict the parameter name, in their
-// path or their domain, to the values that constraint accepts. Routes that
-// have no such parameter are unaffected, so a router may restrict every id
-// in a file at once:
+// Where returns a derived [Router] that applies constraint to the path or
+// domain parameter named name on every route that declares it. Routes without
+// that parameter are unaffected, so you can apply shared constraints across a
+// group:
 //
 //	route = route.Where("id", routing.Number)
 //
-// A constraint on a route itself replaces its router's for the same
-// parameter.
+// A constraint set directly on a [Route] via [Route.Where] overrides the
+// router's constraint for the same parameter.
 func (rt *Router) Where(name string, constraint Constraint) *Router {
 	scoped := rt.derive()
 	scoped.scope.wheres = with(rt.scope.wheres, name, constraint)
@@ -86,13 +87,14 @@ func (rt *Router) Where(name string, constraint Constraint) *Router {
 	return scoped
 }
 
-// Where restricts the route's parameter name to the values that constraint
-// accepts, so a request with another value gets a 404 and the handler
-// never runs:
+// Where restricts the route's parameter name to values accepted by constraint.
+// Requests with non-matching values receive 404 Not Found before the route's
+// middleware or handler runs:
 //
 //	route.Get("/users/{user}", users.Show).Where("user", routing.Number)
 //
-// The application doesn't start when the route has no such parameter.
+// [Router.Handler] returns an error if the route does not declare a parameter
+// named name.
 func (route *Route) Where(name string, constraint Constraint) *Route {
 	route.wheres = with(route.wheres, name, constraint)
 	route.own = append(route.own, name)

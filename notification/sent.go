@@ -7,40 +7,40 @@ import (
 	"go.laravel.com/mail"
 )
 
-// A Recorder receives notifications in place of their channels, such as
-// notificationtest.Fake. A notifier with one still builds, renders, and
-// validates every message, so a template error fails as it would in a real
-// send. A notification queued inside a transaction reaches the recorder
-// once the transaction commits, as it would reach the queue.
+// Recorder captures notifications in place of real delivery channels during
+// tests, such as notificationtest.Fake. Even with a recorder installed,
+// [Notifier] still builds, renders, and validates every message so template or
+// validation errors fail during tests. Notifications queued inside a database
+// transaction reach the recorder after the transaction commits.
 type Recorder interface {
-	// Record receives one notifiable's messages. Requests may record at
-	// the same time.
+	// Record stores one recipient's prepared notification. Implementations
+	// must be safe for concurrent calls.
 	Record(sent Sent)
 }
 
-// Sent is a notification as one notifiable received it, with the message
-// each channel built.
+// Sent records a notification prepared for a single recipient, along with the
+// messages built for each channel.
 type Sent struct {
-	// Notification is the notification, such as an InvoicePaid.
+	// Notification is the notification value that was sent, such as
+	// InvoicePaid.
 	Notification any
-	// Notifiable is the notifiable that received it.
+	// Notifiable is the recipient that received the notification.
 	Notifiable any
-	// Mail is the rendered email, or nil when the notifiable received no
-	// email.
+	// Mail is the rendered email, or nil if no email was sent to this
+	// recipient.
 	Mail *mail.Email
-	// Messages are the messages on package channels that the notifiable
-	// received, in order.
+	// Messages holds the package-channel messages sent to this recipient, in
+	// order.
 	Messages []any
-	// Queued reports whether the notification was queued, with
-	// [Notifier.Queue], rather than sent.
+	// Queued reports whether the notification was enqueued with
+	// [Notifier.Queue] rather than delivered immediately with [Notifier.Send].
 	Queued bool
 
 	deliveries []delivery
 }
 
-// To reports whether notifiable is the one that received this notification.
-// Notifiables are told apart by their address and routes on the channels
-// the notification used, so two that return the same ones count as one.
+// To reports whether notifiable matches the recipient of s by comparing its
+// routes across every channel used by the notification.
 func (s Sent) To(notifiable any) bool {
 	for _, delivery := range s.deliveries {
 		route, ok := delivery.channel.route(notifiable)
@@ -52,8 +52,8 @@ func (s Sent) To(notifiable any) bool {
 	return len(s.deliveries) > 0
 }
 
-// String describes the notification and where each message went, for test
-// failures.
+// String returns a human-readable summary of the notification and its channel
+// destinations for test failure output.
 func (s Sent) String() string {
 	var channels []string
 	for _, delivery := range s.deliveries {

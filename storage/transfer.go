@@ -7,23 +7,26 @@ import (
 	"io/fs"
 )
 
-// Copy copies a file to destination on the same disk, replacing any file
-// there.
+// Copy copies the file at path to destination on the same disk, replacing any
+// existing file at destination. It returns an error matching [fs.ErrInvalid] if
+// path and destination refer to the same file.
 func (d *Disk) Copy(ctx context.Context, path, destination string) error {
 	d = d.in(ctx)
 	return transfer(ctx, d.driver, path, d.driver, destination, false)
 }
 
-// Move moves a file to destination on the same disk, replacing any file
-// there.
+// Move moves the file at path to destination on the same disk, replacing any
+// existing file at destination. On a local disk, Move renames the file in
+// place. It returns an error matching [fs.ErrInvalid] if path and destination
+// refer to the same file.
 func (d *Disk) Move(ctx context.Context, path, destination string) error {
 	d = d.in(ctx)
 	return transfer(ctx, d.driver, path, d.driver, destination, true)
 }
 
-// CopyToDisk copies a file to another disk, at as, or at the same path when
-// as is "". Between two S3 disks on the same service and region, S3 copies
-// a file of up to 5 GiB itself, without the bytes passing through the
+// CopyToDisk copies the file at path to disk to, storing it at as (or at path
+// when as is empty). Between two S3 disks on the same service and region,
+// files up to 5 GiB are copied server-side without streaming bytes through the
 // application:
 //
 //	err := local.CopyToDisk(ctx, "reports/annual.pdf", s3, "")
@@ -33,9 +36,9 @@ func (d *Disk) CopyToDisk(ctx context.Context, path string, to *Disk, as string)
 	return transfer(ctx, d.driver, path, to.driver, cmp.Or(as, path), false)
 }
 
-// MoveToDisk moves a file to another disk, at as, or at the same path when
-// as is "". It copies the file, then deletes the original, which stays
-// where it was when the copy fails.
+// MoveToDisk moves the file at path to disk to, storing it at as (or at path
+// when as is empty). It copies the file first and deletes the original only
+// after the copy succeeds.
 func (d *Disk) MoveToDisk(ctx context.Context, path string, to *Disk, as string) error {
 	d = d.in(ctx)
 	to = to.in(ctx)

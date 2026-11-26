@@ -9,45 +9,48 @@ import (
 	"go.laravel.com/web"
 )
 
-// Throttle limits how many requests each client may make to the routes it
-// runs on, counted in the application's cache:
+// Throttle limits how many requests each client can make to a route or group,
+// tracking counts in the application's cache via [rate.Attempt]:
 //
 //	route.Middleware(middleware.Throttle{Limit: rate.PerMinute(60)}).
 //		Post("/messages", messages.Store)
 //
-// It counts each logged-in user's requests together, from any device or IP
-// address, and each guest by IP address, as the trusted proxies report it.
-// The user comes from auth.Session or a request guard's auth.Via, so put the
-// throttle after auth.Via on a route that has one. A
-// request over the limit doesn't reach the handler: it gets a 429 with a
-// Retry-After header. Every response says how many requests are left, in
-// X-RateLimit-Limit and X-RateLimit-Remaining.
+// Signed-in users are keyed by user ID across all devices and IP addresses.
+// Guests are keyed by IP address as resolved by trusted proxies. Because user
+// identity comes from [auth.Session] or [auth.Via], attach Throttle after
+// [auth.Via] on routes that use a request guard.
 //
-// Routes with the same limits share each client's count, unless their
-// throttles have different buckets.
+// Requests over the limit do not reach the handler and instead receive a 429
+// Too Many Requests response with a Retry-After header. Every response
+// includes X-RateLimit-Limit and X-RateLimit-Remaining headers. Routes with
+// identical limits share a client's counter unless their throttles specify
+// different Bucket values.
 type Throttle struct {
-	// Limit is how many requests a client may make. The zero Limit is 60
-	// a minute.
+	// Limit is the primary rate limit for each client. The zero [rate.Limit]
+	// defaults to 60 requests per minute.
 	Limit rate.Limit
-	// And are more limits that a request must also be within, such as
-	// rate.PerDay(1000) on top of a per-minute Limit. A request over one of
-	// them counts against none.
+	// And specifies additional limits that each request must also satisfy,
+	// such as rate.PerDay(1000) alongside a per-minute Limit. If any limit is
+	// exceeded, the request consumes no capacity from any of them.
 	And []rate.Limit
-	// Bucket gives the routes a count of their own, apart from other
-	// routes with the same limits. A bucket alone names its count, so the
-	// count carries over when its limits change, such as when they come
-	// from a team's plan.
+	// Bucket isolates a route or group under its own counter instead of
+	// sharing counters with other routes that have the same limits. Because
+	// the bucket name identifies the counter without encoding the limits,
+	// usage carries over when a client's limit changes (such as a plan
+	// upgrade).
 	Bucket string
-	// By counts requests by this key in place of the user or IP address,
-	// such as "team:42" for every member of a team.
+	// By overrides the default user or IP key with a custom rate-limit key,
+	// such as "team:42" to share one limit across an entire team.
 	By string
-	// Global counts every client's requests together, rather than each
-	// client's on its own, and takes the place of By. Give a global
-	// throttle a Bucket too, so it doesn't share its count with another
-	// route's.
+	// Global shares a single counter across all clients instead of tracking
+	// each client separately, taking precedence over By. Pair Global with a
+	// Bucket name so unrelated global throttles do not share a counter.
 	Global bool
 }
 
+// Handle checks the request against m.Limit and m.And, fails with
+// [*rate.TooManyAttemptsError] when exceeded, or runs next and attaches
+// X-RateLimit-Limit and X-RateLimit-Remaining headers to the response.
 func (m Throttle) Handle(r *web.Request, next web.Next) *web.Response {
 	limit := m.Limit
 	if limit == (rate.Limit{}) {

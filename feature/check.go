@@ -182,25 +182,28 @@ func (flag *Flag[S, V]) setAny(ctx context.Context, f *Features, scope any, valu
 	return flag.write(ctx, f, scope.(S), typed)
 }
 
-// A ValueError reports a value that doesn't fit a feature's type, given to
-// [Scoped.Set]. Its status is 422, so a handler that returns it with
-// web.Fail answers as a validation error would.
+// ValueError is returned by [Scoped.Set] when a dynamically supplied value
+// cannot be converted to the feature's value type. Its HTTP status is 422, so
+// failing a handler with web.Fail renders it as a validation-style error.
 type ValueError struct {
-	// Feature is the feature's name.
+	// Feature is the name of the feature that rejected the value.
 	Feature string
-	// Err is why the value doesn't fit.
+	// Err is the underlying conversion or JSON decoding error.
 	Err error
 }
 
+// Error returns a message naming the feature and describing why the value was
+// rejected.
 func (e *ValueError) Error() string {
 	return fmt.Sprintf("The value doesn't fit the %s feature: %v", e.Feature, e.Err)
 }
 
+// Unwrap returns the underlying error in [ValueError.Err].
 func (e *ValueError) Unwrap() error {
 	return e.Err
 }
 
-// StatusCode is 422 Unprocessable Content.
+// StatusCode returns HTTP 422 Unprocessable Content.
 func (e *ValueError) StatusCode() int {
 	return 422
 }

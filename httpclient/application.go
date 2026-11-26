@@ -13,186 +13,205 @@ func application() *Client {
 	return &Client{app: true}
 }
 
-// Get sends a GET request with the client of the application that ctx
-// carries:
+// Get sends an HTTP GET request using the application's [Client] from ctx,
+// following [Client.Get]:
 //
 //	res, err := httpclient.Get(r, "https://api.github.com/users/taylorotwell")
 //
-// It panics when ctx doesn't carry the application.
+// Get panics if ctx does not carry an application scope.
 func Get(ctx context.Context, url string) (*Response, error) {
 	return application().Get(ctx, url)
 }
 
-// Head sends a HEAD request with the client of the application that ctx
-// carries.
+// Head sends an HTTP HEAD request using the application's [Client] from ctx,
+// following [Client.Head]. Head panics if ctx does not carry an application
+// scope.
 func Head(ctx context.Context, url string) (*Response, error) {
 	return application().Head(ctx, url)
 }
 
-// Post sends a POST request with the client of the application that ctx
-// carries. Start with [JSON], [Form], or [Body] to give it a body.
+// Post sends an HTTP POST request using the application's [Client] from ctx,
+// following [Client.Post]. Chain [JSON], [Form], [Body], or [BodyFile] first to
+// attach a request body. Post panics if ctx does not carry an application
+// scope.
 func Post(ctx context.Context, url string) (*Response, error) {
 	return application().Post(ctx, url)
 }
 
-// Put sends a PUT request with the client of the application that ctx
-// carries.
+// Put sends an HTTP PUT request using the application's [Client] from ctx,
+// following [Client.Put]. Put panics if ctx does not carry an application
+// scope.
 func Put(ctx context.Context, url string) (*Response, error) {
 	return application().Put(ctx, url)
 }
 
-// Patch sends a PATCH request with the client of the application that ctx
-// carries.
+// Patch sends an HTTP PATCH request using the application's [Client] from ctx,
+// following [Client.Patch]. Patch panics if ctx does not carry an application
+// scope.
 func Patch(ctx context.Context, url string) (*Response, error) {
 	return application().Patch(ctx, url)
 }
 
-// Delete sends a DELETE request with the client of the application that
-// ctx carries.
+// Delete sends an HTTP DELETE request using the application's [Client] from
+// ctx, following [Client.Delete]. Delete panics if ctx does not carry an
+// application scope.
 func Delete(ctx context.Context, url string) (*Response, error) {
 	return application().Delete(ctx, url)
 }
 
-// Send sends a request with any method with the client of the application
-// that ctx carries, as [Client.Send] does.
+// Send executes an HTTP request with method and url using the application's
+// [Client] from ctx, following [Client.Send]. Send panics if ctx does not carry
+// an application scope.
 func Send(ctx context.Context, method, url string) (*Response, error) {
 	return application().Send(ctx, method, url)
 }
 
-// Stream sends a request with the client of the application that ctx
-// carries, and returns its response as soon as the headers arrive, as
-// [Client.Stream] does.
+// Stream executes an HTTP request using the application's [Client] from ctx and
+// returns the [*http.Response] as soon as headers arrive, following
+// [Client.Stream]. Stream panics if ctx does not carry an application scope.
 func Stream(ctx context.Context, method, url string) (*http.Response, error) {
 	return application().Stream(ctx, method, url)
 }
 
-// BaseURL starts a client of the application's with [Client.BaseURL].
+// BaseURL returns an application-scoped [Client] configured with
+// [Client.BaseURL].
 func BaseURL(base string) *Client {
 	return application().BaseURL(base)
 }
 
-// Header starts a client of the application's with [Client.Header].
+// Header returns an application-scoped [Client] configured with
+// [Client.Header].
 func Header(name, value string) *Client {
 	return application().Header(name, value)
 }
 
-// Headers starts a client of the application's with [Client.Headers].
+// Headers returns an application-scoped [Client] configured with
+// [Client.Headers].
 func Headers(headers map[string]string) *Client {
 	return application().Headers(headers)
 }
 
-// Accept starts a client of the application's with [Client.Accept].
+// Accept returns an application-scoped [Client] configured with
+// [Client.Accept].
 func Accept(contentType string) *Client {
 	return application().Accept(contentType)
 }
 
-// AcceptJSON starts a client of the application's with [Client.AcceptJSON].
+// AcceptJSON returns an application-scoped [Client] configured with
+// [Client.AcceptJSON].
 func AcceptJSON() *Client {
 	return application().AcceptJSON()
 }
 
-// Token starts a client of the application's with [Client.Token].
+// Token returns an application-scoped [Client] configured with [Client.Token].
 func Token(token string) *Client {
 	return application().Token(token)
 }
 
-// BasicAuth starts a client of the application's with [Client.BasicAuth].
+// BasicAuth returns an application-scoped [Client] configured with
+// [Client.BasicAuth].
 func BasicAuth(username, password string) *Client {
 	return application().BasicAuth(username, password)
 }
 
-// UserAgent starts a client of the application's with [Client.UserAgent].
+// UserAgent returns an application-scoped [Client] configured with
+// [Client.UserAgent].
 func UserAgent(userAgent string) *Client {
 	return application().UserAgent(userAgent)
 }
 
-// Query starts a client of the application's with [Client.Query].
+// Query returns an application-scoped [Client] configured with [Client.Query].
 func Query(values url.Values) *Client {
 	return application().Query(values)
 }
 
-// URLParameters starts a client of the application's with
+// URLParameters returns an application-scoped [Client] configured with
 // [Client.URLParameters].
 func URLParameters(pairs ...any) *Client {
 	return application().URLParameters(pairs...)
 }
 
-// JSON starts a client of the application's with [Client.JSON].
+// JSON returns an application-scoped [Client] configured with [Client.JSON].
 func JSON(body any) *Client {
 	return application().JSON(body)
 }
 
-// Form starts a client of the application's with [Client.Form].
+// Form returns an application-scoped [Client] configured with [Client.Form].
 func Form(values url.Values) *Client {
 	return application().Form(values)
 }
 
-// Body starts a client of the application's with [Client.Body].
+// Body returns an application-scoped [Client] configured with [Client.Body].
 func Body(body []byte, contentType string) *Client {
 	return application().Body(body, contentType)
 }
 
-// BodyFile starts a client of the application's with [Client.BodyFile].
+// BodyFile returns an application-scoped [Client] configured with
+// [Client.BodyFile].
 func BodyFile(path, contentType string) *Client {
 	return application().BodyFile(path, contentType)
 }
 
-// Attach starts a client of the application's with [Client.Attach].
+// Attach returns an application-scoped [Client] configured with
+// [Client.Attach].
 func Attach(field string, file Attachment) *Client {
 	return application().Attach(field, file)
 }
 
-// Timeout starts a client of the application's with [Client.Timeout].
+// Timeout returns an application-scoped [Client] configured with
+// [Client.Timeout].
 func Timeout(timeout time.Duration) *Client {
 	return application().Timeout(timeout)
 }
 
-// TotalTimeout starts a client of the application's with
+// TotalTimeout returns an application-scoped [Client] configured with
 // [Client.TotalTimeout].
 func TotalTimeout(timeout time.Duration) *Client {
 	return application().TotalTimeout(timeout)
 }
 
-// ConnectTimeout starts a client of the application's with
+// ConnectTimeout returns an application-scoped [Client] configured with
 // [Client.ConnectTimeout].
 func ConnectTimeout(timeout time.Duration) *Client {
 	return application().ConnectTimeout(timeout)
 }
 
-// Transport starts a client of the application's with [Client.Transport].
+// Transport returns an application-scoped [Client] configured with
+// [Client.Transport].
 func Transport(transport http.RoundTripper) *Client {
 	return application().Transport(transport)
 }
 
-// CheckRedirect starts a client of the application's with
+// CheckRedirect returns an application-scoped [Client] configured with
 // [Client.CheckRedirect].
 func CheckRedirect(policy func(req *http.Request, via []*http.Request) error) *Client {
 	return application().CheckRedirect(policy)
 }
 
-// Retry starts a client of the application's with [Client.Retry].
+// Retry returns an application-scoped [Client] configured with [Client.Retry].
 func Retry(times int, waits ...time.Duration) *Client {
 	return application().Retry(times, waits...)
 }
 
-// RetryWhen starts a client of the application's with [Client.RetryWhen].
+// RetryWhen returns an application-scoped [Client] configured with
+// [Client.RetryWhen].
 func RetryWhen(retry func(err error, attempt int) bool) *Client {
 	return application().RetryWhen(retry)
 }
 
-// EnsureSuccessful starts a client of the application's with
+// EnsureSuccessful returns an application-scoped [Client] configured with
 // [Client.EnsureSuccessful].
 func EnsureSuccessful() *Client {
 	return application().EnsureSuccessful()
 }
 
-// BeforeSending starts a client of the application's with
+// BeforeSending returns an application-scoped [Client] configured with
 // [Client.BeforeSending].
 func BeforeSending(hook func(req *http.Request) error) *Client {
 	return application().BeforeSending(hook)
 }
 
-// AfterResponse starts a client of the application's with
+// AfterResponse returns an application-scoped [Client] configured with
 // [Client.AfterResponse].
 func AfterResponse(hook func(res *Response)) *Client {
 	return application().AfterResponse(hook)

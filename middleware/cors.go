@@ -11,41 +11,46 @@ import (
 	"go.laravel.com/web"
 )
 
-// HandleCORS lets pages on other origins call the application, by answering
-// browsers' preflight requests and adding the Access-Control headers to
-// responses. Its zero value opens the paths under /api to every origin,
+// HandleCORS answers browser CORS preflight requests and attaches
+// Access-Control response headers so pages on other origins can call your
+// application. Its zero value opens paths under /api/* to every origin,
 // method, and header.
 //
-// It runs before routing, so a preflight request needs no route.
+// HandleCORS runs as global middleware before routing, so preflight OPTIONS
+// requests do not require explicit route definitions.
 type HandleCORS struct {
-	// Paths are the paths that other origins may call, where * stands for
-	// any text. Empty means "api/*".
+	// Paths lists URL path patterns that receive CORS headers, where "*"
+	// matches any characters. When empty, defaults to []string{"api/*"}.
 	Paths []string
-	// AllowedOrigins are the origins that may call, such as
-	// "https://app.example.com". An origin may hold one *, as in
-	// "https://*.example.com". Empty, with no AllowedOriginPatterns, means
-	// every origin.
+	// AllowedOrigins lists origins permitted to call the matched paths, such
+	// as "https://app.example.com". An entry may contain a single wildcard,
+	// such as "https://*.example.com". When both AllowedOrigins and
+	// AllowedOriginPatterns are empty, every origin is allowed.
 	AllowedOrigins []string
-	// AllowedOriginPatterns match the other origins that may call, such as
-	// each pull request's preview. An origin passes when a pattern's
-	// MatchString does, so anchor a pattern with ^ and $:
+	// AllowedOriginPatterns lists regular expressions matching additional
+	// allowed origins, such as per-branch preview deployments. Anchor each
+	// pattern with ^ and $ because matching uses [regexp.Regexp.MatchString]:
 	//
 	//	regexp.MustCompile(`^https://pr-\d+\.preview\.example\.com$`)
 	AllowedOriginPatterns []*regexp.Regexp
-	// AllowedMethods are the methods that other origins may use. Empty
-	// means every method.
+	// AllowedMethods lists the HTTP methods permitted for cross-origin
+	// requests. When empty, all standard HTTP methods are allowed.
 	AllowedMethods []string
-	// AllowedHeaders are the request headers that other origins may send.
-	// Empty means every header.
+	// AllowedHeaders lists the request headers permitted from other origins.
+	// When empty, every header is allowed.
 	AllowedHeaders []string
-	// ExposedHeaders are the response headers that scripts may read.
+	// ExposedHeaders lists response headers that browser scripts are allowed
+	// to read.
 	ExposedHeaders []string
-	// MaxAge is how long a browser may remember a preflight's answer.
+	// MaxAge sets how long browsers may cache a preflight response.
 	MaxAge time.Duration
-	// AllowCredentials lets other origins send the visitor's cookies.
+	// AllowCredentials permits cross-origin requests to include cookies and
+	// HTTP authentication credentials.
 	AllowCredentials bool
 }
 
+// Handle responds to CORS preflight requests and attaches Access-Control
+// headers for requests matching m.Paths.
 func (m HandleCORS) Handle(r *web.Request, next web.Next) *web.Response {
 	paths := m.Paths
 	if len(paths) == 0 {

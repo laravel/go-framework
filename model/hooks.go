@@ -8,27 +8,27 @@ import (
 	"go.laravel.com/db"
 )
 
-// CreatingHook is a model with a Creating method, which [Create],
-// [FirstOrCreate], and [UpdateOrCreate] call before they insert the model's
-// row, such as to set a slug from a title:
+// CreatingHook is implemented by models that run logic before [Create],
+// [FirstOrCreate], [UpdateOrCreate], or [CreateRelated] inserts a new row,
+// such as deriving a slug from a title:
 //
 //	func (a *Article) Creating(ctx context.Context) error {
 //		a.Slug = slug(a.Title)
 //		return nil
 //	}
 //
-// The method runs in the insert's transaction, and ctx is in it, so the
-// hook's queries and writes through ctx join it and roll back with it.
-// Changes the hook makes to the model's fields are inserted. An error
-// stops the insert, and the write returns it.
+// Creating runs inside the insert transaction, so any queries or writes made
+// with ctx join and roll back with it. Field changes made by Creating are
+// written to the inserted row. Returning an error aborts the insert and
+// returns that error to the caller.
 type CreatingHook interface {
 	Creating(ctx context.Context) error
 }
 
-// UpdatingHook is a model with an Updating method, which [Update], [Save],
-// and [UpdateOrCreate] call before they update the model's row. values are
-// the columns the update writes and their new values, and the hook may add,
-// change, or delete entries, such as to set a slug when the title changes:
+// UpdatingHook is implemented by models that run logic before [Update],
+// [Save], or [UpdateOrCreate] modifies an existing row. The hook receives the
+// pending column updates in values and may inspect, add, modify, or delete
+// entries:
 //
 //	func (a *Article) Updating(ctx context.Context, values db.Values) error {
 //		if a.Locked {
@@ -40,16 +40,16 @@ type CreatingHook interface {
 //		return nil
 //	}
 //
-// The model holds its fields as they were before the call: for Update, its
-// values before the update, and for Save, the fields your code changed. The
-// method runs in the update's transaction, as [CreatingHook] does.
+// For [Update], the receiver holds the model's fields before the update; for
+// [Save], it holds the fields your code modified. Updating runs inside the
+// update transaction, and returning an error aborts the update.
 type UpdatingHook interface {
 	Updating(ctx context.Context, values db.Values) error
 }
 
-// DeletingHook is a model with a Deleting method, which [Delete] calls
-// before it deletes the model's row, in the delete's transaction. An error
-// stops the delete, and Delete returns it.
+// DeletingHook is implemented by models that run logic before [Delete] removes
+// a row. Deleting runs inside the delete transaction, and returning an error
+// aborts the deletion and returns that error to the caller.
 type DeletingHook interface {
 	Deleting(ctx context.Context) error
 }

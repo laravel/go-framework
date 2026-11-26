@@ -6,33 +6,30 @@ import (
 	"time"
 )
 
-// Markdown is text in Slack's markdown, mrkdwn, that Laravel sends as it
-// is: *bold*, _italic_, `code`, and markup such as mentions and links. A
-// message's markdown fields take it, so text you write, such as
-// "Invoice *#42* is paid.", is markdown already.
+// Markdown is text formatted in Slack's mrkdwn syntax (*bold*, _italic_,
+// `code`, mentions, and links) that Laravel sends without further escaping.
+// String literals assigned to [Markdown] fields are treated as trusted markup.
 //
-// Text from anywhere else, such as a customer's name, goes through
-// [Escape] or [Markdownf], which escape &, <, and >, so a customer named
-// <!channel> can't notify a whole channel. Never convert text that users
-// wrote with Markdown(name).
+// Pass untrusted text such as user input through [Escape] or [Markdownf],
+// which escape &, <, and > so user text cannot inject <!channel> mentions or
+// forged links. Never convert untrusted strings directly with Markdown(s).
 type Markdown string
 
-// Escape returns text as markdown that Slack shows as it is, with the
-// three characters Slack reads as markup, &, <, and >, escaped.
+// Escape converts plain text into safe [Markdown] by escaping &, <, and >.
 func Escape(text string) Markdown {
 	return Markdown(escaper.Replace(text))
 }
 
 var escaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
 
-// Markdownf formats markdown like [fmt.Sprintf], escaping each argument
-// unless it's [Markdown]:
+// Markdownf formats [Markdown] like [fmt.Sprintf], escaping every argument
+// except values that are already [Markdown]:
 //
 //	text := slack.Markdownf("*%s* replied to %s", name, slack.Mention("U0123ABC"))
 //
-// The format is markdown you write, so it isn't escaped. Each argument is
-// escaped after its verb formats it, so %8s pads <b> to eight characters
-// and then escapes it.
+// The format string itself is treated as trusted mrkdwn and is not escaped.
+// Each non-Markdown argument is formatted with its verb before escaping, so
+// %8s pads before escaping.
 func Markdownf(format string, args ...any) Markdown {
 	escaped := make([]any, len(args))
 	for i, arg := range args {
@@ -56,20 +53,20 @@ func (e escaping) Format(f fmt.State, verb rune) {
 	_, _ = f.Write([]byte(formatted))
 }
 
-// Mention returns a mention of the Slack user with this ID, such as
-// U0123ABCDEF, which notifies them.
+// Mention formats a Slack user mention for userID, such as "U0123ABCDEF",
+// which notifies that user.
 func Mention(userID string) Markdown {
 	return Markdown("<@" + linkPart(userID) + ">")
 }
 
-// Link returns a link to url, labeled with label, which is escaped.
+// Link formats a Slack mrkdwn link to url with an escaped label.
 func Link(url, label string) Markdown {
 	return Markdown("<" + linkPart(url) + "|" + escaper.Replace(label) + ">")
 }
 
-// Date returns t as a date and time that each reader sees in their own
-// time zone, such as "Oct 30th at 4:05 PM". Clients that can't show it
-// read it in UTC instead.
+// Date formats t as a Slack date token that renders in each viewer's local
+// time zone, such as "Oct 30th at 4:05 PM", falling back to UTC on clients
+// that do not support date tokens.
 func Date(t time.Time) Markdown {
 	return Markdown(fmt.Sprintf("<!date^%d^{date_short_pretty} at {time}|%s>", t.Unix(), t.UTC().Format("2006-01-02 15:04 UTC")))
 }

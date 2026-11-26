@@ -1,5 +1,11 @@
-// Package smtp sends email through an SMTP server, such as Mailpit while
-// you develop, or a provider's SMTP relay.
+// Package smtp provides a [mail.Transport] that delivers email through an SMTP
+// server, such as Mailpit in local development or a production SMTP relay.
+//
+// Configure [Transport] with your server address and optional credentials, then
+// pass it to [mail.New]:
+//
+//	transport := &smtp.Transport{Host: "127.0.0.1", Port: 1025}
+//	err := transport.Send(ctx, email)
 package smtp
 
 import (
@@ -18,29 +24,32 @@ import (
 	"go.laravel.com/mail"
 )
 
-// Transport sends email through an SMTP server.
+// Transport implements [mail.Transport] by sending raw MIME messages over
+// SMTP or SMTPS.
 type Transport struct {
-	// Scheme is smtp, which upgrades the connection to TLS when the server
-	// offers STARTTLS, or smtps, which connects over TLS. Empty means smtps
-	// on port 465 and smtp otherwise.
+	// Scheme selects "smtp" (upgrading with STARTTLS when advertised) or
+	// "smtps" (implicit TLS). Empty defaults to "smtps" on port 465 and "smtp"
+	// otherwise.
 	Scheme string
-	// Host and Port are the server's address.
+	// Host is the SMTP server hostname or IP address.
 	Host string
+	// Port is the SMTP server port. Zero defaults to 25.
 	Port int
-	// Username and Password sign in to the server with PLAIN
-	// authentication. Empty means the server needs no sign-in.
+	// Username authenticates with PLAIN auth when non-empty.
 	Username string
+	// Password is the password used with Username for PLAIN authentication.
 	Password string
-	// LocalDomain is the name the transport greets the server with. Empty
-	// means localhost.
+	// LocalDomain is the hostname sent in the EHLO/HELO greeting. Empty
+	// defaults to "localhost".
 	LocalDomain string
-	// TLS configures TLS connections. Nil verifies the server's
-	// certificate for Host.
+	// TLS customizes TLS handshakes. Nil verifies the server certificate
+	// against Host.
 	TLS *tls.Config
 }
 
-// Send delivers the email in one SMTP session. The context's deadline, or
-// else one minute, bounds the whole session.
+// Send encodes email as MIME and delivers it in a single SMTP session bounded
+// by ctx's deadline (or 1 minute if ctx has no deadline). Server refusals
+// return a [*RejectedError].
 func (t *Transport) Send(ctx context.Context, email *mail.Email) error {
 	message, err := email.MIME(ctx)
 	if err != nil {
@@ -141,25 +150,28 @@ func (t *Transport) tlsConfig() *tls.Config {
 	return &tls.Config{ServerName: t.Host}
 }
 
-// A RejectedError is the server's refusal of the email's sender, one of
-// its recipients, or the message itself, with the SMTP reply code it
-// answered, such as 550 for a mailbox that doesn't exist.
+// RejectedError reports that the SMTP server rejected the sender, a recipient,
+// or the message data with an SMTP reply code such as 550.
 type RejectedError struct {
+	// Code is the numeric SMTP reply code returned by the server.
 	Code int
-	Err  error
+	// Err describes the SMTP refusal.
+	Err error
 }
 
+// Error returns the rejection message.
 func (e *RejectedError) Error() string {
 	return e.Err.Error()
 }
 
+// Unwrap returns the underlying rejection error.
 func (e *RejectedError) Unwrap() error {
 	return e.Err
 }
 
-// Permanent reports whether sending again can't succeed: a 5xx reply.
-// A queued email then fails without another try, and a 4xx reply, such
-// as a full mailbox or greylisting, tries again.
+// Permanent reports whether retrying cannot succeed, which is true for 5xx
+// SMTP replies. Queued email jobs stop retrying on 5xx responses and retry on
+// transient 4xx replies.
 func (e *RejectedError) Permanent() bool {
 	return e.Code >= 500 && e.Code < 600
 }

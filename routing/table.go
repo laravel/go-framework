@@ -14,10 +14,10 @@ import (
 	"go.laravel.com/web"
 )
 
-// Handler returns the handler that dispatches requests to the registered
-// routes. It fails when routes can't work together, with every problem in
-// one error: a path that doesn't parse, two routes that match the same
-// requests, or a name used twice.
+// Handler compiles the registered routes into a [web.Handler] that dispatches
+// incoming requests. It returns a combined error if any route is invalid,
+// conflicts with another route, uses a duplicate name, or constrains a
+// parameter that the route does not declare.
 func (rt *Router) Handler() (web.Handler, error) {
 	dispatcher := &dispatcher{static: rt.table.static, assets: &rt.table.assets, anyHost: newHost("", &domain{})}
 	names := map[string]*Route{}
@@ -56,8 +56,8 @@ func (rt *Router) Handler() (web.Handler, error) {
 	return dispatcher.dispatch, nil
 }
 
-// Lookup finds a route by name, for URL generation. It finds nothing until
-// [Router.Handler] has been called.
+// Lookup returns the [urls.NamedRoute] registered under name for URL
+// generation. It returns false until [Router.Handler] has been called.
 func (rt *Router) Lookup(name string) (urls.NamedRoute, bool) {
 	route, ok := rt.table.names[name]
 	if !ok {
@@ -67,8 +67,8 @@ func (rt *Router) Lookup(name string) (urls.NamedRoute, bool) {
 	return urls.NamedRoute{URI: route.uri, Domain: route.domain}, true
 }
 
-// Routes returns the registered routes in the order they were registered,
-// then the fallbacks.
+// Routes returns metadata for all registered routes in registration order,
+// followed by fallback routes.
 func (rt *Router) Routes() []web.Route {
 	var routes []web.Route
 	for _, route := range slices.Concat(rt.table.routes, rt.table.fallbacks) {

@@ -10,26 +10,30 @@ import (
 	"go.laravel.com/mail"
 )
 
-// A QueuedMessage is a message on a package channel on its way to the
-// queue, and where it goes.
+// QueuedMessage carries a serialized package-channel notification and its
+// queue placement.
 type QueuedMessage struct {
-	// Channel names the channel that sends the message.
+	// Channel names the registered [Channel] that delivers the message.
 	Channel string
-	// Data is the route and the message as JSON, which [Notifier.Deliver]
-	// takes back.
+	// Data holds the JSON-encoded route and message passed back to
+	// [Notifier.Deliver].
 	Data []byte
-	// Connection and Queue are where the delivery job goes. Empty means
-	// the queue's default connection, and that connection's default queue.
+	// Connection names the queue connection. An empty string uses the default
+	// queue connection.
 	Connection string
-	Queue      string
-	// Delay is how long the message waits before a worker may send it.
+	// Queue names the queue on that connection. An empty string uses the
+	// connection's default queue.
+	Queue string
+	// Delay specifies how long the message waits before a worker can deliver
+	// it.
 	Delay time.Duration
 }
 
-// QueueFunc pushes a queued message to the queue, as [Options.Queue].
+// QueueFunc pushes a package-channel delivery onto the queue. Pass one in
+// [Options.Queue].
 type QueueFunc func(ctx context.Context, message QueuedMessage) error
 
-// OnConnection returns a notifier whose [Notifier.Queue] pushes to the
+// OnConnection returns a copy of n whose [Notifier.Queue] pushes jobs to the
 // queue connection named name.
 func (n *Notifier) OnConnection(name string) *Notifier {
 	c := *n
@@ -38,7 +42,7 @@ func (n *Notifier) OnConnection(name string) *Notifier {
 	return &c
 }
 
-// OnQueue returns a notifier whose [Notifier.Queue] pushes to the queue
+// OnQueue returns a copy of n whose [Notifier.Queue] pushes jobs to the queue
 // named name.
 func (n *Notifier) OnQueue(name string) *Notifier {
 	c := *n
@@ -47,8 +51,8 @@ func (n *Notifier) OnQueue(name string) *Notifier {
 	return &c
 }
 
-// Delay returns a notifier whose [Notifier.Queue] holds each message for d
-// before a worker may send it. Send doesn't wait.
+// Delay returns a copy of n whose [Notifier.Queue] delays delivery by d. It
+// has no effect on [Notifier.Send].
 func (n *Notifier) Delay(d time.Duration) *Notifier {
 	c := *n
 	c.placement.delay = d
@@ -56,9 +60,12 @@ func (n *Notifier) Delay(d time.Duration) *Notifier {
 	return &c
 }
 
-// Deliver sends a message that [Notifier.Queue] queued, on the channel
-// named channel. The queue's worker calls it. It fails when no channel has
-// the name, such as one that a deploy renamed while messages waited.
+// Deliver decodes data and sends a queued package-channel notification through
+// the registered [Channel] named channel. Queue workers call Deliver when
+// processing jobs created by [Notifier.Queue].
+//
+// Deliver returns an error if no channel matches channel, if data cannot be
+// decoded, or if the channel fails to deliver the message.
 func (n *Notifier) Deliver(ctx context.Context, channel string, data []byte) error {
 	c, ok := n.app.channels[channel]
 	if !ok {

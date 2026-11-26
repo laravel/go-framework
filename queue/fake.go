@@ -2,52 +2,62 @@ package queue
 
 import "time"
 
-// A Recorder records dispatched jobs and batches in place of pushing them,
-// such as queuetest's fake. A job it doesn't record dispatches as usual.
+// Recorder intercepts dispatched jobs and batches in tests instead of pushing
+// them to a driver. Jobs for which Records returns false still dispatch
+// normally. Install a Recorder with [Queue.Fake] or through queuetest.New.
 type Recorder interface {
-	// Records reports whether the recorder takes the job.
+	// Records reports whether the recorder intercepts this job.
 	Records(job any) bool
-	// Record records a job that would have been pushed.
+	// Record stores a job that would have been pushed to a queue.
 	Record(job Pushed)
-	// RecordBatch records a batch that would have been dispatched. Its jobs
-	// don't run.
+	// RecordBatch stores a batch that would have been dispatched without
+	// running its jobs.
 	RecordBatch(batch Batched)
 }
 
-// Fake makes r record the jobs it selects, and every batch, in place of
-// pushing them, from now on. It reports false, and changes nothing, when
-// the queue has a fake already. queuetest.New calls it.
+// Fake installs r to record matching jobs and all batches instead of pushing
+// them to a driver. It returns false and makes no change if a fake is already
+// installed. Tests typically install a fake through queuetest.New.
 func (q *Queue) Fake(r Recorder) bool {
 	return q.shared.fake.Set(r)
 }
 
-// Pushed is a job that a [Recorder] recorded.
+// Pushed describes a dispatched job captured by a [Recorder].
 type Pushed struct {
+	// ID is the [JobID] assigned when the job was dispatched.
 	ID JobID
-	// Job is the job as a worker would read it back from the queue.
+	// Job is the decoded job value as a worker would receive it, with model
+	// relationships stripped.
 	Job any
-	// Connection is the connection the dispatch named, though the job
-	// wasn't pushed there.
+	// Connection is the target connection name resolved for the dispatch.
 	Connection string
-	Queue      string
-	Delay      time.Duration
-	// Chain holds the jobs chained after this one, in order. A batch in the
-	// chain is a [Batched].
+	// Queue is the target queue name resolved for the dispatch.
+	Queue string
+	// Delay is the dispatch delay computed when the job was pushed.
+	Delay time.Duration
+	// Chain holds any jobs chained after this one in execution order. A batch
+	// step in the chain is represented as a [Batched].
 	Chain []any
-	// Batch is the batch the job belongs to.
+	// Batch is the [BatchID] the job belongs to, or empty if none.
 	Batch BatchID
 }
 
-// Batched is a batch that a [Recorder] recorded.
+// Batched describes a dispatched batch captured by a [Recorder].
 type Batched struct {
-	ID   BatchID
+	// ID is the [BatchID] assigned to the batch.
+	ID BatchID
+	// Name is the optional display name set with [PendingBatch.Name].
 	Name string
-	// Jobs holds the batch's jobs as a worker would read them back. A
-	// chain in the batch is a []any of its jobs.
-	Jobs                 []any
+	// Jobs holds the batch's jobs as a worker would receive them. A chain
+	// member is represented as a []any of its jobs in order.
+	Jobs []any
+	// Then, Catch, and Finally hold the callback values registered on the
+	// batch.
 	Then, Catch, Finally []any
-	AllowFailures        bool
-	Connection, Queue    string
+	// AllowFailures reports whether [PendingBatch.AllowFailures] was set.
+	AllowFailures bool
+	// Connection and Queue are the routing overrides set on the batch.
+	Connection, Queue string
 }
 
 // recorded hands the job to the fake, and reports whether the fake took
@@ -123,12 +133,16 @@ func (q *Queue) batched(spec *batchSpec) Batched {
 	return b
 }
 
-// An UnknownJobError is a stored job whose name no job type has, such as a
-// job whose type was renamed after it was queued. It fails for good.
+// UnknownJobError reports that a queued job's registered name does not match
+// any type listed in laravel.Options.Jobs, such as after a job type was
+// renamed. Because retrying cannot resolve an unknown type, the worker fails
+// the job permanently.
 type UnknownJobError struct {
+	// Job is the unregistered job name read from the payload.
 	Job string
 }
 
+// Error returns a message naming the unknown job and how to register it.
 func (e *UnknownJobError) Error() string {
 	return "queue: no job type is named " + e.Job + ": list it in laravel.Options.Jobs, or give the renamed type a JobName method that returns its old name"
 }

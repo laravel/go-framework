@@ -7,79 +7,97 @@ import (
 	"strings"
 )
 
-// A TableInfo is a table that [SchemaBuilder.Tables] found.
+// TableInfo describes a table returned by [SchemaBuilder.Tables].
 type TableInfo struct {
+	// Name is the table name.
 	Name string
-	// Schema is the PostgreSQL schema or the MySQL database the table is
-	// in, or main on SQLite.
+	// Schema is the PostgreSQL schema, the MySQL or MariaDB database name, or
+	// "main" on SQLite.
 	Schema string
 }
 
-// A ViewInfo is a view that [SchemaBuilder.Views] found.
+// ViewInfo describes a view returned by [SchemaBuilder.Views].
 type ViewInfo struct {
-	Name   string
+	// Name is the view name.
+	Name string
+	// Schema is the schema or database containing the view, or "main" on
+	// SQLite.
 	Schema string
-	// Definition is the query the view runs, as the database reports it.
-	// SQLite reports the whole create view statement.
+	// Definition is the view's SQL definition as reported by the database.
+	// SQLite returns the full CREATE VIEW statement.
 	Definition string
 }
 
-// A ColumnInfo is a column that [SchemaBuilder.Columns] found.
+// ColumnInfo describes a column returned by [SchemaBuilder.Columns].
 type ColumnInfo struct {
+	// Name is the column name.
 	Name string
-	// Type is the column's type as the database names it, such as
-	// character varying(255) on PostgreSQL and varchar(255) on MySQL.
-	Type     string
+	// Type is the database-specific column type, such as
+	// "character varying(255)" on PostgreSQL or "varchar(255)" on MySQL.
+	Type string
+	// Nullable reports whether the column accepts NULL.
 	Nullable bool
-	// Default is the column's default as SQL, or nil for none.
+	// Default is the column's SQL default expression, or nil if none is set.
 	Default *string
-	// AutoIncrement reports whether the database numbers the column's
-	// values.
+	// AutoIncrement reports whether the database generates sequential values
+	// for this column automatically.
 	AutoIncrement bool
-	// Comment is the column's comment, or "".
+	// Comment is the column's comment, or empty if unset.
 	Comment string
 }
 
-// An IndexInfo is an index or a primary key that [SchemaBuilder.Indexes] found.
+// IndexInfo describes an index or primary key returned by
+// [SchemaBuilder.Indexes].
 type IndexInfo struct {
-	// Name is the index's name. A SQLite table whose primary key is its
-	// integer primary key column has a primary key named primary.
+	// Name is the index name. On SQLite, an integer primary key column is
+	// reported with the name "primary".
 	Name string
-	// Columns are the indexed columns in order. An index on expressions,
-	// such as a PostgreSQL full-text index, has none.
+	// Columns lists the indexed columns in order. Expression indexes, such as
+	// PostgreSQL full-text indexes, have an empty slice.
 	Columns []string
-	Unique  bool
+	// Unique reports whether the index enforces uniqueness.
+	Unique bool
+	// Primary reports whether this index is the table's primary key.
 	Primary bool
 }
 
-// A ForeignKeyInfo is a foreign key that [SchemaBuilder.ForeignKeys] found.
+// ForeignKeyInfo describes a foreign key constraint returned by
+// [SchemaBuilder.ForeignKeys].
 type ForeignKeyInfo struct {
-	// Name is the constraint's name, or "" on SQLite, which doesn't keep
-	// one.
-	Name    string
+	// Name is the constraint name, or empty on SQLite because SQLite does not
+	// store foreign key constraint names.
+	Name string
+	// Columns lists the local columns participating in the foreign key.
 	Columns []string
-	// ForeignSchema is the schema or database of the table the key
-	// references, or main on SQLite.
-	ForeignSchema  string
-	ForeignTable   string
+	// ForeignSchema is the schema or database of the referenced table, or
+	// "main" on SQLite.
+	ForeignSchema string
+	// ForeignTable is the name of the referenced table.
+	ForeignTable string
+	// ForeignColumns lists the referenced columns on ForeignTable in order.
 	ForeignColumns []string
-	// OnUpdate and OnDelete are what happens to a row when the row it
-	// references changes its key or is deleted: no action, restrict,
-	// cascade, set null, or set default.
+	// OnUpdate is the referential action on parent key updates: "no action",
+	// "restrict", "cascade", "set null", or "set default".
 	OnUpdate string
+	// OnDelete is the referential action on parent row deletes: "no action",
+	// "restrict", "cascade", "set null", or "set default".
 	OnDelete string
 }
 
-// A TypeInfo is a type that [SchemaBuilder.Types] found.
+// TypeInfo describes a user-defined PostgreSQL type returned by
+// [SchemaBuilder.Types].
 type TypeInfo struct {
-	Name   string
+	// Name is the type name.
+	Name string
+	// Schema is the PostgreSQL schema containing the type.
 	Schema string
-	// Kind is base, composite, domain, enum, range, or multirange.
+	// Kind is one of "base", "composite", "domain", "enum", "range", or
+	// "multirange".
 	Kind string
 }
 
-// Tables returns the database's tables, by name. On PostgreSQL they're the
-// tables in the schemas of the search path.
+// Tables returns metadata for every table in the database, ordered by name. On
+// PostgreSQL, Tables inspects every schema on the current search path.
 func (s *SchemaBuilder) Tables(ctx context.Context) ([]TableInfo, error) {
 	query := map[Dialect]string{
 		Postgres: `select c.relname as name, n.nspname as schema from pg_class c join pg_namespace n on n.oid = c.relnamespace
@@ -96,7 +114,7 @@ func (s *SchemaBuilder) Tables(ctx context.Context) ([]TableInfo, error) {
 	return tables, err
 }
 
-// Views returns the database's views, by name.
+// Views returns metadata for every view in the database, ordered by name.
 func (s *SchemaBuilder) Views(ctx context.Context) ([]ViewInfo, error) {
 	query := map[Dialect]string{
 		Postgres: `select viewname as name, schemaname as schema, definition from pg_views
@@ -112,8 +130,8 @@ func (s *SchemaBuilder) Views(ctx context.Context) ([]ViewInfo, error) {
 	return views, err
 }
 
-// Types returns the user-defined types of a PostgreSQL database, such as
-// its enums and domains, by name. Other databases have none, and return an
+// Types returns metadata for user-defined types (such as enums and domains) in
+// a PostgreSQL database, ordered by name. On other dialects, Types returns an
 // error.
 func (s *SchemaBuilder) Types(ctx context.Context) ([]TypeInfo, error) {
 	if s.db.dialect != Postgres {
@@ -132,7 +150,7 @@ func (s *SchemaBuilder) Types(ctx context.Context) ([]TypeInfo, error) {
 	return types, err
 }
 
-// Columns returns the table's columns, in the table's order.
+// Columns returns metadata for every column of table in table order.
 func (s *SchemaBuilder) Columns(ctx context.Context, table string) ([]ColumnInfo, error) {
 	var columns []ColumnInfo
 	var err error
@@ -157,7 +175,8 @@ func (s *SchemaBuilder) Columns(ctx context.Context, table string) ([]ColumnInfo
 	return columns, err
 }
 
-// Indexes returns the table's indexes and its primary key, by name.
+// Indexes returns metadata for every index and primary key of table, ordered by
+// name.
 func (s *SchemaBuilder) Indexes(ctx context.Context, table string) ([]IndexInfo, error) {
 	var rows []struct {
 		Name    string
@@ -213,8 +232,8 @@ func splitList(list string) []string {
 	return strings.Split(list, ",")
 }
 
-// HasIndex reports whether the table has an index with the name, or on the
-// columns in order:
+// HasIndex reports whether table has an index matching either a single index
+// name or an ordered list of column names:
 //
 //	conn.Schema().HasIndex(ctx, "users", "users_email_unique")
 //	conn.Schema().HasIndex(ctx, "users", "team_id", "created_at")
@@ -222,8 +241,9 @@ func (s *SchemaBuilder) HasIndex(ctx context.Context, table string, nameOrColumn
 	return s.hasIndex(ctx, table, nameOrColumns, false)
 }
 
-// HasUnique reports whether the table has a unique index with the name, or
-// on the columns in order, as [SchemaBuilder.HasIndex] does.
+// HasUnique reports whether table has a unique index matching either a single
+// index name or an ordered list of column names, as [SchemaBuilder.HasIndex]
+// does.
 func (s *SchemaBuilder) HasUnique(ctx context.Context, table string, nameOrColumns ...string) (bool, error) {
 	return s.hasIndex(ctx, table, nameOrColumns, true)
 }
@@ -240,7 +260,7 @@ func (s *SchemaBuilder) hasIndex(ctx context.Context, table string, nameOrColumn
 	}), nil
 }
 
-// ForeignKeys returns the table's foreign keys.
+// ForeignKeys returns metadata for every foreign key constraint on table.
 func (s *SchemaBuilder) ForeignKeys(ctx context.Context, table string) ([]ForeignKeyInfo, error) {
 	var rows []struct {
 		Name           string

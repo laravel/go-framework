@@ -12,10 +12,11 @@ import (
 	"go.laravel.com/validation"
 )
 
-// A Scalar is a value that rules such as [In] and [RequiredIf] compare a
-// field with: a string, a bool, or a number, or a type built on one, such
-// as an enum's. The values in one call share a type, so pass a []string
-// rather than a []any:
+// Scalar constrains values compared by rules such as [In], [NotIn], [Contains],
+// and [RequiredIf]: strings, booleans, numbers, or defined types with one of
+// those underlying types (such as enum types). Every argument in a single call
+// must share one type, so pass a typed slice such as []string rather than
+// []any:
 //
 //	colors := []string{"gray", "red"}
 //	"color": {rule.Required, rule.In(colors...)},
@@ -24,46 +25,50 @@ type Scalar interface {
 }
 
 var (
-	// String fails a value that isn't text, for a field of type any.
+	// String requires the field's value to be a string, useful for fields typed
+	// as any.
 	String validation.Rule = check{name: "string", passes: func(f validation.Field) bool {
 		_, ok := f.Value.(string)
 		return ok
 	}}
-	// Alpha passes letters only.
+	// Alpha requires text containing only Unicode letters and marks.
 	Alpha validation.Rule = matching("alpha", regexp.MustCompile(`^[\pL\pM]+$`))
-	// AlphaNum passes letters and numbers.
+	// AlphaNum requires text containing only Unicode letters, marks, and digits.
 	AlphaNum validation.Rule = matching("alpha_num", regexp.MustCompile(`^[\pL\pM\pN]+$`))
-	// AlphaDash passes letters, numbers, dashes, and underscores.
+	// AlphaDash requires text containing only Unicode letters, marks, digits,
+	// hyphens, and underscores.
 	AlphaDash validation.Rule = matching("alpha_dash", regexp.MustCompile(`^[\pL\pM\pN_-]+$`))
-	// ASCII passes text of ASCII characters only.
+	// ASCII requires text containing only 7-bit ASCII characters.
 	ASCII validation.Rule = check{name: "ascii", passes: func(f validation.Field) bool {
 		text, ok := f.Value.(string)
 		return ok && !strings.ContainsFunc(text, func(r rune) bool { return r >= utf8.RuneSelf })
 	}}
-	// Lowercase passes text that is already lowercase.
+	// Lowercase requires text that equals its lowercase form.
 	Lowercase validation.Rule = check{name: "lowercase", passes: func(f validation.Field) bool {
 		text, ok := f.Value.(string)
 		return ok && strings.ToLower(text) == text
 	}}
-	// Uppercase passes text that is already uppercase.
+	// Uppercase requires text that equals its uppercase form.
 	Uppercase validation.Rule = check{name: "uppercase", passes: func(f validation.Field) bool {
 		text, ok := f.Value.(string)
 		return ok && strings.ToUpper(text) == text
 	}}
-	// Confirmed passes a field equal to its confirmation, the field whose
-	// name adds _confirmation, as password_confirmation does for password.
+	// Confirmed requires the field to match a sibling field named with a
+	// "_confirmation" suffix, such as "password_confirmation" for "password".
 	Confirmed validation.Rule = check{name: "confirmed", passes: func(f validation.Field) bool {
 		return equal(f.Value, f.Other(f.Name()+"_confirmation").Value)
 	}}
 )
 
-// In passes one of the values. A list passes when every item is one of them.
+// In requires the field to equal one of values. For a list or map field, every
+// element must equal one of values.
 //
-// The values may be the constants of an enum type. In compares each one as a
-// request sends it: its MarshalText form if the type has one, otherwise its
-// number or string. So In(StatusDraft, StatusPublished) on an int enum
-// passes 0 and 1, whatever the type's String method returns. The values share
-// one type, so spread a []string into In rather than a []any.
+// Enum constants work directly: In compares each value using its MarshalText
+// output if it implements [encoding.TextMarshaler], or its underlying number,
+// boolean, or string otherwise. For example, In(StatusDraft, StatusPublished)
+// on an int enum accepts 0 and 1 regardless of any String method. All arguments
+// must share one type, so pass a typed slice such as []string rather than
+// []any.
 func In[T Scalar](values ...T) validation.Rule {
 	allowed := texts(values)
 
@@ -72,8 +77,8 @@ func In[T Scalar](values ...T) validation.Rule {
 	}}
 }
 
-// NotIn passes none of the values. A list passes when none of its items is
-// one of them.
+// NotIn requires the field not to equal any of values. For a list or map
+// field, none of its elements may equal any of values.
 func NotIn[T Scalar](values ...T) validation.Rule {
 	forbidden := texts(values)
 
@@ -82,7 +87,7 @@ func NotIn[T Scalar](values ...T) validation.Rule {
 	}}
 }
 
-// Same passes a field equal to another field.
+// Same requires the field to equal other.
 func Same(other string) validation.Rule {
 	return check{
 		name:    "same",
@@ -91,8 +96,8 @@ func Same(other string) validation.Rule {
 	}
 }
 
-// Different passes a field that differs from another field, or whose other
-// field is missing.
+// Different requires the field to differ from other, or passes if other is
+// absent.
 func Different(other string) validation.Rule {
 	return check{
 		name: "different",
@@ -104,44 +109,45 @@ func Different(other string) validation.Rule {
 	}
 }
 
-// StartsWith passes text that starts with one of the prefixes.
+// StartsWith requires text that begins with at least one of prefixes.
 func StartsWith(prefixes ...string) validation.Rule {
 	return affix("starts_with", prefixes, strings.HasPrefix, true)
 }
 
-// EndsWith passes text that ends with one of the suffixes.
+// EndsWith requires text that ends with at least one of suffixes.
 func EndsWith(suffixes ...string) validation.Rule {
 	return affix("ends_with", suffixes, strings.HasSuffix, true)
 }
 
-// DoesntStartWith passes text that starts with none of the prefixes.
+// DoesntStartWith requires text that begins with none of prefixes.
 func DoesntStartWith(prefixes ...string) validation.Rule {
 	return affix("doesnt_start_with", prefixes, strings.HasPrefix, false)
 }
 
-// DoesntEndWith passes text that ends with none of the suffixes.
+// DoesntEndWith requires text that ends with none of suffixes.
 func DoesntEndWith(suffixes ...string) validation.Rule {
 	return affix("doesnt_end_with", suffixes, strings.HasSuffix, false)
 }
 
-// Digits passes exactly n digits, such as a PIN.
+// Digits requires a value consisting of exactly n ASCII digits, such as a PIN.
 func Digits(n int) validation.Rule {
 	return digits("digits", map[string]string{"digits": strconv.Itoa(n)}, func(count int) bool { return count == n })
 }
 
-// DigitsBetween passes from min to max digits.
+// DigitsBetween requires a value consisting of between min and max ASCII
+// digits, inclusive.
 func DigitsBetween(min, max int) validation.Rule {
 	return digits("digits_between", map[string]string{"min": strconv.Itoa(min), "max": strconv.Itoa(max)}, func(count int) bool {
 		return count >= min && count <= max
 	})
 }
 
-// MinDigits passes at least n digits.
+// MinDigits requires a value consisting of at least n ASCII digits.
 func MinDigits(n int) validation.Rule {
 	return digits("min_digits", map[string]string{"min": strconv.Itoa(n)}, func(count int) bool { return count >= n })
 }
 
-// MaxDigits passes at most n digits.
+// MaxDigits requires a value consisting of at most n ASCII digits.
 func MaxDigits(n int) validation.Rule {
 	return digits("max_digits", map[string]string{"max": strconv.Itoa(n)}, func(count int) bool { return count <= n })
 }

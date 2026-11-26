@@ -11,27 +11,28 @@ import (
 	"time"
 )
 
-// Release puts the job back on its queue, to run again once delay passes.
-// Return it from a job's Handle or a middleware:
+// Release returns a control error that tells the worker to put the job back on
+// its queue after delay. Return it from a job's Handle method or [Middleware]:
 //
 //	if !podcast.Uploaded {
 //		return queue.Release(30 * time.Second)
 //	}
 //
-// The next run counts toward the job's Tries, so a job that releases itself
-// often needs a RetryFor instead.
+// Each release counts toward [Options.Tries], so jobs that release themselves
+// repeatedly should configure [Options.RetryFor] instead.
 func Release(delay time.Duration) error {
 	return &released{delay: max(delay, 0)}
 }
 
-// Delete removes the job without running it again. Return it from a job's
-// Handle or a middleware, such as when the job's row is gone and the work no
-// longer matters.
+// Delete returns a control error that removes the job from the queue without
+// retrying or recording it as failed. Return it from a job's Handle method or
+// [Middleware] when the work is no longer needed.
 func Delete() error {
 	return errDeleted
 }
 
-// Fail fails the job for good with err, without retrying it.
+// Fail returns a control error that fails the job permanently with err without
+// retrying it. If err is nil, a generic failure error is used.
 func Fail(err error) error {
 	if err == nil {
 		err = errors.New("queue: the job failed")
@@ -54,21 +55,26 @@ func (f *failed) Error() string { return f.err.Error() }
 
 func (f *failed) Unwrap() error { return f.err }
 
-// A TimeoutError is the error of a run that took longer than its job's
-// Timeout. The run's context ends with it as its cause, so a job that waits
-// on the context stops.
+// TimeoutError reports that a job attempt exceeded its configured
+// [Options.Timeout]. The worker cancels the attempt's context with this error
+// as the cause so context-aware operations stop promptly.
 type TimeoutError struct {
+	// Timeout is the duration limit that the attempt exceeded.
 	Timeout time.Duration
 }
 
+// Error returns a message describing the exceeded timeout.
 func (e *TimeoutError) Error() string {
 	return fmt.Sprintf("queue: the job ran longer than its %s timeout", e.Timeout)
 }
 
-// A PanicError is a job that panicked. The worker treats it as an error,
-// so the job may be retried.
+// PanicError reports that a job, middleware, or callback panicked during
+// execution. The worker treats it as a retryable failure unless the job has
+// exhausted its retry limits.
 type PanicError struct {
+	// Value is the recovered panic value.
 	Value any
+	// Stack is the stack trace of the goroutine that panicked.
 	Stack []byte
 }
 
@@ -76,13 +82,14 @@ func newPanicError(value any) *PanicError {
 	return &PanicError{Value: value, Stack: debug.Stack()}
 }
 
+// Error returns a message containing the recovered panic value.
 func (e *PanicError) Error() string {
 	return fmt.Sprintf("queue: the job panicked: %v", e.Value)
 }
 
-// An Attempt is one run of a job. A job reads it from its context with
-// [AttemptOf] to learn which run it is, or to add jobs to its chain or
-// batch.
+// Attempt describes the currently executing attempt of a job. Retrieve it from
+// the job's context with [AttemptOf] to inspect attempt metadata or modify the
+// job's chain or batch.
 type Attempt struct {
 	id         JobID
 	name       string
@@ -104,9 +111,9 @@ type Attempt struct {
 
 type attemptKey struct{}
 
-// AttemptOf returns the run of the job that ctx belongs to. It panics when
-// ctx doesn't belong to a job's run, since only a job, its middleware, and
-// its Failed method have one.
+// AttemptOf returns the [*Attempt] associated with ctx. It panics if ctx does
+// not belong to an active job attempt, because only a job's Handle method, its
+// middleware, and its Failed method receive an attempt context.
 func AttemptOf(ctx context.Context) *Attempt {
 	attempt, ok := ctx.Value(attemptKey{}).(*Attempt)
 	if !ok {
@@ -116,38 +123,43 @@ func AttemptOf(ctx context.Context) *Attempt {
 	return attempt
 }
 
-// ID is the ID that the dispatch returned.
+// ID returns the [JobID] assigned when the job was dispatched.
 func (a *Attempt) ID() JobID { return a.id }
 
-// Name is the job's name, such as app/jobs.ProcessPodcast.
+// Name returns the registered job name, such as "app/jobs.ProcessPodcast".
 func (a *Attempt) Name() string { return a.name }
 
-// Connection is the connection the job came from.
+// Connection returns the name of the queue connection the job was reserved
+// from.
 func (a *Attempt) Connection() string { return a.connection }
 
-// Queue is the queue the job came from.
+// Queue returns the name of the queue the job was reserved from.
 func (a *Attempt) Queue() string { return a.queue }
 
-// Number counts the job's runs, starting at 1.
+// Number returns the 1-based attempt number for this execution.
 func (a *Attempt) Number() int { return a.number }
 
-// Batch is the batch the job belongs to, or "" when it belongs to none.
+// Batch returns the [BatchID] the job belongs to, or an empty string if the
+// job is not part of a batch.
 func (a *Attempt) Batch() BatchID { return a.batch }
 
-// PrependToChain runs jobs next, before the rest of the job's chain. A job
-// that isn't in a chain starts one. The jobs join only if the job succeeds
-// or deletes itself.
+// PrependToChain schedules jobs to run next, ahead of any remaining jobs in
+// the current chain. If the job is not in a chain, this starts one. The
+// prepended jobs are dispatched only if this attempt succeeds or returns
+// [Delete].
 func (a *Attempt) PrependToChain(jobs ...any) {
 	a.add(&a.prepended, jobs)
 }
 
-// AppendToChain runs jobs at the end of the job's chain.
+// AppendToChain schedules jobs to run at the end of the current chain. If the
+// job is not in a chain, this starts one. The appended jobs are dispatched
+// only if this attempt succeeds or returns [Delete].
 func (a *Attempt) AppendToChain(jobs ...any) {
 	a.add(&a.appended, jobs)
 }
 
-// AddToBatch adds jobs to the job's batch, which waits for them before it
-// finishes. It panics when the job isn't in a batch.
+// AddToBatch adds jobs to the job's batch so the batch waits for them before
+// finishing. It panics if the job is not part of a batch.
 func (a *Attempt) AddToBatch(jobs ...any) {
 	if a.batch == "" {
 		panic("queue: AddToBatch needs a job of a batch")
@@ -155,9 +167,9 @@ func (a *Attempt) AddToBatch(jobs ...any) {
 	a.add(&a.added, jobs)
 }
 
-// CancelBatch cancels the job's batch once the job returns: the jobs that
-// haven't run yet are skipped, and the batch's Then callbacks never run. It
-// panics when the job isn't in a batch.
+// CancelBatch cancels the job's batch once this attempt returns. Remaining
+// jobs in the batch are skipped when reserved, and the batch's Then callbacks
+// do not run. It panics if the job is not part of a batch.
 func (a *Attempt) CancelBatch() {
 	if a.batch == "" {
 		panic("queue: CancelBatch needs a job of a batch")
@@ -178,28 +190,31 @@ func (a *Attempt) add(into *[]link, jobs []any) {
 	*into = append(*into, links...)
 }
 
-// Outcome is how a run of a job ended, as the worker reports it.
+// Outcome describes how a single job attempt ended.
 type Outcome int
 
 const (
-	// Succeeded is a job whose Handle returned nil.
+	// Succeeded indicates that the job's Handle method returned nil.
 	Succeeded Outcome = iota
-	// Released is a job that released itself, to run again later.
+	// Released indicates that the job released itself to run again later.
 	Released
-	// Deleted is a job that deleted itself, or whose batch was cancelled.
+	// Deleted indicates that the job deleted itself or was skipped because its
+	// batch was canceled.
 	Deleted
-	// Debounced is a job that a later dispatch replaced.
+	// Debounced indicates that the job was discarded because a newer dispatch
+	// with the same DebounceID replaced it.
 	Debounced
-	// MissingModels is a job deleted without running because the row of
-	// one of its models is gone, which ends its chain.
+	// MissingModels indicates that the job was deleted without running because
+	// a referenced model row no longer existed, ending its chain.
 	MissingModels
-	// Retrying is a job that failed, and runs again after its backoff.
+	// Retrying indicates that the attempt failed and was released back to the
+	// queue for another try after its backoff delay.
 	Retrying
-	// Failed is a job that failed for good.
+	// Failed indicates that the job failed permanently and will not be retried.
 	Failed
 )
 
-// String is how the worker prints the outcome.
+// String returns the lowercase label used in worker output for o.
 func (o Outcome) String() string {
 	return [...]string{"succeeded", "released", "deleted", "debounced", "missing models", "retrying", "failed"}[o]
 }

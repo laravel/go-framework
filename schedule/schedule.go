@@ -1,10 +1,9 @@
-// Package schedule defines an application's recurring tasks, such as a
-// nightly report or an hourly cleanup, in Go rather than in one cron entry
-// per task.
+// Package schedule defines recurring application tasks, such as a nightly
+// report or an hourly cleanup, in Go rather than in separate cron entries.
 //
-// An application defines its tasks in a function that [laravel.Options]
-// names in its Schedule field. The function receives the [Schedule], and a
-// context that carries the application, for its configuration:
+// Define your tasks in the function assigned to the Schedule field of
+// [laravel.Options]. That function receives a [*Schedule] and a context
+// carrying the application:
 //
 //	func Schedule(ctx context.Context, s *schedule.Schedule) {
 //		s.Call("prune-recent-users", func(ctx context.Context) error {
@@ -16,10 +15,13 @@
 //		s.Command("emails:send --force").Weekdays().At("08:00")
 //	}
 //
-// The schedule:run command runs the tasks that are due in the current
-// minute, so a server needs one cron entry that runs it every minute. In
-// development, schedule:work runs it every minute instead. See the
-// scheduling guide for each of the task's settings.
+// Register tasks with [Schedule.Call], [Schedule.Command], [Schedule.Exec],
+// [Schedule.Shell], or [Schedule.Job], and configure their timing and options
+// on the returned [*Task].
+//
+// The schedule:run command calls [Schedule.Run] to execute tasks due in the
+// current minute, so a server needs only a single cron entry running it every
+// minute. During local development, run schedule:work instead.
 //
 // [laravel.Options]: https://pkg.go.dev/go.laravel.com#Options
 package schedule
@@ -37,51 +39,52 @@ import (
 	"go.laravel.com/event"
 )
 
-// A Schedule holds an application's tasks, in the order they were added.
-// Each call adds a task, so the same command may be scheduled twice with
-// different settings.
+// Schedule holds an application's scheduled tasks in the order they were
+// registered. Each call adds a new task, so the same command can be scheduled
+// more than once with different settings.
 type Schedule struct {
 	config Config
 	tasks  []*Task
 }
 
-// Config is what a schedule's tasks run with. The laravel package builds
-// the application's schedule, so applications don't need it.
+// Config configures how a [Schedule] executes its tasks. The laravel package
+// constructs this automatically for applications.
 type Config struct {
-	// Cache holds the locks of [Task.WithoutOverlapping] and
-	// [Task.OnOneRunner], and the signal of [Schedule.Interrupt].
+	// Cache stores locks for [Task.WithoutOverlapping] and [Task.OnOneRunner],
+	// as well as the signal sent by [Schedule.Interrupt].
 	Cache *cache.Cache
-	// Events receives the events in this package as tasks run. Nil
-	// dispatches none.
+	// Events receives the lifecycle events in this package as tasks run. If
+	// nil, no events are dispatched.
 	Events *event.Dispatcher
-	// Logger receives the tasks' errors.
+	// Logger receives errors reported by tasks and hooks. If nil, [New] uses
+	// [slog.Default].
 	Logger *slog.Logger
-	// Environment is the application's environment, which
-	// [Task.Environments] matches.
+	// Environment is the application's current environment name, matched
+	// against [Task.Environments].
 	Environment string
-	// BasePath is the directory that programs run in, and that output
-	// files' relative paths start at.
+	// BasePath is the working directory for external programs and the base
+	// directory for relative output file paths.
 	BasePath string
-	// Commands are the names of the commands [Schedule.Command] may
-	// schedule.
+	// Commands lists the registered console command names that
+	// [Schedule.Command] may schedule.
 	Commands []string
-	// RunCommand runs one of the application's commands, args[0], with the
-	// rest of args, and writes what it prints to output, which may be nil.
-	// It returns the command's exit status.
+	// RunCommand runs the application command args[0] with the remaining
+	// arguments, writing its output to output when non-nil, and returns its
+	// exit status.
 	RunCommand func(ctx context.Context, args []string, output io.Writer) (int, error)
 	// Dispatch pushes a job onto the application's queue.
 	Dispatch func(ctx context.Context, job any) error
-	// Output returns where a command, program, or shell command without an
-	// output file writes, such as Laravel Cloud's Logs page, or nil to
-	// discard what it prints. Nil discards every such task's output.
+	// Output returns a fallback writer for commands, programs, and shell
+	// scripts that do not configure an output file, such as Laravel Cloud's
+	// logs stream. Return nil, or leave Output nil, to discard that output.
 	Output func() io.WriteCloser
-	// Unit starts a unit of work for one run of a task, such as with fresh
-	// feature values and values that laravel.Once remembers. Nil runs
-	// every task in the run's ctx.
+	// Unit wraps ctx to start a fresh unit of work for each task run, such as
+	// resetting per-run feature values and laravel.Once caches. If nil, tasks
+	// run with the context passed to [Schedule.Run].
 	Unit func(ctx context.Context) context.Context
 }
 
-// New returns an empty schedule whose tasks run with config.
+// New returns an empty [Schedule] configured with config.
 func New(config Config) *Schedule {
 	if config.Logger == nil {
 		config.Logger = slog.Default()
@@ -90,25 +93,26 @@ func New(config Config) *Schedule {
 	return &Schedule{config: config}
 }
 
-// UseCache keeps the locks of [Task.WithoutOverlapping] and
-// [Task.OnOneRunner], and the signal of [Schedule.Interrupt], in c, in place of the application's cache, such as when
-// CACHE_STORE names a store that only one process sees:
+// UseCache configures the schedule to store locks for
+// [Task.WithoutOverlapping], [Task.OnOneRunner], and [Schedule.Interrupt] in c
+// instead of the application's default cache. Use this when CACHE_STORE points
+// to a single-process store:
 //
 //	s.UseCache(cache.Named(ctx, "database"))
 //
-// It applies to every task of the schedule, whichever order you call it in.
+// UseCache applies to every task on the schedule regardless of whether it is
+// called before or after registering tasks.
 func (s *Schedule) UseCache(c *cache.Cache) {
 	s.config.Cache = c
 }
 
-// Cache returns the cache that holds the tasks' locks and the interrupt
-// signal.
+// Cache returns the cache used for task locks and the interrupt signal.
 func (s *Schedule) Cache() *cache.Cache {
 	return s.config.Cache
 }
 
-// Call schedules a function, named name in schedule:list, events, and the
-// log:
+// Call schedules a Go function under the given name, which appears in
+// schedule:list, dispatched events, and logs:
 //
 //	s.Call("prune-recent-users", func(ctx context.Context) error {
 //		_, err := db.Table("recent_users").Delete(ctx)
@@ -116,10 +120,10 @@ func (s *Schedule) Cache() *cache.Cache {
 //		return err
 //	}).Daily()
 //
-// The function runs in the schedule:run process, so a deploy can stop it
-// partway through. Dispatch a job from it, or schedule one with
-// [Schedule.Job], for work that takes more than a few seconds. Its error
-// and its panic fail the task.
+// The function runs inside the schedule:run process, so a deploy can stop it
+// partway through. For work that takes more than a few seconds, dispatch a
+// queued job from the function or schedule it with [Schedule.Job]. Returning
+// an error or panicking marks the task as failed.
 func (s *Schedule) Call(name string, run func(ctx context.Context) error) *Task {
 	task := newTask(runFunc, name)
 	task.run = run
@@ -127,18 +131,18 @@ func (s *Schedule) Call(name string, run func(ctx context.Context) error) *Task 
 	return s.add(task)
 }
 
-// Command schedules one of the application's commands. Write the command
-// line as you'd type it after go run .: it's split into words as a shell
-// splits them, but without a shell, so $HOME and * stay as written. args
-// follow the command line's words exactly as given, so they suit values the
-// application computes:
+// Command schedules one of the application's console commands. Pass line as
+// you would type it after "go run .". It is split into words using POSIX
+// quoting rules without invoking a shell, so variables like $HOME and globs
+// like * remain literal. Any extra args are appended verbatim, which makes
+// them safe for runtime values:
 //
 //	s.Command("emails:send Taylor --force").DailyAt("08:00")
 //	s.Command("backup:run --disk", config.From(ctx).Filesystems.Default).Daily()
 //
-// schedule:run runs the command in a new process of the application, with
-// --no-interaction, in the application's base path. Tests run it in their
-// own process.
+// During schedule:run, the command runs in a child process of the application
+// with --no-interaction in the application's base path. In tests, it runs in
+// the current process.
 func (s *Schedule) Command(line string, args ...string) *Task {
 	line = strings.TrimSpace(line)
 	words, err := split(line)
@@ -157,8 +161,8 @@ func (s *Schedule) Command(line string, args ...string) *Task {
 	return s.add(task)
 }
 
-// Exec schedules another program, run without a shell, with exactly these
-// arguments, in the application's base path:
+// Exec schedules an external program to run directly without a shell, using
+// the given arguments, in the application's base path:
 //
 //	s.Exec("node", "scripts/report.js").Hourly()
 func (s *Schedule) Exec(program string, args ...string) *Task {
@@ -168,12 +172,12 @@ func (s *Schedule) Exec(program string, args ...string) *Task {
 	return s.add(task)
 }
 
-// Shell schedules a command line that the system's shell runs, sh -c on
-// Unix and cmd /C on Windows, for pipes and redirects:
+// Shell schedules a command string to run through the system shell (sh -c on
+// Unix and cmd /C on Windows) when you need pipes or redirects:
 //
 //	s.Shell("node scripts/report.js | gzip > storage/report.gz").Daily()
 //
-// Pass it only command lines you wrote, never a user's input.
+// Pass only static command strings that you control, never user input.
 func (s *Schedule) Shell(script string) *Task {
 	task := newTask(runShell, script)
 	task.command = script
@@ -181,8 +185,8 @@ func (s *Schedule) Shell(script string) *Task {
 	return s.add(task)
 }
 
-// Job schedules a job, which the scheduler pushes onto the application's
-// queue for a worker to run:
+// Job schedules a job to be pushed onto the application's queue for a worker
+// to process:
 //
 //	s.Job(jobs.SendWeeklyDigest{}).WeeklyOn(time.Monday, "08:00")
 func (s *Schedule) Job(job any) *Task {
@@ -198,8 +202,9 @@ func (s *Schedule) add(task *Task) *Task {
 	return task
 }
 
-// Check reports every task that can't run, such as one with a time that
-// isn't a time, or one that names a command the application doesn't have.
+// Check validates every registered task and returns a joined error describing
+// any invalid configuration, such as a malformed time of day or an unknown
+// command name.
 func (s *Schedule) Check() error {
 	var errs []error
 	for _, task := range s.tasks {
@@ -209,7 +214,8 @@ func (s *Schedule) Check() error {
 	return errors.Join(errs...)
 }
 
-// Tasks describes the schedule's tasks, in the order they were added.
+// Tasks returns a snapshot of the schedule's tasks in the order they were
+// registered.
 func (s *Schedule) Tasks() []TaskInfo {
 	infos := make([]TaskInfo, len(s.tasks))
 	for i, task := range s.tasks {

@@ -1,13 +1,14 @@
-// Package mysql is Laravel's MySQL and MariaDB driver, built on
-// go-sql-driver/mysql. List it in an application's options to connect to
-// mysql:// and mariadb:// URLs:
+// Package mysql provides Laravel's MySQL and MariaDB driver, built on
+// go-sql-driver/mysql. Register [Driver] in your application options to connect
+// to mysql:// and mariadb:// URLs:
 //
 //	laravel.Options{
 //		Drivers: []db.Driver{mysql.Driver},
 //	}
 //
-// MySQL and MariaDB accept different SQL, so use mariadb:// for a MariaDB
-// server, and the query builder writes MariaDB's SQL.
+// Use the mariadb:// scheme when connecting to MariaDB so the query builder and
+// schema builder generate MariaDB-compatible SQL. Connections default to UTC
+// sessions, parse timestamps in UTC, and count matched rows on updates.
 package mysql
 
 import (
@@ -27,7 +28,7 @@ import (
 	"go.laravel.com/db"
 )
 
-// Driver opens MySQL and MariaDB databases.
+// Driver is the [db.Driver] implementation for MySQL and MariaDB databases.
 var Driver db.Driver = driver{}
 
 type driver struct{}

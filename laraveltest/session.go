@@ -11,18 +11,19 @@ import (
 	"go.laravel.com/session"
 )
 
-// WithSession starts a session that holds data, and makes it the session
-// that the client's requests carry, as though an earlier request had left
-// data in it. Keys are dot paths, as [session.Session.Put] takes them:
+// WithSession seeds a new session containing data, stores its session cookie
+// on the client's shared cookie jar, and returns c for chaining. Keys support
+// dot notation just like [session.Session.Put]:
 //
 //	client.WithSession(map[string]any{"coupon": "WELCOME10"}).
 //		Post("/orders", nil).
 //		AssertSessionMissing("coupon")
 //
-// It replaces the session of every client made from the same [New], and
-// returns c. The application must keep sessions in a store, as the memory
-// driver that [Config] sets does, since a cookie session can't be written
-// from outside a request.
+// Because the cookie is written to the shared jar, every client derived from
+// the same [New] call sends this session until replaced. WithSession fails the
+// test if the application does not include [middleware.StartSession] or uses
+// the cookie session driver instead of a server-side store (such as the memory
+// store configured by [Config]).
 func (c *Client) WithSession(data map[string]any) *Client {
 	c.t.Helper()
 

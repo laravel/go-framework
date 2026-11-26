@@ -35,30 +35,34 @@ const (
 	failed         = "These credentials do not match our records."
 )
 
-// Session is the middleware that logs users in with the session. Append it
-// to the web middleware group, after StartSession, with your user type:
+// Session is a middleware that authenticates users through the HTTP session.
+// Append it to the web middleware group after StartSession, parameterized by
+// your user type:
 //
 //	Middleware: func(m *laravel.Middleware, cfg *config.Config) {
 //		m.Web.Append(auth.Session[models.User]{})
 //	},
 //
-// Session finds users with the [Users] registered for U in
-// laravel.Options.Users, or with [ModelUsers] if none is registered.
+// Session resolves users through the [Users] provider registered for U in
+// laravel.Options.Users, falling back to [ModelUsers] when none is registered.
 //
-// The session holds the logged-in user's ID and a fingerprint of their
-// password hash, so changing a password logs the user out of every other
-// session. A remembered user also gets an encrypted cookie that lasts 400
-// days, which logs them in again after their session ends.
+// The session stores both the user's ID and a signed fingerprint of their
+// password hash, so changing a password invalidates all other sessions. When a
+// user logs in with remember enabled, Session also issues a 400-day encrypted
+// cookie that restores their session after it expires.
 //
-// Session loads the logged-in user before the handler runs, so reading the
-// user with Request.User can't fail. A failed query fails the request.
+// Session loads the authenticated user before the handler runs so subsequent
+// reads with [User] or r.User cannot fail. Any database error during loading
+// fails the request immediately.
 type Session[U any] struct {
-	// Username is the input field users log in with, which a failed
-	// [Attempt] puts its error on, and the column that [ModelUsers] finds
-	// them by. Empty means email.
+	// Username is the login identifier field used for failed [Attempt]
+	// validation errors and as the default [ModelUsers] lookup column. An empty
+	// string defaults to "email".
 	Username string
 }
 
+// Handle loads the session user or remember cookie, attaches the auth guard to
+// r, invokes next, and queues any remember-cookie update on the response.
 func (m Session[U]) Handle(r *web.Request, next web.Next) *web.Response {
 	if !r.HasSession() {
 		return web.Fail(fmt.Errorf("auth: Session[%s] needs a session: append it to the web middleware group, after StartSession", typeName[U]()))
@@ -499,8 +503,9 @@ func newToken() string {
 	return rand.Text() + rand.Text()
 }
 
-// Attempt logs in the user whose login, such as an email address, and
-// password match, and remembers them when remember is true:
+// Attempt verifies login (such as an email address) and password, logs the
+// user into the session, and optionally issues a remember cookie when remember
+// is true:
 //
 //	if err := auth.Attempt(r, form.Email, form.Password, form.Remember); err != nil {
 //		return web.Fail(err)
@@ -508,50 +513,61 @@ func newToken() string {
 //
 //	return auth.RedirectIntended("/dashboard")
 //
-// When they don't match, the error is a [*web.InputError] with "These
-// credentials do not match our records." on the email field, or the field
-// that [Session.Username] names, so the browser goes back to the form. A
-// wrong password takes as long to fail as an unknown email address.
+// If credentials do not match, Attempt returns a [*web.InputError] with "These
+// credentials do not match our records." attached to [Session.Username]
+// ("email" by default), so browsers redirect back to the login form. Checking a
+// wrong password takes the same time as an unknown identifier.
 //
-// On success, the session gets a new ID and holds the user. A user whose
-// password hash has other rounds than BCRYPT_ROUNDS gets a new hash.
+// On success, Attempt regenerates the session ID and upgrades the stored
+// password hash if its bcrypt cost factor differs from BCRYPT_ROUNDS. Attempt
+// returns an error on routes without [Session], and panics if r has no
+// authentication guard.
 func Attempt(r *web.Request, login, password string, remember bool) error {
 	return currentOf(r.Context()).attempt(r.Context(), login, password, remember)
 }
 
-// Validate returns the user whose login and password match, without logging
-// them in, or nil. Call it, then [Login], to decide what a failed login
-// does yourself.
+// Validate verifies login and password and returns the matching user without
+// starting a session, or nil if the credentials do not match. Pair Validate
+// with [Login] when you need custom handling for failed attempts or multi-step
+// sign-in flows. Validate upgrades outdated password hashes and panics if r
+// has no authentication guard for type U.
 func Validate[U any](r *web.Request, login, password string) (*U, error) {
 	return guardOf[U](r.Context()).validate(r.Context(), login, password)
 }
 
-// Login logs in a user you already have, such as one who just signed up,
-// without checking a password. With remember, the user also gets a remember
-// cookie.
+// Login authenticates an existing user into the session without checking a
+// password, such as immediately after registration or social login. When
+// remember is true, Login also issues a remember cookie. It returns an error
+// on routes without [Session], and panics if r has no authentication guard for
+// type U.
 func Login[U any](r *web.Request, user *U, remember bool) error {
 	return guardOf[U](r.Context()).login(r.Context(), user, remember)
 }
 
-// Logout logs the user out. It removes the session's data, gives the session
-// a new ID and CSRF token, and logs out the user's remember cookies on
-// every device.
+// Logout signs the current user out, rotates their remember token to
+// invalidate remember cookies on all devices, clears the remember cookie on
+// the response, and invalidates the session (regenerating its ID and CSRF
+// token). It returns an error on routes without [Session], and panics if r has
+// no authentication guard.
 func Logout(r *web.Request) error {
 	return currentOf(r.Context()).logout(r.Context())
 }
 
-// CheckPassword reports whether password is the logged-in user's. It's
-// false for a guest.
+// CheckPassword reports whether password matches the authenticated user's
+// stored bcrypt hash. It returns false for guests and panics if r has no
+// authentication guard.
 func CheckPassword(r *web.Request, password string) bool {
 	return currentOf(r.Context()).checkPassword(password)
 }
 
-// UpdatePassword hashes password and stores it as the logged-in user's.
-// The user stays logged in on this device, and every other session and
-// remember cookie stops working. A session store that finds a user's
-// sessions, such as the database driver's, also deletes their other
-// sessions. With the same password, it logs the user out of their other
-// devices. A guest gets [ErrUnauthenticated].
+// UpdatePassword hashes password and stores it for the authenticated user. The
+// current session stays signed in while every other session and remember cookie
+// stops working. Session stores that track sessions by user ID (such as the
+// database driver) also delete the user's other sessions immediately. Calling
+// UpdatePassword with the user's current password still generates a new hash
+// and logs out other devices. It returns [ErrUnauthenticated] for a guest, an
+// error on routes without [Session], and panics if r has no authentication
+// guard.
 func UpdatePassword(r *web.Request, password string) error {
 	return currentOf(r.Context()).updatePassword(r.Context(), password)
 }

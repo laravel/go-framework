@@ -11,19 +11,20 @@ import (
 )
 
 var (
-	// Date passes a real calendar date with a four-digit year, such as
-	// 2026-02-28.
+	// Date requires a valid calendar date with a four-digit year, such as
+	// "2026-02-28".
 	Date validation.Rule = check{name: "date", passes: func(f validation.Field) bool {
 		_, ok := calendar(f.Value)
 		return ok
 	}}
-	// DateTime passes a timestamp with seconds and a UTC offset, such as
-	// 2026-02-28T09:30:00Z, which is how a time.Time field reads JSON.
+	// DateTime requires an RFC 3339 timestamp with seconds and a UTC offset,
+	// such as "2026-02-28T09:30:00Z", matching how time.Time unmarshals JSON.
 	DateTime validation.Rule = check{name: "date", passes: func(f validation.Field) bool {
 		_, ok := instant(f.Value)
 		return ok
 	}}
-	// Timezone passes a time zone name, such as America/Chicago.
+	// Timezone requires a valid IANA time zone name, such as "America/Chicago".
+	// Empty strings and "Local" fail.
 	Timezone validation.Rule = check{name: "timezone", passes: func(f validation.Field) bool {
 		name, ok := f.Value.(string)
 		if !ok || name == "" || name == "Local" {
@@ -33,21 +34,20 @@ var (
 		return err == nil
 	}}
 
-	// AfterToday passes a date after today. Today is the date of
-	// [date.Now], which is UTC unless the application set another clock,
-	// and a timestamp compares by its date in UTC.
+	// AfterToday requires a date strictly after today. Today is determined from
+	// [date.Now] in UTC, and timestamps are compared by their UTC calendar date.
 	AfterToday validation.Rule = today("after_today", func(order int) bool { return order > 0 })
-	// TodayOrAfter passes today's date or a later one.
+	// TodayOrAfter requires today's date or a later date.
 	TodayOrAfter validation.Rule = today("today_or_after", func(order int) bool { return order >= 0 })
-	// BeforeToday passes a date before today.
+	// BeforeToday requires a date strictly before today.
 	BeforeToday validation.Rule = today("before_today", func(order int) bool { return order < 0 })
-	// TodayOrBefore passes today's date or an earlier one.
+	// TodayOrBefore requires today's date or an earlier date.
 	TodayOrBefore validation.Rule = today("today_or_before", func(order int) bool { return order <= 0 })
 )
 
-// DateFormat passes text in exactly one of the layouts, written as for
-// [time.Parse], such as "02/01/2006", which passes 29/02/2024 and fails
-// 29/02/2023 and 1/02/2024.
+// DateFormat requires text that matches at least one Go time layout (as used
+// by [time.Parse]) exactly. For example, DateFormat("02/01/2006") accepts
+// "29/02/2024" and rejects "29/02/2023" and "1/02/2024".
 func DateFormat(layouts ...string) validation.Rule {
 	return check{
 		name: "date_format",
@@ -64,29 +64,29 @@ func DateFormat(layouts ...string) validation.Rule {
 	}
 }
 
-// After passes a date or time after another field's. Both must be dates,
-// as [Date] reads them, or both timestamps, as [DateTime] reads them, and
-// timestamps compare the moments they describe.
+// After requires a date or timestamp strictly after other. Both fields must be
+// calendar dates (as accepted by [Date]) or both must be timestamps (as
+// accepted by [DateTime]), with timestamps compared by instant.
 func After(other string) validation.Rule {
 	return dated("after", other, func(order int) bool { return order > 0 })
 }
 
-// AfterOrEqual passes a date or time on or after another field's.
+// AfterOrEqual requires a date or timestamp on or after other.
 func AfterOrEqual(other string) validation.Rule {
 	return dated("after_or_equal", other, func(order int) bool { return order >= 0 })
 }
 
-// Before passes a date or time before another field's.
+// Before requires a date or timestamp strictly before other.
 func Before(other string) validation.Rule {
 	return dated("before", other, func(order int) bool { return order < 0 })
 }
 
-// BeforeOrEqual passes a date or time on or before another field's.
+// BeforeOrEqual requires a date or timestamp on or before other.
 func BeforeOrEqual(other string) validation.Rule {
 	return dated("before_or_equal", other, func(order int) bool { return order <= 0 })
 }
 
-// DateEquals passes the same date or time as another field's.
+// DateEquals requires the same date or timestamp as other.
 func DateEquals(other string) validation.Rule {
 	return dated("date_equals", other, func(order int) bool { return order == 0 })
 }

@@ -12,27 +12,40 @@ import (
 	"go.laravel.com/db"
 )
 
-// A Batch is a group of jobs that run in parallel and that you track as
-// one, as [Queue.FindBatch] reads it. It encodes as JSON, so a route may
-// return it to show the batch's progress.
+// Batch describes the state and progress of a dispatched job batch loaded with
+// [Queue.FindBatch]. It marshals to JSON with computed processed_jobs and
+// progress fields so an HTTP handler can return it directly.
 type Batch struct {
-	ID          BatchID    `json:"id"`
-	Name        string     `json:"name"`
-	TotalJobs   int        `json:"total_jobs"`
-	PendingJobs int        `json:"pending_jobs"`
-	FailedJobs  int        `json:"failed_jobs"`
-	CreatedAt   time.Time  `json:"created_at"`
+	// ID is the unique identifier assigned when the batch was dispatched.
+	ID BatchID `json:"id"`
+	// Name is the optional display name set with [PendingBatch.Name].
+	Name string `json:"name"`
+	// TotalJobs is the total number of jobs in the batch, including jobs added
+	// dynamically with [Attempt.AddToBatch].
+	TotalJobs int `json:"total_jobs"`
+	// PendingJobs is the number of jobs that have not yet succeeded or been
+	// skipped.
+	PendingJobs int `json:"pending_jobs"`
+	// FailedJobs is the number of jobs in the batch that failed permanently.
+	FailedJobs int `json:"failed_jobs"`
+	// CreatedAt is the time the batch was created.
+	CreatedAt time.Time `json:"created_at"`
+	// CancelledAt is the time the batch was canceled, or nil if it has not
+	// been canceled.
 	CancelledAt *time.Time `json:"cancelled_at"`
-	FinishedAt  *time.Time `json:"finished_at"`
+	// FinishedAt is the time every job in the batch finished, or nil if the
+	// batch is still running.
+	FinishedAt *time.Time `json:"finished_at"`
 }
 
-// ProcessedJobs counts the jobs that have run and succeeded or were
-// skipped.
+// ProcessedJobs returns the number of jobs in the batch that have succeeded or
+// been skipped.
 func (b *Batch) ProcessedJobs() int {
 	return b.TotalJobs - b.PendingJobs
 }
 
-// Progress is the share of the batch's jobs that have run, from 0 to 100.
+// Progress returns the percentage of jobs processed so far, from 0 to 100. An
+// empty batch returns 100.
 func (b *Batch) Progress() int {
 	if b.TotalJobs == 0 {
 		return 100
@@ -41,8 +54,8 @@ func (b *Batch) Progress() int {
 	return b.ProcessedJobs() * 100 / b.TotalJobs
 }
 
-// MarshalJSON encodes the batch's fields with its processed jobs and its
-// progress, so a page that polls the batch needs no arithmetic of its own.
+// MarshalJSON encodes the batch along with its computed processed_jobs and
+// progress fields so clients polling the batch do not have to calculate them.
 func (b *Batch) MarshalJSON() ([]byte, error) {
 	type fields Batch
 	return json.Marshal(struct {
@@ -52,14 +65,15 @@ func (b *Batch) MarshalJSON() ([]byte, error) {
 	}{(*fields)(b), b.ProcessedJobs(), b.Progress()})
 }
 
-// Finished reports whether every job of the batch has run.
+// Finished reports whether every job in the batch has finished running.
 func (b *Batch) Finished() bool { return b.FinishedAt != nil }
 
-// Cancelled reports whether the batch was cancelled, such as when one of
-// its jobs failed.
+// Cancelled reports whether the batch was canceled, either manually or because
+// a job failed without [PendingBatch.AllowFailures].
 func (b *Batch) Cancelled() bool { return b.CancelledAt != nil }
 
-// A PendingBatch is a batch to dispatch, from [NewBatch] or [Queue.Batch].
+// PendingBatch configures a batch of jobs before dispatch. Create one with
+// [NewBatch] or [Queue.Batch]. Each configuration method returns a new copy.
 type PendingBatch struct {
 	q                    *Queue
 	jobs                 []any
@@ -68,13 +82,13 @@ type PendingBatch struct {
 	allowFailures        bool
 }
 
-// Batch returns a batch of the jobs on q, as [NewBatch] does on the
-// application's queue.
+// Batch returns a [*PendingBatch] that dispatches jobs on q, matching
+// [NewBatch].
 func (q *Queue) Batch(jobs ...any) *PendingBatch {
 	return &PendingBatch{q: q, jobs: jobs}
 }
 
-// Name returns a copy of the batch with a name, which [Batch] shows.
+// Name returns a copy of b with the given display name stored on the [Batch].
 func (b *PendingBatch) Name(name string) *PendingBatch {
 	copied := *b
 	copied.name = name
@@ -82,11 +96,10 @@ func (b *PendingBatch) Name(name string) *PendingBatch {
 	return &copied
 }
 
-// Then returns a copy of the batch that calls the callbacks once every job
-// has succeeded. A callback is a value of a type with a method
-// Then(ctx context.Context) error, listed in laravel.Options.Jobs. The
-// method may also take the batch after ctx, as in
-// Then(ctx context.Context, batch *queue.Batch) error, to read its counts.
+// Then returns a copy of b that runs callbacks once every job in the batch has
+// succeeded. Each callback must be registered in laravel.Options.Jobs and
+// define Then(ctx context.Context) error or
+// Then(ctx context.Context, batch *queue.Batch) error.
 func (b *PendingBatch) Then(callbacks ...any) *PendingBatch {
 	copied := *b
 	copied.then = append(append([]any(nil), b.then...), callbacks...)
@@ -94,10 +107,11 @@ func (b *PendingBatch) Then(callbacks ...any) *PendingBatch {
 	return &copied
 }
 
-// Catch returns a copy of the batch that calls the callbacks when the
-// first job fails for good, with its error. A callback's type has a method
-// Catch(ctx context.Context, err error) error, which may also take the
-// batch after ctx.
+// Catch returns a copy of b that runs callbacks with the failing error when
+// the first job in the batch fails permanently. Each callback must be
+// registered in laravel.Options.Jobs and define
+// Catch(ctx context.Context, err error) error or
+// Catch(ctx context.Context, batch *queue.Batch, err error) error.
 func (b *PendingBatch) Catch(callbacks ...any) *PendingBatch {
 	copied := *b
 	copied.catch = append(append([]any(nil), b.catch...), callbacks...)
@@ -105,10 +119,11 @@ func (b *PendingBatch) Catch(callbacks ...any) *PendingBatch {
 	return &copied
 }
 
-// Finally returns a copy of the batch that calls the callbacks once every
-// job has run, whether it succeeded, failed, or was skipped. A callback's
-// type has a method Finally(ctx context.Context) error, which may also take
-// the batch after ctx.
+// Finally returns a copy of b that runs callbacks once every job in the batch
+// has finished, whether it succeeded, failed, or was skipped. Each callback
+// must be registered in laravel.Options.Jobs and define
+// Finally(ctx context.Context) error or
+// Finally(ctx context.Context, batch *queue.Batch) error.
 func (b *PendingBatch) Finally(callbacks ...any) *PendingBatch {
 	copied := *b
 	copied.finally = append(append([]any(nil), b.finally...), callbacks...)
@@ -116,9 +131,9 @@ func (b *PendingBatch) Finally(callbacks ...any) *PendingBatch {
 	return &copied
 }
 
-// AllowFailures returns a copy of the batch that keeps running after a job
-// fails for good, instead of cancelling the rest. Its Then callbacks run
-// only once a retry of each failed job succeeds.
+// AllowFailures returns a copy of b that continues running remaining jobs when
+// a job fails permanently instead of canceling the batch. [PendingBatch.Then]
+// callbacks run only after every failed job is retried and succeeds.
 func (b *PendingBatch) AllowFailures() *PendingBatch {
 	copied := *b
 	copied.allowFailures = true
@@ -126,8 +141,9 @@ func (b *PendingBatch) AllowFailures() *PendingBatch {
 	return &copied
 }
 
-// Dispatch stores the batch, dispatches every job, and returns the batch's
-// ID.
+// Dispatch persists the batch, dispatches all of its jobs, and returns the new
+// [BatchID]. Inside a database transaction, the batch is created and
+// dispatched after the outermost transaction commits.
 func (b *PendingBatch) Dispatch(ctx context.Context) (BatchID, error) {
 	q := b.q.in(ctx, "a queue.NewBatch dispatch")
 	spec, err := b.build(q)
@@ -307,8 +323,9 @@ func batchIDOf(b *Batch) BatchID {
 	return b.ID
 }
 
-// FindBatch reads the batch with the ID, and reports false when there is
-// none.
+// FindBatch loads the [Batch] with the given id. It returns false with a nil
+// error if no batch has that id, or an error if batch storage is not
+// configured.
 func (q *Queue) FindBatch(ctx context.Context, id BatchID) (*Batch, bool, error) {
 	if q.shared.cfg.Batches == nil {
 		return nil, false, errNoBatches
@@ -317,8 +334,9 @@ func (q *Queue) FindBatch(ctx context.Context, id BatchID) (*Batch, bool, error)
 	return q.shared.cfg.Batches.Find(ctx, id)
 }
 
-// CancelBatch cancels the batch: its jobs that haven't run yet are
-// skipped, and its Then callbacks never run.
+// CancelBatch marks the batch with the given id as canceled. Jobs that have
+// not yet started are skipped when reserved, and the batch's
+// [PendingBatch.Then] callbacks do not run.
 func (q *Queue) CancelBatch(ctx context.Context, id BatchID) error {
 	if q.shared.cfg.Batches == nil {
 		return errNoBatches
@@ -327,9 +345,11 @@ func (q *Queue) CancelBatch(ctx context.Context, id BatchID) error {
 	return q.shared.cfg.Batches.cancel(ctx, id)
 }
 
-// RetryBatch retries every failed job of the batch, and returns how many
-// it retried. A batch that doesn't allow failures was cancelled at its
-// first failure, so it can't be retried.
+// RetryBatch re-dispatches every permanently failed job in the batch with the
+// given id and returns how many jobs were retried. It returns an error if the
+// batch does not exist, failed job storage is disabled, or the batch was
+// canceled (batches must be dispatched with [PendingBatch.AllowFailures] to
+// support retrying failed jobs).
 func (q *Queue) RetryBatch(ctx context.Context, id BatchID) (int, error) {
 	store, failed := q.shared.cfg.Batches, q.shared.cfg.Failed
 	switch {
@@ -369,10 +389,8 @@ func (q *Queue) RetryBatch(ctx context.Context, id BatchID) (int, error) {
 	return retried, nil
 }
 
-// PruneBatches deletes the batches that finished before the time, and
-// returns how many it deleted. With unfinished, it also deletes the
-// unfinished batches created before the time, and with cancelled, the
-// cancelled ones.
+// PruneBatches deletes batches matching which that are older than before and
+// returns the number of deleted batches.
 func (q *Queue) PruneBatches(ctx context.Context, before time.Time, which Prune) (int64, error) {
 	if q.shared.cfg.Batches == nil {
 		return 0, errNoBatches
@@ -381,14 +399,15 @@ func (q *Queue) PruneBatches(ctx context.Context, before time.Time, which Prune)
 	return q.shared.cfg.Batches.prune(ctx, which, before)
 }
 
-// Prune chooses the batches that [Queue.PruneBatches] deletes.
+// Prune selects which batches [Queue.PruneBatches] deletes.
 type Prune int
 
 const (
-	// PruneFinished deletes batches that finished before the time.
+	// PruneFinished selects batches that finished before the cutoff time.
 	PruneFinished Prune = iota
-	// PruneUnfinished deletes unfinished batches created before the time.
+	// PruneUnfinished selects unfinished batches created before the cutoff
+	// time.
 	PruneUnfinished
-	// PruneCancelled deletes cancelled batches created before the time.
+	// PruneCancelled selects canceled batches created before the cutoff time.
 	PruneCancelled
 )

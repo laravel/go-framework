@@ -12,15 +12,17 @@ import (
 // logging in.
 const intendedKey = "url.intended"
 
-// Authenticate is the middleware that lets only logged-in users through. A
-// guest gets [ErrUnauthenticated]: a 401 when the request expects JSON, and
-// otherwise a redirect to the route named login.
+// Authenticate is a middleware that allows only authenticated users to reach
+// the handler. Guests fail with [ErrUnauthenticated], returning HTTP 401 for
+// JSON requests or redirecting browsers to the route named "login":
 //
 //	route.Middleware(auth.Authenticate{}).Group(func(route *routing.Router) {
 //		route.Get("/dashboard", dashboard.Show)
 //	})
 type Authenticate struct{}
 
+// Handle rejects unauthenticated requests with [ErrUnauthenticated] and
+// forwards authenticated requests to next.
 func (Authenticate) Handle(r *web.Request, next web.Next) *web.Response {
 	if err := Authenticated(r); err != nil {
 		return web.Fail(err)
@@ -29,11 +31,13 @@ func (Authenticate) Handle(r *web.Request, next web.Next) *web.Response {
 	return next(r)
 }
 
-// RedirectIfAuthenticated is the middleware for pages that only guests
-// need, such as the login page. It sends a logged-in user to the route named
-// dashboard, or else home, or else /.
+// RedirectIfAuthenticated is a middleware for guest-only routes such as login
+// and registration pages. Signed-in users are redirected to the route named
+// "dashboard", then "home", or finally "/".
 type RedirectIfAuthenticated struct{}
 
+// Handle forwards guests to next and redirects authenticated users away from
+// guest-only routes.
 func (RedirectIfAuthenticated) Handle(r *web.Request, next web.Next) *web.Response {
 	switch {
 	case !Check(r):
@@ -47,13 +51,15 @@ func (RedirectIfAuthenticated) Handle(r *web.Request, next web.Next) *web.Respon
 	return web.Redirect(urls.To(r, "/"))
 }
 
-// RequireVerifiedEmail is the middleware that keeps out users who haven't
-// verified their email address. A browser goes to the route named
-// verification.notice, and the session remembers the page a GET request was
-// for. A request that expects JSON, or an application without that route,
-// gets a 403. A guest gets [ErrUnauthenticated].
+// RequireVerifiedEmail is a middleware that blocks users who have not verified
+// their email address. Guests fail with [ErrUnauthenticated]. Unverified
+// browsers redirect to the route named "verification.notice" (saving the target
+// GET URL in the session), while JSON requests or applications without that
+// route receive HTTP 403 Forbidden.
 type RequireVerifiedEmail struct{}
 
+// Handle verifies that the current user is signed in and has a verified email
+// address before calling next.
 func (RequireVerifiedEmail) Handle(r *web.Request, next web.Next) *web.Response {
 	verified, loggedIn := currentOf(r.Context()).emailVerified()
 	switch {
@@ -69,18 +75,18 @@ func (RequireVerifiedEmail) Handle(r *web.Request, next web.Next) *web.Response 
 	return web.RedirectRoute("verification.notice")
 }
 
-// Via returns the middleware that authenticates each request with user, a
-// request guard, rather than the session, such as for API clients that send
-// a token. user returns the user the request belongs to, or nil, which gets
+// Via returns a request-guard middleware that authenticates each request by
+// calling user instead of reading a session, such as for bearer-token API
+// routes. Return nil, nil from user to reject the request with
 // [ErrUnauthenticated]:
 //
 //	route.Middleware(auth.Via(apiTokens)).Get("/me", users.Me)
 //
-// Request.User, [Can], and the other functions then return the guard's
-// user. The route needs no session, so it works on API routes, but
-// [Attempt], [Login], [Logout], and [UpdatePassword] fail there. Password
-// resets and [VerifyEmail] work there, and find users with the
-// application's [Users], as auth.Session does.
+// Once authenticated, [User], r.User, [Can], and [Authorize] read the guard's
+// user. Routes using Via do not require a session, so [Attempt], [Login],
+// [Logout], and [UpdatePassword] return an error on stateless routes. Password
+// resets and [VerifyEmail] still work using the application's configured
+// [Users] provider.
 func Via[U any](user func(r *web.Request) (*U, error)) web.Middleware {
 	return via[U]{user}
 }
@@ -113,8 +119,9 @@ func (m via[U]) Handle(r *web.Request, next web.Next) *web.Response {
 	return next(r.WithContext(authguard.With(r.Context(), g)))
 }
 
-// RedirectIntended returns a redirect to the page the user tried to visit
-// before [Authenticate] sent them to log in, or else to fallback:
+// RedirectIntended redirects the user to the URL saved in the session when
+// [Authenticate] or [RequireVerifiedEmail] intercepted their GET request, or
+// to fallback if no intended URL is stored:
 //
 //	return auth.RedirectIntended("/dashboard")
 func RedirectIntended(fallback string) *web.Response {

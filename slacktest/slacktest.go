@@ -1,6 +1,7 @@
-// Package slacktest records what an application posts to Slack, so a test
-// can assert on it without posting to a real workspace. Install a [Fake] on
-// the test's client with [New]:
+// Package slacktest replaces an application's Slack client with a [Fake] that
+// records posted messages and action responses instead of calling Slack.
+//
+// Install a fake on a test client with [New] and assert on what was posted:
 //
 //	func TestDeployingNotifiesTheTeam(t *testing.T) {
 //		client := laraveltest.New(t, bootstrap.Options())
@@ -13,8 +14,9 @@
 //		})
 //	}
 //
-// The fake records each message once it passes Slack's limits, so a
-// message Slack would refuse fails the test as it would fail in production.
+// The fake validates each message against Slack's limits before recording it,
+// so a message Slack would reject still fails the test as it would in
+// production.
 package slacktest
 
 import (
@@ -28,8 +30,9 @@ import (
 	"go.laravel.com/slack"
 )
 
-// A Fake records what the application posts to Slack in place of posting
-// it. It's safe for concurrent use.
+// Fake records Slack messages and action responses instead of posting them to
+// a workspace. Assertions report failures on the test associated with the
+// client passed to [New]. Fake is safe for concurrent use.
 type Fake struct {
 	t testing.TB
 
@@ -37,7 +40,10 @@ type Fake struct {
 	posts []slack.Post
 }
 
-// New returns a fake that fails t when an assertion fails.
+// New installs a [Fake] on the application that client tests and returns it.
+// Assertions on the returned fake report failures to the client's test. New
+// fails the test if a Slack fake is already installed, and panics if
+// client.Context does not carry a test client.
 func New(client interface{ Context() context.Context }) *Fake {
 	f := &Fake{}
 	f.t = fake.Install(client, "slacktest.New", "keep the fake that call returned, and assert on it", func(app interface{ Slack() *slack.Bot }) bool {
@@ -47,16 +53,15 @@ func New(client interface{ Context() context.Context }) *Fake {
 	return f
 }
 
-// Record records a post.
+// Record stores a posted Slack message or action response.
 func (f *Fake) Record(post slack.Post) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.posts = append(f.posts, post)
 }
 
-// Sent returns the messages that notifications posted, and the responses
-// that actions gave their clicks, in order. A response has its
-// [slack.Post.Response] set.
+// Sent returns a copy of every recorded message and action response, in the
+// order they were posted. Action responses have [slack.Post.Response] set.
 func (f *Fake) Sent() []slack.Post {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -64,8 +69,8 @@ func (f *Fake) Sent() []slack.Post {
 	return append([]slack.Post(nil), f.posts...)
 }
 
-// AssertSent fails the test unless a posted message or an action's
-// response matches match:
+// AssertSent fails the test unless at least one recorded Slack message or
+// action response satisfies match:
 //
 //	posts.AssertSent(func(post slack.Post) bool {
 //		return post.Response == slack.Updated && strings.Contains(string(post.Message.Text), "refunded")
@@ -80,8 +85,8 @@ func (f *Fake) AssertSent(match func(post slack.Post) bool) {
 	f.t.Errorf("slacktest: expected a matching Slack message to be posted, but none was. Posted:\n%s", describe(f.Sent()))
 }
 
-// AssertSentTimes fails the test unless exactly count messages and
-// responses were posted.
+// AssertSentTimes fails the test unless the total number of posted messages
+// and action responses equals count.
 func (f *Fake) AssertSentTimes(count int) {
 	f.t.Helper()
 	if sent := len(f.Sent()); sent != count {
@@ -89,7 +94,7 @@ func (f *Fake) AssertSentTimes(count int) {
 	}
 }
 
-// AssertNothingSent fails the test when any message or response was
+// AssertNothingSent fails the test if any Slack message or action response was
 // posted.
 func (f *Fake) AssertNothingSent() {
 	f.t.Helper()

@@ -7,28 +7,31 @@ import (
 )
 
 var (
-	// Required fails a field that is missing, null, blank, or an empty
-	// list. Zero and false pass.
+	// Required requires a field to be present and non-empty. Missing, null,
+	// whitespace-only strings, and empty slices or maps fail. Zero numbers and
+	// false booleans pass.
 	Required validation.Rule = check{name: "required", implicit: true, passes: filled}
-	// Filled fails a field that the request sends empty. A missing field
-	// passes.
+	// Filled requires a field to be non-empty when the request includes it.
+	// Omitted fields pass.
 	Filled validation.Rule = check{name: "filled", implicit: true, passes: func(f validation.Field) bool {
 		return !f.Present || filled(f)
 	}}
-	// Present fails a field that the request leaves out. A field sent empty
-	// passes.
+	// Present requires the request to include the field key, even if its value
+	// is null or empty.
 	Present validation.Rule = check{name: "present", implicit: true, passes: present}
-	// Missing fails a field that the request sends, even as null.
+	// Missing requires the request to omit the field key entirely. Even a null
+	// value fails.
 	Missing validation.Rule = check{name: "missing", implicit: true, passes: missing}
-	// Prohibited fails a field that isn't empty. Unlike the other
-	// presence rules, its failure doesn't stop the field's later rules.
+	// Prohibited requires the field to be missing or empty. Unlike other
+	// presence rules, a Prohibited failure does not stop later rules on the
+	// field from running.
 	Prohibited validation.Rule = check{name: "prohibited", passes: func(f validation.Field) bool {
 		return !filled(f)
 	}}
-	// Accepted passes "yes", "on", "1", 1, true, and "true", as a checked
-	// terms of service box sends.
+	// Accepted requires the field to be "yes", "on", "1", 1, true, or "true",
+	// such as a checked terms-of-service checkbox.
 	Accepted validation.Rule = check{name: "accepted", implicit: true, passes: accepted}
-	// Declined passes "no", "off", "0", 0, false, and "false".
+	// Declined requires the field to be "no", "off", "0", 0, false, or "false".
 	Declined validation.Rule = check{name: "declined", implicit: true, passes: declined}
 )
 

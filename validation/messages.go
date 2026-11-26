@@ -117,9 +117,8 @@ func isIndex(segment string) bool {
 	return err == nil
 }
 
-// messages are the default messages, by rule, copied from the English
-// messages of Laravel's PHP framework. A size rule has one message for each
-// kind of field, such as max.string.
+// messages holds the default English validation messages keyed by rule name.
+// Size rules define one message per field kind, such as "max.string".
 var messages = map[string]string{
 	"accepted":               "The :attribute field must be accepted.",
 	"accepted_if":            "The :attribute field must be accepted when :other is :value.",

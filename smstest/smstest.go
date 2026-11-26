@@ -1,6 +1,9 @@
-// Package smstest records the text messages an application sends, so a
-// test can assert on them without texting a real phone. Install a [Fake] on
-// the test's client with [New]:
+// Package smstest replaces an application's SMS sender with a [Fake] that
+// records sent and queued text messages instead of delivering them to a
+// provider.
+//
+// Install a fake on a test client with [New] and assert on the messages your
+// code sent or queued:
 //
 //	func TestShippingTextsTheCustomer(t *testing.T) {
 //		client := laraveltest.New(t, bootstrap.Options())
@@ -13,8 +16,8 @@
 //		})
 //	}
 //
-// The fake records each checked message, so an invalid number or an empty
-// text fails the send as it would in production.
+// The fake validates each message before recording it, so an invalid phone
+// number or an empty text still fails the send as it would in production.
 package smstest
 
 import (
@@ -28,8 +31,9 @@ import (
 	"go.laravel.com/sms"
 )
 
-// A Fake is a sender that records each message in place of sending it.
-// It's safe for concurrent use.
+// Fake is an SMS sender that records each sent or queued text message instead
+// of delivering it. Assertions report failures on the test associated with the
+// client passed to [New]. Fake is safe for concurrent use.
 type Fake struct {
 	t testing.TB
 
@@ -38,7 +42,10 @@ type Fake struct {
 	queued []sms.QueuedMessage
 }
 
-// New returns a fake that fails t when an assertion fails.
+// New installs a [Fake] on the application that client tests and returns it.
+// Assertions on the returned fake report failures to the client's test. New
+// fails the test if an SMS fake is already installed, and panics if
+// client.Context does not carry a test client.
 func New(client interface{ Context() context.Context }) *Fake {
 	f := &Fake{}
 	f.t = fake.Install(client, "smstest.New", "keep the fake that call returned, and assert on it", func(app interface{ SMS() *sms.Texter }) bool {
@@ -48,7 +55,7 @@ func New(client interface{ Context() context.Context }) *Fake {
 	return f
 }
 
-// Send records the message.
+// Send records a sent text message. It always returns a nil error.
 func (f *Fake) Send(_ context.Context, message sms.Message) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -57,9 +64,9 @@ func (f *Fake) Send(_ context.Context, message sms.Message) error {
 	return nil
 }
 
-// RecordQueued records a message that [sms.Texter.Queue] would have
-// queued, in place of queueing it. Inside a transaction, that is once it
-// commits.
+// RecordQueued records a text message that [sms.Texter.Queue] would have
+// queued. Inside a database transaction, the texter calls RecordQueued only
+// after the transaction commits. It always returns a nil error.
 func (f *Fake) RecordQueued(_ context.Context, message sms.QueuedMessage) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -68,7 +75,8 @@ func (f *Fake) RecordQueued(_ context.Context, message sms.QueuedMessage) error 
 	return nil
 }
 
-// Sent returns the messages sent with Send, in order.
+// Sent returns a copy of every text message recorded by [Fake.Send], in the
+// order they were sent.
 func (f *Fake) Sent() []sms.Message {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -76,8 +84,9 @@ func (f *Fake) Sent() []sms.Message {
 	return append([]sms.Message(nil), f.sent...)
 }
 
-// Queued returns the messages queued with Queue, in order, with where each
-// would have gone.
+// Queued returns a copy of every queued text message recorded by
+// [Fake.RecordQueued], including its queue metadata, in the order they were
+// queued.
 func (f *Fake) Queued() []sms.QueuedMessage {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -85,7 +94,8 @@ func (f *Fake) Queued() []sms.QueuedMessage {
 	return append([]sms.QueuedMessage(nil), f.queued...)
 }
 
-// AssertSent fails the test unless a sent message matches match.
+// AssertSent fails the test unless at least one sent text message satisfies
+// match.
 func (f *Fake) AssertSent(match func(message sms.Message) bool) {
 	f.t.Helper()
 	for _, message := range f.Sent() {
@@ -96,7 +106,8 @@ func (f *Fake) AssertSent(match func(message sms.Message) bool) {
 	f.t.Errorf("smstest: expected a matching text message to be sent, but none was. Recorded:\n%s", f.describe())
 }
 
-// AssertSentTimes fails the test unless exactly count messages were sent.
+// AssertSentTimes fails the test unless the number of sent text messages
+// equals count.
 func (f *Fake) AssertSentTimes(count int) {
 	f.t.Helper()
 	if sent := len(f.Sent()); sent != count {
@@ -104,8 +115,9 @@ func (f *Fake) AssertSentTimes(count int) {
 	}
 }
 
-// AssertQueued fails the test unless a queued message matches match, which
-// reads where the message would have gone too:
+// AssertQueued fails the test unless at least one queued text message
+// satisfies match. The match function receives the message along with its
+// queue metadata:
 //
 //	texts.AssertQueued(func(message sms.QueuedMessage) bool {
 //		return message.Queue == "sms" && message.Delay == 5*time.Minute
@@ -120,8 +132,8 @@ func (f *Fake) AssertQueued(match func(message sms.QueuedMessage) bool) {
 	f.t.Errorf("smstest: expected a matching text message to be queued, but none was. Recorded:\n%s", f.describe())
 }
 
-// AssertQueuedTimes fails the test unless exactly count messages were
-// queued.
+// AssertQueuedTimes fails the test unless the number of queued text messages
+// equals count.
 func (f *Fake) AssertQueuedTimes(count int) {
 	f.t.Helper()
 	if queued := len(f.Queued()); queued != count {
@@ -129,7 +141,7 @@ func (f *Fake) AssertQueuedTimes(count int) {
 	}
 }
 
-// AssertNothingSent fails the test when any message was sent or queued.
+// AssertNothingSent fails the test if any text message was sent or queued.
 func (f *Fake) AssertNothingSent() {
 	f.t.Helper()
 	if len(f.Sent())+len(f.Queued()) > 0 {

@@ -1,9 +1,8 @@
-// Package notification tells users that something happened, such as a paid
-// invoice, by email and on channels that packages add, such as Discord.
+// Package notification sends short updates to users, such as a paid invoice or
+// a team invite, over email and package-registered channels like SMS or Slack.
 //
-// A notification is a type with a Messages method, which builds what one
-// notifiable receives. The notifiable is the method's argument, such as a
-// user:
+// Define a notification by implementing [Notification] with a Messages method
+// that builds the channel payloads for one recipient:
 //
 //	type InvoicePaid struct {
 //		Invoice models.Invoice
@@ -15,10 +14,14 @@
 //		}, nil
 //	}
 //
-// [Send] delivers it to each notifiable through the application's
-// [Notifier]:
+// Deliver the notification immediately with [Send] or enqueue it with [Queue]:
 //
 //	err := notification.Send(r, notifications.InvoicePaid{Invoice: invoice}, customer)
+//	err := notification.Queue(r, notifications.InvoicePaid{Invoice: invoice}, customer)
+//
+// Use [SendAll] or [QueueAll] for slices of value models when the notification
+// takes a pointer recipient, and use [Routes] to send on-demand notifications
+// without a model.
 package notification
 
 import (
@@ -33,47 +36,45 @@ import (
 	"go.laravel.com/mail"
 )
 
-// A Notification builds the messages that each notifiable of type N
-// receives, such as a *models.User. A type may be a notification for
-// several notifiable types only through separate types, since Go has one
-// Messages method per type.
+// Notification builds the channel messages that a recipient of type N
+// receives, such as a *models.User. To notify different recipient types, define
+// separate notification types or use a shared interface for N.
 type Notification[N any] interface {
-	// Messages returns what notifiable receives. It runs once for each
-	// notifiable, before anything is sent, in the code that sends the
-	// notification. An error stops the send before any message goes out.
+	// Messages returns the channel messages for notifiable. Laravel calls
+	// Messages for every recipient before sending anything, so returning an
+	// error stops the entire send before any message is delivered.
 	Messages(notifiable N) (Messages, error)
 }
 
-// Messages are what one notifiable receives from a notification, one
-// message for each channel. A zero field sends nothing on its channel, so
-// a notification picks each notifiable's channels by leaving fields out.
+// Messages holds the per-channel payloads for one recipient. Leaving a field
+// empty skips that channel for the recipient.
 type Messages struct {
-	// Mail is the email, which goes to the notifiable's
-	// [mail.Recipient] address. The mailable doesn't name a recipient.
+	// Mail is the email delivered to the recipient's [mail.Recipient] address.
+	// Do not set a recipient on the mailable itself.
 	Mail mail.Mailable
-	// Channels are messages on channels that packages add, such as a
-	// Discord message. The [Channel] registered for each message's type
-	// sends it.
+	// Channels holds messages for package-registered channels such as SMS or
+	// Discord. Laravel matches each value to the [Channel] registered for its
+	// Go type.
 	Channels []any
 }
 
-// Routes is a notifiable that isn't one of your types: the addresses to
-// send one notification to on demand, by channel name, such as an
-// operations mailbox:
+// Routes is an on-demand recipient that maps channel names to their route
+// values, such as an operations mailbox:
 //
 //	notification.Routes{"mail": mail.Address{Email: "ops@example.com"}}
 //
-// The value for a package channel has the channel's route type, such as
-// the webhook URL for a Discord channel.
+// Each entry's value must match the route type registered for that channel,
+// such as a phone number string for SMS or a webhook URL for Discord. Passing
+// the wrong type panics during send.
 type Routes map[string]any
 
-// A Notifier sends notifications on their channels. The application builds
-// one, which [Send] and [Queue] use. Build one yourself with [New].
+// Notifier delivers notifications across configured channels. The application
+// builds a default notifier used by [Send] and [Queue], or you can construct
+// one directly with [New].
 //
-// Each method that chooses where and when a queued notification goes
-// returns a copy, so one notifier can be shared freely. [OnConnection],
-// [OnQueue], and [Delay] start one that sends through the application
-// that the ctx of its Send or Queue carries.
+// Builder methods such as [Notifier.OnConnection], [Notifier.OnQueue], and
+// [Notifier.Delay] return a modified copy without changing the receiver, so a
+// notifier can be shared safely across goroutines.
 type Notifier struct {
 	// app is nil in a notifier that [OnConnection], [OnQueue], or [Delay]
 	// started, until a ctx gives it the application's.
@@ -95,20 +96,20 @@ type placement struct {
 	delay             time.Duration
 }
 
-// Options describe a [Notifier].
+// Options configures the [Notifier] returned by [New].
 type Options struct {
-	// Mailer sends notification email.
+	// Mailer renders and sends email notifications.
 	Mailer *mail.Mailer
-	// Channels are the channels that packages add, such as Discord.
+	// Channels lists additional delivery channels registered by packages.
 	Channels []Channel
-	// Queue pushes a message on a package channel that [Notifier.Queue]
-	// queues. laravel.New sets it. Nil means Queue fails for package
-	// channels.
+	// Queue enqueues package-channel deliveries for [Notifier.Queue]. Nil
+	// causes Queue to return an error for package channels.
 	Queue QueueFunc
 }
 
-// New returns the notifier that options describe. It fails when two
-// channels share a name or a message type.
+// New constructs a [Notifier] with the built-in mail channel and any channels
+// in options.Channels. It returns an error if a channel has an empty name or
+// if two channels share a name or message type.
 func New(options Options) (*Notifier, error) {
 	n := &app{
 		mailer:   options.Mailer,
@@ -136,27 +137,27 @@ func New(options Options) (*Notifier, error) {
 	return &Notifier{app: n}, errors.Join(errs...)
 }
 
-// Fake makes r receive every notification in place of its channels, from
-// now on, once the notifier has built and rendered its messages. It
-// reports false, and changes nothing, when the notifier has a fake
-// already. notificationtest.New calls it.
+// Fake installs r to record all subsequent notifications instead of delivering
+// them through their channels. Messages are still built, rendered, and
+// validated before recording. Fake returns false without making changes if a
+// fake is already installed.
 func (n *Notifier) Fake(r Recorder) bool {
 	return n.app.recorder.Set(r)
 }
 
-// Send delivers notification to each notifiable:
+// Send builds and delivers notification immediately to each recipient:
 //
 //	err := notifier.Send(ctx, notifications.InvoicePaid{Invoice: invoice}, customer)
 //
-// It builds every message for every notifiable before it sends any, so a
-// message that fails to build or render sends nothing. Then it sends the
-// messages in order, each notifiable's email first, and waits for each
-// provider to accept each one. If a provider fails, Send stops and returns
-// its error, and the messages before it stay sent.
+// Send builds, renders, and validates all messages for all recipients before
+// delivering any of them, so a build or template error sends nothing. Messages
+// are then delivered in order, with each recipient's email sent first. If a
+// provider fails, Send stops and returns that error while earlier deliveries
+// remain sent.
 //
-// Send panics when a notifiable can't receive a message its notification
-// built, such as an email to a type that isn't a [mail.Recipient], or when
-// no channel sends a message's type.
+// Send panics if n is unbound and ctx lacks an application scope, if a
+// recipient cannot receive a channel included in [Messages], or if no channel
+// is registered for a message type.
 func (n *Notifier) Send[N any](ctx context.Context, notification Notification[N], notifiables ...N) error {
 	n = n.bind(ctx, "notification.Notifier.Send")
 	outgoing, err := prepareAll(ctx, n.app, notification, notifiables)
@@ -183,25 +184,21 @@ func (n *Notifier) Send[N any](ctx context.Context, notification Notification[N]
 	return nil
 }
 
-// Queue builds every message for every notifiable now, as [Notifier.Send]
-// does, then queues one job for each notifiable and channel, so a queue
-// worker sends them:
+// Queue builds, renders, and validates all messages for all recipients, then
+// pushes one delivery job per recipient and channel onto the queue:
 //
 //	err := notifier.OnQueue("notifications").Queue(ctx, notifications.InvoicePaid{Invoice: invoice}, customer)
 //
-// Email goes through [mail.Mailer.QueueEmail], to MAIL_QUEUE_CONNECTION
-// and MAIL_QUEUE unless [Notifier.OnConnection] or [Notifier.OnQueue]
-// names others. Text messages go to SMS_QUEUE_CONNECTION and SMS_QUEUE
-// the same way. A message on a package channel is stored as JSON,
-// encrypted with the application key, and goes to the connection and
-// queue that [Channel.OnConnection] and [Channel.OnQueue] name, or the
-// default connection and its default queue, unless the notification
-// names others. Each job tries three times,
-// ten seconds and then a minute apart, and fails without another try when
-// the channel's error has a Permanent() bool method that reports true.
+// Emails are queued through [mail.Mailer.QueueEmail] on MAIL_QUEUE_CONNECTION
+// and MAIL_QUEUE unless overridden with [Notifier.OnConnection] or
+// [Notifier.OnQueue]. Package-channel payloads are encoded as JSON, encrypted
+// with the application key, and sent to the connection and queue configured on
+// the [Channel] or the default queue unless overridden. Each job retries up to
+// three times and stops retrying immediately if the channel returns an error
+// whose Permanent() bool method returns true.
 //
-// When a job can't be queued, Queue returns its error, and the jobs before
-// it stay queued.
+// If pushing a job fails, Queue returns that error while earlier jobs remain
+// queued. Queue panics under the same conditions as [Notifier.Send].
 func (n *Notifier) Queue[N any](ctx context.Context, notification Notification[N], notifiables ...N) error {
 	n = n.bind(ctx, "notification.Notifier.Queue")
 	outgoing, err := prepareAll(ctx, n.app, notification, notifiables)
@@ -231,16 +228,16 @@ func (n *Notifier) Queue[N any](ctx context.Context, notification Notification[N
 	return nil
 }
 
-// SendAll delivers notification to each element of a slice when the
-// notification's Messages method takes a pointer, such as a slice of models
-// returned by a query.
+// SendAll delivers notification immediately to each element of notifiables when
+// the notification takes pointer recipients, such as a slice of models
+// returned by a database query.
 func (n *Notifier) SendAll[N any](ctx context.Context, notification Notification[*N], notifiables []N) error {
 	return n.Send(ctx, notification, pointers(notifiables)...)
 }
 
-// QueueAll queues notification for each element of a slice when the
-// notification's Messages method takes a pointer, such as a slice of models
-// returned by a query.
+// QueueAll enqueues notification for each element of notifiables when the
+// notification takes pointer recipients, such as a slice of models returned by
+// a database query.
 func (n *Notifier) QueueAll[N any](ctx context.Context, notification Notification[*N], notifiables []N) error {
 	return n.Queue(ctx, notification, pointers(notifiables)...)
 }

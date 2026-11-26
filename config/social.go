@@ -1,30 +1,35 @@
 package config
 
-// Social holds the OAuth clients that social login uses for each provider.
-// A provider is nil until both its client ID and secret are set.
+// Social holds the OAuth client credentials for social login providers. Each
+// provider pointer stays nil until both its client ID and client secret are
+// set.
 type Social struct {
-	// Google is Google's OAuth client, from GOOGLE_CLIENT_ID,
+	// Google holds Google's OAuth client, read from GOOGLE_CLIENT_ID,
 	// GOOGLE_CLIENT_SECRET, and GOOGLE_REDIRECT_URI.
 	Google *OAuthClient
-	// GitHub is GitHub's OAuth app, from GITHUB_CLIENT_ID,
+	// GitHub holds GitHub's OAuth app, read from GITHUB_CLIENT_ID,
 	// GITHUB_CLIENT_SECRET, and GITHUB_REDIRECT_URI.
 	GitHub *OAuthClient
-	// Microsoft is Microsoft's app registration, from MICROSOFT_CLIENT_ID,
-	// MICROSOFT_CLIENT_SECRET, and MICROSOFT_REDIRECT_URI.
+	// Microsoft holds Microsoft's app registration, read from
+	// MICROSOFT_CLIENT_ID, MICROSOFT_CLIENT_SECRET, and
+	// MICROSOFT_REDIRECT_URI.
 	Microsoft *OAuthClient
-	// MicrosoftTenant is the Microsoft tenant users log in through, from
-	// MICROSOFT_TENANT: common for work, school, and personal accounts,
-	// organizations, consumers, or one tenant's ID.
+	// MicrosoftTenant selects the Microsoft tenant users sign in through, read
+	// from MICROSOFT_TENANT: common (work, school, and personal accounts),
+	// organizations, consumers, or a specific tenant ID.
 	MicrosoftTenant string
 }
 
-// An OAuthClient is the client a provider's developer console issued.
+// OAuthClient holds the OAuth credentials issued by a provider's developer
+// console.
 type OAuthClient struct {
-	ClientID     string
+	// ClientID is the public OAuth client identifier.
+	ClientID string
+	// ClientSecret is the private OAuth client secret.
 	ClientSecret string
-	// RedirectURI is the callback URL registered with the provider. A path,
-	// such as /login/google/callback, is relative to the application's URL.
-	// Empty means /auth/{provider}/callback.
+	// RedirectURI is the callback URL registered with the provider. A path
+	// such as /login/google/callback resolves against [App.URL]. When empty,
+	// Laravel uses /auth/{provider}/callback.
 	RedirectURI string
 }
 

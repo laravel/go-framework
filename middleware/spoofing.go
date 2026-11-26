@@ -16,16 +16,19 @@ import (
 // field.
 const peeked = 64 << 10
 
-// SpoofMethods lets an HTML form, which can only send GET and POST, reach
-// PUT, PATCH, and DELETE routes. A POST request is routed as the method in
-// its X-HTTP-Method-Override header, or else in its form's _method field,
-// or else in the _method parameter of its query string.
+// SpoofMethods lets HTML forms, which only submit GET and POST requests,
+// target PUT, PATCH, and DELETE routes. For a POST request, SpoofMethods
+// rewrites r.Method from the X-HTTP-Method-Override header, the _method form
+// field, or the _method query parameter, in that order of precedence.
 //
-// It runs before routing, when the route's limits aren't known yet, so it
-// looks for the field in the first 64 KiB of the body and leaves the body
-// unread. Put the field before a form's file inputs.
+// Because SpoofMethods runs as global middleware before routing, it inspects
+// only the first 64 KiB of the request body and replays those bytes so the
+// body remains unread for downstream handlers. Place the _method input before
+// any file inputs in multipart forms.
 type SpoofMethods struct{}
 
+// Handle rewrites r.Method to PUT, PATCH, or DELETE on POST requests that
+// supply a method override, then calls next.
 func (SpoofMethods) Handle(r *web.Request, next web.Next) *web.Response {
 	if r.Method != http.MethodPost {
 		return next(r)
