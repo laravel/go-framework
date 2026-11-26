@@ -158,14 +158,6 @@ func (ThrottleAPI) Handle(r *web.Request, next web.Next) *web.Response {
 
 Whereas `Bucket` names the feature or group of routes being counted, `By` chooses whose requests the count tracks, in place of the logged-in user or IP address, and `Global` shares one count across all clients. You may combine `Bucket` and `By` to keep separate counts for each feature with the same key. A bucket also carries a team's usage over when their plan's limit changes, because a throttle with a bucket names its count without its limits.
 
-```go
-throttle := middleware.Throttle{
-	Limit:  rate.PerMinute(team.APIRequestsPerMinute),
-	Bucket: "api:" + team.Plan,
-	By:     fmt.Sprintf("team:%d", team.ID),
-}
-```
-
 Then attach `teams.ThrottleAPI` to your routes or route groups in `routes/web.go`:
 
 ```go
