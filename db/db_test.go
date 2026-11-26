@@ -589,6 +589,38 @@ func TestChunkingAJoinedQueryByAQualifiedKey(t *testing.T) {
 	})
 }
 
+func TestCanceledSavepointDoesNotCommitItsWrites(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		for _, callbackFails := range []bool{true, false} {
+			err := db.Transaction(ctx, func(outer context.Context) error {
+				child, cancel := context.WithCancel(outer)
+				defer cancel()
+				err := db.Transaction(child, func(inner context.Context) error {
+					if err := db.Table("dbtest_users").Insert(inner, db.Values{"name": "Transient", "email": "transient@example.com"}); err != nil {
+						return err
+					}
+					cancel()
+					if callbackFails {
+						return inner.Err()
+					}
+					return nil
+				})
+				if !errors.Is(err, context.Canceled) {
+					return fmt.Errorf("nested transaction returned %v, want context.Canceled", err)
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if n, err := db.Table("dbtest_users").Count(ctx); err != nil || n != 1 {
+				t.Fatalf("after canceled savepoint, callbackFails=%v: users = %d, %v; want original user only", callbackFails, n, err)
+			}
+		}
+	})
+}
+
 func TestTransactionsCommitRollBackAndNestAsSavepoints(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())
