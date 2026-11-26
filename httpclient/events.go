@@ -55,8 +55,11 @@ func Events(body io.Reader) iter.Seq2[Event, error] {
 
 		var event Event
 		var data strings.Builder
-		for lines.Scan() {
+		for first := true; lines.Scan(); first = false {
 			line := lines.Text()
+			if first {
+				line = strings.TrimPrefix(line, "\uFEFF")
+			}
 			if line == "" {
 				if data.Len() > 0 {
 					event.Data = strings.TrimSuffix(data.String(), "\n")
