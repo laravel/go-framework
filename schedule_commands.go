@@ -138,7 +138,7 @@ func (a *App) runSchedule(ctx context.Context, c *console.Console, quietWhenIdle
 
 		elapsed := terminal.Elapsed(result.Duration)
 		if result.Succeeded() {
-			c.Successf("%s  %s", result.Task.Name, terminal.Muted.Paint(elapsed, terminal.Detect(c.Stdout())))
+			c.Successf("%s  %s", result.Task.Name, terminal.Muted.Paint(elapsed, terminal.Detect(c.Stderr())))
 		} else {
 			c.Errorf("%s failed  %s\n%s", result.Task.Name, terminal.Muted.Paint(elapsed, terminal.Detect(c.Stderr())), result.Err)
 		}
@@ -200,7 +200,7 @@ func (l *scheduleListCommand) Run(ctx context.Context, c *console.Console) error
 	}
 	locks := slices.ContainsFunc(tasks, func(task schedule.Listed) bool { return task.OnOneRunner || task.WithoutOverlapping })
 	if _, ok := l.app.schedule.Cache().Store().(*cache.MemoryStore); ok && locks {
-		c.Warn("The `memory` cache store keeps its locks in one process, so `WithoutOverlapping` and `OnOneRunner` can't see the other runs of the scheduler. Set `CACHE_STORE=database`, or call `UseCache` with a shared store.")
+		c.Warn("Cache store `memory` keeps its locks in one process, so `WithoutOverlapping` and `OnOneRunner` can't see the other runs of the scheduler. Set `CACHE_STORE=database`, or call `UseCache` with a shared store.")
 	}
 
 	program := filepath.Base(os.Args[0])
@@ -223,7 +223,7 @@ func (l *scheduleListCommand) Run(ctx context.Context, c *console.Console) error
 	if repeats {
 		headers = append(headers, "Repeat")
 	}
-	headers = append(headers, "Next run")
+	headers = append(headers, "Next run (UTC)")
 
 	var rows [][]string
 	for _, task := range tasks {
@@ -239,13 +239,13 @@ func (l *scheduleListCommand) Run(ctx context.Context, c *console.Console) error
 		if repeats {
 			row = append(row, repeatLabel(task.Repeat))
 		}
-		next := "Not in the next four years"
+		next := "No occurrence within four years"
 		if !task.Next.IsZero() {
-			next = task.Next.Format("2006-01-02 15:04:05 MST")
+			next = task.Next.UTC().Format(time.DateTime)
 		}
 		rows = append(rows, append(row, next))
 	}
-	c.Table(headers, rows)
+	table(c, headers, rows)
 
 	return nil
 }
@@ -277,7 +277,7 @@ func listScheduleJSON(c *console.Console, tasks []schedule.Listed, now time.Time
 	rows := []row{}
 	for _, task := range tasks {
 		if task.Next.IsZero() {
-			return fmt.Errorf("the scheduled task %s doesn't run in the next four years", task.Name)
+			return fmt.Errorf("scheduled task `%s` has no occurrence within four years", task.Name)
 		}
 		r := row{
 			Expression:       task.Expression,
@@ -376,7 +376,7 @@ func (*scheduleClearCacheCommand) Description() string {
 func (cmd *scheduleClearCacheCommand) Run(ctx context.Context, c *console.Console) error {
 	cleared, err := cmd.app.schedule.ClearLocks(ctx)
 	for _, name := range cleared {
-		c.Successf("Released the overlap lock of `%s`.", name)
+		c.Successf("Overlap lock cleared for `%s`.", name)
 	}
 	if err == nil && len(cleared) == 0 {
 		c.Info("No overlap locks found.")
@@ -395,9 +395,9 @@ func (*scheduleInterruptCommand) Description() string {
 func (cmd *scheduleInterruptCommand) Run(ctx context.Context, c *console.Console) error {
 	switch cmd.app.schedule.Cache().Store().(type) {
 	case cache.DiscardStore, *cache.DiscardStore:
-		return errors.New("the `discard` cache store keeps nothing, so no scheduler would see this; set `CACHE_STORE` to a shared store, such as `database`, or call `UseCache` with one")
+		return errors.New("cache store `discard` keeps nothing, so no scheduler would see this; set `CACHE_STORE` to a shared store, such as `database`, or call `UseCache` with one")
 	case *cache.MemoryStore:
-		c.Warn("The `memory` cache store only reaches this process. Set `CACHE_STORE` to a shared store, such as `database`, or call `UseCache` with one.")
+		c.Warn("Cache store `memory` only reaches this process. Set `CACHE_STORE` to a shared store, such as `database`, or call `UseCache` with one.")
 	}
 	if err := cmd.app.schedule.Interrupt(ctx); err != nil {
 		return err

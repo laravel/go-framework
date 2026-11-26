@@ -101,8 +101,8 @@ func TestScheduleRunRunsTheDueTasks(t *testing.T) {
 		}
 
 		for _, line := range []string{"reports:generate", "emails:send Taylor 'Abigail Otwell'", "laravel.digestJob"} {
-			if !strings.Contains(stdout, line) {
-				t.Errorf("schedule:run didn't report %q:\n%s", line, stdout)
+			if !strings.Contains(stderr, line) {
+				t.Errorf("schedule:run didn't report %q:\n%s", line, stderr)
 			}
 		}
 		if week, _ := os.ReadFile(filepath.Join(app.Config().App.BasePath, "digest")); string(week) != "41" {
@@ -164,10 +164,10 @@ func TestScheduleListShowsEachTasksNextRun(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := "" +
-			"Task                    Schedule   Repeat  Next run\n" +
-			"reports:generate        0 6 * * *          2026-10-06 06:00:00 UTC\n" +
-			"prune-users             * * * * *  10s     2026-10-06 05:59:40 UTC\n" +
-			"node scripts/report.js  0 8 * * 1          2026-10-12 08:00:00 CDT\n"
+			"Task                    Schedule   Repeat  Next run (UTC)\n" +
+			"reports:generate        0 6 * * *          2026-10-06 06:00:00\n" +
+			"prune-users             * * * * *  10s     2026-10-06 05:59:40\n" +
+			"node scripts/report.js  0 8 * * 1          2026-10-12 13:00:00\n"
 		if stdout != want {
 			t.Errorf("schedule:list printed:\n%s\nwant:\n%s", stdout, want)
 		}
@@ -209,17 +209,17 @@ func TestScheduleClearCacheReleasesOverlapLocks(t *testing.T) {
 	<-running
 
 	stdout, _, _ := callCommand(t, app, "schedule:list")
-	cleared, _, err := callCommand(t, app, "schedule:clear-cache")
+	_, cleared, err := callCommand(t, app, "schedule:clear-cache")
 	close(release)
 	<-done
 
 	if !strings.Contains(stdout, "import [locked]") {
 		t.Errorf("schedule:list didn't show the held lock:\n%s", stdout)
 	}
-	if err != nil || !strings.Contains(cleared, "Released the overlap lock of `import`.") {
+	if err != nil || !strings.Contains(cleared, "Overlap lock cleared for `import`.") {
 		t.Errorf("schedule:clear-cache returned %v and printed:\n%s", err, cleared)
 	}
-	if again, _, _ := callCommand(t, app, "schedule:clear-cache"); !strings.Contains(again, "No overlap locks found.") {
+	if _, again, _ := callCommand(t, app, "schedule:clear-cache"); !strings.Contains(again, "No overlap locks found.") {
 		t.Errorf("a second schedule:clear-cache printed:\n%s", again)
 	}
 }

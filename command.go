@@ -385,9 +385,9 @@ func (f counterFlag) Set(value string) error {
 // global are the names of the options every command accepts, which help
 // lists apart from the command's own.
 var global = []struct{ short, long, help string }{
-	{"q", "quiet", "Print only errors"},
-	{"v", "verbose", "Print more detail, or more still with -vv and -vvv"},
-	{"n", "no-interaction", "Answer every prompt with its default"},
+	{"q", "quiet", "Show errors only"},
+	{"v", "verbose", "Increase output detail (-v, -vv, -vvv)"},
+	{"n", "no-interaction", "Use prompt defaults without asking questions"},
 	{"h", "help", "Print help"},
 }
 
@@ -631,12 +631,19 @@ func parse(program string, c Command, flags *flag.FlagSet, args []string) (rest 
 	many := len(described) > 0 && described[len(described)-1].Many
 	switch {
 	case len(rest) < required:
-		return nil, false, unexpected("missing required argument `<%s>`", described[len(rest)].Name)
+		return nil, false, missingArgument(program, c, described[len(rest)].Name)
 	case len(rest) > len(described) && !many:
 		return nil, false, unexpected("unexpected argument `%s`", rest[len(described)])
 	}
 
 	return rest, false, nil
+}
+
+// missingArgument returns the usage error for a required argument that
+// the command line leaves out, such as a command's own check of an argument
+// that's required only without an option.
+func missingArgument(program string, c Command, name string) error {
+	return usage(usageError{fmt.Sprintf("missing required argument `<%s>`", name), usageLine(program, c, terminal.Plain)})
 }
 
 func isBool(f *flag.Flag) bool {
@@ -728,7 +735,7 @@ func commandHelp(program string, c Command, flags *flag.FlagSet, colors terminal
 			name += " " + terminal.Muted.Paint("<"+strings.ToUpper(value)+">", colors)
 		}
 		if !slices.Contains([]string{"", "0", "false", "0s", "[]"}, f.DefValue) {
-			help += " " + terminal.Muted.Paint("[default: "+f.DefValue+"]", colors)
+			help += "\n\n          [default: " + f.DefValue + "]"
 		}
 		fmt.Fprintf(&b, "%s\n          %s\n\n", name, help)
 	})

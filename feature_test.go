@@ -534,24 +534,24 @@ func TestFeaturePurgeDeletesStoredValuesByName(t *testing.T) {
 	fill()
 	client.Command("feature:purge new-api purchase-button").AssertSuccessful().
 		AssertErrorOutputContains("Feature `new-api` isn't defined or stored. Did you mean `new_api`?").
-		AssertOutputContains("Feature `purchase-button` purged.")
+		AssertErrorOutputContains("Feature `purchase-button` purged.")
 	if diff := cmp.Diff([]string{"new_api", "removed_flag"}, names()); diff != "" {
 		t.Errorf("after purging by name (-want +got):\n%s", diff)
 	}
 
 	fill()
-	client.Command("feature:purge --except-defined").AssertSuccessful().AssertOutputContains("Feature `removed_flag` purged.")
+	client.Command("feature:purge --except-defined").AssertSuccessful().AssertErrorOutputContains("Feature `removed_flag` purged.")
 	if diff := cmp.Diff([]string{"new_api", "purchase-button"}, names()); diff != "" {
 		t.Errorf("after --except-defined (-want +got):\n%s", diff)
 	}
 
 	fill()
-	client.Command("feature:purge --except new_api").AssertSuccessful().AssertOutputContains("2 features purged.")
+	client.Command("feature:purge --except new_api").AssertSuccessful().AssertErrorOutputContains("2 features purged.")
 	if diff := cmp.Diff([]string{"new_api"}, names()); diff != "" {
 		t.Errorf("after --except (-want +got):\n%s", diff)
 	}
 
-	client.Command("feature:purge --except new_api").AssertSuccessful().AssertOutputContains("No features to purge.")
+	client.Command("feature:purge --except new_api").AssertSuccessful().AssertErrorOutputContains("No features to purge.")
 }
 
 type flagPackage []feature.Definition

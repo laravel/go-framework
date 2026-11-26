@@ -23,12 +23,12 @@ func TestDownAnswersEveryRequestWithA503UntilUp(t *testing.T) {
 		t.Fatal("IsDownForMaintenance = true before down")
 	}
 
-	stdout, _, err := runCommand(t, app, "down", "--retry=60", "--refresh=15", "--secret=let-me-in")
+	_, said, err := runCommand(t, app, "down", "--retry=60", "--refresh=15", "--secret=let-me-in")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(stdout, "http://localhost/let-me-in") {
-		t.Errorf("down didn't print the bypass URL:\n%s", stdout)
+	if !strings.Contains(said, "http://localhost/let-me-in") {
+		t.Errorf("down didn't print the bypass URL:\n%s", said)
 	}
 	if !IsDownForMaintenance(app.Context(t.Context())) {
 		t.Fatal("IsDownForMaintenance = false after down")
@@ -45,18 +45,18 @@ func TestDownAnswersEveryRequestWithA503UntilUp(t *testing.T) {
 	visitor.Get("/users/1").AssertOK()
 	visitor.WithCookie(maintenance.CookieName, "forged").Get("/users/1").AssertStatus(http.StatusServiceUnavailable)
 
-	stdout, _, _ = runCommand(t, app, "down")
-	if !strings.Contains(stdout, "already down") {
-		t.Errorf("a second down said:\n%s", stdout)
+	_, said, _ = runCommand(t, app, "down")
+	if !strings.Contains(said, "already down") {
+		t.Errorf("a second down said:\n%s", said)
 	}
 
 	if _, _, err := runCommand(t, app, "up"); err != nil {
 		t.Fatal(err)
 	}
 	client.Get("/users/1").AssertOK()
-	stdout, _, _ = runCommand(t, app, "up")
-	if !strings.Contains(stdout, "already up") {
-		t.Errorf("a second up said:\n%s", stdout)
+	_, said, _ = runCommand(t, app, "up")
+	if !strings.Contains(said, "already up") {
+		t.Errorf("a second up said:\n%s", said)
 	}
 }
 
@@ -93,7 +93,7 @@ func TestDownRedirectsAndRendersAView(t *testing.T) {
 	if _, _, err := runCommand(t, app, "up"); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := runCommand(t, app, "down", "--render=missing"); err == nil || !strings.Contains(err.Error(), `no view named "missing"`) {
+	if _, _, err := runCommand(t, app, "down", "--render=missing"); err == nil || !strings.Contains(err.Error(), "view `missing` isn't defined") {
 		t.Errorf("down --render=missing = %v", err)
 	}
 }

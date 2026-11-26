@@ -82,7 +82,7 @@ func (a *App) publishViews(c *console.Console, namespace string, only []string) 
 		}
 		out, err := os.OpenFile(full, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 		if errors.Is(err, os.ErrExist) {
-			c.Warn("`" + display + "` already exists, so it was left as it is.")
+			c.Warn("View `" + display + "` already exists, so it was left as it is.")
 			continue
 		}
 		if err != nil {
@@ -92,7 +92,7 @@ func (a *App) publishViews(c *console.Console, namespace string, only []string) 
 		if err := errors.Join(err, out.Close()); err != nil {
 			return err
 		}
-		c.Success("Copied `" + display + "`.")
+		c.Success("View copied to `" + display + "`.")
 	}
 
 	return nil

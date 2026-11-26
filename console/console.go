@@ -1,11 +1,10 @@
 // Package console provides terminal output, styled markup, interactive prompts,
 // and live progress displays for console commands.
 //
-// Write command output to standard output with [Console.Line], [Console.Table],
-// [Console.Markup], and status helpers such as [Console.Info] and
-// [Console.Success]. Warnings and errors written with [Console.Warn] and
-// [Console.Error] go to standard error so scripts piping stdout can separate
-// diagnostics from command results:
+// Write command results to standard output with [Console.Line], [Console.Table],
+// and [Console.Markup]. Status messages written with helpers such as
+// [Console.Info], [Console.Success], [Console.Warn], and [Console.Error] go to
+// standard error, so scripts piping stdout get only the command's results:
 //
 //	func (p *PrunePosts) Run(ctx context.Context, c *console.Console) error {
 //		c.Info("Deleting stale drafts...")
@@ -80,17 +79,17 @@ type Console struct {
 	stdout, stderr io.Writer
 	// colors are the colors each stream shows.
 	colors struct{ stdout, stderr terminal.Colors }
-	// marks says whether messages on each stream show their markers. A
-	// terminal shows them under NO_COLOR too, uncolored.
-	marks struct{ stdout, stderr bool }
+	// marks says whether messages show their markers, which they do on a
+	// terminal, uncolored under NO_COLOR.
+	marks bool
 	// lines reads Input a line at a time.
 	lines *bufio.Reader
 	// board is the display that's redrawing in place, if any.
 	board atomic.Pointer[board]
 }
 
-// New creates a [Console] that writes results and status messages to stdout,
-// writes warnings, errors, prompts, and progress displays to stderr, and reads
+// New creates a [Console] that writes results to stdout, writes status
+// messages, prompts, and progress displays to stderr, and reads
 // prompt answers from stdin.
 //
 // If stdin is an [*os.File] that is not an interactive terminal (such as a pipe
@@ -104,8 +103,7 @@ func New(stdin io.Reader, stdout, stderr io.Writer) *Console {
 		stdout: stdout,
 		stderr: stderr,
 	}
-	c.marks.stdout = terminal.IsTerminal(stdout) && os.Getenv("TERM") != "dumb"
-	c.marks.stderr = terminal.IsTerminal(stderr) && os.Getenv("TERM") != "dumb"
+	c.marks = terminal.IsTerminal(stderr) && os.Getenv("TERM") != "dumb"
 	if file, ok := stdin.(*os.File); ok && !answerable(file) {
 		c.Input = nil
 	}
@@ -164,16 +162,17 @@ func (c *Console) NewLine() { c.Line("") }
 // standard output.
 func (c *Console) Linef(format string, args ...any) { c.Line(fmt.Sprintf(format, args...)) }
 
-// Table writes rows to standard output as aligned columns under headers. Each
-// row should contain one cell per header. Cells styled with [Console.Paint]
-// align according to their visible text width:
+// Table writes rows to standard output in a bordered table under headers.
+// Each row should contain one cell per header, and a cell may hold several
+// lines. On a terminal, the table wraps to the terminal's width. Cells styled
+// with [Console.Paint] align according to their visible text width:
 //
 //	c.Table([]string{"Invoice", "Status"}, [][]string{
 //		{"1024", c.Paint(console.Success, "Paid")},
 //		{"1025", c.Paint(console.Warning, "Overdue")},
 //	})
 func (c *Console) Table(headers []string, rows [][]string) {
-	c.above(func() { io.WriteString(c.Stdout(), terminal.Table(headers, rows, c.colors.stdout)) })
+	c.above(func() { io.WriteString(c.Stdout(), terminal.Boxed(headers, rows, terminal.Columns(c.stdout))) })
 }
 
 // Tone identifies a semantic color role shared with Laravel's built-in
@@ -205,45 +204,45 @@ func (c *Console) Paint(tone Tone, text string) string {
 	return tone.Paint(text, c.colors.stdout)
 }
 
-// Info writes a neutral status message to standard output prefixed with ●.
+// Info writes a neutral status message to standard error prefixed with ●.
 func (c *Console) Info(message string) { c.message("●", terminal.Info, message) }
 
-// Success writes a completion message to standard output prefixed with ◆.
+// Success writes a completion message to standard error prefixed with ◆.
 func (c *Console) Success(message string) { c.message("◆", terminal.Success, message) }
 
-// Step writes an in-progress step message to standard output prefixed with ◇.
+// Step writes an in-progress step message to standard error prefixed with ◇.
 func (c *Console) Step(message string) { c.message("◇", terminal.Success, message) }
 
 // Warn writes a warning message to standard error prefixed with ▲.
 func (c *Console) Warn(message string) {
-	c.write(c.Stderr(), c.colors.stderr, c.marks.stderr, "▲", terminal.Warning, message)
+	c.write(c.Stderr(), "▲", terminal.Warning, message)
 }
 
 // Error writes an error message to standard error prefixed with ■. Unlike
 // other output methods, Error still writes when [Verbosity] is [Quiet].
 func (c *Console) Error(message string) {
-	c.write(c.stderr, c.colors.stderr, c.marks.stderr, "■", terminal.Error, message)
+	c.write(c.stderr, "■", terminal.Error, message)
 }
 
-// Note writes a titled message to standard output prefixed with ● like
+// Note writes a titled message to standard error prefixed with ● like
 // [Console.Info], placing body on the line beneath title.
 func (c *Console) Note(title, body string) { c.Info(title + "\n" + body) }
 
-// Verbose writes a dimmed detail line to standard output when [Verbosity] is
+// Verbose writes a plain detail line to standard error when [Verbosity] is
 // [Verbose] (-v) or higher.
 func (c *Console) Verbose(message string) { c.detail(Verbose, message) }
 
-// VeryVerbose writes a dimmed detail line to standard output when [Verbosity]
+// VeryVerbose writes a plain detail line to standard error when [Verbosity]
 // is [VeryVerbose] (-vv) or higher.
 func (c *Console) VeryVerbose(message string) { c.detail(VeryVerbose, message) }
 
-// Debug writes a dimmed detail line to standard output when [Verbosity] is
+// Debug writes a plain detail line to standard error when [Verbosity] is
 // [Debug] (-vvv).
 func (c *Console) Debug(message string) { c.detail(Debug, message) }
 
 func (c *Console) detail(level Verbosity, message string) {
 	if c.Verbosity >= level {
-		c.above(func() { io.WriteString(c.stdout, terminal.Muted.Paint(message, c.colors.stdout)+"\n") })
+		c.above(func() { io.WriteString(c.stderr, message+"\n") })
 	}
 }
 
@@ -284,15 +283,15 @@ func (c *Console) VeryVerbosef(format string, args ...any) {
 func (c *Console) Debugf(format string, args ...any) { c.Debug(fmt.Sprintf(format, args...)) }
 
 func (c *Console) message(marker string, tone terminal.Tone, message string) {
-	c.write(c.Stdout(), c.colors.stdout, c.marks.stdout, marker, tone, message)
+	c.write(c.Stderr(), marker, tone, message)
 }
 
-// write writes a message to w, which shows colors and marks. On a
-// terminal, the marker comes first and the message's later lines are
+// write writes a message to w, standard error or nothing under [Quiet]. On
+// a terminal, the marker comes first and the message's later lines are
 // indented under its first.
-func (c *Console) write(w io.Writer, colors terminal.Colors, marks bool, marker string, tone terminal.Tone, message string) {
-	if marks {
-		message = terminal.Marked(tone.Paint(marker, colors), message)
+func (c *Console) write(w io.Writer, marker string, tone terminal.Tone, message string) {
+	if c.marks {
+		message = terminal.Marked(tone.Paint(marker, c.colors.stderr), message)
 	}
 
 	c.above(func() { io.WriteString(w, message+"\n") })

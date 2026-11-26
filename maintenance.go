@@ -66,11 +66,11 @@ func (d *downCommand) Run(ctx context.Context, c *console.Console) error {
 	if d.render != "" {
 		views := d.app.kernel.Views
 		if views == nil || !views.Has(d.render) {
-			return fmt.Errorf("down: there is no view named %q to render", d.render)
+			return fmt.Errorf("view `%s` isn't defined", d.render)
 		}
 		var html bytes.Buffer
 		if err := views.Render(ctx, &html, d.render, map[string]any{"RetryAfter": d.retry}); err != nil {
-			return fmt.Errorf("down: rendering %q: %w", d.render, err)
+			return fmt.Errorf("view `%s` couldn't be rendered: %w", d.render, err)
 		}
 		mode.Template = html.String()
 	}

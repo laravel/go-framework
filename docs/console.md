@@ -224,7 +224,7 @@ To run console commands on a recurring schedule, configure them in the [task sch
 <a name="writing-output"></a>
 ## Writing output
 
-While a command works, it tells the person running it what it's doing and what it did. Each message starts with a colored marker. Messages that report progress go to standard output along with the command's results, while warnings and errors go to standard error, so a script or a cron log can tell a problem apart from the command's normal output:
+While a command works, it tells the person running it what it's doing and what it did. Each message starts with a colored marker. Messages go to standard error, and the command's results, such as `Line` and `Table` output, go to standard output, so a script piping the command's output gets only its results:
 
 ```go
 c.Info("Importing users...")
@@ -243,7 +243,7 @@ c.NewLine()
 c.Line("Next steps...")
 ```
 
-`Table` writes rows as aligned columns under their headers. To color a cell by its value, such as a status, pass it through `Paint` with a tone: `console.Success`, `console.Warning`, `console.Error`, `console.Info`, `console.Accent`, or `console.Muted`. The columns still line up:
+`Table` writes rows under their headers to standard output, wrapping cells to fit the terminal's width. To color a cell by its value, such as a status, pass it through `Paint` with a tone: `console.Success`, `console.Warning`, `console.Error`, `console.Info`, `console.Accent`, or `console.Muted`. The columns still line up:
 
 ```go
 c.Table([]string{"Invoice", "Status"}, [][]string{
@@ -790,14 +790,14 @@ func TestPruningDeletesOnlyStaleDrafts(t *testing.T) {
 
 	client.Command("posts:prune --days=30").
 		AssertSuccessful().
-		AssertOutputContains("Deleted 2 drafts.")
+		AssertErrorOutputContains("Deleted 2 drafts.")
 
 	client.AssertDatabaseMissing("posts", db.Values{"title": "Old draft"})
 	client.AssertDatabaseHas("posts", db.Values{"title": "New draft"})
 }
 ```
 
-The command runs in the test's process with the test client's database, so it sees the rows the test created. Laravel captures standard output and standard error separately. Results and messages, such as those from `Line`, `Table`, `Info`, and `Success`, go to standard output (`AssertOutputContains`), while warnings, errors, and the error `Run` returns go to standard error (`AssertErrorOutputContains`). Use `AssertOutputMissing`, `AssertErrorOutputMissing`, and `AssertNoOutput` to check for absent output, and `AssertExitCode` or `AssertFailed` to check the exit status.
+The command runs in the test's process with the test client's database, so it sees the rows the test created. Laravel captures standard output and standard error separately. Results from `Line` and `Table` go to standard output (`AssertOutputContains`), while messages, such as those from `Info`, `Success`, `Warn`, and `Error`, and the error `Run` returns go to standard error (`AssertErrorOutputContains`). Use `AssertOutputMissing`, `AssertErrorOutputMissing`, and `AssertNoOutput` to check for absent output, and `AssertExitCode` or `AssertFailed` to check the exit status.
 
 `Command` splits the command line on spaces, and quotes group words into one argument. To pass exact argument strings, use `CommandArgs`:
 
@@ -823,7 +823,7 @@ To test signal traps, send a simulated signal with `laraveltest.Signal`:
 ```go
 client.Command("posts:prune", laraveltest.Signal(os.Interrupt)).
 	AssertExitCode(130).
-	AssertOutputContains("Stopped.")
+	AssertErrorOutputContains("Stopped.")
 ```
 
 > [!WARNING]

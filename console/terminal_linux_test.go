@@ -143,9 +143,12 @@ func TestATableLinesUpCellsByTheTextTheyShow(t *testing.T) {
 		{c.Paint(console.Error, "Failed"), "2"},
 	})
 
-	want := "\x1b[38;5;243mStatus\x1b[0m     \x1b[38;5;243mRun\x1b[0m\r\n" +
-		"\x1b[38;5;42mCompleted\x1b[0m  1\r\n" +
-		"\x1b[38;5;204mFailed\x1b[0m     2\r\n"
+	want := "┌───────────┬─────┐\r\n" +
+		"│ Status    ┆ Run │\r\n" +
+		"╞═══════════╪═════╡\r\n" +
+		"│ \x1b[38;5;42mCompleted\x1b[0m ┆ 1   │\r\n" +
+		"│ \x1b[38;5;204mFailed\x1b[0m    ┆ 2   │\r\n" +
+		"└───────────┴─────┘\r\n"
 	if out := s.output(); out != want {
 		t.Errorf("the terminal shows %q, want %q", out, want)
 	}
