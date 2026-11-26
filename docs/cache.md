@@ -61,24 +61,26 @@ The `CACHE_STORE` environment variable selects the default store that the `cache
 
 | Store | Keeps values |
 | --- | --- |
-| `memory` | In each process's memory, for as long as the process runs. This is the default. |
-| `database` | In a shared [database](database.md) table that you create as [the database store](#the-database-store) describes. |
+| `memory` | In each process's memory, for as long as the process runs. Laravel uses it when `CACHE_STORE` isn't set. |
+| `database` | In a shared [database](database.md) table, as [the database store](#the-database-store) describes. |
 | `redis` | On a shared [Redis](redis.md) server, as [the Redis store](#the-redis-store) describes. |
 | `failover` | In the first of several stores that works, as [the failover store](#the-failover-store) describes. |
 | `discard` | Nowhere. Every read misses, which turns caching off. |
 
-The `memory` store works well while your application runs on a single server. Once you run several servers or processes that need to share cached values, [locks](#atomic-locks), and [rate limits](rate-limiting.md), switch to `database` or `redis`:
+New applications use the `database` store, so every process and server shares cached values, [locks](#atomic-locks), and [rate limits](rate-limiting.md):
 
 ```ini
 CACHE_STORE=database
 ```
+
+The `memory` store works well while your application runs on a single server and doesn't need its cache to survive a restart.
 
 Laravel puts `CACHE_PREFIX` in front of every cache key, so applications that share a store don't read each other's values. The prefix defaults to one built from your application's name, such as `laravel_cache_`.
 
 <a name="the-database-store"></a>
 ### The database store
 
-The `database` store keeps cached values in a `cache` table and [atomic locks](#atomic-locks) in a `cache_locks` table. Your application's `create_cache_table` migration creates both tables, so run your migrations before you switch to the `database` store:
+The `database` store keeps cached values in a `cache` table and [atomic locks](#atomic-locks) in a `cache_locks` table. Your application's `create_cache_table` migration creates both tables, so run your migrations before you use the `database` store:
 
 ```shell
 laravel migrate
