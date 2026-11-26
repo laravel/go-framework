@@ -84,14 +84,10 @@ func (n *Notifier) queueDelivery(ctx context.Context, d delivery) error {
 	if n.app.queue == nil {
 		return errors.New("notification: Queue needs Options.Queue, which laravel.New sets")
 	}
-	data, err := d.channel.encode(d.route, d.message)
-	if err != nil {
-		return fmt.Errorf("the %s message can't be queued: %w", d.channel.name, err)
-	}
 
 	return n.app.queue(ctx, QueuedMessage{
 		Channel:    d.channel.name,
-		Data:       data,
+		Data:       d.queued,
 		Connection: cmp.Or(p.connection, d.channel.connection),
 		Queue:      cmp.Or(p.queue, d.channel.queue),
 		Delay:      p.delay,

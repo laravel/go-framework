@@ -26,6 +26,7 @@ package notification
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"reflect"
@@ -205,6 +206,15 @@ func (n *Notifier) Queue[N any](ctx context.Context, notification Notification[N
 	if err != nil {
 		return err
 	}
+	// Every message is encoded before any is queued or recorded, so a
+	// message that can't be queued fails with a fake as it does without one.
+	for _, sent := range outgoing {
+		for i := range sent.deliveries {
+			if err := sent.deliveries[i].encode(); err != nil {
+				return fmt.Errorf("notification: %T on %s: %w", notification, sent.deliveries[i].channel.name, err)
+			}
+		}
+	}
 
 	if recorder, ok := n.app.recorder.Get(); ok {
 		return db.AfterCommit(ctx, func(context.Context) error {
@@ -314,4 +324,26 @@ type delivery struct {
 	channel Channel
 	route   any
 	message any
+	// queued is the encoded route and message of a queued package-channel
+	// delivery.
+	queued []byte
+}
+
+// encode sets d.queued for a package-channel message, and checks that an
+// email encodes, as [mail.Mailer.QueueEmail] encodes it again to queue it.
+func (d *delivery) encode() error {
+	if email, ok := d.message.(*mail.Email); ok {
+		if _, err := json.Marshal(email); err != nil {
+			return fmt.Errorf("mail: the email can't be queued: %w", err)
+		}
+
+		return nil
+	}
+	queued, err := d.channel.encode(d.route, d.message)
+	if err != nil {
+		return fmt.Errorf("the %s message can't be queued: %w", d.channel.name, err)
+	}
+	d.queued = queued
+
+	return nil
 }

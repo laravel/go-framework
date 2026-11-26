@@ -13,8 +13,9 @@
 //		sent.AssertSentTo[notifications.InvoicePaid](user)
 //	}
 //
-// The fake still builds, renders, and validates every message, so a template
-// or channel error fails the test as it would in production.
+// The fake still builds, renders, and validates every message, and encodes
+// each queued message, so a template, channel, or encoding error fails the
+// test as it would in production.
 package notificationtest
 
 import (

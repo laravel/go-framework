@@ -9,8 +9,9 @@ import (
 
 // Recorder captures notifications in place of real delivery channels during
 // tests, such as notificationtest.Fake. Even with a recorder installed,
-// [Notifier] still builds, renders, and validates every message so template or
-// validation errors fail during tests. Notifications queued inside a database
+// [Notifier] still builds, renders, and validates every message, and encodes
+// every queued message, so template, validation, and encoding errors fail
+// during tests. Notifications queued inside a database
 // transaction reach the recorder after the transaction commits.
 type Recorder interface {
 	// Record stores one recipient's prepared notification. Implementations
