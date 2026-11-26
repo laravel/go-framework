@@ -1235,13 +1235,16 @@ func (res *Response) summary() string {
 	if location := res.Header.Get("Location"); location != "" {
 		summary += ", redirecting to " + location
 	}
-	if res.Body != "" {
+	// A server error's page, such as the debug page, shows its cause, which
+	// the summary names instead.
+	cause := res.sent().Cause
+	if res.Body != "" && (cause == nil || res.Status < 500) {
 		summary += "\nbody: " + excerpt(res.Body)
 	}
 	if errors := res.validationErrors(""); len(errors) > 0 {
 		summary += fmt.Sprintf("\nvalidation errors: %v", errors)
 	}
-	if cause := res.sent().Cause; cause != nil {
+	if cause != nil {
 		summary += "\nrendered from the error: " + describeError(cause)
 	}
 

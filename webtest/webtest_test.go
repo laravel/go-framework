@@ -167,8 +167,8 @@ func TestAFailedAssertionDescribesTheResponse(t *testing.T) {
 
 	want := []string{
 		"the client followed 302 Found to http://example.com/\nthe response is 404 Not Found",
-		"<p>the reports database refused the connection</p>",
-		"<p>the reports database refused the connection</p>",
+		"the response is 500 Internal Server Error\nrendered from the error: *errors.errorString \"the reports database refused the connection\"",
+		"the response is 500 Internal Server Error\nrendered from the error: *errors.errorString \"the reports database refused the connection\"",
 		"the response is 404 Not Found",
 		`["body" "slug"]`,
 	}

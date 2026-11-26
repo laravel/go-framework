@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -405,23 +406,67 @@ func TestAPanicIsLoggedWithItsStack(t *testing.T) {
 	}
 }
 
+type diskFull struct{}
+
+func (diskFull) Error() string { return "the disk is full" }
+
 func TestDebugModeShowsServerErrors(t *testing.T) {
-	k, _ := kernel(func(*web.Request) *web.Response { panic("boom") })
+	router := routing.New()
+	router.Get("/orders/{order}", func(r *web.Request) *web.Response {
+		switch r.PathValue("order") {
+		case "7":
+			panic("boom")
+		case "9":
+			regexp.MustCompile(r.URL.Query().Get("pattern"))
+		case "10":
+			return web.View("orders.missing", nil)
+		}
+
+		return web.Fail(fmt.Errorf("shipping order %s: %w", r.PathValue("order"), diskFull{}))
+	})
+	handler, err := router.Handler()
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, _ := kernel(handler)
 	k.Config = config.Default()
 	k.Config.App.Debug = true
 
-	c := webtest.New(t, k)
-	res := c.GetJSON("/").AssertStatus(http.StatusInternalServerError)
+	c := webtest.New(t, k).WithHeader("Authorization", "Bearer secret-token")
+	res := c.GetJSON("/orders/7").AssertStatus(http.StatusInternalServerError)
 
 	res.AssertJSONPath("message", "panic: boom").AssertJSONPath("exception", "*web.PanicError")
 	if !strings.Contains(res.Body, "web_test.go") {
 		t.Errorf("the trace doesn't name this file:\n%s", res.Body)
 	}
 
-	c.Get("/").AssertStatus(http.StatusInternalServerError).
-		AssertSee("<p>panic: boom</p>").
-		AssertSee("<code>*web.PanicError</code>").
-		AssertSee("web_test.go")
+	c.Get("/orders/7").AssertStatus(http.StatusInternalServerError).
+		AssertSee("*web.PanicError</h1>").
+		AssertSee("panic: boom</p>").
+		AssertSee("<h2 class=\"text-lg font-semibold\">Panic location</h2>").
+		AssertSee("<span>web_test.go:").
+		AssertSee(`panic("boom")`).
+		AssertSee("/orders/{order}").
+		AssertDontSee("secret-token")
+
+	// The page names the error's type beneath its fmt.Errorf context,
+	// and shows where the handler failed with it.
+	c.GetJSON("/orders/8").AssertJSONPath("exception", "web_test.diskFull")
+	c.Get("/orders/8").AssertStatus(http.StatusInternalServerError).
+		AssertSee("web_test.diskFull</h1>").
+		AssertSee("shipping order 8: the disk is full</p>").
+		AssertSee("<h2 class=\"text-lg font-semibold\">Caller location</h2>").
+		AssertSee("return web.Fail(fmt.Errorf(").
+		AssertSee("<li>the disk is full</li>")
+
+	// A panic in a library also shows the application's call into it.
+	c.Get("/orders/9?pattern=(").AssertStatus(http.StatusInternalServerError).
+		AssertSeeInOrder("Panic location", "regexp.go:", "Application frame", "<span>web_test.go:", "regexp.MustCompile(r.URL.Query()")
+
+	// A view that fails after the handler returns shows where the handler
+	// returned it.
+	c.Get("/orders/10").AssertStatus(http.StatusInternalServerError).
+		AssertSeeInOrder("Caller location", "<span>web_test.go:", `return web.View("orders.missing", nil)`)
 }
 
 func TestClientErrorsAreShownAndNotReported(t *testing.T) {

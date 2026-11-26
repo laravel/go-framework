@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -38,6 +39,9 @@ type Response struct {
 	// caller is the PC that called Fail with a server error, for its log
 	// line's location.
 	caller uintptr
+	// origin is the stack that added the first Then hook, such as a View
+	// call's, for the location of a hook that fails.
+	origin [4]uintptr
 	view   *viewRender
 	cause  error
 }
@@ -152,6 +156,10 @@ func (r *Request) previousURL() string {
 // response.
 func (res *Response) Then(finish func(r *Request, res *Response) error) *Response {
 	res.pending = append(res.pending, finish)
+	if res.origin[0] == 0 {
+		// Skip runtime.Callers and Then...
+		runtime.Callers(2, res.origin[:])
+	}
 
 	return res
 }

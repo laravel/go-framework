@@ -84,7 +84,11 @@ func (h Handler) Respond(r *Request) (res *Response) {
 		res = NoContent()
 	}
 	if err := res.finish(r); err != nil {
-		rendered := r.state.kernel.renderError(r, err, res.caller)
+		caller := res.caller
+		if caller == 0 {
+			caller = r.state.kernel.applicationCaller(res.origin[:])
+		}
+		rendered := r.state.kernel.renderError(r, err, caller)
 		if res.err != nil {
 			// The headers and cookies chained onto a Fail response, such
 			// as a Retry-After, belong on the error's response.

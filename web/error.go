@@ -200,6 +200,9 @@ type PanicError struct {
 	Value any
 	// Stack is the stack trace captured when the panic was recovered.
 	Stack []byte
+
+	// pcs is the stack as program counters, to find where it panicked.
+	pcs []uintptr
 }
 
 // Error formats the recovered panic value as "panic: <value>".
@@ -220,7 +223,11 @@ func recovered(value any) error {
 		panic(value)
 	}
 
-	return &PanicError{Value: value, Stack: debug.Stack()}
+	// Skip runtime.Callers and recovered...
+	pcs := make([]uintptr, 64)
+	pcs = pcs[:runtime.Callers(2, pcs)]
+
+	return &PanicError{Value: value, Stack: debug.Stack(), pcs: pcs}
 }
 
 // Responder is an error that renders its own [*Response]. If Respond returns
@@ -320,7 +327,7 @@ func (k *Kernel) renderError(r *Request, err error, caller uintptr) *Response {
 		k.report(r, err, caller)
 	}
 
-	res := k.errorResponse(r, err)
+	res := k.errorResponse(r, err, caller)
 	// An error with a Header method, such as a rate limit's, adds its
 	// headers to whichever response renders it.
 	if withHeader, ok := errors.AsType[interface {
@@ -385,7 +392,9 @@ func (k *Kernel) report(ctx context.Context, err error, caller uintptr, attrs ..
 	}
 }
 
-func (k *Kernel) errorResponse(r *Request, err error) *Response {
+// errorResponse returns the response that shows err. caller is the PC that
+// failed with err, or 0.
+func (k *Kernel) errorResponse(r *Request, err error, caller uintptr) *Response {
 	if k.Errors.Render != nil {
 		if res := k.Errors.Render(r, err); res != nil && res.finish(r) == nil {
 			return res
@@ -417,10 +426,10 @@ func (k *Kernel) errorResponse(r *Request, err error) *Response {
 	case r.ExpectsJSON():
 		res = JSON(errorJSON(err, message, detail))
 	case detail != nil:
-		res = HTML(errorPage(status, message, detail))
+		res = HTML(k.debugErrorPage(r, err, detail, status, message, caller))
 	default:
 		if res = k.errorView(r, status, message); res == nil {
-			res = HTML(errorPage(status, message, nil))
+			res = HTML(errorPage(status, message))
 		}
 	}
 	res.Status = status
@@ -490,13 +499,26 @@ type errorDetail struct {
 }
 
 func detailOf(err error) *errorDetail {
-	detail := &errorDetail{kind: fmt.Sprintf("%T", err)}
+	detail := &errorDetail{kind: errorType(err)}
 	var panicked *PanicError
 	if errors.As(err, &panicked) {
 		detail.stack = string(panicked.Stack)
 	}
 
 	return detail
+}
+
+// errorType returns err's Go type, looking through context added with
+// fmt.Errorf, which leaves the error what it wraps.
+func errorType(err error) string {
+	for {
+		kind := fmt.Sprintf("%T", err)
+		cause := errors.Unwrap(err)
+		if kind != "*fmt.wrapError" || cause == nil {
+			return kind
+		}
+		err = cause
+	}
 }
 
 func errorJSON(err error, message string, detail *errorDetail) map[string]any {
@@ -529,32 +551,26 @@ main { max-width: 60rem; padding: 2rem; }
 h1 { display: flex; gap: 1rem; margin: 0; font-size: 1.125rem; font-weight: 400; letter-spacing: .05em; text-transform: uppercase; }
 h1 span + span { padding-left: 1rem; border-left: 1px solid #9ca3af; }
 p { color: #111827; }
-pre { padding: 1rem; overflow: auto; font-size: .8125rem; color: #111827; background: #f3f4f6; border-radius: .5rem; }
-@media (prefers-color-scheme: dark) { body { color: #9ca3af; background: #111827; } p, pre { color: #f3f4f6; } pre { background: #1f2937; } }
+@media (prefers-color-scheme: dark) { body { color: #9ca3af; background: #111827; } p { color: #f3f4f6; } }
 </style>
 </head>
 <body>
 <main>
 <h1><span>{{.Status}}</span><span>{{.Title}}</span></h1>
 {{if .Detail}}<p>{{.Detail}}</p>{{end}}
-{{if .Type}}<p><code>{{.Type}}</code></p>{{end}}
-{{if .Stack}}<pre>{{.Stack}}</pre>{{end}}
 </main>
 </body>
 </html>
 `))
 
-func errorPage(status int, message string, detail *errorDetail) string {
+func errorPage(status int, message string) string {
 	page := struct {
-		Status                     int
-		Title, Detail, Type, Stack string
+		Status        int
+		Title, Detail string
 	}{Status: status, Title: statusText(status)}
 
 	if message != page.Title {
 		page.Detail = message
-	}
-	if detail != nil {
-		page.Type, page.Stack = detail.kind, detail.stack
 	}
 
 	var html strings.Builder
