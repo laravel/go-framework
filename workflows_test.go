@@ -711,6 +711,9 @@ func TestTheWorkflowCommandsListShowCancelRetryAndPruneRuns(t *testing.T) {
 		AssertErrorOutputContains("give either the IDs of the runs to cancel or filters, not both\n\nUsage: ")
 	client.Command("workflow:cancel").AssertExitCode(2).
 		AssertErrorOutputContains("give the IDs of the runs to cancel, or select them with `--status`, `--name`, or `--attribute`\n\nUsage: ")
+	client.Command("workflow:cancel --status completed").AssertExitCode(2).
+		AssertErrorOutputContains("a run that has completed, failed, or been cancelled can't be cancelled\n\nUsage: ").
+		AssertErrorOutputContains("For more information, try `--help`.")
 	client.Command("workflow:cancel --name signup --force --reason closed").AssertSuccessful().
 		AssertErrorOutputContains("Workflow run `" + string(sleeping) + "` cancelled.").AssertOutputMissing(string(failed))
 	client.Command("workflow:show " + string(sleeping)).AssertOutputContains("Reason    closed")
