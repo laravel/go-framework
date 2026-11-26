@@ -80,17 +80,13 @@ func New(t testing.TB, options laravel.Options, with ...Option) *Client {
 		options.Env = config.NewEnv(nil)
 	}
 	seeds := seedingOf(t, options, with)
-	seededOnce, refreshed := false, false
 	for _, option := range with {
-		if _, ok := option.(refreshDatabase); ok {
-			// tests.New may pass RefreshDatabase for every test, and a test
-			// may pass it again.
-			if !refreshed {
-				seededOnce, refreshed = refresh(t, &options, seeds), true
-			}
-			continue
-		}
 		option.Install(t, &options)
+	}
+	seededOnce := false
+	if seeds != nil {
+		seeds.options.Env = options.Env
+		seededOnce = refresh(t, &options, seeds)
 	}
 	var sessions sessionMiddleware
 	options.Middleware = sessions.capture(options.Middleware)
@@ -185,14 +181,11 @@ func Env(vars map[string]string) Option {
 //
 //	client := laraveltest.New(t, bootstrap.Options(), laraveltest.RefreshDatabase, laraveltest.Queue("database"))
 //
-// Queue fails the test if name is not present in config.Queue.Connections.
+// Queue fails the test if name is not a configured queue connection.
 func Queue(name string) Option {
 	return OptionFunc(func(t testing.TB, options *laravel.Options) {
 		t.Helper()
 
-		if _, ok := options.Config.Queue.Connections[name]; !ok {
-			t.Fatalf("laraveltest: there's no queue connection named %s in config.Queue.Connections", name)
-		}
 		cfg := *options.Config
 		cfg.Queue.Default = name
 		options.Config = &cfg

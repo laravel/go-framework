@@ -488,6 +488,10 @@ func checkCommands(packages, application []Command, builtIn []Command) ([]Comman
 			errs = append(errs, fmt.Errorf("laravel: %s has a command named %s, which is one of Laravel's: give it another name", from, name))
 		case at >= 0 && replace:
 			if !aliasesTaken() {
+				if err := checkFlags(c, from); err != nil {
+					errs = append(errs, err)
+					return
+				}
 				commands[at] = c
 			}
 		case at >= 0:

@@ -122,7 +122,11 @@ type Options struct {
 	// from resources/views on disk so template edits appear without a restart.
 	Views fs.FS
 	// ViewFuncs returns custom template functions made available to every
-	// view. The closure receives the render's context:
+	// view. The closure receives a context that carries each render's scope
+	// when the returned functions are called; read from ctx inside the
+	// returned functions rather than before returning the map, because
+	// Laravel also invokes the closure at startup with an empty context to
+	// discover function names:
 	//
 	//	ViewFuncs: func(ctx context.Context) template.FuncMap {
 	//		return template.FuncMap{"team": func() *models.Team { return shared.Team(ctx) }}

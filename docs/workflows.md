@@ -223,8 +223,10 @@ By default, Laravel keeps workflow runs in the `database` store, and switches to
 A [package](packages.md) may add a store of its own with `app.WorkflowStore` in its `Register` method, and `WORKFLOW_STORE` may then name it:
 
 ```go
-func (p *Package) Register(app *laravel.Registrar) {
+func (p *Package) Register(app *laravel.Registrar) error {
 	app.WorkflowStore("dynamodb", dynamo.NewStore("workflows"))
+
+	return nil
 }
 ```
 
