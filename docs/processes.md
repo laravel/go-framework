@@ -385,6 +385,22 @@ processes := processtest.New(client).
 
 A faked failure behaves like a real one, so `EnsureSuccessful` returns a `*process.ExitError` for the `bash import.sh` result above. Once a sequence runs out, the next run fails with `process.ErrNotFaked`, unless you give the sequence a final answer with `WhenEmpty`. When your code reads output with the `Stdout` and `Stderr` writers, `Chunks`, or `WaitUntil`, Laravel delivers faked output one line at a time.
 
+Some programs write their result to a file instead of their output, such as `convert` writing a thumbnail. A faked result doesn't create that file, so code that reads the thumbnail next fails. Write the file in an `AnswerFunc` instead. In this example, the fake writes a placeholder image to the last argument, which is where `convert` writes its output:
+
+```go
+processes := processtest.New(client).
+	Respond("convert *", processtest.AnswerFunc(func(cmd *process.Command) processtest.Answer {
+		thumbnail := cmd.Args[len(cmd.Args)-1]
+		if err := os.WriteFile(thumbnail, []byte("fake png"), 0o644); err != nil {
+			return processtest.FailedToStart(err)
+		}
+
+		return processtest.Result{}
+	}))
+```
+
+The function receives the arguments exactly as your code passed them. If your code passes a relative path, join it to `cmd.Dir` with `filepath.Join` before you write the file.
+
 <a name="faking-failures"></a>
 ### Faking failures
 
