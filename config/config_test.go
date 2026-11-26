@@ -347,14 +347,8 @@ func TestFromEnv(t *testing.T) {
 		Tracing: config.Tracing{Sampler: "parentbased_always_on", SamplerRatio: 1},
 		Cloud: config.LaravelCloud{
 			Socket: "unix:///run/cloud-events.sock",
-			// Laravel Cloud's JSON replaces only the defaults it names...
-			Exceptions: &config.CloudExceptions{
-				Stop:                       true,
-				CaptureRequestPayload:      true,
-				RedactRequestPayloadFields: []string{"_token", "password", "password_confirmation", "current_password"},
-				RedactHeaders:              []string{"X-Api-Key"},
-				RedactCommandInputFields:   []string{"token", "password", "key", "secret"},
-			},
+			// Laravel Cloud's exceptions page doesn't support Laravel Go yet,
+			// so LARAVEL_CLOUD_EXCEPTIONS leaves Exceptions nil...
 			CommandUUID: "comm-0197d1b0-7e5c-7a1f-9c43-2b6f0e8d4a11",
 		},
 	}

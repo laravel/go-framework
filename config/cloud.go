@@ -15,8 +15,8 @@ type LaravelCloud struct {
 	// to it.
 	Socket string
 	// Exceptions says how the application reports errors to Laravel
-	// Cloud's exceptions page, from the JSON in LARAVEL_CLOUD_EXCEPTIONS.
-	// Nil keeps errors off the page.
+	// Cloud's exceptions page, or nil to keep errors off the page. It's nil
+	// until the page supports Laravel Go, as [reportsExceptions] says.
 	Exceptions *CloudExceptions
 	// CommandUUID ties a command that Laravel Cloud runs, such as one from
 	// its Commands page, to its errors, from LARAVEL_CLOUD_COMMAND_UUID.
@@ -44,12 +44,21 @@ type CloudExceptions struct {
 	RedactCommandInputFields []string `json:"redact_command_input_fields"`
 }
 
+// reportsExceptions says whether the JSON in LARAVEL_CLOUD_EXCEPTIONS sets
+// [LaravelCloud.Exceptions]. Laravel Cloud's exceptions page doesn't support
+// Laravel Go yet, so reported errors reach Laravel Cloud as log lines.
+const reportsExceptions = false
+
 func cloudFromEnv(env *Env) LaravelCloud {
-	return LaravelCloud{
+	cloud := LaravelCloud{
 		Socket:      env.String("LARAVEL_CLOUD_LOG_SOCKET", "unix:///tmp/cloud-init.sock"),
-		Exceptions:  Value(env, "LARAVEL_CLOUD_EXCEPTIONS", (*CloudExceptions)(nil), parseCloudExceptions),
 		CommandUUID: env.String("LARAVEL_CLOUD_COMMAND_UUID", ""),
 	}
+	if reportsExceptions {
+		cloud.Exceptions = Value(env, "LARAVEL_CLOUD_EXCEPTIONS", (*CloudExceptions)(nil), parseCloudExceptions)
+	}
+
+	return cloud
 }
 
 // parseCloudExceptions reads Laravel Cloud's JSON, in which each setting it
