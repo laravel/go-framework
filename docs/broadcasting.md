@@ -18,6 +18,7 @@
 - [Queues and transactions](#delivery-and-transactions)
 - [Testing](#testing)
 
+
 <a name="introduction"></a>
 ## Introduction
 
@@ -453,7 +454,23 @@ err := event.Dispatch(broadcast.ToOthers(r), events.OrderShipped{
 })
 ```
 
-`ToOthers` reads the socket ID from the request's `X-Socket-ID` header and excludes only that browser tab, leaving the user's other open tabs subscribed. Inertia sends this header automatically on its requests once you configure [live props](inertia.md#live-props) with the `echo()` transport. When making requests with `fetch`, read the socket ID from Echo's `useSocketId` hook and pass it in the `X-Socket-ID` header. Outside a request, such as inside a queued job, you may exclude a specific socket directly with `broadcast.ExceptSocket(ctx, "123.456")`.
+`ToOthers` reads the socket ID from the request's `X-Socket-ID` header and excludes only that browser tab, leaving the user's other open tabs subscribed. If the request carries no socket ID, `ToOthers` does not exclude anyone.
+
+To send the socket ID on every Inertia request, tell Inertia to read it from Echo in `resources/js/app.tsx`:
+
+```js
+import { socketId } from '@inertiajs/react';
+import { configureEcho, echo } from '@laravel/echo-react';
+
+configureEcho({
+    broadcaster: 'reverb',
+    namespace: false,
+});
+
+socketId.resolveUsing(() => echo().socketId());
+```
+
+When making requests with `fetch`, read the socket ID from Echo's `useSocketId` hook and pass it in the `X-Socket-ID` header. Outside a request, such as inside a queued job, you may exclude a specific socket directly with `broadcast.ExceptSocket(ctx, "123.456")`.
 
 An event may also choose how its broadcast travels by defining these optional methods:
 

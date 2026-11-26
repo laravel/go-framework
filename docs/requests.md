@@ -201,7 +201,7 @@ func Show(r *web.Request) *web.Response {
 }
 ```
 
-If you only need to know whether the client wants JSON, use `r.WantsJSON`. It returns `true` when the type the client prefers most is JSON, such as for an API client that sends `Accept: application/json`. For example, this handler returns the posts as JSON to API clients, and as a page to everyone else:
+If you only need to know whether to answer with JSON, use `r.ExpectsJSON`. It returns `true` for every request to a route in `routes/api.go`, even when an API client such as `curl` sends no `Accept` header, and for any request whose `Accept` header prefers JSON. Laravel makes the same check when it decides whether to render an error as JSON, so use `ExpectsJSON` for a handler that you register in both `routes/web.go` and `routes/api.go`. For example, this handler returns the posts as JSON to API clients, and as a page to everyone else:
 
 ```go
 package posts
@@ -219,7 +219,7 @@ func Index(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	if r.WantsJSON() {
+	if r.ExpectsJSON() {
 		return web.JSON(posts)
 	}
 

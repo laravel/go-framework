@@ -276,7 +276,7 @@ Since every kind of response is a `*web.Response`, different branches of a handl
 func Show(r *web.Request) *web.Response {
 	report := map[string]any{"title": "Q3 Sales", "total": 1200}
 
-	if r.WantsJSON() {
+	if r.ExpectsJSON() {
 		return web.JSON(report)
 	}
 
