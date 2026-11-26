@@ -476,24 +476,39 @@ func (e *events) emit(ctx context.Context, event map[string]any) {
 	}
 	line = append(line, '\n')
 
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.conn == nil {
-		network, address := "unix", strings.TrimPrefix(e.address, "unix://")
-		if tcp, ok := strings.CutPrefix(e.address, "tcp://"); ok {
-			network, address = "tcp", tcp
-		}
-		if e.conn, err = net.DialTimeout(network, address, eventsTimeout); err != nil {
-			e.dropped(ctx, event, err)
-			return
-		}
-	}
-	_ = e.conn.SetWriteDeadline(time.Now().Add(eventsTimeout))
-	if _, err := e.conn.Write(line); err != nil {
-		_ = e.conn.Close()
-		e.conn = nil
+	if err := e.write(line); err != nil {
 		e.dropped(ctx, event, err)
 	}
+}
+
+func (e *events) write(line []byte) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	for range 2 {
+		reused := e.conn != nil
+		if e.conn == nil {
+			conn, err := cloud.Dial(e.address)
+			if err != nil {
+				return err
+			}
+			e.conn = conn
+		}
+		_ = e.conn.SetWriteDeadline(time.Now().Add(eventsTimeout))
+		if _, err := e.conn.Write(line); err != nil {
+			_ = e.conn.Close()
+			e.conn = nil
+			if !reused {
+				return err
+			}
+			// Reconnect once when a cached connection went stale.
+			continue
+		}
+
+		return nil
+	}
+
+	return nil
 }
 
 // dropped logs an event that couldn't be sent. A failed job's event is an

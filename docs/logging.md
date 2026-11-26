@@ -77,7 +77,7 @@ Each JSON line starts with the message's `time` in UTC, its lowercase `level` (`
 }
 ```
 
-On [Laravel Cloud](https://laravel.com/cloud), the `laravel-cloud-socket` channel sends these same JSON lines to Cloud's Logs page.
+On [Laravel Cloud](https://laravel.com/cloud), the `laravel-cloud-socket` channel sends these same JSON lines to Cloud's Logs page. When [tracing](tracing.md) is enabled and a span is active, JSON lines also include `trace_id` and `span_id` so you can jump between logs and traces.
 
 <a name="channels"></a>
 ### Channels

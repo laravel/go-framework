@@ -179,7 +179,12 @@ func TestTheWorkerRunsTheJobsOnAnSQSQueue(t *testing.T) {
 
 func TestLaravelCloudKeepsTheJobsThatFailForGood(t *testing.T) {
 	cfg := emulatorConfig(t, "cloud")
-	socket := filepath.Join(t.TempDir(), "events.sock")
+	dir, err := os.MkdirTemp("", "sqs-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	socket := filepath.Join(dir, "events.sock")
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
 		t.Fatal(err)
