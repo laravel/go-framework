@@ -3,6 +3,9 @@ package db_test
 import (
 	"context"
 	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -340,5 +343,69 @@ func TestCreateDatabaseCreatesAMissingDatabase(t *testing.T) {
 				t.Errorf("creating it again failed with %v, want nil", err)
 			}
 		})
+	}
+}
+
+func TestFreshOnPostgresDropsTypesRoutinesAndSequencesSoADumpLoadsAgain(t *testing.T) {
+	if os.Getenv("LARAVEL_TEST_POSTGRES_URL") == "" {
+		t.Skip("no database URL is set")
+	}
+	conn := open(t, createDatabase(t, os.Getenv("LARAVEL_TEST_POSTGRES_URL")))
+	ctx := conn.Context(t.Context())
+
+	// Raw SQL creates each object without "if not exists", so a second
+	// run fails unless Fresh dropped the first.
+	objects := db.Migration{Name: "2026_11_10_120000_create_objects", Run: func(ctx context.Context) error {
+		for _, statement := range []string{
+			"create extension if not exists citext",
+			"create type mood as enum ('happy', 'sad')",
+			"create domain positive as integer check (value > 0)",
+			"create function add_one(i positive) returns integer language sql as 'select i + 1'",
+			"create sequence tickets",
+			"create table people (id bigserial primary key, email citext not null, mood mood, age positive)",
+		} {
+			if _, err := db.From(ctx).Exec(ctx, statement); err != nil {
+				return err
+			}
+		}
+
+		return nil
+	}}
+	migrator := db.Migrator{DB: conn, Migrations: []db.Migration{objects}}
+	for range 2 {
+		if _, err := migrator.Fresh(ctx); err != nil {
+			t.Fatalf("Fresh: %v", err)
+		}
+	}
+
+	if _, err := exec.LookPath("pg_dump"); err != nil {
+		t.Skip("pg_dump isn't installed")
+	}
+	path := filepath.Join(t.TempDir(), "postgres-schema.sql")
+	if err := conn.DumpSchema(ctx, path, false); err != nil {
+		t.Fatal(err)
+	}
+	dump, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The dump squashes the migration, and loads after Fresh drops what it
+	// creates.
+	squashed := db.Migrator{DB: conn, Schema: &db.SchemaDump{Path: "postgres-schema.sql", Contents: dump}}
+	if ran, err := squashed.Fresh(ctx); err != nil || ran != 0 {
+		t.Fatalf("Fresh with the dump ran %d (%v), want 0", ran, err)
+	}
+	var got []string
+	query := `select concat_ws(' ',
+		(select count(*) from pg_type where typname in ('mood', 'positive')),
+		add_one(1), nextval('tickets'),
+		(select count(*) from migrations),
+		(select count(*) from pg_extension where extname = 'citext'))`
+	if err := conn.Select(ctx, &got, query); err != nil || len(got) != 1 || got[0] != "2 2 1 1 1" {
+		t.Errorf("after loading the dump, %s = %v (%v), want 2 2 1 1 1", query, got, err)
+	}
+	if err := db.Table("people").On(conn).Insert(ctx, db.Values{"email": "Taylor@Laravel.com", "mood": "happy", "age": 40}); err != nil {
+		t.Error(err)
 	}
 }

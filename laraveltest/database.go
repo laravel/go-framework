@@ -1,6 +1,7 @@
 package laraveltest
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -18,6 +19,7 @@ import (
 	laravel "go.laravel.com"
 	"go.laravel.com/config"
 	"go.laravel.com/db"
+	"go.laravel.com/internal/schemadump"
 	"go.laravel.com/internal/scope"
 )
 
@@ -144,6 +146,10 @@ func refresh(t testing.TB, options *laravel.Options, seeds *seeding, explicitCon
 	}
 	withPackages := *options
 	withPackages.Migrations = migrations
+	schema, err := testSchema(options)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	sqlite := strings.HasPrefix(databaseURL, "sqlite:")
 	switch {
@@ -151,9 +157,9 @@ func refresh(t testing.TB, options *laravel.Options, seeds *seeding, explicitCon
 		// An in-memory database lives as long as its pool, so the client's
 		// own pool migrates it below.
 	case given:
-		err = migrateOnce(databaseURL, &withPackages)
+		err = migrateOnce(databaseURL, &withPackages, schema)
 	default:
-		databaseURL, err = claimCopy(databaseURL, &withPackages, seeds)
+		databaseURL, err = claimCopy(databaseURL, &withPackages, schema, seeds)
 		seededOnce = true
 	}
 	if err != nil {
@@ -170,7 +176,7 @@ func refresh(t testing.TB, options *laravel.Options, seeds *seeding, explicitCon
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 	if sqlite {
-		if _, err := (db.Migrator{DB: conn, Migrations: migrations}).Migrate(migrationContext(options.Config, conn)); err != nil {
+		if _, err := (db.Migrator{DB: conn, Migrations: migrations, Schema: schema}).Migrate(migrationContext(options.Config, conn)); err != nil {
 			t.Fatalf("laraveltest: migrating the test database: %v", err)
 		}
 	}
@@ -187,6 +193,13 @@ func refresh(t testing.TB, options *laravel.Options, seeds *seeding, explicitCon
 	options.DB = tx.AsCommitted()
 
 	return seededOnce
+}
+
+// testSchema returns the schema dump of the default connection, which a
+// test database loads before the migrations that are still pending, or nil
+// when there's none.
+func testSchema(options *laravel.Options) (*db.SchemaDump, error) {
+	return schemadump.Find(options.Schema, options.Config.App.BasePath, cmp.Or(options.Config.Database.Default, "default"))
 }
 
 // testDatabaseURL returns the URL of the test database, and whether
@@ -272,7 +285,7 @@ func init() {
 
 // migrateOnce runs the pending migrations on the database at databaseURL
 // the first time a test of the binary needs it.
-func migrateOnce(databaseURL string, options *laravel.Options) error {
+func migrateOnce(databaseURL string, options *laravel.Options, schema *db.SchemaDump) error {
 	return once(databaseURL, func(s *setup) {
 		conn, err := db.Open(db.Config{URL: databaseURL}, options.Drivers...)
 		if err != nil {
@@ -280,7 +293,7 @@ func migrateOnce(databaseURL string, options *laravel.Options) error {
 			return
 		}
 		defer conn.Close()
-		s.err = migrate(migrationContext(options.Config, conn), db.Migrator{DB: conn, Migrations: options.Migrations}, databaseURL, options.Drivers)
+		s.err = migrate(migrationContext(options.Config, conn), db.Migrator{DB: conn, Migrations: options.Migrations, Schema: schema}, databaseURL, options.Drivers)
 	}).err
 }
 
@@ -323,8 +336,8 @@ const maxCopies = 64
 
 // claimCopy returns the URL of the copy of the test database at base that
 // this binary holds, claiming it the first time, and rebuilding it unless
-// this binary built it.
-func claimCopy(base string, options *laravel.Options, seeds *seeding) (string, error) {
+// this binary built it with the same schema dump.
+func claimCopy(base string, options *laravel.Options, schema *db.SchemaDump, seeds *seeding) (string, error) {
 	seeded := seeds.once.String()
 	s := once(base, func(s *setup) {
 		ctx := context.Background()
@@ -335,11 +348,16 @@ func claimCopy(base string, options *laravel.Options, seeds *seeding) (string, e
 			return
 		}
 		want.Seeders = seeded
+		if schema != nil {
+			// A dump read from disk isn't in the binary.
+			dump := sha256.Sum256(schema.Contents)
+			want.Binary += " " + hex.EncodeToString(dump[:])
+		}
 
 		var current bool
 		s.url, s.holder, current, s.err = claim(ctx, base, want, options.Drivers)
 		if s.err == nil && !current {
-			s.err = rebuild(ctx, s.url, options, seeds, want)
+			s.err = rebuild(ctx, s.url, options, schema, seeds, want)
 		}
 	})
 	if s.err == nil && s.seeded != seeded {
@@ -438,8 +456,8 @@ func hold(ctx context.Context, copyURL string, drivers []db.Driver) (*db.DB, err
 const copyLock = 0x6c61726174657374
 
 // A build records what built a copy of the test database, in the copy's
-// laraveltest_build table: the test binary's package, a hash of the binary,
-// and the seeders that seeded it.
+// laraveltest_build table: the test binary's package, a hash of the binary
+// and of the schema dump it loaded, and the seeders that seeded it.
 type build struct {
 	Package string `db:"package"`
 	Binary  string `db:"binary_sha256"`
@@ -488,17 +506,17 @@ func lastBuild(ctx context.Context, conn *db.DB) (build, error) {
 	return builds[0], nil
 }
 
-// rebuild drops every table of the copy, runs every migration and the
-// SeedOnce seeders, and then records the build, so a rebuild that fails
-// partway runs again.
-func rebuild(ctx context.Context, copyURL string, options *laravel.Options, seeds *seeding, built build) error {
+// rebuild drops every table of the copy, loads the schema dump, runs the
+// pending migrations and the SeedOnce seeders, and then records the build,
+// so a rebuild that fails partway runs again.
+func rebuild(ctx context.Context, copyURL string, options *laravel.Options, schema *db.SchemaDump, seeds *seeding, built build) error {
 	conn, err := db.Open(db.Config{URL: copyURL}, options.Drivers...)
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
 
-	if _, err := (db.Migrator{DB: conn, Migrations: options.Migrations}).Fresh(migrationContext(options.Config, conn)); err != nil {
+	if _, err := (db.Migrator{DB: conn, Migrations: options.Migrations, Schema: schema}).Fresh(migrationContext(options.Config, conn)); err != nil {
 		return err
 	}
 	if seeds.once != nil {

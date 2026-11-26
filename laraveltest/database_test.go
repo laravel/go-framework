@@ -2,16 +2,21 @@ package laraveltest_test
 
 import (
 	"bufio"
+	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net/url"
 	"os"
 	"os/exec"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/fstest"
 	"testing/synctest"
 	"time"
 
@@ -700,4 +705,90 @@ func TestRefreshDatabaseMigrationsCanReadConfigFromContext(t *testing.T) {
 	if appName == "" {
 		t.Error("migration did not receive config from ctx")
 	}
+}
+
+// dumped is the flights application with a schema dump that squashes the
+// flights migration and records a booked flight, for each dialect.
+func dumped(databaseURL string) laravel.Options {
+	options := flights(databaseURL)
+	dump := func(id string) *fstest.MapFile {
+		return &fstest.MapFile{Data: []byte("" +
+			"create table laraveltest_flights (id " + id + ", name varchar(255) not null unique, status varchar(255) null);\n" +
+			"insert into laraveltest_flights (name) values ('SFO');\n" +
+			"create table migrations (id " + id + ", migration varchar(255) not null, batch integer not null);\n" +
+			"insert into migrations (migration, batch) values ('" + migrations[0].Name + "', 1);\n")}
+	}
+	id := "integer primary key autoincrement"
+	switch scheme, _, _ := strings.Cut(cmp.Or(databaseURL, os.Getenv("DATABASE_URL")), ":"); scheme {
+	case "postgres":
+		id = "bigserial primary key"
+	case "mysql":
+		id = "bigint auto_increment primary key"
+	}
+	// The default connection has no DB_CONNECTION name, so it's default.
+	options.Schema = fstest.MapFS{"default-schema.sql": dump(id)}
+
+	return options
+}
+
+func TestRefreshDatabaseLoadsTheSchemaDumpThenMigrates(t *testing.T) {
+	client := laraveltest.New(t, dumped("sqlite::memory:"), laraveltest.RefreshDatabase)
+	client.AssertDatabaseHas("laraveltest_flights", db.Values{"name": "SFO"}).AssertDatabaseEmpty("laraveltest_events")
+	client.PostJSON("/api/flights", map[string]any{"name": "LAX"}).AssertNoContent()
+	client.AssertDatabaseCount("laraveltest_flights", 2)
+
+	servers(t, "laraveltest_dumped", func(t *testing.T, serverURL, databaseURL string) {
+		name := strings.TrimPrefix(must(url.Parse(databaseURL)).Path, "/")
+		dropCopies(t, serverURL, name)
+		t.Setenv("DATABASE_URL", databaseURL)
+
+		// This binary built the copy before the application had a dump, so
+		// the dump makes it stale.
+		copyURL := strings.Replace(databaseURL, name, name+"_test_1", 1)
+		if err := db.CreateDatabase(t.Context(), db.Config{URL: copyURL}, postgres.Driver, mysql.Driver); err != nil {
+			t.Fatal(err)
+		}
+		stale, err := db.Open(db.Config{URL: copyURL}, postgres.Driver, mysql.Driver)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = db.Migrator{DB: stale, Migrations: migrations}.Migrate(t.Context())
+		if err == nil {
+			err = stale.Schema().Create(t.Context(), "laraveltest_build", func(table *db.Blueprint) {
+				table.String("package")
+				table.String("binary_sha256")
+				table.Text("seeders")
+			})
+		}
+		if err == nil {
+			err = db.Table("laraveltest_build").On(stale).Insert(t.Context(), db.Values{"package": testPackage(), "binary_sha256": testBinary(t), "seeders": "no seeders"})
+		}
+		_ = stale.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		client := laraveltest.New(t, dumped(""), laraveltest.RefreshDatabase)
+		client.AssertDatabaseHas("laraveltest_flights", db.Values{"name": "SFO"}).AssertDatabaseEmpty("laraveltest_events")
+		client.PostJSON("/api/flights", map[string]any{"name": "LAX"}).AssertNoContent()
+		client.AssertDatabaseCount("laraveltest_flights", 2)
+	})
+}
+
+// testPackage and testBinary are what laraveltest records of this test
+// binary in a copy it builds.
+func testPackage() string {
+	info, _ := debug.ReadBuildInfo()
+
+	return info.Path
+}
+
+func testBinary(t *testing.T) string {
+	binary, err := os.ReadFile(must(os.Executable()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := sha256.Sum256(binary)
+
+	return hex.EncodeToString(hash[:])
 }

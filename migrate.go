@@ -25,6 +25,7 @@ import (
 	"go.laravel.com/config"
 	"go.laravel.com/console"
 	"go.laravel.com/db"
+	"go.laravel.com/internal/schemadump"
 	"go.laravel.com/str"
 )
 
@@ -40,9 +41,9 @@ type migrateCommand struct {
 	app *App
 
 	// fresh drops every table first, as migrate:fresh.
-	fresh            bool
-	force, seed      bool
-	database, seeder string
+	fresh                        bool
+	force, seed, schemaOnly      bool
+	database, seeder, schemaPath string
 }
 
 func (m *migrateCommand) Name() string {
@@ -66,6 +67,8 @@ func (m *migrateCommand) Flags(flags *flag.FlagSet) {
 	flags.StringVar(&m.database, "database", "", "Migrate the connection with this `name`, instead of the default database")
 	flags.BoolVar(&m.seed, "seed", false, "Run the seeders after migrating")
 	flags.StringVar(&m.seeder, "seeder", "", "Run the seeder with this `name` after migrating")
+	flags.StringVar(&m.schemaPath, "schema-path", "", "Load the schema dump at this `path`, instead of the connection's")
+	flags.BoolVar(&m.schemaOnly, "schema-only", false, "Load the schema dump without running any migrations")
 }
 
 // Run runs the pending migrations, or with --fresh, drops every table and
@@ -92,10 +95,22 @@ func (m *migrateCommand) Run(ctx context.Context, c *console.Console) error {
 		return err
 	}
 
+	dump, err := m.app.schemaDump(target, m.schemaPath)
+	if err != nil {
+		return err
+	}
 	migrator := db.Migrator{
 		DB:         target.conn,
 		Migrations: m.app.migrations,
 		Starting:   func(name string) { c.Step("Migrating `" + name + "`...") },
+		Schema:     dump,
+		Loading: func(path string) {
+			c.Info("Loading stored database schemas.")
+			c.Step("Loading `" + path + "`...")
+		},
+	}
+	if m.schemaOnly {
+		migrator.Migrations = nil
 	}
 
 	var ran int
@@ -109,6 +124,7 @@ func (m *migrateCommand) Run(ctx context.Context, c *console.Console) error {
 	switch {
 	case err != nil:
 		return err
+	case m.schemaOnly:
 	case ran == 0:
 		c.Info("No pending migrations found.")
 	case ran == 1:
@@ -138,6 +154,102 @@ func (m *migrateStatusCommand) Flags(flags *flag.FlagSet) {
 
 func (m *migrateStatusCommand) Run(ctx context.Context, c *console.Console) error {
 	return m.app.migrationStatus(ctx, c, m.database)
+}
+
+type schemaDumpCommand struct {
+	app *App
+
+	prune, withoutMigrationData bool
+	database, path              string
+}
+
+func (*schemaDumpCommand) Name() string        { return "schema:dump" }
+func (*schemaDumpCommand) Description() string { return "Dump the given database schema" }
+
+func (s *schemaDumpCommand) Flags(flags *flag.FlagSet) {
+	flags.StringVar(&s.database, "database", "", "Dump the connection with this `name`, instead of the default database")
+	flags.StringVar(&s.path, "path", "", "Write the dump to this `path`, instead of database/schema/<connection>-schema.sql")
+	flags.BoolVar(&s.prune, "prune", false, "Delete every migration file after dumping")
+	flags.BoolVar(&s.withoutMigrationData, "without-migration-data", false, "Leave out the rows of the migrations table")
+}
+
+// Run dumps the connection's schema with its database's command-line
+// client, then with --prune deletes the migrations that the dump squashes.
+func (s *schemaDumpCommand) Run(ctx context.Context, c *console.Console) error {
+	target, err := s.app.migrationTarget(s.database)
+	if err != nil {
+		return err
+	}
+	path := cmp.Or(s.path, filepath.Join(schemadump.Dir, target.connection+"-schema.sql"))
+	if err := os.MkdirAll(filepath.Dir(s.app.basePath(path)), 0o755); err != nil {
+		return err
+	}
+	if err := target.conn.DumpSchema(ctx, s.app.basePath(path), s.withoutMigrationData); err != nil {
+		return err
+	}
+
+	if !s.prune {
+		c.Success("Database schema dumped successfully.")
+
+		return nil
+	}
+	if err := s.app.pruneMigrations(); err != nil {
+		return err
+	}
+	c.Success("Database schema dumped and pruned successfully.")
+
+	return nil
+}
+
+// pruneMigrations deletes every Go file of the migrations directory except
+// migrations.go and tests, and empties its All list, so the package still
+// builds.
+func (a *App) pruneMigrations() error {
+	dir := filepath.Join(a.Config().App.BasePath, migrationsDir)
+	list := filepath.Join(dir, "migrations.go")
+	display := filepath.ToSlash(filepath.Join(migrationsDir, "migrations.go"))
+	source, err := os.ReadFile(list)
+	var emptied []byte
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
+		return err
+	default:
+		parsed, err := parser.ParseFile(token.NewFileSet(), list, source, parser.ParseComments)
+		if err != nil {
+			return fmt.Errorf("`%s` can't be read: %w", display, err)
+		}
+		all := findAll(parsed)
+		if all == nil {
+			return fmt.Errorf("`%s` has no `All` list to empty", display)
+		}
+		if emptied, err = format.Source(slices.Concat(source[:all.Lbrace-parsed.FileStart+1], source[all.Rbrace-parsed.FileStart:])); err != nil {
+			return fmt.Errorf("`%s` can't be formatted: %w", display, err)
+		}
+	}
+
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || filepath.Ext(name) != ".go" || name == "migrations.go" || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, name)); err != nil {
+			return err
+		}
+	}
+
+	if emptied == nil {
+		return nil
+	}
+
+	return os.WriteFile(list, emptied, 0o644)
 }
 
 type makeMigrationCommand struct {
@@ -173,7 +285,7 @@ type migrationTarget struct {
 	// url is the writer's URL, where a missing database is created.
 	url string
 	// connection is the connection's name: the one --database gives, the
-	// configured default, or default.
+	// configured default, or default. Its schema dump is named for it.
 	connection string
 }
 
@@ -196,6 +308,36 @@ func (a *App) migrationTarget(name string) (migrationTarget, error) {
 	}
 
 	return migrationTarget{a.connection(name), cmp.Or(connection.WriteURL, connection.URL), name}, nil
+}
+
+// schemaDump returns the schema dump that migrate loads into the target
+// when it has run no migrations: the file at path, which --schema-path
+// gives, or else the target's dump, or nil when there's none.
+func (a *App) schemaDump(target migrationTarget, path string) (*db.SchemaDump, error) {
+	if path == "" {
+		return schemadump.Find(a.schema, a.Config().App.BasePath, target.connection)
+	}
+
+	contents, err := os.ReadFile(a.basePath(path))
+	if errors.Is(err, fs.ErrNotExist) {
+		// As in Laravel Classic, migrate runs the migrations instead.
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	return &db.SchemaDump{Path: path, Contents: contents}, nil
+}
+
+// basePath resolves a path from the command line against the
+// application's base path.
+func (a *App) basePath(path string) string {
+	if filepath.IsAbs(path) {
+		return path
+	}
+
+	return filepath.Join(a.Config().App.BasePath, path)
 }
 
 // confirmInProduction asks before a command changes a production database,
@@ -276,6 +418,18 @@ func (a *App) migrationStatus(ctx context.Context, c *console.Console, database 
 	if err != nil {
 		return err
 	}
+	dump, err := schemadump.Find(a.schema, a.Config().App.BasePath, target.connection)
+	if err != nil {
+		return err
+	}
+	squashed := 0
+	if dump != nil {
+		// The dump records the migrations that it squashes, whose files
+		// schema:dump --prune deleted.
+		before := len(statuses)
+		statuses = slices.DeleteFunc(statuses, func(status db.MigrationStatus) bool { return status.Batch > 0 && !status.Registered })
+		squashed = before - len(statuses)
+	}
 
 	latest := ""
 	for _, status := range statuses {
@@ -301,10 +455,16 @@ func (a *App) migrationStatus(ctx context.Context, c *console.Console, database 
 		rows[i] = []string{status.Name, batch, c.Paint(tone, label)}
 	}
 
-	if len(rows) == 0 {
-		c.Info("No migrations found.")
-	} else {
+	if len(rows) > 0 {
 		table(c, []string{"Migration", "Batch", "Status"}, rows)
+	}
+	switch {
+	case squashed == 1:
+		c.Info("1 migration is squashed into the schema dump.")
+	case squashed > 1:
+		c.Info(strconv.Itoa(squashed) + " migrations are squashed into the schema dump.")
+	case len(rows) == 0:
+		c.Info("No migrations found.")
 	}
 
 	for _, name := range a.unlistedMigrations() {

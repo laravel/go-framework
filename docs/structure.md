@@ -33,6 +33,7 @@ As you work, a few paths appear that Git ignores: the `app` binary that `go buil
 | `package.json` | Your frontend dependencies and the npm scripts, such as `npm run dev`. |
 | `vite.config.ts` | Vite's configuration: its plugins, your frontend's entry point, and the formatting and lint rules that `npm run check` applies. |
 | `database/migrations/` | Your [migrations](migrations.md), one Go file per change. |
+| `database/schema/` | Your [schema files](migrations.md#squashing-migrations), which `schema:dump` writes when you squash your migrations. |
 | `database/seeders/` | Your [seeders](seeding.md), which fill a database with rows. |
 | `database/factories/` | Your [model factories](factories.md), which make models with fake values for your tests and seeders. |
 | `bootstrap/`, `routes/`, `handlers/`, `models/`, and more | Your application's [Go packages](#your-applications-packages). |

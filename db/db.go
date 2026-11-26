@@ -246,6 +246,9 @@ type database struct {
 	logger   *slog.Logger
 	listener Listener
 	name     string
+	// url is the writer's URL, and basePath resolves its relative SQLite
+	// path, for the command-line clients that dump and load a schema.
+	url, basePath string
 	// precision is how finely the connection keeps times, and digits is
 	// how many fractional digits of seconds that is.
 	precision           time.Duration
@@ -305,6 +308,8 @@ func Open(cfg Config, drivers ...Driver) (*DB, error) {
 				logger:              cfg.Logger,
 				listener:            cfg.Listener,
 				name:                cfg.Name,
+				url:                 cmpOr(cfg.WriteURL, cfg.URL),
+				basePath:            cfg.BasePath,
 				precision:           cmpOr(cfg.TimePrecision, time.Microsecond),
 				digits:              digits,
 				statementSavepoints: cfg.StatementSavepoints && dialect == Postgres,

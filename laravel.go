@@ -191,6 +191,14 @@ type Options struct {
 	// defined in database/migrations) that the migrate commands run alongside
 	// package migrations.
 	Migrations []db.Migration
+	// Schema holds the application's schema dumps that schema:dump writes,
+	// typically embedded from database/schema as schema.Dumps. A dump is
+	// named for its connection, such as default-schema.sql, and a .dump
+	// file takes the place of a .sql file for the same connection. migrate
+	// loads a connection's dump into a database that has run no migrations,
+	// before the migrations that are still pending. A connection without a
+	// dump in Schema reads its dump from database/schema on disk.
+	Schema fs.FS
 	// Seeders lists the application's database seeders (typically defined in
 	// database/seeders) that db:seed runs in order.
 	Seeders []Seeder
@@ -370,6 +378,7 @@ type App struct {
 	clock scope.Clock
 
 	migrations  []db.Migration
+	schema      fs.FS
 	seeders     []Seeder
 	drivers     []db.Driver
 	ownCommands []Command
@@ -595,6 +604,7 @@ func New(options Options) (*App, error) {
 		vite:      assets,
 
 		migrations:     slices.Concat(packages.migrations, options.Migrations),
+		schema:         options.Schema,
 		seeders:        seeders(packages.seeders, options.Seeders),
 		drivers:        options.Drivers,
 		viewNamespaces: namespaces,
