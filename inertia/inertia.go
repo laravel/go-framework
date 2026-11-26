@@ -59,7 +59,7 @@ type Middleware struct {
 	// [vite.Vite.ManifestHash].
 	Version func(r *web.Request) string
 	// ErrorPage is the component name used to render HTTP error responses, such
-	// as "Error". It receives an "exception" prop containing "status" and
+	// as "Error". It receives an "error" prop containing "status" and
 	// "message" alongside shared props. Requests that expect JSON and 5xx errors
 	// in debug mode bypass ErrorPage. If rendering ErrorPage itself fails,
 	// Middleware reports the error and falls back to the original response. When
@@ -217,7 +217,7 @@ func (m Middleware) errorPage(r *web.Request, res *web.Response) *web.Response {
 	page := web.HTML("").WithStatus(res.Status)
 	// One nested prop leaves shared props named status or message, such as
 	// a flashed status, as they are.
-	props := Props{"exception": map[string]any{"status": res.Status, "message": reason.Page(res.Status, web.PublicMessage(r, cause))}}
+	props := Props{"error": map[string]any{"status": res.Status, "message": reason.Page(res.Status, web.PublicMessage(r, cause))}}
 	head.ErrorPage(r, res.Status)
 	if err := render(r, page, m.ErrorPage, props); err != nil {
 		r.Report(err)

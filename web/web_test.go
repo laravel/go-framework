@@ -435,7 +435,7 @@ func TestDebugModeShowsServerErrors(t *testing.T) {
 	c := webtest.New(t, k).WithHeader("Authorization", "Bearer secret-token")
 	res := c.GetJSON("/orders/7").AssertStatus(http.StatusInternalServerError)
 
-	res.AssertJSONPath("message", "panic: boom").AssertJSONPath("exception", "*web.PanicError")
+	res.AssertJSONPath("message", "panic: boom").AssertJSONPath("error", "*web.PanicError")
 	if !strings.Contains(res.Body, "web_test.go") {
 		t.Errorf("the trace doesn't name this file:\n%s", res.Body)
 	}
@@ -451,7 +451,7 @@ func TestDebugModeShowsServerErrors(t *testing.T) {
 
 	// The page names the error's type beneath its fmt.Errorf context,
 	// and shows where the handler failed with it.
-	c.GetJSON("/orders/8").AssertJSONPath("exception", "web_test.diskFull")
+	c.GetJSON("/orders/8").AssertJSONPath("error", "web_test.diskFull")
 	c.Get("/orders/8").AssertStatus(http.StatusInternalServerError).
 		AssertSee("web_test.diskFull</h1>").
 		AssertSee("shipping order 8: the disk is full</p>").

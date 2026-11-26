@@ -530,7 +530,7 @@ func errorJSON(err error, message string, detail *errorDetail) map[string]any {
 	}
 
 	if detail != nil {
-		body["exception"] = detail.kind
+		body["error"] = detail.kind
 		if detail.stack != "" {
 			body["trace"] = strings.Split(strings.TrimSpace(detail.stack), "\n")
 		}
