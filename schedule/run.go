@@ -15,7 +15,6 @@ import (
 	"sync"
 	"time"
 
-	"go.laravel.com/internal/cloud"
 	"go.laravel.com/internal/querylog"
 	"go.laravel.com/internal/scope"
 	"go.laravel.com/internal/values"
@@ -208,11 +207,6 @@ func (r *run) attempt(ctx context.Context, task *Task) (failed bool) {
 	}
 	ctx = values.WithEntry(ctx, slog.String("task", task.name))
 	info := task.info()
-	ctx = cloud.WithTask(ctx, cloud.Task{
-		StartedAt: time.Now(), Name: info.Name, Cron: info.Expression, Timezone: info.Timezone,
-		RepeatSeconds: int(info.Repeat / time.Second), WithoutOverlapping: task.overlapFor > 0, OnOneServer: info.OnOneRunner,
-		Entry: task.run,
-	})
 	fail := func(result Result) bool {
 		r.reportFailure(ctx, result.Err)
 		r.emit(ctx, TaskFailed{Result: result})
@@ -248,21 +242,22 @@ func (r *run) attempt(ctx context.Context, task *Task) (failed bool) {
 }
 
 // reportFailure reports a task's error to the application that ctx carries,
-// which logs it, sends it to Laravel Cloud, and passes it to its
-// Errors.Report hook. A command or program that exited with a status other
-// than 0 is only logged, as is every error when ctx carries no application.
+// which logs it and passes it to its Errors.Report hook. A command or
+// program that exited with a status other than 0 is only logged, as is
+// every error when ctx carries no application.
 func (r *run) reportFailure(ctx context.Context, err error) {
+	var attrs []any
+	if panicked, isPanic := errors.AsType[*PanicError](err); isPanic {
+		attrs = append(attrs, "stack", string(panicked.Stack))
+	}
 	app, ok := scope.Find[interface {
 		ReportFailure(ctx context.Context, err error, attrs ...any)
 	}](ctx)
 	if _, exited := errors.AsType[*ExitError](err); exited || !ok {
-		r.schedule.config.Logger.ErrorContext(ctx, err.Error())
+		r.schedule.config.Logger.ErrorContext(ctx, err.Error(), attrs...)
 		return
 	}
-	if panicked, isPanic := errors.AsType[*PanicError](err); isPanic {
-		ctx = cloud.WithStack(ctx, panicked.Stack)
-	}
-	app.ReportFailure(ctx, err)
+	app.ReportFailure(ctx, err, attrs...)
 }
 
 // admit checks the task's constraints and takes its locks. release

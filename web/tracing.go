@@ -1,8 +1,6 @@
 package web
 
 import (
-	"context"
-	"log/slog"
 	"net/http"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -45,18 +43,4 @@ func endSpan(span trace.Span, r *Request, status int) {
 		span.SetStatus(codes.Error, http.StatusText(status))
 	}
 	span.End()
-}
-
-// addEvent records a log record as an event of ctx's span.
-func addEvent(ctx context.Context, record slog.Record) {
-	span := trace.SpanFromContext(ctx)
-	if !span.IsRecording() {
-		return
-	}
-	attrs := []attribute.KeyValue{attribute.String("level", record.Level.String())}
-	record.Attrs(func(attr slog.Attr) bool {
-		attrs = append(attrs, attribute.String(attr.Key, attr.Value.Resolve().String()))
-		return true
-	})
-	span.AddEvent(record.Message, trace.WithTimestamp(record.Time), trace.WithAttributes(attrs...))
 }

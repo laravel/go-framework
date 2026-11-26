@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -407,4 +408,88 @@ func TestAnApplicationWithoutAnExporterStartsNoSpans(t *testing.T) {
 	if inside.IsValid() || own.IsValid() {
 		t.Errorf("the request's context holds span %v and tracing.Start returned %v, want no spans", inside, own)
 	}
+}
+
+func TestJSONChannelsRecordSpanEventsOnce(t *testing.T) {
+	t.Run("json only", func(t *testing.T) {
+		cfg := laraveltest.Config()
+		cfg.App.BasePath = t.TempDir()
+		cfg.Log.Channels = []config.LogChannel{{Name: "daily", Level: slog.LevelInfo, Format: "json"}}
+
+		var logger *slog.Logger
+		options := laravel.Options{
+			Config: cfg,
+			LogHandler: func(next slog.Handler, _ *config.Env) (slog.Handler, error) {
+				logger = slog.New(next)
+				return next, nil
+			},
+			Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
+				route.Get("/orders", func(r *web.Request) *web.Response {
+					logger.InfoContext(r, "order placed", "order", 42)
+					return web.NoContent()
+				})
+			}},
+		}
+		exporter := traced(&options)
+		app, err := laravel.New(options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = app.Close() }()
+
+		app.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "http://localhost/orders", nil))
+
+		request := spanNamed(t, exporter.GetSpans(), "GET /orders")
+		var count int
+		for _, event := range request.Events {
+			if event.Name == "order placed" {
+				count++
+			}
+		}
+		if count != 1 {
+			t.Errorf("got %d 'order placed' span events, want 1 (events: %v)", count, request.Events)
+		}
+	})
+
+	t.Run("mixed text and json channels", func(t *testing.T) {
+		cfg := laraveltest.Config()
+		cfg.App.BasePath = t.TempDir()
+		cfg.Log.Channels = []config.LogChannel{
+			{Name: "stderr", Level: slog.LevelError, Format: "text"},
+			{Name: "daily", Level: slog.LevelInfo, Format: "json"},
+		}
+
+		var logger *slog.Logger
+		options := laravel.Options{
+			Config: cfg,
+			LogHandler: func(next slog.Handler, _ *config.Env) (slog.Handler, error) {
+				logger = slog.New(next)
+				return next, nil
+			},
+			Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
+				route.Get("/orders", func(r *web.Request) *web.Response {
+					logger.InfoContext(r, "order placed", "order", 42)
+					logger.ErrorContext(r, "payment failed", "code", "declined")
+					return web.NoContent()
+				})
+			}},
+		}
+		exporter := traced(&options)
+		app, err := laravel.New(options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = app.Close() }()
+
+		app.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "http://localhost/orders", nil))
+
+		request := spanNamed(t, exporter.GetSpans(), "GET /orders")
+		counts := map[string]int{}
+		for _, event := range request.Events {
+			counts[event.Name]++
+		}
+		if counts["order placed"] != 1 || counts["payment failed"] != 1 {
+			t.Errorf("span event counts = %v, want 1 each for order placed and payment failed", counts)
+		}
+	})
 }

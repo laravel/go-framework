@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"io"
 	"io/fs"
 	"log/slog"
 	"maps"
@@ -320,8 +321,9 @@ type App struct {
 	viewNamespaces map[string]fs.FS
 
 	stop func()
-	// logs are the daily log channel's files, or nil.
-	logs *dailyFiles
+	// logs are the channel outputs that Close closes (the daily log files and
+	// Laravel Cloud's log writer), or nil for a custom Options.Logger.
+	logs io.Closer
 
 	ticks    []Tick
 	schedule *schedule.Schedule
@@ -344,7 +346,7 @@ func New(options Options) (*App, error) {
 	cfg, env, packages, prepareErr := prepare(options, root)
 
 	logger := options.Logger
-	var logs *dailyFiles
+	var logs io.Closer
 	var loggerErr error
 	if logger == nil {
 		logger, logs, loggerErr = newLogger(cfg)
@@ -475,6 +477,9 @@ func New(options Options) (*App, error) {
 			_ = other.Close()
 		}
 		_ = redisConnections.Close()
+		if logs != nil {
+			_ = logs.Close()
+		}
 		return nil, err
 	}
 
@@ -581,9 +586,10 @@ func (a *App) Context(ctx context.Context) context.Context {
 	return a.kernel.Context(ctx)
 }
 
-// Close flushes pending trace spans (up to five seconds) and closes the
-// application's database pools, Redis clients, queue connections, and daily
-// log files. It returns any errors joined with [errors.Join].
+// Close flushes pending trace spans (up to five seconds), waits up to five
+// seconds for buffered Laravel Cloud log lines, and closes the application's
+// database pools, Redis clients, queue connections, and daily log files. It
+// returns any errors joined with [errors.Join].
 func (a *App) Close() error {
 	errs := []error{a.shutDownTracing(), a.kernel.DB.Close(), a.kernel.Queue.Close(), a.kernel.Redis.Close()}
 	for _, conn := range a.kernel.Connections {

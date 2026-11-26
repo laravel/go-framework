@@ -1,9 +1,10 @@
-// Package cloud sends Laravel Cloud the application's log lines, errors,
-// and events over Cloud's socket, as Laravel Classic does, and carries the
-// work an error happened in through its context.
+// Package cloud sends Laravel Cloud the application's log lines and events
+// over Cloud's socket, and carries a request's Cloud-Request-ID through its
+// context.
 package cloud
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -36,13 +37,17 @@ type Socket struct {
 // sockets holds the process's Socket for each address.
 var sockets sync.Map
 
-// SocketAt returns the process's socket at address. The log channel and
-// the error reports share it, so the process holds one connection, and an
-// unreachable socket is reported on standard error once.
+// SocketAt returns the process's socket at address, so the process holds one
+// connection and reports an unreachable socket on standard error once.
 func SocketAt(address string) *Socket {
 	socket, _ := sockets.LoadOrStore(address, &Socket{address: address})
 
 	return socket.(*Socket)
+}
+
+// Address returns the socket address s writes to.
+func (s *Socket) Address() string {
+	return s.address
 }
 
 // Send writes line, which ends with a newline. The error says why the line
@@ -91,4 +96,18 @@ func Dial(address string) (net.Conn, error) {
 	}
 
 	return net.DialTimeout(network, path, timeout)
+}
+
+// ErrorType returns the name of err's type, such as *db.QueryError, looking
+// through the wrapping that fmt.Errorf adds, which every error would otherwise
+// share.
+func ErrorType(err error) string {
+	for {
+		name := fmt.Sprintf("%T", err)
+		next := errors.Unwrap(err)
+		if name != "*fmt.wrapError" || next == nil {
+			return name
+		}
+		err = next
+	}
 }

@@ -75,7 +75,7 @@ func (h Handler) Through(middleware ...Middleware) Handler {
 func (h Handler) Respond(r *Request) (res *Response) {
 	defer func() {
 		if value := recover(); value != nil {
-			res = r.state.kernel.renderError(r, recovered(value), nil)
+			res = r.state.kernel.renderError(r, recovered(value), 0)
 		}
 	}()
 
@@ -84,7 +84,7 @@ func (h Handler) Respond(r *Request) (res *Response) {
 		res = NoContent()
 	}
 	if err := res.finish(r); err != nil {
-		rendered := r.state.kernel.renderError(r, err, res.callers)
+		rendered := r.state.kernel.renderError(r, err, res.caller)
 		if res.err != nil {
 			// The headers and cookies chained onto a Fail response, such
 			// as a Retry-After, belong on the error's response.

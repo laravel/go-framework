@@ -34,10 +34,8 @@ import (
 	"go.laravel.com/hash"
 	"go.laravel.com/head"
 	"go.laravel.com/httpclient"
-	"go.laravel.com/internal/authguard"
 	"go.laravel.com/internal/cloud"
 	"go.laravel.com/internal/scope"
-	"go.laravel.com/internal/values"
 	"go.laravel.com/lottery"
 	"go.laravel.com/mail"
 	"go.laravel.com/notification"
@@ -165,8 +163,6 @@ type Kernel struct {
 	generator    *urls.Generator
 	assets       *vite.Vite
 	storageErr   error
-	// cloud sends reported errors to Laravel Cloud, or is nil.
-	cloud *cloud.Reporter
 }
 
 func (k *Kernel) config() *config.Config {
@@ -372,7 +368,7 @@ func (a application) Logger() *slog.Logger {
 // outside a request, such as a job or a command.
 func (a application) Report(ctx context.Context, err error) {
 	if isFault(err) {
-		a.k.report(ctx, err, true, nil)
+		a.k.report(ctx, err, 0)
 	}
 }
 
@@ -381,7 +377,7 @@ func (a application) Report(ctx context.Context, err error) {
 // one the application reported itself.
 func (a application) ReportFailure(ctx context.Context, err error, attrs ...any) {
 	if isFault(err) {
-		a.k.report(ctx, err, false, nil, attrs...)
+		a.k.report(ctx, err, 0, attrs...)
 	}
 }
 
@@ -393,47 +389,15 @@ func (a requestApplication) Background(ctx context.Context, work func(ctx contex
 // context but not the request.
 func (a requestApplication) Report(ctx context.Context, err error) {
 	if isFault(err) {
-		a.k.report(a.request.WithContext(ctx), err, true, nil)
+		a.k.report(a.request.WithContext(ctx), err, 0)
 	}
-}
-
-// CloudContext returns ctx carrying what Laravel Cloud ties the errors of
-// the jobs it dispatches to, as hidden values: the trace ID of the command
-// that dispatched them, unless ctx carries one already, and the logged-in
-// user.
-func (a application) CloudContext(ctx context.Context) context.Context {
-	cfg := a.k.config()
-
-	return cloudContext(ctx, cfg, cloud.CommandTraceID(cfg.Cloud.CommandUUID))
-}
-
-// CloudContext returns ctx as application.CloudContext does, with the
-// request's Cloud-Request-ID as the trace ID.
-func (a requestApplication) CloudContext(ctx context.Context) context.Context {
-	return cloudContext(ctx, a.k.config(), cloud.RequestID(ctx))
-}
-
-func cloudContext(ctx context.Context, cfg *config.Config, traceID string) context.Context {
-	if cfg.Cloud.Exceptions == nil {
-		return ctx
-	}
-	if _, ok := values.Hidden[string](ctx, cloud.TraceID); !ok && traceID != "" {
-		ctx = values.WithHidden(ctx, cloud.TraceID, traceID)
-	}
-	if guard := authguard.Find(ctx); guard != nil {
-		if id := guard.UserID(); id != "" {
-			ctx = values.WithHidden(ctx, cloud.UserID, id)
-		}
-	}
-
-	return ctx
 }
 
 // ReportFailure reports err as application.ReportFailure does, during the
 // request.
 func (a requestApplication) ReportFailure(ctx context.Context, err error, attrs ...any) {
 	if isFault(err) {
-		a.k.report(a.request.WithContext(ctx), err, false, nil, attrs...)
+		a.k.report(a.request.WithContext(ctx), err, 0, attrs...)
 	}
 }
 
@@ -450,7 +414,6 @@ func (k *Kernel) init() {
 		if k.Config == nil {
 			k.Config = config.Default()
 		}
-		k.cloud = cloud.NewReporter(k.Config)
 		if k.Cache == nil {
 			k.Cache = cache.New(cache.NewMemoryStore(), "")
 		}
@@ -571,12 +534,12 @@ func (k *Kernel) ServeHTTP(w http.ResponseWriter, hr *http.Request) {
 	case k.isReloadStream(r):
 		res, level = k.reloadStream(r), slog.LevelDebug
 	case k.Handler == nil:
-		res = k.renderError(r, &Error{Status: http.StatusNotFound}, nil)
+		res = k.renderError(r, &Error{Status: http.StatusNotFound}, 0)
 	default:
 		res = k.Handler.Respond(r)
 	}
 	if err := r.ensureBrowsersKeep(res.cookies); err != nil {
-		res = k.renderError(r, err, nil)
+		res = k.renderError(r, err, 0)
 	}
 
 	if res.Header.Get(RequestIDHeader) == "" {
@@ -662,14 +625,13 @@ func (k *Kernel) request(hr *http.Request) *Request {
 	}
 
 	st := &state{
-		kernel:   k,
-		received: time.Now(),
-		id:       id,
-		ip:       ip,
-		secure:   secure,
-		cookies:  cookies,
-		cancel:   cancel,
-		cleanup:  &cleanup{},
+		kernel:  k,
+		id:      id,
+		ip:      ip,
+		secure:  secure,
+		cookies: cookies,
+		cancel:  cancel,
+		cleanup: &cleanup{},
 
 		limits: &Limits{
 			Body:    2 << 20,

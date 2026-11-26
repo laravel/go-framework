@@ -94,15 +94,9 @@ func newPayload(ctx context.Context, job encoded) *payload {
 }
 
 // carry records what ctx carries into the job: the trace context of its
-// span, and its log values, with what Laravel Cloud ties the job's errors
-// to when the application reports errors to it.
+// span and its log values.
 func (p *payload) carry(ctx context.Context) error {
 	p.Trace = telemetry.Carrier(ctx)
-	if app, ok := scope.Find[interface {
-		CloudContext(ctx context.Context) context.Context
-	}](ctx); ok {
-		ctx = app.CloudContext(ctx)
-	}
 
 	var err error
 	p.Context, p.HiddenContext, err = values.Encode(ctx)

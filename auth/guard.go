@@ -248,12 +248,6 @@ func (g *guard[U]) set(user *U) {
 	g.user = user
 }
 
-// UserID returns the logged-in user's ID as text, or "" for a guest, for
-// the errors that Laravel Cloud receives.
-func (g *guard[U]) UserID() string {
-	return g.userID()
-}
-
 // userID returns the logged-in user's ID as text, or "" for a guest.
 func (g *guard[U]) userID() string {
 	g.mu.Lock()

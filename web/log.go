@@ -5,6 +5,8 @@ import (
 	"log/slog"
 	"slices"
 
+	"go.laravel.com/internal/cloud"
+	"go.laravel.com/internal/telemetry"
 	"go.laravel.com/internal/values"
 )
 
@@ -32,7 +34,7 @@ type logHandler struct {
 }
 
 func (h logHandler) Handle(ctx context.Context, record slog.Record) error {
-	addEvent(ctx, record)
+	telemetry.AddLogEvent(ctx, record)
 	attrs := contextAttrs(ctx)
 	switch {
 	case len(attrs) == 0:
@@ -53,11 +55,15 @@ func (h logHandler) Handle(ctx context.Context, record slog.Record) error {
 }
 
 // contextAttrs returns the attributes that ctx adds to each record: the
-// request's ID, the attributes of the work it runs for, and its values.
+// request's ID, Laravel Cloud's Cloud-Request-ID when present, the attributes
+// of the work it runs for, and its values.
 func contextAttrs(ctx context.Context) []slog.Attr {
 	var attrs []slog.Attr
 	if id := RequestID(ctx); id != "" {
 		attrs = append(attrs, slog.String("request_id", id))
+	}
+	if id := cloud.RequestID(ctx); id != "" {
+		attrs = append(attrs, slog.String("cloud_request_id", id))
 	}
 
 	return slices.Concat(attrs, values.Entry(ctx), values.Logged(ctx))

@@ -214,10 +214,15 @@ func (j *cloudJob) Fail(ctx context.Context, err error) (bool, error) {
 		Job string `json:"job"`
 	}
 	_ = json.Unmarshal(j.Payload(), &stored)
-	preview := err.Error()
+	// A Go error doesn't record where it was created, so the preview names
+	// only its type and message, and the description adds a panic's stack.
+	preview := cloud.ErrorType(err) + ": " + err.Error()
 	described := preview
 	for cause := errors.Unwrap(err); cause != nil; cause = errors.Unwrap(cause) {
 		described += "\nCaused by: " + cause.Error()
+	}
+	if panicked, ok := errors.AsType[*queue.PanicError](err); ok {
+		described += "\nStack trace:\n" + string(panicked.Stack)
 	}
 	event := map[string]any{
 		"_cloud_event":      "failed_job",
@@ -229,10 +234,6 @@ func (j *cloudJob) Fail(ctx context.Context, err error) (bool, error) {
 		"exception_preview": truncate(preview, 1001),
 		"job_name":          stored.Job,
 		"exception":         described,
-	}
-	// The failure's report on Laravel Cloud's exceptions page has this ID...
-	if id := cloud.ReportID(ctx); id != "" {
-		event["exception_id"] = id
 	}
 	j.driver.events.emit(ctx, event)
 	j.finished(ctx, "failed", failedAt)

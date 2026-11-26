@@ -44,8 +44,7 @@ type LogChannel struct {
 	Level slog.Leveler
 	// Format sets the output format (text or json) for this channel, read from
 	// LOG_<NAME>_FORMAT, such as LOG_DAILY_FORMAT. When empty, the channel uses
-	// [Log.Format]. The laravel-cloud-socket channel always writes Laravel
-	// Cloud's JSON format.
+	// [Log.Format]. The laravel-cloud-socket channel always writes JSON lines.
 	Format string
 }
 

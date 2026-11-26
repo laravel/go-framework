@@ -3,8 +3,12 @@ package laravel
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json/v2"
+	"errors"
+	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -17,9 +21,14 @@ import (
 	"time"
 
 	"go.laravel.com/config"
+	"go.laravel.com/console"
+	"go.laravel.com/db"
+	"go.laravel.com/db/sqlite"
 	"go.laravel.com/internal/terminal"
 	"go.laravel.com/log"
+	"go.laravel.com/queue"
 	"go.laravel.com/routing"
+	"go.laravel.com/schedule"
 	"go.laravel.com/web"
 )
 
@@ -106,7 +115,7 @@ func TestDailyChannelWritesTodaysFileAtItsOwnLevelAndKeepsTheNewestDays(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if lines := strings.Split(strings.TrimSpace(string(written)), "\n"); len(lines) != 1 || !strings.Contains(lines[0], `"level":"WARN","msg":"the cache is cold","store":"memory"`) {
+	if lines := strings.Split(strings.TrimSpace(string(written)), "\n"); len(lines) != 1 || !strings.Contains(lines[0], `"level":"warning","message":"the cache is cold","store":"memory"`) {
 		t.Errorf("today's file holds %q, want only the warning, as JSON", written)
 	}
 }
@@ -162,7 +171,7 @@ func TestPackageLogLevelsFilterByCallerPackage(t *testing.T) {
 	}
 }
 
-func TestLaravelCloudSocketChannelWritesMonologLinesWithTheContextsValuesApart(t *testing.T) {
+func TestLaravelCloudSocketChannelWritesJSONLinesWithContextGrouped(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -174,6 +183,7 @@ func TestLaravelCloudSocketChannelWritesMonologLinesWithTheContextsValuesApart(t
 		if err != nil {
 			return
 		}
+		defer conn.Close()
 		lines := bufio.NewScanner(conn)
 		for lines.Scan() {
 			var line map[string]any
@@ -185,7 +195,6 @@ func TestLaravelCloudSocketChannelWritesMonologLinesWithTheContextsValuesApart(t
 
 	t.Chdir(t.TempDir())
 	cfg := config.Default()
-	cfg.Log.Format = "json"
 	cfg.Log.Channels = []config.LogChannel{{Name: "laravel-cloud-socket"}}
 	cfg.Cloud.Socket = "tcp://" + listener.Addr().String()
 	var app *App
@@ -193,7 +202,9 @@ func TestLaravelCloudSocketChannelWritesMonologLinesWithTheContextsValuesApart(t
 		Config: cfg,
 		Routes: Routes{API: func(route *routing.Router, _ *config.Config) {
 			route.Get("/orders/{order}", func(r *web.Request) *web.Response {
-				app.kernel.Logger.With("shipment", "ups").InfoContext(log.With(r, "tenant", "acme"), "order shipped", slog.Group("order", "id", 42))
+				ctx := log.With(r, "tenant", "acme")
+				app.kernel.Logger.With("shipment", "ups").InfoContext(ctx, "order shipped", slog.Group("order", "id", 42))
+				app.kernel.Logger.WithGroup("billing").WarnContext(ctx, "card retry", "msg", "keep", "level", 2)
 
 				return web.NoContent()
 			})
@@ -202,27 +213,275 @@ func TestLaravelCloudSocketChannelWritesMonologLinesWithTheContextsValuesApart(t
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer func() { _ = app.Close() }()
 
 	request := httptest.NewRequest(http.MethodGet, "http://localhost/api/orders/42", nil)
 	request.Header.Set("Cloud-Request-ID", "11111111-2222-3333-4444-555555555555")
 	app.ServeHTTP(httptest.NewRecorder(), request)
 
-	var line map[string]any
-	select {
-	case line = <-received:
-	case <-time.After(5 * time.Second):
-		t.Fatal("Laravel Cloud's socket received no line")
+	readLine := func() map[string]any {
+		t.Helper()
+		select {
+		case line := <-received:
+			return line
+		case <-time.After(5 * time.Second):
+			t.Fatal("Laravel Cloud's socket received no line")
+			return nil
+		}
 	}
-	extra, _ := line["extra"].(map[string]any)
-	if id, _ := extra["request_id"].(string); id == "" {
-		t.Errorf("the line's extra is %v, want the request's ID", extra)
+
+	first := readLine()
+	if id, _ := first["request_id"].(string); id == "" {
+		t.Errorf("first line is %v, want request_id", first)
 	}
-	delete(extra, "request_id")
-	delete(line, "datetime")
-	got, _ := json.Marshal(line, json.Deterministic(true))
-	want := `{"channel":"production","cloud_request_id":"11111111-2222-3333-4444-555555555555",` +
-		`"context":{"order":{"id":42},"shipment":"ups"},"extra":{"tenant":"acme"},"level":200,"level_name":"INFO","message":"order shipped"}`
+	delete(first, "request_id")
+	if at, err := time.Parse(time.RFC3339Nano, first["time"].(string)); err != nil || at.Location() != time.UTC {
+		t.Errorf("first line's time is %v, want RFC 3339 in UTC", first["time"])
+	}
+	delete(first, "time")
+	got, _ := json.Marshal(first, json.Deterministic(true))
+	want := `{"cloud_request_id":"11111111-2222-3333-4444-555555555555","context":{"tenant":"acme"},` +
+		`"level":"info","message":"order shipped","order":{"id":42},"shipment":"ups"}`
 	if string(got) != want {
 		t.Errorf("the socket received\n%s\nwant\n%s", got, want)
+	}
+
+	second := readLine()
+	delete(second, "request_id")
+	delete(second, "time")
+	got, _ = json.Marshal(second, json.Deterministic(true))
+	want = `{"billing":{"level":2,"msg":"keep"},"cloud_request_id":"11111111-2222-3333-4444-555555555555",` +
+		`"context":{"tenant":"acme"},"level":"warning","message":"card retry"}`
+	if string(got) != want {
+		t.Errorf("the grouped line was\n%s\nwant\n%s", got, want)
+	}
+}
+
+type panickingJob struct{}
+
+func (panickingJob) JobOptions() queue.Options { return queue.Options{Tries: 1} }
+func (panickingJob) Handle(context.Context) error {
+	panic("job exploded")
+}
+
+func TestJSONLogLinesRecordReportedErrorsPanicsAndEdgeValues(t *testing.T) {
+	t.Chdir(t.TempDir())
+	base := t.TempDir()
+	dbURL := "sqlite://" + filepath.Join(base, "database.sqlite")
+	cfg := config.Default()
+	cfg.App.BasePath = base
+	cfg.Database.URL = dbURL
+	cfg.Queue.Default = "database"
+	cfg.Queue.Failed.Discard = true
+	cfg.Log.Channels = []config.LogChannel{{Name: "daily", Level: slog.LevelInfo, Format: "json"}}
+
+	identify := web.MiddlewareFunc(func(r *web.Request, next web.Next) *web.Response {
+		return next(r.WithContext(log.With(r, "tenant", "acme")))
+	})
+	app, err := New(Options{
+		Config:  cfg,
+		Drivers: []db.Driver{sqlite.Driver},
+		Jobs:    []any{panickingJob{}},
+		Routes: Routes{API: func(route *routing.Router, _ *config.Config) {
+			route.Middleware(identify).Post("/orders", func(r *web.Request) *web.Response {
+				return web.Fail(errors.New("charge declined"))
+			})
+			route.Get("/panic", func(r *web.Request) *web.Response {
+				panic("handler exploded")
+			})
+		}},
+		Schedule: func(_ context.Context, s *schedule.Schedule) {
+			s.Call("nightly-sync", func(context.Context) error {
+				panic("task exploded")
+			})
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.kernel.DB.Exec(context.Background(), `create table jobs (
+		id integer primary key autoincrement,
+		queue text not null,
+		payload text not null,
+		attempts integer not null default 0,
+		reserved_at integer,
+		available_at integer not null,
+		created_at integer not null
+	)`); err != nil {
+		t.Fatal(err)
+	}
+
+	// HTTP error with Cloud-Request-ID and log.With context.
+	req := httptest.NewRequest(http.MethodPost, "http://localhost/api/orders", nil)
+	req.Header.Set("Cloud-Request-ID", "22222222-3333-4444-5555-666666666666")
+	app.ServeHTTP(httptest.NewRecorder(), req)
+
+	// HTTP panic.
+	app.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "http://localhost/api/panic", nil))
+
+	// Panicking queued job with carried log.With context.
+	if _, err := queue.Dispatch(log.With(app.Context(context.Background()), "tenant", "globex"), panickingJob{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Call(context.Background(), console.New(nil, io.Discard, io.Discard), "queue:work", "--stop-when-empty"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Panicking scheduled task.
+	_, _ = app.schedule.Run(app.Context(context.Background()), nil)
+
+	// Non-finite floats and typed-nil error must not drop the line or panic.
+	var typedNilErr *net.OpError
+	app.kernel.Logger.Info("edge values", "nan", math.NaN(), "inf", math.Inf(1), "err", typedNilErr)
+
+	if err := app.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	today := filepath.Join(base, "storage", "logs", "laravel-"+time.Now().Format(time.DateOnly)+".log")
+	written, err := os.ReadFile(today)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	byMessage := map[string]map[string]any{}
+	for raw := range strings.Lines(string(written)) {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		var entry map[string]any
+		if err := json.Unmarshal([]byte(raw), &entry); err != nil {
+			t.Fatalf("invalid JSON line %q: %v", raw, err)
+		}
+		msg, _ := entry["message"].(string)
+		byMessage[msg] = entry
+	}
+
+	httpErr := byMessage["charge declined"]
+	if httpErr == nil {
+		t.Fatalf("missing HTTP error log in:\n%s", written)
+	}
+	if httpErr["level"] != "error" || httpErr["method"] != "POST" || httpErr["path"] != "/api/orders" ||
+		httpErr["cloud_request_id"] != "22222222-3333-4444-5555-666666666666" ||
+		!strings.Contains(httpErr["location"].(string), "log_test.go:") {
+		t.Errorf("HTTP error line = %v", httpErr)
+	}
+	if ctxMap, _ := httpErr["context"].(map[string]any); ctxMap["tenant"] != "acme" {
+		t.Errorf("HTTP error context = %v, want tenant=acme", httpErr["context"])
+	}
+
+	httpPanic := byMessage["panic: handler exploded"]
+	if httpPanic == nil || !strings.Contains(httpPanic["stack"].(string), "goroutine") {
+		t.Errorf("HTTP panic line = %v, want stack", httpPanic)
+	}
+
+	jobPanic := byMessage["queue: the job panicked: job exploded"]
+	if jobPanic == nil {
+		t.Fatalf("missing panicked job log in:\n%s", written)
+	}
+	if !strings.Contains(jobPanic["stack"].(string), "goroutine") || jobPanic["attempt"] != float64(1) ||
+		!strings.HasSuffix(jobPanic["job"].(string), "panickingJob") || jobPanic["job_id"] == "" {
+		t.Errorf("panicked job line = %v", jobPanic)
+	}
+	if ctxMap, _ := jobPanic["context"].(map[string]any); ctxMap["tenant"] != "globex" {
+		t.Errorf("panicked job context = %v, want tenant=globex", jobPanic["context"])
+	}
+
+	taskPanic := byMessage["panic: task exploded"]
+	if taskPanic == nil || taskPanic["task"] != "nightly-sync" || !strings.Contains(taskPanic["stack"].(string), "goroutine") {
+		t.Errorf("panicked task line = %v, want task and stack", taskPanic)
+	}
+
+	edge := byMessage["edge values"]
+	if edge == nil || !strings.Contains(edge["nan"].(string), "NaN") || !strings.Contains(edge["inf"].(string), "+Inf") || edge["err"] != "<nil>" {
+		t.Errorf("edge values line = %v, want NaN, +Inf, and <nil>", edge)
+	}
+}
+
+func TestLaravelCloudSocketChannelNeverHoldsUpTheCodeThatLogs(t *testing.T) {
+	// A socket that accepts the connection but never reads fills up, and each
+	// write to it then waits for its deadline.
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		if conn, err := listener.Accept(); err == nil {
+			accepted <- conn
+		}
+	}()
+	cfg := config.Default()
+	cfg.Log.Channels = []config.LogChannel{{Name: "laravel-cloud-socket"}}
+	cfg.Cloud.Socket = "tcp://" + listener.Addr().String()
+	logger, closer, err := newLogger(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	line := strings.Repeat("x", 64<<10)
+	started := time.Now()
+	for range 256 {
+		logger.Info(line)
+	}
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Errorf("logging 256 lines took %s while Laravel Cloud's socket stalled, want under a second", elapsed)
+	}
+
+	// Closing the stalled peer lets the background writer drain and exit cleanly.
+	select {
+	case conn := <-accepted:
+		_ = conn.Close()
+	case <-time.After(time.Second):
+	}
+	_ = listener.Close()
+	_ = closer.Close()
+}
+
+func TestCloudWriterFlushesBeforeCloseAndExitsCleanly(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+
+	received := make(chan string, 16)
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		lines := bufio.NewScanner(conn)
+		for lines.Scan() {
+			received <- lines.Text()
+		}
+	}()
+
+	writer := newCloudWriter("tcp://" + listener.Addr().String())
+	logger := slog.New(newJSONHandler(writer, slog.LevelInfo))
+	for i := range 5 {
+		logger.Info("queued line", "n", i)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Background goroutine must have exited and late writes must not panic.
+	select {
+	case <-writer.done:
+	default:
+		t.Fatal("cloudWriter goroutine is still running after Close")
+	}
+	logger.Info("after close")
+
+	for i := range 5 {
+		select {
+		case <-received:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("socket received only %d lines before timeout, want 5", i)
+		}
 	}
 }
