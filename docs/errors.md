@@ -509,7 +509,7 @@ Laravel also leaves out these fields when you flash input yourself with `WithInp
 <a name="errors-from-packages"></a>
 ### Errors from packages
 
-Packages configure their own errors by passing a `web.Errors` to `app.Errors` in their service provider's `Register` method. Your application's `Errors` option applies after every package's, so your `Render` runs before a package's, and your `Respond` sees the response last. To learn more about registering errors in a package, check out the package development guide's section on [errors](packages.md#errors).
+Packages configure their own errors by passing a `web.Errors` to `app.Errors` in their package's `Register` method. Your application's `Errors` option applies after every package's, so your `Render` runs before a package's, and your `Respond` sees the response last. To learn more about registering errors in a package, check out the package development guide's section on [errors](packages.md#errors).
 
 <a name="inspecting-errors"></a>
 ### Inspecting errors

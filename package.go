@@ -56,15 +56,15 @@ type Registrar struct {
 	env *config.Env
 	cfg *config.Config
 
-	web, api   []func(route *routing.Router, cfg *config.Config)
-	middleware []func(m *Middleware)
-	migrations []db.Migration
-	seeders    []Seeder
-	assets     map[string]fs.FS
-	views      map[string]fs.FS
-	commands   []Command
-	channels   []func(channel *routing.Channels)
-	features   []feature.Definition
+	web, api, bare []func(route *routing.Router, cfg *config.Config)
+	middleware     []func(m *Middleware)
+	migrations     []db.Migration
+	seeders        []Seeder
+	assets         map[string]fs.FS
+	views          map[string]fs.FS
+	commands       []Command
+	channels       []func(channel *routing.Channels)
+	features       []feature.Definition
 
 	listeners        []Listener
 	mailers          map[string]mail.Transport
@@ -107,20 +107,35 @@ func (r *Registrar) Config() *config.Config {
 // Web registers browser routes alongside [Routes.Web], running with the web
 // middleware stack.
 func (r *Registrar) Web(routes func(route *routing.Router, cfg *config.Config)) {
-	r.web = append(r.web, routes)
+	if routes != nil {
+		r.web = append(r.web, routes)
+	}
 }
 
 // API registers stateless routes under [Routes.APIPrefix] alongside
 // [Routes.API], running with the API middleware stack.
 func (r *Registrar) API(routes func(route *routing.Router, cfg *config.Config)) {
-	r.api = append(r.api, routes)
+	if routes != nil {
+		r.api = append(r.api, routes)
+	}
+}
+
+// Bare registers routes with no URL prefix and without the web or API
+// middleware stacks alongside [Routes.Bare], such as webhooks that do not use
+// sessions or CSRF tokens.
+func (r *Registrar) Bare(routes func(route *routing.Router, cfg *config.Config)) {
+	if routes != nil {
+		r.bare = append(r.bare, routes)
+	}
 }
 
 // Middleware customizes the application's [Middleware] stacks before
 // [Options.Middleware] runs, allowing the application to adjust or remove
 // middleware a package adds.
 func (r *Registrar) Middleware(change func(m *Middleware)) {
-	r.middleware = append(r.middleware, change)
+	if change != nil {
+		r.middleware = append(r.middleware, change)
+	}
 }
 
 // Migrations registers database migrations that the migrate commands run
@@ -142,7 +157,9 @@ func (r *Registrar) Seeders(seeders ...Seeder) {
 // as billing.invoices.{invoice}. Leave [routing.Channels.Via] to the
 // application, since it selects the broadcast connection for all channels.
 func (r *Registrar) Channels(channels func(channel *routing.Channels)) {
-	r.channels = append(r.channels, channels)
+	if channels != nil {
+		r.channels = append(r.channels, channels)
+	}
 }
 
 // Features registers the package's feature flag definitions alongside
@@ -188,12 +205,22 @@ func (r *Registrar) Listeners(listeners ...Listener) {
 
 // Mailer registers a named [mail.Transport] that MAIL_MAILER can select. A
 // mailer with the same name in [Options.Mailers] replaces the package's
-// mailer.
+// mailer. Passing an empty name, a nil transport, or a name already taken by
+// another package causes [New] to return an error.
 func (r *Registrar) Mailer(name string, transport mail.Transport) {
-	if r.mailers == nil {
-		r.mailers = map[string]mail.Transport{}
+	switch {
+	case name == "":
+		r.problems = append(r.problems, errors.New("the mailer has no name: give it a name, such as postmark"))
+	case transport == nil:
+		r.problems = append(r.problems, fmt.Errorf("the mailer %s has no transport: give it a mail.Transport value", name))
+	case r.mailers[name] != nil:
+		r.problems = append(r.problems, fmt.Errorf("the mailer %s is already taken by another package", name))
+	default:
+		if r.mailers == nil {
+			r.mailers = map[string]mail.Transport{}
+		}
+		r.mailers[name] = transport
 	}
-	r.mailers[name] = transport
 }
 
 // Jobs registers the package's queued job and callback types alongside
@@ -230,9 +257,21 @@ func (r *Registrar) Services(services any) {
 
 // QueueConnection registers a named [queue.Connection] backed by the package's
 // queue driver. A connection with the same name in [Options.QueueConnections]
-// replaces the package's connection.
+// replaces the package's connection. Passing an empty name, a connection
+// without a driver, or a name already taken by another package causes [New] to
+// return an error.
 func (r *Registrar) QueueConnection(name string, connection queue.Connection) {
-	r.queueConnections[name] = connection
+	_, taken := r.queueConnections[name]
+	switch {
+	case name == "":
+		r.problems = append(r.problems, errors.New("the queue connection has no name: give it a name, such as cloudflare"))
+	case connection.Driver == nil:
+		r.problems = append(r.problems, fmt.Errorf("the queue connection %s has no driver: set Connection.Driver", name))
+	case taken:
+		r.problems = append(r.problems, fmt.Errorf("the queue connection %s is already taken by another package", name))
+	default:
+		r.queueConnections[name] = connection
+	}
 }
 
 // NotificationChannels registers custom notification channels, such as
@@ -335,7 +374,9 @@ func storeNames[S any](laravel []string, packages map[string]S) string {
 // returns the active request ID. Packages registered later wrap earlier ones,
 // and [Options.LogHandler] wraps all packages.
 func (r *Registrar) LogHandler(wrap func(next slog.Handler) slog.Handler) {
-	r.logHandlers = append(r.logHandlers, wrap)
+	if wrap != nil {
+		r.logHandlers = append(r.logHandlers, wrap)
+	}
 }
 
 // Errors customizes error reporting and rendering alongside [Options.Errors],
@@ -405,11 +446,16 @@ func (r *Registrar) errors(own web.Errors) web.Errors {
 }
 
 // ViewFuncs registers template functions available in every view alongside
-// [Options.ViewFuncs]. The closure receives each render's context. Functions
-// with the same name as built-in functions replace them, and functions in
-// [Options.ViewFuncs] override package functions.
+// [Options.ViewFuncs]. The closure receives a context that carries each
+// render's scope when the returned functions are called; read from ctx inside
+// the returned functions rather than before returning the map, because Laravel
+// also invokes the closure at startup with an empty context to discover
+// function names. Functions with the same name as built-in functions replace
+// them, and functions in [Options.ViewFuncs] override package functions.
 func (r *Registrar) ViewFuncs(funcs func(ctx context.Context) template.FuncMap) {
-	r.viewFuncs = append(r.viewFuncs, funcs)
+	if funcs != nil {
+		r.viewFuncs = append(r.viewFuncs, funcs)
+	}
 }
 
 // logger returns logger, with its handler wrapped by the packages' log
@@ -430,6 +476,8 @@ func (r *Registrar) namespace(kind string, into map[string]fs.FS, namespace stri
 	switch {
 	case namespace == "" || strings.ContainsAny(namespace, "/:."):
 		r.problems = append(r.problems, fmt.Errorf("the %s namespace %q isn't a name: use letters, digits, dashes, and underscores", kind, namespace))
+	case files == nil:
+		r.problems = append(r.problems, fmt.Errorf("the %s namespace %s has no files: give it an fs.FS, such as an embed.FS", kind, namespace))
 	case into[namespace] != nil:
 		r.problems = append(r.problems, fmt.Errorf("the %s namespace %s is already taken by another package", kind, namespace))
 	default:
@@ -460,9 +508,13 @@ func register(packages []Package, env *config.Env, cfg *config.Config) (*Registr
 		if err := pkg.Register(registrar); err != nil {
 			registrar.problems = append(registrar.problems, err)
 		}
-		for _, s := range registrar.services[registered:] {
-			if slices.ContainsFunc(registrar.services[:registered], func(other any) bool { return reflect.TypeOf(other) == reflect.TypeOf(s) }) {
+		for j, s := range registrar.services[registered:] {
+			sameType := func(other any) bool { return reflect.TypeOf(other) == reflect.TypeOf(s) }
+			switch {
+			case slices.ContainsFunc(registrar.services[:registered], sameType):
 				registrar.problems = append(registrar.problems, fmt.Errorf("its services are a %T, as another package's are: give them a type of the package's own", s))
+			case slices.ContainsFunc(registrar.services[registered:registered+j], sameType):
+				registrar.problems = append(registrar.problems, fmt.Errorf("registers %T in Services more than once: register each service type once", s))
 			}
 		}
 		for _, problem := range registrar.problems {

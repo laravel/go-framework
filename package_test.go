@@ -3,6 +3,7 @@ package laravel_test
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"html/template"
 	"log/slog"
@@ -21,9 +22,11 @@ import (
 	laravel "go.laravel.com"
 	"go.laravel.com/cache"
 	"go.laravel.com/config"
+	"go.laravel.com/console"
 	"go.laravel.com/db"
 	"go.laravel.com/feature"
 	"go.laravel.com/laraveltest"
+	"go.laravel.com/mail"
 	"go.laravel.com/queue"
 	"go.laravel.com/routing"
 	"go.laravel.com/session"
@@ -291,6 +294,28 @@ func TestPackageMistakesStopTheApplication(t *testing.T) {
 		{"nil", []laravel.Package{&quotes{}, nil}, "laravel: Options.Packages[1] is nil: list the value that the package's constructor returns"},
 		{"nil pointer", []laravel.Package{(*ledger)(nil)}, "laravel: Options.Packages[0] is nil"},
 		{"shared services type", []laravel.Package{&ledger{}, &ledger{}}, "laravel: the package *laravel_test.ledger: its services are a *laravel_test.ledger, as another package's are"},
+		{"same package duplicate services", []laravel.Package{registerFunc(func(app *laravel.Registrar) {
+			app.Services(&ledger{})
+			app.Services(&ledger{})
+		})}, "registers *laravel_test.ledger in Services more than once"},
+		{"nil views fs", []laravel.Package{registerFunc(func(app *laravel.Registrar) { app.Views("inspire", nil) })}, "the views namespace inspire has no files"},
+		{"nil assets fs", []laravel.Package{registerFunc(func(app *laravel.Registrar) { app.Assets("inspire", nil) })}, "the assets namespace inspire has no files"},
+		{"empty mailer name", []laravel.Package{registerFunc(func(app *laravel.Registrar) { app.Mailer("", mail.LogTransport{}) })}, "the mailer has no name"},
+		{"nil mailer transport", []laravel.Package{registerFunc(func(app *laravel.Registrar) { app.Mailer("postmark", nil) })}, "the mailer postmark has no transport"},
+		{"shared mailer name", []laravel.Package{
+			registerFunc(func(app *laravel.Registrar) { app.Mailer("postmark", mail.LogTransport{}) }),
+			registerFunc(func(app *laravel.Registrar) { app.Mailer("postmark", mail.LogTransport{}) }),
+		}, "the mailer postmark is already taken by another package"},
+		{"empty queue connection name", []laravel.Package{registerFunc(func(app *laravel.Registrar) { app.QueueConnection("", queue.Connection{Driver: queue.SyncDriver}) })}, "the queue connection has no name"},
+		{"nil queue connection driver", []laravel.Package{registerFunc(func(app *laravel.Registrar) { app.QueueConnection("cloudflare", queue.Connection{}) })}, "the queue connection cloudflare has no driver"},
+		{"shared queue connection name", []laravel.Package{
+			registerFunc(func(app *laravel.Registrar) {
+				app.QueueConnection("cloudflare", queue.Connection{Driver: queue.SyncDriver})
+			}),
+			registerFunc(func(app *laravel.Registrar) {
+				app.QueueConnection("cloudflare", queue.Connection{Driver: queue.SyncDriver})
+			}),
+		}, "the queue connection cloudflare is already taken by another package"},
 		{"Laravel's store name", []laravel.Package{registerFunc(func(app *laravel.Registrar) { app.CacheStore("redis", cache.NewMemoryStore()) })}, `the cache store name "redis" is Laravel's`},
 		{"shared store name", []laravel.Package{
 			registerFunc(func(app *laravel.Registrar) { app.SessionStore("vault", session.NewMemoryStore(time.Hour)) }),
@@ -626,5 +651,98 @@ func TestConfigureRunsBeforePackageRegister(t *testing.T) {
 	}
 	if seenName != "ConfiguredApp" {
 		t.Errorf("package Register saw App.Name = %q, want ConfiguredApp", seenName)
+	}
+}
+
+func TestAPackageAddsBareRoutesWithoutGroupMiddleware(t *testing.T) {
+	pkg := registerFunc(func(app *laravel.Registrar) {
+		app.Bare(func(route *routing.Router, _ *config.Config) {
+			route.Post("/webhooks/billing", func(r *web.Request) *web.Response {
+				return web.Text(fmt.Sprintf("session=%t", r.HasSession()))
+			}).Name("billing.webhook")
+		})
+	})
+
+	client := laraveltest.New(t, laravel.Options{
+		Packages: []laravel.Package{&quotes{}, pkg},
+	})
+
+	client.Post("/webhooks/billing", nil).AssertOK().
+		AssertSee("session=false").
+		AssertHeaderMissing("X-Inspiration")
+}
+
+func TestNilPackageCallbacksAreIgnored(t *testing.T) {
+	app, err := laravel.New(laravel.Options{
+		Config: laraveltest.Config(),
+		Packages: []laravel.Package{registerFunc(func(app *laravel.Registrar) {
+			app.Web(nil)
+			app.API(nil)
+			app.Bare(nil)
+			app.Channels(nil)
+			app.Middleware(nil)
+			app.LogHandler(nil)
+			app.ViewFuncs(nil)
+			app.Schedule(nil)
+		})},
+	})
+	if err != nil {
+		t.Fatalf("New returned %v", err)
+	}
+	_ = app.Close()
+}
+
+func TestVendorPublishSkipsNonViewFiles(t *testing.T) {
+	cfg := laraveltest.Config()
+	cfg.App.BasePath = t.TempDir()
+	pkg := registerFunc(func(app *laravel.Registrar) {
+		app.Views("docs", fstest.MapFS{
+			"page.html": {Data: []byte(`<p>{{.}}</p>`)},
+			"note.txt":  {Data: []byte(`{{.}}`)},
+			"README.md": {Data: []byte(`not a view`)},
+		})
+	})
+
+	client := laraveltest.New(t, laravel.Options{Config: cfg, Packages: []laravel.Package{pkg}})
+	client.Command("vendor:publish docs").AssertSuccessful().
+		AssertOutputContains("Copied `resources/views/vendor/docs/page.html`.").
+		AssertOutputContains("Copied `resources/views/vendor/docs/note.txt`.")
+
+	if _, err := os.Stat(filepath.Join(cfg.App.BasePath, "resources", "views", "vendor", "docs", "README.md")); !os.IsNotExist(err) {
+		t.Errorf("vendor:publish copied README.md (err=%v)", err)
+	}
+}
+
+func TestMissingNamespacedViewErrorNamesTheNamespace(t *testing.T) {
+	client := laraveltest.New(t, laravel.Options{Packages: []laravel.Package{&quotes{}}})
+
+	_, err := view.Render(client.Context(), "inspire::missing", nil)
+	if err == nil || !strings.Contains(err.Error(), "check the views registered for the inspire namespace") {
+		t.Errorf("view.Render returned %v, want an error pointing to the inspire namespace", err)
+	}
+}
+
+type packageTestCommand struct{}
+
+func (*packageTestCommand) Name() string        { return "pkg:run" }
+func (*packageTestCommand) Description() string { return "Package command" }
+func (*packageTestCommand) Run(context.Context, *console.Console) error {
+	return nil
+}
+
+type badReplacementCommand struct{ packageTestCommand }
+
+func (*badReplacementCommand) Flags(flags *flag.FlagSet) {
+	flags.Bool("quiet", false, "conflicts with global --quiet")
+}
+
+func TestReplacingAPackageCommandStillChecksItsFlags(t *testing.T) {
+	_, err := laravel.New(laravel.Options{
+		Config:   laraveltest.Config(),
+		Packages: []laravel.Package{registerFunc(func(app *laravel.Registrar) { app.Commands(&packageTestCommand{}) })},
+		Commands: []laravel.Command{&badReplacementCommand{}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "quiet") {
+		t.Errorf("New returned %v, want a flag collision error for quiet", err)
 	}
 }

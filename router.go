@@ -44,6 +44,9 @@ func newRouter(cfg *config.Config, m *Middleware, packages *Registrar, options O
 		// comes first.
 		api.Fallback(notFound)
 	}
+	for _, routes := range packages.bare {
+		routes(router, cfg)
+	}
 	if options.Routes.Bare != nil {
 		options.Routes.Bare(router, cfg)
 	}

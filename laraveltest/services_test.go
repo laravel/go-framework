@@ -2,11 +2,14 @@ package laraveltest_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
 	laravel "go.laravel.com"
 	"go.laravel.com/config"
+	"go.laravel.com/db"
+	"go.laravel.com/db/sqlite"
 	"go.laravel.com/httpclient"
 	"go.laravel.com/httpclienttest"
 	"go.laravel.com/laraveltest"
@@ -181,4 +184,52 @@ func TestAnInvalidVariableThatConfigureReadsStopsTheApplication(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "REPORTING_POOL") {
 		t.Errorf("laravel.New returned %v, want an error that names REPORTING_POOL", err)
 	}
+}
+
+type envCheckedPackage struct{}
+
+func (envCheckedPackage) Register(app *laravel.Registrar) error {
+	if app.Env().String("REQUIRED_PACKAGE_TOKEN", "") == "" {
+		return errors.New("REQUIRED_PACKAGE_TOKEN is required")
+	}
+
+	return nil
+}
+
+func TestEnvAppliesBeforeRefreshDatabaseRegistersPackages(t *testing.T) {
+	cfg := laraveltest.Config()
+	cfg.Database.URL = "sqlite::memory:"
+	options := laravel.Options{
+		Config:   cfg,
+		Drivers:  []db.Driver{sqlite.Driver},
+		Packages: []laravel.Package{envCheckedPackage{}},
+	}
+
+	client := laraveltest.New(t, options, laraveltest.RefreshDatabase, laraveltest.Env(map[string]string{
+		"REQUIRED_PACKAGE_TOKEN": "secret",
+	}))
+	if client == nil {
+		t.Fatal("expected test client")
+	}
+}
+
+type customQueuePackage struct{}
+
+func (customQueuePackage) Register(app *laravel.Registrar) error {
+	app.QueueConnection("custom", queue.Connection{Driver: queue.DiscardDriver, Queue: "default"})
+
+	return nil
+}
+
+func TestQueueSelectsAPackagesQueueConnection(t *testing.T) {
+	options := alerting()
+	options.Jobs = []any{alertJob{}}
+	options.Packages = []laravel.Package{customQueuePackage{}}
+
+	client := laraveltest.New(t, options, laraveltest.Queue("custom"))
+	discarded := httpclienttest.New(client).Respond("*", httpclienttest.Status(200))
+	if _, err := queue.Dispatch(client.Context(), alertJob{Text: "Billing API is down"}); err != nil {
+		t.Fatal(err)
+	}
+	discarded.AssertNothingSent()
 }

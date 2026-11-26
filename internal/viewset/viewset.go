@@ -124,7 +124,7 @@ func (s *Set) RenderText(ctx context.Context, w io.Writer, name string, data any
 		return err
 	}
 	if c.text[name] == nil {
-		return fmt.Errorf("view: there's no text view named %s: add resources/views/%s.txt", name, strings.ReplaceAll(name, ".", "/"))
+		return missingView("text ", name, ".txt")
 	}
 
 	t := texttemplate.New(name)
@@ -443,7 +443,7 @@ func (c *compiled) view(name string) (*view, error) {
 		return v.(*view), nil
 	}
 	if c.html[name] == nil {
-		return nil, fmt.Errorf("view: there's no view named %s: add resources/views/%s.html", name, strings.ReplaceAll(name, ".", "/"))
+		return nil, missingView("", name, ".html")
 	}
 
 	pristine := template.New(name)
@@ -490,6 +490,15 @@ func (v *view) get(s *Set) *binding {
 	t.Funcs(funcs)
 
 	return b
+}
+
+// missingView returns an error for a view that wasn't registered.
+func missingView(kind, name, ext string) error {
+	if namespace, _, ok := strings.Cut(name, "::"); ok {
+		return fmt.Errorf("view: there's no %sview named %s: check the views registered for the %s namespace", kind, name, namespace)
+	}
+
+	return fmt.Errorf("view: there's no %sview named %s: add resources/views/%s%s", kind, name, strings.ReplaceAll(name, ".", "/"), ext)
 }
 
 // dict returns a map of the names and values given in pairs, for a

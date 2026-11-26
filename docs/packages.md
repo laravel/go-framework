@@ -89,22 +89,22 @@ Inside `Register`, the `*laravel.Registrar` has a method for each of the options
 
 | Method | Adds | Counterpart in `laravel.Options` |
 | --- | --- | --- |
-| `Env()` | Nothing. It returns the environment to read [your settings](#configuration) from. | `Env` |
+| `Env()`, `Config()` | Nothing. They return the environment to read [your settings](#configuration) from, and the application's final configuration. | `Env`, `Config` |
 | `Services` | The package's [services](#services), which its jobs and the application's handlers find through the context | `Services` |
-| `Web`, `API` | [Routes](#routes) in the web or API group | `Routes.Web`, `Routes.API` |
+| `Web`, `API`, `Bare` | [Routes](#routes) in the web or API group, or bare routes without a prefix or group middleware | `Routes.Web`, `Routes.API`, `Routes.Bare` |
 | `Channels` | Who may subscribe to the package's [broadcast channels](#routes) | `Routes.Channels` |
 | `Middleware` | Global, web, and API [middleware](#middleware) | `Middleware` |
-| `Views`, `ViewFuncs` | [View](#views) namespaces, and [functions](views.md#sharing-data-with-all-views) every view may call | `Views`, `ViewFuncs` |
+| `Views`, `ViewFuncs` | [View](#views) namespaces, and [functions](templates.md#functions-of-your-own) every view may call | `Views`, `ViewFuncs` |
 | `Assets` | Embedded [assets](#assets) served at `/vendor/<namespace>/` | None |
 | `Migrations`, `Seeders` | [Migrations](#migrations) that `migrate` runs, and [seeders](#seeders) that `db:seed` runs | `Migrations`, `Seeders` |
 | `Commands` | [Console commands](#commands) | `Commands` |
-| `Jobs`, `Schedule` | [Queued jobs and scheduled tasks](#commands) | `Jobs`, `Schedule` |
+| `Jobs`, `Workflows`, `Schedule` | [Queued jobs and scheduled tasks](#commands), and durable [workflows](workflows.md) | `Jobs`, `Workflows`, `Schedule` |
 | `Listeners` | [Event listeners](events.md#listeners-from-packages) | `Listeners` |
 | `Ticks` | [Ticks](tasks.md#ticks) that repeat inside each server process | `Ticks` |
 | `Features` | [Feature flags](#feature-flags) | `Features` |
 | `Errors` | Custom [error](#errors) reporting and rendering | `Errors` |
 | `LogHandler` | A [log handler](#logging) that sees every record | `LogHandler` |
-| `CacheStore`, `SessionStore`, `FeatureStore`, `WorkflowStore` | Custom stores, such as a [cache store](cache.md#cache-stores-of-your-own) or [session store](session.md#session-stores-of-your-own), that the application selects by name | `CacheStores`, `FeatureStore`, `WorkflowStore` |
+| `CacheStore`, `SessionStore`, `FeatureStore`, `WorkflowStore` | Custom stores, such as a [cache store](cache.md#cache-stores-of-your-own) or [session store](session.md#session-stores-of-your-own), that the application selects by name | `CacheStores`, `SessionStores`, `FeatureStore`, `WorkflowStore` |
 | `Mailer`, `QueueConnection`, `NotificationChannels`, `SlackActions` | A [mailer](mail.md#writing-a-transport), a [queue connection](queues.md#writing-a-driver), [notification channels](notifications.md#package-channels), or [Slack actions](slack.md#writing-actions) | `Mailers`, `QueueConnections`, `NotificationChannels`, `SlackActions` |
 
 When your package adds a store, give it a name of its own, such as `vault`. An application then selects it with the same setting that selects one of Laravel's stores, such as `CACHE_STORE=vault`.
@@ -254,7 +254,7 @@ quote := inspire.From(r).Random()
 <a name="routes"></a>
 ## Routes
 
-Add routes to the web group with `app.Web`, or to the API group under `/api` with `app.API`. Each method takes a function shaped like the ones in an application's route files, which receives the router and the application's configuration, and the routes run the middleware of the group you add them to:
+Add routes to the web group with `app.Web`, or to the API group under `/api` with `app.API`. For endpoints that shouldn't carry the `/api` prefix or run the web group's session and CSRF middleware, such as a payment provider's webhook, use `app.Bare`. Each method takes a function shaped like the ones in an application's route files, which receives the router and the application's configuration, and the routes run the middleware of the group you add them to:
 
 ```go
 func (q *Quotes) Register(app *laravel.Registrar) error {
@@ -547,7 +547,7 @@ func (b *Billing) Register(app *laravel.Registrar) error {
 		Ignore:    func(err error) bool { return errors.Is(err, CardDeclined{}) },
 		DontFlash: []string{"card.number", "card.cvc"},
 		Render: func(r *web.Request, err error) *web.Response {
-			if !errors.Is(err, CardDeclined{}) || !r.WantsJSON() {
+			if !errors.Is(err, CardDeclined{}) || !r.ExpectsJSON() {
 				return nil
 			}
 

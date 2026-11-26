@@ -260,7 +260,7 @@ return laravel.Options{
 <a name="package-migrations"></a>
 ### Package migrations
 
-Packages may ship their own migrations, such as the table a billing package stores invoices in, and add them from their [`Register` method](packages.md#creating-a-package). Laravel runs package migrations alongside your application's migrations, in name order:
+Packages may ship their own migrations, such as the table a billing package stores invoices in, and add them from their [`Register` method](packages.md#the-register-method). Laravel runs package migrations alongside your application's migrations, in name order:
 
 ```go
 func (b *Billing) Register(app *laravel.Registrar) error {
