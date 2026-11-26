@@ -21,7 +21,7 @@
 //	})
 //
 // An application adds other providers, such as GitLab or Okta, as an
-// [OpenID] or [OAuth2] [Driver] in laravel.Options.SocialProviders.
+// [OAuth2] providers in laravel.Options.SocialProviders.
 package social
 
 import (
@@ -46,7 +46,7 @@ import (
 )
 
 // Provider names a social authentication provider: [Google], [GitHub],
-// [Microsoft], or a provider the application or a package adds as a [Driver].
+// [Microsoft], or an [OAuth2] provider the application or a package adds.
 // Converting a route parameter directly to Provider is safe, because
 // [Redirect] and [User] reject any other name with HTTP 404.
 type Provider string
@@ -87,9 +87,9 @@ type Profile struct {
 	// Token holds the OAuth tokens issued for calling the provider's API as
 	// the user.
 	Token Token
-	// Raw contains the full provider payload: ID token claims for Google,
-	// Microsoft, and [OpenID] providers, the /user JSON response for GitHub,
-	// or what an [OAuth2] provider's User function sets.
+	// Raw contains the full provider payload: ID token claims for Google and
+	// Microsoft, the /user JSON response for GitHub, or what an [OAuth2]
+	// provider's User function sets.
 	Raw map[string]any
 }
 
@@ -198,9 +198,8 @@ var reserved = []string{"client_id", "redirect_uri", "response_type", "scope", "
 // page visit to the provider.
 //
 // Redirect fails with [ErrNotConfigured] if the provider's credentials are not
-// set, fails with a [*ProviderError] if an [OpenID] provider's discovery
-// document can't be trusted, aborts with HTTP 404 for unknown providers, and
-// panics if r has no session.
+// set, aborts with HTTP 404 for unknown providers, and panics if r has no
+// session.
 func Redirect(r *web.Request, provider Provider) *web.Response {
 	return RedirectWith(r, provider, Options{})
 }
@@ -338,7 +337,7 @@ func callback(r *web.Request, provider Provider) (pendingLogin, string, error) {
 
 // flowOf returns how provider logs users in, or ErrNotConfigured with a
 // warning that says what to set.
-func flowOf(r *web.Request, provider Provider, driver Driver) (*flow, error) {
+func flowOf(r *web.Request, provider Provider, driver driver) (*flow, error) {
 	flow, err := driver.flow(r, provider)
 	if missing, ok := errors.AsType[*notConfigured](err); ok {
 		slog.WarnContext(r, missing.warning)

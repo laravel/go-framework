@@ -19,9 +19,9 @@ import (
 )
 
 // builtins are Laravel's own providers.
-var builtins = map[Provider]Driver{Google: googleDriver{}, GitHub: gitHubDriver{}, Microsoft: microsoftDriver{}}
+var builtins = map[Provider]driver{Google: googleDriver{}, GitHub: gitHubDriver{}, Microsoft: microsoftDriver{}}
 
-// openIDScopes are asked for on every OpenID Connect login.
+// openIDScopes are what Google and Microsoft logins ask for.
 var openIDScopes = []string{"openid", "email", "profile"}
 
 type googleDriver struct{}
@@ -165,17 +165,11 @@ func exchange(ctx context.Context, provider Provider, flow *flow, login pendingL
 		"redirect_uri":  {login.CallbackURL},
 		"code_verifier": {login.Verifier},
 	}
-	if !flow.basic {
-		form.Set("client_id", flow.client.ClientID)
-		form.Set("client_secret", flow.client.ClientSecret)
-	}
+	form.Set("client_id", flow.client.ClientID)
+	form.Set("client_secret", flow.client.ClientSecret)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, flow.tokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
 		return nil, providerError(provider, "%s's token endpoint is invalid: %v", provider.label(), err)
-	}
-	if flow.basic {
-		// RFC 6749 2.3.1 form-encodes the credentials before Basic encodes them.
-		req.SetBasicAuth(url.QueryEscape(flow.client.ClientID), url.QueryEscape(flow.client.ClientSecret))
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")

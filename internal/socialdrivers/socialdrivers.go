@@ -4,5 +4,5 @@
 package socialdrivers
 
 // Drivers are the providers that an application and its packages add, by
-// name. Each value is a social.Driver.
+// name. Each value is a social.OAuth2.
 type Drivers map[string]any

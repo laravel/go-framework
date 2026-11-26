@@ -255,18 +255,24 @@ type Options struct {
 	// [notification.NewChannel].
 	NotificationChannels []notification.Channel
 
-	// SocialProviders adds social login providers under the names that
-	// [social.Redirect] and [social.User] accept, such as an [social.OpenID]
-	// provider for GitLab:
+	// SocialProviders adds [social.OAuth2] login providers under the names
+	// that [social.Redirect] and [social.User] accept, such as gitlab:
 	//
-	//	SocialProviders: map[social.Provider]social.Driver{
-	//		"gitlab": social.OpenID{Issuer: "https://gitlab.com", ClientID: id, ClientSecret: secret},
+	//	SocialProviders: map[social.Provider]social.OAuth2{
+	//		"gitlab": {
+	//			AuthorizeURL: "https://gitlab.com/oauth/authorize",
+	//			TokenURL:     "https://gitlab.com/oauth/token",
+	//			Scopes:       []string{"openid", "profile", "email"},
+	//			ClientID:     env.String("GITLAB_CLIENT_ID", ""),
+	//			ClientSecret: env.String("GITLAB_CLIENT_SECRET", ""),
+	//			User:         social.UserInfo("https://gitlab.com/oauth/userinfo"),
+	//		},
 	//	},
 	//
 	// A provider with the name of a package's replaces the package's, and one
-	// named google, github, or microsoft replaces Laravel's. A nil driver
-	// causes [New] to return an error.
-	SocialProviders map[social.Provider]social.Driver
+	// named google, github, or microsoft replaces Laravel's. A provider
+	// without a User function causes [New] to return an error.
+	SocialProviders map[social.Provider]social.OAuth2
 
 	// HTTP customizes the application's HTTP client used by package
 	// httpclient. It receives Laravel's default client and returns the client
@@ -794,15 +800,15 @@ func prepare(options Options, root string) (*config.Config, *config.Env, *Regist
 
 // socialDrivers returns the social login providers that packages and then
 // the application add, so the application's replace the packages'.
-func socialDrivers(packages, own map[social.Provider]social.Driver) (socialdrivers.Drivers, error) {
+func socialDrivers(packages, own map[social.Provider]social.OAuth2) (socialdrivers.Drivers, error) {
 	drivers := socialdrivers.Drivers{}
 	for name, driver := range packages {
 		drivers[string(name)] = driver
 	}
 	var errs []error
 	for _, name := range slices.Sorted(maps.Keys(own)) {
-		if own[name] == nil {
-			errs = append(errs, fmt.Errorf("laravel: Options.SocialProviders[%q] is nil: give it a social.OpenID or social.OAuth2", name))
+		if own[name].User == nil {
+			errs = append(errs, fmt.Errorf("laravel: Options.SocialProviders[%q] has no User function: set User, such as to social.UserInfo with the provider's user info URL", name))
 			continue
 		}
 		drivers[string(name)] = own[name]

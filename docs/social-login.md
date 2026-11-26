@@ -15,8 +15,7 @@
 - [Retrieving user details](#retrieving-user-details)
     - [Restricting logins to your organization](#restricting-logins-to-your-organization)
 - [Adding providers](#adding-providers)
-    - [OpenID Connect providers](#openid-connect-providers)
-    - [Other OAuth 2.0 providers](#other-oauth-providers)
+    - [Reading profiles from the provider's API](#reading-profiles-from-the-providers-api)
 - [Testing](#testing)
     - [Logging in through a mock provider](#logging-in-through-a-mock-provider)
 
@@ -420,28 +419,27 @@ You may also pass `"hd": {"example.com"}` in [`Params`](#access-scopes-and-optio
 <a name="adding-providers"></a>
 ## Adding providers
 
-Your users may keep their accounts somewhere Laravel doesn't include, such as GitLab, or your company may log everyone in through Okta or Keycloak. You may add any provider that supports OpenID Connect or OAuth 2.0 under a name of your own, such as `gitlab`. `social.Redirect`, `social.User`, and `FakeSocial` then accept that name as they accept `google`, so the routes, callback handler, and tests on this page work for the new provider without changes. Register `/auth/gitlab/callback` as the provider's callback URL, as you would for Google.
+Your users may keep their accounts somewhere Laravel doesn't include, such as GitLab, or your company may log everyone in through Okta or Keycloak. You may add any OAuth 2.0 provider under a name of your own, such as `gitlab`. `social.Redirect`, `social.User`, and `FakeSocial` then accept that name as they accept `google`, so the routes, callback handler, and tests on this page work for the new provider without changes. Register `/auth/gitlab/callback` as the provider's callback URL, as you would for Google.
 
-Laravel checks logins with a provider you add as it checks Google logins. Every login gets a random state and a PKCE code, and the callback must come back to the session that started the login, so an old or forged callback URL gets a `403`. A provider that fails or sends a response Laravel can't trust gets a `502`, and Laravel reports the reason to your log.
+Laravel checks logins with a provider you add as it checks Google logins. Every login gets a random state and a PKCE code, and the callback must come back to the session that started the login, so an old or forged callback URL gets a `403`. A provider that fails or sends a response Laravel can't use gets a `502`, and Laravel reports the reason to your log.
 
-<a name="openid-connect-providers"></a>
-### OpenID Connect providers
-
-Most identity providers support OpenID Connect, including GitLab, Okta, Keycloak, and Auth0. For these, Laravel needs only the provider's issuer URL, which the provider's documentation or admin console lists, and the client ID and secret it gave you. Laravel finds the provider's login and token URLs in the issuer's discovery document, at `/.well-known/openid-configuration`.
-
-Add the provider to your options' `SocialProviders` in `bootstrap/app.go`, under the name your routes will use. This example adds GitLab and reads its issuer and credentials from `.env`, so you may switch to a self-hosted GitLab by setting `GITLAB_URL`:
+A provider needs three URLs from its documentation: the authorization URL that asks the user to approve your application, the token URL where Laravel exchanges the callback's code for an access token, and a user info URL that says who the user is. Add the provider to your options' `SocialProviders` in `bootstrap/app.go`, under the name your routes will use, as a `social.OAuth2`. This example adds GitLab and reads its address and credentials from `.env`, so you may switch to a self-hosted GitLab by setting `GITLAB_URL`:
 
 ```go
 // bootstrap/app.go
 func Options() laravel.Options {
 	env := config.ReadEnv(config.Root())
+	gitlab := env.String("GITLAB_URL", "https://gitlab.com")
 
 	return laravel.Options{
-		SocialProviders: map[social.Provider]social.Driver{
-			"gitlab": social.OpenID{
-				Issuer:       env.String("GITLAB_URL", "https://gitlab.com"),
+		SocialProviders: map[social.Provider]social.OAuth2{
+			"gitlab": {
+				AuthorizeURL: gitlab + "/oauth/authorize",
+				TokenURL:     gitlab + "/oauth/token",
+				Scopes:       []string{"openid", "profile", "email"},
 				ClientID:     env.String("GITLAB_CLIENT_ID", ""),
 				ClientSecret: env.String("GITLAB_CLIENT_SECRET", ""),
+				User:         social.UserInfo(gitlab + "/oauth/userinfo"),
 			},
 		},
 		// ...
@@ -455,22 +453,24 @@ GITLAB_CLIENT_ID=
 GITLAB_CLIENT_SECRET=
 ```
 
-Other providers differ only in their issuer. For example, an Okta organization's default issuer is `https://acme.okta.com/oauth2/default`, and a Keycloak realm's is `https://keycloak.example.com/realms/acme`. Until the provider's client ID is set, the provider's routes respond with a `404`, as a built-in provider's do without its credentials.
+`social.UserInfo` reads the user's profile from a user info URL that returns OpenID Connect's standard fields, which GitLab, Okta, Keycloak, and Auth0 all offer. `sub` becomes the profile's `ID`, `preferred_username` its `Nickname`, `picture` its `Avatar`, and `name`, `email`, and `email_verified` fill the fields of the same names. `Raw` holds every field, so you may read others, such as GitLab's `groups`. These providers return the standard fields only when the login asks for the `openid` scope, so list it in `Scopes`. For example, an Okta organization's URLs start with `https://acme.okta.com/oauth2/default/v1/`, and a Keycloak realm's with `https://keycloak.example.com/realms/acme/protocol/openid-connect/`.
 
-An OpenID Connect provider asks for the `openid`, `email`, and `profile` scopes. To ask for others, list every scope the provider should ask for in `Scopes`, or pass extra scopes to [`social.RedirectWith`](#access-scopes-and-optional-parameters). The user's profile comes from the claims of the ID token the provider sends back: `sub` is the profile's `ID`, `preferred_username` is its `Nickname`, `picture` is its `Avatar`, and `name`, `email`, and `email_verified` fill the fields of the same names. `Raw` holds every claim, so you may read others, such as Keycloak's `groups`.
+Until the provider's client ID is set, the provider's routes respond with a `404`, as a built-in provider's do without its credentials. To ask for more scopes on one login, pass them to [`social.RedirectWith`](#access-scopes-and-optional-parameters), which adds them to `Scopes`.
 
 > [!WARNING]
-> `VerifiedEmail` trusts the provider's `email_verified` claim. On a provider that someone else administers, such as a customer's Okta organization, that administrator decides which addresses count as verified. [Link existing accounts](#linking-existing-accounts) by email address only through providers whose administrators you trust.
+> `VerifiedEmail` trusts the provider's `email_verified` field. On a provider that someone else administers, such as a customer's Okta organization, that administrator decides which addresses count as verified. [Link existing accounts](#linking-existing-accounts) by email address only through providers whose administrators you trust.
 
-<a name="other-oauth-providers"></a>
-### Other OAuth 2.0 providers
+If you're shipping a provider in a [package](packages.md), add it from the package's `Register` method with `app.SocialProvider("gitlab", provider)` instead. A provider with the same name in your application's `SocialProviders` replaces the package's provider, and a provider your application names `google`, `github`, or `microsoft` replaces Laravel's.
 
-Some providers only support OAuth 2.0, or describe the user in fields of their own instead of OpenID Connect's claims, such as Discord. For these, your application asks the provider's API who the user is. Give `social.OAuth2` the provider's authorization and token URLs from its documentation, and a `User` function that returns the user's profile. Laravel calls the `User` function with the access token after the token exchange:
+<a name="reading-profiles-from-the-providers-api"></a>
+### Reading profiles from the provider's API
+
+Some providers describe the user in fields of their own, instead of OpenID Connect's standard fields. For example, Discord calls the username `username`, and reports whether it verified the email address in `verified`. For a provider like Discord, write a `User` function that asks the provider's API who the user is. Laravel calls the `User` function with the access token after the token exchange:
 
 ```go
 // bootstrap/app.go
-SocialProviders: map[social.Provider]social.Driver{
-	"discord": social.OAuth2{
+SocialProviders: map[social.Provider]social.OAuth2{
+	"discord": {
 		AuthorizeURL: "https://discord.com/oauth2/authorize",
 		TokenURL:     "https://discord.com/api/oauth2/token",
 		Scopes:       []string{"identify", "email"},
@@ -481,7 +481,7 @@ SocialProviders: map[social.Provider]social.Driver{
 },
 ```
 
-The `User` function reads the user from Discord's API with the [HTTP client](http-client.md), and copies Discord's fields into a `social.Profile`. Discord calls the username `username` and reports whether it verified the email address in `verified`:
+The `User` function reads the user from Discord's API with the [HTTP client](http-client.md), and copies Discord's fields into a `social.Profile`:
 
 ```go
 // handlers/sociallogin/discord.go
@@ -522,14 +522,6 @@ func DiscordUser(ctx context.Context, token social.Token) (*social.Profile, erro
 ```
 
 Laravel sets the profile's `Provider` and `Token` itself. An error from the `User` function, or a profile without an `ID`, fails the login with a `*social.ProviderError`, a `502` that Laravel reports. Only set `EmailVerified` from a field in which the provider says it verified the address, since [linking accounts](#linking-existing-accounts) relies on it.
-
-If the provider has a user info URL that returns OpenID Connect's standard claims, such as `sub`, `name`, `email`, and `email_verified`, you don't need a function of your own. `social.UserInfo` reads the profile from that URL, and maps the claims as an [OpenID Connect provider](#openid-connect-providers) does:
-
-```go
-User: social.UserInfo("https://auth.example.com/oauth/userinfo"),
-```
-
-If you're shipping a provider in a [package](packages.md), add it from the package's `Register` method with `app.SocialProvider("gitlab", driver)` instead. A provider with the same name in your application's `SocialProviders` replaces the package's provider, and a provider your application names `google`, `github`, or `microsoft` replaces Laravel's.
 
 <a name="testing"></a>
 ## Testing
@@ -590,6 +582,32 @@ GITHUB_CLIENT_ID=e2e-client
 GITHUB_CLIENT_SECRET=e2e-secret
 ```
 
-The mock then needs GitHub Enterprise's URLs: `/login/oauth/authorize`, `/login/oauth/access_token`, and `/api/v3/user`. For a [provider you added](#adding-providers), set the variable your options read the provider's issuer or URLs from, such as `GITLAB_URL`. Any mock server that speaks OpenID Connect works for an OpenID Connect provider.
+The mock then needs GitHub Enterprise's URLs: `/login/oauth/authorize`, `/login/oauth/access_token`, and `/api/v3/user`. For a [provider you added](#adding-providers), set the variable your options build the provider's URLs from, such as `GITLAB_URL`, to the mock's address.
 
-Google and Microsoft always use their public URLs. To log in through a mock in place of Google, add an [OpenID Connect provider](#openid-connect-providers) named `google` in your options when the environment's `.env` sets a mock's issuer. A provider your application names `google` replaces Laravel's.
+Google and Microsoft always use their public URLs. To log in through a mock in place of Google, add a provider named `google` to your options' `SocialProviders` when the environment's `.env` sets the mock's address. A provider your application names `google` replaces Laravel's, so your routes and callback handler stay the same. This example reads the mock's address from a `GOOGLE_MOCK_URL` variable, and reads the profile from the mock's user info URL:
+
+```go
+// bootstrap/app.go
+func Options() laravel.Options {
+	env := config.ReadEnv(config.Root())
+
+	providers := map[social.Provider]social.OAuth2{}
+	if mock := env.String("GOOGLE_MOCK_URL", ""); mock != "" {
+		providers["google"] = social.OAuth2{
+			AuthorizeURL: mock + "/authorize",
+			TokenURL:     mock + "/token",
+			Scopes:       []string{"openid", "email", "profile"},
+			ClientID:     env.String("GOOGLE_CLIENT_ID", ""),
+			ClientSecret: env.String("GOOGLE_CLIENT_SECRET", ""),
+			User:         social.UserInfo(mock + "/userinfo"),
+		}
+	}
+
+	return laravel.Options{
+		SocialProviders: providers,
+		// ...
+	}
+}
+```
+
+Set `GOOGLE_MOCK_URL` only in the environment that runs the mock. Without it, Google logins go to Google.
