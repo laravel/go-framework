@@ -471,6 +471,6 @@ The fake's assertions take the notification's type. `AssertSent` and `AssertSent
 | `AssertNothingSent()` | No notification was sent or queued |
 | `Sent[T]()` | Each `notificationtest.Sent` of type `T` with its notification, in order |
 
-The fake tells notifiables apart by their address and routes, so the test's own `customer` matches the user that the handler loaded. It records a queued notification in place of queueing it, so the test needs no worker, and a notification queued inside a transaction is recorded when the transaction commits. Before it records a queued notification, the fake encodes each message as the queue would, so a message that can't be queued, such as an email with an `AttachFS` attachment, fails `Queue` in the test too. Use the `Queued` field to tell sent and queued notifications apart.
+The fake tells notifiables apart by their address and routes, so the test's own `customer` matches the user that the handler loaded. It records a queued notification in place of queueing it, so the test needs no worker, and a notification queued inside a transaction is recorded when the transaction commits. Use the `Queued` field to tell sent and queued notifications apart.
 
 While the notification fake is active, notifications don't reach the [mail fake](mail.md#testing) or [SMS fake](sms.md#testing). Without it, those fakes record notification messages alongside your other email and text messages.
