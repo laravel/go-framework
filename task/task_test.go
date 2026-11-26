@@ -177,8 +177,8 @@ func TestTimeoutReturnsTheCallersCause(t *testing.T) {
 		<-ctx.Done()
 		return 0, ctx.Err()
 	})
-	if err != left {
-		t.Errorf("Timeout returned %v, want the caller's cause", err)
+	if !errors.Is(err, left) || !errors.Is(err, context.Canceled) || err.Error() != left.Error() {
+		t.Errorf("Timeout returned %v, want the caller's error and cause", err)
 	}
 }
 
@@ -196,8 +196,8 @@ func TestSleep(t *testing.T) {
 		ctx, cancel := context.WithCancelCause(t.Context())
 		time.AfterFunc(time.Second, func() { cancel(left) })
 		start = time.Now()
-		if err := task.Sleep(ctx, time.Hour); err != left || time.Since(start) != time.Second {
-			t.Errorf("Sleep returned %v after %s, want the cause once the context ends", err, time.Since(start))
+		if err := task.Sleep(ctx, time.Hour); !errors.Is(err, left) || !errors.Is(err, context.Canceled) || time.Since(start) != time.Second {
+			t.Errorf("Sleep returned %v after %s, want the context's error and cause once the context ends", err, time.Since(start))
 		}
 	})
 }
@@ -334,7 +334,7 @@ func TestMapReportsTheCallersCancellation(t *testing.T) {
 		cancel(left)
 		return page, nil
 	})
-	if !errors.Is(err, left) {
-		t.Errorf("Map returned %v, want the caller's cause rather than partial results", err)
+	if !errors.Is(err, left) || !errors.Is(err, context.Canceled) {
+		t.Errorf("Map returned %v, want the caller's error and cause rather than partial results", err)
 	}
 }

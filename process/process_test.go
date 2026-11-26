@@ -199,6 +199,25 @@ func TestTheEndOfTheContextKillsTheProcess(t *testing.T) {
 	}
 }
 
+func TestAContextEndedWithACauseKillsTheProcessWithBoth(t *testing.T) {
+	slow := errors.New("routing: GET /probe took longer than 200ms to answer")
+	ctx, cancel := context.WithCancelCause(t.Context())
+	time.AfterFunc(200*time.Millisecond, func() { cancel(slow) })
+
+	_, err := runner(t).Run(ctx, "sleep", "30")
+	if !errors.Is(err, context.Canceled) || !errors.Is(err, slow) {
+		t.Errorf("got %v, want it to match context.Canceled and the cause", err)
+	}
+	if want := "process: `sleep 30` was stopped because its context ended: " + slow.Error(); err.Error() != want {
+		t.Errorf("message = %q, want %q", err, want)
+	}
+
+	_, err = runner(t).Run(ctx, "true")
+	if !errors.Is(err, context.Canceled) || !errors.Is(err, slow) {
+		t.Errorf("a process started after its context ended got %v", err)
+	}
+}
+
 func TestARunDoesntWaitForProgramsLeftInTheBackground(t *testing.T) {
 	started := time.Now()
 	res, err := runner(t).Shell(t.Context(), "sleep 3 & echo started")

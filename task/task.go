@@ -38,6 +38,7 @@ import (
 	"time"
 
 	"go.laravel.com/db"
+	"go.laravel.com/internal/cause"
 	"go.laravel.com/web"
 )
 
@@ -127,7 +128,7 @@ func Map[T, R any](ctx context.Context, items []T, limit int, fn func(ctx contex
 		wg.Go(func() {
 			for i := int(next.Add(1) - 1); i < len(items); i = int(next.Add(1) - 1) {
 				if ctx.Err() != nil {
-					fail(context.Cause(ctx))
+					fail(cause.Of(ctx))
 					return
 				}
 				if err := call(ctx, i); err != nil {
@@ -204,15 +205,16 @@ func Timeout[T any](ctx context.Context, limit time.Duration, fn func(ctx contex
 	case <-limited.Done():
 		var zero T
 
-		return zero, context.Cause(limited)
+		return zero, cause.Of(limited)
 	}
 }
 
-// timeoutOf returns err, or the context's cause when err is the context
-// ending, so fn returning ctx.Err() at the limit reads as a timeout.
+// timeoutOf returns err, or the context's cause along with its error when err
+// is the context ending, so fn returning ctx.Err() at the limit reads as a
+// timeout.
 func timeoutOf(ctx context.Context, err error) error {
 	if err != nil && ctx.Err() != nil && err == ctx.Err() {
-		return context.Cause(ctx)
+		return cause.Of(ctx)
 	}
 
 	return err
@@ -247,8 +249,8 @@ func (e *TimeoutError) StatusCode() int {
 }
 
 // Sleep pauses for d, such as between calls to a rate-limited API, and returns
-// nil. If ctx is canceled before d elapses, Sleep returns immediately with the
-// context's cause:
+// nil. If ctx is canceled before d elapses, Sleep returns immediately with an
+// error that matches both the context's error and its cause with errors.Is:
 //
 //	if err := task.Sleep(ctx, 500*time.Millisecond); err != nil {
 //		return err
@@ -261,7 +263,7 @@ func Sleep(ctx context.Context, d time.Duration) error {
 	case <-timer.C:
 		return nil
 	case <-ctx.Done():
-		return context.Cause(ctx)
+		return cause.Of(ctx)
 	}
 }
 

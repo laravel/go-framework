@@ -188,6 +188,8 @@ A request's context carries one more thing: whether anybody still needs the requ
 
 Go can't stop a running function from outside, so canceling the context doesn't end your handler. Instead, it ends the work that watches the context. A query that received `r` returns an error within moments, your handler fails with that error, and Laravel answers without reporting it, because the handler did nothing wrong. So a handler that passes `r` to every query and HTTP call needs no other code to handle timeouts and shutdown.
 
+Sometimes a handler records what happened before it returns, such as marking an upload as failed. To tell a request that ended from work that really failed, check the error with `errors.Is(err, context.Canceled)`. Queries, HTTP calls, [processes](processes.md), and [tasks](tasks.md) return an error that matches it, whichever of these reasons ended the request.
+
 A loop that only computes, without waiting on a query or a call, never sees the cancellation. If the loop runs long, check the context yourself on each pass:
 
 ```go

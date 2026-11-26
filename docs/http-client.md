@@ -310,7 +310,7 @@ A slow service shouldn't keep your users waiting forever. By default, a request 
 res, err := httpclient.Timeout(3*time.Second).Get(r, "https://example.com")
 ```
 
-A request that times out returns a `*httpclient.ConnectionError`, whose `Timeout()` method returns `true`. To change how long the request waits to connect, use `ConnectTimeout`. The request also stops when its context ends, such as when the visitor leaves the page. To change the defaults for every request, [configure the client](#configuring-the-client).
+A request that times out returns a `*httpclient.ConnectionError`, whose `Timeout()` method returns `true`. To change how long the request waits to connect, use `ConnectTimeout`. The request also stops when its context ends, such as when the visitor leaves the page, and returns a `*httpclient.ConnectionError` that wraps the context's error, so `errors.Is(err, context.Canceled)` reports it. To change the defaults for every request, [configure the client](#configuring-the-client).
 
 <a name="retries"></a>
 ### Retries

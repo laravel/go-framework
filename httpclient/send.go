@@ -13,6 +13,7 @@ import (
 
 	"go.opentelemetry.io/otel/propagation"
 
+	"go.laravel.com/internal/cause"
 	"go.laravel.com/internal/telemetry"
 )
 
@@ -75,7 +76,7 @@ func (c *Client) send(ctx context.Context, method, rawURL string, streaming bool
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return sent{}, &ConnectionError{URL: redact(u.String()), Err: context.Cause(ctx)}
+			return sent{}, &ConnectionError{URL: redact(u.String()), Err: cause.Of(ctx)}
 		case <-timer.C:
 		}
 	}
@@ -240,7 +241,7 @@ func connectionError(ctx, attemptCtx context.Context, u *url.URL, err error) err
 	var netErr net.Error
 	switch {
 	case ctx.Err() != nil:
-		failed.Err = context.Cause(ctx)
+		failed.Err = cause.Of(ctx)
 	case context.Cause(attemptCtx) == errTimedOut:
 		failed.Err, failed.timeout = context.DeadlineExceeded, true
 	case errors.As(err, &netErr) && netErr.Timeout():
