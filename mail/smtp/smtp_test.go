@@ -111,6 +111,17 @@ func TestSendDeliversToEveryRecipient(t *testing.T) {
 	}
 }
 
+func TestAnAcceptedEmailIsNotRetriedWhenQuitFails(t *testing.T) {
+	port, done := listen(t, "QUIT", "421 Service closing")
+	err := (&smtp.Transport{Host: "127.0.0.1", Port: port}).Send(t.Context(), render(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := <-done; !strings.Contains(s.data, "Subject: Receipt\n") {
+		t.Fatalf("relay did not receive the email: %q", s.data)
+	}
+}
+
 func TestARefusedRecipientFailsTheSend(t *testing.T) {
 	port, _ := listen(t, "RCPT TO:<audit@acme.test>", "550 5.1.1 No such user")
 
@@ -127,6 +138,7 @@ func TestOnlyA5xxRejectionIsPermanent(t *testing.T) {
 		permanent          bool
 	}{
 		{"MAIL FROM", "553 5.7.1 Sender address rejected", 553, true},
+		{"DATA", "554 5.7.1 Message refused", 554, true},
 		{"RCPT TO:<audit@acme.test>", "550 5.1.1 No such user", 550, true},
 		{"RCPT TO:<audit@acme.test>", "452 4.2.2 Mailbox full", 452, false},
 		{"RCPT TO:<taylor@laravel.com>", "451 4.7.1 Greylisted, try again later", 451, false},
