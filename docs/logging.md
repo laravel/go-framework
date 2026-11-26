@@ -203,7 +203,7 @@ Work running outside an HTTP request is tagged too. Every line logged with a [co
 time=2026-11-10T04:00:00.112Z level=INFO msg="Generating the monthly report." command=reports:generate
 ```
 
-[Long-running commands](console.md#long-running-commands) such as `serve`, `schedule:work`, and `queue:work` don't tag their lines with their own name. Instead, each individual request, [scheduled task](scheduling.md), [tick](tasks.md#ticks), or [queued job](queues.md) they run tags its own lines: a scheduled task records its name as `task`, a tick records its name as `tick`, and a job records its name and ID as `job` and `job_id`.
+[Long-running commands](console.md#long-running-commands) such as `serve`, `schedule:work`, and `queue:work` don't tag their lines with their own name. Instead, each individual request, [scheduled task](scheduling.md), [tick](tasks.md#ticks), [queued job](queues.md), or [workflow](workflows.md) they run tags its own lines: a scheduled task records its name as `task`, a tick records its name as `tick`, a job records its name and ID as `job` and `job_id`, and a workflow records its name and run ID as `workflow` and `workflow_run` (plus `step` and `attempt` while running a step).
 
 <a name="adding-context"></a>
 ### Adding context
@@ -263,7 +263,7 @@ LOG_LEVEL=debug
 | The method, path, and status, such as `GET /users/7 200` | `info` locally, `debug` otherwise | Each completed request, including `status` and `duration_ms`. Requests to the [health route](routing.md#the-health-route) always log at `debug`. |
 | `command finished` | `debug` | Each completed [console command](console.md), including `exit_code` and `duration_ms` |
 | The job's or task's error | `error` | Each failed attempt of a [queued job](queues.md), including `attempt`, and each failed [scheduled task](scheduling.md) |
-| `a workflow step failed and will be tried again` | `warning` | Each failed [workflow](workflows.md) step attempt that will be retried, including `run`, `workflow`, `step`, `try`, and `error` |
+| `a workflow step failed and will be tried again` | `warning` | Each failed [workflow](workflows.md) step attempt that will be retried, including `workflow`, `workflow_run`, `step`, `attempt`, and `error` |
 | The method, URL, and status, such as `GET https://api.example.com/rates 200` | `debug` | Each completed [outgoing request](http-client.md#logging), including `status` or `error` and `duration_ms` |
 | `cache hit`, `cache missed`, `cache written`, `cache forgotten` | `debug` | Each key the [cache](cache.md#logging) reads, writes, or removes |
 | `mail sent` | `debug` | Each email sent by a [mailer](mail.md#tracing-and-logging), including `mailer`, `id`, and `mailable` |

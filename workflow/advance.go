@@ -6,6 +6,7 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
+	"log/slog"
 	"maps"
 	"reflect"
 	"time"
@@ -68,8 +69,10 @@ func (w *Workflows) advance(ctx context.Context, id RunID, replacements map[stri
 	}
 	record := claim.Run
 
-	// Every advance runs with the context values the run started with.
+	// Every advance runs with the context values the run started with, tagged
+	// with the workflow's name and run ID for log lines.
 	ctx = restoreContext(ctx, record.Context)
+	ctx = values.WithEntry(ctx, slog.String("workflow", record.Workflow), slog.String("workflow_run", string(id)))
 	if tracer := telemetry.Child(ctx); tracer != nil {
 		var span trace.Span
 		ctx, span = tracer.Start(ctx, "workflow "+record.Workflow, trace.WithAttributes(

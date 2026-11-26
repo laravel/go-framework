@@ -5,8 +5,11 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -1038,5 +1041,105 @@ func TestStartingAndResumingARunContinueTheCallersTrace(t *testing.T) {
 	if advances[1].SpanContext.TraceID() != approved.SpanContext.TraceID() {
 		t.Errorf("the resumed advance is in trace %s, want the resuming request's %s", advances[1].SpanContext.TraceID(), approved.SpanContext.TraceID())
 	}
-	assertChild(t, spanNamed(t, spans, "step notify approver"), advances[0])
+	stepSpan := spanNamed(t, spans, "step notify approver")
+	assertChild(t, stepSpan, advances[0])
+	if got := attr(stepSpan, "workflow.attempt").AsInt64(); got != 1 {
+		t.Errorf("workflow.attempt = %d, want 1", got)
+	}
+}
+
+type loggedFlow struct {
+	Key string `json:"key"`
+}
+
+func (f loggedFlow) Handle(run *workflow.Run) (string, error) {
+	_, err := run.Step("charge", func(ctx context.Context) (string, error) {
+		slog.InfoContext(ctx, "charging card", "amount", 4999)
+		if note(f.Key, "charge") == 1 {
+			return "", errors.New("gateway timeout")
+		}
+
+		return "paid", nil
+	}, workflow.Tries(2), workflow.Backoff(time.Second))
+	if err != nil {
+		return "", err
+	}
+
+	return "done", nil
+}
+
+func TestWorkflowStepsTagLogLinesAndRetryWarnings(t *testing.T) {
+	base := t.TempDir()
+	cfg := laraveltest.Config()
+	cfg.App.BasePath = base
+	cfg.Log.Channels = []config.LogChannel{{Name: "daily", Level: slog.LevelInfo, Format: "json"}}
+
+	var appLogger *slog.Logger
+	app, err := laravel.New(laravel.Options{
+		Config:    cfg,
+		Workflows: []any{loggedFlow{}},
+		LogHandler: func(next slog.Handler, _ *config.Env) (slog.Handler, error) {
+			appLogger = slog.New(next)
+			return next, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prev := slog.Default()
+	slog.SetDefault(appLogger)
+	defer slog.SetDefault(prev)
+
+	ctx := app.Context(context.Background())
+	runID, err := workflow.Start(ctx, loggedFlow{Key: noteKey(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	today := filepath.Join(base, "storage", "logs", "laravel-"+time.Now().Format(time.DateOnly)+".log")
+	written, err := os.ReadFile(today)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var stepLog, retryLog map[string]any
+	for raw := range strings.Lines(string(written)) {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		var entry map[string]any
+		if err := json.Unmarshal([]byte(raw), &entry); err != nil {
+			t.Fatalf("invalid JSON line %q: %v", raw, err)
+		}
+		switch entry["message"] {
+		case "charging card":
+			stepLog = entry
+		case "a workflow step failed and will be tried again":
+			retryLog = entry
+		}
+	}
+
+	if stepLog == nil {
+		t.Fatalf("missing step log line in:\n%s", written)
+	}
+	if stepLog["workflow"] != "go.laravel.com_test.loggedFlow" || stepLog["workflow_run"] != string(runID) ||
+		stepLog["step"] != "charge" || stepLog["attempt"] != float64(1) || stepLog["amount"] != float64(4999) {
+		t.Errorf("step log = %v", stepLog)
+	}
+
+	if retryLog == nil {
+		t.Fatalf("missing retry warning line in:\n%s", written)
+	}
+	if retryLog["level"] != "warning" || retryLog["workflow"] != "go.laravel.com_test.loggedFlow" ||
+		retryLog["workflow_run"] != string(runID) || retryLog["step"] != "charge" ||
+		retryLog["attempt"] != float64(1) || retryLog["error"] != "gateway timeout" {
+		t.Errorf("retry warning = %v", retryLog)
+	}
+	if _, hasTry := retryLog["try"]; hasTry {
+		t.Errorf("retry warning still has 'try': %v", retryLog)
+	}
 }
