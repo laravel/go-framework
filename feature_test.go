@@ -382,6 +382,20 @@ func TestLoadReadsManyScopesAtOnceAndAllReadsEveryFeatureAtOnce(t *testing.T) {
 	}
 }
 
+func TestLoadStoresOnlyUndecidedScopesIncludingGuests(t *testing.T) {
+	billing := feature.Define("billing", func(_ context.Context, team *flagTeam) (bool, error) {
+		return team == nil, nil
+	}).ForGuests().Before(func(_ context.Context, team *flagTeam) (bool, bool) {
+		return true, team != nil && team.ID == 1
+	})
+	store := feature.NewMemoryStore()
+	ctx := laraveltest.New(t, laravel.Options{Features: []feature.Definition{billing}, FeatureStore: store}).Context()
+	must(t, feature.Load(ctx, billing, nil, &flagTeam{ID: 1}, &flagTeam{ID: 2}))
+	if diff := cmp.Diff(map[string]string{"__laravel_null": "true", "Team|2": "false"}, stored(t, store, "billing", "__laravel_null", "Team|1", "Team|2")); diff != "" {
+		t.Errorf("stored values after Load (-want +got):\n%s", diff)
+	}
+}
+
 func TestRequireFeatureKeepsRequestsWithoutTheFeatureOut(t *testing.T) {
 	staffOnly := feature.Define("new_api", func(ctx context.Context, user *flagUser) (bool, error) {
 		return user.Staff, nil
@@ -433,6 +447,7 @@ func TestFakesPinValuesWithoutTheStore(t *testing.T) {
 	client, store := flagAppWith(t, []feature.Definition{newAPI, button})
 	feature.Fake(client.Context(), button, "tart-orange")
 	feature.FakeUsing(client.Context(), newAPI, func(user *flagUser) bool { return user.ID == 1 })
+	must(t, feature.Load(client.Context(), newAPI, &flagUser{ID: 1}))
 
 	client.WithHeader("X-User", "1").Get("/features").AssertJSON(map[string]any{"new_api": true, "purchase-button": "tart-orange"})
 	client.WithHeader("X-User", "2").Get("/features").AssertJSON(map[string]any{"new_api": false, "purchase-button": "tart-orange"})

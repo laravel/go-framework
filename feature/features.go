@@ -183,11 +183,7 @@ func Load[S Scope, V any](ctx context.Context, flag *Flag[S, V], scopes ...S) er
 	f := owned(ctx, "feature.Load", flag)
 	keys := map[string]S{}
 	for _, scope := range scopes {
-		if isGuest(scope) {
-			continue
-		}
-		key := scope.FeatureScope()
-		if _, ok := f.memo.get(flag.name, key); !ok {
+		if _, key, decided := flag.lookup(ctx, f, scope); !decided {
 			keys[key] = scope
 		}
 	}
