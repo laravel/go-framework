@@ -78,6 +78,37 @@ func flights(databaseURL string) laravel.Options {
 
 				return web.NoContent()
 			})
+			// /bookings books a flight once, and reports a taken name as
+			// a duplicate. With "savepoint", the insert runs in a nested
+			// transaction, which PostgreSQL needs to carry on after it fails.
+			route.Post("/bookings", func(r *web.Request) *web.Response {
+				duplicate := false
+				err := db.Transaction(r, func(ctx context.Context) error {
+					insert := func(ctx context.Context) error {
+						return db.Table("laraveltest_flights").Insert(ctx, db.Values{"name": r.Input("name"), "status": "booked"})
+					}
+					var err error
+					if r.Input("savepoint") != nil {
+						err = db.Transaction(ctx, insert)
+					} else {
+						err = insert(ctx)
+					}
+					if db.IsUniqueViolation(err) {
+						duplicate = true
+						return nil
+					}
+
+					return err
+				})
+				if err != nil {
+					return web.Fail(err)
+				}
+				if duplicate {
+					return web.Text("duplicate")
+				}
+
+				return web.Text("booked")
+			})
 		}},
 	}
 	options.Config.Database.URL = databaseURL
@@ -164,6 +195,26 @@ func TestATestCarriesOnAfterAStatementFails(t *testing.T) {
 			t.Fatalf("inserting a taken name returned %v, want a unique violation", err)
 		}
 		client.PostJSON("/api/flights", map[string]any{"name": "JFK"}).AssertNoContent()
+		client.AssertDatabaseCount("laraveltest_flights", 2)
+	})
+}
+
+// On PostgreSQL, a failed statement aborts the transaction it runs in, so
+// the handler's transaction fails to commit, as it does outside a test.
+func TestAFailedStatementAbortsAHandlersTransactionAsItDoesOutsideATest(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, databaseURL string) {
+		client := laraveltest.New(t, flights(databaseURL), laraveltest.RefreshDatabase)
+
+		client.PostJSON("/api/bookings", map[string]any{"name": "LAX"}).AssertOK().AssertSee("booked")
+		retried := client.PostJSON("/api/bookings", map[string]any{"name": "LAX"})
+		if strings.HasPrefix(databaseURL, "postgres") {
+			retried.AssertStatus(500)
+		} else {
+			retried.AssertOK().AssertSee("duplicate")
+		}
+
+		client.PostJSON("/api/bookings", map[string]any{"name": "LAX", "savepoint": "1"}).AssertOK().AssertSee("duplicate")
+		client.PostJSON("/api/bookings", map[string]any{"name": "JFK"}).AssertOK().AssertSee("booked")
 		client.AssertDatabaseCount("laraveltest_flights", 2)
 	})
 }

@@ -766,7 +766,7 @@ if err := model.Create(r, &post); err != nil {
 return web.RedirectRoute("posts.show", "post", post.ID)
 ```
 
-When a write breaks a unique index, such as a second user with an email address that's taken, `db.IsUniqueViolation(err)` returns true for the error. Check it when you'd rather tell the user what went wrong than fail the request.
+When a write breaks a unique index, such as a second user with an email address that's taken, `db.IsUniqueViolation(err)` returns true for the error. Check it when you'd rather tell the user what went wrong than fail the request. Inside a transaction on PostgreSQL, the failed write aborts the whole transaction, so run the write in a nested `db.Transaction` before you check the error. To learn more, check out the database guide's section on [savepoints](database.md#savepoints).
 
 <a name="taking-values-from-a-form"></a>
 ### Taking values from a form

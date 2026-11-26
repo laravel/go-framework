@@ -19,6 +19,7 @@
     - [Streaming results](#streaming-results)
     - [Handling errors](#handling-errors)
 - [Transactions](#transactions)
+    - [Savepoints](#savepoints)
     - [Handling deadlocks](#handling-deadlocks)
     - [Work after the commit](#after-commit-work)
     - [Managing a transaction yourself](#managing-a-transaction-yourself)
@@ -643,6 +644,8 @@ func Store(r *web.Request) *web.Response {
 }
 ```
 
+This handler's insert runs outside a transaction. On PostgreSQL, a failed statement inside a transaction aborts the whole transaction, so to check `IsUniqueViolation` there and carry on, run the write in a [savepoint](#savepoints).
+
 To classify other common database errors across PostgreSQL, MySQL, MariaDB, and SQLite, `db.FailureOf(err)` returns the kind of failure:
 
 | Failure | Matches |
@@ -688,14 +691,55 @@ func Transfer(ctx context.Context, from, to, amount int64) error {
 
 Inside the function, everything that runs with its context joins the transaction: raw queries, the [query builder](queries.md), [model](models.md) writes and their hooks, [factories](factories.md), the [`Unique` and `Exists`](validation.md#database-records) validation rules, and any function of yours that you pass the context to. Writes to the [database cache store](cache.md#the-database-store) join it too, when the cache lives on the same database.
 
-Calling `db.Transaction` with a context that's already in a transaction creates a savepoint. When the inner function fails, only its writes roll back, and the outer transaction carries on. So a function such as `accounts.Transfer` may wrap its own writes in `db.Transaction`, and it works the same whether or not its caller is in a transaction.
-
 A few queries behave differently inside a transaction:
 
 - A goroutine that you start yourself and that queries after `Transaction` returns fails with `db.ErrTransactionEnded`, because the transaction is gone. Wait for the work inside the function, or give the goroutine `db.Outside(ctx)`.
 - To write something that must survive a rollback, such as a record of a failed payment attempt, run it with `db.Outside(ctx)`, which returns a copy of the context whose queries run outside the transaction. On SQLite, which lets one transaction write at a time, make such writes before the transaction begins or after it ends, because they wait for the transaction's lock.
 - A query inside a [`db.Cursor`](#streaming-results) loop fails with `db.ErrCursorOpen`, because the cursor holds the transaction's connection. Read the rows with `Select` first.
 - MySQL and MariaDB commit the transaction when they run a statement that changes a table, such as `create table`, so keep schema changes out of transactions.
+
+<a name="savepoints"></a>
+### Savepoints
+
+Calling `db.Transaction` with a context that's already in a transaction creates a savepoint. When the inner function fails, only its writes roll back, and the outer transaction carries on. So a function such as `accounts.Transfer` may wrap its own writes in `db.Transaction`, and it works the same whether or not its caller is in a transaction.
+
+When a savepoint rolls back, Laravel also discards the work that its function held for the commit: the [jobs](queues.md#jobs-and-database-transactions) and [events](events.md#database-transactions) it dispatched, the functions it registered with [`db.AfterCommit`](#after-commit-work), and the [workflows](workflows.md) it started with `workflow.Start`. The outer transaction's own work still runs once the outer transaction commits.
+
+A savepoint is also how a transaction carries on after a statement fails. On PostgreSQL, a failed statement aborts the whole transaction: every later query fails, and the commit rolls back, even when your code handled the error. For example, a webhook handler that records each delivery's ID, and treats a unique violation as a delivery it has already processed, fails at the commit with `commit unexpectedly resulted in rollback`. Run the insert in a savepoint, so a failed insert rolls back only the savepoint:
+
+```go
+// webhooks/webhooks.go
+package webhooks
+
+import (
+	"context"
+
+	"go.laravel.com/db"
+)
+
+func Record(ctx context.Context, deliveryID string, payload []byte) error {
+	return db.Transaction(ctx, func(ctx context.Context) error {
+		err := db.Transaction(ctx, func(ctx context.Context) error {
+			_, err := db.Exec(ctx, "insert into webhook_deliveries (delivery_id) values (?)", deliveryID)
+
+			return err
+		})
+		if db.IsUniqueViolation(err) {
+			// The provider sent this delivery before, and it's recorded.
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+
+		_, err = db.Exec(ctx, "insert into webhook_events (payload) values (?)", payload)
+
+		return err
+	})
+}
+```
+
+MySQL, MariaDB, and SQLite keep a transaction usable after a statement fails, but the savepoint works on every database, so write the code this way whichever database you use.
 
 <a name="handling-deadlocks"></a>
 ### Handling deadlocks

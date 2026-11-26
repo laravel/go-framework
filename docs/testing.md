@@ -802,6 +802,7 @@ Each client runs in a transaction that's never committed, so its changes disappe
 - Auto-increment IDs keep counting from one test to the next, because a rollback doesn't reset them. Assert the IDs that your application returns, not fixed ones such as `1`.
 - Create tables in migrations, not in tests. On MySQL, a statement such as `CREATE TABLE` commits the transaction.
 - Rows that a test writes aren't visible to other connections, such as a queue worker you started yourself.
+- Two clients in one test, each from its own `tests.New` call, have separate transactions on the same test database. When the second client writes a row that conflicts with one the first client hasn't committed, such as a user with the same email address, the database makes the write wait for the first client's transaction. That transaction ends only when the test does, so the test hangs without a message until `go test` times out. Give the rows of each client different unique values, or use one client and [`NewBrowser`](#cookies-and-sessions) for a second visitor.
 
 To give a test the rows it needs, create them with the client's `Create` and a [model factory](factories.md), as in [Acting as a user](#acting-as-a-user). `Create` inserts the model through the client's transaction and fails the test when the insert fails.
 

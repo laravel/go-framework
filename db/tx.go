@@ -300,18 +300,26 @@ func (d *DB) end() {
 	}
 }
 
+// guarded reports whether a failed statement on d leaves d usable, because d
+// is a transaction with StatementSavepoints. A statement in a savepoint
+// aborts it, as a statement in a transaction does without StatementSavepoints.
+func (d *DB) guarded() bool {
+	return d.statementSavepoints && d.tx != nil && d.tx.depth == 1
+}
+
 func (d *DB) savepoint() string {
 	return fmt.Sprintf("laravel_%d", d.tx.depth)
 }
 
 // guard sets the savepoint that keeps a statement's failure to that
-// statement, when d has StatementSavepoints. A savepoint fails when the
-// transaction is aborted, so the last statement failed: rolling back to the
-// savepoint before it ends the aborted state. The last statement's error may
-// arrive only as its rows are read, which is why the check runs before the
-// next statement rather than after each one.
+// statement, when d is a transaction, not a savepoint, with
+// StatementSavepoints. A savepoint fails when the transaction is aborted, so
+// the last statement failed: rolling back to the savepoint before it ends the
+// aborted state. The last statement's error may arrive only as its rows are
+// read, which is why the check runs before the next statement rather than
+// after each one.
 func (d *DB) guard(ctx context.Context) {
-	if !d.statementSavepoints {
+	if !d.guarded() {
 		return
 	}
 	if _, err := d.tx.ExecContext(ctx, "savepoint laravel_statement"); err != nil {
