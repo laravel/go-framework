@@ -132,7 +132,7 @@ func (r *Running) Signal(sig os.Signal) error {
 // Running handle is discarded.
 func (r *Running) Chunks(ctx context.Context) iter.Seq[string] {
 	return func(yield func(string) bool) {
-		for {
+		for ctx.Err() == nil {
 			chunk, ok, arrived := r.output.next()
 			switch {
 			case ok:
@@ -168,13 +168,13 @@ func (r *Running) WaitUntil(ctx context.Context, match func(chunk string) bool) 
 }
 
 func (r *Runner) start(ctx context.Context, cmd *Command, waitable bool) (*Running, error) {
+	if ctx.Err() != nil {
+		return nil, ended(cmd, context.Cause(ctx))
+	}
 	out := &output{quietly: r.quietly, writers: [2]io.Writer{r.stdout, r.stderr}, keep: waitable}
 	running := &Running{cmd: cmd, output: out, ensureSuccessful: r.ensureSuccessful, done: make(chan struct{})}
 	if fake, ok := r.fake.Get(); ok {
 		return running, replay(fake, running, cmd)
-	}
-	if ctx.Err() != nil {
-		return nil, ended(cmd, context.Cause(ctx))
 	}
 
 	ctx, cancel := context.WithCancelCause(ctx)
