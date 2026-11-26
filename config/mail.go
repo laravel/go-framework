@@ -6,7 +6,7 @@ import "strings"
 // sender, and credentials for each built-in mailer.
 type Mail struct {
 	// Mailer names the default mailer, read from MAIL_MAILER. Built-in mailers
-	// are log, resend, ses, smtp, and failover, and applications may register
+	// are log, resend, ses, and failover, and applications may register
 	// custom mailers in laravel.Options.Mailers.
 	Mailer string
 	// FromAddress is the default sender email address when a message does not
@@ -25,8 +25,6 @@ type Mail struct {
 	Resend Resend
 	// SES holds the settings for the ses mailer.
 	SES SES
-	// SMTP holds the settings for the smtp mailer.
-	SMTP SMTP
 	// QueueConnection names the queue connection for queued emails, read from
 	// MAIL_QUEUE_CONNECTION. When empty, Laravel uses the default queue
 	// connection.
@@ -60,27 +58,6 @@ type SES struct {
 	Endpoint string
 }
 
-// SMTP holds the settings for sending email through an SMTP server.
-type SMTP struct {
-	// Scheme selects the transport security mode, read from MAIL_SCHEME: smtp
-	// upgrades to TLS when the server advertises STARTTLS, and smtps connects
-	// over TLS immediately. When empty, Laravel uses smtps on port 465 and smtp
-	// on all other ports.
-	Scheme string
-	// Host is the SMTP server hostname or IP address, read from MAIL_HOST.
-	Host string
-	// Port is the SMTP server port, read from MAIL_PORT.
-	Port int
-	// Username is the SMTP authentication username, read from MAIL_USERNAME.
-	// When empty, the mailer connects without authentication.
-	Username string
-	// Password is the SMTP authentication password, read from MAIL_PASSWORD.
-	Password string
-	// LocalDomain is the domain name sent in the SMTP EHLO greeting, read from
-	// MAIL_EHLO_DOMAIN. When empty, it defaults to localhost.
-	LocalDomain string
-}
-
 func mailFromEnv(env *Env, appName string) Mail {
 	return Mail{
 		Mailer:      strings.ToLower(env.String("MAIL_MAILER", "log")),
@@ -97,14 +74,6 @@ func mailFromEnv(env *Env, appName string) Mail {
 			},
 			ConfigurationSet: env.String("SES_CONFIGURATION_SET", ""),
 			Endpoint:         env.String("AWS_ENDPOINT_URL_SESV2", ""),
-		},
-		SMTP: SMTP{
-			Scheme:      strings.ToLower(env.String("MAIL_SCHEME", "")),
-			Host:        env.String("MAIL_HOST", "127.0.0.1"),
-			Port:        Value(env, "MAIL_PORT", 2525, parsePort),
-			Username:    env.String("MAIL_USERNAME", ""),
-			Password:    env.String("MAIL_PASSWORD", ""),
-			LocalDomain: env.String("MAIL_EHLO_DOMAIN", ""),
 		},
 		QueueConnection: env.String("MAIL_QUEUE_CONNECTION", ""),
 		Queue:           env.String("MAIL_QUEUE", ""),

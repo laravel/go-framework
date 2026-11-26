@@ -52,7 +52,7 @@ func endSpan(span trace.Span, err error) {
 
 // transportName names a transport for its spans: log or failover for this
 // package's transports, and the package's name for another's, such as
-// resend, ses, or smtp.
+// resend or ses.
 func transportName(transport Transport) string {
 	switch transport.(type) {
 	case LogTransport, *LogTransport:

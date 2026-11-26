@@ -191,8 +191,7 @@ func contains(addresses []Address, email string) bool {
 	return slices.ContainsFunc(addresses, func(a Address) bool { return strings.EqualFold(a.Email, email) })
 }
 
-// MIME encodes e as an RFC 5322 message for raw transports such as SMTP and
-// Amazon SES. The generated headers omit Bcc so the transport supplies BCC
+// MIME encodes e as an RFC 5322 message for raw transports such as Amazon SES. The generated headers omit Bcc so the transport supplies BCC
 // recipients in its envelope.
 //
 // Inline images are wrapped in a multipart/related container alongside the

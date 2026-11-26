@@ -75,7 +75,7 @@ func (m *Mailer) Delay(d time.Duration) *Mailer {
 // The queued job encrypts the rendered email with the application key. Workers
 // retry up to three times (10 seconds, then 1 minute apart) and stop
 // immediately on a permanent error whose Permanent() bool method returns true,
-// such as a [*RejectedError] for a 4xx HTTP response or an SMTP 5xx refusal.
+// such as a [*RejectedError] for a 4xx HTTP response.
 //
 // Queue returns an error if rendering fails, if the email has no recipients,
 // if an attachment cannot be serialized (such as one from [AttachFS]), or if

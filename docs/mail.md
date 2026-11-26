@@ -6,7 +6,6 @@
     - [Resend](#resend)
         - [Templates and topics](#transport-options)
     - [Amazon SES](#amazon-ses)
-    - [SMTP](#smtp)
     - [Failing over](#failing-over)
     - [Defining your own mailers](#defining-your-own-mailers)
 - [Writing mailables](#writing-mailables)
@@ -30,7 +29,7 @@
 <a name="introduction"></a>
 ## Introduction
 
-Most applications email their users, such as a confirmation when an order ships or a link that resets a forgotten password. With the `mail` package, you represent each kind of email as a mailable, a type whose `Build` method returns the message to send with an email [view](views.md) as its body. You then deliver it through Resend, Amazon SES, an SMTP server, or a [transport you write yourself](#writing-a-transport).
+Most applications email their users, such as a confirmation when an order ships or a link that resets a forgotten password. With the `mail` package, you represent each kind of email as a mailable, a type whose `Build` method returns the message to send with an email [view](views.md) as its body. You then deliver it through Resend, Amazon SES, or a [transport you write yourself](#writing-a-transport).
 
 <a name="configuration"></a>
 ## Configuration
@@ -47,13 +46,12 @@ The mail configuration names the default mailer, the sender, and the mailers the
 <a name="mailers"></a>
 ### Mailers
 
-A mailer is a named way to send email, such as through Resend or an SMTP server. `MAIL_MAILER` chooses the mailer that every email goes through unless the code that sends it names another. Laravel includes these mailers:
+A mailer is a named way to send email, such as through Resend or Amazon SES. `MAIL_MAILER` chooses the mailer that every email goes through unless the code that sends it names another. Laravel includes these mailers:
 
 | Mailer | Description |
 | --- | --- |
 | `resend` | Sends through [Resend's API](#resend). |
 | `ses` | Sends through [Amazon SES](#amazon-ses). |
-| `smtp` | Sends to an [SMTP server](#smtp), such as Mailpit on your machine. |
 | `log` | Writes each email to the application log instead of sending. |
 | `failover` | Tries mailers in order until one succeeds when [failing over](#failing-over). |
 
@@ -119,19 +117,6 @@ SES_CONFIGURATION_SET=transactional
 
 The `ses` mailer reads `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and `AWS_SESSION_TOKEN`. Without them, it finds credentials as an [S3 disk](filesystem.md#aws-credentials) does, such as the profile that `AWS_PROFILE` names, or a server's IAM role on an EC2 instance, an ECS task, or an EKS pod. SES sends only from addresses and domains that you've verified with it.
 
-<a name="smtp"></a>
-### SMTP
-
-The `smtp` mailer delivers email to an SMTP server. While you develop, you may run a local catcher such as [Mailpit](https://mailpit.axllent.org), which shows every email your application sends in your browser. Mailpit listens on port `1025`:
-
-```ini
-MAIL_MAILER=smtp
-MAIL_HOST=127.0.0.1
-MAIL_PORT=1025
-```
-
-For a provider's SMTP relay, also set `MAIL_USERNAME` and `MAIL_PASSWORD`. The mailer upgrades the connection to TLS when the server offers it, and connects over TLS from the start on port `465`. To choose yourself, set `MAIL_SCHEME` to `smtps` or `smtp`.
-
 <a name="failing-over"></a>
 ### Failing over
 
@@ -146,7 +131,7 @@ To fail over in a different order, or between other mailers, list the mailers it
 ```go
 // bootstrap/app.go
 func configure(cfg *config.Config, env *config.Env) {
-	cfg.Mail.Failover = []string{"ses", "smtp"}
+	cfg.Mail.Failover = []string{"ses", "resend"}
 }
 ```
 
@@ -772,7 +757,7 @@ MAIL_MAILER=postmark
 POSTMARK_TOKEN=pm_123
 ```
 
-A mailer in `Mailers` with the name of one of Laravel's own, such as `smtp`, replaces Laravel's mailer. If you're shipping a reusable transport in a [package](packages.md), add the mailer from the package's `Register` method with `app.Mailer("postmark", transport)` instead. An application's own mailer with the same name wins.
+A mailer in `Mailers` with the name of one of Laravel's own, such as `ses`, replaces Laravel's mailer. If you're shipping a reusable transport in a [package](packages.md), add the mailer from the package's `Register` method with `app.Mailer("postmark", transport)` instead. An application's own mailer with the same name wins.
 
 A custom transport may also define provider-specific options, like Resend's templates and topics. An option is a type whose `TransportOption` method returns the option's name. A queued email holds its options as JSON, so the option's type must encode to JSON:
 
