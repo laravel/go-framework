@@ -1,6 +1,7 @@
 package laravel
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -10,30 +11,36 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"go.laravel.com/config"
+	"go.laravel.com/internal/cloud"
 	"go.laravel.com/internal/symbol"
+	"go.laravel.com/internal/telemetry"
 	"go.laravel.com/internal/terminal"
+	"go.laravel.com/internal/values"
 	"go.laravel.com/web"
 )
 
 // newLogger returns the logger of an application without one of its own,
-// which writes to each configured channel, and the daily channel's files,
-// which [App.Close] closes, or nil without that channel. Text lines on
-// standard error and standard output show requests as short lines in the
-// local environment. The error lists the channels that are invalid, which
-// the logger leaves out.
-func newLogger(cfg *config.Config) (*slog.Logger, *dailyFiles, error) {
+// which writes to each configured channel, and the outputs that [App.Close]
+// closes: the daily channel's files and Laravel Cloud's log writer. Text lines
+// on standard error and standard output show requests as short lines in the
+// local environment. JSON channels and laravel-cloud-socket write structured
+// JSON lines with [slog.NewJSONHandler], UTC timestamps, lowercase levels,
+// "message" in place of "msg", and log.With values nested under "context". The
+// error lists the channels that are invalid, which the logger leaves out.
+func newLogger(cfg *config.Config) (*slog.Logger, io.Closer, error) {
 	var (
-		handlers []slog.Handler
-		cloud    slog.Handler
-		files    *dailyFiles
-		errs     []error
-		listed   = map[string]bool{}
+		textHandlers []slog.Handler
+		jsonHandlers []slog.Handler
+		outputs      logOutputs
+		errs         []error
+		listed       = map[string]bool{}
 	)
 	for _, channel := range cfg.Log.Channels {
 		format := cmp.Or(channel.Format, cfg.Log.Format)
@@ -42,8 +49,9 @@ func newLogger(cfg *config.Config) (*slog.Logger, *dailyFiles, error) {
 		case listed[channel.Name]:
 			errs = append(errs, fmt.Errorf("log: the %s channel is listed twice", channel.Name))
 		case channel.Name == "laravel-cloud-socket":
-			// The channel writes Laravel Cloud's JSON whatever the format...
-			cloud = channelLevels(cfg, channel, newCloudLines(cfg, minLevel(cfg, channel)))
+			// The channel writes JSON whatever the configured format...
+			outputs.cloud = newCloudWriter(cfg.Cloud.Socket)
+			jsonHandlers = append(jsonHandlers, channelLevels(cfg, channel, newJSONHandler(outputs.cloud, minLevel(cfg, channel))))
 		case format != "text" && format != "json":
 			errs = append(errs, fmt.Errorf("log: the %s channel's format is %q, which isn't text or json", channel.Name, format))
 		case channel.Name == "stderr":
@@ -52,11 +60,11 @@ func newLogger(cfg *config.Config) (*slog.Logger, *dailyFiles, error) {
 		case channel.Name == "stdout":
 			w = os.Stdout
 		case channel.Name == "daily":
-			files = &dailyFiles{dir: cfg.App.StoragePath("logs"), days: cfg.Log.Days}
-			if err := os.MkdirAll(files.dir, 0o755); err != nil {
-				errs = append(errs, fmt.Errorf("log: log files can't be written in %s: %w", files.dir, err))
+			outputs.files = &dailyFiles{dir: cfg.App.StoragePath("logs"), days: cfg.Log.Days}
+			if err := os.MkdirAll(outputs.files.dir, 0o755); err != nil {
+				errs = append(errs, fmt.Errorf("log: log files can't be written in %s: %w", outputs.files.dir, err))
 			}
-			w = files
+			w = outputs.files
 		default:
 			errs = append(errs, fmt.Errorf("log: %q isn't a log channel: stderr, stdout, daily, or laravel-cloud-socket", channel.Name))
 		}
@@ -65,29 +73,176 @@ func newLogger(cfg *config.Config) (*slog.Logger, *dailyFiles, error) {
 			continue
 		}
 
-		options := &slog.HandlerOptions{Level: minLevel(cfg, channel)}
-		var handler slog.Handler = slog.NewTextHandler(w, options)
-		switch {
-		case format == "json":
-			handler = slog.NewJSONHandler(w, options)
-		case cfg.App.Env == config.Local && channel.Name != "daily":
-			handler = requestLines{handler, w, terminal.Detect(w)}
+		var handler slog.Handler
+		if format == "json" {
+			handler = newJSONHandler(w, minLevel(cfg, channel))
+		} else {
+			handler = slog.NewTextHandler(w, &slog.HandlerOptions{Level: minLevel(cfg, channel)})
+			if cfg.App.Env == config.Local && channel.Name != "daily" {
+				handler = requestLines{handler, w, terminal.Detect(w)}
+			}
 		}
 		handler = channelLevels(cfg, channel, handler)
 		if channel.Name != "daily" {
 			handler = consoleChannel{handler}
 		}
-		handlers = append(handlers, handler)
+		if format == "json" {
+			jsonHandlers = append(jsonHandlers, handler)
+		} else {
+			textHandlers = append(textHandlers, handler)
+		}
 	}
 
-	logger := web.LogHandler(slog.NewMultiHandler(handlers...))
-	if cloud != nil {
-		// Laravel Cloud's lines keep the context's values apart from the
-		// record's, so its channel reads them from the context itself...
-		logger = slog.NewMultiHandler(logger, cloud)
+	var branches []slog.Handler
+	if len(textHandlers) > 0 {
+		branches = append(branches, newContextHandler(slog.NewMultiHandler(textHandlers...), false))
+	}
+	if len(jsonHandlers) > 0 {
+		branches = append(branches, newContextHandler(slog.NewMultiHandler(jsonHandlers...), true))
 	}
 
-	return slog.New(logger), files, errors.Join(errs...)
+	return slog.New(spanEvents{slog.NewMultiHandler(branches...)}), outputs, errors.Join(errs...)
+}
+
+// newJSONHandler returns a JSON [slog.Handler] writing to w with UTC
+// timestamps, lowercase level names, and "message" in place of "msg".
+func newJSONHandler(w io.Writer, level slog.Leveler) slog.Handler {
+	return slog.NewJSONHandler(w, &slog.HandlerOptions{
+		Level:       level,
+		ReplaceAttr: replaceJSONAttr,
+	})
+}
+
+func replaceJSONAttr(groups []string, attr slog.Attr) slog.Attr {
+	if len(groups) > 0 {
+		return attr
+	}
+	switch attr.Key {
+	case slog.TimeKey:
+		if attr.Value.Kind() == slog.KindTime {
+			return slog.Time(slog.TimeKey, attr.Value.Time().UTC())
+		}
+	case slog.LevelKey:
+		if level, ok := attr.Value.Any().(slog.Level); ok {
+			return slog.String(slog.LevelKey, levelName(level))
+		}
+	case slog.MessageKey:
+		attr.Key = "message"
+	}
+
+	return attr
+}
+
+// levelName returns the lowercase name a JSON line gives level.
+func levelName(level slog.Level) string {
+	switch {
+	case level < slog.LevelInfo:
+		return "debug"
+	case level < slog.LevelWarn:
+		return "info"
+	case level < slog.LevelError:
+		return "warning"
+	}
+
+	return "error"
+}
+
+// spanEvents attaches every handled record as an event on ctx's active span
+// once, regardless of which text or JSON channels are configured.
+type spanEvents struct{ slog.Handler }
+
+func (h spanEvents) Handle(ctx context.Context, record slog.Record) error {
+	telemetry.AddLogEvent(ctx, record)
+
+	return h.Handler.Handle(ctx, record)
+}
+
+func (h spanEvents) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return spanEvents{h.Handler.WithAttrs(attrs)}
+}
+
+func (h spanEvents) WithGroup(name string) slog.Handler {
+	return spanEvents{h.Handler.WithGroup(name)}
+}
+
+// contextHandler attaches request IDs, work tags, and log.With values at the
+// top level of each record, even when WithGroup is active. When groupContext
+// is true, log.With values are nested under "context".
+type contextHandler struct {
+	slog.Handler
+
+	ungrouped    slog.Handler
+	grouped      []func(slog.Handler) slog.Handler
+	groupContext bool
+}
+
+func newContextHandler(inner slog.Handler, groupContext bool) contextHandler {
+	return contextHandler{Handler: inner, ungrouped: inner, groupContext: groupContext}
+}
+
+func (h contextHandler) Handle(ctx context.Context, record slog.Record) error {
+	attrs := h.contextAttrs(ctx)
+	switch {
+	case len(attrs) == 0:
+		return h.Handler.Handle(ctx, record)
+	case len(h.grouped) == 0:
+		record = record.Clone()
+		record.AddAttrs(attrs...)
+
+		return h.Handler.Handle(ctx, record)
+	}
+
+	inner := h.ungrouped.WithAttrs(attrs)
+	for _, apply := range h.grouped {
+		inner = apply(inner)
+	}
+
+	return inner.Handle(ctx, record)
+}
+
+func (h contextHandler) contextAttrs(ctx context.Context) []slog.Attr {
+	var attrs []slog.Attr
+	if id := web.RequestID(ctx); id != "" {
+		attrs = append(attrs, slog.String("request_id", id))
+	}
+	if id := cloud.RequestID(ctx); id != "" {
+		attrs = append(attrs, slog.String("cloud_request_id", id))
+	}
+	attrs = append(attrs, values.Entry(ctx)...)
+	if logged := values.Logged(ctx); len(logged) > 0 {
+		if h.groupContext {
+			attrs = append(attrs, slog.GroupAttrs("context", logged...))
+		} else {
+			attrs = append(attrs, logged...)
+		}
+	}
+
+	return attrs
+}
+
+func (h contextHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	if len(h.grouped) == 0 {
+		return newContextHandler(h.Handler.WithAttrs(attrs), h.groupContext)
+	}
+
+	return h.with(func(inner slog.Handler) slog.Handler { return inner.WithAttrs(attrs) })
+}
+
+func (h contextHandler) WithGroup(name string) slog.Handler {
+	if name == "" {
+		return h
+	}
+
+	return h.with(func(inner slog.Handler) slog.Handler { return inner.WithGroup(name) })
+}
+
+func (h contextHandler) with(apply func(slog.Handler) slog.Handler) contextHandler {
+	return contextHandler{
+		Handler:      apply(h.Handler),
+		ungrouped:    h.ungrouped,
+		grouped:      append(slices.Clip(h.grouped), apply),
+		groupContext: h.groupContext,
+	}
 }
 
 // minLevel returns the lowest level the channel writes: its own level, or
@@ -110,6 +265,112 @@ func channelLevels(cfg *config.Config, channel config.LogChannel, handler slog.H
 	}
 
 	return packageLevels{Handler: handler, base: cmp.Or[slog.Leveler](channel.Level, cfg.Log.Level), overrides: cfg.Log.Levels}
+}
+
+// logOutputs are the outputs of the logger's channels that [App.Close]
+// closes: the daily channel's files and the writer to Laravel Cloud's socket,
+// each nil without its channel.
+type logOutputs struct {
+	files *dailyFiles
+	cloud *cloudWriter
+}
+
+func (o logOutputs) Close() error {
+	var errs []error
+	if o.cloud != nil {
+		errs = append(errs, o.cloud.Close())
+	}
+	if o.files != nil {
+		errs = append(errs, o.files.Close())
+	}
+
+	return errors.Join(errs...)
+}
+
+const (
+	// maxPendingCloudLines is the most log lines buffered while Laravel Cloud's
+	// socket is slow or unreachable.
+	maxPendingCloudLines = 10_000
+	// cloudFlushTimeout is the longest App.Close waits for buffered log lines
+	// to reach Laravel Cloud's socket.
+	cloudFlushTimeout = 5 * time.Second
+)
+
+// cloudWriter sends JSON log lines to Laravel Cloud's socket from a
+// background goroutine so a slow or unreachable socket never blocks the code
+// that logged. Lines arriving when the buffer is full are dropped, with a
+// single notice written to standard error until a line is buffered again.
+type cloudWriter struct {
+	socket  *cloud.Socket
+	pending chan []byte
+	done    chan struct{}
+
+	mu       sync.Mutex
+	closed   bool
+	dropping bool
+}
+
+func newCloudWriter(address string) *cloudWriter {
+	w := &cloudWriter{
+		socket:  cloud.SocketAt(address),
+		pending: make(chan []byte, maxPendingCloudLines),
+		done:    make(chan struct{}),
+	}
+	go w.run()
+
+	return w
+}
+
+func (w *cloudWriter) run() {
+	defer close(w.done)
+	for line := range w.pending {
+		_ = w.socket.Send(line)
+	}
+}
+
+func (w *cloudWriter) Write(p []byte) (int, error) {
+	// slog.JSONHandler reuses p after Write returns, so copy before queuing...
+	line := bytes.Clone(p)
+
+	w.mu.Lock()
+	if w.closed {
+		w.mu.Unlock()
+		return len(p), nil
+	}
+	select {
+	case w.pending <- line:
+		w.dropping = false
+		w.mu.Unlock()
+	default:
+		notify := !w.dropping
+		w.dropping = true
+		w.mu.Unlock()
+		if notify {
+			fmt.Fprintf(os.Stderr, "Laravel Cloud: EVENTS_DROPPED %s log buffer is full\n", w.socket.Address())
+		}
+	}
+
+	return len(p), nil
+}
+
+// Close stops accepting new lines and waits up to cloudFlushTimeout for the
+// buffered lines to be sent or dropped by the socket.
+func (w *cloudWriter) Close() error {
+	w.mu.Lock()
+	if !w.closed {
+		w.closed = true
+		close(w.pending)
+	}
+	w.mu.Unlock()
+
+	timer := time.NewTimer(cloudFlushTimeout)
+	defer timer.Stop()
+	select {
+	case <-w.done:
+	case <-timer.C:
+	}
+
+	return nil
 }
 
 // dailyFiles writes to a file for each day in dir, such as

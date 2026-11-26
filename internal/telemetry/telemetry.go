@@ -4,9 +4,11 @@ package telemetry
 
 import (
 	"context"
+	"log/slog"
 	"path"
 	"reflect"
 
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
@@ -98,4 +100,46 @@ func Provider(v any) string {
 	}
 
 	return path.Base(typ.PkgPath())
+}
+
+// AddLogEvent records a log record as an event of ctx's active span.
+func AddLogEvent(ctx context.Context, record slog.Record) {
+	span := trace.SpanFromContext(ctx)
+	if !span.IsRecording() {
+		return
+	}
+	attrs := []attribute.KeyValue{attribute.String("level", record.Level.String())}
+	record.Attrs(func(attr slog.Attr) bool {
+		attrs = appendEventAttr(attrs, "", attr)
+		return true
+	})
+	span.AddEvent(record.Message, trace.WithTimestamp(record.Time), trace.WithAttributes(attrs...))
+}
+
+func appendEventAttr(attrs []attribute.KeyValue, prefix string, attr slog.Attr) []attribute.KeyValue {
+	attr.Value = attr.Value.Resolve()
+	if attr.Equal(slog.Attr{}) {
+		return attrs
+	}
+	if attr.Value.Kind() == slog.KindGroup {
+		next := prefix
+		if attr.Key != "" {
+			if next != "" {
+				next += "."
+			}
+			next += attr.Key
+		}
+		for _, member := range attr.Value.Group() {
+			attrs = appendEventAttr(attrs, next, member)
+		}
+
+		return attrs
+	}
+
+	key := attr.Key
+	if prefix != "" {
+		key = prefix + "." + key
+	}
+
+	return append(attrs, attribute.String(key, attr.Value.String()))
 }

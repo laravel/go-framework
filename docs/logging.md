@@ -61,6 +61,24 @@ The `text` format writes each message as one line of `key=value` pairs, making i
 LOG_FORMAT=json
 ```
 
+Each JSON line starts with the message's `time` in UTC, its lowercase `level` (`debug`, `info`, `warning`, or `error`), and its `message`, followed by the record's structured fields and any active request, command, job, or task tags. Values you [add to the context](#adding-context) with `log.With` appear under `context`. For example, a handler that logs an order during a request writes this JSON object on a single line (formatted across multiple lines here for readability):
+
+```json
+{
+    "time": "2026-11-10T03:53:15.478213Z",
+    "level": "info",
+    "message": "Order placed.",
+    "order": 1042,
+    "total": 4999,
+    "request_id": "ab42b08da41e7b2ddd21a1bf552b06d7",
+    "context": {
+        "tenant": "acme"
+    }
+}
+```
+
+On [Laravel Cloud](https://laravel.com/cloud), the `laravel-cloud-socket` channel sends these same JSON lines to Cloud's Logs page.
+
 <a name="channels"></a>
 ### Channels
 
@@ -209,7 +227,7 @@ func IdentifyTenant(r *web.Request, next web.Next) *web.Response {
 }
 ```
 
-The value reaches the lines of the code the request calls, the errors the request reports, and the [queued jobs](queues.md) the request dispatches. In each line, the value appears after the message's own fields:
+The value reaches the lines of the code the request calls, the errors the request reports, and the [queued jobs](queues.md) the request dispatches. In `text` format, the value appears after the message's own fields, and in `json` format it appears under `context`:
 
 ```text
 time=2026-11-10T03:53:15.478Z level=INFO msg="Order placed." order=1042 total=4999 request_id=ab42b08da41e7b2ddd21a1bf552b06d7 tenant=acme
