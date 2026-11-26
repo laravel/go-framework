@@ -1,9 +1,11 @@
 package notificationtest_test
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	laravel "go.laravel.com"
 	"go.laravel.com/config"
@@ -150,4 +152,58 @@ func TestTheFakeStillRendersEveryMessage(t *testing.T) {
 	client.Post("/api/broken", nil).AssertStatus(500)
 
 	notifications.AssertNothingSent()
+}
+
+type chatRoom struct{ Room, Email string }
+
+func (c *chatRoom) ChatRoom() string { return c.Room }
+
+func (c *chatRoom) MailAddress() mail.Address { return mail.Address{Email: c.Email} }
+
+type chatPost struct {
+	Data map[string]any `json:"data"`
+}
+
+// unqueueableChat posts data that JSON can't encode, so it can't be queued.
+type unqueueableChat struct{}
+
+func (unqueueableChat) Messages(*chatRoom) (notification.Messages, error) {
+	return notification.Messages{Channels: []any{chatPost{Data: map[string]any{"ch": make(chan int)}}}}, nil
+}
+
+// unqueueableMail attaches a file from an fs.FS, which can't be queued.
+type unqueueableMail struct{}
+
+func (unqueueableMail) Messages(*chatRoom) (notification.Messages, error) {
+	report := mail.AttachFS(fstest.MapFS{"report.csv": {Data: []byte("id\n1\n")}}, "report.csv")
+
+	return notification.Messages{Mail: mail.Message{Subject: "Report", Text: "Attached.", Attachments: []mail.Attachment{report}}}, nil
+}
+
+func TestTheFakeRefusesAQueuedMessageThatCantBeQueued(t *testing.T) {
+	options := laravel.Options{NotificationChannels: []notification.Channel{
+		notification.NewChannel("chat", (*chatRoom).ChatRoom, func(context.Context, string, chatPost) error { return nil }),
+	}}
+	room := &chatRoom{Room: "ops", Email: "ops@laravel.com"}
+
+	for _, test := range []struct {
+		notification notification.Notification[*chatRoom]
+		want         string
+	}{
+		{unqueueableChat{}, "the chat message can't be queued"},
+		{unqueueableMail{}, "the email can't be queued"},
+	} {
+		real := laraveltest.New(t, options)
+		want := notification.Queue(real.Context(), test.notification, room)
+		if want == nil || !strings.Contains(want.Error(), test.want) {
+			t.Fatalf("queueing %T without the fake returned %v, want an error that says %s", test.notification, want, test.want)
+		}
+
+		client := laraveltest.New(t, options)
+		notifications := notificationtest.New(client)
+		if err := notification.Queue(client.Context(), test.notification, room); err == nil || err.Error() != want.Error() {
+			t.Errorf("queueing %T with the fake returned %v, want %v", test.notification, err, want)
+		}
+		notifications.AssertNothingSent()
+	}
 }
