@@ -515,14 +515,14 @@ func TestErrorsRenderAsTheErrorPage(t *testing.T) {
 	client := inertiaApp(t, inertiaOptions{middleware: inertia.Middleware{ErrorPage: "Error"}, routes: routes})
 
 	client.Get("/nowhere").AssertNotFound().AssertInertia("Error").
-		AssertProp("exception", map[string]any{"status": 404, "message": "Not Found"})
-	visit(client).Get("/forbidden").AssertForbidden().AssertHeader("X-Inertia", "true").AssertProp("exception.status", 403)
+		AssertProp("error", map[string]any{"status": 404, "message": "Not Found"})
+	visit(client).Get("/forbidden").AssertForbidden().AssertHeader("X-Inertia", "true").AssertProp("error.status", 403)
 	client.WithHeader("Accept", "application/json").Get("/forbidden").AssertForbidden().AssertJSONPath("message", "Forbidden")
 	// The page shows the status's reason phrase, except a 403's message.
 	visit(client).Get("/upgrade").AssertStatus(http.StatusPaymentRequired).
-		AssertProp("exception", map[string]any{"status": 402, "message": "Payment Required"})
+		AssertProp("error", map[string]any{"status": 402, "message": "Payment Required"})
 	visit(client).Get("/edit").AssertForbidden().
-		AssertProp("exception", map[string]any{"status": 403, "message": "Only the author may edit it."})
+		AssertProp("error", map[string]any{"status": 403, "message": "Only the author may edit it."})
 
 	// An error that renders its own page keeps it.
 	client.Post("/checkout", nil).AssertStatus(http.StatusPaymentRequired).
@@ -538,7 +538,7 @@ func TestErrorsRenderAsTheErrorPage(t *testing.T) {
 		routes:     routes,
 	})
 	production.Get("/broken").AssertStatus(http.StatusInternalServerError).
-		AssertProp("exception.message", "Server Error").
+		AssertProp("error.message", "Server Error").
 		AssertDontSee("the disk is full")
 
 	// Without an error page, errors render as on other routes.
@@ -559,7 +559,7 @@ func TestTheErrorPageKeepsSharedPropsNamedStatusAndMessage(t *testing.T) {
 	visit(client).Get("/nowhere").AssertNotFound().AssertInertia("Error").
 		AssertProp("status", "The page expired.").
 		AssertProp("message", "Welcome back").
-		AssertProp("exception", map[string]any{"status": 404, "message": "Not Found"})
+		AssertProp("error", map[string]any{"status": 404, "message": "Not Found"})
 }
 
 type cardDeclined struct{ code string }
