@@ -19,7 +19,7 @@
 
 Most applications rely on dependencies they build once at startup and share across many handlers and jobs, such as a payment provider's client, a search client, or a geocoder. Building a client on every request wastes connections and repeats environment lookups, while threading every dependency down through route files, job structs, and helper functions adds clutter to every signature.
 
-New applications solve this with the `services` package in `services/services.go`. It defines a `Services` struct that holds your application's shared dependencies, a `New` function that constructs them from your environment once at startup, and a `From` function that reads them back from any request or [context](context.md):
+Applications can solve this with the `services` package in `services/services.go`. It defines a `Services` struct that holds your application's shared dependencies, a `New` function that constructs them from your environment once at startup, and a `From` function that reads them back from any request or [context](context.md):
 
 ```go
 // services/services.go
