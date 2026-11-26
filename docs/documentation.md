@@ -5,6 +5,7 @@
     - [Deployment](deployment.md)
 - ## Architecture Concepts
     - [Request Lifecycle](lifecycle.md)
+    - [Services](services.md)
     - [The Context](context.md)
 - ## The Basics
     - [Routing](routing.md)

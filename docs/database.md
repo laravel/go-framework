@@ -876,7 +876,7 @@ ctx = conn.Context(ctx)
 unpaid, err := db.Table("invoices").Where("paid", "=", false).Count(ctx)
 ```
 
-A `*db.DB` is a pool of connections, and `db.Open` doesn't connect until the first query. Open each customer's database once, such as in a map that one of your [services](structure.md#services-and-settings) keeps behind a mutex, and reuse it, because opening one for each request would leave its connections open. Call `Close` on a `*db.DB` you no longer need to close its pool.
+A `*db.DB` is a pool of connections, and `db.Open` doesn't connect until the first query. Open each customer's database once, such as in a map that one of your [services](services.md) keeps behind a mutex, and reuse it, because opening one for each request would leave its connections open. Call `Close` on a `*db.DB` you no longer need to close its pool.
 
 <a name="read-and-write-connections"></a>
 ## Read and write connections

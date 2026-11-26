@@ -137,7 +137,7 @@ func From(ctx context.Context) *Services {
 }
 ```
 
-Here `app/billing` stands for a package of your own. Laravel calls `New` once, while it builds your application, and a [handler](handlers.md#handlers-with-dependencies) reaches the client with `services.From(r).Billing`. When one service needs another, build the first in `New` and pass it to the second.
+Here `app/billing` stands for a package of your own. Laravel calls `New` once, while it builds your application, and a [handler](handlers.md#handlers-with-dependencies) reaches the client with `services.From(r).Billing`. Keep `services/services.go` focused on wiring your dependencies, and place each integration in its own package rather than putting all implementations in `services/`. To learn more about organizing services, avoiding import cycles, and keeping stateless domain logic in plain functions, check out the [services guide](services.md).
 
 `services` is a package of its own because `bootstrap` imports your handlers and jobs. If a job imported `bootstrap` to reach a service, Go would reject the import cycle.
 
