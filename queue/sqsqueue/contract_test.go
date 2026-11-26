@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/json/v2"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -122,7 +121,7 @@ func (failingJob) JobOptions() queue.Options { return queue.Options{Tries: 1} }
 
 func (j failingJob) Handle(ctx context.Context) error {
 	note(j.Key, "ran")
-	return errors.New("the invoice service is down")
+	return fmt.Errorf("the invoice service is down: %w", os.ErrDeadlineExceeded)
 }
 
 func (j failingJob) Failed(ctx context.Context, err error) error {
@@ -255,7 +254,12 @@ func TestLaravelCloudKeepsTheJobsThatFailForGood(t *testing.T) {
 	if want := []string{"queue:queued", "queue:started", "failed_job:<nil>", "queue:failed"}; !slices.Equal(kinds, want) {
 		t.Errorf("Laravel Cloud received %q, want %q", kinds, want)
 	}
-	if failed["exception"] != "the invoice service is down" || !strings.HasSuffix(fmt.Sprint(failed["job_name"]), "failingJob") {
+	// The preview names the type that fmt.Errorf wraps, not *fmt.wrapError.
+	preview := "*poll.DeadlineExceededError: the invoice service is down: i/o timeout"
+	if failed["exception_preview"] != preview || failed["exception"] != preview+"\nCaused by: i/o timeout" || !strings.HasSuffix(fmt.Sprint(failed["job_name"]), "failingJob") {
 		t.Errorf("the failed job's event was %v, want its error and name", failed)
+	}
+	if id, ok := failed["exception_id"]; ok {
+		t.Errorf("the failed job's event has the exception ID %v, want none", id)
 	}
 }

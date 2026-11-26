@@ -15,8 +15,6 @@ import (
 	"strings"
 
 	"go.laravel.com/config"
-	"go.laravel.com/internal/authguard"
-	"go.laravel.com/internal/cloud"
 	"go.laravel.com/internal/dot"
 	"go.laravel.com/validation"
 )
@@ -74,8 +72,8 @@ func Fail(err error) *Response {
 }
 
 // fail returns the response for err, which Fail, Abort, or Abortf return.
-// A server error's response holds the stack that called them, for its
-// report.
+// A server error's response holds the caller PC that failed, for its log
+// line's location.
 func fail(err error) *Response {
 	if err == nil {
 		err = errors.New("web: Fail needs an error, but it was given nil")
@@ -85,23 +83,22 @@ func fail(err error) *Response {
 	res.Status, res.err = StatusOf(err), err
 	if isFault(err) {
 		// Skip runtime.Callers, fail, and the exported function...
-		res.callers = make([]uintptr, maxCallers)
-		res.callers = res.callers[:runtime.Callers(3, res.callers)]
+		var pc [1]uintptr
+		if runtime.Callers(3, pc[:]) > 0 {
+			res.caller = pc[0]
+		}
 	}
 
 	return res
 }
 
-// maxCallers is the most frames of a stack that a report holds.
-const maxCallers = 64
-
-// location returns the file and line of the innermost of callers, such as
-// /app/routes/web.go:12, or "".
-func location(callers []uintptr) string {
-	if len(callers) == 0 {
+// location returns the file and line of caller, such as /app/routes/web.go:12,
+// or "".
+func location(caller uintptr) string {
+	if caller == 0 {
 		return ""
 	}
-	f, _ := runtime.CallersFrames(callers).Next()
+	f, _ := runtime.CallersFrames([]uintptr{caller}).Next()
 
 	return f.File + ":" + strconv.Itoa(f.Line)
 }
@@ -303,8 +300,8 @@ func statusText(status int) string {
 const statusClientClosed = 499
 
 // renderError returns the response for err, and reports err when it is a
-// fault. callers are the frames that called Fail, or nil.
-func (k *Kernel) renderError(r *Request, err error, callers []uintptr) *Response {
+// fault. caller is the PC that called Fail, or 0.
+func (k *Kernel) renderError(r *Request, err error, caller uintptr) *Response {
 	r.state.captured.record(func() { r.state.captured.Cause = err })
 
 	if ctx := r.Context(); ctx.Err() != nil && (errors.Is(err, ctx.Err()) || errors.Is(err, context.Cause(ctx))) {
@@ -320,7 +317,7 @@ func (k *Kernel) renderError(r *Request, err error, callers []uintptr) *Response
 		}
 		err = &Error{Status: http.StatusServiceUnavailable, Err: cause}
 	} else if isFault(err) {
-		k.report(r, err, false, callers)
+		k.report(r, err, caller)
 	}
 
 	res := k.errorResponse(r, err)
@@ -358,82 +355,34 @@ func isFault(err error) bool {
 // ignored.
 func (r *Request) Report(err error) {
 	if isFault(err) {
-		r.state.kernel.report(r, err, true, nil)
+		r.state.kernel.report(r, err, 0)
 	}
 }
 
-// report sends err to Laravel Cloud, logs it, and passes it to the report
-// hook. ctx is a *Request during a request, which adds the request's method
-// and path to the log line and records err for a test. handled says the
-// application reported err itself, callers are the frames that failed with
-// err, from the innermost, or nil, and attrs go on the log line. Once
-// Laravel Cloud has err, it isn't logged, unless Laravel Cloud says to log
-// it too.
-func (k *Kernel) report(ctx context.Context, err error, handled bool, callers []uintptr, attrs ...any) {
+// report logs err and passes it to the report hook. ctx is a *Request during
+// a request, which adds the request's method and path to the log line and
+// records err for a test. caller is the PC that failed with err, or 0, and
+// attrs go on the log line.
+func (k *Kernel) report(ctx context.Context, err error, caller uintptr, attrs ...any) {
 	if k.Errors.Ignore != nil && k.Errors.Ignore(err) {
 		return
 	}
 
-	r, isRequest := ctx.(*Request)
-	if isRequest {
+	if r, ok := ctx.(*Request); ok {
 		r.state.captured.record(func() { r.state.captured.Reported = append(r.state.captured.Reported, err) })
 		attrs = append([]any{"method", r.Method, "path", r.URL.Path}, attrs...)
 	}
-	if at := location(callers); at != "" {
+	if at := location(caller); at != "" {
 		attrs = append(attrs, "location", at)
 	}
-	stack := cloud.Stack(ctx)
 	if panicked, ok := errors.AsType[*PanicError](err); ok {
-		stack = panicked.Stack
-		attrs = append(attrs, "stack", string(stack))
+		attrs = append(attrs, "stack", string(panicked.Stack))
 	}
 
-	sent := false
-	if reporter := k.cloudReporter(); reporter != nil {
-		report := cloud.Report{Err: err, Handled: handled, Stack: stack, Callers: callers}
-		if isRequest {
-			report.Request = cloudRequest(r)
-		}
-		if handled && stack == nil && callers == nil {
-			report.Callers = make([]uintptr, maxCallers)
-			report.Callers = report.Callers[:runtime.Callers(2, report.Callers)]
-		}
-		sent = reporter.Report(ctx, report)
-	}
-	if !sent {
-		k.logger().ErrorContext(ctx, err.Error(), attrs...)
-	}
+	k.logger().ErrorContext(ctx, err.Error(), attrs...)
 	if k.Errors.Report != nil {
 		k.Errors.Report(ctx, err)
 	}
-}
-
-// cloudReporter returns the reporter that sends errors to Laravel Cloud, or
-// nil when Laravel Cloud doesn't receive them.
-func (k *Kernel) cloudReporter() *cloud.Reporter {
-	k.init()
-
-	return k.cloud
-}
-
-// cloudRequest describes r as Laravel Cloud's exceptions page shows it.
-func cloudRequest(r *Request) *cloud.Request {
-	request := &cloud.Request{
-		ReceivedAt: r.state.received,
-		Method:     r.Method,
-		URL:        r.FullURL(),
-		IP:         r.IP(),
-		Header:     r.Header,
-		Input:      r.All,
-	}
-	if route := r.Route(); route.URI != "" {
-		request.Route = &cloud.Route{Name: route.Name, Methods: route.Methods, Domain: route.Domain, Path: route.URI, Action: route.Handler}
-	}
-	if guard := authguard.Find(r.Context()); guard != nil {
-		request.UserID = guard.UserID()
-	}
-
-	return request
 }
 
 func (k *Kernel) errorResponse(r *Request, err error) *Response {

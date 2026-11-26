@@ -21,7 +21,6 @@ import (
 	"go.laravel.com/config"
 	"go.laravel.com/console"
 	"go.laravel.com/db"
-	"go.laravel.com/internal/cloud"
 	"go.laravel.com/internal/scope"
 	"go.laravel.com/internal/terminal"
 	"go.laravel.com/internal/values"
@@ -192,18 +191,6 @@ func (a *App) call(ctx context.Context, program string, args []string, c *consol
 		ctx = values.WithEntry(ctx, slog.String("command", command.Name()))
 	}
 	started := time.Now()
-	if exceptions := a.Config().Cloud.Exceptions; exceptions != nil {
-		var options []cloud.Option
-		flags.Visit(func(f *flag.Flag) {
-			switched, ok := f.Value.(interface{ IsBoolFlag() bool })
-			options = append(options, cloud.Option{Name: f.Name, Value: f.Value.String(), Switch: ok && switched.IsBoolFlag()})
-		})
-		run, _ := reflect.TypeOf(command).MethodByName("Run")
-		ctx = cloud.WithCommand(ctx, cloud.Command{
-			StartedAt: started, Name: command.Name(), Line: cloud.CommandLine(exceptions, command.Name(), options, rest),
-			Entry: run.Func.Interface(),
-		})
-	}
 	ctx, span := a.startCommandSpan(ctx, command)
 	// A panic becomes a *web.PanicError, so it's reported and exits with
 	// status 1, as a returned error does.

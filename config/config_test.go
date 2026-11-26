@@ -215,8 +215,6 @@ func TestFromEnv(t *testing.T) {
 		"SQS_OVERFLOW_ENABLED":         "true",
 		"CLOUD_QUEUE_OVERFLOW_ENABLED": "true",
 		"LARAVEL_CLOUD_LOG_SOCKET":     "unix:///run/cloud-events.sock",
-		"LARAVEL_CLOUD_EXCEPTIONS":     `{"capture_request_payload":true,"redact_headers":["X-Api-Key"]}`,
-		"LARAVEL_CLOUD_COMMAND_UUID":   "comm-0197d1b0-7e5c-7a1f-9c43-2b6f0e8d4a11",
 		"LARAVEL_CLOUD_MANAGED_QUEUES_CONFIG": `{"driver":"cloud","connection":{"driver":"sqs","region":"us-east-2",
 			"prefix":"https://sqs.us-east-2.amazonaws.com/1234567","suffix":"-env-8280","queue":"default"},
 			"queues":{"default":{},"emails":{}},"agent":{"enabled":true}}`,
@@ -347,9 +345,6 @@ func TestFromEnv(t *testing.T) {
 		Tracing: config.Tracing{Sampler: "parentbased_always_on", SamplerRatio: 1},
 		Cloud: config.LaravelCloud{
 			Socket: "unix:///run/cloud-events.sock",
-			// Laravel Cloud's exceptions page doesn't support Laravel Go yet,
-			// so LARAVEL_CLOUD_EXCEPTIONS leaves Exceptions nil...
-			CommandUUID: "comm-0197d1b0-7e5c-7a1f-9c43-2b6f0e8d4a11",
 		},
 	}
 

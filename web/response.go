@@ -35,11 +35,11 @@ type Response struct {
 	cookies []*http.Cookie
 	pending []func(r *Request, res *Response) error
 	err     error
-	// callers are the frames that called Fail with a server error, for its
-	// report.
-	callers []uintptr
-	view    *viewRender
-	cause   error
+	// caller is the PC that called Fail with a server error, for its log
+	// line's location.
+	caller uintptr
+	view   *viewRender
+	cause  error
 }
 
 func newResponse(contentType string, body []byte) *Response {
