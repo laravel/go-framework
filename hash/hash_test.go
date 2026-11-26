@@ -29,6 +29,14 @@ func TestHashesAreBcryptsY(t *testing.T) {
 	}
 }
 
+func TestMakeRejectsRoundsOutsideTheBcryptRange(t *testing.T) {
+	for _, rounds := range []int{hash.MinRounds - 1, hash.MaxRounds + 1} {
+		if _, err := (hash.Hasher{Rounds: rounds}).Make("secret"); err == nil {
+			t.Errorf("Make accepted %d rounds", rounds)
+		}
+	}
+}
+
 func TestCheckReadsHashesFromOtherBcryptLibraries(t *testing.T) {
 	// Another bcrypt library hashed "password" as this.
 	const classic = "$2y$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2.uheWG/igi"
