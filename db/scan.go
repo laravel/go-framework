@@ -86,6 +86,8 @@ func ColumnName(name string) string {
 type source struct {
 	table       string
 	everyColumn bool
+	// keys records the page keys that the rows hold, or is nil.
+	keys *pageKeys
 }
 
 // scanAll scans every row into dst, a pointer to a slice.
@@ -109,13 +111,17 @@ func scanSet(rows *rows, dst any, from source) error {
 	if err != nil {
 		return err
 	}
+	keys, columns, err := scanKeys(rows, columns, from.keys)
+	if err != nil {
+		return err
+	}
 	fields, err := columnFields(slice.Type().Elem(), columns, from)
 	if err != nil {
 		return err
 	}
 	for rows.Next() {
 		item := reflect.New(slice.Type().Elem())
-		if err := scanRow(rows, fields, item); err != nil {
+		if err := scanRow(rows, fields, item, keys); err != nil {
 			return err
 		}
 		slice.Set(reflect.Append(slice, item.Elem()))
@@ -144,7 +150,7 @@ func scanOne(rows *rows, dst any, from source) error {
 		return &NotFoundError{Table: from.table}
 	}
 
-	return scanRow(rows, fields, ptr)
+	return scanRow(rows, fields, ptr, nil)
 }
 
 // columnFields returns the index of the field that each column scans into,
@@ -182,22 +188,59 @@ func columnFields(t reflect.Type, columns []string, from source) ([][]int, error
 }
 
 // scanRow scans the current row into ptr, by the fields that columnFields
-// returned for its type.
-func scanRow(rows *rows, fields [][]int, ptr reflect.Value) error {
-	if fields == nil {
-		return rows.Scan(rows.db.target(ptr.Elem()))
+// returned for its type, and records the row's page keys when keys isn't
+// nil.
+func scanRow(rows *rows, fields [][]int, ptr reflect.Value, keys *keyScan) error {
+	if keys == nil {
+		if fields == nil {
+			return rows.Scan(rows.db.target(ptr.Elem()))
+		}
+		return rows.Scan(rowTargets(rows.db, fields, ptr)...)
 	}
 
+	plain := rowTargets(rows.db, fields, ptr)
+	if fields == nil {
+		read := 0
+		for _, k := range keys.at {
+			if k < 0 {
+				read++
+			}
+		}
+		if read != 1 {
+			return fmt.Errorf("db: a %s holds one column, but the query reads %d", ptr.Elem().Type(), read)
+		}
+		plain = []any{rows.db.target(ptr.Elem())}
+	}
+	values := keys.targets(rows.db)
+	dests := make([]any, 0, len(keys.at))
+	for _, k := range keys.at {
+		if k >= 0 {
+			dests = append(dests, rows.db.target(values[k]))
+			continue
+		}
+		dests, plain = append(dests, plain[0]), plain[1:]
+	}
+	if err := rows.Scan(dests...); err != nil {
+		return err
+	}
+	keys.add(values)
+
+	return nil
+}
+
+// rowTargets returns the destination of each column, by the fields that
+// columnFields returned.
+func rowTargets(db *DB, fields [][]int, ptr reflect.Value) []any {
 	dests := make([]any, len(fields))
 	for i, index := range fields {
 		if index == nil {
 			dests[i] = new(any)
 			continue
 		}
-		dests[i] = rows.db.target(field(ptr.Elem(), index))
+		dests[i] = db.target(field(ptr.Elem(), index))
 	}
 
-	return rows.Scan(dests...)
+	return dests
 }
 
 // Value returns the field within addressable struct v, allocating any nil

@@ -39,9 +39,12 @@ type Query struct {
 	// table, or nil for the table itself.
 	from     fragment
 	distinct bool
-	columns  []fragment
+	columns  []selected
 	joins    []fragment
-	wheres   []condition
+	// joined are the tables that joins read, as in "users as u", in order,
+	// with "" for a subquery.
+	joined []string
+	wheres []condition
 	// groups are the columns that GroupBy groups by.
 	groups  []string
 	havings []condition
@@ -57,7 +60,10 @@ type Query struct {
 	// transaction locked: "" waits, and "nowait" and "skip locked" don't.
 	wait   string
 	unions []union
-	err    error
+	// keys are the columns a page of ChunkByID or CursorPaginate reads its
+	// keys from, or nil for another query.
+	keys *pageKeys
+	err  error
 }
 
 // A union is another query whose rows a query adds to its own.
@@ -69,6 +75,37 @@ type union struct {
 // A fragment is a clause's SQL, which it writes for the dialect of the
 // connection that runs the query.
 type fragment func(conn *DB) (Expr, error)
+
+// A selected is an item of a query's select list: the column that Select
+// names, as in "posts.id" or "users.name as author", or "" for raw SQL or a
+// subquery, and its SQL.
+type selected struct {
+	name string
+	sql  fragment
+}
+
+// named returns the select list item for column, as Select names it.
+func named(column string) selected {
+	return selected{column, func(conn *DB) (Expr, error) {
+		sql, err := conn.dialect.column(column)
+		return Expr{SQL: sql}, err
+	}}
+}
+
+// unnamed returns the select list item for sql, which names no column.
+func unnamed(sql fragment) selected {
+	return selected{sql: sql}
+}
+
+// fragments returns the SQL of each item of columns.
+func fragments(columns []selected) []fragment {
+	out := make([]fragment, len(columns))
+	for i, column := range columns {
+		out[i] = column.sql
+	}
+
+	return out
+}
 
 // fixed returns a fragment that's the same SQL on every dialect.
 func fixed(sql string, args ...any) fragment {
@@ -146,6 +183,7 @@ func (q *Query) clone() *Query {
 	c := *q
 	c.columns = slices.Clone(q.columns)
 	c.joins = slices.Clone(q.joins)
+	c.joined = slices.Clone(q.joined)
 	c.wheres = slices.Clone(q.wheres)
 	c.groups = slices.Clone(q.groups)
 	c.havings = slices.Clone(q.havings)
@@ -170,11 +208,7 @@ func (q *Query) fail(err error) *Query {
 func (q *Query) Select(columns ...string) *Query {
 	c := q.clone()
 	for _, column := range columns {
-		c.columns = append(c.columns, func(conn *DB) (Expr, error) {
-			d := conn.dialect
-			sql, err := d.column(column)
-			return Expr{SQL: sql}, err
-		})
+		c.columns = append(c.columns, named(column))
 	}
 
 	return c
@@ -193,7 +227,7 @@ func (q *Query) Reselect(columns ...string) *Query {
 // "count(*) as total".
 func (q *Query) SelectRaw(sql string, args ...any) *Query {
 	c := q.clone()
-	c.columns = append(c.columns, fixed(sql, args...))
+	c.columns = append(c.columns, unnamed(fixed(sql, args...)))
 
 	return c
 }
@@ -214,7 +248,7 @@ func (q *Query) Distinct() *Query {
 //	err := db.Table("users").Select("name").SelectSub(posts, "posts_count").Get(ctx, &users)
 func (q *Query) SelectSub(sub *Query, alias string) *Query {
 	c := q.clone()
-	c.columns = append(c.columns, subquery(sub, alias))
+	c.columns = append(c.columns, unnamed(subquery(sub, alias)))
 
 	return c
 }
@@ -262,6 +296,7 @@ func (q *Query) RightJoin(table, first, operator, second string) *Query {
 // and table.
 func (q *Query) CrossJoin(table string) *Query {
 	c := q.clone()
+	c.joined = append(c.joined, table)
 	c.joins = append(c.joins, func(conn *DB) (Expr, error) {
 		return Expr{SQL: "cross join " + conn.quote(table)}, nil
 	})
@@ -279,19 +314,19 @@ func (q *Query) CrossJoin(table string) *Query {
 // Leaving on empty causes the query to return an error; use [Query.CrossJoin]
 // when no join condition is needed.
 func (q *Query) JoinOn(table string, on func(q *Query) *Query) *Query {
-	return q.joinOn("inner join", quoted(table, ""), on)
+	return q.joinOn("inner join", table, quoted(table, ""), on)
 }
 
 // LeftJoinOn adds a left outer join using custom join conditions built inside
 // on, as in [Query.JoinOn].
 func (q *Query) LeftJoinOn(table string, on func(q *Query) *Query) *Query {
-	return q.joinOn("left join", quoted(table, ""), on)
+	return q.joinOn("left join", table, quoted(table, ""), on)
 }
 
 // RightJoinOn adds a right outer join using custom join conditions built inside
 // on, as in [Query.JoinOn].
 func (q *Query) RightJoinOn(table string, on func(q *Query) *Query) *Query {
-	return q.joinOn("right join", quoted(table, ""), on)
+	return q.joinOn("right join", table, quoted(table, ""), on)
 }
 
 // JoinSub adds an inner join against the result set of subquery sub under
@@ -300,17 +335,17 @@ func (q *Query) RightJoinOn(table string, on func(q *Query) *Query) *Query {
 //	latest := db.Table("posts").Select("user_id").SelectRaw("max(created_at) as last_posted_at").GroupBy("user_id")
 //	q := db.Table("users").JoinSub(latest, "latest", "latest.user_id", "=", "users.id")
 func (q *Query) JoinSub(sub *Query, alias, first, operator, second string) *Query {
-	return q.joinOn("inner join", subquery(sub, alias), onColumns(first, operator, second))
+	return q.joinOn("inner join", "", subquery(sub, alias), onColumns(first, operator, second))
 }
 
 // LeftJoinSub adds a left outer join against the result set of subquery sub
 // under alias.
 func (q *Query) LeftJoinSub(sub *Query, alias, first, operator, second string) *Query {
-	return q.joinOn("left join", subquery(sub, alias), onColumns(first, operator, second))
+	return q.joinOn("left join", "", subquery(sub, alias), onColumns(first, operator, second))
 }
 
 func (q *Query) join(kind, table, first, operator, second string) *Query {
-	return q.joinOn(kind, quoted(table, ""), onColumns(first, operator, second))
+	return q.joinOn(kind, table, quoted(table, ""), onColumns(first, operator, second))
 }
 
 // onColumns returns the condition of a join that compares two columns.
@@ -318,7 +353,9 @@ func onColumns(first, operator, second string) func(q *Query) *Query {
 	return func(q *Query) *Query { return q.WhereColumn(first, operator, second) }
 }
 
-func (q *Query) joinOn(kind string, source fragment, on func(q *Query) *Query) *Query {
+// joinOn adds a join of source, which reads table, or a subquery when
+// table is "".
+func (q *Query) joinOn(kind, table string, source fragment, on func(q *Query) *Query) *Query {
 	inner := on(&Query{table: q.table})
 	if inner.err != nil {
 		return q.fail(inner.err)
@@ -328,6 +365,7 @@ func (q *Query) joinOn(kind string, source fragment, on func(q *Query) *Query) *
 	}
 
 	c := q.clone()
+	c.joined = append(c.joined, table)
 	c.joins = append(c.joins, func(conn *DB) (Expr, error) {
 		table, err := source(conn)
 		if err != nil {

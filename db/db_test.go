@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"iter"
 	"net/netip"
 	"net/url"
 	"os"
@@ -24,6 +25,7 @@ import (
 	"go.laravel.com/db/sqlite"
 	"go.laravel.com/internal/scope"
 	"go.laravel.com/numeric"
+	"go.laravel.com/pagination"
 	"go.laravel.com/str"
 )
 
@@ -585,6 +587,174 @@ func TestChunkingAJoinedQueryByAQualifiedKey(t *testing.T) {
 		}
 		if diff := cmp.Diff([]string{"Draft", "Popular", "Hello", "Hello", "Popular", "Draft"}, titles); diff != "" {
 			t.Errorf("titles differ (-want +got):\n%s", diff)
+		}
+	})
+}
+
+// joinedAuthors gives Popular and Draft an author whose ID, 50, no post
+// has, and returns the posts joined with their authors, so a joined row
+// holds the post's id and the author's id under the same name.
+func joinedAuthors(t *testing.T, conn *db.DB) *db.Query {
+	t.Helper()
+	ctx := conn.Context(t.Context())
+	if err := db.Table("dbtest_users").Insert(ctx, db.Values{"id": 50, "name": "Abigail", "email": "abigail@laravel.com"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Table("dbtest_posts").Where("id", ">", 1).Update(ctx, db.Values{"user_id": 50}); err != nil {
+		t.Fatal(err)
+	}
+
+	return db.Table("dbtest_posts").On(conn).Join("dbtest_users", "dbtest_users.id", "=", "dbtest_posts.user_id")
+}
+
+func TestPagingAJoinedQueryReadsTheOrderedTablesColumn(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		joined := joinedAuthors(t, conn)
+
+		pages := func(seq iter.Seq2[[]Post, error]) [][]string {
+			var got [][]string
+			for posts, err := range seq {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got = append(got, postTitles(posts)); len(got) > 3 {
+					break
+				}
+			}
+			return got
+		}
+		for _, c := range []struct {
+			name string
+			seq  iter.Seq2[[]Post, error]
+			want [][]string
+		}{
+			{"ascending", joined.ChunkByID[Post](ctx, 2, "dbtest_posts.id"), [][]string{{"Hello", "Popular"}, {"Draft"}}},
+			{"descending", joined.ChunkByIDDesc[Post](ctx, 2, "dbtest_posts.id"), [][]string{{"Draft", "Popular"}, {"Hello"}}},
+			{"bounded descending", joined.Limit(2).ChunkByIDDesc[Post](ctx, 1, "dbtest_posts.id"), [][]string{{"Draft"}, {"Popular"}}},
+			{"selected columns", joined.Select("dbtest_posts.title", "dbtest_posts.id", "dbtest_users.id").ChunkByID[Post](ctx, 2, "dbtest_posts.id"), [][]string{{"Hello", "Popular"}, {"Draft"}}},
+		} {
+			if diff := cmp.Diff(c.want, pages(c.seq)); diff != "" {
+				t.Errorf("%s pages differ (-want +got):\n%s", c.name, diff)
+			}
+		}
+
+		for _, c := range []struct {
+			name   string
+			query  *db.Query
+			first  []string
+			next   map[string]any
+			second []string
+		}{
+			{"every column", joined.OrderBy("dbtest_posts.id"), []string{"Hello", "Popular"}, map[string]any{"dbtest_posts.id": int64(2)}, []string{"Draft"}},
+			// The author's id isn't the Post's ID, though its name is.
+			{"another table's column", joined.Select("dbtest_posts.*").OrderByDesc("dbtest_users.id").OrderBy("dbtest_posts.id"),
+				[]string{"Popular", "Draft"}, map[string]any{"dbtest_users.id": int64(50), "dbtest_posts.id": int64(3)}, []string{"Hello"}},
+		} {
+			first, err := c.query.CursorPaginate[Post](ctx, pagination.Page{Size: 2})
+			if err != nil {
+				t.Fatal(err)
+			}
+			next, err := pagination.ParseCursor(first.NextCursor().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			second, err := c.query.CursorPaginate[Post](ctx, pagination.Page{Size: 2, Cursor: next})
+			if err != nil {
+				t.Fatal(err)
+			}
+			back, err := c.query.CursorPaginate[Post](ctx, pagination.Page{Size: 2, Cursor: second.PreviousCursor()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := [][]string{postTitles(first.Items()), postTitles(second.Items()), postTitles(back.Items())}
+			if diff := cmp.Diff([][]string{c.first, c.second, c.first}, got); diff != "" || !cmp.Equal(c.next, next.Values) || !back.OnFirstPage() {
+				t.Errorf("%s: pages differ (-want +got):\n%s\nnext cursor %v, want %v; back on the first page: %v", c.name, diff, next.Values, c.next, back.OnFirstPage())
+			}
+		}
+	})
+}
+
+func TestAggregatesOfJoinedRowsReadTheNamedTablesColumn(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		joined := joinedAuthors(t, conn)
+		both := joined.Select("dbtest_posts.id", "dbtest_users.id")
+
+		for _, c := range []struct {
+			name string
+			got  func() (int64, error)
+			want int64
+		}{
+			{"distinct max of an aliased column", func() (int64, error) {
+				return joined.Select("dbtest_posts.id", "dbtest_users.id as author").Distinct().Max[int64](ctx, "dbtest_users.id")
+			}, 50},
+			{"limited max", func() (int64, error) {
+				return joined.Select("dbtest_posts.id", "dbtest_users.id as author").OrderBy("dbtest_posts.id").Limit(2).Max[int64](ctx, "dbtest_users.id")
+			}, 50},
+			{"distinct sum beside the other table's column", func() (int64, error) {
+				return joined.Select("dbtest_posts.id", "dbtest_posts.votes as post_votes", "dbtest_users.id").Distinct().Sum[int64](ctx, "dbtest_posts.votes")
+			}, 611},
+			{"distinct max of a column both tables name", func() (int64, error) {
+				return both.Distinct().Max[int64](ctx, "dbtest_users.id")
+			}, 50},
+			{"distinct max of every column", func() (int64, error) { return joined.Distinct().Max[int64](ctx, "dbtest_users.id") }, 50},
+			{"distinct count of a column both tables name", func() (int64, error) {
+				n, err := both.Distinct().Count(ctx)
+				return int64(n), err
+			}, 3},
+			{"distinct count of every column", func() (int64, error) {
+				n, err := joined.Distinct().Count(ctx)
+				return int64(n), err
+			}, 3},
+			{"distinct paginator's total", func() (int64, error) {
+				page, err := both.Distinct().OrderBy("dbtest_posts.id").Paginate[Post](ctx, pagination.Page{Size: 1})
+				if err != nil {
+					return 0, err
+				}
+				return int64(page.Total()), nil
+			}, 3},
+		} {
+			if got, err := c.got(); err != nil || got != c.want {
+				t.Errorf("%s = %d (%v), want %d", c.name, got, err, c.want)
+			}
+		}
+
+		unioned := both.Where("dbtest_posts.id", "=", 1).UnionAll(both.Where("dbtest_posts.id", ">", 1))
+		union := unioned.OrderBy("dbtest_posts.id")
+		authors, err := union.Pluck[int64](ctx, "dbtest_users.id")
+		if err != nil || !cmp.Equal(authors, []int64{1, 50, 50}) {
+			t.Errorf("a union's authors = %v (%v), want [1 50 50]", authors, err)
+		}
+		last, err := unioned.OrderByDesc("dbtest_posts.id").Value[int64](ctx, "dbtest_users.id")
+		if err != nil || last != 50 {
+			t.Errorf("a union's author = %d (%v), want 50", last, err)
+		}
+		if most, err := union.Max[int64](ctx, "dbtest_users.id"); err != nil || most != 50 {
+			t.Errorf("a union's largest author = %d (%v), want 50", most, err)
+		}
+
+		// Distinct rows of every column keep the posts that share votes.
+		if _, err := db.Table("dbtest_posts").Where("title", "=", "Draft").Update(ctx, db.Values{"votes": 12}); err != nil {
+			t.Fatal(err)
+		}
+		if sum, err := joined.Distinct().Sum[int64](ctx, "dbtest_posts.votes"); err != nil || sum != 123 {
+			t.Errorf("the distinct joined rows' votes = %d (%v), want 123", sum, err)
+		}
+	})
+}
+
+func TestReadingAColumnTheRowsLackFails(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		// Pluck and Value read only the column, so a select alias is gone.
+		scored := db.Table("dbtest_posts").On(conn).Select("title", "votes as score")
+
+		if scores, err := scored.Pluck[string](ctx, "score"); err == nil {
+			t.Errorf("Pluck of a missing column = %q, want an error", scores)
+		}
+		if score, err := scored.Value[string](ctx, "score"); err == nil {
+			t.Errorf("Value of a missing column = %q, want an error", score)
 		}
 	})
 }
