@@ -138,7 +138,11 @@ func (h Hasher) Make(password string) (string, error) {
 		return "", ErrTooLong
 	}
 
-	hashed, err := bcrypt.GenerateFromPassword([]byte(password), h.rounds())
+	rounds := h.rounds()
+	if rounds < MinRounds {
+		return "", fmt.Errorf("hash: %w", bcrypt.InvalidCostError(rounds))
+	}
+	hashed, err := bcrypt.GenerateFromPassword([]byte(password), rounds)
 	if err != nil {
 		return "", fmt.Errorf("hash: %w", err)
 	}
