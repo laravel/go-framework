@@ -3,6 +3,7 @@ package laraveltest_test
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 
@@ -227,6 +228,39 @@ func TestQueueSelectsAPackagesQueueConnection(t *testing.T) {
 	options.Packages = []laravel.Package{customQueuePackage{}}
 
 	client := laraveltest.New(t, options, laraveltest.Queue("custom"))
+	discarded := httpclienttest.New(client).Respond("*", httpclienttest.Status(200))
+	if _, err := queue.Dispatch(client.Context(), alertJob{Text: "Billing API is down"}); err != nil {
+		t.Fatal(err)
+	}
+	discarded.AssertNothingSent()
+}
+
+func TestFakeDiskFakesADiskThatConfigureAdds(t *testing.T) {
+	root := t.TempDir()
+	options := laravel.Options{Configure: func(cfg *config.Config, env *config.Env) {
+		cfg.Filesystems.Disks["vault"] = config.LocalDisk{Root: root, Mount: "/vault-files", Public: true}
+	}}
+
+	client := laraveltest.New(t, options, laraveltest.FakeDisk("vault"))
+	if err := client.Disk("vault").Put(client.Context(), "probe.txt", []byte("probe")); err != nil {
+		t.Fatal(err)
+	}
+
+	client.Disk("vault").AssertContents("probe.txt", "probe")
+	client.Get("/vault-files/probe.txt").AssertOK().AssertSee("probe")
+	if entries, err := os.ReadDir(root); err != nil || len(entries) != 0 {
+		t.Errorf("the vault disk's real root holds %v (%v), want nothing", entries, err)
+	}
+}
+
+func TestQueueOverridesTheConnectionThatConfigureSelects(t *testing.T) {
+	options := alerting()
+	options.Jobs = []any{alertJob{}}
+	options.Configure = func(cfg *config.Config, env *config.Env) {
+		cfg.Queue.Default = "sync"
+	}
+
+	client := laraveltest.New(t, options, laraveltest.Queue("discard"))
 	discarded := httpclienttest.New(client).Respond("*", httpclienttest.Status(200))
 	if _, err := queue.Dispatch(client.Context(), alertJob{Text: "Billing API is down"}); err != nil {
 		t.Fatal(err)
