@@ -1,73 +1,35 @@
-# Laravel for Go
+<p align="center"><a href="https://laravel.com" target="_blank"><img src="https://raw.githubusercontent.com/laravel/art/master/logo-lockup/5%20SVG/2%20CMYK/1%20Full%20Color/laravel-logolockup-cmyk-red.svg" width="400" alt="Laravel Logo"></a></p>
 
-A Go web framework that keeps Laravel's conventions and developer experience. This module, `go.laravel.com`, is the framework. New applications start from the [`laravel/go`](https://github.com/laravel/go) skeleton.
+## About Laravel
 
-Laravel for Go is built on Go's `net/http` package. Your application is an `http.Handler`, a request embeds the standard `*http.Request`, and standard handlers and middleware from other Go libraries work in it. Applications program against Laravel's own API: its router, requests, responses, middleware, errors, and test client.
+> **Note:** This repository contains the core code of the Laravel for Go framework. If you want to build an application using Laravel for Go, visit the main [Laravel for Go repository](https://github.com/laravel/go).
 
-```go
-package routes
+Laravel for Go is a web application framework with expressive, elegant syntax. We believe development must be an enjoyable, creative experience to be truly fulfilling. Laravel attempts to take the pain out of development by easing common tasks used in the majority of web projects, such as:
 
-import (
-	"net/http"
+- [Simple, fast routing engine](docs/routing.md).
+- Multiple back-ends for [session](docs/session.md) and [cache](docs/cache.md) storage.
+- Database agnostic [schema migrations](docs/migrations.md).
+- [Robust background job processing](docs/queues.md).
+- [Real-time event broadcasting](docs/broadcasting.md).
 
-	"go.laravel.com/config"
-	"go.laravel.com/routing"
-	"go.laravel.com/web"
-)
+Laravel is accessible, yet powerful, providing tools needed for large, robust applications. A superb combination of simplicity, elegance, and innovation gives you a complete toolset required to build any application with which you are tasked.
 
-func Web(route *routing.Router, cfg *config.Config) {
-	route.Get("/", home).Name("home")
-	route.Post("/users", store).Name("users.store")
-}
+## Learning Laravel
 
-func home(r *web.Request) *web.Response {
-	return web.Text("Welcome to Laravel for Go")
-}
+Laravel for Go has extensive and thorough [documentation](docs/documentation.md), making it a breeze to get started with the framework. If you're new to Laravel for Go, start with the [installation guide](docs/installation.md).
 
-func store(r *web.Request) *web.Response {
-	name := r.String("name")
-	if name == "" {
-		return web.Abort(http.StatusUnprocessableEntity)
-	}
+## Contributing
 
-	// ...
+Thank you for considering contributing to the Laravel for Go framework! The contribution guide can be found in the [Laravel documentation](https://laravel.com/docs/contributions).
 
-	return web.RedirectRoute("home")
-}
-```
+## Code of Conduct
 
-```go
-package feature_test
+In order to ensure that the Laravel community is welcoming to all, please review and abide by the [Code of Conduct](https://laravel.com/docs/contributions#code-of-conduct).
 
-import (
-	"testing"
+## Security Vulnerabilities
 
+Please review [our security policy](https://github.com/laravel/go-framework/security/policy) on how to report security vulnerabilities.
 
-	"app/tests"
-)
+## License
 
-func TestUsersCanBeCreated(t *testing.T) {
-	client := tests.New(t)
-
-	client.PostJSON("/users", map[string]string{"name": "Taylor"}).AssertRedirect("/")
-}
-```
-
-## Documentation
-
-The [documentation](docs/documentation.md) covers the framework, from [installation](docs/installation.md) and [routing](docs/routing.md) to [models](docs/models.md), [Inertia](docs/inertia.md), [queues](docs/queues.md), and [testing](docs/testing.md).
-
-## Development
-
-The module needs Go 1.27 or later.
-
-```bash
-gofmt -l .
-go vet ./...
-go run honnef.co/go/tools/cmd/staticcheck@2026.2.2 ./...
-go test -race ./...
-```
-
-`gofmt -l .` lists the files that aren't formatted, so it must print nothing.
-
-Encrypted payloads, encrypted and signed cookies, and signed URLs use the same formats as Laravel's PHP framework, so the two can read each other's values with a shared `APP_KEY`. The tests in `crypt`, `cookie`, and `urls` check those formats against values that the PHP framework produced. Don't change a format without changing both frameworks.
+The Laravel for Go framework is open-sourced software licensed under the [MIT license](LICENSE.md).
