@@ -341,16 +341,86 @@ func TestSessionsAndTheCacheMayUseANamedConnection(t *testing.T) {
 	}
 }
 
+func TestTheDatabaseCacheMayKeepLocksOnAnotherConnection(t *testing.T) {
+	dir := t.TempDir()
+	valuesURL, locksURL := "sqlite://"+filepath.Join(dir, "values.sqlite"), "sqlite://"+filepath.Join(dir, "locks.sqlite")
+	var conns []*db.DB
+	for _, c := range []db.Config{{URL: valuesURL}, {URL: locksURL, TimePrecision: time.Second}} {
+		conn, err := db.Open(c, sqlite.Driver)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		for _, statement := range []string{
+			"create table cache (key varchar(255) primary key, value text not null, expiration datetime not null)",
+			"create table cache_locks (key varchar(255) primary key, owner varchar(255) not null, expiration datetime not null)",
+		} {
+			if _, err := conn.Exec(t.Context(), statement); err != nil {
+				t.Fatal(err)
+			}
+		}
+		conns = append(conns, conn)
+	}
+	values, locks := conns[0], conns[1]
+
+	cfg := laraveltest.Config()
+	cfg.Database.URL = valuesURL
+	cfg.Database.Connections = map[string]config.Connection{"locks": {URL: locksURL, TimePrecision: time.Second}}
+	cfg.Cache.Store, cfg.Cache.LockConnection = "database", "locks"
+	options := laravel.Options{
+		Config:  cfg,
+		Drivers: []db.Driver{sqlite.Driver},
+		Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
+			route.Post("/invoices", func(r *web.Request) *web.Response {
+				if err := cache.Put(r, "invoice", "paid", time.Minute); err != nil {
+					return web.Fail(err)
+				}
+				if acquired, err := cache.Lock(r, "invoices", 1500*time.Millisecond).Acquire(r); err != nil || !acquired {
+					return web.Fail(fmt.Errorf("acquired the lock: %v, %w", acquired, err))
+				}
+				return web.NoContent()
+			})
+		}},
+	}
+
+	before := time.Now()
+	laraveltest.New(t, options).Post("/invoices", nil).AssertNoContent()
+
+	for _, c := range []struct {
+		name  string
+		conn  *db.DB
+		table string
+		want  int
+	}{
+		{"values", values, "cache", 1},
+		{"values", values, "cache_locks", 0},
+		{"locks", locks, "cache", 0},
+		{"locks", locks, "cache_locks", 1},
+	} {
+		if count, err := db.Table(c.table).On(c.conn).Count(t.Context()); err != nil || count != c.want {
+			t.Errorf("the %s connection's %s table has %d rows (%v), want %d", c.name, c.table, count, err, c.want)
+		}
+	}
+	expirations, err := db.Table("cache_locks").On(locks).Pluck[time.Time](t.Context(), "expiration")
+	if err != nil || len(expirations) != 1 {
+		t.Fatalf("the locks connection holds the expirations %v (%v), want one", expirations, err)
+	}
+	if at := expirations[0]; at.Before(before.Add(1500*time.Millisecond)) || at.Nanosecond() != 0 {
+		t.Errorf("the lock expires at %v, want the first whole second 1.5s after %v or later, rounded to the locks connection", at, before)
+	}
+}
+
 func TestAStoreOnAConnectionThatIsntConfiguredDoesntStart(t *testing.T) {
 	cfg := laraveltest.Config()
 	cfg.Database.URL = "sqlite::memory:"
 	cfg.Session.Driver, cfg.Session.Connection = "database", "sessions"
-	cfg.Cache.Store, cfg.Cache.Connection = "database", "cache"
+	cfg.Cache.Store, cfg.Cache.Connection, cfg.Cache.LockConnection = "database", "cache", "locks"
 
 	_, err := laravel.New(laravel.Options{Config: cfg, Drivers: []db.Driver{sqlite.Driver}})
 	for _, want := range []string{
 		`SESSION_CONNECTION is set to "sessions", which isn't a connection in config.Database.Connections`,
 		`DB_CACHE_CONNECTION is set to "cache", which isn't a connection in config.Database.Connections`,
+		`DB_CACHE_LOCK_CONNECTION is set to "locks", which isn't a connection in config.Database.Connections`,
 	} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("New returned %v, want an error that says %s", err, want)

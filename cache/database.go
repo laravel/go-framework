@@ -15,40 +15,57 @@ import (
 //
 // The values table expects key, value, and expiration columns; the locks table
 // expects key, owner, and expiration columns, with expiration stored as a
-// timestamp. Expiration times round up to the connection's timestamp precision
-// so entries live at least their requested TTL.
+// timestamp. The tables may live on different connections. Expiration times
+// round up to the timestamp precision of the table's connection so entries
+// live at least their requested TTL.
 //
 // DatabaseStore prunes expired rows automatically about once an hour on writes.
-// When called inside a transaction on the same connection, writes join that
-// transaction and roll back with it.
+// When called inside a transaction on the values table's connection, value
+// writes join the transaction and roll back with it. Locks stay outside the
+// caller's transaction, except on SQLite, so a rollback doesn't release them.
 type DatabaseStore struct {
 	conn      *db.DB
 	table     string
+	lockConn  *db.DB
 	lockTable string
 	// pruned is when expired rows were last deleted, in Unix seconds.
 	pruned atomic.Int64
 }
 
-// NewDatabaseStore creates a [DatabaseStore] on conn using table for cached
-// values and lockTable for distributed locks, such as "cache" and
-// "cache_locks".
-func NewDatabaseStore(conn *db.DB, table, lockTable string) *DatabaseStore {
-	d := &DatabaseStore{conn: conn, table: table, lockTable: lockTable}
+// NewDatabaseStore creates a [DatabaseStore] that keeps cached values in table
+// on conn and distributed locks in lockTable on lockConn, such as "cache" and
+// "cache_locks". Pass the same connection twice to keep both tables together.
+func NewDatabaseStore(conn *db.DB, table string, lockConn *db.DB, lockTable string) *DatabaseStore {
+	d := &DatabaseStore{conn: conn, table: table, lockConn: lockConn, lockTable: lockTable}
 	d.pruned.Store(time.Now().Unix())
 
 	return d
 }
 
-// expiration returns when a value written now with ttl expires. It rounds
-// up to the connection's precision, which would otherwise truncate the
-// time and shorten the value's life.
-func (d *DatabaseStore) expiration(now time.Time, ttl time.Duration) time.Time {
+// expiration returns when a row written now on conn with ttl expires. It
+// rounds up to conn's precision, which would otherwise truncate the time and
+// shorten the row's life.
+func expiration(conn *db.DB, now time.Time, ttl time.Duration) time.Time {
 	expires := now.Add(ttl)
-	if truncated := expires.Truncate(d.conn.TimePrecision()); !truncated.Equal(expires) {
-		return truncated.Add(d.conn.TimePrecision())
+	if truncated := expires.Truncate(conn.TimePrecision()); !truncated.Equal(expires) {
+		return truncated.Add(conn.TimePrecision())
 	}
 
 	return expires
+}
+
+// locks returns a query on the lock table. It runs outside any transaction
+// open on the lock connection, so other connections see a lock while it's held
+// and a rollback doesn't release it. SQLite allows one writer, so a lock taken
+// outside a transaction that has written would wait for that transaction to
+// end; there, locks join the transaction, and other processes can't write
+// until it ends anyway.
+func (d *DatabaseStore) locks(ctx context.Context) *db.Query {
+	if d.lockConn.Dialect() == db.SQLite {
+		return db.Table(d.lockTable).On(d.lockConn.Within(ctx))
+	}
+
+	return db.Table(d.lockTable).On(d.lockConn)
 }
 
 // Get returns the raw bytes stored under key, or nil if the key is missing or
@@ -69,7 +86,7 @@ func (d *DatabaseStore) Get(ctx context.Context, key string) ([]byte, error) {
 // Put upserts value under key with an expiration of ttl from now.
 func (d *DatabaseStore) Put(ctx context.Context, key string, value []byte, ttl time.Duration) error {
 	now := scope.Now(ctx)
-	row := db.Values{"key": key, "value": string(value), "expiration": d.expiration(now, ttl)}
+	row := db.Values{"key": key, "value": string(value), "expiration": expiration(d.conn, now, ttl)}
 	if _, err := db.Table(d.table).On(d.conn.Within(ctx)).Upsert(ctx, []db.Values{row}, []string{"key"}, nil); err != nil {
 		return err
 	}
@@ -83,7 +100,7 @@ func (d *DatabaseStore) Put(ctx context.Context, key string, value []byte, ttl t
 // reports whether the swap succeeded.
 func (d *DatabaseStore) CompareAndSwap(ctx context.Context, key string, old, value []byte, ttl time.Duration) (bool, error) {
 	now := scope.Now(ctx)
-	expires := d.expiration(now, ttl)
+	expires := expiration(d.conn, now, ttl)
 	values := db.Values{"value": string(value), "expiration": expires}
 
 	if old == nil {
@@ -159,14 +176,14 @@ func (d *DatabaseStore) Flush(ctx context.Context) error {
 // whether owner now holds the lock.
 func (d *DatabaseStore) AcquireLock(ctx context.Context, name, owner string, ttl time.Duration) (bool, error) {
 	now := scope.Now(ctx)
-	expires := d.expiration(now, ttl)
+	expires := expiration(d.lockConn, now, ttl)
 
-	inserted, err := db.Table(d.lockTable).On(d.conn.Within(ctx)).InsertOrIgnore(ctx, db.Values{"key": name, "owner": owner, "expiration": expires})
+	inserted, err := d.locks(ctx).InsertOrIgnore(ctx, db.Values{"key": name, "owner": owner, "expiration": expires})
 	if err != nil || inserted > 0 {
 		return inserted > 0, err
 	}
 
-	taken, err := db.Table(d.lockTable).On(d.conn.Within(ctx)).
+	taken, err := d.locks(ctx).
 		Where("key", "=", name).
 		WhereGroup(func(q *db.Query) *db.Query {
 			return q.Where("owner", "=", owner).OrWhere("expiration", "<=", now)
@@ -183,7 +200,7 @@ func (d *DatabaseStore) AcquireLock(ctx context.Context, name, owner string, ttl
 // ReleaseLock deletes the unexpired lock row for name when held by owner, or
 // unconditionally when owner is empty. It reports whether a lock was deleted.
 func (d *DatabaseStore) ReleaseLock(ctx context.Context, name, owner string) (bool, error) {
-	q := db.Table(d.lockTable).On(d.conn.Within(ctx)).Where("key", "=", name).Where("expiration", ">", scope.Now(ctx))
+	q := d.locks(ctx).Where("key", "=", name).Where("expiration", ">", scope.Now(ctx))
 	if owner != "" {
 		q = q.Where("owner", "=", owner)
 	}
@@ -195,7 +212,7 @@ func (d *DatabaseStore) ReleaseLock(ctx context.Context, name, owner string) (bo
 // LockOwner returns the current owner of the unexpired lock for name, or an
 // empty string if the lock is not held.
 func (d *DatabaseStore) LockOwner(ctx context.Context, name string) (string, error) {
-	owners, err := db.Table(d.lockTable).On(d.conn.Within(ctx)).Where("key", "=", name).Where("expiration", ">", scope.Now(ctx)).Pluck[string](ctx, "owner")
+	owners, err := d.locks(ctx).Where("key", "=", name).Where("expiration", ">", scope.Now(ctx)).Pluck[string](ctx, "owner")
 	if err != nil || len(owners) == 0 {
 		return "", err
 	}
@@ -226,7 +243,7 @@ func (d *DatabaseStore) prune(ctx context.Context, now time.Time) {
 
 func (d *DatabaseStore) deleteExpired(ctx context.Context, now time.Time) error {
 	_, valuesErr := db.Table(d.table).On(d.conn.Within(ctx)).Where("expiration", "<=", now).Delete(ctx)
-	_, locksErr := db.Table(d.lockTable).On(d.conn.Within(ctx)).Where("expiration", "<=", now).Delete(ctx)
+	_, locksErr := d.locks(ctx).Where("expiration", "<=", now).Delete(ctx)
 
 	return errors.Join(valuesErr, locksErr)
 }

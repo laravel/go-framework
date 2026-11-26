@@ -60,7 +60,7 @@ func each(t *testing.T, test func(t *testing.T, c *cache.Cache, expire func())) 
 				}
 			}
 
-			test(t, cache.New(cache.NewDatabaseStore(conn, "cachetest_cache", "cachetest_locks"), "app_"), expire)
+			test(t, cache.New(cache.NewDatabaseStore(conn, "cachetest_cache", conn, "cachetest_locks"), "app_"), expire)
 		})
 	}
 
@@ -523,7 +523,7 @@ func TestADatabaseValueLivesAtLeastItsLifetimeOnAConnectionOfWholeSeconds(t *tes
 			t.Fatal(err)
 		}
 	}
-	c := cache.New(cache.NewDatabaseStore(conn, "cache", "cache_locks"), "")
+	c := cache.New(cache.NewDatabaseStore(conn, "cache", conn, "cache_locks"), "")
 
 	before := time.Now()
 	if err := c.Put(t.Context(), "invoice", "paid", 1500*time.Millisecond); err != nil {
@@ -549,7 +549,7 @@ func TestDatabaseCacheWritesJoinTheCallersTransaction(t *testing.T) {
 				t.Skip("no database URL is set")
 			}
 			conn := open(t, u.url)
-			c := cache.New(cache.NewDatabaseStore(conn, "cachetest_cache", "cachetest_locks"), "app_")
+			c := cache.New(cache.NewDatabaseStore(conn, "cachetest_cache", conn, "cachetest_locks"), "app_")
 			rolledBack := errors.New("rolled back")
 
 			err := db.Transaction(conn.Context(t.Context()), func(ctx context.Context) error {
@@ -574,6 +574,57 @@ func TestDatabaseCacheWritesJoinTheCallersTransaction(t *testing.T) {
 
 			if has, err := c.Has(t.Context(), "user:1"); err != nil || has {
 				t.Errorf("the value outlived the rolled back transaction (%v)", err)
+			}
+		})
+	}
+}
+
+func TestDatabaseLocksStayOutsideTheCallersTransaction(t *testing.T) {
+	for _, u := range []struct{ name, url string }{
+		{"postgres", os.Getenv("LARAVEL_TEST_POSTGRES_URL")},
+		{"mysql", os.Getenv("LARAVEL_TEST_MYSQL_URL")},
+	} {
+		t.Run(u.name, func(t *testing.T) {
+			if u.url == "" {
+				t.Skip("no database URL is set")
+			}
+			conn := open(t, u.url)
+			c := cache.New(cache.NewDatabaseStore(conn, "cachetest_cache", conn, "cachetest_locks"), "app_")
+			lock := c.Lock("invoices", time.Minute)
+			rolledBack := errors.New("rolled back")
+
+			err := db.Transaction(conn.Context(t.Context()), func(ctx context.Context) error {
+				if acquired, err := lock.Acquire(ctx); err != nil || !acquired {
+					return fmt.Errorf("acquired = %v, %v; want true", acquired, err)
+				}
+				if locked, err := c.Lock("invoices", time.Minute).IsLocked(t.Context()); err != nil || !locked {
+					return fmt.Errorf("another context sees the lock as held: %v (%v), want true", locked, err)
+				}
+
+				return rolledBack
+			})
+			if !errors.Is(err, rolledBack) {
+				t.Fatal(err)
+			}
+			if owned, err := lock.IsOwned(t.Context()); err != nil || !owned {
+				t.Errorf("after the rollback, the lock is owned: %v (%v), want true", owned, err)
+			}
+
+			err = db.Transaction(conn.Context(t.Context()), func(ctx context.Context) error {
+				if released, err := lock.Release(ctx); err != nil || !released {
+					return fmt.Errorf("released = %v, %v; want true", released, err)
+				}
+				if locked, err := c.Lock("invoices", time.Minute).IsLocked(t.Context()); err != nil || locked {
+					return fmt.Errorf("another context sees the lock as held: %v (%v), want false", locked, err)
+				}
+
+				return rolledBack
+			})
+			if !errors.Is(err, rolledBack) {
+				t.Fatal(err)
+			}
+			if locked, err := lock.IsLocked(t.Context()); err != nil || locked {
+				t.Errorf("after the rollback, the lock is held: %v (%v), want false", locked, err)
 			}
 		})
 	}
@@ -772,7 +823,7 @@ func TestCacheStoreAndNamedReachTheApplicationsOwnStores(t *testing.T) {
 func TestPruneDeletesExpiredRowsAtOnce(t *testing.T) {
 	conn := open(t, "sqlite::memory:")
 	ctx := t.Context()
-	c := cache.New(cache.NewDatabaseStore(conn, "cachetest_cache", "cachetest_locks"), "app_")
+	c := cache.New(cache.NewDatabaseStore(conn, "cachetest_cache", conn, "cachetest_locks"), "app_")
 	if err := c.Put(ctx, "stale", "old", time.Minute); err != nil {
 		t.Fatal(err)
 	}
