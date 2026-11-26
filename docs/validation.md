@@ -1490,7 +1490,7 @@ Messages may use these placeholders:
 | `:values` | The values that a rule compares with |
 | `:format` | The layout of `DateFormat` |
 | `:unexpected` | The keys that `AllowedKeys` rejected |
-| `:index`, `:position` | The list item's index, from 0, or its position, from 1, for the key's first `*`. Labels may use them too, so the label `"invites.*": "invite #:position"` reads "invite #2" for `invites.1` |
+| `:index`, `:position` | The list item's index, from 0, or its position, from 1, for the key's first `*`. |
 
 A field's type checks its value too, even without a rule. For example, an `int` field rejects `"two"` with the `integer` rule's message, and a `bool` field rejects `"maybe"` with the `boolean` rule's message. To change the message for that check, give the form a message for the rule the type stands for:
 
