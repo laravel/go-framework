@@ -195,6 +195,9 @@ func (a *App) call(ctx context.Context, program string, args []string, c *consol
 	// A panic becomes a *web.PanicError, so it's reported and exits with
 	// status 1, as a returned error does.
 	err = runRecovered(ctx, func(ctx context.Context) error { return command.Run(ctx, c) })
+	if mistake, ok := errors.AsType[*console.UsageError](err); ok {
+		err = usage(usageError{mistake.Error(), usageLine(program, command, terminal.Plain)})
+	}
 	if listen && errors.Is(err, context.Canceled) && ctx.Err() != nil && parent.Err() == nil {
 		err = errInterrupted
 	}
@@ -294,9 +297,10 @@ type Command interface {
 	Description() string
 	// Run executes the command. Its context is canceled when the process
 	// receives SIGINT or SIGTERM. Returning an error prints it and exits with
-	// status 1, except for [*console.ExitError] (which exits with its code)
-	// and context cancellation caused by a signal (which exits with status 130
-	// without printing).
+	// status 1, except for [*console.ExitError] (which exits with its code),
+	// [*console.UsageError] (which also prints the command's usage and exits
+	// with status 2), and context cancellation caused by a signal (which
+	// exits with status 130 without printing).
 	Run(ctx context.Context, c *console.Console) error
 }
 

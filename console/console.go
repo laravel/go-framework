@@ -329,3 +329,27 @@ func (e *ExitError) Error() string {
 func (e *ExitError) Unwrap() error {
 	return e.Err
 }
+
+// UsageError is a mistake on the command line that a command finds itself,
+// such as an option's value it doesn't accept. Laravel prints the message
+// with the command's usage and exits with status 2, as it does for an
+// option the command doesn't have.
+type UsageError struct {
+	message string
+}
+
+// Usagef returns a [*UsageError] whose message it formats with
+// [fmt.Sprintf]. Write the message as an error, in lowercase without a
+// final period:
+//
+//	if v.visibility != "public" && v.visibility != "private" {
+//		return console.Usagef("`--visibility` must be `public` or `private`, not `%s`", v.visibility)
+//	}
+func Usagef(format string, args ...any) error {
+	return &UsageError{fmt.Sprintf(format, args...)}
+}
+
+// Error returns the message, without the usage.
+func (e *UsageError) Error() string {
+	return e.message
+}
