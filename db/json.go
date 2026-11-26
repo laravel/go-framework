@@ -209,18 +209,20 @@ func jsonScalar(value any) bool {
 	return false
 }
 
-// WhereJSONContains adds a condition that the JSON document in column, or
-// at its path, contains value. A slice contains each of its elements:
+// WhereJSONContains filters rows whose JSON column or JSON path contains value.
+// Passing a slice requires the document to contain every element:
 //
 //	db.Table("users").WhereJSONContains("options->languages", "en")
 //	db.Table("users").WhereJSONContains("options->languages", []string{"en", "de"})
+//
+// On SQLite, object containment is unsupported and returns an error when the
+// query runs; compare object keys with [Query.Where] instead.
 func (q *Query) WhereJSONContains(column string, value any) *Query {
 	return q.jsonContains(column, value, false)
 }
 
-// WhereJSONDoesntContain adds a condition that the JSON document in column,
-// or at its path, doesn't contain value. A document without the path
-// doesn't contain it.
+// WhereJSONDoesntContain filters rows whose JSON column or JSON path does not
+// contain value. Rows where the path is missing also match.
 func (q *Query) WhereJSONDoesntContain(column string, value any) *Query {
 	return q.jsonContains(column, value, true)
 }
@@ -293,19 +295,20 @@ func eachValue(element any) any {
 	return element
 }
 
-// WhereJSONContainsKey adds a condition that the JSON document in column
-// has the last key of its path, even when the key holds JSON null. An
-// index, as in "options->languages[1]", checks that the array has that
-// element:
+// WhereJSONContainsKey filters rows whose JSON column contains the final key
+// in the -> path, even when that key's value is JSON null. An array index such
+// as "options->languages[1]" checks that the array has an element at that
+// position:
 //
 //	db.Table("users").WhereJSONContainsKey("options->theme")
+//
+// Passing a column without a -> path causes the query to return an error.
 func (q *Query) WhereJSONContainsKey(column string) *Query {
 	return q.jsonContainsKey(column, false)
 }
 
-// WhereJSONDoesntContainKey adds a condition that the JSON document in
-// column doesn't have the last key of its path, which includes rows whose
-// column is NULL.
+// WhereJSONDoesntContainKey filters rows whose JSON column does not contain
+// the final key in the -> path, including rows where the column is NULL.
 func (q *Query) WhereJSONDoesntContainKey(column string) *Query {
 	return q.jsonContainsKey(column, true)
 }
@@ -341,8 +344,8 @@ func (q *Query) jsonContainsKey(column string, negated bool) *Query {
 	})
 }
 
-// WhereJSONLength adds a condition on the length of the JSON array in
-// column, or at its path:
+// WhereJSONLength filters rows by comparing the length of the JSON array in
+// column or at its -> path against length using operator:
 //
 //	db.Table("users").WhereJSONLength("options->languages", ">", 1)
 func (q *Query) WhereJSONLength(column, operator string, length int) *Query {

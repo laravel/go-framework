@@ -17,49 +17,60 @@ import (
 	"time"
 )
 
-// An Email is a rendered message, which a [Transport] sends. Laravel has
-// checked its addresses, headers, and attachments.
+// Email is a rendered, validated email message ready for a [Transport] to
+// deliver.
 type Email struct {
-	// ID is a time-ordered UUID, which transports may send as an
-	// idempotency key.
+	// ID is a UUIDv7 identifier that transports may pass as an idempotency
+	// key.
 	ID string
-	// Mailable is the mailable the email was rendered from. It's nil in an
-	// email decoded from JSON, such as a queued one.
+	// Mailable is the source mailable, or nil for emails decoded from JSON
+	// (such as queued emails).
 	Mailable Mailable
-	// MailableName names the mailable's type, such as
-	// "mails.OrderShipped", for logs. It survives JSON, so a queued email
-	// keeps it.
+	// MailableName is the Go type name of the source mailable, such as
+	// "mails.OrderShipped", preserved across JSON encoding for logging.
 	MailableName string
 
-	From        Address
-	ReplyTo     []Address
-	To, CC, BCC []Address
-	Subject     string
-	// HTML is the rendered HTML body, or "" when the email has none.
+	// From is the sender address.
+	From Address
+	// ReplyTo lists optional Reply-To addresses.
+	ReplyTo []Address
+	// To lists primary recipients.
+	To []Address
+	// CC lists carbon-copy recipients.
+	CC []Address
+	// BCC lists blind carbon-copy recipients.
+	BCC []Address
+	// Subject is the email subject line.
+	Subject string
+	// HTML is the rendered HTML body, or empty when the email is plain text
+	// only.
 	HTML string
-	// Text is the plain text body, or "" when the email has none.
+	// Text is the plain-text body, or empty when none was rendered.
 	Text string
-	// Attachments are the attachments and inline images, whose ContentID
-	// isn't empty.
+	// Attachments holds regular file attachments and inline images (which have
+	// a non-empty ContentID).
 	Attachments []Attachment
-	Headers     map[string]string
-	Tags        map[string]string
-	// Options are the options that only some transports read, such as a
-	// resend.Template. A transport reads one with [Option].
+	// Headers holds custom RFC 5322 headers such as List-Unsubscribe.
+	Headers map[string]string
+	// Tags holds key-value metadata passed to supporting providers such as
+	// Resend and Amazon SES.
+	Tags map[string]string
+	// Options holds transport-specific options such as resend.Template. Read
+	// them with [Email.Option].
 	Options []TransportOption
 }
 
-// A TransportOption is an option that only some transports read, such as
-// a resend.Template. TransportOption returns its name, such as
-// "resend.template", which an email decoded from JSON knows it by. Its
-// value must encode to JSON.
+// TransportOption is a provider-specific email option such as resend.Template.
+// TransportOption returns a unique identifier (such as "resend.template") used
+// to match the option after JSON round-tripping. Implementations must encode
+// and decode as JSON.
 type TransportOption interface {
 	TransportOption() string
 }
 
-// Option returns the email's option of type T, and reports whether it has
-// one. It decodes the option of an email that was decoded from JSON, and
-// fails when that option doesn't decode as a T.
+// Option returns the first transport option of type T on e and reports whether
+// one was present. For emails decoded from JSON, Option unmarshals the matching
+// payload into T and returns an error if decoding fails.
 func (e *Email) Option[T TransportOption]() (T, bool, error) {
 	var zero T
 	for _, option := range e.Options {
@@ -113,10 +124,10 @@ type optionJSON struct {
 	Value jsontext.Value `json:"value"`
 }
 
-// MarshalJSON encodes the email, such as for a queue to hold, with each
-// attachment's source rather than its contents. Mailable isn't encoded,
-// so it's nil in the decoded email, which keeps only MailableName. It fails for an attachment made with
-// AttachFS, and for an option that doesn't encode.
+// MarshalJSON encodes e for queued storage, serializing attachment sources
+// rather than raw file bytes. Mailable is omitted and only MailableName is
+// kept. MarshalJSON returns an error if an attachment uses [AttachFS] or if a
+// [TransportOption] fails to encode.
 func (e *Email) MarshalJSON() ([]byte, error) {
 	w := emailJSON{
 		ID: e.ID, Mailable: e.MailableName, From: e.From, ReplyTo: e.ReplyTo, To: e.To, CC: e.CC, BCC: e.BCC,
@@ -137,8 +148,9 @@ func (e *Email) MarshalJSON() ([]byte, error) {
 	return json.Marshal(w)
 }
 
-// UnmarshalJSON decodes an email that MarshalJSON encoded. A mailer sends
-// it with [Mailer.SendEmail], which opens its attachments' disks.
+// UnmarshalJSON decodes an email produced by [Email.MarshalJSON]. Pass the
+// decoded email to [Mailer.SendEmail] so disk attachments are bound before
+// delivery.
 func (e *Email) UnmarshalJSON(data []byte) error {
 	var w emailJSON
 	if err := json.Unmarshal(data, &w); err != nil {
@@ -156,20 +168,20 @@ func (e *Email) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// HasTo reports whether email is among the recipients, ignoring case. A
-// domain such as bücher.de matches in either form, as xn--bcher-kva.de too.
+// HasTo reports whether email appears in e.To, comparing case-insensitively
+// and normalizing internationalized domain names.
 func (e *Email) HasTo(email string) bool {
 	return contains(e.To, email)
 }
 
-// HasCC reports whether email is among the carbon copy recipients,
-// ignoring case.
+// HasCC reports whether email appears in e.CC, comparing case-insensitively
+// and normalizing internationalized domain names.
 func (e *Email) HasCC(email string) bool {
 	return contains(e.CC, email)
 }
 
-// HasBCC reports whether email is among the blind carbon copy recipients,
-// ignoring case.
+// HasBCC reports whether email appears in e.BCC, comparing case-insensitively
+// and normalizing internationalized domain names.
 func (e *Email) HasBCC(email string) bool {
 	return contains(e.BCC, email)
 }
@@ -179,15 +191,15 @@ func contains(addresses []Address, email string) bool {
 	return slices.ContainsFunc(addresses, func(a Address) bool { return strings.EqualFold(a.Email, email) })
 }
 
-// MIME returns the email as an RFC 5322 message, for transports that send
-// raw messages, such as SMTP and Amazon SES. The message has no Bcc
-// header, so give BCC to the transport's envelope.
+// MIME encodes e as an RFC 5322 message for raw transports such as SMTP and
+// Amazon SES. The generated headers omit Bcc so the transport supplies BCC
+// recipients in its envelope.
 //
-// Inline images go in a multipart/related part with the HTML body, or are
-// attached as files when the email has no HTML. MIME reads every
-// attachment, downloading those made with AttachURL, and fails when they
-// hold more than [AttachmentLimit] together. The Message-ID is the email's
-// ID at the sender's domain.
+// Inline images are wrapped in a multipart/related container alongside the
+// HTML body, or attached normally when HTML is empty. MIME reads or downloads
+// every attachment and returns an error if their combined size exceeds
+// [AttachmentLimit]. The Message-ID header combines e.ID with the sender's
+// domain.
 func (e *Email) MIME(ctx context.Context) ([]byte, error) {
 	contents := make([][]byte, len(e.Attachments))
 	remaining := int64(AttachmentLimit)

@@ -43,11 +43,12 @@ type advanced struct {
 	failure error
 }
 
-// Advance advances the run once in this process, as a worker's wake-up
-// does, without queueing its next wake-up. Replacements are the outputs of
-// steps, as JSON, by name, which the run records in place of running the
-// steps. workflowtest uses it to run a workflow in a test. It fails when
-// the store does.
+// Advance executes a single advance of run id in the current process without
+// enqueueing its next wake-up. Any step name present in replacements records
+// the given JSON string directly instead of calling the step function.
+//
+// Advance is used by workflowtest to drive runs synchronously in tests. It
+// returns an error only if the backing [Store] fails.
 func (w *Workflows) Advance(ctx context.Context, id RunID, replacements map[string]string) error {
 	_, err := w.advance(ctx, id, replacements)
 
@@ -248,9 +249,10 @@ func (d *definition) callFailed(ctx context.Context, input string, cause error) 
 	return nil
 }
 
-// Retry continues a failed run from the step that failed, keeping the steps
-// it recorded before, and queues its next advance. It reports false when
-// the run doesn't exist, hasn't failed, or lost its data.
+// Retry resets a failed run to [Pending] so it resumes from the failed step
+// while keeping all previously completed steps, then enqueues its next
+// advance. Retry returns false if the run does not exist, is not in [Failed]
+// status, or had its data purged.
 func (w *Workflows) Retry(ctx context.Context, id RunID) (bool, error) {
 	record, found, err := w.store.Find(ctx, id)
 	if err != nil || !found {
@@ -264,9 +266,9 @@ func (w *Workflows) Retry(ctx context.Context, id RunID) (bool, error) {
 	return true, w.schedule(ctx, id, record.Connection, record.Queue, time.Time{})
 }
 
-// Recover queues an advance of each run whose sleep, timeout, retry, or
-// resume is due without a wake-up, such as after a worker crashed or a
-// queue was cleared, and returns how many it queued.
+// Recover enqueues an advance job for every overdue run whose sleep, timeout,
+// retry, resume, or expired lease was missed, such as after a worker crash or
+// cleared queue. It returns the number of runs scheduled.
 func (w *Workflows) Recover(ctx context.Context) (int, error) {
 	overdue, err := w.store.Overdue(ctx, scope.Now(ctx))
 	if err != nil {

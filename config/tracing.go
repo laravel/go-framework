@@ -7,34 +7,38 @@ import (
 	"strings"
 )
 
-// Tracing holds the settings of the exporter that sends the application's
-// traces over OTLP, from OpenTelemetry's standard OTEL_* variables. The
-// exporter reads its other variables, such as OTEL_EXPORTER_OTLP_TIMEOUT,
-// from the process's environment.
+// Tracing holds OpenTelemetry OTLP trace exporter settings, read from the
+// standard OTEL_* environment variables. The exporter reads its remaining
+// transport variables, such as OTEL_EXPORTER_OTLP_TIMEOUT, directly from the
+// process environment.
 type Tracing struct {
-	// Endpoint is the full URL to export traces to, or "" to export none.
-	// It's OTEL_EXPORTER_OTLP_TRACES_ENDPOINT, or else
-	// OTEL_EXPORTER_OTLP_ENDPOINT with /v1/traces added. It's "" when
-	// OTEL_SDK_DISABLED is true or OTEL_TRACES_EXPORTER is none.
+	// Endpoint is the full OTLP HTTP URL for exporting traces, or an empty
+	// string to disable trace export. Laravel reads
+	// OTEL_EXPORTER_OTLP_TRACES_ENDPOINT first, then falls back to
+	// OTEL_EXPORTER_OTLP_ENDPOINT with /v1/traces appended. Endpoint is empty
+	// when OTEL_SDK_DISABLED is true or OTEL_TRACES_EXPORTER is none.
 	Endpoint string
-	// Headers are sent with each export, such as an API key, from
-	// OTEL_EXPORTER_OTLP_HEADERS and then OTEL_EXPORTER_OTLP_TRACES_HEADERS,
-	// each a list such as x-api-key=secret,x-team=storefront.
+	// Headers holds HTTP headers sent with every trace export, such as API
+	// keys, merged from OTEL_EXPORTER_OTLP_HEADERS and then
+	// OTEL_EXPORTER_OTLP_TRACES_HEADERS (for example,
+	// x-api-key=secret,x-team=storefront).
 	Headers map[string]string
-	// ServiceName is the service the traces are exported under, from
-	// OTEL_SERVICE_NAME. Empty means the service.name in
-	// ResourceAttributes, or else [App.Name].
+	// ServiceName names the service under which traces are exported, read from
+	// OTEL_SERVICE_NAME. When empty, Laravel uses service.name from
+	// [Tracing.ResourceAttributes], or [App.Name] if that is also unset.
 	ServiceName string
-	// ResourceAttributes describe the service, from OTEL_RESOURCE_ATTRIBUTES,
-	// such as deployment.environment.name=production.
+	// ResourceAttributes holds key-value pairs describing the service, read
+	// from OTEL_RESOURCE_ATTRIBUTES, such as
+	// deployment.environment.name=production.
 	ResourceAttributes map[string]string
-	// Sampler decides which traces are kept, from OTEL_TRACES_SAMPLER:
-	// always_on, always_off, traceidratio, parentbased_always_on (the
-	// default), parentbased_always_off, or parentbased_traceidratio.
+	// Sampler selects the trace sampling strategy, read from
+	// OTEL_TRACES_SAMPLER: always_on, always_off, traceidratio,
+	// parentbased_always_on (the default), parentbased_always_off, or
+	// parentbased_traceidratio.
 	Sampler string
-	// SamplerRatio is the share of traces that the traceidratio samplers
-	// keep, from OTEL_TRACES_SAMPLER_ARG: 1 keeps every trace and 0.1 one
-	// in ten.
+	// SamplerRatio sets the fraction of traces kept by the traceidratio
+	// samplers, read from OTEL_TRACES_SAMPLER_ARG. A value of 1 keeps every
+	// trace, and 0.1 keeps one in ten.
 	SamplerRatio float64
 }
 

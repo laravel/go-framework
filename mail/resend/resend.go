@@ -1,5 +1,9 @@
-// Package resend sends email through Resend's API, and holds the options
-// that only Resend reads: hosted templates and topics.
+// Package resend provides a [mail.Transport] that delivers email through the
+// Resend HTTP API, along with Resend-specific options for hosted [Template]
+// rendering and [Topic] subscriptions.
+//
+// Pass [Template] or [Topic] in [mail.Message.Options] when sending through
+// [Transport]:
 //
 //	mail.Message{
 //		Subject: "Welcome to Acme",
@@ -25,40 +29,49 @@ import (
 	"go.laravel.com/mail"
 )
 
-// A Template sends an email with a template that Resend hosts, which
-// supplies the body, so the message has no View or Text. Variables fill in
-// the template's placeholders.
+// Template renders an email using a Resend-hosted template instead of a local
+// View or Text body. Setting Template alongside View, HTML, or Text returns an
+// error during send.
 type Template struct {
-	ID        string         `json:"id"`
+	// ID is the template identifier in Resend.
+	ID string `json:"id"`
+	// Variables supplies placeholder values for the hosted template.
 	Variables map[string]any `json:"variables,omitempty"`
 }
 
-// TransportOption names the option, so a Template is a mail.TransportOption.
+// TransportOption returns "resend.template" so [Template] implements
+// [mail.TransportOption].
 func (Template) TransportOption() string { return "resend.template" }
 
-// A Topic lets the recipient unsubscribe from one kind of email, such as
-// product updates, by the topic's ID in Resend.
+// Topic associates an email with a Resend subscription topic so recipients can
+// unsubscribe from specific categories such as product updates.
 type Topic struct {
+	// ID is the topic identifier in Resend.
 	ID string `json:"id"`
 }
 
-// TransportOption names the option, so a Topic is a mail.TransportOption.
+// TransportOption returns "resend.topic" so [Topic] implements
+// [mail.TransportOption].
 func (Topic) TransportOption() string { return "resend.topic" }
 
-// Transport sends email through Resend.
+// Transport implements [mail.Transport] using the Resend POST /emails API.
 type Transport struct {
-	// Key is the API key, from RESEND_KEY.
+	// Key is the Resend API key (RESEND_KEY).
 	Key string
-	// Endpoint is Resend's API. Empty means https://api.resend.com.
+	// Endpoint overrides the Resend API base URL. Empty defaults to
+	// "https://api.resend.com".
 	Endpoint string
-	// Client sends the requests. Nil means a client with a 30 second
+	// Client sends HTTP requests. Nil uses a default client with a 30-second
 	// timeout.
 	Client *http.Client
 }
 
 var defaultClient = &http.Client{Timeout: 30 * time.Second}
 
-// Send sends the email. The email's ID is the request's idempotency key.
+// Send delivers email through Resend using email.ID as the Idempotency-Key
+// header. It returns an error if Key is empty, if attachments exceed
+// [mail.AttachmentLimit], or if the HTTP request fails, and returns a
+// [*mail.RejectedError] on non-2xx responses.
 func (t *Transport) Send(ctx context.Context, email *mail.Email) error {
 	if t.Key == "" {
 		return errors.New("resend: the mailer has no API key: set RESEND_KEY")

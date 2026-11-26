@@ -1,9 +1,9 @@
-// Package slack builds Slack messages with Block Kit, posts them as
-// notifications, and runs the actions behind their buttons and menus.
+// Package slack builds Slack Block Kit messages, delivers them through
+// notifications, installs workspaces via OAuth, and handles interactive
+// buttons and menus.
 //
-// Many teams watch Slack for deploys, payments, and alerts, so a
-// notification can post there through [Channel]. A [Message] holds blocks,
-// such as a [Section] and [Actions]:
+// Notifications post to Slack through [Channel] by returning a [Message] built
+// from blocks such as [Header], [Section], and [Actions]:
 //
 //	slack.Message{
 //		Text: slack.Markdownf("%s was deployed", site.Name),
@@ -14,10 +14,10 @@
 //		},
 //	}
 //
-// Text from your users goes through [Escape] or [Markdownf], so it can't
-// mention a whole channel or add links. [Mention], [Link], and [Date]
-// build markup. A [Button] or menu may run an [Action] when someone uses
-// it, which [Interactions] receives from Slack.
+// Escape untrusted user text with [Escape] or [Markdownf] so it cannot inject
+// mentions or links, and build Slack markup with [Mention], [Link], and
+// [Date]. Attach an [Action] to any [Button] or menu and mount [Interactions]
+// to receive Slack's callback requests.
 package slack
 
 import (
@@ -32,61 +32,57 @@ import (
 	"go.laravel.com/internal/scope"
 )
 
-// A Recorder receives what the application would post to Slack, in place
-// of Slack, such as slacktest.Fake: notifications' messages, and the
-// responses of actions.
+// Recorder captures outgoing Slack posts and interaction responses during
+// tests instead of sending them to Slack, such as slacktest.Fake.
 type Recorder interface {
-	// Record receives one post. Requests may record at the same time.
+	// Record stores one outgoing post. Implementations must be safe for
+	// concurrent calls.
 	Record(post Post)
 }
 
-// A Post is a message on its way to Slack, as a [Recorder] receives it:
-// a notification's message, or an action's response to the click that ran
-// it.
+// Post represents a Slack notification message or an action response captured
+// by a [Recorder].
 type Post struct {
-	// Route is where a notification's message goes. For a response, its
-	// Channel is the channel of the message that was clicked.
+	// Route is the destination for a notification post. For an action
+	// response, Route.Channel holds the channel ID of the clicked message.
 	Route Route
-	// Message is the message, checked against Slack's limits. A response
-	// that deletes the message has none.
+	// Message is the validated Slack message. It is empty for [Deleted]
+	// responses.
 	Message Message
-	// Response is how an action answered its click, or empty for a
-	// notification's message.
+	// Response identifies how an action answered an interaction, or is empty
+	// for a notification post.
 	Response Response
 }
 
-// A Response is how an action answered the click that ran it, as a [Post]
-// records it.
+// Response identifies how an [Action] responded to an [Interaction], as
+// recorded on a [Post].
 type Response string
 
 const (
-	// Replied is a message that only the person who clicked sees, from
-	// [Interaction.Reply].
+	// Replied records an ephemeral reply sent with [Interaction.Reply].
 	Replied Response = "reply"
-	// Updated replaced the clicked message, with [Interaction.Update].
+	// Updated records an in-place replacement sent with [Interaction.Update].
 	Updated Response = "update"
-	// Deleted deleted the clicked message, with [Interaction.Delete].
+	// Deleted records a message deletion sent with [Interaction.Delete].
 	Deleted Response = "delete"
 )
 
-// Options describe a [Bot].
+// Options configures the [Bot] returned by [New].
 type Options struct {
-	// Actions are a value of each action type that the application's
-	// buttons and menus run, such as actions.Refund{}, so the
-	// interactions handler and the queue worker can find an action's type
-	// by its name.
+	// Actions lists one value of each [Action] type used by interactive
+	// buttons and menus, such as actions.Refund{}, so [Interactions] and queue
+	// workers can resolve actions by name.
 	Actions []Action
-	// Queue pushes the actions that [Interactions] queues. laravel.New
-	// sets it.
+	// Queue enqueues actions received by [Interactions].
 	Queue QueueFunc
-	// Logger receives a debug line for each message posted. Nil means
-	// [slog.Default].
+	// Logger receives a debug log entry for each posted message and warnings
+	// for unknown actions. Nil uses [slog.Default].
 	Logger *slog.Logger
 }
 
-// A Bot is the application's Slack app: it posts messages. laravel.New
-// builds the application's, and [Channel] posts through the bot of the
-// application in its ctx.
+// Bot posts Slack messages and dispatches interactive [Action] callbacks for
+// an application. [Channel] and [Interactions] resolve the application's bot
+// from the request or job context.
 type Bot struct {
 	recorder fake.Slot[Recorder]
 	logger   *slog.Logger
@@ -94,9 +90,8 @@ type Bot struct {
 	queue    QueueFunc
 }
 
-// New returns the bot that options describe. It fails when an action is
-// nil or two action types share a name, and the bot it returns then leaves
-// those actions out.
+// New constructs a [Bot] from options. It returns an error if any entry in
+// options.Actions is nil or if two action types share the same name.
 func New(options Options) (*Bot, error) {
 	b := &Bot{
 		logger:  cmp.Or(options.Logger, slog.Default()),
@@ -120,9 +115,9 @@ func New(options Options) (*Bot, error) {
 	return b, errors.Join(errs...)
 }
 
-// Fake makes r receive every post and every action's response in place of
-// Slack, from now on, once the bot has checked them. It reports false, and
-// changes nothing, when the bot has a fake already. slacktest.New calls it.
+// Fake installs r to capture all subsequent posts and action responses instead
+// of sending them to Slack. Messages are still validated before recording.
+// Fake returns false without making changes if a fake is already installed.
 func (b *Bot) Fake(r Recorder) bool {
 	return b.recorder.Set(r)
 }

@@ -35,10 +35,10 @@ func (r *reports) all() []error {
 	return slices.Clone(r.errs)
 }
 
-// AssertReported checks that the application has reported an error that
-// matches target, as [errors.Is] matches it, during the test. It sees every
-// report, in a request or outside one, such as one from laravel.Report in a
-// job that the test ran:
+// AssertReported fails the test unless the application reported an error
+// matching target according to [errors.Is], and returns c for chaining. It
+// covers errors reported anywhere in the application during the test,
+// including inside HTTP requests, commands, and jobs calling laravel.Report:
 //
 //	client.Attempt(jobs.IndexPost{PostID: post.ID}).AssertSucceeded()
 //	client.AssertReported(search.ErrUnavailable)
@@ -53,8 +53,8 @@ func (c *Client) AssertReported(target error) *Client {
 	return c
 }
 
-// AssertNothingReported checks that the application has reported no error
-// during the test.
+// AssertNothingReported fails the test if the application reported any error
+// during the test, and returns c for chaining.
 func (c *Client) AssertNothingReported() *Client {
 	c.t.Helper()
 

@@ -9,26 +9,27 @@ import (
 	"go.laravel.com/db"
 )
 
-// A Chain is a list of jobs that run one after another. Each job is
-// dispatched only after the one before it succeeds, so if one fails for
-// good, the rest don't run. A job that releases itself holds up the chain
-// until it runs again and succeeds, and a job that deletes itself lets the
-// chain continue. Build one with [NewChain] or [Queue.Chain].
+// Chain represents a sequence of jobs that run one after another. Each step is
+// dispatched only after the previous step succeeds, so a permanent failure
+// stops the remaining steps from running. A job that returns [Release] pauses
+// the chain until it runs again and succeeds, while a job that returns
+// [Delete] allows the chain to continue. Create a Chain with [NewChain] or
+// [Queue.Chain].
 type Chain struct {
 	q     *Queue
 	steps []any
 	catch []any
 }
 
-// Chain returns a chain of the jobs, in order, on q, as [NewChain] does on
-// the application's queue. The queue's connection, queue, and message
-// group, when it names them, apply to every job in the chain, and its delay
-// and deduplication ID to the first.
+// Chain returns a [*Chain] that runs jobs sequentially on q, matching
+// [NewChain]. Any connection, queue, or SQS message group configured on q
+// applies to every job in the chain, while q's delay and deduplication ID
+// apply to the first job.
 func (q *Queue) Chain(jobs ...any) *Chain {
 	return &Chain{q: q, steps: jobs}
 }
 
-// Then returns a copy of the chain with jobs added at its end.
+// Then returns a copy of c with jobs appended to the end of the chain.
 func (c *Chain) Then(jobs ...any) *Chain {
 	copied := *c
 	copied.steps = append(append([]any(nil), c.steps...), jobs...)
@@ -36,12 +37,12 @@ func (c *Chain) Then(jobs ...any) *Chain {
 	return &copied
 }
 
-// Catch returns a copy of the chain that calls the callbacks when one of
-// its jobs fails for good. A callback is a value of a type with a method
-// Catch(ctx context.Context, err error) error, listed in
-// laravel.Options.Jobs. A callback that also takes a *queue.Batch, as a
-// batch's may, receives nil. The worker calls it straight away, before the
-// failed job's Failed method, and logs its error without retrying it.
+// Catch returns a copy of c that runs callbacks when a job in the chain fails
+// permanently. Each callback must be registered in laravel.Options.Jobs and
+// define Catch(ctx context.Context, err error) error (or also accept a
+// *queue.Batch parameter, which receives nil for a chain). The worker invokes
+// catch callbacks immediately before the failed job's Failed method and logs
+// any callback error without retrying.
 func (c *Chain) Catch(callbacks ...any) *Chain {
 	copied := *c
 	copied.catch = append(append([]any(nil), c.catch...), callbacks...)
@@ -49,8 +50,10 @@ func (c *Chain) Catch(callbacks ...any) *Chain {
 	return &copied
 }
 
-// Dispatch dispatches the chain's first step, and returns its ID, or ""
-// when the first step is a batch.
+// Dispatch pushes the chain's first step onto the queue and returns its
+// [JobID], or an empty string if the chain is empty or its first step is a
+// [*PendingBatch]. Inside a database transaction, the chain is dispatched
+// after the outermost transaction commits.
 func (c *Chain) Dispatch(ctx context.Context) (JobID, error) {
 	q := c.q.in(ctx, "a queue.NewChain dispatch")
 	built, err := c.build(q)

@@ -1,6 +1,9 @@
-// Package httpclienttest answers an application's outgoing HTTP requests
-// with fakes, and records them, so a test never reaches the network. Install
-// a [Fake] on the test's client with [New]:
+// Package httpclienttest replaces an application's outgoing HTTP transport with
+// a [Fake] that returns scripted responses and records every request, so tests
+// never hit the network.
+//
+// Install a fake on a test client with [New], stub responses with
+// [Fake.Respond], and assert on the recorded requests:
 //
 //	func TestShowsAGitHubProfile(t *testing.T) {
 //		client := laraveltest.New(t, bootstrap.Options())
@@ -14,8 +17,8 @@
 //		})
 //	}
 //
-// Each application has its own fake, so tests that run in parallel never
-// share one.
+// Each application under test gets its own fake, so parallel tests never share
+// stubs or recorded requests.
 package httpclienttest
 
 import (
@@ -38,9 +41,12 @@ import (
 	"go.laravel.com/internal/fake"
 )
 
-// A Fake answers an application's requests in place of the network, and
-// records each one. Every request gets an empty 200 unless a pattern given
-// to [Fake.Respond] matches its URL. It's safe for concurrent use.
+// Fake intercepts an application's outgoing HTTP requests, answers them with
+// scripted responses, and records each request. Unmatched requests receive an
+// empty 200 OK response unless [Fake.PreventStrayRequests] or
+// [Fake.AllowStrayRequests] is configured. Assertions report failures on the
+// test associated with the client passed to [New]. Fake is safe for concurrent
+// use.
 type Fake struct {
 	t testing.TB
 
@@ -51,10 +57,13 @@ type Fake struct {
 	sent     []Record
 }
 
-// A Record is a request the application sent, and the fake response it
-// got, or nil when it got none.
+// Record pairs an outgoing [Request] with the fake [httpclient.Response] it
+// received.
 type Record struct {
-	Request  *Request
+	// Request is the snapshot of the outgoing HTTP request as sent.
+	Request *Request
+	// Response is the fake response returned to the application, or nil if the
+	// request failed or reached the network through [Fake.AllowStrayRequests].
 	Response *httpclient.Response
 }
 
@@ -63,7 +72,10 @@ type pattern struct {
 	answer Answer
 }
 
-// New returns a fake that fails t when an assertion fails.
+// New installs a [Fake] on the application that client tests and returns it.
+// Assertions on the returned fake report failures to the client's test. New
+// fails the test if an HTTP client fake is already installed, and panics if
+// client.Context does not carry a test client.
 func New(client interface{ Context() context.Context }) *Fake {
 	f := &Fake{}
 	f.t = fake.Install(client, "httpclienttest.New", "give that fake a pattern for each API with Respond, as in httpclienttest.New(client).Respond(\"api.github.com/*\", ...).Respond(\"api.stripe.com/*\", ...)", func(app interface{ HTTP() *httpclient.Client }) bool {
@@ -73,12 +85,13 @@ func New(client interface{ Context() context.Context }) *Fake {
 	return f
 }
 
-// Respond answers requests whose URL matches pattern with answer. A
-// pattern may match anywhere in the URL, and * matches anything, so
-// github.com/* matches https://api.github.com/user. A pattern matches the
-// URL as sent or with its escapes decoded, so customers/vip@example.com
-// matches a request to customers/vip%40example.com. The first pattern that
-// matches a request answers it:
+// Respond registers answer for outgoing requests whose URL matches urlPattern
+// and returns f for chaining. Patterns match anywhere in the URL, with *
+// matching any sequence of characters, so "github.com/*" matches
+// "https://api.github.com/user". Matching checks both the raw URL and its
+// path-unescaped form, so "customers/vip@example.com" matches
+// "customers/vip%40example.com". When multiple patterns match, the first one
+// registered wins:
 //
 //	fake.Respond("api.github.com/users/*", httpclienttest.JSON(user)).
 //		Respond("api.stripe.com/*", httpclienttest.JSON(declined).WithStatus(402)).
@@ -92,8 +105,9 @@ func (f *Fake) Respond(urlPattern string, answer Answer) *Fake {
 	return f
 }
 
-// PreventStrayRequests fails each request that no pattern matches with
-// [httpclient.ErrNotFaked], in place of giving it an empty 200.
+// PreventStrayRequests configures f to fail any request that matches no
+// registered pattern with [httpclient.ErrNotFaked] instead of returning an
+// empty 200 OK response, and returns f for chaining.
 func (f *Fake) PreventStrayRequests() *Fake {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -102,9 +116,9 @@ func (f *Fake) PreventStrayRequests() *Fake {
 	return f
 }
 
-// AllowStrayRequests lets requests that no pattern matches reach the
-// network when their URL matches one of these patterns, such as a server
-// the test starts.
+// AllowStrayRequests allows unmatched requests whose URL matches any of
+// urlPatterns to reach the real network, such as a local test server, and
+// returns f for chaining.
 func (f *Fake) AllowStrayRequests(urlPatterns ...string) *Fake {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -115,8 +129,8 @@ func (f *Fake) AllowStrayRequests(urlPatterns ...string) *Fake {
 	return f
 }
 
-// Transport returns the transport the application sends its requests
-// with: f, which sends the requests it lets reach the network with next.
+// Transport wraps next in an [http.RoundTripper] that intercepts requests with
+// f and forwards only requests permitted by [Fake.AllowStrayRequests] to next.
 func (f *Fake) Transport(next http.RoundTripper) http.RoundTripper {
 	return roundTripper(func(req *http.Request) (*http.Response, error) {
 		return f.roundTrip(req, next)
@@ -197,8 +211,8 @@ func (f *Fake) record(req *Request, res *httpclient.Response) {
 	f.sent = append(f.sent, Record{Request: req, Response: res})
 }
 
-// Sent returns the requests the application sent, in order, including
-// each retry and the requests that got no response.
+// Sent returns every outgoing request recorded by f, in order, including
+// retries and requests that received no response.
 func (f *Fake) Sent() []*Request {
 	var sent []*Request
 	for _, record := range f.Recorded() {
@@ -208,9 +222,8 @@ func (f *Fake) Sent() []*Request {
 	return sent
 }
 
-// Recorded returns the requests the application sent, in order, each with
-// the fake response it got. A request that failed, or that reached the
-// network, has a nil Response.
+// Recorded returns a copy of every recorded request-response pair, in order.
+// A request that failed or reached the network has a nil Response.
 func (f *Fake) Recorded() []Record {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -218,7 +231,8 @@ func (f *Fake) Recorded() []Record {
 	return append([]Record(nil), f.sent...)
 }
 
-// AssertSent fails the test unless a request that match accepts was sent:
+// AssertSent fails the test unless at least one recorded request satisfies
+// match:
 //
 //	fake.AssertSent(func(req *httpclienttest.Request) bool {
 //		return req.Method == http.MethodPost &&
@@ -238,7 +252,7 @@ func (f *Fake) AssertSent(match func(req *Request) bool) {
 	f.t.Errorf("httpclienttest: expected a matching request to be sent, but none was. Sent:\n%s", describe(sent))
 }
 
-// AssertNotSent fails the test when a request that match accepts was sent.
+// AssertNotSent fails the test if any recorded request satisfies match.
 func (f *Fake) AssertNotSent(match func(req *Request) bool) {
 	f.t.Helper()
 	sent := f.Sent()
@@ -250,8 +264,8 @@ func (f *Fake) AssertNotSent(match func(req *Request) bool) {
 	}
 }
 
-// AssertSentCount fails the test unless exactly count requests were sent,
-// counting each retry.
+// AssertSentCount fails the test unless the total number of recorded requests,
+// including retries, equals count.
 func (f *Fake) AssertSentCount(count int) {
 	f.t.Helper()
 	if sent := f.Sent(); len(sent) != count {
@@ -259,7 +273,7 @@ func (f *Fake) AssertSentCount(count int) {
 	}
 }
 
-// AssertNothingSent fails the test when any request was sent.
+// AssertNothingSent fails the test if any outgoing request was recorded.
 func (f *Fake) AssertNothingSent() {
 	f.t.Helper()
 	if sent := f.Sent(); len(sent) > 0 {
@@ -308,37 +322,39 @@ func matches(pattern *regexp.Regexp, rawURL string) bool {
 	return false
 }
 
-// A Request is a request as the application sent it: its final URL,
-// headers, body, and files.
+// Request is a snapshot of an outgoing HTTP request as sent by the
+// application, including its final URL, headers, body, and attached files.
 type Request struct {
-	// Method is the request's method, such as GET.
+	// Method is the HTTP method, such as GET or POST.
 	Method string
-	// URL is the full URL, with the base URL and query string.
+	// URL is the full request URL, including the base URL and query string.
 	URL string
-	// Header is every header, including the client's User-Agent.
+	// Header holds all request headers, including the client's User-Agent.
 	Header http.Header
-	// Body is the raw body: empty when there was none, and for a multipart
-	// form, whose fields are in Data and files in Files.
+	// Body holds the raw request body. It is empty when the request has no body
+	// or uses multipart/form-data, in which case fields are available through
+	// [Request.Data] and uploads through Files.
 	Body []byte
-	// Files are the files attached to a multipart form, in order.
+	// Files holds the files attached to a multipart form, in order.
 	Files []File
 
 	fields url.Values
 }
 
-// A File is a file attached to a request.
+// File is a file uploaded in a multipart form request.
 type File struct {
-	// Field is the form field it was attached under.
+	// Field is the multipart form field name.
 	Field string
-	// Name is the file name sent with it.
+	// Name is the filename sent in the multipart part header.
 	Name string
-	// ContentType is its content type.
+	// ContentType is the MIME type sent in the multipart part header.
 	ContentType string
-	// Contents are its contents.
+	// Contents holds the raw bytes of the uploaded file.
 	Contents []byte
 }
 
-// HasHeader reports whether the header was sent with exactly this value.
+// HasHeader reports whether the request includes a header named name with the
+// exact value given.
 func (r *Request) HasHeader(name, value string) bool {
 	for _, sent := range r.Header.Values(name) {
 		if sent == value {
@@ -349,14 +365,17 @@ func (r *Request) HasHeader(name, value string) bool {
 	return false
 }
 
-// JSON decodes the body as JSON into dst.
+// JSON decodes the request body as JSON into dst and returns any unmarshal
+// error.
 func (r *Request) JSON(dst any) error {
 	return json.Unmarshal(r.Body, dst)
 }
 
-// Data returns a JSON object body, or a form's fields, for quick checks:
-// req.Data()["name"] == "Taylor". A form field's value is its first value,
-// as a string. It's nil when the body is neither.
+// Data returns the request payload as a map for quick assertions, such as
+// req.Data()["name"] == "Taylor". It decodes JSON object bodies and
+// URL-encoded or multipart form fields (keeping the first value of each form
+// field as a string). It returns nil if the body is neither a form nor a JSON
+// object.
 func (r *Request) Data() map[string]any {
 	fields := r.fields
 	if fields == nil && strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-www-form-urlencoded") {
@@ -376,8 +395,8 @@ func (r *Request) Data() map[string]any {
 	return data
 }
 
-// HasFile reports whether a file was attached under this form field, with
-// this file name.
+// HasFile reports whether the request attached a file named name under the
+// form field named field.
 func (r *Request) HasFile(field, name string) bool {
 	for _, file := range r.Files {
 		if file.Field == field && file.Name == name {

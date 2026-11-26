@@ -1,8 +1,9 @@
-// Package webtest tests an application through its HTTP interface, without
-// a network.
+// Package webtest tests HTTP handlers and Laravel applications in memory,
+// without opening a network socket.
 //
-// A [Client] sends requests to any [http.Handler], such as the application,
-// keeps the cookies it gets back, and follows redirects, as a browser does:
+// Create a [Client] with [New] to send requests to any [http.Handler]. The
+// client preserves cookies across requests and follows same-host redirects
+// like a browser:
 //
 //	func TestProfile(t *testing.T) {
 //		client := webtest.New(t, app)
@@ -13,10 +14,10 @@
 //		client.Get("/profile").AssertOK().AssertSee("taylor@laravel.com")
 //	}
 //
-// Each assertion reports a failure on the test and returns the response, so
-// assertions chain. A failure describes the response along with what the
-// assertion expected: its status, where it redirects, its body, and the
-// validation errors it carries.
+// Every assertion on [Response] and [JSON] reports failures to the test and
+// returns its receiver so calls can chain. Failure messages include the
+// response status, redirect chain, body excerpt, validation errors, and error
+// cause alongside what the assertion expected.
 package webtest
 
 import (
@@ -40,9 +41,9 @@ import (
 	"go.laravel.com/web"
 )
 
-// A Client sends requests to a handler and remembers its cookies. It's
-// safe for concurrent use, so a test may send requests at once, as a
-// browser does.
+// Client sends in-memory HTTP requests to an [http.Handler] and maintains a
+// shared cookie jar across requests. Create one with [New]. Client is safe for
+// concurrent use.
 type Client struct {
 	t       testing.TB
 	handler http.Handler
@@ -63,11 +64,12 @@ type Client struct {
 // maxRedirects is the most redirects a client follows for one request.
 const maxRedirects = 10
 
-// New returns a client for handler that reports failures to t.
+// New returns a [*Client] that sends requests to handler and reports assertion
+// failures to t.
 //
-// The client's requests carry Sec-Fetch-Site: same-origin, as a browser's
-// own form submissions do, so they pass CSRF protection. Send a different
-// value with [Client.WithHeader] to test a cross-site request.
+// Requests include Sec-Fetch-Site: same-origin by default so form submissions
+// pass CSRF protection as they would from a browser. Override that header with
+// [Client.WithHeader] to test cross-site requests.
 func New(t testing.TB, handler http.Handler) *Client {
 	return &Client{
 		t:       t,
@@ -112,10 +114,9 @@ func (j *jar) keep(set []*http.Cookie) {
 	}
 }
 
-// NewBrowser returns a client for the same handler with an empty cookie
-// jar of its own, as a second browser has, to test two visitors, or one
-// user on two devices, in one test. It keeps none of c's headers or other
-// settings, and the two clients never see each other's cookies:
+// NewBrowser returns a new [*Client] for the same handler with an empty cookie
+// jar and default settings, as if opening a second browser or device in the
+// same test. It inherits none of c's headers, cookies, or context modifiers:
 //
 //	laptop.Post("/login", form)
 //	phone := laptop.NewBrowser()
@@ -124,8 +125,8 @@ func (c *Client) NewBrowser() *Client {
 	return New(c.t, c.handler)
 }
 
-// WithHeader returns a client that sends the header with every request. It
-// shares its cookies with c.
+// WithHeader returns a copy of c that sends header key with value on every
+// request. The returned client shares its cookie jar with c.
 func (c *Client) WithHeader(key, value string) *Client {
 	clone := *c
 	clone.header = c.header.Clone()
@@ -134,28 +135,27 @@ func (c *Client) WithHeader(key, value string) *Client {
 	return &clone
 }
 
-// WithToken returns a client that sends token as a bearer token, in the
-// Authorization header, as an API client does. It shares its cookies with
-// c.
+// WithToken returns a copy of c that sends token as a Bearer token in the
+// Authorization header. The returned client shares its cookie jar with c.
 func (c *Client) WithToken(token string) *Client {
 	return c.WithHeader("Authorization", "Bearer "+token)
 }
 
-// From returns a client whose requests say they came from page, a path or a
-// URL, in their Referer header, as a browser's form submissions do. Use it
-// to test a redirect back with [Response.AssertRedirectBack]. It shares its
-// cookies with c.
+// From returns a copy of c that sets the Referer header to page (a path or
+// full URL) on every request. Pair it with [Response.AssertRedirectBack] to
+// test redirects back to the referring page. The returned client shares its
+// cookie jar with c.
 func (c *Client) From(page string) *Client {
 	return c.WithHeader("Referer", page)
 }
 
-// WithIP returns a client whose requests come from the IP address ip, in
-// place of 192.0.2.1. Use a load balancer's address to test trusted
-// proxies, or a visitor's to test Request.IP:
+// WithIP returns a copy of c whose requests originate from ip instead of the
+// default 192.0.2.1. Pass a load balancer's address to test trusted proxies,
+// or a client address to test Request.IP:
 //
 //	client.WithIP("10.0.0.1").WithHeader("X-Forwarded-For", "203.0.113.7").Get("/")
 //
-// It shares its cookies with c.
+// The returned client shares its cookie jar with c.
 func (c *Client) WithIP(ip string) *Client {
 	clone := *c
 	clone.ip = ip
@@ -163,9 +163,8 @@ func (c *Client) WithIP(ip string) *Client {
 	return &clone
 }
 
-// WithoutRedirects returns a client that returns a redirect as it is, rather
-// than following it, to check a response that a redirect would replace. It
-// shares its cookies with c.
+// WithoutRedirects returns a copy of c that returns redirect responses as-is
+// instead of following them. The returned client shares its cookie jar with c.
 func (c *Client) WithoutRedirects() *Client {
 	clone := *c
 	clone.stay = true
@@ -173,9 +172,9 @@ func (c *Client) WithoutRedirects() *Client {
 	return &clone
 }
 
-// WithContext returns a client that changes each request's context with
-// change, such as to add a value the application reads. It shares its
-// cookies with c.
+// WithContext returns a copy of c that transforms each request's context with
+// change before dispatching it. The returned client shares its cookie jar with
+// c.
 func (c *Client) WithContext(change func(ctx context.Context) context.Context) *Client {
 	clone := *c
 	clone.contexts = append(slices.Clip(c.contexts), change)
@@ -183,10 +182,10 @@ func (c *Client) WithContext(change func(ctx context.Context) context.Context) *
 	return &clone
 }
 
-// WithCookie returns a client that sends the cookie with every request. The
-// handler reads the value as given, whether or not its route decrypts
-// cookies. The new client shares the cookies that responses set with c, so
-// a session it starts carries over.
+// WithCookie returns a copy of c that sends cookie name with plain value on
+// every request. Handlers read the value as given, bypassing cookie decryption
+// middleware. The returned client still shares response-set cookies with c, so
+// sessions carry over.
 func (c *Client) WithCookie(name, value string) *Client {
 	clone := *c
 	clone.cookies = maps.Clone(c.cookies)
@@ -195,95 +194,107 @@ func (c *Client) WithCookie(name, value string) *Client {
 	return &clone
 }
 
-// SetCookie stores a cookie as a response that sets it would, so every
-// client made from the same [New] sends it until a response replaces or
-// removes it. Unlike [Client.WithCookie], the application's middleware
-// reads the value as it reads a browser's copy, so give an encrypted
-// cookie's value encrypted.
+// SetCookie writes a cookie directly into the shared cookie jar, as if a
+// previous response had set it. Every client derived from the same [New] call
+// sends it until a response replaces or expires it. Unlike [Client.WithCookie],
+// middleware processes the cookie as if it came from a browser, so pass
+// already-encrypted values for encrypted cookies.
 func (c *Client) SetCookie(name, value string) {
 	c.jar.set(name, cookie.Escape(value))
 }
 
-// Get sends a GET request.
+// Get sends an HTTP GET request to path.
 func (c *Client) Get(path string) *Response {
 	return c.send(http.MethodGet, path, "", nil)
 }
 
-// Head sends a HEAD request.
+// Head sends an HTTP HEAD request to path.
 func (c *Client) Head(path string) *Response {
 	return c.send(http.MethodHead, path, "", nil)
 }
 
-// Delete sends a DELETE request.
+// Delete sends an HTTP DELETE request to path.
 func (c *Client) Delete(path string) *Response {
 	return c.send(http.MethodDelete, path, "", nil)
 }
 
-// Post sends a form in a POST request.
+// Post sends form encoded as application/x-www-form-urlencoded in an HTTP POST
+// request to path.
 func (c *Client) Post(path string, form url.Values) *Response {
 	return c.form(http.MethodPost, path, form)
 }
 
-// Put sends a form in a PUT request.
+// Put sends form encoded as application/x-www-form-urlencoded in an HTTP PUT
+// request to path.
 func (c *Client) Put(path string, form url.Values) *Response {
 	return c.form(http.MethodPut, path, form)
 }
 
-// Patch sends a form in a PATCH request.
+// Patch sends form encoded as application/x-www-form-urlencoded in an HTTP
+// PATCH request to path.
 func (c *Client) Patch(path string, form url.Values) *Response {
 	return c.form(http.MethodPatch, path, form)
 }
 
-// PostJSON sends body encoded as JSON in a POST request, and asks for JSON
-// back.
+// PostJSON marshals body as JSON, sets Content-Type and Accept to
+// application/json, and sends an HTTP POST request to path. It fails the test
+// if body cannot be encoded as JSON.
 func (c *Client) PostJSON(path string, body any) *Response {
 	return c.json(http.MethodPost, path, body)
 }
 
-// PutJSON sends body encoded as JSON in a PUT request, and asks for JSON
-// back.
+// PutJSON marshals body as JSON, sets Content-Type and Accept to
+// application/json, and sends an HTTP PUT request to path. It fails the test
+// if body cannot be encoded as JSON.
 func (c *Client) PutJSON(path string, body any) *Response {
 	return c.json(http.MethodPut, path, body)
 }
 
-// PatchJSON sends body encoded as JSON in a PATCH request, and asks for JSON
-// back.
+// PatchJSON marshals body as JSON, sets Content-Type and Accept to
+// application/json, and sends an HTTP PATCH request to path. It fails the test
+// if body cannot be encoded as JSON.
 func (c *Client) PatchJSON(path string, body any) *Response {
 	return c.json(http.MethodPatch, path, body)
 }
 
-// PostBody sends raw bytes with contentType in a POST request.
+// PostBody sends raw body bytes with the given contentType in an HTTP POST
+// request to path.
 func (c *Client) PostBody(path, contentType string, body []byte) *Response {
 	return c.send(http.MethodPost, path, contentType, bytes.NewReader(body))
 }
 
-// PutBody sends raw bytes with contentType in a PUT request.
+// PutBody sends raw body bytes with the given contentType in an HTTP PUT
+// request to path.
 func (c *Client) PutBody(path, contentType string, body []byte) *Response {
 	return c.send(http.MethodPut, path, contentType, bytes.NewReader(body))
 }
 
-// PatchBody sends raw bytes with contentType in a PATCH request.
+// PatchBody sends raw body bytes with the given contentType in an HTTP PATCH
+// request to path.
 func (c *Client) PatchBody(path, contentType string, body []byte) *Response {
 	return c.send(http.MethodPatch, path, contentType, bytes.NewReader(body))
 }
 
-// GetJSON sends a GET request that asks for JSON back.
+// GetJSON sends an HTTP GET request to path with Accept set to
+// application/json.
 func (c *Client) GetJSON(path string) *Response {
 	return c.WithHeader("Accept", "application/json").Get(path)
 }
 
-// A File is a file to upload.
+// File describes a file to upload in a multipart form request through
+// [Client.Upload]. Use [FakeFile] or [FakeImage] to generate test files.
 type File struct {
-	// Field is the name of the form field.
+	// Field is the multipart form field name.
 	Field string
-	// Name is the file's name.
+	// Name is the uploaded filename.
 	Name string
-	// Content is the file's bytes.
+	// Content holds the raw file bytes.
 	Content []byte
 }
 
-// Upload sends a multipart form with the given fields and files in a POST
-// request.
+// Upload sends a multipart/form-data HTTP POST request to path containing
+// fields and files. It fails the test if encoding any file part returns an
+// error.
 func (c *Client) Upload(path string, fields url.Values, files ...File) *Response {
 	c.t.Helper()
 
@@ -330,17 +341,15 @@ func (c *Client) send(method, path, contentType string, body io.Reader) *Respons
 	return c.Do(request)
 }
 
-// Do sends a request you built, for anything the other methods don't cover.
-// The client adds its headers and cookies where the request has none of the
-// same name.
+// Do sends a custom [*http.Request] to the client's handler, adding any
+// headers and cookies configured on c that are not already present on request.
 //
-// When the response redirects to a path on the same host, the client
-// follows it as a browser does, up to 10 times, and returns the last
-// response, which holds the redirects it followed. It sends a GET request,
-// or a HEAD request for a HEAD, with the request's headers but not its
-// body. A 307 or 308 keeps the request's method, so the client follows one
-// only for a GET or a HEAD. A redirect to another host, such as a payment
-// provider's, is returned as it is.
+// Unless created with [Client.WithoutRedirects], c follows same-host redirects
+// up to 10 times and returns the final [*Response] with its Redirects chain
+// populated. It fails the test if more than 10 redirects occur. Following a
+// 301, 302, or 303 switches the method to GET (or keeps HEAD) and drops the
+// body; 307 and 308 preserve the method and are followed only for GET and
+// HEAD. Redirects to another host are returned without following.
 func (c *Client) Do(request *http.Request) *Response {
 	c.t.Helper()
 

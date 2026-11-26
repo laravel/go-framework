@@ -1,14 +1,18 @@
-// Package session keeps data for one visitor across requests.
+// Package session stores data for a visitor across HTTP requests.
 //
-// The StartSession middleware loads a [Session] before the handler runs and
-// saves it afterward. A handler reads it from the request:
+// The [go.laravel.com/middleware.StartSession] middleware loads a [Session]
+// before your handler runs and persists changes afterward. Access the current
+// visitor's session from the request:
 //
 //	r.Session().Put("locale", "fr")
 //	locale, _ := r.Session().Value[string]("locale")
 //
-// Session data is kept as JSON, so a value read back has its JSON type: a
-// number is a float64 and a struct is a map. [Value] converts it back to the
-// type you ask for.
+// Session payloads are encoded as JSON, so values read back with [Session.Get]
+// have their JSON types (numbers as float64, structs as maps). Use
+// [Session.Value] to decode a value back into a concrete Go type.
+//
+// Built-in [Store] implementations include [MemoryStore], [FileStore], and
+// [DatabaseStore].
 package session
 
 import (
@@ -35,8 +39,9 @@ const (
 // than failing to encode it.
 var lenient = jsontext.AllowInvalidUTF8(true)
 
-// A Session is one visitor's data. Keys are dot paths, so "cart.items" reads
-// the items key of the cart map. A Session is safe for concurrent use.
+// Session holds one visitor's session data, flash values, and CSRF token. Keys
+// support dot notation, so "cart.items" addresses the "items" key inside a
+// nested "cart" map. A Session is safe for concurrent use.
 type Session struct {
 	mu        sync.Mutex
 	id        string
@@ -46,8 +51,8 @@ type Session struct {
 	othersOf string
 }
 
-// UserIDKey is the key of the logged-in user's ID, which package auth keeps
-// as text. [DatabaseStore] records it in the user_id column.
+// UserIDKey is the session key where package auth stores the signed-in user's
+// ID as a string. [DatabaseStore] records this value in the user_id column.
 const UserIDKey = "_auth.web.id"
 
 // payload is what a store keeps for a session: everything but its ID.
@@ -61,10 +66,11 @@ type payload struct {
 	PreviousURL string   `json:"previous_url"`
 }
 
-// New returns the session with the given ID and the payload that
-// [Session.Encode] returned for it. An ID that [NewID] couldn't have made is
-// replaced, so a visitor can't choose their own. A payload that doesn't
-// decode, such as nil, starts the session empty.
+// New constructs a [Session] with id and the encoded payload produced by
+// [Session.Encode]. If id does not pass [ValidID], New replaces it with a
+// fresh ID from [NewID] so a visitor cannot supply an arbitrary session ID.
+// If encoded is nil or cannot be decoded, New starts an empty session with a
+// fresh CSRF token.
 func New(id string, encoded []byte) *Session {
 	if !ValidID(id) {
 		id = NewID()
@@ -84,8 +90,8 @@ func New(id string, encoded []byte) *Session {
 	return s
 }
 
-// Encode returns the session's payload for its store. It holds everything
-// but the session's ID.
+// Encode serializes the session's payload (everything except its ID) to JSON
+// for storage in a [Store].
 func (s *Session) Encode() []byte {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -96,12 +102,13 @@ func (s *Session) Encode() []byte {
 	return encoded
 }
 
-// NewID returns a random session ID.
+// NewID returns a cryptographically random 40-character alphanumeric session
+// ID.
 func NewID() string {
 	return random(idLength)
 }
 
-// ValidID reports whether id has the form of a session ID.
+// ValidID reports whether id is a valid 40-character alphanumeric session ID.
 func ValidID(id string) bool {
 	if len(id) != idLength {
 		return false
@@ -131,7 +138,7 @@ func random(length int) string {
 	return string(text)
 }
 
-// ID returns the session's ID.
+// ID returns the session's current ID.
 func (s *Session) ID() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -139,7 +146,7 @@ func (s *Session) ID() string {
 	return s.id
 }
 
-// Get returns a copy of the value at key, or nil when there is none.
+// Get returns a deep copy of the value at key, or nil if key is absent.
 func (s *Session) Get(key string) any {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -149,8 +156,8 @@ func (s *Session) Get(key string) any {
 	return jsonCopy(value)
 }
 
-// Value returns the session's value at key as a T. It reports false when the
-// key is missing or its value isn't a T.
+// Value reads the value at key and decodes it into T. It returns the zero
+// value of T and false if key is missing, nil, or cannot be decoded into T.
 func (s *Session) Value[T any](key string) (T, bool) {
 	var zero T
 
@@ -175,12 +182,13 @@ func (s *Session) Value[T any](key string) (T, bool) {
 	return typed, true
 }
 
-// Has reports whether key holds a value other than nil.
+// Has reports whether key is present and holds a non-nil value.
 func (s *Session) Has(key string) bool {
 	return s.Get(key) != nil
 }
 
-// Exists reports whether key is present, even when its value is nil.
+// Exists reports whether key is present in the session, even if its value is
+// nil.
 func (s *Session) Exists(key string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -190,8 +198,8 @@ func (s *Session) Exists(key string) bool {
 	return ok
 }
 
-// Put stores a copy of value at key. It panics when JSON can't encode the
-// value, such as a channel or a function.
+// Put stores a JSON-cloned copy of value at key. It panics if value cannot be
+// marshaled to JSON, such as a channel or function.
 func (s *Session) Put(key string, value any) {
 	value = jsonCopy(value)
 
@@ -215,7 +223,7 @@ func jsonCopy(value any) any {
 	return decoded
 }
 
-// Pull returns the value at key and removes it.
+// Pull returns the value at key and removes it from the session.
 func (s *Session) Pull(key string) any {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -226,7 +234,7 @@ func (s *Session) Pull(key string) any {
 	return value
 }
 
-// Forget removes the given keys.
+// Forget removes each key in keys from the session.
 func (s *Session) Forget(keys ...string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -236,8 +244,8 @@ func (s *Session) Forget(keys ...string) {
 	}
 }
 
-// Flush removes everything from the session except its CSRF token, so the
-// visitor's open forms still submit.
+// Flush removes all data, flash entries, and the previous URL from the
+// session while keeping its CSRF token so open browser forms still submit.
 func (s *Session) Flush() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -245,7 +253,7 @@ func (s *Session) Flush() {
 	s.payload = payload{Token: s.payload.Token, Data: map[string]any{}}
 }
 
-// All returns a copy of the session's data.
+// All returns a deep copy of all session data.
 func (s *Session) All() map[string]any {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -253,7 +261,8 @@ func (s *Session) All() map[string]any {
 	return dot.Clone(s.payload.Data)
 }
 
-// Flash stores value at key for the next request only.
+// Flash stores a JSON-cloned copy of value at key for the next request only.
+// It panics if value cannot be marshaled to JSON.
 func (s *Session) Flash(key string, value any) {
 	value = jsonCopy(value)
 
@@ -265,7 +274,8 @@ func (s *Session) Flash(key string, value any) {
 	s.payload.FlashOld = without(s.payload.FlashOld, key)
 }
 
-// Now stores value at key for the current request only.
+// Now stores a JSON-cloned copy of value at key for the current request only.
+// It panics if value cannot be marshaled to JSON.
 func (s *Session) Now(key string, value any) {
 	value = jsonCopy(value)
 
@@ -276,7 +286,8 @@ func (s *Session) Now(key string, value any) {
 	s.payload.FlashOld = appendUnique(s.payload.FlashOld, key)
 }
 
-// Reflash keeps all flash data for one more request.
+// Reflash preserves all flash data from the previous request for one more
+// request.
 func (s *Session) Reflash() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -285,7 +296,7 @@ func (s *Session) Reflash() {
 	s.payload.FlashOld = nil
 }
 
-// Keep keeps the given flash keys for one more request.
+// Keep preserves the specified flash keys for one more request.
 func (s *Session) Keep(keys ...string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -294,9 +305,10 @@ func (s *Session) Keep(keys ...string) {
 	s.payload.FlashOld = without(s.payload.FlashOld, keys...)
 }
 
-// AgeFlash removes the flash data the previous request left and marks this
-// request's flash data as the next to go. StartSession calls it before it
-// saves the session.
+// AgeFlash removes flash data from the previous request and schedules the
+// current request's flash data for removal on the next request.
+// [go.laravel.com/middleware.StartSession] calls AgeFlash before saving the
+// session.
 func (s *Session) AgeFlash() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -311,8 +323,9 @@ func (s *Session) AgeFlash() {
 // to the session's store or sent back in a form.
 var passwordFields = []string{"password", "password_confirmation", "current_password", "_form"}
 
-// FlashInput flashes input, so the next request can show a form with what
-// the visitor typed. Password fields are left out.
+// FlashInput flashes form input for the next request so a form can repopulate
+// what the visitor typed. Password fields (password, password_confirmation,
+// current_password) and _form are excluded automatically.
 func (s *Session) FlashInput(input map[string]any) {
 	kept := make(map[string]any, len(input))
 	for key, value := range input {
@@ -324,9 +337,9 @@ func (s *Session) FlashInput(input map[string]any) {
 	s.Flash(oldInputKey, kept)
 }
 
-// OldInput returns the value at key in the input the previous request
-// flashed, and whether the input had the key. A field the visitor left
-// empty is present, with a nil value.
+// OldInput returns the value at key from the input flashed by the previous
+// request, along with whether the key was present. An empty field submitted by
+// the visitor is present with a nil value.
 func (s *Session) OldInput(key string) (any, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -336,13 +349,13 @@ func (s *Session) OldInput(key string) (any, bool) {
 	return jsonCopy(value), ok
 }
 
-// DefaultBag is the error bag of a form that doesn't name one.
+// DefaultBag is the error bag name used when a form does not specify one.
 const DefaultBag = "default"
 
-// FlashErrors flashes a form's errors, so the next request can show them in
-// the order the form declares its fields. The bag names the form on a page
-// with several, and "" is [DefaultBag]. Other bags flashed by the same
-// request are kept.
+// FlashErrors flashes validation errors for the next request while preserving
+// field order. Pass bag to distinguish multiple forms on the same page, or ""
+// to use [DefaultBag]. Other error bags flashed during the same request are
+// preserved.
 func (s *Session) FlashErrors(bag string, fields validation.Errors) {
 	bags := s.ErrorBags()
 	bags[cmp.Or(bag, DefaultBag)] = fields
@@ -356,13 +369,13 @@ func (s *Session) FlashErrors(bag string, fields validation.Errors) {
 	s.Flash(errorsKey, stored)
 }
 
-// Errors returns the errors the previous request flashed for a bag. The bag
-// "" is [DefaultBag].
+// Errors returns the validation errors flashed by the previous request for
+// bag. Pass "" for [DefaultBag].
 func (s *Session) Errors(bag string) validation.Errors {
 	return s.ErrorBags()[cmp.Or(bag, DefaultBag)]
 }
 
-// ErrorBags returns every bag of flashed errors, by name.
+// ErrorBags returns all flashed validation error bags keyed by bag name.
 func (s *Session) ErrorBags() map[string]validation.Errors {
 	stored, _ := s.Value[map[string][]validation.FieldError](errorsKey)
 	bags := make(map[string]validation.Errors, len(stored))
@@ -381,7 +394,7 @@ func (s *Session) Token() string {
 	return s.payload.Token
 }
 
-// RegenerateToken replaces the session's CSRF token.
+// RegenerateToken replaces the session's CSRF token with a new random token.
 func (s *Session) RegenerateToken() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -389,9 +402,9 @@ func (s *Session) RegenerateToken() {
 	s.payload.Token = random(idLength)
 }
 
-// Regenerate gives the session a new ID and CSRF token, and keeps its data.
-// Call it when a visitor signs in, so an ID an attacker planted stops
-// working.
+// Regenerate assigns a new session ID and CSRF token while keeping the
+// session's data. Call Regenerate when a user signs in to prevent session
+// fixation attacks.
 func (s *Session) Regenerate() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -401,16 +414,16 @@ func (s *Session) Regenerate() {
 	s.id = NewID()
 }
 
-// Invalidate removes the session's data and gives it a new ID and CSRF
-// token, as when a visitor signs out.
+// Invalidate clears all session data and assigns a new session ID and CSRF
+// token. Call Invalidate when a user signs out.
 func (s *Session) Invalidate() {
 	s.Flush()
 	s.Regenerate()
 }
 
-// Destroyed returns the IDs this session had before [Session.Regenerate] or
-// [Session.Invalidate] replaced them. StartSession removes them from the
-// store.
+// Destroyed returns the previous session IDs replaced by [Session.Regenerate]
+// or [Session.Invalidate] during this request.
+// [go.laravel.com/middleware.StartSession] deletes them from the [Store].
 func (s *Session) Destroyed() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -418,10 +431,10 @@ func (s *Session) Destroyed() []string {
 	return slices.Clone(s.destroyed)
 }
 
-// DestroyOtherSessions asks the store to end every other session of the
-// user whose ID is userID when this request saves the session, as when the
-// user changes their password. Only a store that is a [UserSessions] can
-// find a user's sessions.
+// DestroyOtherSessions schedules the [Store] to delete every other session
+// belonging to userID when this request saves the session, such as after a
+// password change. This takes effect only when the store implements
+// [UserSessions].
 func (s *Session) DestroyOtherSessions(userID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -429,8 +442,9 @@ func (s *Session) DestroyOtherSessions(userID string) {
 	s.othersOf = userID
 }
 
-// OthersDestroyed returns the user ID that [Session.DestroyOtherSessions]
-// was given, or "". StartSession reads it.
+// OthersDestroyed returns the user ID passed to [Session.DestroyOtherSessions],
+// or "" if none was set. [go.laravel.com/middleware.StartSession] reads this
+// when saving the session.
 func (s *Session) OthersDestroyed() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -438,7 +452,8 @@ func (s *Session) OthersDestroyed() string {
 	return s.othersOf
 }
 
-// PreviousURL returns the URL of the last page the visitor loaded, or "".
+// PreviousURL returns the URL of the last page the visitor loaded, or "" if
+// none has been recorded.
 func (s *Session) PreviousURL() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -446,7 +461,7 @@ func (s *Session) PreviousURL() string {
 	return s.payload.PreviousURL
 }
 
-// SetPreviousURL records the URL of the page the visitor loaded.
+// SetPreviousURL records url as the last page the visitor loaded.
 func (s *Session) SetPreviousURL(url string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

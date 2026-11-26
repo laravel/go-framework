@@ -1,6 +1,8 @@
-// Package eventtest records the events an application dispatches, in
-// place of running their listeners, so a test can check that the code it
-// exercises dispatched the right ones:
+// Package eventtest replaces an application's event dispatcher with a [Fake]
+// that records dispatched events instead of running their listeners.
+//
+// Install a fake on a test client with [New], optionally scoped with [Only] or
+// [Except], and assert on the events your code dispatched:
 //
 //	func TestPlacingAnOrder(t *testing.T) {
 //		client := laraveltest.New(t, bootstrap.Options())
@@ -26,8 +28,9 @@ import (
 	"go.laravel.com/internal/fake"
 )
 
-// A Fake holds the events an application dispatched, in place of running
-// their listeners. [New] returns one.
+// Fake records the events an application dispatches instead of running their
+// listeners. Create and install one with [New]. Fake is safe for concurrent
+// use.
 type Fake struct {
 	t      testing.TB
 	only   []reflect.Type
@@ -37,31 +40,35 @@ type Fake struct {
 	events []any
 }
 
-// An Option selects the events a [Fake] records.
+// Option configures which event types a [Fake] records.
 type Option func(r *Fake)
 
-// Only records only events of the types of these, such as
-// eventtest.Only(events.OrderPlaced{}). Other events run their listeners,
-// and the recorder doesn't record them.
+// Only restricts a [Fake] to record only events matching the concrete types of
+// the given values, such as eventtest.Only(events.OrderPlaced{}). Events of
+// other types still run their listeners and are not recorded.
 func Only(events ...any) Option {
 	return func(r *Fake) {
 		r.only = append(r.only, types(events)...)
 	}
 }
 
-// Except records every event but those of the types of these, which run
-// their listeners.
+// Except excludes the concrete types of the given values from being recorded.
+// Excluded events run their listeners as usual, while all other events are
+// recorded.
 func Except(events ...any) Option {
 	return func(r *Fake) {
 		r.except = append(r.except, types(events)...)
 	}
 }
 
-// New returns a fake that fails t when an assertion fails. Give it to
-// laraveltest.New, and the application records its events in place of
-// running their listeners. It records model events too, such as
-// model.Created. Inside a transaction, it records an event when the
-// transaction commits, and not at all when it rolls back.
+// New installs a [Fake] on the application that client tests and returns it.
+// Recorded events include model lifecycle events such as model.Created. Inside
+// a database transaction, the fake records an event only after the transaction
+// commits, and discards it if the transaction rolls back.
+//
+// Assertions on the returned fake report failures to the client's test. New
+// fails the test if an event fake is already installed, and panics if
+// client.Context does not carry a test client.
 func New(client interface{ Context() context.Context }, with ...Option) *Fake {
 	r := &Fake{}
 	for _, option := range with {
@@ -74,14 +81,15 @@ func New(client interface{ Context() context.Context }, with ...Option) *Fake {
 	return r
 }
 
-// Records reports whether r records events of this one's type.
+// Records reports whether the fake intercepts and records events of event's
+// concrete type, based on any [Only] and [Except] options.
 func (r *Fake) Records(event any) bool {
 	t := reflect.TypeOf(event)
 
 	return (len(r.only) == 0 || slices.Contains(r.only, t)) && !slices.Contains(r.except, t)
 }
 
-// Record records an event.
+// Record stores a dispatched event in the fake.
 func (r *Fake) Record(event any) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -89,9 +97,9 @@ func (r *Fake) Record(event any) {
 	r.events = append(r.events, event)
 }
 
-// Dispatched returns the recorded events of type E, in the order they were
-// dispatched. When E is an interface, they're the events that implement
-// it.
+// Dispatched returns all recorded events of type E in the order they were
+// dispatched. When E is an interface type, Dispatched returns every recorded
+// event that implements E.
 func (r *Fake) Dispatched[E any]() []E {
 	var dispatched []E
 	for _, event := range r.recorded() {
@@ -103,11 +111,12 @@ func (r *Fake) Dispatched[E any]() []E {
 	return dispatched
 }
 
-// AssertDispatched asserts that an event of type E was dispatched, and
-// that every match, when there are any, accepts it:
+// AssertDispatched fails the test unless an event of type E was dispatched.
+// When match functions are provided, at least one dispatched event of type E
+// must satisfy every match function:
 //
-//	fake.AssertDispatched[events.OrderPlaced]()
-//	fake.AssertDispatched(func(e events.OrderPlaced) bool { return e.Total == 2500 })
+//	dispatched.AssertDispatched[events.OrderPlaced]()
+//	dispatched.AssertDispatched(func(e events.OrderPlaced) bool { return e.Total == 2500 })
 func (r *Fake) AssertDispatched[E any](match ...func(E) bool) {
 	r.t.Helper()
 
@@ -122,8 +131,8 @@ func (r *Fake) AssertDispatched[E any](match ...func(E) bool) {
 	r.t.Errorf("eventtest: expected a %s to be dispatched, but it wasn't. Dispatched: %s", name[E](), r.names())
 }
 
-// AssertDispatchedTimes asserts that events of type E were dispatched
-// times times.
+// AssertDispatchedTimes fails the test unless events of type E were dispatched
+// the exact number of times given by times.
 func (r *Fake) AssertDispatchedTimes[E any](times int) {
 	r.t.Helper()
 
@@ -132,8 +141,9 @@ func (r *Fake) AssertDispatchedTimes[E any](times int) {
 	}
 }
 
-// AssertNotDispatched asserts that no event of type E was dispatched, or,
-// with match, that none was that every match accepts.
+// AssertNotDispatched fails the test if any event of type E was dispatched.
+// When match functions are provided, it fails only if a dispatched event of
+// type E satisfies every match function.
 func (r *Fake) AssertNotDispatched[E any](match ...func(E) bool) {
 	r.t.Helper()
 
@@ -142,7 +152,7 @@ func (r *Fake) AssertNotDispatched[E any](match ...func(E) bool) {
 	}
 }
 
-// AssertNothingDispatched asserts that r recorded no events.
+// AssertNothingDispatched fails the test if the fake recorded any event.
 func (r *Fake) AssertNothingDispatched() {
 	r.t.Helper()
 

@@ -17,15 +17,15 @@ import (
 )
 
 const (
-	// RouteName is the name of the route that serves resume URLs without
-	// a route of your own, at /_workflow/resume.
+	// RouteName is the name of the built-in resume route mounted at
+	// /_workflow/resume by [Routes].
 	RouteName  = "workflow.resume"
 	resumePath = "/_workflow/resume"
 	tokenParam = "workflow_token"
 	valueParam = "workflow_value"
 )
 
-// A URLOption changes a resume URL, such as with [Expires].
+// URLOption configures a signed URL created by [ResumeURL] or [WebhookURL].
 type URLOption func(o *urlOptions)
 
 type urlOptions struct {
@@ -35,38 +35,35 @@ type urlOptions struct {
 	params  []any
 }
 
-// Expires makes a resume URL stop working after d.
+// Expires sets a resume URL to expire after duration d.
 func Expires(d time.Duration) URLOption {
 	return func(o *urlOptions) { o.within, o.expires = d, time.Time{} }
 }
 
-// ExpiresAt makes a resume URL stop working at t.
+// ExpiresAt sets a resume URL to expire at time t.
 func ExpiresAt(t time.Time) URLOption {
 	return func(o *urlOptions) { o.expires, o.within = t, 0 }
 }
 
-// Through points a resume URL at the route named route, with its
-// parameters as urls.Route takes them, so the route's handler answers the
-// request in place of the 202 Accepted that Laravel's resume route answers
-// with. The handler resumes the run with [Accept]. The route's middleware
-// run first, so with the Authenticate middleware on the route, only a
-// signed-in user can resume the run.
+// Through targets a named application route instead of the default
+// /_workflow/resume endpoint, passing any route parameters in the same format
+// as urls.Route. The target handler calls [Accept] to verify the signature and
+// resume the run after the route's middleware (such as authentication) runs.
 func Through(route string, params ...any) URLOption {
 	return func(o *urlOptions) { o.route, o.params = route, params }
 }
 
-// ResumeURL returns a signed URL that resumes the runs waiting for token
-// with value when anyone requests it with GET or POST, as [Resume] does,
-// such as an "Approve" link in an email:
+// ResumeURL creates a signed URL that resumes runs waiting for token with
+// value when requested via GET or POST, such as an approval link in an email:
 //
 //	link, err := workflow.ResumeURL(ctx, Decision(o.ExpenseID), Approved, workflow.Expires(3*24*time.Hour))
 //
-// Building the URL reads and records nothing, so a step that builds it
-// again on a replay changes nothing. The signature proves only that the
-// application made the URL, not who opened it, so anyone with the link can
-// resume the run, including an email client's link scanner. For a
-// sensitive approval, use [Through] with a route behind Authenticate, or
-// link to a page whose form calls Resume.
+// ResumeURL is pure and records nothing in the journal, so re-running a step
+// that builds a URL is safe. Because the signature proves only that your
+// application issued the URL and not who opened it, anyone with the link
+// (including email link scanners) can trigger it. For sensitive actions, pass
+// [Through] pointing at an authenticated route, or link to a page whose form
+// submits to [Resume].
 func ResumeURL[T any](ctx context.Context, token Token[T], value T, options ...URLOption) (string, error) {
 	encoded, err := json.Marshal(value)
 	if err != nil {
@@ -76,18 +73,16 @@ func ResumeURL[T any](ctx context.Context, token Token[T], value T, options ...U
 	return signURL(ctx, string(token), string(encoded), options)
 }
 
-// WebhookURL returns a signed URL that resumes the runs waiting for token
-// with the JSON body that a service POSTs to it, such as a scanner that
-// calls back when it's done:
+// WebhookURL creates a signed URL that resumes runs waiting for token using
+// the JSON body that an external service POSTs to it:
 //
 //	callback, err := workflow.WebhookURL(ctx, Scan(o.ExpenseID))
 //
-// A request without a body resumes the runs with null, and one whose body
-// isn't JSON gets a 400 and resumes nothing. The run decodes the body as
-// the token's type, and a body that doesn't decode fails the run. Anyone
-// with the URL can send any body, so wait for a type that accepts what the
-// service sends, or use [Through] with a handler whose [Accept] rejects
-// other bodies.
+// An empty body resumes waiting runs with JSON null, while invalid JSON
+// returns 400 without resuming anything. The waiting run decodes the body as
+// T, failing if decoding fails. Because anyone with the URL can post any JSON
+// body, use a type that matches the sender's payload or pass [Through] with a
+// handler that calls [Accept] to validate the payload before resuming.
 func WebhookURL[T any](ctx context.Context, token Token[T], options ...URLOption) (string, error) {
 	return signURL(ctx, string(token), "", options)
 }
@@ -134,19 +129,18 @@ func signURL(ctx context.Context, token, value string, options []URLOption) (str
 	return urls.SignedRoute(ctx, o.route, params)
 }
 
-// Accepted is the value that resumed the runs of a resume URL, which
-// [Accept] returns.
+// Accepted holds the decoded value and resume outcome returned by [Accept].
 type Accepted[T any] struct {
-	// Value is the URL's value, or the webhook's body.
+	// Value is the decoded resume value from the signed URL or webhook body.
 	Value T `json:"value"`
-	// Outcome is what the resume did: [ResumeKept] when no run was waiting,
-	// such as when someone clicks a link a second time.
+	// Outcome reports whether a waiting run took the value ([ResumeDelivered]),
+	// no run was waiting ([ResumeKept]), or the resume awaits a transaction
+	// commit ([ResumeOnCommit]).
 	Outcome Resumed `json:"outcome"`
 }
 
-// Accept resumes the runs that wait for a resume URL's token, in the
-// handler of a route that the URL points at with [Through], and returns the
-// value:
+// Accept verifies a signed resume or webhook request on a route targeted by
+// [Through], resumes waiting runs, and returns the decoded value:
 //
 //	func Decided(r *web.Request) *web.Response {
 //		resume, err := workflow.Accept[workflows.Decision](r)
@@ -160,10 +154,9 @@ type Accepted[T any] struct {
 //		return web.View("expenses.decided", map[string]any{"approved": resume.Value == workflows.Approved})
 //	}
 //
-// Its error answers with a 403 when the signature is wrong or has expired,
-// with a 405 for a HEAD request, so a link checker resumes nothing, and
-// with a 400 when the URL isn't a resume URL or a webhook's body isn't JSON
-// or doesn't decode as T. None of them resume anything.
+// Accept returns a [*web.Error] without resuming any run when the signature is
+// invalid or expired (403), when the request method is HEAD (405), or when the
+// URL is not a resume URL or its JSON body cannot decode as T (400).
 func Accept[T any](r *web.Request) (Accepted[T], error) {
 	var accepted Accepted[T]
 	if r.Method == http.MethodHead {
@@ -215,10 +208,9 @@ func Accept[T any](r *web.Request) (Accepted[T], error) {
 	return accepted, err
 }
 
-// Routes registers the route that serves resume URLs without a route of
-// your own, at GET and POST /_workflow/resume. The laravel package
-// registers it outside the web middleware, for an application that lists
-// workflows, so a service may POST to it.
+// Routes registers the built-in GET and POST /_workflow/resume endpoint under
+// [RouteName]. The laravel package mounts it outside web middleware when
+// workflows are configured so external webhooks can POST without CSRF tokens.
 func Routes(route *routing.Router) {
 	route.Match([]string{http.MethodGet, http.MethodPost}, resumePath, accept).Name(RouteName)
 }

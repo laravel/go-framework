@@ -1,11 +1,11 @@
-// Package console is a command's terminal: the results it prints, the
-// messages it shows while it works, and the questions it asks.
+// Package console provides terminal output, styled markup, interactive prompts,
+// and live progress displays for console commands.
 //
-// A command writes its results with [Console.Line] and [Console.Table],
-// and messages such as [Console.Info] and [Console.Success], each with a
-// colored marker, to standard output. Warnings and errors, from
-// [Console.Warn] and [Console.Error], go to standard error, so a script
-// that runs the command sees problems apart from its output:
+// Write command output to standard output with [Console.Line], [Console.Table],
+// [Console.Markup], and status helpers such as [Console.Info] and
+// [Console.Success]. Warnings and errors written with [Console.Warn] and
+// [Console.Error] go to standard error so scripts piping stdout can separate
+// diagnostics from command results:
 //
 //	func (p *PrunePosts) Run(ctx context.Context, c *console.Console) error {
 //		c.Info("Deleting stale drafts...")
@@ -18,6 +18,11 @@
 //
 //		return nil
 //	}
+//
+// For interactive commands, ask questions with [Console.Ask],
+// [Console.Confirm], [Console.Choice], and [Select], and track long-running
+// work with [Console.Progress], [Console.Spinner], and [Spin]. Return [Exit]
+// to terminate a command with a specific status code.
 package console
 
 import (
@@ -30,44 +35,46 @@ import (
 	"go.laravel.com/internal/terminal"
 )
 
-// Verbosity says which of a command's output shows.
+// Verbosity controls which output levels a [Console] writes.
 type Verbosity int
 
 const (
-	// Quiet shows only errors. The -q option sets it.
+	// Quiet suppresses all output except errors written with [Console.Error].
+	// Selected by the -q flag.
 	Quiet Verbosity = iota - 1
-	// Normal shows results and messages. It is the default.
+	// Normal writes standard results and status messages. This is the default.
 	Normal
-	// Verbose also shows the messages of [Console.Verbose]. The -v option
-	// sets it.
+	// Verbose also writes messages from [Console.Verbose]. Selected by the -v
+	// flag.
 	Verbose
-	// VeryVerbose also shows the messages of [Console.VeryVerbose]. The -vv
-	// option sets it.
+	// VeryVerbose also writes messages from [Console.VeryVerbose]. Selected by
+	// the -vv flag.
 	VeryVerbose
-	// Debug also shows the messages of [Console.Debug]. The -vvv option
-	// sets it.
+	// Debug also writes messages from [Console.Debug]. Selected by the -vvv
+	// flag.
 	Debug
 )
 
-// A Console is a command's terminal. Laravel gives each command one, with
-// the options every command accepts already applied: -q, -v, -vv, -vvv,
-// and -n.
+// Console represents a command's terminal interface. Laravel passes a
+// configured Console to each command after applying the standard verbosity and
+// interactivity flags (-q, -v, -vv, -vvv, and -n).
 type Console struct {
-	// Args are the command's arguments, after its options.
+	// Args holds the positional arguments passed to the command after flags.
 	Args []string
-	// Verbosity says which output shows. Compare it to check a level
-	// before working out an expensive detail:
+	// Verbosity is the active output level. Check it before computing expensive
+	// diagnostic details:
 	//
 	//	if c.Verbosity >= console.Verbose {
 	//		c.Verbosef("%d users before the import", count(ctx))
 	//	}
 	Verbosity Verbosity
-	// Signals receives the signals that the command traps, which its
-	// Signals method lists, in place of ending its context. It is nil for
-	// a command that traps none.
+	// Signals receives operating-system signals trapped by the command's
+	// Signals method instead of canceling its context. It is nil when the
+	// command traps no signals.
 	Signals <-chan os.Signal
-	// Input is where prompts read their answers. Nil means nobody can
-	// answer, so each prompt takes its default, as with -n.
+	// Input is the reader used by interactive prompts. When nil (such as with
+	// -n or non-terminal standard input), prompts fall back to their configured
+	// defaults or return an error.
 	Input io.Reader
 
 	stdout, stderr io.Writer
@@ -82,14 +89,15 @@ type Console struct {
 	board atomic.Pointer[board]
 }
 
-// New returns a console that writes results and messages to stdout,
-// warnings, errors, and prompts to stderr, and reads answers to its
-// prompts from stdin.
+// New creates a [Console] that writes results and status messages to stdout,
+// writes warnings, errors, prompts, and progress displays to stderr, and reads
+// prompt answers from stdin.
 //
-// A stdin that is a file but not a terminal, such as a pipe from a deploy
-// script, leaves Input nil, so nobody is asked. When stdin has a method
-// Answer(question string) (string, error), as laraveltest's scripted
-// answers do, each prompt asks it instead of reading a line.
+// If stdin is an [*os.File] that is not an interactive terminal (such as a pipe
+// or redirected file), New leaves Input nil so prompts do not block waiting for
+// input. If stdin implements Answer(question string) (string, error), such as
+// scripted test input from laraveltest, prompts read answers from that method
+// instead of scanning lines.
 func New(stdin io.Reader, stdout, stderr io.Writer) *Console {
 	c := &Console{
 		Input:  stdin,
@@ -123,9 +131,9 @@ func answerable(f *os.File) bool {
 	return err != nil || !os.SameFile(info, null)
 }
 
-// Stdout returns the stream that results and messages go to, for code that writes to an
-// [io.Writer], such as an encoding/csv writer. Under -q it discards what it
-// receives.
+// Stdout returns the standard output [io.Writer] for libraries that stream
+// directly to a writer, such as encoding/csv. When [Verbosity] is [Quiet],
+// Stdout returns [io.Discard].
 func (c *Console) Stdout() io.Writer {
 	if c.Verbosity == Quiet {
 		return io.Discard
@@ -134,8 +142,8 @@ func (c *Console) Stdout() io.Writer {
 	return c.stdout
 }
 
-// Stderr returns the stream that warnings go to. Under -q it discards what
-// it receives.
+// Stderr returns the standard error [io.Writer]. When [Verbosity] is [Quiet],
+// Stderr returns [io.Discard].
 func (c *Console) Stderr() io.Writer {
 	if c.Verbosity == Quiet {
 		return io.Discard
@@ -144,21 +152,21 @@ func (c *Console) Stderr() io.Writer {
 	return c.stderr
 }
 
-// Line writes text and a newline to standard output.
+// Line writes text followed by a newline to standard output.
 func (c *Console) Line(text string) {
 	c.above(func() { io.WriteString(c.Stdout(), text+"\n") })
 }
 
-// NewLine writes an empty line to standard output.
+// NewLine writes a blank line to standard output.
 func (c *Console) NewLine() { c.Line("") }
 
-// Linef writes text formatted as fmt.Sprintf formats it, and a newline, to
+// Linef formats text with [fmt.Sprintf] and writes it followed by a newline to
 // standard output.
 func (c *Console) Linef(format string, args ...any) { c.Line(fmt.Sprintf(format, args...)) }
 
-// Table writes rows to standard output as aligned columns under the
-// headers. Each row has a cell for each header. A cell that
-// [Console.Paint] colored lines up by the text it shows:
+// Table writes rows to standard output as aligned columns under headers. Each
+// row should contain one cell per header. Cells styled with [Console.Paint]
+// align according to their visible text width:
 //
 //	c.Table([]string{"Invoice", "Status"}, [][]string{
 //		{"1024", c.Paint(console.Success, "Paid")},
@@ -168,68 +176,69 @@ func (c *Console) Table(headers []string, rows [][]string) {
 	c.above(func() { io.WriteString(c.Stdout(), terminal.Table(headers, rows, c.colors.stdout)) })
 }
 
-// A Tone is a role in a command's output, with one color that Laravel's
-// own commands use too, such as [Success] for the migrations that
-// migrate:status shows as ran.
+// Tone identifies a semantic color role shared with Laravel's built-in
+// commands, such as [Success] for completed migrations.
 type Tone = terminal.Tone
 
 const (
-	// Info is neutral status, the color of [Console.Info]'s marker.
+	// Info represents neutral status, matching the marker color of
+	// [Console.Info].
 	Info = terminal.Info
-	// Success is completed work, the color of [Console.Success]'s marker.
+	// Success represents completed work, matching the marker color of
+	// [Console.Success].
 	Success = terminal.Success
-	// Warning is work that needs attention, the color of [Console.Warn]'s
-	// marker.
+	// Warning represents conditions that need attention, matching the marker
+	// color of [Console.Warn].
 	Warning = terminal.Warning
-	// Error is failed work, the color of [Console.Error]'s marker.
+	// Error represents failures, matching the marker color of [Console.Error].
 	Error = terminal.Error
-	// Accent is what the reader acts on, such as command names and options.
+	// Accent highlights actionable text such as command names and flags.
 	Accent = terminal.Accent
-	// Muted is supporting detail, such as table headers and durations.
+	// Muted dims supporting details such as table headers and durations.
 	Muted = terminal.Muted
 )
 
-// Paint returns text in the tone, as standard output shows it: colored on
-// a terminal, and unchanged otherwise. Pass the result to [Console.Line]
-// or [Console.Table], such as for a status that's colored by its value.
+// Paint styles text with tone when standard output supports color, and returns
+// text unchanged otherwise. Pass the result to [Console.Line] or
+// [Console.Table] to highlight individual values.
 func (c *Console) Paint(tone Tone, text string) string {
 	return tone.Paint(text, c.colors.stdout)
 }
 
-// Info writes a neutral message to standard output, marked with ●.
+// Info writes a neutral status message to standard output prefixed with ●.
 func (c *Console) Info(message string) { c.message("●", terminal.Info, message) }
 
-// Success writes that the work is done to standard output, marked with ◆.
+// Success writes a completion message to standard output prefixed with ◆.
 func (c *Console) Success(message string) { c.message("◆", terminal.Success, message) }
 
-// Step writes that a step is under way to standard output, marked with ◇.
+// Step writes an in-progress step message to standard output prefixed with ◇.
 func (c *Console) Step(message string) { c.message("◇", terminal.Success, message) }
 
-// Warn writes a warning to standard error, marked with ▲.
+// Warn writes a warning message to standard error prefixed with ▲.
 func (c *Console) Warn(message string) {
 	c.write(c.Stderr(), c.colors.stderr, c.marks.stderr, "▲", terminal.Warning, message)
 }
 
-// Error writes a failure to standard error, marked with ■. Unlike the other
-// messages, it shows under -q.
+// Error writes an error message to standard error prefixed with ■. Unlike
+// other output methods, Error still writes when [Verbosity] is [Quiet].
 func (c *Console) Error(message string) {
 	c.write(c.stderr, c.colors.stderr, c.marks.stderr, "■", terminal.Error, message)
 }
 
-// Note writes a titled message to standard output: the title, marked with
-// ● as [Console.Info] marks it, and the body under it, such as the next
-// steps after an install.
+// Note writes a titled message to standard output prefixed with ● like
+// [Console.Info], placing body on the line beneath title.
 func (c *Console) Note(title, body string) { c.Info(title + "\n" + body) }
 
-// Verbose writes a detail to standard output that only -v and higher show,
-// such as each file an import reads.
+// Verbose writes a dimmed detail line to standard output when [Verbosity] is
+// [Verbose] (-v) or higher.
 func (c *Console) Verbose(message string) { c.detail(Verbose, message) }
 
-// VeryVerbose writes a detail to standard output that only -vv and higher
-// show.
+// VeryVerbose writes a dimmed detail line to standard output when [Verbosity]
+// is [VeryVerbose] (-vv) or higher.
 func (c *Console) VeryVerbose(message string) { c.detail(VeryVerbose, message) }
 
-// Debug writes a detail to standard output that only -vvv shows.
+// Debug writes a dimmed detail line to standard output when [Verbosity] is
+// [Debug] (-vvv).
 func (c *Console) Debug(message string) { c.detail(Debug, message) }
 
 func (c *Console) detail(level Verbosity, message string) {
@@ -238,38 +247,40 @@ func (c *Console) detail(level Verbosity, message string) {
 	}
 }
 
-// Infof writes a neutral message formatted as fmt.Sprintf formats it, as
-// [Console.Info] does:
+// Infof formats a message with [fmt.Sprintf] and writes it with
+// [Console.Info]:
 //
 //	c.Infof("Importing %d users.", len(users))
 func (c *Console) Infof(format string, args ...any) { c.Info(fmt.Sprintf(format, args...)) }
 
-// Successf writes a formatted message that the work is done, as
-// [Console.Success] does.
+// Successf formats a message with [fmt.Sprintf] and writes it with
+// [Console.Success].
 func (c *Console) Successf(format string, args ...any) { c.Success(fmt.Sprintf(format, args...)) }
 
-// Stepf writes a formatted message that a step is under way, as
-// [Console.Step] does.
+// Stepf formats a message with [fmt.Sprintf] and writes it with
+// [Console.Step].
 func (c *Console) Stepf(format string, args ...any) { c.Step(fmt.Sprintf(format, args...)) }
 
-// Warnf writes a formatted warning, as [Console.Warn] does.
+// Warnf formats a message with [fmt.Sprintf] and writes it with
+// [Console.Warn].
 func (c *Console) Warnf(format string, args ...any) { c.Warn(fmt.Sprintf(format, args...)) }
 
-// Errorf writes a formatted failure, as [Console.Error] does.
+// Errorf formats a message with [fmt.Sprintf] and writes it with
+// [Console.Error].
 func (c *Console) Errorf(format string, args ...any) { c.Error(fmt.Sprintf(format, args...)) }
 
-// Verbosef writes a formatted detail that only -v and higher show, as
-// [Console.Verbose] does.
+// Verbosef formats a detail line with [fmt.Sprintf] and writes it with
+// [Console.Verbose].
 func (c *Console) Verbosef(format string, args ...any) { c.Verbose(fmt.Sprintf(format, args...)) }
 
-// VeryVerbosef writes a formatted detail that only -vv and higher show, as
-// [Console.VeryVerbose] does.
+// VeryVerbosef formats a detail line with [fmt.Sprintf] and writes it with
+// [Console.VeryVerbose].
 func (c *Console) VeryVerbosef(format string, args ...any) {
 	c.VeryVerbose(fmt.Sprintf(format, args...))
 }
 
-// Debugf writes a formatted detail that only -vvv shows, as [Console.Debug]
-// does.
+// Debugf formats a detail line with [fmt.Sprintf] and writes it with
+// [Console.Debug].
 func (c *Console) Debugf(format string, args ...any) { c.Debug(fmt.Sprintf(format, args...)) }
 
 func (c *Console) message(marker string, tone terminal.Tone, message string) {
@@ -287,15 +298,16 @@ func (c *Console) write(w io.Writer, colors terminal.Colors, marks bool, marker 
 	c.above(func() { io.WriteString(w, message+"\n") })
 }
 
-// An ExitError ends a command with an exit status other than 1. Laravel
-// prints Err, when there is one, and exits with Code.
+// ExitError signals that a command should exit with a specific status code
+// other than 1. When a command returns an ExitError, Laravel prints Err (if
+// non-nil) and exits with Code.
 type ExitError struct {
 	Code int
 	Err  error
 }
 
-// Exit returns the error that ends a command with the status code, such
-// as 3 for a check that found problems, and prints nothing:
+// Exit returns an [*ExitError] that terminates a command with the given status
+// code without printing an error message:
 //
 //	if len(problems) > 0 {
 //		return console.Exit(3)
@@ -304,6 +316,8 @@ func Exit(code int) error {
 	return &ExitError{Code: code}
 }
 
+// Error returns the wrapped error's message, or "exit status N" when Err is
+// nil.
 func (e *ExitError) Error() string {
 	if e.Err != nil {
 		return e.Err.Error()
@@ -312,6 +326,7 @@ func (e *ExitError) Error() string {
 	return fmt.Sprintf("exit status %d", e.Code)
 }
 
+// Unwrap returns the underlying error, or nil if none was set.
 func (e *ExitError) Unwrap() error {
 	return e.Err
 }

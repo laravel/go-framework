@@ -1,17 +1,19 @@
-// Package cookie builds the cookies an application sends.
+// Package cookie constructs and encrypts HTTP cookies for responses.
 //
-// A cookie is a standard [http.Cookie], attached to a response with its
-// WithCookie method:
+// Each constructor returns a standard [*http.Cookie] that you attach to a
+// response with [go.laravel.com/web.Response.WithCookie]:
 //
 //	return web.Text("Saved").WithCookie(cookie.Lasting("theme", "dark", 30*24*time.Hour))
 //
-// The constructors here return cookies that JavaScript can't read. When a
-// response is sent, each of its cookies takes the session cookie's Path,
-// Domain, Secure, and SameSite attributes unless it sets its own, so you
-// usually choose only the name, the value, and the lifetime.
+// [New], [Lasting], [Forever], and [Forget] all mark cookies as HttpOnly so
+// client-side JavaScript cannot read them. When Laravel sends a response, each
+// cookie inherits the session cookie's Path, Domain, Secure, and SameSite
+// attributes unless you set them explicitly. In most cases, you only need to
+// specify the name, value, and lifetime.
 //
-// The EncryptCookies middleware, which the web middleware group includes,
-// encrypts cookie values with [Encrypt].
+// The [go.laravel.com/middleware.EncryptCookies] middleware, included in the
+// web middleware group, encrypts outgoing cookie values with [Encrypt] and
+// decrypts incoming cookies with [Decrypt].
 package cookie
 
 import (
@@ -26,12 +28,14 @@ import (
 	"go.laravel.com/crypt"
 )
 
-// New returns a cookie that lasts until the visitor closes their browser.
+// New returns an HttpOnly cookie that lasts until the visitor closes their
+// browser.
 func New(name, value string) *http.Cookie {
 	return &http.Cookie{Name: name, Value: value, HttpOnly: true}
 }
 
-// Lasting returns a cookie that the browser keeps for lifetime.
+// Lasting returns an HttpOnly cookie that the browser keeps for lifetime.
+// Durations shorter than one second are rounded up to one second.
 func Lasting(name, value string, lifetime time.Duration) *http.Cookie {
 	cookie := New(name, value)
 	cookie.MaxAge = max(int(lifetime/time.Second), 1)
@@ -39,16 +43,16 @@ func Lasting(name, value string, lifetime time.Duration) *http.Cookie {
 	return cookie
 }
 
-// Forever returns a cookie that the browser keeps for 400 days, the longest
-// that browsers allow.
+// Forever returns an HttpOnly cookie that the browser keeps for 400 days, the
+// longest lifetime browsers allow.
 func Forever(name, value string) *http.Cookie {
 	return Lasting(name, value, 400*24*time.Hour)
 }
 
-// Forget returns a cookie that removes the cookie called name from the
-// browser. The browser removes a cookie only when the path and the domain
-// match the ones it was set with, so set Path and Domain on the result when
-// the cookie had its own.
+// Forget returns an expired cookie that instructs the browser to remove the
+// cookie named name. Browsers delete a cookie only when the path and domain
+// match the ones it was set with, so set Path and Domain on the returned
+// cookie if the original cookie set them.
 func Forget(name string) *http.Cookie {
 	cookie := New(name, "")
 	cookie.MaxAge = -1
@@ -56,16 +60,17 @@ func Forget(name string) *http.Cookie {
 	return cookie
 }
 
-// Encrypt encrypts a cookie's value. The plaintext begins with a prefix
-// derived from the cookie's name and the key, so a value copied into
-// another cookie doesn't decrypt there.
+// Encrypt encrypts value for the cookie named name using encrypter. It
+// prepends a prefix derived from name and the encryption key so that a value
+// copied into another cookie fails decryption. Encrypt returns an error if
+// encryption fails.
 func Encrypt(encrypter *crypt.Encrypter, name, value string) (string, error) {
 	return encrypter.EncryptString(prefix(name, encrypter.Keys()[0]) + value)
 }
 
-// Decrypt returns the value [Encrypt] encrypted for the cookie called name.
-// It reports false when the value was changed, was encrypted for another
-// cookie, or wasn't encrypted with one of the application's keys.
+// Decrypt decrypts a cookie value produced by [Encrypt] for the cookie named
+// name. It returns false if the value was modified, encrypted for a different
+// cookie name, or encrypted with a key encrypter does not hold.
 func Decrypt(encrypter *crypt.Encrypter, name, value string) (string, bool) {
 	decrypted, err := encrypter.DecryptString(value)
 	if err != nil {
@@ -90,14 +95,15 @@ func prefix(name string, key []byte) string {
 	return hex.EncodeToString(mac.Sum(nil)) + "|"
 }
 
-// Escape percent-encodes a cookie's value for the Set-Cookie header, so it
-// can hold any text. The kernel escapes each cookie it sends.
+// Escape percent-encodes a cookie value for the Set-Cookie header so it can
+// hold arbitrary text. The HTTP kernel escapes each outgoing cookie
+// automatically.
 func Escape(value string) string {
 	return strings.ReplaceAll(url.QueryEscape(value), "+", "%20")
 }
 
-// Unescape reverses [Escape]. A value that isn't percent-encoded is
-// returned as it is.
+// Unescape reverses [Escape]. It returns values that are not percent-encoded
+// unchanged.
 func Unescape(value string) string {
 	unescaped, err := url.PathUnescape(value)
 	if err != nil {

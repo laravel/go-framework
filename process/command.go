@@ -5,38 +5,40 @@ import (
 	"time"
 )
 
-// A Command is a process as the application ran it, with its options, for
-// fakes and their assertions.
+// Command describes a process invocation and its resolved options for use by
+// [Fake] implementations and test assertions.
 type Command struct {
-	// Program is the program, such as git. It's empty for a shell command.
+	// Program is the executable name or path, such as "git". It is empty for
+	// shell commands.
 	Program string
-	// Args are the arguments after the program, exactly as given.
+	// Args holds the arguments passed after Program, exactly as supplied.
 	Args []string
-	// Script is the command line of a shell command, run with
-	// [Runner.Shell] or [Runner.StartShell], and empty otherwise.
+	// Script is the shell command string passed to [Runner.Shell] or
+	// [Runner.StartShell], and is empty for direct program invocations.
 	Script string
-	// Dir is the working directory, resolved against the application's
-	// base path.
+	// Dir is the working directory resolved against the application's base
+	// path.
 	Dir string
-	// Timeout is how long the process may run. Zero means no limit.
+	// Timeout is the maximum total run duration, or 0 for no limit.
 	Timeout time.Duration
-	// IdleTimeout is how long the process may go without writing output.
-	// Zero means no limit.
+	// IdleTimeout is the maximum duration without output, or 0 for no limit.
 	IdleTimeout time.Duration
-	// Env holds the variables set with [Runner.Env], not inherited ones.
+	// Env holds environment variables explicitly set with [Runner.Env],
+	// excluding inherited variables.
 	Env map[string]string
-	// UnsetEnv are the inherited variables removed with [Runner.UnsetEnv].
+	// UnsetEnv lists inherited environment variables removed with
+	// [Runner.UnsetEnv].
 	UnsetEnv []string
 	// InheritEnv reports whether the process inherits the application's
 	// environment.
 	InheritEnv bool
-	// Input is what the process receives on standard input.
+	// Input is the text written to the process's standard input.
 	Input string
 }
 
-// String returns the command line: the program and its arguments quoted
-// for a shell, such as ls -la 'my files', or a shell command's script as
-// written. Fake patterns and assertions match against it.
+// String formats the command line as a shell-quoted program and arguments (for
+// example, "ls -la 'my files'"), or returns Script verbatim for shell commands.
+// Fake matchers and test assertions compare against this string.
 func (c *Command) String() string {
 	if c.Script != "" {
 		return c.Script

@@ -8,24 +8,26 @@ import (
 	"strings"
 )
 
-// An Event is one server-sent event.
+// Event represents a single server-sent event decoded by [Events].
 type Event struct {
-	// Name is the event's name, from its event field, or "".
+	// Name is the event type from the "event:" field, or empty if omitted.
 	Name string
-	// Data is the event's data, from its data fields, joined by line
-	// breaks.
+	// Data holds the payload assembled from one or more "data:" fields joined
+	// by newlines.
 	Data string
-	// ID is the last event ID the server sent, from an id field, or "".
+	// ID is the most recent event identifier from an "id:" field, or empty if
+	// none was sent.
 	ID string
 }
 
-// JSON decodes the event's data as JSON into dst.
+// JSON unmarshals the event's Data payload as JSON into dst, returning any
+// decoding error.
 func (e Event) JSON(dst any) error {
 	return json.Unmarshal([]byte(e.Data), dst)
 }
 
-// Events returns the server-sent events in body, each once it's complete,
-// such as from a streamed response:
+// Events returns an iterator that yields each complete server-sent [Event] from
+// body, such as from a [Client.Stream] response:
 //
 //	res, err := httpclient.Token(key).JSON(payload).EnsureSuccessful().Stream(ctx, http.MethodPost, "https://api.openai.com/v1/chat/completions")
 //	if err != nil {
@@ -43,8 +45,8 @@ func (e Event) JSON(dst any) error {
 //		// ...
 //	}
 //
-// It skips comments, and an event the body ends before finishing. It
-// yields an error once, when the body fails.
+// Events ignores SSE comments and any incomplete event at EOF. If reading body
+// fails, Events yields the error once and stops.
 func Events(body io.Reader) iter.Seq2[Event, error] {
 	return func(yield func(Event, error) bool) {
 		lines := bufio.NewScanner(body)

@@ -2,22 +2,21 @@ package middleware
 
 import "go.laravel.com/web"
 
-// SecurityHeaders adds two security headers to every response:
+// SecurityHeaders attaches two default security headers to every response:
 //
-//   - X-Frame-Options: SAMEORIGIN, so only the application's own pages may
-//     show its pages in a frame, which stops another site from hiding them
-//     inside its own to trick visitors into clicking.
-//   - X-Content-Type-Options: nosniff, so browsers use the Content-Type the
-//     response sends instead of guessing one, which stops an uploaded file
-//     from running as a script.
+//   - X-Frame-Options: SAMEORIGIN prevents other origins from embedding your
+//     pages in an iframe to guard against clickjacking.
+//   - X-Content-Type-Options: nosniff instructs browsers to honor the declared
+//     Content-Type instead of MIME-sniffing uploaded content as scripts.
 //
-// It runs as global middleware, so error pages and files from the public
-// directory carry the headers too. A header that the response already has
-// keeps its value.
+// SecurityHeaders runs as global middleware so error pages and static files
+// receive these headers as well. If the response already sets either header,
+// SecurityHeaders preserves the existing value.
 //
-// Global middleware runs before routing, so a route can't skip it. To let
-// other sites frame one page, such as an embeddable widget, move
-// SecurityHeaders into the web group and exclude it from that route:
+// Because global middleware runs before routing, individual routes cannot
+// exclude it. To allow another site to frame a specific page, such as an
+// embeddable widget, move SecurityHeaders into the web middleware group and
+// exclude it on that route:
 //
 //	m.Remove(middleware.SecurityHeaders{})
 //	m.Web.Prepend(middleware.SecurityHeaders{})
@@ -25,6 +24,8 @@ import "go.laravel.com/web"
 //	route.Get("/widget", widget.Show).Without(middleware.SecurityHeaders{})
 type SecurityHeaders struct{}
 
+// Handle runs next and sets X-Frame-Options and X-Content-Type-Options on the
+// response when those headers are not already present.
 func (SecurityHeaders) Handle(r *web.Request, next web.Next) *web.Response {
 	res := next(r)
 	for key, value := range map[string]string{"X-Frame-Options": "SAMEORIGIN", "X-Content-Type-Options": "nosniff"} {

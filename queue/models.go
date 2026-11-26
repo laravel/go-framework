@@ -12,19 +12,22 @@ import (
 	"go.laravel.com/model"
 )
 
-// A MissingModelsError is a job whose models' rows are gone by the time it
-// runs. The worker deletes the job, or skips the callback, without running
-// it. With the FailWhenMissingModels option, the job fails for good with
-// this error instead, since a retry can't bring the rows back, without
-// running its Failed method, and a callback logs it.
+// MissingModelsError reports that one or more database rows referenced by a
+// job's queue:"model" fields no longer exist when the worker reloads them.
+// By default, the worker deletes the job (or skips the callback) without
+// running it. When [Options.FailWhenMissingModels] is true, the worker fails
+// the job permanently with this error without retrying or calling Failed, and
+// a callback logs the error.
 type MissingModelsError struct {
+	// Job is the registered name of the job or callback.
 	Job string
-	// Model is the model's type, such as models.User.
+	// Model is the Go type name of the missing model, such as "models.User".
 	Model string
-	// Keys are the IDs that no row has, in the order the job holds them.
+	// Keys holds the missing primary key values in field order.
 	Keys []any
 }
 
+// Error returns a message listing the job, model type, and missing keys.
 func (e *MissingModelsError) Error() string {
 	keys := make([]string, len(e.Keys))
 	for i, key := range e.Keys {

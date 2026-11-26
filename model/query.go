@@ -11,21 +11,20 @@ import (
 	"go.laravel.com/db"
 )
 
-// A Builder is a query whose rows are models of type T. It has the clauses
-// of a [db.Query], and like one, each method returns a new builder, so a
-// builder can be kept and run more than once.
+// Builder constructs and executes queries that return models of type T. Like
+// [db.Query], every clause method returns a new Builder without mutating the
+// receiver, so a query can be stored and reused safely.
 //
-// The columns a clause names are checked against T's fields, and a column T
-// doesn't have panics with the columns it does have. After a join, name the
-// other table's columns with the table, as in users.name: a column without
-// one is T's.
+// Column names passed to clauses are validated against T's struct fields; an
+// unknown column panics with the list of valid columns. After a join, qualify
+// columns from other tables with their table name (such as "users.name");
+// unqualified names are checked against T.
 //
-// A model query reads every column of T's table. To read some columns, as
-// a subquery does, use [Builder.Select]. To group rows, start a query with
-// [db.Table] instead.
-//
-// The query runs on the connection of the ctx that runs it, as db.From
-// finds it, so it joins the transaction that ctx is in.
+// Queries run on the database connection carried by ctx, joining any active
+// transaction. Call [Builder.On] to target a specific connection instead.
+// Model queries select all columns of T's table by default; use
+// [Builder.Select] to project columns for a subquery, or start with [db.Table]
+// for grouped aggregates.
 type Builder[T any] struct {
 	schema *schema
 	// conn is the connection from On, or nil for the connection of the
@@ -38,9 +37,12 @@ type Builder[T any] struct {
 	unioned bool
 }
 
-// Query starts a query on T's table:
+// Query starts a new [Builder] for model type T:
 //
 //	posts, err := model.Query[Post]().Where("votes", ">", 100).Get(ctx)
+//
+// Query panics if T is not a struct with an ID field, or if T is a join-row
+// wrapper type (read those through [Related] or [Builder.With] instead).
 func Query[T any]() *Builder[T] {
 	b := query[T]()
 	if b.schema.join != nil {
@@ -57,9 +59,8 @@ func query[T any]() *Builder[T] {
 	return &Builder[T]{schema: s, query: db.Table(s.table).Select(s.table + ".*")}
 }
 
-// On returns a copy of the builder that runs on conn, and loads
-// relationships from it, rather than from the connection of the ctx that
-// runs it, for code that holds a *db.DB, such as one from db.Open.
+// On returns a copy of the builder that runs its query and loads eager
+// relationships on conn instead of the connection carried by ctx.
 func (b *Builder[T]) On(conn *db.DB) *Builder[T] {
 	c := *b
 	c.conn = conn
@@ -84,10 +85,10 @@ func (b *Builder[T]) with(q *db.Query) *Builder[T] {
 	return &c
 }
 
-// Where adds a condition, such as Where("votes", ">", 100), as
-// [db.Query.Where] does. A field tagged db:",embed" compares every column
-// it spans, so Where("total", "=", price) matches both total_amount and
-// total_currency.
+// Where adds a WHERE condition, such as Where("votes", ">", 100), as
+// [db.Query.Where] does. For a field tagged db:",embed", Where compares every
+// column the embedded struct spans with "=" (for example, Where("total", "=",
+// price) matches both total_amount and total_currency).
 func (b *Builder[T]) Where(column, operator string, value any) *Builder[T] {
 	if e, ok := b.schema.embedded(column); ok {
 		return b.with(b.query.WhereGroup(e.equals(b.schema, operator, value)))
@@ -96,7 +97,7 @@ func (b *Builder[T]) Where(column, operator string, value any) *Builder[T] {
 	return b.with(b.query.Where(b.schema.column(column), operator, value))
 }
 
-// OrWhere adds a condition joined to the ones before it with or.
+// OrWhere adds a WHERE condition joined to preceding conditions with OR.
 func (b *Builder[T]) OrWhere(column, operator string, value any) *Builder[T] {
 	if e, ok := b.schema.embedded(column); ok {
 		return b.with(b.query.OrWhereGroup(e.equals(b.schema, operator, value)))
@@ -105,14 +106,14 @@ func (b *Builder[T]) OrWhere(column, operator string, value any) *Builder[T] {
 	return b.with(b.query.OrWhere(b.schema.column(column), operator, value))
 }
 
-// WhereGroup adds conditions in parentheses, joined to the ones before with
-// and.
+// WhereGroup wraps the conditions built by group in parentheses and joins them
+// with AND.
 func (b *Builder[T]) WhereGroup(group func(*Builder[T]) *Builder[T]) *Builder[T] {
 	return b.with(b.query.WhereGroup(b.inner(group)))
 }
 
-// OrWhereGroup adds conditions in parentheses, joined to the ones before
-// with or.
+// OrWhereGroup wraps the conditions built by group in parentheses and joins
+// them with OR.
 func (b *Builder[T]) OrWhereGroup(group func(*Builder[T]) *Builder[T]) *Builder[T] {
 	return b.with(b.query.OrWhereGroup(b.inner(group)))
 }
@@ -123,97 +124,97 @@ func (b *Builder[T]) inner(group func(*Builder[T]) *Builder[T]) func(*db.Query) 
 	}
 }
 
-// WhereIn adds a condition that the column's value is in values, a slice
-// or a subquery. An empty slice matches no models.
+// WhereIn constrains column to match any element of values (a slice or a
+// [*db.Query] subquery). An empty slice matches no rows.
 func (b *Builder[T]) WhereIn(column string, values any) *Builder[T] {
 	return b.with(b.query.WhereIn(b.schema.column(column), values))
 }
 
-// WhereNotIn adds a condition that the column's value isn't in values.
+// WhereNotIn constrains column to exclude all elements of values (a slice or a
+// [*db.Query] subquery).
 func (b *Builder[T]) WhereNotIn(column string, values any) *Builder[T] {
 	return b.with(b.query.WhereNotIn(b.schema.column(column), values))
 }
 
-// WhereNull adds a condition that the column is null.
+// WhereNull constrains column to NULL values.
 func (b *Builder[T]) WhereNull(column string) *Builder[T] {
 	return b.with(b.query.WhereNull(b.schema.column(column)))
 }
 
-// WhereNotNull adds a condition that the column isn't null.
+// WhereNotNull constrains column to non-NULL values.
 func (b *Builder[T]) WhereNotNull(column string) *Builder[T] {
 	return b.with(b.query.WhereNotNull(b.schema.column(column)))
 }
 
-// WhereBetween adds a condition that the column is from low to high,
-// inclusive.
+// WhereBetween constrains column to values in the inclusive range [low, high].
 func (b *Builder[T]) WhereBetween(column string, low, high any) *Builder[T] {
 	return b.with(b.query.WhereBetween(b.schema.column(column), low, high))
 }
 
-// WhereColumn compares two columns, such as WhereColumn("updated_at", ">",
-// "created_at").
+// WhereColumn compares two columns directly, such as
+// WhereColumn("updated_at", ">", "created_at").
 func (b *Builder[T]) WhereColumn(first, operator, second string) *Builder[T] {
 	return b.with(b.query.WhereColumn(b.schema.column(first), operator, b.schema.column(second)))
 }
 
-// WhereDate adds a condition on the date part of a date and time column,
-// such as WhereDate("created_at", "=", "2026-10-31"), as
-// [db.Query.WhereDate] does.
+// WhereDate compares the date portion of a date or timestamp column, such as
+// WhereDate("created_at", "=", "2026-10-31"), as described by
+// [db.Query.WhereDate].
 func (b *Builder[T]) WhereDate(column, operator string, value any) *Builder[T] {
 	return b.with(b.query.WhereDate(b.schema.column(column), operator, value))
 }
 
-// WhereTime adds a condition on the time of day of a date and time column,
+// WhereTime compares the time-of-day portion of a date or timestamp column,
 // such as WhereTime("created_at", ">=", "17:00:00").
 func (b *Builder[T]) WhereTime(column, operator string, value any) *Builder[T] {
 	return b.with(b.query.WhereTime(b.schema.column(column), operator, value))
 }
 
-// WhereYear adds a condition on the year of a date column.
+// WhereYear compares the year of a date or timestamp column.
 func (b *Builder[T]) WhereYear(column, operator string, year int) *Builder[T] {
 	return b.with(b.query.WhereYear(b.schema.column(column), operator, year))
 }
 
-// WhereMonth adds a condition on the month of a date column, from 1 for
-// January to 12.
+// WhereMonth compares the month of a date or timestamp column (1 for January
+// through 12 for December).
 func (b *Builder[T]) WhereMonth(column, operator string, month int) *Builder[T] {
 	return b.with(b.query.WhereMonth(b.schema.column(column), operator, month))
 }
 
-// WhereDay adds a condition on the day of the month of a date column.
+// WhereDay compares the day of the month (1 through 31) of a date or timestamp
+// column.
 func (b *Builder[T]) WhereDay(column, operator string, day int) *Builder[T] {
 	return b.with(b.query.WhereDay(b.schema.column(column), operator, day))
 }
 
-// WhereJSONContains adds a condition that the JSON document in column, or
-// at its path, contains value, as [db.Query.WhereJSONContains] does:
+// WhereJSONContains constrains a JSON column or path to documents that contain
+// value, as described by [db.Query.WhereJSONContains]:
 //
 //	model.Query[User]().WhereJSONContains("options->languages", "en")
 func (b *Builder[T]) WhereJSONContains(column string, value any) *Builder[T] {
 	return b.with(b.query.WhereJSONContains(b.schema.column(column), value))
 }
 
-// WhereJSONDoesntContain adds a condition that the JSON document in column,
-// or at its path, doesn't contain value.
+// WhereJSONDoesntContain constrains a JSON column or path to documents that do
+// not contain value.
 func (b *Builder[T]) WhereJSONDoesntContain(column string, value any) *Builder[T] {
 	return b.with(b.query.WhereJSONDoesntContain(b.schema.column(column), value))
 }
 
-// WhereJSONLength adds a condition on the length of the JSON array in
-// column, or at its path, such as WhereJSONLength("options->languages", ">",
-// 1).
+// WhereJSONLength constrains the length of the JSON array at column or path,
+// such as WhereJSONLength("options->languages", ">", 1).
 func (b *Builder[T]) WhereJSONLength(column, operator string, length int) *Builder[T] {
 	return b.with(b.query.WhereJSONLength(b.schema.column(column), operator, length))
 }
 
-// WhereFullText adds a condition that the search's columns match its terms,
-// as [db.Query.WhereFullText] does.
+// WhereFullText filters models using full-text search across search.Columns,
+// as described by [db.Query.WhereFullText].
 func (b *Builder[T]) WhereFullText(search db.FullText) *Builder[T] {
 	return b.with(b.query.WhereFullText(b.schema.search(search)))
 }
 
-// OrderByRelevance sorts the models by how well they match the search,
-// best first.
+// OrderByRelevance sorts matching models by full-text search relevance, best
+// match first.
 func (b *Builder[T]) OrderByRelevance(search db.FullText) *Builder[T] {
 	return b.with(b.query.OrderByRelevance(b.schema.search(search)))
 }
@@ -230,49 +231,50 @@ func (s *schema) search(search db.FullText) db.FullText {
 	return search
 }
 
-// WhereVectorSimilarTo keeps the models whose vector column has a cosine
-// similarity of at least minSimilarity to the embedding, most similar
-// first, as [db.Query.WhereVectorSimilarTo] does.
+// WhereVectorSimilarTo filters models whose vector column has a cosine
+// similarity of at least minSimilarity to embedding and orders them most
+// similar first, as described by [db.Query.WhereVectorSimilarTo].
 func (b *Builder[T]) WhereVectorSimilarTo(column string, embedding db.Vector, minSimilarity float64) *Builder[T] {
 	return b.with(b.query.WhereVectorSimilarTo(b.schema.column(column), embedding, minSimilarity))
 }
 
-// OrderByVectorDistance sorts the models by the cosine distance between
-// their vector column and the embedding, nearest first.
+// OrderByVectorDistance sorts models by cosine distance from embedding,
+// nearest first.
 func (b *Builder[T]) OrderByVectorDistance(column string, embedding db.Vector) *Builder[T] {
 	return b.with(b.query.OrderByVectorDistance(b.schema.column(column), embedding))
 }
 
-// WhereRaw adds a raw condition, joined with and. Its columns aren't
-// checked.
+// WhereRaw adds a raw SQL WHERE condition joined with AND. Column names inside
+// sql are not checked against T.
 func (b *Builder[T]) WhereRaw(sql string, args ...any) *Builder[T] {
 	return b.with(b.query.WhereRaw(sql, args...))
 }
 
-// OrWhereRaw adds a raw condition, joined with or.
+// OrWhereRaw adds a raw SQL WHERE condition joined with OR. Column names
+// inside sql are not checked against T.
 func (b *Builder[T]) OrWhereRaw(sql string, args ...any) *Builder[T] {
 	return b.with(b.query.OrWhereRaw(sql, args...))
 }
 
-// Join adds an inner join, such as Join("users", "users.id", "=",
-// "user_id"), to filter the models by another table's rows.
+// Join adds an INNER JOIN to table, such as
+// Join("users", "users.id", "=", "user_id").
 func (b *Builder[T]) Join(table, first, operator, second string) *Builder[T] {
 	return b.with(b.query.Join(table, b.schema.column(first), operator, b.schema.column(second)))
 }
 
-// LeftJoin adds a left join.
+// LeftJoin adds a LEFT JOIN to table.
 func (b *Builder[T]) LeftJoin(table, first, operator, second string) *Builder[T] {
 	return b.with(b.query.LeftJoin(table, b.schema.column(first), operator, b.schema.column(second)))
 }
 
-// Distinct reads each model once, for a query whose joins match a model
-// more than once.
+// Distinct returns each matching model at most once, which is useful when a
+// join matches the same model row multiple times.
 func (b *Builder[T]) Distinct() *Builder[T] {
 	return b.with(b.query.Distinct())
 }
 
-// GroupBy groups the rows by the columns, for a HavingRaw condition on
-// each model's joined rows:
+// GroupBy groups rows by columns, typically paired with [Builder.Having] or
+// [Builder.HavingRaw] when filtering on joined rows:
 //
 //	model.Query[Post]().
 //		Join("comments", "comments.post_id", "=", "id").
@@ -287,20 +289,20 @@ func (b *Builder[T]) GroupBy(columns ...string) *Builder[T] {
 	return b.with(b.query.GroupBy(checked...))
 }
 
-// HavingRaw adds a raw condition on the groups. Its columns aren't
-// checked.
+// HavingRaw adds a raw SQL HAVING condition on grouped rows. Column names
+// inside sql are not checked against T.
 func (b *Builder[T]) HavingRaw(sql string, args ...any) *Builder[T] {
 	return b.with(b.query.HavingRaw(sql, args...))
 }
 
-// Union adds the models of another query that this one doesn't already
-// have, as [db.Query.Union] does. The query's order, limit, and offset
-// apply to all the models, so add the order after Union:
+// Union combines this query with other and removes duplicate rows, as
+// described by [db.Query.Union]. Ordering, limit, and offset apply to the
+// combined result, so chain them after Union:
 //
 //	model.Query[Post]().Where("votes", ">", 100).Union(model.Query[Post]().Where("featured", "=", true)).Latest("id")
 //
-// A union compares whole rows, which PostgreSQL can't do for json columns,
-// so give such a model jsonb columns.
+// Because UNION compares full rows, PostgreSQL requires jsonb rather than json
+// columns on models used with Union.
 func (b *Builder[T]) Union(other *Builder[T]) *Builder[T] {
 	c := b.with(b.query.Union(other.query))
 	c.unioned = true
@@ -308,7 +310,7 @@ func (b *Builder[T]) Union(other *Builder[T]) *Builder[T] {
 	return c
 }
 
-// UnionAll adds the models of another query, keeping the ones both have.
+// UnionAll combines this query with other while keeping duplicate rows.
 func (b *Builder[T]) UnionAll(other *Builder[T]) *Builder[T] {
 	c := b.with(b.query.UnionAll(other.query))
 	c.unioned = true
@@ -316,20 +318,19 @@ func (b *Builder[T]) UnionAll(other *Builder[T]) *Builder[T] {
 	return c
 }
 
-// OrderBy sorts the models by the column, smallest first. Each later
-// OrderBy sorts the models the earlier ones leave tied.
+// OrderBy sorts models by column in ascending order. Additional OrderBy calls
+// break ties in earlier sort columns.
 func (b *Builder[T]) OrderBy(column string) *Builder[T] {
 	return b.with(b.query.OrderBy(b.orderColumn(column)))
 }
 
-// OrderByDesc sorts the models by the column, largest first.
+// OrderByDesc sorts models by column in descending order.
 func (b *Builder[T]) OrderByDesc(column string) *Builder[T] {
 	return b.with(b.query.OrderByDesc(b.orderColumn(column)))
 }
 
-// OrderBySub sorts the models by a subquery's value, which reads one
-// column of one row, smallest first, such as each user's most recent
-// login:
+// OrderBySub sorts models in ascending order by a scalar subquery returning
+// one column of one row, such as each user's most recent login:
 //
 //	lastLogin := db.Table("logins").SelectRaw("max(created_at)").WhereColumn("logins.user_id", "=", "users.id")
 //	users, err := model.Query[User]().OrderBySub(lastLogin).Get(ctx)
@@ -337,7 +338,7 @@ func (b *Builder[T]) OrderBySub(sub *db.Query) *Builder[T] {
 	return b.with(b.query.OrderBySub(sub))
 }
 
-// OrderBySubDesc sorts the models by a subquery's value, largest first.
+// OrderBySubDesc sorts models in descending order by a scalar subquery.
 func (b *Builder[T]) OrderBySubDesc(sub *db.Query) *Builder[T] {
 	return b.with(b.query.OrderBySubDesc(sub))
 }
@@ -354,67 +355,66 @@ func (b *Builder[T]) orderColumn(column string) string {
 	return strings.TrimPrefix(qualified, b.schema.table+".")
 }
 
-// OrderByRaw sorts the models by raw SQL.
+// OrderByRaw sorts models by a raw SQL ORDER BY expression.
 func (b *Builder[T]) OrderByRaw(sql string, args ...any) *Builder[T] {
 	return b.with(b.query.OrderByRaw(sql, args...))
 }
 
-// Latest sorts the models by the column, newest first.
+// Latest sorts models by column in descending order (newest first).
 func (b *Builder[T]) Latest(column string) *Builder[T] {
 	return b.OrderByDesc(column)
 }
 
-// Oldest sorts the models by the column, oldest first.
+// Oldest sorts models by column in ascending order (oldest first).
 func (b *Builder[T]) Oldest(column string) *Builder[T] {
 	return b.OrderBy(column)
 }
 
-// Limit reads at most n models.
+// Limit restricts the query to at most n models.
 func (b *Builder[T]) Limit(n int) *Builder[T] {
 	return b.with(b.query.Limit(n))
 }
 
-// Offset skips the first n models.
+// Offset skips the first n matching models.
 func (b *Builder[T]) Offset(n int) *Builder[T] {
 	return b.with(b.query.Offset(n))
 }
 
-// LimitPer applies Limit and Offset to each group of models with the same
-// value in column, as [db.Query.LimitPer] does, so this reads each user's
-// three newest posts:
+// LimitPer applies [Builder.Limit] and [Builder.Offset] independently within
+// each partition of column, as described by [db.Query.LimitPer]. For example,
+// this fetches each user's three newest posts:
 //
 //	model.Query[Post]().WhereIn("user_id", ids).Latest("id").Limit(3).LimitPer("user_id")
 func (b *Builder[T]) LimitPer(column string) *Builder[T] {
 	return b.with(b.query.LimitPer(b.schema.column(column)))
 }
 
-// LockForUpdate locks the rows it reads until the transaction ends, as
-// [db.Query.LockForUpdate] does.
+// LockForUpdate acquires an exclusive row lock (FOR UPDATE) on selected rows
+// until the current transaction ends, as described by [db.Query.LockForUpdate].
 func (b *Builder[T]) LockForUpdate() *Builder[T] {
 	return b.with(b.query.LockForUpdate())
 }
 
-// SharedLock stops other transactions from changing the rows it reads
-// until the transaction ends.
+// SharedLock acquires a shared row lock on selected rows until the current
+// transaction ends, preventing concurrent updates.
 func (b *Builder[T]) SharedLock() *Builder[T] {
 	return b.with(b.query.SharedLock())
 }
 
-// SkipLocked leaves out the rows that another transaction has locked, as
-// [db.Query.SkipLocked] does, so several workers can each claim a
-// different model.
+// SkipLocked skips rows already locked by another transaction (SKIP LOCKED),
+// allowing concurrent workers to claim distinct models.
 func (b *Builder[T]) SkipLocked() *Builder[T] {
 	return b.with(b.query.SkipLocked())
 }
 
-// NoWait fails the query at once when another transaction has locked a row
-// it reads, as [db.Query.NoWait] does.
+// NoWait causes the query to fail immediately if another transaction already
+// holds a lock on a matching row (NOWAIT).
 func (b *Builder[T]) NoWait() *Builder[T] {
 	return b.with(b.query.NoWait())
 }
 
-// When applies fn when condition is true, for a clause that depends on
-// input.
+// When applies fn to the builder if condition is true, and returns b unchanged
+// otherwise. Use it for conditional filters based on user input.
 func (b *Builder[T]) When(condition bool, fn func(*Builder[T]) *Builder[T]) *Builder[T] {
 	if !condition {
 		return b
@@ -423,17 +423,15 @@ func (b *Builder[T]) When(condition bool, fn func(*Builder[T]) *Builder[T]) *Bui
 	return fn(b)
 }
 
-// Scope applies a function that adds clauses, such as one that keeps the
-// popular posts:
+// Scope applies a reusable query function to the builder and wraps any WHERE
+// conditions it adds in parentheses so an OrWhere inside the scope cannot
+// widen outer conditions:
 //
 //	func Popular(q *model.Builder[Post]) *model.Builder[Post] {
 //		return q.Where("votes", ">", 100).WhereNotNull("published_at")
 //	}
 //
 //	posts, err := model.Query[Post]().Scope(Popular).Get(ctx)
-//
-// The conditions the scope adds are in parentheses, so an OrWhere among
-// them can't match models that the conditions around them leave out.
 func (b *Builder[T]) Scope(scope func(*Builder[T]) *Builder[T]) *Builder[T] {
 	var scoped *Builder[T]
 	q := b.query.Scoped(func(q *db.Query) *db.Query {
@@ -444,14 +442,13 @@ func (b *Builder[T]) Scope(scope func(*Builder[T]) *Builder[T]) *Builder[T] {
 	return scoped.with(q)
 }
 
-// Select returns the query of the matching models' columns, which reads
-// the columns rather than the models, for a [db.Query] or another model
-// query to use as a subquery:
+// Select converts the builder into a [*db.Query] projecting only columns,
+// suitable for use as a subquery in another query:
 //
 //	banned := model.Query[User]().Where("banned", "=", true).Select("id")
 //	posts, err := model.Query[Post]().WhereIn("user_id", banned).Get(ctx)
 //
-// The columns are checked against T's fields, as a clause's are.
+// Column names are validated against T's struct fields.
 func (b *Builder[T]) Select(columns ...string) *db.Query {
 	qualified := make([]string, len(columns))
 	for i, column := range columns {
@@ -470,14 +467,15 @@ func (b *Builder[T]) Select(columns ...string) *db.Query {
 	return db.TableSub(b.query, "laravel_union").Select(qualified...)
 }
 
-// ToSQL returns the select statement the query runs with ctx, and its
-// values.
+// ToSQL returns the generated SQL SELECT statement and its bound arguments for
+// the connection carried by ctx.
 func (b *Builder[T]) ToSQL(ctx context.Context) (string, []any, error) {
 	return b.query.ToSQL(b.context(ctx))
 }
 
-// Get returns every matching model, with the relationships that With
-// loads. No match is an empty slice, which encodes to JSON as [].
+// Get executes the query and returns all matching models along with any
+// relationships requested via [Builder.With]. When no rows match, Get returns
+// an empty non-nil slice so JSON encoding produces [].
 func (b *Builder[T]) Get(ctx context.Context) ([]T, error) {
 	ctx = b.context(ctx)
 	models, err := b.get(ctx, b.query)
@@ -507,16 +505,16 @@ func (b *Builder[T]) get(ctx context.Context, q *db.Query) ([]T, error) {
 	return models, nil
 }
 
-// First returns the first matching model. No match is a [*db.NotFoundError],
-// which responds with a 404.
+// First executes the query and returns the first matching model. If no row
+// matches, First returns [*db.NotFoundError], which maps to HTTP 404.
 func (b *Builder[T]) First(ctx context.Context) (T, error) {
 	return b.one(ctx, 1)
 }
 
-// Find returns the model whose ID is key. A string key is parsed to the ID
-// field's type, so a route parameter works as it is, and one that doesn't
-// parse, such as hello for an int64 ID, finds nothing. A key of another
-// type, such as an int64 you already have, is used as it is.
+// Find returns the model whose primary key equals key. String keys are parsed
+// into the ID field's Go type (so route parameters work directly), and
+// unparseable strings return [*db.NotFoundError]. Non-string keys are bound
+// directly.
 func (b *Builder[T]) Find(ctx context.Context, key any) (T, error) {
 	id := key
 	if text, ok := key.(string); ok {
@@ -531,8 +529,8 @@ func (b *Builder[T]) Find(ctx context.Context, key any) (T, error) {
 	return b.Where(b.schema.key.Column, "=", id).First(ctx)
 }
 
-// Sole returns the only matching model. No match is a [*db.NotFoundError],
-// and more than one is a [*db.MultipleRowsError].
+// Sole returns the single matching model. It returns [*db.NotFoundError] if no
+// row matches, or [*db.MultipleRowsError] if more than one row matches.
 func (b *Builder[T]) Sole(ctx context.Context) (T, error) {
 	return b.one(ctx, 2)
 }
@@ -557,70 +555,75 @@ func (b *Builder[T]) one(ctx context.Context, limit int) (T, error) {
 	return m, b.load(ctx, []reflect.Value{reflect.ValueOf(&m).Elem()})
 }
 
-// Count returns how many models match.
+// Count returns the number of matching models.
 func (b *Builder[T]) Count(ctx context.Context) (int, error) {
 	return b.query.Count(b.context(ctx))
 }
 
-// Exists reports whether any model matches.
+// Exists reports whether at least one model matches the query.
 func (b *Builder[T]) Exists(ctx context.Context) (bool, error) {
 	return b.query.Exists(b.context(ctx))
 }
 
-// CountDistinct returns how many different values the column holds in the
-// matching models, leaving out null.
+// CountDistinct returns the number of distinct non-NULL values in column
+// across matching models.
 func (b *Builder[T]) CountDistinct(ctx context.Context, column string) (int, error) {
 	return b.query.CountDistinct(b.context(ctx), b.schema.column(column))
 }
 
-// Sum returns the sum of the column over the matching models, as V, which
-// is 0 when none match:
+// Sum returns the sum of column across matching models as V, returning 0 when
+// no rows match:
 //
 //	votes, err := model.Query[Post]().Where("user_id", "=", user.ID).Sum[int64](ctx, "votes")
 func (b *Builder[T]) Sum[V any](ctx context.Context, column string) (V, error) {
 	return b.query.Sum[V](b.context(ctx), b.schema.column(column))
 }
 
-// Avg returns the average of the column over the matching models, as V.
-// When no model may match, which averages to null, V is a pointer, such as
-// *float64, which is then nil.
+// Avg returns the average of column across matching models as V. Use a pointer
+// type such as *float64 when the query may match zero rows, in which case Avg
+// returns nil.
 func (b *Builder[T]) Avg[V any](ctx context.Context, column string) (V, error) {
 	return b.query.Avg[V](b.context(ctx), b.schema.column(column))
 }
 
-// Min returns the column's smallest value in the matching models, as V.
-// When no model may match, V is a pointer, which is then nil.
+// Min returns the smallest value of column across matching models as V. Use a
+// pointer type when the query may match zero rows, in which case Min returns
+// nil.
 func (b *Builder[T]) Min[V any](ctx context.Context, column string) (V, error) {
 	return b.query.Min[V](b.context(ctx), b.schema.column(column))
 }
 
-// Max returns the column's largest value in the matching models, as V.
-// When no model may match, V is a pointer, which is then nil.
+// Max returns the largest value of column across matching models as V. Use a
+// pointer type when the query may match zero rows, in which case Max returns
+// nil.
 func (b *Builder[T]) Max[V any](ctx context.Context, column string) (V, error) {
 	return b.query.Max[V](b.context(ctx), b.schema.column(column))
 }
 
-// Value returns one column of the first matching model, as V, without
-// reading the model. No match is a [*db.NotFoundError]:
+// Value returns a single column from the first matching model as V without
+// scanning the entire struct. If no row matches, Value returns
+// [*db.NotFoundError]:
 //
 //	title, err := model.Query[Post]().Latest("votes").Value[string](ctx, "title")
 func (b *Builder[T]) Value[V any](ctx context.Context, column string) (V, error) {
 	return b.query.Value[V](b.context(ctx), b.schema.column(column))
 }
 
-// Pluck returns one column of every matching model, as V:
+// Pluck returns a slice containing the value of column from every matching
+// model:
 //
 //	titles, err := model.Query[Post]().OrderBy("title").Pluck[string](ctx, "title")
 func (b *Builder[T]) Pluck[V any](ctx context.Context, column string) ([]V, error) {
 	return b.query.Pluck[V](b.context(ctx), b.schema.column(column))
 }
 
-// Chunk reads the matching models in pages of size, in the query's order,
-// and loads the relationships that With names into each page. Each page
-// skips the models of the pages before it, so a loop that changes or
-// deletes the models it reads, or their order, may skip some: use
-// ChunkByID for those. The models the order leaves tied are ordered by ID,
-// so each page reads the same models every time.
+// Chunk iterates over matching models in offset-paginated batches of size,
+// loading any relationships requested via [Builder.With] for each batch. Rows
+// tied in the query's ORDER BY are ordered by ID for deterministic pages.
+//
+// Because Chunk uses OFFSET, modifying or deleting matching rows during
+// iteration can skip records; use [Builder.ChunkByID] when mutating rows in
+// the loop.
 func (b *Builder[T]) Chunk(ctx context.Context, size int) iter.Seq2[[]T, error] {
 	ctx = b.context(ctx)
 	ordered := b.OrderBy(b.schema.key.Column)
@@ -640,17 +643,19 @@ func (b *Builder[T]) Chunk(ctx context.Context, size int) iter.Seq2[[]T, error] 
 	}
 }
 
-// ChunkByID reads the matching models in pages of size, ordered by ID, as
-// [db.Query.ChunkByID] does, so the loop may change or delete them.
-// Each page loads the relationships that With names.
+// ChunkByID iterates over matching models in batches of size ordered by
+// ascending primary key, as described by [db.Query.ChunkByID], loading any
+// relationships requested via [Builder.With] for each batch. Unlike
+// [Builder.Chunk], ChunkByID is safe when the loop updates or deletes the
+// matched rows.
 func (b *Builder[T]) ChunkByID(ctx context.Context, size int) iter.Seq2[[]T, error] {
 	ctx = b.context(ctx)
 
 	return b.loaded(ctx, b.query.ChunkByIDFunc(ctx, size, b.schema.key.Column, b.get))
 }
 
-// LazyByID reads the models a page at a time, as ChunkByID does, and
-// yields them one at a time.
+// LazyByID iterates over matching models one by one, fetching batches of size
+// ordered by ascending primary key like [Builder.ChunkByID].
 func (b *Builder[T]) LazyByID(ctx context.Context, size int) iter.Seq2[T, error] {
 	return oneByOne(b.ChunkByID(ctx, size))
 }
@@ -688,9 +693,10 @@ func oneByOne[T any](pages iter.Seq2[[]T, error]) iter.Seq2[T, error] {
 	}
 }
 
-// Update sets the columns of every matching row, without reading them as
-// models, and returns how many rows it changed. It sets updated_at too,
-// when T has an UpdatedAt field and values doesn't.
+// Update updates values on every matching row directly in the database without
+// loading models, running hooks, or dispatching events, and returns the number
+// of affected rows. If T has an UpdatedAt field and values does not include
+// updated_at, Update sets updated_at automatically.
 func (b *Builder[T]) Update(ctx context.Context, values db.Values) (int64, error) {
 	values, err := b.schema.encrypting(b.schema.touched(ctx, values))
 	if err != nil {
@@ -700,24 +706,26 @@ func (b *Builder[T]) Update(ctx context.Context, values db.Values) (int64, error
 	return b.query.Update(b.context(ctx), values)
 }
 
-// Increment adds by to the column of every matching row, in the database,
-// without reading them as models, and returns how many rows it changed:
+// Increment atomically adds by to column on every matching row directly in the
+// database and returns the number of affected rows:
 //
 //	model.Query[Post]().Where("user_id", "=", user.ID).Increment(ctx, "votes", 1)
 //
-// It sets updated_at too, as Update does.
+// Like [Builder.Update], Increment updates updated_at automatically when T has
+// an UpdatedAt field and does not run hooks or dispatch events.
 func (b *Builder[T]) Increment(ctx context.Context, column string, by int64) (int64, error) {
 	return b.Update(ctx, db.Values{column: adding(b.context(ctx), column, by)})
 }
 
-// Decrement subtracts by from the column of every matching row, as
-// Increment adds to it.
+// Decrement atomically subtracts by from column on every matching row directly
+// in the database and returns the number of affected rows.
 func (b *Builder[T]) Decrement(ctx context.Context, column string, by int64) (int64, error) {
 	return b.Update(ctx, db.Values{column: adding(b.context(ctx), column, -by)})
 }
 
-// Delete deletes every matching row, without reading them as models, and
-// returns how many it deleted.
+// Delete removes every matching row directly in the database without loading
+// models, running hooks, or dispatching events, and returns the number of
+// deleted rows.
 func (b *Builder[T]) Delete(ctx context.Context) (int64, error) {
 	return b.query.Delete(b.context(ctx))
 }

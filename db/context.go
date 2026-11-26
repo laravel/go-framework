@@ -19,15 +19,15 @@ type application interface {
 	Connection(name string) *DB
 }
 
-// From returns the connection that ctx's queries run on: the transaction
-// ctx is in, the connection that [Connection] chose, or the application's
-// database. It's for code that needs the *DB itself, such as a library
-// that takes database/sql's methods, or the schema builder:
+// From returns the [*DB] that ctx's queries run on: the active transaction,
+// the named connection selected with [Connection], or the application's default
+// database. Use From when passing a connection to a library that expects
+// [database/sql] methods or calling [DB.Schema] directly:
 //
 //	post, err := queries.New(db.From(ctx)).FindPost(ctx, id)
 //
-// It panics when ctx carries neither the application nor a connection,
-// such as context.Background().
+// From panics if ctx carries neither an application nor a database connection,
+// such as [context.Background].
 func From(ctx context.Context) *DB {
 	return connection(ctx, "db.From")
 }
@@ -49,30 +49,30 @@ func inside(ctx context.Context) *DB {
 	return conn
 }
 
-// InTransaction reports whether ctx's queries run in a transaction, as
-// they do inside [Transaction].
+// InTransaction reports whether ctx currently runs inside an active
+// transaction, such as inside a [Transaction] callback.
 func InTransaction(ctx context.Context) bool {
 	conn := inside(ctx)
 
 	return conn != nil && conn.InTransaction()
 }
 
-// Context returns a copy of ctx whose queries run on d, for code that holds
-// a *DB, such as one from [Open], rather than an application's context:
+// Context returns a copy of ctx bound to d so top-level helpers and models run
+// their queries against d. Use Context when working with a standalone [*DB]
+// from [Open] outside an application context:
 //
 //	ctx = conn.Context(ctx)
 //	user, err := model.Find[User](ctx, 42)
 //
-// [Transaction] gives its function a context like this for the
-// transaction.
+// [Transaction] binds its callback's context to the transaction using Context.
 func (d *DB) Context(ctx context.Context) context.Context {
 	return context.WithValue(ctx, connectionKey{}, d)
 }
 
-// Within returns the transaction that ctx is in, when it began on d, and
-// otherwise d. A store that holds a connection, such as a cache's, runs
-// its queries on Within(ctx), so its writes commit and roll back with its
-// caller's transaction, rather than wait for the transaction's locks:
+// Within returns the active transaction carried by ctx if that transaction
+// started on d, or d otherwise. Stores that hold a [*DB] (such as a database
+// cache) call Within so their writes commit and roll back with the caller's
+// transaction instead of blocking on its locks:
 //
 //	err := db.Table("cache").On(s.conn.Within(ctx)).Insert(ctx, values)
 func (d *DB) Within(ctx context.Context) *DB {
@@ -91,22 +91,22 @@ func (d *DB) Within(ctx context.Context) *DB {
 	return conn
 }
 
-// Connection returns a copy of ctx whose queries run on the application's
-// database connection named name, one of the connections in
-// config.Database.Connections:
+// Connection returns a copy of ctx bound to the named database connection
+// configured in config.Database.Connections:
 //
 //	reporting := db.Connection(r, "reporting")
 //	err := db.Table("sales").GroupBy("region").Get(reporting, &totals)
 //
-// Models, [Transaction], and [From] use it the same way. It panics when the
-// application has no connection named name.
+// Models, [Transaction], and [From] all respect the selected connection.
+// Connection panics if ctx carries no application or if no connection with that
+// name is configured.
 func Connection(ctx context.Context, name string) context.Context {
 	return scope.Get[application](ctx, "db.Connection").Connection(name).Context(ctx)
 }
 
-// Outside returns a copy of ctx whose queries run outside the transaction
-// ctx is in, on the connection the transaction began on, for a write that
-// must stay when the transaction rolls back, such as an audit log:
+// Outside returns a copy of ctx bound to the underlying connection pool outside
+// any active transaction. Use Outside for writes that must persist even when
+// the enclosing transaction rolls back, such as an audit log:
 //
 //	err := db.Transaction(r, func(ctx context.Context) error {
 //		if err := model.Create(db.Outside(ctx), &models.Attempt{UserID: user.ID}); err != nil {
@@ -115,14 +115,14 @@ func Connection(ctx context.Context, name string) context.Context {
 //		// ...
 //	})
 //
-// SQLite has one writer at a time, and a transaction holds the write lock
-// from the moment it begins, so on SQLite a write outside a transaction
-// waits for the transaction to end. From inside the transaction's function,
-// such a write fails with a [LockTimeout] after five seconds.
+// SQLite allows only one writer at a time and acquires the write lock as soon
+// as a transaction begins. Writing through Outside while a SQLite transaction
+// is open blocks until the transaction ends and fails with [LockTimeout] after
+// five seconds.
 //
-// Outside a transaction, it returns ctx. Background work, the functions
-// that [AfterCommit] holds, and dispatched jobs run outside their caller's
-// transaction this way.
+// Outside returns ctx unchanged when ctx is not in a transaction. Background
+// tasks, [AfterCommit] callbacks, and dispatched jobs use Outside so they do
+// not inherit the caller's transaction.
 func Outside(ctx context.Context) context.Context {
 	conn := inside(ctx)
 	if conn == nil || conn.tx == nil || conn.tx.outside == nil {
@@ -132,41 +132,50 @@ func Outside(ctx context.Context) context.Context {
 	return conn.tx.outside.Context(ctx)
 }
 
-// Exec runs a statement on ctx's connection, as [From] finds it, and
-// returns its result. Write a ? for each value:
+// Exec runs a SQL statement with ? placeholders on ctx's connection (see
+// [From]) and returns its [sql.Result]:
 //
 //	_, err := db.Exec(ctx, "update orders set status = 'shipped' where id = ?", id)
+//
+// Exec panics if ctx carries neither an application nor a database connection.
 func Exec(ctx context.Context, query string, args ...any) (sql.Result, error) {
 	return connection(ctx, "db.Exec").Exec(ctx, query, args...)
 }
 
-// Select runs a query on ctx's connection, as [From] finds it, and scans
-// its rows into dst, which points to a slice of structs or of single
-// values:
+// Select runs a query with ? placeholders on ctx's connection (see [From]) and
+// scans every row into dst, which must be a pointer to a slice of structs or
+// scalar values:
 //
 //	var titles []string
 //	err := db.Select(ctx, &titles, "select title from posts where user_id = ?", id)
+//
+// Select panics if ctx carries no database connection or if dst is not a
+// pointer to a slice.
 func Select(ctx context.Context, dst any, query string, args ...any) error {
 	return connection(ctx, "db.Select").Select(ctx, dst, query, args...)
 }
 
-// SelectOne runs a query on ctx's connection, as [From] finds it, and
-// scans the first row into dst, which points to a struct or a single value.
-// No row is a [*NotFoundError], which responds with a 404.
+// SelectOne runs a query with ? placeholders on ctx's connection (see [From])
+// and scans the first row into dst, which must be a pointer to a struct or
+// scalar value. If no row matches, SelectOne returns a [*NotFoundError], which
+// maps to HTTP 404.
+//
+// SelectOne panics if ctx carries no database connection.
 func SelectOne(ctx context.Context, dst any, query string, args ...any) error {
 	return connection(ctx, "db.SelectOne").SelectOne(ctx, dst, query, args...)
 }
 
-// SelectSets runs a query that returns several result sets on ctx's
-// connection, as [From] finds it, and scans each set into the slice that
-// the element of dsts in its place points to, as [DB.SelectSets] does.
+// SelectSets runs a query that returns multiple result sets on ctx's connection
+// (see [From]) and scans each set into the corresponding slice pointer in dsts,
+// delegating to [DB.SelectSets].
+//
+// SelectSets panics if ctx carries no database connection.
 func SelectSets(ctx context.Context, dsts []any, query string, args ...any) error {
 	return connection(ctx, "db.SelectSets").SelectSets(ctx, dsts, query, args...)
 }
 
-// Cursor runs a query on ctx's connection, as [From] finds it, and yields
-// its rows one at a time as the database sends them, each scanned into T as
-// [Select] scans a row, so a large result never sits in memory at once:
+// Cursor runs a query on ctx's connection (see [From]) and yields rows one at a
+// time scanned into T, so large result sets never load into memory all at once:
 //
 //	for subscriber, err := range db.Cursor[Subscriber](ctx, "select id, email from subscribers order by id") {
 //		if err != nil {
@@ -175,9 +184,11 @@ func SelectSets(ctx context.Context, dsts []any, query string, args ...any) erro
 //		// Send the newsletter...
 //	}
 //
-// It holds a connection until the loop ends, so keep slow work out of the
-// loop. Inside a transaction, a query inside the loop fails with
-// [ErrCursorOpen], since the rows hold the transaction's connection.
+// Cursor holds a database connection open until iteration ends, so keep slow
+// work out of the loop. Inside a transaction, running another query while
+// iterating fails with [ErrCursorOpen] because the cursor holds the
+// transaction's connection. Cursor panics if ctx carries no database
+// connection.
 func Cursor[T any](ctx context.Context, query string, args ...any) iter.Seq2[T, error] {
 	conn := connection(ctx, "db.Cursor")
 
@@ -193,14 +204,14 @@ func Cursor[T any](ctx context.Context, query string, args ...any) iter.Seq2[T, 
 	}
 }
 
-// Table starts a query on the table name, such as "users", or "users as u"
-// with an alias. The query runs on the connection of the ctx that runs it,
-// as [From] finds it:
+// Table starts a [Query] against the named table, such as "users" or "users as
+// u". The query executes on the connection carried by the ctx passed to its
+// terminal method (see [From]):
 //
 //	var users []User
 //	err := db.Table("users").Where("votes", ">", 100).OrderBy("name").Get(ctx, &users)
 //
-// [Query.On] runs it on a *DB of your own instead.
+// Call [Query.On] to target a specific [*DB] instead.
 func Table(name string) *Query {
 	return &Query{table: name}
 }

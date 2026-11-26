@@ -1,21 +1,24 @@
-// Package str reshapes text for display and for names: a post's title
-// becomes its slug, a column becomes a heading, and a long comment becomes
-// a one-line preview.
+// Package str transforms, inspects, and generates strings for display,
+// identifiers, and formatting.
 //
-//	str.Slug("My First Post")              // my-first-post
-//	str.Headline("first_name")             // First Name
-//	str.Limit("The quick brown fox", 9)    // The quick...
-//	str.Plural("comment", len(comments))   // comment, or comments
-//	str.AfterLast("app/Http/Kernel", "/")  // Kernel
-//	str.Mask("taylor@example.com", '*', 3) // tay***************
+// Common transformations include URL slugs, headings, case conversions,
+// truncation, pluralization, slicing, and masking with [Slug], [Headline],
+// [Limit], [Plural], [AfterLast], and [Mask]:
 //
-// It also makes random strings and identifiers: str.Random for tokens,
-// str.Password, and str.UUID, str.UUID7, and str.ULID for keys.
+//	str.Slug("My First Post")              // "my-first-post"
+//	str.Headline("first_name")             // "First Name"
+//	str.Limit("The quick brown fox", 9)    // "The quick..."
+//	str.Plural("comment", len(comments))   // "comment" or "comments"
+//	str.AfterLast("app/Http/Kernel", "/")  // "Kernel"
+//	str.Mask("taylor@example.com", '*', 3) // "tay***************"
 //
-// For upper and lower case, use the standard library's strings.ToUpper and
-// strings.ToLower, and to remove a prefix or a suffix once,
-// strings.TrimPrefix and strings.TrimSuffix. Lengths, positions, and widths
-// count characters, not bytes.
+// For tokens, passwords, and unique identifiers, use [Random], [Password],
+// [UUID], [UUID7], and [ULID].
+//
+// For case folding and prefix or suffix removal, use the standard library's
+// [strings.ToUpper], [strings.ToLower], [strings.TrimPrefix], and
+// [strings.TrimSuffix]. All lengths, positions, and widths in this package
+// count Unicode characters (runes), not UTF-8 bytes.
 package str
 
 import (
@@ -24,9 +27,8 @@ import (
 	"unicode"
 )
 
-// Title capitalizes the first letter of each word: "a nice title" is
-// "A Nice Title". It replaces the standard library's deprecated
-// strings.Title.
+// Title capitalizes the first letter of each word in s. For example,
+// Title("a nice title") returns "A Nice Title".
 func Title(s string) string {
 	runes := []rune(s)
 	for i, r := range runes {
@@ -38,8 +40,8 @@ func Title(s string) string {
 	return string(runes)
 }
 
-// UpperFirst capitalizes the first letter: "taylor otwell" is
-// "Taylor otwell".
+// UpperFirst converts the first character of s to uppercase. For example,
+// UpperFirst("taylor otwell") returns "Taylor otwell".
 func UpperFirst(s string) string {
 	for i, r := range s {
 		if i == 0 {
@@ -50,9 +52,9 @@ func UpperFirst(s string) string {
 	return s
 }
 
-// Headline turns a name in any case into words for a heading:
-// "EmailNotificationSent" and "email_notification_sent" are both
-// "Email Notification Sent".
+// Headline converts a string in any casing style into space-separated title
+// words suitable for a heading. For example, both "EmailNotificationSent" and
+// "email_notification_sent" become "Email Notification Sent".
 func Headline(s string) string {
 	words := split(s)
 	for i, word := range words {
@@ -62,18 +64,20 @@ func Headline(s string) string {
 	return strings.Join(words, " ")
 }
 
-// Snake returns a name in snake case: "BlogPost" is "blog_post".
+// Snake converts s to snake_case. For example, Snake("BlogPost") returns
+// "blog_post".
 func Snake(s string) string {
 	return joinLower(split(s), "_")
 }
 
-// Kebab returns a name in kebab case: "BlogPost" is "blog-post".
+// Kebab converts s to kebab-case. For example, Kebab("BlogPost") returns
+// "blog-post".
 func Kebab(s string) string {
 	return joinLower(split(s), "-")
 }
 
-// Studly returns a name in studly case, as a Go type's name:
-// "blog_post" is "BlogPost".
+// Studly converts s to StudlyCase (PascalCase). For example,
+// Studly("blog_post") returns "BlogPost".
 func Studly(s string) string {
 	var b strings.Builder
 	for _, word := range split(s) {
@@ -83,7 +87,8 @@ func Studly(s string) string {
 	return b.String()
 }
 
-// Camel returns a name in camel case: "blog_post" is "blogPost".
+// Camel converts s to camelCase. For example, Camel("blog_post") returns
+// "blogPost".
 func Camel(s string) string {
 	studly := []rune(Studly(s))
 	if len(studly) > 0 {
@@ -93,7 +98,8 @@ func Camel(s string) string {
 	return string(studly)
 }
 
-// LowerFirst lowers the case of the first letter: "Taylor" is "taylor".
+// LowerFirst converts the first character of s to lowercase. For example,
+// LowerFirst("Taylor") returns "taylor".
 func LowerFirst(s string) string {
 	for i, r := range s {
 		if i == 0 {
@@ -104,8 +110,9 @@ func LowerFirst(s string) string {
 	return s
 }
 
-// SplitUpper splits s before each capital letter: "laravelFramework" is
-// "laravel" and "Framework", and "LaravelPHP" is "Laravel", "P", "H", and "P".
+// SplitUpper splits s before each uppercase letter. For example,
+// SplitUpper("laravelFramework") returns ["laravel", "Framework"], and
+// SplitUpper("LaravelAPI") returns ["Laravel", "A", "P", "I"].
 func SplitUpper(s string) []string {
 	var pieces []string
 	start := 0
@@ -122,15 +129,16 @@ func SplitUpper(s string) []string {
 	return pieces
 }
 
-// Slug returns text as a URL slug: "Hello World!" is "hello-world".
-// Accented letters stay, so "Café" is "café". For a slug of ASCII letters
-// only, pass the text through ASCII first.
+// Slug converts s into a lowercase, hyphen-separated URL slug. For example,
+// Slug("Hello World!") returns "hello-world". Accented Unicode letters are
+// preserved, so "Café" becomes "café". For an ASCII-only slug, pass s through
+// [ASCII] first. To use a custom separator, call [SlugWith].
 func Slug(s string) string {
 	return SlugWith(s, "-")
 }
 
-// SlugWith returns text as a slug with words joined by separator:
-// SlugWith("Hello World", "_") is "hello_world".
+// SlugWith converts s into a lowercase URL slug whose words are joined by
+// separator. For example, SlugWith("Hello World", "_") returns "hello_world".
 func SlugWith(s, separator string) string {
 	var words []string
 	for word := range strings.FieldsFuncSeq(s, func(r rune) bool { return !isWordRune(r) }) {
@@ -140,32 +148,36 @@ func SlugWith(s, separator string) string {
 	return strings.Join(words, separator)
 }
 
-// Limit shortens text to at most n characters, and ends text it cut with
-// "...": Limit("The quick brown fox", 9) is "The quick...".
+// Limit truncates s to at most n characters and appends "..." when characters
+// are removed. For example, Limit("The quick brown fox", 9) returns
+// "The quick...". To use a custom suffix, call [LimitWith].
 func Limit(s string, n int) string {
 	return LimitWith(s, n, "...")
 }
 
-// Words shortens text to at most n words, and ends text it cut with "...":
-// Words("Perfectly balanced, as all things should be.", 3) is
-// "Perfectly balanced, as...".
+// Words truncates s to at most n whitespace-separated words and appends "..."
+// when words are removed. For example,
+// Words("Perfectly balanced, as all things should be.", 3) returns
+// "Perfectly balanced, as...". To use a custom suffix, call [WordsWith].
 func Words(s string, n int) string {
 	return WordsWith(s, n, "...")
 }
 
-// Squish trims text and collapses each run of white space inside it to one
-// space: "  laravel    framework  " is "laravel framework".
+// Squish trims leading and trailing whitespace from s and collapses every
+// interior run of whitespace into a single space. For example,
+// Squish("  laravel    framework  ") returns "laravel framework".
 func Squish(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
-// Plural returns an English word's plural: "category" is "categories" and
-// "child" is "children". Given a count, it returns the word as the count
-// needs it, so a page may write:
+// Plural returns the English plural form of word, such as "categories" for
+// "category" or "children" for "child". When an optional count is provided,
+// Plural returns word unchanged if count is 1 or -1 and its plural otherwise:
 //
-//	{ len(comments) } { str.Plural("comment", len(comments)) }
+//	fmt.Sprintf("%d %s", len(comments), str.Plural("comment", len(comments)))
 //
-// The last word of a name is made plural, so "BlogPost" is "BlogPosts".
+// For compound identifiers, only the final word is inflected, so "BlogPost"
+// becomes "BlogPosts".
 func Plural(word string, count ...int) string {
 	if len(count) > 0 && (count[0] == 1 || count[0] == -1) {
 		return word
@@ -174,8 +186,9 @@ func Plural(word string, count ...int) string {
 	return inflect(word, pluralOf)
 }
 
-// Singular returns an English word's singular: "people" is "person" and
-// "blog_posts" is "blog_post".
+// Singular returns the English singular form of word. For example,
+// Singular("people") returns "person", and Singular("blog_posts") returns
+// "blog_post".
 func Singular(word string) string {
 	return inflect(word, singularOf)
 }

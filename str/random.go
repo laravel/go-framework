@@ -13,11 +13,13 @@ const (
 	symbols = `~!#$%^&*()-_.,<>?/\{}[]|:;`
 )
 
-// Random returns a random string of n letters and digits, such as a token:
+// Random returns a cryptographically random string of n ASCII letters and
+// digits, suitable for tokens and secrets:
 //
 //	token := str.Random(40)
 //
-// It reads crypto/rand, so the string is safe to use as a secret.
+// Random reads from [crypto/rand]. If n is zero or negative, it returns an
+// empty string.
 func Random(n int) string {
 	alphabet := letters + digits
 	b := make([]byte, max(n, 0))
@@ -28,8 +30,9 @@ func Random(n int) string {
 	return string(b)
 }
 
-// Password returns a random password of n characters, with letters, digits,
-// and symbols, and at least one of each when n is 3 or more.
+// Password returns a cryptographically random password of n characters drawn
+// from ASCII letters, digits, and symbols. When n is 3 or more, the result is
+// guaranteed to include at least one character from each group.
 func Password(n int) string {
 	pools := []string{letters, digits, symbols}
 	shuffle(pools)
@@ -46,7 +49,7 @@ func Password(n int) string {
 	return string(b)
 }
 
-// UUID returns a random version 4 UUID, such as
+// UUID generates a random version 4 UUID string, such as
 // "1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed".
 func UUID() string {
 	var b [16]byte
@@ -57,9 +60,10 @@ func UUID() string {
 	return formatUUID(b)
 }
 
-// UUID7 returns a version 7 UUID: the Unix time in milliseconds, then
-// random bits. IDs sort by the millisecond they were made in, so they suit
-// a primary key. IDs from one millisecond sort in random order.
+// UUID7 generates a time-ordered version 7 UUID combining the current Unix
+// timestamp in milliseconds with random bits. Values sort chronologically by
+// creation millisecond, making them well suited for database primary keys;
+// values created within the same millisecond sort in random order.
 func UUID7() string {
 	var b [16]byte
 	rand.Read(b[6:])
@@ -76,13 +80,14 @@ func formatUUID(b [16]byte) string {
 	return h[:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:]
 }
 
-// crockford is the alphabet of a ULID, which leaves out I, L, O, and U.
+// crockford is the base-32 alphabet used by ULIDs, omitting I, L, O, and U.
 const crockford = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
-// ULID returns a ULID, such as "01ARZ3NDEKTSV4RRFFQ69G5FAV": the Unix time
-// in milliseconds, then random bits, in 26 characters. IDs sort by the
-// millisecond they were made in, as text and as bytes. IDs from one
-// millisecond sort in random order.
+// ULID generates a 26-character Universally Unique Lexicographically Sortable
+// Identifier such as "01ARZ3NDEKTSV4RRFFQ69G5FAV", combining the current Unix
+// timestamp in milliseconds with random bits. Values sort chronologically as
+// both text and bytes; values created within the same millisecond sort in
+// random order.
 func ULID() string {
 	var b [16]byte
 	putMilliseconds(b[:6])

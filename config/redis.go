@@ -1,31 +1,32 @@
 package config
 
-// Redis holds the Redis connections that the parts of an application using
-// Redis reach by name: the application's own code, the cache's redis store,
-// the redis session driver, and the queue's redis driver.
+// Redis holds the named Redis connections shared by your application code and
+// the Redis cache, session, and queue drivers.
 type Redis struct {
-	// Connections are the Redis connections by name. FromEnv gives
-	// default, from REDIS_URL and REDIS_DB, and cache, which the cache's
-	// redis store uses, from REDIS_URL and REDIS_CACHE_DB. Add your own:
+	// Connections maps Redis connection names to their settings. [FromEnv]
+	// defines default (from REDIS_URL and REDIS_DB) and cache (from REDIS_URL
+	// and REDIS_CACHE_DB). Add entries to configure additional servers:
 	//
 	//	cfg.Redis.Connections["queues"] = config.RedisConnection{URL: "redis://queues.internal:6379"}
 	Connections map[string]RedisConnection
 }
 
-// A RedisConnection is a Redis server, and the database on it, or a Redis
-// Cluster.
+// RedisConnection configures a single Redis server or a Redis Cluster.
 type RedisConnection struct {
-	// URL is the server, such as redis://user:secret@redis.internal:6379,
-	// rediss:// for TLS, or unix:///run/redis.sock. Its query may set the
-	// client's options, such as ?read_timeout=10s&pool_size=20.
+	// URL is the server address, such as redis://user:secret@redis.internal:6379,
+	// rediss:// for TLS, or unix:///run/redis.sock. Query parameters configure
+	// client options such as ?read_timeout=10s&pool_size=20.
 	URL string
-	// DB is the database number. A database in the URL, such as the 2 in
-	// redis://redis.internal:6379/2, wins over it.
+	// DB selects the Redis database number. A database number in
+	// [RedisConnection.URL], such as /2 in redis://redis.internal:6379/2,
+	// overrides this field.
 	DB int
-	// Cluster lists some of a Redis Cluster's nodes, in place of URL, such
-	// as redis://10.0.0.1:6379 and redis://10.0.0.2:6379. The client
-	// discovers the others. The first node's credentials and query apply
-	// to every node. A cluster has only database 0, so leave DB at zero.
+	// Cluster lists seed node URLs for a Redis Cluster instead of
+	// [RedisConnection.URL], such as redis://10.0.0.1:6379 and
+	// redis://10.0.0.2:6379. The client discovers the remaining nodes and
+	// applies the first node's credentials and query options to every node.
+	// Redis Cluster supports only database 0, so leave [RedisConnection.DB] at
+	// zero.
 	Cluster []string
 }
 

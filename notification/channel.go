@@ -7,9 +7,9 @@ import (
 	"reflect"
 )
 
-// A Channel is a way to deliver notifications that a package adds, such as
-// Discord. Build one with [NewChannel], and register it with the
-// application's NotificationChannels option or a package's Registrar.
+// Channel defines a delivery channel added by a package, such as SMS or
+// Discord. Construct one with [NewChannel] and register it through
+// laravel.Options.NotificationChannels or a package's Registrar.
 type Channel struct {
 	name       string
 	message    reflect.Type
@@ -34,8 +34,8 @@ type stored[R, M any] struct {
 	Message M `json:"message"`
 }
 
-// NewChannel returns a channel named name, which sends messages of type M
-// to routes of type R:
+// NewChannel builds a [Channel] named name that delivers messages of type M to
+// routes of type R:
 //
 //	func NewChannel(client *http.Client) notification.Channel {
 //		return notification.NewChannel("discord", Notifiable.DiscordWebhookURL, func(ctx context.Context, webhookURL string, message Message) error {
@@ -43,20 +43,18 @@ type stored[R, M any] struct {
 //		})
 //	}
 //
-// N is what a notifiable implements to receive the channel, usually an
-// interface of the package's own, such as discord.Notifiable. route returns
-// where one notifiable receives the channel, and its zero value skips the
-// channel for that notifiable. [Routes] gives the route of an on-demand
-// notifiable instead.
+// N is the interface a recipient implements to receive messages on this
+// channel, such as discord.Notifiable. The route function extracts the
+// recipient's destination and returns the zero value of R to skip the channel
+// for that recipient. On-demand recipients can pass [Routes] instead.
 //
-// send delivers one message and returns once the provider accepts it. When
-// M has a Validate() error method, each message is validated as the
-// notification builds it, so a message the provider would refuse fails in
-// the code that sends it and in its tests, before anything is sent.
+// The send function delivers one message and returns once the provider accepts
+// it. If M defines a Validate() error method, Laravel validates each message
+// before sending or queueing so invalid messages fail early.
 //
-// A queued notification stores each route and message as JSON, so R and M
-// must encode to JSON and decode back, and name must stay the same while
-// deliveries wait in the queue, since the worker finds the channel by it.
+// Queued deliveries serialize R and M as JSON, so both types must round-trip
+// through encoding/json/v2. Keep name stable while queued deliveries are
+// pending, because queue workers look up the channel by name.
 func NewChannel[N any, R comparable, M any](name string, route func(notifiable N) R, send func(ctx context.Context, route R, message M) error) Channel {
 	var zero R
 
@@ -110,28 +108,27 @@ func NewChannel[N any, R comparable, M any](name string, route func(notifiable N
 	}
 }
 
-// Name returns the channel's name, such as "discord".
+// Name returns the channel's registered name, such as "discord".
 func (c Channel) Name() string {
 	return c.name
 }
 
-// OnConnection returns a copy of the channel whose queued deliveries go to
-// the queue connection named name, unless the notification names another
-// with [Notifier.OnConnection], such as a connection that a package's own
-// environment variable picks:
+// OnConnection returns a copy of c whose queued deliveries use the queue
+// connection named name unless a notification overrides it with
+// [Notifier.OnConnection]:
 //
 //	channel := discord.NewChannel(client).OnConnection(env.String("DISCORD_QUEUE_CONNECTION", ""))
 //
-// An empty name keeps the queue's default connection.
+// Passing an empty string uses the default queue connection.
 func (c Channel) OnConnection(name string) Channel {
 	c.connection = name
 
 	return c
 }
 
-// OnQueue returns a copy of the channel whose queued deliveries go to the
-// queue named name, unless the notification names another with
-// [Notifier.OnQueue]. An empty name keeps the connection's default queue.
+// OnQueue returns a copy of c whose queued deliveries use the queue named name
+// unless a notification overrides it with [Notifier.OnQueue]. Passing an empty
+// string uses the connection's default queue.
 func (c Channel) OnQueue(name string) Channel {
 	c.queue = name
 

@@ -10,9 +10,10 @@ import (
 	"go.laravel.com/internal/scope"
 )
 
-// MemoryStore keeps values in the process's memory, for as long as the
-// process runs. Each process has its own, so use a [DatabaseStore] when
-// several servers should share values and locks.
+// MemoryStore stores cache entries and locks in process memory for the
+// lifetime of the process. Because entries are not shared across servers, use
+// [DatabaseStore] or Redis in multi-process deployments. All methods on
+// MemoryStore are safe for concurrent use.
 type MemoryStore struct {
 	mu     sync.Mutex
 	values map[string]entry
@@ -30,11 +31,13 @@ func (e entry) live(now time.Time) bool {
 	return now.Before(e.expires)
 }
 
-// NewMemoryStore returns an empty memory store.
+// NewMemoryStore creates an empty [MemoryStore].
 func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{values: map[string]entry{}, locks: map[string]entry{}, swept: time.Now()}
 }
 
+// Get returns the raw bytes stored under key, or nil if the key is missing or
+// has expired.
 func (m *MemoryStore) Get(ctx context.Context, key string) ([]byte, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -46,6 +49,7 @@ func (m *MemoryStore) Get(ctx context.Context, key string) ([]byte, error) {
 	return nil, nil
 }
 
+// Put stores a copy of value under key for ttl.
 func (m *MemoryStore) Put(ctx context.Context, key string, value []byte, ttl time.Duration) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -57,6 +61,9 @@ func (m *MemoryStore) Put(ctx context.Context, key string, value []byte, ttl tim
 	return nil
 }
 
+// CompareAndSwap atomically replaces key with value for ttl if the current
+// unexpired bytes match old, or if old is nil and key is absent or expired. It
+// reports whether the swap succeeded.
 func (m *MemoryStore) CompareAndSwap(ctx context.Context, key string, old, value []byte, ttl time.Duration) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -73,6 +80,10 @@ func (m *MemoryStore) CompareAndSwap(ctx context.Context, key string, old, value
 	return true, nil
 }
 
+// Increment atomically adds by to an existing unexpired integer entry and
+// returns the new total and true. If key is absent or expired, Increment
+// returns 0, false, nil. If the stored value is not an integer, Increment
+// returns [ErrNotInteger].
 func (m *MemoryStore) Increment(ctx context.Context, key string, by int64) (int64, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -90,6 +101,7 @@ func (m *MemoryStore) Increment(ctx context.Context, key string, by int64) (int6
 	return n, true, nil
 }
 
+// Forget removes key from memory.
 func (m *MemoryStore) Forget(_ context.Context, key string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -99,6 +111,7 @@ func (m *MemoryStore) Forget(_ context.Context, key string) error {
 	return nil
 }
 
+// Flush removes all cached values from memory.
 func (m *MemoryStore) Flush(context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -108,6 +121,9 @@ func (m *MemoryStore) Flush(context.Context) error {
 	return nil
 }
 
+// AcquireLock acquires the named lock for owner for ttl unless another owner
+// currently holds it, or extends it if owner already holds it. It reports
+// whether owner now holds the lock.
 func (m *MemoryStore) AcquireLock(ctx context.Context, name, owner string, ttl time.Duration) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -122,6 +138,8 @@ func (m *MemoryStore) AcquireLock(ctx context.Context, name, owner string, ttl t
 	return true, nil
 }
 
+// ReleaseLock deletes the unexpired lock for name if owner holds it, or
+// unconditionally when owner is empty. It reports whether a lock was removed.
 func (m *MemoryStore) ReleaseLock(ctx context.Context, name, owner string) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -135,6 +153,8 @@ func (m *MemoryStore) ReleaseLock(ctx context.Context, name, owner string) (bool
 	return true, nil
 }
 
+// LockOwner returns the current owner of the unexpired lock for name, or an
+// empty string if the lock is not held.
 func (m *MemoryStore) LockOwner(ctx context.Context, name string) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -157,34 +177,40 @@ func (m *MemoryStore) sweep(now time.Time) {
 	maps.DeleteFunc(m.locks, func(_ string, e entry) bool { return !e.live(now) })
 }
 
-// DiscardStore keeps nothing. Every read misses, which turns caching off,
-// and its locks exclude nothing.
+// DiscardStore is a no-op [Store] that discards all writes and misses every
+// read. Use it to disable caching; its locks never block callers.
 type DiscardStore struct{}
 
+// Get always returns nil, nil.
 func (DiscardStore) Get(context.Context, string) ([]byte, error) { return nil, nil }
 
+// Put discards the value and returns nil.
 func (DiscardStore) Put(context.Context, string, []byte, time.Duration) error { return nil }
 
-// CompareAndSwap reports true, as though it stored the value and the value
-// expired at once.
+// CompareAndSwap always reports true, as if the value was stored and expired
+// immediately.
 func (DiscardStore) CompareAndSwap(context.Context, string, []byte, []byte, time.Duration) (bool, error) {
 	return true, nil
 }
 
+// Increment always reports a miss (0, false, nil).
 func (DiscardStore) Increment(context.Context, string, int64) (int64, bool, error) {
 	return 0, false, nil
 }
 
+// Forget does nothing and returns nil.
 func (DiscardStore) Forget(context.Context, string) error { return nil }
 
+// Flush does nothing and returns nil.
 func (DiscardStore) Flush(context.Context) error { return nil }
 
+// AcquireLock always succeeds and returns true, nil.
 func (DiscardStore) AcquireLock(context.Context, string, string, time.Duration) (bool, error) {
 	return true, nil
 }
 
+// ReleaseLock always succeeds and returns true, nil.
 func (DiscardStore) ReleaseLock(context.Context, string, string) (bool, error) { return true, nil }
 
-// LockOwner reports that nobody holds the lock, because the store keeps no
-// locks.
+// LockOwner always returns an empty string because DiscardStore holds no locks.
 func (DiscardStore) LockOwner(context.Context, string) (string, error) { return "", nil }

@@ -13,9 +13,8 @@ import (
 	"time"
 )
 
-// Stream returns a response that is sent as it's made, such as an AI model's
-// answer as it arrives. The kernel calls produce once the handler has
-// returned, and sends each write to the client right away:
+// Stream returns a [*Response] whose body is written incrementally after the
+// handler returns, flushing each write to the client immediately:
 //
 //	return web.Stream(func(w io.Writer) error {
 //		for _, step := range steps {
@@ -27,13 +26,13 @@ import (
 //		return nil
 //	})
 //
-// A write fails once the client has gone, so returning the write's error
-// stops the work. Any other error is reported, and the response ends
-// abruptly, so the client can tell it was cut short.
+// Writes fail once the client disconnects, so returning the write error stops
+// the stream cleanly. Any other error returned by produce is reported and
+// aborts the HTTP connection so the client knows the response was truncated.
 //
-// The response is text/plain unless you set the Content-Type header. The
-// session is saved before the body is sent, so change it in the handler, not
-// in produce.
+// Stream defaults to "text/plain; charset=utf-8" unless you set Content-Type.
+// Because the session is saved before streaming begins, make any session
+// changes in the handler rather than inside produce.
 func Stream(produce func(w io.Writer) error) *Response {
 	res := newResponse("text/plain; charset=utf-8", nil)
 	res.stream = func(w http.ResponseWriter, r *Request) {
@@ -43,30 +42,29 @@ func Stream(produce func(w io.Writer) error) *Response {
 	return unbuffered(res)
 }
 
-// StreamJSON returns a JSON array that is sent item by item, so a long list
-// needn't fit in memory, such as a model query's LazyByID:
+// StreamJSON streams a JSON array one item at a time so large result sets (such
+// as a query's LazyByID iterator) do not need to fit in memory:
 //
 //	return web.StreamJSON(model.Query[models.User]().LazyByID(r, 500))
 //
-// An error from items is reported, as [Stream] reports one, and the
-// response ends abruptly, so the client can tell the list was cut short.
-// To wrap the array in an object, use a [JSONStream].
+// Any error yielded by items is reported and aborts the connection so the
+// client detects the truncated stream. To wrap the array in an object key, use
+// [JSONStream].
 func StreamJSON[T any](items iter.Seq2[T, error]) *Response {
 	return JSONStream[T]{Items: items}.Response()
 }
 
-// A JSONStream describes a JSON array that is sent item by item. For the
-// defaults, [StreamJSON] is shorter.
+// JSONStream configures a streamed JSON array response. Use [StreamJSON] when
+// you do not need to wrap the array under a JSON object key.
 type JSONStream[T any] struct {
-	// Items yields the array's items. It runs once the handler has
-	// returned.
+	// Items yields the array elements after the handler returns.
 	Items iter.Seq2[T, error]
-	// Key wraps the array in an object under this key, as in
-	// {"users":[...]}. Empty sends the array alone.
+	// Key wraps the streamed array in a JSON object under this key, such as
+	// {"users":[...]}. When empty, the array is written at the top level.
 	Key string
 }
 
-// Response returns the stream as a response.
+// Response builds a streamed JSON [*Response] for s.
 func (s JSONStream[T]) Response() *Response {
 	open, end := "[", "]"
 	if s.Key != "" {
@@ -162,36 +160,35 @@ func (k *Kernel) produce(w http.ResponseWriter, r *Request, status int, produce 
 	panic(http.ErrAbortHandler)
 }
 
-// An Event is one server-sent event.
+// Event represents a single server-sent event (SSE) message.
 type Event struct {
-	// Name is the event the page listens for. When it is empty, the event
-	// is named update, which the @laravel/stream hooks listen for.
+	// Name sets the SSE event type. When empty, defaults to "update".
 	Name string
-	// Data is the event's payload. A string or a []byte is sent as it is,
-	// a [Partial] is rendered as HTML with the request's view functions,
-	// and anything else is sent as JSON.
+	// Data is the event payload. Strings and []byte are written verbatim,
+	// [Partial] values render as HTML using the request's view helpers, and
+	// all other values are marshaled as JSON.
 	Data any
-	// ID sets the browser's last event ID, which it sends back when it
-	// reconnects.
+	// ID sets the SSE id field, which browsers send back in Last-Event-ID on
+	// reconnect.
 	ID string
 }
 
-// An EventStream describes a response of server-sent events. For the
-// defaults, [Events] is shorter.
+// EventStream configures a server-sent events (SSE) response. Use [Events]
+// when the default keep-alive interval and end event are sufficient.
 type EventStream struct {
-	// Events yields the events to send. It runs once the handler has
-	// returned, and should stop when the request's context is done.
+	// Events yields the events to stream after the handler returns. Producers
+	// should stop when the request context is canceled.
 	Events iter.Seq[Event]
-	// KeepAlive is how often a comment is sent while no event is, so that
-	// proxies keep the connection open. Zero means 15 seconds.
+	// KeepAlive sets how often an SSE comment is written during quiet periods
+	// to keep proxy connections open. Zero defaults to 15 seconds.
 	KeepAlive time.Duration
-	// End is sent once the events run out. Nil means an update event of
-	// </stream>, which tells the @laravel/stream hooks the stream is done.
+	// End overrides the final event sent when Events finishes. When nil,
+	// EventStream sends an "update" event with data "</stream>".
 	End *Event
 }
 
-// Events returns a response that sends server-sent events over one
-// long-lived connection, which the browser reads with EventSource:
+// Events returns a server-sent events [*Response] for browsers consuming an
+// EventSource stream:
 //
 //	return web.Events(func(yield func(web.Event) bool) {
 //		for task := range tasks {
@@ -201,13 +198,13 @@ type EventStream struct {
 //		}
 //	})
 //
-// The stream ends when the events run out, the client leaves, or the server
-// shuts down.
+// The stream ends when events finishes, the client disconnects, or the server
+// begins shutting down.
 func Events(events iter.Seq[Event]) *Response {
 	return EventStream{Events: events}.Response()
 }
 
-// Response returns the stream as a response.
+// Response builds the server-sent events [*Response] for s.
 func (s EventStream) Response() *Response {
 	res := newResponse("text/event-stream", nil)
 	res.Header.Set("Cache-Control", "no-cache")

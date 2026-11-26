@@ -1,7 +1,8 @@
-// Package laravel builds a Laravel application: an [http.Handler] made of
-// your routes, Laravel's default middleware, and your configuration.
+// Package laravel builds and runs a Laravel application.
 //
-// An application describes itself with [Options], and main runs it:
+// An [App] implements [http.Handler], combining your routes, Laravel's default
+// middleware, and your configuration. Describe the application in [Options]
+// and pass it to [Run] from main:
 //
 //	func main() {
 //		laravel.Run(laravel.Options{
@@ -9,10 +10,11 @@
 //		})
 //	}
 //
-// [Run] reads the command from the command line, such as serve, which is the
-// default, migrate, or one of the application's own [Command] values. The
-// application is also a plain handler, so [http.Server] and
-// [net/http/httptest] take it as it is.
+// [Run] parses the command line and executes the requested command, defaulting
+// to serve when none is given, alongside built-in commands such as migrate and
+// any custom [Command] values you register. Because [App] is an [http.Handler],
+// you can also construct one with [New] and pass it directly to [http.Server]
+// or [net/http/httptest].
 package laravel
 
 import (
@@ -61,19 +63,20 @@ import (
 	"go.laravel.com/workflow"
 )
 
-// Version is the framework's version.
+// Version is the current framework release version.
 const Version = "0.1.0"
 
-// Options describe an application. Every field is optional.
+// Options configures a Laravel application passed to [New] or [Run]. Every
+// field is optional.
 type Options struct {
-	// Config is the application's configuration. Nil loads it from Env.
+	// Config supplies a prebuilt application configuration. When nil, [New]
+	// builds one from [Options.Env] with [config.FromEnv].
 	Config *config.Config
-	// Configure changes Laravel's configuration for settings that an
-	// environment variable can't hold well, such as a second database or a
-	// storage disk of your own. It runs on the configuration that Laravel
-	// built, or that laraveltest built for a test, after packages have
-	// registered, with the environment that the application's own settings
-	// come from:
+	// Configure adjusts Laravel's configuration for settings that do not fit
+	// neatly into environment variables, such as extra database connections or
+	// custom storage disks. It runs on the configuration built by Laravel (or
+	// by laraveltest in tests) before packages register, receiving the same
+	// [config.Env] used to read application settings:
 	//
 	//	Configure: func(cfg *config.Config, env *config.Env) {
 	//		cfg.Database.Connections = map[string]config.Connection{
@@ -81,229 +84,227 @@ type Options struct {
 	//		}
 	//	},
 	//
-	// A variable that Configure reads and can't parse stops [New], as the
-	// application's own settings do.
+	// Any invalid variable read from env stops [New] from starting the
+	// application.
 	Configure func(cfg *config.Config, env *config.Env)
-	// Env is the environment that Laravel reads its configuration from when
-	// Config is nil, and that packages read their own settings from. Nil
-	// reads the process's environment and the .env file in the
-	// application's root directory.
+	// Env provides the environment variables that Laravel reads when
+	// [Options.Config] is nil and that packages and services read for their
+	// own settings. When nil, Laravel reads the process environment and the
+	// .env file in the application's root directory.
 	Env *config.Env
-	// Packages are the packages the application installs, which add their
-	// routes, middleware, assets, migrations, and commands. Each
-	// registers in order, before the rest of these options apply, so the
-	// application has the last word.
+	// Packages lists the [Package] values installed in the application. Each
+	// package registers its routes, middleware, assets, migrations, and
+	// commands in order before your own options apply, so your application
+	// settings take precedence.
 	Packages []Package
-	// Routes are the application's routes.
+	// Routes registers the application's HTTP routes and broadcast channels.
 	Routes Routes
-	// Middleware changes the middleware the application runs. It receives
-	// Laravel's defaults.
+	// Middleware customizes the application's middleware stacks. It receives
+	// Laravel's default [Middleware] after packages have made their changes.
 	Middleware func(m *Middleware, cfg *config.Config)
-	// Users registers custom [auth.Users] implementations, one per user type
-	// that needs custom lookups, such as leaving out suspended accounts:
+	// Users registers custom [go.laravel.com/auth.Users] implementations for
+	// user types that need custom lookups, such as excluding suspended
+	// accounts:
 	//
 	//	Users: []laravel.UserProvider{laravel.Users[models.User](models.Users{})},
 	//
-	// Laravel uses the registered provider on every route: logins through
-	// auth.Session, routes authenticated by auth.Via, password resets, and
-	// email verification. Any user type without a registered provider uses
-	// [auth.ModelUsers]. Registering two providers for the same user type
-	// stops the application from starting.
+	// Laravel uses the registered provider across session logins, request
+	// guards, password resets, and email verification. User types without a
+	// custom provider use [go.laravel.com/auth.ModelUsers]. Registering two
+	// providers for the same user type causes [New] to return an error.
 	Users []UserProvider
-	// Views are the application's views, the html/template files in
-	// resources/views, which the skeleton embeds as resources.Views. A
-	// file's path without its extension and with dots for slashes names it,
-	// as in posts.show, and a file in vendor/mail replaces one of Laravel's
-	// mail components. In debug mode,
-	// views are read from resources/views on disk, so an edit shows
-	// without a restart.
+	// Views supplies the application's html/template files from
+	// resources/views (typically embedded as resources.Views). A view's name
+	// is its path without the file extension, using dots instead of slashes,
+	// such as posts.show. Files under vendor/mail override Laravel's built-in
+	// mail components. When [config.App.Debug] is true, Laravel reads views
+	// from resources/views on disk so template edits appear without a restart.
 	Views fs.FS
-	// ViewFuncs returns the application's own functions for its views,
-	// which take ctx, the context of each render, from the closure:
+	// ViewFuncs returns custom template functions made available to every
+	// view. The closure receives the render's context:
 	//
 	//	ViewFuncs: func(ctx context.Context) template.FuncMap {
 	//		return template.FuncMap{"team": func() *models.Team { return shared.Team(ctx) }}
 	//	},
 	//
-	// A function of the same name as one of Laravel's replaces it.
+	// A function with the same name as a built-in or package function replaces
+	// it.
 	ViewFuncs func(ctx context.Context) template.FuncMap
-	// Errors customizes how errors are reported and rendered.
+	// Errors customizes how Laravel reports and renders errors.
 	Errors web.Errors
-	// Head is the head metadata every page starts from, such as a
-	// description and social tags. See package head.
+	// Head sets the default HTML head metadata for every page, such as
+	// descriptions and social tags.
 	Head head.Config
-	// Logger receives the request log and reported errors. Nil logs to
-	// the channels that LOG_CHANNEL lists, as config.Log describes.
+	// Logger receives request logs and reported errors. When nil, Laravel
+	// builds a logger from the channels listed in LOG_CHANNEL as [config.Log]
+	// describes.
 	//
-	// The request log has one info line per request, with its status and
-	// duration. A request whose client left before the response was ready
-	// shows nginx's status 499, which no client receives.
+	// The request log emits one info entry per request with its status code
+	// and duration. If a client disconnects before the response completes, the
+	// entry records status 499.
 	Logger *slog.Logger
-	// LogHandler sends the application's log records through a handler of
-	// your own, alongside the channels or Logger, such as one that sends
-	// errors to a tracker. It receives the application's handler, and
-	// returns the handler that receives every record first, which passes
-	// each on to next:
+	// LogHandler wraps the application's [slog.Handler] so you can forward log
+	// records to a custom destination, such as an error tracker, alongside the
+	// configured channels or [Options.Logger]. It receives the existing
+	// handler and returns the outer handler that sees every record first:
 	//
 	//	LogHandler: func(next slog.Handler, env *config.Env) (slog.Handler, error) {
 	//		return slog.NewMultiHandler(next, web.LogHandler(tracker.Handler(slog.LevelError))), nil
 	//	},
 	//
-	// It runs once, before the application's services are built, and
-	// receives the records before the handlers that packages add. An
-	// error stops the application from starting.
+	// It runs once before [Options.Services] and wraps any handlers registered
+	// by packages. Returning an error stops [New] from starting the
+	// application.
 	LogHandler func(next slog.Handler, env *config.Env) (slog.Handler, error)
-	// Drivers are the database drivers the application may connect with,
-	// such as postgres.Driver. DATABASE_URL's scheme picks one.
+	// Drivers registers the database drivers available to the application,
+	// such as postgres.Driver. Laravel selects the driver from the scheme of
+	// DATABASE_URL and each named connection URL.
 	Drivers []db.Driver
-	// QueryListener is called after each query that runs without an
-	// error, on every database connection, such as to log slow queries.
+	// QueryListener runs after every successful database query across all
+	// connections, for example to log slow queries.
 	QueryListener db.Listener
-	// Cache is the store the cache keeps its values in, such as a store of
-	// your own. Nil uses the store that CACHE_STORE names.
+	// Cache overrides the application's default cache store with a custom
+	// [cache.Store]. When nil, Laravel uses the store named by CACHE_STORE.
 	Cache cache.Store
-	// CacheStores are the application's own cache stores, by name, such as
-	// a Memcached store. CACHE_STORE, CACHE_FAILOVER_STORES, and
-	// cache.Named may name one, and one with the name of a built-in store,
-	// such as redis, replaces it.
+	// CacheStores registers additional named cache stores, such as a Memcached
+	// store. CACHE_STORE, CACHE_FAILOVER_STORES, and [cache.Named] can select
+	// them, and a store using a built-in name such as redis replaces the
+	// built-in store.
 	CacheStores map[string]cache.Store
-	// SessionStores are the application's own session stores, by name, such
-	// as a Memcached store. SESSION_DRIVER may name one, and one with the
-	// name of a built-in driver, such as file, replaces it.
+	// SessionStores registers additional named session stores, such as a
+	// Memcached store. SESSION_DRIVER can select them, and a store using a
+	// built-in driver name such as file replaces the built-in driver.
 	SessionStores map[string]session.Store
-	// Migrations are the application's migrations, which the migrate
-	// commands run. The skeleton lists them in database/migrations.
+	// Migrations lists the application's database migrations (typically
+	// defined in database/migrations) that the migrate commands run alongside
+	// package migrations.
 	Migrations []db.Migration
-	// Seeders are the application's seeders, which db:seed runs in order.
-	// The skeleton lists them in database/seeders.
+	// Seeders lists the application's database seeders (typically defined in
+	// database/seeders) that db:seed runs in order.
 	Seeders []Seeder
-	// Commands are the application's own commands, which it runs by name
-	// as it runs migrate. One with the same name as a package's command
-	// replaces it.
+	// Commands registers custom CLI [Command] implementations invoked by name,
+	// like migrate. A command with the same name as a package command replaces
+	// it.
 	Commands []Command
-	// DB is the application's database, which [App.Close] closes. Nil
-	// opens the one DATABASE_URL names. laraveltest.RefreshDatabase sets it
-	// to a test's transaction.
+	// DB overrides the application's default database handle, which
+	// [App.Close] closes. When nil, [New] opens the database configured by
+	// DATABASE_URL. laraveltest.RefreshDatabase sets this to the test's
+	// transaction.
 	DB *db.DB
-	// Morphs are a value of each model that a polymorphic relationship's
-	// type column may name, such as models.Post{}, so a morph_to
-	// relationship can find a model's type by its morph name.
+	// Morphs registers a zero value of each model type that a polymorphic
+	// relationship's type column may reference, such as models.Post{}, so
+	// morph_to queries can resolve a model type from its morph name.
 	Morphs []any
 
-	// Listeners are the application's event listeners, which run when it
-	// dispatches their events. The skeleton lists them in listeners.All.
-	// Each runs after the listeners that packages register.
+	// Listeners registers the application's event listeners (typically defined
+	// in listeners.All). They run after any listeners registered by packages.
 	Listeners []Listener
-	// Features are the application's feature flags, which feature.Active
-	// checks and feature:purge keeps when it's given --except-defined.
+	// Features registers the application's feature flag definitions so
+	// [feature.Active] can evaluate them and feature:purge --except-defined
+	// preserves them.
 	Features []feature.Definition
-	// FeatureStore is the store that feature values are kept in, such as a
-	// Redis store of your own. Nil uses the store that FEATURE_STORE names.
+	// FeatureStore overrides the storage backend for feature flags with a
+	// custom [feature.Store]. When nil, Laravel uses the store named by
+	// FEATURE_STORE.
 	FeatureStore feature.Store
-	// Mailers are the application's own mailers, by name, such as a
-	// transport for another provider. MAIL_MAILER may name one, and one
-	// with the name of a built-in mailer, such as smtp, replaces it.
+	// Mailers registers custom mail transports by name. MAIL_MAILER can select
+	// them, and a mailer using a built-in name such as smtp replaces the
+	// built-in mailer.
 	Mailers map[string]mail.Transport
-	// SlackActions are a value of each action type that the application's
-	// Slack buttons and menus run, such as actions.Refund{}, so
-	// slack.Interactions and the queue worker can find an action by its
-	// name. Packages add theirs with [Registrar.SlackActions]. See
-	// [slack.Action].
+	// SlackActions registers a zero value of each [slack.Action] type handled
+	// by your Slack buttons and menus, such as actions.Refund{}, so
+	// [slack.Interactions] and queue workers can resolve an action by name.
+	// Packages register theirs through [Registrar.SlackActions].
 	SlackActions []slack.Action
-	// Jobs are a value of each job and callback type the application
-	// dispatches, such as jobs.ProcessPodcast{}, so a worker can find a
-	// job's type by its name. The skeleton lists them in jobs.All.
+	// Jobs registers a zero value of each queued job and callback type the
+	// application dispatches (typically defined in jobs.All), such as
+	// jobs.ProcessPodcast{}, so queue workers can resolve a job by name.
 	Jobs []any
-	// Workflows are a value of each workflow type the application starts,
-	// such as workflows.OnboardUser{}, so a worker can find a run's
-	// workflow by its name. See package workflow.
+	// Workflows registers a zero value of each workflow type the application
+	// starts, such as workflows.OnboardUser{}, so workers can resolve a
+	// workflow run by name.
 	Workflows []any
-	// WorkflowStore is the store that workflow runs are kept in, such as a
-	// store of your own. Nil uses the store that WORKFLOW_STORE names.
+	// WorkflowStore overrides the storage backend for durable workflows with a
+	// custom [workflow.Store]. When nil, Laravel uses the store named by
+	// WORKFLOW_STORE.
 	WorkflowStore workflow.Store
-	// Services builds the application's own services, such as the clients
-	// of the APIs it calls. [New] calls it once, after the application's
-	// own services exist, with the application's environment. A service
-	// may hold a client that a function of package httpclient started,
-	// which sends each request with the client of the application in the
-	// request's ctx, so fakes answer it in tests. The skeleton builds them in
-	// package services and passes the constructor through [BuildServices],
-	// and its services.From returns them from a context with [ServicesOf],
-	// so a handler reaches them as services.From(r), and a job, command, or
-	// listener as services.From(ctx). Tests build the same services from
-	// the test's environment, and a test replaces one by setting its field,
-	// as in services.From(client.Context()).Billing = fakeBilling.
+	// Services constructs the application's own services, such as third-party
+	// API clients. [New] calls it once after building the framework's own
+	// services and starting tracing. A service may hold a client created with
+	// package httpclient, which dispatches requests through the application in
+	// each call's context so test fakes intercept them. Pass your constructor
+	// through [BuildServices] and expose it with [ServicesOf] (for example,
+	// services.From(r) in handlers or services.From(ctx) in jobs and
+	// commands). Tests build the same services from the test environment and
+	// can swap individual fields directly.
 	Services func(env *config.Env, app *App) any
-	// QueueConnections add queue connections, or replace the ones in
-	// config.Queue.Connections, by name, such as a connection with a
-	// driver of your own.
+	// QueueConnections adds custom queue connections or replaces entries in
+	// [config.Queue.Connections] by name.
 	QueueConnections map[string]queue.Connection
 
-	// NotificationChannels are notification channels of the application's
-	// own, such as one for Discord, alongside those its packages add. See
+	// NotificationChannels registers custom notification channels, such as
+	// Discord, alongside channels registered by packages. Build one with
 	// [notification.NewChannel].
 	NotificationChannels []notification.Channel
 
-	// HTTP configures the application's HTTP client, which package
-	// httpclient's functions send with. It receives Laravel's client, and
-	// returns the one the application uses, such as one with a shorter
-	// timeout or hooks. Start from the client it receives, so fakes still
-	// answer its requests in tests.
+	// HTTP customizes the application's HTTP client used by package
+	// httpclient. It receives Laravel's default client and returns the client
+	// to use, for example with a custom timeout or hooks. Build on the client
+	// passed in so test fakes continue to intercept requests.
 	HTTP func(client *httpclient.Client) *httpclient.Client
-	// Lottery decides the application's lottery draws in place of chance,
-	// such as lottery.AlwaysWin in tests. laraveltest.Lottery sets it.
+	// Lottery overrides random lottery draws, such as with lottery.AlwaysWin
+	// in tests. laraveltest.Lottery sets this field.
 	Lottery lottery.Results
 
-	// Ticks run at an interval inside each server process, alongside the
-	// ticks that packages add. Only the serve command runs them.
+	// Ticks registers periodic [Tick] tasks that run inside each server
+	// process alongside package ticks. Only the serve command and [App.Serve]
+	// run ticks.
 	Ticks []Tick
-	// Schedule defines the application's scheduled tasks, after those that
-	// packages define. Its ctx carries the application, so the tasks'
-	// arguments may come from config.From(ctx). The skeleton defines it in
-	// commands.Schedule.
+	// Schedule registers the application's scheduled tasks (typically defined
+	// in commands.Schedule) after package schedules. The context carries the
+	// application scope so tasks can read settings with [config.From].
 	Schedule func(ctx context.Context, s *schedule.Schedule)
 
-	// TracerProvider exports the application's traces in place of the OTLP
-	// exporter that the OTEL_* variables configure, such as an
-	// OpenTelemetry SDK provider with an exporter of your own. [App.Close]
-	// shuts it down when it has a Shutdown method. See package tracing.
+	// TracerProvider exports traces instead of the default OTLP exporter
+	// configured by OTEL_* variables. If the provider implements a Shutdown
+	// method, [App.Close] calls it when shutting down.
 	TracerProvider trace.TracerProvider
 }
 
-// Routes are an application's routes.
+// Routes registers an application's HTTP routes and broadcast channel
+// authorizers.
 type Routes struct {
-	// Web registers the routes that browsers visit. They run the web
-	// middleware: encrypted cookies, sessions, and CSRF protection. It
-	// receives the application's configuration, so some routes may be
-	// registered only in some environments.
+	// Web registers browser routes. They run with the web middleware stack
+	// (encrypted cookies, sessions, and CSRF protection) and receive the
+	// application's [config.Config] so you can register routes conditionally
+	// by environment.
 	Web func(route *routing.Router, cfg *config.Config)
-	// API registers the stateless routes, under APIPrefix. They run the
-	// API middleware and answer errors as JSON. A path under the prefix
-	// that matches no route answers with a JSON 404. It receives the
-	// configuration as Web does.
+	// API registers stateless routes mounted under [Routes.APIPrefix]. They
+	// run with the API middleware stack and render errors as JSON, including a
+	// JSON 404 for unmatched paths under the prefix.
 	API func(route *routing.Router, cfg *config.Config)
-	// APIPrefix is the path the API routes are under, such as /api/v1.
-	// Empty means /api.
+	// APIPrefix sets the URL path prefix for [Routes.API], such as /api/v1.
+	// When empty, it defaults to /api.
 	APIPrefix string
-	// Bare registers routes that run neither the web nor the API
-	// middleware, such as webhooks that need no session, under no prefix.
-	// It receives the configuration as Web does.
+	// Bare registers routes with no URL prefix and without the web or API
+	// middleware stacks, such as webhooks that do not use sessions or CSRF
+	// tokens.
 	Bare func(route *routing.Router, cfg *config.Config)
-	// Health is the path of the health check, such as /up. It answers GET
-	// requests with a 200 before any middleware runs, on any host, and logs
-	// them at the debug level. A GET route at the same path could never run,
-	// so it's an error when the application starts. Empty means there is
-	// none.
+	// Health sets the health-check endpoint path, such as /up. It responds to
+	// GET requests with 200 OK on any host before middleware runs and logs
+	// them at debug level. Registering another GET route at the same path
+	// causes [New] to return an error. When empty, no health endpoint is
+	// registered.
 	Health string
 
-	// Channels authorizes subscriptions to the application's private and
-	// presence channels. Browsers ask at POST /broadcasting/auth, which
-	// runs the web middleware.
+	// Channels registers authorization callbacks for private and presence
+	// broadcast channels. Browsers authenticate at POST /broadcasting/auth
+	// using the web middleware stack.
 	Channels func(channel *routing.Channels)
 }
 
-// An App is a Laravel application. It answers requests as an
-// [http.Handler], and [App.Run] runs its commands.
+// App is a configured Laravel application. It implements [http.Handler] to
+// serve HTTP requests, and [App.Run] executes its CLI commands.
 type App struct {
 	kernel *web.Kernel
 	router *routing.Router
@@ -332,9 +333,9 @@ type App struct {
 	stopTracing func(ctx context.Context) error
 }
 
-// New returns the application that options describe. It fails when the
-// configuration is invalid or the routes can't work together, and the
-// error lists every problem.
+// New builds an [App] from options. It returns an error joining every startup
+// problem when the configuration is invalid, a package fails to register, or
+// route definitions conflict.
 func New(options Options) (*App, error) {
 	// The queue and the broadcaster hold the application for the jobs and
 	// broadcasts they run later, so it exists before they're built.
@@ -554,33 +555,35 @@ func New(options Options) (*App, error) {
 	return app, nil
 }
 
-// ServeHTTP answers a request.
+// ServeHTTP dispatches an HTTP request through the application's middleware
+// and router.
 func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	a.kernel.ServeHTTP(w, r)
 }
 
-// Config returns the application's configuration. Code that has a context,
-// such as a handler, a job, or a command, uses config.From(ctx).
+// Config returns the application's [config.Config]. Code that already has a
+// scoped context, such as a handler, job, or command, should call
+// [config.From] instead.
 func (a *App) Config() *config.Config {
 	return a.kernel.Config
 }
 
-// Context returns a copy of ctx that carries the application, for code
-// that holds the application but runs outside a request, a job, or a
-// command, such as a main of your own:
+// Context returns a copy of ctx carrying the application scope. Use this when
+// you hold an [*App] outside a framework entry point, such as in a custom
+// main function:
 //
 //	ctx := app.Context(context.Background())
 //	name := config.From(ctx).App.Name
 //
 // Requests, jobs, listeners, commands, scheduled tasks, ticks, and seeders
-// receive a context that carries it already.
+// already receive a scoped context.
 func (a *App) Context(ctx context.Context) context.Context {
 	return a.kernel.Context(ctx)
 }
 
-// Close exports the spans still waiting, within five seconds, and closes
-// the application's database and Redis connections, the queue drivers that
-// hold connections of their own, and the daily log file.
+// Close flushes pending trace spans (up to five seconds) and closes the
+// application's database pools, Redis clients, queue connections, and daily
+// log files. It returns any errors joined with [errors.Join].
 func (a *App) Close() error {
 	errs := []error{a.shutDownTracing(), a.kernel.DB.Close(), a.kernel.Queue.Close(), a.kernel.Redis.Close()}
 	for _, conn := range a.kernel.Connections {
@@ -593,15 +596,14 @@ func (a *App) Close() error {
 	return errors.Join(errs...)
 }
 
-// Routes returns the application's routes in the order they were
-// registered, followed by its fallbacks.
+// Routes returns the registered HTTP routes in registration order, followed by
+// any fallback routes.
 func (a *App) Routes() []web.Route {
 	return a.router.Routes()
 }
 
-// BuildServices adapts the constructor of the application's own services
-// to [Options.Services]. The application holds a pointer to what build
-// returns:
+// BuildServices adapts a typed services constructor for [Options.Services].
+// The application stores a pointer to the value that build returns:
 //
 //	Services: laravel.BuildServices(services.New),
 func BuildServices[S any](build func(env *config.Env, app *App) S) func(env *config.Env, app *App) any {
@@ -612,17 +614,17 @@ func BuildServices[S any](build func(env *config.Env, app *App) S) func(env *con
 	}
 }
 
-// ServicesOf returns the services of type T that ctx's application holds:
-// its own, which [Options.Services] built, or a package's, which it
-// registered with [Registrar.Services]. The skeleton's services.From and a
-// package's From, such as inspire.From, wrap it:
+// ServicesOf returns the registered services value of type T from the
+// application attached to ctx, whether created by [Options.Services] or
+// registered by a package with [Registrar.Services]. Wrap it in a helper
+// function for your application or package:
 //
 //	func From(ctx context.Context) *Services {
 //		return laravel.ServicesOf[*Services](ctx)
 //	}
 //
-// It panics when the application holds no services of type T, or when ctx
-// doesn't carry the application.
+// It panics when ctx does not carry an application scope or when no services
+// of type T are registered.
 func ServicesOf[T any](ctx context.Context) T {
 	for _, s := range scope.Get[interface{ Services() []any }](ctx, "laravel.ServicesOf").Services() {
 		if found, ok := s.(T); ok {
@@ -705,10 +707,11 @@ func openConnections(cfg *config.Config, logger *slog.Logger, drivers []db.Drive
 	return connections, errors.Join(errs...)
 }
 
-// Migrations returns the migrations of the application that options
-// describe: its own and those its packages add. Packages register to find
-// them, as they do in [New]. laraveltest.RefreshDatabase uses it to build
-// the test database before the application.
+// Migrations returns all database migrations for options, combining package
+// migrations with [Options.Migrations]. It registers packages just as [New]
+// does, and returns an error if configuration or package registration fails.
+// laraveltest.RefreshDatabase calls this to prepare the test database before
+// constructing the application.
 func Migrations(options Options) ([]db.Migration, error) {
 	_, _, packages, err := prepare(options, config.Root())
 	if err != nil {
@@ -768,9 +771,9 @@ func useDefaultConnection(database *config.Database) error {
 	return nil
 }
 
-// Middleware is the middleware an application runs, apart from what its
-// routes add. [Options.Middleware] receives Laravel's defaults and changes
-// them:
+// Middleware holds the application's global, web, and API middleware stacks
+// along with trusted proxy rules. [Options.Middleware] receives Laravel's
+// default stacks so you can append, prepend, replace, or remove entries:
 //
 //	Middleware: func(m *laravel.Middleware, cfg *config.Config) {
 //		m.Web.Append(web.MiddlewareFunc(shareLocale))
@@ -778,28 +781,29 @@ func useDefaultConnection(database *config.Database) error {
 //		m.Proxies = []string{"10.0.0.0/8"}
 //	},
 type Middleware struct {
-	// Global runs on every request, before routing.
+	// Global runs on every incoming request before routing.
 	Global web.Stack
-	// Web runs on the routes of [Routes.Web].
+	// Web runs on routes registered in [Routes.Web].
 	Web web.Stack
-	// API runs on the routes of [Routes.API].
+	// API runs on routes registered in [Routes.API].
 	API web.Stack
-	// Proxies are the addresses and networks of the proxies whose
-	// X-Forwarded-* headers are believed, such as 10.0.0.0/8. A * trusts
-	// every proxy. On Laravel Cloud the default is *.
+	// Proxies lists IP addresses and CIDR networks whose X-Forwarded-* headers
+	// Laravel trusts, such as 10.0.0.0/8. Use "*" to trust every proxy. On
+	// Laravel Cloud, Proxies defaults to "*".
 	Proxies []string
 }
 
-// Replace swaps the middleware of the same type as replacement for it,
-// wherever it runs, keeping its place.
+// Replace substitutes replacement for every middleware of the same type across
+// [Middleware.Global], [Middleware.Web], and [Middleware.API], preserving its
+// position in each stack.
 func (m *Middleware) Replace(replacement web.Middleware) {
 	m.Global.Replace(replacement)
 	m.Web.Replace(replacement)
 	m.API.Replace(replacement)
 }
 
-// Remove takes every middleware of the same type as one of the given out,
-// wherever it runs.
+// Remove deletes every middleware matching the type of any argument from
+// [Middleware.Global], [Middleware.Web], and [Middleware.API].
 func (m *Middleware) Remove(middleware ...web.Middleware) {
 	m.Global.Remove(middleware...)
 	m.Web.Remove(middleware...)

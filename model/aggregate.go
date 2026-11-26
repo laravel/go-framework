@@ -15,9 +15,8 @@ type aggregateLoad struct {
 	query                constraint
 }
 
-// WithCount counts each model's related models, without loading them,
-// into the field tagged model:"count" whose name is the relationship's
-// followed by Count:
+// WithCount populates each model's count field (tagged model:"count" and named
+// after the relationship plus Count) without loading the related models:
 //
 //	type Post struct {
 //		// ...
@@ -26,6 +25,9 @@ type aggregateLoad struct {
 //	}
 //
 //	posts, err := model.Query[Post]().WithCount("comments").Get(ctx)
+//
+// WithCount panics if any relation does not exist, is a morph_to relationship,
+// or has no matching count field on T.
 func (b *Builder[T]) WithCount(relations ...string) *Builder[T] {
 	c := b
 	for _, relation := range relations {
@@ -35,8 +37,9 @@ func (b *Builder[T]) WithCount(relations ...string) *Builder[T] {
 	return c
 }
 
-// WithCountQuery counts each model's related models that query's
-// conditions match, such as each post's approved comments.
+// WithCountQuery populates each model's count field for relation like
+// [Builder.WithCount], counting only related models that match query's
+// clauses, such as approved comments.
 func (b *Builder[T]) WithCountQuery[R any](relation string, query func(*Builder[R]) *Builder[R]) *Builder[T] {
 	b.schema.aggregated(relation, "count", "")
 	checkRelated[R](b.schema, relation, "WithCountQuery")
@@ -44,8 +47,9 @@ func (b *Builder[T]) WithCountQuery[R any](relation string, query func(*Builder[
 	return b.withAggregate(relation, "count", "", constrain(query))
 }
 
-// WithSum adds up the related models' column for each model, without
-// loading them, into the field tagged model:"sum=relation.column":
+// WithSum computes the sum of column across each model's related rows without
+// loading them and stores the result in the field tagged
+// model:"sum=relation.column":
 //
 //	type User struct {
 //		// ...
@@ -55,34 +59,36 @@ func (b *Builder[T]) WithCountQuery[R any](relation string, query func(*Builder[
 //
 //	users, err := model.Query[User]().WithSum("posts", "votes").Get(ctx)
 //
-// A model without related models sums to 0.
+// Models with no related rows receive 0 (or nil for a pointer field).
 func (b *Builder[T]) WithSum(relation, column string) *Builder[T] {
 	return b.withAggregate(relation, "sum", column, nil)
 }
 
-// WithAvg averages the related models' column for each model into the
-// field tagged model:"avg=relation.column", a float or a pointer to one,
-// which stays nil for a model without related models.
+// WithAvg computes the average of column across each model's related rows and
+// stores the result in the field tagged model:"avg=relation.column". Use a
+// pointer type such as *float64 when a model may have no related rows, in
+// which case the field remains nil.
 func (b *Builder[T]) WithAvg(relation, column string) *Builder[T] {
 	return b.withAggregate(relation, "avg", column, nil)
 }
 
-// WithMin reads the smallest value of the related models' column for each
-// model into the field tagged model:"min=relation.column". Make the field
-// a pointer when a model may have no related models, so it stays nil.
+// WithMin computes the minimum value of column across each model's related
+// rows and stores the result in the field tagged model:"min=relation.column".
+// Use a pointer field when a model may have no related rows so it remains nil.
 func (b *Builder[T]) WithMin(relation, column string) *Builder[T] {
 	return b.withAggregate(relation, "min", column, nil)
 }
 
-// WithMax reads the largest value of the related models' column for each
-// model into the field tagged model:"max=relation.column", as WithMin
-// does.
+// WithMax computes the maximum value of column across each model's related
+// rows and stores the result in the field tagged model:"max=relation.column".
+// Use a pointer field when a model may have no related rows so it remains nil.
 func (b *Builder[T]) WithMax(relation, column string) *Builder[T] {
 	return b.withAggregate(relation, "max", column, nil)
 }
 
-// WithExists sets the bool field tagged model:"exists=relation" of each
-// model to whether it has any related models, without loading them.
+// WithExists populates each model's boolean field tagged
+// model:"exists=relation" indicating whether at least one related row exists,
+// without loading the related models.
 func (b *Builder[T]) WithExists(relations ...string) *Builder[T] {
 	c := b
 	for _, relation := range relations {
@@ -92,50 +98,49 @@ func (b *Builder[T]) WithExists(relations ...string) *Builder[T] {
 	return c
 }
 
-// LoadCount counts the related models of a model you already have into its
-// count fields, as [Builder.WithCount] does in a query, such as a user from
-// a route parameter:
+// LoadCount populates count fields on an already-loaded model, as described by
+// [Builder.WithCount]:
 //
 //	user, err := model.Find[User](ctx, r.PathValue("user"))
-//	// ...
+//	if err != nil {
+//		return web.Fail(err)
+//	}
 //	err = model.LoadCount(ctx, &user, "posts")
 //
-// To count the related models of every model a query reads, use
-// [Builder.WithCount] on the query instead.
+// When querying multiple models, prefer [Builder.WithCount] to load counts in
+// a single query.
 func LoadCount[T any](ctx context.Context, m *T, relations ...string) error {
 	return query[T]().WithCount(relations...).load(ctx, values(m))
 }
 
-// LoadExists sets a model's fields tagged model:"exists=relation", as
-// [Builder.WithExists] does in a query.
+// LoadExists populates model:"exists=relation" fields on an already-loaded
+// model, as described by [Builder.WithExists].
 func LoadExists[T any](ctx context.Context, m *T, relations ...string) error {
 	return query[T]().WithExists(relations...).load(ctx, values(m))
 }
 
-// LoadSum adds up a model's related models' column into its field tagged
-// model:"sum=relation.column", as [Builder.WithSum] does in a query:
+// LoadSum populates the model:"sum=relation.column" field on an already-loaded
+// model, as described by [Builder.WithSum]:
 //
 //	err := model.LoadSum(ctx, &user, "posts", "votes")
 func LoadSum[T any](ctx context.Context, m *T, relation, column string) error {
 	return query[T]().WithSum(relation, column).load(ctx, values(m))
 }
 
-// LoadAvg averages a model's related models' column into its field tagged
-// model:"avg=relation.column", as [Builder.WithAvg] does in a query.
+// LoadAvg populates the model:"avg=relation.column" field on an already-loaded
+// model, as described by [Builder.WithAvg].
 func LoadAvg[T any](ctx context.Context, m *T, relation, column string) error {
 	return query[T]().WithAvg(relation, column).load(ctx, values(m))
 }
 
-// LoadMin reads the smallest value of a model's related models' column into
-// its field tagged model:"min=relation.column", as [Builder.WithMin] does
-// in a query.
+// LoadMin populates the model:"min=relation.column" field on an already-loaded
+// model, as described by [Builder.WithMin].
 func LoadMin[T any](ctx context.Context, m *T, relation, column string) error {
 	return query[T]().WithMin(relation, column).load(ctx, values(m))
 }
 
-// LoadMax reads the largest value of a model's related models' column into
-// its field tagged model:"max=relation.column", as [Builder.WithMax] does
-// in a query.
+// LoadMax populates the model:"max=relation.column" field on an already-loaded
+// model, as described by [Builder.WithMax].
 func LoadMax[T any](ctx context.Context, m *T, relation, column string) error {
 	return query[T]().WithMax(relation, column).load(ctx, values(m))
 }

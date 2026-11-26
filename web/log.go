@@ -8,17 +8,16 @@ import (
 	"go.laravel.com/internal/values"
 )
 
-// LogHandler returns a handler that adds what the context knows to every
-// record logged with it: the request's ID, so one ID finds all of a
-// request's log lines, the command, job, or scheduled task the record was
-// written for, and the values added with package log. A record logged with
-// a span's context, when the application exports traces, also becomes one
-// of the span's events:
+// LogHandler wraps inner so every log record automatically includes context
+// attributes: the request ID from [RequestID], the active command, job, or
+// scheduled task metadata, and shared log context values. When tracing is
+// enabled and ctx carries a recording span, LogHandler also attaches each log
+// record as a span event:
 //
 //	slog.InfoContext(r, "Order placed.", "order", order.ID)
 //
-// These attributes stay at the top of the record when the logger has a
-// group.
+// Context attributes are always placed at the top level of the record, even
+// when inner has nested groups via WithGroup.
 func LogHandler(inner slog.Handler) slog.Handler {
 	return logHandler{Handler: inner, ungrouped: inner}
 }

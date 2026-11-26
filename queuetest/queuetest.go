@@ -1,17 +1,20 @@
-// Package queuetest fakes the queue in tests and runs single attempts of
-// jobs.
+// Package queuetest replaces an application's queue with a [Fake], runs single
+// job attempts with [Attempt], and verifies custom queue drivers with
+// [TestDriver].
 //
-// A [Fake] records the jobs an application dispatches, without pushing or
-// running them:
+// Install a fake on a test client with [New] to record dispatched jobs and
+// batches without pushing or running them:
 //
-//	client := laraveltest.New(t, bootstrap.Options())
-//	queue := queuetest.New(client)
+//	func TestUploadingAPodcastDispatchesProcessing(t *testing.T) {
+//		client := laraveltest.New(t, bootstrap.Options())
+//		jobs := queuetest.New(client)
 //
-//	client.Post("/podcasts", form).AssertRedirect()
+//		client.Post("/podcasts", form).AssertRedirect("/podcasts")
 //
-//	queue.AssertPushed(func(job queuetest.Job[jobs.ProcessPodcast]) bool {
-//		return job.Queue == "podcasts"
-//	})
+//		jobs.AssertPushed(func(job queuetest.Job[jobs.ProcessPodcast]) bool {
+//			return job.Queue == "podcasts"
+//		})
+//	}
 package queuetest
 
 import (
@@ -28,8 +31,9 @@ import (
 	"go.laravel.com/queue"
 )
 
-// A Fake is a fake queue: it records dispatched jobs and batches in
-// place of pushing them.
+// Fake records dispatched jobs and batches instead of pushing or running them.
+// Create and install one with [New]. Assertions report failures on the test
+// associated with the client passed to [New]. Fake is safe for concurrent use.
 type Fake struct {
 	t      testing.TB
 	only   []reflect.Type
@@ -40,26 +44,31 @@ type Fake struct {
 	batches []queue.Batched
 }
 
-// An Option chooses which jobs the fake records.
+// Option configures which job types a [Fake] records.
 type Option func(r *Fake)
 
-// Only fakes only the jobs of the given values' types, such as
-// jobs.ProcessPodcast{}. The others dispatch as usual.
+// Only restricts a [Fake] to record only jobs matching the concrete types of
+// the given values, such as queuetest.Only(jobs.ProcessPodcast{}). Jobs of
+// other types dispatch as usual.
 func Only(jobs ...any) Option {
 	return func(r *Fake) { r.only = append(r.only, types(jobs)...) }
 }
 
-// Except fakes every job except those of the given values' types.
+// Except excludes the concrete types of the given values from being recorded.
+// Excluded jobs dispatch as usual, while all other jobs are recorded.
 func Except(jobs ...any) Option {
 	return func(r *Fake) { r.except = append(r.except, types(jobs)...) }
 }
 
-// New returns a fake queue that fails t when an assertion fails. Give it
-// to laraveltest.New, and the application records the jobs it dispatches
-// in place of pushing them. A job the fake records doesn't run. Inside a
-// transaction, a job is recorded once the transaction commits. Each job is
-// stored and read back, as the queue would, so a job the queue can't store
-// fails the test. Every batch is recorded, and its jobs don't run.
+// New installs a [Fake] on the application that client tests and returns it.
+// Recorded jobs are serialized and decoded just as a real queue driver would,
+// so a job that cannot be encoded fails the test, and recorded jobs do not
+// run. Inside a database transaction, a job is recorded only after the
+// transaction commits. Every batch is recorded without running its jobs.
+//
+// Assertions on the returned fake report failures to the client's test. New
+// fails the test if a queue fake is already installed, and panics if
+// client.Context does not carry a test client.
 func New(client interface{ Context() context.Context }, with ...Option) *Fake {
 	r := &Fake{}
 	for _, option := range with {
@@ -72,43 +81,48 @@ func New(client interface{ Context() context.Context }, with ...Option) *Fake {
 	return r
 }
 
-// Records reports whether the fake takes the job.
+// Records reports whether the fake intercepts and records jobs of job's
+// concrete type, based on any [Only] and [Except] options.
 func (r *Fake) Records(job any) bool {
 	t := reflect.TypeOf(job)
 
 	return (len(r.only) == 0 || slices.Contains(r.only, t)) && !slices.Contains(r.except, t)
 }
 
-// Record records a job.
+// Record stores a dispatched job in the fake.
 func (r *Fake) Record(job queue.Pushed) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.pushed = append(r.pushed, job)
 }
 
-// RecordBatch records a batch.
+// RecordBatch stores a dispatched batch in the fake.
 func (r *Fake) RecordBatch(batch queue.Batched) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.batches = append(r.batches, batch)
 }
 
-// Job is a job of type T that the fake recorded, with where it went.
+// Job holds a dispatched job of type T recorded by a [Fake], along with its
+// routing and batch metadata.
 type Job[T any] struct {
-	// Job is the job as a worker would read it back.
+	// Job is the job value as decoded from the queue payload.
 	Job T
-	ID  queue.JobID
-	// Connection is the connection the dispatch named.
+	// ID is the unique identifier assigned to the dispatched job.
+	ID queue.JobID
+	// Connection is the queue connection name the dispatch targeted.
 	Connection string
-	Queue      string
-	Delay      time.Duration
-	// Chain holds the jobs chained after this one, in order.
+	// Queue is the queue name the job was dispatched to.
+	Queue string
+	// Delay is how long the job was configured to wait before running.
+	Delay time.Duration
+	// Chain holds the jobs chained to run after this job, in order.
 	Chain []any
-	// Batch is the batch the job belongs to.
+	// Batch is the identifier of the batch this job belongs to, if any.
 	Batch queue.BatchID
 }
 
-// Pushed returns the recorded jobs of type T, in the order they were
+// Pushed returns all recorded jobs of type T in the order they were
 // dispatched.
 func (r *Fake) Pushed[T any]() []Job[T] {
 	var jobs []Job[T]
@@ -121,8 +135,9 @@ func (r *Fake) Pushed[T any]() []Job[T] {
 	return jobs
 }
 
-// AssertPushed checks that a job of type T was dispatched, and that one of
-// them matches every match function.
+// AssertPushed fails the test unless a job of type T was dispatched. When
+// match functions are provided, at least one dispatched job of type T must
+// satisfy every match function.
 func (r *Fake) AssertPushed[T any](match ...func(Job[T]) bool) {
 	r.t.Helper()
 
@@ -136,7 +151,8 @@ func (r *Fake) AssertPushed[T any](match ...func(Job[T]) bool) {
 	}
 }
 
-// AssertPushedTimes checks that times jobs of type T were dispatched.
+// AssertPushedTimes fails the test unless jobs of type T were dispatched the
+// exact number of times given by times.
 func (r *Fake) AssertPushedTimes[T any](times int) {
 	r.t.Helper()
 
@@ -145,8 +161,9 @@ func (r *Fake) AssertPushedTimes[T any](times int) {
 	}
 }
 
-// AssertNotPushed checks that no job of type T that matches every match
-// function was dispatched.
+// AssertNotPushed fails the test if any job of type T was dispatched. When
+// match functions are provided, it fails only if a dispatched job of type T
+// satisfies every match function.
 func (r *Fake) AssertNotPushed[T any](match ...func(Job[T]) bool) {
 	r.t.Helper()
 
@@ -155,7 +172,7 @@ func (r *Fake) AssertNotPushed[T any](match ...func(Job[T]) bool) {
 	}
 }
 
-// AssertNothingPushed checks that no job was dispatched.
+// AssertNothingPushed fails the test if any job was dispatched.
 func (r *Fake) AssertNothingPushed() {
 	r.t.Helper()
 
@@ -164,10 +181,10 @@ func (r *Fake) AssertNothingPushed() {
 	}
 }
 
-// AssertChained checks that a job of type T was dispatched with a chain of
-// jobs of the given values' types, in order:
+// AssertChained fails the test unless a job of type T was dispatched with a
+// chain whose job types match next in order:
 //
-//	fake.AssertChained[jobs.ShipOrder](jobs.RecordShipment{}, jobs.UpdateInventory{})
+//	jobs.AssertChained[jobs.ShipOrder](jobs.RecordShipment{}, jobs.UpdateInventory{})
 func (r *Fake) AssertChained[T any](next ...any) {
 	r.t.Helper()
 
@@ -185,8 +202,8 @@ func (r *Fake) AssertChained[T any](next ...any) {
 	r.t.Errorf("queuetest: expected a %s with the chain %v, but it was dispatched with %v", name[T](), want, types(pushed[0].Chain))
 }
 
-// AssertPushedWithoutChain checks that a job of type T was dispatched
-// without a chain of jobs after it.
+// AssertPushedWithoutChain fails the test unless a job of type T was
+// dispatched with no chained jobs after it.
 func (r *Fake) AssertPushedWithoutChain[T any]() {
 	r.t.Helper()
 
@@ -200,7 +217,8 @@ func (r *Fake) AssertPushedWithoutChain[T any]() {
 	}
 }
 
-// Batches returns the recorded batches, in the order they were dispatched.
+// Batches returns a copy of every recorded batch, in the order they were
+// dispatched.
 func (r *Fake) Batches() []queue.Batched {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -208,7 +226,8 @@ func (r *Fake) Batches() []queue.Batched {
 	return slices.Clone(r.batches)
 }
 
-// AssertBatched checks that a batch that matches was dispatched.
+// AssertBatched fails the test unless at least one recorded batch satisfies
+// match.
 func (r *Fake) AssertBatched(match func(batch queue.Batched) bool) {
 	r.t.Helper()
 
@@ -218,7 +237,7 @@ func (r *Fake) AssertBatched(match func(batch queue.Batched) bool) {
 	}
 }
 
-// AssertBatchCount checks that n batches were dispatched.
+// AssertBatchCount fails the test unless exactly n batches were dispatched.
 func (r *Fake) AssertBatchCount(n int) {
 	r.t.Helper()
 
@@ -227,7 +246,7 @@ func (r *Fake) AssertBatchCount(n int) {
 	}
 }
 
-// AssertNothingBatched checks that no batch was dispatched.
+// AssertNothingBatched fails the test if any batch was dispatched.
 func (r *Fake) AssertNothingBatched() {
 	r.t.Helper()
 
@@ -278,7 +297,7 @@ func types(values []any) []reflect.Type {
 	return t
 }
 
-// An AttemptOption changes the attempt that [Attempt] runs.
+// AttemptOption configures how [Attempt] executes a job.
 type AttemptOption func(a *attemptOptions)
 
 type attemptOptions struct {
@@ -286,34 +305,36 @@ type attemptOptions struct {
 	batch  queue.BatchID
 }
 
-// Number sets the run's number, which [queue.Attempt.Number] reports.
+// Number sets the attempt number reported by [queue.Attempt.Number].
 func Number(n int) AttemptOption {
 	return func(a *attemptOptions) { a.number = n }
 }
 
-// InBatch runs the job as a job of a batch, so it may add jobs to its
-// batch or cancel it.
+// InBatch runs the job inside a test batch so it can add sibling jobs to its
+// batch or cancel the batch.
 func InBatch() AttemptOption {
 	return func(a *attemptOptions) { a.batch = "queuetest-batch" }
 }
 
-// A Result is how an attempt that [Attempt] ran ended.
+// Result holds the outcome of a single job execution returned by [Attempt].
+// Assertion methods report failures on the test and return r for chaining.
 type Result struct {
 	t testing.TB
 	queue.Attempted
 }
 
-// Attempt runs one attempt of job on the application that ctx carries,
-// through its middleware, as a worker would, and returns how it ended. It
-// doesn't retry the job, run its Failed method, or dispatch the jobs it
-// chains. The job runs as a worker runs it, without ctx's user or
-// transaction, and ends with the test:
+// Attempt runs one attempt of job on the application carried by ctx, passing
+// through the job's middleware as a worker would, and returns its [Result].
+// It does not retry the job, call its Failed method, or dispatch chained jobs.
+// The job runs without ctx's authenticated user or database transaction, and
+// its context is cancelled when t finishes:
 //
 //	queuetest.Attempt(t, ctx, jobs.ProcessPodcast{PodcastID: podcast.ID}).
 //		AssertReleasedAfter(30 * time.Second)
 //
-// In a test of an application, laraveltest's client.Attempt runs a job on
-// the application under test.
+// In an application test, prefer laraveltest's client.Attempt, which supplies
+// t and the client's context for you. Attempt panics if ctx does not carry an
+// application scope.
 func Attempt(t testing.TB, ctx context.Context, job any, options ...AttemptOption) *Result {
 	t.Helper()
 
@@ -341,7 +362,8 @@ func (r *Result) expect(outcome queue.Outcome) bool {
 	return true
 }
 
-// AssertSucceeded checks that the job's Handle returned nil.
+// AssertSucceeded fails the test unless the job completed without returning an
+// error.
 func (r *Result) AssertSucceeded() *Result {
 	r.t.Helper()
 	r.expect(queue.Succeeded)
@@ -349,7 +371,8 @@ func (r *Result) AssertSucceeded() *Result {
 	return r
 }
 
-// AssertReleased checks that the job released itself.
+// AssertReleased fails the test unless the job released itself back to the
+// queue.
 func (r *Result) AssertReleased() *Result {
 	r.t.Helper()
 	r.expect(queue.Released)
@@ -357,7 +380,8 @@ func (r *Result) AssertReleased() *Result {
 	return r
 }
 
-// AssertReleasedAfter checks that the job released itself with the delay.
+// AssertReleasedAfter fails the test unless the job released itself with the
+// exact delay given.
 func (r *Result) AssertReleasedAfter(delay time.Duration) *Result {
 	r.t.Helper()
 	if r.expect(queue.Released) && r.Delay != delay {
@@ -367,7 +391,7 @@ func (r *Result) AssertReleasedAfter(delay time.Duration) *Result {
 	return r
 }
 
-// AssertDeleted checks that the job deleted itself.
+// AssertDeleted fails the test unless the job deleted itself from the queue.
 func (r *Result) AssertDeleted() *Result {
 	r.t.Helper()
 	r.expect(queue.Deleted)
@@ -375,7 +399,7 @@ func (r *Result) AssertDeleted() *Result {
 	return r
 }
 
-// AssertFailed checks that the job failed.
+// AssertFailed fails the test unless the job failed.
 func (r *Result) AssertFailed() *Result {
 	r.t.Helper()
 	r.expect(queue.Failed)
@@ -383,8 +407,8 @@ func (r *Result) AssertFailed() *Result {
 	return r
 }
 
-// AssertFailedWith checks that the job failed with an error that
-// errors.Is target.
+// AssertFailedWith fails the test unless the job failed with an error matching
+// target according to [errors.Is].
 func (r *Result) AssertFailedWith(target error) *Result {
 	r.t.Helper()
 	if r.expect(queue.Failed) && !errors.Is(r.Err, target) {
@@ -394,14 +418,14 @@ func (r *Result) AssertFailedWith(target error) *Result {
 	return r
 }
 
-// AssertChained checks that the job added jobs of the given values' types
-// to its chain, in the order they would run:
+// AssertChained fails the test unless the job appended jobs matching the
+// concrete types of next to its chain, in order:
 //
 //	client.Attempt(jobs.ProcessPodcast{PodcastID: 42}).
 //		AssertSucceeded().
 //		AssertChained(jobs.TranscribePodcast{})
 //
-// Read Chained to check the added jobs' fields.
+// Inspect r.Chained directly to assert on the chained jobs' fields.
 func (r *Result) AssertChained(next ...any) *Result {
 	r.t.Helper()
 	if got, want := types(r.Chained), types(next); !slices.Equal(got, want) {
@@ -411,7 +435,7 @@ func (r *Result) AssertChained(next ...any) *Result {
 	return r
 }
 
-// AssertBatchCancelled checks that the job cancelled its batch.
+// AssertBatchCancelled fails the test unless the job cancelled its batch.
 func (r *Result) AssertBatchCancelled() *Result {
 	r.t.Helper()
 	if !r.CancelledBatch {

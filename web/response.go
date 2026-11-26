@@ -19,16 +19,16 @@ import (
 	"go.laravel.com/urls"
 )
 
-// A Response is what a handler returns. It is a plain value until the kernel
-// writes it, so middleware can change its status, headers, and cookies after
-// the handler has run.
+// Response is the HTTP response returned by a [Handler]. It remains a mutable
+// value until the [Kernel] writes it to the network, so middleware can inspect
+// or modify its status, headers, and cookies after the handler returns.
 type Response struct {
-	// Status is the status code. Zero means 200.
+	// Status is the HTTP status code. Zero defaults to 200 OK.
 	Status int
-	// Header holds the response's headers.
+	// Header holds the response headers.
 	Header http.Header
-	// Body is the response's content. It is nil for a file, a download, and
-	// a stream, which are written straight to the connection.
+	// Body holds the buffered response bytes. It is nil for files, downloads,
+	// and streams written directly to the connection.
 	Body []byte
 
 	stream  func(w http.ResponseWriter, r *Request)
@@ -51,18 +51,21 @@ func newResponse(contentType string, body []byte) *Response {
 	return res
 }
 
-// Text returns a plain text response.
+// Text returns a 200 OK plain-text [*Response] with Content-Type
+// "text/plain; charset=utf-8".
 func Text(text string) *Response {
 	return newResponse("text/plain; charset=utf-8", []byte(text))
 }
 
-// HTML returns an HTML response.
+// HTML returns a 200 OK HTML [*Response] with Content-Type
+// "text/html; charset=utf-8".
 func HTML(html string) *Response {
 	return newResponse("text/html; charset=utf-8", []byte(html))
 }
 
-// JSON returns value encoded as JSON. A value that can't be encoded makes
-// the response a 500.
+// JSON marshals value to JSON and returns a 200 OK [*Response] with
+// Content-Type "application/json". If marshaling fails, the response renders
+// as a 500 Internal Server Error.
 func JSON(value any) *Response {
 	body, err := json.Marshal(value)
 	res := newResponse("application/json", body)
@@ -73,13 +76,12 @@ func JSON(value any) *Response {
 	return res
 }
 
-// Created returns value encoded as JSON with a 201 status, for a handler
-// that stored something new.
+// Created marshals value to JSON and returns a 201 Created [*Response].
 func Created(value any) *Response {
 	return JSON(value).WithStatus(http.StatusCreated)
 }
 
-// NoContent returns an empty response with a 204 status.
+// NoContent returns an empty 204 No Content [*Response].
 func NoContent() *Response {
 	res := newResponse("", nil)
 	res.Status = http.StatusNoContent
@@ -87,7 +89,7 @@ func NoContent() *Response {
 	return res
 }
 
-// Redirect returns a 302 redirect to a path or URL.
+// Redirect returns a 302 Found redirect [*Response] to location.
 func Redirect(location string) *Response {
 	res := newResponse("", nil)
 	res.Status = http.StatusFound
@@ -96,13 +98,13 @@ func Redirect(location string) *Response {
 	return res
 }
 
-// RedirectRoute returns a redirect to the route with the given name, with
-// its parameters as names and values in pairs, as [urls.Route]
-// takes them:
+// RedirectRoute returns a 302 Found redirect [*Response] to the named route,
+// accepting route parameters the same way as [urls.Route]:
 //
 //	return web.RedirectRoute("posts.show", "post", &post)
 //
-// A name or parameters that match no route make the response a 500.
+// If the route name or parameters are invalid, the response renders as a 500
+// Internal Server Error.
 func RedirectRoute(name string, params ...any) *Response {
 	return Redirect("").Then(func(r *Request, res *Response) error {
 		location, err := urls.Route(r, name, params...)
@@ -112,8 +114,9 @@ func RedirectRoute(name string, params ...any) *Response {
 	})
 }
 
-// Back returns a redirect to the page the visitor came from: the request's
-// Referer, or else the last page the session saw, or else the home page.
+// Back returns a 302 Found redirect [*Response] to the visitor's previous
+// page: the request's Referer header, falling back to the session's previous
+// URL, and finally to the application root ("/").
 func Back() *Response {
 	return Redirect("").Then(func(r *Request, res *Response) error {
 		res.Header.Set("Location", r.previousURL())
@@ -135,9 +138,9 @@ func (r *Request) previousURL() string {
 	return r.Root() + "/"
 }
 
-// Then registers a function that finishes the response once it meets its
-// request, before middleware that runs around the route sees it. A response
-// type of your own uses it to read the request's session or headers:
+// Then registers a finalization hook that runs when the response meets its
+// [*Request], before outer route middleware inspects it. Custom response
+// builders use Then to read the request's session or headers:
 //
 //	func Page(component string) *web.Response {
 //		return web.HTML("").Then(func(r *web.Request, res *web.Response) error {
@@ -145,18 +148,18 @@ func (r *Request) previousURL() string {
 //		})
 //	}
 //
-// An error makes the response that error's response.
+// Returning an error from finish replaces res with the rendered error
+// response.
 func (res *Response) Then(finish func(r *Request, res *Response) error) *Response {
 	res.pending = append(res.pending, finish)
 
 	return res
 }
 
-// Cause returns the error that Laravel rendered its own error page or JSON
-// for, or nil for any other response, including one that an error's
-// [Responder] or [Errors.Render] built. On a [Fail] response that hasn't
-// been rendered yet, such as one a test gets from calling a handler, it
-// returns the error the response stands for.
+// Cause returns the error that produced Laravel's built-in error page or JSON
+// error response, or nil for normal responses and custom responses built by
+// [Responder] or [Errors.Render]. On an unrendered [Fail] response returned
+// directly by a handler in a unit test, Cause returns the underlying error.
 func (res *Response) Cause() error {
 	if res.cause != nil {
 		return res.cause
@@ -165,29 +168,30 @@ func (res *Response) Cause() error {
 	return res.err
 }
 
-// WithStatus sets the status code.
+// WithStatus sets the HTTP status code on res and returns res.
 func (res *Response) WithStatus(status int) *Response {
 	res.Status = status
 
 	return res
 }
 
-// WithHeader sets a header, replacing any value it had.
+// WithHeader sets header key to value on res, replacing any existing values,
+// and returns res.
 func (res *Response) WithHeader(key, value string) *Response {
 	res.Header.Set(key, value)
 
 	return res
 }
 
-// WithCookie adds a cookie to the response, in place of any it has with the
-// same name, path, and domain. The cookie package builds cookies:
+// WithCookie attaches cookie to res, replacing any previously attached cookie
+// with the same name, path, and domain. Construct cookies with package cookie:
 //
 //	return web.Text("Saved").WithCookie(cookie.Forever("theme", "dark"))
 //
-// When the response is sent, a cookie without a Path, Domain, or SameSite
-// takes the session cookie's, and it is Secure when the session cookie is.
-// Browsers ignore a cookie over 4096 bytes, so a larger one fails the
-// request in debug mode and in tests, and is reported otherwise.
+// When the response is written, unset Path, Domain, SameSite, and Secure
+// attributes inherit the session cookie defaults. Cookies larger than 4096
+// bytes fail the request in debug and testing environments and are reported in
+// production.
 func (res *Response) WithCookie(cookie *http.Cookie) *Response {
 	res.cookies = slices.DeleteFunc(res.cookies, func(existing *http.Cookie) bool {
 		return existing.Name == cookie.Name && existing.Path == cookie.Path && existing.Domain == cookie.Domain
@@ -197,25 +201,27 @@ func (res *Response) WithCookie(cookie *http.Cookie) *Response {
 	return res
 }
 
-// WithoutCookie removes a cookie from the browser by sending it expired,
-// with the session cookie's path and domain. For a cookie set with its own
-// path or domain, pass [cookie.Forget] to WithCookie with them set.
+// WithoutCookie attaches an expired cookie instructing the browser to remove
+// the cookie named name using the session cookie's default path and domain.
+// For cookies set with a custom path or domain, pass [cookie.Forget] to
+// [Response.WithCookie] with those attributes set.
 func (res *Response) WithoutCookie(name string) *Response {
 	return res.WithCookie(cookie.Forget(name))
 }
 
-// Cookies returns the cookies the response sets. Middleware may replace
-// the elements of the slice.
+// Cookies returns the slice of cookies attached to res. Middleware may replace
+// elements of the returned slice in place.
 func (res *Response) Cookies() []*http.Cookie {
 	return res.cookies
 }
 
-// With flashes a value to the session, so the next request can read it and
-// the one after can't. Use it with a redirect:
+// With flashes value under key to the session for the next request, typically
+// paired with a redirect:
 //
 //	return web.Back().With("status", "Profile saved.")
 //
-// It needs the route to have a session.
+// With requires a session on the route; if no session is present, it logs a
+// warning and drops the value.
 func (res *Response) With(key string, value any) *Response {
 	return res.Then(func(r *Request, _ *Response) error {
 		if !r.HasSession() {
@@ -228,9 +234,9 @@ func (res *Response) With(key string, value any) *Response {
 	})
 }
 
-// WithInput flashes input to the session, so a form can show what the
-// visitor typed once it's shown again. Password fields and the fields in
-// [Errors.DontFlash] are never kept.
+// WithInput flashes input to the session as old form input for the next
+// request. Password fields and keys listed in [Errors.DontFlash] are excluded
+// automatically.
 func (res *Response) WithInput(input map[string]any) *Response {
 	return res.Then(func(r *Request, _ *Response) error {
 		if r.HasSession() {
@@ -241,7 +247,8 @@ func (res *Response) WithInput(input map[string]any) *Response {
 	})
 }
 
-// WithFragment sets the fragment of a redirect's URL, the part after #.
+// WithFragment appends or replaces the URL fragment (after "#") on a redirect
+// response's Location header.
 func (res *Response) WithFragment(fragment string) *Response {
 	return res.Then(func(_ *Request, res *Response) error {
 		location, _, _ := strings.Cut(res.Header.Get("Location"), "#")
@@ -310,22 +317,20 @@ func bodyAllowed(status int) bool {
 	return status >= 200 && status != http.StatusNoContent && status != http.StatusNotModified
 }
 
-// File returns the file at path, shown in the browser. Its content type
-// comes from its extension unless you set the Content-Type header. The
-// response answers range and conditional requests, so browsers can cache the
-// file and resume it.
-//
-// A relative path resolves against the application's base path. A file that
-// doesn't exist is a 404.
+// File serves the local file at path inline in the browser, supporting HTTP
+// Range and conditional requests. Content-Type is inferred from the filename
+// unless set explicitly. Relative paths resolve against the application base
+// path, and missing files return 404 Not Found.
 func File(path string) *Response {
 	return fileResponse(path, "inline", "")
 }
 
-// Download returns the file at path as a download. The browser saves it
-// under name, or under the file's own name when name is "".
+// Download serves the local file at path as a browser download saved under
+// name, or under the file's own base name when name is empty. Relative path
+// resolution, Range requests, and 404 behavior match [File].
 //
-// To delete a temporary file once it has been sent, register the removal
-// with the request:
+// To delete a temporary file after the response finishes, register cleanup
+// with [Request.OnFinish]:
 //
 //	r.OnFinish(func() { os.Remove(path) })
 func Download(path, name string) *Response {
@@ -389,13 +394,12 @@ func serveContent(w http.ResponseWriter, r *Request, name string, modified time.
 	http.ServeContent(w, request, name, modified, content)
 }
 
-// Attachment returns content the application makes as a download named
-// name, such as a PDF that another service returns. The content is sent as
-// it is read, so it needn't fit in memory, and it is closed afterward when
-// it is an [io.Closer]. The content type comes from the name's extension
-// unless you set the Content-Type header.
+// Attachment streams content as a browser download named name without
+// buffering the full payload in memory. If content implements [io.Closer],
+// Attachment closes it when streaming finishes. Content-Type is inferred from
+// name's extension unless set explicitly.
 //
-// For a file on disk, use [Download], which also answers range requests.
+// For a file on disk, prefer [Download], which also supports Range requests.
 func Attachment(name string, content io.Reader) *Response {
 	return StreamDownload(name, func(w io.Writer) error {
 		if closer, ok := content.(io.Closer); ok {
@@ -407,8 +411,8 @@ func Attachment(name string, content io.Reader) *Response {
 	})
 }
 
-// StreamDownload returns a download named name whose content produce
-// writes as it's sent, such as a CSV export of every row of a table:
+// StreamDownload streams generated content as a browser download named name,
+// such as a CSV export of database rows:
 //
 //	return web.StreamDownload("users.csv", func(w io.Writer) error {
 //		rows := csv.NewWriter(w)
@@ -418,9 +422,8 @@ func Attachment(name string, content io.Reader) *Response {
 //		return rows.Error()
 //	})
 //
-// It is a [Stream] that the browser saves, so produce runs as Stream's does.
-// The content type comes from the name's extension unless you set the
-// Content-Type header.
+// Streaming lifecycle and error handling match [Stream]. Content-Type is
+// inferred from name's extension unless set explicitly.
 func StreamDownload(name string, produce func(w io.Writer) error) *Response {
 	contentType := mime.TypeByExtension(filepath.Ext(name))
 	if contentType == "" {

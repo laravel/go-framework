@@ -12,16 +12,15 @@ import (
 
 const batchChunk = 200
 
-// A BatchStore keeps the progress of job batches in two database tables:
-// one row per batch in table, such as job_batches, and one row per job in
-// jobsTable, such as job_batch_jobs.
+// BatchStore persists job batch progress in two database tables: one row per
+// batch (typically job_batches) and one row per member job (typically
+// job_batch_jobs).
 type BatchStore struct {
 	conn             *db.DB
 	table, jobsTable string
 }
 
-// NewBatchStore returns a store that keeps batches in table and their jobs
-// in jobsTable, on conn.
+// NewBatchStore returns a [*BatchStore] backed by table and jobsTable on conn.
 func NewBatchStore(conn *db.DB, table, jobsTable string) *BatchStore {
 	return &BatchStore{conn: conn, table: table, jobsTable: jobsTable}
 }
@@ -277,7 +276,8 @@ func (s *BatchStore) prune(ctx context.Context, which Prune, before time.Time) (
 	}
 }
 
-// Find reads the batch with the ID, and reports false when there is none.
+// Find loads the [Batch] with the given id. It returns false with a nil error
+// if no batch has that id.
 func (s *BatchStore) Find(ctx context.Context, id BatchID) (*Batch, bool, error) {
 	var rows []struct {
 		Name        *string

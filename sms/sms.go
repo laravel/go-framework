@@ -1,18 +1,19 @@
-// Package sms sends text messages through Telnyx, or into the log.
+// Package sms sends text messages through [Telnyx] or writes them to the
+// application log during local development.
 //
-// A text message reaches a user who isn't reading their email, as a sign-in
-// code or an urgent alert does. [To] names the recipient, and Send or Queue
-// sends the text, through the application that ctx carries:
+// Start with [To] or [Use], then call [Texter.Send] to deliver immediately or
+// [Texter.Queue] to send from a queue worker:
 //
 //	err := sms.To("+15555550123").Send(r, "Your sign-in code is 913642")
 //	err := sms.To("+15555550123").Delay(5*time.Minute).Queue(ctx, "Your order shipped.")
 //	err := sms.Use("alerts").To("+15555550123").Send(ctx, "The deploy finished.")
 //
-// Each send checks the message before any sender runs, so an invalid
-// number, an empty text, or a sender ID with control characters fails the
-// send. Laravel doesn't count or split the text. The SMS_SENDER variable
-// selects the default sender, which must exist when the application
-// starts. A missing Telnyx key fails when you send, not at startup.
+// Every send validates the message before invoking a [Sender], so an invalid
+// phone number, an empty body, or a sender ID with control characters returns
+// an error immediately. Laravel does not count characters or split long
+// messages. The SMS_SENDER environment variable chooses the default sender and
+// is checked at startup, while a missing Telnyx API key fails when a message
+// is sent.
 package sms
 
 import (
@@ -35,55 +36,63 @@ import (
 	"go.laravel.com/queue"
 )
 
-// A Sender sends checked text messages to a provider, such as Telnyx, or
-// records them, as smstest.Fake does.
+// Sender delivers validated SMS messages to a provider such as [Telnyx], logs
+// them with [LogSender], or records them in tests.
 type Sender interface {
-	// Send sends the message and returns once the provider accepts it.
+	// Send delivers message and returns once the provider accepts it.
 	Send(ctx context.Context, message Message) error
 }
 
-// A QueueRecorder is a sender that records queued messages in place of
-// queueing them, as smstest.Fake does. Inside a transaction, the texter
-// records the message once the transaction commits, as it would queue it.
+// QueueRecorder is an optional interface implemented by fake senders that
+// record queued messages instead of pushing them onto a queue. Inside a
+// database transaction, [Texter.Queue] records the message after the
+// transaction commits.
 type QueueRecorder interface {
 	RecordQueued(ctx context.Context, message QueuedMessage) error
 }
 
-// A QueuedMessage is a checked message on its way to the queue, and where
-// it goes.
+// QueuedMessage pairs a validated [Message] with the sender and queue
+// placement used when a worker delivers it.
 type QueuedMessage struct {
 	Message
-	// Sender names the sender that sends the message once a worker takes
-	// it.
+	// Sender names the configured sender that delivers the message when a
+	// worker runs the job.
 	Sender string
-	// Connection and Queue are where the delivery job goes. Empty means
-	// the queue's default connection, and that connection's default queue.
+	// Connection names the queue connection. An empty string uses the default
+	// queue connection.
 	Connection string
-	Queue      string
-	// Delay is how long the message waits before a worker may send it.
+	// Queue names the queue on that connection. An empty string uses the
+	// connection's default queue.
+	Queue string
+	// Delay specifies how long the message waits before a worker can deliver
+	// it.
 	Delay time.Duration
 }
 
-// QueueFunc pushes a queued message to the queue, as [Options.Queue].
-// encoded is the message as JSON, which the job stores.
+// QueueFunc pushes a queued SMS onto the queue. Pass one in [Options.Queue].
+// The encoded slice holds the JSON-encoded [Message] stored with the job.
 type QueueFunc func(ctx context.Context, message QueuedMessage, encoded []byte) error
 
-// Options describe a [Texter].
+// Options configures the [Texter] returned by [New].
 type Options struct {
-	// Config is the SMS configuration. The texter has a log sender, a
-	// telnyx sender, and a Telnyx sender for each of Config.Senders.
+	// Config supplies the SMS settings. [New] registers a "log" sender, a
+	// "telnyx" sender, and one [Telnyx] sender for each entry in
+	// Config.Senders.
 	Config config.SMS
-	// Queue pushes the messages that [Texter.Queue] queues. laravel.New
-	// sets it. Nil means Queue fails.
+	// Queue enqueues messages from [Texter.Queue]. Nil causes Queue to return
+	// an error.
 	Queue QueueFunc
-	// Logger receives the log sender's lines and a debug line for each
-	// message sent. Nil means [slog.Default].
+	// Logger receives output from [LogSender] and a debug log entry for each
+	// sent message. Nil uses [slog.Default].
 	Logger *slog.Logger
 }
 
-// A Texter sends text messages to one number. Each of its methods that
-// chooses returns a copy and leaves the one it's called on as it was, so
-// one texter can be shared freely. Start one with [To] or [Use].
+// Texter builds and delivers SMS messages. Start one with [To] or [Use].
+//
+// Builder methods such as [Texter.To], [Texter.Use], [Texter.From],
+// [Texter.OnConnection], [Texter.OnQueue], and [Texter.Delay] return a
+// modified copy without mutating the receiver, so a texter can be shared
+// safely across goroutines.
 type Texter struct {
 	// app is nil in a texter that [To] or [Use] started, until a ctx
 	// gives it the application's.
@@ -109,9 +118,8 @@ type app struct {
 	logger  *slog.Logger
 }
 
-// New returns a texter that sends through the sender that
-// Config.Sender names. It fails when no sender has that name, and the
-// texter it returns then fails each send.
+// New constructs a [Texter] configured with options. It returns an error if
+// options.Config.Sender names a sender that is not registered.
 func New(options Options) (*Texter, error) {
 	cfg := options.Config
 	logger := cmp.Or(options.Logger, slog.Default())
@@ -137,7 +145,7 @@ func names(senders map[string]Sender) string {
 	return strings.Join(slices.Sorted(maps.Keys(senders)), ", ")
 }
 
-// To returns a texter that sends to number, through the application's
+// To returns an unbound [Texter] addressed to number using the application's
 // default sender:
 //
 //	err := sms.To(customer.Phone).Send(r, fmt.Sprintf("Order #%d has shipped.", order.ID))
@@ -145,17 +153,17 @@ func To(number string) *Texter {
 	return new(Texter).To(number)
 }
 
-// Use returns a texter that sends through the application's sender named
-// name, such as "alerts", in place of the default:
+// Use returns an unbound [Texter] that delivers through the configured sender
+// named name instead of the default sender:
 //
 //	err := sms.Use("alerts").To("+15555550123").Send(ctx, "The deploy finished.")
 func Use(name string) *Texter {
 	return new(Texter).Use(name)
 }
 
-// To returns a texter that sends to number, a phone number in E.164 form,
-// such as +15555550123. Spaces, dashes, dots, and parentheses are removed,
-// so +1 (555) 555-0123 works too.
+// To returns a copy of t addressed to number. Spaces, hyphens, dots, and
+// parentheses are stripped before validation, so "+1 (555) 555-0123" is
+// normalized to "+15555550123".
 func (t *Texter) To(number string) *Texter {
 	c := *t
 	c.to = number
@@ -163,9 +171,9 @@ func (t *Texter) To(number string) *Texter {
 	return &c
 }
 
-// Use returns a texter that sends through the sender named name. Sending
-// panics when the application has no sender named name, since a misspelled
-// name is a mistake in the program.
+// Use returns a copy of t that delivers through the sender named name. Calling
+// [Texter.Send] or [Texter.Queue] panics if the application has no sender with
+// that name.
 func (t *Texter) Use(name string) *Texter {
 	c := *t
 	c.name = name
@@ -173,8 +181,8 @@ func (t *Texter) Use(name string) *Texter {
 	return &c
 }
 
-// From returns a texter whose messages come from this number, short code,
-// or alphanumeric sender ID, in place of the sender's number and SMS_FROM.
+// From returns a copy of t that sends from the given number, short code, or
+// alphanumeric sender ID, overriding the sender's setting and SMS_FROM.
 func (t *Texter) From(from string) *Texter {
 	c := *t
 	c.from = from
@@ -182,8 +190,8 @@ func (t *Texter) From(from string) *Texter {
 	return &c
 }
 
-// OnConnection returns a texter whose [Texter.Queue] pushes to the queue
-// connection named name, in place of SMS_QUEUE_CONNECTION.
+// OnConnection returns a copy of t whose [Texter.Queue] pushes to the queue
+// connection named name instead of SMS_QUEUE_CONNECTION.
 func (t *Texter) OnConnection(name string) *Texter {
 	c := *t
 	c.placement.connection = name
@@ -191,8 +199,8 @@ func (t *Texter) OnConnection(name string) *Texter {
 	return &c
 }
 
-// OnQueue returns a texter whose [Texter.Queue] pushes to the queue named
-// name, in place of SMS_QUEUE.
+// OnQueue returns a copy of t whose [Texter.Queue] pushes to the queue named
+// name instead of SMS_QUEUE.
 func (t *Texter) OnQueue(name string) *Texter {
 	c := *t
 	c.placement.queue = name
@@ -200,8 +208,8 @@ func (t *Texter) OnQueue(name string) *Texter {
 	return &c
 }
 
-// Delay returns a texter whose [Texter.Queue] holds the message for d
-// before a worker may send it. Send doesn't wait.
+// Delay returns a copy of t whose [Texter.Queue] delays delivery by d. It has
+// no effect on [Texter.Send].
 func (t *Texter) Delay(d time.Duration) *Texter {
 	c := *t
 	c.placement.delay = d
@@ -226,9 +234,9 @@ func (t *Texter) bind(ctx context.Context, function string) *Texter {
 	return &c
 }
 
-// Fake makes sender send every message, in place of every sender, from
-// now on, after the texter has checked it. It reports false, and changes
-// nothing, when the texter has a fake already. smstest.New calls it.
+// Fake replaces all configured senders with sender for subsequent sends after
+// validation passes. It returns false without making changes if a fake is
+// already installed.
 func (t *Texter) Fake(sender Sender) bool {
 	return t.app.fake.Set(sender)
 }
@@ -247,14 +255,15 @@ func (t *Texter) sender() Sender {
 	return sender
 }
 
-// Send checks the message and sends it now, and returns once the provider
-// accepts it:
+// Send validates the message and delivers it immediately, returning once the
+// provider accepts it:
 //
 //	err := sms.To("+15555550123").Send(r, "Your sign-in code is 913642")
 //
-// Send doesn't wait for a database transaction to commit. It fails when
-// the number or the text is invalid, or the provider fails or refuses the
-// message. It panics when ctx doesn't carry the application.
+// Send does not wait for an open database transaction to commit. It returns an
+// error if the phone number or body is invalid, or if the provider rejects the
+// message. Send panics if ctx does not carry an application scope or if the
+// selected sender name is not registered.
 func (t *Texter) Send(ctx context.Context, text string) error {
 	return t.bind(ctx, "sms.Send").send(ctx, "", text)
 }
@@ -271,20 +280,20 @@ func (t *Texter) send(ctx context.Context, id, text string) error {
 	return t.deliver(ctx, t.name, sender, message)
 }
 
-// Queue checks the message now and queues it, so a queue worker sends it,
-// and retries it when the provider fails:
+// Queue validates the message and pushes a delivery job onto the queue so a
+// worker sends it and retries transient provider failures:
 //
 //	err := sms.To("+15555550123").OnQueue("sms").Delay(5*time.Minute).Queue(r, "Your order shipped.")
 //
-// The job holds the message encrypted with the application key, so it may
-// hold a sign-in code, and it waits for the current database transaction
-// to commit. It tries three times, ten seconds and then a minute apart,
-// and every try sends the provider the same idempotency key, so a retry
-// doesn't text the recipient twice. It fails without another try when the
-// provider refuses the message for good, as a [*RejectedError] reports.
+// The queued job encrypts the message payload with the application key so
+// sensitive content such as sign-in codes stays protected, and waits for any
+// active database transaction to commit. Workers retry up to three times using
+// the same idempotency key so retries do not deliver duplicates, and stop
+// immediately on a permanent [*RejectedError].
 //
-// Queue fails when the number or the text is invalid, or the job can't be
-// pushed. It panics when ctx doesn't carry the application.
+// Queue returns an error if the phone number or body is invalid, if queueing
+// is not configured, or if pushing the job fails. Queue panics if ctx does not
+// carry an application scope or if the selected sender name is not registered.
 func (t *Texter) Queue(ctx context.Context, text string) error {
 	t = t.bind(ctx, "sms.Queue")
 	sender := t.sender()
@@ -314,8 +323,12 @@ func (t *Texter) Queue(ctx context.Context, text string) error {
 	return t.app.queue(ctx, queued, encoded)
 }
 
-// Deliver sends a message that [Texter.Queue] queued, through the sender
-// named sender. The queue's worker calls it with the encoded message.
+// Deliver decodes a queued [Message] payload and sends it through the
+// configured sender named sender. Queue workers call Deliver when processing
+// jobs created by [Texter.Queue].
+//
+// Deliver returns an error if encoded is invalid JSON, if no sender has that
+// name, or if the sender fails to deliver the message.
 func (t *Texter) Deliver(ctx context.Context, sender string, encoded []byte) error {
 	var message Message
 	if err := json.Unmarshal(encoded, &message); err != nil {

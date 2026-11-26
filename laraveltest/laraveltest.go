@@ -1,14 +1,20 @@
-// Package laraveltest builds an application for tests.
+// Package laraveltest boots an isolated Laravel application for integration
+// and feature tests.
 //
-// [New] returns a client for the application that the given options
-// describe, with a configuration made for tests in place of the
-// environment and .env:
+// Create a [Client] with [New] to send HTTP requests, run console commands,
+// execute jobs and ticks, travel in time, seed databases, and assert on
+// database state, storage disks, and reported errors:
 //
 //	func TestWelcome(t *testing.T) {
 //		client := laraveltest.New(t, bootstrap.Options())
 //
 //		client.Get("/").AssertOK().AssertSee("Laravel")
 //	}
+//
+// By default, [New] applies [Config] instead of reading process environment
+// variables or .env files, so tests behave identically across machines. Pass
+// options such as [RefreshDatabase], [SeedOnce], [FakeDisk], [Env], [Queue],
+// or [Lottery] to customize the test application.
 package laraveltest
 
 import (
@@ -27,37 +33,40 @@ import (
 	"go.laravel.com/webtest"
 )
 
-// An Option changes the application that [New] builds, such as
-// [RefreshDatabase] or [FakeDisk]:
+// Option customizes the [laravel.Options] that [New] uses to build the test
+// application, such as [RefreshDatabase] or [FakeDisk]:
 //
 //	client := laraveltest.New(t, bootstrap.Options(), laraveltest.RefreshDatabase, laraveltest.FakeDisk("public"))
 //
-// Fakes of the application's services, such as a queuetest.Fake or a
-// feature.Fake, aren't options: install them on the client New returns.
+// Service fakes (such as queuetest.Fake, mailtest.Fake, or eventtest.Fake) are
+// not options; install them on the [Client] returned by [New].
 type Option interface {
-	// Install changes the options that New builds the application from.
+	// Install modifies options before [New] constructs the application.
 	Install(t testing.TB, options *laravel.Options)
 }
 
 // OptionFunc adapts a function to an [Option].
 type OptionFunc func(t testing.TB, options *laravel.Options)
 
-// Install calls f.
+// Install calls f(t, options).
 func (f OptionFunc) Install(t testing.TB, options *laravel.Options) {
 	f(t, options)
 }
 
-// New returns a client that sends requests to the application that options
-// describe. Each call builds a new application, so tests share no sessions
-// or other state.
+// New builds an isolated application from options and returns a [Client] for
+// testing it. Each call creates a fresh application instance, so tests never
+// share sessions, caches, clocks, or other state. The application is closed
+// automatically via t.Cleanup, and New fails the test if building the
+// application returns an error.
 //
-// Unless options sets them, the application uses [Config], gives its
-// packages an empty environment, and logs to the test, so a failing test
-// shows the errors its requests reported. Each of
-// with, such as [RefreshDatabase], then changes the options.
+// When left unset in options, New applies [Config], provides an empty package
+// environment, and directs logs to t.Output() so failing tests include request
+// errors. Each [Option] in with is then applied in order.
 //
-// Each request returns once the background work it started has finished,
-// so a test may assert on what the work did.
+// Every HTTP request waits for background work started during that request to
+// finish before returning, so assertions can observe its side effects. If
+// background work does not finish within the server's shutdown timeout, the
+// test fails.
 func New(t testing.TB, options laravel.Options, with ...Option) *Client {
 	t.Helper()
 
@@ -102,9 +111,10 @@ func New(t testing.TB, options laravel.Options, with ...Option) *Client {
 	return client
 }
 
-// A Client sends requests to an application under test, as a
-// [webtest.Client] does, runs its commands, and checks what the application
-// wrote to its database.
+// Client drives an application under test. It embeds [*webtest.Client] for
+// HTTP requests and response assertions, and adds helpers for authentication,
+// sessions, database assertions, factories, console commands, queued job
+// attempts, ticks, storage disks, time travel, and reported errors.
 type Client struct {
 	*webtest.Client
 
@@ -119,16 +129,16 @@ type Client struct {
 	contexts []func(ctx context.Context) context.Context
 }
 
-// Context returns the test's context, carrying the application under test,
-// for code that the test calls itself, such as a job's Handle or a
-// function of your own:
+// Context returns a [context.Context] bound to the application under test for
+// calling application code directly, such as a service function or repository:
 //
 //	posts, err := digest.PopularPosts(client.Context(), user)
 //
-// Its queries run in the client's transaction under [RefreshDatabase], and
-// its factories use the test's [Client.Faker]. A client from ActingAs gives
-// a context in which its user is logged in, for code that reads the user
-// with auth.User. It ends when the test does.
+// Queries executed with this context run inside the client's transaction when
+// [RefreshDatabase] is active, and factories use the client's [Client.Faker].
+// On a client returned by [Client.ActingAs], the context also carries that
+// authenticated user for auth.User. The context is cancelled when the test
+// finishes.
 func (c *Client) Context() context.Context {
 	ctx := fake.WithTest(factory.WithFaker(c.app.Context(c.t.Context()), c.Faker()), c.t)
 	for _, change := range c.contexts {
@@ -156,25 +166,26 @@ func (h waitingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// Env gives the application's own services and its packages these
-// environment variables, in place of an empty environment, to test their
-// settings:
+// Env provides environment variables to the application's services and
+// packages instead of the default empty environment:
 //
-//	client := laraveltest.New(t, options, laraveltest.Env(map[string]string{"SLACK_WEBHOOK_URL": "https://hooks.slack.com/services/T0/B0/x"}))
+//	client := laraveltest.New(t, options, laraveltest.Env(map[string]string{
+//		"SLACK_WEBHOOK_URL": "https://hooks.slack.com/services/T0/B0/x",
+//	}))
 //
-// Laravel's own settings still come from options.Config.
+// Core framework settings still come from options.Config.
 func Env(vars map[string]string) Option {
 	return OptionFunc(func(t testing.TB, options *laravel.Options) {
 		options.Env = config.NewEnv(vars)
 	})
 }
 
-// Queue makes the queue connection named name the default, in place of
-// sync, so jobs wait in a real queue until the test runs a worker:
+// Queue sets the default queue connection to name instead of sync, so
+// dispatched jobs wait in that queue until a worker processes them:
 //
 //	client := laraveltest.New(t, bootstrap.Options(), laraveltest.RefreshDatabase, laraveltest.Queue("database"))
 //
-// The test fails when config.Queue.Connections has no such connection.
+// Queue fails the test if name is not present in config.Queue.Connections.
 func Queue(name string) Option {
 	return OptionFunc(func(t testing.TB, options *laravel.Options) {
 		t.Helper()
@@ -188,27 +199,28 @@ func Queue(name string) Option {
 	})
 }
 
-// Lottery decides the application's lottery draws in place of chance,
-// including the draw that cleans up expired sessions:
+// Lottery replaces random lottery outcomes with results for the test
+// application, including the draw that prunes expired sessions:
 //
 //	client := laraveltest.New(t, bootstrap.Options(), laraveltest.Lottery(lottery.AlwaysWin))
 //
-// Each test's application has its own results, so tests that run in
-// parallel don't decide each other's draws.
+// Each test application holds its own results, so parallel tests never affect
+// each other's lottery draws.
 func Lottery(results lottery.Results) Option {
 	return OptionFunc(func(t testing.TB, options *laravel.Options) {
 		options.Lottery = results
 	})
 }
 
-// Config returns the configuration of an application under test. It
-// ignores the process's environment and .env, so a test behaves the same
-// on every machine: the environment is testing, debug mode is on, the key
-// is a new one, sessions and feature values are kept in memory, and
-// passwords are hashed with bcrypt's fewest rounds, so tests that hash them
-// stay fast.
+// Config returns a default [*config.Config] tailored for tests. It ignores
+// process environment variables and .env files so tests run the same way on
+// every machine: the environment is testing, debug mode is enabled, a fresh
+// encryption key is generated, sessions and feature flags use in-memory
+// stores, and bcrypt uses its lowest cost (4 rounds) so password hashing stays
+// fast.
 //
-// Change the result to test another setting:
+// Modify the returned configuration before calling [New] to test custom
+// settings:
 //
 //	options := bootstrap.Options()
 //	options.Config = laraveltest.Config()

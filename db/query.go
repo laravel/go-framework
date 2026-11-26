@@ -10,26 +10,26 @@ import (
 	"time"
 )
 
-// A Query is a query on one table, which [Table] starts. Its clause
-// methods return a new query, so a query can be kept, extended, and run more
-// than once, on the connection of each ctx that runs it:
+// Query builds and executes SQL queries against a table or subquery, started
+// with [Table] or [TableSub]. Every builder method returns a new Query rather
+// than mutating the receiver, so you can store a base query, branch from it,
+// and run it repeatedly against different contexts:
 //
 //	active := db.Table("users").Where("active", "=", true)
 //	total, err := active.Count(ctx)
 //	err = active.OrderBy("name").Limit(20).Get(ctx, &users)
 //
-// Get and First scan rows into structs by column name: a field's column is
-// its name in snake case, so CreatedAt reads created_at, or the name in its
-// db tag, as in db:"email_address". Columns without a field are ignored, and
-// NULL scans into a pointer field as nil. A query that reads every column,
-// with no Select or a Select of whole tables such as "posts.*", fails when
-// a field has no column, so a misspelled tag is an error.
+// [Query.Get] and [Query.First] scan rows into structs by matching each
+// exported field's snake-case name (or its `db:"..."` tag) to a column name.
+// Extra columns are ignored, and SQL NULL scans into pointer fields as nil.
+// When a query reads every column (no [Query.Select], or whole-table selections
+// such as "posts.*"), any struct field without a matching column returns an
+// error so misspelled tags fail immediately.
 //
-// Every value is bound as a parameter. Column and table names are quoted, so
-// they may come from a list your code checks, but never pass input as an
-// operator or a raw expression. A clause that can't be built, such as one
-// with an unknown operator, makes the method that runs the query return an
-// error.
+// Query binds all values as parameters and quotes table and column identifiers.
+// Never pass untrusted user input as an operator or raw SQL expression. Any
+// invalid clause, such as an unrecognized operator, defers its error until a
+// terminal method runs.
 type Query struct {
 	// db is the connection from On, or nil for the connection of the ctx
 	// that runs the query.
@@ -96,32 +96,34 @@ type order struct {
 	sql    fragment
 }
 
-// An Expr is a piece of raw SQL and the values bound to its ? placeholders.
-// Write ?? for a literal question mark.
+// Expr holds a raw SQL fragment and the parameter values bound to its ?
+// placeholders. Write ?? for a literal question mark.
 type Expr struct {
-	SQL  string
+	// SQL is the raw SQL fragment with ? placeholders.
+	SQL string
+	// Args holds the parameter values bound to SQL's placeholders.
 	Args []any
 	// err is why the expression can't be written, such as an empty [In].
 	err error
 }
 
-// Raw returns raw SQL to use as a column, a condition, or a value:
+// Raw constructs an [Expr] from raw SQL and bound arguments for use as a
+// column, condition, or update value:
 //
 //	db.Table("posts").Update(ctx, db.Values{"views": db.Raw("views + ?", 1)})
 //
-// An argument that's an Expr itself, such as one from [In], writes its SQL
-// in place of its ?.
+// Any argument that is itself an [Expr], such as one returned by [In], expands
+// its SQL and arguments inline at its ? placeholder.
 func Raw(sql string, args ...any) Expr {
 	return expanded(sql, args)
 }
 
-// Values are a row's columns and their values, for inserts and updates. A
-// value may be an [Expr].
+// Values maps column names to values for inserts and updates. A value may be a
+// Go scalar, a [database/sql/driver.Valuer], or a raw [Expr].
 type Values map[string]any
 
-// On returns a copy of the query that runs on conn, rather than on the
-// connection of the ctx that runs it, for code that holds a *DB, such as
-// one from [Open]:
+// On returns a copy of the query bound to conn instead of using the connection
+// carried by ctx. Use On when working with a standalone [*DB] from [Open]:
 //
 //	err := db.Table("users").On(conn).Get(ctx, &users)
 func (q *Query) On(conn *DB) *Query {
@@ -162,9 +164,9 @@ func (q *Query) fail(err error) *Query {
 	return c
 }
 
-// Select names the columns to read, which may have aliases, as in
-// "users.name as author", and JSON paths, as in "options->language as
-// language". A query without Select reads every column.
+// Select appends columns to the select list. Column names may include aliases
+// (such as "users.name as author") and JSON paths (such as "options->language
+// as language"). Without Select, the query reads every column (*).
 func (q *Query) Select(columns ...string) *Query {
 	c := q.clone()
 	for _, column := range columns {
@@ -178,8 +180,8 @@ func (q *Query) Select(columns ...string) *Query {
 	return c
 }
 
-// Reselect replaces the columns the query reads with columns, as [Query.Select]
-// names them, such as to read one column of a query that reads them all.
+// Reselect replaces any previously selected columns with columns, using the
+// same syntax as [Query.Select].
 func (q *Query) Reselect(columns ...string) *Query {
 	c := q.clone()
 	c.columns = nil
@@ -187,7 +189,8 @@ func (q *Query) Reselect(columns ...string) *Query {
 	return c.Select(columns...)
 }
 
-// SelectRaw adds a raw column, such as "count(*) as total".
+// SelectRaw appends a raw SQL expression to the select list, such as
+// "count(*) as total".
 func (q *Query) SelectRaw(sql string, args ...any) *Query {
 	c := q.clone()
 	c.columns = append(c.columns, fixed(sql, args...))
@@ -195,8 +198,9 @@ func (q *Query) SelectRaw(sql string, args ...any) *Query {
 	return c
 }
 
-// Distinct reads each distinct row once. PostgreSQL can't compare json
-// columns, so a query that reads one fails there: use jsonb columns.
+// Distinct returns only unique rows from the query. On PostgreSQL, selecting a
+// json column with Distinct fails because json has no equality operator; use
+// jsonb columns instead.
 func (q *Query) Distinct() *Query {
 	c := q.clone()
 	c.distinct = true
@@ -204,7 +208,7 @@ func (q *Query) Distinct() *Query {
 	return c
 }
 
-// SelectSub adds a column that's the value of a subquery, under alias:
+// SelectSub appends a scalar subquery to the select list under alias:
 //
 //	posts := db.Table("posts").SelectRaw("count(*)").WhereColumn("posts.user_id", "=", "users.id")
 //	err := db.Table("users").Select("name").SelectSub(posts, "posts_count").Get(ctx, &users)
@@ -215,13 +219,14 @@ func (q *Query) SelectSub(sub *Query, alias string) *Query {
 	return c
 }
 
-// TableSub starts a query on the rows of another query, under alias, as
-// [Table] starts one on a table:
+// TableSub starts a [Query] that selects from the result set of subquery sub
+// under alias, analogous to [Table]:
 //
 //	totals := db.Table("orders").Select("user_id").SelectRaw("sum(total) as spent").GroupBy("user_id")
 //	err := db.TableSub(totals, "totals").Where("spent", ">", 1000).Get(ctx, &customers)
 //
-// Such a query reads rows only, so an insert, update, or delete fails.
+// Queries started with TableSub are read-only; calling insert, update, delete,
+// or truncate methods on them returns an error.
 func TableSub(sub *Query, alias string) *Query {
 	return &Query{table: alias, from: subquery(sub, alias)}
 }
@@ -235,26 +240,26 @@ func subquery(sub *Query, alias string) fragment {
 	}
 }
 
-// Join adds an inner join, such as Join("posts", "posts.user_id", "=",
-// "users.id").
+// Join adds an inner join between the query and table, such as
+// Join("posts", "posts.user_id", "=", "users.id").
 func (q *Query) Join(table, first, operator, second string) *Query {
 	return q.join("inner join", table, first, operator, second)
 }
 
-// LeftJoin adds a left join, which keeps the query's rows that no joined
-// row matches, with NULL in the joined columns.
+// LeftJoin adds a left outer join, keeping unmatched rows from the main query
+// with NULL in the joined columns.
 func (q *Query) LeftJoin(table, first, operator, second string) *Query {
 	return q.join("left join", table, first, operator, second)
 }
 
-// RightJoin adds a right join, which keeps the joined table's rows that no
-// row of the query matches.
+// RightJoin adds a right outer join, keeping unmatched rows from table with
+// NULL in the main query's columns.
 func (q *Query) RightJoin(table, first, operator, second string) *Query {
 	return q.join("right join", table, first, operator, second)
 }
 
-// CrossJoin adds a cross join, which pairs every row with every row of
-// table.
+// CrossJoin adds a cross join, producing the Cartesian product of the query
+// and table.
 func (q *Query) CrossJoin(table string) *Query {
 	c := q.clone()
 	c.joins = append(c.joins, func(conn *DB) (Expr, error) {
@@ -264,28 +269,33 @@ func (q *Query) CrossJoin(table string) *Query {
 	return c
 }
 
-// JoinOn adds an inner join on the conditions that on adds, which may
-// compare columns with WhereColumn and values with the other Where
-// methods:
+// JoinOn adds an inner join using custom join conditions built inside on with
+// [Query.WhereColumn] and other Where methods:
 //
 //	q.LeftJoinOn("refunds as r", func(q *db.Query) *db.Query {
 //		return q.WhereColumn("r.order_id", "=", "o.id").Where("r.status", "=", "approved")
 //	})
+//
+// Leaving on empty causes the query to return an error; use [Query.CrossJoin]
+// when no join condition is needed.
 func (q *Query) JoinOn(table string, on func(q *Query) *Query) *Query {
 	return q.joinOn("inner join", quoted(table, ""), on)
 }
 
-// LeftJoinOn adds a left join on the conditions that on adds.
+// LeftJoinOn adds a left outer join using custom join conditions built inside
+// on, as in [Query.JoinOn].
 func (q *Query) LeftJoinOn(table string, on func(q *Query) *Query) *Query {
 	return q.joinOn("left join", quoted(table, ""), on)
 }
 
-// RightJoinOn adds a right join on the conditions that on adds.
+// RightJoinOn adds a right outer join using custom join conditions built inside
+// on, as in [Query.JoinOn].
 func (q *Query) RightJoinOn(table string, on func(q *Query) *Query) *Query {
 	return q.joinOn("right join", quoted(table, ""), on)
 }
 
-// JoinSub adds an inner join of a subquery's rows, under alias:
+// JoinSub adds an inner join against the result set of subquery sub under
+// alias:
 //
 //	latest := db.Table("posts").Select("user_id").SelectRaw("max(created_at) as last_posted_at").GroupBy("user_id")
 //	q := db.Table("users").JoinSub(latest, "latest", "latest.user_id", "=", "users.id")
@@ -293,7 +303,8 @@ func (q *Query) JoinSub(sub *Query, alias, first, operator, second string) *Quer
 	return q.joinOn("inner join", subquery(sub, alias), onColumns(first, operator, second))
 }
 
-// LeftJoinSub adds a left join of a subquery's rows, under alias.
+// LeftJoinSub adds a left outer join against the result set of subquery sub
+// under alias.
 func (q *Query) LeftJoinSub(sub *Query, alias, first, operator, second string) *Query {
 	return q.joinOn("left join", subquery(sub, alias), onColumns(first, operator, second))
 }
@@ -341,19 +352,20 @@ func checkOperator(operator string) (string, error) {
 	return op, nil
 }
 
-// Where adds a condition, such as Where("votes", ">", 100). Comparing with
-// nil, as Where("deleted_at", "=", nil), is is null, and "<>" with nil is is
-// not null. A value may be an [Expr] or a subquery.
+// Where adds an AND condition comparing column with value using operator, such
+// as Where("votes", ">", 100). Comparing with nil translates "=" to IS NULL and
+// "<>" or "!=" to IS NOT NULL. value may also be a raw [Expr] or a scalar
+// subquery.
 //
-// A column may have a path into the JSON document it holds, such as
-// Where("options->language", "=", "en"), or "options->languages[0]" for an
-// array's element. Compare with the type the document holds: a number for a
-// JSON number, and a string for a JSON string.
+// column may include a JSON path such as "options->language" or
+// "options->languages[0]". Pass a Go value matching the JSON type: a number for
+// JSON numbers, a bool for JSON booleans, and a string for JSON strings.
 func (q *Query) Where(column, operator string, value any) *Query {
 	return q.where("and", column, operator, value)
 }
 
-// OrWhere adds a condition joined to the ones before it with or.
+// OrWhere adds an OR condition comparing column with value using operator, as
+// in [Query.Where].
 func (q *Query) OrWhere(column, operator string, value any) *Query {
 	return q.where("or", column, operator, value)
 }
@@ -397,8 +409,8 @@ func (q *Query) add(boolean string, sql fragment) *Query {
 	return c
 }
 
-// WhereGroup adds conditions in parentheses, joined to the ones before with
-// and:
+// WhereGroup wraps the conditions built inside group in parentheses and joins
+// them to prior conditions with AND:
 //
 //	q.WhereGroup(func(q *db.Query) *db.Query {
 //		return q.Where("role", "=", "admin").OrWhere("votes", ">", 100)
@@ -407,8 +419,8 @@ func (q *Query) WhereGroup(group func(q *Query) *Query) *Query {
 	return q.group("and", group)
 }
 
-// OrWhereGroup adds conditions in parentheses, joined to the ones before
-// with or.
+// OrWhereGroup wraps the conditions built inside group in parentheses and joins
+// them to prior conditions with OR.
 func (q *Query) OrWhereGroup(group func(q *Query) *Query) *Query {
 	return q.group("or", group)
 }
@@ -425,10 +437,9 @@ func (q *Query) group(boolean string, group func(q *Query) *Query) *Query {
 	return q.add(boolean, parenthesized(inner.wheres))
 }
 
-// WhereGroupOn adds conditions in parentheses, joined to the ones before
-// with and, that group adds once the query runs, from the connection it
-// runs on. It's for clauses that depend on the connection's settings, as
-// package model's Has on a morph_to relationship depends on its morphs.
+// WhereGroupOn defers building a parenthesized AND condition group until the
+// query runs so group can inspect the active [*DB], such as its registered
+// [DB.Morphs].
 func (q *Query) WhereGroupOn(group func(conn *DB, q *Query) *Query) *Query {
 	return q.add("and", func(conn *DB) (Expr, error) {
 		inner := group(conn, &Query{table: q.table})
@@ -443,12 +454,10 @@ func (q *Query) WhereGroupOn(group func(conn *DB, q *Query) *Query) *Query {
 	})
 }
 
-// Scoped applies scope, which adds clauses to q, and puts the conditions it
-// adds in parentheses, so an OrWhere among them can't match rows that the
-// conditions before or after them leave out. When q's own conditions have
-// an or, they're in parentheses too, so the scope's narrow all of them, as
-// Laravel's callScope does. Package model runs a relationship's
-// constraints this way.
+// Scoped applies scope to q and parenthesizes any conditions scope adds so an
+// [Query.OrWhere] inside scope cannot broaden conditions outside it. If q
+// already contains top-level OR conditions, Scoped parenthesizes them too so
+// the scoped conditions constrain all prior branches.
 func (q *Query) Scoped(scope func(q *Query) *Query) *Query {
 	scoped := scope(q)
 	if scoped.err != nil || len(scoped.wheres) <= len(q.wheres) {
@@ -473,14 +482,16 @@ func parenthesized(conditions []condition) fragment {
 	}
 }
 
-// WhereIn adds a condition that the column's value is in values, which is a
-// slice or a subquery. An empty slice matches no rows.
+// WhereIn filters rows where column matches any element of values, which must
+// be a slice, an array, or a [*Query] subquery. An empty slice matches no rows.
+// Passing any other type causes the query to return an error.
 func (q *Query) WhereIn(column string, values any) *Query {
 	return q.whereIn(column, "in", values)
 }
 
-// WhereNotIn adds a condition that the column's value isn't in values. An
-// empty slice matches every row.
+// WhereNotIn filters rows where column does not match any element of values,
+// which must be a slice, an array, or a [*Query] subquery. An empty slice
+// matches every row.
 func (q *Query) WhereNotIn(column string, values any) *Query {
 	return q.whereIn(column, "not in", values)
 }
@@ -541,12 +552,12 @@ func placeholders(n int) string {
 	return strings.TrimSuffix(strings.Repeat("?, ", n), ", ")
 }
 
-// WhereNull adds a condition that the column is null.
+// WhereNull filters rows where column is NULL.
 func (q *Query) WhereNull(column string) *Query {
 	return q.addColumn(column, "%s is null")
 }
 
-// WhereNotNull adds a condition that the column isn't null.
+// WhereNotNull filters rows where column is not NULL.
 func (q *Query) WhereNotNull(column string) *Query {
 	return q.addColumn(column, "%s is not null")
 }
@@ -560,8 +571,7 @@ func (q *Query) addColumn(column, format string) *Query {
 	})
 }
 
-// WhereBetween adds a condition that the column is from low to high,
-// inclusive.
+// WhereBetween filters rows where column is between low and high, inclusive.
 func (q *Query) WhereBetween(column string, low, high any) *Query {
 	return q.add("and", func(conn *DB) (Expr, error) {
 		d := conn.dialect
@@ -579,8 +589,8 @@ func (q *Query) WhereBetween(column string, low, high any) *Query {
 	})
 }
 
-// WhereColumn compares two columns, such as WhereColumn("updated_at", ">",
-// "created_at").
+// WhereColumn filters rows by comparing two columns using operator, such as
+// WhereColumn("updated_at", ">", "created_at").
 func (q *Query) WhereColumn(first, operator, second string) *Query {
 	op, err := checkOperator(operator)
 	if err != nil {
@@ -599,8 +609,8 @@ func (q *Query) WhereColumn(first, operator, second string) *Query {
 	})
 }
 
-// WhereExists adds a condition that sub returns a row. sub may refer to
-// the query's columns, by naming them with their table:
+// WhereExists filters rows for which subquery sub returns at least one row.
+// Qualify outer columns with their table name when correlating sub:
 //
 //	orders := db.Table("orders").WhereColumn("orders.user_id", "=", "users.id")
 //	customers := db.Table("users").WhereExists(orders)
@@ -608,7 +618,7 @@ func (q *Query) WhereExists(sub *Query) *Query {
 	return q.exists("exists", sub)
 }
 
-// WhereNotExists adds a condition that sub returns no row.
+// WhereNotExists filters rows for which subquery sub returns no rows.
 func (q *Query) WhereNotExists(sub *Query) *Query {
 	return q.exists("not exists", sub)
 }
@@ -620,13 +630,14 @@ func (q *Query) exists(operator string, sub *Query) *Query {
 	})
 }
 
-// WhereSub adds a condition that compares the value of a subquery, which
-// reads one column of one row, with value:
+// WhereSub filters rows by comparing the scalar result of subquery sub against
+// value using operator:
 //
 //	plan := db.Table("plans").Select("name").WhereColumn("plans.id", "=", "users.plan_id")
 //	pro := db.Table("users").WhereSub(plan, "=", "Pro")
 //
-// Comparing with nil is is null, as it is for [Query.Where].
+// Comparing with nil translates "=" to IS NULL and "<>" or "!=" to IS NOT NULL,
+// matching [Query.Where].
 func (q *Query) WhereSub(sub *Query, operator string, value any) *Query {
 	op, err := checkOperator(operator)
 	if err != nil {
@@ -659,19 +670,17 @@ func comparison(conn *DB, left Expr, op string, value any) (Expr, error) {
 	return Expr{SQL: left.SQL + " " + op + " " + operand.SQL, Args: append(slices.Clone(left.Args), operand.Args...)}, err
 }
 
-// WhereDistinctFrom adds a condition that the column's value differs from
-// value, counting NULL as a value of its own, so it matches the rows where
-// one of them is NULL and the other isn't:
+// WhereDistinctFrom filters rows where column differs from value using
+// null-safe comparison, so a NULL column matches a non-nil value instead of
+// being dropped as it would with [Query.Where] and "<>":
 //
 //	q.WhereDistinctFrom("team_id", teamID)
-//
-// Where with <> leaves out the rows whose column is NULL.
 func (q *Query) WhereDistinctFrom(column string, value any) *Query {
 	return q.distinctFrom(column, value, false)
 }
 
-// WhereNotDistinctFrom adds a condition that the column's value equals
-// value, counting NULL as a value of its own, so NULL matches NULL.
+// WhereNotDistinctFrom filters rows where column equals value using null-safe
+// comparison, so SQL NULL matches nil.
 func (q *Query) WhereNotDistinctFrom(column string, value any) *Query {
 	return q.distinctFrom(column, value, true)
 }
@@ -708,19 +717,19 @@ func (q *Query) distinctFrom(column string, value any, negated bool) *Query {
 	})
 }
 
-// WhereLike adds a condition that the column matches a like pattern, where
-// % matches any text and _ any one character. With caseSensitive false, it
-// ignores case on every database: PostgreSQL compares with ilike. With
-// caseSensitive true, it tells SUMMER25 from summer25 on every database,
-// whatever the column's collation:
+// WhereLike filters rows where column matches a SQL LIKE pattern, where %
+// matches any sequence of characters and _ matches any single character. When
+// caseSensitive is false, matching ignores case across every dialect. When
+// caseSensitive is true, matching distinguishes case regardless of the
+// column's collation:
 //
 //	db.Table("coupons").WhereLike("code", "SUMMER%", true)
 func (q *Query) WhereLike(column, pattern string, caseSensitive bool) *Query {
 	return q.like(column, pattern, caseSensitive, false)
 }
 
-// WhereNotLike adds a condition that the column doesn't match a like
-// pattern, as [Query.WhereLike] matches it.
+// WhereNotLike filters rows where column does not match a SQL LIKE pattern,
+// using the same case-sensitivity behavior as [Query.WhereLike].
 func (q *Query) WhereNotLike(column, pattern string, caseSensitive bool) *Query {
 	return q.like(column, pattern, caseSensitive, true)
 }
@@ -776,64 +785,62 @@ func globPattern(pattern string) string {
 	return sb.String()
 }
 
-// WherePast adds a condition that the date and time column is earlier than
-// now. Now is when the query runs, on the clock of the context that runs
-// it.
+// WherePast filters rows where column is earlier than the current time, read
+// from the execution context's clock when the query runs.
 func (q *Query) WherePast(column string) *Query {
 	return q.where("and", column, "<", clock{})
 }
 
-// WhereNowOrPast adds a condition that the date and time column is now or
-// earlier.
+// WhereNowOrPast filters rows where column is at or earlier than the current
+// time.
 func (q *Query) WhereNowOrPast(column string) *Query {
 	return q.where("and", column, "<=", clock{})
 }
 
-// WhereFuture adds a condition that the date and time column is later than
-// now.
+// WhereFuture filters rows where column is later than the current time.
 func (q *Query) WhereFuture(column string) *Query {
 	return q.where("and", column, ">", clock{})
 }
 
-// WhereNowOrFuture adds a condition that the date and time column is now
-// or later.
+// WhereNowOrFuture filters rows where column is at or later than the current
+// time.
 func (q *Query) WhereNowOrFuture(column string) *Query {
 	return q.where("and", column, ">=", clock{})
 }
 
-// WhereToday adds a condition that the date and time column falls on
-// today's date in UTC, the timezone Laravel stores times in.
+// WhereToday filters rows where the date portion of column equals today's UTC
+// date.
 func (q *Query) WhereToday(column string) *Query {
 	return q.wherePart(datePart, column, "=", clock{today: true})
 }
 
-// WhereBeforeToday adds a condition that the date and time column falls on
-// a day before today, in UTC.
+// WhereBeforeToday filters rows where the date portion of column is before
+// today's UTC date.
 func (q *Query) WhereBeforeToday(column string) *Query {
 	return q.wherePart(datePart, column, "<", clock{today: true})
 }
 
-// WhereTodayOrBefore adds a condition that the date and time column falls
-// on today or a day before, in UTC.
+// WhereTodayOrBefore filters rows where the date portion of column is on or
+// before today's UTC date.
 func (q *Query) WhereTodayOrBefore(column string) *Query {
 	return q.wherePart(datePart, column, "<=", clock{today: true})
 }
 
-// WhereAfterToday adds a condition that the date and time column falls on
-// a day after today, in UTC.
+// WhereAfterToday filters rows where the date portion of column is after
+// today's UTC date.
 func (q *Query) WhereAfterToday(column string) *Query {
 	return q.wherePart(datePart, column, ">", clock{today: true})
 }
 
-// WhereTodayOrAfter adds a condition that the date and time column falls
-// on today or a day after, in UTC.
+// WhereTodayOrAfter filters rows where the date portion of column is on or
+// after today's UTC date.
 func (q *Query) WhereTodayOrAfter(column string) *Query {
 	return q.wherePart(datePart, column, ">=", clock{today: true})
 }
 
-// WhereDate adds a condition on the date part of a date and time column,
-// such as WhereDate("created_at", "=", "2026-10-31"). A [time.Time]
-// compares by its date in its own location.
+// WhereDate filters rows by comparing the date portion of column against value,
+// such as WhereDate("created_at", "=", "2026-10-31"). A [time.Time] value is
+// formatted using its own location.
 func (q *Query) WhereDate(column, operator string, value any) *Query {
 	if t, ok := value.(time.Time); ok {
 		value = t.Format(time.DateOnly)
@@ -842,9 +849,9 @@ func (q *Query) WhereDate(column, operator string, value any) *Query {
 	return q.wherePart(datePart, column, operator, value)
 }
 
-// WhereTime adds a condition on the time of day of a date and time column,
-// such as WhereTime("created_at", ">=", "17:00:00"). A [time.Time]
-// compares by its time of day in its own location.
+// WhereTime filters rows by comparing the time-of-day portion of column against
+// value, such as WhereTime("created_at", ">=", "17:00:00"). A [time.Time] value
+// is formatted using its own location.
 func (q *Query) WhereTime(column, operator string, value any) *Query {
 	if t, ok := value.(time.Time); ok {
 		value = t.Format(time.TimeOnly)
@@ -853,19 +860,20 @@ func (q *Query) WhereTime(column, operator string, value any) *Query {
 	return q.wherePart(timePart, column, operator, value)
 }
 
-// WhereYear adds a condition on the year of a date column, such as
-// WhereYear("created_at", "=", 2026).
+// WhereYear filters rows by comparing the calendar year of column against year,
+// such as WhereYear("created_at", "=", 2026).
 func (q *Query) WhereYear(column, operator string, year int) *Query {
 	return q.wherePart(yearPart, column, operator, year)
 }
 
-// WhereMonth adds a condition on the month of a date column, from 1 for
-// January to 12.
+// WhereMonth filters rows by comparing the calendar month of column (1 through
+// 12) against month.
 func (q *Query) WhereMonth(column, operator string, month int) *Query {
 	return q.wherePart(monthPart, column, operator, month)
 }
 
-// WhereDay adds a condition on the day of the month of a date column.
+// WhereDay filters rows by comparing the day of the month of column against
+// day.
 func (q *Query) WhereDay(column, operator string, day int) *Query {
 	return q.wherePart(dayPart, column, operator, day)
 }
@@ -922,17 +930,18 @@ func (d Dialect) part(p part, sql string) string {
 	return [...]string{"date(", "time(", "year(", "month(", "day("}[p] + sql + ")"
 }
 
-// WhereRaw adds a raw condition, joined with and.
+// WhereRaw adds a raw SQL condition wrapped in parentheses and joined with AND.
 func (q *Query) WhereRaw(sql string, args ...any) *Query {
 	return q.add("and", fixed("("+sql+")", args...))
 }
 
-// OrWhereRaw adds a raw condition, joined with or.
+// OrWhereRaw adds a raw SQL condition wrapped in parentheses and joined with
+// OR.
 func (q *Query) OrWhereRaw(sql string, args ...any) *Query {
 	return q.add("or", fixed("("+sql+")", args...))
 }
 
-// GroupBy groups the rows by the columns.
+// GroupBy adds one or more columns to the GROUP BY clause.
 func (q *Query) GroupBy(columns ...string) *Query {
 	c := q.clone()
 	c.groups = append(c.groups, columns...)
@@ -940,7 +949,8 @@ func (q *Query) GroupBy(columns ...string) *Query {
 	return c
 }
 
-// HavingRaw adds a raw condition on the groups.
+// HavingRaw adds a raw SQL condition to the HAVING clause, wrapped in
+// parentheses and joined with AND.
 func (q *Query) HavingRaw(sql string, args ...any) *Query {
 	c := q.clone()
 	c.havings = append(c.havings, condition{"and", fixed("("+sql+")", args...)})
@@ -948,20 +958,21 @@ func (q *Query) HavingRaw(sql string, args ...any) *Query {
 	return c
 }
 
-// Having adds a condition on the groups, joined with and. column is a
-// grouped column, or an aggregate of one: count(*), count(column),
+// Having adds an AND condition to the HAVING clause. column may be a grouped
+// column or an aggregate expression: count(*), count(column),
 // count(distinct column), sum(column), avg(column), min(column), or
 // max(column):
 //
 //	db.Table("orders").Select("user_id").GroupBy("user_id").Having("sum(total)", ">=", 1000)
 //
-// Write the aggregate rather than its alias from Select, since PostgreSQL
-// can't refer to an alias there.
+// Pass the aggregate expression rather than a select alias because PostgreSQL
+// does not allow select aliases in HAVING.
 func (q *Query) Having(column, operator string, value any) *Query {
 	return q.having("and", column, operator, value)
 }
 
-// OrHaving adds a condition on the groups, joined with or.
+// OrHaving adds an OR condition to the HAVING clause, using the same syntax as
+// [Query.Having].
 func (q *Query) OrHaving(column, operator string, value any) *Query {
 	return q.having("or", column, operator, value)
 }
@@ -1009,14 +1020,14 @@ func (d Dialect) aggregated(column string) (string, error) {
 	return function + "(" + sql + ")", err
 }
 
-// OrderBy sorts the rows by the column, smallest first. Each later OrderBy
-// sorts the rows the earlier ones leave tied. A column with a JSON path
-// sorts numbers as numbers, except on MariaDB, which sorts the JSON's text.
+// OrderBy appends an ascending ORDER BY clause on column. Additional calls
+// break ties left to right. JSON paths sort numerically on PostgreSQL and
+// MySQL, and lexicographically as text on MariaDB.
 func (q *Query) OrderBy(column string) *Query {
 	return q.orderBy(column, false)
 }
 
-// OrderByDesc sorts the rows by the column, largest first.
+// OrderByDesc appends a descending ORDER BY clause on column.
 func (q *Query) OrderByDesc(column string) *Query {
 	return q.orderBy(column, true)
 }
@@ -1034,17 +1045,18 @@ func (q *Query) orderBy(column string, desc bool) *Query {
 	}})
 }
 
-// A Direction is the way rows sort: [Asc], smallest first, or [Desc],
-// largest first.
+// Direction specifies the sort direction for [Query.OrderByDirection]: [Asc]
+// for ascending or [Desc] for descending.
 type Direction int
 
 const (
-	// Asc sorts smallest first.
+	// Asc sorts rows from smallest to largest.
 	Asc Direction = iota
-	// Desc sorts largest first.
+	// Desc sorts rows from largest to smallest.
 	Desc
 )
 
+// String returns "asc" or "desc".
 func (d Direction) String() string {
 	if d == Desc {
 		return "desc"
@@ -1053,10 +1065,10 @@ func (d Direction) String() string {
 	return "asc"
 }
 
-// ParseDirection reads a direction from input, such as a query string's
-// sort=desc: asc or desc, in any case. Anything else, including "", is a
-// [*DirectionError], which responds with a 400, so give a parameter the
-// request may leave out a default:
+// ParseDirection parses "asc" or "desc" (case-insensitively) from user input
+// such as a query string parameter. Any other value, including "", returns a
+// [*DirectionError], which maps to HTTP 400, so supply a default for optional
+// parameters:
 //
 //	direction, err := db.ParseDirection(cmp.Or(r.Query("direction"), "asc"))
 //	if err != nil {
@@ -1074,11 +1086,14 @@ func ParseDirection(s string) (Direction, error) {
 	return Asc, &DirectionError{Input: s}
 }
 
-// DirectionError is the error for a sort direction that isn't asc or desc.
+// DirectionError is returned by [ParseDirection] when input is neither "asc"
+// nor "desc". It maps to HTTP 400.
 type DirectionError struct {
+	// Input is the invalid direction string passed to [ParseDirection].
 	Input string
 }
 
+// Error returns a message describing the invalid sort direction.
 func (e *DirectionError) Error() string {
 	return fmt.Sprintf("db: the sort direction must be asc or desc, but it was %q", e.Input)
 }
@@ -1086,19 +1101,20 @@ func (e *DirectionError) Error() string {
 // StatusCode returns 400.
 func (e *DirectionError) StatusCode() int { return 400 }
 
-// OrderByDirection sorts the rows by the column in direction.
+// OrderByDirection appends an ORDER BY clause on column in the given
+// [Direction].
 func (q *Query) OrderByDirection(column string, direction Direction) *Query {
 	return q.orderBy(column, direction == Desc)
 }
 
-// InOrderOf sorts the rows by where the column's value is in values, with
-// the rows whose value isn't there last, such as tickets by the order a
-// support team works through their statuses:
+// InOrderOf sorts rows according to the explicit order of values in column,
+// placing rows whose value does not appear in values last:
 //
 //	db.Table("tickets").InOrderOf("status", "escalated", "open", "pending").OrderBy("id")
 //
-// A nil value matches NULL. No values sorts nothing. Cursor pagination
-// and unions can't sort this way.
+// A nil entry matches SQL NULL, and passing no values leaves the query
+// unchanged. InOrderOf cannot be combined with [Query.CursorPaginate] or
+// [Query.Union].
 func (q *Query) InOrderOf(column string, values ...any) *Query {
 	if len(values) == 0 {
 		return q
@@ -1131,7 +1147,8 @@ func (q *Query) InOrderOf(column string, values ...any) *Query {
 	}})
 }
 
-// InRandomOrder sorts the rows in a random order.
+// InRandomOrder sorts rows in random order using the database's random
+// function.
 func (q *Query) InRandomOrder() *Query {
 	return q.order(order{sql: func(conn *DB) (Expr, error) {
 		if conn.dialect == MySQL || conn.dialect == MariaDB {
@@ -1141,8 +1158,8 @@ func (q *Query) InRandomOrder() *Query {
 	}})
 }
 
-// Reorder removes the query's order, so an OrderBy after it starts a new
-// one:
+// Reorder removes all existing ORDER BY clauses so subsequent [Query.OrderBy]
+// calls replace the sort order:
 //
 //	newest := db.Table("posts").Latest("created_at")
 //	byTitle := newest.Reorder().OrderBy("title")
@@ -1153,14 +1170,14 @@ func (q *Query) Reorder() *Query {
 	return c
 }
 
-// OrderBySub sorts the rows by a subquery's value, which reads one column
-// of one row, smallest first.
+// OrderBySub sorts rows in ascending order by the scalar result of subquery
+// sub.
 func (q *Query) OrderBySub(sub *Query) *Query {
 	return q.orderBySub(sub, false)
 }
 
-// OrderBySubDesc sorts the rows by a subquery's value, largest first, such
-// as each user's most recent login, newest first:
+// OrderBySubDesc sorts rows in descending order by the scalar result of
+// subquery sub:
 //
 //	lastLogin := db.Table("logins").SelectRaw("max(created_at)").WhereColumn("logins.user_id", "=", "users.id")
 //	err := db.Table("users").OrderBySubDesc(lastLogin).Get(ctx, &users)
@@ -1180,17 +1197,19 @@ func (q *Query) orderBySub(sub *Query, desc bool) *Query {
 	}})
 }
 
-// OrderByRaw sorts the rows by raw SQL.
+// OrderByRaw appends a raw SQL expression to the ORDER BY clause.
 func (q *Query) OrderByRaw(sql string, args ...any) *Query {
 	return q.order(order{sql: fixed(sql, args...)})
 }
 
-// Latest sorts the rows by the column, newest first.
+// Latest sorts rows by column in descending order so the newest rows appear
+// first.
 func (q *Query) Latest(column string) *Query {
 	return q.OrderByDesc(column)
 }
 
-// Oldest sorts the rows by the column, oldest first.
+// Oldest sorts rows by column in ascending order so the oldest rows appear
+// first.
 func (q *Query) Oldest(column string) *Query {
 	return q.OrderBy(column)
 }
@@ -1202,7 +1221,8 @@ func (q *Query) order(o order) *Query {
 	return c
 }
 
-// Limit reads at most n rows. Zero or less reads none.
+// Limit restricts the query to at most n rows. Values less than or equal to
+// zero return no rows.
 func (q *Query) Limit(n int) *Query {
 	c := q.clone()
 	n = max(n, 0)
@@ -1211,7 +1231,7 @@ func (q *Query) Limit(n int) *Query {
 	return c
 }
 
-// Offset skips the first n rows.
+// Offset skips the first n matching rows.
 func (q *Query) Offset(n int) *Query {
 	c := q.clone()
 	c.offset = n
@@ -1219,19 +1239,19 @@ func (q *Query) Offset(n int) *Query {
 	return c
 }
 
-// ForPage reads page number page of perPage rows, counting pages from 1,
-// so ForPage(3, 15) is Limit(15).Offset(30). A page below 1 is page 1.
+// ForPage applies offset and limit for 1-based page number page with perPage
+// rows per page. For example, ForPage(3, 15) is equivalent to
+// Limit(15).Offset(30). Page numbers below 1 are treated as page 1.
 func (q *Query) ForPage(page, perPage int) *Query {
 	return q.Offset((max(page, 1) - 1) * max(perPage, 0)).Limit(perPage)
 }
 
-// LimitPer applies Limit and Offset to each group of rows with the same
-// value in column, rather than to all the rows together, so this reads the
-// three newest comments of each post:
+// LimitPer applies [Query.Limit] and [Query.Offset] independently to each
+// partition of rows sharing the same value in column, ordered by the query's
+// ORDER BY clauses. For example, this query loads the three newest comments
+// for each post:
 //
 //	db.Table("comments").WhereIn("post_id", ids).Latest("id").Limit(3).LimitPer("post_id")
-//
-// Each group's rows follow the query's order.
 func (q *Query) LimitPer(column string) *Query {
 	c := q.clone()
 	c.limitPer = column
@@ -1239,9 +1259,10 @@ func (q *Query) LimitPer(column string) *Query {
 	return c
 }
 
-// LockForUpdate locks the rows it reads until the transaction ends, so no
-// other transaction changes or locks them. It does nothing on SQLite, which
-// lets one transaction write at a time.
+// LockForUpdate acquires an exclusive row lock (FOR UPDATE) on selected rows
+// until the current transaction ends, blocking concurrent updates and locks.
+// On SQLite, LockForUpdate is a no-op because SQLite serializes writers at the
+// database level.
 func (q *Query) LockForUpdate() *Query {
 	c := q.clone()
 	c.lock = "update"
@@ -1249,8 +1270,9 @@ func (q *Query) LockForUpdate() *Query {
 	return c
 }
 
-// SharedLock stops other transactions from changing the rows it reads
-// until the transaction ends. It does nothing on SQLite.
+// SharedLock acquires a shared row lock on selected rows until the current
+// transaction ends, allowing concurrent reads while blocking writes. On SQLite,
+// SharedLock is a no-op.
 func (q *Query) SharedLock() *Query {
 	c := q.clone()
 	c.lock = "share"
@@ -1258,22 +1280,21 @@ func (q *Query) SharedLock() *Query {
 	return c
 }
 
-// SkipLocked leaves out the rows that another transaction has locked,
-// instead of waiting for them, so several workers can each claim different
-// rows, as a job queue does:
+// SkipLocked skips rows already locked by another transaction instead of
+// waiting, letting multiple workers claim distinct rows concurrently:
 //
 //	err := db.Table("exports").WhereNull("started_at").OrderBy("id").SkipLocked().First(ctx, &export)
 //
-// It applies to the query's lock, and locks for update when the query has
-// none. It does nothing on SQLite.
+// SkipLocked modifies the query's lock mode and defaults to FOR UPDATE when no
+// lock was set. On SQLite, SkipLocked is a no-op.
 func (q *Query) SkipLocked() *Query {
 	return q.waiting("skip locked")
 }
 
-// NoWait fails the query at once, with a [LockTimeout] failure, when
-// another transaction has locked a row it reads, instead of waiting. It
-// applies to the query's lock, and locks for update when the query has
-// none. It does nothing on SQLite.
+// NoWait fails immediately with a [LockTimeout] failure if another transaction
+// holds a lock on a selected row instead of waiting. NoWait modifies the
+// query's lock mode and defaults to FOR UPDATE when no lock was set. On SQLite,
+// NoWait is a no-op.
 func (q *Query) NoWait() *Query {
 	return q.waiting("nowait")
 }
@@ -1288,9 +1309,9 @@ func (q *Query) waiting(wait string) *Query {
 	return c
 }
 
-// Union adds the rows of another query that the query doesn't already
-// have, so each row appears once. The queries must read the same number of
-// columns. The query's order, limit, and offset apply to all the rows:
+// Union combines the results of q and other while removing duplicate rows. Both
+// queries must select the same number of columns. Order, limit, and offset
+// clauses on q apply to the combined result set:
 //
 //	unnamed := db.Table("users").WhereNull("first_name")
 //	err := db.Table("users").WhereNull("last_name").Union(unnamed).OrderBy("id").Get(ctx, &users)
@@ -1298,8 +1319,8 @@ func (q *Query) Union(other *Query) *Query {
 	return q.union(other, false)
 }
 
-// UnionAll adds the rows of another query, keeping the rows both have, as
-// [Query.Union] does without removing duplicates.
+// UnionAll combines the results of q and other while keeping duplicate rows,
+// otherwise behaving like [Query.Union].
 func (q *Query) UnionAll(other *Query) *Query {
 	return q.union(other, true)
 }
@@ -1311,8 +1332,8 @@ func (q *Query) union(other *Query, all bool) *Query {
 	return c
 }
 
-// When applies fn when condition is true, for a clause that depends on
-// input:
+// When applies fn to q only when condition is true, keeping conditional query
+// building inline:
 //
 //	q = q.When(search != "", func(q *db.Query) *db.Query {
 //		return q.Where("title", "like", "%"+search+"%")

@@ -10,19 +10,20 @@ import (
 	"go.laravel.com/web"
 )
 
-// TrustHosts rejects a request whose Host header names a host the
-// application doesn't serve, with a 400. Without it, a forged Host header
-// ends up in the URLs the application generates, such as the link in a
-// password reset email.
+// TrustHosts rejects requests whose Host header does not match an allowed host
+// with a 400 Bad Request response. Without TrustHosts, a forged Host header
+// can poison generated URLs, such as password-reset links.
 //
-// Hosts aren't checked in the local and testing environments.
+// Host checks are skipped in the local and testing environments.
 type TrustHosts struct {
-	// Hosts are the hosts to trust: "example.com" is that host,
-	// "*.example.com" is any of its subdomains, and "*" is every host.
-	// Empty trusts the host of APP_URL and its subdomains.
+	// Hosts lists trusted host patterns: "example.com" matches that exact
+	// host, "*.example.com" matches any subdomain, and "*" matches every host.
+	// When empty, TrustHosts trusts the host in APP_URL and its subdomains.
 	Hosts []string
 }
 
+// Handle checks r's Host header against m.Hosts in non-local, non-testing
+// environments and aborts with 400 Bad Request if untrusted.
 func (m TrustHosts) Handle(r *web.Request, next web.Next) *web.Response {
 	cfg := config.From(r)
 	if cfg.App.Env == config.Local || cfg.App.Env == config.Testing {

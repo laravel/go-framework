@@ -1,23 +1,27 @@
-// Package feature lets you ship code before everyone sees it, such as a new
-// API that staff get first, then one customer in a hundred.
+// Package feature manages feature flags so you can roll out changes gradually,
+// such as enabling a new API for staff first and then for one percent of
+// customers.
 //
-// A [Flag] is a function that decides the feature's first value for a
-// [Scope], such as a user, a team, or the whole application. The [Store]
-// keeps that value, so later checks read it back instead of running the
-// function again:
+// Define each feature as a package-level [Flag] with [Define], providing a
+// function that resolves its initial value for a [Scope] such as a user, a
+// team, or [Global]. The [Store] persists that resolved value so subsequent
+// checks return the stored result instead of running the resolver again:
 //
 //	var NewAPI = feature.Define("new_api", func(ctx context.Context, user *models.User) (bool, error) {
 //		return user.IsStaff || lottery.Odds(1, 100).Draw(ctx), nil
 //	})
 //
-// [For] checks a feature for a scope, with the context of a request, job,
-// command, or test, which carries the application's features:
+// Use [For] to check a feature for a scope, passing the context of a request,
+// job, command, or test:
 //
 //	active, err := feature.For(user).Active(r, features.NewAPI)
+//	if err != nil {
+//		return web.Fail(err)
+//	}
 //
-// A feature's value is a bool, or a rich value of any type that
-// encoding/json encodes, such as a button's color. The zero value is
-// inactive: false, "", or a nil pointer.
+// A feature's value can be a bool or any JSON-serializable rich value, such as
+// a variant name or configuration struct. The zero value (false, "", or a nil
+// pointer) represents an inactive feature.
 package feature
 
 import (
@@ -26,36 +30,39 @@ import (
 	"reflect"
 )
 
-// A Scope is what features are checked for, such as a user or a team.
-// FeatureScope returns the key the store keeps the scope's values under.
-// Keep it stable across deploys, since changing it loses every stored value
-// of the type. [KeyOf] builds one:
+// Scope is implemented by values that features can be evaluated for, such as a
+// user or a team. FeatureScope returns the unique storage key for the scope.
+// Keep this key stable across deploys, because changing it orphans previously
+// stored values for that type. Use [KeyOf] to construct keys:
 //
 //	func (t *Team) FeatureScope() string {
 //		return feature.KeyOf("Team", t.ID)
 //	}
 //
-// A nil pointer is a guest, such as a visitor who isn't logged in.
+// A nil pointer represents a guest, such as an unauthenticated visitor.
 type Scope interface {
 	FeatureScope() string
 }
 
-// KeyOf returns the key of the kind value with this ID, as Team|42. Use a
-// short kind that never changes, such as the type's name.
+// KeyOf formats a storage key from a stable type label and an identifier, such
+// as "Team|42". Use a short kind string that will not change across refactors.
 func KeyOf(kind string, id any) string {
 	return fmt.Sprintf("%s|%v", kind, id)
 }
 
-// Global is the scope of application-wide features, which have one value
-// for everyone, such as a banner that announces maintenance:
+// Global is the [Scope] for application-wide features that share a single value
+// across all users, such as a maintenance banner:
 //
 //	var MaintenanceBanner = feature.Define("maintenance_banner", func(ctx context.Context, _ feature.Global) (bool, error) {
 //		return false, nil
 //	})
 //
-// [Active] and the package's other functions without a scope check them.
+// Evaluate global features with package-level functions such as [Active],
+// [Value], and [Activate].
 type Global struct{}
 
+// FeatureScope returns the fixed storage key used for application-wide
+// features.
 func (Global) FeatureScope() string {
 	return "__laravel_global"
 }
@@ -64,14 +71,14 @@ func (Global) FeatureScope() string {
 // store it.
 const guestKey = "__laravel_null"
 
-// A Flag is a feature: a name, and the function that decides its first
-// value for a scope of the type S. V is the value's type: bool, or a rich
-// value, whose zero value is inactive. [Define] makes one.
+// Flag describes a feature with a stable name and a resolver function that
+// determines its initial value of type V for a [Scope] of type S. The zero
+// value of V represents an inactive feature. Create flags with [Define].
 //
-// Flags are meant to be package-level variables that an application lists
-// in laravel.Options.Features, or a package in Registrar.Features. Set them
-// up with [Flag.Before] and [Flag.ForGuests] where you define them, not
-// while the application runs.
+// Declare flags as package-level variables and register them in
+// laravel.Options.Features (or Registrar.Features in a package). Configure
+// [Flag.Before] and [Flag.ForGuests] when defining the flag, not while the
+// application is running.
 type Flag[S Scope, V any] struct {
 	name    string
 	resolve func(ctx context.Context, scope S) (V, error)
@@ -79,30 +86,30 @@ type Flag[S Scope, V any] struct {
 	guests  bool
 }
 
-// Define returns the feature named name, whose function decides its first
-// value for each scope. The function runs on a scope's first check, and the
-// store keeps what it returns, so later checks read it back. When the
-// function fails, the check fails with its error, nothing is stored, and
-// the next check runs the function again.
+// Define creates a [Flag] with the given name and resolver function. On the
+// first check for a scope, resolve runs and the [Store] persists its result so
+// future checks read the stored value instead of calling resolve again. If
+// resolve returns an error, nothing is stored and the next check calls resolve
+// again.
 //
-// The name is what the store keeps values under, so renaming it loses
-// every stored value. The store keeps each value as JSON. A stored value
-// that no longer decodes as V, such as after V changes from a string to a
-// struct, is decided again and replaced. A guest has the feature inactive, and the function
-// doesn't run for one, unless [Flag.ForGuests] says it should.
+// The store keys values by name, so renaming a flag orphans its stored values.
+// Values are stored as JSON. If a stored value can no longer be decoded as V
+// (for example, after changing V from a string to a struct), the feature is
+// resolved again and the stored value is replaced. Guests see the feature as
+// inactive without running resolve unless you call [Flag.ForGuests].
 func Define[S Scope, V any](name string, resolve func(ctx context.Context, scope S) (V, error)) *Flag[S, V] {
 	return &Flag[S, V]{name: name, resolve: resolve}
 }
 
-// Name returns the name the store keeps the feature's values under.
+// Name returns the storage name of f.
 func (f *Flag[S, V]) Name() string {
 	return f.name
 }
 
-// Before gives the feature a hook that runs on every check, before the
-// stored value is read. When it reports true, its value is the check's,
-// and the store keeps the value it had. When it reports false, the stored
-// value decides. It returns f:
+// Before registers a hook that runs on every check before reading the [Store].
+// If hook returns true, its value is returned immediately without modifying
+// stored state. If hook returns false, evaluation continues with the stored
+// value or resolver. Before returns f so calls can be chained:
 //
 //	var NewCheckout = feature.Define("new_checkout", decideNewCheckout).Before(func(ctx context.Context, user *models.User) (bool, bool) {
 //		if os.Getenv("CHECKOUT_PAUSED") != "true" {
@@ -116,20 +123,20 @@ func (f *Flag[S, V]) Before(hook func(ctx context.Context, scope S) (V, bool)) *
 	return f
 }
 
-// ForGuests makes the feature's function and its before hook run for
-// guests too, with a nil scope. Every guest shares one stored value. It
-// returns f.
+// ForGuests allows f's resolver and [Flag.Before] hook to run for guests
+// (receiving a nil scope). All guests share a single stored value. ForGuests
+// returns f so calls can be chained.
 func (f *Flag[S, V]) ForGuests() *Flag[S, V] {
 	f.guests = true
 
 	return f
 }
 
-// A Definition is a [Flag] whose types are erased, so an application can
-// list all of its features in laravel.Options.Features, and find one by
-// name with [Find]. Only Flag implements it.
+// Definition is the type-erased view of a [Flag], allowing an application to
+// register heterogeneous flags in laravel.Options.Features and look them up by
+// name with [Find]. Only [Flag] implements Definition.
 type Definition interface {
-	// Name returns the name the store keeps the feature's values under.
+	// Name returns the storage name of the feature.
 	Name() string
 
 	scope() reflect.Type

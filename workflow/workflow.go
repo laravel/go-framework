@@ -1,9 +1,9 @@
-// Package workflow runs durable workflows: multi-step processes that span
-// days, such as onboarding a user, which survive sleeps, webhooks, deploys,
-// and worker restarts.
+// Package workflow runs durable, multi-step processes that span hours or days
+// and survive sleeps, webhooks, deploys, and worker restarts.
 //
-// A workflow is a struct whose fields are its input, with a Handle method
-// that receives the [Run]. Each durable operation is a method on the run:
+// Define a workflow as a struct whose fields hold its input, with a Handle
+// method that receives a [*Run]. Perform durable work through methods on
+// [Run] such as [Run.Step], [Run.Do], [Run.Sleep], and [Run.WaitFor]:
 //
 //	func (o OnboardUser) Handle(run *workflow.Run) error {
 //		if err := run.Do("send welcome email", o.sendWelcomeEmail); err != nil {
@@ -20,13 +20,13 @@
 //		return run.Do("send tips", o.sendTips)
 //	}
 //
-// The application lists its workflows in laravel.Options.Workflows, and a
-// handler starts a run with [Start]. Each advance of a run is a queued job:
-// the worker calls Handle from the top, returns each operation that the
-// run's journal already recorded at once, and does the first operation that
-// isn't recorded. When the run must wait for a sleep, a token, or a step's
-// retry, the operation suspends it: the operation never returns, the
-// advance ends, and a later advance continues from there.
+// Register workflow types in laravel.Options.Workflows and start runs with
+// [Start] or [StartOnce]. Each advance runs as a queued job: the worker calls
+// Handle from the top, returns previously recorded results from the journal
+// without re-running completed operations, and executes the first unrecorded
+// operation. When a run must wait for a sleep, a [Token], or a step retry,
+// that operation suspends the run and ends the advance so a later job resumes
+// from the same point.
 package workflow
 
 import (
@@ -41,9 +41,8 @@ import (
 	"go.laravel.com/str"
 )
 
-// A RunID identifies a workflow run. It is a version 7 UUID, so IDs sort in
-// the order the runs started. A RunID is a string, so a model may keep one
-// in a uuid or string column.
+// RunID uniquely identifies a workflow run as a UUIDv7 string, so IDs sort in
+// creation order and can be stored in UUID or text database columns.
 type RunID string
 
 // newRunID returns a new run ID.
@@ -51,29 +50,30 @@ func newRunID() RunID {
 	return RunID(str.UUID7())
 }
 
-// A Status is how far a run, or one of its entries, has come.
+// Status represents the lifecycle state of a workflow run or a journal entry.
 type Status string
 
 const (
-	// Pending is a run that has started and waits for its first advance,
-	// or an entry that hasn't finished.
+	// Pending indicates a run waiting for its first advance or a journal entry
+	// that has not finished yet.
 	Pending Status = "pending"
-	// Running is a run that a worker is advancing.
+	// Running indicates a run currently held and advanced by a worker.
 	Running Status = "running"
-	// Waiting is a run that sleeps, waits for a token, or waits to try a
-	// step again.
+	// Waiting indicates a run suspended on a sleep, a token wait, or a step
+	// retry backoff.
 	Waiting Status = "waiting"
-	// Completed is a run whose Handle returned successfully, or an entry
-	// that finished.
+	// Completed indicates a run whose Handle returned nil or an entry that
+	// finished.
 	Completed Status = "completed"
-	// Failed is a run that returned an error or broke a rule the runtime
-	// checks, or a step that ran out of tries.
+	// Failed indicates a run that returned an error or violated a replay rule,
+	// or a step that exhausted its tries.
 	Failed Status = "failed"
-	// Cancelled is a run that [Cancel] stopped.
+	// Cancelled indicates a run stopped by [Cancel] or workflow:cancel.
 	Cancelled Status = "cancelled"
 )
 
-// ParseStatus returns the status with the name, such as failed.
+// ParseStatus parses a status name such as "pending" or "failed" into a
+// [Status]. It returns an error if name is not a recognized status.
 func ParseStatus(name string) (Status, error) {
 	status := Status(name)
 	switch status {
@@ -84,51 +84,51 @@ func ParseStatus(name string) (Status, error) {
 	return "", fmt.Errorf("workflow: %q isn't a status: use pending, running, waiting, completed, failed, or cancelled", name)
 }
 
-// Ended reports whether the run has completed, failed, or been cancelled,
-// so nothing advances it again.
+// Ended reports whether s is a terminal status ([Completed], [Failed], or
+// [Cancelled]) that will not advance again.
 func (s Status) Ended() bool {
 	return s == Completed || s == Failed || s == Cancelled
 }
 
-// A Token names what a run waits for, with the type of the value that
-// resumes it. A helper that returns the token lets the workflow and the code
-// that resumes it agree on both:
+// Token identifies an external signal that a run waits for and specifies the
+// Go type T of the value delivered by [Resume]. Define a helper function so
+// the workflow and the resuming caller share the same token format and type:
 //
 //	func Decision(expenseID int64) workflow.Token[Decision] {
 //		return workflow.Token[Decision](fmt.Sprintf("expenses.%d.decision", expenseID))
 //	}
 //
-// A token is an identifier, not a secret. Its value is the token's string,
-// so a model or a workflow struct may keep one.
+// A token is an identifier, not a secret. Because its underlying type is
+// string, models and workflow structs can store it directly.
 type Token[T any] string
 
-// Options are a workflow's settings. A workflow type gives them with a
-// WorkflowOptions method:
+// Options configures a workflow's default behavior. Implement a
+// WorkflowOptions() workflow.Options method on a workflow struct to set them:
 //
 //	func (Checkout) WorkflowOptions() workflow.Options {
 //		return workflow.Options{Queue: "workflows"}
 //	}
 type Options struct {
-	// Queue is the queue that the run's jobs join, unless its start names
-	// another. Empty means the connection's queue.
+	// Queue names the default queue for the workflow's advance jobs unless
+	// overridden by [OnQueue]. An empty string uses the connection's default
+	// queue.
 	Queue string
 }
 
-// A Config describes the workflows that [New] builds. The laravel package
-// builds it from the application's configuration and options.
+// Config configures the [Workflows] registry built by [New].
 type Config struct {
-	// Workflows are a value of each workflow type that the application
-	// starts, such as workflows.OnboardUser{}.
+	// Workflows lists one value of each workflow type the application starts,
+	// such as workflows.OnboardUser{}.
 	Workflows []any
-	// Store keeps the runs. Nil keeps them in memory.
+	// Store persists workflow runs and journals. Nil uses [NewMemoryStore].
 	Store Store
-	// Logger receives the warnings of steps that will be tried again. Nil
-	// means [slog.Default].
+	// Logger receives warning logs when a step fails and is scheduled for
+	// retry. Nil uses [slog.Default].
 	Logger *slog.Logger
 }
 
-// Workflows are an application's workflow types and the store that keeps
-// their runs. [From] returns the application's.
+// Workflows holds an application's registered workflow definitions and their
+// backing [Store]. Retrieve the application's instance with [From].
 type Workflows struct {
 	store  Store
 	byName map[string]*definition
@@ -137,8 +137,9 @@ type Workflows struct {
 	starts fake.Slot[Recorder]
 }
 
-// New returns the workflows that cfg describes. It fails when a workflow
-// type is invalid or two share a name.
+// New constructs a [Workflows] registry from cfg. It returns an error if any
+// workflow value is nil, lacks a valid Handle or Failed signature, has an
+// empty name, or collides with another workflow's name.
 func New(cfg Config) (*Workflows, error) {
 	w := &Workflows{
 		store:  cfg.Store,
@@ -170,12 +171,14 @@ func New(cfg Config) (*Workflows, error) {
 	return w, errors.Join(errs...)
 }
 
-// From returns the workflows of the application that ctx carries, for what
-// the package's functions don't cover, such as reading the store:
+// From returns the [Workflows] registry from the application scope in ctx. Use
+// it for operations not covered by package-level helpers, such as querying the
+// backing [Store] directly:
 //
 //	runs, err := workflow.From(ctx).Store().List(ctx, workflow.Filter{Status: workflow.Failed})
 //
-// It panics when ctx doesn't carry the application.
+// From panics if ctx does not carry an application scope or if the application
+// has no workflows service registered.
 func From(ctx context.Context) *Workflows {
 	return from(ctx, "workflow.From")
 }
@@ -190,13 +193,12 @@ func from(ctx context.Context, function string) *Workflows {
 	panic(function + " needs an application with workflows, but the application has none: build it with laravel.New")
 }
 
-// Store returns the store that keeps the runs.
+// Store returns the backing [Store] that persists workflow runs.
 func (w *Workflows) Store() Store {
 	return w.store
 }
 
-// Jobs returns a value of each job type that runs workflows, which the
-// application's queue must know: the job that advances a run.
+// Jobs returns the internal queue job types required to advance workflow runs.
 func Jobs() []any {
 	return []any{advanceJob{}}
 }

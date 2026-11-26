@@ -13,16 +13,15 @@ import (
 // failed before it tries the store again.
 const failoverCooldown = 10 * time.Second
 
-// FailoverStore keeps values in the first of several stores that works, so
-// the cache keeps answering while one of them is down. When a store fails,
-// the operation moves on to the next, and later operations skip the failed
-// store for 10 seconds before one of them tries it again. The last store is
-// always tried. The first failure of each store is logged with
-// [slog.Default], which laravel.Run sets to the application's logger.
+// FailoverStore tries a list of [Store] backends in order so caching keeps
+// working when a primary backend is unavailable. When a store fails,
+// FailoverStore logs the initial failure with [slog.Default], falls through to
+// the next store, and skips the failed store for 10 seconds before retrying it.
+// The final store is always attempted.
 //
-// Locks stay in the first store and don't fail over: a lock taken in
-// another store during an outage would let a second owner take it in the
-// first store once that recovers.
+// Distributed locks always use the first store and never fail over, because
+// acquiring a lock in a fallback store during an outage would allow two
+// processes to hold the same lock once the primary recovers.
 type FailoverStore struct {
 	members []*failoverMember
 }
@@ -36,8 +35,9 @@ type failoverMember struct {
 	retryAt time.Time
 }
 
-// NewFailoverStore returns a store that tries stores in order, such as a
-// Redis store, then a database store. It panics without a store.
+// NewFailoverStore creates a [FailoverStore] that attempts stores in order,
+// such as Redis followed by the database store. It panics if no stores are
+// provided.
 func NewFailoverStore(stores ...Store) *FailoverStore {
 	if len(stores) == 0 {
 		panic("cache: a failover store needs at least one store")
@@ -117,20 +117,24 @@ func (m *failoverMember) recovered() {
 	m.retryAt = time.Time{}
 }
 
+// Get reads key from the first healthy store.
 func (f *FailoverStore) Get(ctx context.Context, key string) ([]byte, error) {
 	return f.attempt(ctx, func(s Store) ([]byte, error) { return s.Get(ctx, key) })
 }
 
+// Put writes value under key for ttl in the first healthy store.
 func (f *FailoverStore) Put(ctx context.Context, key string, value []byte, ttl time.Duration) error {
 	_, err := f.attempt(ctx, func(s Store) (struct{}, error) { return struct{}{}, s.Put(ctx, key, value, ttl) })
 
 	return err
 }
 
+// CompareAndSwap runs [Store.CompareAndSwap] on the first healthy store.
 func (f *FailoverStore) CompareAndSwap(ctx context.Context, key string, old, value []byte, ttl time.Duration) (bool, error) {
 	return f.attempt(ctx, func(s Store) (bool, error) { return s.CompareAndSwap(ctx, key, old, value, ttl) })
 }
 
+// Increment runs [Store.Increment] on the first healthy store.
 func (f *FailoverStore) Increment(ctx context.Context, key string, by int64) (int64, bool, error) {
 	type result struct {
 		total int64
@@ -144,32 +148,40 @@ func (f *FailoverStore) Increment(ctx context.Context, key string, by int64) (in
 	return r.total, r.found, err
 }
 
+// Forget removes key from the first healthy store.
 func (f *FailoverStore) Forget(ctx context.Context, key string) error {
 	_, err := f.attempt(ctx, func(s Store) (struct{}, error) { return struct{}{}, s.Forget(ctx, key) })
 
 	return err
 }
 
-// Flush removes every value from the first store that works.
+// Flush clears all cached values from the first healthy store.
 func (f *FailoverStore) Flush(ctx context.Context) error {
 	_, err := f.attempt(ctx, func(s Store) (struct{}, error) { return struct{}{}, s.Flush(ctx) })
 
 	return err
 }
 
+// AcquireLock acquires the named lock on the primary (first) store without
+// failing over.
 func (f *FailoverStore) AcquireLock(ctx context.Context, name, owner string, ttl time.Duration) (bool, error) {
 	return f.members[0].store.AcquireLock(ctx, name, owner, ttl)
 }
 
+// ReleaseLock releases the named lock on the primary (first) store without
+// failing over.
 func (f *FailoverStore) ReleaseLock(ctx context.Context, name, owner string) (bool, error) {
 	return f.members[0].store.ReleaseLock(ctx, name, owner)
 }
 
+// LockOwner returns the lock owner from the primary (first) store without
+// failing over.
 func (f *FailoverStore) LockOwner(ctx context.Context, name string) (string, error) {
 	return f.members[0].store.LockOwner(ctx, name)
 }
 
-// Prune prunes each of its stores that's a [PruningStore].
+// Prune runs [PruningStore.Prune] on every member store that implements
+// [PruningStore], returning any errors joined together.
 func (f *FailoverStore) Prune(ctx context.Context) error {
 	var errs []error
 	for _, member := range f.members {

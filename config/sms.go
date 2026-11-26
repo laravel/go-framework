@@ -5,26 +5,29 @@ import (
 	"time"
 )
 
-// SMS holds the text message settings: the default sender, the number
-// messages come from, and the Telnyx senders' credentials.
+// SMS holds text message settings, including the default sender, default
+// origin number, and Telnyx sender credentials.
 type SMS struct {
-	// Sender names the sender that messages go through unless a send names
-	// another, from SMS_SENDER: log, telnyx, or one of Senders. The default
-	// is log, which sends nothing.
+	// Sender names the default SMS sender, read from SMS_SENDER. Built-in
+	// senders are log and telnyx, and applications may add named senders in
+	// [SMS.Senders]. It defaults to log, which records messages without
+	// sending them.
 	Sender string
-	// From is the number, short code, or sender ID that messages come from
-	// unless the sender or the message names its own, from SMS_FROM.
+	// From is the default phone number, short code, or sender ID used when
+	// neither the sender nor the message specifies one, read from SMS_FROM.
 	From string
-	// QueueConnection and Queue are where queued messages go, from
-	// SMS_QUEUE_CONNECTION and SMS_QUEUE. Empty means the queue's default
-	// connection, and that connection's default queue.
+	// QueueConnection names the queue connection for queued SMS messages, read
+	// from SMS_QUEUE_CONNECTION. When empty, Laravel uses the default queue
+	// connection.
 	QueueConnection string
-	Queue           string
-	// Telnyx holds the telnyx sender's settings.
+	// Queue names the queue for queued SMS messages, read from SMS_QUEUE. When
+	// empty, Laravel uses the queue connection's default queue.
+	Queue string
+	// Telnyx holds the settings for the default telnyx sender.
 	Telnyx Telnyx
-	// Senders are more Telnyx senders, by name, such as a second account
-	// for on-call alerts. FromEnv leaves it empty, so the application sets
-	// it:
+	// Senders maps additional named Telnyx senders, such as a separate account
+	// for on-call alerts. [FromEnv] leaves this map empty so your application
+	// can populate it:
 	//
 	//	cfg.SMS.Senders = map[string]config.Telnyx{
 	//		"alerts": {Key: env.String("TELNYX_ALERTS_KEY", ""), From: "+15555550150"},
@@ -32,24 +35,26 @@ type SMS struct {
 	Senders map[string]Telnyx
 }
 
-// Telnyx holds the settings of a sender that sends through Telnyx's
-// messaging API. Telnyx needs a number to send from, a messaging profile,
-// or both.
+// Telnyx holds the settings for a sender that delivers SMS messages through
+// Telnyx's messaging API. Telnyx requires [Telnyx.From],
+// [Telnyx.MessagingProfileID], or both.
 type Telnyx struct {
-	// Key is the API key, from TELNYX_KEY, or TELNYX_API_KEY when
-	// TELNYX_KEY isn't set.
+	// Key is the Telnyx API key, read from TELNYX_KEY, or from TELNYX_API_KEY
+	// when TELNYX_KEY is unset.
 	Key string
-	// MessagingProfileID is the messaging profile that sends each message,
-	// from TELNYX_MESSAGING_PROFILE_ID. With only a profile, Telnyx picks a
-	// number from the profile's number pool.
+	// MessagingProfileID identifies the Telnyx messaging profile used to send
+	// messages, read from TELNYX_MESSAGING_PROFILE_ID. When set without a
+	// From number, Telnyx selects a number from the profile's number pool.
 	MessagingProfileID string
-	// From is the number, short code, or sender ID that this sender's
-	// messages come from, in place of [SMS.From]. A message's own number
-	// still wins.
+	// From is the phone number, short code, or sender ID for this sender,
+	// overriding [SMS.From]. A number set on an individual message still takes
+	// precedence.
 	From string
-	// Endpoint is Telnyx's API. Empty means https://api.telnyx.com.
+	// Endpoint overrides Telnyx's API base URL. When empty, Laravel uses
+	// https://api.telnyx.com.
 	Endpoint string
-	// Timeout is how long one request may take. Zero means 10 seconds.
+	// Timeout limits how long a single HTTP request to Telnyx may take. Zero
+	// defaults to 10 seconds.
 	Timeout time.Duration
 }
 

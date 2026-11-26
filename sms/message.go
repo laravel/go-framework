@@ -9,28 +9,29 @@ import (
 	"go.laravel.com/httpclient"
 )
 
-// A Message is a text message as a sender receives it: checked, with its
-// recipient in E.164 form.
+// Message is a validated SMS ready for a [Sender] to deliver, with its
+// recipient normalized to E.164 form.
 type Message struct {
-	// ID is a time-ordered UUID that stays the same across a queued
-	// message's retries. The telnyx sender sends it as the request's
-	// idempotency key.
+	// ID is a time-ordered UUID preserved across retries of a queued message.
+	// The [Telnyx] sender passes it as the HTTP Idempotency-Key header.
 	ID string `json:"id"`
-	// From is the number or sender ID the message comes from: the
-	// message's own, the sender's, SMS_FROM, or empty for a sender that
-	// picks one itself, such as a Telnyx messaging profile.
+	// From is the sending number, short code, or alphanumeric sender ID. It
+	// falls back from the message to the sender's setting, then SMS_FROM, or
+	// stays empty when the provider chooses one (such as a Telnyx messaging
+	// profile).
 	From string `json:"from,omitempty"`
-	// To is the recipient, in E.164 form, such as +15555550123.
+	// To is the recipient phone number in E.164 form, such as "+15555550123".
 	To string `json:"to"`
-	// Text is the message's text.
+	// Text is the message body.
 	Text string `json:"text"`
 }
 
-// Normalize returns number in E.164 form, with spaces, dashes, dots, and
-// parentheses removed, so +1 (555) 555-0123 becomes +15555550123. It
-// fails when the number has no leading + and country code, since a
-// national number such as 555-0123 could be in any country, or when the +
-// isn't followed by 7 to 15 digits whose first isn't 0.
+// Normalize formats number in E.164 form by stripping spaces, hyphens, dots,
+// and parentheses, turning "+1 (555) 555-0123" into "+15555550123".
+//
+// Normalize returns an error if the number lacks a leading "+" and country
+// code, or if the "+" is not followed by 7 to 15 digits starting with a
+// non-zero digit.
 func Normalize(number string) (string, error) {
 	normalized := strings.Map(func(r rune) rune {
 		if strings.ContainsRune(" -.()", r) {
@@ -66,27 +67,32 @@ func check(message Message) (Message, error) {
 	return message, nil
 }
 
-// A RejectedError is a provider's refusal of a message, with the HTTP
-// status it answered.
+// RejectedError reports that an SMS provider refused a message with a non-2xx
+// HTTP status.
 type RejectedError struct {
+	// Status is the HTTP status code returned by the provider.
 	Status int
-	Err    error
-	// InProgress reports a 409 that says a request with the same
-	// idempotency key is still running, which a retry can wait out.
+	// Err describes the provider's rejection.
+	Err error
+	// InProgress reports whether a 409 response indicates that a prior request
+	// with the same idempotency key is still running, in which case retrying
+	// may succeed.
 	InProgress bool
 }
 
+// Error returns the rejection message.
 func (e *RejectedError) Error() string {
 	return e.Err.Error()
 }
 
+// Unwrap returns the underlying rejection error.
 func (e *RejectedError) Unwrap() error {
 	return e.Err
 }
 
-// Permanent reports whether sending again can't succeed: a 4xx status
-// other than 408 and 429, and other than a 409 for a request still in
-// progress. A queued message fails without another try.
+// Permanent reports whether retrying cannot succeed. It returns true for 4xx
+// statuses other than 408, 429, and 409 responses where InProgress is true.
+// Queued SMS jobs stop retrying when Permanent returns true.
 func (e *RejectedError) Permanent() bool {
 	if e.Status == 409 {
 		return !e.InProgress

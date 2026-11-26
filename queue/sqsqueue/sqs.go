@@ -1,23 +1,28 @@
-// Package sqsqueue keeps a queue's jobs in Amazon SQS, and in Laravel
-// Cloud's managed queues, which are SQS queues. An application gets an sqs
-// connection from config.Queue.Connections, and a cloud connection on
-// Laravel Cloud, without installing anything.
+// Package sqsqueue provides [queue.Driver] implementations for Amazon SQS
+// ([Driver]) and Laravel Cloud managed queues ([CloudDriver]).
 //
-// A job's attempts are its message's receive count, which SQS keeps only
-// approximately, so a job may now and then run once more or once less than
-// its Tries. A release hides the message for its delay, at most until
-// 12 hours after it was received, so the job keeps its place and its
-// count. SQS delays a message at most 15 minutes, so a longer delay is sent
-// in hops of up to 15 minutes: each message wraps its payload in an
-// envelope that holds the time the delay ends.
+// Applications configure an sqs connection in config.Queue.Connections, and
+// Laravel Cloud automatically wires a cloud connection. To construct a driver
+// directly:
 //
-// A FIFO queue, whose name ends in .fifo, runs each message group's jobs
-// one at a time, in order. It can't delay a new message, and a delayed job
-// would hold up its whole group, so dispatching one fails.
+//	driver := sqsqueue.New(cfg.Queue.SQS, sqsqueue.Options{Cache: appCache})
 //
-// An SQS message holds at most 1 MiB. With overflow on, a larger payload
-// goes into the application's cache for 14 days, and the message carries
-// its key.
+// SQS tracks each job's attempt count through ApproximateReceiveCount, which
+// is approximate, so a job may occasionally run one more or one fewer time
+// than its configured Tries. Releasing a job updates its message visibility
+// timeout (up to SQS's 12-hour limit from initial receipt) so the job keeps
+// its attempt count and queue position. Because SQS delays a message for at
+// most 15 minutes, longer delays are wrapped in an envelope recording the
+// target availability time and re-sent in hops of up to 15 minutes.
+//
+// A FIFO queue (whose name ends in .fifo) executes jobs within each message
+// group sequentially in dispatch order. Because SQS FIFO queues do not support
+// per-message delays and a delayed job would block its group, pushing a
+// delayed job to a FIFO queue returns an error.
+//
+// SQS limits message bodies to 1 MiB. When overflow is enabled in
+// [config.SQS], larger payloads are stored in [Options.Cache] for 14 days and
+// the SQS message carries only the cache key.
 package sqsqueue
 
 import (
@@ -57,19 +62,21 @@ const (
 	overflowTTL    = 14 * 24 * time.Hour
 )
 
-// Options are what a driver needs besides its configuration.
+// Options provides runtime dependencies for [New] and [NewCloud].
 type Options struct {
-	// Cache keeps the payloads too large for SQS, when the connection's
-	// Overflow is set. Use a store that every process shares.
+	// Cache stores payloads that exceed SQS's 1 MiB limit when overflow is
+	// enabled. Use a cache store shared by all web and worker processes.
 	Cache *cache.Cache
-	// Logger receives the driver's warnings. Nil means [slog.Default].
+	// Logger receives driver warnings. If nil, [New] uses [slog.Default].
 	Logger *slog.Logger
-	// Client sends the requests to SQS. Nil means [http.DefaultClient].
+	// Client executes HTTP requests to SQS. If nil, [New] uses
+	// [http.DefaultClient].
 	Client *http.Client
 }
 
-// Driver keeps jobs in SQS queues. Laravel doesn't create the queues, so
-// create them in AWS first.
+// Driver is an Amazon SQS-backed [queue.Driver], [queue.BulkPusher], and
+// [queue.Sizer]. Queues must already exist in AWS before pushing or reserving
+// jobs.
 type Driver struct {
 	cfg         config.SQS
 	endpoint    string
@@ -81,9 +88,9 @@ type Driver struct {
 	urls map[string]string
 }
 
-// New returns a driver for the SQS queues that cfg describes. Without keys
-// in cfg.Credentials, it signs requests with the default AWS credential
-// chain, such as a container's role.
+// New returns a [*Driver] configured from cfg and options. When
+// cfg.Credentials omits static keys, requests are signed with the default AWS
+// credential chain, such as an IAM task or instance role.
 func New(cfg config.SQS, options Options) *Driver {
 	options.Logger = cmp.Or(options.Logger, slog.Default())
 	options.Client = cmp.Or(options.Client, http.DefaultClient)
@@ -98,6 +105,9 @@ func New(cfg config.SQS, options Options) *Driver {
 	}
 }
 
+// Push sends payload to queue in SQS so it becomes available after delay. It
+// returns an error if delay is positive on a FIFO queue or if payload exceeds
+// 1 MiB without overflow enabled.
 func (d *Driver) Push(ctx context.Context, queue string, payload []byte, delay time.Duration) error {
 	url, err := d.url(ctx, queue)
 	if err != nil {
@@ -108,9 +118,10 @@ func (d *Driver) Push(ctx context.Context, queue string, payload []byte, delay t
 	return d.send(ctx, url, e, delay, dedup)
 }
 
-// PushBulk sends the jobs in order, in batches of up to 10 messages and
-// 1 MiB. It stops at the first batch that SQS doesn't take in full, so no
-// job arrives ahead of one that wasn't sent.
+// PushBulk sends payloads to queue in order using SQS SendMessageBatch
+// requests of up to 10 messages and 1 MiB each. It stops and returns an error
+// at the first batch that SQS does not accept in full so no later job is sent
+// ahead of a failed one.
 func (d *Driver) PushBulk(ctx context.Context, queue string, payloads [][]byte) error {
 	url, err := d.url(ctx, queue)
 	if err != nil {
@@ -147,6 +158,9 @@ func (d *Driver) PushBulk(ctx context.Context, queue string, payloads [][]byte) 
 	return nil
 }
 
+// Reserve receives the next available message from the first non-empty queue
+// in queues, re-enqueuing any multi-hop delayed messages that are not yet due.
+// It returns nil with a nil error when no message is available.
 func (d *Driver) Reserve(ctx context.Context, queues []string) (queue.Reserved, error) {
 	for _, name := range queues {
 		job, err := d.receive(ctx, name)
@@ -158,8 +172,9 @@ func (d *Driver) Reserve(ctx context.Context, queues []string) (queue.Reserved, 
 	return nil, nil
 }
 
-// Clear purges the queue, which SQS allows once a minute, and returns how
-// many jobs SQS counted on it.
+// Clear purges all messages from queue using SQS PurgeQueue (which AWS limits
+// to once per 60 seconds) and returns the approximate number of jobs reported
+// before purging.
 func (d *Driver) Clear(ctx context.Context, queue string) (int64, error) {
 	sizes, err := d.Sizes(ctx, queue)
 	if err != nil {
@@ -176,8 +191,9 @@ func (d *Driver) Clear(ctx context.Context, queue string) (int64, error) {
 	return sizes.Total(), nil
 }
 
-// Sizes returns SQS's approximate counts. SQS doesn't say when the oldest
-// pending job was dispatched.
+// Sizes returns SQS's approximate pending, delayed, and reserved message
+// counts for name. OldestPending is always the zero [time.Time] because SQS
+// does not expose the oldest message's dispatch time in queue attributes.
 func (d *Driver) Sizes(ctx context.Context, name string) (queue.Sizes, error) {
 	url, err := d.url(ctx, name)
 	if err != nil {

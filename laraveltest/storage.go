@@ -10,17 +10,18 @@ import (
 	"go.laravel.com/storage"
 )
 
-// FakeDisk replaces each named disk with an empty directory that lasts as
-// long as the test, even a disk that keeps its files in S3, so the test
-// never touches real files. Without names, it replaces the default disk,
-// the one FILESYSTEM_DISK names:
+// FakeDisk replaces each named filesystem disk with a temporary local
+// directory created by t.TempDir, so tests never read or modify real local or
+// S3 storage. When no names are given, FakeDisk replaces the default disk from
+// FILESYSTEM_DISK:
 //
 //	client := laraveltest.New(t, bootstrap.Options(), laraveltest.FakeDisk("public"))
 //
-// A faked local disk keeps its mount, so its URLs work as before. A faked
-// S3 disk is public, and serves its files at /<name>. A faked Laravel Cloud
-// bucket also serves its files at /<name>, and a private bucket's files
-// only through temporary URLs.
+// Faked local disks keep their original mount path and visibility. Faked S3
+// disks become public and serve files at /<name>. Faked Laravel Cloud buckets
+// also mount at /<name>, with private buckets serving files only through
+// temporary URLs. FakeDisk fails the test if any named disk does not exist in
+// config.Filesystems.Disks.
 func FakeDisk(names ...string) Option {
 	return OptionFunc(func(t testing.TB, options *laravel.Options) {
 		t.Helper()
@@ -50,22 +51,25 @@ func FakeDisk(names ...string) Option {
 	})
 }
 
-// Disk returns the application's disk named name, with assertions about
-// its files:
+// Disk returns the application's storage disk named name wrapped in a [*Disk]
+// with test assertions:
 //
 //	client.Disk("public").AssertExists("avatars/1.png")
 func (c *Client) Disk(name string) *Disk {
 	return &Disk{Disk: storage.From(c.Context()).Disk(name), t: c.t}
 }
 
-// A Disk is one of the application's disks in a test.
+// Disk wraps a [*storage.Disk] with test assertion helpers. Obtain one from
+// [Client.Disk]. Assertion methods report failures on the test and return d
+// for chaining.
 type Disk struct {
 	*storage.Disk
 
 	t testing.TB
 }
 
-// AssertExists asserts that there's a file at path.
+// AssertExists fails the test unless a file exists at path on d, and returns d
+// for chaining.
 func (d *Disk) AssertExists(path string) *Disk {
 	d.t.Helper()
 
@@ -76,7 +80,8 @@ func (d *Disk) AssertExists(path string) *Disk {
 	return d
 }
 
-// AssertMissing asserts that there's no file at path.
+// AssertMissing fails the test if a file exists at path on d, and returns d
+// for chaining.
 func (d *Disk) AssertMissing(path string) *Disk {
 	d.t.Helper()
 
@@ -87,7 +92,8 @@ func (d *Disk) AssertMissing(path string) *Disk {
 	return d
 }
 
-// AssertContents asserts that the file at path holds exactly want.
+// AssertContents fails the test unless the file at path can be read and its
+// contents equal want, and returns d for chaining.
 func (d *Disk) AssertContents(path, want string) *Disk {
 	d.t.Helper()
 

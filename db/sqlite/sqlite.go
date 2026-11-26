@@ -1,16 +1,21 @@
-// Package sqlite is Laravel's SQLite driver, built on modernc.org/sqlite,
-// which is pure Go and needs no C compiler. List it in an application's
-// options to connect to sqlite: URLs:
+// Package sqlite provides Laravel's SQLite driver, built on modernc.org/sqlite,
+// a pure Go implementation that needs no C compiler. Register [Driver] in your
+// application options to connect to sqlite: URLs:
 //
 //	laravel.Options{
 //		Drivers: []db.Driver{sqlite.Driver},
 //	}
 //
-// sqlite:storage/database.sqlite is relative to the application's base
-// path, sqlite:///var/data/app.sqlite is absolute, and sqlite::memory: is a
-// database in memory that lasts as long as the pool. An in-memory database's
-// pool has one connection, so while a transaction holds it, a query outside
-// the transaction waits until its context ends.
+// Relative paths such as sqlite:storage/database.sqlite resolve against the
+// application's base path. Absolute paths such as sqlite:///var/data/app.sqlite
+// open directly, and sqlite::memory: opens an in-memory database that lasts for
+// the lifetime of the pool. An in-memory pool holds one connection, so a query
+// outside an active transaction waits until that transaction ends or its
+// context is canceled.
+//
+// Connections enable foreign key enforcement, a five-second busy timeout, UTC
+// timestamp formatting, immediate write transactions, and WAL journaling for
+// file-backed databases.
 package sqlite
 
 import (
@@ -25,7 +30,7 @@ import (
 	"go.laravel.com/db"
 )
 
-// Driver opens SQLite databases.
+// Driver is the [db.Driver] implementation for SQLite databases.
 var Driver db.Driver = driver{}
 
 type driver struct{}

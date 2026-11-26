@@ -8,23 +8,26 @@ import (
 	"go.laravel.com/internal/scope"
 )
 
-// DatabaseStore keeps sessions in a database table with Laravel's columns:
-// id, user_id, ip_address, user_agent, payload, and last_activity, a
-// date-time. Each write records the logged-in user's ID, and the client's
-// IP address and user agent, as of the session's latest request, so the
-// table shows the devices each user is logged in on.
+// DatabaseStore persists sessions in a SQL database table with the columns
+// id, user_id, ip_address, user_agent, payload, and last_activity (a
+// timestamp). Each write records the signed-in user's ID, IP address, and
+// user agent from the latest request so you can inspect or revoke active
+// devices per user. DatabaseStore implements [Store], [UserSessions], and
+// [GarbageCollector].
 type DatabaseStore struct {
 	conn     *db.DB
 	table    string
 	lifetime time.Duration
 }
 
-// NewDatabaseStore returns a store that keeps sessions in table, such as
-// sessions. Sessions expire once they are idle for lifetime.
+// NewDatabaseStore returns a [DatabaseStore] backed by table (such as
+// "sessions") on conn. Sessions expire after being idle for lifetime.
 func NewDatabaseStore(conn *db.DB, table string, lifetime time.Duration) *DatabaseStore {
 	return &DatabaseStore{conn: conn, table: table, lifetime: lifetime}
 }
 
+// Read returns the payload for id, or nil, nil if no row exists or the session
+// has expired.
 func (d *DatabaseStore) Read(ctx context.Context, id string) ([]byte, error) {
 	var rows []struct {
 		Payload      string
@@ -38,8 +41,9 @@ func (d *DatabaseStore) Read(ctx context.Context, id string) ([]byte, error) {
 	return []byte(rows[0].Payload), nil
 }
 
-// Write updates an existing session's row only if the row is still there,
-// so a request that overlaps a sign-out can't store the session again.
+// Write saves payload and request metadata for id. When write.Existing is
+// true, Write updates the row only if it still exists so a request overlapping
+// a sign-out does not resurrect the session.
 func (d *DatabaseStore) Write(ctx context.Context, id string, payload []byte, write Write) error {
 	row := db.Values{
 		"payload":       string(payload),
@@ -68,22 +72,23 @@ func nullable(value string) any {
 	return value
 }
 
+// Destroy deletes the session row for id.
 func (d *DatabaseStore) Destroy(ctx context.Context, id string) error {
 	_, err := db.Table(d.table).On(d.conn).Where("id", "=", id).Delete(ctx)
 
 	return err
 }
 
-// DestroyOthers deletes the sessions of the user whose ID is userID, except
-// the one whose ID is except.
+// DestroyOthers deletes every session row belonging to userID except the
+// session with ID except.
 func (d *DatabaseStore) DestroyOthers(ctx context.Context, userID, except string) error {
 	_, err := db.Table(d.table).On(d.conn).Where("user_id", "=", userID).Where("id", "<>", except).Delete(ctx)
 
 	return err
 }
 
-// CollectGarbage deletes the sessions that have been idle for longer than
-// the lifetime.
+// CollectGarbage deletes all session rows whose last_activity is older than
+// the store's lifetime.
 func (d *DatabaseStore) CollectGarbage(ctx context.Context) error {
 	_, err := db.Table(d.table).On(d.conn).Where("last_activity", "<", d.idleSince(ctx)).Delete(ctx)
 

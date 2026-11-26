@@ -10,23 +10,24 @@ import (
 	"go.laravel.com/session"
 )
 
-// SessionStore keeps each session in Redis under the prefix and its ID,
-// with the session's lifetime. Each request writes the session again, so
-// Redis expires the sessions that go idle, and the store needs no garbage
-// collection.
+// SessionStore persists user sessions in Redis under prefixed session IDs with
+// automatic expiration. Each request refreshes the key's expiration time, so
+// idle sessions expire in Redis without background cleanup.
 type SessionStore struct {
 	client   Client
 	prefix   string
 	lifetime time.Duration
 }
 
-// NewSessionStore returns a store that keeps sessions through client,
-// under keys that start with prefix. Sessions expire once they are idle
-// for lifetime.
+// NewSessionStore creates a [SessionStore] that stores sessions using client
+// under keys starting with prefix. Sessions expire after being idle for
+// lifetime.
 func NewSessionStore(client Client, prefix string, lifetime time.Duration) *SessionStore {
 	return &SessionStore{client: client, prefix: prefix, lifetime: lifetime}
 }
 
+// Read loads the encoded session payload for id, or returns nil if no session
+// exists for that ID.
 func (s *SessionStore) Read(ctx context.Context, id string) ([]byte, error) {
 	payload, err := s.client.Get(ctx, s.prefix+id).Bytes()
 	if errors.Is(err, goredis.Nil) {
@@ -36,9 +37,10 @@ func (s *SessionStore) Read(ctx context.Context, id string) ([]byte, error) {
 	return payload, err
 }
 
-// Write rewrites an existing session only while it's still stored, with
-// SET's XX, so a request that overlaps a sign-out can't store the session
-// again.
+// Write stores payload under id and resets its expiration to the store's
+// lifetime. When write.Existing is true, Write updates the key only if it still
+// exists in Redis (SET XX), preventing a concurrent request from reviving a
+// session that was just signed out.
 func (s *SessionStore) Write(ctx context.Context, id string, payload []byte, write session.Write) error {
 	args := goredis.SetArgs{TTL: lifetime(s.lifetime)}
 	if write.Existing {
@@ -52,6 +54,8 @@ func (s *SessionStore) Write(ctx context.Context, id string, payload []byte, wri
 	return err
 }
 
+// Destroy deletes the session stored under id. Destroying a missing session
+// succeeds with no error.
 func (s *SessionStore) Destroy(ctx context.Context, id string) error {
 	return s.client.Del(ctx, s.prefix+id).Err()
 }

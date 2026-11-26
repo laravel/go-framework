@@ -1,6 +1,6 @@
-// Package jsonld holds common schema.org types for the JSON-LD structured
-// data that search engines read, such as a product's price and stock, to
-// show rich results. Add them to a page's head.Head in its Schemas:
+// Package jsonld provides common schema.org types for JSON-LD structured data
+// that search engines use to render rich results, such as product prices and
+// availability. Pass them in [go.laravel.com/head.Head.Schemas]:
 //
 //	head.Merge(r, head.Head{Schemas: []head.Schema{
 //		jsonld.Product{
@@ -9,8 +9,9 @@
 //		},
 //	}})
 //
-// A field left at its zero value is left out. For another type, use a
-// [Thing], or give a struct of your own a SchemaType method.
+// Fields left at their zero value are omitted from the encoded JSON. For
+// schema.org types not listed in this package, use [Thing] or define a struct
+// that implements SchemaType.
 package jsonld
 
 import (
@@ -19,20 +20,21 @@ import (
 	"time"
 )
 
-// Thing is a value of any schema.org type, by property, with its type
-// under @type, as in a recipe:
+// Thing represents an arbitrary schema.org object as a property map with its
+// schema.org type stored under the "@type" key:
 //
 //	jsonld.Thing{"@type": "Recipe", "name": "Pancakes", "recipeYield": 4}
 type Thing map[string]any
 
-// SchemaType returns the thing's @type.
+// SchemaType returns the "@type" string stored in t, or an empty string if
+// absent.
 func (t Thing) SchemaType() string {
 	kind, _ := t["@type"].(string)
 
 	return kind
 }
 
-// Article is a news or blog article, an Article.
+// Article represents a schema.org Article, such as a news story or essay.
 type Article struct {
 	Headline      string        `json:"headline,omitzero"`
 	Description   string        `json:"description,omitzero"`
@@ -44,28 +46,28 @@ type Article struct {
 	DateModified  time.Time     `json:"dateModified,omitzero"`
 }
 
-// SchemaType returns Article.
+// SchemaType returns "Article".
 func (Article) SchemaType() string { return "Article" }
 
-// MarshalJSON encodes the article with its @type.
+// MarshalJSON encodes a as a JSON-LD object with "@type": "Article".
 func (a Article) MarshalJSON() ([]byte, error) {
 	type plain Article
 	return typed(a.SchemaType(), plain(a))
 }
 
-// BlogPosting is a blog post, a BlogPosting.
+// BlogPosting represents a schema.org BlogPosting.
 type BlogPosting Article
 
-// SchemaType returns BlogPosting.
+// SchemaType returns "BlogPosting".
 func (BlogPosting) SchemaType() string { return "BlogPosting" }
 
-// MarshalJSON encodes the post with its @type.
+// MarshalJSON encodes p as a JSON-LD object with "@type": "BlogPosting".
 func (p BlogPosting) MarshalJSON() ([]byte, error) {
 	type plain BlogPosting
 	return typed(p.SchemaType(), plain(p))
 }
 
-// Product is a product for sale, a Product.
+// Product represents a schema.org Product offered for sale.
 type Product struct {
 	Name        string `json:"name,omitzero"`
 	Description string `json:"description,omitzero"`
@@ -75,39 +77,39 @@ type Product struct {
 	Offers      *Offer `json:"offers,omitzero"`
 }
 
-// SchemaType returns Product.
+// SchemaType returns "Product".
 func (Product) SchemaType() string { return "Product" }
 
-// MarshalJSON encodes the product with its @type.
+// MarshalJSON encodes p as a JSON-LD object with "@type": "Product".
 func (p Product) MarshalJSON() ([]byte, error) {
 	type plain Product
 	return typed(p.SchemaType(), plain(p))
 }
 
-// Offer is an offer to sell a product, an Offer.
+// Offer represents a schema.org Offer to sell a [Product].
 type Offer struct {
-	// Price is the price as a decimal number, such as 19.99.
+	// Price is the decimal price string, such as "19.99".
 	Price string `json:"price,omitzero"`
-	// Currency is the price's ISO 4217 currency code, such as USD.
+	// Currency is the ISO 4217 currency code, such as "USD".
 	Currency     string       `json:"priceCurrency,omitzero"`
 	Availability Availability `json:"availability,omitzero"`
 	URL          string       `json:"url,omitzero"`
 }
 
-// SchemaType returns Offer.
+// SchemaType returns "Offer".
 func (Offer) SchemaType() string { return "Offer" }
 
-// MarshalJSON encodes the offer with its @type.
+// MarshalJSON encodes o as a JSON-LD object with "@type": "Offer".
 func (o Offer) MarshalJSON() ([]byte, error) {
 	type plain Offer
 	return typed(o.SchemaType(), plain(o))
 }
 
-// Availability is whether an offer's product is available, as its
-// schema.org URL.
+// Availability identifies a product's stock state as a schema.org
+// ItemAvailability URL.
 type Availability string
 
-// The availabilities of an offer.
+// Standard schema.org [Availability] values for an [Offer].
 const (
 	InStock             Availability = "https://schema.org/InStock"
 	OutOfStock          Availability = "https://schema.org/OutOfStock"
@@ -119,106 +121,107 @@ const (
 	SoldOut             Availability = "https://schema.org/SoldOut"
 )
 
-// Brand is a product's brand, a Brand.
+// Brand represents a schema.org Brand associated with a [Product].
 type Brand struct {
 	Name string `json:"name,omitzero"`
 	Logo string `json:"logo,omitzero"`
 }
 
-// SchemaType returns Brand.
+// SchemaType returns "Brand".
 func (Brand) SchemaType() string { return "Brand" }
 
-// MarshalJSON encodes the brand with its @type.
+// MarshalJSON encodes b as a JSON-LD object with "@type": "Brand".
 func (b Brand) MarshalJSON() ([]byte, error) {
 	type plain Brand
 	return typed(b.SchemaType(), plain(b))
 }
 
-// Organization is a company or another organization, an Organization.
+// Organization represents a schema.org Organization, such as a company or
+// publisher.
 type Organization struct {
 	Name string `json:"name,omitzero"`
 	URL  string `json:"url,omitzero"`
 	Logo string `json:"logo,omitzero"`
-	// SameAs are the organization's profiles elsewhere, such as on social
-	// networks.
+	// SameAs lists URLs for the organization's profiles on other sites, such as
+	// social networks.
 	SameAs []string `json:"sameAs,omitzero"`
 }
 
-// SchemaType returns Organization.
+// SchemaType returns "Organization".
 func (Organization) SchemaType() string { return "Organization" }
 
-// MarshalJSON encodes the organization with its @type.
+// MarshalJSON encodes o as a JSON-LD object with "@type": "Organization".
 func (o Organization) MarshalJSON() ([]byte, error) {
 	type plain Organization
 	return typed(o.SchemaType(), plain(o))
 }
 
-// Person is a person, a Person.
+// Person represents a schema.org Person, such as an article author.
 type Person struct {
 	Name  string `json:"name,omitzero"`
 	URL   string `json:"url,omitzero"`
 	Image string `json:"image,omitzero"`
-	// SameAs are the person's profiles elsewhere, such as on social
-	// networks.
+	// SameAs lists URLs for the person's profiles on other sites, such as
+	// social networks.
 	SameAs []string `json:"sameAs,omitzero"`
 }
 
-// SchemaType returns Person.
+// SchemaType returns "Person".
 func (Person) SchemaType() string { return "Person" }
 
-// MarshalJSON encodes the person with their @type.
+// MarshalJSON encodes p as a JSON-LD object with "@type": "Person".
 func (p Person) MarshalJSON() ([]byte, error) {
 	type plain Person
 	return typed(p.SchemaType(), plain(p))
 }
 
-// WebPage is a web page, a WebPage.
+// WebPage represents a schema.org WebPage.
 type WebPage struct {
 	Name        string `json:"name,omitzero"`
 	Description string `json:"description,omitzero"`
 	URL         string `json:"url,omitzero"`
 }
 
-// SchemaType returns WebPage.
+// SchemaType returns "WebPage".
 func (WebPage) SchemaType() string { return "WebPage" }
 
-// MarshalJSON encodes the page with its @type.
+// MarshalJSON encodes p as a JSON-LD object with "@type": "WebPage".
 func (p WebPage) MarshalJSON() ([]byte, error) {
 	type plain WebPage
 	return typed(p.SchemaType(), plain(p))
 }
 
-// WebSite is a website, a WebSite.
+// WebSite represents a schema.org WebSite.
 type WebSite struct {
 	Name string `json:"name,omitzero"`
 	URL  string `json:"url,omitzero"`
 }
 
-// SchemaType returns WebSite.
+// SchemaType returns "WebSite".
 func (WebSite) SchemaType() string { return "WebSite" }
 
-// MarshalJSON encodes the site with its @type.
+// MarshalJSON encodes s as a JSON-LD object with "@type": "WebSite".
 func (s WebSite) MarshalJSON() ([]byte, error) {
 	type plain WebSite
 	return typed(s.SchemaType(), plain(s))
 }
 
-// Breadcrumbs are the trail of pages that lead to the page, from the
-// home page down, a BreadcrumbList:
+// Breadcrumbs represents a schema.org BreadcrumbList describing the navigation
+// trail from the home page to the current page:
 //
 //	jsonld.Breadcrumbs{{Name: "Home", URL: "https://example.com"}, {Name: "Shop", URL: "https://example.com/shop"}}
 type Breadcrumbs []Breadcrumb
 
-// A Breadcrumb is one page in [Breadcrumbs].
+// Breadcrumb is a single page entry inside [Breadcrumbs].
 type Breadcrumb struct {
 	Name string
 	URL  string
 }
 
-// SchemaType returns BreadcrumbList.
+// SchemaType returns "BreadcrumbList".
 func (Breadcrumbs) SchemaType() string { return "BreadcrumbList" }
 
-// MarshalJSON encodes the trail with its @type, numbering its pages from 1.
+// MarshalJSON encodes b as a JSON-LD BreadcrumbList with 1-based positions.
 func (b Breadcrumbs) MarshalJSON() ([]byte, error) {
 	type item struct {
 		Type     string `json:"@type"`
@@ -237,22 +240,22 @@ func (b Breadcrumbs) MarshalJSON() ([]byte, error) {
 	}{b.SchemaType(), items})
 }
 
-// FAQ is a page's frequently asked questions and their answers, an
-// FAQPage:
+// FAQ represents a schema.org FAQPage listing frequently asked questions and
+// their answers:
 //
 //	jsonld.FAQ{{Question: "Is it free?", Answer: "Yes, it is open source."}}
 type FAQ []Question
 
-// A Question is one question in an [FAQ], with its answer.
+// Question is a single question-and-answer pair inside an [FAQ].
 type Question struct {
 	Question string
 	Answer   string
 }
 
-// SchemaType returns FAQPage.
+// SchemaType returns "FAQPage".
 func (FAQ) SchemaType() string { return "FAQPage" }
 
-// MarshalJSON encodes the questions with their @type.
+// MarshalJSON encodes f as a JSON-LD FAQPage.
 func (f FAQ) MarshalJSON() ([]byte, error) {
 	type answer struct {
 		Type string `json:"@type"`

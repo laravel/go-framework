@@ -18,23 +18,28 @@ import (
 	"strings"
 )
 
-// A Page is the page a request renders, which a head describes.
+// Page describes the application and request URL context used when rendering
+// head tags.
 type Page struct {
-	// Name is the application's name, which titles end with.
+	// Name is the application name appended by the default title template.
 	Name string
-	// Root is the root of the application's URLs, such as
-	// https://example.com, which paths render against.
+	// Root is the application's base URL, such as "https://example.com", used to
+	// resolve relative paths in images, links, and canonical URLs.
 	Root string
-	// URL is the page's URL, which the canonical link reads.
+	// URL is the current request URL, read when rendering a [CurrentURL]
+	// canonical link.
 	URL *url.URL
 }
 
-// Render returns the head of the page that ctx's request renders, as HTML
-// tags, with the heads in above over what routes and handlers merged.
-// A view's head function calls it, and a response of your own may too. It
-// panics for a context that isn't a request's that Laravel handles.
+// Render returns the resolved <head> tags for the request carried by ctx as a
+// newline-separated HTML string. Any [Head] values passed in above are layered
+// on top of route and handler metadata. View templates call Render through the
+// head helper, and custom responses may call it directly.
 //
-// It fails when the title template doesn't hold %s once.
+// Render returns an error if the title template does not contain "%s" exactly
+// once or if a [Schema] has an empty @type, does not marshal as a JSON object,
+// or contains a null or empty value. It panics if ctx does not belong to a
+// request handled by Laravel.
 func Render(ctx context.Context, above ...Head) (string, error) {
 	tags, err := from(ctx, "Render").tags(above)
 	if err != nil {
@@ -49,9 +54,12 @@ func Render(ctx context.Context, above ...Head) (string, error) {
 	return strings.Join(rendered, "\n"), nil
 }
 
-// Tags returns the tags that Render renders, each with the data-inertia
-// attribute that Inertia's client finds it by, as Inertia's head prop
-// carries them.
+// Tags returns the resolved <head> tags as individual HTML strings, each tagged
+// with a data-inertia attribute so Inertia's client can reconcile head updates
+// across visits.
+//
+// Tags returns an error under the same conditions as [Render] and panics if ctx
+// does not belong to a request handled by Laravel.
 func Tags(ctx context.Context) ([]string, error) {
 	tags, err := from(ctx, "Tags").tags(nil)
 	if err != nil {

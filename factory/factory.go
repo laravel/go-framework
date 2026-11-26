@@ -1,9 +1,10 @@
-// Package factory makes models with fake values, for tests and seeders.
+// Package factory builds models populated with realistic fake data for tests
+// and database seeders.
 //
-// A factory wraps a definition, a plain function that returns a model with
-// a value in each column. A state is a plain function that changes one.
-// Both receive the [Faker], whose Now is the application's time. The
-// skeleton keeps them in database/factories:
+// A [Factory] wraps a definition function that returns a model with default
+// values, and optional state functions that modify those values. Both receive
+// a [Faker] whose clock tracks the application's time. Applications typically
+// define factories in database/factories:
 //
 //	var User = factory.New(func(fake *factory.Faker) models.User {
 //		return models.User{
@@ -18,23 +19,24 @@
 //		user.EmailVerifiedAt = nil
 //	}
 //
-// Methods such as [Factory.For], [Factory.Has], and [Factory.AfterCreating]
-// return a new factory, so a package can name variations of one:
+// Builder methods such as [Factory.State], [Factory.For], [Factory.Has], and
+// [Factory.AfterCreating] return a new [Factory] without mutating the receiver,
+// so package-level factories can be shared safely across tests:
 //
 //	var Post = factory.New(func(fake *factory.Faker) models.Post {
 //		return models.Post{Title: fake.Sentence()}
 //	}).For("user", User)
 //
-// [Factory.Create] inserts each model with model.Create, through ctx, so
-// hooks, events, and timestamps work as they do in a handler, and the
-// models join the transaction that ctx is in, such as a seeder's:
+// [Factory.Create] and [Factory.CreateMany] insert models with model.Create
+// inside a transaction using ctx, so hooks, events, and timestamps run as they
+// do in application code:
 //
 //	users, err := factories.User.State(factories.Unverified).CreateMany(ctx, 50)
 //
-// The definition's values come from the [Faker] that ctx carries: the
-// test's, in a test, and one per run in db:seed. A test creates models
-// with laraveltest's client.Create instead, which fails the test on an
-// error.
+// Factories draw random values from the [Faker] attached to ctx via
+// [WithFaker] (set automatically by db:seed and laraveltest). In tests, you
+// can call laraveltest's client.Create helper to create models and fail the
+// test automatically on error.
 package factory
 
 import (
@@ -47,10 +49,10 @@ import (
 	"go.laravel.com/model"
 )
 
-// A Factory makes models of type M: its definition's model, changed by
-// its states, with the parents, children, and callbacks its methods add.
-// Each method returns a new factory and leaves f as it was, so a factory
-// in a package variable is safe to share between tests.
+// Factory builds and persists models of type M from a base definition combined
+// with states, sequences, related models, and lifecycle callbacks. Every
+// configuration method returns a new Factory and leaves the receiver unchanged,
+// making package-level factories safe to share across tests.
 type Factory[M any] struct {
 	definition func(fake *Faker) M
 	states     []func(fake *Faker, m *M)
@@ -86,15 +88,15 @@ type creator interface {
 	createAny(ctx context.Context, fake *Faker, recycled pool) (any, error)
 }
 
-// New returns a factory of the models that definition builds.
+// New creates a [Factory] for model type M using definition to produce each
+// model's default attributes.
 func New[M any](definition func(fake *Faker) M) *Factory[M] {
 	return &Factory[M]{definition: definition}
 }
 
-// State returns a factory that applies states, in order, after the
-// definition and the states it already has. Each state receives the faker
-// that the definition does, so a state reads the application's time with
-// fake.Now, and moves with a test that travels in time:
+// State returns a new [Factory] that applies states in order after the base
+// definition and any previously added states. Each state receives the same
+// [Faker] as the definition, so fake.Now follows any time travel in tests:
 //
 //	func Published(fake *factory.Faker, post *models.Post) {
 //		post.PublishedAt = new(fake.Now().AddDate(0, 0, -1))
@@ -108,9 +110,10 @@ func (f *Factory[M]) State(states ...func(fake *Faker, m *M)) *Factory[M] {
 	return g
 }
 
-// Sequence returns a factory that calls state with the faker, each model,
-// and its index in the call that makes it, counting from 0, so the models
-// of one CreateMany can differ:
+// Sequence returns a new [Factory] that calls state with the [Faker], each
+// model, and its 0-based index in the current creation batch. Use Sequence to
+// alternate or vary attributes across records created with [Factory.CreateMany]
+// or [Factory.InsertMany]:
 //
 //	users, err := factories.User.Sequence(func(_ *factory.Faker, user *models.User, i int) {
 //		user.IsAdmin = i%2 == 0
@@ -122,25 +125,26 @@ func (f *Factory[M]) Sequence(state func(fake *Faker, m *M, i int)) *Factory[M] 
 	return g
 }
 
-// For returns a factory that gives each model a parent through its
-// belongs_to relationship, such as a post's user. The parent is a model
-// that exists, a pointer to one, or a factory, which creates a parent for
-// each model. To give several models one parent, create it first and pass
-// the model, or use [Factory.Recycle]:
+// For returns a new [Factory] that associates each created model with a parent
+// through its belongs_to or morph_to relationship. Pass an existing persisted
+// model (value or pointer) to share one parent, or pass a [Factory] to create a
+// new parent for each model. To share a parent across models created by nested
+// factories, use [Factory.Recycle]:
 //
 //	factories.Post.For("user", user)
 //	factories.Post.For("user", factories.User.State(factories.Unverified))
 //
-// Through a morph_to relationship, the parent is a model, or a factory of
-// a model, that implements the relationship's interface, and For sets the
-// type column too:
+// For a morph_to relationship, pass a model or factory whose model implements
+// the relationship interface; For sets both the type and ID columns:
 //
 //	factories.Comment.For("commentable", factories.Video)
 //
-// The model holds a copy of its parent in the relationship's field. A For
-// replaces an earlier one for the same relationship, and a state that sets
-// the foreign key itself skips it, so no parent is created. It panics when
-// the relationship isn't belongs_to or morph_to.
+// The created model stores a copy of its parent in the relationship field.
+// Calling For again for the same relationship replaces the previous entry. If a
+// state already sets the foreign key directly, For skips creating a parent.
+//
+// For panics if relation is not a belongs_to or morph_to relationship on M, or
+// if of is neither a factory nor a persisted model with a non-zero ID.
 func (f *Factory[M]) For(relation string, of any) *Factory[M] {
 	model.Associated(new(M), relation)
 
@@ -156,35 +160,35 @@ func (f *Factory[M]) For(relation string, of any) *Factory[M] {
 	return g
 }
 
-// Has returns a factory that creates count models of children's factory
-// for each model, through the model's has_one, has_many, or
-// belongs_to_many relationship, or their polymorphic forms, such as a
-// user's posts:
+// Has returns a new [Factory] that creates count related child models for each
+// model using children, through a has_one, has_many, belongs_to_many,
+// morph_one, or morph_many relationship:
 //
 //	user, err := factories.User.Has("posts", 3, factories.Post).Create(ctx)
 //
-// A has_one or has_many child's foreign key holds the model's key, so a
-// For of the child's factory on that relationship creates no other parent.
-// A morph_one or morph_many child's type and key columns name the model,
-// so its factory's For on the morph_to relationship creates no other
-// parent either. A child through a join table gets a join row. The created model holds its
-// children in the relationship's field, and theirs in turn.
+// For has_one and has_many relationships, Has sets each child's foreign key to
+// the parent's primary key before evaluating the child factory's [Factory.For]
+// entries, so the child does not create a duplicate parent. The same applies to
+// morph_one and morph_many type and key columns. For belongs_to_many
+// relationships, Has inserts the join table rows. The created model has its
+// children (and their nested relationships) loaded in the relationship field.
+//
+// Has panics if relation is not a valid relationship from M to R.
 func (f *Factory[M]) Has[R any](relation string, count int, children *Factory[R]) *Factory[M] {
 	_ = model.Relate(new(M), relation, new(R))
 
 	return f.has(relation, count, children, nil)
 }
 
-// HasWith returns a factory that creates count models of children's
-// factory for each model, through its belongs_to_many relationship, as
-// [Factory.Has] does, and sets the other columns of the ith child's join
-// row from values(i):
+// HasWith returns a new [Factory] that creates count related models through a
+// belongs_to_many relationship like [Factory.Has], and populates extra join
+// table columns for the ith child from values(i):
 //
 //	factories.Post.HasWith("tags", 2, factories.Tag, func(i int) db.Values {
 //		return db.Values{"pinned": i == 0}
 //	})
 //
-// It panics when the relationship isn't belongs_to_many.
+// HasWith panics if relation is not a belongs_to_many relationship from M to R.
 func (f *Factory[M]) HasWith[R any](relation string, count int, children *Factory[R], values func(i int) db.Values) *Factory[M] {
 	_ = model.Relate(new(M), relation, new(R))
 	_ = model.AttachWith(context.Background(), new(M), relation, map[any]db.Values{})
@@ -235,20 +239,20 @@ func createAttached[M, R any](ctx context.Context, m *M, relation string, r *R, 
 	return model.AttachWith(ctx, m, relation, map[any]db.Values{key: values})
 }
 
-// Attach returns a factory that links each model to the models that exist
-// with these keys, through its belongs_to_many relationship, as
-// model.Attach does:
+// Attach returns a new [Factory] that attaches existing related records with
+// the given keys to each created model through a belongs_to_many relationship,
+// using model.Attach:
 //
-//	posts, err := factories.Post.Attach("tags", go.ID, laravel.ID).CreateMany(ctx, 5)
+//	posts, err := factories.Post.Attach("tags", goTag.ID, laravelTag.ID).CreateMany(ctx, 5)
 func (f *Factory[M]) Attach[K any](relation string, keys ...K) *Factory[M] {
 	return f.child(relation, func(ctx context.Context, m *M) error {
 		return model.Attach(ctx, m, relation, keys...)
 	})
 }
 
-// AttachWith returns a factory that links each model to the models that
-// exist with these keys, as [Factory.Attach] does, and sets the other
-// columns of each join row from its values, as model.AttachWith does.
+// AttachWith returns a new [Factory] that attaches existing related records
+// through a belongs_to_many relationship like [Factory.Attach], while setting
+// extra join table columns for each key using model.AttachWith.
 func (f *Factory[M]) AttachWith[K comparable](relation string, links map[K]db.Values) *Factory[M] {
 	return f.child(relation, func(ctx context.Context, m *M) error {
 		return model.AttachWith(ctx, m, relation, links)
@@ -267,15 +271,19 @@ func (f *Factory[M]) child(relation string, create func(ctx context.Context, m *
 	return g
 }
 
-// Recycle returns a factory that gives each parent that a For would create,
-// in this factory and every factory it creates parents and children with,
-// one of these models of the parent's type, picked at random. Each is a
-// model that exists, a pointer to one, or a slice of them:
+// Recycle returns a new [Factory] that reuses existing models whenever a
+// [Factory.For] call on this factory or any nested parent or child factory
+// needs a parent of a matching type. Pass persisted model structs, pointers to
+// them, or slices of them; when multiple models of a type are provided, one is
+// picked at random for each association:
 //
 //	comments, err := factories.Comment.Recycle(user).CreateMany(ctx, 3)
 //
-// Each comment, and the post each comment belongs to, then belongs to
-// user, instead of a new user each.
+// In this example, every comment and the post created for each comment belong
+// to user instead of creating a new user each time.
+//
+// Recycle panics if any argument is not a persisted model struct (or pointer
+// or slice of them) with a non-zero ID.
 func (f *Factory[M]) Recycle(models ...any) *Factory[M] {
 	g := f.clone()
 	for _, m := range models {
@@ -292,9 +300,9 @@ func (f *Factory[M]) Recycle(models ...any) *Factory[M] {
 	return g
 }
 
-// AfterMaking returns a factory that calls callback with each model it
-// builds, after its states and parents, before Create inserts it. Make
-// calls it too.
+// AfterMaking returns a new [Factory] that runs callback on each built model
+// after states, sequences, and parent associations have been applied, and
+// before [Factory.Create] inserts it. [Factory.Make] runs callback as well.
 func (f *Factory[M]) AfterMaking(callback func(m *M)) *Factory[M] {
 	g := f.clone()
 	g.making = append(g.making, callback)
@@ -302,11 +310,10 @@ func (f *Factory[M]) AfterMaking(callback func(m *M)) *Factory[M] {
 	return g
 }
 
-// AfterCreating returns a factory that calls callback with each model it
-// creates, in the create's transaction, once the model's children are
-// created, such as to link a role that other users share. The model holds
-// the relationships the factory wrote. An error from callback rolls the
-// create back.
+// AfterCreating returns a new [Factory] that runs callback after each model
+// and its children have been inserted, inside the same transaction. The model
+// passed to callback already has the relationships created by the factory
+// loaded. If callback returns an error, the entire transaction rolls back.
 func (f *Factory[M]) AfterCreating(callback func(ctx context.Context, m *M) error) *Factory[M] {
 	g := f.clone()
 	g.after = append(g.after, callback)
@@ -314,20 +321,22 @@ func (f *Factory[M]) AfterCreating(callback func(ctx context.Context, m *M) erro
 	return g
 }
 
-// Make returns a model that the factory builds, with each of states
-// applied after the factory's own, without inserting it. It creates no
-// parents or children, but a For with a model that exists sets its foreign
-// key. Its values come from ctx's [Faker].
+// Make builds and returns a model in memory without inserting it into the
+// database, applying any inline states after the factory's own states and
+// sequences. Make creates no parents or children, though a [Factory.For] with
+// an already-persisted model still sets the foreign key. Random values come
+// from the [Faker] attached to ctx.
 func (f *Factory[M]) Make(ctx context.Context, states ...func(m *M)) M {
 	m, _ := f.build(ctx, FakerOf(ctx), f.recycled, 0, states, nil, making)
 
 	return m
 }
 
-// Create inserts a model that the factory builds, with each of states
-// applied after the factory's own, and the parents and children it names,
-// in one transaction. It returns the model with its ID, timestamps,
-// database defaults, and the relationships it wrote.
+// Create builds and inserts one model along with its configured parents and
+// children in a single database transaction, applying any inline states after
+// the factory's own states and sequences. It returns the persisted model with
+// its generated ID, timestamps, database defaults, and created relationships
+// loaded.
 func (f *Factory[M]) Create(ctx context.Context, states ...func(m *M)) (M, error) {
 	models, err := f.CreateMany(ctx, 1, states...)
 	if err != nil {
@@ -339,8 +348,9 @@ func (f *Factory[M]) Create(ctx context.Context, states ...func(m *M)) (M, error
 	return models[0], nil
 }
 
-// CreateMany inserts count models, each built as [Factory.Create] builds
-// one, in one transaction. When an insert fails, none of them stay.
+// CreateMany builds and inserts count models in a single database transaction,
+// applying any inline states to each model. If any insert or callback fails,
+// the transaction rolls back so no records are persisted.
 func (f *Factory[M]) CreateMany(ctx context.Context, count int, states ...func(m *M)) ([]M, error) {
 	fake := FakerOf(ctx)
 	models := make([]M, count)
@@ -371,15 +381,16 @@ func (f *Factory[M]) CreateMany(ctx context.Context, count int, states ...func(m
 	return models, nil
 }
 
-// InsertMany inserts count models that the factory builds, with
-// model.InsertMany, for seeding thousands of rows fast. It returns nothing,
-// runs no hooks, dispatches no events, and calls no AfterCreating
-// callbacks.
+// InsertMany bulk-inserts count models using model.InsertMany for fast seeding
+// of large datasets. Unlike [Factory.CreateMany], it does not return the
+// inserted models, run model hooks, dispatch events, or invoke
+// [Factory.AfterCreating] callbacks.
 //
-// It can't create related models, so each parent comes from a For with a
-// model, from [Factory.Recycle], or from a state that sets the foreign key.
-// A For that would create a parent, or a Has or Attach, is an error, and
-// nothing is written.
+// Because InsertMany cannot create related records, parents must come from a
+// [Factory.For] with an existing model, from [Factory.Recycle], or from a state
+// that sets the foreign key directly. InsertMany returns an error without
+// writing anything if the factory has [Factory.Has], [Factory.Attach], or a
+// [Factory.For] that would create a new parent.
 func (f *Factory[M]) InsertMany(ctx context.Context, count int, states ...func(m *M)) error {
 	fake := FakerOf(ctx)
 	if len(f.children) > 0 {

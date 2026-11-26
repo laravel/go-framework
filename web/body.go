@@ -50,9 +50,9 @@ func (r *Request) buffer() ([]byte, error) {
 	return raw, nil
 }
 
-// JSON decodes the request body as JSON into dst, such as a JSON array or a
-// struct, leaving r.Body readable again. An empty or malformed body returns
-// a 400 error.
+// JSON unmarshals the request body as JSON into dst (such as a struct or
+// slice) while leaving r.Body buffered and readable again. It returns a 400
+// [*Error] if the body is empty, unreadable, or malformed JSON.
 func (r *Request) JSON(dst any) error {
 	if r.Body == nil || r.Body == http.NoBody {
 		return &Error{Status: http.StatusBadRequest, Message: "The request body is empty."}

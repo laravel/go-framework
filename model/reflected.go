@@ -8,9 +8,9 @@ import (
 	"go.laravel.com/db"
 )
 
-// KeyField returns the ID field of the model type t, for code that knows a
-// model only by its reflect.Type, such as the queue. It fails when t isn't
-// a struct with an ID field, or holds a join row.
+// KeyField returns the ID struct field of model type t for reflection-based
+// callers such as the queue serializer. It returns an error if t is not a
+// struct with an ID field or if t is a join-row wrapper struct.
 func KeyField(t reflect.Type) (reflect.StructField, error) {
 	if t.Kind() != reflect.Struct {
 		return reflect.StructField{}, fmt.Errorf("model: a model is a struct with an ID field, but %s is a %s", t, t.Kind())
@@ -25,10 +25,9 @@ func KeyField(t reflect.Type) (reflect.StructField, error) {
 	return t.FieldByIndex(schemaFor(t).key.Index), nil
 }
 
-// FindAll reads the models of the model type t whose IDs are in keys, from
-// ctx's connection, without their relationships, for code that knows a
-// model only by its reflect.Type, such as the queue. It returns them as a []t in no
-// particular order, without the keys that no row has.
+// FindAll loads all rows of model type t whose primary keys are in keys from
+// ctx's database connection without eager-loading relationships, returning a
+// reflect.Value holding []t in database order and skipping missing keys.
 func FindAll(ctx context.Context, t reflect.Type, keys []any) (reflect.Value, error) {
 	s := schemaFor(t)
 	models := reflect.New(reflect.SliceOf(t))
@@ -37,9 +36,9 @@ func FindAll(ctx context.Context, t reflect.Type, keys []any) (reflect.Value, er
 	return models.Elem(), err
 }
 
-// WithoutRelations returns a copy of m, a model, with its relationship
-// fields and the counts and aggregates that WithCount and the others fill
-// set to their zero values, as a fresh read of its row holds it.
+// WithoutRelations returns a copy of model m with all relationship fields and
+// aggregate fields (counts, sums, averages, mins, maxes, and exists flags)
+// reset to their zero values.
 func WithoutRelations(m reflect.Value) reflect.Value {
 	copied := reflect.New(m.Type()).Elem()
 	copied.Set(m)

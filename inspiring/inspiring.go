@@ -1,5 +1,8 @@
-// Package inspiring provides inspiring quotes for console commands and
-// examples.
+// Package inspiring provides a built-in collection of inspiring quotes for
+// console commands and examples. Call [Quote] to pick one at random, or
+// [Quotes] to retrieve the full list:
+//
+//	fmt.Println(inspiring.Quote())
 package inspiring
 
 import (
@@ -7,12 +10,12 @@ import (
 	"slices"
 )
 
-// Quote returns an inspiring quote chosen at random.
+// Quote returns a randomly chosen quote from the built-in collection.
 func Quote() string {
 	return quotes[rand.IntN(len(quotes))]
 }
 
-// Quotes returns every built-in inspiring quote.
+// Quotes returns a copy of every quote in the built-in collection.
 func Quotes() []string {
 	return slices.Clone(quotes)
 }

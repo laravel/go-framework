@@ -11,26 +11,25 @@ import (
 	"go.laravel.com/web"
 )
 
-// Channels decides who may subscribe to an application's private and
-// presence channels. A channels function registers a callback for each
-// pattern:
+// Channels registers authorization callbacks for private and presence
+// broadcast channels:
 //
 //	func Channels(channel *routing.Channels) {
 //		channel.Private("orders.{order}", orders.Authorize)
 //		channel.Presence("teams.{team}", teams.Join)
 //	}
 //
-// The application answers the browser's request at POST
-// /broadcasting/auth, with the web middleware, when its Routes.Channels
-// is set. To answer at another path, or with other middleware, route
-// [Channels.Authorize] yourself.
+// When your application configures Routes.Channels, Laravel mounts
+// [Channels.Authorize] at POST /broadcasting/auth using the web middleware
+// group. To serve authorization at another path or with different middleware,
+// register [Channels.Authorize] on a [Router] directly.
 //
-// Patterns leave out the private- or presence- prefix. A {parameter}
-// matches one nonempty dot-separated part of the channel's name, and the
-// callback reads it with r.PathValue. Matching is case-sensitive, and the
-// first pattern that matches decides, so a refusal doesn't fall through to
-// a later one. A browser can't subscribe to a channel that matches no
-// pattern, nor to an encrypted channel.
+// Patterns omit the "private-" or "presence-" prefix. Each {parameter} matches
+// one non-empty dot-separated segment and is readable via
+// [web.Request.PathValue]. Matching is case-sensitive and stops at the first
+// matching pattern, so a refusal does not fall through to later patterns.
+// Subscriptions to unmatched or encrypted channels are refused with 403
+// Forbidden.
 type Channels struct {
 	routes     []channelRoute
 	connection string
@@ -43,9 +42,8 @@ type channelRoute struct {
 	authorize func(r *web.Request) (*broadcast.Member, bool, error)
 }
 
-// Private authorizes subscriptions to the private channels that match
-// pattern, such as orders.{order}. The callback reports whether the
-// request's user may subscribe:
+// Private registers an authorization callback for private channels matching
+// pattern, such as "orders.{order}". Return true to allow the subscription:
 //
 //	channel.Private("orders.{order}", func(r *web.Request) (bool, error) {
 //		user := r.User[models.User]()
@@ -60,10 +58,9 @@ type channelRoute struct {
 //		return order.UserID == user.ID, nil
 //	})
 //
-// An error refuses the subscription as it would fail a handler, except that
-// one that responds with a 404, such as a missing row, refuses it with a
-// 403. Private panics for an invalid pattern, and for one registered
-// twice.
+// Returning an error fails the request, except that 403 and 404 errors (such
+// as a missing record) refuse the subscription with 403 Forbidden. Private
+// panics if pattern is invalid or already registered.
 func (c *Channels) Private(pattern string, authorize func(r *web.Request) (bool, error)) {
 	c.add(broadcast.PrivateChannel, pattern, func(r *web.Request) (*broadcast.Member, bool, error) {
 		allowed, err := authorize(r)
@@ -72,9 +69,9 @@ func (c *Channels) Private(pattern string, authorize func(r *web.Request) (bool,
 	})
 }
 
-// Presence authorizes subscriptions to the presence channels that match
-// pattern, as [Channels.Private] does. The callback returns the member that
-// the channel's other subscribers see, or nil to refuse:
+// Presence registers an authorization callback for presence channels matching
+// pattern. Return the [*broadcast.Member] visible to other channel subscribers,
+// or nil to refuse the subscription:
 //
 //	channel.Presence("teams.{team}", func(r *web.Request) (*broadcast.Member, error) {
 //		user := r.User[models.User]()
@@ -84,6 +81,8 @@ func (c *Channels) Private(pattern string, authorize func(r *web.Request) (bool,
 //
 //		return &broadcast.Member{ID: strconv.FormatInt(user.ID, 10), Info: map[string]any{"name": user.Name}}, nil
 //	})
+//
+// Error handling and panic conditions match [Channels.Private].
 func (c *Channels) Presence(pattern string, join func(r *web.Request) (*broadcast.Member, error)) {
 	c.add(broadcast.PresenceChannel, pattern, func(r *web.Request) (*broadcast.Member, bool, error) {
 		member, err := join(r)
@@ -92,9 +91,8 @@ func (c *Channels) Presence(pattern string, join func(r *web.Request) (*broadcas
 	})
 }
 
-// Via signs grants with the credentials of the broadcast connection named
-// name, instead of the default connection's. The browser can't choose the
-// connection.
+// Via signs channel authorization grants using the named broadcast connection
+// instead of the default connection.
 func (c *Channels) Via(name string) {
 	c.connection = name
 }
@@ -126,13 +124,13 @@ func (c *Channels) add(kind broadcast.Kind, pattern string, authorize func(r *we
 	c.routes = append(c.routes, channelRoute{kind: kind, pattern: pattern, parts: parts, authorize: authorize})
 }
 
-// Authorize answers a browser's request to subscribe to a channel, which
-// sends the channel_name and socket_id fields as a form or JSON. It
-// responds with the signed grant, or a 403 when the subscription is
-// refused, and a 400 for a malformed request, before any callback runs.
+// Authorize handles a browser's broadcast channel authorization request,
+// reading "channel_name" and "socket_id" from form or JSON input. It responds
+// with the signed JSON grant, 403 Forbidden if the subscription is refused, or
+// 400 Bad Request if the request is malformed.
 //
-// Responses aren't cached, and a request keeps the session's flash data
-// for the next page.
+// Responses set Cache-Control: no-store, private, and Authorize reflashes any
+// session flash data so background authorization requests do not consume it.
 func (c *Channels) Authorize(r *web.Request) *web.Response {
 	res := c.authorize(r)
 	res.Header.Set("Cache-Control", "no-store, private")

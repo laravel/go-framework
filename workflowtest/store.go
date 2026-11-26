@@ -10,18 +10,18 @@ import (
 	"go.laravel.com/workflow"
 )
 
-// StoreContract checks that store keeps the contract of [workflow.Store]:
-// it hands a run's lease to one claimer at a time, keeps a resume that
-// arrives before its wait, gives a resume to the run that waits, numbers a
-// token's values in order, holds unique keys while runs are unfinished, and
-// deletes a purged run's data. Run it against an empty store of your own:
+// StoreContract verifies that store implements the full [workflow.Store]
+// contract: exclusive run leases, early and late token resumes, ordered inbox
+// numbering, unique keys for active runs, filtering, retries, cancellation,
+// pruning, and purging sensitive run data. Pass an empty store to test a
+// custom implementation:
 //
 //	func TestDynamoStore(t *testing.T) {
 //		workflowtest.StoreContract(t, t.Context(), dynamo.NewStore(testTable(t)))
 //	}
 //
-// ctx is the context the store's methods receive, such as one whose
-// queries run on a test database.
+// Every store method receives ctx, such as a test client context bound to a
+// test database.
 func StoreContract(t testing.TB, ctx context.Context, store workflow.Store) {
 	t.Helper()
 

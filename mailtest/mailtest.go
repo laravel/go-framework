@@ -1,6 +1,8 @@
-// Package mailtest records the email an application sends, so a test can
-// assert on it without reaching a provider. Install a [Fake] on the test's
-// client with [New]:
+// Package mailtest replaces an application's mail transport with a [Fake] that
+// records sent and queued emails instead of delivering them to a mail provider.
+//
+// Install a fake on a test client with [New] and assert on what was sent or
+// queued:
 //
 //	func TestShippingEmailsTheCustomer(t *testing.T) {
 //		client := laraveltest.New(t, bootstrap.Options())
@@ -13,8 +15,8 @@
 //		})
 //	}
 //
-// The fake records the rendered email, so a view that fails to render
-// fails the send, and assertions can read the HTML and text bodies.
+// The fake records rendered emails, so a view that fails to render still fails
+// the send, and assertions can inspect the rendered HTML and plain-text bodies.
 package mailtest
 
 import (
@@ -29,8 +31,9 @@ import (
 	"go.laravel.com/mail"
 )
 
-// A Fake is a mail transport that records each email in place of sending
-// it. It's safe for concurrent use.
+// Fake is a mail transport that records each sent or queued email instead of
+// delivering it. Assertions report failures on the test associated with the
+// client passed to [New]. Fake is safe for concurrent use.
 type Fake struct {
 	t testing.TB
 
@@ -39,7 +42,10 @@ type Fake struct {
 	queued []mail.QueuedEmail
 }
 
-// New returns a fake that fails t when an assertion fails.
+// New installs a [Fake] on the application that client tests and returns it.
+// Assertions on the returned fake report failures to the client's test. New
+// fails the test if a mail fake is already installed, and panics if
+// client.Context does not carry a test client.
 func New(client interface{ Context() context.Context }) *Fake {
 	f := &Fake{}
 	f.t = fake.Install(client, "mailtest.New", "keep the fake that call returned, and assert on it", func(app interface{ Mailer() *mail.Mailer }) bool {
@@ -49,7 +55,7 @@ func New(client interface{ Context() context.Context }) *Fake {
 	return f
 }
 
-// Send records the email.
+// Send records a sent email. It always returns a nil error.
 func (f *Fake) Send(_ context.Context, email *mail.Email) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -58,9 +64,9 @@ func (f *Fake) Send(_ context.Context, email *mail.Email) error {
 	return nil
 }
 
-// RecordQueued records an email that [mail.Mailer.Queue] would have
-// queued, in place of queueing it. Inside a transaction, that is once it
-// commits.
+// RecordQueued records an email that [mail.Mailer.Queue] would have queued.
+// Inside a database transaction, the mailer calls RecordQueued only after the
+// transaction commits. It always returns a nil error.
 func (f *Fake) RecordQueued(_ context.Context, email mail.QueuedEmail) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -69,8 +75,8 @@ func (f *Fake) RecordQueued(_ context.Context, email mail.QueuedEmail) error {
 	return nil
 }
 
-// QueuedEmails returns every email the fake recorded as queued, in the
-// order they were queued.
+// QueuedEmails returns a copy of every queued email recorded by the fake, in
+// the order they were queued.
 func (f *Fake) QueuedEmails() []mail.QueuedEmail {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -78,8 +84,8 @@ func (f *Fake) QueuedEmails() []mail.QueuedEmail {
 	return append([]mail.QueuedEmail(nil), f.queued...)
 }
 
-// Emails returns every email the fake recorded, in the order they were
-// sent.
+// Emails returns a copy of every sent email recorded by the fake, in the order
+// they were sent.
 func (f *Fake) Emails() []*mail.Email {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -87,7 +93,7 @@ func (f *Fake) Emails() []*mail.Email {
 	return append([]*mail.Email(nil), f.emails...)
 }
 
-// AssertNothingSent fails the test when any email was sent or queued.
+// AssertNothingSent fails the test if any email was sent or queued.
 func (f *Fake) AssertNothingSent() {
 	f.t.Helper()
 	if emails := f.Emails(); len(emails) > 0 {
@@ -98,8 +104,8 @@ func (f *Fake) AssertNothingSent() {
 	}
 }
 
-// Sent returns the mailables of type M that were sent, and the emails
-// rendered from them, in the order they were sent.
+// Sent returns all sent mailables of type M along with their rendered emails,
+// in the order they were sent.
 func (f *Fake) Sent[M mail.Mailable]() []Email[M] {
 	var sent []Email[M]
 	for _, email := range f.Emails() {
@@ -111,18 +117,18 @@ func (f *Fake) Sent[M mail.Mailable]() []Email[M] {
 	return sent
 }
 
-// An Email is a mailable of type M that was sent, and the email rendered
-// from it.
+// Email pairs a sent mailable of type M with the [mail.Email] rendered from it.
 type Email[M mail.Mailable] struct {
+	// Mailable is the original mailable value that produced Email.
 	Mailable M
 	*mail.Email
 }
 
-// AssertSent fails the test unless a mailable of type M was sent. With a
-// match function, one of them must also match:
+// AssertSent fails the test unless a mailable of type M was sent. When a match
+// function is provided, at least one sent mailable of type M must satisfy it:
 //
-//	fake.AssertSent[mails.Welcome]()
-//	fake.AssertSent(func(m mails.OrderShipped, email *mail.Email) bool {
+//	sent.AssertSent[mails.Welcome]()
+//	sent.AssertSent(func(m mails.OrderShipped, email *mail.Email) bool {
 //		return m.Order.ID == order.ID && email.HasTo("taylor@laravel.com")
 //	})
 func (f *Fake) AssertSent[M mail.Mailable](match ...func(M, *mail.Email) bool) {
@@ -140,8 +146,8 @@ func (f *Fake) AssertSent[M mail.Mailable](match ...func(M, *mail.Email) bool) {
 	f.t.Errorf("mailtest: expected %s %s to be sent, but none was. Sent:\n%s", what, typeName[M](), describe(f.Emails()))
 }
 
-// AssertSentTimes fails the test unless exactly count mailables of type M
-// were sent.
+// AssertSentTimes fails the test unless mailables of type M were sent exactly
+// count times.
 func (f *Fake) AssertSentTimes[M mail.Mailable](count int) {
 	f.t.Helper()
 	if sent := len(f.Sent[M]()); sent != count {
@@ -149,8 +155,7 @@ func (f *Fake) AssertSentTimes[M mail.Mailable](count int) {
 	}
 }
 
-// AssertNotSent fails the test when a mailable of type M was sent or
-// queued.
+// AssertNotSent fails the test if any mailable of type M was sent or queued.
 func (f *Fake) AssertNotSent[M mail.Mailable]() {
 	f.t.Helper()
 	if sent := len(f.Sent[M]()); sent > 0 {
@@ -161,8 +166,8 @@ func (f *Fake) AssertNotSent[M mail.Mailable]() {
 	}
 }
 
-// Queued returns the mailables of type M that were queued, and where each
-// went, in the order they were queued.
+// Queued returns all queued mailables of type M along with their rendered
+// emails and queue metadata, in the order they were queued.
 func (f *Fake) Queued[M mail.Mailable]() []QueuedEmail[M] {
 	var queued []QueuedEmail[M]
 	for _, email := range f.QueuedEmails() {
@@ -174,17 +179,19 @@ func (f *Fake) Queued[M mail.Mailable]() []QueuedEmail[M] {
 	return queued
 }
 
-// A QueuedEmail is a mailable of type M that was queued, the email
-// rendered from it, and where it went.
+// QueuedEmail pairs a queued mailable of type M with its rendered email and
+// queue metadata.
 type QueuedEmail[M mail.Mailable] struct {
+	// Mailable is the original mailable value that produced QueuedEmail.
 	Mailable M
 	mail.QueuedEmail
 }
 
-// AssertQueued fails the test unless a mailable of type M was queued. With
-// a match function, one of them must also match:
+// AssertQueued fails the test unless a mailable of type M was queued. When a
+// match function is provided, at least one queued mailable of type M must
+// satisfy it:
 //
-//	fake.AssertQueued(func(m mails.OrderShipped, email mail.QueuedEmail) bool {
+//	sent.AssertQueued(func(m mails.OrderShipped, email mail.QueuedEmail) bool {
 //		return email.HasTo("taylor@laravel.com") && email.Queue == "mail"
 //	})
 func (f *Fake) AssertQueued[M mail.Mailable](match ...func(M, mail.QueuedEmail) bool) {
@@ -202,8 +209,8 @@ func (f *Fake) AssertQueued[M mail.Mailable](match ...func(M, mail.QueuedEmail) 
 	f.t.Errorf("mailtest: expected %s %s to be queued, but none was. Queued:\n%s", what, typeName[M](), describeQueued(f.QueuedEmails()))
 }
 
-// AssertQueuedTimes fails the test unless exactly count mailables of type
-// M were queued.
+// AssertQueuedTimes fails the test unless mailables of type M were queued
+// exactly count times.
 func (f *Fake) AssertQueuedTimes[M mail.Mailable](count int) {
 	f.t.Helper()
 	if queued := len(f.Queued[M]()); queued != count {

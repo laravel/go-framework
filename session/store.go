@@ -13,56 +13,61 @@ import (
 	"go.laravel.com/internal/scope"
 )
 
-// A Store keeps session payloads between requests. The framework has stores
-// for files, memory, and a database table, the redis package has one for
-// Redis, and cookie sessions live in the cookie itself.
+// Store persists encoded session payloads between requests. Built-in stores
+// include [MemoryStore], [FileStore], and [DatabaseStore]; package redis
+// provides a Redis store, and cookie sessions store payloads directly in the
+// browser cookie.
 //
-// Read returns nil when the store has no session with that ID, or when the
-// session has expired.
+// Read returns nil, nil when no session exists for id or when the session has
+// expired.
 //
-// Write stores a payload. When write.Existing is true, Read found the
-// session at the start of the request, and another request may have
-// destroyed it since, such as by signing out. Write must then store the
-// payload only if the session is still stored, so that a destroyed session
-// stays destroyed. Otherwise Write creates the session, or replaces an
-// expired copy.
+// Write stores payload under id. When write.Existing is true, Read found the
+// session at the start of the request, and a concurrent request (such as a
+// sign-out) may have destroyed it in the meantime. In that case, Write must
+// update the payload only if the session still exists so a destroyed session
+// is not resurrected. When write.Existing is false, Write creates the session
+// or replaces an expired entry.
 //
-// Destroy removes a session. A missing session isn't an error.
+// Destroy deletes the session for id. Destroying a missing session returns
+// nil.
 type Store interface {
 	Read(ctx context.Context, id string) ([]byte, error)
 	Write(ctx context.Context, id string, payload []byte, write Write) error
 	Destroy(ctx context.Context, id string) error
 }
 
-// Write describes the request that saves a session, for [Store.Write].
+// Write carries request metadata passed to [Store.Write] when saving a
+// session.
 type Write struct {
-	// Existing reports whether the store had the session when the request
-	// started. It's false for a new session and for a regenerated ID.
+	// Existing reports whether the store held the session at the start of the
+	// request. It is false for new sessions and after [Session.Regenerate].
 	Existing bool
-	// IP is the client's IP address, as the trusted proxies report it.
+	// IP is the client's IP address as resolved by trusted proxies.
 	IP string
-	// UserAgent is the request's User-Agent header, up to its first 500
+	// UserAgent is the request's User-Agent header, truncated to 500
 	// characters.
 	UserAgent string
-	// UserID is the logged-in user's ID, as the session holds it at
-	// [UserIDKey], or "" for a guest.
+	// UserID is the signed-in user's ID stored at [UserIDKey], or "" for a
+	// guest.
 	UserID string
 }
 
-// UserSessions is a [Store] that knows each session's user, so it can end a
-// user's other sessions when they change their password.
+// UserSessions is an optional interface for a [Store] that indexes sessions by
+// user ID so it can terminate a user's other sessions, such as after a
+// password change.
 type UserSessions interface {
 	DestroyOthers(ctx context.Context, userID, except string) error
 }
 
-// A GarbageCollector is a [Store] that must be asked to remove its expired
-// sessions. StartSession asks on about one request in fifty.
+// GarbageCollector is an optional interface for a [Store] that requires
+// periodic cleanup of expired sessions. [go.laravel.com/middleware.StartSession]
+// invokes CollectGarbage on roughly one in fifty requests.
 type GarbageCollector interface {
 	CollectGarbage(ctx context.Context) error
 }
 
-// MemoryStore keeps sessions in memory. They are lost when the process exits,
-// which suits tests.
+// MemoryStore keeps sessions in process memory. Sessions are lost when the
+// process exits, making MemoryStore suitable for tests and local development.
 type MemoryStore struct {
 	lifetime time.Duration
 
@@ -75,12 +80,14 @@ type memorySession struct {
 	written time.Time
 }
 
-// NewMemoryStore returns a store whose sessions expire once they are idle
-// for lifetime.
+// NewMemoryStore returns a [MemoryStore] whose sessions expire after being
+// idle for lifetime.
 func NewMemoryStore(lifetime time.Duration) *MemoryStore {
 	return &MemoryStore{lifetime: lifetime, sessions: map[string]memorySession{}}
 }
 
+// Read returns the payload stored under id, or nil, nil if the session is
+// missing or expired.
 func (m *MemoryStore) Read(ctx context.Context, id string) ([]byte, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -93,6 +100,8 @@ func (m *MemoryStore) Read(ctx context.Context, id string) ([]byte, error) {
 	return session.payload, nil
 }
 
+// Write stores payload under id. If write.Existing is true and the session was
+// already destroyed, Write does nothing and returns nil.
 func (m *MemoryStore) Write(ctx context.Context, id string, payload []byte, write Write) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -105,6 +114,7 @@ func (m *MemoryStore) Write(ctx context.Context, id string, payload []byte, writ
 	return nil
 }
 
+// Destroy removes the session stored under id.
 func (m *MemoryStore) Destroy(_ context.Context, id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -114,6 +124,8 @@ func (m *MemoryStore) Destroy(_ context.Context, id string) error {
 	return nil
 }
 
+// CollectGarbage removes all sessions that have been idle longer than the
+// store's lifetime.
 func (m *MemoryStore) CollectGarbage(ctx context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -127,9 +139,8 @@ func (m *MemoryStore) CollectGarbage(ctx context.Context) error {
 	return nil
 }
 
-// FileStore keeps each session in a file named after its ID. It keeps a
-// destroyed session destroyed against the writes of its own process, so
-// give each process its own directory.
+// FileStore stores each session in a file named after its session ID. Locking
+// is process-local, so each server process should use its own directory.
 type FileStore struct {
 	dir      string
 	lifetime time.Duration
@@ -139,12 +150,15 @@ type FileStore struct {
 	mu sync.Mutex
 }
 
-// NewFileStore returns a store that keeps sessions in dir, which it creates
-// on the first write. Sessions expire once they are idle for lifetime.
+// NewFileStore returns a [FileStore] that writes session files in dir,
+// creating dir on the first write. Sessions expire after being idle for
+// lifetime.
 func NewFileStore(dir string, lifetime time.Duration) *FileStore {
 	return &FileStore{dir: dir, lifetime: lifetime}
 }
 
+// Read returns the payload stored in the file for id, or nil, nil if id is
+// invalid, the file does not exist, or the session has expired.
 func (f *FileStore) Read(ctx context.Context, id string) ([]byte, error) {
 	path, err := f.path(id)
 	if err != nil {
@@ -173,6 +187,9 @@ func (f *FileStore) Read(ctx context.Context, id string) ([]byte, error) {
 	return io.ReadAll(file)
 }
 
+// Write atomically writes payload to the session file for id. It returns an
+// error if id is invalid or the filesystem write fails. If write.Existing is
+// true and the file has been removed, Write leaves it deleted and returns nil.
 func (f *FileStore) Write(_ context.Context, id string, payload []byte, write Write) error {
 	path, err := f.path(id)
 	if err != nil {
@@ -207,6 +224,8 @@ func (f *FileStore) Write(_ context.Context, id string, payload []byte, write Wr
 	return os.Rename(temp.Name(), path)
 }
 
+// Destroy deletes the session file for id. Missing files and invalid IDs
+// return nil.
 func (f *FileStore) Destroy(_ context.Context, id string) error {
 	path, err := f.path(id)
 	if err != nil {
@@ -223,6 +242,8 @@ func (f *FileStore) Destroy(_ context.Context, id string) error {
 	return nil
 }
 
+// CollectGarbage deletes session files in the store's directory that have been
+// idle longer than the configured lifetime.
 func (f *FileStore) CollectGarbage(ctx context.Context) error {
 	entries, err := os.ReadDir(f.dir)
 	if errors.Is(err, fs.ErrNotExist) {

@@ -46,13 +46,14 @@ type page struct {
 	Flash               any  `json:"flash,omitempty"`
 }
 
-// Render returns the response for a page component, such as Users/Show,
-// which is resources/js/pages/Users/Show.tsx, with its props.
+// Render returns a response for the given Inertia page component, such as
+// "Users/Show" (resources/js/pages/Users/Show.tsx), with its props.
 //
-// A full visit receives the root view with the page in it, and an Inertia
-// visit receives the page as JSON. The props resolve right after the
-// handler returns, and a partial reload runs only the [Func] props it asks
-// for. A route without the [Middleware] makes the response a 500.
+// Full page visits receive the rendered root view containing the page payload,
+// and Inertia visits receive the page payload as JSON. Props resolve after the
+// handler returns, and partial reloads evaluate only the [Func] props the
+// client requested. Calling Render on a route without [Middleware] fails the
+// response with a 500 error.
 func Render(component string, props Props) *web.Response {
 	return web.HTML("").Then(func(r *web.Request, res *web.Response) error {
 		return render(r, res, component, props)
@@ -140,8 +141,8 @@ func (st *state) page(r *web.Request, component string, props Props) (*page, err
 	return p, nil
 }
 
-// A Root is what a root view renders around a page, as the data of
-// resources/views/app.html:
+// Root is the template data passed to the root view (resources/views/app.html)
+// on full page visits:
 //
 //	<!DOCTYPE html>
 //	<html lang="en">
@@ -154,26 +155,24 @@ func (st *state) page(r *web.Request, component string, props Props) (*page, err
 //		</body>
 //	</html>
 type Root struct {
-	// Component is the page component, such as Users/Show.
+	// Component is the page component name, such as "Users/Show".
 	Component string
-	// Props are the page's props, as the page receives them.
+	// Props holds the resolved props sent to the page component.
 	Props map[string]any
-	// URL is the page's URL, such as /users/1?tab=posts.
+	// URL is the current page URL, such as "/users/1?tab=posts".
 	URL string
-	// Version is the asset version.
+	// Version is the current asset version string.
 	Version string
-	// Head is the page's head metadata, such as its title and description,
-	// which handlers set with head.Merge. With server-side rendering, the
-	// tags it returned that the metadata doesn't hold follow.
+	// Head contains the server-rendered head tags from [head.Merge], followed by
+	// any additional tags returned by server-side rendering.
 	Head template.HTML
-	// Body is the element that Inertia's client renders the page in, with
-	// the page's data.
+	// Body contains the mount element and embedded page JSON payload, or the
+	// HTML returned by server-side rendering.
 	Body template.HTML
-	// SSR reports whether the SSR server rendered Body.
+	// SSR reports whether Body was produced by the server-side rendering server.
 	SSR bool
-	// Data is the data that the handler passed to [ViewData], for this
-	// response's root view only, such as {{.Data.theme}}. The page doesn't
-	// receive it.
+	// Data holds per-request values passed to [ViewData] for the root template
+	// only, such as {{.Data.theme}}. These values are not sent to the client page.
 	Data map[string]any
 }
 
@@ -232,9 +231,10 @@ func foreign(tags, rendered []string) []string {
 	return others
 }
 
-// Location returns a response that makes the browser load url in full,
-// for a page outside the application, such as a payment page. A request
-// that isn't an Inertia visit is redirected.
+// Location instructs the browser to perform a full page visit to url, which is
+// useful for external destinations such as a payment provider. For Inertia
+// visits it returns a 409 Conflict with an X-Inertia-Location header. For
+// standard requests it returns a 302 redirect.
 func Location(url string) *web.Response {
 	return web.HTML("").Then(func(r *web.Request, res *web.Response) error {
 		res.Body = nil
@@ -251,13 +251,13 @@ func Location(url string) *web.Response {
 	})
 }
 
-// Flash flashes data to the next page the visitor sees, in its flash field
-// rather than its props, such as a toast after a form saves. The data
-// lasts until a page shows it, even across another redirect, and it doesn't
-// come back when the visitor returns to the page through their history. It
-// needs the route to have a session.
+// Flash stores a one-time value under key in the next rendered page's flash
+// field rather than its props, such as a toast notification after saving a
+// form. Flash data survives redirects until a page renders it, and does not
+// reappear when the visitor navigates back through browser history.
 //
-// It panics when value can't encode as JSON.
+// Flash panics if value cannot be encoded as JSON or if the route does not
+// have session middleware.
 func Flash(r *web.Request, key string, value any) {
 	// The session keeps each value's JSON, so a number reaches the page
 	// exactly as it encoded, rather than as a float64.
@@ -276,53 +276,52 @@ func Flash(r *web.Request, key string, value any) {
 	s.Flash(flashKey, flashed)
 }
 
-// EncryptHistory encrypts the state of the page this request renders in
-// the browser's history. It panics on a route without the [Middleware].
+// EncryptHistory encrypts the state of the page rendered by r in browser
+// history. It panics if the route does not have [Middleware].
 func EncryptHistory(r *web.Request) {
 	mustFrom(r, "EncryptHistory").encrypt = true
 }
 
-// ViewData passes a value to the root view of the page this request
-// renders, as the root's Data, and not to the page itself, such as a
-// theme for the html element's class:
+// ViewData attaches a key-value pair to [Root.Data] for the root template of
+// the page rendered by r, such as a theme class on the <html> element:
 //
 //	inertia.ViewData(r, "theme", "dark")
 //
 //	return inertia.Render("Dashboard", inertia.Props{})
 //
-// An Inertia visit receives no root view, so it ignores the data. It
-// panics on a route without the [Middleware].
+// These values are not sent to the client page component and are ignored on
+// Inertia visits, which do not render the root template. ViewData panics if
+// the route does not have [Middleware].
 func ViewData(r *web.Request, key string, value any) {
 	mustFrom(r, "ViewData").viewData[key] = value
 }
 
-// WithoutSSR renders the page this request renders in the browser alone,
-// even when server-side rendering is on, such as for a page that reads
-// the browser's window as it renders. It panics on a route without the
-// [Middleware].
+// WithoutSSR disables server-side rendering for the page rendered by r even
+// when SSR is enabled globally, such as for a page that depends on browser
+// globals during render. It panics if the route does not have [Middleware].
 func WithoutSSR(r *web.Request) {
 	mustFrom(r, "WithoutSSR").noSSR = true
 }
 
-// PreserveBigIntegers sends the integers of the page this request renders
-// that JavaScript can't hold exactly as BigInt values, as the
-// [Middleware]'s PreserveBigIntegers does for every page. It panics on a
-// route without the Middleware.
+// PreserveBigIntegers enables BigInt encoding for integers outside
+// JavaScript's safe range on the page rendered by r, matching
+// [Middleware.PreserveBigIntegers] for a single response. It panics if the
+// route does not have [Middleware].
 func PreserveBigIntegers(r *web.Request) {
 	mustFrom(r, "PreserveBigIntegers").bigInts = true
 }
 
-// PreserveFragment makes the client carry the fragment of the URL the
-// visitor asked for, such as #install, over to the URL that this request
-// redirects to. A browser doesn't send the fragment, so only the client
-// knows it. It needs the route to have a session.
+// PreserveFragment tells the Inertia client to carry the original URL fragment
+// (such as #install) onto the redirect destination returned by r. Because
+// browsers do not send URL fragments to the server, the client applies it
+// after the redirect. It panics if the route does not have session middleware.
 func PreserveFragment(r *web.Request) {
 	r.Session().Flash(preserveFragmentKey, true)
 }
 
-// ClearHistory makes the next page the visitor sees discard the encrypted
-// history, such as after they log out. It needs the route to have a
-// session.
+// ClearHistory instructs the client to discard encrypted browser history on
+// the next rendered page, such as after a user signs out. It panics if the
+// route does not have session middleware.
 func ClearHistory(r *web.Request) {
 	r.Session().Flash(clearHistoryKey, true)
 }

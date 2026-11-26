@@ -5,20 +5,19 @@ import (
 	"time"
 )
 
-// Lease is how long a reservation lasts without being renewed. A job whose
-// worker stopped renewing it, because the worker was killed or its server
-// went down, is available to other workers once its reservation lapses.
+// Lease is how long a job reservation remains valid without renewal. If a
+// worker crashes or stops renewing its reservation, the job becomes available
+// to other workers after Lease elapses.
 const Lease = 60 * time.Second
 
-// Heartbeat is how often a worker renews the reservation of a job it's
-// running.
+// Heartbeat is how often a worker renews the reservation of a running job.
 const Heartbeat = 15 * time.Second
 
-// A Driver stores a connection's jobs and hands each one to one worker at a
-// time. The framework's drivers keep jobs in a database table
-// ([NewDatabaseDriver]), run them as they're dispatched (sync), or discard
-// them. A driver of your own implements these methods, and its connection
-// goes in laravel.Options.QueueConnections:
+// Driver stores queued jobs and leases each one to a single worker at a time.
+// The framework provides drivers for SQL databases ([NewDatabaseDriver]),
+// Redis, SQS, synchronous execution ([SyncDriver]), and discarding jobs
+// ([DiscardDriver]). Register a custom Driver in
+// laravel.Options.QueueConnections:
 //
 //	laravel.Options{
 //		QueueConnections: map[string]queue.Connection{
@@ -26,91 +25,95 @@ const Heartbeat = 15 * time.Second
 //		},
 //	}
 //
-// A driver stores payloads as they are. The worker decides what happens to
-// a job and asks the [Reserved] job to carry it out, so a driver handles no
-// retries, timeouts, or failed jobs. A reservation lasts [Lease], and the
-// worker renews it every [Heartbeat] while the job runs. A reservation that
-// lapses makes the job available again, and the next reservation is another
-// attempt.
+// A Driver stores opaque payloads without handling retries, timeouts, or
+// failed jobs. The worker makes those decisions and settles each job through
+// its [Reserved] handle. Reservations last for [Lease] and are renewed every
+// [Heartbeat] while a job runs. When a reservation expires, the job becomes
+// available again and the next reservation counts as a new attempt.
 //
-// A driver may also implement [BulkPusher] and [Sizer], and its reserved
-// jobs [Failer].
+// A Driver may optionally implement [BulkPusher] and [Sizer], and its
+// [Reserved] handles may implement [Failer].
 type Driver interface {
-	// Push adds a job to queue, available once delay has passed.
+	// Push stores payload on queue so it becomes available after delay.
 	Push(ctx context.Context, queue string, payload []byte, delay time.Duration) error
-	// Reserve reserves the next available job from the first of queues, in
-	// order, that has one. It returns nil when none of them has a job. It
-	// may wait for a job to arrive, as a long poll does, but returns when
-	// ctx ends.
+	// Reserve claims the next available job from the first queue in queues
+	// that has one. It returns nil with a nil error if no job is available.
+	// Implementations may long-poll for incoming jobs, but must return when
+	// ctx is canceled.
 	Reserve(ctx context.Context, queues []string) (Reserved, error)
-	// Clear deletes every job on queue, and returns how many there were.
+	// Clear deletes all jobs on queue and returns the number of jobs removed.
 	Clear(ctx context.Context, queue string) (int64, error)
 }
 
-// A BulkPusher is a [Driver] that stores many jobs in one round trip.
-// Without it, a bulk dispatch pushes each job in turn.
+// BulkPusher is an optional [Driver] interface for storing multiple immediate
+// jobs in a single round trip. Without it, [Queue.Bulk] pushes each job
+// individually.
 type BulkPusher interface {
-	// PushBulk adds the jobs to queue, available now, in order. The jobs
-	// before one that fails may be stored.
+	// PushBulk appends payloads to queue in order so they are immediately
+	// available. If an error occurs partway through, earlier payloads may
+	// already be stored.
 	PushBulk(ctx context.Context, queue string, payloads [][]byte) error
 }
 
-// A Sizer is a [Driver] that counts a queue's jobs, for [Queue.Sizes].
+// Sizer is an optional [Driver] interface that reports queue depth counts for
+// [Queue.Sizes].
 type Sizer interface {
+	// Sizes returns the current job counts for queue.
 	Sizes(ctx context.Context, queue string) (Sizes, error)
 }
 
-// Sizes counts a queue's jobs by state.
+// Sizes holds the number of jobs on a queue grouped by state.
 type Sizes struct {
-	// Pending counts the jobs a worker can take now, including jobs whose
-	// reservation lapsed.
+	// Pending is the number of jobs immediately available to workers,
+	// including jobs whose previous reservation expired.
 	Pending int64
-	// Delayed counts the jobs waiting out a delay, from their dispatch or a
-	// release.
+	// Delayed is the number of jobs waiting for a dispatch or release delay.
 	Delayed int64
-	// Reserved counts the jobs that workers are running.
+	// Reserved is the number of jobs currently claimed by workers.
 	Reserved int64
-	// OldestPending is when the next pending job was dispatched, or the zero
-	// time when the queue has none or the driver doesn't know.
+	// OldestPending is the dispatch time of the oldest pending job, or the
+	// zero [time.Time] if the queue has no pending jobs or the driver does not
+	// track timestamps.
 	OldestPending time.Time
 }
 
-// Total counts every job on the queue.
+// Total returns the total number of pending, delayed, and reserved jobs.
 func (s Sizes) Total() int64 {
 	return s.Pending + s.Delayed + s.Reserved
 }
 
-// A Reserved job is one reservation of a job, which a worker runs and then
-// settles. When the reservation lapsed and another worker took the job,
-// Renew, Delete, and Release report false, and the worker leaves the job
-// alone.
+// Reserved represents a worker's active reservation on a single queued job. If
+// the reservation expires and another worker claims the job, Renew, Delete,
+// and Release return false so the worker leaves the job untouched.
 type Reserved interface {
-	// Queue is the queue the job was reserved from.
+	// Queue returns the name of the queue from which the job was reserved.
 	Queue() string
-	// Payload is the job's payload, as it was pushed.
+	// Payload returns the raw job payload bytes as pushed.
 	Payload() []byte
-	// Attempts counts the times the job has been reserved, this one
-	// included, so it is the run's number, starting at 1. Releases,
-	// retries, and reservations that lapsed all count.
+	// Attempts returns how many times this job has been reserved, starting at
+	// 1 for the first run. Releases, retries, and expired reservations each
+	// increment the count.
 	Attempts() int
-	// Renew extends the reservation to [Lease] from now, and reports
-	// whether the job is still this worker's.
+	// Renew extends the reservation to [Lease] from now and reports whether
+	// this worker still owns the job.
 	Renew(ctx context.Context) (bool, error)
-	// Delete removes the job, and reports whether it was still this
-	// worker's.
+	// Delete removes the job from the queue and reports whether this worker
+	// still owned it.
 	Delete(ctx context.Context) (bool, error)
-	// Release puts the job back on its queue, available after delay, with
-	// its attempts, and reports whether it was still this worker's.
+	// Release returns the job to its queue to become available after delay,
+	// preserving its attempt count, and reports whether this worker still
+	// owned it.
 	Release(ctx context.Context, delay time.Duration) (bool, error)
 }
 
-// A Failer is a [Reserved] job whose backend keeps the jobs that fail for
-// good itself, such as Laravel Cloud's dashboard. The worker calls Fail in
-// place of Delete, and doesn't keep the job with the application's failed
-// jobs.
+// Failer is an optional interface for [Reserved] jobs whose backend records
+// permanently failed jobs itself, such as Laravel Cloud. When implemented, the
+// worker calls Fail instead of [Reserved.Delete] and skips recording the job
+// in the application's [FailedJobs] table.
 type Failer interface {
-	// Fail removes the job, which failed for good with err, keeps the
-	// failure, and reports whether the job was still this worker's.
+	// Fail removes the job from the active queue, records the permanent
+	// failure with err in the backend, and reports whether this worker still
+	// owned the job.
 	Fail(ctx context.Context, err error) (bool, error)
 }
 
@@ -126,10 +129,9 @@ func remove(ctx context.Context, job Reserved, err error) (held, kept bool, remo
 	return held, false, removeErr
 }
 
-// Unavailable returns a driver that fails each use with err, for a
-// connection that's configured but can't take jobs, such as one whose
-// driver's package the application doesn't install.
-// [Queue.CheckConnection] reports err.
+// Unavailable returns a [Driver] that fails every operation with err. Use it
+// for a configured connection whose backend cannot be initialized.
+// [Queue.CheckConnection] returns err for that connection.
 func Unavailable(err error) Driver {
 	return unavailableDriver{err}
 }

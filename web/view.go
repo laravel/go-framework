@@ -15,25 +15,25 @@ import (
 	"go.laravel.com/session"
 )
 
-// Views renders the application's views by name, such as posts.show for
+// Views renders HTML templates by dot-separated name, such as "posts.show" for
 // resources/views/posts/show.html.
 type Views interface {
-	// Has reports whether there's a view named name.
+	// Has reports whether a view named name exists.
 	Has(name string) bool
-	// Render renders the view named name with data. Given fragments, it
-	// renders only the view's {{define}} blocks of those names.
+	// Render writes the rendered view named name with data to w. When
+	// fragments are given, it renders only those {{define}} blocks.
 	Render(ctx context.Context, w io.Writer, name string, data any, fragments ...string) error
 }
 
-// View returns a response that renders the view named name, the file
-// resources/views/<name>.html, with data:
+// View returns an HTML [*Response] that renders the named view
+// (resources/views/<name>.html) with data:
 //
 //	return web.View("posts.create", tags)
 //
-// The view renders right after the handler returns, before the middleware
-// around the route sees the response, with the request's context, so
-// Laravel's view functions, such as csrfField and old, can read the request.
-// A view that fails to render makes the response a 500.
+// The view renders immediately after the handler returns, before outer route
+// middleware runs, with the request context attached so template helpers such
+// as csrfField and old can inspect the request. A rendering error turns the
+// response into a 500 Internal Server Error.
 func View(name string, data any) *Response {
 	res := HTML("")
 	res.view = &viewRender{name: name, data: data}
@@ -58,10 +58,10 @@ func View(name string, data any) *Response {
 	})
 }
 
-// Fragment makes a view response render only the view's {{define}} blocks
-// with the given names, such as the form a page swaps in place after a
-// failed submission. A name that the view doesn't define renders nothing.
-// Fragment does nothing to a response that isn't a view.
+// Fragment restricts a [View] response to render only the named {{define}}
+// blocks, such as a form fragment swapped in place after a failed submission.
+// Unknown block names render nothing. Fragment has no effect on non-view
+// responses.
 func (res *Response) Fragment(names ...string) *Response {
 	if res.view != nil {
 		res.view.fragments = append(res.view.fragments, names...)
@@ -70,9 +70,9 @@ func (res *Response) Fragment(names ...string) *Response {
 	return res
 }
 
-// WithErrors makes a view response show a form's validation errors in
-// place of the ones the session flashed, for a page that swaps the form in
-// place after a failed submission rather than redirecting back:
+// WithErrors attaches validation errors directly to a [View] response instead
+// of reading them from session flash data, useful when re-rendering a form
+// fragment in place rather than redirecting:
 //
 //	if err := r.Validate(&form); err != nil {
 //		invalid, ok := errors.AsType[*web.InputError](err)
@@ -83,8 +83,8 @@ func (res *Response) Fragment(names ...string) *Response {
 //			WithStatus(http.StatusUnprocessableEntity)
 //	}
 //
-// A view's error and errors read them for the form's bag. WithErrors does
-// nothing to a response that isn't a view.
+// Template error helpers read from invalid's bag. WithErrors has no effect on
+// non-view responses.
 func (res *Response) WithErrors(invalid *InputError) *Response {
 	if res.view != nil {
 		res.view.errors = invalid
@@ -121,15 +121,14 @@ func (v *renderedView) render(name string, data any) ([]byte, error) {
 	return html.Bytes(), err
 }
 
-// ErrNoView means the request rendered no view.
+// ErrNoView is returned by [Request.Rerender] when the request did not render
+// a view.
 var ErrNoView = errors.New("web: the request rendered no view")
 
-// Rerender renders the view named name with data the way the request's
-// view rendered: with the context the handler and its middleware gave the
-// request, and only the same fragments. It works after the response is
-// sent, so a test can render the view it expects and compare, as webtest's
-// AssertRenders does. It returns [ErrNoView] when the request rendered no
-// view.
+// Rerender renders name with data using the same request context, session
+// snapshot, and fragment list as the original view render. Tests use Rerender
+// after a response completes to compare rendered HTML against expectations. It
+// returns [ErrNoView] if the request did not render a view.
 func (r *Request) Rerender(name string, data any) ([]byte, error) {
 	if r.state.view == nil {
 		return nil, ErrNoView
@@ -145,9 +144,8 @@ func (r *Request) Rerender(name string, data any) ([]byte, error) {
 	return view.render(name, data)
 }
 
-// RenderedView returns the name of the view the request rendered and the
-// data the handler gave it, so a test can check them, as webtest's
-// AssertViewIs does. ok is false when the request rendered no view.
+// RenderedView returns the view name and template data passed to [View] during
+// this request. It returns ok == false if the request did not render a view.
 func (r *Request) RenderedView() (name string, data any, ok bool) {
 	if r.state.view == nil {
 		return "", nil, false
@@ -156,12 +154,12 @@ func (r *Request) RenderedView() (name string, data any, ok bool) {
 	return r.state.view.name, r.state.view.data, true
 }
 
-// A Partial is a view to render as a piece of a page, such as the data of
-// a server-sent [Event].
+// Partial identifies a view template and data to render as an HTML fragment,
+// such as the payload of a server-sent [Event].
 type Partial struct {
-	// View is the view's name, such as posts.row.
+	// View is the dot-separated view name, such as "posts.row".
 	View string
-	// Data is what the view renders.
+	// Data is the template data passed to View.
 	Data any
 }
 
@@ -182,12 +180,15 @@ func (r *Request) viewContext() context.Context {
 	return viewrequest.With(r.Context(), r)
 }
 
-// An ErrorPage is what an application's error view shows: the status, its
-// title, such as "Not Found", and the message for the visitor, which is
-// "Server Error" for a failure outside debug mode.
+// ErrorPage is the template data passed to custom error views (errors.<status>,
+// errors.4xx, or errors.5xx).
 type ErrorPage struct {
-	Status  int
-	Title   string
+	// Status is the HTTP status code, such as 404.
+	Status int
+	// Title is the status text, such as "Not Found".
+	Title string
+	// Message is the visitor-facing error message, or "Server Error" for 5xx
+	// responses outside debug mode.
 	Message string
 }
 

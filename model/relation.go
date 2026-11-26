@@ -611,29 +611,27 @@ func (s *schema) has(q *db.Query, path []string, exists bool, query constraint, 
 	})
 }
 
-// Has keeps the models that have at least one related model on the
-// relationship, such as the users who have written a post:
+// Has keeps models that have at least one related model on relation:
 //
 //	authors, err := model.Query[User]().Has("posts").Get(ctx)
 //
-// A dotted name, such as posts.comments, keeps the users with a post that
-// has a comment.
+// Use dot notation such as "posts.comments" to require a chain of related
+// models.
 func (b *Builder[T]) Has(relation string) *Builder[T] {
 	path, _ := b.schema.path(relation)
 
 	return b.with(b.schema.has(b.query, path, true, nil, nil))
 }
 
-// DoesntHave keeps the models that have no related model on the
-// relationship.
+// DoesntHave keeps models that have no related model on relation.
 func (b *Builder[T]) DoesntHave(relation string) *Builder[T] {
 	path, _ := b.schema.path(relation)
 
 	return b.with(b.schema.has(b.query, path, false, nil, nil))
 }
 
-// WhereHas keeps the models that have a related model that query's clauses
-// match, such as the users with a popular post:
+// WhereHas keeps models that have at least one related model matching query's
+// clauses:
 //
 //	popular, err := model.Query[User]().
 //		WhereHas("posts", func(q *model.Builder[Post]) *model.Builder[Post] {
@@ -641,11 +639,10 @@ func (b *Builder[T]) DoesntHave(relation string) *Builder[T] {
 //		}).
 //		Get(ctx)
 //
-// The function's builder must read the relationship's model. With a dotted
-// name, its clauses apply to the last relationship's models. Through a
-// morph_to relationship, it reads one of the models that implement the
-// relationship's interface, and keeps only the models that refer to one of
-// those.
+// R must match the relationship's model type (or for a dotted path, the final
+// segment's model type). For a morph_to relationship, set R to one of the
+// concrete models implementing the relationship interface; WhereHas keeps only
+// models pointing to a matching row of type R.
 func (b *Builder[T]) WhereHas[R any](relation string, query func(*Builder[R]) *Builder[R]) *Builder[T] {
 	path, _ := b.schema.path(relation)
 	checkRelated[R](b.schema, relation, "WhereHas")
@@ -653,17 +650,14 @@ func (b *Builder[T]) WhereHas[R any](relation string, query func(*Builder[R]) *B
 	return b.with(b.schema.has(b.query, path, true, constrain(query), reflect.TypeFor[R]()))
 }
 
-// WhereDoesntHave keeps the models that have no related model that query's
-// clauses match, which includes the models with no related models at all,
-// such as the users without a popular post:
+// WhereDoesntHave keeps models that have no related model matching query's
+// clauses, including models with no related models at all:
 //
 //	unrecognized, err := model.Query[User]().
 //		WhereDoesntHave("posts", func(q *model.Builder[Post]) *model.Builder[Post] {
 //			return q.Where("votes", ">", 100)
 //		}).
 //		Get(ctx)
-//
-// It takes what [Builder.WhereHas] takes.
 func (b *Builder[T]) WhereDoesntHave[R any](relation string, query func(*Builder[R]) *Builder[R]) *Builder[T] {
 	path, _ := b.schema.path(relation)
 	checkRelated[R](b.schema, relation, "WhereDoesntHave")
@@ -671,23 +665,23 @@ func (b *Builder[T]) WhereDoesntHave[R any](relation string, query func(*Builder
 	return b.with(b.schema.has(b.query, path, false, constrain(query), reflect.TypeFor[R]()))
 }
 
-// HasCount keeps the models whose number of related models compares with
-// count by operator, which is =, <>, <, <=, >, or >=, such as the users
-// who have written three posts or more:
+// HasCount keeps models whose related row count on relation satisfies operator
+// (=, <>, !=, <, <=, >, or >=) against count:
 //
 //	prolific, err := model.Query[User]().HasCount("posts", ">=", 3).Get(ctx)
 //
-// A dotted name, such as posts.comments, counts the last relationship's
-// models, and keeps the users with a post whose comments it counts.
+// For a dotted path such as "posts.comments", HasCount keeps models that have
+// at least one intermediate record whose final relationship count satisfies
+// the condition. HasCount panics if operator is invalid or relation is
+// morph_to.
 func (b *Builder[T]) HasCount(relation, operator string, count int) *Builder[T] {
 	path, _ := b.schema.path(relation)
 
 	return b.with(b.schema.hasCount(b.query, path, checkCount(operator), count, nil))
 }
 
-// WhereHasCount keeps the models whose number of related models that
-// query's clauses match compares with count, as [Builder.HasCount] does,
-// such as the users with three popular posts or more:
+// WhereHasCount keeps models whose count of related rows matching query
+// satisfies operator against count, as described by [Builder.HasCount]:
 //
 //	popular, err := model.Query[User]().
 //		WhereHasCount("posts", ">=", 3, func(q *model.Builder[Post]) *model.Builder[Post] {
@@ -755,14 +749,15 @@ func (s *schema) hasCount(q *db.Query, path []string, operator string, count int
 	})
 }
 
-// OrderByCount sorts the models by how many related models each has on the
-// relationship, fewest first. A model without related models counts 0.
+// OrderByCount sorts models by their related row count on relation in
+// ascending order (fewest first), treating models with no related rows as 0.
+// OrderByCount panics if relation is a morph_to relationship.
 func (b *Builder[T]) OrderByCount(relation string) *Builder[T] {
 	return b.orderByCount(relation, "asc")
 }
 
-// OrderByCountDesc sorts the models by how many related models each has,
-// most first, such as the ten users who have written the most posts:
+// OrderByCountDesc sorts models by their related row count on relation in
+// descending order (most first), treating models with no related rows as 0:
 //
 //	busiest, err := model.Query[User]().OrderByCountDesc("posts").Limit(10).Get(ctx)
 func (b *Builder[T]) OrderByCountDesc(relation string) *Builder[T] {
@@ -810,22 +805,20 @@ func compareCount(n int, operator string, count int) bool {
 	return n >= count
 }
 
-// Related starts a query of one model's related models, such as a post's
-// comments:
+// Related returns a [Builder] scoped to m's related models of type R on
+// relation:
 //
 //	comments, err := model.Related[Comment](&post, "comments").Latest("id").Get(ctx)
 //
-// R is the relationship's model. The query has every clause and read of a
-// [Builder], and keeps only this model's related models. Its conditions
-// come after that one, joined with and, so put conditions joined with or
-// in a WhereGroup:
+// Any additional clauses chain onto the relationship filter with AND, so wrap
+// OR conditions in [Builder.WhereGroup]:
 //
 //	model.Related[Comment](&post, "comments").WhereGroup(func(q *model.Builder[Comment]) *model.Builder[Comment] {
 //		return q.Where("approved", "=", true).OrWhere("user_id", "=", user.ID)
 //	})
 //
-// A morph_to relationship reads a model of a different type for each row,
-// so it panics: load it with [Load], or read it with [FindMorph].
+// Related panics if relation is a morph_to relationship (use [Load] or
+// [FindMorph] instead) or does not hold type R.
 func Related[R, T any](m *T, relation string) *Builder[R] {
 	s := schemaOf[T]()
 	r := s.relation(relation)

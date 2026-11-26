@@ -8,16 +8,17 @@ import (
 	"time"
 )
 
-// Broadcasting holds the settings of broadcasting, which publishes events
-// to browsers over WebSockets.
+// Broadcasting holds the settings for publishing events to browsers over
+// WebSockets.
 type Broadcasting struct {
-	// Connection names the connection that broadcasts publish through, from
-	// BROADCAST_CONNECTION: reverb, log, discard, or another of
-	// Connections. Without it, broadcasts are discarded.
+	// Connection names the default broadcast connection in
+	// [Broadcasting.Connections], read from BROADCAST_CONNECTION. Built-in
+	// connections are reverb, log, and discard. When unset, Laravel discards
+	// broadcasts.
 	Connection string
-	// Connections are the connections, by name. FromEnv defines reverb, from
-	// the REVERB_ variables, log, and discard. Add one to publish through a
-	// second server:
+	// Connections maps broadcast connection names to their settings. [FromEnv]
+	// defines reverb (from REVERB_* variables), log, and discard. Add an entry
+	// to publish through another server:
 	//
 	//	cfg.Broadcasting.Connections["pusher"] = config.BroadcastConnection{
 	//		Driver: "reverb",
@@ -27,33 +28,33 @@ type Broadcasting struct {
 	//		URL:    "https://api-mt1.pusher.com",
 	//	}
 	Connections map[string]BroadcastConnection
-	// QueueConnection names the queue connection that queued broadcasts
-	// go to, from BROADCAST_QUEUE_CONNECTION. Empty means the default
+	// QueueConnection names the queue connection for queued broadcasts, read
+	// from BROADCAST_QUEUE_CONNECTION. When empty, Laravel uses the default
 	// queue connection.
 	QueueConnection string
-	// Queue names the queue that queued broadcasts join, from
-	// BROADCAST_QUEUE. Empty means the queue connection's default queue.
+	// Queue names the queue for queued broadcasts, read from BROADCAST_QUEUE.
+	// When empty, Laravel uses the queue connection's default queue.
 	Queue string
 }
 
-// BroadcastConnection holds the settings of one broadcast connection.
+// BroadcastConnection holds the settings for a single broadcast connection.
 type BroadcastConnection struct {
-	// Driver is how the connection publishes: reverb, to a server that
-	// speaks the Pusher HTTP API; log, to the application's log; or
-	// discard, nowhere.
+	// Driver selects how the connection publishes events: reverb sends to a
+	// server speaking the Pusher HTTP API, log writes to the application log,
+	// and discard drops broadcasts.
 	Driver string
-	// AppID is the reverb driver's application ID, from REVERB_APP_ID.
+	// AppID is the Reverb application ID, read from REVERB_APP_ID.
 	AppID string
-	// Key is the reverb driver's application key, from REVERB_APP_KEY.
+	// Key is the Reverb application key, read from REVERB_APP_KEY.
 	Key string
-	// Secret is the reverb driver's application secret, from
-	// REVERB_APP_SECRET. Keep it on the server.
+	// Secret is the Reverb application secret, read from REVERB_APP_SECRET.
+	// Keep this value on the server.
 	Secret string
-	// URL is the reverb driver's server, such as http://localhost:8080,
-	// from REVERB_SCHEME, REVERB_HOST, and REVERB_PORT.
+	// URL is the Reverb server URL, such as http://localhost:8080, built from
+	// REVERB_SCHEME, REVERB_HOST, and REVERB_PORT.
 	URL string
-	// Timeout is how long each request to the server may take. Zero means
-	// ten seconds.
+	// Timeout limits how long each HTTP request to the broadcast server may
+	// take. Zero defaults to ten seconds.
 	Timeout time.Duration
 }
 

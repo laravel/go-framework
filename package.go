@@ -28,29 +28,30 @@ import (
 	"go.laravel.com/workflow"
 )
 
-// A Package adds routes, middleware, assets, migrations, and commands to
-// the applications that install it. Its views are html/template files that
-// it embeds and adds with [Registrar.Views]. An application installs a package by listing it in
-// [Options.Packages]:
+// Package extends a Laravel application with routes, middleware, assets,
+// views, migrations, commands, and other components. Install packages by
+// listing them in [Options.Packages]:
 //
 //	laravel.Options{
 //		Packages: []laravel.Package{inspire.New()},
 //	}
 type Package interface {
-	// Register adds the package to the application. The application's
-	// configuration is final, so Register may read it, and the package's
-	// own settings from [Registrar.Env], to decide what to add. An error
-	// stops the application from starting.
+	// Register registers the package's components on app. The application's
+	// [config.Config] is final by the time Register runs, so you can read it
+	// from [Registrar.Config] and read package-specific variables from
+	// [Registrar.Env]. Returning an error prevents [New] from starting the
+	// application.
 	//
-	// Register may run more than once for one package value, such as when
-	// a test finds the application's migrations before it builds the
-	// application, so it should set the package up the same way each time.
+	// Laravel may call Register more than once on the same Package value (for
+	// example, when [Migrations] collects migrations before [New] builds the
+	// application), so Register must produce the same registrations each time.
 	Register(app *Registrar) error
 }
 
-// A Registrar is what a [Package] adds itself to. Each method matches a
-// field of [Options], and the application's own options apply after every
-// package, so the application has the last word.
+// Registrar collects the routes, middleware, views, migrations, commands, and
+// services that a [Package] registers during [Package.Register]. Each method
+// corresponds to a field on [Options], and the application's own options apply
+// after all packages so the application always takes precedence.
 type Registrar struct {
 	env *config.Env
 	cfg *config.Config
@@ -91,79 +92,79 @@ type Registrar struct {
 	problems []error
 }
 
-// Env returns the environment that the package reads its own settings
-// from: the process's and the .env file's variables, or those the
-// application set in [Options.Env]. A variable set to a value that doesn't
-// parse stops the application from starting, alongside Laravel's own.
+// Env returns the [config.Env] that the package reads its own settings from,
+// combining the process environment and .env file (or [Options.Env] when set).
+// Any invalid variable read from Env causes [New] to return an error.
 func (r *Registrar) Env() *config.Env {
 	return r.env
 }
 
-// Config returns the application's configuration.
+// Config returns the application's final [config.Config].
 func (r *Registrar) Config() *config.Config {
 	return r.cfg
 }
 
-// Web registers routes that browsers visit, alongside [Routes.Web]. They
-// run the web middleware.
+// Web registers browser routes alongside [Routes.Web], running with the web
+// middleware stack.
 func (r *Registrar) Web(routes func(route *routing.Router, cfg *config.Config)) {
 	r.web = append(r.web, routes)
 }
 
-// API registers stateless routes under /api, alongside [Routes.API]. They
-// run the API middleware.
+// API registers stateless routes under [Routes.APIPrefix] alongside
+// [Routes.API], running with the API middleware stack.
 func (r *Registrar) API(routes func(route *routing.Router, cfg *config.Config)) {
 	r.api = append(r.api, routes)
 }
 
-// Middleware changes the middleware the application runs, before
-// [Options.Middleware] does, so the application may remove what a package
-// adds.
+// Middleware customizes the application's [Middleware] stacks before
+// [Options.Middleware] runs, allowing the application to adjust or remove
+// middleware a package adds.
 func (r *Registrar) Middleware(change func(m *Middleware)) {
 	r.middleware = append(r.middleware, change)
 }
 
-// Migrations adds migrations that the migrate commands run with the
-// application's, in name order.
+// Migrations registers database migrations that the migrate commands run
+// alongside [Options.Migrations] in name order.
 func (r *Registrar) Migrations(migrations ...db.Migration) {
 	r.migrations = append(r.migrations, migrations...)
 }
 
-// Seeders adds seeders, which db:seed runs in order before the
-// application's own. An application seeder of the same name replaces the
-// package's.
+// Seeders registers database seeders that db:seed runs in order before
+// [Options.Seeders]. An application seeder with the same name replaces the
+// package's seeder.
 func (r *Registrar) Seeders(seeders ...Seeder) {
 	r.seeders = append(r.seeders, seeders...)
 }
 
-// Channels authorizes subscriptions to the package's private and presence
-// channels, alongside [Routes.Channels]. Its patterns match before the
-// application's, so give them a prefix of the package's own, such as
-// billing.invoices.{invoice}. Leave [routing.Channels.Via] to the
-// application, since it picks the connection for every channel.
+// Channels registers authorization callbacks for the package's private and
+// presence broadcast channels alongside [Routes.Channels]. Package patterns
+// match before the application's, so prefix them with your package name, such
+// as billing.invoices.{invoice}. Leave [routing.Channels.Via] to the
+// application, since it selects the broadcast connection for all channels.
 func (r *Registrar) Channels(channels func(channel *routing.Channels)) {
 	r.channels = append(r.channels, channels)
 }
 
-// Features adds the package's feature flags, alongside [Options.Features],
-// so feature:purge --except-defined keeps their values.
+// Features registers the package's feature flag definitions alongside
+// [Options.Features] so feature:purge --except-defined preserves them.
 func (r *Registrar) Features(flags ...feature.Definition) {
 	r.features = append(r.features, flags...)
 }
 
-// Assets serves the package's files, such as its stylesheets and scripts,
-// at /vendor/<namespace>/. Views link to them with view.VendorAsset, as
-// in view.VendorAsset(ctx, "inspire", "inspire.css"). An application
-// overrides one with its own file in public/vendor/inspire.
+// Assets mounts static files from files (such as stylesheets and scripts) at
+// /vendor/<namespace>/. Views reference them with view.VendorAsset (for
+// example, view.VendorAsset(ctx, "inspire", "inspire.css")), and an
+// application can override any file by placing its own copy in
+// public/vendor/<namespace>/.
 func (r *Registrar) Assets(namespace string, files fs.FS) {
 	r.namespace("assets", r.assets, namespace, files)
 }
 
-// Views adds the package's views, the html/template files of files, such
-// as an embed.FS, named with the namespace first: the package's
-// quote.html renders as web.View("inspire::quote", data). An application
-// replaces one with its own file in resources/views/vendor/inspire, such
-// as quote.html.
+// Views registers html/template files from files (such as an embed.FS) under
+// namespace. Templates render with the namespace prefix, such as
+// web.View("inspire::quote", data), and an application can override any view
+// in resources/views/vendor/<namespace>/. Using a reserved Laravel namespace
+// causes [New] to return an error.
 func (r *Registrar) Views(namespace string, files fs.FS) {
 	if _, laravel := views.Namespaces()[namespace]; laravel {
 		r.problems = append(r.problems, fmt.Errorf("the views namespace %s is Laravel's: give the package's views a namespace of its own", namespace))
@@ -172,21 +173,22 @@ func (r *Registrar) Views(namespace string, files fs.FS) {
 	r.namespace("views", r.views, namespace, files)
 }
 
-// Commands adds commands that the application runs by name, as it runs
-// its own. An application command of the same name replaces the package's.
+// Commands registers CLI [Command] implementations alongside
+// [Options.Commands]. An application command with the same name replaces the
+// package's command.
 func (r *Registrar) Commands(commands ...Command) {
 	r.commands = append(r.commands, commands...)
 }
 
-// Listeners adds event listeners, which run before the application's own
-// listeners of the same events.
+// Listeners registers event [Listener] values that run before the
+// application's own listeners in [Options.Listeners] for the same events.
 func (r *Registrar) Listeners(listeners ...Listener) {
 	r.listeners = append(r.listeners, listeners...)
 }
 
-// Mailer adds a mailer that sends through transport, such as one for
-// another provider. MAIL_MAILER may then name it. A mailer of the
-// application's own, in [Options.Mailers], replaces one with the same name.
+// Mailer registers a named [mail.Transport] that MAIL_MAILER can select. A
+// mailer with the same name in [Options.Mailers] replaces the package's
+// mailer.
 func (r *Registrar) Mailer(name string, transport mail.Transport) {
 	if r.mailers == nil {
 		r.mailers = map[string]mail.Transport{}
@@ -194,16 +196,15 @@ func (r *Registrar) Mailer(name string, transport mail.Transport) {
 	r.mailers[name] = transport
 }
 
-// Jobs adds the package's job and callback types, alongside
+// Jobs registers the package's queued job and callback types alongside
 // [Options.Jobs].
 func (r *Registrar) Jobs(jobs ...any) {
 	r.jobs = append(r.jobs, jobs...)
 }
 
-// Services registers the package's own services, such as the value its
-// constructor returns, so that its jobs, and the application's code, reach
-// them with [ServicesOf]. A package registers one value, of a type of its
-// own:
+// Services registers the package's services value so the package's jobs,
+// handlers, and application code can retrieve it with [ServicesOf]. Register a
+// single value of a package-owned type:
 //
 //	func (q *Quotes) Register(app *laravel.Registrar) error {
 //		app.Services(q)
@@ -212,13 +213,13 @@ func (r *Registrar) Jobs(jobs ...any) {
 //		return nil
 //	}
 //
-//	// From returns the Quotes that ctx's application installed.
+//	// From returns the Quotes installed on ctx's application.
 //	func From(ctx context.Context) *Quotes {
 //		return laravel.ServicesOf[*Quotes](ctx)
 //	}
 //
-// The application fails to start when two packages register services of
-// the same type.
+// Passing nil or registering two services of the same type causes [New] to
+// return an error.
 func (r *Registrar) Services(services any) {
 	if services == nil {
 		r.problems = append(r.problems, errors.New("Services is given nil: give it the package's own value, such as the one its constructor returns"))
@@ -227,40 +228,37 @@ func (r *Registrar) Services(services any) {
 	r.services = append(r.services, services)
 }
 
-// QueueConnection adds a queue connection, such as one with the package's
-// own driver. A connection in [Options.QueueConnections] of the same name
-// replaces it.
+// QueueConnection registers a named [queue.Connection] backed by the package's
+// queue driver. A connection with the same name in [Options.QueueConnections]
+// replaces the package's connection.
 func (r *Registrar) QueueConnection(name string, connection queue.Connection) {
 	r.queueConnections[name] = connection
 }
 
-// NotificationChannels adds notification channels, such as one for
-// Discord, alongside [Options.NotificationChannels]. See
+// NotificationChannels registers custom notification channels, such as
+// Discord, alongside [Options.NotificationChannels]. Build channels with
 // [notification.NewChannel].
 func (r *Registrar) NotificationChannels(channels ...notification.Channel) {
 	r.notificationChannels = append(r.notificationChannels, channels...)
 }
 
-// SlackActions adds a value of each [slack.Action] type that the
-// package's Slack buttons and menus run, alongside
-// [Options.SlackActions], so a click on one of them finds its type. Give
-// each an ActionName that starts with the package's name, such as
-// billing.refund, since two action types with one name stop the
-// application from starting.
+// SlackActions registers a zero value of each [slack.Action] type handled by
+// the package's Slack buttons and menus alongside [Options.SlackActions].
+// Prefix each ActionName with your package name (such as billing.refund),
+// because duplicate action names cause [New] to return an error.
 func (r *Registrar) SlackActions(actions ...slack.Action) {
 	r.slackActions = append(r.slackActions, actions...)
 }
 
-// Ticks adds ticks that run inside each server process, alongside
-// [Options.Ticks]. Start their names with the package's name, such as
-// flags:refresh, since two ticks with one name stop the application from
-// starting.
+// Ticks registers periodic [Tick] tasks that run inside each server process
+// alongside [Options.Ticks]. Prefix each tick name with your package name
+// (such as flags:refresh), because duplicate tick names cause [New] to return
+// an error.
 func (r *Registrar) Ticks(ticks ...Tick) {
 	r.ticks = append(r.ticks, ticks...)
 }
 
-// Schedule defines tasks that the scheduler runs, before the application's
-// own [Options.Schedule]:
+// Schedule registers scheduled tasks that run before [Options.Schedule]:
 //
 //	app.Schedule(func(ctx context.Context, s *schedule.Schedule) {
 //		s.Command("reports:generate").DailyAt("06:00")
@@ -269,23 +267,24 @@ func (r *Registrar) Schedule(define func(ctx context.Context, s *schedule.Schedu
 	r.schedules = append(r.schedules, define)
 }
 
-// CacheStore adds a cache store called name, such as one for another
-// service. CACHE_STORE, or CACHE_FAILOVER_STORES, may then name it. The
-// names of Laravel's stores, such as redis, are taken.
+// CacheStore registers a named [cache.Store] that CACHE_STORE or
+// CACHE_FAILOVER_STORES can select. Built-in store names (memory, database,
+// redis, failover, and discard) are reserved and cause [New] to return an
+// error.
 func (r *Registrar) CacheStore(name string, store cache.Store) {
 	r.cacheStores = addStore(r, "cache", r.cacheStores, name, store, "memory", "database", "redis", "failover", "discard")
 }
 
-// SessionStore adds a session store called name, such as one for another
-// service. SESSION_DRIVER may then name it. The names of Laravel's
-// drivers, such as redis, are taken.
+// SessionStore registers a named [session.Store] that SESSION_DRIVER can
+// select. Built-in driver names (cookie, database, file, memory, and redis)
+// are reserved and cause [New] to return an error.
 func (r *Registrar) SessionStore(name string, store session.Store) {
 	r.sessionStores = addStore(r, "session", r.sessionStores, name, store, "cookie", "database", "file", "memory", "redis")
 }
 
-// FeatureStore adds a store for feature values called name, such as one
-// for another service. FEATURE_STORE may then name it. The names of
-// Laravel's stores, database and memory, are taken.
+// FeatureStore registers a named [feature.Store] that FEATURE_STORE can
+// select. Built-in store names (database and memory) are reserved and cause
+// [New] to return an error.
 func (r *Registrar) FeatureStore(name string, store feature.Store) {
 	r.featureStores = addStore(r, "feature", r.featureStores, name, store, "database", "memory")
 }
@@ -323,36 +322,36 @@ func storeNames[S any](laravel []string, packages map[string]S) string {
 	return strings.Join(names[:len(names)-1], ", ") + ", or " + names[len(names)-1]
 }
 
-// LogHandler sends the application's log records through a handler of the
-// package's own, such as one that sends errors to a tracker. wrap receives
-// the application's handler, and returns the handler that receives every
-// record first, which passes each on to next:
+// LogHandler wraps the application's [slog.Handler] so the package can inspect
+// or forward log records, such as sending errors to an external tracker. The
+// wrap function receives the current handler and returns the outer handler
+// that delegates to next:
 //
 //	app.LogHandler(func(next slog.Handler) slog.Handler {
 //		return slog.NewMultiHandler(next, tracker.Handler(slog.LevelError))
 //	})
 //
-// The handler receives each record with the context it was logged with,
-// so web.RequestID(ctx) returns the request's ID. Handlers of later
-// packages receive the records first.
+// Handlers receive the context passed to each log call, so [web.RequestID]
+// returns the active request ID. Packages registered later wrap earlier ones,
+// and [Options.LogHandler] wraps all packages.
 func (r *Registrar) LogHandler(wrap func(next slog.Handler) slog.Handler) {
 	r.logHandlers = append(r.logHandlers, wrap)
 }
 
-// Errors customizes how the application reports and renders errors, as
-// [Options.Errors] does, such as to keep a card number out of old input or
-// to render a declined card as JSON:
+// Errors customizes error reporting and rendering alongside [Options.Errors],
+// for example to keep sensitive fields out of old input or render a custom
+// error response:
 //
 //	app.Errors(web.Errors{
 //		Ignore:    func(err error) bool { return errors.Is(err, ErrCardDeclined) },
 //		DontFlash: []string{"card.number", "card.cvc"},
 //	})
 //
-// The application's own Errors apply after every package's: its Render
-// runs first, and a nil response falls back to each package's Render in
-// turn, while its Respond sees the response that the packages' Respond
-// returned. Every Report runs, an error that any Ignore matches isn't
-// reported, and every DontFlash field stays out of old input.
+// The application's own [Options.Errors] takes precedence over packages: its
+// Render runs first and falls back to packages when it returns nil, while its
+// Respond runs last on the response returned by packages. Every Report hook
+// runs, any matching Ignore suppresses reporting, and every DontFlash field is
+// excluded from old input.
 func (r *Registrar) Errors(errs web.Errors) {
 	r.errorHandlers = append(r.errorHandlers, errs)
 }
@@ -405,11 +404,10 @@ func (r *Registrar) errors(own web.Errors) web.Errors {
 	return combined
 }
 
-// ViewFuncs adds functions to every view, such as the application's and
-// the package's own, alongside [Options.ViewFuncs]. They take ctx, the
-// context of each render, from the closure. A function of the same name
-// as one of Laravel's replaces it, and the application's replace the
-// package's.
+// ViewFuncs registers template functions available in every view alongside
+// [Options.ViewFuncs]. The closure receives each render's context. Functions
+// with the same name as built-in functions replace them, and functions in
+// [Options.ViewFuncs] override package functions.
 func (r *Registrar) ViewFuncs(funcs func(ctx context.Context) template.FuncMap) {
 	r.viewFuncs = append(r.viewFuncs, funcs)
 }

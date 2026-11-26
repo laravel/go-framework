@@ -13,34 +13,35 @@ import (
 	"go.laravel.com/internal/dot"
 )
 
-// AssertJSON checks that the body is JSON that contains want, which may be
-// any value that encodes to JSON, such as a struct or a map. An object may
-// have keys that want doesn't mention, and a list may have more items after
-// those want gives, in order:
+// AssertJSON fails the test unless the response body is JSON containing want
+// (any value that encodes to JSON, such as a struct or map), and returns res
+// for chaining. Objects may include additional keys not listed in want, and
+// arrays may include additional trailing items:
 //
 //	client.GetJSON("/api/users").AssertJSON(map[string]any{
 //		"data": []any{map[string]any{"name": "Taylor"}, map[string]any{"name": "Abigail"}},
 //	})
 //
-// Key order and number formatting don't matter. [Response.AssertExactJSON]
-// allows nothing more.
+// Key order and number formatting are ignored. For strict equality with no
+// extra keys or items, use [Response.AssertExactJSON].
 func (res *Response) AssertJSON(want any) *Response {
 	res.t.Helper()
 
 	return res.assertJSON(want, contains)
 }
 
-// AssertExactJSON checks that the body is JSON equal to want, with no other
-// keys or items, and its lists in the same order. Key order and number
-// formatting don't matter.
+// AssertExactJSON fails the test unless the response body is JSON equal to
+// want with no extra keys or array items and with arrays in the same order,
+// and returns res for chaining. Key order and number formatting are ignored.
 func (res *Response) AssertExactJSON(want any) *Response {
 	res.t.Helper()
 
 	return res.assertJSON(want, exact)
 }
 
-// AssertSimilarJSON checks that the body is JSON equal to want, as
-// [Response.AssertExactJSON] does, but with lists in any order.
+// AssertSimilarJSON fails the test unless the response body is JSON equal to
+// want, like [Response.AssertExactJSON], except array element order is
+// ignored, and returns res for chaining.
 func (res *Response) AssertSimilarJSON(want any) *Response {
 	res.t.Helper()
 
@@ -65,8 +66,9 @@ func (res *Response) assertJSON(want any, m match) *Response {
 	return res
 }
 
-// AssertJSONPath checks the value at a dot path in the JSON body, such as
-// data.0.name.
+// AssertJSONPath fails the test unless the JSON value at dot path (such as
+// "data.0.name") equals want after normalizing want through JSON encoding, and
+// returns res for chaining.
 func (res *Response) AssertJSONPath(path string, want any) *Response {
 	res.t.Helper()
 
@@ -87,8 +89,8 @@ func (res *Response) AssertJSONPath(path string, want any) *Response {
 	return res
 }
 
-// AssertJSONPathWhere checks that the value at a dot path in the JSON body
-// decodes into a T that passes check:
+// AssertJSONPathWhere fails the test unless the JSON value at dot path decodes
+// into type T and satisfies check, and returns res for chaining:
 //
 //	res.AssertJSONPathWhere("meta.total", func(total int) bool { return total > 10 })
 func (res *Response) AssertJSONPathWhere[T any](path string, check func(T) bool) *Response {
@@ -110,8 +112,8 @@ func (res *Response) AssertJSONPathWhere[T any](path string, check func(T) bool)
 	return res
 }
 
-// AssertJSONMissingPath checks that the JSON body has nothing at a dot path.
-// A null is something.
+// AssertJSONMissingPath fails the test if the JSON body has a value at dot
+// path (a JSON null counts as present), and returns res for chaining.
 func (res *Response) AssertJSONMissingPath(path string) *Response {
 	res.t.Helper()
 
@@ -126,8 +128,9 @@ func (res *Response) AssertJSONMissingPath(path string) *Response {
 	return res
 }
 
-// AssertJSONCount checks how many items the list or object at a dot path in
-// the JSON body has. The path "" counts the body itself:
+// AssertJSONCount fails the test unless the JSON array or object at dot path
+// has exactly n items, and returns res for chaining. Pass "" to count the root
+// value itself:
 //
 //	client.GetJSON("/api/users").AssertJSONCount("data", 3)
 func (res *Response) AssertJSONCount(path string, n int) *Response {
@@ -151,9 +154,9 @@ func (res *Response) AssertJSONCount(path string, n int) *Response {
 	return res
 }
 
-// AssertJSONFragment checks that the fragment appears somewhere in the JSON
-// body: that an object or list in it contains the fragment, as
-// [Response.AssertJSON] matches the body:
+// AssertJSONFragment fails the test unless fragment appears anywhere within
+// the JSON body (matched by containment, as in [Response.AssertJSON]), and
+// returns res for chaining:
 //
 //	res.AssertJSONFragment(map[string]any{"name": "Taylor", "role": "admin"})
 func (res *Response) AssertJSONFragment(fragment any) *Response {
@@ -171,8 +174,9 @@ func (res *Response) AssertJSONFragment(fragment any) *Response {
 	return res
 }
 
-// AssertJSONMissing checks that the fragment appears nowhere in the JSON
-// body, as [Response.AssertJSONFragment] looks for it.
+// AssertJSONMissing fails the test if fragment appears anywhere within the
+// JSON body (matched as in [Response.AssertJSONFragment]), and returns res for
+// chaining.
 func (res *Response) AssertJSONMissing(fragment any) *Response {
 	res.t.Helper()
 
@@ -188,10 +192,11 @@ func (res *Response) AssertJSONMissing(fragment any) *Response {
 	return res
 }
 
-// AssertJSONStructure checks that the JSON body has the keys a structure
-// names, whatever their values. A list in the structure names keys, a map
-// names keys with the structure of their values, and the key * gives the
-// structure of every item of a list or object:
+// AssertJSONStructure fails the test unless the JSON body contains all keys
+// described by structure regardless of their values, and returns res for
+// chaining. Slices list required key names, maps associate keys with nested
+// structures, and "*" applies a nested structure to every element of an array
+// or object:
 //
 //	res.AssertJSONStructure(map[string]any{
 //		"data": map[string]any{"*": []any{"id", "name", map[string]any{"team": []any{"id", "name"}}}},
@@ -203,8 +208,9 @@ func (res *Response) AssertJSONStructure(structure any) *Response {
 	return res.assertStructure(structure, false)
 }
 
-// AssertExactJSONStructure checks that the JSON body has the keys a
-// structure names, as [Response.AssertJSONStructure] does, and no others.
+// AssertExactJSONStructure fails the test unless the JSON body matches
+// structure, like [Response.AssertJSONStructure], with no extra keys, and
+// returns res for chaining.
 func (res *Response) AssertExactJSONStructure(structure any) *Response {
 	res.t.Helper()
 
@@ -226,7 +232,8 @@ func (res *Response) assertStructure(structure any, exactly bool) *Response {
 	return res
 }
 
-// AssertJSONMatches checks the JSON body with the assertions of a [JSON]:
+// AssertJSONMatches inspects the JSON response body with a fluent [*JSON]
+// callback and returns res for chaining:
 //
 //	client.GetJSON("/api/users/1").AssertJSONMatches(func(j *webtest.JSON) {
 //		j.Equals("id", 1).
@@ -235,9 +242,8 @@ func (res *Response) assertStructure(structure any, exactly bool) *Response {
 //			Scope("team", func(team *webtest.JSON) { team.Has("id").Etc() })
 //	})
 //
-// The function must check every key of the body, or call [JSON.Etc] to
-// allow the keys it doesn't check, so the test fails when the response
-// gains a key it shouldn't have, such as a password hash.
+// The callback must check every top-level key of the body or call [JSON.Etc],
+// ensuring tests catch unexpected fields such as leaked sensitive attributes.
 func (res *Response) AssertJSONMatches(assert func(j *JSON)) *Response {
 	res.t.Helper()
 

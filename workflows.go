@@ -18,15 +18,15 @@ import (
 	"go.laravel.com/workflow"
 )
 
-// Workflows adds the package's workflow types, alongside
+// Workflows registers the package's workflow types alongside
 // [Options.Workflows].
 func (r *Registrar) Workflows(workflows ...any) {
 	r.workflows = append(r.workflows, workflows...)
 }
 
-// WorkflowStore adds a store for workflow runs called name, such as one for
-// another database. WORKFLOW_STORE may then name it. The names of Laravel's
-// stores, database and memory, are taken.
+// WorkflowStore registers a named [workflow.Store] that WORKFLOW_STORE can
+// select. The built-in store names (database and memory) are reserved and
+// cause [New] to return an error.
 func (r *Registrar) WorkflowStore(name string, store workflow.Store) {
 	r.workflowStores = addStore(r, "workflow", r.workflowStores, name, store, "database", "memory")
 }

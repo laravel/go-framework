@@ -1,30 +1,30 @@
-// Package rate limits how often something may happen, such as how many
-// messages a user may send a minute or how many times someone may guess a
-// password.
+// Package rate caps how often an action can occur within a time window, such
+// as how many messages a user can send per minute or how many times someone
+// can guess a password.
 //
-// [Attempt] counts an attempt for a key and reports whether it was within a
-// [Limit]. [Check], [Hit], and [Clear] split that into steps, for counting
-// only some attempts. Counts live in a cache, so every server that shares
-// the cache's store shares them. Each function counts in the cache of the
-// application that its context carries:
+// [Attempt] records an attempt for a key and checks whether it falls within a
+// [Limit]. When you want to count only some attempts, such as failed logins,
+// use [Check], [Hit], and [Clear] instead. Counts live in the application's
+// default cache, so every server sharing that cache store shares the same
+// limits. Pass the request or application context to each function:
 //
 //	if _, err := rate.Attempt(r, "messages:"+userID, rate.PerMinute(5)); err != nil {
 //		return web.Fail(err)
 //	}
 //
-// A limit allows its attempts all at once, then gives them back one at a
-// time: a limit of 60 a minute allows a burst of 60, then one more each
-// second. Over time a key averages the limit, but within one span it may use
-// the burst and the attempts it gets back meanwhile. A key that uses up
-// PerHour(1) gets its next attempt exactly an hour later. An attempt over
-// the limit doesn't count, so retrying doesn't make the wait longer.
+// Limits use a token bucket rather than resetting all at once. A client can
+// burst through its full allowance immediately and then regains capacity
+// steadily over time. With a limit of 60 attempts per minute, a client that
+// sends 60 attempts in a few seconds gets its next attempt about one second
+// later. A key that exhausts [PerHour](1) gets its next attempt one hour
+// later. Refused attempts do not consume capacity, so retrying does not extend
+// the wait.
 //
-// A key has one count for each span it's limited over. When its limit
-// changes, such as when a team's plan changes, the share of the limit it
-// used carries over, so a key that used half of 4 a minute has used half of
-// 2 a minute.
+// Each key tracks one bucket per duration span. If you change a key's limit
+// for the same span, such as when a team upgrades its plan, the fraction of
+// the limit already used carries over.
 //
-// To limit the requests to a route, use the middleware.Throttle middleware.
+// To throttle HTTP routes, attach [go.laravel.com/middleware.Throttle].
 package rate
 
 import (
@@ -46,26 +46,32 @@ import (
 	"go.laravel.com/web"
 )
 
-// A Limit is a number of attempts within a span of time.
+// Limit defines how many attempts are allowed within a duration. Construct one
+// with [PerSecond], [PerMinute], [PerHour], [PerDay], or [Per].
 type Limit struct {
 	max  int
 	span time.Duration
 }
 
-// PerSecond allows max attempts a second.
+// PerSecond returns a [Limit] allowing max attempts per second. It panics if
+// max is less than 1.
 func PerSecond(max int) Limit { return Per(max, time.Second) }
 
-// PerMinute allows max attempts a minute.
+// PerMinute returns a [Limit] allowing max attempts per minute. It panics if
+// max is less than 1.
 func PerMinute(max int) Limit { return Per(max, time.Minute) }
 
-// PerHour allows max attempts an hour.
+// PerHour returns a [Limit] allowing max attempts per hour. It panics if max
+// is less than 1.
 func PerHour(max int) Limit { return Per(max, time.Hour) }
 
-// PerDay allows max attempts a day.
+// PerDay returns a [Limit] allowing max attempts per 24 hours. It panics if
+// max is less than 1.
 func PerDay(max int) Limit { return Per(max, 24*time.Hour) }
 
-// Per allows max attempts within span, such as Per(100, 5*time.Minute). It
-// panics when max is less than one or span is shorter than a millisecond.
+// Per returns a [Limit] allowing max attempts within span, such as
+// Per(100, 5*time.Minute). It truncates span to whole milliseconds and panics
+// if max is less than 1 or span is shorter than one millisecond.
 func Per(max int, span time.Duration) Limit {
 	if max < 1 {
 		panic(fmt.Sprintf("rate: a limit must allow at least one attempt, but it was given %d", max))
@@ -77,7 +83,7 @@ func Per(max int, span time.Duration) Limit {
 	return Limit{max: max, span: span.Truncate(time.Millisecond)}
 }
 
-// String returns the limit as max/span, such as 60/1m0s.
+// String formats the limit as "max/span", such as "60/1m0s".
 func (l Limit) String() string {
 	return strconv.Itoa(l.max) + "/" + l.span.String()
 }
@@ -87,21 +93,22 @@ func (l Limit) interval() time.Duration {
 	return max(l.span/time.Duration(l.max), 1)
 }
 
-// A Quota is what's left of a limit after an attempt.
+// Quota reports the remaining capacity of a [Limit] after an attempt.
 type Quota struct {
-	// Limit is the number of attempts the limit allows.
+	// Limit is the maximum number of attempts the limit allows.
 	Limit int
 	// Remaining is how many more attempts are allowed right now.
 	Remaining int
 }
 
-// TooManyAttemptsError is the error of an attempt over its limit. It responds
-// with a 429, with a Retry-After header that says how many seconds the
-// client must wait.
+// TooManyAttemptsError is returned when an attempt exceeds its [Limit]. Passed
+// to [web.Fail], it produces a 429 Too Many Requests response with Retry-After
+// and X-RateLimit headers.
 type TooManyAttemptsError struct {
-	// Limit is the number of attempts the limit allows.
+	// Limit is the maximum number of attempts the limit allows.
 	Limit int
-	// RetryAfter is how long until the next attempt is allowed.
+	// RetryAfter is how long the caller must wait before the next attempt is
+	// allowed.
 	RetryAfter time.Duration
 
 	// refused is when the limit refused the attempt, on the application's
@@ -109,17 +116,18 @@ type TooManyAttemptsError struct {
 	refused time.Time
 }
 
+// Error returns "Too Many Attempts.".
 func (e *TooManyAttemptsError) Error() string {
 	return "Too Many Attempts."
 }
 
-// StatusCode returns 429.
+// StatusCode returns [http.StatusTooManyRequests] (429).
 func (e *TooManyAttemptsError) StatusCode() int { return http.StatusTooManyRequests }
 
-// On returns the error as a validation error on a form's field, so a form
-// that's over its limit sends the visitor back with their input instead of
-// to a 429 page. :seconds in message becomes the wait in whole seconds,
-// rounded up:
+// On converts the rate-limit error into a [*web.InputError] on field so a form
+// submission redirects back with the user's input instead of showing a 429
+// error page. Any ":seconds" placeholder in message is replaced with the wait
+// time in whole seconds, rounded up:
 //
 //	_, err := rate.Attempt(r, key, rate.PerMinute(3))
 //	if tooMany, ok := errors.AsType[*rate.TooManyAttemptsError](err); ok {
@@ -136,9 +144,9 @@ func (e *TooManyAttemptsError) seconds() int64 {
 	return int64(max((e.RetryAfter+time.Second-1)/time.Second, 1))
 }
 
-// Header returns the response's rate limit headers: Retry-After, in whole
-// seconds and at least 1, and X-RateLimit-Limit, X-RateLimit-Remaining, and
-// X-RateLimit-Reset, the Unix time when the next attempt is allowed.
+// Header returns the rate-limit response headers: Retry-After in whole seconds
+// (at least 1), X-RateLimit-Limit, X-RateLimit-Remaining, and
+// X-RateLimit-Reset as the Unix timestamp when the next attempt is allowed.
 func (e *TooManyAttemptsError) Header() http.Header {
 	seconds := e.seconds()
 	refused := e.refused
@@ -155,25 +163,33 @@ func (e *TooManyAttemptsError) Header() http.Header {
 	}
 }
 
-// Attempt counts an attempt for key when it's within limit. It returns the
-// quota that's left, or a [*TooManyAttemptsError] when the attempt is over the
-// limit. Pass that to web.Fail, and the client gets a 429.
+// Attempt records an attempt for key if it falls within limit and every
+// additional limit in more. It returns the remaining [Quota], or a
+// [*TooManyAttemptsError] when any limit is exceeded. Pass that error to
+// [web.Fail] to send a 429 response.
 //
-// With more limits, the attempt must be within every one, such as
-// PerMinute(10) and PerDay(100), and it counts against all of them or none.
-// The quota is the one with the fewest attempts left, and the refusal is the
-// one with the longest wait. Give each limit of one key its own span.
+// When you pass multiple limits, such as [PerMinute](10) and [PerDay](100),
+// the attempt counts against all of them or none. The returned [Quota] has the
+// fewest remaining attempts, and a refusal reports the longest wait. Give each
+// limit on the same key a distinct duration span.
+//
+// Attempt returns a cache error if the underlying store fails, and panics if
+// ctx does not carry an application scope.
 func Attempt(ctx context.Context, key string, limit Limit, more ...Limit) (Quota, error) {
 	return count(ctx, cacheOf(ctx, "rate.Attempt"), key, append([]Limit{limit}, more...), ifAllowed)
 }
 
-// Check reports whether an attempt for key would be within limit, without
-// counting one. Count it afterward with [Hit].
+// Check reports whether an attempt for key would fall within limit without
+// recording one. It returns the remaining [Quota], a [*TooManyAttemptsError]
+// if the limit is exhausted, or a cache error. Call [Hit] afterward to record
+// the attempt. Check panics if ctx does not carry an application scope.
 func Check(ctx context.Context, key string, limit Limit) (Quota, error) {
 	return count(ctx, cacheOf(ctx, "rate.Check"), key, []Limit{limit}, never)
 }
 
-// Hit counts an attempt for key, even when it's over limit.
+// Hit records an attempt for key even if it exceeds limit. It returns a cache
+// error if the store fails, and panics if ctx does not carry an application
+// scope.
 func Hit(ctx context.Context, key string, limit Limit) error {
 	_, err := count(ctx, cacheOf(ctx, "rate.Hit"), key, []Limit{limit}, always)
 	if _, over := err.(*TooManyAttemptsError); over {
@@ -183,7 +199,9 @@ func Hit(ctx context.Context, key string, limit Limit) error {
 	return err
 }
 
-// Clear forgets key's attempts, such as after a successful login.
+// Clear resets all recorded attempts for key, such as after a successful
+// login. It returns a cache error if the store fails, and panics if ctx does
+// not carry an application scope.
 func Clear(ctx context.Context, key string) error {
 	return cacheOf(ctx, "rate.Clear").Forget(ctx, cacheKey(key))
 }

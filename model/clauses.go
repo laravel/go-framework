@@ -8,185 +8,194 @@ import (
 	"go.laravel.com/db"
 )
 
-// RightJoin adds a right join, as [db.Query.RightJoin] does.
+// RightJoin adds a RIGHT JOIN to table, as described by [db.Query.RightJoin].
 func (b *Builder[T]) RightJoin(table, first, operator, second string) *Builder[T] {
 	return b.with(b.query.RightJoin(table, b.schema.column(first), operator, b.schema.column(second)))
 }
 
-// CrossJoin adds a cross join with table.
+// CrossJoin adds a CROSS JOIN with table.
 func (b *Builder[T]) CrossJoin(table string) *Builder[T] {
 	return b.with(b.query.CrossJoin(table))
 }
 
-// JoinOn adds an inner join whose conditions on builds, as
-// [db.Query.JoinOn] does. Its columns aren't checked.
+// JoinOn adds an INNER JOIN to table using the join conditions built by on, as
+// described by [db.Query.JoinOn]. Column names inside on are not checked
+// against T.
 func (b *Builder[T]) JoinOn(table string, on func(q *db.Query) *db.Query) *Builder[T] {
 	return b.with(b.query.JoinOn(table, on))
 }
 
-// LeftJoinOn adds a left join whose conditions on builds.
+// LeftJoinOn adds a LEFT JOIN to table using the join conditions built by on.
 func (b *Builder[T]) LeftJoinOn(table string, on func(q *db.Query) *db.Query) *Builder[T] {
 	return b.with(b.query.LeftJoinOn(table, on))
 }
 
-// RightJoinOn adds a right join whose conditions on builds.
+// RightJoinOn adds a RIGHT JOIN to table using the join conditions built by on.
 func (b *Builder[T]) RightJoinOn(table string, on func(q *db.Query) *db.Query) *Builder[T] {
 	return b.with(b.query.RightJoinOn(table, on))
 }
 
-// WhereExists keeps the models for which sub finds a row, as
-// [db.Query.WhereExists] does.
+// WhereExists keeps models for which sub returns at least one row, as
+// described by [db.Query.WhereExists].
 func (b *Builder[T]) WhereExists(sub *db.Query) *Builder[T] {
 	return b.with(b.query.WhereExists(sub))
 }
 
-// WhereNotExists keeps the models for which sub finds no row.
+// WhereNotExists keeps models for which sub returns no rows.
 func (b *Builder[T]) WhereNotExists(sub *db.Query) *Builder[T] {
 	return b.with(b.query.WhereNotExists(sub))
 }
 
-// WhereSub compares the value sub selects with value, as
-// [db.Query.WhereSub] does.
+// WhereSub compares the scalar value returned by sub against value using
+// operator, as described by [db.Query.WhereSub].
 func (b *Builder[T]) WhereSub(sub *db.Query, operator string, value any) *Builder[T] {
 	return b.with(b.query.WhereSub(sub, operator, value))
 }
 
-// WherePast keeps the models whose column is before now, on the clock of
-// the application that runs the query.
+// WherePast keeps models whose column timestamp is before the application's
+// current time.
 func (b *Builder[T]) WherePast(column string) *Builder[T] {
 	return b.with(b.query.WherePast(b.schema.column(column)))
 }
 
-// WhereFuture keeps the models whose column is after now.
+// WhereFuture keeps models whose column timestamp is after the application's
+// current time.
 func (b *Builder[T]) WhereFuture(column string) *Builder[T] {
 	return b.with(b.query.WhereFuture(b.schema.column(column)))
 }
 
-// WhereNowOrPast keeps the models whose column is now or earlier.
+// WhereNowOrPast keeps models whose column timestamp is at or before the
+// application's current time.
 func (b *Builder[T]) WhereNowOrPast(column string) *Builder[T] {
 	return b.with(b.query.WhereNowOrPast(b.schema.column(column)))
 }
 
-// WhereNowOrFuture keeps the models whose column is now or later.
+// WhereNowOrFuture keeps models whose column timestamp is at or after the
+// application's current time.
 func (b *Builder[T]) WhereNowOrFuture(column string) *Builder[T] {
 	return b.with(b.query.WhereNowOrFuture(b.schema.column(column)))
 }
 
-// WhereToday keeps the models whose column's date is today, in UTC.
+// WhereToday keeps models whose column falls on today's UTC date.
 func (b *Builder[T]) WhereToday(column string) *Builder[T] {
 	return b.with(b.query.WhereToday(b.schema.column(column)))
 }
 
-// WhereBeforeToday keeps the models whose column's date is before today.
+// WhereBeforeToday keeps models whose column falls before today's UTC date.
 func (b *Builder[T]) WhereBeforeToday(column string) *Builder[T] {
 	return b.with(b.query.WhereBeforeToday(b.schema.column(column)))
 }
 
-// WhereAfterToday keeps the models whose column's date is after today.
+// WhereAfterToday keeps models whose column falls after today's UTC date.
 func (b *Builder[T]) WhereAfterToday(column string) *Builder[T] {
 	return b.with(b.query.WhereAfterToday(b.schema.column(column)))
 }
 
-// WhereTodayOrBefore keeps the models whose column's date is today or
-// earlier.
+// WhereTodayOrBefore keeps models whose column falls on or before today's UTC
+// date.
 func (b *Builder[T]) WhereTodayOrBefore(column string) *Builder[T] {
 	return b.with(b.query.WhereTodayOrBefore(b.schema.column(column)))
 }
 
-// WhereTodayOrAfter keeps the models whose column's date is today or later.
+// WhereTodayOrAfter keeps models whose column falls on or after today's UTC
+// date.
 func (b *Builder[T]) WhereTodayOrAfter(column string) *Builder[T] {
 	return b.with(b.query.WhereTodayOrAfter(b.schema.column(column)))
 }
 
-// WhereJSONContainsKey keeps the models whose JSON column has the path,
-// such as "options->language".
+// WhereJSONContainsKey keeps models whose JSON column contains the given key
+// path, such as "options->language".
 func (b *Builder[T]) WhereJSONContainsKey(column string) *Builder[T] {
 	return b.with(b.query.WhereJSONContainsKey(b.schema.column(column)))
 }
 
-// WhereJSONDoesntContainKey keeps the models whose JSON column lacks the
-// path.
+// WhereJSONDoesntContainKey keeps models whose JSON column does not contain
+// the given key path.
 func (b *Builder[T]) WhereJSONDoesntContainKey(column string) *Builder[T] {
 	return b.with(b.query.WhereJSONDoesntContainKey(b.schema.column(column)))
 }
 
-// WhereDistinctFrom keeps the models whose column differs from value,
-// counting NULL as a value, as [db.Query.WhereDistinctFrom] does.
+// WhereDistinctFrom keeps models whose column differs from value using
+// null-safe comparison (IS DISTINCT FROM), as described by
+// [db.Query.WhereDistinctFrom].
 func (b *Builder[T]) WhereDistinctFrom(column string, value any) *Builder[T] {
 	return b.with(b.query.WhereDistinctFrom(b.schema.column(column), value))
 }
 
-// WhereNotDistinctFrom keeps the models whose column equals value,
-// counting NULL as a value.
+// WhereNotDistinctFrom keeps models whose column equals value using null-safe
+// comparison (IS NOT DISTINCT FROM).
 func (b *Builder[T]) WhereNotDistinctFrom(column string, value any) *Builder[T] {
 	return b.with(b.query.WhereNotDistinctFrom(b.schema.column(column), value))
 }
 
-// WhereLike keeps the models whose column matches the like pattern, as
-// [db.Query.WhereLike] does.
+// WhereLike keeps models whose column matches the SQL LIKE pattern, as
+// described by [db.Query.WhereLike].
 func (b *Builder[T]) WhereLike(column, pattern string, caseSensitive bool) *Builder[T] {
 	return b.with(b.query.WhereLike(b.schema.column(column), pattern, caseSensitive))
 }
 
-// WhereNotLike keeps the models whose column doesn't match the pattern.
+// WhereNotLike keeps models whose column does not match the SQL LIKE pattern.
 func (b *Builder[T]) WhereNotLike(column, pattern string, caseSensitive bool) *Builder[T] {
 	return b.with(b.query.WhereNotLike(b.schema.column(column), pattern, caseSensitive))
 }
 
-// Having adds a condition on the groups, as [db.Query.Having] does.
+// Having adds a HAVING condition on grouped rows, as described by
+// [db.Query.Having].
 func (b *Builder[T]) Having(column, operator string, value any) *Builder[T] {
 	return b.with(b.query.Having(column, operator, value))
 }
 
-// OrHaving adds a condition on the groups, joined with or.
+// OrHaving adds a HAVING condition on grouped rows joined with OR.
 func (b *Builder[T]) OrHaving(column, operator string, value any) *Builder[T] {
 	return b.with(b.query.OrHaving(column, operator, value))
 }
 
-// InOrderOf sorts the models by the column in the order of values, with
-// the models whose value isn't listed last.
+// InOrderOf sorts models by column matching the order of values, placing rows
+// whose column value is not listed last.
 func (b *Builder[T]) InOrderOf(column string, values ...any) *Builder[T] {
 	return b.with(b.query.InOrderOf(b.orderColumn(column), values...))
 }
 
-// InRandomOrder sorts the models in random order.
+// InRandomOrder sorts matching models in random order.
 func (b *Builder[T]) InRandomOrder() *Builder[T] {
 	return b.with(b.query.InRandomOrder())
 }
 
-// OrderByDirection sorts the models by the column in a direction from
-// [db.ParseDirection].
+// OrderByDirection sorts models by column in the given [db.Direction], such as
+// one parsed with [db.ParseDirection].
 func (b *Builder[T]) OrderByDirection(column string, direction db.Direction) *Builder[T] {
 	return b.with(b.query.OrderByDirection(b.orderColumn(column), direction))
 }
 
-// Reorder removes the query's ordering, so later orders start a new one.
+// Reorder clears any previously added ORDER BY clauses so subsequent ordering
+// calls start fresh.
 func (b *Builder[T]) Reorder() *Builder[T] {
 	return b.with(b.query.Reorder())
 }
 
-// ForPage reads the models of one page, counting pages from 1.
+// ForPage sets OFFSET and LIMIT for a 1-based page number of size perPage.
 func (b *Builder[T]) ForPage(page, perPage int) *Builder[T] {
 	return b.with(b.query.ForPage(page, perPage))
 }
 
-// ChunkByIDDesc reads the models in pages of size, ordered by ID from
-// highest to lowest, as ChunkByID does.
+// ChunkByIDDesc iterates over matching models in batches of size ordered by
+// descending primary key, loading any relationships requested via
+// [Builder.With] for each batch.
 func (b *Builder[T]) ChunkByIDDesc(ctx context.Context, size int) iter.Seq2[[]T, error] {
 	ctx = b.context(ctx)
 
 	return b.loaded(ctx, b.query.ChunkByIDDescFunc(ctx, size, b.schema.key.Column, b.get))
 }
 
-// LazyByIDDesc reads the models a page at a time, as ChunkByIDDesc does,
-// and yields them one at a time.
+// LazyByIDDesc iterates over matching models one by one, fetching batches of
+// size ordered by descending primary key like [Builder.ChunkByIDDesc].
 func (b *Builder[T]) LazyByIDDesc(ctx context.Context, size int) iter.Seq2[T, error] {
 	return oneByOne(b.ChunkByIDDesc(ctx, size))
 }
 
-// Cursor runs one query and yields its models one at a time as the
-// database returns them, without loading relationships. It fails for a
-// model that reads join-row columns; use LazyByID for those.
+// Cursor executes a single streaming query and yields matching models one by
+// one without eager loading relationships. Cursor returns an error for
+// join-row wrapper types; use [Builder.LazyByID] for those.
 func (b *Builder[T]) Cursor(ctx context.Context) iter.Seq2[T, error] {
 	if b.schema.join != nil {
 		return func(yield func(T, error) bool) {

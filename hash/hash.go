@@ -1,20 +1,26 @@
-// Package hash hashes passwords with bcrypt.
+// Package hash hashes and verifies passwords with bcrypt.
 //
-// Store a hash of each user's password, never the password itself. [Make]
-// hashes with the rounds that the application's BCRYPT_ROUNDS sets, from
-// the request in a handler, or the ctx of a job, listener, or command:
+// Bcrypt is intentionally slow, and you can raise its cost factor as hardware
+// gets faster. In most applications, authentication verifies and upgrades
+// password hashes for you. Call [Make] directly when you need a hash outside a
+// login flow, passing the request context in a handler or the context of a job,
+// listener, or command:
 //
 //	hashed, err := hash.Make(r, form.Password)
-//
-//	if hash.Check(form.Password, user.Password) {
-//		// The passwords match...
+//	if err != nil {
+//		return web.Fail(err)
 //	}
 //
-// Give password fields the [Password] rule, so a password too long to hash
-// fails validation on its field.
+//	if hash.Check(form.Password, user.Password) {
+//		// The passwords match.
+//	}
 //
-// Hashes use bcrypt's $2y$ format. [Check] also verifies $2a$ and $2b$
-// hashes.
+// Attach the [Password] validation rule to password fields so passwords longer
+// than [MaxBytes] fail validation on the field instead of returning
+// [ErrTooLong] during hashing.
+//
+// [Make] and [Hasher.Make] produce $2y$ bcrypt hashes. [Check] verifies $2y$,
+// $2a$, and $2b$ hashes.
 package hash
 
 import (
@@ -30,19 +36,21 @@ import (
 	"go.laravel.com/validation"
 )
 
-// MaxBytes is the longest password bcrypt hashes. It ignores the bytes
-// after the first 72, so [Hasher.Make] refuses a longer password rather than
-// hash only part of it.
+// MaxBytes is the maximum length of a password that bcrypt hashes, in bytes.
+// Bcrypt ignores bytes after the first 72, so [Make] and [Hasher.Make] reject
+// longer passwords with [ErrTooLong] rather than hashing only a prefix.
 const MaxBytes = 72
 
-// MinRounds and MaxRounds bound bcrypt's rounds.
 const (
+	// MinRounds is the lowest bcrypt cost factor accepted by [Hasher].
 	MinRounds = bcrypt.MinCost
+	// MaxRounds is the highest bcrypt cost factor accepted by [Hasher].
 	MaxRounds = bcrypt.MaxCost
 )
 
-// ErrTooLong is the error of a password longer than [MaxBytes]. It
-// responds with a 422.
+// ErrTooLong is returned by [Make] and [Hasher.Make] when a password is longer
+// than [MaxBytes] bytes. Handlers that fail with ErrTooLong respond with HTTP
+// 422 Unprocessable Entity.
 var ErrTooLong error = tooLong{}
 
 type tooLong struct{}
@@ -50,15 +58,16 @@ type tooLong struct{}
 func (tooLong) Error() string   { return "The password may not be longer than 72 bytes." }
 func (tooLong) StatusCode() int { return http.StatusUnprocessableEntity }
 
-// Password is the rule for a password field that [Make] hashes: the
-// password may be at most [MaxBytes] long. rule.Max counts characters, and
-// a character outside ASCII takes more than one byte, so a password that
-// passes rule.Max(72) may still be too long to hash:
+// Password is a validation rule that ensures a password is at most [MaxBytes]
+// bytes long. Because rule.Max counts characters and non-ASCII characters take
+// multiple bytes, a password that passes rule.Max(72) can still exceed the
+// bcrypt limit:
 //
 //	"password": {rule.Required, rule.Min(8), hash.Password, rule.Confirmed},
 //
-// It fails with "The password field must not be greater than 72 bytes.",
-// which [validation.Messages] may replace under the max_bytes rule.
+// When validation fails, Password reports "The password field must not be
+// greater than 72 bytes." under the max_bytes rule, which you can customize
+// with [validation.Messages].
 var Password validation.Rule = password{}
 
 type password struct{}
@@ -75,22 +84,24 @@ func (password) Validate(_ context.Context, f validation.Field) error {
 	}
 }
 
-// Make returns the bcrypt hash of password, made with the rounds of the
-// application that ctx carries, as [Hasher.Make] makes it. It panics when
-// ctx doesn't carry the application.
+// Make returns the bcrypt hash of password using the BCRYPT_ROUNDS cost factor
+// configured on the application in ctx. It returns [ErrTooLong] if password is
+// longer than [MaxBytes] bytes, and panics if ctx does not carry an
+// application scope.
 func Make(ctx context.Context, password string) (string, error) {
 	return hasher(ctx, "hash.Make").Make(password)
 }
 
-// NeedsRehash reports whether hashed was made with other rounds than the
-// application that ctx carries uses, as [Hasher.NeedsRehash] does. It
-// panics when ctx doesn't carry the application.
+// NeedsRehash reports whether hashed uses a different bcrypt cost factor than
+// the application in ctx, or is not a $2y$ hash. Call it right after [Check]
+// succeeds while you still have the plain-text password. It panics if ctx does
+// not carry an application scope.
 func NeedsRehash(ctx context.Context, hashed string) bool {
 	return hasher(ctx, "hash.NeedsRehash").NeedsRehash(hashed)
 }
 
-// From returns the hasher of the application that ctx carries, with its
-// BCRYPT_ROUNDS. It panics when ctx doesn't carry the application.
+// From returns the [Hasher] configured for the application in ctx, using its
+// BCRYPT_ROUNDS setting. It panics if ctx does not carry an application scope.
 func From(ctx context.Context) Hasher {
 	return hasher(ctx, "hash.From")
 }
@@ -101,11 +112,12 @@ func hasher(ctx context.Context, function string) Hasher {
 	return scope.Get[interface{ Hasher() Hasher }](ctx, function).Hasher()
 }
 
-// A Hasher hashes passwords with bcrypt. Its zero value uses the default of
-// 12 rounds.
+// Hasher hashes and verifies passwords with bcrypt. The zero value uses the
+// default cost factor of 12 rounds.
 type Hasher struct {
-	// Rounds is bcrypt's work factor, from BCRYPT_ROUNDS. Each extra round
-	// doubles the time a hash takes. Zero means 12.
+	// Rounds is the bcrypt cost factor, typically configured through
+	// BCRYPT_ROUNDS. Each increment doubles the hashing time. Zero uses the
+	// default of 12 rounds.
 	Rounds int
 }
 
@@ -118,9 +130,9 @@ func (h Hasher) rounds() int {
 	return h.Rounds
 }
 
-// Make returns the bcrypt hash of password. A password longer than
-// [MaxBytes] is [ErrTooLong]. Bcrypt is slow on purpose, so Make takes about
-// a quarter of a second with the default rounds.
+// Make returns the bcrypt hash of password in $2y$ format. It returns
+// [ErrTooLong] if password is longer than [MaxBytes] bytes, or an error if
+// [Hasher.Rounds] is outside [MinRounds] and [MaxRounds].
 func (h Hasher) Make(password string) (string, error) {
 	if len(password) > MaxBytes {
 		return "", ErrTooLong
@@ -136,9 +148,9 @@ func (h Hasher) Make(password string) (string, error) {
 	return "$2y$" + strings.TrimPrefix(string(hashed), "$2a$"), nil
 }
 
-// NeedsRehash reports whether hashed was made with other rounds than h
-// uses, or isn't a $2y$ hash. Hash the password again right after [Check]
-// accepts it, while you still have the plain text.
+// NeedsRehash reports whether hashed was created with a different cost factor
+// than h uses, or is not a $2y$ hash. Rehash the password right after [Check]
+// succeeds while you still have the plain-text password.
 func (h Hasher) NeedsRehash(hashed string) bool {
 	if !strings.HasPrefix(hashed, "$2y$") {
 		return true
@@ -148,15 +160,17 @@ func (h Hasher) NeedsRehash(hashed string) bool {
 	return err != nil || cost != h.rounds()
 }
 
-// Check reports whether password matches hashed. It returns false for a
-// wrong password and for a hash it can't read.
+// Check reports whether password matches the bcrypt hash in hashed. It returns
+// false if the password does not match or if hashed is malformed.
 func Check(password, hashed string) bool {
 	return isBcrypt(hashed) && bcrypt.CompareHashAndPassword([]byte("$2a$"+hashed[4:]), []byte(password)) == nil
 }
 
-// CheckLogin is [Check] for a login, where hashed is "" when no user has the
-// login. It takes as long either way, so the time a login takes doesn't
-// tell whether the account exists.
+// CheckLogin verifies password against hashed for a login attempt, where hashed
+// is empty when no account matches the submitted identifier. When hashed is not
+// a valid bcrypt hash, CheckLogin performs dummy work matching the cost of a
+// real check before returning false, so response timing does not reveal whether
+// an account exists.
 func (h Hasher) CheckLogin(password, hashed string) bool {
 	if !isBcrypt(hashed) {
 		h.wasteTime(password)

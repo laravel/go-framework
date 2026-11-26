@@ -6,15 +6,16 @@ import (
 	"go.laravel.com/validation"
 )
 
-// CurrentPassword is the rule that the field matches the logged-in user's
-// password. Use it on forms that change a user's password or email
-// address:
+// CurrentPassword is a validation rule that verifies a submitted field matches
+// the authenticated user's password. Use it on forms that change a password or
+// email address:
 //
 //	"current_password": {rule.Required, auth.CurrentPassword},
 //
-// It fails with "The password is incorrect." for a wrong password and for a
-// guest. It reads the user from the context that r.Validate passes it, so it
-// works on routes that run [Session] or [Via].
+// Validation fails with "The password is incorrect." for a wrong password or
+// for a guest. CurrentPassword reads the user from the context passed by
+// r.Validate, so it works on routes protected by [Session] or [Via], and
+// panics if ctx has no authentication guard.
 var CurrentPassword validation.Rule = currentPassword{}
 
 type currentPassword struct{}

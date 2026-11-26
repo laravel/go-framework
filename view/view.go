@@ -1,7 +1,19 @@
-// Package view renders views, which are html/template files in
-// resources/views, and holds the functions that Laravel gives every view.
-// Each function reads what it needs, such as the request, from the context
-// of the render, so a view calls it without passing anything along:
+// Package view renders HTML templates from resources/views and provides the
+// built-in template functions available to every view.
+//
+// In an HTTP handler, return a view response with web.View or render a template
+// to HTML bytes directly with [Render]. Call [Exists] to check whether a
+// template is defined and [Share] in middleware to expose request-scoped data
+// to layouts:
+//
+//	name := "plans." + plan.Slug
+//	if !view.Exists(r, name) {
+//		name = "plans.default"
+//	}
+//	html, err := view.Render(r, name, plan)
+//
+// Each template function reads the request or application state it needs from
+// the render context, so templates call helpers without passing extra arguments:
 //
 //	<form method="POST" action="{{route "posts.update" "post" .Post.ID}}">
 //		{{csrfField}}
@@ -10,15 +22,13 @@
 //		{{with error "title"}}<p class="error">{{.}}</p>{{end}}
 //	</form>
 //
-// The functions that read the request, such as csrfField and old, work in
-// views that web.View renders, and that Render renders with a request. A
-// mail view, or a view that a job renders, has no request, so they fail in
-// it. vite, viteAsset, and vendorAsset need only the application, so they
-// work in any view. Any view may build URLs with route and url, and read
-// the configuration with config.
+// Request-dependent helpers such as csrfField, old, error, session, auth, and
+// head work when rendering a view for an HTTP request. Rendering them in a
+// mail view or background job returns an error. Application-scoped helpers such
+// as route, url, config, vite, viteAsset, and vendorAsset work in any view.
 //
-// Every view may also format values and work with lists. Functions that
-// take options take the value last, so a pipeline can pass it:
+// Formatting and list helpers take options first and the value last so they
+// compose cleanly in template pipelines:
 //
 //	<h2>{{.Title | title}}</h2>
 //	<time>{{date "Jan 2, 15:04" .PublishedAt}}</time> · {{forHumans .CreatedAt}}
@@ -28,6 +38,9 @@
 //	<p>Total: {{sum "Total" .Orders | round 2}}</p>
 //	{{range groupBy "Status" .Orders}}<h3>{{.Key}}</h3>{{len .Items}}{{end}}
 //	{{dump .}}
+//
+// See [Funcs] for the complete template function map and [VendorAsset] for
+// resolving versioned package asset URLs from Go code.
 package view
 
 import (
@@ -51,11 +64,16 @@ import (
 	"go.laravel.com/web"
 )
 
-// Render renders the view named name with data and returns its HTML, such
-// as to save a copy of a report. In a handler, pass r, and the view's
-// functions read the request. With another context, such as a job's, the
-// view renders as a mail view does: route and config work, and the
-// functions that read the request fail.
+// Render executes the named view template with data and returns the rendered
+// HTML bytes, such as when saving a report or building a custom response. In
+// an HTTP handler, pass r so request-scoped template helpers (such as
+// csrfField, old, and auth) have access to the request. When ctx is not a
+// [*web.Request] (for example, in a job or mail view), application-scoped
+// helpers such as route and config still work, while request-scoped helpers
+// return an error.
+//
+// Render returns an error if the template does not exist or fails during
+// execution. It panics if ctx does not carry an application scope.
 func Render(ctx context.Context, name string, data any) ([]byte, error) {
 	views := scope.Get[interface{ Views() web.Views }](ctx, "view.Render").Views()
 	if r, ok := ctx.(*web.Request); ok {
@@ -70,20 +88,21 @@ func Render(ctx context.Context, name string, data any) ([]byte, error) {
 	return html.Bytes(), nil
 }
 
-// Exists reports whether there's a view named name, such as to render a
-// page of its own for some records and a default for the others:
+// Exists reports whether a view template with the given name is registered.
+// Use it to fall back to a default template when a specialized view is absent:
 //
 //	name := "plans." + plan.Slug
 //	if !view.Exists(r, name) {
 //		name = "plans.default"
 //	}
+//
+// Exists panics if ctx does not carry an application scope.
 func Exists(ctx context.Context, name string) bool {
 	return scope.Get[interface{ Views() web.Views }](ctx, "view.Exists").Views().Has(name)
 }
 
-// Funcs returns the functions Laravel gives every view, bound to ctx, the
-// context of the render. The application calls it for each set of views it
-// parses.
+// Funcs returns the [template.FuncMap] of built-in view helpers bound to ctx.
+// Laravel attaches this map automatically when parsing application templates.
 func Funcs(ctx context.Context) template.FuncMap {
 	return template.FuncMap{
 		"route": func(name string, params ...any) (string, error) {
@@ -161,14 +180,15 @@ func Funcs(ctx context.Context) template.FuncMap {
 
 type sharedKey struct{}
 
-// Share returns a copy of r whose views may read value under key with
-// shared, such as the team the user works in, which a layout shows. A
-// middleware shares the value and passes the copy on:
+// Share returns a copy of r carrying value under key so views rendered for
+// that request can read it with the shared template helper, such as displaying
+// the current team in a layout. Call Share in middleware and pass the returned
+// request to next:
 //
 //	return next(view.Share(r, "team", team))
 //
-// A view reads it as {{with shared "team"}}{{.Name}}{{end}}. shared returns
-// nil for a key the request didn't share.
+// Templates read the value with {{with shared "team"}}{{.Name}}{{end}}. Calling
+// shared with a key that was not shared returns nil.
 func Share(r *web.Request, key string, value any) *web.Request {
 	values := maps.Clone(shared(r))
 	if values == nil {

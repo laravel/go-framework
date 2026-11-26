@@ -21,14 +21,14 @@ import (
 	"go.laravel.com/urls"
 )
 
-// A Request is an HTTP request. It embeds the standard *http.Request, so
-// r.Context(), r.Method, r.URL, r.Header, and r.PathValue are the standard
-// ones. The methods here add what the standard request lacks: input from the
-// query and body, content negotiation, the session, and URL generation.
+// Request represents an incoming HTTP request. It embeds [*http.Request],
+// exposing standard fields and methods such as Method, URL, Header, Context,
+// and PathValue, while adding input parsing, content negotiation, session
+// access, authentication lookup, and URL helpers.
 //
-// A Request is also the request's [context.Context], whose Deadline, Done,
-// Err, and Value are those of r.Context(), so a handler passes r to the code
-// it calls, as in config.From(r) and slog.InfoContext(r, ...).
+// Request also implements [context.Context] by delegating Deadline, Done, Err,
+// and Value to r.Context(), so handlers can pass r directly to framework and
+// database calls such as config.From(r) and slog.InfoContext(r, ...).
 type Request struct {
 	*http.Request
 
@@ -88,120 +88,126 @@ func (st *state) finish(w http.ResponseWriter) {
 	}
 }
 
-// A Route describes the route that matched a request.
+// Route describes the matched route for an incoming [Request].
 type Route struct {
-	// Name is the route's name, such as users.show, or "".
+	// Name is the route's registered name, such as "users.show", or "".
 	Name string
-	// URI is the route's path as registered, such as /users/{user}.
+	// URI is the route's registered path pattern, such as "/users/{user}".
 	URI string
-	// Domain is the route's host as registered, or "".
+	// Domain is the route's registered host pattern, or "" if domainless.
 	Domain string
-	// Methods are the methods the route answers, with HEAD for a GET
-	// route. None means all of them.
+	// Methods lists the HTTP methods the route handles, including HEAD for
+	// GET routes. An empty slice matches all methods.
 	Methods []string
-	// Handler is the name of the route's handler, such as
-	// app/handlers/users.Show.
+	// Handler is the qualified name of the route's handler, such as
+	// "app/handlers/users.Show".
 	Handler string
-	// Middleware names the middleware the route runs, outermost first,
-	// such as go.laravel.com/middleware.ValidateCSRFToken. Global
-	// middleware runs before routing, so it isn't listed.
+	// Middleware lists the route's middleware names in execution order
+	// (outermost first), excluding global middleware that runs before routing.
 	Middleware []string
-	// Standard reports whether a standard [http.Handler] answers the route,
-	// as one the router's Handle mounts. The handler reads the body
-	// itself, so [Request.ParseInput] leaves it unread.
+	// Standard reports whether the route is served by a standard
+	// [http.Handler] mounted via Router.Handle. When true, [Request.ParseInput]
+	// leaves the request body unread for the handler.
 	Standard bool
-	// Fields names the field each parameter finds its model by, as the
-	// route's path writes it after a colon: {post:slug} maps post to slug.
-	// A parameter without one isn't listed.
+	// Fields maps route parameter names to their explicit model binding
+	// columns (for example, "{post:slug}" maps "post" to "slug").
 	Fields map[string]string
-	// JSON reports whether the route answers errors as JSON whatever the
-	// request accepts, as API routes do.
+	// JSON reports whether the route always renders errors as JSON regardless
+	// of the Accept header.
 	JSON bool
 }
 
-// Limits bound what a request may send. A limit below zero means no limit.
+// Limits configures maximum sizes and counts accepted in a request body. A
+// negative value disables that limit.
 type Limits struct {
-	// Body is the most bytes a request body may hold.
+	// Body is the maximum size in bytes for non-multipart request bodies and
+	// for total text fields in multipart requests.
 	Body int64
-	// Uploads is the most bytes a multipart body may hold, files included.
+	// Uploads is the maximum total size in bytes for multipart request bodies,
+	// including uploaded files.
 	Uploads int64
-	// Fields is the most fields a body may hold.
+	// Fields is the maximum number of form fields allowed in a request body.
 	Fields int
-	// Files is the most files a body may hold.
+	// Files is the maximum number of uploaded files allowed in a multipart
+	// request.
 	Files int
 }
 
-// NewRequest wraps a standard request for a handler you call yourself, as in
-// a unit test. It uses the default configuration. Requests that arrive
-// through the application are wrapped by the kernel.
+// NewRequest wraps r in a [*Request] backed by a default [Kernel], useful when
+// calling a [Handler] directly in unit tests. Requests served through an
+// application are wrapped by its [Kernel] automatically.
 func NewRequest(r *http.Request) *Request {
 	return (&Kernel{}).request(r)
 }
 
-// WithContext returns a copy of r that carries ctx.
+// WithContext returns a shallow copy of r whose underlying [*http.Request]
+// carries ctx while sharing the same request state.
 func (r *Request) WithContext(ctx context.Context) *Request {
 	return &Request{Request: r.Request.WithContext(ctx), state: r.state}
 }
 
-// WithHTTP returns a copy of r that wraps another standard request, such as
-// one a standard middleware changed.
+// WithHTTP returns a shallow copy of r wrapping request while sharing the same
+// request state, such as after standard middleware modifies the [*http.Request].
 func (r *Request) WithHTTP(request *http.Request) *Request {
 	return &Request{Request: request, state: r.state}
 }
 
-// ID returns the request's ID, which is also in the X-Request-Id response
-// header and on every log line the request writes.
+// ID returns the request's unique ID, also sent in the [RequestIDHeader]
+// response header and included on request log entries.
 func (r *Request) ID() string {
 	return r.state.id
 }
 
-// Deadline returns the request context's deadline.
+// Deadline delegates to r.Context().Deadline().
 func (r *Request) Deadline() (time.Time, bool) {
 	return r.Context().Deadline()
 }
 
-// Done returns a channel that's closed when the request's context ends.
+// Done delegates to r.Context().Done().
 func (r *Request) Done() <-chan struct{} {
 	return r.Context().Done()
 }
 
-// Err returns why the request's context ended, or nil.
+// Err delegates to r.Context().Err().
 func (r *Request) Err() error {
 	return r.Context().Err()
 }
 
-// Value returns the request context's value for key.
+// Value delegates to r.Context().Value(key).
 func (r *Request) Value(key any) any {
 	return r.Context().Value(key)
 }
 
-// Route returns the route that matched, or a zero Route in global middleware
-// and when none matched. A path that only API routes answer, with another
-// method, has a Route with only JSON set.
+// Route returns the matched [Route], or the zero [Route] in global middleware
+// or when no route matched. When a path matches only API routes for other HTTP
+// methods, Route has only JSON set to true.
 func (r *Request) Route() Route {
 	return r.state.route
 }
 
-// RouteField returns the field named after a colon in the matched route's
-// parameter, such as "slug" for /posts/{post:slug}, or "" when the parameter
-// names none.
+// RouteField returns the model binding column declared after a colon in the
+// matched route's parameter (such as "slug" for "/posts/{post:slug}"), or ""
+// if none was specified.
 func (r *Request) RouteField(param string) string {
 	return r.state.route.Fields[param]
 }
 
-// SetRoute records the route that matched. The router calls it.
+// SetRoute records the matched [Route] on r. The router calls SetRoute during
+// dispatch.
 func (r *Request) SetRoute(route Route) {
 	r.state.route = route
 }
 
-// RouteIs reports whether the matched route's name matches one of the
-// patterns, where * stands for any text: r.RouteIs("admin.*").
+// RouteIs reports whether the matched route's name matches any pattern in
+// patterns, where "*" matches any sequence of characters (for example,
+// r.RouteIs("admin.*")).
 func (r *Request) RouteIs(patterns ...string) bool {
 	return r.state.route.Name != "" && matchesAny(patterns, r.state.route.Name)
 }
 
-// Is reports whether the request's path matches one of the patterns, where *
-// stands for any text: r.Is("admin/*").
+// Is reports whether the request path matches any pattern in patterns, where
+// "*" matches any sequence of characters including slashes (for example,
+// r.Is("admin/*")).
 func (r *Request) Is(patterns ...string) bool {
 	return matchesAny(patterns, strings.Trim(r.URL.Path, "/"))
 }
@@ -241,8 +247,9 @@ func match(pattern, text string) bool {
 	}
 }
 
-// PathInt returns the path parameter with the given name as an integer. A
-// value that isn't an integer is a 404, so pass the error to [Fail] as it is.
+// PathInt parses the route path parameter named name as an int. If the value
+// is not a valid integer, it returns a 404 [*Error] suitable for passing
+// directly to [Fail].
 func (r *Request) PathInt(name string) (int, error) {
 	value, err := strconv.Atoi(r.PathValue(name))
 	if err != nil {
@@ -252,19 +259,19 @@ func (r *Request) PathInt(name string) (int, error) {
 	return value, nil
 }
 
-// IsSecure reports whether the request arrived over HTTPS, either directly
-// or through a trusted proxy.
+// IsSecure reports whether the request arrived over HTTPS, either directly or
+// via a trusted proxy's X-Forwarded-Proto header.
 func (r *Request) IsSecure() bool {
 	return r.state.secure
 }
 
-// IP returns the visitor's address. Behind a trusted proxy, it is the
-// address the proxy reports.
+// IP returns the client's IP address, respecting X-Forwarded-For when the
+// request comes through a trusted proxy.
 func (r *Request) IP() string {
 	return r.state.ip
 }
 
-// Hostname returns the request's host without its port, such as example.com.
+// Hostname returns the request host without its port, such as "example.com".
 func (r *Request) Hostname() string {
 	if u, err := url.Parse("//" + r.Host); err == nil {
 		return u.Hostname()
@@ -273,8 +280,7 @@ func (r *Request) Hostname() string {
 	return r.Host
 }
 
-// Root returns the scheme and host of the request, such as
-// https://example.com.
+// Root returns the request's scheme and host, such as "https://example.com".
 func (r *Request) Root() string {
 	return scheme(r.IsSecure()) + "://" + r.Host
 }
@@ -289,13 +295,15 @@ func scheme(secure bool) string {
 	return "http"
 }
 
-// FullURL returns the request's URL with its query string.
+// FullURL returns the full request URL including its scheme, host, path, and
+// query string.
 func (r *Request) FullURL() string {
 	return r.withQuery(r.URL.RawQuery)
 }
 
-// FullURLWithQuery returns the request's URL with the given values set in
-// its query string. Setting tags also replaces tags[] and tags[0].
+// FullURLWithQuery returns the full request URL with values merged into its
+// query string. Setting a key such as "tags" also replaces any existing
+// bracketed keys like "tags[]" or "tags[0]".
 func (r *Request) FullURLWithQuery(values url.Values) string {
 	query := withoutParams(r.URL.Query(), slices.Collect(maps.Keys(values)))
 	maps.Copy(query, values)
@@ -303,8 +311,8 @@ func (r *Request) FullURLWithQuery(values url.Values) string {
 	return r.withQuery(query.Encode())
 }
 
-// FullURLWithoutQuery returns the request's URL without the given query
-// parameters. Removing tags also removes tags[] and tags[0].
+// FullURLWithoutQuery returns the full request URL with each parameter in keys
+// removed, including bracketed forms such as "tags[]" and "tags[0]".
 func (r *Request) FullURLWithoutQuery(keys ...string) string {
 	return r.withQuery(withoutParams(r.URL.Query(), keys).Encode())
 }
@@ -330,7 +338,8 @@ func (r *Request) withQuery(query string) string {
 	return link
 }
 
-// BearerToken returns the token in the Authorization header, or "".
+// BearerToken extracts the bearer token from the Authorization header, or
+// returns "" if the header is missing or uses another scheme.
 func (r *Request) BearerToken() string {
 	scheme, token, _ := strings.Cut(r.Header.Get("Authorization"), " ")
 	if !strings.EqualFold(scheme, "Bearer") {
@@ -340,7 +349,8 @@ func (r *Request) BearerToken() string {
 	return strings.TrimSpace(token)
 }
 
-// IsJSON reports whether the request's body is JSON.
+// IsJSON reports whether the request Content-Type is JSON (application/json or
+// any +json media type).
 func (r *Request) IsJSON() bool {
 	return isJSON(r.Header.Get("Content-Type"))
 }
@@ -351,35 +361,37 @@ func isJSON(contentType string) bool {
 	return mediaType == "application/json" || strings.HasSuffix(mediaType, "+json")
 }
 
-// IsAJAX reports whether a script made the request with XMLHttpRequest.
+// IsAJAX reports whether the request carries the X-Requested-With:
+// XMLHttpRequest header.
 func (r *Request) IsAJAX() bool {
 	return r.Header.Get("X-Requested-With") == "XMLHttpRequest"
 }
 
-// IsPrefetch reports whether the browser is loading the page ahead of a
-// visit.
+// IsPrefetch reports whether the request is a browser prefetch (via X-Moz,
+// Purpose, or Sec-Purpose headers).
 func (r *Request) IsPrefetch() bool {
 	return strings.EqualFold(r.Header.Get("X-Moz"), "prefetch") ||
 		strings.EqualFold(r.Header.Get("Purpose"), "prefetch") ||
 		strings.EqualFold(r.Header.Get("Sec-Purpose"), "prefetch")
 }
 
-// ExpectsJSON reports whether the response should be JSON: the route is an
-// API route, the request asks for JSON, or a script made it and accepts
-// anything.
+// ExpectsJSON reports whether the client expects a JSON response: the matched
+// route forces JSON, [Request.WantsJSON] is true, or the request is an AJAX
+// request that accepts any content type.
 func (r *Request) ExpectsJSON() bool {
 	return r.state.route.JSON || r.WantsJSON() || r.IsAJAX() && r.acceptsAnything()
 }
 
-// WantsJSON reports whether JSON is the response type the request prefers.
+// WantsJSON reports whether JSON is the highest-priority media type in the
+// request's Accept header.
 func (r *Request) WantsJSON() bool {
 	accepted := r.accepted()
 
 	return len(accepted) > 0 && isJSON(accepted[0])
 }
 
-// Accepts reports whether the request accepts one of the content types. A
-// request without an Accept header accepts anything.
+// Accepts reports whether the request's Accept header permits any of
+// contentTypes. Requests without an Accept header accept all content types.
 func (r *Request) Accepts(contentTypes ...string) bool {
 	accepted := r.accepted()
 
@@ -390,11 +402,9 @@ func (r *Request) Accepts(contentTypes ...string) bool {
 	})
 }
 
-// Prefers returns the content type the request likes most among the given,
-// or "" when it accepts none of them. A request that asks for a more
-// specific type of one, such as application/vnd.api+json for
-// application/json, prefers it. A request without an Accept header prefers
-// the first.
+// Prefers returns the most preferred media type from contentTypes according to
+// the request's Accept header, or "" if none match. A request with no Accept
+// header returns contentTypes[0].
 func (r *Request) Prefers(contentTypes ...string) string {
 	accepted := r.accepted()
 	if len(accepted) == 0 {
@@ -470,8 +480,9 @@ func acceptMatches(accept, contentType string) bool {
 	return acceptSubtype == "*" || strings.HasSuffix(contentSubtype, "+"+acceptSubtype)
 }
 
-// Session returns the visitor's session. It panics when the route doesn't
-// run the StartSession middleware, which the web middleware group includes.
+// Session returns the visitor's [*session.Session]. It panics if the
+// [go.laravel.com/middleware.StartSession] middleware (included in the web
+// group) did not run on this route.
 func (r *Request) Session() *session.Session {
 	if r.state.session == nil {
 		panic(fmt.Sprintf("web: %s %s has no session: add the StartSession middleware to its route", r.Method, r.URL.Path))
@@ -480,15 +491,14 @@ func (r *Request) Session() *session.Session {
 	return r.state.session
 }
 
-// User returns the logged-in user, or nil for a guest. Name your user type
-// in brackets:
+// User returns the authenticated user as *U, or nil for a guest:
 //
 //	user := r.User[models.User]()
 //
-// The auth.Session middleware loads the user before the handler runs, so
-// every call returns a copy of the same user. User panics when neither
-// auth.Session nor auth.Via runs on the route, or when the route logs in
-// users of another type.
+// Because auth.Session loads the user before the handler runs, repeated calls
+// return the same user without additional queries. User panics if neither
+// auth.Session nor auth.Via ran on the route, or if the route authenticates a
+// different user type.
 func (r *Request) User[U any]() *U {
 	g := authguard.Find(r.Context())
 	if g == nil {
@@ -503,19 +513,20 @@ func (r *Request) User[U any]() *U {
 	return user
 }
 
-// HasSession reports whether the request has a session.
+// HasSession reports whether a [session.Session] is attached to r.
 func (r *Request) HasSession() bool {
 	return r.state.session != nil
 }
 
-// SetSession gives the request its session. StartSession calls it.
+// SetSession attaches s to r. [go.laravel.com/middleware.StartSession] calls
+// SetSession when loading the session.
 func (r *Request) SetSession(s *session.Session) {
 	r.state.session = s
 }
 
-// Cookie returns the cookie with the given name, or [http.ErrNoCookie].
-// Its value is the one the application set: percent-encoding is undone,
-// and on a route that runs the EncryptCookies middleware it is decrypted.
+// Cookie returns the incoming cookie named name, or [http.ErrNoCookie]. Values
+// are percent-unescaped, and routes running
+// [go.laravel.com/middleware.EncryptCookies] decrypt them automatically.
 func (r *Request) Cookie(name string) (*http.Cookie, error) {
 	for _, c := range r.Cookies() {
 		if c.Name == name {
@@ -526,21 +537,22 @@ func (r *Request) Cookie(name string) (*http.Cookie, error) {
 	return nil, http.ErrNoCookie
 }
 
-// Cookies returns the cookies the browser sent, with their values as
-// [Request.Cookie] describes.
+// Cookies returns all incoming cookies with values decoded as described by
+// [Request.Cookie].
 func (r *Request) Cookies() []*http.Cookie {
 	return r.state.cookies
 }
 
-// SetCookies replaces the cookies the request reports. EncryptCookies calls
-// it with the decrypted cookies.
+// SetCookies replaces the incoming cookie list on r.
+// [go.laravel.com/middleware.EncryptCookies] calls SetCookies with decrypted
+// cookies.
 func (r *Request) SetCookies(cookies []*http.Cookie) {
 	r.state.cookies = slices.Clip(cookies)
 }
 
-// SentPlainCookie reports whether a test client sent the cookie called name
-// as plain text, so EncryptCookies should pass it on as it is. It is always
-// false outside a test.
+// SentPlainCookie reports whether a test client sent the cookie named name as
+// unencrypted plain text so [go.laravel.com/middleware.EncryptCookies] leaves
+// it untouched. It always returns false outside tests.
 func (r *Request) SentPlainCookie(name string) bool {
 	return slices.Contains(r.state.plainCookies, name)
 }
@@ -596,29 +608,29 @@ func (r *Request) ensureBrowsersKeep(cookies []*http.Cookie) error {
 	return nil
 }
 
-// HasValidSignature reports whether the request's URL carries a signature
-// that matches it and hasn't expired.
+// HasValidSignature reports whether r.URL carries a valid, unexpired signature
+// verified by [urls.Verify].
 func (r *Request) HasValidSignature() bool {
 	return urls.Verify(r, r.URL) == nil
 }
 
-// Limits returns the limits on what the request may send.
+// Limits returns the active body [Limits] for r.
 func (r *Request) Limits() Limits {
 	return *r.state.limits
 }
 
-// SetLimits changes the limits on what the request may send. It has no
-// effect on a body that has already been read.
+// SetLimits updates the body [Limits] for r. It has no effect if the request
+// body has already been read.
 func (r *Request) SetLimits(limits Limits) {
 	*r.state.limits = limits
 }
 
-// OnFinish registers a function to run once the response has been sent.
-// The functions run in the order they were registered, whether the request
-// succeeded or failed, and their time doesn't count toward the duration in
-// the request's log line. The request's context has ended by the time they
-// run, and the connection stays busy until they return. A function
-// registered after the response was sent runs at once.
+// OnFinish registers a cleanup callback to run after the HTTP response is
+// flushed to the client. Callbacks run in registration order regardless of
+// whether the request succeeded or failed, and are excluded from the logged
+// request duration. The request context is canceled before callbacks run, and
+// a callback registered after the response has already finished runs
+// immediately.
 func (r *Request) OnFinish(clean func()) {
 	c := r.state.cleanup
 	c.mu.Lock()

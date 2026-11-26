@@ -8,8 +8,9 @@ import (
 	"go.laravel.com/web"
 )
 
-// A Resource is the handlers for the conventional actions on one kind of
-// thing. An action left nil has no route.
+// Resource defines handlers for the standard CRUD actions of a RESTful
+// resource. Any nil handler field is skipped when registered with
+// [Router.Resource]:
 //
 //	route.Resource("photos", routing.Resource{
 //		Index: photos.Index,
@@ -17,28 +18,29 @@ import (
 //		Store: photos.Store,
 //	})
 type Resource struct {
-	// Index lists the resources: GET /photos, named photos.index.
+	// Index lists resources at GET /photos (named "photos.index").
 	Index web.Handler
-	// Create shows the form for a new resource: GET /photos/create.
+	// Create displays the creation form at GET /photos/create (named "photos.create").
 	Create web.Handler
-	// Store saves a new resource: POST /photos.
+	// Store creates a resource at POST /photos (named "photos.store").
 	Store web.Handler
-	// Show shows one resource: GET /photos/{photo}.
+	// Show displays one resource at GET /photos/{photo} (named "photos.show").
 	Show web.Handler
-	// Edit shows the form for a resource: GET /photos/{photo}/edit.
+	// Edit displays the edit form at GET /photos/{photo}/edit (named "photos.edit").
 	Edit web.Handler
-	// Update saves a resource: PUT or PATCH /photos/{photo}.
+	// Update modifies a resource at PUT or PATCH /photos/{photo} (named "photos.update").
 	Update web.Handler
-	// Destroy deletes a resource: DELETE /photos/{photo}.
+	// Destroy deletes a resource at DELETE /photos/{photo} (named "photos.destroy").
 	Destroy web.Handler
 
-	// Parameter names the path parameter. Empty means the singular of the
-	// resource's name, with dashes as underscores: blog-posts is blog_post.
+	// Parameter overrides the member path parameter name. When empty, it
+	// defaults to the singularized resource name with hyphens replaced by
+	// underscores (for example, "blog-posts" becomes "blog_post").
 	Parameter string
 }
 
-// Resource registers a route for each action the resource handles. Each is
-// named after the resource and the action, such as photos.show.
+// Resource registers a route for each non-nil handler on resource. Each route
+// is named "<name>.<action>", such as "photos.show".
 func (rt *Router) Resource(name string, resource Resource) {
 	name = strings.Trim(name, "/")
 	parameter := resource.Parameter
@@ -60,9 +62,10 @@ func (rt *Router) Resource(name string, resource Resource) {
 	})
 }
 
-// A Singleton is the handlers for a resource that exists once, such as the
-// signed-in user's profile, so its paths don't name one and it has no
-// index. An action left nil has no route.
+// Singleton defines handlers for a resource that has only one instance, such
+// as the signed-in user's profile, so its routes have no member parameter or
+// index action. Any nil handler field is skipped when registered with
+// [Router.Singleton]:
 //
 //	route.Singleton("profile", routing.Singleton{
 //		Show:   profile.Show,
@@ -70,23 +73,22 @@ func (rt *Router) Resource(name string, resource Resource) {
 //		Update: profile.Update,
 //	})
 type Singleton struct {
-	// Create shows the form for the resource: GET /profile/create, named
-	// profile.create.
+	// Create displays the creation form at GET /profile/create (named "profile.create").
 	Create web.Handler
-	// Store saves the resource: POST /profile.
+	// Store creates the resource at POST /profile (named "profile.store").
 	Store web.Handler
-	// Show shows the resource: GET /profile.
+	// Show displays the resource at GET /profile (named "profile.show").
 	Show web.Handler
-	// Edit shows the form for changing the resource: GET /profile/edit.
+	// Edit displays the edit form at GET /profile/edit (named "profile.edit").
 	Edit web.Handler
-	// Update saves the resource: PUT or PATCH /profile.
+	// Update modifies the resource at PUT or PATCH /profile (named "profile.update").
 	Update web.Handler
-	// Destroy deletes the resource: DELETE /profile.
+	// Destroy deletes the resource at DELETE /profile (named "profile.destroy").
 	Destroy web.Handler
 }
 
-// Singleton registers a route for each action the singleton handles. Each is
-// named after the singleton and the action, such as profile.show.
+// Singleton registers a route for each non-nil handler on singleton. Each
+// route is named "<name>.<action>", such as "profile.show".
 func (rt *Router) Singleton(name string, singleton Singleton) {
 	name = strings.Trim(name, "/")
 	uri := "/" + name

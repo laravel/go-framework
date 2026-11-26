@@ -14,30 +14,29 @@ import (
 	"go.laravel.com/notification"
 )
 
-// A Route is where a notifiable receives Slack messages: a channel that a
-// bot token posts to, or an incoming webhook.
+// Route identifies where a recipient receives Slack messages, either as a
+// channel posted via a bot token or as an incoming webhook URL:
 //
 //	slack.Route{Channel: "C0123ABCDEF"}
 //	slack.Route{Channel: "C0123ABCDEF", Token: installation.BotToken}
 //	slack.Route{Webhook: "https://hooks.slack.com/services/T0/B0/XXXX"}
 //
-// The zero Route receives no messages. Its String never shows the token
-// or the webhook's URL.
+// The zero Route skips the Slack channel for that recipient. [Route.String]
+// redacts both Token and Webhook.
 type Route struct {
-	// Channel is a channel ID, as in C0123ABCDEF, a user ID for a direct
-	// message from the app, or a name, as in #ops. Slack recommends IDs,
-	// which survive renames. chat.postMessage posts to it.
+	// Channel is a Slack channel ID (such as "C0123ABCDEF"), a user ID for a
+	// direct message, or a channel name (such as "#ops"). Prefer IDs because
+	// they survive channel renames.
 	Channel string `json:"channel,omitzero"`
-	// Token is the bot token that posts to Channel, such as the token of a
-	// workspace that installed your app. Empty means SLACK_BOT_TOKEN.
+	// Token is the bot token used to post to Channel, such as the token from a
+	// workspace [Installation]. An empty string uses SLACK_BOT_TOKEN.
 	Token string `json:"token,omitzero"`
-	// Webhook is an incoming webhook's URL, which posts to the channel
-	// chosen when the webhook was made, with no token. A route has a
-	// Channel or a Webhook, not both.
+	// Webhook is an incoming webhook URL that posts to its configured channel
+	// without a bot token. Set either Channel or Webhook, not both.
 	Webhook string `json:"webhook,omitzero"`
 }
 
-// String describes the route without its secrets.
+// String returns a log-safe description of r with Token and Webhook redacted.
 func (r Route) String() string {
 	switch {
 	case r.Webhook != "":
@@ -49,15 +48,15 @@ func (r Route) String() string {
 	return r.Channel
 }
 
-// A Notifiable receives Slack notifications at a route. A zero route skips
-// the channel for that notifiable.
+// Notifiable receives Slack notifications at a [Route]. Returning the zero
+// [Route] skips the Slack channel for that recipient.
 type Notifiable interface {
 	SlackRoute() Route
 }
 
-// Channel posts notifications' [Message] values to the notifiable's
-// [Notifiable.SlackRoute]. Laravel registers it, so a notification posts to
-// Slack by adding a Message to its Channels.
+// Channel delivers notification [Message] values to each recipient's
+// [Notifiable.SlackRoute]. Laravel registers Channel automatically, so
+// notifications can include a [Message] in their Channels slice.
 var Channel = notification.NewChannel("slack", Notifiable.SlackRoute, func(ctx context.Context, route Route, message Message) error {
 	return from(ctx, "slack.Channel").post(ctx, route, message)
 })
@@ -141,29 +140,32 @@ func client(cfg config.Slack) *httpclient.Client {
 	return httpclient.Timeout(cmp.Or(cfg.Timeout, 10*time.Second))
 }
 
-// A RejectedError is Slack's refusal of a request, such as a message or an
-// installation.
+// RejectedError reports that Slack rejected an API or webhook request, such as
+// posting a message or completing an OAuth installation.
 type RejectedError struct {
-	// Status is the HTTP status Slack answered.
+	// Status is the HTTP status code returned by Slack.
 	Status int
-	// Code is Slack's error in an answer with ok: false, such as
-	// channel_not_found, or empty for an HTTP error.
+	// Code is the Slack API error code from an {"ok": false} response, such as
+	// "channel_not_found", or empty for an HTTP-level rejection.
 	Code string
-	Err  error
+	// Err describes the rejection.
+	Err error
 }
 
+// Error returns the rejection message.
 func (e *RejectedError) Error() string {
 	return e.Err.Error()
 }
 
+// Unwrap returns the underlying rejection error.
 func (e *RejectedError) Unwrap() error {
 	return e.Err
 }
 
-// Permanent reports whether posting again can't succeed, so a queued
-// notification fails without another try: any error code other than a
-// rate limit or an outage at Slack, and a 4xx status other than 408, 409,
-// and 429.
+// Permanent reports whether retrying cannot succeed. It returns true for Slack
+// error codes other than rate limits and transient outages, and for 4xx HTTP
+// statuses other than 408, 409, and 429. Queued notifications stop retrying
+// when Permanent returns true.
 func (e *RejectedError) Permanent() bool {
 	if e.Code != "" {
 		switch e.Code {

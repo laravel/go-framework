@@ -28,16 +28,15 @@ func (r retry) wait(attempt int) time.Duration {
 	return r.waits[min(attempt, len(r.waits))-1]
 }
 
-// RetryAfter returns how long a 429 or 503 response asks clients to wait
-// before they try again, from its Retry-After header, whether the header
-// gives a number of seconds or an HTTP date. It reads a date against the
-// clock of the application that ctx carries, or the system's clock outside
-// an application, so a test that moves the time gets the wait it expects.
-// It reports false for another status, or for a
-// header that's missing or doesn't parse.
+// RetryAfter parses the Retry-After header from a 429 or 503 response and
+// returns how long the server asks clients to wait before retrying. It supports
+// both integer seconds and HTTP-date values, measuring HTTP dates against the
+// application clock in ctx (or the system clock outside an application) so
+// time-travel tests observe the expected delay.
 //
-// A queued job that a rate-limited service turned away may release itself
-// for the wait that the service asked for:
+// RetryAfter returns 0, false for other status codes or when the header is
+// absent or unparseable. Queued jobs can use it to release themselves after a
+// rate limit:
 //
 //	if status, ok := errors.AsType[*httpclient.StatusError](err); ok {
 //		if wait, ok := status.Response.RetryAfter(ctx); ok {

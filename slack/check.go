@@ -9,9 +9,9 @@ import (
 	"unicode/utf8"
 )
 
-// Validate checks the message against Slack's documented Block Kit limits,
-// so a message Slack would refuse fails in the code that sends it, and in
-// tests. The error names each problem and its block:
+// Validate checks the message against Slack's Block Kit limits before sending
+// so invalid messages fail early in application code and tests. When
+// validation fails, the returned error lists every violation and its block:
 //
 //	slack: the message can't be sent: block 3 (section): text has 3,214 characters; Slack allows 3,000
 func (m Message) Validate() error {

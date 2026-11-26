@@ -12,20 +12,22 @@ import (
 	"go.laravel.com/console"
 )
 
-// A CommandOption changes how [Client.Command] runs a command, such as with
-// [Answer].
+// CommandOption configures how [Client.Command] and [Client.CommandArgs] run
+// a console command, such as scripting prompt answers with [Answer] or sending
+// signals with [Signal].
 type CommandOption func(run *commandRun)
 
-// Answer answers the prompt that asks question with answer. Answers must
-// come in the order the command asks, and the test fails when a prompt asks
-// another question or an answer is left over:
+// Answer scripts a response to an interactive console prompt. Provide answers
+// in the exact order the command asks them; the test fails if a prompt asks a
+// different question or if any scripted answer is unused when the command
+// exits:
 //
 //	client.Command("user:create",
 //		laraveltest.Answer("What is the user's name?", "Taylor"),
 //		laraveltest.Answer("Create the user?", "yes"),
 //	).AssertSuccessful()
 //
-// Without any answers, each prompt takes its default.
+// When no Answer options are provided, every prompt uses its default value.
 func Answer(question, answer string) CommandOption {
 	return func(run *commandRun) {
 		run.answers = append(run.answers, scripted{question, answer})
@@ -34,14 +36,15 @@ func Answer(question, answer string) CommandOption {
 
 type scripted struct{ question, answer string }
 
-// Signal sends sig to the command, as though the process received it, for
-// a command whose Signals method traps it. The command receives it from
-// [console.Console.Signals] as soon as it reads, and the test fails when the
-// command never reads it:
+// Signal delivers sig to the command through [console.Console.Signals] for
+// commands that trap signals. The command receives the signal as soon as it
+// reads from its signal channel, and the test fails if the command exits
+// without reading it:
 //
 //	client.Command("posts:prune", laraveltest.Signal(os.Interrupt)).AssertSuccessful()
 //
-// Signals that the command doesn't trap don't end its context in a test.
+// Signals that the command does not trap do not cancel the command's context
+// in tests.
 func Signal(sig os.Signal) CommandOption {
 	return func(run *commandRun) {
 		run.signals = append(run.signals, sig)
@@ -82,15 +85,17 @@ func (r *commandRun) Read([]byte) (int, error) {
 	return 0, io.EOF
 }
 
-// Command runs a command line, as you'd type it after go run ., in the
-// client's application, and returns what it printed and its exit status:
+// Command runs a console command line against the test application, just as
+// you would type it after `go run .`, and returns its captured output and exit
+// status in a [*CommandResult]:
 //
 //	client.Command("posts:prune --days=90").AssertSuccessful().AssertOutputContains("Deleted 2 drafts.")
 //
-// The command runs in the test's process, with the client's database, so a
-// command that writes rows writes them to the test's transaction. The line
-// is split on spaces, and quotes group words, as in "posts:publish 'My
-// first post'". To pass exact arguments, use [Client.CommandArgs].
+// The command runs in-process with the client's database, so writes stay
+// inside the test transaction under [RefreshDatabase]. Arguments are split on
+// whitespace, and single or double quotes group words (such as
+// "posts:publish 'My first post'"). Command fails the test if line has an
+// unclosed quote. To pass pre-split arguments, use [Client.CommandArgs].
 func (c *Client) Command(line string, options ...CommandOption) *CommandResult {
 	c.t.Helper()
 
@@ -102,8 +107,9 @@ func (c *Client) Command(line string, options ...CommandOption) *CommandResult {
 	return c.CommandArgs(args, options...)
 }
 
-// CommandArgs runs a command with exact arguments, such as
-// []string{"posts:publish", "My first post"}, as [Client.Command] does.
+// CommandArgs runs a console command with pre-split arguments, such as
+// []string{"posts:publish", "My first post"}, and returns its captured output
+// and exit status in a [*CommandResult].
 func (c *Client) CommandArgs(args []string, options ...CommandOption) *CommandResult {
 	c.t.Helper()
 
@@ -155,31 +161,33 @@ func (c *Client) CommandArgs(args []string, options ...CommandOption) *CommandRe
 	return &CommandResult{Stdout: stdout.String(), Stderr: stderr.String(), Err: err, Code: code, t: c.t}
 }
 
-// A CommandResult is what a command printed and how it exited.
+// CommandResult holds the captured output, error, and exit status of a console
+// command run through [Client.Command] or [Client.CommandArgs]. Assertion
+// methods report failures on the test and return r for chaining.
 type CommandResult struct {
-	// Stdout is what the command printed with Line and Table, and its
-	// messages, such as Info and Success.
+	// Stdout holds everything written to standard output, including Line,
+	// Table, Info, and Success output.
 	Stdout string
-	// Stderr is the command's warnings and errors, from Warn and Error,
-	// and the error it returned, which Laravel prints as it does when the
-	// command runs.
+	// Stderr holds everything written to standard error, including Warn,
+	// Error, and any returned error formatted by the framework.
 	Stderr string
-	// Err is the error the command returned, or nil.
+	// Err is the error returned by the command, or nil if it succeeded.
 	Err error
-	// Code is the status the command would exit with.
+	// Code is the process exit status code (0 on success).
 	Code int
 
 	t testing.TB
 }
 
-// AssertSuccessful asserts that the command exited with status 0.
+// AssertSuccessful fails the test unless the command exited with status 0.
 func (r *CommandResult) AssertSuccessful() *CommandResult {
 	r.t.Helper()
 
 	return r.AssertExitCode(0)
 }
 
-// AssertFailed asserts that the command exited with a status other than 0.
+// AssertFailed fails the test unless the command exited with a non-zero
+// status code.
 func (r *CommandResult) AssertFailed() *CommandResult {
 	r.t.Helper()
 
@@ -190,7 +198,7 @@ func (r *CommandResult) AssertFailed() *CommandResult {
 	return r
 }
 
-// AssertExitCode asserts that the command exited with the status code.
+// AssertExitCode fails the test unless the command exited with status code.
 func (r *CommandResult) AssertExitCode(code int) *CommandResult {
 	r.t.Helper()
 
@@ -201,8 +209,7 @@ func (r *CommandResult) AssertExitCode(code int) *CommandResult {
 	return r
 }
 
-// AssertOutputContains asserts that the command's standard output contains
-// text.
+// AssertOutputContains fails the test unless standard output contains text.
 func (r *CommandResult) AssertOutputContains(text string) *CommandResult {
 	r.t.Helper()
 
@@ -217,8 +224,8 @@ func (r *CommandResult) AssertOutputContains(text string) *CommandResult {
 	return r
 }
 
-// AssertErrorOutputContains asserts that the command's warnings and
-// errors, on standard error, contain text.
+// AssertErrorOutputContains fails the test unless standard error contains
+// text.
 func (r *CommandResult) AssertErrorOutputContains(text string) *CommandResult {
 	r.t.Helper()
 
@@ -233,8 +240,7 @@ func (r *CommandResult) AssertErrorOutputContains(text string) *CommandResult {
 	return r
 }
 
-// AssertOutputMissing asserts that the command's standard output doesn't
-// contain text.
+// AssertOutputMissing fails the test if standard output contains text.
 func (r *CommandResult) AssertOutputMissing(text string) *CommandResult {
 	r.t.Helper()
 
@@ -245,8 +251,7 @@ func (r *CommandResult) AssertOutputMissing(text string) *CommandResult {
 	return r
 }
 
-// AssertErrorOutputMissing asserts that the command's warnings and errors,
-// on standard error, don't contain text.
+// AssertErrorOutputMissing fails the test if standard error contains text.
 func (r *CommandResult) AssertErrorOutputMissing(text string) *CommandResult {
 	r.t.Helper()
 
@@ -257,8 +262,8 @@ func (r *CommandResult) AssertErrorOutputMissing(text string) *CommandResult {
 	return r
 }
 
-// AssertNoOutput asserts that the command printed nothing, to either
-// stream.
+// AssertNoOutput fails the test if the command wrote anything to standard
+// output or standard error.
 func (r *CommandResult) AssertNoOutput() *CommandResult {
 	r.t.Helper()
 

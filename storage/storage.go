@@ -1,17 +1,22 @@
-// Package storage keeps files on named disks: directories on the server and
-// buckets in S3-compatible object storage, behind one API.
+// Package storage provides a unified API for reading, writing, and serving
+// files on local directories, S3-compatible object storage, and read-through
+// disks.
 //
-// [From] returns the default disk of the application that a context
-// carries, and its Disk method the other disks by name:
+// Configure your disks in [config.Filesystems]. Package-level functions such as
+// [Put], [Get], and [URL] operate on the application's default disk from ctx.
+// Call [Use] to target another configured disk by name, or [From] to obtain the
+// default [*Disk]:
 //
-//	err := storage.From(ctx).Put(ctx, "reports/monthly.csv", report)
+//	if err := storage.Put(r, "reports/monthly.csv", report); err != nil {
+//		return web.Fail(err)
+//	}
 //
-//	url, err := storage.From(r).Disk("public").URL(r, "avatars/1.png")
+//	link, err := storage.Use("public").URL(r, "avatars/1.png")
 //
-// config.Filesystems describes the disks. Paths are relative to a disk's
-// root and use slashes. Reading a file that isn't there fails with an error
-// that matches [fs.ErrNotExist], and a path that starts with a slash or has
-// a .. segment fails with one that matches [fs.ErrInvalid].
+// All storage paths are relative to the disk root and use forward slashes.
+// Reading a missing file returns an error matching [fs.ErrNotExist], and
+// passing an invalid path (such as one starting with a slash or containing a
+// ".." segment) returns an error matching [fs.ErrInvalid].
 package storage
 
 import (
@@ -37,18 +42,21 @@ import (
 	"go.laravel.com/urls"
 )
 
-// ErrTooLarge means a file is larger than [Disk.Get] reads into memory.
+// ErrTooLarge is returned by [Disk.Get], [Disk.GetWithLimit], and [Disk.JSON]
+// when a file exceeds the allowed byte limit.
 var ErrTooLarge = errors.New("storage: file is too large to read into memory")
 
 // errUnresolved is the error of a method without a context on a disk from
 // [Use], which finds its disk only in a call's context.
 var errUnresolved = errors.New("storage: a disk from storage.Use finds its disk in each call's context, so this method needs a disk from storage.From(ctx)")
 
-// MaxGet is the most bytes [Disk.Get] and [Disk.JSON] read.
+// MaxGet is the maximum number of bytes that [Disk.Get] and [Disk.JSON] read
+// into memory (8 MiB).
 const MaxGet = 8 << 20
 
-// A Disk is where files are kept: a directory, an S3 bucket, or a primary
-// disk that reads through to a fallback. It's safe for concurrent use.
+// Disk represents a configured storage destination, such as a local directory,
+// an S3-compatible bucket, or a read-through disk backed by a primary and a
+// fallback. All methods are safe for concurrent use.
 type Disk struct {
 	name   string
 	driver driver
@@ -63,25 +71,27 @@ type disks struct {
 	logger   *slog.Logger
 }
 
-// From returns the default disk of the application that ctx carries, which
-// FILESYSTEM_DISK names. Its Disk method returns the others:
+// From returns the default [*Disk] configured by FILESYSTEM_DISK on the
+// application in ctx. Call [Disk.Disk] on the returned value to reach other
+// named disks:
 //
 //	link, err := storage.From(r).Disk("public").URL(r, "avatars/1.png")
 //
-// Local disks' URLs start at the host of the request that ctx is for, or
-// at APP_URL outside a request.
+// Public and temporary URLs for local disks use the host of the request in ctx,
+// or APP_URL when called outside a request. From panics if ctx does not carry
+// an application scope.
 func From(ctx context.Context) *Disk {
 	return from(ctx, "storage.From")
 }
 
-// New returns the default disk of the application that cfg describes, from
-// which [Disk.Disk] reaches the others. Relative roots resolve against
-// basePath, and logger receives the problems a read-through disk works
-// around. Local disks have URLs once [Disk.WithURLs] gives them a
-// generator, as [From] does.
+// New initializes all disks declared in cfg and returns the default [*Disk],
+// from which [Disk.Disk] reaches every other configured disk. Relative local
+// disk roots resolve against basePath, and logger receives non-fatal errors
+// logged during read-through promotion. Local disks can generate URLs once
+// [Disk.WithURLs] attaches a generator, which [From] does automatically.
 //
-// It fails when a disk's settings are invalid, with every problem in one
-// error.
+// New validates every disk in cfg and returns a combined error if any
+// configuration is invalid.
 func New(cfg config.Filesystems, basePath string, logger *slog.Logger) (*Disk, error) {
 	set := &disks{named: map[string]driver{}, basePath: basePath, logger: logger}
 	var problems []error
@@ -185,8 +195,8 @@ func checkMount(mount string) error {
 	return nil
 }
 
-// Disk returns the application's disk named name. It panics when
-// config.Filesystems.Disks has no disk of that name.
+// Disk returns the configured [*Disk] named name. It panics if
+// [config.Filesystems.Disks] does not define a disk with that name.
 func (d *Disk) Disk(name string) *Disk {
 	if d.driver == nil {
 		return Use(name)
@@ -199,10 +209,13 @@ func (d *Disk) Disk(name string) *Disk {
 	return &Disk{name: name, driver: opened, disks: d.disks, urls: d.urls}
 }
 
-// Build returns a disk that the configuration doesn't define, such as a
-// directory a command receives as an argument. A read-through disk may
-// name the application's disks. A built disk isn't served, so it can't
-// have a mount or URLs, but web.DiskDownload can still send its files.
+// Build constructs an on-demand [*Disk] from disk without adding it to
+// [config.Filesystems], such as for a directory passed to a console command. A
+// [config.ReadThroughDisk] may reference the application's configured disks.
+// Built disks are not served over HTTP, so Build returns an error if a local
+// disk specifies a Mount. Built disks do not support [Disk.URL] or
+// [Disk.TemporaryURL], though handlers can still serve their files with
+// web.DiskDownload. Build returns an error if called on a lazy disk from [Use].
 func (d *Disk) Build(disk config.Disk) (*Disk, error) {
 	if d.driver == nil {
 		return nil, errUnresolved
@@ -224,9 +237,8 @@ func (d *Disk) Build(disk config.Disk) (*Disk, error) {
 	return &Disk{driver: opened, disks: d.disks, urls: d.urls}, nil
 }
 
-// WithURLs returns a copy of d whose URLs, and those of the disks it
-// reaches, start at g's root and are signed with g's key. [From] returns
-// disks with the generator of ctx's application.
+// WithURLs returns a shallow copy of d that uses g to build and sign URLs for
+// local disks. [From] attaches the application's URL generator automatically.
 func (d *Disk) WithURLs(g *urls.Generator) *Disk {
 	clone := *d
 	clone.urls = g
@@ -234,9 +246,11 @@ func (d *Disk) WithURLs(g *urls.Generator) *Disk {
 	return &clone
 }
 
-// ReadStream opens a file for reading, whatever its size. Close it when
-// you're done. On a read-through disk, a file read from the fallback is
-// copied to the primary first, as the disk's promotion says.
+// ReadStream opens the file at path for streaming reads, regardless of file
+// size. Close the returned [*File] when done. On a read-through disk, reading a
+// file from the fallback promotes it to the primary according to the disk's
+// promotion policy. ReadStream returns an error matching [fs.ErrNotExist] if
+// the file does not exist, or [fs.ErrInvalid] if path is invalid.
 func (d *Disk) ReadStream(ctx context.Context, path string) (*File, error) {
 	d = d.in(ctx)
 	path, err := clean("open", path, false)
@@ -247,11 +261,12 @@ func (d *Disk) ReadStream(ctx context.Context, path string) (*File, error) {
 	return d.driver.open(ctx, path)
 }
 
-// WriteStream writes what r reads to path, replacing any file there. A
-// local disk replaces the file only once r is read to its end, so a reader
-// never sees half a file, and only the application's user may read the
-// files of a disk that isn't Public. An S3 disk sends a stream over 8 MiB
-// in 8 MiB parts.
+// WriteStream writes all bytes from r to path, creating parent directories as
+// needed and replacing any existing file. Local disks write to a temporary file
+// and rename it into place after r reaches EOF so readers never observe a
+// partial file, and restrict permissions to the application user unless
+// [config.LocalDisk.Public] is true. S3 disks upload streams larger than 8 MiB
+// using multipart uploads in 8 MiB parts.
 func (d *Disk) WriteStream(ctx context.Context, path string, r io.Reader) error {
 	d = d.in(ctx)
 	path, err := clean("write", path, false)
@@ -262,20 +277,21 @@ func (d *Disk) WriteStream(ctx context.Context, path string, r io.Reader) error 
 	return d.driver.write(ctx, path, r)
 }
 
-// Put writes contents to path, replacing any file there.
+// Put writes contents to path, replacing any existing file at that location.
 func (d *Disk) Put(ctx context.Context, path string, contents []byte) error {
 	return d.WriteStream(ctx, path, bytes.NewReader(contents))
 }
 
-// Get reads a file of up to [MaxGet] bytes into memory. A larger file fails
-// with [ErrTooLarge]: read it with [Disk.GetWithLimit] or [Disk.ReadStream].
+// Get reads the file at path into memory, up to [MaxGet] bytes. It returns
+// [ErrTooLarge] if the file exceeds [MaxGet] bytes. For larger files, use
+// [Disk.GetWithLimit] or [Disk.ReadStream].
 func (d *Disk) Get(ctx context.Context, path string) ([]byte, error) {
 	return d.GetWithLimit(ctx, path, MaxGet)
 }
 
-// GetWithLimit reads a file of up to limit bytes into memory. A larger
-// file, or one that grows past limit as it's read, fails with
-// [ErrTooLarge].
+// GetWithLimit reads the file at path into memory, up to limit bytes. It
+// returns [ErrTooLarge] if the file is larger than limit or grows past limit
+// while being read.
 func (d *Disk) GetWithLimit(ctx context.Context, path string, limit int64) ([]byte, error) {
 	file, err := d.ReadStream(ctx, path)
 	if err != nil {
@@ -297,7 +313,8 @@ func (d *Disk) GetWithLimit(ctx context.Context, path string, limit int64) ([]by
 	return contents, nil
 }
 
-// JSON decodes a JSON file of up to [MaxGet] bytes into dst.
+// JSON reads the file at path (up to [MaxGet] bytes) and decodes its JSON
+// contents into the value pointed to by dst.
 func (d *Disk) JSON(ctx context.Context, path string, dst any) error {
 	contents, err := d.Get(ctx, path)
 	if err != nil {
@@ -307,7 +324,9 @@ func (d *Disk) JSON(ctx context.Context, path string, dst any) error {
 	return json.Unmarshal(contents, dst)
 }
 
-// Metadata returns a file's size, content type, and last modification.
+// Metadata returns the size, content type, and last-modified time of the file
+// at path. It returns an error matching [fs.ErrNotExist] if the file does not
+// exist.
 func (d *Disk) Metadata(ctx context.Context, path string) (Metadata, error) {
 	d = d.in(ctx)
 	path, err := clean("stat", path, false)
@@ -318,7 +337,7 @@ func (d *Disk) Metadata(ctx context.Context, path string) (Metadata, error) {
 	return d.driver.stat(ctx, path)
 }
 
-// Exists reports whether there's a file at path.
+// Exists reports whether a file exists at path.
 func (d *Disk) Exists(ctx context.Context, path string) (bool, error) {
 	_, err := d.Metadata(ctx, path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -328,36 +347,39 @@ func (d *Disk) Exists(ctx context.Context, path string) (bool, error) {
 	return err == nil, err
 }
 
-// Missing reports whether there's no file at path.
+// Missing reports whether no file exists at path.
 func (d *Disk) Missing(ctx context.Context, path string) (bool, error) {
 	exists, err := d.Exists(ctx, path)
 
 	return !exists, err
 }
 
-// Size returns a file's size in bytes.
+// Size returns the size in bytes of the file at path.
 func (d *Disk) Size(ctx context.Context, path string) (int64, error) {
 	metadata, err := d.Metadata(ctx, path)
 
 	return metadata.Size, err
 }
 
-// LastModified returns when a file last changed.
+// LastModified returns the last modification time of the file at path.
 func (d *Disk) LastModified(ctx context.Context, path string) (time.Time, error) {
 	metadata, err := d.Metadata(ctx, path)
 
 	return metadata.LastModified, err
 }
 
-// MimeType returns a file's content type, which comes from its name or the
-// storage service, not from its contents. It's "" when neither says.
+// MimeType returns the content type of the file at path, derived from its file
+// extension or storage service metadata rather than file contents. It returns
+// an empty string if neither provides a content type.
 func (d *Disk) MimeType(ctx context.Context, path string) (string, error) {
 	metadata, err := d.Metadata(ctx, path)
 
 	return metadata.ContentType, err
 }
 
-// Delete removes a file. Deleting a file that isn't there succeeds.
+// Delete removes the file at path. Deleting a file that does not exist
+// succeeds without error. On a read-through disk, Delete removes the file from
+// both the primary and fallback disks.
 func (d *Disk) Delete(ctx context.Context, path string) error {
 	d = d.in(ctx)
 	path, err := clean("delete", path, false)
@@ -368,23 +390,26 @@ func (d *Disk) Delete(ctx context.Context, path string) error {
 	return d.driver.delete(ctx, path)
 }
 
-// Files returns the files in a directory. "" is the disk's root.
+// Files returns an iterator over the files directly inside directory. Pass ""
+// to list the disk root.
 func (d *Disk) Files(ctx context.Context, directory string) iter.Seq2[string, error] {
 	return d.list(ctx, directory, false, false)
 }
 
-// AllFiles returns the files in a directory and its subdirectories.
+// AllFiles returns an iterator over all files inside directory and its
+// subdirectories recursively. Pass "" to list the entire disk.
 func (d *Disk) AllFiles(ctx context.Context, directory string) iter.Seq2[string, error] {
 	return d.list(ctx, directory, true, false)
 }
 
-// Directories returns the directories in a directory.
+// Directories returns an iterator over the subdirectories directly inside
+// directory. Pass "" to list the disk root.
 func (d *Disk) Directories(ctx context.Context, directory string) iter.Seq2[string, error] {
 	return d.list(ctx, directory, false, true)
 }
 
-// AllDirectories returns the directories in a directory and its
-// subdirectories.
+// AllDirectories returns an iterator over all subdirectories inside directory
+// recursively. Pass "" to list the entire disk.
 func (d *Disk) AllDirectories(ctx context.Context, directory string) iter.Seq2[string, error] {
 	return d.list(ctx, directory, true, true)
 }
@@ -399,7 +424,8 @@ func (d *Disk) list(ctx context.Context, directory string, recursive, directorie
 	return d.driver.list(ctx, directory, recursive, directories)
 }
 
-// MakeDirectory creates a directory, and the directories above it.
+// MakeDirectory creates the directory at path along with any missing parent
+// directories.
 func (d *Disk) MakeDirectory(ctx context.Context, path string) error {
 	d = d.in(ctx)
 	path, err := clean("mkdir", path, false)
@@ -410,7 +436,7 @@ func (d *Disk) MakeDirectory(ctx context.Context, path string) error {
 	return d.driver.makeDirectory(ctx, path)
 }
 
-// DirectoryExists reports whether there's a directory at path.
+// DirectoryExists reports whether a directory exists at path.
 func (d *Disk) DirectoryExists(ctx context.Context, path string) (bool, error) {
 	d = d.in(ctx)
 	path, err := clean("stat", path, false)
@@ -421,7 +447,8 @@ func (d *Disk) DirectoryExists(ctx context.Context, path string) (bool, error) {
 	return d.driver.directoryExists(ctx, path)
 }
 
-// DeleteDirectory removes a directory and everything in it.
+// DeleteDirectory removes the directory at path and everything inside it.
+// Deleting a directory that does not exist succeeds without error.
 func (d *Disk) DeleteDirectory(ctx context.Context, path string) error {
 	d = d.in(ctx)
 	path, err := clean("delete", path, false)
@@ -432,12 +459,12 @@ func (d *Disk) DeleteDirectory(ctx context.Context, path string) error {
 	return d.driver.deleteDirectory(ctx, path)
 }
 
-// URL returns a file's public URL. A public local disk's URL is under its
-// mount, an S3 disk's under config.S3Disk.URL or its bucket's URL, and a
-// public Laravel Cloud bucket's under config.CloudDisk.URL. A read-through
-// disk uses the disk that has the file. Other disks, such as a private
-// Laravel Cloud bucket, fail with an error that matches
-// [errors.ErrUnsupported].
+// URL returns the public URL for path. A public local disk builds URLs under
+// its configured mount, an S3 disk uses [config.S3Disk.URL] or its bucket URL,
+// and a public Laravel Cloud bucket uses [config.CloudDisk.URL]. A read-through
+// disk resolves the URL from whichever underlying disk holds the file. Disks
+// without public access, such as a private Laravel Cloud bucket or an unmounted
+// local disk, return an error matching [errors.ErrUnsupported].
 func (d *Disk) URL(ctx context.Context, path string) (string, error) {
 	d = d.in(ctx)
 	path, err := clean("url", path, false)
@@ -469,10 +496,11 @@ func (d *Disk) URL(ctx context.Context, path string) (string, error) {
 	return "", fmt.Errorf("storage: the %s disk has no public URLs: %w", d.label(), errors.ErrUnsupported)
 }
 
-// TemporaryURL returns a URL that downloads a file until lifetime has
-// passed. On a local disk, the application signs the URL with its key and
-// serves the file from the disk's mount, so the disk needs one. On S3, the
-// URL is presigned, and takes the browser straight to the bucket.
+// TemporaryURL returns a time-limited URL that allows downloading path until
+// lifetime elapses. On a local disk, the application signs the URL with its key
+// and serves the file from the disk's configured mount. On S3, the URL is
+// presigned and sends the browser directly to the bucket. Local disks without a
+// mount return an error matching [errors.ErrUnsupported].
 func (d *Disk) TemporaryURL(ctx context.Context, path string, lifetime time.Duration) (string, error) {
 	d = d.in(ctx)
 	path, err := clean("url", path, false)
@@ -488,11 +516,10 @@ func (d *Disk) TemporaryURL(ctx context.Context, path string, lifetime time.Dura
 	return request.URL, err
 }
 
-// TemporaryUploadURL returns a request that uploads a file to path until
-// lifetime has passed, so a browser may send a large file, such as a video,
-// straight to the disk. Send the URL, method, and headers to the browser,
-// which must send them unchanged. A read-through disk uploads to its
-// primary.
+// TemporaryUploadURL returns a [SignedRequest] that lets a browser upload a
+// file directly to path until lifetime elapses, which is useful for large
+// uploads such as videos. Pass the returned URL, method, and headers to the
+// client unchanged. A read-through disk always targets its primary disk.
 func (d *Disk) TemporaryUploadURL(ctx context.Context, path string, lifetime time.Duration) (SignedRequest, error) {
 	d = d.in(ctx)
 	path, err := clean("url", path, false)
@@ -503,11 +530,14 @@ func (d *Disk) TemporaryUploadURL(ctx context.Context, path string, lifetime tim
 	return d.sign(ctx, writeStore(d.driver), path, lifetime, true)
 }
 
-// A SignedRequest is a request that a browser sends to a disk without the
-// application's help.
+// SignedRequest describes a presigned HTTP request that a client can send
+// directly to a storage disk without routing the file through the application.
 type SignedRequest struct {
-	URL    string
+	// URL is the signed destination URL.
+	URL string
+	// Method is the HTTP method the client must use (such as PUT).
 	Method string
+	// Header contains the signed headers the client must send unchanged.
 	Header http.Header
 }
 

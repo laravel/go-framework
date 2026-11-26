@@ -18,15 +18,15 @@ import (
 
 type fakerKey struct{}
 
-// WithFaker returns a copy of ctx whose factories make their values with
-// fake.
+// WithFaker returns a copy of ctx carrying fake so factories executed with that
+// context generate their values from fake.
 func WithFaker(ctx context.Context, fake *Faker) context.Context {
 	return context.WithValue(ctx, fakerKey{}, fake)
 }
 
-// FakerOf returns the faker that ctx carries, which factories make their
-// values with, or a new one that hashes passwords with the rounds of ctx's
-// application, when it has one.
+// FakerOf returns the [Faker] attached to ctx by [WithFaker]. If ctx has no
+// faker, FakerOf returns a fresh [Faker] configured with the application's
+// hashing rounds and clock when ctx carries an application scope.
 func FakerOf(ctx context.Context) *Faker {
 	if fake, ok := ctx.Value(fakerKey{}).(*Faker); ok {
 		return fake
@@ -40,28 +40,26 @@ func FakerOf(ctx context.Context) *Faker {
 	return fake
 }
 
-// A Faker makes random values that look like real data, such as names,
-// email addresses, and text, for a factory's definition and states. Its
-// methods are safe to call from several goroutines.
+// Faker generates realistic fake data such as names, email addresses, text, and
+// timestamps for factory definitions and states. All methods on Faker are safe
+// for concurrent use.
 //
-// Its zero value works. Factories take theirs from the context, which
-// [WithFaker] gives one: db:seed gives each run one, and laraveltest gives
-// each test's contexts the test's faker. Without one, a factory makes a
-// faker for the call. The faker's Hasher is the application's, so
-// [Faker.Password] uses the rounds that BCRYPT_ROUNDS sets.
+// The zero value of Faker is ready to use with a random seed, time.Now, and 12
+// bcrypt rounds. Factories read their faker from the context via [FakerOf];
+// db:seed and laraveltest attach a configured faker automatically.
 type Faker struct {
-	// Hasher hashes [Faker.Password]'s password. Its zero value uses 12
-	// rounds.
+	// Hasher hashes the default password returned by [Faker.Password]. The zero
+	// value uses 12 bcrypt rounds.
 	Hasher hash.Hasher
-	// Seed starts the faker's random values, so that a faker with the same
-	// seed makes the same values in the same order. Zero means a random
-	// seed. laraveltest seeds each test's faker from the test's name, so a
-	// test that fails gets the same values when it runs again.
+	// Seed initializes the random generator so fakers with the same seed
+	// produce the same sequence of values. Zero selects a random seed.
+	// laraveltest seeds each test's faker from the test name so failures are
+	// reproducible.
 	Seed uint64
-	// Clock returns the time that [Faker.Now] returns, and that
-	// [Faker.Past] and [Faker.Future] count from. Nil means time.Now. The
-	// faker that FakerOf and laraveltest give you reads the application's
-	// clock, so a test that travels in time moves these values too.
+	// Clock returns the current time used by [Faker.Now], [Faker.Past], and
+	// [Faker.Future]. When nil, Faker calls time.Now. Fakers created by
+	// [FakerOf] or laraveltest read the application clock so time travel moves
+	// generated timestamps.
 	Clock func() time.Time
 
 	// once makes source, which fakers from With share.
@@ -80,15 +78,12 @@ type source struct {
 	unique map[string]map[string]bool
 }
 
-// With returns a faker that draws from f's random values and remembers the
-// values that f's Unique gave out, so the two never give out the same
-// unique value, but reads its time from clock and hashes its password with
-// hasher. A test that runs two applications gives each one a faker from
-// one seeded faker this way:
+// With returns a new [Faker] that shares f's random stream, seed, and unique
+// value history, while using clock for time lookups and hasher for
+// [Faker.Password]. Use With when a test runs multiple applications that should
+// draw from one seeded faker without repeating unique values:
 //
 //	fake := base.With(func() time.Time { return date.Now(ctx) }, hash.Hasher{Rounds: 4})
-//
-// The new faker's Seed is f's.
 func (f *Faker) With(clock func() time.Time, hasher hash.Hasher) *Faker {
 	return &Faker{Hasher: hasher, Seed: f.Seed, Clock: clock, source: f.shared()}
 }
@@ -123,22 +118,22 @@ func pick[T any](r *rand.Rand, items []T) T {
 	return items[r.IntN(len(items))]
 }
 
-// Name returns a person's full name, such as Ayla Hirthe.
+// Name returns a random full name, such as "Ayla Hirthe".
 func (f *Faker) Name() string {
 	return draw(f, func(r *rand.Rand) string { return pick(r, firstNames) + " " + pick(r, lastNames) })
 }
 
-// FirstName returns a first name.
+// FirstName returns a random first name.
 func (f *Faker) FirstName() string {
 	return draw(f, func(r *rand.Rand) string { return pick(r, firstNames) })
 }
 
-// LastName returns a last name.
+// LastName returns a random last name.
 func (f *Faker) LastName() string {
 	return draw(f, func(r *rand.Rand) string { return pick(r, lastNames) })
 }
 
-// UserName returns a user name, such as ayla.hirthe or ayla42.
+// UserName returns a random username, such as "ayla.hirthe" or "ayla42".
 func (f *Faker) UserName() string {
 	return draw(f, func(r *rand.Rand) string {
 		first := strings.ToLower(pick(r, firstNames))
@@ -150,20 +145,21 @@ func (f *Faker) UserName() string {
 	})
 }
 
-// Email returns an address at example.com, example.org, or example.net,
-// which are reserved, so mail sent to it goes nowhere.
+// Email returns a random email address at a reserved example domain
+// (example.com, example.org, or example.net), so mail sent to it cannot reach
+// a real inbox.
 func (f *Faker) Email() string {
 	return draw(f, func(r *rand.Rand) string {
 		return strings.ToLower(pick(r, firstNames)+"."+pick(r, lastNames)) + "@" + pick(r, emailDomains)
 	})
 }
 
-// Word returns a lorem ipsum word.
+// Word returns a random lorem ipsum word.
 func (f *Faker) Word() string {
 	return draw(f, func(r *rand.Rand) string { return pick(r, words) })
 }
 
-// Words returns count lorem ipsum words, separated by spaces.
+// Words returns count random lorem ipsum words separated by spaces.
 func (f *Faker) Words(count int) string {
 	return draw(f, func(r *rand.Rand) string { return wordsOf(r, count) })
 }
@@ -177,13 +173,13 @@ func wordsOf(r *rand.Rand, count int) string {
 	return strings.Join(picked, " ")
 }
 
-// Slug returns three lorem ipsum words joined by hyphens, such as
-// dolor-sit-amet, for a column that a URL holds.
+// Slug returns three random lorem ipsum words joined by hyphens, such as
+// "dolor-sit-amet".
 func (f *Faker) Slug() string {
 	return draw(f, func(r *rand.Rand) string { return strings.ReplaceAll(wordsOf(r, 3), " ", "-") })
 }
 
-// Sentence returns a lorem ipsum sentence of four to ten words.
+// Sentence returns a lorem ipsum sentence containing four to ten words.
 func (f *Faker) Sentence() string {
 	return draw(f, sentence)
 }
@@ -194,7 +190,7 @@ func sentence(r *rand.Rand) string {
 	return strings.ToUpper(text[:1]) + text[1:] + "."
 }
 
-// Paragraph returns a lorem ipsum paragraph of three to six sentences.
+// Paragraph returns a lorem ipsum paragraph containing three to six sentences.
 func (f *Faker) Paragraph() string {
 	return draw(f, paragraph)
 }
@@ -208,7 +204,7 @@ func paragraph(r *rand.Rand) string {
 	return strings.Join(sentences, " ")
 }
 
-// Paragraphs returns count paragraphs, separated by blank lines.
+// Paragraphs returns count lorem ipsum paragraphs separated by blank lines.
 func (f *Faker) Paragraphs(count int) string {
 	return draw(f, func(r *rand.Rand) string {
 		paragraphs := make([]string, count)
@@ -220,13 +216,14 @@ func (f *Faker) Paragraphs(count int) string {
 	})
 }
 
-// Number returns a whole number from low to high, including both.
+// Number returns a random integer in the inclusive range [low, high].
 func (f *Faker) Number(low, high int) int {
 	return draw(f, func(r *rand.Rand) int { return low + r.IntN(high-low+1) })
 }
 
-// Decimal returns a number from low to high, including both, with scale
-// digits after its point, such as a price from Decimal(1, 999, 2).
+// Decimal returns a random [numeric.Decimal] in the inclusive range [low, high]
+// with scale digits after the decimal point, such as a price from
+// Decimal(1, 999, 2).
 func (f *Faker) Decimal(low, high int64, scale int) numeric.Decimal {
 	factor := int64(math.Pow10(scale))
 
@@ -235,52 +232,51 @@ func (f *Faker) Decimal(low, high int64, scale int) numeric.Decimal {
 	})
 }
 
-// Float returns a number from low to high, such as a rating from
-// Float(0, 5).
+// Float returns a random float64 in the half-open range [low, high), such as a
+// rating from Float(0, 5).
 func (f *Faker) Float(low, high float64) float64 {
 	return draw(f, func(r *rand.Rand) float64 { return low + r.Float64()*(high-low) })
 }
 
-// Boolean returns true percent percent of the time, so Boolean(25) is true
-// about once in four calls.
+// Boolean returns true with the given percentage probability (0 to 100), so
+// Boolean(25) returns true roughly one in four calls.
 func (f *Faker) Boolean(percent int) bool {
 	return draw(f, func(r *rand.Rand) bool { return r.IntN(100) < percent })
 }
 
-// Pick returns one of items.
+// Pick returns a random element from items. It panics if items is empty.
 func (f *Faker) Pick[T any](items ...T) T {
 	return draw(f, func(r *rand.Rand) T { return pick(r, items) })
 }
 
-// Past returns a time within d before [Faker.Now], to the second.
+// Past returns a random time within duration d before [Faker.Now], truncated to
+// whole seconds.
 func (f *Faker) Past(d time.Duration) time.Time {
 	now := f.Now()
 
 	return draw(f, func(r *rand.Rand) time.Time { return now.Add(-randomSpan(r, d)) })
 }
 
-// Future returns a time within d after [Faker.Now], to the second.
+// Future returns a random time within duration d after [Faker.Now], truncated
+// to whole seconds.
 func (f *Faker) Future(d time.Duration) time.Time {
 	now := f.Now()
 
 	return draw(f, func(r *rand.Rand) time.Time { return now.Add(randomSpan(r, d)) })
 }
 
-// Between returns a time from start to end, including both, to the second,
-// such as a date in last year's season.
+// Between returns a random time in the inclusive range [start, end], truncated
+// to whole seconds in start's location.
 func (f *Faker) Between(start, end time.Time) time.Time {
 	return draw(f, func(r *rand.Rand) time.Time {
 		return time.Unix(start.Unix()+r.Int64N(end.Unix()-start.Unix()+1), 0).In(start.Location())
 	})
 }
 
-// Now returns the current time on the faker's clock, for a definition's
-// timestamps, such as a user whose email is already verified:
+// Now returns the current time from the faker's clock. Use it for timestamps in
+// factory definitions so tests that travel in time shift generated values:
 //
 //	EmailVerifiedAt: new(fake.Now()),
-//
-// In a test, it's the application's time, so it moves when the test
-// travels.
 func (f *Faker) Now() time.Time {
 	if f.Clock == nil {
 		return time.Now()
@@ -294,68 +290,68 @@ func randomSpan(r *rand.Rand, d time.Duration) time.Duration {
 	return time.Duration(1+r.Int64N(max(int64(d/time.Second), 1))) * time.Second
 }
 
-// Company returns a company's name, such as Hirthe Group.
+// Company returns a random company name, such as "Hirthe Group".
 func (f *Faker) Company() string {
 	return draw(f, func(r *rand.Rand) string { return pick(r, lastNames) + " " + pick(r, companySuffixes) })
 }
 
-// City returns a city's name.
+// City returns a random city name.
 func (f *Faker) City() string {
 	return draw(f, func(r *rand.Rand) string { return pick(r, cities) })
 }
 
-// State returns the name of a US state, such as Texas.
+// State returns the name of a random US state, such as "Texas".
 func (f *Faker) State() string {
 	return draw(f, func(r *rand.Rand) string { return pick(r, states) })
 }
 
-// PostalCode returns a five-digit postal code, such as 04102.
+// PostalCode returns a random five-digit postal code, such as "04102".
 func (f *Faker) PostalCode() string {
 	return draw(f, func(r *rand.Rand) string { return fmt.Sprintf("%05d", 501+r.IntN(99000)) })
 }
 
-// Country returns a country's name, such as Portugal.
+// Country returns a random country name, such as "Portugal".
 func (f *Faker) Country() string {
 	return draw(f, func(r *rand.Rand) string { return pick(r, countries).name })
 }
 
-// CountryCode returns a country's two-letter ISO 3166 code, such as PT.
+// CountryCode returns a random two-letter ISO 3166 country code, such as "PT".
 func (f *Faker) CountryCode() string {
 	return draw(f, func(r *rand.Rand) string { return pick(r, countries).code })
 }
 
-// StreetAddress returns a street address, such as 4120 Maple Avenue.
+// StreetAddress returns a random street address, such as "4120 Maple Avenue".
 func (f *Faker) StreetAddress() string {
 	return draw(f, func(r *rand.Rand) string {
 		return fmt.Sprintf("%d %s %s", 1+r.IntN(9999), pick(r, streetNames), pick(r, streetSuffixes))
 	})
 }
 
-// PhoneNumber returns a phone number in the 555 range, which is reserved
-// for fiction, such as (412) 555-0187.
+// PhoneNumber returns a random phone number in the reserved 555 fiction range,
+// such as "(412) 555-0187".
 func (f *Faker) PhoneNumber() string {
 	return draw(f, func(r *rand.Rand) string {
 		return fmt.Sprintf("(%d) 555-%04d", 201+r.IntN(780), 100+r.IntN(100))
 	})
 }
 
-// URL returns a website's address at one of the reserved example domains.
+// URL returns a random HTTPS URL on one of the reserved example domains.
 func (f *Faker) URL() string {
 	return draw(f, func(r *rand.Rand) string {
 		return "https://" + pick(r, words) + "." + pick(r, emailDomains)
 	})
 }
 
-// IPv4 returns an IPv4 address in a range reserved for documentation, such
-// as 198.51.100.24, so it never names a real host.
+// IPv4 returns a random IPv4 address in a documentation range (192.0.2.0/24,
+// 198.51.100.0/24, or 203.0.113.0/24) so it never targets a real host.
 func (f *Faker) IPv4() string {
 	return draw(f, func(r *rand.Rand) string {
 		return pick(r, []string{"192.0.2", "198.51.100", "203.0.113"}) + "." + strconv.Itoa(1+r.IntN(254))
 	})
 }
 
-// IPv6 returns an IPv6 address in 2001:db8::/32, the range reserved for
-// documentation, such as 2001:db8:85a3:8d3:1319:8a2e:370:7348.
+// IPv6 returns a random IPv6 address in the 2001:db8::/32 documentation range,
+// such as "2001:db8:85a3:8d3:1319:8a2e:370:7348".
 func (f *Faker) IPv6() string {
 	return draw(f, func(r *rand.Rand) string {
 		groups := []string{"2001", "db8"}
@@ -368,7 +364,7 @@ func (f *Faker) IPv6() string {
 }
 
 // UUID returns a random version 4 UUID, such as
-// 1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed.
+// "1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed".
 func (f *Faker) UUID() string {
 	return draw(f, func(r *rand.Rand) string {
 		var b [16]byte
@@ -382,8 +378,8 @@ func (f *Faker) UUID() string {
 	})
 }
 
-// ULID returns a random ULID whose time is [Faker.Now], such as
-// 01JD4V9Q8Y6X0F3W2K7RNC5MZB.
+// ULID returns a random ULID stamped with [Faker.Now], such as
+// "01JD4V9Q8Y6X0F3W2K7RNC5MZB".
 func (f *Faker) ULID() string {
 	ms := uint64(f.Now().UnixMilli())
 
@@ -406,7 +402,7 @@ const crockford = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 const alphanumerics = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 
-// Alphanumeric returns length random letters and digits.
+// Alphanumeric returns a random string of length ASCII letters and digits.
 func (f *Faker) Alphanumeric(length int) string {
 	return draw(f, func(r *rand.Rand) string {
 		b := make([]byte, length)
@@ -418,13 +414,12 @@ func (f *Faker) Alphanumeric(length int) string {
 	})
 }
 
-// Password returns the hash of "password", which a factory sets on a user
-// so a test can log in as them. The faker hashes it once, with its Hasher,
-// and returns the same hash every time after, so creating many users costs
-// one hash.
+// Password returns a bcrypt hash of "password" so tests can authenticate as
+// factory-created users. Faker computes the hash once with f.Hasher and reuses
+// it on subsequent calls so creating many users only hashes once.
 //
-// It panics when the hasher can't hash, which only rounds outside
-// [hash.MinRounds] and [hash.MaxRounds] cause.
+// Password panics if f.Hasher fails to hash, which happens only when its
+// configured rounds fall outside [hash.MinRounds] and [hash.MaxRounds].
 func (f *Faker) Password() string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -440,21 +435,21 @@ func (f *Faker) Password() string {
 	return f.password
 }
 
-// Unique returns a faker whose values don't repeat, for columns with a
-// unique index:
+// Unique returns a [Unique] generator backed by f that avoids repeating values
+// within the same method, which is useful for columns with a unique index:
 //
 //	Email: fake.Unique().Email(),
 //
-// It knows the values that this faker's Unique gave out, and the Unique of
-// each faker that shares its values through [Faker.With], not the rows in
-// the table.
+// Uniqueness is tracked in memory across f and any fakers derived from it with
+// [Faker.With], not against existing database rows.
 func (f *Faker) Unique() Unique {
 	return Unique{f}
 }
 
-// Unique makes values that its [Faker] hasn't given out from the same
-// method before. When ten values in a row repeat, it adds a number to the
-// next one, as in ayla.hirthe.2@example.net, so it doesn't run out.
+// Unique generates values that its [Faker] has not previously returned from the
+// same method. After ten consecutive collisions on a text method, Unique
+// appends an incrementing counter (such as "ayla.hirthe.2@example.net") so it
+// never runs out of values.
 type Unique struct {
 	f *Faker
 }
@@ -462,27 +457,27 @@ type Unique struct {
 // draws is how many repeated values Unique draws before it adds a number.
 const draws = 10
 
-// Name returns a full name that Unique hasn't given out.
+// Name returns a full name not previously returned by Unique.Name.
 func (u Unique) Name() string {
 	return u.text("name", u.f.Name, func(name string, n int) string { return fmt.Sprintf("%s %d", name, n) })
 }
 
-// FirstName returns a first name that Unique hasn't given out.
+// FirstName returns a first name not previously returned by Unique.FirstName.
 func (u Unique) FirstName() string {
 	return u.text("first_name", u.f.FirstName, func(name string, n int) string { return fmt.Sprintf("%s %d", name, n) })
 }
 
-// LastName returns a last name that Unique hasn't given out.
+// LastName returns a last name not previously returned by Unique.LastName.
 func (u Unique) LastName() string {
 	return u.text("last_name", u.f.LastName, func(name string, n int) string { return fmt.Sprintf("%s %d", name, n) })
 }
 
-// UserName returns a user name that Unique hasn't given out.
+// UserName returns a username not previously returned by Unique.UserName.
 func (u Unique) UserName() string {
 	return u.text("user_name", u.f.UserName, func(name string, n int) string { return fmt.Sprintf("%s%d", name, n) })
 }
 
-// Email returns an email address that Unique hasn't given out.
+// Email returns an email address not previously returned by Unique.Email.
 func (u Unique) Email() string {
 	return u.text("email", u.f.Email, func(email string, n int) string {
 		local, domain, _ := strings.Cut(email, "@")
@@ -491,37 +486,36 @@ func (u Unique) Email() string {
 	})
 }
 
-// Word returns a word that Unique hasn't given out.
+// Word returns a word not previously returned by Unique.Word.
 func (u Unique) Word() string {
 	return u.text("word", u.f.Word, func(word string, n int) string { return fmt.Sprintf("%s%d", word, n) })
 }
 
-// Slug returns a slug that Unique hasn't given out, such as
-// dolor-sit-amet-2.
+// Slug returns a slug not previously returned by Unique.Slug, such as
+// "dolor-sit-amet-2".
 func (u Unique) Slug() string {
 	return u.text("slug", u.f.Slug, func(slug string, n int) string { return fmt.Sprintf("%s-%d", slug, n) })
 }
 
-// Company returns a company's name that Unique hasn't given out.
+// Company returns a company name not previously returned by Unique.Company.
 func (u Unique) Company() string {
 	return u.text("company", u.f.Company, func(name string, n int) string { return fmt.Sprintf("%s %d", name, n) })
 }
 
-// PhoneNumber returns a phone number that Unique hasn't given out, such as
-// (412) 555-0187 x2.
+// PhoneNumber returns a phone number not previously returned by
+// Unique.PhoneNumber, such as "(412) 555-0187 x2".
 func (u Unique) PhoneNumber() string {
 	return u.text("phone_number", u.f.PhoneNumber, func(phone string, n int) string { return fmt.Sprintf("%s x%d", phone, n) })
 }
 
-// URL returns a website's address that Unique hasn't given out.
+// URL returns an HTTPS URL not previously returned by Unique.URL.
 func (u Unique) URL() string {
 	return u.text("url", u.f.URL, func(url string, n int) string { return fmt.Sprintf("%s/%d", url, n) })
 }
 
-// Alphanumeric returns length letters and digits that Unique hasn't given
-// out. A number would change the length, so it panics once a thousand draws
-// in a row repeat, such as after it gave out most of the 62 strings of
-// length 1.
+// Alphanumeric returns a random string of length ASCII letters and digits not
+// previously returned by Unique.Alphanumeric. Because appending a counter would
+// change the length, Alphanumeric panics after 1,000 consecutive collisions.
 func (u Unique) Alphanumeric(length int) string {
 	for range 1000 {
 		if text := u.f.Alphanumeric(length); u.claim("alphanumeric", text) {
@@ -532,8 +526,9 @@ func (u Unique) Alphanumeric(length int) string {
 	panic(fmt.Sprintf("factory: Unique().Alphanumeric(%d) gave out nearly every string of %[1]d characters", length))
 }
 
-// Number returns a whole number from low to high that Unique hasn't given
-// out. It panics once it has given out every number in the range.
+// Number returns an integer in the inclusive range [low, high] not previously
+// returned by Unique.Number. Number panics once every integer in the range has
+// been returned.
 func (u Unique) Number(low, high int) int {
 	for range draws {
 		n := u.f.Number(low, high)

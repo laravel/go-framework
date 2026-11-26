@@ -1,4 +1,5 @@
-// Package rule holds the validation rules, for the Rules method of a form:
+// Package rule provides the built-in validation rules used in a form's Rules
+// method:
 //
 //	func (StorePost) Rules() validation.Rules {
 //		return validation.Rules{
@@ -7,10 +8,12 @@
 //		}
 //	}
 //
-// A rule other than a presence rule, such as Required, skips a field that is
-// missing, null, or blank. Size rules, such as Max, measure a field by its Go
-// type: characters for a string, the value for a number, items for a slice
-// or map, and kilobytes for an upload.
+// Rules other than implicit presence rules (such as [Required] and [Present])
+// skip fields that are missing, null, or blank. Size rules such as [Min] and
+// [Max] measure each field by its Go type: Unicode characters for strings,
+// numeric value for numbers, item count for slices and maps, and kilobytes for
+// uploaded files. Use [Func] for one-off custom checks, [Bail] to stop on a
+// field's first failure, and [Unique] or [Exists] for database checks.
 package rule
 
 import (
@@ -54,7 +57,8 @@ func fixed(values map[string]string) func(validation.Field) map[string]string {
 	return func(validation.Field) map[string]string { return maps.Clone(values) }
 }
 
-// A Func is a function that is a rule, for a check that only one form needs:
+// Func adapts a function to a [validation.Rule] for one-off checks specific to
+// a single form:
 //
 //	"username": {rule.Func(func(ctx context.Context, field validation.Field) error {
 //		if field.String() == "admin" {
@@ -64,13 +68,13 @@ func fixed(values map[string]string) func(validation.Field) map[string]string {
 //	})},
 type Func func(ctx context.Context, field validation.Field) error
 
-// Validate calls fn.
+// Validate calls fn with ctx and field.
 func (fn Func) Validate(ctx context.Context, field validation.Field) error {
 	return fn(ctx, field)
 }
 
-// Bail stops checking a field after its first failure. Other fields still
-// run their rules.
+// Bail stops evaluating remaining rules on a field after its first failure.
+// Other fields still run their rules.
 var Bail validation.Rule = bail{}
 
 type bail struct{}
@@ -78,8 +82,9 @@ type bail struct{}
 func (bail) Validate(context.Context, validation.Field) error { return nil }
 func (bail) Bail() bool                                       { return true }
 
-// A Number is any Go number, so Max(limit) works for an int limit and a
-// float64 one alike.
+// Number constrains numeric limits accepted by size rules such as [Min],
+// [Max], [Between], [Size], and [MultipleOf], allowing integer and floating-point
+// arguments alike.
 type Number interface {
 	~int | ~int8 | ~int16 | ~int32 | ~int64 |
 		~uint | ~uint8 | ~uint16 | ~uint32 | ~uint64 |

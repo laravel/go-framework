@@ -11,28 +11,31 @@ import (
 	"go.laravel.com/web"
 )
 
-// PreventRequestsDuringMaintenance answers every request with a 503 while
-// the application is down for maintenance, which the down command starts
-// and the up command ends. It runs as global middleware, so a request
-// stops before any route's middleware or handler runs.
+// PreventRequestsDuringMaintenance responds with 503 Service Unavailable while
+// the application is in maintenance mode (enabled by the down command and
+// disabled by the up command). It runs as global middleware so requests stop
+// before any route middleware or handler executes.
 //
-// While the application is down, these requests still get through:
+// While maintenance mode is active, requests still pass through in two cases:
 //
-//   - A request whose path matches one of Except or of the paths the down
-//     command excepted.
-//   - A visitor with the bypass cookie. Visiting the secret that down was
-//     given, as in /my-secret, sets the cookie for 12 hours and redirects
-//     home.
+//   - The request path matches an entry in Except or a path passed to the down
+//     command.
+//   - The request carries a valid maintenance bypass cookie. Visiting the
+//     secret path passed to down (such as /my-secret) sets that cookie for 12
+//     hours and redirects to "/".
 //
-// The response carries the Retry-After and Refresh headers down was given.
-// down's --redirect sends every other request to one path, and --render
-// answers with a view that down rendered in place of the error page.
+// Responses include any Retry-After and Refresh headers configured via down.
+// The down command's --redirect flag redirects blocked requests to a single
+// path, and --render returns a prerendered HTML view in place of the default
+// error page.
 type PreventRequestsDuringMaintenance struct {
-	// Except are the paths that keep answering while the application is
-	// down, where * stands for any text, such as webhooks/*.
+	// Except lists path patterns that remain reachable during maintenance
+	// mode, where "*" matches any characters, such as "webhooks/*".
 	Except []string
 }
 
+// Handle checks whether maintenance mode is active and either forwards r to
+// next, issues a bypass cookie redirect, or returns the maintenance response.
 func (m PreventRequestsDuringMaintenance) Handle(r *web.Request, next web.Next) *web.Response {
 	mode, err := maintenance.Read(maintenance.Path(config.From(r).App.StoragePath()))
 	if mode == nil {

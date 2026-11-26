@@ -7,13 +7,14 @@ import (
 	"strings"
 )
 
-// In returns a list of values that a raw query binds one placeholder each,
-// as ?, ?, ?, for the ? it's bound to:
+// In expands a slice or array into comma-separated ? placeholders for a raw
+// query:
 //
 //	err := db.Select(ctx, &users, "select * from users where role in (?)", db.In([]string{"admin", "editor"}))
 //
-// values is a slice. An empty slice makes the query fail without running,
-// since in () isn't SQL, so check for one when the list comes from input.
+// Passing a non-slice or an empty slice produces an [Expr] that fails the query
+// before any SQL runs, because `in ()` is invalid SQL. Check for empty slices
+// when the values come from user input.
 func In(values any) Expr {
 	list := reflect.ValueOf(values)
 	if list.Kind() != reflect.Slice && list.Kind() != reflect.Array {
@@ -31,14 +32,15 @@ func In(values any) Expr {
 	return expanded(placeholders(len(args)), args)
 }
 
-// Rows returns rows that a raw insert binds after values, as (?, ?), (?, ?),
-// with each row's columns in the order you name them:
+// Rows expands a slice or array of structs or [Values] maps into parenthesized
+// placeholder tuples for a raw multi-row insert, binding each row's columns in
+// the order listed:
 //
 //	_, err := db.Exec(ctx, "insert into users (name, email) values ?", db.Rows(users, "name", "email"))
 //
-// rows is a slice of structs, whose fields map to columns as they do when
-// rows are scanned, or of [Values]. An empty slice makes the query fail
-// without running.
+// Struct fields map to column names using the same rules as [Fields]. Passing a
+// non-slice, an empty slice, no columns, a nil row, or a row missing a named
+// column produces an [Expr] that fails the query before any SQL runs.
 func Rows(rows any, columns ...string) Expr {
 	list := reflect.ValueOf(rows)
 	if list.Kind() != reflect.Slice && list.Kind() != reflect.Array {

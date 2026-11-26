@@ -6,31 +6,29 @@ import (
 	"time"
 )
 
-// A Store keeps workflow runs: their input, their journal, and the values
-// they wait for. Laravel replays runs, retries their steps, encodes their
-// values, and dispatches their jobs, so a store only keeps runs. It saves
-// inputs, outputs, and resume values as the JSON text it receives.
+// Store persists workflow runs, their journal entries, and the resume values
+// they wait on. Laravel handles replay, retries, JSON encoding, and job
+// scheduling, so a Store only stores opaque JSON strings and enforces lease
+// and resume atomicity.
 //
-// Each token has a list of the values that resumes gave it, numbered from 1
-// in the order they arrived. A run reads the list by number: a wait reads
-// value 1, and an inbox reads values 1, 2, 3, and so on. Reading doesn't
-// remove a value, so several runs may read one token, and a run that
-// crashed after reading a value reads it again.
+// Each token maintains an append-only list of resume values numbered starting
+// at 1. A single wait reads value 1, while an inbox reads values 1, 2, 3, and
+// so on. Reading does not remove values, so multiple runs can observe the same
+// token and crashed advances can replay safely.
 //
-// A store makes three operations atomic. Every other operation is a plain
-// write:
+// Implementations must guarantee three atomic invariants:
 //
-//   - Of two [Store.Claim] calls for one run, only one gets the lease.
-//   - Two [Store.Resume] calls for one token give their values different
-//     numbers.
-//   - A [Store.Wait] and a [Store.Resume] for one token can't miss each
-//     other: either the resume returns the run that waits, or the wait
-//     returns the value.
+//   - Of two concurrent [Store.Claim] calls for one run, only one obtains the
+//     lease.
+//   - Concurrent [Store.Resume] calls for one token assign distinct sequence
+//     numbers to their values.
+//   - A concurrent [Store.Wait] and [Store.Resume] for one token cannot miss
+//     each other: either Resume returns the waiting run or Wait returns the
+//     value.
 //
-// A store reads the time for its leases from the system's clock, so a test
-// that moves the application's clock doesn't end a lease. Run
-// workflowtest.StoreContract against a store of your own to check that it keeps
-// this contract.
+// Leases use the system clock rather than the application's testable clock so
+// time travel in tests does not prematurely expire an active lease. Verify
+// custom implementations with workflowtest.StoreContract.
 type Store interface {
 	// Create saves a new run as [Pending], as [NewRecord] builds it. When
 	// run.Unique is set and an unfinished run already holds that key, it
@@ -112,67 +110,78 @@ type Store interface {
 	PruneResumes(ctx context.Context, before time.Time) (int64, error)
 }
 
-// A NewRun is a run to save, which [Store.Create] receives.
+// NewRun holds the initial fields of a workflow run passed to [Store.Create].
 type NewRun struct {
-	// ID is the run's ID.
+	// ID is the run's unique identifier.
 	ID RunID
 	// Workflow is the workflow's registered name.
 	Workflow string
-	// Input is the workflow struct, as JSON.
+	// Input holds the JSON-encoded workflow struct.
 	Input string
-	// Context is the context values the run started with, as JSON, which
-	// every advance restores.
+	// Context holds the JSON-encoded context values captured at start and
+	// restored on every advance.
 	Context string
-	// Connection is the queue connection the run's jobs use.
+	// Connection is the queue connection for the run's advance jobs.
 	Connection string
-	// Queue is the queue the run's jobs join.
+	// Queue is the queue name for the run's advance jobs.
 	Queue string
 	// CreatedAt is when the run started.
 	CreatedAt time.Time
-	// WakeAt is when the run may first advance.
+	// WakeAt is when the run is eligible for its first advance.
 	WakeAt time.Time
-	// Attributes are the labels the run started with.
+	// Attributes holds the initial labels set on the run.
 	Attributes map[string]string
-	// Unique is a key that no other unfinished run may hold, or empty.
+	// Unique is an optional deduplication key held until the run ends.
 	Unique string
-	// Purge deletes the run's data when it finishes.
+	// Purge deletes payload data when the run finishes.
 	Purge bool
 }
 
-// A RunRecord is a run as a store keeps it, without its entries.
+// RunRecord holds a persisted workflow run without its journal entries.
 type RunRecord struct {
-	ID         RunID
-	Workflow   string
-	Input      string
-	Context    string
+	// ID is the run's unique identifier.
+	ID RunID
+	// Workflow is the workflow's registered name.
+	Workflow string
+	// Input holds the JSON-encoded workflow struct, or [PurgedInput] once
+	// purged.
+	Input string
+	// Context holds the JSON-encoded context values restored on each advance.
+	Context string
+	// Connection is the queue connection for the run's advance jobs.
 	Connection string
-	Queue      string
-	Status     Status
-	// Output is what the workflow returned, as JSON, once the run has
-	// completed, or empty.
+	// Queue is the queue name for the run's advance jobs.
+	Queue string
+	// Status is the run's current [Status].
+	Status Status
+	// Output holds the workflow's JSON-encoded return value once [Completed],
+	// or empty.
 	Output string
-	// Error is the error the run failed with, or the reason it was
-	// cancelled, or empty.
+	// Error holds the failure message once [Failed] or the cancellation reason
+	// once [Cancelled], or empty.
 	Error string
-	// WakeAt is when the run next has something to do, or the zero time
-	// when only a resume moves it on.
-	WakeAt     time.Time
-	CreatedAt  time.Time
+	// WakeAt is the next scheduled wake-up time, or the zero time if the run
+	// waits only for a resume or has ended.
+	WakeAt time.Time
+	// CreatedAt is when the run started.
+	CreatedAt time.Time
+	// FinishedAt is when the run reached a terminal status, or the zero time.
 	FinishedAt time.Time
+	// Attributes holds the run's labels.
 	Attributes map[string]string
-	// Purge deletes the run's data when it finishes. Once a run with Purge
-	// set has finished, its input, context, output, and error are gone, and
-	// so are its entries' outputs and errors.
+	// Purge deletes the run's input, context, output, error, and entry
+	// payloads once the run finishes.
 	Purge bool
 }
 
-// PurgedInput is what a purged run's input reads as.
+// PurgedInput is the placeholder JSON stored in [RunRecord.Input] after a
+// run's data has been purged.
 const PurgedInput = "null"
 
 // purgedContext is what a purged run's context reads as.
 const purgedContext = "{}"
 
-// NewRecord returns the pending record that [Store.Create] saves for run.
+// NewRecord initializes a [Pending] [RunRecord] from run for [Store.Create].
 func NewRecord(run NewRun) RunRecord {
 	return RunRecord{
 		ID:         run.ID,
@@ -189,8 +198,8 @@ func NewRecord(run NewRun) RunRecord {
 	}
 }
 
-// End applies how an advance ended at now, as [Store.Release] saves it. A
-// run that finishes with Purge set loses its data.
+// End applies outcome at time now for [Store.Release]. If r.Purge is true and
+// outcome ends the run, End clears the run's payload data.
 func (r *RunRecord) End(outcome Outcome, now time.Time) {
 	switch outcome.Status {
 	case Completed:
@@ -205,9 +214,8 @@ func (r *RunRecord) End(outcome Outcome, now time.Time) {
 	}
 }
 
-// Cancel marks the run [Cancelled] at now with the reason, as
-// [Store.Cancel] saves it. A run with Purge set loses its data but keeps
-// the reason.
+// Cancel marks r as [Cancelled] at time now with reason for [Store.Cancel]. If
+// r.Purge is true, Cancel clears payload data while keeping reason in Error.
 func (r *RunRecord) Cancel(reason string, now time.Time) {
 	r.Status, r.WakeAt, r.FinishedAt = Cancelled, time.Time{}, now
 	if r.Purge {
@@ -220,102 +228,100 @@ func (r *RunRecord) forgetData() {
 	r.Input, r.Context, r.Output, r.Error = PurgedInput, purgedContext, "", ""
 }
 
-// A Kind is what a journal entry records.
+// Kind identifies the type of operation recorded in a journal [Entry].
 type Kind string
 
 const (
-	// KindStep is a step, from [Run.Step], [Run.Do], or [Run.Go].
+	// KindStep records a step from [Run.Step], [Run.Do], or [Run.Go].
 	KindStep Kind = "step"
-	// KindSleep is a sleep, from [Run.Sleep] or [Run.SleepUntil].
+	// KindSleep records a sleep from [Run.Sleep] or [Run.SleepUntil].
 	KindSleep Kind = "sleep"
-	// KindWait is a wait for a token, from [Run.WaitFor] or
-	// [Run.WaitWithin].
+	// KindWait records a token wait from [Run.WaitFor] or [Run.WaitWithin].
 	KindWait Kind = "wait"
-	// KindInbox is one read of an inbox. Its name is the token and the
-	// read's number, as in expenses.7.votes #2.
+	// KindInbox records a single read of an [Inbox], named "<token> #<read>"
+	// such as "expenses.7.votes #2".
 	KindInbox Kind = "inbox"
 )
 
-// An Entry is one line of a run's journal: a step, a sleep, a wait, or an
-// inbox read, and how far it has come. A run's entries differ by their kind
-// and name.
+// Entry represents a single line in a run's journal: a step, sleep, wait, or
+// inbox read, uniquely identified within the run by Kind and Name.
 type Entry struct {
+	// Kind identifies the entry type.
 	Kind Kind
-	// Name is the step's or sleep's name, the wait's token, or the inbox's
-	// token and the read's number.
+	// Name is the step or sleep name, the wait token, or the inbox token and
+	// read number.
 	Name string
-	// Status is [Pending], [Completed], or [Failed]. A pending step is
-	// running or will be tried again, a pending sleep hasn't ended, and a
-	// pending wait hasn't been resumed.
+	// Status is [Pending], [Completed], or [Failed].
 	Status Status
-	// Tries is how many times the step has been tried.
+	// Tries is the number of attempts made for a step entry.
 	Tries int
-	// Output is what the step returned or the value that resumed the wait,
-	// as JSON, or empty. A wait that timed out has none.
+	// Output holds the JSON-encoded step return value or resume payload, or
+	// empty for a timed-out wait or incomplete entry.
 	Output string
-	// Error is the error from the step's last failed try, or empty.
+	// Error holds the error message from the step's last failed attempt.
 	Error string
-	// WakeAt is when the sleep ends, the wait times out, or the step is
-	// tried again, or the zero time.
+	// WakeAt is when the sleep ends, the wait times out, or the next retry is
+	// scheduled, or the zero time.
 	WakeAt time.Time
-	// StartedAt is when the run first reached the entry.
+	// StartedAt is when the run first reached this entry.
 	StartedAt time.Time
 	// FinishedAt is when the entry completed or failed, or the zero time.
 	FinishedAt time.Time
 }
 
-// A ClaimState is what [Store.Claim] found.
+// ClaimState reports the outcome of a [Store.Claim] attempt.
 type ClaimState int
 
 const (
-	// Claimed means the caller holds the run's lease, and the run is now
+	// Claimed indicates that the caller acquired the lease and the run is now
 	// [Running].
 	Claimed ClaimState = iota + 1
-	// Held means another caller holds the run's lease.
+	// Held indicates that another worker currently holds the run's lease.
 	Held
-	// Ended means the run doesn't exist or has completed, failed, or been
-	// cancelled.
+	// Ended indicates that the run does not exist or has already ended.
 	Ended
 )
 
-// A Claim is what [Store.Claim] found, with the run and its entries when it
-// was claimed.
+// Claim is the result of [Store.Claim], containing the run record and journal
+// entries when State is [Claimed].
 type Claim struct {
-	State   ClaimState
-	Run     RunRecord
+	// State reports whether the run was claimed, held, or already ended.
+	State ClaimState
+	// Run is the claimed run record when State is [Claimed].
+	Run RunRecord
+	// Entries holds the run's journal entries when State is [Claimed].
 	Entries []Entry
 }
 
-// An Outcome is how an advance of a run ended, which [Store.Release] saves.
+// Outcome describes how a single advance ended, passed to [Store.Release].
 type Outcome struct {
-	// Status is [Waiting] when the run sleeps, waits for a token, or waits
-	// to try a step again; [Completed] when the workflow returned; and
-	// [Failed] when it failed.
+	// Status is [Waiting] when suspended, [Completed] when Handle returned
+	// nil, or [Failed] when the run failed permanently.
 	Status Status
-	// WakeAt is when a waiting run next has something to do, or the zero
-	// time when only a resume moves it on.
+	// WakeAt is the next scheduled wake-up time for a [Waiting] run, or the
+	// zero time when waiting only on a resume.
 	WakeAt time.Time
-	// Output is what a completed workflow returned, as JSON.
+	// Output holds the JSON-encoded return value of a [Completed] workflow.
 	Output string
-	// Error is the error a failed workflow failed with.
+	// Error holds the error message of a [Failed] workflow.
 	Error string
 }
 
-// A Filter selects the runs that [Store.List] returns.
+// Filter selects which runs [Store.List] returns.
 type Filter struct {
-	// Status selects runs with this status, or every status when empty.
+	// Status matches runs with this status, or all statuses when empty.
 	Status Status
-	// Workflow selects runs of the workflow with this registered name, or
-	// of every workflow when empty.
+	// Workflow matches runs with this registered workflow name, or all
+	// workflows when empty.
 	Workflow string
-	// Attributes selects runs with every one of these attributes.
+	// Attributes matches runs that contain every key-value pair in this map.
 	Attributes map[string]string
-	// Limit is the most runs to return. Zero means no limit.
+	// Limit caps the number of returned runs. Zero means no limit.
 	Limit int
 }
 
-// Matches reports whether the run matches the filter's status, workflow,
-// and attributes.
+// Matches reports whether run satisfies f's Status, Workflow, and Attributes
+// criteria.
 func (f Filter) Matches(run RunRecord) bool {
 	if f.Status != "" && run.Status != f.Status || f.Workflow != "" && run.Workflow != f.Workflow {
 		return false

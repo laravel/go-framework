@@ -10,15 +10,17 @@ import (
 	"go.laravel.com/internal/scope"
 )
 
-// DatabaseStore keeps values in a database table that every server shares,
-// and locks in a second table. The tables have Laravel's columns: key,
-// value, and expiration for values, and key, owner, and expiration for
-// locks, where expiration is a date-time. A lifetime rounds up to the
-// connection's time precision, so a value lives at least its lifetime.
+// DatabaseStore stores cache entries and distributed locks in database tables
+// shared across application servers, implementing [PruningStore].
 //
-// The store deletes expired rows about once an hour. Inside a transaction
-// on the store's connection, its writes join the transaction, and roll
-// back with it.
+// The values table expects key, value, and expiration columns; the locks table
+// expects key, owner, and expiration columns, with expiration stored as a
+// timestamp. Expiration times round up to the connection's timestamp precision
+// so entries live at least their requested TTL.
+//
+// DatabaseStore prunes expired rows automatically about once an hour on writes.
+// When called inside a transaction on the same connection, writes join that
+// transaction and roll back with it.
 type DatabaseStore struct {
 	conn      *db.DB
 	table     string
@@ -27,8 +29,9 @@ type DatabaseStore struct {
 	pruned atomic.Int64
 }
 
-// NewDatabaseStore returns a store that keeps values in table and locks in
-// lockTable, such as cache and cache_locks.
+// NewDatabaseStore creates a [DatabaseStore] on conn using table for cached
+// values and lockTable for distributed locks, such as "cache" and
+// "cache_locks".
 func NewDatabaseStore(conn *db.DB, table, lockTable string) *DatabaseStore {
 	d := &DatabaseStore{conn: conn, table: table, lockTable: lockTable}
 	d.pruned.Store(time.Now().Unix())
@@ -48,6 +51,8 @@ func (d *DatabaseStore) expiration(now time.Time, ttl time.Duration) time.Time {
 	return expires
 }
 
+// Get returns the raw bytes stored under key, or nil if the key is missing or
+// has expired.
 func (d *DatabaseStore) Get(ctx context.Context, key string) ([]byte, error) {
 	var rows []struct {
 		Value      string
@@ -61,6 +66,7 @@ func (d *DatabaseStore) Get(ctx context.Context, key string) ([]byte, error) {
 	return []byte(rows[0].Value), nil
 }
 
+// Put upserts value under key with an expiration of ttl from now.
 func (d *DatabaseStore) Put(ctx context.Context, key string, value []byte, ttl time.Duration) error {
 	now := scope.Now(ctx)
 	row := db.Values{"key": key, "value": string(value), "expiration": d.expiration(now, ttl)}
@@ -72,6 +78,9 @@ func (d *DatabaseStore) Put(ctx context.Context, key string, value []byte, ttl t
 	return nil
 }
 
+// CompareAndSwap atomically replaces key with value for ttl if the current
+// unexpired row matches old, or if old is nil and no unexpired row exists. It
+// reports whether the swap succeeded.
 func (d *DatabaseStore) CompareAndSwap(ctx context.Context, key string, old, value []byte, ttl time.Duration) (bool, error) {
 	now := scope.Now(ctx)
 	expires := d.expiration(now, ttl)
@@ -105,8 +114,10 @@ func (d *DatabaseStore) CompareAndSwap(ctx context.Context, key string, old, val
 	return swapped > 0, err
 }
 
-// Increment runs in a transaction that locks the row, as Laravel's
-// database store does, so increments that race add up.
+// Increment atomically adds by to an existing unexpired integer entry inside a
+// row-locked transaction and returns the new total and true. If the key is
+// missing or expired, Increment returns 0, false, nil. If the stored value is
+// not an integer, Increment returns [ErrNotInteger].
 func (d *DatabaseStore) Increment(ctx context.Context, key string, by int64) (int64, bool, error) {
 	var total int64
 	var found bool
@@ -129,20 +140,23 @@ func (d *DatabaseStore) Increment(ctx context.Context, key string, by int64) (in
 	return total, found, err
 }
 
+// Forget deletes the row for key from the cache table.
 func (d *DatabaseStore) Forget(ctx context.Context, key string) error {
 	_, err := db.Table(d.table).On(d.conn.Within(ctx)).Where("key", "=", key).Delete(ctx)
 
 	return err
 }
 
+// Flush deletes every row from the cache values table.
 func (d *DatabaseStore) Flush(ctx context.Context) error {
 	_, err := db.Table(d.table).On(d.conn.Within(ctx)).Delete(ctx)
 
 	return err
 }
 
-// AcquireLock inserts the lock's row, or takes over a row whose lock has
-// expired or that owner already holds.
+// AcquireLock inserts a lock row for owner with expiration ttl, or takes over
+// an existing row that has expired or is already held by owner. It reports
+// whether owner now holds the lock.
 func (d *DatabaseStore) AcquireLock(ctx context.Context, name, owner string, ttl time.Duration) (bool, error) {
 	now := scope.Now(ctx)
 	expires := d.expiration(now, ttl)
@@ -166,6 +180,8 @@ func (d *DatabaseStore) AcquireLock(ctx context.Context, name, owner string, ttl
 	return true, nil
 }
 
+// ReleaseLock deletes the unexpired lock row for name when held by owner, or
+// unconditionally when owner is empty. It reports whether a lock was deleted.
 func (d *DatabaseStore) ReleaseLock(ctx context.Context, name, owner string) (bool, error) {
 	q := db.Table(d.lockTable).On(d.conn.Within(ctx)).Where("key", "=", name).Where("expiration", ">", scope.Now(ctx))
 	if owner != "" {
@@ -176,6 +192,8 @@ func (d *DatabaseStore) ReleaseLock(ctx context.Context, name, owner string) (bo
 	return deleted > 0, err
 }
 
+// LockOwner returns the current owner of the unexpired lock for name, or an
+// empty string if the lock is not held.
 func (d *DatabaseStore) LockOwner(ctx context.Context, name string) (string, error) {
 	owners, err := db.Table(d.lockTable).On(d.conn.Within(ctx)).Where("key", "=", name).Where("expiration", ">", scope.Now(ctx)).Pluck[string](ctx, "owner")
 	if err != nil || len(owners) == 0 {
@@ -185,7 +203,7 @@ func (d *DatabaseStore) LockOwner(ctx context.Context, name string) (string, err
 	return owners[0], nil
 }
 
-// Prune deletes every expired value and lock now.
+// Prune deletes all expired rows from both the cache and lock tables.
 func (d *DatabaseStore) Prune(ctx context.Context) error {
 	now := scope.Now(ctx)
 	d.pruned.Store(now.Unix())

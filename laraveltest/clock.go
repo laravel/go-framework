@@ -6,52 +6,53 @@ import (
 	"go.laravel.com/internal/scope"
 )
 
-// Travel moves the application's time forward by d, and stops it there, to
-// test what happens later, such as a signed URL or a session expiring,
-// without waiting:
+// Travel advances the test application's clock by d, freezes it there, and
+// returns c for chaining. Use it to test expirations such as signed URLs or
+// sessions without sleeping:
 //
 //	client.Travel(25 * time.Hour).Get(link).AssertForbidden()
 //
-// The time stands still until [Client.TravelBack]. date.Now and Laravel's
-// own expirations read it. Each application under test has its own clock,
-// so tests that run in parallel don't move each other's time. Travel
-// returns c.
+// The clock stays frozen until [Client.TravelBack] is called. date.Now and
+// framework expiration checks read this clock. Each test application has its
+// own clock, so parallel tests never affect each other's time.
 func (c *Client) Travel(d time.Duration) *Client {
 	return c.TravelTo(c.clock().Now().Add(d))
 }
 
-// TravelTo moves the application's time to t, and stops it there, as
-// [Client.Travel] does. date.Now returns the time in the local zone, as
-// time.Now does, whichever zone t is in. For calendar units, add them to
-// date.Now, as in client.TravelTo(date.Now(client.Context()).AddDate(0, 1, 0)).
+// TravelTo sets the test application's clock to t, freezes it there, and
+// returns c for chaining. Regardless of t's location, date.Now returns the
+// time in the local time zone, matching [time.Now]. For calendar arithmetic,
+// pass a computed time such as
+// client.TravelTo(date.Now(client.Context()).AddDate(0, 1, 0)).
 func (c *Client) TravelTo(t time.Time) *Client {
 	c.clock().StopAt(t)
 
 	return c
 }
 
-// Now returns the application's time, as date.Now does in the code under
-// test, so a test can compute times relative to it:
+// Now returns the test application's current time, matching what date.Now
+// returns inside the code under test:
 //
 //	later := client.FreezeSecond().Now().Add(2 * time.Hour)
 func (c *Client) Now() time.Time {
 	return c.clock().Now()
 }
 
-// Freeze stops the application's time where it is.
+// Freeze stops the test application's clock at its current time and returns c
+// for chaining.
 func (c *Client) Freeze() *Client {
 	return c.TravelTo(c.clock().Now())
 }
 
-// FreezeSecond stops the application's time at the start of the current
-// second, so a time the test compares with one a database stored to the
-// second matches exactly.
+// FreezeSecond stops the test application's clock truncated to the start of
+// the current second and returns c for chaining. Use it when comparing
+// timestamps with database columns that store whole-second precision.
 func (c *Client) FreezeSecond() *Client {
 	return c.TravelTo(c.clock().Now().Truncate(time.Second))
 }
 
-// TravelBack returns the application to the present, so its time is the
-// system's time again.
+// TravelBack resumes normal system time for the test application and returns c
+// for chaining.
 func (c *Client) TravelBack() *Client {
 	c.clock().Run()
 

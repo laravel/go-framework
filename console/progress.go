@@ -15,15 +15,16 @@ import (
 	"go.laravel.com/internal/terminal"
 )
 
-// A Progress shows how far along a command's work is, as a bar that fills
-// as the work advances, or as a spinner while work of unknown length runs.
-// [Console.Progress] and [Console.Spinner] start one, and Finish, Cancel,
-// or Fail ends it with a message.
+// Progress displays a live progress bar for bounded work or an animated spinner
+// for work of unknown length. Start one with [Console.Progress] or
+// [Console.Spinner], update it with [Progress.Advance], [Progress.Message], or
+// [Progress.Hint], and close it with [Progress.Finish], [Progress.Cancel], or
+// [Progress.Fail].
 //
-// On a terminal, the display redraws in place on standard error. Elsewhere,
-// such as in a log file or a test, it shows only the message it ends with.
-// Messages the command writes while it runs, such as [Console.Warn], appear
-// above it.
+// On an interactive terminal, the display redraws in place on standard error
+// while command output written with [Console.Line], [Console.Warn], or other
+// methods scrolls above it. On non-terminal output, such as a log file or test
+// buffer, only the final message is written.
 type Progress struct {
 	b *board
 	// total is how much work there is, or -1 for a spinner.
@@ -36,14 +37,15 @@ type Progress struct {
 	ended   bool
 }
 
-// A ProgressGroup shows several bars and spinners at once, under one
-// heading, such as for work that runs in several goroutines.
-// [Console.ProgressGroup] starts one. End each of its bars and spinners,
-// then end the group with Finish, Cancel, or Fail.
+// ProgressGroup renders multiple concurrent [Progress] bars and spinners under
+// a single heading. Start one with [Console.ProgressGroup], create child
+// displays with [ProgressGroup.Progress] and [ProgressGroup.Spinner], end each
+// child, and finish the group with [ProgressGroup.Finish],
+// [ProgressGroup.Cancel], or [ProgressGroup.Fail].
 //
-// A bar or spinner of the group that ends leaves the group, and its message
-// appears above it. A group whose bar or spinner was cancelled or failed
-// ends cancelled or failed, even with Finish.
+// When a child ends, it leaves the group and prints its final message above
+// the group. If any child was canceled or failed, ending the group reflects
+// the worst child outcome even when [ProgressGroup.Finish] is called.
 type ProgressGroup struct {
 	b       *board
 	message string
@@ -88,8 +90,9 @@ const progressWidth = 24
 // progressFrames are the spinner's frames, which advance with each redraw.
 var progressFrames = []string{"◒", "◐", "◓", "◑"}
 
-// Progress starts a progress bar for total units of work, labeled with
-// message. Advance it as each unit is done, and end it once the work is:
+// Progress starts a progress bar tracking total units of work under the label
+// message. Call [Progress.Advance] as units complete, and end the bar with
+// [Progress.Finish], [Progress.Cancel], or [Progress.Fail]:
 //
 //	bar := c.Progress(len(drafts), "Deleting drafts...")
 //	for _, draft := range drafts {
@@ -101,27 +104,27 @@ var progressFrames = []string{"◒", "◐", "◓", "◑"}
 //	}
 //	bar.Finish("Drafts deleted.")
 //
-// Show one display at a time. To show several at once, start a
-// [Console.ProgressGroup].
+// Only one top-level progress display should run at a time. To show several
+// concurrent tasks, use [Console.ProgressGroup].
 func (c *Console) Progress(total int, message string) *Progress {
 	return c.lone(max(total, 0), message)
 }
 
-// Spinner starts a spinner for work whose length isn't known, labeled with
-// message, and animates it until it ends. End it with Finish, Cancel, or
-// Fail, or use [Spin], which ends it for you.
+// Spinner starts an animated spinner for work of unknown length under the
+// label message. End it with [Progress.Finish], [Progress.Cancel], or
+// [Progress.Fail], or use [Spin] to manage the lifecycle around a callback.
 func (c *Console) Spinner(message string) *Progress {
 	return c.lone(-1, message)
 }
 
-// ProgressGroup starts a group of bars and spinners shown together under
-// message, its heading:
+// ProgressGroup starts a [ProgressGroup] displaying multiple bars and spinners
+// beneath the heading message:
 //
 //	group := c.ProgressGroup("Preparing the application...")
 //	assets := group.Spinner("Building assets...")
 //	records := group.Progress(len(rows), "Importing records...")
 //
-//	// Advance and end each one, from as many goroutines as you like...
+//	// Advance and end each display from any goroutine...
 //
 //	group.Finish("Application ready.")
 func (c *Console) ProgressGroup(message string) *ProgressGroup {
@@ -133,8 +136,8 @@ func (c *Console) ProgressGroup(message string) *ProgressGroup {
 	return g
 }
 
-// Spin shows a spinner labeled with message while work runs, and returns
-// work's result. The spinner finishes with message, or fails with it when
+// Spin runs work while showing an animated spinner labeled with message, then
+// finishes the spinner with message on success or fails it with message when
 // work returns an error:
 //
 //	users, err := console.Spin(c, "Loading users...", func() ([]models.User, error) {
@@ -153,9 +156,9 @@ func Spin[T any](c *Console, message string, work func() (T, error)) (T, error) 
 	return value, nil
 }
 
-// ProgressEach runs work for each item in turn, under a progress bar
-// labeled with message that advances after each one, and finishes the bar
-// with message:
+// ProgressEach iterates over items while updating a progress bar labeled with
+// message, advancing by 1 after each item and finishing the bar when all items
+// succeed:
 //
 //	err := console.ProgressEach(c, "Deleting drafts...", drafts, func(draft models.Post, bar *console.Progress) error {
 //		bar.Message("Deleting " + draft.Title + "...")
@@ -163,9 +166,10 @@ func Spin[T any](c *Console, message string, work func() (T, error)) (T, error) 
 //		return model.Delete(ctx, &draft)
 //	})
 //
-// work may change the bar's label, as this one does. The first error stops
-// the loop, and ProgressEach returns it. The bar then fails with its label,
-// or is cancelled when the error is the context's.
+// The callback may update the bar's label or hint. On the first error,
+// ProgressEach stops immediately, ends the bar with its current label (as
+// canceled for [context.Canceled] or [context.DeadlineExceeded], or as failed
+// otherwise), and returns that error.
 func ProgressEach[T any](c *Console, message string, items []T, work func(item T, bar *Progress) error) error {
 	bar := c.Progress(len(items), message)
 	for _, item := range items {
@@ -185,13 +189,13 @@ func ProgressEach[T any](c *Console, message string, items []T, work func(item T
 	return nil
 }
 
-// Progress starts a progress bar for total units of work in the group, as
-// [Console.Progress] does.
+// Progress adds a progress bar for total units of work to the group, following
+// [Console.Progress].
 func (g *ProgressGroup) Progress(total int, message string) *Progress {
 	return g.add(max(total, 0), message)
 }
 
-// Spinner starts a spinner in the group, as [Console.Spinner] does.
+// Spinner adds a spinner to the group, following [Console.Spinner].
 func (g *ProgressGroup) Spinner(message string) *Progress {
 	return g.add(-1, message)
 }
@@ -213,16 +217,16 @@ func (g *ProgressGroup) add(total int, message string) *Progress {
 	return p
 }
 
-// Finish ends the group with a message that its work is done, marked with
-// ◆, unless one of its bars or spinners was cancelled or failed.
+// Finish closes the group and writes message with a ◆ completion marker,
+// unless a child bar or spinner was canceled or failed.
 func (g *ProgressGroup) Finish(message string) { g.end(finished, message) }
 
-// Cancel ends the group with a message that its work stopped early, marked
-// with ▲, unless one of its bars or spinners failed.
+// Cancel closes the group and writes message with a ▲ warning marker, unless a
+// child bar or spinner failed.
 func (g *ProgressGroup) Cancel(message string) { g.end(cancelled, message) }
 
-// Fail ends the group with a message that its work failed, marked with ■.
-// To fail the command, return an error from it too.
+// Fail closes the group and writes message with a ■ error marker. To exit the
+// command with a non-zero status, also return an error from the command.
 func (g *ProgressGroup) Fail(message string) { g.end(failed, message) }
 
 // end stops the group's display and writes message in its place. The bars
@@ -323,8 +327,8 @@ func (b *board) close() {
 	}
 }
 
-// Advance records n more units of work done. It's safe to call from
-// several goroutines at once.
+// Advance increments the completed count by n. It is safe to call concurrently
+// from multiple goroutines.
 func (p *Progress) Advance(n int) {
 	p.b.mu.Lock()
 	defer p.b.mu.Unlock()
@@ -336,7 +340,8 @@ func (p *Progress) Advance(n int) {
 	}
 }
 
-// Message changes the display's label, such as to name the item at hand.
+// Message updates the display's primary label, such as naming the current item
+// being processed.
 func (p *Progress) Message(message string) {
 	p.b.mu.Lock()
 	defer p.b.mu.Unlock()
@@ -347,8 +352,8 @@ func (p *Progress) Message(message string) {
 	}
 }
 
-// Hint shows dimmed text under the display, such as the file at hand while
-// the label names the step. An empty hint removes it.
+// Hint sets dimmed secondary text shown beneath the display, such as the
+// current filename. Pass an empty string to clear the hint.
 func (p *Progress) Hint(text string) {
 	p.b.mu.Lock()
 	defer p.b.mu.Unlock()
@@ -366,17 +371,17 @@ func (p *Progress) label() string {
 	return p.message
 }
 
-// Finish ends the display with a message that the work is done, marked
-// with ◆, as [Console.Success] writes it.
+// Finish closes the display and writes message with a ◆ marker like
+// [Console.Success].
 func (p *Progress) Finish(message string) { p.end(finished, message) }
 
-// Cancel ends the display with a message that the work stopped early,
-// marked with ▲, as [Console.Warn] writes it.
+// Cancel closes the display and writes message with a ▲ marker like
+// [Console.Warn].
 func (p *Progress) Cancel(message string) { p.end(cancelled, message) }
 
-// Fail ends the display with a message that the work failed, marked with
-// ■, as [Console.Error] writes it. To fail the command, return an error
-// from it too.
+// Fail closes the display and writes message with a ■ marker like
+// [Console.Error]. To exit the command with a non-zero status, also return an
+// error from the command.
 func (p *Progress) Fail(message string) { p.end(failed, message) }
 
 // end stops the display and writes message in its place. A bar or spinner

@@ -9,17 +9,18 @@ import (
 )
 
 var (
-	// File passes an uploaded file.
+	// File requires the field to be an uploaded [validation.File].
 	File validation.Rule = upload("file", func(validation.File) bool { return true }, nil)
-	// Image passes a JPEG, PNG, GIF, BMP, or WebP image, judged by the
-	// file's bytes.
+	// Image requires an uploaded JPEG, PNG, GIF, BMP, or WebP file, detected
+	// from the file contents.
 	Image validation.Rule = upload("image", func(file validation.File) bool {
 		return slices.Contains([]string{"image/jpeg", "image/png", "image/gif", "image/bmp", "image/webp"}, file.ContentType())
 	}, nil)
 )
 
-// Mimes passes a file whose bytes are one of the formats, named by
-// extension, such as Mimes("pdf", "zip"). jpg and jpeg name the same format.
+// Mimes requires an uploaded file whose content-detected format matches one of
+// extensions, such as Mimes("pdf", "zip"). Both "jpg" and "jpeg" match JPEG
+// files.
 func Mimes(extensions ...string) validation.Rule {
 	return upload("mimes", func(file validation.File) bool {
 		extension := file.Extension()
@@ -29,8 +30,9 @@ func Mimes(extensions ...string) validation.Rule {
 	}, map[string]string{"values": joined(extensions)})
 }
 
-// MIMETypes passes a file whose bytes are one of the MIME types. A type
-// such as video/* passes any video.
+// MIMETypes requires an uploaded file whose content-detected MIME type matches
+// one of types. Wildcard patterns such as "video/*" match any subtype in that
+// family.
 func MIMETypes(types ...string) validation.Rule {
 	return upload("mimetypes", func(file validation.File) bool {
 		detected := file.ContentType()
@@ -43,9 +45,10 @@ func MIMETypes(types ...string) validation.Rule {
 	}, map[string]string{"values": joined(types)})
 }
 
-// Extensions passes a file whose name has one of the extensions, such as
-// Extensions("csv"). The client chooses the name, so pair it with Mimes
-// when the format matters.
+// Extensions requires an uploaded file whose client-supplied filename ends
+// with one of extensions, such as Extensions("csv"). Because clients control
+// filenames, combine Extensions with [Mimes] when the actual file format
+// matters.
 func Extensions(extensions ...string) validation.Rule {
 	return upload("extensions", func(file validation.File) bool {
 		extension := strings.TrimPrefix(path.Ext(file.Name()), ".")

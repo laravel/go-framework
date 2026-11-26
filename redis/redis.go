@@ -1,14 +1,21 @@
-// Package redis holds an application's Redis connections, and the Redis
-// stores of the cache and sessions, through [github.com/redis/go-redis/v9].
+// Package redis manages an application's Redis connections and provides
+// Redis-backed cache and session stores built on [github.com/redis/go-redis/v9].
 //
-// [Default] returns the client of the application's default connection,
-// and [Connection] the client of another one, from the context of a
-// request, job, command, or test:
+// Call [Default] to get the client for the application's default connection, or
+// [Connection] to get another named connection from the context of a request,
+// job, command, or test:
 //
 //	views, err := redis.Default(r).Incr(r, "post:42:views").Result()
+//	if err != nil {
+//		return web.Fail(err)
+//	}
 //
-// The client runs every Redis command, pipeline, Lua script, and
-// subscription.
+// The returned [Client] supports all Redis commands, pipelines, Lua scripts,
+// and pub/sub subscriptions. To register or remove connections at runtime, read
+// the application's [Connections] registry with [From].
+//
+// This package also provides [CacheStore] and [SessionStore] for storing
+// application cache entries, distributed locks, and user sessions in Redis.
 package redis
 
 import (
@@ -27,19 +34,20 @@ import (
 	"go.laravel.com/internal/scope"
 )
 
-// Client is a go-redis client, which runs every Redis command, so code that
-// keeps one needn't import go-redis as well. It is a *goredis.Client for a
-// server, or a *goredis.ClusterClient for a Redis Cluster.
+// Client is a go-redis universal client that runs any Redis command. It is
+// backed by a single-node client for a standalone server or a cluster client
+// for a Redis Cluster, so application code does not need to import go-redis
+// directly.
 type Client = goredis.UniversalClient
 
-// Nil is the error of a command whose key has no value, such as a GET of a
-// missing key. Check for it with errors.Is.
+// Nil is returned when a Redis command finds no value for a key, such as a GET
+// on a missing key. Check for it with [errors.Is].
 const Nil = goredis.Nil
 
-// Connections are an application's Redis connections: a client for each
-// connection in config.Redis.Connections, made the first time it's asked
-// for. A client connects on its first command, so an application that
-// runs none opens no connection. Its methods are safe for concurrent use.
+// Connections manages an application's named Redis clients. It creates each
+// client from config.Redis.Connections on first use, and each client opens
+// network connections on its first command. All methods on Connections are safe
+// for concurrent use.
 type Connections struct {
 	mu       sync.Mutex
 	servers  map[string]config.RedisConnection
@@ -47,7 +55,7 @@ type Connections struct {
 	replaced []Client
 }
 
-// New returns the connections to the servers in cfg.
+// New creates a [Connections] registry from the servers configured in cfg.
 func New(cfg config.Redis) *Connections {
 	servers := maps.Clone(cfg.Connections)
 	if servers == nil {
@@ -57,9 +65,10 @@ func New(cfg config.Redis) *Connections {
 	return &Connections{servers: servers, clients: map[string]Client{}}
 }
 
-// Client returns the client of the connection named name. Every call for a
-// name returns the same client, which keeps a pool of connections that its
-// callers share. It fails when there's no connection named name, or when
+// Client returns the [Client] for the named connection. Repeated calls with the
+// same name return the same client and share its underlying connection pool.
+//
+// Client returns an error if no connection with that name is configured or if
 // the connection's settings are invalid.
 func (c *Connections) Client(name string) (Client, error) {
 	c.mu.Lock()
@@ -81,17 +90,16 @@ func (c *Connections) Client(name string) (Client, error) {
 	return client, nil
 }
 
-// Add adds a connection named name, or replaces the one of that name, such
-// as a connection whose URL the application loads from its database:
+// Add registers a named connection or replaces an existing one, such as a
+// connection whose URL your application loads from the database:
 //
 //	redis.From(ctx).Add("reports", config.RedisConnection{URL: url})
 //
-// Later calls for name return a client for the new server. A client that
-// was returned before keeps its server until the application closes, and
-// so do the stores that Laravel made with it when the application
-// started, such as the cache's and the sessions'. Adding the settings that
-// name already has keeps its client, so code that adds the connection it
-// needs on each request opens one pool, not one for each request.
+// Later calls to [Connections.Client] for name return a client for the new
+// server. Any client returned before the replacement stays open until
+// [Connections.Close] runs, including clients already held by cache or session
+// stores. Passing the same settings that name already uses keeps the existing
+// client and its connection pool.
 func (c *Connections) Add(name string, server config.RedisConnection) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -106,9 +114,10 @@ func (c *Connections) Add(name string, server config.RedisConnection) {
 	c.servers[name] = server
 }
 
-// Remove removes the connection named name, such as a team's connection
-// once the team is deleted, and closes its client. A command still running
-// on the client fails, so remove a connection once nothing uses it.
+// Remove deletes the named connection from the registry and closes its client
+// if one was created. Any command still running on that client fails, so remove
+// a connection only after nothing uses it. Remove returns any error from
+// closing the client.
 func (c *Connections) Remove(name string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -133,29 +142,35 @@ type application interface {
 	Redis() *Connections
 }
 
-// From returns the Redis connections of the application that ctx carries,
-// such as to add one with [Connections.Add].
+// From returns the [Connections] registry for the application attached to ctx.
+// Use it when you need to add or remove connections dynamically with
+// [Connections.Add] or [Connections.Remove].
+//
+// From panics if ctx does not carry an application scope.
 func From(ctx context.Context) *Connections {
 	return scope.Get[application](ctx, "redis.From").Redis()
 }
 
-// Default returns the client of the application's default connection, as
-// Connection(ctx, "default") does:
+// Default returns the [Client] for the application's "default" Redis
+// connection, matching Connection(ctx, "default"):
 //
 //	views, err := redis.Default(r).Incr(r, "post:42:views").Result()
+//
+// Default panics if ctx does not carry an application scope, if no "default"
+// connection is configured, or if its settings are invalid.
 func Default(ctx context.Context) Client {
 	return client(ctx, "redis.Default", "default")
 }
 
-// Connection returns the client of the application's Redis connection
-// named name, one of the connections in config.Redis.Connections, such as
-// a reports connection of your own:
+// Connection returns the [Client] for the named Redis connection configured in
+// config.Redis.Connections:
 //
 //	err := redis.Connection(r, "reports").HSet(r, "report:42", "status", "done").Err()
 //
-// Every call for a name returns the same client, which connects on its
-// first command. It panics when there's no connection named name, or when
-// the connection's settings are invalid.
+// Repeated calls with the same name return the same client, which opens network
+// connections on its first command. Connection panics if ctx does not carry an
+// application scope, if no connection with that name is configured, or if its
+// settings are invalid.
 func Connection(ctx context.Context, name string) Client {
 	return client(ctx, "redis.Connection", name)
 }
@@ -169,8 +184,9 @@ func client(ctx context.Context, function, name string) Client {
 	return client
 }
 
-// Close closes the clients, and their connections, including those that
-// [Connections.Add] replaced. A later Client makes a new one.
+// Close closes every active client in the registry along with any clients
+// replaced by [Connections.Add], and returns any close errors joined together.
+// Calling [Connections.Client] after Close creates a fresh client.
 func (c *Connections) Close() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()

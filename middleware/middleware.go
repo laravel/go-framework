@@ -1,13 +1,16 @@
-// Package middleware holds the middleware that Laravel applications run by
-// default: encrypted cookies, sessions, CSRF protection, trusted hosts,
-// CORS, method spoofing, input cleanup, signed URLs, and cache headers.
+// Package middleware provides the HTTP middleware that Laravel applications
+// run by default, including [EncryptCookies], [StartSession],
+// [ValidateCSRFToken], [TrustHosts], [HandleCORS], [SpoofMethods],
+// [TrimStrings], [ConvertEmptyStrings], [ValidateSignature], [CacheHeaders],
+// [Throttle], [SecurityHeaders], [PreventRequestsDuringMaintenance], and
+// [RequireFeature].
 //
-// A middleware with settings is a struct, and its zero value is the default
-// behavior:
+// Each configurable middleware is a struct whose zero value applies the
+// default settings:
 //
 //	route.Middleware(middleware.CacheHeaders{Public: true, MaxAge: time.Hour}).
 //		Get("/pricing", pricing.Show)
 //
-// The struct's type is the middleware's identity, so the same literal
-// without settings removes or replaces it in a stack.
+// A middleware's struct type is its identity in a middleware stack, so passing
+// the zero-value struct removes or replaces it.
 package middleware

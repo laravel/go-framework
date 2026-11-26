@@ -1,5 +1,11 @@
-// Package ses sends email through Amazon SES's v2 API, signing each
-// request with AWS Signature Version 4.
+// Package ses provides a [mail.Transport] that delivers email through the
+// Amazon SES v2 API, signing each request with AWS Signature Version 4.
+//
+// Construct a [Transport] with [New] from your application's [config.SES]
+// configuration:
+//
+//	transport := ses.New(cfg.Mail.SES)
+//	err := transport.Send(ctx, email)
 package ses
 
 import (
@@ -21,7 +27,8 @@ import (
 	"go.laravel.com/mail"
 )
 
-// Transport sends email through Amazon SES.
+// Transport implements [mail.Transport] using the Amazon SES v2
+// SendEmail API.
 type Transport struct {
 	configurationSet string
 	endpoint         string
@@ -29,9 +36,9 @@ type Transport struct {
 	credentials      aws.Provider
 }
 
-// New returns a transport that sends with cfg. It signs with cfg's keys
-// when it has them, and otherwise with the credentials that the AWS SDKs
-// would find, such as a server's IAM role.
+// New constructs a [Transport] from cfg. When static credentials are provided
+// in cfg.Credentials, requests are signed with those keys; otherwise New uses
+// the standard AWS credential chain such as an IAM instance role.
 func New(cfg config.SES) *Transport {
 	return &Transport{
 		configurationSet: cfg.ConfigurationSet,
@@ -66,7 +73,10 @@ type request struct {
 	ConfigurationSetName string `json:",omitempty"`
 }
 
-// Send sends the email as a raw MIME message.
+// Send encodes email as a raw MIME message and delivers it through Amazon SES.
+// It returns an error if the email has neither an HTML nor a plain-text body,
+// if MIME encoding or request signing fails, or if the HTTP request fails, and
+// returns a [*mail.RejectedError] on non-2xx responses.
 func (t *Transport) Send(ctx context.Context, email *mail.Email) error {
 	if email.HTML == "" && email.Text == "" {
 		return errors.New("ses: SES needs an HTML or text body")

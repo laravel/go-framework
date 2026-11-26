@@ -13,16 +13,17 @@ import (
 	"go.laravel.com/httpclient"
 )
 
-// LogSender sends messages nowhere. It logs each message's ID, sender, and
-// recipient at the info level, and its text at debug, so a sign-in code
-// stays out of logs unless LOG_LEVEL is debug. It's the default sender, for
-// local development.
+// LogSender is a [Sender] that logs messages instead of sending them over the
+// network. It logs the message ID, sender, and recipient at the info level and
+// the message body at the debug level, keeping sensitive values such as sign-in
+// codes out of logs unless LOG_LEVEL is debug. LogSender is the default sender
+// for local development.
 type LogSender struct {
-	// Logger receives the lines. Nil means [slog.Default].
+	// Logger receives logged messages. Nil uses [slog.Default].
 	Logger *slog.Logger
 }
 
-// Send logs the message.
+// Send writes message to Logger and returns nil.
 func (s LogSender) Send(ctx context.Context, message Message) error {
 	logger := cmp.Or(s.Logger, slog.Default())
 	logger.InfoContext(ctx, "SMS logged", "id", message.ID, "from", message.From, "to", message.To)
@@ -31,19 +32,22 @@ func (s LogSender) Send(ctx context.Context, message Message) error {
 	return nil
 }
 
-// Telnyx sends messages with Telnyx's POST /v2/messages, through the
-// HTTP client of the application that each send's ctx carries, so
-// httpclienttest fakes it in tests.
+// Telnyx is a [Sender] that delivers SMS messages through Telnyx's
+// POST /v2/messages endpoint using the application's HTTP client from ctx, so
+// httpclienttest can intercept requests in tests.
 //
-// Each request sends the API key as a bearer token and the message's ID as
-// its Idempotency-Key, so when a retry repeats a request that Telnyx
-// already accepted, Telnyx returns its first response in place of sending
-// the message again.
+// Each request authenticates with Settings.Key as a bearer token and sends
+// message.ID as the Idempotency-Key header so retries do not deliver duplicate
+// messages.
 type Telnyx struct {
+	// Settings configures the Telnyx API key, endpoint, messaging profile, and
+	// timeout.
 	Settings config.Telnyx
 }
 
-// Send sends the message. A refusal is a [*RejectedError].
+// Send delivers message through Telnyx. It returns an error if the API key or
+// sender configuration is missing or if the HTTP request fails, and returns a
+// [*RejectedError] when Telnyx responds with a non-2xx status.
 func (t Telnyx) Send(ctx context.Context, message Message) error {
 	if t.Settings.Key == "" {
 		return errors.New("sms: the Telnyx sender has no API key: set TELNYX_KEY or TELNYX_API_KEY")

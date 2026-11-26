@@ -10,35 +10,40 @@ import (
 	"go.laravel.com/internal/scope"
 )
 
-// FailedJobs keeps the jobs that failed for good in a database table with
-// Laravel's columns: id, job_id, connection, queue, payload, error, and
-// failed_at, a date-time. queue:failed lists them, and queue:retry runs
-// them again.
+// FailedJobs stores permanently failed jobs in a SQL database table with
+// columns id, job_id, connection, queue, payload, error, and failed_at. The
+// queue:failed command lists stored failures and queue:retry re-dispatches
+// them.
 type FailedJobs struct {
 	conn  *db.DB
 	table string
 }
 
-// NewFailedJobs returns the failed jobs kept in table, such as failed_jobs,
-// on conn.
+// NewFailedJobs returns a [*FailedJobs] store backed by table (typically
+// "failed_jobs") on conn.
 func NewFailedJobs(conn *db.DB, table string) *FailedJobs {
 	return &FailedJobs{conn: conn, table: table}
 }
 
-// A FailedJob is a job that failed for good.
+// FailedJob represents a job that failed permanently and was recorded in
+// [FailedJobs].
 type FailedJob struct {
-	ID         JobID
+	// ID is the [JobID] assigned when the job was dispatched.
+	ID JobID
+	// Connection is the queue connection on which the job ran.
 	Connection string
-	Queue      string
-	// Payload is the job as it was queued.
+	// Queue is the queue name from which the job was reserved.
+	Queue string
+	// Payload is the raw JSON payload of the queued job.
 	Payload []byte
-	// Error is the message of the error it failed with.
-	Error    string
+	// Error is the error message that caused the permanent failure.
+	Error string
+	// FailedAt is the time the failure was recorded.
 	FailedAt time.Time
 }
 
-// Name is the job's name, read from its payload, or "" when the payload
-// can't be read.
+// Name returns the registered job name decoded from j.Payload, or an empty
+// string if the payload cannot be parsed.
 func (j FailedJob) Name() string {
 	var p struct {
 		Job string `json:"job"`
@@ -78,7 +83,7 @@ func (f *FailedJobs) record(ctx context.Context, job FailedJob) error {
 	})
 }
 
-// All returns the failed jobs, the most recent first.
+// All returns all recorded failed jobs ordered from most recent to oldest.
 func (f *FailedJobs) All(ctx context.Context) ([]FailedJob, error) {
 	var rows []failedRow
 	if err := db.Table(f.table).On(f.conn).Select(failedColumns...).OrderByDesc("id").Get(ctx, &rows); err != nil {
@@ -92,8 +97,8 @@ func (f *FailedJobs) All(ctx context.Context) ([]FailedJob, error) {
 	return jobs, nil
 }
 
-// Find returns the failed job with the ID, and reports false when there is
-// none.
+// Find returns the [FailedJob] with the given id. It returns false with a nil
+// error if no failed job has that id.
 func (f *FailedJobs) Find(ctx context.Context, id JobID) (FailedJob, bool, error) {
 	var rows []failedRow
 	if err := db.Table(f.table).On(f.conn).Select(failedColumns...).Where("job_id", "=", string(id)).Get(ctx, &rows); err != nil || len(rows) == 0 {
@@ -103,16 +108,16 @@ func (f *FailedJobs) Find(ctx context.Context, id JobID) (FailedJob, bool, error
 	return rows[0].job(), true, nil
 }
 
-// Forget deletes the failed job with the ID, and reports whether there was
-// one.
+// Forget deletes the failed job with the given id and reports whether a
+// matching row was deleted.
 func (f *FailedJobs) Forget(ctx context.Context, id JobID) (bool, error) {
 	deleted, err := db.Table(f.table).On(f.conn).Where("job_id", "=", string(id)).Delete(ctx)
 
 	return deleted > 0, err
 }
 
-// Flush deletes the jobs that failed before the time, or every failed job
-// when before is the zero time, and returns how many it deleted.
+// Flush deletes failed jobs recorded before the given time, or all failed jobs
+// if before is the zero [time.Time], and returns the number of deleted rows.
 func (f *FailedJobs) Flush(ctx context.Context, before time.Time) (int64, error) {
 	q := db.Table(f.table).On(f.conn)
 	if !before.IsZero() {
@@ -123,8 +128,10 @@ func (f *FailedJobs) Flush(ctx context.Context, before time.Time) (int64, error)
 	return q.Delete(ctx)
 }
 
-// Retry puts the failed job back on its connection and queue with all its
-// tries, and deletes it from the failed jobs.
+// Retry pushes job back onto its original connection and queue with a fresh
+// dispatch timestamp and removes it from [FailedJobs]. It returns an error if
+// the original connection is no longer configured or the payload cannot be
+// decoded.
 func (q *Queue) Retry(ctx context.Context, job FailedJob) error {
 	conn, ok := q.shared.cfg.Connections[job.Connection]
 	if !ok {

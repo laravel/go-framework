@@ -25,9 +25,9 @@ import (
 	"go.laravel.com/internal/scope"
 )
 
-// An Action is what a [Button] or menu does when someone uses it: a type
-// whose fields are the action's data, with a Handle method that does the
-// work:
+// Action defines the behavior of an interactive [Button] or menu in a Slack
+// message. Store the action's identifiers as struct fields and implement Handle
+// to perform the work:
 //
 //	type Refund struct {
 //		InvoiceID int64 `json:"invoice_id"`
@@ -39,59 +39,65 @@ import (
 //		return interaction.Update(ctx, slack.Message{Text: slack.Markdownf("Invoice #%d refunded", a.InvoiceID)})
 //	}
 //
-// The application lists a value of each action type in
-// laravel.Options.SlackActions, such as actions.Refund{}. The action's
-// fields travel inside the message as JSON, so Slack sends them back with
-// each click. Keep them to IDs: a button holds 2,000 characters and a menu
-// option 150. Anyone who can see the message can use it, so check in
-// Handle that the person who clicked may do what the action does.
+// Register a value of each action type in laravel.Options.SlackActions, such as
+// actions.Refund{}. Action fields are encoded as JSON inside the Slack message
+// and sent back when someone clicks, so keep them to small identifiers (buttons
+// allow 2,000 characters and menu options allow 150). Because anyone who can
+// view the message can trigger the action, always authorize interaction.UserID
+// inside Handle.
 //
-// Slack sends the action's name back with each click. It's the type's
-// package path and name, such as app/actions.Refund, or what an
-// ActionName() string method returns. Renaming it breaks the buttons in
-// messages already sent.
+// Slack identifies the action by its Go package path and type name (such as
+// "app/actions.Refund"), or by the string returned from an optional
+// ActionName() string method. Renaming an action breaks buttons in messages
+// that were already posted.
 type Action interface {
-	// Handle runs the action for the interaction, in a queued job. An
-	// error fails the job, and a queue.Release retries it.
+	// Handle processes the user's interaction in a queued job. Returning an
+	// error fails the job, while returning queue.Release schedules a retry.
 	Handle(ctx context.Context, interaction *Interaction) error
 }
 
-// An Interaction is the person who used a button or menu, where, and the
-// reply that goes back to them. An action receives it in Handle. Its
-// replies go through a URL that Slack sends with each click, which works
-// for 30 minutes and five replies.
+// Interaction describes the Slack user and message that triggered an [Action]
+// and provides methods to respond. Responses post to the temporary response URL
+// supplied by Slack, which remains valid for 30 minutes and up to five replies.
 type Interaction struct {
-	// UserID is the Slack ID of the user who clicked, as in U0123ABC.
+	// UserID is the Slack ID of the user who triggered the action, such as
+	// "U0123ABC".
 	UserID string `json:"user_id"`
-	// TeamID is the Slack ID of the user's workspace, as in T0123ABC.
+	// TeamID is the Slack ID of the user's workspace, such as "T0123ABC".
 	TeamID string `json:"team_id,omitzero"`
-	// ChannelID is the channel the message is in, and MessageTS is the
-	// message's timestamp, its ts. Together they name the message that
-	// holds the button or menu.
+	// ChannelID is the Slack ID of the channel containing the interactive
+	// message.
 	ChannelID string `json:"channel_id"`
+	// MessageTS is the timestamp identifier ("ts") of the message containing
+	// the interactive element.
 	MessageTS string `json:"message_ts"`
-	// SelectedUser is the user picked from a [UsersSelect].
+	// SelectedUser is the Slack user ID chosen from a [UsersSelect] menu.
 	SelectedUser string `json:"selected_user,omitzero"`
-	// SelectedConversation is the conversation picked from a
-	// [ConversationsSelect].
+	// SelectedConversation is the Slack channel or conversation ID chosen from
+	// a [ConversationsSelect] menu.
 	SelectedConversation string `json:"selected_conversation,omitzero"`
 
 	responseURL string
 }
 
-// Reply posts a message that only the user who clicked can see. It fails
-// when the message breaks Slack's limits, or Slack refuses the reply, such
-// as after 30 minutes.
+// Reply posts an ephemeral message visible only to the user who triggered the
+// interaction. It returns an error if message fails [Message.Validate], if the
+// interaction has no response URL, or if Slack rejects the reply (for example,
+// after the 30-minute window expires).
 func (i *Interaction) Reply(ctx context.Context, message Message) error {
 	return i.respond(ctx, Replied, message, `{"response_type":"ephemeral","replace_original":false,`)
 }
 
-// Update replaces the message that holds the button or menu.
+// Update replaces the original message that contains the interactive element.
+// It returns an error if message fails [Message.Validate], if the interaction
+// has no response URL, or if Slack rejects the update.
 func (i *Interaction) Update(ctx context.Context, message Message) error {
 	return i.respond(ctx, Updated, message, `{"replace_original":true,`)
 }
 
-// Delete deletes the message that holds the button or menu.
+// Delete removes the original message that contains the interactive element.
+// It returns an error if the interaction has no response URL or if Slack
+// rejects the deletion.
 func (i *Interaction) Delete(ctx context.Context) error {
 	if i.record(ctx, Deleted, Message{}) {
 		return nil
@@ -146,17 +152,21 @@ func (i *Interaction) post(ctx context.Context, body []byte) error {
 	return nil
 }
 
-// A QueuedAction is an action on its way to the queue: its name in the
-// clear, the action and interaction as JSON, which [Bot.Run] takes back,
-// and the job options the action gives with a JobOptions method, such as
-// its queue and tries.
+// QueuedAction carries a serialized Slack [Action] and its queue options to
+// the queue worker.
 type QueuedAction struct {
-	Action  string
-	Data    []byte
+	// Action is the registered action name.
+	Action string
+	// Data holds the JSON-encoded action and [Interaction] passed back to
+	// [Bot.Run].
+	Data []byte
+	// Options holds any queue options returned by the action's optional
+	// JobOptions() queue.Options method.
 	Options queue.Options
 }
 
-// QueueFunc pushes a queued action to the queue, as [Options.Queue].
+// QueueFunc pushes a queued Slack action onto the queue. Pass one in
+// [Options.Queue].
 type QueueFunc func(ctx context.Context, action QueuedAction) error
 
 // stored is a queued action's data.
@@ -166,9 +176,10 @@ type stored struct {
 	ResponseURL string         `json:"response_url,omitzero"`
 }
 
-// Run runs an action that the interactions handler queued. The queue's
-// worker calls it. An action that's no longer registered, or whose fields
-// no longer decode, fails the job for good.
+// Run decodes data and executes a queued Slack [Action] by name. Queue workers
+// call Run when processing jobs enqueued by [Interactions]. If the action is
+// no longer registered or its fields no longer decode, Run wraps the error
+// with [queue.Fail] so the job does not retry.
 func (b *Bot) Run(ctx context.Context, name string, data []byte) error {
 	var s stored
 	if err := json.Unmarshal(data, &s); err != nil {
@@ -205,22 +216,22 @@ func (b *Bot) decode(name string, data []byte) (Action, error) {
 	return ptr.Elem().Interface().(Action), nil
 }
 
-// Interactions receives Slack's interaction requests. Point your Slack
-// app's Request URL at a route to it, in your API routes:
+// Interactions is an [http.Handler] that receives Slack interactive component
+// callbacks. Mount it on an API route and configure that URL as your Slack
+// app's Interactivity Request URL:
 //
 //	route.Handle("POST /slack/interactions", slack.Interactions{})
 //
-// It checks each request's signature with SLACK_SIGNING_SECRET, and
-// refuses requests more than five minutes old with a 401. It queues the
-// [Action] behind the button or menu that was used, then answers straight
-// away, because Slack waits only three seconds. A click without an
-// action, such as on a link button, gets an answer and nothing else. So
-// does an action that's no longer registered or whose fields no longer
-// decode, which it logs as a warning. A malformed payload gets a 400, and a
-// missing signing secret or a job that can't be queued a 500.
+// Interactions verifies each request signature using SLACK_SIGNING_SECRET,
+// rejecting invalid signatures and timestamps older than five minutes with 401.
+// It enqueues the matching [Action] and responds immediately with 200 so Slack
+// does not time out after three seconds. Clicks with no action (such as link
+// buttons) and unregistered or undecodable actions return 200 and log a
+// warning. Malformed payloads return 400, and a missing signing secret or
+// queue failure returns 500.
 type Interactions struct{}
 
-// ServeHTTP answers one interaction request.
+// ServeHTTP verifies and dispatches a single Slack interaction callback.
 func (Interactions) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	bot := from(ctx, "slack.Interactions")

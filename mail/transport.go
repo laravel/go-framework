@@ -7,16 +7,16 @@ import (
 	"log/slog"
 )
 
-// LogTransport sends email nowhere. It logs each email's sender,
-// recipients, and subject at the info level, and its bodies at debug, so
-// you can read what your application would have sent. It's the default
-// mailer, for local development.
+// LogTransport is a [Transport] that writes emails to Logger instead of
+// delivering them over the network. It logs sender, recipients, subject, and
+// attachment count at the info level and the HTML and text bodies at the debug
+// level. LogTransport is the default mailer for local development.
 type LogTransport struct {
-	// Logger receives the lines. Nil means [slog.Default].
+	// Logger receives logged emails. Nil uses [slog.Default].
 	Logger *slog.Logger
 }
 
-// Send logs the email.
+// Send writes email to Logger and returns nil.
 func (t LogTransport) Send(ctx context.Context, email *Email) error {
 	logger := t.Logger
 	if logger == nil {

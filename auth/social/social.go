@@ -1,10 +1,12 @@
-// Package social lets users log in with their Google, GitHub, or Microsoft
-// account. [Redirect] sends the user to the provider, and [User], on the
-// callback route, checks the response that comes back and returns the
-// user's profile. The application finds or creates its own user from the
-// profile, then logs them in with auth.Login.
+// Package social authenticates users through Google, GitHub, and Microsoft
+// using OAuth and OpenID Connect.
 //
-// Both routes need a session, so they go in the web group:
+// [Redirect] starts the login flow by sending the user to the provider, and
+// [User] validates the callback and returns the user's [Profile]. Your
+// application then finds or creates its local user record from the profile and
+// signs them in with auth.Login.
+//
+// Both routes require a session, so register them in the web middleware group:
 //
 //	route.Get("/auth/{provider}/redirect", func(r *web.Request) *web.Response {
 //		return social.Redirect(r, social.Provider(r.PathValue("provider")))
@@ -15,7 +17,7 @@
 //			return web.Fail(err)
 //		}
 //		// Find or create the user by profile.Provider and profile.ID, then
-//		// log them in.
+//		// sign them in with auth.Login.
 //	})
 package social
 
@@ -39,49 +41,55 @@ import (
 	"go.laravel.com/web"
 )
 
-// A Provider is a service users log in with. Converting a route parameter
-// to one is safe: [Redirect] and [User] answer any name other than google,
-// github, or microsoft with a 404.
+// Provider identifies a supported social authentication provider. Converting a
+// route parameter directly to Provider is safe, because [Redirect] and [User]
+// reject any value other than [Google], [GitHub], or [Microsoft] with HTTP 404.
 type Provider string
 
 const (
-	// Google accounts, through OpenID Connect.
+	// Google authenticates Google accounts through OpenID Connect.
 	Google Provider = "google"
-	// GitHub accounts, through OAuth.
+	// GitHub authenticates GitHub accounts through OAuth.
 	GitHub Provider = "github"
-	// Microsoft work, school, and personal accounts, through OpenID Connect.
+	// Microsoft authenticates Microsoft work, school, and personal accounts
+	// through OpenID Connect.
 	Microsoft Provider = "microsoft"
 )
 
-// A Profile is what the provider said about the user who logged in.
+// Profile holds the identity and tokens returned by a [Provider] after a
+// successful social login.
 type Profile struct {
-	// Provider is the provider the user logged in with.
+	// Provider is the provider that authenticated the user.
 	Provider Provider
-	// ID is the user's ID at the provider, which never changes. Look users
-	// up by it and Provider, never by email alone.
+	// ID is the user's stable identifier at the provider. Match accounts by
+	// Provider and ID rather than by email address alone.
 	ID string
-	// Name is the user's full name.
+	// Name is the user's full display name, if provided.
 	Name string
-	// Nickname is the user's GitHub username. Google and Microsoft have none.
+	// Nickname is the user's GitHub username. Google and Microsoft leave it
+	// empty.
 	Nickname string
-	// Email is the user's email address, whether or not the provider
-	// verified it. Match accounts by [Profile.VerifiedEmail] instead.
+	// Email is the user's email address as reported by the provider, whether
+	// or not it is verified. Use [Profile.VerifiedEmail] when matching
+	// existing accounts.
 	Email string
-	// EmailVerified reports whether the provider verified that the user
-	// owns Email.
+	// EmailVerified reports whether the provider verified that the user owns
+	// Email.
 	EmailVerified bool
-	// Avatar is the URL of the user's picture, from Google and GitHub.
+	// Avatar is the URL of the user's profile picture from Google or GitHub.
 	Avatar string
-	// Token is the access token, for calling the provider's API as the user.
+	// Token holds the OAuth tokens issued for calling the provider's API as
+	// the user.
 	Token Token
-	// Raw is everything the provider said about the user: the ID token's
-	// claims for Google and Microsoft, and the /user response for GitHub.
+	// Raw contains the full provider payload: ID token claims for Google and
+	// Microsoft, or the /user JSON response for GitHub.
 	Raw map[string]any
 }
 
-// VerifiedEmail returns the user's email address when the provider verified
-// that the user owns it, and otherwise "". Link existing accounts only by
-// this address: an unverified one could be anyone's.
+// VerifiedEmail returns [Profile.Email] when [Profile.EmailVerified] is true,
+// or an empty string otherwise. Link existing local accounts only by a
+// verified email address so an unverified address cannot claim another user's
+// account.
 func (p *Profile) VerifiedEmail() string {
 	if !p.EmailVerified {
 		return ""
@@ -90,27 +98,27 @@ func (p *Profile) VerifiedEmail() string {
 	return p.Email
 }
 
-// A Token is what the provider issued for calling its API as the user.
-// Printing it hides the tokens, but encoding it as JSON doesn't, so encrypt
-// it before you store it.
+// Token holds the OAuth access and refresh tokens returned by a [Provider].
+// Formatting a Token redacts its secrets, but encoding it as JSON does not, so
+// encrypt it before persisting it to storage.
 type Token struct {
-	// Access is the access token.
+	// Access is the OAuth access token.
 	Access string `json:"access"`
-	// Refresh is the refresh token, when the provider issued one.
+	// Refresh is the OAuth refresh token, if the provider issued one.
 	Refresh string `json:"refresh,omitempty"`
-	// ExpiresAt is when the access token expires, or zero when the provider
-	// didn't say.
+	// ExpiresAt is when Access expires, or the zero time if the provider did
+	// not report an expiration.
 	ExpiresAt time.Time `json:"expires_at,omitzero"`
-	// Scopes are the scopes the user granted.
+	// Scopes lists the OAuth scopes granted by the user.
 	Scopes []string `json:"scopes"`
 }
 
-// String describes the token without its secrets.
+// String formats t with its access and refresh tokens redacted.
 func (t Token) String() string {
 	return fmt.Sprintf("{Access:[redacted] Refresh:%s ExpiresAt:%s Scopes:%v}", redacted(t.Refresh), t.ExpiresAt, t.Scopes)
 }
 
-// GoString describes the token without its secrets, for %#v.
+// GoString formats t for %#v with its access and refresh tokens redacted.
 func (t Token) GoString() string {
 	return "social.Token" + t.String()
 }
@@ -124,31 +132,36 @@ func redacted(secret string) string {
 }
 
 var (
-	// ErrNotConfigured is the error for a provider whose client ID or secret
-	// isn't set. It is a 404 that says only "Not Found", so visitors don't
-	// learn how the application is configured, and a warning in the log
-	// names the variables to set.
+	// ErrNotConfigured is returned when a provider's client ID or client
+	// secret is not configured. It responds with HTTP 404 Not Found without
+	// exposing configuration details, while logging a warning naming the
+	// missing environment variables.
 	ErrNotConfigured = &web.Error{Status: http.StatusNotFound}
-	// ErrDenied is the error for a user who cancelled at the provider, a 403.
+	// ErrDenied is the HTTP 403 error returned by [User] when the user cancels
+	// authorization at the provider.
 	ErrDenied = &web.Error{Status: http.StatusForbidden, Message: "The login was cancelled."}
-	// ErrInvalidState is the error for a callback that doesn't belong to a
-	// login this session started, such as an old callback URL opened again,
-	// a 403.
+	// ErrInvalidState is the HTTP 403 error returned by [User] when the callback
+	// state does not match a pending login started by the current session,
+	// such as a replayed or expired callback URL.
 	ErrInvalidState = &web.Error{Status: http.StatusForbidden, Message: "The login has expired. Please try again."}
 )
 
-// A ProviderError says the provider failed or sent a response that can't be
-// trusted. It is a 502, and the request reports it, so the log has Reason.
+// ProviderError is returned by [User] when a provider fails, rejects the token
+// exchange, or returns a response that fails validation. It responds with HTTP
+// 502 Bad Gateway and reports [ProviderError.Reason] to the application log.
 type ProviderError struct {
+	// Provider is the provider that returned the error.
 	Provider Provider
-	Reason   string
+	// Reason describes the provider failure for server logs.
+	Reason string
 }
 
+// Error returns a message describing the provider failure.
 func (e *ProviderError) Error() string {
 	return "social: " + e.Reason
 }
 
-// StatusCode returns 502 Bad Gateway.
+// StatusCode returns HTTP 502 Bad Gateway.
 func (e *ProviderError) StatusCode() int {
 	return http.StatusBadGateway
 }
@@ -157,35 +170,40 @@ func providerError(provider Provider, format string, args ...any) error {
 	return &ProviderError{Provider: provider, Reason: fmt.Sprintf(format, args...)}
 }
 
-// Options adds to a redirect to the provider.
+// Options customizes the authorization redirect sent by [RedirectWith].
 type Options struct {
-	// Scopes are asked for as well as the provider's defaults, such as repo
-	// for access to the user's GitHub repositories.
+	// Scopes lists additional OAuth scopes to request alongside the provider's
+	// defaults, such as "repo" for GitHub repository access.
 	Scopes []string
-	// Params go on the provider's authorization URL, such as prompt or
-	// login_hint. RedirectWith panics on one that social login sets itself:
-	// client_id, redirect_uri, response_type, scope, state, code_challenge,
-	// or code_challenge_method.
+	// Params adds extra query parameters to the provider's authorization URL,
+	// such as "prompt" or "login_hint". [RedirectWith] panics if Params sets
+	// any parameter managed by social login: client_id, redirect_uri,
+	// response_type, scope, state, code_challenge, or code_challenge_method.
 	Params url.Values
 }
 
 // reserved are the parameters social login sets on the authorization URL.
 var reserved = []string{"client_id", "redirect_uri", "response_type", "scope", "state", "code_challenge", "code_challenge_method"}
 
-// Redirect sends the user to the provider to log in, asking for their
-// profile and email address. From an Inertia visit, such as a <Link>, it
-// answers with a 409 and X-Inertia-Location, so the browser leaves for the
-// provider with a full page load.
+// Redirect redirects the user to provider to sign in with the provider's
+// default profile and email scopes. On Inertia visits (such as a <Link>), it
+// responds with HTTP 409 and X-Inertia-Location so the browser performs a full
+// page visit to the provider.
 //
-// It fails with [ErrNotConfigured] when the provider's credentials aren't
-// set, and panics on a route without a session.
+// Redirect fails with [ErrNotConfigured] if the provider's credentials are not
+// set, aborts with HTTP 404 for unknown providers, and panics if r has no
+// session.
 func Redirect(r *web.Request, provider Provider) *web.Response {
 	return RedirectWith(r, provider, Options{})
 }
 
-// RedirectWith is [Redirect] with more scopes or authorization parameters:
+// RedirectWith starts a social login redirect like [Redirect], adding the
+// extra scopes and authorization parameters in options:
 //
 //	return social.RedirectWith(r, social.GitHub, social.Options{Scopes: []string{"repo"}})
+//
+// It panics if [Options.Params] sets a reserved OAuth parameter or if r has no
+// session.
 func RedirectWith(r *web.Request, provider Provider, options Options) *web.Response {
 	for name := range options.Params {
 		if slices.Contains(reserved, name) {
@@ -229,14 +247,16 @@ func RedirectWith(r *web.Request, provider Provider, options Options) *web.Respo
 	return inertia.Location(providers[provider].authorizeURL(config.From(r).Social) + "?" + query.Encode())
 }
 
-// User returns the profile of the user the provider sent back to the
-// callback route. Each login's callback works once.
+// User validates the OAuth callback on r, exchanges the authorization code for
+// tokens, and returns the user's [Profile]. Each login state is consumed on
+// first use so callbacks cannot be replayed.
 //
-// It fails with [ErrDenied] when the user cancelled, [ErrInvalidState] when
-// the callback doesn't match a login this session started,
-// [ErrNotConfigured] when the provider's credentials aren't set, and a
-// [*ProviderError] when the provider reports an error or its response
-// doesn't check out. It panics on a route without a session.
+// User returns [ErrDenied] if the user cancelled at the provider,
+// [ErrInvalidState] if the callback does not match a pending login in the
+// session, [ErrNotConfigured] if the provider's credentials are not set, a
+// [*ProviderError] if the provider fails or returns an untrusted response, or
+// an HTTP 404 [*web.Error] for an unknown provider. It panics if r has no
+// session.
 func User(r *web.Request, provider Provider) (*Profile, error) {
 	if _, ok := providers[provider]; !ok {
 		return nil, &web.Error{Status: http.StatusNotFound}
@@ -331,10 +351,10 @@ type fake struct {
 	err     error
 }
 
-// Fake returns a context in which logins with provider skip the provider:
-// [Redirect] sends the user to https://social.fake/{provider}/authorize,
-// and [User] returns profile, with its Provider set, without checking the
-// session or the credentials. laraveltest's FakeSocial uses it:
+// Fake returns a copy of ctx that short-circuits social login for provider in
+// tests. [Redirect] redirects to https://social.fake/{provider}/authorize, and
+// [User] returns a copy of profile with its Provider field set, without
+// requiring a session or OAuth credentials. laraveltest's FakeSocial uses Fake:
 //
 //	client.FakeSocial(social.Google, &social.Profile{ID: "google-123", Email: "taylor@laravel.com", EmailVerified: true})
 func Fake(ctx context.Context, provider Provider, profile *Profile) context.Context {
@@ -344,9 +364,9 @@ func Fake(ctx context.Context, provider Provider, profile *Profile) context.Cont
 	return withFake(ctx, provider, fake{profile: &faked})
 }
 
-// FakeDenied returns a context in which logins with provider skip the
-// provider, as [Fake] does, and [User] fails with [ErrDenied], as when the
-// user cancels.
+// FakeDenied returns a copy of ctx that short-circuits social login for
+// provider like [Fake], causing [User] to return [ErrDenied] as if the user
+// cancelled authorization at the provider.
 func FakeDenied(ctx context.Context, provider Provider) context.Context {
 	return withFake(ctx, provider, fake{err: ErrDenied})
 }

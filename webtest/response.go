@@ -21,26 +21,27 @@ import (
 	"go.laravel.com/web"
 )
 
-// A Response is what the handler sent back.
+// Response holds the HTTP response returned by a handler along with any
+// redirects followed to reach it. Assertion methods report failures on the
+// test and return res for chaining.
 type Response struct {
-	// Status is the status code.
+	// Status is the HTTP status code of the final response.
 	Status int
-	// Header holds the response's headers.
+	// Header holds the response headers.
 	Header http.Header
-	// Body is the response's whole body.
+	// Body is the full response body as a string.
 	Body string
-	// Request is the request as the application saw it, with its route and
-	// session. It is nil when the handler isn't an application.
+	// Request is the [*web.Request] captured by the application (including its
+	// route and session), or nil when testing a plain [http.Handler].
 	Request *web.Request
-	// Cause is the error the response was rendered from, such as the error
-	// a handler passed to web.Fail, or nil.
+	// Cause is the error from which this response was rendered (such as an error
+	// passed to [web.Fail]), or nil.
 	Cause error
-	// Reported holds the errors the request reported, in order: the server
-	// errors it failed with, and those it passed to Request.Report.
+	// Reported holds all errors reported during this request in order,
+	// including unhandled server errors and errors passed to Request.Report.
 	Reported []error
-	// Redirects are the redirects the client followed to reach this
-	// response, in order, starting with the response to the request the
-	// test sent.
+	// Redirects holds each redirect response the client followed to reach this
+	// response, in order, starting with the response to the initial request.
 	Redirects []*Response
 
 	// url is the URL of the request the client sent, and referer the page
@@ -91,9 +92,9 @@ func (res *Response) followWith(request *http.Request) (string, bool) {
 	return "", false
 }
 
-// Cookie returns the cookie that the response, or a redirect the client
-// followed to reach it, last set under name, or nil. Its value is the one
-// the application gave it: decrypted when the route encrypts cookies.
+// Cookie returns the last [*http.Cookie] set under name by res or any redirect
+// followed to reach it, or nil if none was set. Its Value is unescaped and
+// decrypted automatically when the route encrypts cookies.
 func (res *Response) Cookie(name string) *http.Cookie {
 	chain := res.chain()
 	for i := len(chain) - 1; i >= 0; i-- {
@@ -127,7 +128,8 @@ func (res *Response) cookie(name string) *http.Cookie {
 	return nil
 }
 
-// JSON decodes the body into dst, and fails the test when it can't.
+// JSON unmarshals the response body as JSON into dst. It stops the test
+// immediately if the body cannot be decoded into dst.
 func (res *Response) JSON(dst any) {
 	res.t.Helper()
 
@@ -137,9 +139,10 @@ func (res *Response) JSON(dst any) {
 	}
 }
 
-// AssertStatus checks the status code of the response, which is the page
-// that any redirects led to. To check a redirect, use
-// [Response.AssertRedirect] or [Client.WithoutRedirects].
+// AssertStatus fails the test unless the final response has HTTP status code
+// status, and returns res for chaining. To assert on a redirect response, use
+// [Response.AssertRedirect] or send the request with
+// [Client.WithoutRedirects].
 func (res *Response) AssertStatus(status int) *Response {
 	res.t.Helper()
 
@@ -154,21 +157,24 @@ func (res *Response) AssertStatus(status int) *Response {
 	return res
 }
 
-// AssertOK checks for a 200.
+// AssertOK fails the test unless the response status is 200 OK, and returns
+// res for chaining.
 func (res *Response) AssertOK() *Response {
 	res.t.Helper()
 
 	return res.AssertStatus(http.StatusOK)
 }
 
-// AssertCreated checks for a 201.
+// AssertCreated fails the test unless the response status is 201 Created, and
+// returns res for chaining.
 func (res *Response) AssertCreated() *Response {
 	res.t.Helper()
 
 	return res.AssertStatus(http.StatusCreated)
 }
 
-// AssertNoContent checks for a 204 with an empty body.
+// AssertNoContent fails the test unless the response status is 204 No Content
+// with an empty body, and returns res for chaining.
 func (res *Response) AssertNoContent() *Response {
 	res.t.Helper()
 
@@ -179,176 +185,201 @@ func (res *Response) AssertNoContent() *Response {
 	return res
 }
 
-// AssertUnauthorized checks for a 401.
+// AssertUnauthorized fails the test unless the response status is 401
+// Unauthorized, and returns res for chaining.
 func (res *Response) AssertUnauthorized() *Response {
 	res.t.Helper()
 
 	return res.AssertStatus(http.StatusUnauthorized)
 }
 
-// AssertForbidden checks for a 403.
+// AssertForbidden fails the test unless the response status is 403 Forbidden,
+// and returns res for chaining.
 func (res *Response) AssertForbidden() *Response {
 	res.t.Helper()
 
 	return res.AssertStatus(http.StatusForbidden)
 }
 
-// AssertNotFound checks for a 404.
+// AssertNotFound fails the test unless the response status is 404 Not Found,
+// and returns res for chaining.
 func (res *Response) AssertNotFound() *Response {
 	res.t.Helper()
 
 	return res.AssertStatus(http.StatusNotFound)
 }
 
-// AssertAccepted checks for a 202.
+// AssertAccepted fails the test unless the response status is 202 Accepted,
+// and returns res for chaining.
 func (res *Response) AssertAccepted() *Response {
 	res.t.Helper()
 
 	return res.AssertStatus(http.StatusAccepted)
 }
 
-// AssertMovedPermanently checks for a 301.
+// AssertMovedPermanently fails the test unless the response status is 301
+// Moved Permanently, and returns res for chaining.
 func (res *Response) AssertMovedPermanently() *Response {
 	res.t.Helper()
 
 	return res.AssertStatus(http.StatusMovedPermanently)
 }
 
-// AssertFound checks for a 302, the status of web.Redirect.
+// AssertFound fails the test unless the response status is 302 Found (the
+// status returned by [web.Redirect]), and returns res for chaining.
 func (res *Response) AssertFound() *Response {
 	res.t.Helper()
 
 	return res.AssertStatus(http.StatusFound)
 }
 
-// AssertNotModified checks for a 304.
+// AssertNotModified fails the test unless the response status is 304 Not
+// Modified, and returns res for chaining.
 func (res *Response) AssertNotModified() *Response {
 	res.t.Helper()
 
 	return res.AssertStatus(http.StatusNotModified)
 }
 
-// AssertTemporaryRedirect checks for a 307.
+// AssertTemporaryRedirect fails the test unless the response status is 307
+// Temporary Redirect, and returns res for chaining.
 func (res *Response) AssertTemporaryRedirect() *Response {
 	res.t.Helper()
 
 	return res.AssertStatus(http.StatusTemporaryRedirect)
 }
 
-// AssertPermanentRedirect checks for a 308.
+// AssertPermanentRedirect fails the test unless the response status is 308
+// Permanent Redirect, and returns res for chaining.
 func (res *Response) AssertPermanentRedirect() *Response {
 	res.t.Helper()
 
 	return res.AssertStatus(http.StatusPermanentRedirect)
 }
 
-// AssertBadRequest checks for a 400.
+// AssertBadRequest fails the test unless the response status is 400 Bad
+// Request, and returns res for chaining.
 func (res *Response) AssertBadRequest() *Response {
 	res.t.Helper()
 
 	return res.AssertStatus(http.StatusBadRequest)
 }
 
-// AssertPaymentRequired checks for a 402.
+// AssertPaymentRequired fails the test unless the response status is 402
+// Payment Required, and returns res for chaining.
 func (res *Response) AssertPaymentRequired() *Response {
 	res.t.Helper()
 
 	return res.AssertStatus(http.StatusPaymentRequired)
 }
 
-// AssertMethodNotAllowed checks for a 405.
+// AssertMethodNotAllowed fails the test unless the response status is 405
+// Method Not Allowed, and returns res for chaining.
 func (res *Response) AssertMethodNotAllowed() *Response {
 	res.t.Helper()
 
 	return res.AssertStatus(http.StatusMethodNotAllowed)
 }
 
-// AssertNotAcceptable checks for a 406.
+// AssertNotAcceptable fails the test unless the response status is 406 Not
+// Acceptable, and returns res for chaining.
 func (res *Response) AssertNotAcceptable() *Response {
 	res.t.Helper()
 
 	return res.AssertStatus(http.StatusNotAcceptable)
 }
 
-// AssertRequestTimeout checks for a 408.
+// AssertRequestTimeout fails the test unless the response status is 408
+// Request Timeout, and returns res for chaining.
 func (res *Response) AssertRequestTimeout() *Response {
 	res.t.Helper()
 
 	return res.AssertStatus(http.StatusRequestTimeout)
 }
 
-// AssertConflict checks for a 409.
+// AssertConflict fails the test unless the response status is 409 Conflict,
+// and returns res for chaining.
 func (res *Response) AssertConflict() *Response {
 	res.t.Helper()
 
 	return res.AssertStatus(http.StatusConflict)
 }
 
-// AssertGone checks for a 410.
+// AssertGone fails the test unless the response status is 410 Gone, and
+// returns res for chaining.
 func (res *Response) AssertGone() *Response {
 	res.t.Helper()
 
 	return res.AssertStatus(http.StatusGone)
 }
 
-// AssertUnsupportedMediaType checks for a 415.
+// AssertUnsupportedMediaType fails the test unless the response status is 415
+// Unsupported Media Type, and returns res for chaining.
 func (res *Response) AssertUnsupportedMediaType() *Response {
 	res.t.Helper()
 
 	return res.AssertStatus(http.StatusUnsupportedMediaType)
 }
 
-// AssertUnprocessable checks for a 422.
+// AssertUnprocessable fails the test unless the response status is 422
+// Unprocessable Entity, and returns res for chaining.
 func (res *Response) AssertUnprocessable() *Response {
 	res.t.Helper()
 
 	return res.AssertStatus(http.StatusUnprocessableEntity)
 }
 
-// AssertFailedDependency checks for a 424.
+// AssertFailedDependency fails the test unless the response status is 424
+// Failed Dependency, and returns res for chaining.
 func (res *Response) AssertFailedDependency() *Response {
 	res.t.Helper()
 
 	return res.AssertStatus(http.StatusFailedDependency)
 }
 
-// AssertTooManyRequests checks for a 429.
+// AssertTooManyRequests fails the test unless the response status is 429 Too
+// Many Requests, and returns res for chaining.
 func (res *Response) AssertTooManyRequests() *Response {
 	res.t.Helper()
 
 	return res.AssertStatus(http.StatusTooManyRequests)
 }
 
-// AssertInternalServerError checks for a 500.
+// AssertInternalServerError fails the test unless the response status is 500
+// Internal Server Error, and returns res for chaining.
 func (res *Response) AssertInternalServerError() *Response {
 	res.t.Helper()
 
 	return res.AssertStatus(http.StatusInternalServerError)
 }
 
-// AssertServiceUnavailable checks for a 503.
+// AssertServiceUnavailable fails the test unless the response status is 503
+// Service Unavailable, and returns res for chaining.
 func (res *Response) AssertServiceUnavailable() *Response {
 	res.t.Helper()
 
 	return res.AssertStatus(http.StatusServiceUnavailable)
 }
 
-// AssertSuccessful checks for a successful status: any 2xx.
+// AssertSuccessful fails the test unless the response has any 2xx status code,
+// and returns res for chaining.
 func (res *Response) AssertSuccessful() *Response {
 	res.t.Helper()
 
 	return res.assertStatusClass(2, "a successful status, 2xx")
 }
 
-// AssertClientError checks for a client error: any 4xx.
+// AssertClientError fails the test unless the response has any 4xx status
+// code, and returns res for chaining.
 func (res *Response) AssertClientError() *Response {
 	res.t.Helper()
 
 	return res.assertStatusClass(4, "a client error, 4xx")
 }
 
-// AssertServerError checks for a server error: any 5xx. For a 500 only,
-// use [Response.AssertInternalServerError].
+// AssertServerError fails the test unless the response has any 5xx status
+// code, and returns res for chaining. To assert specifically on 500 Internal
+// Server Error, use [Response.AssertInternalServerError].
 func (res *Response) AssertServerError() *Response {
 	res.t.Helper()
 
@@ -365,10 +396,11 @@ func (res *Response) assertStatusClass(class int, want string) *Response {
 	return res
 }
 
-// AssertRedirect checks that the request the test sent redirected to
-// location: a path such as /dashboard, or a whole URL. A path matches a
-// redirect to that path on any host. The response is the page the redirect
-// led to, so later assertions check that page.
+// AssertRedirect fails the test unless the initial request redirected to
+// location (a path such as "/dashboard" or a full URL), and returns res for
+// chaining. A path matches redirects to that path on any host. Because res is
+// the final response after following redirects, subsequent chained assertions
+// inspect the destination page.
 func (res *Response) AssertRedirect(location string) *Response {
 	res.t.Helper()
 
@@ -385,8 +417,9 @@ func (res *Response) AssertRedirect(location string) *Response {
 	return res
 }
 
-// AssertRedirectContains checks that the request the test sent redirected
-// to a location that contains text, such as a query parameter.
+// AssertRedirectContains fails the test unless the initial request redirected
+// to a Location header containing text (such as a query parameter), and
+// returns res for chaining.
 func (res *Response) AssertRedirectContains(text string) *Response {
 	res.t.Helper()
 
@@ -397,9 +430,9 @@ func (res *Response) AssertRedirectContains(text string) *Response {
 	return res
 }
 
-// AssertRedirectToRoute checks that the request the test sent redirected to
-// the URL of the named route, filled in with params as urls.Route fills
-// them:
+// AssertRedirectToRoute fails the test unless the initial request redirected
+// to the URL of named route name formatted with params via [urls.Route], and
+// returns res for chaining:
 //
 //	client.Post("/posts", form).AssertRedirectToRoute("posts.show", "post", 1)
 func (res *Response) AssertRedirectToRoute(name string, params ...any) *Response {
@@ -413,10 +446,10 @@ func (res *Response) AssertRedirectToRoute(name string, params ...any) *Response
 	return res
 }
 
-// AssertRedirectToSignedRoute checks that the request the test sent
-// redirected to a signed URL of the named route, filled in with params, as
-// urls.SignedRoute and urls.TemporarySignedRoute make them. The signature
-// must be valid, and a temporary URL must not have expired.
+// AssertRedirectToSignedRoute fails the test unless the initial request
+// redirected to a valid, unexpired signed URL for named route name with params
+// (created by [urls.SignedRoute] or [urls.TemporarySignedRoute]), and returns
+// res for chaining.
 func (res *Response) AssertRedirectToSignedRoute(name string, params ...any) *Response {
 	res.t.Helper()
 
@@ -468,9 +501,9 @@ func (res *Response) routeURL(name string, params []any) (string, bool) {
 	return link, true
 }
 
-// AssertRedirectBack checks that the request the test sent redirected back
-// to the page it came from, as web.Back does. Send the request
-// [Client.From] that page, so the test knows it:
+// AssertRedirectBack fails the test unless the initial request redirected back
+// to its Referer URL (as [web.Back] does), and returns res for chaining. Send
+// the request with [Client.From] to set the referring page:
 //
 //	client.From("/profile/edit").Post("/profile", form).AssertRedirectBack()
 func (res *Response) AssertRedirectBack() *Response {
@@ -486,18 +519,16 @@ func (res *Response) AssertRedirectBack() *Response {
 	return res
 }
 
-// AssertRedirectBackWithErrors checks that the request the test sent
-// redirected back, as [Response.AssertRedirectBack] does, with a validation
-// error for each of the fields, as [Response.AssertInvalid] checks them.
+// AssertRedirectBackWithErrors combines [Response.AssertRedirectBack] and
+// [Response.AssertInvalid] for fields, and returns res for chaining.
 func (res *Response) AssertRedirectBackWithErrors(fields ...string) *Response {
 	res.t.Helper()
 
 	return res.AssertRedirectBack().AssertInvalid(fields...)
 }
 
-// AssertRedirectBackWithoutErrors checks that the request the test sent
-// redirected back, as [Response.AssertRedirectBack] does, without
-// validation errors.
+// AssertRedirectBackWithoutErrors combines [Response.AssertRedirectBack] and
+// [Response.AssertValid], and returns res for chaining.
 func (res *Response) AssertRedirectBackWithoutErrors() *Response {
 	res.t.Helper()
 
@@ -536,19 +567,20 @@ func pathOf(location string) string {
 	return parsed.String()
 }
 
-// AssertInvalid checks that validation failed with an error for each of the
-// fields: a 422 whose JSON lists them, or a redirect that flashed them to the
-// session's default bag, as a form gets. After a redirect, it reads the
-// errors that the request the test sent flashed.
+// AssertInvalid fails the test unless validation failed with at least one
+// error for each field in fields, and returns res for chaining. It reads
+// errors from a 422 JSON response body or from the default session error bag
+// flashed on a redirect.
 func (res *Response) AssertInvalid(fields ...string) *Response {
 	res.t.Helper()
 
 	return res.assertInvalid(res.validationErrors(""), fields)
 }
 
-// AssertInvalidIn is [Response.AssertInvalid] for a form that puts its
-// errors in a named bag with r.ValidateIn. A 422's JSON doesn't name the
-// bag, so for one it checks the JSON's errors.
+// AssertInvalidIn behaves like [Response.AssertInvalid] for forms that store
+// errors in a named session error bag via r.ValidateIn, and returns res for
+// chaining. For 422 JSON responses (which do not name a bag), it checks the
+// JSON errors directly.
 func (res *Response) AssertInvalidIn(bag string, fields ...string) *Response {
 	res.t.Helper()
 
@@ -574,17 +606,18 @@ func (res *Response) assertInvalid(errors map[string][]string, fields []string) 
 	return res
 }
 
-// AssertInvalidMessage checks that validation failed with an error for the
-// field whose message contains text, from a 422's JSON or a form's session
-// as [Response.AssertInvalid] reads them.
+// AssertInvalidMessage fails the test unless validation failed with an error
+// for field whose message contains text (from a 422 JSON response or the
+// default session error bag), and returns res for chaining.
 func (res *Response) AssertInvalidMessage(field, text string) *Response {
 	res.t.Helper()
 
 	return res.assertInvalidMessage(res.validationErrors(""), field, text)
 }
 
-// AssertInvalidMessageIn is [Response.AssertInvalidMessage] for a form that
-// puts its errors in a named bag with r.ValidateIn.
+// AssertInvalidMessageIn behaves like [Response.AssertInvalidMessage] for a
+// named session error bag created with r.ValidateIn, and returns res for
+// chaining.
 func (res *Response) AssertInvalidMessageIn(bag, field, text string) *Response {
 	res.t.Helper()
 
@@ -601,19 +634,19 @@ func (res *Response) assertInvalidMessage(errors map[string][]string, field, tex
 	return res
 }
 
-// AssertValid checks that validation passed for a form that uses the
-// session's default bag: with no fields, that it has no errors at all, and
-// with fields, that none of them has an error. A form that validates with
-// r.ValidateIn puts its errors in a bag of its own, which
-// [Response.AssertValidIn] checks.
+// AssertValid fails the test if validation reported errors in the default
+// error bag (or in a 422 JSON response), and returns res for chaining. When
+// fields are given, it checks only that none of those fields has an error;
+// when omitted, it asserts that there are no validation errors at all. For a
+// named error bag, use [Response.AssertValidIn].
 func (res *Response) AssertValid(fields ...string) *Response {
 	res.t.Helper()
 
 	return res.assertValid(res.validationErrors(""), fields)
 }
 
-// AssertValidIn is [Response.AssertValid] for a form that puts its errors in
-// a named bag with r.ValidateIn.
+// AssertValidIn behaves like [Response.AssertValid] for a named session error
+// bag created with r.ValidateIn, and returns res for chaining.
 func (res *Response) AssertValidIn(bag string, fields ...string) *Response {
 	res.t.Helper()
 
@@ -662,7 +695,8 @@ func (res *Response) isRedirect() bool {
 	return res.Status >= 300 && res.Status < 400
 }
 
-// AssertHeader checks a header's value.
+// AssertHeader fails the test unless header key equals value, and returns res
+// for chaining.
 func (res *Response) AssertHeader(key, value string) *Response {
 	res.t.Helper()
 
@@ -673,7 +707,8 @@ func (res *Response) AssertHeader(key, value string) *Response {
 	return res
 }
 
-// AssertHeaderMissing checks that the response doesn't have the header.
+// AssertHeaderMissing fails the test if header key is present on the response,
+// and returns res for chaining.
 func (res *Response) AssertHeaderMissing(key string) *Response {
 	res.t.Helper()
 
@@ -684,8 +719,8 @@ func (res *Response) AssertHeaderMissing(key string) *Response {
 	return res
 }
 
-// AssertHeaderPresent checks that the response has the header, with any
-// value.
+// AssertHeaderPresent fails the test unless header key is present on the
+// response with any value, and returns res for chaining.
 func (res *Response) AssertHeaderPresent(key string) *Response {
 	res.t.Helper()
 
@@ -696,8 +731,8 @@ func (res *Response) AssertHeaderPresent(key string) *Response {
 	return res
 }
 
-// AssertHeaderContains checks that a header's value contains text, such as
-// charset=utf-8 in a Content-Type.
+// AssertHeaderContains fails the test unless header key's value contains text
+// (such as "charset=utf-8" in Content-Type), and returns res for chaining.
 func (res *Response) AssertHeaderContains(key, text string) *Response {
 	res.t.Helper()
 
@@ -708,8 +743,9 @@ func (res *Response) AssertHeaderContains(key, text string) *Response {
 	return res
 }
 
-// AssertDownload checks that the response is a download of a file named
-// name, as web.Download and web.StreamDownload send one.
+// AssertDownload fails the test unless the response sends a file attachment
+// named name (as [web.Download] and [web.StreamDownload] do via
+// Content-Disposition), and returns res for chaining.
 func (res *Response) AssertDownload(name string) *Response {
 	res.t.Helper()
 
@@ -727,13 +763,14 @@ func (res *Response) AssertDownload(name string) *Response {
 	return res
 }
 
-// AssertError checks that the response, or a redirect the client followed
-// to reach it, was rendered from an error that matches target, as
-// [errors.Is] matches it:
+// AssertError fails the test unless res or a redirect followed to reach it was
+// rendered from an error matching target according to [errors.Is], and returns
+// res for chaining:
 //
 //	client.Post("/checkout", form).AssertStatus(402).AssertError(billing.ErrCardDeclined)
 //
-// To check an error's type, use [errors.AsType] on Cause.
+// To match by error type and inspect fields, use [Response.AssertErrorWhere]
+// or call [errors.AsType] on Cause.
 func (res *Response) AssertError(target error) *Response {
 	res.t.Helper()
 
@@ -744,9 +781,9 @@ func (res *Response) AssertError(target error) *Response {
 	return res
 }
 
-// AssertReported checks that the request, or a redirect the client
-// followed, reported an error that matches target, as [errors.Is] matches
-// it, including one passed to Request.Report.
+// AssertReported fails the test unless the request or a redirect followed to
+// reach it reported an error matching target according to [errors.Is]
+// (including errors passed to Request.Report), and returns res for chaining.
 func (res *Response) AssertReported(target error) *Response {
 	res.t.Helper()
 
@@ -758,9 +795,9 @@ func (res *Response) AssertReported(target error) *Response {
 	return res
 }
 
-// AssertErrorWhere checks that the response, or a redirect the client
-// followed to reach it, was rendered from an error that is, or wraps, an E
-// that passes check, as [errors.AsType] finds it:
+// AssertErrorWhere fails the test unless res or a redirect followed to reach
+// it was rendered from an error matching type E via [errors.AsType] that
+// satisfies check, and returns res for chaining:
 //
 //	res.AssertErrorWhere(func(err *billing.DeclinedError) bool { return err.Reason == "insufficient funds" })
 func (res *Response) AssertErrorWhere[E error](check func(E) bool) *Response {
@@ -782,11 +819,9 @@ func (res *Response) AssertErrorWhere[E error](check func(E) bool) *Response {
 	return res
 }
 
-// AssertReportedWhere checks that the request, or a redirect the client
-// followed, reported an error that is, or wraps, an E that passes check, as
-// [errors.AsType] finds it. It matches what [Response.AssertErrorWhere]
-// matches, for the errors the request reported, such as one a handler passed
-// to Request.Report before it carried on:
+// AssertReportedWhere fails the test unless the request or a redirect followed
+// to reach it reported an error matching type E via [errors.AsType] that
+// satisfies check, and returns res for chaining:
 //
 //	res.AssertReportedWhere(func(err *httpclient.StatusError) bool { return err.Response.Status == 502 })
 func (res *Response) AssertReportedWhere[E error](check func(E) bool) *Response {
@@ -808,10 +843,9 @@ func (res *Response) AssertReportedWhere[E error](check func(E) bool) *Response 
 	return res
 }
 
-// AssertNotReported checks that neither the request nor a redirect the
-// client followed reported an error that matches target, as [errors.Is]
-// matches it, such as an error the application handles as an expected
-// outcome. Errors of other kinds may have been reported.
+// AssertNotReported fails the test if the request or any redirect followed to
+// reach it reported an error matching target according to [errors.Is], and
+// returns res for chaining. Unrelated reported errors are allowed.
 func (res *Response) AssertNotReported(target error) *Response {
 	res.t.Helper()
 
@@ -822,8 +856,8 @@ func (res *Response) AssertNotReported(target error) *Response {
 	return res
 }
 
-// AssertNothingReported checks that neither the request nor a redirect the
-// client followed reported an error.
+// AssertNothingReported fails the test if the request or any redirect followed
+// to reach it reported any error, and returns res for chaining.
 func (res *Response) AssertNothingReported() *Response {
 	res.t.Helper()
 
@@ -865,10 +899,9 @@ func describeErrors(errs []error) string {
 	return strings.Join(described, ", ")
 }
 
-// AssertRenders checks that the body is the view named name, rendered with
-// data the way the response's view rendered: with the request's helpers,
-// the context its middleware gave it, and the same fragments. It checks the
-// view and the data the handler gave it in one assertion:
+// AssertRenders fails the test unless the response body matches view name
+// rendered with data in the same request context, helpers, and fragments, and
+// returns res for chaining:
 //
 //	client.Get("/posts/1").AssertRenders("posts.show", post)
 func (res *Response) AssertRenders(name string, data any) *Response {
@@ -919,8 +952,9 @@ func firstDifference(want, got string) string {
 	return fmt.Sprintf("they differ at byte %d:\nwant: %s\ngot:  %s", at, window(want), window(got))
 }
 
-// AssertSee checks that the body contains text, as written or as
-// html/template escapes it, so O'Brien matches a page that shows the name.
+// AssertSee fails the test unless the response body contains text either
+// literally or as escaped by html/template (so "O'Brien" matches HTML-escaped
+// output), and returns res for chaining.
 func (res *Response) AssertSee(text string) *Response {
 	res.t.Helper()
 
@@ -931,8 +965,8 @@ func (res *Response) AssertSee(text string) *Response {
 	return res
 }
 
-// AssertDontSee checks that the body doesn't contain text, as written or as
-// html/template escapes it.
+// AssertDontSee fails the test if the response body contains text either
+// literally or as escaped by html/template, and returns res for chaining.
 func (res *Response) AssertDontSee(text string) *Response {
 	res.t.Helper()
 
@@ -943,9 +977,9 @@ func (res *Response) AssertDontSee(text string) *Response {
 	return res
 }
 
-// AssertSeeInOrder checks that the body contains the texts in order, such
-// as a list sorted by date. Each text matches as written or as
-// html/template escapes it, as with [Response.AssertSee].
+// AssertSeeInOrder fails the test unless the response body contains every
+// string in texts in order (each matched literally or as escaped by
+// html/template, like [Response.AssertSee]), and returns res for chaining.
 func (res *Response) AssertSeeInOrder(texts ...string) *Response {
 	res.t.Helper()
 
@@ -967,7 +1001,8 @@ func (res *Response) AssertSeeInOrder(texts ...string) *Response {
 	return res
 }
 
-// AssertSeeHTML checks that the body contains markup exactly as written.
+// AssertSeeHTML fails the test unless the response body contains markup
+// verbatim, without HTML-escaping it, and returns res for chaining.
 func (res *Response) AssertSeeHTML(markup string) *Response {
 	res.t.Helper()
 
@@ -978,8 +1013,8 @@ func (res *Response) AssertSeeHTML(markup string) *Response {
 	return res
 }
 
-// AssertDontSeeHTML checks that the body doesn't contain markup exactly as
-// written.
+// AssertDontSeeHTML fails the test if the response body contains markup
+// verbatim, and returns res for chaining.
 func (res *Response) AssertDontSeeHTML(markup string) *Response {
 	res.t.Helper()
 
@@ -998,8 +1033,9 @@ func (res *Response) contains(text string) bool {
 	return strings.Contains(res.Body, text) || strings.Contains(res.Body, escaper.Replace(text))
 }
 
-// AssertCookie checks the value of a cookie the response sets, as the
-// application gave it.
+// AssertCookie fails the test unless the response (or a followed redirect)
+// sets cookie name to value (comparing the decrypted value when encrypted),
+// and returns res for chaining.
 func (res *Response) AssertCookie(name, value string) *Response {
 	res.t.Helper()
 
@@ -1015,8 +1051,8 @@ func (res *Response) AssertCookie(name, value string) *Response {
 	return res
 }
 
-// AssertCookieExpired checks that the response removes the cookie from the
-// browser.
+// AssertCookieExpired fails the test unless the response (or a followed
+// redirect) expires cookie name, and returns res for chaining.
 func (res *Response) AssertCookieExpired(name string) *Response {
 	res.t.Helper()
 
@@ -1030,8 +1066,9 @@ func (res *Response) AssertCookieExpired(name string) *Response {
 	return res
 }
 
-// AssertCookiePresent checks that the response sets the cookie, with any
-// value, and doesn't remove it.
+// AssertCookiePresent fails the test unless the response (or a followed
+// redirect) sets cookie name to any non-expired value, and returns res for
+// chaining.
 func (res *Response) AssertCookiePresent(name string) *Response {
 	res.t.Helper()
 
@@ -1045,8 +1082,8 @@ func (res *Response) AssertCookiePresent(name string) *Response {
 	return res
 }
 
-// AssertCookieMissing checks that the response neither sets nor removes the
-// cookie.
+// AssertCookieMissing fails the test if the response (or a followed redirect)
+// sets or expires cookie name, and returns res for chaining.
 func (res *Response) AssertCookieMissing(name string) *Response {
 	res.t.Helper()
 
@@ -1057,9 +1094,9 @@ func (res *Response) AssertCookieMissing(name string) *Response {
 	return res
 }
 
-// AssertSessionHas checks the value at key in the session once the request
-// the test sent has finished, before the client followed its redirect.
-// Flash data for the next request is there too.
+// AssertSessionHas fails the test unless the session contains want at key
+// after the initial request finishes (including flash data for the next
+// request), and returns res for chaining.
 func (res *Response) AssertSessionHas(key string, want any) *Response {
 	res.t.Helper()
 
@@ -1079,7 +1116,8 @@ func (res *Response) AssertSessionHas(key string, want any) *Response {
 	return res
 }
 
-// AssertSessionMissing checks that the session has nothing at key.
+// AssertSessionMissing fails the test if the session contains any entry at
+// key after the initial request finishes, and returns res for chaining.
 func (res *Response) AssertSessionMissing(key string) *Response {
 	res.t.Helper()
 
@@ -1090,9 +1128,9 @@ func (res *Response) AssertSessionMissing(key string) *Response {
 	return res
 }
 
-// AssertSessionPresent checks that the session has a value at key, other
-// than nil, once the request the test sent has finished. Flash data for the
-// next request counts.
+// AssertSessionPresent fails the test unless the session contains a non-nil
+// value at key after the initial request finishes (including flash data), and
+// returns res for chaining.
 func (res *Response) AssertSessionPresent(key string) *Response {
 	res.t.Helper()
 
@@ -1103,8 +1141,9 @@ func (res *Response) AssertSessionPresent(key string) *Response {
 	return res
 }
 
-// AssertSessionWhere checks that the value at key in the session decodes
-// into a T that passes check, as the next request would read it back:
+// AssertSessionWhere fails the test unless the session value at key decodes
+// into type T (as the next request would read it back) and satisfies check,
+// and returns res for chaining:
 //
 //	res.AssertSessionWhere("cart.items", func(items []int) bool { return slices.Contains(items, 7) })
 func (res *Response) AssertSessionWhere[T any](key string, check func(T) bool) *Response {
@@ -1125,9 +1164,9 @@ func (res *Response) AssertSessionWhere[T any](key string, check func(T) bool) *
 	return res
 }
 
-// AssertSessionHasInput checks the old input that the request the test
-// sent flashed for the next page's form, at a dot path, as a failed
-// validation and Session.FlashInput flash it:
+// AssertSessionHasInput fails the test unless the initial request flashed old
+// form input at dot path key equal to want (for example, after validation
+// failure or Session.FlashInput), and returns res for chaining:
 //
 //	client.Post("/sign-up", form).
 //		AssertSessionHasInput("email", "taylor@laravel.com").
@@ -1150,8 +1189,9 @@ func (res *Response) AssertSessionHasInput(key string, want any) *Response {
 	return res
 }
 
-// AssertSessionMissingInput checks that the request the test sent flashed
-// no old input at a dot path, such as for a password field.
+// AssertSessionMissingInput fails the test if the initial request flashed old
+// form input at dot path key (such as a password field), and returns res for
+// chaining.
 func (res *Response) AssertSessionMissingInput(key string) *Response {
 	res.t.Helper()
 

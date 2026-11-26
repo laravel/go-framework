@@ -11,20 +11,19 @@ import (
 	"strings"
 )
 
-// A Vector is an embedding, such as the one an AI model returns for a piece
-// of text, for a [Blueprint.Vector] column. Insert or update a column with a
-// Vector to store an embedding, and scan the column into a Vector to read
-// it back:
+// Vector holds a float32 embedding for a [Blueprint.Vector] column, such as
+// the vector returned by an AI embedding model. Pass a Vector to insert or
+// update an embedding, and scan the column back into a Vector:
 //
 //	err := db.Table("documents").Insert(ctx, db.Values{"title": title, "embedding": db.Vector(embedding)})
 //
-// Vectors run on PostgreSQL with the pgvector extension and on MariaDB 11.7
-// or later. In raw SQL, a Vector binds as text such as [0.1,0.2], which
-// PostgreSQL reads as a vector and MariaDB reads through vec_fromtext(?).
+// Vector columns are supported on PostgreSQL with the pgvector extension and on
+// MariaDB 11.7 or later. In raw SQL, Vector binds as text such as [0.1,0.2],
+// which PostgreSQL parses as a vector and MariaDB parses with vec_fromtext(?).
 type Vector []float32
 
-// Value returns the vector as text, such as [0.1,0.2], or NULL for a nil
-// vector.
+// Value formats the vector as bracketed text such as [0.1,0.2], or returns nil
+// for a nil Vector.
 func (v Vector) Value() (driver.Value, error) {
 	if v == nil {
 		return nil, nil
@@ -43,8 +42,8 @@ func (v Vector) Value() (driver.Value, error) {
 	return text.String(), nil
 }
 
-// Scan reads a vector column: text from PostgreSQL, and packed
-// little-endian floats from MariaDB. NULL reads as a nil vector.
+// Scan reads a vector column from PostgreSQL text or MariaDB packed
+// little-endian float32 bytes. SQL NULL scans as a nil Vector.
 func (v *Vector) Scan(src any) error {
 	switch src := src.(type) {
 	case nil:
@@ -71,16 +70,17 @@ func (v *Vector) Scan(src any) error {
 	return nil
 }
 
-// WhereVectorSimilarTo keeps the rows whose vector column has a cosine
-// similarity of at least minSimilarity to the embedding, and orders the
-// rows most similar first. Similarity is 1 minus the cosine distance, so 1
-// means the same direction:
+// WhereVectorSimilarTo filters rows whose vector column has a cosine similarity
+// of at least minSimilarity to embedding and orders results from most similar
+// to least similar. Cosine similarity is 1 minus cosine distance, so 1 means
+// identical direction:
 //
 //	err := db.Table("documents").WhereVectorSimilarTo("embedding", embedding, 0.4).Limit(10).Get(ctx, &documents)
 //
-// It runs on PostgreSQL with pgvector and on MariaDB 11.7 or later. The
-// embedding needs as many dimensions as the column: PostgreSQL fails when
-// it doesn't, and MariaDB finds no rows.
+// WhereVectorSimilarTo runs on PostgreSQL with pgvector and on MariaDB 11.7 or
+// later, and returns an error on other dialects. The embedding must have the
+// same number of dimensions as the column: PostgreSQL returns an error on a
+// mismatch, and MariaDB returns no rows.
 func (q *Query) WhereVectorSimilarTo(column string, embedding Vector, minSimilarity float64) *Query {
 	distance := vectorDistance(column, embedding)
 	similar := q.add("and", func(conn *DB) (Expr, error) {
@@ -91,10 +91,10 @@ func (q *Query) WhereVectorSimilarTo(column string, embedding Vector, minSimilar
 	return similar.order(order{sql: distance})
 }
 
-// OrderByVectorDistance orders the rows by the cosine distance between
-// their vector column and the embedding, nearest first. With a limit, it
-// finds the nearest rows, which a [Blueprint.VectorIndex] speeds up. On
-// MariaDB, rows whose column is NULL come first.
+// OrderByVectorDistance orders rows by ascending cosine distance between column
+// and embedding so the closest matches appear first. Combined with [Query.Limit],
+// this finds nearest neighbors and uses a [Blueprint.VectorIndex] when present.
+// On MariaDB, rows with a NULL vector sort first.
 func (q *Query) OrderByVectorDistance(column string, embedding Vector) *Query {
 	return q.order(order{sql: vectorDistance(column, embedding)})
 }

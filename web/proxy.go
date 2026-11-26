@@ -8,17 +8,19 @@ import (
 	"strings"
 )
 
-// Proxies are the proxies an application trusts to report the visitor's
-// address, scheme, and host in the X-Forwarded-* headers. The zero value
-// trusts none, so those headers are removed from every request.
+// Proxies holds the set of reverse proxies trusted to supply client IP
+// addresses, schemes, and hosts via X-Forwarded-* headers. The zero value
+// trusts no proxies and strips forwarded headers from every incoming request.
 type Proxies struct {
 	all      bool
 	networks []netip.Prefix
 }
 
-// ParseProxies returns the proxies at the given addresses and networks,
-// such as 10.0.0.0/8. A * trusts every proxy, which suits an application
-// that only a load balancer can reach.
+// ParseProxies parses IP addresses and CIDR networks (such as "10.0.0.0/8")
+// into a [Proxies] trust list. Passing "*" trusts every proxy, which is
+// appropriate only when your application sits exclusively behind a trusted
+// load balancer. It returns an error if any entry is not a valid IP address,
+// CIDR prefix, or "*".
 func ParseProxies(proxies ...string) (Proxies, error) {
 	var trusted Proxies
 	for _, proxy := range proxies {

@@ -1,8 +1,8 @@
-// Package broadcasttest records an application's broadcasts in a test,
-// instead of publishing them.
+// Package broadcasttest replaces an application's broadcaster with a [Fake]
+// that records broadcasts instead of publishing or queueing them.
 //
-// Install a [Fake] on the test's client with [New], then assert on what it
-// recorded:
+// Install a fake on a test client with [New], run the code under test, and
+// assert against the recorded broadcasts:
 //
 //	func TestShippingAnOrderBroadcastsIt(t *testing.T) {
 //		client := laraveltest.New(t, bootstrap.Options())
@@ -29,24 +29,28 @@ import (
 	"go.laravel.com/internal/fake"
 )
 
-// A Fake is a broadcast connection that records each broadcast in place of
-// queueing or publishing it. Its assertions fail the test it was made for.
-// It's safe for concurrent use.
+// Fake is a broadcast driver that records each broadcast instead of queueing
+// or publishing it. Assertions report failures on the test associated with the
+// client passed to [New]. Fake is safe for concurrent use.
 type Fake struct {
 	t          testing.TB
 	mu         sync.Mutex
 	broadcasts []Broadcast
 }
 
-// A Broadcast is a message the fake recorded. Queued reports whether a job
-// would have published it, rather than the broadcaster at once, and the
-// message's QueueConnection and Queue say where the job would have gone.
+// Broadcast is a message recorded by a [Fake].
 type Broadcast struct {
 	broadcast.QueuedMessage
+	// Queued reports whether the broadcaster would have queued a job to publish
+	// the message instead of publishing it immediately. When Queued is true,
+	// QueueConnection and Queue name the destination queue.
 	Queued bool
 }
 
-// New returns a fake that fails t when an assertion fails.
+// New installs a [Fake] on the application that client tests and returns it.
+// Assertions on the returned fake report failures to the client's test. New
+// fails the test if a broadcast fake is already installed, and panics if
+// client.Context does not carry a test client.
 func New(client interface{ Context() context.Context }) *Fake {
 	f := &Fake{}
 	f.t = fake.Install(client, "broadcasttest.New", "keep the fake that call returned, and assert on it", func(app interface{ Broadcast() *broadcast.Broadcaster }) bool {
@@ -56,15 +60,17 @@ func New(client interface{ Context() context.Context }) *Fake {
 	return f
 }
 
-// Publish records a message that would have been published at once.
+// Publish records a message that would have been published immediately. It
+// always returns a nil error.
 func (f *Fake) Publish(_ context.Context, message broadcast.Message) error {
 	f.record(Broadcast{QueuedMessage: broadcast.QueuedMessage{Message: message}})
 
 	return nil
 }
 
-// RecordQueued records a message that would have been queued. Inside a
-// transaction, that is once it commits.
+// RecordQueued records a message that would have been queued for publishing.
+// Inside a database transaction, the broadcaster calls RecordQueued only after
+// the transaction commits. It always returns a nil error.
 func (f *Fake) RecordQueued(_ context.Context, message broadcast.QueuedMessage) error {
 	f.record(Broadcast{QueuedMessage: message, Queued: true})
 
@@ -77,7 +83,7 @@ func (f *Fake) record(b Broadcast) {
 	f.broadcasts = append(f.broadcasts, b)
 }
 
-// Broadcasts returns every recorded broadcast, oldest first.
+// Broadcasts returns a copy of every recorded broadcast, oldest first.
 func (f *Fake) Broadcasts() []Broadcast {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -85,7 +91,7 @@ func (f *Fake) Broadcasts() []Broadcast {
 	return slices.Clone(f.broadcasts)
 }
 
-// Broadcasted returns the recorded broadcasts of events of type E, oldest
+// Broadcasted returns all recorded broadcasts whose event has type E, oldest
 // first.
 func (f *Fake) Broadcasted[E any]() []Broadcast {
 	var of []Broadcast
@@ -98,8 +104,9 @@ func (f *Fake) Broadcasted[E any]() []Broadcast {
 	return of
 }
 
-// Named returns the recorded messages that subscribers listen for as name,
-// oldest first, from events and from [broadcast.Broadcaster.Send].
+// Named returns all recorded broadcasts with the event name that subscribers
+// listen for, oldest first. It includes both broadcasted events and messages
+// sent with [broadcast.Broadcaster.Send].
 func (f *Fake) Named(name string) []Broadcast {
 	var named []Broadcast
 	for _, b := range f.Broadcasts() {
@@ -111,10 +118,10 @@ func (f *Fake) Named(name string) []Broadcast {
 	return named
 }
 
-// AssertBroadcasted fails the test unless an event of type E was
-// broadcast, and every match, when there are any, accepts one of its
-// broadcasts. A match receives the event and how it was broadcast, such
-// as its channels and payload:
+// AssertBroadcasted fails the test unless an event of type E was broadcast.
+// When match functions are provided, at least one recorded broadcast of E must
+// satisfy every match function. Each match function receives the event and its
+// [Broadcast] metadata, including its channels and payload:
 //
 //	broadcasts.AssertBroadcasted(func(e events.OrderShipped, b broadcasttest.Broadcast) bool {
 //		return e.OrderID == 42 && b.Queued && b.Queue == "broadcasts"
@@ -138,8 +145,8 @@ func (f *Fake) AssertBroadcasted[E any](match ...func(event E, b Broadcast) bool
 	f.t.Errorf("no broadcast of %s matches; its payloads were: %s", eventType[E](), listed(payloads))
 }
 
-// AssertBroadcastedTimes fails the test unless events of type E were
-// broadcast exactly times times.
+// AssertBroadcastedTimes fails the test unless events of type E were broadcast
+// the exact number of times given by times.
 func (f *Fake) AssertBroadcastedTimes[E any](times int) {
 	f.t.Helper()
 	if count := len(f.Broadcasted[E]()); count != times {
@@ -147,7 +154,7 @@ func (f *Fake) AssertBroadcastedTimes[E any](times int) {
 	}
 }
 
-// AssertNotBroadcasted fails the test if an event of type E was broadcast.
+// AssertNotBroadcasted fails the test if any event of type E was broadcast.
 func (f *Fake) AssertNotBroadcasted[E any]() {
 	f.t.Helper()
 	if count := len(f.Broadcasted[E]()); count > 0 {
@@ -155,8 +162,8 @@ func (f *Fake) AssertNotBroadcasted[E any]() {
 	}
 }
 
-// AssertNothingBroadcasted fails the test if anything was broadcast, an
-// event or a message.
+// AssertNothingBroadcasted fails the test if any event or message was
+// broadcast.
 func (f *Fake) AssertNothingBroadcasted() {
 	f.t.Helper()
 	if len(f.Broadcasts()) > 0 {

@@ -1,9 +1,9 @@
-// Package validation checks a request's input against rules before a
-// handler uses it.
+// Package validation validates incoming request data against declarative rules
+// before a handler uses it.
 //
-// A form describes its input as a struct, as it would for the request's Bind
-// method, and its rules with a Rules method. The keys are the fields' json
-// names, and a * matches every item of a list:
+// Define a form struct with json tags and a Rules method that maps each
+// field's dot path to the rules it must satisfy. Use a * segment to validate
+// every element of a slice or map:
 //
 //	type StorePost struct {
 //		Title string   `json:"title"`
@@ -17,14 +17,16 @@
 //		}
 //	}
 //
-// The handler validates and binds the input in one step:
+// Validate and bind the request in a handler in one step:
 //
 //	var form StorePost
 //	if err := r.Validate(&form); err != nil {
 //		return web.Fail(err)
 //	}
 //
-// The rules themselves are in the rule package.
+// Built-in rules live in the rule subpackage. Call [Validator.Validate]
+// directly when validating input outside an HTTP request, or implement [Rule]
+// for custom checks.
 package validation
 
 import (
@@ -44,74 +46,79 @@ import (
 	"go.laravel.com/internal/dot"
 )
 
-// A Rule checks one field. It returns nil when the field passes, a
-// [Failure] when it doesn't, and any other error when it can't tell, such as
-// when a query fails. That error stops validation and becomes the request's
-// error.
+// Rule validates a single [Field]. Validate returns nil when the field passes,
+// a [*Failure] when it fails validation, or any other error when validation
+// cannot complete (such as a failed database query). Non-Failure errors abort
+// validation and propagate to the caller.
 //
-// A rule doesn't run on a field that is missing, null, or blank, unless it
-// has an Implicit method that returns true, as rule.Required does. A field
-// whose implicit rule fails is not checked further.
+// Rules are skipped for missing, null, or blank fields unless the rule also
+// implements an Implicit() bool method that returns true. When an implicit
+// rule fails, no further rules run on that field.
 type Rule interface {
 	Validate(ctx context.Context, field Field) error
 }
 
-// Rules map each field's dot path, such as author.name or items.*.sku, to
-// its rules. The rules run in order.
+// Rules maps each field's dot-separated path, such as "author.name" or
+// "items.*.sku", to the slice of [Rule] values evaluated in order for that
+// field.
 type Rules map[string][]Rule
 
-// Messages replace the default messages. A key is a field's path and a
-// rule's name, such as title.required or items.*.sku.distinct, or a rule's
-// name alone, which applies to every field.
+// Messages overrides default validation error messages. Keys can target a
+// specific field and rule, such as "title.required" or "items.*.sku.distinct",
+// or a rule name alone (such as "required") to apply to every field.
 type Messages map[string]string
 
-// Labels name fields in messages, in place of their paths. A key may use *
-// as Rules do.
+// Labels maps field paths to human-readable names used in validation messages
+// in place of the raw field path. Keys may contain * wildcards, just like
+// [Rules].
 type Labels map[string]string
 
-// A File is an uploaded file, as the file rules see it.
+// File represents an uploaded file inspected by file validation rules.
 type File interface {
-	// Name is the name the client gave the file.
+	// Name returns the original filename sent by the client.
 	Name() string
-	// Size is the file's length in bytes.
+	// Size returns the file size in bytes.
 	Size() int64
-	// ContentType is the type worked out from the file's bytes.
+	// ContentType returns the MIME type detected from the file contents.
 	ContentType() string
-	// Extension is the extension that fits the file's bytes, without a dot.
+	// Extension returns the file extension inferred from the file contents,
+	// without a leading dot.
 	Extension() string
-	// Open opens the file for reading, for a rule that reads it.
+	// Open opens the uploaded file for reading.
 	Open() (io.ReadCloser, error)
 }
 
-// A Failure reports that a field doesn't pass a rule.
+// Failure reports that a [Field] did not satisfy a [Rule].
 type Failure struct {
-	// Rule names the rule, such as max. It finds the rule's default message
-	// and the [Messages] that replace it.
+	// Rule names the failed rule, such as "max", used to look up the default
+	// message and any override in [Messages].
 	Rule string
-	// Message is the message, with placeholders such as :attribute. Empty
-	// means the rule's default message.
+	// Message is an explicit message template supporting placeholders such as
+	// :attribute. Leave it empty to use the default message for Rule.
 	Message string
-	// Replace holds the values of the message's other placeholders, such as
+	// Replace supplies values for additional message placeholders, such as
 	// "max": "255" for :max.
 	Replace map[string]string
 }
 
+// Error returns f.Message if set, or a fallback description naming f.Rule.
 func (f *Failure) Error() string {
 	return cmp.Or(f.Message, "the "+f.Rule+" rule failed")
 }
 
-// A FieldError holds the messages of a field that failed.
+// FieldError holds the validation error messages for a single failed field.
 type FieldError struct {
 	Field    string
 	Messages []string
 }
 
-// Errors are the fields that failed, in the order the struct declares them.
-// As JSON, they are an object that maps each field's path to its messages,
-// in the same order.
+// Errors lists all fields that failed validation, ordered to match the target
+// struct's field declaration order. It marshals to JSON as an object mapping
+// each field path to its slice of messages in that same order.
 type Errors []FieldError
 
-// Messages returns the messages of the field at path, or nil when it passed.
+// Messages returns the error messages for the field at path, or nil if that
+// field has no errors.
 func (e Errors) Messages(path string) []string {
 	for _, field := range e {
 		if field.Field == path {
@@ -122,13 +129,11 @@ func (e Errors) Messages(path string) []string {
 	return nil
 }
 
-// Add adds a message to the field at path, after any messages it has, such
-// as for a handler that collects the problems it finds:
+// Add appends message to the errors for path, creating a new [FieldError] at
+// the end if path has no errors yet:
 //
 //	var invalid validation.Errors
 //	invalid.Add("items.0.quantity", "Only 3 are left in stock.")
-//
-// A field that has no messages yet goes at the end.
 func (e *Errors) Add(path, message string) {
 	for i := range *e {
 		if (*e)[i].Field == path {
@@ -140,7 +145,7 @@ func (e *Errors) Add(path, message string) {
 	*e = append(*e, FieldError{Field: path, Messages: []string{message}})
 }
 
-// All returns each field's path and messages, in order.
+// All yields each failed field's path and error messages in order.
 func (e Errors) All() iter.Seq2[string, []string] {
 	return func(yield func(string, []string) bool) {
 		for _, field := range e {
@@ -151,7 +156,8 @@ func (e Errors) All() iter.Seq2[string, []string] {
 	}
 }
 
-// MarshalJSONTo writes the errors as one JSON object.
+// MarshalJSONTo encodes e as a JSON object mapping each field path to its
+// slice of error messages, preserving field order.
 func (e Errors) MarshalJSONTo(enc *jsontext.Encoder) error {
 	if err := enc.WriteToken(jsontext.BeginObject); err != nil {
 		return err
@@ -168,46 +174,47 @@ func (e Errors) MarshalJSONTo(enc *jsontext.Encoder) error {
 	return enc.WriteToken(jsontext.EndObject)
 }
 
-// Input is what a [Validator] checks.
+// Input holds the parsed request data, uploaded files, target struct type, and
+// binding mismatches checked by a [Validator].
 type Input struct {
-	// Data is the request's input: the query and the body, merged.
+	// Data holds the merged query and body parameters.
 	Data map[string]any
-	// Files are the request's uploads, by dot path.
+	// Files holds uploaded files keyed by dot path.
 	Files map[string][]File
-	// Type is the struct the input binds to. Every rule's key must name one
-	// of its fields. Nil allows any key.
+	// Type is the struct type the input binds to. When non-nil, every rule key
+	// must refer to a field of Type. When nil, any rule key is accepted.
 	Type reflect.Type
-	// Invalid holds the fields whose values don't fit Type, by path, with
-	// the rule each fails, such as integer for text in an int field. Their
-	// rules don't run.
+	// Invalid holds fields whose raw values could not bind to Type (such as
+	// non-numeric text for an int field), mapped to the [Failure] to report.
+	// Rules are skipped for fields present in Invalid.
 	Invalid map[string]Failure
 }
 
-// A Validator checks input against rules.
+// Validator checks an [Input] against a set of rules, custom messages, and
+// field labels.
 //
-// A Validator without Rules uses the Rules method of the input's Type, and
-// the Type's Labels and Messages methods name its fields and replace its
-// messages, as Request.Validate in package web does for a form. Labels and Messages
-// set on the Validator replace the Type's.
+// When Rules is nil and Input.Type implements Rules() Rules, Validator uses
+// the struct's Rules, Labels, and Messages methods automatically. Labels and
+// Messages set directly on Validator override those defined on Input.Type.
 type Validator struct {
 	Rules    Rules
 	Messages Messages
 	Labels   Labels
 }
 
-// Validate returns the fields of in that fail their rules, in the order of
-// the struct's fields, with their messages. It returns an error when a rule
-// returns one that isn't a [Failure].
+// Validate checks in against v's rules and returns any failing fields as
+// [Errors], ordered to match the struct fields in in.Type. If a rule returns
+// an error that is not a [*Failure], Validate stops and returns that error.
 //
-// Each struct inside in.Type that has a Rules method of its own, such as an
-// Address for a shipping field or an OrderItem for each item of a list,
-// checks its fields with those rules too, and its Labels and Messages
-// methods apply to them. Its rules name its fields, and [Field.Other] reads
-// fields of the same struct. A struct behind a pointer is checked only when
-// the input sends it.
+// Nested structs inside in.Type that define their own Rules method (such as an
+// Address field or an OrderItem slice element) are validated automatically,
+// with their own Labels and Messages applied. Inside a nested struct's Rules,
+// keys and [Field.Other] paths are relative to that nested struct. Pointer
+// fields to nested structs are validated only when the input includes them.
 //
-// Validate panics when a rule's key names no field of in.Type, such as a
-// misspelled field, because the rules can never pass as written.
+// Validate panics if a rule key does not match any field of in.Type, or if a
+// struct defines a Rules, Labels, or Messages method with a wrong map return
+// type.
 func (v Validator) Validate(ctx context.Context, in Input) (Errors, error) {
 	run := newRun(in)
 	own := v.Rules
@@ -263,9 +270,8 @@ func (v Validator) Validate(ctx context.Context, in Input) (Errors, error) {
 	return run.ordered(failed), nil
 }
 
-// Mismatches returns the fields of in whose values don't fit in.Type, as
-// in.Invalid holds them, in the order of the struct's fields, with their
-// messages. It runs no rules, as the request's Bind method does.
+// Mismatches returns [Errors] for every entry in in.Invalid, ordered to match
+// the struct fields in in.Type, without running any validation rules.
 func (in Input) Mismatches() Errors {
 	run := newRun(in)
 

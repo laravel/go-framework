@@ -67,9 +67,9 @@ func headTags(head string) []metaOrLink {
 	return tags
 }
 
-// AssertTitle checks that the page's head has one <title>, with the text:
-// in the <head> of an HTML response, or in the head prop of an Inertia
-// visit, so one test covers views and Inertia pages alike.
+// AssertTitle fails the test unless the page's head contains exactly one
+// <title> element with text equal to title, and returns res for chaining. It
+// inspects the <head> of an HTML response or the head prop of an Inertia visit.
 func (res *Response) AssertTitle(title string) *Response {
 	res.t.Helper()
 
@@ -88,8 +88,9 @@ func (res *Response) AssertTitle(title string) *Response {
 	return res
 }
 
-// AssertMeta checks the content of the head's <meta> tag with the name or
-// property, such as description or og:title.
+// AssertMeta fails the test unless the page's head contains a single <meta>
+// tag whose name or property equals name and whose content equals content
+// (such as "description" or "og:title"), and returns res for chaining.
 func (res *Response) AssertMeta(name, content string) *Response {
 	res.t.Helper()
 
@@ -113,8 +114,9 @@ func (res *Response) AssertMeta(name, content string) *Response {
 	return res
 }
 
-// AssertMetaMissing checks that the head has no <meta> tag with the name
-// or property, such as robots.
+// AssertMetaMissing fails the test if the page's head contains any <meta> tag
+// whose name or property equals name (such as "robots"), and returns res for
+// chaining.
 func (res *Response) AssertMetaMissing(name string) *Response {
 	res.t.Helper()
 
@@ -131,8 +133,9 @@ func (res *Response) AssertMetaMissing(name string) *Response {
 	return res
 }
 
-// AssertLink checks that the head has a <link> with the rel and URL, such
-// as canonical and https://example.com/posts/1.
+// AssertLink fails the test unless the page's head contains a <link> tag with
+// matching rel and href attributes (such as "canonical" and
+// "https://example.com/posts/1"), and returns res for chaining.
 func (res *Response) AssertLink(rel, href string) *Response {
 	res.t.Helper()
 
@@ -154,8 +157,8 @@ func (res *Response) AssertLink(rel, href string) *Response {
 	return res
 }
 
-// AssertLinkMissing checks that the head has no <link> with the rel, such
-// as canonical on a page that search engines shouldn't index.
+// AssertLinkMissing fails the test if the page's head contains any <link> tag
+// with the given rel attribute, and returns res for chaining.
 func (res *Response) AssertLinkMissing(rel string) *Response {
 	res.t.Helper()
 
@@ -172,8 +175,9 @@ func (res *Response) AssertLinkMissing(rel string) *Response {
 	return res
 }
 
-// AssertSchema checks that the head has JSON-LD structured data whose
-// @type is schemaType, such as Product, as head.Head's Schemas render it.
+// AssertSchema fails the test unless the page's head contains a JSON-LD
+// <script type="application/ld+json"> block whose @type equals schemaType
+// (such as "Product"), and returns res for chaining.
 func (res *Response) AssertSchema(schemaType string) *Response {
 	res.t.Helper()
 

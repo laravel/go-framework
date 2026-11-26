@@ -51,116 +51,109 @@ import (
 	"go.laravel.com/vite"
 )
 
-// A Kernel is the outermost layer of an application: an [http.Handler] that
-// turns each standard request into a [Request], runs Handler, and writes the
-// [Response] that comes back.
+// Kernel is the outermost HTTP layer of a Laravel application. It implements
+// [http.Handler], wrapping each incoming [*http.Request] into a [*Request],
+// invoking Handler, and writing the returned [*Response].
 //
-// Around the handler, it works out the visitor's address and scheme from
-// trusted proxies, drops a trailing slash from the path, gives the request an
-// ID, recovers panics, renders errors, and logs one line for the request.
+// Around Handler, Kernel resolves client IP and scheme from trusted [Proxies],
+// trims trailing path slashes, assigns a request ID, recovers panics, renders
+// and reports errors, and logs each completed request.
 //
-// The laravel package builds the application's kernel. Build one yourself to
-// test a handler or middleware on its own. The zero Kernel answers every
-// request with a 404.
+// Package laravel constructs the application's Kernel automatically. Construct
+// a Kernel directly when unit-testing a [Handler] or [Middleware] in
+// isolation; the zero Kernel responds with 404 Not Found.
 type Kernel struct {
-	// Config is the application's configuration. Nil means the defaults.
+	// Config holds the application configuration. When nil, [config.Default]
+	// is used.
 	Config *config.Config
-	// Handler answers requests: the global middleware around the router.
+	// Handler handles incoming requests, typically the global middleware stack
+	// wrapping the router.
 	Handler Handler
-	// Errors customizes how errors are reported and rendered.
+	// Errors configures error ignoring, reporting, and custom rendering.
 	Errors Errors
-	// Head is the head metadata every page starts from.
+	// Head sets the default HTML head metadata for rendered pages.
 	Head head.Config
-	// Logger receives the request log and reported errors. Nil means
-	// [slog.Default].
+	// Logger receives request logs and reported errors. When nil,
+	// [slog.Default] is used.
 	Logger *slog.Logger
-	// Proxies are the proxies whose forwarded headers are believed.
+	// Proxies lists reverse proxies trusted for X-Forwarded-* headers.
 	Proxies Proxies
-	// Health is the path of the health check, such as /up, which answers
-	// without running Handler. Empty means there is none.
+	// Health is the GET/HEAD path (such as "/up") answered with a 200 OK
+	// health page without running Handler. Empty disables the health check.
 	Health string
-	// Routes finds a route by name, for URL generation.
+	// Routes resolves named routes for URL generation.
 	Routes func(name string) (urls.NamedRoute, bool)
-	// RouteKey returns what a URL holds for a route parameter's value, as
-	// [urls.Generator.RouteKey] does. Nil leaves every value as it is.
+	// RouteKey extracts URL parameter values for models, matching
+	// [urls.Generator.RouteKey]. When nil, values are used as given.
 	RouteKey func(value any, column string) (any, error)
-	// AssetHash returns a hash of a package's file that the application
-	// serves at /vendor/<namespace>/<name>, for view.VendorAsset.
+	// AssetHash returns the content hash for a mounted package asset at
+	// /vendor/<namespace>/<name>.
 	AssetHash func(namespace, name string) (string, bool)
-	// Views are the application's views, which [View] renders by name.
-	// Nil means the kernel has none.
+	// Views renders HTML templates for [View]. When nil, view rendering fails.
 	Views Views
-	// Public is the directory of static files. A path that names one of its
-	// directories keeps its trailing slash.
+	// Public is the directory containing static files. Requests targeting a
+	// directory inside Public preserve their trailing slash.
 	Public string
-	// Stop is closed when the server begins to shut down, which ends event
-	// streams.
+	// Stop is closed when the server begins shutting down, terminating active
+	// server-sent event streams.
 	Stop <-chan struct{}
-	// Tracer starts the spans of requests, and of the work they do. Nil
-	// starts none.
+	// Tracer creates OpenTelemetry server spans for requests. When nil,
+	// tracing is disabled.
 	Tracer trace.Tracer
-	// Background runs the work that [Request.Background] starts, and
-	// tracks it so shutdown waits for it. Nil runs it in a goroutine that
-	// nothing waits for.
+	// Background runs tasks scheduled with [Request.Background] and tracks
+	// them for graceful shutdown. When nil, tasks run in untracked goroutines.
 	Background func(ctx context.Context, work func(ctx context.Context))
-	// DB is the application's database. Nil means it has none.
+	// DB is the default database connection. When nil, database queries return
+	// an unavailable error.
 	DB *db.DB
-	// Connections are the application's other databases, by name.
+	// Connections holds additional named database connections.
 	Connections map[string]*db.DB
-	// Events is the application's event dispatcher. Nil dispatches to no
-	// listener.
+	// Events is the application event dispatcher.
 	Events *event.Dispatcher
-	// Cache is the application's cache. Nil means a memory cache of the
-	// kernel's own.
+	// Cache is the default cache instance. When nil, an in-memory cache is
+	// created automatically.
 	Cache *cache.Cache
-	// NamedCache returns the application's cache in the store called name,
-	// for cache.Named. Nil knows only Cache, under CACHE_STORE's name.
+	// NamedCache resolves cache stores by name. When nil, only the default
+	// CACHE_STORE name is recognized.
 	NamedCache func(name string) (*cache.Cache, error)
-	// Redis are the application's Redis connections. Nil means those that
-	// Config describes.
+	// Redis holds configured Redis connections. When nil, connections are
+	// built from Config.
 	Redis *redis.Connections
 
-	// Features are the application's feature flags. Nil means none, in a
-	// memory store of the kernel's own.
+	// Features holds the application's feature flags. When nil, an empty
+	// in-memory flag store is used.
 	Features *feature.Features
-	// Broadcast publishes the application's broadcasts. Nil means a
-	// broadcaster that discards them.
+	// Broadcast publishes broadcast events. When nil, events are discarded.
 	Broadcast *broadcast.Broadcaster
-	// Storage is the application's default disk, from which the others are
-	// reached. Nil means the disks that Config describes.
+	// Storage is the default filesystem disk. When nil, disks are built from
+	// Config.
 	Storage *storage.Disk
-	// Mailer is the application's mailer. Nil means one of the kernel's own
-	// that logs each email.
+	// Mailer sends application emails. When nil, a logging mailer is used.
 	Mailer *mail.Mailer
-	// SMS is the application's texter. Nil means one of the kernel's own
-	// that logs each text message.
+	// SMS sends SMS messages. When nil, a logging texter is used.
 	SMS *sms.Texter
-	// Slack is the application's Slack app. Nil means one of the
-	// kernel's own.
+	// Slack sends Slack messages. When nil, a default bot is used.
 	Slack *slack.Bot
-	// Queue is the application's queue. Nil means a queue whose jobs run
-	// as they're dispatched.
+	// Queue dispatches queued jobs. When nil, jobs execute synchronously.
 	Queue *queue.Queue
 
-	// Notifier sends the application's notifications. Nil means one that
-	// sends email through Mailer and has no other channels.
+	// Notifier sends application notifications. When nil, a notifier backed
+	// only by Mailer is used.
 	Notifier *notification.Notifier
-	// HTTP is the application's HTTP client. Nil means one with Laravel's
-	// defaults.
+	// HTTP is the outbound HTTP client. When nil, a default client is used.
 	HTTP *httpclient.Client
-	// Process is the application's process runner. Nil means one with
-	// Laravel's defaults.
+	// Process runs external processes. When nil, a default runner is used.
 	Process *process.Runner
-	// Lottery decides the application's lottery draws. Nil leaves them to
-	// chance.
+	// Lottery controls deterministic lottery outcomes for tests. When nil,
+	// draws are random.
 	Lottery lottery.Results
 
-	// Users are the application's auth.Users, by the user type each finds.
-	// A user type without one uses auth.ModelUsers.
+	// Users maps user types to their auth.Users loaders. Unregistered user
+	// types default to auth.ModelUsers.
 	Users map[reflect.Type]any
 
-	// Services are the services that the application's packages registered,
-	// then the application's own, which laravel.ServicesOf finds by type.
+	// Services holds registered package and application service instances
+	// resolved by type.
 	Services []any
 
 	// clock is the application's clock, which a test may stop.
@@ -182,18 +175,19 @@ func (k *Kernel) config() *config.Config {
 	return k.Config
 }
 
-// Encrypter returns the application's encrypter. It fails when the
-// application has no APP_KEY, or one that isn't valid for its cipher.
+// Encrypter returns the application's [*crypt.Encrypter]. It returns
+// [crypt.ErrMissingKey] if APP_KEY is empty, or an error if the key does not
+// match the configured cipher.
 func (k *Kernel) Encrypter() (*crypt.Encrypter, error) {
 	k.init()
 
 	return k.appEncrypter, k.encrypterErr
 }
 
-// Context returns a copy of ctx that carries the kernel's application, so
-// the framework's packages find it, as in config.From(ctx). Each request's
-// context carries it already. The copy starts a unit of work, with fresh
-// features and cache memos that remember the values they read.
+// Context returns a derived [context.Context] carrying k's application scope
+// so framework packages (such as [config.From]) can resolve services outside
+// an HTTP request. Each call starts a fresh unit of work with isolated feature
+// flag and cache memoization.
 func (k *Kernel) Context(ctx context.Context) context.Context {
 	k.init()
 
@@ -534,7 +528,9 @@ func (k *Kernel) storage() *storage.Disk {
 	return k.Storage
 }
 
-// ServeHTTP answers a standard request.
+// ServeHTTP implements [http.Handler], wrapping hr into a [*Request], running
+// k.Handler, writing the response, and running registered [Request.OnFinish]
+// cleanup callbacks.
 func (k *Kernel) ServeHTTP(w http.ResponseWriter, hr *http.Request) {
 	started := time.Now()
 	hr, span := k.startSpan(hr)
@@ -727,13 +723,14 @@ func trimSlashes(path string) string {
 	return "/"
 }
 
-// RequestIDHeader is the header a request's ID arrives in, and is returned
-// in.
+// RequestIDHeader is the HTTP header used to read an incoming request ID and
+// return the active request ID on responses.
 const RequestIDHeader = "X-Request-Id"
 
 type requestIDKey struct{}
 
-// RequestID returns the ID of the request that ctx belongs to, or "".
+// RequestID returns the request ID carried by ctx, or "" if ctx is not
+// associated with an HTTP request.
 func RequestID(ctx context.Context) string {
 	id, _ := ctx.Value(requestIDKey{}).(string)
 
@@ -775,15 +772,15 @@ type capture struct {
 	plainCookies []string
 }
 
-// Captured is what the kernel leaves for a test once it has answered a
-// request that [Capture] marked.
+// Captured holds request and error state recorded by [Kernel.ServeHTTP] for a
+// request tagged with [Capture].
 type Captured struct {
-	// Request is the request as the application saw it, with its route
-	// and session.
+	// Request is the [*Request] observed by the application, including its
+	// matched route and session.
 	Request *Request
-	// Cause is the error the response was rendered from, or nil.
+	// Cause is the error that produced the response, or nil.
 	Cause error
-	// Reported holds the errors the request reported, in order.
+	// Reported holds all errors reported during the request, in order.
 	Reported []error
 
 	mu sync.Mutex
@@ -804,17 +801,16 @@ func (c *Captured) record(change func()) {
 	}
 }
 
-// Capture returns a copy of hr that makes the kernel fill in *into as it
-// answers, so a test can inspect the request's session and route, and the
-// errors it failed with and reported, once the response is back. The
-// cookies named in plainCookies reach handlers as they were sent, though
-// they aren't encrypted. The webtest package uses it.
+// Capture returns a shallow copy of hr that instructs [Kernel.ServeHTTP] to
+// populate into with the processed [*Request], error cause, and reported
+// errors for test assertions. Cookie names listed in plainCookies bypass
+// decryption in [go.laravel.com/middleware.EncryptCookies].
 func Capture(hr *http.Request, into *Captured, plainCookies ...string) *http.Request {
 	return hr.WithContext(context.WithValue(hr.Context(), captureKey{}, capture{into, plainCookies}))
 }
 
-// Connection returns the kernel's database connection named name. It panics
-// when the kernel has none by that name.
+// Connection returns the named [*db.DB] from k.Connections. It panics if no
+// connection with that name is configured.
 func (k *Kernel) Connection(name string) *db.DB {
 	if conn, ok := k.Connections[name]; ok {
 		return conn

@@ -1,9 +1,14 @@
-// Package postgres is Laravel's PostgreSQL driver, built on pgx. List it in
-// an application's options to connect to postgres:// and postgresql:// URLs:
+// Package postgres provides Laravel's PostgreSQL driver, built on pgx. Register
+// [Driver] in your application options to connect to postgres:// and
+// postgresql:// URLs:
 //
 //	laravel.Options{
 //		Drivers: []db.Driver{postgres.Driver},
 //	}
+//
+// Connections default to the UTC session time zone unless the URL sets a
+// timezone parameter, encode timestamps in UTC, and reject fractional floats
+// bound to integer parameters instead of silently truncating them.
 package postgres
 
 import (
@@ -24,7 +29,7 @@ import (
 	"go.laravel.com/db"
 )
 
-// Driver opens PostgreSQL databases.
+// Driver is the [db.Driver] implementation for PostgreSQL databases.
 var Driver db.Driver = driver{}
 
 type driver struct{}

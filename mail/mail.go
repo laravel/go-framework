@@ -1,6 +1,9 @@
-// Package mail sends email. Each kind of email is a [Mailable], a type
-// whose Build method returns the [Message] to send, with a view in
-// resources/views as its body:
+// Package mail renders and sends transactional email through configured
+// transports such as Resend, Amazon SES, SMTP, failover, or the local
+// [LogTransport].
+//
+// Define each email type by implementing [Mailable] with a Build method that
+// returns a [Message] backed by a template in resources/views:
 //
 //	type OrderShipped struct {
 //		Order models.Order
@@ -14,14 +17,15 @@
 //		}
 //	}
 //
-// A handler, job, or command sends it to its recipients through the
-// application that its ctx carries:
+// Start with [To] or [Use], then call [Mailer.Send] to deliver immediately or
+// [Mailer.Queue] to send from a queue worker:
 //
 //	err := mail.To(customer).Send(r, OrderShipped{Order: order})
+//	err := mail.To(customer).Queue(r, OrderShipped{Order: order})
 //
-// The mailer renders the view, generates a plain text version of it, and
-// hands the [Email] to a [Transport], such as Resend's, Amazon SES's, an
-// SMTP server's, or the log's.
+// Laravel renders the HTML view, generates a plain-text alternative when one
+// is not provided, validates addresses and headers, and passes the resulting
+// [Email] to the selected [Transport].
 package mail
 
 import (
@@ -43,63 +47,63 @@ import (
 	"go.laravel.com/internal/viewrequest"
 )
 
-// A Mailable is a kind of email, such as an order confirmation. Build
-// returns the message to send. [Message] is a mailable too, for an email
-// that needs no type of its own.
+// Mailable defines a reusable email type whose Build method returns a
+// [Message]. [Message] itself implements Mailable for one-off emails.
 type Mailable interface {
 	Build() Message
 }
 
-// A Transport delivers rendered email, such as through a provider's API.
-// Send returns the provider's error, and the mailer returns it to the code
-// that sent the email.
+// Transport delivers a rendered [*Email] to an email provider or local sink.
+// Send returns any provider error directly to the caller.
 type Transport interface {
 	Send(ctx context.Context, email *Email) error
 }
 
-// Options are what [New] builds a mailer from.
+// Options configures the [Mailer] returned by [New].
 type Options struct {
-	// Config is the application's configuration. Its Mail section names
-	// the default mailer, the sender, and the failover mailer's mailers,
-	// and the mail layout shows its application's name.
+	// Config supplies the application's mail settings, including the default
+	// mailer name, default sender address, and failover order.
 	Config *config.Config
-	// Transports are the mailers by name, such as "resend" and "log".
+	// Transports maps mailer names (such as "resend", "ses", "smtp", and
+	// "log") to their [Transport] implementations.
 	Transports map[string]Transport
-	// Views renders the email's views. laravel.New sets it. Nil means a
-	// message with a View fails to render.
+	// Views renders HTML and text email templates. Nil causes messages with a
+	// View or TextView to return an error during render.
 	Views Views
-	// ViewContext returns the context that mail views render with: ctx,
-	// carrying the application with URLs rooted at APP_URL, even when the
-	// email is sent from a request. laravel.New sets it. Nil means views
-	// render with ctx as it is.
+	// ViewContext prepares the context passed to email templates so generated
+	// URLs use APP_URL even when rendering during an HTTP request. Nil passes
+	// ctx unchanged.
 	ViewContext func(ctx context.Context) context.Context
-	// Disks opens the storage disk with a name, for attachments made with
-	// AttachDisk. Nil means such attachments fail.
+	// Disks opens named storage disks for attachments created with
+	// [AttachDisk]. Nil causes disk attachments to fail.
 	Disks func(name string) (fs.FS, error)
-	// Queue pushes the email that [Mailer.Queue] renders to the queue.
-	// laravel.New sets it. Nil means Queue fails.
+	// Queue enqueues rendered emails from [Mailer.Queue]. Nil causes Queue to
+	// return an error.
 	Queue QueueFunc
-	// Logger receives a debug line for each email sent, and a warning
-	// for each mailer that a failover mailer moves past. Nil means
+	// Logger receives debug logs for sent emails and warnings when the
+	// failover transport falls back to another mailer. Nil uses
 	// [slog.Default].
 	Logger *slog.Logger
 }
 
-// Views renders mail views by name, such as mails.order-shipped for
-// resources/views/mails/order-shipped.html.
+// Views renders email templates by view name, such as "mails.order-shipped"
+// for resources/views/mails/order-shipped.html.
 type Views interface {
-	// Render renders the HTML view named name with data.
+	// Render writes the rendered HTML template named name with data to w.
 	Render(ctx context.Context, w io.Writer, name string, data any, fragments ...string) error
-	// RenderText renders the text view named name, a .txt file, with data.
+	// RenderText writes the rendered plain-text template named name with data
+	// to w.
 	RenderText(ctx context.Context, w io.Writer, name string, data any) error
 }
 
-// A Mailer sends email through one of the application's mailers, to the
-// recipients that [Mailer.To], [Mailer.CC], and [Mailer.BCC] add. [To] and
-// [Use] start one, which sends through the application that the ctx of
-// its Send, Queue, or Render carries. Each method returns a new mailer and
-// leaves the one it's called on as it was, so one mailer can be shared
-// freely.
+// Mailer renders, validates, and delivers email through a configured
+// [Transport]. Start one with [To] or [Use], or construct one directly with
+// [New].
+//
+// Builder methods such as [Mailer.To], [Mailer.CC], [Mailer.BCC],
+// [Mailer.Use], [Mailer.OnConnection], [Mailer.OnQueue], and [Mailer.Delay]
+// return a modified copy without mutating the receiver, so a mailer can be
+// shared safely across goroutines.
 type Mailer struct {
 	// app is nil in a mailer that [To] or [Use] started, until a ctx gives
 	// it the application's.
@@ -124,11 +128,10 @@ type app struct {
 	logger     *slog.Logger
 }
 
-// Fake makes transport send every email, in place of every mailer, from
-// now on, once the mailer has rendered it. A transport that is a
-// [QueueRecorder] records queued email in place of queueing it. It reports
-// false, and changes nothing, when the mailer has a fake already.
-// mailtest.New calls it.
+// Fake installs transport to receive all subsequent emails after rendering and
+// validation instead of using the configured transports. If transport
+// implements [QueueRecorder], queued emails are recorded instead of enqueued.
+// Fake returns false without making changes if a fake is already installed.
 func (m *Mailer) Fake(transport Transport) bool {
 	return m.app.fake.Set(transport)
 }
@@ -143,9 +146,9 @@ func (m *Mailer) transport() Transport {
 	return m.app.transports[m.name]
 }
 
-// New returns a mailer that sends through the default mailer that
-// config.Mail.Mailer names. It fails when no transport has that name, or
-// when the failover mailer names a mailer that doesn't exist.
+// New constructs a [Mailer] configured with options. It returns an error if
+// options.Config.Mail.Mailer does not match a registered transport or if the
+// failover configuration references an unknown mailer.
 func New(options Options) (*Mailer, error) {
 	cfg := options.Config
 	if cfg == nil {
@@ -217,47 +220,49 @@ func names(transports map[string]Transport) string {
 	return strings.Join(slices.Sorted(maps.Keys(transports)), ", ")
 }
 
-// To returns a mailer that sends to recipients, such as a user whose type
-// has a MailAddress method, through the application's default mailer:
+// To returns an unbound [Mailer] addressed to recipients using the
+// application's default mailer:
 //
 //	err := mail.To(customer).Send(ctx, mails.OrderShipped{Order: order})
 func To(recipients ...Recipient) *Mailer {
 	return new(Mailer).To(recipients...)
 }
 
-// Use returns a mailer that sends through the application's mailer named
-// name, such as "ses", in place of the default:
+// Use returns an unbound [Mailer] that delivers through the configured mailer
+// named name instead of the default mailer:
 //
 //	err := mail.Use("ses").To(customer).Send(ctx, mails.OrderShipped{Order: order})
 func Use(name string) *Mailer {
 	return new(Mailer).Use(name)
 }
 
-// Send sends a mailable that names its own recipients, in its message's
-// To, CC, or BCC, through the application's default mailer, as
-// [Mailer.Send] does:
+// Send renders and delivers a [Mailable] that defines its own recipients in
+// To, CC, or BCC using the application's default mailer:
 //
 //	err := mail.Send(ctx, mails.InvoicePaid{User: user, Number: 42})
+//
+// Send panics if ctx does not carry an application scope.
 func Send(ctx context.Context, mailable Mailable) error {
 	return new(Mailer).bind(ctx, "mail.Send").Send(ctx, mailable)
 }
 
-// Queue queues a mailable that names its own recipients, through the
-// application's default mailer, as [Mailer.Queue] does.
+// Queue renders and enqueues a [Mailable] that defines its own recipients
+// using the application's default mailer, as [Mailer.Queue] does. Queue panics
+// if ctx does not carry an application scope.
 func Queue(ctx context.Context, mailable Mailable) error {
 	return new(Mailer).bind(ctx, "mail.Queue").Queue(ctx, mailable)
 }
 
-// Render returns the email that sending the mailable would hand the
-// transport, as [Mailer.Render] does, through the application that ctx
-// carries, such as to preview a mail view in the browser.
+// Render builds and renders mailable into an [*Email] without sending it, as
+// [Mailer.Render] does, useful for browser previews and tests. Render panics
+// if ctx does not carry an application scope.
 func Render(ctx context.Context, mailable Mailable) (*Email, error) {
 	return new(Mailer).bind(ctx, "mail.Render").Render(ctx, mailable)
 }
 
-// Use returns a mailer that sends through the mailer named name, in place
-// of the default. Sending panics when the application has no mailer named
-// name, since a misspelled name is a mistake in the program.
+// Use returns a copy of m that sends through the configured mailer named name
+// instead of the default mailer. It panics if m is bound (or once it binds to
+// ctx) and no mailer with that name exists.
 func (m *Mailer) Use(name string) *Mailer {
 	c := m.clone()
 	c.name = name
@@ -292,8 +297,7 @@ func (m *Mailer) checkName() {
 	}
 }
 
-// To returns a mailer that also sends to recipients, such as a user whose
-// type has a MailAddress method.
+// To returns a copy of m with recipients appended to its To list.
 func (m *Mailer) To(recipients ...Recipient) *Mailer {
 	c := m.clone()
 	c.to = appendAddresses(c.to, recipients)
@@ -301,7 +305,7 @@ func (m *Mailer) To(recipients ...Recipient) *Mailer {
 	return c
 }
 
-// CC returns a mailer that also sends a carbon copy to recipients.
+// CC returns a copy of m with recipients appended to its CC list.
 func (m *Mailer) CC(recipients ...Recipient) *Mailer {
 	c := m.clone()
 	c.cc = appendAddresses(c.cc, recipients)
@@ -309,7 +313,7 @@ func (m *Mailer) CC(recipients ...Recipient) *Mailer {
 	return c
 }
 
-// BCC returns a mailer that also sends a blind carbon copy to recipients.
+// BCC returns a copy of m with recipients appended to its BCC list.
 func (m *Mailer) BCC(recipients ...Recipient) *Mailer {
 	c := m.clone()
 	c.bcc = appendAddresses(c.bcc, recipients)
@@ -332,13 +336,14 @@ func appendAddresses(addresses []Address, recipients []Recipient) []Address {
 	return addresses
 }
 
-// Send renders the mailable and sends it, and returns once the mailer's
-// transport has accepted it. A view that fails to render, an invalid
-// address, or an email without recipients fails before anything reaches
-// the transport.
+// Send renders mailable and delivers it synchronously through m's transport,
+// returning once the provider accepts it. Template failures, invalid
+// addresses, and missing recipients return an error before contacting the
+// transport.
 //
-// The caller waits for the provider. To answer the visitor first, use
-// [Mailer.Queue], which a worker sends.
+// To avoid blocking HTTP requests on provider latency, use [Mailer.Queue]
+// instead. Send panics if m is unbound and ctx does not carry an application
+// scope.
 func (m *Mailer) Send(ctx context.Context, mailable Mailable) error {
 	m = m.bind(ctx, "mail.Mailer.Send")
 	email, err := m.Render(ctx, mailable)
@@ -349,10 +354,11 @@ func (m *Mailer) Send(ctx context.Context, mailable Mailable) error {
 	return m.SendEmail(ctx, email)
 }
 
-// Render returns the email that Send would hand the transport, without
-// sending it, such as to preview a mail view in the browser or to check a
-// mailable in a test. The email's recipients are the mailer's and the
-// message's own.
+// Render builds, validates, and renders mailable into an [*Email] without
+// sending it, combining recipients from both m and the mailable's [Message].
+// Use Render to preview templates in a browser or inspect emails in tests.
+//
+// Render panics if m is unbound and ctx does not carry an application scope.
 func (m *Mailer) Render(ctx context.Context, mailable Mailable) (email *Email, err error) {
 	m = m.bind(ctx, "mail.Mailer.Render")
 	id, name := uuid.NewV7().String(), fmt.Sprintf("%T", mailable)
@@ -454,10 +460,11 @@ func (m *Mailer) render(ctx context.Context, message Message, text bool) (string
 	return body.String(), nil
 }
 
-// SendEmail sends an email that [Mailer.Render] returned, through m's
-// mailer. A notification renders its email for every recipient first and
-// then sends each, so that one view that fails sends nothing. It fails
-// when the email has no recipients.
+// SendEmail delivers a previously rendered [*Email] through m's transport. It
+// binds any disk or relative-file attachments before calling the transport and
+// returns an error if email has no recipients or if delivery fails.
+//
+// SendEmail panics if m is unbound and ctx does not carry an application scope.
 func (m *Mailer) SendEmail(ctx context.Context, email *Email) error {
 	m = m.bind(ctx, "mail.Mailer.SendEmail")
 	if len(email.To)+len(email.CC)+len(email.BCC) == 0 {
@@ -499,10 +506,9 @@ func (m *Mailer) open(email *Email) error {
 
 type textKey struct{}
 
-// IsText reports whether a mail view is rendering for the email's plain
-// text version. Every view renders twice, once for the HTML body and once
-// as markup that becomes the text body, so a view may leave out what has
-// no place in text with isText:
+// IsText reports whether an email template is currently rendering to generate
+// the plain-text body. Templates can omit HTML-only elements such as
+// decorative images when IsText returns true:
 //
 //	{{if not isText}}<img src="{{.HeroURL}}" alt="">{{end}}
 func IsText(ctx context.Context) bool {

@@ -15,9 +15,10 @@ import (
 	"go.laravel.com/model"
 )
 
-// Create inserts a model that the factory builds, with each of states
-// applied after the factory's own, with [Client.Context], and
-// returns it with its ID. An error fails the test:
+// Create builds and inserts a model using factory f with [Client.Context],
+// applying any states functions after the factory's own states, and returns
+// the inserted model with its populated ID. Create fails the test if inserting
+// the model returns an error:
 //
 //	user := client.Create(factories.User)
 //	unverified := client.Create(factories.User.State(factories.Unverified))
@@ -34,8 +35,9 @@ func (c *Client) Create[M any](f *factory.Factory[M], states ...func(m *M)) M {
 	return m
 }
 
-// CreateMany inserts count models that the factory builds, as
-// [Client.Create] does, in one transaction.
+// CreateMany builds and inserts count models using factory f in a single
+// transaction, applying any states functions to each model, and returns the
+// inserted slice. CreateMany fails the test if inserting returns an error.
 func (c *Client) CreateMany[M any](count int, f *factory.Factory[M], states ...func(m *M)) []M {
 	c.t.Helper()
 
@@ -48,9 +50,9 @@ func (c *Client) CreateMany[M any](count int, f *factory.Factory[M], states ...f
 	return models
 }
 
-// InsertMany inserts count models that the factory builds, with multi-row
-// inserts and without hooks or events, as factory.Factory.InsertMany does.
-// An error fails the test.
+// InsertMany inserts count models built by factory f using multi-row inserts
+// without firing model hooks or events, matching [factory.Factory.InsertMany].
+// InsertMany fails the test if inserting returns an error.
 func (c *Client) InsertMany[M any](count int, f *factory.Factory[M], states ...func(m *M)) {
 	c.t.Helper()
 
@@ -60,15 +62,15 @@ func (c *Client) InsertMany[M any](count int, f *factory.Factory[M], states ...f
 	}
 }
 
-// Make returns a model that the factory builds, with each of states
-// applied, without inserting it, for code that takes a model, such as a
-// policy.
+// Make builds a model using factory f with any states functions applied,
+// without inserting it into the database. Use it when passing an unsaved model
+// to code such as a policy or validator.
 func (c *Client) Make[M any](f *factory.Factory[M], states ...func(m *M)) M {
 	return f.Make(c.Context(), states...)
 }
 
-// AssertModelExists asserts that the model's row exists, finding it by its
-// ID.
+// AssertModelExists fails the test unless a database row exists for m's ID,
+// and returns c for chaining.
 func (c *Client) AssertModelExists[M any](m *M) *Client {
 	c.t.Helper()
 
@@ -79,8 +81,8 @@ func (c *Client) AssertModelExists[M any](m *M) *Client {
 	return c
 }
 
-// AssertModelMissing asserts that the model's row doesn't exist, such as
-// after a request deletes it.
+// AssertModelMissing fails the test if a database row exists for m's ID (for
+// example, after a request deletes the record), and returns c for chaining.
 func (c *Client) AssertModelMissing[M any](m *M) *Client {
 	c.t.Helper()
 
@@ -109,15 +111,15 @@ func (c *Client) modelExists[M any](m *M) bool {
 // Unique set every client of the test draws from.
 var fakers sync.Map
 
-// Faker returns the client's faker, which [Client.Context] carries, so
-// factories that run with it, such as through [Client.Create], use it. It
-// hashes passwords with the application's hasher, its times count from the
-// application's clock, which [Client.Travel] moves, and its values are
-// seeded from the test's name, so a test that fails gets the same values
-// when it runs again.
+// Faker returns the client's [*factory.Faker], which [Client.Context] carries
+// automatically for factories called through [Client.Create] and friends. It
+// hashes passwords with the application's hasher, reads timestamps from the
+// application's clock (which [Client.Travel] controls), and seeds its random
+// generator from the test name so failing tests reproduce the same values on
+// rerun.
 //
-// Every client of a test draws from one seeded faker, so values from Unique
-// don't repeat across the test's clients.
+// All clients created within the same test share one underlying seeded faker,
+// so Unique values do not collide across clients in that test.
 func (c *Client) Faker() *factory.Faker {
 	return c.faker
 }

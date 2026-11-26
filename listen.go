@@ -10,9 +10,9 @@ import (
 	"go.laravel.com/queue"
 )
 
-// A Listener is one of the application's event listeners, which
-// [Options.Listeners] lists. [Listen], [ListenAtDispatch], and
-// [ListenQueued] make one:
+// Listener handles dispatched application events registered in
+// [Options.Listeners]. Create one with [Listen], [ListenAtDispatch], or
+// [ListenQueued]:
 //
 //	var All = []laravel.Listener{
 //		laravel.Listen(SendReceipt),
@@ -28,24 +28,26 @@ func (l dispatched) listener() event.Listener {
 	return event.Listener(l)
 }
 
-// Listen returns a listener that calls handle with each event of type E
-// that the application dispatches, such as:
+// Listen creates a [Listener] that calls handle for each dispatched event of
+// type E:
 //
 //	func SendReceipt(ctx context.Context, e events.OrderPlaced) error {
 //		// Email the receipt...
 //	}
 //
-// When E is an interface, handle receives every event that implements it.
-// An event dispatched with a context in a transaction waits for the
-// commit, as event.Dispatcher.Dispatch describes.
+// When E is an interface type, handle receives every dispatched event that
+// implements E. If an event is dispatched inside a database transaction,
+// handle waits until the transaction commits, as [event.Dispatcher.Dispatch]
+// describes.
 func Listen[E any](handle func(ctx context.Context, event E) error) Listener {
 	return dispatched(event.Listen(handle))
 }
 
-// ListenAtDispatch returns a listener that runs as soon as its event is
-// dispatched, with the dispatch's ctx, rather than after the commit. In a
-// transaction, the listener's writes through ctx join it, so they commit
-// or roll back with it, and its error fails the dispatch:
+// ListenAtDispatch creates a [Listener] that runs immediately during dispatch
+// with the caller's context rather than waiting for a transaction to commit.
+// Inside a database transaction, writes through ctx join that transaction so
+// they commit or roll back together, and returning an error fails the
+// dispatch:
 //
 //	func ReserveStock(ctx context.Context, e events.OrderPlaced) error {
 //		return model.Create(ctx, &models.Reservation{OrderID: e.OrderID})
@@ -54,11 +56,10 @@ func ListenAtDispatch[E any](handle func(ctx context.Context, event E) error) Li
 	return dispatched(event.ListenAtDispatch(handle))
 }
 
-// ListenQueued returns a listener that a queue worker runs, rather than
-// the dispatch: each event of type E becomes the job that job returns,
-// which the application's queue pushes. The job is an ordinary job, with a
-// Handle method and, if it likes, JobOptions, Failed, Middleware,
-// DebounceID, and JobName, as package queue describes:
+// ListenQueued creates a [QueuedListener] that turns each dispatched event of
+// type E into a job of type J and pushes it onto the application's queue. The
+// returned job is a standard queue job with a Handle method and optional
+// JobOptions, Failed, Middleware, DebounceID, and JobName methods:
 //
 //	type SendReceipt struct {
 //		OrderID int64
@@ -77,34 +78,34 @@ func ListenAtDispatch[E any](handle func(ctx context.Context, event E) error) Li
 //		laravel.ListenQueued(QueueReceipt),
 //	}
 //
-// The application adds the job's type to its queue's jobs. A job with a
-// method ShouldQueue() bool that returns false isn't pushed. Pushing runs
-// like any other listener: an event dispatched in a transaction pushes its
-// job once the transaction commits, and a rollback drops it. The
-// push's error, and on the sync connection the job's, is the listener's
+// Laravel automatically registers job type J with the queue. If J implements
+// ShouldQueue() bool and returns false, the listener skips pushing the job.
+// When an event is dispatched inside a transaction, the job is pushed only
+// after the transaction commits and is discarded on rollback. Any push error
+// (or execution error on the sync connection) is returned as the listener's
 // error.
 func ListenQueued[E, J any](job func(event E) J) QueuedListener[E, J] {
 	return QueuedListener[E, J]{job: job}
 }
 
-// A QueuedListener is a [Listener] whose job a queue worker runs, which
-// [ListenQueued] makes.
+// QueuedListener is a [Listener] created by [ListenQueued] that dispatches a
+// queued job for each matching event.
 type QueuedListener[E, J any] struct {
 	job        func(event E) J
 	connection string
 	delay      time.Duration
 }
 
-// Connection returns a copy of l that pushes its jobs to the queue
-// connection named name, in place of the default connection.
+// Connection returns a copy of l that dispatches its jobs to the named queue
+// connection instead of the default connection.
 func (l QueuedListener[E, J]) Connection(name string) QueuedListener[E, J] {
 	l.connection = name
 
 	return l
 }
 
-// Delay returns a copy of l whose jobs wait d before a worker may run
-// them.
+// Delay returns a copy of l that waits d before making dispatched jobs
+// available to workers.
 func (l QueuedListener[E, J]) Delay(d time.Duration) QueuedListener[E, J] {
 	l.delay = d
 

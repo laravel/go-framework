@@ -9,28 +9,27 @@ import (
 	"go.laravel.com/db"
 )
 
-// Created is the event that [Create], and the writes that insert as it
-// does, such as [FirstOrCreate] and [CreateRelated], dispatch once they
-// insert a model, with the write's context. Model is the row as the
-// database stored it.
+// Created is the event dispatched after [Create], [FirstOrCreate],
+// [UpdateOrCreate], or [CreateRelated] inserts a model row. Model holds the
+// record as stored in the database.
 type Created[T any] struct {
 	Model T
 }
 
-// Updated is the event that [Update], [Save], and [UpdateOrCreate]
-// dispatch once they update a model's row. Model is the model as the
-// database stored it, and Changes are the columns whose values the write
-// changed.
+// Updated is the event dispatched after [Update], [Save], or [UpdateOrCreate]
+// modifies a model row. Model holds the updated record, and Changes lists
+// every column whose value changed.
 type Updated[T any] struct {
 	Model   T
 	Changes []Change
 }
 
-// Changed returns the change to column, and whether the write changed it:
+// Changed returns the [Change] for column and reports whether the update
+// modified that column:
 //
 //	if change, ok := e.Changed("email"); ok {
 //		previous := change.Old.(string)
-//		// Tell the previous address about the change...
+//		// Notify the previous email address.
 //	}
 func (e Updated[T]) Changed(column string) (Change, bool) {
 	for _, change := range e.Changes {
@@ -42,16 +41,19 @@ func (e Updated[T]) Changed(column string) (Change, bool) {
 	return Change{}, false
 }
 
-// A Change is a column that a write changed, with its value before the
-// write and its value after.
+// Change records a single column modification made by an update, capturing its
+// value before and after the write.
 type Change struct {
+	// Column is the database column name that changed.
 	Column string
-	Old    any
-	New    any
+	// Old is the field value before the update.
+	Old any
+	// New is the field value after the update.
+	New any
 }
 
-// Deleted is the event that [Delete] dispatches once it deletes a model's
-// row. Model is the model whose row is gone.
+// Deleted is the event dispatched after [Delete] removes a model row. Model
+// holds the deleted record.
 type Deleted[T any] struct {
 	Model T
 }

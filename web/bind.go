@@ -16,21 +16,22 @@ import (
 	"go.laravel.com/validation"
 )
 
-// Bind decodes the request's input into the struct that dst points to. It
-// reads the same input as [Request.All], so one struct serves JSON, forms,
-// and query strings. Fields are matched by their json tag:
+// Bind decodes the request's merged input (JSON, form, multipart uploads, and
+// query parameters, matching [Request.All]) into the struct pointed to by dst.
+// Struct fields match input keys by their json tag:
 //
 //	var form struct {
-//		Name   string    `json:"name"`
-//		Age    int       `json:"age"`
+//		Name   string      `json:"name"`
+//		Age    int         `json:"age"`
 //		Avatar *web.Upload `json:"avatar"`
 //	}
 //	if err := r.Bind(&form); err != nil {
 //		return web.Fail(err)
 //	}
 //
-// A missing field keeps its zero value. A value of the wrong type is an
-// [InputError], which responds with a 422 that names the field.
+// Missing fields keep their zero values. A value that does not fit its field
+// type returns an [*InputError], which renders a 422 response naming the
+// field. Bind panics if dst is not a non-nil pointer.
 func (r *Request) Bind(dst any) error {
 	return r.check("", dst, nil)
 }

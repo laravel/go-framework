@@ -1,28 +1,29 @@
-// Package process runs other programs, such as git, ffmpeg, or a build
-// script, and lets tests fake them.
+// Package process executes external programs such as git, ffmpeg, or build
+// scripts, and supports faking them in tests.
 //
-// Run a program with its arguments, or chain options first. The process
-// runs with the runner of the application that ctx carries, so a handler
-// passes r, and a job, listener, or command passes its ctx:
+// Call [Run] directly, or chain configuration helpers such as [Dir] and
+// [Timeout] before running a command. Commands execute through the [Runner]
+// belonging to the application carried in ctx, so HTTP handlers pass r while
+// jobs, listeners, and console commands pass their ctx:
 //
 //	res, err := process.Run(r, "git", "log", "-1", "--format=%h")
 //	res, err := process.Dir("scripts").Timeout(2*time.Minute).Run(ctx, "bash", "import.sh")
 //
-// Arguments reach the program without a shell, so input can't change what
-// runs. [Runner.Shell] opts in to a shell for pipes and globs. Processes
-// start in the application's base path, inherit its environment, and are
-// killed after 60 seconds or when their context ends.
+// Arguments are passed directly to the executable without invoking a shell, so
+// untrusted input cannot alter command execution. Use [Runner.Shell] when you
+// explicitly need shell features such as pipes or globs. By default, processes
+// start in the application's base path, inherit its environment, and terminate
+// after 60 seconds or when ctx is canceled.
 //
-// A [Runner] never changes: each option returns a new runner, so a runner
-// configured for one script is a template that every run starts from.
-// processtest fakes the application's processes in tests, wherever a
-// runner was started.
+// A [Runner] is immutable: every option method returns a new runner so you can
+// reuse a configured runner as a shared template across goroutines. In tests,
+// install a [Fake] through processtest to intercept commands without spawning
+// real processes.
 //
-// On Unix, each process leads its own process group. Signals,
-// [Running.Stop], timeouts, and the end of the context reach the whole
-// group, so they also stop the programs the process started. Programs it
-// leaves running in the background after it exits on its own keep running,
-// and a run returns without waiting for them.
+// On Unix systems, each process leads its own process group. Signals,
+// [Running.Stop], timeouts, and context cancellation apply to the entire group,
+// stopping any child processes it spawned. Background processes left running
+// after the command exits normally continue running without blocking return.
 package process
 
 import (
@@ -40,11 +41,13 @@ import (
 	"go.laravel.com/internal/scope"
 )
 
-// A Runner runs processes. The package's functions, such as [Dir] and
-// [Run], start one that runs with the runner of the application that each
-// run's ctx carries, after its own options. Its options return a new runner
-// and leave this one as it is, so a runner may be shared between goroutines
-// and kept as a template:
+// Runner configures and executes external processes. Package-level helpers such
+// as [Dir] and [Run] create a runner bound to the application in ctx and apply
+// their options on top of the application's base runner.
+//
+// Every configuration method returns a new Runner without modifying the
+// receiver, so a configured Runner is safe to share across goroutines and reuse
+// as a template:
 //
 //	importer := process.Dir("scripts").Env("IMPORT_PATH", "storage/imports")
 //
@@ -75,35 +78,34 @@ type Runner struct {
 	ensureSuccessful bool
 }
 
-// Options are what a runner needs from the application that owns it.
-// laravel.New makes the application's runner with them.
+// Options configures a standalone [Runner] created with [New], such as the
+// runner created by laravel.New for an application.
 type Options struct {
-	// BasePath is the directory that processes start in, and that
-	// [Runner.Dir] is relative to. Empty means the working directory.
+	// BasePath is the default working directory for processes and the root
+	// against which relative [Runner.Dir] paths are resolved. An empty value
+	// uses the current working directory.
 	BasePath string
-	// Logger receives a debug line for each process. Nil means
-	// [slog.Default].
+	// Logger receives a debug log entry when each process finishes. When nil,
+	// [slog.Default] is used.
 	Logger *slog.Logger
 }
 
-// A Fake answers an application's processes in place of running them, and
-// records them, in tests. processtest.New installs one with
-// [Runner.Fake].
+// Fake intercepts process execution in tests, recording commands and returning
+// canned results instead of spawning operating-system processes. Install one
+// through [Runner.Fake] or processtest.New.
 type Fake interface {
-	// Run returns the result that cmd would have, or the error that
-	// running it would fail with, such as a [*StartError] or a
-	// [*TimeoutError].
+	// Run returns the [Result] or error (such as [*StartError] or
+	// [*TimeoutError]) that executing cmd should produce.
 	Run(cmd *Command) (*Result, error)
 }
 
-// ErrNotFaked is the error of a process that a fake can't answer: no
-// pattern matches it while stray processes are prevented, or the sequence
-// that answers it has run out.
+// ErrNotFaked is returned when a [Fake] cannot answer a command, either because
+// stray processes are blocked and no pattern matched or because a configured
+// response sequence has been exhausted.
 var ErrNotFaked = errors.New("process: no fake answers the process")
 
-// New returns a runner with the default settings, of its own rather than
-// the application's, such as the one laravel.New makes for the
-// application.
+// New creates a standalone [Runner] with a 60-second default timeout using the
+// provided [Options].
 func New(options Options) *Runner {
 	return &Runner{
 		logger:   cmp.Or(options.Logger, slog.Default()),
@@ -113,10 +115,9 @@ func New(options Options) *Runner {
 	}
 }
 
-// Fake makes f answer the processes of r and of every runner made from it,
-// in place of running them, from now on. It reports false, and changes
-// nothing, when they have a fake already. processtest.New calls it on the
-// application's runner.
+// Fake installs f to intercept processes executed by r and any runners derived
+// from r. If a fake is already installed, Fake leaves it unchanged and returns
+// false.
 func (r *Runner) Fake(f Fake) bool {
 	return r.fake.Set(f)
 }
@@ -136,28 +137,29 @@ func (r *Runner) with(change func(r *Runner)) *Runner {
 	return &next
 }
 
-// Dir returns a runner whose processes start in dir, relative to the
-// application's base path unless it's absolute.
+// Dir returns a [Runner] whose processes start in dir. Relative paths are
+// resolved against the application's base path.
 func (r *Runner) Dir(dir string) *Runner {
 	return r.with(func(r *Runner) { r.dir = dir })
 }
 
-// Timeout returns a runner that kills a process once it has run this long,
-// in place of 60 seconds. The run fails with a [*TimeoutError]. Zero means
-// no limit.
+// Timeout returns a [Runner] that kills a process if it runs longer than
+// timeout, replacing the 60-second default. Exceeding the limit fails the run
+// with a [*TimeoutError]. Pass 0 to disable the timeout.
 func (r *Runner) Timeout(timeout time.Duration) *Runner {
 	return r.with(func(r *Runner) { r.timeout = timeout })
 }
 
-// IdleTimeout returns a runner that kills a process once it has gone this
-// long without writing any output. The run fails with a [*TimeoutError].
-// Zero, the default, means no limit.
+// IdleTimeout returns a [Runner] that kills a process if it produces no output
+// on standard output or standard error for timeout. Exceeding the limit fails
+// the run with a [*TimeoutError] whose Idle field is true. Pass 0 (the default)
+// to disable the idle timeout.
 func (r *Runner) IdleTimeout(timeout time.Duration) *Runner {
 	return r.with(func(r *Runner) { r.idleTimeout = timeout })
 }
 
-// Env returns a runner that sets an environment variable for its
-// processes, in place of any inherited value.
+// Env returns a [Runner] that sets environment variable name to value for its
+// processes, overriding any inherited value.
 func (r *Runner) Env(name, value string) *Runner {
 	return r.with(func(r *Runner) {
 		if r.env == nil {
@@ -168,8 +170,8 @@ func (r *Runner) Env(name, value string) *Runner {
 	})
 }
 
-// UnsetEnv returns a runner whose processes don't inherit this environment
-// variable.
+// UnsetEnv returns a [Runner] that removes name from the environment inherited
+// by its processes.
 func (r *Runner) UnsetEnv(name string) *Runner {
 	return r.with(func(r *Runner) {
 		delete(r.env, name)
@@ -177,86 +179,90 @@ func (r *Runner) UnsetEnv(name string) *Runner {
 	})
 }
 
-// WithoutInheritingEnv returns a runner whose processes see only the
-// variables given with [Runner.Env], wherever this call appears in the
-// chain. Set PATH too when the program runs others.
+// WithoutInheritingEnv returns a [Runner] whose processes receive only the
+// variables explicitly added with [Runner.Env], regardless of where in the
+// option chain this method is called. Include PATH if the command spawns other
+// executables.
 func (r *Runner) WithoutInheritingEnv() *Runner {
 	return r.with(func(r *Runner) { r.isolated = true })
 }
 
-// Input returns a runner that writes input to each process's standard
-// input, then closes it. Without input, standard input is empty.
+// Input returns a [Runner] that writes input to each process's standard input
+// and then closes the stream. By default, standard input is empty.
 func (r *Runner) Input(input string) *Runner {
 	return r.with(func(r *Runner) { r.input = input })
 }
 
-// Stdout returns a runner that also writes each process's standard output
-// to w as the process writes it. Writes to w and to the [Runner.Stderr]
-// writer happen one at a time. A write that fails doesn't stop the
-// process: the run returns the error once the process finishes.
+// Stdout returns a [Runner] that tees each process's standard output to w as it
+// arrives. Writes to w and the [Runner.Stderr] writer are serialized. If w
+// returns an error, the process continues to completion and the run returns
+// that write error afterward.
 func (r *Runner) Stdout(w io.Writer) *Runner {
 	return r.with(func(r *Runner) { r.stdout = w })
 }
 
-// Stderr returns a runner that also writes each process's standard error
-// to w as the process writes it, as [Runner.Stdout] does.
+// Stderr returns a [Runner] that tees each process's standard error to w as it
+// arrives, following the same rules as [Runner.Stdout].
 func (r *Runner) Stderr(w io.Writer) *Runner {
 	return r.with(func(r *Runner) { r.stderr = w })
 }
 
-// Quietly returns a runner that leaves the output out of each result, so a
-// process that writes a lot doesn't hold it all in memory. The
-// [Runner.Stdout] and [Runner.Stderr] writers and [Running.WaitUntil]
-// still receive it.
+// Quietly returns a [Runner] that discards buffered output from the returned
+// [Result] so high-volume processes do not accumulate output in memory.
+// Streaming writers set with [Runner.Stdout] and [Runner.Stderr], as well as
+// [Running.Chunks] and [Running.WaitUntil], still receive the output.
 func (r *Runner) Quietly() *Runner {
 	return r.with(func(r *Runner) { r.quietly = true })
 }
 
-// EnsureSuccessful returns a runner whose runs fail with an [*ExitError]
-// when the process exits with a code other than 0 or is killed, in place
-// of returning the result. It applies to [Runner.Run], [Runner.Shell], and
-// [Running.Wait], but not [Running.Stop].
+// EnsureSuccessful returns a [Runner] that fails with an [*ExitError] whenever
+// a process exits with a non-zero status code or is terminated by a signal.
+// This applies to [Runner.Run], [Runner.Shell], and [Running.Wait], but not to
+// [Running.Stop].
 func (r *Runner) EnsureSuccessful() *Runner {
 	return r.with(func(r *Runner) { r.ensureSuccessful = true })
 }
 
-// Run runs a program with these arguments and waits for it to finish. The
-// program receives each argument as it is, without a shell. A non-zero
-// exit code is a result, not an error, unless the runner was set to
-// [Runner.EnsureSuccessful].
+// Run executes program with args and waits for it to finish. Arguments are
+// passed directly to the executable without shell interpretation. A non-zero
+// exit code returns a [*Result] and a nil error unless [Runner.EnsureSuccessful]
+// is enabled.
 //
-// It fails with a [*StartError] when the program can't start, a
-// [*TimeoutError] when it runs past a timeout, and the context's error
-// when the context ends first. The process is killed in the last two
-// cases.
+// Run returns a [*StartError] if the executable cannot be started, a
+// [*TimeoutError] if a timeout elapses, or the context error if ctx is
+// canceled first (killing the process in the last two cases). If r was created
+// via a package-level helper, Run panics when ctx does not carry an application
+// scope.
 func (r *Runner) Run(ctx context.Context, program string, args ...string) (*Result, error) {
 	r = r.in(ctx, "process.Run")
 
 	return r.run(ctx, r.command(program, args, ""))
 }
 
-// Shell runs a command line with the system's shell, sh -c on Unix and
-// cmd /C on Windows, and waits for it to finish, as [Runner.Run] does. Use
-// it for pipes, redirects, and globs. Never build the script from user
-// input: pass that to [Runner.Run] as an argument instead.
+// Shell executes script through the system shell (sh -c on Unix, cmd /S /C on
+// Windows) and waits for it to finish, following the same error and timeout
+// rules as [Runner.Run]. Use Shell for pipes, redirects, and globs, and never
+// interpolate untrusted user input into script; pass user input as separate
+// arguments to [Runner.Run] instead.
 func (r *Runner) Shell(ctx context.Context, script string) (*Result, error) {
 	r = r.in(ctx, "process.Shell")
 
 	return r.run(ctx, r.command("", nil, script))
 }
 
-// Start starts a program with these arguments and returns while it runs.
-// The process is killed when ctx ends. It fails with a [*StartError] when
-// the program can't start.
+// Start launches program with args and returns a [*Running] handle immediately
+// without waiting for the process to exit. The process is killed if ctx is
+// canceled. Start returns a [*StartError] if the executable cannot be launched,
+// and panics if r was created via a package-level helper and ctx does not carry
+// an application scope.
 func (r *Runner) Start(ctx context.Context, program string, args ...string) (*Running, error) {
 	r = r.in(ctx, "process.Start")
 
 	return r.start(ctx, r.command(program, args, ""), true)
 }
 
-// StartShell starts a command line with the system's shell, as
-// [Runner.Shell] runs it, and returns while it runs, as [Runner.Start]
-// does.
+// StartShell launches script through the system shell like [Runner.Shell] and
+// returns a [*Running] handle immediately like [Runner.Start].
 func (r *Runner) StartShell(ctx context.Context, script string) (*Running, error) {
 	r = r.in(ctx, "process.StartShell")
 

@@ -1,6 +1,9 @@
-// Package processtest answers an application's processes with fakes, and
-// records them, so a test never runs a real program. Install a [Fake] on the
-// test's client with [New]:
+// Package processtest replaces an application's process runner with a [Fake]
+// that returns scripted process results and records every invocation, so tests
+// never execute real programs.
+//
+// Install a fake on a test client with [New], stub command results with
+// [Fake.Respond], and assert on the commands your code ran:
 //
 //	func TestShowsTheDeployedCommit(t *testing.T) {
 //		client := laraveltest.New(t, bootstrap.Options())
@@ -12,8 +15,8 @@
 //		processes.AssertRan("git log -1 '--format=%h %s'")
 //	}
 //
-// Each application has its own fake, so tests that run in parallel never
-// share one.
+// Each application under test gets its own fake, so parallel tests never share
+// stubs or recorded processes.
 package processtest
 
 import (
@@ -30,10 +33,11 @@ import (
 	"go.laravel.com/process"
 )
 
-// A Fake answers an application's processes in place of running them, and
-// records each one. Every process gets an empty, successful result unless
-// a pattern given to [Fake.Respond] matches its command line. It's safe
-// for concurrent use.
+// Fake intercepts external commands started by the application, returns
+// scripted results, and records each command that runs. Unmatched commands
+// receive an empty, successful [Result] unless [Fake.PreventStrayProcesses] is
+// enabled. Assertions report failures on the test associated with the client
+// passed to [New]. Fake is safe for concurrent use.
 type Fake struct {
 	t testing.TB
 
@@ -48,7 +52,10 @@ type pattern struct {
 	answer Answer
 }
 
-// New returns a fake that fails t when an assertion fails.
+// New installs a [Fake] on the application that client tests and returns it.
+// Assertions on the returned fake report failures to the client's test. New
+// fails the test if a process fake is already installed, and panics if
+// client.Context does not carry a test client.
 func New(client interface{ Context() context.Context }) *Fake {
 	f := &Fake{}
 	f.t = fake.Install(client, "processtest.New", "keep the fake that call returned, and assert on it", func(app interface{ Process() *process.Runner }) bool {
@@ -58,12 +65,12 @@ func New(client interface{ Context() context.Context }) *Fake {
 	return f
 }
 
-// Respond answers processes whose command line matches pattern with
-// answer. A pattern matches the whole command line, as
-// [process.Command.String] returns it, and * matches anything. The first
-// pattern that matches a process answers it:
+// Respond registers answer for commands whose formatted command line matches
+// commandPattern and returns f for chaining. Patterns match the full string
+// returned by [process.Command.String], with * matching any sequence of
+// characters. When multiple patterns match, the first one registered wins:
 //
-//	fake.Respond("git rev-parse *", processtest.Result{Output: "a1b2c3\n"}).
+//	processes.Respond("git rev-parse *", processtest.Result{Output: "a1b2c3\n"}).
 //		Respond("bash import.sh", processtest.Result{ErrorOutput: "No such file\n", ExitCode: 1})
 func (f *Fake) Respond(commandPattern string, answer Answer) *Fake {
 	f.mu.Lock()
@@ -73,9 +80,9 @@ func (f *Fake) Respond(commandPattern string, answer Answer) *Fake {
 	return f
 }
 
-// PreventStrayProcesses fails each process that no pattern matches with
-// [process.ErrNotFaked], in place of giving it an empty, successful
-// result.
+// PreventStrayProcesses configures f to fail any command that matches no
+// registered pattern with [process.ErrNotFaked] instead of returning an empty,
+// successful result, and returns f for chaining.
 func (f *Fake) PreventStrayProcesses() *Fake {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -84,8 +91,9 @@ func (f *Fake) PreventStrayProcesses() *Fake {
 	return f
 }
 
-// Run answers cmd. The application's runner calls it in place of running
-// the process.
+// Run answers cmd using the matching [Answer] and records the command unless
+// it fails with [process.ErrNotFaked]. The application's process runner calls
+// Run instead of spawning an OS process.
 func (f *Fake) Run(cmd *process.Command) (*process.Result, error) {
 	line := cmd.String()
 
@@ -119,8 +127,8 @@ func (f *Fake) Run(cmd *process.Command) (*process.Result, error) {
 	return res, err
 }
 
-// Ran returns the processes the application ran, in order. A process that
-// no fake answered isn't among them.
+// Ran returns a copy of every recorded command, in the order they ran.
+// Commands rejected with [process.ErrNotFaked] are not included.
 func (f *Fake) Ran() []*process.Command {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -128,8 +136,8 @@ func (f *Fake) Ran() []*process.Command {
 	return slices.Clone(f.ran)
 }
 
-// AssertRan fails the test unless a process with exactly this command line
-// ran.
+// AssertRan fails the test unless a command with the exact formatted command
+// line ran.
 func (f *Fake) AssertRan(command string) {
 	f.t.Helper()
 	if f.count(command) == 0 {
@@ -137,8 +145,8 @@ func (f *Fake) AssertRan(command string) {
 	}
 }
 
-// AssertRanTimes fails the test unless a process with exactly this command
-// line ran times times.
+// AssertRanTimes fails the test unless a command with the exact formatted
+// command line ran the exact number of times given by times.
 func (f *Fake) AssertRanTimes(command string, times int) {
 	f.t.Helper()
 	if ran := f.count(command); ran != times {
@@ -146,8 +154,8 @@ func (f *Fake) AssertRanTimes(command string, times int) {
 	}
 }
 
-// AssertNotRan fails the test when a process with exactly this command line
-// ran.
+// AssertNotRan fails the test if any command with the exact formatted command
+// line ran.
 func (f *Fake) AssertNotRan(command string) {
 	f.t.Helper()
 	if f.count(command) > 0 {
@@ -155,8 +163,8 @@ func (f *Fake) AssertNotRan(command string) {
 	}
 }
 
-// AssertRanInOrder fails the test unless exactly these command lines ran,
-// in this order.
+// AssertRanInOrder fails the test unless the recorded commands match commands
+// exactly, in the same order.
 func (f *Fake) AssertRanInOrder(commands ...string) {
 	f.t.Helper()
 	ran := f.Ran()
@@ -169,9 +177,10 @@ func (f *Fake) AssertRanInOrder(commands ...string) {
 	}
 }
 
-// AssertRanWhere fails the test unless a process that match accepts ran:
+// AssertRanWhere fails the test unless at least one recorded command satisfies
+// match:
 //
-//	fake.AssertRanWhere(func(cmd *process.Command) bool {
+//	processes.AssertRanWhere(func(cmd *process.Command) bool {
 //		return cmd.Program == "convert" && slices.Equal(cmd.Args, []string{"my photo.png", "thumbnail.png"})
 //	})
 func (f *Fake) AssertRanWhere(match func(cmd *process.Command) bool) {
@@ -182,7 +191,7 @@ func (f *Fake) AssertRanWhere(match func(cmd *process.Command) bool) {
 	}
 }
 
-// AssertNothingRan fails the test when any process ran.
+// AssertNothingRan fails the test if any command ran.
 func (f *Fake) AssertNothingRan() {
 	f.t.Helper()
 	if ran := f.Ran(); len(ran) > 0 {

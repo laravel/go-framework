@@ -73,13 +73,14 @@ func (l *level) release() {
 	l.mu.Unlock()
 }
 
-// ErrSavepointOpen is the error of a query on a transaction while a nested
-// transaction inside it is open, such as one that uses the outer function's
-// ctx inside the inner db.Transaction.
+// ErrSavepointOpen is returned when a query runs on an outer transaction while
+// a nested transaction (savepoint) is still open on the same goroutine, such as
+// passing the outer ctx inside a nested [Transaction] callback.
 var ErrSavepointOpen = errors.New("db: a nested transaction on this transaction is still open, and a query would run inside it: run queries inside db.Transaction with the ctx its function receives, and give goroutines of your own db.Concurrent(ctx)")
 
-// ErrCursorOpen is the error of a query on a transaction while a cursor on
-// the same transaction is open, such as a query inside a db.Cursor loop.
+// ErrCursorOpen is returned when a query runs on a transaction while a [Cursor]
+// is still open on that same transaction, such as querying inside a cursor
+// loop.
 var ErrCursorOpen = errors.New("db: a cursor holds the transaction's connection until its loop ends: read the rows with Select or Get first when the loop needs to run queries")
 
 type branchKey struct{}
@@ -94,18 +95,16 @@ func branchOf(ctx context.Context) *branch {
 	return b
 }
 
-// Concurrent returns a copy of ctx for work that runs at the same time as
-// other work in ctx's transaction, such as a goroutine of your own:
+// Concurrent returns a copy of ctx for a goroutine that runs concurrently with
+// other work in the same transaction:
 //
 //	g.Go(func() error { return orders.Ship(db.Concurrent(ctx), id) })
 //
-// A transaction runs one query at a time, and a nested transaction or a
-// cursor keeps the transaction's connection until it ends. Queries with a
-// context from Concurrent wait for those of other work, while a query that
-// would wait for its own work's nested transaction or cursor fails with
-// [ErrSavepointOpen] or [ErrCursorOpen]. The task package gives each of its
-// functions such a context. Outside a transaction, queries run concurrently
-// on the pool either way.
+// Because a transaction executes one statement at a time, queries using a
+// Concurrent context wait their turn behind other goroutines, while a query on
+// the same branch that would deadlock against its own open savepoint or cursor
+// fails with [ErrSavepointOpen] or [ErrCursorOpen]. Outside a transaction,
+// queries already run concurrently on the connection pool.
 func Concurrent(ctx context.Context) context.Context {
 	return context.WithValue(ctx, branchKey{}, new(branch))
 }

@@ -21,38 +21,33 @@ import (
 	"go.laravel.com/internal/scope"
 )
 
-// RefreshDatabase gives the client a database that the application's
-// migrations built, inside a transaction that is never committed, so the
-// test's writes disappear when it ends:
+// RefreshDatabase prepares a migrated database for the test and wraps every
+// query in a transaction that rolls back when the test finishes:
 //
 //	client := laraveltest.New(t, bootstrap.Options(), laraveltest.RefreshDatabase)
 //
-// The database is a numbered copy of a test database beside the one
-// DATABASE_URL names, in the process's environment or the .env file:
-// postgres://127.0.0.1/laravel tests on laravel_test_1. Each test binary
-// claims a copy that no other running binary holds, so packages that run
-// their tests at once each have their own, and RefreshDatabase creates the
-// copies it needs, so the URL's user needs permission to create databases.
-// The copies stay between runs. A binary claims the copy its package used
-// last when it's free, and rebuilds it with every migration only when the
-// binary has changed since, so an edited migration applies on the next run.
+// For PostgreSQL and MySQL, RefreshDatabase derives a numbered test database
+// beside the one in DATABASE_URL (from the environment or .env), such as
+// laravel_test_1 for postgres://127.0.0.1/laravel. Each running test binary
+// locks its own copy so parallel packages do not collide, creating copies as
+// needed (the database user must have permission to create databases). Copies
+// persist between runs and are rebuilt with all migrations only when the test
+// binary changes.
 //
-// A URL that options.Config sets is used as it is, without copies: its
-// migrations run once per test binary, and only the pending ones. On SQLite,
-// each client gets a new database in memory, and the migrations run for
-// each client.
+// If options.Config sets Database.URL explicitly, RefreshDatabase uses that
+// database directly and runs pending migrations once per test binary. On
+// SQLite, each client receives a fresh in-memory database migrated per test.
 //
-// The application's requests, client.Context(), client.Seed,
-// client.Attempt, and the client's database assertions all use the
-// client's transaction, and a db.Transaction is a savepoint in it. So does
-// db.Outside, which can't leave the test's transaction. A statement that fails, such as an insert that breaks a
-// unique index, fails alone, and the test's later statements run as they
-// would outside a test.
+// Requests, [Client.Context], [Client.Seed], [Client.Attempt], and database
+// assertions all share the client's transaction, with [db.Transaction] running
+// as a savepoint inside it. [db.Outside] also stays inside the test
+// transaction. Individual statements run inside statement savepoints, so a
+// failing query (such as a unique constraint violation) does not abort later
+// queries in the same test.
 //
-// Rows the client writes aren't visible to other connections, including
-// another client's in the same test. Tests that run in parallel each have a
-// transaction of their own, so a test that inserts a unique value that a
-// running test has already inserted waits for that test to end.
+// Uncommitted writes are invisible to other connections, including another
+// client in the same test. Parallel tests run in separate transactions, so
+// concurrent inserts of the same unique key wait on each other.
 var RefreshDatabase Option = refreshDatabase{}
 
 type refreshDatabase struct{}
@@ -61,23 +56,22 @@ type refreshDatabase struct{}
 // test's SeedOnce seeders.
 func (refreshDatabase) Install(testing.TB, *laravel.Options) {}
 
-// SeedOnce seeds each copy of the test database that [RefreshDatabase]
-// rebuilds, right after its migrations, with the application's seeders
-// called names, or every seeder when names is empty, as db:seed does:
+// SeedOnce runs the named application seeders (or every seeder when names is
+// empty, matching db:seed) once whenever [RefreshDatabase] rebuilds a test
+// database copy:
 //
 //	client := laraveltest.New(t, bootstrap.Options(), laraveltest.RefreshDatabase, laraveltest.SeedOnce("roles"))
 //
-// The seeded rows are committed, so every test starts with them, and like
-// the migrations, the seeders run again when the test binary changes. They
-// run on the application that the options New was given describe, without
-// the test's other options, such as its fakes.
+// Seeded rows are committed into the template copy so every test starts with
+// them, and re-run only when the test binary changes. Seeders execute against
+// the base options passed to [New], without per-test options such as fakes.
 //
-// A test binary seeds its copy once, so give every test of a package the
-// same SeedOnce, such as in tests.New. A test whose seeders differ from an
-// earlier test's fails.
-//
-// With a URL that options.Config sets, and on SQLite, the seeders run in
-// each test's transaction instead.
+// Because each test binary seeds its copy once, pass the same SeedOnce
+// arguments for every test in a package (for example, in a shared helper).
+// SeedOnce fails the test if [RefreshDatabase] is not also passed, or if a
+// later test in the same binary requests different seeders. When
+// options.Config sets Database.URL explicitly, or on SQLite, SeedOnce runs the
+// seeders inside each test's transaction instead.
 func SeedOnce(names ...string) Option {
 	return &seedOnce{names}
 }
@@ -543,9 +537,10 @@ func seedCopy(ctx context.Context, copyURL string, seeds *seeding) error {
 	})
 }
 
-// AssertDatabaseHas asserts that a row of the table has every one of the
-// values. A nil value matches NULL. A failure shows the table's first five
-// rows.
+// AssertDatabaseHas fails the test unless table contains at least one row
+// matching all column values in values, and returns c for chaining. A nil
+// value matches SQL NULL. On failure, the message prints up to the first five
+// rows of table.
 func (c *Client) AssertDatabaseHas(table string, values db.Values) *Client {
 	c.t.Helper()
 
@@ -556,8 +551,8 @@ func (c *Client) AssertDatabaseHas(table string, values db.Values) *Client {
 	return c
 }
 
-// AssertDatabaseMissing asserts that no row of the table has every one of
-// the values.
+// AssertDatabaseMissing fails the test if table contains any row matching all
+// column values in values, and returns c for chaining.
 func (c *Client) AssertDatabaseMissing(table string, values db.Values) *Client {
 	c.t.Helper()
 
@@ -568,7 +563,8 @@ func (c *Client) AssertDatabaseMissing(table string, values db.Values) *Client {
 	return c
 }
 
-// AssertDatabaseCount asserts that the table has exactly count rows.
+// AssertDatabaseCount fails the test unless table contains exactly count rows,
+// and returns c for chaining.
 func (c *Client) AssertDatabaseCount(table string, count int) *Client {
 	c.t.Helper()
 
@@ -579,7 +575,8 @@ func (c *Client) AssertDatabaseCount(table string, count int) *Client {
 	return c
 }
 
-// AssertDatabaseEmpty asserts that the table has no rows.
+// AssertDatabaseEmpty fails the test if table contains any rows, and returns c
+// for chaining.
 func (c *Client) AssertDatabaseEmpty(table string) *Client {
 	c.t.Helper()
 
@@ -590,15 +587,15 @@ func (c *Client) AssertDatabaseEmpty(table string) *Client {
 	return c
 }
 
-// OnConnection returns a client whose database assertions and [Client.Context]
-// use the application's database connection named name, one of
-// config.Database.Connections, in place of the default:
+// OnConnection returns a copy of c whose database assertions and
+// [Client.Context] target the named database connection from
+// config.Database.Connections instead of the default connection:
 //
 //	client.OnConnection("reporting").AssertDatabaseCount("audits", 1)
 //
-// Its requests are the client's own, so handlers still query the
-// connections they choose. [RefreshDatabase] runs only the default
-// connection in the test's transaction.
+// HTTP requests sent through the returned client still route queries to
+// whichever connections their handlers choose. [RefreshDatabase] wraps only
+// the default connection in a test transaction.
 func (c *Client) OnConnection(name string) *Client {
 	clone := *c
 	clone.contexts = append(slices.Clip(c.contexts), func(ctx context.Context) context.Context {
@@ -608,14 +605,15 @@ func (c *Client) OnConnection(name string) *Client {
 	return &clone
 }
 
-// Seed runs the application's seeders called names, or every seeder when
-// names is empty, as db:seed does, in the client's transaction, so their
-// rows disappear when the test ends:
+// Seed runs the named application seeders (or every seeder when names is
+// empty, matching db:seed) inside the client's transaction and returns c for
+// chaining, so seeded rows roll back when the test ends:
 //
 //	client.Seed("posts").Get("/archive").AssertSee("Archive")
 //
-// Seed needs [RefreshDatabase], so a test can't write seed data to your
-// development database. A seeder that fails fails the test.
+// Seed requires [RefreshDatabase] so tests cannot accidentally write seed data
+// to a development database. It fails the test if no test transaction is
+// active or if any seeder returns an error.
 func (c *Client) Seed(names ...string) *Client {
 	c.t.Helper()
 

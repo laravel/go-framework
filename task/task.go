@@ -1,5 +1,5 @@
-// Package task runs work concurrently, with a time limit, or in a goroutine
-// of its own, and keeps the application's scope in each piece of work:
+// Package task runs functions concurrently, with a time limit, or in separate
+// goroutines while keeping the application's scope in each piece of work:
 //
 //	users := task.Go(r, db.Table("users").Count)
 //	orders := task.Go(r, db.Table("orders").Count)
@@ -8,19 +8,24 @@
 //	// ...
 //	orderCount, err := orders.Wait()
 //
-// Each function receives a context that keeps the caller's values, such as
-// the application, the request's logged-in user, and its trace, so the
-// database, cache, and HTTP client work in it as they do in the caller. A
-// panic in a function comes back as a [web.PanicError], which responds
-// with a 500, rather than ending the process as a panic in a goroutine of
-// your own does.
+// Use [Run] to run functions concurrently and wait for all of them, [Map] to
+// process a slice with a concurrency limit, [First] to race competing
+// functions, [Timeout] to bound how long a function may run, [Sleep] to pause
+// with context cancellation, and [Go] to start background work you collect
+// later with [Task.Wait].
 //
-// Inside a transaction, such as in db.Transaction or in a test with
-// laraveltest.RefreshDatabase, the functions still run concurrently, and
-// their queries run in the transaction, taking turns on its connection.
+// Each function receives a context that preserves the caller's values, such as
+// the application, the authenticated user, and the active trace, so the
+// database, cache, and HTTP client work as they do in the caller. A panic in a
+// function is recovered and returned as a [*web.PanicError], which produces a
+// 500 response instead of crashing the process.
 //
-// For work that nobody waits for, use web.Request.Background or
-// laravel.Background, which the server waits for when it shuts down.
+// Inside a database transaction, such as in [db.Transaction] or a test using
+// laraveltest.RefreshDatabase, functions still run concurrently and their
+// queries share the transaction's connection in turn.
+//
+// For fire-and-forget work that no caller waits for, use web.Request.Background
+// or laravel.Background, which the server waits for during shutdown.
 package task
 
 import (
@@ -36,8 +41,8 @@ import (
 	"go.laravel.com/web"
 )
 
-// Run runs the functions concurrently, waits for all of them, and returns
-// the first error one of them returns:
+// Run executes the given functions concurrently, waits for all of them to
+// finish, and returns the first non-nil error:
 //
 //	var user models.User
 //	var orders []models.Order
@@ -52,10 +57,10 @@ import (
 //		},
 //	)
 //
-// Once one function fails, the context of the others ends with its error
-// as the cause, so the work they have left stops early. Each function
-// writes its own results, as above, and Run returns only once every
-// function has returned, so the caller may read them after it.
+// When one function fails, Run cancels the context passed to the remaining
+// functions with that error as the cause so they can stop early. Each function
+// writes to its own variables, and Run returns only after every function has
+// returned, so the caller can read those results safely once Run completes.
 func Run(ctx context.Context, fns ...func(ctx context.Context) error) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -80,17 +85,18 @@ func Run(ctx context.Context, fns ...func(ctx context.Context) error) error {
 	return first
 }
 
-// Map calls fn for each item, with at most limit calls running at once,
-// and returns their results in the order of items, such as to fetch many
-// pages from an API without flooding it:
+// Map calls fn for each element of items with at most limit calls running at
+// once, and returns the results in the same order as items. Use it to fan out
+// work, such as fetching pages from an API, without flooding the upstream
+// service:
 //
 //	responses, err := task.Map(r, orgs, 5, func(ctx context.Context, org string) (*httpclient.Response, error) {
 //		return httpclient.URLParameters("org", org).Get(ctx, "https://api.github.com/orgs/{org}")
 //	})
 //
-// Map returns the first error a call returns, and then starts no more
-// calls and ends the context of those still running. It panics when limit
-// is less than 1.
+// When a call returns an error, Map stops starting new calls, cancels the
+// context of calls still in flight, waits for them to finish, and returns that
+// first error. Map panics if limit is less than 1.
 func Map[T, R any](ctx context.Context, items []T, limit int, fn func(ctx context.Context, item T) (R, error)) ([]R, error) {
 	if limit < 1 {
 		panic(fmt.Sprintf("task.Map: the limit is %d, but it must be at least 1, such as 5", limit))
@@ -139,16 +145,16 @@ func Map[T, R any](ctx context.Context, items []T, limit int, fn func(ctx contex
 	return results, nil
 }
 
-// First runs the functions concurrently and returns the result of
-// whichever finishes first, such as the faster of two services that answer
-// the same question:
+// First runs the given functions concurrently and returns the result of
+// whichever finishes first, such as racing a primary and backup service:
 //
 //	rates, err := task.First(r, primary.LatestRates, backup.LatestRates)
 //
-// The first function to return wins, even with an error. Once one wins,
-// the context of the others ends, and First returns without waiting for
-// them, so their functions must stop when their context ends, as queries
-// and HTTP requests do. Their results are dropped.
+// The first function to return wins, even if it returns an error. Once one
+// function finishes, First cancels the context of the others and returns
+// immediately without waiting for them, discarding their results. Pass
+// functions that stop promptly when their context is canceled, such as database
+// queries and HTTP requests. First panics if no functions are provided.
 func First[T any](ctx context.Context, fns ...func(ctx context.Context) (T, error)) (T, error) {
 	if len(fns) == 0 {
 		panic("task.First: pass at least one function")
@@ -168,8 +174,8 @@ func First[T any](ctx context.Context, fns ...func(ctx context.Context) (T, erro
 	return won.value, won.err
 }
 
-// Timeout runs fn with a context that ends after limit, and returns fn's
-// result, or a [*TimeoutError] when the limit passes first:
+// Timeout runs fn with a context that expires after limit and returns fn's
+// result, or a [*TimeoutError] if the limit expires first:
 //
 //	res, err := task.Timeout(r, 3*time.Second, func(ctx context.Context) (*httpclient.Response, error) {
 //		return httpclient.Get(ctx, "https://rates.example.com/latest")
@@ -178,9 +184,9 @@ func First[T any](ctx context.Context, fns ...func(ctx context.Context) (T, erro
 //		// Fall back to the rates from the cache...
 //	}
 //
-// A handler that fails with the error responds with a 504 Gateway Timeout.
-// Timeout returns when the limit passes, without waiting for fn, whose
-// context has ended by then, so fn's result is dropped.
+// A handler that fails with a [*TimeoutError] responds with 504 Gateway
+// Timeout. When the limit expires, Timeout cancels fn's context and returns
+// immediately without waiting for fn to finish, discarding its result.
 func Timeout[T any](ctx context.Context, limit time.Duration, fn func(ctx context.Context) (T, error)) (T, error) {
 	timedOut := &TimeoutError{Limit: limit}
 	limited, cancel := context.WithTimeoutCause(ctx, limit, timedOut)
@@ -212,36 +218,37 @@ func timeoutOf(ctx context.Context, err error) error {
 	return err
 }
 
-// A TimeoutError is the error of work that didn't finish within the limit
-// that [Timeout] gave it. It responds with a 504 Gateway Timeout, and it
-// matches context.DeadlineExceeded with errors.Is.
+// TimeoutError reports that work started by [Timeout] did not finish within its
+// time limit. Returning it from a handler produces a 504 Gateway Timeout
+// response, and it matches [context.DeadlineExceeded] with errors.Is.
 type TimeoutError struct {
-	// Limit is the time the work had.
+	// Limit is the duration allowed for the work.
 	Limit time.Duration
 }
 
+// Error returns a message describing the exceeded time limit.
 func (e *TimeoutError) Error() string {
 	return fmt.Sprintf("task: the work didn't finish within %s", e.Limit)
 }
 
-// Unwrap returns context.DeadlineExceeded.
+// Unwrap returns [context.DeadlineExceeded].
 func (e *TimeoutError) Unwrap() error {
 	return context.DeadlineExceeded
 }
 
-// Timeout reports true, as net.Error's Timeout does.
+// Timeout reports true, implementing the net.Error timeout interface.
 func (e *TimeoutError) Timeout() bool {
 	return true
 }
 
-// StatusCode returns 504.
+// StatusCode returns 504 Gateway Timeout.
 func (e *TimeoutError) StatusCode() int {
 	return http.StatusGatewayTimeout
 }
 
-// Sleep pauses for d, such as between calls to a rate-limited API, and
-// returns nil. When ctx ends first, Sleep returns at once with the cause,
-// such as the request ending because the visitor left:
+// Sleep pauses for d, such as between calls to a rate-limited API, and returns
+// nil. If ctx is canceled before d elapses, Sleep returns immediately with the
+// context's cause:
 //
 //	if err := task.Sleep(ctx, 500*time.Millisecond); err != nil {
 //		return err
@@ -258,17 +265,16 @@ func Sleep(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// A Task is a function that [Go] started, whose result [Task.Wait]
-// returns.
+// Task represents a function running in a goroutine started by [Go]. Call
+// [Task.Wait] to wait for it and collect its result.
 type Task[T any] struct {
 	done  chan struct{}
 	value T
 	err   error
 }
 
-// Go starts fn in a goroutine of its own and returns at once, so the
-// caller can do other work and collect fn's result later with
-// [Task.Wait]:
+// Go starts fn in a separate goroutine and returns immediately so the caller
+// can do other work and collect the result later with [Task.Wait]:
 //
 //	orders := task.Go(r, db.Table("orders").Count)
 //
@@ -278,10 +284,11 @@ type Task[T any] struct {
 //	}
 //	count, err := orders.Wait()
 //
-// fn's context keeps ctx's values and cancellation, so fn stops when the
-// request ends. Nothing reports fn's error, so return it from Wait. A
-// task that nobody waits for keeps running, but the server doesn't wait
-// for it when it shuts down: for that, use web.Request.Background.
+// The function receives a context that preserves ctx's values and cancellation,
+// so it stops when the request ends. Errors are not reported automatically, so
+// check the error returned by [Task.Wait]. A task that no caller waits for
+// keeps running, and the server does not wait for it during shutdown. For
+// shutdown-tracked background work, use web.Request.Background instead.
 func Go[T any](ctx context.Context, fn func(ctx context.Context) (T, error)) *Task[T] {
 	t := &Task[T]{done: make(chan struct{})}
 	go func() {
@@ -292,9 +299,9 @@ func Go[T any](ctx context.Context, fn func(ctx context.Context) (T, error)) *Ta
 	return t
 }
 
-// Wait waits for the task's function to return, and returns its result. A
-// panic in the function is a [web.PanicError]. Wait may be called more
-// than once, and from several goroutines.
+// Wait blocks until the task's function finishes and returns its value and
+// error. A panic in the function is returned as a [*web.PanicError]. Wait is
+// safe to call more than once and from multiple goroutines.
 func (t *Task[T]) Wait() (T, error) {
 	<-t.done
 

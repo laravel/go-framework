@@ -7,122 +7,129 @@ import (
 	"time"
 )
 
-// Queue holds the queue's settings: its connections, and where failed jobs
-// and batches are kept.
+// Queue holds the queue configuration, including its connections and where
+// Laravel records failed jobs and job batches.
 type Queue struct {
-	// Default names the connection that jobs go to unless their dispatch
-	// names another, from QUEUE_CONNECTION. FromEnv defaults it to database
-	// when DATABASE_URL is set, and to sync otherwise.
+	// Default names the queue connection in [Queue.Connections] that jobs use
+	// unless a dispatch names another, read from QUEUE_CONNECTION. [FromEnv]
+	// defaults to database when DATABASE_URL is set, and to sync otherwise.
 	Default string
-	// Connections are the queue connections by name. FromEnv gives
-	// database, redis, sqs, sync, and discard, and cloud on Laravel Cloud with
-	// managed queues. Add your own, or connections with the same driver
-	// and other settings:
+	// Connections maps queue connection names to their settings. [FromEnv]
+	// defines database, redis, sqs, sync, and discard, plus cloud on Laravel
+	// Cloud when managed queues are attached. Add entries to configure extra
+	// connections or alternate settings for the same driver:
 	//
 	//	cfg.Queue.Connections["reports"] = config.QueueConnection{
 	//		Driver: "database", Connection: "reporting", Table: "report_jobs", Queue: "reports",
 	//	}
 	Connections map[string]QueueConnection
-	// Failed says where jobs that fail for good are kept.
+	// Failed configures where Laravel records jobs that exhaust their retries.
 	Failed FailedJobs
-	// Batches says where job batches keep their progress.
+	// Batches configures where Laravel tracks job batch progress.
 	Batches JobBatches
 }
 
-// A QueueConnection is a backend that keeps jobs, and the queue its jobs
-// join by default.
+// QueueConnection configures a queue backend and the default queue name for
+// jobs dispatched through it.
 type QueueConnection struct {
-	// Driver keeps the connection's jobs: database, redis, sqs, cloud,
-	// sync, or discard. A connection of the same name in
-	// laravel.Options.QueueConnections replaces this one, with a driver of
-	// its own.
+	// Driver selects the queue backend: database, redis, sqs, cloud, sync, or
+	// discard. A connection with the same name in
+	// laravel.Options.QueueConnections replaces this entry with a custom
+	// driver.
 	Driver string
-	// Connection names the database connection of the database driver in
-	// [Database.Connections], where empty means the default database, or
-	// the Redis connection of the redis driver in [Redis.Connections].
+	// Connection names the database connection in [Database.Connections] for
+	// the database driver (empty uses the default database), or the Redis
+	// connection in [Redis.Connections] for the redis driver.
 	Connection string
-	// Table is the database driver's table.
+	// Table names the database table for the database driver.
 	Table string
-	// Queue is the queue that jobs join unless they name another.
+	// Queue is the default queue name for jobs dispatched without an explicit
+	// queue.
 	Queue string
-	// BlockFor is how long a worker on the redis driver waits for a job to
-	// be pushed when none is available, so it takes the job as soon as
-	// it's pushed. Zero returns straight away, and the worker sleeps
-	// between polls.
+	// BlockFor sets how long a redis queue worker blocks waiting for a job
+	// before polling again. Zero disables blocking and sleeps between polls
+	// instead.
 	BlockFor time.Duration
-	// SQS holds the sqs and cloud drivers' settings.
+	// SQS holds Amazon SQS settings for the sqs and cloud drivers.
 	SQS SQS
-	// Cloud holds the cloud driver's settings.
+	// Cloud holds Laravel Cloud agent and event socket settings for the cloud
+	// driver.
 	Cloud Cloud
 }
 
-// SQS describes the Amazon SQS queues behind an sqs or cloud connection.
-// Each queue name is an SQS queue, whose URL is Prefix, the name, and
-// Suffix, or, without a Prefix, the URL SQS has for that name. A name that
-// is a URL is used as it is.
+// SQS configures Amazon SQS queues for an sqs or cloud connection. Laravel
+// builds each queue URL by joining [SQS.Prefix], the queue name, and
+// [SQS.Suffix]. When Prefix is empty, Laravel looks up the URL by queue name
+// through SQS. A queue name that is already a URL is used verbatim.
 type SQS struct {
-	// Region is the AWS region, from AWS_DEFAULT_REGION. Empty means the region
-	// the AWS SDKs find: AWS_REGION, the AWS profile's region, or the EC2
-	// instance's region, and otherwise us-east-1.
+	// Region is the AWS region, read from AWS_DEFAULT_REGION. When empty, the
+	// driver resolves the region using the standard AWS chain (AWS_REGION, the
+	// AWS profile, or EC2 instance metadata) and falls back to us-east-1.
 	Region string
-	// Prefix is the start of every queue's URL, up to the queue's name,
-	// such as https://sqs.us-east-1.amazonaws.com/123456789012, from
-	// SQS_PREFIX. Empty means each URL is looked up by the queue's name.
+	// Prefix is the URL prefix up to the queue name, such as
+	// https://sqs.us-east-1.amazonaws.com/123456789012, read from SQS_PREFIX.
+	// When empty, Laravel looks up each queue URL by name.
 	Prefix string
-	// Suffix is appended to every queue's name, before .fifo on a FIFO
-	// queue, such as -production, from SQS_SUFFIX.
+	// Suffix is appended to each queue name (before .fifo on FIFO queues),
+	// such as -production, read from SQS_SUFFIX.
 	Suffix string
-	// Endpoint is another SQS endpoint, such as a local emulator's, from
-	// AWS_ENDPOINT_URL_SQS. Empty means AWS's endpoint for the region.
+	// Endpoint overrides the regional SQS endpoint, read from
+	// AWS_ENDPOINT_URL_SQS, such as for a local SQS emulator. When empty,
+	// Laravel uses the standard AWS endpoint for [SQS.Region].
 	Endpoint string
-	// Credentials sign requests. Empty keys mean the default AWS
-	// credential chain, such as a role.
+	// Credentials holds explicit AWS keys for signing requests. When empty,
+	// Laravel resolves credentials using the standard AWS chain, such as an
+	// IAM role.
 	Credentials AWSCredentials
-	// Overflow keeps payloads too large for an SQS message in the
-	// application's cache, from SQS_OVERFLOW_ENABLED. Without it,
-	// dispatching such a job fails. The cloud connection takes it from
-	// Laravel Cloud's queue settings, or from CLOUD_QUEUE_OVERFLOW_ENABLED.
+	// Overflow stores job payloads that exceed the SQS size limit in the
+	// application cache, read from SQS_OVERFLOW_ENABLED. When false,
+	// dispatching an oversized job returns an error. The cloud connection
+	// reads this from Laravel Cloud's managed queue config or
+	// CLOUD_QUEUE_OVERFLOW_ENABLED.
 	Overflow bool
-	// OverflowAlways keeps every payload in the cache, not only those too
-	// large for SQS.
+	// OverflowAlways stores every job payload in the cache rather than only
+	// payloads that exceed the SQS size limit.
 	OverflowAlways bool
-	// OverflowStore names the cache store that keeps the payloads, from
-	// SQS_OVERFLOW_STORE, or CLOUD_QUEUE_OVERFLOW_STORE on the cloud
-	// connection. Empty means the application's cache.
+	// OverflowStore names the cache store that holds overflow payloads, read
+	// from SQS_OVERFLOW_STORE, or CLOUD_QUEUE_OVERFLOW_STORE on the cloud
+	// connection. When empty, Laravel uses the default cache store.
 	OverflowStore string
 }
 
-// Cloud describes Laravel Cloud's agent and event socket, which a cloud
-// connection reports to.
+// Cloud configures Laravel Cloud's queue agent and event socket for a cloud
+// queue connection.
 type Cloud struct {
-	// Agent is the Unix socket of Laravel Cloud's agent, which hands out
-	// the jobs of a worker for a single queue. Empty means the worker
-	// receives its jobs from SQS.
+	// Agent is the Unix socket path of Laravel Cloud's queue agent, which
+	// delivers jobs to a single-queue worker. When empty, the worker polls SQS
+	// directly.
 	Agent string
-	// Events is the socket that receives each job's progress and the jobs
-	// that fail for good, such as unix:///tmp/cloud-init.sock or
-	// tcp://127.0.0.1:9000, from LARAVEL_CLOUD_LOG_SOCKET.
+	// Events is the socket address where workers report job progress and
+	// permanent failures, such as unix:///tmp/cloud-init.sock or
+	// tcp://127.0.0.1:9000, read from LARAVEL_CLOUD_LOG_SOCKET.
 	Events string
 }
 
-// FailedJobs says where jobs that fail for good are kept, so that
-// queue:retry may run them again.
+// FailedJobs configures where Laravel stores jobs that exhaust their retries
+// so queue:retry can run them again.
 type FailedJobs struct {
-	// Discard keeps no failed jobs.
+	// Discard disables recording failed jobs.
 	Discard bool
-	// Connection names the database connection in [Database.Connections],
-	// from DB_QUEUE_FAILED_CONNECTION. Empty means the default database.
+	// Connection names the database connection in [Database.Connections], read
+	// from DB_QUEUE_FAILED_CONNECTION. When empty, Laravel uses the default
+	// database.
 	Connection string
-	// Table is the table, from DB_QUEUE_FAILED_TABLE.
+	// Table names the database table for failed jobs, read from
+	// DB_QUEUE_FAILED_TABLE.
 	Table string
 }
 
-// JobBatches says where job batches keep their progress.
+// JobBatches configures where Laravel stores job batch progress.
 type JobBatches struct {
-	// Connection names the database connection in [Database.Connections].
-	// Empty means the default database.
+	// Connection names the database connection in [Database.Connections]. When
+	// empty, Laravel uses the default database.
 	Connection string
-	// Table holds each batch, and JobsTable each of its jobs.
+	// Table names the database table that stores batch records, and JobsTable
+	// names the table that stores individual jobs belonging to each batch.
 	Table, JobsTable string
 }
 

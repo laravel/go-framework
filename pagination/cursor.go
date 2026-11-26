@@ -12,30 +12,30 @@ import (
 	"time"
 )
 
-// A Cursor marks where a cursor page starts: the values one row holds in
-// the columns that the query is ordered by. The page holds the rows after
-// that row, or the rows before it when Before is set, as the link to a
-// previous page does. The zero Cursor reads the first page.
+// Cursor marks the boundary row where a cursor page starts by storing the
+// ordering column values of that row. By default, the page contains rows after
+// the cursor; when Before is true, it contains rows before the cursor. The zero
+// Cursor reads the first page.
 type Cursor struct {
-	// Values are the row's values, by column, with each column as the
-	// query's order names it, such as posts.id. A value is a bool, an
-	// integer, a float, a string, a []byte, or a time.Time.
+	// Values maps each ordering column name (such as "posts.id") to that row's
+	// value. Supported types are bool, integers, floats, string, []byte, and
+	// time.Time.
 	Values map[string]any
-	// Before makes the page hold the rows before the row instead of the
-	// rows after it.
+	// Before selects rows preceding the cursor instead of rows following it.
 	Before bool
 }
 
-// IsZero reports whether c is the zero Cursor, which reads the first page.
+// IsZero reports whether c is the zero [Cursor], which starts at the first
+// page.
 func (c Cursor) IsZero() bool {
 	return len(c.Values) == 0
 }
 
 var errCursor = errors.New("pagination: the text isn't a cursor")
 
-// ParseCursor reads a cursor that [Cursor.String] wrote, such as one from a
-// page URL. Text that isn't a cursor is an error, which r.Page reads as the
-// first page.
+// ParseCursor decodes a cursor string produced by [Cursor.String], such as a
+// query parameter from a page URL. It returns an error if text is not a valid
+// encoded cursor.
 func ParseCursor(text string) (Cursor, error) {
 	decoded, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(text, "="))
 	if err != nil {
@@ -106,11 +106,12 @@ func decodeValue(field jsontext.Value) (any, bool) {
 	return nil, false
 }
 
-// String returns the cursor as text for a URL: URL-safe base64 of a JSON
-// object with each column's value and _pointsToNextItems, as Laravel
-// writes it. A time and a []byte, which JSON has no type for, are objects
-// that name their type, as in {"time": "2026-11-10T12:00:00Z"}, so they
-// bind as that type again. The zero Cursor is "".
+// String encodes the cursor as URL-safe base64 JSON containing each column's
+// value and the direction flag _pointsToNextItems. Values of type time.Time and
+// []byte are wrapped in tagged objects so [ParseCursor] restores their types.
+// The zero [Cursor] encodes as an empty string.
+//
+// String panics if any value in c.Values cannot be marshaled to JSON.
 func (c Cursor) String() string {
 	if c.IsZero() {
 		return ""
@@ -140,12 +141,12 @@ func encodeValue(value any) any {
 	return value
 }
 
-// A CursorPaginator is a page of items that starts after the last item of
-// the previous page, or before the first item of the next one. A query's
-// CursorPaginate returns one.
+// CursorPaginator holds one page of cursor-paginated items along with cursors
+// and URLs for the previous and next pages. A query's CursorPaginate method
+// returns one.
 //
-// It encodes as JSON with the items under data, and with path, per_page,
-// next_cursor, next_page_url, prev_cursor, and prev_page_url.
+// CursorPaginator marshals to JSON with items under data alongside path,
+// per_page, next_cursor, next_page_url, prev_cursor, and prev_page_url.
 type CursorPaginator[T any] struct {
 	items    []T
 	size     int
@@ -155,10 +156,9 @@ type CursorPaginator[T any] struct {
 	links    links
 }
 
-// NewCursor returns the cursor page of items that page asks for, with
-// previous and next as the cursors of the pages before and after it, or
-// zero when there's no such page. A query's CursorPaginate works them out
-// from the rows it reads.
+// NewCursor creates a [CursorPaginator] for the requested page with previous
+// and next as the cursors for neighboring pages. Pass the zero [Cursor] for
+// previous or next when no neighboring page exists in that direction.
 func NewCursor[T any](items []T, page Page, previous, next Cursor) *CursorPaginator[T] {
 	return &CursorPaginator[T]{
 		items:    items,
@@ -170,49 +170,52 @@ func NewCursor[T any](items []T, page Page, previous, next Cursor) *CursorPagina
 	}
 }
 
-// Items returns the items on the page.
+// Items returns the items on the current page.
 func (p *CursorPaginator[T]) Items() []T {
 	return p.items
 }
 
-// Map returns the paginator with each item replaced by what fn returns.
+// Map returns a new [CursorPaginator] with each item transformed by fn while
+// keeping the same cursors, page size, and links.
 func (p *CursorPaginator[T]) Map[U any](fn func(T) U) *CursorPaginator[U] {
 	return &CursorPaginator[U]{items: mapItems(p.items, fn), size: p.size, cursor: p.cursor, previous: p.previous, next: p.next, links: p.links}
 }
 
-// PerPage returns how many items a page holds.
+// PerPage returns the maximum number of items per page.
 func (p *CursorPaginator[T]) PerPage() int {
 	return p.size
 }
 
-// OnFirstPage reports whether no page comes before this one.
+// OnFirstPage reports whether no page precedes the current page.
 func (p *CursorPaginator[T]) OnFirstPage() bool {
 	return p.previous.IsZero()
 }
 
-// HasMorePages reports whether a page follows this one.
+// HasMorePages reports whether at least one page follows the current page.
 func (p *CursorPaginator[T]) HasMorePages() bool {
 	return !p.next.IsZero()
 }
 
-// PreviousCursor returns the cursor of the previous page, or the zero
-// Cursor on the first page.
+// PreviousCursor returns the [Cursor] for the previous page, or the zero
+// [Cursor] on the first page.
 func (p *CursorPaginator[T]) PreviousCursor() Cursor {
 	return p.previous
 }
 
-// NextCursor returns the cursor of the next page, or the zero Cursor on
+// NextCursor returns the [Cursor] for the next page, or the zero [Cursor] on
 // the last page.
 func (p *CursorPaginator[T]) NextCursor() Cursor {
 	return p.next
 }
 
-// PreviousPageURL returns the previous page's URL, or "" on the first page.
+// PreviousPageURL returns the URL for the previous page, or an empty string on
+// the first page.
 func (p *CursorPaginator[T]) PreviousPageURL() string {
 	return deref(p.url(p.previous))
 }
 
-// NextPageURL returns the next page's URL, or "" on the last page.
+// NextPageURL returns the URL for the next page, or an empty string on the last
+// page.
 func (p *CursorPaginator[T]) NextPageURL() string {
 	return deref(p.url(p.next))
 }
@@ -226,8 +229,8 @@ func (p *CursorPaginator[T]) url(c Cursor) *string {
 	return &link
 }
 
-// WithQueryString returns the paginator with the request's query
-// parameters kept in page URLs.
+// WithQueryString returns a copy of the paginator that preserves the request's
+// existing query parameters in generated page URLs.
 func (p *CursorPaginator[T]) WithQueryString() *CursorPaginator[T] {
 	c := *p
 	c.links = p.links.with(p.links.request)
@@ -235,7 +238,9 @@ func (p *CursorPaginator[T]) WithQueryString() *CursorPaginator[T] {
 	return &c
 }
 
-// Appends returns the paginator with values added to page URLs.
+// Appends returns a copy of the paginator with values added to generated page
+// URLs. Each key replaces any value set for that key by an earlier call, and
+// empty values are omitted.
 func (p *CursorPaginator[T]) Appends(values url.Values) *CursorPaginator[T] {
 	c := *p
 	c.links = p.links.with(values)
@@ -243,8 +248,8 @@ func (p *CursorPaginator[T]) Appends(values url.Values) *CursorPaginator[T] {
 	return &c
 }
 
-// WithPath returns the paginator with page URLs built from path instead
-// of the request's URL.
+// WithPath returns a copy of the paginator whose page URLs are built from path
+// instead of the request URL.
 func (p *CursorPaginator[T]) WithPath(path string) *CursorPaginator[T] {
 	c := *p
 	c.links.path = path
@@ -252,7 +257,8 @@ func (p *CursorPaginator[T]) WithPath(path string) *CursorPaginator[T] {
 	return &c
 }
 
-// MarshalJSON encodes the paginator in Laravel's shape.
+// MarshalJSON encodes the paginator as JSON with its items under data and its
+// cursors and navigation URLs alongside it.
 func (p *CursorPaginator[T]) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
 		Data        []T     `json:"data"`
@@ -282,9 +288,8 @@ func encoded(c Cursor) *string {
 	return &text
 }
 
-// ScrollMetadata returns the paginator's place among its pages for
-// Inertia's infinite scroll. The current page is its cursor, or 1 on the
-// first page.
+// ScrollMetadata returns the page positions used by Inertia infinite scroll.
+// CurrentPage holds the encoded cursor string, or 1 on the first page.
 func (p *CursorPaginator[T]) ScrollMetadata() ScrollMetadata {
 	metadata := ScrollMetadata{PageName: p.links.name, CurrentPage: 1}
 	if !p.OnFirstPage() {

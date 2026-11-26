@@ -7,10 +7,10 @@ import (
 	"go.laravel.com/str"
 )
 
-// A Blueprint describes a table that [SchemaBuilder.Create] creates or the changes
-// that [SchemaBuilder.Alter] makes to one. Its methods add columns, indexes, and
-// foreign keys, and Alter's drop and rename methods change what the table
-// already has:
+// Blueprint describes a table created by [SchemaBuilder.Create] or the schema
+// changes applied by [SchemaBuilder.Alter]. Methods on Blueprint add columns,
+// indexes, check constraints, and foreign keys, or drop and rename existing
+// ones:
 //
 //	err := conn.Schema().Create(ctx, "posts", func(table *db.Blueprint) {
 //		table.ID()
@@ -20,7 +20,7 @@ import (
 //		table.Timestamps()
 //	})
 //
-// Columns are not null unless they're [Column.Nullable].
+// Columns are NOT NULL by default unless marked with [Column.Nullable].
 type Blueprint struct {
 	table    string
 	dialect  Dialect
@@ -85,29 +85,32 @@ func (b *Blueprint) fail(err error) {
 	}
 }
 
-// Temporary makes the table one that only this database session sees, and
-// that the database drops when the session ends.
+// Temporary creates a temporary table visible only to the current database
+// session and dropped automatically when the session closes.
 func (b *Blueprint) Temporary() {
 	b.temporary = true
 }
 
 // Engine sets the table's storage engine on MySQL and MariaDB, such as
-// InnoDB.
+// "InnoDB". Other dialects ignore it.
 func (b *Blueprint) Engine(engine string) {
 	b.engine = engine
 }
 
-// Charset sets the table's default character set on MySQL and MariaDB.
+// Charset sets the table's default character set on MySQL and MariaDB. Other
+// dialects ignore it.
 func (b *Blueprint) Charset(charset string) {
 	b.charset = charset
 }
 
-// Collation sets the table's default collation on MySQL and MariaDB.
+// Collation sets the table's default collation on MySQL and MariaDB. Other
+// dialects ignore it.
 func (b *Blueprint) Collation(collation string) {
 	b.collation = collation
 }
 
-// Comment adds a comment on the table, on PostgreSQL, MySQL, and MariaDB.
+// Comment sets a comment on the table on PostgreSQL, MySQL, and MariaDB.
+// SQLite ignores it.
 func (b *Blueprint) Comment(comment string) {
 	b.comment = &comment
 	if !b.creating {
@@ -175,8 +178,8 @@ func (b *Blueprint) SmallInteger(name string) *Column { return b.column(smallInt
 // 2-byte one elsewhere.
 func (b *Blueprint) TinyInteger(name string) *Column { return b.column(tinyIntegerColumn, name) }
 
-// Float adds a floating-point column with 53 bits of precision. Set others
-// with [Column.Precision].
+// Float adds a floating-point column with 53 bits of precision by default. Call
+// [Column.Precision] to override the bit precision.
 func (b *Blueprint) Float(name string) *Column {
 	c := b.column(floatColumn, name)
 	c.precision = 53
@@ -187,8 +190,8 @@ func (b *Blueprint) Float(name string) *Column {
 // Double adds a double-precision floating-point column.
 func (b *Blueprint) Double(name string) *Column { return b.column(doubleColumn, name) }
 
-// Decimal adds an exact decimal column with total digits, places of them
-// after the decimal point.
+// Decimal adds an exact fixed-point decimal column with total digits and places
+// digits after the decimal point.
 func (b *Blueprint) Decimal(name string, total, places int) *Column {
 	c := b.column(decimalColumn, name)
 	c.total, c.places = total, places
@@ -199,8 +202,8 @@ func (b *Blueprint) Decimal(name string, total, places int) *Column {
 // Boolean adds a boolean column.
 func (b *Blueprint) Boolean(name string) *Column { return b.column(booleanColumn, name) }
 
-// Char adds a fixed-length text column of 255 characters. Set another
-// length with [Column.Length].
+// Char adds a fixed-length character column of 255 characters by default. Call
+// [Column.Length] to override the length.
 func (b *Blueprint) Char(name string) *Column {
 	c := b.column(charColumn, name)
 	c.length = 255
@@ -208,8 +211,8 @@ func (b *Blueprint) Char(name string) *Column {
 	return c
 }
 
-// String adds a text column of up to 255 characters. Set another length
-// with [Column.Length].
+// String adds a variable-length string column of up to 255 characters by
+// default. Call [Column.Length] to override the length.
 func (b *Blueprint) String(name string) *Column {
 	c := b.column(stringColumn, name)
 	c.length = 255
@@ -217,10 +220,11 @@ func (b *Blueprint) String(name string) *Column {
 	return c
 }
 
-// TinyText adds a text column of up to 255 bytes.
+// TinyText adds a text column of up to 255 bytes on MySQL and MariaDB.
 func (b *Blueprint) TinyText(name string) *Column { return b.column(tinyTextColumn, name) }
 
-// Text adds a text column. Only MySQL and MariaDB limit its size, to 64 KB.
+// Text adds a text column. MySQL and MariaDB cap it at 64 KB; PostgreSQL and
+// SQLite impose no length limit.
 func (b *Blueprint) Text(name string) *Column { return b.column(textColumn, name) }
 
 // MediumText adds a text column of up to 16 MB on MySQL and MariaDB.
@@ -229,7 +233,8 @@ func (b *Blueprint) MediumText(name string) *Column { return b.column(mediumText
 // LongText adds a text column of up to 4 GB on MySQL and MariaDB.
 func (b *Blueprint) LongText(name string) *Column { return b.column(longTextColumn, name) }
 
-// Enum adds a text column that must hold one of values.
+// Enum adds a text column constrained to the listed values. Passing no values
+// causes the schema operation to return an error.
 func (b *Blueprint) Enum(name string, values ...string) *Column {
 	if len(values) == 0 {
 		b.fail(fmt.Errorf("db: the enum column `%s` needs at least one value", name))
@@ -240,46 +245,44 @@ func (b *Blueprint) Enum(name string, values ...string) *Column {
 	return c
 }
 
-// JSON adds a JSON column, which is text on SQLite.
+// JSON adds a JSON column, stored as text on SQLite.
 func (b *Blueprint) JSON(name string) *Column { return b.column(jsonColumn, name) }
 
-// JSONB adds a jsonb column on PostgreSQL, and a JSON column elsewhere.
+// JSONB adds a binary JSON (jsonb) column on PostgreSQL and a JSON column on
+// other dialects.
 func (b *Blueprint) JSONB(name string) *Column { return b.column(jsonbColumn, name) }
 
-// Date adds a date column.
+// Date adds a calendar date column.
 func (b *Blueprint) Date(name string) *Column { return b.column(dateColumn, name) }
 
-// Time adds a time of day column.
+// Time adds a time-of-day column.
 func (b *Blueprint) Time(name string) *Column { return b.column(timeColumn, name) }
 
-// TimeTZ adds a time of day column, which keeps its time zone on
-// PostgreSQL.
+// TimeTZ adds a time-of-day column with time zone support on PostgreSQL.
 func (b *Blueprint) TimeTZ(name string) *Column { return b.column(timeTZColumn, name) }
 
-// DateTime adds a date and time column for a wall-clock time without a
-// time zone, such as an appointment at 9:00 wherever it takes place. For a
-// moment in time, use [Blueprint.Timestamp].
+// DateTime adds a wall-clock date and time column without a time zone, such as
+// a local appointment at 9:00. For an instant in time, use
+// [Blueprint.Timestamp].
 func (b *Blueprint) DateTime(name string) *Column { return b.column(dateTimeColumn, name) }
 
-// Timestamp adds a timestamp column, for a moment in time such as a
-// [time.Time]. It keeps the fractional seconds of the connection's
-// [Config.TimePrecision], microseconds unless the connection says
-// otherwise, or those of [Column.Precision].
+// Timestamp adds a timestamp column for storing instants in time such as
+// [time.Time]. It inherits the connection's [Config.TimePrecision]
+// (microseconds by default) unless overridden with [Column.Precision].
 //
-// It is timestamp without time zone on PostgreSQL, and datetime on MySQL
-// and MariaDB, whose timestamp type ends in 2038 and converts values
-// through the session's time zone, and on SQLite. Laravel writes times to
-// them in UTC and reads them back in UTC.
+// Timestamp maps to `timestamp without time zone` on PostgreSQL and `datetime`
+// on MySQL, MariaDB, and SQLite, avoiding MySQL's 2038 limit and session time
+// zone conversions. Laravel stores and reads all timestamps in UTC.
 func (b *Blueprint) Timestamp(name string) *Column { return b.column(timestampColumn, name) }
 
-// Year adds a year column.
+// Year adds a four-digit year column.
 func (b *Blueprint) Year(name string) *Column { return b.column(yearColumn, name) }
 
-// Binary adds a column for binary data.
+// Binary adds a column for raw binary data.
 func (b *Blueprint) Binary(name string) *Column { return b.column(binaryColumn, name) }
 
-// After adds the columns that add defines after column, each after the one
-// before it, on MySQL and MariaDB. Other databases add them at the end:
+// After places every column added inside add sequentially after column on MySQL
+// and MariaDB. Other dialects append the columns at the end of the table:
 //
 //	table.After("password", func(table *db.Blueprint) {
 //		table.String("address_line1")
@@ -317,7 +320,9 @@ func (b *Blueprint) IPAddress(name string) *Column { return b.column(ipAddressCo
 // MACAddress adds a column for a MAC address.
 func (b *Blueprint) MACAddress(name string) *Column { return b.column(macAddressColumn, name) }
 
-// Set adds a column that holds any number of values, on MySQL and MariaDB.
+// Set adds a MySQL or MariaDB SET column that can hold any combination of
+// values. Calling Set on PostgreSQL or SQLite, or passing no values, causes the
+// schema operation to return an error.
 func (b *Blueprint) Set(name string, values ...string) *Column {
 	if !b.mysql() {
 		b.fail(fmt.Errorf("db: the set column `%s` runs on MySQL and MariaDB, not %s: use a JSON column", name, b.dialect))
@@ -331,11 +336,12 @@ func (b *Blueprint) Set(name string, values ...string) *Column {
 	return c
 }
 
-// Vector adds a column for an embedding with the number of dimensions,
-// which [Query.WhereVectorSimilarTo] searches. Vector columns run on
-// PostgreSQL with the pgvector extension, which
-// [SchemaBuilder.EnsureVectorExtension] installs, and on MariaDB 11.7 or later.
-// [Column.Index] on a vector column adds a [Blueprint.VectorIndex].
+// Vector adds an embedding column with the given number of dimensions for use
+// with [Vector] and [Query.WhereVectorSimilarTo]. Vector columns require
+// PostgreSQL with pgvector (see [SchemaBuilder.EnsureVectorExtension]) or
+// MariaDB 11.7 or later, and fail on other dialects or when dimensions is less
+// than 1. Calling [Column.Index] on a vector column creates a
+// [Blueprint.VectorIndex].
 func (b *Blueprint) Vector(name string, dimensions int) *Column {
 	if b.dialect != Postgres && b.dialect != MariaDB {
 		b.fail(fmt.Errorf("db: the vector column `%s` can't be created: %w", name, vectorError(b.dialect)))
@@ -349,34 +355,38 @@ func (b *Blueprint) Vector(name string, dimensions int) *Column {
 	return c
 }
 
-// Geometry adds a column for a spatial value. PostgreSQL needs the PostGIS
-// extension.
+// Geometry adds a spatial geometry column. On PostgreSQL, this requires the
+// PostGIS extension.
 func (b *Blueprint) Geometry(name string) *Column { return b.column(geometryColumn, name) }
 
-// Geography adds a column for a spatial value on the earth, in the WGS 84
-// coordinates of GPS, SRID 4326. PostgreSQL needs the PostGIS extension.
+// Geography adds a spatial geography column using WGS 84 GPS coordinates
+// (SRID 4326). On PostgreSQL, this requires the PostGIS extension.
 func (b *Blueprint) Geography(name string) *Column { return b.column(geographyColumn, name) }
 
-// Morphs adds the {name}_type and {name}_id columns that point at a row of
-// any of several tables, and an index on both. The ID is an unsigned big
-// integer:
+// Morphs adds {name}_type (string) and {name}_id (unsigned big integer) columns
+// along with a composite index on both for polymorphic relationships:
 //
 //	table.Morphs("commentable")
 func (b *Blueprint) Morphs(name string) { b.morphs(name, b.ForeignID, false) }
 
-// NullableMorphs adds the columns of [Blueprint.Morphs], nullable.
+// NullableMorphs adds nullable {name}_type and {name}_id columns and their
+// composite index, matching [Blueprint.Morphs].
 func (b *Blueprint) NullableMorphs(name string) { b.morphs(name, b.ForeignID, true) }
 
-// UUIDMorphs adds the columns of [Blueprint.Morphs] with a UUID.
+// UUIDMorphs adds {name}_type and {name}_id (UUID) columns and their composite
+// index, matching [Blueprint.Morphs].
 func (b *Blueprint) UUIDMorphs(name string) { b.morphs(name, b.UUID, false) }
 
-// NullableUUIDMorphs adds the columns of [Blueprint.UUIDMorphs], nullable.
+// NullableUUIDMorphs adds nullable {name}_type and {name}_id (UUID) columns and
+// their composite index, matching [Blueprint.UUIDMorphs].
 func (b *Blueprint) NullableUUIDMorphs(name string) { b.morphs(name, b.UUID, true) }
 
-// ULIDMorphs adds the columns of [Blueprint.Morphs] with a ULID.
+// ULIDMorphs adds {name}_type and {name}_id (ULID) columns and their composite
+// index, matching [Blueprint.Morphs].
 func (b *Blueprint) ULIDMorphs(name string) { b.morphs(name, b.ULID, false) }
 
-// NullableULIDMorphs adds the columns of [Blueprint.ULIDMorphs], nullable.
+// NullableULIDMorphs adds nullable {name}_type and {name}_id (ULID) columns and
+// their composite index, matching [Blueprint.ULIDMorphs].
 func (b *Blueprint) NullableULIDMorphs(name string) { b.morphs(name, b.ULID, true) }
 
 func (b *Blueprint) morphs(name string, key func(name string) *Column, nullable bool) {
@@ -420,24 +430,24 @@ func (b *Blueprint) RememberToken() {
 
 // Indexes.
 
-// Primary makes the columns the table's primary key.
+// Primary defines the table's primary key across columns.
 func (b *Blueprint) Primary(columns ...string) *Index {
 	return b.index(primaryIndex, columns)
 }
 
-// Unique adds a unique index on the columns, which refuses a second row with
-// the same values.
+// Unique adds a unique index across columns so duplicate values are rejected.
 func (b *Blueprint) Unique(columns ...string) *Index {
 	return b.index(uniqueIndex, columns)
 }
 
-// Index adds an index on the columns.
+// Index adds a non-unique index across columns.
 func (b *Blueprint) Index(columns ...string) *Index {
 	return b.index(plainIndex, columns)
 }
 
-// FullText adds a full-text index on the columns, for a [FullText] search
-// on exactly those columns, on PostgreSQL, MySQL, and MariaDB.
+// FullText adds a full-text index across columns for [FullText] searches on
+// PostgreSQL, MySQL, and MariaDB. Calling FullText on SQLite causes the schema
+// operation to return an error.
 func (b *Blueprint) FullText(columns ...string) *Index {
 	if b.dialect == SQLite {
 		b.fail(fmt.Errorf("db: the full-text index on `%s` can't be created: full-text indexes run on PostgreSQL, MySQL, and MariaDB, not SQLite", b.table))
@@ -447,8 +457,9 @@ func (b *Blueprint) FullText(columns ...string) *Index {
 }
 
 // SpatialIndex adds a spatial index on a [Blueprint.Geometry] or
-// [Blueprint.Geography] column, on PostgreSQL, MySQL, and MariaDB. MySQL
-// and MariaDB index only a column that isn't nullable.
+// [Blueprint.Geography] column on PostgreSQL, MySQL, and MariaDB. MySQL and
+// MariaDB require the indexed column to be NOT NULL, and SQLite returns an
+// error.
 func (b *Blueprint) SpatialIndex(columns ...string) *Index {
 	if b.dialect == SQLite {
 		b.fail(fmt.Errorf("db: the spatial index on `%s` can't be created: spatial indexes don't run on SQLite", b.table))
@@ -457,10 +468,10 @@ func (b *Blueprint) SpatialIndex(columns ...string) *Index {
 	return b.index(spatialIndex, columns)
 }
 
-// VectorIndex adds a cosine-distance index on a [Blueprint.Vector] column,
-// which speeds up [Query.WhereVectorSimilarTo] and
-// [Query.OrderByVectorDistance]. MariaDB indexes only one vector column per
-// table, and only one that isn't nullable.
+// VectorIndex adds a cosine-distance index on a [Blueprint.Vector] column to
+// accelerate [Query.WhereVectorSimilarTo] and [Query.OrderByVectorDistance].
+// MariaDB allows at most one vector index per table and requires the column to
+// be NOT NULL. Calling VectorIndex on MySQL or SQLite returns an error.
 func (b *Blueprint) VectorIndex(column string) *Index {
 	if b.dialect != Postgres && b.dialect != MariaDB {
 		b.fail(fmt.Errorf("db: the vector index on `%s` can't be created: %w", b.table, vectorError(b.dialect)))
@@ -469,13 +480,13 @@ func (b *Blueprint) VectorIndex(column string) *Index {
 	return b.index(vectorIndex, []string{column})
 }
 
-// Check adds a check constraint, a condition in SQL that every row must
-// meet. The database refuses an insert or an update that breaks it:
+// Check adds a named SQL check constraint that every inserted or updated row
+// must satisfy:
 //
 //	table.Check("products_price_check", "price >= 0")
 //
-// Write the condition for the database it runs on, with values written
-// into it, not bound.
+// Write literal values directly into condition rather than using ?
+// placeholders.
 func (b *Blueprint) Check(name, condition string) {
 	b.add(&schemaCommand{kind: addCheck, name: name, condition: condition})
 }
@@ -524,25 +535,25 @@ func (b *Blueprint) DropColumn(columns ...string) *DroppedColumns {
 	return &DroppedColumns{command}
 }
 
-// DroppedColumns are the columns that [Blueprint.DropColumn] drops. Their
-// methods change how MySQL and MariaDB drop them, for a large table that
-// must stay available.
+// DroppedColumns represents columns scheduled for removal by
+// [Blueprint.DropColumn]. Its methods configure online DDL options on MySQL and
+// MariaDB so large tables stay available during migrations.
 type DroppedColumns struct {
 	command *schemaCommand
 }
 
-// Instant drops the columns on MySQL and MariaDB by changing only the
-// table's metadata, without copying its rows. When the database can't, the
-// statement fails rather than copying the table. Other databases ignore
-// it.
+// Instant requests an instant metadata-only column drop on MySQL and MariaDB
+// without rebuilding the table. If the server cannot execute the drop
+// instantly, the statement fails instead of copying the table. Other dialects
+// ignore Instant.
 func (d *DroppedColumns) Instant() *DroppedColumns {
 	d.command.instant = true
 
 	return d
 }
 
-// Lock sets the strongest lock that MySQL and MariaDB may take on the table
-// while they drop the columns, as [Column.Lock] does.
+// Lock sets the strongest [TableLock] that MySQL and MariaDB may acquire while
+// dropping the columns, matching [Column.Lock].
 func (d *DroppedColumns) Lock(lock TableLock) *DroppedColumns {
 	d.command.lock = lock
 
@@ -664,8 +675,8 @@ func (b *Blueprint) finish() error {
 	return b.err
 }
 
-// A Column is a column that a [Blueprint] adds or changes. Its modifiers
-// change the column and return it, so they chain:
+// Column represents a column definition added or modified on a [Blueprint].
+// Modifier methods mutate the column and return it for chaining:
 //
 //	table.String("nickname").Length(50).Nullable().Comment("Shown next to posts")
 type Column struct {
@@ -741,9 +752,11 @@ func (c *Column) Nullable() *Column {
 	return c
 }
 
-// Default sets the value an insert gets when it doesn't set the column. A
-// string, number, or bool becomes a literal, and an [Expr] from [Raw] is
-// copied into the SQL as written, such as db.Raw("current_date").
+// Default sets the column's default value used when an insert omits the column.
+// Strings, numbers, booleans, and nil become SQL literals, while an [Expr] from
+// [Raw] is embedded as SQL (for example, db.Raw("current_date")). Passing an
+// [Expr] with bound arguments or an unsupported Go type causes the schema
+// operation to return an error.
 func (c *Column) Default(value any) *Column {
 	switch v := value.(type) {
 	case Expr:
@@ -804,11 +817,10 @@ func (c *Column) Length(length int) *Column {
 	return c
 }
 
-// Precision sets the fractional digits of seconds a time column keeps, in
-// place of the connection's [Config.TimePrecision], or the bits of
-// precision of a Float. Give a time column at least the connection's
-// precision, since the database rounds a time that has more digits than
-// its column keeps.
+// Precision sets the number of fractional second digits stored by a time column
+// (overriding [Config.TimePrecision]), or the bit precision of a
+// [Blueprint.Float] column. Keep a time column's precision at least as high as
+// the connection's precision so the database does not round bound timestamps.
 func (c *Column) Precision(precision int) *Column {
 	c.precision = precision
 
@@ -948,17 +960,18 @@ func (c *Column) Lock(lock TableLock) *Column {
 	return c
 }
 
-// A TableLock is the strongest lock that MySQL and MariaDB may take on a
-// table while they change it, for [Column.Lock], [Index.Lock], and
-// [ForeignKey.Lock].
+// TableLock specifies the strongest table lock that MySQL and MariaDB may
+// acquire during a schema change in [Column.Lock], [Index.Lock],
+// [ForeignKey.Lock], and [DroppedColumns.Lock].
 type TableLock int
 
 const (
-	// LockNone lets reads and writes go on during the change, as lock=none.
+	// LockNone allows concurrent reads and writes during the change (lock=none).
 	LockNone TableLock = iota + 1
-	// LockShared lets reads go on while writes wait, as lock=shared.
+	// LockShared allows concurrent reads while blocking writes (lock=shared).
 	LockShared
-	// LockExclusive makes reads and writes wait, as lock=exclusive.
+	// LockExclusive blocks both reads and writes until the change completes
+	// (lock=exclusive).
 	LockExclusive
 )
 
@@ -979,9 +992,10 @@ func algorithmSQL(dialect Dialect, instant bool, lock TableLock) string {
 	return sql
 }
 
-// Change makes the column replace the existing column of its name, in
-// [SchemaBuilder.Alter]. List every modifier the column should keep: a nullable
-// column that isn't marked Nullable again becomes not null.
+// Change modifies an existing column inside [SchemaBuilder.Alter] instead of
+// adding a new column. Restate every modifier the column should retain: a
+// nullable column omitted from [Column.Nullable] becomes NOT NULL. Calling
+// Change inside [SchemaBuilder.Create] causes the operation to return an error.
 func (c *Column) Change() *Column {
 	if c.blueprint.creating {
 		c.blueprint.fail(fmt.Errorf("db: the column `%s` can't change in Create, which makes a new table: use Alter", c.name))
@@ -1017,7 +1031,7 @@ func (c *Column) References(table string, columns ...string) *ForeignKey {
 	return c.blueprint.Foreign(c.name).References(table, columns...)
 }
 
-// An Index is an index that a [Blueprint] adds.
+// Index represents an index added on a [Blueprint].
 type Index struct {
 	kind      indexKind
 	columns   []string
@@ -1043,42 +1057,42 @@ func (k indexKind) String() string {
 	return [...]string{"primary", "unique", "index", "fulltext", "spatialindex", "vectorindex"}[k]
 }
 
-// Name names the index, in place of its conventional name, such as
-// users_email_unique.
+// Name overrides the index's conventional name, such as "users_email_unique".
 func (i *Index) Name(name string) *Index {
 	i.name = name
 
 	return i
 }
 
-// Algorithm sets the kind of index, such as gin for a PostgreSQL jsonb
-// column, or hash on MySQL.
+// Algorithm sets the index type, such as "gin" for a PostgreSQL jsonb column or
+// "hash" on MySQL.
 func (i *Index) Algorithm(algorithm string) *Index {
 	i.algorithm = algorithm
 
 	return i
 }
 
-// Language sets a full-text index's text search configuration on
-// PostgreSQL, english unless you set one. Search with the same
-// [FullText.Language], so searches use the index.
+// Language sets PostgreSQL's text search configuration for a full-text index,
+// defaulting to "english". Match [FullText.Language] when querying so
+// PostgreSQL uses the index.
 func (i *Index) Language(language string) *Index {
 	i.language = language
 
 	return i
 }
 
-// Online builds the index without blocking writes on PostgreSQL, which
-// builds it concurrently. That can't happen in a transaction, so use it in a
-// [Migration] with NoTransaction. Other databases ignore it.
+// Online builds the index concurrently on PostgreSQL without blocking writes.
+// Because PostgreSQL cannot build concurrent indexes inside a transaction, set
+// [Migration.NoTransaction] to true on the enclosing migration. Other dialects
+// ignore Online.
 func (i *Index) Online() *Index {
 	i.online = true
 
 	return i
 }
 
-// Lock sets the strongest lock that MySQL and MariaDB may take on the table
-// while they build the index, as [Column.Lock] does:
+// Lock sets the strongest [TableLock] that MySQL and MariaDB may acquire while
+// building the index, matching [Column.Lock]:
 //
 //	table.Index("coupon").Lock(db.LockNone)
 func (i *Index) Lock(lock TableLock) *Index {
@@ -1087,9 +1101,9 @@ func (i *Index) Lock(lock TableLock) *Index {
 	return i
 }
 
-// A ForeignKey is a foreign key that a [Blueprint] adds. Its methods choose
-// what happens to a row when the row it references is deleted or its key
-// changes.
+// ForeignKey represents a foreign key constraint added on a [Blueprint]. Its
+// methods configure the target table and referential actions on delete or
+// update.
 type ForeignKey struct {
 	columns    []string
 	on         string
@@ -1174,10 +1188,9 @@ func (f *ForeignKey) setOnUpdate(action string) *ForeignKey {
 	return f
 }
 
-// TableName returns the table that a name implies: the name in snake case,
-// with its last word plural, so BlogPost and blog_post are blog_posts. A
-// model's table and the table that [Column.Constrained] references are
-// named this way.
+// TableName converts a singular model or identifier name into its snake-case
+// plural table name, turning "BlogPost" and "blog_post" into "blog_posts".
+// Models and [Column.Constrained] use TableName to derive default table names.
 func TableName(name string) string {
 	return str.Plural(str.Snake(name))
 }

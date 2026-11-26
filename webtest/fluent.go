@@ -7,9 +7,9 @@ import (
 	"strings"
 )
 
-// A JSON is a JSON value under test, which [Response.AssertJSONMatches]
-// and [Response.AssertInertiaMatches] pass to a function. Each assertion
-// reports a failure on the test and returns the JSON, so assertions chain:
+// JSON provides fluent assertions over a decoded JSON value passed to
+// [Response.AssertJSONMatches] or [Response.AssertInertiaMatches]. Every
+// assertion reports failures on the test and returns j for chaining:
 //
 //	client.GetJSON("/api/users").AssertJSONMatches(func(j *webtest.JSON) {
 //		j.Count("data", 2).
@@ -18,13 +18,13 @@ import (
 //			Scope("meta", func(meta *webtest.JSON) { meta.Equals("total", 2) })
 //	})
 //
-// Paths are dot paths, such as data.0.name, where a list's items count from
-// 0. Inside [JSON.Scope], [JSON.First], and [JSON.Each], paths start at the
-// scoped value, and the path "" is the value itself.
+// Paths use dot notation such as "data.0.name", with array indexes starting at
+// 0. Inside [JSON.Scope], [JSON.First], and [JSON.Each], paths are relative to
+// the scoped value, and "" refers to that value itself.
 //
-// Each function must check every key of the object or list it was given,
-// or call [JSON.Etc] to allow the others. An assertion checks the key its
-// path starts with.
+// Each callback must inspect every key of its object or list, or call
+// [JSON.Etc] to allow unchecked keys. Any assertion marks the top-level key
+// of its path as checked.
 type JSON struct {
 	res *Response
 	// value is the whole JSON, and name says what it is in a failure.
@@ -37,7 +37,8 @@ type JSON struct {
 	etc  bool
 }
 
-// Has checks that the path has a value, which may be null.
+// Has fails the test unless path exists (including when its value is null),
+// and returns j for chaining.
 func (j *JSON) Has(path string) *JSON {
 	j.res.t.Helper()
 
@@ -46,7 +47,8 @@ func (j *JSON) Has(path string) *JSON {
 	return j
 }
 
-// HasAny checks that at least one of the paths has a value.
+// HasAny fails the test unless at least one of paths exists, and returns j for
+// chaining.
 func (j *JSON) HasAny(paths ...string) *JSON {
 	j.res.t.Helper()
 
@@ -67,7 +69,8 @@ func (j *JSON) HasAny(paths ...string) *JSON {
 	return j
 }
 
-// Missing checks that the path has no value. A null is a value.
+// Missing fails the test if path exists (a JSON null counts as present), and
+// returns j for chaining.
 func (j *JSON) Missing(path string) *JSON {
 	j.res.t.Helper()
 
@@ -78,9 +81,9 @@ func (j *JSON) Missing(path string) *JSON {
 	return j
 }
 
-// Equals checks that the value at the path equals want, which may be any
-// value that encodes to JSON. Objects match in any key order, and lists in
-// the same order.
+// Equals fails the test unless the value at path equals want after normalizing
+// want through JSON encoding, and returns j for chaining. Object key order is
+// ignored, while array element order must match.
 func (j *JSON) Equals(path string, want any) *JSON {
 	j.res.t.Helper()
 
@@ -96,8 +99,9 @@ func (j *JSON) Equals(path string, want any) *JSON {
 	return j
 }
 
-// Where checks that the value at the path decodes into a T that passes
-// check. To check only the type, return true:
+// Where fails the test unless the value at path decodes into type T and
+// satisfies check, and returns j for chaining. Return true from check to
+// assert only the value's type:
 //
 //	j.Where("age", func(age int) bool { return age >= 18 })
 //	j.Where("nickname", func(*string) bool { return true })
@@ -115,8 +119,9 @@ func (j *JSON) Where[T any](path string, check func(T) bool) *JSON {
 	return j
 }
 
-// Contains checks that the list or object at the path has an item equal to
-// item, which may be any value that encodes to JSON.
+// Contains fails the test unless the array or object at path contains an
+// element or value equal to item (normalized through JSON encoding), and
+// returns j for chaining.
 func (j *JSON) Contains(path string, item any) *JSON {
 	j.res.t.Helper()
 
@@ -144,15 +149,16 @@ func (j *JSON) Contains(path string, item any) *JSON {
 	return j
 }
 
-// Count checks that the list or object at the path has n items.
+// Count fails the test unless the array or object at path has exactly n items,
+// and returns j for chaining.
 func (j *JSON) Count(path string, n int) *JSON {
 	j.res.t.Helper()
 
 	return j.count(path, n, n, fmt.Sprint(n))
 }
 
-// CountBetween checks that the list or object at the path has between least
-// and most items, inclusive.
+// CountBetween fails the test unless the array or object at path has between
+// least and most items inclusive, and returns j for chaining.
 func (j *JSON) CountBetween(path string, least, most int) *JSON {
 	j.res.t.Helper()
 
@@ -169,9 +175,9 @@ func (j *JSON) count(path string, least, most int, want string) *JSON {
 	return j
 }
 
-// Scope checks the list or object at the path with assert, whose paths
-// start there. assert must check every key of the value, or call
-// [JSON.Etc].
+// Scope runs assert against the array or object at path with relative paths,
+// and returns j for chaining. The callback must check every key of the scoped
+// value or call [JSON.Etc].
 func (j *JSON) Scope(path string, assert func(j *JSON)) *JSON {
 	j.res.t.Helper()
 
@@ -182,9 +188,9 @@ func (j *JSON) Scope(path string, assert func(j *JSON)) *JSON {
 	return j
 }
 
-// First checks the first item of the list or object at the path with
-// assert, as [JSON.Scope] does. An object's first item is the one whose key
-// sorts first.
+// First runs assert against the first item of the array or object at path (the
+// lowest-sorting key for an object), failing if it is empty, and returns j for
+// chaining. The callback must check every key of that item or call [JSON.Etc].
 func (j *JSON) First(path string, assert func(j *JSON)) *JSON {
 	j.res.t.Helper()
 
@@ -200,8 +206,9 @@ func (j *JSON) First(path string, assert func(j *JSON)) *JSON {
 	return j
 }
 
-// Each checks every item of the list or object at the path with assert, as
-// [JSON.Scope] does. It fails when there are no items.
+// Each runs assert against every item of the array or object at path, failing
+// if it is empty, and returns j for chaining. The callback must check every
+// key of each item or call [JSON.Etc].
 func (j *JSON) Each(path string, assert func(j *JSON)) *JSON {
 	j.res.t.Helper()
 
@@ -216,7 +223,8 @@ func (j *JSON) Each(path string, assert func(j *JSON)) *JSON {
 	return j
 }
 
-// Etc allows the keys of this value that the assertions don't check.
+// Etc permits unchecked keys on the current JSON value and returns j for
+// chaining.
 func (j *JSON) Etc() *JSON {
 	j.etc = true
 

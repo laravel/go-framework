@@ -6,10 +6,9 @@ import (
 	"strings"
 )
 
-// A SchemaBuilder creates, changes, and drops tables, writing each
-// database's SQL from one description. [DB.Schema] returns a connection's,
-// and package schema runs its methods on the connection of a context,
-// which in a migration is the migration's transaction:
+// SchemaBuilder creates, alters, drops, and inspects tables across all
+// supported dialects from a single Go API. Obtain one from [DB.Schema], or use
+// package schema to run operations directly on a context's connection:
 //
 //	err := conn.Schema().Create(ctx, "flights", func(table *db.Blueprint) {
 //		table.ID()
@@ -18,22 +17,21 @@ import (
 //		table.Timestamps()
 //	})
 //
-// The function passed to [SchemaBuilder.Create] and [SchemaBuilder.Alter] only describes
-// the change. A mistake in the description, such as a foreign key without a
-// table, returns an error before any SQL runs.
+// The callback passed to [SchemaBuilder.Create] and [SchemaBuilder.Alter]
+// records the blueprint before executing any SQL, so validation mistakes such
+// as a foreign key without a target table fail before the database is touched.
 type SchemaBuilder struct {
 	db *DB
 }
 
-// Schema returns the schema builder for the database, or for the
-// transaction d is, for code that holds a connection. Package schema runs
-// the builder's methods on the connection of a context.
+// Schema returns a [SchemaBuilder] bound to d, or to the transaction d
+// represents. For context-based migrations, use package schema instead.
 func (d *DB) Schema() *SchemaBuilder {
 	return &SchemaBuilder{db: d}
 }
 
-// Create creates a table with the columns, indexes, and foreign keys that
-// define adds to its blueprint.
+// Create creates a new table using the columns, indexes, and foreign keys added
+// to the [Blueprint] inside define.
 func (s *SchemaBuilder) Create(ctx context.Context, table string, define func(table *Blueprint)) error {
 	b, err := s.blueprint(table, true, define)
 	if err != nil {
@@ -48,9 +46,10 @@ func (s *SchemaBuilder) Create(ctx context.Context, table string, define func(ta
 	return s.run(ctx, statements)
 }
 
-// Alter changes a table. Columns that define adds to the blueprint are added
-// to the table, unless they end with [Column.Change], and the blueprint's
-// drop and rename methods change what the table has:
+// Alter modifies an existing table using the changes recorded in define.
+// Columns defined on the [Blueprint] are added unless marked with
+// [Column.Change], and drop or rename methods modify existing columns, indexes,
+// and constraints:
 //
 //	err := conn.Schema().Alter(ctx, "users", func(table *db.Blueprint) {
 //		table.Integer("votes").Default(0)
@@ -58,14 +57,13 @@ func (s *SchemaBuilder) Create(ctx context.Context, table string, define func(ta
 //		table.DropColumn("legacy_flags")
 //	})
 //
-// SQLite adds a nullable column, renames a column, and adds or drops an index
-// in place. For any other change, such as changing or dropping a column or
-// adding a foreign key, Alter rebuilds the table with its rows, indexes, and
-// triggers. A rebuild needs SQLite's foreign key checks off, or it would
-// delete or orphan the rows of tables that refer to it. Migrations turn them
-// off and check every reference before they commit, and Alter turns them off
-// itself on the pool. In a transaction with the checks on, Alter refuses to
-// rebuild a table that another table refers to.
+// On SQLite, adding a nullable column, renaming a column, and adding or
+// dropping an index run in place. Any other change rebuilds the table along
+// with its rows, indexes, and triggers. Rebuilding requires foreign key checks
+// to be off so referencing rows are not deleted or orphaned; migrations handle
+// this automatically, and Alter handles it when run on a connection pool.
+// Inside an open transaction with foreign key checks enabled, Alter returns an
+// error if another table references the rebuilt table.
 func (s *SchemaBuilder) Alter(ctx context.Context, table string, define func(table *Blueprint)) error {
 	b, err := s.blueprint(table, false, define)
 	if err != nil {
@@ -110,8 +108,9 @@ func (s *SchemaBuilder) run(ctx context.Context, statements []string) error {
 	return nil
 }
 
-// Rename gives a table a new name. Its indexes and foreign keys keep the
-// names they had, such as posts_user_id_foreign.
+// Rename renames an existing table from its current name to to. Existing
+// indexes and foreign keys keep their original names, such as
+// posts_user_id_foreign.
 func (s *SchemaBuilder) Rename(ctx context.Context, from, to string) error {
 	statement := "alter table " + s.db.quote(from) + " rename to " + s.db.quote(to)
 	if s.db.dialect == MySQL || s.db.dialect == MariaDB {
@@ -121,17 +120,19 @@ func (s *SchemaBuilder) Rename(ctx context.Context, from, to string) error {
 	return s.run(ctx, []string{statement})
 }
 
-// Drop drops a table and its rows. It fails when the table doesn't exist.
+// Drop removes a table and all of its rows. It returns an error if the table
+// does not exist.
 func (s *SchemaBuilder) Drop(ctx context.Context, table string) error {
 	return s.run(ctx, []string{"drop table " + s.db.quote(table)})
 }
 
-// DropIfExists drops a table and its rows, if the table exists.
+// DropIfExists removes a table and all of its rows if the table exists, and
+// does nothing otherwise.
 func (s *SchemaBuilder) DropIfExists(ctx context.Context, table string) error {
 	return s.run(ctx, []string{"drop table if exists " + s.db.quote(table)})
 }
 
-// HasTable reports whether the table exists.
+// HasTable reports whether the named table exists in the database.
 func (s *SchemaBuilder) HasTable(ctx context.Context, table string) (bool, error) {
 	query := map[Dialect]string{
 		Postgres: "select count(*) from information_schema.tables where table_schema = current_schema() and table_name = ? and table_type = 'BASE TABLE'",
@@ -142,7 +143,7 @@ func (s *SchemaBuilder) HasTable(ctx context.Context, table string) (bool, error
 	return s.exists(ctx, query, table)
 }
 
-// HasColumn reports whether the table has the column.
+// HasColumn reports whether the named table has the given column.
 func (s *SchemaBuilder) HasColumn(ctx context.Context, table, column string) (bool, error) {
 	query := map[Dialect]string{
 		Postgres: "select count(*) from information_schema.columns where table_schema = current_schema() and table_name = ? and column_name = ?",
@@ -153,8 +154,8 @@ func (s *SchemaBuilder) HasColumn(ctx context.Context, table, column string) (bo
 	return s.exists(ctx, query, table, column)
 }
 
-// HasColumns reports whether the table has every one of the columns,
-// ignoring case.
+// HasColumns reports whether the named table has every listed column, matching
+// column names case-insensitively.
 func (s *SchemaBuilder) HasColumns(ctx context.Context, table string, columns ...string) (bool, error) {
 	existing, err := s.Columns(ctx, table)
 	if err != nil {
@@ -166,7 +167,8 @@ func (s *SchemaBuilder) HasColumns(ctx context.Context, table string, columns ..
 	}), nil
 }
 
-// HasView reports whether the database has the view, ignoring case.
+// HasView reports whether the database has a view with the given name, matching
+// case-insensitively.
 func (s *SchemaBuilder) HasView(ctx context.Context, view string) (bool, error) {
 	views, err := s.Views(ctx)
 	if err != nil {
@@ -176,10 +178,11 @@ func (s *SchemaBuilder) HasView(ctx context.Context, view string) (bool, error) 
 	return slices.ContainsFunc(views, func(v ViewInfo) bool { return strings.EqualFold(v.Name, view) }), nil
 }
 
-// EnsureVectorExtension installs the pgvector extension on PostgreSQL if
-// the database doesn't have it, so the schema can hold [Blueprint.Vector]
-// columns. MariaDB has vectors built in, so there it does nothing.
-// Installing an extension needs a role that may create it.
+// EnsureVectorExtension installs the pgvector extension on PostgreSQL if it is
+// not already present so migrations can create [Blueprint.Vector] columns.
+// MariaDB includes vector support natively, so EnsureVectorExtension is a no-op
+// there. It returns an error on other dialects or if the PostgreSQL role lacks
+// permission to create extensions.
 func (s *SchemaBuilder) EnsureVectorExtension(ctx context.Context) error {
 	switch s.db.dialect {
 	case Postgres:
@@ -210,10 +213,10 @@ func (s *SchemaBuilder) exists(ctx context.Context, query string, args ...any) (
 	return count > 0, nil
 }
 
-// WithoutForeignKeyConstraints runs fn in a transaction with foreign key
-// checks off, so a seeder or a command may truncate or fill tables in any
-// order. The checks come back on when the transaction ends, even when fn
-// fails:
+// WithoutForeignKeyConstraints runs fn inside a transaction with foreign key
+// checks disabled so seeders or commands can truncate or populate tables in any
+// order. Checks are restored when the transaction finishes, even if fn returns
+// an error:
 //
 //	err := db.From(ctx).Schema().WithoutForeignKeyConstraints(ctx, func(ctx context.Context) error {
 //		if _, err := db.Table("posts").Delete(ctx); err != nil {
@@ -223,14 +226,13 @@ func (s *SchemaBuilder) exists(ctx context.Context, query string, args ...any) (
 //		return err
 //	})
 //
-// Leave every reference valid by the time fn returns on PostgreSQL and
-// SQLite. SQLite checks every reference before the commit. PostgreSQL can't
-// turn checks off, so it delays the checks of foreign keys made
-// [ForeignKey.Deferrable] until fn returns, and checks the others at once.
-// On SQLite, the checks stay on inside a transaction already under way,
-// since a transaction can't change them.
+// Leave all foreign key references valid before fn returns on PostgreSQL and
+// SQLite. SQLite verifies all references before committing, and PostgreSQL
+// defers only constraints created with [ForeignKey.Deferrable] until fn
+// returns while checking non-deferrable constraints immediately. On SQLite,
+// foreign key checks cannot be toggled inside an already-open transaction.
 //
-// fn's ctx is in the transaction, as [Transaction] gives it.
+// The context passed to fn is bound to the transaction, as in [Transaction].
 func (s *SchemaBuilder) WithoutForeignKeyConstraints(ctx context.Context, fn func(ctx context.Context) error) error {
 	return s.withoutForeignKeys(ctx, func(tx *DB) error { return fn(tx.Context(ctx)) })
 }
@@ -265,9 +267,9 @@ func (s *SchemaBuilder) withoutForeignKeys(ctx context.Context, fn func(tx *DB) 
 	})
 }
 
-// DropAllTables drops every table and view in the database, with their
-// rows, whichever application created them. On PostgreSQL it drops those in
-// the current schema.
+// DropAllTables drops every table and view in the database along with their
+// rows, regardless of what created them. On PostgreSQL, it drops objects in the
+// current schema.
 func (s *SchemaBuilder) DropAllTables(ctx context.Context) error {
 	switch s.dialect() {
 	case Postgres:

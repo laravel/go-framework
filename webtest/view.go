@@ -8,8 +8,8 @@ import (
 	"github.com/google/go-cmp/cmp"
 )
 
-// AssertViewIs checks that the response rendered the view named name, such
-// as posts.show.
+// AssertViewIs fails the test unless the response rendered the view named name
+// (such as "posts.show"), and returns res for chaining.
 func (res *Response) AssertViewIs(name string) *Response {
 	res.t.Helper()
 
@@ -20,10 +20,10 @@ func (res *Response) AssertViewIs(name string) *Response {
 	return res
 }
 
-// AssertViewHas checks the value at a dot path in the data the handler gave
-// the view, read as the view reads it: a map's key, a struct's field, or a
-// list's index, as in Post.Title or posts.0.Title. want may be any value
-// that encodes to the same JSON:
+// AssertViewHas fails the test unless the view data at dot path (resolving map
+// keys, exported struct fields, and slice indexes such as "Post.Title" or
+// "posts.0.Title") equals want after normalizing both through JSON encoding,
+// and returns res for chaining:
 //
 //	client.Get("/posts/1").AssertViewIs("posts.show").AssertViewHas("Title", "Hello")
 func (res *Response) AssertViewHas(path string, want any) *Response {
@@ -40,9 +40,9 @@ func (res *Response) AssertViewHas(path string, want any) *Response {
 	return res
 }
 
-// AssertViewWhere checks that the value at a dot path in the view's data, as
-// [Response.AssertViewHas] reads it, is a T that passes check. The path ""
-// is the whole of the data:
+// AssertViewWhere fails the test unless the view data at dot path (resolved as
+// in [Response.AssertViewHas]) has concrete type T and satisfies check, and
+// returns res for chaining. Pass "" to inspect the root view data value:
 //
 //	res.AssertViewWhere("Posts", func(posts []models.Post) bool { return len(posts) == 3 })
 func (res *Response) AssertViewWhere[T any](path string, check func(T) bool) *Response {
@@ -63,8 +63,9 @@ func (res *Response) AssertViewWhere[T any](path string, check func(T) bool) *Re
 	return res
 }
 
-// AssertViewPresent checks that the view's data has a value at a dot path,
-// as [Response.AssertViewHas] reads it, whatever the value is.
+// AssertViewPresent fails the test unless the view data contains a value at
+// dot path (resolved as in [Response.AssertViewHas]), and returns res for
+// chaining.
 func (res *Response) AssertViewPresent(path string) *Response {
 	res.t.Helper()
 
@@ -73,8 +74,9 @@ func (res *Response) AssertViewPresent(path string) *Response {
 	return res
 }
 
-// AssertViewMissing checks that the view's data has nothing at a dot path,
-// as [Response.AssertViewHas] reads it.
+// AssertViewMissing fails the test if the view data contains a value at dot
+// path (resolved as in [Response.AssertViewHas]), and returns res for
+// chaining.
 func (res *Response) AssertViewMissing(path string) *Response {
 	res.t.Helper()
 

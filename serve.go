@@ -18,9 +18,9 @@ import (
 	"go.laravel.com/web"
 )
 
-// Serve answers requests at addr, such as ":8080", as the serve command
-// does, for a main of your own that runs the application alongside other
-// work:
+// Serve starts an HTTP server on addr (such as ":8080") and runs the
+// application's [Tick] tasks. Use this in a custom main function when you run
+// the application alongside other services:
 //
 //	app, err := laravel.New(options)
 //	if err != nil {
@@ -32,10 +32,12 @@ import (
 //		log.Fatal(err)
 //	}
 //
-// It stops when ctx is done or the process is told to stop, and lets the
-// requests in progress finish first, as the serve command does. Unlike
-// [App.Run], it doesn't set the default logger or put the .env file's
-// variables in the process's environment.
+// Serve stops accepting connections when ctx is canceled or the process
+// receives SIGINT or SIGTERM, then waits up to SERVER_SHUTDOWN_TIMEOUT for
+// in-flight requests, background work, and shutdown ticks to finish. It
+// returns an error before listening if APP_KEY is set to an invalid value or
+// if binding addr fails. Unlike [App.Run], Serve does not set the default
+// logger or export .env variables into the process environment.
 func (a *App) Serve(ctx context.Context, addr string) error {
 	return a.serve(ctx, addr, console.New(nil, os.Stdout, os.Stderr))
 }

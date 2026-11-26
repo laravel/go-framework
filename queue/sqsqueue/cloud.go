@@ -20,20 +20,21 @@ import (
 	"go.laravel.com/queue"
 )
 
-// CloudDriver keeps jobs in Laravel Cloud's managed queues, which are SQS
-// queues. A worker for a single queue takes its jobs from Laravel Cloud's
-// agent when the agent is on, and from SQS otherwise. The driver reports
-// each job's progress to Laravel Cloud's event socket, and the jobs that
-// fail for good go to Laravel Cloud's dashboard rather than the
-// application's failed jobs.
+// CloudDriver is a [queue.Driver], [queue.BulkPusher], and [queue.Sizer] for
+// Laravel Cloud managed queues backed by SQS. Single-queue workers pull jobs
+// through the Laravel Cloud runtime agent when configured, and multi-queue
+// workers poll SQS directly. CloudDriver emits job lifecycle events to Laravel
+// Cloud's event socket and sends permanently failed jobs to the Laravel Cloud
+// dashboard instead of the application's failed jobs table.
 type CloudDriver struct {
 	sqs    *Driver
 	agent  *agent
 	events *events
 }
 
-// NewCloud returns a driver for the managed queues behind sqs, which
-// reports to the agent and event socket in cloud.
+// NewCloud returns a [*CloudDriver] for Laravel Cloud managed queues using the
+// SQS settings in sqs, the agent and event socket addresses in cloud, and
+// options.
 func NewCloud(sqs config.SQS, cloud config.Cloud, options Options) *CloudDriver {
 	d := &CloudDriver{sqs: New(sqs, options), events: newEvents(cloud.Events, options)}
 	if cloud.Agent != "" {
@@ -43,6 +44,8 @@ func NewCloud(sqs config.SQS, cloud config.Cloud, options Options) *CloudDriver 
 	return d
 }
 
+// Push sends payload to queue in SQS and emits a queued event to Laravel
+// Cloud.
 func (d *CloudDriver) Push(ctx context.Context, queue string, payload []byte, delay time.Duration) error {
 	if err := d.sqs.Push(ctx, queue, payload, delay); err != nil {
 		return err
@@ -52,6 +55,8 @@ func (d *CloudDriver) Push(ctx context.Context, queue string, payload []byte, de
 	return nil
 }
 
+// PushBulk sends payloads to queue in SQS and emits a queued event for each
+// payload to Laravel Cloud.
 func (d *CloudDriver) PushBulk(ctx context.Context, queue string, payloads [][]byte) error {
 	if err := d.sqs.PushBulk(ctx, queue, payloads); err != nil {
 		return err
@@ -63,16 +68,20 @@ func (d *CloudDriver) PushBulk(ctx context.Context, queue string, payloads [][]b
 	return nil
 }
 
+// Sizes returns approximate message counts for queue from SQS.
 func (d *CloudDriver) Sizes(ctx context.Context, queue string) (queue.Sizes, error) {
 	return d.sqs.Sizes(ctx, queue)
 }
 
+// Clear purges all messages from queue in SQS and returns the approximate
+// number of removed jobs.
 func (d *CloudDriver) Clear(ctx context.Context, queue string) (int64, error) {
 	return d.sqs.Clear(ctx, queue)
 }
 
-// Reserve takes the next job from the agent, which serves one queue, or
-// from SQS for a worker of several queues.
+// Reserve claims the next available job from the Laravel Cloud agent when a
+// single queue is polled and the agent is configured, or directly from SQS
+// when polling multiple queues. It emits a started event on success.
 func (d *CloudDriver) Reserve(ctx context.Context, queues []string) (queue.Reserved, error) {
 	j := &cloudJob{driver: d, started: time.Now(), startedAt: timestamp()}
 	if d.agent != nil && len(queues) == 1 {

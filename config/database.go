@@ -6,41 +6,41 @@ import (
 	"time"
 )
 
-// Database holds the database connection's settings.
+// Database holds the application's database connection settings.
 type Database struct {
-	// URL names the database, from DATABASE_URL, such as
-	// postgres://postgres@127.0.0.1/laravel. Its scheme picks the driver.
-	// Empty means the application has no database.
+	// URL is the primary database connection string, read from DATABASE_URL,
+	// such as postgres://postgres@127.0.0.1/laravel. Its scheme selects the
+	// driver. When empty, the application runs without a default database.
 	URL string
-	// MaxConnections is the most connections the pool opens at once, from
-	// DB_MAX_CONNECTIONS.
+	// MaxConnections limits how many open connections the pool maintains, read
+	// from DB_MAX_CONNECTIONS.
 	MaxConnections int
-	// ReadHosts are read replicas of the database, from DB_READ_HOSTS, such
-	// as replica-1:5432,replica-2:5432. Selects outside a transaction go to
-	// one of them, and every other statement goes to URL's host. Each
-	// replica connects with URL's credentials, database, and options. Empty
-	// sends every query to URL.
+	// ReadHosts lists read replica hosts, read from DB_READ_HOSTS, such as
+	// replica-1:5432,replica-2:5432. Laravel routes SELECT statements outside a
+	// transaction to a replica and sends all other statements to the host in
+	// URL, reusing URL's credentials, database name, and options for each
+	// replica. When empty, every query uses URL.
 	ReadHosts []string
-	// Sticky sends a request's or command's reads to URL's host once it has
-	// written, from DB_STICKY, so it reads its own writes while the
-	// replicas catch up.
+	// Sticky routes a request's or command's subsequent reads to the primary
+	// host in URL once it has executed a write, read from DB_STICKY, so code
+	// reads its own writes while replicas catch up.
 	Sticky bool
-	// TimePrecision is how finely the database keeps times, from
-	// DB_TIME_PRECISION's fractional digits of seconds, from 0 to 6, such
-	// as 0 for time.Second. Queries truncate the times they write to it,
-	// and the schema builder's time columns keep as many digits. Zero means
-	// time.Microsecond.
+	// TimePrecision controls how finely the database stores timestamps, read
+	// from DB_TIME_PRECISION as fractional digits of a second from 0 to 6 (for
+	// example, 0 for [time.Second]). Queries truncate written times to this
+	// precision, and schema builder time columns keep the same number of
+	// digits. Zero defaults to [time.Microsecond].
 	TimePrecision time.Duration
-	// MaxLifetime is how long a connection stays open before the pool
-	// replaces it. Zero keeps connections open while they're in use.
+	// MaxLifetime sets how long a pooled connection stays open before the pool
+	// replaces it. Zero keeps connections open indefinitely.
 	MaxLifetime time.Duration
-	// Default names the connection in Connections that is the default
-	// database, from DB_CONNECTION, in place of URL and the settings
-	// beside it. Empty means URL's database.
+	// Default names the entry in [Database.Connections] to use as the default
+	// database instead of URL and the top-level fields, read from
+	// DB_CONNECTION. When empty, Laravel uses URL.
 	Default string
-	// Connections are the application's other databases, by name, which
-	// db.Connection(ctx, name) runs queries on. FromEnv leaves it empty, so
-	// the application fills it from the variables it chooses:
+	// Connections holds additional named database connections that
+	// db.Connection(ctx, name) resolves. [FromEnv] leaves this map empty so
+	// your application can populate it from its own environment variables:
 	//
 	//	cfg.Database.Connections = map[string]config.Connection{
 	//		"reporting": {URL: env.String("REPORTING_DATABASE_URL", "")},
@@ -48,20 +48,27 @@ type Database struct {
 	Connections map[string]Connection
 }
 
-// Connection holds the settings of a named database connection.
+// Connection holds the settings for a named database connection in
+// [Database.Connections].
 type Connection struct {
-	// URL names the database, as [Database.URL] does. Empty makes every
-	// query on the connection fail with an error that says so.
+	// URL is the connection string, following the same format as
+	// [Database.URL]. When empty, every query on this connection returns an
+	// error.
 	URL string
-	// MaxConnections is the most connections the pool opens at once. Zero
-	// means 10.
+	// MaxConnections limits how many open connections the pool maintains. Zero
+	// defaults to 10.
 	MaxConnections int
-	// ReadHosts, Sticky, TimePrecision, and MaxLifetime are as they are
-	// for [Database].
-	ReadHosts     []string
-	Sticky        bool
+	// ReadHosts lists read replica hosts, matching [Database.ReadHosts].
+	ReadHosts []string
+	// Sticky routes reads to the primary host after a write, matching
+	// [Database.Sticky].
+	Sticky bool
+	// TimePrecision sets timestamp truncation precision, matching
+	// [Database.TimePrecision].
 	TimePrecision time.Duration
-	MaxLifetime   time.Duration
+	// MaxLifetime sets how long a pooled connection stays open, matching
+	// [Database.MaxLifetime].
+	MaxLifetime time.Duration
 }
 
 func databaseFromEnv(env *Env) Database {

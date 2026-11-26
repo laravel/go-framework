@@ -8,48 +8,44 @@ import (
 	"go.laravel.com/db"
 )
 
-// Request is what FromRoute reads from a request: its context, which
-// carries the application, and its route parameters. A *web.Request is one.
+// Request is the subset of an HTTP request needed by [FromRoute] and
+// [FromRouteBy]: a context carrying the application scope and a PathValue
+// lookup for route parameters. *web.Request implements Request.
 type Request interface {
 	context.Context
 	PathValue(name string) string
 }
 
-// FromRoute returns the model of type T that the route parameter named
-// param refers to, by the model's route key:
+// FromRoute resolves the model of type T identified by the route parameter
+// param using the route's binding field or the model's route key:
 //
 //	post, err := model.FromRoute[models.Post](r, "post")
 //	if err != nil {
-//		return web.Fail(err) // a 404 when no post has the key
+//		return web.Fail(err)
 //	}
 //
-// The route key is the ID, unless the model has a RouteKeyName method that
-// names another column, such as slug. The parameter is parsed to the type
-// of the key's field, and one that doesn't parse, such as hello for an
-// int64 ID, finds nothing, so it responds with a 404 too.
+// The route key defaults to ID unless T defines a RouteKeyName() string
+// method. The parameter string is parsed into the key field's type; if parsing
+// fails or no row matches, FromRoute returns [*db.NotFoundError], which maps
+// to HTTP 404.
 func FromRoute[T any](r Request, param string) (T, error) {
 	return Query[T]().FromRoute(r, param)
 }
 
-// FromRouteBy returns the model of type T whose column holds the route
-// parameter named param, for a route that finds the model by another
-// column than its route key, such as a public page that finds posts by
-// slug:
+// FromRouteBy resolves the model of type T whose column matches the route
+// parameter param, parsing the parameter into that column's field type:
 //
 //	post, err := model.FromRouteBy[models.Post](r, "post", "slug")
 //
-// It parses the parameter as [FromRoute] does, to the type of the column's
-// field.
+// If parsing fails or no row matches, FromRouteBy returns [*db.NotFoundError].
 func FromRouteBy[T any](r Request, param, column string) (T, error) {
 	return Query[T]().FromRouteBy(r, param, column)
 }
 
-// FromRoute returns the matching model that the route parameter named
-// param refers to, by the field the route named (such as {post:slug}) or the
-// model's route key, as [FromRoute] does. The builder's clauses apply, so a
-// route may find only published posts, and a nested route may find only the
-// parent's own child through a relationship, which responds with a 404 for
-// another user's post:
+// FromRoute resolves the model matching both the builder's clauses and the
+// route parameter param, using the route's explicit binding column (such as
+// {post:slug}) or the model's route key. Scoping through a query or
+// relationship ensures a nested route returns 404 for another parent's child:
 //
 //	post, err := model.Related[models.Post](&user, "posts").FromRoute(r, "post")
 func (b *Builder[T]) FromRoute(r Request, param string) (T, error) {
@@ -62,19 +58,18 @@ func (b *Builder[T]) FromRoute(r Request, param string) (T, error) {
 	return b.findBy(r, b.schema.routeKey(), r.PathValue(param))
 }
 
-// FromRouteBy returns the matching model whose column holds the route
-// parameter named param, as [FromRouteBy] does, with the builder's
-// clauses.
+// FromRouteBy resolves the model matching both the builder's clauses and the
+// route parameter param on column, returning [*db.NotFoundError] if parsing
+// fails or no row matches.
 func (b *Builder[T]) FromRouteBy(r Request, param, column string) (T, error) {
 	return b.findBy(r, b.schema.field(column), r.PathValue(param))
 }
 
-// RouteKey returns what a URL holds for value as a route parameter: the
-// model's column, when column isn't empty, or else its route key, which is
-// its ID unless it has a RouteKeyName method, as [FromRoute] reads it. A
-// value that isn't a model, or a pointer to one, is returned as it is. A
-// related model with its join row, such as a UserRole, links to the model
-// it embeds. It fails when the model has no column by that name.
+// RouteKey returns the route parameter value for value: the specified column
+// when column is non-empty, or the model's route key (ID unless RouteKeyName
+// overrides it). Non-model values are returned unchanged, and join-row wrapper
+// structs resolve through their embedded model. RouteKey returns an error if
+// column does not exist on the model.
 func RouteKey(value any, column string) (any, error) {
 	v := reflect.Indirect(reflect.ValueOf(value))
 	if v.Kind() != reflect.Struct {

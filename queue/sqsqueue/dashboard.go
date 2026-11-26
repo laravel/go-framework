@@ -16,15 +16,15 @@ import (
 	"go.laravel.com/queue"
 )
 
-// IsCloudURL reports whether id, an argument of queue:retry, is a URL of
-// Laravel Cloud's dashboard for failed jobs it kept.
+// IsCloudURL reports whether id, passed to queue:retry, is a Laravel Cloud
+// dashboard URL for stored failed jobs.
 func IsCloudURL(id string) bool {
 	return strings.HasPrefix(id, "https://")
 }
 
-// CloudFailedJobs fetches the failed jobs that Laravel Cloud's dashboard
-// kept, from url and the pages after it. The dashboard encrypts them with
-// the application's key.
+// CloudFailedJobs fetches and decrypts all paginated failed jobs from url on
+// the Laravel Cloud dashboard using encrypter. If client is nil, a default
+// HTTP client with a 10-second timeout is used.
 func CloudFailedJobs(ctx context.Context, url string, encrypter *crypt.Encrypter, client *http.Client) ([]queue.FailedJob, error) {
 	if client == nil {
 		client = &http.Client{Timeout: 10 * time.Second}
@@ -129,8 +129,8 @@ func get(ctx context.Context, client *http.Client, url, cipher string) (version,
 	return res.Header.Get("Cloud-Payload-Version"), string(read), res.StatusCode, err
 }
 
-// Retried tells Laravel Cloud's event socket that a failed job it kept was
-// put back on its queue.
+// Retried notifies Laravel Cloud's event socket that a failed job stored in
+// the dashboard has been re-dispatched onto its queue.
 func Retried(ctx context.Context, cloud config.Cloud, logger *slog.Logger, job queue.FailedJob) {
 	e := newEvents(cloud.Events, Options{Logger: logger})
 	e.emit(ctx, map[string]any{"_cloud_event": "failed_job", "id": string(job.ID), "queue": job.Queue, "retried_at": timestamp()})

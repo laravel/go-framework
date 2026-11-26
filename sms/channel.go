@@ -12,36 +12,36 @@ import (
 	"go.laravel.com/queue"
 )
 
-// A Notifiable receives text message notifications at a phone number in
-// E.164 form. An empty number skips the channel for that notifiable.
+// Notifiable receives SMS notifications at a phone number in E.164 form.
+// Returning an empty string skips the SMS channel for that recipient.
 type Notifiable interface {
 	SMSNumber() string
 }
 
-// Text is a notification's text message, which the [Channel] sends to the
-// notifiable's [Notifiable.SMSNumber]:
+// Text represents an SMS message sent by a notification through [Channel] to
+// the recipient's [Notifiable.SMSNumber]:
 //
 //	return notification.Messages{
 //		Channels: []any{sms.Text{Body: fmt.Sprintf("Invoice #%d is paid.", n.Invoice.ID)}},
 //	}, nil
 type Text struct {
-	// Body is the message's text.
+	// Body is the text content of the message.
 	Body string `json:"body"`
-	// From is the number, short code, or sender ID the message comes from,
-	// in place of the sender's number and SMS_FROM.
+	// From overrides the sender number, short code, or alphanumeric sender ID
+	// configured on the sender or SMS_FROM.
 	From string `json:"from,omitzero"`
-	// Sender names the sender that sends the text, such as "alerts", in
-	// place of SMS_SENDER, as [Use] does. Sending panics when the
-	// application has no sender with the name.
+	// Sender selects a configured sender by name, such as "alerts", overriding
+	// SMS_SENDER as [Use] does. Sending panics if no sender has that name.
 	Sender string `json:"sender,omitzero"`
-	// ID is the provider's idempotency key. Empty means a new key for each
-	// send. A queued notification keeps the key it was queued with, so its
-	// retries don't text the notifiable twice.
+	// ID is the provider idempotency key. When empty, each send generates a
+	// new key. Queued notifications preserve their ID across retries so the
+	// recipient does not receive duplicate messages.
 	ID string `json:"id,omitzero"`
 }
 
-// Validate checks the text as the notification builds it, so an empty
-// body fails before anything is sent.
+// Validate checks that Body is non-empty and From contains no control
+// characters. Notifications call Validate while building messages so invalid
+// text fails before anything is sent.
 func (t Text) Validate() error {
 	if t.Body == "" {
 		return errors.New("sms: the message has no text")
@@ -53,8 +53,8 @@ func (t Text) Validate() error {
 	return nil
 }
 
-// MarshalJSON encodes the text for a queued notification, with an ID that
-// its retries share.
+// MarshalJSON encodes the text message for a queued notification, assigning a
+// generated ID when empty so retries share the same idempotency key.
 func (t Text) MarshalJSON() ([]byte, error) {
 	type plain Text
 	if t.ID == "" {
@@ -64,9 +64,10 @@ func (t Text) MarshalJSON() ([]byte, error) {
 	return json.Marshal(plain(t))
 }
 
-// Channel sends notifications' [Text] messages through the application's
-// default sender, or the one the text names. Laravel registers it, so a
-// notification sends a text message by adding a Text to its Channels.
+// Channel delivers notification [Text] messages through the application's
+// default sender or the sender named by [Text.Sender]. Laravel registers
+// Channel automatically, so notifications can include a [Text] value in their
+// Channels slice.
 var Channel = notification.NewChannel("sms", Notifiable.SMSNumber, func(ctx context.Context, number string, text Text) error {
 	t := To(number)
 	if text.Sender != "" {

@@ -1,7 +1,8 @@
-// Package notificationtest records notifications in tests, in place of
-// sending them, and asserts what was sent.
+// Package notificationtest replaces an application's notifier with a [Fake]
+// that records notifications instead of sending them.
 //
-// Install a [Fake] on the test's client with [New]:
+// Install a fake on a test client with [New] and assert on the notifications
+// your code sent:
 //
 //	func TestPayingAnInvoiceNotifiesTheCustomer(t *testing.T) {
 //		client := laraveltest.New(t, bootstrap.Options(), laraveltest.RefreshDatabase)
@@ -12,8 +13,8 @@
 //		sent.AssertSentTo[notifications.InvoicePaid](user)
 //	}
 //
-// The fake still builds, renders, and validates every message, so a
-// template error fails the test as it would fail a real send.
+// The fake still builds, renders, and validates every message, so a template
+// or channel error fails the test as it would in production.
 package notificationtest
 
 import (
@@ -29,15 +30,19 @@ import (
 	"go.laravel.com/notification"
 )
 
-// A Fake records notifications for one test. It is a
-// [notification.Recorder], and requests may record at the same time.
+// Fake implements [notification.Recorder] and records notifications for a
+// single test. Assertions report failures on the test associated with the
+// client passed to [New]. Fake is safe for concurrent use.
 type Fake struct {
 	t    testing.TB
 	mu   sync.Mutex
 	sent []notification.Sent
 }
 
-// New returns a fake that fails t when an assertion fails.
+// New installs a [Fake] on the application that client tests and returns it.
+// Assertions on the returned fake report failures to the client's test. New
+// fails the test if a notification fake is already installed, and panics if
+// client.Context does not carry a test client.
 func New(client interface{ Context() context.Context }) *Fake {
 	f := &Fake{}
 	f.t = fake.Install(client, "notificationtest.New", "keep the fake that call returned, and assert on it", func(app interface{ Notifier() *notification.Notifier }) bool {
@@ -47,7 +52,7 @@ func New(client interface{ Context() context.Context }) *Fake {
 	return f
 }
 
-// Record keeps one notifiable's messages.
+// Record stores the notification messages sent to a single notifiable.
 func (f *Fake) Record(sent notification.Sent) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -55,34 +60,34 @@ func (f *Fake) Record(sent notification.Sent) {
 	f.sent = append(f.sent, sent)
 }
 
-// Sent is a notification of type T as one notifiable received it.
+// Sent holds a notification of type T as delivered to one notifiable.
 type Sent[T any] struct {
-	// Notification is the notification.
+	// Notification is the notification value that was sent.
 	Notification T
-	// Notifiable is the notifiable that received it.
+	// Notifiable is the recipient that received the notification.
 	Notifiable any
-	// Mail is the rendered email, or nil when the notifiable received no
-	// email.
+	// Mail is the rendered email, or nil if the notification sent no email to
+	// this recipient.
 	Mail *mail.Email
-	// Messages are the messages on package channels, in order. [Message]
-	// finds one by its type.
+	// Messages holds the messages produced for package channels, in order. Use
+	// [Message] to extract one by type.
 	Messages []any
-	// Queued reports whether the notification was queued, with
-	// Notifier.Queue, rather than sent.
+	// Queued reports whether the notification was queued with
+	// [notification.Notifier.Queue] instead of sent immediately.
 	Queued bool
 
 	sent notification.Sent
 }
 
-// To reports whether notifiable is the one that received the notification,
-// by its address and routes on the channels the notification used.
+// To reports whether notifiable matches the recipient of s, comparing their
+// addresses and routes on the channels the notification used.
 func (s Sent[T]) To(notifiable any) bool {
 	return s.sent.To(notifiable)
 }
 
-// Message returns the message of type M that the notifiable received, as in
-// notificationtest.Message[discord.Message](sent). It returns false when
-// the notifiable received none.
+// Message returns the first package-channel message of type M in sent, such as
+// notificationtest.Message[discord.Message](sent). It returns the zero value
+// and false if sent contains no message of type M.
 func Message[M, T any](sent Sent[T]) (M, bool) {
 	for _, message := range sent.Messages {
 		if m, ok := message.(M); ok {
@@ -94,8 +99,8 @@ func Message[M, T any](sent Sent[T]) (M, bool) {
 	return zero, false
 }
 
-// Sent returns each notification of type T, one for each notifiable that
-// received it, in order.
+// Sent returns all recorded notifications of type T, with one entry per
+// recipient, in the order they were recorded.
 func (f *Fake) Sent[T any]() []Sent[T] {
 	var sent []Sent[T]
 	for _, s := range f.recorded() {
@@ -107,11 +112,12 @@ func (f *Fake) Sent[T any]() []Sent[T] {
 	return sent
 }
 
-// AssertSent checks that a notification of type T was sent at least once,
-// to one notifiable that every match, when there are any, accepts:
+// AssertSent fails the test unless a notification of type T was sent to at
+// least one recipient. When match functions are provided, at least one sent
+// notification of type T must satisfy every match function:
 //
-//	fake.AssertSent[notifications.InvoicePaid]()
-//	fake.AssertSent(func(sent notificationtest.Sent[notifications.InvoicePaid]) bool { return sent.Queued })
+//	sent.AssertSent[notifications.InvoicePaid]()
+//	sent.AssertSent(func(s notificationtest.Sent[notifications.InvoicePaid]) bool { return s.Queued })
 func (f *Fake) AssertSent[T any](match ...func(sent Sent[T]) bool) {
 	f.t.Helper()
 
@@ -127,14 +133,15 @@ func (f *Fake) AssertSent[T any](match ...func(sent Sent[T]) bool) {
 	f.fail("no %s was sent", typeName[T]())
 }
 
-// AssertSentTo checks that a notification of type T was sent to
-// notifiable, and that every match, when there are any, accepts it.
-// Notifiables are told apart by their address and routes, so the test's
-// own copy of a user matches the one the handler loaded:
+// AssertSentTo fails the test unless a notification of type T was sent to
+// notifiable. When match functions are provided, at least one matching
+// delivery to notifiable must satisfy every match function. Recipients are
+// compared by their addresses and channel routes, so a user value created in
+// the test matches the copy loaded by a handler:
 //
-//	fake.AssertSentTo[notifications.InvoicePaid](customer)
-//	fake.AssertSentTo(customer, func(sent notificationtest.Sent[notifications.InvoicePaid]) bool {
-//		return sent.Mail.Subject == "Invoice #1 is paid"
+//	sent.AssertSentTo[notifications.InvoicePaid](customer)
+//	sent.AssertSentTo(customer, func(s notificationtest.Sent[notifications.InvoicePaid]) bool {
+//		return s.Mail.Subject == "Invoice #1 is paid"
 //	})
 func (f *Fake) AssertSentTo[T any](notifiable any, match ...func(sent Sent[T]) bool) {
 	f.t.Helper()
@@ -161,7 +168,7 @@ func matches[T any](sent Sent[T], match []func(Sent[T]) bool) bool {
 	return true
 }
 
-// AssertNotSentTo checks that no notification of type T was sent to
+// AssertNotSentTo fails the test if a notification of type T was sent to
 // notifiable.
 func (f *Fake) AssertNotSentTo[T any](notifiable any) {
 	f.t.Helper()
@@ -175,8 +182,8 @@ func (f *Fake) AssertNotSentTo[T any](notifiable any) {
 	}
 }
 
-// AssertSentTimes checks that notifications of type T reached exactly count
-// notifiables.
+// AssertSentTimes fails the test unless notifications of type T were sent to
+// exactly count recipients.
 func (f *Fake) AssertSentTimes[T any](count int) {
 	f.t.Helper()
 
@@ -185,14 +192,14 @@ func (f *Fake) AssertSentTimes[T any](count int) {
 	}
 }
 
-// AssertNotSent checks that no notification of type T was sent.
+// AssertNotSent fails the test if any notification of type T was sent.
 func (f *Fake) AssertNotSent[T any]() {
 	f.t.Helper()
 
 	f.AssertSentTimes[T](0)
 }
 
-// AssertNothingSent checks that no notification was sent.
+// AssertNothingSent fails the test if any notification was sent.
 func (f *Fake) AssertNothingSent() {
 	f.t.Helper()
 

@@ -21,55 +21,54 @@ import (
 	"go.laravel.com/validation"
 )
 
-// ErrShutdown is the cause of a request's context ending when the server's
-// shutdown deadline passes with the request still in progress.
+// ErrShutdown is the context cancellation cause used when the server's
+// graceful shutdown deadline expires while a request or background task is
+// still running.
 var ErrShutdown = errors.New("web: the server shut down while the request was in progress")
 
-// An Error is an error with an HTTP status. Code that returns an error
-// builds one to choose the status of the response it becomes:
+// Error is an error carrying an HTTP status code, an optional visitor-facing
+// message, optional response headers, and an optional underlying cause:
 //
 //	return &web.Error{Status: http.StatusNotFound}
 //
-// A handler responds with a status directly with [Abort]. Any error can
-// choose its status by having a StatusCode() int method, and add headers to
-// its response with a Header() http.Header method. An error without a
-// status is a 500.
+// Handlers can return a status directly with [Abort] or [Abortf]. Any custom
+// error type can also choose its HTTP status by implementing StatusCode() int
+// and attach response headers by implementing Header() http.Header. Errors
+// without an HTTP status render as 500 Internal Server Error.
 type Error struct {
-	// Status is the response's status code.
+	// Status is the HTTP status code for the rendered response.
 	Status int
-	// Message is shown to the visitor. When it is empty, the status's
-	// standard text is shown, such as "Not Found".
+	// Message is the visitor-facing message. When empty, the standard HTTP
+	// status text (such as "Not Found") is used.
 	Message string
-	// Header is added to the response.
+	// Header holds additional headers merged onto the rendered error response.
 	Header http.Header
-	// Err is the error that caused this one, if any. It is logged, but
-	// not shown to the visitor.
+	// Err is the underlying cause. It is logged and reported for 5xx errors
+	// but never shown to visitors outside debug mode.
 	Err error
 }
 
-// Fail returns the response for err: the error page, the JSON error, or a
-// form's redirect back, as [Handler.Respond] renders any error. A server
-// error is reported, unless it is an [Error] without a cause, which is a
-// status the handler chose. Use it to return an error from a handler:
+// Fail turns err into an error [*Response] that [Handler.Respond] renders as
+// an HTML error page, a JSON error payload, or a form validation redirect:
 //
 //	if err != nil {
 //		return web.Fail(err)
 //	}
 //
-// Outside debug mode, a server error's response says only "Server Error".
-// In debug mode, it shows the error's message and Go type, and a panic's
-// stack, which JSON holds in its exception and trace keys.
+// Server errors (5xx) are reported automatically, except for an [*Error]
+// without an underlying Err (which represents an explicit status chosen by the
+// handler). Outside debug mode, server error responses display only "Server
+// Error". In debug mode, they include the error message, Go type, and any
+// panic stack trace.
 //
-// An error that the end of the request's context caused isn't reported. When
-// the visitor left, the request log shows the status 499 and nobody reads
-// the response. When a route's timeout or the server's shutdown deadline
-// ended the context, the response is a 503.
+// Errors caused by request context cancellation are not reported: client
+// disconnects log status 499, and route timeouts or server shutdown deadlines
+// render 503 Service Unavailable. Reported error logs include the caller's
+// file and line as "location".
 //
-// A reported error's log line has the file and line that called Fail, as
-// its location.
-//
-// A test that calls a handler itself gets the response before it is
-// rendered: its Status is [StatusOf] err, and [Response.Cause] returns err.
+// When a unit test invokes a handler directly without a [Kernel], the returned
+// [*Response] has Status set to [StatusOf](err) and [Response.Cause] returns
+// err.
 func Fail(err error) *Response {
 	return fail(err)
 }
@@ -107,40 +106,40 @@ func location(callers []uintptr) string {
 	return f.File + ":" + strconv.Itoa(f.Line)
 }
 
-// Abort returns the error response for the given status, such as a 404:
+// Abort returns a failed [*Response] for the given HTTP status code:
 //
 //	return web.Abort(http.StatusNotFound)
 func Abort(status int) *Response {
 	return fail(&Error{Status: status})
 }
 
-// Abortf returns the error response for the given status, with a formatted
-// message for the visitor, as [Errorf] builds the error. An error argument
-// formatted with %w is kept as the cause.
+// Abortf returns a failed [*Response] for status with a formatted
+// visitor-facing message built via [Errorf]. Any error wrapped with %w is
+// preserved as the underlying cause.
 func Abortf(status int, format string, args ...any) *Response {
 	return fail(Errorf(status, format, args...))
 }
 
-// Errorf returns an [Error] with the status and a formatted message for
-// the visitor, for code below the handler that returns an error rather
-// than a response, such as a function that resolves a ticket:
+// Errorf returns an [*Error] with status and a formatted visitor-facing
+// message, for code below the handler that returns an error rather than a
+// [*Response]:
 //
 //	if ticket.Status == models.StatusResolved {
 //		return web.Errorf(http.StatusConflict, "Ticket #%d is already resolved.", ticket.ID)
 //	}
 //
-// The handler passes it to [Fail], wrapped or not, and responds with the
-// status and the message. An error argument formatted with %w is kept as
-// the cause, which makes the error a fault that Laravel reports.
+// Pass the returned error to [Fail] (directly or wrapped) to send that status
+// and message. Wrapping an error with %w sets [Error.Err], causing 5xx errors
+// to be reported as faults.
 func Errorf(status int, format string, args ...any) error {
 	err := fmt.Errorf(format, args...)
 
 	return &Error{Status: status, Message: err.Error(), Err: errors.Unwrap(err)}
 }
 
-// Error returns Message, or else the status's text and the cause, as in
-// "Bad Gateway: dial tcp: connection refused", so a reported error says
-// what failed. The visitor sees only Message or the status's text.
+// Error returns e.Message, or the status text combined with e.Err (such as
+// "Bad Gateway: dial tcp: connection refused") when Message is empty. Visitors
+// see only Message or the standard status text.
 func (e *Error) Error() string {
 	if e.Message == "" && e.Err != nil {
 		return statusText(e.Status) + ": " + e.Err.Error()
@@ -149,30 +148,31 @@ func (e *Error) Error() string {
 	return cmp.Or(e.Message, statusText(e.Status))
 }
 
+// Unwrap returns the underlying cause e.Err.
 func (e *Error) Unwrap() error {
 	return e.Err
 }
 
-// StatusCode returns the error's status.
+// StatusCode returns e.Status.
 func (e *Error) StatusCode() int {
 	return e.Status
 }
 
-// An InputError says which fields of a request's input are invalid. A
-// request that expects JSON receives a 422 that lists each field's messages.
-// A browser on a route with a session is sent back to the form, with the
-// errors and its input flashed to the session.
+// InputError reports validation or type-binding failures on request input.
+// JSON requests receive a 422 Unprocessable Entity payload listing each
+// field's errors, while browser requests on routes with a session redirect
+// back with flashed errors and old input.
 type InputError struct {
-	// Fields are the invalid fields with their messages, in the order the
-	// form declares them.
+	// Fields lists the invalid fields and their error messages in declaration
+	// order.
 	Fields validation.Errors
-	// Bag names the form whose errors these are, on a page with several.
-	// Empty means the default bag.
+	// Bag names the error bag for pages with multiple forms. Empty uses the
+	// default bag.
 	Bag string
 }
 
-// Error returns the first message and a count of the rest, such as "The
-// title field is required. (and 2 more errors)".
+// Error returns the first validation message followed by the count of
+// remaining errors, such as "The title field is required. (and 2 more errors)".
 func (e *InputError) Error() string {
 	var messages []string
 	for _, field := range e.Fields {
@@ -191,23 +191,26 @@ func (e *InputError) Error() string {
 	return fmt.Sprintf("%s (and %d more errors)", messages[0], len(messages)-1)
 }
 
+// StatusCode returns [http.StatusUnprocessableEntity] (422).
 func (e *InputError) StatusCode() int {
 	return http.StatusUnprocessableEntity
 }
 
-// A PanicError is a panic in a handler or middleware, which the kernel
-// recovers and turns into a 500.
+// PanicError wraps a panic recovered by the [Kernel] from a handler,
+// middleware, or background task, rendering as a 500 Internal Server Error.
 type PanicError struct {
-	// Value is what the code panicked with.
+	// Value is the argument passed to panic.
 	Value any
-	// Stack is the stack of the goroutine that panicked.
+	// Stack is the stack trace captured when the panic was recovered.
 	Stack []byte
 }
 
+// Error formats the recovered panic value as "panic: <value>".
 func (e *PanicError) Error() string {
 	return fmt.Sprintf("panic: %v", e.Value)
 }
 
+// Unwrap returns e.Value if it implements error, or nil otherwise.
 func (e *PanicError) Unwrap() error {
 	err, _ := e.Value.(error)
 
@@ -223,43 +226,42 @@ func recovered(value any) error {
 	return &PanicError{Value: value, Stack: debug.Stack()}
 }
 
-// A Responder is an error that builds its own response. The kernel calls
-// Respond in place of its own error page. When Respond returns nil, or a
-// response that fails to render, the error renders as any other does.
+// Responder is an error that renders its own [*Response]. If Respond returns
+// nil or a response that fails to finish, the [Kernel] falls back to default
+// error rendering.
 type Responder interface {
 	Respond(r *Request) *Response
 }
 
-// Errors customizes how the application reports and renders errors. Every
-// field is optional.
+// Errors configures how an application ignores, reports, and renders errors.
+// Every field is optional.
 type Errors struct {
-	// Ignore reports whether err should go unreported. Only server errors
-	// are reported to begin with, and not an [Error] without a cause, nor
-	// an error that the visitor leaving caused. A route's timeout is
-	// reported once, as a 503.
+	// Ignore returns true for server errors that should not be logged or
+	// reported. Client errors (4xx), [*Error] values without a cause, and
+	// client-disconnect errors are already skipped.
 	Ignore func(err error) bool
-	// Report is called with each reported error, after it is logged. Send it
-	// to your error tracker here. ctx is the context the error was reported
-	// with. During a request, it is the *Request, so the hook may read the
-	// route with a type assertion.
+	// Report runs after a server error is logged, allowing you to forward
+	// errors to an external tracker. During HTTP requests, ctx is the
+	// [*Request].
 	Report func(ctx context.Context, err error)
-	// Render returns the response for err, or nil to use the default. When
-	// its response fails to render, such as JSON that doesn't encode, the
-	// default is used.
+	// Render returns a custom [*Response] for err, or nil to use default
+	// rendering. If the returned response fails to finish, default rendering
+	// is used instead.
 	Render func(r *Request, err error) *Response
-	// Respond is called with every error response, the default ones
-	// included, and returns the response to send. When that response fails
-	// to finish, such as a redirect to a URL that isn't valid, the error's
-	// own response is sent.
+	// Respond intercepts every rendered error response (including defaults)
+	// and returns the final [*Response] to send. If the returned response is
+	// nil or fails to finish, res is sent unchanged.
 	Respond func(r *Request, res *Response, err error) *Response
-	// DontFlash names input fields that are never flashed as old input,
-	// such as "ssn" or "card.number", when an invalid form goes back or a
-	// response flashes input with [Response.WithInput]. The password,
-	// password_confirmation, and current_password fields never are.
+	// DontFlash lists input field dot paths (such as "ssn" or "card.number")
+	// excluded from flashed old input on validation redirects and
+	// [Response.WithInput]. Password fields (password, password_confirmation,
+	// current_password) are always excluded.
 	DontFlash []string
 }
 
-// StatusOf returns the status an error responds with.
+// StatusOf returns the HTTP status code that err renders with, defaulting to
+// [http.StatusInternalServerError] (500) when no error in err's chain sets a
+// 4xx or 5xx status.
 func StatusOf(err error) int {
 	status, _ := statusSource(err)
 
@@ -351,10 +353,9 @@ func isFault(err error) bool {
 	return StatusOf(err) >= 500
 }
 
-// Report reports an error without failing the request: it is logged and
-// passed to the application's report hook, as a returned server error is.
-// An error that wouldn't be reported if a handler failed with it, such as
-// a 404, isn't reported.
+// Report logs err and invokes [Errors.Report] without failing the current
+// request. Non-fault errors (such as 404 or an [*Error] without a cause) are
+// ignored.
 func (r *Request) Report(err error) {
 	if isFault(err) {
 		r.state.kernel.report(r, err, true, nil)
@@ -509,13 +510,12 @@ func (r *Request) flashInput(input map[string]any) {
 	r.Session().FlashInput(input)
 }
 
-// PublicMessage returns the message an error's response shows the visitor:
-// the text of the error that chose the status, without the context wrapped
-// around it, so a 404 wrapped as "loading post 7: %w" shows "Not Found". An
-// [Error] shows its Message, or else its status's text. Outside debug mode,
-// a server error shows "Server Error", and a database row that isn't found
-// shows "Not Found", since its text names the table. In debug mode, a server
-// error that nothing gave a status shows its whole text.
+// PublicMessage returns the visitor-facing message for err: the message from
+// the error in err's chain that chose its HTTP status, stripping outer
+// wrapping context (so a 404 wrapped with "loading post 7: %w" yields "Not
+// Found"). Outside debug mode, server errors return "Server Error" and
+// [sql.ErrNoRows] returns "Not Found" to avoid exposing internal details. In
+// debug mode, unannotated server errors return err.Error().
 func PublicMessage(r *Request, err error) string {
 	status, source := statusSource(err)
 	debug := config.From(r).App.Debug

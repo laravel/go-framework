@@ -1,17 +1,20 @@
-// Package redisqueue keeps a queue's jobs in Redis, through
-// [github.com/redis/go-redis/v9]. An application has a queue connection
-// with this driver for each connection in config.Queue.Connections whose
-// Driver is redis.
+// Package redisqueue provides a Redis-backed [queue.Driver],
+// [queue.BulkPusher], and [queue.Sizer] using [github.com/redis/go-redis/v9].
 //
-// Each queue keeps its jobs under keys that share the queue's name as a
-// hash tag, so a Redis Cluster keeps them on one node:
+// Applications automatically receive a [*Driver] for every connection in
+// config.Queue.Connections whose Driver is "redis". To construct one directly:
 //
-//	queues:{name}           a list of the available jobs, in the order they became available
-//	queues:{name}:delayed   a sorted set of the jobs waiting out a delay, scored by when they're due
-//	queues:{name}:reserved  a sorted set of the reserved jobs, scored by when their reservations lapse
-//	queues:{name}:payloads  a hash of each job's payload
-//	queues:{name}:attempts  a hash of how many times each job has been reserved
-//	queues:{name}:notify    a list of a token for each available job, which waiting workers block on
+//	driver := redisqueue.New(client, 5*time.Second)
+//
+// Each queue stores its data under keys that share the queue name as a hash
+// tag so Redis Cluster keeps all keys for a queue on the same slot:
+//
+//	queues:{name}           list of available job IDs in FIFO order
+//	queues:{name}:delayed   sorted set of delayed job IDs scored by due time
+//	queues:{name}:reserved  sorted set of reserved job IDs scored by lease expiry
+//	queues:{name}:payloads  hash mapping job ID to raw payload
+//	queues:{name}:attempts  hash mapping job ID to reservation count
+//	queues:{name}:notify    list of notification tokens for blocking workers
 package redisqueue
 
 import (
@@ -139,24 +142,28 @@ func script(body string) *redis.Script {
 	return redis.NewScript(keys + body)
 }
 
-// Driver keeps jobs in Redis. Several workers may share a queue: each job
-// goes to one of them.
+// Driver is a Redis-backed [queue.Driver], [queue.BulkPusher], and
+// [queue.Sizer]. Multiple workers can share a queue safely, and Lua scripts
+// guarantee that each job is reserved by only one worker at a time.
 type Driver struct {
 	client   redis.UniversalClient
 	blockFor time.Duration
 }
 
-// New returns a driver that keeps jobs through client, which the caller
-// closes. When blockFor isn't zero, a worker that finds no job waits up to
-// blockFor, in whole seconds, for one to be pushed, so it takes the job as
-// soon as it's pushed. Set the client's ContextTimeoutEnabled option, as
-// the redis package does, so that a worker told to stop stops waiting. A
-// cluster client works too, as long as each worker that blocks works one
-// queue, since a queue's keys are on one node.
+// New returns a [*Driver] backed by client. The caller remains responsible for
+// closing client.
+//
+// When blockFor is positive, [Driver.Reserve] blocks on Redis for up to
+// blockFor (in whole seconds) when no job is immediately available, waking as
+// soon as a job is pushed. Enable ContextTimeoutEnabled on client so stopping
+// a worker cancels a blocking wait promptly. Redis Cluster clients are
+// supported when each blocking worker polls a single queue, because a queue's
+// keys share one hash slot.
 func New(client redis.UniversalClient, blockFor time.Duration) *Driver {
 	return &Driver{client: client, blockFor: blockFor}
 }
 
+// Push stores payload on queue in Redis so it becomes available after delay.
 func (d *Driver) Push(ctx context.Context, queue string, payload []byte, delay time.Duration) error {
 	args := []any{rand.Text(), payload}
 	if delay > 0 {
@@ -166,6 +173,8 @@ func (d *Driver) Push(ctx context.Context, queue string, payload []byte, delay t
 	return ran(push.Run(ctx, d.client, keysOf(queue), args...))
 }
 
+// PushBulk stores payloads on queue in batches so they are immediately
+// available to workers.
 func (d *Driver) PushBulk(ctx context.Context, queue string, payloads [][]byte) error {
 	for start := 0; start < len(payloads); start += bulkJobs {
 		chunk := payloads[start:min(start+bulkJobs, len(payloads))]
@@ -181,9 +190,10 @@ func (d *Driver) PushBulk(ctx context.Context, queue string, payloads [][]byte) 
 	return nil
 }
 
-// Reserve takes a job from the first of queues that has one. With nothing
-// to take and a blockFor, it waits on the queues' notify lists, puts the
-// token it popped back for the reservation to take, and tries again.
+// Reserve claims the next available job from the first non-empty queue in
+// queues, migrating due delayed jobs and expired reservations first. If no job
+// is available and blockFor is positive, Reserve blocks on the queues' notify
+// lists until a job arrives, blockFor elapses, or ctx is canceled.
 func (d *Driver) Reserve(ctx context.Context, queues []string) (queue.Reserved, error) {
 	job, err := d.take(ctx, queues)
 	if job != nil || err != nil || d.blockFor <= 0 {
@@ -244,10 +254,14 @@ func (d *Driver) wait(ctx context.Context, queues []string) (string, error) {
 	return popped[0], nil
 }
 
+// Clear deletes all Redis keys for queue and returns the number of jobs that
+// were pending, delayed, or reserved.
 func (d *Driver) Clear(ctx context.Context, queue string) (int64, error) {
 	return clear.Run(ctx, d.client, keysOf(queue)).Int64()
 }
 
+// Sizes returns the pending, delayed, and reserved job counts for name, along
+// with the dispatch timestamp of the oldest pending job when available.
 func (d *Driver) Sizes(ctx context.Context, name string) (queue.Sizes, error) {
 	counts, err := sizes.Run(ctx, d.client, keysOf(name), unixMilli(ctx, 0)).Slice()
 	if err != nil {

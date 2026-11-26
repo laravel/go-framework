@@ -22,13 +22,13 @@ type input struct {
 	transforms []func(key string, value any) any
 }
 
-// ParseInput reads the request's body: JSON, a form, or a multipart form.
-// The router calls it before a route's handler runs, so a body that is
-// malformed or too large fails the request before your code sees it. It is
-// safe to call again.
+// ParseInput reads and parses the request body (JSON, URL-encoded form, or
+// multipart form) and merges it over query parameters. The router calls
+// ParseInput before running a route's handler so malformed or oversized bodies
+// fail early. Calling ParseInput more than once returns the cached result.
 //
-// On a route that a standard handler answers, the body is the handler's to
-// read, so only the query string is input.
+// On routes handled by a standard [http.Handler], ParseInput leaves the body
+// unread for the handler and parses only the query string.
 func (r *Request) ParseInput() error {
 	in := &r.state.input
 	if in.loaded {
@@ -178,9 +178,11 @@ func transformValue(value any, key string, transform func(string, any) any) any 
 	}
 }
 
-// Transform applies a function to every input value, now and when the body
-// is read. The function gets a value's dot path and returns the value to
-// keep. Middleware uses it to clean input without reading the body early.
+// Transform registers a function that runs on every input value, both for
+// already-parsed input and when the body is later parsed. The callback
+// receives each value's dot path and returns the replacement value. Input
+// middleware such as TrimStrings uses Transform without reading the body
+// early.
 func (r *Request) Transform(transform func(key string, value any) any) {
 	in := &r.state.input
 	in.transforms = append(in.transforms, transform)
@@ -191,26 +193,27 @@ func (r *Request) Transform(transform func(key string, value any) any) {
 	}
 }
 
-// All returns the request's input: the query string merged with the body.
+// All returns a deep copy of the merged query string and body input.
 func (r *Request) All() map[string]any {
 	return dot.Clone(r.data())
 }
 
-// Input returns the input value at key, or nil. The key is a dot path, so
-// "user.name" reads a nested field and "tags.0" reads the first of a list.
+// Input returns the value at the dot-separated path key from the merged query
+// and body input, or nil if absent. For example, "user.name" reads a nested
+// field and "tags.0" reads the first item of a list.
 //
-// A value from a form or a query string is a string. A value from a JSON
-// body has its JSON type: a number is a float64, except a whole number too
-// large for a float64 to hold exactly, which is an int64.
+// Values from forms and query strings are strings. Values from JSON bodies
+// keep their JSON types, except whole numbers outside float64's exact integer
+// range (beyond ±2^53), which decode as int64.
 func (r *Request) Input(key string) any {
 	value, _ := dot.Get(r.data(), key)
 
 	return value
 }
 
-// Query returns the query string's value at key, or "", for a value that
-// must not come from the body. Like [Request.Input], it takes a dot path
-// and reads the value as middleware such as TrimStrings left it.
+// Query returns the string value at the dot-separated path key from the query
+// string only, or "" if absent. Input transforms such as TrimStrings apply to
+// query values as well.
 func (r *Request) Query(key string) string {
 	value, _ := dot.Get(r.queryInput(), key)
 	text, _ := value.(string)
@@ -218,7 +221,8 @@ func (r *Request) Query(key string) string {
 	return text
 }
 
-// String returns the input at key as a string, or "" when there is none.
+// String returns the input at key formatted as a string, or "" if absent or
+// not a scalar value.
 func (r *Request) String(key string) string {
 	switch value := r.Input(key).(type) {
 	case string:
@@ -234,8 +238,8 @@ func (r *Request) String(key string) string {
 	return ""
 }
 
-// Int returns the input at key as an integer, or 0 when it isn't one. For a
-// default, use cmp.Or(r.Int("per_page"), 15).
+// Int returns the input at key as an int, or 0 if absent or not a whole
+// number. Use cmp.Or(r.Int("per_page"), 15) to apply a default.
 func (r *Request) Int(key string) int {
 	switch value := r.Input(key).(type) {
 	case string:
@@ -252,8 +256,8 @@ func (r *Request) Int(key string) int {
 	return 0
 }
 
-// Float returns the input at key as a float64, or 0 when it isn't a number.
-// For a default, use cmp.Or(r.Float("max_price"), 100).
+// Float returns the input at key as a finite float64, or 0 if absent or not a
+// number. Use cmp.Or(r.Float("max_price"), 100) to apply a default.
 func (r *Request) Float(key string) float64 {
 	switch value := r.Input(key).(type) {
 	case string:
@@ -270,8 +274,8 @@ func (r *Request) Float(key string) float64 {
 	return 0
 }
 
-// Bool reports whether the input at key is true, 1, "1", "true", "on", or
-// "yes", which covers checkboxes and JSON alike.
+// Bool reports whether the input at key is truthy: true, 1, "1", "true", "on",
+// or "yes" (case-insensitive), covering HTML checkboxes and JSON booleans.
 func (r *Request) Bool(key string) bool {
 	switch value := r.Input(key).(type) {
 	case bool:
@@ -285,7 +289,7 @@ func (r *Request) Bool(key string) bool {
 	return false
 }
 
-// Has reports whether the input has every one of the keys.
+// Has reports whether every key in keys is present in the request input.
 func (r *Request) Has(keys ...string) bool {
 	data := r.data()
 
@@ -295,18 +299,19 @@ func (r *Request) Has(keys ...string) bool {
 	})
 }
 
-// HasAny reports whether the input has at least one of the keys.
+// HasAny reports whether at least one key in keys is present in the request
+// input.
 func (r *Request) HasAny(keys ...string) bool {
 	return slices.ContainsFunc(keys, func(key string) bool { return r.Has(key) })
 }
 
-// Missing reports whether the input lacks key.
+// Missing reports whether key is absent from the request input.
 func (r *Request) Missing(key string) bool {
 	return !r.Has(key)
 }
 
-// Filled reports whether the input has key with a value that isn't blank:
-// nil, a string of only white space, or an empty list or object.
+// Filled reports whether key is present and holds a non-blank value (not nil,
+// not a whitespace-only string, and not an empty slice or map).
 func (r *Request) Filled(key string) bool {
 	switch value := r.Input(key).(type) {
 	case nil:
@@ -322,7 +327,8 @@ func (r *Request) Filled(key string) bool {
 	return true
 }
 
-// Only returns the input at the given keys, leaving out those it lacks.
+// Only returns a copy of the request input containing only the present keys
+// from keys.
 func (r *Request) Only(keys ...string) map[string]any {
 	data, only := r.data(), map[string]any{}
 	for _, key := range keys {
@@ -334,7 +340,7 @@ func (r *Request) Only(keys ...string) map[string]any {
 	return dot.Clone(only)
 }
 
-// Except returns the input without the given keys.
+// Except returns a copy of the request input with each key in keys removed.
 func (r *Request) Except(keys ...string) map[string]any {
 	except := r.All()
 	for _, key := range keys {
@@ -344,19 +350,20 @@ func (r *Request) Except(keys ...string) map[string]any {
 	return except
 }
 
-// Merge adds values to the input, replacing the keys it already has. It
-// reads the body first, so the body can't undo the change.
+// Merge copies values into the request input, overwriting existing keys. It
+// parses the body first so later reads do not overwrite the merged values.
 func (r *Request) Merge(values map[string]any) {
 	maps.Copy(r.data(), values)
 }
 
-// Replace swaps the whole input for values.
+// Replace overwrites the entire parsed request input map with values.
 func (r *Request) Replace(values map[string]any) {
 	r.data()
 	r.state.input.data = values
 }
 
-// File returns the uploaded file at key, or nil when there is none.
+// File returns the first [*Upload] submitted under key, or nil if no file was
+// uploaded for that key.
 func (r *Request) File(key string) *Upload {
 	if files := r.Files(key); len(files) > 0 {
 		return files[0]
@@ -365,14 +372,15 @@ func (r *Request) File(key string) *Upload {
 	return nil
 }
 
-// Files returns the files uploaded at key, as a field named photos[] sends.
+// Files returns all [*Upload] files submitted under key, such as from a
+// multi-file input named "photos[]".
 func (r *Request) Files(key string) []*Upload {
 	r.data()
 
 	return r.state.input.files[key]
 }
 
-// HasFile reports whether a file was uploaded at key.
+// HasFile reports whether at least one file was uploaded under key.
 func (r *Request) HasFile(key string) bool {
 	return r.File(key) != nil
 }

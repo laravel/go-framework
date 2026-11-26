@@ -1,25 +1,30 @@
-// Package workflowtest tests workflows: it fakes their starts, runs them in
-// a test, and checks a store against the contract that every workflow store
-// keeps.
+// Package workflowtest tests durable workflows by faking starts with [Fake],
+// driving runs step by step with [Start] and [Run], and verifying custom
+// workflow stores with [StoreContract].
 //
-// A [Fake] records the runs that an application starts, without saving or
-// running them:
+// Install a fake on a test client with [New] to record workflow starts without
+// persisting or executing them:
 //
-//	client := laraveltest.New(t, bootstrap.Options())
-//	workflows := workflowtest.New(client)
+//	func TestRegisteringStartsOnboarding(t *testing.T) {
+//		client := laraveltest.New(t, bootstrap.Options())
+//		workflows := workflowtest.New(client)
 //
-//	client.Post("/register", form).AssertRedirect()
+//		client.Post("/register", form).AssertRedirect("/dashboard")
 //
-//	workflows.AssertStarted(func(w workflows.OnboardUser) bool { return w.UserID == 1 })
+//		workflows.AssertStarted(func(w workflows.OnboardUser) bool { return w.UserID == 1 })
+//	}
 //
-// [Start] runs a workflow in the test until it completes or suspends, and
-// [Run.Advance] advances it again, such as after client.Travel:
+// To test a workflow's own steps, sleeps, and tokens, start it with [Start]
+// and advance it with [Run.Advance] or [Run.Resume]:
 //
-//	run := workflowtest.Start(client, workflows.OnboardUser{UserID: user.ID})
-//	run.AssertSleeping()
+//	func TestOnboardingCompletesAfterDelay(t *testing.T) {
+//		client := laraveltest.New(t, bootstrap.Options(), laraveltest.RefreshDatabase)
+//		run := workflowtest.Start(client, workflows.OnboardUser{UserID: user.ID})
+//		run.AssertSleeping()
 //
-//	client.Travel(3 * 24 * time.Hour)
-//	run.Advance().AssertCompleted()
+//		client.Travel(3 * 24 * time.Hour)
+//		run.Advance().AssertCompleted()
+//	}
 package workflowtest
 
 import (
@@ -37,8 +42,10 @@ import (
 	"go.laravel.com/workflow"
 )
 
-// A Fake holds the runs an application started, in place of saving and
-// running them. [New] returns one.
+// Fake records workflow runs started by an application instead of persisting
+// and executing them. Create and install one with [New]. Assertions report
+// failures on the test associated with the client passed to [New]. Fake is
+// safe for concurrent use.
 type Fake struct {
 	t      testing.TB
 	only   []reflect.Type
@@ -48,25 +55,30 @@ type Fake struct {
 	started []workflow.Recorded
 }
 
-// An Option selects the workflows a [Fake] records.
+// Option configures which workflow types a [Fake] records.
 type Option func(f *Fake)
 
-// Only records only the runs of the given values' workflow types, such as
-// workflowtest.Only(workflows.OnboardUser{}). Others start as usual.
+// Only restricts a [Fake] to record only runs matching the concrete types of
+// the given values, such as workflowtest.Only(workflows.OnboardUser{}). Other
+// workflows start and run as usual.
 func Only(workflows ...any) Option {
 	return func(f *Fake) { f.only = append(f.only, types(workflows)...) }
 }
 
-// Except records the runs of every workflow but those of the given values'
-// types, which start as usual.
+// Except excludes the concrete types of the given values from being recorded.
+// Excluded workflows start and run as usual, while all other workflows are
+// recorded.
 func Except(workflows ...any) Option {
 	return func(f *Fake) { f.except = append(f.except, types(workflows)...) }
 }
 
-// New returns a fake that fails t when an assertion fails. The application
-// that client tests records the runs it starts in place of saving and
-// running them. Inside a transaction, a start is recorded once the
+// New installs a [Fake] on the application that client tests and returns it.
+// Inside a database transaction, a workflow start is recorded only after the
 // transaction commits.
+//
+// Assertions on the returned fake report failures to the client's test. New
+// fails the test if a workflow fake is already installed, and panics if
+// client.Context does not carry a test client.
 func New(client interface{ Context() context.Context }, with ...Option) *Fake {
 	f := &Fake{}
 	for _, option := range with {
@@ -80,14 +92,15 @@ func New(client interface{ Context() context.Context }, with ...Option) *Fake {
 	return f
 }
 
-// Records reports whether f records runs of workflow.
+// Records reports whether f intercepts and records runs of workflow's concrete
+// type, based on any [Only] and [Except] options.
 func (f *Fake) Records(workflow any) bool {
 	t := reflect.TypeOf(workflow)
 
 	return (len(f.only) == 0 || slices.Contains(f.only, t)) && !slices.Contains(f.except, t)
 }
 
-// Record records a start.
+// Record stores a started workflow run in the fake.
 func (f *Fake) Record(start workflow.Recorded) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -95,7 +108,8 @@ func (f *Fake) Record(start workflow.Recorded) {
 	f.started = append(f.started, start)
 }
 
-// Starts returns every recorded start, in the order the runs started.
+// Starts returns a copy of every recorded workflow start, in the order they
+// started.
 func (f *Fake) Starts() []workflow.Recorded {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -103,7 +117,7 @@ func (f *Fake) Starts() []workflow.Recorded {
 	return slices.Clone(f.started)
 }
 
-// Started returns the recorded runs of workflow type W, in the order they
+// Started returns all recorded workflow values of type W in the order they
 // started.
 func (f *Fake) Started[W any]() []W {
 	var started []W
@@ -116,8 +130,9 @@ func (f *Fake) Started[W any]() []W {
 	return started
 }
 
-// AssertStarted asserts that a run of workflow type W started, and that
-// every match, when there are any, accepts it:
+// AssertStarted fails the test unless a workflow of type W was started. When
+// match functions are provided, at least one started run of type W must
+// satisfy every match function:
 //
 //	workflows.AssertStarted[workflows.OnboardUser]()
 //	workflows.AssertStarted(func(w workflows.OnboardUser) bool { return w.UserID == 1 })
@@ -135,7 +150,8 @@ func (f *Fake) AssertStarted[W any](match ...func(W) bool) {
 	f.t.Errorf("workflowtest: expected a run of %s to start, but none did. Started: %s", name[W](), f.names())
 }
 
-// AssertStartedTimes asserts that times runs of workflow type W started.
+// AssertStartedTimes fails the test unless workflows of type W were started
+// the exact number of times given by times.
 func (f *Fake) AssertStartedTimes[W any](times int) {
 	f.t.Helper()
 
@@ -144,8 +160,9 @@ func (f *Fake) AssertStartedTimes[W any](times int) {
 	}
 }
 
-// AssertNotStarted asserts that no run of workflow type W started, or,
-// with match, that none did that every match accepts.
+// AssertNotStarted fails the test if any workflow of type W was started. When
+// match functions are provided, it fails only if a started run of type W
+// satisfies every match function.
 func (f *Fake) AssertNotStarted[W any](match ...func(W) bool) {
 	f.t.Helper()
 
@@ -154,7 +171,7 @@ func (f *Fake) AssertNotStarted[W any](match ...func(W) bool) {
 	}
 }
 
-// AssertNothingStarted asserts that no run started.
+// AssertNothingStarted fails the test if any workflow was started.
 func (f *Fake) AssertNothingStarted() {
 	f.t.Helper()
 
@@ -195,18 +212,17 @@ func types(values []any) []reflect.Type {
 	return t
 }
 
-// A RunOption changes how [Start] runs a workflow, as [WithStep] does.
+// RunOption configures how [Start] executes a workflow run.
 type RunOption func(r *Run)
 
-// WithStep records output as the output of the step named name, in place
-// of running the step, so a test needs no fake of the service the step
-// calls:
+// WithStep substitutes output for the step named name instead of running that
+// step, so a test does not need to fake the external service the step calls:
 //
 //	run := workflowtest.Start(client, workflows.Checkout{OrderID: 1}, workflowtest.WithStep("charge card", Receipt{ID: "re_1"}))
 //
-// The step records as completed after 0 tries, so
-// run.AssertStepTries("charge card", 0) checks that the test's output was
-// used.
+// The replaced step is recorded as completed with 0 tries, which you can check
+// with run.AssertStepTries("charge card", 0). WithStep fails the test if
+// output cannot be encoded as JSON.
 func WithStep(name string, output any) RunOption {
 	return func(r *Run) {
 		encoded, err := json.Marshal(output)
@@ -217,8 +233,10 @@ func WithStep(name string, output any) RunOption {
 	}
 }
 
-// A Run is a workflow run in a test, which [Start] returns. Its assertions
-// read the run as it was after its last advance.
+// Run represents a workflow execution driven inside a test. Create one with
+// [Start]. Assertion methods inspect the state captured by the most recent
+// [Run.Advance] or [Run.Resume] call, report failures on the test, and return
+// r for chaining.
 type Run struct {
 	t            testing.TB
 	client       interface{ Context() context.Context }
@@ -228,8 +246,10 @@ type Run struct {
 	found        bool
 }
 
-// Start saves a run of workflow, one of the application's workflows, and
-// advances it until it completes or suspends, as a worker would.
+// Start persists a new run of workflow w on the application that client tests
+// and advances it until it completes, fails, or suspends, as a worker would.
+// Start fails the test if saving or advancing the run returns an error, and
+// panics if client.Context does not carry a test client.
 func Start(client interface{ Context() context.Context }, w any, options ...RunOption) *Run {
 	ctx := client.Context()
 	t := fake.Test(ctx, "workflowtest.Start")
@@ -248,18 +268,20 @@ func Start(client interface{ Context() context.Context }, w any, options ...RunO
 	return r.Advance()
 }
 
-// ID returns the run's ID.
+// ID returns the unique identifier of the workflow run.
 func (r *Run) ID() workflow.RunID {
 	return r.id
 }
 
-// Info returns the run as it was after its last advance.
+// Info returns the [workflow.RunInfo] snapshot captured after the most recent
+// advance.
 func (r *Run) Info() workflow.RunInfo {
 	return r.info
 }
 
-// Advance advances the run once, as a worker that wakes it does, such as
-// after client.Travel moved the time past a sleep, and returns r.
+// Advance executes the next turn of the workflow run, such as after moving the
+// clock past a sleep with client.Travel, and returns r for chaining. Advance
+// fails the test if advancing or reloading the run returns an error.
 func (r *Run) Advance() *Run {
 	r.t.Helper()
 
@@ -277,9 +299,10 @@ func (r *Run) Advance() *Run {
 	return r
 }
 
-// Resume gives value to the token, as workflow.Resume does, and advances
-// the run, for a run that waits for the token or reads its inbox. Call it
-// once for each message of an inbox, in order.
+// Resume delivers value to token, as [workflow.Resume] does, advances the run,
+// and returns r for chaining. For a workflow reading from an inbox, call
+// Resume once per message in order. Resume fails the test if value cannot be
+// encoded as JSON or if resuming or advancing the run returns an error.
 func (r *Run) Resume[T any](token workflow.Token[T], value T) *Run {
 	r.t.Helper()
 
@@ -305,8 +328,8 @@ func (r *Run) read() workflow.RunInfo {
 	return r.info
 }
 
-// String describes the run, its status and its steps, as the assertions'
-// failures show it.
+// String formats the run's status, error, and step history as shown in
+// assertion failure messages.
 func (r *Run) String() string {
 	info := r.info
 	if !r.found {
@@ -331,7 +354,8 @@ func (r *Run) String() string {
 	return b.String()
 }
 
-// AssertCompleted asserts that the workflow returned without an error.
+// AssertCompleted fails the test unless the workflow run completed without
+// error.
 func (r *Run) AssertCompleted() *Run {
 	r.t.Helper()
 
@@ -342,8 +366,9 @@ func (r *Run) AssertCompleted() *Run {
 	return r
 }
 
-// AssertCompletedWith asserts that the workflow returned expected, compared
-// as JSON.
+// AssertCompletedWith fails the test unless the workflow run completed and its
+// output matches expected when both are compared as canonical JSON. It fails
+// the test immediately if expected cannot be encoded as JSON.
 func (r *Run) AssertCompletedWith(expected any) *Run {
 	r.t.Helper()
 
@@ -372,7 +397,7 @@ func canonical(value jsontext.Value) string {
 	return string(v)
 }
 
-// AssertFailed asserts that the run failed.
+// AssertFailed fails the test unless the workflow run ended in [workflow.Failed].
 func (r *Run) AssertFailed() *Run {
 	r.t.Helper()
 
@@ -383,8 +408,8 @@ func (r *Run) AssertFailed() *Run {
 	return r
 }
 
-// AssertFailedWith asserts that the run failed with an error that contains
-// message.
+// AssertFailedWith fails the test unless the workflow run failed with an error
+// message containing message.
 func (r *Run) AssertFailedWith(message string) *Run {
 	r.t.Helper()
 
@@ -400,7 +425,7 @@ func (r *Run) AssertFailedWith(message string) *Run {
 	return r
 }
 
-// AssertCancelled asserts that the run was cancelled.
+// AssertCancelled fails the test unless the workflow run was cancelled.
 func (r *Run) AssertCancelled() *Run {
 	r.t.Helper()
 
@@ -411,7 +436,8 @@ func (r *Run) AssertCancelled() *Run {
 	return r
 }
 
-// AssertSleeping asserts that the run waits for a sleep to end.
+// AssertSleeping fails the test unless the workflow run is currently waiting
+// on a pending sleep.
 func (r *Run) AssertSleeping() *Run {
 	r.t.Helper()
 
@@ -426,8 +452,9 @@ func (r *Run) AssertSleeping() *Run {
 	return r
 }
 
-// AssertWaitingFor asserts that the run waits for the token, with a wait or
-// an inbox. The token is a string or a workflow.Token.
+// AssertWaitingFor fails the test unless the workflow run is currently waiting
+// on token via a wait or an inbox. The token may be a string or a
+// [workflow.Token].
 func (r *Run) AssertWaitingFor[S ~string](token S) *Run {
 	r.t.Helper()
 
@@ -439,8 +466,8 @@ func (r *Run) AssertWaitingFor[S ~string](token S) *Run {
 	return r
 }
 
-// AssertRetrying asserts that the step named name failed and waits to be
-// tried again.
+// AssertRetrying fails the test unless the step named name failed and is
+// waiting to be retried.
 func (r *Run) AssertRetrying(name string) *Run {
 	r.t.Helper()
 
@@ -453,7 +480,7 @@ func (r *Run) AssertRetrying(name string) *Run {
 	return r
 }
 
-// AssertStepRan asserts that the step named name completed.
+// AssertStepRan fails the test unless the step named name has completed.
 func (r *Run) AssertStepRan(name string) *Run {
 	r.t.Helper()
 
@@ -464,7 +491,8 @@ func (r *Run) AssertStepRan(name string) *Run {
 	return r
 }
 
-// AssertStepNotRan asserts that the run never reached the step named name.
+// AssertStepNotRan fails the test if the workflow run ever reached the step
+// named name.
 func (r *Run) AssertStepNotRan(name string) *Run {
 	r.t.Helper()
 
@@ -475,8 +503,9 @@ func (r *Run) AssertStepNotRan(name string) *Run {
 	return r
 }
 
-// AssertStepTries asserts that the step named name was tried tries times.
-// A step whose output [WithStep] replaced was tried 0 times.
+// AssertStepTries fails the test unless the step named name was attempted the
+// exact number of times given by tries. A step stubbed with [WithStep] has 0
+// tries.
 func (r *Run) AssertStepTries(name string, tries int) *Run {
 	r.t.Helper()
 

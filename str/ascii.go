@@ -2,10 +2,11 @@ package str
 
 import "strings"
 
-// ASCII returns s in ASCII letters, with accented and other letters
-// transliterated: "Ünïcödé" is "Unicode", "Straße" is "Strasse", and
-// "Привет" is "Privet". It knows the Latin, Greek, and Cyrillic alphabets
-// and common punctuation, and drops other characters.
+// ASCII transliterates accented and non-ASCII characters in s into ASCII
+// equivalents. For example, "Ünïcödé" becomes "Unicode", "Straße" becomes
+// "Strasse", and "Привет" becomes "Privet". ASCII covers the Latin, Greek, and
+// Cyrillic alphabets along with common punctuation, and omits unrecognized
+// non-ASCII characters.
 func ASCII(s string) string {
 	var b strings.Builder
 	for _, r := range s {

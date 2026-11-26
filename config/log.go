@@ -8,44 +8,44 @@ import (
 	"strings"
 )
 
-// Log holds the logger's settings.
+// Log holds the application's logging configuration.
 type Log struct {
-	// Level is the lowest level that is logged, unless a channel or package
-	// has a level of its own, from LOG_LEVEL: debug, info, warning, or
-	// error. It also accepts warn for warning, notice for info, and
-	// critical, alert, and emergency for error.
+	// Level sets the minimum log level emitted unless a channel or package
+	// overrides it, read from LOG_LEVEL. Supported levels are debug, info,
+	// warning, and error; warn maps to warning, notice maps to info, and
+	// critical, alert, and emergency map to error.
 	Level slog.Level
-	// Levels overrides Level for named packages, such as "sms" or
-	// "app/orders", from comma-separated entries in LOG_LEVEL like
+	// Levels overrides [Log.Level] for specific package prefixes, such as "sms"
+	// or "app/orders", parsed from comma-separated entries in LOG_LEVEL like
 	// "info,sms=debug".
 	Levels map[string]slog.Level
-	// Format is text or json, unless a channel has a format of its own,
-	// from LOG_FORMAT.
+	// Format sets the default output format (text or json) unless a channel
+	// specifies its own, read from LOG_FORMAT.
 	Format string
-	// Channels are where log lines are written, from the comma-separated
-	// LOG_CHANNEL, such as stderr,daily. Every channel receives every line
-	// at or above its level.
+	// Channels lists the active log destinations, read from the comma-separated
+	// LOG_CHANNEL, such as stderr,daily. Each channel receives every log entry
+	// at or above its configured level.
 	Channels []LogChannel
-	// Days is how many days of files the daily channel keeps, from
-	// LOG_DAILY_DAYS. Zero keeps them all.
+	// Days sets how many days of log files the daily channel retains, read from
+	// LOG_DAILY_DAYS. Zero keeps all daily log files.
 	Days int
 }
 
-// LogChannel is a destination for log lines.
+// LogChannel configures a single log output destination.
 type LogChannel struct {
-	// Name is where the channel writes: stderr, stdout, daily, which
-	// writes a file per day in storage/logs, such as
-	// laravel-2026-11-12.log, or laravel-cloud-socket, which writes to
-	// Laravel Cloud's Logs page through [LaravelCloud.Socket]. A daily file
-	// starts at midnight in the server's time zone.
+	// Name selects where the channel writes: stderr, stdout, daily (one file
+	// per day in storage/logs, such as laravel-2026-11-12.log, rotating at
+	// midnight in the server's local time zone), or laravel-cloud-socket (which
+	// streams entries to Laravel Cloud through [LaravelCloud.Socket]).
 	Name string
-	// Level is the lowest level the channel writes, from
+	// Level sets the minimum log level for this channel, read from
 	// LOG_<NAME>_LEVEL, such as LOG_DAILY_LEVEL or
-	// LOG_LARAVEL_CLOUD_SOCKET_LEVEL. Nil means [Log.Level].
+	// LOG_LARAVEL_CLOUD_SOCKET_LEVEL. When nil, the channel uses [Log.Level].
 	Level slog.Leveler
-	// Format is text or json, from LOG_<NAME>_FORMAT, such as
-	// LOG_DAILY_FORMAT. Empty means [Log.Format]. The laravel-cloud-socket
-	// channel always writes Laravel Cloud's JSON.
+	// Format sets the output format (text or json) for this channel, read from
+	// LOG_<NAME>_FORMAT, such as LOG_DAILY_FORMAT. When empty, the channel uses
+	// [Log.Format]. The laravel-cloud-socket channel always writes Laravel
+	// Cloud's JSON format.
 	Format string
 }
 

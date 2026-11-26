@@ -41,12 +41,13 @@ func openReaders(cfg Config, driver Driver) ([]*sql.DB, error) {
 	return readers, nil
 }
 
-// Writer returns a copy of d whose reads use the writer, not a read
-// replica, such as for a row that another request has just written:
+// Writer returns a shallow copy of d that routes all reads to the primary
+// writer instead of read replicas, which is useful when reading a row that
+// another request just wrote:
 //
 //	err := db.Table("orders").On(db.From(r).Writer()).Find(r, &order, id)
 //
-// On a connection without read hosts, Writer returns d.
+// When d has no configured [Config.ReadHosts], Writer returns d unchanged.
 func (d *DB) Writer() *DB {
 	if len(d.readers) == 0 {
 		return d
@@ -54,22 +55,24 @@ func (d *DB) Writer() *DB {
 	return d.with(func(c *database) { c.readers = nil })
 }
 
-// TrackWrites returns a context in which a sticky connection remembers that
-// it wrote, so its later reads in the context use the writer. Writes made
-// before it don't count. Each request, console command, and queued job
-// starts with one, so code of your own needs it only for a unit of work
-// that runs outside them, such as each message a long-running consumer
-// handles.
+// TrackWrites returns a copy of ctx that records which sticky connections have
+// written during the current unit of work so subsequent reads on those
+// connections route to the writer. Prior writes are not carried over.
+//
+// HTTP requests, console commands, and queued jobs already run with write
+// tracking enabled, so call TrackWrites only for custom long-lived loops such
+// as a message consumer.
 func TrackWrites(ctx context.Context) context.Context {
 	return context.WithValue(ctx, writesKey{}, &writes{pools: map[*sql.DB]bool{}})
 }
 
-// ReadFromWriter makes every later read in the context's request or
-// command use the writer, on every connection, as though each had written:
+// ReadFromWriter forces all subsequent reads on every connection in ctx's
+// request, command, or job to use the writer instead of read replicas:
 //
 //	db.ReadFromWriter(r)
 //
-// Outside a request or command, use the context it returns.
+// Outside a request, command, or job that already tracks writes, pass the
+// returned context to subsequent queries.
 func ReadFromWriter(ctx context.Context) context.Context {
 	w := writesIn(ctx)
 	if w == nil {

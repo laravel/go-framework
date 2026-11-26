@@ -20,37 +20,49 @@ import (
 // errorsTTL is how long the worker counts a job's errors for MaxErrors.
 const errorsTTL = 24 * time.Hour
 
-// JobInfo describes the job that a [JobProcessed] or [JobFailed] is about.
+// JobInfo identifies the job associated with a [JobProcessed] or [JobFailed]
+// event.
 type JobInfo struct {
-	ID         JobID
-	Name       string
+	// ID is the [JobID] assigned when the job was dispatched.
+	ID JobID
+	// Name is the registered job name.
+	Name string
+	// Connection is the queue connection on which the job ran.
 	Connection string
-	Queue      string
-	// Attempt is the run's number, starting at 1.
+	// Queue is the queue name from which the job was reserved.
+	Queue string
+	// Attempt is the 1-based attempt number for this execution.
 	Attempt int
 }
 
-// JobProcessed follows each run of a job on a worker.
+// JobProcessed is emitted after a worker finishes processing a job attempt.
 type JobProcessed struct {
-	Job      JobInfo
-	Outcome  Outcome
+	// Job identifies the job that ran.
+	Job JobInfo
+	// Outcome describes how the attempt ended.
+	Outcome Outcome
+	// Duration is the total elapsed time to process and settle the job.
 	Duration time.Duration
 }
 
-// JobFailed follows a job that fails for good on a worker.
+// JobFailed is emitted after a job fails permanently on a worker.
 type JobFailed struct {
+	// Job identifies the job that failed.
 	Job JobInfo
+	// Err is the error that caused the permanent failure.
 	Err error
 }
 
-// A Worker runs the jobs of one connection. queue:work runs one.
+// Worker reserves and executes jobs from a single queue connection. The
+// queue:work command runs a Worker loop.
 type Worker struct {
 	q          *Queue
 	connection string
 	driver     Driver
 }
 
-// Worker returns a worker for the connection named connection.
+// Worker returns a [*Worker] for the named connection. It returns an error if
+// no connection with that name is configured.
 func (q *Queue) Worker(connection string) (*Worker, error) {
 	conn, ok := q.shared.cfg.Connections[connection]
 	if !ok {
@@ -60,19 +72,22 @@ func (q *Queue) Worker(connection string) (*Worker, error) {
 	return &Worker{q: q, connection: connection, driver: conn.Driver}, nil
 }
 
-// Reserve reserves the next job from the first of queues that has one, or
-// returns nil when none has.
+// Reserve claims the next available job from the first non-empty queue in
+// queues, or returns nil with a nil error if no job is available.
 func (w *Worker) Reserve(ctx context.Context, queues []string) (Reserved, error) {
 	return w.driver.Reserve(ctx, queues)
 }
 
-// Processed is how a worker's run of a job ended.
+// Processed summarizes the result of a single [Worker.Process] call.
 type Processed struct {
-	// Name is the job's name.
-	Name     string
-	Outcome  Outcome
+	// Name is the registered job name, or "an unreadable job" if the payload
+	// could not be parsed.
+	Name string
+	// Outcome describes how the attempt ended.
+	Outcome Outcome
+	// Duration is the elapsed time spent running and settling the job.
 	Duration time.Duration
-	// Err is the run's error, when it failed.
+	// Err is the error returned by the job when the attempt failed.
 	Err error
 }
 
@@ -82,9 +97,10 @@ type place struct {
 	number            int
 }
 
-// Process runs the reserved job once, then deletes, releases, or fails it
-// as its run asks. The error is a job that couldn't be settled, such as
-// when the database couldn't be reached.
+// Process executes a single attempt of job while renewing its reservation
+// every [Heartbeat], then deletes, releases, or permanently fails it according
+// to the result. It returns an error only if settling the job with the driver
+// fails, such as when the backend cannot be reached.
 func (w *Worker) Process(ctx context.Context, job Reserved) (Processed, error) {
 	ctx = db.TrackWrites(ctx)
 	started := time.Now()

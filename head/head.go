@@ -1,12 +1,12 @@
-// Package head describes what goes in a page's <head>: its title,
-// description, canonical link, robots rules, and the Open Graph and Twitter
-// tags that link previews read. Crawlers read only the first HTML response,
-// so Laravel renders these tags on the server, for views and Inertia pages
-// alike.
+// Package head manages the tags rendered inside a page's <head> element,
+// including the title, meta description, canonical link, robots directives,
+// Open Graph tags, Twitter cards, and JSON-LD structured data. Because
+// crawlers read only the initial HTML response, Laravel renders these tags on
+// the server for both views and Inertia pages.
 //
-// Each page's head comes from layers. The application's [Config] sets
-// defaults, routes and route groups add their own, and handlers merge the
-// metadata that depends on the request:
+// Each page's head is built in layers. The application [Config] sets defaults,
+// routes and route groups add their own metadata, and handlers call [Merge] to
+// supply request-specific values:
 //
 //	func Show(r *web.Request) *web.Response {
 //		post, err := model.FromRoute[models.Post](r, "post")
@@ -19,8 +19,9 @@
 //		return web.View(views.PostsShow(post))
 //	}
 //
-// Layouts render the head with the head view function, as in {{head}},
-// and Inertia's root view with the root's Head.
+// Layouts render the accumulated tags through the head template helper
+// ({{head}}), and Inertia root views receive them through the page's Head
+// field. Call [Render] or [Tags] directly when building a custom response.
 package head
 
 import (
@@ -30,59 +31,57 @@ import (
 	"sync"
 )
 
-// A Head is metadata for a page's <head>, for any layer: the defaults, a
-// route, a handler, or an error page. A field left at its zero value leaves
-// the lower layers' value in place.
+// Head holds metadata for a page's <head> element at any layer: application
+// defaults, route or group metadata, handler overrides, or error pages. Any
+// field left at its zero value preserves the value from lower layers.
 type Head struct {
-	// Title is the page's <title>. It renders through the title template,
-	// as in "About · Laravel", except in the defaults, where it renders as
-	// written and replaces the application's name on pages without a title.
+	// Title is the page's <title>. It is formatted with TitleTemplate, such as
+	// "About · Laravel", except in Config.Defaults where it renders verbatim
+	// and replaces the application name on pages that set no title.
 	Title string
-	// TitleTemplate is the template titles render through, where %s stands
-	// for the title, such as "%s | Laravel News". It must hold %s once. The
-	// highest layer's template wins, and the default is "%s · " and the
-	// application's name. A template of "%s" renders the title as written.
+	// TitleTemplate formats non-default titles, where %s stands for Title, such
+	// as "%s | Laravel News". It must contain %s exactly once. The highest layer
+	// with a non-empty template wins, defaulting to "%s · " followed by the
+	// application name. Set "%s" to render titles without a suffix.
 	TitleTemplate string
-	// Description is <meta name="description">. Open Graph and Twitter fall
-	// back to it.
+	// Description sets <meta name="description">. Open Graph and Twitter
+	// descriptions fall back to it when not overridden.
 	Description string
-	// Canonical is the page's canonical link, made by [CurrentURL] or
+	// Canonical sets the page's canonical <link>, created with [CurrentURL] or
 	// [CanonicalURL].
 	Canonical *Canonical
-	// Robots is <meta name="robots">, such as "noindex, nofollow".
+	// Robots sets <meta name="robots">, such as "noindex, nofollow".
 	Robots string
-	// Type is og:type, such as "website" or "article".
+	// Type sets og:type, such as "website" or "article".
 	Type string
-	// SiteName is og:site_name.
+	// SiteName sets og:site_name.
 	SiteName string
-	// Images are the Open Graph images. A layer's images replace the lower
-	// layers' images, and Twitter falls back to the first.
+	// Images sets the Open Graph images. A non-empty slice replaces images from
+	// lower layers, and Twitter falls back to the first image.
 	Images []Image
-	// TwitterCard is twitter:card, such as "summary" or
-	// "summary_large_image". With a card, the Twitter tags fall back to the
-	// Open Graph ones.
+	// TwitterCard sets twitter:card, such as "summary" or "summary_large_image".
+	// When set, Twitter title, description, and image tags fall back to the
+	// corresponding Open Graph values.
 	TwitterCard string
-	// Meta holds other <meta> tags by name, such as og:locale,
-	// article:author, or twitter:site. Open Graph names render with
-	// property, and other names with name. An entry replaces the tag a field
-	// makes with the same name, as twitter:title replaces the title Twitter
-	// falls back to.
+	// Meta holds additional <meta> tags keyed by tag name, such as "og:locale",
+	// "article:author", or "twitter:site". Open Graph names render with a
+	// property attribute and all other names render with a name attribute. An
+	// entry overrides any tag generated from a struct field with the same name.
 	Meta map[string]string
-	// Links are other <link> tags, such as the page in other languages or
-	// the next page of a list. A higher layer's link with the same Rel and
-	// Hreflang replaces a lower one's.
+	// Links holds additional <link> tags, such as alternate language pages or
+	// pagination links. A higher layer's link with the same Rel and Hreflang
+	// replaces the lower layer's entry.
 	Links []Link
-	// Schemas are JSON-LD structured data, such as the jsonld package's
-	// Product, which each render as a <script type="application/ld+json">.
-	// A layer's schemas add to the lower layers', and a schema that encodes
-	// the same as a lower one renders once.
+	// Schemas holds JSON-LD structured data items, each rendered as a
+	// <script type="application/ld+json"> element. Higher layers append to lower
+	// layers, and identical encoded documents render only once.
 	Schemas []Schema
 }
 
-// A Schema is JSON-LD structured data of a schema.org type. It encodes as
-// a JSON object of the type's properties, and the head adds its @context
-// and @type. The jsonld package has common types, and a struct of your
-// own becomes one with a SchemaType method:
+// Schema represents JSON-LD structured data for a schema.org type. It must
+// marshal as a JSON object of properties, and [Render] adds "@context" and
+// "@type". The jsonld subpackage provides common types, or you can implement
+// SchemaType on your own struct:
 //
 //	type JobPosting struct {
 //		Title string `json:"title"`
@@ -90,60 +89,70 @@ type Head struct {
 //
 //	func (JobPosting) SchemaType() string { return "JobPosting" }
 //
-// A schema with an empty @type, or with a null or empty value at any
-// depth, fails the head's render with the path of the value, so leave
-// empty fields out with omitzero.
+// A schema with an empty @type or a null or empty value at any depth causes
+// [Render] and [Tags] to return an error naming the offending field path, so
+// omit unset fields with the omitzero JSON tag option.
 type Schema interface {
 	SchemaType() string
 }
 
-// An Image is an Open Graph image. A path, such as /images/hero.jpg,
-// renders as a full URL, as crawlers need.
+// Image describes an Open Graph image tag. Relative paths such as
+// "/images/hero.jpg" are resolved to full URLs against [Page.Root].
 type Image struct {
-	URL    string
-	Alt    string
-	Width  int
+	// URL is the image's absolute URL or application-relative path.
+	URL string
+	// Alt is the accessible description rendered in og:image:alt and
+	// twitter:image:alt.
+	Alt string
+	// Width is the image width in pixels, rendered when both Width and Height
+	// are positive.
+	Width int
+	// Height is the image height in pixels, rendered when both Width and Height
+	// are positive.
 	Height int
 }
 
-// A Link is a <link> tag. A path in Href renders as a full URL.
+// Link describes a <link> element. Relative paths in Href are resolved to full
+// URLs against [Page.Root].
 type Link struct {
-	// Rel is the link's relation, such as alternate, prev, or next.
+	// Rel is the link relation, such as "alternate", "prev", or "next".
 	Rel string
-	// Href is the URL it links to.
+	// Href is the target URL or application-relative path.
 	Href string
-	// Hreflang is the language of the page it links to, such as fr.
+	// Hreflang is the language code of the linked page, such as "fr".
 	Hreflang string
 }
 
-// A Canonical is a page's canonical link.
+// Canonical describes a page's canonical <link> element, constructed with
+// [CurrentURL] or [CanonicalURL].
 type Canonical struct {
 	url  string
 	keep []string
 }
 
-// CurrentURL returns a canonical link to the page's own URL, without its
-// query string apart from the parameters named in keep, such as page for a
-// list. So /posts?utm_source=news links to /posts.
+// CurrentURL returns a [Canonical] pointing to the current request URL without
+// its query string, preserving only the query parameters listed in keep (such
+// as "page" for paginated listings). For example, /posts?utm_source=news
+// resolves to /posts.
 func CurrentURL(keep ...string) *Canonical {
 	return &Canonical{keep: keep}
 }
 
-// CanonicalURL returns a canonical link to a URL, or to a path in the
-// application, such as /posts/1.
+// CanonicalURL returns a [Canonical] pointing to an explicit URL or an
+// application-relative path such as "/posts/1".
 func CanonicalURL(url string) *Canonical {
 	return &Canonical{url: url}
 }
 
-// Config is the application's head metadata, which every page starts from.
+// Config holds the application-wide head metadata that every page starts from.
 type Config struct {
-	// Defaults is the head of every page.
+	// Defaults supplies the baseline [Head] for every page.
 	Defaults Head
-	// Errors returns the head of an error page with the status, such as
-	// robots rules that keep error pages out of search results. Its
-	// metadata wins over the route's and the handler's. An error page's
-	// title is the status's text, such as Not Found, and it has no canonical
-	// link unless Errors gives it one.
+	// Errors returns the [Head] applied to error pages for the given HTTP status
+	// code, such as robots rules that exclude error pages from search results.
+	// Its fields override route and handler metadata. Error pages default their
+	// title to the HTTP status text (such as "Not Found") and omit any canonical
+	// link unless Errors sets one.
 	Errors func(status int) Head
 }
 
@@ -160,8 +169,9 @@ type state struct {
 	status int
 }
 
-// NewContext returns ctx with an empty head for one request to page, which
-// starts from cfg. Laravel calls it for every request it handles.
+// NewContext attaches fresh head state for a single request to ctx, starting
+// from cfg and page. Laravel calls NewContext automatically for every request
+// it handles.
 func NewContext(ctx context.Context, cfg Config, page Page) context.Context {
 	return context.WithValue(ctx, contextKey{}, &state{config: cfg, page: page})
 }
@@ -175,11 +185,13 @@ func from(ctx context.Context, caller string) *state {
 	return st
 }
 
-// Merge adds metadata to the head of the page that ctx's request renders.
-// In a handler, pass r. Later calls win, so a handler's metadata wins over
-// a middleware's. Merge before the response renders: views and Inertia
-// pages render when the handler returns. It panics when ctx isn't a
-// request's that Laravel handles.
+// Merge overlays h onto the head metadata for the request carried by ctx. In a
+// handler, pass r directly. Later calls override earlier ones, so handler
+// metadata takes precedence over middleware and route metadata. Call Merge
+// before the response renders, which happens when a handler returns a view or
+// Inertia response.
+//
+// Merge panics if ctx does not belong to a request handled by Laravel.
 func Merge(ctx context.Context, h Head) {
 	st := from(ctx, "Merge")
 	st.mu.Lock()
@@ -188,10 +200,13 @@ func Merge(ctx context.Context, h Head) {
 	st.merged = overlay(st.merged, h)
 }
 
-// ErrorPage makes the page that ctx's request renders an error page with
-// the status, which takes its title from the status and its metadata from
-// the Config's Errors. Laravel calls it for error views and Inertia's error
-// page, and a response of your own that shows an error may call it too.
+// ErrorPage marks the request carried by ctx as an error page with the given
+// HTTP status code. The rendered head takes its default title from the status
+// text and overlays [Config.Errors] on top of any route or handler metadata.
+// Laravel calls ErrorPage for error views and Inertia error responses, and
+// custom error responses may call it too.
+//
+// ErrorPage panics if ctx does not belong to a request handled by Laravel.
 func ErrorPage(ctx context.Context, status int) {
 	st := from(ctx, "ErrorPage")
 	st.mu.Lock()
