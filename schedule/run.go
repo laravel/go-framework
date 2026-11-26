@@ -35,7 +35,9 @@ import (
 //
 // The current minute is read from the application clock carried by ctx, so
 // time travel in tests runs the tasks due at the simulated time. Sub-minute
-// repeats wait in real time for the remainder of that minute.
+// repeats follow that clock too: on a running clock they wait in real time
+// for the remainder of the minute, and on a clock that a test stopped they
+// never come due, so Run returns once the first run of each due task ends.
 //
 // If a task fails, Run logs and reports the error and continues running the
 // remaining due tasks. Missed minutes are not replayed.
@@ -54,8 +56,10 @@ func (s *Schedule) Run(ctx context.Context, report func(Result)) (due int, err e
 	r := &run{schedule: s, minute: minute, report: report, active: map[*Task]bool{}, elections: map[*Task]*election{}}
 	work := context.WithoutCancel(ctx)
 
+	// A stopped clock never reaches a task's next repeat.
+	repeats := !scope.Stopped(ctx)
 	interrupt := &interruption{schedule: s}
-	if slices.ContainsFunc(tasks, func(task *Task) bool { return task.repeat > 0 }) {
+	if repeats && slices.ContainsFunc(tasks, func(task *Task) bool { return task.repeat > 0 }) {
 		interrupt.sent(ctx)
 	}
 
@@ -64,7 +68,7 @@ func (s *Schedule) Run(ctx context.Context, report func(Result)) (due int, err e
 		if ctx.Err() != nil {
 			break
 		}
-		if task.repeat > 0 {
+		if repeats && task.repeat > 0 {
 			next[task] = time.Now().Add(task.repeat)
 		}
 		r.start(work, task)

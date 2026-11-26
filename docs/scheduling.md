@@ -451,3 +451,5 @@ func TestRecentUsersArePrunedAtMidnight(t *testing.T) {
 ```
 
 Functions, jobs, and programs run as usual. Scheduled commands run in the test's own process instead of a new one, so they use the test's database.
+
+Travelling or freezing time stops your application's clock, and the scheduler's [sub-minute](#sub-minute-tasks) repeats follow that clock. So when your schedule has a task such as `EveryFifteenSeconds()`, `schedule:run` in a test runs it once, at the time you travelled to, and returns as soon as the due tasks finish instead of waiting out the rest of the minute. If you'd like to check what a later repeat does, travel to that second, such as `10:01:15`, and run `schedule:run` again.

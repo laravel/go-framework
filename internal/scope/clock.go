@@ -58,3 +58,11 @@ func Now(ctx context.Context) time.Time {
 
 	return time.Now()
 }
+
+// Stopped reports whether a test stopped the clock of the application that
+// ctx carries. Time on a stopped clock moves only when the test moves it.
+func Stopped(ctx context.Context) bool {
+	app, ok := Find[clocked](ctx)
+
+	return ok && app.Clock().stopped.Load() != nil
+}
