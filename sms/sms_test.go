@@ -314,3 +314,25 @@ func TestEveryAttemptOfAQueuedNotificationTextSendsTheSameIdempotencyKey(t *test
 		t.Errorf("the attempts sent the idempotency keys %q and %q, want one key", key, sent[1].Header.Get("Idempotency-Key"))
 	}
 }
+
+func TestDeliveringAQueuedTextUsesTheInstalledFake(t *testing.T) {
+	client := telnyxApp(t, func(cfg *config.Config) { cfg.SMS.From = "+15555550100" })
+	jobs := queuetest.New(client)
+	telnyx := httpclienttest.New(client)
+
+	if err := sms.To("+15555550123").Queue(client.Context(), "Your order shipped."); err != nil {
+		t.Fatal(err)
+	}
+	pushed := jobs.Pushed[any]()
+	if len(pushed) != 1 {
+		t.Fatalf("pushed %d jobs, want 1", len(pushed))
+	}
+
+	texts := smstest.New(client)
+	queuetest.Attempt(t, client.Context(), pushed[0].Job).AssertSucceeded()
+
+	telnyx.AssertNothingSent()
+	texts.AssertSent(func(message sms.Message) bool {
+		return message.To == "+15555550123" && message.Text == "Your order shipped."
+	})
+}

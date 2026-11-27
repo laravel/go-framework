@@ -124,8 +124,9 @@ type Email[M mail.Mailable] struct {
 	*mail.Email
 }
 
-// AssertSent fails the test unless a mailable of type M was sent. When a match
-// function is provided, at least one sent mailable of type M must satisfy it:
+// AssertSent fails the test unless a mailable of type M was sent. When match
+// functions are provided, at least one sent mailable of type M must satisfy
+// every match function:
 //
 //	sent.AssertSent[mails.Welcome]()
 //	sent.AssertSent(func(m mails.OrderShipped, email *mail.Email) bool {
@@ -134,7 +135,7 @@ type Email[M mail.Mailable] struct {
 func (f *Fake) AssertSent[M mail.Mailable](match ...func(M, *mail.Email) bool) {
 	f.t.Helper()
 	for _, sent := range f.Sent[M]() {
-		if len(match) == 0 || match[0](sent.Mailable, sent.Email) {
+		if matches(sent.Mailable, sent.Email, match) {
 			return
 		}
 	}
@@ -187,9 +188,9 @@ type QueuedEmail[M mail.Mailable] struct {
 	mail.QueuedEmail
 }
 
-// AssertQueued fails the test unless a mailable of type M was queued. When a
-// match function is provided, at least one queued mailable of type M must
-// satisfy it:
+// AssertQueued fails the test unless a mailable of type M was queued. When
+// match functions are provided, at least one queued mailable of type M must
+// satisfy every match function:
 //
 //	sent.AssertQueued(func(m mails.OrderShipped, email mail.QueuedEmail) bool {
 //		return email.HasTo("taylor@laravel.com") && email.Queue == "mail"
@@ -197,7 +198,7 @@ type QueuedEmail[M mail.Mailable] struct {
 func (f *Fake) AssertQueued[M mail.Mailable](match ...func(M, mail.QueuedEmail) bool) {
 	f.t.Helper()
 	for _, queued := range f.Queued[M]() {
-		if len(match) == 0 || match[0](queued.Mailable, queued.QueuedEmail) {
+		if matches(queued.Mailable, queued.QueuedEmail, match) {
 			return
 		}
 	}
@@ -216,6 +217,16 @@ func (f *Fake) AssertQueuedTimes[M mail.Mailable](count int) {
 	if queued := len(f.Queued[M]()); queued != count {
 		f.t.Errorf("mailtest: expected %s to be queued %d times, but it was queued %d times. Queued:\n%s", typeName[M](), count, queued, describeQueued(f.QueuedEmails()))
 	}
+}
+
+func matches[M, E any](mailable M, email E, match []func(M, E) bool) bool {
+	for _, fn := range match {
+		if !fn(mailable, email) {
+			return false
+		}
+	}
+
+	return true
 }
 
 func typeName[M any]() string {
