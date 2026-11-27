@@ -1274,3 +1274,55 @@ func TestTheFakeRecordsJobsWithoutRunningThem(t *testing.T) {
 		t.Errorf("faked jobs ran: %q", got)
 	}
 }
+
+func TestRetryingAFailedChainInABatchRevivesItsRemainingJobs(t *testing.T) {
+	eachQueueDatabase(t, func(t *testing.T, client *laraveltest.Client, conn *db.DB) {
+		ctx := client.Context()
+		key := noteKey(t)
+		id, err := queue.NewBatch(
+			queue.NewChain(noteJob{Key: key, Note: "a", Fail: 1}, noteJob{Key: key, Note: "b"}),
+		).AllowFailures().Then(batchNotes{Key: key}).Finally(batchNotes{Key: key}).Dispatch(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		client.Command("queue:work --stop-when-empty").AssertSuccessful()
+		if want := []string{"a", "finally cancelled=false", "failed: a failed"}; !slices.Equal(noted(key), want) {
+			t.Fatalf("noted %q before retry, want %q", noted(key), want)
+		}
+
+		client.Command("queue:retry-batch " + string(id)).AssertSuccessful()
+		client.Command("queue:work --stop-when-empty").AssertSuccessful()
+		if want := []string{"a", "finally cancelled=false", "failed: a failed", "a", "b", "then 2/2", "finally cancelled=false"}; !slices.Equal(noted(key), want) {
+			t.Errorf("noted %q after retry, want b to run before then", noted(key))
+		}
+		batch, ok, err := queue.FindBatch(ctx, id)
+		if err != nil || !ok || batch.PendingJobs != 0 || batch.FailedJobs != 0 || !batch.Finished() {
+			t.Errorf("FindBatch returned %+v, %t, %v, want a finished batch with 0 pending and 0 failed", batch, ok, err)
+		}
+	})
+}
+
+func TestABatchMemberAddingToItsChainCompletesOnSync(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
+		useQueueTables(t, cfg, conn)
+		cfg.Queue.Default = "sync"
+		client := laraveltest.New(t, queueOptions(cfg))
+		ctx := client.Context()
+
+		key := noteKey(t)
+		id, err := queue.NewBatch(numberJob{Key: key, Chain: true}).
+			Then(batchNotes{Key: key}).Finally(batchNotes{Key: key}).Dispatch(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if want := []string{"run 1", "prepended", "appended", "then 3/3", "finally cancelled=false"}; !slices.Equal(noted(key), want) {
+			t.Errorf("noted %q, want %q", noted(key), want)
+		}
+		batch, ok, err := queue.FindBatch(ctx, id)
+		if err != nil || !ok || batch.TotalJobs != 3 || batch.PendingJobs != 0 || !batch.Finished() {
+			t.Errorf("FindBatch returned %+v, %t, %v, want 3/3 finished", batch, ok, err)
+		}
+	})
+}
