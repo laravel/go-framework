@@ -182,25 +182,37 @@ func drive(run *Run, d *definition, input reflect.Value) (output string, returne
 	return output, returned, err
 }
 
-// renewing renews the run's lease until stop is called.
+// renewing renews the run's lease until stop is called and waits for any
+// renewal in flight to finish before stop returns.
 func (w *Workflows) renewing(ctx context.Context, id RunID) (stop func()) {
-	done := make(chan struct{})
+	renewCtx, cancel := context.WithCancel(ctx)
+	stopped := make(chan struct{})
 	ticker := time.NewTicker(lease / 3)
 	go func() {
+		defer close(stopped)
 		defer ticker.Stop()
 		for {
 			select {
-			case <-done:
+			case <-renewCtx.Done():
 				return
 			case <-ticker.C:
-				if _, err := w.store.Renew(ctx, id, lease); err != nil {
+				renewed, err := w.store.Renew(renewCtx, id, lease)
+				if err != nil {
+					if renewCtx.Err() != nil {
+						return
+					}
 					report(ctx, fmt.Errorf("workflow: the lease of the run %s couldn't be renewed: %w", id, err))
+				} else if !renewed {
+					return
 				}
 			}
 		}
 	}()
 
-	return func() { close(done) }
+	return func() {
+		cancel()
+		<-stopped
+	}
 }
 
 // fail fails the run for good, then runs the workflow's Failed method and
