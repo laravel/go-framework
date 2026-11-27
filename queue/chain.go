@@ -155,7 +155,7 @@ func (q *Queue) dispatchChain(ctx context.Context, c chain, batch BatchID, delay
 		spec.Group = cmp.Or(spec.Group, c.Group)
 		spec.Options.Next = &rest
 
-		return q.dispatchBatch(ctx, &spec)
+		return q.dispatchBatch(ctx, &spec, delay)
 	}
 
 	p := q.payload(ctx, *first.Job)

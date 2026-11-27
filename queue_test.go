@@ -1379,3 +1379,28 @@ func TestQueueTablesReadFromTheWriterWhenReplicasLag(t *testing.T) {
 		t.Errorf("Failed().All returned %d jobs, %v, want 1", len(failed), err)
 	}
 }
+
+func TestDelayedBatchesWaitOutTheirDelay(t *testing.T) {
+	eachQueueDatabase(t, func(t *testing.T, client *laraveltest.Client, conn *db.DB) {
+		ctx := client.Context()
+		key := noteKey(t)
+
+		if _, err := queue.Delay(time.Hour).Batch(noteJob{Key: key, Note: "a"}, noteJob{Key: key, Note: "b"}).Dispatch(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := queue.Delay(time.Hour).Chain(queue.NewBatch(noteJob{Key: key, Note: "c"}), noteJob{Key: key, Note: "d"}).Dispatch(ctx); err != nil {
+			t.Fatal(err)
+		}
+
+		client.Command("queue:work --stop-when-empty").AssertSuccessful()
+		if got := noted(key); len(got) != 0 {
+			t.Fatalf("delayed batch jobs ran early: %q", got)
+		}
+
+		client.Travel(time.Hour)
+		client.Command("queue:work --stop-when-empty").AssertSuccessful()
+		if want := []string{"a", "b", "c", "d"}; !slices.Equal(noted(key), want) {
+			t.Errorf("noted %q after delay, want %q", noted(key), want)
+		}
+	})
+}
