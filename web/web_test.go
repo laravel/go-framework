@@ -1245,6 +1245,62 @@ func TestBodyAndFieldLimits(t *testing.T) {
 		AssertJSON(map[string]any{"message": "The POST data is too large."})
 }
 
+func TestDeeplyNestedBracketKeysAreDropped(t *testing.T) {
+	c := client(t, web.Handler(func(r *web.Request) *web.Response {
+		return web.JSON(map[string]any{
+			"ok":         r.Has("ok"),
+			"deep":       r.Has("deep"),
+			"empty_deep": r.Has("empty"),
+			"name":       r.String("name"),
+			"file_ok":    r.HasFile("file_ok" + strings.Repeat(".a", 64)),
+			"file_deep":  r.HasFile("file_deep" + strings.Repeat(".a", 65)),
+		})
+	}).Through(middleware.TrimStrings{}))
+
+	allowedKey := "ok" + strings.Repeat("[a]", 64)
+	deepKey := "deep" + strings.Repeat("[a]", 65)
+	emptyDeepKey := "empty" + strings.Repeat("[]", 65)
+
+	// Form body keeps keys up to 64 bracket levels and drops deeper ones.
+	c.Post("/", url.Values{
+		allowedKey:   {"1"},
+		deepKey:      {"1"},
+		emptyDeepKey: {"1"},
+		"name":       {" Taylor "},
+	}).AssertOK().AssertJSON(map[string]any{
+		"ok":         true,
+		"deep":       false,
+		"empty_deep": false,
+		"name":       "Taylor",
+		"file_ok":    false,
+		"file_deep":  false,
+	})
+
+	// Query string applies the same nesting cap.
+	c.Get("/?" + url.Values{allowedKey: {"1"}, deepKey: {"1"}, "name": {" Taylor "}}.Encode()).
+		AssertOK().AssertJSON(map[string]any{
+		"ok":         true,
+		"deep":       false,
+		"empty_deep": false,
+		"name":       "Taylor",
+		"file_ok":    false,
+		"file_deep":  false,
+	})
+
+	// Multipart text and file fields apply the same nesting cap.
+	c.Upload("/", url.Values{allowedKey: {"1"}, deepKey: {"1"}, "name": {" Taylor "}},
+		webtest.File{Field: "file_ok" + strings.Repeat("[a]", 64), Name: "ok.txt", Content: []byte("ok")},
+		webtest.File{Field: "file_deep" + strings.Repeat("[a]", 65), Name: "deep.txt", Content: []byte("deep")},
+	).AssertOK().AssertJSON(map[string]any{
+		"ok":         true,
+		"deep":       false,
+		"empty_deep": false,
+		"name":       "Taylor",
+		"file_ok":    true,
+		"file_deep":  false,
+	})
+}
+
 func TestUploadsAreSniffedAndRemovedAfterTheResponse(t *testing.T) {
 	png := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89")
 	var kept string

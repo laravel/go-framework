@@ -185,11 +185,15 @@ func (r *Request) readMultipart(boundary string) (map[string]any, error) {
 		if uploads++; limits.Files >= 0 && uploads > limits.Files {
 			return nil, postTooLarge(fmt.Sprintf("the form uploads more than %s (Limits.Files)", count(limits.Files, "file")))
 		}
+		path := segments(part.FormName())
+		if len(path) == 0 {
+			continue
+		}
 		file, err := r.saveUpload(part)
 		if err != nil {
 			return nil, err
 		}
-		key := strings.Join(segments(part.FormName()), ".")
+		key := strings.Join(path, ".")
 		key = strings.TrimSuffix(key, ".")
 		files[key] = append(files[key], file)
 	}
