@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -288,8 +289,16 @@ func newCloudWriter(address string) *cloudWriter {
 
 func (w *cloudWriter) run() {
 	defer close(w.done)
+	var dropping bool
 	for line := range w.pending {
-		_ = w.socket.Send(line)
+		err := w.socket.Send(line)
+		switch {
+		case err == nil:
+			dropping = false
+		case !dropping && !errors.Is(err, net.ErrClosed):
+			dropping = true
+			fmt.Fprintf(os.Stderr, "Laravel Cloud: EVENTS_DROPPED %s can't be written: %v\n", w.socket.Address(), err)
+		}
 	}
 }
 

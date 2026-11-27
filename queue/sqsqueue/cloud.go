@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"go.laravel.com/config"
@@ -455,17 +454,12 @@ func (a *agent) post(ctx context.Context, body []byte) (*http.Response, error) {
 // line. An event that can't be written is dropped, so Laravel Cloud being
 // unreachable never fails a job.
 type events struct {
-	address string
+	socket  *cloud.Socket
 	options Options
-
-	mu   sync.Mutex
-	conn net.Conn
 }
 
-const eventsTimeout = 2 * time.Second
-
 func newEvents(address string, options Options) *events {
-	return &events{address: address, options: options}
+	return &events{socket: cloud.NewSocket(address), options: options}
 }
 
 func (e *events) emit(ctx context.Context, event map[string]any) {
@@ -476,39 +470,9 @@ func (e *events) emit(ctx context.Context, event map[string]any) {
 	}
 	line = append(line, '\n')
 
-	if err := e.write(line); err != nil {
+	if err := e.socket.Send(line); err != nil {
 		e.dropped(ctx, event, err)
 	}
-}
-
-func (e *events) write(line []byte) error {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-
-	for range 2 {
-		reused := e.conn != nil
-		if e.conn == nil {
-			conn, err := cloud.Dial(e.address)
-			if err != nil {
-				return err
-			}
-			e.conn = conn
-		}
-		_ = e.conn.SetWriteDeadline(time.Now().Add(eventsTimeout))
-		if _, err := e.conn.Write(line); err != nil {
-			_ = e.conn.Close()
-			e.conn = nil
-			if !reused {
-				return err
-			}
-			// Reconnect once when a cached connection went stale.
-			continue
-		}
-
-		return nil
-	}
-
-	return nil
 }
 
 // dropped logs an event that couldn't be sent. A failed job's event is an
@@ -516,12 +480,12 @@ func (e *events) write(line []byte) error {
 func (e *events) dropped(ctx context.Context, event map[string]any, err error) {
 	logger := e.options.Logger
 	if event["_cloud_event"] != "failed_job" {
-		logger.DebugContext(ctx, "a Laravel Cloud queue event couldn't be sent", "socket", e.address, "error", err)
+		logger.DebugContext(ctx, "a Laravel Cloud queue event couldn't be sent", "socket", e.socket.Address(), "error", err)
 		return
 	}
 	job, _ := event["job_name"].(string)
 	if job == "" {
 		job, _ = event["id"].(string)
 	}
-	logger.ErrorContext(ctx, "a Laravel Cloud queue event couldn't be sent", "socket", e.address, "error", err, "job", job, "queue", event["queue"])
+	logger.ErrorContext(ctx, "a Laravel Cloud queue event couldn't be sent", "socket", e.socket.Address(), "error", err, "job", job, "queue", event["queue"])
 }

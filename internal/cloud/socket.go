@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -19,20 +18,14 @@ const timeout = 2 * time.Second
 
 // A Socket is a connection to Laravel Cloud's socket, such as
 // unix:///tmp/cloud-init.sock or tcp://127.0.0.1:9000, opened on the
-// first line and again after a line fails. A Socket is safe for concurrent
-// use.
-//
-// A line that can't be written is dropped, so Laravel Cloud being
-// unreachable never fails the work that wrote it. The first line dropped
-// after a working one says so on standard error, which doesn't go through
-// the socket.
+// first line and reconnected once after a cached connection fails. A Socket
+// is safe for concurrent use.
 type Socket struct {
 	address string
 
-	mu       sync.Mutex
-	conn     net.Conn
-	closed   bool
-	dropping bool
+	mu     sync.Mutex
+	conn   net.Conn
+	closed bool
 }
 
 // NewSocket returns a Socket writing to address. The caller owns the socket
@@ -62,7 +55,7 @@ func (s *Socket) Close() error {
 }
 
 // Send writes line, which ends with a newline. The error says why the line
-// was dropped.
+// couldn't be written.
 func (s *Socket) Send(line []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -70,16 +63,8 @@ func (s *Socket) Send(line []byte) error {
 	if s.closed {
 		return net.ErrClosed
 	}
-	err := s.write(line)
-	switch {
-	case err == nil:
-		s.dropping = false
-	case !s.dropping:
-		s.dropping = true
-		fmt.Fprintf(os.Stderr, "Laravel Cloud: EVENTS_DROPPED %s can't be written: %v\n", s.address, err)
-	}
 
-	return err
+	return s.write(line)
 }
 
 func (s *Socket) write(line []byte) error {
