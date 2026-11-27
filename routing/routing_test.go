@@ -270,6 +270,20 @@ func TestRedirectsReuseTheRoutesParameters(t *testing.T) {
 	client.Get("/start").AssertHeader("Location", "/")
 }
 
+func TestWildcardRedirectsCannotEscapeToAnotherHost(t *testing.T) {
+	client := serve(t, func(route *routing.Router) {
+		route.Redirect("/old/{slug...}", "/{slug...}")
+		route.PermanentRedirect("/blog/{slug...}", "https://blog.example.com/{slug...}")
+	})
+	client = client.WithoutRedirects()
+
+	client.Get("/old/%2Fevil.com").AssertStatus(http.StatusFound).AssertHeader("Location", "/%2Fevil.com")
+	client.Get("/old/%2F%2Fevil.com/phish").AssertStatus(http.StatusFound).AssertHeader("Location", "/%2F%2Fevil.com/phish")
+	client.Get("/old/%2F").AssertStatus(http.StatusFound).AssertHeader("Location", "/%2F")
+	client.Get("/old/2026/a%20b").AssertStatus(http.StatusFound).AssertHeader("Location", "/2026/a%20b")
+	client.Get("/blog/%2Fevil.com").AssertStatus(http.StatusMovedPermanently).AssertHeader("Location", "https://blog.example.com/%2Fevil.com")
+}
+
 func TestResourcesRegisterTheConventionalRoutes(t *testing.T) {
 	router := routing.New()
 	router.Resource("blog-posts", routing.Resource{
