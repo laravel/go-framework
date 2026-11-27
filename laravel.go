@@ -787,12 +787,12 @@ func prepare(options Options, root string) (*config.Config, *config.Env, *Regist
 	if options.Configure != nil {
 		options.Configure(&own, env)
 	}
+	defaultErr := useDefaultConnection(&own.Database)
 	packages, packagesErr := register(options.Packages, env, &own)
 	var envErr error
 	if env != nil {
 		envErr = env.Err()
 	}
-	defaultErr := useDefaultConnection(&own.Database)
 
 	return &own, env, packages, errors.Join(envErr, packagesErr, defaultErr)
 }

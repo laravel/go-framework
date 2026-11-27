@@ -702,6 +702,33 @@ func TestConfigureRunsBeforePackageRegister(t *testing.T) {
 	}
 }
 
+func TestPackageRegisterSeesResolvedDefaultDatabaseConnection(t *testing.T) {
+	var seenURL string
+	cfg := laraveltest.Config()
+	cfg.Database.Default = "reporting"
+	app, err := laravel.New(laravel.Options{
+		Config:  cfg,
+		Drivers: databaseDrivers,
+		Configure: func(cfg *config.Config, _ *config.Env) {
+			cfg.Database.Connections = map[string]config.Connection{
+				"reporting": {URL: "sqlite::memory:"},
+			}
+		},
+		Packages: []laravel.Package{
+			registerFunc(func(app *laravel.Registrar) {
+				seenURL = app.Config().Database.URL
+			}),
+		},
+	})
+	if err != nil {
+		t.Fatalf("New returned %v", err)
+	}
+	_ = app.Close()
+	if seenURL != "sqlite::memory:" {
+		t.Errorf("package Register saw Database.URL = %q, want sqlite::memory:", seenURL)
+	}
+}
+
 func TestAPackageAddsBareRoutesWithoutGroupMiddleware(t *testing.T) {
 	pkg := registerFunc(func(app *laravel.Registrar) {
 		app.Bare(func(route *routing.Router, _ *config.Config) {
