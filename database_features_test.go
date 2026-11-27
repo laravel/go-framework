@@ -1,6 +1,8 @@
 package laravel_test
 
 import (
+	"context"
+	"errors"
 	"net/http/httptest"
 	"net/url"
 	"os"
@@ -285,6 +287,132 @@ func TestTheDatabaseSessionDriverKeepsSessionsInTheTable(t *testing.T) {
 		}
 		client.Get("/recall").AssertSee("locale: ").AssertDontSee("fr")
 	})
+}
+
+func TestPreventStaleDatabaseReadsAcrossRequests(t *testing.T) {
+	raw := os.Getenv("LARAVEL_TEST_POSTGRES_URL")
+	if raw == "" {
+		t.Skip("LARAVEL_TEST_POSTGRES_URL is not set")
+	}
+	conn, err := db.Open(db.Config{URL: raw}, postgres.Driver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	endpoints := map[string]string{}
+	for _, name := range []string{"primary", "replica"} {
+		// Separate schemas let the replica keep the old row while the primary changes.
+		schema := "apptest_stale_" + name
+		if _, err := conn.Exec(t.Context(), "create schema "+schema); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _, _ = conn.Exec(context.Background(), "drop schema "+schema+" cascade") })
+		for _, sql := range []string{
+			"create table " + schema + ".posts (title text not null)",
+			"insert into " + schema + ".posts values ('Original')",
+			"create table " + schema + ".sessions (id varchar(255) primary key, user_id bigint, ip_address varchar(45), user_agent text, payload text not null, last_activity timestamp(6) not null)",
+		} {
+			if _, err := conn.Exec(t.Context(), sql); err != nil {
+				t.Fatal(err)
+			}
+		}
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		q := u.Query()
+		q.Set("search_path", schema)
+		u.RawQuery = q.Encode()
+		endpoints[name] = u.String()
+	}
+	cfg := laraveltest.Config()
+	cfg.Session.Driver = "database"
+	cfg.Database.URL = endpoints["primary"]
+	cfg.Database.ReadHosts = []string{endpoints["replica"]}
+	cfg.Database.Connections = map[string]config.Connection{
+		"reporting": {URL: cfg.Database.URL, ReadHosts: cfg.Database.ReadHosts},
+	}
+	posts := db.Table("posts")
+	rolledBack := errors.New("roll back the edit")
+	edit := func(ctx context.Context, title string) error {
+		_, err := posts.Update(ctx, db.Values{"title": title})
+		return err
+	}
+	client := laraveltest.New(t, laravel.Options{
+		Config: cfg, Drivers: []db.Driver{postgres.Driver},
+		Middleware: func(m *laravel.Middleware, _ *config.Config) {
+			m.Web.Append(middleware.PreventStaleDatabaseReads{})
+		},
+		Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
+			route.Get("/posts", func(r *web.Request) *web.Response {
+				titles, err := posts.Pluck[string](r, "title")
+				if err != nil {
+					return web.Fail(err)
+				}
+				reporting, err := posts.Pluck[string](db.Connection(r, "reporting"), "title")
+				if err != nil {
+					return web.Fail(err)
+				}
+				return web.JSON(map[string][]string{"default": titles, "reporting": reporting})
+			})
+			route.Post("/posts", func(r *web.Request) *web.Response {
+				var err error
+				switch r.Query("edit") {
+				case "direct":
+					err = edit(r, "Edited")
+				case "savepoint":
+					err = db.Transaction(r, func(ctx context.Context) error {
+						return db.Transaction(ctx, func(ctx context.Context) error {
+							var title string
+							return db.SelectOne(ctx, &title, "update posts set title = ? returning title", "Committed")
+						})
+					})
+				case "rolled-back-savepoint":
+					err = db.Transaction(r, func(ctx context.Context) error {
+						err := db.Transaction(ctx, func(ctx context.Context) error {
+							if err := edit(ctx, "Discarded"); err != nil {
+								return err
+							}
+							return rolledBack
+						})
+						if errors.Is(err, rolledBack) {
+							return nil
+						}
+						return err
+					})
+				case "read-only":
+					err = db.Transaction(r, func(ctx context.Context) error {
+						_, err := posts.LockForUpdate().Pluck[string](ctx, "title")
+						return err
+					})
+				case "failed":
+					if _, err := posts.Update(r, db.Values{"title": nil}); err == nil {
+						return web.Text("the write unexpectedly succeeded")
+					}
+				case "reporting":
+					err = edit(db.Connection(r, "reporting"), "Reporting edit")
+				}
+				if err != nil {
+					return web.Fail(err)
+				}
+				return web.Redirect("/posts")
+			})
+		}},
+	}).Freeze()
+	want := func(title string) map[string][]string {
+		return map[string][]string{"default": {title}, "reporting": {"Original"}}
+	}
+
+	client.Get("/posts").AssertOK().AssertExactJSON(want("Original"))
+	client.Post("/posts?edit=direct", nil).AssertOK().AssertExactJSON(want("Edited"))
+	client.NewBrowser().Get("/posts").AssertOK().AssertExactJSON(want("Original"))
+	client.Travel(1999 * time.Millisecond).Get("/posts").AssertOK().AssertExactJSON(want("Edited"))
+	client.Travel(time.Millisecond).Get("/posts").AssertOK().AssertExactJSON(want("Original"))
+
+	for _, edit := range []string{"read-only", "failed", "rolled-back-savepoint", "reporting"} {
+		client.Post("/posts?edit="+edit, nil).AssertOK().AssertExactJSON(want("Original"))
+	}
+	client.Post("/posts?edit=savepoint", nil).AssertOK().AssertExactJSON(want("Committed"))
 }
 
 func TestTheSessionLotteryDecidesWhenExpiredSessionsAreRemoved(t *testing.T) {

@@ -252,6 +252,9 @@ func (d *DB) Commit(ctx context.Context) error {
 		release()
 		err = d.finish(ctx, "commit", start, commitErr)
 	}
+	if err == nil {
+		d.tx.frame.publishWrites()
+	}
 	d.end()
 	if err != nil {
 		return err
@@ -407,6 +410,7 @@ func (e *AfterCommitError) Unwrap() error {
 // A savepoint's frame hands its work to its parent when it's released.
 type frame struct {
 	parent *frame
+	writes atomic.Pointer[scope.DatabaseWrites]
 
 	mu    sync.Mutex
 	state frameState
@@ -447,6 +451,21 @@ func (f *frame) hold(w work) (now bool, err error) {
 	}
 
 	return false, errors.New("db: AfterCommit needs a transaction that hasn't rolled back")
+}
+
+// publishWrites passes a savepoint's write to its parent before the parent
+// can resume. Only the outermost commit publishes it to the request.
+func (f *frame) publishWrites() {
+	if f == nil {
+		return
+	}
+	if writes := f.writes.Load(); writes != nil {
+		if f.parent != nil {
+			f.parent.writes.Store(writes)
+		} else {
+			writes.Written.Store(true)
+		}
+	}
 }
 
 // commit ends the frame's transaction or savepoint. The outermost one runs

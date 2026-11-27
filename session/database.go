@@ -21,9 +21,10 @@ type DatabaseStore struct {
 }
 
 // NewDatabaseStore returns a [DatabaseStore] backed by table (such as
-// "sessions") on conn. Sessions expire after being idle for lifetime.
+// "sessions") on conn. It uses the primary so the next request sees changes
+// made to the session. Sessions expire after being idle for lifetime.
 func NewDatabaseStore(conn *db.DB, table string, lifetime time.Duration) *DatabaseStore {
-	return &DatabaseStore{conn: conn, table: table, lifetime: lifetime}
+	return &DatabaseStore{conn: conn.Writer(), table: table, lifetime: lifetime}
 }
 
 // Read returns the payload for id, or nil, nil if no row exists or the session

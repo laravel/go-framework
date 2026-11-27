@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+
+	"go.laravel.com/internal/scope"
 )
 
 // openWriter opens the pool that runs writes and transactions: cfg.WriteURL
@@ -165,6 +167,9 @@ func (d *DB) reader(ctx context.Context, query string) *sql.DB {
 		d.wrote(ctx)
 		return d.pool
 	}
+	if writes := scope.DatabaseWritesFor(ctx, d.pool); writes != nil && writes.ReadFromWriter {
+		return d.pool
+	}
 	if w := writesIn(ctx); w != nil {
 		w.mu.Lock()
 		writer := w.all || d.sticky && w.pools[d.pool]
@@ -186,6 +191,27 @@ func (d *DB) wrote(ctx context.Context) {
 		w.mu.Lock()
 		w.pools[d.pool] = true
 		w.mu.Unlock()
+	}
+}
+
+// recordWrite tracks successful data changes for later requests in the same
+// session, independently of the current request's sticky routing.
+func (d *DB) recordWrite(ctx context.Context, query string, err error) {
+	if err != nil {
+		return
+	}
+	writes := scope.DatabaseWritesFor(ctx, d.pool)
+	if writes == nil || writes.Written.Load() {
+		return
+	}
+	op, _ := statementTarget(query)
+	switch op {
+	case "INSERT", "UPDATE", "DELETE", "REPLACE", "MERGE", "TRUNCATE":
+		if d.tx != nil && d.tx.frame != nil {
+			d.tx.frame.writes.Store(writes)
+		} else {
+			writes.Written.Store(true)
+		}
 	}
 }
 

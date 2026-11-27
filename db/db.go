@@ -501,6 +501,7 @@ func (d *DB) ExecContext(ctx context.Context, query string, args ...any) (sql.Re
 		start := time.Now()
 		d.wrote(ctx)
 		result, err := d.pool.ExecContext(ctx, query, args...)
+		d.recordWrite(ctx, query, err)
 		return result, d.finish(ctx, query, start, err)
 	}
 
@@ -518,6 +519,7 @@ func (d *DB) execHeld(ctx context.Context, release func(), query string, args ..
 	start := time.Now()
 	d.guard(ctx)
 	result, err := d.tx.ExecContext(ctx, query, args...)
+	d.recordWrite(ctx, query, err)
 	release()
 
 	return result, d.finish(ctx, query, start, err)
@@ -573,6 +575,7 @@ func (d *DB) query(ctx context.Context, kind holdKind, query string, args ...any
 	if d.tx == nil {
 		start := time.Now()
 		rows, err := d.reader(ctx, query).QueryContext(ctx, query, args...)
+		d.recordWrite(ctx, query, err)
 		return rows, nil, d.finish(ctx, query, start, err)
 	}
 
@@ -587,6 +590,7 @@ func (d *DB) query(ctx context.Context, kind holdKind, query string, args ...any
 		release()
 		return nil, nil, d.finish(ctx, query, start, err)
 	}
+	d.recordWrite(ctx, query, nil)
 
 	return rows, release, d.finish(ctx, query, start, nil)
 }
@@ -647,7 +651,10 @@ func (d *DB) QueryRowContext(ctx context.Context, query string, args ...any) *sq
 	start := time.Now()
 	defer func() { _ = d.finish(ctx, query, start, nil) }()
 
-	return d.reader(ctx, query).QueryRowContext(ctx, query, args...)
+	row := d.reader(ctx, query).QueryRowContext(ctx, query, args...)
+	d.recordWrite(ctx, query, row.Err())
+
+	return row
 }
 
 // PrepareContext prepares query as written without rewriting ? placeholders,
