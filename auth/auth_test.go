@@ -321,7 +321,29 @@ func apiRoutes(route *routing.Router, cfg *config.Config) {
 
 		return web.JSON(user)
 	})
+	route.Post("/validate", func(r *web.Request) *web.Response {
+		user, err := auth.Validate[User](r, r.String("email"), r.String("password"))
+		if err != nil {
+			return web.Fail(err)
+		}
+		if user == nil {
+			return web.Abort(http.StatusUnauthorized)
+		}
+
+		return web.Text(user.Name)
+	})
 	route.Middleware(tokens).Group(func(route *routing.Router) {
+		route.Post("/reconfirm", func(r *web.Request) *web.Response {
+			user, err := auth.Validate[User](r, r.User[User]().Email, r.String("password"))
+			if err != nil {
+				return web.Fail(err)
+			}
+			if user == nil {
+				return web.Abort(http.StatusUnauthorized)
+			}
+
+			return web.Text(user.Name)
+		})
 		route.Post("/password/reset-link", func(r *web.Request) *web.Response {
 			if err := auth.SendResetLink[User](r, r.User[User]().Email); err != nil {
 				return web.Fail(err)
@@ -596,6 +618,21 @@ func TestRequestGuardsAuthenticateAPIRequests(t *testing.T) {
 	client.GetJSON("/api/me").AssertUnauthorized()
 	client.WithHeader("Authorization", "Bearer token-1").GetJSON("/api/me").AssertOK().AssertJSONPath("name", "Taylor")
 	client.ActingAs(&User{ID: 9, Name: "Abigail"}).GetJSON("/api/me").AssertOK().AssertJSONPath("name", "Abigail")
+}
+
+func TestValidateWorksWithoutASession(t *testing.T) {
+	client, _ := newClient(t)
+	user := createUser(t, client, "Taylor", "taylor@laravel.com", "secret")
+	if _, err := db.Table("users").Where("id", "=", user.ID).Update(client.Context(), db.Values{"api_token": "token-1"}); err != nil {
+		t.Fatal(err)
+	}
+
+	client.PostJSON("/api/validate", map[string]string{"email": "taylor@laravel.com", "password": "secret"}).AssertOK().AssertSee("Taylor")
+	client.PostJSON("/api/validate", map[string]string{"email": "taylor@laravel.com", "password": "wrong"}).AssertUnauthorized()
+
+	api := client.WithToken("token-1")
+	api.PostJSON("/api/reconfirm", map[string]string{"password": "secret"}).AssertOK().AssertSee("Taylor")
+	api.PostJSON("/api/reconfirm", map[string]string{"password": "wrong"}).AssertUnauthorized()
 }
 
 func TestRequestGuardRoutesResetPasswordsAndVerifyEmails(t *testing.T) {
