@@ -422,6 +422,41 @@ func TestAHandlerPastItsDeadlineCantChangeTheRequestThatAnswers(t *testing.T) {
 	c.Post("/fast", url.Values{"name": {"Taylor Otwell"}}).AssertStatus(http.StatusRequestEntityTooLarge)
 }
 
+func TestWithinEnforcesTimeoutAfterClientDisconnects(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	exited := make(chan struct{})
+	defer func() {
+		close(release)
+		<-exited
+	}()
+
+	k, _ := kernel(web.Handler(func(r *web.Request) *web.Response {
+		defer close(exited)
+		close(started)
+		<-release
+
+		return web.Text("late")
+	}).Within(20*time.Millisecond, errors.New("too slow")))
+
+	ctx, leave := context.WithCancel(t.Context())
+	req := httptest.NewRequest(http.MethodGet, "/slow", nil).WithContext(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		k.ServeHTTP(httptest.NewRecorder(), req)
+	}()
+
+	<-started
+	leave()
+
+	select {
+	case <-done:
+	case <-time.After(200 * time.Millisecond):
+		t.Fatal("ServeHTTP did not return after the route timeout once the client disconnected")
+	}
+}
+
 func TestAnHTTPErrorsCauseIsLoggedAndNotShown(t *testing.T) {
 	k, logs := kernel(func(r *web.Request) *web.Response {
 		if r.URL.Path == "/missing" {
