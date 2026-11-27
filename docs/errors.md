@@ -444,10 +444,10 @@ func reportError(ctx context.Context, err error) {
 
 If your error tracker integrates with `slog`, such as Sentry, you don't need a `Report` function. Laravel logs every failure at the `error` level, so [adding the tracker's `slog` handler](logging.md#sentry) captures them automatically.
 
-A Go error carries no stack trace. To help you find where a failure happened, Laravel adds a `location` field to the log line, holding the file and line where a handler or middleware called `web.Fail`, `web.Abort`, or `web.Abortf`. A panic's log line has its whole stack instead:
+A Go error carries no stack trace. To help you find where a failure happened, Laravel adds a `location` field to the log line, holding the file and line where a handler or middleware called `web.Fail`, `web.Abort`, or `web.Abortf`. For the error that fails a command, a queued job, or a function you scheduled with `Call`, the `location` is where its `Run`, `Handle`, or function is declared. A panic's `location` is the line that panicked, and its log line also has the panic's stack, starting at that line. Every line also records the error's Go `type`:
 
 ```text
-level=ERROR msg="charge failed: connection refused" method=POST path=/orders location=/srv/app/handlers/orders/orders.go:42 request_id=6f1c0a9d2b3e4f5a8c7d9e0f1a2b3c4d
+level=ERROR msg="charge failed: connection refused" method=POST path=/orders location=/srv/app/handlers/orders/orders.go:42 type=*net.OpError request_id=6f1c0a9d2b3e4f5a8c7d9e0f1a2b3c4d
 ```
 
 <a name="ignoring-errors"></a>
