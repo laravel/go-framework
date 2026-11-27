@@ -75,7 +75,7 @@ func (m wrapped) Handle(r *Request, next Next) *Response {
 			if inner.Header.Get("Content-Encoding") == "" {
 				res.Header.Del("Content-Encoding")
 			}
-			res.Status, res.Body, res.stream = inner.Status, nil, inner.stream
+			res.Status, res.Body, res.stream, res.request = inner.Status, nil, inner.stream, inner.request
 		}
 	}
 

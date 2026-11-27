@@ -3,10 +3,14 @@ package web_test
 import (
 	"errors"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
+	"go.laravel.com/date"
+	"go.laravel.com/numeric"
 	"go.laravel.com/validation"
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
@@ -388,5 +392,53 @@ func TestValidateUsesFormFieldAsErrorBag(t *testing.T) {
 	c.PostJSON("/", map[string]any{"_form": "item-7", "name": 123}).AssertStatus(http.StatusUnprocessableEntity)
 	if bag != "item-7" {
 		t.Errorf("InputError.Bag = %q, want %q", bag, "item-7")
+	}
+}
+
+type tokenID [4]byte
+
+func (id *tokenID) UnmarshalText(text []byte) error {
+	if len(text) != 4 {
+		return errors.New("bad token")
+	}
+	copy(id[:], text)
+
+	return nil
+}
+
+func TestBindRejectsNonTextValuesForTextUnmarshalers(t *testing.T) {
+	type payload struct {
+		StartsAt time.Time       `json:"starts_at"`
+		On       date.Date       `json:"on"`
+		IP       netip.Addr      `json:"ip"`
+		Amount   numeric.Decimal `json:"amount"`
+		Token    tokenID         `json:"token"`
+	}
+
+	c := client(t, func(r *web.Request) *web.Response {
+		var form payload
+		if err := r.Bind(&form); err != nil {
+			return web.Fail(err)
+		}
+
+		return web.NoContent()
+	})
+
+	for _, bad := range []any{map[string]any{"a": 1}, true, []any{"x"}} {
+		c.PostJSON("/", map[string]any{
+			"starts_at": bad,
+			"on":        bad,
+			"ip":        bad,
+			"amount":    bad,
+			"token":     bad,
+		}).
+			AssertStatus(http.StatusUnprocessableEntity).
+			AssertJSONPath("errors", map[string][]string{
+				"starts_at": {"The starts at field must be a valid date."},
+				"on":        {"The on field must be a valid date."},
+				"ip":        {"The ip field must be a valid IP address."},
+				"amount":    {"The amount field must be a number."},
+				"token":     {"The token field is invalid."},
+			})
 	}
 }
