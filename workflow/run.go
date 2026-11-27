@@ -292,6 +292,9 @@ func (r *Run) step(name string, recorded Entry, found bool, work func(ctx contex
 	} else {
 		output, failure = r.attempt(name, entry.Tries, o.timeout, work)
 	}
+	if r.isLost() {
+		return "", ErrLeaseLost
+	}
 
 	if failure == nil {
 		entry.Output, entry.FinishedAt = output, r.now()
@@ -319,11 +322,11 @@ func (r *Run) step(name string, recorded Entry, found bool, work func(ctx contex
 			wakeAt = r.now().Add(retry.after)
 		}
 	}
-	r.logger.WarnContext(r, "a workflow step failed and will be tried again", "step", name, "attempt", entry.Tries, "error", entry.Error)
 	entry.Status, entry.WakeAt = Pending, wakeAt
 	if err := r.record(entry); err != nil {
 		return "", err
 	}
+	r.logger.WarnContext(r, "a workflow step failed and will be tried again", "step", name, "attempt", entry.Tries, "error", entry.Error)
 	r.suspend(wakeAt)
 
 	return "", nil
@@ -928,4 +931,11 @@ func (r *Run) endLocked(kind endingKind, err error) error {
 	}
 
 	return err
+}
+
+func (r *Run) isLost() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return r.ending != nil && r.ending.kind == lost
 }

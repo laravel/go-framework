@@ -1468,3 +1468,54 @@ func TestAStaleAdvanceWhoseLeaseWasTakenOverCannotOverwriteTheRun(t *testing.T) 
 		events.AssertDispatchedTimes[workflow.RunCompleted](1)
 	})
 }
+
+type cancelDuringStepFlow struct {
+	Key string `json:"key"`
+}
+
+func (f cancelDuringStepFlow) Handle(run *workflow.Run) error {
+	return run.Do("work", func(ctx context.Context) error {
+		if _, err := workflow.Cancel(ctx, run.ID(), "closed"); err != nil {
+			return err
+		}
+
+		return errors.New("aborted mid-step")
+	})
+}
+
+func TestACancelledStepDoesNotLogARetryWarning(t *testing.T) {
+	base := t.TempDir()
+	cfg := laraveltest.Config()
+	cfg.App.BasePath = base
+	cfg.Log.Channels = []config.LogChannel{{Name: "daily", Level: slog.LevelInfo, Format: "json"}}
+
+	app, err := laravel.New(laravel.Options{
+		Config:    cfg,
+		Workflows: []any{cancelDuringStepFlow{}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := app.Context(context.Background())
+	id, err := workflow.Start(ctx, cancelDuringStepFlow{Key: noteKey(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, found, err := workflow.Find(ctx, id)
+	if err != nil || !found || info.Status != workflow.Cancelled {
+		t.Fatalf("Find returned %+v, %v, %v, want cancelled", info, found, err)
+	}
+	if err := app.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	today := filepath.Join(base, "storage", "logs", "laravel-"+time.Now().Format(time.DateOnly)+".log")
+	written, err := os.ReadFile(today)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(written), "a workflow step failed and will be tried again") {
+		t.Fatalf("cancelled run logged a spurious retry warning:\n%s", written)
+	}
+}
