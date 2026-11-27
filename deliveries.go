@@ -22,7 +22,7 @@ var deliveryOptions = queue.Options{Tries: 3, Backoff: []time.Duration{10 * time
 // seal encrypts a delivery job's payload with the application key, so the
 // jobs table holds no addresses, codes, or reply URLs.
 func (a *App) seal(payload []byte) (string, error) {
-	encrypter, err := a.kernel.Encrypter()
+	encrypter, err := a.encrypter()
 	if err != nil {
 		return "", err
 	}
@@ -34,7 +34,7 @@ func (a *App) seal(payload []byte) (string, error) {
 // named, or the defaults for empty names, to wait delay before a worker
 // may run it.
 func (a *App) dispatchDelivery(ctx context.Context, connection, onQueue string, delay time.Duration, job any) error {
-	q := a.kernel.Queue.Delay(delay)
+	q := a.queue.Delay(delay)
 	if connection != "" {
 		q = q.Connection(connection)
 	}

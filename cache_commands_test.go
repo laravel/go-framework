@@ -30,7 +30,7 @@ func databaseCacheApplication(t *testing.T) *App {
 		`create table cache ("key" varchar(255) primary key, value text not null, expiration datetime not null)`,
 		`create table cache_locks ("key" varchar(255) primary key, owner varchar(255) not null, expiration datetime not null)`,
 	} {
-		if _, err := app.kernel.DB.Exec(t.Context(), statement); err != nil {
+		if _, err := app.db.Exec(t.Context(), statement); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -74,7 +74,7 @@ func TestCachePruneDeletesExpiredRows(t *testing.T) {
 	if err := store.Put(ctx, "fresh", "new", time.Hour); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := app.kernel.DB.Exec(t.Context(), `update cache set expiration = '2000-01-01 00:00:00' where "key" like '%stale'`); err != nil {
+	if _, err := app.db.Exec(t.Context(), `update cache set expiration = '2000-01-01 00:00:00' where "key" like '%stale'`); err != nil {
 		t.Fatal(err)
 	}
 
@@ -82,7 +82,7 @@ func TestCachePruneDeletesExpiredRows(t *testing.T) {
 	if want := "Expired entries pruned from cache store `database`.\n"; err != nil || stderr != want {
 		t.Errorf("cache:prune database printed %q (%v), want %q", stderr, err, want)
 	}
-	rows, err := db.Table("cache").On(app.kernel.DB).Count(t.Context())
+	rows, err := db.Table("cache").On(app.db).Count(t.Context())
 	if err != nil || rows != 1 {
 		t.Errorf("the cache table has %d rows (%v), want only the fresh one", rows, err)
 	}

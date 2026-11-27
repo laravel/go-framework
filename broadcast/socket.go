@@ -17,8 +17,8 @@ type requestSocketKey struct{}
 type exceptKey struct{}
 
 // WithRequestSocket returns a copy of ctx carrying the socket ID from a
-// request's [SocketHeader] so [ToOthers] can exclude that tab. The HTTP kernel
-// calls WithRequestSocket automatically when the header is present.
+// request's [SocketHeader] so [ToOthers] can exclude that tab. Laravel calls
+// WithRequestSocket automatically when the header is present.
 func WithRequestSocket(ctx context.Context, socket string) context.Context {
 	return context.WithValue(ctx, requestSocketKey{}, socket)
 }

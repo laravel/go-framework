@@ -443,9 +443,9 @@ func (a *App) pruneCache(ctx context.Context, c *console.Console) error {
 // name, or the application's cache without one, and the store's name.
 func (a *App) commandCache(args []string) (*cache.Cache, string, error) {
 	if len(args) == 0 {
-		return a.kernel.Cache, a.Config().Cache.Store, nil
+		return a.cache, a.Config().Cache.Store, nil
 	}
-	store, err := a.kernel.NamedCache(args[0])
+	store, err := a.namedCache(args[0])
 
 	return store, args[0], err
 }

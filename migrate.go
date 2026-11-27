@@ -183,7 +183,7 @@ type migrationTarget struct {
 func (a *App) migrationTarget(name string) (migrationTarget, error) {
 	if name == "" {
 		database := a.Config().Database
-		return migrationTarget{a.kernel.DB, cmp.Or(database.WriteURL, database.URL), cmp.Or(database.Default, "default")}, nil
+		return migrationTarget{a.db, cmp.Or(database.WriteURL, database.URL), cmp.Or(database.Default, "default")}, nil
 	}
 	connection, ok := a.Config().Database.Connections[name]
 	if !ok {
@@ -195,7 +195,7 @@ func (a *App) migrationTarget(name string) (migrationTarget, error) {
 		return migrationTarget{}, fmt.Errorf("database connection `%s` isn't defined; the connections are `%s`", name, strings.Join(names, "`, `"))
 	}
 
-	return migrationTarget{a.kernel.Connection(name), cmp.Or(connection.WriteURL, connection.URL), name}, nil
+	return migrationTarget{a.connection(name), cmp.Or(connection.WriteURL, connection.URL), name}, nil
 }
 
 // confirmInProduction asks before a command changes a production database,

@@ -55,7 +55,7 @@ func (a *App) Serve(ctx context.Context, addr string) error {
 // since every encrypted cookie would fail. A missing key doesn't, so an
 // application that encrypts nothing needs none.
 func (a *App) serve(ctx context.Context, addr string, c *console.Console) error {
-	if _, err := a.kernel.Encrypter(); err != nil && !errors.Is(err, crypt.ErrMissingKey) {
+	if _, err := a.encrypter(); err != nil && !errors.Is(err, crypt.ErrMissingKey) {
 		return err
 	}
 

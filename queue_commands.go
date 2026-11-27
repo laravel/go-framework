@@ -112,7 +112,7 @@ func (w *queueWorkCommand) Run(ctx context.Context, c *console.Console) error {
 	if w.maxTime > 0 {
 		deadline = time.Now().Add(time.Duration(w.maxTime) * time.Second)
 	}
-	signals := newWorkerSignals(querylog.Quiet(ctx), w.app.kernel.Cache, connection, queues)
+	signals := newWorkerSignals(querylog.Quiet(ctx), w.app.cache, connection, queues)
 	sleep := time.Duration(w.sleep) * time.Second
 	slots := make(chan struct{}, w.concurrency)
 	var running sync.WaitGroup
@@ -326,14 +326,14 @@ func (q *queueClearCommand) Run(ctx context.Context, c *console.Console) error {
 // sharedCache returns the cache that reaches every worker, failing for one
 // that keeps nothing and warning for one that reaches only this process.
 func sharedCache(app *App, c *console.Console) (*cache.Cache, error) {
-	switch app.kernel.Cache.Store().(type) {
+	switch app.cache.Store().(type) {
 	case cache.DiscardStore, *cache.DiscardStore:
 		return nil, fmt.Errorf("cache store `%s` keeps nothing, so no worker would see this; set `CACHE_STORE` to a shared store, such as `database`", app.Config().Cache.Store)
 	case *cache.MemoryStore:
 		c.Warnf("Cache store `%s` only reaches this process. Set `CACHE_STORE` to a shared store, such as `database`.", app.Config().Cache.Store)
 	}
 
-	return app.kernel.Cache, nil
+	return app.cache, nil
 }
 
 type queueRestartCommand struct{ app *App }
@@ -565,7 +565,7 @@ func retryFromCloud(ctx context.Context, app *App, c *console.Console, url strin
 		c.Errorf("no failed job has the ID `%s`", url)
 		return false
 	}
-	encrypter, err := app.kernel.Encrypter()
+	encrypter, err := app.encrypter()
 	if err != nil {
 		c.Error(err.Error())
 		return false

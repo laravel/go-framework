@@ -47,6 +47,27 @@ func (a *App) WaitBackground(ctx context.Context) error {
 	return a.background.wait(ctx)
 }
 
+// runBackground runs work in a tracked goroutine once ctx's transaction
+// commits, passing any error or recovered panic to report unless the shutdown
+// deadline ended the work.
+func (a *App) runBackground(ctx context.Context, work func(ctx context.Context) error, report func(ctx context.Context, err error)) {
+	run := func(ctx context.Context) {
+		err := runRecovered(ctx, work)
+		if err != nil && !(ctx.Err() != nil && errors.Is(context.Cause(ctx), web.ErrShutdown)) {
+			report(ctx, err)
+		}
+	}
+
+	err := db.AfterCommit(ctx, func(ctx context.Context) error {
+		a.background.start(ctx, run)
+
+		return nil
+	})
+	if err != nil {
+		report(ctx, err)
+	}
+}
+
 // runRecovered runs work, and returns a panic in it as a [web.PanicError].
 func runRecovered(ctx context.Context, work func(ctx context.Context) error) (err error) {
 	defer func() {
