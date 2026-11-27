@@ -127,7 +127,7 @@ func Store(r *web.Request) *web.Response {
 }
 ```
 
-The rest of your `Store` handler only runs when the input fits the struct and passes every rule. If it doesn't, `web.Fail` sends the user back to the form with the errors, and your handler never creates the post. Register a `posts.show` route with a `{post}` parameter for the redirect after a successful submission.
+The rest of your `Store` handler only runs when the input fits the struct and passes every rule. If it doesn't, `web.Fail` sends the user back to the form with the errors, and your handler never creates the post.
 
 Copy each field you allow into the model yourself, as this handler does with `Title` and `Body`. The struct literal you write lists the only columns a request may set, so a user can't add `is_admin=1` to the form and change a column you never showed them. Don't validate input into the model struct itself, because then the request may set every field of the model. To learn more, check out the models guide's section on [taking values from a form](models.md#taking-values-from-a-form).
 
@@ -902,7 +902,7 @@ func (StoreAppointment) Rules() validation.Rules {
 
 The `Date` and `DateTime` rules accept only the standard formats that a browser's date inputs and most APIs send, such as `2024-02-29`. Sometimes dates arrive in another format, such as a birthday that users type as `29/02/2024` into a plain text input. For those fields, use `DateFormat` instead, with the layout you expect, written as for [`time.Parse`](https://pkg.go.dev/time#pkg-constants), such as `02/01/2006`. The text must be a real date in exactly that layout, so `02/01/2006` rejects both `29/02/2023` and `1/02/2024`.
 
-Since the text isn't in a standard format, declare the field as a `string`, and parse it after validation. This handler returns the birthday in `YYYY-MM-DD` format:
+Since the text isn't in a standard format, declare the field as a `string`, and parse it into a date after validation:
 
 ```go
 package profile
@@ -936,7 +936,9 @@ func Update(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	return web.JSON(map[string]string{"birthday": birthday.Format(time.DateOnly)})
+	// Store the birthday...
+
+	return web.Back()
 }
 ```
 
@@ -1650,6 +1652,7 @@ The test client's responses have assertions for validation errors. They read the
 package feature_test
 
 import (
+	"net/url"
 	"testing"
 
 	"app/tests"
@@ -1668,7 +1671,7 @@ func TestAPostNeedsATitle(t *testing.T) {
 
 `AssertInvalidMessage` checks that one of the field's messages contains the text. `AssertValid()` with no fields checks that there were no errors at all. For a page with [several forms](#pages-with-several-forms), check a named bag's errors with `AssertInvalidIn("login", "email")`, `AssertInvalidMessageIn`, and `AssertValidIn`.
 
-A browser form that fails validation goes back to the page it came from. To test a form, import `net/url` and send the request `From` that page. Then check the redirect, the errors, and the input Laravel flashed to the session:
+A browser form that fails validation goes back to the page it came from. So to test a form, send the request `From` that page, then check the redirect, the errors, and the input Laravel flashed to the session:
 
 ```go
 client.From("/posts/create").
