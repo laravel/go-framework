@@ -990,6 +990,26 @@ func TestMakeCommandWritesTheCommandAndListsIt(t *testing.T) {
 	}
 }
 
+func TestMakeCommandRejectsInvalidNames(t *testing.T) {
+	for _, name := range []string{"", "   ", "-prune", "posts:prune now", "posts:", ":prune", "123:prune"} {
+		t.Run(fmt.Sprintf("%q", name), func(t *testing.T) {
+			dir := t.TempDir()
+			app := migratingApp(t, dir, "", config.Local, nil)
+
+			_, _, err := runCommand(t, app, "make:command", "--", name)
+			if err == nil {
+				t.Fatalf("make:command accepted %q", name)
+			}
+			if _, panicked := errors.AsType[*web.PanicError](err); panicked {
+				t.Fatalf("make:command panicked on %q: %v", name, err)
+			}
+			if entries, _ := os.ReadDir(filepath.Join(dir, "commands")); len(entries) > 0 {
+				t.Errorf("make:command created files for invalid name %q", name)
+			}
+		})
+	}
+}
+
 func TestMakeJobWritesTheJobAndListsIt(t *testing.T) {
 	dir := t.TempDir()
 	cfg := config.Default()
