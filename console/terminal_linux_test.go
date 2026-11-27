@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -360,5 +361,95 @@ func TestTheLogWritesAboveAProgressBar(t *testing.T) {
 	want := "0/2\r\x1b[2Klevel=INFO msg=\"Step finished.\"\r\n\r\x1b[2K◐ Deploying...  "
 	if !strings.Contains(drawn, want) {
 		t.Errorf("the screen shows %q", drawn)
+	}
+}
+
+func waitTermios(t *testing.T, tty *os.File, match func(*unix.Termios) bool) {
+	t.Helper()
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		termios, err := unix.IoctlGetTermios(int(tty.Fd()), unix.TCGETS)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if match(termios) {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("timed out waiting for terminal mode change")
+}
+
+func TestSecretRestoresTerminalEchoOnTrappedSignal(t *testing.T) {
+	s := openScreen(t)
+	c := console.New(s.tty, s.tty, s.tty)
+	signals := make(chan os.Signal, 1)
+	c.Signals = signals
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.Secret(ctx, "Password")
+		done <- err
+	}()
+
+	waitTermios(t, s.tty, func(mode *unix.Termios) bool { return mode.Lflag&unix.ECHO == 0 })
+	signals <- os.Interrupt
+
+	err := <-done
+	if exit, ok := errors.AsType[*console.ExitError](err); !ok || exit.Code != 130 {
+		t.Fatalf("Secret returned %v, want exit status 130", err)
+	}
+	mode, err := unix.IoctlGetTermios(int(s.tty.Fd()), unix.TCGETS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode.Lflag&unix.ECHO == 0 {
+		t.Error("Secret left terminal echo disabled after a trapped signal")
+	}
+}
+
+func TestRawPromptsStopAndRestoreTerminalOnTrappedSignal(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		ask  func(ctx context.Context, c *console.Console) error
+	}{
+		{"menu", func(ctx context.Context, c *console.Console) error {
+			_, err := c.Choice(ctx, "Which role?", []string{"admin", "editor"})
+			return err
+		}},
+		{"editor", func(ctx context.Context, c *console.Console) error {
+			_, err := c.Ask(ctx, "Email?", console.Hint("Work address."))
+			return err
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := openScreen(t)
+			c := console.New(s.tty, s.tty, s.tty)
+			signals := make(chan os.Signal, 2)
+			c.Signals = signals
+
+			ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+			defer cancel()
+			done := make(chan error, 1)
+			go func() { done <- tt.ask(ctx, c) }()
+
+			waitTermios(t, s.tty, func(mode *unix.Termios) bool { return mode.Lflag&unix.ICANON == 0 })
+			signals <- syscall.SIGHUP
+			signals <- syscall.SIGTERM
+
+			err := <-done
+			if exit, ok := errors.AsType[*console.ExitError](err); !ok || exit.Code != 130 {
+				t.Fatalf("%s returned %v, want exit status 130", tt.name, err)
+			}
+			mode, err := unix.IoctlGetTermios(int(s.tty.Fd()), unix.TCGETS)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mode.Lflag&unix.ICANON == 0 || mode.Lflag&unix.ECHO == 0 {
+				t.Errorf("%s left terminal in raw mode (Lflag=%#x)", tt.name, mode.Lflag)
+			}
+		})
 	}
 }

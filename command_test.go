@@ -900,6 +900,35 @@ func TestEveryCommandAcceptsQuietVerboseAndNoInteraction(t *testing.T) {
 	}
 }
 
+func TestGlobalOptionsWorkBeforeACommandAndSuppressHelp(t *testing.T) {
+	app, err := packagedApp(t, &greetCommand{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, test := range []struct {
+		args           []string
+		stdout, stderr string
+	}{
+		{[]string{"-v", "greet", "Taylor"}, "Hello, Taylor\n", "Greeting...\nUsing Hello\n"},
+		{[]string{"-q", "greet", "Taylor"}, "", ""},
+		{[]string{"-q", "--help"}, "", ""},
+		{[]string{"greet", "-q", "--help"}, "", ""},
+		{[]string{"greet", "--help", "-q"}, "", ""},
+	} {
+		stdout, stderr, err := runCommand(t, app, test.args...)
+		if err != nil || stdout != test.stdout || stderr != test.stderr {
+			t.Errorf("%v printed %q and %q with error %v, want %q and %q", test.args, stdout, stderr, err, test.stdout, test.stderr)
+		}
+	}
+
+	var stdout, stderr bytes.Buffer
+	c := console.New(strings.NewReader("yes\n"), &stdout, &stderr)
+	if err := app.run(t.Context(), "app", []string{"-n", "greet", "Taylor"}, c); err != nil || stdout.String() != "Hello, Taylor\n" {
+		t.Errorf("-n greet printed %q with error %v", stdout.String(), err)
+	}
+}
+
 func TestACommandChoosesItsExitStatus(t *testing.T) {
 	app, err := packagedApp(t, &greetCommand{})
 	if err != nil {
@@ -987,6 +1016,26 @@ func TestMakeCommandWritesTheCommandAndListsIt(t *testing.T) {
 		if source := read(file); !strings.HasPrefix(source, "package commands\n") || !strings.Contains(source, want) {
 			t.Errorf("%s is:\n%s\nwant it to contain %s", file, source, want)
 		}
+	}
+}
+
+func TestMakeCommandRejectsInvalidNames(t *testing.T) {
+	for _, name := range []string{"", "   ", "-prune", "posts:prune now", "posts:", ":prune", "123:prune"} {
+		t.Run(fmt.Sprintf("%q", name), func(t *testing.T) {
+			dir := t.TempDir()
+			app := migratingApp(t, dir, "", config.Local, nil)
+
+			_, _, err := runCommand(t, app, "make:command", "--", name)
+			if err == nil {
+				t.Fatalf("make:command accepted %q", name)
+			}
+			if _, panicked := errors.AsType[*web.PanicError](err); panicked {
+				t.Fatalf("make:command panicked on %q: %v", name, err)
+			}
+			if entries, _ := os.ReadDir(filepath.Join(dir, "commands")); len(entries) > 0 {
+				t.Errorf("make:command created files for invalid name %q", name)
+			}
+		})
 	}
 }
 
