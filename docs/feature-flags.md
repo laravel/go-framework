@@ -411,25 +411,7 @@ func share(r *web.Request) (inertia.Props, error) {
 
 The map from `feature.For(user).All` leaves out application-wide features. If your pages need those too, add the map that `feature.All(r)` returns.
 
-If your pages are [views](views.md), a layout may need a feature on every page, such as to show a link to the new API in the navigation. Rather than pass the feature's value to every view, give your views a `feature` function in the `ViewFuncs` option of `bootstrap/app.go`. The function finds the feature by its stored name and checks it for the logged-in user:
-
-```go
-// bootstrap/app.go
-ViewFuncs: func(ctx context.Context) template.FuncMap {
-	return template.FuncMap{
-		"feature": func(name string) (any, error) {
-			flag, ok := feature.Find(ctx, name)
-			if !ok {
-				return nil, fmt.Errorf("there is no feature named %s", name)
-			}
-
-			return feature.For(models.CurrentUser(ctx)).ValueOf(ctx, flag)
-		},
-	}
-},
-```
-
-Any view may then check a feature by its stored name. An inactive feature is `false`, a rich value is the value itself, and a name that no feature has fails the render:
+If your pages are [views](views.md), every view has a built-in `feature` function that checks a feature by its stored name for the logged-in user, or globally for an application-wide feature. An inactive feature returns its type's zero value (such as `false` or `""`), a rich value returns the value itself, and a name that no feature has fails the render:
 
 ```html
 {{if feature "new_api"}}
@@ -438,6 +420,14 @@ Any view may then check a feature by its stored name. An inactive feature is `fa
 
 {{if eq (feature "purchase-button") "tart-orange"}}
 	<button class="bg-orange-500">Buy now</button>
+{{end}}
+```
+
+For a feature scoped to another model, such as a team, or in a mail view that has no logged-in user, pass the scope as the second argument:
+
+```html
+{{if feature "billing_v2" .Team}}
+	<a href="/billing">Manage billing</a>
 {{end}}
 ```
 
