@@ -79,7 +79,24 @@ import (
 )
 
 func New(t testing.TB, with ...laraveltest.Option) *laraveltest.Client {
-	with = append([]laraveltest.Option{laraveltest.RefreshDatabase}, with...)
+	with = append([]laraveltest.Option{
+		laraveltest.Env(map[string]string{
+			"APP_ENV":              "testing",
+			"APP_DEBUG":            "true",
+			"BCRYPT_ROUNDS":        "4",
+			"BROADCAST_CONNECTION": "discard",
+			"CACHE_STORE":          "memory",
+			"FEATURE_STORE":        "memory",
+			"INERTIA_SSR":          "false",
+			"MAIL_MAILER":          "log",
+			"OTEL_SDK_DISABLED":    "true",
+			"QUEUE_CONNECTION":     "sync",
+			"SESSION_DRIVER":       "memory",
+			"SMS_SENDER":           "log",
+			"WORKFLOW_STORE":       "memory",
+		}),
+		laraveltest.RefreshDatabase,
+	}, with...)
 
 	return laraveltest.New(t, bootstrap.Options(), with...)
 }
@@ -125,56 +142,39 @@ The application under test logs to the test, so a failing test shows each reques
 <a name="configuring-your-tests"></a>
 ## Configuring your tests
 
-A test shouldn't depend on the machine it runs on, so the application under test ignores your `.env` file and your shell's environment. It uses the configuration that `laraveltest.Config()` returns, which sets these variables:
+`laraveltest.New` reads your `.env` file (with variables set in your shell taking precedence), sets `APP_ENV` to `testing`, and applies the overrides passed with `laraveltest.Env` in `tests/tests.go`. Any variable in `.env` that `tests/tests.go` doesn't override, such as `DATABASE_URL` or your application's own API keys, takes effect as usual.
 
-| Variable | Value |
-| --- | --- |
-| `APP_ENV` | `testing` |
-| `APP_DEBUG` | `true` |
-| `APP_KEY` | A new key for each application |
-| `SESSION_DRIVER` | `memory` |
-| `FEATURE_STORE` | `memory` |
-| `BCRYPT_ROUNDS` | `4` |
+If a variable in `.env` is missing or empty, such as `APP_KEY` in CI without a `.env` file, `laraveltest.New` fills in a fresh `APP_KEY` and the same fast, in-memory fallbacks that `tests/tests.go` sets so your tests still run.
 
-Every other setting gets its fallback. For example, the cache keeps its values in memory, and the queue connection is `sync`, so a job runs as soon as it's dispatched.
+To change a variable for every test, add or edit an entry in `laraveltest.Env` inside `tests/tests.go`. To let a `.env` value take effect instead of an override in `tests/tests.go`, such as testing against a Redis cache configured in `.env`, remove that entry from `tests/tests.go`.
 
-To test with another setting, take that configuration, change it, and pass it in the options. This test checks a page with debug mode off, as production runs:
+You may also create a `.env.testing` file in your project root. When `.env.testing` exists, `laraveltest.New` reads it instead of `.env`, and the overrides in `tests/tests.go` still apply on top of it.
+
+To override a variable for one test, pass `laraveltest.Env` to `tests.New`. Later `laraveltest.Env` options layer on top of earlier ones, and they configure both Laravel's settings and the settings your [services](services.md) and [packages](packages.md#testing-packages) read. For example, this test checks a page with debug mode off, as production runs:
 
 ```go
 func TestErrorsHideTheirDetailsInProduction(t *testing.T) {
-	options := bootstrap.Options()
-	options.Config = laraveltest.Config()
-	options.Config.App.Debug = false
-
-	client := laraveltest.New(t, options, laraveltest.RefreshDatabase)
+	client := tests.New(t, laraveltest.Env(map[string]string{
+		"APP_DEBUG": "false",
+	}))
 
 	client.Get("/reports/broken").AssertStatus(500).AssertDontSee("connection refused")
 }
 ```
 
-To change a setting for every test, set it on the configuration that `New` builds in `tests/tests.go`:
-
-```go
-func New(t testing.TB, with ...laraveltest.Option) *laraveltest.Client {
-	options := bootstrap.Options()
-	options.Config = laraveltest.Config()
-	options.Config.Session.Lifetime = 5 * time.Minute
-
-	with = append([]laraveltest.Option{laraveltest.RefreshDatabase}, with...)
-
-	return laraveltest.New(t, options, with...)
-}
-```
-
-Settings of [your own](configuration.md#your-own-settings), which `services.New` reads, and those of your [packages](packages.md#testing-packages) come from an empty environment, so they get their fallbacks too. To give them values, pass `laraveltest.Env` to `tests.New`:
+The same option sets variables your own services read from `env` in `services.New`:
 
 ```go
 func TestPricesAreShownInEuros(t *testing.T) {
-	client := tests.New(t, laraveltest.Env(map[string]string{"BILLING_CURRENCY": "eur"}))
+	client := tests.New(t, laraveltest.Env(map[string]string{
+		"BILLING_CURRENCY": "eur",
+	}))
 
 	client.Get("/pricing").AssertSee("€")
 }
 ```
+
+Pass an empty string, such as `"STRIPE_KEY": ""`, to clear a variable inherited from `.env` for a single test.
 
 <a name="making-requests"></a>
 ## Making requests
@@ -791,7 +791,7 @@ func TestPublishingAPostSavesIt(t *testing.T) {
 }
 ```
 
-Tests don't run against the database that `DATABASE_URL` names, because they would change your development data. Instead, each test package borrows a numbered copy of a test database beside it, which no other running package uses, so `go test ./...` can run your packages at once. For example, when `DATABASE_URL` is `postgres://postgres@127.0.0.1/laravel`, tests use `laravel_test_1`, `laravel_test_2`, and so on. `RefreshDatabase` reads `DATABASE_URL` from your `.env` file or your shell's environment, even though the rest of the test's configuration ignores them. It creates the copies on PostgreSQL and MySQL, so the database user needs permission to create databases. On SQLite, each client gets a new database in memory instead.
+Tests don't run against the database that `DATABASE_URL` names, because they would change your development data. Instead, each test package borrows a numbered copy of a test database beside it, which no other running package uses, so `go test ./...` can run your packages at once. For example, when `DATABASE_URL` is `postgres://postgres@127.0.0.1/laravel`, tests use `laravel_test_1`, `laravel_test_2`, and so on. `RefreshDatabase` uses `DATABASE_URL` from your `.env` or `.env.testing` file, your shell's environment, or `laraveltest.Env`. It creates the copies on PostgreSQL and MySQL, so the database user needs permission to create databases. On SQLite, each client gets a new database in memory instead.
 
 The copies stay between test runs, so your tests don't wait for the migrations every time. When your application's code or the package's tests change, including a migration, Laravel rebuilds the package's copy from all of your [migrations](migrations.md).
 

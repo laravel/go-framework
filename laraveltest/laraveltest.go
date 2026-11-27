@@ -11,8 +11,9 @@
 //		client.Get("/").AssertOK().AssertSee("Laravel")
 //	}
 //
-// By default, [New] applies [Config] instead of reading process environment
-// variables or .env files, so tests behave identically across machines. Pass
+// By default, [New] reads .env.testing when present (or .env otherwise) beneath
+// the process environment, sets APP_ENV to testing, fills in fast, in-memory
+// fallbacks for unset variables, and layers any [Env] options on top. Pass
 // options such as [RefreshDatabase], [SeedOnce], [FakeDisk], [Env], [Queue],
 // or [Lottery] to customize the test application.
 package laraveltest
@@ -59,9 +60,12 @@ func (f OptionFunc) Install(t testing.TB, options *laravel.Options) {
 // automatically via t.Cleanup, and New fails the test if building the
 // application returns an error.
 //
-// When left unset in options, New applies [Config], provides an empty package
-// environment, and directs logs to t.Output() so failing tests include request
-// errors. Each [Option] in with is then applied in order.
+// When left unset in options, New reads .env.testing (or .env) beneath the
+// process environment, sets APP_ENV to testing, fills in fast, in-memory
+// fallbacks for unset variables, applies any [Env] options in order, builds
+// [laravel.Options.Config] from that environment, and directs logs to
+// t.Output() so failing tests include request errors. Each remaining [Option]
+// in with is then applied in order.
 //
 // Every HTTP request waits for background work started during that request to
 // finish before returning, so assertions can observe its side effects. If
@@ -70,14 +74,22 @@ func (f OptionFunc) Install(t testing.TB, options *laravel.Options) {
 func New(t testing.TB, options laravel.Options, with ...Option) *Client {
 	t.Helper()
 
-	if options.Config == nil {
-		options.Config = Config()
-	}
+	explicitConfig := options.Config != nil
 	if options.Logger == nil {
 		options.Logger = slog.New(web.LogHandler(slog.NewTextHandler(t.Output(), nil)))
 	}
 	if options.Env == nil {
-		options.Env = config.NewEnv(nil)
+		options.Env = testEnv(config.Root())
+	} else {
+		options.Env = options.Env.With(nil)
+	}
+	for _, option := range with {
+		if env, ok := option.(envOption); ok {
+			options.Env = options.Env.With(env.vars)
+		}
+	}
+	if options.Config == nil {
+		options.Config = config.FromEnv(options.Env)
 	}
 	seeds := seedingOf(t, options, with)
 	for _, option := range with {
@@ -86,7 +98,7 @@ func New(t testing.TB, options laravel.Options, with ...Option) *Client {
 	seededOnce := false
 	if seeds != nil {
 		seeds.options.Env = options.Env
-		seededOnce = refresh(t, &options, seeds)
+		seededOnce = refresh(t, &options, seeds, explicitConfig)
 	}
 	var sessions sessionMiddleware
 	options.Middleware = sessions.capture(options.Middleware)
@@ -162,18 +174,60 @@ func (h waitingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// Env provides environment variables to the application's services and
-// packages instead of the default empty environment:
+// Env overlays environment variables onto the test application's environment,
+// replacing any values read from .env, .env.testing, the process environment,
+// or an earlier Env option:
 //
-//	client := laraveltest.New(t, options, laraveltest.Env(map[string]string{
-//		"SLACK_WEBHOOK_URL": "https://hooks.slack.com/services/T0/B0/x",
+//	client := tests.New(t, laraveltest.Env(map[string]string{
+//		"APP_DEBUG":        "false",
+//		"BILLING_CURRENCY": "eur",
 //	}))
 //
-// Core framework settings still come from options.Config.
+// Variables set with Env configure Laravel itself (unless options.Config is
+// supplied directly) as well as your application's services and packages. Set a
+// variable to "" to clear a value inherited from .env or an earlier option.
 func Env(vars map[string]string) Option {
-	return OptionFunc(func(t testing.TB, options *laravel.Options) {
-		options.Env = config.NewEnv(vars)
-	})
+	return envOption{vars: vars}
+}
+
+type envOption struct {
+	vars map[string]string
+}
+
+// Install does nothing: New merges Env options in order before building
+// options.Config so every option and subsystem sees the final environment.
+func (envOption) Install(testing.TB, *laravel.Options) {}
+
+var testFallbacks = map[string]string{
+	"APP_DEBUG":            "true",
+	"BCRYPT_ROUNDS":        "4",
+	"BROADCAST_CONNECTION": "discard",
+	"CACHE_STORE":          "memory",
+	"FEATURE_STORE":        "memory",
+	"INERTIA_SSR":          "false",
+	"MAIL_MAILER":          "log",
+	"OTEL_SDK_DISABLED":    "true",
+	"QUEUE_CONNECTION":     "sync",
+	"SESSION_DRIVER":       "memory",
+	"SMS_SENDER":           "log",
+	"WORKFLOW_STORE":       "memory",
+}
+
+func testEnv(root string) *config.Env {
+	env := config.ReadTestingEnv(root)
+	overrides := map[string]string{
+		"APP_ENV": string(config.Testing),
+	}
+	if _, ok := env.Lookup("APP_KEY"); !ok {
+		overrides["APP_KEY"] = crypt.GenerateKey(crypt.AES256CBC)
+	}
+	for name, value := range testFallbacks {
+		if _, ok := env.Lookup(name); !ok {
+			overrides[name] = value
+		}
+	}
+
+	return env.With(overrides)
 }
 
 // Queue sets the default queue connection to name instead of sync, so
@@ -218,15 +272,15 @@ func Lottery(results lottery.Results) Option {
 	})
 }
 
-// Config returns a default [*config.Config] tailored for tests. It ignores
-// process environment variables and .env files so tests run the same way on
-// every machine: the environment is testing, debug mode is enabled, a fresh
-// encryption key is generated, sessions and feature flags use in-memory
-// stores, and bcrypt uses its lowest cost (4 rounds) so password hashing stays
-// fast.
+// Config returns a standalone [*config.Config] tailored for tests, without
+// reading process environment variables or .env files: the environment is
+// testing, debug mode is enabled, a fresh encryption key is generated, sessions
+// and feature flags use in-memory stores, and bcrypt uses its lowest cost (4
+// rounds) so password hashing stays fast.
 //
-// Modify the returned configuration before calling [New] to test custom
-// settings:
+// Most application tests leave [laravel.Options.Config] nil so [New] builds the
+// configuration from .env.testing or .env plus any [Env] options. Use Config
+// when a test builds a [*config.Config] directly:
 //
 //	options := bootstrap.Options()
 //	options.Config = laraveltest.Config()

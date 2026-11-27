@@ -77,3 +77,68 @@ func TestLogLevelParsesPackageOverrides(t *testing.T) {
 		t.Errorf("Level = %v, Levels = %v", cfgOnly.Log.Level, cfgOnly.Log.Levels)
 	}
 }
+
+func TestReadTestingEnvPrefersEnvTestingOverDotenv(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("FROM_DOTENV=yes\nSHARED=dotenv\nPROCESS_WINS=dotenv\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PROCESS_WINS", "shell")
+
+	fromDotenv := config.ReadTestingEnv(dir)
+	if err := fromDotenv.Err(); err != nil {
+		t.Fatalf("ReadTestingEnv(.env) returned %v", err)
+	}
+	if got := fromDotenv.String("FROM_DOTENV", ""); got != "yes" {
+		t.Errorf("FROM_DOTENV = %q, want yes", got)
+	}
+	if got := fromDotenv.String("SHARED", ""); got != "dotenv" {
+		t.Errorf("SHARED = %q, want dotenv", got)
+	}
+	if got := fromDotenv.String("PROCESS_WINS", ""); got != "shell" {
+		t.Errorf("PROCESS_WINS = %q, want shell", got)
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, ".env.testing"), []byte("SHARED=testing\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fromTesting := config.ReadTestingEnv(dir)
+	if err := fromTesting.Err(); err != nil {
+		t.Fatalf("ReadTestingEnv(.env.testing) returned %v", err)
+	}
+	if got := fromTesting.String("SHARED", ""); got != "testing" {
+		t.Errorf("SHARED = %q, want testing", got)
+	}
+	if _, ok := fromTesting.Lookup("FROM_DOTENV"); ok {
+		t.Error("FROM_DOTENV was loaded from .env even though .env.testing exists")
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, ".env.testing"), []byte("BROKEN=\"unterminated\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	broken := config.ReadTestingEnv(dir)
+	if err := broken.Err(); err == nil || !strings.Contains(err.Error(), ".env.testing") {
+		t.Errorf("Err() = %v, want an error naming .env.testing", err)
+	}
+	if _, ok := broken.Lookup("FROM_DOTENV"); ok {
+		t.Error("malformed .env.testing fell back to .env")
+	}
+}
+
+func TestEnvWithOverlaysWithoutMutatingOriginal(t *testing.T) {
+	base := config.NewEnv(map[string]string{"APP_NAME": "Acme", "STRIPE_KEY": "sk_test"})
+	overlaid := base.With(map[string]string{"APP_NAME": "Bookings", "STRIPE_KEY": ""})
+
+	if got := base.String("APP_NAME", ""); got != "Acme" {
+		t.Errorf("base APP_NAME = %q, want Acme", got)
+	}
+	if got := base.String("STRIPE_KEY", ""); got != "sk_test" {
+		t.Errorf("base STRIPE_KEY = %q, want sk_test", got)
+	}
+	if got := overlaid.String("APP_NAME", ""); got != "Bookings" {
+		t.Errorf("overlaid APP_NAME = %q, want Bookings", got)
+	}
+	if _, ok := overlaid.Lookup("STRIPE_KEY"); ok {
+		t.Error("overlaid STRIPE_KEY should be cleared")
+	}
+}

@@ -4,8 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -45,19 +47,37 @@ func NewEnv(vars map[string]string) *Env {
 // missing .env file is ignored. If .env exists but cannot be read or parsed,
 // [Env.Err] reports the error.
 func ReadEnv(dir string) *Env {
+	return readEnvFiles(dir, ".env")
+}
+
+// ReadTestingEnv loads the process environment and any variables from
+// .env.testing in dir when it exists, or from .env otherwise. Process
+// environment variables take precedence over the file, and missing files are
+// ignored. If the chosen file exists but cannot be read or parsed, [Env.Err]
+// reports the error.
+func ReadTestingEnv(dir string) *Env {
+	return readEnvFiles(dir, ".env.testing", ".env")
+}
+
+func readEnvFiles(dir string, files ...string) *Env {
 	env := &Env{vars: map[string]string{}}
 
-	path := filepath.Join(dir, ".env")
-	switch dotenv, err := godotenv.Read(path); {
-	case err == nil:
-		env.dotenv = dotenv
-		for name, value := range dotenv {
-			env.vars[name] = value
+	for _, name := range files {
+		path := filepath.Join(dir, name)
+		switch dotenv, err := godotenv.Read(path); {
+		case err == nil:
+			env.dotenv = dotenv
+			for key, value := range dotenv {
+				env.vars[key] = value
+			}
+			goto process
+		case !errors.Is(err, fs.ErrNotExist):
+			env.record(name, fmt.Errorf("config: %s: %w", path, err))
+			goto process
 		}
-	case !errors.Is(err, fs.ErrNotExist):
-		env.record(".env", fmt.Errorf("config: %s: %w", path, err))
 	}
 
+process:
 	for _, pair := range os.Environ() {
 		if name, value, ok := strings.Cut(pair, "="); ok {
 			env.vars[name] = value
@@ -65,6 +85,25 @@ func ReadEnv(dir string) *Env {
 	}
 
 	return env
+}
+
+// With returns a copy of e with vars overlaid on top, replacing any existing
+// variables with the same names.
+func (e *Env) With(vars map[string]string) *Env {
+	if e == nil {
+		return NewEnv(maps.Clone(vars))
+	}
+
+	merged := make(map[string]string, len(e.vars)+len(vars))
+	maps.Copy(merged, e.vars)
+	maps.Copy(merged, vars)
+
+	return &Env{
+		vars:     merged,
+		dotenv:   maps.Clone(e.dotenv),
+		problems: slices.Clone(e.problems),
+		reported: maps.Clone(e.reported),
+	}
 }
 
 // Root returns the application's root directory, where Laravel looks for .env.

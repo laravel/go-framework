@@ -313,9 +313,9 @@ You may set `APP_BASE_PATH` in your server's environment or in your `.env` file.
 <a name="configuration-in-tests"></a>
 ## Configuration in tests
 
-Each test gets a configuration of its own, so changing a setting in one test never affects another. Tests also ignore your `.env` file and the process's environment, so they run the same on every machine. The [testing guide](testing.md#configuring-your-tests) lists the settings tests start with.
+Each test gets a configuration of its own, so changing a setting in one test never affects another. Tests read your `.env` file (or `.env.testing` when present) and apply the overrides in `tests/tests.go`. The [testing guide](testing.md#configuring-your-tests) lists the overrides new applications start with.
 
-To change one of Laravel's settings for a test, start from `laraveltest.Config()`, change the field, and pass the configuration in your options. For example, this test checks that the welcome page shows the application's name:
+To change a variable for one test, pass `laraveltest.Env` to `tests.New`. It applies to both Laravel's settings and your [own settings](#your-own-settings). For example, this test checks that the welcome page shows the application's name:
 
 ```go
 package feature_test
@@ -325,22 +325,16 @@ import (
 
 	"go.laravel.com/laraveltest"
 
-	"app/bootstrap"
+	"app/tests"
 )
 
 func TestTheWelcomePageShowsTheApplicationName(t *testing.T) {
-	options := bootstrap.Options()
-	options.Config = laraveltest.Config()
-	options.Config.App.Name = "Bookings"
-
-	client := laraveltest.New(t, options)
+	client := tests.New(t, laraveltest.Env(map[string]string{
+		"APP_NAME": "Bookings",
+	}))
 
 	client.Get("/").AssertOK().AssertProp("name", "Bookings")
 }
 ```
 
-Your [own settings](#your-own-settings) read an empty environment in tests, so they get their fallbacks. To give them values, pass `laraveltest.Env` with the variables the test needs:
-
-```go
-client := tests.New(t, laraveltest.Env(map[string]string{"STRIPE_TIMEOUT": "5"}))
-```
+`laraveltest.Env` changes only the variables you name. Every other setting keeps its value from `.env` and `tests/tests.go`.

@@ -132,10 +132,10 @@ func seedingOf(t testing.TB, options laravel.Options, with []Option) *seeding {
 
 // refresh gives the options a test database in a transaction, and reports
 // whether the seeders seeded the database once, rather than for this test.
-func refresh(t testing.TB, options *laravel.Options, seeds *seeding) (seededOnce bool) {
+func refresh(t testing.TB, options *laravel.Options, seeds *seeding, explicitConfig bool) (seededOnce bool) {
 	t.Helper()
 
-	databaseURL, given := testDatabaseURL(t, options)
+	databaseURL, given := testDatabaseURL(t, options, explicitConfig)
 	// The migrations include the packages', which the application adds
 	// itself once it is built.
 	migrations, err := laravel.Migrations(*options)
@@ -190,13 +190,13 @@ func refresh(t testing.TB, options *laravel.Options, seeds *seeding) (seededOnce
 }
 
 // testDatabaseURL returns the URL of the test database, and whether
-// options.Config gave it.
-func testDatabaseURL(t testing.TB, options *laravel.Options) (string, bool) {
+// options.Config gave it explicitly.
+func testDatabaseURL(t testing.TB, options *laravel.Options, explicitConfig bool) (string, bool) {
 	t.Helper()
 
 	given := options.Config.Database.URL
 	if given == "" {
-		given = config.ReadEnv(config.Root()).String("DATABASE_URL", "")
+		given = options.Env.String("DATABASE_URL", "")
 	}
 
 	switch {
@@ -204,7 +204,7 @@ func testDatabaseURL(t testing.TB, options *laravel.Options) (string, bool) {
 		t.Fatal("laraveltest: RefreshDatabase needs a database: set DATABASE_URL, such as postgres://postgres@127.0.0.1/laravel, and tests use laravel_test_1")
 	case strings.HasPrefix(strings.ToLower(given), "sqlite:"):
 		return "sqlite::memory:", false
-	case options.Config.Database.URL != "":
+	case explicitConfig && options.Config.Database.URL != "":
 		return given, true
 	}
 

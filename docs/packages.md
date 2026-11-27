@@ -640,7 +640,7 @@ func TestTheRouteAnswersWithAQuote(t *testing.T) {
 }
 ```
 
-A test shouldn't depend on the machine it runs on, so `laraveltest.New` gives packages an empty environment, and your package's settings get their fallbacks. When a test needs a setting changed, set the variable with `laraveltest.Env`:
+When a package repository has no `.env` file, your package's settings keep their fallbacks. When a test needs a setting changed, set the variable with `laraveltest.Env`:
 
 ```go
 func TestTurningOffTheHeaderSkipsTheMiddleware(t *testing.T) {
