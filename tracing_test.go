@@ -280,6 +280,36 @@ func TestACommandIsASpanUnlessItIsLongRunning(t *testing.T) {
 	}
 }
 
+type backgroundCommand struct{}
+
+func (*backgroundCommand) Name() string        { return "reports:mail" }
+func (*backgroundCommand) Description() string { return "" }
+func (*backgroundCommand) Run(ctx context.Context, _ *console.Console) error {
+	laravel.Background(ctx, func(context.Context) error {
+		return errors.New("the mail server is down")
+	})
+
+	return nil
+}
+
+func TestBackgroundWorkIsASpanInsideItsCaller(t *testing.T) {
+	options := laravel.Options{Commands: []laravel.Command{&backgroundCommand{}}}
+	exporter := traced(&options)
+	client := laraveltest.New(t, options)
+
+	client.Command("reports:mail").AssertSuccessful()
+
+	spans := exporter.GetSpans()
+	background := spanNamed(t, spans, "background")
+	assertChild(t, background, spanNamed(t, spans, "reports:mail"))
+	if background.Status.Code != codes.Error || background.Status.Description != "the mail server is down" {
+		t.Errorf("the background span's status is %v, want the work's error", background.Status)
+	}
+	if !slices.ContainsFunc(background.Events, func(e sdktrace.Event) bool { return e.Name == "the mail server is down" }) {
+		t.Errorf("the background span's events are %v, want the reported error", background.Events)
+	}
+}
+
 // tracedJob fails when Fail is set.
 type tracedJob struct{ Fail bool }
 
@@ -1007,7 +1037,7 @@ func TestCacheKeyStripsPrefixAndErrorOmitsHitAttribute(t *testing.T) {
 	if errSpan.Status.Code != codes.Error {
 		t.Errorf("failed cache.get status = %v, want Error", errSpan.Status)
 	}
-	if attr(errSpan, "cache.hit").Type() != attribute.INVALID {
+	if slices.ContainsFunc(errSpan.Attributes, func(kv attribute.KeyValue) bool { return kv.Key == "cache.hit" }) {
 		t.Errorf("failed cache.get unexpectedly set cache.hit = %v", attr(errSpan, "cache.hit"))
 	}
 }
