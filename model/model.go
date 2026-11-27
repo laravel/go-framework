@@ -364,6 +364,9 @@ func (s *schema) parseKey(key string) (any, bool) {
 // parse converts text from a URL to a value of type t, as a column's field
 // holds it. It reports false when the text doesn't parse.
 func parse(t reflect.Type, key string) (any, bool) {
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
 	ptr := reflect.New(t)
 	if text, ok := ptr.Interface().(encoding.TextUnmarshaler); ok {
 		err := text.UnmarshalText([]byte(key))
