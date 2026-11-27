@@ -282,7 +282,7 @@ func (s *Set) compile() *compiled {
 			continue
 		}
 		f := &file{name: src.name, trees: trees}
-		for _, tree := range trees {
+		for _, tree := range f.ordered() {
 			f.refs = append(f.refs, references(tree.Root)...)
 		}
 		lib[src.name] = f
@@ -403,31 +403,30 @@ func references(node parse.Node) []string {
 }
 
 // closure returns the files that the view named name includes, directly or
-// through other files, with the view's own file last. A name resolves only
-// to the file it names, so a block that a view doesn't define fails rather
-// than borrowing another view's.
+// through other files, with each referenced file before the file that
+// includes it so nested layouts override their parent's blocks. A name
+// resolves only to the file it names, so a block that a view doesn't define
+// fails rather than borrowing another view's.
 func (l library) closure(name string) []*file {
-	seen := map[string]bool{name: true}
-	queue := []string{name}
-	for len(queue) > 0 {
-		f := l[queue[0]]
-		queue = queue[1:]
+	seen := map[string]bool{}
+	var files []*file
+	var visit func(name string)
+	visit = func(name string) {
+		if seen[name] {
+			return
+		}
+		seen[name] = true
+		f := l[name]
 		for _, ref := range f.refs {
-			if l[ref] != nil && !seen[ref] {
-				seen[ref] = true
-				queue = append(queue, ref)
+			if l[ref] != nil {
+				visit(ref)
 			}
 		}
+		files = append(files, f)
 	}
+	visit(name)
 
-	var files []*file
-	for _, other := range slices.Sorted(maps.Keys(seen)) {
-		if other != name {
-			files = append(files, l[other])
-		}
-	}
-
-	return append(files, l[name])
+	return files
 }
 
 // A view is one HTML view's set, parsed and never executed, which each
