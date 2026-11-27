@@ -37,6 +37,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"go.laravel.com/auth/social"
+	"go.laravel.com/broadcast"
 	"go.laravel.com/cache"
 	"go.laravel.com/config"
 	"go.laravel.com/crypt"
@@ -48,6 +49,7 @@ import (
 	"go.laravel.com/internal/authguard"
 	"go.laravel.com/internal/scope"
 	"go.laravel.com/internal/socialdrivers"
+	"go.laravel.com/internal/telemetry"
 	"go.laravel.com/internal/version"
 	"go.laravel.com/lottery"
 	"go.laravel.com/mail"
@@ -63,6 +65,8 @@ import (
 	"go.laravel.com/slack"
 	"go.laravel.com/sms"
 	"go.laravel.com/storage"
+	"go.laravel.com/urls"
+	"go.laravel.com/vite"
 	"go.laravel.com/web"
 	"go.laravel.com/workflow"
 )
@@ -338,6 +342,33 @@ type App struct {
 	// root is the directory that holds the .env file.
 	root string
 
+	db          *db.DB
+	connections map[string]*db.DB
+	events      *event.Dispatcher
+	redis       *redis.Connections
+	cache       *cache.Cache
+	namedCache  func(name string) (*cache.Cache, error)
+	features    *feature.Features
+	broadcast   *broadcast.Broadcaster
+	storage     *storage.Disk
+	mailer      *mail.Mailer
+	sms         *sms.Texter
+	slack       *slack.Bot
+	queue       *queue.Queue
+	notifier    *notification.Notifier
+	http        *httpclient.Client
+	process     *process.Runner
+	lottery     lottery.Results
+	users       map[reflect.Type]any
+	services    []any
+
+	cipher    *crypt.Encrypter
+	cipherErr error
+	urls      *urls.Generator
+	vite      *vite.Vite
+	// clock is the application's clock, which a test may stop.
+	clock scope.Clock
+
 	migrations  []db.Migration
 	seeders     []Seeder
 	drivers     []db.Driver
@@ -426,7 +457,7 @@ func New(options Options) (*App, error) {
 	broadcaster, broadcastErr := newBroadcaster(cfg, logger, app)
 	listeners := slices.Concat(packages.listeners, options.Listeners)
 	events := event.New(append([]event.Listener{event.Listen(broadcaster.Event).ContinueOnError()}, bind(listeners)...))
-	encrypter, _ := crypt.New(cfg.App.Key, cfg.App.Cipher, cfg.App.PreviousKeys...)
+	encrypter, encrypterErr := crypt.New(cfg.App.Key, cfg.App.Cipher, cfg.App.PreviousKeys...)
 	conn = conn.WithEncrypter(encrypter).WithMorphs(options.Morphs...)
 	for name, other := range connections {
 		connections[name] = other.WithEncrypter(encrypter).WithMorphs(options.Morphs...)
@@ -518,49 +549,50 @@ func New(options Options) (*App, error) {
 	}
 
 	stop := make(chan struct{})
+	assets := vite.New(cmp.Or(public, "public"))
+	assets.Cache = !cfg.App.Debug
 
 	*app = App{
 		kernel: &web.Kernel{
-			Config:    cfg,
-			Handler:   handler.Through(m.Global...),
-			Errors:    packages.errors(options.Errors),
-			Head:      options.Head,
-			Logger:    logger,
-			Proxies:   proxies,
-			Health:    health,
-			Routes:    router.Lookup,
-			RouteKey:  model.RouteKey,
-			AssetHash: router.AssetHash,
-			Views:     appViews,
-			Public:    public,
-			Stop:      stop,
-
-			DB:          conn,
-			Connections: connections,
-			Events:      events,
-			Redis:       redisConnections,
-			Cache:       appCache,
-			NamedCache:  namedCache,
-
-			Features:  appFeatures,
-			Broadcast: broadcaster,
-			Storage:   disks,
-			Mailer:    mailer,
-			SMS:       texter,
-			Slack:     bot,
-			Queue:     jobQueue,
-			Notifier:  notifier,
-			HTTP:      httpClient,
-			Process:   process.New(process.Options{BasePath: cfg.App.BasePath, Logger: logger}),
-			Lottery:   options.Lottery,
-
-			Users:    users,
-			Services: slices.Concat(packages.services, []any{workflows, socialProviders}),
-
+			Config:     cfg,
+			Handler:    handler.Through(m.Global...),
+			Errors:     packages.errors(options.Errors),
+			Head:       options.Head,
+			Logger:     logger,
+			Proxies:    proxies,
+			Health:     health,
+			Views:      appViews,
+			Public:     public,
+			Stop:       stop,
 			Background: app.background.start,
+			Scope:      app.requestContext,
 		},
 		router: router,
 		root:   root,
+
+		db:          conn,
+		connections: connections,
+		events:      events,
+		redis:       redisConnections,
+		cache:       appCache,
+		namedCache:  namedCache,
+		features:    appFeatures,
+		broadcast:   broadcaster,
+		storage:     disks,
+		mailer:      mailer,
+		sms:         texter,
+		slack:       bot,
+		queue:       jobQueue,
+		notifier:    notifier,
+		http:        httpClient,
+		process:     process.New(process.Options{BasePath: cfg.App.BasePath, Logger: logger}),
+		lottery:     options.Lottery,
+		users:       users,
+		services:    slices.Concat(packages.services, []any{workflows, socialProviders}),
+
+		cipher:    encrypter,
+		cipherErr: encrypterErr,
+		vite:      assets,
 
 		migrations:     slices.Concat(packages.migrations, options.Migrations),
 		seeders:        seeders(packages.seeders, options.Seeders),
@@ -573,6 +605,15 @@ func New(options Options) (*App, error) {
 
 		ticks: ticks,
 	}
+	app.urls = &urls.Generator{
+		Root:         cfg.App.URL,
+		Key:          cfg.App.Key,
+		PreviousKeys: cfg.App.PreviousKeys,
+		Ignore:       cfg.App.SignedURLIgnore,
+		Lookup:       router.Lookup,
+		RouteKey:     model.RouteKey,
+		Now:          app.clock.Now,
+	}
 	if err := app.startTracing(cfg, logger, options.TracerProvider); err != nil {
 		_ = app.Close()
 		return nil, err
@@ -580,7 +621,7 @@ func New(options Options) (*App, error) {
 	if options.Services != nil {
 		// The environment's problems before now stopped New above, so any
 		// problem now is a variable that the services read.
-		app.kernel.Services = append(app.kernel.Services, options.Services(env, app))
+		app.services = append(app.services, options.Services(env, app))
 		if err := env.Err(); err != nil {
 			_ = app.Close()
 			return nil, err
@@ -607,6 +648,12 @@ func (a *App) Config() *config.Config {
 	return a.kernel.Config
 }
 
+// encrypter returns the application's [*crypt.Encrypter], or the error from
+// building it (such as [crypt.ErrMissingKey]).
+func (a *App) encrypter() (*crypt.Encrypter, error) {
+	return a.cipher, a.cipherErr
+}
+
 // Context returns a copy of ctx carrying the application scope. Use this when
 // you hold an [*App] outside a framework entry point, such as in a custom
 // main function:
@@ -617,7 +664,12 @@ func (a *App) Config() *config.Config {
 // Requests, jobs, listeners, commands, scheduled tasks, ticks, and seeders
 // already receive a scoped context.
 func (a *App) Context(ctx context.Context) context.Context {
-	return a.kernel.Context(ctx)
+	ctx = scope.With(ctx, a.scope())
+	if a.kernel.Tracer != nil && telemetry.Tracer(ctx) == nil {
+		ctx = telemetry.WithTracer(ctx, a.kernel.Tracer)
+	}
+
+	return ctx
 }
 
 // Close flushes pending trace spans (up to five seconds), waits up to five
@@ -625,8 +677,8 @@ func (a *App) Context(ctx context.Context) context.Context {
 // database pools, Redis clients, queue connections, and daily log files. It
 // returns any errors joined with [errors.Join].
 func (a *App) Close() error {
-	errs := []error{a.shutDownTracing(), a.kernel.DB.Close(), a.kernel.Queue.Close(), a.kernel.Redis.Close()}
-	for _, conn := range a.kernel.Connections {
+	errs := []error{a.shutDownTracing(), a.db.Close(), a.queue.Close(), a.redis.Close()}
+	for _, conn := range a.connections {
 		errs = append(errs, conn.Close())
 	}
 	if a.logs != nil {

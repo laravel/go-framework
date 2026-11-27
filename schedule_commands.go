@@ -32,8 +32,8 @@ func (a *App) buildSchedule(define ...func(ctx context.Context, s *schedule.Sche
 	}
 
 	a.schedule = schedule.New(schedule.Config{
-		Cache:       a.kernel.Cache,
-		Events:      a.kernel.Events,
+		Cache:       a.cache,
+		Events:      a.events,
 		Logger:      a.kernel.Logger,
 		Environment: string(a.Config().App.Env),
 		BasePath:    a.Config().App.BasePath,
@@ -42,7 +42,7 @@ func (a *App) buildSchedule(define ...func(ctx context.Context, s *schedule.Sche
 		Output:      a.scheduledOutput(),
 		Unit:        a.Context,
 		Dispatch: func(ctx context.Context, job any) error {
-			_, err := a.kernel.Queue.Dispatch(ctx, job)
+			_, err := a.queue.Dispatch(ctx, job)
 
 			return err
 		},

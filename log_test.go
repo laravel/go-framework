@@ -299,7 +299,7 @@ func TestJSONLogLinesRecordReportedErrorsPanicsAndEdgeValues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := app.kernel.DB.Exec(context.Background(), `create table jobs (
+	if _, err := app.db.Exec(context.Background(), `create table jobs (
 		id integer primary key autoincrement,
 		queue text not null,
 		payload text not null,

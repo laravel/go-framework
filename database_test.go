@@ -234,7 +234,7 @@ func TestNamedConnectionsExplainWhatsMissing(t *testing.T) {
 	}
 
 	defer func() {
-		want := `web: the application has no database connection named "reportng": its connections are audit, reporting`
+		want := `laravel: the application has no database connection named "reportng": its connections are audit, reporting`
 		if got := fmt.Sprint(recover()); got != want {
 			t.Errorf("an unknown name panicked with %q, want %q", got, want)
 		}

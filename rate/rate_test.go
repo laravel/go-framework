@@ -18,10 +18,14 @@ import (
 	"go.laravel.com/db/mysql"
 	"go.laravel.com/db/postgres"
 	"go.laravel.com/db/sqlite"
+	"go.laravel.com/internal/scope"
 	"go.laravel.com/rate"
 	"go.laravel.com/validation"
-	"go.laravel.com/web"
 )
+
+type cacheScope struct{ cache *cache.Cache }
+
+func (s cacheScope) Cache() *cache.Cache { return s.cache }
 
 // inBubble runs test with a context whose application has a memory cache,
 // on a fake clock, which time.Sleep moves forward at once.
@@ -33,7 +37,7 @@ func inBubble(t *testing.T, test func(t *testing.T, ctx context.Context)) {
 
 // withCache returns a context whose application keeps its cache in store.
 func withCache(t *testing.T, store cache.Store) context.Context {
-	return (&web.Kernel{Cache: cache.New(store, "")}).Context(t.Context())
+	return scope.With(t.Context(), cacheScope{cache.New(store, "")})
 }
 
 // burst attempts until the limit refuses, and returns how many attempts it

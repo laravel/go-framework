@@ -34,7 +34,7 @@ func (p *featurePurgeCommand) Flags(flags *flag.FlagSet) {
 }
 
 func (p *featurePurgeCommand) Run(ctx context.Context, c *console.Console) error {
-	store := p.app.kernel.Features.Store()
+	store := p.app.features.Store()
 	stored, err := store.Names(ctx)
 	if err != nil {
 		return err

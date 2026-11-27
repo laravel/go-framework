@@ -356,8 +356,17 @@ func isFault(err error) bool {
 // request. Non-fault errors (such as 404 or an [*Error] without a cause) are
 // ignored.
 func (r *Request) Report(err error) {
+	r.state.kernel.Report(r, err)
+}
+
+// Report logs err and invokes [Errors.Report] when err is a fault (a 5xx error
+// other than an [*Error] without a cause). Non-fault errors and nil are
+// ignored. When ctx is a [*Request], the log entry includes the request's
+// method and path and test capture records err. Additional slog key-value
+// pairs in attrs are appended to the log entry.
+func (k *Kernel) Report(ctx context.Context, err error, attrs ...any) {
 	if isFault(err) {
-		r.state.kernel.report(r, err, 0)
+		k.report(ctx, err, 0, attrs...)
 	}
 }
 

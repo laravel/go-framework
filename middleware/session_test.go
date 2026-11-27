@@ -2,7 +2,6 @@ package middleware_test
 
 import (
 	"context"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -289,7 +288,7 @@ func TestARequestThatOverlapsASignOutDoesntBringTheSessionBack(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			kernel := &web.Kernel{Config: settings(), Handler: handler, Routes: router.Lookup, Logger: slog.New(slog.DiscardHandler)}
+			kernel := newKernel(settings(), handler, router.Lookup)
 			browser := func() *webtest.Client { return webtest.New(t, kernel) }
 
 			id := browser().Post("/cart", url.Values{"items": {"3"}}).Cookie("laravel_session").Value
