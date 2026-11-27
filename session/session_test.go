@@ -24,8 +24,8 @@ func TestSessionReadsAndWritesDotPaths(t *testing.T) {
 	if s.Has("locale") || !s.Exists("locale") {
 		t.Error("a nil value should exist but not count as held")
 	}
-	if got := s.Pull("cart.items"); got == nil || s.Exists("cart.items") {
-		t.Errorf("Pull returned %v and left the key", got)
+	if got, ok := s.Pull[[]string]("cart.items"); !ok || !cmp.Equal(got, []string{"book"}) || s.Exists("cart.items") {
+		t.Errorf("Pull returned %v (%v) and left the key", got, ok)
 	}
 }
 

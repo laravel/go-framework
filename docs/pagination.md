@@ -254,8 +254,8 @@ type UserSearch struct {
 }
 
 func Search(r *web.Request) *web.Response {
-	var search UserSearch
-	if err := r.Bind(&search); err != nil {
+	search, err := r.Bind[UserSearch]()
+	if err != nil {
 		return web.Fail(err)
 	}
 
@@ -294,15 +294,14 @@ import (
 func Index(r *web.Request) *web.Response {
 	page := r.Page(15)
 
-	var subscribers []Subscriber
-	err := db.Select(r, &subscribers,
+	subscribers, err := db.Select[Subscriber](r,
 		"select id, email from subscribers order by id limit ? offset ?", page.Size, page.Offset())
 	if err != nil {
 		return web.Fail(err)
 	}
 
-	var total int
-	if err := db.SelectOne(r, &total, "select count(*) from subscribers"); err != nil {
+	total, err := db.SelectOne[int](r, "select count(*) from subscribers")
+	if err != nil {
 		return web.Fail(err)
 	}
 

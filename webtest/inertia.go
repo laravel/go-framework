@@ -171,37 +171,46 @@ func (res *Response) assertAt(kind string, values map[string]any, path string, w
 	}
 }
 
-// Prop decodes the Inertia page's prop at dot path into dst, similar to
+// Prop decodes the Inertia page's prop at dot path as T, similar to
 // [Response.JSON]. Use it when the test needs a prop value for a later step,
-// such as a URL to visit. Prop stops the test immediately if the response is
-// not an Inertia page, the prop is missing, or decoding into dst fails.
-func (res *Response) Prop(path string, dst any) {
+// such as a URL to visit:
+//
+//	link := client.Get("/events/7").Prop[string]("inviteLink")
+//
+// Prop stops the test immediately if the response is not an Inertia page, the
+// prop is missing, or decoding as T fails.
+func (res *Response) Prop[T any](path string) T {
 	res.t.Helper()
 
+	var value T
 	if page, ok := res.page(); ok {
-		res.decodeAt("prop", page.Props, path, dst)
+		res.decodeAt("prop", page.Props, path, &value)
 	} else {
 		res.t.FailNow()
 	}
+
+	return value
 }
 
 // Flash decodes the Inertia page's flash data (set via inertia.Flash) at dot
-// path into dst, similar to [Response.Prop]. Use it when the test needs a
-// flashed value such as a one-time API token:
+// path as T, similar to [Response.Prop]. Use it when the test needs a flashed
+// value such as a one-time API token:
 //
-//	var token string
-//	client.Post("/profile/token", nil).Flash("token", &token)
+//	token := client.Post("/profile/token", nil).Flash[string]("token")
 //
 // Flash stops the test immediately if the response is not an Inertia page, the
-// flash key is missing, or decoding into dst fails.
-func (res *Response) Flash(path string, dst any) {
+// flash key is missing, or decoding as T fails.
+func (res *Response) Flash[T any](path string) T {
 	res.t.Helper()
 
+	var value T
 	if page, ok := res.page(); ok {
-		res.decodeAt("flash data", page.Flash, path, dst)
+		res.decodeAt("flash data", page.Flash, path, &value)
 	} else {
 		res.t.FailNow()
 	}
+
+	return value
 }
 
 // decodeAt decodes the value at a dot path in the page's props or flash

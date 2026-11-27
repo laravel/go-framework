@@ -240,18 +240,23 @@ func (e *Encrypter) Encrypt(value any) (string, error) {
 }
 
 // Decrypt decrypts a payload produced by [Encrypter.Encrypt] and decodes its
-// JSON into the value pointed to by dst. It returns [ErrInvalidPayload],
-// [ErrInvalidMAC], or [ErrDecrypt] if decryption or JSON decoding fails.
-func (e *Encrypter) Decrypt(payload string, dst any) error {
+// JSON as T:
+//
+//	token, err := encrypter.Decrypt[OAuthToken](payload)
+//
+// It returns [ErrInvalidPayload], [ErrInvalidMAC], or [ErrDecrypt] if
+// decryption or JSON decoding fails.
+func (e *Encrypter) Decrypt[T any](payload string) (T, error) {
+	var value T
 	plaintext, _, err := e.decrypt(payload)
 	if err != nil {
-		return err
+		return value, err
 	}
-	if err := json.Unmarshal(plaintext, dst); err != nil {
-		return ErrDecrypt
+	if err := json.Unmarshal(plaintext, &value); err != nil {
+		return value, ErrDecrypt
 	}
 
-	return nil
+	return value, nil
 }
 
 // EncryptString encrypts value using the keys of the application in ctx, as
@@ -293,18 +298,22 @@ func Encrypt(ctx context.Context, value any) (string, error) {
 	return e.Encrypt(value)
 }
 
-// Decrypt decrypts a payload produced by [Encrypt] and decodes its JSON into
-// the value pointed to by dst, using the keys of the application in ctx. It
-// returns [ErrMissingKey] if the application has no APP_KEY, or
+// Decrypt decrypts a payload produced by [Encrypt] and decodes its JSON as T
+// using the keys of the application in ctx:
+//
+//	token, err := crypt.Decrypt[OAuthToken](r, payload)
+//
+// It returns [ErrMissingKey] if the application has no APP_KEY, or
 // [ErrInvalidPayload], [ErrInvalidMAC], or [ErrDecrypt] if decryption or JSON
 // decoding fails. It panics if ctx does not carry an application scope.
-func Decrypt(ctx context.Context, payload string, dst any) error {
+func Decrypt[T any](ctx context.Context, payload string) (T, error) {
+	var zero T
 	e, err := encrypter(ctx, "crypt.Decrypt")
 	if err != nil {
-		return err
+		return zero, err
 	}
 
-	return e.Decrypt(payload, dst)
+	return e.Decrypt[T](payload)
 }
 
 // From returns the [Encrypter] configured for the application in ctx. It

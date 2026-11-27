@@ -205,8 +205,8 @@ func (s *SchemaBuilder) dialect() Dialect {
 }
 
 func (s *SchemaBuilder) exists(ctx context.Context, query string, args ...any) (bool, error) {
-	var count int64
-	if err := s.db.SelectOne(ctx, &count, query, args...); err != nil {
+	count, err := s.db.SelectOne[int64](ctx, query, args...)
+	if err != nil {
 		return false, err
 	}
 
@@ -289,8 +289,8 @@ var postgresObjects = []struct{ drop, query string }{
 // dropPostgresObjects drops the objects that postgresObjects finds.
 func (s *SchemaBuilder) dropPostgresObjects(ctx context.Context) error {
 	for _, objects := range postgresObjects {
-		var names []string
-		if err := s.db.Select(ctx, &names, objects.query); err != nil {
+		names, err := s.db.Select[string](ctx, objects.query)
+		if err != nil {
 			return err
 		}
 		if len(names) > 0 {
@@ -309,11 +309,12 @@ func (s *SchemaBuilder) dropPostgresObjects(ctx context.Context) error {
 func (s *SchemaBuilder) DropAllTables(ctx context.Context) error {
 	switch s.dialect() {
 	case Postgres:
-		var views, tables []string
-		if err := s.db.Select(ctx, &views, "select table_name from information_schema.views where table_schema = current_schema()"); err != nil {
+		views, err := s.db.Select[string](ctx, "select table_name from information_schema.views where table_schema = current_schema()")
+		if err != nil {
 			return err
 		}
-		if err := s.db.Select(ctx, &tables, "select tablename from pg_catalog.pg_tables where schemaname = current_schema()"); err != nil {
+		tables, err := s.db.Select[string](ctx, "select tablename from pg_catalog.pg_tables where schemaname = current_schema()")
+		if err != nil {
 			return err
 		}
 
@@ -327,11 +328,11 @@ func (s *SchemaBuilder) DropAllTables(ctx context.Context) error {
 
 		return s.run(ctx, statements)
 	case MySQL:
-		var objects []struct {
+		type mysqlObject struct {
 			Name string `db:"name"`
 			Kind string `db:"kind"`
 		}
-		err := s.db.Select(ctx, &objects, "select table_name as name, table_type as kind from information_schema.tables where table_schema = database()")
+		objects, err := s.db.Select[mysqlObject](ctx, "select table_name as name, table_type as kind from information_schema.tables where table_schema = database()")
 		if err != nil || len(objects) == 0 {
 			return err
 		}
@@ -359,11 +360,11 @@ func (s *SchemaBuilder) DropAllTables(ctx context.Context) error {
 	}
 
 	return s.db.sqliteWithoutForeignKeys(ctx, false, func(tx *DB) error {
-		var objects []struct {
+		type sqliteObject struct {
 			Name string `db:"name"`
 			Kind string `db:"type"`
 		}
-		err := tx.Select(ctx, &objects, "select name, type from sqlite_master where type in ('table', 'view') and name not like 'sqlite\\_%' escape '\\' order by type = 'table'")
+		objects, err := tx.Select[sqliteObject](ctx, "select name, type from sqlite_master where type in ('table', 'view') and name not like 'sqlite\\_%' escape '\\' order by type = 'table'")
 		if err != nil {
 			return err
 		}

@@ -236,7 +236,7 @@ Sometimes you need to notify someone who isn't one of your models, such as your 
 
 ```go
 ops := notification.Routes{
-	"mail":  mail.Address{Name: "Operations", Email: "ops@example.com"},
+	"mail":  mail.Addr("ops@example.com", "Operations"),
 	"slack": slack.Route{Channel: "C0123ABCDEF"},
 }
 

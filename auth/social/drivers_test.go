@@ -149,13 +149,14 @@ func TestOAuth2ProvidersReadTheProfileWithTheirUserFunction(t *testing.T) {
 		if err != nil {
 			return nil, err
 		}
-		var user struct {
+		type discordUser struct {
 			ID       string `json:"id"`
 			Username string `json:"username"`
 			Email    string `json:"email"`
 			Verified bool   `json:"verified"`
 		}
-		if err := res.JSON(&user); err != nil {
+		user, err := res.JSON[discordUser]()
+		if err != nil {
 			return nil, err
 		}
 

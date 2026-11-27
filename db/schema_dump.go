@@ -134,8 +134,8 @@ func (d *DB) dumpPostgres(ctx context.Context, migrationData bool) ([]byte, erro
 	}
 
 	// pg_dump's search path is empty, so the table needs its schema.
-	var schema string
-	if err := d.SelectOne(ctx, &schema, "select current_schema()"); err != nil {
+	schema, err := d.SelectOne[string](ctx, "select current_schema()")
+	if err != nil {
 		return nil, err
 	}
 	data, err := run(ctx, "pg_dump", slices.Concat(base, args, []string{"-t", schema + "." + migrationsTable, "--data-only"}), env, nil)
@@ -280,8 +280,8 @@ func (d *DB) dumpSQLite(ctx context.Context, migrationData bool) ([]byte, error)
 	schema = regexp.MustCompile(`(?is)CREATE TABLE sqlite_.+?\);[\r\n]+`).ReplaceAll(schema, nil)
 
 	// The virtual tables create their shadow tables themselves.
-	var shadows []string
-	if err := d.Select(ctx, &shadows, "select name from pragma_table_list where schema = 'main' and type = 'shadow'"); err != nil {
+	shadows, err := d.Select[string](ctx, "select name from pragma_table_list where schema = 'main' and type = 'shadow'")
+	if err != nil {
 		return nil, err
 	}
 	for _, name := range shadows {

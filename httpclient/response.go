@@ -54,14 +54,17 @@ func (r *Response) Text() string {
 	return string(r.Body)
 }
 
-// JSON unmarshals the response body into dst regardless of status code. It
-// returns a [*DecodeError] if the body is not valid JSON matching dst.
-func (r *Response) JSON(dst any) error {
-	if err := json.Unmarshal(r.Body, dst); err != nil {
-		return &DecodeError{URL: redact(r.URL.String()), Status: r.Status, Type: reflect.TypeOf(dst).String(), Body: summarize(r.Body), Err: err}
+// JSON unmarshals the response body as T regardless of status code. It returns
+// a [*DecodeError] if the body is not valid JSON matching T:
+//
+//	user, err := res.JSON[GitHubUser]()
+func (r *Response) JSON[T any]() (T, error) {
+	var value T
+	if err := json.Unmarshal(r.Body, &value); err != nil {
+		return value, &DecodeError{URL: redact(r.URL.String()), Status: r.Status, Type: reflect.TypeFor[T]().String(), Body: summarize(r.Body), Err: err}
 	}
 
-	return nil
+	return value, nil
 }
 
 // EnsureSuccessful returns a [*StatusError] wrapping r if the status code is

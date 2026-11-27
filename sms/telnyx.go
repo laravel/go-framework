@@ -80,7 +80,7 @@ func (t Telnyx) Send(ctx context.Context, message Message) error {
 
 // rejection is Telnyx's refusal, with the detail of its first error.
 func rejection(res *httpclient.Response) error {
-	var answer struct {
+	type errorResponse struct {
 		Errors []struct {
 			Code   string `json:"code"`
 			Title  string `json:"title"`
@@ -89,7 +89,7 @@ func rejection(res *httpclient.Response) error {
 	}
 	reason := strings.TrimSpace(res.Text())
 	inProgress := false
-	if res.JSON(&answer) == nil && len(answer.Errors) > 0 {
+	if answer, err := res.JSON[errorResponse](); err == nil && len(answer.Errors) > 0 {
 		reason = cmp.Or(answer.Errors[0].Detail, answer.Errors[0].Title, reason)
 		for _, e := range answer.Errors {
 			inProgress = inProgress || e.Code == "10036"

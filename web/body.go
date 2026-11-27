@@ -73,10 +73,19 @@ func (r *Request) PeekBody(n int) ([]byte, error) {
 	return lb.peek(n)
 }
 
-// JSON unmarshals the request body as JSON into dst (such as a struct or
-// slice) while leaving r.Body buffered and readable again. It returns a 400
-// [*Error] if the body is empty, unreadable, or malformed JSON.
-func (r *Request) JSON(dst any) error {
+// JSON unmarshals the request body as JSON into a new value of type T (such as
+// a struct or slice) while leaving r.Body buffered and readable again. It
+// returns a 400 [*Error] if the body is empty, unreadable, or malformed JSON.
+func (r *Request) JSON[T any]() (T, error) {
+	var dst T
+	err := r.JSONInto(&dst)
+
+	return dst, err
+}
+
+// JSONInto unmarshals the request body as JSON into dst while leaving r.Body
+// buffered and readable again.
+func (r *Request) JSONInto(dst any) error {
 	if r.Body == nil || r.Body == http.NoBody {
 		return &Error{Status: http.StatusBadRequest, Message: "The request body is empty."}
 	}

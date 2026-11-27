@@ -314,14 +314,18 @@ func (d *Disk) GetWithLimit(ctx context.Context, path string, limit int64) ([]by
 }
 
 // JSON reads the file at path (up to [MaxGet] bytes) and decodes its JSON
-// contents into the value pointed to by dst.
-func (d *Disk) JSON(ctx context.Context, path string, dst any) error {
+// contents as T:
+//
+//	settings, err := disk.JSON[Settings](ctx, "settings.json")
+func (d *Disk) JSON[T any](ctx context.Context, path string) (T, error) {
+	var value T
 	contents, err := d.Get(ctx, path)
 	if err != nil {
-		return err
+		return value, err
 	}
+	err = json.Unmarshal(contents, &value)
 
-	return json.Unmarshal(contents, dst)
+	return value, err
 }
 
 // Metadata returns the size, content type, and last-modified time of the file

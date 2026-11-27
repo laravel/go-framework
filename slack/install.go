@@ -76,7 +76,7 @@ func Install(ctx context.Context, code string) (*Installation, error) {
 	if err != nil {
 		return nil, fmt.Errorf("slack: couldn't reach Slack to install the app: %w", err)
 	}
-	var answer struct {
+	type installAnswer struct {
 		OK          bool   `json:"ok"`
 		Error       string `json:"error"`
 		AccessToken string `json:"access_token"`
@@ -95,7 +95,8 @@ func Install(ctx context.Context, code string) (*Installation, error) {
 	if !res.Successful() {
 		return nil, &RejectedError{Status: res.Status, Err: fmt.Errorf("slack: Slack refused the installation with HTTP %d", res.Status)}
 	}
-	if err := res.JSON(&answer); err != nil {
+	answer, err := res.JSON[installAnswer]()
+	if err != nil {
 		return nil, fmt.Errorf("slack: Slack's answer doesn't decode: %w", err)
 	}
 	if !answer.OK {

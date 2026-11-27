@@ -90,8 +90,8 @@ func TestCursorPaginateWalksTiedRowsForwardAndBack(t *testing.T) {
 			insert(t, conn, "dbtest_posts", db.Values{"user_id": user, "title": post.title, "published_at": post.at})
 		}
 		ids := map[string]int64{}
-		var all []Post
-		if err := db.Table("dbtest_posts").On(conn).Get(ctx, &all); err != nil {
+		all, err := db.Table("dbtest_posts").On(conn).Get[Post](ctx)
+		if err != nil {
 			t.Fatal(err)
 		}
 		for _, post := range all {

@@ -337,7 +337,7 @@ func Show(r *web.Request) *web.Response {
 	url := fmt.Sprintf("https://recommendations.example.com/products/%d", product.ID)
 	res, err := httpclient.EnsureSuccessful().Get(r, url)
 	if err == nil {
-		err = res.JSON(&recommendations)
+		recommendations, err = res.JSON[[]map[string]any]()
 	}
 	if err != nil {
 		r.Report(err)

@@ -41,10 +41,11 @@ func profile(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	var user struct {
+	type githubUser struct {
 		Name string `json:"name"`
 	}
-	if err := res.JSON(&user); err != nil {
+	user, err := res.JSON[githubUser]()
+	if err != nil {
 		return web.Fail(err)
 	}
 
@@ -252,10 +253,10 @@ func TestRequestsShowTheirData(t *testing.T) {
 	client.Attach("report", httpclient.AttachData([]byte("%PDF"), "q3.pdf")).Form(url.Values{"quarter": {"Q3"}}).Post(ctx, "/reports")
 
 	sent := fake.Sent()
-	var decoded struct {
+	type userPayload struct {
 		Age int `json:"age"`
 	}
-	if err := sent[0].JSON(&decoded); err != nil || decoded.Age != 40 || sent[0].Data()["name"] != "Taylor" {
+	if decoded, err := sent[0].JSON[userPayload](); err != nil || decoded.Age != 40 || sent[0].Data()["name"] != "Taylor" {
 		t.Errorf("JSON request: %+v, %v", sent[0].Data(), err)
 	}
 	if sent[1].URL != "https://example.com/v1/users?page=2" || sent[1].Data()["name"] != "Sara" {

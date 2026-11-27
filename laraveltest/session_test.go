@@ -85,8 +85,7 @@ func (noteForm) Rules() validation.Rules {
 func TestTheInAssertionsCheckTheNamedBag(t *testing.T) {
 	options := laravel.Options{Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
 		route.Post("/notes", func(r *web.Request) *web.Response {
-			var form noteForm
-			if err := r.ValidateIn("note", &form); err != nil {
+			if _, err := r.ValidateIn[noteForm]("note"); err != nil {
 				return web.Fail(err)
 			}
 

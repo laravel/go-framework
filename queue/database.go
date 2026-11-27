@@ -81,14 +81,14 @@ func (d *DatabaseDriver) Reserve(ctx context.Context, queues []string) (Reserved
 	for _, queue := range queues {
 		for {
 			now := scope.Now(ctx)
-			var found []struct {
+			type jobCandidate struct {
 				ID       int64
 				Attempts int
 			}
 			// Workers look every few seconds, so the debug log shows the
 			// queries that claim a job, not every look.
-			err := db.Table(d.table).On(d.conn).Select("id", "attempts").Where("queue", "=", queue).WhereGroup(available(now)).
-				OrderBy("id").Limit(candidates).Get(querylog.Quiet(ctx), &found)
+			found, err := db.Table(d.table).On(d.conn).Select("id", "attempts").Where("queue", "=", queue).WhereGroup(available(now)).
+				OrderBy("id").Limit(candidates).Get[jobCandidate](querylog.Quiet(ctx))
 			if err != nil {
 				return nil, err
 			}
@@ -114,11 +114,12 @@ func (d *DatabaseDriver) claim(ctx context.Context, id int64, attempts int, now 
 		return nil, err
 	}
 
-	var rows []struct {
+	type claimedRow struct {
 		Queue   string
 		Payload string
 	}
-	if err := d.attempt(id, attempts+1).Select("queue", "payload").Get(ctx, &rows); err != nil || len(rows) == 0 {
+	rows, err := d.attempt(id, attempts+1).Select("queue", "payload").Get[claimedRow](ctx)
+	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
 

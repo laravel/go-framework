@@ -189,8 +189,8 @@ func (row runRow) record() (RunRecord, error) {
 }
 
 func (s *DatabaseStore) selectRuns(ctx context.Context, q *db.Query) ([]RunRecord, error) {
-	var rows []runRow
-	if err := q.Select(runColumns...).Get(ctx, &rows); err != nil {
+	rows, err := q.Select(runColumns...).Get[runRow](ctx)
+	if err != nil {
 		return nil, err
 	}
 	runs := make([]RunRecord, len(rows))
@@ -205,8 +205,8 @@ func (s *DatabaseStore) selectRuns(ctx context.Context, q *db.Query) ([]RunRecor
 	}
 
 	for chunked := range slices.Chunk(ids, chunk) {
-		var attributes []attributeRow
-		if err := s.table(attributesTable).WhereIn("run_id", chunked).Select("run_id", "name", "value").Get(ctx, &attributes); err != nil {
+		attributes, err := s.table(attributesTable).WhereIn("run_id", chunked).Select("run_id", "name", "value").Get[attributeRow](ctx)
+		if err != nil {
 			return nil, err
 		}
 		for _, a := range attributes {
@@ -639,10 +639,9 @@ func (s *DatabaseStore) Find(ctx context.Context, id RunID) (RunRecord, bool, er
 
 // Entries implements [Store.Entries].
 func (s *DatabaseStore) Entries(ctx context.Context, id RunID) ([]Entry, error) {
-	var rows []entryRow
-	err := s.table(stepsTable).Where("run_id", "=", string(id)).
+	rows, err := s.table(stepsTable).Where("run_id", "=", string(id)).
 		Select("kind", "name", "status", "tries", "output", "error", "wake_at", "started_at", "finished_at").
-		OrderBy("id").Get(ctx, &rows)
+		OrderBy("id").Get[entryRow](ctx)
 	if err != nil {
 		return nil, err
 	}

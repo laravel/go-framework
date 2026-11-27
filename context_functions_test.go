@@ -27,7 +27,7 @@ func TestEveryContextMethodOfAHandleHasAPackageFunction(t *testing.T) {
 			pkg: "storage",
 			typ: reflect.TypeFor[*storage.Disk](),
 			functions: map[string]any{
-				"Put": storage.Put, "Get": storage.Get, "GetWithLimit": storage.GetWithLimit, "JSON": storage.JSON,
+				"Put": storage.Put, "Get": storage.Get, "GetWithLimit": storage.GetWithLimit,
 				"ReadStream": storage.ReadStream, "WriteStream": storage.WriteStream,
 				"Exists": storage.Exists, "Missing": storage.Missing, "Delete": storage.Delete,
 				"Copy": storage.Copy, "Move": storage.Move, "CopyToDisk": storage.CopyToDisk, "MoveToDisk": storage.MoveToDisk,

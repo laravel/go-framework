@@ -180,6 +180,16 @@ func (f *Factory[M]) Has[R any](relation string, count int, children *Factory[R]
 	return f.has(relation, count, children, nil)
 }
 
+// HasOne returns a new [Factory] that creates one related model using child for
+// a has_one or morph_one relationship, as in [Factory.Has] with count 1:
+//
+//	user, err := factories.User.HasOne("profile", factories.Profile).Create(ctx)
+//
+// HasOne panics if relation is not a valid relationship from M to R.
+func (f *Factory[M]) HasOne[R any](relation string, child *Factory[R]) *Factory[M] {
+	return f.Has(relation, 1, child)
+}
+
 // HasWith returns a new [Factory] that creates count related models through a
 // belongs_to_many relationship like [Factory.Has], and populates extra join
 // table columns for the ith child from values(i):
@@ -240,9 +250,11 @@ func createAttached[M, R any](ctx context.Context, m *M, relation string, r *R, 
 }
 
 // Attach returns a new [Factory] that attaches existing related records with
-// the given keys to each created model through a belongs_to_many relationship,
-// using model.Attach:
+// the given keys or persisted models to each created model through a
+// belongs_to_many relationship, using [model.Attach]:
 //
+//	posts, err := factories.Post.Attach("tags", goTag, laravelTag).CreateMany(ctx, 5)
+//	posts, err := factories.Post.Attach("tags", tags...).CreateMany(ctx, 5)
 //	posts, err := factories.Post.Attach("tags", goTag.ID, laravelTag.ID).CreateMany(ctx, 5)
 func (f *Factory[M]) Attach[K any](relation string, keys ...K) *Factory[M] {
 	return f.child(relation, func(ctx context.Context, m *M) error {

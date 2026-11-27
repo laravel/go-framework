@@ -440,7 +440,7 @@ roles, err := c.MultiChoice(ctx, "Which roles?", []string{"admin", "editor", "vi
 
 A default must be one of the choices, and `console.Defaults` lists the choices that `MultiChoice` starts with picked. Add `console.Searchable()` to either menu to let the person filter the choices by typing, and `console.Required()` to make `MultiChoice` require at least one choice.
 
-When you want a choice's label to differ from the value it returns, such as an environment constant of your own or a record's ID beside its name, pass `console.Item` values to `console.Select`. Each item has the `Value` that `Select` returns, the `Label` the menu shows, and an optional `Hint` shown dimmed beside the label:
+When you want a choice's label to differ from the value it returns, such as an environment constant of your own or a record's ID beside its name, pass `console.Item` values to `c.Select`. Each item has the `Value` that `Select` returns, the `Label` the menu shows, and an optional `Hint` shown dimmed beside the label:
 
 ```go
 type Environment int
@@ -450,13 +450,13 @@ const (
 	Staging
 )
 
-env, err := console.Select(ctx, c, "Which environment?", []console.Item[Environment]{
+env, err := c.Select(ctx, "Which environment?", []console.Item[Environment]{
 	{Value: Production, Label: "Production", Hint: "Live customer traffic"},
 	{Value: Staging, Label: "Staging", Hint: "Testing environment"},
 }, console.Default(Staging))
 ```
 
-`console.MultiSelect` does the same for several choices and returns their values. Defaults and validation functions take the items' values, such as `Staging`, rather than their labels.
+`c.MultiSelect` does the same for several choices and returns their values. Defaults and validation functions take the items' values, such as `Staging`, rather than their labels.
 
 <a name="suggestions-and-multiline-answers"></a>
 ### Suggestions and multiline answers
@@ -574,7 +574,7 @@ While a progress bar or spinner is showing, the messages your command writes, su
 <a name="processing-collections"></a>
 ### Processing collections
 
-`console.ProgressEach` runs a function for each item of a slice and advances the progress bar after each one. Here is `posts:prune` written with `ProgressEach`:
+`c.ProgressEach` runs a function for each item of a slice and advances the progress bar after each one. Here is `posts:prune` written with `ProgressEach`:
 
 ```go
 drafts, err := model.Query[models.Post]().WhereNull("published_at").Get(ctx)
@@ -582,7 +582,7 @@ if err != nil {
 	return err
 }
 
-return console.ProgressEach(c, "Deleting drafts...", drafts, func(draft models.Post, bar *console.Progress) error {
+return c.ProgressEach("Deleting drafts...", drafts, func(draft models.Post, bar *console.Progress) error {
 	bar.Message("Deleting " + draft.Title + "...")
 
 	return model.Delete(ctx, &draft)
@@ -594,10 +594,10 @@ If the function returns an error, `ProgressEach` stops at once, fails the progre
 <a name="running-work-with-a-spinner"></a>
 ### Running work with a spinner
 
-Use `console.Spin` to show a spinner while a function runs and return what the function returns:
+Use `c.Spin` to show a spinner while a function runs and return what the function returns:
 
 ```go
-users, err := console.Spin(c, "Loading users...", func() ([]models.User, error) {
+users, err := c.Spin("Loading users...", func() ([]models.User, error) {
 	return model.Query[models.User]().Get(ctx)
 })
 ```
@@ -611,7 +611,7 @@ To show several progress bars and spinners together under one heading, such as f
 
 The operating system sends your command a signal when someone presses Ctrl+C or when a process manager sends `SIGTERM`. By default, Laravel then ends the context that `Run` receives, so a query in progress fails. If your command returns an error that wraps the context's error, it exits with status 130 and prints nothing more, and a second Ctrl+C ends the process at once.
 
-Sometimes a command shouldn't stop partway through a step. To finish the current unit of work before exiting, trap the signal. List the signals in a `Signals` method, and Laravel sends them to `c.Signals` instead of ending the command's context, so you may stop at a safe checkpoint. For example, this command deletes drafts a hundred at a time and stops after finishing the current page:
+Sometimes a command shouldn't stop partway through a step. To finish the current unit of work before exiting, trap the signal. List the signals in a `Signals` method, and Laravel sends them to `c.Signals` instead of ending the command's context, so you may stop at a safe checkpoint. `console.ShutdownSignals()` returns the standard shutdown signals for the current platform (`os.Interrupt` and `SIGTERM` on Unix, `os.Interrupt` on Windows). For example, this command deletes drafts a hundred at a time and stops after finishing the current page:
 
 ```go
 package commands
@@ -619,7 +619,6 @@ package commands
 import (
 	"context"
 	"os"
-	"syscall"
 
 	"go.laravel.com/console"
 	"go.laravel.com/db"
@@ -628,10 +627,9 @@ import (
 // PrunePosts deletes unpublished drafts.
 type PrunePosts struct{}
 
-func (*PrunePosts) Name() string        { return "posts:prune" }
-func (*PrunePosts) Description() string { return "Delete every unpublished draft" }
-
-func (*PrunePosts) Signals() []os.Signal { return []os.Signal{os.Interrupt, syscall.SIGTERM} }
+func (*PrunePosts) Name() string         { return "posts:prune" }
+func (*PrunePosts) Description() string  { return "Delete every unpublished draft" }
+func (*PrunePosts) Signals() []os.Signal { return console.ShutdownSignals() }
 
 func (*PrunePosts) Run(ctx context.Context, c *console.Console) error {
 	for {

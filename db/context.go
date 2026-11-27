@@ -139,26 +139,41 @@ func Exec(ctx context.Context, query string, args ...any) (sql.Result, error) {
 }
 
 // Select runs a query with ? placeholders on ctx's connection (see [From]) and
-// scans every row into dst, which must be a pointer to a slice of structs or
-// scalar values:
+// returns every row scanned as T:
 //
-//	var titles []string
-//	err := db.Select(ctx, &titles, "select title from posts where user_id = ?", id)
+//	titles, err := db.Select[string](ctx, "select title from posts where user_id = ?", id)
 //
-// Select panics if ctx carries no database connection or if dst is not a
-// pointer to a slice.
-func Select(ctx context.Context, dst any, query string, args ...any) error {
-	return connection(ctx, "db.Select").Select(ctx, dst, query, args...)
+// Select panics if ctx carries no database connection.
+func Select[T any](ctx context.Context, query string, args ...any) ([]T, error) {
+	return connection(ctx, "db.Select").Select[T](ctx, query, args...)
+}
+
+// SelectInto runs a query with ? placeholders on ctx's connection (see [From])
+// and scans every row into dst, which must be a pointer to a slice of structs
+// or scalar values. SelectInto panics if ctx carries no database connection or
+// if dst is not a pointer to a slice.
+func SelectInto(ctx context.Context, dst any, query string, args ...any) error {
+	return connection(ctx, "db.SelectInto").SelectInto(ctx, dst, query, args...)
 }
 
 // SelectOne runs a query with ? placeholders on ctx's connection (see [From])
-// and scans the first row into dst, which must be a pointer to a struct or
-// scalar value. If no row matches, SelectOne returns a [*NotFoundError], which
-// maps to HTTP 404.
+// and returns the first row scanned as T. If no row matches, SelectOne returns
+// a [*NotFoundError], which maps to HTTP 404:
+//
+//	count, err := db.SelectOne[int](ctx, "select count(*) from posts where active = ?", true)
 //
 // SelectOne panics if ctx carries no database connection.
-func SelectOne(ctx context.Context, dst any, query string, args ...any) error {
-	return connection(ctx, "db.SelectOne").SelectOne(ctx, dst, query, args...)
+func SelectOne[T any](ctx context.Context, query string, args ...any) (T, error) {
+	return connection(ctx, "db.SelectOne").SelectOne[T](ctx, query, args...)
+}
+
+// SelectOneInto runs a query with ? placeholders on ctx's connection (see
+// [From]) and scans the first row into dst, which must be a pointer to a
+// struct or scalar value. If no row matches, SelectOneInto returns a
+// [*NotFoundError], which maps to HTTP 404. SelectOneInto panics if ctx
+// carries no database connection.
+func SelectOneInto(ctx context.Context, dst any, query string, args ...any) error {
+	return connection(ctx, "db.SelectOneInto").SelectOneInto(ctx, dst, query, args...)
 }
 
 // SelectSets runs a query that returns multiple result sets on ctx's connection

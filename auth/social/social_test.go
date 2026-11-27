@@ -119,10 +119,7 @@ func logIn(t *testing.T, client *laraveltest.Client, provider *fakeProvider, red
 func profileOf(t *testing.T, res *webtest.Response) social.Profile {
 	t.Helper()
 
-	var profile social.Profile
-	res.AssertOK().JSON(&profile)
-
-	return profile
+	return res.AssertOK().JSON[social.Profile]()
 }
 
 func TestGoogleLoginsReturnTheIDTokensProfile(t *testing.T) {

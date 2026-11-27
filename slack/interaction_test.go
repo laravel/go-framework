@@ -134,12 +134,13 @@ func TestButtonsAndMenusRunTheirActionsWithTheInteraction(t *testing.T) {
 	if err := notification.Send(client.Context(), deployed{message}, team{slack.Route{Channel: "C0123"}}); err != nil {
 		t.Fatal(err)
 	}
-	var posted struct {
+	type postedPayload struct {
 		Blocks []struct {
 			Elements []map[string]any `json:"elements"`
 		} `json:"blocks"`
 	}
-	if err := api.Sent()[0].JSON(&posted); err != nil {
+	posted, err := api.Sent()[0].JSON[postedPayload]()
+	if err != nil {
 		t.Fatal(err)
 	}
 	elements := posted.Blocks[0].Elements
@@ -168,8 +169,8 @@ func TestButtonsAndMenusRunTheirActionsWithTheInteraction(t *testing.T) {
 		if req.URL != "https://hooks.slack.com/actions/T1/1/xyz" {
 			t.Errorf("a reply went to %s, want the response URL", req.URL)
 		}
-		var reply map[string]any
-		if err := req.JSON(&reply); err != nil {
+		reply, err := req.JSON[map[string]any]()
+		if err != nil {
 			t.Fatal(err)
 		}
 		replies = append(replies, reply)

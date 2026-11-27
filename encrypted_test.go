@@ -31,7 +31,7 @@ func TestHandlersEncryptColumnsWithTheApplicationsKey(t *testing.T) {
 				var body struct {
 					Token string `json:"token"`
 				}
-				if err := r.Bind(&body); err != nil {
+				if err := r.BindInto(&body); err != nil {
 					return web.Fail(err)
 				}
 				if err := model.Update(r, &vault, db.Values{"token": body.Token}); err != nil {
@@ -67,8 +67,8 @@ func TestHandlersEncryptColumnsWithTheApplicationsKey(t *testing.T) {
 
 	client.PutJSON(fmt.Sprintf("/api/vaults/%d", vault.ID), map[string]string{"token": "ghp_new"}).AssertOK().AssertJSON(map[string]string{"token": "ghp_new"})
 
-	var stored string
-	if err := db.From(client.Context()).SelectOne(t.Context(), &stored, "select token from vaults where id = ?", vault.ID); err != nil {
+	stored, err := db.From(client.Context()).SelectOne[string](t.Context(), "select token from vaults where id = ?", vault.ID)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if token, err := crypt.DecryptString(client.Context(), stored); err != nil || token != "ghp_new" {

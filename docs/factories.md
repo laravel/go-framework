@@ -259,10 +259,10 @@ users := client.CreateMany(5, factories.User.Has(
 
 This creates 5 users, 15 posts, and 30 comments in one transaction.
 
-Because a [`has_one`](model-relationships.md#has-one-and-has-many) relationship holds a single model, such as a user's `Profile *Profile` field, pass `Has` a count of one:
+Because a [`has_one`](model-relationships.md#has-one-and-has-many) relationship holds a single model, such as a user's `Profile *Profile` field, use `HasOne`:
 
 ```go
-user := client.Create(factories.User.Has("profile", 1, factories.Profile))
+user := client.Create(factories.User.HasOne("profile", factories.Profile))
 ```
 
 <a name="belongs-to"></a>
@@ -295,14 +295,14 @@ The first call puts all three comments on `video`, and the second creates a post
 <a name="belongs-to-many"></a>
 ### Belongs to many
 
-Through a `belongs_to_many` relationship, `Has` creates new related models and links each one with a join row. To link models that already exist, pass their keys to `Attach`:
+Through a `belongs_to_many` relationship, `Has` creates new related models and links each one with a join row. To link models that already exist, pass the models (or their keys) to `Attach`:
 
 ```go
 post := client.Create(factories.Post.Has("tags", 3, factories.Tag))
 
 tags := client.CreateMany(3, factories.Tag)
 
-posts := client.CreateMany(5, factories.Post.Attach("tags", tags[0].ID, tags[1].ID, tags[2].ID))
+posts := client.CreateMany(5, factories.Post.Attach("tags", tags[0], tags[1], tags[2]))
 ```
 
 The second call links the same three tags to every one of the five posts, and each returned post holds its tags. To set extra columns on the join table, such as whether a tag is pinned to the post, use `HasWith`, which takes a function that returns each join row's values by the related model's zero-based index. In this example, the first tag is pinned and the second isn't:
@@ -350,7 +350,7 @@ var Admin = User.AfterCreating(func(ctx context.Context, user *models.User) erro
 		return err
 	}
 
-	return model.Attach(ctx, user, "roles", role.ID)
+	return model.Attach(ctx, user, "roles", role)
 })
 ```
 

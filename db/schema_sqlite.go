@@ -84,10 +84,10 @@ func (s *SchemaBuilder) sqliteInPlace(ctx context.Context, b *Blueprint, command
 	case tableComment:
 		return nil, nil
 	case renameIndex:
-		var index struct {
+		type indexMeta struct {
 			Unique bool `db:"unique"`
 		}
-		err := s.db.SelectOne(ctx, &index, "select \"unique\" from pragma_index_list(?) where name = ?", b.table, command.name)
+		index, err := s.db.SelectOne[indexMeta](ctx, "select \"unique\" from pragma_index_list(?) where name = ?", b.table, command.name)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("db: `%s` has no index named `%s`", b.table, command.name)
 		}
@@ -95,8 +95,8 @@ func (s *SchemaBuilder) sqliteInPlace(ctx context.Context, b *Blueprint, command
 			return nil, err
 		}
 
-		var columns []string
-		if err := s.db.Select(ctx, &columns, "select name from pragma_index_info(?) order by seqno", command.name); err != nil {
+		columns, err := s.db.Select[string](ctx, "select name from pragma_index_info(?) order by seqno", command.name)
+		if err != nil {
 			return nil, err
 		}
 		kind := plainIndex
@@ -135,13 +135,12 @@ func (s *SchemaBuilder) rebuild(ctx context.Context, b *Blueprint, commands []*s
 // refers to the one to rebuild, since dropping the old table would delete
 // or orphan the rows that refer to it. A migration turns the checks off.
 func (s *SchemaBuilder) checkRebuildable(ctx context.Context, table string) error {
-	var enforced int64
-	if err := s.db.SelectOne(ctx, &enforced, "pragma foreign_keys"); err != nil || enforced == 0 {
+	enforced, err := s.db.SelectOne[int64](ctx, "pragma foreign_keys")
+	if err != nil || enforced == 0 {
 		return err
 	}
 
-	var referencing []string
-	err := s.db.Select(ctx, &referencing, "select distinct m.name from sqlite_master m join pragma_foreign_key_list(m.name) f where m.type = 'table' and f.\"table\" = ? collate nocase order by m.name = ? collate nocase", table, table)
+	referencing, err := s.db.Select[string](ctx, "select distinct m.name from sqlite_master m join pragma_foreign_key_list(m.name) f where m.type = 'table' and f.\"table\" = ? collate nocase order by m.name = ? collate nocase", table, table)
 	if err != nil || len(referencing) == 0 {
 		return err
 	}
@@ -184,8 +183,7 @@ type sqliteIndex struct {
 }
 
 func (s *SchemaBuilder) loadSQLiteTable(ctx context.Context, name string) (*sqliteTable, error) {
-	var create string
-	err := s.db.SelectOne(ctx, &create, "select sql from sqlite_master where type = 'table' and name = ?", name)
+	create, err := s.db.SelectOne[string](ctx, "select sql from sqlite_master where type = 'table' and name = ?", name)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("db: the table `%s` doesn't exist", name)
 	}
@@ -200,8 +198,8 @@ func (s *SchemaBuilder) loadSQLiteTable(ctx context.Context, name string) (*sqli
 	}
 	table.suffix = create[closing+1:]
 
-	var generated []string
-	if err := s.db.Select(ctx, &generated, "select name from pragma_table_xinfo(?) where hidden in (2, 3)", name); err != nil {
+	generated, err := s.db.Select[string](ctx, "select name from pragma_table_xinfo(?) where hidden in (2, 3)", name)
+	if err != nil {
 		return nil, err
 	}
 	for _, part := range splitTopLevel(create[open+1 : closing]) {
@@ -217,22 +215,23 @@ func (s *SchemaBuilder) loadSQLiteTable(ctx context.Context, name string) (*sqli
 		table.items = append(table.items, item)
 	}
 
-	var indexes []struct {
+	type sqliteIndexRow struct {
 		Name string `db:"name"`
 		SQL  string `db:"sql"`
 	}
-	if err := s.db.Select(ctx, &indexes, "select name, sql from sqlite_master where type = 'index' and tbl_name = ? and sql is not null", name); err != nil {
+	indexes, err := s.db.Select[sqliteIndexRow](ctx, "select name, sql from sqlite_master where type = 'index' and tbl_name = ? and sql is not null", name)
+	if err != nil {
 		return nil, err
 	}
 	for _, index := range indexes {
-		var columns []string
-		if err := s.db.Select(ctx, &columns, "select coalesce(name, '') from pragma_index_info(?)", index.Name); err != nil {
+		columns, err := s.db.Select[string](ctx, "select coalesce(name, '') from pragma_index_info(?)", index.Name)
+		if err != nil {
 			return nil, err
 		}
 		table.indexes = append(table.indexes, sqliteIndex{sql: index.SQL, columns: columns})
 	}
 
-	err = s.db.Select(ctx, &table.triggers, "select sql from sqlite_master where type = 'trigger' and tbl_name = ? and sql is not null", name)
+	table.triggers, err = s.db.Select[string](ctx, "select sql from sqlite_master where type = 'trigger' and tbl_name = ? and sql is not null", name)
 
 	return table, err
 }
@@ -402,11 +401,12 @@ func (d *DB) sqliteWithoutForeignKeys(ctx context.Context, check bool, fn func(t
 }
 
 func (d *DB) checkForeignKeys(ctx context.Context) error {
-	var violations []struct {
+	type fkViolation struct {
 		Table  string `db:"table"`
 		Parent string `db:"parent"`
 	}
-	if err := d.Select(ctx, &violations, "select \"table\", parent from pragma_foreign_key_check"); err != nil {
+	violations, err := d.Select[fkViolation](ctx, "select \"table\", parent from pragma_foreign_key_check")
+	if err != nil {
 		return err
 	}
 	if len(violations) == 0 {

@@ -384,11 +384,14 @@ func (q *Queue) DispatchSync(ctx context.Context, job any) error {
 }
 
 // Bulk dispatches multiple jobs in as few backend round trips as possible and
-// returns their [JobID] values in order. Jobs with a delay, debouncing, or a
-// sync driver are sent individually because [BulkPusher.PushBulk] sends
-// immediate payloads. If a push fails partway through, earlier jobs may
-// already be queued. Use [Queue.Batch] to track a group of jobs together.
+// returns their [JobID] values in order. Each entry in jobs may be a single job
+// or a typed slice of jobs (such as []jobs.ImportChunk). Jobs with a delay,
+// debouncing, or a sync driver are sent individually because
+// [BulkPusher.PushBulk] sends immediate payloads. If a push fails partway
+// through, earlier jobs may already be queued. Use [Queue.Batch] to track a
+// group of jobs together.
 func (q *Queue) Bulk(ctx context.Context, jobs ...any) ([]JobID, error) {
+	jobs = flattenJobs(jobs)
 	if err := q.deduplicates(len(jobs)); err != nil {
 		return nil, err
 	}
@@ -406,6 +409,34 @@ func (q *Queue) Bulk(ctx context.Context, jobs ...any) ([]JobID, error) {
 	return ids, db.AfterCommit(ctx, func(ctx context.Context) error {
 		return q.pushAll(ctx, all)
 	})
+}
+
+// flattenJobs expands any unnamed slice values (such as []jobs.ImportChunk) in
+// jobs so callers can pass typed slices directly to Bulk, NewBatch, and
+// NewChain without converting them to []any.
+func flattenJobs(jobs []any) []any {
+	var out []any
+	for i, item := range jobs {
+		rv := reflect.ValueOf(item)
+		if rv.IsValid() && rv.Kind() == reflect.Slice && rv.Type().PkgPath() == "" {
+			if out == nil {
+				out = make([]any, 0, len(jobs)+rv.Len()-1)
+				out = append(out, jobs[:i]...)
+			}
+			for j := range rv.Len() {
+				out = append(out, flattenJobs([]any{rv.Index(j).Interface()})...)
+			}
+			continue
+		}
+		if out != nil {
+			out = append(out, item)
+		}
+	}
+	if out != nil {
+		return out
+	}
+
+	return jobs
 }
 
 // routed is a job ready to send: its payload, the value it was encoded

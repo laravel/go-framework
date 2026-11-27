@@ -159,7 +159,7 @@ func TestCreatedTablesKeepEveryColumnTypesValues(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		var row struct {
+		type columnRow struct {
 			Title     string
 			Code      string
 			Body      *string
@@ -175,7 +175,8 @@ func TestCreatedTablesKeepEveryColumnTypesValues(t *testing.T) {
 			Ulid      string
 			CreatedAt *time.Time
 		}
-		if err := db.Table("schematest_columns").On(conn).Find(t.Context(), &row, id); err != nil {
+		row, err := db.Table("schematest_columns").On(conn).Find[columnRow](t.Context(), id)
+		if err != nil {
 			t.Fatal(err)
 		}
 		if row.Title != "Hello" || row.Code != "abc" || row.Body != nil || row.Votes != -3 || row.Views != 9_000_000_000 ||
@@ -220,7 +221,7 @@ func TestDefaultsFillColumnsThatAnInsertLeavesOut(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		var row struct {
+		type defaultRow struct {
 			Status        string
 			Seats         int64
 			International bool
@@ -229,7 +230,8 @@ func TestDefaultsFillColumnsThatAnInsertLeavesOut(t *testing.T) {
 			BookedAt      time.Time
 			FlownOn       time.Time
 		}
-		if err := db.Table("schematest_defaults").On(conn).Find(t.Context(), &row, id); err != nil {
+		row, err := db.Table("schematest_defaults").On(conn).Find[defaultRow](t.Context(), id)
+		if err != nil {
 			t.Fatal(err)
 		}
 		if row.Status != "it's scheduled" || row.Seats != 180 || row.International || !row.Charter || row.Movies != "[]" {
@@ -328,22 +330,18 @@ func TestAlterChangesTablesWithRows(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		var users []struct {
+		type userRow struct {
 			Name  *string
 			About string
 			Votes int64
 			Email *string
 		}
-		if err := db.Table("schematest_users").On(conn).Get(ctx, &users); err != nil {
+		users, err := db.Table("schematest_users").On(conn).Get[userRow](ctx)
+		if err != nil {
 			t.Fatal(err)
 		}
 		want := "Taylor"
-		if diff := cmp.Diff([]struct {
-			Name  *string
-			About string
-			Votes int64
-			Email *string
-		}{{Name: &want, About: "Laravel", Votes: 5}}, users); diff != "" {
+		if diff := cmp.Diff([]userRow{{Name: &want, About: "Laravel", Votes: 5}}, users); diff != "" {
 			t.Errorf("rows differ (-want +got):\n%s", diff)
 		}
 		if has, err := conn.Schema().HasColumn(ctx, "schematest_users", "legacy"); err != nil || has {
@@ -449,18 +447,18 @@ func TestSQLiteRebuildsKeepTheRowsThatReferToTheTable(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var counts struct {
+	type countRow struct {
 		Comments int64
 		Posts    int64
 		Titles   int64
 		Indexes  int64
 	}
-	err = conn.SelectOne(ctx, &counts, `select (select count(*) from comments) as comments, (select count(*) from posts where published_at is not null) as posts,
+	counts, err := conn.SelectOne[countRow](ctx, `select (select count(*) from comments) as comments, (select count(*) from posts where published_at is not null) as posts,
 		(select count(*) from titles) as titles, (select count(*) from sqlite_master where type = 'index' and name = 'posts_title_index') as indexes`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if counts != (struct{ Comments, Posts, Titles, Indexes int64 }{2, 2, 2, 1}) {
+	if counts != (countRow{2, 2, 2, 1}) {
 		t.Errorf("after the rebuild: %+v, want 2 comments, 2 posts, 2 titles, and the index", counts)
 	}
 
@@ -859,8 +857,9 @@ func testTimePrecision(t *testing.T, conn *db.DB, want time.Time) {
 	if err := db.Table("dbtest_moments").Insert(ctx, db.Values{"at": written, "local": &written}); err != nil {
 		t.Fatal(err)
 	}
-	var got struct{ At, Local time.Time }
-	if err := db.Table("dbtest_moments").Select("at", "local").First(ctx, &got); err != nil {
+	type momentRow struct{ At, Local time.Time }
+	got, err := db.Table("dbtest_moments").Select("at", "local").First[momentRow](ctx)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if !got.At.Equal(want) || !got.Local.Equal(want) {

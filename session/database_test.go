@@ -79,8 +79,8 @@ func TestTheDatabaseStoreCollectsOnlyExpiredSessions(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		var ids []string
-		if err := conn.Select(ctx, &ids, "select id from sessiontest_sessions"); err != nil {
+		ids, err := conn.Select[string](ctx, "select id from sessiontest_sessions")
+		if err != nil {
 			t.Fatal(err)
 		}
 		if len(ids) != 1 || ids[0] != fresh {
@@ -119,11 +119,12 @@ func TestTheDatabaseStoreKeepsADestroyedSessionDestroyed(t *testing.T) {
 		if payload, err := store.Read(ctx, kept); string(payload) != `{"cart":2}` || err != nil {
 			t.Errorf("the kept session read as %q (%v), want the second write", payload, err)
 		}
-		var rows []struct {
+		type clientRow struct {
 			IPAddress string
 			UserAgent string
 		}
-		if err := db.Table("sessiontest_sessions").On(conn).Select("ip_address", "user_agent").Get(ctx, &rows); err != nil {
+		rows, err := db.Table("sessiontest_sessions").On(conn).Select("ip_address", "user_agent").Get[clientRow](ctx)
+		if err != nil {
 			t.Fatal(err)
 		}
 		if len(rows) != 1 || rows[0].IPAddress != "198.51.100.2" || rows[0].UserAgent != "curl/8.0" {
@@ -146,11 +147,12 @@ func TestTheDatabaseStoreEndsAUsersOtherSessions(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		var rows []struct {
+		type sessionUserRow struct {
 			ID     string
 			UserID *int64
 		}
-		if err := db.Table("sessiontest_sessions").On(conn).Select("id", "user_id").Get(ctx, &rows); err != nil {
+		rows, err := db.Table("sessiontest_sessions").On(conn).Select("id", "user_id").Get[sessionUserRow](ctx)
+		if err != nil {
 			t.Fatal(err)
 		}
 		left := map[string]any{}

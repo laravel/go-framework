@@ -75,8 +75,8 @@ var (
 func stored(t *testing.T, conn *db.DB, e *crypt.Encrypter, id int64) (token string, codes, hook *string) {
 	t.Helper()
 
-	var row Ciphertext
-	if err := conn.SelectOne(conn.Context(t.Context()), &row, "select token, codes, hook from modeltest_vaults where id = ?", id); err != nil {
+	row, err := conn.SelectOne[Ciphertext](conn.Context(t.Context()), "select token, codes, hook from modeltest_vaults where id = ?", id)
+	if err != nil {
 		t.Fatal(err)
 	}
 	decrypt := func(payload string) string {

@@ -106,25 +106,24 @@ import (
 
 	"go.laravel.com/model"
 	"go.laravel.com/tracing"
-	"go.opentelemetry.io/otel/attribute"
 
 	"app/models"
 )
 
 func PopularPosts(ctx context.Context, user models.User) ([]models.Post, error) {
-	ctx, span := tracing.Start(ctx, "PopularPosts", attribute.Int64("user.id", user.ID))
+	ctx, span := tracing.Start(ctx, "PopularPosts", "user.id", user.ID)
 	defer span.End()
 
 	return model.Query[models.Post]().
-		Where("user_id", "=", user.ID).
-		Where("votes", ">", 100).
+		WhereEq("user_id", user.ID).
+		WhereGt("votes", 100).
 		OrderByDesc("votes").
 		Limit(5).
 		Get(ctx)
 }
 ```
 
-A span records only the attributes you pass to `tracing.Start`. This span records the user's ID, while sensitive fields like the user's email address stay out of your traces. The span is OpenTelemetry's own `trace.Span`, so you may add attributes as the work goes on with `span.SetAttributes`, or mark the span as failed with `span.SetStatus(codes.Error, err.Error())`.
+A span records only the attributes you pass to `tracing.Start`. You may pass key-value pairs as in `slog` (`"user.id", user.ID`), `slog.Attr` values, or OpenTelemetry `attribute.KeyValue` values. This span records the user's ID, while sensitive fields like the user's email address stay out of your traces. The returned `tracing.Span` is an alias for OpenTelemetry's `trace.Span`, so you may add attributes as the work goes on with `span.SetAttributes`, or mark the span as failed with `span.SetStatus(codes.Error, err.Error())`.
 
 Any messages you [log](logging.md) with a span's context, at or above your configured log level, are attached to that span as events. Work you run with the [`task` package](tasks.md), and [background work](context.md#background-work) you start with `r.Background` or `laravel.Background`, stays inside the span that started it.
 

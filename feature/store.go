@@ -167,12 +167,12 @@ func NewDatabaseStore(conn *db.DB, table string) *DatabaseStore {
 // Get loads all stored rows matching features and scopes from the database
 // table in a single query.
 func (d *DatabaseStore) Get(ctx context.Context, features, scopes []string) (map[Pair][]byte, error) {
-	var rows []struct {
+	type featureRow struct {
 		Name  string
 		Scope string
 		Value string
 	}
-	err := db.Table(d.table).On(d.conn.Within(ctx)).Select("name", "scope", "value").WhereIn("name", features).WhereIn("scope", scopes).Get(ctx, &rows)
+	rows, err := db.Table(d.table).On(d.conn.Within(ctx)).Select("name", "scope", "value").WhereIn("name", features).WhereIn("scope", scopes).Get[featureRow](ctx)
 	if err != nil {
 		return nil, err
 	}

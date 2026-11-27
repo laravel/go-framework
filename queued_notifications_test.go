@@ -98,11 +98,12 @@ func TestAQueuedNotificationQueuesAJobForEachNotifiableAndChannel(t *testing.T) 
 		if len(emails.emails) != 0 || len(chat.posts) != 0 {
 			t.Fatal("Queue sent the notification at once")
 		}
-		var rows []struct {
+		type jobRow struct {
 			Queue   string
 			Payload string
 		}
-		if err := db.Table("apptest_jobs").On(conn).OrderBy("id").Get(t.Context(), &rows); err != nil {
+		rows, err := db.Table("apptest_jobs").On(conn).OrderBy("id").Get[jobRow](t.Context())
+		if err != nil {
 			t.Fatal(err)
 		}
 		if len(rows) != 4 {

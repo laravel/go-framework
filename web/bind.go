@@ -19,22 +19,27 @@ import (
 )
 
 // Bind decodes the request's merged input (JSON, form, multipart uploads, and
-// query parameters, matching [Request.All]) into the struct pointed to by dst.
-// Struct fields match input keys by their json tag:
+// query parameters, matching [Request.All]) into a new value of type T. Struct
+// fields match input keys by their json tag:
 //
-//	var form struct {
-//		Name   string      `json:"name"`
-//		Age    int         `json:"age"`
-//		Avatar *web.Upload `json:"avatar"`
-//	}
-//	if err := r.Bind(&form); err != nil {
+//	form, err := r.Bind[SearchForm]()
+//	if err != nil {
 //		return web.Fail(err)
 //	}
 //
 // Missing fields keep their zero values. A value that does not fit its field
 // type returns an [*InputError], which renders a 422 response naming the
-// field. Bind panics if dst is not a non-nil pointer.
-func (r *Request) Bind(dst any) error {
+// field.
+func (r *Request) Bind[T any]() (T, error) {
+	var dst T
+	err := r.BindInto(&dst)
+
+	return dst, err
+}
+
+// BindInto decodes the request's merged input into the struct pointed to by
+// dst. BindInto panics if dst is not a non-nil pointer.
+func (r *Request) BindInto(dst any) error {
 	return r.check(dst, nil)
 }
 

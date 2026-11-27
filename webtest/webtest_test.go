@@ -156,8 +156,7 @@ func (post) Rules() validation.Rules {
 func blog(t testing.TB) *webtest.Client {
 	return laraveltest.New(t, laravel.Options{Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
 		route.Post("/posts", func(r *web.Request) *web.Response {
-			var form post
-			if err := r.Validate(&form); err != nil {
+			if _, err := r.Validate[post](); err != nil {
 				return web.Fail(err)
 			}
 			return web.Redirect("/posts")
@@ -296,10 +295,8 @@ func TestFlashDecodesFlashDataForTheTestToUse(t *testing.T) {
 	})
 	res := webtest.New(t, page).Get("/profile")
 
-	var token string
-	res.Flash("token", &token)
-	var sent int
-	res.Flash("counts.sent", &sent)
+	token := res.Flash[string]("token")
+	sent := res.Flash[int]("counts.sent")
 	if token != "tok_123" || sent != 2 {
 		t.Errorf("Flash decoded %q and %d, want tok_123 and 2", token, sent)
 	}
@@ -311,17 +308,16 @@ func TestPropDecodesAPropForTheTestToUse(t *testing.T) {
 	})
 	res := webtest.New(t, page).Get("/events/7")
 
-	var link string
-	res.Prop("inviteLink", &link)
+	link := res.Prop[string]("inviteLink")
 	if link != "https://example.com/invitations/7?expires=1&signature=ab" {
 		t.Errorf("the link is %q", link)
 	}
 
-	var event struct {
+	type eventProp struct {
 		ID   int64    `json:"id"`
 		Tags []string `json:"tags"`
 	}
-	res.Prop("event", &event)
+	event := res.Prop[eventProp]("event")
 	if event.ID != 7 || len(event.Tags) != 2 || event.Tags[1] != "php" {
 		t.Errorf("the event is %+v", event)
 	}
@@ -330,8 +326,7 @@ func TestPropDecodesAPropForTheTestToUse(t *testing.T) {
 func TestTheClientFollowsRedirectsToTheirPage(t *testing.T) {
 	client := laraveltest.New(t, laravel.Options{Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
 		route.Post("/posts", func(r *web.Request) *web.Response {
-			var form post
-			if err := r.Validate(&form); err != nil {
+			if _, err := r.Validate[post](); err != nil {
 				return web.Fail(err)
 			}
 			return web.Redirect("/posts/1").With("status", "Published.")

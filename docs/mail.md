@@ -239,7 +239,7 @@ func (m InvoicePaid) Build() mail.Message {
 Because `mail.Message` is a mailable too, you may send quick one-off emails without defining a type, such as a note to your operations team when a nightly import finishes:
 
 ```go
-err := mail.To(mail.Address{Email: "ops@example.com"}).Send(ctx, mail.Message{
+err := mail.To(mail.Addr("ops@example.com")).Send(ctx, mail.Message{
 	Subject: "Import finished",
 	Text:    "The nightly import finished.",
 })
@@ -503,18 +503,18 @@ func (u User) MailAddress() mail.Address {
 }
 ```
 
-Give any other model that receives email a `MailAddress` method of its own, such as a team that receives its invoices at a billing address. Each call adds recipients and returns a new mailer, so you may chain the calls, and keep a mailer to send several emails to the same people:
+Give any other model that receives email a `MailAddress` method of its own, such as a team that receives its invoices at a billing address. For literal email addresses, use `mail.Addr(email, name...)`, which builds a `mail.Address`. Each call adds recipients and returns a new mailer, so you may chain the calls, and keep a mailer to send several emails to the same people:
 
 ```go
 mail.To(user)
-mail.To(mail.Address{Name: "Taylor Otwell", Email: "taylor@laravel.com"})
+mail.To(mail.Addr("taylor@laravel.com", "Taylor Otwell"))
 mail.To(
-	mail.Address{Email: "taylor@laravel.com"},
-	mail.Address{Email: "james@laravel.com"},
+	mail.Addr("taylor@laravel.com"),
+	mail.Addr("james@laravel.com"),
 )
 mail.To(user).
-	CC(mail.Address{Email: "sales@example.com"}).
-	BCC(mail.Address{Email: "audit@example.com"})
+	CC(mail.Addr("sales@example.com")).
+	BCC(mail.Addr("audit@example.com"))
 ```
 
 The signed-in user is a `*models.User`, which has the same method, so a handler may send straight to them. For example, suppose your application defines a `Welcome` mailable:

@@ -230,7 +230,7 @@ Laravel doesn't serve a built local disk, so it has no mount and can't generate 
 <a name="retrieving-files"></a>
 ## Retrieving files
 
-Use `storage.Get` to read a file's bytes, or `storage.JSON` to decode a JSON file into a value you pass, such as a struct of your own settings:
+Use `storage.Get` to read a file's bytes, or `storage.JSON` to decode a JSON file into the type you name in brackets, such as a struct of your own settings:
 
 ```go
 import "go.laravel.com/storage"
@@ -242,8 +242,7 @@ type Settings struct {
 
 contents, err := storage.Get(r, "reports/monthly.csv")
 
-var settings Settings
-err = storage.JSON(r, "settings.json", &settings)
+settings, err := storage.JSON[Settings](r, "settings.json")
 ```
 
 Because `Get` and `JSON` read the whole file into memory, they refuse a file larger than 8 MiB with an error that matches `storage.ErrTooLarge`. For a larger file, raise the limit with `GetWithLimit`, or open the file with `ReadStream` and read it as you go. The `*storage.File` that `ReadStream` returns is an `io.ReadSeekCloser`, so you may pass it to anything that reads an `io.Reader`, such as `csv.NewReader`. Close the file when you're done:
@@ -466,8 +465,8 @@ func (UpdateAvatar) Rules() validation.Rules {
 }
 
 func Update(r *web.Request) *web.Response {
-	var form UpdateAvatar
-	if err := r.Validate(&form); err != nil {
+	form, err := r.Validate[UpdateAvatar]()
+	if err != nil {
 		return web.Fail(err)
 	}
 
@@ -495,8 +494,8 @@ import (
 )
 
 func Update(r *web.Request) *web.Response {
-	var form UpdateAvatar
-	if err := r.Validate(&form); err != nil {
+	form, err := r.Validate[UpdateAvatar]()
+	if err != nil {
 		return web.Fail(err)
 	}
 

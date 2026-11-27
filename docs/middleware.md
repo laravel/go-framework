@@ -418,12 +418,9 @@ Keep in mind that once `SecurityHeaders` runs in the `web` and `api` groups, the
 Some routes are easy to abuse, such as a contact form that sends you an email or an API endpoint that does expensive work. To protect them, you may limit how many requests each client can make by adding a `Throttle` middleware to the route. Once a client goes over the limit, Laravel responds with a `429 Too Many Requests` until enough time has passed. For example, this route accepts up to 60 messages a minute from each client:
 
 ```go
-import (
-	"go.laravel.com/middleware"
-	"go.laravel.com/rate"
-)
+import "go.laravel.com/middleware"
 
-route.Post("/messages", messages.Store).Middleware(middleware.Throttle{Limit: rate.PerMinute(60)})
+route.Post("/messages", messages.Store).Middleware(middleware.ThrottlePerMinute(60))
 ```
 
 To learn more, including how to limit each user separately and how to set several limits on one route, check out the [rate limiting documentation](rate-limiting.md).

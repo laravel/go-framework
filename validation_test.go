@@ -35,8 +35,8 @@ func (signUp) Rules() validation.Rules {
 }
 
 func storeSignUp(r *web.Request) *web.Response {
-	var form signUp
-	if err := r.Validate(&form); err != nil {
+	form, err := r.Validate[signUp]()
+	if err != nil {
 		return web.Fail(err)
 	}
 
@@ -64,15 +64,13 @@ func signUpRoutes() laravel.Routes {
 				return web.JSON(r.Session().ErrorBags())
 			})
 			route.Post("/login", func(r *web.Request) *web.Response {
-				var form signUp
-				if err := r.ValidateIn("login", &form); err != nil {
+				if _, err := r.ValidateIn[signUp]("login"); err != nil {
 					return web.Fail(err)
 				}
 				return web.NoContent()
 			})
 			route.Post("/coupon", func(r *web.Request) *web.Response {
-				var form coupon
-				if err := r.Validate(&form); err != nil {
+				if _, err := r.Validate[coupon](); err != nil {
 					return web.Fail(err)
 				}
 				return web.NoContent()
@@ -169,8 +167,8 @@ func (pricing) Rules() validation.Rules {
 func TestDecimalFieldsAreValidatedAsNumbers(t *testing.T) {
 	client := laraveltest.New(t, laravel.Options{Routes: laravel.Routes{API: func(route *routing.Router, _ *config.Config) {
 		route.Post("/prices", func(r *web.Request) *web.Response {
-			var form pricing
-			if err := r.Validate(&form); err != nil {
+			form, err := r.Validate[pricing]()
+			if err != nil {
 				return web.Fail(err)
 			}
 			return web.Text(form.Price.String())
@@ -209,8 +207,8 @@ func TestValidationKeepsTheDecimalPlacesOfJSONNumbers(t *testing.T) {
 				})
 			}
 
-			var form exactPrice
-			if err := r.Validate(&form); err != nil {
+			form, err := r.Validate[exactPrice]()
+			if err != nil {
 				return web.Fail(err)
 			}
 
@@ -264,15 +262,13 @@ func (checkoutItem) Rules() validation.Rules {
 func TestNestedStructsAreValidatedWithTheirOwnRules(t *testing.T) {
 	client := laraveltest.New(t, laravel.Options{Routes: laravel.Routes{API: func(route *routing.Router, _ *config.Config) {
 		route.Post("/checkout", func(r *web.Request) *web.Response {
-			var form checkout
-			if err := r.Validate(&form); err != nil {
+			if _, err := r.Validate[checkout](); err != nil {
 				return web.Fail(err)
 			}
 			return web.NoContent()
 		})
 		route.Post("/bind", func(r *web.Request) *web.Response {
-			var form checkout
-			if err := r.Bind(&form); err != nil {
+			if _, err := r.Bind[checkout](); err != nil {
 				return web.Fail(err)
 			}
 			return web.NoContent()
@@ -301,15 +297,13 @@ type updateAddresses struct {
 func TestAFormWithoutRulesOfItsOwnChecksItsNestedStructs(t *testing.T) {
 	client := laraveltest.New(t, laravel.Options{Routes: laravel.Routes{API: func(route *routing.Router, _ *config.Config) {
 		route.Post("/addresses", func(r *web.Request) *web.Response {
-			var form updateAddresses
-			if err := r.Validate(&form); err != nil {
+			if _, err := r.Validate[updateAddresses](); err != nil {
 				return web.Fail(err)
 			}
 			return web.NoContent()
 		})
 		route.Post("/bind", func(r *web.Request) *web.Response {
-			var form updateAddresses
-			if err := r.Bind(&form); err != nil {
+			if _, err := r.Bind[updateAddresses](); err != nil {
 				return web.Fail(err)
 			}
 			return web.NoContent()
@@ -368,8 +362,7 @@ func (ticket) Rules() validation.Rules {
 func TestFilesInsideSlicesKeepSiblingFieldsForValidation(t *testing.T) {
 	client := laraveltest.New(t, laravel.Options{Routes: laravel.Routes{API: func(route *routing.Router, _ *config.Config) {
 		route.Post("/tickets", func(r *web.Request) *web.Response {
-			var form ticket
-			if err := r.Validate(&form); err != nil {
+			if _, err := r.Validate[ticket](); err != nil {
 				return web.Fail(err)
 			}
 			return web.NoContent()

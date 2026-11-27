@@ -5,6 +5,7 @@
     - [Running tests](#running-tests)
 - [Configuring your tests](#configuring-your-tests)
 - [Making requests](#making-requests)
+    - [Named routes](#named-routes)
     - [Customizing request headers](#customizing-request-headers)
     - [Sending input](#sending-input)
     - [Uploading files](#uploading-files)
@@ -190,6 +191,20 @@ func TestPostsAreListed(t *testing.T) {
 ```
 
 `Post`, `Put`, and `Patch` take the form to send, and `Delete` and `Head` take only the path. The client sends `Sec-Fetch-Site: same-origin` with each request, as a browser does for your own pages, so its requests pass [CSRF protection](csrf.md) without a token.
+
+<a name="named-routes"></a>
+### Named routes
+
+To avoid hardcoding paths that your router already names, build URLs with `client.Route`, `client.SignedRoute`, and `client.TemporarySignedRoute`. Each fails the test if the route name or parameters are invalid:
+
+```go
+post := client.Create(factories.Post)
+
+client.Get(client.Route("posts.show", "post", &post)).AssertOK()
+
+link := client.TemporarySignedRoute("invitations.accept", time.Hour, "invitation", invitation.ID)
+client.Get(link).AssertOK()
+```
 
 <a name="customizing-request-headers"></a>
 ### Customizing request headers
@@ -547,7 +562,7 @@ client.Post("/settings/password", url.Values{"password": {"short"}}).
 <a name="inspecting-responses-directly"></a>
 ### Inspecting responses directly
 
-For a check that no assertion covers, read the response's `Status`, `Header`, and `Body` fields, and report with `t.Errorf`, as in any Go test. `Cookie(name)` returns a cookie that the response set, holding its decrypted value, and `JSON` decodes the body into a value of yours. The `Request` field holds the request as your application saw it, such as which route answered:
+For a check that no assertion covers, read the response's `Status`, `Header`, and `Body` fields, and report with `t.Errorf`, as in any Go test. `Cookie(name)` returns a cookie that the response set, holding its decrypted value, and `JSON[T]()` decodes the body into a value of type `T`. The `Request` field holds the request as your application saw it, such as which route answered:
 
 ```go
 res := client.Get("/users/7").AssertOK()
@@ -632,15 +647,16 @@ client.GetJSON("/api/users").AssertJSONStructure(map[string]any{
 
 Use `AssertExactJSONStructure` if a key that the structure doesn't name should also fail the test.
 
-To work with the body as your own type, decode it with `JSON`, which fails the test when the body isn't valid JSON for that type. A field matches only the key with exactly its name, so give each field a `json` tag:
+To work with the body as your own type, decode it with `JSON[T]()`, which fails the test when the body isn't valid JSON for that type. A field matches only the key with exactly its name, so give each field a `json` tag:
 
 ```go
-var body struct {
+type usersResponse struct {
 	Data []struct {
 		Name string `json:"name"`
 	} `json:"data"`
 }
-client.GetJSON("/api/users").AssertOK().JSON(&body)
+
+body := client.GetJSON("/api/users").AssertOK().JSON[usersResponse]()
 ```
 
 <a name="fluent-json-assertions"></a>
@@ -1022,10 +1038,10 @@ import (
 func TestInvitationsExpireAfterADay(t *testing.T) {
 	client := tests.New(t)
 
-	var invitation struct {
+	type invitationResponse struct {
 		Link string `json:"link"`
 	}
-	client.PostJSON("/invitations", nil).AssertCreated().JSON(&invitation)
+	invitation := client.PostJSON("/invitations", nil).AssertCreated().JSON[invitationResponse]()
 
 	client.Travel(25 * time.Hour)
 
@@ -1062,7 +1078,7 @@ import (
 )
 
 func PopularPosts(ctx context.Context, user models.User) ([]models.Post, error) {
-	return model.Query[models.Post]().Where("user_id", "=", user.ID).OrderByDesc("votes").Limit(5).Get(ctx)
+	return model.Query[models.Post]().WhereEq("user_id", user.ID).OrderByDesc("votes").Limit(5).Get(ctx)
 }
 ```
 

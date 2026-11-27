@@ -77,8 +77,8 @@ func TestPasswordFieldsRejectWhatBcryptCantHash(t *testing.T) {
 		Config: laraveltest.Config(),
 		Routes: laravel.Routes{API: func(route *routing.Router, cfg *config.Config) {
 			route.Post("/sign-up", func(r *web.Request) *web.Response {
-				var form signUp
-				if err := r.Validate(&form); err != nil {
+				form, err := r.Validate[signUp]()
+				if err != nil {
 					return web.Fail(err)
 				}
 				if _, err := hash.Make(r, form.Password); err != nil {

@@ -97,8 +97,7 @@ func TestARequestIsASpanWithTheWorkItDoesInside(t *testing.T) {
 		Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
 			route.Get("/posts/{post}", func(r *web.Request) *web.Response {
 				ctx, span := tracing.Start(r.Context(), "LoadPost", attribute.String("post.id", r.PathValue("post")))
-				var title string
-				err := db.From(r).SelectOne(ctx, &title, "select ? as title", "a secret title")
+				title, err := db.From(r).SelectOne[string](ctx, "select ? as title", "a secret title")
 				span.End()
 				if err != nil {
 					return web.Fail(err)
@@ -700,8 +699,7 @@ func TestPackageLogLevelsFilterSpanEvents(t *testing.T) {
 		Drivers: databaseDrivers,
 		Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
 			route.Get("/orders", func(r *web.Request) *web.Response {
-				var n int
-				if err := db.From(r).SelectOne(r, &n, "select 1"); err != nil {
+				if _, err := db.From(r).SelectOne[int](r, "select 1"); err != nil {
 					return web.Fail(err)
 				}
 				if err := sms.To("+15555550199").Send(r, "hello"); err != nil {
@@ -858,8 +856,7 @@ func TestDatabaseSpansIncludeTableNames(t *testing.T) {
 				if _, err := d.Exec(r, `insert into "orders" ("id", "status") values (?, ?)`, 1, "pending"); err != nil {
 					return web.Fail(err)
 				}
-				var status string
-				if err := d.SelectOne(r, &status, `select "status" from "orders" where "id" = ?`, 1); err != nil {
+				if _, err := d.SelectOne[string](r, `select "status" from "orders" where "id" = ?`, 1); err != nil {
 					return web.Fail(err)
 				}
 				if _, err := d.Exec(r, `update "orders" set "status" = ? where "id" = ?`, "paid", 1); err != nil {

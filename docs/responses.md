@@ -195,8 +195,8 @@ func (StorePost) Rules() validation.Rules {
 }
 
 func Store(r *web.Request) *web.Response {
-	var form StorePost
-	if err := r.Validate(&form); err != nil {
+	form, err := r.Validate[StorePost]()
+	if err != nil {
 		return web.Fail(err)
 	}
 
@@ -367,18 +367,18 @@ func Update(r *web.Request) *web.Response {
 
 The flashed value is available only for the next request. A view may read it with [`session "status"`](templates.md#session-data). If your application uses Inertia, flash the value with [`inertia.Flash`](inertia.md#flash-data) instead, so the next page receives it in its flash data.
 
-If a check of your own fails and you send the user back to the form, chain `WithInput` with the request's input, so the form can [fill itself back in](requests.md#old-input) with what the user typed:
+If a check of your own fails and you send the user back to the form, chain `WithInput` with the request's input so the form can [fill itself back in](requests.md#old-input) with what the user typed, and chain `WithErrors` to flash a `*web.InputError` onto the redirect:
 
 ```go
 return web.Back().WithInput(r.All()).With("error", "That email is taken.")
 ```
 
-Because flash data is stored in the session, `With` and `WithInput` only work on routes in the `web` middleware group.
+Because flash data is stored in the session, `With`, `WithInput`, and `WithErrors` on redirects only work on routes in the `web` middleware group.
 
 <a name="redirecting-to-the-intended-page"></a>
 ### Redirecting to the intended page
 
-When a guest visits a page that requires authentication, the [`Authenticate`](authentication.md#redirecting-guests) middleware stores the page's URL in the session and sends the guest to your login page. After they log in, `auth.RedirectIntended` sends them on to the page they originally requested. If the session holds no such page, it redirects to the path you pass it:
+When a guest visits a page that requires authentication, the [`Authenticate`](authentication.md#redirecting-guests) middleware stores the page's URL in the session and sends the guest to your login page. After they log in, `auth.RedirectIntended` sends them on to the page they originally requested. If the session holds no such page, it redirects to the path you pass it (or use `auth.RedirectIntendedRoute` to fall back to a named route):
 
 ```go
 package login
@@ -391,7 +391,7 @@ import (
 func Store(r *web.Request) *web.Response {
 	// Log the user in...
 
-	return auth.RedirectIntended("/dashboard")
+	return auth.RedirectIntendedRoute("dashboard")
 }
 ```
 

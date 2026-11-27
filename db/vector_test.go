@@ -76,8 +76,8 @@ func TestVectorSearchesFindTheNearestRowsByDirection(t *testing.T) {
 			Embedding db.Vector
 			Draft     db.Vector
 		}
-		var read []document
-		if err := documents.OrderBy("id").Get(ctx, &read); err != nil {
+		read, err := documents.OrderBy("id").Get[document](ctx)
+		if err != nil {
 			t.Fatal(err)
 		}
 		if !slices.Equal(read[1].Embedding, db.Vector{0.75, 0.25, 0}) || read[1].Draft != nil {

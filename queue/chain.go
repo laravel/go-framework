@@ -95,6 +95,7 @@ func (c *Chain) build(q *Queue) (chain, error) {
 
 // links encodes a chain's steps: jobs and batches.
 func (q *Queue) links(steps []any) ([]link, error) {
+	steps = flattenJobs(steps)
 	links := make([]link, 0, len(steps))
 	for _, step := range steps {
 		switch step := step.(type) {
@@ -121,6 +122,7 @@ func (q *Queue) links(steps []any) ([]link, error) {
 // members encodes a batch's jobs: each job is a chain of one, and a chain
 // keeps its steps.
 func (q *Queue) members(jobs []any) ([]chain, error) {
+	jobs = flattenJobs(jobs)
 	members := make([]chain, 0, len(jobs))
 	for _, job := range jobs {
 		if c, ok := job.(*Chain); ok {

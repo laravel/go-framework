@@ -319,10 +319,7 @@ func past(q *Query, orders []order, values map[string]any, backwards bool) *Quer
 }
 
 func getRows[T any](ctx context.Context, q *Query) ([]T, error) {
-	rows := []T{}
-	err := q.Get(ctx, &rows)
-
-	return rows, err
+	return q.Get[T](ctx)
 }
 
 // cursorValues returns a row's values of the ordered columns, as a cursor

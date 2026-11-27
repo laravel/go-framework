@@ -94,8 +94,8 @@ func TestNotificationsPostBlockKitMessagesWithTheRoutesToken(t *testing.T) {
 	if len(sent) != 1 || sent[0].URL != "https://slack.com/api/chat.postMessage" || !sent[0].HasHeader("Authorization", "Bearer xoxb-installed") {
 		t.Fatalf("Slack got %+v, want one chat.postMessage with the route's token", sent)
 	}
-	var body map[string]any
-	if err := sent[0].JSON(&body); err != nil {
+	body, err := sent[0].JSON[map[string]any]()
+	if err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]any{
@@ -304,8 +304,8 @@ func TestPostMessageEncodesChannelAsValidJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var body map[string]any
-	if err := api.Sent()[0].JSON(&body); err != nil {
+	body, err := api.Sent()[0].JSON[map[string]any]()
+	if err != nil {
 		t.Fatalf("chat.postMessage sent invalid JSON %s: %v", api.Sent()[0].Body, err)
 	}
 	if body["channel"] != "C\x01" {

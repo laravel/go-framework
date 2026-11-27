@@ -30,10 +30,13 @@ func GetWithLimit(ctx context.Context, path string, limit int64) ([]byte, error)
 }
 
 // JSON reads and decodes the JSON file at path from the default disk of the
-// application in ctx into dst, as [Disk.JSON] does. It panics if ctx does not
-// carry an application scope.
-func JSON(ctx context.Context, path string, dst any) error {
-	return from(ctx, "storage.JSON").JSON(ctx, path, dst)
+// application in ctx as T, as [Disk.JSON] does:
+//
+//	settings, err := storage.JSON[Settings](r, "settings.json")
+//
+// It panics if ctx does not carry an application scope.
+func JSON[T any](ctx context.Context, path string) (T, error) {
+	return from(ctx, "storage.JSON").JSON[T](ctx, path)
 }
 
 // ReadStream opens path for streaming reads on the default disk of the

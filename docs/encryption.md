@@ -87,8 +87,8 @@ func (GitHubToken) Rules() validation.Rules {
 }
 
 func StoreGitHubToken(r *web.Request) *web.Response {
-	var form GitHubToken
-	if err := r.Validate(&form); err != nil {
+	form, err := r.Validate[GitHubToken]()
+	if err != nil {
 		return web.Fail(err)
 	}
 
@@ -173,11 +173,11 @@ func Callback(r *web.Request) *web.Response {
 }
 ```
 
-When you read the column back, pass `crypt.Decrypt` a pointer to a value of the type you encrypted:
+When you read the column back, give `crypt.Decrypt` the type you encrypted in brackets:
 
 ```go
-var token social.Token
-if err := crypt.Decrypt(r, *user.GitHubToken, &token); err != nil {
+token, err := crypt.Decrypt[social.Token](r, *user.GitHubToken)
+if err != nil {
 	return web.Fail(err)
 }
 
@@ -232,8 +232,8 @@ func (GitHubToken) Rules() validation.Rules {
 }
 
 func StoreGitHubToken(r *web.Request) *web.Response {
-	var form GitHubToken
-	if err := r.Validate(&form); err != nil {
+	form, err := r.Validate[GitHubToken]()
+	if err != nil {
 		return web.Fail(err)
 	}
 
@@ -246,7 +246,7 @@ func StoreGitHubToken(r *web.Request) *web.Response {
 }
 ```
 
-To set the field yourself, such as before you call `model.Create`, assign an `Encrypted` that holds the plain value, as in `user.GitHubToken = &crypt.Encrypted[string]{Value: token}`.
+To set the field yourself, such as before you call `model.Create`, wrap the plain value with `crypt.NewEncrypted`, as in `user.GitHubToken = new(crypt.NewEncrypted(token))`.
 
 A loaded model holds the decrypted value in the field's `Value`, so you can pass it to any function that takes a `string`:
 

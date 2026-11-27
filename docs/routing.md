@@ -231,7 +231,7 @@ route.Get("/users/{user}", users.Show)
 route.Get("/posts/{post}/comments/{comment}", comments.Show)
 ```
 
-Handlers read each parameter by its name with `r.PathValue`, which returns the segment as a string. When you need the parameter as a number, call `r.PathInt` instead. If the segment isn't an integer, such as `/users/taylor`, `PathInt` returns an error, and passing that error to `web.Fail` responds with a `404`:
+Handlers read each parameter by its name with `r.PathValue`, which returns the segment as a string. When you need the parameter as a number, call `r.PathInt` instead, which returns an `int64`. If the segment isn't an integer, such as `/users/taylor`, `PathInt` returns an error, and passing that error to `web.Fail` responds with a `404`:
 
 ```go
 package comments

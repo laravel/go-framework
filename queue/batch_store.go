@@ -143,15 +143,15 @@ func (s *BatchStore) record(ctx context.Context, id BatchID, member string, to m
 			return err
 		}
 
-		var rows []struct {
+		type batchStateRow struct {
 			PendingJobs int64
 			FailedJobs  int64
 			CancelledAt *time.Time
 			FinishedAt  *time.Time
 			Options     string
 		}
-		err = db.Table(s.table).Select("pending_jobs", "failed_jobs", "cancelled_at", "finished_at", "options").
-			Where("id", "=", string(id)).Get(ctx, &rows)
+		rows, err := db.Table(s.table).Select("pending_jobs", "failed_jobs", "cancelled_at", "finished_at", "options").
+			Where("id", "=", string(id)).Get[batchStateRow](ctx)
 		if err != nil || len(rows) == 0 {
 			return err
 		}
@@ -264,7 +264,7 @@ func (s *BatchStore) prune(ctx context.Context, which Prune, before time.Time) (
 // Find loads the [Batch] with the given id. It returns false with a nil error
 // if no batch has that id.
 func (s *BatchStore) Find(ctx context.Context, id BatchID) (*Batch, bool, error) {
-	var rows []struct {
+	type batchRow struct {
 		Name        *string
 		TotalJobs   int
 		PendingJobs int
@@ -273,8 +273,8 @@ func (s *BatchStore) Find(ctx context.Context, id BatchID) (*Batch, bool, error)
 		CancelledAt *time.Time
 		FinishedAt  *time.Time
 	}
-	err := db.Table(s.table).On(s.conn).Select("name", "total_jobs", "pending_jobs", "failed_jobs", "created_at", "cancelled_at", "finished_at").
-		Where("id", "=", string(id)).Get(ctx, &rows)
+	rows, err := db.Table(s.table).On(s.conn).Select("name", "total_jobs", "pending_jobs", "failed_jobs", "created_at", "cancelled_at", "finished_at").
+		Where("id", "=", string(id)).Get[batchRow](ctx)
 	if err != nil || len(rows) == 0 {
 		return nil, false, err
 	}

@@ -209,7 +209,7 @@ func (c *Console) Confirm(ctx context.Context, question string, fallback bool) (
 // choice name or its 1-based number. To separate display labels from returned
 // values or show per-choice hints, use [Select].
 func (c *Console) Choice(ctx context.Context, question string, choices []string, options ...Option) (string, error) {
-	return Select(ctx, c, question, stringItems(choices), options...)
+	return c.Select(ctx, question, stringItems(choices), options...)
 }
 
 // MultiChoice prompts the user to select zero or more strings from choices and
@@ -221,9 +221,9 @@ func (c *Console) Choice(ctx context.Context, question string, choices []string,
 //
 // Use [Defaults] to preselect choices, [Required] to reject an empty selection,
 // and [Validate] to validate each selected choice. For custom labels, hints, or
-// non-string values, use [MultiSelect].
+// non-string values, use [Console.MultiSelect].
 func (c *Console) MultiChoice(ctx context.Context, question string, choices []string, options ...Option) ([]string, error) {
-	return MultiSelect(ctx, c, question, stringItems(choices), options...)
+	return c.MultiSelect(ctx, question, stringItems(choices), options...)
 }
 
 // Item describes one option in a [Select] or [MultiSelect] menu. Value is
@@ -255,7 +255,7 @@ func stringItems(choices []string) []Item[string] {
 // Select prompts the user to choose one option from items and returns its
 // Value, displaying each item's Label and Hint:
 //
-//	env, err := console.Select(ctx, c, "Which environment?", []console.Item[Environment]{
+//	env, err := c.Select(ctx, "Which environment?", []console.Item[Environment]{
 //		{Value: Production, Label: "Production", Hint: "Live customer traffic"},
 //		{Value: Staging, Label: "Staging", Hint: "Testing environment"},
 //	}, console.Default(Staging))
@@ -264,7 +264,7 @@ func stringItems(choices []string) []Item[string] {
 // scripted tests, answers match an item's label or 1-based number. Select
 // returns an error if a configured default is not among items, if no input is
 // available without a default, or if ctx is canceled.
-func Select[T comparable](ctx context.Context, c *Console, question string, items []Item[T], options ...Option) (T, error) {
+func (c *Console) Select[T comparable](ctx context.Context, question string, items []Item[T], options ...Option) (T, error) {
 	var zero T
 	p, menu, err := newMenu(question, items, options)
 	if err != nil {
@@ -329,7 +329,7 @@ func Select[T comparable](ctx context.Context, c *Console, question string, item
 // scripted tests, answers are comma-separated labels or 1-based numbers.
 // MultiSelect returns an error if a configured default is not among items, if
 // no input is available without defaults, or if ctx is canceled.
-func MultiSelect[T comparable](ctx context.Context, c *Console, question string, items []Item[T], options ...Option) ([]T, error) {
+func (c *Console) MultiSelect[T comparable](ctx context.Context, question string, items []Item[T], options ...Option) ([]T, error) {
 	p, menu, err := newMenu(question, items, options)
 	if err != nil {
 		return nil, err

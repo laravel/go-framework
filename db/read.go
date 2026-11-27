@@ -404,10 +404,20 @@ func (q *Query) query(ctx context.Context, kind holdKind) (*rows, source, error)
 	return rows, q.source(conn), err
 }
 
-// Get executes the query and scans every matching row into dst, which must be
-// a pointer to a slice of structs or scalar values. Get panics if dst is not a
-// pointer to a slice.
-func (q *Query) Get(ctx context.Context, dst any) error {
+// Get executes the query and returns every matching row scanned as T:
+//
+//	users, err := db.Table("users").WhereGt("votes", 100).OrderBy("name").Get[User](ctx)
+func (q *Query) Get[T any](ctx context.Context) ([]T, error) {
+	rows := []T{}
+	err := q.GetInto(ctx, &rows)
+
+	return rows, err
+}
+
+// GetInto executes the query and scans every matching row into dst, which must
+// be a pointer to a slice of structs or scalar values. GetInto panics if dst
+// is not a pointer to a slice.
+func (q *Query) GetInto(ctx context.Context, dst any) error {
 	rows, source, err := q.query(ctx, statementHold)
 	if err != nil {
 		return err
@@ -416,10 +426,22 @@ func (q *Query) Get(ctx context.Context, dst any) error {
 	return scanAll(rows, dst, source)
 }
 
-// First executes the query with a limit of 1 and scans the first matching row
-// into dst, which must be a pointer to a struct or scalar value. If no row
-// matches, First returns a [*NotFoundError], which maps to HTTP 404.
-func (q *Query) First(ctx context.Context, dst any) error {
+// First executes the query with a limit of 1 and returns the first matching
+// row scanned as T. If no row matches, First returns a [*NotFoundError], which
+// maps to HTTP 404:
+//
+//	user, err := db.Table("users").WhereEq("email", email).First[User](ctx)
+func (q *Query) First[T any](ctx context.Context) (T, error) {
+	var value T
+	err := q.FirstInto(ctx, &value)
+
+	return value, err
+}
+
+// FirstInto executes the query with a limit of 1 and scans the first matching
+// row into dst, which must be a pointer to a struct or scalar value. If no row
+// matches, FirstInto returns a [*NotFoundError], which maps to HTTP 404.
+func (q *Query) FirstInto(ctx context.Context, dst any) error {
 	rows, source, err := q.Limit(1).query(ctx, statementHold)
 	if err != nil {
 		return err
@@ -428,10 +450,21 @@ func (q *Query) First(ctx context.Context, dst any) error {
 	return scanOne(rows, dst, source)
 }
 
-// Find looks up the row whose id column equals id and scans it into dst. If no
-// row matches, Find returns a [*NotFoundError].
-func (q *Query) Find(ctx context.Context, dst any, id any) error {
-	return q.grouped().Where(q.qualify("id"), "=", id).First(ctx, dst)
+// Find looks up the row whose id column equals id and returns it scanned as T.
+// If no row matches, Find returns a [*NotFoundError]:
+//
+//	user, err := db.Table("users").Find[User](ctx, 42)
+func (q *Query) Find[T any](ctx context.Context, id any) (T, error) {
+	var value T
+	err := q.FindInto(ctx, &value, id)
+
+	return value, err
+}
+
+// FindInto looks up the row whose id column equals id and scans it into dst.
+// If no row matches, FindInto returns a [*NotFoundError].
+func (q *Query) FindInto(ctx context.Context, dst any, id any) error {
+	return q.grouped().Where(q.qualify("id"), "=", id).FirstInto(ctx, dst)
 }
 
 // grouped returns q with its conditions in parentheses, so a condition
@@ -459,17 +492,29 @@ func (q *Query) qualify(column string) string {
 	return q.table + "." + column
 }
 
-// Sole scans the sole matching row into dst, which must be a pointer. It
+// Sole returns the sole matching row scanned as T. It returns a
+// [*NotFoundError] when no rows match and a [*MultipleRowsError] when more
+// than one row matches:
+//
+//	user, err := db.Table("users").WhereEq("email", email).Sole[User](ctx)
+func (q *Query) Sole[T any](ctx context.Context) (T, error) {
+	var value T
+	err := q.SoleInto(ctx, &value)
+
+	return value, err
+}
+
+// SoleInto scans the sole matching row into dst, which must be a pointer. It
 // returns a [*NotFoundError] when no rows match, a [*MultipleRowsError] when
 // more than one row matches, and panics if dst is not a pointer.
-func (q *Query) Sole(ctx context.Context, dst any) error {
+func (q *Query) SoleInto(ctx context.Context, dst any) error {
 	target := reflect.ValueOf(dst)
 	if target.Kind() != reflect.Pointer {
 		panic(fmt.Sprintf("db: Sole needs a pointer, but it was given %T", dst))
 	}
 
 	rows := reflect.New(reflect.SliceOf(target.Elem().Type()))
-	if err := q.Limit(2).Get(ctx, rows.Interface()); err != nil {
+	if err := q.Limit(2).GetInto(ctx, rows.Interface()); err != nil {
 		return err
 	}
 	switch rows.Elem().Len() {
@@ -489,10 +534,7 @@ func (q *Query) Sole(ctx context.Context, dst any) error {
 //
 //	email, err := db.Table("users").Where("name", "=", "Taylor").Value[string](ctx, "email")
 func (q *Query) Value[V any](ctx context.Context, column string) (V, error) {
-	var value V
-	err := q.only(column).First(ctx, &value)
-
-	return value, err
+	return q.only(column).First[V](ctx)
 }
 
 // Pluck fetches a single column from every matching row and returns the values
@@ -500,10 +542,7 @@ func (q *Query) Value[V any](ctx context.Context, column string) (V, error) {
 //
 //	titles, err := db.Table("posts").OrderBy("title").Pluck[string](ctx, "title")
 func (q *Query) Pluck[V any](ctx context.Context, column string) ([]V, error) {
-	values := []V{}
-	err := q.only(column).Get(ctx, &values)
-
-	return values, err
+	return q.only(column).Get[V](ctx)
 }
 
 // only returns the query that reads column of q's rows. Each query of a

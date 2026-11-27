@@ -388,8 +388,7 @@ func shop(t testing.TB) *laraveltest.Client {
 		Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
 			route.Get("/profile/edit", func(*web.Request) *web.Response { return web.Text("edit") })
 			route.Post("/profile", func(r *web.Request) *web.Response {
-				var form post
-				if err := r.Validate(&form); err != nil {
+				if _, err := r.Validate[post](); err != nil {
 					return web.Fail(err)
 				}
 				return web.Back()

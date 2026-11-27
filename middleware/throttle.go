@@ -3,6 +3,7 @@ package middleware
 import (
 	"strconv"
 	"strings"
+	"time"
 
 	"go.laravel.com/auth"
 	"go.laravel.com/rate"
@@ -46,6 +47,51 @@ type Throttle struct {
 	// each client separately, taking precedence over By. Pair Global with a
 	// Bucket name so unrelated global throttles do not share a counter.
 	Global bool
+}
+
+// ThrottlePerSecond returns a [Throttle] allowing max requests per second.
+func ThrottlePerSecond(max int) Throttle { return Throttle{Limit: rate.PerSecond(max)} }
+
+// ThrottlePerMinute returns a [Throttle] allowing max requests per minute.
+func ThrottlePerMinute(max int) Throttle { return Throttle{Limit: rate.PerMinute(max)} }
+
+// ThrottlePerHour returns a [Throttle] allowing max requests per hour.
+func ThrottlePerHour(max int) Throttle { return Throttle{Limit: rate.PerHour(max)} }
+
+// ThrottlePerDay returns a [Throttle] allowing max requests per day.
+func ThrottlePerDay(max int) Throttle { return Throttle{Limit: rate.PerDay(max)} }
+
+// ThrottlePer returns a [Throttle] allowing max requests per window.
+func ThrottlePer(max int, every time.Duration) Throttle { return Throttle{Limit: rate.Per(max, every)} }
+
+// WithBucket returns a copy of m isolated under the named bucket.
+func (m Throttle) WithBucket(name string) Throttle {
+	m.Bucket = name
+
+	return m
+}
+
+// WithKey returns a copy of m that counts requests under the custom key by
+// instead of the signed-in user or client IP.
+func (m Throttle) WithKey(by string) Throttle {
+	m.By = by
+
+	return m
+}
+
+// WithLimits returns a copy of m enforcing additional rate limits alongside
+// m.Limit.
+func (m Throttle) WithLimits(limits ...rate.Limit) Throttle {
+	m.And = append(append([]rate.Limit(nil), m.And...), limits...)
+
+	return m
+}
+
+// Globally returns a copy of m sharing a single counter across all clients.
+func (m Throttle) Globally() Throttle {
+	m.Global = true
+
+	return m
 }
 
 // Handle checks the request against m.Limit and m.And, fails with

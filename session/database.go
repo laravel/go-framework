@@ -30,11 +30,11 @@ func NewDatabaseStore(conn *db.DB, table string, lifetime time.Duration) *Databa
 // Read returns the payload for id, or nil, nil if no row exists or the session
 // has expired.
 func (d *DatabaseStore) Read(ctx context.Context, id string) ([]byte, error) {
-	var rows []struct {
+	type sessionRow struct {
 		Payload      string
 		LastActivity time.Time
 	}
-	err := db.Table(d.table).On(d.conn).Select("payload", "last_activity").Where("id", "=", id).Get(ctx, &rows)
+	rows, err := db.Table(d.table).On(d.conn).Select("payload", "last_activity").Where("id", "=", id).Get[sessionRow](ctx)
 	if err != nil || len(rows) == 0 || rows[0].LastActivity.Before(d.idleSince(ctx)) {
 		return nil, err
 	}

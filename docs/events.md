@@ -66,7 +66,7 @@ import (
 func SendReceipt(ctx context.Context, e events.OrderPlaced) error {
 	receipt := mails.OrderReceipt{OrderID: e.OrderID}
 
-	return mail.To(mail.Address{Email: e.Email}).Send(ctx, receipt)
+	return mail.To(mail.Addr(e.Email)).Send(ctx, receipt)
 }
 ```
 
@@ -237,7 +237,7 @@ func QueueReceipt(e events.OrderPlaced) SendReceipt {
 func (j SendReceipt) Handle(ctx context.Context) error {
 	receipt := mails.OrderReceipt{OrderID: j.OrderID}
 
-	return mail.To(mail.Address{Email: j.Email}).Send(ctx, receipt)
+	return mail.To(mail.Addr(j.Email)).Send(ctx, receipt)
 }
 ```
 

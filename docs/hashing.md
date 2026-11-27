@@ -62,8 +62,8 @@ func (SignUp) Rules() validation.Rules {
 }
 
 func Store(r *web.Request) *web.Response {
-	var form SignUp
-	if err := r.Validate(&form); err != nil {
+	form, err := r.Validate[SignUp]()
+	if err != nil {
 		return web.Fail(err)
 	}
 

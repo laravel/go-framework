@@ -103,8 +103,7 @@ func TestReadsGoToTheReplicaAndWritesToTheWriter(t *testing.T) {
 			t.Errorf("%s outside a transaction read %v (%v), want the writer's row", name, names, err)
 		}
 	}
-	var name string
-	if err := conn.SelectOne(ctx, &name, "with servers as (select name from dbtest_servers) select name from servers"); err != nil || name != "written" {
+	if name, err := conn.SelectOne[string](ctx, "with servers as (select name from dbtest_servers) select name from servers"); err != nil || name != "written" {
 		t.Errorf("a with query read %q (%v), want the writer's row, since a with clause may write", name, err)
 	}
 

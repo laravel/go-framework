@@ -465,11 +465,11 @@ func TestRequireFeatureKeepsRequestsWithoutTheFeatureOut(t *testing.T) {
 	client := laraveltest.New(t, laravel.Options{
 		Features: []feature.Definition{staffOnly, maintenance},
 		Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
-			route.Middleware(middleware.RequireFeature(staffOnly, requestUser)).Get("/servers", ok)
-			route.Middleware(middleware.RequireFeature(staffOnly, requestUser).Otherwise(func(r *web.Request) *web.Response {
+			route.Middleware(middleware.RequireFeature(staffOnly).For(requestUser)).Get("/servers", ok)
+			route.Middleware(middleware.RequireFeature(staffOnly).For(requestUser).Otherwise(func(r *web.Request) *web.Response {
 				return web.Redirect("/upgrade")
 			})).Get("/billing", ok)
-			route.Middleware(middleware.RequireFeature(maintenance, nil)).Get("/maintenance", ok)
+			route.Middleware(middleware.RequireFeature(maintenance)).Get("/maintenance", ok)
 		}},
 	})
 
@@ -485,13 +485,14 @@ func TestRequireFeatureKeepsRequestsWithoutTheFeatureOut(t *testing.T) {
 
 func TestRequireFeatureNeedsAScopeForAScopedFeature(t *testing.T) {
 	staffOnly := feature.Define("new_api", func(ctx context.Context, user *flagUser) (bool, error) { return true, nil })
+	client := laraveltest.New(t, laravel.Options{
+		Features: []feature.Definition{staffOnly},
+		Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
+			route.Middleware(middleware.RequireFeature(staffOnly)).Get("/servers", func(*web.Request) *web.Response { return web.Text("ok") })
+		}},
+	})
 
-	defer func() {
-		if recover() == nil {
-			t.Error("RequireFeature took a nil scope for a user feature")
-		}
-	}()
-	middleware.RequireFeature(staffOnly, nil)
+	client.Get("/servers").AssertInternalServerError()
 }
 
 func TestFakesPinValuesWithoutTheStore(t *testing.T) {

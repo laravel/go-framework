@@ -20,10 +20,14 @@ type Event struct {
 	ID string
 }
 
-// JSON unmarshals the event's Data payload as JSON into dst, returning any
-// decoding error.
-func (e Event) JSON(dst any) error {
-	return json.Unmarshal([]byte(e.Data), dst)
+// JSON unmarshals the event's Data payload as T, returning any decoding error:
+//
+//	chunk, err := event.JSON[ChatChunk]()
+func (e Event) JSON[T any]() (T, error) {
+	var value T
+	err := json.Unmarshal([]byte(e.Data), &value)
+
+	return value, err
 }
 
 // Events returns an iterator that yields each complete server-sent [Event] from

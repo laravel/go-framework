@@ -16,7 +16,7 @@ import (
 //		Settings *db.JSON[TicketSettings] `json:"settings"`
 //	}
 //
-//	ticket := models.Ticket{Steps: db.JSON[[]string]{V: steps}}
+//	ticket := models.Ticket{Steps: db.NewJSON(steps)}
 //	first := ticket.Steps.V[0]
 //
 // Queries marshal V with encoding/json/v2 when binding and unmarshal column
@@ -27,6 +27,11 @@ import (
 type JSON[T any] struct {
 	// V is the underlying Go value stored as JSON.
 	V T
+}
+
+// NewJSON wraps v in a [JSON] column value with T inferred from v.
+func NewJSON[T any](v T) JSON[T] {
+	return JSON[T]{V: v}
 }
 
 // Value encodes V as a JSON string for database drivers.

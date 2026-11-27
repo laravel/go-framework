@@ -91,15 +91,13 @@ func viewApp(debug bool) laravel.Options {
 				return web.View("posts.create", 7).Fragment("form")
 			})
 			route.Post("/posts", func(r *web.Request) *web.Response {
-				var form titled
-				if err := r.Validate(&form); err != nil {
+				if _, err := r.Validate[titled](); err != nil {
 					return web.Fail(err)
 				}
 				return web.NoContent()
 			})
 			route.Post("/posts/form", func(r *web.Request) *web.Response {
-				var form titled
-				if err := r.Validate(&form); err != nil {
+				if _, err := r.Validate[titled](); err != nil {
 					invalid, ok := errors.AsType[*web.InputError](err)
 					if !ok {
 						return web.Fail(err)
@@ -110,8 +108,7 @@ func viewApp(debug bool) laravel.Options {
 				return web.NoContent()
 			})
 			route.Post("/books", func(r *web.Request) *web.Response {
-				var form book
-				if err := r.Validate(&form); err != nil {
+				if _, err := r.Validate[book](); err != nil {
 					return web.Fail(err)
 				}
 				return web.NoContent()

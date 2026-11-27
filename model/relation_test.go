@@ -1207,8 +1207,8 @@ func TestJoinRowWritesSetTheirColumns(t *testing.T) {
 		}
 		rows := func(article *Article) []joinRow {
 			t.Helper()
-			var rows []joinRow
-			if err := db.Table("article_tag").On(conn).Select("tag_id", "pinned", "note").Where("article_id", "=", article.ID).OrderBy("tag_id").Get(ctx, &rows); err != nil {
+			rows, err := db.Table("article_tag").On(conn).Select("tag_id", "pinned", "note").Where("article_id", "=", article.ID).OrderBy("tag_id").Get[joinRow](ctx)
+			if err != nil {
 				t.Fatal(err)
 			}
 			return rows
@@ -1659,8 +1659,8 @@ func TestJoinRowTimestampsAreSetWhenTheJoinRowDeclaresThem(t *testing.T) {
 		}
 		stampsOf := func(article *Article, tag int64) stamps {
 			t.Helper()
-			var row stamps
-			if err := db.Table("article_tag").On(conn).Select("created_at", "updated_at").Where("article_id", "=", article.ID).Where("tag_id", "=", tag).First(ctx, &row); err != nil {
+			row, err := db.Table("article_tag").On(conn).Select("created_at", "updated_at").Where("article_id", "=", article.ID).Where("tag_id", "=", tag).First[stamps](ctx)
+			if err != nil {
 				t.Fatal(err)
 			}
 			return row

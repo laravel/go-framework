@@ -108,12 +108,12 @@ func TestPaginatorsRespondInLaravelsJSONShape(t *testing.T) {
 		// the page after.
 		var feed []string
 		next := "/api/feed"
+		type feedPage struct {
+			Data []pagedPost `json:"data"`
+			Next *string     `json:"next_page_url"`
+		}
 		for next != "" {
-			var page struct {
-				Data []pagedPost `json:"data"`
-				Next *string     `json:"next_page_url"`
-			}
-			client.Get(next).AssertOK().JSON(&page)
+			page := client.Get(next).AssertOK().JSON[feedPage]()
 			for _, post := range page.Data {
 				feed = append(feed, post.Title)
 			}

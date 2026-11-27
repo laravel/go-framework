@@ -122,8 +122,7 @@ type Post struct {
 func TestRawQueriesBindQuestionMarksOnEveryDatabase(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())
-		var titles []string
-		err := db.Select(ctx, &titles, "select title from dbtest_posts where votes > ? and title <> ? order by votes", 10, "Draft")
+		titles, err := db.Select[string](ctx, "select title from dbtest_posts where votes > ? and title <> ? order by votes", 10, "Draft")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -132,15 +131,13 @@ func TestRawQueriesBindQuestionMarksOnEveryDatabase(t *testing.T) {
 		}
 
 		// A ? inside quotes isn't a placeholder.
-		var count int64
-		if err := db.SelectOne(ctx, &count, "select count(*) from dbtest_posts where title <> 'why?' and votes > ?", 10); err != nil || count != 3 {
+		if count, err := db.SelectOne[int64](ctx, "select count(*) from dbtest_posts where title <> 'why?' and votes > ?", 10); err != nil || count != 3 {
 			t.Errorf("counted %d (%v), want 3", count, err)
 		}
 
 		// ?? is a literal question mark, such as PostgreSQL's jsonb ? operator.
 		if conn.Dialect() == db.Postgres {
-			var has bool
-			if err := db.SelectOne(ctx, &has, `select '{"a": 1}'::jsonb ?? ?`, "a"); err != nil || !has {
+			if has, err := db.SelectOne[bool](ctx, `select '{"a": 1}'::jsonb ?? ?`, "a"); err != nil || !has {
 				t.Errorf("jsonb ?? returned %v (%v), want true", has, err)
 			}
 		}
@@ -149,8 +146,8 @@ func TestRawQueriesBindQuestionMarksOnEveryDatabase(t *testing.T) {
 
 func TestRowsScanIntoStructsBySnakeCaseColumns(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
-		var posts []Post
-		if err := db.Table("dbtest_posts").On(conn).OrderBy("id").Get(t.Context(), &posts); err != nil {
+		posts, err := db.Table("dbtest_posts").On(conn).OrderBy("id").Get[Post](t.Context())
+		if err != nil {
 			t.Fatal(err)
 		}
 		if len(posts) != 3 {
@@ -172,8 +169,8 @@ func TestRowsScanIntoStructsBySnakeCaseColumns(t *testing.T) {
 			Heading string `db:"title"`
 			Skipped string `db:"-"`
 		}
-		var renamed Renamed
-		if err := db.Table("dbtest_posts").On(conn).Where("title", "=", "Popular").First(t.Context(), &renamed); err != nil {
+		renamed, err := db.Table("dbtest_posts").On(conn).Where("title", "=", "Popular").First[Renamed](t.Context())
+		if err != nil {
 			t.Fatal(err)
 		}
 		if renamed.Heading != "Popular" || renamed.Skipped != "" {
@@ -184,8 +181,8 @@ func TestRowsScanIntoStructsBySnakeCaseColumns(t *testing.T) {
 			post
 			*Counts
 		}
-		var embedded []Embedded
-		if err := db.Table("dbtest_posts").On(conn).OrderBy("id").Get(t.Context(), &embedded); err != nil {
+		embedded, err := db.Table("dbtest_posts").On(conn).OrderBy("id").Get[Embedded](t.Context())
+		if err != nil {
 			t.Fatal(err)
 		}
 		if len(embedded) != 3 || embedded[1].ID != posts[1].ID || embedded[1].Title != "Popular" || embedded[1].Counts == nil || embedded[1].Votes != 99 {
@@ -202,21 +199,19 @@ func TestAFieldWithoutAColumnFailsAQueryThatReadsEveryColumn(t *testing.T) {
 			Heading string
 		}
 
-		var rows []Misspelled
-		err := db.Table("dbtest_posts").On(conn).OrderBy("id").Get(t.Context(), &rows)
+		_, err := db.Table("dbtest_posts").On(conn).OrderBy("id").Get[Misspelled](t.Context())
 		if err == nil || !strings.Contains(err.Error(), "dbtest_posts has no column heading for Misspelled.Heading") {
 			t.Errorf("select * into a struct with an extra field returned %v, want an error naming the field", err)
 		}
-		var row Misspelled
-		err = db.Table("dbtest_posts").On(conn).Select("dbtest_posts.*").Where("title", "=", "Hello").First(t.Context(), &row)
+		_, err = db.Table("dbtest_posts").On(conn).Select("dbtest_posts.*").Where("title", "=", "Hello").First[Misspelled](t.Context())
 		if err == nil || !strings.Contains(err.Error(), "Misspelled.Heading") {
 			t.Errorf("select posts.* into a struct with an extra field returned %v, want an error naming the field", err)
 		}
 
-		if err := db.Table("dbtest_posts").On(conn).Select("id", "title").OrderBy("id").Get(t.Context(), &rows); err != nil || len(rows) != 3 || rows[0].Title != "Hello" {
+		if rows, err := db.Table("dbtest_posts").On(conn).Select("id", "title").OrderBy("id").Get[Misspelled](t.Context()); err != nil || len(rows) != 3 || rows[0].Title != "Hello" {
 			t.Errorf("a select that names its columns returned %+v (%v), want the rows with Heading left empty", rows, err)
 		}
-		if err := conn.SelectOne(t.Context(), &row, "select * from dbtest_posts where title = ?", "Hello"); err != nil || row.Title != "Hello" {
+		if row, err := conn.SelectOne[Misspelled](t.Context(), "select * from dbtest_posts where title = ?", "Hello"); err != nil || row.Title != "Hello" {
 			t.Errorf("raw SQL returned %+v (%v), want the row with Heading left empty", row, err)
 		}
 	})
@@ -240,8 +235,8 @@ func TestLimitPerLimitsEachGroupOfRows(t *testing.T) {
 			t.Errorf("Count returned %d (%v), want 2", count, err)
 		}
 
-		var second []post
-		if err := db.Table("dbtest_posts").On(conn).OrderByDesc("votes").Offset(1).LimitPer("published_at").Get(ctx, &second); err != nil {
+		second, err := db.Table("dbtest_posts").On(conn).OrderByDesc("votes").Offset(1).LimitPer("published_at").Get[post](ctx)
+		if err != nil {
 			t.Fatal(err)
 		}
 		if len(second) != 1 || second[0].Title != "Hello" {
@@ -261,8 +256,7 @@ type Counts struct {
 
 func TestMissingRowsAreNotFoundErrors(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
-		var post Post
-		err := db.Table("dbtest_posts").On(conn).Find(t.Context(), &post, 999_999)
+		_, err := db.Table("dbtest_posts").On(conn).Find[Post](t.Context(), 999_999)
 
 		notFound, ok := errors.AsType[*db.NotFoundError](err)
 		if !ok || notFound.StatusCode() != 404 || notFound.Table != "dbtest_posts" {
@@ -272,7 +266,7 @@ func TestMissingRowsAreNotFoundErrors(t *testing.T) {
 			t.Error("errors.Is doesn't match the NotFoundError with sql.ErrNoRows")
 		}
 
-		err = db.Table("dbtest_posts").On(conn).Where("votes", ">", 0).Sole(t.Context(), &post)
+		_, err = db.Table("dbtest_posts").On(conn).Where("votes", ">", 0).Sole[Post](t.Context())
 		if _, ok := errors.AsType[*db.MultipleRowsError](err); !ok {
 			t.Errorf("Sole over three rows returned %v, want a MultipleRowsError", err)
 		}
@@ -344,15 +338,15 @@ func TestTheBuilderFiltersOrdersAndAggregates(t *testing.T) {
 			t.Errorf("max of no rows is %v (%v), want nil", highest, err)
 		}
 
-		var authors []struct {
+		type authorRow struct {
 			Name  string
 			Title string
 		}
-		err = db.Table("dbtest_posts as p").On(conn).
+		authors, err := db.Table("dbtest_posts as p").On(conn).
 			Join("dbtest_users as u", "u.id", "=", "p.user_id").
 			Select("u.name", "p.title").
 			Where("p.votes", "=", 99).
-			Get(ctx, &authors)
+			Get[authorRow](ctx)
 		if err != nil || len(authors) != 1 || authors[0].Name != "Taylor" || authors[0].Title != "Popular" {
 			t.Errorf("join returned %+v (%v)", authors, err)
 		}
@@ -393,12 +387,11 @@ func TestFindAndChunkingKeepTheQuerysOrWhere(t *testing.T) {
 			t.Errorf("titles differ (-want +got):\n%s", diff)
 		}
 
-		var popular Post
-		if err := db.Table("dbtest_posts").On(conn).Where("title", "=", "Popular").First(ctx, &popular); err != nil {
+		popular, err := db.Table("dbtest_posts").On(conn).Where("title", "=", "Popular").First[Post](ctx)
+		if err != nil {
 			t.Fatal(err)
 		}
-		var found Post
-		err := unpopular.Find(ctx, &found, popular.ID)
+		found, err := unpopular.Find[Post](ctx, popular.ID)
 		if _, ok := errors.AsType[*db.NotFoundError](err); !ok {
 			t.Errorf("Find of a row the query doesn't match returned %q (%v), want a NotFoundError", found.Title, err)
 		}
@@ -461,8 +454,8 @@ func TestTheBuilderWrites(t *testing.T) {
 		if _, err := posts.Where("title", "=", "Hello").Increment(ctx, "votes", 1); err != nil {
 			t.Fatal(err)
 		}
-		var hello Post
-		if err := posts.Where("title", "=", "Hello").First(ctx, &hello); err != nil {
+		hello, err := posts.Where("title", "=", "Hello").First[Post](ctx)
+		if err != nil {
 			t.Fatal(err)
 		}
 		if hello.Votes != 25 || hello.Body == nil || *hello.Body != "Hi" {
@@ -509,17 +502,15 @@ func TestUpdatesSetColumnsNamedWithTheirTable(t *testing.T) {
 		if _, err := options.Update(ctx, db.Values{"o.options->size": 4, "options->theme": "light"}); err != nil {
 			t.Fatal(err)
 		}
-		var got []struct {
+		type optionRow struct {
 			Theme string
 			Size  int64
 		}
-		if err := options.Select("options->theme as theme", "options->size as size").Get(ctx, &got); err != nil {
+		got, err := options.Select("options->theme as theme", "options->size as size").Get[optionRow](ctx)
+		if err != nil {
 			t.Fatal(err)
 		}
-		if diff := cmp.Diff([]struct {
-			Theme string
-			Size  int64
-		}{{"light", 4}}, got); diff != "" {
+		if diff := cmp.Diff([]optionRow{{"light", 4}}, got); diff != "" {
 			t.Errorf("options differ (-want +got):\n%s", diff)
 		}
 	})
@@ -1094,8 +1085,7 @@ func TestSkipLockedClaimsRowsThatNoOtherTransactionLocked(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer worker.Rollback(ctx)
-		var claimed Post
-		if err := posts(worker).SkipLocked().First(ctx, &claimed); err != nil || claimed.Title != "Hello" {
+		if claimed, err := posts(worker).SkipLocked().First[Post](ctx); err != nil || claimed.Title != "Hello" {
 			t.Fatalf("the first worker claimed %q (%v), want Hello", claimed.Title, err)
 		}
 
@@ -1104,12 +1094,10 @@ func TestSkipLockedClaimsRowsThatNoOtherTransactionLocked(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer other.Rollback(ctx)
-		var next Post
-		if err := posts(other).SkipLocked().First(ctx, &next); err != nil || next.Title != "Popular" {
+		if next, err := posts(other).SkipLocked().First[Post](ctx); err != nil || next.Title != "Popular" {
 			t.Errorf("the second worker claimed %q (%v), want Popular, past the locked Hello", next.Title, err)
 		}
-		var hello Post
-		if err := posts(other).NoWait().First(ctx, &hello); db.FailureOf(err) != db.LockTimeout {
+		if _, err := posts(other).NoWait().First[Post](ctx); db.FailureOf(err) != db.LockTimeout {
 			t.Errorf("NoWait on the locked Hello returned %v, want a LockTimeout failure", err)
 		}
 	})
@@ -1477,13 +1465,12 @@ func TestACommittedTransactionDoesntRetryWhenItsAfterCommitWorkDeadlocks(t *test
 func TestRawQueriesSpreadListsAndRows(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())
-		var got []string
-		err := db.Select(ctx, &got, "select title from dbtest_posts where title in (?) and votes > ? order by id", db.In([]string{"Hello", "Draft", "Missing"}), 10)
+		got, err := db.Select[string](ctx, "select title from dbtest_posts where title in (?) and votes > ? order by id", db.In([]string{"Hello", "Draft", "Missing"}), 10)
 		if diff := cmp.Diff([]string{"Hello", "Draft"}, got); err != nil || diff != "" {
 			t.Errorf("In read %v (%v), want Hello and Draft", got, err)
 		}
 
-		if err := db.Select(ctx, &got, "select title from dbtest_posts where title in (?)", db.In([]string{})); err == nil || !strings.Contains(err.Error(), "empty") {
+		if _, err := db.Select[string](ctx, "select title from dbtest_posts where title in (?)", db.In([]string{})); err == nil || !strings.Contains(err.Error(), "empty") {
 			t.Errorf("an empty In returned %v, want an error that says it's empty", err)
 		}
 
@@ -1503,7 +1490,7 @@ func TestRawQueriesSpreadListsAndRows(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := db.Select(ctx, &got, "select name from dbtest_users where email like ? order by id", "%@laravel.com"); err != nil {
+		if got, err = db.Select[string](ctx, "select name from dbtest_users where email like ? order by id", "%@laravel.com"); err != nil {
 			t.Fatal(err)
 		}
 		if diff := cmp.Diff([]string{"Taylor", "Jess", "James", "Nuno"}, got); diff != "" {
@@ -1513,8 +1500,7 @@ func TestRawQueriesSpreadListsAndRows(t *testing.T) {
 			t.Errorf("Rows with a missing column returned %v, want an error that names it", err)
 		}
 
-		var count int64
-		err = db.SelectOne(ctx, &count, "select count(*) from dbtest_posts where title <> '?' and votes > ?", db.Raw("? * 2", 10))
+		count, err := db.SelectOne[int64](ctx, "select count(*) from dbtest_posts where title <> '?' and votes > ?", db.Raw("? * 2", 10))
 		if err != nil || count != 2 {
 			t.Errorf("a Raw argument counted %d (%v), want 2 posts over 20 votes", count, err)
 		}
@@ -1631,11 +1617,12 @@ func TestDecimalsKeepEveryDigitInColumnsAndSums(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		var order struct {
+		type orderRow struct {
 			Total numeric.Decimal
 			Tip   *numeric.Decimal
 		}
-		if err := orders.Where("total", "=", numeric.MustParse("0.2")).First(ctx, &order); err != nil {
+		order, err := orders.Where("total", "=", numeric.MustParse("0.2")).First[orderRow](ctx)
+		if err != nil {
 			t.Fatal(err)
 		}
 		if !order.Total.Equal(numeric.MustParse("0.20")) || order.Tip == nil || !order.Tip.Equal(numeric.MustParse("1.05")) {
@@ -1681,8 +1668,7 @@ func TestTypesWithTextMethodsBindAndScanAsText(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		var stored string
-		if err := db.SelectOne(ctx, &stored, "select ip_address from dbtest_logins where id = ?", id); err != nil || stored != "203.0.113.7" {
+		if stored, err := db.SelectOne[string](ctx, "select ip_address from dbtest_logins where id = ?", id); err != nil || stored != "203.0.113.7" {
 			t.Errorf("the address was stored as %q, %v, want its text", stored, err)
 		}
 
@@ -1691,8 +1677,8 @@ func TestTypesWithTextMethodsBindAndScanAsText(t *testing.T) {
 			IPAddress    netip.Addr
 			ForwardedFor *netip.Addr
 		}
-		var logins []Login
-		if err := db.Table("dbtest_logins").OrderBy("id").Get(ctx, &logins); err != nil {
+		logins, err := db.Table("dbtest_logins").OrderBy("id").Get[Login](ctx)
+		if err != nil {
 			t.Fatal(err)
 		}
 		want := []Login{
@@ -1703,21 +1689,19 @@ func TestTypesWithTextMethodsBindAndScanAsText(t *testing.T) {
 			t.Errorf("the logins differ (-want +got):\n%s", diff)
 		}
 
-		var ids []uuid.UUID
-		if err := db.Select(ctx, &ids, "select id from dbtest_logins order by id"); err != nil {
+		ids, err := db.Select[uuid.UUID](ctx, "select id from dbtest_logins order by id")
+		if err != nil {
 			t.Fatal(err)
 		}
 		if diff := cmp.Diff([]uuid.UUID{uuid.Nil(), id}, ids); diff != "" {
 			t.Errorf("the IDs differ (-want +got):\n%s", diff)
 		}
 
-		var address netip.Addr
-		if err := db.SelectOne(ctx, &address, "select ip_address from dbtest_logins where id = ?", id); err != nil || address != ip {
+		if address, err := db.SelectOne[netip.Addr](ctx, "select ip_address from dbtest_logins where id = ?", id); err != nil || address != ip {
 			t.Errorf("a single address scanned as %v, %v, want %v", address, err, ip)
 		}
 
-		var bad uuid.UUID
-		if err := db.SelectOne(ctx, &bad, "select ip_address from dbtest_logins where id = ?", id); err == nil {
+		if bad, err := db.SelectOne[uuid.UUID](ctx, "select ip_address from dbtest_logins where id = ?", id); err == nil {
 			t.Errorf("an address scanned into a UUID as %v, want an error", bad)
 		}
 	})
@@ -1735,8 +1719,8 @@ func TestConcurrentWorkInATransactionTakesTurns(t *testing.T) {
 				wg.Go(func() {
 					ctx := db.Concurrent(ctx)
 					for range 5 {
-						var posts []Post
-						if err := db.Table("dbtest_posts").OrderBy("id").Get(ctx, &posts); err != nil {
+						posts, err := db.Table("dbtest_posts").OrderBy("id").Get[Post](ctx)
+						if err != nil {
 							errs <- err
 							return
 						}
@@ -1744,7 +1728,7 @@ func TestConcurrentWorkInATransactionTakesTurns(t *testing.T) {
 							errs <- err
 							return
 						}
-						err := db.Transaction(ctx, func(ctx context.Context) error {
+						err = db.Transaction(ctx, func(ctx context.Context) error {
 							_, err := db.Table("dbtest_users").InsertGetID(ctx, db.Values{"name": "Nested", "email": str.UUID()})
 							if err == nil && i%2 == 0 {
 								err = errors.New("roll back")
@@ -1879,8 +1863,8 @@ func TestPreparedStatementsTakeTurnsInATransaction(t *testing.T) {
 					if err := errors.Join(rows.Err(), rows.Close()); err != nil || len(titles) != 3 {
 						return fmt.Errorf("QueryContext read %q, %w", titles, err)
 					}
-					var posts []Post
-					if err := db.Table("dbtest_posts").Get(ctx, &posts); err != nil {
+					posts, err := db.Table("dbtest_posts").Get[Post](ctx)
+					if err != nil {
 						return err
 					}
 					if _, err := vote.ExecContext(ctx, posts[0].ID); err != nil {

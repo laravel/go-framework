@@ -11,13 +11,16 @@ import (
 	"html"
 	"html/template"
 	"io"
+	"maps"
 	"net/http"
+	"reflect"
 	"regexp"
 	"strings"
 	"time"
 
 	"go.laravel.com/config"
 	"go.laravel.com/head"
+	"go.laravel.com/internal/dot"
 	"go.laravel.com/view"
 	"go.laravel.com/vite"
 	"go.laravel.com/web"
@@ -46,18 +49,110 @@ type page struct {
 	Flash               any  `json:"flash,omitempty"`
 }
 
+// Page is implemented by typed Inertia page structs rendered with [RenderPage].
+// Exported fields of the struct become page props using their json tag names
+// (or field names when untagged), and fields may hold any value or prop wrapper
+// such as [Defer], [Lazy], [Optional], [Merge], [Once], [Scroll], or [Live].
+type Page interface {
+	Component() string
+}
+
 // Render returns a response for the given Inertia page component, such as
-// "Users/Show" (resources/js/pages/Users/Show.tsx), with its props.
+// "Users/Show" (resources/js/pages/Users/Show.tsx), with optional props.
 //
 // Full page visits receive the rendered root view containing the page payload,
 // and Inertia visits receive the page payload as JSON. Props resolve after the
 // handler returns, and partial reloads evaluate only the [Func] props the
 // client requested. Calling Render on a route without [Middleware] fails the
 // response with a 500 error.
-func Render(component string, props Props) *web.Response {
+func Render(component string, props ...Props) *web.Response {
+	var merged Props
+	switch len(props) {
+	case 0:
+		merged = Props{}
+	case 1:
+		merged = props[0]
+	default:
+		merged = Props{}
+		for _, m := range props {
+			maps.Copy(merged, m)
+		}
+	}
+
 	return web.HTML("").Then(func(r *web.Request, res *web.Response) error {
-		return render(r, res, component, props)
+		return render(r, res, component, merged)
 	})
+}
+
+// RenderPage returns an Inertia response for a typed [Page] struct:
+//
+//	type ShowPost struct {
+//		Post models.Post `json:"post"`
+//	}
+//	func (ShowPost) Component() string { return "Posts/Show" }
+//
+//	return inertia.RenderPage(ShowPost{Post: post})
+func RenderPage(p Page) *web.Response {
+	return Render(p.Component(), pageProps(p))
+}
+
+func pageProps(p Page) Props {
+	props := Props{}
+	v := reflect.ValueOf(p)
+	if !v.IsValid() {
+		return props
+	}
+	if v.Kind() == reflect.Pointer {
+		if v.IsNil() {
+			return props
+		}
+		v = v.Elem()
+	}
+	if v.Kind() != reflect.Struct {
+		panic(fmt.Sprintf("inertia: RenderPage needs a struct Page, not %T", p))
+	}
+	collectStructProps(props, v)
+
+	return props
+}
+
+func collectStructProps(props Props, v reflect.Value) {
+	t := v.Type()
+	for i := range t.NumField() {
+		f := t.Field(i)
+		if !f.IsExported() {
+			continue
+		}
+		tag := f.Tag.Get("json")
+		if tag == "-" {
+			continue
+		}
+		name, opts, _ := strings.Cut(tag, ",")
+		fv := v.Field(i)
+		if f.Anonymous && name == "" {
+			if fv.Kind() == reflect.Pointer {
+				if fv.IsNil() {
+					continue
+				}
+				fv = fv.Elem()
+			}
+			if fv.Kind() == reflect.Struct {
+				collectStructProps(props, fv)
+				continue
+			}
+		}
+		if name == "" {
+			if tagged, ok := dot.Name(f); ok && tagged != "" {
+				name = tagged
+			} else {
+				name = f.Name
+			}
+		}
+		if (strings.Contains(opts, "omitzero") || strings.Contains(opts, "omitempty")) && fv.IsZero() {
+			continue
+		}
+		props[name] = fv.Interface()
+	}
 }
 
 func render(r *web.Request, res *web.Response, component string, props Props) error {
@@ -122,10 +217,10 @@ func (st *state) page(r *web.Request, component string, props Props) (*page, err
 	}
 	if r.HasSession() {
 		s := r.Session()
-		if s.Pull(clearHistoryKey) != nil {
+		if _, ok := s.Pull[any](clearHistoryKey); ok {
 			p.ClearHistory = true
 		}
-		if s.Pull(preserveFragmentKey) != nil {
+		if _, ok := s.Pull[any](preserveFragmentKey); ok {
 			p.PreserveFragment = true
 		}
 		if flashed, ok := s.Value[map[string]string](flashKey); ok && len(flashed) > 0 {

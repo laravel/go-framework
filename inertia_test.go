@@ -504,15 +504,13 @@ func TestValidationErrorsReachThePageThatSentTheForm(t *testing.T) {
 	client := inertiaApp(t, inertiaOptions{routes: func(route *routing.Router, _ *config.Config) {
 		route.Inertia("/posts/create", "Posts/Create")
 		route.Post("/posts", func(r *web.Request) *web.Response {
-			var form titled
-			if err := r.Validate(&form); err != nil {
+			if _, err := r.Validate[titled](); err != nil {
 				return web.Fail(err)
 			}
 			return web.Redirect("/posts")
 		})
 		route.Post("/login", func(r *web.Request) *web.Response {
-			var form titled
-			if err := r.ValidateIn("login", &form); err != nil {
+			if _, err := r.ValidateIn[titled]("login"); err != nil {
 				return web.Fail(err)
 			}
 			return web.Redirect("/")
@@ -818,8 +816,7 @@ func TestAllErrorsSendsEveryMessageOfAField(t *testing.T) {
 			routes: func(route *routing.Router, _ *config.Config) {
 				route.Inertia("/posts/create", "Posts/Create")
 				route.Post("/posts", func(r *web.Request) *web.Response {
-					var form slugged
-					if err := r.Validate(&form); err != nil {
+					if _, err := r.Validate[slugged](); err != nil {
 						return web.Fail(err)
 					}
 					return web.Redirect("/posts")

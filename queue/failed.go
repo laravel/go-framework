@@ -89,8 +89,8 @@ func (f *FailedJobs) record(ctx context.Context, job FailedJob) error {
 
 // All returns all recorded failed jobs ordered from most recent to oldest.
 func (f *FailedJobs) All(ctx context.Context) ([]FailedJob, error) {
-	var rows []failedRow
-	if err := db.Table(f.table).On(f.conn).Select(failedColumns...).OrderByDesc("id").Get(ctx, &rows); err != nil {
+	rows, err := db.Table(f.table).On(f.conn).Select(failedColumns...).OrderByDesc("id").Get[failedRow](ctx)
+	if err != nil {
 		return nil, err
 	}
 	jobs := make([]FailedJob, len(rows))
@@ -104,8 +104,8 @@ func (f *FailedJobs) All(ctx context.Context) ([]FailedJob, error) {
 // Find returns the [FailedJob] with the given id. It returns false with a nil
 // error if no failed job has that id.
 func (f *FailedJobs) Find(ctx context.Context, id JobID) (FailedJob, bool, error) {
-	var rows []failedRow
-	if err := db.Table(f.table).On(f.conn).Select(failedColumns...).Where("job_id", "=", string(id)).Get(ctx, &rows); err != nil || len(rows) == 0 {
+	rows, err := db.Table(f.table).On(f.conn).Select(failedColumns...).Where("job_id", "=", string(id)).Get[failedRow](ctx)
+	if err != nil || len(rows) == 0 {
 		return FailedJob{}, false, err
 	}
 

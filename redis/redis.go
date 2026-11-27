@@ -49,6 +49,51 @@ func init() {
 // directly.
 type Client = goredis.UniversalClient
 
+// Pipeliner queues multiple Redis commands to send in a single round trip
+// inside [Client.Pipelined] or [Client.TxPipelined].
+type Pipeliner = goredis.Pipeliner
+
+// Script runs a Lua script on Redis using EVALSHA with automatic fallback to
+// EVAL. Construct one with [NewScript].
+type Script = goredis.Script
+
+// NewScript returns a [*Script] that executes src on Redis.
+func NewScript(src string) *Script {
+	return goredis.NewScript(src)
+}
+
+// PubSub subscribes to Redis pub/sub channels returned by [Client.Subscribe]
+// and [Client.PSubscribe].
+type PubSub = goredis.PubSub
+
+// Message is a message received from a [PubSub] subscription.
+type Message = goredis.Message
+
+// Z represents a sorted set member and its score.
+type Z = goredis.Z
+
+// ZRangeBy specifies range options for sorted set queries.
+type ZRangeBy = goredis.ZRangeBy
+
+// Command result type aliases re-exported from go-redis so pipeline callbacks
+// and helpers do not need to import github.com/redis/go-redis/v9 directly.
+type (
+	Cmd                = goredis.Cmd
+	StatusCmd          = goredis.StatusCmd
+	IntCmd             = goredis.IntCmd
+	StringCmd          = goredis.StringCmd
+	BoolCmd            = goredis.BoolCmd
+	FloatCmd           = goredis.FloatCmd
+	DurationCmd        = goredis.DurationCmd
+	SliceCmd           = goredis.SliceCmd
+	StringSliceCmd     = goredis.StringSliceCmd
+	IntSliceCmd        = goredis.IntSliceCmd
+	BoolSliceCmd       = goredis.BoolSliceCmd
+	FloatSliceCmd      = goredis.FloatSliceCmd
+	MapStringStringCmd = goredis.MapStringStringCmd
+	ZSliceCmd          = goredis.ZSliceCmd
+)
+
 // Nil is returned when a Redis command finds no value for a key, such as a GET
 // on a missing key. Check for it with [errors.Is].
 const Nil = goredis.Nil

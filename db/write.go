@@ -76,6 +76,7 @@ func (q *Query) Upsert(ctx context.Context, rows []Values, unique, update []stri
 	if len(rows) == 0 {
 		return 0, nil
 	}
+	rows = resolveRows(rows)
 	if update == nil {
 		for _, column := range slices.Sorted(maps.Keys(rows[0])) {
 			if !slices.Contains(unique, column) {
@@ -105,6 +106,7 @@ func (q *Query) Upsert(ctx context.Context, rows []Values, unique, update []stri
 // can distinguish them from incoming columns. An empty set leaves conflicting
 // rows unchanged.
 func (q *Query) UpsertSet(ctx context.Context, rows []Values, unique []string, set Values) (int64, error) {
+	set = resolveValues(set)
 	sets := make([]upsertSet, 0, len(set))
 	for _, column := range slices.Sorted(maps.Keys(set)) {
 		sets = append(sets, upsertSet{column, set[column]})
@@ -235,6 +237,7 @@ func (q *Query) insertSQL(conn *DB, verb string, rows []Values) (string, []any, 
 	if err := q.writable(); err != nil {
 		return "", nil, err
 	}
+	rows = resolveRows(rows)
 	columns := slices.Sorted(maps.Keys(rows[0]))
 	if len(columns) == 0 {
 		return "", nil, errors.New("db: an insert needs at least one column")
@@ -316,6 +319,7 @@ func (q *Query) InsertUsing(ctx context.Context, columns []string, query *Query)
 // query has joins, groups, orders, limits, or offsets.
 func (q *Query) Update(ctx context.Context, values Values) (int64, error) {
 	conn := q.conn(ctx)
+	values = resolveValues(values)
 	if len(values) == 0 {
 		return 0, nil
 	}
@@ -500,6 +504,7 @@ func (q *Query) writable() error {
 // atomic deduplication is required.
 func (q *Query) UpdateOrInsert(ctx context.Context, attributes, values Values) error {
 	conn := q.conn(ctx)
+	values = resolveValues(values)
 	matching := q.grouped().On(conn.Writer())
 	for _, column := range slices.Sorted(maps.Keys(attributes)) {
 		matching = matching.Where(column, "=", attributes[column])
@@ -521,17 +526,26 @@ func (q *Query) UpdateOrInsert(ctx context.Context, attributes, values Values) e
 	return q.On(conn).Insert(ctx, row)
 }
 
-// InsertReturning inserts rows and scans the stored rows (including defaults
-// and generated keys) into dst: a pointer to a slice for all inserted rows, or
-// a pointer to a struct or scalar for the first row. It returns the columns
+// InsertReturning inserts rows and returns the stored rows (including defaults
+// and generated keys) scanned as T: a struct or scalar for the first row, or a
+// slice type such as []Post for all inserted rows. It returns the columns
 // chosen with [Query.Select], or all columns by default:
 //
-//	var post Post
-//	err := db.Table("posts").InsertReturning(ctx, &post, db.Values{"title": "Hello"})
+//	post, err := db.Table("posts").InsertReturning[Post](ctx, db.Values{"title": "Hello"})
+//	posts, err := db.Table("posts").InsertReturning[[]Post](ctx, row1, row2)
 //
 // InsertReturning works on PostgreSQL, SQLite, and MariaDB. It returns an error
 // on MySQL or when rows is empty.
-func (q *Query) InsertReturning(ctx context.Context, dst any, rows ...Values) error {
+func (q *Query) InsertReturning[T any](ctx context.Context, rows ...Values) (T, error) {
+	value := zeroReturning[T]()
+	err := q.InsertReturningInto(ctx, &value, rows...)
+
+	return value, err
+}
+
+// InsertReturningInto inserts rows and scans the stored rows into dst,
+// following the same scanning rules as [Query.InsertReturning].
+func (q *Query) InsertReturningInto(ctx context.Context, dst any, rows ...Values) error {
 	conn := q.conn(ctx)
 	if len(rows) == 0 {
 		return errors.New("db: InsertReturning needs at least one row")
@@ -544,14 +558,26 @@ func (q *Query) InsertReturning(ctx context.Context, dst any, rows ...Values) er
 	return q.returning(ctx, conn, "insert", sql, args, dst)
 }
 
-// UpdateReturning updates matching rows like [Query.Update] and scans the
+// UpdateReturning updates matching rows like [Query.Update] and returns the
+// updated rows scanned as T, following the same scanning rules as
+// [Query.InsertReturning]. When T is a struct or scalar and no row matches,
+// UpdateReturning returns a [*NotFoundError]. It works on PostgreSQL and
+// SQLite, and returns an error on MySQL, MariaDB, or when values is empty:
+//
+//	post, err := db.Table("posts").WhereEq("id", id).UpdateReturning[Post](ctx, db.Values{"votes": 10})
+func (q *Query) UpdateReturning[T any](ctx context.Context, values Values) (T, error) {
+	value := zeroReturning[T]()
+	err := q.UpdateReturningInto(ctx, &value, values)
+
+	return value, err
+}
+
+// UpdateReturningInto updates matching rows like [Query.Update] and scans the
 // updated rows into dst, following the same scanning rules as
-// [Query.InsertReturning]. When dst is a pointer to a struct or scalar and no
-// row matches, UpdateReturning returns a [*NotFoundError]. It works on
-// PostgreSQL and SQLite, and returns an error on MySQL, MariaDB, or when values
-// is empty.
-func (q *Query) UpdateReturning(ctx context.Context, dst any, values Values) error {
+// [Query.UpdateReturning].
+func (q *Query) UpdateReturningInto(ctx context.Context, dst any, values Values) error {
 	conn := q.conn(ctx)
+	values = resolveValues(values)
 	if len(values) == 0 {
 		return errors.New("db: UpdateReturning needs at least one column to update")
 	}
@@ -563,12 +589,92 @@ func (q *Query) UpdateReturning(ctx context.Context, dst any, values Values) err
 	return q.returning(ctx, conn, "update", sql, args, dst)
 }
 
-// DeleteReturning deletes matching rows and scans the deleted rows into dst,
-// following the same scanning rules as [Query.InsertReturning]. When dst is a
-// pointer to a struct or scalar and no row matches, DeleteReturning returns a
-// [*NotFoundError]. It works on PostgreSQL, SQLite, and MariaDB, and returns an
-// error on MySQL.
-func (q *Query) DeleteReturning(ctx context.Context, dst any) error {
+func zeroReturning[T any]() T {
+	var value T
+	rv := reflect.ValueOf(&value).Elem()
+	if rv.Kind() == reflect.Slice && rv.Type() != bytesType {
+		rv.Set(reflect.MakeSlice(rv.Type(), 0, 0))
+	}
+
+	return value
+}
+
+type optionalValue interface {
+	OptionalValue() (any, bool)
+}
+
+// resolveValues returns values with any optional values (such as
+// validation.Sometimes) unwrapped when present and omitted when absent.
+func resolveValues(values Values) Values {
+	resolved, cloned := values, false
+	for column, value := range values {
+		opt, ok := value.(optionalValue)
+		if !ok {
+			continue
+		}
+		if !cloned {
+			resolved, cloned = maps.Clone(values), true
+		}
+		if rv := reflect.ValueOf(value); rv.Kind() == reflect.Pointer && rv.IsNil() {
+			delete(resolved, column)
+			continue
+		}
+		if inner, present := opt.OptionalValue(); present {
+			resolved[column] = inner
+		} else {
+			delete(resolved, column)
+		}
+	}
+
+	return resolved
+}
+
+func resolveRows(rows []Values) []Values {
+	var out []Values
+	for i, row := range rows {
+		resolved := resolveValues(row)
+		if len(resolved) != len(row) || out != nil {
+			if out == nil {
+				out = slices.Clone(rows)
+			}
+			out[i] = resolved
+			continue
+		}
+		for column, value := range row {
+			if _, ok := value.(optionalValue); ok {
+				if out == nil {
+					out = slices.Clone(rows)
+				}
+				out[i] = resolved
+				break
+			}
+			_ = column
+		}
+	}
+	if out != nil {
+		return out
+	}
+
+	return rows
+}
+
+// DeleteReturning deletes matching rows and returns the deleted rows scanned
+// as T, following the same scanning rules as [Query.InsertReturning]. When T
+// is a struct or scalar and no row matches, DeleteReturning returns a
+// [*NotFoundError]. It works on PostgreSQL, SQLite, and MariaDB, and returns
+// an error on MySQL:
+//
+//	deleted, err := db.Table("posts").WhereLt("votes", 0).DeleteReturning[[]Post](ctx)
+func (q *Query) DeleteReturning[T any](ctx context.Context) (T, error) {
+	value := zeroReturning[T]()
+	err := q.DeleteReturningInto(ctx, &value)
+
+	return value, err
+}
+
+// DeleteReturningInto deletes matching rows and scans the deleted rows into
+// dst, following the same scanning rules as [Query.DeleteReturning].
+func (q *Query) DeleteReturningInto(ctx context.Context, dst any) error {
 	conn := q.conn(ctx)
 	sql, args, err := q.writeSQL(conn, "delete from "+conn.quote(q.table), nil)
 	if err != nil {

@@ -75,11 +75,11 @@ func TestMigrateRunsPendingMigrationsInNameOrderAndRecordsTheirBatch(t *testing.
 			t.Errorf("statuses differ (-want +got):\n%s", diff)
 		}
 
-		var records []struct {
+		type migrationRow struct {
 			Migration string
 			Batch     int
 		}
-		if err := db.Table("migrations").On(conn).OrderBy("id").Get(ctx, &records); err != nil || len(records) != 3 || records[2].Migration != "2026_11_11_090000_create_tags_table" {
+		if records, err := db.Table("migrations").On(conn).OrderBy("id").Get[migrationRow](ctx); err != nil || len(records) != 3 || records[2].Migration != "2026_11_11_090000_create_tags_table" {
 			t.Errorf("the migrations table holds %+v (%v)", records, err)
 		}
 	})
@@ -396,13 +396,12 @@ func TestFreshOnPostgresDropsTypesRoutinesAndSequencesSoADumpLoadsAgain(t *testi
 	if ran, err := squashed.Fresh(ctx); err != nil || ran != 0 {
 		t.Fatalf("Fresh with the dump ran %d (%v), want 0", ran, err)
 	}
-	var got []string
 	query := `select concat_ws(' ',
 		(select count(*) from pg_type where typname in ('mood', 'positive')),
 		add_one(1), nextval('tickets'),
 		(select count(*) from migrations),
 		(select count(*) from pg_extension where extname = 'citext'))`
-	if err := conn.Select(ctx, &got, query); err != nil || len(got) != 1 || got[0] != "2 2 1 1 1" {
+	if got, err := conn.Select[string](ctx, query); err != nil || len(got) != 1 || got[0] != "2 2 1 1 1" {
 		t.Errorf("after loading the dump, %s = %v (%v), want 2 2 1 1 1", query, got, err)
 	}
 	if err := db.Table("people").On(conn).Insert(ctx, db.Values{"email": "Taylor@Laravel.com", "mood": "happy", "age": 40}); err != nil {

@@ -172,7 +172,7 @@ func Connect(r *web.Request) *web.Response {
 }
 
 func Callback(r *web.Request) *web.Response {
-	state, _ := r.Session().Pull("slack.state").(string)
+	state, _ := r.Session().Pull[string]("slack.state")
 	if state == "" || state != r.Query("state") {
 		return web.Abort(http.StatusForbidden)
 	}

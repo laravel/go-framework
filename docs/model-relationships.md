@@ -826,8 +826,8 @@ func Store(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	var form StoreComment
-	if err := r.Validate(&form); err != nil {
+	form, err := r.Validate[StoreComment]()
+	if err != nil {
 		return web.Fail(err)
 	}
 
@@ -886,9 +886,9 @@ if err := model.Save(r, &post); err != nil {
 <a name="attaching-and-syncing-join-rows"></a>
 ## Attaching and syncing join rows
 
-Unlike a `has_many` relationship, whose foreign key lives on the related table, a `belongs_to_many` relationship stores its links in a join table, such as `post_tag` between `posts` and `tags`. Rather than insert and delete those rows yourself, you may attach, detach, sync, and toggle them with the functions in the `model` package. Each function takes a context, a pointer to the model, the relationship's name, and the IDs of the related models. The IDs have the same Go type as the join table's key column.
+Unlike a `has_many` relationship, whose foreign key lives on the related table, a `belongs_to_many` relationship stores its links in a join table, such as `post_tag` between `posts` and `tags`. Rather than insert and delete those rows yourself, you may attach, detach, sync, and toggle them with the functions in the `model` package. Each function takes a context, a pointer to the model, the relationship's name, and the related models or their IDs.
 
-To link related models to a model, pass their IDs to `model.Attach`. For example, a tag picker that saves each click might add one tag to a post from a route such as `/posts/{post}/tags/{tag}`:
+To link related models to a model, pass them (or their IDs) to `model.Attach`. For example, a tag picker that saves each click might add one tag to a post from a route such as `/posts/{post}/tags/{tag}`:
 
 ```go
 func AddTag(r *web.Request) *web.Response {
@@ -902,7 +902,7 @@ func AddTag(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	if err := model.Attach(r, &post, "tags", tag.ID); err != nil {
+	if err := model.Attach(r, &post, "tags", tag); err != nil {
 		return web.Fail(err)
 	}
 
@@ -910,12 +910,12 @@ func AddTag(r *web.Request) *web.Response {
 }
 ```
 
-`Attach` takes any number of IDs, as in `model.Attach(r, &post, "tags", 1, 2)`. It inserts a join row even when the tag is already linked, and that insert fails on the join table's unique index. If some of the tags may already be linked, use `Sync` instead.
+`Attach` takes any number of persisted models or IDs, as in `model.Attach(r, &post, "tags", tag1, tag2)` or `model.Attach(r, &post, "tags", 1, 2)`. It inserts a join row even when the tag is already linked, and that insert fails on the join table's unique index. If some of the tags may already be linked, use `Sync` instead.
 
-To remove links without deleting the related models themselves, pass the IDs to `model.Detach`. It returns the number of join rows it deleted:
+To remove links without deleting the related models themselves, pass the models or IDs to `model.Detach`. It returns the number of join rows it deleted:
 
 ```go
-removed, err := model.Detach(r, &post, "tags", tag.ID)
+removed, err := model.Detach(r, &post, "tags", tag)
 ```
 
 When a form sends the complete set of related models that a model should have, such as the tags picked when the author edits a post, use `model.Sync`. It attaches the IDs that aren't linked yet and detaches the linked IDs that aren't in the list, in a transaction. To detach every tag, sync an empty list:
@@ -938,8 +938,8 @@ func UpdateTags(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	var form PostTags
-	if err := r.Validate(&form); err != nil {
+	form, err := r.Validate[PostTags]()
+	if err != nil {
 		return web.Fail(err)
 	}
 
@@ -994,8 +994,8 @@ func Grant(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	var form GrantRole
-	if err := r.Validate(&form); err != nil {
+	form, err := r.Validate[GrantRole]()
+	if err != nil {
 		return web.Fail(err)
 	}
 
@@ -1026,10 +1026,10 @@ for _, roleID := range changes.Updated {
 }
 ```
 
-To change the columns of one join row without attaching or detaching anything, pass the related model's ID and the new column values to `model.UpdateJoinRow`. If the user doesn't hold the role, `UpdateJoinRow` changes nothing:
+To change the columns of one join row without attaching or detaching anything, pass the related model (or its ID) and the new column values to `model.UpdateJoinRow`. If the user doesn't hold the role, `UpdateJoinRow` changes nothing:
 
 ```go
-err := model.UpdateJoinRow(r, &user, "roles", owner.ID, db.Values{"level": "member"})
+err := model.UpdateJoinRow(r, &user, "roles", owner, db.Values{"level": "member"})
 ```
 
 To create a new role and grant it in one step, so that a failed grant doesn't leave a role behind, wrap both writes in a [transaction](database.md#transactions). Pass the transaction's `ctx` to each write:
@@ -1432,8 +1432,8 @@ func UpdateOwner(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	var form ImageOwner
-	if err := r.Validate(&form); err != nil {
+	form, err := r.Validate[ImageOwner]()
+	if err != nil {
 		return web.Fail(err)
 	}
 

@@ -939,8 +939,7 @@ func TestJSONIntegersPast2To53StayExact(t *testing.T) {
 		String string `json:"string"`
 		Int    int    `json:"int"`
 	}
-	var got echoed
-	c.Do(request).AssertOK().JSON(&got)
+	got := c.Do(request).AssertOK().JSON[echoed]()
 
 	want := echoed{String: "9007199254740993", Int: 9007199254740993}
 	want.All.ID, want.All.IDs, want.All.Price, want.All.Big = 9007199254740993, []int64{-9007199254740993, 9007199254740992}, 9.5, 1e30
@@ -1081,8 +1080,8 @@ func TestBindDecodesInputAndNamesInvalidFields(t *testing.T) {
 		Skipped string   `json:"-"`
 	}
 	handler := func(r *web.Request) *web.Response {
-		var input form
-		if err := r.Bind(&input); err != nil {
+		input, err := r.Bind[form]()
+		if err != nil {
 			return web.Fail(err)
 		}
 
@@ -1097,10 +1096,10 @@ func TestBindDecodesInputAndNamesInvalidFields(t *testing.T) {
 
 	res := c.PostJSON("/", map[string]any{"name": 7, "age": "old", "address": map[string]any{"city": []int{1}}})
 	res.AssertInvalid("name", "age", "address.city")
-	var body struct {
+	type errorBody struct {
 		Errors map[string][]string `json:"errors"`
 	}
-	res.JSON(&body)
+	body := res.JSON[errorBody]()
 	if got := body.Errors["age"]; len(got) != 1 || got[0] != "The age field must be an integer." {
 		t.Errorf("age's errors are %q", got)
 	}
@@ -1112,18 +1111,19 @@ func bindErrors(t *testing.T, dst any, form url.Values, files ...webtest.File) m
 	t.Helper()
 
 	c := client(t, func(r *web.Request) *web.Response {
-		if err := r.Bind(dst); err != nil {
+		if err := r.BindInto(dst); err != nil {
 			return web.Fail(err)
 		}
 
 		return nil
 	}).WithHeader("Accept", "application/json")
 
-	var body struct {
+	type errorBody struct {
 		Errors map[string][]string `json:"errors"`
 	}
+	var body errorBody
 	if res := c.Upload("/", form, files...); res.Status != http.StatusNoContent {
-		res.JSON(&body)
+		body = res.JSON[errorBody]()
 	}
 
 	return body.Errors
@@ -1311,7 +1311,7 @@ func TestUploadsAreSniffedAndRemovedAfterTheResponse(t *testing.T) {
 			Avatar *web.Upload   `json:"avatar"`
 			Photos []*web.Upload `json:"photos"`
 		}
-		if err := r.Bind(&form); err != nil {
+		if err := r.BindInto(&form); err != nil {
 			return web.Fail(err)
 		}
 
@@ -1719,8 +1719,8 @@ func TestCleanupDoesNotDelayTheResponse(t *testing.T) {
 
 func TestRequestJSONDecodesAndPreservesBody(t *testing.T) {
 	k := &web.Kernel{Handler: func(r *web.Request) *web.Response {
-		var items []string
-		if err := r.JSON(&items); err != nil {
+		items, err := r.JSON[[]string]()
+		if err != nil {
 			return web.Fail(err)
 		}
 		raw, err := io.ReadAll(r.Body)

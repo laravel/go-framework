@@ -80,11 +80,13 @@ Laravel puts `CACHE_PREFIX` in front of every cache key, so applications that sh
 <a name="the-database-store"></a>
 ### The database store
 
-The `database` store keeps cached values in a `cache` table and [atomic locks](#atomic-locks) in a `cache_locks` table. Your application's `create_cache_table` migration creates both tables, so run your migrations before you use the `database` store:
+The `database` store keeps cached values in a `cache` table and [atomic locks](#atomic-locks) in a `cache_locks` table. Your application's `create_cache_table` migration creates both tables using `cache.CreateTables(ctx)`, so run your migrations before you use the `database` store:
 
 ```shell
 laravel migrate
 ```
+
+If you need to add the cache tables to an existing application, call `cache.CreateTables(ctx)` inside a [migration](migrations.md). It creates both tables using your configured table names (`DB_CACHE_TABLE` and `DB_CACHE_LOCK_TABLE`).
 
 By default, the `database` store uses the database that `DATABASE_URL` names. You may give the tables other names with `DB_CACHE_TABLE` and `DB_CACHE_LOCK_TABLE`. To keep the cache on another database, add the database to [`cfg.Database.Connections`](database.md#using-more-than-one-database) and name it in `DB_CACHE_CONNECTION`.
 
@@ -300,12 +302,13 @@ Atomic locks let you coordinate work so only one process runs a critical section
 <a name="managing-locks"></a>
 ### Managing locks
 
-Call `cache.Lock` with a lock name and the longest time to hold the lock. `Acquire` tries to take the lock right away and reports whether it did. In this example, a request that arrives while the report is being generated gets a message instead of generating the report a second time:
+Call `cache.Lock` with a lock name and the longest time to hold the lock. `Run` tries to acquire the lock, runs your function if it succeeds, and releases the lock automatically when the function returns or panics. In this example, a request that arrives while the report is being generated gets a message instead of generating the report a second time:
 
 ```go
 package reports
 
 import (
+	"context"
 	"time"
 
 	"go.laravel.com/cache"
@@ -315,32 +318,35 @@ import (
 func Generate(r *web.Request) *web.Response {
 	lock := cache.Lock(r, "reports", 10*time.Second)
 
-	acquired, err := lock.Acquire(r)
+	acquired, err := lock.Run(r, func(ctx context.Context) error {
+		// Generate the report...
+		return nil
+	})
 	if err != nil {
 		return web.Fail(err)
 	}
 	if !acquired {
 		return web.Text("The report is already being generated.")
 	}
-	defer lock.Release(r)
-
-	// Generate the report...
 
 	return web.Text("Report generated.")
 }
 ```
 
-If the lock is unavailable, you may wait for it with `Block`, passing how long to wait. If the lock can't be taken before the time runs out, `Block` returns a `*cache.LockTimeoutError`, which Laravel renders as a `423 Locked` response when you pass it to `web.Fail`:
+If the lock is unavailable, you may wait for it with `BlockRun`, passing how long to wait and the function to run. If the lock can't be taken before the time runs out, `BlockRun` returns a `*cache.LockTimeoutError`, which Laravel renders as a `423 Locked` response when you pass it to `web.Fail`:
 
 ```go
 lock := cache.Lock(r, "reports", 10*time.Second)
-if err := lock.Block(r, 5*time.Second); err != nil {
+err := lock.BlockRun(r, 5*time.Second, func(ctx context.Context) error {
+	// Lock acquired after waiting up to 5 seconds...
+	return nil
+})
+if err != nil {
 	return web.Fail(err)
 }
-defer lock.Release(r)
-
-// Lock acquired after waiting up to 5 seconds...
 ```
+
+To manage acquisition and release yourself, such as when [refreshing a lock](#refreshing-locks) or releasing it in another process, call `Acquire` or `Block` paired with `defer lock.Release(r)`.
 
 To handle a timeout yourself, such as to ask the user to try again later, check the error with `errors.AsType`:
 
@@ -353,7 +359,7 @@ if _, ok := errors.AsType[*cache.LockTimeoutError](err); ok {
 When protecting a [database transaction](database.md#transactions) with a lock, take the lock before you start the transaction, so the lock is released only after the transaction commits.
 
 > [!WARNING]
-> Release every lock you take with `Release`. A lock you don't release stays held until its time runs out, so choose a time longer than the work the lock protects, or [refresh](#refreshing-locks) the lock as the work progresses. A deferred `Release` runs even when the handler returns early or the client disconnects.
+> When acquiring a lock manually with `Acquire` or `Block`, release every lock you take with `Release` (or prefer `Run` and `BlockRun`, which release automatically). A lock you don't release stays held until its time runs out, so choose a time longer than the work the lock protects, or [refresh](#refreshing-locks) the lock as the work progresses.
 
 <a name="managing-locks-across-processes"></a>
 ### Managing locks across processes
@@ -386,7 +392,7 @@ func Process(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 	if acquired {
-		job := jobs.ProcessPodcast{PodcastID: int64(podcastID), Owner: lock.Owner()}
+		job := jobs.ProcessPodcast{PodcastID: podcastID, Owner: lock.Owner()}
 
 		if _, err := queue.Dispatch(r, job); err != nil {
 			return web.Fail(err)

@@ -119,7 +119,7 @@ func TestAHintShowsWithTheQuestion(t *testing.T) {
 func TestProgressEachRunsEachItemAndStopsAtAnError(t *testing.T) {
 	c, stdout, stderr := answering("")
 	var seen []string
-	err := console.ProgressEach(c, "Importing users...", []string{"Taylor", "Abigail"}, func(name string, bar *console.Progress) error {
+	err := c.ProgressEach("Importing users...", []string{"Taylor", "Abigail"}, func(name string, bar *console.Progress) error {
 		bar.Message("Importing " + name + "...")
 		seen = append(seen, name)
 		return nil
@@ -129,7 +129,7 @@ func TestProgressEachRunsEachItemAndStopsAtAnError(t *testing.T) {
 	}
 
 	broken := errors.New("the row is broken")
-	err = console.ProgressEach(c, "Importing users...", []int{1, 2, 3}, func(n int, bar *console.Progress) error {
+	err = c.ProgressEach("Importing users...", []int{1, 2, 3}, func(n int, bar *console.Progress) error {
 		bar.Message("Importing row " + string(rune('0'+n)) + "...")
 		if n == 2 {
 			return broken
@@ -139,7 +139,7 @@ func TestProgressEachRunsEachItemAndStopsAtAnError(t *testing.T) {
 	if !errors.Is(err, broken) {
 		t.Errorf("ProgressEach returned %v, want the work's error", err)
 	}
-	err = console.ProgressEach(c, "Waiting...", []int{1}, func(int, *console.Progress) error { return context.Canceled })
+	err = c.ProgressEach("Waiting...", []int{1}, func(int, *console.Progress) error { return context.Canceled })
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("ProgressEach returned %v, want the context's error", err)
 	}

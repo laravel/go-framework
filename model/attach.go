@@ -12,24 +12,30 @@ import (
 )
 
 // Attach inserts join table rows linking m to the related records identified
-// by keys on a belongs_to_many, morph_to_many, or morphed_by_many relationship:
+// by keys (primary keys or persisted related models) on a belongs_to_many,
+// morph_to_many, or morphed_by_many relationship:
 //
 //	err := model.Attach(ctx, &post, "tags", tag.ID)
+//	err := model.Attach(ctx, &post, "tags", tag)
 //
 // Passing a key that is already attached inserts a duplicate row (or fails on
 // a unique index). Use [Sync] to reconcile a full list, or [AttachWith] to set
 // extra join table columns. If the relationship's join-row struct declares
 // CreatedAt or UpdatedAt fields, Attach sets them automatically.
 //
-// Attach returns an error if m has a zero ID, and panics if relation is not a
-// join-table relationship.
+// Attach returns an error if m (or a passed model) has a zero ID, and panics
+// if relation is not a join-table relationship.
 func Attach[T, K any](ctx context.Context, m *T, relation string, keys ...K) error {
 	join, err := joinOf(m, relation, "Attach")
 	if err != nil {
 		return err
 	}
+	resolved, err := join.resolveKeys(keys, "Attach")
+	if err != nil {
+		return err
+	}
 
-	return join.insert(ctx, keys, nil)
+	return join.insert(ctx, resolved, nil)
 }
 
 // AttachWith inserts join table rows like [Attach] while setting additional
@@ -44,10 +50,11 @@ func AttachWith[T any, K comparable](ctx context.Context, m *T, relation string,
 		return err
 	}
 
-	return join.insert(ctx, sortedKeys(links), func(key K) db.Values { return links[key] })
+	return join.insert(ctx, sortedKeys(links), func(key K) db.Values { return resolveValues(links[key]) })
 }
 
-// UpdateJoinRow updates extra columns on the join table row linking m to key:
+// UpdateJoinRow updates extra columns on the join table row linking m to key
+// (a primary key or persisted related model):
 //
 //	err := model.UpdateJoinRow(ctx, &user, "roles", admin.ID, db.Values{"level": "member"})
 //
@@ -56,19 +63,31 @@ func AttachWith[T any, K comparable](ctx context.Context, m *T, relation string,
 // key, UpdateJoinRow makes no changes and returns nil.
 func UpdateJoinRow[T, K any](ctx context.Context, m *T, relation string, key K, values db.Values) error {
 	join, err := joinOf(m, relation, "UpdateJoinRow")
-	if err != nil || len(values) == 0 {
+	if err != nil {
+		return err
+	}
+	values = resolveValues(values)
+	if len(values) == 0 {
+		return nil
+	}
+	resolved, err := join.resolveKey(key, "UpdateJoinRow")
+	if err != nil {
 		return err
 	}
 
-	return join.update(ctx, key, values)
+	return join.update(ctx, resolved, values)
 }
 
-// Detach deletes the join table rows linking m to keys and returns the number
-// of rows removed. To detach every linked record, call [Sync] with an empty
-// slice.
+// Detach deletes the join table rows linking m to keys (primary keys or
+// persisted related models) and returns the number of rows removed. To detach
+// every linked record, call [Sync] with an empty slice.
 func Detach[T, K any](ctx context.Context, m *T, relation string, keys ...K) (int64, error) {
 	join, err := joinOf(m, relation, "Detach")
 	if err != nil || len(keys) == 0 {
+		return 0, err
+	}
+	resolved, err := join.resolveKeys(keys, "Detach")
+	if err != nil {
 		return 0, err
 	}
 
@@ -77,7 +96,7 @@ func Detach[T, K any](ctx context.Context, m *T, relation string, keys ...K) (in
 		return 0, err
 	}
 
-	return rows.WhereIn(join.relatedColumn, keys).Delete(ctx)
+	return rows.WhereIn(join.relatedColumn, resolved).Delete(ctx)
 }
 
 // Changes reports which related keys were attached, detached, or updated by
@@ -111,7 +130,7 @@ func Sync[T, K any](ctx context.Context, m *T, relation string, keys []K) (Chang
 //		member.ID: {"level": "member"},
 //	})
 func SyncWith[T any, K comparable](ctx context.Context, m *T, relation string, links map[K]db.Values) (Changes[K], error) {
-	values := func(key K) db.Values { return links[key] }
+	values := func(key K) db.Values { return resolveValues(links[key]) }
 
 	return relink(ctx, m, relation, "SyncWith", syncing(sortedKeys(links), values), values)
 }
@@ -242,13 +261,16 @@ type join struct {
 	scoped *db.Query
 	// relatedKey is the related table's key column.
 	relatedKey string
+	// related is the related model's schema, used to extract keys when callers
+	// pass model structs or pointers directly.
+	related *schema
 }
 
 // joinFor returns the join table of r, a belongs_to_many relationship of
 // the parent model whose key is given. When r's element type holds a join
 // row with CreatedAt or UpdatedAt fields, its writes set those columns.
 func (r *relation) joinFor(parent, related *schema, key any) join {
-	j := join{table: r.joinTable(parent, related), parentColumn: r.parentColumnFor(parent), relatedColumn: r.relatedColumnFor(related), key: key}
+	j := join{table: r.joinTable(parent, related), parentColumn: r.parentColumnFor(parent), relatedColumn: r.relatedColumnFor(related), key: key, related: related}
 	j.morphColumn, j.morph = r.joinMorph(parent, related)
 	if related.join == nil {
 		return j
@@ -266,6 +288,43 @@ func (r *relation) joinFor(parent, related *schema, key any) join {
 	}
 
 	return j
+}
+
+// resolveKey extracts the primary key if key is a value or pointer of the
+// join's related model type, returning key unchanged otherwise.
+func (j join) resolveKey(key any, operation string) (any, error) {
+	if j.related == nil || key == nil {
+		return key, nil
+	}
+	v := reflect.ValueOf(key)
+	if v.Kind() == reflect.Pointer {
+		if v.IsNil() {
+			return key, nil
+		}
+		v = v.Elem()
+	}
+	if v.Type() != j.related.model {
+		return key, nil
+	}
+	ms := schemaFor(j.related.model)
+	if err := ms.requireID(v, operation); err != nil {
+		return nil, err
+	}
+
+	return ms.keyOf(v), nil
+}
+
+func (j join) resolveKeys[K any](keys []K, operation string) ([]any, error) {
+	resolved := make([]any, len(keys))
+	for i, key := range keys {
+		k, err := j.resolveKey(key, operation)
+		if err != nil {
+			return nil, err
+		}
+		resolved[i] = k
+	}
+
+	return resolved, nil
 }
 
 // insert inserts a join row for each key, with the key's values when

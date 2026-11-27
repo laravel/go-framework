@@ -39,6 +39,11 @@ type Encrypted[T any] struct {
 	previousKey bool
 }
 
+// NewEncrypted wraps v in an [Encrypted] column value with T inferred from v.
+func NewEncrypted[T any](v T) Encrypted[T] {
+	return Encrypted[T]{Value: v}
+}
+
 // Encrypt encrypts [Encrypted.Value] with encrypter's current key and returns
 // the ciphertext string stored in the database column.
 func (e Encrypted[T]) Encrypt(encrypter *Encrypter) (string, error) {

@@ -284,8 +284,8 @@ func currentDatabase(t *testing.T, client *laraveltest.Client) string {
 	if db.From(ctx).Dialect() != db.Postgres {
 		query = "select database()"
 	}
-	var name string
-	if err := db.From(ctx).SelectOne(ctx, &name, query); err != nil {
+	name, err := db.From(ctx).SelectOne[string](ctx, query)
+	if err != nil {
 		t.Fatal(err)
 	}
 

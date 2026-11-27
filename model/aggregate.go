@@ -217,7 +217,7 @@ func (s *schema) loadAggregate(ctx context.Context, models []reflect.Value, a ag
 		q = q.Select(k.remote + " as laravel_parent").
 			SelectRaw(expr + " as laravel_value").
 			GroupBy(k.remote)
-		if err := q.Get(ctx, rows.Addr().Interface()); err != nil {
+		if err := q.GetInto(ctx, rows.Addr().Interface()); err != nil {
 			return err
 		}
 		for i := range rows.Len() {

@@ -365,10 +365,14 @@ func (r *Request) HasHeader(name, value string) bool {
 	return false
 }
 
-// JSON decodes the request body as JSON into dst and returns any unmarshal
-// error.
-func (r *Request) JSON(dst any) error {
-	return json.Unmarshal(r.Body, dst)
+// JSON decodes the request body as T and returns any unmarshal error:
+//
+//	payload, err := req.JSON[CreateUser]()
+func (r *Request) JSON[T any]() (T, error) {
+	var value T
+	err := json.Unmarshal(r.Body, &value)
+
+	return value, err
 }
 
 // Data returns the request payload as a map for quick assertions, such as

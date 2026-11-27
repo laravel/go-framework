@@ -120,9 +120,11 @@ func Index(r *web.Request) *web.Response {
 
 	profiles := make([]map[string]any, len(responses))
 	for i, res := range responses {
-		if err := res.JSON(&profiles[i]); err != nil {
+		profile, err := res.JSON[map[string]any]()
+		if err != nil {
 			return web.Fail(err)
 		}
+		profiles[i] = profile
 	}
 
 	return web.JSON(profiles)
@@ -215,7 +217,7 @@ func Ship(r *web.Request) *web.Response {
 	// Mark the order as shipped...
 
 	r.Background(func(ctx context.Context) error {
-		_, err := httpclient.JSON(map[string]int{"order_id": id}).
+		_, err := httpclient.JSON(map[string]int64{"order_id": id}).
 			EnsureSuccessful().
 			Post(ctx, "https://example.com/webhooks/shipped")
 

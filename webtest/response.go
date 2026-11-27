@@ -138,15 +138,20 @@ func (res *Response) cookie(name string) *http.Cookie {
 	return nil
 }
 
-// JSON unmarshals the response body as JSON into dst. It stops the test
-// immediately if the body cannot be decoded into dst.
-func (res *Response) JSON(dst any) {
+// JSON unmarshals the response body as T. It stops the test immediately if the
+// body cannot be decoded as T:
+//
+//	post := client.Get("/api/posts/1").AssertOK().JSON[Post]()
+func (res *Response) JSON[T any]() T {
 	res.t.Helper()
 
-	if err := json.Unmarshal([]byte(res.Body), dst); err != nil {
-		res.fail("the body doesn't decode into %T: %v", dst, err)
+	var value T
+	if err := json.Unmarshal([]byte(res.Body), &value); err != nil {
+		res.fail("the body doesn't decode into %s: %v", reflect.TypeFor[T](), err)
 		res.t.FailNow()
 	}
+
+	return value
 }
 
 // AssertStatus fails the test unless the final response has HTTP status code

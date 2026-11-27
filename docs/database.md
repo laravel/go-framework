@@ -196,11 +196,12 @@ func Show(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	var user struct {
+	type userSummary struct {
 		ID   int64  `json:"id"`
 		Name string `json:"name"`
 	}
-	if err := db.SelectOne(r, &user, "select id, name from users where id = ?", id); err != nil {
+	user, err := db.SelectOne[userSummary](r, "select id, name from users where id = ?", id)
+	if err != nil {
 		return web.Fail(err)
 	}
 
@@ -234,7 +235,7 @@ A handler calls `orders.Ship(r, id)`. Console commands, queued jobs, listeners, 
 <a name="running-a-select-query"></a>
 ### Running a select query
 
-To read rows, pass `Select` a pointer to a slice, and it scans every row into the slice. `SelectOne` scans only the first row. Each row scans into a struct by column name, as [Mapping rows to structs](#mapping-rows-to-structs) describes:
+To read rows, give `db.Select` the row type in brackets, and it returns a slice of every row. `db.SelectOne` returns only the first row. Each row scans into a struct by column name, as [Mapping rows to structs](#mapping-rows-to-structs) describes:
 
 ```go
 // users/users.go
@@ -249,24 +250,19 @@ import (
 )
 
 func Verified(ctx context.Context) ([]models.User, error) {
-	var users []models.User
-	err := db.Select(ctx, &users, "select * from users where email_verified_at is not null")
-
-	return users, err
+	return db.Select[models.User](ctx, "select * from users where email_verified_at is not null")
 }
 ```
 
 When a query selects a single column, such as each user's email address or a count, each row scans into a plain value instead:
 
 ```go
-var emails []string
-err := db.Select(ctx, &emails, "select email from users where name like ?", "T%")
+emails, err := db.Select[string](ctx, "select email from users where name like ?", "T%")
 
-var count int64
-err = db.SelectOne(ctx, &count, "select count(*) from users")
+count, err := db.SelectOne[int64](ctx, "select count(*) from users")
 ```
 
-When no row matches, `Select` leaves the slice empty, and `SelectOne` returns a `*db.NotFoundError`, which responds with a `404`, as [Handling errors](#handling-errors) describes.
+When no row matches, `Select` returns an empty slice, and `SelectOne` returns a `*db.NotFoundError`, which responds with a `404`, as [Handling errors](#handling-errors) describes. (When you need to scan into an existing pointer, such as in reflection helpers, `db.SelectInto` and `db.SelectOneInto` take a pointer destination.)
 
 When calling a stored procedure on MySQL or MariaDB that returns multiple result sets, such as a customer's details and then their orders, use `db.SelectSets`. It scans each result set into the slice at the same position in its list:
 
@@ -314,8 +310,7 @@ To match against a list, such as the users who have any of several roles, wrap t
 ```go
 roles := []string{"admin", "editor"}
 
-var users []models.User
-err := db.Select(ctx, &users, "select * from users where role in (?)", db.In(roles))
+users, err := db.Select[models.User](ctx, "select * from users where role in (?)", db.In(roles))
 ```
 
 An empty slice returns an error without running the query, because `in ()` isn't valid SQL, so check for one first when the list comes from input. A slice passed without `db.In` binds as a single value, which most drivers refuse.
@@ -356,8 +351,7 @@ type Subscriber struct {
 	Unread      int        `json:"unread" db:"-"`
 }
 
-var subscribers []Subscriber
-err := db.Select(ctx, &subscribers, "select * from subscribers order by id")
+subscribers, err := db.Select[Subscriber](ctx, "select * from subscribers order by id")
 ```
 
 Watch for names that Go capitalizes inside a word: `GitHubLogin` reads `git_hub_login` unless a tag says `github_login`. The `db` and `json` tags are separate, so a struct that you return as JSON needs both.
@@ -385,8 +379,7 @@ type Post struct {
 After an insert, you'll often need the new row's ID, such as to redirect to the page that shows it. The query builder's [`InsertGetID`](queries.md#inserts) returns it on every database. In raw SQL on PostgreSQL, SQLite, and MariaDB, write a `returning` clause and read the ID with `SelectOne`:
 
 ```go
-var id int64
-err := db.SelectOne(ctx, &id, "insert into users (name) values (?) returning id", "Taylor")
+id, err := db.SelectOne[int64](ctx, "insert into users (name) values (?) returning id", "Taylor")
 ```
 
 MySQL does not support `returning`. Run the insert with `Exec`, and read the auto-increment ID with the `sql.Result`'s `LastInsertId` method, which works on MySQL, MariaDB, and SQLite:
@@ -422,15 +415,14 @@ type User struct {
 }
 ```
 
-A `db.JSON` holds its value in the field `V`, as the standard library's `sql.Null` does. Bind it in queries as you would a string or a number, and read `V` once the row is scanned:
+A `db.JSON` holds its value in the field `V`, as the standard library's `sql.Null` does. Wrap values with `db.NewJSON`, bind them in queries as you would a string or a number, and read `V` once the row is scanned:
 
 ```go
-preferences := db.JSON[Preferences]{V: Preferences{Theme: "dark", Notifications: true}}
+preferences := db.NewJSON(Preferences{Theme: "dark", Notifications: true})
 
 _, err := db.Exec(ctx, "update users set preferences = ? where id = ?", preferences, 42)
 
-var user User
-err = db.SelectOne(ctx, &user, "select id, roles, preferences from users where id = ?", 42)
+user, err := db.SelectOne[User](ctx, "select id, roles, preferences from users where id = ?", 42)
 
 theme := user.Preferences.V.Theme
 ```
@@ -537,10 +529,7 @@ func MarkPaid(ctx context.Context, id int64) (Order, error) {
 		return Order{}, err
 	}
 
-	var order Order
-	err = db.SelectOne(ctx, &order, "select id, ships_on, paid_at from orders where id = ?", id)
-
-	return order, err
+	return db.SelectOne[Order](ctx, "select id, ships_on, paid_at from orders where id = ?", id)
 }
 ```
 
@@ -562,8 +551,8 @@ import (
 )
 
 func AddShipping(ctx context.Context, id int64) error {
-	var total numeric.Decimal
-	if err := db.SelectOne(ctx, &total, "select total from orders where id = ?", id); err != nil {
+	total, err := db.SelectOne[numeric.Decimal](ctx, "select total from orders where id = ?", id)
+	if err != nil {
 		return err
 	}
 
@@ -627,8 +616,8 @@ func (Subscribe) Rules() validation.Rules {
 }
 
 func Store(r *web.Request) *web.Response {
-	var form Subscribe
-	if err := r.Validate(&form); err != nil {
+	form, err := r.Validate[Subscribe]()
+	if err != nil {
 		return web.Fail(err)
 	}
 
@@ -829,14 +818,14 @@ A goroutine without `db.Concurrent` fails with `db.ErrSavepointOpen` while anoth
 
 ```go
 func Totals(r *web.Request) *web.Response {
-	var totals []struct {
+	type regionTotal struct {
 		Region string `json:"region"`
 		Total  int64  `json:"total"`
 	}
 
 	reporting := db.Connection(r, "reporting")
 
-	err := db.Select(reporting, &totals, "select region, sum(total) as total from sales group by region")
+	totals, err := db.Select[regionTotal](reporting, "select region, sum(total) as total from sales group by region")
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -855,8 +844,7 @@ if db.From(ctx).Dialect() == db.Postgres {
 	query = "select * from users where name ilike ?"
 }
 
-var users []models.User
-err := db.Select(ctx, &users, query, "tay%")
+users, err := db.Select[models.User](ctx, query, "tay%")
 ```
 
 The dialects are `db.Postgres`, `db.MySQL`, `db.MariaDB`, and `db.SQLite`.
@@ -874,7 +862,7 @@ if err != nil {
 
 ctx = conn.Context(ctx)
 
-unpaid, err := db.Table("invoices").Where("paid", "=", false).Count(ctx)
+unpaid, err := db.Table("invoices").WhereEq("paid", false).Count(ctx)
 ```
 
 A `*db.DB` is a pool of connections, and `db.Open` doesn't connect until the first query. Open each customer's database once, such as in a map that one of your [services](services.md) keeps behind a mutex, and reuse it, because opening one for each request would leave its connections open. Call `Close` on a `*db.DB` you no longer need to close its pool.
@@ -914,8 +902,7 @@ A select outside a transaction reads from a replica, unless it locks rows with `
 Replicas can lag briefly behind the primary. With `DB_STICKY` set to `true`, once a request, queued job, or console command writes to a connection, its later reads on that connection use the primary, so it always reads its own writes. To force a single query onto the primary, such as one that reads a row another request wrote a moment ago, run the query on the connection's `Writer`:
 
 ```go
-var post models.Post
-err := db.Table("posts").On(db.From(r).Writer()).Find(r, &post, id)
+post, err := db.Table("posts").On(db.From(r).Writer()).Find[models.Post](r, id)
 ```
 
 To send every read to the primary for the rest of the request, call `db.ReadFromWriter` with the request:

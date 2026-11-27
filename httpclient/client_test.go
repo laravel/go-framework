@@ -222,12 +222,12 @@ func TestStatusErrorsSayWhetherSendingAgainCanSucceed(t *testing.T) {
 
 func TestJSONFailuresNameTheBody(t *testing.T) {
 	res := &httpclient.Response{Status: 200, Body: []byte("<html>"), URL: &url.URL{Scheme: "https", Host: "example.com", RawQuery: "key=secret"}}
-	var user struct{ Login string }
+	type user struct{ Login string }
 
-	err := res.JSON(&user)
+	_, err := res.JSON[user]()
 
 	var decode *httpclient.DecodeError
-	if !errors.As(err, &decode) || !strings.HasPrefix(err.Error(), "httpclient: the response from https://example.com (200) can't be decoded as *struct { Login string } (its body starts: <html>)") {
+	if !errors.As(err, &decode) || !strings.HasPrefix(err.Error(), "httpclient: the response from https://example.com (200) can't be decoded as httpclient_test.user (its body starts: <html>)") {
 		t.Errorf("err = %v", err)
 	}
 }

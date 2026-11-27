@@ -165,7 +165,7 @@ The root view is a standard [view](views.md), so it may call any of [Laravel's h
 func Dashboard(r *web.Request) *web.Response {
 	inertia.ViewData(r, "theme", "dark")
 
-	return inertia.Render("Dashboard", inertia.Props{})
+	return inertia.Render("Dashboard")
 }
 ```
 
@@ -214,7 +214,48 @@ func Show(r *web.Request) *web.Response {
 
 Page components live in `resources/js/pages`, so `Users/Show` renders `resources/js/pages/Users/Show.tsx`.
 
-If a page needs no props beyond your [shared data](#shared-data), you don't need to write a handler at all. Register it directly in `routes/web.go` with [`route.Inertia`](routing.md#view-and-inertia-routes), giving it the URI and the component's name:
+If a page needs no props beyond your [shared data](#shared-data), you may omit the props argument:
+
+```go
+return inertia.Render("Dashboard")
+```
+
+For pages whose props you want to type-check at compile time, define a struct with `json` tags and a `Component() string` method (satisfying `inertia.Page`), then return `inertia.RenderPage`. Struct fields may hold plain values or `*inertia.Prop` wrappers such as [`inertia.Defer`](#deferred-props), [`inertia.Lazy`](#lazy-deferred-and-other-props), or [`inertia.Optional`](#load-when-visible):
+
+```go
+type ShowUserPage struct {
+	User     models.User   `json:"user"`
+	CanEdit  bool          `json:"canEdit"`
+	Posts    *inertia.Prop `json:"posts"`
+	Activity *inertia.Prop `json:"activity"`
+}
+
+func (ShowUserPage) Component() string { return "Users/Show" }
+
+func Show(r *web.Request) *web.Response {
+	user, err := model.FromRoute[models.User](r, "user")
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	posts := model.Query[models.Post]().
+		WhereEq("user_id", user.ID).
+		Latest("created_at")
+
+	activity := model.Query[models.Activity]().
+		WhereEq("user_id", user.ID).
+		Latest("created_at")
+
+	return inertia.RenderPage(ShowUserPage{
+		User:     user,
+		CanEdit:  true,
+		Posts:    inertia.Defer(posts.Get),
+		Activity: inertia.Lazy(activity.Get),
+	})
+}
+```
+
+If a page needs no handler logic at all, register it directly in `routes/web.go` with [`route.Inertia`](routing.md#view-and-inertia-routes), giving it the URI and the component's name:
 
 ```go
 route.Inertia("/about", "About")
@@ -274,7 +315,7 @@ func Show(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	posts := model.Query[models.Post]().Where("user_id", "=", user.ID).Latest("created_at")
+	posts := model.Query[models.Post]().WhereEq("user_id", user.ID).Latest("created_at")
 
 	return inertia.Render("Users/Show", inertia.Props{
 		"user":  user,
@@ -328,7 +369,7 @@ func Show(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	comments := model.Query[models.Comment]().Where("post_id", "=", post.ID)
+	comments := model.Query[models.Comment]().WhereEq("post_id", post.ID)
 
 	return inertia.Render("Posts/Show", inertia.Props{
 		"post":     post,
@@ -586,8 +627,8 @@ func (StorePost) Rules() validation.Rules {
 }
 
 func Store(r *web.Request) *web.Response {
-	var form StorePost
-	if err := r.Validate(&form); err != nil {
+	form, err := r.Validate[StorePost]()
+	if err != nil {
 		return web.Fail(err)
 	}
 
@@ -747,7 +788,7 @@ func Show(r *web.Request) *web.Response {
 	return inertia.Render("Orders/Show", inertia.Props{
 		"order": inertia.Lazy(func(ctx context.Context) (models.Order, error) {
 			return model.Find[models.Order](ctx, id)
-		}).Live(OrderUpdated{OrderID: int64(id)}),
+		}).Live(OrderUpdated{OrderID: id}),
 	})
 }
 ```
@@ -1007,11 +1048,10 @@ Prop paths support "dot" notation, such as `user.name` or `users.0.name`. `Asser
 | `AssertInertiaMatches(check)` | The props, with the [fluent JSON assertions](testing.md#fluent-json-assertions), as [Scoping assertions](#scoping-assertions) shows below. |
 | `AssertTitle(text)`, `AssertMeta(name, content)` | The page's [head metadata](head.md#testing-the-head). |
 
-Sometimes a test needs a prop's value for its next step, such as an invite link to follow. Decode the prop into a variable with `Prop`, which takes a pointer as `json.Unmarshal` does. `Flash` decodes the page's [flash data](#flash-data) into a variable as `Prop` does for props, such as a new API token that the page shows only once:
+Sometimes a test needs a prop's value for its next step, such as an invite link to follow. Decode the prop directly with `Prop[T]`, or decode the page's [flash data](#flash-data) with `Flash[T]`, such as a new API token that the page shows only once:
 
 ```go
-var link string
-client.Get("/events/7").AssertOK().Prop("inviteLink", &link)
+link := client.Get("/events/7").AssertOK().Prop[string]("inviteLink")
 
 client.Get(link).AssertOK()
 ```

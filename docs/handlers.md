@@ -65,8 +65,8 @@ func Show(r *web.Request) *web.Response {
 }
 
 func Store(r *web.Request) *web.Response {
-	var form NewPost
-	if err := r.Validate(&form); err != nil {
+	form, err := r.Validate[NewPost]()
+	if err != nil {
 		return web.Fail(err)
 	}
 
@@ -131,7 +131,7 @@ These are the calls handlers make most often:
 | --- | --- |
 | `model.FromRoute[models.Post](r, "post")` | The model that the [route parameter](models.md#finding-a-model-from-a-route) names, or an error that responds with a `404`. |
 | `r.User[models.User]()` | The [logged-in user](authentication.md#retrieving-the-logged-in-user), or nil for a guest. |
-| `r.Validate(&form)` | The request's input, [validated](validation.md) into your struct. |
+| `r.Validate[NewPost]()` | The request's input, [validated](validation.md) into your struct. |
 | `r.String("name")` | One field of the request's [input](requests.md#retrieving-input), from the query string or the body. |
 | `r.PathValue("post")` | A [route parameter](routing.md#route-parameters), as a string. |
 | `r.Session()` | The request's [session](session.md), on routes in the `web` group. |
@@ -165,8 +165,8 @@ func (EditProfile) Rules() validation.Rules {
 func Update(r *web.Request) *web.Response {
 	user := r.User[models.User]()
 
-	var form EditProfile
-	if err := r.Validate(&form); err != nil {
+	form, err := r.Validate[EditProfile]()
+	if err != nil {
 		return web.Fail(err)
 	}
 

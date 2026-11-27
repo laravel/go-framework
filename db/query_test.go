@@ -34,10 +34,10 @@ func TestScopedKeepsAnOrAmongTheConditionsItAdds(t *testing.T) {
 			return q.Where("title", "=", "Draft").OrWhere("votes", "=", 99)
 		}
 
-		if got := titles(t, posts.Scoped(draftOrPopular).WhereNotNull("published_at")); !slices.Equal(got, []string{"Popular"}) {
+		if got := titles(t, posts.Scope(draftOrPopular).WhereNotNull("published_at")); !slices.Equal(got, []string{"Popular"}) {
 			t.Errorf("a condition after the scope kept %v, want Popular", got)
 		}
-		if got := titles(t, posts.Where("votes", "<", 100).Scoped(draftOrPopular)); !slices.Equal(got, []string{"Popular"}) {
+		if got := titles(t, posts.Where("votes", "<", 100).Scope(draftOrPopular)); !slices.Equal(got, []string{"Popular"}) {
 			t.Errorf("a condition before the scope kept %v, want Popular", got)
 		}
 	})
@@ -50,22 +50,23 @@ func TestUnionsCombineRowsUnderTheFirstQuerysOrderAndLimit(t *testing.T) {
 		few := posts.Where("votes", "<", 20)
 		many := posts.Where("votes", ">", 400)
 
-		var got []struct {
+		type postVotes struct {
 			Title string
 			Votes int64
 		}
-		if err := few.Union(many).OrderByDesc("votes").Get(ctx, &got); err != nil {
+		got, err := few.Union(many).OrderByDesc("votes").Get[postVotes](ctx)
+		if err != nil {
 			t.Fatal(err)
 		}
 		if len(got) != 2 || got[0].Title != "Draft" || got[1].Title != "Hello" {
 			t.Errorf("Union read %+v, want Draft then Hello", got)
 		}
 
-		if err := few.Union(many).OrderBy("votes").Limit(1).Get(ctx, &got); err != nil || len(got) != 1 || got[0].Title != "Hello" {
+		if got, err = few.Union(many).OrderBy("votes").Limit(1).Get[postVotes](ctx); err != nil || len(got) != 1 || got[0].Title != "Hello" {
 			t.Errorf("Limit on a union read %+v (%v), want Hello alone", got, err)
 		}
 		// The union's rows have no table, so MySQL refuses a table in its order.
-		if err := few.Union(many).OrderByDesc("dbtest_posts.votes").Get(ctx, &got); err != nil || len(got) != 2 || got[0].Title != "Draft" {
+		if got, err = few.Union(many).OrderByDesc("dbtest_posts.votes").Get[postVotes](ctx); err != nil || len(got) != 2 || got[0].Title != "Draft" {
 			t.Errorf("a union ordered by a qualified column read %+v (%v), want Draft first", got, err)
 		}
 
@@ -285,8 +286,8 @@ func TestJSONPathsReadCompareAndWriteDocuments(t *testing.T) {
 		if diff := cmp.Diff([]string{"en", "fr"}, languages); diff != "" {
 			t.Errorf("languages differ (-want +got):\n%s", diff)
 		}
-		var selected []struct{ Language string }
-		if err := settings.Select("options->language as language").OrderBy("id").Get(ctx, &selected); err != nil || len(selected) != 2 || selected[1].Language != "fr" {
+		type langRow struct{ Language string }
+		if selected, err := settings.Select("options->language as language").OrderBy("id").Get[langRow](ctx); err != nil || len(selected) != 2 || selected[1].Language != "fr" {
 			t.Errorf("selected %+v (%v), want an alias holding fr", selected, err)
 		}
 
@@ -380,19 +381,16 @@ func TestGroupingAndOrderingByTheSameJSONPath(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		var languages []struct {
+		type langGroup struct {
 			Language string
 			Total    int64
 		}
-		err = settings.Select("options->language as language").SelectRaw("count(*) as total").
-			GroupBy("options->language").OrderBy("options->language").Get(ctx, &languages)
+		languages, err := settings.Select("options->language as language").SelectRaw("count(*) as total").
+			GroupBy("options->language").OrderBy("options->language").Get[langGroup](ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if diff := cmp.Diff([]struct {
-			Language string
-			Total    int64
-		}{{"en", 1}, {"fr", 2}}, languages); diff != "" {
+		if diff := cmp.Diff([]langGroup{{"en", 1}, {"fr", 2}}, languages); diff != "" {
 			t.Errorf("groups differ (-want +got):\n%s", diff)
 		}
 
@@ -474,11 +472,10 @@ func TestJoinsAndSubqueriesAsSourcesAndColumns(t *testing.T) {
 			Name  string
 			Title *string
 		}
-		var got []row
-		err := posts.RightJoin("dbtest_users", "dbtest_users.id", "=", "dbtest_posts.user_id").
+		got, err := posts.RightJoin("dbtest_users", "dbtest_users.id", "=", "dbtest_posts.user_id").
 			Select("dbtest_users.name", "dbtest_posts.title").
 			OrderBy("dbtest_users.id").OrderBy("dbtest_posts.id").
-			Get(ctx, &got)
+			Get[row](ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -498,10 +495,9 @@ func TestJoinsAndSubqueriesAsSourcesAndColumns(t *testing.T) {
 			t.Errorf("JoinOn read %v (%v), want the posts with more than 50 votes", popular, err)
 		}
 
-		var everyone []row
-		err = users.LeftJoinOn("dbtest_posts as p", func(q *db.Query) *db.Query {
+		everyone, err := users.LeftJoinOn("dbtest_posts as p", func(q *db.Query) *db.Query {
 			return q.WhereColumn("p.user_id", "=", "dbtest_users.id").Where("p.title", "=", "Hello")
-		}).Select("name", "p.title").OrderBy("dbtest_users.id").Get(ctx, &everyone)
+		}).Select("name", "p.title").OrderBy("dbtest_users.id").Get[row](ctx)
 		if err != nil || len(everyone) != 2 || *everyone[0].Title != "Hello" || everyone[1].Title != nil {
 			t.Errorf("LeftJoinOn read %+v (%v), want Taylor with Hello and Abigail with none", everyone, err)
 		}
@@ -511,19 +507,19 @@ func TestJoinsAndSubqueriesAsSourcesAndColumns(t *testing.T) {
 		}
 
 		most := posts.Select("user_id").SelectRaw("max(votes) as most").GroupBy("user_id")
-		var best []struct {
+		type bestRow struct {
 			Name string
 			Most int64
 		}
-		err = users.JoinSub(most, "most", "most.user_id", "=", "dbtest_users.id").Select("name", "most.most").Get(ctx, &best)
+		best, err := users.JoinSub(most, "most", "most.user_id", "=", "dbtest_users.id").Select("name", "most.most").Get[bestRow](ctx)
 		if err != nil || len(best) != 1 || best[0].Name != "Taylor" || best[0].Most != 500 {
 			t.Errorf("JoinSub read %+v (%v), want Taylor with 500", best, err)
 		}
-		var all []struct {
+		type allRow struct {
 			Name string
 			Most *int64
 		}
-		err = users.LeftJoinSub(most, "most", "most.user_id", "=", "dbtest_users.id").Select("name", "most.most").OrderBy("name").Get(ctx, &all)
+		all, err := users.LeftJoinSub(most, "most", "most.user_id", "=", "dbtest_users.id").Select("name", "most.most").OrderBy("name").Get[allRow](ctx)
 		if err != nil || len(all) != 2 || all[0].Most != nil || *all[1].Most != 500 {
 			t.Errorf("LeftJoinSub read %+v (%v), want Abigail without a most and Taylor with 500", all, err)
 		}
@@ -538,11 +534,11 @@ func TestJoinsAndSubqueriesAsSourcesAndColumns(t *testing.T) {
 		}
 
 		counted := posts.SelectRaw("count(*)").WhereColumn("dbtest_posts.user_id", "=", "dbtest_users.id")
-		var counts []struct {
+		type countRow struct {
 			Name       string
 			PostsCount int64
 		}
-		if err := users.Select("name").SelectSub(counted, "posts_count").OrderBy("id").Get(ctx, &counts); err != nil || len(counts) != 2 || counts[0].PostsCount != 3 || counts[1].PostsCount != 0 {
+		if counts, err := users.Select("name").SelectSub(counted, "posts_count").OrderBy("id").Get[countRow](ctx); err != nil || len(counts) != 2 || counts[0].PostsCount != 3 || counts[1].PostsCount != 0 {
 			t.Errorf("SelectSub read %+v (%v), want 3 for Taylor and 0 for Abigail", counts, err)
 		}
 	})
@@ -796,11 +792,12 @@ func TestUpdateOrInsertUpdatesTheMatchOrInsertsOne(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		var got []struct{ Name, Email string }
-		if err := users.Select("name", "email").OrderBy("id").Get(ctx, &got); err != nil {
+		type userSummary struct{ Name, Email string }
+		got, err := users.Select("name", "email").OrderBy("id").Get[userSummary](ctx)
+		if err != nil {
 			t.Fatal(err)
 		}
-		want := []struct{ Name, Email string }{{"Otwell", "taylor@laravel.com"}, {"Jess", "jess@laravel.com"}, {"Joe", "joe@laravel.com"}}
+		want := []userSummary{{"Otwell", "taylor@laravel.com"}, {"Jess", "jess@laravel.com"}, {"Joe", "joe@laravel.com"}}
 		if diff := cmp.Diff(want, got); diff != "" {
 			t.Errorf("users differ (-want +got):\n%s", diff)
 		}
@@ -817,8 +814,8 @@ func TestReturningWritesScanTheRowsTheyWrote(t *testing.T) {
 		users := db.Table("dbtest_users").On(conn)
 
 		if conn.Dialect() == db.MySQL {
-			var user struct{ ID int64 }
-			err := users.InsertReturning(ctx, &user, db.Values{"name": "Jess", "email": "jess@laravel.com"})
+			type idRow struct{ ID int64 }
+			_, err := users.InsertReturning[idRow](ctx, db.Values{"name": "Jess", "email": "jess@laravel.com"})
 			if err == nil || !strings.Contains(err.Error(), "MySQL") {
 				t.Errorf("InsertReturning on MySQL returned %v, want an error that names MySQL", err)
 			}
@@ -830,33 +827,29 @@ func TestReturningWritesScanTheRowsTheyWrote(t *testing.T) {
 			Name  string
 			Email string
 		}
-		var jess user
-		if err := users.InsertReturning(ctx, &jess, db.Values{"name": "Jess", "email": "jess@laravel.com"}); err != nil {
+		jess, err := users.InsertReturning[user](ctx, db.Values{"name": "Jess", "email": "jess@laravel.com"})
+		if err != nil {
 			t.Fatal(err)
 		}
 		if jess.ID == 0 || jess.Name != "Jess" {
 			t.Errorf("InsertReturning scanned %+v, want Jess with an id", jess)
 		}
 
-		var ids []int64
-		err := users.Select("id").InsertReturning(ctx, &ids, db.Values{"name": "A", "email": "a@laravel.com"}, db.Values{"name": "B", "email": "b@laravel.com"})
+		ids, err := users.Select("id").InsertReturning[[]int64](ctx, db.Values{"name": "A", "email": "a@laravel.com"}, db.Values{"name": "B", "email": "b@laravel.com"})
 		if err != nil || len(ids) != 2 || ids[0] <= jess.ID {
 			t.Errorf("InsertReturning into a slice scanned %v (%v), want two new ids", ids, err)
 		}
 
 		if !mariadb {
-			var renamed []user
-			if err := users.WhereIn("id", ids).UpdateReturning(ctx, &renamed, db.Values{"name": "Renamed"}); err != nil || len(renamed) != 2 || renamed[0].Name != "Renamed" {
+			if renamed, err := users.WhereIn("id", ids).UpdateReturning[[]user](ctx, db.Values{"name": "Renamed"}); err != nil || len(renamed) != 2 || renamed[0].Name != "Renamed" {
 				t.Errorf("UpdateReturning scanned %+v (%v), want two renamed users", renamed, err)
 			}
-			var nobody user
-			if err := users.Where("id", "=", -1).UpdateReturning(ctx, &nobody, db.Values{"name": "Nobody"}); !errors.Is(err, sql.ErrNoRows) {
+			if _, err := users.Where("id", "=", -1).UpdateReturning[user](ctx, db.Values{"name": "Nobody"}); !errors.Is(err, sql.ErrNoRows) {
 				t.Errorf("UpdateReturning with no match returned %v, want a not found error", err)
 			}
 		}
 
-		var deleted user
-		if err := users.Where("id", "=", jess.ID).DeleteReturning(ctx, &deleted); err != nil || deleted != jess {
+		if deleted, err := users.Where("id", "=", jess.ID).DeleteReturning[user](ctx); err != nil || deleted != jess {
 			t.Errorf("DeleteReturning scanned %+v (%v), want %+v", deleted, err, jess)
 		}
 		if n, err := users.Where("id", "=", jess.ID).Count(ctx); err != nil || n != 0 {
@@ -1111,17 +1104,15 @@ func TestUpsertSetComputesValuesFromTheIncomingAndCurrentRow(t *testing.T) {
 		count("/about", 5)
 		count("/", 4)
 
-		var got []struct {
+		type viewRow struct {
 			Path  string
 			Views int64
 		}
-		if err := views.Select("path", "views").OrderBy("path").Get(ctx, &got); err != nil {
+		got, err := views.Select("path", "views").OrderBy("path").Get[viewRow](ctx)
+		if err != nil {
 			t.Fatal(err)
 		}
-		want := []struct {
-			Path  string
-			Views int64
-		}{{"/", 7}, {"/about", 5}}
+		want := []viewRow{{"/", 7}, {"/about", 5}}
 		if diff := cmp.Diff(want, got); diff != "" {
 			t.Errorf("views differ (-want +got):\n%s", diff)
 		}
@@ -1166,12 +1157,13 @@ func TestIncrementTakesIntegersFloatsAndDecimals(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		var got struct {
+		type accountRow struct {
 			Balance numeric.Decimal
 			Score   float64
 			Logins  int64
 		}
-		if err := accounts.Select("balance", "score", "logins").First(ctx, &got); err != nil {
+		got, err := accounts.Select("balance", "score", "logins").First[accountRow](ctx)
+		if err != nil {
 			t.Fatal(err)
 		}
 		if !got.Balance.Equal(numeric.MustParse("5.30")) || got.Score != 1.75 || got.Logins != 3 {

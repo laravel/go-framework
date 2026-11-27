@@ -56,8 +56,8 @@ func (NewUser) Rules() validation.Rules {
 }
 
 func Store(r *web.Request) *web.Response {
-	var user NewUser
-	if err := r.Validate(&user); err != nil {
+	user, err := r.Validate[NewUser]()
+	if err != nil {
 		return web.Fail(err)
 	}
 
@@ -238,16 +238,21 @@ if !r.IsPrefetch() {
 <a name="cookies"></a>
 ## Cookies
 
-To read a cookie the browser sent, such as the color theme a user picked, use `r.Cookie`. Like the standard request's method, it returns `http.ErrNoCookie` when the browser didn't send the cookie:
+To read a cookie's value, such as the color theme a user picked, use `r.CookieValue`. It returns `""` when the browser didn't send the cookie, so you may pair it with `cmp.Or` for a default:
 
 ```go
-theme := "light"
+theme := cmp.Or(r.CookieValue("theme"), "light")
+```
+
+To inspect the `*http.Cookie` itself or tell an empty cookie from a missing one, use `r.Cookie`, which returns `http.ErrNoCookie` when the browser didn't send the cookie:
+
+```go
 if c, err := r.Cookie("theme"); err == nil {
-	theme = c.Value
+	// ...
 }
 ```
 
-On routes in the `web` middleware group, Laravel encrypts your cookies, so `c.Value` holds the decrypted value. If the browser changed the cookie's value, `r.Cookie` returns `http.ErrNoCookie` as if the browser hadn't sent it. To learn more about setting and deleting cookies, check out the cookies guide's section on [sending cookies](cookies.md#sending-cookies).
+On routes in the `web` middleware group, Laravel encrypts your cookies, so `r.CookieValue` and `c.Value` hold the decrypted value. If the browser changed the cookie's value, `r.CookieValue` returns `""` and `r.Cookie` returns `http.ErrNoCookie` as if the browser hadn't sent it. To learn more about setting and deleting cookies, check out the cookies guide's section on [sending cookies](cookies.md#sending-cookies).
 
 <a name="input"></a>
 ## Input
@@ -355,8 +360,8 @@ type newUser struct {
 }
 
 func Store(r *web.Request) *web.Response {
-	var input newUser
-	if err := r.Bind(&input); err != nil {
+	input, err := r.Bind[newUser]()
+	if err != nil {
 		return web.Fail(err)
 	}
 
@@ -366,7 +371,7 @@ func Store(r *web.Request) *web.Response {
 }
 ```
 
-`r.Bind` reads form text as whatever type the field asks for. For example, `age=42` fills an `int`, and a checked checkbox's `on` fills a `bool` with `true`. Nested form fields fill nested structs and slices, so `address[city]` fills the `City` field of an `Address` struct, and `items[0][sku]` fills the `SKU` of the first item in an `Items` slice. If the request doesn't send a field, the struct's field keeps its zero value.
+`r.Bind` reads form text as whatever type the field asks for. For example, `age=42` fills an `int`, and a checked checkbox's `on` fills a `bool` with `true`. Nested form fields fill nested structs and slices, so `address[city]` fills the `City` field of an `Address` struct, and `items[0][sku]` fills the `SKU` of the first item in an `Items` slice. If the request doesn't send a field, the struct's field keeps its zero value. If you need to bind into an already-populated struct, call `r.BindInto(&input)`.
 
 If a value doesn't fit the field's type, such as `age=abc`, `r.Bind` returns an [invalid input](errors.md#invalid-input) error that names every wrong field with a message such as "The age field must be an integer." Pass the error to `web.Fail` as it is, and Laravel responds as it does to failed validation: it redirects a browser back to the form, and gives other clients a `422` response.
 
@@ -375,7 +380,7 @@ To check input against rules, such as a required field or a maximum length, use 
 <a name="the-raw-body"></a>
 ### The raw body and JSON lists
 
-Input is always a map of fields. So a JSON body that's a list or a single value, such as `[{"sku": "A-1", "quantity": 2}]`, gives the request no input. To decode the whole body into any type, call `r.JSON(&dst)`, which returns a `400` error for empty or malformed JSON and leaves `r.Body` readable again:
+Input is always a map of fields. So a JSON body that's a list or a single value, such as `[{"sku": "A-1", "quantity": 2}]`, gives the request no input. To decode the whole body into any type, call `r.JSON[T]()`, which returns a `400` error for empty or malformed JSON and leaves `r.Body` readable again (use `r.JSONInto(&dst)` to decode into an existing value):
 
 ```go
 package orders
@@ -392,8 +397,8 @@ type item struct {
 }
 
 func Import(r *web.Request) *web.Response {
-	var items []item
-	if err := r.JSON(&items); err != nil {
+	items, err := r.JSON[[]item]()
+	if err != nil {
 		return web.Fail(err)
 	}
 

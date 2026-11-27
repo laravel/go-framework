@@ -408,6 +408,46 @@ func (q *Query) OrWhere(column, operator string, value any) *Query {
 	return q.where("or", column, operator, value)
 }
 
+// WhereEq adds an AND equality condition (column = value), as in [Query.Where].
+func (q *Query) WhereEq(column string, value any) *Query { return q.where("and", column, "=", value) }
+
+// WhereNe adds an AND inequality condition (column != value), as in [Query.Where].
+func (q *Query) WhereNe(column string, value any) *Query { return q.where("and", column, "!=", value) }
+
+// WhereGt adds an AND greater-than condition (column > value), as in [Query.Where].
+func (q *Query) WhereGt(column string, value any) *Query { return q.where("and", column, ">", value) }
+
+// WhereGe adds an AND greater-than-or-equal condition (column >= value), as in
+// [Query.Where].
+func (q *Query) WhereGe(column string, value any) *Query { return q.where("and", column, ">=", value) }
+
+// WhereLt adds an AND less-than condition (column < value), as in [Query.Where].
+func (q *Query) WhereLt(column string, value any) *Query { return q.where("and", column, "<", value) }
+
+// WhereLe adds an AND less-than-or-equal condition (column <= value), as in
+// [Query.Where].
+func (q *Query) WhereLe(column string, value any) *Query { return q.where("and", column, "<=", value) }
+
+// OrWhereEq adds an OR equality condition (column = value), as in [Query.OrWhere].
+func (q *Query) OrWhereEq(column string, value any) *Query { return q.where("or", column, "=", value) }
+
+// OrWhereNe adds an OR inequality condition (column != value), as in [Query.OrWhere].
+func (q *Query) OrWhereNe(column string, value any) *Query { return q.where("or", column, "!=", value) }
+
+// OrWhereGt adds an OR greater-than condition (column > value), as in [Query.OrWhere].
+func (q *Query) OrWhereGt(column string, value any) *Query { return q.where("or", column, ">", value) }
+
+// OrWhereGe adds an OR greater-than-or-equal condition (column >= value), as in
+// [Query.OrWhere].
+func (q *Query) OrWhereGe(column string, value any) *Query { return q.where("or", column, ">=", value) }
+
+// OrWhereLt adds an OR less-than condition (column < value), as in [Query.OrWhere].
+func (q *Query) OrWhereLt(column string, value any) *Query { return q.where("or", column, "<", value) }
+
+// OrWhereLe adds an OR less-than-or-equal condition (column <= value), as in
+// [Query.OrWhere].
+func (q *Query) OrWhereLe(column string, value any) *Query { return q.where("or", column, "<=", value) }
+
 func (q *Query) where(boolean, column, operator string, value any) *Query {
 	op, err := checkOperator(operator)
 	if err != nil {
@@ -492,11 +532,11 @@ func (q *Query) WhereGroupOn(group func(conn *DB, q *Query) *Query) *Query {
 	})
 }
 
-// Scoped applies scope to q and parenthesizes any conditions scope adds so an
+// Scope applies scope to q and parenthesizes any conditions scope adds so an
 // [Query.OrWhere] inside scope cannot broaden conditions outside it. If q
-// already contains top-level OR conditions, Scoped parenthesizes them too so
+// already contains top-level OR conditions, Scope parenthesizes them too so
 // the scoped conditions constrain all prior branches.
-func (q *Query) Scoped(scope func(q *Query) *Query) *Query {
+func (q *Query) Scope(scope func(q *Query) *Query) *Query {
 	scoped := scope(q)
 	if scoped.err != nil || len(scoped.wheres) <= len(q.wheres) {
 		return scoped

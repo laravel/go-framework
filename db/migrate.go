@@ -243,8 +243,8 @@ type migrationRecord struct {
 
 // ran returns the migrations the database has run, by name.
 func (m Migrator) ran(ctx context.Context) (map[string]migrationRecord, error) {
-	var records []migrationRecord
-	if err := Table(migrationsTable).On(m.DB).OrderBy("id").Get(ctx, &records); err != nil {
+	records, err := Table(migrationsTable).On(m.DB).OrderBy("id").Get[migrationRecord](ctx)
+	if err != nil {
 		return nil, err
 	}
 

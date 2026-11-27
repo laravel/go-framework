@@ -104,12 +104,13 @@ func TestDatesReadAndWriteDateColumns(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			var invoices []struct {
+			type invoiceRow struct {
 				ID     int64
 				DueOn  date.Date
 				PaidOn *date.Date
 			}
-			if err := db.Table("datetest_invoices").Where("due_on", "=", due).Get(ctx, &invoices); err != nil {
+			invoices, err := db.Table("datetest_invoices").Where("due_on", "=", due).Get[invoiceRow](ctx)
+			if err != nil {
 				t.Fatal(err)
 			}
 			if len(invoices) != 1 || invoices[0].DueOn != due || invoices[0].PaidOn != nil {

@@ -447,11 +447,12 @@ func TestSchemaDumpPrunesTheMigrationsAndMigrateLoadsTheDump(t *testing.T) {
 		if err != nil || stderr != want {
 			t.Fatalf("migrate:fresh printed %q with error %v, want %q", stderr, err, want)
 		}
-		var ran []struct {
+		type ranMigration struct {
 			Migration string
 			Batch     int
 		}
-		if err := db.Table("migrations").OrderBy("id").Get(app.Context(t.Context()), &ran); err != nil || len(ran) != 2 || ran[0].Batch != 1 || ran[1].Migration != "2026_11_10_130000_create_posts_table" || ran[1].Batch != 2 {
+		ran, err := db.Table("migrations").OrderBy("id").Get[ranMigration](app.Context(t.Context()))
+		if err != nil || len(ran) != 2 || ran[0].Batch != 1 || ran[1].Migration != "2026_11_10_130000_create_posts_table" || ran[1].Batch != 2 {
 			t.Errorf("the migrations table holds %+v (%v)", ran, err)
 		}
 		if err := db.Table("users").Insert(app.Context(t.Context()), db.Values{"id": 1}); err != nil {
@@ -497,8 +498,8 @@ func TestMigrateLoadsTheEmbeddedOrGivenDump(t *testing.T) {
 	}
 	tables := func(app *App) string {
 		t.Helper()
-		var names []string
-		if err := db.From(app.Context(t.Context())).Select(t.Context(), &names, "select name from sqlite_master where type = 'table' and name not like 'sqlite_%' order by name"); err != nil {
+		names, err := db.From(app.Context(t.Context())).Select[string](t.Context(), "select name from sqlite_master where type = 'table' and name not like 'sqlite_%' order by name")
+		if err != nil {
 			t.Fatal(err)
 		}
 

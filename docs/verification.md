@@ -48,7 +48,6 @@ Email verification needs three routes behind `Authenticate`, in your `routes/web
 import (
 	"go.laravel.com/auth"
 	"go.laravel.com/middleware"
-	"go.laravel.com/rate"
 	"go.laravel.com/routing"
 
 	"app/handlers/verification"
@@ -58,10 +57,10 @@ route.Middleware(auth.Authenticate{}).Group(func(route *routing.Router) {
 	route.Get("/email/verify", verification.Notice).Name("verification.notice")
 
 	route.Post("/email/verification-notification", verification.Resend).
-		Middleware(middleware.Throttle{Limit: rate.PerMinute(6), Bucket: "verification-resend"})
+		Middleware(middleware.ThrottlePerMinute(6).WithBucket("verification-resend"))
 
 	route.Get("/email/verify/{id}/{hash}", verification.Verify).Name("verification.verify").
-		Middleware(middleware.Throttle{Limit: rate.PerMinute(6), Bucket: "verification-verify"})
+		Middleware(middleware.ThrottlePerMinute(6).WithBucket("verification-verify"))
 })
 ```
 
@@ -101,8 +100,8 @@ func (SignUp) Rules() validation.Rules {
 }
 
 func Store(r *web.Request) *web.Response {
-	var form SignUp
-	if err := r.Validate(&form); err != nil {
+	form, err := r.Validate[SignUp]()
+	if err != nil {
 		return web.Fail(err)
 	}
 
@@ -280,8 +279,8 @@ func (UpdateEmail) Rules(r *web.Request) (validation.Rules, error) {
 }
 
 func UpdateEmailAddress(r *web.Request) *web.Response {
-	var form UpdateEmail
-	if err := r.Validate(&form); err != nil {
+	form, err := r.Validate[UpdateEmail]()
+	if err != nil {
 		return web.Fail(err)
 	}
 

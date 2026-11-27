@@ -62,7 +62,7 @@ The `database` driver stores sessions in a `sessions` table. New applications in
 laravel make:migration create_sessions_table
 ```
 
-Then give the table the columns the `database` driver reads and writes:
+Then call `session.CreateTable(ctx)` in the migration to create the `sessions` table with the columns the `database` driver expects:
 
 ```go
 // database/migrations/2026_01_01_000000_create_sessions_table.go
@@ -71,22 +71,15 @@ package migrations
 import (
 	"context"
 
-	"go.laravel.com/schema"
+	"go.laravel.com/session"
 )
 
 func createSessionsTable(ctx context.Context) error {
-	return schema.Create(ctx, "sessions", func(table *schema.Blueprint) {
-		table.String("id").Primary()
-		table.BigInteger("user_id").Nullable().Index()
-		table.String("ip_address").Length(45).Nullable()
-		table.Text("user_agent").Nullable()
-		table.LongText("payload")
-		table.Timestamp("last_activity").Index()
-	})
+	return session.CreateTable(ctx)
 }
 ```
 
-If your users use UUIDs as primary keys, define `user_id` with `table.UUID("user_id")` instead. Each row records the signed-in user's ID, IP address, and user agent from the session's most recent request, which makes it possible to display a list of active devices to your users.
+If your users use UUIDs as primary keys, create the table with `schema.Create` and define `user_id` with `table.UUID("user_id")` instead. Each row records the signed-in user's ID, IP address, and user agent from the session's most recent request, which makes it possible to display a list of active devices to your users.
 
 By default, the `database` driver uses your default [database connection](database.md#configuration) and a table named `sessions`. To use a [different connection](database.md#using-more-than-one-database) or table name, set `SESSION_CONNECTION` or `SESSION_TABLE`.
 
@@ -175,10 +168,10 @@ if r.Session().Exists("settings") {
 }
 ```
 
-To retrieve an item and remove it from the session in one step, use `Pull`. To retrieve a copy of every item in the session as a map, use `All`:
+To retrieve a typed item and remove it from the session in one step, use `Pull`. Like `Value`, it converts the stored value into the type you name in brackets and returns `false` if the key is missing or doesn't fit. To retrieve a copy of every item in the session as a map, use `All`:
 
 ```go
-coupon, _ := r.Session().Pull("coupon").(string)
+coupon, ok := r.Session().Pull[string]("coupon")
 
 data := r.Session().All()
 ```

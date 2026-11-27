@@ -82,6 +82,49 @@ func (l *AtomicLock) Block(ctx context.Context, wait time.Duration) error {
 	}
 }
 
+// Run attempts to acquire the lock, executes fn if acquired, and releases the
+// lock when fn returns or panics. It returns (false, nil) if another owner
+// already holds the lock, (true, err) after running fn, or (false, err) if
+// acquiring the lock fails:
+//
+//	ran, err := cache.Lock(ctx, "rebuild-index", time.Minute).Run(ctx, func() error {
+//		return rebuildIndex(ctx)
+//	})
+func (l *AtomicLock) Run(ctx context.Context, fn func() error) (ran bool, err error) {
+	acquired, err := l.Acquire(ctx)
+	if err != nil || !acquired {
+		return false, err
+	}
+	defer func() {
+		_, releaseErr := l.Release(ctx)
+		if err == nil {
+			err = releaseErr
+		}
+	}()
+
+	return true, fn()
+}
+
+// BlockRun waits up to wait to acquire the lock like [AtomicLock.Block], runs
+// fn while holding it, and releases the lock when fn returns or panics:
+//
+//	err := cache.Lock(ctx, "billing-sync", time.Minute).BlockRun(ctx, 5*time.Second, func() error {
+//		return syncBilling(ctx)
+//	})
+func (l *AtomicLock) BlockRun(ctx context.Context, wait time.Duration, fn func() error) (err error) {
+	if err := l.Block(ctx, wait); err != nil {
+		return err
+	}
+	defer func() {
+		_, releaseErr := l.Release(ctx)
+		if err == nil {
+			err = releaseErr
+		}
+	}()
+
+	return fn()
+}
+
 // Refresh extends the lock's expiration to its original TTL from now while
 // this owner holds it, returning false if another owner holds the lock. If the
 // lock expired and nobody else claimed it, Refresh reacquires it and returns

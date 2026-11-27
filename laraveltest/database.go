@@ -491,10 +491,10 @@ func hold(ctx context.Context, copyURL string, drivers []db.Driver) (*db.DB, err
 	switch holder.Dialect() {
 	case db.Postgres:
 		// Advisory locks belong to the database they're taken in.
-		err = holder.SelectOne(ctx, &claimed, fmt.Sprintf("select pg_try_advisory_lock(%d)", copyLock))
+		claimed, err = holder.SelectOne[bool](ctx, fmt.Sprintf("select pg_try_advisory_lock(%d)", copyLock))
 	default:
 		// Named locks are server-wide, so the name includes the database.
-		err = holder.SelectOne(ctx, &claimed, "select get_lock(left(concat('laraveltest:', database()), 64), 0) = 1")
+		claimed, err = holder.SelectOne[bool](ctx, "select get_lock(left(concat('laraveltest:', database()), 64), 0) = 1")
 	}
 	if err != nil || !claimed {
 		_ = holder.Close()
@@ -551,8 +551,8 @@ func lastBuild(ctx context.Context, conn *db.DB) (build, error) {
 	if err != nil || !has {
 		return build{}, err
 	}
-	var builds []build
-	if err := conn.Select(ctx, &builds, "select package, binary_sha256, seeders from "+buildTable); err != nil || len(builds) != 1 {
+	builds, err := conn.Select[build](ctx, "select package, binary_sha256, seeders from "+buildTable)
+	if err != nil || len(builds) != 1 {
 		return build{}, err
 	}
 

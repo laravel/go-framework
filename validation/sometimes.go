@@ -30,6 +30,13 @@ func (s Sometimes[T]) Get() (T, bool) {
 	return s.Value, s.Present
 }
 
+// OptionalValue returns s.Value and whether the request included the field.
+// Database and model writes read this method to unwrap present values and skip
+// omitted fields when a Sometimes value is passed in db.Values.
+func (s Sometimes[T]) OptionalValue() (any, bool) {
+	return s.Value, s.Present
+}
+
 // IsZero reports whether the request omitted the field.
 func (s Sometimes[T]) IsZero() bool {
 	return !s.Present

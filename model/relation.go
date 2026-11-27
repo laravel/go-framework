@@ -518,7 +518,7 @@ func applyScope(q *db.Query, t reflect.Type, s *schema, name, field string) *db.
 		panic(fmt.Sprintf("model: %s's tag has the option scope=%s, so %s has the method func (%[3]s) %[2]s(q *model.Builder[%[3]s]) *model.Builder[%[3]s]", field, name, t.Name()))
 	}
 
-	return q.Scoped(func(q *db.Query) *db.Query {
+	return q.Scope(func(q *db.Query) *db.Query {
 		b.start(q)
 		return method.Call([]reflect.Value{reflect.ValueOf(b)})[0].Interface().(scopeBuilder).built()
 	})

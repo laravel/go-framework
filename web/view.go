@@ -71,11 +71,14 @@ func (res *Response) Fragment(names ...string) *Response {
 	return res
 }
 
-// WithErrors attaches validation errors directly to a [View] response instead
-// of reading them from session flash data, useful when re-rendering a form
+// WithErrors attaches validation errors from invalid to res.
+//
+// On a view response, template error helpers (error and errors) read directly
+// from invalid instead of session flash data, useful when re-rendering a form
 // fragment in place rather than redirecting:
 //
-//	if err := r.Validate(&form); err != nil {
+//	form, err := r.Validate[StorePost]()
+//	if err != nil {
 //		invalid, ok := errors.AsType[*web.InputError](err)
 //		if !ok {
 //			return web.Fail(err)
@@ -84,14 +87,29 @@ func (res *Response) Fragment(names ...string) *Response {
 //			WithStatus(http.StatusUnprocessableEntity)
 //	}
 //
-// Template error helpers read from invalid's bag. WithErrors has no effect on
-// non-view responses.
+// On any other response (such as a redirect to a custom destination),
+// WithErrors flashes the errors to the session for the next request, matching
+// [Response.With] and [Response.WithInput]:
+//
+//	return web.Redirect("/cart").WithErrors(invalid).WithInput(r.All())
 func (res *Response) WithErrors(invalid *InputError) *Response {
+	if invalid == nil {
+		return res
+	}
 	if res.view != nil {
 		res.view.errors = invalid
+		return res
 	}
 
-	return res
+	return res.Then(func(r *Request, _ *Response) error {
+		if !r.HasSession() {
+			r.state.kernel.logger().WarnContext(r.Context(), "validation errors flashed with a response were dropped, since the route has no session; flash data needs the StartSession middleware")
+			return nil
+		}
+		r.Session().FlashErrors(cmp.Or(invalid.Bag, r.errorBag()), invalid.Fields)
+
+		return nil
+	})
 }
 
 // viewRender is what a view response renders.

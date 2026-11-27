@@ -84,7 +84,7 @@ import (
 
 func Index(r *web.Request) *web.Response {
 	posts, err := model.Query[models.Post]().
-		Where("votes", ">", 100).
+		WhereGt("votes", 100).
 		WhereNotNull("published_at").
 		Latest("published_at").
 		Get(r)
@@ -239,7 +239,7 @@ type Customer struct {
 }
 ```
 
-You compare and write the field with its constants, such as `Where("plan", "=", models.Pro)` and `db.Values{"plan": models.Pro}`. To store a value that carries data of its own, such as a plan with a seat count, use a [JSON column](#json-columns) instead.
+You compare and write the field with its constants, such as `WhereEq("plan", models.Pro)` and `db.Values{"plan": models.Pro}`. To store a value that carries data of its own, such as a plan with a seat count, use a [JSON column](#json-columns) instead.
 
 <a name="json-columns"></a>
 ### JSON columns
@@ -271,7 +271,7 @@ A query's `Update` writes the key on every matching row, and `Where` filters by 
 ```go
 _, err := model.Query[models.User]().Update(r, db.Values{"preferences->notifications": false})
 
-dark, err := model.Query[models.User]().Where("preferences->theme", "=", "dark").Get(r)
+dark, err := model.Query[models.User]().WhereEq("preferences->theme", "dark").Get(r)
 ```
 
 To learn more about filtering by JSON, such as `WhereJSONContains` and `WhereJSONLength`, check out the query builder's section on [JSON columns](queries.md#json-columns).
@@ -305,8 +305,8 @@ err := model.Create(r, &order)
 
 err = model.Update(r, &order, db.Values{"refund": models.Money{Amount: 500, Currency: "USD"}})
 
-paid, err := model.Query[models.Order]().Where("total", "=", order.Total).Get(r)
-large, err := model.Query[models.Order]().Where("total_amount", ">", 1000).Get(r)
+paid, err := model.Query[models.Order]().WhereEq("total", order.Total).Get(r)
+large, err := model.Query[models.Order]().WhereGt("total_amount", 1000).Get(r)
 ```
 
 A model returned as JSON holds the value as an object, such as `"total": {"amount": 1500, "currency": "USD"}`. The `db:",embed"` tag works in [`db.Table`](queries.md) queries too, which scan rows into the same structs.
@@ -365,11 +365,11 @@ To retrieve the first model that matches a query, call `First`. Like `Find`, `Fi
 
 ```go
 post, err := model.Query[models.Post]().
-	Where("votes", ">", 100).
+	WhereGt("votes", 100).
 	Latest("published_at").
 	First(r)
 
-post, err = model.Query[models.Post]().Where("slug", "=", slug).Sole(r)
+post, err = model.Query[models.Post]().WhereEq("slug", slug).Sole(r)
 ```
 
 When you already hold some models and need their IDs, such as to find the posts of a page of users, pass the models to `model.Keys`, which returns the IDs in order:
@@ -388,7 +388,7 @@ To retrieve one column's values without reading whole models, call `Pluck`, whic
 ```go
 titles, err := model.Query[models.Post]().OrderBy("title").Pluck[string](r, "title")
 
-title, err := model.Query[models.Post]().Where("id", "=", 1).Value[string](r, "title")
+title, err := model.Query[models.Post]().WhereEq("id", 1).Value[string](r, "title")
 ```
 
 > [!NOTE]
@@ -397,12 +397,12 @@ title, err := model.Query[models.Post]().Where("id", "=", 1).Value[string](r, "t
 <a name="filtering-models"></a>
 ### Filtering models
 
-`Where` takes a column, an operator, and a value, and keeps the models where the comparison is true. Each clause you add narrows the results further:
+Use the operator helpers (`WhereEq`, `WhereNe`, `WhereLt`, `WhereLe`, `WhereGt`, `WhereGe`) or `Where` with an explicit operator to keep the models matching a comparison. Each clause you add narrows the results further:
 
 ```go
 posts, err := model.Query[models.Post]().
-	Where("user_id", "=", user.ID).
-	Where("votes", ">=", 10).
+	WhereEq("user_id", user.ID).
+	WhereGe("votes", 10).
 	WhereNotNull("published_at").
 	Get(r)
 ```
@@ -411,6 +411,7 @@ A model query has the query builder's other conditions too. Here are the ones yo
 
 | Method | Keeps the models whose column |
 | --- | --- |
+| `WhereEq`, `WhereNe`, `WhereLt`, `WhereLe`, `WhereGt`, `WhereGe` | Compares with `value` using `=`, `<>`, `<`, `<=`, `>`, or `>=` |
 | `Where(column, operator, value)` | Compares true with `value`, using `=`, `<>`, `<`, `<=`, `>`, `>=`, `like`, or `not like` |
 | `WhereIn(column, values)`, `WhereNotIn` | Is, or isn't, in a slice or a [subquery](#comparing-with-subqueries). An empty slice matches no models |
 | `WhereBetween(column, low, high)` | Is between the two values |
@@ -420,13 +421,13 @@ A model query has the query builder's other conditions too. Here are the ones yo
 | `WherePast(column)`, `WhereFuture` | Is before, or after, the current time |
 | `WhereToday(column)`, `WhereBeforeToday`, `WhereAfterToday` | Has a date that's today, before today, or after today, in UTC |
 
-`OrWhere` joins a condition to the ones before it with `or`. To put conditions in parentheses, pass a function to `WhereGroup`. For example, this query keeps the published posts that are popular or that the current user wrote:
+`OrWhere` (and `OrWhereEq`, `OrWhereNe`, `OrWhereLt`, `OrWhereLe`, `OrWhereGt`, `OrWhereGe`) joins a condition to the ones before it with `or`. To put conditions in parentheses, pass a function to `WhereGroup`. For example, this query keeps the published posts that are popular or that the current user wrote:
 
 ```go
 posts, err := model.Query[models.Post]().
 	WhereNotNull("published_at").
 	WhereGroup(func(q *model.Builder[models.Post]) *model.Builder[models.Post] {
-		return q.Where("votes", ">", 100).OrWhere("user_id", "=", user.ID)
+		return q.WhereGt("votes", 100).OrWhereEq("user_id", user.ID)
 	}).
 	Get(r)
 ```
@@ -798,8 +799,8 @@ func (StorePost) Rules() validation.Rules {
 }
 
 func Store(r *web.Request) *web.Response {
-	var form StorePost
-	if err := r.Validate(&form); err != nil {
+	form, err := r.Validate[StorePost]()
+	if err != nil {
 		return web.Fail(err)
 	}
 
@@ -865,8 +866,8 @@ import (
 )
 
 func Store(r *web.Request) *web.Response {
-	var form StoreTag
-	if err := r.Validate(&form); err != nil {
+	form, err := r.Validate[StoreTag]()
+	if err != nil {
 		return web.Fail(err)
 	}
 
@@ -993,8 +994,8 @@ func Update(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	var form UpdatePost
-	if err := r.Validate(&form); err != nil {
+	form, err := r.Validate[UpdatePost]()
+	if err != nil {
 		return web.Fail(err)
 	}
 
@@ -1015,7 +1016,7 @@ To update many rows in a single query, check out [Updating many rows](#updating-
 
 An HTML form sends every field, so an update from a form may write each of its fields. A JSON `PATCH` request, or an Inertia form that sends only the fields the user changed, leaves out the fields the user didn't touch. Writing a pointer field for each of those would clear the columns the request left out.
 
-To tell a field the request left out from one it sent as `null`, declare the field as a [`validation.Sometimes`](validation.md#fields-a-request-may-leave-out). Its `Get` method reports whether the request sent the field, so the handler adds only those fields to `db.Values`. For example, assuming `users` has a nullable `bio` column:
+To tell a field the request left out from one it sent as `null`, declare the field as a [`validation.Sometimes`](validation.md#fields-a-request-may-leave-out) and pass it straight into `db.Values`. Laravel unwraps each present field and omits any field the request left out. For example, assuming `users` has a nullable `bio` column:
 
 ```go
 package profile
@@ -1043,21 +1044,16 @@ func (EditProfile) Rules() validation.Rules {
 }
 
 func Update(r *web.Request) *web.Response {
-	var form EditProfile
-	if err := r.Validate(&form); err != nil {
+	form, err := r.Validate[EditProfile]()
+	if err != nil {
 		return web.Fail(err)
 	}
 
-	values := db.Values{}
-	if name, ok := form.Name.Get(); ok {
-		values["name"] = name
-	}
-	if bio, ok := form.Bio.Get(); ok {
-		values["bio"] = bio
-	}
-
 	user := r.User[models.User]()
-	if err := model.Update(r, user, values); err != nil {
+	if err := model.Update(r, user, db.Values{
+		"name": form.Name,
+		"bio":  form.Bio,
+	}); err != nil {
 		return web.Fail(err)
 	}
 
@@ -1065,7 +1061,7 @@ func Update(r *web.Request) *web.Response {
 }
 ```
 
-With this form, sending `{"name": "Taylor"}` updates `name` without touching `bio`, whereas sending `{"bio": null}` clears `bio` without touching `name`. When the request sends neither field, `values` is empty and `model.Update` runs no query.
+With this form, sending `{"name": "Taylor"}` updates `name` without touching `bio`, whereas sending `{"bio": null}` clears `bio` without touching `name`. When the request sends neither field, `model.Update` runs no query. Passing `Sometimes` values directly in `db.Values` works across every update method, including `model.Query[T]().Update`, `model.UpdateJoinRow`, `model.AttachWith`, and `model.SyncWith`.
 
 Validation skips any `Sometimes` field the request leaves out, so `rule.Required` on `name` means the value can't be empty when the request sends it. To learn more, check out the validation guide's section on [fields a request may leave out](validation.md#fields-a-request-may-leave-out).
 
@@ -1117,7 +1113,7 @@ func PublishDrafts(r *web.Request) *web.Response {
 	user := r.User[models.User]()
 
 	_, err := model.Query[models.Post]().
-		Where("user_id", "=", user.ID).
+		WhereEq("user_id", user.ID).
 		WhereNull("published_at").
 		Update(r, db.Values{"published_at": date.Now(r)})
 	if err != nil {

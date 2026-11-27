@@ -106,6 +106,70 @@ func (b *Builder[T]) OrWhere(column, operator string, value any) *Builder[T] {
 	return b.with(b.query.OrWhere(b.schema.column(column), operator, value))
 }
 
+// WhereEq adds an AND equality condition (column = value), as in [Builder.Where].
+func (b *Builder[T]) WhereEq(column string, value any) *Builder[T] {
+	return b.Where(column, "=", value)
+}
+
+// WhereNe adds an AND inequality condition (column != value), as in [Builder.Where].
+func (b *Builder[T]) WhereNe(column string, value any) *Builder[T] {
+	return b.Where(column, "!=", value)
+}
+
+// WhereGt adds an AND greater-than condition (column > value), as in [Builder.Where].
+func (b *Builder[T]) WhereGt(column string, value any) *Builder[T] {
+	return b.Where(column, ">", value)
+}
+
+// WhereGe adds an AND greater-than-or-equal condition (column >= value), as in
+// [Builder.Where].
+func (b *Builder[T]) WhereGe(column string, value any) *Builder[T] {
+	return b.Where(column, ">=", value)
+}
+
+// WhereLt adds an AND less-than condition (column < value), as in [Builder.Where].
+func (b *Builder[T]) WhereLt(column string, value any) *Builder[T] {
+	return b.Where(column, "<", value)
+}
+
+// WhereLe adds an AND less-than-or-equal condition (column <= value), as in
+// [Builder.Where].
+func (b *Builder[T]) WhereLe(column string, value any) *Builder[T] {
+	return b.Where(column, "<=", value)
+}
+
+// OrWhereEq adds an OR equality condition (column = value), as in [Builder.OrWhere].
+func (b *Builder[T]) OrWhereEq(column string, value any) *Builder[T] {
+	return b.OrWhere(column, "=", value)
+}
+
+// OrWhereNe adds an OR inequality condition (column != value), as in [Builder.OrWhere].
+func (b *Builder[T]) OrWhereNe(column string, value any) *Builder[T] {
+	return b.OrWhere(column, "!=", value)
+}
+
+// OrWhereGt adds an OR greater-than condition (column > value), as in [Builder.OrWhere].
+func (b *Builder[T]) OrWhereGt(column string, value any) *Builder[T] {
+	return b.OrWhere(column, ">", value)
+}
+
+// OrWhereGe adds an OR greater-than-or-equal condition (column >= value), as in
+// [Builder.OrWhere].
+func (b *Builder[T]) OrWhereGe(column string, value any) *Builder[T] {
+	return b.OrWhere(column, ">=", value)
+}
+
+// OrWhereLt adds an OR less-than condition (column < value), as in [Builder.OrWhere].
+func (b *Builder[T]) OrWhereLt(column string, value any) *Builder[T] {
+	return b.OrWhere(column, "<", value)
+}
+
+// OrWhereLe adds an OR less-than-or-equal condition (column <= value), as in
+// [Builder.OrWhere].
+func (b *Builder[T]) OrWhereLe(column string, value any) *Builder[T] {
+	return b.OrWhere(column, "<=", value)
+}
+
 // WhereGroup wraps the conditions built by group in parentheses and joins them
 // with AND.
 func (b *Builder[T]) WhereGroup(group func(*Builder[T]) *Builder[T]) *Builder[T] {
@@ -434,7 +498,7 @@ func (b *Builder[T]) When(condition bool, fn func(*Builder[T]) *Builder[T]) *Bui
 //	posts, err := model.Query[Post]().Scope(Popular).Get(ctx)
 func (b *Builder[T]) Scope(scope func(*Builder[T]) *Builder[T]) *Builder[T] {
 	var scoped *Builder[T]
-	q := b.query.Scoped(func(q *db.Query) *db.Query {
+	q := b.query.Scope(func(q *db.Query) *db.Query {
 		scoped = scope(b.with(q))
 		return scoped.query
 	})
@@ -489,13 +553,13 @@ func (b *Builder[T]) Get(ctx context.Context) ([]T, error) {
 // get reads q's rows as models, without loading relationships. The rows of
 // an element type scan with their join rows.
 func (b *Builder[T]) get(ctx context.Context, q *db.Query) ([]T, error) {
-	models := []T{}
 	if b.schema.join == nil {
-		return models, q.Get(ctx, &models)
+		return q.Get[T](ctx)
 	}
 
+	models := []T{}
 	rows := reflect.New(reflect.SliceOf(b.schema.rowType(reflect.TypeFor[T]()))).Elem()
-	if err := q.Get(ctx, rows.Addr().Interface()); err != nil {
+	if err := q.GetInto(ctx, rows.Addr().Interface()); err != nil {
 		return models, err
 	}
 	for i := range rows.Len() {
@@ -699,6 +763,10 @@ func oneByOne[T any](pages iter.Seq2[[]T, error]) iter.Seq2[T, error] {
 // updated_at, Update sets updated_at automatically.
 func (b *Builder[T]) Update(ctx context.Context, values db.Values) (int64, error) {
 	ctx = b.context(ctx)
+	values = resolveValues(values)
+	if len(values) == 0 {
+		return 0, nil
+	}
 	values, err := b.schema.encrypting(b.schema.touched(ctx, values))
 	if err != nil {
 		return 0, err

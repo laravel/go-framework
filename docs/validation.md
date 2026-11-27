@@ -100,7 +100,7 @@ If a rule's key names no field of the struct, such as a misspelled `"tilte"`, `V
 <a name="handling-the-request"></a>
 ### Handling the request
 
-Now call `r.Validate` with a pointer to the struct in your `Store` handler. `Validate` fills the struct from the request and checks the input against the rules. If the input fails, `Validate` returns an error that you pass to `web.Fail` as it is:
+Now call `r.Validate` with the struct's type in your `Store` handler. `Validate` fills the struct from the request and checks the input against the rules. If the input fails, `Validate` returns an error that you pass to `web.Fail` as it is:
 
 ```go
 package posts
@@ -113,8 +113,8 @@ import (
 )
 
 func Store(r *web.Request) *web.Response {
-	var form StorePost
-	if err := r.Validate(&form); err != nil {
+	form, err := r.Validate[StorePost]()
+	if err != nil {
 		return web.Fail(err)
 	}
 
@@ -163,9 +163,13 @@ Declare those fields as `validation.Sometimes[T]`. When the request leaves a fie
 package profile
 
 import (
+	"go.laravel.com/db"
+	"go.laravel.com/model"
 	"go.laravel.com/validation"
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
+
+	"app/models"
 )
 
 type EditProfile struct {
@@ -181,20 +185,18 @@ func (EditProfile) Rules() validation.Rules {
 }
 
 func Update(r *web.Request) *web.Response {
-	var form EditProfile
-	if err := r.Validate(&form); err != nil {
+	form, err := r.Validate[EditProfile]()
+	if err != nil {
 		return web.Fail(err)
 	}
 
-	changes := map[string]any{}
-	if name, ok := form.Name.Get(); ok {
-		changes["name"] = name
+	user := r.User[models.User]()
+	if err := model.Update(r, user, db.Values{
+		"name": form.Name,
+		"bio":  form.Bio,
+	}); err != nil {
+		return web.Fail(err)
 	}
-	if bio, ok := form.Bio.Get(); ok {
-		changes["bio"] = bio
-	}
-
-	// Save the changes...
 
 	return web.Back()
 }
@@ -207,7 +209,7 @@ func Update(r *web.Request) *web.Response {
 | Sends `bio` as `null` or blank | Not present | Present, `nil` |
 | Sends `name` as `null` or blank | Fails: "The name field is required." | Not present |
 
-So `rule.Required` on a `Sometimes` field means "not empty, if sent". In the handler, `Get` returns the sent value and whether the request sent the field, so you only save the fields the user changed. When a `Sometimes` field holds a struct, a missing field also skips the rules of the fields inside the struct, so `"address.city": {rule.Required}` applies only when the request sends an `address`.
+So `rule.Required` on a `Sometimes` field means "not empty, if sent". You may pass `Sometimes` fields directly into [`db.Values`](models.md#updating-a-model): Laravel writes the fields the request sent and leaves out the ones it didn't. When you need to inspect a field yourself, `Get` returns its value and whether the request sent it. When a `Sometimes` field holds a struct, a missing field also skips the rules of the fields inside the struct, so `"address.city": {rule.Required}` applies only when the request sends an `address`.
 
 <a name="bail"></a>
 ### Stopping on a field's first failure
@@ -297,8 +299,8 @@ Old input never includes passwords or uploaded files, so the user enters those a
 When a page has two forms with the same field, such as a login form and a registration form that both have an `email` field, give each form's errors a bag of their own to keep them apart. Validate with `r.ValidateIn` and the bag's name:
 
 ```go
-var form Login
-if err := r.ValidateIn("login", &form); err != nil {
+form, err := r.ValidateIn[Login]("login")
+if err != nil {
 	return web.Fail(err)
 }
 ```
@@ -354,8 +356,8 @@ func (UpdateTeam) Rules(r *web.Request) (validation.Rules, error) {
 }
 
 func Update(r *web.Request) *web.Response {
-	var form UpdateTeam
-	if err := r.Validate(&form); err != nil {
+	form, err := r.Validate[UpdateTeam]()
+	if err != nil {
 		return web.Fail(err)
 	}
 
@@ -487,30 +489,27 @@ import (
 )
 
 func Apply(r *web.Request) *web.Response {
-	var form ApplyCoupon
-	err := r.Validate(&form)
+	form, err := r.Validate[ApplyCoupon]()
 
 	if invalid, ok := errors.AsType[*web.InputError](err); ok {
-		r.Session().FlashErrors(invalid.Bag, invalid.Fields)
-
-		return web.Redirect("/cart").WithInput(r.All())
+		return web.Redirect("/cart").WithErrors(invalid).WithInput(r.All())
 	}
 	if err != nil {
 		return web.Fail(err)
 	}
 
-	// Apply the coupon...
+	// Apply the coupon using form...
 
 	return web.Redirect("/cart")
 }
 ```
 
-An `InputError`'s `Fields` holds the field errors, and its `Bag` names the form's [bag](#pages-with-several-forms). Any other error means validation couldn't finish, such as a database outage during a [`Unique` rule](#database-records). Pass that error to `web.Fail`, so that Laravel reports it.
+An `InputError`'s `Fields` holds the field errors, and its `Bag` names the form's [bag](#pages-with-several-forms). Chaining `WithErrors` onto a redirect flashes those errors to the session for the next request. Any other error means validation couldn't finish, such as a database outage during a [`Unique` rule](#database-records). Pass that error to `web.Fail`, so that Laravel reports it.
 
 <a name="adding-rules-in-the-handler"></a>
 ### Adding rules in the handler
 
-Sometimes a rule needs a value that only the handler has, such as the team the handler loaded. Give the form an unexported field for the value, and set the field before you call `Validate`. Binding the input leaves unexported fields alone, so `Rules` reads the value you set. For example, this form ignores the team's own row when it checks that the name is unique:
+Sometimes a rule needs a value that only the handler has, such as the team the handler loaded. Give the form an unexported field for the value, set the field on a struct value, and pass its pointer to `r.ValidateInto`. Binding the input leaves unexported fields alone, so `Rules` reads the value you set. For example, this form ignores the team's own row when it checks that the name is unique:
 
 ```go
 package teams
@@ -542,7 +541,7 @@ func Rename(r *web.Request) *web.Response {
 	}
 
 	form := RenameTeam{team: team}
-	if err := r.Validate(&form); err != nil {
+	if err := r.ValidateInto(&form); err != nil {
 		return web.Fail(err)
 	}
 
@@ -552,7 +551,7 @@ func Rename(r *web.Request) *web.Response {
 }
 ```
 
-`Validate` still runs the form's `Authorize` method first. If validation fails, Laravel redirects a browser back to the form with the errors and the user's input, and gives an API client a `422` JSON response that lists the errors.
+`ValidateInto` still runs the form's `Authorize` method first. If validation fails, Laravel redirects a browser back to the form with the errors and the user's input, and gives an API client a `422` JSON response that lists the errors. (`ValidateInInto` and `ValidateLenientInto` offer the same pointer form for named bags and lenient filters.)
 
 <a name="adding-errors-after-validation"></a>
 ### Adding errors after validation
@@ -589,15 +588,15 @@ func (StoreBooking) Rules() validation.Rules {
 }
 
 func Store(r *web.Request) *web.Response {
-	var form StoreBooking
-	if err := r.Validate(&form); err != nil {
+	form, err := r.Validate[StoreBooking]()
+	if err != nil {
 		return web.Fail(err)
 	}
 
 	taken, err := model.Query[models.Booking]().
-		Where("room_id", "=", form.RoomID).
-		Where("starts_on", "<", form.EndsOn).
-		Where("ends_on", ">", form.StartsOn).
+		WhereEq("room_id", form.RoomID).
+		WhereLt("starts_on", form.EndsOn).
+		WhereGt("ends_on", form.StartsOn).
 		Exists(r)
 	if err != nil {
 		return web.Fail(err)
@@ -615,14 +614,14 @@ func Store(r *web.Request) *web.Response {
 
 To add an error to a nested field, name the field by its path, with dots between its levels, such as `items.0.quantity`.
 
-If you'd like to collect errors as you go, declare a `validation.Errors` and call `Add` with a field's path and a message for each problem you find. A field may get several messages. When you fail with the errors, Laravel redirects the user back to the form with every error you added, or gives an API client a `422` JSON response that lists them.
+If you'd like to collect errors as you go, declare a `validation.Errors` and call `Add` with a field's path and a message for each problem you find. A field may get several messages. Pass the collected errors to `web.InvalidErrors`, and Laravel redirects the user back to the form with every error you added, or gives an API client a `422` JSON response that lists them.
 
 For example, this handler checks each item of an order against the stock of its product:
 
 ```go
 func Store(r *web.Request) *web.Response {
-	var form StoreOrder
-	if err := r.Validate(&form); err != nil {
+	form, err := r.Validate[StoreOrder]()
+	if err != nil {
 		return web.Fail(err)
 	}
 
@@ -642,7 +641,7 @@ func Store(r *web.Request) *web.Response {
 	}
 
 	if len(invalid) > 0 {
-		return web.Fail(&web.InputError{Fields: invalid})
+		return web.InvalidErrors(invalid)
 	}
 
 	// Store the order...
@@ -685,8 +684,8 @@ func (IssueFilters) Rules() validation.Rules {
 }
 
 func Index(r *web.Request) *web.Response {
-	var filters IssueFilters
-	if err := r.ValidateLenient(&filters); err != nil {
+	filters, err := r.ValidateLenient[IssueFilters]()
+	if err != nil {
 		return web.Fail(err)
 	}
 
@@ -926,8 +925,8 @@ func (UpdateProfile) Rules() validation.Rules {
 }
 
 func Update(r *web.Request) *web.Response {
-	var form UpdateProfile
-	if err := r.Validate(&form); err != nil {
+	form, err := r.Validate[UpdateProfile]()
+	if err != nil {
 		return web.Fail(err)
 	}
 
@@ -1112,7 +1111,7 @@ For conditions that `Where` can't express, `WhereGroup` takes a function that ad
 user := r.User[models.User]()
 
 categories := rule.Exists("categories", "id").WhereGroup(func(q *db.Query) *db.Query {
-	return q.Where("visibility", "=", "public").OrWhere("owner_id", "=", user.ID)
+	return q.WhereEq("visibility", "public").OrWhereEq("owner_id", user.ID)
 })
 ```
 
@@ -1144,12 +1143,12 @@ func (StoreInvitation) Rules(r *web.Request) (validation.Rules, error) {
 
 // POST /teams/{team}/invitations
 func Store(r *web.Request) *web.Response {
-	var form StoreInvitation
-	if err := r.Validate(&form); err != nil {
+	form, err := r.Validate[StoreInvitation]()
+	if err != nil {
 		return web.Fail(err)
 	}
 
-	// Send the invitation...
+	// Send the invitation to form.Email...
 
 	return web.Back()
 }
@@ -1221,8 +1220,8 @@ func (UpdateProfile) Rules() validation.Rules {
 }
 
 func Update(r *web.Request) *web.Response {
-	var form UpdateProfile
-	if err := r.Validate(&form); err != nil {
+	form, err := r.Validate[UpdateProfile]()
+	if err != nil {
 		return web.Fail(err)
 	}
 
@@ -1588,8 +1587,8 @@ type ValidCoupon struct{}
 
 func (ValidCoupon) Validate(ctx context.Context, field validation.Field) error {
 	exists, err := db.Table("coupons").
-		Where("code", "=", field.String()).
-		Where("expires_at", ">", date.Now(ctx)).
+		WhereEq("code", field.String()).
+		WhereGt("expires_at", date.Now(ctx)).
 		Exists(ctx)
 	if err != nil {
 		return err

@@ -41,8 +41,7 @@ func (updateProfile) Messages() validation.Messages {
 
 func TestValidateUsesTheFormsRulesLabelsAndMessages(t *testing.T) {
 	c := client(t, func(r *web.Request) *web.Response {
-		var form updateProfile
-		if err := r.Validate(&form); err != nil {
+		if _, err := r.Validate[updateProfile](); err != nil {
 			return web.Fail(err)
 		}
 
@@ -80,7 +79,7 @@ func (form storeMonitor) Rules(r *web.Request) (validation.Rules, error) {
 func TestRulesFromTheRequestSeeTheBoundInputAndTheHandlersFields(t *testing.T) {
 	c := client(t, func(r *web.Request) *web.Response {
 		form := storeMonitor{limit: 20}
-		if err := r.Validate(&form); err != nil {
+		if err := r.ValidateInto(&form); err != nil {
 			return web.Fail(err)
 		}
 
@@ -114,8 +113,7 @@ func (storeOrder) Messages() validation.Messages {
 
 func TestValueOfTheWrongTypeFailsAsARuleWithTheFormsMessages(t *testing.T) {
 	c := client(t, func(r *web.Request) *web.Response {
-		var form storeOrder
-		if err := r.Validate(&form); err != nil {
+		if _, err := r.Validate[storeOrder](); err != nil {
 			return web.Fail(err)
 		}
 
@@ -148,8 +146,7 @@ func (signUp) Rules() validation.Rules {
 
 func TestTheJSONErrorsFollowTheFormsFields(t *testing.T) {
 	c := client(t, func(r *web.Request) *web.Response {
-		var form signUp
-		if err := r.Validate(&form); err != nil {
+		if _, err := r.Validate[signUp](); err != nil {
 			return web.Fail(err)
 		}
 
@@ -185,8 +182,8 @@ func (bigOrder) Rules() validation.Rules {
 
 func TestValidateKeepsAJSONIntegerPast2To53Exact(t *testing.T) {
 	c := client(t, func(r *web.Request) *web.Response {
-		var order bigOrder
-		if err := r.Validate(&order); err != nil {
+		order, err := r.Validate[bigOrder]()
+		if err != nil {
 			return web.Fail(err)
 		}
 
@@ -211,8 +208,8 @@ func (tagPost) Rules() validation.Rules {
 
 func TestAnEmbeddedFieldThatIsntAStructIsNamedByItsType(t *testing.T) {
 	c := client(t, func(r *web.Request) *web.Response {
-		var form tagPost
-		if err := r.Validate(&form); err != nil {
+		form, err := r.Validate[tagPost]()
+		if err != nil {
 			return web.Fail(err)
 		}
 
@@ -247,8 +244,8 @@ func (editProfile) Rules() validation.Rules {
 
 func TestSometimesSkipsTheRulesOfAFieldTheRequestLeavesOut(t *testing.T) {
 	c := client(t, func(r *web.Request) *web.Response {
-		var form editProfile
-		if err := r.Validate(&form); err != nil {
+		form, err := r.Validate[editProfile]()
+		if err != nil {
 			return web.Fail(err)
 		}
 
@@ -292,8 +289,8 @@ func (issueFilters) Rules() validation.Rules {
 
 func TestValidateLenientDropsTheFieldsThatFail(t *testing.T) {
 	c := client(t, func(r *web.Request) *web.Response {
-		var filters issueFilters
-		if err := r.ValidateLenient(&filters); err != nil {
+		filters, err := r.ValidateLenient[issueFilters]()
+		if err != nil {
 			return web.Fail(err)
 		}
 
@@ -335,8 +332,8 @@ func (newTicket) Rules() validation.Rules {
 
 func TestFilesWithIndexedKeysBindInIndexOrder(t *testing.T) {
 	c := client(t, func(r *web.Request) *web.Response {
-		var form newTicket
-		if err := r.Validate(&form); err != nil {
+		form, err := r.Validate[newTicket]()
+		if err != nil {
 			return web.Fail(err)
 		}
 		var names []string
@@ -387,8 +384,8 @@ func TestBindKeepsFileOnlyItemsInMixedSlices(t *testing.T) {
 	}
 
 	c := client(t, func(r *web.Request) *web.Response {
-		var form payload
-		if err := r.Bind(&form); err != nil {
+		form, err := r.Bind[payload]()
+		if err != nil {
 			return web.Fail(err)
 		}
 		var parts []string
@@ -432,7 +429,7 @@ func TestValidateUsesFormFieldAsErrorBag(t *testing.T) {
 		var form struct {
 			Name string `json:"name"`
 		}
-		err := r.Bind(&form)
+		err := r.BindInto(&form)
 		if err != nil {
 			if invalid, ok := errors.AsType[*web.InputError](err); ok {
 				bag = invalid.Bag
@@ -469,8 +466,7 @@ func TestBindRejectsNonTextValuesForTextUnmarshalers(t *testing.T) {
 	}
 
 	c := client(t, func(r *web.Request) *web.Response {
-		var form payload
-		if err := r.Bind(&form); err != nil {
+		if _, err := r.Bind[payload](); err != nil {
 			return web.Fail(err)
 		}
 
@@ -508,8 +504,8 @@ func (appointment) Rules() validation.Rules {
 
 func TestTimeFieldsUseTheSameFormatAsTheDateTimeRule(t *testing.T) {
 	c := client(t, func(r *web.Request) *web.Response {
-		var form appointment
-		if err := r.Validate(&form); err != nil {
+		form, err := r.Validate[appointment]()
+		if err != nil {
 			return web.Fail(err)
 		}
 

@@ -28,7 +28,7 @@ Laravel tracks rate limit attempts in your application's default [cache store](c
 <a name="throttling-routes"></a>
 ## Throttling routes
 
-To limit how often clients can call a route, attach the `middleware.Throttle` middleware in your route file. For example, this route allows each client to post up to 60 messages per minute:
+To limit how often clients can call a route, attach a throttle middleware from the `middleware` package in your route file. For example, this route allows each client to post up to 60 messages per minute:
 
 ```go
 package routes
@@ -36,7 +36,6 @@ package routes
 import (
 	"go.laravel.com/config"
 	"go.laravel.com/middleware"
-	"go.laravel.com/rate"
 	"go.laravel.com/routing"
 
 	"app/handlers/messages"
@@ -44,11 +43,11 @@ import (
 
 func API(route *routing.Router, cfg *config.Config) {
 	route.Post("/messages", messages.Store).
-		Middleware(middleware.Throttle{Limit: rate.PerMinute(60)})
+		Middleware(middleware.ThrottlePerMinute(60))
 }
 ```
 
-A `rate.Limit` defines how many attempts are allowed within a span of time. Alongside `rate.PerMinute`, you may use `rate.PerSecond`, `rate.PerHour`, `rate.PerDay`, or `rate.Per` with a span of your own, such as `rate.Per(100, 5*time.Minute)`.
+Alongside `middleware.ThrottlePerMinute`, you may use `middleware.ThrottlePerSecond`, `middleware.ThrottlePerHour`, `middleware.ThrottlePerDay`, or `middleware.ThrottlePer` with a span of your own, such as `middleware.ThrottlePer(100, 5*time.Minute)`. Each returns a `middleware.Throttle` value you may refine with chaining methods.
 
 Limits don't reset all at once at the end of a window. Instead, Laravel uses a [token bucket](https://en.wikipedia.org/wiki/Token_bucket) algorithm: a client may use its whole allowance in a burst, and then gets attempts back steadily over time. With a limit of 60 requests per minute, a client that sends 60 requests in a few seconds may make its next request about one second later, and one more each second after that.
 
@@ -56,15 +55,15 @@ Because `Throttle` is ordinary [middleware](middleware.md), you may also attach 
 
 ```go
 Middleware: func(m *laravel.Middleware, cfg *config.Config) {
-	m.API.Append(middleware.Throttle{Limit: rate.PerMinute(60)})
+	m.API.Append(middleware.ThrottlePerMinute(60))
 },
 ```
 
-Routes with the same limit share each client's count. For example, a client that sends 60 requests to `/messages` above has also used up its requests on every other route throttled at `rate.PerMinute(60)`. To give a route a count of its own, give its throttle a bucket name:
+Routes with the same limit share each client's count. For example, a client that sends 60 requests to `/messages` above has also used up its requests on every other route throttled at 60 per minute. To give a route a count of its own, chain `WithBucket` with a bucket name:
 
 ```go
 route.Post("/uploads", uploads.Store).
-	Middleware(middleware.Throttle{Limit: rate.PerMinute(60), Bucket: "uploads"})
+	Middleware(middleware.ThrottlePerMinute(60).WithBucket("uploads"))
 ```
 
 If a route sits inside several groups that each have a throttle, every throttle counts the request. To keep a group's throttle off one route, such as a health check that your monitoring service polls, call [`Without`](middleware.md#excluding-middleware) on the route:
@@ -83,18 +82,18 @@ Laravel finds the logged-in user from the session, or from a [request guard](aut
 ```go
 import "go.laravel.com/auth"
 
-route.Middleware(auth.Via(apitokens.User), middleware.Throttle{Limit: rate.PerMinute(60)}).
+route.Middleware(auth.Via(apitokens.User), middleware.ThrottlePerMinute(60)).
 	Get("/me", users.Me)
 ```
 
 <a name="several-limits"></a>
 ### Several limits
 
-Sometimes a single window isn't enough. For example, an export route might allow bursts of 10 exports per minute while capping total use at 100 per day. List the extra limits in the throttle's `And` field. A request reaches the handler only when it's within every limit:
+Sometimes a single window isn't enough. For example, an export route might allow bursts of 10 exports per minute while capping total use at 100 per day. Chain `WithLimits` with the extra `rate.Limit` values. A request reaches the handler only when it's within every limit:
 
 ```go
 route.Prefix("/exports").
-	Middleware(middleware.Throttle{Limit: rate.PerMinute(10), And: []rate.Limit{rate.PerDay(100)}}).
+	Middleware(middleware.ThrottlePerMinute(10).WithLimits(rate.PerDay(100))).
 	Group(func(route *routing.Router) {
 		// ...
 	})
@@ -103,11 +102,11 @@ route.Prefix("/exports").
 <a name="one-limit-for-every-client"></a>
 ### One limit for every client
 
-Some limits protect your whole application rather than each user, such as a cap on total sign-ups per minute across all of your traffic. Set `Global` to share one count across every client, and give the throttle a bucket name, so its count doesn't collide with other global throttles:
+Some limits protect your whole application rather than each user, such as a cap on total sign-ups per minute across all of your traffic. Chain `Globally` to share one count across every client, and give the throttle a bucket name with `WithBucket` so its count doesn't collide with other global throttles:
 
 ```go
 route.Post("/signups", signups.Store).
-	Middleware(middleware.Throttle{Limit: rate.PerMinute(1000), Bucket: "signups", Global: true})
+	Middleware(middleware.ThrottlePerMinute(1000).WithBucket("signups").Globally())
 ```
 
 <a name="choosing-a-limit-for-each-request"></a>
@@ -115,7 +114,7 @@ route.Post("/signups", signups.Store).
 
 When the right limit depends on the caller, such as higher API quotas on paid plans, write a [middleware](middleware.md#defining-middleware) that builds a `Throttle` for each request and calls its `Handle` method.
 
-For example, suppose each `models.User` belongs to a `models.Team` whose plan sets `APIRequestsPerMinute`. This middleware sets `By` to share one count across every member of a logged-in user's team, and gives guests a lower limit, counted by IP address:
+For example, suppose each `models.User` belongs to a `models.Team` whose plan sets `APIRequestsPerMinute`. This middleware chains `WithKey` to share one count across every member of a logged-in user's team, and gives guests a lower limit, counted by IP address:
 
 ```go
 package teams
@@ -126,7 +125,6 @@ import (
 	"go.laravel.com/auth"
 	"go.laravel.com/middleware"
 	"go.laravel.com/model"
-	"go.laravel.com/rate"
 	"go.laravel.com/web"
 
 	"app/models"
@@ -137,7 +135,7 @@ type ThrottleAPI struct{}
 
 func (ThrottleAPI) Handle(r *web.Request, next web.Next) *web.Response {
 	if !auth.Check(r) {
-		return middleware.Throttle{Limit: rate.PerMinute(10)}.Handle(r, next)
+		return middleware.ThrottlePerMinute(10).Handle(r, next)
 	}
 
 	user := r.User[models.User]()
@@ -147,16 +145,13 @@ func (ThrottleAPI) Handle(r *web.Request, next web.Next) *web.Response {
 		return web.Fail(err)
 	}
 
-	throttle := middleware.Throttle{
-		Limit: rate.PerMinute(team.APIRequestsPerMinute),
-		By:    fmt.Sprintf("team:%d", team.ID),
-	}
-
-	return throttle.Handle(r, next)
+	return middleware.ThrottlePerMinute(team.APIRequestsPerMinute).
+		WithKey(fmt.Sprintf("team:%d", team.ID)).
+		Handle(r, next)
 }
 ```
 
-Whereas `Bucket` names the feature or group of routes being counted, `By` chooses whose requests the count tracks, in place of the logged-in user or IP address, and `Global` shares one count across all clients. You may combine `Bucket` and `By` to keep separate counts for each feature with the same key. A bucket also carries a team's usage over when their plan's limit changes, because a throttle with a bucket names its count without its limits.
+Whereas `WithBucket` names the feature or group of routes being counted, `WithKey` chooses whose requests the count tracks, in place of the logged-in user or IP address, and `Globally` shares one count across all clients. You may combine `WithBucket` and `WithKey` to keep separate counts for each feature with the same key. A bucket also carries a team's usage over when their plan's limit changes, because a throttle with a bucket names its count without its limits.
 
 Then attach `teams.ThrottleAPI` to your routes or route groups in `routes/web.go`:
 
@@ -292,8 +287,8 @@ func (Login) Rules() validation.Rules {
 }
 
 func Store(r *web.Request) *web.Response {
-	var form Login
-	if err := r.Validate(&form); err != nil {
+	form, err := r.Validate[Login]()
+	if err != nil {
 		return web.Fail(err)
 	}
 

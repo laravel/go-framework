@@ -416,14 +416,20 @@ func (d *DB) Exec(ctx context.Context, query string, args ...any) (sql.Result, e
 	return d.ExecContext(ctx, d.rebind(query), args...)
 }
 
-// Select runs a query with ? placeholders and scans every row into dst, which
-// must be a pointer to a slice of structs or scalar values:
+// Select runs a query with ? placeholders and returns every row scanned as T:
 //
-//	var titles []string
-//	err := conn.Select(ctx, &titles, "select title from posts where user_id = ?", id)
-//
-// Select panics if dst is not a pointer to a slice.
-func (d *DB) Select(ctx context.Context, dst any, query string, args ...any) error {
+//	titles, err := conn.Select[string](ctx, "select title from posts where user_id = ?", id)
+func (d *DB) Select[T any](ctx context.Context, query string, args ...any) ([]T, error) {
+	rows := []T{}
+	err := d.SelectInto(ctx, &rows, query, args...)
+
+	return rows, err
+}
+
+// SelectInto runs a query with ? placeholders and scans every row into dst,
+// which must be a pointer to a slice of structs or scalar values. SelectInto
+// panics if dst is not a pointer to a slice.
+func (d *DB) SelectInto(ctx context.Context, dst any, query string, args ...any) error {
 	query, args, err := expand(query, args)
 	if err != nil {
 		return err
@@ -436,10 +442,22 @@ func (d *DB) Select(ctx context.Context, dst any, query string, args ...any) err
 	return scanAll(rows, dst, source{})
 }
 
-// SelectOne runs a query with ? placeholders and scans the first row into dst,
-// which must be a pointer to a struct or scalar value. If no row matches,
-// SelectOne returns a [*NotFoundError], which maps to HTTP 404.
-func (d *DB) SelectOne(ctx context.Context, dst any, query string, args ...any) error {
+// SelectOne runs a query with ? placeholders and returns the first row scanned
+// as T. If no row matches, SelectOne returns a [*NotFoundError], which maps to
+// HTTP 404:
+//
+//	count, err := conn.SelectOne[int](ctx, "select count(*) from posts where active = ?", true)
+func (d *DB) SelectOne[T any](ctx context.Context, query string, args ...any) (T, error) {
+	var value T
+	err := d.SelectOneInto(ctx, &value, query, args...)
+
+	return value, err
+}
+
+// SelectOneInto runs a query with ? placeholders and scans the first row into
+// dst, which must be a pointer to a struct or scalar value. If no row matches,
+// SelectOneInto returns a [*NotFoundError], which maps to HTTP 404.
+func (d *DB) SelectOneInto(ctx context.Context, dst any, query string, args ...any) error {
 	query, args, err := expand(query, args)
 	if err != nil {
 		return err

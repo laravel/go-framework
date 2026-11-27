@@ -207,8 +207,8 @@ func (Login) Rules() validation.Rules {
 }
 
 func Store(r *web.Request) *web.Response {
-	var form Login
-	if err := r.Validate(&form); err != nil {
+	form, err := r.Validate[Login]()
+	if err != nil {
 		return web.Fail(err)
 	}
 
@@ -216,15 +216,15 @@ func Store(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	return auth.RedirectIntended("/dashboard")
+	return auth.RedirectIntendedRoute("dashboard")
 }
 ```
 
 When the email or password is wrong, `Attempt` returns a [validation](validation.md) error. The browser goes back to the form with "These credentials do not match our records." on the `email` field, and a JSON client gets a `422`. If you set `Username` on `auth.Session`, the error goes on that field instead, so give the form field the same name.
 
-If your login page also has a registration form, validate the login form with `r.ValidateIn("login", &form)` instead of `r.Validate`. The credentials error then goes in the `login` error bag with the form's other errors, so a view reads it with `{{error "email" "login"}}`. To learn more, check out the validation guide's section on [pages with several forms](validation.md#pages-with-several-forms).
+If your login page also has a registration form, validate the login form with `r.ValidateIn[Login]("login")` instead of `r.Validate`. The credentials error then goes in the `login` error bag with the form's other errors, so a view reads it with `{{error "email" "login"}}`. To learn more, check out the validation guide's section on [pages with several forms](validation.md#pages-with-several-forms).
 
-On success, `Attempt` gives the session a new ID and stores the user in it. `auth.RedirectIntended` sends the user to the page they tried to visit before [`Authenticate`](#redirecting-guests) sent them to log in, or else to the path you give it.
+On success, `Attempt` gives the session a new ID and stores the user in it. `auth.RedirectIntendedRoute` sends the user to the page they tried to visit before [`Authenticate`](#redirecting-guests) sent them to log in, or else to the named route you give it (`auth.RedirectIntended` falls back to a path string instead).
 
 Laravel hashes passwords with bcrypt. When you raise `BCRYPT_ROUNDS`, `Attempt` hashes the user's password again with the new rounds the next time they log in, as [Hashing](hashing.md#determining-if-a-password-needs-to-be-rehashed) describes.
 
@@ -278,8 +278,8 @@ func (SignUp) Rules() validation.Rules {
 }
 
 func Store(r *web.Request) *web.Response {
-	var form SignUp
-	if err := r.Validate(&form); err != nil {
+	form, err := r.Validate[SignUp]()
+	if err != nil {
 		return web.Fail(err)
 	}
 
@@ -321,8 +321,8 @@ import (
 )
 
 func Store(r *web.Request) *web.Response {
-	var form Login
-	if err := r.Validate(&form); err != nil {
+	form, err := r.Validate[Login]()
+	if err != nil {
 		return web.Fail(err)
 	}
 
@@ -545,8 +545,8 @@ func (LogoutOtherDevices) Rules() validation.Rules {
 }
 
 func LogoutOthers(r *web.Request) *web.Response {
-	var form LogoutOtherDevices
-	if err := r.Validate(&form); err != nil {
+	form, err := r.Validate[LogoutOtherDevices]()
+	if err != nil {
 		return web.Fail(err)
 	}
 
@@ -596,8 +596,8 @@ func (UpdatePassword) Rules() validation.Rules {
 }
 
 func Update(r *web.Request) *web.Response {
-	var form UpdatePassword
-	if err := r.Validate(&form); err != nil {
+	form, err := r.Validate[UpdatePassword]()
+	if err != nil {
 		return web.Fail(err)
 	}
 

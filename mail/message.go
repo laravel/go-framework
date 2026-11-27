@@ -19,6 +19,21 @@ type Address struct {
 	Email string
 }
 
+// Addr returns an [Address] for email with an optional display name. Because
+// [Address] implements [Recipient], Addr works anywhere a recipient or address
+// is accepted:
+//
+//	err := mail.To(mail.Addr("ops@example.com")).Send(r, msg)
+//	err := mail.To(mail.Addr("taylor@laravel.com", "Taylor Otwell")).Send(r, msg)
+func Addr(email string, name ...string) Address {
+	var display string
+	if len(name) > 0 {
+		display = name[0]
+	}
+
+	return Address{Name: display, Email: email}
+}
+
 // MailAddress returns a so [Address] implements [Recipient].
 func (a Address) MailAddress() Address {
 	return a

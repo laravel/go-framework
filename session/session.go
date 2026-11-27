@@ -159,9 +159,11 @@ func (s *Session) Get(key string) any {
 // Value reads the value at key and decodes it into T. It returns the zero
 // value of T and false if key is missing, nil, or cannot be decoded into T.
 func (s *Session) Value[T any](key string) (T, bool) {
-	var zero T
+	return decodeValue[T](s.Get(key))
+}
 
-	value := s.Get(key)
+func decodeValue[T any](value any) (T, bool) {
+	var zero T
 	if value == nil {
 		return zero, false
 	}
@@ -223,15 +225,16 @@ func jsonCopy(value any) any {
 	return decoded
 }
 
-// Pull returns the value at key and removes it from the session.
-func (s *Session) Pull(key string) any {
+// Pull reads the value at key, removes it from the session, and decodes it
+// into T. It returns the zero value of T and false if key is missing, nil, or
+// cannot be decoded into T.
+func (s *Session) Pull[T any](key string) (T, bool) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	value, _ := dot.Get(s.payload.Data, key)
 	dot.Forget(s.payload.Data, key)
+	s.mu.Unlock()
 
-	return value
+	return decodeValue[T](value)
 }
 
 // Forget removes each key in keys from the session.

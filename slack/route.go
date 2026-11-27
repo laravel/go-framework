@@ -113,11 +113,12 @@ func postMessage(ctx context.Context, route Route, message wireMessage) error {
 	if !res.Successful() {
 		return &RejectedError{Status: res.Status, Err: fmt.Errorf("slack: Slack refused the message with HTTP %d", res.Status)}
 	}
-	var reply struct {
+	type postReply struct {
 		OK    bool   `json:"ok"`
 		Error string `json:"error"`
 	}
-	if err := res.JSON(&reply); err != nil {
+	reply, err := res.JSON[postReply]()
+	if err != nil {
 		return fmt.Errorf("slack: Slack's answer doesn't decode: %w", err)
 	}
 	if !reply.OK {

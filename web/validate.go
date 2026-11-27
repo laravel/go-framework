@@ -22,8 +22,8 @@ import (
 //		}
 //	}
 //
-//	var form StorePost
-//	if err := r.Validate(&form); err != nil {
+//	form, err := r.Validate[StorePost]()
+//	if err != nil {
 //		return web.Fail(err)
 //	}
 //
@@ -61,10 +61,24 @@ import (
 // because rules skip null and the item would otherwise hold a zero no rule
 // checked. Declare pointer items, such as []*int64, to accept null items.
 //
-// Validate panics if dst is not a non-nil pointer or if a rule names a field
-// that the struct does not declare.
-func (r *Request) Validate(dst any) error {
-	return r.ValidateIn("", dst)
+// Validate binds and validates request input into a new value of type T.
+// To validate into a struct that already holds unexported fields (such as a
+// loaded model), use [Request.ValidateInto].
+func (r *Request) Validate[T any]() (T, error) {
+	var form T
+	err := r.ValidateInto(&form)
+
+	return form, err
+}
+
+// ValidateInto binds and validates request input into the struct pointed to by
+// dst. Use ValidateInto when the form struct carries pre-populated fields, such
+// as a loaded model used by Authorize or Rules.
+//
+// ValidateInto panics if dst is not a non-nil pointer or if a rule names a
+// field that the struct does not declare.
+func (r *Request) ValidateInto(dst any) error {
+	return r.ValidateInInto("", dst)
 }
 
 // ValidateIn works like [Request.Validate] and stores validation errors under
@@ -72,7 +86,16 @@ func (r *Request) Validate(dst any) error {
 // independently. Input errors the request reports later without a bag of
 // their own, such as a failed auth.Attempt or [Invalid], go in the same
 // bag.
-func (r *Request) ValidateIn(bag string, dst any) error {
+func (r *Request) ValidateIn[T any](bag string) (T, error) {
+	var form T
+	err := r.ValidateInInto(bag, &form)
+
+	return form, err
+}
+
+// ValidateInInto works like [Request.ValidateInto] and stores validation
+// errors under the named error bag.
+func (r *Request) ValidateInInto(bag string, dst any) error {
 	r.state.bag = bag
 	if form, ok := dst.(interface{ Authorize(r *Request) error }); ok {
 		if err := form.Authorize(r); err != nil {
@@ -99,13 +122,13 @@ func (r *Request) ValidateIn(bag string, dst any) error {
 	})
 }
 
-// ValidateLenient binds and validates request input like [Request.Validate],
-// resetting any invalid top-level field to its zero value instead of returning
-// an [*InputError]. Use it for optional input such as list filters from a
-// bookmarked URL:
+// ValidateLenient binds and validates request input into a new value of type T
+// like [Request.Validate], resetting any invalid top-level field to its zero
+// value instead of returning an [*InputError]. Use it for optional input such
+// as list filters from a bookmarked URL:
 //
-//	var filters IssueFilters
-//	if err := r.ValidateLenient(&filters); err != nil {
+//	filters, err := r.ValidateLenient[IssueFilters]()
+//	if err != nil {
 //		return web.Fail(err)
 //	}
 //
@@ -113,8 +136,17 @@ func (r *Request) ValidateIn(bag string, dst any) error {
 // clears a slice, and a failing [validation.Sometimes] field is omitted).
 // ValidateLenient returns only non-validation errors, such as a malformed body
 // or a database error from a validation rule.
-func (r *Request) ValidateLenient(dst any) error {
-	err := r.Validate(dst)
+func (r *Request) ValidateLenient[T any]() (T, error) {
+	var form T
+	err := r.ValidateLenientInto(&form)
+
+	return form, err
+}
+
+// ValidateLenientInto works like [Request.ValidateLenient], binding into the
+// struct pointed to by dst.
+func (r *Request) ValidateLenientInto(dst any) error {
+	err := r.ValidateInto(dst)
 	var invalid *InputError
 	if !errors.As(err, &invalid) {
 		return err
@@ -168,6 +200,18 @@ func structField(target reflect.Value, name string) (reflect.Value, bool) {
 // with an [*InputError].
 func Invalid(field, message string) *Response {
 	return Fail(&InputError{Fields: validation.Errors{{Field: field, Messages: []string{message}}}})
+}
+
+// InvalidErrors returns a failed [*Response] attaching fields as validation
+// errors, matching the response produced by a failed [Request.Validate]:
+//
+//	var invalid validation.Errors
+//	invalid.Add("starts_on", "The arrival date can't be in the past.")
+//	if len(invalid) > 0 {
+//		return web.InvalidErrors(invalid)
+//	}
+func InvalidErrors(fields validation.Errors) *Response {
+	return Fail(&InputError{Fields: fields})
 }
 
 // check binds the input into dst and runs the validator that validator

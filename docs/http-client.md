@@ -73,7 +73,7 @@ A `*httpclient.Response` holds the response's `Status`, `Header`, `Body`, and fi
 | `Failed()` | Whether the status is 4xx or 5xx |
 | `ClientError()`, `ServerError()` | Whether the status is 4xx, or 5xx |
 | `Text()` | The body as a string |
-| `JSON(&dst)` | An error when the body isn't JSON that fits `dst` |
+| `JSON[T]()` | The decoded value, or an error when the body isn't JSON that fits `T` |
 | `EnsureSuccessful()` | A `*StatusError` when the status isn't 2xx |
 
 To read a JSON body, decode it into a struct of your own. Give the struct's fields `json` tags, because Laravel decodes JSON with `encoding/json/v2`, which matches names exactly. When you only need a field or two, you may decode into a `map[string]any` instead:
@@ -84,13 +84,13 @@ type GitHubUser struct {
 	Name  string `json:"name"`
 }
 
-var user GitHubUser
-if err := res.JSON(&user); err != nil {
+user, err := res.JSON[GitHubUser]()
+if err != nil {
 	return web.Fail(err)
 }
 
-var raw map[string]any
-if err := res.JSON(&raw); err != nil {
+raw, err := res.JSON[map[string]any]()
+if err != nil {
 	return web.Fail(err)
 }
 
@@ -152,8 +152,8 @@ type PhotoForm struct {
 }
 
 func Store(r *web.Request) *web.Response {
-	var form PhotoForm
-	if err := r.Validate(&form); err != nil {
+	form, err := r.Validate[PhotoForm]()
+	if err != nil {
 		return web.Fail(err)
 	}
 
@@ -522,8 +522,8 @@ func Show(r *web.Request) *web.Response {
 				return nil
 			}
 
-			var chunk completionChunk
-			if event.JSON(&chunk) != nil || len(chunk.Choices) == 0 {
+			chunk, err := event.JSON[completionChunk]()
+			if err != nil || len(chunk.Choices) == 0 {
 				continue
 			}
 
@@ -778,7 +778,7 @@ An `*httpclienttest.Request` holds the whole request, in both `AssertSent` funct
 | `HasHeader(name, value)` | Whether the header was sent with exactly this value |
 | `Body` | The raw body, as `[]byte` |
 | `Data()` | A JSON object body or a form's fields, as a `map[string]any` |
-| `JSON(&dst)` | Decodes a JSON body into a type of your own |
+| `JSON[T]()` | Decodes a JSON body into a type of your own |
 | `Files` | The files attached to a multipart form |
 | `HasFile(field, name)` | Whether a file was attached under this form field with this file name |
 

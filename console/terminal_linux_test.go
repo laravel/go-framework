@@ -208,7 +208,7 @@ func TestSpinFailsWithItsMessageOnATerminal(t *testing.T) {
 	s := openScreen(t)
 	c := console.New(nil, s.tty, s.tty)
 
-	_, err := console.Spin(c, "Loading users...", func() (int, error) {
+	_, err := c.Spin("Loading users...", func() (int, error) {
 		time.Sleep(200 * time.Millisecond)
 
 		return 0, errors.New("the database is down")
@@ -282,7 +282,7 @@ func TestSelectShowsLabelsAndHintsOnATerminal(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	type plan struct{ seats int }
-	answer, err := console.Select(ctx, c, "Which plan?", []console.Item[plan]{
+	answer, err := c.Select(ctx, "Which plan?", []console.Item[plan]{
 		{Value: plan{1}, Label: "Solo", Hint: "One seat"},
 		{Value: plan{10}, Label: "Team", Hint: "Ten seats"},
 	})

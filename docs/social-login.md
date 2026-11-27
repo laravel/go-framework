@@ -499,14 +499,15 @@ func DiscordUser(ctx context.Context, token social.Token) (*social.Profile, erro
 		return nil, err
 	}
 
-	var user struct {
+	type discordUser struct {
 		ID       string `json:"id"`
 		Username string `json:"username"`
 		Name     string `json:"global_name"`
 		Email    string `json:"email"`
 		Verified bool   `json:"verified"`
 	}
-	if err := res.JSON(&user); err != nil {
+	user, err := res.JSON[discordUser]()
+	if err != nil {
 		return nil, err
 	}
 

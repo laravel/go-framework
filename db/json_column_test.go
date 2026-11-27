@@ -44,8 +44,8 @@ func TestJSONColumnsBindScanAndEncodeTheirValue(t *testing.T) {
 			Steps       db.JSON[[]string]     `json:"steps"`
 			Preferences *db.JSON[Preferences] `json:"preferences"`
 		}
-		var accounts []Account
-		if err := db.Table("jsontest_accounts").On(conn).OrderBy("id").Get(ctx, &accounts); err != nil {
+		accounts, err := db.Table("jsontest_accounts").On(conn).OrderBy("id").Get[Account](ctx)
+		if err != nil {
 			t.Fatal(err)
 		}
 		if len(accounts) != 2 {
@@ -89,8 +89,8 @@ func TestJSONColumnsRejectInvalidJSON(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		var note struct{ Steps db.JSON[[]string] }
-		err := conn.SelectOne(ctx, &note, "select steps from jsontest_notes")
+		type noteRow struct{ Steps db.JSON[[]string] }
+		_, err := conn.SelectOne[noteRow](ctx, "select steps from jsontest_notes")
 		if err == nil {
 			t.Fatal("scanning text that isn't JSON succeeded")
 		}

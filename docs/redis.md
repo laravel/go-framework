@@ -138,8 +138,8 @@ func Update(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	var preferences Preferences
-	if err := r.Bind(&preferences); err != nil {
+	preferences, err := r.Bind[Preferences]()
+	if err != nil {
 		return web.Fail(err)
 	}
 
@@ -217,13 +217,11 @@ info, err := redis.Default(r).Do(r, "CLIENT", "INFO").Text()
 
 When you need to send many commands to Redis at once, use `Pipelined` to batch them into a single round trip instead of waiting for each command individually. Redis executes pipelined commands in order, though commands from other clients may interleave between them.
 
-The pipeline's function receives go-redis's `Pipeliner`, so import `github.com/redis/go-redis/v9` as `goredis`, which keeps the name from clashing with Laravel's `redis` package. For example, this console command's `Run` method resets the view counters of a thousand posts:
+The pipeline's function receives a `redis.Pipeliner`, re-exported from Laravel's `redis` package so you don't need an extra import. For example, this console command's `Run` method resets the view counters of a thousand posts:
 
 ```go
-import goredis "github.com/redis/go-redis/v9"
-
 func (*ResetViews) Run(ctx context.Context, c *console.Console) error {
-	_, err := redis.Default(ctx).Pipelined(ctx, func(pipe goredis.Pipeliner) error {
+	_, err := redis.Default(ctx).Pipelined(ctx, func(pipe redis.Pipeliner) error {
 		for id := 1; id <= 1000; id++ {
 			pipe.Set(ctx, fmt.Sprintf("post:%d:views", id), 0, 0)
 		}
@@ -238,9 +236,9 @@ func (*ResetViews) Run(ctx context.Context, c *console.Console) error {
 When your commands must execute atomically without other clients interleaving between them, use `TxPipelined` instead. It sends all commands in a single `MULTI` / `EXEC` block, and each command holds its reply once `TxPipelined` returns:
 
 ```go
-var userVisits, totalVisits *goredis.IntCmd
+var userVisits, totalVisits *redis.IntCmd
 
-_, err := redis.Default(r).TxPipelined(r, func(tx goredis.Pipeliner) error {
+_, err := redis.Default(r).TxPipelined(r, func(tx redis.Pipeliner) error {
 	userVisits = tx.Incr(r, "user_visits")
 	totalVisits = tx.Incr(r, "total_visits")
 
@@ -258,10 +256,10 @@ Because Redis executes every command in a transaction together after receiving t
 <a name="lua-scripts"></a>
 ### Lua scripts
 
-Lua scripts execute atomically on the Redis server while allowing you to read values and branch on the results. Define the script once with `goredis.NewScript`, then call its `Run` method with the client, the key names (exposed as `KEYS` in Lua), and any additional arguments (exposed as `ARGV`). For example, this script increments one counter and also increments a second counter once the first exceeds five:
+Lua scripts execute atomically on the Redis server while allowing you to read values and branch on the results. Define the script once with `redis.NewScript`, then call its `Run` method with the client, the key names (exposed as `KEYS` in Lua), and any additional arguments (exposed as `ARGV`). For example, this script increments one counter and also increments a second counter once the first exceeds five:
 
 ```go
-var countVisit = goredis.NewScript(`
+var countVisit = redis.NewScript(`
 local counter = redis.call("incr", KEYS[1])
 
 if counter > 5 then

@@ -669,8 +669,8 @@ func TestEmbeddedValuesSpanSeveralColumns(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		var rows []Order
-		if err := db.Table("modeltest_orders").On(conn).OrderBy("id").Get(ctx, &rows); err != nil {
+		rows, err := db.Table("modeltest_orders").On(conn).OrderBy("id").Get[Order](ctx)
+		if err != nil {
 			t.Fatal(err)
 		}
 		if want := []Order{order, {ID: 2, Total: Money{1500, "EUR"}, Refunded: Money{100, "EUR"}}}; !slices.Equal(rows, want) {

@@ -161,36 +161,32 @@ func (tagTeams) Rules() validation.Rules {
 
 func membershipRoutes(route *routing.Router, _ *config.Config) {
 	route.Post("/tagged-teams", func(r *web.Request) *web.Response {
-		var form tagTeams
-		if err := r.Validate(&form); err != nil {
+		form, err := r.Validate[tagTeams]()
+		if err != nil {
 			return web.Fail(err)
 		}
 		return web.JSON(form.TeamIDs)
 	})
 	route.Post("/members", func(r *web.Request) *web.Response {
-		var form joinTeam
-		if err := r.Validate(&form); err != nil {
+		if _, err := r.Validate[joinTeam](); err != nil {
 			return web.Fail(err)
 		}
 		return web.NoContent()
 	})
 	route.Post("/active-members", func(r *web.Request) *web.Response {
-		var form joinActiveTeam
-		if err := r.Validate(&form); err != nil {
+		if _, err := r.Validate[joinActiveTeam](); err != nil {
 			return web.Fail(err)
 		}
 		return web.NoContent()
 	})
 	route.Post("/members-by-name", func(r *web.Request) *web.Response {
-		var form joinTeamByName
-		if err := r.Validate(&form); err != nil {
+		if _, err := r.Validate[joinTeamByName](); err != nil {
 			return web.Fail(err)
 		}
 		return web.NoContent()
 	})
 	route.Put("/users/{user}/email", func(r *web.Request) *web.Response {
-		var form updateEmail
-		if err := r.Validate(&form); err != nil {
+		if _, err := r.Validate[updateEmail](); err != nil {
 			return web.Fail(err)
 		}
 		return web.NoContent()
@@ -275,8 +271,7 @@ func TestTheDatabaseSessionDriverKeepsSessionsInTheTable(t *testing.T) {
 		client.Get("/remember?locale=fr").AssertOK()
 		client.Get("/recall").AssertSee("locale: fr")
 
-		var count int64
-		if err := conn.SelectOne(t.Context(), &count, "select count(*) from apptest_sessions where payload like ?", `%"locale":"fr"%`); err != nil || count != 1 {
+		if count, err := conn.SelectOne[int64](t.Context(), "select count(*) from apptest_sessions where payload like ?", `%"locale":"fr"%`); err != nil || count != 1 {
 			t.Fatalf("the sessions table has %d rows holding the locale (%v), want 1", count, err)
 		}
 
@@ -363,8 +358,8 @@ func TestPreventStaleDatabaseReadsAcrossRequests(t *testing.T) {
 				case "savepoint":
 					err = db.Transaction(r, func(ctx context.Context) error {
 						return db.Transaction(ctx, func(ctx context.Context) error {
-							var title string
-							return db.SelectOne(ctx, &title, "update posts set title = ? returning title", "Committed")
+							_, err := db.SelectOne[string](ctx, "update posts set title = ? returning title", "Committed")
+							return err
 						})
 					})
 				case "rolled-back-savepoint":
@@ -435,13 +430,12 @@ func TestTheSessionLotteryDecidesWhenExpiredSessionsAreRemoved(t *testing.T) {
 		}
 
 		visit(lottery.AlwaysLose)
-		var count int64
-		if err := conn.SelectOne(t.Context(), &count, "select count(*) from apptest_sessions where last_activity = ?", stale); err != nil || count != 1 {
+		if count, err := conn.SelectOne[int64](t.Context(), "select count(*) from apptest_sessions where last_activity = ?", stale); err != nil || count != 1 {
 			t.Fatalf("after a lost draw, %d expired sessions remain (%v), want 1", count, err)
 		}
 
 		visit(lottery.AlwaysWin)
-		if err := conn.SelectOne(t.Context(), &count, "select count(*) from apptest_sessions where last_activity = ?", stale); err != nil || count != 0 {
+		if count, err := conn.SelectOne[int64](t.Context(), "select count(*) from apptest_sessions where last_activity = ?", stale); err != nil || count != 0 {
 			t.Errorf("after a won draw, %d expired sessions remain (%v), want 0", count, err)
 		}
 	})
@@ -465,8 +459,7 @@ func TestTheDatabaseCacheStoreIsSharedByApplications(t *testing.T) {
 		first.Get("/api/visits").AssertSee("1")
 		second.Get("/api/visits").AssertSee("2")
 
-		var value string
-		if err := conn.SelectOne(t.Context(), &value, "select value from apptest_cache where "+conn.Dialect().Quote("key")+" = ?", "laravel_cache_visits"); err != nil || value != "2" {
+		if value, err := conn.SelectOne[string](t.Context(), "select value from apptest_cache where "+conn.Dialect().Quote("key")+" = ?", "laravel_cache_visits"); err != nil || value != "2" {
 			t.Errorf("the cache table holds %q (%v) under the prefixed key, want 2", value, err)
 		}
 	})
@@ -480,8 +473,7 @@ func TestNamedReachesAnotherCacheStoreBesideTheDefault(t *testing.T) {
 		if err := cache.Named(ctx, "database").Put(ctx, "report", "ready", time.Hour); err != nil {
 			t.Fatal(err)
 		}
-		var value string
-		if err := conn.SelectOne(t.Context(), &value, "select value from apptest_cache where "+conn.Dialect().Quote("key")+" = ?", "laravel_cache_report"); err != nil || value != `"ready"` {
+		if value, err := conn.SelectOne[string](t.Context(), "select value from apptest_cache where "+conn.Dialect().Quote("key")+" = ?", "laravel_cache_report"); err != nil || value != `"ready"` {
 			t.Errorf("the cache table holds %q (%v) under the prefixed key, want \"ready\"", value, err)
 		}
 		if has, _ := cache.Has(ctx, "report"); has {

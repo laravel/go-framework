@@ -59,7 +59,7 @@ func FindMorph[I any](ctx context.Context, name string, key any) (I, error) {
 	}
 
 	found := reflect.New(t)
-	err := db.Table(s.table).Select(s.table+".*").Where(s.table+"."+s.key.Column, "=", key).First(ctx, found.Interface())
+	err := db.Table(s.table).Select(s.table+".*").Where(s.table+"."+s.key.Column, "=", key).FirstInto(ctx, found.Interface())
 	if err != nil {
 		return zero, err
 	}
@@ -241,7 +241,7 @@ func (s *schema) loadMorph(ctx context.Context, models []reflect.Value, r *relat
 			q, nested = query(q)
 		}
 		rows := reflect.New(reflect.SliceOf(m.typ)).Elem()
-		if err := q.Get(ctx, rows.Addr().Interface()); err != nil {
+		if err := q.GetInto(ctx, rows.Addr().Interface()); err != nil {
 			return err
 		}
 		values := elems(rows)

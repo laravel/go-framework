@@ -33,7 +33,7 @@ type constraint func(q *db.Query) (*db.Query, loading)
 func constrain[R any](query func(*Builder[R]) *Builder[R]) constraint {
 	return func(q *db.Query) (*db.Query, loading) {
 		var l loading
-		q = q.Scoped(func(q *db.Query) *db.Query {
+		q = q.Scope(func(q *db.Query) *db.Query {
 			b := query(&Builder[R]{schema: schemaOf[R](), query: q})
 			l = b.loading
 			return b.query
@@ -279,7 +279,7 @@ func (s *schema) loadRelation(ctx context.Context, models []reflect.Value, g *gr
 			q, more = g.query(q)
 			nested = loading{slices.Concat(nested.loads, more.loads), more.aggregates}
 		}
-		if err := q.Get(ctx, rows.Addr().Interface()); err != nil {
+		if err := q.GetInto(ctx, rows.Addr().Interface()); err != nil {
 			return err
 		}
 	}

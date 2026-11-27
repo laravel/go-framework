@@ -71,11 +71,11 @@ func (d *DatabaseStore) locks(ctx context.Context) *db.Query {
 // Get returns the raw bytes stored under key, or nil if the key is missing or
 // has expired.
 func (d *DatabaseStore) Get(ctx context.Context, key string) ([]byte, error) {
-	var rows []struct {
+	type cacheRow struct {
 		Value      string
 		Expiration time.Time
 	}
-	err := db.Table(d.table).On(d.conn.Within(ctx)).Select("value", "expiration").Where("key", "=", key).Get(ctx, &rows)
+	rows, err := db.Table(d.table).On(d.conn.Within(ctx)).Select("value", "expiration").Where("key", "=", key).Get[cacheRow](ctx)
 	if err != nil || len(rows) == 0 || !rows[0].Expiration.After(scope.Now(ctx)) {
 		return nil, err
 	}

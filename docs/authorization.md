@@ -301,7 +301,7 @@ func Create(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	return inertia.Render("Posts/Create", nil)
+	return inertia.Render("Posts/Create")
 }
 ```
 
@@ -365,12 +365,12 @@ func (UpdatePost) Rules() validation.Rules {
 }
 
 func Update(r *web.Request) *web.Response {
-	var form UpdatePost
-	if err := r.Validate(&form); err != nil {
+	form, err := r.Validate[UpdatePost]()
+	if err != nil {
 		return web.Fail(err)
 	}
 
-	// Only users who may update the post get here, with a valid title...
+	// Only users who may update the post get here, with a valid form.Title...
 
 	return web.Redirect("/posts/" + r.PathValue("post"))
 }

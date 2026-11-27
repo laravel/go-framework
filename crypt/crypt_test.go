@@ -118,8 +118,8 @@ func TestRoundTrips(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var got order
-			if err := e.Decrypt(payload, &got); err != nil {
+			got, err := e.Decrypt[order](payload)
+			if err != nil {
 				t.Fatal(err)
 			}
 			if got.ID != 7 || strings.Join(got.Items, ",") != "desk,lamp" {

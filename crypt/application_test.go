@@ -34,8 +34,8 @@ func TestCommandsAndTestsEncryptWithTheApplicationsKey(t *testing.T) {
 
 	client.Command("token:seal").AssertSuccessful()
 
-	var decrypted map[string]string
-	if err := crypt.Decrypt(client.Context(), payload, &decrypted); err != nil || decrypted["token"] != "ghp_secret" {
+	decrypted, err := crypt.Decrypt[map[string]string](client.Context(), payload)
+	if err != nil || decrypted["token"] != "ghp_secret" {
 		t.Fatalf("the test's context decrypts %v, %v", decrypted, err)
 	}
 	app := config.From(client.Context()).App

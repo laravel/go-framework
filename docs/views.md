@@ -310,8 +310,8 @@ func (StorePost) Rules() validation.Rules {
 }
 
 func Store(r *web.Request) *web.Response {
-	var form StorePost
-	if err := r.Validate(&form); err != nil {
+	form, err := r.Validate[StorePost]()
+	if err != nil {
 		invalid, ok := errors.AsType[*web.InputError](err)
 		if !ok {
 			return web.Fail(err)

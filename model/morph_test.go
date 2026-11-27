@@ -419,12 +419,13 @@ func TestPolymorphicWritesSetTheTypeColumn(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		var rows []struct {
+		type topicableRow struct {
 			TopicID       int64
 			TopicableType string
 			TopicableID   int64
 		}
-		if err := db.Table("topicables").On(conn).OrderBy("topicable_type").OrderBy("topicable_id").OrderBy("topic_id").Get(ctx, &rows); err != nil {
+		rows, err := db.Table("topicables").On(conn).OrderBy("topicable_type").OrderBy("topicable_id").OrderBy("topic_id").Get[topicableRow](ctx)
+		if err != nil {
 			t.Fatal(err)
 		}
 		var got []string

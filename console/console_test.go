@@ -98,11 +98,11 @@ func TestSelectReturnsTheValueOfTheItemPicked(t *testing.T) {
 		return nil
 	})
 
-	env, err := console.Select(t.Context(), c, "Which environment?", environments, noProduction)
+	env, err := c.Select(t.Context(), "Which environment?", environments, noProduction)
 	if err != nil || env != staging {
 		t.Errorf("Select returned %v, %v; want staging by its label, after a rejected value and a rejected pick", env, err)
 	}
-	env, err = console.Select(t.Context(), c, "Which environment?", environments, console.Default(production))
+	env, err = c.Select(t.Context(), "Which environment?", environments, console.Default(production))
 	if err != nil || env != production {
 		t.Errorf("Select returned %v, %v; want the default", env, err)
 	}
@@ -116,11 +116,11 @@ func TestSelectReturnsTheValueOfTheItemPicked(t *testing.T) {
 
 func TestMultiSelectReturnsTheValuesPickedInTheItemsOrder(t *testing.T) {
 	c, _, _ := answering("Staging, 1\n\n")
-	both, err := console.MultiSelect(t.Context(), c, "Where?", environments)
+	both, err := c.MultiSelect(t.Context(), "Where?", environments)
 	if err != nil || !slices.Equal(both, []environment{production, staging}) {
 		t.Errorf("MultiSelect returned %v, %v; want both, in the items' order", both, err)
 	}
-	picked, err := console.MultiSelect(t.Context(), c, "Where?", environments, console.Defaults(staging))
+	picked, err := c.MultiSelect(t.Context(), "Where?", environments, console.Defaults(staging))
 	if err != nil || !slices.Equal(picked, []environment{staging}) {
 		t.Errorf("MultiSelect returned %v, %v; want the default", picked, err)
 	}
@@ -238,7 +238,7 @@ func TestProgressOffATerminalShowsOnlyItsLastMessage(t *testing.T) {
 	bar.Finish("Drafts deleted.")
 	bar.Fail("Ended twice.")
 
-	users, err := console.Spin(c, "Loading users...", func() ([]string, error) { return []string{"Taylor"}, nil })
+	users, err := c.Spin("Loading users...", func() ([]string, error) { return []string{"Taylor"}, nil })
 	if err != nil || len(users) != 1 {
 		t.Errorf("Spin returned %v, %v", users, err)
 	}

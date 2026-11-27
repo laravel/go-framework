@@ -84,12 +84,12 @@ func (ForgotPassword) Rules() validation.Rules {
 }
 
 func ShowForgotPassword(r *web.Request) *web.Response {
-	return inertia.Render("auth/ForgotPassword", nil)
+	return inertia.Render("auth/ForgotPassword")
 }
 
 func SendResetLink(r *web.Request) *web.Response {
-	var form ForgotPassword
-	if err := r.Validate(&form); err != nil {
+	form, err := r.Validate[ForgotPassword]()
+	if err != nil {
 		return web.Fail(err)
 	}
 
@@ -150,8 +150,8 @@ func ShowResetPassword(r *web.Request) *web.Response {
 }
 
 func ResetPassword(r *web.Request) *web.Response {
-	var form NewPassword
-	if err := r.Validate(&form); err != nil {
+	form, err := r.Validate[NewPassword]()
+	if err != nil {
 		return web.Fail(err)
 	}
 
@@ -176,8 +176,8 @@ Make the email field read-only, with `autocomplete="username"`, so a password ma
 
 ```go
 func ResetPassword(r *web.Request) *web.Response {
-	var form NewPassword
-	if err := r.Validate(&form); err != nil {
+	form, err := r.Validate[NewPassword]()
+	if err != nil {
 		return web.Fail(err)
 	}
 
@@ -208,7 +208,7 @@ func ShowResetPassword(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 	if user == nil {
-		return inertia.Render("auth/ResetLinkExpired", nil)
+		return inertia.Render("auth/ResetLinkExpired")
 	}
 
 	return inertia.Render("auth/ResetPassword", inertia.Props{"token": token, "email": email})

@@ -109,13 +109,13 @@ The `sync` driver is useful during local development when you don't want to run 
 <a name="the-jobs-table"></a>
 ### The jobs table
 
-The `database` driver stores queued jobs in a `jobs` table and moves permanently [failed jobs](#failed-jobs) to a `failed_jobs` table, so you can inspect and retry them later. Your application's `create_jobs_table` migration creates both tables, so run your migrations before dispatching jobs:
+The `database` driver stores queued jobs in a `jobs` table and moves permanently [failed jobs](#failed-jobs) to a `failed_jobs` table, so you can inspect and retry them later. Your application's `create_jobs_table` migration creates these tables and the [batch tables](#the-batches-tables) using `queue.CreateTables(ctx)`, so run your migrations before dispatching jobs:
 
 ```shell
 laravel migrate
 ```
 
-If you customize `DB_QUEUE_TABLE` or `DB_QUEUE_FAILED_TABLE`, update the table names in that migration to match. Permanently failed jobs are written to `failed_jobs` whichever queue driver you use, except on [Laravel Cloud](#laravel-cloud), where managed queues keep failed jobs in the Laravel Cloud dashboard so you can inspect, retry, or delete them there instead. If you'd rather discard failed jobs than store them, set `cfg.Queue.Failed.Discard` in your options' [`configure` function](configuration.md#changing-laravels-configuration):
+If you need to add the queue tables to an existing application, call `queue.CreateTables(ctx)` inside a [migration](migrations.md). It creates `jobs`, `failed_jobs`, `job_batches`, and `job_batch_jobs` using your configured table names (`DB_QUEUE_TABLE` and `DB_QUEUE_FAILED_TABLE`). Permanently failed jobs are written to `failed_jobs` whichever queue driver you use, except on [Laravel Cloud](#laravel-cloud), where managed queues keep failed jobs in the Laravel Cloud dashboard so you can inspect, retry, or delete them there instead. If you'd rather discard failed jobs than store them, set `cfg.Queue.Failed.Discard` in your options' [`configure` function](configuration.md#changing-laravels-configuration):
 
 ```go
 // bootstrap/app.go
@@ -493,22 +493,22 @@ The job runs through its normal lifecycle, including its [middleware](#job-middl
 <a name="dispatching-jobs-in-bulk"></a>
 ### Dispatching jobs in bulk
 
-To enqueue many jobs at once, such as one for each of a podcast's subscribers, pass them to `queue.Bulk`. Laravel sends them in as few backend requests as possible rather than pushing each job individually:
+To enqueue many jobs at once, such as one for each of a podcast's subscribers, pass them, or a typed slice of them, to `queue.Bulk`. Laravel sends them in as few backend requests as possible rather than pushing each job individually:
 
 ```go
 subscriberIDs, err := db.Table("subscribers").
-	Where("podcast_id", "=", podcast.ID).
+	WhereEq("podcast_id", podcast.ID).
 	Pluck[int64](r, "id")
 if err != nil {
 	return web.Fail(err)
 }
 
-notify := make([]any, len(subscriberIDs))
+notify := make([]jobs.NotifySubscriber, len(subscriberIDs))
 for i, id := range subscriberIDs {
 	notify[i] = jobs.NotifySubscriber{PodcastID: podcast.ID, SubscriberID: id}
 }
 
-if _, err := queue.OnQueue("notifications").Bulk(r, notify...); err != nil {
+if _, err := queue.OnQueue("notifications").Bulk(r, notify); err != nil {
 	return web.Fail(err)
 }
 ```
@@ -657,7 +657,7 @@ When a job fails permanently, you may want to notify the user or clean up partia
 ```go
 func (j ProcessPodcast) Failed(ctx context.Context, err error) error {
 	_, updateErr := db.Table("podcasts").
-		Where("id", "=", j.PodcastID).
+		WhereEq("id", j.PodcastID).
 		Update(ctx, db.Values{"failure": err.Error()})
 
 	return updateErr
@@ -897,7 +897,7 @@ type PodcastFailed struct {
 
 func (c PodcastFailed) Catch(ctx context.Context, err error) error {
 	_, updateErr := db.Table("podcasts").
-		Where("id", "=", c.PodcastID).
+		WhereEq("id", c.PodcastID).
 		Update(ctx, db.Values{"failure": err.Error()})
 
 	return updateErr
@@ -917,11 +917,10 @@ Pass the jobs to `queue.NewBatch` and dispatch the batch. Here, `ImportCsv` is a
 
 ```go
 func Start(r *web.Request) *web.Response {
-	id, err := r.PathInt("import")
+	importID, err := r.PathInt("import")
 	if err != nil {
 		return web.Fail(err)
 	}
-	importID := int64(id)
 
 	batchID, err := queue.NewBatch(
 		jobs.ImportCsv{ImportID: importID, From: 1, To: 100},
@@ -945,7 +944,7 @@ func Start(r *web.Request) *web.Response {
 <a name="the-batches-tables"></a>
 ### The batches tables
 
-Laravel tracks batch progress in two database tables, `job_batches` and `job_batch_jobs`. Your application's `create_jobs_table` migration creates them alongside the [jobs table](#the-jobs-table), so run your migrations before dispatching your first batch.
+Laravel tracks batch progress in two database tables, `job_batches` and `job_batch_jobs`. Your application's `create_jobs_table` migration creates them with `queue.CreateTables(ctx)` alongside the [jobs table](#the-jobs-table), so run your migrations before dispatching your first batch.
 
 Batch records are stored on your default database connection whichever queue driver runs the jobs.
 
@@ -978,7 +977,7 @@ type ImportFinished struct {
 
 func (c ImportFinished) Then(ctx context.Context) error {
 	_, err := db.Table("imports").
-		Where("id", "=", c.ImportID).
+		WhereEq("id", c.ImportID).
 		Update(ctx, db.Values{"completed": true})
 
 	return err
@@ -986,7 +985,7 @@ func (c ImportFinished) Then(ctx context.Context) error {
 
 func (c ImportFinished) Catch(ctx context.Context, err error) error {
 	_, updateErr := db.Table("imports").
-		Where("id", "=", c.ImportID).
+		WhereEq("id", c.ImportID).
 		Update(ctx, db.Values{"failure": err.Error()})
 
 	return updateErr
@@ -1057,7 +1056,7 @@ type SplitImport struct {
 }
 
 func (j SplitImport) Handle(ctx context.Context) error {
-	total, err := db.Table("imports").Where("id", "=", j.ImportID).Value[int64](ctx, "total_rows")
+	total, err := db.Table("imports").WhereEq("id", j.ImportID).Value[int64](ctx, "total_rows")
 	if err != nil {
 		return err
 	}
@@ -1100,7 +1099,7 @@ A `*queue.Batch` encodes as JSON with `processed_jobs` and `progress` alongside 
 By default, when any job in a batch fails permanently, Laravel cancels the batch, calls its `Catch` callbacks, and skips the remaining jobs. To keep processing the remaining jobs even if some fail, such as an import that should keep every row that imports cleanly, call `AllowFailures`:
 
 ```go
-_, err := queue.NewBatch(importJobs...).
+_, err := queue.NewBatch(importJobs).
 	AllowFailures().
 	Catch(jobs.ImportFinished{ImportID: importID}).
 	Dispatch(r)
@@ -1447,8 +1446,8 @@ func (d *Driver) Reserve(ctx context.Context, queues []string) (queue.Reserved, 
 			return nil, err
 		}
 
-		var pulled pullResult
-		if err := res.JSON(&pulled); err != nil {
+		pulled, err := res.JSON[pullResult]()
+		if err != nil {
 			return nil, err
 		}
 
@@ -1513,14 +1512,12 @@ func (j *Job) Release(ctx context.Context, delay time.Duration) (bool, error) {
 }
 
 func (j *Job) ack(ctx context.Context, body map[string]any) (ackResult, error) {
-	var acked ackResult
-
 	res, err := j.driver.queueAPI(j.queue).JSON(body).Post(ctx, "/messages/ack")
 	if err != nil {
-		return acked, err
+		return ackResult{}, err
 	}
 
-	return acked, res.JSON(&acked)
+	return res.JSON[ackResult]()
 }
 ```
 
@@ -1588,7 +1585,7 @@ func TestUploadingAPodcastQueuesItForProcessing(t *testing.T) {
 
 	client.Post("/podcasts", url.Values{"title": {"Episode 1"}}).AssertRedirect("/podcasts")
 
-	podcast, err := model.Query[models.Podcast]().Where("title", "=", "Episode 1").First(client.Context())
+	podcast, err := model.Query[models.Podcast]().WhereEq("title", "Episode 1").First(client.Context())
 	if err != nil {
 		t.Fatal(err)
 	}

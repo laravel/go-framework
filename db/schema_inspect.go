@@ -108,10 +108,7 @@ func (s *SchemaBuilder) Tables(ctx context.Context) ([]TableInfo, error) {
 			and name not like 'sqlite\_%' escape '\' order by name`,
 	}[s.dialect()]
 
-	var tables []TableInfo
-	err := s.db.Select(ctx, &tables, query)
-
-	return tables, err
+	return s.db.Select[TableInfo](ctx, query)
 }
 
 // Views returns metadata for every view in the database, ordered by name.
@@ -124,10 +121,7 @@ func (s *SchemaBuilder) Views(ctx context.Context) ([]ViewInfo, error) {
 		SQLite: "select name, 'main' as schema, sql as definition from sqlite_master where type = 'view' order by name",
 	}[s.dialect()]
 
-	var views []ViewInfo
-	err := s.db.Select(ctx, &views, query)
-
-	return views, err
+	return s.db.Select[ViewInfo](ctx, query)
 }
 
 // Types returns metadata for user-defined types (such as enums and domains) in
@@ -138,66 +132,60 @@ func (s *SchemaBuilder) Types(ctx context.Context) ([]TypeInfo, error) {
 		return nil, errors.New("db: only PostgreSQL has user-defined types")
 	}
 
-	var types []TypeInfo
-	err := s.db.Select(ctx, &types, `select t.typname as name, n.nspname as schema,
+	return s.db.Select[TypeInfo](ctx, `select t.typname as name, n.nspname as schema,
 		case t.typtype when 'b' then 'base' when 'c' then 'composite' when 'd' then 'domain' when 'e' then 'enum' when 'r' then 'range' else 'multirange' end as kind
 		from pg_type t join pg_namespace n on n.oid = t.typnamespace left join pg_class c on c.oid = t.typrelid
 		where (t.typrelid = 0 or c.relkind = 'c') and t.typtype <> 'p'
 		and not (t.typinput = 'array_in'::regproc and t.typoutput = 'array_out'::regproc)
 		and not exists (select 1 from pg_depend d where d.objid = t.oid and d.deptype = 'e')
 		and n.nspname = any(current_schemas(false)) order by n.nspname, t.typname`)
-
-	return types, err
 }
 
 // Columns returns metadata for every column of table in table order.
 func (s *SchemaBuilder) Columns(ctx context.Context, table string) ([]ColumnInfo, error) {
-	var columns []ColumnInfo
-	var err error
 	switch s.dialect() {
 	case Postgres:
-		err = s.db.Select(ctx, &columns, `select a.attname as name, format_type(a.atttypid, a.atttypmod) as type,
+		return s.db.Select[ColumnInfo](ctx, `select a.attname as name, format_type(a.atttypid, a.atttypmod) as type,
 			not a.attnotnull as nullable, case when a.attgenerated = '' then pg_get_expr(d.adbin, d.adrelid) end as default,
 			(a.attidentity <> '' or coalesce(pg_get_expr(d.adbin, d.adrelid) like 'nextval(%', false)) as auto_increment,
 			coalesce(col_description(a.attrelid, a.attnum), '') as comment
 			from pg_attribute a left join pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum
 			where a.attrelid = to_regclass(?) and a.attnum > 0 and not a.attisdropped order by a.attnum`, s.db.quote(table))
 	case MySQL:
-		err = s.db.Select(ctx, &columns, "select column_name as `name`, column_type as `type`, (is_nullable = 'YES') as `nullable`, "+
+		return s.db.Select[ColumnInfo](ctx, "select column_name as `name`, column_type as `type`, (is_nullable = 'YES') as `nullable`, "+
 			"column_default as `default`, (extra like '%auto_increment%') as `auto_increment`, column_comment as `comment` "+
 			"from information_schema.columns where table_schema = database() and table_name = ? order by ordinal_position", table)
 	default:
-		err = s.db.Select(ctx, &columns, `select name, type, ("notnull" = 0) as nullable, dflt_value as "default",
+		return s.db.Select[ColumnInfo](ctx, `select name, type, ("notnull" = 0) as nullable, dflt_value as "default",
 			(pk = 1 and lower(type) = 'integer' and (select sql from sqlite_master where type = 'table' and name = ? collate nocase) like '%autoincrement%') as auto_increment,
 			'' as comment from pragma_table_xinfo(?) where hidden <> 1 order by cid`, table, table)
 	}
-
-	return columns, err
 }
 
 // Indexes returns metadata for every index and primary key of table, ordered by
 // name.
 func (s *SchemaBuilder) Indexes(ctx context.Context, table string) ([]IndexInfo, error) {
-	var rows []struct {
+	type indexRow struct {
 		Name    string
 		Columns string
 		Unique  bool
 		Primary bool
 	}
+	var rows []indexRow
 	var err error
 	switch s.dialect() {
 	case Postgres:
-		err = s.db.Select(ctx, &rows, `select ic.relname as name, coalesce((select string_agg(a.attname, ',' order by k.position)
+		rows, err = s.db.Select[indexRow](ctx, `select ic.relname as name, coalesce((select string_agg(a.attname, ',' order by k.position)
 			from unnest(i.indkey::int2[]) with ordinality as k(attnum, position)
 			join pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.attnum), '') as columns,
 			i.indisunique as unique, i.indisprimary as primary
 			from pg_index i join pg_class ic on ic.oid = i.indexrelid where i.indrelid = to_regclass(?) order by ic.relname`, s.db.quote(table))
 	case MySQL:
-		err = s.db.Select(ctx, &rows, "select index_name as `name`, group_concat(column_name order by seq_in_index separator ',') as `columns`, "+
+		rows, err = s.db.Select[indexRow](ctx, "select index_name as `name`, group_concat(column_name order by seq_in_index separator ',') as `columns`, "+
 			"(min(non_unique) = 0) as `unique`, (index_name = 'PRIMARY') as `primary` from information_schema.statistics "+
 			"where table_schema = database() and table_name = ? group by index_name order by index_name", table)
 	default:
-		err = s.db.Select(ctx, &rows, `select l.name as name, coalesce((select group_concat(name, ',') from
+		rows, err = s.db.Select[indexRow](ctx, `select l.name as name, coalesce((select group_concat(name, ',') from
 			(select name from pragma_index_info(l.name) order by seqno)), '') as columns, l."unique" as "unique", (l.origin = 'pk') as "primary"
 			from pragma_index_list(?) l order by l.name`, table)
 	}
@@ -212,8 +200,8 @@ func (s *SchemaBuilder) Indexes(ctx context.Context, table string) ([]IndexInfo,
 
 	// A SQLite table's integer primary key is its rowid, which has no index.
 	if s.db.dialect == SQLite && !slices.ContainsFunc(indexes, func(index IndexInfo) bool { return index.Primary }) {
-		var key []string
-		if err := s.db.Select(ctx, &key, "select name from pragma_table_xinfo(?) where pk > 0 order by pk", table); err != nil {
+		key, err := s.db.Select[string](ctx, "select name from pragma_table_xinfo(?) where pk > 0 order by pk", table)
+		if err != nil {
 			return nil, err
 		}
 		if len(key) > 0 {
@@ -262,7 +250,7 @@ func (s *SchemaBuilder) hasIndex(ctx context.Context, table string, nameOrColumn
 
 // ForeignKeys returns metadata for every foreign key constraint on table.
 func (s *SchemaBuilder) ForeignKeys(ctx context.Context, table string) ([]ForeignKeyInfo, error) {
-	var rows []struct {
+	type fkRow struct {
 		Name           string
 		Columns        string
 		ForeignSchema  string
@@ -271,13 +259,14 @@ func (s *SchemaBuilder) ForeignKeys(ctx context.Context, table string) ([]Foreig
 		OnUpdate       string
 		OnDelete       string
 	}
+	var rows []fkRow
 	var err error
 	switch s.dialect() {
 	case Postgres:
 		action := func(column string) string {
 			return "case " + column + " when 'r' then 'restrict' when 'c' then 'cascade' when 'n' then 'set null' when 'd' then 'set default' else 'no action' end"
 		}
-		err = s.db.Select(ctx, &rows, `select c.conname as name, string_agg(la.attname, ',' order by k.ord) as columns,
+		rows, err = s.db.Select[fkRow](ctx, `select c.conname as name, string_agg(la.attname, ',' order by k.ord) as columns,
 			fn.nspname as foreign_schema, fc.relname as foreign_table, string_agg(fa.attname, ',' order by k.ord) as foreign_columns,
 			`+action("c.confupdtype")+` as on_update, `+action("c.confdeltype")+` as on_delete
 			from pg_constraint c join pg_class fc on fc.oid = c.confrelid join pg_namespace fn on fn.oid = fc.relnamespace
@@ -287,7 +276,7 @@ func (s *SchemaBuilder) ForeignKeys(ctx context.Context, table string) ([]Foreig
 			where c.contype = 'f' and c.conrelid = to_regclass(?)
 			group by c.conname, fn.nspname, fc.relname, c.confupdtype, c.confdeltype order by c.conname`, s.db.quote(table))
 	case MySQL:
-		err = s.db.Select(ctx, &rows, "select kc.constraint_name as `name`, "+
+		rows, err = s.db.Select[fkRow](ctx, "select kc.constraint_name as `name`, "+
 			"group_concat(kc.column_name order by kc.ordinal_position separator ',') as `columns`, "+
 			"kc.referenced_table_schema as `foreign_schema`, kc.referenced_table_name as `foreign_table`, "+
 			"group_concat(kc.referenced_column_name order by kc.ordinal_position separator ',') as `foreign_columns`, "+
@@ -299,7 +288,7 @@ func (s *SchemaBuilder) ForeignKeys(ctx context.Context, table string) ([]Foreig
 			"order by kc.constraint_name", table)
 	default:
 		// SQLite numbers a table's foreign keys from the last one declared.
-		err = s.db.Select(ctx, &rows, `select '' as name, group_concat("from", ',') as columns, 'main' as foreign_schema,
+		rows, err = s.db.Select[fkRow](ctx, `select '' as name, group_concat("from", ',') as columns, 'main' as foreign_schema,
 			"table" as foreign_table, group_concat("to", ',') as foreign_columns, lower(on_update) as on_update, lower(on_delete) as on_delete
 			from (select * from pragma_foreign_key_list(?) order by id desc, seq)
 			group by id, "table", on_update, on_delete order by id desc`, table)

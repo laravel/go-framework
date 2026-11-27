@@ -140,10 +140,10 @@ func (c *Console) ProgressGroup(message string) *ProgressGroup {
 // finishes the spinner with message on success or fails it with message when
 // work returns an error:
 //
-//	users, err := console.Spin(c, "Loading users...", func() ([]models.User, error) {
+//	users, err := c.Spin("Loading users...", func() ([]models.User, error) {
 //		return model.Query[models.User]().Get(ctx)
 //	})
-func Spin[T any](c *Console, message string, work func() (T, error)) (T, error) {
+func (c *Console) Spin[T any](message string, work func() (T, error)) (T, error) {
 	spinner := c.Spinner(message)
 	value, err := work()
 	if err != nil {
@@ -160,7 +160,7 @@ func Spin[T any](c *Console, message string, work func() (T, error)) (T, error) 
 // message, advancing by 1 after each item and finishing the bar when all items
 // succeed:
 //
-//	err := console.ProgressEach(c, "Deleting drafts...", drafts, func(draft models.Post, bar *console.Progress) error {
+//	err := c.ProgressEach("Deleting drafts...", drafts, func(draft models.Post, bar *console.Progress) error {
 //		bar.Message("Deleting " + draft.Title + "...")
 //
 //		return model.Delete(ctx, &draft)
@@ -170,7 +170,7 @@ func Spin[T any](c *Console, message string, work func() (T, error)) (T, error) 
 // ProgressEach stops immediately, ends the bar with its current label (as
 // canceled for [context.Canceled] or [context.DeadlineExceeded], or as failed
 // otherwise), and returns that error.
-func ProgressEach[T any](c *Console, message string, items []T, work func(item T, bar *Progress) error) error {
+func (c *Console) ProgressEach[T any](message string, items []T, work func(item T, bar *Progress) error) error {
 	bar := c.Progress(len(items), message)
 	for _, item := range items {
 		if err := work(item, bar); err != nil {

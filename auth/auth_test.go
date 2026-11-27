@@ -152,8 +152,8 @@ func routes() func(route *routing.Router, cfg *config.Config) {
 	return func(route *routing.Router, cfg *config.Config) {
 		route.Get("/login", func(*web.Request) *web.Response { return web.Text("Log in") }).Name("login")
 		route.Post("/login", func(r *web.Request) *web.Response {
-			var form login
-			if err := r.Validate(&form); err != nil {
+			form, err := r.Validate[login]()
+			if err != nil {
 				return web.Fail(err)
 			}
 			if err := auth.Attempt(r, form.Email, form.Password, form.Remember); err != nil {
@@ -163,8 +163,8 @@ func routes() func(route *routing.Router, cfg *config.Config) {
 			return auth.RedirectIntended("/dashboard")
 		})
 		route.Post("/login-or-register", func(r *web.Request) *web.Response {
-			var form login
-			if err := r.ValidateIn("login", &form); err != nil {
+			form, err := r.ValidateIn[login]("login")
+			if err != nil {
 				return web.Fail(err)
 			}
 			limit, key := rate.PerMinute(1), "login:"+form.Email
@@ -200,8 +200,8 @@ func routes() func(route *routing.Router, cfg *config.Config) {
 			return web.Text(user.Name)
 		})
 		route.Post("/password", func(r *web.Request) *web.Response {
-			var form changePassword
-			if err := r.Validate(&form); err != nil {
+			form, err := r.Validate[changePassword]()
+			if err != nil {
 				return web.Fail(err)
 			}
 			if err := auth.UpdatePassword(r, form.Password); err != nil {
@@ -211,8 +211,7 @@ func routes() func(route *routing.Router, cfg *config.Config) {
 			return web.Text("updated")
 		})
 		route.Post("/posts", func(r *web.Request) *web.Response {
-			var form editPost
-			if err := r.Validate(&form); err != nil {
+			if _, err := r.Validate[editPost](); err != nil {
 				return web.Fail(err)
 			}
 
@@ -220,7 +219,7 @@ func routes() func(route *routing.Router, cfg *config.Config) {
 		})
 		route.Get("/posts/{owner}", func(r *web.Request) *web.Response {
 			owner, _ := r.PathInt("owner")
-			post := &Post{UserID: int64(owner), Draft: r.URL.Query().Has("draft")}
+			post := &Post{UserID: owner, Draft: r.URL.Query().Has("draft")}
 			if err := auth.Authorize(r, ViewPost(post)); err != nil {
 				return web.Fail(err)
 			}
@@ -236,7 +235,7 @@ func routes() func(route *routing.Router, cfg *config.Config) {
 		})
 		route.Post("/posts/{owner}/publish", func(r *web.Request) *web.Response {
 			owner, _ := r.PathInt("owner")
-			post := &Post{UserID: int64(owner)}
+			post := &Post{UserID: owner}
 			if err := auth.Authorize(auth.WithUser(r, &User{ID: post.UserID}), UpdatePost(post)); err != nil {
 				return web.Fail(err)
 			}

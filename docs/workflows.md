@@ -121,7 +121,7 @@ return laravel.Options{
 <a name="the-workflow-tables"></a>
 ### The workflow tables
 
-The `database` workflow store keeps runs in five tables on your default database connection. New applications don't have these tables, so create them in a [migration](migrations.md) before you start a workflow:
+The `database` workflow store keeps runs in five tables on your default database connection. New applications don't have these tables, so create them with `workflow.CreateTables` in a [migration](migrations.md) before you start a workflow:
 
 ```go
 // database/migrations/2026_01_01_000000_create_workflow_tables.go
@@ -130,92 +130,15 @@ package migrations
 import (
 	"context"
 
-	"go.laravel.com/schema"
+	"go.laravel.com/workflow"
 )
 
 func createWorkflowTables(ctx context.Context) error {
-	err := schema.Create(ctx, "workflow_runs", func(table *schema.Blueprint) {
-		table.String("id").Length(36).Primary()
-		table.String("workflow")
-		table.LongText("input")
-		table.LongText("context")
-		table.String("connection")
-		table.String("queue")
-		table.String("status").Length(16)
-		table.LongText("output").Nullable()
-		table.Text("error").Nullable()
-		table.Timestamp("wake_at").Nullable()
-		table.Timestamp("leased_until").Nullable()
-		table.String("lease_token").Length(36).Nullable()
-		table.Timestamp("created_at")
-		table.Timestamp("finished_at").Nullable()
-		table.String("unique_key").Nullable().Unique()
-		table.Boolean("purge_data").Default(false)
-
-		table.Index("workflow", "id")
-		table.Index("status", "wake_at")
-		table.Index("finished_at")
-	})
-	if err != nil {
-		return err
-	}
-
-	err = schema.Create(ctx, "workflow_steps", func(table *schema.Blueprint) {
-		table.ID()
-		table.String("run_id").Length(36)
-		table.String("kind").Length(8)
-		table.String("name")
-		table.String("status").Length(16)
-		table.Integer("tries")
-		table.LongText("output").Nullable()
-		table.Text("error").Nullable()
-		table.Timestamp("wake_at").Nullable()
-		table.Timestamp("started_at")
-		table.Timestamp("finished_at").Nullable()
-
-		table.Unique("run_id", "kind", "name")
-	})
-	if err != nil {
-		return err
-	}
-
-	err = schema.Create(ctx, "workflow_waits", func(table *schema.Blueprint) {
-		table.String("token").Primary()
-		table.String("run_id").Length(36)
-		table.Integer("number").Nullable()
-		table.Timestamp("resumed_at").Nullable()
-
-		table.Index("run_id")
-	})
-	if err != nil {
-		return err
-	}
-
-	err = schema.Create(ctx, "workflow_resumes", func(table *schema.Blueprint) {
-		table.String("run_id").Length(36)
-		table.String("token")
-		table.BigInteger("number")
-		table.LongText("value")
-		table.Timestamp("created_at")
-
-		table.Primary("run_id", "token", "number")
-	})
-	if err != nil {
-		return err
-	}
-
-	return schema.Create(ctx, "workflow_attributes", func(table *schema.Blueprint) {
-		table.String("run_id").Length(36)
-		table.String("name")
-		table.String("value")
-
-		table.Primary("run_id", "name")
-		table.Index("name", "value")
-	})
+	return workflow.CreateTables(ctx)
 }
 ```
 
-Add the migration to `migrations.All`, then run `laravel migrate`. To keep these tables on another database connection, set `DB_WORKFLOW_CONNECTION` to that connection's name.
+`workflow.CreateTables` creates `workflow_runs`, `workflow_steps`, `workflow_waits`, `workflow_resumes`, and `workflow_attributes` with their indexes. Add the migration to `migrations.All`, then run `laravel migrate`. To keep these tables on another database connection, set `DB_WORKFLOW_CONNECTION` to that connection's name.
 
 <a name="choosing-a-store"></a>
 ### Choosing a store
@@ -309,7 +232,7 @@ func (c Checkout) sendReceipt(receipt Receipt) func(context.Context) error {
 			return err
 		}
 
-		return mail.To(mail.Address{Email: order.Email}).Send(ctx, mails.OrderReceipt{
+		return mail.To(mail.Addr(order.Email)).Send(ctx, mails.OrderReceipt{
 			Order:    order,
 			ChargeID: receipt.ChargeID,
 		})
@@ -334,7 +257,7 @@ A workflow may also have a `Failed` method, which Laravel calls once after the r
 ```go
 func (c Checkout) Failed(ctx context.Context, err error) error {
 	_, updateErr := db.Table("orders").
-		Where("id", "=", c.OrderID).
+		WhereEq("id", c.OrderID).
 		Update(ctx, db.Values{"status": "failed"})
 
 	return updateErr
@@ -394,7 +317,7 @@ A form submitted twice, or a webhook delivered twice, could start the same workf
 
 ```go
 func Submit(r *web.Request) *web.Response {
-	expenseID, err := strconv.ParseInt(r.PathValue("expense"), 10, 64)
+	expenseID, err := r.PathInt("expense")
 	if err != nil {
 		return web.Abort(http.StatusNotFound)
 	}
@@ -527,16 +450,15 @@ If a worker crashes after a step's work is done but before Laravel saves its res
 
 ```go
 func (c Checkout) chargeCard(ctx context.Context) (Receipt, error) {
-	var receipt Receipt
 	res, err := httpclient.Header("Idempotency-Key", workflow.CurrentStep(ctx).Key).
 		JSON(map[string]int64{"order_id": c.OrderID}).
 		EnsureSuccessful().
 		Post(ctx, "https://payments.example.com/charges")
 	if err != nil {
-		return receipt, err
+		return Receipt{}, err
 	}
 
-	return receipt, res.JSON(&receipt)
+	return res.JSON[Receipt]()
 }
 ```
 
@@ -615,11 +537,11 @@ func (i ImportContacts) Handle(run *workflow.Run) error {
 	token := workflow.Token[bool](fmt.Sprintf("imports.%d.done", i.ImportID))
 
 	if err := run.Do("dispatch batch", func(ctx context.Context) error {
-		chunks := make([]any, len(i.Chunks))
+		chunks := make([]jobs.ImportCSV, len(i.Chunks))
 		for n, rows := range i.Chunks {
 			chunks[n] = jobs.ImportCSV{Rows: rows}
 		}
-		_, err := queue.NewBatch(chunks...).
+		_, err := queue.NewBatch(chunks).
 			Then(jobs.ImportFinished{Token: token}).
 			Dispatch(ctx)
 
@@ -802,11 +724,14 @@ If you do not know the token when the run starts, respond to the webhook with a 
 
 ```go
 func Charged(r *web.Request) *web.Response {
-	var charge workflows.Charge
-	if err := r.JSON(&charge); err != nil {
+	charge, err := r.JSON[workflows.Charge]()
+	if err != nil {
 		return web.Fail(err)
 	}
-	orderID, _ := strconv.ParseInt(r.PathValue("order"), 10, 64)
+	orderID, err := r.PathInt("order")
+	if err != nil {
+		return web.Abort(http.StatusNotFound)
+	}
 	resumed, err := workflow.Resume(r, workflows.ChargedFor(orderID), charge)
 	if err != nil {
 		return web.Fail(err)
@@ -867,9 +792,7 @@ if err := run.Do("email the manager", func(ctx context.Context) error {
 		return err
 	}
 
-	manager := mail.Address{Email: a.ManagerEmail}
-
-	return mail.To(manager).Send(ctx, mails.ApproveExpense{ApproveURL: approve})
+	return mail.To(mail.Addr(a.ManagerEmail)).Send(ctx, mails.ApproveExpense{ApproveURL: approve})
 }); err != nil {
 	return err
 }

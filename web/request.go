@@ -258,11 +258,11 @@ func match(pattern, text string) bool {
 	}
 }
 
-// PathInt parses the route path parameter named name as an int. If the value
+// PathInt parses the route path parameter named name as an int64. If the value
 // is not a valid integer, it returns a 404 [*Error] suitable for passing
 // directly to [Fail].
-func (r *Request) PathInt(name string) (int, error) {
-	value, err := strconv.Atoi(r.PathValue(name))
+func (r *Request) PathInt(name string) (int64, error) {
+	value, err := strconv.ParseInt(r.PathValue(name), 10, 64)
 	if err != nil {
 		return 0, &Error{Status: http.StatusNotFound}
 	}
@@ -546,6 +546,19 @@ func (r *Request) Cookie(name string) (*http.Cookie, error) {
 	}
 
 	return nil, http.ErrNoCookie
+}
+
+// CookieValue returns the decoded value of the incoming cookie named name, or
+// "" if the cookie is not present:
+//
+//	theme := cmp.Or(r.CookieValue("theme"), "light")
+func (r *Request) CookieValue(name string) string {
+	c, err := r.Cookie(name)
+	if err != nil {
+		return ""
+	}
+
+	return c.Value
 }
 
 // Cookies returns all incoming cookies with values decoded as described by

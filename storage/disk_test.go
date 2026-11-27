@@ -188,10 +188,11 @@ func TestReadLimits(t *testing.T) {
 			t.Errorf("GetWithLimit(10) = %v, want ErrTooLarge", err)
 		}
 
-		var settings struct {
+		type configJSON struct {
 			Theme string `json:"theme"`
 		}
-		must(t, disk.JSON(ctx, dir+"/settings.json", &settings))
+		settings, err := disk.JSON[configJSON](ctx, dir+"/settings.json")
+		must(t, err)
 		if settings.Theme != "dark" {
 			t.Errorf("JSON decoded %+v", settings)
 		}

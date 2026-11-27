@@ -308,7 +308,7 @@ func Update[T any](ctx context.Context, m *T, values db.Values) error {
 	if err := s.requireID(v, "Update"); err != nil {
 		return err
 	}
-	values = s.dirty(v, s.expand(values))
+	values = s.dirty(v, s.expand(resolveValues(values)))
 	if len(values) == 0 {
 		return nil
 	}
@@ -316,6 +316,36 @@ func Update[T any](ctx context.Context, m *T, values db.Values) error {
 	before := *m
 
 	return updating(ctx, m, values, true, &before)
+}
+
+type optionalValue interface {
+	OptionalValue() (any, bool)
+}
+
+// resolveValues returns values with any optional values (such as
+// validation.Sometimes) unwrapped when present and omitted when absent.
+func resolveValues(values db.Values) db.Values {
+	resolved, cloned := values, false
+	for column, value := range values {
+		opt, ok := value.(optionalValue)
+		if !ok {
+			continue
+		}
+		if !cloned {
+			resolved, cloned = maps.Clone(values), true
+		}
+		if rv := reflect.ValueOf(value); rv.Kind() == reflect.Pointer && rv.IsNil() {
+			delete(resolved, column)
+			continue
+		}
+		if inner, present := opt.OptionalValue(); present {
+			resolved[column] = inner
+		} else {
+			delete(resolved, column)
+		}
+	}
+
+	return resolved
 }
 
 // Increment atomically adds by to column on m's database row (column = column
@@ -571,7 +601,7 @@ func FirstOrCreate[T any](ctx context.Context, attributes, values db.Values) (m 
 	for _, column := range slices.Sorted(maps.Keys(attributes)) {
 		query = query.Where(column, "=", attributes[column])
 	}
-	values = s.expand(values)
+	values = s.expand(resolveValues(values))
 	for column := range values {
 		s.field(column)
 	}
@@ -632,6 +662,7 @@ func FirstOrCreate[T any](ctx context.Context, attributes, values db.Values) (m 
 // [FirstOrCreate] when none exists. The created return value reports whether a
 // new row was inserted.
 func UpdateOrCreate[T any](ctx context.Context, attributes, values db.Values) (m T, created bool, err error) {
+	values = resolveValues(values)
 	m, created, err = FirstOrCreate[T](ctx, attributes, values)
 	if err != nil || created || len(values) == 0 {
 		return m, created, err
@@ -762,7 +793,7 @@ func (s *schema) insert(ctx context.Context, v reflect.Value, values db.Values) 
 		return s.insertDefaults(ctx, conn, v)
 	}
 	if returns(conn) {
-		return db.Table(s.table).InsertReturning(ctx, v.Addr().Interface(), values)
+		return db.Table(s.table).InsertReturningInto(ctx, v.Addr().Interface(), values)
 	}
 
 	key, ok := values[s.key.Column]
@@ -774,14 +805,14 @@ func (s *schema) insert(ctx context.Context, v reflect.Value, values db.Values) 
 		return err
 	}
 
-	return db.Table(s.table).Where(s.key.Column, "=", key).First(ctx, v.Addr().Interface())
+	return db.Table(s.table).Where(s.key.Column, "=", key).FirstInto(ctx, v.Addr().Interface())
 }
 
 // insertDefaults inserts a row whose columns all take their database defaults
 // and scans it into v.
 func (s *schema) insertDefaults(ctx context.Context, conn *db.DB, v reflect.Value) error {
 	if returns(conn) {
-		return conn.SelectOne(ctx, v.Addr().Interface(), "insert into "+quote(conn, s.table)+" default values returning *")
+		return conn.SelectOneInto(ctx, v.Addr().Interface(), "insert into "+quote(conn, s.table)+" default values returning *")
 	}
 	result, err := conn.Exec(ctx, "insert into "+quote(conn, s.table)+" () values ()")
 	if err != nil {
@@ -792,7 +823,7 @@ func (s *schema) insertDefaults(ctx context.Context, conn *db.DB, v reflect.Valu
 		return err
 	}
 
-	return db.Table(s.table).Where(s.key.Column, "=", key).First(ctx, v.Addr().Interface())
+	return db.Table(s.table).Where(s.key.Column, "=", key).FirstInto(ctx, v.Addr().Interface())
 }
 
 // update sets values on the model's row and scans the returned columns of
@@ -808,13 +839,13 @@ func (s *schema) update(ctx context.Context, v reflect.Value, values db.Values, 
 		query = query.Select(returned...)
 	}
 	if returns(db.From(ctx)) {
-		return query.UpdateReturning(ctx, v.Addr().Interface(), values)
+		return query.UpdateReturningInto(ctx, v.Addr().Interface(), values)
 	}
 	if _, err := query.Update(ctx, values); err != nil {
 		return err
 	}
 
-	return query.First(ctx, v.Addr().Interface())
+	return query.FirstInto(ctx, v.Addr().Interface())
 }
 
 // returns reports whether the database returns the rows a write changes.

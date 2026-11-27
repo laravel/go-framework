@@ -39,19 +39,20 @@ func TestQueriesBindAndScanEncryptedValues(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		var stored struct {
+		type storedRow struct {
 			Token string
 			Codes *string
 		}
-		if err := conn.SelectOne(ctx, &stored, "select token, codes from encryptedtest_vaults"); err != nil {
+		stored, err := conn.SelectOne[storedRow](ctx, "select token, codes from encryptedtest_vaults")
+		if err != nil {
 			t.Fatal(err)
 		}
 		if token, err := encrypter.DecryptString(stored.Token); err != nil || token != "ghp_secret" || stored.Codes != nil {
 			t.Errorf("the row holds a token that decrypts to %q, %v, and codes %v", token, err, stored.Codes)
 		}
 
-		var vault Vault
-		if err := db.Table("encryptedtest_vaults").On(conn).First(ctx, &vault); err != nil {
+		vault, err := db.Table("encryptedtest_vaults").On(conn).First[Vault](ctx)
+		if err != nil {
 			t.Fatal(err)
 		}
 		if vault.Token.Value != "ghp_secret" || vault.Codes != nil {
@@ -62,8 +63,8 @@ func TestQueriesBindAndScanEncryptedValues(t *testing.T) {
 		if _, err := conn.Exec(ctx, "update encryptedtest_vaults set codes = ? where id = ?", codes, vault.ID); err != nil {
 			t.Fatal(err)
 		}
-		var scanned []Vault
-		if err := conn.Select(ctx, &scanned, "select * from encryptedtest_vaults"); err != nil {
+		scanned, err := conn.Select[Vault](ctx, "select * from encryptedtest_vaults")
+		if err != nil {
 			t.Fatal(err)
 		}
 		if len(scanned) != 1 || scanned[0].Codes == nil || !slices.Equal(scanned[0].Codes.Value, []string{"7f3a", "91c2"}) {
@@ -97,7 +98,7 @@ func TestEncryptedValuesNeedAnEncrypterAndAPointerForNull(t *testing.T) {
 	if _, err := conn.Exec(ctx, "insert into encryptedtest_vaults (token, codes) values ('ciphertext', null)"); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Table("encryptedtest_vaults").On(conn).First(ctx, &Vault{}); err == nil || !strings.Contains(err.Error(), "WithEncrypter") {
+	if _, err := db.Table("encryptedtest_vaults").On(conn).First[Vault](ctx); err == nil || !strings.Contains(err.Error(), "WithEncrypter") {
 		t.Errorf("a read without an encrypter = %v, want an error that names WithEncrypter", err)
 	}
 

@@ -125,11 +125,24 @@ func (m via[U]) Handle(r *web.Request, next web.Next) *web.Response {
 //
 //	return auth.RedirectIntended("/dashboard")
 func RedirectIntended(fallback string) *web.Response {
-	return web.Redirect(fallback).Then(func(r *web.Request, res *web.Response) error {
+	return redirectIntended(web.Redirect(fallback))
+}
+
+// RedirectIntendedRoute redirects the user to the URL saved in the session
+// like [RedirectIntended], or to the named route with params if no intended
+// URL is stored:
+//
+//	return auth.RedirectIntendedRoute("dashboard")
+func RedirectIntendedRoute(name string, params ...any) *web.Response {
+	return redirectIntended(web.RedirectRoute(name, params...))
+}
+
+func redirectIntended(res *web.Response) *web.Response {
+	return res.Then(func(r *web.Request, res *web.Response) error {
 		if !r.HasSession() {
 			return nil
 		}
-		if intended, ok := r.Session().Pull(intendedKey).(string); ok && intended != "" {
+		if intended, ok := r.Session().Pull[string](intendedKey); ok && intended != "" {
 			res.Header.Set("Location", intended)
 		}
 

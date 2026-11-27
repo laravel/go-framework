@@ -26,8 +26,8 @@ import (
 )
 
 func sum(r *web.Request) *web.Response {
-	var total int64
-	if err := db.From(r).SelectOne(r.Context(), &total, "select ? + ?", 2, 3); err != nil {
+	total, err := db.From(r).SelectOne[int64](r.Context(), "select ? + ?", 2, 3)
+	if err != nil {
 		return web.Fail(err)
 	}
 
@@ -55,8 +55,9 @@ func TestARowThatIsntFoundIsAPlain404OutsideDebugMode(t *testing.T) {
 	for _, debug := range []bool{false, true} {
 		t.Run(fmt.Sprintf("debug=%v", debug), func(t *testing.T) {
 			show := func(r *web.Request) *web.Response {
-				var post struct{ ID int64 }
-				if err := db.Table("posts").Where("id", "=", r.PathValue("post")).First(r.Context(), &post); err != nil {
+				type postRow struct{ ID int64 }
+				post, err := db.Table("posts").Where("id", "=", r.PathValue("post")).First[postRow](r.Context())
+				if err != nil {
 					return web.Fail(err)
 				}
 
@@ -198,8 +199,8 @@ func TestHandlersQueryNamedConnections(t *testing.T) {
 
 			report := func(r *web.Request) *web.Response {
 				reporting := db.From(db.Connection(r, "reporting"))
-				var total int64
-				if err := reporting.SelectOne(r.Context(), &total, "select 2 + 3"); err != nil {
+				total, err := reporting.SelectOne[int64](r.Context(), "select 2 + 3")
+				if err != nil {
 					return web.Fail(err)
 				}
 
@@ -440,8 +441,8 @@ func TestStickyConnectionsReadTheirOwnWritesForTheRestOfTheRequest(t *testing.T)
 
 	// The replica is the MariaDB server, whose version says so.
 	onReplica := func(r *web.Request) bool {
-		var mariadb bool
-		if err := db.From(db.Connection(r, "primary")).SelectOne(r.Context(), &mariadb, "select @@version like '%MariaDB%'"); err != nil {
+		mariadb, err := db.From(db.Connection(r, "primary")).SelectOne[bool](r.Context(), "select @@version like '%MariaDB%'")
+		if err != nil {
 			t.Fatal(err)
 		}
 		return mariadb

@@ -47,7 +47,7 @@ The `memory` store keeps values in each process's memory and loses them when the
 <a name="the-features-table"></a>
 ### The features table
 
-The `database` store keeps values in a `features` table. Before you check your first feature, create a [migration](migrations.md) for the table and list it in [`migrations.All`](migrations.md#registering-migrations):
+The `database` store keeps values in a `features` table. Before you check your first feature, create a [migration](migrations.md) that calls `feature.CreateTable(ctx)` and list it in [`migrations.All`](migrations.md#registering-migrations):
 
 ```go
 // database/migrations/2026_01_01_000000_create_features_table.go
@@ -56,18 +56,11 @@ package migrations
 import (
 	"context"
 
-	"go.laravel.com/schema"
+	"go.laravel.com/feature"
 )
 
 func createFeaturesTable(ctx context.Context) error {
-	return schema.Create(ctx, "features", func(table *schema.Blueprint) {
-		table.ID()
-		table.String("name")
-		table.String("scope")
-		table.Text("value")
-		table.Timestamps()
-		table.Unique("name", "scope")
-	})
+	return feature.CreateTable(ctx)
 }
 ```
 
@@ -77,7 +70,7 @@ Then run your migrations:
 laravel migrate
 ```
 
-Keep the unique index on `name` and `scope`, so that when two requests check a feature for the same user for the first time at once, they agree on one stored value.
+`feature.CreateTable` creates the `features` table (or the table configured by `DB_FEATURE_TABLE`) with its unique index on `name` and `scope`, so concurrent first-time checks agree on one stored value.
 
 <a name="defining-features"></a>
 ## Defining features
@@ -333,7 +326,7 @@ if active {
 <a name="middleware"></a>
 ### Middleware
 
-To restrict a route to users who have a feature, attach the `middleware.RequireFeature` middleware in your route file. It takes the feature and a function that finds the scope in the request, such as the logged-in user. When the feature is inactive, Laravel responds with `400 Bad Request`:
+To restrict a route to users who have a feature, attach `middleware.RequireFeature` in your route file. For user-scoped features, it reads the logged-in user from the request automatically; for `feature.Global` features, it checks the global scope. When the feature is inactive, Laravel responds with `400 Bad Request`:
 
 ```go
 package routes
@@ -342,32 +335,34 @@ import (
 	"go.laravel.com/config"
 	"go.laravel.com/middleware"
 	"go.laravel.com/routing"
-	"go.laravel.com/web"
 
 	"app/features"
 	"app/handlers/servers"
-	"app/models"
 )
 
 func API(route *routing.Router, cfg *config.Config) {
-	route.Middleware(middleware.RequireFeature(features.NewAPI, loggedIn)).
+	route.Middleware(middleware.RequireFeature(features.NewAPI)).
 		Get("/servers", servers.Index)
-}
-
-func loggedIn(r *web.Request) (*models.User, error) {
-	return r.User[models.User](), nil
 }
 ```
 
 To require several features, attach one `RequireFeature` for each. To return a different response when the feature is inactive, such as a redirect to an upgrade page, pass a handler to `Otherwise`, which runs in place of the route's handler:
 
 ```go
-route.Middleware(middleware.RequireFeature(features.NewAPI, loggedIn).Otherwise(func(r *web.Request) *web.Response {
+route.Middleware(middleware.RequireFeature(features.NewAPI).Otherwise(func(r *web.Request) *web.Response {
 	return web.Redirect("/upgrade")
 })).Get("/servers", servers.Index)
 ```
 
-For an application-wide feature, pass `nil` in place of the function. For a team feature, pass a function that loads the request's team, such as `func(r *web.Request) (*models.Team, error)`.
+For a custom scope such as a team, chain `For` with a function that resolves the scope from the request:
+
+```go
+route.Middleware(middleware.RequireFeature(features.BillingV2).For(func(r *web.Request) (*models.Team, error) {
+	team, err := model.FromRoute[models.Team](r, "team")
+
+	return &team, err
+})).Get("/teams/{team}/billing", billing.Show)
+```
 
 <a name="sharing-features-with-pages"></a>
 ### Sharing features with pages
@@ -538,11 +533,12 @@ import (
 )
 
 func UpdateFeature(r *web.Request) *web.Response {
-	var input struct {
+	type featureInput struct {
 		Name  string `json:"name"`
 		Value any    `json:"value"`
 	}
-	if err := r.Bind(&input); err != nil {
+	input, err := r.Bind[featureInput]()
+	if err != nil {
 		return web.Fail(err)
 	}
 
