@@ -3,6 +3,7 @@ package web_test
 import (
 	"context"
 	"errors"
+	"html/template"
 	"io"
 	"net/http"
 	"net/url"
@@ -198,3 +199,67 @@ func TestABareKernelRecordsBroadcastsInATestsFake(t *testing.T) {
 type testContext struct{ ctx context.Context }
 
 func (c testContext) Context() context.Context { return c.ctx }
+
+func TestStreamingResponsesKeepMiddlewareContext(t *testing.T) {
+	type teamKey struct{}
+	withTeam := web.MiddlewareFunc(func(r *web.Request, next web.Next) *web.Response {
+		return next(r.WithContext(context.WithValue(r.Context(), teamKey{}, "acme")))
+	})
+	stdHeader := web.WrapMiddleware(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r)
+		})
+	})
+
+	views, err := viewset.New(viewset.Options{
+		App: fstest.MapFS{"tasks/row.html": {Data: []byte(`<li>{{team}}:{{.}}</li>`)}},
+		Funcs: func(ctx context.Context) template.FuncMap {
+			return template.FuncMap{"team": func() string {
+				team, _ := ctx.Value(teamKey{}).(string)
+				return team
+			}}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var reportedTeam string
+	handler := web.Handler(func(r *web.Request) *web.Response {
+		if r.URL.Path == "/stream-error" {
+			return web.Stream(func(io.Writer) error {
+				return errors.New("stream broke")
+			})
+		}
+
+		return web.EventStream{
+			Events: func(yield func(web.Event) bool) {
+				yield(web.Event{Name: "task-added", Data: web.Partial{View: "tasks.row", Data: "Ship"}})
+			},
+			End: &web.Event{Name: "done", Data: "bye"},
+		}.Response()
+	}).Through(stdHeader, withTeam)
+
+	k, _ := kernel(handler)
+	k.Views = views
+	k.Errors.Report = func(ctx context.Context, _ error) {
+		reportedTeam, _ = ctx.Value(teamKey{}).(string)
+	}
+
+	c := webtest.New(t, k)
+	if diff := cmp.Diff("event: task-added\ndata: <li>acme:Ship</li>\n\nevent: done\ndata: bye\n\n", c.Get("/events").Body); diff != "" {
+		t.Errorf("events differ (-want +got):\n%s", diff)
+	}
+
+	func() {
+		defer func() {
+			if value := recover(); value != http.ErrAbortHandler {
+				t.Errorf("stream error recovered %v, want http.ErrAbortHandler", value)
+			}
+		}()
+		c.Get("/stream-error")
+	}()
+	if reportedTeam != "acme" {
+		t.Errorf("Errors.Report saw team %q, want %q", reportedTeam, "acme")
+	}
+}

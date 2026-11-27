@@ -34,6 +34,7 @@ type Response struct {
 	Body []byte
 
 	stream  func(w http.ResponseWriter, r *Request)
+	request *Request
 	cookies []*http.Cookie
 	pending []func(r *Request, res *Response) error
 	err     error
@@ -274,6 +275,9 @@ func (res *Response) finish(r *Request) error {
 	if res.Header == nil {
 		res.Header = http.Header{}
 	}
+	if res.request == nil {
+		res.request = r
+	}
 	if res.err != nil {
 		return res.err
 	}
@@ -304,7 +308,7 @@ func (res *Response) write(w http.ResponseWriter, r *Request) {
 	}
 
 	if res.stream != nil {
-		res.stream(w, r)
+		res.stream(w, cmp.Or(res.request, r))
 		return
 	}
 
