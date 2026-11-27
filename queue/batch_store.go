@@ -22,6 +22,10 @@ type BatchStore struct {
 
 // NewBatchStore returns a [*BatchStore] backed by table and jobsTable on conn.
 func NewBatchStore(conn *db.DB, table, jobsTable string) *BatchStore {
+	if conn != nil {
+		conn = conn.Writer()
+	}
+
 	return &BatchStore{conn: conn, table: table, jobsTable: jobsTable}
 }
 

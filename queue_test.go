@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -1325,4 +1326,56 @@ func TestABatchMemberAddingToItsChainCompletesOnSync(t *testing.T) {
 			t.Errorf("FindBatch returned %+v, %t, %v, want 3/3 finished", batch, ok, err)
 		}
 	})
+}
+
+func TestQueueTablesReadFromTheWriterWhenReplicasLag(t *testing.T) {
+	dir := t.TempDir()
+	writerURL := "sqlite://" + filepath.Join(dir, "writer.sqlite")
+	replicaURL := "sqlite://" + filepath.Join(dir, "replica.sqlite")
+	for _, u := range []string{writerURL, replicaURL} {
+		conn, err := db.Open(db.Config{URL: u}, databaseDrivers...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		createQueueTables(t, conn)
+		_ = conn.Close()
+	}
+
+	cfg := laraveltest.Config()
+	cfg.Database.URL = writerURL
+	cfg.Database.ReadHosts = []string{replicaURL}
+	cfg.Queue.Default = "database"
+	jobs := cfg.Queue.Connections["database"]
+	jobs.Table = "apptest_jobs"
+	cfg.Queue.Connections["database"] = jobs
+	cfg.Queue.Failed.Table = "apptest_failed_jobs"
+	cfg.Queue.Batches = config.JobBatches{Table: "apptest_job_batches", JobsTable: "apptest_job_batch_jobs"}
+	client := laraveltest.New(t, queueOptions(cfg))
+	ctx := client.Context()
+	q := queue.From(ctx)
+
+	key := noteKey(t)
+	id, err := queue.NewBatch(noteJob{Key: key, Note: "ok"}, noteJob{Key: key, Note: "boom", Fail: 1}).
+		AllowFailures().Dispatch(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sizes, ok, err := q.Sizes(ctx, "database", "default")
+	if err != nil || !ok || sizes.Pending != 2 {
+		t.Fatalf("Sizes returned %+v, %t, %v, want 2 pending from the writer", sizes, ok, err)
+	}
+
+	client.Command("queue:work --stop-when-empty").AssertSuccessful()
+	if want := []string{"ok", "boom", "failed: boom failed"}; !slices.Equal(noted(key), want) {
+		t.Errorf("noted %q, want %q", noted(key), want)
+	}
+
+	batch, found, err := queue.FindBatch(ctx, id)
+	if err != nil || !found || batch.FailedJobs != 1 {
+		t.Errorf("FindBatch returned %+v, %t, %v, want 1 failed job", batch, found, err)
+	}
+	failed, err := q.Failed().All(ctx)
+	if err != nil || len(failed) != 1 {
+		t.Errorf("Failed().All returned %d jobs, %v, want 1", len(failed), err)
+	}
 }

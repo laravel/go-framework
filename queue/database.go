@@ -26,6 +26,10 @@ type DatabaseDriver struct {
 // NewDatabaseDriver returns a [*DatabaseDriver] that stores jobs in table
 // (typically "jobs") on conn.
 func NewDatabaseDriver(conn *db.DB, table string) *DatabaseDriver {
+	if conn != nil {
+		conn = conn.Writer()
+	}
+
 	return &DatabaseDriver{conn: conn, table: table}
 }
 
