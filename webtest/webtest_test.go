@@ -495,3 +495,24 @@ func TestBodyMethodsSendRawPayloadAndContentType(t *testing.T) {
 	client.PutBody("/hook", "application/xml", []byte("<a/>")).AssertOK().AssertSee("PUT|application/xml|<a/>")
 	client.PatchBody("/hook", "application/json", []byte("[1,2]")).AssertOK().AssertSee("PATCH|application/json|[1,2]")
 }
+
+func TestInertiaReloadPreservesHostAndScheme(t *testing.T) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != "acme.example.org" || r.TLS == nil {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Header.Get("X-Inertia") != "" {
+			w.Header().Set("X-Inertia", "true")
+			fmt.Fprintf(w, `{"component":"Dashboard","url":%q,"props":{"host":%q,"partial":%q}}`,
+				r.URL.RequestURI(), r.Host, r.Header.Get("X-Inertia-Partial-Data"))
+			return
+		}
+		fmt.Fprintf(w, `<script type="application/json" data-page="app">{"component":"Dashboard","url":%q,"props":{},"deferredProps":{"default":["stats"]}}</script>`,
+			r.URL.RequestURI())
+	})
+
+	page := webtest.New(t, handler).Get("https://acme.example.org/dashboard?tab=1").AssertOK()
+	page.Reload().AssertOK().AssertProp("host", "acme.example.org")
+	page.LoadDeferredProps().AssertOK().AssertProp("host", "acme.example.org").AssertProp("partial", "stats")
+}
