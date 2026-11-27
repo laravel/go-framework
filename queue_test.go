@@ -721,6 +721,15 @@ func TestARateLimitedJobWaitsForTheLimitUntilItsRetryForEnds(t *testing.T) {
 		if got := noted(brief); len(got) != 1 {
 			t.Errorf("the brief jobs ran %d times, want once", len(got))
 		}
+
+		quiet := key + "-quiet"
+		if _, err := queue.Bulk(client.Context(), briefLimitedJob{limitedJob{Key: quiet}}, briefLimitedJob{limitedJob{Key: quiet}}); err != nil {
+			t.Fatal(err)
+		}
+		client.Command("queue:work --stop-when-empty --quiet").AssertSuccessful().AssertNoOutput()
+		if got := noted(quiet); len(got) != 1 {
+			t.Errorf("the quiet jobs ran %d times, want once", len(got))
+		}
 	})
 }
 

@@ -208,6 +208,10 @@ func (w *queueWorkCommand) process(ctx context.Context, worker *queue.Worker, jo
 		c.Errorf("a job couldn't be settled: %v", err)
 		return
 	}
+	// Failures are reported to the logs, so --quiet hides every job line.
+	if c.Verbosity == console.Quiet {
+		return
+	}
 
 	line := jobLabel(processed.Name)
 	if processed.Outcome != queue.Succeeded {
