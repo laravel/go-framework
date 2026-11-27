@@ -24,6 +24,7 @@ import (
 	"go.laravel.com/db/mysql"
 	"go.laravel.com/db/postgres"
 	"go.laravel.com/db/sqlite"
+	"go.laravel.com/internal/scope"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/redis"
 	"go.laravel.com/routing"
@@ -772,10 +773,28 @@ func TestFlexibleRefreshRunsAsApplicationBackgroundWork(t *testing.T) {
 	}
 }
 
+type cacheScope struct {
+	cache  *cache.Cache
+	memos  *cache.Memos
+	logger *slog.Logger
+}
+
+func (s cacheScope) Cache() *cache.Cache      { return s.cache }
+func (s cacheScope) CacheMemos() *cache.Memos { return s.memos }
+func (s cacheScope) Logger() *slog.Logger {
+	if s.logger != nil {
+		return s.logger
+	}
+
+	return slog.Default()
+}
+
 func TestAMemoizedStaleValueIsRefreshedOnce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := cache.New(cache.NewMemoryStore(), "app_")
-		kernel := &web.Kernel{Cache: c}
+		requestContext := func() context.Context {
+			return scope.With(t.Context(), cacheScope{cache: c, memos: &cache.Memos{}})
+		}
 		var calls atomic.Int64
 		release := make(chan struct{})
 		count := func(context.Context) (int64, error) {
@@ -792,12 +811,12 @@ func TestAMemoizedStaleValueIsRefreshedOnce(t *testing.T) {
 			synctest.Wait()
 		}
 
-		flexible(kernel.Context(t.Context()))
+		flexible(requestContext())
 		time.Sleep(6 * time.Minute)
 
 		// The first request's refresh holds the lock while the second
 		// request finds the value stale too, and remembers it.
-		first, second := kernel.Context(t.Context()), kernel.Context(t.Context())
+		first, second := requestContext(), requestContext()
 		flexible(first)
 		flexible(second)
 		close(release)
@@ -882,7 +901,10 @@ func TestTheCacheLogsEachKeyWithoutItsPrefixOrValue(t *testing.T) {
 			return a
 		},
 	}))
-	ctx := (&web.Kernel{Cache: cache.New(cache.NewMemoryStore(), "app_"), Logger: logger}).Context(t.Context())
+	ctx := scope.With(t.Context(), cacheScope{
+		cache:  cache.New(cache.NewMemoryStore(), "app_"),
+		logger: logger,
+	})
 
 	if _, err := cache.Remember(ctx, "users:count", time.Minute, func(context.Context) (int, error) { return 42, nil }); err != nil {
 		t.Fatal(err)

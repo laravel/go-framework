@@ -2,6 +2,7 @@ package routing_test
 
 import (
 	"bytes"
+	"context"
 	"log/slog"
 	"mime/multipart"
 	"net/http"
@@ -15,6 +16,8 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
+	"go.laravel.com/config"
+	"go.laravel.com/internal/scope"
 	"go.laravel.com/routing"
 	"go.laravel.com/urls"
 	"go.laravel.com/web"
@@ -56,8 +59,33 @@ func serve(t *testing.T, register func(route *routing.Router)) *webtest.Client {
 	return webtest.New(t, kernel(handler, router))
 }
 
+type routeScope struct {
+	cfg    *config.Config
+	logger *slog.Logger
+	urls   *urls.Generator
+}
+
+func (s routeScope) Config() *config.Config { return s.cfg }
+func (s routeScope) Logger() *slog.Logger   { return s.logger }
+func (s routeScope) URLs() *urls.Generator  { return s.urls }
+
 func kernel(handler web.Handler, router *routing.Router) *web.Kernel {
-	return &web.Kernel{Handler: handler, Routes: router.Lookup, Logger: slog.New(slog.DiscardHandler)}
+	cfg := config.Default()
+	logger := slog.New(slog.DiscardHandler)
+	generator := &urls.Generator{Root: cfg.App.URL, Lookup: router.Lookup}
+
+	return &web.Kernel{
+		Config:  cfg,
+		Handler: handler,
+		Logger:  logger,
+		Scope: func(r *web.Request) context.Context {
+			return scope.With(r.Context(), routeScope{
+				cfg:    cfg,
+				logger: logger,
+				urls:   generator.WithRoot(r.Root()),
+			})
+		},
+	}
 }
 
 func TestRoutesMatchByMethodAndPath(t *testing.T) {

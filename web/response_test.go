@@ -13,9 +13,8 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
-	"go.laravel.com/broadcast"
-	"go.laravel.com/broadcasttest"
-	"go.laravel.com/internal/fake"
+	"go.laravel.com/config"
+	"go.laravel.com/internal/scope"
 	"go.laravel.com/internal/viewset"
 	"go.laravel.com/session"
 	"go.laravel.com/validation"
@@ -179,26 +178,29 @@ func TestTestsSeeTheErrorAResponseWasRenderedFromAndWhatWasReported(t *testing.T
 	c.Get("/missing").AssertOK().AssertNothingReported()
 }
 
-func TestABareKernelRecordsBroadcastsInATestsFake(t *testing.T) {
-	k, _ := kernel(func(r *web.Request) *web.Response {
-		if err := broadcast.Send(r, broadcast.Public("orders"), "OrderShipped", map[string]any{"id": 7}); err != nil {
-			return web.Fail(err)
-		}
-
-		return web.NoContent()
-	})
-	broadcasts := broadcasttest.New(testContext{fake.WithTest(k.Context(t.Context()), t)})
-
-	webtest.New(t, k).Post("/", nil).AssertNoContent()
-	if got := len(broadcasts.Named("OrderShipped")); got != 1 {
-		t.Errorf("the fake recorded %d OrderShipped broadcasts, want 1", got)
-	}
+type customScope struct {
+	cfg    *config.Config
+	marker string
 }
 
-// testContext is a test client's context, for the fakes of a bare kernel.
-type testContext struct{ ctx context.Context }
+func (s customScope) Config() *config.Config { return s.cfg }
+func (s customScope) Marker() string         { return s.marker }
 
-func (c testContext) Context() context.Context { return c.ctx }
+func TestKernelScopeSuppliesTheRequestScope(t *testing.T) {
+	cfg := config.Default()
+	cfg.App.Name = "Injected"
+
+	k, _ := kernel(func(r *web.Request) *web.Response {
+		got := scope.Get[interface{ Marker() string }](r, "test").Marker()
+		return web.Text(config.From(r).App.Name + ":" + got)
+	})
+	k.Config = cfg
+	k.Scope = func(r *web.Request) context.Context {
+		return scope.With(r.Context(), customScope{cfg: cfg, marker: r.Root()})
+	}
+
+	webtest.New(t, k).Get("/").AssertOK().AssertSee("Injected:http://example.com")
+}
 
 func TestStreamingResponsesKeepMiddlewareContext(t *testing.T) {
 	type teamKey struct{}

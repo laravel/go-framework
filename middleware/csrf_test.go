@@ -3,7 +3,6 @@ package middleware_test
 import (
 	"bytes"
 	"encoding/base64"
-	"log/slog"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -47,7 +46,7 @@ func serveCSRF(t *testing.T, protect middleware.ValidateCSRFToken) *webtest.Clie
 		t.Fatal(err)
 	}
 
-	client := webtest.New(t, &web.Kernel{Config: cfg, Handler: handler, Logger: slog.New(slog.DiscardHandler)})
+	client := webtest.New(t, newKernel(cfg, handler, nil))
 
 	return client.WithHeader("Sec-Fetch-Site", "cross-site")
 }
@@ -208,7 +207,7 @@ func TestProtectNeedsASession(t *testing.T) {
 
 	cfg := config.Default()
 	cfg.App.Debug = false
-	client := webtest.New(t, &web.Kernel{Config: cfg, Handler: handler, Logger: slog.New(slog.DiscardHandler)})
+	client := webtest.New(t, newKernel(cfg, handler, nil))
 	client.GetJSON("/").
 		AssertStatus(http.StatusInternalServerError).
 		AssertJSONPath("message", "Server Error").

@@ -17,6 +17,7 @@ import (
 
 	"go.laravel.com/cookie"
 	"go.laravel.com/crypt"
+	"go.laravel.com/internal/scope"
 	"go.laravel.com/urls"
 	"go.laravel.com/web"
 )
@@ -120,9 +121,13 @@ func (res *Response) cookie(name string) *http.Cookie {
 		plain := *set
 		plain.Value = cookie.Unescape(set.Value)
 		if res.Request != nil {
-			if encrypter, err := crypt.From(res.Request); err == nil {
-				if value, ok := cookie.Decrypt(encrypter, name, plain.Value); ok {
-					plain.Value = value
+			if app, ok := scope.Find[interface {
+				Encrypter() (*crypt.Encrypter, error)
+			}](res.Request); ok {
+				if encrypter, err := app.Encrypter(); err == nil {
+					if value, ok := cookie.Decrypt(encrypter, name, plain.Value); ok {
+						plain.Value = value
+					}
 				}
 			}
 		}
