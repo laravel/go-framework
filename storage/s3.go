@@ -24,6 +24,17 @@ import (
 // that ends sooner is one plain upload.
 const partSize = 8 << 20
 
+// s3Client disables automatic gzip negotiation so S3 objects stored with
+// Content-Encoding: gzip keep their stored bytes and Content-Length.
+var s3Client = newS3Client()
+
+func newS3Client() *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DisableCompression = true
+
+	return &http.Client{Transport: transport}
+}
+
 // s3 keeps files in an S3-compatible bucket, through its REST API.
 type s3 struct {
 	bucket      string
@@ -73,7 +84,7 @@ func newS3(cfg config.S3Disk) (driver, error) {
 		region:      aws.Region(cfg.Region, cfg.Endpoint),
 		public:      strings.TrimRight(cfg.URL, "/"),
 		credentials: aws.CredentialsFor(cfg.Credentials),
-		client:      &http.Client{},
+		client:      s3Client,
 	}, nil
 }
 
@@ -248,7 +259,7 @@ type s3Object struct {
 }
 
 func (o *s3Object) Read(p []byte) (int, error) {
-	if o.offset >= o.size {
+	if o.size >= 0 && o.offset >= o.size {
 		return 0, io.EOF
 	}
 	if o.body != nil && o.bodyAt != o.offset {
@@ -282,6 +293,9 @@ func (o *s3Object) Read(p []byte) (int, error) {
 }
 
 func (o *s3Object) Seek(offset int64, whence int) (int64, error) {
+	if o.size < 0 {
+		return 0, fmt.Errorf("storage: can't seek %s without a Content-Length from S3: %w", o.key, errors.ErrUnsupported)
+	}
 	switch whence {
 	case io.SeekCurrent:
 		offset += o.offset

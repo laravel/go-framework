@@ -2,6 +2,7 @@ package storage_test
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -749,5 +750,157 @@ func TestS3TransferBetweenEndpointsWithSameBucketName(t *testing.T) {
 
 	if err := disk.CopyToDisk(ctx, "avatars/1.png", disk.Disk("alias"), ""); !errors.Is(err, fs.ErrInvalid) {
 		t.Errorf("CopyToDisk to the same endpoint and bucket = %v, want fs.ErrInvalid", err)
+	}
+}
+
+func TestS3ReadsGzipEncodedObject(t *testing.T) {
+	plain := []byte(strings.Repeat("hello from a gzip-encoded S3 object\n", 16))
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	if _, err := gz.Write(plain); err != nil {
+		t.Fatal(err)
+	}
+	must(t, gz.Close())
+	compressed := buf.Bytes()
+
+	const key = "assets/app.js"
+	const etag = `"gzip-object-etag"`
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/acme/"+key {
+			http.Error(w, "<Error><Code>NoSuchKey</Code></Error>", http.StatusNotFound)
+			return
+		}
+
+		w.Header().Set("Content-Type", "text/javascript")
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Set("ETag", etag)
+
+		switch r.Method {
+		case http.MethodHead:
+			w.Header().Set("Content-Length", strconv.Itoa(len(compressed)))
+			w.WriteHeader(http.StatusOK)
+
+		case http.MethodGet:
+			if rng := r.Header.Get("Range"); rng != "" {
+				if match := r.Header.Get("If-Match"); match != "" && match != etag {
+					w.WriteHeader(http.StatusPreconditionFailed)
+					return
+				}
+				spec, ok := strings.CutPrefix(rng, "bytes=")
+				startStr, endStr, hasDash := strings.Cut(spec, "-")
+				start, err1 := strconv.Atoi(startStr)
+				end, err2 := strconv.Atoi(endStr)
+				if !ok || !hasDash || err1 != nil || err2 != nil || start < 0 || end >= len(compressed) || start > end {
+					w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+					return
+				}
+				part := compressed[start : end+1]
+				w.Header().Set("Content-Range", "bytes "+strconv.Itoa(start)+"-"+strconv.Itoa(end)+"/"+strconv.Itoa(len(compressed)))
+				w.Header().Set("Content-Length", strconv.Itoa(len(part)))
+				w.WriteHeader(http.StatusPartialContent)
+				_, _ = w.Write(part)
+				return
+			}
+			w.Header().Set("Content-Length", strconv.Itoa(len(compressed)))
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(compressed)
+
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	disk := open(t, map[string]config.Disk{
+		"main": config.S3Disk{
+			Bucket:      "acme",
+			Region:      "us-east-1",
+			Endpoint:    server.URL,
+			PathStyle:   true,
+			Credentials: config.AWSCredentials{AccessKeyID: "AKID", SecretAccessKey: "secret"},
+		},
+	})
+	ctx := t.Context()
+
+	size, err := disk.Size(ctx, key)
+	must(t, err)
+	if size != int64(len(compressed)) {
+		t.Fatalf("Size = %d, want %d", size, len(compressed))
+	}
+
+	got, err := disk.Get(ctx, key)
+	must(t, err)
+	if !bytes.Equal(got, compressed) {
+		t.Errorf("Get returned %d bytes, want %d stored bytes", len(got), len(compressed))
+	}
+
+	file, err := disk.ReadStream(ctx, key)
+	must(t, err)
+	defer file.Close()
+	if file.Size != size {
+		t.Errorf("ReadStream file.Size = %d, want %d", file.Size, size)
+	}
+	streamed, err := io.ReadAll(file)
+	must(t, err)
+	if !bytes.Equal(streamed, compressed) {
+		t.Errorf("ReadStream returned %d bytes, want %d stored bytes", len(streamed), len(compressed))
+	}
+
+	if pos, err := file.Seek(10, io.SeekStart); err != nil || pos != 10 {
+		t.Fatalf("Seek(10, SeekStart) = %d, %v", pos, err)
+	}
+	rest, err := io.ReadAll(file)
+	must(t, err)
+	if !bytes.Equal(rest, compressed[10:]) {
+		t.Errorf("ReadStream after Seek(10) returned %d bytes, want %d stored bytes", len(rest), len(compressed)-10)
+	}
+}
+
+func TestS3ReadsChunkedObject(t *testing.T) {
+	body := []byte("chunked response without a Content-Length header")
+	const key = "exports/report.txt"
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/acme/"+key || r.Method != http.MethodGet {
+			http.Error(w, "<Error><Code>NoSuchKey</Code></Error>", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain")
+		w.WriteHeader(http.StatusOK)
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		_, _ = w.Write(body)
+	}))
+	t.Cleanup(server.Close)
+
+	disk := open(t, map[string]config.Disk{
+		"main": config.S3Disk{
+			Bucket:      "acme",
+			Region:      "us-east-1",
+			Endpoint:    server.URL,
+			PathStyle:   true,
+			Credentials: config.AWSCredentials{AccessKeyID: "AKID", SecretAccessKey: "secret"},
+		},
+	})
+	ctx := t.Context()
+
+	got, err := disk.Get(ctx, key)
+	must(t, err)
+	if !bytes.Equal(got, body) {
+		t.Errorf("Get = %q, want %q", got, body)
+	}
+
+	file, err := disk.ReadStream(ctx, key)
+	must(t, err)
+	defer file.Close()
+	if _, err := file.Seek(5, io.SeekStart); !errors.Is(err, errors.ErrUnsupported) {
+		t.Errorf("Seek on chunked object = %v, want errors.ErrUnsupported", err)
+	}
+	streamed, err := io.ReadAll(file)
+	must(t, err)
+	if !bytes.Equal(streamed, body) {
+		t.Errorf("ReadStream = %q, want %q", streamed, body)
 	}
 }
