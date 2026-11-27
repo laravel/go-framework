@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -19,30 +18,20 @@ const timeout = 2 * time.Second
 
 // A Socket is a connection to Laravel Cloud's socket, such as
 // unix:///tmp/cloud-init.sock or tcp://127.0.0.1:9000, opened on the
-// first line and again after a line fails. A Socket is safe for concurrent
-// use.
-//
-// A line that can't be written is dropped, so Laravel Cloud being
-// unreachable never fails the work that wrote it. The first line dropped
-// after a working one says so on standard error, which doesn't go through
-// the socket.
+// first line and reconnected once after a cached connection fails. A Socket
+// is safe for concurrent use.
 type Socket struct {
 	address string
 
-	mu       sync.Mutex
-	conn     net.Conn
-	dropping bool
+	mu     sync.Mutex
+	conn   net.Conn
+	closed bool
 }
 
-// sockets holds the process's Socket for each address.
-var sockets sync.Map
-
-// SocketAt returns the process's socket at address, so the process holds one
-// connection and reports an unreachable socket on standard error once.
-func SocketAt(address string) *Socket {
-	socket, _ := sockets.LoadOrStore(address, &Socket{address: address})
-
-	return socket.(*Socket)
+// NewSocket returns a Socket writing to address. The caller owns the socket
+// and should close it with [Socket.Close] when done.
+func NewSocket(address string) *Socket {
+	return &Socket{address: address}
 }
 
 // Address returns the socket address s writes to.
@@ -50,22 +39,32 @@ func (s *Socket) Address() string {
 	return s.address
 }
 
+// Close closes the underlying connection, if one is open, and prevents future
+// writes from opening another.
+func (s *Socket) Close() error {
+	s.mu.Lock()
+	s.closed = true
+	conn := s.conn
+	s.conn = nil
+	s.mu.Unlock()
+	if conn == nil {
+		return nil
+	}
+
+	return conn.Close()
+}
+
 // Send writes line, which ends with a newline. The error says why the line
-// was dropped.
+// couldn't be written.
 func (s *Socket) Send(line []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	err := s.write(line)
-	switch {
-	case err == nil:
-		s.dropping = false
-	case !s.dropping:
-		s.dropping = true
-		fmt.Fprintf(os.Stderr, "Laravel Cloud: EVENTS_DROPPED %s can't be written: %v\n", s.address, err)
+	if s.closed {
+		return net.ErrClosed
 	}
 
-	return err
+	return s.write(line)
 }
 
 func (s *Socket) write(line []byte) error {

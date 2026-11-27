@@ -49,7 +49,8 @@ func TestSocketReconnectsOnceAfterPeerDisconnect(t *testing.T) {
 		}
 	}()
 
-	sock := &Socket{address: "unix://" + socketPath}
+	sock := NewSocket("unix://" + socketPath)
+	t.Cleanup(func() { _ = sock.Close() })
 	if err := sock.Send([]byte("first\n")); err != nil {
 		t.Fatalf("first Send failed: %v", err)
 	}

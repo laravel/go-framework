@@ -133,8 +133,6 @@ func get(ctx context.Context, client *http.Client, url, cipher string) (version,
 // the dashboard has been re-dispatched onto its queue.
 func Retried(ctx context.Context, cloud config.Cloud, logger *slog.Logger, job queue.FailedJob) {
 	e := newEvents(cloud.Events, Options{Logger: logger})
+	defer func() { _ = e.socket.Close() }()
 	e.emit(ctx, map[string]any{"_cloud_event": "failed_job", "id": string(job.ID), "queue": job.Queue, "retried_at": timestamp()})
-	if e.conn != nil {
-		_ = e.conn.Close()
-	}
 }

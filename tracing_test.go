@@ -1,6 +1,7 @@
 package laravel_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -642,6 +643,40 @@ func TestJSONLogLinesIncludeTraceAndSpanIDsWhenTracingIsActive(t *testing.T) {
 	}
 	if _, ok := entry2["span_id"]; ok {
 		t.Errorf("untraced JSON line unexpectedly includes span_id: %v", entry2)
+	}
+}
+
+func TestCustomHandlerWrappedWithWebLogHandlerIncludesTraceAndSpanIDs(t *testing.T) {
+	var logs bytes.Buffer
+	options := laravel.Options{
+		Config: laraveltest.Config(),
+		Logger: slog.New(web.LogHandler(slog.NewJSONHandler(&logs, nil))),
+		Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
+			route.Get("/orders", func(r *web.Request) *web.Response {
+				r.Report(errors.New("custom traced failure"))
+				return web.NoContent()
+			})
+		}},
+	}
+	exporter := traced(&options)
+	app, err := laravel.New(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = app.Close() }()
+
+	req := httptest.NewRequest(http.MethodGet, "http://localhost/orders", nil)
+	req.Header.Set("traceparent", "00-"+incomingTrace+"-"+incomingParent+"-01")
+	app.ServeHTTP(httptest.NewRecorder(), req)
+	requestSpan := spanNamed(t, exporter.GetSpans(), "GET /orders")
+
+	var entry map[string]any
+	if err := json.Unmarshal([]byte(strings.TrimSpace(logs.String())), &entry); err != nil {
+		t.Fatalf("invalid JSON %q: %v", logs.String(), err)
+	}
+	if entry["trace_id"] != incomingTrace || entry["span_id"] != requestSpan.SpanContext.SpanID().String() {
+		t.Errorf("traced custom handler line has trace_id=%v span_id=%v, want %s and %s",
+			entry["trace_id"], entry["span_id"], incomingTrace, requestSpan.SpanContext.SpanID())
 	}
 }
 

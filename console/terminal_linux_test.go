@@ -63,10 +63,12 @@ func openScreen(t *testing.T) *screen {
 			}
 		}
 	}()
-	t.Cleanup(func() {
-		tty.Close()
-		master.Close()
-	})
+	// Closing the master ends any read a prompt left blocked on tty. The
+	// tty itself stays open for the rest of the run: a read that outlived its
+	// test holds tty's descriptor number and restores its terminal state when
+	// it returns, which would land on a later test's terminal if the number
+	// were reused.
+	t.Cleanup(func() { master.Close() })
 
 	return s
 }
@@ -366,7 +368,7 @@ func TestTheLogWritesAboveAProgressBar(t *testing.T) {
 
 func waitTermios(t *testing.T, tty *os.File, match func(*unix.Termios) bool) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(time.Second)
 	for time.Now().Before(deadline) {
 		termios, err := unix.IoctlGetTermios(int(tty.Fd()), unix.TCGETS)
 		if err != nil {
@@ -386,7 +388,7 @@ func TestSecretRestoresTerminalEchoOnTrappedSignal(t *testing.T) {
 	signals := make(chan os.Signal, 1)
 	c.Signals = signals
 
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
@@ -430,7 +432,7 @@ func TestRawPromptsStopAndRestoreTerminalOnTrappedSignal(t *testing.T) {
 			signals := make(chan os.Signal, 2)
 			c.Signals = signals
 
-			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
 			defer cancel()
 			done := make(chan error, 1)
 			go func() { done <- tt.ask(ctx, c) }()

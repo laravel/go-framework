@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -18,15 +19,13 @@ import (
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/trace"
 
 	"go.laravel.com/config"
 	"go.laravel.com/internal/cloud"
+	"go.laravel.com/internal/loghandler"
 	"go.laravel.com/internal/symbol"
 	"go.laravel.com/internal/telemetry"
 	"go.laravel.com/internal/terminal"
-	"go.laravel.com/internal/values"
-	"go.laravel.com/web"
 )
 
 // newLogger returns the logger of an application without one of its own,
@@ -98,10 +97,13 @@ func newLogger(cfg *config.Config) (*slog.Logger, io.Closer, error) {
 
 	var branches []slog.Handler
 	if len(textHandlers) > 0 {
-		branches = append(branches, newContextHandler(slog.NewMultiHandler(textHandlers...), false))
+		branches = append(branches, loghandler.New(slog.NewMultiHandler(textHandlers...), loghandler.Options{}))
 	}
 	if len(jsonHandlers) > 0 {
-		branches = append(branches, newContextHandler(slog.NewMultiHandler(jsonHandlers...), true))
+		branches = append(branches, loghandler.New(slog.NewMultiHandler(jsonHandlers...), loghandler.Options{
+			GroupContext: true,
+			TraceIDs:     true,
+		}))
 	}
 
 	return slog.New(slog.NewMultiHandler(branches...)), outputs, errors.Join(errs...)
@@ -195,94 +197,6 @@ func (h spanEvents) WithGroup(name string) slog.Handler {
 	}
 }
 
-// contextHandler attaches request IDs, work tags, and log.With values at the
-// top level of each record, even when WithGroup is active. When groupContext
-// is true, log.With values are nested under "context".
-type contextHandler struct {
-	slog.Handler
-
-	ungrouped    slog.Handler
-	grouped      []func(slog.Handler) slog.Handler
-	groupContext bool
-}
-
-func newContextHandler(inner slog.Handler, groupContext bool) contextHandler {
-	return contextHandler{Handler: inner, ungrouped: inner, groupContext: groupContext}
-}
-
-func (h contextHandler) Handle(ctx context.Context, record slog.Record) error {
-	attrs := h.contextAttrs(ctx)
-	switch {
-	case len(attrs) == 0:
-		return h.Handler.Handle(ctx, record)
-	case len(h.grouped) == 0:
-		record = record.Clone()
-		record.AddAttrs(attrs...)
-
-		return h.Handler.Handle(ctx, record)
-	}
-
-	inner := h.ungrouped.WithAttrs(attrs)
-	for _, apply := range h.grouped {
-		inner = apply(inner)
-	}
-
-	return inner.Handle(ctx, record)
-}
-
-func (h contextHandler) contextAttrs(ctx context.Context) []slog.Attr {
-	var attrs []slog.Attr
-	if h.groupContext {
-		if sc := trace.SpanContextFromContext(ctx); sc.IsValid() {
-			attrs = append(attrs,
-				slog.String("trace_id", sc.TraceID().String()),
-				slog.String("span_id", sc.SpanID().String()),
-			)
-		}
-	}
-	if id := web.RequestID(ctx); id != "" {
-		attrs = append(attrs, slog.String("request_id", id))
-	}
-	if id := cloud.RequestID(ctx); id != "" {
-		attrs = append(attrs, slog.String("cloud_request_id", id))
-	}
-	attrs = append(attrs, values.Entry(ctx)...)
-	if logged := values.Logged(ctx); len(logged) > 0 {
-		if h.groupContext {
-			attrs = append(attrs, slog.GroupAttrs("context", logged...))
-		} else {
-			attrs = append(attrs, logged...)
-		}
-	}
-
-	return attrs
-}
-
-func (h contextHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
-	if len(h.grouped) == 0 {
-		return newContextHandler(h.Handler.WithAttrs(attrs), h.groupContext)
-	}
-
-	return h.with(func(inner slog.Handler) slog.Handler { return inner.WithAttrs(attrs) })
-}
-
-func (h contextHandler) WithGroup(name string) slog.Handler {
-	if name == "" {
-		return h
-	}
-
-	return h.with(func(inner slog.Handler) slog.Handler { return inner.WithGroup(name) })
-}
-
-func (h contextHandler) with(apply func(slog.Handler) slog.Handler) contextHandler {
-	return contextHandler{
-		Handler:      apply(h.Handler),
-		ungrouped:    h.ungrouped,
-		grouped:      append(slices.Clip(h.grouped), apply),
-		groupContext: h.groupContext,
-	}
-}
-
 // minLevel returns the lowest level the channel writes: its own level, or
 // a lower one that a package's override asks for.
 func minLevel(cfg *config.Config, channel config.LogChannel) slog.Level {
@@ -364,7 +278,7 @@ type cloudWriter struct {
 
 func newCloudWriter(address string) *cloudWriter {
 	w := &cloudWriter{
-		socket:  cloud.SocketAt(address),
+		socket:  cloud.NewSocket(address),
 		pending: make(chan []byte, maxPendingCloudLines),
 		done:    make(chan struct{}),
 	}
@@ -375,8 +289,16 @@ func newCloudWriter(address string) *cloudWriter {
 
 func (w *cloudWriter) run() {
 	defer close(w.done)
+	var dropping bool
 	for line := range w.pending {
-		_ = w.socket.Send(line)
+		err := w.socket.Send(line)
+		switch {
+		case err == nil:
+			dropping = false
+		case !dropping && !errors.Is(err, net.ErrClosed):
+			dropping = true
+			fmt.Fprintf(os.Stderr, "Laravel Cloud: EVENTS_DROPPED %s can't be written: %v\n", w.socket.Address(), err)
+		}
 	}
 }
 
@@ -405,8 +327,8 @@ func (w *cloudWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// Close stops accepting new lines and waits up to cloudFlushTimeout for the
-// buffered lines to be sent or dropped by the socket.
+// Close stops accepting new lines, waits up to cloudFlushTimeout for buffered
+// lines to be sent or dropped, and closes the socket connection.
 func (w *cloudWriter) Close() error {
 	w.mu.Lock()
 	if !w.closed {
@@ -422,7 +344,7 @@ func (w *cloudWriter) Close() error {
 	case <-timer.C:
 	}
 
-	return nil
+	return w.socket.Close()
 }
 
 // dailyFiles writes to a file for each day in dir, such as
