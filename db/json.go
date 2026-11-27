@@ -101,7 +101,8 @@ func (d Dialect) jsonText(p jsonPath) string {
 	// and SQLite's json_extract read NULL.
 	value := "json_extract(" + d.Quote(p.column) + ", " + pathLiteral(p.steps) + ")"
 
-	return "(case when json_type(" + value + ") = 'NULL' then null else json_unquote(" + value + ") end)"
+	// Compare two json_type results so the connection's collation doesn't affect the comparison.
+	return "(case when json_type(" + value + ") = json_type('null') then null else json_unquote(" + value + ") end)"
 }
 
 // jsonb reads a PostgreSQL column's path as jsonb, to compare it with a

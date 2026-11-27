@@ -307,6 +307,19 @@ func TestJSONPathsReadCompareAndWriteDocuments(t *testing.T) {
 func TestJSONNullReadsAsNullOnEveryDatabase(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())
+		if conn.Dialect() == db.MySQL {
+			var supported int
+			err := conn.QueryRowContext(ctx, "select count(*) from information_schema.collations where collation_name = 'utf8mb4_0900_bin'").Scan(&supported)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if supported > 0 {
+				conn.Pool().SetMaxOpenConns(1)
+				if _, err := conn.Exec(ctx, "set names utf8mb4 collate utf8mb4_0900_bin"); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
 		create(t, conn, "dbtest_json_nulls", func(table *db.Blueprint) {
 			table.ID()
 			table.String("name")
