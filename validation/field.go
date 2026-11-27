@@ -132,6 +132,18 @@ func (f Field) String() string {
 	return ""
 }
 
+// NumberText returns the original spelling of a submitted number when
+// available, or [Field.String] otherwise.
+func (f Field) NumberText() string {
+	if _, number := f.Value.(float64); number && f.run != nil {
+		if text, ok := f.run.numbers[f.Path]; ok {
+			return text
+		}
+	}
+
+	return f.String()
+}
+
 // Number parses the field's value as a finite float64 from a JSON number or a
 // numeric string such as "42.5". Strings such as "NaN" or "Infinity" return
 // false.

@@ -442,3 +442,29 @@ func TestBindRejectsNonTextValuesForTextUnmarshalers(t *testing.T) {
 			})
 	}
 }
+
+type appointment struct {
+	StartsAt time.Time `json:"starts_at"`
+	EndsAt   string    `json:"ends_at"`
+	On       date.Date `json:"on"`
+}
+
+func (appointment) Rules() validation.Rules {
+	return validation.Rules{"ends_at": {rule.DateTime}}
+}
+
+func TestTimeFieldsUseTheSameFormatAsTheDateTimeRule(t *testing.T) {
+	c := client(t, func(r *web.Request) *web.Response {
+		var form appointment
+		if err := r.Validate(&form); err != nil {
+			return web.Fail(err)
+		}
+
+		return web.JSON(map[string]string{"starts_at": form.StartsAt.UTC().Format(time.RFC3339), "on": form.On.String()})
+	})
+
+	c.PostJSON("/", map[string]string{"starts_at": "2024-02-29t09:30:00-05:00", "ends_at": "2024-02-29t10:30:00-05:00", "on": "2024-02-29"}).
+		AssertOK().AssertJSON(map[string]string{"starts_at": "2024-02-29T14:30:00Z", "on": "2024-02-29"})
+	c.PostJSON("/", map[string]string{"starts_at": "2024-02-29T09:30:00+01:60", "ends_at": "2024-02-29T10:30:00+01:60", "on": "0000-02-29"}).
+		AssertStatus(422).AssertInvalid("starts_at", "ends_at", "on")
+}

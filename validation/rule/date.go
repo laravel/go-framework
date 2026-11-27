@@ -7,6 +7,7 @@ import (
 	_ "time/tzdata" // Timezone works on servers without a zoneinfo database.
 
 	"go.laravel.com/date"
+	"go.laravel.com/internal/datetime"
 	"go.laravel.com/validation"
 )
 
@@ -18,7 +19,7 @@ var (
 		return ok
 	}}
 	// DateTime requires an RFC 3339 timestamp with seconds and a UTC offset,
-	// such as "2026-02-28T09:30:00Z", matching how time.Time unmarshals JSON.
+	// such as "2026-02-28T09:30:00Z".
 	DateTime validation.Rule = check{name: "date", passes: func(f validation.Field) bool {
 		_, ok := instant(f.Value)
 		return ok
@@ -152,61 +153,14 @@ func (c todayComparison) Validate(ctx context.Context, f validation.Field) error
 	return &validation.Failure{Rule: c.name}
 }
 
-// calendar reads a date such as 2026-02-28, with a year from 0001.
 func calendar(value any) (time.Time, bool) {
-	text, ok := value.(string)
-	if !ok || len(text) != 10 || text[4] != '-' || text[7] != '-' || text[:4] == "0000" || !digitsAt(text, 0, 4, 5, 7, 8, 10) {
-		return time.Time{}, false
-	}
-	t, err := time.Parse(time.DateOnly, text)
+	text, _ := value.(string)
 
-	return t, err == nil
+	return datetime.Date(text)
 }
 
-// The latest timestamp that every UTC offset can show with a four-digit
-// year.
-var latestInstant = time.Date(9999, 12, 30, 22, 0, 0, 999999999, time.UTC)
-
-// instant reads an RFC 3339 timestamp with seconds and an offset, such as
-// 2026-02-28T09:30:00Z or 2026-02-28T09:30:00.5-05:00.
 func instant(value any) (time.Time, bool) {
-	text, ok := value.(string)
-	if !ok || len(text) < 20 || text[4] != '-' || text[7] != '-' || text[10] != 'T' && text[10] != 't' || text[13] != ':' || text[16] != ':' ||
-		!digitsAt(text, 0, 4, 5, 7, 8, 10, 11, 13, 14, 16, 17, 19) || text[11:13] >= "24" || text[14:16] >= "60" || text[17:19] >= "60" {
-		return time.Time{}, false
-	}
-	end := 19
-	if text[end] == '.' {
-		start := end + 1
-		end = start
-		for end < len(text) && '0' <= text[end] && text[end] <= '9' {
-			end++
-		}
-		if end-start < 1 || end-start > 9 {
-			return time.Time{}, false
-		}
-	}
-	switch offset := text[end:]; {
-	case offset == "Z" || offset == "z":
-	case len(offset) == 6 && (offset[0] == '+' || offset[0] == '-') && offset[3] == ':' && digitsAt(offset, 1, 3, 4, 6) && offset[1:3] < "24" && offset[4:6] < "60":
-	default:
-		return time.Time{}, false
-	}
-	t, err := time.Parse(time.RFC3339Nano, strings.ToUpper(text))
+	text, _ := value.(string)
 
-	return t, err == nil && !t.After(latestInstant)
-}
-
-// digitsAt reports whether text holds only ASCII digits in each range of
-// bounds, given as start and end pairs.
-func digitsAt(text string, bounds ...int) bool {
-	for i := 0; i < len(bounds); i += 2 {
-		for _, c := range []byte(text[bounds[i]:bounds[i+1]]) {
-			if c < '0' || c > '9' {
-				return false
-			}
-		}
-	}
-
-	return true
+	return datetime.Time(text)
 }

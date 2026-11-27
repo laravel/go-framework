@@ -189,6 +189,47 @@ func TestDecimalFieldsAreValidatedAsNumbers(t *testing.T) {
 		AssertJSONPath("errors.price", []string{"The price field must be a number."})
 }
 
+type exactPrice struct {
+	Price numeric.Decimal `json:"price"`
+}
+
+func (exactPrice) Rules() validation.Rules {
+	return validation.Rules{"price": {rule.Required, rule.Decimal(2), rule.MultipleOf(0.05)}}
+}
+
+func TestValidationKeepsTheDecimalPlacesOfJSONNumbers(t *testing.T) {
+	client := laraveltest.New(t, laravel.Options{Routes: laravel.Routes{API: func(route *routing.Router, _ *config.Config) {
+		route.Post("/prices", func(r *web.Request) *web.Response {
+			if r.Query("round") == "yes" {
+				r.Transform(func(key string, value any) any {
+					if key == "price" {
+						return float64(13)
+					}
+					return value
+				})
+			}
+
+			var form exactPrice
+			if err := r.Validate(&form); err != nil {
+				return web.Fail(err)
+			}
+
+			return web.Text(form.Price.String())
+		})
+	}}})
+
+	client.PostBody("/api/prices", "application/json", []byte(`{"price":12.50}`)).
+		AssertOK().AssertSee("12.50")
+	client.PostBody("/api/prices", "application/json", []byte(`{"price":9007199254740993.25}`)).
+		AssertOK().AssertSee("9007199254740993.25")
+	client.PostBody("/api/prices", "application/json", []byte(`{"price":9007199254740993.23}`)).
+		AssertStatus(422).AssertInvalidMessage("price", "a multiple of 0.05")
+	client.PostBody("/api/prices", "application/json", []byte(`{"price":12.500}`)).
+		AssertStatus(422).AssertInvalidMessage("price", "2 decimal places")
+	client.PostBody("/api/prices?round=yes", "application/json", []byte(`{"price":12.50}`)).
+		AssertStatus(422).AssertInvalidMessage("price", "2 decimal places")
+}
+
 type checkout struct {
 	Email    string          `json:"email"`
 	Shipping checkoutAddress `json:"shipping"`

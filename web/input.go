@@ -16,6 +16,7 @@ import (
 type input struct {
 	query      map[string]any
 	data       map[string]any
+	numberText map[string]string
 	files      map[string][]*Upload
 	loaded     bool
 	err        error
@@ -42,7 +43,9 @@ func (r *Request) ParseInput() error {
 		return err
 	}
 
-	in.transform(body)
+	for _, transform := range in.transforms {
+		transformMap(body, "", in.trackNumberChanges(transform))
+	}
 	in.data = dot.Clone(r.queryInput())
 	maps.Copy(in.data, body)
 
@@ -178,6 +181,20 @@ func transformValue(value any, key string, transform func(string, any) any) any 
 	}
 }
 
+func (in *input) trackNumberChanges(transform func(string, any) any) func(string, any) any {
+	return func(key string, value any) any {
+		changed := transform(key, value)
+		if _, tracked := in.numberText[key]; tracked {
+			before, wasNumber := value.(float64)
+			after, isNumber := changed.(float64)
+			if wasNumber && (!isNumber || math.Float64bits(before) != math.Float64bits(after)) {
+				delete(in.numberText, key)
+			}
+		}
+		return changed
+	}
+}
+
 // Transform registers a function that runs on every input value, both for
 // already-parsed input and when the body is later parsed. The callback
 // receives each value's dot path and returns the replacement value. Input
@@ -186,11 +203,8 @@ func transformValue(value any, key string, transform func(string, any) any) any 
 func (r *Request) Transform(transform func(key string, value any) any) {
 	in := &r.state.input
 	in.transforms = append(in.transforms, transform)
-	for _, data := range []map[string]any{in.query, in.data} {
-		if data != nil {
-			transformMap(data, "", transform)
-		}
-	}
+	transformMap(in.query, "", transform)
+	transformMap(in.data, "", in.trackNumberChanges(transform))
 }
 
 // All returns a deep copy of the merged query string and body input.
@@ -354,12 +368,19 @@ func (r *Request) Except(keys ...string) map[string]any {
 // parses the body first so later reads do not overwrite the merged values.
 func (r *Request) Merge(values map[string]any) {
 	maps.Copy(r.data(), values)
+	for path := range r.state.input.numberText {
+		key, _, _ := strings.Cut(path, ".")
+		if _, replaced := values[key]; replaced {
+			delete(r.state.input.numberText, path)
+		}
+	}
 }
 
 // Replace overwrites the entire parsed request input map with values.
 func (r *Request) Replace(values map[string]any) {
 	r.data()
 	r.state.input.data = values
+	r.state.input.numberText = nil
 }
 
 // File returns the first [*Upload] submitted under key, or nil if no file was

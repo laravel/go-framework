@@ -142,7 +142,7 @@ func decimal(places string, min, max int) validation.Rule {
 			if _, ok := f.Number(); !ok {
 				return false
 			}
-			match := decimalPlaces.FindStringSubmatch(f.String())
+			match := decimalPlaces.FindStringSubmatch(f.NumberText())
 			return match != nil && len(match[1]) >= min && len(match[1]) <= max
 		},
 		replace: fixed(map[string]string{"decimal": places}),
@@ -287,14 +287,13 @@ func compared(name, other string, passes func(size, limit float64) bool) validat
 	}
 }
 
-// exact returns a number field's value exactly, from its text when the
-// request sent text, or else from number, its float64 value.
+// exact reads a field's number from its original input when available.
 func exact(f validation.Field, number float64) *big.Rat {
 	switch value := f.Value.(type) {
 	case int64:
 		return new(big.Rat).SetInt64(value)
-	case string:
-		if exact, ok := new(big.Rat).SetString(strings.TrimSpace(value)); ok {
+	case string, float64:
+		if exact, ok := new(big.Rat).SetString(strings.TrimSpace(f.NumberText())); ok {
 			return exact
 		}
 	}

@@ -190,6 +190,9 @@ type Input struct {
 	// non-numeric text for an int field), mapped to the [Failure] to report.
 	// Rules are skipped for fields present in Invalid.
 	Invalid map[string]Failure
+	// NumberText holds original JSON number tokens by dot path when Data's
+	// numeric values lose their spelling or precision.
+	NumberText map[string]string
 }
 
 // Validator checks an [Input] against a set of rules, custom messages, and
@@ -289,6 +292,7 @@ func newRun(in Input) *run {
 		data:     withFiles(in),
 		root:     in.Type,
 		counts:   map[string]map[string]int{},
+		numbers:  in.NumberText,
 	}
 }
 
@@ -313,7 +317,8 @@ type run struct {
 	root     reflect.Type
 	// counts holds each pattern's values, counted the first time a rule
 	// asks whether one is repeated.
-	counts map[string]map[string]int
+	counts  map[string]map[string]int
+	numbers map[string]string
 }
 
 // field returns the field at a path of the input.

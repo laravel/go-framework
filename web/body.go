@@ -84,39 +84,53 @@ func (r *Request) readJSON() (map[string]any, error) {
 	}
 
 	var value any
-	if err := json.Unmarshal(raw, &value, exactIntegers); err != nil {
+	if err := json.Unmarshal(raw, &value, r.state.input.jsonNumbers()); err != nil {
 		return nil, &Error{Status: http.StatusBadRequest, Message: "The request body is not valid JSON.", Err: err}
 	}
 
 	// Only an object has fields. An array or a scalar is still valid JSON,
 	// and a handler can decode it from the body itself.
 	object, _ := value.(map[string]any)
+	if object == nil {
+		r.state.input.numberText = nil
+	}
 
 	return object, nil
 }
 
-// exactIntegers decodes a whole number that a float64 can't hold exactly,
-// such as an ID past 2^53 from another system, as an int64. Every other
-// number is a float64.
-var exactIntegers = json.WithUnmarshalers(json.UnmarshalFromFunc(func(dec *jsontext.Decoder, value *any) error {
-	if dec.PeekKind() != '0' {
-		return errors.ErrUnsupported
-	}
+// jsonNumbers keeps the spelling of numbers whose float64 representation
+// would lose it, without changing the types returned by Request.Input.
+func (in *input) jsonNumbers() json.Options {
+	return json.WithUnmarshalers(json.UnmarshalFromFunc(func(dec *jsontext.Decoder, value *any) error {
+		if dec.PeekKind() != '0' {
+			return errors.ErrUnsupported
+		}
 
-	raw, err := dec.ReadValue()
-	if err != nil {
+		raw, err := dec.ReadValue()
+		if err != nil {
+			return err
+		}
+		text := string(raw)
+		if integer, err := strconv.ParseInt(text, 10, 64); err == nil && (integer > 1<<53 || integer < -1<<53) {
+			*value = integer
+			return nil
+		}
+
+		number, err := strconv.ParseFloat(text, 64)
+		*value = number
+		if err == nil && strconv.FormatFloat(number, 'f', -1, 64) != text {
+			path := dec.StackPointer()
+			if path != "" && !strings.Contains(string(path), ".") {
+				if in.numberText == nil {
+					in.numberText = map[string]string{}
+				}
+				in.numberText[strings.Join(slices.Collect(path.Tokens()), ".")] = text
+			}
+		}
+
 		return err
-	}
-	if integer, err := strconv.ParseInt(string(raw), 10, 64); err == nil && (integer > 1<<53 || integer < -1<<53) {
-		*value = integer
-		return nil
-	}
-
-	number, err := strconv.ParseFloat(string(raw), 64)
-	*value = number
-
-	return err
-}))
+	}))
+}
 
 func (r *Request) readForm() (map[string]any, error) {
 	raw, err := r.buffer()

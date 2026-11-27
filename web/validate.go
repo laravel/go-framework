@@ -184,7 +184,7 @@ func (r *Request) check(dst any, validator func() (validation.Validator, error))
 	}
 
 	in := r.state.input
-	b := binder{files: in.files, failed: map[string]validation.Failure{}}
+	b := binder{files: in.files, failed: map[string]validation.Failure{}, numberText: in.numberText}
 	b.decode(target.Elem(), shaped(in.data, in.files), "")
 
 	files := make(map[string][]validation.File, len(in.files))
@@ -194,7 +194,7 @@ func (r *Request) check(dst any, validator func() (validation.Validator, error))
 		}
 	}
 
-	input := validation.Input{Data: in.data, Files: files, Type: target.Elem().Type(), Invalid: b.failed}
+	input := validation.Input{Data: in.data, Files: files, Type: target.Elem().Type(), Invalid: b.failed, NumberText: in.numberText}
 	var failed validation.Errors
 	if validator == nil {
 		failed = input.Mismatches()

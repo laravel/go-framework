@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"go.laravel.com/date"
+	"go.laravel.com/internal/datetime"
 	"go.laravel.com/internal/dot"
 	"go.laravel.com/numeric"
 	"go.laravel.com/validation"
@@ -40,8 +41,9 @@ func (r *Request) Bind(dst any) error {
 // the rule its field's type stands for, such as integer for an int, so the
 // form's messages apply to it.
 type binder struct {
-	files  map[string][]*Upload
-	failed map[string]validation.Failure
+	files      map[string][]*Upload
+	failed     map[string]validation.Failure
+	numberText map[string]string
 }
 
 var (
@@ -96,13 +98,31 @@ func (b *binder) decode(target reflect.Value, value any, path string) {
 		return
 	}
 
+	if target.Type() == timeType || target.Type() == dateType {
+		text, _ := value.(string)
+		if target.Type() == timeType {
+			if parsed, ok := datetime.Time(text); ok {
+				target.Set(reflect.ValueOf(parsed))
+				return
+			}
+		} else if parsed, ok := datetime.Date(text); ok {
+			target.Set(reflect.ValueOf(date.Of(parsed)))
+			return
+		}
+		b.fail(path, "date")
+		return
+	}
+
 	if target.CanAddr() && target.Addr().Type().Implements(textUnmarshaler) {
 		text, ok := textOf(value)
+		if target.Type() == decimalType {
+			if _, number := value.(float64); number {
+				text = cmp.Or(b.numberText[path], text)
+			}
+		}
 		if !ok || target.Addr().Interface().(encoding.TextUnmarshaler).UnmarshalText([]byte(text)) != nil {
 			rule := "invalid"
 			switch target.Type() {
-			case timeType, dateType:
-				rule = "date"
 			case addrType:
 				rule = "ip"
 			case decimalType:
