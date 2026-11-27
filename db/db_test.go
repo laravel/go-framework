@@ -923,6 +923,47 @@ func TestWithinJoinsTheTransactionThatBeganOnTheConnection(t *testing.T) {
 	})
 }
 
+func TestStatementSavepointsCommitsAfterAHandledFailedStatement(t *testing.T) {
+	url := os.Getenv("LARAVEL_TEST_POSTGRES_URL")
+	if url == "" {
+		t.Skip("LARAVEL_TEST_POSTGRES_URL isn't set")
+	}
+	conn, err := db.Open(db.Config{URL: url, StatementSavepoints: true}, drivers...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	ctx := conn.Context(t.Context())
+	if err := conn.Schema().DropIfExists(ctx, "dbtest_guarded"); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Schema().Create(ctx, "dbtest_guarded", func(table *db.Blueprint) {
+		table.Integer("id").Primary()
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Schema().DropIfExists(context.Background(), "dbtest_guarded") })
+
+	err = db.Transaction(ctx, func(ctx context.Context) error {
+		if err := db.Table("dbtest_guarded").Insert(ctx, db.Values{"id": 1}); err != nil {
+			return err
+		}
+		dupErr := db.Table("dbtest_guarded").Insert(ctx, db.Values{"id": 1})
+		if !db.IsUniqueViolation(dupErr) {
+			return fmt.Errorf("duplicate insert returned %v, want UniqueViolation", dupErr)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("commit after handled failure returned %v", err)
+	}
+
+	if count, err := db.Table("dbtest_guarded").Count(ctx); err != nil || count != 1 {
+		t.Errorf("rows committed = %d (%v), want 1", count, err)
+	}
+}
+
 func TestAQueryOnAnEndedTransactionSaysTheWorkOutlivedIt(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())

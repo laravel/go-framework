@@ -246,6 +246,7 @@ func (d *DB) Commit(ctx context.Context) error {
 			return errors.Join(err, d.Rollback(ctx))
 		}
 	} else {
+		d.guard(ctx)
 		start := time.Now()
 		commitErr := d.tx.Commit()
 		release()
