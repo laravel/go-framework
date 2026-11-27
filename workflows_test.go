@@ -22,6 +22,7 @@ import (
 	"go.laravel.com/db"
 	"go.laravel.com/eventtest"
 	"go.laravel.com/laraveltest"
+	"go.laravel.com/log"
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
 	"go.laravel.com/workflow"
@@ -1319,4 +1320,34 @@ func TestHandleReturnOrPanicIsNotOverriddenByASuspendedParallelTask(t *testing.T
 
 	workflowtest.Start(client, parallelEarlyReturnFlow{}).AssertFailedWith("declined")
 	workflowtest.Start(client, parallelEarlyReturnFlow{Panic: true}).AssertFailedWith("the workflow panicked: boom")
+}
+
+func TestCancellingARunRestoresItsContextValuesForListeners(t *testing.T) {
+	var gotTenant slog.Value
+	var gotImpersonator int64
+	client := laraveltest.New(t, laravel.Options{
+		Workflows: []any{approvalFlow{}},
+		Listeners: []laravel.Listener{
+			laravel.Listen(func(ctx context.Context, _ workflow.RunCancelled) error {
+				gotTenant, _ = log.Value(ctx, "tenant")
+				gotImpersonator, _ = log.Hidden[int64](ctx, "impersonator")
+				return nil
+			}),
+		},
+	})
+
+	startCtx := log.WithHidden(log.With(client.Context(), "tenant", "acme"), "impersonator", int64(7))
+	id, err := workflow.PurgeWhenFinished().Start(startCtx, approvalFlow{Key: noteKey(t), Expense: 70})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cancelCtx := log.With(client.Context(), "tenant", "admin")
+	cancelled, err := workflow.Cancel(cancelCtx, id, "closed")
+	if err != nil || !cancelled {
+		t.Fatalf("Cancel returned %v, %v", cancelled, err)
+	}
+	if gotTenant.String() != "acme" || gotImpersonator != 7 {
+		t.Errorf("RunCancelled listener saw tenant=%s impersonator=%d, want acme and 7", gotTenant, gotImpersonator)
+	}
 }
