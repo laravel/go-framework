@@ -678,12 +678,6 @@ func rejectArguments(program string, c Command, format string, args ...any) erro
 	return usage(usageError{fmt.Sprintf(format, args...), usageLine(program, c, terminal.Plain)})
 }
 
-// rejected is [rejectArguments] for a command's Run, which gets the
-// program's name from the command line.
-func rejected(c Command, format string, args ...any) error {
-	return rejectArguments(filepath.Base(os.Args[0]), c, format, args...)
-}
-
 func isBool(f *flag.Flag) bool {
 	b, ok := f.Value.(interface{ IsBoolFlag() bool })
 
