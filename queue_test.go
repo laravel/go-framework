@@ -1404,3 +1404,43 @@ func TestDelayedBatchesWaitOutTheirDelay(t *testing.T) {
 		}
 	})
 }
+
+func TestAChainForARemovedConnectionFailsInsteadOfPanicking(t *testing.T) {
+	dir := t.TempDir()
+	dbURL := "sqlite://" + filepath.Join(dir, "queue.sqlite")
+	conn, err := db.Open(db.Config{URL: dbURL}, databaseDrivers...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	createQueueTables(t, conn)
+	_ = conn.Close()
+
+	makeConfig := func(withReports bool) *config.Config {
+		cfg := laraveltest.Config()
+		cfg.App.Env = config.Production
+		cfg.Database.URL = dbURL
+		cfg.Queue.Default = "database"
+		jobs := cfg.Queue.Connections["database"]
+		jobs.Table = "apptest_jobs"
+		cfg.Queue.Connections["database"] = jobs
+		if withReports {
+			cfg.Queue.Connections["reports"] = jobs
+		}
+		cfg.Queue.Failed.Table = "apptest_failed_jobs"
+		cfg.Queue.Batches = config.JobBatches{Table: "apptest_job_batches", JobsTable: "apptest_job_batch_jobs"}
+		return cfg
+	}
+
+	key := noteKey(t)
+	first := laraveltest.New(t, queueOptions(makeConfig(true)))
+	if _, err := queue.OnConnection("reports").Chain(noteJob{Key: key, Note: "first"}, noteJob{Key: key, Note: "second"}).Dispatch(first.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	second := laraveltest.New(t, queueOptions(makeConfig(false)))
+	second.Command("queue:work --stop-when-empty").AssertSuccessful()
+	failed, err := queue.From(second.Context()).Failed().All(second.Context())
+	if err != nil || len(failed) != 1 || !strings.Contains(failed[0].Error, "reports") {
+		t.Errorf("Failed().All returned %+v, %v, want 1 failure naming reports", failed, err)
+	}
+}
