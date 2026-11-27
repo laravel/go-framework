@@ -6,6 +6,7 @@ import (
 	"reflect"
 
 	"go.laravel.com/db"
+	"go.laravel.com/internal/hooks"
 )
 
 // KeyField returns the ID struct field of model type t for reflection-based
@@ -34,6 +35,17 @@ func FindAll(ctx context.Context, t reflect.Type, keys []any) (reflect.Value, er
 	err := db.Table(s.table).Select(s.table+".*").WhereIn(s.table+"."+s.key.Column, keys).GetInto(ctx, models.Interface())
 
 	return models.Elem(), err
+}
+
+func init() {
+	hooks.ModelScope = func(t reflect.Type, name string) (func(q *db.Query) *db.Query, error) {
+		scope, ok := scopeOf(t, schemaFor(t), name)
+		if !ok {
+			return nil, fmt.Errorf("model: %s has no method func (%[1]s) %[2]s(q *model.Builder[%[1]s]) *model.Builder[%[1]s]", t.Name(), name)
+		}
+
+		return scope, nil
+	}
 }
 
 // WithoutRelations returns a copy of model m with all relationship fields and

@@ -506,6 +506,18 @@ func (b *Builder[T]) built() *db.Query {
 // takes and returns a *Builder of t's model. field names the relationship
 // field whose tag names it. It panics when t has no such method.
 func applyScope(q *db.Query, t reflect.Type, s *schema, name, field string) *db.Query {
+	scope, ok := scopeOf(t, s, name)
+	if !ok {
+		panic(fmt.Sprintf("model: %s's tag has the option scope=%s, so %s has the method func (%[3]s) %[2]s(q *model.Builder[%[3]s]) *model.Builder[%[3]s]", field, name, t.Name()))
+	}
+
+	return scope(q)
+}
+
+// scopeOf returns the function that adds the clauses of t's method called
+// name to a query, and reports false when t has no method with that name
+// that takes and returns a *Builder of s's model.
+func scopeOf(t reflect.Type, s *schema, name string) (func(q *db.Query) *db.Query, bool) {
 	method := reflect.New(t).MethodByName(name)
 	var b scopeBuilder
 	if method.IsValid() {
@@ -514,14 +526,17 @@ func applyScope(q *db.Query, t reflect.Type, s *schema, name, field string) *db.
 			b, _ = reflect.New(mt.In(0).Elem()).Interface().(scopeBuilder)
 		}
 	}
-	if b == nil || b.start(q) != s.model {
-		panic(fmt.Sprintf("model: %s's tag has the option scope=%s, so %s has the method func (%[3]s) %[2]s(q *model.Builder[%[3]s]) *model.Builder[%[3]s]", field, name, t.Name()))
+	if b == nil || b.start(db.Table(s.table)) != s.model {
+		return nil, false
 	}
 
-	return q.Scope(func(q *db.Query) *db.Query {
-		b.start(q)
-		return method.Call([]reflect.Value{reflect.ValueOf(b)})[0].Interface().(scopeBuilder).built()
-	})
+	return func(q *db.Query) *db.Query {
+		return q.Scope(func(q *db.Query) *db.Query {
+			b := reflect.New(method.Type().In(0).Elem()).Interface().(scopeBuilder)
+			b.start(q)
+			return method.Call([]reflect.Value{reflect.ValueOf(b)})[0].Interface().(scopeBuilder).built()
+		})
+	}, true
 }
 
 // columns returns the columns a query of the related models selects: the
