@@ -41,18 +41,20 @@ On routes in the `web` middleware group, `c.Value` automatically holds the decry
 <a name="sending-cookies"></a>
 ## Sending cookies
 
-To attach a cookie to an outgoing response, call `WithCookie`. The `cookie.New` function creates a session-scoped cookie that lasts until the user closes their browser:
+To attach a cookie to an outgoing response, call `WithCookie`. Pass `cookie.New` the cookie's name, value, and lifetime as a [`time.Duration`](time.md#lengths-of-time), such as `30*24*time.Hour`:
 
 ```go
 package settings
 
 import (
+	"time"
+
 	"go.laravel.com/cookie"
 	"go.laravel.com/web"
 )
 
 func Update(r *web.Request) *web.Response {
-	return web.Text("Saved").WithCookie(cookie.New("theme", "dark"))
+	return web.Text("Saved").WithCookie(cookie.New("theme", "dark", 30*24*time.Hour))
 }
 ```
 
@@ -60,7 +62,7 @@ Every response supports `WithCookie`, including redirects, views, and JSON. For 
 
 ```go
 func Update(r *web.Request) *web.Response {
-	return web.Redirect("/settings").WithCookie(cookie.New("theme", "dark"))
+	return web.Redirect("/settings").WithCookie(cookie.New("theme", "dark", 30*24*time.Hour))
 }
 ```
 
@@ -69,7 +71,7 @@ Attaching a cookie replaces any cookie already on the response with the same nam
 <a name="cookie-attributes"></a>
 ### Cookie attributes
 
-To give a cookie a lifetime, build it with `cookie.Lasting` and pass the lifetime as a [`time.Duration`](time.md#lengths-of-time), such as `30*24*time.Hour`. Each `cookie` function returns a standard `*http.Cookie`, so you may customize any other attribute by setting its fields:
+To keep a cookie only until the visitor closes their browser, build it with `cookie.Session`, or pass `0` as the lifetime to `cookie.New`. To keep a cookie for as long as browsers allow, use `cookie.Forever`. Each `cookie` function returns a standard `*http.Cookie`, so you may customize any other attribute by setting its fields:
 
 ```go
 package settings
@@ -83,12 +85,12 @@ import (
 )
 
 func Update(r *web.Request) *web.Response {
-	embed := cookie.New("embed", "1")
+	embed := cookie.Session("embed", "1")
 	embed.SameSite = http.SameSiteNoneMode
 	embed.Secure = true
 
 	return web.Text("Saved").
-		WithCookie(cookie.Lasting("theme", "dark", 30*24*time.Hour)).
+		WithCookie(cookie.New("theme", "dark", 30*24*time.Hour)).
 		WithCookie(cookie.Forever("cookie_consent", "accepted")).
 		WithCookie(embed)
 }
@@ -96,7 +98,8 @@ func Update(r *web.Request) *web.Response {
 
 | Function or field | Attribute | Effect |
 | --- | --- | --- |
-| `cookie.Lasting(name, value, lifetime)` | `Max-Age` | Keeps the cookie for this long. |
+| `cookie.New(name, value, lifetime)` | `Max-Age` | Keeps the cookie for this long. Pass `0` for a session cookie. |
+| `cookie.Session(name, value)` | | Keeps the cookie until the visitor closes their browser. |
 | `cookie.Forever(name, value)` | `Max-Age` | Keeps the cookie for 400 days, the longest that browsers allow. |
 | `Expires` | `Expires` | Keeps the cookie until a time, such as `date.EndOfDay(date.Now(r))`. |
 | `Path`, `Domain` | `Path`, `Domain` | Where the browser sends the cookie. |

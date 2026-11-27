@@ -23,7 +23,7 @@ func themes(m middleware.EncryptCookies) func(route *routing.Router) {
 		route.Post("/theme", func(r *web.Request) *web.Response {
 			return web.NoContent().
 				WithCookie(cookie.Forever("theme", "dark; mode")).
-				WithCookie(cookie.New("locale", "fr"))
+				WithCookie(cookie.Session("locale", "fr"))
 		})
 		route.Get("/theme", func(r *web.Request) *web.Response {
 			theme, err := r.Cookie("theme")
@@ -100,7 +100,7 @@ func TestAnEncryptedCookieTooLargeForBrowsersFails(t *testing.T) {
 	cfg.App.Debug = true
 	preferences := func(route *routing.Router) {
 		route.Middleware(middleware.EncryptCookies{}).Post("/preferences", func(r *web.Request) *web.Response {
-			return web.NoContent().WithCookie(cookie.New("preferences", strings.Repeat("x", 3000)))
+			return web.NoContent().WithCookie(cookie.Session("preferences", strings.Repeat("x", 3000)))
 		})
 	}
 	client := serve(t, cfg, preferences)
