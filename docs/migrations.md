@@ -14,6 +14,7 @@
     - [Running migrations in production](#running-migrations-in-production)
 - [Registering migrations](#registering-migrations)
     - [Package migrations](#package-migrations)
+- [Squashing migrations](#squashing-migrations)
 - [Testing](#testing)
 
 <a name="introduction"></a>
@@ -189,7 +190,7 @@ When `database/migrations` has a migration file that `All` doesn't list, such as
 <a name="rebuilding-the-database"></a>
 ### Rebuilding the database
 
-During local development, you may want to rebuild your database from scratch. The `migrate:fresh` command drops every table and view in the database, then runs all of your migrations from the beginning:
+During local development, you may want to rebuild your database from scratch. The `migrate:fresh` command drops every table and view in the database, then runs all of your migrations from the beginning. On PostgreSQL, it also drops the types, enums included, and the domains, functions, procedures, and sequences that no table owns, so migrations that create them can run again. It leaves your extensions, such as `citext`, in place:
 
 ```shell
 laravel migrate:fresh
@@ -272,7 +273,72 @@ func (b *Billing) Register(app *laravel.Registrar) error {
 
 The package keeps its migrations in a `migrations` package of its own, which has an `All` list like your application's. To learn more, check out the [package development guide's section on migrations](packages.md#migrations).
 
+<a name="squashing-migrations"></a>
+## Squashing migrations
+
+As you build your application, your `database/migrations` directory may collect hundreds of migrations, and every new database, including each test database, has to run all of them. If you'd like, you may squash your migrations into a single SQL file with the `schema:dump` command:
+
+```shell
+laravel schema:dump
+
+# Dump the database schema and delete the migrations it holds...
+laravel schema:dump --prune
+```
+
+`schema:dump` writes the schema of your database, along with the rows of its `migrations` table, to a file in `database/schema` named for the database connection. Your default database is the `default` connection, so its file is `database/schema/default-schema.sql`, unless `DB_CONNECTION` names one of your [connections](database.md#using-more-than-one-database) instead. `--prune` deletes every Go file in `database/migrations` except `migrations.go` and your tests, and empties `All`, so the package still compiles. To dump another connection, pass `--database`, and to write the dump somewhere else, pass `--path`.
+
+When you run `migrate` on a database whose `migrations` table is empty, such as a new database or one that `migrate:fresh` has emptied, Laravel first loads your connection's schema file. Then it runs any migrations you've added since the dump. `migrate:status` leaves out the migrations that the dump holds and counts them in one line instead:
+
+```text
+Migration                              Batch  Status
+2026_11_20_090000_add_avatar_to_users         pending
+
+42 migrations are squashed into the schema dump.
+```
+
+New applications embed `database/schema` in the binary from `database/schema/schema.go`, and pass it to Laravel in `bootstrap/app.go`:
+
+```go
+return laravel.Options{
+	// ...
+	Migrations: migrations.All,
+	Schema:     schema.Dumps,
+}
+```
+
+So a server that has only your compiled binary can still build a new database from the dump. Rebuild the binary after you dump the schema, as you would after adding a migration. A connection without an embedded dump reads its schema file from `database/schema` on disk, and you may pass `--schema-path` to `migrate` or `migrate:fresh` to load another file. To load the schema file without running any migrations, pass `--schema-only`.
+
+You should commit your schema file to source control, so other developers on your team can create your application's database quickly.
+
+Your tests load the default connection's schema file too. If your tests use another kind of database than local development does, such as SQLite while you develop on PostgreSQL, give that database its own [connection](database.md#defining-more-connections) in your `configure` function, so it gets a schema file of its own:
+
+```go
+// bootstrap/app.go
+func configure(cfg *config.Config, env *config.Env) {
+	cfg.Database.Connections = map[string]config.Connection{
+		"testing": {URL: env.String("TESTING_DATABASE_URL", "sqlite:database/testing.sqlite")},
+	}
+}
+```
+
+Then make it your tests' default database by setting `DB_CONNECTION` in your [`.env.testing` file](testing.md#configuring-your-tests), which your tests read in place of `.env`:
+
+```ini
+DB_CONNECTION=testing
+```
+
+Dump that connection after you dump the one you use during local development. `laraveltest.RefreshDatabase` then loads `database/schema/testing-schema.sql` into each test's database:
+
+```shell
+laravel schema:dump
+laravel migrate --database=testing
+laravel schema:dump --database=testing --prune
+```
+
+> [!WARNING]
+> Squashing migrations works on PostgreSQL, MySQL, MariaDB, and SQLite, and runs the database's command-line client: `pg_dump` and `psql`, `mysqldump` and `mysql`, or `sqlite3`. Install the client wherever `migrate` loads a schema file, including your servers and CI. Laravel loads a SQLite schema file into an in-memory test database without the client.
+
 <a name="testing"></a>
 ## Testing
 
-To run your migrations before your tests, pass [`laraveltest.RefreshDatabase`](testing.md#refreshing-the-database) when building your test client, as new applications do. Laravel keeps the migrated test database between runs and rebuilds it from every migration whenever your code changes, so you don't need to migrate the test database yourself.
+To run your migrations before your tests, pass [`laraveltest.RefreshDatabase`](testing.md#refreshing-the-database) when building your test client, as new applications do. Laravel keeps the migrated test database between runs and rebuilds it from your [schema file](#squashing-migrations) and every migration whenever your code or schema file changes, so you don't need to migrate the test database yourself.

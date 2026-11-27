@@ -56,6 +56,15 @@ type Migrator struct {
 	// Starting, when non-nil, is called with each migration's name immediately
 	// before it runs.
 	Starting func(name string)
+	// Schema, when non-nil, is the schema dump that [Migrator.Migrate] and
+	// [Migrator.Fresh] load into a database whose migrations table has no
+	// rows, such as a new database, before they run the migrations that are
+	// still pending. Loading drops the migrations table first, since the dump
+	// creates it with the rows of the migrations it squashes.
+	Schema *SchemaDump
+	// Loading, when non-nil, is called with the path of [Migrator.Schema]
+	// immediately before it loads.
+	Loading func(path string)
 }
 
 // migrationsTable is the table that records which migrations have run.
@@ -83,7 +92,10 @@ func (m Migrator) Migrate(ctx context.Context) (int, error) {
 
 // Fresh drops every table and view in the database using
 // [SchemaBuilder.DropAllTables], then runs every migration from scratch and
-// returns the number applied.
+// returns the number applied. On PostgreSQL, Fresh also drops the types
+// (enums included), domains, functions, procedures, and sequences that no
+// table owns in the schemas of the search path, so migrations and schema
+// dumps can create them again. It leaves extensions and their objects.
 func (m Migrator) Fresh(ctx context.Context) (int, error) {
 	m.DB = m.DB.Writer()
 	unlock, err := m.lock(ctx)
@@ -94,6 +106,11 @@ func (m Migrator) Fresh(ctx context.Context) (int, error) {
 
 	if err := m.DB.Schema().DropAllTables(ctx); err != nil {
 		return 0, err
+	}
+	if m.DB.dialect == Postgres {
+		if err := m.DB.Schema().dropPostgresObjects(ctx); err != nil {
+			return 0, err
+		}
 	}
 
 	return m.migrate(ctx)
@@ -106,6 +123,14 @@ func (m Migrator) migrate(ctx context.Context) (int, error) {
 	ran, err := m.ran(ctx)
 	if err != nil {
 		return 0, err
+	}
+	if len(ran) == 0 && m.Schema != nil {
+		if m.Loading != nil {
+			m.Loading(m.Schema.Path)
+		}
+		if ran, err = m.loadSchema(ctx); err != nil {
+			return 0, fmt.Errorf("loading the schema dump `%s` failed: %w", m.Schema.Path, err)
+		}
 	}
 
 	batch := 1
@@ -132,6 +157,23 @@ func (m Migrator) migrate(ctx context.Context) (int, error) {
 	}
 
 	return count, nil
+}
+
+// loadSchema loads the schema dump in place of the migrations table, and
+// returns the migrations it records.
+func (m Migrator) loadSchema(ctx context.Context) (map[string]migrationRecord, error) {
+	if err := m.DB.Schema().DropIfExists(ctx, migrationsTable); err != nil {
+		return nil, err
+	}
+	if err := m.DB.loadSchema(ctx, *m.Schema); err != nil {
+		return nil, err
+	}
+	// A dump without migration data may have no migrations table.
+	if err := m.createTable(ctx); err != nil {
+		return nil, err
+	}
+
+	return m.ran(ctx)
 }
 
 // errRanElsewhere is a migration that another process ran while this one

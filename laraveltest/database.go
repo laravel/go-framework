@@ -1,6 +1,7 @@
 package laraveltest
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -18,6 +19,7 @@ import (
 	laravel "go.laravel.com"
 	"go.laravel.com/config"
 	"go.laravel.com/db"
+	"go.laravel.com/internal/schemadump"
 	"go.laravel.com/internal/scope"
 )
 
@@ -26,13 +28,19 @@ import (
 //
 //	client := laraveltest.New(t, bootstrap.Options(), laraveltest.RefreshDatabase)
 //
+// The test database is the application's default connection: the entry in
+// config.Database.Connections that Database.Default (DB_CONNECTION) names,
+// or else the database in DATABASE_URL (from the environment or .env).
+// RefreshDatabase loads that connection's schema dump, such as
+// database/schema/default-schema.sql or sqlite-schema.sql, before running the
+// migrations the dump doesn't hold.
+//
 // For PostgreSQL and MySQL, RefreshDatabase derives a numbered test database
-// beside the one in DATABASE_URL (from the environment or .env), such as
-// laravel_test_1 for postgres://127.0.0.1/laravel. Each running test binary
+// beside that one, such as laravel_test_1 for postgres://127.0.0.1/laravel. Each running test binary
 // locks its own copy so parallel packages do not collide, creating copies as
 // needed (the database user must have permission to create databases). Copies
-// persist between runs and are rebuilt with all migrations only when the test
-// binary changes.
+// persist between runs and are rebuilt only when the test binary or the
+// schema dump changes.
 //
 // If options.Config sets Database.URL explicitly, RefreshDatabase uses that
 // database directly and runs pending migrations once per test binary. On
@@ -144,6 +152,10 @@ func refresh(t testing.TB, options *laravel.Options, seeds *seeding, explicitCon
 	}
 	withPackages := *options
 	withPackages.Migrations = migrations
+	schema, err := testSchema(options)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	sqlite := strings.HasPrefix(databaseURL, "sqlite:")
 	switch {
@@ -151,18 +163,16 @@ func refresh(t testing.TB, options *laravel.Options, seeds *seeding, explicitCon
 		// An in-memory database lives as long as its pool, so the client's
 		// own pool migrates it below.
 	case given:
-		err = migrateOnce(databaseURL, &withPackages)
+		err = migrateOnce(databaseURL, &withPackages, schema)
 	default:
-		databaseURL, err = claimCopy(databaseURL, &withPackages, seeds)
+		databaseURL, err = claimCopy(databaseURL, &withPackages, schema, seeds)
 		seededOnce = true
 	}
 	if err != nil {
 		t.Fatalf("laraveltest: preparing the test database: %v", err)
 	}
 
-	cfg := *options.Config
-	cfg.Database.URL = databaseURL
-	options.Config = &cfg
+	useDatabase(options, databaseURL)
 
 	conn, err := db.Open(db.Config{URL: databaseURL, Logger: options.Logger, Listener: options.QueryListener, StatementSavepoints: true}, options.Drivers...)
 	if err != nil {
@@ -170,7 +180,7 @@ func refresh(t testing.TB, options *laravel.Options, seeds *seeding, explicitCon
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 	if sqlite {
-		if _, err := (db.Migrator{DB: conn, Migrations: migrations}).Migrate(migrationContext(options.Config, conn)); err != nil {
+		if _, err := (db.Migrator{DB: conn, Migrations: migrations, Schema: schema}).Migrate(migrationContext(options.Config, conn)); err != nil {
 			t.Fatalf("laraveltest: migrating the test database: %v", err)
 		}
 	}
@@ -189,13 +199,69 @@ func refresh(t testing.TB, options *laravel.Options, seeds *seeding, explicitCon
 	return seededOnce
 }
 
+// testSchema returns the schema dump of the default connection, which a
+// test database loads before the migrations that are still pending, or nil
+// when there's none.
+func testSchema(options *laravel.Options) (*db.SchemaDump, error) {
+	return schemadump.Find(options.Schema, options.Config.App.BasePath, cmp.Or(configured(options).Database.Default, "default"))
+}
+
+// useDatabase makes the database at databaseURL the default database of the
+// application that options describe. New makes the connection that
+// Database.Default names the default database, so that connection gets the
+// URL too, after Configure defines it.
+func useDatabase(options *laravel.Options, databaseURL string) {
+	cfg := *options.Config
+	cfg.Database.URL = databaseURL
+	options.Config = &cfg
+
+	if name := configured(options).Database.Default; name != "" {
+		configureLast(options, func(cfg *config.Config) {
+			cfg.Database.Connections = maps.Clone(cfg.Database.Connections)
+			connection := cfg.Database.Connections[name]
+			connection.URL, connection.WriteURL, connection.ReadHosts = databaseURL, "", nil
+			cfg.Database.Connections[name] = connection
+		})
+	}
+}
+
+// configured returns the application's configuration as New builds it, with
+// the changes that [laravel.Options.Configure] makes, such as the named
+// connections.
+func configured(options *laravel.Options) config.Config {
+	cfg := *options.Config
+	if options.Configure != nil {
+		options.Configure(&cfg, options.Env)
+	}
+
+	return cfg
+}
+
 // testDatabaseURL returns the URL of the test database, and whether
-// options.Config gave it explicitly.
+// options.Config gave it explicitly. The database is the connection that
+// Database.Default names, or else DATABASE_URL's, so it's always the
+// connection whose dump testSchema returns.
+//
+// The connections are those of options.Config after
+// [laravel.Options.Configure], since an application defines them there.
 func testDatabaseURL(t testing.TB, options *laravel.Options, explicitConfig bool) (string, bool) {
 	t.Helper()
 
-	given := options.Config.Database.URL
-	if given == "" {
+	database := configured(options).Database
+	given := database.URL
+	switch {
+	case database.Default != "":
+		// As in New, the connection that DB_CONNECTION names is the
+		// default database.
+		connection, ok := database.Connections[database.Default]
+		if !ok {
+			names := slices.Sorted(maps.Keys(database.Connections))
+			t.Fatalf("laraveltest: DB_CONNECTION is `%s`, which isn't a connection in config.Database.Connections; its connections are `%s`", database.Default, strings.Join(names, "`, `"))
+		}
+		if given = connection.URL; given == "" {
+			t.Fatalf("laraveltest: RefreshDatabase needs a database: set the URL of connection `%s` in config.Database.Connections", database.Default)
+		}
+	case given == "":
 		given = options.Env.String("DATABASE_URL", "")
 	}
 
@@ -204,7 +270,7 @@ func testDatabaseURL(t testing.TB, options *laravel.Options, explicitConfig bool
 		t.Fatal("laraveltest: RefreshDatabase needs a database: set DATABASE_URL, such as postgres://postgres@127.0.0.1/laravel, and tests use laravel_test_1")
 	case strings.HasPrefix(strings.ToLower(given), "sqlite:"):
 		return "sqlite::memory:", false
-	case explicitConfig && options.Config.Database.URL != "":
+	case explicitConfig && database.Default == "" && database.URL != "":
 		return given, true
 	}
 
@@ -272,7 +338,7 @@ func init() {
 
 // migrateOnce runs the pending migrations on the database at databaseURL
 // the first time a test of the binary needs it.
-func migrateOnce(databaseURL string, options *laravel.Options) error {
+func migrateOnce(databaseURL string, options *laravel.Options, schema *db.SchemaDump) error {
 	return once(databaseURL, func(s *setup) {
 		conn, err := db.Open(db.Config{URL: databaseURL}, options.Drivers...)
 		if err != nil {
@@ -280,7 +346,7 @@ func migrateOnce(databaseURL string, options *laravel.Options) error {
 			return
 		}
 		defer conn.Close()
-		s.err = migrate(migrationContext(options.Config, conn), db.Migrator{DB: conn, Migrations: options.Migrations}, databaseURL, options.Drivers)
+		s.err = migrate(migrationContext(options.Config, conn), db.Migrator{DB: conn, Migrations: options.Migrations, Schema: schema}, databaseURL, options.Drivers)
 	}).err
 }
 
@@ -323,8 +389,8 @@ const maxCopies = 64
 
 // claimCopy returns the URL of the copy of the test database at base that
 // this binary holds, claiming it the first time, and rebuilding it unless
-// this binary built it.
-func claimCopy(base string, options *laravel.Options, seeds *seeding) (string, error) {
+// this binary built it with the same schema dump.
+func claimCopy(base string, options *laravel.Options, schema *db.SchemaDump, seeds *seeding) (string, error) {
 	seeded := seeds.once.String()
 	s := once(base, func(s *setup) {
 		ctx := context.Background()
@@ -335,11 +401,16 @@ func claimCopy(base string, options *laravel.Options, seeds *seeding) (string, e
 			return
 		}
 		want.Seeders = seeded
+		if schema != nil {
+			// A dump read from disk isn't in the binary.
+			dump := sha256.Sum256(schema.Contents)
+			want.Binary += " " + hex.EncodeToString(dump[:])
+		}
 
 		var current bool
 		s.url, s.holder, current, s.err = claim(ctx, base, want, options.Drivers)
 		if s.err == nil && !current {
-			s.err = rebuild(ctx, s.url, options, seeds, want)
+			s.err = rebuild(ctx, s.url, options, schema, seeds, want)
 		}
 	})
 	if s.err == nil && s.seeded != seeded {
@@ -438,8 +509,8 @@ func hold(ctx context.Context, copyURL string, drivers []db.Driver) (*db.DB, err
 const copyLock = 0x6c61726174657374
 
 // A build records what built a copy of the test database, in the copy's
-// laraveltest_build table: the test binary's package, a hash of the binary,
-// and the seeders that seeded it.
+// laraveltest_build table: the test binary's package, a hash of the binary
+// and of the schema dump it loaded, and the seeders that seeded it.
 type build struct {
 	Package string `db:"package"`
 	Binary  string `db:"binary_sha256"`
@@ -488,17 +559,17 @@ func lastBuild(ctx context.Context, conn *db.DB) (build, error) {
 	return builds[0], nil
 }
 
-// rebuild drops every table of the copy, runs every migration and the
-// SeedOnce seeders, and then records the build, so a rebuild that fails
-// partway runs again.
-func rebuild(ctx context.Context, copyURL string, options *laravel.Options, seeds *seeding, built build) error {
+// rebuild drops every table of the copy, loads the schema dump, runs the
+// pending migrations and the SeedOnce seeders, and then records the build,
+// so a rebuild that fails partway runs again.
+func rebuild(ctx context.Context, copyURL string, options *laravel.Options, schema *db.SchemaDump, seeds *seeding, built build) error {
 	conn, err := db.Open(db.Config{URL: copyURL}, options.Drivers...)
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
 
-	if _, err := (db.Migrator{DB: conn, Migrations: options.Migrations}).Fresh(migrationContext(options.Config, conn)); err != nil {
+	if _, err := (db.Migrator{DB: conn, Migrations: options.Migrations, Schema: schema}).Fresh(migrationContext(options.Config, conn)); err != nil {
 		return err
 	}
 	if seeds.once != nil {
@@ -522,9 +593,7 @@ func rebuild(ctx context.Context, copyURL string, options *laravel.Options, seed
 // the test's options describe, and commits their rows.
 func seedCopy(ctx context.Context, copyURL string, seeds *seeding) error {
 	options := seeds.options
-	cfg := *options.Config
-	cfg.Database.URL = copyURL
-	options.Config = &cfg
+	useDatabase(&options, copyURL)
 
 	app, err := laravel.New(options)
 	if err != nil {

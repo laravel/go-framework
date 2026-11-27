@@ -267,6 +267,42 @@ func (s *SchemaBuilder) withoutForeignKeys(ctx context.Context, fn func(tx *DB) 
 	})
 }
 
+// postgresObjects finds the routines, domains, types, and sequences that no
+// table owns in the search path's schemas, without those of extensions, in
+// the order they drop.
+var postgresObjects = []struct{ drop, query string }{
+	{"drop routine if exists", `select p.oid::regprocedure::text from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+		where n.nspname = any(current_schemas(false))
+		and not exists (select 1 from pg_depend d where d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e')`},
+	{"drop domain if exists", `select format('%I.%I', n.nspname, t.typname) from pg_type t join pg_namespace n on n.oid = t.typnamespace
+		where n.nspname = any(current_schemas(false)) and t.typtype = 'd'
+		and not exists (select 1 from pg_depend d where d.classid = 'pg_type'::regclass and d.objid = t.oid and d.deptype = 'e')`},
+	{"drop type if exists", `select format('%I.%I', n.nspname, t.typname) from pg_type t join pg_namespace n on n.oid = t.typnamespace
+		left join pg_class c on c.oid = t.typrelid
+		where n.nspname = any(current_schemas(false)) and (t.typtype in ('e', 'r') or (t.typtype = 'c' and c.relkind = 'c'))
+		and not exists (select 1 from pg_depend d where d.classid = 'pg_type'::regclass and d.objid = t.oid and d.deptype = 'e')`},
+	{"drop sequence if exists", `select format('%I.%I', n.nspname, c.relname) from pg_class c join pg_namespace n on n.oid = c.relnamespace
+		where n.nspname = any(current_schemas(false)) and c.relkind = 'S'
+		and not exists (select 1 from pg_depend d where d.classid = 'pg_class'::regclass and d.objid = c.oid and d.deptype in ('a', 'i', 'e'))`},
+}
+
+// dropPostgresObjects drops the objects that postgresObjects finds.
+func (s *SchemaBuilder) dropPostgresObjects(ctx context.Context) error {
+	for _, objects := range postgresObjects {
+		var names []string
+		if err := s.db.Select(ctx, &names, objects.query); err != nil {
+			return err
+		}
+		if len(names) > 0 {
+			if _, err := s.db.ExecContext(ctx, objects.drop+" "+strings.Join(names, ", ")+" cascade"); err != nil {
+				return err
+			}
+		}
+	}
+
+	return nil
+}
+
 // DropAllTables drops every table and view in the database along with their
 // rows, regardless of what created them. On PostgreSQL, it drops objects in the
 // current schema.

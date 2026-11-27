@@ -39,6 +39,7 @@ func (a *App) commands(program string) []Command {
 		&migrateCommand{app: a},
 		&migrateCommand{app: a, fresh: true},
 		&migrateStatusCommand{app: a},
+		&schemaDumpCommand{app: a},
 		&dbSeedCommand{app: a},
 		&makeMigrationCommand{app: a},
 		&makeCommandCommand{app: a},

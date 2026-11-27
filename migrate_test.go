@@ -7,6 +7,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -14,12 +15,14 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"go.laravel.com/config"
 	"go.laravel.com/console"
 	"go.laravel.com/crypt"
 	"go.laravel.com/db"
+	"go.laravel.com/db/mysql"
 	"go.laravel.com/db/postgres"
 	"go.laravel.com/db/sqlite"
 )
@@ -45,7 +48,7 @@ func migratingApp(t *testing.T, dir, databaseURL string, env config.Environment,
 	cfg.App.Key = crypt.GenerateKey(cfg.App.Cipher)
 	cfg.App.BasePath = dir
 	cfg.Database.URL = databaseURL
-	app, err := New(Options{Config: cfg, Drivers: []db.Driver{sqlite.Driver, postgres.Driver}, Migrations: migrations})
+	app, err := New(Options{Config: cfg, Drivers: []db.Driver{sqlite.Driver, postgres.Driver, mysql.Driver}, Migrations: migrations})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,5 +344,191 @@ func TestCtrlCStopsAPromptThatNobodyAnswers(t *testing.T) {
 	}
 	if has, err := db.From(app.Context(t.Context())).Schema().HasTable(t.Context(), "users"); err != nil || has {
 		t.Errorf("HasTable(users) = %t (%v) after Ctrl+C", has, err)
+	}
+}
+
+// eachNewDatabase runs test on a new SQLite file, and on a new PostgreSQL and
+// MySQL database when LARAVEL_TEST_POSTGRES_URL and LARAVEL_TEST_MYSQL_URL
+// are set.
+func eachNewDatabase(t *testing.T, test func(t *testing.T, databaseURL string)) {
+	for _, server := range []struct{ connection, url string }{
+		{"sqlite", "sqlite:database.sqlite"},
+		{"postgres", os.Getenv("LARAVEL_TEST_POSTGRES_URL")},
+		{"mysql", os.Getenv("LARAVEL_TEST_MYSQL_URL")},
+	} {
+		t.Run(server.connection, func(t *testing.T) {
+			if server.url == "" {
+				t.Skip("no database URL is set")
+			}
+			if server.connection == "sqlite" {
+				test(t, server.url)
+				return
+			}
+
+			u, err := url.Parse(server.url)
+			if err != nil {
+				t.Fatal(err)
+			}
+			name := "laravel_dump_" + strings.ReplaceAll(time.Now().Format("150405.000000"), ".", "")
+			u.Path = "/" + name
+			if err := db.CreateDatabase(t.Context(), db.Config{URL: u.String()}, mysql.Driver, postgres.Driver); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				conn, err := db.Open(db.Config{URL: server.url}, mysql.Driver, postgres.Driver)
+				if err == nil {
+					_, _ = conn.Exec(context.Background(), "drop database if exists "+conn.Dialect().Quote(name))
+					_ = conn.Close()
+				}
+			})
+			test(t, u.String())
+		})
+	}
+}
+
+func TestSchemaDumpPrunesTheMigrationsAndMigrateLoadsTheDump(t *testing.T) {
+	eachNewDatabase(t, func(t *testing.T, databaseURL string) {
+		dir := t.TempDir()
+		migrations := filepath.Join(dir, "database", "migrations")
+		if err := os.MkdirAll(migrations, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		files := map[string]string{
+			"migrations.go": "package migrations\n\nimport \"go.laravel.com/db\"\n\n// All are the migrations.\nvar All = []db.Migration{\n\t{Name: \"2026_11_10_120000_create_users_table\", Run: createUsersTable},\n}\n",
+			"2026_11_10_120000_create_users_table.go": "package migrations\n",
+			"2026_11_10_110000_create_teams_table.go": "package migrations\n",
+			"helpers.go":         "package migrations\n",
+			"migrations_test.go": "package migrations\n",
+			"testdata/keep.sql":  "",
+		}
+		for name, contents := range files {
+			_ = os.MkdirAll(filepath.Dir(filepath.Join(migrations, name)), 0o755)
+			if err := os.WriteFile(filepath.Join(migrations, name), []byte(contents), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		app := migratingApp(t, dir, databaseURL, config.Local, commandMigrations[:1])
+		if _, _, err := runCommand(t, app, "migrate"); err != nil {
+			t.Fatal(err)
+		}
+
+		// helpers.go goes too, but isn't a migration, so it isn't counted.
+		_, stderr, err := runCommand(t, app, "schema:dump", "--prune")
+		if err != nil || stderr != "Database schema dumped to `database/schema/default-schema.sql`.\n2 migrations pruned.\n" {
+			t.Fatalf("schema:dump --prune printed %q with error %v", stderr, err)
+		}
+		left, _ := filepath.Glob(filepath.Join(migrations, "*"))
+		if want := []string{"migrations.go", "migrations_test.go", "testdata"}; len(left) != len(want) || filepath.Base(left[0]) != want[0] || filepath.Base(left[1]) != want[1] || filepath.Base(left[2]) != want[2] {
+			t.Errorf("--prune left %v, want %v", left, want)
+		}
+		if list, _ := os.ReadFile(filepath.Join(migrations, "migrations.go")); string(list) != "package migrations\n\nimport \"go.laravel.com/db\"\n\n// All are the migrations.\nvar All = []db.Migration{}\n" {
+			t.Errorf("--prune left migrations.go as:\n%s", list)
+		}
+		// Without DB_CONNECTION, the default connection is named default.
+		path := filepath.Join(dir, "database", "schema", "default-schema.sql")
+		if dump, err := os.ReadFile(path); err != nil || !bytes.Contains(bytes.ToLower(dump), []byte("2026_11_10_120000_create_users_table")) {
+			t.Fatalf("the dump at %s (%v) doesn't record the migration:\n%s", path, err, dump)
+		}
+
+		if _, stderr, err := runCommand(t, app, "schema:dump", "--path", "dumps/schema.sql"); err != nil || stderr != "Database schema dumped to `dumps/schema.sql`.\n" {
+			t.Errorf("schema:dump --path printed %q with error %v", stderr, err)
+		}
+
+		// The users migration is squashed into the dump, which migrate:fresh
+		// loads before the posts migration that's still pending.
+		app = migratingApp(t, dir, databaseURL, config.Local, commandMigrations[1:])
+		stdout, stderr, err := runCommand(t, app, "migrate:status")
+		if want := "Migration                             Batch  Status\n2026_11_10_130000_create_posts_table         pending\n"; err != nil || stdout != want || stderr != "\n1 migration is squashed into the schema dump.\n" {
+			t.Errorf("migrate:status printed:\n%s%s\nwith error %v, want:\n%s", stdout, stderr, err, want)
+		}
+
+		_, stderr, err = runCommand(t, app, "migrate:fresh")
+		want := "Dropping all tables...\nLoading schema dump `database/schema/default-schema.sql`...\nMigrating `2026_11_10_130000_create_posts_table`...\n1 migration ran.\n"
+		if err != nil || stderr != want {
+			t.Fatalf("migrate:fresh printed %q with error %v, want %q", stderr, err, want)
+		}
+		var ran []struct {
+			Migration string
+			Batch     int
+		}
+		if err := db.Table("migrations").OrderBy("id").Get(app.Context(t.Context()), &ran); err != nil || len(ran) != 2 || ran[0].Batch != 1 || ran[1].Migration != "2026_11_10_130000_create_posts_table" || ran[1].Batch != 2 {
+			t.Errorf("the migrations table holds %+v (%v)", ran, err)
+		}
+		if err := db.Table("users").Insert(app.Context(t.Context()), db.Values{"id": 1}); err != nil {
+			t.Errorf("the dump's users table: %v", err)
+		}
+
+		stdout, stderr, err = runCommand(t, app, "migrate:status")
+		if want := "Migration                             Batch  Status\n2026_11_10_130000_create_posts_table  2      ran\n"; err != nil || stdout != want || stderr != "\n1 migration is squashed into the schema dump.\n" {
+			t.Errorf("migrate:status after loading printed:\n%s%s\nwith error %v, want:\n%s", stdout, stderr, err, want)
+		}
+		if stdout, stderr, err := runCommand(t, app, "migrate:status", "-q"); err != nil || stdout != "" || stderr != "" {
+			t.Errorf("migrate:status -q printed %q and %q with error %v", stdout, stderr, err)
+		}
+
+		// With nothing left to list, the squashed line stands alone.
+		squashed := migratingApp(t, dir, databaseURL, config.Local, nil)
+		if stdout, stderr, err := runCommand(t, squashed, "migrate:status"); err != nil || stdout != "" || stderr != "2 migrations are squashed into the schema dump.\n" {
+			t.Errorf("migrate:status without migrations printed %q and %q with error %v", stdout, stderr, err)
+		}
+		if _, stderr, err := runCommand(t, app, "migrate"); err != nil || stderr != "No pending migrations found.\n" {
+			t.Errorf("migrate after loading printed %q with error %v", stderr, err)
+		}
+	})
+}
+
+func TestMigrateLoadsTheEmbeddedOrGivenDump(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Default()
+	cfg.App.Env = config.Local
+	cfg.App.Key = crypt.GenerateKey(cfg.App.Cipher)
+	cfg.App.BasePath = dir
+	cfg.Database.URL = "sqlite::memory:"
+	embedded := fstest.MapFS{
+		// The .dump file takes the place of the .sql file, and another
+		// connection's dump isn't the default connection's.
+		"default-schema.dump":  {Data: []byte("create table flights (id integer primary key);\n")},
+		"default-schema.sql":   {Data: []byte("create table trains (id integer primary key);\n")},
+		"reporting-schema.sql": {Data: []byte("create table buses (id integer primary key);\n")},
+		"sqlite-schema.sql":    {Data: []byte("create table ships (id integer primary key);\n")},
+	}
+	if err := os.WriteFile(filepath.Join(dir, "given.sql"), []byte("create table ferries (id integer primary key);\ncreate table migrations (id integer primary key autoincrement, migration varchar not null, batch integer not null);\ninsert into migrations (migration, batch) values ('2026_11_10_120000_create_users_table', 1);\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tables := func(app *App) string {
+		t.Helper()
+		var names []string
+		if err := db.From(app.Context(t.Context())).Select(t.Context(), &names, "select name from sqlite_master where type = 'table' and name not like 'sqlite_%' order by name"); err != nil {
+			t.Fatal(err)
+		}
+
+		return strings.Join(names, " ")
+	}
+	open := func(schema fs.FS) *App {
+		app, err := New(Options{Config: cfg, Drivers: []db.Driver{sqlite.Driver}, Migrations: commandMigrations, Schema: schema})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = app.Close() })
+
+		return app
+	}
+
+	app := open(embedded)
+	if _, _, err := runCommand(t, app, "migrate"); err != nil {
+		t.Fatal(err)
+	}
+	if got := tables(app); got != "flights migrations posts users" {
+		t.Errorf("migrate with an embedded dump made the tables %s", got)
+	}
+
+	// --schema-path reads the file, and --schema-only runs no migrations.
+	app = open(embedded)
+	_, stderr, err := runCommand(t, app, "migrate:fresh", "--schema-path", "given.sql", "--schema-only")
+	if err != nil || stderr != "Dropping all tables...\nLoading schema dump `given.sql`...\n" {
+		t.Errorf("migrate:fresh --schema-path given.sql --schema-only printed %q with error %v", stderr, err)
+	}
+	if got := tables(app); got != "ferries migrations" {
+		t.Errorf("migrate:fresh --schema-only made the tables %s", got)
 	}
 }
