@@ -432,3 +432,48 @@ func TestCommandLinesSplitAsAShellSplitsThem(t *testing.T) {
 		t.Errorf("split into %q %q, want slack:post %q", task.command, task.args, want)
 	}
 }
+
+type lockSpyStore struct {
+	*cache.MemoryStore
+	acquires int
+}
+
+func (s *lockSpyStore) AcquireLock(ctx context.Context, name, owner string, ttl time.Duration) (bool, error) {
+	s.acquires++
+
+	return s.MemoryStore.AcquireLock(ctx, name, owner, ttl)
+}
+
+func TestListChecksOverlapLocksWithoutAcquiringThem(t *testing.T) {
+	spy := &lockSpyStore{MemoryStore: cache.NewMemoryStore()}
+	s := newSchedule(spy, nil, nil)
+	task := s.Call("import", func(context.Context) error { return nil }).WithoutOverlapping()
+
+	listed, err := s.List(t.Context(), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if listed[0].Locked {
+		t.Error("List reported an unlocked task as locked")
+	}
+	if spy.acquires != 0 {
+		t.Errorf("List acquired locks %d times, want 0", spy.acquires)
+	}
+
+	lock := s.Cache().Lock(task.lockName()+":overlap", time.Minute)
+	if ok, err := lock.Acquire(t.Context()); err != nil || !ok {
+		t.Fatalf("Acquire = %t, %v", ok, err)
+	}
+	spy.acquires = 0
+
+	listed, err = s.List(t.Context(), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !listed[0].Locked {
+		t.Error("List reported a locked task as unlocked")
+	}
+	if spy.acquires != 0 {
+		t.Errorf("List acquired locks %d times while locked, want 0", spy.acquires)
+	}
+}

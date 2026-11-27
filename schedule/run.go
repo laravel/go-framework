@@ -576,15 +576,6 @@ func (s *Schedule) ClearLocks(ctx context.Context) ([]string, error) {
 	return cleared, nil
 }
 
-// locked reports whether a run holds the task's overlap lock, by trying to
-// take it for a moment.
 func (s *Schedule) locked(ctx context.Context, task *Task) (bool, error) {
-	probe := s.config.Cache.Lock(task.lockName()+":overlap", time.Second)
-	free, err := probe.Acquire(ctx)
-	if err != nil || !free {
-		return !free && err == nil, err
-	}
-	_, err = probe.Release(ctx)
-
-	return false, err
+	return s.config.Cache.RestoreLock(task.lockName()+":overlap", "").IsLocked(ctx)
 }
