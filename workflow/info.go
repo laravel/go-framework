@@ -112,6 +112,9 @@ func NewRunInfo(run RunRecord, entries []Entry) RunInfo {
 // WaitingFor returns the token names that the run is currently waiting on via
 // [Run.WaitFor], [Run.WaitWithin], or an [Inbox].
 func (r RunInfo) WaitingFor() []string {
+	if r.Status.Ended() {
+		return nil
+	}
 	var tokens []string
 	for _, step := range r.Steps {
 		if step.Status != Pending {

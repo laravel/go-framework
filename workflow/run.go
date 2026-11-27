@@ -660,7 +660,7 @@ func (r *Run) sleep(until func(now time.Time) time.Time, options []SleepOption) 
 // Each run can wait on a given token once. If a resume arrived before the run
 // reached WaitFor, the stored value is returned immediately.
 func (r *Run) WaitFor[T any](token Token[T]) (T, error) {
-	value, ok, err := receive[T](r, KindWait, string(token), string(token), 1, 0)
+	value, ok, err := receive[T](r, KindWait, string(token), string(token), 1, false, 0)
 	if err == nil && !ok {
 		err = r.end(broken, fmt.Errorf("the wait for `%s` of the workflow %s has no timeout, but timed out: give it the timeout it had, with run.WaitWithin", token, r.workflow))
 	}
@@ -673,7 +673,7 @@ func (r *Run) WaitFor[T any](token Token[T]) (T, error) {
 //
 //	decision, decided, err := run.WaitWithin(Decision(o.ExpenseID), 3*24*time.Hour)
 func (r *Run) WaitWithin[T any](token Token[T], timeout time.Duration) (T, bool, error) {
-	return receive[T](r, KindWait, string(token), string(token), 1, timeout)
+	return receive[T](r, KindWait, string(token), string(token), 1, true, timeout)
 }
 
 // NewToken generates a deterministic [Token] scoped to run r, useful when only
@@ -699,8 +699,8 @@ func NewToken[T any](r *Run) Token[T] {
 }
 
 // wait waits for the number-th value of the token, as JSON, and reports
-// false once timeout has passed.
-func (r *Run) wait(kind Kind, name, token string, number int, timeout time.Duration) (string, bool, error) {
+// false once timeout has passed when timed is true.
+func (r *Run) wait(kind Kind, name, token string, number int, timed bool, timeout time.Duration) (string, bool, error) {
 	recorded, found, err := r.reach(kind, name)
 	if err != nil {
 		return "", false, err
@@ -711,8 +711,8 @@ func (r *Run) wait(kind Kind, name, token string, number int, timeout time.Durat
 
 	now := r.now()
 	entry := Entry{Kind: kind, Name: name, Status: Pending, StartedAt: now}
-	if timeout > 0 {
-		entry.WakeAt = now.Add(timeout)
+	if timed {
+		entry.WakeAt = now.Add(max(timeout, 0))
 	}
 	if found {
 		entry.StartedAt, entry.WakeAt = recorded.StartedAt, recorded.WakeAt
@@ -742,9 +742,9 @@ func (r *Run) wait(kind Kind, name, token string, number int, timeout time.Durat
 }
 
 // receive waits as wait does, and decodes the value as T.
-func receive[T any](r *Run, kind Kind, name, token string, number int, timeout time.Duration) (T, bool, error) {
+func receive[T any](r *Run, kind Kind, name, token string, number int, timed bool, timeout time.Duration) (T, bool, error) {
 	var value T
-	output, ok, err := r.wait(kind, name, token, number, timeout)
+	output, ok, err := r.wait(kind, name, token, number, timed, timeout)
 	if err != nil || !ok {
 		return value, false, err
 	}
@@ -790,7 +790,7 @@ func (r *Run) Inbox[T any](token Token[T]) *Inbox[T] {
 // "expenses.7.votes #2".
 func (i *Inbox[T]) Next() (T, error) {
 	name, number := i.next()
-	value, ok, err := receive[T](i.run, KindInbox, name, string(i.token), number, 0)
+	value, ok, err := receive[T](i.run, KindInbox, name, string(i.token), number, false, 0)
 	if err == nil && !ok {
 		err = i.run.end(broken, fmt.Errorf("the inbox read `%s` of the workflow %s has no timeout, but timed out: give it the timeout it had, with NextWithin", name, i.run.workflow))
 	}
@@ -804,7 +804,7 @@ func (i *Inbox[T]) Next() (T, error) {
 func (i *Inbox[T]) NextWithin(timeout time.Duration) (T, bool, error) {
 	name, number := i.next()
 
-	return receive[T](i.run, KindInbox, name, string(i.token), number, timeout)
+	return receive[T](i.run, KindInbox, name, string(i.token), number, true, timeout)
 }
 
 // next returns the journal name of the next read, and the number of the

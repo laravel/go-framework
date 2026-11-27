@@ -6,6 +6,8 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"go.laravel.com/internal/scope"
 )
 
 // MemoryStore is an in-memory [Store] intended for tests and local
@@ -193,11 +195,11 @@ func (s *MemoryStore) StopWaiting(_ context.Context, id RunID, token string) err
 }
 
 // Resume implements [Store.Resume].
-func (s *MemoryStore) Resume(_ context.Context, token, value string) ([]RunID, error) {
+func (s *MemoryStore) Resume(ctx context.Context, token, value string) ([]RunID, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.values[token] = append(s.values[token], arrived{value, time.Now()})
+	s.values[token] = append(s.values[token], arrived{value, scope.Now(ctx)})
 	// A wait's number is always past the values that had arrived when it
 	// began, so this value answers only the waits for its own number.
 	count := len(s.values[token])

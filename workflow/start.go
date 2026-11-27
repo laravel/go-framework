@@ -421,15 +421,15 @@ func WaitingFor[S ~string](ctx context.Context, token S) ([]RunInfo, error) {
 // panics if ctx does not carry an application scope.
 func Cancel(ctx context.Context, id RunID, reason string) (bool, error) {
 	w := from(ctx, "workflow.Cancel")
+	record, found, err := w.store.Find(ctx, id)
+	if err != nil || !found || record.Status.Ended() {
+		return false, err
+	}
 	cancelled, err := w.store.Cancel(ctx, id, reason, scope.Now(ctx))
 	if err != nil || !cancelled {
 		return false, err
 	}
-	record, _, err := w.store.Find(ctx, id)
-	if err != nil {
-		return true, err
-	}
-	emit(ctx, RunCancelled{RunID: id, Workflow: record.Workflow, Reason: reason})
+	emit(restoreContext(ctx, record.Context), RunCancelled{RunID: id, Workflow: record.Workflow, Reason: reason})
 
 	return true, nil
 }
