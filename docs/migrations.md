@@ -190,7 +190,7 @@ When `database/migrations` has a migration file that `All` doesn't list, such as
 <a name="rebuilding-the-database"></a>
 ### Rebuilding the database
 
-During local development, you may want to rebuild your database from scratch. The `migrate:fresh` command drops every table and view in the database, then runs all of your migrations from the beginning. On PostgreSQL, it also drops the types, enums included, and the domains, functions, procedures, and sequences that no table owns, so migrations that create them can run again. It leaves your extensions, such as `citext`, in place:
+During local development, you may want to rebuild your database from scratch. The `migrate:fresh` command drops every table and view in the database, then runs all of your migrations from the beginning. On PostgreSQL, it also drops functions, procedures, custom types (including enums), domains, and sequences in the schemas on your search path while leaving installed extensions (such as `citext`) and their objects intact:
 
 ```shell
 laravel migrate:fresh
@@ -276,7 +276,7 @@ The package keeps its migrations in a `migrations` package of its own, which has
 <a name="squashing-migrations"></a>
 ## Squashing migrations
 
-As you build your application, your `database/migrations` directory may collect hundreds of migrations, and every new database, including each test database, has to run all of them. If you'd like, you may squash your migrations into a single SQL file with the `schema:dump` command:
+As you build your application, your `database/migrations` directory may collect hundreds of migrations, which every new database (including your test databases) has to run. If you'd like, you may squash your migrations into a single SQL file with the `schema:dump` command:
 
 ```shell
 laravel schema:dump
@@ -285,9 +285,11 @@ laravel schema:dump
 laravel schema:dump --prune
 ```
 
-`schema:dump` writes the schema of your database, along with the rows of its `migrations` table, to a file in `database/schema` named for the database connection. Your default database is the `default` connection, so its file is `database/schema/default-schema.sql`, unless `DB_CONNECTION` names one of your [connections](database.md#using-more-than-one-database) instead. `--prune` deletes every Go file in `database/migrations` except `migrations.go` and your tests, and empties `All`, so the package still compiles. To dump another connection, pass `--database`, and to write the dump somewhere else, pass `--path`.
+When you run this command, Laravel writes your database's schema and the rows from its `migrations` table to `database/schema/<connection>-schema.sql`. For the default connection, this file is `database/schema/default-schema.sql` (or `<name>-schema.sql` when `DB_CONNECTION` selects a named [connection](database.md#using-more-than-one-database)). Pass `--database` to dump a different connection, `--path` to write the file elsewhere, or `--without-migration-data` to omit the `migrations` table rows.
 
-When you run `migrate` on a database whose `migrations` table is empty, such as a new database or one that `migrate:fresh` has emptied, Laravel first loads your connection's schema file. Then it runs any migrations you've added since the dump. `migrate:status` leaves out the migrations that the dump holds and counts them in one line instead:
+Passing `--prune` deletes the migration files in `database/migrations` (leaving `migrations.go` and any `_test.go` files in place) and empties `All` so the package continues to compile.
+
+When you run `migrate` on a database whose `migrations` table is empty, such as a new database or after `migrate:fresh`, Laravel first loads your connection's schema file and then runs any migrations added since the dump. `migrate:status` omits squashed migrations from the table and summarizes them on one line:
 
 ```text
 Migration                              Batch  Status
@@ -296,7 +298,7 @@ Migration                              Batch  Status
 42 migrations are squashed into the schema dump.
 ```
 
-New applications embed `database/schema` in the binary from `database/schema/schema.go`, and pass it to Laravel in `bootstrap/app.go`:
+New applications embed `database/schema` in `database/schema/schema.go` and pass it to Laravel in `bootstrap/app.go` so a server running only your compiled binary can still build a new database from the dump:
 
 ```go
 return laravel.Options{
@@ -306,28 +308,30 @@ return laravel.Options{
 }
 ```
 
-So a server that has only your compiled binary can still build a new database from the dump. Rebuild the binary after you dump the schema, as you would after adding a migration. A connection without an embedded dump reads its schema file from `database/schema` on disk, and you may pass `--schema-path` to `migrate` or `migrate:fresh` to load another file. To load the schema file without running any migrations, pass `--schema-only`.
+Rebuild the binary after dumping the schema, as you would after adding a migration. If no embedded dump exists for a connection, Laravel reads `database/schema/<connection>-schema.sql` from disk instead. You may pass `--schema-path` to `migrate` or `migrate:fresh` to load a specific file, or `--schema-only` to load the schema without running pending migrations.
 
-You should commit your schema file to source control, so other developers on your team can create your application's database quickly.
+You should commit your schema file to source control so other developers on your team can quickly create your application's initial database structure.
 
-Your tests load the default connection's schema file too. If your tests use another kind of database than local development does, such as SQLite while you develop on PostgreSQL, give that database its own [connection](database.md#defining-more-connections) in your `configure` function, so it gets a schema file of its own:
+Your tests load the default connection's schema file too. If your tests use a different database driver than local development, such as SQLite while you develop on PostgreSQL, define a dedicated [connection](database.md#defining-more-connections) in `bootstrap/app.go` so it gets its own schema file:
 
 ```go
 // bootstrap/app.go
 func configure(cfg *config.Config, env *config.Env) {
 	cfg.Database.Connections = map[string]config.Connection{
-		"testing": {URL: env.String("TESTING_DATABASE_URL", "sqlite:database/testing.sqlite")},
+		"testing": {
+			URL: env.String("TESTING_DATABASE_URL", "sqlite:database/testing.sqlite"),
+		},
 	}
 }
 ```
 
-Then make it your tests' default database by setting `DB_CONNECTION` in your [`.env.testing` file](testing.md#configuring-your-tests), which your tests read in place of `.env`:
+Select that connection in [`.env.testing`](testing.md#configuring-your-tests):
 
 ```ini
 DB_CONNECTION=testing
 ```
 
-Dump that connection after you dump the one you use during local development. `laraveltest.RefreshDatabase` then loads `database/schema/testing-schema.sql` into each test's database:
+Then dump both connections so `laraveltest.RefreshDatabase` loads `database/schema/testing-schema.sql` into each test database:
 
 ```shell
 laravel schema:dump
@@ -336,7 +340,7 @@ laravel schema:dump --database=testing --prune
 ```
 
 > [!WARNING]
-> Squashing migrations works on PostgreSQL, MySQL, MariaDB, and SQLite, and runs the database's command-line client: `pg_dump` and `psql`, `mysqldump` and `mysql`, or `sqlite3`. Install the client wherever `migrate` loads a schema file, including your servers and CI. Laravel loads a SQLite schema file into an in-memory test database without the client.
+> Migration squashing supports PostgreSQL, MySQL, MariaDB, and SQLite, and uses the database's command-line client (`pg_dump` and `psql`, `mysqldump` and `mysql`, or `sqlite3`). Install the client on any machine that dumps or loads a schema, including CI and production servers. In-memory SQLite test databases load the schema file directly without the client.
 
 <a name="testing"></a>
 ## Testing
