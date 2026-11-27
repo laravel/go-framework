@@ -28,13 +28,19 @@ import (
 //
 //	client := laraveltest.New(t, bootstrap.Options(), laraveltest.RefreshDatabase)
 //
+// The test database is the application's default connection: the entry in
+// config.Database.Connections that Database.Default (DB_CONNECTION) names,
+// or else the database in DATABASE_URL (from the environment or .env).
+// RefreshDatabase loads that connection's schema dump, such as
+// database/schema/default-schema.sql or sqlite-schema.sql, before running the
+// migrations the dump doesn't hold.
+//
 // For PostgreSQL and MySQL, RefreshDatabase derives a numbered test database
-// beside the one in DATABASE_URL (from the environment or .env), such as
-// laravel_test_1 for postgres://127.0.0.1/laravel. Each running test binary
+// beside that one, such as laravel_test_1 for postgres://127.0.0.1/laravel. Each running test binary
 // locks its own copy so parallel packages do not collide, creating copies as
 // needed (the database user must have permission to create databases). Copies
-// persist between runs and are rebuilt with all migrations only when the test
-// binary changes.
+// persist between runs and are rebuilt only when the test binary or the
+// schema dump changes.
 //
 // If options.Config sets Database.URL explicitly, RefreshDatabase uses that
 // database directly and runs pending migrations once per test binary. On
@@ -166,9 +172,7 @@ func refresh(t testing.TB, options *laravel.Options, seeds *seeding, explicitCon
 		t.Fatalf("laraveltest: preparing the test database: %v", err)
 	}
 
-	cfg := *options.Config
-	cfg.Database.URL = databaseURL
-	options.Config = &cfg
+	useDatabase(options, databaseURL)
 
 	conn, err := db.Open(db.Config{URL: databaseURL, Logger: options.Logger, Listener: options.QueryListener, StatementSavepoints: true}, options.Drivers...)
 	if err != nil {
@@ -199,16 +203,65 @@ func refresh(t testing.TB, options *laravel.Options, seeds *seeding, explicitCon
 // test database loads before the migrations that are still pending, or nil
 // when there's none.
 func testSchema(options *laravel.Options) (*db.SchemaDump, error) {
-	return schemadump.Find(options.Schema, options.Config.App.BasePath, cmp.Or(options.Config.Database.Default, "default"))
+	return schemadump.Find(options.Schema, options.Config.App.BasePath, cmp.Or(configured(options).Database.Default, "default"))
+}
+
+// useDatabase makes the database at databaseURL the default database of the
+// application that options describe. New makes the connection that
+// Database.Default names the default database, so that connection gets the
+// URL too, after Configure defines it.
+func useDatabase(options *laravel.Options, databaseURL string) {
+	cfg := *options.Config
+	cfg.Database.URL = databaseURL
+	options.Config = &cfg
+
+	if name := configured(options).Database.Default; name != "" {
+		configureLast(options, func(cfg *config.Config) {
+			cfg.Database.Connections = maps.Clone(cfg.Database.Connections)
+			connection := cfg.Database.Connections[name]
+			connection.URL, connection.WriteURL, connection.ReadHosts = databaseURL, "", nil
+			cfg.Database.Connections[name] = connection
+		})
+	}
+}
+
+// configured returns the application's configuration as New builds it, with
+// the changes that [laravel.Options.Configure] makes, such as the named
+// connections.
+func configured(options *laravel.Options) config.Config {
+	cfg := *options.Config
+	if options.Configure != nil {
+		options.Configure(&cfg, options.Env)
+	}
+
+	return cfg
 }
 
 // testDatabaseURL returns the URL of the test database, and whether
-// options.Config gave it explicitly.
+// options.Config gave it explicitly. The database is the connection that
+// Database.Default names, or else DATABASE_URL's, so it's always the
+// connection whose dump testSchema returns.
+//
+// The connections are those of options.Config after
+// [laravel.Options.Configure], since an application defines them there.
 func testDatabaseURL(t testing.TB, options *laravel.Options, explicitConfig bool) (string, bool) {
 	t.Helper()
 
-	given := options.Config.Database.URL
-	if given == "" {
+	database := configured(options).Database
+	given := database.URL
+	switch {
+	case database.Default != "":
+		// As in New, the connection that DB_CONNECTION names is the
+		// default database.
+		connection, ok := database.Connections[database.Default]
+		if !ok {
+			names := slices.Sorted(maps.Keys(database.Connections))
+			t.Fatalf("laraveltest: DB_CONNECTION is `%s`, which isn't a connection in config.Database.Connections; its connections are `%s`", database.Default, strings.Join(names, "`, `"))
+		}
+		if given = connection.URL; given == "" {
+			t.Fatalf("laraveltest: RefreshDatabase needs a database: set the URL of connection `%s` in config.Database.Connections", database.Default)
+		}
+	case given == "":
 		given = options.Env.String("DATABASE_URL", "")
 	}
 
@@ -217,7 +270,7 @@ func testDatabaseURL(t testing.TB, options *laravel.Options, explicitConfig bool
 		t.Fatal("laraveltest: RefreshDatabase needs a database: set DATABASE_URL, such as postgres://postgres@127.0.0.1/laravel, and tests use laravel_test_1")
 	case strings.HasPrefix(strings.ToLower(given), "sqlite:"):
 		return "sqlite::memory:", false
-	case explicitConfig && options.Config.Database.URL != "":
+	case explicitConfig && database.Default == "" && database.URL != "":
 		return given, true
 	}
 
@@ -540,9 +593,7 @@ func rebuild(ctx context.Context, copyURL string, options *laravel.Options, sche
 // the test's options describe, and commits their rows.
 func seedCopy(ctx context.Context, copyURL string, seeds *seeding) error {
 	options := seeds.options
-	cfg := *options.Config
-	cfg.Database.URL = copyURL
-	options.Config = &cfg
+	useDatabase(&options, copyURL)
 
 	app, err := laravel.New(options)
 	if err != nil {

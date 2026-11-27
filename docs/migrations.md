@@ -309,7 +309,30 @@ So a server that has only your compiled binary can still build a new database fr
 
 You should commit your schema file to source control, so other developers on your team can create your application's database quickly.
 
-Your tests load the default connection's schema file too. A schema file holds SQL for one kind of database, so run your tests on the same kind of database you dump, such as the PostgreSQL test database that `laraveltest.RefreshDatabase` creates beside yours.
+Your tests load the default connection's schema file too. If your tests use another kind of database than local development does, such as SQLite while you develop on PostgreSQL, give that database its own [connection](database.md#defining-more-connections) in your `configure` function, so it gets a schema file of its own:
+
+```go
+// bootstrap/app.go
+func configure(cfg *config.Config, env *config.Env) {
+	cfg.Database.Connections = map[string]config.Connection{
+		"testing": {URL: env.String("TESTING_DATABASE_URL", "sqlite:database/testing.sqlite")},
+	}
+}
+```
+
+Then make it your tests' default database by setting `DB_CONNECTION` in your [`.env.testing` file](testing.md#configuring-your-tests), which your tests read in place of `.env`:
+
+```ini
+DB_CONNECTION=testing
+```
+
+Dump that connection after you dump the one you use during local development. `laraveltest.RefreshDatabase` then loads `database/schema/testing-schema.sql` into each test's database:
+
+```shell
+laravel schema:dump
+laravel migrate --database=testing
+laravel schema:dump --database=testing --prune
+```
 
 > [!WARNING]
 > Squashing migrations works on PostgreSQL, MySQL, MariaDB, and SQLite, and runs the database's command-line client: `pg_dump` and `psql`, `mysqldump` and `mysql`, or `sqlite3`. Install the client wherever `migrate` loads a schema file, including your servers and CI. Laravel loads a SQLite schema file into an in-memory test database without the client.
