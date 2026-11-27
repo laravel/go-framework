@@ -340,7 +340,7 @@ func (t *Task) lockName() string {
 
 func (t *Task) info() TaskInfo {
 	return TaskInfo{
-		Name: t.name, Command: t.command, Args: t.args, Expression: t.expression(), Timezone: t.location.String(),
+		kind: t.kind, Name: t.name, Command: t.command, Args: t.args, Expression: t.expression(), Timezone: t.location.String(),
 		Repeat: t.repeat, Environments: t.environments, OnOneRunner: t.onOneRunner,
 	}
 }

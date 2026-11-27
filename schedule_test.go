@@ -234,3 +234,70 @@ func TestATaskThatCantRunStopsTheApplication(t *testing.T) {
 		t.Errorf("New returned %v, want the task's problem", err)
 	}
 }
+
+func TestScheduleWorkSerializesOutputAcrossOverlappingMinutes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var runs atomic.Int32
+		bothStarted := make(chan struct{})
+		app := scheduledApp(t, func(_ context.Context, s *schedule.Schedule) {
+			s.Call("overlap", func(context.Context) error {
+				if runs.Add(1) == 1 {
+					<-bothStarted
+					return nil
+				}
+				close(bothStarted)
+				return nil
+			})
+		})
+
+		ctx, cancel := context.WithCancel(t.Context())
+		var out, errs bytes.Buffer
+		done := make(chan error, 1)
+		go func() {
+			done <- app.Call(ctx, console.New(nil, &out, &errs), "schedule:work")
+		}()
+
+		<-bothStarted
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Count(errs.String(), "overlap"); got != 2 {
+			t.Errorf("expected 2 overlap task lines, got %d:\n%s", got, errs.String())
+		}
+	})
+}
+
+func TestScheduleListFormatsEachTaskKindWithoutHeuristics(t *testing.T) {
+	app := scheduledApp(t, func(_ context.Context, s *schedule.Schedule) {
+		s.Command("migrate").Daily()
+		s.Shell("foo:bar").Daily()
+		s.Exec("/my tools/report", "daily summary").Daily()
+	})
+
+	stdout, _, err := callCommand(t, app, "schedule:list", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []map[string]any
+	if err := json.Unmarshal([]byte(stdout), &rows); err != nil {
+		t.Fatal(err)
+	}
+
+	program := filepath.Base(os.Args[0])
+	// rows[0] is reports:generate from reportsPackage.
+	want := []string{
+		program + " reports:generate",
+		program + " migrate",
+		"foo:bar",
+		"'/my tools/report' 'daily summary'",
+	}
+	if len(rows) != len(want) {
+		t.Fatalf("got %d rows, want %d:\n%s", len(rows), len(want), stdout)
+	}
+	for i, w := range want {
+		if got := rows[i]["command"]; got != w {
+			t.Errorf("row %d command = %q, want %q", i, got, w)
+		}
+	}
+}

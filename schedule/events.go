@@ -1,9 +1,13 @@
 package schedule
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // TaskInfo describes a scheduled task for events, hooks, and schedule:list.
 type TaskInfo struct {
+	kind kind
 	// Name is the name set with [Task.Name] or [Schedule.Call], or else the
 	// command line or job type name.
 	Name string
@@ -26,6 +30,28 @@ type TaskInfo struct {
 	// OnOneRunner reports whether the task uses a cache lock so only one
 	// server runs it each minute.
 	OnOneRunner bool
+}
+
+// CommandLine returns the formatted command line for the task: program
+// followed by the console command and its arguments, the external program and
+// its arguments, the shell script verbatim, or [TaskInfo.Name] for function
+// and job tasks.
+func (t TaskInfo) CommandLine(program string) string {
+	switch t.kind {
+	case runCommand:
+		words := append([]string{t.Command}, t.Args...)
+		if program != "" {
+			words = append([]string{program}, words...)
+		}
+
+		return strings.Join(quoted(words), " ")
+	case runProgram:
+		return strings.Join(quoted(append([]string{t.Command}, t.Args...)), " ")
+	case runShell:
+		return t.Command
+	default:
+		return t.Name
+	}
 }
 
 // Result describes the outcome of a single task execution and is passed to

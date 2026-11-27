@@ -133,6 +133,31 @@ func TestEnvironment(t *testing.T) {
 	}
 }
 
+func TestEnvDoesNotMutateBaseRunnersUnsetEnv(t *testing.T) {
+	t.Setenv("LARAVEL_SECRET", "secret")
+	t.Setenv("LARAVEL_OTHER", "other")
+	printenv := "echo ${LARAVEL_SECRET-unset} ${LARAVEL_OTHER-unset}"
+
+	base := runner(t).UnsetEnv("LARAVEL_SECRET").UnsetEnv("LARAVEL_OTHER")
+	derived := base.Env("LARAVEL_SECRET", "override")
+
+	res, err := derived.Shell(t.Context(), printenv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Output != "override unset\n" {
+		t.Errorf("derived got %q, want %q", res.Output, "override unset\n")
+	}
+
+	res, err = base.Shell(t.Context(), printenv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Output != "unset unset\n" {
+		t.Errorf("base runner's UnsetEnv was mutated: got %q, want %q", res.Output, "unset unset\n")
+	}
+}
+
 func TestInput(t *testing.T) {
 	res, err := runner(t).Input("Taylor\nAbigail\n").Run(t.Context(), "wc", "-l")
 	if err != nil {
