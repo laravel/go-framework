@@ -292,6 +292,7 @@ When you run `migrate` on a database whose `migrations` table is empty, such as 
 ```text
 Migration                              Batch  Status
 2026_11_20_090000_add_avatar_to_users         pending
+
 42 migrations are squashed into the schema dump.
 ```
 

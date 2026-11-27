@@ -438,7 +438,7 @@ func TestSchemaDumpPrunesTheMigrationsAndMigrateLoadsTheDump(t *testing.T) {
 		// loads before the posts migration that's still pending.
 		app = migratingApp(t, dir, databaseURL, config.Local, commandMigrations[1:])
 		stdout, stderr, err := runCommand(t, app, "migrate:status")
-		if want := "Migration                             Batch  Status\n2026_11_10_130000_create_posts_table         pending\n"; err != nil || stdout != want || stderr != "1 migration is squashed into the schema dump.\n" {
+		if want := "Migration                             Batch  Status\n2026_11_10_130000_create_posts_table         pending\n"; err != nil || stdout != want || stderr != "\n1 migration is squashed into the schema dump.\n" {
 			t.Errorf("migrate:status printed:\n%s%s\nwith error %v, want:\n%s", stdout, stderr, err, want)
 		}
 
@@ -459,8 +459,17 @@ func TestSchemaDumpPrunesTheMigrationsAndMigrateLoadsTheDump(t *testing.T) {
 		}
 
 		stdout, stderr, err = runCommand(t, app, "migrate:status")
-		if want := "Migration                             Batch  Status\n2026_11_10_130000_create_posts_table  2      ran\n"; err != nil || stdout != want || stderr != "1 migration is squashed into the schema dump.\n" {
+		if want := "Migration                             Batch  Status\n2026_11_10_130000_create_posts_table  2      ran\n"; err != nil || stdout != want || stderr != "\n1 migration is squashed into the schema dump.\n" {
 			t.Errorf("migrate:status after loading printed:\n%s%s\nwith error %v, want:\n%s", stdout, stderr, err, want)
+		}
+		if stdout, stderr, err := runCommand(t, app, "migrate:status", "-q"); err != nil || stdout != "" || stderr != "" {
+			t.Errorf("migrate:status -q printed %q and %q with error %v", stdout, stderr, err)
+		}
+
+		// With nothing left to list, the squashed line stands alone.
+		squashed := migratingApp(t, dir, databaseURL, config.Local, nil)
+		if stdout, stderr, err := runCommand(t, squashed, "migrate:status"); err != nil || stdout != "" || stderr != "2 migrations are squashed into the schema dump.\n" {
+			t.Errorf("migrate:status without migrations printed %q and %q with error %v", stdout, stderr, err)
 		}
 		if _, stderr, err := runCommand(t, app, "migrate"); err != nil || stderr != "No pending migrations found.\n" {
 			t.Errorf("migrate after loading printed %q with error %v", stderr, err)

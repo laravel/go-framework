@@ -11,6 +11,7 @@ import (
 	"go/format"
 	"go/parser"
 	"go/token"
+	"io"
 	"io/fs"
 	"maps"
 	"net/url"
@@ -465,6 +466,11 @@ func (a *App) migrationStatus(ctx context.Context, c *console.Console, database 
 
 	if len(rows) > 0 {
 		table(c, []string{"Migration", "Batch", "Status"}, rows)
+		if squashed > 0 {
+			// A blank line sets the squashed count apart from the table. It
+			// goes where the message goes, so -q drops both.
+			io.WriteString(c.Stderr(), "\n")
+		}
 	}
 	switch {
 	case squashed == 1:
