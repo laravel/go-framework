@@ -1,6 +1,7 @@
 package terminal
 
 import (
+	"os"
 	"testing"
 	"time"
 )
@@ -107,5 +108,24 @@ func TestElapsedShowsTheTwoLargestUnitsFromAMinute(t *testing.T) {
 		if got := Elapsed(d); got != want {
 			t.Errorf("Elapsed(%v) = %q, want %q", d, got, want)
 		}
+	}
+}
+
+func TestDevNullIsNotATerminal(t *testing.T) {
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("COLORTERM", "truecolor")
+	t.Setenv("NO_COLOR", "")
+
+	null, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer null.Close()
+
+	if IsTerminal(null) {
+		t.Error("IsTerminal(os.DevNull) = true, want false")
+	}
+	if got := Detect(null); got != Plain {
+		t.Errorf("Detect(os.DevNull) = %v, want Plain", got)
 	}
 }

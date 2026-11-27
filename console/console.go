@@ -103,30 +103,15 @@ func New(stdin io.Reader, stdout, stderr io.Writer) *Console {
 		stdout: stdout,
 		stderr: stderr,
 	}
-	c.marks = terminal.IsTerminal(stderr) && os.Getenv("TERM") != "dumb"
-	if file, ok := stdin.(*os.File); ok && !answerable(file) {
+	dumb := os.Getenv("TERM") == "dumb"
+	c.marks = terminal.IsTerminal(stderr) && !dumb
+	if file, ok := stdin.(*os.File); ok && (!terminal.IsTerminal(file) || dumb) {
 		c.Input = nil
 	}
 	c.colors.stdout = terminal.Detect(stdout)
 	c.colors.stderr = terminal.Detect(stderr)
 
 	return c
-}
-
-// answerable reports whether f is a terminal that someone can answer
-// prompts on.
-func answerable(f *os.File) bool {
-	if !terminal.IsTerminal(f) || os.Getenv("TERM") == "dumb" {
-		return false
-	}
-	// The null device is a character device too, as a terminal is.
-	info, err := f.Stat()
-	if err != nil {
-		return false
-	}
-	null, err := os.Stat(os.DevNull)
-
-	return err != nil || !os.SameFile(info, null)
 }
 
 // Stdout returns the standard output [io.Writer] for libraries that stream
