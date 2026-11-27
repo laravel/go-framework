@@ -20,6 +20,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -454,6 +456,60 @@ func TestWithinEnforcesTimeoutAfterClientDisconnects(t *testing.T) {
 	case <-done:
 	case <-time.After(200 * time.Millisecond):
 		t.Fatal("ServeHTTP did not return after the route timeout once the client disconnected")
+	}
+}
+
+func TestBackgroundErrorWhileWithinFinishesDoesNotRace(t *testing.T) {
+	var wg sync.WaitGroup
+	var reported atomic.Int64
+
+	inner := web.Handler(func(r *web.Request) *web.Response {
+		r.SetSession(session.New("", nil))
+		r.Background(func(ctx context.Context) error {
+			panic("background panic")
+		})
+
+		return web.Text("ok")
+	}).Within(time.Second, errors.New("too slow"))
+
+	outer := web.MiddlewareFunc(func(r *web.Request, next web.Next) *web.Response {
+		r.Background(func(ctx context.Context) error {
+			return errors.New("background failure")
+		})
+
+		return next(r)
+	})
+
+	k := &web.Kernel{
+		Handler: inner.Through(outer),
+		Logger:  slog.New(slog.DiscardHandler),
+		Background: func(ctx context.Context, work func(ctx context.Context)) {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				work(ctx)
+			}()
+		},
+		Errors: web.Errors{
+			Report: func(ctx context.Context, err error) {
+				if r, ok := ctx.(*web.Request); ok {
+					_ = r.ID()
+					_ = r.Route()
+				}
+				reported.Add(1)
+			},
+		},
+	}
+
+	c := webtest.New(t, k)
+	const iterations = 50
+	for range iterations {
+		c.Get("/").AssertOK()
+	}
+	wg.Wait()
+
+	if got := reported.Load(); got != 2*iterations {
+		t.Errorf("reported %d background errors, want %d", got, 2*iterations)
 	}
 }
 
