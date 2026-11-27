@@ -1039,6 +1039,93 @@ func TestRelatedQueriesOneModelsRelatedModels(t *testing.T) {
 	})
 }
 
+type NullableAuthor struct {
+	ID     int64
+	Handle *string
+	Notes  []NullableNote `model:"has_many,foreign_key=author_handle,local_key=handle"`
+}
+
+func (NullableAuthor) TableName() string { return "modeltest_nullable_authors" }
+
+type NullableNote struct {
+	ID           int64
+	AuthorHandle *string
+	Body         string
+	Author       *NullableAuthor `model:"belongs_to,foreign_key=author_handle,owner_key=handle"`
+}
+
+func (NullableNote) TableName() string { return "modeltest_nullable_notes" }
+
+func TestRelatedAndWhereBelongsToNeverMatchNullKeys(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		schema := conn.Schema()
+		for _, table := range []string{"modeltest_nullable_notes", "modeltest_nullable_authors"} {
+			if err := schema.DropIfExists(ctx, table); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := schema.Create(ctx, "modeltest_nullable_authors", func(table *db.Blueprint) {
+			table.ID()
+			table.String("handle").Nullable()
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := schema.Create(ctx, "modeltest_nullable_notes", func(table *db.Blueprint) {
+			table.ID()
+			table.String("author_handle").Nullable()
+			table.String("body")
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		handle := "taylor"
+		anonymous := NullableAuthor{}
+		taylor := NullableAuthor{Handle: &handle}
+		orphan := NullableNote{Body: "Orphan"}
+		signed := NullableNote{AuthorHandle: &handle, Body: "Signed"}
+		for _, err := range []error{
+			model.Create(ctx, &anonymous),
+			model.Create(ctx, &taylor),
+			model.Create(ctx, &orphan),
+			model.Create(ctx, &signed),
+		} {
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		notes, err := model.Related[NullableNote](&anonymous, "notes").Get(ctx)
+		if err != nil || len(notes) != 0 {
+			t.Errorf("Related on a null local_key returned %+v (%v), want none", notes, err)
+		}
+		deleted, err := model.Related[NullableNote](&anonymous, "notes").Delete(ctx)
+		if err != nil || deleted != 0 {
+			t.Errorf("Related.Delete on a null local_key deleted %d rows (%v), want 0", deleted, err)
+		}
+		if _, err := model.Related[NullableAuthor](&orphan, "author").First(ctx); !errors.Is(err, sql.ErrNoRows) {
+			t.Errorf("Related on a null foreign_key returned %v, want NotFoundError", err)
+		}
+		byNull, err := model.Query[NullableNote]().WhereBelongsTo("author", &anonymous).Get(ctx)
+		if err != nil || len(byNull) != 0 {
+			t.Errorf("WhereBelongsTo with a null owner_key returned %+v (%v), want none", byNull, err)
+		}
+
+		taylorNotes, err := model.Related[NullableNote](&taylor, "notes").Get(ctx)
+		if err != nil || len(taylorNotes) != 1 || taylorNotes[0].Body != "Signed" {
+			t.Errorf("Related on a non-null local_key returned %+v (%v), want Signed", taylorNotes, err)
+		}
+		foundAuthor, err := model.Related[NullableAuthor](&signed, "author").First(ctx)
+		if err != nil || foundAuthor.ID != taylor.ID {
+			t.Errorf("Related on a non-null foreign_key returned %+v (%v), want Taylor", foundAuthor, err)
+		}
+		byTaylor, err := model.Query[NullableNote]().WhereBelongsTo("author", &taylor).Get(ctx)
+		if err != nil || len(byTaylor) != 1 || byTaylor[0].Body != "Signed" {
+			t.Errorf("WhereBelongsTo with a non-null owner_key returned %+v (%v), want Signed", byTaylor, err)
+		}
+	})
+}
+
 func TestAttachDetachAndSyncWriteJoinRows(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())

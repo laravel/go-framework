@@ -832,7 +832,11 @@ func Related[R, T any](m *T, relation string) *Builder[R] {
 	related := schemaOf[R]()
 	k := r.keys(s, related)
 
-	value, _ := keyValue(s.keyField(k.local, r).Value(reflect.ValueOf(m).Elem()))
+	value, ok := keyValue(s.keyField(k.local, r).Value(reflect.ValueOf(m).Elem()))
+	if !ok {
+		q := r.rows(s, related, []any{}).Select(r.columns(s, related)...).WhereRaw("1 = 0")
+		return &Builder[R]{schema: related, query: q}
+	}
 	q := r.rows(s, related, []any{value}).Select(r.columns(s, related)...).Where(k.remote, "=", value)
 
 	return &Builder[R]{schema: related, query: q}
