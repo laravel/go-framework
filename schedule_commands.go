@@ -123,18 +123,17 @@ func (*scheduleRunCommand) Name() string        { return "schedule:run" }
 func (*scheduleRunCommand) Description() string { return "Run the scheduled tasks that are due" }
 
 func (s *scheduleRunCommand) Run(ctx context.Context, c *console.Console) error {
-	return s.app.runSchedule(ctx, c, false)
+	return s.app.runSchedule(ctx, c, false, new(sync.Mutex))
 }
 
 // runSchedule runs the tasks due in the current minute, and prints each
 // one's outcome. quietWhenIdle says nothing when no task is due, as
 // schedule:work runs it every minute.
-func (a *App) runSchedule(ctx context.Context, c *console.Console, quietWhenIdle bool) error {
-	printing := make(chan struct{}, 1)
+func (a *App) runSchedule(ctx context.Context, c *console.Console, quietWhenIdle bool, printMu *sync.Mutex) error {
 	// Each task's run is a unit of work of its own, as Config.Unit starts.
 	due, err := a.schedule.Run(a.Context(ctx), func(result schedule.Result) {
-		printing <- struct{}{}
-		defer func() { <-printing }()
+		printMu.Lock()
+		defer printMu.Unlock()
 
 		elapsed := terminal.Elapsed(result.Duration)
 		if result.Succeeded() {
@@ -162,6 +161,7 @@ func (*scheduleWorkCommand) LongRunning() bool   { return true }
 func (cmd *scheduleWorkCommand) Run(ctx context.Context, c *console.Console) error {
 	c.Info("Running scheduled tasks every minute. Press Ctrl+C to stop.")
 
+	var printMu sync.Mutex
 	var runs sync.WaitGroup
 	defer runs.Wait()
 	for {
@@ -175,7 +175,7 @@ func (cmd *scheduleWorkCommand) Run(ctx context.Context, c *console.Console) err
 		// A run with a sub-minute task lasts the whole minute, so the next
 		// minute's run starts alongside it. Each run stops starting tasks
 		// once ctx ends, and waits for the ones in progress.
-		runs.Go(func() { cmd.app.runSchedule(ctx, c, true) })
+		runs.Go(func() { cmd.app.runSchedule(ctx, c, true, &printMu) })
 	}
 }
 

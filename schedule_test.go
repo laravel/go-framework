@@ -234,3 +234,36 @@ func TestATaskThatCantRunStopsTheApplication(t *testing.T) {
 		t.Errorf("New returned %v, want the task's problem", err)
 	}
 }
+
+func TestScheduleWorkSerializesOutputAcrossOverlappingMinutes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var runs atomic.Int32
+		bothStarted := make(chan struct{})
+		app := scheduledApp(t, func(_ context.Context, s *schedule.Schedule) {
+			s.Call("overlap", func(context.Context) error {
+				if runs.Add(1) == 1 {
+					<-bothStarted
+					return nil
+				}
+				close(bothStarted)
+				return nil
+			})
+		})
+
+		ctx, cancel := context.WithCancel(t.Context())
+		var out, errs bytes.Buffer
+		done := make(chan error, 1)
+		go func() {
+			done <- app.Call(ctx, console.New(nil, &out, &errs), "schedule:work")
+		}()
+
+		<-bothStarted
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Count(errs.String(), "overlap"); got != 2 {
+			t.Errorf("expected 2 overlap task lines, got %d:\n%s", got, errs.String())
+		}
+	})
+}
