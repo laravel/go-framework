@@ -35,6 +35,7 @@ type User struct {
 
 	PopularArticles      []Article `json:"popular_articles,omitzero" model:"has_many,scope=Popular"`
 	PopularArticlesCount int       `json:"popular_articles_count" model:"count"`
+	HighlightedArticles  []Article `json:"highlighted_articles,omitzero" model:"has_many,scope=Highlighted"`
 	LatestArticle        *Article  `json:"latest_article,omitzero" model:"has_one,of_many=latest"`
 	LeastVoted           *Article  `json:"least_voted,omitzero" model:"has_one,of_many=min:votes"`
 	LatestUnpopular      *Article  `json:"latest_unpopular,omitzero" model:"has_one,of_many=latest,scope=Unpopular"`
@@ -93,6 +94,10 @@ func (Article) Popular(q *model.Builder[Article]) *model.Builder[Article] {
 
 func (Article) Unpopular(q *model.Builder[Article]) *model.Builder[Article] {
 	return q.Where("votes", "<=", 20)
+}
+
+func (Article) Highlighted(q *model.Builder[Article]) *model.Builder[Article] {
+	return q.Where("votes", ">", 20).OrWhere("title", "=", "Hello")
 }
 
 type Comment struct {
@@ -648,6 +653,51 @@ func TestAnOrInAConstraintStaysInsideTheRelationship(t *testing.T) {
 			if len(user.PopularArticles) != 0 || user.PopularArticlesCount != 0 {
 				t.Errorf("%s loaded popular articles %v and counted %d, want none", user.Name, names(user.PopularArticles, articleTitle), user.PopularArticlesCount)
 			}
+		}
+	})
+}
+
+func TestAnOrInARelationshipScopeStaysInsideTheRelationship(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		b := related(t, conn)
+
+		abigail, err := model.Related[Article](&b.abigail, "highlighted_articles").Get(ctx)
+		if err != nil || len(abigail) != 0 {
+			t.Errorf("Abigail's highlighted articles are %v (%v), want none", names(abigail, articleTitle), err)
+		}
+		taylor, err := model.Related[Article](&b.taylor, "highlighted_articles").OrderBy("id").Get(ctx)
+		if diff := cmp.Diff([]string{"Hello", "Second"}, names(taylor, articleTitle)); err != nil || diff != "" {
+			t.Errorf("Taylor's highlighted articles differ (%v) (-want +got):\n%s", err, diff)
+		}
+		users, err := model.Query[User]().With("highlighted_articles").OrderBy("id").Get(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string][]string{}
+		for _, user := range users {
+			got[user.Name] = names(user.HighlightedArticles, articleTitle)
+		}
+		if diff := cmp.Diff(map[string][]string{"Taylor": {"Hello", "Second"}, "Abigail": {}, "Nuno": {}}, got); diff != "" {
+			t.Errorf("eager highlighted articles differ (-want +got):\n%s", diff)
+		}
+		authors, err := model.Query[User]().Has("highlighted_articles").Get(ctx)
+		if diff := cmp.Diff([]string{"Taylor"}, names(authors, userName)); err != nil || diff != "" {
+			t.Errorf("users with highlighted articles differ (%v) (-want +got):\n%s", err, diff)
+		}
+
+		morphConn, m := morphed(t, conn)
+		mctx := morphConn.Context(t.Context())
+		episodes, err := model.Query[Episode]().With("pinned_remarks").Where("id", "=", m.intro.ID).Get(mctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff([]string{"First"}, names(episodes[0].PinnedRemarks, remarkBody)); diff != "" {
+			t.Errorf("Intro's scoped morph_many remarks leaked another type (-want +got):\n%s", diff)
+		}
+		relatedRemarks, err := model.Related[Remark](&m.intro, "pinned_remarks").Get(mctx)
+		if diff := cmp.Diff([]string{"First"}, names(relatedRemarks, remarkBody)); err != nil || diff != "" {
+			t.Errorf("Intro's related scoped remarks differ (%v) (-want +got):\n%s", err, diff)
 		}
 	})
 }
