@@ -1193,3 +1193,51 @@ func TestPruneResumesUsesTheApplicationClock(t *testing.T) {
 		client.Command("workflow:prune --resumes 1").AssertSuccessful().AssertErrorOutputContains("1 unclaimed resume deleted.")
 	})
 }
+
+func TestAnInboxWakesAfterEarlierResumesWerePruned(t *testing.T) {
+	run := func(t *testing.T, client *laraveltest.Client, expense int) {
+		t.Helper()
+		ctx := client.Context()
+
+		if _, err := workflow.Resume(ctx, votes(expense), 1); err != nil {
+			t.Fatal(err)
+		}
+		client.Travel(2 * time.Hour)
+		if _, err := workflow.Resume(ctx, votes(expense), 10); err != nil {
+			t.Fatal(err)
+		}
+		client.Command("workflow:prune --resumes 1").AssertSuccessful().AssertErrorOutputContains("1 unclaimed resume deleted.")
+
+		id, err := workflow.Start(ctx, ballotFlow{Expense: expense})
+		if err != nil {
+			t.Fatal(err)
+		}
+		resumed, err := workflow.Resume(ctx, votes(expense), 100)
+		if err != nil || resumed != workflow.ResumeDelivered {
+			t.Fatalf("Resume after prune returned %v, %v, want ResumeDelivered", resumed, err)
+		}
+		resumed, err = workflow.Resume(ctx, votes(expense), 1000)
+		if err != nil || resumed != workflow.ResumeDelivered {
+			t.Fatalf("second Resume after prune returned %v, %v, want ResumeDelivered", resumed, err)
+		}
+		info, _, err := workflow.Find(ctx, id)
+		if err != nil || info.Status != workflow.Completed || string(info.Output) != "1110" {
+			t.Errorf("the run is %s with %s, %v, want completed with 1110", info.Status, info.Output, err)
+		}
+	}
+
+	t.Run("memory", func(t *testing.T) {
+		run(t, workflowClient(t, ballotFlow{}), 50)
+	})
+	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
+		createWorkflowTables(t, conn, "apptest_")
+		cfg.Queue.Default = "sync"
+		client := laraveltest.New(t, laravel.Options{
+			Config:        cfg,
+			Drivers:       databaseDrivers,
+			Workflows:     []any{ballotFlow{}},
+			WorkflowStore: workflow.NewDatabaseStore(conn).WithPrefix("apptest_"),
+		})
+		run(t, client, 51)
+	})
+}

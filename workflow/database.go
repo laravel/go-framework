@@ -410,11 +410,14 @@ func (s *DatabaseStore) Resume(ctx context.Context, token, value string) ([]RunI
 		return nil, fmt.Errorf("workflow: the token `%s` got too many resumes at once to number its value", token)
 	}
 
-	// A wait's number is always past the values that had arrived when it
-	// began, so this value answers only the waits for its own number. A
-	// wait that an earlier value answered isn't answered again.
+	// A wait's number is its 1-based position among the token's remaining
+	// values, which differs from next after PruneResumes deletes earlier rows.
+	position, err := s.values(token).Where("number", "<=", next).Count(ctx)
+	if err != nil {
+		return nil, err
+	}
 	answered := func() *db.Query {
-		return s.table(waitsTable).Where("token", "=", token).Where("number", "=", next)
+		return s.table(waitsTable).Where("token", "=", token).Where("number", "=", position)
 	}
 	if _, err := answered().Update(ctx, db.Values{"resumed_at": now}); err != nil {
 		return nil, err
