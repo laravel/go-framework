@@ -110,9 +110,12 @@ func csrfToken(r *web.Request) (string, error) {
 		return header, nil
 	}
 
-	encrypted := r.Header.Get(csrfCookieHeader)
-	if encrypted == "" {
+	xsrf := r.Header.Get(csrfCookieHeader)
+	if xsrf == "" {
 		return "", nil
+	}
+	if encrypts, _ := encryptsCookie(r, csrfCookie); !encrypts {
+		return xsrf, nil
 	}
 
 	encrypter, err := crypt.From(r)
@@ -122,7 +125,7 @@ func csrfToken(r *web.Request) (string, error) {
 
 	// Decrypting as the cookie's value accepts only what was encrypted for
 	// that cookie, not any value the application has encrypted.
-	value, _ := cookie.Decrypt(encrypter, csrfCookie, encrypted)
+	value, _ := cookie.Decrypt(encrypter, csrfCookie, xsrf)
 
 	return value, nil
 }
