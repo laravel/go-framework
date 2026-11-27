@@ -307,14 +307,18 @@ type pendingLogin struct {
 	CallbackURL string `json:"callback_url"`
 }
 
-// callback checks the callback's query against the session's pending login,
-// which it pulls so each state works once, and returns the login with the
-// callback's code.
+// callback checks the callback's state against the session's pending login,
+// consumes the pending login once its state matches, and returns the login
+// with the callback's code.
 func callback(r *web.Request, provider Provider) (pendingLogin, string, error) {
 	s := r.Session()
 	login, ok := s.Value[pendingLogin](sessionKey(provider))
-	s.Forget(sessionKey(provider))
 	query := r.URL.Query()
+
+	if !ok || subtle.ConstantTimeCompare([]byte(query.Get("state")), []byte(login.State)) != 1 {
+		return pendingLogin{}, "", ErrInvalidState
+	}
+	s.Forget(sessionKey(provider))
 
 	if reason := query.Get("error"); reason != "" {
 		if reason == "access_denied" {
@@ -327,8 +331,8 @@ func callback(r *web.Request, provider Provider) (pendingLogin, string, error) {
 		return pendingLogin{}, "", providerError(provider, "%s returned %s to the callback", provider.label(), reason)
 	}
 
-	state, code := query.Get("state"), query.Get("code")
-	if !ok || code == "" || subtle.ConstantTimeCompare([]byte(state), []byte(login.State)) != 1 {
+	code := query.Get("code")
+	if code == "" {
 		return pendingLogin{}, "", ErrInvalidState
 	}
 
