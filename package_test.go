@@ -578,6 +578,21 @@ func TestALogHandlerThatFailsStopsTheApplication(t *testing.T) {
 	}
 }
 
+func TestAnInvalidLogHandlerSettingStopsTheApplication(t *testing.T) {
+	_, err := laravel.New(laravel.Options{
+		Config: laraveltest.Config(),
+		Env:    config.NewEnv(map[string]string{"TRACKER_ENABLED": "maybe"}),
+		LogHandler: func(next slog.Handler, env *config.Env) (slog.Handler, error) {
+			_ = env.Bool("TRACKER_ENABLED", true)
+
+			return next, nil
+		},
+	})
+	if err == nil || !strings.Contains(err.Error(), "TRACKER_ENABLED") {
+		t.Errorf("New returned %v, want an error about TRACKER_ENABLED", err)
+	}
+}
+
 var errCardDeclined = errors.New("the card was declined")
 
 func TestAPackagesErrorsApplyBeforeTheApplications(t *testing.T) {

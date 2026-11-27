@@ -385,6 +385,7 @@ func New(options Options) (*App, error) {
 		} else {
 			logger = slog.New(handler)
 		}
+		loggerErr = errors.Join(loggerErr, env.Err())
 	}
 	if options.Logger == nil && len(cfg.Log.Levels) > 0 {
 		logger = slog.New(spanEvents{Handler: logger.Handler(), base: minBaseLevel(cfg), overrides: cfg.Log.Levels})
