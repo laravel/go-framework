@@ -1281,3 +1281,42 @@ func TestWaitWithinAndNextWithinTimeOutImmediatelyWhenDurationIsNonPositive(t *t
 	}
 	workflowtest.Start(client, immediateTimeoutFlow{Expense: 62, TimeoutSeconds: 0}).AssertCompletedWith("wait:approved")
 }
+
+type parallelEarlyReturnFlow struct {
+	Panic bool `json:"panic"`
+}
+
+func (f parallelEarlyReturnFlow) Handle(run *workflow.Run) error {
+	if f.Panic {
+		started := make(chan struct{})
+		_ = run.Go("slow", func(context.Context) (int, error) {
+			close(started)
+			return 0, errors.New("temporary outage")
+		}, workflow.Tries(3), workflow.Backoff(time.Minute))
+		<-started
+		panic("boom")
+	}
+
+	firstReady := make(chan struct{})
+	first := run.Go("first", func(context.Context) (int, error) {
+		close(firstReady)
+		return 0, workflow.Fatal(errors.New("declined"))
+	})
+	second := run.Go("second", func(context.Context) (int, error) {
+		<-firstReady
+		return 0, errors.New("temporary outage")
+	}, workflow.Tries(3), workflow.Backoff(time.Minute))
+	if _, err := first.Wait(); err != nil {
+		return err
+	}
+	_, err := second.Wait()
+
+	return err
+}
+
+func TestHandleReturnOrPanicIsNotOverriddenByASuspendedParallelTask(t *testing.T) {
+	client := workflowClient(t, parallelEarlyReturnFlow{})
+
+	workflowtest.Start(client, parallelEarlyReturnFlow{}).AssertFailedWith("declined")
+	workflowtest.Start(client, parallelEarlyReturnFlow{Panic: true}).AssertFailedWith("the workflow panicked: boom")
+}

@@ -121,7 +121,7 @@ func (w *Workflows) advanceClaimed(ctx context.Context, record RunRecord, entrie
 		return advanced{}, nil
 	case ending != nil:
 		return w.fail(ctx, record, d, ending.err)
-	case suspended:
+	case !returned && suspended:
 		released, err := w.store.Release(ctx, record.ID, Outcome{Status: Waiting, WakeAt: wakeAt}, now)
 		if err != nil || !released {
 			return advanced{}, err
