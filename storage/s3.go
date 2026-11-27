@@ -61,7 +61,7 @@ func newS3(cfg config.S3Disk) (driver, error) {
 
 	return &s3{
 		bucket:   cfg.Bucket,
-		endpoint: cfg.Endpoint,
+		endpoint: strings.TrimRight(cfg.Endpoint, "/"),
 		base: sync.OnceValue(func() *url.URL {
 			base := &url.URL{Scheme: "https", Host: cfg.Bucket + ".s3." + region() + ".amazonaws.com"}
 			switch {

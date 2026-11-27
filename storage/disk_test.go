@@ -712,3 +712,42 @@ func TestS3DeleteDirectoryRemovesNestedEmptyDirectories(t *testing.T) {
 		t.Errorf("AllDirectories(reports) after DeleteDirectory = %v, want empty", dirs)
 	}
 }
+
+func TestS3TransferBetweenEndpointsWithSameBucketName(t *testing.T) {
+	sourceCfg := fakeS3(t, "uploads")
+	targetCfg := fakeS3(t, "uploads")
+	aliasCfg := sourceCfg
+	aliasCfg.Endpoint += "/"
+
+	disk := open(t, map[string]config.Disk{
+		"main":   sourceCfg,
+		"target": targetCfg,
+		"alias":  aliasCfg,
+	})
+	ctx := t.Context()
+	target := disk.Disk("target")
+
+	must(t, disk.Put(ctx, "avatars/1.png", []byte("png-1")))
+	must(t, disk.Put(ctx, "avatars/2.png", []byte("png-2")))
+
+	if err := disk.CopyToDisk(ctx, "avatars/1.png", target, ""); err != nil {
+		t.Fatalf("CopyToDisk across endpoints with the same bucket name failed: %v", err)
+	}
+	if got, err := target.Get(ctx, "avatars/1.png"); err != nil || string(got) != "png-1" {
+		t.Errorf("target avatars/1.png = %q, %v; want png-1", got, err)
+	}
+
+	if err := disk.MoveToDisk(ctx, "avatars/2.png", target, ""); err != nil {
+		t.Fatalf("MoveToDisk across endpoints with the same bucket name failed: %v", err)
+	}
+	if got, err := target.Get(ctx, "avatars/2.png"); err != nil || string(got) != "png-2" {
+		t.Errorf("target avatars/2.png = %q, %v; want png-2", got, err)
+	}
+	if exists, err := disk.Exists(ctx, "avatars/2.png"); err != nil || exists {
+		t.Errorf("source avatars/2.png still exists after MoveToDisk: %v, %v", exists, err)
+	}
+
+	if err := disk.CopyToDisk(ctx, "avatars/1.png", disk.Disk("alias"), ""); !errors.Is(err, fs.ErrInvalid) {
+		t.Errorf("CopyToDisk to the same endpoint and bucket = %v, want fs.ErrInvalid", err)
+	}
+}
