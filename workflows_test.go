@@ -1163,3 +1163,33 @@ func TestWorkflowStepsTagLogLinesAndRetryWarnings(t *testing.T) {
 		t.Errorf("retry warning still has 'try': %v", retryLog)
 	}
 }
+
+func TestPruneResumesUsesTheApplicationClock(t *testing.T) {
+	past := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	t.Run("memory", func(t *testing.T) {
+		client := workflowClient(t, approvalFlow{})
+		client.TravelTo(past)
+		if _, err := workflow.Resume(client.Context(), decisionToken(101), "approved"); err != nil {
+			t.Fatal(err)
+		}
+		client.Travel(2 * time.Hour)
+		client.Command("workflow:prune --resumes 1").AssertSuccessful().AssertErrorOutputContains("1 unclaimed resume deleted.")
+	})
+
+	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
+		createWorkflowTables(t, conn, "apptest_")
+		client := laraveltest.New(t, laravel.Options{
+			Config:        cfg,
+			Drivers:       databaseDrivers,
+			Workflows:     []any{approvalFlow{}},
+			WorkflowStore: workflow.NewDatabaseStore(conn).WithPrefix("apptest_"),
+		})
+		client.TravelTo(past)
+		if _, err := workflow.Resume(client.Context(), decisionToken(102), "approved"); err != nil {
+			t.Fatal(err)
+		}
+		client.Travel(2 * time.Hour)
+		client.Command("workflow:prune --resumes 1").AssertSuccessful().AssertErrorOutputContains("1 unclaimed resume deleted.")
+	})
+}

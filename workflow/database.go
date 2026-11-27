@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"go.laravel.com/db"
+	"go.laravel.com/internal/scope"
 )
 
 const (
@@ -384,6 +385,7 @@ func (s *DatabaseStore) StopWaiting(ctx context.Context, id RunID, token string)
 
 // Resume implements [Store.Resume].
 func (s *DatabaseStore) Resume(ctx context.Context, token, value string) ([]RunID, error) {
+	now := scope.Now(ctx)
 	numbered := false
 	var next int64
 	for range numberTries {
@@ -395,7 +397,7 @@ func (s *DatabaseStore) Resume(ctx context.Context, token, value string) ([]RunI
 		if last != nil {
 			next = *last + 1
 		}
-		inserted, err := s.table(resumesTable).InsertOrIgnore(ctx, db.Values{"token": token, "number": next, "value": value, "created_at": time.Now()})
+		inserted, err := s.table(resumesTable).InsertOrIgnore(ctx, db.Values{"token": token, "number": next, "value": value, "created_at": now})
 		if err != nil {
 			return nil, err
 		}
@@ -414,7 +416,7 @@ func (s *DatabaseStore) Resume(ctx context.Context, token, value string) ([]RunI
 	answered := func() *db.Query {
 		return s.table(waitsTable).Where("token", "=", token).Where("number", "=", next)
 	}
-	if _, err := answered().Update(ctx, db.Values{"resumed_at": time.Now()}); err != nil {
+	if _, err := answered().Update(ctx, db.Values{"resumed_at": now}); err != nil {
 		return nil, err
 	}
 	runs, err := answered().OrderBy("run_id").Pluck[string](ctx, "run_id")
