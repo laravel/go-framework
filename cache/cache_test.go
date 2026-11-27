@@ -18,6 +18,7 @@ import (
 
 	laravel "go.laravel.com"
 	"go.laravel.com/cache"
+	"go.laravel.com/config"
 	"go.laravel.com/console"
 	"go.laravel.com/db"
 	"go.laravel.com/db/mysql"
@@ -25,6 +26,7 @@ import (
 	"go.laravel.com/db/sqlite"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/redis"
+	"go.laravel.com/routing"
 	"go.laravel.com/web"
 )
 
@@ -665,6 +667,109 @@ func TestAFailedRefreshKeepsTheStaleValue(t *testing.T) {
 			t.Error("Flexible hid the error of a value it had to wait for")
 		}
 	})
+}
+
+func TestAPanickingFlexibleRefreshIsRecoveredAndReleasesItsLock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		c := cache.New(cache.NewMemoryStore(), "app_")
+		if _, err := c.Flexible(ctx, "weather", time.Minute, time.Hour, func(context.Context) (string, error) {
+			return "sunny", nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		time.Sleep(2 * time.Minute)
+		var logged bytes.Buffer
+		defer slog.SetDefault(slog.Default())
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+
+		got, err := c.Flexible(ctx, "weather", time.Minute, time.Hour, func(context.Context) (string, error) {
+			panic("boom")
+		})
+		if got != "sunny" || err != nil {
+			t.Fatalf("Flexible returned %q, %v, want the stale sunny", got, err)
+		}
+		synctest.Wait()
+
+		if !strings.Contains(logged.String(), "refreshing the cache key weather panicked: boom") {
+			t.Errorf("the panicked refresh wasn't logged:\n%s", logged.String())
+		}
+
+		if _, err := c.Flexible(ctx, "weather", time.Minute, time.Hour, func(context.Context) (string, error) {
+			return "cloudy", nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if got, _, err := c.Get[string](ctx, "weather"); got != "cloudy" || err != nil {
+			t.Errorf("after recovery, the cache holds %q (%v), want cloudy", got, err)
+		}
+	})
+}
+
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestFlexibleRefreshRunsAsApplicationBackgroundWork(t *testing.T) {
+	logs := &lockedBuffer{}
+	client := laraveltest.New(t, laravel.Options{
+		Config: laraveltest.Config(),
+		Logger: slog.New(slog.NewTextHandler(logs, nil)),
+		Routes: laravel.Routes{API: func(route *routing.Router, _ *config.Config) {
+			route.Get("/weather", func(r *web.Request) *web.Response {
+				mode := r.Query("mode")
+				got, err := cache.Flexible(r, "weather", time.Minute, time.Hour, func(context.Context) (string, error) {
+					switch mode {
+					case "fail":
+						return "", errors.New("the API is down")
+					case "panic":
+						panic("boom")
+					case "ok":
+						return "cloudy", nil
+					default:
+						return "sunny", nil
+					}
+				})
+				if err != nil {
+					return web.Fail(err)
+				}
+				return web.Text(got)
+			})
+		}},
+	})
+
+	client.Get("/api/weather").AssertOK().AssertSee("sunny")
+	client.Travel(2 * time.Minute)
+
+	client.Get("/api/weather?mode=fail").AssertOK().AssertSee("sunny")
+	if !strings.Contains(logs.String(), "refreshing the cache key weather failed: the API is down") {
+		t.Errorf("the failed refresh wasn't logged to the application's logger:\n%s", logs.String())
+	}
+
+	client.Get("/api/weather?mode=panic").AssertOK().AssertSee("sunny")
+	if !strings.Contains(logs.String(), "refreshing the cache key weather panicked: boom") {
+		t.Errorf("the panicked refresh wasn't logged to the application's logger:\n%s", logs.String())
+	}
+
+	client.Get("/api/weather?mode=ok").AssertOK().AssertSee("sunny")
+	if got, ok, err := cache.Get[string](client.Context(), "weather"); got != "cloudy" || !ok || err != nil {
+		t.Errorf("after the request completed, the cache holds %q, %t (%v), want cloudy", got, ok, err)
+	}
 }
 
 func TestAMemoizedStaleValueIsRefreshedOnce(t *testing.T) {
