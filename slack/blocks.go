@@ -377,11 +377,16 @@ func (s ConversationsSelect) element() any {
 // picker is a menu of the workspace's users or conversations in Slack's
 // JSON. It has no value of its own, so its action ID holds the action.
 func picker(kind, placeholder string, action Action) any {
-	return struct {
+	menu := struct {
 		Type        string `json:"type"`
 		ActionID    string `json:"action_id"`
-		Placeholder *text  `json:"placeholder"`
-	}{kind, pickerID(action), plain(placeholder)}
+		Placeholder *text  `json:"placeholder,omitzero"`
+	}{Type: kind, ActionID: pickerID(action)}
+	if placeholder != "" {
+		menu.Placeholder = plain(placeholder)
+	}
+
+	return menu
 }
 
 func pickerID(action Action) string {
