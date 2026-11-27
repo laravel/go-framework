@@ -202,11 +202,16 @@ func equal(a, b any) bool {
 // chosen reports whether a field's value is one of values. A bool is also
 // one of "1" and "" for true and false, as a form's checkbox would send it.
 func chosen(values []string, f validation.Field) bool {
-	if truth, ok := f.Value.(bool); ok && slices.Contains(values, map[bool]string{true: "1", false: ""}[truth]) {
-		return true
+	switch value := f.Value.(type) {
+	case nil, []any, map[string]any:
+		return false
+	case bool:
+		if slices.Contains(values, map[bool]string{true: "1", false: ""}[value]) {
+			return true
+		}
 	}
 
-	return slices.Contains(values, display(f))
+	return slices.Contains(values, f.String())
 }
 
 func everyItem(f validation.Field, passes func(validation.Field) bool) bool {

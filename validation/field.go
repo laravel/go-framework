@@ -1,6 +1,7 @@
 package validation
 
 import (
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"math"
 	"reflect"
@@ -57,8 +58,10 @@ type Field struct {
 	// value.
 	Present bool
 
-	pattern string
-	stars   []string
+	segments []string
+	pointer  jsontext.Pointer
+	pattern  string
+	stars    []string
 	// scope is the pattern of the struct whose rules check the field, such
 	// as items.* for an OrderItem's rules, or "" for the form's own.
 	scope string
@@ -136,7 +139,7 @@ func (f Field) String() string {
 // available, or [Field.String] otherwise.
 func (f Field) NumberText() string {
 	if _, number := f.Value.(float64); number && f.run != nil {
-		if text, ok := f.run.numbers[f.Path]; ok {
+		if text, ok := f.run.numbers[f.pointer]; ok {
 			return text
 		}
 	}
@@ -221,11 +224,28 @@ func (f Field) Items() []Field {
 		typ = place.typ
 	}
 
+	baseSegs := f.pathSegments()
+	basePtr := f.pointer
+	if basePtr == "" && len(baseSegs) > 0 {
+		basePtr = pointerOf(baseSegs)
+	}
 	keys := keysOf(f.Value)
 	items := make([]Field, len(keys))
 	for i, key := range keys {
 		value, _ := childOf(f.Value, key)
-		items[i] = Field{Path: f.Path + "." + key, Value: value, Present: true, pattern: f.pattern + ".*", stars: append(f.stars[:len(f.stars):len(f.stars)], key), scope: f.scope, typ: typ, run: f.run}
+		childSegs := append(baseSegs[:len(baseSegs):len(baseSegs)], key)
+		items[i] = Field{
+			Path:     f.Path + "." + key,
+			Value:    value,
+			Present:  true,
+			segments: childSegs,
+			pointer:  basePtr.AppendToken(key),
+			pattern:  f.pattern + ".*",
+			stars:    append(f.stars[:len(f.stars):len(f.stars)], key),
+			scope:    f.scope,
+			typ:      typ,
+			run:      f.run,
+		}
 	}
 
 	return items
@@ -244,12 +264,24 @@ func (f Field) Other(path string) Field {
 			segments[i], stars = stars[0], stars[1:]
 		}
 	}
-	concrete := join(f.base(), strings.Join(segments, "."))
+	base := f.baseSegments()
+	concrete := make([]string, 0, len(base)+len(segments))
+	concrete = append(concrete, base...)
+	concrete = append(concrete, segments...)
+	ptr := pointerOf(concrete)
 
-	other := Field{Path: concrete, pattern: join(f.scope, path), stars: f.stars, scope: f.scope, run: f.run}
+	other := Field{
+		Path:     strings.Join(concrete, "."),
+		segments: concrete,
+		pointer:  ptr,
+		pattern:  join(f.scope, path),
+		stars:    f.stars,
+		scope:    f.scope,
+		run:      f.run,
+	}
 	if f.run != nil {
-		other.Value, other.Present = lookup(f.run.data, concrete)
-		place, _ := walk(f.run.root, concrete)
+		other.Value, other.Present = lookupSegments(f.run.data, concrete)
+		place, _ := walkSegments(f.run.root, concrete)
 		other.typ = place.typ
 	}
 
@@ -270,24 +302,46 @@ func (f Field) Input() map[string]any {
 // Name returns the field's path relative to the struct whose Rules method is
 // checking it, matching the path format used by [Field.Other]. For example, a
 // rule on an OrderItem at "items.2.quantity" sees "quantity", whereas a rule
-// on the root form for "items.*.quantity" sees "items.2.quantity".
+// on the root form for "items.*.quantity" sees "items.*.quantity".
 func (f Field) Name() string {
+	if f.pattern != "" {
+		if f.scope == "" {
+			return f.pattern
+		}
+		return strings.TrimPrefix(f.pattern, f.scope+".")
+	}
 	if f.scope == "" {
 		return f.Path
 	}
 
-	return strings.TrimPrefix(f.Path, f.base()+".")
+	return strings.Join(f.pathSegments()[len(f.baseSegments()):], ".")
 }
 
-// base returns the path of the struct whose Rules method checks the field,
-// such as items.2 for an OrderItem's rule at items.2.quantity, or "" for
-// the form's own rules.
-func (f Field) base() string {
-	if f.scope == "" {
-		return ""
+func (f Field) pathSegments() []string {
+	if len(f.segments) > 0 {
+		return f.segments
+	}
+	if f.Path == "" {
+		return nil
 	}
 
-	return strings.Join(strings.Split(f.Path, ".")[:strings.Count(f.scope, ".")+1], ".")
+	return strings.Split(f.Path, ".")
+}
+
+// baseSegments returns the exact path segments of the struct whose Rules
+// method checks the field, such as ["items", "2"] for an OrderItem's rule at
+// items.2.quantity, or nil for the form's own rules.
+func (f Field) baseSegments() []string {
+	if f.scope == "" {
+		return nil
+	}
+	segments := f.pathSegments()
+	n := strings.Count(f.scope, ".") + 1
+	if n > len(segments) {
+		return segments
+	}
+
+	return segments[:n]
 }
 
 // Repeated reports whether another field matched by the same wildcard rule key
@@ -301,17 +355,24 @@ func (f Field) Repeated() bool {
 		return false
 	}
 
+	var base jsontext.Pointer
+	var start any = f.run.data
 	pattern := f.pattern
 	if f.scope != "" {
-		pattern = f.base() + strings.TrimPrefix(f.pattern, f.scope)
+		baseSegs := f.baseSegments()
+		base = pointerOf(baseSegs)
+		start, _ = lookupSegments(f.run.data, baseSegs)
+		pattern = strings.TrimPrefix(f.pattern, f.scope+".")
 	}
-	counts, ok := f.run.counts[pattern]
+
+	key := repeatKey{base: base, pattern: pattern}
+	counts, ok := f.run.counts[key]
 	if !ok {
 		counts = map[string]int{}
-		for _, found := range expand(f.run.data, pattern) {
+		for _, found := range expandFrom(start, pattern) {
 			counts[sameness(found.value)]++
 		}
-		f.run.counts[pattern] = counts
+		f.run.counts[key] = counts
 	}
 
 	return counts[sameness(f.Value)] > 1
@@ -335,11 +396,13 @@ func sameness(value any) string {
 // "lastName" become "last name").
 func (f Field) Label() string {
 	var labels Labels
+	var keys []string
 	if f.run != nil {
 		labels = f.run.labels
+		keys = f.run.sortedLabelKeys()
 	}
 
-	return replace(labels.of(f.Path), f.positions())
+	return replace(labels.of(f.Path, f.pathSegments(), keys), f.positions())
 }
 
 // Fail returns a [*Failure] with the given message template for use in custom

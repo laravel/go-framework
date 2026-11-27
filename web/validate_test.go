@@ -517,3 +517,185 @@ func TestTimeFieldsUseTheSameFormatAsTheDateTimeRule(t *testing.T) {
 	c.PostJSON("/", map[string]string{"starts_at": "2024-02-29T09:30:00+01:60", "ends_at": "2024-02-29T10:30:00+01:60", "on": "0000-02-29"}).
 		AssertStatus(422).AssertInvalid("starts_at", "ends_at", "on")
 }
+
+type dottedMapForm struct {
+	Prices map[string]numeric.Decimal `json:"prices"`
+	Data   map[string]map[string]int  `json:"data"`
+	Docs   map[string]*web.Upload     `json:"docs"`
+}
+
+func (dottedMapForm) Rules() validation.Rules {
+	return validation.Rules{
+		"prices.*": {rule.Decimal(2)},
+		"data.*.*": {rule.Min(10)},
+		"docs.*":   {rule.Image},
+	}
+}
+
+func TestValidatePreservesExactMapKeysWithDotsInJSONAndUploads(t *testing.T) {
+	c := client(t, func(r *web.Request) *web.Response {
+		form, err := r.Validate[dottedMapForm]()
+		if err != nil {
+			return web.Fail(err)
+		}
+
+		return web.JSON(map[string]any{
+			"price": form.Prices["item.1"].String(),
+		})
+	}).WithHeader("Accept", "application/json")
+
+	// Trailing zeros in a JSON decimal under a dotted map key survive numberText tracking.
+	c.PostBody("/", "application/json", []byte(`{"prices":{"item.1":1.00}}`)).
+		AssertOK().
+		AssertJSON(map[string]any{"price": "1.00"})
+
+	// A bind mismatch on data["a.b"]["c"] must not skip validation on data["a"]["b.c"].
+	c.PostBody("/", "application/json", []byte(`{"data":{"a.b":{"c":"nope"},"a":{"b.c":3}}}`)).
+		AssertStatus(http.StatusUnprocessableEntity).
+		AssertJSONPath("errors", map[string][]string{
+			"data.a.b.c": {
+				"The data.a.b.c field must be at least 10.",
+				"The data.a.b.c field must be an integer.",
+			},
+		})
+
+	// A multipart upload under a dotted map key binds and validates at docs["a.b"] instead of splitting into docs["a"]["b"].
+	c.Upload("/", nil,
+		webtest.File{Field: "docs[a.b]", Name: "note.txt", Content: []byte("plain text")},
+	).AssertStatus(http.StatusUnprocessableEntity).
+		AssertJSONPath("errors", map[string][]string{
+			"docs.a.b": {"The docs.a.b field must be an image."},
+		})
+
+	// A valid PNG upload under a dotted map key binds into form.Docs["a.b"].
+	png := []byte{
+		0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+		0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+		0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+		0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+		0xde, 0x00, 0x00, 0x00, 0x0c, 0x49, 0x44, 0x41,
+		0x54, 0x08, 0xd7, 0x63, 0xf8, 0xcf, 0xc0, 0x00,
+		0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xdd, 0x8d,
+		0xb0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e,
+		0x44, 0xae, 0x42, 0x60, 0x82,
+	}
+	c2 := client(t, func(r *web.Request) *web.Response {
+		form, err := r.Validate[dottedMapForm]()
+		if err != nil {
+			return web.Fail(err)
+		}
+		if form.Docs["a.b"] == nil {
+			return web.Text("missing")
+		}
+
+		return web.Text(form.Docs["a.b"].Name)
+	})
+	c2.Upload("/", nil,
+		webtest.File{Field: "docs[a.b]", Name: "dot.png", Content: png},
+	).AssertOK().AssertSee("dot.png")
+}
+
+type bypassMember struct {
+	Role       string `json:"role"`
+	InviteCode string `json:"invite_code"`
+}
+
+func (bypassMember) Rules() validation.Rules {
+	return validation.Rules{
+		"role":        {rule.Required, rule.In("member", "admin")},
+		"invite_code": {rule.RequiredIf("role", "admin")},
+	}
+}
+
+type bypassForm struct {
+	Users   map[string]*bypassMember `json:"users"`
+	Matrix  map[string][]int         `json:"matrix"`
+	Slice   []bypassMember           `json:"slice"`
+	Choice  string                   `json:"choice"`
+	Choices []any                    `json:"choices"`
+	Tags    []any                    `json:"tags"`
+}
+
+func (bypassForm) Rules() validation.Rules {
+	return validation.Rules{
+		"matrix.*.*": {rule.Min(1)},
+		"choice":     {rule.In("1", "2", "3")},
+		"choices":    {rule.In("empty", "full")},
+		"tags":       {rule.Contains("empty")},
+	}
+}
+
+func TestValidationBypassPayloads(t *testing.T) {
+	c := client(t, func(r *web.Request) *web.Response {
+		if _, err := r.Validate[bypassForm](); err != nil {
+			return web.Fail(err)
+		}
+
+		return web.NoContent()
+	}).WithHeader("Accept", "application/json")
+
+	// Special map keys (dots, asterisks, empty string, backslashes, slashes, tildes,
+	// and Laravel PHP placeholder names) must all be validated in JSON and form bodies.
+	for _, key := range []string{"a.b", "*", "", `\`, `1\`, "a/b", "a~1b", "__dot__", "__asterisk__"} {
+		c.PostJSON("/", map[string]any{
+			"users": map[string]any{
+				key: map[string]any{"role": "admin", "invite_code": ""},
+			},
+		}).AssertStatus(http.StatusUnprocessableEntity).
+			AssertInvalid("users." + key + ".invite_code")
+
+		if key != "" {
+			c.Post("/", url.Values{
+				"users[" + key + "][role]":        {"admin"},
+				"users[" + key + "][invite_code]": {""},
+			}).AssertStatus(http.StatusUnprocessableEntity).
+				AssertInvalid("users." + key + ".invite_code")
+		}
+	}
+	// Empty brackets in a form parse as a list, which must be rejected for a map field.
+	c.Post("/", url.Values{
+		"users[][role]": {"admin"},
+	}).AssertStatus(http.StatusUnprocessableEntity).
+		AssertInvalid("users")
+
+	// Backslash keys in nested matrix (PHP's testPassingSlashVulnerability).
+	c.PostBody("/", "application/json", []byte(`{"matrix":{"\\":["invalid"],"1\\":["invalid"]}}`)).
+		AssertStatus(http.StatusUnprocessableEntity).
+		AssertInvalid(`matrix.\.0`, `matrix.1\.0`)
+	c.PostBody("/", "application/json", []byte(`{"matrix":{"\\":[1],"1\\":[1]}}`)).
+		AssertNoContent()
+
+	// Duplicate JSON keys are rejected before validation.
+	c.PostBody("/", "application/json", []byte(`{"choice":"1","choice":"evil"}`)).
+		AssertStatus(http.StatusBadRequest)
+
+	// Negative or non-canonical numeric object keys cannot bind into slices.
+	for _, raw := range []string{
+		`{"slice":{"-1":{"role":"admin","invite_code":"ok"}}}`,
+		`{"slice":{"00":{"role":"admin","invite_code":"ok"}}}`,
+		`{"slice":{"+0":{"role":"admin","invite_code":"ok"}}}`,
+	} {
+		c.PostBody("/", "application/json", []byte(raw)).
+			AssertStatus(http.StatusUnprocessableEntity).
+			AssertInvalid("slice")
+	}
+
+	// Loose-comparison bypass payloads against rule.In (PHP #61146).
+	for _, bad := range []string{" 1", "1 ", "\t1", "1\n", "01", "+1", "1.0", "1e0"} {
+		c.PostJSON("/", map[string]any{"choice": bad}).
+			AssertStatus(http.StatusUnprocessableEntity).
+			AssertInvalid("choice")
+	}
+	c.PostJSON("/", map[string]any{"choice": "1"}).AssertNoContent()
+
+	// Null and object elements must not match "empty" or "" in In / Contains.
+	c.PostBody("/", "application/json", []byte(`{"choices":["full",null]}`)).
+		AssertStatus(http.StatusUnprocessableEntity).
+		AssertInvalid("choices")
+	c.PostBody("/", "application/json", []byte(`{"tags":[null]}`)).
+		AssertStatus(http.StatusUnprocessableEntity).
+		AssertInvalid("tags")
+	c.PostBody("/", "application/json", []byte(`{"tags":[{}]}`)).
+		AssertStatus(http.StatusUnprocessableEntity).
+		AssertInvalid("tags")
+}

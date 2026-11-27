@@ -1,6 +1,7 @@
 package web
 
 import (
+	"encoding/json/jsontext"
 	"maps"
 	"math"
 	"net/url"
@@ -16,8 +17,8 @@ import (
 type input struct {
 	query      map[string]any
 	data       map[string]any
-	numberText map[string]string
-	files      map[string][]*Upload
+	numberText map[jsontext.Pointer]string
+	files      map[jsontext.Pointer][]*Upload
 	loaded     bool
 	err        error
 	transforms []func(key string, value any) any
@@ -37,6 +38,13 @@ func (r *Request) ParseInput() error {
 	}
 	in.loaded = true
 
+	if r.URL.RawQuery != "" {
+		if limit := r.state.limits.Fields; limit >= 0 && strings.Count(r.URL.RawQuery, "&") >= limit {
+			in.err = tooManyFields(limit)
+			return in.err
+		}
+	}
+
 	body, err := r.readBody()
 	if err != nil {
 		in.err = err
@@ -44,7 +52,7 @@ func (r *Request) ParseInput() error {
 	}
 
 	for _, transform := range in.transforms {
-		transformMap(body, "", in.trackNumberChanges(transform))
+		transformMap(body, "", "", in.trackNumberChanges(transform))
 	}
 	in.data = dot.Clone(r.queryInput())
 	maps.Copy(in.data, body)
@@ -170,39 +178,42 @@ func assign(current any, path []string, value any) any {
 
 func (in *input) transform(data map[string]any) {
 	for _, transform := range in.transforms {
-		transformMap(data, "", transform)
+		transformMap(data, "", "", func(key string, _ jsontext.Pointer, value any) any {
+			return transform(key, value)
+		})
 	}
 }
 
-func transformMap(data map[string]any, prefix string, transform func(string, any) any) {
+func transformMap(data map[string]any, prefix string, ptr jsontext.Pointer, transform func(string, jsontext.Pointer, any) any) {
 	for key, value := range data {
-		data[key] = transformValue(value, prefix+key, transform)
+		data[key] = transformValue(value, prefix+key, ptr.AppendToken(key), transform)
 	}
 }
 
-func transformValue(value any, key string, transform func(string, any) any) any {
+func transformValue(value any, key string, ptr jsontext.Pointer, transform func(string, jsontext.Pointer, any) any) any {
 	switch value := value.(type) {
 	case map[string]any:
-		transformMap(value, key+".", transform)
+		transformMap(value, key+".", ptr, transform)
 		return value
 	case []any:
 		for i, item := range value {
-			value[i] = transformValue(item, key+"."+strconv.Itoa(i), transform)
+			index := strconv.Itoa(i)
+			value[i] = transformValue(item, key+"."+index, ptr.AppendToken(index), transform)
 		}
 		return value
 	default:
-		return transform(key, value)
+		return transform(key, ptr, value)
 	}
 }
 
-func (in *input) trackNumberChanges(transform func(string, any) any) func(string, any) any {
-	return func(key string, value any) any {
+func (in *input) trackNumberChanges(transform func(string, any) any) func(string, jsontext.Pointer, any) any {
+	return func(key string, ptr jsontext.Pointer, value any) any {
 		changed := transform(key, value)
-		if _, tracked := in.numberText[key]; tracked {
+		if _, tracked := in.numberText[ptr]; tracked {
 			before, wasNumber := value.(float64)
 			after, isNumber := changed.(float64)
 			if wasNumber && (!isNumber || math.Float64bits(before) != math.Float64bits(after)) {
-				delete(in.numberText, key)
+				delete(in.numberText, ptr)
 			}
 		}
 		return changed
@@ -217,8 +228,10 @@ func (in *input) trackNumberChanges(transform func(string, any) any) func(string
 func (r *Request) Transform(transform func(key string, value any) any) {
 	in := &r.state.input
 	in.transforms = append(in.transforms, transform)
-	transformMap(in.query, "", transform)
-	transformMap(in.data, "", in.trackNumberChanges(transform))
+	transformMap(in.query, "", "", func(key string, _ jsontext.Pointer, value any) any {
+		return transform(key, value)
+	})
+	transformMap(in.data, "", "", in.trackNumberChanges(transform))
 }
 
 // All returns a deep copy of the merged query string and body input.
@@ -383,9 +396,11 @@ func (r *Request) Except(keys ...string) map[string]any {
 func (r *Request) Merge(values map[string]any) {
 	maps.Copy(r.data(), values)
 	for path := range r.state.input.numberText {
-		key, _, _ := strings.Cut(path, ".")
-		if _, replaced := values[key]; replaced {
-			delete(r.state.input.numberText, path)
+		for key := range path.Tokens() {
+			if _, replaced := values[key]; replaced {
+				delete(r.state.input.numberText, path)
+			}
+			break
 		}
 	}
 }
@@ -411,8 +426,15 @@ func (r *Request) File(key string) *Upload {
 // multi-file input named "photos[]".
 func (r *Request) Files(key string) []*Upload {
 	r.data()
+	if files := r.state.input.files[jsontext.Pointer("").AppendToken(key)]; len(files) > 0 {
+		return files
+	}
+	var ptr jsontext.Pointer
+	for segment := range strings.SplitSeq(key, ".") {
+		ptr = ptr.AppendToken(segment)
+	}
 
-	return r.state.input.files[key]
+	return r.state.input.files[ptr]
 }
 
 // HasFile reports whether at least one file was uploaded under key.

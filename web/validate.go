@@ -1,6 +1,7 @@
 package web
 
 import (
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"io"
@@ -228,10 +229,10 @@ func (r *Request) check(dst any, validator func() (validation.Validator, error))
 	}
 
 	in := r.state.input
-	b := binder{files: in.files, failed: map[string]validation.Failure{}, numberText: in.numberText}
+	b := binder{files: in.files, failed: map[jsontext.Pointer]validation.Failure{}, numberText: in.numberText}
 	b.decode(target.Elem(), shaped(in.data, in.files), "")
 
-	files := make(map[string][]validation.File, len(in.files))
+	files := make(map[jsontext.Pointer][]validation.File, len(in.files))
 	for path, uploads := range in.files {
 		for _, upload := range uploads {
 			files[path] = append(files[path], uploadFile{upload})

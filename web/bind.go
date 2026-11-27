@@ -3,6 +3,7 @@ package web
 import (
 	"cmp"
 	"encoding"
+	"encoding/json/jsontext"
 	"maps"
 	"net/netip"
 	"reflect"
@@ -47,9 +48,9 @@ func (r *Request) BindInto(dst any) error {
 // the rule its field's type stands for, such as integer for an int, so the
 // form's messages apply to it.
 type binder struct {
-	files      map[string][]*Upload
-	failed     map[string]validation.Failure
-	numberText map[string]string
+	files      map[jsontext.Pointer][]*Upload
+	failed     map[jsontext.Pointer]validation.Failure
+	numberText map[jsontext.Pointer]string
 }
 
 var (
@@ -73,11 +74,11 @@ func textOf(value any) (string, bool) {
 	return "", false
 }
 
-func (b *binder) fail(path, rule string) {
+func (b *binder) fail(path jsontext.Pointer, rule string) {
 	b.failed[path] = validation.Failure{Rule: rule}
 }
 
-func (b *binder) decode(target reflect.Value, value any, path string) {
+func (b *binder) decode(target reflect.Value, value any, path jsontext.Pointer) {
 	files := b.files[path]
 	switch target.Type() {
 	case fileType, filesType:
@@ -196,7 +197,7 @@ func (b *binder) decode(target reflect.Value, value any, path string) {
 		}
 		target.Set(reflect.MakeSlice(target.Type(), len(items), len(items)))
 		for i, item := range items {
-			b.decodeItem(target.Index(i), item, join(path, keys[i]))
+			b.decodeItem(target.Index(i), item, path.AppendToken(keys[i]))
 		}
 	case reflect.Map:
 		fields, ok := value.(map[string]any)
@@ -207,7 +208,7 @@ func (b *binder) decode(target reflect.Value, value any, path string) {
 		target.Set(reflect.MakeMapWithSize(target.Type(), len(fields)))
 		for key, item := range fields {
 			element := reflect.New(target.Type().Elem()).Elem()
-			b.decodeItem(element, item, join(path, key))
+			b.decodeItem(element, item, path.AppendToken(key))
 			target.SetMapIndex(reflect.ValueOf(key).Convert(target.Type().Key()), element)
 		}
 	}
@@ -219,7 +220,7 @@ func (b *binder) decode(target reflect.Value, value any, path string) {
 // list, or map item holds the null as nil, and a struct item's own rules
 // check its fields. A struct that decodes text, such as a time.Time, is a
 // value.
-func (b *binder) decodeItem(target reflect.Value, item any, path string) {
+func (b *binder) decodeItem(target reflect.Value, item any, path jsontext.Pointer) {
 	if item == nil && len(b.files[path]) == 0 && holdsValue(target.Type()) {
 		b.fail(path, "required")
 		return
@@ -238,7 +239,7 @@ func holdsValue(t reflect.Type) bool {
 	return true
 }
 
-func (b *binder) decodeStruct(target reflect.Value, fields map[string]any, path string) {
+func (b *binder) decodeStruct(target reflect.Value, fields map[string]any, path jsontext.Pointer) {
 	for i := range target.NumField() {
 		name, ok := dot.Name(target.Type().Field(i))
 		switch {
@@ -250,60 +251,77 @@ func (b *binder) decodeStruct(target reflect.Value, fields map[string]any, path 
 			if fields != nil {
 				value, present = fields[name]
 			}
+			child := path.AppendToken(name)
 			if dot.Sometimes(field.Type()) {
-				field.FieldByName("Present").SetBool(present || len(b.files[join(path, name)]) > 0)
+				field.FieldByName("Present").SetBool(present || len(b.files[child]) > 0)
 				field = field.FieldByName("Value")
 			}
-			b.decode(field, value, join(path, name))
+			b.decode(field, value, child)
 		}
 	}
 }
 
-// shaped returns data with an empty object at each step of a file's path
-// that the text input leaves out, so a list or struct that holds only
-// files, such as photos.0.file, has an item to bind each file into.
-func shaped(data map[string]any, files map[string][]*Upload) map[string]any {
+// shaped returns data with an entry at each step of a file's path that the
+// text input leaves out, so a list, map, or struct that holds only files,
+// such as photos.0.file or docs[a.b], has an item to bind each file into.
+func shaped(data map[string]any, files map[jsontext.Pointer][]*Upload) map[string]any {
 	cloned := false
 	for _, key := range slices.Sorted(maps.Keys(files)) {
-		steps := strings.Split(key, ".")
-		if len(steps) == 1 {
+		steps := slices.Collect(key.Tokens())
+		if len(steps) <= 1 {
 			continue
 		}
 		if !cloned {
 			data, cloned = dot.Clone(data), true
 		}
-		data = ensureObject(data, steps[:len(steps)-1]).(map[string]any)
+		data = ensureFile(data, steps).(map[string]any)
 	}
 
 	return data
 }
 
-func ensureObject(node any, steps []string) any {
-	if len(steps) == 0 {
-		if node == nil {
-			return map[string]any{}
+func ensureFile(node any, steps []string) any {
+	key, rest := steps[0], steps[1:]
+	if len(rest) == 0 {
+		switch current := node.(type) {
+		case nil:
+			return map[string]any{key: nil}
+		case map[string]any:
+			if _, exists := current[key]; !exists {
+				current[key] = nil
+			}
+			return current
+		case []any:
+			if index, err := strconv.Atoi(key); err == nil && index >= 0 && index < len(current) && strconv.Itoa(index) == key {
+				return current
+			}
+			fields := make(map[string]any, len(current)+1)
+			for i, item := range current {
+				fields[strconv.Itoa(i)] = item
+			}
+			fields[key] = nil
+			return fields
+		default:
+			return node
 		}
-
-		return node
 	}
 
-	key, rest := steps[0], steps[1:]
 	switch current := node.(type) {
 	case nil:
-		return map[string]any{key: ensureObject(nil, rest)}
+		return map[string]any{key: ensureFile(nil, rest)}
 	case map[string]any:
-		current[key] = ensureObject(current[key], rest)
+		current[key] = ensureFile(current[key], rest)
 		return current
 	case []any:
 		if index, err := strconv.Atoi(key); err == nil && index >= 0 && index < len(current) && strconv.Itoa(index) == key {
-			current[index] = ensureObject(current[index], rest)
+			current[index] = ensureFile(current[index], rest)
 			return current
 		}
 		fields := make(map[string]any, len(current)+1)
 		for i, item := range current {
 			fields[strconv.Itoa(i)] = item
 		}
-		fields[key] = ensureObject(nil, rest)
+		fields[key] = ensureFile(nil, rest)
 		return fields
 	default:
 		return node
@@ -316,14 +334,6 @@ func fieldsOrNil(fields map[string]any) any {
 	}
 
 	return fields
-}
-
-func join(path, key string) string {
-	if path == "" {
-		return key
-	}
-
-	return path + "." + key
 }
 
 func truth(value any) (truth, ok bool) {
@@ -372,7 +382,7 @@ func list(value any) (keys []string, items []any, ok bool) {
 		indexes := map[string]int{}
 		for key := range value {
 			index, err := strconv.Atoi(key)
-			if err != nil {
+			if err != nil || index < 0 || strconv.Itoa(index) != key {
 				return nil, nil, false
 			}
 			keys, indexes[key] = append(keys, key), index

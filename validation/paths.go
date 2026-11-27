@@ -2,6 +2,7 @@ package validation
 
 import (
 	"cmp"
+	"encoding/json/jsontext"
 	"maps"
 	"reflect"
 	"slices"
@@ -35,13 +36,19 @@ type place struct {
 	sometimes []int
 }
 
-// walk follows path through a type, and reports whether the type has the
-// path at all. A * segment stands for any index or key. A path the type
-// doesn't have leads to a nil type.
+// walk follows a dot-separated rule pattern through a type, and reports whether
+// the type has the path at all. A * segment stands for any index or key. A path
+// the type doesn't have leads to a nil type.
 func walk(t reflect.Type, path string) (place, bool) {
+	return walkSegments(t, strings.Split(path, "."))
+}
+
+// walkSegments follows exact path segments through a type, so a map key
+// containing dots stays a single segment.
+func walkSegments(t reflect.Type, segments []string) (place, bool) {
 	var p place
 	depth := 0
-	for segment := range strings.SplitSeq(path, ".") {
+	for _, segment := range segments {
 		if t == nil {
 			p.key = append(p.key, part{text: segment, isText: true})
 			continue
@@ -158,9 +165,11 @@ func compareKeys(a, b []part) int {
 
 // A match is a field that a pattern names in the input.
 type match struct {
-	path    string
-	value   any
-	present bool
+	segments []string
+	path     string
+	pointer  jsontext.Pointer
+	value    any
+	present  bool
 	// stars are the segments the pattern's wildcards stood for.
 	stars []string
 }
@@ -169,13 +178,24 @@ type match struct {
 // item of a list or map, so items.*.sku names items.0.sku, items.1.sku, and
 // so on, and nothing when there are no items.
 func expand(data map[string]any, pattern string) []match {
+	return expandFrom(data, pattern)
+}
+
+func expandFrom(root any, pattern string) []match {
 	segments := strings.Split(pattern, ".")
 
 	var found []match
 	var visit func(node any, present bool, depth int, path, stars []string)
 	visit = func(node any, present bool, depth int, path, stars []string) {
 		if depth == len(segments) {
-			found = append(found, match{strings.Join(path, "."), node, present, stars})
+			found = append(found, match{
+				segments: path,
+				path:     strings.Join(path, "."),
+				pointer:  pointerOf(path),
+				value:    node,
+				present:  present,
+				stars:    stars,
+			})
 			return
 		}
 
@@ -190,15 +210,15 @@ func expand(data map[string]any, pattern string) []match {
 			visit(child, true, depth+1, append(path[:len(path):len(path)], key), append(stars[:len(stars):len(stars)], key))
 		}
 	}
-	visit(data, true, 0, nil, nil)
+	visit(root, true, 0, nil, nil)
 
 	return found
 }
 
-// lookup returns the value at path in data and whether it's there.
-func lookup(data map[string]any, path string) (any, bool) {
-	var node any = data
-	for segment := range strings.SplitSeq(path, ".") {
+// lookupSegments returns the value at segments in data and whether it's there.
+func lookupSegments(data any, segments []string) (any, bool) {
+	node := data
+	for _, segment := range segments {
 		child, ok := childOf(node, segment)
 		if !ok {
 			return nil, false
@@ -207,6 +227,19 @@ func lookup(data map[string]any, path string) (any, bool) {
 	}
 
 	return node, true
+}
+
+func pointerOf(segments []string) jsontext.Pointer {
+	var ptr jsontext.Pointer
+	for _, segment := range segments {
+		ptr = ptr.AppendToken(segment)
+	}
+
+	return ptr
+}
+
+func segmentsOf(ptr jsontext.Pointer) []string {
+	return slices.Collect(ptr.Tokens())
 }
 
 func childOf(node any, key string) (any, bool) {
@@ -262,10 +295,10 @@ func join(prefix, name string) string {
 	return prefix + "." + name
 }
 
-// matches reports whether a path fits a pattern, whose * segments match any
-// one segment.
-func matches(pattern, path string) bool {
-	patterns, segments := strings.Split(pattern, "."), strings.Split(path, ".")
+// matchesSegments reports whether exact path segments fit a dot-separated
+// pattern whose * segments match any one segment.
+func matchesSegments(pattern string, segments []string) bool {
+	patterns := strings.Split(pattern, ".")
 
 	return slices.EqualFunc(patterns, segments, func(want, got string) bool { return want == "*" || want == got })
 }

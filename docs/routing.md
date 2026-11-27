@@ -747,7 +747,7 @@ A server that accepts request bodies of any size lets one client fill its memory
 | --- | --- | --- |
 | `Body` | 2 MiB | The size of a JSON or form body. |
 | `Uploads` | 16 MiB | The size of a multipart body, including its files. |
-| `Fields` | 1000 | The number of fields in a body. |
+| `Fields` | 1000 | The number of fields in a JSON body, form body, or query string. |
 | `Files` | 20 | The number of files in a body. |
 
 The defaults suit most routes, but some routes need more room, such as a video upload. Call `Limits` on that route to raise its limit, and the rest of your application keeps the defaults:

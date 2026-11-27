@@ -1301,6 +1301,63 @@ func TestDeeplyNestedBracketKeysAreDropped(t *testing.T) {
 	})
 }
 
+func TestJSONAndQueryInputLimits(t *testing.T) {
+	handler := web.Handler(func(r *web.Request) *web.Response {
+		if err := r.ParseInput(); err != nil {
+			return web.Fail(err)
+		}
+
+		return web.Text("read")
+	}).Through(web.MiddlewareFunc(func(r *web.Request, next web.Next) *web.Response {
+		limits := r.Limits()
+		limits.Fields = 2
+		r.SetLimits(limits)
+
+		return next(r)
+	}))
+	c := client(t, handler).WithHeader("Accept", "application/json")
+
+	// JSON bodies enforce Limits.Fields on object members and array elements.
+	c.PostJSON("/", map[string]any{"a": 1, "b": 2}).AssertOK()
+	c.PostJSON("/", map[string]any{"a": 1, "b": 2, "c": 3}).
+		AssertStatus(http.StatusRequestEntityTooLarge).
+		AssertJSON(map[string]any{"message": "The POST data is too large."})
+	c.PostBody("/", "application/json", []byte(`{"tags":[1,2]}`)).
+		AssertStatus(http.StatusRequestEntityTooLarge).
+		AssertJSON(map[string]any{"message": "The POST data is too large."})
+	c.PostBody("/", "application/json", []byte(`{"a":[[],[]]}`)).
+		AssertStatus(http.StatusRequestEntityTooLarge).
+		AssertJSON(map[string]any{"message": "The POST data is too large."})
+
+	// Query strings enforce Limits.Fields too.
+	c.Get("/?a=1&b=2").AssertOK()
+	c.Get("/?a=1&b=2&c=3").
+		AssertStatus(http.StatusRequestEntityTooLarge).
+		AssertJSON(map[string]any{"message": "The POST data is too large."})
+
+	// JSON bodies reject nesting deeper than 64 levels before decoding.
+	deep := client(t, web.Handler(func(r *web.Request) *web.Response {
+		if err := r.ParseInput(); err != nil {
+			return web.Fail(err)
+		}
+
+		return web.Text("read")
+	}).Through(web.MiddlewareFunc(func(r *web.Request, next web.Next) *web.Response {
+		limits := r.Limits()
+		limits.Fields = -1
+		r.SetLimits(limits)
+
+		return next(r)
+	}))).WithHeader("Accept", "application/json")
+
+	nestJSON := func(depth int) []byte {
+		return []byte(strings.Repeat(`{"a":`, depth) + "1" + strings.Repeat("}", depth))
+	}
+	deep.PostBody("/", "application/json", nestJSON(64)).AssertOK()
+	deep.PostBody("/", "application/json", nestJSON(65)).
+		AssertStatus(http.StatusBadRequest)
+}
+
 func TestUploadsAreSniffedAndRemovedAfterTheResponse(t *testing.T) {
 	png := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89")
 	var kept string
