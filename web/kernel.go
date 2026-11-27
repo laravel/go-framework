@@ -25,6 +25,7 @@ import (
 	"go.laravel.com/cookie"
 	"go.laravel.com/head"
 	"go.laravel.com/internal/cloud"
+	"go.laravel.com/internal/loghandler"
 	"go.laravel.com/internal/scope"
 )
 
@@ -258,7 +259,7 @@ func (k *Kernel) request(hr *http.Request) *Request {
 	cfg := k.config()
 	id := requestID(hr.Header)
 	ctx, cancel := context.WithCancel(hr.Context())
-	hr = hr.WithContext(context.WithValue(ctx, requestIDKey{}, id))
+	hr = hr.WithContext(loghandler.WithRequestID(ctx, id))
 	if cloudID := hr.Header.Get("Cloud-Request-ID"); isReasonableID(cloudID) {
 		hr = hr.WithContext(cloud.WithRequestID(hr.Context(), cloudID))
 	}
@@ -342,14 +343,10 @@ func trimSlashes(path string) string {
 // return the active request ID on responses.
 const RequestIDHeader = "X-Request-Id"
 
-type requestIDKey struct{}
-
 // RequestID returns the request ID carried by ctx, or "" if ctx is not
 // associated with an HTTP request.
 func RequestID(ctx context.Context) string {
-	id, _ := ctx.Value(requestIDKey{}).(string)
-
-	return id
+	return loghandler.RequestID(ctx)
 }
 
 // requestID keeps the ID a load balancer gave the request, so one ID follows
