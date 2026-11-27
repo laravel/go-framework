@@ -758,31 +758,38 @@ func (s *schema) insert(ctx context.Context, v reflect.Value, values db.Values) 
 	if err != nil {
 		return err
 	}
-
-	columns := slices.Sorted(maps.Keys(values))
-	marks := make([]string, len(columns))
-	var args []any
-	for i, column := range columns {
-		marks[i], args = operand(values[column], args)
+	if len(values) == 0 {
+		return s.insertDefaults(ctx, conn, v)
 	}
-	statement := "insert into " + quote(conn, s.table) + " (" + quoteAll(conn, columns) + ") values (" + strings.Join(marks, ", ") + ")"
-	if len(columns) == 0 && conn.Dialect() != db.MySQL && conn.Dialect() != db.MariaDB {
-		statement = "insert into " + quote(conn, s.table) + " default values"
-	}
-
 	if returns(conn) {
-		return conn.SelectOne(ctx, v.Addr().Interface(), statement+" returning *", args...)
+		return db.Table(s.table).InsertReturning(ctx, v.Addr().Interface(), values)
 	}
 
-	result, err := conn.Exec(ctx, statement, args...)
+	key, ok := values[s.key.Column]
+	if ok {
+		if err := db.Table(s.table).Insert(ctx, values); err != nil {
+			return err
+		}
+	} else if key, err = db.Table(s.table).InsertGetID(ctx, values); err != nil {
+		return err
+	}
+
+	return db.Table(s.table).Where(s.key.Column, "=", key).First(ctx, v.Addr().Interface())
+}
+
+// insertDefaults inserts a row whose columns all take their database defaults
+// and scans it into v.
+func (s *schema) insertDefaults(ctx context.Context, conn *db.DB, v reflect.Value) error {
+	if returns(conn) {
+		return conn.SelectOne(ctx, v.Addr().Interface(), "insert into "+quote(conn, s.table)+" default values returning *")
+	}
+	result, err := conn.Exec(ctx, "insert into "+quote(conn, s.table)+" () values ()")
 	if err != nil {
 		return err
 	}
-	key, ok := values[s.key.Column]
-	if !ok {
-		if key, err = result.LastInsertId(); err != nil {
-			return err
-		}
+	key, err := result.LastInsertId()
+	if err != nil {
+		return err
 	}
 
 	return db.Table(s.table).Where(s.key.Column, "=", key).First(ctx, v.Addr().Interface())
@@ -791,60 +798,20 @@ func (s *schema) insert(ctx context.Context, v reflect.Value, values db.Values) 
 // update sets values on the model's row and scans the returned columns of
 // the stored row into v. Nil returned means every column.
 func (s *schema) update(ctx context.Context, v reflect.Value, values db.Values, returned []string) error {
-	conn := db.From(ctx)
 	values, err := s.encrypting(values)
 	if err != nil {
 		return err
 	}
 
-	key := s.keyOf(v)
-	if slices.ContainsFunc(slices.Collect(maps.Keys(values)), func(c string) bool { return c != jsonColumn(c) }) {
-		// A write to a key of a JSON column, as in options->theme, sets the
-		// key in SQL, as a query's update does, so the row is read back.
-		changed, err := db.Table(s.table).Where(s.key.Column, "=", key).Update(ctx, values)
-		if err == nil && changed == 0 {
-			return &db.NotFoundError{Table: s.table}
-		}
-		if err != nil {
-			return err
-		}
-		query := db.Table(s.table).Where(s.key.Column, "=", key)
-		if returned != nil {
-			query = query.Select(returned...)
-		}
-
-		return query.First(ctx, v.Addr().Interface())
-	}
-
-	columns := slices.Sorted(maps.Keys(values))
-	sets := make([]string, len(columns))
-	var args []any
-	for i, column := range columns {
-		var mark string
-		mark, args = operand(values[column], args)
-		sets[i] = quote(conn, column) + " = " + mark
-	}
-	statement := "update " + quote(conn, s.table) + " set " + strings.Join(sets, ", ") + " where " + quote(conn, s.key.Column) + " = ?"
-	args = append(args, key)
-
-	if returns(conn) {
-		list := "*"
-		if returned != nil {
-			list = quoteAll(conn, returned)
-		}
-		err := conn.SelectOne(ctx, v.Addr().Interface(), statement+" returning "+list, args...)
-		if errors.Is(err, sql.ErrNoRows) {
-			return &db.NotFoundError{Table: s.table}
-		}
-		return err
-	}
-
-	if _, err := conn.Exec(ctx, statement, args...); err != nil {
-		return err
-	}
-	query := db.Table(s.table).Where(s.key.Column, "=", key)
+	query := db.Table(s.table).Where(s.key.Column, "=", s.keyOf(v))
 	if returned != nil {
 		query = query.Select(returned...)
+	}
+	if returns(db.From(ctx)) {
+		return query.UpdateReturning(ctx, v.Addr().Interface(), values)
+	}
+	if _, err := query.Update(ctx, values); err != nil {
+		return err
 	}
 
 	return query.First(ctx, v.Addr().Interface())
@@ -857,27 +824,8 @@ func returns(conn *db.DB) bool {
 	return conn.Dialect() == db.Postgres || conn.Dialect() == db.SQLite
 }
 
-// operand returns the SQL for a value, a placeholder or a [db.Expr], and
-// appends its arguments.
-func operand(value any, args []any) (string, []any) {
-	if expr, ok := value.(db.Expr); ok {
-		return expr.SQL, append(args, expr.Args...)
-	}
-
-	return "?", append(args, value)
-}
-
 func quote(conn *db.DB, identifier string) string {
 	return conn.Dialect().Quote(identifier)
-}
-
-func quoteAll(conn *db.DB, identifiers []string) string {
-	quoted := make([]string, len(identifiers))
-	for i, identifier := range identifiers {
-		quoted[i] = quote(conn, identifier)
-	}
-
-	return strings.Join(quoted, ", ")
 }
 
 // dispatcher returns the event dispatcher of the application that ctx

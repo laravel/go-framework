@@ -46,7 +46,10 @@ func (s *schema) belongsTo(relation string, parent any, method string) func(*db.
 		}
 		related := schemaFor(t)
 		k := r.keys(s, related)
-		owner := related.keyField(k.remote[len(related.table)+1:], r).Value(v.Elem()).Interface()
+		owner, ok := keyValue(related.keyField(k.remote[len(related.table)+1:], r).Value(v.Elem()))
+		if !ok {
+			return func(q *db.Query) *db.Query { return q.WhereRaw("1 = 0") }
+		}
 
 		return func(q *db.Query) *db.Query { return q.Where(s.table+"."+k.local, "=", owner) }
 	case morphTo:
@@ -54,7 +57,10 @@ func (s *schema) belongsTo(relation string, parent any, method string) func(*db.
 			panic(fmt.Sprintf("model: %s's %s refers to a %s, which *%s doesn't implement", s.name, relation, r.related, t))
 		}
 		typ, key := s.morphColumns(r)
-		value := schemaFor(t).keyOf(v.Elem())
+		value, ok := keyValue(schemaFor(t).key.Value(v.Elem()))
+		if !ok {
+			return func(q *db.Query) *db.Query { return q.WhereRaw("1 = 0") }
+		}
 
 		return func(q *db.Query) *db.Query {
 			return q.Where(s.table+"."+typ.Column, "=", morphNameOf(t)).Where(s.table+"."+key.Column, "=", value)

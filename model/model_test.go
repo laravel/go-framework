@@ -764,7 +764,7 @@ func TestQueryWritesSetUpdatedAt(t *testing.T) {
 		ctx := conn.Context(t.Context())
 		published := model.Query[Post]().Scope(Published)
 
-		changed, err := published.Update(ctx, db.Values{"status": "published"})
+		changed, err := published.On(conn).Update(t.Context(), db.Values{"status": "published"})
 		if err != nil || changed != 2 {
 			t.Fatalf("Update changed %d rows (%v), want 2", changed, err)
 		}

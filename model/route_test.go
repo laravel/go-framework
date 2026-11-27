@@ -69,6 +69,56 @@ func TestFromRouteFindsTheModelByItsRouteKey(t *testing.T) {
 	})
 }
 
+type PointerRoutePost struct {
+	ID    int64
+	Code  *Code
+	Votes *int64
+}
+
+func (PointerRoutePost) TableName() string { return "modeltest_pointer_route_posts" }
+
+func TestFromRouteByParsesPointerColumns(t *testing.T) {
+	unavailable := db.Unavailable(errors.New("unreachable")).Context(t.Context())
+	if _, err := model.FromRouteBy[PointerRoutePost](request{unavailable, map[string]string{"votes": "many"}}, "votes", "votes"); !errors.Is(err, sql.ErrNoRows) {
+		t.Errorf("FromRouteBy on *int64 with unparseable text returned %v, want NotFoundError", err)
+	}
+	if _, err := model.FromRouteBy[PointerRoutePost](request{unavailable, map[string]string{"code": "savings"}}, "code", "code"); !errors.Is(err, sql.ErrNoRows) {
+		t.Errorf("FromRouteBy on *Code with unparseable text returned %v, want NotFoundError", err)
+	}
+
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		schema := conn.Schema()
+		if err := schema.DropIfExists(ctx, "modeltest_pointer_route_posts"); err != nil {
+			t.Fatal(err)
+		}
+		if err := schema.Create(ctx, "modeltest_pointer_route_posts", func(table *db.Blueprint) {
+			table.ID()
+			table.String("code").Nullable()
+			table.BigInteger("votes").Nullable()
+		}); err != nil {
+			t.Fatal(err)
+		}
+		code, votes := Code("SAVE"), int64(42)
+		post := PointerRoutePost{Code: &code, Votes: &votes}
+		if err := model.Create(ctx, &post); err != nil {
+			t.Fatal(err)
+		}
+
+		byCode, err := model.FromRouteBy[PointerRoutePost](request{ctx, map[string]string{"code": "save"}}, "code", "code")
+		if err != nil || byCode.ID != post.ID {
+			t.Errorf("FromRouteBy on *Code returned %+v (%v), want post %d", byCode, err, post.ID)
+		}
+		byVotes, err := model.FromRouteBy[PointerRoutePost](request{ctx, map[string]string{"votes": "42"}}, "votes", "votes")
+		if err != nil || byVotes.ID != post.ID {
+			t.Errorf("FromRouteBy on *int64 returned %+v (%v), want post %d", byVotes, err, post.ID)
+		}
+		if _, err := model.FromRouteBy[PointerRoutePost](request{ctx, map[string]string{"votes": "many"}}, "votes", "votes"); !errors.Is(err, sql.ErrNoRows) {
+			t.Errorf("FromRouteBy on *int64 with invalid text returned %v, want NotFoundError", err)
+		}
+	})
+}
+
 func TestARouteKeyNameThatIsNoColumnPanics(t *testing.T) {
 	defer func() {
 		if recover() == nil {

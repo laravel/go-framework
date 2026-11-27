@@ -35,6 +35,7 @@ type User struct {
 
 	PopularArticles      []Article `json:"popular_articles,omitzero" model:"has_many,scope=Popular"`
 	PopularArticlesCount int       `json:"popular_articles_count" model:"count"`
+	HighlightedArticles  []Article `json:"highlighted_articles,omitzero" model:"has_many,scope=Highlighted"`
 	LatestArticle        *Article  `json:"latest_article,omitzero" model:"has_one,of_many=latest"`
 	LeastVoted           *Article  `json:"least_voted,omitzero" model:"has_one,of_many=min:votes"`
 	LatestUnpopular      *Article  `json:"latest_unpopular,omitzero" model:"has_one,of_many=latest,scope=Unpopular"`
@@ -93,6 +94,10 @@ func (Article) Popular(q *model.Builder[Article]) *model.Builder[Article] {
 
 func (Article) Unpopular(q *model.Builder[Article]) *model.Builder[Article] {
 	return q.Where("votes", "<=", 20)
+}
+
+func (Article) Highlighted(q *model.Builder[Article]) *model.Builder[Article] {
+	return q.Where("votes", ">", 20).OrWhere("title", "=", "Hello")
 }
 
 type Comment struct {
@@ -652,6 +657,51 @@ func TestAnOrInAConstraintStaysInsideTheRelationship(t *testing.T) {
 	})
 }
 
+func TestAnOrInARelationshipScopeStaysInsideTheRelationship(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		b := related(t, conn)
+
+		abigail, err := model.Related[Article](&b.abigail, "highlighted_articles").Get(ctx)
+		if err != nil || len(abigail) != 0 {
+			t.Errorf("Abigail's highlighted articles are %v (%v), want none", names(abigail, articleTitle), err)
+		}
+		taylor, err := model.Related[Article](&b.taylor, "highlighted_articles").OrderBy("id").Get(ctx)
+		if diff := cmp.Diff([]string{"Hello", "Second"}, names(taylor, articleTitle)); err != nil || diff != "" {
+			t.Errorf("Taylor's highlighted articles differ (%v) (-want +got):\n%s", err, diff)
+		}
+		users, err := model.Query[User]().With("highlighted_articles").OrderBy("id").Get(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string][]string{}
+		for _, user := range users {
+			got[user.Name] = names(user.HighlightedArticles, articleTitle)
+		}
+		if diff := cmp.Diff(map[string][]string{"Taylor": {"Hello", "Second"}, "Abigail": {}, "Nuno": {}}, got); diff != "" {
+			t.Errorf("eager highlighted articles differ (-want +got):\n%s", diff)
+		}
+		authors, err := model.Query[User]().Has("highlighted_articles").Get(ctx)
+		if diff := cmp.Diff([]string{"Taylor"}, names(authors, userName)); err != nil || diff != "" {
+			t.Errorf("users with highlighted articles differ (%v) (-want +got):\n%s", err, diff)
+		}
+
+		morphConn, m := morphed(t, conn)
+		mctx := morphConn.Context(t.Context())
+		episodes, err := model.Query[Episode]().With("pinned_remarks").Where("id", "=", m.intro.ID).Get(mctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff([]string{"First"}, names(episodes[0].PinnedRemarks, remarkBody)); diff != "" {
+			t.Errorf("Intro's scoped morph_many remarks leaked another type (-want +got):\n%s", diff)
+		}
+		relatedRemarks, err := model.Related[Remark](&m.intro, "pinned_remarks").Get(mctx)
+		if diff := cmp.Diff([]string{"First"}, names(relatedRemarks, remarkBody)); err != nil || diff != "" {
+			t.Errorf("Intro's related scoped remarks differ (%v) (-want +got):\n%s", err, diff)
+		}
+	})
+}
+
 func TestOfManyPicksOneRelatedModel(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())
@@ -985,6 +1035,93 @@ func TestRelatedQueriesOneModelsRelatedModels(t *testing.T) {
 		}
 		if _, err := model.Related[Profile](&b.abigail, "profile").First(ctx); !errors.Is(err, sql.ErrNoRows) {
 			t.Errorf("Abigail's profile returned %v, want a NotFoundError", err)
+		}
+	})
+}
+
+type NullableAuthor struct {
+	ID     int64
+	Handle *string
+	Notes  []NullableNote `model:"has_many,foreign_key=author_handle,local_key=handle"`
+}
+
+func (NullableAuthor) TableName() string { return "modeltest_nullable_authors" }
+
+type NullableNote struct {
+	ID           int64
+	AuthorHandle *string
+	Body         string
+	Author       *NullableAuthor `model:"belongs_to,foreign_key=author_handle,owner_key=handle"`
+}
+
+func (NullableNote) TableName() string { return "modeltest_nullable_notes" }
+
+func TestRelatedAndWhereBelongsToNeverMatchNullKeys(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		schema := conn.Schema()
+		for _, table := range []string{"modeltest_nullable_notes", "modeltest_nullable_authors"} {
+			if err := schema.DropIfExists(ctx, table); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := schema.Create(ctx, "modeltest_nullable_authors", func(table *db.Blueprint) {
+			table.ID()
+			table.String("handle").Nullable()
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := schema.Create(ctx, "modeltest_nullable_notes", func(table *db.Blueprint) {
+			table.ID()
+			table.String("author_handle").Nullable()
+			table.String("body")
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		handle := "taylor"
+		anonymous := NullableAuthor{}
+		taylor := NullableAuthor{Handle: &handle}
+		orphan := NullableNote{Body: "Orphan"}
+		signed := NullableNote{AuthorHandle: &handle, Body: "Signed"}
+		for _, err := range []error{
+			model.Create(ctx, &anonymous),
+			model.Create(ctx, &taylor),
+			model.Create(ctx, &orphan),
+			model.Create(ctx, &signed),
+		} {
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		notes, err := model.Related[NullableNote](&anonymous, "notes").Get(ctx)
+		if err != nil || len(notes) != 0 {
+			t.Errorf("Related on a null local_key returned %+v (%v), want none", notes, err)
+		}
+		deleted, err := model.Related[NullableNote](&anonymous, "notes").Delete(ctx)
+		if err != nil || deleted != 0 {
+			t.Errorf("Related.Delete on a null local_key deleted %d rows (%v), want 0", deleted, err)
+		}
+		if _, err := model.Related[NullableAuthor](&orphan, "author").First(ctx); !errors.Is(err, sql.ErrNoRows) {
+			t.Errorf("Related on a null foreign_key returned %v, want NotFoundError", err)
+		}
+		byNull, err := model.Query[NullableNote]().WhereBelongsTo("author", &anonymous).Get(ctx)
+		if err != nil || len(byNull) != 0 {
+			t.Errorf("WhereBelongsTo with a null owner_key returned %+v (%v), want none", byNull, err)
+		}
+
+		taylorNotes, err := model.Related[NullableNote](&taylor, "notes").Get(ctx)
+		if err != nil || len(taylorNotes) != 1 || taylorNotes[0].Body != "Signed" {
+			t.Errorf("Related on a non-null local_key returned %+v (%v), want Signed", taylorNotes, err)
+		}
+		foundAuthor, err := model.Related[NullableAuthor](&signed, "author").First(ctx)
+		if err != nil || foundAuthor.ID != taylor.ID {
+			t.Errorf("Related on a non-null foreign_key returned %+v (%v), want Taylor", foundAuthor, err)
+		}
+		byTaylor, err := model.Query[NullableNote]().WhereBelongsTo("author", &taylor).Get(ctx)
+		if err != nil || len(byTaylor) != 1 || byTaylor[0].Body != "Signed" {
+			t.Errorf("WhereBelongsTo with a non-null owner_key returned %+v (%v), want Signed", byTaylor, err)
 		}
 	})
 }
