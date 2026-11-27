@@ -29,10 +29,19 @@ import (
 	"sync"
 
 	goredis "github.com/redis/go-redis/v9"
+	"github.com/redis/go-redis/v9/logging"
 
 	"go.laravel.com/config"
 	"go.laravel.com/internal/scope"
 )
+
+// go-redis logs each idle connection the server closed when it next takes the
+// connection from the pool, then runs the command on another, so its log
+// says nothing went wrong. An application's own goredis.SetLogger replaces
+// this filter.
+func init() {
+	goredis.SetLogger(logging.NewBlacklistLogger([]string{"push: pre-command drain failed, retiring conn: EOF"}))
+}
 
 // Client is a go-redis universal client that runs any Redis command. It is
 // backed by a single-node client for a standalone server or a cluster client
