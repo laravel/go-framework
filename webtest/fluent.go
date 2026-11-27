@@ -91,6 +91,9 @@ func (j *JSON) Equals(path string, want any) *JSON {
 	if !ok {
 		return j
 	}
+	if path == "" {
+		j.etc = true
+	}
 	expected := normalize(j.res.t, want)
 	if diff := difference(got, expected, join(j.path, path), exact); diff != "" {
 		j.res.fail("want %s to be %s, but %s", j.where(path), encode(expected), diff)
@@ -111,6 +114,9 @@ func (j *JSON) Where[T any](path string, check func(T) bool) *JSON {
 	got, ok := j.expect(path)
 	if !ok {
 		return j
+	}
+	if path == "" {
+		j.etc = true
 	}
 	if problem := passes(got, check); problem != "" {
 		j.res.fail("%s %s", j.where(path), problem)
@@ -182,6 +188,9 @@ func (j *JSON) Scope(path string, assert func(j *JSON)) *JSON {
 	j.res.t.Helper()
 
 	if _, ok := j.items(path); ok {
+		if path == "" {
+			j.etc = true
+		}
 		j.scope(join(j.path, path), assert)
 	}
 
@@ -200,6 +209,9 @@ func (j *JSON) First(path string, assert func(j *JSON)) *JSON {
 	case len(items) == 0:
 		j.res.fail("want %s to have an item, but it's empty", j.where(path))
 	default:
+		if path == "" {
+			j.seen[items[0]] = true
+		}
 		j.scope(join(join(j.path, path), items[0]), assert)
 	}
 
@@ -217,6 +229,9 @@ func (j *JSON) Each(path string, assert func(j *JSON)) *JSON {
 		j.res.fail("want %s to have an item, but it's empty", j.where(path))
 	}
 	for _, item := range items {
+		if path == "" {
+			j.seen[item] = true
+		}
 		j.scope(join(join(j.path, path), item), assert)
 	}
 
