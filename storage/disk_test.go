@@ -8,12 +8,16 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -587,5 +591,163 @@ func TestCloudTemporaryURLs(t *testing.T) {
 	res.Body.Close()
 	if got, err := disk.Get(ctx, dir+"/direct upload.txt"); res.StatusCode != http.StatusOK || err != nil || string(got) != "uploaded" {
 		t.Errorf("PUT to the temporary upload URL = %d, then Get = %q, %v", res.StatusCode, got, err)
+	}
+}
+
+// fakeS3 starts an in-memory path-style S3 server for one bucket and returns a
+// config.S3Disk pointed at it.
+func fakeS3(t *testing.T, bucket string) config.S3Disk {
+	t.Helper()
+
+	var mu sync.Mutex
+	objects := map[string][]byte{}
+	prefix := "/" + bucket + "/"
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		key, ok := strings.CutPrefix(r.URL.Path, prefix)
+		if !ok {
+			http.Error(w, "<Error><Code>NoSuchBucket</Code></Error>", http.StatusNotFound)
+			return
+		}
+
+		mu.Lock()
+		defer mu.Unlock()
+
+		switch {
+		case r.Method == http.MethodGet && r.URL.Query().Get("list-type") == "2":
+			listPrefix := r.URL.Query().Get("prefix")
+			delimiter := r.URL.Query().Get("delimiter")
+			maxKeys, _ := strconv.Atoi(r.URL.Query().Get("max-keys"))
+			if maxKeys <= 0 {
+				maxKeys = 1000
+			}
+
+			var keys []string
+			prefixes := map[string]bool{}
+			for k := range objects {
+				if !strings.HasPrefix(k, listPrefix) {
+					continue
+				}
+				if delimiter != "" {
+					if i := strings.Index(k[len(listPrefix):], delimiter); i >= 0 {
+						prefixes[k[:len(listPrefix)+i+len(delimiter)]] = true
+						continue
+					}
+				}
+				keys = append(keys, k)
+			}
+			slices.Sort(keys)
+			if len(keys) > maxKeys {
+				keys = keys[:maxKeys]
+			}
+
+			var body strings.Builder
+			body.WriteString("<ListBucketResult>")
+			for _, k := range keys {
+				body.WriteString("<Contents><Key>" + k + "</Key></Contents>")
+			}
+			for _, p := range slices.Sorted(maps.Keys(prefixes)) {
+				body.WriteString("<CommonPrefixes><Prefix>" + p + "</Prefix></CommonPrefixes>")
+			}
+			body.WriteString("</ListBucketResult>")
+			_, _ = io.WriteString(w, body.String())
+
+		case r.Method == http.MethodPut:
+			data, _ := io.ReadAll(r.Body)
+			objects[key] = data
+			w.WriteHeader(http.StatusOK)
+
+		case r.Method == http.MethodHead:
+			data, exists := objects[key]
+			if !exists {
+				http.Error(w, "<Error><Code>NoSuchKey</Code></Error>", http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+			w.WriteHeader(http.StatusOK)
+
+		case r.Method == http.MethodGet:
+			data, exists := objects[key]
+			if !exists {
+				http.Error(w, "<Error><Code>NoSuchKey</Code></Error>", http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+			_, _ = w.Write(data)
+
+		case r.Method == http.MethodDelete:
+			delete(objects, key)
+			w.WriteHeader(http.StatusNoContent)
+
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	return config.S3Disk{
+		Bucket:      bucket,
+		Region:      "us-east-1",
+		Endpoint:    server.URL,
+		PathStyle:   true,
+		Credentials: config.AWSCredentials{AccessKeyID: "AKID", SecretAccessKey: "secret"},
+	}
+}
+
+func TestS3DeleteDirectoryRemovesNestedEmptyDirectories(t *testing.T) {
+	disk := open(t, map[string]config.Disk{"main": fakeS3(t, "acme")})
+	ctx := t.Context()
+
+	must(t, disk.MakeDirectory(ctx, "reports/2025/empty"))
+	must(t, disk.Put(ctx, "reports/2025/a.txt", []byte("a")))
+	must(t, disk.DeleteDirectory(ctx, "reports/2025"))
+
+	if exists, err := disk.DirectoryExists(ctx, "reports/2025"); err != nil || exists {
+		t.Errorf("DirectoryExists(reports/2025) after DeleteDirectory = %v, %v; want false", exists, err)
+	}
+	if exists, err := disk.DirectoryExists(ctx, "reports/2025/empty"); err != nil || exists {
+		t.Errorf("DirectoryExists(reports/2025/empty) after DeleteDirectory = %v, %v; want false", exists, err)
+	}
+	if dirs := collect(t, disk.AllDirectories(ctx, "reports")); len(dirs) != 0 {
+		t.Errorf("AllDirectories(reports) after DeleteDirectory = %v, want empty", dirs)
+	}
+}
+
+func TestS3TransferBetweenEndpointsWithSameBucketName(t *testing.T) {
+	sourceCfg := fakeS3(t, "uploads")
+	targetCfg := fakeS3(t, "uploads")
+	aliasCfg := sourceCfg
+	aliasCfg.Endpoint += "/"
+
+	disk := open(t, map[string]config.Disk{
+		"main":   sourceCfg,
+		"target": targetCfg,
+		"alias":  aliasCfg,
+	})
+	ctx := t.Context()
+	target := disk.Disk("target")
+
+	must(t, disk.Put(ctx, "avatars/1.png", []byte("png-1")))
+	must(t, disk.Put(ctx, "avatars/2.png", []byte("png-2")))
+
+	if err := disk.CopyToDisk(ctx, "avatars/1.png", target, ""); err != nil {
+		t.Fatalf("CopyToDisk across endpoints with the same bucket name failed: %v", err)
+	}
+	if got, err := target.Get(ctx, "avatars/1.png"); err != nil || string(got) != "png-1" {
+		t.Errorf("target avatars/1.png = %q, %v; want png-1", got, err)
+	}
+
+	if err := disk.MoveToDisk(ctx, "avatars/2.png", target, ""); err != nil {
+		t.Fatalf("MoveToDisk across endpoints with the same bucket name failed: %v", err)
+	}
+	if got, err := target.Get(ctx, "avatars/2.png"); err != nil || string(got) != "png-2" {
+		t.Errorf("target avatars/2.png = %q, %v; want png-2", got, err)
+	}
+	if exists, err := disk.Exists(ctx, "avatars/2.png"); err != nil || exists {
+		t.Errorf("source avatars/2.png still exists after MoveToDisk: %v, %v", exists, err)
+	}
+
+	if err := disk.CopyToDisk(ctx, "avatars/1.png", disk.Disk("alias"), ""); !errors.Is(err, fs.ErrInvalid) {
+		t.Errorf("CopyToDisk to the same endpoint and bucket = %v, want fs.ErrInvalid", err)
 	}
 }
