@@ -103,6 +103,10 @@ type Kernel struct {
 	// Background runs tasks scheduled with [Request.Background] and tracks
 	// them for graceful shutdown. When nil, tasks run in untracked goroutines.
 	Background func(ctx context.Context, work func(ctx context.Context))
+	// Scope attaches the application scope to each incoming request's context
+	// so framework packages can resolve services from the request. Package
+	// laravel sets Scope automatically.
+	Scope func(r *Request) context.Context
 	// DB is the default database connection. When nil, database queries return
 	// an unavailable error.
 	DB *db.DB
@@ -630,20 +634,15 @@ const healthy = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><tit
 func (k *Kernel) request(hr *http.Request) *Request {
 	cfg := k.config()
 	id := requestID(hr.Header)
-	ctx, cancel := context.WithCancel(db.TrackWrites(hr.Context()))
+	ctx, cancel := context.WithCancel(hr.Context())
 	hr = hr.WithContext(context.WithValue(ctx, requestIDKey{}, id))
 	if cloudID := hr.Header.Get("Cloud-Request-ID"); isReasonableID(cloudID) {
 		hr = hr.WithContext(cloud.WithRequestID(hr.Context(), cloudID))
 	}
 	ip, secure := k.Proxies.apply(hr)
 	k.trimTrailingSlashes(hr)
-	r := &Request{}
 	root := scheme(secure) + "://" + hr.Host
-	hr = hr.WithContext(scope.With(hr.Context(), requestApplication{k.application(), root, r}))
 	hr = hr.WithContext(head.NewContext(hr.Context(), k.Head, head.Page{Name: cfg.App.Name, Root: root, URL: hr.URL}))
-	if socket := hr.Header.Get(broadcast.SocketHeader); socket != "" {
-		hr = hr.WithContext(broadcast.WithRequestSocket(hr.Context(), socket))
-	}
 
 	cookies := hr.Cookies()
 	for _, c := range cookies {
@@ -672,7 +671,17 @@ func (k *Kernel) request(hr *http.Request) *Request {
 		hr.Body = &limitedBody{body: hr.Body, limits: st.limits, form: mediaType == "multipart/form-data"}
 	}
 
-	*r = Request{Request: hr, state: st}
+	r := &Request{Request: hr, state: st}
+	if k.Scope != nil {
+		r.Request = r.Request.WithContext(k.Scope(r))
+	} else {
+		ctx := db.TrackWrites(r.Context())
+		ctx = scope.With(ctx, requestApplication{k.application(), root, r})
+		if socket := hr.Header.Get(broadcast.SocketHeader); socket != "" {
+			ctx = broadcast.WithRequestSocket(ctx, socket)
+		}
+		r.Request = r.Request.WithContext(ctx)
+	}
 
 	return r
 }
