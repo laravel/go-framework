@@ -111,6 +111,9 @@ func (l *AtomicLock) RefreshFor(ctx context.Context, ttl time.Duration) (bool, e
 	if ttl <= 0 {
 		panic(fmt.Sprintf("cache: the lock %s needs a positive lifetime, but it was given %s", l.name, ttl))
 	}
+	if l.owner == "" {
+		return false, nil
+	}
 
 	return l.cache.store.AcquireLock(ctx, l.cache.prefix+l.name, l.owner, ttl)
 }
@@ -133,6 +136,10 @@ func (l *AtomicLock) IsOwned(ctx context.Context) (bool, error) {
 // was released. Release detaches from ctx cancellation so a deferred release
 // still runs if a client disconnects.
 func (l *AtomicLock) Release(ctx context.Context) (bool, error) {
+	if l.owner == "" {
+		return false, nil
+	}
+
 	return l.cache.store.ReleaseLock(context.WithoutCancel(ctx), l.cache.prefix+l.name, l.owner)
 }
 

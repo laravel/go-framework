@@ -194,3 +194,34 @@ func TestRefreshForExtendsALockPastItsOwnLifetime(t *testing.T) {
 		}
 	})
 }
+
+func TestARestoredLockWithNoOwnerCannotReleaseOrRefresh(t *testing.T) {
+	each(t, func(t *testing.T, c *cache.Cache, _ func()) {
+		ctx := t.Context()
+		holder := c.Lock("reports", time.Minute)
+		if ok, err := holder.Acquire(ctx); !ok || err != nil {
+			t.Fatalf("acquiring returned %t, %v", ok, err)
+		}
+
+		empty := c.RestoreLock("reports", "")
+		if released, err := empty.Release(ctx); released || err != nil {
+			t.Errorf("releasing with an empty owner returned %t, %v, want false, nil", released, err)
+		}
+		if owned, err := holder.IsOwned(ctx); !owned || err != nil {
+			t.Errorf("the holder lost its lock after an empty-owner release (%t, %v)", owned, err)
+		}
+		if refreshed, err := empty.RefreshFor(ctx, time.Minute); refreshed || err != nil {
+			t.Errorf("refreshing a held lock with an empty owner returned %t, %v, want false, nil", refreshed, err)
+		}
+
+		if err := empty.ForceRelease(ctx); err != nil {
+			t.Fatalf("ForceRelease returned %v", err)
+		}
+		if refreshed, err := empty.RefreshFor(ctx, time.Minute); refreshed || err != nil {
+			t.Errorf("refreshing a free lock with an empty owner returned %t, %v, want false, nil", refreshed, err)
+		}
+		if ok, err := holder.Acquire(ctx); !ok || err != nil {
+			t.Errorf("acquiring after an empty-owner refresh returned %t, %v, want true, nil", ok, err)
+		}
+	})
+}
