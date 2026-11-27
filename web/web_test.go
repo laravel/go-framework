@@ -201,6 +201,26 @@ func TestFailingWithANilErrorIsAReportedServerError(t *testing.T) {
 	}
 }
 
+func TestReportingNilDoesNothing(t *testing.T) {
+	k, logs := kernel(func(r *web.Request) *web.Response {
+		r.Report(nil)
+
+		return web.Text("ok")
+	})
+
+	var reported []error
+	k.Errors.Report = func(_ context.Context, err error) { reported = append(reported, err) }
+
+	webtest.New(t, k).Get("/").AssertOK().AssertNothingReported()
+
+	if len(reported) != 0 {
+		t.Errorf("reported %v, want none", reported)
+	}
+	if strings.Contains(logs.String(), "level=ERROR") {
+		t.Errorf("logged an error for nil:\n%s", logs)
+	}
+}
+
 func TestAVisitorWhoLeavesIsNotAServerError(t *testing.T) {
 	started := make(chan struct{})
 	k, logs := kernel(func(r *web.Request) *web.Response {
