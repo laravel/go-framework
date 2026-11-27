@@ -146,6 +146,7 @@ func createWorkflowTables(ctx context.Context) error {
 		table.Text("error").Nullable()
 		table.Timestamp("wake_at").Nullable()
 		table.Timestamp("leased_until").Nullable()
+		table.String("lease_token").Length(36).Nullable()
 		table.Timestamp("created_at")
 		table.Timestamp("finished_at").Nullable()
 		table.String("unique_key").Nullable().Unique()
@@ -1126,7 +1127,7 @@ Each advance of a run gets a [tracing](tracing.md) span named after the workflow
 <a name="writing-a-store"></a>
 ## Writing a store
 
-To store runs in another backend, such as DynamoDB, implement `workflow.Store`. Laravel replays runs, retries steps, encodes values, and dispatches jobs, so your store only persists runs and coordinates four atomic operations: claiming a run's lease, assigning each token to one unfinished run, numbering the values a token's owner keeps, and matching a wait with a resume. When no unfinished run owns a token, `Resume` stores nothing. The `workflow.Store` documentation describes each method's full contract:
+To store runs in another backend, such as DynamoDB, implement `workflow.Store`. Laravel replays runs, retries steps, encodes values, and dispatches jobs, so your store only persists runs and coordinates four atomic operations: claiming a run's lease with a fresh `workflow.Lease` token, assigning each token to one unfinished run, numbering the values a token's owner keeps, and matching a wait with a resume. Each write during an advance (`Record`, `Wait`, `StopWaiting`, `SetAttributes`, `Renew`, and `Release`) receives that `workflow.Lease` and must return `workflow.ErrLeaseLost` without mutating state if the lease is no longer active. When no unfinished run owns a token, `Resume` stores nothing. The `workflow.Store` documentation describes each method's full contract:
 
 ```go
 package dynamo
@@ -1160,35 +1161,38 @@ func (s *Store) Claim(
 	id workflow.RunID,
 	lease time.Duration,
 ) (workflow.Claim, error) {
-	// Atomically claim the lease and return the run and its entries...
+	// Acquire the lease with a fresh workflow.Lease and return the run...
 	return workflow.Claim{State: workflow.Ended}, nil
 }
 
 func (s *Store) Record(
 	ctx context.Context,
 	id workflow.RunID,
+	lease workflow.Lease,
 	entry workflow.Entry,
-) (bool, error) {
-	// Save the step, sleep, or wait entry while the run is running...
-	return true, nil
+) error {
+	// Save the step, sleep, or wait entry while lease is active...
+	return nil
 }
 
 func (s *Store) Wait(
 	ctx context.Context,
 	id workflow.RunID,
+	lease workflow.Lease,
 	token string,
 	number int,
 ) (string, bool, error) {
-	// Claim the token, record the wait, and return any queued value...
+	// Claim the token, record the wait, or return a value while lease is active...
 	return "", false, nil
 }
 
 func (s *Store) StopWaiting(
 	ctx context.Context,
 	id workflow.RunID,
+	lease workflow.Lease,
 	token string,
 ) error {
-	// Clear the run's wait for the token after a timeout...
+	// Clear the run's wait for the token after a timeout while lease is active...
 	return nil
 }
 
@@ -1211,29 +1215,32 @@ func (s *Store) Waiting(
 func (s *Store) SetAttributes(
 	ctx context.Context,
 	id workflow.RunID,
+	lease workflow.Lease,
 	attributes map[string]string,
 ) error {
-	// Replace the run's attributes...
+	// Replace the run's attributes while lease is active...
 	return nil
 }
 
 func (s *Store) Renew(
 	ctx context.Context,
 	id workflow.RunID,
-	lease time.Duration,
-) (bool, error) {
-	// Extend the run's lease while an advance is still running...
-	return true, nil
+	lease workflow.Lease,
+	duration time.Duration,
+) error {
+	// Extend the run's lease while lease is active...
+	return nil
 }
 
 func (s *Store) Release(
 	ctx context.Context,
 	id workflow.RunID,
+	lease workflow.Lease,
 	outcome workflow.Outcome,
 	now time.Time,
-) (bool, error) {
-	// Save the outcome and release the lease and finished tokens...
-	return true, nil
+) error {
+	// Save the outcome, clear the lease, and free tokens while lease is active...
+	return nil
 }
 
 func (s *Store) Find(

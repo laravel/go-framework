@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -22,9 +23,9 @@ import (
 )
 
 const (
-	// lease is how long an advance holds its run before another may take
-	// it, unless the advance renews it.
-	lease = 60 * time.Second
+	// leaseDuration is how long an advance holds its run before another may
+	// take it, unless the advance renews it.
+	leaseDuration = 60 * time.Second
 	// heldRetry is how long a wake-up waits before it tries again when
 	// another advance holds the run.
 	heldRetry = 10 * time.Second
@@ -57,7 +58,7 @@ func (w *Workflows) Advance(ctx context.Context, id RunID, replacements map[stri
 }
 
 func (w *Workflows) advance(ctx context.Context, id RunID, replacements map[string]string) (result advanced, err error) {
-	claim, err := w.store.Claim(ctx, id, lease)
+	claim, err := w.store.Claim(ctx, id, leaseDuration)
 	if err != nil {
 		return advanced{}, err
 	}
@@ -82,21 +83,27 @@ func (w *Workflows) advance(ctx context.Context, id RunID, replacements map[stri
 		defer func() { telemetry.End(span, cmp.Or(err, result.failure)) }()
 	}
 
-	return w.advanceClaimed(ctx, record, claim.Entries, replacements)
+	return w.advanceClaimed(ctx, record, claim.Lease, claim.Entries, replacements)
 }
 
-func (w *Workflows) advanceClaimed(ctx context.Context, record RunRecord, entries []Entry, replacements map[string]string) (advanced, error) {
+func (w *Workflows) advanceClaimed(ctx context.Context, record RunRecord, lease Lease, entries []Entry, replacements map[string]string) (advanced, error) {
 	d, ok := w.byName[record.Workflow]
 	if !ok {
-		return w.fail(ctx, record, nil, fmt.Errorf("the workflow %s isn't one the application knows: add a value of its type to laravel.Options.Workflows", record.Workflow))
+		return w.fail(ctx, record, lease, nil, fmt.Errorf("the workflow %s isn't one the application knows: add a value of its type to laravel.Options.Workflows", record.Workflow))
 	}
 	input, err := d.decode(record.Input)
 	if err != nil {
-		return w.fail(ctx, record, nil, err)
+		return w.fail(ctx, record, lease, nil, err)
 	}
 
-	run := newRun(ctx, w, record, entries, replacements)
-	stop := w.renewing(ctx, record.ID)
+	runCtx, cancelLease := context.WithCancelCause(ctx)
+	defer cancelLease(nil)
+
+	run := newRun(runCtx, w, record, lease, entries, replacements)
+	stop := w.renewing(ctx, record.ID, lease, func() {
+		run.end(lost, ErrLeaseLost)
+		cancelLease(ErrLeaseLost)
+	})
 	output, returned, handled := drive(run, d, input)
 	stop()
 
@@ -105,8 +112,11 @@ func (w *Workflows) advanceClaimed(ctx context.Context, record RunRecord, entrie
 	run.mu.Unlock()
 	now := scope.Now(ctx)
 	if !maps.Equal(attributes, record.Attributes) && (ending == nil || ending.kind == broken) {
-		if err := w.store.SetAttributes(ctx, record.ID, attributes); err != nil {
-			_, _ = w.store.Release(ctx, record.ID, Outcome{Status: Waiting, WakeAt: now}, now)
+		if err := w.store.SetAttributes(ctx, record.ID, lease, attributes); err != nil {
+			if errors.Is(err, ErrLeaseLost) {
+				return advanced{}, nil
+			}
+			_ = w.store.Release(ctx, record.ID, lease, Outcome{Status: Waiting, WakeAt: now}, now)
 			return advanced{}, err
 		}
 	}
@@ -115,15 +125,17 @@ func (w *Workflows) advanceClaimed(ctx context.Context, record RunRecord, entrie
 	case ending != nil && ending.kind == storeFailed:
 		// Give up the lease, so the queue's retry of this advance can take
 		// the run.
-		_, _ = w.store.Release(ctx, record.ID, Outcome{Status: Waiting, WakeAt: now}, now)
+		_ = w.store.Release(ctx, record.ID, lease, Outcome{Status: Waiting, WakeAt: now}, now)
 		return advanced{}, ending.err
-	case ending != nil && ending.kind == cancelled:
+	case ending != nil && ending.kind == lost:
 		return advanced{}, nil
 	case ending != nil:
-		return w.fail(ctx, record, d, ending.err)
+		return w.fail(ctx, record, lease, d, ending.err)
 	case !returned && suspended:
-		released, err := w.store.Release(ctx, record.ID, Outcome{Status: Waiting, WakeAt: wakeAt}, now)
-		if err != nil || !released {
+		if err := w.store.Release(ctx, record.ID, lease, Outcome{Status: Waiting, WakeAt: wakeAt}, now); err != nil {
+			if errors.Is(err, ErrLeaseLost) {
+				return advanced{}, nil
+			}
 			return advanced{}, err
 		}
 		// A wake-up is already queued when an earlier advance suspended
@@ -134,13 +146,15 @@ func (w *Workflows) advanceClaimed(ctx context.Context, record RunRecord, entrie
 
 		return advanced{wakeAt: wakeAt, record: record}, nil
 	case !returned:
-		return w.fail(ctx, record, d, fmt.Errorf("the Handle of the workflow %s exited without returning, such as with runtime.Goexit", record.Workflow))
+		return w.fail(ctx, record, lease, d, fmt.Errorf("the Handle of the workflow %s exited without returning, such as with runtime.Goexit", record.Workflow))
 	case handled != nil:
-		return w.fail(ctx, record, d, handled)
+		return w.fail(ctx, record, lease, d, handled)
 	}
 
-	released, err := w.store.Release(ctx, record.ID, Outcome{Status: Completed, Output: output}, now)
-	if err != nil || !released {
+	if err := w.store.Release(ctx, record.ID, lease, Outcome{Status: Completed, Output: output}, now); err != nil {
+		if errors.Is(err, ErrLeaseLost) {
+			return advanced{}, nil
+		}
 		return advanced{}, err
 	}
 	emit(ctx, RunCompleted{RunID: record.ID, Workflow: record.Workflow})
@@ -183,11 +197,12 @@ func drive(run *Run, d *definition, input reflect.Value) (output string, returne
 }
 
 // renewing renews the run's lease until stop is called and waits for any
-// renewal in flight to finish before stop returns.
-func (w *Workflows) renewing(ctx context.Context, id RunID) (stop func()) {
+// renewal in flight to finish before stop returns. When the store reports
+// [ErrLeaseLost], it invokes onLost and stops renewing.
+func (w *Workflows) renewing(ctx context.Context, id RunID, lease Lease, onLost func()) (stop func()) {
 	renewCtx, cancel := context.WithCancel(ctx)
 	stopped := make(chan struct{})
-	ticker := time.NewTicker(lease / 3)
+	ticker := time.NewTicker(leaseDuration / 3)
 	go func() {
 		defer close(stopped)
 		defer ticker.Stop()
@@ -196,15 +211,18 @@ func (w *Workflows) renewing(ctx context.Context, id RunID) (stop func()) {
 			case <-renewCtx.Done():
 				return
 			case <-ticker.C:
-				renewed, err := w.store.Renew(renewCtx, id, lease)
-				if err != nil {
-					if renewCtx.Err() != nil {
-						return
-					}
-					report(ctx, fmt.Errorf("workflow: the lease of the run %s couldn't be renewed: %w", id, err))
-				} else if !renewed {
+				err := w.store.Renew(renewCtx, id, lease, leaseDuration)
+				if err == nil {
+					continue
+				}
+				if errors.Is(err, ErrLeaseLost) {
+					onLost()
 					return
 				}
+				if renewCtx.Err() != nil {
+					return
+				}
+				report(ctx, fmt.Errorf("workflow: the lease of the run %s couldn't be renewed: %w", id, err))
 			}
 		}
 	}()
@@ -217,9 +235,11 @@ func (w *Workflows) renewing(ctx context.Context, id RunID) (stop func()) {
 
 // fail fails the run for good, then runs the workflow's Failed method and
 // dispatches [RunFailed]. A nil d is a run whose workflow can't be read.
-func (w *Workflows) fail(ctx context.Context, record RunRecord, d *definition, err error) (advanced, error) {
-	released, releaseErr := w.store.Release(ctx, record.ID, Outcome{Status: Failed, Error: err.Error()}, scope.Now(ctx))
-	if releaseErr != nil || !released {
+func (w *Workflows) fail(ctx context.Context, record RunRecord, lease Lease, d *definition, err error) (advanced, error) {
+	if releaseErr := w.store.Release(ctx, record.ID, lease, Outcome{Status: Failed, Error: err.Error()}, scope.Now(ctx)); releaseErr != nil {
+		if errors.Is(releaseErr, ErrLeaseLost) {
+			return advanced{}, nil
+		}
 		return advanced{}, releaseErr
 	}
 
