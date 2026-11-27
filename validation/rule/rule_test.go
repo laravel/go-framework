@@ -382,6 +382,12 @@ func TestRules(t *testing.T) {
 			},
 		},
 		{
+			name:  "prohibits passes when the field is an empty slice or map",
+			rules: validation.Rules{"tags": {rule.Prohibits("name")}, "preferences": {rule.Prohibits("name")}},
+			data:  map[string]any{"tags": []any{}, "preferences": map[string]any{}, "name": "Taylor"},
+			want:  map[string][]string{},
+		},
+		{
 			name:  "accepted passes a checked box",
 			rules: validation.Rules{"agree": {rule.Accepted}},
 			data:  map[string]any{"agree": "on"},
