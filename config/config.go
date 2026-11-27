@@ -307,7 +307,7 @@ func FromEnv(env *Env) *Config {
 			HTTPOnly:      env.Bool("SESSION_HTTP_ONLY", true),
 			SameSite:      Value(env, "SESSION_SAME_SITE", http.SameSiteLaxMode, parseSameSite),
 		},
-		Database: databaseFromEnv(env),
+		Database: databaseFromEnv(env, cloud),
 		Cache: Cache{
 			Store:          strings.ToLower(env.String("CACHE_STORE", "memory")),
 			Connection:     env.String("DB_CACHE_CONNECTION", ""),

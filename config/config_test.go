@@ -101,6 +101,28 @@ func TestDefault(t *testing.T) {
 	}
 }
 
+func TestDatabaseURLInterpretsCloudCredentialSpacesOnlyOnCloud(t *testing.T) {
+	const url = "postgresql://app+user:two+words%2Bliteral@db.test/app+name?application_name=test+app@other"
+	const normalized = "postgresql://app%20user:two%20words%2Bliteral@db.test/app+name?application_name=test+app@other"
+	const sqlite = "sqlite://storage/data+set@old.sqlite"
+	const noCredentials = "mysql://db.test/app+name?test=hi+there@other"
+
+	for _, tt := range []struct{ name, cloud, input, want string }{
+		{"cloud", "1", url, normalized},
+		{"off cloud", "0", url, url},
+		{"sqlite", "1", sqlite, sqlite},
+		{"no credentials", "1", noCredentials, noCredentials},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			env := config.NewEnv(map[string]string{"LARAVEL_CLOUD": tt.cloud, "DATABASE_URL": tt.input, "DB_WRITE_URL": url})
+			database := config.FromEnv(env).Database
+			if database.URL != tt.want || database.WriteURL != url {
+				t.Errorf("URL = %q, WriteURL = %q; want %q, %q", database.URL, database.WriteURL, tt.want, url)
+			}
+		})
+	}
+}
+
 func TestFromEnv(t *testing.T) {
 	env := config.NewEnv(map[string]string{
 		"APP_NAME":                     "Café Orders (EU)",

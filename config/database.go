@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -80,16 +81,44 @@ type Connection struct {
 	MaxLifetime time.Duration
 }
 
-func databaseFromEnv(env *Env) Database {
+func databaseFromEnv(env *Env, cloud bool) Database {
+	url := env.String("DATABASE_URL", "")
+	if cloud {
+		url = cloudDatabaseURL(url)
+	}
+
 	return Database{
 		Default:        env.String("DB_CONNECTION", ""),
-		URL:            env.String("DATABASE_URL", ""),
+		URL:            url,
 		MaxConnections: Value(env, "DB_MAX_CONNECTIONS", 10, parseCount),
 		WriteURL:       env.String("DB_WRITE_URL", ""),
 		ReadHosts:      env.List("DB_READ_HOSTS"),
 		Sticky:         env.Bool("DB_STICKY", false),
 		TimePrecision:  Value(env, "DB_TIME_PRECISION", time.Microsecond, parseTimePrecision),
 	}
+}
+
+func cloudDatabaseURL(url string) string {
+	scheme, rest, ok := strings.Cut(url, "://")
+	if !ok {
+		return url
+	}
+	switch strings.ToLower(scheme) {
+	case "postgres", "postgresql", "mysql", "mariadb":
+	default:
+		return url
+	}
+
+	authorityEnd := strings.IndexAny(rest, "/?#")
+	if authorityEnd < 0 {
+		authorityEnd = len(rest)
+	}
+	at := strings.LastIndexByte(rest[:authorityEnd], '@')
+	if at < 0 || !strings.Contains(rest[:at], "+") {
+		return url
+	}
+
+	return scheme + "://" + strings.ReplaceAll(rest[:at], "+", "%20") + rest[at:]
 }
 
 // parseTimePrecision reads fractional digits of seconds, such as 3 for
