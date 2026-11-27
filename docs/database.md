@@ -26,6 +26,7 @@
 - [Using more than one database](#using-more-than-one-database)
     - [Opening databases at runtime](#opening-databases-at-runtime)
 - [Read and write connections](#read-and-write-connections)
+    - [Preventing stale reads across requests](#preventing-stale-reads-across-requests)
 - [Logging queries](#logging-queries)
 - [Listening for queries](#listening-for-queries)
 - [Using database/sql directly](#using-databasesql-directly)
@@ -922,6 +923,27 @@ To send every read to the primary for the rest of the request, call `db.ReadFrom
 ```go
 db.ReadFromWriter(r)
 ```
+
+<a name="preventing-stale-reads-across-requests"></a>
+### Preventing stale reads across requests
+
+When someone edits a post and the browser loads it again, a replica may still have the old title. To give replicas time to catch up, append `PreventStaleDatabaseReads` to the `web` middleware group in `bootstrap/app.go`:
+
+```go
+import (
+	laravel "go.laravel.com"
+	"go.laravel.com/config"
+	"go.laravel.com/middleware"
+)
+
+Middleware: func(m *laravel.Middleware, cfg *config.Config) {
+	m.Web.Append(middleware.PreventStaleDatabaseReads{})
+},
+```
+
+For two seconds after a request writes to the default database connection and finishes, later requests in the same session read from that connection's primary. Reads on other connections and requests from other sessions keep their usual routing. Keep `DB_STICKY=true` if reads in the request that made the write should also use the primary.
+
+If replicas typically take longer to catch up, set a longer window with `middleware.PreventStaleDatabaseReads{Window: 5 * time.Second}`. The middleware must run after the [session starts](session.md#using-the-session), on both the route that writes and the route that reads.
 
 <a name="logging-queries"></a>
 ## Logging queries
