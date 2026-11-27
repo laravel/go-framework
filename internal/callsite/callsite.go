@@ -17,19 +17,22 @@ func Stack() []byte {
 	stack := debug.Stack()
 	lines := bytes.SplitAfter(stack, []byte("\n"))
 	// After the goroutine line, each frame is a function line and a file line.
+	// The deepest panic is the first, which code that recovers and panics
+	// again, such as a transaction rolling back, leaves on the stack.
+	panicked := 0
 	for i := 1; i+1 < len(lines); i += 2 {
-		if !bytes.HasPrefix(lines[i], []byte("panic(")) {
-			continue
+		if bytes.HasPrefix(lines[i], []byte("panic(")) {
+			panicked = i + 2
 		}
-		panicked := i + 2
-		for panicked+1 < len(lines) && bytes.HasPrefix(lines[panicked], []byte("runtime.")) {
-			panicked += 2
-		}
-
-		return bytes.Join(append(lines[:1:1], lines[panicked:]...), nil)
+	}
+	if panicked == 0 {
+		return stack
+	}
+	for panicked+1 < len(lines) && bytes.HasPrefix(lines[panicked], []byte("runtime.")) {
+		panicked += 2
 	}
 
-	return stack
+	return bytes.Join(append(lines[:1:1], lines[panicked:]...), nil)
 }
 
 // Location returns the file and line of the first frame of stack, which
@@ -51,19 +54,35 @@ func Declared(fn any) string {
 }
 
 // Method returns the file and line where typ's method name is declared, or
-// "". A value method of a pointer type is the value type's, not a wrapper's.
+// "". A value method of a pointer type, or a method an embedded field
+// promotes, is where its own type declares it, not a generated wrapper.
 func Method(typ reflect.Type, name string) string {
-	for {
-		if method, ok := typ.MethodByName(name); ok {
-			if at := declared(method.Func.Pointer()); at != "" {
+	if method, ok := typ.MethodByName(name); !ok || !method.Func.IsValid() {
+		return ""
+	} else if at := declared(method.Func.Pointer()); at != "" {
+		return at
+	}
+	if typ.Kind() == reflect.Pointer {
+		typ = typ.Elem()
+		if at := Method(typ, name); at != "" {
+			return at
+		}
+	}
+	if typ.Kind() != reflect.Struct {
+		return ""
+	}
+	for i := range typ.NumField() {
+		if field := typ.Field(i); field.Anonymous {
+			if at := Method(field.Type, name); at != "" {
+				return at
+			}
+			if at := Method(reflect.PointerTo(field.Type), name); at != "" {
 				return at
 			}
 		}
-		if typ.Kind() != reflect.Pointer {
-			return ""
-		}
-		typ = typ.Elem()
 	}
+
+	return ""
 }
 
 func declared(pc uintptr) string {
