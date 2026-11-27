@@ -1351,3 +1351,23 @@ func TestCancellingARunRestoresItsContextValuesForListeners(t *testing.T) {
 		t.Errorf("RunCancelled listener saw tenant=%s impersonator=%d, want acme and 7", gotTenant, gotImpersonator)
 	}
 }
+
+func TestRunInfoWaitingForIsEmptyOnceARunEnds(t *testing.T) {
+	client := workflowClient(t, approvalFlow{})
+	ctx := client.Context()
+
+	id, err := workflow.Start(ctx, approvalFlow{Key: noteKey(t), Expense: 71})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workflow.Cancel(ctx, id, "closed"); err != nil {
+		t.Fatal(err)
+	}
+	info, found, err := workflow.Find(ctx, id)
+	if err != nil || !found {
+		t.Fatalf("Find returned %v, %v", found, err)
+	}
+	if waiting := info.WaitingFor(); len(waiting) != 0 {
+		t.Errorf("cancelled run reports WaitingFor = %v, want empty", waiting)
+	}
+}
