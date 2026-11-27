@@ -83,7 +83,7 @@ func ProhibitedIfDeclined(other string) validation.Rule {
 func Prohibits(others ...string) validation.Rule {
 	return check{
 		name:   "prohibits",
-		passes: func(f validation.Field) bool { return countFilled(f, others) == 0 },
+		passes: func(f validation.Field) bool { return f.Empty() || countFilled(f, others) == 0 },
 		replace: func(f validation.Field) map[string]string {
 			return map[string]string{"other": labels(f, others, " / ")}
 		},

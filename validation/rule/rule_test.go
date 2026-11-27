@@ -382,6 +382,12 @@ func TestRules(t *testing.T) {
 			},
 		},
 		{
+			name:  "prohibits passes when the field is an empty slice or map",
+			rules: validation.Rules{"tags": {rule.Prohibits("name")}, "preferences": {rule.Prohibits("name")}},
+			data:  map[string]any{"tags": []any{}, "preferences": map[string]any{}, "name": "Taylor"},
+			want:  map[string][]string{},
+		},
+		{
 			name:  "accepted passes a checked box",
 			rules: validation.Rules{"agree": {rule.Accepted}},
 			data:  map[string]any{"agree": "on"},
@@ -941,6 +947,47 @@ func TestDistinctInANestedStructsRulesComparesWithinTheStruct(t *testing.T) {
 	want := map[string][]string{
 		"tracks.1.artists.1": {"The tracks.1.artists.1 field has a duplicate value."},
 		"tracks.1.artists.2": {"The tracks.1.artists.2 field has a duplicate value."},
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("errors differ (-want +got):\n%s", diff)
+	}
+}
+
+type customCheckout struct {
+	Shipping address `json:"shipping"`
+	Billing  address `json:"billing"`
+	Lines    []line  `json:"lines"`
+}
+
+func (customCheckout) Labels() validation.Labels {
+	return validation.Labels{"shipping.postal_code": "shipping ZIP code"}
+}
+
+func (customCheckout) Messages() validation.Messages {
+	return validation.Messages{"lines.*.quantity.between": "Choose :min to :max units."}
+}
+
+func TestEnclosingFormLabelsAndMessagesOverrideNestedStructs(t *testing.T) {
+	failed, err := validation.Validator{}.Validate(t.Context(), validation.Input{
+		Type: reflect.TypeFor[customCheckout](),
+		Data: map[string]any{
+			"shipping": map[string]any{"street": "Main", "country": "US"},
+			"billing":  map[string]any{"street": "Oak", "country": "US"},
+			"lines":    []any{map[string]any{"quantity": 0.0, "price": 5.0, "cost": 3.0}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := map[string][]string{}
+	for field, messages := range failed.All() {
+		got[field] = messages
+	}
+	want := map[string][]string{
+		"shipping.postal_code": {"The shipping ZIP code field is required when shipping.country is US."},
+		"billing.postal_code":  {"The ZIP code field is required when billing.country is US."},
+		"lines.0.quantity":     {"Choose 1 to 99 units."},
 	}
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("errors differ (-want +got):\n%s", diff)

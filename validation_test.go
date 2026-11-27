@@ -307,3 +307,58 @@ func TestAHandlerMayCollectErrorsAsItGoes(t *testing.T) {
 			"items.0.quantity": []string{"Only 3 are left in stock."},
 		})
 }
+
+type ticket struct {
+	Replies []struct {
+		Body  string        `json:"body"`
+		Note  string        `json:"note"`
+		Files []*web.Upload `json:"files"`
+	} `json:"replies"`
+}
+
+func (ticket) Rules() validation.Rules {
+	return validation.Rules{
+		"replies.*.body":    {rule.Required, rule.Max(10)},
+		"replies.*.note":    {rule.Max(5)},
+		"replies.*.files.*": {rule.Image},
+	}
+}
+
+func TestFilesInsideSlicesKeepSiblingFieldsForValidation(t *testing.T) {
+	client := laraveltest.New(t, laravel.Options{Routes: laravel.Routes{API: func(route *routing.Router, _ *config.Config) {
+		route.Post("/tickets", func(r *web.Request) *web.Response {
+			var form ticket
+			if err := r.Validate(&form); err != nil {
+				return web.Fail(err)
+			}
+			return web.NoContent()
+		})
+	}}})
+
+	gif := []byte("GIF89a\x01\x00\x01\x00\x00\x00\x00;")
+	client.Upload("/api/tickets",
+		url.Values{"replies[0][body]": {"Hello"}, "replies[1][body]": {"World"}},
+		webtest.File{Field: "replies[0][files][0]", Name: "a.gif", Content: gif},
+	).AssertNoContent()
+
+	client.Upload("/api/tickets",
+		url.Values{
+			"replies[0][body]": {"Hello"},
+			"replies[0][note]": {"too long"},
+			"replies[1][body]": {"also way too long"},
+		},
+		webtest.File{Field: "replies[0][files][0]", Name: "a.gif", Content: gif},
+	).AssertStatus(http.StatusUnprocessableEntity).
+		AssertJSONPath("errors", map[string]any{
+			"replies.0.note": []string{"The replies.0.note field must not be greater than 5 characters."},
+			"replies.1.body": []string{"The replies.1.body field must not be greater than 10 characters."},
+		})
+
+	client.Upload("/api/tickets",
+		url.Values{"replies[0][body]": {"Hello"}},
+		webtest.File{Field: "replies[0][files][0]", Name: "a.gif", Content: []byte("not an image")},
+	).AssertStatus(http.StatusUnprocessableEntity).
+		AssertJSONPath("errors", map[string]any{
+			"replies.0.files.0": []string{"The replies.0.files.0 field must be an image."},
+		})
+}
