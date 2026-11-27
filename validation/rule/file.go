@@ -19,28 +19,18 @@ var (
 )
 
 // Mimes requires an uploaded file whose content-detected format matches one of
-// extensions, such as Mimes("pdf", "zip"). Both "jpg" and "jpeg" match JPEG
-// files.
-func Mimes(extensions ...string) validation.Rule {
+// types. Each entry may be a file extension such as "pdf", a MIME type such as
+// "application/pdf", or a wildcard family such as "video/*". Both "jpg" and
+// "jpeg" match JPEG files.
+func Mimes(types ...string) validation.Rule {
 	return upload("mimes", func(file validation.File) bool {
 		extension := file.Extension()
-		return slices.ContainsFunc(extensions, func(want string) bool {
-			return sameExtension(want, extension)
-		})
-	}, map[string]string{"values": joined(extensions)})
-}
-
-// MIMETypes requires an uploaded file whose content-detected MIME type matches
-// one of types. Wildcard patterns such as "video/*" match any subtype in that
-// family.
-func MIMETypes(types ...string) validation.Rule {
-	return upload("mimetypes", func(file validation.File) bool {
 		detected := file.ContentType()
 		return slices.ContainsFunc(types, func(want string) bool {
-			if family, ok := strings.CutSuffix(want, "/*"); ok {
-				return strings.HasPrefix(detected, family+"/")
+			if strings.Contains(want, "/") {
+				return matchesMIME(want, detected)
 			}
-			return detected == want
+			return sameExtension(want, extension)
 		})
 	}, map[string]string{"values": joined(types)})
 }
@@ -67,6 +57,18 @@ func upload(name string, passes func(validation.File) bool, replace map[string]s
 	}
 }
 
+func matchesMIME(want, detected string) bool {
+	if detected == "" {
+		return false
+	}
+	if family, ok := strings.CutSuffix(want, "/*"); ok {
+		detectedFamily, _, hasSlash := strings.Cut(detected, "/")
+		return hasSlash && family != "" && strings.EqualFold(detectedFamily, family)
+	}
+
+	return strings.EqualFold(detected, want)
+}
+
 func sameExtension(a, b string) bool {
 	normalize := func(extension string) string {
 		extension = strings.ToLower(strings.TrimPrefix(extension, "."))
@@ -76,5 +78,6 @@ func sameExtension(a, b string) bool {
 		return extension
 	}
 
-	return normalize(a) == normalize(b)
+	a, b = normalize(a), normalize(b)
+	return a != "" && a == b
 }

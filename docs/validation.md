@@ -1245,13 +1245,12 @@ A `*web.Upload` field is `nil` when the request sends no file, so the optional `
 | --- | --- |
 | `File` | An uploaded file |
 | `Image` | A JPEG, PNG, GIF, BMP, or WebP image |
-| `Mimes("pdf", "zip")` | A file in one of these formats, named by extension |
-| `MIMETypes("video/*")` | A file of one of these MIME types. `video/*` passes any video |
+| `Mimes("pdf", "video/*")` | A file of one of these types, named by extension, such as `pdf`, or by MIME type, such as `video/*` for any video |
 | `Extensions("csv")` | A file whose name has one of these extensions |
 | `Min(10)` | A file of at least 10 kilobytes |
 | `Max(2048)` | A file of at most 2,048 kilobytes |
 
-`Image`, `Mimes`, and `MIMETypes` check the file's contents, not the name the user gave it or the type the browser claims, so a renamed executable fails `Image`. SVG fails `Image`, because an SVG can carry scripts.
+`Image` and `Mimes` check the file's contents, not the name the user gave it or the type the browser claims, so a renamed executable fails `Image`. SVG fails `Image`, because an SVG can carry scripts.
 
 `Extensions` only looks at the end of the file's name, such as `.csv`, so it can't tell whether a file named `contacts.csv` really is a CSV. Pair `Extensions` with `Mimes` when the format matters.
 

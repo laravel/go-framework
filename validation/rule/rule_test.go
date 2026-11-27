@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"reflect"
 	"slices"
 	"strconv"
@@ -991,5 +992,99 @@ func TestEnclosingFormLabelsAndMessagesOverrideNestedStructs(t *testing.T) {
 	}
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("errors differ (-want +got):\n%s", diff)
+	}
+}
+
+type stubFile struct {
+	name        string
+	size        int64
+	contentType string
+	extension   string
+}
+
+func (f stubFile) Name() string                 { return f.name }
+func (f stubFile) Size() int64                  { return f.size }
+func (f stubFile) ContentType() string          { return f.contentType }
+func (f stubFile) Extension() string            { return f.extension }
+func (f stubFile) Open() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader("")), nil }
+
+func TestMimesAcceptsExtensionsAndMIMETypes(t *testing.T) {
+	pdf := stubFile{name: "resume.pdf", size: 1024, contentType: "application/pdf", extension: "pdf"}
+	jpg := stubFile{name: "photo.jpg", size: 1024, contentType: "image/jpeg", extension: "jpg"}
+	mp4 := stubFile{name: "clip.mp4", size: 1024, contentType: "video/mp4", extension: "mp4"}
+	png := stubFile{name: "logo.png", size: 1024, contentType: "image/png", extension: "png"}
+	unknown := stubFile{name: "blob", size: 1024, contentType: "", extension: ""}
+
+	for _, test := range []struct {
+		name  string
+		types []string
+		file  validation.File
+		want  map[string][]string
+	}{
+		{
+			name:  "matches extension in a mixed list",
+			types: []string{"pdf", "video/*"},
+			file:  pdf,
+			want:  map[string][]string{},
+		},
+		{
+			name:  "matches wildcard family in a mixed list",
+			types: []string{"pdf", "video/*"},
+			file:  mp4,
+			want:  map[string][]string{},
+		},
+		{
+			name:  "matches exact MIME type case-insensitively",
+			types: []string{"APPLICATION/PDF"},
+			file:  pdf,
+			want:  map[string][]string{},
+		},
+		{
+			name:  "matches wildcard family case-insensitively",
+			types: []string{"VIDEO/*"},
+			file:  mp4,
+			want:  map[string][]string{},
+		},
+		{
+			name:  "normalizes jpeg and leading dot",
+			types: []string{".JPEG"},
+			file:  jpg,
+			want:  map[string][]string{},
+		},
+		{
+			name:  "rejects non-matching file with mimes message",
+			types: []string{"pdf", "video/*"},
+			file:  png,
+			want: map[string][]string{
+				"attachment": {"The attachment field must be a file of type: pdf, video/*."},
+			},
+		},
+		{
+			name:  "rejects unknown file even when list has empty or bare wildcard entries",
+			types: []string{"", ".", "/*"},
+			file:  unknown,
+			want: map[string][]string{
+				"attachment": {"The attachment field must be a file of type: , ., /*."},
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			failed, err := validation.Validator{
+				Rules: validation.Rules{"attachment": {rule.Mimes(test.types...)}},
+			}.Validate(t.Context(), validation.Input{
+				Files: map[string][]validation.File{"attachment": {test.file}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			got := map[string][]string{}
+			for field, messages := range failed.All() {
+				got[field] = messages
+			}
+			if diff := cmp.Diff(test.want, got); diff != "" {
+				t.Errorf("errors differ (-want +got):\n%s", diff)
+			}
+		})
 	}
 }
