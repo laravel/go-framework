@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"go.laravel.com/config"
+	"go.laravel.com/date"
 	"go.laravel.com/hash"
 	"go.laravel.com/internal/scope"
 	"go.laravel.com/numeric"
@@ -136,9 +137,9 @@ func (f *Faker) LastName() string {
 // UserName returns a random username, such as "ayla.hirthe" or "ayla42".
 func (f *Faker) UserName() string {
 	return draw(f, func(r *rand.Rand) string {
-		first := strings.ToLower(pick(r, firstNames))
+		first := emailPart(pick(r, firstNames))
 		if r.IntN(2) == 0 {
-			return first + "." + strings.ToLower(pick(r, lastNames))
+			return first + "." + emailPart(pick(r, lastNames))
 		}
 
 		return first + strconv.Itoa(r.IntN(100))
@@ -150,8 +151,26 @@ func (f *Faker) UserName() string {
 // a real inbox.
 func (f *Faker) Email() string {
 	return draw(f, func(r *rand.Rand) string {
-		return strings.ToLower(pick(r, firstNames)+"."+pick(r, lastNames)) + "@" + pick(r, emailDomains)
+		return emailPart(pick(r, firstNames)) + "." + emailPart(pick(r, lastNames)) + "@" + pick(r, emailDomains)
 	})
+}
+
+// emailPart lowercases an ASCII name for an email local-part or username,
+// stripping punctuation such as apostrophes (for example, "O'Reilly" -> "oreilly").
+func emailPart(name string) string {
+	var b strings.Builder
+	b.Grow(len(name))
+	for i := range len(name) {
+		c := name[i]
+		switch {
+		case c >= 'A' && c <= 'Z':
+			b.WriteByte(c + ('a' - 'A'))
+		case (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'):
+			b.WriteByte(c)
+		}
+	}
+
+	return b.String()
 }
 
 // Word returns a random lorem ipsum word.
@@ -159,8 +178,13 @@ func (f *Faker) Word() string {
 	return draw(f, func(r *rand.Rand) string { return pick(r, words) })
 }
 
-// Words returns count random lorem ipsum words separated by spaces.
+// Words returns count random lorem ipsum words separated by spaces. It panics
+// if count is negative.
 func (f *Faker) Words(count int) string {
+	if count < 0 {
+		panic("factory: Words requires a non-negative count")
+	}
+
 	return draw(f, func(r *rand.Rand) string { return wordsOf(r, count) })
 }
 
@@ -204,8 +228,13 @@ func paragraph(r *rand.Rand) string {
 	return strings.Join(sentences, " ")
 }
 
-// Paragraphs returns count lorem ipsum paragraphs separated by blank lines.
+// Paragraphs returns count lorem ipsum paragraphs separated by blank lines. It
+// panics if count is negative.
 func (f *Faker) Paragraphs(count int) string {
+	if count < 0 {
+		panic("factory: Paragraphs requires a non-negative count")
+	}
+
 	return draw(f, func(r *rand.Rand) string {
 		paragraphs := make([]string, count)
 		for i := range paragraphs {
@@ -216,25 +245,80 @@ func (f *Faker) Paragraphs(count int) string {
 	})
 }
 
-// Number returns a random integer in the inclusive range [low, high].
+// Number returns a random integer in the inclusive range [low, high]. It panics
+// if low is greater than high.
 func (f *Faker) Number(low, high int) int {
-	return draw(f, func(r *rand.Rand) int { return low + r.IntN(high-low+1) })
+	if low > high {
+		panic("factory: Number requires low to be less than or equal to high")
+	}
+	span := uint64(high) - uint64(low)
+	if span == math.MaxUint64 {
+		return draw(f, func(r *rand.Rand) int { return int(r.Uint64()) })
+	}
+
+	return draw(f, func(r *rand.Rand) int { return int(uint64(low) + r.Uint64N(span+1)) })
 }
 
 // Decimal returns a random [numeric.Decimal] in the inclusive range [low, high]
 // with scale digits after the decimal point, such as a price from
-// Decimal(1, 999, 2).
+// Decimal(1, 999, 2). It panics if scale is outside 0..18, low is greater than
+// high, or either bound overflows int64 when scaled.
 func (f *Faker) Decimal(low, high int64, scale int) numeric.Decimal {
-	factor := int64(math.Pow10(scale))
+	if scale < 0 || scale > 18 {
+		panic("factory: Decimal supports 0 to 18 decimal places")
+	}
+	if low > high {
+		panic("factory: Decimal requires low to be less than or equal to high")
+	}
+	factor := int64(1)
+	for range scale {
+		factor *= 10
+	}
+	lowScaled, ok := mulInt64(low, factor)
+	if !ok {
+		panic("factory: Decimal range overflows when scaled")
+	}
+	highScaled, ok := mulInt64(high, factor)
+	if !ok {
+		panic("factory: Decimal range overflows when scaled")
+	}
+	span := uint64(highScaled) - uint64(lowScaled)
 
 	return draw(f, func(r *rand.Rand) numeric.Decimal {
-		return numeric.New(low*factor+r.Int64N((high-low)*factor+1), int32(scale))
+		if span == math.MaxUint64 {
+			return numeric.New(int64(r.Uint64()), int32(scale))
+		}
+
+		return numeric.New(int64(uint64(lowScaled)+r.Uint64N(span+1)), int32(scale))
 	})
 }
 
+func mulInt64(a, b int64) (int64, bool) {
+	if a == 0 || b == 0 {
+		return 0, true
+	}
+	product := a * b
+	if product/b != a {
+		return 0, false
+	}
+
+	return product, true
+}
+
 // Float returns a random float64 in the half-open range [low, high), such as a
-// rating from Float(0, 5).
+// rating from Float(0, 5). When low equals high, Float returns low. It panics
+// if either bound is non-finite or low is greater than high.
 func (f *Faker) Float(low, high float64) float64 {
+	if math.IsNaN(low) || math.IsInf(low, 0) || math.IsNaN(high) || math.IsInf(high, 0) {
+		panic("factory: Float bounds must be finite numbers")
+	}
+	if low > high {
+		panic("factory: Float requires low to be less than or equal to high")
+	}
+	if low == high {
+		return low
+	}
+
 	return draw(f, func(r *rand.Rand) float64 { return low + r.Float64()*(high-low) })
 }
 
@@ -246,31 +330,85 @@ func (f *Faker) Boolean(percent int) bool {
 
 // Pick returns a random element from items. It panics if items is empty.
 func (f *Faker) Pick[T any](items ...T) T {
+	if len(items) == 0 {
+		panic("factory: Pick needs at least one item")
+	}
+
 	return draw(f, func(r *rand.Rand) T { return pick(r, items) })
 }
 
 // Past returns a random time within duration d before [Faker.Now], truncated to
-// whole seconds.
+// whole seconds. It panics if d is negative.
 func (f *Faker) Past(d time.Duration) time.Time {
+	if d < 0 {
+		panic("factory: Past requires a non-negative duration")
+	}
 	now := f.Now()
+	if d == 0 {
+		return now.Truncate(time.Second)
+	}
 
 	return draw(f, func(r *rand.Rand) time.Time { return now.Add(-randomSpan(r, d)) })
 }
 
 // Future returns a random time within duration d after [Faker.Now], truncated
-// to whole seconds.
+// to whole seconds. It panics if d is negative.
 func (f *Faker) Future(d time.Duration) time.Time {
+	if d < 0 {
+		panic("factory: Future requires a non-negative duration")
+	}
 	now := f.Now()
+	if d == 0 {
+		return now.Truncate(time.Second)
+	}
 
 	return draw(f, func(r *rand.Rand) time.Time { return now.Add(randomSpan(r, d)) })
 }
 
 // Between returns a random time in the inclusive range [start, end], truncated
-// to whole seconds in start's location.
+// to whole seconds in start's location. It panics if start is after end.
 func (f *Faker) Between(start, end time.Time) time.Time {
+	if start.After(end) {
+		panic("factory: Between requires start to be on or before end")
+	}
+	span := uint64(end.Unix() - start.Unix())
+
 	return draw(f, func(r *rand.Rand) time.Time {
-		return time.Unix(start.Unix()+r.Int64N(end.Unix()-start.Unix()+1), 0).In(start.Location())
+		return time.Unix(start.Unix()+int64(r.Uint64N(span+1)), 0).In(start.Location())
 	})
+}
+
+// PastDate returns a calendar [date.Date] within duration d before today (from
+// [Faker.Now]). It panics if d is negative.
+func (f *Faker) PastDate(d time.Duration) date.Date {
+	if d < 0 {
+		panic("factory: PastDate requires a non-negative duration")
+	}
+	now := f.Now()
+
+	return f.DateBetween(date.Of(now.Add(-d)), date.Of(now))
+}
+
+// FutureDate returns a calendar [date.Date] within duration d after today (from
+// [Faker.Now]). It panics if d is negative.
+func (f *Faker) FutureDate(d time.Duration) date.Date {
+	if d < 0 {
+		panic("factory: FutureDate requires a non-negative duration")
+	}
+	now := f.Now()
+
+	return f.DateBetween(date.Of(now), date.Of(now.Add(d)))
+}
+
+// DateBetween returns a calendar [date.Date] in the inclusive range
+// [start, end]. It panics if start is after end.
+func (f *Faker) DateBetween(start, end date.Date) date.Date {
+	if start.After(end) {
+		panic("factory: DateBetween requires start to be on or before end")
+	}
+	days := start.DaysUntil(end)
+
+	return draw(f, func(r *rand.Rand) date.Date { return start.AddDays(r.IntN(days + 1)) })
 }
 
 // Now returns the current time from the faker's clock. Use it for timestamps in
@@ -402,8 +540,13 @@ const crockford = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 const alphanumerics = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 
-// Alphanumeric returns a random string of length ASCII letters and digits.
+// Alphanumeric returns a random string of length ASCII letters and digits. It
+// panics if length is negative.
 func (f *Faker) Alphanumeric(length int) string {
+	if length < 0 {
+		panic("factory: Alphanumeric requires a non-negative length")
+	}
+
 	return draw(f, func(r *rand.Rand) string {
 		b := make([]byte, length)
 		for i := range b {
@@ -515,8 +658,12 @@ func (u Unique) URL() string {
 
 // Alphanumeric returns a random string of length ASCII letters and digits not
 // previously returned by Unique.Alphanumeric. Because appending a counter would
-// change the length, Alphanumeric panics after 1,000 consecutive collisions.
+// change the length, Alphanumeric panics after 1,000 consecutive collisions. It
+// also panics if length is negative.
 func (u Unique) Alphanumeric(length int) string {
+	if length < 0 {
+		panic("factory: Unique().Alphanumeric requires a non-negative length")
+	}
 	for range 1000 {
 		if text := u.f.Alphanumeric(length); u.claim("alphanumeric", text) {
 			return text
@@ -527,18 +674,24 @@ func (u Unique) Alphanumeric(length int) string {
 }
 
 // Number returns an integer in the inclusive range [low, high] not previously
-// returned by Unique.Number. Number panics once every integer in the range has
-// been returned.
+// returned by Unique.Number. Number panics if low is greater than high or once
+// every integer in the range has been returned.
 func (u Unique) Number(low, high int) int {
+	if low > high {
+		panic("factory: Unique().Number requires low to be less than or equal to high")
+	}
 	for range draws {
 		n := u.f.Number(low, high)
 		if u.claim("number", strconv.Itoa(n)) {
 			return n
 		}
 	}
-	for n := low; n <= high; n++ {
+	for n := low; ; n++ {
 		if u.claim("number", strconv.Itoa(n)) {
 			return n
+		}
+		if n == high {
+			break
 		}
 	}
 

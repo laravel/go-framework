@@ -2,6 +2,7 @@ package factory_test
 
 import (
 	"fmt"
+	"math"
 	"net/netip"
 	"slices"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
+	"go.laravel.com/date"
 	"go.laravel.com/factory"
 	"go.laravel.com/hash"
 	"go.laravel.com/numeric"
@@ -34,8 +36,14 @@ func TestFakeValuesHaveTheirShape(t *testing.T) {
 	fake := &factory.Faker{Seed: 7}
 
 	for range 200 {
-		if email := fake.Email(); !strings.HasSuffix(email, "@example.com") && !strings.HasSuffix(email, "@example.org") && !strings.HasSuffix(email, "@example.net") {
+		email := fake.Email()
+		local, domain, ok := strings.Cut(email, "@")
+		if !ok || (domain != "example.com" && domain != "example.org" && domain != "example.net") {
 			t.Fatalf("Email returned %q, want an address at a reserved domain", email)
+		}
+		first, last, ok := strings.Cut(local, ".")
+		if !ok || first == "" || last == "" || strings.IndexFunc(first+last, func(r rune) bool { return (r < 'a' || r > 'z') && (r < '0' || r > '9') }) >= 0 {
+			t.Fatalf("Email returned %q, want lowercase ASCII first.last local-part", email)
 		}
 		if n := fake.Number(3, 5); n < 3 || n > 5 {
 			t.Fatalf("Number(3, 5) returned %d", n)
@@ -262,5 +270,85 @@ func TestAfterMakingRunsAfterTheStates(t *testing.T) {
 
 	if got := counted.Make(factory.WithFaker(t.Context(), fake), func(d *draft) { d.Votes = 7 }); got.Title != "7 votes" {
 		t.Errorf("Make returned %+v, want the callback to see the state's votes", got)
+	}
+}
+
+func TestDateHelpersStayWithinBoundsAndFollowClock(t *testing.T) {
+	now := time.Date(2026, time.June, 15, 14, 30, 0, 0, time.UTC)
+	today := date.Of(now)
+	fake := &factory.Faker{Seed: 12, Clock: func() time.Time { return now }}
+
+	start := date.Date{Year: 2026, Month: time.January, Day: 1}
+	end := date.Date{Year: 2026, Month: time.January, Day: 31}
+	for range 200 {
+		between := fake.DateBetween(start, end)
+		if between.Before(start) || between.After(end) {
+			t.Fatalf("DateBetween returned %s, want between %s and %s", between, start, end)
+		}
+
+		past := fake.PastDate(30 * 24 * time.Hour)
+		if past.Before(today.AddDays(-30)) || past.After(today) {
+			t.Fatalf("PastDate returned %s, want within 30 days before %s", past, today)
+		}
+
+		future := fake.FutureDate(14 * 24 * time.Hour)
+		if future.Before(today) || future.After(today.AddDays(14)) {
+			t.Fatalf("FutureDate returned %s, want within 14 days after %s", future, today)
+		}
+	}
+
+	if got := fake.PastDate(0); got != today {
+		t.Errorf("PastDate(0) = %s, want %s", got, today)
+	}
+	if got := fake.FutureDate(0); got != today {
+		t.Errorf("FutureDate(0) = %s, want %s", got, today)
+	}
+	if got := fake.DateBetween(today, today); got != today {
+		t.Errorf("DateBetween(today, today) = %s, want %s", got, today)
+	}
+}
+
+func TestInvalidRangesPanicWithClearMessages(t *testing.T) {
+	fake := &factory.Faker{Seed: 1}
+	now := time.Date(2026, time.June, 15, 0, 0, 0, 0, time.UTC)
+
+	cases := []struct {
+		name string
+		call func()
+		want string
+	}{
+		{"Number inverted", func() { fake.Number(10, 5) }, "factory: Number requires low to be less than or equal to high"},
+		{"Decimal scale negative", func() { fake.Decimal(1, 10, -1) }, "factory: Decimal supports 0 to 18 decimal places"},
+		{"Decimal scale too large", func() { fake.Decimal(1, 10, 19) }, "factory: Decimal supports 0 to 18 decimal places"},
+		{"Decimal inverted", func() { fake.Decimal(10, 5, 2) }, "factory: Decimal requires low to be less than or equal to high"},
+		{"Decimal overflow", func() { fake.Decimal(0, math.MaxInt64, 2) }, "factory: Decimal range overflows when scaled"},
+		{"Float inverted", func() { fake.Float(5, 1) }, "factory: Float requires low to be less than or equal to high"},
+		{"Float NaN", func() { fake.Float(math.NaN(), 1) }, "factory: Float bounds must be finite numbers"},
+		{"Float Inf", func() { fake.Float(0, math.Inf(1)) }, "factory: Float bounds must be finite numbers"},
+		{"Pick empty", func() { fake.Pick[string]() }, "factory: Pick needs at least one item"},
+		{"Between inverted", func() { fake.Between(now, now.Add(-time.Hour)) }, "factory: Between requires start to be on or before end"},
+		{"Past negative", func() { fake.Past(-time.Second) }, "factory: Past requires a non-negative duration"},
+		{"Future negative", func() { fake.Future(-time.Second) }, "factory: Future requires a non-negative duration"},
+		{"PastDate negative", func() { fake.PastDate(-time.Hour) }, "factory: PastDate requires a non-negative duration"},
+		{"FutureDate negative", func() { fake.FutureDate(-time.Hour) }, "factory: FutureDate requires a non-negative duration"},
+		{"DateBetween inverted", func() {
+			fake.DateBetween(date.Date{Year: 2026, Month: time.February, Day: 1}, date.Date{Year: 2026, Month: time.January, Day: 1})
+		}, "factory: DateBetween requires start to be on or before end"},
+		{"Words negative", func() { fake.Words(-1) }, "factory: Words requires a non-negative count"},
+		{"Paragraphs negative", func() { fake.Paragraphs(-1) }, "factory: Paragraphs requires a non-negative count"},
+		{"Alphanumeric negative", func() { fake.Alphanumeric(-1) }, "factory: Alphanumeric requires a non-negative length"},
+		{"Unique Number inverted", func() { fake.Unique().Number(10, 5) }, "factory: Unique().Number requires low to be less than or equal to high"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			defer func() {
+				got := recover()
+				if got != tc.want {
+					t.Errorf("panic = %v, want %q", got, tc.want)
+				}
+			}()
+			tc.call()
+		})
 	}
 }

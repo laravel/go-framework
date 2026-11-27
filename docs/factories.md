@@ -393,6 +393,7 @@ Factory definitions, states, and sequences receive a `*factory.Faker`, which gen
 | `Boolean(25)` | `true` 25% of the time |
 | `Pick("draft", "review", "live")` | One of the values |
 | `Past(30 * 24 * time.Hour)`, `Future(7 * 24 * time.Hour)`, `Between(start, end)` | A `time.Time` before or after the application's time, or between two times |
+| `PastDate(30 * 24 * time.Hour)`, `FutureDate(365 * 24 * time.Hour)`, `DateBetween(start, end)` | A `date.Date` before or after today, or between two calendar dates |
 | `Company()`, `StreetAddress()`, `City()`, `State()`, `PostalCode()`, `Country()`, `CountryCode()`, `PhoneNumber()` | Address book data |
 | `URL()`, `IPv4()`, `IPv6()` | Web and network addresses reserved for examples and documentation |
 | `UUID()`, `ULID()`, `Alphanumeric(10)` | Identifiers |
