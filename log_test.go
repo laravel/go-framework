@@ -486,6 +486,63 @@ func TestCloudWriterFlushesBeforeCloseAndExitsCleanly(t *testing.T) {
 	}
 }
 
+func TestClosingAppClosesLaravelCloudLogSocket(t *testing.T) {
+	dir, err := os.MkdirTemp("", "cloud-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	socketPath := filepath.Join(dir, "cloud.sock")
+
+	listener, err := net.Listen("unix", socketPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+
+	received := make(chan struct{})
+	peerClosed := make(chan struct{})
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		reader := bufio.NewReader(conn)
+		if _, err := reader.ReadString('\n'); err == nil {
+			close(received)
+		}
+		_, _ = io.Copy(io.Discard, reader)
+		close(peerClosed)
+	}()
+
+	t.Chdir(t.TempDir())
+	cfg := config.Default()
+	cfg.Log.Channels = []config.LogChannel{{Name: "laravel-cloud-socket"}}
+	cfg.Cloud.Socket = "unix://" + socketPath
+	app, err := New(Options{Config: cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	app.kernel.Logger.Info("hello cloud")
+	select {
+	case <-received:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for log line on Cloud socket")
+	}
+
+	if err := app.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case <-peerClosed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Cloud log socket connection stayed open after App.Close")
+	}
+}
+
 func TestInvalidCloudRequestIDHeaderIsIgnored(t *testing.T) {
 	var logs bytes.Buffer
 	app, err := New(Options{

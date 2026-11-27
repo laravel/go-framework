@@ -31,23 +31,34 @@ type Socket struct {
 
 	mu       sync.Mutex
 	conn     net.Conn
+	closed   bool
 	dropping bool
 }
 
-// sockets holds the process's Socket for each address.
-var sockets sync.Map
-
-// SocketAt returns the process's socket at address, so the process holds one
-// connection and reports an unreachable socket on standard error once.
-func SocketAt(address string) *Socket {
-	socket, _ := sockets.LoadOrStore(address, &Socket{address: address})
-
-	return socket.(*Socket)
+// NewSocket returns a Socket writing to address. The caller owns the socket
+// and should close it with [Socket.Close] when done.
+func NewSocket(address string) *Socket {
+	return &Socket{address: address}
 }
 
 // Address returns the socket address s writes to.
 func (s *Socket) Address() string {
 	return s.address
+}
+
+// Close closes the underlying connection, if one is open, and prevents future
+// writes from opening another.
+func (s *Socket) Close() error {
+	s.mu.Lock()
+	s.closed = true
+	conn := s.conn
+	s.conn = nil
+	s.mu.Unlock()
+	if conn == nil {
+		return nil
+	}
+
+	return conn.Close()
 }
 
 // Send writes line, which ends with a newline. The error says why the line
@@ -56,6 +67,9 @@ func (s *Socket) Send(line []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if s.closed {
+		return net.ErrClosed
+	}
 	err := s.write(line)
 	switch {
 	case err == nil:

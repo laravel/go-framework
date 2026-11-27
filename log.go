@@ -277,7 +277,7 @@ type cloudWriter struct {
 
 func newCloudWriter(address string) *cloudWriter {
 	w := &cloudWriter{
-		socket:  cloud.SocketAt(address),
+		socket:  cloud.NewSocket(address),
 		pending: make(chan []byte, maxPendingCloudLines),
 		done:    make(chan struct{}),
 	}
@@ -318,8 +318,8 @@ func (w *cloudWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// Close stops accepting new lines and waits up to cloudFlushTimeout for the
-// buffered lines to be sent or dropped by the socket.
+// Close stops accepting new lines, waits up to cloudFlushTimeout for buffered
+// lines to be sent or dropped, and closes the socket connection.
 func (w *cloudWriter) Close() error {
 	w.mu.Lock()
 	if !w.closed {
@@ -335,7 +335,7 @@ func (w *cloudWriter) Close() error {
 	case <-timer.C:
 	}
 
-	return nil
+	return w.socket.Close()
 }
 
 // dailyFiles writes to a file for each day in dir, such as
