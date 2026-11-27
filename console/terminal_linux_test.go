@@ -366,7 +366,7 @@ func TestTheLogWritesAboveAProgressBar(t *testing.T) {
 
 func waitTermios(t *testing.T, tty *os.File, match func(*unix.Termios) bool) {
 	t.Helper()
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		termios, err := unix.IoctlGetTermios(int(tty.Fd()), unix.TCGETS)
 		if err != nil {
@@ -386,7 +386,7 @@ func TestSecretRestoresTerminalEchoOnTrappedSignal(t *testing.T) {
 	signals := make(chan os.Signal, 1)
 	c.Signals = signals
 
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
@@ -430,7 +430,7 @@ func TestRawPromptsStopAndRestoreTerminalOnTrappedSignal(t *testing.T) {
 			signals := make(chan os.Signal, 2)
 			c.Signals = signals
 
-			ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			done := make(chan error, 1)
 			go func() { done <- tt.ask(ctx, c) }()

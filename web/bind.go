@@ -3,6 +3,7 @@ package web
 import (
 	"cmp"
 	"encoding"
+	"maps"
 	"net/netip"
 	"reflect"
 	"slices"
@@ -258,7 +259,7 @@ func (b *binder) decodeStruct(target reflect.Value, fields map[string]any, path 
 // files, such as photos.0.file, has an item to bind each file into.
 func shaped(data map[string]any, files map[string][]*Upload) map[string]any {
 	cloned := false
-	for key := range files {
+	for _, key := range slices.Sorted(maps.Keys(files)) {
 		steps := strings.Split(key, ".")
 		if len(steps) == 1 {
 			continue
@@ -266,20 +267,42 @@ func shaped(data map[string]any, files map[string][]*Upload) map[string]any {
 		if !cloned {
 			data, cloned = dot.Clone(data), true
 		}
-		level := data
-		for _, step := range steps[:len(steps)-1] {
-			if _, ok := level[step]; !ok {
-				level[step] = map[string]any{}
-			}
-			next, ok := level[step].(map[string]any)
-			if !ok {
-				break
-			}
-			level = next
-		}
+		data = ensureObject(data, steps[:len(steps)-1]).(map[string]any)
 	}
 
 	return data
+}
+
+func ensureObject(node any, steps []string) any {
+	if len(steps) == 0 {
+		if node == nil {
+			return map[string]any{}
+		}
+
+		return node
+	}
+
+	key, rest := steps[0], steps[1:]
+	switch current := node.(type) {
+	case nil:
+		return map[string]any{key: ensureObject(nil, rest)}
+	case map[string]any:
+		current[key] = ensureObject(current[key], rest)
+		return current
+	case []any:
+		if index, err := strconv.Atoi(key); err == nil && index >= 0 && index < len(current) && strconv.Itoa(index) == key {
+			current[index] = ensureObject(current[index], rest)
+			return current
+		}
+		fields := make(map[string]any, len(current)+1)
+		for i, item := range current {
+			fields[strconv.Itoa(i)] = item
+		}
+		fields[key] = ensureObject(nil, rest)
+		return fields
+	default:
+		return node
+	}
 }
 
 func fieldsOrNil(fields map[string]any) any {

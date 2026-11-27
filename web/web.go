@@ -144,7 +144,7 @@ func (h Handler) Within(timeout time.Duration, cause error) Handler {
 				return Fail(&Error{Status: http.StatusServiceUnavailable, Err: cause})
 			}
 		}
-		*r.state = detached
+		r.state.pipeline = detached.pipeline
 
 		return res
 	}

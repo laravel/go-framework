@@ -50,6 +50,29 @@ func (r *Request) buffer() ([]byte, error) {
 	return raw, nil
 }
 
+// PeekBody returns up to the first n bytes of r.Body without consuming them
+// from subsequent reads. Peeked bytes are buffered and counted against the
+// request's active [Limits] when the body is later read rather than when
+// peeked, allowing global middleware (such as [go.laravel.com/middleware.SpoofMethods])
+// to inspect the start of a body before routing applies route-specific limits.
+//
+// If r.Body is nil, [http.NoBody], or n is not positive, PeekBody leaves
+// r.Body untouched and returns nil, nil.
+func (r *Request) PeekBody(n int) ([]byte, error) {
+	if r.Body == nil || r.Body == http.NoBody || n <= 0 {
+		return nil, nil
+	}
+
+	lb, ok := r.Body.(*limitedBody)
+	if !ok {
+		mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		lb = &limitedBody{body: r.Body, limits: r.state.limits, form: mediaType == "multipart/form-data"}
+		r.Body = lb
+	}
+
+	return lb.peek(n)
+}
+
 // JSON unmarshals the request body as JSON into dst (such as a struct or
 // slice) while leaving r.Body buffered and readable again. It returns a 400
 // [*Error] if the body is empty, unreadable, or malformed JSON.
@@ -199,11 +222,15 @@ func (r *Request) readMultipart(boundary string) (map[string]any, error) {
 		if uploads++; limits.Files >= 0 && uploads > limits.Files {
 			return nil, postTooLarge(fmt.Sprintf("the form uploads more than %s (Limits.Files)", count(limits.Files, "file")))
 		}
+		path := segments(part.FormName())
+		if len(path) == 0 {
+			continue
+		}
 		file, err := r.saveUpload(part)
 		if err != nil {
 			return nil, err
 		}
-		key := strings.Join(segments(part.FormName()), ".")
+		key := strings.Join(path, ".")
 		key = strings.TrimSuffix(key, ".")
 		files[key] = append(files[key], file)
 	}
@@ -293,11 +320,13 @@ func count(n int, noun string) string {
 // reads the limit late, so middleware on the matched route can still raise
 // or lower it.
 type limitedBody struct {
-	body   io.ReadCloser
-	limits *Limits
-	read   int64
-	form   bool
-	err    error
+	body    io.ReadCloser
+	limits  *Limits
+	read    int64
+	form    bool
+	err     error
+	peeked  []byte
+	peekErr error
 }
 
 func (b *limitedBody) limit() int64 {
@@ -308,12 +337,51 @@ func (b *limitedBody) limit() int64 {
 	return b.limits.Body
 }
 
+func (b *limitedBody) peek(n int) ([]byte, error) {
+	if b.err != nil {
+		if errors.Is(b.err, io.EOF) {
+			return nil, nil
+		}
+
+		return nil, b.err
+	}
+
+	if want := n - len(b.peeked); want > 0 && b.peekErr == nil {
+		more, err := io.ReadAll(io.LimitReader(b.body, int64(want)))
+		b.peeked = append(b.peeked, more...)
+		b.peekErr = err
+	}
+
+	out := bytes.Clone(b.peeked[:min(len(b.peeked), n)])
+	if b.peekErr != nil && !errors.Is(b.peekErr, io.EOF) {
+		return out, b.peekErr
+	}
+
+	return out, nil
+}
+
 func (b *limitedBody) Read(p []byte) (int, error) {
 	if b.err != nil {
 		return 0, b.err
 	}
 
-	n, err := b.body.Read(p)
+	var n int
+	var err error
+	if len(b.peeked) > 0 {
+		n = copy(p, b.peeked)
+		b.peeked = b.peeked[n:]
+		if len(b.peeked) == 0 {
+			b.peeked = nil
+			err = b.peekErr
+			b.peekErr = nil
+		}
+	} else if b.peekErr != nil {
+		err = b.peekErr
+		b.peekErr = nil
+	} else {
+		n, err = b.body.Read(p)
+	}
+
 	b.read += int64(n)
 	if limit := b.limit(); limit >= 0 && b.read > limit {
 		// The bytes past the limit are withheld, so a parser that buffers
@@ -322,6 +390,10 @@ func (b *limitedBody) Read(p []byte) (int, error) {
 		b.err = postTooLarge(fmt.Sprintf("the request body is larger than its %s limit (Limits.Body or Limits.Uploads)", size(limit)))
 
 		return n, b.err
+	}
+
+	if err != nil {
+		b.err = err
 	}
 
 	return n, err

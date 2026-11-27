@@ -2,6 +2,7 @@ package web_test
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -371,6 +372,58 @@ func TestFilesWithIndexedKeysBindInIndexOrder(t *testing.T) {
 		webtest.File{Field: "attachments[1]", Name: "b.txt", Content: []byte("b")},
 		webtest.File{Field: "attachments[2]", Name: "c.txt", Content: []byte("c")},
 	).AssertStatus(http.StatusUnprocessableEntity).AssertJSONPath("message", "The attachments field must not have more than 2 items.")
+}
+
+func TestBindKeepsFileOnlyItemsInMixedSlices(t *testing.T) {
+	type attachment struct {
+		File *web.Upload `json:"file"`
+	}
+	type payload struct {
+		Replies []struct {
+			Body        string        `json:"body"`
+			Files       []*web.Upload `json:"files"`
+			Attachments []attachment  `json:"attachments"`
+		} `json:"replies"`
+	}
+
+	c := client(t, func(r *web.Request) *web.Response {
+		var form payload
+		if err := r.Bind(&form); err != nil {
+			return web.Fail(err)
+		}
+		var parts []string
+		for i, reply := range form.Replies {
+			var names []string
+			for _, f := range reply.Files {
+				names = append(names, f.Name)
+			}
+			for _, a := range reply.Attachments {
+				if a.File != nil {
+					names = append(names, "att:"+a.File.Name)
+				}
+			}
+			parts = append(parts, fmt.Sprintf("%d:%s[%s]", i, reply.Body, strings.Join(names, ",")))
+		}
+
+		return web.Text(strings.Join(parts, " "))
+	}).WithHeader("Accept", "application/json")
+
+	// Text on index 0 makes nest turn replies into []any; index 1 has only files.
+	c.Upload("/", url.Values{"replies[0][body]": {"text"}},
+		webtest.File{Field: "replies[1][files][0]", Name: "d.txt", Content: []byte("d")},
+		webtest.File{Field: "replies[1][files][1]", Name: "e.txt", Content: []byte("e")},
+	).AssertOK().AssertSee("0:text[] 1:[d.txt,e.txt]")
+
+	// Sparse index beyond the text slice length and nested file-only slice inside index 0.
+	c.Upload("/", url.Values{"replies[0][body]": {"first"}},
+		webtest.File{Field: "replies[0][attachments][0][file]", Name: "a.txt", Content: []byte("a")},
+		webtest.File{Field: "replies[2][files][0]", Name: "sparse.txt", Content: []byte("s")},
+	).AssertOK().AssertSee("0:first[att:a.txt] 1:[sparse.txt]")
+
+	// A scalar value at replies still fails as a list mismatch.
+	c.Upload("/", url.Values{"replies": {"not-a-list"}},
+		webtest.File{Field: "replies[1][files][0]", Name: "d.txt", Content: []byte("d")},
+	).AssertStatus(http.StatusUnprocessableEntity).AssertJSONPath("errors.replies.0", "The replies field must be a list.")
 }
 
 func TestValidateUsesFormFieldAsErrorBag(t *testing.T) {

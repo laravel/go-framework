@@ -80,8 +80,12 @@ func (r *Request) data() map[string]any {
 func nest(values url.Values) map[string]any {
 	data := map[string]any{}
 	for _, key := range slices.Sorted(maps.Keys(values)) {
+		path := segments(key)
+		if len(path) == 0 {
+			continue
+		}
 		for _, value := range values[key] {
-			data = assign(data, segments(key), value).(map[string]any)
+			data = assign(data, path, value).(map[string]any)
 		}
 	}
 	for key, value := range data {
@@ -119,8 +123,15 @@ func indexed(value any) any {
 	return value
 }
 
+// maxInputNesting is the deepest bracket nesting a form or query key may have,
+// matching PHP's max_input_nesting_level. Without a cap, a single 2 MiB body
+// nests over a million levels deep, growing goroutine stacks by hundreds of
+// megabytes and triggering quadratic allocation in input transforms.
+const maxInputNesting = 64
+
 // segments splits a form field's name into its path: user[name] is user and
-// name, and tags[] is tags and "".
+// name, and tags[] is tags and "". Keys nested deeper than maxInputNesting
+// return nil so callers drop them.
 func segments(name string) []string {
 	open := strings.IndexByte(name, '[')
 	if open <= 0 || !strings.HasSuffix(name, "]") {
@@ -129,6 +140,9 @@ func segments(name string) []string {
 
 	path := []string{name[:open]}
 	for part := range strings.SplitSeq(name[open+1:len(name)-1], "][") {
+		if len(path) > maxInputNesting {
+			return nil
+		}
 		path = append(path, part)
 	}
 

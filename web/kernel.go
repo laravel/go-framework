@@ -651,13 +651,13 @@ func (k *Kernel) request(hr *http.Request) *Request {
 	}
 
 	st := &state{
-		kernel:  k,
-		id:      id,
-		ip:      ip,
-		secure:  secure,
-		cookies: cookies,
-		cancel:  cancel,
-		cleanup: &cleanup{},
+		kernel:   k,
+		id:       id,
+		ip:       ip,
+		secure:   secure,
+		cancel:   cancel,
+		cleanup:  &cleanup{},
+		pipeline: pipeline{cookies: cookies},
 
 		limits: &Limits{
 			Body:    2 << 20,

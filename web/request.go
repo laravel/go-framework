@@ -39,23 +39,32 @@ type Request struct {
 // Request share it, so a change in middleware reaches the handler.
 //
 // A handler under a deadline runs on a copy of the state, so one that
-// outlives it can't change the request that answers. The copy shares the
-// limits, which the body reads, and the cleanup, which still runs.
+// outlives it can't change the request that answers. Only the mutable
+// pipeline fields are committed back when the handler finishes in time;
+// fixed metadata and synchronized handles stay untouched so concurrent
+// error reporting never races with Within.
 type state struct {
 	kernel       *Kernel
 	id           string
 	ip           string
 	secure       bool
-	route        Route
 	limits       *Limits
-	input        input
-	cookies      []*http.Cookie
 	plainCookies []string
-	session      *session.Session
-	view         *renderedView
 	captured     *Captured
 	cancel       context.CancelFunc
 	cleanup      *cleanup
+
+	pipeline
+}
+
+// pipeline holds the per-request state that handlers and middleware may
+// mutate while serving a request.
+type pipeline struct {
+	route   Route
+	input   input
+	cookies []*http.Cookie
+	session *session.Session
+	view    *renderedView
 
 	// bag is the error bag that the request's last ValidateIn chose.
 	bag string

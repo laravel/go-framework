@@ -28,8 +28,10 @@ import (
 // Because background work is not persisted or retried on process crash, use a
 // queued job for work that must not be lost.
 func (r *Request) Background(work func(ctx context.Context) error) {
+	snapshot := *r.state
+	req := &Request{Request: r.Request.WithContext(r.Context()), state: &snapshot}
 	r.state.kernel.background(r.Context(), work, func(ctx context.Context, err error) {
-		r.WithContext(ctx).Report(err)
+		req.WithContext(ctx).Report(err)
 	})
 }
 

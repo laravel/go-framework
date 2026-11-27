@@ -20,6 +20,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -196,6 +198,26 @@ func TestFailingWithANilErrorIsAReportedServerError(t *testing.T) {
 
 	if reported == nil || !strings.Contains(reported.Error(), "Fail") {
 		t.Errorf("reported %v, want an error that names Fail", reported)
+	}
+}
+
+func TestReportingNilDoesNothing(t *testing.T) {
+	k, logs := kernel(func(r *web.Request) *web.Response {
+		r.Report(nil)
+
+		return web.Text("ok")
+	})
+
+	var reported []error
+	k.Errors.Report = func(_ context.Context, err error) { reported = append(reported, err) }
+
+	webtest.New(t, k).Get("/").AssertOK().AssertNothingReported()
+
+	if len(reported) != 0 {
+		t.Errorf("reported %v, want none", reported)
+	}
+	if strings.Contains(logs.String(), "level=ERROR") {
+		t.Errorf("logged an error for nil:\n%s", logs)
 	}
 }
 
@@ -454,6 +476,60 @@ func TestWithinEnforcesTimeoutAfterClientDisconnects(t *testing.T) {
 	case <-done:
 	case <-time.After(200 * time.Millisecond):
 		t.Fatal("ServeHTTP did not return after the route timeout once the client disconnected")
+	}
+}
+
+func TestBackgroundErrorWhileWithinFinishesDoesNotRace(t *testing.T) {
+	var wg sync.WaitGroup
+	var reported atomic.Int64
+
+	inner := web.Handler(func(r *web.Request) *web.Response {
+		r.SetSession(session.New("", nil))
+		r.Background(func(ctx context.Context) error {
+			panic("background panic")
+		})
+
+		return web.Text("ok")
+	}).Within(time.Second, errors.New("too slow"))
+
+	outer := web.MiddlewareFunc(func(r *web.Request, next web.Next) *web.Response {
+		r.Background(func(ctx context.Context) error {
+			return errors.New("background failure")
+		})
+
+		return next(r)
+	})
+
+	k := &web.Kernel{
+		Handler: inner.Through(outer),
+		Logger:  slog.New(slog.DiscardHandler),
+		Background: func(ctx context.Context, work func(ctx context.Context)) {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				work(ctx)
+			}()
+		},
+		Errors: web.Errors{
+			Report: func(ctx context.Context, err error) {
+				if r, ok := ctx.(*web.Request); ok {
+					_ = r.ID()
+					_ = r.Route()
+				}
+				reported.Add(1)
+			},
+		},
+	}
+
+	c := webtest.New(t, k)
+	const iterations = 50
+	for range iterations {
+		c.Get("/").AssertOK()
+	}
+	wg.Wait()
+
+	if got := reported.Load(); got != 2*iterations {
+		t.Errorf("reported %d background errors, want %d", got, 2*iterations)
 	}
 }
 
@@ -1169,6 +1245,62 @@ func TestBodyAndFieldLimits(t *testing.T) {
 		AssertJSON(map[string]any{"message": "The POST data is too large."})
 }
 
+func TestDeeplyNestedBracketKeysAreDropped(t *testing.T) {
+	c := client(t, web.Handler(func(r *web.Request) *web.Response {
+		return web.JSON(map[string]any{
+			"ok":         r.Has("ok"),
+			"deep":       r.Has("deep"),
+			"empty_deep": r.Has("empty"),
+			"name":       r.String("name"),
+			"file_ok":    r.HasFile("file_ok" + strings.Repeat(".a", 64)),
+			"file_deep":  r.HasFile("file_deep" + strings.Repeat(".a", 65)),
+		})
+	}).Through(middleware.TrimStrings{}))
+
+	allowedKey := "ok" + strings.Repeat("[a]", 64)
+	deepKey := "deep" + strings.Repeat("[a]", 65)
+	emptyDeepKey := "empty" + strings.Repeat("[]", 65)
+
+	// Form body keeps keys up to 64 bracket levels and drops deeper ones.
+	c.Post("/", url.Values{
+		allowedKey:   {"1"},
+		deepKey:      {"1"},
+		emptyDeepKey: {"1"},
+		"name":       {" Taylor "},
+	}).AssertOK().AssertJSON(map[string]any{
+		"ok":         true,
+		"deep":       false,
+		"empty_deep": false,
+		"name":       "Taylor",
+		"file_ok":    false,
+		"file_deep":  false,
+	})
+
+	// Query string applies the same nesting cap.
+	c.Get("/?" + url.Values{allowedKey: {"1"}, deepKey: {"1"}, "name": {" Taylor "}}.Encode()).
+		AssertOK().AssertJSON(map[string]any{
+		"ok":         true,
+		"deep":       false,
+		"empty_deep": false,
+		"name":       "Taylor",
+		"file_ok":    false,
+		"file_deep":  false,
+	})
+
+	// Multipart text and file fields apply the same nesting cap.
+	c.Upload("/", url.Values{allowedKey: {"1"}, deepKey: {"1"}, "name": {" Taylor "}},
+		webtest.File{Field: "file_ok" + strings.Repeat("[a]", 64), Name: "ok.txt", Content: []byte("ok")},
+		webtest.File{Field: "file_deep" + strings.Repeat("[a]", 65), Name: "deep.txt", Content: []byte("deep")},
+	).AssertOK().AssertJSON(map[string]any{
+		"ok":         true,
+		"deep":       false,
+		"empty_deep": false,
+		"name":       "Taylor",
+		"file_ok":    true,
+		"file_deep":  false,
+	})
+}
+
 func TestUploadsAreSniffedAndRemovedAfterTheResponse(t *testing.T) {
 	png := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89")
 	var kept string
@@ -1601,6 +1733,79 @@ func TestRequestJSONDecodesAndPreservesBody(t *testing.T) {
 	c.PostBody("/", "application/json", []byte(`["a","b"]`)).AssertOK().AssertSee(`2:["a","b"]`)
 	c.PostBody("/", "application/json", []byte(`{bad`)).AssertStatus(http.StatusBadRequest)
 	c.Get("/").AssertStatus(http.StatusBadRequest)
+}
+
+type failingReader struct {
+	data []byte
+	err  error
+}
+
+func (f *failingReader) Read(p []byte) (int, error) {
+	if len(f.data) > 0 {
+		n := copy(p, f.data)
+		f.data = f.data[n:]
+		if len(f.data) == 0 {
+			return n, f.err
+		}
+
+		return n, nil
+	}
+
+	return 0, f.err
+}
+
+func (f *failingReader) Close() error { return nil }
+
+func TestRequestPeekBody(t *testing.T) {
+	t.Run("http.NoBody is left untouched", func(t *testing.T) {
+		r := web.NewRequest(httptest.NewRequest(http.MethodPost, "/", http.NoBody))
+		got, err := r.PeekBody(64)
+		if err != nil || got != nil {
+			t.Fatalf("PeekBody(64) = (%q, %v), want (nil, nil)", got, err)
+		}
+		if r.Body != http.NoBody {
+			t.Errorf("r.Body was replaced on http.NoBody")
+		}
+	})
+
+	t.Run("repeated peeks do not mutate or double count", func(t *testing.T) {
+		r := web.NewRequest(httptest.NewRequest(http.MethodPost, "/", strings.NewReader("abcdefghij")))
+		first, err := r.PeekBody(4)
+		if err != nil || string(first) != "abcd" {
+			t.Fatalf("PeekBody(4) = (%q, %v), want (abcd, nil)", first, err)
+		}
+		first[0] = 'Z'
+
+		second, err := r.PeekBody(8)
+		if err != nil || string(second) != "abcdefgh" {
+			t.Fatalf("PeekBody(8) = (%q, %v), want (abcdefgh, nil)", second, err)
+		}
+		third, err := r.PeekBody(2)
+		if err != nil || string(third) != "ab" {
+			t.Fatalf("PeekBody(2) = (%q, %v), want (ab, nil)", third, err)
+		}
+
+		r.SetLimits(web.Limits{Body: 10})
+		raw, err := io.ReadAll(r.Body)
+		if err != nil || string(raw) != "abcdefghij" {
+			t.Fatalf("ReadAll = (%q, %v), want (abcdefghij, nil)", raw, err)
+		}
+	})
+
+	t.Run("peek error replays when body is read", func(t *testing.T) {
+		boom := errors.New("connection reset")
+		r := web.NewRequest(httptest.NewRequest(http.MethodPost, "/", &failingReader{data: []byte("part"), err: boom}))
+
+		got, err := r.PeekBody(16)
+		if string(got) != "part" || !errors.Is(err, boom) {
+			t.Fatalf("PeekBody(16) = (%q, %v), want (part, %v)", got, err, boom)
+		}
+
+		raw, err := io.ReadAll(r.Body)
+		if string(raw) != "part" || !errors.Is(err, boom) {
+			t.Fatalf("ReadAll = (%q, %v), want (part, %v)", raw, err, boom)
+		}
+	})
 }
 
 func TestWrapMiddlewareDropsUnappliedContentEncodingOnStream(t *testing.T) {
