@@ -65,6 +65,15 @@ func TestWithSessionKeepsUpWhenTheSessionIsRegenerated(t *testing.T) {
 	client.Get("/cart").AssertSee("coupon=WELCOME10")
 }
 
+func TestWithSessionUsesTheTravelledClock(t *testing.T) {
+	client := laraveltest.New(t, orders())
+
+	client.TravelTo(time.Date(2030, time.March, 4, 9, 0, 0, 0, time.UTC))
+	client.WithSession(map[string]any{"coupon": "WELCOME10", "cart.items": 3})
+
+	client.Get("/cart").AssertOK().AssertSee("items=3 coupon=WELCOME10")
+}
+
 type noteForm struct {
 	Body string `json:"body"`
 }

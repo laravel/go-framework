@@ -411,7 +411,7 @@ func numbered(base string, n int) string {
 // stays open until the binary exits, when the server releases the lock. It
 // returns nil when another binary holds the copy.
 func hold(ctx context.Context, copyURL string, drivers []db.Driver) (*db.DB, error) {
-	holder, err := db.Open(db.Config{URL: copyURL, MaxConnections: 1}, drivers...)
+	holder, err := db.Open(db.Config{URL: copyURL, MaxConnections: 1, IdleTimeout: -1}, drivers...)
 	if err != nil {
 		return nil, err
 	}
