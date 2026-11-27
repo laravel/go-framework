@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"go.laravel.com/db"
+	"go.laravel.com/internal/callsite"
 	"go.laravel.com/internal/scope"
 	"go.laravel.com/internal/telemetry"
 	"go.laravel.com/internal/values"
@@ -234,7 +235,7 @@ func (w *Worker) settle(ctx, spanCtx context.Context, job Reserved, p *payload, 
 		return Released, err
 	case ranFailed:
 		if res.retry && !w.outOfRetries(ctx, job, p, options, counted) {
-			w.q.reportFailure(spanCtx, res.err, "attempt", pl.number)
+			w.q.reportFailure(spanCtx, p.Job, res.err, "attempt", pl.number)
 			_, err := job.Release(ctx, options.backoff(job.Attempts()))
 			return Retrying, err
 		}
@@ -294,7 +295,7 @@ func (w *Worker) unreadable(ctx context.Context, job Reserved, err error, starte
 		})
 	}
 	if held {
-		w.q.reportFailure(ctx, err)
+		w.q.reportFailure(ctx, name, err)
 	}
 
 	return Processed{Name: name, Outcome: Failed, Duration: time.Since(started), Err: err}, nil
@@ -306,15 +307,23 @@ func (q *Queue) failForGood(ctx context.Context, p *payload, pl place, options O
 	q.failChainAndBatch(ctx, p, err)
 	q.runFailed(ctx, p, pl, options, err)
 	q.emit(ctx, JobFailed{Job: info(p, pl), Err: err})
-	q.reportFailure(ctx, err, "attempt", pl.number)
+	q.reportFailure(ctx, p.Job, err, "attempt", pl.number)
 }
 
-// reportFailure reports err as the job's failure to the application that
-// ctx carries, which logs it and passes it to its Errors.Report hook, or
-// logs it with attrs when ctx carries none.
-func (q *Queue) reportFailure(ctx context.Context, err error, attrs ...any) {
+// reportFailure reports err as the failure of the job named job to the
+// application that ctx carries, which logs it and passes it to its
+// Errors.Report hook, or logs it with attrs when ctx carries none. Its
+// location is where the job panicked, or else where its Handle is declared.
+func (q *Queue) reportFailure(ctx context.Context, job string, err error, attrs ...any) {
+	var at string
 	if panicked, ok := errors.AsType[*PanicError](err); ok {
+		at = callsite.Location(panicked.Stack)
 		attrs = append(attrs, "stack", string(panicked.Stack))
+	} else if d, ok := q.shared.byName[job]; ok {
+		at = callsite.Method(d.typ, "Handle")
+	}
+	if at != "" {
+		attrs = append(attrs, "location", at)
 	}
 	if app, ok := scope.Find[interface {
 		ReportFailure(ctx context.Context, err error, attrs ...any)

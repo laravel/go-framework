@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"runtime/debug"
 	"slices"
 	"strconv"
 	"sync"
@@ -18,6 +17,7 @@ import (
 
 	"go.opentelemetry.io/otel/trace"
 
+	"go.laravel.com/internal/callsite"
 	"go.laravel.com/internal/querylog"
 	"go.laravel.com/internal/scope"
 	"go.laravel.com/internal/telemetry"
@@ -212,7 +212,7 @@ func (r *run) attempt(ctx context.Context, task *Task) (failed bool) {
 	ctx = values.WithEntry(ctx, slog.String("task", task.name))
 	info := task.info()
 	fail := func(result Result) bool {
-		r.reportFailure(ctx, result.Err)
+		r.reportFailure(ctx, task, result.Err)
 		r.emit(ctx, TaskFailed{Result: result})
 		if r.report != nil {
 			r.report(result)
@@ -269,11 +269,19 @@ func (r *run) attempt(ctx context.Context, task *Task) (failed bool) {
 // reportFailure reports a task's error to the application that ctx carries,
 // which logs it and passes it to its Errors.Report hook. A command or
 // program that exited with a status other than 0 is only logged, as is
-// every error when ctx carries no application.
-func (r *run) reportFailure(ctx context.Context, err error) {
+// every error when ctx carries no application. Its location is where the
+// task panicked, or else where a function task is declared.
+func (r *run) reportFailure(ctx context.Context, task *Task, err error) {
 	var attrs []any
+	var at string
 	if panicked, isPanic := errors.AsType[*PanicError](err); isPanic {
+		at = callsite.Location(panicked.Stack)
 		attrs = append(attrs, "stack", string(panicked.Stack))
+	} else if task.kind == runFunc {
+		at = callsite.Declared(task.run)
+	}
+	if at != "" {
+		attrs = append(attrs, "location", at)
 	}
 	app, ok := scope.Find[interface {
 		ReportFailure(ctx context.Context, err error, attrs ...any)
@@ -543,7 +551,7 @@ func (e *PanicError) Error() string {
 func recovered[T any](ctx context.Context, fn func(ctx context.Context) (T, error)) (value T, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = &PanicError{Value: r, Stack: debug.Stack()}
+			err = &PanicError{Value: r, Stack: callsite.Stack()}
 		}
 	}()
 

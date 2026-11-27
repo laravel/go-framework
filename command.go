@@ -21,6 +21,7 @@ import (
 	"go.laravel.com/config"
 	"go.laravel.com/console"
 	"go.laravel.com/db"
+	"go.laravel.com/internal/callsite"
 	"go.laravel.com/internal/scope"
 	"go.laravel.com/internal/terminal"
 	"go.laravel.com/internal/values"
@@ -213,7 +214,7 @@ func (a *App) call(ctx context.Context, program string, args []string, c *consol
 		err = errInterrupted
 	}
 	a.waitForBackground(ctx, c.Warnf)
-	a.finishCommand(ctx, err, started)
+	a.finishCommand(ctx, command, err, started)
 	endCommandSpan(span, err)
 
 	return err
@@ -227,14 +228,21 @@ type printedKey struct{}
 // finishCommand reports the command's failure and logs that the command
 // finished, with its exit code and duration. A command that chose its exit
 // status with a [console.ExitError], or that stopped because its context
-// ended, didn't fail, so it isn't reported.
-func (a *App) finishCommand(ctx context.Context, err error, started time.Time) {
+// ended, didn't fail, so it isn't reported. A failure other than a panic is
+// located where Run is declared.
+func (a *App) finishCommand(ctx context.Context, command Command, err error, started time.Time) {
 	_, chose := errors.AsType[*console.ExitError](err)
 	stopped := ctx.Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded))
 	if err != nil && !chose && !stopped {
+		var attrs []any
+		if _, panicked := errors.AsType[*web.PanicError](err); !panicked {
+			if at := callsite.Method(reflect.TypeOf(command), "Run"); at != "" {
+				attrs = append(attrs, "location", at)
+			}
+		}
 		scope.Get[interface {
 			ReportFailure(ctx context.Context, err error, attrs ...any)
-		}](ctx, "laravel.App.Call").ReportFailure(context.WithValue(ctx, printedKey{}, true), err)
+		}](ctx, "laravel.App.Call").ReportFailure(context.WithValue(ctx, printedKey{}, true), err, attrs...)
 	}
 
 	a.kernel.Logger.DebugContext(ctx, "command finished",

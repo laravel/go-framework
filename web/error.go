@@ -10,11 +10,11 @@ import (
 	"maps"
 	"net/http"
 	"runtime"
-	"runtime/debug"
 	"strconv"
 	"strings"
 
 	"go.laravel.com/config"
+	"go.laravel.com/internal/callsite"
 	"go.laravel.com/internal/dot"
 	"go.laravel.com/internal/reason"
 	"go.laravel.com/internal/telemetry"
@@ -240,7 +240,7 @@ func recovered(value any) error {
 	pcs := make([]uintptr, 64)
 	pcs = pcs[:runtime.Callers(2, pcs)]
 
-	return &PanicError{Value: value, Stack: debug.Stack(), pcs: pcs}
+	return &PanicError{Value: value, Stack: callsite.Stack(), pcs: pcs}
 }
 
 // Responder is an error that renders its own [*Response]. If Respond returns
@@ -395,12 +395,15 @@ func (k *Kernel) report(ctx context.Context, err error, caller uintptr, attrs ..
 		r.state.captured.record(func() { r.state.captured.Reported = append(r.state.captured.Reported, err) })
 		attrs = append([]any{"method", r.Method, "path", r.URL.Path}, attrs...)
 	}
-	if at := location(caller); at != "" {
-		attrs = append(attrs, "location", at)
-	}
+	at := location(caller)
 	if panicked, ok := errors.AsType[*PanicError](err); ok {
+		at = cmp.Or(at, callsite.Location(panicked.Stack))
 		attrs = append(attrs, "stack", string(panicked.Stack))
 	}
+	if at != "" {
+		attrs = append(attrs, "location", at)
+	}
+	attrs = append(attrs, "type", errorType(err))
 
 	k.logger().ErrorContext(telemetry.LoggingError(ctx, err), err.Error(), attrs...)
 	if k.Errors.Report != nil {

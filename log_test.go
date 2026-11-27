@@ -264,6 +264,21 @@ func (panickingJob) Handle(context.Context) error {
 	panic("job exploded")
 }
 
+type failingJob struct{}
+
+func (failingJob) JobOptions() queue.Options { return queue.Options{Tries: 1} }
+func (failingJob) Handle(context.Context) error {
+	return errors.New("job declined")
+}
+
+type failingCommand struct{}
+
+func (*failingCommand) Name() string        { return "orders:fail" }
+func (*failingCommand) Description() string { return "Fail an order" }
+func (*failingCommand) Run(context.Context, *console.Console) error {
+	return errors.New("command declined")
+}
+
 func TestJSONLogLinesRecordReportedErrorsPanicsAndEdgeValues(t *testing.T) {
 	t.Chdir(t.TempDir())
 	base := t.TempDir()
@@ -279,9 +294,10 @@ func TestJSONLogLinesRecordReportedErrorsPanicsAndEdgeValues(t *testing.T) {
 		return next(r.WithContext(log.With(r, "tenant", "acme")))
 	})
 	app, err := New(Options{
-		Config:  cfg,
-		Drivers: []db.Driver{sqlite.Driver},
-		Jobs:    []any{panickingJob{}},
+		Config:   cfg,
+		Drivers:  []db.Driver{sqlite.Driver},
+		Jobs:     []any{panickingJob{}, failingJob{}},
+		Commands: []Command{&failingCommand{}},
 		Routes: Routes{API: func(route *routing.Router, _ *config.Config) {
 			route.Middleware(identify).Post("/orders", func(r *web.Request) *web.Response {
 				return web.Fail(errors.New("charge declined"))
@@ -293,6 +309,9 @@ func TestJSONLogLinesRecordReportedErrorsPanicsAndEdgeValues(t *testing.T) {
 		Schedule: func(_ context.Context, s *schedule.Schedule) {
 			s.Call("nightly-sync", func(context.Context) error {
 				panic("task exploded")
+			})
+			s.Call("hourly-report", func(context.Context) error {
+				return errors.New("task declined")
 			})
 		},
 	})
@@ -323,12 +342,17 @@ func TestJSONLogLinesRecordReportedErrorsPanicsAndEdgeValues(t *testing.T) {
 	if _, err := queue.Dispatch(log.With(app.Context(context.Background()), "tenant", "globex"), panickingJob{}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := queue.Dispatch(app.Context(context.Background()), failingJob{}); err != nil {
+		t.Fatal(err)
+	}
 	if err := app.Call(context.Background(), console.New(nil, io.Discard, io.Discard), "queue:work", "--stop-when-empty"); err != nil {
 		t.Fatal(err)
 	}
 
-	// Panicking scheduled task.
+	// Panicking and failing scheduled tasks.
 	_, _ = app.schedule.Run(app.Context(context.Background()), nil)
+
+	_ = app.Call(context.Background(), console.New(nil, io.Discard, io.Discard), "orders:fail")
 
 	// Non-finite floats and typed-nil error must not drop the line or panic.
 	var typedNilErr *net.OpError
@@ -364,7 +388,7 @@ func TestJSONLogLinesRecordReportedErrorsPanicsAndEdgeValues(t *testing.T) {
 	}
 	if httpErr["level"] != "error" || httpErr["method"] != "POST" || httpErr["path"] != "/api/orders" ||
 		httpErr["cloud_request_id"] != "22222222-3333-4444-5555-666666666666" ||
-		!strings.Contains(httpErr["location"].(string), "log_test.go:") {
+		!strings.Contains(httpErr["location"].(string), "log_test.go:") || httpErr["type"] != "*errors.errorString" {
 		t.Errorf("HTTP error line = %v", httpErr)
 	}
 	if ctxMap, _ := httpErr["context"].(map[string]any); ctxMap["tenant"] != "acme" {
@@ -372,8 +396,9 @@ func TestJSONLogLinesRecordReportedErrorsPanicsAndEdgeValues(t *testing.T) {
 	}
 
 	httpPanic := byMessage["panic: handler exploded"]
-	if httpPanic == nil || !strings.Contains(httpPanic["stack"].(string), "goroutine") {
-		t.Errorf("HTTP panic line = %v, want stack", httpPanic)
+	if httpPanic == nil || !strings.Contains(httpPanic["stack"].(string), "goroutine") ||
+		strings.Contains(httpPanic["stack"].(string), "runtime/debug.Stack") || httpPanic["type"] != "*web.PanicError" {
+		t.Errorf("HTTP panic line = %v, want a stack from where it panicked, and its type", httpPanic)
 	}
 
 	jobPanic := byMessage["queue: the job panicked: job exploded"]
@@ -386,6 +411,18 @@ func TestJSONLogLinesRecordReportedErrorsPanicsAndEdgeValues(t *testing.T) {
 	}
 	if ctxMap, _ := jobPanic["context"].(map[string]any); ctxMap["tenant"] != "globex" {
 		t.Errorf("panicked job context = %v, want tenant=globex", jobPanic["context"])
+	}
+
+	for _, message := range []string{"panic: handler exploded", "queue: the job panicked: job exploded", "panic: task exploded", "job declined", "task declined", "command declined"} {
+		entry := byMessage[message]
+		if location, _ := entry["location"].(string); !strings.Contains(location, "log_test.go:") {
+			t.Errorf("%q line = %v, want a location in log_test.go", message, entry)
+		}
+	}
+	for _, message := range []string{"job declined", "task declined", "command declined"} {
+		if entry := byMessage[message]; entry["type"] != "*errors.errorString" {
+			t.Errorf("%q line = %v, want type *errors.errorString", message, entry)
+		}
 	}
 
 	taskPanic := byMessage["panic: task exploded"]

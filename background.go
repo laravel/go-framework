@@ -3,13 +3,13 @@ package laravel
 import (
 	"context"
 	"errors"
-	"runtime/debug"
 	"sync"
 	"time"
 
 	"go.opentelemetry.io/otel/trace"
 
 	"go.laravel.com/db"
+	"go.laravel.com/internal/callsite"
 	"go.laravel.com/internal/scope"
 	"go.laravel.com/internal/telemetry"
 	"go.laravel.com/web"
@@ -84,7 +84,7 @@ func (a *App) runBackground(ctx context.Context, work func(ctx context.Context) 
 func runRecovered(ctx context.Context, work func(ctx context.Context) error) (err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			err = &web.PanicError{Value: recovered, Stack: debug.Stack()}
+			err = &web.PanicError{Value: recovered, Stack: callsite.Stack()}
 		}
 	}()
 
