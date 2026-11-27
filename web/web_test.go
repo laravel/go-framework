@@ -1735,6 +1735,79 @@ func TestRequestJSONDecodesAndPreservesBody(t *testing.T) {
 	c.Get("/").AssertStatus(http.StatusBadRequest)
 }
 
+type failingReader struct {
+	data []byte
+	err  error
+}
+
+func (f *failingReader) Read(p []byte) (int, error) {
+	if len(f.data) > 0 {
+		n := copy(p, f.data)
+		f.data = f.data[n:]
+		if len(f.data) == 0 {
+			return n, f.err
+		}
+
+		return n, nil
+	}
+
+	return 0, f.err
+}
+
+func (f *failingReader) Close() error { return nil }
+
+func TestRequestPeekBody(t *testing.T) {
+	t.Run("http.NoBody is left untouched", func(t *testing.T) {
+		r := web.NewRequest(httptest.NewRequest(http.MethodPost, "/", http.NoBody))
+		got, err := r.PeekBody(64)
+		if err != nil || got != nil {
+			t.Fatalf("PeekBody(64) = (%q, %v), want (nil, nil)", got, err)
+		}
+		if r.Body != http.NoBody {
+			t.Errorf("r.Body was replaced on http.NoBody")
+		}
+	})
+
+	t.Run("repeated peeks do not mutate or double count", func(t *testing.T) {
+		r := web.NewRequest(httptest.NewRequest(http.MethodPost, "/", strings.NewReader("abcdefghij")))
+		first, err := r.PeekBody(4)
+		if err != nil || string(first) != "abcd" {
+			t.Fatalf("PeekBody(4) = (%q, %v), want (abcd, nil)", first, err)
+		}
+		first[0] = 'Z'
+
+		second, err := r.PeekBody(8)
+		if err != nil || string(second) != "abcdefgh" {
+			t.Fatalf("PeekBody(8) = (%q, %v), want (abcdefgh, nil)", second, err)
+		}
+		third, err := r.PeekBody(2)
+		if err != nil || string(third) != "ab" {
+			t.Fatalf("PeekBody(2) = (%q, %v), want (ab, nil)", third, err)
+		}
+
+		r.SetLimits(web.Limits{Body: 10})
+		raw, err := io.ReadAll(r.Body)
+		if err != nil || string(raw) != "abcdefghij" {
+			t.Fatalf("ReadAll = (%q, %v), want (abcdefghij, nil)", raw, err)
+		}
+	})
+
+	t.Run("peek error replays when body is read", func(t *testing.T) {
+		boom := errors.New("connection reset")
+		r := web.NewRequest(httptest.NewRequest(http.MethodPost, "/", &failingReader{data: []byte("part"), err: boom}))
+
+		got, err := r.PeekBody(16)
+		if string(got) != "part" || !errors.Is(err, boom) {
+			t.Fatalf("PeekBody(16) = (%q, %v), want (part, %v)", got, err, boom)
+		}
+
+		raw, err := io.ReadAll(r.Body)
+		if string(raw) != "part" || !errors.Is(err, boom) {
+			t.Fatalf("ReadAll = (%q, %v), want (part, %v)", raw, err, boom)
+		}
+	})
+}
+
 func TestWrapMiddlewareDropsUnappliedContentEncodingOnStream(t *testing.T) {
 	fakeCompress := func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
