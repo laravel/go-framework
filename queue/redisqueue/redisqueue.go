@@ -91,9 +91,12 @@ local id = redis.call('zrangebyscore', reserved, '-inf', ARGV[1], 'limit', 0, 1)
 if not id then
 	id = redis.call('lpop', available)
 	if not id then
+		redis.call('del', notify)
 		return false
 	end
-	redis.call('lpop', notify)
+	if ARGV[3] ~= '1' then
+		redis.call('lpop', notify)
+	end
 end
 
 redis.call('zadd', reserved, ARGV[2], id)
@@ -195,7 +198,10 @@ func (d *Driver) PushBulk(ctx context.Context, queue string, payloads [][]byte) 
 // is available and blockFor is positive, Reserve blocks on the queues' notify
 // lists until a job arrives, blockFor elapses, or ctx is canceled.
 func (d *Driver) Reserve(ctx context.Context, queues []string) (queue.Reserved, error) {
-	job, err := d.take(ctx, queues)
+	if len(queues) == 0 {
+		return nil, nil
+	}
+	job, err := d.take(ctx, queues, "")
 	if job != nil || err != nil || d.blockFor <= 0 {
 		return job, err
 	}
@@ -204,16 +210,17 @@ func (d *Driver) Reserve(ctx context.Context, queues []string) (queue.Reserved, 
 	if notify == "" || err != nil {
 		return nil, err
 	}
-	if err := d.client.RPush(ctx, notify, 1).Err(); err != nil {
-		return nil, err
-	}
 
-	return d.take(ctx, queues)
+	return d.take(ctx, queues, notify)
 }
 
-func (d *Driver) take(ctx context.Context, queues []string) (queue.Reserved, error) {
+func (d *Driver) take(ctx context.Context, queues []string, waited string) (queue.Reserved, error) {
 	for _, name := range queues {
-		reserved, err := reserve.Run(ctx, d.client, keysOf(name), unixMilli(ctx, 0), unixMilli(ctx, queue.Lease)).Slice()
+		popped := 0
+		if key(name, ":notify") == waited {
+			popped = 1
+		}
+		reserved, err := reserve.Run(ctx, d.client, keysOf(name), unixMilli(ctx, 0), unixMilli(ctx, queue.Lease), popped).Slice()
 		if errors.Is(err, redis.Nil) {
 			continue
 		}
