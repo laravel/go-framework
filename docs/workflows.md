@@ -18,6 +18,7 @@
     - [Changing a workflow with runs in flight](#changing-a-workflow-with-runs-in-flight)
 - [Sleeping](#sleeping)
 - [Waiting and resuming](#waiting-and-resuming)
+    - [Early resumes](#early-resumes)
     - [Typed tokens](#typed-tokens)
     - [Resume URLs](#resume-urls)
     - [Inboxes](#inboxes)
@@ -178,12 +179,11 @@ func createWorkflowTables(ctx context.Context) error {
 	}
 
 	err = schema.Create(ctx, "workflow_waits", func(table *schema.Blueprint) {
-		table.String("token")
+		table.String("token").Primary()
 		table.String("run_id").Length(36)
 		table.Integer("number").Nullable()
 		table.Timestamp("resumed_at").Nullable()
 
-		table.Primary("token", "run_id")
 		table.Index("run_id")
 	})
 	if err != nil {
@@ -191,12 +191,13 @@ func createWorkflowTables(ctx context.Context) error {
 	}
 
 	err = schema.Create(ctx, "workflow_resumes", func(table *schema.Blueprint) {
+		table.String("run_id").Length(36)
 		table.String("token")
 		table.BigInteger("number")
 		table.LongText("value")
 		table.Timestamp("created_at")
 
-		table.Primary("token", "number")
+		table.Primary("run_id", "token", "number")
 	})
 	if err != nil {
 		return err
@@ -716,20 +717,35 @@ func (a ApproveExpense) Handle(run *workflow.Run) error {
 }
 ```
 
-In this example, the email to the manager would link to a route whose handler resumes the run:
+When the run reaches `WaitFor`, it claims `expenses.42.decision` and owns the token until the run completes, fails, or is cancelled. In this example, the email to the manager would link to a route whose handler resumes the run:
 
 ```go
 func Approve(r *web.Request) *web.Response {
 	token := workflow.Token[workflows.Decision]("expenses." + r.PathValue("expense") + ".decision")
-	if _, err := workflow.Resume(r, token, workflows.Approved); err != nil {
+	resumed, err := workflow.Resume(r, token, workflows.Approved)
+	if err != nil {
 		return web.Fail(err)
+	}
+	if resumed == workflow.ResumeNotFound {
+		return web.Redirect("/expenses").With("status", "This expense was already decided.")
 	}
 
 	return web.Redirect("/expenses")
 }
 ```
 
-A token is an identifier, not a secret. Anyone who can reach the route can resume the run, so protect the route with a [policy](authorization.md) or a [signed URL](urls.md#signed-urls).
+`workflow.Resume` returns `workflow.ResumeDelivered` when an unfinished run owns the token and receives the value. When no unfinished run owns the token, it stores nothing and returns `workflow.ResumeNotFound`, so a second click on an expense that was already decided can't decide a later run for the same expense. Inside `db.Transaction`, `Resume` waits for the commit and returns `workflow.ResumeOnCommit`.
+
+A token is an identifier, not a secret. Anyone who can reach the route can resume the run, so protect the route with a [policy](authorization.md), for example one that checks that the signed-in user manages the expense, or with a [signed URL](urls.md#signed-urls).
+
+A token such as `expenses.42.decision` reaches whichever run for that expense is unfinished now, so an approval page left open in an old tab could still decide a newer run. If a page should only resume the run that rendered it, add the run's ID to the token, and pass that token in the page's form or link. A [resume URL](#resume-urls) carries its token for you:
+
+```go
+token := workflow.Token[Decision](fmt.Sprintf("expenses.%d.decision.%s", a.ExpenseID, run.ID()))
+decision, err := run.WaitFor(token)
+```
+
+Only one unfinished run may own a token at a time. If a second run waits for a token that another unfinished run owns, the second run fails with an error that names the owner. Include the record's ID in your tokens, and use [`StartOnce`](#starting-a-run-once) when a record should have only one unfinished run at a time.
 
 To stop waiting after a while, use `run.WaitWithin` with a timeout. It reports `false` when the time passes before a resume arrives:
 
@@ -743,23 +759,52 @@ if !decided {
 }
 ```
 
-To check the runs that wait for a token before you resume them, such as that the signed-in user manages the expense, call `workflow.WaitingFor`. It returns the waiting runs, with their attributes:
+To check the run that waits for a token before you resume it, such as by reading its attributes, call `workflow.WaitingFor`. It reports `false` when no run waits for the token now, including a run that has [claimed](#early-resumes) the token but hasn't reached its wait yet:
 
 ```go
-waiting, err := workflow.WaitingFor(r, token)
+run, found, err := workflow.WaitingFor(r, token)
 if err != nil {
 	return web.Fail(err)
 }
-for _, run := range waiting {
-	// Check run.Attributes before resuming...
+if !found {
+	return web.Abort(http.StatusNotFound)
 }
+// Check run.Attributes before resuming...
 ```
 
-Runs that haven't reached their wait yet aren't among them.
+<a name="early-resumes"></a>
+### Early resumes
 
-Sometimes a resume arrives before the run reaches its wait. For example, a step might start a payment, and the payment provider's webhook might reach your application before the step finishes. Laravel keeps the webhook's value in the workflow store, so when the run reaches `WaitFor`, it takes the kept value at once without suspending.
+Sometimes a resume arrives before the run reaches its wait. For example, a step might ask a payment provider to charge a card, and the provider's webhook might reach your application before the step finishes and the run reaches `WaitFor`. No run owns the token yet, so `workflow.Resume` returns `workflow.ResumeNotFound`.
 
-`workflow.Resume` returns `workflow.ResumeDelivered` when a waiting run took the value, and its next advance is queued. When no run waits for the token, Resume keeps the value and returns `workflow.ResumeKept`. That happens for a resume that arrives early, and for a second click on a link after the run has moved on. Inside `db.Transaction`, `Resume` waits for the commit and returns `workflow.ResumeOnCommit`.
+To keep early resumes for a run, claim the token when you start the run with `workflow.ClaimToken`. The run owns the token at once, and the values sent before it reaches `WaitFor` wait for it, in the order they arrived:
+
+```go
+id, err := workflow.ClaimToken(workflows.ChargedFor(order.ID)).Start(r, workflows.ChargeOrder{OrderID: order.ID})
+```
+
+Starting the run fails with a `*workflow.TokenOwnedError` if another unfinished run already owns the token. You may chain `ClaimToken` once for each token the run will wait for.
+
+If you don't know the token when the run starts, answer the webhook with a status other than `2xx` when `workflow.Resume` returns `workflow.ResumeNotFound`, so the provider sends it again once the run waits. [Webhook URLs](#webhook-urls) answer with `404 Not Found` for you. In a route of your own, check the outcome:
+
+```go
+func Charged(r *web.Request) *web.Response {
+	var charge workflows.Charge
+	if err := r.JSON(&charge); err != nil {
+		return web.Fail(err)
+	}
+	orderID, _ := strconv.ParseInt(r.PathValue("order"), 10, 64)
+	resumed, err := workflow.Resume(r, workflows.ChargedFor(orderID), charge)
+	if err != nil {
+		return web.Fail(err)
+	}
+	if resumed == workflow.ResumeNotFound {
+		return web.Abort(http.StatusNotFound)
+	}
+
+	return web.NoContent().WithStatus(http.StatusAccepted)
+}
+```
 
 <a name="typed-tokens"></a>
 ### Typed tokens
@@ -813,7 +858,7 @@ if err := run.Do("email the manager", func(ctx context.Context) error {
 decision, err := run.WaitFor(token)
 ```
 
-The URL answers a `GET` or `POST` with `202 Accepted`. A `HEAD` request resumes nothing, so a link checker that only looks at the link doesn't approve the expense, and a URL whose signature is wrong or has expired gets a `403`.
+The URL answers a `GET` or `POST` with `202 Accepted`, or with `404 Not Found` when no unfinished run owns the token. A `HEAD` request resumes nothing, so a link checker that only looks at the link doesn't approve the expense, and a URL whose signature is wrong or has expired gets a `403`.
 
 <a name="webhook-urls"></a>
 #### Webhook URLs
@@ -874,12 +919,12 @@ func Decided(r *web.Request) *web.Response {
 	return web.View("expenses.decided", map[string]any{
 		"expense":        r.PathValue("expense"),
 		"approved":       resume.Value == workflows.Approved,
-		"alreadyDecided": resume.Outcome == workflow.ResumeKept,
+		"alreadyDecided": resume.Outcome == workflow.ResumeNotFound,
 	})
 }
 ```
 
-`Accept` returns an error that answers with a `403` when the signature is wrong or has expired, so `web.Fail` sends the right response. `resume.Outcome` is `workflow.ResumeKept` when the run had already taken a value, such as when the manager clicks the link twice. The route's middleware run before the handler, so with the `Authenticate` middleware on the route, only a signed-in user can resume the run.
+`Accept` returns an error that answers with a `403` when the signature is wrong or has expired, so `web.Fail` sends the right response. `resume.Outcome` is `workflow.ResumeNotFound` when no unfinished run owns the token, such as when the manager clicks the link again after the run finished. The route's middleware run before the handler, so with the `Authenticate` middleware on the route, only a signed-in user can resume the run.
 
 The signature proves only that your application made the URL, not who opened it, so anyone with the link can resume the run, including an email provider's link scanner. For a sensitive approval, put the route behind `Authenticate`, or link to a page whose form calls `workflow.Resume`.
 
@@ -942,7 +987,7 @@ approve, err := workflow.ResumeURL(ctx, VotesFor(a.ExpenseID), Vote{ApproverID: 
 
 Every request to the URL adds another value to the inbox, so an approver who clicks the link twice votes twice. Count distinct approvers rather than values, as the `approvers` map above does.
 
-The inbox also returns values that arrived before the run opened it, and every run that reads a token reads all of that token's values. A run may read one inbox at most 1,000 times, so hand a longer conversation to a new run.
+The first `Next` or `NextWithin` claims the token for the run, as `WaitFor` does, and the inbox then returns every value sent to the token, including values that arrive while the run is busy with a step. To keep values sent before the first read, [claim the token at the start](#early-resumes). A run may read one inbox at most 1,000 times, so hand a longer conversation to a new run.
 
 <a name="inspecting-and-cancelling-runs"></a>
 ## Inspecting and cancelling runs
@@ -1010,7 +1055,7 @@ if user.OnboardingRunID != nil {
 | `workflow:retry ID` | Continues a failed run from the step that failed. The steps before it keep their results, and the failed step gets its tries back. |
 | `workflow:cancel ID` | Cancels unfinished runs. Pass `--reason` to say why. |
 | `workflow:recover` | Queues runs whose sleep, timeout, retry, or resume is due but have no wake-up queued. |
-| `workflow:prune` | Deletes runs that finished more than 24 hours ago. Change the age with `--hours 72`, and delete resumes that no run took with `--resumes 720`. |
+| `workflow:prune` | Deletes runs that finished more than 24 hours ago, with their steps and resume values. Change the age with `--hours 72`. |
 
 Pass `--json` to `workflow:list` or `workflow:show` to print one line of JSON, for scripts and dashboards.
 
@@ -1057,7 +1102,7 @@ Each advance of a run gets a [tracing](tracing.md) span named after the workflow
 <a name="writing-a-store"></a>
 ## Writing a store
 
-To keep runs in another backend, such as DynamoDB, write a type that implements `workflow.Store`. Laravel replays runs, retries steps, encodes values, and dispatches jobs, so a store only keeps runs and coordinates three operations that must be atomic: claiming a run's lease, numbering a token's values, and matching a wait with a resume for one token. The `workflow.Store` documentation describes each method's contract in full, and the comments in this outline summarize it:
+To keep runs in another backend, such as DynamoDB, write a type that implements `workflow.Store`. Laravel replays runs, retries steps, encodes values, and dispatches jobs, so a store only keeps runs and coordinates four operations that must be atomic: claiming a run's lease, giving each token to one unfinished run, numbering the values a token's owner keeps, and matching a wait with a resume for one token. When no unfinished run owns a token, `Resume` keeps nothing. The `workflow.Store` documentation describes each method's contract in full, and the comments in this outline summarize it:
 
 ```go
 package dynamo
@@ -1079,8 +1124,9 @@ func NewStore(table string) *Store {
 }
 
 func (s *Store) Create(ctx context.Context, run workflow.NewRun) (workflow.RunID, error) {
-	// Save workflow.NewRecord(run), unless an unfinished run already holds
-	// run.Unique, and return the ID of the run that holds it...
+	// Save workflow.NewRecord(run) owning run.Tokens, unless an unfinished
+	// run already holds run.Unique (return its ID) or owns one of the tokens
+	// (return a *workflow.TokenOwnedError)...
 	return "", nil
 }
 
@@ -1096,8 +1142,9 @@ func (s *Store) Record(ctx context.Context, id workflow.RunID, entry workflow.En
 }
 
 func (s *Store) Wait(ctx context.Context, id workflow.RunID, token string, number int) (string, bool, error) {
-	// Note that the run waits for the token's value numbered number, and
-	// return the value when it has already arrived...
+	// Claim the token unless another unfinished run owns it, note that the
+	// run waits for its value numbered number, and return the value when it
+	// has already arrived...
 	return "", false, nil
 }
 
@@ -1106,15 +1153,16 @@ func (s *Store) StopWaiting(ctx context.Context, id workflow.RunID, token string
 	return nil
 }
 
-func (s *Store) Resume(ctx context.Context, token, value string) ([]workflow.RunID, error) {
-	// Atomically add the value with the token's next number, and return the
-	// runs that wait for that number...
-	return nil, nil
+func (s *Store) Resume(ctx context.Context, token, value string) (workflow.RunID, bool, error) {
+	// Add the value to the list the token's owner keeps, with the next
+	// number, and return the owner and whether it waits for the value, or
+	// keep nothing when no unfinished run owns the token...
+	return "", false, nil
 }
 
-func (s *Store) Waiting(ctx context.Context, token string) ([]workflow.RunID, error) {
-	// Return the runs that wait for the token now...
-	return nil, nil
+func (s *Store) Waiting(ctx context.Context, token string) (workflow.RunID, bool, error) {
+	// Return the run that owns the token and waits for it now...
+	return "", false, nil
 }
 
 func (s *Store) SetAttributes(ctx context.Context, id workflow.RunID, attributes map[string]string) error {
@@ -1128,7 +1176,8 @@ func (s *Store) Renew(ctx context.Context, id workflow.RunID, lease time.Duratio
 }
 
 func (s *Store) Release(ctx context.Context, id workflow.RunID, outcome workflow.Outcome, now time.Time) (bool, error) {
-	// Save the outcome as RunRecord.End applies it, and give up the lease...
+	// Save the outcome as RunRecord.End applies it, give up the lease, and
+	// give up the run's tokens when it finished...
 	return true, nil
 }
 
@@ -1149,7 +1198,7 @@ func (s *Store) List(ctx context.Context, filter workflow.Filter) ([]workflow.Ru
 
 func (s *Store) Cancel(ctx context.Context, id workflow.RunID, reason string, now time.Time) (bool, error) {
 	// Mark an unfinished run cancelled as RunRecord.Cancel applies it, and
-	// give up its unique key...
+	// give up its unique key and tokens...
 	return false, nil
 }
 
@@ -1165,13 +1214,8 @@ func (s *Store) Overdue(ctx context.Context, now time.Time) ([]workflow.RunRecor
 }
 
 func (s *Store) Prune(ctx context.Context, before time.Time) (int64, error) {
-	// Delete the runs that finished before the time, with their entries...
-	return 0, nil
-}
-
-func (s *Store) PruneResumes(ctx context.Context, before time.Time) (int64, error) {
-	// Delete the values that arrived before the time for tokens that no run
-	// remembers...
+	// Delete the runs that finished before the time, with their entries and
+	// values...
 	return 0, nil
 }
 ```
@@ -1272,6 +1316,12 @@ run.AssertWaitingFor(token)
 
 run.Resume(token, workflows.Vote{ApproverID: 1, Approve: true}).AssertWaitingFor(token)
 run.Resume(token, workflows.Vote{ApproverID: 2, Approve: true}).AssertCompletedWith(workflows.Outcome("approved"))
+```
+
+To test an [early resume](#early-resumes) that arrives before the run reaches its wait, claim the token when you start the test run with `workflowtest.ClaimToken`:
+
+```go
+run := workflowtest.Start(client, workflows.ChargeOrder{OrderID: 42}, workflowtest.ClaimToken(workflows.ChargedFor(42)))
 ```
 
 To test what happens when a `WaitWithin` times out, travel past the timeout and advance the run without resuming it:

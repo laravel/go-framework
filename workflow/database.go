@@ -15,8 +15,9 @@ const (
 	// chunk is how many runs one prune statement deletes, within every
 	// database's limit on placeholders.
 	chunk = 200
-	// numberTries is how many times a resume, or a unique start, tries again
-	// while others take the number or the key it read.
+	// numberTries is how many times a resume, a unique start, or a token
+	// claim tries again while others take the number, the key, or the token
+	// it read.
 	numberTries = 10
 )
 
@@ -24,6 +25,15 @@ const (
 // workflow_steps, workflow_waits, workflow_resumes, and workflow_attributes.
 // Each statement commits independently so concurrent [DatabaseStore.Wait] and
 // [DatabaseStore.Resume] calls observe each other's writes.
+//
+// A row of workflow_waits means the run owns the token, and the primary key
+// on the token keeps two runs from owning it. Its number is the value the run
+// waits for now, or NULL when it doesn't wait. workflow_resumes numbers the
+// values each run keeps for each token, and its primary key on the run,
+// token, and number keeps two resumes from taking one number. A run gives up
+// its tokens in the statement after the one that finishes it. If the process
+// stops in between, the next run that claims one of those tokens finds its
+// owner finished and takes the token over.
 type DatabaseStore struct {
 	conn   *db.DB
 	prefix string
@@ -60,14 +70,16 @@ func (s *DatabaseStore) running(id RunID) *db.Query {
 	return s.run(id).Where("status", "=", string(Running))
 }
 
-func (s *DatabaseStore) values(token string) *db.Query {
-	return s.table(resumesTable).Where("token", "=", token)
+// kept is the values that run keeps for token.
+func (s *DatabaseStore) kept(run RunID, token string) *db.Query {
+	return s.table(resumesTable).Where("run_id", "=", string(run)).Where("token", "=", token)
 }
 
-// remembered is the tokens some run remembers, as a subquery.
-func (s *DatabaseStore) remembered() *db.Query {
-	return db.Table(s.prefix + waitsTable).Select("token")
+func (s *DatabaseStore) waitRow(token string, run RunID) *db.Query {
+	return s.table(waitsTable).Where("token", "=", token).Where("run_id", "=", string(run))
 }
+
+var unfinished = []string{string(Pending), string(Waiting), string(Running)}
 
 type runRow struct {
 	ID         string     `db:"id"`
@@ -198,23 +210,63 @@ func (s *DatabaseStore) writeAttributes(ctx context.Context, id RunID, attribute
 	return s.table(attributesTable).Insert(ctx, rows...)
 }
 
-// forget forgets the tokens the runs waited for, with the values of those
-// no other run remembers.
-func (s *DatabaseStore) forget(ctx context.Context, ids []string) error {
-	tokens, err := s.table(waitsTable).WhereIn("run_id", ids).Pluck[string](ctx, "token")
-	if err != nil {
-		return err
+// releaseTokens gives up the runs' tokens.
+func (s *DatabaseStore) releaseTokens(ctx context.Context, ids []string) error {
+	_, err := s.table(waitsTable).WhereIn("run_id", ids).Delete(ctx)
+
+	return err
+}
+
+// forgetValues deletes the values the runs keep.
+func (s *DatabaseStore) forgetValues(ctx context.Context, ids []string) error {
+	_, err := s.table(resumesTable).WhereIn("run_id", ids).Delete(ctx)
+
+	return err
+}
+
+// owner returns the unfinished run that owns token, taking the token from an
+// owner that finished without giving it up.
+func (s *DatabaseStore) owner(ctx context.Context, token string) (RunID, bool, error) {
+	owners, err := s.table(waitsTable).Where("token", "=", token).Pluck[string](ctx, "run_id")
+	if err != nil || len(owners) == 0 {
+		return "", false, err
 	}
-	if _, err := s.table(waitsTable).WhereIn("run_id", ids).Delete(ctx); err != nil {
-		return err
+	owner := RunID(owners[0])
+	active, err := s.run(owner).WhereIn("status", unfinished).Exists(ctx)
+	if err != nil || active {
+		return owner, active, err
 	}
-	for chunked := range slices.Chunk(tokens, chunk) {
-		if _, err := s.table(resumesTable).WhereIn("token", chunked).WhereNotIn("token", s.remembered()).Delete(ctx); err != nil {
+	_, err = s.waitRow(token, owner).Delete(ctx)
+
+	return "", false, err
+}
+
+// take makes run own token, waiting for number, unless another unfinished
+// run owns it.
+func (s *DatabaseStore) take(ctx context.Context, token string, run RunID, number int) error {
+	n := any(number)
+	if number <= 0 {
+		n = nil
+	}
+	for range numberTries {
+		inserted, err := s.table(waitsTable).InsertOrIgnore(ctx, db.Values{"token": token, "run_id": string(run), "number": n, "resumed_at": nil})
+		if err != nil || inserted == 1 {
 			return err
 		}
+		owner, found, err := s.owner(ctx, token)
+		switch {
+		case err != nil:
+			return err
+		case found && owner == run:
+			_, err := s.waitRow(token, run).Update(ctx, db.Values{"number": n, "resumed_at": nil})
+			return err
+		case found:
+			return &TokenOwnedError{Token: token, Owner: owner}
+		}
+		// The owner finished, so try to take the token again.
 	}
 
-	return nil
+	return fmt.Errorf("workflow: the token `%s` changed hands too often to claim", token)
 }
 
 // finish saves a finished run's fields, as record holds them, while its
@@ -248,12 +300,14 @@ func (s *DatabaseStore) finish(ctx context.Context, record RunRecord, from ...St
 			return false, err
 		}
 	}
-	if record.Status == Failed && !record.Purge {
-		_, err := s.table(waitsTable).Where("run_id", "=", id).Update(ctx, db.Values{"number": nil, "resumed_at": nil})
-		return err == nil, err
-	}
-	if err := s.forget(ctx, []string{id}); err != nil {
+	ids := []string{id}
+	if err := s.releaseTokens(ctx, ids); err != nil {
 		return false, err
+	}
+	if record.Status != Failed || record.Purge {
+		if err := s.forgetValues(ctx, ids); err != nil {
+			return false, err
+		}
 	}
 
 	return true, nil
@@ -279,7 +333,7 @@ func (s *DatabaseStore) Create(ctx context.Context, run NewRun) (RunID, error) {
 		if err := s.table(runsTable).Insert(ctx, row); err != nil {
 			return "", err
 		}
-		return "", s.writeAttributes(ctx, record.ID, record.Attributes)
+		return "", s.created(ctx, run)
 	}
 
 	for range numberTries {
@@ -288,7 +342,7 @@ func (s *DatabaseStore) Create(ctx context.Context, run NewRun) (RunID, error) {
 			return "", err
 		}
 		if created == 1 {
-			return "", s.writeAttributes(ctx, record.ID, record.Attributes)
+			return "", s.created(ctx, run)
 		}
 		// The run holding the key may finish before it's read, so try again
 		// then.
@@ -304,11 +358,34 @@ func (s *DatabaseStore) Create(ctx context.Context, run NewRun) (RunID, error) {
 	return "", fmt.Errorf("workflow: the run with the unique key `%s` couldn't be saved", run.Unique)
 }
 
+// created claims the tokens of a run Create saved and writes its
+// attributes. When another unfinished run owns one of the tokens, it deletes
+// the run again.
+func (s *DatabaseStore) created(ctx context.Context, run NewRun) error {
+	for _, token := range run.Tokens {
+		err := s.take(ctx, token, run.ID, 0)
+		if err == nil {
+			continue
+		}
+		ids := []string{string(run.ID)}
+		if err := s.releaseTokens(ctx, ids); err != nil {
+			return err
+		}
+		if _, err := s.table(runsTable).WhereIn("id", ids).Delete(ctx); err != nil {
+			return err
+		}
+
+		return err
+	}
+
+	return s.writeAttributes(ctx, run.ID, run.Attributes)
+}
+
 // Claim implements [Store.Claim].
 func (s *DatabaseStore) Claim(ctx context.Context, id RunID, lease time.Duration) (Claim, error) {
 	now := time.Now()
 	claimed, err := s.run(id).
-		WhereIn("status", []string{string(Pending), string(Waiting), string(Running)}).
+		WhereIn("status", unfinished).
 		WhereGroup(func(q *db.Query) *db.Query {
 			return q.WhereNull("leased_until").OrWhere("leased_until", "<=", now)
 		}).
@@ -363,14 +440,11 @@ func (s *DatabaseStore) Record(ctx context.Context, id RunID, entry Entry) (bool
 
 // Wait implements [Store.Wait].
 func (s *DatabaseStore) Wait(ctx context.Context, id RunID, token string, number int) (string, bool, error) {
-	_, err := s.table(waitsTable).Upsert(ctx, []db.Values{{
-		"token": token, "run_id": string(id), "number": number, "resumed_at": nil,
-	}}, []string{"token", "run_id"}, []string{"number", "resumed_at"})
-	if err != nil {
+	if err := s.take(ctx, token, id, number); err != nil {
 		return "", false, err
 	}
 
-	values, err := s.values(token).OrderBy("number").Offset(max(number-1, 0)).Limit(1).Pluck[string](ctx, "value")
+	values, err := s.kept(id, token).Where("number", "=", number).Pluck[string](ctx, "value")
 	if err != nil {
 		return "", false, err
 	}
@@ -383,28 +457,30 @@ func (s *DatabaseStore) Wait(ctx context.Context, id RunID, token string, number
 
 // StopWaiting implements [Store.StopWaiting].
 func (s *DatabaseStore) StopWaiting(ctx context.Context, id RunID, token string) error {
-	_, err := s.table(waitsTable).Where("token", "=", token).Where("run_id", "=", string(id)).Update(ctx, db.Values{"number": nil, "resumed_at": nil})
+	_, err := s.waitRow(token, id).Update(ctx, db.Values{"number": nil, "resumed_at": nil})
 
 	return err
 }
 
 // Resume implements [Store.Resume].
-func (s *DatabaseStore) Resume(ctx context.Context, token, value string) ([]RunID, error) {
-	now := scope.Now(ctx)
+func (s *DatabaseStore) Resume(ctx context.Context, token, value string) (RunID, bool, error) {
+	owner, found, err := s.owner(ctx, token)
+	if err != nil || !found {
+		return "", false, err
+	}
 	numbered := false
-	var next int64
 	for range numberTries {
-		last, err := s.values(token).Max[*int64](ctx, "number")
+		last, err := s.kept(owner, token).Max[*int64](ctx, "number")
 		if err != nil {
-			return nil, err
+			return "", false, err
 		}
-		next = 1
+		next := int64(1)
 		if last != nil {
 			next = *last + 1
 		}
-		inserted, err := s.table(resumesTable).InsertOrIgnore(ctx, db.Values{"token": token, "number": next, "value": value, "created_at": now})
+		inserted, err := s.table(resumesTable).InsertOrIgnore(ctx, db.Values{"run_id": string(owner), "token": token, "number": next, "value": value, "created_at": scope.Now(ctx)})
 		if err != nil {
-			return nil, err
+			return "", false, err
 		}
 		if inserted == 1 {
 			numbered = true
@@ -412,43 +488,32 @@ func (s *DatabaseStore) Resume(ctx context.Context, token, value string) ([]RunI
 		}
 	}
 	if !numbered {
-		return nil, fmt.Errorf("workflow: the token `%s` got too many resumes at once to number its value", token)
+		return "", false, fmt.Errorf("workflow: the token `%s` got too many resumes at once to number its value", token)
 	}
 
-	// A wait's number is its 1-based position among the token's remaining
-	// values, which differs from next after PruneResumes deletes earlier rows.
-	position, err := s.values(token).Where("number", "<=", next).Count(ctx)
+	arrived, err := s.kept(owner, token).Count(ctx)
 	if err != nil {
-		return nil, err
+		return "", false, err
 	}
 	answered := func() *db.Query {
-		return s.table(waitsTable).Where("token", "=", token).Where("number", "=", position)
+		return s.waitRow(token, owner).WhereNotNull("number").Where("number", "<=", arrived)
 	}
-	if _, err := answered().Update(ctx, db.Values{"resumed_at": now}); err != nil {
-		return nil, err
+	if _, err := answered().Update(ctx, db.Values{"resumed_at": scope.Now(ctx)}); err != nil {
+		return "", false, err
 	}
-	runs, err := answered().OrderBy("run_id").Pluck[string](ctx, "run_id")
-	if err != nil {
-		return nil, err
-	}
+	due, err := answered().Exists(ctx)
 
-	return runIDs(runs), nil
+	return owner, due, err
 }
 
 // Waiting implements [Store.Waiting].
-func (s *DatabaseStore) Waiting(ctx context.Context, token string) ([]RunID, error) {
-	runs, err := s.table(waitsTable).Where("token", "=", token).WhereNotNull("number").OrderBy("run_id").Pluck[string](ctx, "run_id")
-
-	return runIDs(runs), err
-}
-
-func runIDs(ids []string) []RunID {
-	runs := make([]RunID, len(ids))
-	for i, id := range ids {
-		runs[i] = RunID(id)
+func (s *DatabaseStore) Waiting(ctx context.Context, token string) (RunID, bool, error) {
+	runs, err := s.table(waitsTable).Where("token", "=", token).WhereNotNull("number").Pluck[string](ctx, "run_id")
+	if err != nil || len(runs) == 0 {
+		return "", false, err
 	}
 
-	return runs
+	return RunID(runs[0]), true, nil
 }
 
 // SetAttributes implements [Store.SetAttributes].
@@ -598,7 +663,10 @@ func (s *DatabaseStore) Prune(ctx context.Context, before time.Time) (int64, err
 		if _, err := s.table(attributesTable).WhereIn("run_id", ids).Delete(ctx); err != nil {
 			return deleted, err
 		}
-		if err := s.forget(ctx, ids); err != nil {
+		if err := s.releaseTokens(ctx, ids); err != nil {
+			return deleted, err
+		}
+		if err := s.forgetValues(ctx, ids); err != nil {
 			return deleted, err
 		}
 		n, err := s.table(runsTable).WhereIn("id", ids).Delete(ctx)
@@ -607,9 +675,4 @@ func (s *DatabaseStore) Prune(ctx context.Context, before time.Time) (int64, err
 			return deleted, err
 		}
 	}
-}
-
-// PruneResumes implements [Store.PruneResumes].
-func (s *DatabaseStore) PruneResumes(ctx context.Context, before time.Time) (int64, error) {
-	return s.table(resumesTable).Where("created_at", "<", before).WhereNotIn("token", s.remembered()).Delete(ctx)
 }

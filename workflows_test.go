@@ -201,9 +201,9 @@ func TestAResumedWaitReturnsItsValue(t *testing.T) {
 	if info.Status != workflow.Waiting || info.Attributes["expense"] != "7" {
 		t.Fatalf("the run is %s with %v, want waiting with its expense", info.Status, info.Attributes)
 	}
-	waiting, err := workflow.WaitingFor(ctx, decisionToken(7))
-	if err != nil || len(waiting) != 1 || waiting[0].ID != id {
-		t.Fatalf("WaitingFor returned %v, %v", waiting, err)
+	waiting, found, err := workflow.WaitingFor(ctx, decisionToken(7))
+	if err != nil || !found || waiting.ID != id {
+		t.Fatalf("WaitingFor returned %v, %v, %v", waiting, found, err)
 	}
 
 	resumed, err := workflow.Resume(ctx, decisionToken(7), "approved")
@@ -216,9 +216,27 @@ func TestAResumedWaitReturnsItsValue(t *testing.T) {
 	}
 
 	again, err := workflow.Resume(ctx, decisionToken(7), "rejected")
-	if err != nil || again != workflow.ResumeKept {
-		t.Errorf("a second Resume returned %v, %v, want ResumeKept", again, err)
+	if err != nil || again != workflow.ResumeNotFound {
+		t.Errorf("a second Resume returned %v, %v, want ResumeNotFound", again, err)
 	}
+	if _, found, _ := workflow.WaitingFor(ctx, decisionToken(7)); found {
+		t.Errorf("a run waits for the token of a finished run")
+	}
+	workflowtest.Start(client, approvalFlow{Key: noteKey(t), Expense: 7}).AssertWaitingFor(decisionToken(7))
+}
+
+func TestOneUnfinishedRunOwnsAToken(t *testing.T) {
+	client := workflowClient(t, approvalFlow{})
+	ctx := client.Context()
+
+	owner := workflowtest.Start(client, approvalFlow{Key: noteKey(t), Expense: 10}).AssertWaitingFor(decisionToken(10))
+	workflowtest.Start(client, approvalFlow{Key: noteKey(t), Expense: 10}).
+		AssertFailedWith("waits for the token `expenses.10.decision`, which the unfinished run " + string(owner.ID()) + " owns")
+	_, err := workflow.ClaimToken(decisionToken(10)).Start(ctx, approvalFlow{Key: noteKey(t), Expense: 10})
+	if owned := (*workflow.TokenOwnedError)(nil); !errors.As(err, &owned) || owned.Owner != owner.ID() {
+		t.Errorf("a start that claims an owned token returned %v, want a TokenOwnedError naming %s", err, owner.ID())
+	}
+	owner.Resume(decisionToken(10), "approved").AssertCompletedWith("approved")
 }
 
 func TestAWaitTimesOutAfterItsTimeout(t *testing.T) {
@@ -237,15 +255,27 @@ func TestAWaitTimesOutAfterItsTimeout(t *testing.T) {
 	}
 }
 
-func TestAResumeBeforeTheWaitIsKeptForIt(t *testing.T) {
+func TestAResumeBeforeTheWaitIsKeptOnlyForARunThatClaimedTheToken(t *testing.T) {
 	client := workflowClient(t, approvalFlow{})
 	ctx := client.Context()
 
-	kept, err := workflow.Resume(ctx, decisionToken(9), "approved")
-	if err != nil || kept != workflow.ResumeKept {
-		t.Fatalf("Resume returned %v, %v, want ResumeKept", kept, err)
+	lost, err := workflow.Resume(ctx, decisionToken(9), "approved")
+	if err != nil || lost != workflow.ResumeNotFound {
+		t.Fatalf("Resume returned %v, %v, want ResumeNotFound", lost, err)
 	}
-	workflowtest.Start(client, approvalFlow{Key: noteKey(t), Expense: 9}).AssertCompletedWith("approved")
+	id, err := workflow.ClaimToken(decisionToken(9)).Delay(time.Hour).Start(ctx, approvalFlow{Key: noteKey(t), Expense: 9})
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept, err := workflow.Resume(ctx, decisionToken(9), "rejected")
+	if err != nil || kept != workflow.ResumeDelivered {
+		t.Fatalf("Resume returned %v, %v, want ResumeDelivered", kept, err)
+	}
+	client.Travel(time.Hour + time.Second)
+	client.Command("workflow:recover").AssertSuccessful()
+	if info, _, _ := workflow.Find(ctx, id); info.Status != workflow.Completed || string(info.Output) != `"rejected"` {
+		t.Errorf("the run is %s with %s, want completed with rejected", info.Status, info.Output)
+	}
 }
 
 // ballotFlow counts votes from its inbox until three arrive or a day
@@ -276,11 +306,15 @@ func TestAnInboxReadsEveryValueInOrder(t *testing.T) {
 	client := workflowClient(t, ballotFlow{})
 	ctx := client.Context()
 
+	run := workflowtest.Start(client, ballotFlow{Expense: 1}, workflowtest.ClaimToken(votes(1)))
+	run.AssertWaitingFor(votes(1))
 	if _, err := workflow.Resume(ctx, votes(1), 1); err != nil {
 		t.Fatal(err)
 	}
-	run := workflowtest.Start(client, ballotFlow{Expense: 1}).AssertWaitingFor(votes(1))
-	run.Resume(votes(1), 10).AssertWaitingFor(votes(1))
+	if _, err := workflow.Resume(ctx, votes(1), 10); err != nil {
+		t.Fatal(err)
+	}
+	run.Advance().AssertWaitingFor(votes(1))
 	run.Resume(votes(1), 100).AssertCompletedWith(111)
 
 	timedOut := workflowtest.Start(client, ballotFlow{Expense: 2})
@@ -611,7 +645,7 @@ func TestAResumeURLResumesItsRunOnce(t *testing.T) {
 	if info.Status != workflow.Completed || string(info.Output) != `"approved"` {
 		t.Fatalf("the run is %s with %s, want completed with approved", info.Status, info.Output)
 	}
-	client.Get(path).AssertStatus(http.StatusAccepted)
+	client.Get(path).AssertStatus(http.StatusNotFound)
 
 	client.Travel(2 * time.Hour)
 	client.Get(path).AssertStatus(http.StatusForbidden)
@@ -648,7 +682,7 @@ func TestAResumeURLThroughARouteOfYourOwnAnswersWithItsHandler(t *testing.T) {
 				if err != nil {
 					return web.Fail(err)
 				}
-				if resume.Outcome == workflow.ResumeKept {
+				if resume.Outcome == workflow.ResumeNotFound {
 					return web.Text("already decided")
 				}
 
@@ -732,12 +766,6 @@ func TestTheWorkflowCommandsListShowCancelRetryAndPruneRuns(t *testing.T) {
 	client.Travel(25 * time.Hour)
 	client.Command("workflow:prune").AssertSuccessful().AssertErrorOutputContains("3 workflow runs deleted.")
 	client.Command("workflow:list").AssertSuccessful().AssertErrorOutputContains("No workflow runs found.")
-
-	if _, err := workflow.Resume(ctx, decisionToken(99), "approved"); err != nil {
-		t.Fatal(err)
-	}
-	client.Travel(2 * time.Hour)
-	client.Command("workflow:prune --resumes 1").AssertSuccessful().AssertErrorOutputContains("1 unclaimed resume deleted.")
 }
 
 func TestTheFakeRecordsStartsInPlaceOfRunningThem(t *testing.T) {
@@ -758,8 +786,8 @@ func TestTheFakeRecordsStartsInPlaceOfRunningThem(t *testing.T) {
 	if starts := started.Starts(); len(starts) != 1 || starts[0].Queue != "onboarding" || starts[0].Name != "signup" {
 		t.Errorf("the fake recorded %+v", starts)
 	}
-	if waiting, _ := workflow.WaitingFor(ctx, decisionToken(30)); len(waiting) != 1 {
-		t.Errorf("the run the fake doesn't record didn't start: %v", waiting)
+	if _, found, _ := workflow.WaitingFor(ctx, decisionToken(30)); !found {
+		t.Errorf("the run the fake doesn't record didn't start")
 	}
 }
 
@@ -811,19 +839,19 @@ func createWorkflowTables(t *testing.T, conn *db.DB, prefix string) {
 			table.Unique("run_id", "kind", "name")
 		},
 		func(table *db.Blueprint) {
-			table.String("token")
+			table.String("token").Primary()
 			table.String("run_id").Length(36)
 			table.Integer("number").Nullable()
 			table.Timestamp("resumed_at").Nullable()
-			table.Primary("token", "run_id")
 			table.Index("run_id")
 		},
 		func(table *db.Blueprint) {
+			table.String("run_id").Length(36)
 			table.String("token")
 			table.BigInteger("number")
 			table.LongText("value")
 			table.Timestamp("created_at")
-			table.Primary("token", "number")
+			table.Primary("run_id", "token", "number")
 		},
 		func(table *db.Blueprint) {
 			table.String("run_id").Length(36)
@@ -1165,84 +1193,6 @@ func TestWorkflowStepsTagLogLinesAndRetryWarnings(t *testing.T) {
 	}
 }
 
-func TestPruneResumesUsesTheApplicationClock(t *testing.T) {
-	past := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
-
-	t.Run("memory", func(t *testing.T) {
-		client := workflowClient(t, approvalFlow{})
-		client.TravelTo(past)
-		if _, err := workflow.Resume(client.Context(), decisionToken(101), "approved"); err != nil {
-			t.Fatal(err)
-		}
-		client.Travel(2 * time.Hour)
-		client.Command("workflow:prune --resumes 1").AssertSuccessful().AssertErrorOutputContains("1 unclaimed resume deleted.")
-	})
-
-	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
-		createWorkflowTables(t, conn, "apptest_")
-		client := laraveltest.New(t, laravel.Options{
-			Config:        cfg,
-			Drivers:       databaseDrivers,
-			Workflows:     []any{approvalFlow{}},
-			WorkflowStore: workflow.NewDatabaseStore(conn).WithPrefix("apptest_"),
-		})
-		client.TravelTo(past)
-		if _, err := workflow.Resume(client.Context(), decisionToken(102), "approved"); err != nil {
-			t.Fatal(err)
-		}
-		client.Travel(2 * time.Hour)
-		client.Command("workflow:prune --resumes 1").AssertSuccessful().AssertErrorOutputContains("1 unclaimed resume deleted.")
-	})
-}
-
-func TestAnInboxWakesAfterEarlierResumesWerePruned(t *testing.T) {
-	run := func(t *testing.T, client *laraveltest.Client, expense int) {
-		t.Helper()
-		ctx := client.Context()
-
-		if _, err := workflow.Resume(ctx, votes(expense), 1); err != nil {
-			t.Fatal(err)
-		}
-		client.Travel(2 * time.Hour)
-		if _, err := workflow.Resume(ctx, votes(expense), 10); err != nil {
-			t.Fatal(err)
-		}
-		client.Command("workflow:prune --resumes 1").AssertSuccessful().AssertErrorOutputContains("1 unclaimed resume deleted.")
-
-		id, err := workflow.Start(ctx, ballotFlow{Expense: expense})
-		if err != nil {
-			t.Fatal(err)
-		}
-		resumed, err := workflow.Resume(ctx, votes(expense), 100)
-		if err != nil || resumed != workflow.ResumeDelivered {
-			t.Fatalf("Resume after prune returned %v, %v, want ResumeDelivered", resumed, err)
-		}
-		resumed, err = workflow.Resume(ctx, votes(expense), 1000)
-		if err != nil || resumed != workflow.ResumeDelivered {
-			t.Fatalf("second Resume after prune returned %v, %v, want ResumeDelivered", resumed, err)
-		}
-		info, _, err := workflow.Find(ctx, id)
-		if err != nil || info.Status != workflow.Completed || string(info.Output) != "1110" {
-			t.Errorf("the run is %s with %s, %v, want completed with 1110", info.Status, info.Output, err)
-		}
-	}
-
-	t.Run("memory", func(t *testing.T) {
-		run(t, workflowClient(t, ballotFlow{}), 50)
-	})
-	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
-		createWorkflowTables(t, conn, "apptest_")
-		cfg.Queue.Default = "sync"
-		client := laraveltest.New(t, laravel.Options{
-			Config:        cfg,
-			Drivers:       databaseDrivers,
-			Workflows:     []any{ballotFlow{}},
-			WorkflowStore: workflow.NewDatabaseStore(conn).WithPrefix("apptest_"),
-		})
-		run(t, client, 51)
-	})
-}
-
 type immediateTimeoutFlow struct {
 	Expense        int   `json:"expense"`
 	TimeoutSeconds int64 `json:"timeout_seconds"`
@@ -1277,10 +1227,19 @@ func TestWaitWithinAndNextWithinTimeOutImmediatelyWhenDurationIsNonPositive(t *t
 	}
 	workflowtest.Start(client, immediateTimeoutFlow{Expense: 61, TimeoutSeconds: -1}).AssertCompletedWith("timed out")
 
-	if _, err := workflow.Resume(client.Context(), decisionToken(62), "approved"); err != nil {
+	ctx := client.Context()
+	id, err := workflow.ClaimToken(decisionToken(62)).Delay(time.Hour).Start(ctx, immediateTimeoutFlow{Expense: 62, TimeoutSeconds: 0})
+	if err != nil {
 		t.Fatal(err)
 	}
-	workflowtest.Start(client, immediateTimeoutFlow{Expense: 62, TimeoutSeconds: 0}).AssertCompletedWith("wait:approved")
+	if _, err := workflow.Resume(ctx, decisionToken(62), "approved"); err != nil {
+		t.Fatal(err)
+	}
+	client.Travel(time.Hour + time.Second)
+	client.Command("workflow:recover").AssertSuccessful()
+	if info, _, _ := workflow.Find(ctx, id); info.Status != workflow.Completed || string(info.Output) != `"wait:approved"` {
+		t.Errorf("a zero-duration WaitWithin with a value already queued returned %s with %s, want wait:approved", info.Status, info.Output)
+	}
 }
 
 type parallelEarlyReturnFlow struct {

@@ -233,6 +233,15 @@ func WithStep(name string, output any) RunOption {
 	}
 }
 
+// ClaimToken makes the run own token from its start, as
+// [workflow.PendingStart.ClaimToken] does, so the test can resume the token
+// before the run reaches its wait:
+//
+//	run := workflowtest.Start(client, workflows.ChargeOrder{OrderID: 42}, workflowtest.ClaimToken(workflows.Charged(42)))
+func ClaimToken[S ~string](token S) RunOption {
+	return func(r *Run) { r.tokens = append(r.tokens, string(token)) }
+}
+
 // Run represents a workflow execution driven inside a test. Create one with
 // [Start]. Assertion methods inspect the state captured by the most recent
 // [Run.Advance] or [Run.Resume] call, report failures on the test, and return
@@ -242,6 +251,7 @@ type Run struct {
 	client       interface{ Context() context.Context }
 	id           workflow.RunID
 	replacements map[string]string
+	tokens       []string
 	info         workflow.RunInfo
 	found        bool
 }
@@ -259,7 +269,7 @@ func Start(client interface{ Context() context.Context }, w any, options ...RunO
 	for _, option := range options {
 		option(r)
 	}
-	id, err := workflow.From(ctx).Save(ctx, w)
+	id, err := workflow.From(ctx).Save(ctx, w, r.tokens...)
 	if err != nil {
 		t.Fatalf("workflowtest: the run couldn't be saved: %v", err)
 	}
@@ -302,7 +312,9 @@ func (r *Run) Advance() *Run {
 // Resume delivers value to token, as [workflow.Resume] does, advances the run,
 // and returns r for chaining. For a workflow reading from an inbox, call
 // Resume once per message in order. Resume fails the test if value cannot be
-// encoded as JSON or if resuming or advancing the run returns an error.
+// encoded as JSON, if the run doesn't own the token, or if resuming or
+// advancing the run returns an error. A run owns a token once it reaches a
+// wait for it, or from its start with [ClaimToken].
 func (r *Run) Resume[T any](token workflow.Token[T], value T) *Run {
 	r.t.Helper()
 
@@ -311,8 +323,14 @@ func (r *Run) Resume[T any](token workflow.Token[T], value T) *Run {
 		r.t.Fatalf("workflowtest: the value for the token %q doesn't encode as JSON: %v", token, err)
 	}
 	ctx := r.client.Context()
-	if _, err := workflow.From(ctx).Store().Resume(ctx, string(token), string(encoded)); err != nil {
+	owner, _, err := workflow.From(ctx).Store().Resume(ctx, string(token), string(encoded))
+	switch {
+	case err != nil:
 		r.t.Fatalf("workflowtest: the token %q couldn't be resumed: %v", token, err)
+	case owner == "":
+		r.t.Fatalf("workflowtest: the run %s doesn't own the token %q: it hasn't reached a wait for the token, so claim the token at the start with workflowtest.ClaimToken", r.id, token)
+	case owner != r.id:
+		r.t.Fatalf("workflowtest: the token %q is owned by the run %s, not the run %s", token, owner, r.id)
 	}
 
 	return r.Advance()

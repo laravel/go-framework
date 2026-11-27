@@ -6,8 +6,6 @@ import (
 	"slices"
 	"sync"
 	"time"
-
-	"go.laravel.com/internal/scope"
 )
 
 // MemoryStore is an in-memory [Store] intended for tests and local
@@ -19,11 +17,12 @@ type MemoryStore struct {
 	// time.
 	runs  map[RunID]*kept
 	order []RunID
-	// values are each token's values, in the order they arrived.
-	values map[string][]arrived
-	// waits are the runs that remember each token, with the number of the
-	// value each waits for now, or 0 when it doesn't wait.
-	waits map[string]map[RunID]int
+	// owners are the run that owns each token, with the number of the
+	// value it waits for now, or 0 when it doesn't wait.
+	owners map[string]owner
+	// values are the values each run keeps for each of its tokens, in the
+	// order they arrived.
+	values map[keptKey][]string
 	// unique are the keys that unfinished runs hold.
 	unique map[string]RunID
 }
@@ -35,17 +34,22 @@ type kept struct {
 	uniqueHolder string
 }
 
-type arrived struct {
-	value string
-	at    time.Time
+type owner struct {
+	run    RunID
+	number int
+}
+
+type keptKey struct {
+	run   RunID
+	token string
 }
 
 // NewMemoryStore constructs an empty [MemoryStore].
 func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{
 		runs:   map[RunID]*kept{},
-		values: map[string][]arrived{},
-		waits:  map[string]map[RunID]int{},
+		owners: map[string]owner{},
+		values: map[keptKey][]string{},
 		unique: map[string]RunID{},
 	}
 }
@@ -62,20 +66,28 @@ func (s *MemoryStore) running(id RunID) *kept {
 	return nil
 }
 
-// forget forgets the tokens the run waited for, with the values of those no
-// other run remembers.
-func (s *MemoryStore) forget(id RunID) {
-	for token, runs := range s.waits {
-		delete(runs, id)
-		if len(runs) == 0 {
-			delete(s.waits, token)
-			delete(s.values, token)
-		}
+// otherOwner returns the run other than id that owns token.
+func (s *MemoryStore) otherOwner(token string, id RunID) (RunID, bool) {
+	o, ok := s.owners[token]
+	if !ok || o.run == id {
+		return "", false
 	}
+
+	return o.run, true
 }
 
-// finish gives up the run's unique key, and forgets its data and tokens as
-// the way it finished requires.
+// releaseTokens gives up the run's tokens.
+func (s *MemoryStore) releaseTokens(id RunID) {
+	maps.DeleteFunc(s.owners, func(_ string, o owner) bool { return o.run == id })
+}
+
+// forgetValues deletes the values the run keeps.
+func (s *MemoryStore) forgetValues(id RunID) {
+	maps.DeleteFunc(s.values, func(k keptKey, _ []string) bool { return k.run == id })
+}
+
+// finish gives up the run's unique key and tokens, and forgets its data and
+// values as the way it finished requires.
 func (s *MemoryStore) finish(id RunID) {
 	k := s.runs[id]
 	if k.uniqueHolder != "" {
@@ -87,15 +99,10 @@ func (s *MemoryStore) finish(id RunID) {
 			k.entries[i].Output, k.entries[i].Error = "", ""
 		}
 	}
-	if k.run.Status == Failed && !k.run.Purge {
-		for _, runs := range s.waits {
-			if _, ok := runs[id]; ok {
-				runs[id] = 0
-			}
-		}
-		return
+	s.releaseTokens(id)
+	if k.run.Status != Failed || k.run.Purge {
+		s.forgetValues(id)
 	}
-	s.forget(id)
 }
 
 func clone(record RunRecord) RunRecord {
@@ -116,7 +123,17 @@ func (s *MemoryStore) Create(_ context.Context, run NewRun) (RunID, error) {
 		if existing, ok := s.unique[run.Unique]; ok {
 			return existing, nil
 		}
+	}
+	for _, token := range run.Tokens {
+		if o, ok := s.otherOwner(token, run.ID); ok {
+			return "", &TokenOwnedError{Token: token, Owner: o}
+		}
+	}
+	if run.Unique != "" {
 		s.unique[run.Unique] = run.ID
+	}
+	for _, token := range run.Tokens {
+		s.owners[token] = owner{run: run.ID}
 	}
 	s.runs[run.ID] = &kept{run: clone(NewRecord(run)), uniqueHolder: run.Unique}
 	s.order = append(s.order, run.ID)
@@ -167,15 +184,15 @@ func (s *MemoryStore) Wait(_ context.Context, id RunID, token string, number int
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	values := s.values[token]
-	if s.waits[token] == nil {
-		s.waits[token] = map[RunID]int{}
+	if o, ok := s.otherOwner(token, id); ok {
+		return "", false, &TokenOwnedError{Token: token, Owner: o}
 	}
+	values := s.values[keptKey{id, token}]
 	if number >= 1 && number <= len(values) {
-		s.waits[token][id] = 0
-		return values[number-1].value, true, nil
+		s.owners[token] = owner{run: id}
+		return values[number-1], true, nil
 	}
-	s.waits[token][id] = number
+	s.owners[token] = owner{run: id, number: number}
 
 	return "", false, nil
 }
@@ -185,49 +202,38 @@ func (s *MemoryStore) StopWaiting(_ context.Context, id RunID, token string) err
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if runs := s.waits[token]; runs != nil {
-		if _, ok := runs[id]; ok {
-			runs[id] = 0
-		}
+	if o, ok := s.owners[token]; ok && o.run == id {
+		s.owners[token] = owner{run: id}
 	}
 
 	return nil
 }
 
 // Resume implements [Store.Resume].
-func (s *MemoryStore) Resume(ctx context.Context, token, value string) ([]RunID, error) {
+func (s *MemoryStore) Resume(_ context.Context, token, value string) (RunID, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.values[token] = append(s.values[token], arrived{value, scope.Now(ctx)})
-	// A wait's number is always past the values that had arrived when it
-	// began, so this value answers only the waits for its own number.
-	count := len(s.values[token])
-	var resumed []RunID
-	for id, number := range s.waits[token] {
-		if number == count {
-			resumed = append(resumed, id)
-		}
+	o, ok := s.owners[token]
+	if !ok {
+		return "", false, nil
 	}
-	slices.Sort(resumed)
+	key := keptKey{o.run, token}
+	s.values[key] = append(s.values[key], value)
 
-	return resumed, nil
+	return o.run, o.number > 0 && o.number <= len(s.values[key]), nil
 }
 
 // Waiting implements [Store.Waiting].
-func (s *MemoryStore) Waiting(_ context.Context, token string) ([]RunID, error) {
+func (s *MemoryStore) Waiting(_ context.Context, token string) (RunID, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	var waiting []RunID
-	for id, number := range s.waits[token] {
-		if number > 0 {
-			waiting = append(waiting, id)
-		}
+	if o, ok := s.owners[token]; ok && o.number > 0 {
+		return o.run, true, nil
 	}
-	slices.Sort(waiting)
 
-	return waiting, nil
+	return "", false, nil
 }
 
 // SetAttributes implements [Store.SetAttributes].
@@ -354,11 +360,9 @@ func (s *MemoryStore) Overdue(_ context.Context, now time.Time) ([]RunRecord, er
 	defer s.mu.Unlock()
 
 	resumed := map[RunID]bool{}
-	for token, runs := range s.waits {
-		for id, number := range runs {
-			if number > 0 && number <= len(s.values[token]) {
-				resumed[id] = true
-			}
+	for token, o := range s.owners {
+		if o.number > 0 && o.number <= len(s.values[keptKey{o.run, token}]) {
+			resumed[o.run] = true
 		}
 	}
 
@@ -395,33 +399,12 @@ func (s *MemoryStore) Prune(_ context.Context, before time.Time) (int64, error) 
 			return false
 		}
 		delete(s.runs, id)
-		s.forget(id)
+		s.releaseTokens(id)
+		s.forgetValues(id)
 		deleted++
 
 		return true
 	})
-
-	return deleted, nil
-}
-
-// PruneResumes implements [Store.PruneResumes].
-func (s *MemoryStore) PruneResumes(_ context.Context, before time.Time) (int64, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	var deleted int64
-	for token, values := range s.values {
-		if _, remembered := s.waits[token]; remembered {
-			continue
-		}
-		kept := slices.DeleteFunc(values, func(v arrived) bool { return v.at.Before(before) })
-		deleted += int64(len(values) - len(kept))
-		if len(kept) == 0 {
-			delete(s.values, token)
-		} else {
-			s.values[token] = kept
-		}
-	}
 
 	return deleted, nil
 }
