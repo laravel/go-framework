@@ -788,6 +788,55 @@ func TestCanceledSavepointDoesNotCommitItsWrites(t *testing.T) {
 				t.Fatalf("after canceled savepoint, callbackFails=%v: users = %d, %v; want original user only", callbackFails, n, err)
 			}
 		}
+
+		// When a concurrent goroutine still holds the savepoint's level as the
+		// child context cancels, Rollback must wait for it, roll back the
+		// savepoint, and release the parent's level so the outer transaction
+		// stays usable.
+		err := db.Transaction(ctx, func(outer context.Context) error {
+			child, cancel := context.WithCancel(outer)
+			defer cancel()
+			done := make(chan struct{})
+			err := db.Transaction(child, func(inner context.Context) error {
+				if err := db.Table("dbtest_users").Insert(inner, db.Values{"name": "Transient", "email": "transient@example.com"}); err != nil {
+					return err
+				}
+				held := make(chan struct{})
+				go func() {
+					defer close(done)
+					// Use an uncanceled cursor context so database/sql's
+					// awaitDone doesn't close MySQL's TCP connection while the
+					// cursor is still open.
+					for _, err := range db.Table("dbtest_users").Select("name").Cursor[string](db.Concurrent(context.WithoutCancel(inner))) {
+						if err != nil {
+							return
+						}
+						close(held)
+						<-inner.Done()
+						time.Sleep(20 * time.Millisecond)
+						return
+					}
+				}()
+				<-held
+				cancel()
+				return inner.Err()
+			})
+			<-done
+			if !errors.Is(err, context.Canceled) {
+				return fmt.Errorf("nested transaction returned %v, want context.Canceled", err)
+			}
+			n, err := db.Table("dbtest_users").Count(outer)
+			if err != nil {
+				return fmt.Errorf("outer query after canceled savepoint failed: %w", err)
+			}
+			if n != 1 {
+				return fmt.Errorf("outer sees %d users after canceled savepoint, want 1", n)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
 	})
 }
 
