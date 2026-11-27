@@ -633,6 +633,39 @@ func TestAPackagesErrorsApplyBeforeTheApplications(t *testing.T) {
 	}
 }
 
+func TestAPackageRespondReturningNilKeepsTheResponseForLaterHooks(t *testing.T) {
+	first := registerFunc(func(app *laravel.Registrar) {
+		app.Errors(web.Errors{
+			Respond: func(r *web.Request, res *web.Response, err error) *web.Response {
+				return res.WithHeader("X-First", "yes")
+			},
+		})
+	})
+	passthrough := registerFunc(func(app *laravel.Registrar) {
+		app.Errors(web.Errors{
+			Respond: func(r *web.Request, res *web.Response, err error) *web.Response {
+				return nil
+			},
+		})
+	})
+	client := laraveltest.New(t, laravel.Options{
+		Packages: []laravel.Package{first, passthrough},
+		Routes: laravel.Routes{API: func(route *routing.Router, _ *config.Config) {
+			route.Get("/boom", func(r *web.Request) *web.Response { return web.Abort(http.StatusNotFound) })
+		}},
+		Errors: web.Errors{
+			Respond: func(r *web.Request, res *web.Response, err error) *web.Response {
+				return res.WithHeader("X-App", "yes")
+			},
+		},
+	})
+
+	client.Get("/api/boom").
+		AssertNotFound().
+		AssertHeader("X-First", "yes").
+		AssertHeader("X-App", "yes")
+}
+
 func TestConfigureRunsBeforePackageRegister(t *testing.T) {
 	var seenName string
 	_, err := laravel.New(laravel.Options{

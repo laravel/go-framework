@@ -456,7 +456,9 @@ func (r *Registrar) errors(own web.Errors) web.Errors {
 		Respond: func(req *web.Request, res *web.Response, err error) *web.Response {
 			for _, e := range slices.Backward(all) {
 				if e.Respond != nil {
-					res = e.Respond(req, res, err)
+					if adjusted := e.Respond(req, res, err); adjusted != nil {
+						res = adjusted
+					}
 				}
 			}
 
