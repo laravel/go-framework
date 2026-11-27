@@ -641,17 +641,18 @@ inertia.Flash(r, "toast", "Welcome back!")
 return inertia.Render("Users/Index", inertia.Props{"users": users})
 ```
 
-On the frontend, read flashed values from `usePage().flash`:
+In your React layout, read flashed values from `usePage().flash`. Inertia types flash values as `unknown` by default, so check that `toast` is a string before rendering it:
 
 ```tsx
 import { usePage } from '@inertiajs/react';
+import type { ReactNode } from 'react';
 
-export default function Layout({ children }: { children: React.ReactNode }) {
-    const { flash } = usePage();
+export default function Layout({ children }: { children: ReactNode }) {
+    const { toast } = usePage().flash;
 
     return (
         <main>
-            {flash.toast && <div className="toast">{flash.toast}</div>}
+            {typeof toast === 'string' && <div role="status">{toast}</div>}
             {children}
         </main>
     );
@@ -896,7 +897,7 @@ Keep both the `X-Inertia` header check and the `303` status code:
 - Checking `X-Inertia` limits the redirect to Inertia visits, so JSON clients still receive a `419` JSON response and cross-site form submissions still receive an error page.
 - Returning `303` instructs the browser to follow the redirect with a `GET` request. Because `inertia.Middleware` hasn't run yet, Laravel hasn't converted `302` to `303` for `PUT`, `PATCH`, or `DELETE` requests, and a `302` would repeat the original request method.
 
-Notice that the redirect uses [session flash data](session.md#flash-data) (`With`) rather than `inertia.Flash`, because `inertia.Middleware` hasn't run yet. Share that key from your `share` function so your frontend can display it:
+The redirect uses `With` to store the notice as [session flash data](session.md#flash-data). To display the notice, read `status` from the session in your `share` function. The destination page receives the notice as `props.status`, not in its `flash` field:
 
 ```go
 func share(r *web.Request) (inertia.Props, error) {
