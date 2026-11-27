@@ -274,7 +274,9 @@ func Search(r *web.Request) *web.Response {
 A [console command](console.md) or a test has no request to read, so build the `pagination.Page` yourself and pass the command's context. Without a `URL`, page URLs start from `/`:
 
 ```go
-posts, err := model.Query[models.Post]().OrderBy("id").Paginate(ctx, pagination.Page{Number: 2, Size: 15})
+posts, err := model.Query[models.Post]().
+	OrderBy("id").
+	Paginate(ctx, pagination.Page{Number: 2, Size: 15})
 ```
 
 <a name="manually-creating-a-paginator"></a>

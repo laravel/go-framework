@@ -296,7 +296,8 @@ import (
 
 func renderError(r *web.Request, err error) *web.Response {
 	if errors.Is(err, urls.ErrExpired) {
-		return web.Text("This link has expired. Please request a new one.").WithStatus(http.StatusForbidden)
+		return web.Text("This link has expired. Please request a new one.").
+			WithStatus(http.StatusForbidden)
 	}
 
 	return nil

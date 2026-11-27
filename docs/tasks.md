@@ -111,9 +111,14 @@ import (
 func Index(r *web.Request) *web.Response {
 	orgs := []string{"laravel", "golang", "kubernetes"}
 
-	responses, err := task.Map(r, orgs, 5, func(ctx context.Context, org string) (*httpclient.Response, error) {
-		return httpclient.URLParameters("org", org).Get(ctx, "https://api.github.com/orgs/{org}")
-	})
+	responses, err := task.Map(
+		r,
+		orgs,
+		5,
+		func(ctx context.Context, org string) (*httpclient.Response, error) {
+			return httpclient.URLParameters("org", org).Get(ctx, "https://api.github.com/orgs/{org}")
+		},
+	)
 	if err != nil {
 		return web.Fail(err)
 	}

@@ -322,8 +322,13 @@ res, err := httpclient.JSON(map[string]string{"event": "order.shipped"}).
 	Retry(3, 100*time.Millisecond).
 	Post(r, "https://example.com/webhooks")
 
-res, err = httpclient.Retry(5, 100*time.Millisecond, 200*time.Millisecond, 400*time.Millisecond, 800*time.Millisecond).
-	Get(r, "https://example.com")
+res, err = httpclient.Retry(
+	5,
+	100*time.Millisecond,
+	200*time.Millisecond,
+	400*time.Millisecond,
+	800*time.Millisecond,
+).Get(r, "https://example.com")
 ```
 
 When every attempt fails, the request returns the last attempt's error.
@@ -441,9 +446,14 @@ When you send many requests, you may want to limit how many run at once, so you 
 
 ```go
 orgs := []string{"laravel", "golang", "kubernetes"}
-responses, err := task.Map(r, orgs, 5, func(ctx context.Context, org string) (*httpclient.Response, error) {
-	return httpclient.URLParameters("org", org).Get(ctx, "https://api.github.com/orgs/{org}")
-})
+responses, err := task.Map(
+	r,
+	orgs,
+	5,
+	func(ctx context.Context, org string) (*httpclient.Response, error) {
+		return httpclient.URLParameters("org", org).Get(ctx, "https://api.github.com/orgs/{org}")
+	},
+)
 if err != nil {
 	return web.Fail(err)
 }
@@ -678,8 +688,13 @@ To fake specific URLs, pass URL patterns to `Respond`. A pattern may match anywh
 
 ```go
 github := httpclienttest.New(client).
-	Respond("api.github.com/users/*", httpclienttest.JSON(map[string]string{"login": "taylorotwell", "name": "Taylor Otwell"})).
-	Respond("api.stripe.com/*", httpclienttest.JSON(map[string]string{"error": "card_declined"}).WithStatus(402)).
+	Respond("api.github.com/users/*", httpclienttest.JSON(map[string]string{
+		"login": "taylorotwell",
+		"name":  "Taylor Otwell",
+	})).
+	Respond("api.stripe.com/*", httpclienttest.JSON(map[string]string{
+		"error": "card_declined",
+	}).WithStatus(402)).
 	Respond("example.com/health", httpclienttest.Status(503)).
 	Respond("*", httpclienttest.Text("Hello World"))
 ```
@@ -721,13 +736,16 @@ httpclienttest.NewSequence(httpclienttest.Text("Hello World")).
 Sometimes the answer depends on the request, such as a status that depends on the token the request sends. Use `httpclienttest.AnswerFunc`, whose function receives the request and returns any answer:
 
 ```go
-api := httpclienttest.New(client).Respond("api.example.com/*", httpclienttest.AnswerFunc(func(req *httpclienttest.Request) httpclienttest.Answer {
-	if req.HasHeader("Authorization", "Bearer secret") {
-		return httpclienttest.Status(200)
-	}
+api := httpclienttest.New(client).Respond(
+	"api.example.com/*",
+	httpclienttest.AnswerFunc(func(req *httpclienttest.Request) httpclienttest.Answer {
+		if req.HasHeader("Authorization", "Bearer secret") {
+			return httpclienttest.Status(200)
+		}
 
-	return httpclienttest.Status(401)
-}))
+		return httpclienttest.Status(401)
+	}),
+)
 ```
 
 The function may inspect any part of the request, with the same [`Request` fields and methods](#inspecting-requests) that assertions use.
@@ -763,7 +781,9 @@ github.AssertSent(func(req *httpclienttest.Request) bool {
 		req.Data()["name"] == "Taylor"
 })
 
-github.AssertNotSent(func(req *httpclienttest.Request) bool { return strings.Contains(req.URL, "/posts") })
+github.AssertNotSent(func(req *httpclienttest.Request) bool {
+	return strings.Contains(req.URL, "/posts")
+})
 github.AssertSentCount(5)
 github.AssertNothingSent()
 ```

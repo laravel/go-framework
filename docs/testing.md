@@ -846,7 +846,10 @@ When most of your tests need the same rows, such as your roles, seed each copy o
 
 ```go
 func New(t testing.TB, with ...laraveltest.Option) *laraveltest.Client {
-	with = append([]laraveltest.Option{laraveltest.RefreshDatabase, laraveltest.SeedOnce("roles")}, with...)
+	with = append([]laraveltest.Option{
+		laraveltest.RefreshDatabase,
+		laraveltest.SeedOnce("roles"),
+	}, with...)
 
 	return laraveltest.New(t, bootstrap.Options(), with...)
 }

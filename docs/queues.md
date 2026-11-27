@@ -1398,8 +1398,14 @@ func New(accountID, token string) *Driver {
 }
 
 func (d *Driver) queueAPI(queue string) *httpclient.Client {
+	endpoint := fmt.Sprintf(
+		"https://api.cloudflare.com/client/v4/accounts/%s/queues/%s",
+		d.accountID,
+		queue,
+	)
+
 	return d.http.
-		BaseURL(fmt.Sprintf("https://api.cloudflare.com/client/v4/accounts/%s/queues/%s", d.accountID, queue)).
+		BaseURL(endpoint).
 		Token(d.token).
 		AcceptJSON().
 		EnsureSuccessful()
@@ -1545,7 +1551,12 @@ To check that your driver keeps the contract the worker relies on, run `queuetes
 
 ```go
 func TestTheDriverKeepsTheContract(t *testing.T) {
-	queuetest.TestDriver(t, cloudflare.New(os.Getenv("CLOUDFLARE_ACCOUNT_ID"), os.Getenv("CLOUDFLARE_API_TOKEN")))
+	driver := cloudflare.New(
+		os.Getenv("CLOUDFLARE_ACCOUNT_ID"),
+		os.Getenv("CLOUDFLARE_API_TOKEN"),
+	)
+
+	queuetest.TestDriver(t, driver)
 }
 ```
 

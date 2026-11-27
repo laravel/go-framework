@@ -581,7 +581,9 @@ func TestProductsShowWithoutRecommendations(t *testing.T) {
 
 ```go
 client.Post("/checkout", url.Values{"card": {"4000000000000002"}}).
-	AssertErrorWhere(func(err *billing.DeclinedError) bool { return err.Reason == "insufficient funds" }).
+	AssertErrorWhere(func(err *billing.DeclinedError) bool {
+		return err.Reason == "insufficient funds"
+	}).
 	AssertNotReported(billing.ErrBelowMinimum)
 ```
 

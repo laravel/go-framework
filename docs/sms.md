@@ -133,7 +133,10 @@ Numbers without a country code, such as `555-0123`, fail validation because nati
 ```go
 phone, err := sms.Normalize(r.String("phone"))
 if err != nil {
-	return web.Invalid("phone", "Enter your phone number with its country code, such as +1 555 555 0123.")
+	return web.Invalid(
+		"phone",
+		"Enter your phone number with its country code, such as +1 555 555 0123.",
+	)
 }
 ```
 

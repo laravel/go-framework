@@ -341,7 +341,9 @@ func ConnectGitHub(r *web.Request) *web.Response {
 Some providers accept other parameters on the redirect. For example, `prompt=select_account` makes Google and Microsoft show their account chooser, even when the user is logged in to only one account:
 
 ```go
-return social.RedirectWith(r, social.Google, social.Options{Params: url.Values{"prompt": {"select_account"}}})
+return social.RedirectWith(r, social.Google, social.Options{
+	Params: url.Values{"prompt": {"select_account"}},
+})
 ```
 
 Don't put `state`, `scope`, or `redirect_uri` in `Params`. Social login sets them itself, and `RedirectWith` panics on them. Use `Scopes` to ask for scopes.
@@ -542,13 +544,21 @@ import (
 
 func TestPeopleCanSignUpWithGoogle(t *testing.T) {
 	client := tests.New(t)
-	google := client.FakeSocial(social.Google, &social.Profile{ID: "google-123", Name: "Taylor Otwell", Email: "taylor@laravel.com", EmailVerified: true})
+	google := client.FakeSocial(social.Google, &social.Profile{
+		ID:            "google-123",
+		Name:          "Taylor Otwell",
+		Email:         "taylor@laravel.com",
+		EmailVerified: true,
+	})
 
 	google.Get("/auth/google/redirect").AssertRedirect("https://social.fake/google/authorize")
 	google.Get("/auth/google/callback").AssertRedirect("/dashboard")
 
 	client.Get("/dashboard").AssertOK()
-	client.AssertDatabaseHas("users", db.Values{"email": "taylor@laravel.com", "provider_id": "google-123"})
+	client.AssertDatabaseHas("users", db.Values{
+		"email":       "taylor@laravel.com",
+		"provider_id": "google-123",
+	})
 }
 ```
 

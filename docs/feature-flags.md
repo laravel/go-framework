@@ -123,9 +123,12 @@ Checking a feature that isn't in the list panics with a message that tells you t
 Laravel stores each value under the name you pass to `feature.Define`, not under the Go variable's name. Renaming a feature would orphan every value already stored under the old name, so keep the stored name when you rename the variable:
 
 ```go
-var NewServersAPI = feature.Define("new_api", func(ctx context.Context, user *models.User) (bool, error) {
-	return user.IsStaff, nil
-})
+var NewServersAPI = feature.Define(
+	"new_api",
+	func(ctx context.Context, user *models.User) (bool, error) {
+		return user.IsStaff, nil
+	},
+)
 ```
 
 A name may be any text, so you may also give a feature a name that reads well in your pages or admin screens, such as `purchase-button`.
@@ -180,11 +183,14 @@ const (
 	TartOrange   ButtonColor = "tart-orange"
 )
 
-var PurchaseButton = feature.Define("purchase-button", func(ctx context.Context, user *models.User) (ButtonColor, error) {
-	colors := []ButtonColor{BlueSapphire, SeafoamGreen, TartOrange}
+var PurchaseButton = feature.Define(
+	"purchase-button",
+	func(ctx context.Context, user *models.User) (ButtonColor, error) {
+		colors := []ButtonColor{BlueSapphire, SeafoamGreen, TartOrange}
 
-	return colors[user.ID%3], nil
-})
+		return colors[user.ID%3], nil
+	},
+)
 ```
 
 Laravel stores a rich value as JSON, such as `"seafoam-green"`. If a stored value no longer decodes into the feature's type, such as after you change the type from a string to a struct, Laravel runs the function again and stores the new result.
@@ -294,9 +300,12 @@ Each feature is typed to its scope, so checking a team feature for a user doesn'
 When nobody is logged in, `r.User` returns a nil user, so the handlers above also work on pages that guests may see. A feature is inactive for a nil user, and Laravel doesn't run the feature's function. To decide a feature for guests as well, call `ForGuests` where you define the feature. Laravel then runs the function with a nil user for guests, and every guest shares one stored value:
 
 ```go
-var HolidayBanner = feature.Define("holiday_banner", func(ctx context.Context, user *models.User) (bool, error) {
-	return user == nil || !user.IsStaff, nil
-}).ForGuests()
+var HolidayBanner = feature.Define(
+	"holiday_banner",
+	func(ctx context.Context, user *models.User) (bool, error) {
+		return user == nil || !user.IsStaff, nil
+	},
+).ForGuests()
 ```
 
 <a name="application-wide-features"></a>
@@ -305,9 +314,12 @@ var HolidayBanner = feature.Define("holiday_banner", func(ctx context.Context, u
 When a feature has one value for everyone, such as a banner that announces scheduled maintenance, define it with a function that takes `feature.Global` in place of a scope:
 
 ```go
-var MaintenanceBanner = feature.Define("maintenance_banner", func(ctx context.Context, _ feature.Global) (bool, error) {
-	return false, nil
-})
+var MaintenanceBanner = feature.Define(
+	"maintenance_banner",
+	func(ctx context.Context, _ feature.Global) (bool, error) {
+		return false, nil
+	},
+)
 ```
 
 Check and update application-wide features with the `feature` package's top-level functions, which take no scope:
@@ -349,19 +361,23 @@ func API(route *routing.Router, cfg *config.Config) {
 To require several features, attach one `RequireFeature` for each. To return a different response when the feature is inactive, such as a redirect to an upgrade page, pass a handler to `Otherwise`, which runs in place of the route's handler:
 
 ```go
-route.Middleware(middleware.RequireFeature(features.NewAPI).Otherwise(func(r *web.Request) *web.Response {
-	return web.Redirect("/upgrade")
-})).Get("/servers", servers.Index)
+route.Middleware(
+	middleware.RequireFeature(features.NewAPI).Otherwise(func(r *web.Request) *web.Response {
+		return web.Redirect("/upgrade")
+	}),
+).Get("/servers", servers.Index)
 ```
 
 For a custom scope such as a team, chain `For` with a function that resolves the scope from the request:
 
 ```go
-route.Middleware(middleware.RequireFeature(features.BillingV2).For(func(r *web.Request) (*models.Team, error) {
-	team, err := model.FromRoute[models.Team](r, "team")
+route.Middleware(
+	middleware.RequireFeature(features.BillingV2).For(func(r *web.Request) (*models.Team, error) {
+		team, err := model.FromRoute[models.Team](r, "team")
 
-	return &team, err
-})).Get("/teams/{team}/billing", billing.Show)
+		return &team, err
+	}),
+).Get("/teams/{team}/billing", billing.Show)
 ```
 
 <a name="sharing-features-with-pages"></a>
@@ -455,9 +471,12 @@ Sometimes you need to override a feature for a while without losing its stored v
 
 ```go
 // features/features.go
-var NewCheckout = feature.Define("new_checkout", func(ctx context.Context, user *models.User) (bool, error) {
-	return lottery.Odds(1, 10).Draw(ctx), nil
-}).Before(func(ctx context.Context, user *models.User) (bool, bool) {
+var NewCheckout = feature.Define(
+	"new_checkout",
+	func(ctx context.Context, user *models.User) (bool, error) {
+		return lottery.Odds(1, 10).Draw(ctx), nil
+	},
+).Before(func(ctx context.Context, user *models.User) (bool, bool) {
 	if os.Getenv("CHECKOUT_PAUSED") != "true" {
 		return false, false
 	}

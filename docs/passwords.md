@@ -231,9 +231,13 @@ The command copies Laravel's view to `resources/views/vendor/auth/reset-password
 To change the subject, or to send a [mailable](mail.md#writing-mailables) of your own, such as a `mails.ResetPassword` email that greets the user by name, call `auth.SendResetLinkWith` in place of `SendResetLink`. It generates a reset token and passes the user and their reset link to your function, so you can queue the email. Like `SendResetLink`, it calls your function only when the email belongs to a user who hasn't requested a link within the last minute:
 
 ```go
-err := auth.SendResetLinkWith(r, form.Email, func(ctx context.Context, user *models.User, link string) error {
-	return mail.To(user).Queue(ctx, mails.ResetPassword{Name: user.Name, Link: link})
-})
+err := auth.SendResetLinkWith(
+	r,
+	form.Email,
+	func(ctx context.Context, user *models.User, link string) error {
+		return mail.To(user).Queue(ctx, mails.ResetPassword{Name: user.Name, Link: link})
+	},
+)
 ```
 
 Because a reset link allows changing the user's password, keep it out of your logs and unencrypted storage. Queue the email with `mail.To(..).Queue(..)`, which encrypts queued mail, rather than placing the link in a plain [queued job](queues.md).

@@ -582,11 +582,15 @@ if err != nil {
 	return err
 }
 
-return c.ProgressEach("Deleting drafts...", drafts, func(draft models.Post, bar *console.Progress) error {
-	bar.Message("Deleting " + draft.Title + "...")
+return c.ProgressEach(
+	"Deleting drafts...",
+	drafts,
+	func(draft models.Post, bar *console.Progress) error {
+		bar.Message("Deleting " + draft.Title + "...")
 
-	return model.Delete(ctx, &draft)
-})
+		return model.Delete(ctx, &draft)
+	},
+)
 ```
 
 If the function returns an error, `ProgressEach` stops at once, fails the progress bar, and returns the error.
@@ -731,7 +735,13 @@ func (*AnnouncePost) Name() string        { return "posts:announce" }
 func (*AnnouncePost) Description() string { return "Announce a post to the newsletter service" }
 
 func (*AnnouncePost) Arguments() []laravel.Argument {
-	return []laravel.Argument{{Name: "ID", Description: "The ID of the post to announce", Required: true}}
+	return []laravel.Argument{
+		{
+			Name:        "ID",
+			Description: "The ID of the post to announce",
+			Required:    true,
+		},
+	}
 }
 
 func (*AnnouncePost) Run(ctx context.Context, c *console.Console) error {

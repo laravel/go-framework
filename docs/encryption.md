@@ -259,7 +259,9 @@ func SyncRepositories(r *web.Request) *web.Response {
 		return web.Redirect("/settings")
 	}
 
-	if _, err := httpclient.Token(user.GitHubToken.Value).Get(r, "https://api.github.com/user/repos"); err != nil {
+	_, err := httpclient.Token(user.GitHubToken.Value).
+		Get(r, "https://api.github.com/user/repos")
+	if err != nil {
 		return web.Fail(err)
 	}
 
@@ -355,7 +357,9 @@ func (*ReencryptTokens) Run(ctx context.Context, c *console.Console) error {
 			continue
 		}
 
-		if err := model.Update(ctx, &user, db.Values{"github_token": user.GitHubToken.Value}); err != nil {
+		if err := model.Update(ctx, &user, db.Values{
+			"github_token": user.GitHubToken.Value,
+		}); err != nil {
 			return err
 		}
 	}

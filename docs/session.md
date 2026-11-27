@@ -290,7 +290,12 @@ func (s *MemcachedStore) Read(ctx context.Context, id string) ([]byte, error) {
 	return nil, nil
 }
 
-func (s *MemcachedStore) Write(ctx context.Context, id string, payload []byte, write session.Write) error {
+func (s *MemcachedStore) Write(
+	ctx context.Context,
+	id string,
+	payload []byte,
+	write session.Write,
+) error {
 	// Store the payload under the ID, and expire it after the lifetime...
 	return nil
 }

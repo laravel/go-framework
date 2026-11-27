@@ -180,7 +180,10 @@ for users, err := range inactive.ChunkByID[User](ctx, 100, "id") {
 		ids[i] = user.ID
 	}
 
-	if _, err := db.Table("users").WhereIn("id", ids).Update(ctx, db.Values{"archived": true}); err != nil {
+	_, err = db.Table("users").
+		WhereIn("id", ids).
+		Update(ctx, db.Values{"archived": true})
+	if err != nil {
 		return err
 	}
 }
@@ -369,7 +372,9 @@ authors, err := db.Table("users").Select("name").SelectSub(posts, "posts_count")
 To sort rows by a subquery's value, use `OrderBySub` or `OrderBySubDesc`. For example, this query lists users by their most recent login, starting with the user who logged in last:
 
 ```go
-lastLogin := db.Table("logins").SelectRaw("max(created_at)").WhereColumn("logins.user_id", "=", "users.id")
+lastLogin := db.Table("logins").
+	SelectRaw("max(created_at)").
+	WhereColumn("logins.user_id", "=", "users.id")
 
 users := db.Table("users").OrderBySubDesc(lastLogin)
 ```
@@ -601,7 +606,11 @@ db.Table("users").OrderBy("id").ForPage(3, 15) // limit 15 offset 30
 A page that lists posts often shows each post's newest comments. `Limit(3)` would give you three comments in all, so add `LimitPer("post_id")` to apply the limit to each post's comments instead. When you load comments through a model relationship, a [constrained eager load](model-relationships.md#constraining-eager-loads) with a limit does this for you:
 
 ```go
-newest := db.Table("comments").WhereIn("post_id", postIDs).Latest("created_at").Limit(3).LimitPer("post_id")
+newest := db.Table("comments").
+	WhereIn("post_id", postIDs).
+	Latest("created_at").
+	Limit(3).
+	LimitPer("post_id")
 ```
 
 To read the current page from the request and generate pagination links automatically, use `Paginate` instead. To learn more, check out the [pagination](pagination.md) guide.
@@ -920,14 +929,25 @@ Inside a `db.Transaction` function, every query you run with the function's cont
 ```go
 func Transfer(ctx context.Context, from, to, amount int64) error {
 	return db.Transaction(ctx, func(ctx context.Context) error {
-		if _, err := db.Table("accounts").WhereEq("id", from).Decrement(ctx, "balance", amount); err != nil {
-			return err
-		}
-		if _, err := db.Table("accounts").WhereEq("id", to).Increment(ctx, "balance", amount); err != nil {
+		_, err := db.Table("accounts").
+			WhereEq("id", from).
+			Decrement(ctx, "balance", amount)
+		if err != nil {
 			return err
 		}
 
-		return db.Table("transfers").Insert(ctx, db.Values{"from_id": from, "to_id": to, "amount": amount})
+		_, err = db.Table("accounts").
+			WhereEq("id", to).
+			Increment(ctx, "balance", amount)
+		if err != nil {
+			return err
+		}
+
+		return db.Table("transfers").Insert(ctx, db.Values{
+			"from_id": from,
+			"to_id":   to,
+			"amount":  amount,
+		})
 	})
 }
 ```
@@ -948,7 +968,10 @@ var ErrInsufficientFunds = errors.New("the account's balance is too low")
 
 func Withdraw(ctx context.Context, id, amount int64) error {
 	return db.Transaction(ctx, func(ctx context.Context) error {
-		balance, err := db.Table("accounts").WhereEq("id", id).LockForUpdate().Value[int64](ctx, "balance")
+		balance, err := db.Table("accounts").
+			WhereEq("id", id).
+			LockForUpdate().
+			Value[int64](ctx, "balance")
 		if err != nil {
 			return err
 		}

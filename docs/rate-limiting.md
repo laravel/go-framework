@@ -298,7 +298,10 @@ func Store(r *web.Request) *web.Response {
 
 	if _, err := rate.Check(r, key, limit); err != nil {
 		if tooMany, ok := errors.AsType[*rate.TooManyAttemptsError](err); ok {
-			return web.Fail(tooMany.On("email", "Too many login attempts. Please try again in :seconds seconds."))
+			return web.Fail(tooMany.On(
+				"email",
+				"Too many login attempts. Please try again in :seconds seconds.",
+			))
 		}
 
 		return web.Fail(err)

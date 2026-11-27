@@ -302,7 +302,11 @@ message := slack.Message{
 		slack.Divider{},
 		slack.Image{URL: "https://example.com/charts/revenue.png", AltText: "Revenue this month"},
 		slack.Actions{Elements: []slack.Element{
-			slack.Button{Label: "View invoice", URL: "https://example.com/invoices/42", Style: slack.Primary},
+			slack.Button{
+				Label: "View invoice",
+				URL:   "https://example.com/invoices/42",
+				Style: slack.Primary,
+			},
 			slack.Button{Label: "Billing", URL: "https://example.com/billing"},
 		}},
 		slack.Context{Elements: []slack.ContextElement{slack.Markdown("Sent by Example")}},
@@ -402,7 +406,9 @@ type Refund struct {
 func (a Refund) Handle(ctx context.Context, interaction *slack.Interaction) error {
 	user, err := model.Query[models.User]().Where("slack_id", "=", interaction.UserID).First(ctx)
 	if errors.Is(err, sql.ErrNoRows) {
-		return interaction.Reply(ctx, slack.Message{Text: "Connect your Slack account to refund invoices."})
+		return interaction.Reply(ctx, slack.Message{
+			Text: "Connect your Slack account to refund invoices.",
+		})
 	}
 	if err != nil {
 		return err

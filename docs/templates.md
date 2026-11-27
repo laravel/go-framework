@@ -530,7 +530,9 @@ Select menus and checkboxes need a little more, because each option decides on i
 ```html
 <select name="rating">
     {{range $rating := seq 5}}
-        <option value="{{$rating}}"{{if selected "rating" $rating $.Book.Rating}} selected{{end}}>{{$rating}}</option>
+        <option
+            value="{{$rating}}"{{if selected "rating" $rating $.Book.Rating}} selected{{end}}
+        >{{$rating}}</option>
     {{end}}
 </select>
 
@@ -543,7 +545,11 @@ A single checkbox may take a `bool` as its current value. A browser sends nothin
 
 ```html
 <input type="hidden" name="published" value="0">
-<input type="checkbox" name="published" value="1"{{if checked "published" 1 .Post.Published}} checked{{end}}>
+<input
+    type="checkbox"
+    name="published"
+    value="1"{{if checked "published" 1 .Post.Published}} checked{{end}}
+>
 ```
 
 To list every message above the form, loop over `errors`. It lists the fields in the order your form's struct declares them, so the list reads top to bottom like the form:

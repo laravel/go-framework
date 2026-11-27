@@ -769,7 +769,10 @@ func Count(r *web.Request) *web.Response {
 Laravel sends an event's `Data` as it is when the data is a string or a `[]byte`, and as JSON otherwise. If you'd like to give an event a custom name that the browser can listen for separately, set its `Name`. To send HTML, such as a table row for each post as it's published, pass a `web.Partial` with a view's name and its data, and Laravel renders the view for the event:
 
 ```go
-if err := send(web.Event{Name: "post-published", Data: web.Partial{View: "posts.row", Data: post}}); err != nil {
+if err := send(web.Event{
+	Name: "post-published",
+	Data: web.Partial{View: "posts.row", Data: post},
+}); err != nil {
 	return err
 }
 ```

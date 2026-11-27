@@ -538,7 +538,10 @@ func Import(r *web.Request) *web.Response {
 			break
 		}
 		if err != nil {
-			return web.Abortf(http.StatusUnprocessableEntity, "Each row needs a name and an email address.")
+			return web.Abortf(
+				http.StatusUnprocessableEntity,
+				"Each row needs a name and an email address.",
+			)
 		}
 
 		contact := db.Values{"name": row[0], "email": row[1]}

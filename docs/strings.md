@@ -82,7 +82,8 @@ For upper and lower case, use the standard library's `strings.ToUpper` and `stri
 When you show how many of something there are, such as a post's comments, you may pass the count to `str.Plural`. It returns the word unchanged for a count of one and the plural for any other count, so you don't need an `if` for the singular:
 
 ```go
-summary := fmt.Sprintf("%d %s", len(comments), str.Plural("comment", len(comments))) // 1 comment, or 3 comments
+// 1 comment, or 3 comments
+summary := fmt.Sprintf("%d %s", len(comments), str.Plural("comment", len(comments)))
 ```
 
 <a name="substrings"></a>

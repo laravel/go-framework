@@ -473,7 +473,8 @@ import (
 func TestPruningRecentUsersEmptiesTheTable(t *testing.T) {
 	client := tests.New(t)
 
-	if err := db.Table("recent_users").Insert(client.Context(), db.Values{"name": "Taylor"}); err != nil {
+	err := db.Table("recent_users").Insert(client.Context(), db.Values{"name": "Taylor"})
+	if err != nil {
 		t.Fatal(err)
 	}
 

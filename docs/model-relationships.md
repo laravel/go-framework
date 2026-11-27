@@ -731,9 +731,14 @@ err := model.LoadMany(r, users, "posts", "profile")
 To [constrain the load](#constraining-eager-loads), pass `model.LoadQuery` or `model.LoadManyQuery` a function that adds clauses to the related models' query, as you would pass `WithQuery`. For example, a profile page might show only the user's five most recent published posts:
 
 ```go
-err := model.LoadQuery(r, &user, "posts", func(q *model.Builder[models.Post]) *model.Builder[models.Post] {
-	return q.WhereNotNull("published_at").Latest("published_at").Limit(5)
-})
+err := model.LoadQuery(
+	r,
+	&user,
+	"posts",
+	func(q *model.Builder[models.Post]) *model.Builder[models.Post] {
+		return q.WhereNotNull("published_at").Latest("published_at").Limit(5)
+	},
+)
 ```
 
 As with `WithQuery`, a `Limit` in `LoadManyQuery` applies to each model's related models, so every user in the slice gets up to five posts.

@@ -825,7 +825,10 @@ func Totals(r *web.Request) *web.Response {
 
 	reporting := db.Connection(r, "reporting")
 
-	totals, err := db.Select[regionTotal](reporting, "select region, sum(total) as total from sales group by region")
+	totals, err := db.Select[regionTotal](
+		reporting,
+		"select region, sum(total) as total from sales group by region",
+	)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -970,7 +973,13 @@ func Options() laravel.Options {
 		// ...
 		QueryListener: func(ctx context.Context, q db.ExecutedQuery) {
 			if q.Duration > 500*time.Millisecond {
-				slog.WarnContext(ctx, "slow query", "connection", q.Connection, "sql", q.SQL, "duration", q.Duration)
+				slog.WarnContext(
+					ctx,
+					"slow query",
+					"connection", q.Connection,
+					"sql", q.SQL,
+					"duration", q.Duration,
+				)
 			}
 		},
 	}

@@ -148,7 +148,8 @@ func Update(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	if err := redis.Default(r).Set(r, fmt.Sprintf("user:%d:preferences", id), data, 0).Err(); err != nil {
+	key := fmt.Sprintf("user:%d:preferences", id)
+	if err := redis.Default(r).Set(r, key, data, 0).Err(); err != nil {
 		return web.Fail(err)
 	}
 

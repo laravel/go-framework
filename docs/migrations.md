@@ -139,7 +139,8 @@ func indexPublishedPosts(ctx context.Context) error {
 
 	switch db.From(ctx).Dialect() {
 	case db.Postgres, db.SQLite:
-		query = "create index posts_published_at_index on posts (published_at) where published_at is not null"
+		query = "create index posts_published_at_index on posts (published_at) " +
+			"where published_at is not null"
 	case db.MySQL, db.MariaDB:
 		// MySQL and MariaDB have no partial indexes, so they index every row.
 		query = "create index posts_published_at_index on posts (published_at)"

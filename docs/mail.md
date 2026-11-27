@@ -257,12 +257,21 @@ Mail views are `html/template` files in `resources/views`, like your application
 
 {{define "content"}}
 <h1>Your order shipped</h1>
-<p>Thanks for shopping with us! We've packed up order #{{.Order.ID}} and handed it to the carrier.</p>
-<p>Use the tracking link below for the latest updates. It may take a few hours for the first scan to appear.</p>
+<p>
+    Thanks for shopping with us! We've packed up order #{{.Order.ID}} and handed it
+    to the carrier.
+</p>
+<p>
+    Use the tracking link below for the latest updates. It may take a few hours for
+    the first scan to appear.
+</p>
 
 {{template "mail::panel" (render "delivery" .)}}
 
-{{template "mail::button" (dict "Label" "Track your order" "URL" (route "orders.show" "order" .Order.ID))}}
+{{template "mail::button" (dict
+    "Label" "Track your order"
+    "URL" (route "orders.show" "order" .Order.ID)
+)}}
 {{end}}
 
 {{define "delivery"}}<strong>Estimated delivery</strong><br>{{.Order.ETA}}{{end}}
@@ -375,7 +384,10 @@ Then render your base view instead of `mail::layout`:
 {{define "content"}}
 <h1>Your order shipped</h1>
 
-{{template "mail::button" (dict "Label" "Track your order" "URL" (route "orders.show" "order" .Order.ID))}}
+{{template "mail::button" (dict
+    "Label" "Track your order"
+    "URL" (route "orders.show" "order" .Order.ID)
+)}}
 {{end}}
 ```
 

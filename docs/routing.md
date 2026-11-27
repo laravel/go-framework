@@ -519,7 +519,8 @@ A domain parameter matches one part of the host, so `{account}.example.com` matc
 When you link to a route on one of these domains, pass the domain's parameters along with the path's:
 
 ```go
-link, err := urls.Route(r, "users.show", "account", "acme", "user", 42) // http://acme.example.com/users/42
+// http://acme.example.com/users/42
+link, err := urls.Route(r, "users.show", "account", "acme", "user", 42)
 ```
 
 To learn more, check out the URL generation guide's section on [domain parameters](urls.md#domain-parameters).
@@ -822,8 +823,10 @@ When you need to allow origins that follow a pattern a `*` can't express, such a
 
 ```go
 m.Replace(middleware.HandleCORS{
-	AllowedOrigins:        []string{"https://app.example.com"},
-	AllowedOriginPatterns: []*regexp.Regexp{regexp.MustCompile(`^https://pr-\d+\.preview\.example\.com$`)},
+	AllowedOrigins: []string{"https://app.example.com"},
+	AllowedOriginPatterns: []*regexp.Regexp{
+		regexp.MustCompile(`^https://pr-\d+\.preview\.example\.com$`),
+	},
 })
 ```
 

@@ -43,9 +43,14 @@ import (
 )
 
 func Show(r *web.Request) *web.Response {
-	users, err := cache.Remember(r, "users:count", 10*time.Minute, func(ctx context.Context) (int, error) {
-		return db.Table("users").Count(ctx)
-	})
+	users, err := cache.Remember(
+		r,
+		"users:count",
+		10*time.Minute,
+		func(ctx context.Context) (int, error) {
+			return db.Table("users").Count(ctx)
+		},
+	)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -140,9 +145,14 @@ Most applications only need the store that `CACHE_STORE` selects. Sometimes you'
 ```go
 reports := cache.Named(r, "database")
 
-total, err := reports.Remember[int](r, "reports:total", time.Hour, func(ctx context.Context) (int, error) {
-	return db.Table("orders").Count(ctx)
-})
+total, err := reports.Remember[int](
+	r,
+	"reports:total",
+	time.Hour,
+	func(ctx context.Context) (int, error) {
+		return db.Table("orders").Count(ctx)
+	},
+)
 ```
 
 `cache.Named` takes the name of any store in the [table of stores](#configuration), a [store of your own](#cache-stores-of-your-own), or a store that a [package](packages.md) added. Naming a store that doesn't exist, or the `database` store in an application without a database, panics with a message that says what to fix.
@@ -198,9 +208,15 @@ If several requests miss the cache at the same time, each of them calls the func
 With `Remember`, the first request that finds an expired value must wait while your function recomputes it. For slow queries or API calls, `cache.Flexible` avoids that wait by serving the stale value right away while it refreshes the value in the background. Pass how long the value stays fresh, then how long Laravel may serve it in total:
 
 ```go
-posts, err := cache.Flexible(r, "posts:count", 5*time.Minute, 10*time.Minute, func(ctx context.Context) (int, error) {
-	return db.Table("posts").Count(ctx)
-})
+posts, err := cache.Flexible(
+	r,
+	"posts:count",
+	5*time.Minute,
+	10*time.Minute,
+	func(ctx context.Context) (int, error) {
+		return db.Table("posts").Count(ctx)
+	},
+)
 ```
 
 For the first 5 minutes, `Flexible` returns the cached value directly. Between 5 and 10 minutes, it returns the stale value right away and calls your function in a new goroutine to replace it, so the request doesn't wait. After 10 minutes, the value expires, and the next request calls the function before `Flexible` returns, as `Remember` does.
@@ -235,7 +251,10 @@ if started {
 Use `cache.PutMany` to store several keys and values with a shared lifetime, and `cache.Touch` to give an existing key a new lifetime without rewriting its value. `Touch` reports whether the key had a value to touch:
 
 ```go
-err := cache.PutMany(r, map[string]any{"user:1:name": "Taylor", "user:2:name": "Abigail"}, 10*time.Minute)
+err := cache.PutMany(r, map[string]any{
+	"user:1:name": "Taylor",
+	"user:2:name": "Abigail",
+}, 10*time.Minute)
 
 touched, err := cache.Touch(r, "report:monthly", 30*time.Minute)
 ```

@@ -347,7 +347,9 @@ func errorTracking(next slog.Handler, env *config.Env) (slog.Handler, error) {
 		return nil, err
 	}
 
-	errors := sentryslog.Option{LogLevel: []slog.Level{slog.LevelError}}.NewSentryHandler(context.Background())
+	errors := sentryslog.Option{
+		LogLevel: []slog.Level{slog.LevelError},
+	}.NewSentryHandler(context.Background())
 
 	return slog.NewMultiHandler(next, web.LogHandler(errors)), nil
 }

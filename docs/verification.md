@@ -213,7 +213,11 @@ func Verify(r *web.Request) *web.Response {
 	switch {
 	case errors.Is(err, urls.ErrExpired), errors.Is(err, urls.ErrInvalidSignature),
 		errors.Is(err, auth.ErrInvalidVerificationLink):
-		inertia.Flash(r, "status", "That verification link has expired or is invalid. Please request a new one.")
+		inertia.Flash(
+			r,
+			"status",
+			"That verification link has expired or is invalid. Please request a new one.",
+		)
 
 		return web.RedirectRoute("verification.notice")
 	case err != nil:
@@ -274,7 +278,11 @@ type UpdateEmail struct {
 
 func (UpdateEmail) Rules(r *web.Request) (validation.Rules, error) {
 	return validation.Rules{
-		"email": {rule.Required, rule.Email, rule.Unique("users", "email").Ignore(r.User[models.User]().ID)},
+		"email": {
+			rule.Required,
+			rule.Email,
+			rule.Unique("users", "email").Ignore(r.User[models.User]().ID),
+		},
 	}, nil
 }
 
@@ -285,7 +293,10 @@ func UpdateEmailAddress(r *web.Request) *web.Response {
 	}
 
 	user := r.User[models.User]()
-	if err := model.Update(r, user, db.Values{"email": form.Email, "email_verified_at": nil}); err != nil {
+	if err := model.Update(r, user, db.Values{
+		"email":             form.Email,
+		"email_verified_at": nil,
+	}); err != nil {
 		return web.Fail(err)
 	}
 
@@ -356,9 +367,13 @@ func Resend(r *web.Request) *web.Response {
 		return auth.RedirectIntended("/dashboard")
 	}
 
-	err := auth.SendVerificationLinkWith(r, user, func(ctx context.Context, user *models.User, link string) error {
-		return mail.To(user).Queue(ctx, VerifyYourEmail{Name: user.Name, URL: link})
-	})
+	err := auth.SendVerificationLinkWith(
+		r,
+		user,
+		func(ctx context.Context, user *models.User, link string) error {
+			return mail.To(user).Queue(ctx, VerifyYourEmail{Name: user.Name, URL: link})
+		},
+	)
 	if err != nil {
 		return web.Fail(err)
 	}

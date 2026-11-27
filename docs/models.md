@@ -605,7 +605,9 @@ posts, err := model.Query[models.Post]().Latest("created_at").Limit(10).Get(r)
 Sometimes the order depends on another table's rows, such as listing users by when they last logged in. Pass `OrderBySub` a [`db.Table` query](queries.md) that reads one value for each model, and compare the subquery's column with the model's table to tie the two together. `OrderBySubDesc` sorts largest first:
 
 ```go
-lastLogin := db.Table("logins").SelectRaw("max(created_at)").WhereColumn("logins.user_id", "=", "users.id")
+lastLogin := db.Table("logins").
+	SelectRaw("max(created_at)").
+	WhereColumn("logins.user_id", "=", "users.id")
 
 users, err := model.Query[models.User]().OrderBySubDesc(lastLogin).Get(r)
 ```

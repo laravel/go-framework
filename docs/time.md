@@ -84,10 +84,12 @@ The `time` package's documentation lists every [layout element](https://pkg.go.d
 In [templates](templates.md), the `date` function formats a time with the same layouts, and the `forHumans` function describes it relative to now, as [`date.ForHumans`](#the-time-between-dates) does in Go code. Without a layout, `date` renders times like `October 5, 2026`. Times display in their own location unless you give a location's name after the layout:
 
 ```html
-<time datetime="{{date "2006-01-02T15:04:05Z07:00" .CreatedAt}}">{{date .CreatedAt}}</time> {{/* October 5, 2026 */}}
-{{date "Jan 2, 15:04" .CreatedAt}}                                                          {{/* Oct 5, 14:30 */}}
-{{date "Jan 2, 15:04" "America/Chicago" .CreatedAt}}                                        {{/* Oct 5, 09:30 */}}
-{{forHumans .CreatedAt}}                                                                    {{/* 3 minutes ago */}}
+{{/* October 5, 2026 */}}
+<time datetime="{{date "2006-01-02T15:04:05Z07:00" .CreatedAt}}">{{date .CreatedAt}}</time>
+
+{{date "Jan 2, 15:04" .CreatedAt}}                     {{/* Oct 5, 14:30 */}}
+{{date "Jan 2, 15:04" "America/Chicago" .CreatedAt}}   {{/* Oct 5, 09:30 */}}
+{{forHumans .CreatedAt}}                               {{/* 3 minutes ago */}}
 ```
 
 <a name="date-arithmetic"></a>

@@ -512,9 +512,12 @@ Scheduled package tasks run automatically whenever the application runs its sche
 To roll out a change to your package gradually, such as a new quote picker, define a [feature flag](feature-flags.md) for it and register it with `app.Features`:
 
 ```go
-var NewPicker = feature.Define("inspire.new_picker", func(ctx context.Context, _ feature.Global) (bool, error) {
-	return false, nil
-})
+var NewPicker = feature.Define(
+	"inspire.new_picker",
+	func(ctx context.Context, _ feature.Global) (bool, error) {
+		return false, nil
+	},
+)
 
 func (q *Quotes) Register(app *laravel.Registrar) error {
 	app.Features(NewPicker)
@@ -601,7 +604,10 @@ i := slices.IndexFunc(q.all, func(quote string) bool {
 	return strings.ContainsFunc(quote, unicode.IsControl)
 })
 if i >= 0 {
-	return fmt.Errorf("the quote %q can't be sent in a header: turn off INSPIRE_HEADER, or remove the quote", q.all[i])
+	return fmt.Errorf(
+		"the quote %q can't be sent in a header: turn off INSPIRE_HEADER, or remove the quote",
+		q.all[i],
+	)
 }
 
 return nil

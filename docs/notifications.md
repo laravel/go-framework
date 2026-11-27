@@ -131,7 +131,10 @@ func (n TeamInvoicePaid) Messages(team *models.Team) (notification.Messages, err
 		Channels: []any{slack.Message{
 			Text: slack.Markdownf("Invoice #%d is paid", n.Invoice.ID),
 			Blocks: []slack.Block{
-				slack.Section{Text: "Invoice paid.", Fields: []slack.Field{{Label: "Amount", Value: amount}}},
+				slack.Section{
+					Text:   "Invoice paid.",
+					Fields: []slack.Field{{Label: "Amount", Value: amount}},
+				},
 				slack.Actions{Elements: []slack.Element{
 					slack.Button{Label: "View invoice", URL: n.URL},
 				}},
@@ -429,7 +432,9 @@ sent.AssertSentTo(&customer, func(paid notificationtest.Sent[notifications.Invoi
 	}
 	email, ok := paid.Mail.Mailable.(mails.InvoicePaidEmail)
 
-	return ok && paid.Mail.Subject == fmt.Sprintf("Invoice #%d is paid", invoice.ID) && email.Name == customer.Name
+	return ok &&
+		paid.Mail.Subject == fmt.Sprintf("Invoice #%d is paid", invoice.ID) &&
+		email.Name == customer.Name
 })
 ```
 
