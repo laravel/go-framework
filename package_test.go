@@ -578,6 +578,21 @@ func TestALogHandlerThatFailsStopsTheApplication(t *testing.T) {
 	}
 }
 
+func TestAnInvalidLogHandlerSettingStopsTheApplication(t *testing.T) {
+	_, err := laravel.New(laravel.Options{
+		Config: laraveltest.Config(),
+		Env:    config.NewEnv(map[string]string{"TRACKER_ENABLED": "maybe"}),
+		LogHandler: func(next slog.Handler, env *config.Env) (slog.Handler, error) {
+			_ = env.Bool("TRACKER_ENABLED", true)
+
+			return next, nil
+		},
+	})
+	if err == nil || !strings.Contains(err.Error(), "TRACKER_ENABLED") {
+		t.Errorf("New returned %v, want an error about TRACKER_ENABLED", err)
+	}
+}
+
 var errCardDeclined = errors.New("the card was declined")
 
 func TestAPackagesErrorsApplyBeforeTheApplications(t *testing.T) {
@@ -633,6 +648,39 @@ func TestAPackagesErrorsApplyBeforeTheApplications(t *testing.T) {
 	}
 }
 
+func TestAPackageRespondReturningNilKeepsTheResponseForLaterHooks(t *testing.T) {
+	first := registerFunc(func(app *laravel.Registrar) {
+		app.Errors(web.Errors{
+			Respond: func(r *web.Request, res *web.Response, err error) *web.Response {
+				return res.WithHeader("X-First", "yes")
+			},
+		})
+	})
+	passthrough := registerFunc(func(app *laravel.Registrar) {
+		app.Errors(web.Errors{
+			Respond: func(r *web.Request, res *web.Response, err error) *web.Response {
+				return nil
+			},
+		})
+	})
+	client := laraveltest.New(t, laravel.Options{
+		Packages: []laravel.Package{first, passthrough},
+		Routes: laravel.Routes{API: func(route *routing.Router, _ *config.Config) {
+			route.Get("/boom", func(r *web.Request) *web.Response { return web.Abort(http.StatusNotFound) })
+		}},
+		Errors: web.Errors{
+			Respond: func(r *web.Request, res *web.Response, err error) *web.Response {
+				return res.WithHeader("X-App", "yes")
+			},
+		},
+	})
+
+	client.Get("/api/boom").
+		AssertNotFound().
+		AssertHeader("X-First", "yes").
+		AssertHeader("X-App", "yes")
+}
+
 func TestConfigureRunsBeforePackageRegister(t *testing.T) {
 	var seenName string
 	_, err := laravel.New(laravel.Options{
@@ -651,6 +699,33 @@ func TestConfigureRunsBeforePackageRegister(t *testing.T) {
 	}
 	if seenName != "ConfiguredApp" {
 		t.Errorf("package Register saw App.Name = %q, want ConfiguredApp", seenName)
+	}
+}
+
+func TestPackageRegisterSeesResolvedDefaultDatabaseConnection(t *testing.T) {
+	var seenURL string
+	cfg := laraveltest.Config()
+	cfg.Database.Default = "reporting"
+	app, err := laravel.New(laravel.Options{
+		Config:  cfg,
+		Drivers: databaseDrivers,
+		Configure: func(cfg *config.Config, _ *config.Env) {
+			cfg.Database.Connections = map[string]config.Connection{
+				"reporting": {URL: "sqlite::memory:"},
+			}
+		},
+		Packages: []laravel.Package{
+			registerFunc(func(app *laravel.Registrar) {
+				seenURL = app.Config().Database.URL
+			}),
+		},
+	})
+	if err != nil {
+		t.Fatalf("New returned %v", err)
+	}
+	_ = app.Close()
+	if seenURL != "sqlite::memory:" {
+		t.Errorf("package Register saw Database.URL = %q, want sqlite::memory:", seenURL)
 	}
 }
 
