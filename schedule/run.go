@@ -224,7 +224,7 @@ func (r *run) attempt(ctx context.Context, task *Task) (failed bool) {
 	admitted, release, err := r.admit(ctx, task)
 	switch {
 	case err != nil:
-		if tracer := telemetry.Child(ctx); tracer != nil {
+		if tracer := telemetry.Tracer(ctx); tracer != nil {
 			var span trace.Span
 			ctx, span = tracer.Start(ctx, task.name)
 			defer telemetry.End(span, err)
@@ -235,8 +235,10 @@ func (r *run) attempt(ctx context.Context, task *Task) (failed bool) {
 		return r.emit(ctx, TaskSkipped{Task: info})
 	}
 
+	// A task is a span inside schedule:run's, or starts a trace of its own
+	// under schedule:work, which is long-running and has no span.
 	var span trace.Span
-	if tracer := telemetry.Child(ctx); tracer != nil {
+	if tracer := telemetry.Tracer(ctx); tracer != nil {
 		ctx, span = tracer.Start(ctx, task.name)
 	}
 	failed = r.emit(ctx, TaskStarting{Task: info})
