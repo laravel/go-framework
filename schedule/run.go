@@ -556,10 +556,16 @@ func (s *Schedule) List(ctx context.Context, now time.Time) ([]Listed, error) {
 // tasks and returns the names of the tasks whose locks were cleared.
 func (s *Schedule) ClearLocks(ctx context.Context) ([]string, error) {
 	var cleared []string
+	seen := map[string]bool{}
 	for _, task := range s.tasks {
-		if task.overlapFor == 0 || slices.Contains(cleared, task.name) {
+		if task.overlapFor == 0 {
 			continue
 		}
+		key := task.lockName() + ":overlap"
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
 		locked, err := s.locked(ctx, task)
 		if err != nil {
 			return cleared, err
@@ -567,7 +573,7 @@ func (s *Schedule) ClearLocks(ctx context.Context) ([]string, error) {
 		if !locked {
 			continue
 		}
-		if err := s.config.Cache.Lock(task.lockName()+":overlap", task.overlapFor).ForceRelease(ctx); err != nil {
+		if err := s.config.Cache.RestoreLock(key, "").ForceRelease(ctx); err != nil {
 			return cleared, err
 		}
 		cleared = append(cleared, task.name)
