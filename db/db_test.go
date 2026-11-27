@@ -874,10 +874,14 @@ func TestWithinJoinsTheTransactionThatBeganOnTheConnection(t *testing.T) {
 			t.Error("outside a transaction, Within returned another connection")
 		}
 
-		other := conn.WithMorphs()
-		err := db.Transaction(ctx, func(ctx context.Context) error {
+		other := open(t, "sqlite::memory:")
+		derived := conn.WithMorphs()
+		err := db.Transaction(derived.Context(ctx), func(ctx context.Context) error {
 			if other.Within(ctx) != other {
 				t.Error("Within joined a transaction that began on another connection")
+			}
+			if conn.Within(ctx) == conn {
+				t.Error("Within missed a transaction that began on a shallow copy of the connection")
 			}
 			err := db.Transaction(ctx, func(ctx context.Context) error {
 				return db.Table("dbtest_users").On(conn.Within(ctx)).Insert(ctx, db.Values{"name": "Within", "email": "within@example.com"})
@@ -893,6 +897,28 @@ func TestWithinJoinsTheTransactionThatBeganOnTheConnection(t *testing.T) {
 
 		if count, err := db.Table("dbtest_users").On(conn).Where("name", "=", "Within").Count(ctx); err != nil || count != 0 {
 			t.Errorf("%d rows that Within wrote outlived the rollback, %v, want none", count, err)
+		}
+
+		// Under RefreshDatabase, stores hold the outer AsCommitted transaction
+		// while the application uses a WithMorphs copy of it.
+		outer, err := conn.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = outer.Rollback(ctx) }()
+		storeConn := outer.AsCommitted()
+		appConn := storeConn.WithMorphs()
+		err = db.Transaction(appConn.Context(ctx), func(ctx context.Context) error {
+			if err := db.Table("dbtest_users").On(storeConn.Within(ctx)).Insert(ctx, db.Values{"name": "Nested", "email": "nested@example.com"}); err != nil {
+				return err
+			}
+			return errors.New("roll back savepoint")
+		})
+		if err == nil || err.Error() != "roll back savepoint" {
+			t.Fatal(err)
+		}
+		if count, err := db.Table("dbtest_users").On(appConn).Where("name", "=", "Nested").Count(ctx); err != nil || count != 0 {
+			t.Errorf("%d rows that Within wrote in a savepoint outlived its rollback, %v, want none", count, err)
 		}
 	})
 }
