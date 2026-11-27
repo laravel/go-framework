@@ -698,12 +698,13 @@ func oneByOne[T any](pages iter.Seq2[[]T, error]) iter.Seq2[T, error] {
 // of affected rows. If T has an UpdatedAt field and values does not include
 // updated_at, Update sets updated_at automatically.
 func (b *Builder[T]) Update(ctx context.Context, values db.Values) (int64, error) {
+	ctx = b.context(ctx)
 	values, err := b.schema.encrypting(b.schema.touched(ctx, values))
 	if err != nil {
 		return 0, err
 	}
 
-	return b.query.Update(b.context(ctx), values)
+	return b.query.Update(ctx, values)
 }
 
 // Increment atomically adds by to column on every matching row directly in the
