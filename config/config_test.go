@@ -92,6 +92,7 @@ func TestDefault(t *testing.T) {
 			"default": {URL: "redis://127.0.0.1:6379"},
 			"cache":   {URL: "redis://127.0.0.1:6379", DB: 1},
 		}},
+		Search:  config.Search{Engine: "database", DebounceFor: 5 * time.Second, MaxWait: time.Minute},
 		Tracing: config.Tracing{Sampler: "parentbased_always_on", SamplerRatio: 1},
 		Cloud:   config.LaravelCloud{Socket: "unix:///tmp/cloud-init.sock"},
 	}
@@ -218,6 +219,9 @@ func TestFromEnv(t *testing.T) {
 		"BROADCAST_QUEUE_CONNECTION":   "database",
 		"BROADCAST_QUEUE":              "broadcasts",
 		"REDIS_URL":                    "rediss://app:secret@redis.internal:6380",
+		"SEARCH_ENGINE":                "Meilisearch",
+		"SEARCH_PREFIX":                "orders_",
+		"SEARCH_QUEUE":                 "true",
 		"REDIS_DB":                     "3",
 		"REDIS_CACHE_DB":               "4",
 		"REDIS_CACHE_CONNECTION":       "values",
@@ -357,6 +361,7 @@ func TestFromEnv(t *testing.T) {
 			"default": {URL: "rediss://app:secret@redis.internal:6380", DB: 3},
 			"cache":   {URL: "rediss://app:secret@redis.internal:6380", DB: 4},
 		}},
+		Search:  config.Search{Engine: "meilisearch", Prefix: "orders_", Queue: true, DebounceFor: 5 * time.Second, MaxWait: time.Minute},
 		Tracing: config.Tracing{Sampler: "parentbased_always_on", SamplerRatio: 1},
 		Cloud: config.LaravelCloud{
 			Socket: "unix:///run/cloud-events.sock",

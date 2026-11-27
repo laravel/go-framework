@@ -41,6 +41,7 @@
     - [Processes](processes.md)
     - [Queues](queues.md)
     - [Rate Limiting](rate-limiting.md)
+    - [Search](search.md)
     - [Task Scheduling](scheduling.md)
     - [Workflows](workflows.md)
 - ## Database

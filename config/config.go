@@ -53,6 +53,7 @@ type Config struct {
 	Social      Social
 	Queue       Queue
 	Redis       Redis
+	Search      Search
 	Tracing     Tracing
 	Workflow    Workflow
 
@@ -337,6 +338,7 @@ func FromEnv(env *Env) *Config {
 		Social:      socialFromEnv(env),
 		Queue:       queueFromEnv(env),
 		Redis:       redisFromEnv(env),
+		Search:      searchFromEnv(env),
 		Tracing:     tracingFromEnv(env),
 		Workflow:    workflowFromEnv(env),
 

@@ -61,6 +61,7 @@ import (
 	"go.laravel.com/redis"
 	"go.laravel.com/routing"
 	"go.laravel.com/schedule"
+	"go.laravel.com/search"
 	"go.laravel.com/session"
 	"go.laravel.com/slack"
 	"go.laravel.com/sms"
@@ -215,6 +216,12 @@ type Options struct {
 	// relationship's type column may reference, such as models.Post{}, so
 	// morph_to queries can resolve a model type from its morph name.
 	Morphs []any
+	// Searchable registers a zero value of each model type that
+	// [go.laravel.com/search.Query] searches, such as models.Post{}. Laravel
+	// reads each model's search struct tags and keeps its index in sync after
+	// model writes. A listed type without search tags, or with a tag Laravel
+	// doesn't know, causes [New] to return an error that names the field.
+	Searchable []any
 
 	// Listeners registers the application's event listeners (typically defined
 	// in listeners.All). They run after any listeners registered by packages.
@@ -369,6 +376,7 @@ type App struct {
 	lottery     lottery.Results
 	users       map[reflect.Type]any
 	services    []any
+	searcher    *search.Searcher
 
 	cipher    *crypt.Encrypter
 	cipherErr error
@@ -465,7 +473,15 @@ func New(options Options) (*App, error) {
 	// mustn't cost the email another listener sends.
 	broadcaster, broadcastErr := newBroadcaster(cfg, logger, app)
 	listeners := slices.Concat(packages.listeners, options.Listeners)
-	events := event.New(append([]event.Listener{event.Listen(broadcaster.Event).ContinueOnError()}, bind(listeners)...))
+	searcher, searchErr := search.New(search.Config{
+		Models:      options.Searchable,
+		Engine:      cfg.Search.Engine,
+		Prefix:      cfg.Search.Prefix,
+		Queue:       cfg.Search.Queue,
+		DebounceFor: cfg.Search.DebounceFor,
+		MaxWait:     cfg.Search.MaxWait,
+	})
+	events := event.New(append([]event.Listener{event.Listen(broadcaster.Event).ContinueOnError(), searcher.Listener()}, bind(listeners)...))
 	encrypter, encrypterErr := crypt.New(cfg.App.Key, cfg.App.Cipher, cfg.App.PreviousKeys...)
 	conn = conn.WithEncrypter(encrypter).WithMorphs(options.Morphs...)
 	for name, other := range connections {
@@ -488,6 +504,7 @@ func New(options Options) (*App, error) {
 	jobs := slices.Concat(
 		[]any{deliverBroadcast{}, deliverMail{}, deliverNotification{}, deliverSMS{}, runSlackAction{}},
 		workflow.Jobs(),
+		search.Jobs(),
 		packages.jobs,
 		options.Jobs,
 		queuedJobs(listeners),
@@ -518,6 +535,7 @@ func New(options Options) (*App, error) {
 		ticksErr,
 		usersErr,
 		socialErr,
+		searchErr,
 		prepareErr,
 		loggerErr,
 		dbErr,
@@ -597,7 +615,8 @@ func New(options Options) (*App, error) {
 		process:     process.New(process.Options{BasePath: cfg.App.BasePath, Logger: logger}),
 		lottery:     options.Lottery,
 		users:       users,
-		services:    slices.Concat(packages.services, []any{workflows, socialProviders}),
+		services:    slices.Concat(packages.services, []any{workflows, socialProviders, searcher}),
+		searcher:    searcher,
 
 		cipher:    encrypter,
 		cipherErr: encrypterErr,

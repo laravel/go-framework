@@ -46,6 +46,8 @@ func (a *App) commands(program string) []Command {
 		&makeJobCommand{app: a},
 		&vendorPublishCommand{app: a},
 		&featurePurgeCommand{app: a},
+		&searchImportCommand{app: a},
+		&searchFlushCommand{app: a},
 	}, slices.Concat(a.queueCommands(), a.scheduleCommands(), workflowCommands(), a.ownCommands)...)
 
 	return all.commands
