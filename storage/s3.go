@@ -14,7 +14,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"go.laravel.com/config"
@@ -27,13 +26,12 @@ const partSize = 8 << 20
 
 // s3 keeps files in an S3-compatible bucket, through its REST API.
 type s3 struct {
-	bucket   string
-	endpoint string
-	// base returns the bucket's URL, without a trailing slash, once the
-	// region is known.
-	base   func() *url.URL
-	region func() string
-	public string
+	bucket      string
+	endpoint    string
+	endpointURL *url.URL
+	pathStyle   bool
+	region      func() string
+	public      string
 	// private is set for a private Laravel Cloud bucket, which has no
 	// public URLs.
 	private     bool
@@ -46,9 +44,18 @@ type s3 struct {
 // with an error that says so. A disk without keys signs with the
 // credentials the default AWS chain finds.
 func newS3(cfg config.S3Disk) (driver, error) {
-	for _, link := range []string{cfg.Endpoint, cfg.URL} {
-		if parsed, err := url.Parse(link); link != "" && (err != nil || parsed.Host == "" || parsed.Scheme != "http" && parsed.Scheme != "https") {
-			return nil, fmt.Errorf("%q isn't an HTTP or HTTPS URL", link)
+	var endpointURL *url.URL
+	if cfg.Endpoint != "" {
+		var err error
+		endpointURL, err = parseHTTPURL(cfg.Endpoint)
+		if err != nil {
+			return nil, err
+		}
+		endpointURL.Path = strings.TrimRight(endpointURL.Path, "/")
+	}
+	if cfg.URL != "" {
+		if _, err := parseHTTPURL(cfg.URL); err != nil {
+			return nil, err
 		}
 	}
 	if cfg.Bucket == "" {
@@ -57,32 +64,26 @@ func newS3(cfg config.S3Disk) (driver, error) {
 	if cfg.Endpoint != "" && !cfg.PathStyle && strings.ContainsAny(cfg.Bucket, "./_") {
 		return nil, fmt.Errorf("the bucket %s can't be part of a host name: set AWS_USE_PATH_STYLE_ENDPOINT", cfg.Bucket)
 	}
-	region, keys := aws.Region(cfg.Region, cfg.Endpoint), cfg.Credentials
 
 	return &s3{
-		bucket:   cfg.Bucket,
-		endpoint: strings.TrimRight(cfg.Endpoint, "/"),
-		base: sync.OnceValue(func() *url.URL {
-			base := &url.URL{Scheme: "https", Host: cfg.Bucket + ".s3." + region() + ".amazonaws.com"}
-			switch {
-			case cfg.Endpoint != "" && cfg.PathStyle:
-				endpoint, _ := url.Parse(strings.TrimRight(cfg.Endpoint, "/"))
-				base = &url.URL{Scheme: endpoint.Scheme, Host: endpoint.Host, Path: endpoint.Path + "/" + cfg.Bucket}
-			case cfg.Endpoint != "":
-				endpoint, _ := url.Parse(strings.TrimRight(cfg.Endpoint, "/"))
-				base = &url.URL{Scheme: endpoint.Scheme, Host: cfg.Bucket + "." + endpoint.Host, Path: endpoint.Path}
-			case cfg.PathStyle:
-				base = &url.URL{Scheme: "https", Host: "s3." + region() + ".amazonaws.com", Path: "/" + cfg.Bucket}
-			}
-			base.RawPath = aws.Escape(base.Path, true)
-
-			return base
-		}),
-		region:      region,
+		bucket:      cfg.Bucket,
+		endpoint:    strings.TrimRight(cfg.Endpoint, "/"),
+		endpointURL: endpointURL,
+		pathStyle:   cfg.PathStyle,
+		region:      aws.Region(cfg.Region, cfg.Endpoint),
 		public:      strings.TrimRight(cfg.URL, "/"),
-		credentials: aws.CredentialsFor(keys),
+		credentials: aws.CredentialsFor(cfg.Credentials),
 		client:      &http.Client{},
 	}, nil
+}
+
+func parseHTTPURL(link string) (*url.URL, error) {
+	parsed, err := url.Parse(link)
+	if err != nil || parsed.Host == "" || parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return nil, fmt.Errorf("%q isn't an HTTP or HTTPS URL", link)
+	}
+
+	return parsed, nil
 }
 
 // newCloud returns the Laravel Cloud bucket that cfg describes, through
@@ -111,17 +112,39 @@ func newCloud(cfg config.CloudDisk) (driver, error) {
 	return bucket, nil
 }
 
-func (s *s3) publicURL() string {
-	return cmp.Or(s.public, s.base().String())
+func (s *s3) base(region string) url.URL {
+	var base url.URL
+	switch {
+	case s.endpointURL != nil && s.pathStyle:
+		base = url.URL{Scheme: s.endpointURL.Scheme, Host: s.endpointURL.Host, Path: s.endpointURL.Path + "/" + s.bucket}
+	case s.endpointURL != nil:
+		base = url.URL{Scheme: s.endpointURL.Scheme, Host: s.bucket + "." + s.endpointURL.Host, Path: s.endpointURL.Path}
+	case s.pathStyle:
+		base = url.URL{Scheme: "https", Host: "s3." + region + ".amazonaws.com", Path: "/" + s.bucket}
+	default:
+		base = url.URL{Scheme: "https", Host: s.bucket + ".s3." + region + ".amazonaws.com"}
+	}
+	base.RawPath = aws.Escape(base.Path, true)
+
+	return base
 }
 
-func (s *s3) signer() aws.Signer {
-	return aws.Signer{Credentials: s.credentials, Region: s.region(), Service: "s3"}
+func (s *s3) publicURL() string {
+	if s.public != "" {
+		return s.public
+	}
+	base := s.base(s.region())
+
+	return base.String()
+}
+
+func (s *s3) signer(region string) aws.Signer {
+	return aws.Signer{Credentials: s.credentials, Region: region, Service: "s3"}
 }
 
 // object returns the URL of key in the bucket.
-func (s *s3) object(key string, query url.Values) *url.URL {
-	link := *s.base()
+func (s *s3) object(region, key string, query url.Values) *url.URL {
+	link := s.base(region)
 	link.Path += "/" + key
 	link.RawPath += "/" + aws.Escape(key, true)
 	link.RawQuery = aws.Query(query)
@@ -136,13 +159,14 @@ func (s *s3) do(ctx context.Context, method, key string, query url.Values, heade
 	if err != nil {
 		return nil, err
 	}
-	req.URL = s.object(key, query)
+	region := s.region()
+	req.URL = s.object(region, key, query)
 	req.Host = req.URL.Host
 	req.ContentLength = length
 	for name, values := range header {
 		req.Header[name] = values
 	}
-	if err := s.signer().Sign(ctx, req, aws.UnsignedPayload); err != nil {
+	if err := s.signer(region).Sign(ctx, req, aws.UnsignedPayload); err != nil {
 		return nil, fmt.Errorf("storage: S3: %w", err)
 	}
 
@@ -565,7 +589,8 @@ func (s *s3) presign(ctx context.Context, method, key string, lifetime time.Dura
 	if lifetime < time.Second || lifetime > 7*24*time.Hour {
 		return SignedRequest{}, fmt.Errorf("storage: S3 signs URLs for a second to a week, not %s", lifetime)
 	}
-	link, err := s.signer().Presign(ctx, method, s.object(key, nil), lifetime)
+	region := s.region()
+	link, err := s.signer(region).Presign(ctx, method, s.object(region, key, nil), lifetime)
 	if err != nil {
 		return SignedRequest{}, fmt.Errorf("storage: S3: %w", err)
 	}
