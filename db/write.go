@@ -514,7 +514,8 @@ func (q *Query) UpdateOrInsert(ctx context.Context, attributes, values Values) e
 		return err
 	}
 
-	row := maps.Clone(attributes)
+	row := make(Values, len(attributes)+len(values))
+	maps.Copy(row, attributes)
 	maps.Copy(row, values)
 
 	return q.On(conn).Insert(ctx, row)
