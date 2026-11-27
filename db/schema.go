@@ -24,10 +24,10 @@ type SchemaBuilder struct {
 	db *DB
 }
 
-// Schema returns a [SchemaBuilder] bound to d, or to the transaction d
-// represents. For context-based migrations, use package schema instead.
+// Schema returns a [SchemaBuilder] bound to d's writer, or to the transaction
+// d represents. For context-based migrations, use package schema instead.
 func (d *DB) Schema() *SchemaBuilder {
-	return &SchemaBuilder{db: d}
+	return &SchemaBuilder{db: d.Writer()}
 }
 
 // Create creates a new table using the columns, indexes, and foreign keys added

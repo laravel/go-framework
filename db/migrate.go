@@ -71,6 +71,7 @@ const migrationsTable = "migrations"
 // lock on MySQL and MariaDB (requiring at least two pool connections), and
 // SQLite's write lock per migration.
 func (m Migrator) Migrate(ctx context.Context) (int, error) {
+	m.DB = m.DB.Writer()
 	unlock, err := m.lock(ctx)
 	if err != nil {
 		return 0, err
@@ -84,6 +85,7 @@ func (m Migrator) Migrate(ctx context.Context) (int, error) {
 // [SchemaBuilder.DropAllTables], then runs every migration from scratch and
 // returns the number applied.
 func (m Migrator) Fresh(ctx context.Context) (int, error) {
+	m.DB = m.DB.Writer()
 	unlock, err := m.lock(ctx)
 	if err != nil {
 		return 0, err
@@ -256,6 +258,7 @@ func (m Migrator) Status(ctx context.Context) ([]MigrationStatus, error) {
 	if err := m.check(); err != nil {
 		return nil, err
 	}
+	m.DB = m.DB.Writer()
 
 	ran := map[string]migrationRecord{}
 	exists, err := m.DB.Schema().HasTable(ctx, migrationsTable)
