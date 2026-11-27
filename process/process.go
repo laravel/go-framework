@@ -131,7 +131,7 @@ func (r *Runner) with(change func(r *Runner)) *Runner {
 
 	next := *r
 	next.env = maps.Clone(r.env)
-	next.unset = slices.Clip(r.unset)
+	next.unset = slices.Clone(r.unset)
 	change(&next)
 
 	return &next
