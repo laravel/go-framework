@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"crypto/subtle"
+	"errors"
 	"net/http"
 
 	"go.laravel.com/config"
@@ -53,7 +54,7 @@ type ValidateCSRFToken struct {
 // is set. It returns a 500 error if no session is attached to r.
 func (m ValidateCSRFToken) Handle(r *web.Request, next web.Next) *web.Response {
 	if !r.HasSession() {
-		return web.Abortf(http.StatusInternalServerError, "middleware: ValidateCSRFToken needs a session: it must run inside the StartSession middleware")
+		return web.Fail(errors.New("middleware: ValidateCSRFToken needs a session: it must run inside the StartSession middleware"))
 	}
 
 	if err := m.check(r); err != nil {
@@ -109,9 +110,12 @@ func csrfToken(r *web.Request) (string, error) {
 		return header, nil
 	}
 
-	encrypted := r.Header.Get(csrfCookieHeader)
-	if encrypted == "" {
+	xsrf := r.Header.Get(csrfCookieHeader)
+	if xsrf == "" {
 		return "", nil
+	}
+	if encrypts, _ := encryptsCookie(r, csrfCookie); !encrypts {
+		return xsrf, nil
 	}
 
 	encrypter, err := crypt.From(r)
@@ -121,7 +125,7 @@ func csrfToken(r *web.Request) (string, error) {
 
 	// Decrypting as the cookie's value accepts only what was encrypted for
 	// that cookie, not any value the application has encrypted.
-	value, _ := cookie.Decrypt(encrypter, csrfCookie, encrypted)
+	value, _ := cookie.Decrypt(encrypter, csrfCookie, xsrf)
 
 	return value, nil
 }

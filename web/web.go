@@ -116,7 +116,11 @@ func (h Handler) Within(timeout time.Duration, cause error) Handler {
 		// The context stays live after an answer in time, since a streamed
 		// body is sent after the handler returns.
 		ctx, cancel := context.WithCancelCause(r.Context())
-		timer := time.AfterFunc(timeout, func() { cancel(cause) })
+		timedOut := make(chan struct{})
+		timer := time.AfterFunc(timeout, func() {
+			cancel(cause)
+			close(timedOut)
+		})
 		defer timer.Stop()
 
 		detached := *r.state
@@ -132,9 +136,13 @@ func (h Handler) Within(timeout time.Duration, cause error) Handler {
 				return Fail(&Error{Status: http.StatusServiceUnavailable, Err: stopped})
 			}
 
-			// The visitor left, and the handler's answer is still the one
-			// to log.
-			res = <-answered
+			// The visitor left, so wait for the handler's answer up to the
+			// timeout.
+			select {
+			case res = <-answered:
+			case <-timedOut:
+				return Fail(&Error{Status: http.StatusServiceUnavailable, Err: cause})
+			}
 		}
 		*r.state = detached
 

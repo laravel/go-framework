@@ -518,7 +518,10 @@ func applyScope(q *db.Query, t reflect.Type, s *schema, name, field string) *db.
 		panic(fmt.Sprintf("model: %s's tag has the option scope=%s, so %s has the method func (%[3]s) %[2]s(q *model.Builder[%[3]s]) *model.Builder[%[3]s]", field, name, t.Name()))
 	}
 
-	return method.Call([]reflect.Value{reflect.ValueOf(b)})[0].Interface().(scopeBuilder).built()
+	return q.Scoped(func(q *db.Query) *db.Query {
+		b.start(q)
+		return method.Call([]reflect.Value{reflect.ValueOf(b)})[0].Interface().(scopeBuilder).built()
+	})
 }
 
 // columns returns the columns a query of the related models selects: the
@@ -829,7 +832,11 @@ func Related[R, T any](m *T, relation string) *Builder[R] {
 	related := schemaOf[R]()
 	k := r.keys(s, related)
 
-	value, _ := keyValue(s.keyField(k.local, r).Value(reflect.ValueOf(m).Elem()))
+	value, ok := keyValue(s.keyField(k.local, r).Value(reflect.ValueOf(m).Elem()))
+	if !ok {
+		q := r.rows(s, related, []any{}).Select(r.columns(s, related)...).WhereRaw("1 = 0")
+		return &Builder[R]{schema: related, query: q}
+	}
 	q := r.rows(s, related, []any{value}).Select(r.columns(s, related)...).Where(k.remote, "=", value)
 
 	return &Builder[R]{schema: related, query: q}

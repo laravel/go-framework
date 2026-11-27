@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"encoding"
 	"fmt"
 	"reflect"
 	"slices"
@@ -153,7 +154,7 @@ func (q *Query) CursorPaginateFunc[T any](ctx context.Context, page pagination.P
 // page instead.
 func cursorFits(q *Query, cursor pagination.Cursor, orders []order, row reflect.Type) bool {
 	var fields []Field
-	if row.Kind() == reflect.Struct && row != timeType {
+	if !scansWhole(row) {
 		fields = Fields(row)
 	}
 
@@ -192,6 +193,10 @@ func fits(value any, t reflect.Type) bool {
 	}
 	if reflect.PointerTo(t).Implements(scannerType) {
 		return reflect.New(t).Interface().(sql.Scanner).Scan(value) == nil
+	}
+	if textual(t) {
+		text, ok := value.(string)
+		return ok && reflect.New(t).Interface().(encoding.TextUnmarshaler).UnmarshalText([]byte(text)) == nil
 	}
 
 	value, err := driver.DefaultParameterConverter.ConvertValue(value)
@@ -266,13 +271,9 @@ func (q *Query) cursorPage(orders []order, cursor pagination.Cursor, backwards b
 		page = everyQuery(q, func(g *Query) *Query { return past(g, orders, cursor.Values, backwards) })
 	}
 
-	page.orders = make([]order, len(orders))
-	for i, o := range orders {
-		if o.desc != backwards {
-			page.orders[i] = order{o.column, true, quoted(o.column, " desc")}
-		} else {
-			page.orders[i] = order{o.column, false, quoted(o.column, " asc")}
-		}
+	page.orders = nil
+	for _, o := range orders {
+		page = page.orderBy(o.column, o.desc != backwards)
 	}
 	page.offset = 0
 
@@ -362,6 +363,12 @@ func cursorValueOf(v reflect.Value) (any, error) {
 			return nil, errNullCursor
 		}
 		v = reflect.ValueOf(value)
+	} else if textual(v.Type()) {
+		text, err := value.(encoding.TextMarshaler).MarshalText()
+		if err != nil {
+			return nil, err
+		}
+		return string(text), nil
 	}
 
 	switch value.(type) {

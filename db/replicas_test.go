@@ -319,3 +319,64 @@ func TestEndpointErrorsHideTheirPasswords(t *testing.T) {
 		}
 	}
 }
+
+func TestMigratorAndSchemaReadFromTheWriter(t *testing.T) {
+	for name, urls := range endpoints(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			writer := open(t, urls["writer"])
+			replica := open(t, urls["replica"])
+			for _, server := range []*db.DB{writer, replica} {
+				if err := server.Schema().DropIfExists(ctx, "dbtest_migrated_items"); err != nil {
+					t.Fatal(err)
+				}
+				if err := server.Schema().DropIfExists(ctx, "migrations"); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			conn, err := db.Open(db.Config{
+				URL:       urls["base"],
+				WriteURL:  urls["writer"],
+				ReadHosts: []string{urls["replica"]},
+			}, drivers...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				_ = writer.Schema().DropIfExists(context.Background(), "dbtest_migrated_items")
+				_ = writer.Schema().DropIfExists(context.Background(), "migrations")
+				_ = conn.Close()
+			})
+
+			migrator := db.Migrator{
+				DB: conn,
+				Migrations: []db.Migration{{
+					Name: "2026_11_27_000001_create_dbtest_migrated_items",
+					Run: func(ctx context.Context) error {
+						return db.From(ctx).Schema().Create(ctx, "dbtest_migrated_items", func(table *db.Blueprint) {
+							table.ID()
+						})
+					},
+				}},
+			}
+
+			ran, err := migrator.Migrate(ctx)
+			if err != nil || ran != 1 {
+				t.Fatalf("Migrate = %d, %v; want 1, nil", ran, err)
+			}
+			has, err := conn.Schema().HasTable(ctx, "dbtest_migrated_items")
+			if err != nil || !has {
+				t.Fatalf("Schema().HasTable on writer = %v, %v; want true, nil", has, err)
+			}
+			statuses, err := migrator.Status(ctx)
+			if err != nil || len(statuses) != 1 || statuses[0].Batch != 1 {
+				t.Fatalf("Status = %+v, %v; want 1 ran migration in batch 1", statuses, err)
+			}
+			ran, err = migrator.Fresh(ctx)
+			if err != nil || ran != 1 {
+				t.Fatalf("Fresh = %d, %v; want 1, nil", ran, err)
+			}
+		})
+	}
+}

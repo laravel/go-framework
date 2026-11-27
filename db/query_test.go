@@ -754,12 +754,15 @@ func TestUpdateOrInsertUpdatesTheMatchOrInsertsOne(t *testing.T) {
 		if err := users.UpdateOrInsert(ctx, db.Values{"email": "jess@laravel.com"}, db.Values{}); err != nil {
 			t.Fatal(err)
 		}
+		if err := users.Where("email", "=", "joe@laravel.com").UpdateOrInsert(ctx, nil, db.Values{"email": "joe@laravel.com", "name": "Joe"}); err != nil {
+			t.Fatal(err)
+		}
 
 		var got []struct{ Name, Email string }
 		if err := users.Select("name", "email").OrderBy("id").Get(ctx, &got); err != nil {
 			t.Fatal(err)
 		}
-		want := []struct{ Name, Email string }{{"Otwell", "taylor@laravel.com"}, {"Jess", "jess@laravel.com"}}
+		want := []struct{ Name, Email string }{{"Otwell", "taylor@laravel.com"}, {"Jess", "jess@laravel.com"}, {"Joe", "joe@laravel.com"}}
 		if diff := cmp.Diff(want, got); diff != "" {
 			t.Errorf("users differ (-want +got):\n%s", diff)
 		}

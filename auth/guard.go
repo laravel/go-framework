@@ -263,8 +263,8 @@ func (g *guard[U]) userID() string {
 
 // validate returns the user whose login and password match, or nil. A user
 // whose hash has other rounds than BCRYPT_ROUNDS gets a new one.
-func (g *guard[U]) validate(ctx context.Context, login, password string) (*U, error) {
-	user, err := g.users.FindForLogin(ctx, login)
+func (a accounts[U]) validate(ctx context.Context, login, password string) (*U, error) {
+	user, err := a.users.FindForLogin(ctx, login)
 	if err != nil {
 		return nil, err
 	}
@@ -272,20 +272,20 @@ func (g *guard[U]) validate(ctx context.Context, login, password string) (*U, er
 	if user != nil {
 		hashed = fieldsOf(user).password()
 	}
-	if !g.hasher.CheckLogin(password, hashed) {
+	if !a.hasher.CheckLogin(password, hashed) {
 		return nil, nil
 	}
 
-	if g.hasher.NeedsRehash(hashed) && len(password) <= hash.MaxBytes {
-		rehashed, err := g.hasher.Make(password)
+	if a.hasher.NeedsRehash(hashed) && len(password) <= hash.MaxBytes {
+		rehashed, err := a.hasher.Make(password)
 		if err != nil {
 			return nil, err
 		}
-		if err := g.users.UpdatePassword(ctx, user, rehashed); err != nil {
+		if err := a.users.UpdatePassword(ctx, user, rehashed); err != nil {
 			return nil, err
 		}
 
-		return g.users.Find(ctx, fieldsOf(user).id())
+		return a.users.Find(ctx, fieldsOf(user).id())
 	}
 
 	return user, nil
@@ -295,7 +295,7 @@ func (g *guard[U]) attempt(ctx context.Context, login, password string, remember
 	if err := g.requireSession("Attempt"); err != nil {
 		return err
 	}
-	user, err := g.validate(ctx, login, password)
+	user, err := g.accounts.validate(ctx, login, password)
 	if err != nil {
 		return err
 	}
@@ -523,10 +523,15 @@ func Attempt(r *web.Request, login, password string, remember bool) error {
 // Validate verifies login and password and returns the matching user without
 // starting a session, or nil if the credentials do not match. Pair Validate
 // with [Login] when you need custom handling for failed attempts or multi-step
-// sign-in flows. Validate upgrades outdated password hashes and panics if r
-// has no authentication guard for type U.
+// sign-in flows. Validate upgrades outdated password hashes and works on both
+// session and stateless routes using the application's configured [Users]
+// provider.
 func Validate[U any](r *web.Request, login, password string) (*U, error) {
-	return guardOf[U](r.Context()).validate(r.Context(), login, password)
+	if g, ok := authguard.Find(r.Context()).(*guard[U]); ok && g.session != nil {
+		return g.accounts.validate(r.Context(), login, password)
+	}
+
+	return accounts[U]{users: usersOf[U](r, "email"), hasher: hash.From(r)}.validate(r.Context(), login, password)
 }
 
 // Login authenticates an existing user into the session without checking a

@@ -113,19 +113,28 @@ func (r *run) add(t reflect.Type, prefix string, optional []int) {
 	}
 	if form, ok := form.(interface{ Labels() Labels }); ok {
 		for key, label := range form.Labels() {
-			r.labels[prefix+"."+key] = label
+			if _, exists := r.labels[prefix+"."+key]; !exists {
+				r.labels[prefix+"."+key] = label
+			}
 		}
 	}
 	if form, ok := form.(interface{ Messages() Messages }); ok {
-		for key, message := range form.Messages() {
+		messages := form.Messages()
+		for key, message := range messages {
 			if strings.Contains(key, ".") {
-				r.messages[prefix+"."+key] = message
+				if _, exists := r.messages[prefix+"."+key]; !exists {
+					r.messages[prefix+"."+key] = message
+				}
+			}
+		}
+		for key, message := range messages {
+			if strings.Contains(key, ".") {
 				continue
 			}
 			// A rule's name alone applies to every field of the struct
 			// that a message for the field and rule doesn't replace.
 			for field := range rules {
-				if _, ok := r.messages[prefix+"."+field+"."+key]; !ok {
+				if _, exists := r.messages[prefix+"."+field+"."+key]; !exists {
 					r.messages[prefix+"."+field+"."+key] = message
 				}
 			}

@@ -77,14 +77,10 @@ func (d *DB) Context(ctx context.Context) context.Context {
 //	err := db.Table("cache").On(s.conn.Within(ctx)).Insert(ctx, values)
 func (d *DB) Within(ctx context.Context) *DB {
 	conn := inside(ctx)
-	if conn == nil || conn.tx == nil {
+	if conn == nil || conn.tx == nil || d.pool == nil || conn.pool != d.pool {
 		return d
 	}
-	began := conn.tx.outside
-	if began == nil {
-		began = conn
-	}
-	if began != d {
+	if d.tx != nil && (conn.tx.Tx != d.tx.Tx || conn.tx.depth < d.tx.depth) {
 		return d
 	}
 

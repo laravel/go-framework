@@ -22,6 +22,10 @@ type FailedJobs struct {
 // NewFailedJobs returns a [*FailedJobs] store backed by table (typically
 // "failed_jobs") on conn.
 func NewFailedJobs(conn *db.DB, table string) *FailedJobs {
+	if conn != nil {
+		conn = conn.Writer()
+	}
+
 	return &FailedJobs{conn: conn, table: table}
 }
 

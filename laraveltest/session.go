@@ -51,7 +51,7 @@ func (c *Client) WithSession(data map[string]any) *Client {
 		}
 		payload = []byte(encrypted)
 	}
-	if err := c.sessions.store.Write(c.t.Context(), s.ID(), payload, session.Write{}); err != nil {
+	if err := c.sessions.store.Write(c.Context(), s.ID(), payload, session.Write{}); err != nil {
 		c.t.Fatal(err)
 	}
 

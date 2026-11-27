@@ -536,6 +536,22 @@ func TestBlueprintMistakesFailBeforeAnySQL(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "Fixed is for Binary columns") {
 		t.Errorf("Fixed on a string column failed with %v, want an error", err)
 	}
+
+	err = conn.Schema().Create(t.Context(), "schematest_fulltext_mod", func(table *db.Blueprint) { table.Text("body").FullText() })
+	if err == nil || !strings.Contains(err.Error(), "full-text indexes") {
+		t.Errorf("Column.FullText on SQLite returned %v, want an error", err)
+	}
+	if has, _ := conn.Schema().HasTable(t.Context(), "schematest_fulltext_mod"); has {
+		t.Error("Column.FullText created the table on SQLite anyway")
+	}
+
+	err = conn.Schema().Create(t.Context(), "schematest_spatial_mod", func(table *db.Blueprint) { table.Geometry("location").SpatialIndex() })
+	if err == nil || !strings.Contains(err.Error(), "spatial indexes") {
+		t.Errorf("Column.SpatialIndex on SQLite returned %v, want an error", err)
+	}
+	if has, _ := conn.Schema().HasTable(t.Context(), "schematest_spatial_mod"); has {
+		t.Error("Column.SpatialIndex created the table on SQLite anyway")
+	}
 }
 
 func TestChecksRefuseRowsThatBreakThemUntilDropped(t *testing.T) {

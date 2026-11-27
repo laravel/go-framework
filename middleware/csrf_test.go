@@ -10,11 +10,13 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"go.laravel.com/config"
 	"go.laravel.com/cookie"
 	"go.laravel.com/middleware"
 	"go.laravel.com/routing"
+	"go.laravel.com/session"
 	"go.laravel.com/web"
 	"go.laravel.com/webtest"
 )
@@ -112,6 +114,53 @@ func TestTheTokenCookieIsReadableByJavaScriptAndAcceptedBackEncrypted(t *testing
 	client.WithHeader("X-XSRF-TOKEN", token).Post("/profile", nil).AssertStatus(419)
 }
 
+func TestPlainXSRFCookieIsAcceptedWhenUnencrypted(t *testing.T) {
+	saved := func(*web.Request) *web.Response { return web.Text("saved") }
+
+	for _, test := range []struct {
+		name  string
+		key   string
+		stack []web.Middleware
+	}{
+		{
+			name: "excepted from EncryptCookies",
+			key:  testKey,
+			stack: []web.Middleware{
+				middleware.EncryptCookies{Except: []string{"XSRF-TOKEN"}},
+				middleware.StartSession{},
+				middleware.ValidateCSRFToken{},
+			},
+		},
+		{
+			name: "without EncryptCookies",
+			key:  "",
+			stack: []web.Middleware{
+				middleware.StartSession{Store: session.NewMemoryStore(time.Hour)},
+				middleware.ValidateCSRFToken{},
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := settings()
+			cfg.App.Key = test.key
+			client := serve(t, cfg, func(route *routing.Router) {
+				route = route.Middleware(test.stack...)
+				route.Get("/profile", saved)
+				route.Post("/profile", saved)
+			}).WithHeader("Sec-Fetch-Site", "cross-site")
+
+			res := client.Get("/profile").AssertOK()
+			token := res.Request.Session().Token()
+			if got := sent(res, "XSRF-TOKEN"); got != token {
+				t.Fatalf("Set-Cookie XSRF-TOKEN = %q, want plain token %q", got, token)
+			}
+
+			client.WithHeader("X-XSRF-TOKEN", token).Post("/profile", nil).AssertOK().AssertSee("saved")
+			client.WithHeader("X-XSRF-TOKEN", "wrong").Post("/profile", nil).AssertStatus(419)
+		})
+	}
+}
+
 func TestRequestsTheBrowserCallsSameOriginPass(t *testing.T) {
 	for _, test := range []struct {
 		site    string
@@ -157,6 +206,11 @@ func TestProtectNeedsASession(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	client := webtest.New(t, &web.Kernel{Handler: handler, Logger: slog.New(slog.DiscardHandler)})
-	client.Get("/").AssertStatus(http.StatusInternalServerError)
+	cfg := config.Default()
+	cfg.App.Debug = false
+	client := webtest.New(t, &web.Kernel{Config: cfg, Handler: handler, Logger: slog.New(slog.DiscardHandler)})
+	client.GetJSON("/").
+		AssertStatus(http.StatusInternalServerError).
+		AssertJSONPath("message", "Server Error").
+		AssertReportedWhere(func(err error) bool { return strings.Contains(err.Error(), "StartSession") })
 }

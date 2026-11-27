@@ -650,6 +650,7 @@ func (c *Console) readLine(ctx context.Context, secret bool) (string, error) {
 		err  error
 	}
 	lines := make(chan read, 1)
+	completed := false
 
 	file, isFile := c.Input.(*os.File)
 	if secret && isFile && term.IsTerminal(int(file.Fd())) {
@@ -658,10 +659,10 @@ func (c *Console) readLine(ctx context.Context, secret bool) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		// ReadPassword turns echo back on when it returns, which it
-		// doesn't when ctx ends first.
+		// ReadPassword turns echo back on when it returns, which it doesn't
+		// when ctx ends or a trapped signal interrupts the prompt first.
 		defer func() {
-			if ctx.Err() != nil {
+			if !completed {
 				term.Restore(fd, state)
 			}
 		}()
@@ -682,6 +683,7 @@ func (c *Console) readLine(ctx context.Context, secret bool) (string, error) {
 	for {
 		select {
 		case r := <-lines:
+			completed = true
 			return r.line, r.err
 		case <-ctx.Done():
 			return "", ctx.Err()

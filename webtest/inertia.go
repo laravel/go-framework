@@ -381,7 +381,16 @@ func (res *Response) reload(header string, props []string) *Response {
 		res.t.FailNow()
 	}
 
-	request := httptest.NewRequest(http.MethodGet, page.URL, nil)
+	target := page.URL
+	var requestURI string
+	if parsed, err := res.url.Parse(page.URL); err == nil {
+		target = parsed.String()
+		requestURI = parsed.RequestURI()
+	}
+	request := httptest.NewRequest(http.MethodGet, target, nil)
+	if requestURI != "" {
+		request.RequestURI = requestURI
+	}
 	request.Header.Set("X-Inertia", "true")
 	request.Header.Set("X-Inertia-Version", page.Version)
 	if header != "" && len(props) > 0 {

@@ -96,8 +96,9 @@ func (b *binder) decode(target reflect.Value, value any, path string) {
 		return
 	}
 
-	if text, ok := textOf(value); ok && target.CanAddr() && target.Addr().Type().Implements(textUnmarshaler) {
-		if err := target.Addr().Interface().(encoding.TextUnmarshaler).UnmarshalText([]byte(text)); err != nil {
+	if target.CanAddr() && target.Addr().Type().Implements(textUnmarshaler) {
+		text, ok := textOf(value)
+		if !ok || target.Addr().Interface().(encoding.TextUnmarshaler).UnmarshalText([]byte(text)) != nil {
 			rule := "invalid"
 			switch target.Type() {
 			case timeType, dateType:

@@ -272,6 +272,48 @@ func TestGuestsHaveAFeatureOnlyWhenItRunsForGuests(t *testing.T) {
 	}
 }
 
+type flagActor interface {
+	feature.Scope
+	isStaff() bool
+}
+
+func TestInterfaceScopedFeaturesHandleNilGuestsThroughDynamicLookups(t *testing.T) {
+	members := feature.Define("members_only", func(ctx context.Context, actor flagActor) (bool, error) {
+		return actor.isStaff(), nil
+	})
+	banner := feature.Define("holiday_banner", func(ctx context.Context, actor flagActor) (bool, error) {
+		return actor == nil, nil
+	}).ForGuests()
+	client, _ := flagApp(t, members, banner)
+	ctx := client.Context()
+
+	var guest flagActor
+	all, err := feature.For(guest).All(ctx)
+	must(t, err)
+	if diff := cmp.Diff(map[string]any{"holiday_banner": true, "members_only": false}, all); diff != "" {
+		t.Errorf("All for nil interface guest (-want +got):\n%s", diff)
+	}
+
+	bannerDef, _ := feature.Find(ctx, "holiday_banner")
+	val, err := feature.For(guest).ValueOf(client.Context(), bannerDef)
+	must(t, err)
+	if val != true {
+		t.Errorf("ValueOf for nil interface guest = %v, want true", val)
+	}
+
+	must(t, feature.For(guest).Set(ctx, bannerDef, false))
+	val, err = feature.For(guest).ValueOf(client.Context(), bannerDef)
+	must(t, err)
+	if val != false {
+		t.Errorf("ValueOf after Set(false) for nil interface guest = %v, want false", val)
+	}
+
+	membersDef, _ := feature.Find(ctx, "members_only")
+	if err := feature.For(guest).Set(ctx, membersDef, true); err == nil {
+		t.Error("Set changed a non-guest interface-scoped feature for a nil guest")
+	}
+}
+
 func TestABeforeHookWinsWithoutChangingTheStoredValue(t *testing.T) {
 	var paused atomic.Bool
 	checkout := feature.Define("new_checkout", func(ctx context.Context, user *flagUser) (bool, error) {

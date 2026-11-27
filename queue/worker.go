@@ -509,37 +509,33 @@ func (q *Queue) continueChain(ctx context.Context, p *payload, a *Attempt) error
 			}
 		}
 		var addedMembers []chain
+		var joined []string
 		for _, l := range added {
 			if l.Batch != nil {
 				return errors.New("queue: a batch can't hold another batch")
 			}
 			addedMembers = append(addedMembers, chain{Jobs: []link{l}, Connection: p.Chain.Connection, Queue: p.Chain.Queue, Group: p.Group})
+			joined = append(joined, l.memberID())
 		}
-		if len(addedMembers) > 0 {
-			ids := make([]string, len(addedMembers))
-			for i, m := range addedMembers {
-				ids[i] = m.Jobs[0].memberID()
-			}
-			if err := store.add(ctx, p.Batch, ids); err != nil {
-				return err
-			}
-		}
-		var joined []string
+		original := p.Chain.memberIDs()
 		for _, l := range rest.Jobs {
-			if !slices.Contains(p.Chain.memberIDs(), l.memberID()) {
+			if l.Batch != nil {
+				return errors.New("queue: a chain in a batch can't hold another batch")
+			}
+			if !slices.Contains(original, l.memberID()) {
 				joined = append(joined, l.memberID())
 			}
+		}
+		if err := q.recordMember(ctx, p, memberSucceeded, original, joined, nil); err != nil {
+			return err
 		}
 		for _, m := range addedMembers {
 			if err := q.dispatchChain(ctx, m, p.Batch, 0); err != nil {
 				return err
 			}
 		}
-		if err := q.dispatchChain(ctx, rest, p.Batch, 0); err != nil {
-			return err
-		}
 
-		return q.recordMember(ctx, p, memberSucceeded, nil, joined, nil)
+		return q.dispatchChain(ctx, rest, p.Batch, 0)
 	}
 
 	return q.dispatchChain(ctx, rest, "", 0)

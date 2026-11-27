@@ -128,6 +128,40 @@ func TestANestedPropJoinsASharedFunc(t *testing.T) {
 	}
 }
 
+func TestANestedPropJoinsASharedProp(t *testing.T) {
+	var runs atomic.Int32
+	client := inertiaApp(t, inertiaOptions{
+		middleware: inertia.Middleware{Share: func(*web.Request) (inertia.Props, error) {
+			return inertia.Props{
+				"auth": inertia.Lazy(func(context.Context) (map[string]any, error) {
+					runs.Add(1)
+					return map[string]any{"user": "Taylor"}, nil
+				}),
+				"app": inertia.Always(map[string]any{"name": "Laravel"}),
+			}, nil
+		}},
+		routes: func(route *routing.Router, _ *config.Config) {
+			route.Get("/posts", func(*web.Request) *web.Response {
+				return inertia.Render("Posts/Index", inertia.Props{
+					"auth.can":   []string{"create"},
+					"app.locale": "en",
+					"posts":      []int{1},
+				})
+			})
+		},
+	})
+
+	page := client.Get("/posts").AssertOK().
+		AssertProp("auth", map[string]any{"user": "Taylor", "can": []string{"create"}}).
+		AssertProp("app", map[string]any{"name": "Laravel", "locale": "en"})
+	page.ReloadOnly("posts").
+		AssertPropMissing("auth").
+		AssertProp("app", map[string]any{"name": "Laravel", "locale": "en"})
+	if got := runs.Load(); got != 1 {
+		t.Errorf("the shared Lazy prop ran %d times, want only for the full visit", got)
+	}
+}
+
 func TestAnInertiaVisitReceivesThePageAsJSON(t *testing.T) {
 	client := inertiaApp(t, inertiaOptions{routes: func(route *routing.Router, _ *config.Config) {
 		route.Inertia("/about", "About")

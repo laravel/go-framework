@@ -155,7 +155,7 @@ func (b *PendingBatch) Dispatch(ctx context.Context) (BatchID, error) {
 	}
 
 	return spec.ID, db.AfterCommit(ctx, func(ctx context.Context) error {
-		return q.dispatchBatch(ctx, spec)
+		return q.dispatchBatch(ctx, spec, q.delayAt(ctx))
 	})
 }
 
@@ -235,7 +235,7 @@ func (s *batchSpec) memberIDs() []string {
 }
 
 // dispatchBatch stores the batch and dispatches each of its chains.
-func (q *Queue) dispatchBatch(ctx context.Context, spec *batchSpec) error {
+func (q *Queue) dispatchBatch(ctx context.Context, spec *batchSpec, delay time.Duration) error {
 	if fake, ok := q.shared.fake.Get(); ok {
 		fake.RecordBatch(q.batched(spec))
 		return nil
@@ -261,7 +261,7 @@ func (q *Queue) dispatchBatch(ctx context.Context, spec *batchSpec) error {
 		member.Connection = cmp.Or(member.Connection, spec.Connection)
 		member.Queue = cmp.Or(member.Queue, spec.Queue)
 		member.Group = cmp.Or(member.Group, spec.Group)
-		if err := q.dispatchChain(ctx, member, spec.ID, 0); err != nil {
+		if err := q.dispatchChain(ctx, member, spec.ID, delay); err != nil {
 			return err
 		}
 	}

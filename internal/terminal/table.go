@@ -32,6 +32,9 @@ func Columns(w io.Writer) int {
 // already, and lines up by the text it shows. With a width, the columns
 // after the first wrap to fit it, since the first identifies each row.
 func Table(headers []string, rows [][]string, colors Colors, width int) string {
+	if len(headers) == 0 {
+		return ""
+	}
 	painted := make([]string, len(headers))
 	for i, header := range headers {
 		if header != "" {
@@ -62,6 +65,9 @@ func Table(headers []string, rows [][]string, colors Colors, width int) string {
 // the rows, each line ending in a newline. Cells wrap as [Table]'s do, but
 // any column may wrap.
 func Boxed(headers []string, rows [][]string, width int) string {
+	if len(headers) == 0 {
+		return ""
+	}
 	all := append([][]string{headers}, rows...)
 	widths := layout(all, width, 3*len(headers)+1, false)
 
@@ -108,7 +114,7 @@ func layout(rows [][]string, width, overhead int, keepFirst bool) []int {
 	widths := make([]int, columns)
 	fixed := make([]bool, columns)
 	for _, row := range rows {
-		for i, cell := range row {
+		for i, cell := range row[:min(len(row), columns)] {
 			for line := range strings.SplitSeq(cell, "\n") {
 				widths[i] = max(widths[i], Width(line))
 			}
@@ -166,15 +172,19 @@ func layout(rows [][]string, width, overhead int, keepFirst bool) []int {
 // wrapRow returns a row's lines: each cell's lines, wrapped to its
 // column's width, side by side, with empty cells below a shorter cell.
 func wrapRow(row []string, widths []int) [][]string {
-	cells := make([][]string, len(row))
+	cells := make([][]string, len(widths))
 	height := 1
-	for i, cell := range row {
-		cells[i] = wrap(cell, widths[i])
+	for i, w := range widths {
+		cell := ""
+		if i < len(row) {
+			cell = row[i]
+		}
+		cells[i] = wrap(cell, w)
 		height = max(height, len(cells[i]))
 	}
 	lines := make([][]string, height)
 	for at := range lines {
-		lines[at] = make([]string, len(row))
+		lines[at] = make([]string, len(widths))
 		for i, cell := range cells {
 			if at < len(cell) {
 				lines[at][i] = cell[at]

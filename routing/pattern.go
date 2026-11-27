@@ -215,11 +215,17 @@ func destination(to string, r *web.Request) string {
 			filled.WriteString(url.PathEscape(value))
 			continue
 		}
-		segments := strings.Split(value, "/")
-		for i, segment := range segments {
-			segments[i] = url.PathEscape(segment)
+		// A leading slash in a wildcard came from an encoded %2F; keeping it
+		// escaped stops "/{slug...}" from becoming a protocol-relative redirect.
+		leading := len(value) - len(strings.TrimLeft(value, "/"))
+		filled.WriteString(strings.Repeat("%2F", leading))
+		if rest := value[leading:]; rest != "" {
+			segments := strings.Split(rest, "/")
+			for i, segment := range segments {
+				segments[i] = url.PathEscape(segment)
+			}
+			filled.WriteString(strings.Join(segments, "/"))
 		}
-		filled.WriteString(strings.Join(segments, "/"))
 	}
 	filled.WriteString(to[end:])
 

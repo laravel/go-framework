@@ -142,12 +142,23 @@ var errInterrupted = console.Exit(130)
 func (a *App) call(ctx context.Context, program string, args []string, c *console.Console, listen bool) (err error) {
 	ctx = a.Context(ctx)
 	name := "serve"
-	switch {
-	case len(args) == 0:
-	case isHelp(args[0]):
-		name, args = "help", args[1:]
-	case !strings.HasPrefix(args[0], "-"):
-		name, args = args[0], args[1:]
+	for i, arg := range args {
+		if isHelp(arg) {
+			name = "help"
+			args = slices.Concat(args[:i], args[i+1:])
+			break
+		}
+		if !strings.HasPrefix(arg, "-") {
+			name = arg
+			args = slices.Concat(args[:i], args[i+1:])
+			break
+		}
+		if arg == "--" {
+			break
+		}
+		if opt, _, _ := splitOption(arg); !isGlobal(opt) {
+			break
+		}
 	}
 
 	command := find(a.commands(program), name)
@@ -160,12 +171,7 @@ func (a *App) call(ctx context.Context, program string, args []string, c *consol
 
 	flags, global := declare(command)
 	rest, help, err := parse(program, command, flags, args)
-	switch {
-	case err != nil:
-		return err
-	case help:
-		_, err := io.WriteString(c.Stdout(), commandHelp(program, command, flags, terminal.Detect(c.Stdout()))+"\n")
-
+	if err != nil {
 		return err
 	}
 
@@ -174,6 +180,11 @@ func (a *App) call(ctx context.Context, program string, args []string, c *consol
 		c.Verbosity = console.Quiet
 	case global.verbose > 0:
 		c.Verbosity = min(console.Verbosity(global.verbose), console.Debug)
+	}
+	if help {
+		_, err := io.WriteString(c.Stdout(), commandHelp(program, command, flags, terminal.Detect(c.Stdout()))+"\n")
+
+		return err
 	}
 	if global.noInteraction {
 		c.Input = nil
@@ -595,6 +606,21 @@ func parse(program string, c Command, flags *flag.FlagSet, args []string) (rest 
 			break
 		}
 		if isHelp(arg) {
+			for _, trailing := range args[i+1:] {
+				if trailing == "--" {
+					break
+				}
+				if !strings.HasPrefix(trailing, "-") || trailing == "-" {
+					continue
+				}
+				if name, value, hasValue := splitOption(trailing); name == "q" || name == "quiet" {
+					if !hasValue {
+						value = "true"
+					}
+					_ = flags.Set(name, value)
+				}
+			}
+
 			return nil, true, nil
 		}
 		if !strings.HasPrefix(arg, "-") || arg == "-" {
@@ -602,7 +628,7 @@ func parse(program string, c Command, flags *flag.FlagSet, args []string) (rest 
 			continue
 		}
 
-		name, value, hasValue := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-"), "=")
+		name, value, hasValue := splitOption(arg)
 		f := flags.Lookup(name)
 		if f == nil {
 			given, _, _ := strings.Cut(arg, "=")
@@ -652,12 +678,6 @@ func rejectArguments(program string, c Command, format string, args ...any) erro
 	return usage(usageError{fmt.Sprintf(format, args...), usageLine(program, c, terminal.Plain)})
 }
 
-// rejected is [rejectArguments] for a command's Run, which gets the
-// program's name from the command line.
-func rejected(c Command, format string, args ...any) error {
-	return rejectArguments(filepath.Base(os.Args[0]), c, format, args...)
-}
-
 func isBool(f *flag.Flag) bool {
 	b, ok := f.Value.(interface{ IsBoolFlag() bool })
 
@@ -681,6 +701,12 @@ func explain(f *flag.Flag, err error) string {
 	}
 
 	return err.Error()
+}
+
+// splitOption splits a flag argument such as --verbose=2 into its name,
+// value, and whether = was present.
+func splitOption(arg string) (name, value string, hasValue bool) {
+	return strings.Cut(strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-"), "=")
 }
 
 // isHelp reports whether arg asks for help: -h, -help, or --help.

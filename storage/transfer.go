@@ -132,7 +132,7 @@ func sameObject(a driver, path string, b driver, destination string) bool {
 		}
 	case *s3:
 		if b, ok := b.(*s3); ok {
-			return path == destination && a.bucket == b.bucket
+			return path == destination && a.endpoint == b.endpoint && a.bucket == b.bucket
 		}
 	}
 

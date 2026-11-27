@@ -82,3 +82,37 @@ func TestAssertionsFailWithWhatWasSent(t *testing.T) {
 		}
 	}
 }
+
+func TestAssertSentAndAssertQueuedCheckEveryMatchFunction(t *testing.T) {
+	failing := &recorder{TB: t}
+	client := laraveltest.New(failing, laravel.Options{})
+	fake := mailtest.New(client)
+	send(t, client, welcome{"Taylor"})
+	if err := mail.To(mail.Address{Email: "taylor@laravel.com"}).Queue(client.Context(), welcome{"Taylor"}); err != nil {
+		t.Fatal(err)
+	}
+
+	fake.AssertSent(
+		func(m welcome, _ *mail.Email) bool { return m.name == "Taylor" },
+		func(_ welcome, email *mail.Email) bool { return email.HasTo("taylor@laravel.com") },
+	)
+	fake.AssertQueued(
+		func(m welcome, _ mail.QueuedEmail) bool { return m.name == "Taylor" },
+		func(_ welcome, email mail.QueuedEmail) bool { return email.HasTo("taylor@laravel.com") },
+	)
+	if len(failing.failures) != 0 {
+		t.Fatalf("matching predicates failed: %q", failing.failures)
+	}
+
+	fake.AssertSent(
+		func(m welcome, _ *mail.Email) bool { return m.name == "Taylor" },
+		func(_ welcome, email *mail.Email) bool { return email.HasTo("abigail@laravel.com") },
+	)
+	fake.AssertQueued(
+		func(m welcome, _ mail.QueuedEmail) bool { return m.name == "Taylor" },
+		func(_ welcome, email mail.QueuedEmail) bool { return email.HasTo("abigail@laravel.com") },
+	)
+	if len(failing.failures) != 2 {
+		t.Fatalf("got %d failures, want 2 (one for AssertSent and one for AssertQueued): %q", len(failing.failures), failing.failures)
+	}
+}

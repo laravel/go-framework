@@ -230,7 +230,7 @@ Once a team has connected their workspace, update the team's `SlackRoute` method
 ```go
 // models/team.go
 func (t Team) SlackRoute() slack.Route {
-	if t.SlackBotToken == nil {
+	if t.SlackBotToken == nil || t.SlackChannelID == "" {
 		return slack.Route{}
 	}
 

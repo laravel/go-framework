@@ -22,6 +22,7 @@ import (
 	"go.laravel.com/db"
 	"go.laravel.com/eventtest"
 	"go.laravel.com/laraveltest"
+	"go.laravel.com/log"
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
 	"go.laravel.com/workflow"
@@ -1161,5 +1162,212 @@ func TestWorkflowStepsTagLogLinesAndRetryWarnings(t *testing.T) {
 	}
 	if _, hasTry := retryLog["try"]; hasTry {
 		t.Errorf("retry warning still has 'try': %v", retryLog)
+	}
+}
+
+func TestPruneResumesUsesTheApplicationClock(t *testing.T) {
+	past := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	t.Run("memory", func(t *testing.T) {
+		client := workflowClient(t, approvalFlow{})
+		client.TravelTo(past)
+		if _, err := workflow.Resume(client.Context(), decisionToken(101), "approved"); err != nil {
+			t.Fatal(err)
+		}
+		client.Travel(2 * time.Hour)
+		client.Command("workflow:prune --resumes 1").AssertSuccessful().AssertErrorOutputContains("1 unclaimed resume deleted.")
+	})
+
+	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
+		createWorkflowTables(t, conn, "apptest_")
+		client := laraveltest.New(t, laravel.Options{
+			Config:        cfg,
+			Drivers:       databaseDrivers,
+			Workflows:     []any{approvalFlow{}},
+			WorkflowStore: workflow.NewDatabaseStore(conn).WithPrefix("apptest_"),
+		})
+		client.TravelTo(past)
+		if _, err := workflow.Resume(client.Context(), decisionToken(102), "approved"); err != nil {
+			t.Fatal(err)
+		}
+		client.Travel(2 * time.Hour)
+		client.Command("workflow:prune --resumes 1").AssertSuccessful().AssertErrorOutputContains("1 unclaimed resume deleted.")
+	})
+}
+
+func TestAnInboxWakesAfterEarlierResumesWerePruned(t *testing.T) {
+	run := func(t *testing.T, client *laraveltest.Client, expense int) {
+		t.Helper()
+		ctx := client.Context()
+
+		if _, err := workflow.Resume(ctx, votes(expense), 1); err != nil {
+			t.Fatal(err)
+		}
+		client.Travel(2 * time.Hour)
+		if _, err := workflow.Resume(ctx, votes(expense), 10); err != nil {
+			t.Fatal(err)
+		}
+		client.Command("workflow:prune --resumes 1").AssertSuccessful().AssertErrorOutputContains("1 unclaimed resume deleted.")
+
+		id, err := workflow.Start(ctx, ballotFlow{Expense: expense})
+		if err != nil {
+			t.Fatal(err)
+		}
+		resumed, err := workflow.Resume(ctx, votes(expense), 100)
+		if err != nil || resumed != workflow.ResumeDelivered {
+			t.Fatalf("Resume after prune returned %v, %v, want ResumeDelivered", resumed, err)
+		}
+		resumed, err = workflow.Resume(ctx, votes(expense), 1000)
+		if err != nil || resumed != workflow.ResumeDelivered {
+			t.Fatalf("second Resume after prune returned %v, %v, want ResumeDelivered", resumed, err)
+		}
+		info, _, err := workflow.Find(ctx, id)
+		if err != nil || info.Status != workflow.Completed || string(info.Output) != "1110" {
+			t.Errorf("the run is %s with %s, %v, want completed with 1110", info.Status, info.Output, err)
+		}
+	}
+
+	t.Run("memory", func(t *testing.T) {
+		run(t, workflowClient(t, ballotFlow{}), 50)
+	})
+	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
+		createWorkflowTables(t, conn, "apptest_")
+		cfg.Queue.Default = "sync"
+		client := laraveltest.New(t, laravel.Options{
+			Config:        cfg,
+			Drivers:       databaseDrivers,
+			Workflows:     []any{ballotFlow{}},
+			WorkflowStore: workflow.NewDatabaseStore(conn).WithPrefix("apptest_"),
+		})
+		run(t, client, 51)
+	})
+}
+
+type immediateTimeoutFlow struct {
+	Expense        int   `json:"expense"`
+	TimeoutSeconds int64 `json:"timeout_seconds"`
+}
+
+func (f immediateTimeoutFlow) Handle(run *workflow.Run) (string, error) {
+	timeout := time.Duration(f.TimeoutSeconds) * time.Second
+	d, ok, err := run.WaitWithin(decisionToken(f.Expense), timeout)
+	if err != nil {
+		return "", err
+	}
+	if ok {
+		return "wait:" + string(d), nil
+	}
+	v, ok, err := run.Inbox(votes(f.Expense)).NextWithin(timeout)
+	if err != nil {
+		return "", err
+	}
+	if ok {
+		return fmt.Sprintf("inbox:%d", v), nil
+	}
+
+	return "timed out", nil
+}
+
+func TestWaitWithinAndNextWithinTimeOutImmediatelyWhenDurationIsNonPositive(t *testing.T) {
+	client := workflowClient(t, immediateTimeoutFlow{})
+
+	run := workflowtest.Start(client, immediateTimeoutFlow{Expense: 60, TimeoutSeconds: 0}).AssertCompletedWith("timed out")
+	if step, _ := run.Info().Step(workflow.KindWait, string(decisionToken(60))); !step.TimedOut {
+		t.Errorf("zero-duration WaitWithin didn't record TimedOut: %+v", step)
+	}
+	workflowtest.Start(client, immediateTimeoutFlow{Expense: 61, TimeoutSeconds: -1}).AssertCompletedWith("timed out")
+
+	if _, err := workflow.Resume(client.Context(), decisionToken(62), "approved"); err != nil {
+		t.Fatal(err)
+	}
+	workflowtest.Start(client, immediateTimeoutFlow{Expense: 62, TimeoutSeconds: 0}).AssertCompletedWith("wait:approved")
+}
+
+type parallelEarlyReturnFlow struct {
+	Panic bool `json:"panic"`
+}
+
+func (f parallelEarlyReturnFlow) Handle(run *workflow.Run) error {
+	if f.Panic {
+		started := make(chan struct{})
+		_ = run.Go("slow", func(context.Context) (int, error) {
+			close(started)
+			return 0, errors.New("temporary outage")
+		}, workflow.Tries(3), workflow.Backoff(time.Minute))
+		<-started
+		panic("boom")
+	}
+
+	firstReady := make(chan struct{})
+	first := run.Go("first", func(context.Context) (int, error) {
+		close(firstReady)
+		return 0, workflow.Fatal(errors.New("declined"))
+	})
+	second := run.Go("second", func(context.Context) (int, error) {
+		<-firstReady
+		return 0, errors.New("temporary outage")
+	}, workflow.Tries(3), workflow.Backoff(time.Minute))
+	if _, err := first.Wait(); err != nil {
+		return err
+	}
+	_, err := second.Wait()
+
+	return err
+}
+
+func TestHandleReturnOrPanicIsNotOverriddenByASuspendedParallelTask(t *testing.T) {
+	client := workflowClient(t, parallelEarlyReturnFlow{})
+
+	workflowtest.Start(client, parallelEarlyReturnFlow{}).AssertFailedWith("declined")
+	workflowtest.Start(client, parallelEarlyReturnFlow{Panic: true}).AssertFailedWith("the workflow panicked: boom")
+}
+
+func TestCancellingARunRestoresItsContextValuesForListeners(t *testing.T) {
+	var gotTenant slog.Value
+	var gotImpersonator int64
+	client := laraveltest.New(t, laravel.Options{
+		Workflows: []any{approvalFlow{}},
+		Listeners: []laravel.Listener{
+			laravel.Listen(func(ctx context.Context, _ workflow.RunCancelled) error {
+				gotTenant, _ = log.Value(ctx, "tenant")
+				gotImpersonator, _ = log.Hidden[int64](ctx, "impersonator")
+				return nil
+			}),
+		},
+	})
+
+	startCtx := log.WithHidden(log.With(client.Context(), "tenant", "acme"), "impersonator", int64(7))
+	id, err := workflow.PurgeWhenFinished().Start(startCtx, approvalFlow{Key: noteKey(t), Expense: 70})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cancelCtx := log.With(client.Context(), "tenant", "admin")
+	cancelled, err := workflow.Cancel(cancelCtx, id, "closed")
+	if err != nil || !cancelled {
+		t.Fatalf("Cancel returned %v, %v", cancelled, err)
+	}
+	if gotTenant.String() != "acme" || gotImpersonator != 7 {
+		t.Errorf("RunCancelled listener saw tenant=%s impersonator=%d, want acme and 7", gotTenant, gotImpersonator)
+	}
+}
+
+func TestRunInfoWaitingForIsEmptyOnceARunEnds(t *testing.T) {
+	client := workflowClient(t, approvalFlow{})
+	ctx := client.Context()
+
+	id, err := workflow.Start(ctx, approvalFlow{Key: noteKey(t), Expense: 71})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workflow.Cancel(ctx, id, "closed"); err != nil {
+		t.Fatal(err)
+	}
+	info, found, err := workflow.Find(ctx, id)
+	if err != nil || !found {
+		t.Fatalf("Find returned %v, %v", found, err)
+	}
+	if waiting := info.WaitingFor(); len(waiting) != 0 {
+		t.Errorf("cancelled run reports WaitingFor = %v, want empty", waiting)
 	}
 }

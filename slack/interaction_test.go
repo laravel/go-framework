@@ -316,6 +316,29 @@ type note struct {
 
 func (note) Handle(context.Context, *slack.Interaction) error { return nil }
 
+func TestPickersOmitEmptyPlaceholder(t *testing.T) {
+	data, err := json.Marshal(slack.Message{Text: "Assign", Blocks: []slack.Block{slack.Actions{Elements: []slack.Element{
+		slack.UsersSelect{Action: assign{Incident: 7}},
+		slack.ConversationsSelect{Action: escalate{Incident: 7}},
+	}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var posted struct {
+		Blocks []struct {
+			Elements []map[string]any `json:"elements"`
+		} `json:"blocks"`
+	}
+	if err := json.Unmarshal(data, &posted); err != nil {
+		t.Fatal(err)
+	}
+	for _, element := range posted.Blocks[0].Elements {
+		if _, ok := element["placeholder"]; ok {
+			t.Errorf("%s included placeholder %v, want it omitted when empty", element["type"], element["placeholder"])
+		}
+	}
+}
+
 func TestElementsInOneBlockGetDifferentActionIDs(t *testing.T) {
 	data, err := json.Marshal(slack.Message{Text: "Refund", Blocks: []slack.Block{slack.Actions{Elements: []slack.Element{
 		slack.Button{Label: "Refund", Action: refund{1}},

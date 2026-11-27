@@ -11,10 +11,14 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"unicode"
 
 	"go.laravel.com/console"
 	"go.laravel.com/str"
+)
+
+var (
+	commandNamePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]*(?:[:_-][A-Za-z0-9]+)*$`)
+	commandTypePattern = regexp.MustCompile(`^[A-Z][A-Za-z0-9]*$`)
 )
 
 // commandsDir is where make:command writes commands, relative to the
@@ -41,8 +45,8 @@ func (m *makeCommandCommand) Run(_ context.Context, c *console.Console) error {
 // makeCommand writes a command to the commands directory and adds it to the
 // All list in its commands.go.
 func (a *App) makeCommand(c *console.Console, name string) error {
-	typeName, commandName := commandNames(name)
-	if !regexp.MustCompile(`^[A-Z][A-Za-z0-9]*$`).MatchString(typeName) || token.IsKeyword(typeName) {
+	typeName, commandName, ok := commandNames(name)
+	if !ok || !commandTypePattern.MatchString(typeName) || token.IsKeyword(typeName) {
 		return fmt.Errorf("command name `%s` needs to start with a letter and have only letters, digits, colons, dashes, and underscores", name)
 	}
 
@@ -90,8 +94,11 @@ func (a *App) makeCommand(c *console.Console, name string) error {
 // commandNames returns a command's type name and its name on the command
 // line: PrunePosts and posts:prune are PrunePosts and prune-posts or
 // posts:prune.
-func commandNames(name string) (typeName, commandName string) {
+func commandNames(name string) (typeName, commandName string, ok bool) {
 	name = strings.TrimSpace(name)
+	if !commandNamePattern.MatchString(name) {
+		return "", "", false
+	}
 	if strings.ContainsAny(name, ":-_") {
 		// posts:prune is the PrunePosts command, as Laravel names its own,
 		// such as cache:clear for clearing the cache.
@@ -106,16 +113,16 @@ func commandNames(name string) (typeName, commandName string) {
 			typeName += strings.ToUpper(word[:1]) + word[1:]
 		}
 
-		return typeName, strings.ToLower(name)
+		return typeName, strings.ToLower(name), true
 	}
 
 	typeName = strings.ToUpper(name[:1]) + name[1:]
 
-	return typeName, str.Kebab(typeName)
+	return typeName, str.Kebab(typeName), true
 }
 
 func isSeparator(r rune) bool {
-	return r == ':' || r == '-' || r == '_' || unicode.IsSpace(r)
+	return r == ':' || r == '-' || r == '_'
 }
 
 // commandsFile is a new commands.go, with %s for its first entry.

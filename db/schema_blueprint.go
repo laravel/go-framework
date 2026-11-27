@@ -650,19 +650,19 @@ func (b *Blueprint) finish() error {
 	for _, c := range columns {
 		switch {
 		case c.primary:
-			b.index(primaryIndex, []string{c.name})
+			b.Primary(c.name)
 		case c.unique:
-			b.index(uniqueIndex, []string{c.name})
+			b.Unique(c.name)
 		case c.indexed && c.kind == vectorColumn:
-			b.index(vectorIndex, []string{c.name})
+			b.VectorIndex(c.name)
 		case c.indexed:
-			b.index(plainIndex, []string{c.name})
+			b.Index(c.name)
 		}
 		if c.fullText {
-			b.index(fullTextIndex, []string{c.name})
+			b.FullText(c.name)
 		}
 		if c.spatialIndex {
-			b.index(spatialIndex, []string{c.name})
+			b.SpatialIndex(c.name)
 		}
 	}
 

@@ -41,6 +41,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 
 	"go.laravel.com/internal/dot"
@@ -419,20 +420,55 @@ func withFiles(in Input) map[string]any {
 	}
 
 	data := dot.Clone(in.Data)
-	for path, files := range in.Files {
+	for _, path := range slices.Sorted(maps.Keys(in.Files)) {
+		files := in.Files[path]
+		if len(files) == 0 {
+			continue
+		}
 		place, _ := walk(in.Type, path)
+		var value any = files[0]
 		if len(files) > 1 || kindOfType(place.typ) == List {
 			list := make([]any, len(files))
 			for i, file := range files {
 				list[i] = file
 			}
-			dot.Set(data, path, list)
-		} else if len(files) == 1 {
-			dot.Set(data, path, files[0])
+			value = list
 		}
+		data = setAt(data, strings.Split(path, "."), value).(map[string]any)
 	}
 
 	return data
+}
+
+// setAt stores value at segments in node without discarding sibling fields or
+// elements of existing slices. When a slice receives an out-of-bounds or
+// non-numeric key, it becomes a map carrying its existing indexed items.
+func setAt(node any, segments []string, value any) any {
+	if len(segments) == 0 {
+		return value
+	}
+
+	key, rest := segments[0], segments[1:]
+	if list, ok := node.([]any); ok {
+		if index, err := strconv.Atoi(key); err == nil && index >= 0 && index < len(list) && strconv.Itoa(index) == key {
+			list[index] = setAt(list[index], rest, value)
+			return list
+		}
+		fields := make(map[string]any, len(list)+1)
+		for i, item := range list {
+			fields[strconv.Itoa(i)] = item
+		}
+		fields[key] = setAt(nil, rest, value)
+		return fields
+	}
+
+	fields, ok := node.(map[string]any)
+	if !ok {
+		fields = map[string]any{}
+	}
+	fields[key] = setAt(fields[key], rest, value)
+
+	return fields
 }
 
 func (r *run) ordered(failed map[string][]string) Errors {

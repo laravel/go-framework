@@ -23,10 +23,11 @@ type Episode struct {
 	ID    int64  `json:"id"`
 	Title string `json:"title"`
 
-	Remarks      []Remark `json:"remarks,omitzero" model:"morph_many,name=commentable"`
-	RemarksCount int      `json:"remarks_count" model:"count"`
-	Cover        *Cover   `json:"cover,omitzero" model:"morph_one,name=imageable"`
-	Topics       []Topic  `json:"topics,omitzero" model:"morph_to_many,name=topicable"`
+	Remarks       []Remark `json:"remarks,omitzero" model:"morph_many,name=commentable"`
+	RemarksCount  int      `json:"remarks_count" model:"count"`
+	PinnedRemarks []Remark `json:"pinned_remarks,omitzero" model:"morph_many,name=commentable,scope=Highlighted"`
+	Cover         *Cover   `json:"cover,omitzero" model:"morph_one,name=imageable"`
+	Topics        []Topic  `json:"topics,omitzero" model:"morph_to_many,name=topicable"`
 }
 
 func (Episode) TableName() string { return "morphtest_episodes" }
@@ -59,6 +60,10 @@ type Remark struct {
 }
 
 func (Remark) TableName() string { return "morphtest_remarks" }
+
+func (Remark) Highlighted(q *model.Builder[Remark]) *model.Builder[Remark] {
+	return q.Where("body", "=", "First").OrWhere("body", "=", "Nice")
+}
 
 type Cover struct {
 	ID            int64   `json:"id"`

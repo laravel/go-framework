@@ -185,6 +185,38 @@ func TestAssertJSONMatchesNeedsEveryKeyChecked(t *testing.T) {
 	)
 }
 
+func TestAssertJSONMatchesMarksCheckedKeysOnEmptyPath(t *testing.T) {
+	list := `[{"id":1,"name":"Taylor"},{"id":2,"name":"Abigail"}]`
+	webtest.New(t, body(list)).Get("/").AssertJSONMatches(func(j *webtest.JSON) {
+		j.Count("", 2).Each("", func(user *webtest.JSON) {
+			user.Has("id").Has("name")
+		})
+	})
+
+	webtest.New(t, body(`[{"id":1}]`)).Get("/").AssertJSONMatches(func(j *webtest.JSON) {
+		j.First("", func(user *webtest.JSON) { user.Equals("id", 1) })
+	})
+
+	webtest.New(t, body(users)).Get("/").AssertJSONMatches(func(j *webtest.JSON) {
+		j.Scope("data", func(data *webtest.JSON) {
+			data.Each("", func(user *webtest.JSON) { user.Has("id").Has("name").Has("team") })
+		}).Scope("meta", func(meta *webtest.JSON) {
+			meta.Equals("", map[string]any{"total": 2})
+		})
+	})
+
+	webtest.New(t, body(`{"total":2}`)).Get("/").AssertJSONMatches(func(j *webtest.JSON) {
+		j.Where("", func(m map[string]int) bool { return m["total"] == 2 })
+	})
+
+	// First("") on a multi-item list still reports remaining unchecked items.
+	wantFailures(t, func(t testing.TB) {
+		webtest.New(t, body(list)).Get("/").AssertJSONMatches(func(j *webtest.JSON) {
+			j.First("", func(user *webtest.JSON) { user.Has("id").Has("name") })
+		})
+	}, `the JSON body has keys that no assertion checks: ["1"]`)
+}
+
 func TestAssertInertiaMatchesLeavesTopLevelPropsOpen(t *testing.T) {
 	page := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, `<script type="application/json" data-page="app">{"component":"Users/Index","props":{"errors":{},"users":[{"id":1,"name":"Taylor","password":"secret"}]}}</script>`)
@@ -260,6 +292,19 @@ func TestTheHeaderAssertionsReadTheHeaders(t *testing.T) {
 		`removes the cookie "draft"`,
 		"has no Content-Disposition header",
 	)
+}
+
+func TestCookieReturnsTheLastMatchingSetCookieInOneResponse(t *testing.T) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.SetCookie(w, &http.Cookie{Name: "theme", Value: "light"})
+		http.SetCookie(w, &http.Cookie{Name: "theme", Value: "dark"})
+		http.SetCookie(w, &http.Cookie{Name: "draft", Value: "1"})
+		http.SetCookie(w, &http.Cookie{Name: "draft", MaxAge: -1})
+	})
+
+	webtest.New(t, handler).Get("/").
+		AssertCookie("theme", "dark").
+		AssertCookieExpired("draft")
 }
 
 func TestWithIPSendsRequestsFromTheAddress(t *testing.T) {

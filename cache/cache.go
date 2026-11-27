@@ -20,7 +20,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"log/slog"
 	"maps"
 	"slices"
 	"strconv"
@@ -366,8 +365,7 @@ func (c *Cache) Remember[T any](ctx context.Context, key string, ttl time.Durati
 // The background refresh detaches from ctx's cancellation and database
 // transaction so it completes after the HTTP response finishes. An internal
 // lock ensures only one caller refreshes a stale key at a time. If a refresh
-// fails, the stale value remains cached and the error is logged with
-// [slog.Default].
+// fails, the stale value remains cached and the error is logged.
 func (c *Cache) Flexible[T any](ctx context.Context, key string, fresh, stale time.Duration, fn func(ctx context.Context) (T, error)) (T, error) {
 	created, found, err := c.Get[int64](ctx, flexibleCreated(key))
 	if err != nil {
@@ -387,7 +385,9 @@ func (c *Cache) Flexible[T any](ctx context.Context, key string, fresh, stale ti
 
 			// The refresh reads past the memo, which may still remember
 			// the creation time another caller's refresh replaced.
-			go c.root.refreshFlexible(db.Outside(context.WithoutCancel(ctx)), key, created, stale, fn)
+			startRefresh(ctx, func(ctx context.Context) {
+				c.root.refreshFlexible(ctx, key, created, stale, fn)
+			})
 
 			return value, nil
 		}
@@ -401,9 +401,31 @@ func (c *Cache) Flexible[T any](ctx context.Context, key string, fresh, stale ti
 	return value, c.putFlexible(ctx, key, value, stale)
 }
 
+type background interface {
+	Background(ctx context.Context, work func(ctx context.Context) error)
+}
+
+func startRefresh(ctx context.Context, work func(ctx context.Context)) {
+	if app, ok := scope.Find[background](ctx); ok {
+		app.Background(db.Outside(ctx), func(ctx context.Context) error {
+			work(ctx)
+			return nil
+		})
+		return
+	}
+
+	go work(db.Outside(context.WithoutCancel(ctx)))
+}
+
 // refreshFlexible replaces a stale value, unless another caller is
 // replacing it or already has.
 func (c *Cache) refreshFlexible[T any](ctx context.Context, key string, created int64, stale time.Duration, fn func(ctx context.Context) (T, error)) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			scope.Logger(ctx).ErrorContext(ctx, fmt.Sprintf("refreshing the cache key %s panicked: %v", key, recovered))
+		}
+	}()
+
 	lock := c.Lock("laravel:flexible:lock:"+key, max(stale, time.Second))
 	err := func() error {
 		acquired, err := lock.Acquire(ctx)
@@ -424,7 +446,7 @@ func (c *Cache) refreshFlexible[T any](ctx context.Context, key string, created 
 		return c.putFlexible(ctx, key, value, stale)
 	}()
 	if err != nil {
-		slog.ErrorContext(ctx, fmt.Sprintf("refreshing the cache key %s failed: %v", key, err))
+		scope.Logger(ctx).ErrorContext(ctx, fmt.Sprintf("refreshing the cache key %s failed: %v", key, err))
 	}
 }
 

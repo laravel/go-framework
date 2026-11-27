@@ -391,9 +391,9 @@ func (p *queuePauseCommand) Run(ctx context.Context, c *console.Console) error {
 	key, label := allPausedKey, "All queues"
 	switch {
 	case p.all && len(c.Args) > 0:
-		return rejected(p, "give a queue or `--all`, not both")
+		return console.Usagef("give a queue or `--all`, not both")
 	case !p.all && len(c.Args) == 0:
-		return rejected(p, "missing required argument `<QUEUE>`")
+		return console.Usagef("missing required argument `<QUEUE>`")
 	case !p.all:
 		connection, name, ok := strings.Cut(c.Args[0], ":")
 		if !ok {
