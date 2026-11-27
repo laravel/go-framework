@@ -102,9 +102,9 @@ func (m via[U]) Handle(r *web.Request, next web.Next) *web.Response {
 		if user, err = m.guard(r); err != nil {
 			return web.Fail(err)
 		}
-		if user == nil {
-			return web.Fail(ErrUnauthenticated)
-		}
+	}
+	if user == nil {
+		return web.Fail(ErrUnauthenticated)
 	}
 
 	// On a route with a session, the session's guard holds the user.

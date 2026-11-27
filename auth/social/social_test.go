@@ -189,6 +189,36 @@ func TestCallbacksThatDontMatchTheLoginFail(t *testing.T) {
 
 		client.Get("/auth/google/callback?state=&code=the-code").AssertForbidden()
 	})
+
+	t.Run("an unsolicited error without a matching state", func(t *testing.T) {
+		_, client := newClient(t, "common", &fakeProvider{claims: claims})
+
+		res := client.Get("/auth/google/callback?error=server_error&error_description=forged").
+			AssertForbidden().
+			AssertSee("The login has expired. Please try again.")
+		if len(res.Reported) != 0 {
+			t.Errorf("reported %v for an unsolicited callback error, want none", res.Reported)
+		}
+	})
+
+	t.Run("a replayed cancelled callback", func(t *testing.T) {
+		_, client := newClient(t, "common", &fakeProvider{claims: claims})
+		authorize, _ := url.Parse(client.Get("/auth/google/redirect").Header.Get("Location"))
+		cancelled := "/auth/google/callback?state=" + authorize.Query().Get("state") + "&error=access_denied"
+
+		client.Get(cancelled).AssertForbidden().AssertSee("The login was cancelled.")
+		client.Get(cancelled).AssertForbidden().AssertSee("The login has expired. Please try again.")
+	})
+
+	t.Run("a forged state leaves the pending login intact", func(t *testing.T) {
+		provider := &fakeProvider{claims: claims}
+		_, client := newClient(t, "common", provider)
+		authorize, _ := url.Parse(client.Get("/auth/google/redirect").Header.Get("Location"))
+		provider.challenge = authorize.Query().Get("code_challenge")
+
+		client.Get("/auth/google/callback?state=forged&code=the-code").AssertForbidden()
+		client.Get("/auth/google/callback?" + url.Values{"state": {authorize.Query().Get("state")}, "code": {"the-code"}}.Encode()).AssertOK()
+	})
 }
 
 func TestProvidersThatCantBeTrustedFailTheLogin(t *testing.T) {
