@@ -33,3 +33,20 @@ func TestAViewDoesntBorrowTheBlocksOfAViewItOnlyNames(t *testing.T) {
 		t.Errorf("about rendered %q, %v, want %q", html, err, want)
 	}
 }
+
+func TestNestedLayoutsOverrideTheirParentBlocks(t *testing.T) {
+	client := laraveltest.New(t, laravel.Options{
+		Views: fstest.MapFS{
+			"layout.html":       {Data: []byte(`<title>{{block "title" .}}App{{end}}</title><main>{{block "content" .}}Default{{end}}</main>`)},
+			"admin/layout.html": {Data: []byte(`{{template "layout" .}}{{define "title"}}Admin{{end}}{{define "content"}}<nav>Admin</nav>{{block "admin" .}}{{end}}{{end}}`)},
+			"admin/users.html":  {Data: []byte(`{{template "admin.layout" .}}{{define "admin"}}<p>Users</p>{{end}}`)},
+		},
+	})
+
+	html, err := view.Render(client.Context(), "admin.users", nil)
+
+	want := `<title>Admin</title><main><nav>Admin</nav><p>Users</p></main>`
+	if err != nil || string(html) != want {
+		t.Errorf("admin.users rendered %q, %v, want %q", html, err, want)
+	}
+}

@@ -421,9 +421,9 @@ func unpack(props Props) map[string]any {
 	return result
 }
 
-// set sets value at the path of segments inside node. It copies the maps on
-// the path, so the props a handler passed stay as they were. A Func on the
-// path keeps its laziness: the value joins its result when it runs.
+// set sets value at the path of segments inside node. It copies the maps and
+// Props on the path, so the props a handler passed stay as they were. A Func
+// or Prop on the path keeps its behavior: the value joins its result.
 func set(node map[string]any, segments []string, value any) {
 	key := segments[0]
 	if len(segments) == 1 {
@@ -431,23 +431,30 @@ func set(node map[string]any, segments []string, value any) {
 		return
 	}
 
-	if fn, ok := asFunc(node[key]); ok {
-		node[key] = Func(func(ctx context.Context) (any, error) {
+	node[key] = mergeInto(node[key], segments[1:], value)
+}
+
+func mergeInto(target any, segments []string, value any) any {
+	if prop, ok := target.(*Prop); ok && prop != nil {
+		merged := *prop
+		merged.value = mergeInto(merged.value, segments, value)
+		return &merged
+	}
+	if fn, ok := asFunc(target); ok {
+		return Func(func(ctx context.Context) (any, error) {
 			resolved, err := fn(ctx)
 			if err != nil {
 				return nil, err
 			}
-			nested := branch(resolved)
-			set(nested, segments[1:], value)
 
-			return nested, nil
+			return mergeInto(resolved, segments, value), nil
 		})
-		return
 	}
 
-	nested := branch(node[key])
-	node[key] = nested
-	set(nested, segments[1:], value)
+	nested := branch(target)
+	set(nested, segments, value)
+
+	return nested
 }
 
 // branch returns a copy of value to set nested props in when it is a map,
