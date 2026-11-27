@@ -2,6 +2,7 @@ package console
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -46,11 +47,14 @@ func (c *Console) edit(ctx context.Context, file *os.File, p *prompt) (string, e
 	e.suggest(p)
 	c.drawEditor(e, p)
 	for {
-		read, err := readKey(ctx, file)
+		read, err := c.readKey(ctx, file)
 		switch {
 		case ctx.Err() != nil:
 			c.finishEditor(e, p, "")
 			return "", ctx.Err()
+		case errors.Is(err, interrupted):
+			c.finishEditor(e, p, "")
+			return "", interrupted
 		case err != nil:
 			return "", err
 		}

@@ -2,9 +2,11 @@ package console
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"strings"
+	"syscall"
 	"unicode"
 
 	"golang.org/x/term"
@@ -61,11 +63,14 @@ func (c *Console) menu(ctx context.Context, file *os.File, p *prompt, items []it
 	m.at = max(at, 0)
 	c.drawMenu(m, p)
 	for {
-		read, err := readKey(ctx, file)
+		read, err := c.readKey(ctx, file)
 		switch {
 		case ctx.Err() != nil:
 			c.finishMenu(m, p, "")
 			return nil, ctx.Err()
+		case errors.Is(err, interrupted):
+			c.finishMenu(m, p, "")
+			return nil, interrupted
 		case err != nil:
 			return nil, err
 		}
@@ -229,8 +234,8 @@ func (c *Console) finishMenu(m *picker, p *prompt, answer string) {
 }
 
 // readKey reads the next key pressed, such as \x1b[A for the up arrow, or
-// returns early when ctx ends.
-func readKey(ctx context.Context, file *os.File) (string, error) {
+// returns early when ctx ends or a trapped SIGINT or SIGTERM arrives.
+func (c *Console) readKey(ctx context.Context, file *os.File) (string, error) {
 	type read struct {
 		key string
 		err error
@@ -242,10 +247,16 @@ func readKey(ctx context.Context, file *os.File) (string, error) {
 		keys <- read{string(buf[:n]), err}
 	}()
 
-	select {
-	case r := <-keys:
-		return r.key, r.err
-	case <-ctx.Done():
-		return "", ctx.Err()
+	for {
+		select {
+		case r := <-keys:
+			return r.key, r.err
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case sig := <-c.Signals:
+			if sig == os.Interrupt || sig == syscall.SIGTERM {
+				return "", interrupted
+			}
+		}
 	}
 }
