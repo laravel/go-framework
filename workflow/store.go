@@ -2,39 +2,48 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"time"
 )
 
 // Store persists workflow runs, their journal entries, and the resume values
 // they wait on. Laravel handles replay, retries, JSON encoding, and job
-// scheduling, so a Store only stores opaque JSON strings and enforces lease
-// and resume atomicity.
+// scheduling, so a Store only stores opaque JSON strings and enforces lease,
+// token, and resume atomicity.
 //
-// Each token maintains an append-only list of resume values numbered starting
-// at 1. A single wait reads value 1, while an inbox reads values 1, 2, 3, and
-// so on. Reading does not remove values, so multiple runs can observe the same
-// token and crashed advances can replay safely.
+// A token belongs to one unfinished run at a time. A run claims a token when
+// it starts with the token in [NewRun.Tokens], or when it first waits for the
+// token with [Store.Wait], and gives up its tokens when it completes, fails,
+// or is cancelled. [Store.Resume] adds its value to the list the token's
+// owner keeps for that token, numbered from 1 in the order the values
+// arrived. When no unfinished run owns the token, the store keeps nothing. A
+// single wait reads value 1, while an inbox reads values 1, 2, 3, and so on.
+// Reading does not remove values, so crashed advances can replay safely.
 //
-// Implementations must guarantee three atomic invariants:
+// Implementations must guarantee four atomic invariants:
 //
 //   - Of two concurrent [Store.Claim] calls for one run, only one obtains the
 //     lease.
+//   - Of two unfinished runs that claim one token, with [Store.Create] or
+//     [Store.Wait], only one owns it. The other gets a [*TokenOwnedError]
+//     naming the owner.
 //   - Concurrent [Store.Resume] calls for one token assign distinct sequence
 //     numbers to their values.
 //   - A concurrent [Store.Wait] and [Store.Resume] for one token cannot miss
-//     each other: either Resume returns the waiting run or Wait returns the
+//     each other: either Resume reports the owner due or Wait returns the
 //     value.
 //
 // Leases use the system clock rather than the application's testable clock so
 // time travel in tests does not prematurely expire an active lease. Verify
 // custom implementations with workflowtest.StoreContract.
 type Store interface {
-	// Create saves a new run as [Pending], as [NewRecord] builds it. When
-	// run.Unique is set and an unfinished run already holds that key, it
-	// saves nothing and returns that run's ID. Of two calls with one key,
-	// only one may save its run. A run holds its key until it completes,
-	// fails, or is cancelled.
+	// Create saves a new run as [Pending], as [NewRecord] builds it, owning
+	// run.Tokens. When run.Unique is set and an unfinished run already holds
+	// that key, it saves nothing and returns that run's ID. Of two calls with
+	// one key, only one may save its run. A run holds its key until it
+	// completes, fails, or is cancelled. When an unfinished run owns one of
+	// run.Tokens, Create saves nothing and returns a [*TokenOwnedError].
 	Create(ctx context.Context, run NewRun) (existing RunID, err error)
 	// Claim takes the run's lease for lease, marks the run [Running], and
 	// returns it with its entries. A lease that has run out counts as given
@@ -44,26 +53,26 @@ type Store interface {
 	// and name. It reports false when the run isn't [Running], such as
 	// after a cancel, and the run then stops before its next step.
 	Record(ctx context.Context, id RunID, entry Entry) (bool, error)
-	// Wait notes that the run waits for the token's value numbered number,
-	// and returns that value when it has arrived. A run that gets its value
-	// no longer waits for the token. A run waits for one value of a token
-	// at a time, so a later Wait for the same token replaces the number it
-	// waits for.
+	// Wait claims the token for the run, notes that the run waits for the
+	// value numbered number that it keeps for the token, and returns that
+	// value when it has arrived. When another unfinished run owns the token,
+	// Wait changes nothing and returns a [*TokenOwnedError]. A run that gets
+	// its value no longer waits for the token, but still owns it. A run
+	// waits for one value of a token at a time, so a later Wait for the same
+	// token replaces the number it waits for.
 	Wait(ctx context.Context, id RunID, token string, number int) (value string, ok bool, err error)
 	// StopWaiting notes that the run no longer waits for token, because its
-	// wait timed out.
+	// wait timed out. The run still owns the token.
 	StopWaiting(ctx context.Context, id RunID, token string) error
-	// Resume adds value to the end of the token's list, numbered one past
-	// the last, and returns the runs that wait for that number, which the
-	// value answers. A run that an earlier value answered isn't returned
-	// again, so a second resume reports [ResumeKept]. A wait's number is
-	// always past the values that had arrived when it began. The
-	// store keeps the value while a run that has waited for the token
-	// remembers the token, and otherwise until PruneResumes deletes it.
-	Resume(ctx context.Context, token, value string) ([]RunID, error)
-	// Waiting returns the runs that wait for a value of token now, in the
-	// order of their IDs.
-	Waiting(ctx context.Context, token string) ([]RunID, error)
+	// Resume adds value to the end of the list that the token's owner keeps
+	// for the token, numbered one past the last, and returns the owner. It
+	// reports due when the owner waits for a number up to the value's, so
+	// the owner should advance. When no unfinished run owns the token,
+	// Resume keeps nothing and returns an empty owner.
+	Resume(ctx context.Context, token, value string) (owner RunID, due bool, err error)
+	// Waiting returns the run that owns token and waits for a value of it
+	// now, and false when no run does.
+	Waiting(ctx context.Context, token string) (RunID, bool, error)
 	// SetAttributes replaces the run's attributes.
 	SetAttributes(ctx context.Context, id RunID, attributes map[string]string) error
 	// Renew extends the run's lease to lease from now, while an advance is
@@ -71,12 +80,12 @@ type Store interface {
 	Renew(ctx context.Context, id RunID, lease time.Duration) (bool, error)
 	// Release saves how an advance ended at now, as [RunRecord.End] applies
 	// it, and gives up the lease. A run that ends no longer waits, and gives
-	// up its unique key. A failed run remembers the tokens it waited for,
-	// so a retry continues reading where it stopped, and a completed run
-	// forgets them. The store deletes the values of each token that no
-	// other run remembers. A run with Purge set loses its data when it
-	// completes or fails, its entries lose their outputs and errors, and it
-	// forgets its tokens even when it failed, since it can't be retried.
+	// up its unique key and its tokens. A completed run loses its values. A
+	// failed run keeps them, so a retry continues reading where it stopped
+	// once it claims each token again. A run with Purge set loses its data
+	// when it completes or fails, its entries lose their outputs and errors,
+	// and it loses its values even when it failed, since it can't be
+	// retried.
 	// Release reports false, and saves nothing, when the run isn't
 	// [Running].
 	Release(ctx context.Context, id RunID, outcome Outcome, now time.Time) (bool, error)
@@ -89,7 +98,8 @@ type Store interface {
 	List(ctx context.Context, filter Filter) ([]RunRecord, error)
 	// Cancel marks an unfinished run [Cancelled] with the reason, finished
 	// at now, as [RunRecord.Cancel] applies it, and gives up its unique key.
-	// The run forgets its tokens, and loses its data when Purge is set. It
+	// The run gives up its tokens and loses its values, and loses its data
+	// when Purge is set. It
 	// reports false when the run doesn't exist or has ended.
 	Cancel(ctx context.Context, id RunID, reason string, now time.Time) (bool, error)
 	// Retry marks a failed run [Pending] again, due at now, without its
@@ -102,12 +112,22 @@ type Store interface {
 	// has run out.
 	Overdue(ctx context.Context, now time.Time) ([]RunRecord, error)
 	// Prune deletes the runs that finished before before, with their
-	// entries, forgets the tokens they waited for, and returns how many
-	// runs it deleted.
+	// entries and values, and returns how many runs it deleted.
 	Prune(ctx context.Context, before time.Time) (int64, error)
-	// PruneResumes deletes the values that arrived before before for tokens
-	// that no run remembers, and returns how many it deleted.
-	PruneResumes(ctx context.Context, before time.Time) (int64, error)
+}
+
+// TokenOwnedError reports that a run can't claim a token, because another
+// unfinished run owns it. [Store.Create] and [Store.Wait] return it, and
+// [Start] returns it wrapped when a token passed to [ClaimToken] is taken.
+type TokenOwnedError struct {
+	// Token is the token the run tried to claim.
+	Token string
+	// Owner is the unfinished run that owns the token.
+	Owner RunID
+}
+
+func (e *TokenOwnedError) Error() string {
+	return fmt.Sprintf("the unfinished run %s owns the token `%s`", e.Owner, e.Token)
 }
 
 // NewRun holds the initial fields of a workflow run passed to [Store.Create].
@@ -135,6 +155,10 @@ type NewRun struct {
 	Unique string
 	// Purge deletes payload data when the run finishes.
 	Purge bool
+	// Tokens are the tokens the run owns from its start, set with
+	// [ClaimToken],
+	// so the values resumed before the run waits for them are kept for it.
+	Tokens []string
 }
 
 // RunRecord holds a persisted workflow run without its journal entries.

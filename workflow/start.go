@@ -4,8 +4,10 @@ import (
 	"cmp"
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"time"
 
 	"go.laravel.com/db"
@@ -13,8 +15,8 @@ import (
 	"go.laravel.com/queue"
 )
 
-// PendingStart configures queue placement, initial delay, attributes, and
-// purge behavior before starting a workflow run with [PendingStart.Start] or
+// PendingStart configures queue placement, initial delay, attributes, claimed
+// tokens, and purge behavior before starting a workflow run with [PendingStart.Start] or
 // [PendingStart.StartOnce]. Each builder method returns a modified copy so a
 // PendingStart can be shared safely:
 //
@@ -27,6 +29,7 @@ type PendingStart struct {
 	delay      time.Duration
 	at         time.Time
 	attributes map[string]string
+	tokens     []string
 	purge      bool
 }
 
@@ -53,9 +56,14 @@ func Attribute(name, value string) *PendingStart { return new(PendingStart).Attr
 // data upon completion, as [PendingStart.PurgeWhenFinished] does.
 func PurgeWhenFinished() *PendingStart { return new(PendingStart).PurgeWhenFinished() }
 
+// ClaimToken returns a [PendingStart] whose run owns token from its start, as
+// [PendingStart.ClaimToken] does.
+func ClaimToken[S ~string](token S) *PendingStart { return new(PendingStart).ClaimToken(token) }
+
 func (p *PendingStart) copy() *PendingStart {
 	c := *p
 	c.attributes = maps.Clone(p.attributes)
+	c.tokens = slices.Clone(p.tokens)
 
 	return &c
 }
@@ -104,6 +112,24 @@ func (p *PendingStart) Attribute(name, value string) *PendingStart {
 		c.attributes = map[string]string{}
 	}
 	c.attributes[name] = value
+
+	return c
+}
+
+// ClaimToken returns a copy of p whose run owns token from its start, so the
+// values that [Resume] gives the token before the run reaches its wait are
+// kept for the run. For example, a step might ask a payment gateway to charge
+// a card, and the gateway's webhook might arrive before the step returns.
+// Without the claim, no run owns the token until the run reaches
+// [Run.WaitFor], so the webhook's resume finds no run:
+//
+//	id, err := workflow.ClaimToken(workflows.Charged(order.ID)).Start(r, workflows.ChargeOrder{OrderID: order.ID})
+//
+// Starting fails with a wrapped [*TokenOwnedError] if an unfinished run
+// already owns the token. Call ClaimToken once for each token.
+func (p *PendingStart) ClaimToken[S ~string](token S) *PendingStart {
+	c := p.copy()
+	c.tokens = append(c.tokens, string(token))
 
 	return c
 }
@@ -213,6 +239,9 @@ func (p *PendingStart) start(ctx context.Context, key string, workflow any) (Sta
 		existing, err := w.store.Create(ctx, run)
 		switch {
 		case err != nil:
+			if owned := (*TokenOwnedError)(nil); errors.As(err, &owned) {
+				return fmt.Errorf("workflow: the workflow %s can't claim the token `%s`, which the unfinished run %s owns: %w", run.Workflow, owned.Token, owned.Owner, err)
+			}
 			return err
 		case existing != "":
 			started = Started{ID: existing, Outcome: StartedExisting}
@@ -270,14 +299,16 @@ func (w *Workflows) newRun(ctx context.Context, workflow any, p *PendingStart) (
 		WakeAt:     wakeAt,
 		Attributes: maps.Clone(p.attributes),
 		Purge:      p.purge,
+		Tokens:     slices.Clone(p.tokens),
 	}, nil
 }
 
 // Save stores a new run of workflow without enqueueing its first advance and
-// returns its [RunID]. Tests such as workflowtest use Save together with
-// [Workflows.Advance] to step through a run manually.
-func (w *Workflows) Save(ctx context.Context, workflow any) (RunID, error) {
-	run, err := w.newRun(ctx, workflow, new(PendingStart))
+// returns its [RunID]. The run owns tokens from its start, as
+// [PendingStart.ClaimToken] makes it. Tests such as workflowtest use Save
+// together with [Workflows.Advance] to step through a run manually.
+func (w *Workflows) Save(ctx context.Context, workflow any, tokens ...string) (RunID, error) {
+	run, err := w.newRun(ctx, workflow, &PendingStart{tokens: tokens})
 	if err != nil {
 		return "", err
 	}
@@ -288,17 +319,20 @@ func (w *Workflows) Save(ctx context.Context, workflow any) (RunID, error) {
 	return run.ID, nil
 }
 
-// Resume delivers value to any runs waiting on token via [Run.WaitFor],
-// [Run.WaitWithin], or [Run.Inbox] and enqueues their next advance:
+// Resume gives value to the run that owns token and enqueues its next advance
+// if it waits for the value:
 //
 //	resumed, err := workflow.Resume(r, workflows.Decision(expenseID), workflows.Approved)
 //
-// The store appends value to the token's list. If no run is waiting yet, the
-// value is retained for future waits so early webhooks are not lost, and
-// Resume returns [ResumeKept]. Duplicate resumes for runs that already took
-// their value or ended also return [ResumeKept]. Inside a database
-// transaction, Resume defers delivery until commit and returns
-// [ResumeOnCommit].
+// A run owns a token from when it first waits for the token with
+// [Run.WaitFor], [Run.WaitWithin], or [Run.Inbox], or from its start when the
+// start claims the token with [PendingStart.ClaimToken], until it completes,
+// fails, or is cancelled. The run keeps the values it's given in the order
+// they arrived: a wait takes the first, and an inbox reads them all. When no
+// unfinished run owns the token, such as after the run moved on and finished,
+// Resume keeps nothing and returns [ResumeNotFound], so a value never reaches
+// a run it wasn't sent to. Inside a database transaction, Resume defers
+// delivery until commit and returns [ResumeOnCommit].
 //
 // A token is an identifier, not a secret. Authorize the caller or use a signed
 // URL before calling Resume. Resume panics if ctx does not carry an
@@ -317,12 +351,12 @@ func Resume[T any](ctx context.Context, token Token[T], value T) (Resumed, error
 type Resumed string
 
 const (
-	// ResumeDelivered indicates that at least one waiting run received the
-	// value and its next advance was enqueued.
+	// ResumeDelivered indicates that the run owning the token keeps the
+	// value, and its next advance was enqueued if it was waiting for it.
 	ResumeDelivered Resumed = "delivered"
-	// ResumeKept indicates that no run was waiting, so the store kept the
-	// value for a future wait.
-	ResumeKept Resumed = "kept"
+	// ResumeNotFound indicates that no unfinished run owns the token, so the
+	// value went nowhere.
+	ResumeNotFound Resumed = "not_found"
 	// ResumeOnCommit indicates that delivery waits for the active database
 	// transaction on ctx to commit.
 	ResumeOnCommit Resumed = "on_commit"
@@ -331,25 +365,24 @@ const (
 func (w *Workflows) resume(ctx context.Context, token, value string) (Resumed, error) {
 	resumed := ResumeOnCommit
 	err := db.AfterCommit(ctx, func(ctx context.Context) error {
-		ids, err := w.store.Resume(ctx, token, value)
+		owner, due, err := w.store.Resume(ctx, token, value)
 		if err != nil {
 			return err
 		}
-		resumed = ResumeKept
-		for _, id := range ids {
-			record, found, err := w.store.Find(ctx, id)
-			if err != nil {
-				return err
-			}
-			if found {
-				resumed = ResumeDelivered
-				if err := w.schedule(ctx, id, record.Connection, record.Queue, time.Time{}); err != nil {
-					return err
-				}
-			}
+		if owner == "" {
+			resumed = ResumeNotFound
+			return nil
+		}
+		resumed = ResumeDelivered
+		if !due {
+			return nil
+		}
+		record, found, err := w.store.Find(ctx, owner)
+		if err != nil || !found {
+			return err
 		}
 
-		return nil
+		return w.schedule(ctx, owner, record.Connection, record.Queue, time.Time{})
 	})
 
 	return resumed, err
@@ -387,27 +420,29 @@ func (w *Workflows) find(ctx context.Context, id RunID) (RunInfo, bool, error) {
 	return NewRunInfo(record, entries), true, nil
 }
 
-// WaitingFor returns the runs currently waiting on token via a wait or inbox,
-// ordered by [RunID]. Runs that have not yet reached their wait are not
-// included. WaitingFor panics if ctx does not carry an application scope.
-func WaitingFor[S ~string](ctx context.Context, token S) ([]RunInfo, error) {
+// WaitingFor returns the run that's waiting for a value of token now via a
+// wait or inbox, and false when none is. A run that owns the token but hasn't
+// reached its wait yet isn't returned. A route may check the run before it
+// resumes the token, such as to confirm that the signed-in user may decide on
+// the expense the run is for:
+//
+//	run, found, err := workflow.WaitingFor(r, workflows.Decision(expenseID))
+//	if err != nil {
+//		return web.Fail(err)
+//	}
+//	if !found {
+//		return web.Abort(http.StatusNotFound)
+//	}
+//
+// WaitingFor panics if ctx does not carry an application scope.
+func WaitingFor[S ~string](ctx context.Context, token S) (RunInfo, bool, error) {
 	w := from(ctx, "workflow.WaitingFor")
-	ids, err := w.store.Waiting(ctx, string(token))
-	if err != nil {
-		return nil, err
-	}
-	var runs []RunInfo
-	for _, id := range ids {
-		info, found, err := w.find(ctx, id)
-		if err != nil {
-			return nil, err
-		}
-		if found {
-			runs = append(runs, info)
-		}
+	id, found, err := w.store.Waiting(ctx, string(token))
+	if err != nil || !found {
+		return RunInfo{}, false, err
 	}
 
-	return runs, nil
+	return w.find(ctx, id)
 }
 
 // Cancel marks run id as [Cancelled] so it will not advance again, and

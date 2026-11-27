@@ -53,13 +53,15 @@ func Through(route string, params ...any) URLOption {
 	return func(o *urlOptions) { o.route, o.params = route, params }
 }
 
-// ResumeURL creates a signed URL that resumes runs waiting for token with
+// ResumeURL creates a signed URL that resumes the run that owns token with
 // value when requested via GET or POST, such as an approval link in an email:
 //
 //	link, err := workflow.ResumeURL(ctx, Decision(o.ExpenseID), Approved, workflow.Expires(3*24*time.Hour))
 //
 // ResumeURL is pure and records nothing in the journal, so re-running a step
-// that builds a URL is safe. Because the signature proves only that your
+// that builds a URL is safe. The built-in route responds with 202 Accepted, or
+// with 404 Not Found when no unfinished run owns the token, so a webhook
+// sender retries. Because the signature proves only that your
 // application issued the URL and not who opened it, anyone with the link
 // (including email link scanners) can trigger it. For sensitive actions, pass
 // [Through] pointing at an authenticated route, or link to a page whose form
@@ -73,13 +75,13 @@ func ResumeURL[T any](ctx context.Context, token Token[T], value T, options ...U
 	return signURL(ctx, string(token), string(encoded), options)
 }
 
-// WebhookURL creates a signed URL that resumes runs waiting for token using
+// WebhookURL creates a signed URL that resumes the run that owns token using
 // the JSON body that an external service POSTs to it:
 //
 //	callback, err := workflow.WebhookURL(ctx, Scan(o.ExpenseID))
 //
-// An empty body resumes waiting runs with JSON null, while invalid JSON
-// returns 400 without resuming anything. The waiting run decodes the body as
+// An empty body resumes the run with JSON null, while invalid JSON returns
+// 400 without resuming anything. The run decodes the body as
 // T, failing if decoding fails. Because anyone with the URL can post any JSON
 // body, use a type that matches the sender's payload or pass [Through] with a
 // handler that calls [Accept] to validate the payload before resuming.
@@ -133,21 +135,23 @@ func signURL(ctx context.Context, token, value string, options []URLOption) (str
 type Accepted[T any] struct {
 	// Value is the decoded resume value from the signed URL or webhook body.
 	Value T `json:"value"`
-	// Outcome reports whether a waiting run took the value ([ResumeDelivered]),
-	// no run was waiting ([ResumeKept]), or the resume awaits a transaction
-	// commit ([ResumeOnCommit]).
+	// Outcome reports whether the run that owns the token took the value
+	// ([ResumeDelivered]), no unfinished run owns it, such as when someone
+	// clicks a link after the run finished ([ResumeNotFound]), or the resume
+	// awaits a transaction commit ([ResumeOnCommit]).
 	Outcome Resumed `json:"outcome"`
 }
 
 // Accept verifies a signed resume or webhook request on a route targeted by
-// [Through], resumes waiting runs, and returns the decoded value:
+// [Through], resumes the run that owns the token, and returns the decoded
+// value:
 //
 //	func Decided(r *web.Request) *web.Response {
 //		resume, err := workflow.Accept[workflows.Decision](r)
 //		if err != nil {
 //			return web.Fail(err)
 //		}
-//		if resume.Outcome == workflow.ResumeKept {
+//		if resume.Outcome == workflow.ResumeNotFound {
 //			return web.View("expenses.already-decided", nil)
 //		}
 //
@@ -216,8 +220,12 @@ func Routes(route *routing.Router) {
 }
 
 func accept(r *web.Request) *web.Response {
-	if _, err := Accept[jsontext.Value](r); err != nil {
+	accepted, err := Accept[jsontext.Value](r)
+	if err != nil {
 		return web.Fail(err)
+	}
+	if accepted.Outcome == ResumeNotFound {
+		return web.NoContent().WithStatus(http.StatusNotFound)
 	}
 
 	return web.NoContent().WithStatus(http.StatusAccepted)

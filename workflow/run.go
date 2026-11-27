@@ -657,8 +657,12 @@ func (r *Run) sleep(until func(now time.Time) time.Time, options []SleepOption) 
 //
 //	decision, err := run.WaitFor(Decision(o.ExpenseID))
 //
-// Each run can wait on a given token once. If a resume arrived before the run
-// reached WaitFor, the stored value is returned immediately.
+// Each run can wait on a given token once. Reaching the wait claims the token,
+// so the run owns it until it completes, fails, or is cancelled, and [Resume]
+// gives its values only to this run. If another unfinished run owns the token,
+// the run fails with an error naming the owner. To keep the values resumed
+// before the run reaches the wait, claim the token at the start with
+// [PendingStart.ClaimToken].
 func (r *Run) WaitFor[T any](token Token[T]) (T, error) {
 	value, ok, err := receive[T](r, KindWait, string(token), string(token), 1, false, 0)
 	if err == nil && !ok {
@@ -721,6 +725,9 @@ func (r *Run) wait(kind Kind, name, token string, number int, timed bool, timeou
 	}
 
 	value, ok, err := r.store.Wait(r, r.id, token, number)
+	if owned := (*TokenOwnedError)(nil); errors.As(err, &owned) {
+		return "", false, r.end(broken, fmt.Errorf("the workflow %s waits for the token `%s`, which the unfinished run %s owns: give each run its own token, such as one with the record's ID", r.workflow, token, owned.Owner))
+	}
 	if err != nil {
 		return "", false, r.end(storeFailed, err)
 	}
@@ -778,9 +785,11 @@ type Inbox[T any] struct {
 //		// ...
 //	}
 //
-// Values delivered before the run opens the inbox are still returned in order,
-// and multiple runs reading the same token each see every value. A run may
-// read an inbox at most 1,000 times.
+// The first read claims the token for the run, as [Run.WaitFor] does, and the
+// inbox then returns every value sent to the token in order, including values
+// that arrive while the run is busy with a step. To keep values sent before
+// the first read, claim the token at the start with [PendingStart.ClaimToken].
+// A run may read an inbox at most 1,000 times.
 func (r *Run) Inbox[T any](token Token[T]) *Inbox[T] {
 	return &Inbox[T]{run: r, token: token}
 }

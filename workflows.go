@@ -442,8 +442,7 @@ func (*workflowRecoverCommand) Run(ctx context.Context, c *console.Console) erro
 }
 
 type workflowPruneCommand struct {
-	hours   int
-	resumes int
+	hours int
 }
 
 func (*workflowPruneCommand) Name() string        { return "workflow:prune" }
@@ -451,7 +450,6 @@ func (*workflowPruneCommand) Description() string { return "Delete old workflow 
 
 func (p *workflowPruneCommand) Flags(flags *flag.FlagSet) {
 	flags.IntVar(&p.hours, "hours", 24, "Delete runs that finished more than this many `hours` ago")
-	flags.IntVar(&p.resumes, "resumes", 0, "Also delete resumed values that no run has taken in this many `hours`")
 }
 
 func (p *workflowPruneCommand) Run(ctx context.Context, c *console.Console) error {
@@ -467,21 +465,6 @@ func (p *workflowPruneCommand) Run(ctx context.Context, c *console.Console) erro
 		c.Success("1 workflow run deleted.")
 	default:
 		c.Successf("%d workflow runs deleted.", deleted)
-	}
-	if p.resumes <= 0 {
-		return nil
-	}
-
-	deleted, err = store.PruneResumes(ctx, now.Add(-time.Duration(p.resumes)*time.Hour))
-	switch {
-	case err != nil:
-		return err
-	case deleted == 0:
-		c.Info("No unclaimed resumes found.")
-	case deleted == 1:
-		c.Success("1 unclaimed resume deleted.")
-	default:
-		c.Successf("%d unclaimed resumes deleted.", deleted)
 	}
 
 	return nil
