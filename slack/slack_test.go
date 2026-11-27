@@ -175,6 +175,7 @@ func TestMessagesOverSlacksLimitsFailBeforeAnyIsSent(t *testing.T) {
 		"block 1 (actions): has 0 elements; Slack allows 1 to 25": {Text: "Hi", Blocks: []slack.Block{slack.Actions{}}},
 		"block 1 (actions): has an image":                         {Text: "Hi", Blocks: []slack.Block{slack.Actions{Elements: []slack.Element{slack.Image{URL: "u"}}}}},
 		"block 1 (context): has an image with a title":            {Text: "Hi", Blocks: []slack.Block{slack.Context{Elements: []slack.ContextElement{slack.Image{URL: "u", Title: "T"}}}}},
+		"block 1 (context): has a nil element":                    {Text: "Hi", Blocks: []slack.Block{slack.Context{Elements: []slack.ContextElement{nil}}}},
 		"block 1 (actions): a button's label has 76 characters":   {Text: "Hi", Blocks: []slack.Block{slack.Actions{Elements: []slack.Element{slack.Button{Label: strings.Repeat("x", 76), URL: "u"}}}}},
 	}
 	for want, message := range checks {
