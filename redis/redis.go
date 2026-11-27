@@ -266,7 +266,10 @@ func newClient(server config.RedisConnection) (Client, error) {
 			return nil, err
 		}
 
-		return goredis.NewClient(options), nil
+		client := goredis.NewClient(options)
+		client.AddHook(tracingHook{})
+
+		return client, nil
 	}
 
 	switch {
@@ -288,7 +291,10 @@ func newClient(server config.RedisConnection) (Client, error) {
 	}
 	options.ContextTimeoutEnabled = true
 
-	return goredis.NewClusterClient(options), nil
+	client := goredis.NewClusterClient(options)
+	client.AddHook(tracingHook{})
+
+	return client, nil
 }
 
 // clientOptions reads the server's URL, with its DB unless the URL names a

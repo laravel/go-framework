@@ -63,6 +63,7 @@ func (a *App) startCommandSpan(ctx context.Context, command Command) (context.Co
 	if isLongRunning(command) {
 		return ctx, nil
 	}
+	ctx = telemetry.ContinueFromEnv(ctx)
 
 	return tracer.Start(ctx, command.Name())
 }
@@ -99,8 +100,13 @@ func serviceResource(cfg *config.Config) *resource.Resource {
 		attrs = append(attrs, attribute.String(key, value))
 	}
 	name := cmp.Or(cfg.Tracing.ServiceName, cfg.Tracing.ResourceAttributes["service.name"], cfg.App.Name)
+	custom := resource.NewSchemaless(append(attrs, attribute.String("service.name", name))...)
+	merged, err := resource.Merge(resource.Default(), custom)
+	if err != nil {
+		return custom
+	}
 
-	return resource.NewSchemaless(append(attrs, attribute.String("service.name", name))...)
+	return merged
 }
 
 func sampler(cfg config.Tracing) sdktrace.Sampler {

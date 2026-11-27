@@ -79,15 +79,21 @@ Laravel names each span and attaches attributes following OpenTelemetry's semant
 | Each HTTP request | The method and route, such as `GET /users/{user}` |
 | Each [console command](console.md), except [long-running commands](console.md#long-running-commands) | The command's name, such as `reports:generate` |
 | Each attempt of a [queued job](queues.md) | The job's name |
+| Each [scheduled task](scheduling.md) | The task's name |
+| Each [tick](tasks.md#ticks) | The tick's name |
+| Each [background task](tasks.md#background-work) started with `r.Background` or `laravel.Background` | `background` |
 | Each advance of a [workflow run](workflows.md#events) | `workflow` and the workflow's name, such as `workflow orders.checkout` |
 | Each try of a [workflow step](workflows.md#steps) | `step` and the step's name, such as `step charge card` |
 | Each [outgoing HTTP request](http-client.md) | The HTTP method, such as `GET` |
 | Each [database](database.md) query | The SQL operation and table, such as `SELECT orders`, or the operation alone when no table applies |
 | Each [cache](cache.md) operation | The operation name, such as `cache.get` |
+| Each [Redis](redis.md) command or pipeline | The command name, such as `GET`, or `PIPELINE` |
 | Each [email](mail.md#tracing-and-logging) rendered and sent | `mail.render` or `mail.send` |
 | Each [text message](sms.md) sent | `sms.send` |
 
-Laravel marks a span as failed when a request returns a `5xx` status, a command exits with an error, a job attempt fails, a query fails, a workflow run or step fails, or an outgoing request gets a `4xx` or `5xx` response or no response at all. Spans never include bound query parameters, cached values, email addresses and bodies, or the phone numbers and text of SMS messages.
+Laravel marks a span as failed when a request returns a `5xx` status, a command exits with an error, a job attempt, scheduled task, tick, background task, workflow run, or workflow step fails, a database query, cache operation, Redis command, email send, or SMS send fails, or an outgoing request gets a `4xx` or `5xx` response or no response at all. Spans never include bound query parameters, Redis command arguments, cached values, email addresses and bodies, or the phone numbers and text of SMS messages.
+
+When OpenTelemetry tracing is enabled, JSON log lines also include the active span's `trace_id` and `span_id` so log tools can link directly to the trace.
 
 Laravel finds the current span through the `context.Context` you pass, so a query, cache operation, or outgoing request appears in a trace only when you call it with the context of a request, command, job, or [span of your own](#your-own-spans). Pass `r`, or the `ctx` your command or job receives, down to the code that does the work. A new `context.Background()` carries neither the span nor your application, so its queries appear in no trace.
 
@@ -145,7 +151,7 @@ In this example, `refreshFeeds` stands for your application's own code that fetc
 
 When one service calls another, Laravel propagates traces automatically using W3C Trace Context headers. An incoming request carrying a `traceparent` header continues that upstream trace, and every [outgoing HTTP request](http-client.md) sends a `traceparent` header so downstream services can join your trace.
 
-A [queued job](queues.md) also continues the trace of the request or command that dispatched it, even when a worker on another server processes the job. Each job in a [chain](queues.md#job-chains) continues the trace of the job before it.
+A [queued job](queues.md) also continues the trace of the request or command that dispatched it, even when a worker on another server processes the job. Each job in a [chain](queues.md#job-chains) continues the trace of the job before it. Likewise, when the [scheduler](scheduling.md) runs a scheduled console command, Laravel links the command's span beneath the scheduled task so the entire `schedule:run` appears in a single trace. Because Laravel passes the trace context through the `TRACEPARENT` and `TRACESTATE` environment variables, external programs or shell commands that read those variables join the same trace automatically.
 
 <a name="exporting-another-way"></a>
 ## Exporting another way

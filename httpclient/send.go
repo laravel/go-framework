@@ -9,9 +9,12 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 
 	"go.laravel.com/internal/cause"
 	"go.laravel.com/internal/telemetry"
@@ -51,16 +54,30 @@ func (c *Client) send(ctx context.Context, method, rawURL string, streaming bool
 	}
 	client := &http.Client{Transport: transport, CheckRedirect: c.checkRedirect}
 	ctx, span := startSpan(ctx, method, u)
-	defer func() { endSpan(span, result, err) }()
+	defer func() {
+		if span != nil {
+			endSpan(span, result, err)
+		}
+	}()
 
 	var deadline time.Time
 	if c.totalTimeout > 0 {
 		deadline = time.Now().Add(c.totalTimeout)
 	}
 	for attempt := 1; ; attempt++ {
+		if attempt > 1 && span != nil {
+			span.SetAttributes(attribute.Int("http.request.resend_count", attempt-1))
+		}
 		result, err = c.attempt(ctx, client, method, u, body, streaming, c.attemptTimeout(deadline))
 		wait, again := c.retryWait(ctx, err, attempt, deadline)
 		if !again {
+			if err == nil && streaming && span != nil && result.stream != nil {
+				if idle, ok := result.stream.Body.(*idleBody); ok {
+					recordSpanOutcome(span, result, nil)
+					idle.span = span
+					span = nil
+				}
+			}
 			return result, err
 		}
 		// A fake answers at once, so a test doesn't wait for its retries,
@@ -297,16 +314,36 @@ func (w *watchdog) stop() {
 // for more of it rather than the whole of it.
 type idleBody struct {
 	io.ReadCloser
-	ctx   context.Context
-	url   string
-	done  func()
-	watch *watchdog
+	ctx      context.Context
+	url      string
+	done     func()
+	watch    *watchdog
+	span     trace.Span
+	spanOnce sync.Once
+}
+
+func (b *idleBody) finishSpan(err error) {
+	if b.span == nil {
+		return
+	}
+	b.spanOnce.Do(func() {
+		if errors.Is(err, io.EOF) {
+			err = nil
+		}
+		telemetry.End(b.span, err)
+	})
 }
 
 func (b *idleBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
 	if err != nil && err != io.EOF && context.Cause(b.ctx) == errTimedOut {
-		return n, &ConnectionError{URL: b.url, Err: context.DeadlineExceeded, timeout: true}
+		err = &ConnectionError{URL: b.url, Err: context.DeadlineExceeded, timeout: true}
+		b.finishSpan(err)
+		return n, err
+	}
+	if err != nil {
+		b.finishSpan(err)
+		return n, err
 	}
 	b.watch.reset()
 
@@ -315,6 +352,8 @@ func (b *idleBody) Read(p []byte) (int, error) {
 
 func (b *idleBody) Close() error {
 	b.done()
+	err := b.ReadCloser.Close()
+	b.finishSpan(nil)
 
-	return b.ReadCloser.Close()
+	return err
 }

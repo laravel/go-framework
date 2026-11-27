@@ -24,6 +24,7 @@ import (
 
 	"go.laravel.com/config"
 	"go.laravel.com/internal/aws"
+	"go.laravel.com/internal/telemetry"
 	"go.laravel.com/mail"
 )
 
@@ -131,6 +132,13 @@ func (t *Transport) Send(ctx context.Context, email *mail.Email) error {
 		}
 
 		return &mail.RejectedError{Status: res.StatusCode, Err: fmt.Errorf("ses: SES rejected the email with HTTP %d: %s", res.StatusCode, message)}
+	}
+
+	var created struct {
+		MessageID string `json:"MessageId"`
+	}
+	if json.Unmarshal(answer, &created) == nil {
+		telemetry.SetProviderMessageID(ctx, "mail.provider.message_id", created.MessageID)
 	}
 
 	return nil

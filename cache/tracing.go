@@ -35,7 +35,9 @@ func (t traced) Get(ctx context.Context, key string) ([]byte, error) {
 		t.log(ctx, read(value), key)
 	}
 	if span != nil {
-		span.SetAttributes(attribute.Bool("cache.hit", value != nil))
+		if err == nil {
+			span.SetAttributes(attribute.Bool("cache.hit", value != nil))
+		}
 		telemetry.End(span, err)
 	}
 
@@ -155,7 +157,7 @@ func (t traced) start(ctx context.Context, operation, key string) (context.Conte
 	}
 	attrs := []attribute.KeyValue{attribute.String("cache.store", storeName(t.store))}
 	if key != "" {
-		attrs = append(attrs, attribute.String("cache.key", key))
+		attrs = append(attrs, attribute.String("cache.key", strings.TrimPrefix(key, t.prefix)))
 	}
 
 	return tracer.Start(ctx, operation, trace.WithSpanKind(trace.SpanKindClient), trace.WithAttributes(attrs...))

@@ -5,8 +5,10 @@ package telemetry
 import (
 	"context"
 	"log/slog"
+	"os"
 	"path"
 	"reflect"
+	"strings"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -44,11 +46,37 @@ func Child(ctx context.Context) trace.Tracer {
 	return Tracer(ctx)
 }
 
+// Untraced returns a copy of ctx with no active span so child operations such
+// as scheduler polling or queue bookkeeping do not record spans.
+func Untraced(ctx context.Context) context.Context {
+	return trace.ContextWithSpanContext(ctx, trace.SpanContext{})
+}
+
 // Continue returns ctx with the trace that carrier names, such as an
 // incoming request's traceparent header, as its remote parent. A ctx that
 // already has a span keeps it.
 func Continue(ctx context.Context, carrier propagation.TextMapCarrier) context.Context {
 	if trace.SpanContextFromContext(ctx).IsValid() {
+		return ctx
+	}
+
+	return Propagator.Extract(ctx, carrier)
+}
+
+// ContinueFromEnv returns ctx with the trace named by the process's TRACEPARENT
+// and TRACESTATE environment variables as its remote parent, when ctx has no
+// active span.
+func ContinueFromEnv(ctx context.Context) context.Context {
+	if trace.SpanContextFromContext(ctx).IsValid() {
+		return ctx
+	}
+	carrier := propagation.MapCarrier{}
+	for _, key := range []string{"traceparent", "tracestate"} {
+		if value, ok := os.LookupEnv(strings.ToUpper(key)); ok && value != "" {
+			carrier[key] = value
+		}
+	}
+	if len(carrier) == 0 {
 		return ctx
 	}
 
@@ -65,6 +93,34 @@ func Carrier(ctx context.Context) map[string]string {
 	Propagator.Inject(ctx, carrier)
 
 	return carrier
+}
+
+// Env returns TRACEPARENT and TRACESTATE environment entries for ctx's active
+// span, or nil when ctx has no valid span.
+func Env(ctx context.Context) []string {
+	carrier := Carrier(ctx)
+	if len(carrier) == 0 {
+		return nil
+	}
+	env := make([]string, 0, len(carrier))
+	for _, key := range []string{"traceparent", "tracestate"} {
+		if value := carrier[key]; value != "" {
+			env = append(env, strings.ToUpper(key)+"="+value)
+		}
+	}
+
+	return env
+}
+
+// SetProviderMessageID attaches id as attrKey on ctx's active span when id is
+// non-empty and the span is recording.
+func SetProviderMessageID(ctx context.Context, attrKey, id string) {
+	if id == "" {
+		return
+	}
+	if span := trace.SpanFromContext(ctx); span.IsRecording() {
+		span.SetAttributes(attribute.String(attrKey, id))
+	}
 }
 
 // End ends span, marked as failed with err's message when err isn't nil.
@@ -85,6 +141,23 @@ func Method(method string) string {
 	}
 
 	return "_OTHER"
+}
+
+// MethodAttributes returns the normalized HTTP method and its semantic
+// convention attributes, including http.request.method_original when the
+// method is non-standard.
+func MethodAttributes(raw string) (string, []attribute.KeyValue) {
+	normalized := Method(raw)
+	if normalized == "_OTHER" && raw != "" {
+		return normalized, []attribute.KeyValue{
+			attribute.String("http.request.method", normalized),
+			attribute.String("http.request.method_original", raw),
+		}
+	}
+
+	return normalized, []attribute.KeyValue{
+		attribute.String("http.request.method", normalized),
+	}
 }
 
 // Provider returns the name of the package that defines v's type, such as

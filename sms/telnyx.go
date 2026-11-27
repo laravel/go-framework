@@ -11,6 +11,7 @@ import (
 
 	"go.laravel.com/config"
 	"go.laravel.com/httpclient"
+	"go.laravel.com/internal/telemetry"
 )
 
 // LogSender is a [Sender] that logs messages instead of sending them over the
@@ -73,6 +74,14 @@ func (t Telnyx) Send(ctx context.Context, message Message) error {
 	}
 	if !res.Successful() {
 		return rejection(res)
+	}
+	type sent struct {
+		Data struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if created, err := res.JSON[sent](); err == nil {
+		telemetry.SetProviderMessageID(ctx, "sms.provider.message_id", created.Data.ID)
 	}
 
 	return nil

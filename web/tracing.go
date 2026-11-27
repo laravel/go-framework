@@ -8,22 +8,21 @@ import (
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 
+	"go.laravel.com/internal/reload"
 	"go.laravel.com/internal/telemetry"
 )
 
 // startSpan starts the request's span, which continues the trace that the
-// request's traceparent header names. Without a tracer it returns hr as it
-// is and a nil span.
+// request's traceparent header names. Without a tracer, or for the dev
+// hot-reload stream, it returns hr as it is and a nil span.
 func (k *Kernel) startSpan(hr *http.Request) (*http.Request, trace.Span) {
-	if k.Tracer == nil {
+	if k.Tracer == nil || (k.config().App.Debug && hr.Method == http.MethodGet && hr.URL.Path == reload.Path) {
 		return hr, nil
 	}
-	method := telemetry.Method(hr.Method)
+	method, attrs := telemetry.MethodAttributes(hr.Method)
+	attrs = append(attrs, attribute.String("url.path", hr.URL.Path))
 	ctx := telemetry.Continue(telemetry.WithTracer(hr.Context(), k.Tracer), propagation.HeaderCarrier(hr.Header))
-	ctx, span := k.Tracer.Start(ctx, method, trace.WithSpanKind(trace.SpanKindServer), trace.WithAttributes(
-		attribute.String("http.request.method", method),
-		attribute.String("url.path", hr.URL.Path),
-	))
+	ctx, span := k.Tracer.Start(ctx, method, trace.WithSpanKind(trace.SpanKindServer), trace.WithAttributes(attrs...))
 
 	return hr.WithContext(ctx), span
 }
