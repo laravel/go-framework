@@ -2,9 +2,11 @@ package db_test
 
 import (
 	"context"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/google/go-cmp/cmp"
 
@@ -352,6 +354,110 @@ func TestPaginateCountsALockedQuery(t *testing.T) {
 		})
 		if err != nil {
 			t.Fatal(err)
+		}
+	})
+}
+
+func TestCursorPaginatePagesTextualTypesAndJSONPaths(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		if err := conn.Schema().DropIfExists(ctx, "dbtest_cursor_events"); err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Schema().Create(ctx, "dbtest_cursor_events", func(table *db.Blueprint) {
+			table.UUID("id").Primary()
+			table.IPAddress("ip_address")
+			table.JSON("meta")
+		}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Schema().DropIfExists(context.Background(), "dbtest_cursor_events") })
+
+		ids := []uuid.UUID{
+			uuid.MustParse("019a6c1e-0001-7000-8000-000000000001"),
+			uuid.MustParse("019a6c1e-0002-7000-8000-000000000002"),
+			uuid.MustParse("019a6c1e-0003-7000-8000-000000000003"),
+		}
+		ips := []netip.Addr{
+			netip.MustParseAddr("10.0.0.1"),
+			netip.MustParseAddr("10.0.0.2"),
+			netip.MustParseAddr("10.0.0.3"),
+		}
+		tiers := []string{"alpha", "beta", "gamma"}
+		for i := range ids {
+			if err := db.Table("dbtest_cursor_events").Insert(ctx, db.Values{
+				"id":         ids[i],
+				"ip_address": ips[i],
+				"meta":       `{"tier":"` + tiers[i] + `"}`,
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		type Event struct {
+			ID        uuid.UUID
+			IPAddress netip.Addr
+		}
+
+		// Forward and backward cursor pagination by uuid.UUID primary key.
+		byID := db.Table("dbtest_cursor_events").OrderBy("id")
+		first, err := byID.CursorPaginate[Event](ctx, pagination.Page{Size: 2})
+		if err != nil {
+			t.Fatalf("first page by uuid failed: %v", err)
+		}
+		nextCursor, err := pagination.ParseCursor(first.NextCursor().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		second, err := byID.CursorPaginate[Event](ctx, pagination.Page{Size: 2, Cursor: nextCursor})
+		if err != nil {
+			t.Fatalf("second page by uuid failed: %v", err)
+		}
+		if len(second.Items()) != 1 || second.Items()[0].ID != ids[2] {
+			t.Fatalf("second page = %+v, want [%v]", second.Items(), ids[2])
+		}
+		prevCursor, err := pagination.ParseCursor(second.PreviousCursor().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		back, err := byID.CursorPaginate[Event](ctx, pagination.Page{Size: 2, Cursor: prevCursor})
+		if err != nil {
+			t.Fatalf("previous page by uuid failed: %v", err)
+		}
+		if len(back.Items()) != 2 || back.Items()[0].ID != ids[0] || back.Items()[1].ID != ids[1] {
+			t.Fatalf("previous page = %+v, want [%v %v]", back.Items(), ids[0], ids[1])
+		}
+
+		// A malformed UUID cursor falls back to page 1.
+		bad, err := byID.CursorPaginate[Event](ctx, pagination.Page{Size: 2, Cursor: pagination.Cursor{Values: map[string]any{"id": "not-a-uuid"}}})
+		if err != nil || !bad.OnFirstPage() || len(bad.Items()) != 2 || bad.Items()[0].ID != ids[0] {
+			t.Errorf("invalid uuid cursor read %+v (first=%v, err=%v), want first page", bad, bad != nil && bad.OnFirstPage(), err)
+		}
+
+		// Scalar struct textual type (netip.Addr) pages and validates cursors.
+		byIP := db.Table("dbtest_cursor_events").Select("ip_address").OrderBy("ip_address")
+		ipPage, err := byIP.CursorPaginate[netip.Addr](ctx, pagination.Page{Size: 2})
+		if err != nil {
+			t.Fatalf("first page by netip.Addr failed: %v", err)
+		}
+		ipNext, err := byIP.CursorPaginate[netip.Addr](ctx, pagination.Page{Size: 2, Cursor: ipPage.NextCursor()})
+		if err != nil || len(ipNext.Items()) != 1 || ipNext.Items()[0] != ips[2] {
+			t.Errorf("second page by netip.Addr = %v (%v), want [%v]", ipNext, err, ips[2])
+		}
+		ipBad, err := byIP.CursorPaginate[netip.Addr](ctx, pagination.Page{Size: 2, Cursor: pagination.Cursor{Values: map[string]any{"ip_address": "not-an-ip"}}})
+		if err != nil || !ipBad.OnFirstPage() || len(ipBad.Items()) != 2 || ipBad.Items()[0] != ips[0] {
+			t.Errorf("invalid netip.Addr cursor read %v (%v), want first page", ipBad, err)
+		}
+
+		// Ordering by a JSON path works with cursor pagination.
+		byTier := db.Table("dbtest_cursor_events").OrderBy("meta->tier").OrderBy("id")
+		tierFirst, err := byTier.CursorPaginate[Event](ctx, pagination.Page{Size: 2})
+		if err != nil {
+			t.Fatalf("first page by JSON path failed: %v", err)
+		}
+		tierSecond, err := byTier.CursorPaginate[Event](ctx, pagination.Page{Size: 2, Cursor: tierFirst.NextCursor()})
+		if err != nil || len(tierSecond.Items()) != 1 || tierSecond.Items()[0].ID != ids[2] {
+			t.Errorf("second page by JSON path = %v (%v), want [%v]", tierSecond, err, ids[2])
 		}
 	})
 }

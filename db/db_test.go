@@ -788,6 +788,55 @@ func TestCanceledSavepointDoesNotCommitItsWrites(t *testing.T) {
 				t.Fatalf("after canceled savepoint, callbackFails=%v: users = %d, %v; want original user only", callbackFails, n, err)
 			}
 		}
+
+		// When a concurrent goroutine still holds the savepoint's level as the
+		// child context cancels, Rollback must wait for it, roll back the
+		// savepoint, and release the parent's level so the outer transaction
+		// stays usable.
+		err := db.Transaction(ctx, func(outer context.Context) error {
+			child, cancel := context.WithCancel(outer)
+			defer cancel()
+			done := make(chan struct{})
+			err := db.Transaction(child, func(inner context.Context) error {
+				if err := db.Table("dbtest_users").Insert(inner, db.Values{"name": "Transient", "email": "transient@example.com"}); err != nil {
+					return err
+				}
+				held := make(chan struct{})
+				go func() {
+					defer close(done)
+					// Use an uncanceled cursor context so database/sql's
+					// awaitDone doesn't close MySQL's TCP connection while the
+					// cursor is still open.
+					for _, err := range db.Table("dbtest_users").Select("name").Cursor[string](db.Concurrent(context.WithoutCancel(inner))) {
+						if err != nil {
+							return
+						}
+						close(held)
+						<-inner.Done()
+						time.Sleep(20 * time.Millisecond)
+						return
+					}
+				}()
+				<-held
+				cancel()
+				return inner.Err()
+			})
+			<-done
+			if !errors.Is(err, context.Canceled) {
+				return fmt.Errorf("nested transaction returned %v, want context.Canceled", err)
+			}
+			n, err := db.Table("dbtest_users").Count(outer)
+			if err != nil {
+				return fmt.Errorf("outer query after canceled savepoint failed: %w", err)
+			}
+			if n != 1 {
+				return fmt.Errorf("outer sees %d users after canceled savepoint, want 1", n)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
 	})
 }
 
@@ -874,10 +923,14 @@ func TestWithinJoinsTheTransactionThatBeganOnTheConnection(t *testing.T) {
 			t.Error("outside a transaction, Within returned another connection")
 		}
 
-		other := conn.WithMorphs()
-		err := db.Transaction(ctx, func(ctx context.Context) error {
+		other := open(t, "sqlite::memory:")
+		derived := conn.WithMorphs()
+		err := db.Transaction(derived.Context(ctx), func(ctx context.Context) error {
 			if other.Within(ctx) != other {
 				t.Error("Within joined a transaction that began on another connection")
+			}
+			if conn.Within(ctx) == conn {
+				t.Error("Within missed a transaction that began on a shallow copy of the connection")
 			}
 			err := db.Transaction(ctx, func(ctx context.Context) error {
 				return db.Table("dbtest_users").On(conn.Within(ctx)).Insert(ctx, db.Values{"name": "Within", "email": "within@example.com"})
@@ -894,7 +947,70 @@ func TestWithinJoinsTheTransactionThatBeganOnTheConnection(t *testing.T) {
 		if count, err := db.Table("dbtest_users").On(conn).Where("name", "=", "Within").Count(ctx); err != nil || count != 0 {
 			t.Errorf("%d rows that Within wrote outlived the rollback, %v, want none", count, err)
 		}
+
+		// Under RefreshDatabase, stores hold the outer AsCommitted transaction
+		// while the application uses a WithMorphs copy of it.
+		outer, err := conn.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = outer.Rollback(ctx) }()
+		storeConn := outer.AsCommitted()
+		appConn := storeConn.WithMorphs()
+		err = db.Transaction(appConn.Context(ctx), func(ctx context.Context) error {
+			if err := db.Table("dbtest_users").On(storeConn.Within(ctx)).Insert(ctx, db.Values{"name": "Nested", "email": "nested@example.com"}); err != nil {
+				return err
+			}
+			return errors.New("roll back savepoint")
+		})
+		if err == nil || err.Error() != "roll back savepoint" {
+			t.Fatal(err)
+		}
+		if count, err := db.Table("dbtest_users").On(appConn).Where("name", "=", "Nested").Count(ctx); err != nil || count != 0 {
+			t.Errorf("%d rows that Within wrote in a savepoint outlived its rollback, %v, want none", count, err)
+		}
 	})
+}
+
+func TestStatementSavepointsCommitsAfterAHandledFailedStatement(t *testing.T) {
+	url := os.Getenv("LARAVEL_TEST_POSTGRES_URL")
+	if url == "" {
+		t.Skip("LARAVEL_TEST_POSTGRES_URL isn't set")
+	}
+	conn, err := db.Open(db.Config{URL: url, StatementSavepoints: true}, drivers...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	ctx := conn.Context(t.Context())
+	if err := conn.Schema().DropIfExists(ctx, "dbtest_guarded"); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Schema().Create(ctx, "dbtest_guarded", func(table *db.Blueprint) {
+		table.Integer("id").Primary()
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Schema().DropIfExists(context.Background(), "dbtest_guarded") })
+
+	err = db.Transaction(ctx, func(ctx context.Context) error {
+		if err := db.Table("dbtest_guarded").Insert(ctx, db.Values{"id": 1}); err != nil {
+			return err
+		}
+		dupErr := db.Table("dbtest_guarded").Insert(ctx, db.Values{"id": 1})
+		if !db.IsUniqueViolation(dupErr) {
+			return fmt.Errorf("duplicate insert returned %v, want UniqueViolation", dupErr)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("commit after handled failure returned %v", err)
+	}
+
+	if count, err := db.Table("dbtest_guarded").Count(ctx); err != nil || count != 1 {
+		t.Errorf("rows committed = %d (%v), want 1", count, err)
+	}
 }
 
 func TestAQueryOnAnEndedTransactionSaysTheWorkOutlivedIt(t *testing.T) {

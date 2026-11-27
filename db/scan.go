@@ -153,13 +153,19 @@ func scanOne(rows *rows, dst any, from source) error {
 	return scanRow(rows, fields, ptr, nil)
 }
 
+// scansWhole reports whether t scans as a single column value rather than a
+// struct whose fields map to columns.
+func scansWhole(t reflect.Type) bool {
+	return t.Kind() != reflect.Struct || t == timeType || textual(t) || reflect.PointerTo(t).Implements(scannerType) || reflect.PointerTo(t).Implements(encryptedColumnType)
+}
+
 // columnFields returns the index of the field that each column scans into,
 // or nil for a column without one. It returns nil for a type that scans
 // whole: a single value, a time, a [crypt.Encrypted], or a type with a Scan
 // or an UnmarshalText method. When the query read every column, a field without one is an
 // error, since the struct and the table disagree.
 func columnFields(t reflect.Type, columns []string, from source) ([][]int, error) {
-	if t.Kind() != reflect.Struct || t == timeType || textual(t) || reflect.PointerTo(t).Implements(scannerType) || reflect.PointerTo(t).Implements(encryptedColumnType) {
+	if scansWhole(t) {
 		return nil, nil
 	}
 
