@@ -22,6 +22,10 @@ type BatchStore struct {
 
 // NewBatchStore returns a [*BatchStore] backed by table and jobsTable on conn.
 func NewBatchStore(conn *db.DB, table, jobsTable string) *BatchStore {
+	if conn != nil {
+		conn = conn.Writer()
+	}
+
 	return &BatchStore{conn: conn, table: table, jobsTable: jobsTable}
 }
 
@@ -81,29 +85,10 @@ func (s *BatchStore) insertMembers(ctx context.Context, batch BatchID, members [
 	return nil
 }
 
-// add adds members to a batch that a running job of it extends.
-func (s *BatchStore) add(ctx context.Context, id BatchID, members []string) error {
-	return db.Transaction(s.conn.Context(ctx), func(ctx context.Context) error {
-		updated, err := db.Table(s.table).Where("id", "=", string(id)).Update(ctx, db.Values{
-			"total_jobs":   db.Raw("total_jobs + ?", len(members)),
-			"pending_jobs": db.Raw("pending_jobs + ?", len(members)),
-			"finished_at":  nil,
-		})
-		if err != nil {
-			return err
-		}
-		if updated == 0 {
-			return fmt.Errorf("queue: the batch %s doesn't exist", id)
-		}
-
-		return s.insertMembers(ctx, id, members)
-	})
-}
-
 // record records how a member of the batch ended. rest are the members of
 // its chain that won't run now, which a failure or a skip skips, and joined
-// are the members its success added to its chain. It reports nil when the
-// member had already been recorded or the batch is gone.
+// are the members its success added to the batch or its chain. It reports
+// nil when the member had already been recorded or the batch is gone.
 func (s *BatchStore) record(ctx context.Context, id BatchID, member string, to memberStatus, rest, joined []string) (*reached, error) {
 	var due *reached
 	err := db.Transaction(s.conn.Context(ctx), func(ctx context.Context) error {

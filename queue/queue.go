@@ -617,7 +617,11 @@ func (q *Queue) send(ctx context.Context, job routed, delay time.Duration) error
 		return nil
 	}
 	p := job.p
-	driver := q.shared.cfg.Connections[job.connection].Driver
+	conn, ok := q.shared.cfg.Connections[job.connection]
+	if !ok {
+		return fmt.Errorf("queue: the job's connection %s isn't a queue connection anymore", job.connection)
+	}
+	driver := conn.Driver
 	if driver == SyncDriver {
 		p.DebounceID = ""
 		return q.runOnce(ctx, job)

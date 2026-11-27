@@ -88,3 +88,34 @@ func TestABlockedWorkerStopsWaitingWhenItsContextEnds(t *testing.T) {
 		t.Errorf("Reserve returned after %s, want it to stop with its context", waited)
 	}
 }
+
+func TestStaleNotifyTokensDoNotCauseBusySpin(t *testing.T) {
+	options, err := redis.ParseURL(server(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	options.ContextTimeoutEnabled = true
+	client := redis.NewClient(options)
+	t.Cleanup(func() { _ = client.Close() })
+	d := redisqueue.New(client, time.Second)
+
+	if job, err := d.Reserve(t.Context(), nil); job != nil || err != nil {
+		t.Errorf("Reserve(nil) returned %v, %v, want nil, nil", job, err)
+	}
+
+	name := "stale:" + time.Now().Format(time.RFC3339Nano)
+	if err := client.RPush(t.Context(), "queues:{"+name+"}:notify", 1).Err(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Even if a stale notify token is present on an empty queue, Reserve
+	// clears it rather than re-pushing it and spinning forever.
+	_, _ = d.Reserve(t.Context(), []string{name})
+	start := time.Now()
+	if job, err := d.Reserve(t.Context(), []string{name}); job != nil || err != nil {
+		t.Fatalf("Reserve returned %v, %v, want nil", job, err)
+	}
+	if waited := time.Since(start); waited < 900*time.Millisecond {
+		t.Errorf("Reserve returned after %s on an empty queue, want it to wait out its block", waited)
+	}
+}

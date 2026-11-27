@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -1272,5 +1273,174 @@ func TestTheFakeRecordsJobsWithoutRunningThem(t *testing.T) {
 	})
 	if got := noted(key); len(got) != 0 {
 		t.Errorf("faked jobs ran: %q", got)
+	}
+}
+
+func TestRetryingAFailedChainInABatchRevivesItsRemainingJobs(t *testing.T) {
+	eachQueueDatabase(t, func(t *testing.T, client *laraveltest.Client, conn *db.DB) {
+		ctx := client.Context()
+		key := noteKey(t)
+		id, err := queue.NewBatch(
+			queue.NewChain(noteJob{Key: key, Note: "a", Fail: 1}, noteJob{Key: key, Note: "b"}),
+		).AllowFailures().Then(batchNotes{Key: key}).Finally(batchNotes{Key: key}).Dispatch(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		client.Command("queue:work --stop-when-empty").AssertSuccessful()
+		if want := []string{"a", "finally cancelled=false", "failed: a failed"}; !slices.Equal(noted(key), want) {
+			t.Fatalf("noted %q before retry, want %q", noted(key), want)
+		}
+
+		client.Command("queue:retry-batch " + string(id)).AssertSuccessful()
+		client.Command("queue:work --stop-when-empty").AssertSuccessful()
+		if want := []string{"a", "finally cancelled=false", "failed: a failed", "a", "b", "then 2/2", "finally cancelled=false"}; !slices.Equal(noted(key), want) {
+			t.Errorf("noted %q after retry, want b to run before then", noted(key))
+		}
+		batch, ok, err := queue.FindBatch(ctx, id)
+		if err != nil || !ok || batch.PendingJobs != 0 || batch.FailedJobs != 0 || !batch.Finished() {
+			t.Errorf("FindBatch returned %+v, %t, %v, want a finished batch with 0 pending and 0 failed", batch, ok, err)
+		}
+	})
+}
+
+func TestABatchMemberAddingToItsChainCompletesOnSync(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
+		useQueueTables(t, cfg, conn)
+		cfg.Queue.Default = "sync"
+		client := laraveltest.New(t, queueOptions(cfg))
+		ctx := client.Context()
+
+		key := noteKey(t)
+		id, err := queue.NewBatch(numberJob{Key: key, Chain: true}).
+			Then(batchNotes{Key: key}).Finally(batchNotes{Key: key}).Dispatch(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if want := []string{"run 1", "prepended", "appended", "then 3/3", "finally cancelled=false"}; !slices.Equal(noted(key), want) {
+			t.Errorf("noted %q, want %q", noted(key), want)
+		}
+		batch, ok, err := queue.FindBatch(ctx, id)
+		if err != nil || !ok || batch.TotalJobs != 3 || batch.PendingJobs != 0 || !batch.Finished() {
+			t.Errorf("FindBatch returned %+v, %t, %v, want 3/3 finished", batch, ok, err)
+		}
+	})
+}
+
+func TestQueueTablesReadFromTheWriterWhenReplicasLag(t *testing.T) {
+	dir := t.TempDir()
+	writerURL := "sqlite://" + filepath.Join(dir, "writer.sqlite")
+	replicaURL := "sqlite://" + filepath.Join(dir, "replica.sqlite")
+	for _, u := range []string{writerURL, replicaURL} {
+		conn, err := db.Open(db.Config{URL: u}, databaseDrivers...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		createQueueTables(t, conn)
+		_ = conn.Close()
+	}
+
+	cfg := laraveltest.Config()
+	cfg.Database.URL = writerURL
+	cfg.Database.ReadHosts = []string{replicaURL}
+	cfg.Queue.Default = "database"
+	jobs := cfg.Queue.Connections["database"]
+	jobs.Table = "apptest_jobs"
+	cfg.Queue.Connections["database"] = jobs
+	cfg.Queue.Failed.Table = "apptest_failed_jobs"
+	cfg.Queue.Batches = config.JobBatches{Table: "apptest_job_batches", JobsTable: "apptest_job_batch_jobs"}
+	client := laraveltest.New(t, queueOptions(cfg))
+	ctx := client.Context()
+	q := queue.From(ctx)
+
+	key := noteKey(t)
+	id, err := queue.NewBatch(noteJob{Key: key, Note: "ok"}, noteJob{Key: key, Note: "boom", Fail: 1}).
+		AllowFailures().Dispatch(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sizes, ok, err := q.Sizes(ctx, "database", "default")
+	if err != nil || !ok || sizes.Pending != 2 {
+		t.Fatalf("Sizes returned %+v, %t, %v, want 2 pending from the writer", sizes, ok, err)
+	}
+
+	client.Command("queue:work --stop-when-empty").AssertSuccessful()
+	if want := []string{"ok", "boom", "failed: boom failed"}; !slices.Equal(noted(key), want) {
+		t.Errorf("noted %q, want %q", noted(key), want)
+	}
+
+	batch, found, err := queue.FindBatch(ctx, id)
+	if err != nil || !found || batch.FailedJobs != 1 {
+		t.Errorf("FindBatch returned %+v, %t, %v, want 1 failed job", batch, found, err)
+	}
+	failed, err := q.Failed().All(ctx)
+	if err != nil || len(failed) != 1 {
+		t.Errorf("Failed().All returned %d jobs, %v, want 1", len(failed), err)
+	}
+}
+
+func TestDelayedBatchesWaitOutTheirDelay(t *testing.T) {
+	eachQueueDatabase(t, func(t *testing.T, client *laraveltest.Client, conn *db.DB) {
+		ctx := client.Context()
+		key := noteKey(t)
+
+		if _, err := queue.Delay(time.Hour).Batch(noteJob{Key: key, Note: "a"}, noteJob{Key: key, Note: "b"}).Dispatch(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := queue.Delay(time.Hour).Chain(queue.NewBatch(noteJob{Key: key, Note: "c"}), noteJob{Key: key, Note: "d"}).Dispatch(ctx); err != nil {
+			t.Fatal(err)
+		}
+
+		client.Command("queue:work --stop-when-empty").AssertSuccessful()
+		if got := noted(key); len(got) != 0 {
+			t.Fatalf("delayed batch jobs ran early: %q", got)
+		}
+
+		client.Travel(time.Hour)
+		client.Command("queue:work --stop-when-empty").AssertSuccessful()
+		if want := []string{"a", "b", "c", "d"}; !slices.Equal(noted(key), want) {
+			t.Errorf("noted %q after delay, want %q", noted(key), want)
+		}
+	})
+}
+
+func TestAChainForARemovedConnectionFailsInsteadOfPanicking(t *testing.T) {
+	dir := t.TempDir()
+	dbURL := "sqlite://" + filepath.Join(dir, "queue.sqlite")
+	conn, err := db.Open(db.Config{URL: dbURL}, databaseDrivers...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	createQueueTables(t, conn)
+	_ = conn.Close()
+
+	makeConfig := func(withReports bool) *config.Config {
+		cfg := laraveltest.Config()
+		cfg.App.Env = config.Production
+		cfg.Database.URL = dbURL
+		cfg.Queue.Default = "database"
+		jobs := cfg.Queue.Connections["database"]
+		jobs.Table = "apptest_jobs"
+		cfg.Queue.Connections["database"] = jobs
+		if withReports {
+			cfg.Queue.Connections["reports"] = jobs
+		}
+		cfg.Queue.Failed.Table = "apptest_failed_jobs"
+		cfg.Queue.Batches = config.JobBatches{Table: "apptest_job_batches", JobsTable: "apptest_job_batch_jobs"}
+		return cfg
+	}
+
+	key := noteKey(t)
+	first := laraveltest.New(t, queueOptions(makeConfig(true)))
+	if _, err := queue.OnConnection("reports").Chain(noteJob{Key: key, Note: "first"}, noteJob{Key: key, Note: "second"}).Dispatch(first.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	second := laraveltest.New(t, queueOptions(makeConfig(false)))
+	second.Command("queue:work --stop-when-empty").AssertSuccessful()
+	failed, err := queue.From(second.Context()).Failed().All(second.Context())
+	if err != nil || len(failed) != 1 || !strings.Contains(failed[0].Error, "reports") {
+		t.Errorf("Failed().All returned %+v, %v, want 1 failure naming reports", failed, err)
 	}
 }
