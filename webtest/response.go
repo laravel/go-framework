@@ -112,7 +112,7 @@ func (res *Response) Cookie(name string) *http.Cookie {
 }
 
 func (res *Response) cookie(name string) *http.Cookie {
-	for _, set := range res.cookies {
+	for _, set := range slices.Backward(res.cookies) {
 		if set.Name != name {
 			continue
 		}

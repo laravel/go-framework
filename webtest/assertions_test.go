@@ -294,6 +294,19 @@ func TestTheHeaderAssertionsReadTheHeaders(t *testing.T) {
 	)
 }
 
+func TestCookieReturnsTheLastMatchingSetCookieInOneResponse(t *testing.T) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.SetCookie(w, &http.Cookie{Name: "theme", Value: "light"})
+		http.SetCookie(w, &http.Cookie{Name: "theme", Value: "dark"})
+		http.SetCookie(w, &http.Cookie{Name: "draft", Value: "1"})
+		http.SetCookie(w, &http.Cookie{Name: "draft", MaxAge: -1})
+	})
+
+	webtest.New(t, handler).Get("/").
+		AssertCookie("theme", "dark").
+		AssertCookieExpired("draft")
+}
+
 func TestWithIPSendsRequestsFromTheAddress(t *testing.T) {
 	ip := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, r.RemoteAddr) })
 
