@@ -69,6 +69,9 @@ func (b *Bot) post(ctx context.Context, route Route, message Message) error {
 	if route.Webhook != "" && route.Channel != "" {
 		return errors.New("slack: the route has a channel and a webhook: give it one")
 	}
+	if route.Webhook == "" && route.Channel == "" {
+		return errors.New("slack: the route has no channel or webhook: set Channel or Webhook")
+	}
 	if recorder, ok := b.recorder.Get(); ok {
 		recorder.Record(Post{Route: route, Message: message})
 		return nil

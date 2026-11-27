@@ -279,6 +279,10 @@ func TestTheFakesRecordSlackMessages(t *testing.T) {
 	if err := notification.Send(client.Context(), deployed{slack.Message{Text: "forge was deployed"}}, both); err == nil || !strings.Contains(err.Error(), "a channel and a webhook") {
 		t.Errorf("the fake posted to a route with a channel and a webhook: %v, want the send to fail as a real one would", err)
 	}
+	tokenOnly := team{slack.Route{Token: "xoxb-installed"}}
+	if err := notification.Send(client.Context(), deployed{slack.Message{Text: "forge was deployed"}}, tokenOnly); err == nil || !strings.Contains(err.Error(), "no channel or webhook") {
+		t.Errorf("the fake posted to a route with only a token: %v, want the send to fail as a real one would", err)
+	}
 	posts.AssertSentTimes(1)
 
 	client = app(t)
