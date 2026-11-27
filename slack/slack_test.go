@@ -296,6 +296,23 @@ func TestTheFakesRecordSlackMessages(t *testing.T) {
 	})
 }
 
+func TestPostMessageEncodesChannelAsValidJSON(t *testing.T) {
+	client := app(t)
+	api := httpclienttest.New(client).Respond("slack.com/api/*", slackAccepts)
+
+	if err := notification.Send(client.Context(), deployed{slack.Message{Text: "Hi"}}, team{slack.Route{Channel: "C\x01"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	var body map[string]any
+	if err := api.Sent()[0].JSON(&body); err != nil {
+		t.Fatalf("chat.postMessage sent invalid JSON %s: %v", api.Sent()[0].Body, err)
+	}
+	if body["channel"] != "C\x01" {
+		t.Errorf("channel = %q, want %q", body["channel"], "C\x01")
+	}
+}
+
 func TestTheBuilderURLPreviewsTheBlocks(t *testing.T) {
 	link, err := slack.Message{Text: "Hi", Blocks: []slack.Block{slack.Divider{}}}.BuilderURL()
 	if err != nil {

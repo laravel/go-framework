@@ -57,19 +57,21 @@ type Message struct {
 
 // wireMessage is a message in Slack's JSON.
 type wireMessage struct {
-	Text           string           `json:"text"`
-	Blocks         []jsontext.Value `json:"blocks,omitzero"`
-	ThreadTS       string           `json:"thread_ts,omitzero"`
-	ReplyBroadcast bool             `json:"reply_broadcast,omitzero"`
-	Username       string           `json:"username,omitzero"`
-	IconEmoji      string           `json:"icon_emoji,omitzero"`
-	IconURL        string           `json:"icon_url,omitzero"`
-	UnfurlLinks    *bool            `json:"unfurl_links,omitzero"`
-	UnfurlMedia    *bool            `json:"unfurl_media,omitzero"`
+	Channel         string           `json:"channel,omitzero"`
+	ResponseType    string           `json:"response_type,omitzero"`
+	ReplaceOriginal *bool            `json:"replace_original,omitzero"`
+	Text            string           `json:"text"`
+	Blocks          []jsontext.Value `json:"blocks,omitzero"`
+	ThreadTS        string           `json:"thread_ts,omitzero"`
+	ReplyBroadcast  bool             `json:"reply_broadcast,omitzero"`
+	Username        string           `json:"username,omitzero"`
+	IconEmoji       string           `json:"icon_emoji,omitzero"`
+	IconURL         string           `json:"icon_url,omitzero"`
+	UnfurlLinks     *bool            `json:"unfurl_links,omitzero"`
+	UnfurlMedia     *bool            `json:"unfurl_media,omitzero"`
 }
 
-// MarshalJSON encodes m into the JSON payload expected by Slack's API.
-func (m Message) MarshalJSON() ([]byte, error) {
+func (m Message) wire() (wireMessage, error) {
 	w := wireMessage{
 		Text:           string(m.Text),
 		ThreadTS:       m.Thread,
@@ -81,7 +83,7 @@ func (m Message) MarshalJSON() ([]byte, error) {
 	for _, block := range m.Blocks {
 		data, err := json.Marshal(block.wire(), json.Deterministic(true))
 		if err != nil {
-			return nil, err
+			return wireMessage{}, err
 		}
 		w.Blocks = append(w.Blocks, data)
 	}
@@ -91,6 +93,16 @@ func (m Message) MarshalJSON() ([]byte, error) {
 	}
 	if m.HideMediaPreviews {
 		w.UnfurlMedia = &off
+	}
+
+	return w, nil
+}
+
+// MarshalJSON encodes m into the JSON payload expected by Slack's API.
+func (m Message) MarshalJSON() ([]byte, error) {
+	w, err := m.wire()
+	if err != nil {
+		return nil, err
 	}
 
 	return json.Marshal(w)
@@ -124,12 +136,8 @@ func (m *Message) UnmarshalJSON(data []byte) error {
 // BuilderURL returns a Slack Block Kit Builder URL that previews m.Blocks in
 // the browser while designing a message layout.
 func (m Message) BuilderURL() (string, error) {
-	data, err := m.MarshalJSON()
+	w, err := m.wire()
 	if err != nil {
-		return "", err
-	}
-	var w wireMessage
-	if err := json.Unmarshal(data, &w); err != nil {
 		return "", err
 	}
 	preview, err := json.Marshal(struct {
