@@ -211,8 +211,8 @@ func (r *run) attempt(ctx context.Context, task *Task) (failed bool) {
 	}
 	ctx = values.WithEntry(ctx, slog.String("task", task.name))
 	info := task.info()
-	fail := func(result Result) bool {
-		r.reportFailure(ctx, task, result.Err)
+	fail := func(result Result, fromWork bool) bool {
+		r.reportFailure(ctx, task, result.Err, fromWork)
 		r.emit(ctx, TaskFailed{Result: result})
 		if r.report != nil {
 			r.report(result)
@@ -230,7 +230,7 @@ func (r *run) attempt(ctx context.Context, task *Task) (failed bool) {
 			defer telemetry.End(span, err)
 		}
 
-		return fail(Result{Task: info, ExitCode: -1, Err: err})
+		return fail(Result{Task: info, ExitCode: -1, Err: err}, false)
 	case !admitted:
 		return r.emit(ctx, TaskSkipped{Task: info})
 	}
@@ -243,12 +243,13 @@ func (r *run) attempt(ctx context.Context, task *Task) (failed bool) {
 	}
 	failed = r.emit(ctx, TaskStarting{Task: info})
 	result := task.execute(ctx, r.schedule.config)
+	fromWork := result.Err != nil
 	if err := release(); err != nil && result.Err == nil {
 		result.Err = err
 	}
 	failed = r.emit(ctx, TaskFinished{Result: result}) || failed
 	if result.Err != nil {
-		failed = fail(result)
+		failed = fail(result, fromWork)
 	} else if r.report != nil {
 		r.report(result)
 	}
@@ -270,14 +271,15 @@ func (r *run) attempt(ctx context.Context, task *Task) (failed bool) {
 // which logs it and passes it to its Errors.Report hook. A command or
 // program that exited with a status other than 0 is only logged, as is
 // every error when ctx carries no application. Its location is where the
-// task panicked, or else where a function task is declared.
-func (r *run) reportFailure(ctx context.Context, task *Task, err error) {
+// task panicked, or else where a function task is declared when its work
+// failed with err.
+func (r *run) reportFailure(ctx context.Context, task *Task, err error, fromWork bool) {
 	var attrs []any
 	var at string
 	if panicked, isPanic := errors.AsType[*PanicError](err); isPanic {
 		at = callsite.Location(panicked.Stack)
 		attrs = append(attrs, "stack", string(panicked.Stack))
-	} else if task.kind == runFunc {
+	} else if fromWork && task.kind == runFunc {
 		at = callsite.Declared(task.run)
 	}
 	if at != "" {

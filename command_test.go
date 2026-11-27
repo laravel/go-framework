@@ -1400,7 +1400,8 @@ func TestACommandsFailureIsReportedButNotLoggedTwiceOnTheTerminal(t *testing.T) 
 	for _, want := range []string{
 		`level=ERROR msg="the feed is down" location=`,
 		`type=*errors.errorString command=feeds:fail`,
-		`level=ERROR msg="panic: the disk is full" stack=`,
+		`level=ERROR msg="panic: the disk is full" location=`,
+		`type=*web.PanicError stack=`,
 		`level=DEBUG msg="command finished" exit_code=1 duration_ms=`,
 		`level=DEBUG msg="command finished" exit_code=3 duration_ms=`,
 	} {

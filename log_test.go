@@ -15,7 +15,9 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -29,6 +31,7 @@ import (
 	"go.laravel.com/queue"
 	"go.laravel.com/routing"
 	"go.laravel.com/schedule"
+	"go.laravel.com/task"
 	"go.laravel.com/web"
 )
 
@@ -271,6 +274,34 @@ func (failingJob) Handle(context.Context) error {
 	return errors.New("job declined")
 }
 
+type nestedPanickingJob struct{}
+
+func (nestedPanickingJob) JobOptions() queue.Options { return queue.Options{Tries: 1} }
+func (nestedPanickingJob) Handle(ctx context.Context) error {
+	return task.Run(ctx, func(context.Context) error {
+		panic("nested exploded")
+	})
+}
+
+// sourceLine returns the number of the first line of this file that contains
+// text.
+func sourceLine(t *testing.T, text string) int {
+	t.Helper()
+	_, file, _, _ := runtime.Caller(0)
+	source, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for number, line := range strings.Split(string(source), "\n") {
+		if strings.Contains(line, text) {
+			return number + 1
+		}
+	}
+	t.Fatalf("log_test.go has no line with %s", text)
+
+	return 0
+}
+
 type failingCommand struct{}
 
 func (*failingCommand) Name() string        { return "orders:fail" }
@@ -296,7 +327,7 @@ func TestJSONLogLinesRecordReportedErrorsPanicsAndEdgeValues(t *testing.T) {
 	app, err := New(Options{
 		Config:   cfg,
 		Drivers:  []db.Driver{sqlite.Driver},
-		Jobs:     []any{panickingJob{}, failingJob{}},
+		Jobs:     []any{panickingJob{}, failingJob{}, nestedPanickingJob{}},
 		Commands: []Command{&failingCommand{}},
 		Routes: Routes{API: func(route *routing.Router, _ *config.Config) {
 			route.Middleware(identify).Post("/orders", func(r *web.Request) *web.Response {
@@ -343,6 +374,9 @@ func TestJSONLogLinesRecordReportedErrorsPanicsAndEdgeValues(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := queue.Dispatch(app.Context(context.Background()), failingJob{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := queue.Dispatch(app.Context(context.Background()), nestedPanickingJob{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := app.Call(context.Background(), console.New(nil, io.Discard, io.Discard), "queue:work", "--stop-when-empty"); err != nil {
@@ -413,10 +447,19 @@ func TestJSONLogLinesRecordReportedErrorsPanicsAndEdgeValues(t *testing.T) {
 		t.Errorf("panicked job context = %v, want tenant=globex", jobPanic["context"])
 	}
 
-	for _, message := range []string{"panic: handler exploded", "queue: the job panicked: job exploded", "panic: task exploded", "job declined", "task declined", "command declined"} {
+	for message, line := range map[string]string{
+		"panic: handler exploded":               `panic("handler exploded")`,
+		"queue: the job panicked: job exploded": `panic("job exploded")`,
+		"panic: task exploded":                  `panic("task exploded")`,
+		"panic: nested exploded":                `panic("nested exploded")`,
+		"job declined":                          `func (failingJob) Handle(`,
+		"task declined":                         `s.Call("hourly-report"`,
+		"command declined":                      `func (*failingCommand) Run(`,
+	} {
 		entry := byMessage[message]
-		if location, _ := entry["location"].(string); !strings.Contains(location, "log_test.go:") {
-			t.Errorf("%q line = %v, want a location in log_test.go", message, entry)
+		want := "log_test.go:" + strconv.Itoa(sourceLine(t, line))
+		if location, _ := entry["location"].(string); !strings.HasSuffix(location, want) {
+			t.Errorf("%q line = %v, want location %s", message, entry, want)
 		}
 	}
 	for _, message := range []string{"job declined", "task declined", "command declined"} {

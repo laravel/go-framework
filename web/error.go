@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"log/slog"
 	"maps"
 	"net/http"
 	"runtime"
@@ -396,19 +397,51 @@ func (k *Kernel) report(ctx context.Context, err error, caller uintptr, attrs ..
 		attrs = append([]any{"method", r.Method, "path", r.URL.Path}, attrs...)
 	}
 	at := location(caller)
-	if panicked, ok := errors.AsType[*PanicError](err); ok {
+	panicked, isPanic := errors.AsType[*PanicError](err)
+	if isPanic {
 		at = cmp.Or(at, callsite.Location(panicked.Stack))
-		attrs = append(attrs, "stack", string(panicked.Stack))
 	}
 	if at != "" {
-		attrs = append(attrs, "location", at)
+		// A job or task that failed with a panic from work it started passes
+		// its own declaration, which the panic's line replaces.
+		attrs = append(withoutLocation(attrs), "location", at)
 	}
 	attrs = append(attrs, "type", errorType(err))
+	if isPanic {
+		attrs = append(attrs, "stack", string(panicked.Stack))
+	}
 
 	k.logger().ErrorContext(telemetry.LoggingError(ctx, err), err.Error(), attrs...)
 	if k.Errors.Report != nil {
 		k.Errors.Report(ctx, err)
 	}
+}
+
+// withoutLocation returns slog's key-value pairs and attributes in attrs
+// without a location.
+func withoutLocation(attrs []any) []any {
+	kept := make([]any, 0, len(attrs))
+	for i := 0; i < len(attrs); i++ {
+		switch attr := attrs[i].(type) {
+		case slog.Attr:
+			if attr.Key != "location" {
+				kept = append(kept, attr)
+			}
+		case string:
+			if i+1 < len(attrs) {
+				i++
+				if attr != "location" {
+					kept = append(kept, attr, attrs[i])
+				}
+			} else {
+				kept = append(kept, attr)
+			}
+		default:
+			kept = append(kept, attr)
+		}
+	}
+
+	return kept
 }
 
 // errorResponse returns the response that shows err. caller is the PC that

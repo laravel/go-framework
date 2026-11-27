@@ -295,7 +295,7 @@ func (w *Worker) unreadable(ctx context.Context, job Reserved, err error, starte
 		})
 	}
 	if held {
-		w.q.reportFailure(ctx, name, err)
+		w.q.reportFailure(ctx, "", err)
 	}
 
 	return Processed{Name: name, Outcome: Failed, Duration: time.Since(started), Err: err}, nil
@@ -310,7 +310,8 @@ func (q *Queue) failForGood(ctx context.Context, p *payload, pl place, options O
 	q.reportFailure(ctx, p.Job, err, "attempt", pl.number)
 }
 
-// reportFailure reports err as the failure of the job named job to the
+// reportFailure reports err as the failure of the job named job, or of an
+// unreadable job when job is "", to the
 // application that ctx carries, which logs it and passes it to its
 // Errors.Report hook, or logs it with attrs when ctx carries none. Its
 // location is where the job panicked, or else where its Handle is declared.
