@@ -1241,3 +1241,43 @@ func TestAnInboxWakesAfterEarlierResumesWerePruned(t *testing.T) {
 		run(t, client, 51)
 	})
 }
+
+type immediateTimeoutFlow struct {
+	Expense        int   `json:"expense"`
+	TimeoutSeconds int64 `json:"timeout_seconds"`
+}
+
+func (f immediateTimeoutFlow) Handle(run *workflow.Run) (string, error) {
+	timeout := time.Duration(f.TimeoutSeconds) * time.Second
+	d, ok, err := run.WaitWithin(decisionToken(f.Expense), timeout)
+	if err != nil {
+		return "", err
+	}
+	if ok {
+		return "wait:" + string(d), nil
+	}
+	v, ok, err := run.Inbox(votes(f.Expense)).NextWithin(timeout)
+	if err != nil {
+		return "", err
+	}
+	if ok {
+		return fmt.Sprintf("inbox:%d", v), nil
+	}
+
+	return "timed out", nil
+}
+
+func TestWaitWithinAndNextWithinTimeOutImmediatelyWhenDurationIsNonPositive(t *testing.T) {
+	client := workflowClient(t, immediateTimeoutFlow{})
+
+	run := workflowtest.Start(client, immediateTimeoutFlow{Expense: 60, TimeoutSeconds: 0}).AssertCompletedWith("timed out")
+	if step, _ := run.Info().Step(workflow.KindWait, string(decisionToken(60))); !step.TimedOut {
+		t.Errorf("zero-duration WaitWithin didn't record TimedOut: %+v", step)
+	}
+	workflowtest.Start(client, immediateTimeoutFlow{Expense: 61, TimeoutSeconds: -1}).AssertCompletedWith("timed out")
+
+	if _, err := workflow.Resume(client.Context(), decisionToken(62), "approved"); err != nil {
+		t.Fatal(err)
+	}
+	workflowtest.Start(client, immediateTimeoutFlow{Expense: 62, TimeoutSeconds: 0}).AssertCompletedWith("wait:approved")
+}
