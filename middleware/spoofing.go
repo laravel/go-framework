@@ -55,14 +55,13 @@ func (SpoofMethods) Handle(r *web.Request, next web.Next) *web.Response {
 func methodField(r *web.Request) string {
 	mediaType, params, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	isForm := mediaType == "application/x-www-form-urlencoded"
-	if !isForm && mediaType != "multipart/form-data" || r.Body == nil {
+	if !isForm && mediaType != "multipart/form-data" || r.Body == nil || r.Body == http.NoBody {
 		return ""
 	}
 
 	// A failed read fails again when the rest of the body is read, which
 	// is where the error is reported.
-	start, _ := io.ReadAll(io.LimitReader(r.Body, peeked))
-	r.Body = replay{io.MultiReader(bytes.NewReader(start), r.Body), r.Body}
+	start, _ := r.PeekBody(peeked)
 
 	if isForm {
 		// A pair cut off by the limit is dropped, since its value may be
@@ -90,10 +89,4 @@ func methodField(r *web.Request) string {
 			return string(value)
 		}
 	}
-}
-
-// replay reads a body again from its start and closes the original.
-type replay struct {
-	io.Reader
-	io.Closer
 }

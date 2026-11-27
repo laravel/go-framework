@@ -1,6 +1,7 @@
 package middleware_test
 
 import (
+	"bytes"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -71,4 +72,107 @@ func TestTheBodyIsStillReadUnderTheRoutesLimits(t *testing.T) {
 
 	client.Post("/photos", url.Values{"_method": {"PUT"}}).AssertOK()
 	client.Post("/photos", url.Values{"_method": {"PUT"}, "title": {"A long title"}}).AssertStatus(http.StatusRequestEntityTooLarge)
+}
+
+func TestPeekedBytesCountAgainstLoweredRouteLimits(t *testing.T) {
+	t.Run("multipart upload limit on spoofed PUT", func(t *testing.T) {
+		client := serve(t, settings(), func(route *routing.Router) {
+			route.Put("/uploads", text("stored")).Limits(web.Limits{Uploads: 1024})
+		}, middleware.SpoofMethods{}).WithHeader("Accept", "application/json")
+
+		client.Upload("/uploads", url.Values{"_method": {"PUT"}}, webtest.File{
+			Field: "photo", Name: "small.bin", Content: bytes.Repeat([]byte("a"), 256),
+		}).AssertOK()
+		client.Upload("/uploads", url.Values{"_method": {"PUT"}}, webtest.File{
+			Field: "photo", Name: "large.bin", Content: bytes.Repeat([]byte("a"), 2048),
+		}).AssertStatus(http.StatusRequestEntityTooLarge).
+			AssertJSON(map[string]any{"message": "The POST data is too large."})
+	})
+
+	t.Run("multipart upload limit on unspoofed POST", func(t *testing.T) {
+		client := serve(t, settings(), func(route *routing.Router) {
+			route.Post("/uploads", text("stored")).Limits(web.Limits{Uploads: 1024})
+		}, middleware.SpoofMethods{}).WithHeader("Accept", "application/json")
+
+		client.Upload("/uploads", nil, webtest.File{
+			Field: "photo", Name: "large.bin", Content: bytes.Repeat([]byte("a"), 2048),
+		}).AssertStatus(http.StatusRequestEntityTooLarge).
+			AssertJSON(map[string]any{"message": "The POST data is too large."})
+	})
+
+	t.Run("multipart upload exact byte boundary", func(t *testing.T) {
+		const boundary = "testboundary"
+		body := "--" + boundary + "\r\n" +
+			"Content-Disposition: form-data; name=\"_method\"\r\n\r\n" +
+			"PUT\r\n" +
+			"--" + boundary + "\r\n" +
+			"Content-Disposition: form-data; name=\"photo\"; filename=\"a.bin\"\r\n" +
+			"Content-Type: application/octet-stream\r\n\r\n" +
+			strings.Repeat("x", 128) + "\r\n" +
+			"--" + boundary + "--\r\n"
+		exact := int64(len(body))
+
+		client := serve(t, settings(), func(route *routing.Router) {
+			route.Put("/exact", text("stored")).Limits(web.Limits{Uploads: exact})
+			route.Put("/under", text("stored")).Limits(web.Limits{Uploads: exact - 1})
+			route.Put("/unlimited", text("stored")).Limits(web.Limits{Uploads: -1})
+		}, middleware.SpoofMethods{})
+
+		send := func(path string) *webtest.Response {
+			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+			req.Header.Set("Content-Type", "multipart/form-data; boundary="+boundary)
+			return client.Do(req)
+		}
+
+		send("/exact").AssertOK()
+		send("/under").AssertStatus(http.StatusRequestEntityTooLarge)
+		send("/unlimited").AssertOK()
+	})
+
+	t.Run("multipart upload larger than peek window does not double count", func(t *testing.T) {
+		client := serve(t, settings(), func(route *routing.Router) {
+			route.Put("/fits", text("stored")).Limits(web.Limits{Uploads: 80 << 10})
+			route.Put("/too-big", text("stored")).Limits(web.Limits{Uploads: 70 << 10})
+		}, middleware.SpoofMethods{})
+
+		file := webtest.File{Field: "photo", Name: "big.bin", Content: bytes.Repeat([]byte("a"), 72<<10)}
+		client.Upload("/fits", url.Values{"_method": {"PUT"}}, file).AssertOK()
+		client.Upload("/too-big", url.Values{"_method": {"PUT"}}, file).AssertStatus(http.StatusRequestEntityTooLarge)
+	})
+
+	t.Run("multipart text field body limit", func(t *testing.T) {
+		client := serve(t, settings(), func(route *routing.Router) {
+			route.Put("/text", text("stored")).Limits(web.Limits{Body: 16})
+		}, middleware.SpoofMethods{})
+
+		client.Upload("/text", url.Values{"_method": {"PUT"}, "bio": {strings.Repeat("a", 32)}}).
+			AssertStatus(http.StatusRequestEntityTooLarge)
+	})
+
+	t.Run("form and multipart field limits", func(t *testing.T) {
+		client := serve(t, settings(), func(route *routing.Router) {
+			route.Put("/fields", text("stored")).Limits(web.Limits{Fields: 2})
+		}, middleware.SpoofMethods{})
+
+		client.Post("/fields", url.Values{"_method": {"PUT"}, "a": {"1"}, "b": {"2"}}).
+			AssertStatus(http.StatusRequestEntityTooLarge)
+		client.Upload("/fields", url.Values{"_method": {"PUT"}, "a": {"1"}, "b": {"2"}}).
+			AssertStatus(http.StatusRequestEntityTooLarge)
+	})
+
+	t.Run("standard handler partial read under lowered body limit", func(t *testing.T) {
+		client := serve(t, settings(), func(route *routing.Router) {
+			route.Handle("PUT /raw", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				buf := make([]byte, 32)
+				if _, err := r.Body.Read(buf); err != nil {
+					w.WriteHeader(web.StatusOf(err))
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+			})).Limits(web.Limits{Body: 16})
+		}, middleware.SpoofMethods{})
+
+		client.Post("/raw", url.Values{"_method": {"PUT"}, "title": {strings.Repeat("a", 40)}}).
+			AssertStatus(http.StatusRequestEntityTooLarge)
+	})
 }

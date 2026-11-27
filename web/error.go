@@ -340,6 +340,10 @@ func (k *Kernel) renderError(r *Request, err error, caller uintptr) *Response {
 // reported: a server error, other than an [Error] without a cause, whose
 // status the handler chose with [Abort].
 func isFault(err error) bool {
+	if err == nil {
+		return false
+	}
+
 	var withStatus *Error
 	if errors.As(err, &withStatus) && withStatus.Err == nil {
 		return false
