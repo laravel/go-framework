@@ -115,6 +115,15 @@ A scheduled function runs inside the `schedule:run` process, so a deploy or a cr
 s.Job(jobs.SendWeeklyDigest{}).WeeklyOn(time.Monday, "08:00")
 ```
 
+Use `OnQueue` and `OnConnection` to override the job's default queue or queue connection:
+
+```go
+s.Job(jobs.SendWeeklyDigest{}).
+	OnConnection("redis").
+	OnQueue("emails").
+	WeeklyOn(time.Monday, "08:00")
+```
+
 List the job's type in `jobs.All`, as you would for any job you dispatch.
 
 <a name="running-the-scheduler"></a>

@@ -58,9 +58,10 @@ type channelRoute struct {
 //		return order.UserID == user.ID, nil
 //	})
 //
-// Returning an error fails the request, except that 403 and 404 errors (such
-// as a missing record) refuse the subscription with 403 Forbidden. Private
-// panics if pattern is invalid or already registered.
+// Returning an error fails the request, except that 401, 403, and 404 errors
+// (such as an unauthenticated guest or a missing record) refuse the
+// subscription with 403 Forbidden. Private panics if pattern is invalid or
+// already registered.
 func (c *Channels) Private(pattern string, authorize func(r *web.Request) (bool, error)) {
 	c.add(broadcast.PrivateChannel, pattern, func(r *web.Request) (*broadcast.Member, bool, error) {
 		allowed, err := authorize(r)
@@ -200,11 +201,13 @@ func (c *Channels) authorize(r *web.Request) *web.Response {
 }
 
 // refused is the response to a callback's or a grant's error. One that
-// responds with a 403 or a 404, such as a channel parameter with no row,
-// or a connection that can't sign grants, refuses the subscription, and
-// the log says why at level. Any other error fails the request.
+// responds with a 401, 403, or 404, such as an unauthenticated guest, a
+// channel parameter with no row, or a connection that can't sign grants,
+// refuses the subscription, and the log says why at level. Any other error
+// fails the request.
 func refused(r *web.Request, level slog.Level, channel string, err error) *web.Response {
-	if status := web.StatusOf(err); status == http.StatusForbidden || status == http.StatusNotFound {
+	switch web.StatusOf(err) {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
 		return refuse(r, level, channel, err.Error())
 	}
 

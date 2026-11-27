@@ -403,7 +403,7 @@ func (t *Task) perform(ctx context.Context, config Config) (int, error) {
 
 		return 0, err
 	case runJob:
-		return 0, config.Dispatch(ctx, t.job)
+		return 0, config.Dispatch(ctx, t.job, t.connection, t.queue)
 	}
 
 	output, err := t.openOutput(config)

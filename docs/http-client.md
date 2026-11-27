@@ -476,7 +476,7 @@ When you stream, the [timeout](#timeouts) limits each wait for more of the body 
 
 Many AI and realtime APIs stream their replies as [server-sent events](https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events/Using_server-sent_events), so a chat page can show each word as the model writes it. `httpclient.Events` reads the events from a body and gives you each event once it's complete. Each event holds its `Data`, and its `JSON` method decodes the data.
 
-For example, this handler asks OpenAI for a haiku and passes each piece of the reply on to the browser as an [event stream](responses.md#event-streams) of its own. The handler returns before the events are sent, so the function it gives `web.Events` closes OpenAI's body once the reply is done:
+For example, this handler asks OpenAI for a haiku and passes each piece of the reply on to the browser as an [event stream](responses.md#event-streams) of its own. The handler returns before the events are sent, so the function it gives `web.StreamEvents` closes OpenAI's body once the reply is done:
 
 ```go
 package chat
@@ -511,12 +511,15 @@ func Show(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	return web.Events(func(yield func(web.Event) bool) {
+	return web.StreamEvents(func(send func(web.Event) error) error {
 		defer res.Body.Close()
 
 		for event, err := range httpclient.Events(res.Body) {
-			if err != nil || event.Data == "[DONE]" {
-				return
+			if err != nil {
+				return err
+			}
+			if event.Data == "[DONE]" {
+				return nil
 			}
 
 			var chunk completionChunk
@@ -524,10 +527,12 @@ func Show(r *web.Request) *web.Response {
 				continue
 			}
 
-			if !yield(web.Event{Data: chunk.Choices[0].Delta.Content}) {
-				return
+			if err := send(web.Event{Data: chunk.Choices[0].Delta.Content}); err != nil {
+				return err
 			}
 		}
+
+		return nil
 	})
 }
 ```

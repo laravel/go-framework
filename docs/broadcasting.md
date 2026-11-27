@@ -250,7 +250,7 @@ A private channel callback returns `true` to authorize the subscription or `fals
 
 Channel patterns omit the `private-` or `presence-` prefix, and each `{parameter}` matches a single dot-separated segment, which the callback reads with `r.PathValue` or binds to a model with `model.FromRoute`. Browsers cannot subscribe to any private or presence channel that has not been registered.
 
-If a callback returns an error that would respond with a `404`, such as when no order matches the parameter, Laravel rejects the subscription with a `403`. Any other error fails the request as it would fail a handler. The browser only learns that it was refused, so Laravel logs the reason along with the channel's name.
+If a callback returns an error that would respond with a `401`, `403`, or `404` (such as from `auth.Authenticated(r)`, `auth.Authorize`, or a missing model), Laravel rejects the subscription with a `403` rather than redirecting to a login page. Any other error fails the request as it would fail a handler. The browser only learns that it was refused, so Laravel logs the reason along with the channel's name.
 
 New applications include a sample `example-channel` in `routes/channels.go` that returns `true`; replace it with your own channels.
 

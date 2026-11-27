@@ -724,7 +724,7 @@ export default function Users() {
 <a name="event-streams"></a>
 ### Event streams
 
-When you want to push updates to a page as things happen on the server, such as a dashboard that shows how many posts there are as writers publish them, send server-sent events (`text/event-stream`) over one long-lived connection. Return `web.Events` with an iterator that yields each `web.Event`. An event without a `Name` is sent as an `update` event. For example, this handler sends the number of posts every five seconds:
+When you want to push updates to a page as things happen on the server, such as a dashboard that shows how many posts there are as writers publish them, send server-sent events (`text/event-stream`) over one long-lived connection. Return `web.StreamEvents` with a function that calls `send` for each `web.Event` and returns any error. An event without a `Name` is sent as an `update` event. For example, this handler sends the number of posts every five seconds:
 
 ```go
 package posts
@@ -739,19 +739,22 @@ import (
 )
 
 func Count(r *web.Request) *web.Response {
-	return web.Events(func(yield func(web.Event) bool) {
+	return web.StreamEvents(func(send func(web.Event) error) error {
 		ticker := time.NewTicker(5 * time.Second)
 		defer ticker.Stop()
 
 		for {
 			count, err := model.Query[models.Post]().Count(r)
-			if err != nil || !yield(web.Event{Data: count}) {
-				return
+			if err != nil {
+				return err
+			}
+			if err := send(web.Event{Data: count}); err != nil {
+				return err
 			}
 
 			select {
 			case <-r.Done():
-				return
+				return nil
 			case <-ticker.C:
 			}
 		}
@@ -759,12 +762,14 @@ func Count(r *web.Request) *web.Response {
 }
 ```
 
-The stream ends when your iterator returns. Make the iterator stop when the request ends, as the example does with `r.Done()`, or it keeps running after the user leaves the page.
+`send` fails once the client disconnects, so returning its error stops the function cleanly. If your function returns any other error, Laravel [reports](errors.md#reporting-errors) it and ends the stream without sending the final `</stream>` event. Make the function stop when the request ends, as the example does with `r.Done()`, or it keeps running after the user leaves the page. If you already have an `iter.Seq[web.Event]` that can't fail, pass it to `web.Events` instead.
 
 Laravel sends an event's `Data` as it is when the data is a string or a `[]byte`, and as JSON otherwise. If you'd like to give an event a custom name that the browser can listen for separately, set its `Name`. To send HTML, such as a table row for each post as it's published, pass a `web.Partial` with a view's name and its data, and Laravel renders the view for the event:
 
 ```go
-yield(web.Event{Name: "post-published", Data: web.Partial{View: "posts.row", Data: post}})
+if err := send(web.Event{Name: "post-published", Data: web.Partial{View: "posts.row", Data: post}}); err != nil {
+	return err
+}
 ```
 
 On the frontend, the `useEventStream` hook from `@laravel/stream-react` or `@laravel/stream-vue` listens for `update` events and updates `message` as each one arrives:

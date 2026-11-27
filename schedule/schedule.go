@@ -72,8 +72,9 @@ type Config struct {
 	// arguments, writing its output to output when non-nil, and returns its
 	// exit status.
 	RunCommand func(ctx context.Context, args []string, output io.Writer) (int, error)
-	// Dispatch pushes a job onto the application's queue.
-	Dispatch func(ctx context.Context, job any) error
+	// Dispatch pushes a job onto the application's queue, using connection and
+	// queue when non-empty to override the job's defaults.
+	Dispatch func(ctx context.Context, job any, connection, queue string) error
 	// Output returns a fallback writer for commands, programs, and shell
 	// scripts that do not configure an output file, such as Laravel Cloud's
 	// logs stream. Return nil, or leave Output nil, to discard that output.

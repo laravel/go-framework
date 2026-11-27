@@ -41,8 +41,15 @@ func (a *App) buildSchedule(define ...func(ctx context.Context, s *schedule.Sche
 		RunCommand:  a.runScheduledCommand,
 		Output:      a.scheduledOutput(),
 		Unit:        a.Context,
-		Dispatch: func(ctx context.Context, job any) error {
-			_, err := a.queue.Dispatch(ctx, job)
+		Dispatch: func(ctx context.Context, job any, connection, queue string) error {
+			q := a.queue
+			if connection != "" {
+				q = q.Connection(connection)
+			}
+			if queue != "" {
+				q = q.OnQueue(queue)
+			}
+			_, err := q.Dispatch(ctx, job)
 
 			return err
 		},

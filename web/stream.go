@@ -173,17 +173,23 @@ type Event struct {
 	ID string
 }
 
-// EventStream configures a server-sent events (SSE) response. Use [Events]
-// when the default keep-alive interval and end event are sufficient.
+// EventStream configures a server-sent events (SSE) response. Use [Events] or
+// [StreamEvents] when the default keep-alive interval and end event are
+// sufficient.
 type EventStream struct {
 	// Events yields the events to stream after the handler returns. Producers
 	// should stop when the request context is canceled.
 	Events iter.Seq[Event]
+	// Stream produces events by calling send and may return an error. When set,
+	// Stream is used instead of Events. Returning an error other than a client
+	// disconnect reports the error and ends the stream without sending End.
+	Stream func(send func(Event) error) error
 	// KeepAlive sets how often an SSE comment is written during quiet periods
 	// to keep proxy connections open. Zero defaults to 15 seconds.
 	KeepAlive time.Duration
-	// End overrides the final event sent when Events finishes. When nil,
-	// EventStream sends an "update" event with data "</stream>".
+	// End overrides the final event sent when the stream finishes without
+	// error. When nil, EventStream sends an "update" event with data
+	// "</stream>".
 	End *Event
 }
 
@@ -199,9 +205,33 @@ type EventStream struct {
 //	})
 //
 // The stream ends when events finishes, the client disconnects, or the server
-// begins shutting down.
+// begins shutting down. When the producer can return an error, use
+// [StreamEvents] instead.
 func Events(events iter.Seq[Event]) *Response {
 	return EventStream{Events: events}.Response()
+}
+
+// StreamEvents returns a server-sent events [*Response] produced by a function
+// that calls send for each event and may return an error:
+//
+//	return web.StreamEvents(func(send func(web.Event) error) error {
+//		for event, err := range httpclient.Events(res.Body) {
+//			if err != nil {
+//				return err
+//			}
+//			if err := send(web.Event{Data: event.Data}); err != nil {
+//				return err
+//			}
+//		}
+//
+//		return nil
+//	})
+//
+// send fails once the client disconnects, so returning its error stops the
+// stream cleanly. Returning any other error reports it and ends the stream
+// without sending the final "</stream>" event.
+func StreamEvents(produce func(send func(Event) error) error) *Response {
+	return EventStream{Stream: produce}.Response()
 }
 
 // Response builds the server-sent events [*Response] for s.
@@ -234,12 +264,25 @@ func (s EventStream) send(out *flusher, r *Request) error {
 
 	defer s.keepAlive(out)()
 
-	for event := range s.Events {
-		if r.Context().Err() != nil {
-			return nil
+	if s.Stream != nil {
+		send := func(event Event) error {
+			if r.Context().Err() != nil {
+				return errClientGone
+			}
+
+			return writeEvent(out, r, event)
 		}
-		if err := writeEvent(out, r, event); err != nil {
+		if err := s.Stream(send); err != nil {
 			return err
+		}
+	} else if s.Events != nil {
+		for event := range s.Events {
+			if r.Context().Err() != nil {
+				return nil
+			}
+			if err := writeEvent(out, r, event); err != nil {
+				return err
+			}
 		}
 	}
 

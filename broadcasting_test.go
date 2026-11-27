@@ -18,6 +18,7 @@ import (
 	"time"
 
 	laravel "go.laravel.com"
+	"go.laravel.com/auth"
 	"go.laravel.com/broadcast"
 	"go.laravel.com/broadcasttest"
 	"go.laravel.com/config"
@@ -162,6 +163,40 @@ func TestACallbacksErrorFailsTheSubscription(t *testing.T) {
 	})
 
 	subscribe(client.Client, "private-orders.42").AssertStatus(http.StatusInternalServerError).AssertReported(failure)
+}
+
+func TestUnauthenticatedChannelCallbacksReturnForbiddenEvenWithALoginRoute(t *testing.T) {
+	type member struct {
+		ID            int64
+		Email         string
+		Password      string
+		RememberToken string
+	}
+	client := laraveltest.New(t, laravel.Options{
+		Config: reverbConfig(),
+		Middleware: func(m *laravel.Middleware, _ *config.Config) {
+			m.Web.Append(auth.Session[member]{})
+		},
+		Routes: laravel.Routes{
+			Web: func(route *routing.Router, _ *config.Config) {
+				route.Get("/login", func(*web.Request) *web.Response { return web.Text("login") }).Name("login")
+			},
+			Channels: func(channel *routing.Channels) {
+				channel.Private("orders.{order}", func(r *web.Request) (bool, error) {
+					if err := auth.Authenticated(r); err != nil {
+						return false, err
+					}
+
+					return true, nil
+				})
+			},
+		},
+	})
+
+	// Form-encoded guest request (as Echo sends) gets 403, not a 302 redirect to /login.
+	subscribe(client.Client, "private-orders.42").AssertForbidden()
+	client.PostJSON("/broadcasting/auth", map[string]string{"socket_id": "123.456", "channel_name": "private-orders.42"}).
+		AssertForbidden()
 }
 
 func TestOnlyAReverbConnectionGrantsSubscriptions(t *testing.T) {

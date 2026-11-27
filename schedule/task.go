@@ -35,12 +35,14 @@ type Task struct {
 	kind kind
 	// name is the task's name in schedule:list, events, and the log: the
 	// name it was given, or else its command line or job type.
-	name    string
-	named   bool
-	command string
-	args    []string
-	run     func(ctx context.Context) error
-	job     any
+	name       string
+	named      bool
+	command    string
+	args       []string
+	run        func(ctx context.Context) error
+	job        any
+	queue      string
+	connection string
 
 	fields   [5]string
 	timezone string
@@ -85,6 +87,24 @@ func (t *Task) fail(format string, args ...any) *Task {
 // overriding the default command line or job type name.
 func (t *Task) Name(name string) *Task {
 	t.name, t.named = name, true
+
+	return t
+}
+
+// OnQueue dispatches a scheduled job onto the named queue instead of the job's
+// or connection's default queue. It applies only to tasks registered with
+// [Schedule.Job].
+func (t *Task) OnQueue(queue string) *Task {
+	t.queue = queue
+
+	return t
+}
+
+// OnConnection dispatches a scheduled job onto the named queue connection
+// instead of the job's or application's default connection. It applies only to
+// tasks registered with [Schedule.Job].
+func (t *Task) OnConnection(connection string) *Task {
+	t.connection = connection
 
 	return t
 }
@@ -267,6 +287,8 @@ func (t *Task) check(commands []string) error {
 		problem = "a function needs a name"
 	case (t.kind == runFunc || t.kind == runJob) && t.output != "":
 		problem = "only commands, programs, and shell commands have output to send to a file: log from a function or job instead"
+	case t.kind != runJob && (t.queue != "" || t.connection != ""):
+		problem = "OnQueue and OnConnection only apply to jobs scheduled with Schedule.Job"
 	case t.kind == runCommand && strings.HasPrefix(t.command, "schedule:"):
 		problem = "the scheduler's commands can't be scheduled"
 	case t.kind == runCommand && !slices.Contains(commands, t.command):

@@ -15,6 +15,7 @@ import (
 
 	"go.laravel.com/config"
 	"go.laravel.com/console"
+	"go.laravel.com/queue"
 	"go.laravel.com/schedule"
 )
 
@@ -299,5 +300,60 @@ func TestScheduleListFormatsEachTaskKindWithoutHeuristics(t *testing.T) {
 		if got := rows[i]["command"]; got != w {
 			t.Errorf("row %d command = %q, want %q", i, got, w)
 		}
+	}
+}
+
+type scheduledJobRecorder struct {
+	pushed []queue.Pushed
+}
+
+func (*scheduledJobRecorder) Records(any) bool          { return true }
+func (r *scheduledJobRecorder) Record(job queue.Pushed) { r.pushed = append(r.pushed, job) }
+func (*scheduledJobRecorder) RecordBatch(queue.Batched) {}
+
+func TestScheduledJobOnQueueAndOnConnection(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		t.Chdir(dir)
+		cfg := config.Default()
+		cfg.App.Env = config.Local
+		cfg.App.BasePath = dir
+		cfg.Queue.Default = "sync"
+		cfg.Queue.Connections["secondary"] = config.QueueConnection{Driver: "sync", Queue: "default"}
+
+		app, err := New(Options{
+			Config: cfg,
+			Jobs:   []any{digestJob{}},
+			Schedule: func(_ context.Context, s *schedule.Schedule) {
+				s.Job(digestJob{Week: 9}).OnConnection("secondary").OnQueue("emails").DailyAt("06:00")
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { app.Close() })
+
+		recorded := &scheduledJobRecorder{}
+		app.queue.Fake(recorded)
+
+		time.Sleep(time.Until(time.Date(2026, 10, 6, 6, 0, 0, 0, time.UTC)))
+		if _, _, err := callCommand(t, app, "schedule:run"); err != nil {
+			t.Fatal(err)
+		}
+		if len(recorded.pushed) != 1 || recorded.pushed[0].Connection != "secondary" || recorded.pushed[0].Queue != "emails" {
+			t.Errorf("scheduled job dispatched to %+v, want secondary/emails", recorded.pushed)
+		}
+	})
+
+	cfg := config.Default()
+	cfg.App.BasePath = t.TempDir()
+	_, err := New(Options{
+		Config: cfg,
+		Schedule: func(_ context.Context, s *schedule.Schedule) {
+			s.Call("not-a-job", func(context.Context) error { return nil }).OnQueue("emails")
+		},
+	})
+	if err == nil || !strings.Contains(err.Error(), "Schedule.Job") {
+		t.Errorf("New with OnQueue on Call returned %v, want Schedule.Job error", err)
 	}
 }

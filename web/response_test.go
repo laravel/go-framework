@@ -6,6 +6,7 @@ import (
 	"html/template"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -263,5 +264,55 @@ func TestStreamingResponsesKeepMiddlewareContext(t *testing.T) {
 	}()
 	if reportedTeam != "acme" {
 		t.Errorf("Errors.Report saw team %q, want %q", reportedTeam, "acme")
+	}
+}
+
+func TestStreamEventsStreamsAndStopsWithoutEndEventOnError(t *testing.T) {
+	boom := errors.New("upstream failed")
+	var reported error
+	k, _ := kernel(func(r *web.Request) *web.Response {
+		if r.URL.Path == "/fail" {
+			return web.StreamEvents(func(send func(web.Event) error) error {
+				if err := send(web.Event{Data: "first"}); err != nil {
+					return err
+				}
+
+				return boom
+			})
+		}
+
+		return web.StreamEvents(func(send func(web.Event) error) error {
+			if err := send(web.Event{Data: "one"}); err != nil {
+				return err
+			}
+
+			return send(web.Event{Name: "custom", Data: map[string]int{"n": 2}})
+		})
+	})
+	k.Errors.Report = func(_ context.Context, err error) {
+		reported = err
+	}
+
+	c := webtest.New(t, k)
+	want := "event: update\ndata: one\n\nevent: custom\ndata: {\"n\":2}\n\nevent: update\ndata: </stream>\n\n"
+	if diff := cmp.Diff(want, c.Get("/ok").Body); diff != "" {
+		t.Errorf("StreamEvents body differs (-want +got):\n%s", diff)
+	}
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/fail", nil)
+	var aborted any
+	func() {
+		defer func() { aborted = recover() }()
+		k.ServeHTTP(rec, req)
+	}()
+	if aborted != http.ErrAbortHandler {
+		t.Errorf("StreamEvents failure recovered %v, want http.ErrAbortHandler", aborted)
+	}
+	if !errors.Is(reported, boom) {
+		t.Errorf("Errors.Report got %v, want %v", reported, boom)
+	}
+	if diff := cmp.Diff("event: update\ndata: first\n\n", rec.Body.String()); diff != "" {
+		t.Errorf("failed StreamEvents body differs (-want +got):\n%s", diff)
 	}
 }
