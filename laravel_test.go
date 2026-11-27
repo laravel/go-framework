@@ -485,3 +485,15 @@ func TestOptionsSessionStoresAndEmptyBroadcastConnection(t *testing.T) {
 	}
 	_ = app.Close()
 }
+
+func TestRedisSessionDriverUsesNamedRedisConnection(t *testing.T) {
+	cfg := laraveltest.Config()
+	cfg.Session.Driver = "redis"
+	cfg.Session.Connection = "cache"
+
+	app, err := laravel.New(laravel.Options{Config: cfg})
+	if err != nil {
+		t.Fatalf("New returned %v, want SESSION_DRIVER=redis with SESSION_CONNECTION=cache to start", err)
+	}
+	_ = app.Close()
+}

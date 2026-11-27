@@ -409,11 +409,10 @@ func New(options Options) (*App, error) {
 	maps.Copy(cacheStores, options.CacheStores)
 	appCache, cacheErr := cacheStore(cfg, cacheConn, cacheLockConn, redisConnections, cacheStores, options.Cache)
 	namedCache := namedCaches(cfg, cacheConn, cacheLockConn, redisConnections, cacheStores, appCache)
-	sessionConn, sessionConnErr := storeConnection(conn, connections, "SESSION_CONNECTION", cfg.Session.Connection)
 	sessionStores := map[string]session.Store{}
 	maps.Copy(sessionStores, packages.sessionStores)
 	maps.Copy(sessionStores, options.SessionStores)
-	m, sessionsErr := newMiddleware(cfg, sessionConn, redisConnections, sessionStores, packages.middleware, options.Middleware)
+	m, sessionsErr := newMiddleware(cfg, conn, connections, redisConnections, sessionStores, packages.middleware, options.Middleware)
 	featureConn, featureConnErr := storeConnection(conn, connections, "DB_FEATURE_CONNECTION", cfg.Features.Connection)
 	appFeatures, featuresErr := newFeatures(cfg, featureConn, slices.Concat(packages.features, options.Features), packages.featureStores, options.FeatureStore)
 	disks, storageErr := storage.New(cfg.Filesystems, cfg.App.BasePath, logger)
@@ -485,7 +484,6 @@ func New(options Options) (*App, error) {
 		cacheConnErr,
 		cacheLockConnErr,
 		cacheErr,
-		sessionConnErr,
 		sessionsErr,
 		proxiesErr,
 		routesErr,
@@ -875,8 +873,8 @@ func (m *Middleware) Remove(middleware ...web.Middleware) {
 
 // newMiddleware returns Laravel's default middleware as the packages, then
 // the Middleware option, change it.
-func newMiddleware(cfg *config.Config, conn *db.DB, redisConnections *redis.Connections, sessionStores map[string]session.Store, packages []func(m *Middleware), change func(m *Middleware, cfg *config.Config)) (*Middleware, error) {
-	store, err := sessionStore(cfg, conn, redisConnections, sessionStores)
+func newMiddleware(cfg *config.Config, conn *db.DB, connections map[string]*db.DB, redisConnections *redis.Connections, sessionStores map[string]session.Store, packages []func(m *Middleware), change func(m *Middleware, cfg *config.Config)) (*Middleware, error) {
+	store, err := sessionStore(cfg, conn, connections, redisConnections, sessionStores)
 	m := &Middleware{
 		Global: web.Stack{
 			middleware.SecurityHeaders{},
@@ -950,7 +948,7 @@ func newFeatures(cfg *config.Config, conn *db.DB, flags []feature.Definition, pa
 // sessionStore returns the store SESSION_DRIVER names, which may be one of
 // packages. Nil is the cookie driver, which keeps each session in its own
 // cookie. A nil conn means the application has no database.
-func sessionStore(cfg *config.Config, conn *db.DB, redisConnections *redis.Connections, packages map[string]session.Store) (session.Store, error) {
+func sessionStore(cfg *config.Config, conn *db.DB, connections map[string]*db.DB, redisConnections *redis.Connections, packages map[string]session.Store) (session.Store, error) {
 	if store, ok := packages[cfg.Session.Driver]; ok {
 		return store, nil
 	}
@@ -958,11 +956,15 @@ func sessionStore(cfg *config.Config, conn *db.DB, redisConnections *redis.Conne
 	case "cookie":
 		return nil, nil
 	case "database":
-		if conn == nil {
+		sessionConn, err := storeConnection(conn, connections, "SESSION_CONNECTION", cfg.Session.Connection)
+		if err != nil {
+			return nil, err
+		}
+		if sessionConn == nil {
 			return nil, errors.New("laravel: SESSION_DRIVER is set to database, but the application has no database: set DATABASE_URL")
 		}
 
-		return session.NewDatabaseStore(conn, cfg.Session.Table, cfg.Session.Lifetime), nil
+		return session.NewDatabaseStore(sessionConn, cfg.Session.Table, cfg.Session.Lifetime), nil
 	case "file":
 		dir := cfg.App.StoragePath("framework", "sessions")
 
