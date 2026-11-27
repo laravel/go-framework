@@ -40,7 +40,7 @@ func keyName(i int) string {
 // reads them.
 func keyTypes(q *Query, t reflect.Type, columns []string) []reflect.Type {
 	types := make([]reflect.Type, len(columns))
-	if t.Kind() != reflect.Struct || t == timeType {
+	if scansWhole(t) {
 		if len(columns) == 1 {
 			types[0] = t
 		}
