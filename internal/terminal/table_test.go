@@ -62,6 +62,31 @@ func TestABoxedTableKeepsPaintedCellsWhole(t *testing.T) {
 	}
 }
 
+func TestTablesHandleEmptyHeadersAndJaggedRows(t *testing.T) {
+	if got := Table(nil, nil, Plain, 0); got != "" {
+		t.Errorf("Table(nil, nil) = %q, want empty", got)
+	}
+	if got := Boxed(nil, nil, 0); got != "" {
+		t.Errorf("Boxed(nil, nil) = %q, want empty", got)
+	}
+
+	wantTable := "A  B\n1\n2  3\n"
+	if got := Table([]string{"A", "B"}, [][]string{{"1"}, {"2", "3", "4"}}, Plain, 0); got != wantTable {
+		t.Errorf("Table with jagged rows:\n%s\nwant:\n%s", got, wantTable)
+	}
+
+	wantBoxed := "" +
+		"┌───┬───┐\n" +
+		"│ A ┆ B │\n" +
+		"╞═══╪═══╡\n" +
+		"│ 1 ┆   │\n" +
+		"│ 2 ┆ 3 │\n" +
+		"└───┴───┘\n"
+	if got := Boxed([]string{"A", "B"}, [][]string{{"1"}, {"2", "3", "4"}}, 0); got != wantBoxed {
+		t.Errorf("Boxed with jagged rows:\n%s\nwant:\n%s", got, wantBoxed)
+	}
+}
+
 func TestElapsedShowsTheTwoLargestUnitsFromAMinute(t *testing.T) {
 	for d, want := range map[time.Duration]string{
 		1500 * time.Microsecond:                                "1.5ms",
