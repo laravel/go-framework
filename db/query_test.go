@@ -740,6 +740,31 @@ func TestNullSafeComparisonsAndCaseSensitiveLikes(t *testing.T) {
 	})
 }
 
+func TestWhereLikeOverridesAMySQLCaseSensitiveCollation(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, conn *db.DB) {
+		if conn.Dialect() != db.MySQL && conn.Dialect() != db.MariaDB {
+			t.Skip("uses a MySQL and MariaDB collation")
+		}
+		ctx := conn.Context(t.Context())
+		create(t, conn, "querytest_coupons", func(table *db.Blueprint) {
+			table.String("code").Charset("utf8mb4").Collation("utf8mb4_bin")
+		})
+		coupons := db.Table("querytest_coupons").OrderBy("code")
+		if err := coupons.Insert(ctx, db.Values{"code": "SUMMER25"}, db.Values{"code": "winter25"}); err != nil {
+			t.Fatal(err)
+		}
+
+		codes, err := coupons.WhereLike("code", "summer%", false).Pluck[string](ctx, "code")
+		if err != nil || !slices.Equal(codes, []string{"SUMMER25"}) {
+			t.Errorf("case-insensitive matches = %v, %v; want [SUMMER25]", codes, err)
+		}
+		codes, err = coupons.WhereNotLike("code", "summer%", false).Pluck[string](ctx, "code")
+		if err != nil || !slices.Equal(codes, []string{"winter25"}) {
+			t.Errorf("case-insensitive non-matches = %v, %v; want [winter25]", codes, err)
+		}
+	})
+}
+
 func TestUpdateOrInsertUpdatesTheMatchOrInsertsOne(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())
