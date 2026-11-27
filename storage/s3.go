@@ -538,17 +538,25 @@ func (s *s3) directoryExists(ctx context.Context, key string) (bool, error) {
 }
 
 func (s *s3) deleteDirectory(ctx context.Context, key string) error {
-	for object, err := range s.listPrefix(ctx, key+"/", true, false) {
+	token := ""
+	for {
+		query := url.Values{"list-type": {"2"}, "prefix": {key + "/"}, "max-keys": {"1000"}}
+		if token != "" {
+			query.Set("continuation-token", token)
+		}
+		page, err := s.listPage(ctx, query)
 		if err != nil {
 			return err
 		}
-		if err := s.delete(ctx, object); err != nil {
-			return err
+		for _, object := range page.Contents {
+			if err := s.delete(ctx, object.Key); err != nil {
+				return err
+			}
+		}
+		if token = page.NextContinuationToken; !page.IsTruncated || token == "" {
+			return nil
 		}
 	}
-	// The marker that makeDirectory leaves ends with a slash, so the files
-	// above skip it.
-	return s.delete(ctx, key+"/")
 }
 
 // presign returns a URL that sends method to key until lifetime has passed.
