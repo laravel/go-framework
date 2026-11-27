@@ -616,6 +616,7 @@ func TestRequestGuardsAuthenticateAPIRequests(t *testing.T) {
 	}
 
 	client.GetJSON("/api/me").AssertUnauthorized()
+	client.ActingAs((*User)(nil)).GetJSON("/api/me").AssertUnauthorized()
 	client.WithHeader("Authorization", "Bearer token-1").GetJSON("/api/me").AssertOK().AssertJSONPath("name", "Taylor")
 	client.ActingAs(&User{ID: 9, Name: "Abigail"}).GetJSON("/api/me").AssertOK().AssertJSONPath("name", "Abigail")
 }
