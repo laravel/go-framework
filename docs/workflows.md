@@ -1127,7 +1127,7 @@ Each advance of a run gets a [tracing](tracing.md) span named after the workflow
 <a name="writing-a-store"></a>
 ## Writing a store
 
-To store runs in another backend, such as DynamoDB, implement `workflow.Store`. Laravel replays runs, retries steps, encodes values, and dispatches jobs, so your store only persists runs and coordinates four atomic operations: claiming a run's lease with a fresh `workflow.Lease` token, assigning each token to one unfinished run, numbering the values a token's owner keeps, and matching a wait with a resume. Each in-advance write (`Record`, `Wait`, `StopWaiting`, `SetAttributes`, `Renew`, and `Release`) receives the `workflow.Lease` returned by `Claim` and must return `workflow.ErrLeaseLost` without mutating state when that lease is no longer active. When no unfinished run owns a token, `Resume` stores nothing. The `workflow.Store` documentation describes each method's full contract:
+To store runs in another backend, such as DynamoDB, implement `workflow.Store`. Laravel replays runs, retries steps, encodes values, and dispatches jobs, so your store only persists runs and coordinates four atomic operations: claiming a run's lease with a fresh `workflow.Lease` token, assigning each token to one unfinished run, numbering the values a token's owner keeps, and matching a wait with a resume. Each write during an advance (`Record`, `Wait`, `StopWaiting`, `SetAttributes`, `Renew`, and `Release`) receives that `workflow.Lease` and must return `workflow.ErrLeaseLost` without mutating state if the lease is no longer active. When no unfinished run owns a token, `Resume` stores nothing. The `workflow.Store` documentation describes each method's full contract:
 
 ```go
 package dynamo
@@ -1161,7 +1161,7 @@ func (s *Store) Claim(
 	id workflow.RunID,
 	lease time.Duration,
 ) (workflow.Claim, error) {
-	// Atomically claim the lease with a fresh workflow.Lease and return the run and entries...
+	// Acquire the lease with a fresh workflow.Lease and return the run...
 	return workflow.Claim{State: workflow.Ended}, nil
 }
 
@@ -1171,7 +1171,7 @@ func (s *Store) Record(
 	lease workflow.Lease,
 	entry workflow.Entry,
 ) error {
-	// Save the step, sleep, or wait entry while lease is active, else return workflow.ErrLeaseLost...
+	// Save the step, sleep, or wait entry while lease is active...
 	return nil
 }
 
@@ -1182,7 +1182,7 @@ func (s *Store) Wait(
 	token string,
 	number int,
 ) (string, bool, error) {
-	// While lease is active, claim the token, record the wait, and return any queued value...
+	// Claim the token, record the wait, or return a value while lease is active...
 	return "", false, nil
 }
 
@@ -1228,7 +1228,7 @@ func (s *Store) Renew(
 	lease workflow.Lease,
 	duration time.Duration,
 ) error {
-	// Extend the run's lease while lease is active, else return workflow.ErrLeaseLost...
+	// Extend the run's lease while lease is active...
 	return nil
 }
 
@@ -1239,7 +1239,7 @@ func (s *Store) Release(
 	outcome workflow.Outcome,
 	now time.Time,
 ) error {
-	// While lease is active, save the outcome and clear the lease and finished tokens...
+	// Save the outcome, clear the lease, and free tokens while lease is active...
 	return nil
 }
 
