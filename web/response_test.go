@@ -316,3 +316,28 @@ func TestStreamEventsStreamsAndStopsWithoutEndEventOnError(t *testing.T) {
 		t.Errorf("failed StreamEvents body differs (-want +got):\n%s", diff)
 	}
 }
+
+func TestRedirectWithQueryAndFragment(t *testing.T) {
+	c := client(t, func(r *web.Request) *web.Response {
+		switch r.URL.Path {
+		case "/query":
+			return web.Redirect("/posts/42").WithQuery(url.Values{"tab": {"comments"}, "sort": {"newest"}})
+		case "/existing":
+			return web.Redirect("/posts/42?draft=1").WithQuery(url.Values{"tab": {"comments"}})
+		case "/before-fragment":
+			return web.Redirect("/posts/42").WithQuery(url.Values{"tab": {"comments"}}).WithFragment("reply")
+		case "/after-fragment":
+			return web.Redirect("/posts/42#reply").WithQuery(url.Values{"tab": {"comments"}})
+		case "/empty":
+			return web.Redirect("/posts/42").WithQuery(nil)
+		}
+
+		return web.Text("ok")
+	}).WithoutRedirects()
+
+	c.Get("/query").AssertRedirect("/posts/42?sort=newest&tab=comments")
+	c.Get("/existing").AssertRedirect("/posts/42?draft=1&tab=comments")
+	c.Get("/before-fragment").AssertRedirect("/posts/42?tab=comments#reply")
+	c.Get("/after-fragment").AssertRedirect("/posts/42?tab=comments#reply")
+	c.Get("/empty").AssertRedirect("/posts/42")
+}

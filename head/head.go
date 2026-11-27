@@ -144,6 +144,40 @@ func CanonicalURL(url string) *Canonical {
 	return &Canonical{url: url}
 }
 
+// Paginator supplies the neighboring page URLs for [Paginated]. Every
+// paginator in package pagination implements it.
+type Paginator interface {
+	PreviousPageURL() string
+	NextPageURL() string
+}
+
+// Paginated returns a [Head] with the paginator's canonical query parameter
+// and any prev and next pagination links:
+//
+//	head.Merge(r, head.Paginated(posts))
+//
+// It keeps the paginator's page query parameter (such as "page" or "cursor")
+// in the canonical link and adds rel="prev" and rel="next" links when those
+// pages exist.
+func Paginated(p Paginator) Head {
+	pageName := "page"
+	if named, ok := p.(interface{ PageName() string }); ok {
+		if name := named.PageName(); name != "" {
+			pageName = name
+		}
+	}
+
+	h := Head{Canonical: CurrentURL(pageName)}
+	if prev := p.PreviousPageURL(); prev != "" {
+		h.Links = append(h.Links, Link{Rel: "prev", Href: prev})
+	}
+	if next := p.NextPageURL(); next != "" {
+		h.Links = append(h.Links, Link{Rel: "next", Href: next})
+	}
+
+	return h
+}
+
 // Config holds the application-wide head metadata that every page starts from.
 type Config struct {
 	// Defaults supplies the baseline [Head] for every page.

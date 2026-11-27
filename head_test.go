@@ -15,6 +15,7 @@ import (
 	"go.laravel.com/inertia"
 	"go.laravel.com/internal/testviews"
 	"go.laravel.com/laraveltest"
+	"go.laravel.com/pagination"
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
 	"go.laravel.com/webtest"
@@ -203,4 +204,69 @@ func TestSchemasRenderAsJSONLD(t *testing.T) {
 	} {
 		schemaApp(schema).Get("/page").AssertStatus(http.StatusInternalServerError)
 	}
+}
+
+func TestPaginatedHeadSetsCanonicalAndNeighborLinks(t *testing.T) {
+	cfg := laraveltest.Config()
+	cfg.App.Name = "Laravel"
+
+	client := laraveltest.New(t, laravel.Options{
+		Config: cfg,
+		Head:   head.Config{Defaults: head.Head{Canonical: head.CurrentURL()}},
+		Views:  errorViews(),
+		Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
+			route.Get("/posts", func(r *web.Request) *web.Response {
+				posts := pagination.New([]string{"a", "b"}, 6, r.Page(2))
+				head.Merge(r, head.Paginated(posts))
+
+				return web.View("page", "")
+			})
+			route.Get("/articles", func(r *web.Request) *web.Response {
+				articles := pagination.NewSimple([]string{"a", "b", "c"}, r.PageNamed("p", 2))
+				head.Merge(r, head.Paginated(articles))
+
+				return web.View("page", "")
+			})
+			route.Get("/feed", func(r *web.Request) *web.Response {
+				prev := pagination.Cursor{Values: map[string]any{"id": int64(10)}, Before: true}
+				next := pagination.Cursor{Values: map[string]any{"id": int64(20)}}
+				items := pagination.NewCursor([]string{"a", "b"}, r.Page(2), prev, next)
+				head.Merge(r, head.Paginated(items))
+
+				return web.View("page", "")
+			})
+		}},
+	}).Client
+
+	// First page has next, no prev.
+	client.Get("/posts?page=1&utm_source=news").AssertOK().
+		AssertLink("canonical", "http://example.com/posts?page=1").
+		AssertLinkMissing("prev").
+		AssertLink("next", "http://example.com/posts?page=2")
+
+	// Middle page has both prev and next.
+	client.Get("/posts?page=2&utm_source=news").AssertOK().
+		AssertLink("canonical", "http://example.com/posts?page=2").
+		AssertLink("prev", "http://example.com/posts?page=1").
+		AssertLink("next", "http://example.com/posts?page=3")
+
+	// Last page has prev, no next.
+	client.Get("/posts?page=3").AssertOK().
+		AssertLink("canonical", "http://example.com/posts?page=3").
+		AssertLink("prev", "http://example.com/posts?page=2").
+		AssertLinkMissing("next")
+
+	// Custom page name is preserved in canonical and links.
+	client.Get("/articles?p=2&utm_source=news").AssertOK().
+		AssertLink("canonical", "http://example.com/articles?p=2").
+		AssertLink("prev", "http://example.com/articles?p=1").
+		AssertLink("next", "http://example.com/articles?p=3")
+
+	// Cursor paginator preserves the cursor query parameter.
+	nextCursor := pagination.Cursor{Values: map[string]any{"id": int64(20)}}.String()
+	prevCursor := pagination.Cursor{Values: map[string]any{"id": int64(10)}, Before: true}.String()
+	client.Get("/feed?cursor="+nextCursor+"&utm_source=news").AssertOK().
+		AssertLink("canonical", "http://example.com/feed?cursor="+nextCursor).
+		AssertLink("prev", "http://example.com/feed?cursor="+prevCursor).
+		AssertLink("next", "http://example.com/feed?cursor="+nextCursor)
 }

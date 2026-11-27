@@ -186,6 +186,11 @@ func (p *CursorPaginator[T]) PerPage() int {
 	return p.size
 }
 
+// PageName returns the query parameter name used in generated page URLs.
+func (p *CursorPaginator[T]) PageName() string {
+	return p.links.name
+}
+
 // OnFirstPage reports whether no page precedes the current page.
 func (p *CursorPaginator[T]) OnFirstPage() bool {
 	return p.previous.IsZero()

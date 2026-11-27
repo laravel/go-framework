@@ -312,7 +312,7 @@ head.Merge(r, head.Head{Links: []head.Link{
 }})
 ```
 
-On paginated pages, you may add `<link rel="prev">` and `<link rel="next">` tags from the paginator's `PreviousPageURL` and `NextPageURL`, paired with `head.CurrentURL("page")` so each page keeps its `?page=` parameter in its canonical URL:
+On paginated pages, pass your paginator to `head.Paginated`. It keeps the paginator's page parameter (such as `page` or `cursor`) in the canonical URL and adds `<link rel="prev">` and `<link rel="next">` tags when neighboring pages exist:
 
 ```go
 package posts
@@ -331,17 +331,7 @@ func Index(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	page := head.Head{Canonical: head.CurrentURL("page")}
-
-	if prev := posts.PreviousPageURL(); prev != "" {
-		page.Links = append(page.Links, head.Link{Rel: "prev", Href: prev})
-	}
-
-	if next := posts.NextPageURL(); next != "" {
-		page.Links = append(page.Links, head.Link{Rel: "next", Href: next})
-	}
-
-	head.Merge(r, page)
+	head.Merge(r, head.Paginated(posts))
 
 	return web.View("posts.index", posts)
 }

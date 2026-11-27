@@ -247,6 +247,11 @@ func (p *Paginator[T]) PerPage() int {
 	return p.pages.size
 }
 
+// PageName returns the query parameter name used in generated page URLs.
+func (p *Paginator[T]) PageName() string {
+	return p.pages.links.name
+}
+
 // Total returns the total number of items across all pages.
 func (p *Paginator[T]) Total() int {
 	return p.total
@@ -536,6 +541,11 @@ func (p *SimplePaginator[T]) CurrentPage() int {
 // PerPage returns the maximum number of items per page.
 func (p *SimplePaginator[T]) PerPage() int {
 	return p.pages.size
+}
+
+// PageName returns the query parameter name used in generated page URLs.
+func (p *SimplePaginator[T]) PageName() string {
+	return p.pages.links.name
 }
 
 // HasMorePages reports whether at least one page follows the current page.

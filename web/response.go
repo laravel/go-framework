@@ -7,6 +7,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -252,6 +253,31 @@ func (res *Response) WithInput(input map[string]any) *Response {
 		if r.HasSession() {
 			r.flashInput(input)
 		}
+
+		return nil
+	})
+}
+
+// WithQuery appends URL-encoded query parameters to a redirect response's
+// Location header, placing them before any "#" fragment. Empty query values
+// leave the Location header unchanged.
+func (res *Response) WithQuery(query url.Values) *Response {
+	encoded := query.Encode()
+	if encoded == "" {
+		return res
+	}
+
+	return res.Then(func(_ *Request, res *Response) error {
+		base, fragment, hasFragment := strings.Cut(res.Header.Get("Location"), "#")
+		separator := "?"
+		if strings.Contains(base, "?") {
+			separator = "&"
+		}
+		location := base + separator + encoded
+		if hasFragment {
+			location += "#" + fragment
+		}
+		res.Header.Set("Location", location)
 
 		return nil
 	})
