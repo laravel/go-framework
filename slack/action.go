@@ -85,14 +85,14 @@ type Interaction struct {
 // interaction has no response URL, or if Slack rejects the reply (for example,
 // after the 30-minute window expires).
 func (i *Interaction) Reply(ctx context.Context, message Message) error {
-	return i.respond(ctx, Replied, message, `{"response_type":"ephemeral","replace_original":false,`)
+	return i.respond(ctx, Replied, message, "ephemeral", false)
 }
 
 // Update replaces the original message that contains the interactive element.
 // It returns an error if message fails [Message.Validate], if the interaction
 // has no response URL, or if Slack rejects the update.
 func (i *Interaction) Update(ctx context.Context, message Message) error {
-	return i.respond(ctx, Updated, message, `{"replace_original":true,`)
+	return i.respond(ctx, Updated, message, "", true)
 }
 
 // Delete removes the original message that contains the interactive element.
@@ -106,19 +106,25 @@ func (i *Interaction) Delete(ctx context.Context) error {
 	return i.post(ctx, []byte(`{"delete_original":true}`))
 }
 
-func (i *Interaction) respond(ctx context.Context, kind Response, message Message, options string) error {
+func (i *Interaction) respond(ctx context.Context, kind Response, message Message, responseType string, replaceOriginal bool) error {
 	if err := message.Validate(); err != nil {
 		return err
 	}
 	if i.record(ctx, kind, message) {
 		return nil
 	}
-	body, err := json.Marshal(message)
+	w, err := message.wire()
+	if err != nil {
+		return err
+	}
+	w.ResponseType = responseType
+	w.ReplaceOriginal = &replaceOriginal
+	body, err := json.Marshal(w)
 	if err != nil {
 		return err
 	}
 
-	return i.post(ctx, append([]byte(options), body[1:]...))
+	return i.post(ctx, body)
 }
 
 // record gives the response to the application's recorder, such as a

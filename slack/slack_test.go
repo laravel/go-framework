@@ -175,6 +175,7 @@ func TestMessagesOverSlacksLimitsFailBeforeAnyIsSent(t *testing.T) {
 		"block 1 (actions): has 0 elements; Slack allows 1 to 25": {Text: "Hi", Blocks: []slack.Block{slack.Actions{}}},
 		"block 1 (actions): has an image":                         {Text: "Hi", Blocks: []slack.Block{slack.Actions{Elements: []slack.Element{slack.Image{URL: "u"}}}}},
 		"block 1 (context): has an image with a title":            {Text: "Hi", Blocks: []slack.Block{slack.Context{Elements: []slack.ContextElement{slack.Image{URL: "u", Title: "T"}}}}},
+		"block 1 (context): has a nil element":                    {Text: "Hi", Blocks: []slack.Block{slack.Context{Elements: []slack.ContextElement{nil}}}},
 		"block 1 (actions): a button's label has 76 characters":   {Text: "Hi", Blocks: []slack.Block{slack.Actions{Elements: []slack.Element{slack.Button{Label: strings.Repeat("x", 76), URL: "u"}}}}},
 	}
 	for want, message := range checks {
@@ -278,6 +279,10 @@ func TestTheFakesRecordSlackMessages(t *testing.T) {
 	if err := notification.Send(client.Context(), deployed{slack.Message{Text: "forge was deployed"}}, both); err == nil || !strings.Contains(err.Error(), "a channel and a webhook") {
 		t.Errorf("the fake posted to a route with a channel and a webhook: %v, want the send to fail as a real one would", err)
 	}
+	tokenOnly := team{slack.Route{Token: "xoxb-installed"}}
+	if err := notification.Send(client.Context(), deployed{slack.Message{Text: "forge was deployed"}}, tokenOnly); err == nil || !strings.Contains(err.Error(), "no channel or webhook") {
+		t.Errorf("the fake posted to a route with only a token: %v, want the send to fail as a real one would", err)
+	}
 	posts.AssertSentTimes(1)
 
 	client = app(t)
@@ -289,6 +294,23 @@ func TestTheFakesRecordSlackMessages(t *testing.T) {
 		message, ok := notificationtest.Message[slack.Message](sent)
 		return ok && strings.Contains(string(message.Text), "was deployed")
 	})
+}
+
+func TestPostMessageEncodesChannelAsValidJSON(t *testing.T) {
+	client := app(t)
+	api := httpclienttest.New(client).Respond("slack.com/api/*", slackAccepts)
+
+	if err := notification.Send(client.Context(), deployed{slack.Message{Text: "Hi"}}, team{slack.Route{Channel: "C\x01"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	var body map[string]any
+	if err := api.Sent()[0].JSON(&body); err != nil {
+		t.Fatalf("chat.postMessage sent invalid JSON %s: %v", api.Sent()[0].Body, err)
+	}
+	if body["channel"] != "C\x01" {
+		t.Errorf("channel = %q, want %q", body["channel"], "C\x01")
+	}
 }
 
 func TestTheBuilderURLPreviewsTheBlocks(t *testing.T) {

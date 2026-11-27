@@ -6,7 +6,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"strconv"
 	"time"
 
 	"go.laravel.com/config"
@@ -69,20 +68,23 @@ func (b *Bot) post(ctx context.Context, route Route, message Message) error {
 	if route.Webhook != "" && route.Channel != "" {
 		return errors.New("slack: the route has a channel and a webhook: give it one")
 	}
+	if route.Webhook == "" && route.Channel == "" {
+		return errors.New("slack: the route has no channel or webhook: set Channel or Webhook")
+	}
 	if recorder, ok := b.recorder.Get(); ok {
 		recorder.Record(Post{Route: route, Message: message})
 		return nil
 	}
-	body, err := json.Marshal(message)
+	w, err := message.wire()
 	if err != nil {
 		return err
 	}
 
 	switch {
 	case route.Webhook != "":
-		err = postWebhook(ctx, route.Webhook, body)
+		err = postWebhook(ctx, route.Webhook, w)
 	default:
-		err = postMessage(ctx, route, body)
+		err = postMessage(ctx, route, w)
 	}
 	if err == nil {
 		b.logger.DebugContext(ctx, "Slack message posted", "route", route.String())
@@ -92,13 +94,17 @@ func (b *Bot) post(ctx context.Context, route Route, message Message) error {
 }
 
 // postMessage posts with chat.postMessage.
-func postMessage(ctx context.Context, route Route, body []byte) error {
+func postMessage(ctx context.Context, route Route, message wireMessage) error {
 	cfg := config.From(ctx).Slack
 	token := cmp.Or(route.Token, cfg.BotToken)
 	if token == "" {
 		return errors.New("slack: the route has no bot token: set SLACK_BOT_TOKEN or give the route a Token")
 	}
-	body = append([]byte(`{"channel":`+strconv.Quote(route.Channel)+","), body[1:]...)
+	message.Channel = route.Channel
+	body, err := json.Marshal(message)
+	if err != nil {
+		return err
+	}
 
 	res, err := client(cfg).Token(token).Body(body, "application/json; charset=utf-8").Post(ctx, "https://slack.com/api/chat.postMessage")
 	if err != nil {
@@ -123,7 +129,11 @@ func postMessage(ctx context.Context, route Route, body []byte) error {
 
 // postWebhook posts to a webhook, whose URL is its secret, so no error
 // holds the HTTP client's error, which names the URL.
-func postWebhook(ctx context.Context, url string, body []byte) error {
+func postWebhook(ctx context.Context, url string, message wireMessage) error {
+	body, err := json.Marshal(message)
+	if err != nil {
+		return err
+	}
 	res, err := client(config.From(ctx).Slack).Body(body, "application/json; charset=utf-8").Post(ctx, url)
 	if err != nil {
 		return errors.New("slack: couldn't send the message to Slack's webhook: no response arrived")

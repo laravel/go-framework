@@ -59,6 +59,8 @@ func (c *check) block(number int, block Block) {
 				c.length("text", string(e), 3000)
 			case Image:
 				c.elementImage(e)
+			case nil:
+				c.fail("has a nil element")
 			}
 		}
 	case Actions:
