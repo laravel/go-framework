@@ -147,18 +147,29 @@ func (flag *Flag[S, V]) changeable(scope S) error {
 	return nil
 }
 
+// asScope restores a scope from an untyped interface value. A nil interface
+// scope boxes to an untyped nil, where a bare scope.(S) assertion panics.
+func asScope[S Scope](scope any) S {
+	if scope == nil {
+		var zero S
+		return zero
+	}
+
+	return scope.(S)
+}
+
 func (flag *Flag[S, V]) lookupAny(ctx context.Context, f *Features, scope any) (any, string, bool) {
-	value, key, decided := flag.lookup(ctx, f, scope.(S))
+	value, key, decided := flag.lookup(ctx, f, asScope[S](scope))
 
 	return value, key, decided
 }
 
 func (flag *Flag[S, V]) settleAny(ctx context.Context, f *Features, scope any, key string, stored []byte, found bool) (any, error) {
-	return flag.settle(ctx, f, scope.(S), key, stored, found)
+	return flag.settle(ctx, f, asScope[S](scope), key, stored, found)
 }
 
 func (flag *Flag[S, V]) valueAny(ctx context.Context, f *Features, scope any) (any, error) {
-	return flag.value(ctx, f, scope.(S))
+	return flag.value(ctx, f, asScope[S](scope))
 }
 
 // setAny stores a value that arrived without its type, such as JSON from an
@@ -179,7 +190,7 @@ func (flag *Flag[S, V]) setAny(ctx context.Context, f *Features, scope any, valu
 		}
 	}
 
-	return flag.write(ctx, f, scope.(S), typed)
+	return flag.write(ctx, f, asScope[S](scope), typed)
 }
 
 // ValueError is returned by [Scoped.Set] when a dynamically supplied value
