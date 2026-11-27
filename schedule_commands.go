@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -233,7 +232,7 @@ func (l *scheduleListCommand) Run(ctx context.Context, c *console.Console) error
 		}
 		row := []string{label}
 		if verbose {
-			row = append(row, commandLine(task.TaskInfo, program))
+			row = append(row, task.CommandLine(program))
 		}
 		row = append(row, task.Expression)
 		if repeats {
@@ -281,7 +280,7 @@ func listScheduleJSON(c *console.Console, tasks []schedule.Listed, now time.Time
 		}
 		r := row{
 			Expression:       task.Expression,
-			Command:          commandLine(task.TaskInfo, program),
+			Command:          task.CommandLine(program),
 			NextDueDate:      task.Next.Format("2006-01-02 15:04:05 -07:00"),
 			NextDueDateHuman: fromNow(now, task.Next),
 			Timezone:         task.Timezone,
@@ -309,31 +308,6 @@ func listScheduleJSON(c *console.Console, tasks []schedule.Listed, now time.Time
 	c.Line(string(encoded))
 
 	return nil
-}
-
-// commandLine returns what the task runs as a command line: the program and
-// a command's name and arguments, a program and its arguments, or a shell
-// command line. A function or job shows its name.
-func commandLine(task schedule.TaskInfo, program string) string {
-	if task.Command == "" {
-		return task.Name
-	}
-	if len(task.Args) == 0 && strings.ContainsAny(task.Command, " |>&;") {
-		return task.Command
-	}
-
-	words := []string{task.Command}
-	if !strings.Contains(task.Command, "/") && strings.Contains(task.Command, ":") {
-		words = []string{program, task.Command}
-	}
-	for _, arg := range task.Args {
-		if arg == "" || strings.ContainsAny(arg, " \t'\"$`\\|&;<>*?#") {
-			arg = "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'"
-		}
-		words = append(words, arg)
-	}
-
-	return strings.Join(words, " ")
 }
 
 // fromNow says how far next is from now, such as 5 minutes from now.

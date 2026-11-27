@@ -267,3 +267,37 @@ func TestScheduleWorkSerializesOutputAcrossOverlappingMinutes(t *testing.T) {
 		}
 	})
 }
+
+func TestScheduleListFormatsEachTaskKindWithoutHeuristics(t *testing.T) {
+	app := scheduledApp(t, func(_ context.Context, s *schedule.Schedule) {
+		s.Command("migrate").Daily()
+		s.Shell("foo:bar").Daily()
+		s.Exec("/my tools/report", "daily summary").Daily()
+	})
+
+	stdout, _, err := callCommand(t, app, "schedule:list", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []map[string]any
+	if err := json.Unmarshal([]byte(stdout), &rows); err != nil {
+		t.Fatal(err)
+	}
+
+	program := filepath.Base(os.Args[0])
+	// rows[0] is reports:generate from reportsPackage.
+	want := []string{
+		program + " reports:generate",
+		program + " migrate",
+		"foo:bar",
+		"'/my tools/report' 'daily summary'",
+	}
+	if len(rows) != len(want) {
+		t.Fatalf("got %d rows, want %d:\n%s", len(rows), len(want), stdout)
+	}
+	for i, w := range want {
+		if got := rows[i]["command"]; got != w {
+			t.Errorf("row %d command = %q, want %q", i, got, w)
+		}
+	}
+}
