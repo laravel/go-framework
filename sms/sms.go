@@ -338,6 +338,9 @@ func (t *Texter) Deliver(ctx context.Context, sender string, encoded []byte) err
 	if !ok {
 		return fmt.Errorf("sms: there's no sender named %q to send a queued message: use one of %s", sender, names(t.app.senders))
 	}
+	if fake, faked := t.app.fake.Get(); faked {
+		s = fake
+	}
 
 	return t.deliver(ctx, sender, s, message)
 }
