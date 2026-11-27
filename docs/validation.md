@@ -1650,7 +1650,6 @@ The test client's responses have assertions for validation errors. They read the
 package feature_test
 
 import (
-	"net/url"
 	"testing"
 
 	"app/tests"
@@ -1672,6 +1671,8 @@ func TestAPostNeedsATitle(t *testing.T) {
 A browser form that fails validation goes back to the page it came from. So to test a form, send the request `From` that page, then check the redirect, the errors, and the input Laravel flashed to the session:
 
 ```go
+import "net/url"
+
 client.From("/posts/create").
 	Post("/posts", url.Values{"title": {""}, "body": {"Hello, world."}}).
 	AssertRedirectBackWithErrors("title").
