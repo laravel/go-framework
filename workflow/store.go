@@ -2,9 +2,12 @@ package workflow
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"time"
+
+	"go.laravel.com/str"
 )
 
 // Store persists workflow runs, their journal entries, and the resume values
@@ -21,10 +24,11 @@ import (
 // single wait reads value 1, while an inbox reads values 1, 2, 3, and so on.
 // Reading does not remove values, so crashed advances can replay safely.
 //
-// Implementations must guarantee four atomic invariants:
+// Implementations must guarantee four atomic invariants, and fence every
+// in-advance write with the [Lease] returned by [Store.Claim]:
 //
 //   - Of two concurrent [Store.Claim] calls for one run, only one obtains the
-//     lease.
+//     lease, with a distinct [Lease] token.
 //   - Of two unfinished runs that claim one token, with [Store.Create] or
 //     [Store.Wait], only one owns it. The other gets a [*TokenOwnedError]
 //     naming the owner.
@@ -45,25 +49,31 @@ type Store interface {
 	// completes, fails, or is cancelled. When an unfinished run owns one of
 	// run.Tokens, Create saves nothing and returns a [*TokenOwnedError].
 	Create(ctx context.Context, run NewRun) (existing RunID, err error)
-	// Claim takes the run's lease for lease, marks the run [Running], and
-	// returns it with its entries. A lease that has run out counts as given
-	// up. Of two calls for one run, only one may claim it.
+	// Claim takes the run's lease for lease, marks the run [Running], mints a
+	// distinct [Lease] fencing token, and returns it with the run and its
+	// entries. A lease that has run out counts as given up. Of two calls for
+	// one run, only one may claim it.
 	Claim(ctx context.Context, id RunID, lease time.Duration) (Claim, error)
 	// Record saves an entry, in place of the run's entry of the same kind
-	// and name. It reports false when the run isn't [Running], such as
-	// after a cancel, and the run then stops before its next step.
-	Record(ctx context.Context, id RunID, entry Entry) (bool, error)
+	// and name. It returns [ErrLeaseLost], and saves nothing, when the run
+	// isn't [Running] or lease is no longer the run's active lease, such as
+	// after a cancel or another worker claiming an expired lease.
+	Record(ctx context.Context, id RunID, lease Lease, entry Entry) error
 	// Wait claims the token for the run, notes that the run waits for the
 	// value numbered number that it keeps for the token, and returns that
-	// value when it has arrived. When another unfinished run owns the token,
-	// Wait changes nothing and returns a [*TokenOwnedError]. A run that gets
-	// its value no longer waits for the token, but still owns it. A run
-	// waits for one value of a token at a time, so a later Wait for the same
-	// token replaces the number it waits for.
-	Wait(ctx context.Context, id RunID, token string, number int) (value string, ok bool, err error)
+	// value when it has arrived. It returns [ErrLeaseLost], and changes
+	// nothing, when the run isn't [Running] or lease is no longer active. When
+	// another unfinished run owns the token, Wait changes nothing and returns
+	// a [*TokenOwnedError]. A run that gets its value no longer waits for the
+	// token, but still owns it. A run waits for one value of a token at a
+	// time, so a later Wait for the same token replaces the number it waits
+	// for.
+	Wait(ctx context.Context, id RunID, lease Lease, token string, number int) (value string, ok bool, err error)
 	// StopWaiting notes that the run no longer waits for token, because its
-	// wait timed out. The run still owns the token.
-	StopWaiting(ctx context.Context, id RunID, token string) error
+	// wait timed out. The run still owns the token. It returns [ErrLeaseLost],
+	// and changes nothing, when the run isn't [Running] or lease is no longer
+	// active.
+	StopWaiting(ctx context.Context, id RunID, lease Lease, token string) error
 	// Resume adds value to the end of the list that the token's owner keeps
 	// for the token, numbered one past the last, and returns the owner. It
 	// reports due when the owner waits for a number up to the value's, so
@@ -73,11 +83,14 @@ type Store interface {
 	// Waiting returns the run that owns token and waits for a value of it
 	// now, and false when no run does.
 	Waiting(ctx context.Context, token string) (RunID, bool, error)
-	// SetAttributes replaces the run's attributes.
-	SetAttributes(ctx context.Context, id RunID, attributes map[string]string) error
-	// Renew extends the run's lease to lease from now, while an advance is
-	// still running. It reports false when the run isn't [Running].
-	Renew(ctx context.Context, id RunID, lease time.Duration) (bool, error)
+	// SetAttributes replaces the run's attributes. It returns [ErrLeaseLost],
+	// and saves nothing, when the run isn't [Running] or lease is no longer
+	// active.
+	SetAttributes(ctx context.Context, id RunID, lease Lease, attributes map[string]string) error
+	// Renew extends the run's lease to duration from now, while an advance is
+	// still running. It returns [ErrLeaseLost], and changes nothing, when the
+	// run isn't [Running] or lease is no longer active.
+	Renew(ctx context.Context, id RunID, lease Lease, duration time.Duration) error
 	// Release saves how an advance ended at now, as [RunRecord.End] applies
 	// it, and gives up the lease. A run that ends no longer waits, and gives
 	// up its unique key and its tokens. A completed run loses its values. A
@@ -86,9 +99,9 @@ type Store interface {
 	// when it completes or fails, its entries lose their outputs and errors,
 	// and it loses its values even when it failed, since it can't be
 	// retried.
-	// Release reports false, and saves nothing, when the run isn't
-	// [Running].
-	Release(ctx context.Context, id RunID, outcome Outcome, now time.Time) (bool, error)
+	// Release returns [ErrLeaseLost], and saves nothing, when the run isn't
+	// [Running] or lease is no longer active.
+	Release(ctx context.Context, id RunID, lease Lease, outcome Outcome, now time.Time) error
 	// Find returns the run with the ID, and false when no run has it.
 	Find(ctx context.Context, id RunID) (RunRecord, bool, error)
 	// Entries returns the run's entries, in the order the run first reached
@@ -293,6 +306,25 @@ type Entry struct {
 	FinishedAt time.Time
 }
 
+// ErrLeaseLost is returned by fenced [Store] write methods ([Store.Record],
+// [Store.Wait], [Store.StopWaiting], [Store.SetAttributes], [Store.Renew], and
+// [Store.Release]) when the run is no longer [Running] or the caller's [Lease]
+// token no longer matches the active lease.
+var ErrLeaseLost = errors.New("workflow: advance lost its lease")
+
+// Lease identifies one advance's lease on a workflow run.
+//
+// [Store.Claim] returns a distinct non-empty Lease per claim, and every
+// in-advance [Store] write carries it back so a stalled advance whose lease
+// expired cannot overwrite a newer advance's work.
+type Lease string
+
+// NewLease generates a unique time-ordered UUIDv7 fencing token for a new
+// lease.
+func NewLease() Lease {
+	return Lease(str.UUID7())
+}
+
 // ClaimState reports the outcome of a [Store.Claim] attempt.
 type ClaimState int
 
@@ -306,8 +338,8 @@ const (
 	Ended
 )
 
-// Claim is the result of [Store.Claim], containing the run record and journal
-// entries when State is [Claimed].
+// Claim is the result of [Store.Claim], containing the run record, journal
+// entries, and fencing [Lease] when State is [Claimed].
 type Claim struct {
 	// State reports whether the run was claimed, held, or already ended.
 	State ClaimState
@@ -315,6 +347,8 @@ type Claim struct {
 	Run RunRecord
 	// Entries holds the run's journal entries when State is [Claimed].
 	Entries []Entry
+	// Lease is the fencing token for this claim when State is [Claimed].
+	Lease Lease
 }
 
 // Outcome describes how a single advance ended, passed to [Store.Release].

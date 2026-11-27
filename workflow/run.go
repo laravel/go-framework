@@ -54,6 +54,7 @@ type Run struct {
 	context.Context
 
 	id           RunID
+	lease        Lease
 	workflow     string
 	startedAt    time.Time
 	store        Store
@@ -103,13 +104,12 @@ const (
 	// storeFailed means the store couldn't be read or written: the advance
 	// fails, and the queue retries it.
 	storeFailed
-	// cancelled means the run was cancelled while it advanced.
-	cancelled
+	// lost means the advance lost its lease, because the run was cancelled or
+	// another worker claimed it.
+	lost
 )
 
-var errCancelled = errors.New("the workflow run was cancelled")
-
-func newRun(ctx context.Context, w *Workflows, record RunRecord, entries []Entry, replacements map[string]string) *Run {
+func newRun(ctx context.Context, w *Workflows, record RunRecord, lease Lease, entries []Entry, replacements map[string]string) *Run {
 	journal := make(map[entryKey]Entry, len(entries))
 	for _, entry := range entries {
 		journal[entryKey{entry.Kind, entry.Name}] = entry
@@ -122,6 +122,7 @@ func newRun(ctx context.Context, w *Workflows, record RunRecord, entries []Entry
 	return &Run{
 		Context:      ctx,
 		id:           record.ID,
+		lease:        lease,
 		workflow:     record.Workflow,
 		startedAt:    record.CreatedAt,
 		store:        w.store,
@@ -724,7 +725,10 @@ func (r *Run) wait(kind Kind, name, token string, number int, timed bool, timeou
 		return "", false, err
 	}
 
-	value, ok, err := r.store.Wait(r, r.id, token, number)
+	value, ok, err := r.store.Wait(r, r.id, r.lease, token, number)
+	if errors.Is(err, ErrLeaseLost) {
+		return "", false, r.end(lost, ErrLeaseLost)
+	}
 	if owned := (*TokenOwnedError)(nil); errors.As(err, &owned) {
 		return "", false, r.end(broken, fmt.Errorf("the workflow %s waits for the token `%s`, which the unfinished run %s owns: give each run its own token, such as one with the record's ID", r.workflow, token, owned.Owner))
 	}
@@ -735,7 +739,10 @@ func (r *Run) wait(kind Kind, name, token string, number int, timed bool, timeou
 		if entry.WakeAt.IsZero() || entry.WakeAt.After(r.now()) {
 			r.suspend(entry.WakeAt)
 		}
-		if err := r.store.StopWaiting(r, r.id, token); err != nil {
+		if err := r.store.StopWaiting(r, r.id, r.lease, token); err != nil {
+			if errors.Is(err, ErrLeaseLost) {
+				return "", false, r.end(lost, ErrLeaseLost)
+			}
 			return "", false, r.end(storeFailed, err)
 		}
 	}
@@ -877,14 +884,13 @@ func (r *Run) reach(kind Kind, name string) (Entry, bool, error) {
 }
 
 // record saves an entry. It ends the advance when the store fails or the
-// run was cancelled.
+// advance lost its lease.
 func (r *Run) record(entry Entry) error {
-	saved, err := r.store.Record(r, r.id, entry)
-	switch {
-	case err != nil:
+	if err := r.store.Record(r, r.id, r.lease, entry); err != nil {
+		if errors.Is(err, ErrLeaseLost) {
+			return r.end(lost, ErrLeaseLost)
+		}
 		return r.end(storeFailed, err)
-	case !saved:
-		return r.end(cancelled, errCancelled)
 	}
 
 	r.mu.Lock()

@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -31,6 +32,8 @@ type kept struct {
 	run          RunRecord
 	entries      []Entry
 	leasedUntil  time.Time
+	lease        Lease
+	nextLease    uint64
 	uniqueHolder string
 }
 
@@ -58,8 +61,11 @@ func (k *kept) leased() bool {
 	return k.leasedUntil.After(time.Now())
 }
 
-func (s *MemoryStore) running(id RunID) *kept {
-	if k := s.runs[id]; k != nil && k.run.Status == Running {
+func (s *MemoryStore) holding(id RunID, lease Lease) *kept {
+	if lease == "" {
+		return nil
+	}
+	if k := s.runs[id]; k != nil && k.run.Status == Running && k.lease == lease {
 		return k
 	}
 
@@ -156,18 +162,20 @@ func (s *MemoryStore) Claim(_ context.Context, id RunID, lease time.Duration) (C
 	}
 	k.run.Status = Running
 	k.leasedUntil = time.Now().Add(lease)
+	k.nextLease++
+	k.lease = Lease(strconv.FormatUint(k.nextLease, 10))
 
-	return Claim{State: Claimed, Run: clone(k.run), Entries: slices.Clone(k.entries)}, nil
+	return Claim{State: Claimed, Run: clone(k.run), Entries: slices.Clone(k.entries), Lease: k.lease}, nil
 }
 
 // Record implements [Store.Record].
-func (s *MemoryStore) Record(_ context.Context, id RunID, entry Entry) (bool, error) {
+func (s *MemoryStore) Record(_ context.Context, id RunID, lease Lease, entry Entry) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	k := s.running(id)
+	k := s.holding(id, lease)
 	if k == nil {
-		return false, nil
+		return ErrLeaseLost
 	}
 	i := slices.IndexFunc(k.entries, func(e Entry) bool { return e.Kind == entry.Kind && e.Name == entry.Name })
 	if i >= 0 {
@@ -176,14 +184,17 @@ func (s *MemoryStore) Record(_ context.Context, id RunID, entry Entry) (bool, er
 		k.entries = append(k.entries, entry)
 	}
 
-	return true, nil
+	return nil
 }
 
 // Wait implements [Store.Wait].
-func (s *MemoryStore) Wait(_ context.Context, id RunID, token string, number int) (string, bool, error) {
+func (s *MemoryStore) Wait(_ context.Context, id RunID, lease Lease, token string, number int) (string, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if s.holding(id, lease) == nil {
+		return "", false, ErrLeaseLost
+	}
 	if o, ok := s.otherOwner(token, id); ok {
 		return "", false, &TokenOwnedError{Token: token, Owner: o}
 	}
@@ -198,10 +209,13 @@ func (s *MemoryStore) Wait(_ context.Context, id RunID, token string, number int
 }
 
 // StopWaiting implements [Store.StopWaiting].
-func (s *MemoryStore) StopWaiting(_ context.Context, id RunID, token string) error {
+func (s *MemoryStore) StopWaiting(_ context.Context, id RunID, lease Lease, token string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if s.holding(id, lease) == nil {
+		return ErrLeaseLost
+	}
 	if o, ok := s.owners[token]; ok && o.run == id {
 		s.owners[token] = owner{run: id}
 	}
@@ -237,47 +251,50 @@ func (s *MemoryStore) Waiting(_ context.Context, token string) (RunID, bool, err
 }
 
 // SetAttributes implements [Store.SetAttributes].
-func (s *MemoryStore) SetAttributes(_ context.Context, id RunID, attributes map[string]string) error {
+func (s *MemoryStore) SetAttributes(_ context.Context, id RunID, lease Lease, attributes map[string]string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if k := s.runs[id]; k != nil {
-		k.run.Attributes = maps.Clone(attributes)
+	k := s.holding(id, lease)
+	if k == nil {
+		return ErrLeaseLost
 	}
+	k.run.Attributes = maps.Clone(attributes)
 
 	return nil
 }
 
 // Renew implements [Store.Renew].
-func (s *MemoryStore) Renew(_ context.Context, id RunID, lease time.Duration) (bool, error) {
+func (s *MemoryStore) Renew(_ context.Context, id RunID, lease Lease, duration time.Duration) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	k := s.running(id)
+	k := s.holding(id, lease)
 	if k == nil {
-		return false, nil
+		return ErrLeaseLost
 	}
-	k.leasedUntil = time.Now().Add(lease)
+	k.leasedUntil = time.Now().Add(duration)
 
-	return true, nil
+	return nil
 }
 
 // Release implements [Store.Release].
-func (s *MemoryStore) Release(_ context.Context, id RunID, outcome Outcome, now time.Time) (bool, error) {
+func (s *MemoryStore) Release(_ context.Context, id RunID, lease Lease, outcome Outcome, now time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	k := s.running(id)
+	k := s.holding(id, lease)
 	if k == nil {
-		return false, nil
+		return ErrLeaseLost
 	}
 	k.run.End(outcome, now)
 	k.leasedUntil = time.Time{}
+	k.lease = ""
 	if k.run.Status.Ended() {
 		s.finish(id)
 	}
 
-	return true, nil
+	return nil
 }
 
 // Find implements [Store.Find].
@@ -334,6 +351,7 @@ func (s *MemoryStore) Cancel(_ context.Context, id RunID, reason string, now tim
 	}
 	k.run.Cancel(reason, now)
 	k.leasedUntil = time.Time{}
+	k.lease = ""
 	s.finish(id)
 
 	return true, nil

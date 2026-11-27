@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -816,6 +817,7 @@ func createWorkflowTables(t *testing.T, conn *db.DB, prefix string) {
 			table.Text("error").Nullable()
 			table.Timestamp("wake_at").Nullable()
 			table.Timestamp("leased_until").Nullable()
+			table.String("lease_token").Length(36).Nullable()
 			table.Timestamp("created_at")
 			table.Timestamp("finished_at").Nullable()
 			table.String("unique_key").Nullable().Unique()
@@ -1329,4 +1331,140 @@ func TestRunInfoWaitingForIsEmptyOnceARunEnds(t *testing.T) {
 	if waiting := info.WaitingFor(); len(waiting) != 0 {
 		t.Errorf("cancelled run reports WaitingFor = %v, want empty", waiting)
 	}
+}
+
+type takeoverGate struct {
+	attempts       atomic.Int32
+	firstEntered   chan struct{}
+	firstContinue  chan struct{}
+	secondEntered  chan struct{}
+	secondContinue chan struct{}
+}
+
+var takeoverGates sync.Map
+
+type fencedFlow struct {
+	Key string `json:"key"`
+}
+
+func (fencedFlow) WorkflowName() string { return "fenced.run" }
+
+func (f fencedFlow) Handle(run *workflow.Run) (string, error) {
+	v, ok := takeoverGates.Load(f.Key)
+	if !ok {
+		return "", fmt.Errorf("missing takeover gate for %s", f.Key)
+	}
+	gate := v.(*takeoverGate)
+	label, err := run.Step("work", func(_ context.Context) (string, error) {
+		if gate.attempts.Add(1) == 1 {
+			close(gate.firstEntered)
+			<-gate.firstContinue
+			return "stale", nil
+		}
+		close(gate.secondEntered)
+		<-gate.secondContinue
+		return "current", nil
+	})
+	if err != nil {
+		return "", err
+	}
+	run.SetAttribute("writer", label)
+
+	return label, nil
+}
+
+func TestAStaleAdvanceWhoseLeaseWasTakenOverCannotOverwriteTheRun(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
+		useQueueTables(t, cfg, conn)
+		createWorkflowTables(t, conn, "apptest_")
+		client := laraveltest.New(t, laravel.Options{
+			Config:        cfg,
+			Drivers:       databaseDrivers,
+			Workflows:     []any{fencedFlow{}},
+			WorkflowStore: workflow.NewDatabaseStore(conn).WithPrefix("apptest_"),
+		})
+		ctx := client.Context()
+		events := eventtest.New(client)
+
+		key := noteKey(t)
+		gate := &takeoverGate{
+			firstEntered:   make(chan struct{}),
+			firstContinue:  make(chan struct{}),
+			secondEntered:  make(chan struct{}),
+			secondContinue: make(chan struct{}),
+		}
+		takeoverGates.Store(key, gate)
+		t.Cleanup(func() { takeoverGates.Delete(key) })
+
+		id, err := workflow.Start(ctx, fencedFlow{Key: key})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		firstDone := make(chan struct{})
+		go func() {
+			defer close(firstDone)
+			client.Command("queue:work --stop-when-empty --max-jobs 1").AssertSuccessful()
+		}()
+		<-gate.firstEntered
+
+		// Simulate the first worker stalling past its lease, so recovery queues another advance.
+		expired := time.Unix(1_000_000_000, 0).UTC()
+		if _, err := db.Table("apptest_workflow_runs").On(conn.Writer()).
+			Where("id", "=", string(id)).
+			Update(ctx, db.Values{"leased_until": expired}); err != nil {
+			t.Fatal(err)
+		}
+		client.Command("workflow:recover").AssertSuccessful()
+
+		secondDone := make(chan struct{})
+		go func() {
+			defer close(secondDone)
+			client.Command("queue:work --stop-when-empty --max-jobs 1").AssertSuccessful()
+		}()
+		<-gate.secondEntered
+
+		// Release the stale worker while the second worker still holds the run as Running.
+		close(gate.firstContinue)
+		<-firstDone
+
+		during, found, err := workflow.Find(ctx, id)
+		if err != nil || !found {
+			t.Fatalf("Find during overlap returned %v, %v", found, err)
+		}
+		if during.Status != workflow.Running {
+			t.Fatalf("stale worker changed run status to %s, want running", during.Status)
+		}
+		if len(during.Steps) != 0 {
+			t.Fatalf("stale worker recorded steps %+v, want none", during.Steps)
+		}
+		if len(during.Attributes) != 0 {
+			t.Fatalf("stale worker wrote attributes %+v, want none", during.Attributes)
+		}
+
+		close(gate.secondContinue)
+		<-secondDone
+
+		finished, found, err := workflow.Find(ctx, id)
+		if err != nil || !found {
+			t.Fatalf("Find after completion returned %v, %v", found, err)
+		}
+		if finished.Status != workflow.Completed || string(finished.Output) != `"current"` {
+			t.Fatalf("finished run is %s with output %s, want completed with \"current\"", finished.Status, finished.Output)
+		}
+		if finished.Attributes["writer"] != "current" {
+			t.Fatalf("finished attributes = %+v, want writer=current", finished.Attributes)
+		}
+		outputs, err := db.Table("apptest_workflow_steps").On(conn.Writer()).
+			Where("run_id", "=", string(id)).
+			Where("name", "=", "work").
+			Pluck[string](ctx, "output")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(outputs) != 1 || outputs[0] != `"current"` {
+			t.Fatalf("recorded step outputs = %v, want [\"current\"]", outputs)
+		}
+		events.AssertDispatchedTimes[workflow.RunCompleted](1)
+	})
 }

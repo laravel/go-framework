@@ -26,6 +26,10 @@ const (
 // Each statement commits independently so concurrent [DatabaseStore.Wait] and
 // [DatabaseStore.Resume] calls observe each other's writes.
 //
+// workflow_runs.lease_token holds the active [Lease] token while a worker
+// holds a run, so stalled advances whose lease expired cannot write to the
+// run, its steps, its waits, or its attributes.
+//
 // A row of workflow_waits means the run owns the token, and the primary key
 // on the token keeps two runs from owning it. Its number is the value the run
 // waits for now, or NULL when it doesn't wait. workflow_resumes numbers the
@@ -66,8 +70,23 @@ func (s *DatabaseStore) run(id RunID) *db.Query {
 	return s.table(runsTable).Where("id", "=", string(id))
 }
 
-func (s *DatabaseStore) running(id RunID) *db.Query {
-	return s.run(id).Where("status", "=", string(Running))
+func (s *DatabaseStore) holding(id RunID, lease Lease) *db.Query {
+	return s.run(id).Where("status", "=", string(Running)).Where("lease_token", "=", string(lease))
+}
+
+func (s *DatabaseStore) checkLease(ctx context.Context, id RunID, lease Lease) error {
+	if lease == "" {
+		return ErrLeaseLost
+	}
+	held, err := s.holding(id, lease).Exists(ctx)
+	if err != nil {
+		return err
+	}
+	if !held {
+		return ErrLeaseLost
+	}
+
+	return nil
 }
 
 // kept is the values that run keeps for token.
@@ -270,8 +289,12 @@ func (s *DatabaseStore) take(ctx context.Context, token string, run RunID, numbe
 }
 
 // finish saves a finished run's fields, as record holds them, while its
-// status is one of from, and gives up its unique key.
-func (s *DatabaseStore) finish(ctx context.Context, record RunRecord, from ...Status) (bool, error) {
+// status is one of from and, when lease is non-nil, while *lease is still the
+// active lease. It gives up the run's unique key and lease.
+func (s *DatabaseStore) finish(ctx context.Context, record RunRecord, lease *Lease, from ...Status) (bool, error) {
+	if lease != nil && *lease == "" {
+		return false, nil
+	}
 	statuses := make([]string, len(from))
 	for i, status := range from {
 		statuses[i] = string(status)
@@ -283,13 +306,18 @@ func (s *DatabaseStore) finish(ctx context.Context, record RunRecord, from ...St
 		"wake_at":      nil,
 		"finished_at":  timeOrNull(record.FinishedAt),
 		"leased_until": nil,
+		"lease_token":  nil,
 		"unique_key":   nil,
 	}
 	if record.Purge {
 		values["input"] = record.Input
 		values["context"] = record.Context
 	}
-	finished, err := s.run(record.ID).WhereIn("status", statuses).Update(ctx, values)
+	q := s.run(record.ID).WhereIn("status", statuses)
+	if lease != nil {
+		q = q.Where("lease_token", "=", string(*lease))
+	}
+	finished, err := q.Update(ctx, values)
 	if err != nil || finished == 0 {
 		return false, err
 	}
@@ -384,12 +412,17 @@ func (s *DatabaseStore) created(ctx context.Context, run NewRun) error {
 // Claim implements [Store.Claim].
 func (s *DatabaseStore) Claim(ctx context.Context, id RunID, lease time.Duration) (Claim, error) {
 	now := time.Now()
+	token := NewLease()
 	claimed, err := s.run(id).
 		WhereIn("status", unfinished).
 		WhereGroup(func(q *db.Query) *db.Query {
 			return q.WhereNull("leased_until").OrWhere("leased_until", "<=", now)
 		}).
-		Update(ctx, db.Values{"status": string(Running), "leased_until": now.Add(lease)})
+		Update(ctx, db.Values{
+			"status":       string(Running),
+			"leased_until": now.Add(lease),
+			"lease_token":  string(token),
+		})
 	if err != nil {
 		return Claim{}, err
 	}
@@ -413,16 +446,15 @@ func (s *DatabaseStore) Claim(ctx context.Context, id RunID, lease time.Duration
 		return Claim{}, err
 	}
 
-	return Claim{State: Claimed, Run: run, Entries: entries}, nil
+	return Claim{State: Claimed, Run: run, Entries: entries, Lease: token}, nil
 }
 
 // Record implements [Store.Record].
-func (s *DatabaseStore) Record(ctx context.Context, id RunID, entry Entry) (bool, error) {
-	running, err := s.running(id).Exists(ctx)
-	if err != nil || !running {
-		return false, err
+func (s *DatabaseStore) Record(ctx context.Context, id RunID, lease Lease, entry Entry) error {
+	if err := s.checkLease(ctx, id, lease); err != nil {
+		return err
 	}
-	_, err = s.table(stepsTable).Upsert(ctx, []db.Values{{
+	_, err := s.table(stepsTable).Upsert(ctx, []db.Values{{
 		"run_id":      string(id),
 		"kind":        string(entry.Kind),
 		"name":        entry.Name,
@@ -435,11 +467,14 @@ func (s *DatabaseStore) Record(ctx context.Context, id RunID, entry Entry) (bool
 		"finished_at": timeOrNull(entry.FinishedAt),
 	}}, []string{"run_id", "kind", "name"}, []string{"status", "tries", "output", "error", "wake_at", "finished_at"})
 
-	return err == nil, err
+	return err
 }
 
 // Wait implements [Store.Wait].
-func (s *DatabaseStore) Wait(ctx context.Context, id RunID, token string, number int) (string, bool, error) {
+func (s *DatabaseStore) Wait(ctx context.Context, id RunID, lease Lease, token string, number int) (string, bool, error) {
+	if err := s.checkLease(ctx, id, lease); err != nil {
+		return "", false, err
+	}
 	if err := s.take(ctx, token, id, number); err != nil {
 		return "", false, err
 	}
@@ -451,12 +486,18 @@ func (s *DatabaseStore) Wait(ctx context.Context, id RunID, token string, number
 	if len(values) == 0 {
 		return "", false, nil
 	}
+	if err := s.StopWaiting(ctx, id, lease, token); err != nil {
+		return "", false, err
+	}
 
-	return values[0], true, s.StopWaiting(ctx, id, token)
+	return values[0], true, nil
 }
 
 // StopWaiting implements [Store.StopWaiting].
-func (s *DatabaseStore) StopWaiting(ctx context.Context, id RunID, token string) error {
+func (s *DatabaseStore) StopWaiting(ctx context.Context, id RunID, lease Lease, token string) error {
+	if err := s.checkLease(ctx, id, lease); err != nil {
+		return err
+	}
 	_, err := s.waitRow(token, id).Update(ctx, db.Values{"number": nil, "resumed_at": nil})
 
 	return err
@@ -517,7 +558,10 @@ func (s *DatabaseStore) Waiting(ctx context.Context, token string) (RunID, bool,
 }
 
 // SetAttributes implements [Store.SetAttributes].
-func (s *DatabaseStore) SetAttributes(ctx context.Context, id RunID, attributes map[string]string) error {
+func (s *DatabaseStore) SetAttributes(ctx context.Context, id RunID, lease Lease, attributes map[string]string) error {
+	if err := s.checkLease(ctx, id, lease); err != nil {
+		return err
+	}
 	if _, err := s.table(attributesTable).Where("run_id", "=", string(id)).Delete(ctx); err != nil {
 		return err
 	}
@@ -526,26 +570,61 @@ func (s *DatabaseStore) SetAttributes(ctx context.Context, id RunID, attributes 
 }
 
 // Renew implements [Store.Renew].
-func (s *DatabaseStore) Renew(ctx context.Context, id RunID, lease time.Duration) (bool, error) {
-	renewed, err := s.running(id).Update(ctx, db.Values{"leased_until": time.Now().Add(lease)})
+func (s *DatabaseStore) Renew(ctx context.Context, id RunID, lease Lease, duration time.Duration) error {
+	if lease == "" {
+		return ErrLeaseLost
+	}
+	renewed, err := s.holding(id, lease).Update(ctx, db.Values{"leased_until": time.Now().Add(duration)})
+	if err != nil {
+		return err
+	}
+	if renewed == 0 {
+		return ErrLeaseLost
+	}
 
-	return renewed > 0, err
+	return nil
 }
 
 // Release implements [Store.Release].
-func (s *DatabaseStore) Release(ctx context.Context, id RunID, outcome Outcome, now time.Time) (bool, error) {
+func (s *DatabaseStore) Release(ctx context.Context, id RunID, lease Lease, outcome Outcome, now time.Time) error {
+	if lease == "" {
+		return ErrLeaseLost
+	}
 	if outcome.Status != Completed && outcome.Status != Failed {
-		released, err := s.running(id).Update(ctx, db.Values{"status": string(Waiting), "wake_at": timeOrNull(outcome.WakeAt), "leased_until": nil})
-		return released > 0, err
+		released, err := s.holding(id, lease).Update(ctx, db.Values{
+			"status":       string(Waiting),
+			"wake_at":      timeOrNull(outcome.WakeAt),
+			"leased_until": nil,
+			"lease_token":  nil,
+		})
+		if err != nil {
+			return err
+		}
+		if released == 0 {
+			return ErrLeaseLost
+		}
+
+		return nil
 	}
 
 	record, found, err := s.Find(ctx, id)
-	if err != nil || !found || record.Status != Running {
-		return false, err
+	if err != nil {
+		return err
+	}
+	if !found || record.Status != Running {
+		return ErrLeaseLost
 	}
 	record.End(outcome, now)
 
-	return s.finish(ctx, record, Running)
+	finished, err := s.finish(ctx, record, &lease, Running)
+	if err != nil {
+		return err
+	}
+	if !finished {
+		return ErrLeaseLost
+	}
+
+	return nil
 }
 
 // Find implements [Store.Find].
@@ -614,7 +693,7 @@ func (s *DatabaseStore) Cancel(ctx context.Context, id RunID, reason string, now
 	}
 	record.Cancel(reason, now)
 
-	return s.finish(ctx, record, Pending, Waiting, Running)
+	return s.finish(ctx, record, nil, Pending, Waiting, Running)
 }
 
 // Retry implements [Store.Retry].
