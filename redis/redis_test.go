@@ -12,6 +12,9 @@ import (
 	"time"
 
 	goredis "github.com/redis/go-redis/v9"
+	"go.opentelemetry.io/otel/codes"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
 	laravel "go.laravel.com"
 	"go.laravel.com/cache"
@@ -22,6 +25,7 @@ import (
 	"go.laravel.com/redis"
 	"go.laravel.com/routing"
 	"go.laravel.com/session"
+	"go.laravel.com/tracing"
 	"go.laravel.com/web"
 )
 
@@ -478,5 +482,30 @@ func TestAddingTheSameSettingsAgainKeepsTheClient(t *testing.T) {
 		if changed, _ := connections.Client(name); changed == first {
 			t.Errorf("%s: adding new settings kept the old client", name)
 		}
+	}
+}
+
+func TestCommandsOnANewConnectionAreTheirOnlySpans(t *testing.T) {
+	cfg := testConfig(t)
+	exporter := tracetest.NewInMemoryExporter()
+	client := laraveltest.New(t, laravel.Options{Config: cfg, TracerProvider: sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))})
+
+	ctx, span := tracing.Start(client.Context(), "request")
+	// The first command dials, and go-redis sends HELLO and its other
+	// handshake commands on the new connection through the client's hooks.
+	if err := redis.Default(ctx).Set(ctx, "redistest_handshake", "1", time.Minute).Err(); err != nil {
+		t.Fatal(err)
+	}
+	span.End()
+
+	var names []string
+	for _, s := range exporter.GetSpans() {
+		names = append(names, s.Name)
+		if s.Status.Code == codes.Error {
+			t.Errorf("the %s span failed with %q, want no failed spans", s.Name, s.Status.Description)
+		}
+	}
+	if !slices.Equal(names, []string{"SET", "request"}) {
+		t.Errorf("the spans are %q, want SET inside request", names)
 	}
 }
