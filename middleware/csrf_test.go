@@ -157,6 +157,11 @@ func TestProtectNeedsASession(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	client := webtest.New(t, &web.Kernel{Handler: handler, Logger: slog.New(slog.DiscardHandler)})
-	client.Get("/").AssertStatus(http.StatusInternalServerError)
+	cfg := config.Default()
+	cfg.App.Debug = false
+	client := webtest.New(t, &web.Kernel{Config: cfg, Handler: handler, Logger: slog.New(slog.DiscardHandler)})
+	client.GetJSON("/").
+		AssertStatus(http.StatusInternalServerError).
+		AssertJSONPath("message", "Server Error").
+		AssertReportedWhere(func(err error) bool { return strings.Contains(err.Error(), "StartSession") })
 }

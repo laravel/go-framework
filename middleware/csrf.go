@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"crypto/subtle"
+	"errors"
 	"net/http"
 
 	"go.laravel.com/config"
@@ -53,7 +54,7 @@ type ValidateCSRFToken struct {
 // is set. It returns a 500 error if no session is attached to r.
 func (m ValidateCSRFToken) Handle(r *web.Request, next web.Next) *web.Response {
 	if !r.HasSession() {
-		return web.Abortf(http.StatusInternalServerError, "middleware: ValidateCSRFToken needs a session: it must run inside the StartSession middleware")
+		return web.Fail(errors.New("middleware: ValidateCSRFToken needs a session: it must run inside the StartSession middleware"))
 	}
 
 	if err := m.check(r); err != nil {
