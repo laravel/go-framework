@@ -124,8 +124,8 @@ func meilisearchIndexes() func(req *httpclienttest.Request) (httpclienttest.Answ
 				"rankingRules": []any{"words", "typo", "proximity", "attributeRank", "sort", "wordPosition", "exactness"}, "embedders": map[string]any{},
 			}
 			return httpclienttest.JSON(map[string]any{"taskUid": 1}).WithStatus(202), true
-		case route == "GET /tasks/1":
-			return httpclienttest.JSON(map[string]any{"uid": 1, "status": "succeeded"}), true
+		case strings.HasPrefix(route, "GET /tasks/"):
+			return httpclienttest.JSON(map[string]any{"status": "succeeded"}), true
 		case !isIndex || rest != "" && rest != "settings":
 			return nil, false
 		case settings[name] == nil:
@@ -243,6 +243,11 @@ func TestMeilisearchWritesTaggedFieldsAndTranslatesSearches(t *testing.T) {
 	settings := sent(http, "PATCH /indexes/searchtest_posts/settings")
 	if len(settings) != 1 {
 		t.Fatalf("sent %d settings for searchtest_posts, want 1", len(settings))
+	}
+	// ...and the command waits for the settings task, so a search right
+	// after a deploy uses the new settings...
+	if patch := slices.Index(all, settings[0]); patch+1 >= len(all) || routeOf(all[patch+1]) != "GET /tasks/2" {
+		t.Errorf("search:index didn't await the settings task after sending the settings at request %d", patch)
 	}
 	assertJSON(t, "the settings", settings[0].Body, `{"searchableAttributes":["title","id","slug","body"],"filterableAttributes":["id","user_id","slug","published","created_at"],"sortableAttributes":["id","created_at"],"rankingRules":["sort","words","typo","proximity","attributeRank","wordPosition","exactness"]}`)
 

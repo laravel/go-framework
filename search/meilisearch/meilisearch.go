@@ -302,7 +302,8 @@ func (e *Engine) Flush(ctx context.Context, index *search.Index) error {
 // its filterable and sortable attributes, each with the key. It moves sort
 // to the front of the index's ranking rules, so an order replaces relevance
 // rather than breaking its ties. It reads the index's settings first, and
-// sends only those that differ, so a second run queues no task.
+// sends only those that differ, so a second run queues no task. It waits for
+// the tasks it queues to finish, so a search after it uses the new settings.
 func (e *Engine) SyncIndex(ctx context.Context, index *search.Index) (bool, error) {
 	method, route := "GET", path(index.Name, "")
 	res, err := e.client().Get(ctx, route)
@@ -317,7 +318,7 @@ func (e *Engine) SyncIndex(ctx context.Context, index *search.Index) (bool, erro
 	if created {
 		// The index exists once Meilisearch runs the task that creates it,
 		// and its settings come from it...
-		if err := e.await(ctx, index, res.Body); err != nil {
+		if err := e.await(ctx, index, res.Body, "create"); err != nil {
 			return false, err
 		}
 	}
@@ -367,8 +368,11 @@ func (e *Engine) SyncIndex(ctx context.Context, index *search.Index) (bool, erro
 		return created, nil
 	}
 	res, err = e.client().JSON(changes).Patch(ctx, route)
+	if err := answered(res, err, "PATCH", route); err != nil {
+		return false, err
+	}
 
-	return created, answered(res, err, "PATCH", route)
+	return created, e.await(ctx, index, res.Body, "update the settings of")
 }
 
 // sameSet reports whether a and b hold the same names, in any order.
@@ -376,15 +380,15 @@ func sameSet(a, b []string) bool {
 	return slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b)))
 }
 
-// await waits for the task that created the index, whose taskUid answer
-// holds, to finish. Another process creating the index first counts as
-// created.
-func (e *Engine) await(ctx context.Context, index *search.Index, answer []byte) error {
+// await waits for the task whose taskUid answer holds, which does what to
+// the index, such as "create", to finish. Another process creating the
+// index first counts as created.
+func (e *Engine) await(ctx context.Context, index *search.Index, answer []byte, what string) error {
 	var enqueued struct {
 		TaskUID int `json:"taskUid"`
 	}
 	if err := json.Unmarshal(answer, &enqueued); err != nil {
-		return fmt.Errorf("search: Meilisearch's answer to the creation of index %s isn't a task: %w", index.Name, err)
+		return fmt.Errorf("search: Meilisearch's answer to the request to %s index %s isn't a task: %w", what, index.Name, err)
 	}
 	route := "/tasks/" + strconv.Itoa(enqueued.TaskUID)
 	for {
@@ -413,7 +417,7 @@ func (e *Engine) await(ctx context.Context, index *search.Index, answer []byte) 
 			if task.Error != nil {
 				message = task.Error.Message
 			}
-			return fmt.Errorf("search: Meilisearch didn't create index %s: %s", index.Name, message)
+			return fmt.Errorf("search: Meilisearch didn't %s index %s: %s", what, index.Name, message)
 		}
 		select {
 		case <-ctx.Done():

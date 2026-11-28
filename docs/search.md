@@ -112,7 +112,7 @@ laravel search:index
 
 The command prints a line for each index, such as ``Index `posts` created.`` the first time and ``Index `posts` is up to date.`` once the index has the settings your tags ask for.
 
-To sync only some models' indexes, pass their names, as in `laravel search:index Post`. Typesense and Turbopuffer also create a missing index on the first write, so an application works before anyone runs the command. Meilisearch creates one too, but rejects filters and sorts until `search:index` sets them.
+To sync only some models' indexes, pass their names, as in `laravel search:index Post`. Typesense and Turbopuffer also create a missing index on the first write, so an application works before anyone runs the command. Meilisearch creates one too, but rejects filters and sorts until `search:index` sets them. On Meilisearch, `search:index` waits for the index to apply its new settings, so searches that run after the command use them.
 
 <a name="making-a-model-searchable"></a>
 ## Making a model searchable
