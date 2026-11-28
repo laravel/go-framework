@@ -324,6 +324,7 @@ func TestSearchesFilterSortAndLimit(t *testing.T) {
 		ctx := newClient(t, cfg).Context()
 		taylor, abigail, posts := seed(t, ctx)
 		carbonara := search.Query[post]("carbonara")
+		onlyAbigails := func(b *search.Builder[post]) *search.Builder[post] { return b.WhereEq("user_id", abigail.ID) }
 
 		for name, test := range map[string]struct {
 			query *search.Builder[post]
@@ -335,6 +336,8 @@ func TestSearchesFilterSortAndLimit(t *testing.T) {
 			"WhereNotIn": {carbonara.WhereNotIn("id", []int64{posts[1].ID}), []string{"Draft about carbonara", "Weeknight dinners"}},
 			"WhereGe":    {carbonara.WhereGe("created_at", posts[2].CreatedAt), []string{"Draft about carbonara", "Weeknight dinners"}},
 			"WhereLt":    {carbonara.WhereLt("created_at", posts[2].CreatedAt), []string{"Carbonara at home"}},
+			"When false": {carbonara.When(false, onlyAbigails), []string{"Carbonara at home", "Draft about carbonara", "Weeknight dinners"}},
+			"When true":  {carbonara.When(true, onlyAbigails), []string{"Draft about carbonara", "Weeknight dinners"}},
 		} {
 			if got := titles[post](t)(test.query.Get(ctx)); !slices.Equal(got, test.want) {
 				t.Errorf("%s found %q, want %q", name, got, test.want)

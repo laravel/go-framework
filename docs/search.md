@@ -380,6 +380,19 @@ documents, err := search.Query[models.Document](terms).
 	Paginate(r, r.Page(15))
 ```
 
+Some filters apply only when the reader asks for them, such as a category picked from a menu beside the search box. Pass the condition and a function that adds the filter to `When`, which calls the function only when the condition is true, so the search keeps one chain instead of reassigning a variable:
+
+```go
+category := r.Query("category")
+
+posts, err := search.Query[models.Post](r.Query("q")).
+	WhereEq("published", true).
+	When(category != "", func(q *search.Builder[models.Post]) *search.Builder[models.Post] {
+		return q.WhereEq("category", category)
+	}).
+	Paginate(r, r.Page(15))
+```
+
 Pass each filter a value that matches the field's type, such as any integer for `team_id` or a `bool` for `published`. A `time.Time` field also accepts an RFC 3339 string such as `2026-11-01T00:00:00Z`, and a field whose type marshals to text, such as a `uuid.UUID`, also accepts its text, so you may filter by a date or a UUID read from the query string without parsing it first. A value of any other type returns an error naming the type to pass, because comparing a number with text would match nothing on some engines and every row on others.
 
 To find rows whose field is null, such as posts that were never edited, pass `nil` to `WhereEq`, and pass `nil` to `WhereNe` to find rows whose field is set. Comparisons treat null as SQL does on every engine, so `WhereNe("category", "dinner")` leaves out posts without a category:

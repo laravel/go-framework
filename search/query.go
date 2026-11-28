@@ -112,6 +112,22 @@ func (b *Builder[T]) WhereNotIn(column string, values any) *Builder[T] {
 	return b.Where(NotIn(column, values))
 }
 
+// When applies fn to the builder if condition is true, and returns b unchanged
+// otherwise. Use it for conditional filters based on user input:
+//
+//	posts, err := search.Query[models.Post](q).
+//		When(category != "", func(b *search.Builder[models.Post]) *search.Builder[models.Post] {
+//			return b.WhereEq("category", category)
+//		}).
+//		Get(r)
+func (b *Builder[T]) When(condition bool, fn func(*Builder[T]) *Builder[T]) *Builder[T] {
+	if !condition {
+		return b
+	}
+
+	return fn(b)
+}
+
 func (b *Builder[T]) order(column string, desc bool) *Builder[T] {
 	c := *b
 	c.orders = append(slices.Clip(b.orders), Order{Column: column, Desc: desc})
