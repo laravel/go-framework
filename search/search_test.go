@@ -24,8 +24,10 @@ import (
 	"go.laravel.com/model"
 	"go.laravel.com/pagination"
 	"go.laravel.com/queuetest"
+	"go.laravel.com/routing"
 	"go.laravel.com/search"
 	"go.laravel.com/searchtest"
+	"go.laravel.com/web"
 )
 
 type author struct {
@@ -377,6 +379,73 @@ func TestTheDatabaseEngineRanksFullTextMatches(t *testing.T) {
 			t.Errorf("the keys are %v (%v), want %v", keys, err, want)
 		}
 	})
+}
+
+// postFields holds a post's columns, which shared embeds with its ID.
+type postFields struct {
+	ID    int64  `json:"id"`
+	Title string `json:"title" search:"text"`
+	Slug  string `json:"slug" search:"filter"`
+}
+
+type shared struct {
+	postFields
+	UserID    int64     `json:"user_id"`
+	Body      string    `json:"body"`
+	Published bool      `json:"published"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+func (shared) TableName() string   { return "searchtest_posts" }
+func (shared) SearchIndex() string { return "shared_posts" }
+
+func TestAModelsKeyMayComeFromAnEmbeddedStruct(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
+		client := laraveltest.New(t, laravel.Options{Config: cfg, Drivers: drivers, Searchable: []any{shared{}}})
+		ctx := client.Context()
+		first := shared{postFields: postFields{Title: "Carbonara at home", Slug: "carbonara"}}
+		second := shared{postFields: postFields{Title: "Carbonara for two", Slug: "for-two"}}
+		for _, p := range []*shared{&first, &second} {
+			if err := model.Create(ctx, p); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		keys, err := search.Query[shared]("carbonara").Keys(ctx)
+		if want := []any{second.ID, first.ID}; err != nil || !slices.Equal(keys, want) {
+			t.Errorf("the database engine found %v, %v, want %v, newest first", keys, err, want)
+		}
+		index := searchtest.New(client)
+		if err := search.Sync(ctx, []shared{first, second}); err != nil {
+			t.Fatal(err)
+		}
+		index.AssertIndexed(first)
+		found, err := search.Query[shared]("carbonara").WhereEq("slug", "for-two").Get(ctx)
+		if err != nil || len(found) != 1 || found[0].ID != second.ID {
+			t.Errorf("the fake found %+v, %v, want the second post", found, err)
+		}
+	})
+}
+
+func TestAnEmptySearchAnswers422(t *testing.T) {
+	client := laraveltest.New(t, laravel.Options{
+		Config:     laraveltest.Config(),
+		Drivers:    drivers,
+		Searchable: []any{post{}},
+		Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
+			route.Get("/search", func(r *web.Request) *web.Response {
+				posts, err := search.Query[post](r.Query("q")).Get(r)
+				if err != nil {
+					return web.Fail(err)
+				}
+				return web.JSON(posts)
+			})
+		}},
+	})
+
+	client.WithHeader("Accept", "application/json").Get("/search?q=+").AssertStatus(422).AssertJSON(map[string]any{"message": "Enter something to search for."})
+	client.AssertNothingReported()
 }
 
 func TestSearchesNeedTermsAndTaggedFiltersAndSorts(t *testing.T) {
