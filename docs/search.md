@@ -420,6 +420,8 @@ The right least similarity depends on your embedding model, because each model s
 posts, err := search.Query[models.Post](q).Semantic().MinSimilarity(0.45).Paginate(r, r.Page(15))
 ```
 
+On Meilisearch and Turbopuffer, a semantic search ranks its first 1,000 matches, so it has at most 1,000 matches, as a hybrid search does, and a page past the last match is empty.
+
 Filters, `With`, `Limit`, and every terminal work as they do for a text search. Similarity is the order, so a semantic search with `OrderBy`, `Latest`, or `Oldest` returns an error that names the conflict. A semantic search still needs terms, so handle an empty search box before calling `search.Query`, as [searching](#searching) describes.
 
 <a name="hybrid-search"></a>
@@ -507,7 +509,7 @@ err = search.Sync(r, model.Query[models.Post]().WhereEq("user_id", user.ID))
 
 `search.Sync` reads the rows again 500 at a time, so it also removes the rows a query deleted.
 
-A sync can fail after the write has saved the row, such as when your search service is down. Inside `db.Transaction`, the transaction still returns nil, because the row is committed, and Laravel reports the sync's error to your application's error reporter. Outside a transaction, `model.Create` and the other writes return the sync's error, though the row is already saved. A [queued sync](#queued-syncing) that fails is retried as any failed job is. To send an index the rows it missed, run [`search:import`](#importing-and-flushing).
+A sync can fail after the write has saved the row, such as when your search service is down. The write still succeeds, because the row is saved, and retrying it could save the row twice. So `model.Create` and the other writes return nil, inside or outside `db.Transaction`, and Laravel reports the sync's error to your application's error reporter. A [queued sync](#queued-syncing) that fails is retried as any failed job is. To send an index the rows it missed, run [`search:import`](#importing-and-flushing). `search.Sync` is different: you call it yourself, so it returns the sync's error.
 
 <a name="queued-syncing"></a>
 ### Queued syncing

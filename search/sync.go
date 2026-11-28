@@ -5,6 +5,7 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"slices"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"go.laravel.com/db"
 	"go.laravel.com/event"
 	"go.laravel.com/internal/hooks"
+	"go.laravel.com/internal/scope"
 	"go.laravel.com/model"
 	"go.laravel.com/queue"
 )
@@ -60,8 +62,9 @@ func (s *Searcher) eventOf(t reflect.Type) (*index, write, bool) {
 
 // Listener returns the listener that syncs each searchable model's index
 // after model.Create, model.Update, model.Save, and model.Delete commit.
-// laravel.New registers it. A failed sync doesn't stop the event's other
-// listeners.
+// laravel.New registers it. A failed sync doesn't fail the write, whose row
+// is already saved: the listener reports the error to the application that
+// the context carries, or logs it, and the event's other listeners run.
 func (s *Searcher) Listener() event.Listener {
 	listener := event.Listen(s.written).ContinueOnError()
 
@@ -85,7 +88,22 @@ func (s *Searcher) written(ctx context.Context, e any) error {
 		return nil
 	}
 
-	return s.syncOne(ctx, ix, m.FieldByIndex(ix.Key.path).Interface())
+	key := m.FieldByIndex(ix.Key.path).Interface()
+	if err := s.syncOne(ctx, ix, key); err != nil {
+		report(ctx, fmt.Errorf("search: the write of %s %v is saved, but syncing it failed, so the index may not have it; run search:import to send the index the rows it missed: %w", ix.Model, key, err))
+	}
+
+	return nil
+}
+
+// report reports err to the application that ctx carries, or logs it.
+func report(ctx context.Context, err error) {
+	if app, ok := scope.Find[interface{ Report(context.Context, error) }](ctx); ok {
+		app.Report(ctx, err)
+
+		return
+	}
+	slog.ErrorContext(ctx, err.Error())
 }
 
 // changed reports whether the model.Updated event e changes what the index

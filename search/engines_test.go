@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"maps"
 	"net/url"
 	"os"
@@ -514,6 +515,56 @@ func TestSearchEngineIsChosenByName(t *testing.T) {
 		t.Errorf("the search returned %v and %v, want no posts from an engine that keeps none", got, err)
 	}
 }
+
+func TestAFailedSyncIsReportedAndTheWriteSucceeds(t *testing.T) {
+	file := "sqlite://" + filepath.Join(t.TempDir(), "database.sqlite")
+	conn, err := db.Open(db.Config{URL: file}, drivers...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	createTables(t, conn)
+	cfg := laraveltest.Config()
+	cfg.Database.URL, cfg.Search.Engine = file, "down"
+	client := laraveltest.New(t, laravel.Options{Config: cfg, Drivers: drivers, Searchable: []any{post{}}, SearchEngines: map[string]search.Engine{"down": down{}}})
+	ctx := client.Context()
+
+	// The row is saved whether or not the index takes it, so a write that
+	// returned the sync's error would invite a retry that saves it twice...
+	outside := post{Title: "Outside a transaction", Slug: "outside", UserID: 1}
+	if err := model.Create(ctx, &outside); err != nil {
+		t.Errorf("model.Create outside a transaction returned %v, want nil once the row is saved", err)
+	}
+	client.AssertReported(errSearchDown)
+	if err := db.Transaction(ctx, func(ctx context.Context) error {
+		return model.Create(ctx, &post{Title: "Inside a transaction", Slug: "inside", UserID: 1})
+	}); err != nil {
+		t.Errorf("the transaction returned %v, want nil once the row is committed", err)
+	}
+	if err := model.Update(ctx, &outside, db.Values{"title": "Renamed"}); err != nil {
+		t.Errorf("model.Update returned %v, want nil once the row is saved", err)
+	}
+	if err := model.Delete(ctx, &outside); err != nil {
+		t.Errorf("model.Delete returned %v, want nil once the row is deleted", err)
+	}
+	if n, err := model.Query[post]().Count(ctx); err != nil || n != 1 {
+		t.Errorf("the table holds %d posts, %v, want the one inside the transaction", n, err)
+	}
+
+	// An explicit sync still returns the engine's error...
+	if err := search.Sync(ctx, model.Query[post]()); !errors.Is(err, errSearchDown) {
+		t.Errorf("search.Sync returned %v, want the engine's error", err)
+	}
+}
+
+var errSearchDown = errors.New("the search service is down")
+
+// down is a custom engine whose writes fail.
+type down struct{ search.Discard }
+
+func (down) Upsert(context.Context, *search.Index, []search.Document) error { return errSearchDown }
+
+func (down) Delete(context.Context, *search.Index, []any) error { return errSearchDown }
 
 // recorder is a custom engine that counts the documents it's given, and
 // otherwise discards them.
