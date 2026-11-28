@@ -83,7 +83,7 @@ type Article struct {
 	Taggings      []ArticleTag `json:"taggings,omitzero" model:"belongs_to_many"`
 	Stamped       []StampedTag `json:"stamped,omitzero" model:"belongs_to_many"`
 	PinnedTags    []Tag        `json:"pinned_tags,omitzero" model:"belongs_to_many,scope=Pinned"`
-	HasPinned     bool         `json:"has_pinned,omitzero" model:"exists=pinned_tags"`
+	HasPinned     *bool        `json:"has_pinned,omitzero" model:"exists=pinned_tags"`
 }
 
 func (Article) TableName() string { return "modeltest_articles" }
@@ -390,13 +390,13 @@ func TestUnloadedRelationshipsAreLeftOutOfJSON(t *testing.T) {
 			t.Errorf("an article without relationships encoded as %s", encoded)
 		}
 
-		loaded, err := model.Query[Article]().With("comments", "tags").WithCount("comments").Where("title", "=", "Second").First(conn.Context(t.Context()))
+		loaded, err := model.Query[Article]().With("comments", "tags").WithCount("comments").WithExists("pinned_tags").Where("title", "=", "Second").First(conn.Context(t.Context()))
 		if err != nil {
 			t.Fatal(err)
 		}
 		encoded, _ = json.Marshal(loaded)
-		if !strings.HasSuffix(string(encoded), `"votes":50,"comments":[],"comments_count":0,"tags":[]}`) {
-			t.Errorf("an article with loaded relationships encoded as %s, want empty lists and a count of 0", encoded)
+		if !strings.HasSuffix(string(encoded), `"votes":50,"comments":[],"comments_count":0,"tags":[],"has_pinned":false}`) {
+			t.Errorf("an article with loaded relationships encoded as %s, want empty lists, a count of 0, and has_pinned false", encoded)
 		}
 	})
 }
@@ -850,7 +850,7 @@ func TestRelationshipAggregatesFillTheirFields(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !articles[0].HasPinned || articles[2].HasPinned {
+		if articles[0].HasPinned == nil || !*articles[0].HasPinned || articles[2].HasPinned == nil || *articles[2].HasPinned {
 			t.Errorf("Hello and Guest have pinned tags %v and %v, want true and false", articles[0].HasPinned, articles[2].HasPinned)
 		}
 	})
@@ -1388,7 +1388,7 @@ func TestRelationshipMistakesPanicWithTheFix(t *testing.T) {
 		},
 		"no count field": {
 			func() { model.Query[Article]().WithCount("tags") },
-			"model: Article's tags has no count field: add TagsCount int `model:\"count\"`",
+			"model: Article's tags has no count field: add TagsCount *int `json:\"tags_count,omitzero\" model:\"count\"`",
 		},
 		"wrong builder": {
 			func() {
