@@ -925,7 +925,18 @@ If your service keeps each row's key as a document ID that it can't search, copy
 <a name="testing"></a>
 ## Testing
 
-We recommend running your tests on the `database` engine, which new applications use by default. It searches your test database, so a test can create posts and search for them without a search service:
+We recommend running your tests on the `database` engine. It searches your test database, so a test can create posts and search for them without a search service. New applications' `tests/tests.go` sets `SEARCH_ENGINE` to `database` for every test, so your tests never sync to the search service your `.env` file names for development:
+
+```go
+// tests/tests.go
+laraveltest.Env(map[string]string{
+	// ...
+	"SEARCH_ENGINE": "database",
+	// ...
+}),
+```
+
+In this example, a test creates two posts and searches for the published one:
 
 ```go
 // tests/feature/search_test.go
@@ -957,20 +968,9 @@ func TestSearchesFindOnlyPublishedPosts(t *testing.T) {
 }
 ```
 
-Your tests read your `.env` file, so if it sets `SEARCH_ENGINE` to your development search service, your tests would sync to that service and search its index. Add `SEARCH_ENGINE` to the environment that `tests/tests.go` sets, so every test runs on the `database` engine:
+If most of your tests don't care about search, you may set `SEARCH_ENGINE` to `discard` in `tests/tests.go` instead. The `discard` engine keeps nothing and finds nothing, and Laravel embeds nothing on it, so creating a model with an [embedding field](#embedding-your-models) doesn't call your embedder. A test that searches then sets the `database` engine again with `laraveltest.Env(map[string]string{"SEARCH_ENGINE": "database"})`.
 
-```go
-// tests/tests.go
-laraveltest.Env(map[string]string{
-	"APP_ENV":       "testing",
-	"SEARCH_ENGINE": "database",
-	// ...
-}),
-```
-
-If most of your tests don't care about search, you may set `SEARCH_ENGINE=discard` there instead. The `discard` engine keeps nothing and finds nothing, and Laravel embeds nothing on it, so creating a model with an [embedding field](#embedding-your-models) doesn't call your embedder. A test that searches then sets the `database` engine again with `laraveltest.Env(map[string]string{"SEARCH_ENGINE": "database"})`.
-
-Your production engine may match words differently than the `database` engine, as [how each engine matches](#how-each-engine-matches) describes. To check searches against the real engine, put those tests in a file with a build tag such as `integration`. In this example, the test syncs posts to Typesense, whose host and API key come from the environment your tests run in. `SEARCH_PREFIX` names the test's index `test_posts`, so `search:flush` empties that index and never your development index:
+Your production engine may match words differently than the `database` engine, as [how each engine matches](#how-each-engine-matches) describes. To check searches against the real engine, put those tests in a file with a build tag such as `integration`, and pass `laraveltest.Env` to `tests.New` to override the engine that `tests/tests.go` sets. In this example, the test syncs posts to Typesense, whose host and API key come from the environment your tests run in. `SEARCH_PREFIX` names the test's index `test_posts`, so `search:flush` empties that index and never your development index:
 
 ```go
 //go:build integration
