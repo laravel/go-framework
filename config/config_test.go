@@ -1,6 +1,7 @@
 package config_test
 
 import (
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -379,7 +380,7 @@ func TestFromEnv(t *testing.T) {
 		}},
 		Search: config.Search{
 			Engine: "meilisearch", Prefix: "orders_", Queue: true, DebounceFor: 5 * time.Second, MaxWait: time.Minute,
-			Meilisearch: config.Meilisearch{Host: "https://search.orders.test", Key: "meili-key", Embedder: "default"},
+			Meilisearch: config.Meilisearch{Host: "https://search.orders.test", Key: "meili-key", Embedder: config.NamedEmbedder{Name: "default"}},
 			Typesense:   config.Typesense{Host: "typesense.orders.test", Port: 443, Protocol: "https", APIKey: "typesense-key", EmbeddingModel: "ts/all-MiniLM-L12-v2"},
 			Turbopuffer: config.Turbopuffer{APIKey: "tpuf-key", Region: "aws-eu-central-1", EmbeddingModel: "nvidia/nemotron-3-embed-8b"},
 		},
@@ -551,6 +552,32 @@ func TestPathsResolveBeneathTheBasePath(t *testing.T) {
 	}
 	if got, want := app.PublicPath(), filepath.Join("/srv/orders", "public"); got != want {
 		t.Errorf("PublicPath() = %q, want %q", got, want)
+	}
+}
+
+func TestMeilisearchEmbeddersComeFromOneKindOfVariable(t *testing.T) {
+	for _, tt := range []struct {
+		vars map[string]string
+		want config.MeilisearchEmbedder
+		err  string
+	}{
+		{map[string]string{}, nil, ""},
+		{map[string]string{"MEILISEARCH_EMBEDDER": "posts"}, config.NamedEmbedder{Name: "posts"}, ""},
+		{map[string]string{"MEILISEARCH_EMBEDDING_SOURCE": "huggingFace", "MEILISEARCH_EMBEDDING_MODEL": "BAAI/bge-small-en-v1.5", "MEILISEARCH_EMBEDDING_API_KEY": "ignored"}, config.HuggingFaceEmbedder{Model: "BAAI/bge-small-en-v1.5"}, ""},
+		{map[string]string{"MEILISEARCH_EMBEDDING_SOURCE": "openAi", "MEILISEARCH_EMBEDDING_MODEL": "text-embedding-3-small", "MEILISEARCH_EMBEDDING_API_KEY": "sk-test"}, config.OpenAIEmbedder{Model: "text-embedding-3-small", APIKey: "sk-test"}, ""},
+		{map[string]string{"MEILISEARCH_EMBEDDING_SOURCE": "ollama"}, nil, `config: MEILISEARCH_EMBEDDING_SOURCE is set to "ollama", which isn't an embedding source: use huggingFace or openAi`},
+		{map[string]string{"MEILISEARCH_EMBEDDING_SOURCE": "huggingFace"}, nil, `config: MEILISEARCH_EMBEDDING_SOURCE is set to "huggingFace", but MEILISEARCH_EMBEDDING_MODEL isn't set: name the model to embed with, such as BAAI/bge-small-en-v1.5`},
+		{map[string]string{"MEILISEARCH_EMBEDDING_SOURCE": "openAi", "MEILISEARCH_EMBEDDING_MODEL": "text-embedding-3-small"}, nil, `config: MEILISEARCH_EMBEDDING_SOURCE is set to "openAi", but MEILISEARCH_EMBEDDING_API_KEY isn't set: set it to the OpenAI API key that Meilisearch embeds with`},
+		{map[string]string{"MEILISEARCH_EMBEDDER": "posts", "MEILISEARCH_EMBEDDING_SOURCE": "openAi"}, nil, "config: MEILISEARCH_EMBEDDER and MEILISEARCH_EMBEDDING_SOURCE are both set, but Meilisearch embeds with one embedder: set MEILISEARCH_EMBEDDER to use an embedder you set up in each index's settings, or MEILISEARCH_EMBEDDING_SOURCE to have search:index set one up"},
+	} {
+		env := config.NewEnv(tt.vars)
+		got := config.FromEnv(env).Search.Meilisearch.Embedder
+		if got != tt.want {
+			t.Errorf("%v read the embedder %#v, want %#v", tt.vars, got, tt.want)
+		}
+		if err := env.Err(); fmt.Sprint(err) != tt.err && (err != nil || tt.err != "") {
+			t.Errorf("%v reported %v, want %q", tt.vars, err, tt.err)
+		}
 	}
 }
 

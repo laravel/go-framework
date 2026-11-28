@@ -241,22 +241,16 @@ func TestEnginesEmbedNativelyForReal(t *testing.T) {
 			cfg.Database.URL = file
 			cfg.Search.Engine, cfg.Search.Prefix = engine.name, prefix
 			engine.configure(cfg)
-			cfg.Search.Meilisearch.Embedder = "default"
+			cfg.Search.Meilisearch.Embedder = config.HuggingFaceEmbedder{Model: "BAAI/bge-small-en-v1.5"}
 			cfg.Search.Typesense.EmbeddingModel = "ts/all-MiniLM-L12-v2"
 			cfg.Search.Turbopuffer.EmbeddingModel = "nvidia/nemotron-3-embed-8b"
 			client := laraveltest.New(t, laravel.Options{Config: cfg, Drivers: drivers, Searchable: []any{post{}}})
 			ctx := client.Context()
 			cleanUp(t, ctx, engine.name, engine.engine(cfg), prefix+"searchtest_posts")
+			// On Meilisearch, search:index sets up the Hugging Face embedder,
+			// and a second run finds it up to date...
 			client.Command("search:index").AssertSuccessful()
-			if engine.name == "meilisearch" {
-				// The application sets up the embedder that MEILISEARCH_EMBEDDER
-				// names in the index's settings...
-				embedder := map[string]any{"default": map[string]any{"source": "huggingFace", "model": "BAAI/bge-small-en-v1.5", "documentTemplate": "{{doc.title}}. {{doc.body}}"}}
-				res, err := httpclient.BaseURL(cfg.Search.Meilisearch.Host).Token(cfg.Search.Meilisearch.Key).JSON(embedder).Patch(ctx, "/indexes/"+prefix+"searchtest_posts/settings/embedders")
-				if err != nil || !res.Successful() {
-					t.Fatalf("setting up the embedder answered %v, %v", res, err)
-				}
-			}
+			client.Command("search:index").AssertSuccessful().AssertErrorOutputContains("Index `" + prefix + "searchtest_posts` is up to date.")
 			seed(t, ctx)
 
 			// None of the posts says pasta, and the two about cooking carbonara
@@ -268,7 +262,10 @@ func TestEnginesEmbedNativelyForReal(t *testing.T) {
 				for _, p := range found {
 					titles = append(titles, p.Title)
 				}
-				if err == nil && len(titles) == 4 && slices.Contains(titles[:2], "Carbonara at home") && slices.Contains(titles[:2], "Weeknight dinners") {
+				// Meilisearch's bge-small embeds the post's text fields as
+				// search:index set it up, in this exact order...
+				exact := engine.name != "meilisearch" || slices.Equal(titles, []string{"Weeknight dinners", "Carbonara at home", "Hello World", "Draft about carbonara"})
+				if err == nil && len(titles) == 4 && slices.Contains(titles[:2], "Carbonara at home") && slices.Contains(titles[:2], "Weeknight dinners") && exact {
 					t.Logf("%s: the semantic search for pasta recipes found %q", engine.name, titles)
 					break
 				}

@@ -674,7 +674,24 @@ On **Turbopuffer**, set `TURBOPUFFER_EMBEDDING_MODEL` to one of [Turbopuffer's e
 TURBOPUFFER_EMBEDDING_MODEL=nvidia/nemotron-3-embed-8b
 ```
 
-On **Meilisearch**, add an embedder to your index settings yourself, such as a Hugging Face or OpenAI embedder with a `documentTemplate` referencing your post fields, as [Meilisearch's AI-powered search guide](https://www.meilisearch.com/docs/capabilities/hybrid_search/getting_started) describes. Then set `MEILISEARCH_EMBEDDER` to that embedder's name:
+On **Meilisearch**, set `MEILISEARCH_EMBEDDING_SOURCE` to `huggingFace` for a Hugging Face model that Meilisearch downloads and runs itself, and `MEILISEARCH_EMBEDDING_MODEL` to the model's name. Then run `laravel search:index`, which adds an embedder named `laravel` to the index's settings:
+
+```ini
+MEILISEARCH_EMBEDDING_SOURCE=huggingFace
+MEILISEARCH_EMBEDDING_MODEL=BAAI/bge-small-en-v1.5
+```
+
+To embed with OpenAI instead, set the source to `openAi`, and give Meilisearch your OpenAI API key:
+
+```ini
+MEILISEARCH_EMBEDDING_SOURCE=openAi
+MEILISEARCH_EMBEDDING_MODEL=text-embedding-3-small
+MEILISEARCH_EMBEDDING_API_KEY=sk-your-key
+```
+
+The embedder embeds each post's text fields, joined with blank lines. Meilisearch embeds only the first 400 bytes of that text, so a long body counts only as far as its opening. `search:index` changes the embedder only when the source, the model, or your text fields change. Meilisearch hides the API key it keeps, so after you change only `MEILISEARCH_EMBEDDING_API_KEY`, `search:index` leaves the old key in place, and you'll update it in Meilisearch yourself.
+
+If you'd rather set up an embedder yourself, such as one with a `documentTemplate` of your own as [Meilisearch's AI-powered search guide](https://www.meilisearch.com/docs/capabilities/hybrid_search/getting_started) describes, set `MEILISEARCH_EMBEDDER` to its name instead, and `search:index` leaves it as it is. `laravel.New` returns an error when both `MEILISEARCH_EMBEDDER` and `MEILISEARCH_EMBEDDING_SOURCE` are set:
 
 ```ini
 MEILISEARCH_EMBEDDER=posts

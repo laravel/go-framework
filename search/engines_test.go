@@ -137,6 +137,13 @@ func meilisearchIndexes() func(req *httpclienttest.Request) (httpclienttest.Answ
 		case req.Method == "PATCH":
 			var changes map[string]any
 			_ = json.Unmarshal(req.Body, &changes)
+			// Meilisearch answers with each embedder's API key masked...
+			embedders, _ := changes["embedders"].(map[string]any)
+			for _, embedder := range embedders {
+				if key, ok := embedder.(map[string]any)["apiKey"].(string); ok {
+					embedder.(map[string]any)["apiKey"] = key[:3] + "..."
+				}
+			}
 			maps.Copy(settings[name], changes)
 			return httpclienttest.JSON(map[string]any{"taskUid": 2}).WithStatus(202), true
 		case req.Method == "DELETE" && rest == "":
@@ -145,6 +152,65 @@ func meilisearchIndexes() func(req *httpclienttest.Request) (httpclienttest.Answ
 		}
 		return nil, false
 	}
+}
+
+func TestMeilisearchSetsUpItsOwnEmbedder(t *testing.T) {
+	indexes := meilisearchIndexes()
+	client, http := engineClient(t, func(cfg *config.Config) {
+		cfg.Search.Engine = "meilisearch"
+		cfg.Search.Meilisearch = config.Meilisearch{Host: "http://meili.test", Key: "secret", Embedder: config.OpenAIEmbedder{Model: "text-embedding-3-small", APIKey: "sk-secret"}}
+	}, func(req *httpclienttest.Request) httpclienttest.Answer {
+		if answer, ok := indexes(req); ok {
+			return answer
+		}
+		if routeOf(req) == "POST /multi-search" {
+			return httpclienttest.JSON(map[string]any{"results": []any{map[string]any{"hits": []any{}}}})
+		}
+		return httpclienttest.JSON(map[string]any{"taskUid": 1}).WithStatus(202)
+	})
+	ctx := client.Context()
+
+	// The embedder embeds the post's text fields, the key tagged text
+	// among them, joined with blank lines...
+	client.Command("search:index post").AssertSuccessful()
+	settings := sent(http, "PATCH /indexes/searchtest_posts/settings")
+	if len(settings) != 1 {
+		t.Fatalf("sent %d settings, want 1", len(settings))
+	}
+	var sentSettings struct {
+		Embedders jsontext.Value `json:"embedders"`
+	}
+	if err := json.Unmarshal(settings[0].Body, &sentSettings); err != nil {
+		t.Fatal(err)
+	}
+	assertJSON(t, "the embedders", sentSettings.Embedders, `{"laravel":{"source":"openAi","model":"text-embedding-3-small","apiKey":"sk-secret","documentTemplate":"{{doc.id}}\n\n{{doc.title}}\n\n{{doc.slug}}\n\n{{doc.body}}"}}`)
+
+	// Meilisearch masks the API key it answers with, so a second run
+	// compares the other settings and sends none...
+	client.Command("search:index post").AssertSuccessful().AssertErrorOutputContains("Index `searchtest_posts` is up to date.")
+	if settings := sent(http, "PATCH /indexes/searchtest_posts/settings"); len(settings) != 1 {
+		t.Errorf("the second search:index sent %d settings, want none after the first", len(settings)-1)
+	}
+
+	// ...nor does a new API key alone, which Laravel can't compare...
+	other, otherHTTP := engineClient(t, func(cfg *config.Config) {
+		cfg.Search.Engine = "meilisearch"
+		cfg.Search.Meilisearch = config.Meilisearch{Host: "http://meili.test", Key: "secret", Embedder: config.OpenAIEmbedder{Model: "text-embedding-3-small", APIKey: "sk-other"}}
+	}, func(req *httpclienttest.Request) httpclienttest.Answer {
+		if answer, ok := indexes(req); ok {
+			return answer
+		}
+		return httpclienttest.JSON(map[string]any{"taskUid": 1}).WithStatus(202)
+	})
+	other.Command("search:index post").AssertSuccessful().AssertErrorOutputContains("Index `searchtest_posts` is up to date.")
+	if settings := sent(otherHTTP, "PATCH /indexes/searchtest_posts/settings"); len(settings) != 0 {
+		t.Errorf("search:index with a new API key sent %d settings, want none", len(settings))
+	}
+
+	if _, err := search.Query[post]("pasta recipes").Semantic().Get(ctx); err != nil {
+		t.Fatal(err)
+	}
+	assertJSON(t, "the semantic search", sent(http, "POST /multi-search")[0].Body, `{"queries":[{"indexUid":"searchtest_posts","q":"pasta recipes","hybrid":{"embedder":"laravel","semanticRatio":1},"rankingScoreThreshold":0.8,"showRankingScore":true,"limit":1000}]}`)
 }
 
 func TestMeilisearchWritesTaggedFieldsAndTranslatesSearches(t *testing.T) {
@@ -775,7 +841,7 @@ func TestMeilisearchSearchesByMeaning(t *testing.T) {
 	var tied atomic.Bool
 	ctx, client, http := vectorEngineClient(t, func(cfg *config.Config) {
 		cfg.Search.Engine = "meilisearch"
-		cfg.Search.Meilisearch = config.Meilisearch{Host: "http://meili.test", Key: "secret", Embedder: "posts-embedder"}
+		cfg.Search.Meilisearch = config.Meilisearch{Host: "http://meili.test", Key: "secret", Embedder: config.NamedEmbedder{Name: "posts-embedder"}}
 	}, func(req *httpclienttest.Request) httpclienttest.Answer {
 		if answer, ok := indexes(req); ok {
 			return answer

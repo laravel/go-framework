@@ -37,9 +37,13 @@
 // Meilisearch adds documents to an index in the background, so a search may
 // not find a write for a moment.
 //
-// For a model without an embedding field, MEILISEARCH_EMBEDDER names an
-// embedder that you set up in the index's settings, such as a Hugging Face or
-// OpenAI embedder, which Meilisearch embeds the documents and the terms with.
+// For a model without an embedding field, Meilisearch embeds the documents
+// and the terms itself. With MEILISEARCH_EMBEDDING_SOURCE set to huggingFace
+// or openAi, search:index sets up an embedder named laravel, whose
+// documentTemplate joins the model's text fields with blank lines. It
+// compares every setting but the API key, which Meilisearch masks, and
+// sends the embedder only when one differs. MEILISEARCH_EMBEDDER instead
+// names an embedder that the application set up in the index's settings.
 package meilisearch
 
 import (
@@ -274,12 +278,18 @@ func (e *Engine) byMeaning(ctx context.Context, index *search.Index, request sea
 // the terms' embedding when the application embeds, the least similarity,
 // and the matches' ranking scores.
 func (e *Engine) semantic(index *search.Index, request search.Request, body map[string]any) error {
-	embedder := e.settings.Embedder
+	var embedder string
+	switch configured := e.settings.Embedder.(type) {
+	case config.HuggingFaceEmbedder, config.OpenAIEmbedder:
+		embedder = laravelEmbedder
+	case config.NamedEmbedder:
+		embedder = configured.Name
+	}
 	if f, ok := index.Embedding(); ok {
 		embedder = f.Column
 		body["vector"] = request.Vector
 	} else if embedder == "" {
-		return fmt.Errorf("search: a semantic or hybrid search of index %s needs embeddings; tag a db.Vector field of %s search:\"embedding,dimensions=N\" and set laravel.Options.SearchEmbedder, or set MEILISEARCH_EMBEDDER to an embedder in the index's settings", index.Name, index.Model)
+		return fmt.Errorf("search: a semantic or hybrid search of index %s needs embeddings; tag a db.Vector field of %s search:\"embedding,dimensions=N\" and set laravel.Options.SearchEmbedder, or set MEILISEARCH_EMBEDDING_SOURCE to huggingFace or openAi so search:index sets up an embedder, or MEILISEARCH_EMBEDDER to an embedder in the index's settings", index.Name, index.Model)
 	}
 	// A semantic search's ranking score is (1 + cosine similarity) / 2...
 	body["rankingScoreThreshold"] = (1 + request.MinSimilarity) / 2
@@ -339,7 +349,7 @@ func (e *Engine) SyncIndex(ctx context.Context, index *search.Index) (bool, erro
 		return false, fmt.Errorf("search: Meilisearch's answer to `GET %s` isn't an index's settings: %w", route, err)
 	}
 
-	want := settings(index)
+	want := settings(index, e.settings.Embedder)
 	changes := map[string]any{}
 	if !slices.Equal(current.SearchableAttributes, want["searchableAttributes"].([]string)) {
 		changes["searchableAttributes"] = want["searchableAttributes"]
@@ -358,6 +368,10 @@ func (e *Engine) SyncIndex(ctx context.Context, index *search.Index) (bool, erro
 	if embedders, ok := want["embedders"].(map[string]any); ok {
 		for name, embedder := range embedders {
 			for field, value := range embedder.(map[string]any) {
+				// Meilisearch masks the API key it answers with...
+				if field == "apiKey" {
+					continue
+				}
 				if have, ok := current.Embedders[name][field]; !ok || fmt.Sprint(have) != fmt.Sprint(value) {
 					changes["embedders"] = embedders
 				}
@@ -431,8 +445,9 @@ func (e *Engine) await(ctx context.Context, index *search.Index, answer []byte, 
 // searchableAttributes, the text fields with the heaviest first; the
 // filterableAttributes, the key and the fields tagged filter; the
 // sortableAttributes, the key and the fields tagged sort; and for an index
-// with an embedding field, a userProvided embedder named after its column.
-func settings(index *search.Index) map[string]any {
+// with an embedding field, a userProvided embedder named after its column,
+// or else the embedder that search:index sets up from embedder.
+func settings(index *search.Index, embedder config.MeilisearchEmbedder) map[string]any {
 	text := slices.Clone(index.Text())
 	slices.SortStableFunc(text, func(a, b search.Field) int { return b.Weight - a.Weight })
 	searchable := make([]string, len(text))
@@ -452,9 +467,38 @@ func settings(index *search.Index) map[string]any {
 	all := map[string]any{"searchableAttributes": searchable, "filterableAttributes": filterable, "sortableAttributes": sortable}
 	if f, ok := index.Embedding(); ok {
 		all["embedders"] = map[string]any{f.Column: map[string]any{"source": "userProvided", "dimensions": f.Dimensions}}
+	} else if native := nativeEmbedder(index, embedder); native != nil {
+		all["embedders"] = map[string]any{laravelEmbedder: native}
 	}
 
 	return all
+}
+
+// laravelEmbedder names the embedder that search:index sets up from a
+// [config.HuggingFaceEmbedder] or a [config.OpenAIEmbedder].
+const laravelEmbedder = "laravel"
+
+// nativeEmbedder returns the settings of the embedder that search:index sets
+// up for index from embedder, or nil when the application sets up its own,
+// or has none. Its documentTemplate holds the index's text fields, in
+// order, joined with blank lines.
+func nativeEmbedder(index *search.Index, embedder config.MeilisearchEmbedder) map[string]any {
+	var settings map[string]any
+	switch embedder := embedder.(type) {
+	case config.HuggingFaceEmbedder:
+		settings = map[string]any{"source": "huggingFace", "model": embedder.Model}
+	case config.OpenAIEmbedder:
+		settings = map[string]any{"source": "openAi", "model": embedder.Model, "apiKey": embedder.APIKey}
+	default:
+		return nil
+	}
+	var fields []string
+	for _, f := range index.Text() {
+		fields = append(fields, "{{doc."+f.Column+"}}")
+	}
+	settings["documentTemplate"] = strings.Join(fields, "\n\n")
+
+	return settings
 }
 
 // DeleteIndex deletes the index called name.
