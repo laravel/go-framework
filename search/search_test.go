@@ -510,7 +510,12 @@ func TestEnginesWithoutIndexesHaveNoIndexToChange(t *testing.T) {
 		client.Command("search:index post").AssertSuccessful().AssertErrorOutputContains("The `" + engine + "` engine keeps no indexes, so there's no index to create.")
 		client.Command("search:flush post").AssertSuccessful().AssertErrorOutputContains("The `" + engine + "` engine keeps no indexes, so there's no index `searchtest_posts` to flush.")
 		client.Command("search:delete-index post").AssertSuccessful().AssertErrorOutputContains("The `" + engine + "` engine keeps no indexes, so there's no index `searchtest_posts` to delete.")
-		client.Command("search:delete-index Nope").AssertFailed().AssertErrorOutputContains("search: no searchable model is called `Nope`, and the `" + engine + "` engine keeps no indexes; the searchable models are search_test.post")
+		// An old index's name succeeds, so a deploy script that deletes it
+		// runs on every engine, while the commands that take a model still
+		// name an unknown one...
+		client.Command("search:delete-index old_posts").AssertSuccessful().AssertErrorOutputContains("The `" + engine + "` engine keeps no indexes, so there's no index `old_posts` to delete.")
+		client.Command("search:index Nope").AssertFailed().AssertErrorOutputContains("search: no searchable model is called `Nope`; the searchable models are search_test.post")
+		client.Command("search:flush Nope").AssertFailed().AssertErrorOutputContains("search: no searchable model is called `Nope`; the searchable models are search_test.post")
 	}
 }
 

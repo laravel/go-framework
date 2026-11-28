@@ -146,7 +146,7 @@ To create or update indexes for specific models, pass their names:
 laravel search:index Post
 ```
 
-Typesense and Turbopuffer also create a missing index on the first write, while Meilisearch rejects filters and sorts until `search:index` pushes its settings. On the `database` and `discard` engines, which keep no indexes, `search:index` and `search:delete-index` report that there's no index to create or delete. `search:delete-index` still returns an error for a name that's no searchable model's, such as a misspelled `Posst`, so a typo in a deploy script fails there too.
+Typesense and Turbopuffer also create a missing index on the first write, while Meilisearch rejects filters and sorts until `search:index` pushes its settings. On the `database` and `discard` engines, which keep no indexes, `search:index` and `search:delete-index` report that there's no index to create or delete. Because these engines have no index to look up, `search:delete-index` succeeds there for any name, so a deploy script that deletes an old index, such as `search:delete-index old_posts` after a rename, runs on every engine. On Meilisearch, Typesense, and Turbopuffer, a name that's neither a searchable model nor an existing index, such as a misspelled `Posst`, returns an error that lists the searchable models.
 
 A search of an index that doesn't exist finds nothing instead of returning an error, so a new application can search before its first post is saved. The same happens when `SEARCH_PREFIX` differs between the application that writes the index and the one that searches it. If searches come back empty after a deploy, check that `search:index` printed the index names you expect.
 
