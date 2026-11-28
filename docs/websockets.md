@@ -32,7 +32,7 @@ Reverb implements the Pusher protocol rather than a raw WebSocket wire format. B
 Rather than passing messages directly between individual sockets, the protocol organizes connections around named channels and client events:
 
 - **Public channels** let any connected client subscribe without authorization and receive broadcast events, such as deployment notices or live scores.
-- **Private channels** (`private-*`) restrict user-specific updates, such as order status changes, to authorized subscribers. In Laravel, you [authorize a private channel](broadcasting.md#authorizing-subscriptions) with a callback in `routes/channels.go` that returns `true` or `false`.
+- **Private channels** (`private-*`) restrict user-specific updates, such as order status changes, to authorized subscribers. In Laravel, you [authorize a private channel](broadcasting.md#authorizing-subscriptions) with a single callback in `routes/channels.go` that returns `true` or `false`.
 - **Presence channels** (`presence-*`) build on private channels by tracking which users are currently subscribed. Reverb sends each new subscriber the current member list and notifies other subscribers as members join or leave. You [authorize a presence channel](broadcasting.md#authorizing-subscriptions) in `routes/channels.go` by returning a `*broadcast.Member` with the member's details, and track who is online with Echo's [`useEchoPresence`](broadcasting.md#public-and-presence-channels) hook.
 - **Cache channels** (`cache-*`, `private-cache-*`, and `presence-cache-*`) remember the most recent event published to the channel and replay it immediately when a new client subscribes.
 - **Client events** (`client-*`) let subscribed browsers send messages, such as typing indicators, to other subscribers on a private or presence channel directly through Reverb without making an HTTP request to your application. Send and receive them with Echo's [`whisper`](broadcasting.md#client-events) helpers.
@@ -42,7 +42,7 @@ Reverb doesn't need access to your database or sessions. When a browser subscrib
 <a name="configuration"></a>
 ## Configuration
 
-Reverb reads its `config.Reverb` server address and `config.ReverbApp` application settings from environment variables in your `.env` file. For most local setups, you need to set only your application credentials and can keep the defaults for everything else.
+Reverb reads its server address and application settings from environment variables in your `.env` file. For most local setups, you need to set only your application credentials and can keep the defaults for everything else.
 
 <a name="application-credentials"></a>
 ### Application credentials
@@ -158,7 +158,7 @@ REVERB_APP_RATE_LIMIT_DECAY_SECONDS=60
 REVERB_APP_RATE_LIMIT_TERMINATE=false
 ```
 
-Each window starts with a connection's first message and lasts for `REVERB_APP_RATE_LIMIT_DECAY_SECONDS` seconds (default `60`). Within that window, a connection may send up to `REVERB_APP_RATE_LIMIT_MAX_ATTEMPTS` messages (default `60`). When a connection exceeds the limit, Reverb replies with a rate-limit error and leaves the connection open by default. Set `REVERB_APP_RATE_LIMIT_TERMINATE=true` to close the connection instead.
+Each window starts when a connection sends its first message and lasts for `REVERB_APP_RATE_LIMIT_DECAY_SECONDS` seconds (default `60`). Within that window, a connection may send up to `REVERB_APP_RATE_LIMIT_MAX_ATTEMPTS` messages (default `60`). When a connection exceeds the limit, Reverb replies with a rate-limit error and leaves the connection open by default. Set `REVERB_APP_RATE_LIMIT_TERMINATE=true` to close the connection instead.
 
 <a name="serving-multiple-applications"></a>
 ### Serving multiple applications
@@ -205,7 +205,7 @@ Once you set your credentials in `.env`, start the local Reverb server using the
 laravel reverb:start
 ```
 
-Reverb listens on `0.0.0.0:8080` by default and prints its WebSocket URL when it is ready. Press Ctrl+C or send `SIGTERM` to stop the server. Reverb sends each open connection a close frame and waits for open connections to close before exiting.
+Reverb listens on `0.0.0.0:8080` by default and prints its WebSocket URL when it is ready. Press Ctrl+C to stop the server. Reverb closes open connections before exiting.
 
 If you need a different host or port for a single run without changing `.env`, pass `--host` or `--port`:
 
