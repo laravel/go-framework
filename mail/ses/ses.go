@@ -9,13 +9,11 @@
 package ses
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"net/http"
 	"slices"
@@ -23,6 +21,7 @@ import (
 	"time"
 
 	"go.laravel.com/config"
+	"go.laravel.com/httpclient"
 	"go.laravel.com/internal/aws"
 	"go.laravel.com/internal/telemetry"
 	"go.laravel.com/mail"
@@ -48,8 +47,6 @@ func New(cfg config.SES) *Transport {
 		credentials:      aws.CredentialsFor(cfg.Credentials),
 	}
 }
-
-var client = &http.Client{Timeout: 30 * time.Second}
 
 type destination struct {
 	ToAddresses  []string `json:",omitempty"`
@@ -77,7 +74,10 @@ type request struct {
 // Send encodes email as a raw MIME message and delivers it through Amazon SES.
 // It returns an error if the email has neither an HTML nor a plain-text body,
 // if MIME encoding or request signing fails, or if the HTTP request fails, and
-// returns a [*mail.RejectedError] on non-2xx responses.
+// returns a [*mail.RejectedError] on non-2xx responses. Send uses the
+// application's HTTP client from ctx, so the request appears in traces and
+// httpclienttest fakes answer it, and panics if ctx does not carry an
+// application scope.
 func (t *Transport) Send(ctx context.Context, email *mail.Email) error {
 	if email.HTML == "" && email.Text == "" {
 		return errors.New("ses: SES needs an HTML or text body")
@@ -107,37 +107,38 @@ func (t *Transport) Send(ctx context.Context, email *mail.Email) error {
 
 	region := t.region()
 	endpoint := cmp.Or(t.endpoint, "https://email."+region+".amazonaws.com")
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint+"/v2/email/outbound-emails", bytes.NewReader(data))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if err := (aws.Signer{Credentials: t.credentials, Region: region, Service: "ses"}).Sign(ctx, req, aws.PayloadHash(data)); err != nil {
-		return fmt.Errorf("ses: couldn't sign the request: %w", err)
-	}
-
-	res, err := client.Do(req)
+	// Each attempt is signed as it's sent, over its final headers, such as
+	// its traceparent, and a fresh timestamp.
+	signer := aws.Signer{Credentials: t.credentials, Region: region, Service: "ses"}
+	hash := aws.PayloadHash(data)
+	res, err := httpclient.Timeout(30*time.Second).
+		Body(data, "application/json").
+		BeforeSending(func(req *http.Request) error {
+			if err := signer.Sign(req.Context(), req, hash); err != nil {
+				return fmt.Errorf("ses: couldn't sign the request: %w", err)
+			}
+			return nil
+		}).
+		Post(ctx, endpoint+"/v2/email/outbound-emails")
 	if err != nil {
 		return fmt.Errorf("ses: couldn't send the email: %w", err)
 	}
-	defer res.Body.Close()
-	answer, _ := io.ReadAll(io.LimitReader(res.Body, 64<<10))
-	if res.StatusCode < 200 || res.StatusCode > 299 {
+	if !res.Successful() {
 		var rejection struct {
 			Message string `json:"message"`
 		}
-		message := strings.TrimSpace(string(answer))
-		if json.Unmarshal(answer, &rejection) == nil && rejection.Message != "" {
+		message := strings.TrimSpace(res.Text())
+		if json.Unmarshal(res.Body, &rejection) == nil && rejection.Message != "" {
 			message = rejection.Message
 		}
 
-		return &mail.RejectedError{Status: res.StatusCode, Err: fmt.Errorf("ses: SES rejected the email with HTTP %d: %s", res.StatusCode, message)}
+		return &mail.RejectedError{Status: res.Status, Err: fmt.Errorf("ses: SES rejected the email with HTTP %d: %s", res.Status, message)}
 	}
 
 	var created struct {
 		MessageID string `json:"MessageId"`
 	}
-	if json.Unmarshal(answer, &created) == nil {
+	if json.Unmarshal(res.Body, &created) == nil {
 		telemetry.SetProviderMessageID(ctx, "mail.provider.message_id", created.MessageID)
 	}
 

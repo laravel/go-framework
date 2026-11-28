@@ -1248,16 +1248,6 @@ foundBg:
 }
 
 func TestProviderMessageIDsAreRecordedOnMailAndSMSSpans(t *testing.T) {
-	resendSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, `{"id":"re_msg_123"}`)
-	}))
-	defer resendSrv.Close()
-
-	sesSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, `{"MessageId":"ses_msg_456"}`)
-	}))
-	defer sesSrv.Close()
-
 	cfg := laraveltest.Config()
 	cfg.SMS.Sender = "telnyx"
 	cfg.SMS.From = "+15555550100"
@@ -1267,11 +1257,10 @@ func TestProviderMessageIDsAreRecordedOnMailAndSMSSpans(t *testing.T) {
 	options := laravel.Options{
 		Config: cfg,
 		Mailers: map[string]mail.Transport{
-			"resend": &resend.Transport{Key: "re_key", Endpoint: resendSrv.URL},
+			"resend": &resend.Transport{Key: "re_key"},
 			"ses": ses.New(config.SES{
 				Region:      "us-east-1",
 				Credentials: config.AWSCredentials{AccessKeyID: "ak", SecretAccessKey: "sk"},
-				Endpoint:    sesSrv.URL,
 			}),
 		},
 		Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
@@ -1291,9 +1280,12 @@ func TestProviderMessageIDsAreRecordedOnMailAndSMSSpans(t *testing.T) {
 	}
 	exporter := traced(&options)
 	client := laraveltest.New(t, options)
-	httpclienttest.New(client).Respond("api.telnyx.com/*", httpclienttest.JSON(map[string]any{
-		"data": map[string]any{"id": "telnyx_msg_789"},
-	}))
+	httpclienttest.New(client).
+		Respond("api.resend.com/emails", httpclienttest.JSON(map[string]any{"id": "re_msg_123"})).
+		Respond("email.us-east-1.amazonaws.com/*", httpclienttest.JSON(map[string]any{"MessageId": "ses_msg_456"})).
+		Respond("api.telnyx.com/*", httpclienttest.JSON(map[string]any{
+			"data": map[string]any{"id": "telnyx_msg_789"},
+		}))
 
 	client.Post("/notify", nil).AssertNoContent()
 
@@ -1310,6 +1302,78 @@ func TestProviderMessageIDsAreRecordedOnMailAndSMSSpans(t *testing.T) {
 	smsSpan := spanNamed(t, spans, "sms.send")
 	if got := attr(smsSpan, "sms.provider.message_id").AsString(); got != "telnyx_msg_789" {
 		t.Errorf("sms.provider.message_id = %q, want telnyx_msg_789", got)
+	}
+}
+
+func TestMailSendsAreSpansWithTheirHTTPRequestInside(t *testing.T) {
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/emails":
+			_, _ = io.WriteString(w, `{"id":"re_msg_123"}`)
+		case "/v2/email/outbound-emails":
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"message":"Email address is not verified."}`)
+		}
+	}))
+	defer provider.Close()
+
+	options := laravel.Options{
+		Config: laraveltest.Config(),
+		Mailers: map[string]mail.Transport{
+			"resend": &resend.Transport{Key: "re_key", Endpoint: provider.URL},
+			"ses": ses.New(config.SES{
+				Region:      "us-east-1",
+				Credentials: config.AWSCredentials{AccessKeyID: "ak", SecretAccessKey: "sk"},
+				Endpoint:    provider.URL,
+			}),
+		},
+		Commands: []laravel.Command{&funcCommand{name: "mail:send", run: func(ctx context.Context) error {
+			if err := mail.Use("resend").To(mail.Address{Email: "a@example.com"}).Send(ctx, tracedMail{}); err != nil {
+				return err
+			}
+			if err := mail.Use("ses").To(mail.Address{Email: "a@example.com"}).Send(ctx, tracedMail{}); err == nil {
+				return errors.New("SES accepted an email it rejected")
+			}
+
+			return nil
+		}}},
+	}
+	exporter := traced(&options)
+	laraveltest.New(t, options).Command("mail:send").AssertSuccessful()
+
+	spans := exporter.GetSpans()
+	var sends []tracetest.SpanStub
+	for _, s := range spans {
+		if s.Name == "mail.send" {
+			sends = append(sends, s)
+		}
+	}
+	if len(sends) != 2 {
+		t.Fatalf("got %d mail.send spans, want 2", len(sends))
+	}
+	for i, want := range []struct {
+		url    string
+		status int64
+	}{
+		{provider.URL + "/emails", http.StatusOK},
+		{provider.URL + "/v2/email/outbound-emails", http.StatusBadRequest},
+	} {
+		var post *tracetest.SpanStub
+		for j := range spans {
+			if spans[j].Parent.SpanID() == sends[i].SpanContext.SpanID() {
+				post = &spans[j]
+			}
+		}
+		if post == nil {
+			t.Errorf("%s's mail.send span has no child, want its POST request", want.url)
+			continue
+		}
+		if post.Name != "POST" || post.SpanKind != trace.SpanKindClient || attr(*post, "url.full").AsString() != want.url || attr(*post, "http.response.status_code").AsInt64() != want.status {
+			t.Errorf("the mail.send span's child is %s %v to %s with status %d, want a POST client span to %s with %d", post.Name, post.SpanKind, attr(*post, "url.full").AsString(), attr(*post, "http.response.status_code").AsInt64(), want.url, want.status)
+		}
+	}
+	if sends[1].Status.Code != codes.Error {
+		t.Errorf("the rejected SES send's span has status %v, want Error", sends[1].Status)
 	}
 }
 
