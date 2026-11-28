@@ -146,7 +146,7 @@ To create or update indexes for specific models, pass their names:
 laravel search:index Post
 ```
 
-Typesense and Turbopuffer also create a missing index on the first write, while Meilisearch rejects filters and sorts until `search:index` pushes its settings. On the `database` engine, `search:index` reports that there is no index to create.
+Typesense and Turbopuffer also create a missing index on the first write, while Meilisearch rejects filters and sorts until `search:index` pushes its settings. On the `database` and `discard` engines, which keep no indexes, `search:index` and `search:delete-index` report that there's no index to create or delete.
 
 To delete an index along with all of its documents and settings, such as after renaming an index with `SearchIndex`, run `search:delete-index` with the model's name or the index's name. `SEARCH_PREFIX` is added automatically unless the name already starts with it:
 
@@ -889,7 +889,7 @@ To remove every document from a model's index without re-importing, run `search:
 laravel search:flush Post
 ```
 
-Meilisearch flushes an index by deleting all of its documents, while Typesense and Turbopuffer delete the collection or namespace, which the next write or `search:index` recreates. On the `database` engine, `search:import` and `search:flush` report that there is nothing to do, and on the `discard` engine, `search:import` does the same.
+Meilisearch flushes an index by deleting all of its documents, while Typesense and Turbopuffer delete the collection or namespace, which the next write or `search:index` recreates. On the `database` and `discard` engines, `search:import` and `search:flush` report that there's nothing to do.
 
 For a model with an [embedding field](#embedding-your-models), `search:import` embeds only rows whose embedding column is `NULL` and sends existing stored embeddings for all other rows without re-embedding them. On the `database` engine, `search:import` reads only the rows missing an embedding and embeds them. After you switch embedding models, or when a failed sync left some rows with stale embeddings, pass `--fresh` to embed every row again, on every engine. Embedding every row calls your embedding provider once per 100 rows, so expect it to take a while on a large table.
 

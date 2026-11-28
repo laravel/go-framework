@@ -334,6 +334,19 @@ func (s *Searcher) engine() Engine {
 	return s.configured
 }
 
+// indexless returns the name of the engine when it keeps no indexes, which
+// is database or discard, or else "".
+func (s *Searcher) indexless() string {
+	switch s.engine().(type) {
+	case nil:
+		return "database"
+	case Discard:
+		return "discard"
+	}
+
+	return ""
+}
+
 // index returns the index of the model type t.
 func (s *Searcher) index(t reflect.Type) (*index, error) {
 	if ix, ok := s.byType[t]; ok {
@@ -384,7 +397,8 @@ type Result struct {
 	// Skipped reports whether the engine keeps no index to change, which is
 	// true of the database engine, and of the discard engine.
 	Skipped bool
-	// Engine names the engine, such as database or discard.
+	// Engine names the engine, such as database or discard. Flush and
+	// SyncIndexes set it only when they skip the index.
 	Engine string
 	// Synced is what SyncIndexes did to the index.
 	Synced Synced
@@ -439,28 +453,27 @@ func (s *Searcher) Import(ctx context.Context, model string, fresh bool) (Result
 }
 
 // Flush removes every document from the index of the model named model, such
-// as models.Post or Post. It does nothing on the database engine, which keeps
-// no index.
+// as models.Post or Post. It does nothing on the database and discard
+// engines, which keep no indexes.
 func (s *Searcher) Flush(ctx context.Context, model string) (Result, error) {
 	ix, err := s.lookup(model)
 	if err != nil {
 		return Result{}, err
 	}
-	flushed := Result{Model: ix.name(), Index: ix.Name}
-	engine := s.engine()
-	if engine == nil {
+	flushed := Result{Model: ix.name(), Index: ix.Name, Engine: s.indexless()}
+	if flushed.Engine != "" {
 		flushed.Skipped = true
 		return flushed, nil
 	}
 
-	return flushed, engine.Flush(ctx, &ix.Index)
+	return flushed, s.engine().Flush(ctx, &ix.Index)
 }
 
 // SyncIndexes creates the index of each searchable model when it's missing,
 // and updates the settings its tags derive, in the order
 // laravel.Options.Searchable lists the models. When models names any, such
 // as Post or models.Post, it syncs only their indexes. It does nothing on
-// the database engine, which keeps no index.
+// the database and discard engines, which keep no indexes.
 func (s *Searcher) SyncIndexes(ctx context.Context, models ...string) ([]Result, error) {
 	indexes := s.indexes
 	if len(models) > 0 {
@@ -473,11 +486,11 @@ func (s *Searcher) SyncIndexes(ctx context.Context, models ...string) ([]Result,
 			indexes = append(indexes, ix)
 		}
 	}
-	engine := s.engine()
+	engine, indexless := s.engine(), s.indexless()
 	results := make([]Result, 0, len(indexes))
 	for _, ix := range indexes {
-		result := Result{Model: ix.name(), Index: ix.Name, Skipped: engine == nil}
-		if engine != nil {
+		result := Result{Model: ix.name(), Index: ix.Name, Engine: indexless, Skipped: indexless != ""}
+		if !result.Skipped {
 			synced, err := engine.SyncIndex(ctx, &ix.Index)
 			if err != nil {
 				return results, fmt.Errorf("search: index %s of %s: %w", ix.Name, ix.Model, err)
@@ -505,14 +518,10 @@ func (s *Searcher) DeleteIndex(ctx context.Context, name string) (deleted string
 	} else if deleted = name; !strings.HasPrefix(name, s.cfg.Prefix) {
 		deleted = s.cfg.Prefix + name
 	}
-	engine := s.engine()
-	switch engine.(type) {
-	case nil:
-		return deleted, false, "database", nil
-	case Discard:
-		return deleted, false, "discard", nil
+	if indexless = s.indexless(); indexless != "" {
+		return deleted, false, indexless, nil
 	}
-	existed, err = engine.DeleteIndex(ctx, deleted)
+	existed, err = s.engine().DeleteIndex(ctx, deleted)
 	if err == nil && !existed && !model {
 		err = fmt.Errorf("search: no searchable model or index is called `%s`; the searchable models are %s", name, strings.Join(s.Models(), ", "))
 	}

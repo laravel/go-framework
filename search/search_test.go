@@ -497,11 +497,14 @@ func TestOptionsNeverPageAndLimitIsPositive(t *testing.T) {
 	}
 }
 
-func TestEnginesWithoutIndexesHaveNoIndexToDelete(t *testing.T) {
+func TestEnginesWithoutIndexesHaveNoIndexToChange(t *testing.T) {
 	for _, engine := range []string{"database", "discard"} {
 		cfg := laraveltest.Config()
 		cfg.Search.Engine = engine
 		client := newClient(t, cfg)
+		client.Command("search:index").AssertSuccessful().AssertErrorOutputContains("The `" + engine + "` engine keeps no indexes, so there's no index to create.")
+		client.Command("search:index post").AssertSuccessful().AssertErrorOutputContains("The `" + engine + "` engine keeps no indexes, so there's no index to create.")
+		client.Command("search:flush post").AssertSuccessful().AssertErrorOutputContains("The `" + engine + "` engine keeps no indexes, so there's no index `searchtest_posts` to flush.")
 		client.Command("search:delete-index post").AssertSuccessful().AssertErrorOutputContains("The `" + engine + "` engine keeps no indexes, so there's no index `searchtest_posts` to delete.")
 		client.Command("search:delete-index old_posts").AssertSuccessful().AssertErrorOutputContains("The `" + engine + "` engine keeps no indexes, so there's no index `old_posts` to delete.")
 	}
@@ -895,7 +898,7 @@ func TestImportAndFlushCommands(t *testing.T) {
 		client := newClient(t, cfg)
 
 		client.Command("search:import post").AssertSuccessful().AssertErrorOutputContains("The `database` engine searches `search_test.post`'s table, so there's nothing to import.")
-		client.Command("search:flush post").AssertSuccessful().AssertErrorOutputContains("The `database` engine searches `search_test.post`'s table, so there's no index to flush.")
+		client.Command("search:flush post").AssertSuccessful().AssertErrorOutputContains("The `database` engine keeps no indexes, so there's no index `searchtest_posts` to flush.")
 		client.Command("search:import Comment").AssertFailed().AssertErrorOutputContains("search: Comment isn't a searchable model: the searchable models are search_test.post, search_test.published, search_test.counted")
 
 		index := searchtest.New(client)

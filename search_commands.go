@@ -71,7 +71,7 @@ func (cmd *searchFlushCommand) Run(ctx context.Context, c *console.Console) erro
 		return err
 	}
 	if flushed.Skipped {
-		c.Infof("The `database` engine searches `%s`'s table, so there's no index to flush.", flushed.Model)
+		c.Infof("The `%s` engine keeps no indexes, so there's no index `%s` to flush.", flushed.Engine, flushed.Index)
 		return nil
 	}
 	c.Successf("Index `%s` flushed.", flushed.Index)
@@ -102,7 +102,7 @@ func (cmd *searchIndexCommand) Run(ctx context.Context, c *console.Console) erro
 	synced, err := cmd.app.searcher.SyncIndexes(ctx, c.Args...)
 	for _, result := range synced {
 		if result.Skipped {
-			c.Infof("The `database` engine searches each model's table, so there's no index to create.")
+			c.Infof("The `%s` engine keeps no indexes, so there's no index to create.", result.Engine)
 			return err
 		}
 		switch result.Synced {
