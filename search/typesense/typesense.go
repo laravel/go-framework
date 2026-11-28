@@ -142,6 +142,9 @@ func (e *Engine) Delete(ctx context.Context, index *search.Index, keys []any) er
 // first, or in request's order. Typesense returns at most 250 hits a
 // request, so a search for more sends a request for each 250.
 func (e *Engine) Search(ctx context.Context, index *search.Index, request search.Request) (search.Hits, error) {
+	if request.Mode != search.TextSearch {
+		return search.Hits{}, fmt.Errorf("search: the Typesense engine doesn't run semantic or hybrid searches yet; search %s with text, or set SEARCH_ENGINE=database", index.Name)
+	}
 	if e.settings.APIKey == "" {
 		return search.Hits{}, errNoKey
 	}

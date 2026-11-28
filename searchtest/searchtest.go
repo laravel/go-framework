@@ -16,7 +16,9 @@
 //	}
 //
 // The fake answers searches too, matching the terms in each text field without
-// regard to case, and applying the search's filters and orders.
+// regard to case, and applying the search's filters and orders. It ranks
+// semantic and hybrid searches by the cosine similarity of the documents'
+// embeddings.
 package searchtest
 
 import (
@@ -25,12 +27,14 @@ import (
 	"encoding"
 	"fmt"
 	"maps"
+	"math"
 	"reflect"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 
+	"go.laravel.com/db"
 	"go.laravel.com/internal/fake"
 	"go.laravel.com/internal/hooks"
 	"go.laravel.com/model"
@@ -122,15 +126,30 @@ func (f *Fake) DeleteIndex(_ context.Context, name string) error {
 	return nil
 }
 
-// Search returns the keys of the documents whose text fields contain the
-// terms as typed, ignoring case, that pass the search's filters, in the
-// search's order and then with the newest key first.
+// Search returns the keys of the documents that pass the search's filters
+// and match it. A text search matches the documents whose text fields
+// contain the terms as typed, ignoring case, in the search's order and then
+// with the newest key first. A semantic search matches the documents whose
+// embedding is at least the search's least cosine similarity to the terms'
+// embedding, most similar first. A hybrid search fuses both by their
+// weighted reciprocal ranks, as the database engine does.
 func (f *Fake) Search(_ context.Context, index *search.Index, request search.Request) (search.Hits, error) {
 	f.mu.Lock()
-	var matched []map[string]any
+	var text, similar []map[string]any
+	similarity := map[string]float64{}
+	embedding, _ := index.Embedding()
 	for _, d := range f.index(index) {
-		if matches(index, d, request) {
-			matched = append(matched, d)
+		if !passes(d, request.Filters) {
+			continue
+		}
+		if request.Mode != search.SemanticSearch && matches(index, d, request.Terms) {
+			text = append(text, d)
+		}
+		if vector, ok := d[embedding.Column].(db.Vector); ok && request.Mode != search.TextSearch {
+			if s := cosine(vector, request.Vector); s >= request.MinSimilarity {
+				similar = append(similar, d)
+				similarity[keyString(d[index.Key.Column])] = s
+			}
 		}
 	}
 	f.mu.Unlock()
@@ -139,7 +158,7 @@ func (f *Fake) Search(_ context.Context, index *search.Index, request search.Req
 	if len(orders) == 0 {
 		orders = []search.Order{{Column: index.Key.Column, Desc: true}}
 	}
-	slices.SortStableFunc(matched, func(a, b map[string]any) int {
+	slices.SortStableFunc(text, func(a, b map[string]any) int {
 		for _, o := range orders {
 			if c := compare(a[o.Column], b[o.Column]); c != 0 {
 				if o.Desc {
@@ -150,6 +169,14 @@ func (f *Fake) Search(_ context.Context, index *search.Index, request search.Req
 		}
 		return compare(b[index.Key.Column], a[index.Key.Column])
 	})
+	slices.SortStableFunc(similar, func(a, b map[string]any) int {
+		key := index.Key.Column
+		return cmp.Or(cmp.Compare(similarity[keyString(b[key])], similarity[keyString(a[key])]), compare(b[key], a[key]))
+	})
+	matched := [...][]map[string]any{text, similar, nil}[request.Mode]
+	if request.Mode == search.HybridSearch {
+		matched = fuse(index, text, similar, request.TextWeight, request.SemanticWeight)
+	}
 
 	hits := search.Hits{Keys: []string{}, Total: len(matched), Raw: map[string]any{}}
 	page := matched[min(request.Offset, len(matched)):]
@@ -266,24 +293,70 @@ func keyString(key any) string {
 	return fmt.Sprint(key)
 }
 
-// matches reports whether the document d matches the search.
-func matches(index *search.Index, d map[string]any, request search.Request) bool {
-	terms := strings.ToLower(request.Terms)
-	found := false
+// matches reports whether one of the document d's text fields matches terms.
+func matches(index *search.Index, d map[string]any, terms string) bool {
+	terms = strings.ToLower(terms)
 	for _, f := range index.Fields {
 		if f.Match == search.NoMatch {
 			continue
 		}
 		if text := strings.ToLower(fmt.Sprint(d[f.Column])); f.Match == search.Prefix && strings.HasPrefix(text, terms) || f.Match != search.Prefix && strings.Contains(text, terms) {
-			found = true
-			break
+			return true
 		}
 	}
-	if !found {
-		return false
+
+	return false
+}
+
+// cosine returns the cosine similarity of two vectors, or -1 when they differ
+// in length or one has no direction.
+func cosine(a, b db.Vector) float64 {
+	if len(a) != len(b) {
+		return -1
+	}
+	var dot, x, y float64
+	for i := range a {
+		dot += float64(a[i]) * float64(b[i])
+		x += float64(a[i]) * float64(a[i])
+		y += float64(b[i]) * float64(b[i])
+	}
+	if x == 0 || y == 0 {
+		return -1
 	}
 
-	for _, filter := range request.Filters {
+	return dot / math.Sqrt(x*y)
+}
+
+// fuse returns the documents of the text and semantic rankings, at most 1,000
+// of each, by weighted reciprocal rank fusion: the document at rank r, from
+// 1, scores weight / (60 + r) in each ranking, and the highest sums come
+// first, with ties newest key first.
+func fuse(index *search.Index, text, semantic []map[string]any, textWeight, semanticWeight float64) []map[string]any {
+	key := index.Key.Column
+	scores := map[string]float64{}
+	var fused []map[string]any
+	for _, r := range []struct {
+		ranked []map[string]any
+		weight float64
+	}{{text, textWeight}, {semantic, semanticWeight}} {
+		for rank, d := range r.ranked[:min(len(r.ranked), 1000)] {
+			k := keyString(d[key])
+			if _, ok := scores[k]; !ok {
+				fused = append(fused, d)
+			}
+			scores[k] += r.weight / float64(60+rank+1)
+		}
+	}
+	slices.SortStableFunc(fused, func(a, b map[string]any) int {
+		return cmp.Or(cmp.Compare(scores[keyString(b[key])], scores[keyString(a[key])]), compare(b[key], a[key]))
+	})
+
+	return fused[:min(len(fused), 1000)]
+}
+
+// passes reports whether the document d passes every filter.
+func passes(d map[string]any, filters []search.Filter) bool {
+	for _, filter := range filters {
 		value := d[filter.Column]
 		var keep bool
 		switch filter.Op {

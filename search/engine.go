@@ -5,6 +5,8 @@ import (
 	"encoding"
 	"reflect"
 	"time"
+
+	"go.laravel.com/db"
 )
 
 // Engine stores the documents of searchable models and answers searches with
@@ -25,7 +27,8 @@ type Engine interface {
 	// doesn't hold, and a missing index, are ignored.
 	Delete(ctx context.Context, index *Index, keys []any) error
 	// Search returns the keys of the documents that match request, in the
-	// engine's order. A missing index has no hits.
+	// engine's order. A missing index has no hits. An engine that can't run
+	// the request's Mode returns an error that says so.
 	Search(ctx context.Context, index *Index, request Request) (Hits, error)
 	// Flush removes every document from the index.
 	Flush(ctx context.Context, index *Index) error
@@ -73,6 +76,9 @@ type Field struct {
 	// Filter and Sort report whether searches may filter and sort by the
 	// field.
 	Filter, Sort bool
+	// Dimensions is the number of components of an embedding field's
+	// vectors, from its dimensions=N tag option. It's 0 for other fields.
+	Dimensions int
 
 	// path is the field's index path in its struct, and goType is its Go
 	// type.
@@ -94,6 +100,9 @@ const (
 	Float
 	// Bool is true or false.
 	Bool
+	// Vector is an embedding, a db.Vector, which only a field tagged
+	// embedding holds. Documents hold nil until the row is embedded.
+	Vector
 )
 
 // Match is how a search's terms match a text field.
@@ -137,13 +146,26 @@ func (ix *Index) Text() []Field {
 	return text
 }
 
+// Embedding returns the field tagged embedding, whose vectors semantic and
+// hybrid searches compare, if the index has one.
+func (ix *Index) Embedding() (Field, bool) {
+	for _, f := range ix.Fields {
+		if f.Kind == Vector {
+			return f, true
+		}
+	}
+
+	return Field{}, false
+}
+
 // Document is a model as an index stores it.
 type Document struct {
 	// Key is the model's key, as its Go type holds it.
 	Key any
 	// Values holds the key and each tagged field under its column. Text is
 	// a string, integers and times are int64 or uint64, floats are float64,
-	// booleans are bool, and a nil pointer is nil.
+	// booleans are bool, an embedding is a db.Vector, and a nil pointer or
+	// vector is nil.
 	Values map[string]any
 }
 
@@ -177,10 +199,36 @@ type Order struct {
 	Desc   bool
 }
 
+// Mode is how a search ranks its matches.
+type Mode int
+
+const (
+	// TextSearch ranks the documents whose text fields match the terms.
+	TextSearch Mode = iota
+	// SemanticSearch ranks the documents by the cosine similarity of their
+	// embedding to the terms' embedding, most similar first, without
+	// matching their text.
+	SemanticSearch
+	// HybridSearch fuses the text ranking and the semantic ranking.
+	HybridSearch
+)
+
 // Request is what a search asks an engine.
 type Request struct {
 	// Terms are the search's terms, which aren't blank.
 	Terms string
+	// Mode is how the search ranks its matches. Semantic and hybrid
+	// searches have no Orders.
+	Mode Mode
+	// Vector is the terms' embedding, from the application's embedder,
+	// for a semantic or hybrid search.
+	Vector db.Vector
+	// MinSimilarity is the least cosine similarity, from 0 to 1, of a
+	// semantic or hybrid search's semantic matches.
+	MinSimilarity float64
+	// TextWeight and SemanticWeight weigh a hybrid search's text and
+	// semantic rankings, each positive.
+	TextWeight, SemanticWeight float64
 	// Filters keep the documents that pass every filter.
 	Filters []Filter
 	// Orders sort the matches in place of relevance. Without any, the
@@ -221,7 +269,7 @@ func value(v any) any {
 		}
 		rv = rv.Elem()
 	}
-	if !rv.IsValid() {
+	if !rv.IsValid() || rv.Kind() == reflect.Slice && rv.IsNil() {
 		return nil
 	}
 	switch v := rv.Interface().(type) {

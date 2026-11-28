@@ -229,6 +229,11 @@ type Options struct {
 	// can select one, and an engine named like one of Laravel's or a
 	// package's replaces it.
 	SearchEngines map[string]search.Engine
+	// SearchEmbedder embeds the text of searchable models with an embedding
+	// field when they sync, and the terms of semantic and hybrid searches.
+	// Set it to a [go.laravel.com/search.Embedder] that calls your embedding
+	// provider.
+	SearchEmbedder search.Embedder
 
 	// Listeners registers the application's event listeners (typically defined
 	// in listeners.All). They run after any listeners registered by packages.
@@ -496,6 +501,7 @@ func New(options Options) (*App, error) {
 		Queue:       cfg.Search.Queue,
 		DebounceFor: cfg.Search.DebounceFor,
 		MaxWait:     cfg.Search.MaxWait,
+		Embedder:    options.SearchEmbedder,
 	})
 	events := event.New(append([]event.Listener{event.Listen(broadcaster.Event).ContinueOnError(), searcher.Listener()}, bind(listeners)...))
 	encrypter, encrypterErr := crypt.New(cfg.App.Key, cfg.App.Cipher, cfg.App.PreviousKeys...)

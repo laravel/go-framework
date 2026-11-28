@@ -12,6 +12,10 @@
     - [Filters and ordering](#filters-and-ordering)
     - [Loading relationships](#loading-relationships)
     - [Engine parameters](#engine-parameters)
+- [Semantic search](#semantic-search)
+    - [Embedding your models](#embedding-your-models)
+    - [Searching by meaning](#searching-by-meaning)
+    - [Hybrid search](#hybrid-search)
 - [Choosing what the index holds](#choosing-what-the-index-holds)
 - [Keeping the index in sync](#keeping-the-index-in-sync)
     - [Queued syncing](#queued-syncing)
@@ -137,6 +141,7 @@ type Post struct {
 | `weight=N` | Text whose matches rank above matches in lighter fields | Nothing, since `like` doesn't rank |
 | `filter` | A value that searches filter by | Any condition on the column |
 | `sort` | A value that searches sort by | `order by` the column |
+| `embedding,dimensions=N` | A `db.Vector` column for [semantic search](#semantic-search) | Similarity to the terms' embedding |
 
 Tags combine, as in `search:"filter,sort"`. A field tagged `text`, `prefix`, or `fulltext` must be a string, and every model needs at least one of them. Filters and sorts may tag strings, numbers, booleans, and `time.Time` fields.
 
@@ -286,6 +291,139 @@ return web.JSON(results["facetDistribution"])
 ```
 
 `Raw` returns the service's JSON answer as a `map[string]any`. A parameter you pass with `Options` replaces Laravel's parameter of the same name, such as Meilisearch's `hitsPerPage`. The database engine ignores `Options`, and on it `Raw` returns an error, because the database engine runs each search as a query of your table.
+<a name="semantic-search"></a>
+## Semantic search
+
+A text search finds the posts that contain the reader's words. Readers often describe what they want instead, though: a reader who types "pasta recipes" wants your post titled "How I make carbonara", which never says "pasta". Semantic search finds posts by meaning. An embedding model turns each post's text into an embedding, a list of numbers that places texts with similar meanings close together, and a search compares the embedding of the reader's terms with each post's.
+
+<a name="embedding-your-models"></a>
+### Embedding your models
+
+Laravel stores each model's embedding in a vector column of its table. Add the column in a migration with the number of dimensions your embedding model returns, such as 1,536 for OpenAI's `text-embedding-3-small`. The column is nullable, because a post has no embedding until Laravel embeds it. To learn more about vector columns, check out the [schema builder guide's section on vector columns](schema.md#vector-columns):
+
+```go
+table.Vector("embedding", 1536).Nullable()
+```
+
+Then tag the model's `db.Vector` field with `embedding` and the same dimensions:
+
+```go
+type Post struct {
+	ID        int64     `json:"id"`
+	Title     string    `json:"title" search:"text,weight=3"`
+	Body      string    `json:"body" search:"fulltext"`
+	Embedding db.Vector `json:"-" search:"embedding,dimensions=1536"`
+	// ...
+}
+```
+
+Laravel doesn't call an embedding provider itself, so your application supplies a `search.Embedder`, whose `Embed` method returns one embedding for each text it's given. In this example, `services/embedder.go` embeds texts with OpenAI's embeddings API:
+
+```go
+// services/embedder.go
+package services
+
+import (
+	"context"
+
+	"go.laravel.com/db"
+	"go.laravel.com/httpclient"
+)
+
+// Embedder embeds texts with OpenAI's text-embedding-3-small model.
+type Embedder struct {
+	APIKey string
+}
+
+func (e Embedder) Embed(ctx context.Context, texts []string) ([]db.Vector, error) {
+	res, err := httpclient.Token(e.APIKey).
+		JSON(map[string]any{"model": "text-embedding-3-small", "input": texts}).
+		Post(ctx, "https://api.openai.com/v1/embeddings")
+	if err != nil {
+		return nil, err
+	}
+	if err := res.EnsureSuccessful(); err != nil {
+		return nil, err
+	}
+
+	body, err := res.JSON[struct {
+		Data []struct {
+			Embedding db.Vector `json:"embedding"`
+		} `json:"data"`
+	}]()
+	if err != nil {
+		return nil, err
+	}
+
+	embeddings := make([]db.Vector, len(body.Data))
+	for i, d := range body.Data {
+		embeddings[i] = d.Embedding
+	}
+
+	return embeddings, nil
+}
+```
+
+Register the embedder as `SearchEmbedder` in `bootstrap/app.go`. In this example, the embedder reads its API key from your `.env` file:
+
+```go
+// bootstrap/app.go
+func Options() laravel.Options {
+	env := config.ReadEnv(config.Root())
+
+	return laravel.Options{
+		SearchEmbedder: services.Embedder{APIKey: env.String("OPENAI_API_KEY", "")},
+		// ...
+	}
+}
+```
+
+From then on, Laravel embeds a post each time it [syncs](#keeping-the-index-in-sync) the post, 100 posts at a time, and stores the embedding in the post's `embedding` column with a query, so storing it doesn't sync the post again. That includes the database engine: it keeps no index, but it still embeds each post after `model.Create` and after an update that changes a tagged field. To embed the posts you already have, run `search:import`, as [importing](#importing-and-flushing) describes.
+
+By default, Laravel embeds a post's text fields, joined with blank lines. To embed something else, such as only the title of a post whose body is too long for your embedding model, define `SearchEmbeddingInput`. A model with `SearchEmbeddingInput` syncs on every update, because the text may come from any field:
+
+```go
+func (p Post) SearchEmbeddingInput() string {
+	return p.Title
+}
+```
+
+On the database engine, semantic search runs on PostgreSQL with the pgvector extension and on MariaDB 11.7 or later.
+
+<a name="searching-by-meaning"></a>
+### Searching by meaning
+
+Call `Semantic` to rank the posts by how close their embedding is to the terms' embedding, most similar first. Laravel embeds the terms with your embedder when the search runs. A semantic search doesn't match the posts' text at all, so in this example "pasta recipes" finds the carbonara post:
+
+```go
+posts, err := search.Query[models.Post]("pasta recipes").Semantic().Limit(10).Get(r)
+```
+
+Closeness is the cosine similarity of two embeddings, from 1 for the same meaning down toward 0 for unrelated texts. A semantic search keeps the posts whose similarity is at least 0.6. Pass `MinSimilarity` to keep only closer matches, or to let in more distant ones:
+
+```go
+posts, err := search.Query[models.Post](q).Semantic().MinSimilarity(0.75).Paginate(r, r.Page(15))
+```
+
+Filters, `With`, `Limit`, and every terminal work as they do for a text search. Similarity is the order, so a semantic search with `OrderBy`, `Latest`, or `Oldest` returns an error that names the conflict. A semantic search still needs terms, so handle an empty search box before calling `search.Query`, as [searching](#searching) describes.
+
+<a name="hybrid-search"></a>
+### Hybrid search
+
+A semantic search can miss a post that contains the reader's exact words, such as a product code, and a text search misses posts that say the same thing in other words. A hybrid search combines both. Call `Hybrid`, and Laravel ranks the first 1,000 text matches and the first 1,000 semantic matches together, so posts that both rankings place high come first:
+
+```go
+posts, err := search.Query[models.Post](q).Hybrid().Paginate(r, r.Page(15))
+```
+
+Both rankings count the same by default. If you'd like meaning to count more, such as on a help center whose readers rarely know the right words, pass `Weights` with the text weight and the semantic weight:
+
+```go
+posts, err := search.Query[models.Post](q).Hybrid().Weights(1, 2).Paginate(r, r.Page(15))
+```
+
+`MinSimilarity` sets the least similarity of a hybrid search's semantic matches. A hybrid search has at most 1,000 matches, so a page past them returns an error.
+
 <a name="choosing-what-the-index-holds"></a>
 ## Choosing what the index holds
 
@@ -314,7 +452,7 @@ func (Post) SearchNeedsReindex(e model.Updated[Post]) bool {
 <a name="keeping-the-index-in-sync"></a>
 ## Keeping the index in sync
 
-An engine that keeps its own index needs each write to reach it. Laravel syncs a searchable model after each `model.Create`, `model.Update`, `model.Save`, and `model.Delete`, once the write's transaction commits. A sync reads the model's row through `SearchIndexed`, so it sends the row when the query returns it, and removes the model from the index when the row is gone or the query leaves it out. The database engine reads your tables when each search runs, so it has no index to sync, and syncing does nothing.
+An engine that keeps its own index needs each write to reach it. Laravel syncs a searchable model after each `model.Create`, `model.Update`, `model.Save`, and `model.Delete`, once the write's transaction commits. A sync reads the model's row through `SearchIndexed`, so it sends the row when the query returns it, and removes the model from the index when the row is gone or the query leaves it out. The database engine reads your tables when each search runs, so it has no index to sync, and syncing only stores the embeddings of models with an [embedding field](#embedding-your-models).
 
 Writes through a query, such as `db.Table("posts").Update` or `Insert`, don't dispatch model events, so sync their rows yourself with `search.Sync`. It takes a model, a slice of models, or a model query:
 
@@ -380,6 +518,8 @@ laravel search:delete-index Post
 laravel search:delete-index old_posts
 ```
 
+For a model with an [embedding](#embedding-your-models), `search:import` embeds only the rows whose embedding column is NULL, and sends the other rows with the embeddings they already have, so importing again doesn't pay your embedding provider again. On the database engine, it only embeds those rows.
+
 Each command touches only the one index it's given, so it never changes another application's indexes on a shared service.
 
 <a name="custom-engines"></a>
@@ -425,3 +565,5 @@ func TestPublishingAPostIndexesIt(t *testing.T) {
 ```
 
 The fake also has `AssertNotIndexed(post)`, `AssertNothingIndexed[models.Post]()`, and `Documents[models.Post]()`, which returns the documents in the index, each with the key and tagged fields under their columns.
+
+The fake ranks semantic and hybrid searches by the documents' embeddings, as a real engine does. A test of a semantic search should call no embedding provider, so give the test's application an embedder of its own as its `SearchEmbedder`, such as one that returns a fixed embedding for each text the test uses.

@@ -121,6 +121,9 @@ func (e *Engine) Delete(ctx context.Context, index *search.Index, keys []any) er
 // reads the matches up to the end of the page and keeps the page. Counting
 // the matches is a second query.
 func (e *Engine) Search(ctx context.Context, index *search.Index, request search.Request) (search.Hits, error) {
+	if request.Mode != search.TextSearch {
+		return search.Hits{}, fmt.Errorf("search: the Turbopuffer engine doesn't run semantic or hybrid searches yet; search %s with text, or set SEARCH_ENGINE=database", index.Name)
+	}
 	if len(request.Orders) > 0 {
 		return search.Hits{}, fmt.Errorf("search: Turbopuffer can't order a search of namespace %s by `%s`; every search has terms, and Turbopuffer ranks a query by its text or by one attribute, not both, so remove OrderBy, or use another engine", index.Name, request.Orders[0].Column)
 	}

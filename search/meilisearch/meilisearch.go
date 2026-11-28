@@ -81,6 +81,9 @@ func (e *Engine) Delete(ctx context.Context, index *search.Index, keys []any) er
 // Search returns the keys of the documents that match request, best match
 // first, or in request's order.
 func (e *Engine) Search(ctx context.Context, index *search.Index, request search.Request) (search.Hits, error) {
+	if request.Mode != search.TextSearch {
+		return search.Hits{}, fmt.Errorf("search: the Meilisearch engine doesn't run semantic or hybrid searches yet; search %s with text, or set SEARCH_ENGINE=database", index.Name)
+	}
 	body := map[string]any{"q": request.Terms}
 	if filter, err := filters(index, request.Filters); err != nil {
 		return search.Hits{}, err

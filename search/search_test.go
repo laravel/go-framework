@@ -84,16 +84,23 @@ func (counted) SearchNeedsReindex(e model.Updated[counted]) bool {
 
 var drivers = []db.Driver{sqlite.Driver, postgres.Driver, mysql.Driver}
 
-// eachDatabase runs test on SQLite, and on PostgreSQL and MySQL when
-// LARAVEL_TEST_POSTGRES_URL and LARAVEL_TEST_MYSQL_URL are set, with empty
-// author and post tables and a configuration for an application on them.
-func eachDatabase(t *testing.T, test func(t *testing.T, cfg *config.Config, conn *db.DB)) {
-	t.Helper()
-	for _, u := range []struct{ name, url string }{
+// databases are the databases that tests run on: SQLite, and PostgreSQL,
+// MySQL, and MariaDB when LARAVEL_TEST_POSTGRES_URL, LARAVEL_TEST_MYSQL_URL,
+// and LARAVEL_TEST_MARIADB_URL are set.
+func databases(t *testing.T) []struct{ name, url string } {
+	return []struct{ name, url string }{
 		{"sqlite", "sqlite://" + filepath.Join(t.TempDir(), "database.sqlite")},
 		{"postgres", os.Getenv("LARAVEL_TEST_POSTGRES_URL")},
 		{"mysql", os.Getenv("LARAVEL_TEST_MYSQL_URL")},
-	} {
+		{"mariadb", os.Getenv("LARAVEL_TEST_MARIADB_URL")},
+	}
+}
+
+// eachDatabase runs test on each of [databases], with empty author and post
+// tables and a configuration for an application on them.
+func eachDatabase(t *testing.T, test func(t *testing.T, cfg *config.Config, conn *db.DB)) {
+	t.Helper()
+	for _, u := range databases(t) {
 		t.Run(u.name, func(t *testing.T) {
 			if u.url == "" {
 				t.Skip("no database URL is set")
@@ -511,13 +518,31 @@ func TestNewNamesTheFieldsOfBadTags(t *testing.T) {
 		ID    int64
 		Votes int64 `search:"text"`
 	}
+	type undimensioned struct {
+		ID        int64
+		Title     string    `search:"text"`
+		Embedding db.Vector `search:"embedding"`
+	}
+	type filteredEmbedding struct {
+		ID        int64
+		Title     string    `search:"text"`
+		Embedding db.Vector `search:"embedding,dimensions=3,filter"`
+	}
+	type floats struct {
+		ID        int64
+		Title     string    `search:"text"`
+		Embedding []float32 `search:"embedding,dimensions=3"`
+	}
 	for _, test := range []struct {
 		model any
 		want  string
 	}{
 		{untagged{}, `search: search_test.untagged has no field that a search matches: tag the fields to search with search:"text", search:"prefix", or search:"fulltext", such as a Title string field`},
-		{misspelled{}, `search: search_test.misspelled.Done has the search tag option "filtr", which isn't one of text, prefix, fulltext, weight=N with N at least 1, filter, and sort`},
+		{misspelled{}, `search: search_test.misspelled.Done has the search tag option "filtr", which isn't one of text, prefix, fulltext, weight=N with N at least 1, filter, sort, and embedding with dimensions=N`},
 		{textNumber{}, "search: search_test.textNumber.Votes is tagged to match text, but it's a int64: tag a string field"},
+		{undimensioned{}, `search: search_test.undimensioned.Embedding is tagged embedding without the vector's dimensions: add the vector column's dimensions, such as search:"embedding,dimensions=1536"`},
+		{filteredEmbedding{}, `search: search_test.filteredEmbedding.Embedding is tagged embedding, so it holds only the vector, and a search doesn't match, weigh, filter, or sort by it: tag it search:"embedding,dimensions=N" alone`},
+		{floats{}, "search: search_test.floats.Embedding is tagged embedding, but it's a []float32: tag a db.Vector field"},
 	} {
 		_, err := laravel.New(laravel.Options{Config: laraveltest.Config(), Searchable: []any{test.model}})
 		if err == nil || !strings.Contains(err.Error(), test.want) {

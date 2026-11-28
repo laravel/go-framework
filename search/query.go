@@ -33,6 +33,11 @@ type Builder[T any] struct {
 	limit   int
 	with    []string
 	options map[string]any
+	// mode is how the search ranks, and minSimilarity and weights tune a
+	// semantic or hybrid search, when they're set.
+	mode          Mode
+	minSimilarity *float64
+	weights       *[2]float64
 }
 
 // Query starts a search of T's models for terms, which [Builder.Get],
@@ -167,10 +172,27 @@ func (b *Builder[T]) Get(ctx context.Context) ([]T, error) {
 	if err != nil {
 		return []T{}, err
 	}
+	vector, err := b.vector(ctx, s, ix)
+	if err != nil {
+		return []T{}, err
+	}
 	if s.engine() == nil {
+		switch b.mode {
+		case SemanticSearch:
+			return b.semantic(ix, vector).When(b.limit > 0, limited[T](b.limit)).Get(ctx)
+		case HybridSearch:
+			keys, err := b.hybrid(ctx, ix, vector)
+			if err != nil {
+				return []T{}, err
+			}
+			if b.limit > 0 {
+				keys = keys[:min(b.limit, len(keys))]
+			}
+			return b.load(ctx, ix, keys)
+		}
 		return b.database(ctx, ix).When(b.limit > 0, limited[T](b.limit)).Get(ctx)
 	}
-	models, _, err := b.hits(ctx, s, ix, b.request(0, b.limit, false))
+	models, _, err := b.hits(ctx, s, ix, b.request(0, b.limit, false, vector))
 
 	return models, err
 }
@@ -186,7 +208,11 @@ func (b *Builder[T]) Raw(ctx context.Context) (map[string]any, error) {
 	if s.engine() == nil {
 		return nil, fmt.Errorf("search: the `database` engine runs `search.Query[%s]` as a query of the model's table, so it has no raw response; use Get, or set SEARCH_ENGINE to an engine that keeps an index", ix.Model)
 	}
-	hits, err := s.engine().Search(ctx, &ix.Index, b.request(0, b.limit, false))
+	vector, err := b.vector(ctx, s, ix)
+	if err != nil {
+		return nil, err
+	}
+	hits, err := s.engine().Search(ctx, &ix.Index, b.request(0, b.limit, false, vector))
 
 	return hits.Raw, err
 }
@@ -213,24 +239,30 @@ func (b *Builder[T]) Keys(ctx context.Context) ([]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	vector, err := b.vector(ctx, s, ix)
+	if err != nil {
+		return nil, err
+	}
 	if s.engine() != nil {
-		hits, err := s.engine().Search(ctx, &ix.Index, b.request(0, b.limit, false))
+		hits, err := s.engine().Search(ctx, &ix.Index, b.request(0, b.limit, false, vector))
 		if err != nil {
 			return nil, err
 		}
 		return ix.parseKeys(hits.Keys)
 	}
 
-	keys := reflect.New(reflect.SliceOf(ix.Key.goType))
-	if err := b.database(ctx, ix).When(b.limit > 0, limited[T](b.limit)).Select(ix.Key.Column).GetInto(ctx, keys.Interface()); err != nil {
-		return nil, err
-	}
-	all := make([]any, keys.Elem().Len())
-	for i := range all {
-		all[i] = keys.Elem().Index(i).Interface()
+	switch b.mode {
+	case SemanticSearch:
+		return b.keysOf(ctx, ix, b.semantic(ix, vector).When(b.limit > 0, limited[T](b.limit)))
+	case HybridSearch:
+		keys, err := b.hybrid(ctx, ix, vector)
+		if b.limit > 0 {
+			keys = keys[:min(b.limit, len(keys))]
+		}
+		return keys, err
 	}
 
-	return all, nil
+	return b.keysOf(ctx, ix, b.database(ctx, ix).When(b.limit > 0, limited[T](b.limit)))
 }
 
 // Paginate runs the search and returns one page of the matching models
@@ -243,14 +275,32 @@ func (b *Builder[T]) Paginate(ctx context.Context, page pagination.Page) (*pagin
 	if err != nil {
 		return nil, err
 	}
+	vector, err := b.vector(ctx, s, ix)
+	if err != nil {
+		return nil, err
+	}
 	if s.engine() == nil {
-		paginator, err := b.database(ctx, ix).Paginate(ctx, page)
+		var paginator *pagination.Paginator[T]
+		switch b.mode {
+		case TextSearch:
+			paginator, err = b.database(ctx, ix).Paginate(ctx, page)
+		case SemanticSearch:
+			paginator, err = b.semantic(ix, vector).Paginate(ctx, page)
+		case HybridSearch:
+			var keys []any
+			if keys, err = b.hybrid(ctx, ix, vector); err == nil {
+				var models []T
+				if models, err = b.hybridPage(ctx, ix, keys, page, 0); err == nil {
+					paginator = pagination.New(models, len(keys), page)
+				}
+			}
+		}
 		if err != nil {
 			return nil, err
 		}
 		return paginator.WithQueryString(), nil
 	}
-	models, total, err := b.hits(ctx, s, ix, b.request(page.Offset(), max(page.Size, 1), true))
+	models, total, err := b.hits(ctx, s, ix, b.request(page.Offset(), max(page.Size, 1), true, vector))
 	if err != nil {
 		return nil, err
 	}
@@ -266,14 +316,32 @@ func (b *Builder[T]) SimplePaginate(ctx context.Context, page pagination.Page) (
 	if err != nil {
 		return nil, err
 	}
+	vector, err := b.vector(ctx, s, ix)
+	if err != nil {
+		return nil, err
+	}
 	if s.engine() == nil {
-		paginator, err := b.database(ctx, ix).SimplePaginate(ctx, page)
+		var paginator *pagination.SimplePaginator[T]
+		switch b.mode {
+		case TextSearch:
+			paginator, err = b.database(ctx, ix).SimplePaginate(ctx, page)
+		case SemanticSearch:
+			paginator, err = b.semantic(ix, vector).SimplePaginate(ctx, page)
+		case HybridSearch:
+			var keys []any
+			if keys, err = b.hybrid(ctx, ix, vector); err == nil {
+				var models []T
+				if models, err = b.hybridPage(ctx, ix, keys, page, 1); err == nil {
+					paginator = pagination.NewSimple(models, page)
+				}
+			}
+		}
 		if err != nil {
 			return nil, err
 		}
 		return paginator.WithQueryString(), nil
 	}
-	models, _, err := b.hits(ctx, s, ix, b.request(page.Offset(), max(page.Size, 1)+1, false))
+	models, _, err := b.hits(ctx, s, ix, b.request(page.Offset(), max(page.Size, 1)+1, false, vector))
 	if err != nil {
 		return nil, err
 	}
@@ -303,6 +371,7 @@ func (b *Builder[T]) prepare(ctx context.Context) (*Searcher, *index, error) {
 	for _, o := range b.orders {
 		errs = append(errs, ix.check(o.Column, "sort", func(f Field) bool { return f.Sort }))
 	}
+	errs = append(errs, b.checkMode(s, ix, db.From(ctx).Dialect()))
 	if s.engine() == nil && ix.doc != nil {
 		for _, f := range b.filters {
 			errs = append(errs, ix.checkColumn(f.Column))
@@ -374,27 +443,10 @@ func (ix *index) structField(column string) (reflect.StructField, bool) {
 // filters and orders, or relevance without any, and then the key, newest
 // first.
 func (b *Builder[T]) database(ctx context.Context, ix *index) *model.Builder[T] {
-	q := model.Query[T]()
-	if indexed, ok := any(new(T)).(interface {
-		SearchIndexed(q *model.Builder[T]) *model.Builder[T]
-	}); ok {
-		q = q.Scope(indexed.SearchIndexed)
-	}
 	dialect := db.From(ctx).Dialect()
-	q = q.WhereGroup(func(q *model.Builder[T]) *model.Builder[T] {
+	q := b.filtered().WhereGroup(func(q *model.Builder[T]) *model.Builder[T] {
 		return matching(q, ix, b.terms, dialect)
 	})
-
-	for _, f := range b.filters {
-		switch f.Op {
-		case In:
-			q = q.WhereIn(f.Column, f.Value)
-		case NotIn:
-			q = q.WhereNotIn(f.Column, f.Value)
-		default:
-			q = q.Where(f.Column, [...]string{"=", "!=", "<", "<=", ">", ">="}[f.Op], f.Value)
-		}
-	}
 
 	if columns := ix.fullText(); len(b.orders) == 0 && len(columns) > 0 && dialect != db.SQLite {
 		q = q.OrderByRelevance(db.FullText{Columns: columns, Terms: b.terms})
@@ -410,6 +462,29 @@ func (b *Builder[T]) database(ctx context.Context, ix *index) *model.Builder[T] 
 	q = q.OrderByDesc(ix.Key.Column)
 
 	return q.With(b.with...)
+}
+
+// filtered returns a model query of the rows SearchIndexed keeps that pass
+// the search's filters.
+func (b *Builder[T]) filtered() *model.Builder[T] {
+	q := model.Query[T]()
+	if indexed, ok := any(new(T)).(interface {
+		SearchIndexed(q *model.Builder[T]) *model.Builder[T]
+	}); ok {
+		q = q.Scope(indexed.SearchIndexed)
+	}
+	for _, f := range b.filters {
+		switch f.Op {
+		case In:
+			q = q.WhereIn(f.Column, f.Value)
+		case NotIn:
+			q = q.WhereNotIn(f.Column, f.Value)
+		default:
+			q = q.Where(f.Column, [...]string{"=", "!=", "<", "<=", ">", ">="}[f.Op], f.Value)
+		}
+	}
+
+	return q
 }
 
 // matching returns q with a condition for each text field, joined with OR:
@@ -493,8 +568,9 @@ const maxHits = 1000
 
 // request returns what the search asks an engine for the matches from
 // offset, at most limit of them, or maxHits without a limit. count asks for
-// the number that match in all.
-func (b *Builder[T]) request(offset, limit int, count bool) Request {
+// the number that match in all, and vector is the terms' embedding for a
+// semantic or hybrid search.
+func (b *Builder[T]) request(offset, limit int, count bool, vector db.Vector) Request {
 	if limit <= 0 {
 		limit = maxHits
 	}
@@ -507,7 +583,15 @@ func (b *Builder[T]) request(offset, limit int, count bool) Request {
 		filters[i] = f
 	}
 
-	return Request{Terms: b.terms, Filters: filters, Orders: b.orders, Offset: offset, Limit: limit, Count: count, Options: b.options}
+	request := Request{Terms: b.terms, Mode: b.mode, Vector: vector, Filters: filters, Orders: b.orders, Offset: offset, Limit: limit, Count: count, Options: b.options}
+	if b.mode != TextSearch {
+		request.MinSimilarity = b.similarity()
+	}
+	if b.mode == HybridSearch {
+		request.TextWeight, request.SemanticWeight = b.weighed()
+	}
+
+	return request
 }
 
 // hits asks the engine for the keys that match, and loads their models in
@@ -523,7 +607,17 @@ func (b *Builder[T]) hits(ctx context.Context, s *Searcher, ix *index, request R
 	if err != nil {
 		return []T{}, 0, err
 	}
+	models, err := b.load(ctx, ix, keys)
 
+	return models, hits.Total, err
+}
+
+// load returns the models with keys in their order, through SearchIndexed
+// and With, leaving out the keys whose rows are gone.
+func (b *Builder[T]) load(ctx context.Context, ix *index, keys []any) ([]T, error) {
+	if len(keys) == 0 {
+		return []T{}, nil
+	}
 	q := model.Query[T]()
 	if indexed, ok := any(new(T)).(interface {
 		SearchIndexed(q *model.Builder[T]) *model.Builder[T]
@@ -532,20 +626,20 @@ func (b *Builder[T]) hits(ctx context.Context, s *Searcher, ix *index, request R
 	}
 	found, err := q.WhereIn(ix.keyColumn(), keys).With(b.with...).Get(ctx)
 	if err != nil {
-		return []T{}, 0, err
+		return []T{}, err
 	}
 	byKey := make(map[string]T, len(found))
 	for _, m := range found {
 		byKey[keyString(reflect.ValueOf(m).FieldByIndex(ix.Key.path).Interface())] = m
 	}
 	models := make([]T, 0, len(keys))
-	for _, key := range hits.Keys {
-		if m, ok := byKey[key]; ok {
+	for _, key := range keys {
+		if m, ok := byKey[keyString(key)]; ok {
 			models = append(models, m)
 		}
 	}
 
-	return models, hits.Total, nil
+	return models, nil
 }
 
 // parseKeys returns the keys an engine found, which it returns as text, as

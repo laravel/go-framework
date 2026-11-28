@@ -34,6 +34,10 @@ func (cmd *searchImportCommand) Run(ctx context.Context, c *console.Console) err
 	switch {
 	case imported.Skipped:
 		c.Infof("The `database` engine searches `%s`'s table, so there's nothing to import.", imported.Model)
+	case imported.Embedded && imported.Queued:
+		c.Successf("%d `%s` %s without an embedding queued for embedding.", imported.Rows, imported.Model, rows(imported.Rows))
+	case imported.Embedded:
+		c.Successf("%d `%s` %s without an embedding embedded.", imported.Rows, imported.Model, rows(imported.Rows))
 	case imported.Queued:
 		c.Successf("%d `%s` %s queued for index `%s`.", imported.Rows, imported.Model, rows(imported.Rows), imported.Index)
 	default:

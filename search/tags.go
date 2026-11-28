@@ -59,6 +59,10 @@ func declare(t, doc reflect.Type, name, prefix string) (*Index, error) {
 			}
 		}
 	}
+	embeddings := slices.DeleteFunc(slices.Clone(ix.Fields), func(f Field) bool { return f.Kind != Vector })
+	if len(embeddings) > 1 {
+		errs = append(errs, fmt.Errorf("search: %s has %d fields tagged embedding, `%s` and `%s`: an index holds one embedding, so keep one tag", tagged, len(embeddings), embeddings[0].Column, embeddings[1].Column))
+	}
 	if len(errs) > 0 {
 		return nil, errors.Join(errs...)
 	}
@@ -75,7 +79,7 @@ func declare(t, doc reflect.Type, name, prefix string) (*Index, error) {
 func parseTag(t reflect.Type, sf reflect.StructField, column, tag string, key bool) (Field, error) {
 	f := Field{Column: column, Kind: kindOf(sf.Type), Optional: sf.Type.Kind() == reflect.Pointer, Weight: 1, path: sf.Index, goType: sf.Type}
 	name := t.String() + "." + sf.Name
-	weighted := false
+	weighted, embedding := false, false
 	for option := range strings.SplitSeq(tag, ",") {
 		option = strings.TrimSpace(option)
 		match := NoMatch
@@ -92,11 +96,22 @@ func parseTag(t reflect.Type, sf reflect.StructField, column, tag string, key bo
 		case "sort":
 			f.Sort = true
 			continue
+		case "embedding":
+			embedding = true
+			continue
 		default:
+			if dimensions, ok := strings.CutPrefix(option, "dimensions="); ok {
+				n, err := strconv.Atoi(dimensions)
+				if err != nil || n < 1 {
+					return f, fmt.Errorf(`search: %s has the search tag option %q, but an embedding's dimensions are a number of at least 1, such as dimensions=1536`, name, option)
+				}
+				f.Dimensions = n
+				continue
+			}
 			weight, ok := strings.CutPrefix(option, "weight=")
 			n, err := strconv.Atoi(weight)
 			if !ok || err != nil || n < 1 {
-				return f, fmt.Errorf(`search: %s has the search tag option %q, which isn't one of text, prefix, fulltext, weight=N with N at least 1, filter, and sort`, name, option)
+				return f, fmt.Errorf(`search: %s has the search tag option %q, which isn't one of text, prefix, fulltext, weight=N with N at least 1, filter, sort, and embedding with dimensions=N`, name, option)
 			}
 			f.Weight, weighted = n, true
 			continue
@@ -105,6 +120,9 @@ func parseTag(t reflect.Type, sf reflect.StructField, column, tag string, key bo
 			return f, fmt.Errorf(`search: %s's search tag has more than one of text, prefix, and fulltext: keep the one that says how the field matches`, name)
 		}
 		f.Match = match
+	}
+	if embedding || f.Dimensions > 0 {
+		return embeddingField(f, name, embedding, weighted)
 	}
 
 	switch {
@@ -120,7 +138,26 @@ func parseTag(t reflect.Type, sf reflect.StructField, column, tag string, key bo
 	return f, nil
 }
 
+// embeddingField checks the field f, called name, whose tag has embedding or
+// dimensions=N, and returns it as an embedding field.
+func embeddingField(f Field, name string, embedding, weighted bool) (Field, error) {
+	switch {
+	case !embedding:
+		return f, fmt.Errorf(`search: %s's search tag has dimensions but not embedding: tag the vector column search:"embedding,dimensions=%d"`, name, f.Dimensions)
+	case f.Match != NoMatch || weighted || f.Filter || f.Sort:
+		return f, fmt.Errorf(`search: %s is tagged embedding, so it holds only the vector, and a search doesn't match, weigh, filter, or sort by it: tag it search:"embedding,dimensions=N" alone`, name)
+	case f.goType != vectorType:
+		return f, fmt.Errorf(`search: %s is tagged embedding, but it's a %s: tag a db.Vector field`, name, f.goType)
+	case f.Dimensions == 0:
+		return f, fmt.Errorf(`search: %s is tagged embedding without the vector's dimensions: add the vector column's dimensions, such as search:"embedding,dimensions=1536"`, name)
+	}
+	f.Kind, f.Optional, f.Weight = Vector, true, 0
+
+	return f, nil
+}
+
 var (
+	vectorType    = reflect.TypeFor[db.Vector]()
 	textMarshaler = reflect.TypeFor[encoding.TextMarshaler]()
 	timeType      = reflect.TypeFor[time.Time]()
 )
