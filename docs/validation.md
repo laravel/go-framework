@@ -209,7 +209,7 @@ func Update(r *web.Request) *web.Response {
 | Sends `bio` as `null` or blank | Not present | Present, `nil` |
 | Sends `name` as `null` or blank | Fails: "The name field is required." | Not present |
 
-So `rule.Required` on a `Sometimes` field means "not empty, if sent". You may pass `Sometimes` fields directly into [`db.Values`](models.md#updating-a-model): Laravel writes the fields the request sent and leaves out the ones it didn't. When you need to inspect a field yourself, `Get` returns its value and whether the request sent it. When a `Sometimes` field holds a struct, a missing field also skips the rules of the fields inside the struct, so `"address.city": {rule.Required}` applies only when the request sends an `address`.
+So `rule.Required` on a `Sometimes` field means "not empty, if sent". A field that can't hold `null`, such as a `Sometimes[int]` quantity, fails as required when the request sends `null`, because the rules would otherwise skip the `null` and your handler would write a `0` that `Min` never checked. If `null` should clear the field, declare it as a pointer, as `Bio` is. You may pass `Sometimes` fields directly into [`db.Values`](models.md#updating-a-model): Laravel writes the fields the request sent and leaves out the ones it didn't. When you need to inspect a field yourself, `Get` returns its value and whether the request sent it. When a `Sometimes` field holds a struct, a missing field also skips the rules of the fields inside the struct, so `"address.city": {rule.Required}` applies only when the request sends an `address`.
 
 <a name="bail"></a>
 ### Stopping on a field's first failure

@@ -902,6 +902,11 @@ func TestInputMergesTheQueryWithTheBody(t *testing.T) {
 	c.Post("/?page=2", url.Values{"user[name]": {"Taylor"}, "tags[]": {"go", "php"}}).
 		AssertJSON(map[string]any{"page": "2", "user": map[string]any{"name": "Taylor"}, "tags": []string{"go", "php"}})
 
+	// A field without a name has nowhere to go, as in PHP.
+	c.PostBody("/?=query&page=2", "application/x-www-form-urlencoded", []byte("=body&name=Taylor")).
+		AssertOK().
+		AssertExactJSON(map[string]any{"page": "2", "name": "Taylor"})
+
 	// Rows 0 to n-1 are a list in index order, even past row 9 and at any
 	// depth. Rows with a gap keep their keys, so errors name the rows sent.
 	rows := url.Values{"lines[0][tags][0]": {"a"}, "lines[0][tags][1]": {"b"}, "gaps[0]": {"x"}, "gaps[2]": {"z"}, "named[a]": {"1"}}
@@ -1020,6 +1025,29 @@ func TestInputAccessors(t *testing.T) {
 	if diff := cmp.Diff(map[string]any{"only": "this"}, r.All()); diff != "" {
 		t.Errorf("Replace differs (-want +got):\n%s", diff)
 	}
+}
+
+func TestInputPathsSplitAtEveryDot(t *testing.T) {
+	c := client(t, func(r *web.Request) *web.Response {
+		return web.JSON(map[string]any{
+			"role":   r.Input("user.role"),
+			"has":    r.Has("user.name"),
+			"only":   r.Only("user.role"),
+			"avatar": r.File("user.avatar").Name,
+		})
+	})
+
+	// Validation reads user[role] for the rule user.role, so a field named
+	// user.role mustn't answer for it.
+	c.Upload("/", url.Values{"user.role": {"admin"}, "user[role]": {"member"}, "user.name": {"Taylor"}},
+		webtest.File{Field: "user.avatar", Name: "shell.php", Content: []byte("<?php")},
+		webtest.File{Field: "user[avatar]", Name: "me.txt", Content: []byte("me")},
+	).AssertOK().AssertExactJSON(map[string]any{
+		"role":   "member",
+		"has":    false,
+		"only":   map[string]any{"user": map[string]any{"role": "member"}},
+		"avatar": "me.txt",
+	})
 }
 
 func TestTransformCleansInputBeforeAndAfterTheBodyIsRead(t *testing.T) {

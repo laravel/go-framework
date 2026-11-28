@@ -3,19 +3,16 @@ package dot
 
 import (
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 )
 
 // Get returns the value at path in data, a map or a slice, and whether it
-// exists. A numeric segment indexes a slice.
+// exists. Each dot starts a segment, as validation's paths do, so a key
+// with a dot in it can't answer for the nested field validation checks. A
+// numeric segment indexes a slice.
 func Get(data any, path string) (any, bool) {
-	if fields, ok := data.(map[string]any); ok {
-		if value, ok := fields[path]; ok {
-			return value, true
-		}
-	}
-
 	current := data
 	for segment := range strings.SplitSeq(path, ".") {
 		switch node := current.(type) {
@@ -56,11 +53,6 @@ func Set(data map[string]any, path string, value any) {
 
 // Forget removes the value at path.
 func Forget(data map[string]any, path string) {
-	if _, ok := data[path]; ok {
-		delete(data, path)
-		return
-	}
-
 	segments := strings.Split(path, ".")
 	for _, segment := range segments[:len(segments)-1] {
 		next, ok := data[segment].(map[string]any)
@@ -120,6 +112,67 @@ func Name(field reflect.StructField) (string, bool) {
 	}
 
 	return field.Name, true
+}
+
+// A Field is a struct field that input names. Its Index leads to it from
+// the struct, through the embedded structs that hold it.
+type Field struct {
+	Name string
+	reflect.StructField
+}
+
+// Fields returns the fields of the struct t that input names, as
+// encoding/json picks them: a field hides any field of the same name deeper
+// in an embedded struct, and two fields of one name at the same depth hide
+// each other. Go's selectors read the same field, so form.Page is the field
+// that input binds and rules measure.
+func Fields(t reflect.Type) []Field {
+	type embedded struct {
+		typ   reflect.Type
+		index []int
+	}
+
+	var fields []Field
+	hidden := map[string]bool{}
+	visited := map[reflect.Type]bool{}
+	for level := []embedded{{typ: t}}; len(level) > 0; {
+		var next []embedded
+		var found []Field
+		named := map[string]int{}
+		for _, at := range level {
+			if visited[at.typ] {
+				continue
+			}
+			visited[at.typ] = true
+			for i := range at.typ.NumField() {
+				field := at.typ.Field(i)
+				name, ok := Name(field)
+				index := append(slices.Clip(at.index), i)
+				switch {
+				case !ok:
+				case name == "":
+					inner := field.Type
+					if inner.Kind() == reflect.Pointer {
+						inner = inner.Elem()
+					}
+					next = append(next, embedded{typ: inner, index: index})
+				case !hidden[name]:
+					field.Index = index
+					found = append(found, Field{Name: name, StructField: field})
+					named[name]++
+				}
+			}
+		}
+		for _, field := range found {
+			if named[field.Name] == 1 {
+				fields = append(fields, field)
+			}
+			hidden[field.Name] = true
+		}
+		level = next
+	}
+
+	return fields
 }
 
 // Sometimes reports whether t is a validation.Sometimes, which binds its

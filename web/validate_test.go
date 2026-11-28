@@ -224,6 +224,50 @@ func TestAnEmbeddedFieldThatIsntAStructIsNamedByItsType(t *testing.T) {
 		AssertJSONPath("errors", map[string][]string{"Tags": {"The tags field must be a list."}})
 }
 
+type Paging struct {
+	Page    string `json:"page"`
+	PerPage int    `json:"per_page"`
+}
+
+type searchPosts struct {
+	Paging
+	Page int `json:"page"`
+}
+
+func (searchPosts) Rules() validation.Rules {
+	return validation.Rules{"page": {rule.Max(100)}, "per_page": {rule.Max(50)}}
+}
+
+func TestAFieldHidesAnEmbeddedFieldOfTheSameName(t *testing.T) {
+	c := client(t, func(r *web.Request) *web.Response {
+		validate := r.Validate[searchPosts]
+		if r.URL.Query().Has("lenient") {
+			validate = r.ValidateLenient[searchPosts]
+		}
+		form, err := validate()
+		if err != nil {
+			return web.Fail(err)
+		}
+
+		return web.JSON(map[string]any{"page": form.Page, "embedded_page": form.Paging.Page, "per_page": form.PerPage})
+	}).WithHeader("Accept", "application/json")
+
+	// As in encoding/json, the form's own page hides the embedded one, so
+	// the rules measure the int the handler reads, not the string's length.
+	c.Post("/", url.Values{"page": {"500"}, "per_page": {"60"}}).
+		AssertStatus(http.StatusUnprocessableEntity).
+		AssertJSONPath("errors", map[string][]string{
+			"page":     {"The page field must not be greater than 100."},
+			"per_page": {"The per page field must not be greater than 50."},
+		})
+	c.Post("/", url.Values{"page": {"7"}, "per_page": {"20"}}).
+		AssertOK().
+		AssertJSON(map[string]any{"page": 7, "embedded_page": "", "per_page": 20})
+	c.Post("/?lenient", url.Values{"page": {"500"}, "per_page": {"20"}}).
+		AssertOK().
+		AssertJSON(map[string]any{"page": 0, "embedded_page": "", "per_page": 20})
+}
+
 type editProfile struct {
 	Name    validation.Sometimes[string]  `json:"name,omitzero"`
 	Bio     validation.Sometimes[*string] `json:"bio,omitzero"`
@@ -271,6 +315,12 @@ func TestSometimesSkipsTheRulesOfAFieldTheRequestLeavesOut(t *testing.T) {
 		AssertJSONPath("errors.age", []string{"The age field must not be greater than 120."})
 	form.Patch("/", url.Values{"age": {"old"}}).
 		AssertJSONPath("errors.age", []string{"The age field must be an integer."})
+
+	// An int can't hold null, and rules skip null, so a null age would
+	// write a 0 that Max never checked.
+	c.PatchJSON("/", map[string]any{"age": nil}).
+		AssertStatus(http.StatusUnprocessableEntity).
+		AssertJSONPath("errors", map[string]any{"age": []any{"The age field is required."}})
 }
 
 type issueFilters struct {
@@ -421,6 +471,65 @@ func TestBindKeepsFileOnlyItemsInMixedSlices(t *testing.T) {
 	c.Upload("/", url.Values{"replies": {"not-a-list"}},
 		webtest.File{Field: "replies[1][files][0]", Name: "d.txt", Content: []byte("d")},
 	).AssertStatus(http.StatusUnprocessableEntity).AssertJSONPath("errors.replies.0", "The replies field must be a list.")
+}
+
+type signUpWithUploads struct {
+	Username string   `json:"username"`
+	Tags     []string `json:"tags"`
+	Replies  []struct {
+		Body string `json:"body"`
+	} `json:"replies"`
+	Photos []*web.Upload `json:"photos"`
+}
+
+func (signUpWithUploads) Rules() validation.Rules {
+	return validation.Rules{
+		"username":       {rule.NotIn("admin")},
+		"tags.*":         {rule.NotIn("admin")},
+		"replies.*.body": {rule.Max(5)},
+		"photos.*":       {rule.Image},
+	}
+}
+
+func TestAnUploadSharesItsPathWithNoOtherInput(t *testing.T) {
+	gif := []byte("GIF89a\x01\x00\x01\x00\x00\x00\x00;")
+	script := []byte("<?php system($_GET['c']);")
+	c := client(t, func(r *web.Request) *web.Response {
+		if _, err := r.Validate[signUpWithUploads](); err != nil {
+			return web.Fail(err)
+		}
+
+		return web.NoContent()
+	}).WithHeader("Accept", "application/json")
+
+	// Validation sees the uploads where text and uploads meet, so binding
+	// the text would hand the handler a value no rule checked.
+	c.Upload("/", url.Values{"username": {"admin"}}, webtest.File{Field: "username", Name: "a.gif", Content: gif}).
+		AssertStatus(http.StatusUnprocessableEntity).
+		AssertJSONPath("errors", map[string][]string{"username": {"The username field must be a string."}})
+	c.Upload("/?username=admin", nil, webtest.File{Field: "username", Name: "a.gif", Content: gif}).
+		AssertStatus(http.StatusUnprocessableEntity).
+		AssertInvalid("username")
+	c.Upload("/", url.Values{"username": {"admin"}}, webtest.File{Field: "username[x]", Name: "a.gif", Content: gif}).
+		AssertStatus(http.StatusUnprocessableEntity).
+		AssertJSONPath("errors", map[string][]string{"username": {"The username field must be a string."}})
+	c.Upload("/", url.Values{"tags[0]": {"admin"}}, webtest.File{Field: "tags[0][x]", Name: "a.gif", Content: gif}).
+		AssertStatus(http.StatusUnprocessableEntity).
+		AssertJSONPath("errors", map[string][]string{"tags.0": {"The tags.0 field must be a string."}})
+	c.Upload("/", url.Values{"replies[0][body]": {"far too long"}}, webtest.File{Field: "replies[0]", Name: "a.gif", Content: gif}).
+		AssertStatus(http.StatusUnprocessableEntity).
+		AssertJSONPath("errors", map[string][]string{"replies": {"The replies field must be a list."}})
+
+	// Uploads beneath another upload's path would replace it where
+	// validation looks, while photos still binds the script.
+	for _, field := range []string{"photos", "photos[]"} {
+		c.Upload("/", nil,
+			webtest.File{Field: field, Name: "shell.php", Content: script},
+			webtest.File{Field: "photos[0]", Name: "a.gif", Content: gif},
+			webtest.File{Field: "photos[2]", Name: "b.gif", Content: gif},
+		).AssertStatus(http.StatusUnprocessableEntity).
+			AssertJSONPath("errors.photos", []string{"The photos field must be a file."})
+	}
 }
 
 func TestValidateUsesFormFieldAsErrorBag(t *testing.T) {

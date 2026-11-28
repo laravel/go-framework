@@ -117,23 +117,9 @@ func unwrap(t reflect.Type) reflect.Type {
 // fieldNamed finds the struct field that input names, as Bind matches it.
 // The field's Index leads to it from t.
 func fieldNamed(t reflect.Type, name string) (reflect.StructField, bool) {
-	for i := range t.NumField() {
-		field := t.Field(i)
-		tag, ok := dot.Name(field)
-		switch {
-		case !ok:
-		case tag == "":
-			embedded := field.Type
-			if embedded.Kind() == reflect.Pointer {
-				embedded = embedded.Elem()
-			}
-			if inner, ok := fieldNamed(embedded, name); ok {
-				inner.Index = append([]int{i}, inner.Index...)
-				return inner, true
-			}
-		case tag == name:
-			field.Index = []int{i}
-			return field, true
+	for _, field := range dot.Fields(t) {
+		if field.Name == name {
+			return field.StructField, true
 		}
 	}
 

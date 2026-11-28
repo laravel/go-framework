@@ -240,7 +240,7 @@ func (v Validator) Validate(ctx context.Context, in Input) (Errors, error) {
 		run.rules[pattern] = []group{{rules: rules}}
 	}
 	if in.Type != nil {
-		run.gather(in.Type, "", nil, false, map[reflect.Type]int{})
+		run.gather(in.Type, "", nil, map[reflect.Type]int{})
 	}
 	maps.Copy(run.labels, v.Labels)
 	maps.Copy(run.messages, v.Messages)

@@ -138,9 +138,12 @@ func indexed(value any) any {
 const maxInputNesting = 64
 
 // segments splits a form field's name into its path: user[name] is user and
-// name, and tags[] is tags and "". Keys nested deeper than maxInputNesting
-// return nil so callers drop them.
+// name, and tags[] is tags and "". A field without a name, and keys nested
+// deeper than maxInputNesting, return nil so callers drop them.
 func segments(name string) []string {
+	if name == "" {
+		return nil
+	}
 	open := strings.IndexByte(name, '[')
 	if open <= 0 || !strings.HasSuffix(name, "]") {
 		return []string{name}
@@ -422,13 +425,10 @@ func (r *Request) File(key string) *Upload {
 	return nil
 }
 
-// Files returns all [*Upload] files submitted under key, such as from a
-// multi-file input named "photos[]".
+// Files returns all [*Upload] files submitted under the dot-separated path
+// key, such as from a multi-file input named "photos[]".
 func (r *Request) Files(key string) []*Upload {
 	r.data()
-	if files := r.state.input.files[jsontext.Pointer("").AppendToken(key)]; len(files) > 0 {
-		return files
-	}
 	var ptr jsontext.Pointer
 	for segment := range strings.SplitSeq(key, ".") {
 		ptr = ptr.AppendToken(segment)

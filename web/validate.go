@@ -60,7 +60,15 @@ import (
 // [encoding.TextUnmarshaler] types such as [time.Time]. A null item in a
 // list or map of values, such as a null in []int64, fails the required rule,
 // because rules skip null and the item would otherwise hold a zero no rule
-// checked. Declare pointer items, such as []*int64, to accept null items.
+// checked, and so does a null sent for a [validation.Sometimes] of a value,
+// such as a Sometimes[int]. Declare pointers, such as []*int64 or
+// Sometimes[*int], to accept null.
+//
+// An upload shares its path with no other input. Text at an upload's path
+// or on the way to it, such as avatar=x beside an avatar upload, and uploads
+// beneath another upload, such as photos[0] beside photos, fail the type
+// rule of the field there, since the rules would check the uploads and the
+// field would hold something else.
 //
 // Validate binds and validates request input into a new value of type T.
 // To validate into a struct that already holds unexported fields (such as a
@@ -154,40 +162,20 @@ func (r *Request) ValidateLenientInto(dst any) error {
 	}
 
 	target := reflect.ValueOf(dst).Elem()
+	fields := dot.Fields(target.Type())
 	for path := range invalid.Fields.All() {
 		name, _, _ := strings.Cut(path, ".")
-		if field, ok := structField(target, name); ok {
-			field.SetZero()
+		for _, named := range fields {
+			if named.Name != name {
+				continue
+			}
+			if field, ok := fieldAt(target, named.Index, false); ok {
+				field.SetZero()
+			}
 		}
 	}
 
 	return nil
-}
-
-// structField returns the field of a struct that input names, looking
-// inside embedded structs as Bind does.
-func structField(target reflect.Value, name string) (reflect.Value, bool) {
-	for i := range target.NumField() {
-		tag, ok := dot.Name(target.Type().Field(i))
-		field := target.Field(i)
-		switch {
-		case !ok:
-		case tag == "":
-			if field.Kind() == reflect.Pointer {
-				if field.IsNil() {
-					continue
-				}
-				field = field.Elem()
-			}
-			if inner, ok := structField(field, name); ok {
-				return inner, true
-			}
-		case tag == name:
-			return field, true
-		}
-	}
-
-	return reflect.Value{}, false
 }
 
 // Invalid returns a failed [*Response] attaching message as a validation error
@@ -229,8 +217,9 @@ func (r *Request) check(dst any, validator func() (validation.Validator, error))
 	}
 
 	in := r.state.input
-	b := binder{files: in.files, failed: map[jsontext.Pointer]validation.Failure{}, numberText: in.numberText}
-	b.decode(target.Elem(), shaped(in.data, in.files), "")
+	data, mixed := shaped(in.data, in.files)
+	b := binder{files: in.files, mixed: mixed, failed: map[jsontext.Pointer]validation.Failure{}, numberText: in.numberText}
+	b.decode(target.Elem(), data, "")
 
 	files := make(map[jsontext.Pointer][]validation.File, len(in.files))
 	for path, uploads := range in.files {
