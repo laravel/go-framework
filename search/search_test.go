@@ -741,6 +741,73 @@ func TestMutedWritesDontSyncUntilSyncRuns(t *testing.T) {
 		}
 		index.AssertNotIndexed(posts[0])
 		index.AssertIndexed(posts[1])
+
+		// After a bulk delete, the keys are all that's left to sync...
+		ids, err := model.Query[post]().WhereEq("user_id", posts[0].UserID).Pluck[int64](ctx, "id")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := model.Query[post]().WhereIn("id", ids).Delete(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := search.SyncKeys[post](ctx, ids); err != nil {
+			t.Fatal(err)
+		}
+		index.AssertNotIndexed(posts[1])
+		index.AssertNotIndexed(extra)
+		if err := search.SyncKeys[post](ctx, []int{int(posts[0].ID)}); err != nil {
+			t.Errorf("SyncKeys with []int returned %v, want int keys converted", err)
+		}
+		want := "search: SyncKeys takes a slice of search_test.post's keys, which are an int64, but got \"7\", a string"
+		if err := search.SyncKeys[post](ctx, []string{"7"}); err == nil || err.Error() != want {
+			t.Errorf("SyncKeys with []string returned %v, want %q", err, want)
+		}
+	})
+}
+
+func TestAFailedQueuedSyncWaitsBeforeItsRetry(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
+		cfg.Search.Queue, cfg.Search.Engine = true, "down"
+		cfg.Search.DebounceFor = 0
+		cfg.Queue.Default = "database"
+		jobs := cfg.Queue.Connections["database"]
+		jobs.Table = "searchtest_jobs"
+		cfg.Queue.Connections["database"] = jobs
+		cfg.Queue.Failed.Table = "searchtest_failed_jobs"
+		client := laraveltest.New(t, laravel.Options{Config: cfg, Drivers: drivers, Searchable: []any{post{}}, SearchEngines: map[string]search.Engine{"down": down{}}})
+		ctx := client.Context()
+
+		row := post{Title: "Down", Slug: "down"}
+		if err := model.Create(ctx, &row); err != nil {
+			t.Fatal(err)
+		}
+		bulk := []post{{ID: row.ID}, {ID: row.ID + 1}}
+		if err := search.Sync(ctx, bulk); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Table("searchtest_jobs").Update(ctx, db.Values{"available_at": time.Now().Add(-time.Second)}); err != nil {
+			t.Fatal(err)
+		}
+
+		// An engine that's down fails every attempt, so a retry without a
+		// wait would run again at once...
+		before := time.Now().Truncate(time.Second)
+		client.Command("queue:work --max-jobs 2").AssertSuccessful()
+		var waiting []struct {
+			Attempts    int       `json:"attempts"`
+			AvailableAt time.Time `json:"available_at"`
+		}
+		if err := db.Table("searchtest_jobs").Select("attempts", "available_at").GetInto(ctx, &waiting); err != nil {
+			t.Fatal(err)
+		}
+		if len(waiting) != 2 {
+			t.Fatalf("the queue holds %d jobs, want the row's sync and the bulk sync waiting to retry", len(waiting))
+		}
+		for _, job := range waiting {
+			if job.Attempts != 1 || job.AvailableAt.Before(before.Add(time.Second)) {
+				t.Errorf("a failed sync after 1 attempt is available at %v, want at least a second after %v", job.AvailableAt, before)
+			}
+		}
 	})
 }
 
