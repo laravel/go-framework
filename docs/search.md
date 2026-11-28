@@ -851,7 +851,7 @@ func TestSearchesFindOnlyPublishedPosts(t *testing.T) {
 
 If most of your tests don't care about search, you may set `SEARCH_ENGINE=discard` in `tests/tests.go`. The `discard` engine keeps nothing and finds nothing, and Laravel embeds nothing on it, so creating a model with an [embedding field](#embedding-your-models) doesn't call your embedder. A test that searches then sets the `database` engine again with `laraveltest.Env(map[string]string{"SEARCH_ENGINE": "database"})`.
 
-Your production engine may match words differently than the `database` engine, as [how each engine matches](#how-each-engine-matches) describes. To check searches against the real engine, put those tests in a file with a build tag such as `integration`. In this example, the test syncs posts to Typesense, whose host and API key come from the environment your tests run in:
+Your production engine may match words differently than the `database` engine, as [how each engine matches](#how-each-engine-matches) describes. To check searches against the real engine, put those tests in a file with a build tag such as `integration`. In this example, the test syncs posts to Typesense, whose host and API key come from the environment your tests run in. `SEARCH_PREFIX` names the test's index `test_posts`, so `search:flush` empties that index and never your development index:
 
 ```go
 //go:build integration
@@ -871,7 +871,10 @@ import (
 )
 
 func TestTypesenseToleratesTypos(t *testing.T) {
-	client := tests.New(t, laraveltest.Env(map[string]string{"SEARCH_ENGINE": "typesense"}))
+	client := tests.New(t, laraveltest.Env(map[string]string{
+		"SEARCH_ENGINE": "typesense",
+		"SEARCH_PREFIX": "test_",
+	}))
 	client.Command("search:flush Post").AssertSuccessful()
 	client.Command("search:index Post").AssertSuccessful()
 	client.Create(factories.Post, func(p *models.Post) { p.Title = "Carbonara at home" })
