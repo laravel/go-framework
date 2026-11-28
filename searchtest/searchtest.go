@@ -330,23 +330,34 @@ func keys(index *search.Index, documents []map[string]any) []string {
 
 // passes reports whether the document d passes every filter.
 func passes(d map[string]any, filters []search.Filter) bool {
-	for _, filter := range filters {
-		value := d[filter.Column]
-		var keep bool
-		switch filter.Op {
-		case search.In, search.NotIn:
-			in := slices.ContainsFunc(filter.Value.([]any), func(v any) bool { return compare(value, v) == 0 })
-			keep = in == (filter.Op == search.In)
-		default:
-			c := compare(value, filter.Value)
-			keep = [...]bool{c == 0, c != 0, c < 0, c <= 0, c > 0, c >= 0}[filter.Op]
-		}
-		if !keep {
+	return !slices.ContainsFunc(filters, func(f search.Filter) bool { return !keeps(d, f) })
+}
+
+// keeps reports whether the document d passes filter. As in SQL, a
+// comparison with a null field is false.
+func keeps(d map[string]any, filter search.Filter) bool {
+	switch f := filter.(type) {
+	case search.Comparison:
+		if d[f.Column] == nil {
 			return false
 		}
+		c := compare(d[f.Column], f.Value)
+		return [...]bool{c == 0, c != 0, c < 0, c <= 0, c > 0, c >= 0}[f.Op]
+	case search.List:
+		if d[f.Column] == nil {
+			return false
+		}
+		in := slices.ContainsFunc(f.Values, func(v any) bool { return compare(d[f.Column], v) == 0 })
+		return in != f.Not
+	case search.Null:
+		return (d[f.Column] == nil) != f.Not
+	case search.All:
+		return passes(d, f)
+	case search.Any:
+		return slices.ContainsFunc(f, func(g search.Filter) bool { return keeps(d, g) })
 	}
 
-	return true
+	return false
 }
 
 // compare orders two values as an index holds them: numbers by value, then

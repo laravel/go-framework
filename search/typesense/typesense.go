@@ -386,42 +386,104 @@ func queried(index *search.Index) []search.Field {
 
 // filter returns the Typesense filter expression of f. A filter on the key
 // compares the documents' ids.
+//
+// Typesense's != keeps the documents whose field is missing, as a null
+// field is, so on an optional field a negation also needs the field to be
+// set, as SQL's does: a number is set when it's below 0 or at least 0, and a
+// bool when it's true or false. Typesense has no filter for a set string.
 func filter(index *search.Index, f search.Filter) (string, error) {
-	column, key := f.Column, f.Column == index.Key.Column
-	if key {
-		column = "id"
-		if f.Op != search.Eq && f.Op != search.Ne && f.Op != search.In && f.Op != search.NotIn {
-			return "", fmt.Errorf("search: Typesense keeps the key of collection %s as each document's id, which it compares only as text; filter the key with WhereEq, WhereNe, WhereIn, or WhereNotIn", index.Name)
-		}
+	switch f := f.(type) {
+	case search.All:
+		return group(index, f, " && ")
+	case search.Any:
+		return group(index, f, " || ")
+	case search.Null:
+		return "", fmt.Errorf("search: Typesense can't filter `%s` of collection %s by null, because it has no filter for a missing value; filter by a field that's never null, such as a bool", f.Column, index.Name)
 	}
+
+	column, negated := "", false
+	switch f := f.(type) {
+	case search.Comparison:
+		column, negated = f.Column, f.Op == search.NotEqual
+	case search.List:
+		column, negated = f.Column, f.Not
+	}
+	field, _ := index.Field(column)
+	key := column == index.Key.Column
 	literal := func(v any) (string, error) {
-		if v == nil {
-			return "", fmt.Errorf("search: Typesense can't filter `%s` of collection %s by nil, because it has no filter for a missing value", f.Column, index.Name)
-		}
 		if s, ok := v.(string); ok || key {
 			return quote(cmp.Or(s, text(v)))
 		}
 		return text(v), nil
 	}
+	if key {
+		column = "id"
+	}
+	set := ""
+	if negated && field.Optional {
+		switch field.Kind {
+		case search.Int, search.Float:
+			set = fmt.Sprintf("(%s:<0 || %[1]s:>=0)", column)
+		case search.Bool:
+			set = column + ":=[true, false]"
+		default:
+			return "", fmt.Errorf("search: Typesense's != keeps the documents whose `%s` in collection %s is null, and it has no filter for a set string, so it can't leave them out as SQL does; filter `%[1]s` with WhereEq or WhereIn, or make the field a string that's never nil", field.Column, index.Name)
+		}
+	}
+	withSet := func(condition string) string {
+		if set == "" {
+			return condition
+		}
+		return "(" + condition + " && " + set + ")"
+	}
 
-	switch f.Op {
-	case search.In, search.NotIn:
-		list := make([]string, len(f.Value.([]any)))
-		for i, v := range f.Value.([]any) {
+	switch f := f.(type) {
+	case search.List:
+		list := make([]string, len(f.Values))
+		for i, v := range f.Values {
 			l, err := literal(v)
 			if err != nil {
 				return "", err
 			}
 			list[i] = l
 		}
-		return fmt.Sprintf("%s:%s[%s]", column, map[search.Op]string{search.In: "=", search.NotIn: "!="}[f.Op], strings.Join(list, ", ")), nil
-	}
-	l, err := literal(f.Value)
-	if err != nil {
-		return "", err
+		if len(list) == 0 {
+			// Typesense rejects a field's empty list, but not the id's...
+			return withSet("id:" + map[bool]string{false: "=", true: "!="}[f.Not] + "[]"), nil
+		}
+		return withSet(fmt.Sprintf("%s:%s[%s]", column, map[bool]string{false: "=", true: "!="}[f.Not], strings.Join(list, ", "))), nil
+	case search.Comparison:
+		if f.Op != search.Equal && f.Op != search.NotEqual {
+			switch {
+			case key:
+				return "", fmt.Errorf("search: Typesense keeps the key of collection %s as each document's id, which it compares only as text; filter the key with WhereEq, WhereNe, WhereIn, or WhereNotIn", index.Name)
+			case field.Kind == search.String:
+				return "", fmt.Errorf("search: Typesense compares the text of `%s` in collection %s only for equality, so it can't filter it by %s; filter it with WhereEq, WhereNe, WhereIn, or WhereNotIn", field.Column, index.Name, f.Op)
+			}
+		}
+		l, err := literal(f.Value)
+		if err != nil {
+			return "", err
+		}
+		return withSet(column + map[search.Op]string{search.Equal: ":=", search.NotEqual: ":!=", search.Less: ":<", search.LessOrEqual: ":<=", search.Greater: ":>", search.GreaterOrEqual: ":>="}[f.Op] + l), nil
 	}
 
-	return column + [...]string{":=", ":!=", ":<", ":<=", ":>", ":>="}[f.Op] + l, nil
+	return "", fmt.Errorf("search: Typesense can't run the filter %v", f)
+}
+
+// group returns the Typesense filter expression of filters, joined by join,
+// in parentheses.
+func group(index *search.Index, filters []search.Filter, join string) (string, error) {
+	conditions := make([]string, len(filters))
+	for i, f := range filters {
+		condition, err := filter(index, f)
+		if err != nil {
+			return "", err
+		}
+		conditions[i] = condition
+	}
+
+	return "(" + strings.Join(conditions, join) + ")", nil
 }
 
 // quote returns s as a Typesense string literal, in backticks. Typesense

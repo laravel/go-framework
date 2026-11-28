@@ -173,30 +173,6 @@ type Document struct {
 	Values map[string]any
 }
 
-// Op is a filter's comparison.
-type Op int
-
-// The comparisons a [Filter] makes.
-const (
-	Eq Op = iota
-	Ne
-	Lt
-	Le
-	Gt
-	Ge
-	In
-	NotIn
-)
-
-// Filter keeps the documents whose column compares with Value.
-type Filter struct {
-	Column string
-	Op     Op
-	// Value is the value as documents hold it, such as a time as Unix
-	// seconds. For In and NotIn, it's a []any of such values.
-	Value any
-}
-
 // Order sorts the documents by a column.
 type Order struct {
 	Column string
@@ -235,7 +211,8 @@ type Request struct {
 	// TextWeight and SemanticWeight weigh a hybrid search's text and
 	// semantic rankings, each positive.
 	TextWeight, SemanticWeight float64
-	// Filters keep the documents that pass every filter.
+	// Filters keep the documents that pass every filter. Their values are
+	// as documents hold them, and they're never nil.
 	Filters []Filter
 	// Orders sort the matches in place of relevance. Without any, the
 	// engine orders by relevance.

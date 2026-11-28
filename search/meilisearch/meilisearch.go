@@ -515,35 +515,71 @@ func (e *Engine) DeleteIndex(ctx context.Context, name string) error {
 // filters returns the Meilisearch filter expression that keeps the
 // documents passing every filter, or "" without any.
 func filters(index *search.Index, filters []search.Filter) (string, error) {
-	var conditions []string
-	for _, f := range filters {
-		switch f.Op {
-		case search.In, search.NotIn:
-			list := make([]string, len(f.Value.([]any)))
-			for i, v := range f.Value.([]any) {
-				if v == nil {
-					return "", fmt.Errorf("search: Meilisearch can't compare `%s` of index %s with nil in a list: use WhereEq(%[1]q, nil)", f.Column, index.Name)
-				}
-				list[i] = literal(v)
-			}
-			conditions = append(conditions, fmt.Sprintf("%s %s [%s]", f.Column, map[search.Op]string{search.In: "IN", search.NotIn: "NOT IN"}[f.Op], strings.Join(list, ", ")))
-		default:
-			if f.Value == nil {
-				switch f.Op {
-				case search.Eq:
-					conditions = append(conditions, f.Column+" IS NULL")
-				case search.Ne:
-					conditions = append(conditions, f.Column+" IS NOT NULL")
-				default:
-					return "", fmt.Errorf("search: Meilisearch can't compare `%s` of index %s with nil", f.Column, index.Name)
-				}
-				continue
-			}
-			conditions = append(conditions, f.Column+[...]string{"=", "!=", "<", "<=", ">", ">="}[f.Op]+literal(f.Value))
+	if len(filters) == 0 {
+		return "", nil
+	}
+	if len(filters) == 1 {
+		return filter(index, filters[0])
+	}
+	expression, err := group(index, filters, " AND ")
+
+	// The group's parentheses aren't needed at the top...
+	return strings.TrimSuffix(strings.TrimPrefix(expression, "("), ")"), err
+}
+
+// filter returns the Meilisearch filter expression of f. Meilisearch's !=
+// and NOT IN keep the documents whose field is null, so on an optional field
+// they also need the field to be set, as SQL's do.
+func filter(index *search.Index, f search.Filter) (string, error) {
+	notNull := func(column, condition string) string {
+		if field, _ := index.Field(column); field.Optional {
+			return "(" + condition + " AND " + column + " IS NOT NULL)"
 		}
+		return condition
+	}
+	switch f := f.(type) {
+	case search.Comparison:
+		if field, _ := index.Field(f.Column); field.Kind == search.String && f.Op != search.Equal && f.Op != search.NotEqual {
+			return "", fmt.Errorf("search: Meilisearch compares the text of `%s` in index %s only for equality, so it can't filter it by %s; filter it with WhereEq, WhereNe, WhereIn, or WhereNotIn", f.Column, index.Name, f.Op)
+		}
+		condition := f.Column + f.Op.String() + literal(f.Value)
+		if f.Op == search.NotEqual {
+			condition = notNull(f.Column, condition)
+		}
+		return condition, nil
+	case search.List:
+		list := make([]string, len(f.Values))
+		for i, v := range f.Values {
+			list[i] = literal(v)
+		}
+		if !f.Not {
+			return fmt.Sprintf("%s IN [%s]", f.Column, strings.Join(list, ", ")), nil
+		}
+		return notNull(f.Column, fmt.Sprintf("%s NOT IN [%s]", f.Column, strings.Join(list, ", "))), nil
+	case search.Null:
+		return f.Column + map[bool]string{false: " IS NULL", true: " IS NOT NULL"}[f.Not], nil
+	case search.All:
+		return group(index, f, " AND ")
+	case search.Any:
+		return group(index, f, " OR ")
 	}
 
-	return strings.Join(conditions, " AND "), nil
+	return "", fmt.Errorf("search: Meilisearch can't run the filter %v", f)
+}
+
+// group returns the Meilisearch filter expression of filters, joined by join,
+// in parentheses.
+func group(index *search.Index, filters []search.Filter, join string) (string, error) {
+	conditions := make([]string, len(filters))
+	for i, f := range filters {
+		condition, err := filter(index, f)
+		if err != nil {
+			return "", err
+		}
+		conditions[i] = condition
+	}
+
+	return "(" + strings.Join(conditions, join) + ")", nil
 }
 
 // literal returns v, as documents hold it, as a Meilisearch filter value:

@@ -53,51 +53,61 @@ func Query[T any](terms string) *Builder[T] {
 	return &Builder[T]{terms: terms}
 }
 
-func (b *Builder[T]) where(column string, op Op, value any) *Builder[T] {
+// Where keeps the models that pass every one of filters, which group
+// comparisons with [And], [Or], and [Not]:
+//
+//	posts, err := search.Query[models.Post](q).
+//		WhereEq("team_id", team.ID).
+//		Where(search.Or(search.Eq("category", "coffee"), search.Eq("user_id", user.ID))).
+//		Get(r)
+func (b *Builder[T]) Where(filters ...Filter) *Builder[T] {
 	c := *b
-	c.filters = append(slices.Clip(b.filters), Filter{Column: column, Op: op, Value: value})
+	c.filters = append(slices.Clip(b.filters), filters...)
 
 	return &c
 }
 
-// WhereEq keeps the models whose column equals value.
+// WhereEq keeps the models whose column equals value, or, when value is nil,
+// whose column is null, as [Eq] does.
 func (b *Builder[T]) WhereEq(column string, value any) *Builder[T] {
-	return b.where(column, Eq, value)
+	return b.Where(Eq(column, value))
 }
 
-// WhereNe keeps the models whose column doesn't equal value.
+// WhereNe keeps the models whose column isn't null and doesn't equal value,
+// or, when value is nil, whose column isn't null, as [Ne] does.
 func (b *Builder[T]) WhereNe(column string, value any) *Builder[T] {
-	return b.where(column, Ne, value)
+	return b.Where(Ne(column, value))
 }
 
 // WhereLt keeps the models whose column is less than value.
 func (b *Builder[T]) WhereLt(column string, value any) *Builder[T] {
-	return b.where(column, Lt, value)
+	return b.Where(Lt(column, value))
 }
 
 // WhereLe keeps the models whose column is at most value.
 func (b *Builder[T]) WhereLe(column string, value any) *Builder[T] {
-	return b.where(column, Le, value)
+	return b.Where(Le(column, value))
 }
 
 // WhereGt keeps the models whose column is greater than value.
 func (b *Builder[T]) WhereGt(column string, value any) *Builder[T] {
-	return b.where(column, Gt, value)
+	return b.Where(Gt(column, value))
 }
 
 // WhereGe keeps the models whose column is at least value.
 func (b *Builder[T]) WhereGe(column string, value any) *Builder[T] {
-	return b.where(column, Ge, value)
+	return b.Where(Ge(column, value))
 }
 
 // WhereIn keeps the models whose column equals one of values, a slice.
 func (b *Builder[T]) WhereIn(column string, values any) *Builder[T] {
-	return b.where(column, In, values)
+	return b.Where(In(column, values))
 }
 
-// WhereNotIn keeps the models whose column equals none of values, a slice.
+// WhereNotIn keeps the models whose column isn't null and equals none of
+// values, a slice.
 func (b *Builder[T]) WhereNotIn(column string, values any) *Builder[T] {
-	return b.where(column, NotIn, values)
+	return b.Where(NotIn(column, values))
 }
 
 func (b *Builder[T]) order(column string, desc bool) *Builder[T] {
@@ -168,7 +178,7 @@ func (b *Builder[T]) Options(options map[string]any) *Builder[T] {
 // empty non-nil slice. Without [Builder.Limit], the database engine returns
 // every match, and an engine that keeps an index returns the first 1,000.
 func (b *Builder[T]) Get(ctx context.Context) ([]T, error) {
-	s, ix, err := b.prepare(ctx)
+	b, s, ix, err := b.prepare(ctx)
 	if err != nil {
 		return []T{}, err
 	}
@@ -179,7 +189,7 @@ func (b *Builder[T]) Get(ctx context.Context) ([]T, error) {
 	if s.engine() == nil {
 		switch b.mode {
 		case SemanticSearch:
-			return b.semantic(ix, vector).When(b.limit > 0, limited[T](b.limit)).Get(ctx)
+			return b.semantic(ctx, ix, vector).When(b.limit > 0, limited[T](b.limit)).Get(ctx)
 		case HybridSearch:
 			keys, err := b.hybrid(ctx, ix, vector)
 			if err != nil {
@@ -211,7 +221,7 @@ func (b *Builder[T]) Get(ctx context.Context) ([]T, error) {
 // The database engine has no response of its own, so on it Raw returns an
 // error.
 func (b *Builder[T]) Raw(ctx context.Context) (map[string]any, error) {
-	s, ix, err := b.prepare(ctx)
+	b, s, ix, err := b.prepare(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -245,7 +255,7 @@ func (b *Builder[T]) First(ctx context.Context) (T, error) {
 // Keys runs the search and returns the keys of the matching models, without
 // loading the models.
 func (b *Builder[T]) Keys(ctx context.Context) ([]any, error) {
-	s, ix, err := b.prepare(ctx)
+	b, s, ix, err := b.prepare(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -263,7 +273,7 @@ func (b *Builder[T]) Keys(ctx context.Context) ([]any, error) {
 
 	switch b.mode {
 	case SemanticSearch:
-		return b.keysOf(ctx, ix, b.semantic(ix, vector).When(b.limit > 0, limited[T](b.limit)))
+		return b.keysOf(ctx, ix, b.semantic(ctx, ix, vector).When(b.limit > 0, limited[T](b.limit)))
 	case HybridSearch:
 		keys, err := b.hybrid(ctx, ix, vector)
 		if b.limit > 0 {
@@ -281,7 +291,7 @@ func (b *Builder[T]) Keys(ctx context.Context) ([]any, error) {
 //
 //	posts, err := search.Query[models.Post](r.Query("q")).Paginate(r, r.Page(15))
 func (b *Builder[T]) Paginate(ctx context.Context, page pagination.Page) (*pagination.Paginator[T], error) {
-	s, ix, err := b.prepare(ctx)
+	b, s, ix, err := b.prepare(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -295,7 +305,7 @@ func (b *Builder[T]) Paginate(ctx context.Context, page pagination.Page) (*pagin
 		case TextSearch:
 			paginator, err = b.database(ctx, ix).Paginate(ctx, page)
 		case SemanticSearch:
-			paginator, err = b.semantic(ix, vector).Paginate(ctx, page)
+			paginator, err = b.semantic(ctx, ix, vector).Paginate(ctx, page)
 		case HybridSearch:
 			var keys []any
 			if keys, err = b.hybrid(ctx, ix, vector); err == nil {
@@ -322,7 +332,7 @@ func (b *Builder[T]) Paginate(ctx context.Context, page pagination.Page) (*pagin
 // models, reading one more model instead of counting them to tell whether
 // another page follows. The page links keep the request's query string.
 func (b *Builder[T]) SimplePaginate(ctx context.Context, page pagination.Page) (*pagination.SimplePaginator[T], error) {
-	s, ix, err := b.prepare(ctx)
+	b, s, ix, err := b.prepare(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -336,7 +346,7 @@ func (b *Builder[T]) SimplePaginate(ctx context.Context, page pagination.Page) (
 		case TextSearch:
 			paginator, err = b.database(ctx, ix).SimplePaginate(ctx, page)
 		case SemanticSearch:
-			paginator, err = b.semantic(ix, vector).SimplePaginate(ctx, page)
+			paginator, err = b.semantic(ctx, ix, vector).SimplePaginate(ctx, page)
 		case HybridSearch:
 			var keys []any
 			if keys, err = b.hybrid(ctx, ix, vector); err == nil {
@@ -359,32 +369,38 @@ func (b *Builder[T]) SimplePaginate(ctx context.Context, page pagination.Page) (
 	return pagination.NewSimple(models, page).WithQueryString(), nil
 }
 
-// prepare returns the application's searcher and T's index, and checks the
+// prepare returns the search with its filters checked, as [index.checkFilter]
+// returns them, the application's searcher, and T's index, and checks the
 // search's terms, filters, and orders.
-func (b *Builder[T]) prepare(ctx context.Context) (*Searcher, *index, error) {
+func (b *Builder[T]) prepare(ctx context.Context) (*Builder[T], *Searcher, *index, error) {
 	s := from(ctx, "search.Query")
 	ix, err := s.index(reflect.TypeFor[T]())
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if strings.TrimSpace(b.terms) == "" {
-		return nil, nil, emptyQueryError{model: ix.Model}
+		return nil, nil, nil, emptyQueryError{model: ix.Model}
 	}
 
 	var errs []error
+	checked := *b
+	checked.filters = nil
 	for _, f := range b.filters {
-		errs = append(errs, ix.check(f.Column, "filter", func(f Field) bool { return f.Filter }))
-		if (f.Op == In || f.Op == NotIn) && !isList(f.Value) {
-			errs = append(errs, fmt.Errorf("search: WhereIn and WhereNotIn take a slice of values for %s, but got a %T", f.Column, f.Value))
+		f, err := ix.checkFilter(f)
+		if f != nil {
+			checked.filters = append(checked.filters, f)
 		}
+		errs = append(errs, err)
 	}
 	for _, o := range b.orders {
 		errs = append(errs, ix.check(o.Column, "sort", func(f Field) bool { return f.Sort }))
 	}
 	errs = append(errs, b.checkMode(s, ix, db.From(ctx).Dialect()))
 	if s.engine() == nil && ix.doc != nil {
-		for _, f := range b.filters {
-			errs = append(errs, ix.checkColumn(f.Column))
+		for _, f := range checked.filters {
+			for _, column := range filterColumns(f) {
+				errs = append(errs, ix.checkColumn(column))
+			}
 		}
 		for _, o := range b.orders {
 			errs = append(errs, ix.checkColumn(o.Column))
@@ -394,7 +410,7 @@ func (b *Builder[T]) prepare(ctx context.Context) (*Searcher, *index, error) {
 		}
 	}
 
-	return s, ix, errors.Join(errs...)
+	return &checked, s, ix, errors.Join(errs...)
 }
 
 // checkColumn returns an error unless the database engine can filter or sort
@@ -412,11 +428,6 @@ func (ix *index) checkColumn(column string) error {
 // limited returns a function that limits a model query to n models.
 func limited[T any](n int) func(q *model.Builder[T]) *model.Builder[T] {
 	return func(q *model.Builder[T]) *model.Builder[T] { return q.Limit(n) }
-}
-
-func isList(v any) bool {
-	kind := reflect.ValueOf(v).Kind()
-	return kind == reflect.Slice || kind == reflect.Array
 }
 
 // check returns an error unless a search may filter or sort on column, as
@@ -454,7 +465,7 @@ func (ix *index) structField(column string) (reflect.StructField, bool) {
 // first.
 func (b *Builder[T]) database(ctx context.Context, ix *index) *model.Builder[T] {
 	dialect := db.From(ctx).Dialect()
-	q := b.filtered().WhereGroup(func(q *model.Builder[T]) *model.Builder[T] {
+	q := b.filtered(ctx, ix).WhereGroup(func(q *model.Builder[T]) *model.Builder[T] {
 		return matching(q, ix, b.terms, dialect)
 	})
 
@@ -475,23 +486,18 @@ func (b *Builder[T]) database(ctx context.Context, ix *index) *model.Builder[T] 
 }
 
 // filtered returns a model query of the rows SearchIndexed keeps that pass
-// the search's filters.
-func (b *Builder[T]) filtered() *model.Builder[T] {
+// the search's filters, which prepare checked.
+func (b *Builder[T]) filtered(ctx context.Context, ix *index) *model.Builder[T] {
 	q := model.Query[T]()
 	if indexed, ok := any(new(T)).(interface {
 		SearchIndexed(q *model.Builder[T]) *model.Builder[T]
 	}); ok {
 		q = q.Scope(indexed.SearchIndexed)
 	}
+	dialect := db.From(ctx).Dialect()
 	for _, f := range b.filters {
-		switch f.Op {
-		case In:
-			q = q.WhereIn(f.Column, f.Value)
-		case NotIn:
-			q = q.WhereNotIn(f.Column, f.Value)
-		default:
-			q = q.Where(f.Column, [...]string{"=", "!=", "<", "<=", ">", ">="}[f.Op], f.Value)
-		}
+		condition, args := ix.sql(dialect, f)
+		q = q.WhereRaw(condition, args...)
 	}
 
 	return q
@@ -615,11 +621,7 @@ func (b *Builder[T]) request(offset, limit int, count bool, vector db.Vector) Re
 	}
 	filters := make([]Filter, len(b.filters))
 	for i, f := range b.filters {
-		f.Value = value(f.Value)
-		if f.Op == In || f.Op == NotIn {
-			f.Value = values(b.filters[i].Value)
-		}
-		filters[i] = f
+		filters[i] = indexed(f)
 	}
 
 	request := Request{Terms: b.terms, Mode: b.mode, Vector: vector, Filters: filters, Orders: b.orders, Offset: offset, Limit: limit, Count: count, Options: b.options}

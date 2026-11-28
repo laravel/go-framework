@@ -220,10 +220,10 @@ func (s *Searcher) embed(ctx context.Context, ix *index, texts []string) ([]db.V
 // the rows SearchIndexed keeps whose embedding is at least the search's least
 // similarity to vector, with the search's filters, most similar first, and
 // then the key, newest first.
-func (b *Builder[T]) semantic(ix *index, vector db.Vector) *model.Builder[T] {
+func (b *Builder[T]) semantic(ctx context.Context, ix *index, vector db.Vector) *model.Builder[T] {
 	f, _ := ix.Embedding()
 
-	return b.filtered().WhereVectorSimilarTo(f.Column, vector, b.similarity()).OrderByDesc(ix.Key.Column).With(b.with...)
+	return b.filtered(ctx, ix).WhereVectorSimilarTo(f.Column, vector, b.similarity()).OrderByDesc(ix.Key.Column).With(b.with...)
 }
 
 // hybrid returns the keys of the database engine's hybrid search, best match
@@ -234,7 +234,7 @@ func (b *Builder[T]) hybrid(ctx context.Context, ix *index, vector db.Vector) ([
 	if err != nil {
 		return nil, err
 	}
-	semantic, err := b.keysOf(ctx, ix, b.semantic(ix, vector).Limit(fusedHits))
+	semantic, err := b.keysOf(ctx, ix, b.semantic(ctx, ix, vector).Limit(fusedHits))
 	if err != nil {
 		return nil, err
 	}
