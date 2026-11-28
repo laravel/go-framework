@@ -506,8 +506,9 @@ func (b *Builder[T]) database(ctx context.Context, ix *index) *model.Builder[T] 
 		return matching(q, ix, b.terms, dialect)
 	})
 
-	// The row whose key the terms are is the best match...
-	if key, ok := ix.termsKey(b.terms); ok {
+	// The row whose key the terms are is the best match, unless the
+	// search has orders of its own...
+	if key, ok := ix.termsKey(b.terms); ok && len(b.orders) == 0 {
 		q = q.OrderByRaw("case when "+dialect.Quote(ix.keyColumn())+" = ? then 0 else 1 end", key)
 	}
 	if columns := ix.fullText(); len(b.orders) == 0 && len(columns) > 0 && dialect != db.SQLite {
@@ -694,21 +695,27 @@ func (b *Builder[T]) hits(ctx context.Context, s *Searcher, ix *index, request R
 
 // found returns the keys of the matches that request asks the engine for,
 // and the number that match in all. When the key is tagged text and a text
-// search's terms are a key, the row with that key matches first, as on the
-// database engine, if SearchIndexed keeps it and its document passes the
-// filters, and the engine finds the other matches, which leave it out. The
-// engine never searches the key, so a part of a key matches nothing.
+// or hybrid search's terms are a key, the row with that key matches, as on
+// the database engine, if SearchIndexed keeps it and its document passes
+// the filters, and the engine finds the other matches, which leave it out.
+// The row comes first, or where the search's orders put it. The engine
+// never searches the key, so a part of a key matches nothing.
 func (b *Builder[T]) found(ctx context.Context, s *Searcher, ix *index, request Request) ([]any, int, error) {
 	if keepsNone(request.Filters) {
 		return []any{}, 0, nil
 	}
-	key, err := b.keyMatch(ctx, ix, request)
+	key, d, err := b.keyMatch(ctx, ix, request)
 	if err != nil {
 		return nil, 0, err
 	}
-	first, limit := key != nil && request.Offset == 0, request.Limit
 	if key != nil {
 		request.Filters = append(slices.Clip(request.Filters), indexed(Ne(ix.Key.Column, key)))
+	}
+	if key != nil && len(request.Orders) > 0 {
+		return b.placed(ctx, s, ix, request, key, d)
+	}
+	first, limit := key != nil && request.Offset == 0, request.Limit
+	if key != nil {
 		if first {
 			limit--
 		} else {
@@ -746,24 +753,90 @@ func keepsNone(filters []Filter) bool {
 	})
 }
 
-// keyMatch returns the key that a text search's terms are, when the key is
-// tagged text and SearchIndexed keeps the row with that key, and its
-// document passes request's filters, or else nil.
-func (b *Builder[T]) keyMatch(ctx context.Context, ix *index, request Request) (any, error) {
+// keyMatch returns the key that a text or hybrid search's terms are, with
+// its row's document, when the key is tagged text and SearchIndexed keeps
+// the row with that key, and its document passes request's filters, or else
+// nil.
+func (b *Builder[T]) keyMatch(ctx context.Context, ix *index, request Request) (any, Document, error) {
 	key, ok := ix.termsKey(b.terms)
-	if !ok || request.Mode != TextSearch {
-		return nil, nil
+	if !ok || request.Mode == SemanticSearch {
+		return nil, Document{}, nil
 	}
 	found, err := b.load(ctx, ix, []any{key})
 	if err != nil || len(found) == 0 {
-		return nil, err
+		return nil, Document{}, err
 	}
 	d, err := ix.documentFor(ctx, reflect.ValueOf(found[0]))
 	if err != nil || !d.Passes(request.Filters) {
-		return nil, err
+		return nil, Document{}, err
 	}
 
-	return key, nil
+	return key, d, nil
+}
+
+// placed returns the keys of the matches that request asks the engine for,
+// which leaves out key, with key's row, whose document is d, where the
+// search's orders put it among them, and the number that match in all.
+// It reads the engine's matches up to the end of the page and compares
+// their rows' documents with d, ties newest key first, as on the database
+// engine.
+func (b *Builder[T]) placed(ctx context.Context, s *Searcher, ix *index, request Request, key any, d Document) ([]any, int, error) {
+	offset, end := request.Offset, request.Offset+request.Limit
+	request.Offset, request.Limit = 0, end
+	hits, err := s.engine().Search(ctx, &ix.Index, request)
+	if err != nil {
+		return nil, 0, err
+	}
+	keys, err := ix.parseKeys(hits.Keys)
+	if err != nil {
+		return nil, 0, err
+	}
+	rows, err := model.Query[T]().WhereIn(ix.keyColumn(), keys).Get(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	documents := make(map[string]Document, len(rows))
+	for _, row := range rows {
+		if documents[keyString(reflect.ValueOf(row).FieldByIndex(ix.Key.path).Interface())], err = ix.documentFor(ctx, reflect.ValueOf(row)); err != nil {
+			return nil, 0, err
+		}
+	}
+	at := slices.IndexFunc(keys, func(k any) bool {
+		other, ok := documents[keyString(k)]
+		return ok && sortsBefore(request.Orders, d, key, other, k)
+	})
+	if at < 0 {
+		at = len(keys)
+	}
+	keys = slices.Insert(keys, at, key)
+
+	return keys[min(offset, len(keys)):min(end, len(keys))], hits.Total + 1, nil
+}
+
+// sortsBefore reports whether the document a, with key aKey, comes before b,
+// with key bKey, in orders, and then the key, newest first, with a missing
+// value first.
+func sortsBefore(orders []Order, a Document, aKey any, b Document, bKey any) bool {
+	for _, o := range orders {
+		var c int
+		switch x, y := a.Values[o.Column], b.Values[o.Column]; {
+		case x == nil && y == nil:
+		case x == nil:
+			c = -1
+		case y == nil:
+			c = 1
+		default:
+			c = compareValues(x, y)
+		}
+		if o.Desc {
+			c = -c
+		}
+		if c != 0 {
+			return c < 0
+		}
+	}
+
+	return compareKeys(aKey, bKey) > 0
 }
 
 // load returns the models with keys in their order, through SearchIndexed

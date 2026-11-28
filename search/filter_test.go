@@ -295,7 +295,7 @@ func uuidv7(ms uint64, n byte) uuid {
 
 type ticket struct {
 	ID        uuid      `json:"id" search:"text"`
-	Subject   string    `json:"subject" search:"text"`
+	Subject   string    `json:"subject" search:"text,sort"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
@@ -384,6 +384,17 @@ func TestTypedKeysMatchOnlyTheirOwnRow(t *testing.T) {
 			keys, err := search.Query[ticket](b.String()).Keys(ctx)
 			if err != nil || len(keys) != 2 || keys[0] != b {
 				t.Errorf("on %s, the keys that b matches are %v, %v, want b first", name, keys, err)
+			}
+			// ...unless the search has orders, which place the key's row
+			// among the text matches...
+			if found, err := search.Query[ticket](b.String()).OrderBy("subject").Get(ctx); err != nil || !slices.Equal(subjects(found), []string{"Duplicate of " + b.String(), "Login fails"}) {
+				t.Errorf("on %s, searching for b by subject found %q, %v, want the duplicate first", name, subjects(found), err)
+			}
+			for page, want := range map[int][]string{1: {"Duplicate of " + b.String()}, 2: {"Login fails"}, 3: {}} {
+				paginator, err := search.Query[ticket](b.String()).OrderBy("subject").Paginate(ctx, pagination.Page{Number: page, Size: 1})
+				if err != nil || paginator.Total() != 2 || !slices.Equal(subjects(paginator.Items()), want) {
+					t.Errorf("on %s, page %d of the key's matches by subject is %+v, %v, want %q of 2", name, page, paginator, err, want)
+				}
 			}
 			// ...and an integer key matches only its own row, never a
 			// longer key that starts with it.

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -41,6 +42,19 @@ type titled note
 func (titled) TableName() string              { return "searchtest_notes" }
 func (titled) SearchIndex() string            { return "titled_notes" }
 func (t titled) SearchEmbeddingInput() string { return "Title: " + t.Title }
+
+// numbered is a note whose key is tagged text, so a search for a note's
+// number finds it.
+type numbered struct {
+	ID        int64     `json:"id" search:"text"`
+	Title     string    `json:"title" search:"text"`
+	Embedding db.Vector `json:"embedding" search:"embedding,dimensions=4"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+func (numbered) TableName() string   { return "searchtest_notes" }
+func (numbered) SearchIndex() string { return "numbered_notes" }
 
 // topics are the words that keywords counts, one topic for each of an
 // embedding's first three dimensions.
@@ -117,7 +131,7 @@ func eachVectorDatabase(t *testing.T, embedder search.Embedder, test func(t *tes
 			for _, c := range configure {
 				c(cfg)
 			}
-			client := laraveltest.New(t, laravel.Options{Config: cfg, Drivers: drivers, Searchable: []any{note{}, titled{}, post{}}, SearchEmbedder: embedder})
+			client := laraveltest.New(t, laravel.Options{Config: cfg, Drivers: drivers, Searchable: []any{note{}, titled{}, numbered{}, post{}}, SearchEmbedder: embedder})
 			test(t, client, conn)
 		})
 	}
@@ -268,6 +282,43 @@ func TestSemanticSearchesRankNotesByMeaning(t *testing.T) {
 		// The searches embedded only their terms...
 		if got := embedder.batches(); slices.ContainsFunc(got, func(n int) bool { return n != 1 }) {
 			t.Errorf("the searches embedded batches of %v texts, want one text each", got)
+		}
+	})
+}
+
+func TestHybridSearchesFindANoteByItsKeyFirst(t *testing.T) {
+	eachVectorDatabase(t, &keywords{}, func(t *testing.T, client *laraveltest.Client, conn *db.DB) {
+		ctx := client.Context()
+		notes := seedNotes(t, ctx)
+		spaghetti := strconv.FormatInt(notes[2].ID, 10)
+		for _, engine := range []string{"database", "an engine"} {
+			if engine == "an engine" {
+				searchtest.New(client)
+				rows, err := model.Query[numbered]().Get(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := search.Sync(ctx, rows); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			// The spaghetti note's number matches no text, and its
+			// embedding is far from the number's, which is nearest the
+			// carbonara note's, and weighing meaning twice would rank that
+			// note first, but the note with the number still comes first...
+			found, err := search.Query[numbered](spaghetti).Hybrid().Weights(1, 2).Get(ctx)
+			if err != nil || len(found) < 2 || found[0].ID != notes[2].ID || slices.ContainsFunc(found[1:], func(n numbered) bool { return n.ID == notes[2].ID }) {
+				t.Errorf("on %s, a hybrid search for note %s found %+v, %v, want that note first, once", engine, spaghetti, found, err)
+			}
+			keys, err := search.Query[numbered](spaghetti).Hybrid().Weights(1, 2).Keys(ctx)
+			if err != nil || len(keys) != len(found) || keys[0] != notes[2].ID {
+				t.Errorf("on %s, the hybrid search's keys are %v, %v, want note %s first of %d", engine, keys, err, spaghetti, len(found))
+			}
+			page, err := search.Query[numbered](spaghetti).Hybrid().Weights(1, 2).Paginate(ctx, pagination.Page{Number: 1, Size: 1})
+			if err != nil || page.Total() != len(found) || len(page.Items()) != 1 || page.Items()[0].ID != notes[2].ID {
+				t.Errorf("on %s, page 1 of the hybrid search is %+v, %v, want note %s of %d", engine, page, err, spaghetti, len(found))
+			}
 		}
 	})
 }
