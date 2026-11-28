@@ -86,7 +86,7 @@ Laravel reads your search settings from environment variables. The defaults work
 <a name="search-engines"></a>
 ### Search engines
 
-The `database` engine searches PostgreSQL, MySQL, MariaDB, and SQLite directly and needs no extra environment variables. When you want to disable indexing and searching, such as on a staging server that shares production's database, set `SEARCH_ENGINE=discard`. The `discard` engine stores nothing and finds nothing.
+The `database` engine searches PostgreSQL, MySQL, MariaDB, and SQLite directly and needs no extra environment variables. When you want to disable indexing and searching, such as on a staging server that shares production's database, set `SEARCH_ENGINE=discard`. The `discard` engine stores nothing, finds nothing, and embeds nothing, so it never calls your [embedder](#embedding-your-models).
 
 To use a dedicated search service, set `SEARCH_ENGINE` along with that service's credentials in your `.env` file.
 
@@ -439,7 +439,7 @@ Your searches run unchanged across every engine, but each engine decides which r
 - The `database` engine matches a row when every word in the search terms matches at least one text column, in any order and ignoring case. Searching for "tomato soup" or "soup tomato" finds both a post titled "Tomato soup" and a post titled "Tomato" whose body mentions "soup", but not a post about "tomato sauce". Without an explicit order, PostgreSQL, MySQL, and MariaDB put the best `fulltext` matches first and break ties newest key first so results stay on the same page across requests. SQLite sorts every match newest key first.
 - Meilisearch tolerates typos and matches the last word as a prefix, so "bread" may also find "breakfast". By default it uses the `last` matching strategy: when fewer posts contain every word than the search requests, it drops trailing words until posts match, so "tomato soup" may also find "tomato sauce". To require every word, pass `Options(map[string]any{"matchingStrategy": "all"})`.
 - Typesense matches every word as a prefix and tolerates typos. When no post contains every word, it drops words until some posts match.
-- Turbopuffer finds posts that contain any of the words and ranks posts matching more words higher by BM25 score. It matches whole words only, so "carb" doesn't find "carbonara".
+- Turbopuffer finds posts that contain any of the words and ranks posts matching more words higher by BM25 score. It matches the last word as the start of a longer word, as a reader types, so "carb" finds "carbonara", and matches the other words whole. Turbopuffer doesn't tolerate typos, so "carbonra" finds nothing.
 
 On the `database` engine, text matches that tie in relevance come newest key first. On Meilisearch and Turbopuffer, tied text matches come in the engine's own order.
 
@@ -499,6 +499,12 @@ Laravel stores each model's embedding in a vector column on its table. Add the c
 
 ```go
 table.Vector("embedding", 1536).Nullable()
+```
+
+On PostgreSQL, you may also add an HNSW index, so semantic searches don't compare the terms' embedding with every row. Call `.Index()` on the vector column, or call `table.VectorIndex("embedding")` to index a column that already exists, as the [schema builder guide's section on vector columns](schema.md#vector-columns) describes. Keep the column nullable. Other databases may not support a vector index on it.
+
+```go
+table.Vector("embedding", 1536).Nullable().Index()
 ```
 
 Next, add a `db.Vector` field to your model and tag it with `embedding` and the matching dimension count:
@@ -581,7 +587,7 @@ func Options() laravel.Options {
 
 Once registered, Laravel embeds a post whenever it [syncs](#keeping-the-index-in-sync), at most 100 posts per call, and saves each embedding to the `embedding` column with a query that doesn't trigger another sync. That includes the `database` engine, which maintains no separate index but still embeds posts after `model.Create` and after any update that changes a tagged field. To embed posts that already exist in your database, run [`search:import`](#importing-and-flushing).
 
-By default, Laravel embeds all of a post's non-empty text fields joined with blank lines, including non-column text fields on a [document struct](#documents-with-other-fields) such as an author's name. If you want to embed different text, such as only the title when a post body exceeds your embedding model's token limit, define `SearchEmbeddingInput`. Because Laravel can't tell which fields `SearchEmbeddingInput` reads, defining it causes the model to sync on every update unless you also define [`SearchNeedsReindex`](#keeping-the-index-in-sync):
+By default, Laravel embeds only the post's text fields tagged `text`, `prefix`, or `fulltext`, on the model or on its [document struct](#documents-with-other-fields), skipping empty ones and joining the rest with blank lines. A field without a search tag, such as a user's password, is never embedded or sent to the index. If you want to embed different text, such as only the title when a post body exceeds your embedding model's token limit, define `SearchEmbeddingInput`. Because Laravel can't tell which fields `SearchEmbeddingInput` reads, defining it causes the model to sync on every update unless you also define [`SearchNeedsReindex`](#keeping-the-index-in-sync):
 
 ```go
 func (p Post) SearchEmbeddingInput() string {
@@ -811,7 +817,81 @@ A package registers an engine with `r.SearchEngine("algolia", algolia.New())` in
 <a name="testing"></a>
 ## Testing
 
-The `database` engine searches your test database directly, so a test can search the rows it creates. To test what your application sends to a search index without calling a search service or relying on database full-text matching, install the in-memory fake with `searchtest.New`. While installed, model writes sync to the fake and searches answer from it, matching terms anywhere in each text field without regard to case and applying all filters and orders:
+We recommend running your tests on the `database` engine, which new applications use by default. It searches your test database, so a test can create posts and search for them without a search service:
+
+```go
+// tests/feature/search_test.go
+package feature_test
+
+import (
+	"testing"
+
+	"go.laravel.com/search"
+
+	"app/database/factories"
+	"app/models"
+	"app/tests"
+)
+
+func TestSearchesFindOnlyPublishedPosts(t *testing.T) {
+	client := tests.New(t)
+	client.Create(factories.Post, func(p *models.Post) {
+		p.Title, p.Published = "Carbonara at home", true
+	})
+	client.Create(factories.Post, func(p *models.Post) {
+		p.Title, p.Published = "Draft about carbonara", false
+	})
+
+	posts, err := search.Query[models.Post]("carbonara").WhereEq("published", true).Get(client.Context())
+	if err != nil || len(posts) != 1 || posts[0].Title != "Carbonara at home" {
+		t.Errorf("found %v, %v, want only the published post", posts, err)
+	}
+}
+```
+
+If most of your tests don't care about search, you may set `SEARCH_ENGINE=discard` in `tests/tests.go`. The `discard` engine keeps nothing and finds nothing, and Laravel embeds nothing on it, so creating a model with an [embedding field](#embedding-your-models) doesn't call your embedder. A test that searches then sets the `database` engine again with `laraveltest.Env(map[string]string{"SEARCH_ENGINE": "database"})`.
+
+Your production engine may match words differently than the `database` engine, as [how each engine matches](#how-each-engine-matches) describes. To check searches against the real engine, put those tests in a file with a build tag such as `integration`. In this example, the test syncs posts to Typesense, whose host and API key come from the environment your tests run in:
+
+```go
+//go:build integration
+
+// tests/feature/search_integration_test.go
+package feature_test
+
+import (
+	"testing"
+
+	"go.laravel.com/laraveltest"
+	"go.laravel.com/search"
+
+	"app/database/factories"
+	"app/models"
+	"app/tests"
+)
+
+func TestTypesenseToleratesTypos(t *testing.T) {
+	client := tests.New(t, laraveltest.Env(map[string]string{"SEARCH_ENGINE": "typesense"}))
+	client.Command("search:flush Post").AssertSuccessful()
+	client.Command("search:index Post").AssertSuccessful()
+	client.Create(factories.Post, func(p *models.Post) { p.Title = "Carbonara at home" })
+
+	posts, err := search.Query[models.Post]("carbonra").Get(client.Context())
+	if err != nil || len(posts) != 1 {
+		t.Errorf("found %v, %v, want the carbonara post", posts, err)
+	}
+}
+```
+
+Run the tests tagged `integration` with `-tags`. A plain `go test ./...` leaves out files with a build tag, so your everyday test runs don't need a search service:
+
+```shell
+go test -tags integration ./...
+```
+
+A semantic search calls your `SearchEmbedder` to embed the reader's terms, so put semantic searches in the integration group too.
+
+To check what your application sends to an index, without a search service, install the in-memory fake with `searchtest.New`. While it's installed, model writes sync to the fake, and searches match the terms anywhere in each text field:
 
 ```go
 func TestPublishingAPostIndexesIt(t *testing.T) {
@@ -825,52 +905,7 @@ func TestPublishingAPostIndexesIt(t *testing.T) {
 }
 ```
 
-The fake also provides `AssertNotIndexed(post)`, `AssertNothingIndexed[models.Post]()`, and `Documents[models.Post]()`, which returns the stored documents keyed by column name.
-
-The fake also answers [semantic and hybrid searches](#semantic-search) by ranking stored embeddings with cosine similarity. Rather than calling an external embedding API during tests, supply a deterministic `SearchEmbedder` on the test application. In this example, `topicEmbedder` returns 1,536-dimensional vectors matching `dimensions=1536`, since Laravel rejects embeddings of another size. Each vector points along its text's topic axis, so texts of the same topic have a similarity of 1 and different topics have a similarity of 0:
-
-```go
-// topicEmbedder embeds each text as a vector that points at the text's
-// topic, or at topic 0 for a text the test doesn't name.
-type topicEmbedder map[string]int
-
-func (e topicEmbedder) Embed(_ context.Context, texts []string) ([]db.Vector, error) {
-	embeddings := make([]db.Vector, len(texts))
-	for i, text := range texts {
-		embeddings[i] = make(db.Vector, 1536)
-		embeddings[i][e[text]] = 1
-	}
-
-	return embeddings, nil
-}
-
-func TestPastaFindsTheCarbonaraPost(t *testing.T) {
-	embedder := topicEmbedder{
-		"pasta": 1,
-		"How I make carbonara\n\nGuanciale and eggs.": 1,
-		"Chocolate cake\n\nA sweet dessert.":          2,
-	}
-	client := tests.New(t, laraveltest.OptionFunc(func(_ testing.TB, o *laravel.Options) {
-		o.SearchEmbedder = embedder
-	}))
-	searchtest.New(client)
-	client.Create(factories.Post, func(p *models.Post) {
-		p.Title = "How I make carbonara"
-		p.Body = "Guanciale and eggs."
-	})
-	client.Create(factories.Post, func(p *models.Post) {
-		p.Title = "Chocolate cake"
-		p.Body = "A sweet dessert."
-	})
-
-	posts, err := search.Query[models.Post]("pasta").Semantic().Get(client.Context())
-	if err != nil || len(posts) != 1 || posts[0].Title != "How I make carbonara" {
-		t.Errorf("found %v, %v, want only the carbonara post", posts, err)
-	}
-}
-```
-
-The embedder receives the exact text Laravel embeds for each post. By default, that is the non-empty text fields in struct declaration order joined with blank lines, including non-column text fields on a [document struct](#documents-with-other-fields), or the string returned by `SearchEmbeddingInput`. Even with `searchtest.New`, each sync still writes embeddings to the model's table column, so run semantic tests on PostgreSQL with pgvector or on MariaDB.
+The fake also has `AssertNotIndexed(post)`, `AssertNothingIndexed[models.Post]()`, and `Documents[models.Post]()`, which returns the documents in the index.
 
 > [!NOTE]
 > On MySQL and MariaDB, a full-text search can't see rows written inside an uncommitted transaction, and refreshed tests never commit. To test `fulltext` search on MySQL or MariaDB, use `searchtest.New` or insert the rows in a seeder with [`laraveltest.SeedOnce`](testing.md#seeding-the-database), whose rows are committed.
