@@ -3,6 +3,7 @@ package laravel_test
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json/v2"
 	"errors"
 	"io"
@@ -929,6 +930,89 @@ func TestDatabaseSpansIncludeTableNames(t *testing.T) {
 			t.Errorf("%s: db.collection.name = %q, want %q", want.spanName, got, want.table)
 		}
 	}
+}
+
+// funcCommand is a command that runs run.
+type funcCommand struct {
+	name string
+	run  func(ctx context.Context) error
+}
+
+func (c *funcCommand) Name() string                                      { return c.name }
+func (c *funcCommand) Description() string                               { return "" }
+func (c *funcCommand) Run(ctx context.Context, _ *console.Console) error { return c.run(ctx) }
+
+func TestDatabaseSpansLastUntilTheRowsCloseAndCoverTransactions(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, cfg *config.Config, _ *db.DB) {
+		var read []int
+		var rowErr, noRow error
+		options := laravel.Options{
+			Config:  cfg,
+			Drivers: databaseDrivers,
+			Commands: []laravel.Command{&funcCommand{name: "orders:scan", run: func(ctx context.Context) error {
+				d := db.From(ctx)
+				rows, err := d.QueryContext(ctx, "select 1 union all select 2")
+				if err != nil {
+					return err
+				}
+				for rows.Next() {
+					var n int
+					if err := rows.Scan(&n); err != nil {
+						return err
+					}
+					read = append(read, n)
+					time.Sleep(20 * time.Millisecond)
+				}
+				if err := rows.Close(); err != nil {
+					return err
+				}
+				rowErr = d.QueryRowContext(ctx, "select * from missing_table").Scan(new(int))
+				noRow = d.QueryRowContext(ctx, "select 1 from apptest_sessions where 1 = 0").Scan(new(int))
+
+				tx, err := d.Begin(ctx)
+				if err != nil {
+					return err
+				}
+				if err := tx.Commit(ctx); err != nil {
+					return err
+				}
+				tx, err = d.Begin(ctx)
+				if err != nil {
+					return err
+				}
+				return tx.Rollback(ctx)
+			}}},
+		}
+		exporter := traced(&options)
+		laraveltest.New(t, options).Command("orders:scan").AssertSuccessful()
+
+		if !slices.Equal(read, []int{1, 2}) {
+			t.Errorf("QueryContext read %v, want [1 2]", read)
+		}
+		if !errors.As(rowErr, new(*db.QueryError)) {
+			t.Errorf("QueryRowContext on a missing table returned %v, want a *db.QueryError", rowErr)
+		}
+		if !errors.Is(noRow, sql.ErrNoRows) {
+			t.Errorf("QueryRowContext without a row returned %v, want sql.ErrNoRows", noRow)
+		}
+		spans := exporter.GetSpans()
+		command := spanNamed(t, spans, "orders:scan")
+		var names []string
+		for _, span := range spans {
+			if span.Parent.SpanID() == command.SpanContext.SpanID() {
+				names = append(names, span.Name)
+			}
+		}
+		if want := []string{"SELECT", "SELECT missing_table", "SELECT apptest_sessions", "BEGIN", "COMMIT", "BEGIN", "ROLLBACK"}; !slices.Equal(names, want) {
+			t.Errorf("the command's spans are %q, want %q", names, want)
+		}
+		if selected := spanNamed(t, spans, "SELECT"); selected.EndTime.Sub(selected.StartTime) < 40*time.Millisecond {
+			t.Errorf("the QueryContext span lasted %s, want it to last until the rows closed, at least 40ms", selected.EndTime.Sub(selected.StartTime))
+		}
+		if missing := spanNamed(t, spans, "SELECT missing_table"); missing.Status.Code != codes.Error {
+			t.Errorf("the failed QueryRowContext span's status is %v, want Error", missing.Status)
+		}
+	})
 }
 
 func TestScheduledTasksAndCommandEnvPropagation(t *testing.T) {

@@ -86,12 +86,15 @@ Laravel names each span and attaches attributes following OpenTelemetry's semant
 | Each try of a [workflow step](workflows.md#steps) | `step` and the step's name, such as `step charge card` |
 | Each [outgoing HTTP request](http-client.md) | The HTTP method, such as `GET` |
 | Each [database](database.md) query | The SQL operation and table, such as `SELECT orders`, or the operation alone when no table applies |
+| Each [database transaction](database.md#transactions) begun, committed, or rolled back | `BEGIN`, `COMMIT`, or `ROLLBACK` |
 | Each [cache](cache.md) operation | The operation name, such as `cache.get` |
 | Each [Redis](redis.md) command or pipeline | The command name, such as `GET`, or `PIPELINE` |
 | Each [email](mail.md#tracing-and-logging) rendered and sent | `mail.render` or `mail.send` |
 | Each [text message](sms.md) sent | `sms.send` |
 
 Laravel marks a span as failed when a request returns a `5xx` status, a command exits with an error, a job attempt, scheduled task, tick, background task, workflow run, or workflow step fails, a database query, cache operation, Redis command, email send, or SMS send fails, or an outgoing request gets a `4xx` or `5xx` response or no response at all. Spans never include bound query parameters, Redis command arguments, cached values, email addresses and bodies, or the phone numbers and text of SMS messages.
+
+A query that returns rows, such as one you read with `QueryContext`, ends its span when you close the rows, so the span covers the time your code spends reading them.
 
 When OpenTelemetry tracing is enabled, JSON log lines also include the active span's `trace_id` and `span_id` so log tools can link directly to the trace.
 

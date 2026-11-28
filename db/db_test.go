@@ -1591,7 +1591,7 @@ func TestListenersSeeEachQueryThatRan(t *testing.T) {
 		}
 	}
 	insert := `insert into "listened" ("id") values (?)`
-	want := []string{"create table listened (id integer)", insert, insert, "savepoint laravel_2", insert, "release savepoint laravel_2", "commit"}
+	want := []string{"create table listened (id integer)", insert, "begin", insert, "savepoint laravel_2", insert, "release savepoint laravel_2", "commit"}
 	if diff := cmp.Diff(want, statements); diff != "" {
 		t.Errorf("the listener saw other queries (-want +got):\n%s", diff)
 	}

@@ -569,17 +569,12 @@ func (d *DB) hold(ctx context.Context, kind holdKind) (func(), error) {
 // rows into memory before returning so the transaction connection stays free
 // for subsequent queries. Use [Cursor] to stream large result sets.
 func (d *DB) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
-	if d.tx == nil {
-		rows, _, start, err := d.openRows(ctx, statementHold, query, args...)
-		if err != nil {
-			return nil, err
-		}
-		return rows, d.finish(ctx, query, start, nil)
-	}
-
 	rows, err := d.rows(ctx, statementHold, query, args...)
 	if err != nil {
 		return nil, err
+	}
+	if d.tx == nil {
+		return stream{rows}.rows(ctx)
 	}
 	replayed, err := read(rows, false)
 	if err != nil {
@@ -589,52 +584,41 @@ func (d *DB) QueryContext(ctx context.Context, query string, args ...any) (*sql.
 	return replayed.rows(ctx)
 }
 
-// openRows runs a query as written. On error it calls finish and returns the
-// wrapped error. On success it returns the start time so the caller can call
-// finish either immediately or after reading and closing the rows.
-func (d *DB) openRows(ctx context.Context, kind holdKind, query string, args ...any) (*sql.Rows, func(), time.Time, error) {
+// rows runs a query as written, as QueryContext does, holding a
+// transaction's level as kind until the rows close. Its span lasts until the
+// rows close, too. An error that the database reports while the rows are
+// read, such as MySQL's for a row that NoWait found locked, is a
+// [*QueryError] too, so FailureOf classifies it.
+func (d *DB) rows(ctx context.Context, kind holdKind, query string, args ...any) (*rows, error) {
 	if err := d.usable(); err != nil {
-		return nil, nil, time.Time{}, err
+		return nil, err
 	}
 	args, err := d.bound(ctx, args)
 	if err != nil {
-		return nil, nil, time.Time{}, err
+		return nil, err
 	}
 	if d.tx == nil {
 		start := time.Now()
-		rows, err := d.reader(ctx, query).QueryContext(ctx, query, args...)
+		sqlRows, err := d.reader(ctx, query).QueryContext(ctx, query, args...)
 		d.recordWrite(ctx, query, err)
 		if err != nil {
-			return nil, nil, start, d.finish(ctx, query, start, err)
+			return nil, d.finish(ctx, query, start, err)
 		}
-		return rows, nil, start, nil
+		return &rows{Rows: sqlRows, ctx: ctx, db: d, sql: query, start: start}, nil
 	}
 
 	release, err := d.hold(ctx, kind)
 	if err != nil {
-		return nil, nil, time.Time{}, err
+		return nil, err
 	}
 	start := time.Now()
 	d.guard(ctx)
-	rows, err := d.tx.QueryContext(ctx, query, args...)
+	sqlRows, err := d.tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		release()
-		return nil, nil, start, d.finish(ctx, query, start, err)
+		return nil, d.finish(ctx, query, start, err)
 	}
 	d.recordWrite(ctx, query, nil)
-
-	return rows, release, start, nil
-}
-
-// rows runs a query as written, as QueryContext does, holding a
-// transaction's level as kind until the rows close. An error that the
-// database reports while the rows are read, such as MySQL's for a row that
-// NoWait found locked, is a [*QueryError] too, so FailureOf classifies it.
-func (d *DB) rows(ctx context.Context, kind holdKind, query string, args ...any) (*rows, error) {
-	sqlRows, release, start, err := d.openRows(ctx, kind, query, args...)
-	if err != nil {
-		return nil, err
-	}
 
 	return &rows{Rows: sqlRows, ctx: ctx, db: d, sql: query, start: start, release: release}, nil
 }
@@ -672,29 +656,16 @@ func (r *rows) Close() error {
 // rewriting ? placeholders, matching the [database/sql] interface. Any error is
 // deferred until the caller calls Scan on the returned [*sql.Row].
 func (d *DB) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
-	if d.tx != nil {
-		rows, err := d.rows(ctx, statementHold, query, args...)
-		if err != nil {
-			return replay{err: err}.row(ctx)
-		}
-		replayed, err := read(rows, true)
-		if err != nil {
-			return replay{err: err}.row(ctx)
-		}
-		return replayed.row(ctx)
+	rows, err := d.rows(ctx, statementHold, query, args...)
+	if err != nil {
+		return replay{err: err}.row(ctx)
+	}
+	replayed, err := read(rows, true)
+	if err != nil {
+		return replay{err: err}.row(ctx)
 	}
 
-	args, err := d.bound(ctx, args)
-	if unusable := d.usable(); unusable != nil || err != nil {
-		return replay{err: cmp.Or(unusable, err)}.row(ctx)
-	}
-	start := time.Now()
-	row := d.reader(ctx, query).QueryRowContext(ctx, query, args...)
-	rowErr := row.Err()
-	d.recordWrite(ctx, query, rowErr)
-	_ = d.finish(ctx, query, start, rowErr)
-
-	return row
+	return replayed.row(ctx)
 }
 
 // PrepareContext prepares query as written without rewriting ? placeholders,
