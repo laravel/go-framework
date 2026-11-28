@@ -2,6 +2,7 @@
 
 - [Introduction](#introduction)
 - [Running your application locally](#running-your-application-locally)
+    - [WebSockets](#websockets)
     - [Verification commands](#verification-commands)
 - [Developing with AI agents](#developing-with-ai-agents)
     - [Project instructions and skills](#project-instructions-and-skills)
@@ -39,6 +40,17 @@ Run your application's [console commands](console.md) through the `laravel` CLI 
 ```shell
 go run . route:list
 ```
+
+<a name="websockets"></a>
+### WebSockets
+
+If your application broadcasts events over WebSockets, run the local Reverb server in another terminal alongside `laravel dev`:
+
+```shell
+laravel reverb:start
+```
+
+To learn more about configuring the local server, check out the [WebSockets guide](websockets.md).
 
 <a name="verification-commands"></a>
 ### Verification commands

@@ -44,6 +44,7 @@ type Config struct {
 	Features Features
 
 	Broadcasting Broadcasting
+	Reverb       Reverb
 
 	Filesystems Filesystems
 	Mail        Mail
@@ -328,6 +329,7 @@ func FromEnv(env *Env) *Config {
 		Features: featuresFromEnv(env),
 
 		Broadcasting: broadcastingFromEnv(env),
+		Reverb:       reverbFromEnv(env),
 
 		Filesystems: filesystemsFromEnv(env),
 		Mail:        mailFromEnv(env, name),
