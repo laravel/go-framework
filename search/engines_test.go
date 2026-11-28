@@ -258,6 +258,11 @@ func TestMeilisearchWritesTaggedFieldsAndTranslatesSearches(t *testing.T) {
 		}
 		switch routeOf(req) {
 		case "POST /indexes/searchtest_posts/search":
+			// Meilisearch counts every match, though it pages through only
+			// the first 10,000...
+			if strings.Contains(string(req.Body), `"q":"everything"`) {
+				return httpclienttest.JSON(map[string]any{"hits": []any{}, "totalHits": 10600})
+			}
 			// The index is behind the database: it still holds post 99.
 			return httpclienttest.JSON(map[string]any{"hits": []any{map[string]any{"id": 3}, map[string]any{"id": 99}, map[string]any{"id": 2}}, "totalHits": 3, "facetDistribution": map[string]any{"user_id": map[string]any{"1": 1, "2": 1}}})
 		}
@@ -289,6 +294,7 @@ func TestMeilisearchWritesTaggedFieldsAndTranslatesSearches(t *testing.T) {
 		WhereIn("user_id", []int64{1, 2}).
 		WhereGe("created_at", time.Unix(seededAt, 0)).
 		WhereNe("slug", `say "hi" \ now`).
+		WhereLt("slug", "z").
 		OrderByDesc("created_at").
 		Limit(20).
 		With("user").
@@ -300,7 +306,7 @@ func TestMeilisearchWritesTaggedFieldsAndTranslatesSearches(t *testing.T) {
 		t.Errorf("the first post's user is %v, want Abigail, whom With loads", found[0].User)
 	}
 	searches := sent(http, "POST /indexes/searchtest_posts/search")
-	assertJSON(t, "the search", searches[0].Body, `{"q":"carbonara","filter":"published=true AND user_id IN [1, 2] AND created_at>=`+itoa(seededAt)+` AND slug!=\"say \\\"hi\\\" \\\\ now\"","sort":["created_at:desc"],"page":1,"hitsPerPage":20}`)
+	assertJSON(t, "the search", searches[0].Body, `{"q":"carbonara","filter":"published=true AND user_id IN [1, 2] AND created_at>=`+itoa(seededAt)+` AND slug!=\"say \\\"hi\\\" \\\\ now\" AND slug<\"z\"","sort":["created_at:desc"],"page":1,"hitsPerPage":20}`)
 
 	page, err := search.Query[post]("carbonara").Paginate(ctx, pagination.Page{Number: 2, Size: 2})
 	if err != nil {
@@ -315,6 +321,16 @@ func TestMeilisearchWritesTaggedFieldsAndTranslatesSearches(t *testing.T) {
 	searches = sent(http, "POST /indexes/searchtest_posts/search")
 	assertJSON(t, "the page's search", searches[1].Body, `{"q":"carbonara","page":2,"hitsPerPage":2}`)
 	assertJSON(t, "the simple page's search", searches[2].Body, `{"q":"carbonara","offset":2,"limit":3}`)
+	if page, err := search.Query[post]("everything").Paginate(ctx, pagination.Page{Number: 1, Size: 15}); err != nil || page.Total() != 10000 || page.LastPage() != 667 {
+		t.Errorf("10,600 matches have %d pages of %v (%v), want 667 pages of the 10,000 that Meilisearch pages through", page.LastPage(), page.Total(), err)
+	}
+	// The second page of a search for post 2's key starts a hit early, as
+	// the key's row comes first, and still counts every match...
+	if page, err := search.Query[post](strconv.FormatInt(posts[1].ID, 10)).Paginate(ctx, pagination.Page{Number: 2, Size: 2}); err != nil || page.Total() != 4 {
+		t.Errorf("the second page of post 2's key counts %d matches (%v), want its row and Meilisearch's 3", page.Total(), err)
+	}
+	searches = sent(http, "POST /indexes/searchtest_posts/search")
+	assertJSON(t, "the second page of a key's search", searches[len(searches)-1].Body, `{"q":"`+strconv.FormatInt(posts[1].ID, 10)+`","filter":"id!=`+strconv.FormatInt(posts[1].ID, 10)+`","page":1,"hitsPerPage":3}`)
 
 	keys, err := search.Query[post]("carbonara").Keys(ctx)
 	if err != nil || !slices.Equal(keys, []any{int64(3), int64(99), int64(2)}) {
@@ -380,7 +396,7 @@ func TestMeilisearchWritesTaggedFieldsAndTranslatesSearches(t *testing.T) {
 }
 
 func TestTypesenseCreatesTheCollectionOnTheFirstWriteAndTranslatesSearches(t *testing.T) {
-	var exists atomic.Bool
+	var exists, retyped atomic.Bool
 	client, http := engineClient(t, func(cfg *config.Config) {
 		cfg.Search.Engine = "typesense"
 		cfg.Search.Typesense = config.Typesense{Host: "typesense.test", Port: 8108, Protocol: "http", APIKey: "xyz"}
@@ -400,10 +416,20 @@ func TestTypesenseCreatesTheCollectionOnTheFirstWriteAndTranslatesSearches(t *te
 				map[string]any{"document": map[string]any{"id": "99"}},
 				map[string]any{"document": map[string]any{"id": "2"}},
 			}})
+		case "PATCH /collections/searchtest_posts":
+			if retyped.Load() {
+				return httpclienttest.JSON(map[string]any{"message": `Field "user_id" ... {"name":"user_id","type":"string"},{"name":"title","type":"string"},{"name":"slug","type":"string"}`}).WithStatus(400)
+			}
+			return httpclienttest.JSON(map[string]any{})
 		case "GET /collections/searchtest_posts":
-			// The title gained a facet, and created_at is new...
+			// The title gained a facet, and created_at is new, or user_id
+			// is text...
+			userID := "int64"
+			if retyped.Load() {
+				userID = "string"
+			}
 			return httpclienttest.JSON(map[string]any{"name": "searchtest_posts", "fields": []any{
-				map[string]any{"name": "user_id", "type": "int64", "facet": true, "sort": false, "optional": false, "index": true},
+				map[string]any{"name": "user_id", "type": userID, "facet": true, "sort": false, "optional": false, "index": true},
 				map[string]any{"name": "title", "type": "string", "facet": true, "sort": false, "optional": false, "index": true},
 				map[string]any{"name": "slug", "type": "string", "facet": true, "sort": false, "optional": false},
 				map[string]any{"name": "body", "type": "string", "facet": false, "sort": false, "optional": false},
@@ -504,6 +530,15 @@ func TestTypesenseCreatesTheCollectionOnTheFirstWriteAndTranslatesSearches(t *te
 		{"name":"title","type":"string","facet":false,"sort":false,"optional":false},
 		{"name":"created_at","type":"int64","facet":true,"sort":true,"optional":false}]}`)
 
+	// Typesense can't change user_id's type in place, so the error names
+	// only that field, without Typesense's answer, and the rebuild...
+	retyped.Store(true)
+	client.Command("search:index post").AssertFailed().
+		AssertErrorOutputContains("search: Typesense can't change the type of `user_id` from string to int64 of index `searchtest_posts` in place; run `search:delete-index post`, then `search:index post` and `search:import post`").
+		AssertErrorOutputMissing("title").
+		AssertErrorOutputMissing(`Field "user_id"`)
+	retyped.Store(false)
+
 	client.Command("search:flush post").AssertSuccessful()
 	if len(sent(http, "DELETE /collections/searchtest_posts")) != 1 {
 		t.Errorf("flush sent %v, want the collection's deletion", http.Sent())
@@ -526,6 +561,12 @@ func turbopufferSchema(schema map[string]any) map[string]any {
 			continue
 		}
 		attribute = maps.Clone(attribute)
+		// Turbopuffer stops searching an attribute set to false, which
+		// stays unfilterable...
+		if attribute["full_text_search"] == false {
+			delete(attribute, "full_text_search")
+			attribute["filterable"] = false
+		}
 		if attribute["full_text_search"] != nil {
 			attribute["full_text_search"] = map[string]any{"k1": 1.2, "tokenizer": "word_v4"}
 			if attribute["filterable"] == nil {
@@ -656,6 +697,23 @@ func TestTurbopufferRanksByBM25AndCountsTheMatches(t *testing.T) {
 	if again := sent(http, "POST /v2/namespaces/searchtest_posts"); len(again) != len(writes) {
 		t.Errorf("the second search:index sent %d writes, want none", len(again)-len(writes))
 	}
+
+	// An attribute that the tags no longer search, such as an earlier
+	// release's _laravel_key, stops being searched, and then the namespace
+	// is up to date...
+	mu.Lock()
+	held["_laravel_key"] = map[string]any{"type": "string", "filterable": false, "full_text_search": map[string]any{"k1": 1.2}}
+	mu.Unlock()
+	client.Command("search:index post").AssertSuccessful().AssertErrorOutputContains("Index `searchtest_posts` updated.")
+	writes = sent(http, "POST /v2/namespaces/searchtest_posts")
+	var leftover struct {
+		Schema map[string]jsontext.Value `json:"schema"`
+	}
+	if err := json.Unmarshal(writes[len(writes)-1].Body, &leftover); err != nil {
+		t.Fatal(err)
+	}
+	assertJSON(t, "the leftover attribute", leftover.Schema["_laravel_key"], `{"type":"string","full_text_search":false}`)
+	client.Command("search:index post").AssertSuccessful().AssertErrorOutputContains("Index `searchtest_posts` is up to date.")
 
 	// A tag that makes a field filterable changes the namespace in place,
 	// but Turbopuffer can't change an attribute's type...
@@ -1120,6 +1178,11 @@ func TestTypesenseSearchesByMeaningThroughMultiSearch(t *testing.T) {
 				if one["collection"] == "searchtest_posts" {
 					ids = []string{"2", "3"}[:len(ids)]
 				}
+				// ...and a search for travel finds the cake and the trip
+				// equally similar, which Typesense returns oldest first...
+				if strings.Contains(one["vector_query"], "[0,0,1,1]") {
+					ids, distances = []string{"2", "4"}, []float64{0.2, 0.2}
+				}
 				hits := []any{}
 				for i, id := range ids {
 					if one["page"] == "1" {
@@ -1149,6 +1212,11 @@ func TestTypesenseSearchesByMeaningThroughMultiSearch(t *testing.T) {
 	if got := noteTitles(t, found, err); !slices.Equal(got, []string{"How I make carbonara", "Spaghetti for dessert"}) {
 		t.Errorf("found %q", got)
 	}
+	// ...but Laravel puts the newest first, as the database engine does...
+	tied, err := search.Query[note]("travel").Semantic().Get(ctx)
+	if got := noteTitles(t, tied, err); !slices.Equal(got, []string{"Packing for Japan", "Chocolate cake"}) {
+		t.Errorf("the tied notes are %q, want the newest first", got)
+	}
 	// Laravel fuses the rankings: the spaghetti note leads both...
 	hybrid, err := search.Query[note]("pasta").Hybrid().Weights(1, 3).MinSimilarity(0.5).Paginate(ctx, pagination.Page{Number: 1, Size: 1})
 	if err != nil || hybrid.Total() != 2 || len(hybrid.Items()) != 1 || hybrid.Items()[0].Title != "Spaghetti for dessert" {
@@ -1161,13 +1229,20 @@ func TestTypesenseSearchesByMeaningThroughMultiSearch(t *testing.T) {
 		t.Fatal(err)
 	}
 	searches := sent(http, "POST /multi_search")
-	if len(searches) != 4 {
-		t.Fatalf("sent %d multi-searches, want 4", len(searches))
+	if len(searches) != 5 {
+		t.Fatalf("sent %d multi-searches, want 5", len(searches))
 	}
-	assertJSON(t, "the semantic search", searches[0].Body, `{"searches":[{"collection":"searchtest_notes","q":"*","query_by":"title,body","vector_query":"embedding:([1,0,0,1], k: 1000, distance_threshold: 0.4)","exclude_fields":"embedding","page":"1","per_page":"10"}]}`)
+	searches = slices.Delete(searches, 1, 2)
 	var page = func(n int, params string) string {
 		return `{"collection":"searchtest_notes",` + params + `,"page":"` + strconv.Itoa(n) + `","per_page":"250"}`
 	}
+	// A semantic search reads the first 1,000 matches, which Laravel sorts
+	// and pages...
+	var semanticSearches []string
+	for n := 1; n <= 4; n++ {
+		semanticSearches = append(semanticSearches, page(n, `"q":"*","query_by":"title,body","vector_query":"embedding:([1,0,0,1], k: 1000, distance_threshold: 0.4)","exclude_fields":"embedding"`))
+	}
+	assertJSON(t, "the semantic search", searches[0].Body, `{"searches":[`+strings.Join(semanticSearches, ",")+`]}`)
 	var hybridSearches []string
 	for _, params := range []string{`"q":"pasta","query_by":"title,body","exclude_fields":"embedding"`, `"q":"*","query_by":"title,body","vector_query":"embedding:([1,0,0,1], k: 1000, distance_threshold: 0.5)","exclude_fields":"embedding"`} {
 		for n := 1; n <= 4; n++ {
@@ -1177,7 +1252,11 @@ func TestTypesenseSearchesByMeaningThroughMultiSearch(t *testing.T) {
 	assertJSON(t, "the hybrid search", searches[1].Body, `{"searches":[`+strings.Join(hybridSearches, ",")+`]}`)
 	// The posts have no embedding field, so Typesense embeds them and the
 	// terms with TYPESENSE_EMBEDDING_MODEL...
-	assertJSON(t, "the semantic search of posts", searches[2].Body, `{"searches":[{"collection":"searchtest_posts","q":"pasta recipes","query_by":"embedding","prefix":"false","vector_query":"embedding:([], k: 1000, distance_threshold: 0.4)","exclude_fields":"embedding","page":"1","per_page":"10"}]}`)
+	var postsSearches []string
+	for n := 1; n <= 4; n++ {
+		postsSearches = append(postsSearches, `{"collection":"searchtest_posts","q":"pasta recipes","query_by":"embedding","prefix":"false","vector_query":"embedding:([], k: 1000, distance_threshold: 0.4)","exclude_fields":"embedding","page":"`+strconv.Itoa(n)+`","per_page":"250"}`)
+	}
+	assertJSON(t, "the semantic search of posts", searches[2].Body, `{"searches":[`+strings.Join(postsSearches, ",")+`]}`)
 	var posts struct {
 		Searches []map[string]string `json:"searches"`
 	}

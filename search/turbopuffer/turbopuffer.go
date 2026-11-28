@@ -552,7 +552,15 @@ func (e *Engine) SyncIndex(ctx context.Context, index *search.Index) (search.Syn
 	}
 
 	changed := false
-	for name, want := range write["schema"].(map[string]any) {
+	schema := write["schema"].(map[string]any)
+	for name, have := range metadata.Schema {
+		// An attribute that the tags no longer search, such as a field whose
+		// text tag was removed, stops being searched...
+		if _, declared := schema[name]; !declared && have["full_text_search"] != nil {
+			schema[name], changed = map[string]any{"type": have["type"], "full_text_search": false}, true
+		}
+	}
+	for name, want := range schema {
 		have, ok := metadata.Schema[name]
 		attribute := attributeOf(want)
 		switch {

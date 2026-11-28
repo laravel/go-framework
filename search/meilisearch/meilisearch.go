@@ -135,10 +135,15 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 	if request.Mode != search.TextSearch {
 		return e.byMeaning(ctx, index, request, body)
 	}
-	// Pages count every match, which offset and limit only estimate...
-	if request.Offset%request.Limit == 0 {
+	// Pages count every match, which offset and limit only estimate, so a
+	// count from an offset between pages reads the hits up to it...
+	skip := 0
+	switch {
+	case request.Offset%request.Limit == 0:
 		body["page"], body["hitsPerPage"] = request.Offset/request.Limit+1, request.Limit
-	} else {
+	case request.Count:
+		body["page"], body["hitsPerPage"], skip = 1, request.Offset+request.Limit, request.Offset
+	default:
 		body["offset"], body["limit"] = request.Offset, request.Limit
 	}
 	if err := withOptions(body, request.Options); err != nil {
@@ -166,11 +171,13 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 	if err := json.Unmarshal(res.Body, &raw); err != nil {
 		return search.Hits{}, err
 	}
-	hits := search.Hits{Keys: make([]string, 0, len(found.Hits)), Total: found.EstimatedTotalHits, Raw: raw}
+	// Meilisearch counts every match, but pages through at most
+	// maxTotalHits, so the last page has hits...
+	hits := search.Hits{Keys: make([]string, 0, len(found.Hits)), Total: min(found.EstimatedTotalHits, maxTotalHits), Raw: raw}
 	if found.TotalHits != nil {
-		hits.Total = *found.TotalHits
+		hits.Total = min(*found.TotalHits, maxTotalHits)
 	}
-	for _, hit := range found.Hits {
+	for _, hit := range found.Hits[min(skip, len(found.Hits)):] {
 		hits.Keys = append(hits.Keys, keyText(hit[index.Key.Column]))
 	}
 
@@ -587,9 +594,6 @@ func filter(index *search.Index, f search.Filter) (string, error) {
 	}
 	switch f := f.(type) {
 	case search.Comparison:
-		if field, _ := index.Field(f.Column); field.Kind == search.String && f.Op != search.Equal && f.Op != search.NotEqual {
-			return "", fmt.Errorf("search: Meilisearch compares the text of `%s` in index %s only for equality, so it can't filter it by %s; filter it with WhereEq, WhereNe, WhereIn, or WhereNotIn", f.Column, index.Name, f.Op)
-		}
 		condition := f.Column + f.Op.String() + literal(f.Value)
 		if f.Op == search.NotEqual {
 			condition = notNull(f.Column, condition)

@@ -206,9 +206,15 @@ func TestEnginesFilterForReal(t *testing.T) {
 				}
 				eventuallySorted(t, ctx, test.name, test.query, test.want)
 			}
-			_, err = search.Query[task]("task").WhereGt("category", "a").Get(ctx)
-			if refuses := engine.name != "turbopuffer"; refuses != (err != nil && strings.Contains(err.Error(), "only for equality")) {
-				t.Errorf("a text range returned %v", err)
+			// Meilisearch and Turbopuffer compare text, and Typesense only
+			// for equality...
+			categories := search.Query[task]("task").WhereGt("category", "m")
+			if engine.name == "typesense" {
+				if _, err := categories.Get(ctx); err == nil || !strings.Contains(err.Error(), "only for equality") {
+					t.Errorf("a text range returned %v, want Typesense's equality error", err)
+				}
+			} else {
+				eventuallySorted(t, ctx, "the categories after m", categories, []string{"Brew tea task", "Write notes task"})
 			}
 		})
 	}

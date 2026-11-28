@@ -174,9 +174,7 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 	case search.HybridSearch:
 		return e.hybrid(ctx, index, request, params)
 	case search.SemanticSearch:
-		if err := e.semantic(index, request, params); err != nil {
-			return search.Hits{}, err
-		}
+		return e.byMeaning(ctx, index, request, params)
 	}
 
 	hits := search.Hits{Keys: []string{}, Raw: map[string]any{}}
@@ -309,6 +307,68 @@ func (e *Engine) multiSearch(ctx context.Context, index *search.Index, searches 
 	return answer.Results, false, nil
 }
 
+// byMeaning runs a semantic search as one multi-search of the first 1,000
+// nearest documents, 250 a page, and sorts and pages them with
+// search.Ranked, so matches that tie come newest key first, as on the
+// database engine, instead of in Typesense's order.
+func (e *Engine) byMeaning(ctx context.Context, index *search.Index, request search.Request, params url.Values) (search.Hits, error) {
+	if err := e.semantic(index, request, params); err != nil {
+		return search.Hits{}, err
+	}
+	withOptions(params, request.Options)
+	results, missing, err := e.multiSearch(ctx, index, pages(params)...)
+	if err != nil || missing {
+		return search.Hits{Keys: []string{}, Raw: map[string]any{}}, err
+	}
+	var similar []search.Scored
+	for _, result := range results {
+		found, err := hitsOf(index, result)
+		if err != nil {
+			return search.Hits{}, err
+		}
+		for _, hit := range found {
+			similar = append(similar, search.Scored{Key: hit.Document.ID, Score: 1 - hit.VectorDistance})
+		}
+	}
+	hits := search.Page(request, search.Ranked(index, similar))
+
+	return hits, json.Unmarshal(results[0], &hits.Raw)
+}
+
+// pages returns the searches with params of the first 1,000 matches, 250 a
+// page.
+func pages(params url.Values) []url.Values {
+	var searches []url.Values
+	for page := 1; page <= neighbors/maxPerPage; page++ {
+		one := maps.Clone(params)
+		one.Set("page", strconv.Itoa(page))
+		one.Set("per_page", strconv.Itoa(maxPerPage))
+		searches = append(searches, one)
+	}
+
+	return searches
+}
+
+// hit is a document that a Typesense search found.
+type hit struct {
+	Document struct {
+		ID string `json:"id"`
+	} `json:"document"`
+	VectorDistance float64 `json:"vector_distance"`
+}
+
+// hitsOf returns the hits of a search's result.
+func hitsOf(index *search.Index, result jsontext.Value) ([]hit, error) {
+	var found struct {
+		Hits []hit `json:"hits"`
+	}
+	if err := json.Unmarshal(result, &found); err != nil {
+		return nil, fmt.Errorf("search: Typesense's answer to a search of collection %s isn't a search result: %w", index.Name, err)
+	}
+
+	return found.Hits, nil
+}
+
 // hybrid runs a hybrid search as one multi-search of the first 1,000 text
 // matches and the first 1,000 semantic matches, 250 a page, and fuses and
 // pages both rankings with search.Fuse, as the database engine does.
@@ -326,12 +386,7 @@ func (e *Engine) hybrid(ctx context.Context, index *search.Index, request search
 	var searches []url.Values
 	for _, params := range []url.Values{text, semantic} {
 		withOptions(params, request.Options)
-		for page := 1; page <= neighbors/maxPerPage; page++ {
-			one := maps.Clone(params)
-			one.Set("page", strconv.Itoa(page))
-			one.Set("per_page", strconv.Itoa(maxPerPage))
-			searches = append(searches, one)
-		}
+		searches = append(searches, pages(params)...)
 	}
 	results, missing, err := e.multiSearch(ctx, index, searches...)
 	if err != nil || missing {
@@ -341,18 +396,11 @@ func (e *Engine) hybrid(ctx context.Context, index *search.Index, request search
 	var textKeys []string
 	var similar []search.Scored
 	for i, result := range results {
-		var found struct {
-			Hits []struct {
-				Document struct {
-					ID string `json:"id"`
-				} `json:"document"`
-				VectorDistance float64 `json:"vector_distance"`
-			} `json:"hits"`
+		found, err := hitsOf(index, result)
+		if err != nil {
+			return search.Hits{}, err
 		}
-		if err := json.Unmarshal(result, &found); err != nil {
-			return search.Hits{}, fmt.Errorf("search: Typesense's answer to a search of collection %s isn't a search result: %w", index.Name, err)
-		}
-		for _, hit := range found.Hits {
+		for _, hit := range found {
 			if i < len(results)/2 {
 				textKeys = append(textKeys, hit.Document.ID)
 			} else {
@@ -625,7 +673,7 @@ func (e *Engine) SyncIndex(ctx context.Context, index *search.Index) (search.Syn
 	}
 
 	var changes []any
-	var changed []string
+	var changed, retyped []string
 	for _, f := range e.schema(index)["fields"].([]field) {
 		at := slices.IndexFunc(existing.Fields, func(e field) bool { return e.Name == f.Name })
 		switch {
@@ -633,17 +681,23 @@ func (e *Engine) SyncIndex(ctx context.Context, index *search.Index) (search.Syn
 			changes = append(changes, f)
 		case !existing.Fields[at].same(f):
 			changes = append(changes, map[string]any{"name": f.Name, "drop": true}, f)
-		default:
-			continue
+			changed = append(changed, "`"+f.Name+"`")
+			if have := existing.Fields[at].Type; have != f.Type {
+				retyped = append(retyped, fmt.Sprintf("`%s` from %s to %s", f.Name, have, f.Type))
+			}
 		}
-		changed = append(changed, "`"+f.Name+"`")
 	}
 	if len(changes) == 0 {
 		return search.IndexUpToDate, nil
 	}
 	res, err = e.client().JSON(map[string]any{"fields": changes}).Patch(ctx, route)
 	if err == nil && res.Status == 400 {
-		return search.IndexUpToDate, search.RebuildError("Typesense", index, fmt.Sprintf("the fields %s, because %s,", strings.Join(changed, ", "), strings.TrimSpace(res.Text())))
+		// Name only what changed, since Typesense's answer lists every field...
+		change := "the type of " + strings.Join(retyped, " and of ")
+		if len(retyped) == 0 {
+			change = "the settings of " + cmp.Or(strings.Join(changed, ", "), "the fields")
+		}
+		return search.IndexUpToDate, search.RebuildError("Typesense", index, change)
 	}
 
 	return search.IndexUpdated, answered(res, err, "PATCH", route)
