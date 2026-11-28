@@ -97,6 +97,7 @@ Each engine reads its settings from your models' [search tags](#search-tags), so
 - Turbopuffer ranks a search by its terms or by one field, never both, and every search has terms, so a search with `OrderBy` returns an error on Turbopuffer. Let relevance rank the matches there, or search with Meilisearch or Typesense when the order matters.
 - Typesense keeps each model's key as the document's ID, as text. A search may compare the key with `WhereEq`, `WhereNe`, `WhereIn`, and `WhereNotIn` there, but can't sort by it or compare it with `WhereLt` and the other ranges.
 - Without `Limit`, `Get` returns the first 1,000 matches on an engine that keeps an index. The database engine returns every match.
+- Meilisearch adds each write to its index in the background, so a search may not find a post for a moment after `model.Create` returns.
 
 <a name="creating-the-indexes"></a>
 ### Creating the indexes
@@ -106,6 +107,8 @@ Meilisearch, Typesense, and Turbopuffer each need settings for your index, such 
 ```shell
 laravel search:index
 ```
+
+The command prints a line for each index, such as ``Index `posts` created.`` the first time and ``Index `posts` is up to date.`` once the index has the settings your tags ask for.
 
 To sync only some models' indexes, pass their names, as in `laravel search:index Post`. Typesense and Turbopuffer also create a missing index on the first write, so an application works before anyone runs the command. Meilisearch creates one too, but rejects filters and sorts until `search:index` sets them.
 
@@ -136,8 +139,8 @@ type Post struct {
 
 | Tag | The field is | The database engine matches it with |
 | --- | --- | --- |
-| `text` | Text that a search matches anywhere, such as a title | `like '%terms%'`, ignoring case |
-| `prefix` | Text that a search matches from its start, such as an email address or a slug | `like 'terms%'`, which can use an ordinary index |
+| `text` | Text that a search matches anywhere, such as a title | `like '%word%'` for each word, ignoring case |
+| `prefix` | Text that a search matches from its start, such as an email address or a slug | `like 'word%'` for each word, which can use an ordinary index |
 | `fulltext` | Long text with a full-text index, such as a post's body | The database's full-text search, ranked by relevance |
 | `weight=N` | Text whose matches rank above matches in lighter fields | Nothing, since `like` doesn't rank |
 | `filter` | A value that searches filter by | Any condition on the column |
@@ -237,6 +240,11 @@ Both branches return a `*pagination.Paginator[models.Post]`, the same paginator 
 
 Without an order, the database engine puts the closest full-text matches first on PostgreSQL, MySQL, and MariaDB. Matches that tie are sorted newest key first, so each match stays on the same page from one request to the next. On SQLite, which has no full-text ranking, every match is sorted newest key first.
 
+When a reader types several words, such as "tomato soup", the database engine finds the posts that contain every word, in any order. Each word may match any of the text fields, so a post titled "Tomato" whose body mentions soup is a match. Each search service matches words in its own way:
+
+- Meilisearch puts the posts with every word first. When fewer posts contain every word than the search asks for, Meilisearch also returns posts that are missing the last words, because its `matchingStrategy` defaults to `last`. To find only the posts with every word, pass `Options(map[string]any{"matchingStrategy": "all"})`, as [engine parameters](#engine-parameters) describes.
+- Turbopuffer finds the posts that contain any of the words, and ranks the posts that match more of them higher. It matches whole words only, so "carb" doesn't find a post about carbonara.
+
 <a name="filters-and-ordering"></a>
 ### Filters and ordering
 
@@ -291,7 +299,7 @@ if err != nil {
 return web.JSON(results["facetDistribution"])
 ```
 
-`Raw` returns the service's JSON answer as a `map[string]any`. A parameter you pass with `Options` replaces Laravel's parameter of the same name, such as Meilisearch's `hitsPerPage`. The database engine ignores `Options`, and on it `Raw` returns an error, because the database engine runs each search as a query of your table.
+`Raw` returns the service's JSON answer as a `map[string]any`. A parameter you pass with `Options` replaces Laravel's parameter of the same name, such as Meilisearch's `hitsPerPage`. A few parameters are other names for a parameter Laravel sends, such as Turbopuffer's `top_k`, which is another name for its `limit`. The service would reject or ignore one of them beside Laravel's, so the search returns an error that names Laravel's parameter, and you may set that parameter in `Options` instead. The database engine ignores `Options`, and on it `Raw` returns an error, because the database engine runs each search as a query of your table.
 <a name="semantic-search"></a>
 ## Semantic search
 
@@ -406,6 +414,12 @@ Closeness is the cosine similarity of two embeddings, from 1 for the same meanin
 posts, err := search.Query[models.Post](q).Semantic().MinSimilarity(0.75).Paginate(r, r.Page(15))
 ```
 
+The right least similarity depends on your embedding model, because each model spreads its similarities differently. For example, on a blog's posts, the `all-MiniLM-L12-v2` model gave even its closest matches a similarity of about 0.56, so a semantic search with the default of 0.6 found nothing, while `bge-small-en-v1.5` gave its matches similarities from 0.47 to 0.74. To choose a value, run a few searches your readers would type with a low least similarity, look at the similarity where the matches stop making sense, and pass a value above it:
+
+```go
+posts, err := search.Query[models.Post](q).Semantic().MinSimilarity(0.45).Paginate(r, r.Page(15))
+```
+
 Filters, `With`, `Limit`, and every terminal work as they do for a text search. Similarity is the order, so a semantic search with `OrderBy`, `Latest`, or `Oldest` returns an error that names the conflict. A semantic search still needs terms, so handle an empty search box before calling `search.Query`, as [searching](#searching) describes.
 
 <a name="hybrid-search"></a>
@@ -423,7 +437,7 @@ Both rankings count the same by default. If you'd like meaning to count more, su
 posts, err := search.Query[models.Post](q).Hybrid().Weights(1, 2).Paginate(r, r.Page(15))
 ```
 
-`MinSimilarity` sets the least similarity of a hybrid search's semantic matches, so a post that's neither close in meaning nor contains the reader's words never appears. On the database engine, Meilisearch, and Turbopuffer, Laravel combines the two rankings by each post's position in them, so a hybrid search finds the same posts in the same order on each. Typesense combines the rankings itself and applies the same least similarity, but posts that rank close together may come in another order there. A hybrid search has at most 1,000 matches, and a page past the last match is empty, as it is for a text search.
+`MinSimilarity` sets the least similarity of a hybrid search's semantic matches, so a post that's neither close in meaning nor contains the reader's words never appears. On the database engine, Meilisearch, and Turbopuffer, Laravel combines the two rankings by each post's position in them. Each engine ranks the text matches by its own measure of relevance, so the text ranking, and with it the order of a hybrid search, may differ from one engine to another. Typesense combines the rankings itself and applies the same least similarity. A hybrid search has at most 1,000 matches, and a page past the last match is empty, as it is for a text search.
 
 <a name="letting-the-engine-embed"></a>
 ### Letting the engine embed
@@ -493,6 +507,8 @@ err = search.Sync(r, model.Query[models.Post]().WhereEq("user_id", user.ID))
 
 `search.Sync` reads the rows again 500 at a time, so it also removes the rows a query deleted.
 
+A sync can fail after the write has saved the row, such as when your search service is down. Inside `db.Transaction`, the transaction still returns nil, because the row is committed, and Laravel reports the sync's error to your application's error reporter. Outside a transaction, `model.Create` and the other writes return the sync's error, though the row is already saved. A [queued sync](#queued-syncing) that fails is retried as any failed job is. To send an index the rows it missed, run [`search:import`](#importing-and-flushing).
+
 <a name="queued-syncing"></a>
 ### Queued syncing
 
@@ -559,12 +575,12 @@ type Engine interface {
 	Delete(ctx context.Context, index *search.Index, keys []any) error
 	Search(ctx context.Context, index *search.Index, request search.Request) (search.Hits, error)
 	Flush(ctx context.Context, index *search.Index) error
-	SyncIndex(ctx context.Context, index *search.Index) error
+	SyncIndex(ctx context.Context, index *search.Index) (created bool, err error)
 	DeleteIndex(ctx context.Context, name string) error
 }
 ```
 
-The `search.Index` describes the model's tagged fields, so an engine can derive its settings from them, as Laravel's engines do. Register the engine by name in `SearchEngines` in `bootstrap/app.go`, and select it with `SEARCH_ENGINE=algolia`:
+The `search.Index` describes the model's tagged fields, so an engine can derive its settings from them, as Laravel's engines do. `SyncIndex` reports whether it created the index, which `search:index` prints. Register the engine by name in `SearchEngines` in `bootstrap/app.go`, and select it with `SEARCH_ENGINE=algolia`:
 
 ```go
 SearchEngines: map[string]search.Engine{"algolia": algolia.New()},
@@ -592,4 +608,41 @@ func TestPublishingAPostIndexesIt(t *testing.T) {
 
 The fake also has `AssertNotIndexed(post)`, `AssertNothingIndexed[models.Post]()`, and `Documents[models.Post]()`, which returns the documents in the index, each with the key and tagged fields under their columns.
 
-The fake ranks semantic and hybrid searches by the documents' embeddings, as a real engine does. A test of a semantic search should call no embedding provider, so give the test's application an embedder of its own as its `SearchEmbedder`, such as one that returns a fixed embedding for each text the test uses.
+The fake ranks semantic and hybrid searches by the documents' embeddings, as a real engine does. A test of a semantic search shouldn't call your embedding provider, so give the test's application an embedder of its own as its `SearchEmbedder`. In this example, `topicEmbedder` embeds each text as a vector that points at the topic the test gives the text. Each vector has 1,536 dimensions, because the post's embedding field is tagged `dimensions=1536`, and Laravel rejects an embedding of another size. Texts of the same topic have a similarity of 1, and texts of different topics a similarity of 0, so the test checks that "pasta" finds only the carbonara post:
+
+```go
+// topicEmbedder embeds each text as a vector that points at the text's
+// topic, or at topic 0 for a text the test doesn't name.
+type topicEmbedder map[string]int
+
+func (e topicEmbedder) Embed(_ context.Context, texts []string) ([]db.Vector, error) {
+	embeddings := make([]db.Vector, len(texts))
+	for i, text := range texts {
+		embeddings[i] = make(db.Vector, 1536)
+		embeddings[i][e[text]] = 1
+	}
+
+	return embeddings, nil
+}
+
+func TestPastaFindsTheCarbonaraPost(t *testing.T) {
+	embedder := topicEmbedder{
+		"pasta": 1,
+		"How I make carbonara\n\nGuanciale and eggs.": 1,
+		"Chocolate cake\n\nA sweet dessert.":          2,
+	}
+	client := tests.New(t, laraveltest.OptionFunc(func(_ testing.TB, o *laravel.Options) {
+		o.SearchEmbedder = embedder
+	}))
+	searchtest.New(client)
+	client.Create(factories.Post, func(p *models.Post) { p.Title, p.Body = "How I make carbonara", "Guanciale and eggs." })
+	client.Create(factories.Post, func(p *models.Post) { p.Title, p.Body = "Chocolate cake", "A sweet dessert." })
+
+	posts, err := search.Query[models.Post]("pasta").Semantic().Get(client.Context())
+	if err != nil || len(posts) != 1 || posts[0].Title != "How I make carbonara" {
+		t.Errorf("found %v, %v, want only the carbonara post", posts, err)
+	}
+}
+```
+
+The embedder receives the text Laravel embeds for each post. By default, that's the post's text fields that aren't empty, in the order the struct declares them, joined with blank lines. A [document's](#documents-with-other-fields) text fields count too, including fields that aren't columns, such as `author`. A post with `SearchEmbeddingInput` is embedded as that method's text instead.

@@ -487,21 +487,39 @@ func (b *Builder[T]) filtered() *model.Builder[T] {
 	return q
 }
 
-// matching returns q with a condition for each text field, joined with OR:
-// like '%terms%' for text, like 'terms%' for prefix, and a full-text search
-// of the fulltext fields together, which SQLite matches with like instead.
-// The terms' %, _, and \ match as typed. A text-tagged integer key matches
-// terms that parse as the key exactly.
+// matching returns q with the condition that the row contains every word
+// of the terms, in any order: each word matches one of the text fields,
+// like '%word%' for text, like 'word%' for prefix, and a full-text search
+// of the fulltext fields together, which leaves out the words the index
+// leaves out and which SQLite matches with like instead. The words' %, _,
+// and \ match as typed. A text-tagged integer key also matches terms that
+// parse as the key exactly.
 func matching[T any](q *model.Builder[T], ix *index, terms string, dialect db.Dialect) *model.Builder[T] {
-	escaped := likeEscaper.Replace(terms)
+	q = q.WhereGroup(func(q *model.Builder[T]) *model.Builder[T] {
+		for _, word := range strings.Fields(terms) {
+			q = q.WhereGroup(func(q *model.Builder[T]) *model.Builder[T] {
+				return matchingWord(q, ix, word, dialect)
+			})
+		}
+		return q
+	})
+	if f, ok := ix.textKey(); ok && isInteger(ix.Key.goType) {
+		if key, err := strconv.ParseInt(terms, 10, 64); err == nil {
+			q = q.OrWhere(f.Column, "=", key)
+		}
+	}
+
+	return q
+}
+
+// matchingWord returns q with a condition for each text field that word
+// matches, joined with OR.
+func matchingWord[T any](q *model.Builder[T], ix *index, word string, dialect db.Dialect) *model.Builder[T] {
+	escaped := likeEscaper.Replace(word)
 	var fullText []string
 	for _, f := range ix.Fields {
 		switch {
-		case f.Match == NoMatch, !ix.columns[f.Column]:
-		case f.Column == ix.Key.Column && isInteger(ix.Key.goType):
-			if key, err := strconv.ParseInt(terms, 10, 64); err == nil {
-				q = q.OrWhere(f.Column, "=", key)
-			}
+		case f.Match == NoMatch, !ix.columns[f.Column], f.Column == ix.Key.Column && isInteger(ix.Key.goType):
 		case f.Match == FullText && dialect != db.SQLite:
 			fullText = append(fullText, f.Column)
 		case f.Match == Prefix:
@@ -512,11 +530,22 @@ func matching[T any](q *model.Builder[T], ix *index, terms string, dialect db.Di
 	}
 	if len(fullText) > 0 {
 		q = q.OrWhereGroup(func(q *model.Builder[T]) *model.Builder[T] {
-			return q.WhereFullText(db.FullText{Columns: fullText, Terms: terms})
+			return q.WhereFullText(db.FullText{Columns: fullText, Terms: word, Mode: db.AllWords})
 		})
 	}
 
 	return q
+}
+
+// textKey returns the key's field when it's tagged text.
+func (ix *index) textKey() (Field, bool) {
+	for _, f := range ix.Fields {
+		if f.Column == ix.Key.Column && f.Match != NoMatch && ix.columns[f.Column] {
+			return f, true
+		}
+	}
+
+	return Field{}, false
 }
 
 // likeEscape is the escape character of the like patterns that matching

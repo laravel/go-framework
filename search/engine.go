@@ -3,7 +3,10 @@ package search
 import (
 	"context"
 	"encoding"
+	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 	"time"
 
 	"go.laravel.com/db"
@@ -34,8 +37,9 @@ type Engine interface {
 	Flush(ctx context.Context, index *Index) error
 	// SyncIndex creates the index when it's missing and updates the
 	// settings the index's fields derive, such as which fields are
-	// filterable. Running it again changes nothing.
-	SyncIndex(ctx context.Context, index *Index) error
+	// filterable, and reports whether it created the index. Running it
+	// again changes nothing.
+	SyncIndex(ctx context.Context, index *Index) (created bool, err error)
 	// DeleteIndex deletes the index called name, with its documents and
 	// settings. A missing index is ignored.
 	DeleteIndex(ctx context.Context, name string) error
@@ -246,6 +250,23 @@ type Request struct {
 	// Options are the engine's own parameters from Builder.Options, which
 	// the engine merges into its request.
 	Options map[string]any
+}
+
+// ConflictingOption returns an error naming the first of options, by name,
+// that the engine can't send beside a parameter it set for the search, which
+// sent reports. conflicts maps each such option to the parameters it
+// conflicts with, such as Turbopuffer's top_k to limit. An option with the
+// name of a parameter the engine set replaces it instead.
+func ConflictingOption(engine string, options map[string]any, sent func(name string) bool, conflicts map[string][]string) error {
+	for _, name := range slices.Sorted(maps.Keys(options)) {
+		for _, other := range conflicts[name] {
+			if sent(other) {
+				return fmt.Errorf("search: Options sets `%s`, which %s can't take beside `%s`, which Laravel sets for the search's page; set `%s` in Options instead, which replaces Laravel's value", name, engine, other, other)
+			}
+		}
+	}
+
+	return nil
 }
 
 // Hits are what an engine found.

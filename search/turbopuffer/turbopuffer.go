@@ -16,14 +16,19 @@
 //
 // A model's embedding field becomes a vector attribute with an ANN index,
 // and the namespace compares vectors by cosine distance. A semantic search
-// ranks by the attribute's nearest neighbors to the terms' embedding, and a
-// hybrid search fuses a BM25 query and a nearest-neighbor query as the
-// database engine does, with search.Fuse. Both keep only the neighbors at
-// least the search's least similarity similar. Every row of a namespace with a
+// reads the attribute's first 1,000 nearest neighbors to the terms'
+// embedding, keeps those at least the search's least similarity similar, and
+// ranks them with search.Ranked, which puts ties newest key first. A hybrid
+// search reads the first 1,000 BM25 matches in the same multi-query and
+// fuses both rankings as the database engine does, with search.Fuse. Every row of a namespace with a
 // vector attribute needs a vector, so a row without an embedding leaves the
 // namespace. For a model without an embedding field,
 // TURBOPUFFER_EMBEDDING_MODEL names a model that Turbopuffer embeds the text
 // fields and the terms with, in an attribute called embedding_input.
+//
+// Options merge into each query, replacing Laravel's parameters of the same
+// name. Options with top_k, which Turbopuffer takes as another name for
+// limit, makes a search return an error that says to set limit instead.
 //
 // The engine sends its requests through package httpclient, so
 // httpclienttest records them in tests.
@@ -49,8 +54,8 @@ import (
 // matches past it are out of reach.
 const maxWindow = 10000
 
-// neighbors is how many matches each query of a hybrid search reads, and so
-// how many matches a hybrid search has at most.
+// neighbors is how many matches each query of a semantic or hybrid search
+// reads, and so how many matches such a search has at most.
 const neighbors = 1000
 
 // nativeInput is the attribute that holds the text Turbopuffer embeds with
@@ -82,6 +87,10 @@ func (e *Engine) send(ctx context.Context, method, name, rest string, body any, 
 		return nil, errors.New("search: the turbopuffer engine has no API key: set TURBOPUFFER_API_KEY")
 	}
 	route := "/v2/namespaces/" + name + rest
+	if method == "GET" {
+		// Turbopuffer reads a namespace's metadata on its v1 API...
+		route = "/v1/namespaces/" + name + rest
+	}
 	c := httpclient.BaseURL("https://" + cmp.Or(e.settings.Region, "gcp-us-central1") + ".turbopuffer.com").Token(e.settings.APIKey).AcceptJSON()
 	if body != nil {
 		c = c.JSON(body)
@@ -89,6 +98,8 @@ func (e *Engine) send(ctx context.Context, method, name, rest string, body any, 
 	var res *httpclient.Response
 	var err error
 	switch method {
+	case "GET":
+		res, err = c.Get(ctx, route)
 	case "DELETE":
 		res, err = c.Delete(ctx, route)
 	default:
@@ -211,7 +222,9 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 		if filter != nil {
 			query["filters"] = filter
 		}
-		maps.Copy(query, request.Options)
+		if err := withOptions(query, request.Options); err != nil {
+			return search.Hits{}, err
+		}
 		res, err := e.send(ctx, "POST", index.Name, "/query", query, true)
 		if err != nil {
 			return search.Hits{}, err
@@ -269,13 +282,26 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 	return hits, nil
 }
 
-// semantic runs a semantic or hybrid search. A semantic search reads the
-// nearest neighbors up to the end of the page, or up to maxWindow to count
-// them, and keeps those at most the least similarity away, since a query has
-// no distance threshold. A hybrid search sends a query of the first 1,000
-// BM25 matches and one of the first 1,000 nearest neighbors in one
-// multi-query, keeps the neighbors at most the least similarity away, and
-// fuses and pages both with search.Fuse, as the database engine does.
+// withOptions merges options into query, the application's values replacing
+// Laravel's, or returns an error when an option conflicts with a parameter
+// Laravel sets, such as top_k, which Turbopuffer rejects beside limit.
+func withOptions(query, options map[string]any) error {
+	sent := func(name string) bool { _, ok := query[name]; return ok }
+	if err := search.ConflictingOption("Turbopuffer", options, sent, map[string][]string{"top_k": {"limit"}}); err != nil {
+		return err
+	}
+	maps.Copy(query, options)
+
+	return nil
+}
+
+// semantic runs a semantic or hybrid search. It reads the first 1,000
+// nearest neighbors, keeps those at most the least similarity away, since a
+// query has no distance threshold, and sorts them with search.Ranked, since
+// Turbopuffer breaks their ties oldest key first. A semantic search pages
+// them, and a hybrid search reads the first 1,000 BM25 matches in the same
+// multi-query and fuses and pages both rankings with search.Fuse, as the
+// database engine does.
 func (e *Engine) semantic(ctx context.Context, index *search.Index, request search.Request, filter any) (search.Hits, error) {
 	var nearest []any
 	if f, ok := index.Embedding(); ok {
@@ -286,24 +312,23 @@ func (e *Engine) semantic(ctx context.Context, index *search.Index, request sear
 		return search.Hits{}, fmt.Errorf("search: a semantic or hybrid search of namespace %s needs embeddings; tag a db.Vector field of %s search:\"embedding,dimensions=N\" and set laravel.Options.SearchEmbedder, or set TURBOPUFFER_EMBEDDING_MODEL to a model Turbopuffer embeds with", index.Name, index.Model)
 	}
 
-	window := min(request.Offset+request.Limit, maxWindow)
-	if request.Count {
-		window = maxWindow
-	}
-	query := map[string]any{"rank_by": nearest, "limit": window}
-	if filter != nil {
-		query["filters"] = filter
-	}
+	queries := []map[string]any{{"rank_by": nearest, "limit": neighbors}}
 	if request.Mode == search.HybridSearch {
-		text := map[string]any{"rank_by": rankBy(index, request.Terms), "limit": neighbors}
-		if filter != nil {
-			text["filters"] = filter
-		}
-		query["limit"] = neighbors
-		query = map[string]any{"queries": []any{text, query}}
+		queries = append([]map[string]any{{"rank_by": rankBy(index, request.Terms), "limit": neighbors}}, queries...)
 	}
-	maps.Copy(query, request.Options)
-	res, err := e.send(ctx, "POST", index.Name, "/query", query, true)
+	for _, query := range queries {
+		if filter != nil {
+			query["filters"] = filter
+		}
+		if err := withOptions(query, request.Options); err != nil {
+			return search.Hits{}, err
+		}
+	}
+	var body any = queries[0]
+	if len(queries) == 2 {
+		body = map[string]any{"queries": queries}
+	}
+	res, err := e.send(ctx, "POST", index.Name, "/query", body, true)
 	hits := search.Hits{Keys: []string{}, Raw: map[string]any{}}
 	if err != nil || res.Status == 404 {
 		return hits, err
@@ -319,29 +344,29 @@ func (e *Engine) semantic(ctx context.Context, index *search.Index, request sear
 			Rows []row `json:"rows"`
 		} `json:"results"`
 	}
-	if err := json.Unmarshal(res.Body, &found); err != nil || request.Mode == search.HybridSearch && len(found.Results) != 2 {
+	if err := json.Unmarshal(res.Body, &found); err != nil || len(queries) == 2 && len(found.Results) != 2 {
 		return search.Hits{}, fmt.Errorf("search: Turbopuffer's answer to a query of namespace %s isn't a query result: %v", index.Name, err)
 	}
-	// Cosine distance is 1 minus the similarity...
-	similar := func(rows []row) []string {
-		var keys []string
-		for _, r := range rows {
-			if r.Dist <= 1-request.MinSimilarity {
-				keys = append(keys, keyText(r.ID))
-			}
-		}
-		return keys
+	rows := found.Rows
+	if len(queries) == 2 {
+		rows = found.Results[1].Rows
 	}
-	if request.Mode == search.HybridSearch {
+	var scored []search.Scored
+	for _, r := range rows {
+		// Cosine distance is 1 minus the similarity...
+		if similarity := 1 - r.Dist; similarity >= request.MinSimilarity {
+			scored = append(scored, search.Scored{Key: keyText(r.ID), Score: similarity})
+		}
+	}
+	ranked := search.Ranked(index, scored)
+	if len(queries) == 2 {
 		var text []string
 		for _, r := range found.Results[0].Rows {
 			text = append(text, keyText(r.ID))
 		}
-		hits = search.Fuse(index, request, text, similar(found.Results[1].Rows))
+		hits = search.Fuse(index, request, text, ranked)
 	} else {
-		keys := similar(found.Rows)
-		hits.Total = len(keys)
-		hits.Keys = append(hits.Keys, keys[min(request.Offset, len(keys)):min(request.Offset+request.Limit, len(keys))]...)
+		hits = search.Page(request, ranked)
 	}
 	if err := json.Unmarshal(res.Body, &hits.Raw); err != nil {
 		return search.Hits{}, err
@@ -456,12 +481,18 @@ func (e *Engine) Flush(ctx context.Context, index *search.Index) error {
 }
 
 // SyncIndex creates the namespace when it's missing and sets its schema.
-func (e *Engine) SyncIndex(ctx context.Context, index *search.Index) error {
+// It reads the namespace's metadata first, to report whether it created the
+// namespace.
+func (e *Engine) SyncIndex(ctx context.Context, index *search.Index) (bool, error) {
+	res, err := e.send(ctx, "GET", index.Name, "/metadata", nil, true)
+	if err != nil {
+		return false, err
+	}
 	write := e.write(index)
 	write["create_namespace"] = true
-	_, err := e.send(ctx, "POST", index.Name, "", write, false)
+	_, err = e.send(ctx, "POST", index.Name, "", write, false)
 
-	return err
+	return res.Status == 404, err
 }
 
 // DeleteIndex deletes the namespace called name. It deletes only that

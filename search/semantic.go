@@ -257,27 +257,67 @@ func (b *Builder[T]) keysOf(ctx context.Context, ix *index, q *model.Builder[T])
 	return all, nil
 }
 
+// Scored is a document that a semantic search found: its key, as text, and
+// its score, the higher the better, such as its cosine similarity to the
+// terms.
+type Scored struct {
+	Key   string
+	Score float64
+}
+
+// Ranked returns the keys of matches, the highest score first, and the
+// matches that tie newest key first, as the database engine orders them.
+// An engine that returns a semantic search's matches in its own order of
+// ties sorts them with Ranked.
+func Ranked(index *Index, matches []Scored) []string {
+	sorted := slices.Clone(matches)
+	newer := keyOrder(index)
+	slices.SortStableFunc(sorted, func(a, b Scored) int {
+		return cmp.Or(cmp.Compare(b.Score, a.Score), newer(b.Key, a.Key))
+	})
+	keys := make([]string, len(sorted))
+	for i, m := range sorted {
+		keys[i] = m.Key
+	}
+
+	return keys
+}
+
+// Page returns the hits of a search, request, that found keys, best first:
+// the page of them that request's Offset and Limit ask for, which is empty
+// past the last, with Total counting them all.
+func Page(request Request, keys []string) Hits {
+	from := min(request.Offset, len(keys))
+
+	return Hits{Keys: slices.Clone(keys[from:min(from+request.Limit, len(keys))]), Total: len(keys), Raw: map[string]any{}}
+}
+
 // Fuse returns the hits of a hybrid search, request, of index from the keys
 // of its text matches and of its semantic matches, each as text and best
-// first. It fuses the first 1,000 of each by weighted reciprocal rank
-// fusion: each ranking gives the key at rank r, counting from 1,
-// weight / (60 + r), with request's TextWeight and SemanticWeight, and the
-// keys with the highest sums come first, with ties newest key first. It
-// keeps at most 1,000, counts them as Total, and returns the page of them
-// that request's Offset and Limit ask for, which is empty past the last.
+// first, as [Ranked] sorts semantic matches. It fuses the first 1,000 of
+// each by weighted reciprocal rank fusion: each ranking gives the key at
+// rank r, counting from 1, weight / (60 + r), with request's TextWeight and
+// SemanticWeight, and the keys with the highest sums come first, with ties
+// newest key first. It keeps at most 1,000, and returns the [Page] of them
+// that request asks for.
 //
 // The database engine, the searchtest fake, and the engines that can't fuse
 // rankings themselves share Fuse, so a hybrid search ranks alike on each.
 func Fuse(index *Index, request Request, text, semantic []string) Hits {
-	newer := strings.Compare
-	if index.Key.Kind == Int {
-		// Integer keys have no leading zeros, so the longer one is larger...
-		newer = func(a, b string) int { return cmp.Or(cmp.Compare(len(a), len(b)), strings.Compare(a, b)) }
-	}
-	fused := fuse(text, semantic, request.TextWeight, request.SemanticWeight, func(key string) string { return key }, newer)
-	from := min(request.Offset, len(fused))
+	fused := fuse(text, semantic, request.TextWeight, request.SemanticWeight, func(key string) string { return key }, keyOrder(index))
 
-	return Hits{Keys: fused[from:min(from+request.Limit, len(fused))], Total: len(fused), Raw: map[string]any{}}
+	return Page(request, fused)
+}
+
+// keyOrder returns the order of index's keys as text, from oldest to
+// newest: integer keys by value, and other keys by their text.
+func keyOrder(index *Index) func(a, b string) int {
+	if index.Key.Kind != Int {
+		return strings.Compare
+	}
+
+	// Integer keys have no leading zeros, so the longer one is larger...
+	return func(a, b string) int { return cmp.Or(cmp.Compare(len(a), len(b)), strings.Compare(a, b)) }
 }
 
 // fuse returns the keys of the text and semantic rankings as [Fuse]

@@ -98,7 +98,11 @@ func (cmd *searchIndexCommand) Run(ctx context.Context, c *console.Console) erro
 			c.Infof("The `database` engine searches each model's table, so there's no index to create.")
 			return err
 		}
-		c.Successf("Index `%s` is up to date.", result.Index)
+		if result.Created {
+			c.Successf("Index `%s` created.", result.Index)
+		} else {
+			c.Successf("Index `%s` is up to date.", result.Index)
+		}
 	}
 	if err == nil && len(synced) == 0 {
 		c.Infof("No model is listed in laravel.Options.Searchable, so there's no index to create.")

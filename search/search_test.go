@@ -280,6 +280,43 @@ func TestTheDatabaseEngineMatchesEachTaggedTextField(t *testing.T) {
 	})
 }
 
+func TestMultiWordSearchesMatchEveryWordInAnyOrder(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
+		ctx := newClient(t, cfg).Context()
+		taylor, _, _ := seed(t, ctx)
+		for _, p := range []post{
+			{Title: "Tomato basil soup", Slug: "tomato-basil-soup", Body: "Simmer the tomatoes."},
+			{Title: "Penne arrabbiata", Slug: "penne-arrabbiata", Body: "Penne in a spicy tomato sauce."},
+			{Title: "Pho", Slug: "pho", Body: "Noodle soup with the herbs."},
+		} {
+			p.UserID = taylor.ID
+			if err := model.Create(ctx, &p); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		for _, test := range []struct {
+			terms string
+			want  []string
+		}{
+			// The soup's title has both words, and the sauce has only tomato.
+			{"tomato soup", []string{"Tomato basil soup"}},
+			{"soup tomato", []string{"Tomato basil soup"}},
+			// One word is in the title, and the other in the body.
+			{"carbonara eggs", []string{"Carbonara at home"}},
+			// Full-text search leaves out "the", which doesn't drop every row
+			// that says soup...
+			{"the soup", []string{"Pho", "Tomato basil soup"}},
+		} {
+			got := titles[post](t)(search.Query[post](test.terms).Get(ctx))
+			slices.Sort(got)
+			if !slices.Equal(got, test.want) {
+				t.Errorf("searching %q found %q, want %q", test.terms, got, test.want)
+			}
+		}
+	})
+}
+
 func TestSearchesFilterSortAndLimit(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
 		ctx := newClient(t, cfg).Context()

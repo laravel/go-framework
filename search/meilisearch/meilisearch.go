@@ -18,12 +18,23 @@
 // field's column, which search:index adds to the index, and documents hold
 // the field's vector under _vectors. A semantic search sends the terms'
 // embedding with a semanticRatio of 1 and a ranking score threshold for its
-// least similarity. A hybrid search sends a text query and that semantic
-// query in one multi-search, and fuses their rankings as the database engine
-// does, with search.Fuse. For a model without an
-// embedding field, MEILISEARCH_EMBEDDER names an embedder that you set up in
-// the index's settings, such as a Hugging Face or OpenAI embedder, which
-// Meilisearch embeds the documents and the terms with.
+// least similarity, in a multi-search for the first 1,000 matches, and ranks
+// them by their ranking scores with search.Ranked, which puts ties newest key
+// first. A hybrid search sends a text query and that semantic query in one
+// multi-search, and fuses their rankings as the database engine does, with
+// search.Fuse.
+//
+// The search:index command reads each index's settings and sends only the settings that
+// differ, so running it again queues no task. Options merge into each search,
+// replacing Laravel's parameters of the same name. Options that page by
+// offset and limit beside Laravel's page and hitsPerPage, or the other way
+// around, make a search return an error that names the parameter to set
+// instead. Meilisearch adds documents to an index in the background, so a
+// search may not find a write for a moment.
+//
+// For a model without an embedding field, MEILISEARCH_EMBEDDER names an
+// embedder that you set up in the index's settings, such as a Hugging Face or
+// OpenAI embedder, which Meilisearch embeds the documents and the terms with.
 package meilisearch
 
 import (
@@ -116,13 +127,8 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 		}
 		body["sort"] = sort
 	}
-	switch request.Mode {
-	case search.HybridSearch:
-		return e.hybrid(ctx, index, request, body)
-	case search.SemanticSearch:
-		if err := e.semantic(index, request, body); err != nil {
-			return search.Hits{}, err
-		}
+	if request.Mode != search.TextSearch {
+		return e.byMeaning(ctx, index, request, body)
 	}
 	// Pages count every match, which offset and limit only estimate...
 	if request.Offset%request.Limit == 0 {
@@ -130,7 +136,9 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 	} else {
 		body["offset"], body["limit"] = request.Offset, request.Limit
 	}
-	maps.Copy(body, request.Options)
+	if err := withOptions(body, request.Options); err != nil {
+		return search.Hits{}, err
+	}
 
 	route := path(index.Name, "/search")
 	res, err := e.client().JSON(body).Post(ctx, route)
@@ -164,20 +172,53 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 	return hits, nil
 }
 
-// hybrid runs a hybrid search as one multi-search of two queries, of the
-// first 1,000 text matches and of the first 1,000 semantic matches at least
-// the least similarity similar, and fuses and pages them with search.Fuse.
-// The text query is a plain search of the terms, which ranks as one with a
+// withOptions merges options into body, the application's values replacing
+// Laravel's, or returns an error when an option conflicts with one of
+// Laravel's paging parameters, which Meilisearch would ignore it beside.
+func withOptions(body, options map[string]any) error {
+	sent := func(name string) bool { _, ok := body[name]; return ok }
+	if err := search.ConflictingOption("Meilisearch", options, sent, conflicts); err != nil {
+		return err
+	}
+	maps.Copy(body, options)
+
+	return nil
+}
+
+// conflicts are the options that Meilisearch ignores beside paging
+// parameters of the other kind, which Laravel may set.
+var conflicts = map[string][]string{
+	"offset":      {"page", "hitsPerPage"},
+	"limit":       {"page", "hitsPerPage"},
+	"page":        {"offset", "limit"},
+	"hitsPerPage": {"offset", "limit"},
+}
+
+// byMeaning runs a semantic or hybrid search as one multi-search: a query
+// of the first 1,000 semantic matches at least the least similarity
+// similar, with their ranking scores, and for a hybrid search a query of the
+// first 1,000 text matches before it. It sorts the semantic matches with
+// search.Ranked, since Meilisearch breaks their ties oldest key first, and
+// pages them, or fuses and pages both rankings with search.Fuse. The text
+// query is a plain search of the terms, which ranks as one with a
 // semanticRatio of 0 does, without embedding them.
-func (e *Engine) hybrid(ctx context.Context, index *search.Index, request search.Request, body map[string]any) (search.Hits, error) {
+func (e *Engine) byMeaning(ctx context.Context, index *search.Index, request search.Request, body map[string]any) (search.Hits, error) {
 	body["indexUid"], body["limit"] = index.Name, fused
-	maps.Copy(body, request.Options)
 	semantic := maps.Clone(body)
 	if err := e.semantic(index, request, semantic); err != nil {
 		return search.Hits{}, err
 	}
+	queries := []any{semantic}
+	if request.Mode == search.HybridSearch {
+		queries = []any{body, semantic}
+	}
+	for _, query := range queries {
+		if err := withOptions(query.(map[string]any), request.Options); err != nil {
+			return search.Hits{}, err
+		}
+	}
 
-	res, err := e.client().JSON(map[string]any{"queries": []any{body, semantic}}).Post(ctx, "/multi-search")
+	res, err := e.client().JSON(map[string]any{"queries": queries}).Post(ctx, "/multi-search")
 	if err == nil && res.Status == 404 && code(res) == "index_not_found" {
 		return search.Hits{Keys: []string{}, Raw: map[string]any{}}, nil
 	}
@@ -189,16 +230,26 @@ func (e *Engine) hybrid(ctx context.Context, index *search.Index, request search
 			Hits []map[string]jsontext.Value `json:"hits"`
 		} `json:"results"`
 	}
-	if err := json.Unmarshal(res.Body, &found); err != nil || len(found.Results) != 2 {
-		return search.Hits{}, fmt.Errorf("search: Meilisearch's answer to a multi-search of index %s isn't two search results: %v", index.Name, err)
+	if err := json.Unmarshal(res.Body, &found); err != nil || len(found.Results) != len(queries) {
+		return search.Hits{}, fmt.Errorf("search: Meilisearch's answer to a multi-search of index %s isn't %d search results: %v", index.Name, len(queries), err)
 	}
-	var rankings [2][]string
-	for i, result := range found.Results {
-		for _, hit := range result.Hits {
-			rankings[i] = append(rankings[i], keyText(hit[index.Key.Column]))
+	var scored []search.Scored
+	for _, hit := range found.Results[len(queries)-1].Hits {
+		var score float64
+		if err := json.Unmarshal(hit["_rankingScore"], &score); err != nil {
+			return search.Hits{}, fmt.Errorf("search: Meilisearch's semantic match in index %s has no ranking score: %w", index.Name, err)
 		}
+		scored = append(scored, search.Scored{Key: keyText(hit[index.Key.Column]), Score: score})
 	}
-	hits := search.Fuse(index, request, rankings[0], rankings[1])
+	ranked := search.Ranked(index, scored)
+	hits := search.Page(request, ranked)
+	if request.Mode == search.HybridSearch {
+		var text []string
+		for _, hit := range found.Results[0].Hits {
+			text = append(text, keyText(hit[index.Key.Column]))
+		}
+		hits = search.Fuse(index, request, text, ranked)
+	}
 	if err := json.Unmarshal(res.Body, &hits.Raw); err != nil {
 		return search.Hits{}, err
 	}
@@ -207,8 +258,8 @@ func (e *Engine) hybrid(ctx context.Context, index *search.Index, request search
 }
 
 // semantic adds the parameters of a semantic search to body: the embedder,
-// the terms' embedding when the application embeds, and the least
-// similarity.
+// the terms' embedding when the application embeds, the least similarity,
+// and the matches' ranking scores.
 func (e *Engine) semantic(index *search.Index, request search.Request, body map[string]any) error {
 	embedder := e.settings.Embedder
 	if f, ok := index.Embedding(); ok {
@@ -220,6 +271,7 @@ func (e *Engine) semantic(index *search.Index, request search.Request, body map[
 	// A semantic search's ranking score is (1 + cosine similarity) / 2...
 	body["rankingScoreThreshold"] = (1 + request.MinSimilarity) / 2
 	body["hybrid"] = map[string]any{"embedder": embedder, "semanticRatio": 1}
+	body["showRankingScore"] = true
 
 	return nil
 }
@@ -236,8 +288,9 @@ func (e *Engine) Flush(ctx context.Context, index *search.Index) error {
 // its primary key, and sets its searchable attributes, heaviest first, and
 // its filterable and sortable attributes, each with the key. It moves sort
 // to the front of the index's ranking rules, so an order replaces relevance
-// rather than breaking its ties.
-func (e *Engine) SyncIndex(ctx context.Context, index *search.Index) error {
+// rather than breaking its ties. It reads the index's settings first, and
+// sends only those that differ, so a second run queues no task.
+func (e *Engine) SyncIndex(ctx context.Context, index *search.Index) (bool, error) {
 	method, route := "GET", path(index.Name, "")
 	res, err := e.client().Get(ctx, route)
 	if err == nil && res.Status == 404 {
@@ -245,34 +298,69 @@ func (e *Engine) SyncIndex(ctx context.Context, index *search.Index) error {
 		res, err = e.client().JSON(map[string]any{"uid": index.Name, "primaryKey": index.Key.Column}).Post(ctx, route)
 	}
 	if err := answered(res, err, method, route); err != nil {
-		return err
+		return false, err
 	}
-	if method == "POST" {
+	created := method == "POST"
+	if created {
 		// The index exists once Meilisearch runs the task that creates it,
-		// and its ranking rules come from it...
+		// and its settings come from it...
 		if err := e.await(ctx, index, res.Body); err != nil {
-			return err
+			return false, err
 		}
 	}
 
-	// Meilisearch ranks by relevance before it sorts, and an order replaces
-	// relevance, so sort goes first among the index's ranking rules...
-	route = path(index.Name, "/settings/ranking-rules")
+	route = path(index.Name, "/settings")
 	res, err = e.client().Get(ctx, route)
 	if err := answered(res, err, "GET", route); err != nil {
-		return err
+		return false, err
 	}
-	var rules []string
-	if err := json.Unmarshal(res.Body, &rules); err != nil {
-		return fmt.Errorf("search: Meilisearch's answer to `GET %s` isn't a list of ranking rules: %w", route, err)
+	var current struct {
+		SearchableAttributes []string                  `json:"searchableAttributes"`
+		FilterableAttributes []string                  `json:"filterableAttributes"`
+		SortableAttributes   []string                  `json:"sortableAttributes"`
+		RankingRules         []string                  `json:"rankingRules"`
+		Embedders            map[string]map[string]any `json:"embedders"`
 	}
-	settings := settings(index)
-	settings["rankingRules"] = append([]string{"sort"}, slices.DeleteFunc(rules, func(rule string) bool { return rule == "sort" })...)
+	if err := json.Unmarshal(res.Body, &current); err != nil {
+		return false, fmt.Errorf("search: Meilisearch's answer to `GET %s` isn't an index's settings: %w", route, err)
+	}
 
-	route = path(index.Name, "/settings")
-	res, err = e.client().JSON(settings).Patch(ctx, route)
+	want := settings(index)
+	changes := map[string]any{}
+	if !slices.Equal(current.SearchableAttributes, want["searchableAttributes"].([]string)) {
+		changes["searchableAttributes"] = want["searchableAttributes"]
+	}
+	for _, name := range []string{"filterableAttributes", "sortableAttributes"} {
+		have := map[string][]string{"filterableAttributes": current.FilterableAttributes, "sortableAttributes": current.SortableAttributes}[name]
+		if !sameSet(have, want[name].([]string)) {
+			changes[name] = want[name]
+		}
+	}
+	// Meilisearch ranks by relevance before it sorts, and an order replaces
+	// relevance, so sort goes first among the index's ranking rules...
+	if rules := append([]string{"sort"}, slices.DeleteFunc(slices.Clone(current.RankingRules), func(rule string) bool { return rule == "sort" })...); !slices.Equal(rules, current.RankingRules) {
+		changes["rankingRules"] = rules
+	}
+	if embedders, ok := want["embedders"].(map[string]any); ok {
+		for name, embedder := range embedders {
+			for field, value := range embedder.(map[string]any) {
+				if have, ok := current.Embedders[name][field]; !ok || fmt.Sprint(have) != fmt.Sprint(value) {
+					changes["embedders"] = embedders
+				}
+			}
+		}
+	}
+	if len(changes) == 0 {
+		return created, nil
+	}
+	res, err = e.client().JSON(changes).Patch(ctx, route)
 
-	return answered(res, err, "PATCH", route)
+	return created, answered(res, err, "PATCH", route)
+}
+
+// sameSet reports whether a and b hold the same names, in any order.
+func sameSet(a, b []string) bool {
+	return slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b)))
 }
 
 // await waits for the task that created the index, whose taskUid answer

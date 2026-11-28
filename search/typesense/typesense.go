@@ -187,6 +187,11 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 			page.Set("offset", strconv.Itoa(offset))
 			page.Set("limit", strconv.Itoa(limit))
 		}
+		// Typesense ignores paging parameters beside those of the other
+		// kind...
+		if err := search.ConflictingOption("Typesense", request.Options, page.Has, conflicts); err != nil {
+			return search.Hits{}, err
+		}
 		for name, v := range request.Options {
 			page.Set(name, option(v))
 		}
@@ -224,6 +229,15 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 	}
 
 	return hits, nil
+}
+
+// conflicts are the options that Typesense ignores beside paging
+// parameters of the other kind, which Laravel may set.
+var conflicts = map[string][]string{
+	"offset":   {"page", "per_page"},
+	"limit":    {"page", "per_page"},
+	"page":     {"offset", "limit"},
+	"per_page": {"offset", "limit"},
 }
 
 // searchPage sends the search with params, and returns Typesense's answer,
@@ -458,23 +472,23 @@ func (e *Engine) Flush(ctx context.Context, index *search.Index) error {
 // adds the fields of the schema the tags derive that the collection doesn't
 // have, and replaces the fields whose type, facet, sort, or optional setting
 // changed. Fields the tags don't declare stay.
-func (e *Engine) SyncIndex(ctx context.Context, index *search.Index) error {
+func (e *Engine) SyncIndex(ctx context.Context, index *search.Index) (bool, error) {
 	if e.settings.APIKey == "" {
-		return errNoKey
+		return false, errNoKey
 	}
 	route := path(index.Name, "")
 	res, err := e.client().Get(ctx, route)
 	if err == nil && res.Status == 404 {
-		return e.create(ctx, index)
+		return true, e.create(ctx, index)
 	}
 	if err := answered(res, err, "GET", route); err != nil {
-		return err
+		return false, err
 	}
 	var existing struct {
 		Fields []field `json:"fields"`
 	}
 	if err := json.Unmarshal(res.Body, &existing); err != nil {
-		return fmt.Errorf("search: Typesense's answer to `GET %s` isn't a collection: %w", route, err)
+		return false, fmt.Errorf("search: Typesense's answer to `GET %s` isn't a collection: %w", route, err)
 	}
 
 	var changes []any
@@ -488,11 +502,11 @@ func (e *Engine) SyncIndex(ctx context.Context, index *search.Index) error {
 		}
 	}
 	if len(changes) == 0 {
-		return nil
+		return false, nil
 	}
 	res, err = e.client().JSON(map[string]any{"fields": changes}).Patch(ctx, route)
 
-	return answered(res, err, "PATCH", route)
+	return false, answered(res, err, "PATCH", route)
 }
 
 // create creates the collection with the schema the tags derive.

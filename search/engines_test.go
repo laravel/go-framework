@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -98,21 +99,66 @@ func searchedTitles(t *testing.T, posts []post, err error) []string {
 	return titles
 }
 
+// meilisearchIndexes answers Meilisearch's index and settings requests as a
+// server that holds the indexes and settings they create, which start with
+// Meilisearch's default settings, and reports whether it answered req.
+func meilisearchIndexes() func(req *httpclienttest.Request) (httpclienttest.Answer, bool) {
+	var mu sync.Mutex
+	settings := map[string]map[string]any{}
+
+	return func(req *httpclienttest.Request) (httpclienttest.Answer, bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		route := routeOf(req)
+		path, isIndex := strings.CutPrefix(route[len(req.Method)+1:], "/indexes/")
+		name, rest, _ := strings.Cut(path, "/")
+		switch {
+		case route == "POST /indexes":
+			var index struct {
+				UID string `json:"uid"`
+			}
+			_ = json.Unmarshal(req.Body, &index)
+			settings[index.UID] = map[string]any{
+				"searchableAttributes": []any{"*"}, "filterableAttributes": []any{}, "sortableAttributes": []any{},
+				"rankingRules": []any{"words", "typo", "proximity", "attributeRank", "sort", "wordPosition", "exactness"}, "embedders": map[string]any{},
+			}
+			return httpclienttest.JSON(map[string]any{"taskUid": 1}).WithStatus(202), true
+		case route == "GET /tasks/1":
+			return httpclienttest.JSON(map[string]any{"uid": 1, "status": "succeeded"}), true
+		case !isIndex || rest != "" && rest != "settings":
+			return nil, false
+		case settings[name] == nil:
+			return httpclienttest.JSON(map[string]any{"message": "Index not found.", "code": "index_not_found"}).WithStatus(404), true
+		case req.Method == "GET" && rest == "":
+			return httpclienttest.JSON(map[string]any{"uid": name}), true
+		case req.Method == "GET":
+			return httpclienttest.JSON(settings[name]), true
+		case req.Method == "PATCH":
+			var changes map[string]any
+			_ = json.Unmarshal(req.Body, &changes)
+			maps.Copy(settings[name], changes)
+			return httpclienttest.JSON(map[string]any{"taskUid": 2}).WithStatus(202), true
+		case req.Method == "DELETE" && rest == "":
+			delete(settings, name)
+			return httpclienttest.JSON(map[string]any{"taskUid": 3}).WithStatus(202), true
+		}
+		return nil, false
+	}
+}
+
 func TestMeilisearchWritesTaggedFieldsAndTranslatesSearches(t *testing.T) {
+	indexes := meilisearchIndexes()
 	client, http := engineClient(t, func(cfg *config.Config) {
 		cfg.Search.Engine = "meilisearch"
 		cfg.Search.Meilisearch = config.Meilisearch{Host: "http://meili.test/", Key: "secret"}
 	}, func(req *httpclienttest.Request) httpclienttest.Answer {
+		if answer, ok := indexes(req); ok {
+			return answer
+		}
 		switch routeOf(req) {
 		case "POST /indexes/searchtest_posts/search":
 			// The index is behind the database: it still holds post 99.
 			return httpclienttest.JSON(map[string]any{"hits": []any{map[string]any{"id": 3}, map[string]any{"id": 99}, map[string]any{"id": 2}}, "totalHits": 3, "facetDistribution": map[string]any{"user_id": map[string]any{"1": 1, "2": 1}}})
-		case "GET /indexes/searchtest_posts", "GET /indexes/published_posts", "GET /indexes/counted_posts":
-			return httpclienttest.JSON(map[string]any{"message": "Index not found.", "code": "index_not_found"}).WithStatus(404)
-		case "GET /indexes/searchtest_posts/settings/ranking-rules", "GET /indexes/published_posts/settings/ranking-rules", "GET /indexes/counted_posts/settings/ranking-rules":
-			return httpclienttest.JSON([]string{"words", "typo", "proximity", "attributeRank", "sort", "wordPosition", "exactness"})
-		case "GET /tasks/1":
-			return httpclienttest.JSON(map[string]any{"uid": 1, "status": "succeeded"})
 		}
 		return httpclienttest.JSON(map[string]any{"taskUid": 1}).WithStatus(202)
 	})
@@ -181,23 +227,33 @@ func TestMeilisearchWritesTaggedFieldsAndTranslatesSearches(t *testing.T) {
 	searches = sent(http, "POST /indexes/searchtest_posts/search")
 	assertJSON(t, "the search with options", searches[len(searches)-1].Body, `{"q":"carbonara","facets":["user_id"],"page":1,"hitsPerPage":5}`)
 
-	client.Command("search:index").AssertSuccessful().AssertErrorOutputContains("Index `searchtest_posts` is up to date.")
+	client.Command("search:index").AssertSuccessful().AssertErrorOutputContains("Index `searchtest_posts` created.")
 	created := sent(http, "POST /indexes")
 	assertJSON(t, "the index", created[0].Body, `{"uid":"searchtest_posts","primaryKey":"id"}`)
-	// The new index's ranking rules exist once its creation task is done...
+	// The new index's settings exist once its creation task is done...
 	all := http.Sent()
 	creation := slices.Index(all, created[0])
-	rules := slices.IndexFunc(all, func(req *httpclienttest.Request) bool {
-		return routeOf(req) == "GET /indexes/searchtest_posts/settings/ranking-rules"
+	read := slices.IndexFunc(all, func(req *httpclienttest.Request) bool {
+		return routeOf(req) == "GET /indexes/searchtest_posts/settings"
 	})
-	if creation < 0 || rules < creation || routeOf(all[creation+1]) != "GET /tasks/1" {
-		t.Errorf("search:index read the new index's ranking rules at request %d, after creating it at %d, want the creation task awaited between them", rules, creation)
+	if creation < 0 || read < creation || routeOf(all[creation+1]) != "GET /tasks/1" {
+		t.Errorf("search:index read the new index's settings at request %d, after creating it at %d, want the creation task awaited between them", read, creation)
 	}
 	settings := sent(http, "PATCH /indexes/searchtest_posts/settings")
 	if len(settings) != 1 {
 		t.Fatalf("sent %d settings for searchtest_posts, want 1", len(settings))
 	}
 	assertJSON(t, "the settings", settings[0].Body, `{"searchableAttributes":["title","id","slug","body"],"filterableAttributes":["id","user_id","slug","published","created_at"],"sortableAttributes":["id","created_at"],"rankingRules":["sort","words","typo","proximity","attributeRank","wordPosition","exactness"]}`)
+
+	// The settings are up to date, though Meilisearch lists the sortable
+	// attributes in another order, so a second run sends none...
+	if _, ok := indexes(&httpclienttest.Request{Method: "PATCH", URL: "http://meili.test/indexes/searchtest_posts/settings", Body: []byte(`{"sortableAttributes":["created_at","id"]}`)}); !ok {
+		t.Fatal("the fake didn't take the reordered settings")
+	}
+	client.Command("search:index post").AssertSuccessful().AssertErrorOutputContains("Index `searchtest_posts` is up to date.")
+	if settings := sent(http, "PATCH /indexes/searchtest_posts/settings"); len(settings) != 1 {
+		t.Errorf("the second search:index sent %d settings, want none after the first", len(settings)-1)
+	}
 
 	client.Command("search:flush post").AssertSuccessful().AssertErrorOutputContains("Index `searchtest_posts` flushed.")
 	client.Command("search:delete-index searchtest_posts").AssertSuccessful().AssertErrorOutputContains("Index `searchtest_posts` deleted.")
@@ -327,10 +383,22 @@ func TestTypesenseCreatesTheCollectionOnTheFirstWriteAndTranslatesSearches(t *te
 }
 
 func TestTurbopufferRanksByBM25AndCountsTheMatches(t *testing.T) {
+	var created atomic.Bool
 	client, http := engineClient(t, func(cfg *config.Config) {
 		cfg.Search.Engine = "turbopuffer"
 		cfg.Search.Turbopuffer = config.Turbopuffer{APIKey: "tpuf_test", Region: "gcp-us-central1"}
 	}, func(req *httpclienttest.Request) httpclienttest.Answer {
+		switch routeOf(req) {
+		case "GET /v1/namespaces/searchtest_posts/metadata":
+			if !created.Load() {
+				return httpclienttest.JSON(map[string]any{"status": "error", "error": "namespace not found"}).WithStatus(404)
+			}
+			return httpclienttest.JSON(map[string]any{"approx_row_count": 3})
+		case "POST /v2/namespaces/searchtest_posts":
+			if strings.Contains(string(req.Body), "create_namespace") {
+				created.Store(true)
+			}
+		}
 		if routeOf(req) == "POST /v2/namespaces/searchtest_posts/query" {
 			if strings.Contains(string(req.Body), "aggregate_by") {
 				return httpclienttest.JSON(map[string]any{"aggregations": map[string]any{"count": 3}})
@@ -390,9 +458,23 @@ func TestTurbopufferRanksByBM25AndCountsTheMatches(t *testing.T) {
 		t.Errorf("the page past 10,000 sent %d queries, want only the count", len(queries)-before)
 	}
 
-	client.Command("search:index").AssertSuccessful()
+	// Turbopuffer takes top_k as another name for limit, and rejects both...
+	if _, err := search.Query[post]("carbonara").Options(map[string]any{"top_k": 1}).Get(ctx); err == nil || err.Error() != "search: Options sets `top_k`, which Turbopuffer can't take beside `limit`, which Laravel sets for the search's page; set `limit` in Options instead, which replaces Laravel's value" {
+		t.Errorf("the search with top_k returned %v, want an error naming limit", err)
+	}
+	limited, err := search.Query[post]("carbonara").Options(map[string]any{"limit": 1}).Get(ctx)
+	queries = sent(http, "POST /v2/namespaces/searchtest_posts/query")
+	var sentLimit struct {
+		Limit int `json:"limit"`
+	}
+	if err != nil || json.Unmarshal(queries[len(queries)-1].Body, &sentLimit) != nil || sentLimit.Limit != 1 {
+		t.Errorf("the search with a limit returned %d posts, %v, and sent %s, want the application's limit", len(limited), err, queries[len(queries)-1].Body)
+	}
+
+	client.Command("search:index").AssertSuccessful().AssertErrorOutputContains("Index `searchtest_posts` created.")
 	writes = sent(http, "POST /v2/namespaces/searchtest_posts")
 	assertJSON(t, "the index's schema", writes[len(writes)-1].Body, `{"create_namespace":true,"schema":`+schema+`}`)
+	client.Command("search:index post").AssertSuccessful().AssertErrorOutputContains("Index `searchtest_posts` is up to date.")
 
 	client.Command("search:flush post").AssertSuccessful()
 	var deleted []string
@@ -631,30 +713,46 @@ func noteTitles(t *testing.T, notes []note, err error) []string {
 }
 
 func TestMeilisearchSearchesByMeaning(t *testing.T) {
+	indexes := meilisearchIndexes()
+	var tied atomic.Bool
 	ctx, client, http := vectorEngineClient(t, func(cfg *config.Config) {
 		cfg.Search.Engine = "meilisearch"
 		cfg.Search.Meilisearch = config.Meilisearch{Host: "http://meili.test", Key: "secret", Embedder: "posts-embedder"}
 	}, func(req *httpclienttest.Request) httpclienttest.Answer {
-		switch routeOf(req) {
-		case "POST /indexes/searchtest_notes/search":
-			return httpclienttest.JSON(map[string]any{"hits": []any{map[string]any{"id": 1}, map[string]any{"id": 3}}, "totalHits": 2})
-		case "POST /multi-search":
-			// The text query finds the spaghetti note, and the semantic
-			// query the cake and the spaghetti note, at least 0.6 similar...
-			return httpclienttest.JSON(map[string]any{"results": []any{
-				map[string]any{"indexUid": "searchtest_notes", "hits": []any{map[string]any{"id": 3}}},
-				map[string]any{"indexUid": "searchtest_notes", "hits": []any{map[string]any{"id": 2}, map[string]any{"id": 3}}},
-			}})
-		case "POST /indexes/searchtest_posts/search":
-			return httpclienttest.JSON(map[string]any{"hits": []any{map[string]any{"id": 2}, map[string]any{"id": 3}}, "totalHits": 2})
-		case "GET /indexes/searchtest_notes", "GET /indexes/searchtest_posts":
-			return httpclienttest.JSON(map[string]any{"message": "Index not found.", "code": "index_not_found"}).WithStatus(404)
-		case "GET /indexes/searchtest_notes/settings/ranking-rules", "GET /indexes/searchtest_posts/settings/ranking-rules":
-			return httpclienttest.JSON([]string{"words", "typo", "proximity", "attributeRank", "sort", "wordPosition", "exactness"})
-		case "GET /tasks/1":
-			return httpclienttest.JSON(map[string]any{"uid": 1, "status": "succeeded"})
+		if answer, ok := indexes(req); ok {
+			return answer
 		}
-		return httpclienttest.JSON(map[string]any{"taskUid": 1}).WithStatus(202)
+		if routeOf(req) != "POST /multi-search" {
+			return httpclienttest.JSON(map[string]any{"taskUid": 1}).WithStatus(202)
+		}
+		var body struct {
+			Queries []struct {
+				IndexUID string `json:"indexUid"`
+			} `json:"queries"`
+		}
+		_ = json.Unmarshal(req.Body, &body)
+		hit := func(id int, score float64) any { return map[string]any{"id": id, "_rankingScore": score} }
+		// A semantic search of the notes finds the carbonara and the
+		// spaghetti note, and a hybrid search's text query finds the
+		// spaghetti note and its semantic query the cake and the
+		// spaghetti note, at least 0.6 similar...
+		text, semantic := []any{hit(3, 1)}, []any{hit(1, 0.95), hit(3, 0.85)}
+		if len(body.Queries) == 2 {
+			semantic = []any{hit(2, 0.9), hit(3, 0.85)}
+		}
+		// ...or the carbonara and the spaghetti note tie, which Meilisearch
+		// returns oldest first...
+		if tied.Load() {
+			text, semantic = []any{}, []any{hit(1, 0.9), hit(3, 0.9)}
+		}
+		if body.Queries[0].IndexUID == "searchtest_posts" {
+			semantic = []any{hit(2, 0.9), hit(3, 0.8)}
+		}
+		results := []any{map[string]any{"hits": semantic}}
+		if len(body.Queries) == 2 {
+			results = []any{map[string]any{"hits": text}, results[0]}
+		}
+		return httpclienttest.JSON(map[string]any{"results": results})
 	})
 
 	// Meilisearch reads a document's embedding from _vectors, under the
@@ -672,8 +770,8 @@ func TestMeilisearchSearchesByMeaning(t *testing.T) {
 		t.Errorf("found %q", got)
 	}
 	// A semantic search's least similarity of 0.6 is a ranking score of
-	// 0.8...
-	assertJSON(t, "the semantic search", sent(http, "POST /indexes/searchtest_notes/search")[0].Body, `{"q":"pasta","vector":[1,0,0,1],"hybrid":{"embedder":"embedding","semanticRatio":1},"rankingScoreThreshold":0.8,"page":1,"hitsPerPage":10}`)
+	// 0.8, and Laravel pages its first 1,000 matches...
+	assertJSON(t, "the semantic search", sent(http, "POST /multi-search")[0].Body, `{"queries":[{"indexUid":"searchtest_notes","q":"pasta","vector":[1,0,0,1],"hybrid":{"embedder":"embedding","semanticRatio":1},"rankingScoreThreshold":0.8,"showRankingScore":true,"limit":1000}]}`)
 
 	// A hybrid search fuses a text query's matches and the semantic
 	// query's in Go: the spaghetti note's 1/61 + 3/62 beats the cake's
@@ -683,7 +781,7 @@ func TestMeilisearchSearchesByMeaning(t *testing.T) {
 		t.Errorf("the hybrid search found %q, want the fused order", got)
 	}
 	filter := `"indexUid":"searchtest_notes","q":"pasta","filter":"category=\"dessert\"","limit":1000`
-	assertJSON(t, "the hybrid search", sent(http, "POST /multi-search")[0].Body, `{"queries":[{`+filter+`},{`+filter+`,"vector":[1,0,0,1],"hybrid":{"embedder":"embedding","semanticRatio":1},"rankingScoreThreshold":0.8}]}`)
+	assertJSON(t, "the hybrid search", sent(http, "POST /multi-search")[1].Body, `{"queries":[{`+filter+`},{`+filter+`,"vector":[1,0,0,1],"hybrid":{"embedder":"embedding","semanticRatio":1},"rankingScoreThreshold":0.8,"showRankingScore":true}]}`)
 	for _, test := range []struct {
 		page int
 		want []string
@@ -700,7 +798,20 @@ func TestMeilisearchSearchesByMeaning(t *testing.T) {
 	if got := searchedTitles(t, posts, err); !slices.Equal(got, []string{"Carbonara at home", "Weeknight dinners"}) {
 		t.Errorf("found %q", got)
 	}
-	assertJSON(t, "the semantic search of posts", sent(http, "POST /indexes/searchtest_posts/search")[0].Body, `{"q":"pasta recipes","hybrid":{"embedder":"posts-embedder","semanticRatio":1},"rankingScoreThreshold":0.75,"page":1,"hitsPerPage":10}`)
+	searches := sent(http, "POST /multi-search")
+	assertJSON(t, "the semantic search of posts", searches[len(searches)-1].Body, `{"queries":[{"indexUid":"searchtest_posts","q":"pasta recipes","hybrid":{"embedder":"posts-embedder","semanticRatio":1},"rankingScoreThreshold":0.75,"showRankingScore":true,"limit":1000}]}`)
+
+	// Matches that tie come newest key first, as on the database engine,
+	// in a semantic search and in the semantic ranking of a hybrid one...
+	tied.Store(true)
+	found, err = search.Query[note]("pasta").Semantic().Get(ctx)
+	if got := noteTitles(t, found, err); !slices.Equal(got, []string{"Spaghetti for dessert", "How I make carbonara"}) {
+		t.Errorf("the semantic search found the tied notes as %q, want the newer first", got)
+	}
+	hybrid, err = search.Query[note]("pasta").Hybrid().Get(ctx)
+	if got := noteTitles(t, hybrid, err); !slices.Equal(got, []string{"Spaghetti for dessert", "How I make carbonara"}) {
+		t.Errorf("the hybrid search found the tied notes as %q, want the newer first", got)
+	}
 
 	client.Command("search:index").AssertSuccessful()
 	for _, settings := range sent(http, "PATCH /indexes/searchtest_notes/settings") {
@@ -802,12 +913,22 @@ func TestTypesenseSearchesByMeaningThroughMultiSearch(t *testing.T) {
 }
 
 func TestTurbopufferSearchesByMeaningAndFusesRanks(t *testing.T) {
+	var tied atomic.Bool
 	ctx, client, http := vectorEngineClient(t, func(cfg *config.Config) {
 		cfg.Search.Engine = "turbopuffer"
 		cfg.Search.Turbopuffer = config.Turbopuffer{APIKey: "tpuf_test", Region: "gcp-us-central1", EmbeddingModel: "openai/text-embedding-3-small"}
 	}, func(req *httpclienttest.Request) httpclienttest.Answer {
 		switch routeOf(req) {
 		case "POST /v2/namespaces/searchtest_notes/query":
+			// ...or the carbonara and the spaghetti note tie, which
+			// Turbopuffer returns oldest first...
+			if tied.Load() {
+				nearest := []any{map[string]any{"id": 1, "$dist": 0.1}, map[string]any{"id": 3, "$dist": 0.1}}
+				if strings.Contains(string(req.Body), "queries") {
+					return httpclienttest.JSON(map[string]any{"results": []any{map[string]any{"rows": []any{}}, map[string]any{"rows": nearest}}})
+				}
+				return httpclienttest.JSON(map[string]any{"rows": nearest})
+			}
 			if strings.Contains(string(req.Body), "queries") {
 				// BM25 finds the spaghetti note, and the nearest neighbors
 				// are the semantic search's below...
@@ -862,8 +983,10 @@ func TestTurbopufferSearchesByMeaningAndFusesRanks(t *testing.T) {
 		t.Errorf("page 3 of the hybrid search has %q of %d, %v, want none of 2", titlesOf(past.Items()), past.Total(), err)
 	}
 	queries := sent(http, "POST /v2/namespaces/searchtest_notes/query")
-	assertJSON(t, "the semantic search", queries[0].Body, `{"rank_by":["embedding","ANN",[1,0,0,1]],"limit":10}`)
-	assertJSON(t, "the counted semantic search", queries[1].Body, `{"rank_by":["embedding","ANN",[1,0,0,1]],"limit":10000}`)
+	// A semantic search reads the first 1,000 neighbors, which Laravel
+	// ranks, counts, and pages...
+	assertJSON(t, "the semantic search", queries[0].Body, `{"rank_by":["embedding","ANN",[1,0,0,1]],"limit":1000}`)
+	assertJSON(t, "the paged semantic search", queries[1].Body, `{"rank_by":["embedding","ANN",[1,0,0,1]],"limit":1000}`)
 	filter := `["category","Eq","dessert"]`
 	text := `{"rank_by":["Sum",[["title","BM25","pasta"],["body","BM25","pasta"]]],"filters":` + filter + `,"limit":1000}`
 	assertJSON(t, "the hybrid search", queries[2].Body, `{"queries":[`+text+`,{"rank_by":["embedding","ANN",[1,0,0,1]],"filters":`+filter+`,"limit":1000}]}`)
@@ -877,7 +1000,19 @@ func TestTurbopufferSearchesByMeaningAndFusesRanks(t *testing.T) {
 	if got := searchedTitles(t, posts, err); !slices.Equal(got, []string{"Carbonara at home", "Weeknight dinners"}) {
 		t.Errorf("found %q", got)
 	}
-	assertJSON(t, "the semantic search of posts", sent(http, "POST /v2/namespaces/searchtest_posts/query")[0].Body, `{"rank_by":["embedding_input","ANN",["Embed","pasta recipes"]],"limit":10}`)
+	assertJSON(t, "the semantic search of posts", sent(http, "POST /v2/namespaces/searchtest_posts/query")[0].Body, `{"rank_by":["embedding_input","ANN",["Embed","pasta recipes"]],"limit":1000}`)
+
+	// Matches that tie come newest key first, as on the database engine,
+	// in a semantic search and in the semantic ranking of a hybrid one...
+	tied.Store(true)
+	found, err = search.Query[note]("pasta").Semantic().Get(ctx)
+	if got := noteTitles(t, found, err); !slices.Equal(got, []string{"Spaghetti for dessert", "How I make carbonara"}) {
+		t.Errorf("the semantic search found the tied notes as %q, want the newer first", got)
+	}
+	hybrid, err = search.Query[note]("pasta").Hybrid().Get(ctx)
+	if got := noteTitles(t, hybrid, err); !slices.Equal(got, []string{"Spaghetti for dessert", "How I make carbonara"}) {
+		t.Errorf("the hybrid search found the tied notes as %q, want the newer first", got)
+	}
 
 	client.Command("search:index").AssertSuccessful()
 	writes = sent(http, "POST /v2/namespaces/searchtest_posts")

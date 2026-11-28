@@ -104,12 +104,13 @@ func (f *Fake) Flush(_ context.Context, index *search.Index) error {
 }
 
 // SyncIndex creates the index when it's missing.
-func (f *Fake) SyncIndex(_ context.Context, index *search.Index) error {
+func (f *Fake) SyncIndex(_ context.Context, index *search.Index) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	_, exists := f.indexes[index.Model]
 	f.index(index)
 
-	return nil
+	return !exists, nil
 }
 
 // DeleteIndex removes the index called name, with its documents.
@@ -135,8 +136,8 @@ func (f *Fake) DeleteIndex(_ context.Context, name string) error {
 // weighted reciprocal ranks, as the database engine does.
 func (f *Fake) Search(_ context.Context, index *search.Index, request search.Request) (search.Hits, error) {
 	f.mu.Lock()
-	var text, similar []map[string]any
-	similarity := map[string]float64{}
+	var text []map[string]any
+	var similar []search.Scored
 	embedding, _ := index.Embedding()
 	for _, d := range f.index(index) {
 		if !passes(d, request.Filters) {
@@ -147,8 +148,7 @@ func (f *Fake) Search(_ context.Context, index *search.Index, request search.Req
 		}
 		if vector, ok := d[embedding.Column].(db.Vector); ok && request.Mode != search.TextSearch {
 			if s := cosine(vector, request.Vector); s >= request.MinSimilarity {
-				similar = append(similar, d)
-				similarity[keyString(d[index.Key.Column])] = s
+				similar = append(similar, search.Scored{Key: fmt.Sprint(d[index.Key.Column]), Score: s})
 			}
 		}
 	}
@@ -169,23 +169,14 @@ func (f *Fake) Search(_ context.Context, index *search.Index, request search.Req
 		}
 		return compare(b[index.Key.Column], a[index.Key.Column])
 	})
-	slices.SortStableFunc(similar, func(a, b map[string]any) int {
-		key := index.Key.Column
-		return cmp.Or(cmp.Compare(similarity[keyString(b[key])], similarity[keyString(a[key])]), compare(b[key], a[key]))
-	})
-	if request.Mode == search.HybridSearch {
-		return search.Fuse(index, request, keys(index, text), keys(index, similar)), nil
-	}
-	matched := [...][]map[string]any{text, similar}[request.Mode]
-
-	hits := search.Hits{Keys: []string{}, Total: len(matched), Raw: map[string]any{}}
-	page := matched[min(request.Offset, len(matched)):]
-	page = page[:min(request.Limit, len(page))]
-	for _, d := range page {
-		hits.Keys = append(hits.Keys, fmt.Sprint(d[index.Key.Column]))
+	switch request.Mode {
+	case search.SemanticSearch:
+		return search.Page(request, search.Ranked(index, similar)), nil
+	case search.HybridSearch:
+		return search.Fuse(index, request, keys(index, text), search.Ranked(index, similar)), nil
 	}
 
-	return hits, nil
+	return search.Page(request, keys(index, text)), nil
 }
 
 // index returns the documents of index by key. f.mu is held.

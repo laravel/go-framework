@@ -372,6 +372,8 @@ type Result struct {
 	// Skipped reports whether the engine keeps no index to change, which is
 	// true of the database engine.
 	Skipped bool
+	// Created reports whether SyncIndexes created the index.
+	Created bool
 	// Embedded reports whether Import embedded the rows that have no
 	// embedding instead, which the database engine does for a model with an
 	// embedding field.
@@ -458,9 +460,11 @@ func (s *Searcher) SyncIndexes(ctx context.Context, models ...string) ([]Result,
 	for _, ix := range indexes {
 		result := Result{Model: ix.name(), Index: ix.Name, Skipped: engine == nil}
 		if engine != nil {
-			if err := engine.SyncIndex(ctx, &ix.Index); err != nil {
+			created, err := engine.SyncIndex(ctx, &ix.Index)
+			if err != nil {
 				return results, fmt.Errorf("search: index %s of %s: %w", ix.Name, ix.Model, err)
 			}
+			result.Created = created
 		}
 		results = append(results, result)
 	}
@@ -506,8 +510,8 @@ func (Discard) Search(context.Context, *Index, Request) (Hits, error) {
 // Flush does nothing.
 func (Discard) Flush(context.Context, *Index) error { return nil }
 
-// SyncIndex does nothing.
-func (Discard) SyncIndex(context.Context, *Index) error { return nil }
+// SyncIndex does nothing, and creates no index.
+func (Discard) SyncIndex(context.Context, *Index) (bool, error) { return false, nil }
 
 // DeleteIndex does nothing.
 func (Discard) DeleteIndex(context.Context, string) error { return nil }

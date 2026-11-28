@@ -82,8 +82,8 @@ func TestEnginesAnswerSearchesForReal(t *testing.T) {
 			ctx := client.Context()
 
 			cleanUp(t, ctx, engine.name, engine.engine(cfg), prefix+"searchtest_posts")
+			client.Command("search:index").AssertSuccessful().AssertErrorOutputContains("Index `" + prefix + "searchtest_posts` created.")
 			client.Command("search:index").AssertSuccessful().AssertErrorOutputContains("Index `" + prefix + "searchtest_posts` is up to date.")
-			client.Command("search:index").AssertSuccessful()
 			_, _, posts := seed(t, ctx)
 
 			published := search.Query[post]("carbonara").WhereEq("published", true)
@@ -175,7 +175,7 @@ func TestEnginesAnswerSemanticSearchesForReal(t *testing.T) {
 			client := laraveltest.New(t, laravel.Options{Config: cfg, Drivers: drivers, Searchable: []any{note{}}, SearchEmbedder: &keywords{}})
 			ctx := client.Context()
 			cleanUp(t, ctx, engine.name, engine.engine(cfg), prefix+"searchtest_notes")
-			client.Command("search:index").AssertSuccessful().AssertErrorOutputContains("Index `" + prefix + "searchtest_notes` is up to date.")
+			client.Command("search:index").AssertSuccessful().AssertErrorOutputContains("Index `" + prefix + "searchtest_notes` created.")
 			seedNotes(t, ctx)
 
 			// "pasta" embeds as [1 0 0 1]: the carbonara note's similarity is 1,
@@ -192,6 +192,20 @@ func TestEnginesAnswerSemanticSearchesForReal(t *testing.T) {
 			page, err := search.Query[note]("pasta").Semantic().Paginate(ctx, pagination.Page{Number: 2, Size: 1})
 			if err != nil || page.Total() != 2 || len(page.Items()) != 1 || page.Items()[0].Title != "Spaghetti for dessert" {
 				t.Errorf("page 2 of the semantic search is %v of %d, %v, want the spaghetti note of 2", page, page.Total(), err)
+			}
+
+			// Two notes with the same embedding tie, and come newest first,
+			// as on the database engine. Neither says dessert, so a hybrid
+			// search that Laravel fuses ranks them by meaning alone, though
+			// Typesense fuses its own...
+			for _, title := range []string{"Sweet cake one", "Sweet cake two"} {
+				if err := model.Create(ctx, &note{Title: title, Category: "tied"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			eventually(t, ctx, "the tied notes", search.Query[note]("dessert").Semantic().WhereEq("category", "tied"), []string{"Sweet cake two", "Sweet cake one"})
+			if engine.name != "typesense" {
+				eventually(t, ctx, "the tied notes of a hybrid search", search.Query[note]("dessert").Hybrid().WhereEq("category", "tied"), []string{"Sweet cake two", "Sweet cake one"})
 			}
 		})
 	}
