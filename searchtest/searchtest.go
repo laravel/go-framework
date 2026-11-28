@@ -104,27 +104,33 @@ func (f *Fake) Flush(_ context.Context, index *search.Index) error {
 }
 
 // SyncIndex creates the index when it's missing.
-func (f *Fake) SyncIndex(_ context.Context, index *search.Index) (bool, error) {
+func (f *Fake) SyncIndex(_ context.Context, index *search.Index) (search.Synced, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	_, exists := f.indexes[index.Model]
 	f.index(index)
+	if exists {
+		return search.IndexUpToDate, nil
+	}
 
-	return !exists, nil
+	return search.IndexCreated, nil
 }
 
-// DeleteIndex removes the index called name, with its documents.
-func (f *Fake) DeleteIndex(_ context.Context, name string) error {
+// DeleteIndex removes the index called name, with its documents, and
+// reports whether the fake held it.
+func (f *Fake) DeleteIndex(_ context.Context, name string) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	existed := false
 	for t, index := range f.fields {
 		if index.Name == name {
 			delete(f.indexes, t)
 			delete(f.fields, t)
+			existed = true
 		}
 	}
 
-	return nil
+	return existed, nil
 }
 
 // Search returns the keys of the documents that pass the search's filters

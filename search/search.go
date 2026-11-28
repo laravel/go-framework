@@ -384,8 +384,8 @@ type Result struct {
 	// Skipped reports whether the engine keeps no index to change, which is
 	// true of the database engine.
 	Skipped bool
-	// Created reports whether SyncIndexes created the index.
-	Created bool
+	// Synced is what SyncIndexes did to the index.
+	Synced Synced
 	// Embedded reports whether Import embedded the rows that have no
 	// embedding instead, which the database engine does for a model with an
 	// embedding field.
@@ -472,11 +472,11 @@ func (s *Searcher) SyncIndexes(ctx context.Context, models ...string) ([]Result,
 	for _, ix := range indexes {
 		result := Result{Model: ix.name(), Index: ix.Name, Skipped: engine == nil}
 		if engine != nil {
-			created, err := engine.SyncIndex(ctx, &ix.Index)
+			synced, err := engine.SyncIndex(ctx, &ix.Index)
 			if err != nil {
 				return results, fmt.Errorf("search: index %s of %s: %w", ix.Name, ix.Model, err)
 			}
-			result.Created = created
+			result.Synced = synced
 		}
 		results = append(results, result)
 	}
@@ -487,20 +487,28 @@ func (s *Searcher) SyncIndexes(ctx context.Context, models ...string) ([]Result,
 // DeleteIndex deletes one index, and returns its name: the index of the
 // searchable model called name, such as Post or models.Post, or else the
 // index called name, such as posts, with SEARCH_PREFIX in front unless name
-// starts with it. It does nothing on the database engine, which keeps no
-// index, and reports that it skipped the index.
-func (s *Searcher) DeleteIndex(ctx context.Context, name string) (string, bool, error) {
-	if ix, err := s.lookup(name); err == nil {
-		name = ix.Name
-	} else if !strings.HasPrefix(name, s.cfg.Prefix) {
-		name = s.cfg.Prefix + name
+// starts with it. It reports whether the index existed, and returns an error
+// when name names neither a searchable model nor an index. It does nothing
+// on the database engine, which keeps no index, and reports that it skipped
+// the index.
+func (s *Searcher) DeleteIndex(ctx context.Context, name string) (deleted string, existed, skipped bool, err error) {
+	ix, err := s.lookup(name)
+	model := err == nil
+	if model {
+		deleted = ix.Name
+	} else if deleted = name; !strings.HasPrefix(name, s.cfg.Prefix) {
+		deleted = s.cfg.Prefix + name
 	}
 	engine := s.engine()
 	if engine == nil {
-		return name, true, nil
+		return deleted, false, true, nil
+	}
+	existed, err = engine.DeleteIndex(ctx, deleted)
+	if err == nil && !existed && !model {
+		err = fmt.Errorf("search: no searchable model or index is called `%s`; the searchable models are %s", name, strings.Join(s.Models(), ", "))
 	}
 
-	return name, false, engine.DeleteIndex(ctx, name)
+	return deleted, existed, false, err
 }
 
 // Discard is an [Engine] that keeps no documents and finds nothing, which
@@ -525,10 +533,11 @@ func (Discard) Search(context.Context, *Index, Request) (Hits, error) {
 func (Discard) Flush(context.Context, *Index) error { return nil }
 
 // SyncIndex does nothing, and creates no index.
-func (Discard) SyncIndex(context.Context, *Index) (bool, error) { return false, nil }
+func (Discard) SyncIndex(context.Context, *Index) (Synced, error) { return IndexUpToDate, nil }
 
-// DeleteIndex does nothing.
-func (Discard) DeleteIndex(context.Context, string) error { return nil }
+// DeleteIndex does nothing, and reports that the index existed, since any
+// index may.
+func (Discard) DeleteIndex(context.Context, string) (bool, error) { return true, nil }
 
 // mutedKey is the context key of [Muted].
 type mutedKey struct{}

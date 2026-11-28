@@ -135,7 +135,7 @@ func cleanUp(t *testing.T, ctx context.Context, name string, engine search.Engin
 	t.Logf("%s: this run creates the %s %s", name, kind, index)
 	t.Cleanup(func() {
 		ctx := context.WithoutCancel(ctx)
-		if err := engine.DeleteIndex(ctx, index); err != nil {
+		if _, err := engine.DeleteIndex(ctx, index); err != nil {
 			t.Errorf("%s: couldn't delete the %s %s: %v", name, kind, index, err)
 			return
 		}

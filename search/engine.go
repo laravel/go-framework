@@ -3,6 +3,7 @@ package search
 import (
 	"context"
 	"encoding"
+	"fmt"
 	"reflect"
 	"time"
 
@@ -34,12 +35,35 @@ type Engine interface {
 	Flush(ctx context.Context, index *Index) error
 	// SyncIndex creates the index when it's missing and updates the
 	// settings the index's fields derive, such as which fields are
-	// filterable, and reports whether it created the index. Running it
-	// again changes nothing.
-	SyncIndex(ctx context.Context, index *Index) (created bool, err error)
+	// filterable, and reports which it did. Running it again changes
+	// nothing. A change the engine can't make to an existing index returns
+	// [RebuildError].
+	SyncIndex(ctx context.Context, index *Index) (Synced, error)
 	// DeleteIndex deletes the index called name, with its documents and
-	// settings. A missing index is ignored.
-	DeleteIndex(ctx context.Context, name string) error
+	// settings, and reports whether it existed. A missing index isn't an
+	// error.
+	DeleteIndex(ctx context.Context, name string) (existed bool, err error)
+}
+
+// Synced is what [Engine.SyncIndex] did to an index.
+type Synced int
+
+const (
+	// IndexUpToDate is an index whose settings were already right.
+	IndexUpToDate Synced = iota
+	// IndexCreated is an index that was missing.
+	IndexCreated
+	// IndexUpdated is an index whose settings changed.
+	IndexUpdated
+)
+
+// RebuildError returns the error of a change to index that engine, such as
+// Typesense, can't make in place, such as change, a field's new type. It
+// says to delete the index, create it again, and import the rows.
+func RebuildError(engine string, index *Index, change string) error {
+	model := index.Model.Name()
+
+	return fmt.Errorf("search: %s can't change %s of index `%s` in place; run `search:delete-index %s`, then `search:index %[4]s` and `search:import %[4]s`", engine, change, index.Name, model)
 }
 
 // Index is what a searchable model's search tags declare: the index's name,

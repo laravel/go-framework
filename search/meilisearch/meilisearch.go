@@ -320,7 +320,7 @@ func (e *Engine) Flush(ctx context.Context, index *search.Index) error {
 // rather than breaking its ties. It reads the index's settings first, and
 // sends only those that differ, so a second run queues no task. It waits for
 // the tasks it queues to finish, so a search after it uses the new settings.
-func (e *Engine) SyncIndex(ctx context.Context, index *search.Index) (bool, error) {
+func (e *Engine) SyncIndex(ctx context.Context, index *search.Index) (search.Synced, error) {
 	method, route := "GET", path(index.Name, "")
 	res, err := e.client().Get(ctx, route)
 	if err == nil && res.Status == 404 {
@@ -328,21 +328,32 @@ func (e *Engine) SyncIndex(ctx context.Context, index *search.Index) (bool, erro
 		res, err = e.client().JSON(map[string]any{"uid": index.Name, "primaryKey": index.Key.Column}).Post(ctx, route)
 	}
 	if err := answered(res, err, method, route); err != nil {
-		return false, err
+		return search.IndexUpToDate, err
 	}
-	created := method == "POST"
-	if created {
+	synced := search.IndexUpToDate
+	if method == "POST" {
+		synced = search.IndexCreated
 		// The index exists once Meilisearch runs the task that creates it,
 		// and its settings come from it...
 		if err := e.await(ctx, index, res.Body, "create"); err != nil {
-			return false, err
+			return synced, err
+		}
+	} else {
+		var existing struct {
+			PrimaryKey *string `json:"primaryKey"`
+		}
+		if err := json.Unmarshal(res.Body, &existing); err != nil {
+			return synced, fmt.Errorf("search: Meilisearch's answer to `GET %s` isn't an index: %w", route, err)
+		}
+		if existing.PrimaryKey != nil && *existing.PrimaryKey != index.Key.Column {
+			return synced, search.RebuildError("Meilisearch", index, fmt.Sprintf("the primary key from `%s` to `%s`", *existing.PrimaryKey, index.Key.Column))
 		}
 	}
 
 	route = path(index.Name, "/settings")
 	res, err = e.client().Get(ctx, route)
 	if err := answered(res, err, "GET", route); err != nil {
-		return false, err
+		return synced, err
 	}
 	var current struct {
 		SearchableAttributes []string                  `json:"searchableAttributes"`
@@ -350,9 +361,12 @@ func (e *Engine) SyncIndex(ctx context.Context, index *search.Index) (bool, erro
 		SortableAttributes   []string                  `json:"sortableAttributes"`
 		RankingRules         []string                  `json:"rankingRules"`
 		Embedders            map[string]map[string]any `json:"embedders"`
+		Pagination           struct {
+			MaxTotalHits int `json:"maxTotalHits"`
+		} `json:"pagination"`
 	}
 	if err := json.Unmarshal(res.Body, &current); err != nil {
-		return false, fmt.Errorf("search: Meilisearch's answer to `GET %s` isn't an index's settings: %w", route, err)
+		return synced, fmt.Errorf("search: Meilisearch's answer to `GET %s` isn't an index's settings: %w", route, err)
 	}
 
 	want := settings(index, e.settings.Embedder)
@@ -371,28 +385,42 @@ func (e *Engine) SyncIndex(ctx context.Context, index *search.Index) (bool, erro
 	if rules := append([]string{"sort"}, slices.DeleteFunc(slices.Clone(current.RankingRules), func(rule string) bool { return rule == "sort" })...); !slices.Equal(rules, current.RankingRules) {
 		changes["rankingRules"] = rules
 	}
-	if embedders, ok := want["embedders"].(map[string]any); ok {
-		for name, embedder := range embedders {
-			for field, value := range embedder.(map[string]any) {
-				// Meilisearch masks the API key it answers with...
-				if field == "apiKey" {
-					continue
-				}
-				if have, ok := current.Embedders[name][field]; !ok || fmt.Sprint(have) != fmt.Sprint(value) {
-					changes["embedders"] = embedders
-				}
+	if current.Pagination.MaxTotalHits != maxTotalHits {
+		changes["pagination"] = want["pagination"]
+	}
+	embedders, _ := want["embedders"].(map[string]any)
+	changed := map[string]any{}
+	if _, ok := current.Embedders[laravelEmbedder]; ok && embedders[laravelEmbedder] == nil {
+		// MEILISEARCH_EMBEDDING_SOURCE is no longer set, so the embedder
+		// search:index set up goes...
+		changed[laravelEmbedder] = nil
+	}
+	for name, embedder := range embedders {
+		for field, value := range embedder.(map[string]any) {
+			// Meilisearch masks the API key it answers with...
+			if field == "apiKey" {
+				continue
+			}
+			if have, ok := current.Embedders[name][field]; !ok || fmt.Sprint(have) != fmt.Sprint(value) {
+				changed[name] = embedder
 			}
 		}
 	}
+	if len(changed) > 0 {
+		changes["embedders"] = changed
+	}
 	if len(changes) == 0 {
-		return created, nil
+		return synced, nil
 	}
 	res, err = e.client().JSON(changes).Patch(ctx, route)
 	if err := answered(res, err, "PATCH", route); err != nil {
-		return false, err
+		return synced, err
+	}
+	if synced == search.IndexUpToDate {
+		synced = search.IndexUpdated
 	}
 
-	return created, e.await(ctx, index, res.Body, "update the settings of")
+	return synced, e.await(ctx, index, res.Body, "update the settings of")
 }
 
 // sameSet reports whether a and b hold the same names, in any order.
@@ -470,7 +498,7 @@ func settings(index *search.Index, embedder config.MeilisearchEmbedder) map[stri
 		}
 	}
 
-	all := map[string]any{"searchableAttributes": searchable, "filterableAttributes": filterable, "sortableAttributes": sortable}
+	all := map[string]any{"searchableAttributes": searchable, "filterableAttributes": filterable, "sortableAttributes": sortable, "pagination": map[string]any{"maxTotalHits": maxTotalHits}}
 	if f, ok := index.Embedding(); ok {
 		all["embedders"] = map[string]any{f.Column: map[string]any{"source": "userProvided", "dimensions": f.Dimensions}}
 	} else if native := nativeEmbedder(index, embedder); native != nil {
@@ -479,6 +507,11 @@ func settings(index *search.Index, embedder config.MeilisearchEmbedder) map[stri
 
 	return all
 }
+
+// maxTotalHits is how many matches a search of an index may page through,
+// which search:index sets, as Turbopuffer allows, in place of Meilisearch's
+// 1,000.
+const maxTotalHits = 10000
 
 // laravelEmbedder names the embedder that search:index sets up from a
 // [config.HuggingFaceEmbedder] or a [config.OpenAIEmbedder].
@@ -508,14 +541,23 @@ func nativeEmbedder(index *search.Index, embedder config.MeilisearchEmbedder) ma
 }
 
 // DeleteIndex deletes the index called name.
-func (e *Engine) DeleteIndex(ctx context.Context, name string) error {
+func (e *Engine) DeleteIndex(ctx context.Context, name string) (bool, error) {
 	route := path(name, "")
-	res, err := e.client().Delete(ctx, route)
+	// Meilisearch deletes an index in a task, which a missing index fails
+	// later, so the index's existence comes first...
+	res, err := e.client().Get(ctx, route)
 	if err == nil && res.Status == 404 {
-		return nil
+		return false, nil
+	}
+	if err := answered(res, err, "GET", route); err != nil {
+		return false, err
+	}
+	res, err = e.client().Delete(ctx, route)
+	if err == nil && res.Status == 404 {
+		return false, nil
 	}
 
-	return answered(res, err, "DELETE", route)
+	return true, answered(res, err, "DELETE", route)
 }
 
 // filters returns the Meilisearch filter expression that keeps the

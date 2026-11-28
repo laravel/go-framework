@@ -5,6 +5,7 @@ import (
 	"flag"
 
 	"go.laravel.com/console"
+	"go.laravel.com/search"
 )
 
 type searchImportCommand struct {
@@ -98,9 +99,12 @@ func (cmd *searchIndexCommand) Run(ctx context.Context, c *console.Console) erro
 			c.Infof("The `database` engine searches each model's table, so there's no index to create.")
 			return err
 		}
-		if result.Created {
+		switch result.Synced {
+		case search.IndexCreated:
 			c.Successf("Index `%s` created.", result.Index)
-		} else {
+		case search.IndexUpdated:
+			c.Successf("Index `%s` updated.", result.Index)
+		default:
 			c.Successf("Index `%s` is up to date.", result.Index)
 		}
 	}
@@ -123,15 +127,17 @@ func (*searchDeleteIndexCommand) Arguments() []Argument {
 }
 
 func (cmd *searchDeleteIndexCommand) Run(ctx context.Context, c *console.Console) error {
-	name, skipped, err := cmd.app.searcher.DeleteIndex(ctx, c.Args[0])
-	if err != nil {
+	name, existed, skipped, err := cmd.app.searcher.DeleteIndex(ctx, c.Args[0])
+	switch {
+	case err != nil:
 		return err
-	}
-	if skipped {
+	case skipped:
 		c.Infof("The `database` engine keeps no indexes, so there's no index `%s` to delete.", name)
-		return nil
+	case !existed:
+		c.Infof("Index `%s` doesn't exist, so there's nothing to delete.", name)
+	default:
+		c.Successf("Index `%s` deleted.", name)
 	}
-	c.Successf("Index `%s` deleted.", name)
 
 	return nil
 }

@@ -170,7 +170,10 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 	if err != nil {
 		return search.Hits{}, err
 	}
-	if request.Mode != search.TextSearch {
+	switch request.Mode {
+	case search.HybridSearch:
+		return e.hybrid(ctx, index, request, params)
+	case search.SemanticSearch:
 		if err := e.semantic(index, request, params); err != nil {
 			return search.Hits{}, err
 		}
@@ -260,40 +263,119 @@ func (e *Engine) searchPage(ctx context.Context, index *search.Index, params url
 		return res.Body, false, nil
 	}
 
-	one := map[string]any{"collection": index.Name}
-	for name := range params {
-		one[name] = params.Get(name)
+	results, missing, err := e.multiSearch(ctx, index, params)
+	if err != nil || missing {
+		return nil, missing, err
 	}
-	res, err := e.client().JSON(map[string]any{"searches": []any{one}}).Post(ctx, "/multi_search")
+
+	return results[0], false, nil
+}
+
+// multiSearch sends searches of the collection in one multi-search, and
+// returns Typesense's answer to each, or reports that the collection is
+// missing.
+func (e *Engine) multiSearch(ctx context.Context, index *search.Index, searches ...url.Values) ([]jsontext.Value, bool, error) {
+	all := make([]any, len(searches))
+	for i, params := range searches {
+		one := map[string]any{"collection": index.Name}
+		for name := range params {
+			one[name] = params.Get(name)
+		}
+		all[i] = one
+	}
+	res, err := e.client().JSON(map[string]any{"searches": all}).Post(ctx, "/multi_search")
 	if err := answered(res, err, "POST", "/multi_search"); err != nil {
 		return nil, false, err
 	}
 	var answer struct {
 		Results []jsontext.Value `json:"results"`
 	}
-	if err := json.Unmarshal(res.Body, &answer); err != nil || len(answer.Results) != 1 {
-		return nil, false, fmt.Errorf("search: Typesense's answer to a multi-search of collection %s isn't one search result: %v", index.Name, err)
+	if err := json.Unmarshal(res.Body, &answer); err != nil || len(answer.Results) != len(searches) {
+		return nil, false, fmt.Errorf("search: Typesense's answer to a multi-search of collection %s isn't %d search results: %v", index.Name, len(searches), err)
 	}
-	var failure struct {
-		Code  int    `json:"code"`
-		Error string `json:"error"`
-	}
-	if json.Unmarshal(answer.Results[0], &failure) == nil && failure.Error != "" {
-		if failure.Code == 404 {
-			return nil, true, nil
+	for _, result := range answer.Results {
+		var failure struct {
+			Code  int    `json:"code"`
+			Error string `json:"error"`
 		}
-		return nil, false, fmt.Errorf("search: Typesense answered a search of collection %s with HTTP %d: %s", index.Name, failure.Code, failure.Error)
+		if json.Unmarshal(result, &failure) == nil && failure.Error != "" {
+			if failure.Code == 404 {
+				return nil, true, nil
+			}
+			return nil, false, fmt.Errorf("search: Typesense answered a search of collection %s with HTTP %d: %s", index.Name, failure.Code, failure.Error)
+		}
 	}
 
-	return answer.Results[0], false, nil
+	return answer.Results, false, nil
 }
 
-// semantic sets the parameters of a semantic or hybrid search in params: a
+// hybrid runs a hybrid search as one multi-search of the first 1,000 text
+// matches and the first 1,000 semantic matches, 250 a page, and fuses and
+// pages both rankings with search.Fuse, as the database engine does.
+// Typesense's own fusion with alpha repeats matches from one page to the
+// next, so Laravel fuses them instead, and a hybrid search has at most 1,000
+// matches.
+func (e *Engine) hybrid(ctx context.Context, index *search.Index, request search.Request, text url.Values) (search.Hits, error) {
+	semanticRequest := request
+	semanticRequest.Mode = search.SemanticSearch
+	semantic := maps.Clone(text)
+	if err := e.semantic(index, semanticRequest, semantic); err != nil {
+		return search.Hits{}, err
+	}
+	text.Set("exclude_fields", semantic.Get("exclude_fields"))
+	var searches []url.Values
+	for _, params := range []url.Values{text, semantic} {
+		withOptions(params, request.Options)
+		for page := 1; page <= neighbors/maxPerPage; page++ {
+			one := maps.Clone(params)
+			one.Set("page", strconv.Itoa(page))
+			one.Set("per_page", strconv.Itoa(maxPerPage))
+			searches = append(searches, one)
+		}
+	}
+	results, missing, err := e.multiSearch(ctx, index, searches...)
+	if err != nil || missing {
+		return search.Hits{Keys: []string{}, Raw: map[string]any{}}, err
+	}
+
+	var textKeys []string
+	var similar []search.Scored
+	for i, result := range results {
+		var found struct {
+			Hits []struct {
+				Document struct {
+					ID string `json:"id"`
+				} `json:"document"`
+				VectorDistance float64 `json:"vector_distance"`
+			} `json:"hits"`
+		}
+		if err := json.Unmarshal(result, &found); err != nil {
+			return search.Hits{}, fmt.Errorf("search: Typesense's answer to a search of collection %s isn't a search result: %w", index.Name, err)
+		}
+		for _, hit := range found.Hits {
+			if i < len(results)/2 {
+				textKeys = append(textKeys, hit.Document.ID)
+			} else {
+				similar = append(similar, search.Scored{Key: hit.Document.ID, Score: 1 - hit.VectorDistance})
+			}
+		}
+	}
+	hits := search.Fuse(index, request, textKeys, search.Ranked(index, similar))
+	var first, firstSemantic any
+	if err := errors.Join(json.Unmarshal(results[0], &first), json.Unmarshal(results[len(results)/2], &firstSemantic)); err != nil {
+		return search.Hits{}, err
+	}
+	hits.Raw = map[string]any{"results": []any{first, firstSemantic}}
+
+	return hits, nil
+}
+
+// semantic sets the parameters of a semantic search in params: a
 // vector_query of the embedding field, with the terms' embedding when the
-// application embeds, the semantic share of a hybrid ranking as alpha, and
-// the least similarity as a distance threshold. A semantic search of an
-// application's embeddings matches every document by its vector, and one of
-// Typesense's embeddings queries the embedding field with the terms.
+// application embeds, and the least similarity as a distance threshold. A
+// semantic search of an application's embeddings matches every document by
+// its vector, and one of Typesense's embeddings queries the embedding field
+// with the terms.
 func (e *Engine) semantic(index *search.Index, request search.Request, params url.Values) error {
 	column, vector := nativeField, ""
 	if f, ok := index.Embedding(); ok {
@@ -303,31 +385,16 @@ func (e *Engine) semantic(index *search.Index, request search.Request, params ur
 			components[i] = strconv.FormatFloat(float64(c), 'g', -1, 32)
 		}
 		vector = strings.Join(components, ",")
-		if request.Mode == search.SemanticSearch {
-			params.Set("q", "*")
-		}
+		params.Set("q", "*")
 	} else if e.settings.EmbeddingModel == "" {
 		return fmt.Errorf("search: a semantic or hybrid search of collection %s needs embeddings; tag a db.Vector field of %s search:\"embedding,dimensions=N\" and set laravel.Options.SearchEmbedder, or set TYPESENSE_EMBEDDING_MODEL to a model Typesense embeds with, such as ts/all-MiniLM-L12-v2", index.Name, index.Model)
-	} else if request.Mode == search.SemanticSearch {
+	} else {
 		params.Set("query_by", nativeField)
 		params.Del("query_by_weights")
 		params.Set("prefix", "false")
-	} else {
-		// The text fields match by prefix, and the embedding field can't...
-		text := strings.Split(params.Get("query_by"), ",")
-		prefixes := slices.Repeat([]string{"true"}, len(text))
-		params.Set("query_by", strings.Join(append(text, nativeField), ","))
-		params.Set("prefix", strings.Join(append(prefixes, "false"), ","))
-		if weights := params.Get("query_by_weights"); weights != "" {
-			params.Set("query_by_weights", weights+",0")
-		}
 	}
 
-	options := []string{fmt.Sprintf("k: %d", max(request.Offset+request.Limit, neighbors)), "distance_threshold: " + strconv.FormatFloat(1-request.MinSimilarity, 'f', -1, 64)}
-	if request.Mode == search.HybridSearch {
-		options = append(options, "alpha: "+strconv.FormatFloat(request.SemanticWeight/(request.TextWeight+request.SemanticWeight), 'f', -1, 64))
-	}
-	params.Set("vector_query", fmt.Sprintf("%s:([%s], %s)", column, vector, strings.Join(options, ", ")))
+	params.Set("vector_query", fmt.Sprintf("%s:([%s], k: %d, distance_threshold: %s)", column, vector, max(request.Offset+request.Limit, neighbors), strconv.FormatFloat(1-request.MinSimilarity, 'f', -1, 64)))
 	params.Set("exclude_fields", column)
 
 	return nil
@@ -530,33 +597,36 @@ func option(v any) string {
 // Flush deletes the collection, which the next write creates again with the
 // schema the tags derive.
 func (e *Engine) Flush(ctx context.Context, index *search.Index) error {
-	return e.DeleteIndex(ctx, index.Name)
+	_, err := e.DeleteIndex(ctx, index.Name)
+
+	return err
 }
 
 // SyncIndex creates the collection when it's missing. When it exists, it
 // adds the fields of the schema the tags derive that the collection doesn't
 // have, and replaces the fields whose type, facet, sort, or optional setting
 // changed. Fields the tags don't declare stay.
-func (e *Engine) SyncIndex(ctx context.Context, index *search.Index) (bool, error) {
+func (e *Engine) SyncIndex(ctx context.Context, index *search.Index) (search.Synced, error) {
 	if e.settings.APIKey == "" {
-		return false, errNoKey
+		return search.IndexUpToDate, errNoKey
 	}
 	route := path(index.Name, "")
 	res, err := e.client().Get(ctx, route)
 	if err == nil && res.Status == 404 {
-		return true, e.create(ctx, index)
+		return search.IndexCreated, e.create(ctx, index)
 	}
 	if err := answered(res, err, "GET", route); err != nil {
-		return false, err
+		return search.IndexUpToDate, err
 	}
 	var existing struct {
 		Fields []field `json:"fields"`
 	}
 	if err := json.Unmarshal(res.Body, &existing); err != nil {
-		return false, fmt.Errorf("search: Typesense's answer to `GET %s` isn't a collection: %w", route, err)
+		return search.IndexUpToDate, fmt.Errorf("search: Typesense's answer to `GET %s` isn't a collection: %w", route, err)
 	}
 
 	var changes []any
+	var changed []string
 	for _, f := range e.schema(index)["fields"].([]field) {
 		at := slices.IndexFunc(existing.Fields, func(e field) bool { return e.Name == f.Name })
 		switch {
@@ -564,14 +634,20 @@ func (e *Engine) SyncIndex(ctx context.Context, index *search.Index) (bool, erro
 			changes = append(changes, f)
 		case !existing.Fields[at].same(f):
 			changes = append(changes, map[string]any{"name": f.Name, "drop": true}, f)
+		default:
+			continue
 		}
+		changed = append(changed, "`"+f.Name+"`")
 	}
 	if len(changes) == 0 {
-		return false, nil
+		return search.IndexUpToDate, nil
 	}
 	res, err = e.client().JSON(map[string]any{"fields": changes}).Patch(ctx, route)
+	if err == nil && res.Status == 400 {
+		return search.IndexUpToDate, search.RebuildError("Typesense", index, fmt.Sprintf("the fields %s, because %s,", strings.Join(changed, ", "), strings.TrimSpace(res.Text())))
+	}
 
-	return false, answered(res, err, "PATCH", route)
+	return search.IndexUpdated, answered(res, err, "PATCH", route)
 }
 
 // create creates the collection with the schema the tags derive.
@@ -648,17 +724,17 @@ func (e *Engine) schema(index *search.Index) map[string]any {
 }
 
 // DeleteIndex deletes the collection called name.
-func (e *Engine) DeleteIndex(ctx context.Context, name string) error {
+func (e *Engine) DeleteIndex(ctx context.Context, name string) (bool, error) {
 	if e.settings.APIKey == "" {
-		return errNoKey
+		return false, errNoKey
 	}
 	route := path(name, "")
 	res, err := e.client().Delete(ctx, route)
 	if err == nil && res.Status == 404 {
-		return nil
+		return false, nil
 	}
 
-	return answered(res, err, "DELETE", route)
+	return true, answered(res, err, "DELETE", route)
 }
 
 // answered returns the error of the request to route, or of Typesense's
