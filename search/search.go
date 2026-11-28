@@ -519,6 +519,11 @@ func (s *Searcher) DeleteIndex(ctx context.Context, name string) (deleted string
 		deleted = s.cfg.Prefix + name
 	}
 	if indexless = s.indexless(); indexless != "" {
+		// A name that's no model's is a typo here too, as on an engine
+		// that keeps indexes...
+		if !model {
+			return deleted, false, indexless, fmt.Errorf("search: no searchable model is called `%s`, and the `%s` engine keeps no indexes; the searchable models are %s", name, indexless, strings.Join(s.Models(), ", "))
+		}
 		return deleted, false, indexless, nil
 	}
 	existed, err = s.engine().DeleteIndex(ctx, deleted)

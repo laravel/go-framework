@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -509,7 +510,7 @@ func TestEnginesWithoutIndexesHaveNoIndexToChange(t *testing.T) {
 		client.Command("search:index post").AssertSuccessful().AssertErrorOutputContains("The `" + engine + "` engine keeps no indexes, so there's no index to create.")
 		client.Command("search:flush post").AssertSuccessful().AssertErrorOutputContains("The `" + engine + "` engine keeps no indexes, so there's no index `searchtest_posts` to flush.")
 		client.Command("search:delete-index post").AssertSuccessful().AssertErrorOutputContains("The `" + engine + "` engine keeps no indexes, so there's no index `searchtest_posts` to delete.")
-		client.Command("search:delete-index old_posts").AssertSuccessful().AssertErrorOutputContains("The `" + engine + "` engine keeps no indexes, so there's no index `old_posts` to delete.")
+		client.Command("search:delete-index Nope").AssertFailed().AssertErrorOutputContains("search: no searchable model is called `Nope`, and the `" + engine + "` engine keeps no indexes; the searchable models are search_test.post")
 	}
 }
 
@@ -859,7 +860,14 @@ func TestAFailedQueuedSyncWaitsBeforeItsRetry(t *testing.T) {
 		jobs.Table = "searchtest_jobs"
 		cfg.Queue.Connections["database"] = jobs
 		cfg.Queue.Failed.Table = "searchtest_failed_jobs"
-		client := laraveltest.New(t, laravel.Options{Config: cfg, Drivers: drivers, Searchable: []any{post{}}, SearchEngines: map[string]search.Engine{"down": down{}}})
+		var mu sync.Mutex
+		var reported []string
+		errs := web.Errors{Report: func(_ context.Context, err error) {
+			mu.Lock()
+			defer mu.Unlock()
+			reported = append(reported, err.Error())
+		}}
+		client := laraveltest.New(t, laravel.Options{Config: cfg, Drivers: drivers, Errors: errs, Searchable: []any{post{}}, SearchEngines: map[string]search.Engine{"down": down{}}})
 		ctx := client.Context()
 
 		row := post{Title: "Down", Slug: "down"}
@@ -892,6 +900,34 @@ func TestAFailedQueuedSyncWaitsBeforeItsRetry(t *testing.T) {
 			if job.Attempts != 1 || job.AvailableAt.Before(before.Add(time.Second)) {
 				t.Errorf("a failed sync after 1 attempt is available at %v, want at least a second after %v", job.AvailableAt, before)
 			}
+		}
+
+		// A retry logs a warning instead of reporting, so one outage is
+		// reported once for each sync, when it runs out of tries: the
+		// bulk sync's tenth, and the row's last before its 10 minutes
+		// end...
+		mu.Lock()
+		if len(reported) != 0 {
+			t.Errorf("the failed attempts reported %q, want nothing before the last", reported)
+		}
+		mu.Unlock()
+		if _, err := db.Table("searchtest_jobs").Update(ctx, db.Values{"attempts": 9, "available_at": time.Now().Add(-time.Second)}); err != nil {
+			t.Fatal(err)
+		}
+		client.Travel(9*time.Minute + 50*time.Second)
+		client.Command("queue:work --max-jobs 2").AssertSuccessful()
+		mu.Lock()
+		slices.Sort(reported)
+		want := []string{
+			fmt.Sprintf("search: syncing 2 rows of search_test.post failed on each of its 10 attempts, so the index may not match the database; run `search:import post` once the engine answers: %v", errSearchDown),
+			fmt.Sprintf("search: syncing search_test.post %d failed on each of its 10 attempts, so the index may not match the database; run `search:import post` once the engine answers: %v", row.ID, errSearchDown),
+		}
+		if !slices.Equal(reported, want) {
+			t.Errorf("the last attempts reported %q, want %q", reported, want)
+		}
+		mu.Unlock()
+		if n, err := db.Table("searchtest_jobs").Count(ctx); err != nil || n != 0 {
+			t.Errorf("the queue holds %d jobs, %v, want none after both syncs failed", n, err)
 		}
 	})
 }

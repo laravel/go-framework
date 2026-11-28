@@ -108,7 +108,13 @@ func (s *Searcher) written(ctx context.Context, e any) error {
 
 	key := m.FieldByIndex(ix.Key.path).Interface()
 	if err := s.syncOne(ctx, ix, key); err != nil {
-		report(ctx, fmt.Errorf("search: the write of %s %v is saved, but syncing it failed, so the index may not have it; run `search:import --fresh %s` to send the index every row and embed them again: %w", ix.Model, key, ix.Model.Name(), err))
+		// --fresh empties the index and embeds every row again, so only a
+		// model that embeds needs it...
+		fresh := ""
+		if _, embeds := ix.Embedding(); embeds {
+			fresh = fmt.Sprintf(", or `search:import --fresh %s` to embed every row again", ix.Model.Name())
+		}
+		report(ctx, fmt.Errorf("search: the write of %s %v is saved, but syncing it failed, so the index may not have it; sync the row again with search.Sync, or run `search:import %s`%s: %w", ix.Model, key, ix.Model.Name(), fresh, err))
 	}
 
 	return nil
@@ -162,6 +168,7 @@ func (s *Searcher) syncOne(ctx context.Context, ix *index, key any) error {
 			return err
 		}
 		job.Options = queue.Options{DebounceFor: s.cfg.DebounceFor, MaxWait: s.cfg.MaxWait, RetryFor: 10 * time.Minute, Backoff: backoff}
+		job.RetryUntil = scope.Now(ctx).Add(job.Options.RetryFor)
 		_, err = queue.Dispatch(ctx, job)
 
 		return err
@@ -445,8 +452,11 @@ type syncJob struct {
 	Keys  []jsontext.Value `json:"keys"`
 	// KeepEmbeddings embeds only the rows without an embedding, as
 	// search:import does.
-	KeepEmbeddings bool          `json:"keep_embeddings,omitzero"`
-	Options        queue.Options `json:"options,omitzero"`
+	KeepEmbeddings bool `json:"keep_embeddings,omitzero"`
+	// RetryUntil is when a model write's sync stops retrying, its
+	// Options.RetryFor after it was dispatched.
+	RetryUntil time.Time     `json:"retry_until,omitzero"`
+	Options    queue.Options `json:"options,omitzero"`
 }
 
 // Jobs returns a value of each job type that searching queues, which
@@ -499,7 +509,7 @@ func (j syncJob) Handle(ctx context.Context) error {
 		keys[i] = key.Elem().Interface()
 	}
 	if len(keys) != 1 {
-		return s.apply(ctx, ix, keys, j.KeepEmbeddings)
+		return j.retry(ctx, ix, s.apply(ctx, ix, keys, j.KeepEmbeddings))
 	}
 
 	// Another worker syncs the row, so this job tries again once it's
@@ -511,5 +521,32 @@ func (j syncJob) Handle(ctx context.Context) error {
 		return queue.Release(time.Second)
 	}
 
-	return err
+	return j.retry(ctx, ix, err)
+}
+
+// retry returns how an attempt that failed with err ends: on the job's last
+// try, a failure for good, which the worker reports, and before it, a
+// release after the backoff, logged as a warning. An engine that's down
+// fails every attempt, so reporting each would report one outage many
+// times.
+func (j syncJob) retry(ctx context.Context, ix *index, err error) error {
+	if err == nil {
+		return nil
+	}
+	attempt := queue.AttemptOf(ctx).Number()
+	wait := j.Options.Backoff[min(attempt, len(j.Options.Backoff))-1]
+	last := j.Options.Tries > 0 && attempt >= j.Options.Tries
+	if !j.RetryUntil.IsZero() && !scope.Now(ctx).Add(wait).Before(j.RetryUntil) {
+		last = true
+	}
+	if last {
+		rows := fmt.Sprintf("%d rows of %s", len(j.Keys), ix.Model)
+		if len(j.Keys) == 1 {
+			rows = fmt.Sprintf("%s %s", ix.Model, j.Keys[0])
+		}
+		return queue.Fail(fmt.Errorf("search: syncing %s failed on each of its %d attempts, so the index may not match the database; run `search:import %s` once the engine answers: %w", rows, attempt, ix.Model.Name(), err))
+	}
+	scope.Logger(ctx).WarnContext(ctx, "search: syncing the index failed, so the sync will try again", "model", ix.Model.String(), "rows", len(j.Keys), "attempt", attempt, "retry_in", wait.String(), "error", err)
+
+	return queue.Release(wait)
 }

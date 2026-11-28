@@ -5,6 +5,7 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"maps"
 	"net/url"
 	"os"
@@ -27,6 +28,7 @@ import (
 	"go.laravel.com/pagination"
 	"go.laravel.com/search"
 	"go.laravel.com/searchtest"
+	"go.laravel.com/web"
 )
 
 // engineClient returns a test client of an application on SQLite that
@@ -775,7 +777,9 @@ func TestAFailedSyncIsReportedAndTheWriteSucceeds(t *testing.T) {
 	createTables(t, conn)
 	cfg := laraveltest.Config()
 	cfg.Database.URL, cfg.Search.Engine = file, "down"
-	client := laraveltest.New(t, laravel.Options{Config: cfg, Drivers: drivers, Searchable: []any{post{}}, SearchEngines: map[string]search.Engine{"down": down{}}})
+	var reported []string
+	errs := web.Errors{Report: func(_ context.Context, err error) { reported = append(reported, err.Error()) }}
+	client := laraveltest.New(t, laravel.Options{Config: cfg, Drivers: drivers, Errors: errs, Searchable: []any{post{}}, SearchEngines: map[string]search.Engine{"down": down{}}})
 	ctx := client.Context()
 
 	// The row is saved whether or not the index takes it, so a write that
@@ -785,6 +789,12 @@ func TestAFailedSyncIsReportedAndTheWriteSucceeds(t *testing.T) {
 		t.Errorf("model.Create outside a transaction returned %v, want nil once the row is saved", err)
 	}
 	client.AssertReported(errSearchDown)
+	// ...and the report names the fix, without --fresh, which embeds
+	// every row again, for a model that doesn't embed...
+	want := fmt.Sprintf("search: the write of search_test.post %d is saved, but syncing it failed, so the index may not have it; sync the row again with search.Sync, or run `search:import post`: the search service is down", outside.ID)
+	if len(reported) != 1 || reported[0] != want {
+		t.Errorf("the failed sync reported %q, want %q", reported, want)
+	}
 	if err := db.Transaction(ctx, func(ctx context.Context) error {
 		return model.Create(ctx, &post{Title: "Inside a transaction", Slug: "inside", UserID: 1})
 	}); err != nil {
