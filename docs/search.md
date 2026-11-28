@@ -301,7 +301,7 @@ if err != nil {
 return web.JSON(results["facetDistribution"])
 ```
 
-`Raw` returns the service's JSON answer as a `map[string]any`. A parameter you pass with `Options` replaces Laravel's parameter of the same name, such as Meilisearch's `hitsPerPage`. A few parameters are other names for a parameter Laravel sends, such as Turbopuffer's `top_k`, which is another name for its `limit`. The service would reject or ignore one of them beside Laravel's, so the search returns an error that names Laravel's parameter, and you may set that parameter in `Options` instead. The database engine ignores `Options`, and on it `Raw` returns an error, because the database engine runs each search as a query of your table.
+`Raw` returns the service's JSON answer as a `map[string]any`. A parameter you pass with `Options` replaces Laravel's parameter of the same name, such as Meilisearch's `hitsPerPage`. A few parameters are other names for a parameter Laravel sends, such as Turbopuffer's `top_k`, which is another name for its `limit`. The service would reject one of them beside Laravel's, ignore it, or ignore Laravel's parameter instead, so the search returns an error that names Laravel's parameter, and you may set that parameter in `Options` instead. The database engine ignores `Options`, and on it `Raw` returns an error, because the database engine runs each search as a query of your table.
 
 On Meilisearch and Turbopuffer, Laravel reads a [semantic](#searching-by-meaning) or [hybrid](#hybrid-search) search's first 1,000 matches and pages them itself. So the service's paging parameters, such as Meilisearch's `hitsPerPage` or Turbopuffer's `limit`, return an error in those searches. Use `Limit` or `Paginate` instead.
 

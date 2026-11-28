@@ -187,8 +187,8 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 			page.Set("offset", strconv.Itoa(offset))
 			page.Set("limit", strconv.Itoa(limit))
 		}
-		// Typesense ignores paging parameters beside those of the other
-		// kind...
+		// Beside page and per_page, Typesense ignores offset and limit,
+		// and beside offset and limit, page and per_page take over...
 		if err := search.ConflictingOption("Typesense", request.Options, page.Has, conflicts); err != nil {
 			return search.Hits{}, err
 		}
@@ -231,8 +231,10 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 	return hits, nil
 }
 
-// conflicts are the options that Typesense ignores beside paging
-// parameters of the other kind, which Laravel may set.
+// conflicts are the paging options that Typesense can't take beside paging
+// parameters of the other kind, which Laravel may set: beside page and
+// per_page it ignores offset and limit, and beside offset and limit, page and
+// per_page replace them.
 var conflicts = map[string][]string{
 	"offset":   {"page", "per_page"},
 	"limit":    {"page", "per_page"},
