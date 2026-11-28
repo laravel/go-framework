@@ -74,6 +74,10 @@ func (cmd *searchFlushCommand) Run(ctx context.Context, c *console.Console) erro
 		c.Infof("The `%s` engine keeps no indexes, so there's no index `%s` to flush.", flushed.Engine, flushed.Index)
 		return nil
 	}
+	if !flushed.Existed {
+		c.Infof("Index `%s` doesn't exist, so there's nothing to flush.", flushed.Index)
+		return nil
+	}
 	c.Successf("Index `%s` flushed.", flushed.Index)
 
 	return nil

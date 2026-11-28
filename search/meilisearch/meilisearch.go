@@ -312,12 +312,23 @@ func (e *Engine) semantic(index *search.Index, request search.Request, body map[
 	return nil
 }
 
-// Flush removes every document from the index.
-func (e *Engine) Flush(ctx context.Context, index *search.Index) error {
-	route := path(index.Name, "/documents")
-	res, err := e.client().Delete(ctx, route)
+// Flush removes every document from the index, and reports whether the
+// index existed.
+func (e *Engine) Flush(ctx context.Context, index *search.Index) (bool, error) {
+	// Meilisearch deletes documents in a task, which a missing index fails
+	// later, so the index's existence comes first...
+	route := path(index.Name, "")
+	res, err := e.client().Get(ctx, route)
+	if err == nil && res.Status == 404 {
+		return false, nil
+	}
+	if err := answered(res, err, "GET", route); err != nil {
+		return false, err
+	}
+	route = path(index.Name, "/documents")
+	res, err = e.client().Delete(ctx, route)
 
-	return answered(res, err, "DELETE", route)
+	return true, answered(res, err, "DELETE", route)
 }
 
 // SyncIndex creates the index when it's missing, with the model's key as

@@ -31,8 +31,9 @@ type Engine interface {
 	// engine's order. A missing index has no hits. An engine that can't run
 	// the request's Mode returns an error that says so.
 	Search(ctx context.Context, index *Index, request Request) (Hits, error)
-	// Flush removes every document from the index.
-	Flush(ctx context.Context, index *Index) error
+	// Flush removes every document from the index, and reports whether the
+	// index existed. A missing index isn't an error.
+	Flush(ctx context.Context, index *Index) (existed bool, err error)
 	// SyncIndex creates the index when it's missing and updates the
 	// settings the index's fields derive, such as which fields are
 	// filterable, and reports which it did. Running it again changes

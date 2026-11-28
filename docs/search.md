@@ -148,6 +148,8 @@ laravel search:index Post
 
 Typesense and Turbopuffer also create a missing index on the first write, while Meilisearch rejects filters and sorts until `search:index` pushes its settings. On the `database` and `discard` engines, which keep no indexes, `search:index` and `search:delete-index` report that there's no index to create or delete. `search:delete-index` still returns an error for a name that's no searchable model's, such as a misspelled `Posst`, so a typo in a deploy script fails there too.
 
+A search of an index that doesn't exist finds nothing instead of returning an error, so a new application can search before its first post is saved. The same happens when `SEARCH_PREFIX` differs between the application that writes the index and the one that searches it. If searches come back empty after a deploy, check that `search:index` printed the index names you expect.
+
 To delete an index along with all of its documents and settings, such as after renaming an index with `SearchIndex`, run `search:delete-index` with the model's name or the index's name. `SEARCH_PREFIX` is added automatically unless the name already starts with it:
 
 ```shell
@@ -378,6 +380,8 @@ posts, err := search.Query[models.Post](terms).
 	Limit(20).
 	Get(r)
 ```
+
+Sort by fields that always have a value, such as `created_at`. Engines place a missing value in different spots: PostgreSQL puts rows without a value last in an ascending order and first in a descending one, MySQL, MariaDB, and SQLite do the reverse, and Meilisearch and Typesense put them last in both orders. So `OrderByDesc("rating")` on a `*int64` rating may list unrated posts first on PostgreSQL and last on Meilisearch.
 
 Foreign keys are among the most common filters, such as scoping documents to the current team in a multi-tenant application. Tag the foreign key `search:"filter"` and filter by it on every search:
 
@@ -782,7 +786,7 @@ posts, err := search.Query[models.Post](q).
 	Paginate(r, r.Page(15))
 ```
 
-Because each embedding model distributes cosine similarity scores differently, you'll usually need to tune `MinSimilarity` for your model. OpenAI's `text-embedding-3-small` rarely scores a short query above about `0.54`, even against a closely related post, so the `0.6` default returns nothing with the embedder above. `all-MiniLM-L12-v2` often scores closely related posts around `0.56`, and `bge-small-en-v1.5` scores most matches between `0.47` and `0.74`. Scores also vary with your text. In one set of short posts, Turbopuffer's `nvidia/nemotron-3-embed-8b` scored the right post between `0.44` and `0.56` and the wrong ones between `0.06` and `0.28`. Measure your own data: run a few sample queries with a low threshold, inspect where irrelevant posts begin, and pass a cutoff above that point:
+Because each embedding model distributes cosine similarity scores differently, you'll usually need to tune `MinSimilarity` for your model. OpenAI's `text-embedding-3-small` rarely scores a short query above about `0.54`, even against a closely related post, so the `0.6` default returns nothing with the embedder above. `all-MiniLM-L12-v2` often scores closely related posts around `0.56`, and `bge-small-en-v1.5` scores most matches between `0.47` and `0.74`. Scores also vary with your text. In one set of short posts, Turbopuffer's `nvidia/nemotron-3-embed-8b` scored the right post between `0.44` and `0.56` and the wrong ones between `0.06` and `0.28`. Short documents score lower than long ones, because a sentence carries less of a topic than an article does. With posts a sentence long, the same model found only one of three carbonara posts for "carbonara" at `0.45`, and nothing for "pasta recipes" even at `0.3`. Measure your own data: run a few sample queries with a low threshold, inspect where irrelevant posts begin, and pass a cutoff above that point:
 
 ```go
 posts, err := search.Query[models.Post](q).
@@ -979,7 +983,7 @@ To remove every document from a model's index without re-importing, run `search:
 laravel search:flush Post
 ```
 
-Meilisearch flushes an index by deleting all of its documents, while Typesense and Turbopuffer delete the collection or namespace, which the next write or `search:index` recreates. On the `database` and `discard` engines, `search:import` and `search:flush` report that there's nothing to do.
+Meilisearch flushes an index by deleting all of its documents, while Typesense and Turbopuffer delete the collection or namespace, which the next write or `search:index` recreates. When the index doesn't exist, `search:flush` says there's nothing to flush. On the `database` and `discard` engines, `search:import` and `search:flush` report that there's nothing to do.
 
 For a model with an [embedding field](#embedding-your-models), `search:import` embeds only rows whose embedding column is `NULL` and sends existing stored embeddings for all other rows without re-embedding them. On the `database` engine, `search:import` reads only the rows missing an embedding and embeds them. After you switch embedding models, or when a failed sync left some rows with stale embeddings, pass `--fresh` to embed every row again, on every engine. Embedding every row calls your embedding provider once per 100 rows, so expect it to take a while on a large table.
 
@@ -995,13 +999,13 @@ type Engine interface {
 	Upsert(ctx context.Context, index *search.Index, documents []search.Document) error
 	Delete(ctx context.Context, index *search.Index, keys []any) error
 	Search(ctx context.Context, index *search.Index, request search.Request) (search.Hits, error)
-	Flush(ctx context.Context, index *search.Index) error
+	Flush(ctx context.Context, index *search.Index) (existed bool, err error)
 	SyncIndex(ctx context.Context, index *search.Index) (search.Synced, error)
 	DeleteIndex(ctx context.Context, name string) (existed bool, err error)
 }
 ```
 
-The `search.Index` describes the model's tagged fields so your engine can derive its settings from them. `SyncIndex` returns `search.IndexCreated`, `search.IndexUpdated`, or `search.IndexUpToDate` so `search:index` prints the right message, and returns `search.RebuildError` for a change the service can't make to an existing index. `DeleteIndex` reports whether the index existed so `search:delete-index` can tell a missing index from a deleted one. Register your engine by name in `SearchEngines` inside `bootstrap/app.go`, then select it with `SEARCH_ENGINE=algolia`:
+The `search.Index` describes the model's tagged fields so your engine can derive its settings from them. `SyncIndex` returns `search.IndexCreated`, `search.IndexUpdated`, or `search.IndexUpToDate` so `search:index` prints the right message, and returns `search.RebuildError` for a change the service can't make to an existing index. `Flush` and `DeleteIndex` report whether the index existed so `search:flush` and `search:delete-index` can tell a missing index from one they emptied or deleted. Register your engine by name in `SearchEngines` inside `bootstrap/app.go`, then select it with `SEARCH_ENGINE=algolia`:
 
 ```go
 // bootstrap/app.go

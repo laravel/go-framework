@@ -643,10 +643,8 @@ func option(v any) string {
 
 // Flush deletes the collection, which the next write creates again with the
 // schema the tags derive.
-func (e *Engine) Flush(ctx context.Context, index *search.Index) error {
-	_, err := e.DeleteIndex(ctx, index.Name)
-
-	return err
+func (e *Engine) Flush(ctx context.Context, index *search.Index) (bool, error) {
+	return e.DeleteIndex(ctx, index.Name)
 }
 
 // SyncIndex creates the collection when it's missing. When it exists, it

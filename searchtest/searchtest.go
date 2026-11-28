@@ -94,13 +94,15 @@ func (f *Fake) Delete(_ context.Context, index *search.Index, keys []any) error 
 	return nil
 }
 
-// Flush removes every document from the index.
-func (f *Fake) Flush(_ context.Context, index *search.Index) error {
+// Flush removes every document from the index, and reports whether the
+// index existed.
+func (f *Fake) Flush(_ context.Context, index *search.Index) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	_, existed := f.indexes[index.Model]
 	clear(f.index(index))
 
-	return nil
+	return existed, nil
 }
 
 // SyncIndex creates the index when it's missing.

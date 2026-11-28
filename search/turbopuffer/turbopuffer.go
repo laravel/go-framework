@@ -522,10 +522,8 @@ func keyText(raw jsontext.Value) string {
 }
 
 // Flush deletes the namespace, which the next write creates again.
-func (e *Engine) Flush(ctx context.Context, index *search.Index) error {
-	_, err := e.DeleteIndex(ctx, index.Name)
-
-	return err
+func (e *Engine) Flush(ctx context.Context, index *search.Index) (bool, error) {
+	return e.DeleteIndex(ctx, index.Name)
 }
 
 // SyncIndex creates the namespace when it's missing, and sets the schema the

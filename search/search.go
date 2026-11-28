@@ -379,7 +379,7 @@ func (s *Searcher) lookup(name string) (*index, error) {
 		return nil, fmt.Errorf("search: the application has no searchable models, so it has no model %s: list each in laravel.Options.Searchable", name)
 	}
 
-	return nil, fmt.Errorf("search: %s isn't a searchable model: the searchable models are %s", name, strings.Join(s.Models(), ", "))
+	return nil, fmt.Errorf("search: no searchable model is called `%s`; the searchable models are %s", name, strings.Join(s.Models(), ", "))
 }
 
 // Result is what [Searcher.Import], [Searcher.Flush], or
@@ -402,6 +402,8 @@ type Result struct {
 	Engine string
 	// Synced is what SyncIndexes did to the index.
 	Synced Synced
+	// Existed reports whether the index that Flush emptied existed.
+	Existed bool
 	// Embedded reports whether Import embedded the rows that have no
 	// embedding instead, which the database engine does for a model with an
 	// embedding field.
@@ -439,7 +441,7 @@ func (s *Searcher) Import(ctx context.Context, model string, fresh bool) (Result
 		}
 		imported.Embedded = true
 	case fresh:
-		if err := engine.Flush(ctx, &ix.Index); err != nil {
+		if _, err := engine.Flush(ctx, &ix.Index); err != nil {
 			return imported, err
 		}
 	}
@@ -465,8 +467,9 @@ func (s *Searcher) Flush(ctx context.Context, model string) (Result, error) {
 		flushed.Skipped = true
 		return flushed, nil
 	}
+	flushed.Existed, err = s.engine().Flush(ctx, &ix.Index)
 
-	return flushed, s.engine().Flush(ctx, &ix.Index)
+	return flushed, err
 }
 
 // SyncIndexes creates the index of each searchable model when it's missing,
@@ -552,8 +555,9 @@ func (Discard) Search(context.Context, *Index, Request) (Hits, error) {
 	return Hits{Keys: []string{}, Raw: map[string]any{}}, nil
 }
 
-// Flush does nothing.
-func (Discard) Flush(context.Context, *Index) error { return nil }
+// Flush does nothing, and reports that the index existed, since any index
+// may.
+func (Discard) Flush(context.Context, *Index) (bool, error) { return true, nil }
 
 // SyncIndex does nothing, and creates no index.
 func (Discard) SyncIndex(context.Context, *Index) (Synced, error) { return IndexUpToDate, nil }

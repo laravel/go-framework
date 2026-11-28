@@ -938,7 +938,7 @@ func TestImportAndFlushCommands(t *testing.T) {
 
 		client.Command("search:import post").AssertSuccessful().AssertErrorOutputContains("The `database` engine searches `search_test.post`'s table, so there's nothing to import.")
 		client.Command("search:flush post").AssertSuccessful().AssertErrorOutputContains("The `database` engine keeps no indexes, so there's no index `searchtest_posts` to flush.")
-		client.Command("search:import Comment").AssertFailed().AssertErrorOutputContains("search: Comment isn't a searchable model: the searchable models are search_test.post, search_test.published, search_test.counted")
+		client.Command("search:import Comment").AssertFailed().AssertErrorOutputContains("search: no searchable model is called `Comment`; the searchable models are search_test.post, search_test.published, search_test.counted")
 
 		index := searchtest.New(client)
 		ctx := client.Context()

@@ -392,6 +392,12 @@ func TestMeilisearchWritesTaggedFieldsAndTranslatesSearches(t *testing.T) {
 	client.Command("search:delete-index Posts").AssertFailed().AssertErrorOutputContains("search: no searchable model or index is called `Posts`; the searchable models are search_test.post")
 	client.Command("search:delete-index searchtest_posts").AssertSuccessful().AssertErrorOutputContains("Index `searchtest_posts` deleted.")
 	client.Command("search:delete-index post").AssertSuccessful().AssertErrorOutputContains("Index `searchtest_posts` doesn't exist, so there's nothing to delete.")
+	// ...and flushing the missing index says so, rather than that it
+	// flushed it, and sends no deletion that Meilisearch would fail later...
+	client.Command("search:flush post").AssertSuccessful().AssertErrorOutputContains("Index `searchtest_posts` doesn't exist, so there's nothing to flush.")
+	// ...and a model that isn't searchable is named as delete-index names
+	// it, with the searchable models...
+	client.Command("search:index Nope").AssertFailed().AssertErrorOutputContains("search: no searchable model is called `Nope`; the searchable models are search_test.post")
 	if len(sent(http, "DELETE /indexes/searchtest_posts/documents")) != 1 || len(sent(http, "DELETE /indexes/searchtest_posts")) != 1 {
 		t.Errorf("flush and delete-index sent %v", http.Sent())
 	}
