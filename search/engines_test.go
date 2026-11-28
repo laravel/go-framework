@@ -356,7 +356,7 @@ func TestMeilisearchWritesTaggedFieldsAndTranslatesSearches(t *testing.T) {
 	if patch := slices.Index(all, settings[0]); patch+1 >= len(all) || routeOf(all[patch+1]) != "GET /tasks/2" {
 		t.Errorf("search:index didn't await the settings task after sending the settings at request %d", patch)
 	}
-	assertJSON(t, "the settings", settings[0].Body, `{"searchableAttributes":["title","id","slug","body"],"filterableAttributes":["id","user_id","slug","published","created_at"],"sortableAttributes":["id","created_at"],"rankingRules":["sort","words","typo","proximity","attributeRank","wordPosition","exactness"],"pagination":{"maxTotalHits":10000}}`)
+	assertJSON(t, "the settings", settings[0].Body, `{"searchableAttributes":["title","slug","body"],"filterableAttributes":["id","user_id","slug","published","created_at"],"sortableAttributes":["id","created_at"],"rankingRules":["sort","words","typo","proximity","attributeRank","wordPosition","exactness"],"pagination":{"maxTotalHits":10000}}`)
 
 	// The settings are up to date, though Meilisearch lists the sortable
 	// attributes in another order, so a second run sends none...
@@ -421,15 +421,14 @@ func TestTypesenseCreatesTheCollectionOnTheFirstWriteAndTranslatesSearches(t *te
 	if len(imports) != 5 || !strings.HasSuffix(imports[0].URL, "/collections/searchtest_posts/documents/import?action=upsert") || !imports[0].HasHeader("X-TYPESENSE-API-KEY", "xyz") {
 		t.Fatalf("sent %d imports, want the first post's twice, around the collection's creation, then one for each other post", len(imports))
 	}
-	assertJSON(t, "the first import", imports[1].Body, `{"id":"1","_laravel_key":"1","user_id":1,"title":"Hello World","slug":"hello-world","body":"A first post.","published":true,"created_at":`+itoa(seededAt)+`}`)
+	assertJSON(t, "the first import", imports[1].Body, `{"id":"1","user_id":1,"title":"Hello World","slug":"hello-world","body":"A first post.","published":true,"created_at":`+itoa(seededAt)+`}`)
 	schema := `{"name":"searchtest_posts","fields":[
 		{"name":"user_id","type":"int64","facet":true,"sort":false,"optional":false},
 		{"name":"title","type":"string","facet":false,"sort":false,"optional":false},
 		{"name":"slug","type":"string","facet":true,"sort":false,"optional":false},
 		{"name":"body","type":"string","facet":false,"sort":false,"optional":false},
 		{"name":"published","type":"bool","facet":true,"sort":false,"optional":false},
-		{"name":"created_at","type":"int64","facet":true,"sort":true,"optional":false},
-		{"name":"_laravel_key","type":"string","facet":false,"sort":false,"optional":false}]}`
+		{"name":"created_at","type":"int64","facet":true,"sort":true,"optional":false}]}`
 	assertJSON(t, "the collection", sent(http, "POST /collections")[0].Body, schema)
 
 	if err := model.Delete(ctx, &posts[0]); err != nil {
@@ -453,7 +452,7 @@ func TestTypesenseCreatesTheCollectionOnTheFirstWriteAndTranslatesSearches(t *te
 		t.Errorf("found %q, want the engine's order without post 99, whose row is gone", got)
 	}
 	want := map[string]string{
-		"q": "carbonara", "query_by": "title,_laravel_key,slug,body", "query_by_weights": "3,1,1,1",
+		"q": "carbonara", "query_by": "title,slug,body", "query_by_weights": "3,1,1",
 		"filter_by": "published:=true && user_id:=[1, 2] && created_at:>=" + itoa(seededAt) + " && slug:!=`say \"hi\" \\ now` && id:!=[`4`]",
 		"sort_by":   "created_at:desc", "page": "1", "per_page": "20",
 	}
@@ -503,8 +502,7 @@ func TestTypesenseCreatesTheCollectionOnTheFirstWriteAndTranslatesSearches(t *te
 	assertJSON(t, "the collection's changes", patches[0].Body, `{"fields":[
 		{"name":"title","drop":true},
 		{"name":"title","type":"string","facet":false,"sort":false,"optional":false},
-		{"name":"created_at","type":"int64","facet":true,"sort":true,"optional":false},
-		{"name":"_laravel_key","type":"string","facet":false,"sort":false,"optional":false}]}`)
+		{"name":"created_at","type":"int64","facet":true,"sort":true,"optional":false}]}`)
 
 	client.Command("search:flush post").AssertSuccessful()
 	if len(sent(http, "DELETE /collections/searchtest_posts")) != 1 {
@@ -587,8 +585,8 @@ func TestTurbopufferRanksByBM25AndCountsTheMatches(t *testing.T) {
 	if len(writes) != 4 || writes[0].URL != "https://gcp-us-central1.turbopuffer.com/v2/namespaces/searchtest_posts" || !writes[0].HasHeader("Authorization", "Bearer tpuf_test") {
 		t.Fatalf("sent %d writes, want one for each of the 4 posts to the region's API with the key", len(writes))
 	}
-	schema := `{"id":"uint","user_id":"int","title":{"type":"string","full_text_search":true},"slug":{"type":"string","full_text_search":true,"filterable":true},"body":{"type":"string","full_text_search":true},"published":"bool","created_at":"int","_laravel_key":{"type":"string","full_text_search":true}}`
-	assertJSON(t, "the first write", writes[0].Body, `{"upsert_rows":[{"id":1,"_laravel_key":"1","user_id":1,"title":"Hello World","slug":"hello-world","body":"A first post.","published":true,"created_at":`+itoa(seededAt)+`}],"schema":`+schema+`}`)
+	schema := `{"id":"uint","user_id":"int","title":{"type":"string","full_text_search":true},"slug":{"type":"string","full_text_search":true,"filterable":true},"body":{"type":"string","full_text_search":true},"published":"bool","created_at":"int"}`
+	assertJSON(t, "the first write", writes[0].Body, `{"upsert_rows":[{"id":1,"user_id":1,"title":"Hello World","slug":"hello-world","body":"A first post.","published":true,"created_at":`+itoa(seededAt)+`}],"schema":`+schema+`}`)
 
 	if err := model.Delete(ctx, &posts[0]); err != nil {
 		t.Fatal(err)
@@ -605,8 +603,8 @@ func TestTurbopufferRanksByBM25AndCountsTheMatches(t *testing.T) {
 	}
 	queries := sent(http, "POST /v2/namespaces/searchtest_posts/query")
 	filters := `["And",[["published","Eq",true],["id","In",[2,3,99]]]]`
-	assertJSON(t, "the query", queries[0].Body, `{"rank_by":["Sum",[["Sum",[["_laravel_key","BM25","carbonara"],["_laravel_key","BM25","carbonara",{"last_as_prefix":true}]]],["Product",3,["Sum",[["title","BM25","carbonara"],["title","BM25","carbonara",{"last_as_prefix":true}]]]],["Sum",[["slug","BM25","carbonara"],["slug","BM25","carbonara",{"last_as_prefix":true}]]],["Sum",[["body","BM25","carbonara"],["body","BM25","carbonara",{"last_as_prefix":true}]]]]],"filters":`+filters+`,"limit":2}`)
-	assertJSON(t, "the count", queries[1].Body, `{"aggregate_by":{"count":["Count"]},"filters":["And",[`+filters+`,["Or",[["_laravel_key","ContainsAnyToken","carbonara",{"last_as_prefix":true}],["title","ContainsAnyToken","carbonara",{"last_as_prefix":true}],["slug","ContainsAnyToken","carbonara",{"last_as_prefix":true}],["body","ContainsAnyToken","carbonara",{"last_as_prefix":true}]]]]]}`)
+	assertJSON(t, "the query", queries[0].Body, `{"rank_by":["Sum",[["Product",3,["Sum",[["title","BM25","carbonara"],["title","BM25","carbonara",{"last_as_prefix":true}]]]],["Sum",[["slug","BM25","carbonara"],["slug","BM25","carbonara",{"last_as_prefix":true}]]],["Sum",[["body","BM25","carbonara"],["body","BM25","carbonara",{"last_as_prefix":true}]]]]],"filters":`+filters+`,"limit":2}`)
+	assertJSON(t, "the count", queries[1].Body, `{"aggregate_by":{"count":["Count"]},"filters":["And",[`+filters+`,["Or",[["title","ContainsAnyToken","carbonara",{"last_as_prefix":true}],["slug","ContainsAnyToken","carbonara",{"last_as_prefix":true}],["body","ContainsAnyToken","carbonara",{"last_as_prefix":true}]]]]]}`)
 
 	// Only the last word matches as the start of a longer word, so a
 	// whole word keeps its BM25 score...
@@ -615,7 +613,7 @@ func TestTurbopufferRanksByBM25AndCountsTheMatches(t *testing.T) {
 		t.Errorf("found %q", got)
 	}
 	queries = sent(http, "POST /v2/namespaces/searchtest_posts/query")
-	assertJSON(t, "the query without a limit", queries[len(queries)-1].Body, `{"rank_by":["Sum",[["Sum",[["_laravel_key","BM25","weeknight  carb"],["_laravel_key","BM25","carb",{"last_as_prefix":true}]]],["Product",3,["Sum",[["title","BM25","weeknight  carb"],["title","BM25","carb",{"last_as_prefix":true}]]]],["Sum",[["slug","BM25","weeknight  carb"],["slug","BM25","carb",{"last_as_prefix":true}]]],["Sum",[["body","BM25","weeknight  carb"],["body","BM25","carb",{"last_as_prefix":true}]]]]],"limit":1000}`)
+	assertJSON(t, "the query without a limit", queries[len(queries)-1].Body, `{"rank_by":["Sum",[["Product",3,["Sum",[["title","BM25","weeknight  carb"],["title","BM25","carb",{"last_as_prefix":true}]]]],["Sum",[["slug","BM25","weeknight  carb"],["slug","BM25","carb",{"last_as_prefix":true}]]],["Sum",[["body","BM25","weeknight  carb"],["body","BM25","carb",{"last_as_prefix":true}]]]]],"limit":1000}`)
 
 	if _, err := search.Query[post]("carbonara").OrderByDesc("created_at").Get(ctx); err == nil || err.Error() != "search: Turbopuffer can't order a search of namespace searchtest_posts by `created_at`; every search has terms, and Turbopuffer ranks a query by its text or by one attribute, not both, so remove OrderBy, or use another engine" {
 		t.Errorf("the ordered search returned %v", err)
@@ -637,7 +635,7 @@ func TestTurbopufferRanksByBM25AndCountsTheMatches(t *testing.T) {
 	app := `["Or",[["published","Eq",true],["user_id","Eq",2]]]`
 	for i, want := range map[int]string{
 		len(queries) - 2: `["And",[["user_id","Eq",1],` + app + `]]`,
-		len(queries) - 1: `["And",[["And",[["user_id","Eq",1],["Or",[["_laravel_key","ContainsAnyToken","carbonara",{"last_as_prefix":true}],["title","ContainsAnyToken","carbonara",{"last_as_prefix":true}],["slug","ContainsAnyToken","carbonara",{"last_as_prefix":true}],["body","ContainsAnyToken","carbonara",{"last_as_prefix":true}]]]]],` + app + `]]`,
+		len(queries) - 1: `["And",[["And",[["user_id","Eq",1],["Or",[["title","ContainsAnyToken","carbonara",{"last_as_prefix":true}],["slug","ContainsAnyToken","carbonara",{"last_as_prefix":true}],["body","ContainsAnyToken","carbonara",{"last_as_prefix":true}]]]]],` + app + `]]`,
 	} {
 		var filtered struct {
 			Filters jsontext.Value `json:"filters"`
@@ -1187,7 +1185,7 @@ func TestTypesenseSearchesByMeaningThroughMultiSearch(t *testing.T) {
 		t.Fatalf("the hybrid search of posts sent %s, %v, want 8 searches", searches[3].Body, err)
 	}
 	text, semantic := posts.Searches[0], posts.Searches[4]
-	if text["q"] != "pasta" || text["query_by"] != "title,_laravel_key,slug,body" || text["query_by_weights"] != "3,1,1,1" || text["vector_query"] != "" {
+	if text["q"] != "pasta" || text["query_by"] != "title,slug,body" || text["query_by_weights"] != "3,1,1" || text["vector_query"] != "" {
 		t.Errorf("the hybrid search of posts sent the text search %v, want the terms against the text fields", text)
 	}
 	if semantic["q"] != "pasta" || semantic["query_by"] != "embedding" || semantic["vector_query"] != "embedding:([], k: 1000, distance_threshold: 0.4)" {
@@ -1221,7 +1219,6 @@ func TestTypesenseSearchesByMeaningThroughMultiSearch(t *testing.T) {
 		{"name":"body","type":"string","facet":false,"sort":false,"optional":false},
 		{"name":"published","type":"bool","facet":true,"sort":false,"optional":false},
 		{"name":"created_at","type":"int64","facet":true,"sort":true,"optional":false},
-		{"name":"_laravel_key","type":"string","facet":false,"sort":false,"optional":false},
 		{"name":"embedding","type":"float[]","facet":false,"sort":false,"optional":false,"embed":{"from":["title","slug","body"],"model_config":{"model_name":"ts/all-MiniLM-L12-v2"}}}]}`)
 }
 
@@ -1342,5 +1339,5 @@ func TestTurbopufferSearchesByMeaningAndFusesRanks(t *testing.T) {
 
 	client.Command("search:index").AssertSuccessful()
 	writes = sent(http, "POST /v2/namespaces/searchtest_posts")
-	assertJSON(t, "the posts' schema", writes[len(writes)-1].Body, `{"create_namespace":true,"distance_metric":"cosine_distance","schema":{"id":"uint","user_id":"int","title":{"type":"string","full_text_search":true},"slug":{"type":"string","full_text_search":true,"filterable":true},"body":{"type":"string","full_text_search":true},"published":"bool","created_at":"int","_laravel_key":{"type":"string","full_text_search":true},"embedding_input":{"type":"string","embed":"openai/text-embedding-3-small","filterable":false}}}`)
+	assertJSON(t, "the posts' schema", writes[len(writes)-1].Body, `{"create_namespace":true,"distance_metric":"cosine_distance","schema":{"id":"uint","user_id":"int","title":{"type":"string","full_text_search":true},"slug":{"type":"string","full_text_search":true,"filterable":true},"body":{"type":"string","full_text_search":true},"published":"bool","created_at":"int","embedding_input":{"type":"string","embed":"openai/text-embedding-3-small","filterable":false}}}`)
 }

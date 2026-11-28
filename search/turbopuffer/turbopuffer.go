@@ -45,7 +45,6 @@ import (
 	"fmt"
 	"maps"
 	"regexp"
-	"slices"
 	"strings"
 
 	"go.laravel.com/config"
@@ -148,9 +147,6 @@ func (e *Engine) Upsert(ctx context.Context, index *search.Index, documents []se
 		}
 		row := maps.Clone(d.Values)
 		row["id"] = d.Values[index.Key.Column]
-		if index.TextKey() {
-			row[search.KeyText] = fmt.Sprint(row["id"])
-		}
 		if e.native(index) {
 			row[nativeInput] = joined(index, d.Values)
 		}
@@ -192,7 +188,7 @@ func (e *Engine) native(index *search.Index) bool {
 // lines, which Turbopuffer embeds.
 func joined(index *search.Index, values map[string]any) string {
 	var parts []string
-	for _, f := range queried(index) {
+	for _, f := range searched(index) {
 		if text, ok := values[f.Column].(string); ok && strings.TrimSpace(text) != "" {
 			parts = append(parts, text)
 		}
@@ -408,17 +404,10 @@ func rankBy(index *search.Index, terms string) any {
 	return []any{"Sum", ranks}
 }
 
-// searched returns the text fields that a search ranks by. Turbopuffer
-// can't search the id with BM25, so a key tagged text is the attribute
-// search.KeyText, which holds the key as text.
+// searched returns the text fields that a search ranks by, and that
+// Turbopuffer embeds.
 func searched(index *search.Index) []search.Field {
-	return slices.DeleteFunc(index.Searched(), func(f search.Field) bool { return f.Column == "id" })
-}
-
-// queried returns the text fields that Turbopuffer embeds: those a search
-// ranks by, without the key.
-func queried(index *search.Index) []search.Field {
-	return slices.DeleteFunc(searched(index), func(f search.Field) bool { return f.Column == search.KeyText })
+	return index.Text()
 }
 
 // filters returns the Turbopuffer filter that keeps the documents passing
@@ -514,9 +503,6 @@ func (e *Engine) schema(index *search.Index) map[string]any {
 			attribute["filterable"] = true
 		}
 		held[f.Column] = attribute
-	}
-	if index.TextKey() {
-		held[search.KeyText] = map[string]any{"type": "string", "full_text_search": true}
 	}
 	if e.native(index) {
 		held[nativeInput] = map[string]any{"type": "string", "embed": e.settings.EmbeddingModel, "filterable": false}

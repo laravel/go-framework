@@ -45,7 +45,9 @@ func declare(t, doc reflect.Type, name, prefix string) (*Index, error) {
 			errs = append(errs, fmt.Errorf("search: %s.%s has a search tag, but it isn't a column: tag a column, such as a string field", tagged, sf.Name))
 			continue
 		}
-		f, err := parseTag(tagged, sf, columns[at].Column, tag, doc == nil && slices.Equal(sf.Index, keyField.Index))
+		// A document struct holds the key under the key's column...
+		key := doc == nil && slices.Equal(sf.Index, keyField.Index) || doc != nil && columns[at].Column == ix.Key.Column
+		f, err := parseTag(tagged, sf, columns[at].Column, tag, key)
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -66,7 +68,7 @@ func declare(t, doc reflect.Type, name, prefix string) (*Index, error) {
 	if len(errs) > 0 {
 		return nil, errors.Join(errs...)
 	}
-	if len(ix.Text()) == 0 {
+	if !slices.ContainsFunc(ix.Fields, func(f Field) bool { return f.Match != NoMatch }) {
 		return nil, fmt.Errorf(`search: %s has no field that a search matches: tag the fields to search with search:"text", search:"prefix", or search:"fulltext", such as a Title string field`, tagged)
 	}
 
@@ -74,9 +76,10 @@ func declare(t, doc reflect.Type, name, prefix string) (*Index, error) {
 }
 
 // parseTag reads the search tag of the struct field sf of t, whose column
-// is column. key reports whether the field is the model's key, which may be
-// an integer or a text marshaler, such as a UUID, tagged text, matched when
-// the terms are the key.
+// is column. key reports whether the field holds the model's key, as the
+// key field does, or a document struct's field with the key's column, which
+// may be an integer or a text marshaler, such as a UUID, tagged text,
+// matched when the terms are the key.
 func parseTag(t reflect.Type, sf reflect.StructField, column, tag string, key bool) (Field, error) {
 	f := Field{Column: column, Kind: kindOf(sf.Type), Optional: sf.Type.Kind() == reflect.Pointer, Weight: 1, path: sf.Index, goType: sf.Type}
 	name := t.String() + "." + sf.Name

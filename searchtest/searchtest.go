@@ -146,7 +146,7 @@ func (f *Fake) Search(_ context.Context, index *search.Index, request search.Req
 	var similar []search.Scored
 	embedding, _ := index.Embedding()
 	for _, d := range f.index(index) {
-		if !passes(d, request.Filters) {
+		if !(search.Document{Values: d}).Passes(request.Filters) {
 			continue
 		}
 		if request.Mode != search.SemanticSearch && matches(index, d, request.Terms) {
@@ -293,10 +293,7 @@ func keyString(key any) string {
 // matches reports whether one of the document d's text fields matches terms.
 func matches(index *search.Index, d map[string]any, terms string) bool {
 	terms = strings.ToLower(terms)
-	for _, f := range index.Fields {
-		if f.Match == search.NoMatch {
-			continue
-		}
+	for _, f := range index.Text() {
 		if text := strings.ToLower(fmt.Sprint(d[f.Column])); f.Match == search.Prefix && strings.HasPrefix(text, terms) || f.Match != search.Prefix && strings.Contains(text, terms) {
 			return true
 		}
@@ -332,38 +329,6 @@ func keys(index *search.Index, documents []map[string]any) []string {
 	}
 
 	return all
-}
-
-// passes reports whether the document d passes every filter.
-func passes(d map[string]any, filters []search.Filter) bool {
-	return !slices.ContainsFunc(filters, func(f search.Filter) bool { return !keeps(d, f) })
-}
-
-// keeps reports whether the document d passes filter. As in SQL, a
-// comparison with a null field is false.
-func keeps(d map[string]any, filter search.Filter) bool {
-	switch f := filter.(type) {
-	case search.Comparison:
-		if d[f.Column] == nil {
-			return false
-		}
-		c := compare(d[f.Column], f.Value)
-		return [...]bool{c == 0, c != 0, c < 0, c <= 0, c > 0, c >= 0}[f.Op]
-	case search.List:
-		if d[f.Column] == nil {
-			return false
-		}
-		in := slices.ContainsFunc(f.Values, func(v any) bool { return compare(d[f.Column], v) == 0 })
-		return in != f.Not
-	case search.Null:
-		return (d[f.Column] == nil) != f.Not
-	case search.All:
-		return passes(d, f)
-	case search.Any:
-		return slices.ContainsFunc(f, func(g search.Filter) bool { return keeps(d, g) })
-	}
-
-	return false
 }
 
 // compare orders two values as an index holds them: numbers by value, then

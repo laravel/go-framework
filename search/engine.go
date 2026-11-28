@@ -5,7 +5,6 @@ import (
 	"encoding"
 	"fmt"
 	"reflect"
-	"slices"
 	"time"
 
 	"go.laravel.com/db"
@@ -159,37 +158,14 @@ func (ix *Index) Field(column string) (Field, bool) {
 	return Field{}, false
 }
 
-// Text returns the fields that the terms match: those tagged text, prefix, or
-// fulltext.
+// Text returns the fields that the terms match word by word: those tagged
+// text, prefix, or fulltext, without the key. Laravel matches a key tagged
+// text itself, by equality with the terms, so an engine never searches it.
 func (ix *Index) Text() []Field {
 	var text []Field
 	for _, f := range ix.Fields {
-		if f.Match != NoMatch {
+		if f.Match != NoMatch && f.Column != ix.Key.Column {
 			text = append(text, f)
-		}
-	}
-
-	return text
-}
-
-// KeyText is the field in which an engine that keeps the key apart from the
-// documents' fields, as Typesense and Turbopuffer keep it as each document's
-// id, holds a key tagged text as text, so the terms match it.
-const KeyText = "_laravel_key"
-
-// TextKey reports whether the key is tagged text, so the terms match it.
-func (ix *Index) TextKey() bool {
-	return slices.ContainsFunc(ix.Text(), func(f Field) bool { return f.Column == ix.Key.Column })
-}
-
-// Searched returns the fields that the terms match, as [Index.Text] does,
-// with a key tagged text as the string field [KeyText], for an engine that
-// keeps the key apart from the documents' fields.
-func (ix *Index) Searched() []Field {
-	text := ix.Text()
-	for i, f := range text {
-		if f.Column == ix.Key.Column {
-			text[i].Column, text[i].Kind = KeyText, String
 		}
 	}
 

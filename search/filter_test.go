@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"go.laravel.com/db"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/model"
+	"go.laravel.com/pagination"
 	"go.laravel.com/search"
 	"go.laravel.com/searchtest"
 )
@@ -229,34 +231,60 @@ func eventuallySorted(t *testing.T, ctx context.Context, what string, s *search.
 	}
 }
 
-// code is a key that marshals to text, as a UUID does.
-type code [4]byte
+// uuid is a UUID, such as 0193b000-7cc3-7a10-8f00-000000000001, which marshals
+// to its canonical text.
+type uuid [16]byte
 
-func (c code) MarshalText() ([]byte, error) { return []byte(hex.EncodeToString(c[:])), nil }
+func (u uuid) MarshalText() ([]byte, error) {
+	h := hex.EncodeToString(u[:])
+	return []byte(h[:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:]), nil
+}
 
-func (c *code) UnmarshalText(text []byte) error {
-	if len(text) != 8 {
-		return fmt.Errorf("a code has 8 hex digits, but %q has %d", text, len(text))
+func (u *uuid) UnmarshalText(text []byte) error {
+	plain := strings.ReplaceAll(string(text), "-", "")
+	if len(text) != 36 || len(plain) != 32 {
+		return fmt.Errorf("%q isn't a UUID", text)
 	}
-	_, err := hex.Decode(c[:], text)
+	_, err := hex.Decode(u[:], []byte(plain))
 	return err
 }
 
-func (c code) Value() (driver.Value, error) { return hex.EncodeToString(c[:]), nil }
-
-func (c *code) Scan(src any) error {
-	switch src := src.(type) {
-	case string:
-		return c.UnmarshalText([]byte(src))
-	case []byte:
-		return c.UnmarshalText(src)
-	}
-	return fmt.Errorf("can't scan %T into a code", src)
+func (u uuid) Value() (driver.Value, error) {
+	text, err := u.MarshalText()
+	return string(text), err
 }
 
-// ticket has a key that readers type to find it.
+func (u *uuid) Scan(src any) error {
+	switch src := src.(type) {
+	case string:
+		return u.UnmarshalText([]byte(src))
+	case []byte:
+		return u.UnmarshalText(src)
+	}
+
+	return fmt.Errorf("can't scan %T into a uuid", src)
+}
+
+func (u uuid) String() string {
+	text, _ := u.MarshalText()
+	return string(text)
+}
+
+// uuidv7 returns a version 7 UUID of the millisecond ms whose random bits
+// end with n, as two UUIDs made a moment apart share all but their last
+// group.
+func uuidv7(ms uint64, n byte) uuid {
+	var u uuid
+	for i := range 6 {
+		u[i] = byte(ms >> (40 - 8*i))
+	}
+	u[6], u[7], u[8], u[15] = 0x7a, 0x10, 0x8f, n
+
+	return u
+}
+
 type ticket struct {
-	ID        code      `json:"id" search:"text"`
+	ID        uuid      `json:"id" search:"text"`
 	Subject   string    `json:"subject" search:"text"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
@@ -264,35 +292,104 @@ type ticket struct {
 
 func (ticket) TableName() string { return "searchtest_tickets" }
 
-func TestAKeyThatMarshalsToTextMatchesWhenTyped(t *testing.T) {
+// documented is a ticket whose document struct holds its key.
+type documented struct {
+	ID        uuid      `json:"id"`
+	Subject   string    `json:"subject"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+type ticketDocument struct {
+	ID      uuid   `search:"text"`
+	Subject string `search:"text"`
+}
+
+func (documented) TableName() string   { return "searchtest_tickets" }
+func (documented) SearchIndex() string { return "documented_tickets" }
+
+func (d documented) SearchDocument(context.Context) (ticketDocument, error) {
+	return ticketDocument{ID: d.ID, Subject: d.Subject}, nil
+}
+
+func TestTypedKeysMatchOnlyTheirOwnRow(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
-		if err := conn.Schema().DropIfExists(t.Context(), "searchtest_tickets"); err != nil {
-			t.Fatal(err)
-		}
-		if err := conn.Schema().Create(t.Context(), "searchtest_tickets", func(table *db.Blueprint) {
-			table.String("id").Primary()
-			table.String("subject")
-			table.Timestamps()
-		}); err != nil {
-			t.Fatal(err)
-		}
-		client := laraveltest.New(t, laravel.Options{Config: cfg, Drivers: drivers, Searchable: []any{ticket{}}})
-		ctx := client.Context()
-		for _, row := range []ticket{{ID: code{0x0a, 0x0b, 0x0c, 0x0d}, Subject: "Printer jammed"}, {ID: code{0x01, 0x02, 0x03, 0x04}, Subject: "Login fails"}} {
-			if err := model.Create(ctx, &row); err != nil {
+		a, b := uuidv7(1733000000000, 1), uuidv7(1733000000000, 2)
+		nearMiss := uuidv7(1733000000000, 3)
+		for name, fake := range map[string]bool{"database": false, "an engine": true} {
+			createTables(t, conn)
+			if err := conn.Schema().DropIfExists(t.Context(), "searchtest_tickets"); err != nil {
 				t.Fatal(err)
 			}
-		}
-
-		for terms, want := range map[string][]string{"0a0b0c0d": {"Printer jammed"}, "login": {"Login fails"}, "0a0b": {}} {
-			found, err := search.Query[ticket](terms).Get(ctx)
-			got := []string{}
-			for _, row := range found {
-				got = append(got, row.Subject)
+			if err := conn.Schema().Create(t.Context(), "searchtest_tickets", func(table *db.Blueprint) {
+				table.String("id").Primary()
+				table.String("subject")
+				table.Timestamps()
+			}); err != nil {
+				t.Fatal(err)
 			}
-			if err != nil || !slices.Equal(got, want) {
-				t.Errorf("searching %q found %q, %v, want %q", terms, got, err, want)
+			client := laraveltest.New(t, laravel.Options{Config: cfg, Drivers: drivers, Searchable: []any{ticket{}, documented{}, post{}}})
+			ctx := client.Context()
+			if fake {
+				searchtest.New(client)
+			}
+			_, _, posts := seed(t, ctx)
+			for _, row := range []ticket{{ID: a, Subject: "Printer jammed"}, {ID: b, Subject: "Login fails"}, {ID: uuidv7(1733000000001, 1), Subject: "Duplicate of " + b.String()}} {
+				if err := model.Create(ctx, &row); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			// A key matches its own row first, and the text of the other
+			// rows after it, but no part of a key matches its row...
+			for terms, want := range map[string][]string{
+				a.String():        {"Printer jammed"},
+				b.String():        {"Login fails", "Duplicate of " + b.String()},
+				nearMiss.String(): {},
+				a.String()[:8]:    {"Duplicate of " + b.String()},
+				a.String()[:23]:   {"Duplicate of " + b.String()},
+				"login":           {"Login fails"},
+			} {
+				found, err := search.Query[ticket](terms).Get(ctx)
+				if got := subjects(found); err != nil || !slices.Equal(got, want) {
+					t.Errorf("on %s, searching %q found %q, %v, want %q", name, terms, got, err, want)
+				}
+			}
+			// ...unless a filter leaves the row out...
+			if found, err := search.Query[ticket](a.String()).WhereNe("id", a).Get(ctx); err != nil || len(found) != 0 {
+				t.Errorf("on %s, searching for a ticket's key without it found %q, %v, want none", name, subjects(found), err)
+			}
+			// ...and a document struct holds a key tagged text, which
+			// filters still compare as a uuid...
+			if found, err := search.Query[documented](a.String()).WhereIn("id", []uuid{a, b}).Get(ctx); err != nil || len(found) != 1 || found[0].ID != a {
+				t.Errorf("on %s, searching for a documented ticket's key found %+v, %v, want that ticket", name, found, err)
+			}
+			// ...and pages count the key's row with the text matches...
+			for page, want := range map[int][]string{1: {"Login fails"}, 2: {"Duplicate of " + b.String()}, 3: {}} {
+				paginator, err := search.Query[ticket](b.String()).Paginate(ctx, pagination.Page{Number: page, Size: 1})
+				if err != nil || paginator.Total() != 2 || !slices.Equal(subjects(paginator.Items()), want) {
+					t.Errorf("on %s, page %d of the key's matches is %+v, %v, want %q of 2", name, page, paginator, err, want)
+				}
+			}
+			keys, err := search.Query[ticket](b.String()).Keys(ctx)
+			if err != nil || len(keys) != 2 || keys[0] != b {
+				t.Errorf("on %s, the keys that b matches are %v, %v, want b first", name, keys, err)
+			}
+			// ...and an integer key matches only its own row, never a
+			// longer key that starts with it.
+			typed := strconv.FormatInt(posts[1].ID, 10)
+			if got := titles[post](t)(search.Query[post](typed).Get(ctx)); !slices.Equal(got, []string{"Carbonara at home"}) {
+				t.Errorf("on %s, searching for post %s found %q, want only that post", name, typed, got)
 			}
 		}
 	})
+}
+
+func subjects(tickets []ticket) []string {
+	got := []string{}
+	for _, row := range tickets {
+		got = append(got, row.Subject)
+	}
+
+	return got
 }

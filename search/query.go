@@ -284,11 +284,8 @@ func (b *Builder[T]) Keys(ctx context.Context) ([]any, error) {
 		return nil, err
 	}
 	if s.engine() != nil {
-		hits, err := s.engine().Search(ctx, &ix.Index, b.request(0, b.limit, false, vector))
-		if err != nil {
-			return nil, err
-		}
-		return ix.parseKeys(hits.Keys)
+		keys, _, err := b.found(ctx, s, ix, b.request(0, b.limit, false, vector))
+		return keys, err
 	}
 
 	switch b.mode {
@@ -505,6 +502,10 @@ func (b *Builder[T]) database(ctx context.Context, ix *index) *model.Builder[T] 
 		return matching(q, ix, b.terms, dialect)
 	})
 
+	// The row whose key the terms are is the best match...
+	if key, ok := ix.termsKey(b.terms); ok {
+		q = q.OrderByRaw("case when "+dialect.Quote(ix.keyColumn())+" = ? then 0 else 1 end", key)
+	}
 	if columns := ix.fullText(); len(b.orders) == 0 && len(columns) > 0 && dialect != db.SQLite {
 		q = q.OrderByRelevance(db.FullText{Columns: columns, Terms: b.terms})
 	}
@@ -544,9 +545,8 @@ func (b *Builder[T]) filtered(ctx context.Context, ix *index) *model.Builder[T] 
 // like '%word%' for text, like 'word%' for prefix, and a full-text search
 // of the fulltext fields together, which leaves out the words the index
 // leaves out and which SQLite matches with like instead. The words' %, _,
-// and \ match as typed. A text-tagged integer key also matches terms that
-// parse as the key exactly, and so does a key that marshals to text, such
-// as a UUID.
+// and \ match as typed. The row whose key the terms are, when the key is
+// tagged text, matches too.
 func matching[T any](q *model.Builder[T], ix *index, terms string, dialect db.Dialect) *model.Builder[T] {
 	q = q.WhereGroup(func(q *model.Builder[T]) *model.Builder[T] {
 		for _, word := range strings.Fields(terms) {
@@ -556,19 +556,26 @@ func matching[T any](q *model.Builder[T], ix *index, terms string, dialect db.Di
 		}
 		return q
 	})
-	if f, ok := ix.textKey(); ok && !isString(ix.Key.goType) {
-		if keys, err := ix.parseKeys([]string{strings.TrimSpace(terms)}); err == nil {
-			q = q.OrWhere(f.Column, "=", keys[0])
-		}
+	if key, ok := ix.termsKey(terms); ok {
+		q = q.OrWhere(ix.keyColumn(), "=", key)
 	}
 
 	return q
 }
 
-// isString reports whether t, without its pointers, is a string type, whose
-// values a like pattern matches.
-func isString(t reflect.Type) bool {
-	return underlying(t).Kind() == reflect.String
+// termsKey returns the key that terms are, when the key is tagged text and
+// terms parse as one of its keys. A search matches that row by equality, so
+// a part of a key, such as one group of a UUID, matches nothing.
+func (ix *index) termsKey(terms string) (any, bool) {
+	if !slices.ContainsFunc(ix.Fields, func(f Field) bool { return f.Column == ix.Key.Column && f.Match != NoMatch }) {
+		return nil, false
+	}
+	keys, err := ix.parseKeys([]string{strings.TrimSpace(terms)})
+	if err != nil {
+		return nil, false
+	}
+
+	return keys[0], true
 }
 
 // matchingWord returns q with a condition for each text field that word
@@ -578,7 +585,7 @@ func matchingWord[T any](q *model.Builder[T], ix *index, word string, dialect db
 	var fullText []string
 	for _, f := range ix.Fields {
 		switch {
-		case f.Match == NoMatch, !ix.columns[f.Column], f.Column == ix.Key.Column && !isString(ix.Key.goType):
+		case f.Match == NoMatch, !ix.columns[f.Column], f.Column == ix.Key.Column:
 		case f.Match == FullText && dialect != db.SQLite:
 			fullText = append(fullText, f.Column)
 		case f.Match == Prefix:
@@ -594,17 +601,6 @@ func matchingWord[T any](q *model.Builder[T], ix *index, word string, dialect db
 	}
 
 	return q
-}
-
-// textKey returns the key's field when it's tagged text.
-func (ix *index) textKey() (Field, bool) {
-	for _, f := range ix.Fields {
-		if f.Column == ix.Key.Column && f.Match != NoMatch && ix.columns[f.Column] {
-			return f, true
-		}
-	}
-
-	return Field{}, false
 }
 
 // likeEscape is the escape character of the like patterns that matching
@@ -678,22 +674,80 @@ func (b *Builder[T]) request(offset, limit int, count bool, vector db.Vector) Re
 	return request
 }
 
-// hits asks the engine for the keys that match, and loads their models in
-// the engine's order through SearchIndexed and With. It leaves out keys
-// whose rows are gone, which an index that's behind the database still
-// holds.
+// hits asks the engine for the keys that match, as [Builder.found] does, and
+// loads their models in that order through SearchIndexed and With. It
+// leaves out keys whose rows are gone, which an index that's behind the
+// database still holds.
 func (b *Builder[T]) hits(ctx context.Context, s *Searcher, ix *index, request Request) ([]T, int, error) {
-	hits, err := s.engine().Search(ctx, &ix.Index, request)
-	if err != nil || len(hits.Keys) == 0 {
-		return []T{}, hits.Total, err
-	}
-	keys, err := ix.parseKeys(hits.Keys)
+	keys, total, err := b.found(ctx, s, ix, request)
 	if err != nil {
 		return []T{}, 0, err
 	}
 	models, err := b.load(ctx, ix, keys)
 
-	return models, hits.Total, err
+	return models, total, err
+}
+
+// found returns the keys of the matches that request asks the engine for,
+// and the number that match in all. When the key is tagged text and a text
+// search's terms are a key, the row with that key matches first, as on the
+// database engine, if SearchIndexed keeps it and its document passes the
+// filters, and the engine finds the other matches, which leave it out. The
+// engine never searches the key, so a part of a key matches nothing.
+func (b *Builder[T]) found(ctx context.Context, s *Searcher, ix *index, request Request) ([]any, int, error) {
+	key, err := b.keyMatch(ctx, ix, request)
+	if err != nil {
+		return nil, 0, err
+	}
+	first, limit := key != nil && request.Offset == 0, request.Limit
+	if key != nil {
+		request.Filters = append(slices.Clip(request.Filters), indexed(Ne(ix.Key.Column, key)))
+		if first {
+			limit--
+		} else {
+			request.Offset--
+		}
+	}
+	keys, total := []any{}, 0
+	if limit > 0 || request.Count {
+		request.Limit = max(limit, 1)
+		hits, err := s.engine().Search(ctx, &ix.Index, request)
+		if err != nil {
+			return nil, 0, err
+		}
+		if keys, err = ix.parseKeys(hits.Keys); err != nil {
+			return nil, 0, err
+		}
+		keys, total = keys[:min(len(keys), limit)], hits.Total
+	}
+	if key != nil {
+		total++
+	}
+	if first {
+		keys = append([]any{key}, keys...)
+	}
+
+	return keys, total, nil
+}
+
+// keyMatch returns the key that a text search's terms are, when the key is
+// tagged text and SearchIndexed keeps the row with that key, and its
+// document passes request's filters, or else nil.
+func (b *Builder[T]) keyMatch(ctx context.Context, ix *index, request Request) (any, error) {
+	key, ok := ix.termsKey(b.terms)
+	if !ok || request.Mode != TextSearch {
+		return nil, nil
+	}
+	found, err := b.load(ctx, ix, []any{key})
+	if err != nil || len(found) == 0 {
+		return nil, err
+	}
+	d, err := ix.documentFor(ctx, reflect.ValueOf(found[0]))
+	if err != nil || !d.Passes(request.Filters) {
+		return nil, err
+	}
+
+	return key, nil
 }
 
 // load returns the models with keys in their order, through SearchIndexed
