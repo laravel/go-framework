@@ -773,6 +773,9 @@ func TestMeilisearchSearchesByMeaning(t *testing.T) {
 		if answer, ok := indexes(req); ok {
 			return answer
 		}
+		if routeOf(req) == "POST /indexes/searchtest_notes/search" {
+			return httpclienttest.JSON(map[string]any{"hits": []any{}, "totalHits": 0, "facetDistribution": map[string]any{"category": map[string]any{"dinner": 1}}})
+		}
 		if routeOf(req) != "POST /multi-search" {
 			return httpclienttest.JSON(map[string]any{"taskUid": 1}).WithStatus(202)
 		}
@@ -799,9 +802,10 @@ func TestMeilisearchSearchesByMeaning(t *testing.T) {
 		if body.Queries[0].IndexUID == "searchtest_posts" {
 			semantic = []any{hit(2, 0.9), hit(3, 0.8)}
 		}
-		results := []any{map[string]any{"hits": semantic}}
+		// ...and each answer counts its matches' categories...
+		results := []any{map[string]any{"hits": semantic, "facetDistribution": map[string]any{"category": map[string]any{"dessert": 2}}}}
 		if len(body.Queries) == 2 {
-			results = []any{map[string]any{"hits": text}, results[0]}
+			results = []any{map[string]any{"hits": text, "facetDistribution": map[string]any{"category": map[string]any{"dessert": 1}}}, results[0]}
 		}
 		return httpclienttest.JSON(map[string]any{"results": results})
 	})
@@ -851,6 +855,39 @@ func TestMeilisearchSearchesByMeaning(t *testing.T) {
 	}
 	searches := sent(http, "POST /multi-search")
 	assertJSON(t, "the semantic search of posts", searches[len(searches)-1].Body, `{"queries":[{"indexUid":"searchtest_posts","q":"pasta recipes","hybrid":{"embedder":"posts-embedder","semanticRatio":1},"rankingScoreThreshold":0.75,"showRankingScore":true,"limit":1000}]}`)
+
+	// A text or semantic search's raw answer is one search's answer, and a
+	// hybrid search's holds the text and the semantic search's answers...
+	facets := func() *search.Builder[note] {
+		return search.Query[note]("pasta").Options(map[string]any{"facets": []string{"category"}})
+	}
+	for _, test := range []struct {
+		mode string
+		raw  func() (map[string]any, error)
+		want any
+	}{
+		{"text", func() (map[string]any, error) { return facets().Raw(ctx) }, map[string]any{"dinner": 1.0}},
+		{"semantic", func() (map[string]any, error) { return facets().Semantic().Raw(ctx) }, map[string]any{"dessert": 2.0}},
+	} {
+		raw, err := test.raw()
+		if got := raw["facetDistribution"]; err != nil || !reflect.DeepEqual(got, map[string]any{"category": test.want}) {
+			t.Errorf("the %s search's raw facets are %v, %v, want %v", test.mode, got, err, test.want)
+		}
+	}
+	raw, err := facets().Hybrid().Raw(ctx)
+	results, _ := raw["results"].([]any)
+	if err != nil || len(results) != 2 || !reflect.DeepEqual(results[0].(map[string]any)["facetDistribution"], map[string]any{"category": map[string]any{"dessert": 1.0}}) || !reflect.DeepEqual(results[1].(map[string]any)["facetDistribution"], map[string]any{"category": map[string]any{"dessert": 2.0}}) {
+		t.Errorf("the hybrid search's raw answer is %v, %v, want the text answer's facets and then the semantic answer's", raw, err)
+	}
+
+	// Laravel pages a semantic or hybrid search itself, so Meilisearch's
+	// paging options don't apply to one...
+	for _, s := range []*search.Builder[note]{search.Query[note]("pasta").Semantic(), search.Query[note]("pasta").Hybrid()} {
+		want := "search: Options sets `hitsPerPage`, which doesn't apply to a semantic or hybrid search on Meilisearch, because Laravel reads the search's first 1,000 matches and pages them itself; use Limit or Paginate instead"
+		if _, err := s.Options(map[string]any{"hitsPerPage": 2}).Get(ctx); err == nil || err.Error() != want {
+			t.Errorf("the search with hitsPerPage returned %v, want %q", err, want)
+		}
+	}
 
 	// Matches that tie come newest key first, as on the database engine,
 	// in a semantic search and in the semantic ranking of a hybrid one...
@@ -1052,6 +1089,28 @@ func TestTurbopufferSearchesByMeaningAndFusesRanks(t *testing.T) {
 		t.Errorf("found %q", got)
 	}
 	assertJSON(t, "the semantic search of posts", sent(http, "POST /v2/namespaces/searchtest_posts/query")[0].Body, `{"rank_by":["embedding_input","ANN",["Embed","pasta recipes"]],"limit":1000}`)
+
+	// A semantic search's raw answer is its query's, and a hybrid search's
+	// holds the BM25 query's answer and then the nearest neighbors'...
+	raw, err := search.Query[note]("pasta").Semantic().Raw(ctx)
+	if rows, _ := raw["rows"].([]any); err != nil || len(rows) != 3 {
+		t.Errorf("the semantic search's raw answer is %v, %v, want its query's 3 rows", raw, err)
+	}
+	raw, err = search.Query[note]("pasta").Hybrid().Raw(ctx)
+	if results, _ := raw["results"].([]any); err != nil || len(results) != 2 {
+		t.Errorf("the hybrid search's raw answer is %v, %v, want the 2 queries' answers", raw, err)
+	}
+
+	// Laravel pages a semantic or hybrid search itself, so Turbopuffer's
+	// paging options don't apply to one...
+	for _, option := range []string{"limit", "top_k"} {
+		for _, s := range []*search.Builder[note]{search.Query[note]("pasta").Semantic(), search.Query[note]("pasta").Hybrid()} {
+			want := "search: Options sets `" + option + "`, which doesn't apply to a semantic or hybrid search on Turbopuffer, because Laravel reads the search's first 1,000 matches and pages them itself; use Limit or Paginate instead"
+			if _, err := s.Options(map[string]any{option: 2}).Get(ctx); err == nil || err.Error() != want {
+				t.Errorf("the search with %s returned %v, want %q", option, err, want)
+			}
+		}
+	}
 
 	// Matches that tie come newest key first, as on the database engine,
 	// in a semantic search and in the semantic ranking of a hybrid one...

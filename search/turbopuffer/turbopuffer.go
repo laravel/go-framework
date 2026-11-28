@@ -27,8 +27,12 @@
 // fields and the terms with, in an attribute called embedding_input.
 //
 // Options merge into each query, replacing Laravel's parameters of the same
-// name. Options with top_k, which Turbopuffer takes as another name for
-// limit, makes a search return an error that says to set limit instead.
+// name. In a text search, top_k, which Turbopuffer takes as another name for
+// limit, makes the search return an error that says to set limit instead.
+// Laravel pages a semantic or hybrid search itself, so limit or top_k makes
+// one return an error. A text or semantic search's raw answer is one query's
+// answer, and a hybrid search's is the multi-query answer, whose results hold
+// the BM25 query's answer and then the nearest-neighbor query's.
 //
 // The engine sends its requests through package httpclient, so
 // httpclienttest records them in tests.
@@ -316,13 +320,14 @@ func (e *Engine) semantic(ctx context.Context, index *search.Index, request sear
 	if request.Mode == search.HybridSearch {
 		queries = append([]map[string]any{{"rank_by": rankBy(index, request.Terms), "limit": neighbors}}, queries...)
 	}
+	if err := search.PagingOption("Turbopuffer", request.Options, "limit", "top_k"); err != nil {
+		return search.Hits{}, err
+	}
 	for _, query := range queries {
 		if filter != nil {
 			query["filters"] = filter
 		}
-		if err := withOptions(query, request.Options); err != nil {
-			return search.Hits{}, err
-		}
+		maps.Copy(query, request.Options)
 	}
 	var body any = queries[0]
 	if len(queries) == 2 {

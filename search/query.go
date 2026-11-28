@@ -198,8 +198,18 @@ func (b *Builder[T]) Get(ctx context.Context) ([]T, error) {
 }
 
 // Raw runs the search and returns the engine's response, decoded from JSON,
-// such as the facets Meilisearch counts with Options. The database engine
-// has no response of its own, so on it Raw returns an error.
+// such as the facets Meilisearch counts with Options. A text or semantic
+// search returns one search's answer. A hybrid search returns one answer on
+// Typesense, which fuses the rankings itself. On Meilisearch and Turbopuffer,
+// whose text and semantic searches count different matches, it returns both
+// answers under "results", the text search's first:
+//
+//	raw, err := search.Query[models.Post](q).Hybrid().Options(map[string]any{"facets": []string{"user_id"}}).Raw(r)
+//	results := raw["results"].([]any)
+//	text, semantic := results[0].(map[string]any), results[1].(map[string]any)
+//
+// The database engine has no response of its own, so on it Raw returns an
+// error.
 func (b *Builder[T]) Raw(ctx context.Context) (map[string]any, error) {
 	s, ix, err := b.prepare(ctx)
 	if err != nil {

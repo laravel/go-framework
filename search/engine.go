@@ -269,6 +269,21 @@ func ConflictingOption(engine string, options map[string]any, sent func(name str
 	return nil
 }
 
+// PagingOption returns an error naming the first of options, by name, that
+// is one of the engine's paging parameters, names. Laravel reads the first
+// 1,000 matches of a semantic or hybrid search on an engine that can't rank
+// them as the database engine does, and pages them itself, so the engine's
+// paging parameters don't apply to such a search.
+func PagingOption(engine string, options map[string]any, names ...string) error {
+	for _, name := range slices.Sorted(maps.Keys(options)) {
+		if slices.Contains(names, name) {
+			return fmt.Errorf("search: Options sets `%s`, which doesn't apply to a semantic or hybrid search on %s, because Laravel reads the search's first 1,000 matches and pages them itself; use Limit or Paginate instead", name, engine)
+		}
+	}
+
+	return nil
+}
+
 // Hits are what an engine found.
 type Hits struct {
 	// Keys are the keys of the matching documents in the engine's order, as

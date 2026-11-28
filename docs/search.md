@@ -98,6 +98,8 @@ Each engine reads its settings from your models' [search tags](#search-tags), so
 - Typesense keeps each model's key as the document's ID, as text. A search may compare the key with `WhereEq`, `WhereNe`, `WhereIn`, and `WhereNotIn` there, but can't sort by it or compare it with `WhereLt` and the other ranges.
 - Without `Limit`, `Get` returns the first 1,000 matches on an engine that keeps an index. The database engine returns every match.
 - Meilisearch adds each write to its index in the background, so a search may not find a post for a moment after `model.Create` returns.
+- Meilisearch tolerates typos and matches the last word as the start of a longer word, so a search for "bread" may also find a post about breakfast.
+- On Meilisearch and Turbopuffer, text matches that tie in relevance come in the engine's own order rather than newest key first. Semantic matches that tie come newest key first on every engine.
 
 <a name="creating-the-indexes"></a>
 ### Creating the indexes
@@ -300,6 +302,25 @@ return web.JSON(results["facetDistribution"])
 ```
 
 `Raw` returns the service's JSON answer as a `map[string]any`. A parameter you pass with `Options` replaces Laravel's parameter of the same name, such as Meilisearch's `hitsPerPage`. A few parameters are other names for a parameter Laravel sends, such as Turbopuffer's `top_k`, which is another name for its `limit`. The service would reject or ignore one of them beside Laravel's, so the search returns an error that names Laravel's parameter, and you may set that parameter in `Options` instead. The database engine ignores `Options`, and on it `Raw` returns an error, because the database engine runs each search as a query of your table.
+
+On Meilisearch and Turbopuffer, Laravel reads a [semantic](#searching-by-meaning) or [hybrid](#hybrid-search) search's first 1,000 matches and pages them itself. So the service's paging parameters, such as Meilisearch's `hitsPerPage` or Turbopuffer's `limit`, return an error in those searches. Use `Limit` or `Paginate` instead.
+
+A semantic search's `Raw` returns one answer, as a text search's does. A hybrid search runs a text search and a semantic search on Meilisearch and Turbopuffer, and their facets count different matches, so `Raw` returns both answers in a `results` list, the text search's first. Typesense combines the two rankings in one search, so its hybrid `Raw` returns one answer. In this example, a handler reads the facets of both searches on Meilisearch:
+
+```go
+raw, err := search.Query[models.Post](r.Query("q")).
+	Hybrid().
+	Options(map[string]any{"facets": []string{"user_id"}}).
+	Raw(r)
+if err != nil {
+	return web.Fail(err)
+}
+
+results := raw["results"].([]any)
+text, semantic := results[0].(map[string]any), results[1].(map[string]any)
+
+return web.JSON(map[string]any{"text": text["facetDistribution"], "semantic": semantic["facetDistribution"]})
+```
 <a name="semantic-search"></a>
 ## Semantic search
 

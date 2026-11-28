@@ -24,13 +24,18 @@
 // multi-search, and fuses their rankings as the database engine does, with
 // search.Fuse.
 //
-// The search:index command reads each index's settings and sends only the settings that
-// differ, so running it again queues no task. Options merge into each search,
-// replacing Laravel's parameters of the same name. Options that page by
-// offset and limit beside Laravel's page and hitsPerPage, or the other way
-// around, make a search return an error that names the parameter to set
-// instead. Meilisearch adds documents to an index in the background, so a
-// search may not find a write for a moment.
+// The search:index command reads each index's settings and sends only the
+// settings that differ, so running it again queues no task. Options merge
+// into each search, replacing Laravel's parameters of the same name. In a
+// text search, options that page by offset and limit beside Laravel's page
+// and hitsPerPage, or the other way around, make the search return an error
+// that names the parameter to set instead. Laravel pages a semantic or hybrid
+// search itself, so any of offset, limit, page, and hitsPerPage makes one
+// return an error. A semantic search's raw answer is one search answer, as a
+// text search's is, and a hybrid search's is the multi-search answer, whose
+// results hold the text search's answer and then the semantic search's.
+// Meilisearch adds documents to an index in the background, so a search may
+// not find a write for a moment.
 //
 // For a model without an embedding field, MEILISEARCH_EMBEDDER names an
 // embedder that you set up in the index's settings, such as a Hugging Face or
@@ -212,10 +217,11 @@ func (e *Engine) byMeaning(ctx context.Context, index *search.Index, request sea
 	if request.Mode == search.HybridSearch {
 		queries = []any{body, semantic}
 	}
+	if err := search.PagingOption("Meilisearch", request.Options, "offset", "limit", "page", "hitsPerPage"); err != nil {
+		return search.Hits{}, err
+	}
 	for _, query := range queries {
-		if err := withOptions(query.(map[string]any), request.Options); err != nil {
-			return search.Hits{}, err
-		}
+		maps.Copy(query.(map[string]any), request.Options)
 	}
 
 	res, err := e.client().JSON(map[string]any{"queries": queries}).Post(ctx, "/multi-search")
@@ -230,7 +236,10 @@ func (e *Engine) byMeaning(ctx context.Context, index *search.Index, request sea
 			Hits []map[string]jsontext.Value `json:"hits"`
 		} `json:"results"`
 	}
-	if err := json.Unmarshal(res.Body, &found); err != nil || len(found.Results) != len(queries) {
+	var raw struct {
+		Results []map[string]any `json:"results"`
+	}
+	if err := cmp.Or(json.Unmarshal(res.Body, &found), json.Unmarshal(res.Body, &raw)); err != nil || len(found.Results) != len(queries) {
 		return search.Hits{}, fmt.Errorf("search: Meilisearch's answer to a multi-search of index %s isn't %d search results: %v", index.Name, len(queries), err)
 	}
 	var scored []search.Scored
@@ -250,8 +259,12 @@ func (e *Engine) byMeaning(ctx context.Context, index *search.Index, request sea
 		}
 		hits = search.Fuse(index, request, text, ranked)
 	}
-	if err := json.Unmarshal(res.Body, &hits.Raw); err != nil {
-		return search.Hits{}, err
+	// A semantic search's raw answer is its one search's answer, as a text
+	// search's is, and a hybrid search's holds the text and the semantic
+	// search's answers, whose facets count different matches...
+	hits.Raw = raw.Results[0]
+	if request.Mode == search.HybridSearch {
+		hits.Raw = map[string]any{"results": []any{raw.Results[0], raw.Results[1]}}
 	}
 
 	return hits, nil
