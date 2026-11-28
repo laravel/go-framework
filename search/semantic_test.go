@@ -339,6 +339,39 @@ func TestSyncingEmbedsNotes(t *testing.T) {
 	})
 }
 
+func TestTheDiscardEngineEmbedsNothing(t *testing.T) {
+	embedder := &keywords{}
+	eachVectorDatabase(t, embedder, func(t *testing.T, client *laraveltest.Client, conn *db.DB) {
+		ctx := client.Context()
+		notes := seedNotes(t, ctx)
+		if err := model.Update(ctx, &notes[0], db.Values{"title": "Carbonara again"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := search.Sync(ctx, model.Query[note]()); err != nil {
+			t.Fatal(err)
+		}
+		client.Command("search:import note").AssertSuccessful()
+		found, err := search.Query[note]("pasta").Semantic().Get(ctx)
+		if err != nil || len(found) != 0 {
+			t.Errorf("the semantic search found %q, %v, want nothing", titlesOf(found), err)
+		}
+		hybrid, err := search.Query[note]("pasta").Hybrid().Get(ctx)
+		if err != nil || len(hybrid) != 0 {
+			t.Errorf("the hybrid search found %q, %v, want nothing", titlesOf(hybrid), err)
+		}
+
+		// The discard engine keeps nothing, so a test on it never calls the
+		// application's embedder...
+		if got := embedder.batches(); len(got) != 0 {
+			t.Errorf("the embedder embedded batches of %v, want none", got)
+		}
+		if got := embeddingOf(t, ctx, notes[0].ID); got != nil {
+			t.Errorf("the carbonara note's embedding is %v, want none", got)
+		}
+		client.AssertNothingReported()
+	}, func(cfg *config.Config) { cfg.Search.Engine = "discard" })
+}
+
 func TestQueuedImportsKeepStoredEmbeddings(t *testing.T) {
 	embedder := &keywords{}
 	eachVectorDatabase(t, embedder, func(t *testing.T, client *laraveltest.Client, conn *db.DB) {

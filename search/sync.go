@@ -74,13 +74,27 @@ func (s *Searcher) Listener() event.Listener {
 	}).(event.Listener)
 }
 
+// syncs reports whether a sync of ix does anything: it doesn't on the
+// discard engine, which keeps nothing, so a sync there embeds nothing, nor on
+// the database engine, unless the model has an embedding field to fill.
+func (s *Searcher) syncs(ix *index) bool {
+	switch s.engine().(type) {
+	case Discard:
+		return false
+	case nil:
+		return ix.embeds()
+	}
+
+	return true
+}
+
 // written syncs the model that a model event carries.
 func (s *Searcher) written(ctx context.Context, e any) error {
 	if ctx.Value(mutedKey{}) != nil {
 		return nil
 	}
 	ix, w, _ := s.eventOf(reflect.TypeOf(e))
-	if s.engine() == nil && !ix.embeds() {
+	if !s.syncs(ix) {
 		return nil
 	}
 	m := reflect.ValueOf(e).FieldByName("Model")
@@ -185,7 +199,7 @@ func (ix *index) lockName(key any) string {
 // only the rows without one. On the database engine, that's all it does.
 func (s *Searcher) apply(ctx context.Context, ix *index, keys []any, keep bool) error {
 	engine := s.engine()
-	if engine == nil && !ix.embeds() || len(keys) == 0 {
+	if !s.syncs(ix) || len(keys) == 0 {
 		return nil
 	}
 	// The row was just written, so a replica may not have it yet...
@@ -336,7 +350,7 @@ func Sync(ctx context.Context, models any) error {
 	}); ok {
 		// A *model.Builder[T]'s Get returns a []T...
 		ix, err := s.index(v.MethodByName("Get").Type().Out(0).Elem())
-		if err != nil || s.engine() == nil && !ix.embeds() {
+		if err != nil || !s.syncs(ix) {
 			return err
 		}
 
@@ -358,7 +372,7 @@ func Sync(ctx context.Context, models any) error {
 		list = []reflect.Value{v}
 	}
 	ix, err := s.index(t)
-	if err != nil || s.engine() == nil && !ix.embeds() {
+	if err != nil || !s.syncs(ix) {
 		return err
 	}
 	if len(list) == 1 {

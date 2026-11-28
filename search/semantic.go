@@ -138,7 +138,7 @@ func (b *Builder[T]) checkMode(s *Searcher, ix *index, dialect db.Dialect) error
 	if _, ok := ix.Embedding(); !ok && s.engine() == nil {
 		errs = append(errs, fmt.Errorf(`search: a %s search of `+"`%s`"+` compares embeddings, but `+"`%[3]s`"+` has no embedding field; add a db.Vector field tagged search:"embedding,dimensions=N", such as Embedding db.Vector `+"`json:\"embedding\" search:\"embedding,dimensions=1536\"`", name, ix.Model, ix.tagged()))
 	}
-	if s.cfg.Embedder == nil && (s.engine() == nil || ix.embeds()) {
+	if _, discards := s.engine().(Discard); s.cfg.Embedder == nil && !discards && (s.engine() == nil || ix.embeds()) {
 		errs = append(errs, s.noEmbedder(ix, name+" search"))
 	}
 	if s.engine() == nil && dialect != db.Postgres && dialect != db.MariaDB {
@@ -174,10 +174,10 @@ func (b *Builder[T]) weighed() (float64, float64) {
 }
 
 // vector returns the embedding of the search's terms, or nil for a text
-// search, or for a model without an embedding field, whose engine embeds
-// the terms itself.
+// search, for a model without an embedding field, whose engine embeds the
+// terms itself, and on the discard engine, which finds nothing.
 func (b *Builder[T]) vector(ctx context.Context, s *Searcher, ix *index) (db.Vector, error) {
-	if b.mode == TextSearch || !ix.embeds() {
+	if _, discards := s.engine().(Discard); b.mode == TextSearch || !ix.embeds() || discards {
 		return nil, nil
 	}
 	vectors, err := s.embed(ctx, ix, []string{b.terms})

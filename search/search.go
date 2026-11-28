@@ -493,7 +493,9 @@ func (s *Searcher) DeleteIndex(ctx context.Context, name string) (string, bool, 
 
 // Discard is an [Engine] that keeps no documents and finds nothing, which
 // SEARCH_ENGINE=discard selects, such as for an environment that should
-// write to no search service.
+// write to no search service, or tests that don't search. Laravel embeds
+// nothing on it: syncs skip the rows, and a semantic or hybrid search finds
+// nothing without embedding its terms or needing an embedder.
 type Discard struct{}
 
 // Upsert discards documents.
