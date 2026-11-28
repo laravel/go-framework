@@ -30,7 +30,8 @@ import (
 // and Typesense when LARAVEL_TEST_MEILISEARCH_URL and
 // LARAVEL_TEST_TYPESENSE_URL are set, with their keys in
 // LARAVEL_TEST_MEILISEARCH_KEY and LARAVEL_TEST_TYPESENSE_KEY, and
-// Turbopuffer when TURBOPUFFER_API_KEY is set.
+// Turbopuffer when LARAVEL_TEST_TURBOPUFFER_KEY is set and go test runs with
+// -v, so the log names every namespace a run creates and deletes.
 var liveEngines = []struct {
 	name      string
 	available func() bool
@@ -48,8 +49,8 @@ var liveEngines = []struct {
 		n, _ := strconv.Atoi(port)
 		cfg.Search.Typesense = config.Typesense{Host: host, Port: n, Protocol: "http", APIKey: os.Getenv("LARAVEL_TEST_TYPESENSE_KEY")}
 	}, func(cfg *config.Config) search.Engine { return typesense.New(cfg.Search.Typesense) }, true},
-	{"turbopuffer", func() bool { return os.Getenv("TURBOPUFFER_API_KEY") != "" }, func(cfg *config.Config) {
-		cfg.Search.Turbopuffer = config.Turbopuffer{APIKey: os.Getenv("TURBOPUFFER_API_KEY"), Region: "gcp-us-central1"}
+	{"turbopuffer", func() bool { return os.Getenv("LARAVEL_TEST_TURBOPUFFER_KEY") != "" && testing.Verbose() }, func(cfg *config.Config) {
+		cfg.Search.Turbopuffer = config.Turbopuffer{APIKey: os.Getenv("LARAVEL_TEST_TURBOPUFFER_KEY"), Region: "gcp-us-central1"}
 	}, func(cfg *config.Config) search.Engine { return turbopuffer.New(cfg.Search.Turbopuffer) }, false},
 }
 
@@ -60,7 +61,7 @@ func TestEnginesAnswerSearchesForReal(t *testing.T) {
 	for _, engine := range liveEngines {
 		t.Run(engine.name, func(t *testing.T) {
 			if !engine.available() {
-				t.Skip("the engine's URL or key isn't set")
+				t.Skip("the engine's URL or key isn't set, or Turbopuffer runs without -v")
 			}
 			random := make([]byte, 4)
 			_, _ = rand.Read(random)
@@ -126,17 +127,18 @@ func TestEnginesAnswerSearchesForReal(t *testing.T) {
 // test's. It logs the name, and checks that a Turbopuffer namespace is gone.
 func cleanUp(t *testing.T, ctx context.Context, name string, engine search.Engine, index string) {
 	t.Helper()
-	t.Logf("%s: this run creates the index %s", name, index)
+	kind := map[bool]string{false: "index", true: "namespace"}[name == "turbopuffer"]
+	t.Logf("%s: this run creates the %s %s", name, kind, index)
 	t.Cleanup(func() {
 		ctx := context.WithoutCancel(ctx)
 		if err := engine.DeleteIndex(ctx, index); err != nil {
-			t.Errorf("couldn't delete the index %s: %v", index, err)
+			t.Errorf("%s: couldn't delete the %s %s: %v", name, kind, index, err)
 			return
 		}
 		if name != "turbopuffer" {
 			return
 		}
-		res, err := httpclient.BaseURL("https://gcp-us-central1.turbopuffer.com").Token(os.Getenv("TURBOPUFFER_API_KEY")).Get(ctx, "/v1/namespaces/"+index+"/metadata")
+		res, err := httpclient.BaseURL("https://gcp-us-central1.turbopuffer.com").Token(os.Getenv("LARAVEL_TEST_TURBOPUFFER_KEY")).Get(ctx, "/v1/namespaces/"+index+"/metadata")
 		if err != nil || res.Status != 404 {
 			t.Errorf("after deleting the namespace %s, its metadata answered %v, %v, want a 404", index, res, err)
 			return
@@ -153,7 +155,7 @@ func TestEnginesAnswerSemanticSearchesForReal(t *testing.T) {
 	for _, engine := range liveEngines {
 		t.Run(engine.name, func(t *testing.T) {
 			if !engine.available() || databaseURL == "" {
-				t.Skip("the engine's URL or key, or LARAVEL_TEST_POSTGRES_URL, isn't set")
+				t.Skip("the engine's URL or key, or LARAVEL_TEST_POSTGRES_URL, isn't set, or Turbopuffer runs without -v")
 			}
 			random := make([]byte, 4)
 			_, _ = rand.Read(random)
@@ -183,17 +185,10 @@ func TestEnginesAnswerSemanticSearchesForReal(t *testing.T) {
 			eventually(t, ctx, "the notes at least 0.8 similar to pasta", search.Query[note]("pasta").Semantic().MinSimilarity(0.8), []string{"How I make carbonara"})
 			eventually(t, ctx, "the desserts similar to pasta", search.Query[note]("pasta").Semantic().WhereEq("category", "dessert"), []string{"Spaghetti for dessert"})
 			// Only the spaghetti note's text says pasta, and it's second by
-			// meaning, so it leads a fusion of ranks. Typesense keeps the
-			// semantic matches at least 0.6 similar, as the database engine
-			// does, and the others fuse every nearest neighbor. Meilisearch
-			// merges by score instead of rank, and the carbonara note's
-			// semantic score of 1 beats the spaghetti note's text score...
-			hybrid := map[string][]string{
-				"typesense":   {"Spaghetti for dessert", "How I make carbonara"},
-				"meilisearch": {"How I make carbonara", "Spaghetti for dessert", "Packing for Japan", "Chocolate cake"},
-				"turbopuffer": {"Spaghetti for dessert", "How I make carbonara", "Packing for Japan", "Chocolate cake"},
-			}[engine.name]
-			eventually(t, ctx, "the hybrid search for pasta", search.Query[note]("pasta").Hybrid(), hybrid)
+			// meaning, so it leads the fusion. Every engine keeps only the
+			// semantic matches at least 0.6 similar, so neither the Japan
+			// note nor the cake, which match neither, is found...
+			eventually(t, ctx, "the hybrid search for pasta", search.Query[note]("pasta").Hybrid(), []string{"Spaghetti for dessert", "How I make carbonara"})
 			page, err := search.Query[note]("pasta").Semantic().Paginate(ctx, pagination.Page{Number: 2, Size: 1})
 			if err != nil || page.Total() != 2 || len(page.Items()) != 1 || page.Items()[0].Title != "Spaghetti for dessert" {
 				t.Errorf("page 2 of the semantic search is %v of %d, %v, want the spaghetti note of 2", page, page.Total(), err)
@@ -203,13 +198,15 @@ func TestEnginesAnswerSemanticSearchesForReal(t *testing.T) {
 }
 
 // TestEnginesEmbedNativelyForReal searches posts by meaning with the
-// engines' own embedding models, which run in Docker: Typesense's built-in
-// ts/all-MiniLM-L12-v2, and a Hugging Face embedder in Meilisearch.
+// engines' own embedding models: Typesense's built-in ts/all-MiniLM-L12-v2
+// and a Hugging Face embedder in Meilisearch, which run in Docker, and
+// Turbopuffer's nvidia/nemotron-3-embed-8b, which bills about $0.01 for each
+// million tokens, far less than a cent for the four short posts.
 func TestEnginesEmbedNativelyForReal(t *testing.T) {
-	for _, engine := range liveEngines[:2] {
+	for _, engine := range liveEngines {
 		t.Run(engine.name, func(t *testing.T) {
 			if !engine.available() {
-				t.Skip("the engine's URL or key isn't set")
+				t.Skip("the engine's URL or key isn't set, or Turbopuffer runs without -v")
 			}
 			random := make([]byte, 4)
 			_, _ = rand.Read(random)
@@ -228,6 +225,7 @@ func TestEnginesEmbedNativelyForReal(t *testing.T) {
 			engine.configure(cfg)
 			cfg.Search.Meilisearch.Embedder = "default"
 			cfg.Search.Typesense.EmbeddingModel = "ts/all-MiniLM-L12-v2"
+			cfg.Search.Turbopuffer.EmbeddingModel = "nvidia/nemotron-3-embed-8b"
 			client := laraveltest.New(t, laravel.Options{Config: cfg, Drivers: drivers, Searchable: []any{post{}}})
 			ctx := client.Context()
 			cleanUp(t, ctx, engine.name, engine.engine(cfg), prefix+"searchtest_posts")
@@ -267,8 +265,10 @@ func TestEnginesEmbedNativelyForReal(t *testing.T) {
 				titles = append(titles, p.Title)
 			}
 			t.Logf("%s: the hybrid search for carbonara found %q, %v", engine.name, titles, err)
-			if err != nil || len(titles) == 0 || !strings.Contains(strings.ToLower(titles[0]), "carbonara") {
-				t.Errorf("the hybrid search for carbonara found %q, %v, want a carbonara post first", titles, err)
+			// Hello World is less than 0.6 similar to carbonara, and doesn't
+			// say it...
+			if want := []string{"Carbonara at home", "Draft about carbonara", "Weeknight dinners"}; err != nil || !slices.Equal(titles, want) {
+				t.Errorf("the hybrid search for carbonara found %q, %v, want %q", titles, err, want)
 			}
 		})
 	}

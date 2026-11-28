@@ -17,8 +17,9 @@
 // A model's embedding field becomes a vector attribute with an ANN index,
 // and the namespace compares vectors by cosine distance. A semantic search
 // ranks by the attribute's nearest neighbors to the terms' embedding, and a
-// hybrid search fuses a BM25 query and a nearest-neighbor query with
-// Turbopuffer's reciprocal rank fusion. Every row of a namespace with a
+// hybrid search fuses a BM25 query and a nearest-neighbor query as the
+// database engine does, with search.Fuse. Both keep only the neighbors at
+// least the search's least similarity similar. Every row of a namespace with a
 // vector attribute needs a vector, so a row without an embedding leaves the
 // namespace. For a model without an embedding field,
 // TURBOPUFFER_EMBEDDING_MODEL names a model that Turbopuffer embeds the text
@@ -37,7 +38,6 @@ import (
 	"fmt"
 	"maps"
 	"regexp"
-	"slices"
 	"strings"
 
 	"go.laravel.com/config"
@@ -272,9 +272,10 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 // semantic runs a semantic or hybrid search. A semantic search reads the
 // nearest neighbors up to the end of the page, or up to maxWindow to count
 // them, and keeps those at most the least similarity away, since a query has
-// no distance threshold. A hybrid search fuses the first 1,000 BM25 matches
-// and the first 1,000 nearest neighbors with Turbopuffer's weighted
-// reciprocal rank fusion, and has at most 1,000 matches.
+// no distance threshold. A hybrid search sends a query of the first 1,000
+// BM25 matches and one of the first 1,000 nearest neighbors in one
+// multi-query, keeps the neighbors at most the least similarity away, and
+// fuses and pages both with search.Fuse, as the database engine does.
 func (e *Engine) semantic(ctx context.Context, index *search.Index, request search.Request, filter any) (search.Hits, error) {
 	var nearest []any
 	if f, ok := index.Embedding(); ok {
@@ -299,11 +300,7 @@ func (e *Engine) semantic(ctx context.Context, index *search.Index, request sear
 			text["filters"] = filter
 		}
 		query["limit"] = neighbors
-		query = map[string]any{
-			"queries":   []any{text, query},
-			"rerank_by": []any{"RRF", map[string]any{"weights": []float64{request.TextWeight, request.SemanticWeight}}},
-			"limit":     neighbors,
-		}
+		query = map[string]any{"queries": []any{text, query}}
 	}
 	maps.Copy(query, request.Options)
 	res, err := e.send(ctx, "POST", index.Name, "/query", query, true)
@@ -322,23 +319,32 @@ func (e *Engine) semantic(ctx context.Context, index *search.Index, request sear
 			Rows []row `json:"rows"`
 		} `json:"results"`
 	}
-	if err := json.Unmarshal(res.Body, &found); err != nil {
-		return search.Hits{}, fmt.Errorf("search: Turbopuffer's answer to a query of namespace %s isn't a query result: %w", index.Name, err)
+	if err := json.Unmarshal(res.Body, &found); err != nil || request.Mode == search.HybridSearch && len(found.Results) != 2 {
+		return search.Hits{}, fmt.Errorf("search: Turbopuffer's answer to a query of namespace %s isn't a query result: %v", index.Name, err)
+	}
+	// Cosine distance is 1 minus the similarity...
+	similar := func(rows []row) []string {
+		var keys []string
+		for _, r := range rows {
+			if r.Dist <= 1-request.MinSimilarity {
+				keys = append(keys, keyText(r.ID))
+			}
+		}
+		return keys
+	}
+	if request.Mode == search.HybridSearch {
+		var text []string
+		for _, r := range found.Results[0].Rows {
+			text = append(text, keyText(r.ID))
+		}
+		hits = search.Fuse(index, request, text, similar(found.Results[1].Rows))
+	} else {
+		keys := similar(found.Rows)
+		hits.Total = len(keys)
+		hits.Keys = append(hits.Keys, keys[min(request.Offset, len(keys)):min(request.Offset+request.Limit, len(keys))]...)
 	}
 	if err := json.Unmarshal(res.Body, &hits.Raw); err != nil {
 		return search.Hits{}, err
-	}
-	rows := found.Rows
-	if request.Mode == search.HybridSearch && len(found.Results) > 0 {
-		rows = found.Results[0].Rows
-	}
-	if request.Mode == search.SemanticSearch {
-		// Cosine distance is 1 minus the similarity...
-		rows = slices.DeleteFunc(rows, func(r row) bool { return r.Dist > 1-request.MinSimilarity })
-	}
-	hits.Total = len(rows)
-	for _, r := range rows[min(request.Offset, len(rows)):min(request.Offset+request.Limit, len(rows))] {
-		hits.Keys = append(hits.Keys, keyText(r.ID))
 	}
 
 	return hits, nil

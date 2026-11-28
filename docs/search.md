@@ -423,7 +423,7 @@ Both rankings count the same by default. If you'd like meaning to count more, su
 posts, err := search.Query[models.Post](q).Hybrid().Weights(1, 2).Paginate(r, r.Page(15))
 ```
 
-`MinSimilarity` sets the least similarity of a hybrid search's semantic matches on the database engine and on Typesense. Meilisearch and Turbopuffer rank every nearest neighbor into a hybrid search instead, so a hybrid search there may also find a post that matches neither the reader's words nor, closely, their meaning, after the posts that do. Meilisearch also combines the two rankings by score rather than by position, so the order of the first few posts can differ from the database engine's. A hybrid search has at most 1,000 matches, and a page past the last match is empty, as it is for a text search.
+`MinSimilarity` sets the least similarity of a hybrid search's semantic matches, so a post that's neither close in meaning nor contains the reader's words never appears. On the database engine, Meilisearch, and Turbopuffer, Laravel combines the two rankings by each post's position in them, so a hybrid search finds the same posts in the same order on each. Typesense combines the rankings itself and applies the same least similarity, but posts that rank close together may come in another order there. A hybrid search has at most 1,000 matches, and a page past the last match is empty, as it is for a text search.
 
 <a name="letting-the-engine-embed"></a>
 ### Letting the engine embed

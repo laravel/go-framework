@@ -239,9 +239,8 @@ func (b *Builder[T]) hybrid(ctx context.Context, ix *index, vector db.Vector) ([
 		return nil, err
 	}
 	textWeight, semanticWeight := b.weighed()
-	fused := fuse([]ranking{{text, textWeight}, {semantic, semanticWeight}})
 
-	return fused[:min(len(fused), fusedHits)], nil
+	return fuse(text, semantic, textWeight, semanticWeight, keyString, compareKeys), nil
 }
 
 // keysOf returns the keys of the models that q reads, in its order.
@@ -258,41 +257,57 @@ func (b *Builder[T]) keysOf(ctx context.Context, ix *index, q *model.Builder[T])
 	return all, nil
 }
 
-// A ranking is a list of keys, best first, and how much it counts when
-// rankings are fused.
-type ranking struct {
-	keys   []any
-	weight float64
+// Fuse returns the hits of a hybrid search, request, of index from the keys
+// of its text matches and of its semantic matches, each as text and best
+// first. It fuses the first 1,000 of each by weighted reciprocal rank
+// fusion: each ranking gives the key at rank r, counting from 1,
+// weight / (60 + r), with request's TextWeight and SemanticWeight, and the
+// keys with the highest sums come first, with ties newest key first. It
+// keeps at most 1,000, counts them as Total, and returns the page of them
+// that request's Offset and Limit ask for, which is empty past the last.
+//
+// The database engine, the searchtest fake, and the engines that can't fuse
+// rankings themselves share Fuse, so a hybrid search ranks alike on each.
+func Fuse(index *Index, request Request, text, semantic []string) Hits {
+	newer := strings.Compare
+	if index.Key.Kind == Int {
+		// Integer keys have no leading zeros, so the longer one is larger...
+		newer = func(a, b string) int { return cmp.Or(cmp.Compare(len(a), len(b)), strings.Compare(a, b)) }
+	}
+	fused := fuse(text, semantic, request.TextWeight, request.SemanticWeight, func(key string) string { return key }, newer)
+	from := min(request.Offset, len(fused))
+
+	return Hits{Keys: fused[from:min(from+request.Limit, len(fused))], Total: len(fused), Raw: map[string]any{}}
 }
 
-// fuse returns the keys of rankings by weighted reciprocal rank fusion: each
-// ranking gives the key at rank r, counting from 1, weight / (60 + r), and
-// the keys with the highest sums come first, with ties newest key first.
-func fuse(rankings []ranking) []any {
+// fuse returns the keys of the text and semantic rankings as [Fuse]
+// describes, without paging them. id returns a key's identity, and compare
+// orders two keys, the newer last.
+func fuse[K any](text, semantic []K, textWeight, semanticWeight float64, id func(K) string, compare func(a, b K) int) []K {
 	scores := map[string]float64{}
-	var keys []any
-	for _, r := range rankings {
+	var keys []K
+	for _, r := range []struct {
+		keys   []K
+		weight float64
+	}{{text, textWeight}, {semantic, semanticWeight}} {
 		seen := map[string]bool{}
-		for rank, key := range r.keys {
-			text := keyString(key)
-			if seen[text] {
+		for rank, key := range r.keys[:min(len(r.keys), fusedHits)] {
+			k := id(key)
+			if seen[k] {
 				continue
 			}
-			seen[text] = true
-			if _, ok := scores[text]; !ok {
+			seen[k] = true
+			if _, ok := scores[k]; !ok {
 				keys = append(keys, key)
 			}
-			scores[text] += r.weight / float64(rankConstant+rank+1)
+			scores[k] += r.weight / float64(rankConstant+rank+1)
 		}
 	}
-	slices.SortStableFunc(keys, func(a, b any) int {
-		if c := cmp.Compare(scores[keyString(b)], scores[keyString(a)]); c != 0 {
-			return c
-		}
-		return compareKeys(b, a)
+	slices.SortStableFunc(keys, func(a, b K) int {
+		return cmp.Or(cmp.Compare(scores[id(b)], scores[id(a)]), compare(b, a))
 	})
 
-	return keys
+	return keys[:min(len(keys), fusedHits)]
 }
 
 // compareKeys orders two keys of one model: integers by value, and other keys

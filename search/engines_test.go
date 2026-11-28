@@ -638,6 +638,13 @@ func TestMeilisearchSearchesByMeaning(t *testing.T) {
 		switch routeOf(req) {
 		case "POST /indexes/searchtest_notes/search":
 			return httpclienttest.JSON(map[string]any{"hits": []any{map[string]any{"id": 1}, map[string]any{"id": 3}}, "totalHits": 2})
+		case "POST /multi-search":
+			// The text query finds the spaghetti note, and the semantic
+			// query the cake and the spaghetti note, at least 0.6 similar...
+			return httpclienttest.JSON(map[string]any{"results": []any{
+				map[string]any{"indexUid": "searchtest_notes", "hits": []any{map[string]any{"id": 3}}},
+				map[string]any{"indexUid": "searchtest_notes", "hits": []any{map[string]any{"id": 2}, map[string]any{"id": 3}}},
+			}})
 		case "POST /indexes/searchtest_posts/search":
 			return httpclienttest.JSON(map[string]any{"hits": []any{map[string]any{"id": 2}, map[string]any{"id": 3}}, "totalHits": 2})
 		case "GET /indexes/searchtest_notes", "GET /indexes/searchtest_posts":
@@ -664,14 +671,28 @@ func TestMeilisearchSearchesByMeaning(t *testing.T) {
 	if got := noteTitles(t, found, err); !slices.Equal(got, []string{"How I make carbonara", "Spaghetti for dessert"}) {
 		t.Errorf("found %q", got)
 	}
-	if _, err := search.Query[note]("pasta").Hybrid().Weights(1, 3).WhereEq("category", "dessert").Limit(10).Get(ctx); err != nil {
-		t.Fatal(err)
-	}
-	searches := sent(http, "POST /indexes/searchtest_notes/search")
 	// A semantic search's least similarity of 0.6 is a ranking score of
-	// 0.8, and a hybrid search keeps every match...
-	assertJSON(t, "the semantic search", searches[0].Body, `{"q":"pasta","vector":[1,0,0,1],"hybrid":{"embedder":"embedding","semanticRatio":1},"rankingScoreThreshold":0.8,"page":1,"hitsPerPage":10}`)
-	assertJSON(t, "the hybrid search", searches[1].Body, `{"q":"pasta","vector":[1,0,0,1],"hybrid":{"embedder":"embedding","semanticRatio":0.75},"filter":"category=\"dessert\"","page":1,"hitsPerPage":10}`)
+	// 0.8...
+	assertJSON(t, "the semantic search", sent(http, "POST /indexes/searchtest_notes/search")[0].Body, `{"q":"pasta","vector":[1,0,0,1],"hybrid":{"embedder":"embedding","semanticRatio":1},"rankingScoreThreshold":0.8,"page":1,"hitsPerPage":10}`)
+
+	// A hybrid search fuses a text query's matches and the semantic
+	// query's in Go: the spaghetti note's 1/61 + 3/62 beats the cake's
+	// 3/61...
+	hybrid, err := search.Query[note]("pasta").Hybrid().Weights(1, 3).WhereEq("category", "dessert").Get(ctx)
+	if got := noteTitles(t, hybrid, err); !slices.Equal(got, []string{"Spaghetti for dessert", "Chocolate cake"}) {
+		t.Errorf("the hybrid search found %q, want the fused order", got)
+	}
+	filter := `"indexUid":"searchtest_notes","q":"pasta","filter":"category=\"dessert\"","limit":1000`
+	assertJSON(t, "the hybrid search", sent(http, "POST /multi-search")[0].Body, `{"queries":[{`+filter+`},{`+filter+`,"vector":[1,0,0,1],"hybrid":{"embedder":"embedding","semanticRatio":1},"rankingScoreThreshold":0.8}]}`)
+	for _, test := range []struct {
+		page int
+		want []string
+	}{{2, []string{"Chocolate cake"}}, {3, []string{}}} {
+		page, err := search.Query[note]("pasta").Hybrid().Weights(1, 3).Paginate(ctx, pagination.Page{Number: test.page, Size: 1})
+		if err != nil || page.Total() != 2 || !slices.Equal(titlesOf(page.Items()), test.want) {
+			t.Errorf("page %d of the hybrid search has %q of %d, %v, want %q of 2", test.page, titlesOf(page.Items()), page.Total(), err, test.want)
+		}
+	}
 
 	// The posts have no embedding field, so Meilisearch embeds the terms
 	// with MEILISEARCH_EMBEDDER...
@@ -787,12 +808,17 @@ func TestTurbopufferSearchesByMeaningAndFusesRanks(t *testing.T) {
 	}, func(req *httpclienttest.Request) httpclienttest.Answer {
 		switch routeOf(req) {
 		case "POST /v2/namespaces/searchtest_notes/query":
-			if strings.Contains(string(req.Body), "rerank_by") {
-				return httpclienttest.JSON(map[string]any{"results": []any{map[string]any{"rows": []any{
-					map[string]any{"id": 3, "$dist": 0.03},
-					map[string]any{"id": 1, "$dist": 0.02},
-					map[string]any{"id": 4, "$dist": 0.01},
-				}}}})
+			if strings.Contains(string(req.Body), "queries") {
+				// BM25 finds the spaghetti note, and the nearest neighbors
+				// are the semantic search's below...
+				return httpclienttest.JSON(map[string]any{"results": []any{
+					map[string]any{"rows": []any{map[string]any{"id": 3, "$dist": 2.4}}},
+					map[string]any{"rows": []any{
+						map[string]any{"id": 1, "$dist": 0},
+						map[string]any{"id": 3, "$dist": 0.29},
+						map[string]any{"id": 4, "$dist": 0.78},
+					}},
+				}})
 			}
 			// Cosine distances of 0, 0.29, and 0.78: the Japan note is
 			// less than 0.6 similar...
@@ -824,16 +850,23 @@ func TestTurbopufferSearchesByMeaningAndFusesRanks(t *testing.T) {
 	if err != nil || page.Total() != 2 || !slices.Equal(titlesOf(page.Items()), []string{"How I make carbonara"}) {
 		t.Errorf("the first page has %q of %d, %v, want the carbonara note of 2", titlesOf(page.Items()), page.Total(), err)
 	}
-	hybrid, err := search.Query[note]("pasta").Hybrid().Weights(1, 3).WhereEq("category", "dessert").Limit(2).Get(ctx)
+	// A hybrid search keeps the neighbors at least 0.6 similar, and fuses
+	// them with the BM25 matches in Go: the spaghetti note's 1/61 + 3/62
+	// beats the carbonara note's 3/61, and the Japan note is left out...
+	hybrid, err := search.Query[note]("pasta").Hybrid().Weights(1, 3).WhereEq("category", "dessert").Get(ctx)
 	if got := noteTitles(t, hybrid, err); !slices.Equal(got, []string{"Spaghetti for dessert", "How I make carbonara"}) {
-		t.Errorf("the hybrid search found %q, want the fused order's first two", got)
+		t.Errorf("the hybrid search found %q, want the fused order without the Japan note", got)
+	}
+	past, err := search.Query[note]("pasta").Hybrid().Paginate(ctx, pagination.Page{Number: 3, Size: 1})
+	if err != nil || past.Total() != 2 || len(past.Items()) != 0 {
+		t.Errorf("page 3 of the hybrid search has %q of %d, %v, want none of 2", titlesOf(past.Items()), past.Total(), err)
 	}
 	queries := sent(http, "POST /v2/namespaces/searchtest_notes/query")
 	assertJSON(t, "the semantic search", queries[0].Body, `{"rank_by":["embedding","ANN",[1,0,0,1]],"limit":10}`)
 	assertJSON(t, "the counted semantic search", queries[1].Body, `{"rank_by":["embedding","ANN",[1,0,0,1]],"limit":10000}`)
 	filter := `["category","Eq","dessert"]`
 	text := `{"rank_by":["Sum",[["title","BM25","pasta"],["body","BM25","pasta"]]],"filters":` + filter + `,"limit":1000}`
-	assertJSON(t, "the hybrid search", queries[2].Body, `{"queries":[`+text+`,{"rank_by":["embedding","ANN",[1,0,0,1]],"filters":`+filter+`,"limit":1000}],"rerank_by":["RRF",{"weights":[1,3]}],"limit":1000}`)
+	assertJSON(t, "the hybrid search", queries[2].Body, `{"queries":[`+text+`,{"rank_by":["embedding","ANN",[1,0,0,1]],"filters":`+filter+`,"limit":1000}]}`)
 
 	// The posts have no embedding field, so Turbopuffer embeds their text
 	// fields, joined, and the terms with TURBOPUFFER_EMBEDDING_MODEL...

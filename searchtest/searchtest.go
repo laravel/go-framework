@@ -173,10 +173,10 @@ func (f *Fake) Search(_ context.Context, index *search.Index, request search.Req
 		key := index.Key.Column
 		return cmp.Or(cmp.Compare(similarity[keyString(b[key])], similarity[keyString(a[key])]), compare(b[key], a[key]))
 	})
-	matched := [...][]map[string]any{text, similar, nil}[request.Mode]
 	if request.Mode == search.HybridSearch {
-		matched = fuse(index, text, similar, request.TextWeight, request.SemanticWeight)
+		return search.Fuse(index, request, keys(index, text), keys(index, similar)), nil
 	}
+	matched := [...][]map[string]any{text, similar}[request.Mode]
 
 	hits := search.Hits{Keys: []string{}, Total: len(matched), Raw: map[string]any{}}
 	page := matched[min(request.Offset, len(matched)):]
@@ -327,31 +327,14 @@ func cosine(a, b db.Vector) float64 {
 	return dot / math.Sqrt(x*y)
 }
 
-// fuse returns the documents of the text and semantic rankings, at most 1,000
-// of each, by weighted reciprocal rank fusion: the document at rank r, from
-// 1, scores weight / (60 + r) in each ranking, and the highest sums come
-// first, with ties newest key first.
-func fuse(index *search.Index, text, semantic []map[string]any, textWeight, semanticWeight float64) []map[string]any {
-	key := index.Key.Column
-	scores := map[string]float64{}
-	var fused []map[string]any
-	for _, r := range []struct {
-		ranked []map[string]any
-		weight float64
-	}{{text, textWeight}, {semantic, semanticWeight}} {
-		for rank, d := range r.ranked[:min(len(r.ranked), 1000)] {
-			k := keyString(d[key])
-			if _, ok := scores[k]; !ok {
-				fused = append(fused, d)
-			}
-			scores[k] += r.weight / float64(60+rank+1)
-		}
+// keys returns the keys of documents, as text, in their order.
+func keys(index *search.Index, documents []map[string]any) []string {
+	all := make([]string, len(documents))
+	for i, d := range documents {
+		all[i] = fmt.Sprint(d[index.Key.Column])
 	}
-	slices.SortStableFunc(fused, func(a, b map[string]any) int {
-		return cmp.Or(cmp.Compare(scores[keyString(b[key])], scores[keyString(a[key])]), compare(b[key], a[key]))
-	})
 
-	return fused[:min(len(fused), 1000)]
+	return all
 }
 
 // passes reports whether the document d passes every filter.
