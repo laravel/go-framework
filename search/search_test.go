@@ -407,6 +407,27 @@ func TestSearchesNeedTermsAndTaggedFiltersAndSorts(t *testing.T) {
 	}
 }
 
+func TestOptionsNeverPageAndLimitIsPositive(t *testing.T) {
+	cfg := laraveltest.Config()
+	cfg.Search.Engine = "discard"
+	ctx := newClient(t, cfg).Context()
+
+	for _, name := range []string{"page", "hitsPerPage", "per_page", "offset", "limit", "top_k"} {
+		for mode, s := range map[string]*search.Builder[post]{"text": search.Query[post]("hi"), "semantic": search.Query[post]("hi").Semantic(), "hybrid": search.Query[post]("hi").Hybrid()} {
+			want := "search: Options sets `" + name + "`, but Laravel pages every search itself; size the page with Limit or Paginate instead"
+			if _, err := s.Options(map[string]any{name: 2}).Get(ctx); err == nil || err.Error() != want {
+				t.Errorf("the %s search with %s returned %v, want %q", mode, name, err, want)
+			}
+		}
+	}
+	for _, n := range []int{0, -1} {
+		want := fmt.Sprintf("search: Limit takes a positive number of models, but the search of `search_test.post` passed %d; pass at least 1, or remove Limit", n)
+		if _, err := search.Query[post]("hi").Limit(n).Get(ctx); err == nil || err.Error() != want {
+			t.Errorf("Limit(%d) returned %v, want %q", n, err, want)
+		}
+	}
+}
+
 func TestPercentAndUnderscoreInTheTermsMatchOnlyThemselves(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
 		client := newClient(t, cfg)

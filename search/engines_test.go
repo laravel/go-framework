@@ -287,12 +287,19 @@ func TestMeilisearchWritesTaggedFieldsAndTranslatesSearches(t *testing.T) {
 		t.Errorf("Keys returned %v and %v, want the engine's keys as int64s", keys, err)
 	}
 
-	raw, err := search.Query[post]("carbonara").Options(map[string]any{"facets": []string{"user_id"}, "hitsPerPage": 5}).Raw(ctx)
+	// The application's filter narrows Laravel's, so it can't reach another
+	// user's posts...
+	raw, err := search.Query[post]("carbonara").WhereEq("user_id", 1).Options(map[string]any{"facets": []string{"user_id"}, "filter": "published = true OR user_id = 2"}).Raw(ctx)
 	if err != nil || raw["facetDistribution"] == nil {
 		t.Errorf("Raw returned %v and %v, want Meilisearch's answer with its facets", raw, err)
 	}
 	searches = sent(http, "POST /indexes/searchtest_posts/search")
-	assertJSON(t, "the search with options", searches[len(searches)-1].Body, `{"q":"carbonara","facets":["user_id"],"page":1,"hitsPerPage":5}`)
+	assertJSON(t, "the search with options", searches[len(searches)-1].Body, `{"q":"carbonara","filter":"(user_id=1) AND (published = true OR user_id = 2)","facets":["user_id"],"page":1,"hitsPerPage":1000}`)
+	if _, err := search.Query[post]("carbonara").WhereEq("user_id", 1).Options(map[string]any{"filter": []any{"published = true", []string{"user_id = 2", "user_id = 3"}}}).Raw(ctx); err != nil {
+		t.Fatal(err)
+	}
+	searches = sent(http, "POST /indexes/searchtest_posts/search")
+	assertJSON(t, "the search with an array filter", searches[len(searches)-1].Body, `{"q":"carbonara","filter":["user_id=1","published = true",["user_id = 2","user_id = 3"]],"page":1,"hitsPerPage":1000}`)
 
 	client.Command("search:index").AssertSuccessful().AssertErrorOutputContains("Index `searchtest_posts` created.")
 	created := sent(http, "POST /indexes")
@@ -425,6 +432,17 @@ func TestTypesenseCreatesTheCollectionOnTheFirstWriteAndTranslatesSearches(t *te
 		t.Errorf("Get without a limit sent %d searches, the last with %v", len(searches)-1, query(searches[len(searches)-1]))
 	}
 
+	// The application's filter_by narrows Laravel's, and its query_by drops
+	// the weights of Laravel's fields...
+	if _, err := search.Query[post]("carbonara").WhereEq("published", true).Options(map[string]any{"filter_by": "user_id:=2 || user_id:=3", "query_by": "title"}).Get(ctx); err != nil {
+		t.Fatal(err)
+	}
+	searches = sent(http, "GET /collections/searchtest_posts/documents/search")
+	got := query(searches[len(searches)-1])
+	if _, weighed := got["query_by_weights"]; got["filter_by"] != "(published:=true) && (user_id:=2 || user_id:=3)" || got["query_by"] != "title" || weighed {
+		t.Errorf("the search with options sent %v, want the filters joined and no query_by_weights", got)
+	}
+
 	for _, test := range []struct {
 		search *search.Builder[post]
 		want   string
@@ -532,17 +550,23 @@ func TestTurbopufferRanksByBM25AndCountsTheMatches(t *testing.T) {
 		t.Errorf("the page past 10,000 sent %d queries, want only the count", len(queries)-before)
 	}
 
-	// Turbopuffer takes top_k as another name for limit, and rejects both...
-	if _, err := search.Query[post]("carbonara").Options(map[string]any{"top_k": 1}).Get(ctx); err == nil || err.Error() != "search: Options sets `top_k`, which Turbopuffer can't take beside `limit`, which Laravel sets for the search's page; set `limit` in Options instead, which replaces Laravel's value" {
-		t.Errorf("the search with top_k returned %v, want an error naming limit", err)
+	// The application's filters narrow Laravel's...
+	if _, err := search.Query[post]("carbonara").WhereEq("user_id", 1).Options(map[string]any{"filters": []any{"Or", []any{[]any{"published", "Eq", true}, []any{"user_id", "Eq", 2}}}}).Paginate(ctx, pagination.Page{Number: 1, Size: 10}); err != nil {
+		t.Fatal(err)
 	}
-	limited, err := search.Query[post]("carbonara").Options(map[string]any{"limit": 1}).Get(ctx)
 	queries = sent(http, "POST /v2/namespaces/searchtest_posts/query")
-	var sentLimit struct {
-		Limit int `json:"limit"`
-	}
-	if err != nil || json.Unmarshal(queries[len(queries)-1].Body, &sentLimit) != nil || sentLimit.Limit != 1 {
-		t.Errorf("the search with a limit returned %d posts, %v, and sent %s, want the application's limit", len(limited), err, queries[len(queries)-1].Body)
+	app := `["Or",[["published","Eq",true],["user_id","Eq",2]]]`
+	for i, want := range map[int]string{
+		len(queries) - 2: `["And",[["user_id","Eq",1],` + app + `]]`,
+		len(queries) - 1: `["And",[["And",[["user_id","Eq",1],["Or",[["title","ContainsAnyToken","carbonara",{"last_as_prefix":true}],["slug","ContainsAnyToken","carbonara",{"last_as_prefix":true}],["body","ContainsAnyToken","carbonara",{"last_as_prefix":true}]]]]],` + app + `]]`,
+	} {
+		var filtered struct {
+			Filters jsontext.Value `json:"filters"`
+		}
+		if err := json.Unmarshal(queries[i].Body, &filtered); err != nil {
+			t.Fatal(err)
+		}
+		assertJSON(t, "the filters with the application's", filtered.Filters, want)
 	}
 
 	client.Command("search:index").AssertSuccessful().AssertErrorOutputContains("Index `searchtest_posts` created.")
@@ -953,15 +977,6 @@ func TestMeilisearchSearchesByMeaning(t *testing.T) {
 		t.Errorf("the hybrid search's raw answer is %v, %v, want the text answer's facets and then the semantic answer's", raw, err)
 	}
 
-	// Laravel pages a semantic or hybrid search itself, so Meilisearch's
-	// paging options don't apply to one...
-	for _, s := range []*search.Builder[note]{search.Query[note]("pasta").Semantic(), search.Query[note]("pasta").Hybrid()} {
-		want := "search: Options sets `hitsPerPage`, which doesn't apply to a semantic or hybrid search on Meilisearch, because Laravel reads the search's first 1,000 matches and pages them itself; use Limit or Paginate instead"
-		if _, err := s.Options(map[string]any{"hitsPerPage": 2}).Get(ctx); err == nil || err.Error() != want {
-			t.Errorf("the search with hitsPerPage returned %v, want %q", err, want)
-		}
-	}
-
 	// Matches that tie come newest key first, as on the database engine,
 	// in a semantic search and in the semantic ranking of a hybrid one...
 	tied.Store(true)
@@ -1172,17 +1187,6 @@ func TestTurbopufferSearchesByMeaningAndFusesRanks(t *testing.T) {
 	raw, err = search.Query[note]("pasta").Hybrid().Raw(ctx)
 	if results, _ := raw["results"].([]any); err != nil || len(results) != 2 {
 		t.Errorf("the hybrid search's raw answer is %v, %v, want the 2 queries' answers", raw, err)
-	}
-
-	// Laravel pages a semantic or hybrid search itself, so Turbopuffer's
-	// paging options don't apply to one...
-	for _, option := range []string{"limit", "top_k"} {
-		for _, s := range []*search.Builder[note]{search.Query[note]("pasta").Semantic(), search.Query[note]("pasta").Hybrid()} {
-			want := "search: Options sets `" + option + "`, which doesn't apply to a semantic or hybrid search on Turbopuffer, because Laravel reads the search's first 1,000 matches and pages them itself; use Limit or Paginate instead"
-			if _, err := s.Options(map[string]any{option: 2}).Get(ctx); err == nil || err.Error() != want {
-				t.Errorf("the search with %s returned %v, want %q", option, err, want)
-			}
-		}
 	}
 
 	// Matches that tie come newest key first, as on the database engine,

@@ -187,14 +187,7 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 			page.Set("offset", strconv.Itoa(offset))
 			page.Set("limit", strconv.Itoa(limit))
 		}
-		// Beside page and per_page, Typesense ignores offset and limit,
-		// and beside offset and limit, page and per_page take over...
-		if err := search.ConflictingOption("Typesense", request.Options, page.Has, conflicts); err != nil {
-			return search.Hits{}, err
-		}
-		for name, v := range request.Options {
-			page.Set(name, option(v))
-		}
+		withOptions(page, request.Options)
 
 		body, found404, err := e.searchPage(ctx, index, page, request.Mode != search.TextSearch)
 		if err != nil {
@@ -231,15 +224,23 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 	return hits, nil
 }
 
-// conflicts are the paging options that Typesense can't take beside paging
-// parameters of the other kind, which Laravel may set: beside page and
-// per_page it ignores offset and limit, and beside offset and limit, page and
-// per_page replace them.
-var conflicts = map[string][]string{
-	"offset":   {"page", "per_page"},
-	"limit":    {"page", "per_page"},
-	"page":     {"offset", "limit"},
-	"per_page": {"offset", "limit"},
+// withOptions sets options in params, the application's values replacing
+// Laravel's, except that the application's filter_by joins Laravel's with &&,
+// so it can't widen the search. An application's query_by drops Laravel's
+// query_by_weights, which weigh Laravel's fields, unless it sets them too.
+func withOptions(params url.Values, options map[string]any) {
+	laravel := params.Get("filter_by")
+	for name, v := range options {
+		params.Set(name, option(v))
+	}
+	if app, ok := options["filter_by"]; ok && laravel != "" {
+		params.Set("filter_by", "("+laravel+") && ("+option(app)+")")
+	}
+	if _, ok := options["query_by"]; ok {
+		if _, weighed := options["query_by_weights"]; !weighed {
+			params.Del("query_by_weights")
+		}
+	}
 }
 
 // searchPage sends the search with params, and returns Typesense's answer,

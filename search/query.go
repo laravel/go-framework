@@ -30,7 +30,9 @@ type Builder[T any] struct {
 	terms   string
 	filters []Filter
 	orders  []Order
+	// limit is the limit Limit set, which limited reports.
 	limit   int
+	limited bool
 	with    []string
 	options map[string]any
 	// mode is how the search ranks, and minSimilarity and weights tune a
@@ -138,11 +140,11 @@ func (b *Builder[T]) Oldest(column string) *Builder[T] {
 	return b.order(column, false)
 }
 
-// Limit keeps at most n models in [Builder.Get] and [Builder.Keys]. The
-// paginators read one page instead.
+// Limit keeps at most n models, which is positive, in [Builder.Get] and
+// [Builder.Keys]. The paginators read one page instead.
 func (b *Builder[T]) Limit(n int) *Builder[T] {
 	c := *b
-	c.limit = n
+	c.limit, c.limited = n, true
 
 	return &c
 }
@@ -158,8 +160,11 @@ func (b *Builder[T]) With(relations ...string) *Builder[T] {
 
 // Options merges parameters of the engine's own into the request the search
 // sends it, such as Meilisearch's facets, and returns a new Builder. They
-// replace Laravel's parameters of the same name. The database engine ignores
-// them:
+// replace Laravel's parameters of the same name, except a filter, such as
+// Meilisearch's filter or Typesense's filter_by, which the engine joins to the
+// search's filters with and. Laravel pages every search, so a paging
+// parameter (page, hitsPerPage, per_page, offset, limit, or top_k) makes the
+// terminals return an error. The database engine ignores the others:
 //
 //	results, err := search.Query[models.Post](q).Options(map[string]any{"facets": []string{"user_id"}}).Raw(r)
 func (b *Builder[T]) Options(options map[string]any) *Builder[T] {
@@ -383,6 +388,14 @@ func (b *Builder[T]) prepare(ctx context.Context) (*Builder[T], *Searcher, *inde
 	}
 
 	var errs []error
+	if b.limited && b.limit < 1 {
+		errs = append(errs, fmt.Errorf("search: Limit takes a positive number of models, but the search of `%s` passed %d; pass at least 1, or remove Limit", ix.Model, b.limit))
+	}
+	for _, name := range slices.Sorted(maps.Keys(b.options)) {
+		if slices.Contains(pagingOptions, name) {
+			errs = append(errs, fmt.Errorf("search: Options sets `%s`, but Laravel pages every search itself; size the page with Limit or Paginate instead", name))
+		}
+	}
 	checked := *b
 	checked.filters = nil
 	for _, f := range b.filters {
@@ -412,6 +425,10 @@ func (b *Builder[T]) prepare(ctx context.Context) (*Builder[T], *Searcher, *inde
 
 	return &checked, s, ix, errors.Join(errs...)
 }
+
+// pagingOptions are the engines' paging parameters, which Options may not
+// set.
+var pagingOptions = []string{"page", "hitsPerPage", "per_page", "offset", "limit", "top_k"}
 
 // checkColumn returns an error unless the database engine can filter or sort
 // by column, which a document struct's field names: unless the model has

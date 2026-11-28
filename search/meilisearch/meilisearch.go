@@ -26,12 +26,8 @@
 //
 // The search:index command reads each index's settings and sends only the
 // settings that differ, so running it again queues no task. Options merge
-// into each search, replacing Laravel's parameters of the same name. In a
-// text search, options that page by offset and limit beside Laravel's page
-// and hitsPerPage, or the other way around, make the search return an error
-// that names the parameter to set instead. Laravel pages a semantic or hybrid
-// search itself, so any of offset, limit, page, and hitsPerPage makes one
-// return an error. A semantic search's raw answer is one search answer, as a
+// into each search, replacing Laravel's parameters of the same name, except
+// filter, which joins Laravel's filter with AND. A semantic search's raw answer is one search answer, as a
 // text search's is, and a hybrid search's is the multi-search answer, whose
 // results hold the text search's answer and then the semantic search's.
 // Meilisearch adds documents to an index in the background, so a search may
@@ -182,25 +178,36 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 }
 
 // withOptions merges options into body, the application's values replacing
-// Laravel's, or returns an error when an option conflicts with one of
-// Laravel's paging parameters, which Meilisearch would ignore it beside.
+// Laravel's, except that the application's filter, a string or an array of
+// conditions, joins Laravel's with AND, so it can't widen the search.
 func withOptions(body, options map[string]any) error {
-	sent := func(name string) bool { _, ok := body[name]; return ok }
-	if err := search.ConflictingOption("Meilisearch", options, sent, conflicts); err != nil {
-		return err
-	}
+	laravel, filtered := body["filter"].(string)
 	maps.Copy(body, options)
+	app, ok := options["filter"]
+	if !ok || !filtered {
+		return nil
+	}
+	switch app := app.(type) {
+	case string:
+		body["filter"] = "(" + laravel + ") AND (" + app + ")"
+	case []string:
+		body["filter"] = append([]any{laravel}, anys(app)...)
+	case []any:
+		body["filter"] = append([]any{laravel}, app...)
+	default:
+		return fmt.Errorf("search: Options sets `filter` to %T, but Meilisearch's filter is a string or an array of conditions, such as \"team_id = 1\"", app)
+	}
 
 	return nil
 }
 
-// conflicts are the options that Meilisearch ignores beside paging
-// parameters of the other kind, which Laravel may set.
-var conflicts = map[string][]string{
-	"offset":      {"page", "hitsPerPage"},
-	"limit":       {"page", "hitsPerPage"},
-	"page":        {"offset", "limit"},
-	"hitsPerPage": {"offset", "limit"},
+func anys[T any](list []T) []any {
+	all := make([]any, len(list))
+	for i, v := range list {
+		all[i] = v
+	}
+
+	return all
 }
 
 // byMeaning runs a semantic or hybrid search as one multi-search: a query
@@ -221,11 +228,10 @@ func (e *Engine) byMeaning(ctx context.Context, index *search.Index, request sea
 	if request.Mode == search.HybridSearch {
 		queries = []any{body, semantic}
 	}
-	if err := search.PagingOption("Meilisearch", request.Options, "offset", "limit", "page", "hitsPerPage"); err != nil {
-		return search.Hits{}, err
-	}
 	for _, query := range queries {
-		maps.Copy(query.(map[string]any), request.Options)
+		if err := withOptions(query.(map[string]any), request.Options); err != nil {
+			return search.Hits{}, err
+		}
 	}
 
 	res, err := e.client().JSON(map[string]any{"queries": queries}).Post(ctx, "/multi-search")

@@ -3,10 +3,7 @@ package search
 import (
 	"context"
 	"encoding"
-	"fmt"
-	"maps"
 	"reflect"
-	"slices"
 	"time"
 
 	"go.laravel.com/db"
@@ -225,40 +222,10 @@ type Request struct {
 	// own may skip it otherwise.
 	Count bool
 	// Options are the engine's own parameters from Builder.Options, which
-	// the engine merges into its request.
+	// the engine merges into its request. They hold no paging parameter,
+	// and an engine joins an option that filters, such as Meilisearch's
+	// filter, to Filters with and, so it can't widen the search.
 	Options map[string]any
-}
-
-// ConflictingOption returns an error naming the first of options, by name,
-// that the engine can't send beside a parameter it set for the search, which
-// sent reports. conflicts maps each such option to the parameters it
-// conflicts with, such as Turbopuffer's top_k to limit. An option with the
-// name of a parameter the engine set replaces it instead.
-func ConflictingOption(engine string, options map[string]any, sent func(name string) bool, conflicts map[string][]string) error {
-	for _, name := range slices.Sorted(maps.Keys(options)) {
-		for _, other := range conflicts[name] {
-			if sent(other) {
-				return fmt.Errorf("search: Options sets `%s`, which %s can't take beside `%s`, which Laravel sets for the search's page; set `%s` in Options instead, which replaces Laravel's value", name, engine, other, other)
-			}
-		}
-	}
-
-	return nil
-}
-
-// PagingOption returns an error naming the first of options, by name, that
-// is one of the engine's paging parameters, names. Laravel reads the first
-// 1,000 matches of a semantic or hybrid search on an engine that can't rank
-// them as the database engine does, and pages them itself, so the engine's
-// paging parameters don't apply to such a search.
-func PagingOption(engine string, options map[string]any, names ...string) error {
-	for _, name := range slices.Sorted(maps.Keys(options)) {
-		if slices.Contains(names, name) {
-			return fmt.Errorf("search: Options sets `%s`, which doesn't apply to a semantic or hybrid search on %s, because Laravel reads the search's first 1,000 matches and pages them itself; use Limit or Paginate instead", name, engine)
-		}
-	}
-
-	return nil
 }
 
 // Hits are what an engine found.

@@ -28,10 +28,7 @@
 // fields and the terms with, in an attribute called embedding_input.
 //
 // Options merge into each query, replacing Laravel's parameters of the same
-// name. In a text search, top_k, which Turbopuffer takes as another name for
-// limit, makes the search return an error that says to set limit instead.
-// Laravel pages a semantic or hybrid search itself, so limit or top_k makes
-// one return an error. A text or semantic search's raw answer is one query's
+// name, except filters, which join Laravel's filters with And. A text or semantic search's raw answer is one query's
 // answer, and a hybrid search's is the multi-query answer, whose results hold
 // the BM25 query's answer and then the nearest-neighbor query's.
 //
@@ -231,9 +228,7 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 		if filter != nil {
 			query["filters"] = filter
 		}
-		if err := withOptions(query, request.Options); err != nil {
-			return search.Hits{}, err
-		}
+		withOptions(query, request.Options)
 		res, err := e.send(ctx, "POST", index.Name, "/query", query, true)
 		if err != nil {
 			return search.Hits{}, err
@@ -275,6 +270,10 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 	if filter != nil {
 		matching = []any{"And", []any{filter, matching}}
 	}
+	// ...and the application's filters, as the query does.
+	if app, ok := request.Options["filters"]; ok {
+		matching = []any{"And", []any{matching, app}}
+	}
 	res, err := e.send(ctx, "POST", index.Name, "/query", map[string]any{"aggregate_by": map[string]any{"count": []any{"Count"}}, "filters": matching}, false)
 	if err != nil {
 		return search.Hits{}, err
@@ -293,16 +292,14 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 }
 
 // withOptions merges options into query, the application's values replacing
-// Laravel's, or returns an error when an option conflicts with a parameter
-// Laravel sets, such as top_k, which Turbopuffer rejects beside limit.
-func withOptions(query, options map[string]any) error {
-	sent := func(name string) bool { _, ok := query[name]; return ok }
-	if err := search.ConflictingOption("Turbopuffer", options, sent, map[string][]string{"top_k": {"limit"}}); err != nil {
-		return err
-	}
+// Laravel's, except that the application's filters join Laravel's with And,
+// so they can't widen the search.
+func withOptions(query, options map[string]any) {
+	laravel, filtered := query["filters"]
 	maps.Copy(query, options)
-
-	return nil
+	if app, ok := options["filters"]; ok && filtered {
+		query["filters"] = []any{"And", []any{laravel, app}}
+	}
 }
 
 // semantic runs a semantic or hybrid search. It reads the first 1,000
@@ -326,14 +323,11 @@ func (e *Engine) semantic(ctx context.Context, index *search.Index, request sear
 	if request.Mode == search.HybridSearch {
 		queries = append([]map[string]any{{"rank_by": rankBy(index, request.Terms), "limit": neighbors}}, queries...)
 	}
-	if err := search.PagingOption("Turbopuffer", request.Options, "limit", "top_k"); err != nil {
-		return search.Hits{}, err
-	}
 	for _, query := range queries {
 		if filter != nil {
 			query["filters"] = filter
 		}
-		maps.Copy(query, request.Options)
+		withOptions(query, request.Options)
 	}
 	var body any = queries[0]
 	if len(queries) == 2 {
