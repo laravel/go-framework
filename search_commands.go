@@ -35,9 +35,9 @@ func (cmd *searchImportCommand) Run(ctx context.Context, c *console.Console) err
 	case imported.Skipped:
 		c.Infof("The `database` engine searches `%s`'s table, so there's nothing to import.", imported.Model)
 	case imported.Queued:
-		c.Successf("%d `%s` rows queued for index `%s`.", imported.Rows, imported.Model, imported.Index)
+		c.Successf("%d `%s` %s queued for index `%s`.", imported.Rows, imported.Model, rows(imported.Rows), imported.Index)
 	default:
-		c.Successf("%d `%s` rows imported into index `%s`.", imported.Rows, imported.Model, imported.Index)
+		c.Successf("%d `%s` %s imported into index `%s`.", imported.Rows, imported.Model, rows(imported.Rows), imported.Index)
 	}
 
 	return nil
@@ -60,10 +60,70 @@ func (cmd *searchFlushCommand) Run(ctx context.Context, c *console.Console) erro
 		return err
 	}
 	if flushed.Skipped {
-		c.Infof("The `database` engine searches `%s`'s table, so there's nothing to flush.", flushed.Model)
+		c.Infof("The `database` engine searches `%s`'s table, so there's no index to flush.", flushed.Model)
 		return nil
 	}
 	c.Successf("Index `%s` flushed.", flushed.Index)
+
+	return nil
+}
+
+func rows(n int) string {
+	if n == 1 {
+		return "row"
+	}
+
+	return "rows"
+}
+
+type searchIndexCommand struct{ app *App }
+
+func (*searchIndexCommand) Name() string { return "search:index" }
+func (*searchIndexCommand) Description() string {
+	return "Create each searchable model's index and update its settings"
+}
+
+func (*searchIndexCommand) Arguments() []Argument {
+	return []Argument{{Name: "MODEL", Description: "The searchable models whose indexes to sync, such as Post, or every searchable model's", Many: true}}
+}
+
+func (cmd *searchIndexCommand) Run(ctx context.Context, c *console.Console) error {
+	synced, err := cmd.app.searcher.SyncIndexes(ctx, c.Args...)
+	for _, result := range synced {
+		if result.Skipped {
+			c.Infof("The `database` engine searches each model's table, so there's no index to create.")
+			return err
+		}
+		c.Successf("Index `%s` is up to date.", result.Index)
+	}
+	if err == nil && len(synced) == 0 {
+		c.Infof("No model is listed in laravel.Options.Searchable, so there's no index to create.")
+	}
+
+	return err
+}
+
+type searchDeleteIndexCommand struct{ app *App }
+
+func (*searchDeleteIndexCommand) Name() string { return "search:delete-index" }
+func (*searchDeleteIndexCommand) Description() string {
+	return "Delete a search index and its documents"
+}
+
+func (*searchDeleteIndexCommand) Arguments() []Argument {
+	return []Argument{{Name: "NAME", Description: "The searchable model whose index to delete, such as Post, or the index's name, such as posts, which SEARCH_PREFIX goes in front of", Required: true}}
+}
+
+func (cmd *searchDeleteIndexCommand) Run(ctx context.Context, c *console.Console) error {
+	name, skipped, err := cmd.app.searcher.DeleteIndex(ctx, c.Args[0])
+	if err != nil {
+		return err
+	}
+	if skipped {
+		c.Infof("The `database` engine keeps no indexes, so there's no index `%s` to delete.", name)
+		return nil
+	}
+	c.Successf("Index `%s` deleted.", name)
 
 	return nil
 }

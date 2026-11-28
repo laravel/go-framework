@@ -12,48 +12,58 @@ import (
 	"time"
 
 	"go.laravel.com/db"
-	"go.laravel.com/internal/searchengine"
 	"go.laravel.com/model"
 )
 
 // declare reads the search tags of the model type t into its index, whose
-// name is name, or the model's table when name is empty, after prefix.
-func declare(t reflect.Type, name, prefix string) (*searchengine.Index, error) {
+// name is name, or the model's table when name is empty, after prefix. When
+// doc isn't nil, the model has a SearchDocument method that returns a doc,
+// whose tags declare the fields instead.
+func declare(t, doc reflect.Type, name, prefix string) (*Index, error) {
 	keyField, err := model.KeyField(t)
 	if err != nil {
 		return nil, fmt.Errorf("search: %w", err)
 	}
 
-	ix := &searchengine.Index{Model: t, Table: tableOf(t)}
-	ix.Name = prefix + cmp.Or(name, ix.Table)
-
-	columns := db.Fields(t)
-	var errs []error
-	for _, sf := range reflect.VisibleFields(t) {
-		at := slices.IndexFunc(columns, func(f db.Field) bool { return slices.Equal(f.Index, sf.Index) })
-		if at >= 0 && slices.Equal(sf.Index, keyField.Index) {
-			ix.Key = searchengine.Field{Column: columns[at].Column, Index: sf.Index, Type: sf.Type}
+	ix := &Index{Model: t, Name: prefix + cmp.Or(name, tableOf(t))}
+	for _, f := range db.Fields(t) {
+		if slices.Equal(f.Index, keyField.Index) {
+			ix.Key = Field{Column: f.Column, Kind: kindOf(keyField.Type), path: f.Index, goType: keyField.Type}
 		}
+	}
+
+	tagged := cmp.Or(doc, t)
+	columns := db.Fields(tagged)
+	var errs []error
+	for _, sf := range reflect.VisibleFields(tagged) {
 		tag, ok := sf.Tag.Lookup("search")
 		if !ok {
 			continue
 		}
+		at := slices.IndexFunc(columns, func(f db.Field) bool { return slices.Equal(f.Index, sf.Index) })
 		if at < 0 {
-			errs = append(errs, fmt.Errorf("search: %s.%s has a search tag, but it isn't one of the model's columns: tag a column, such as a string field", t, sf.Name))
+			errs = append(errs, fmt.Errorf("search: %s.%s has a search tag, but it isn't a column: tag a column, such as a string field", tagged, sf.Name))
 			continue
 		}
-		f, err := parseTag(t, sf, columns[at].Column, tag, slices.Equal(sf.Index, keyField.Index))
+		f, err := parseTag(tagged, sf, columns[at].Column, tag, doc == nil && slices.Equal(sf.Index, keyField.Index))
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
 		ix.Fields = append(ix.Fields, f)
 	}
+	if doc != nil {
+		for _, sf := range reflect.VisibleFields(t) {
+			if _, ok := sf.Tag.Lookup("search"); ok {
+				errs = append(errs, fmt.Errorf("search: %s has a SearchDocument method, so the index holds %s's tagged fields, and %[1]s.%[3]s's search tag does nothing: move it to %[2]s", t, doc, sf.Name))
+			}
+		}
+	}
 	if len(errs) > 0 {
 		return nil, errors.Join(errs...)
 	}
-	if !slices.ContainsFunc(ix.Fields, func(f searchengine.Field) bool { return f.Match != searchengine.NoMatch }) {
-		return nil, fmt.Errorf(`search: %s has no field that a search matches: tag the fields to search with search:"text", search:"prefix", or search:"fulltext", such as a Title string field`, t)
+	if len(ix.Text()) == 0 {
+		return nil, fmt.Errorf(`search: %s has no field that a search matches: tag the fields to search with search:"text", search:"prefix", or search:"fulltext", such as a Title string field`, tagged)
 	}
 
 	return ix, nil
@@ -62,20 +72,20 @@ func declare(t reflect.Type, name, prefix string) (*searchengine.Index, error) {
 // parseTag reads the search tag of the struct field sf of t, whose column
 // is column. key reports whether the field is the model's key, which may be
 // an integer tagged text, matched when the terms are the key.
-func parseTag(t reflect.Type, sf reflect.StructField, column, tag string, key bool) (searchengine.Field, error) {
-	f := searchengine.Field{Column: column, Index: sf.Index, Type: sf.Type, Weight: 1}
+func parseTag(t reflect.Type, sf reflect.StructField, column, tag string, key bool) (Field, error) {
+	f := Field{Column: column, Kind: kindOf(sf.Type), Optional: sf.Type.Kind() == reflect.Pointer, Weight: 1, path: sf.Index, goType: sf.Type}
 	name := t.String() + "." + sf.Name
 	weighted := false
 	for option := range strings.SplitSeq(tag, ",") {
 		option = strings.TrimSpace(option)
-		match := searchengine.NoMatch
+		match := NoMatch
 		switch option {
 		case "text":
-			match = searchengine.Contains
+			match = Contains
 		case "prefix":
-			match = searchengine.Prefix
+			match = Prefix
 		case "fulltext":
-			match = searchengine.FullText
+			match = FullText
 		case "filter":
 			f.Filter = true
 			continue
@@ -91,17 +101,17 @@ func parseTag(t reflect.Type, sf reflect.StructField, column, tag string, key bo
 			f.Weight, weighted = n, true
 			continue
 		}
-		if f.Match != searchengine.NoMatch {
+		if f.Match != NoMatch {
 			return f, fmt.Errorf(`search: %s's search tag has more than one of text, prefix, and fulltext: keep the one that says how the field matches`, name)
 		}
 		f.Match = match
 	}
 
 	switch {
-	case weighted && f.Match == searchengine.NoMatch:
+	case weighted && f.Match == NoMatch:
 		return f, fmt.Errorf(`search: %s's search tag has a weight but no text, prefix, or fulltext: a weight ranks text matches, such as search:"text,weight=3"`, name)
-	case key && f.Match == searchengine.Contains && isInteger(sf.Type):
-	case f.Match != searchengine.NoMatch && underlying(sf.Type).Kind() != reflect.String:
+	case key && f.Match == Contains && isInteger(sf.Type):
+	case f.Match != NoMatch && underlying(sf.Type).Kind() != reflect.String:
 		return f, fmt.Errorf("search: %s is tagged to match text, but it's a %s: tag a string field", name, sf.Type)
 	case !indexable(sf.Type):
 		return f, fmt.Errorf("search: %s is a %s, which an index can't hold: tag a string, number, bool, or time.Time field", name, sf.Type)
@@ -124,11 +134,17 @@ func underlying(t reflect.Type) reflect.Type {
 	return t
 }
 
-// indexable reports whether an index holds values of type t, as
-// [searchengine.Value] converts them.
+// marshalsText reports whether values of t, which isn't a pointer, marshal to
+// text.
+func marshalsText(t reflect.Type) bool {
+	return t.Implements(textMarshaler) || reflect.PointerTo(t).Implements(textMarshaler)
+}
+
+// indexable reports whether an index holds values of type t, as [value]
+// converts them.
 func indexable(t reflect.Type) bool {
 	t = underlying(t)
-	if t == timeType || t.Implements(textMarshaler) || reflect.PointerTo(t).Implements(textMarshaler) {
+	if t == timeType || marshalsText(t) {
 		return true
 	}
 	switch t.Kind() {
@@ -139,6 +155,28 @@ func indexable(t reflect.Type) bool {
 	}
 
 	return false
+}
+
+// kindOf returns the kind of value that documents hold for a field of type t,
+// which is indexable.
+func kindOf(t reflect.Type) Kind {
+	t = underlying(t)
+	switch {
+	case t == timeType:
+		return Int
+	case marshalsText(t):
+		return String
+	}
+	switch t.Kind() {
+	case reflect.Bool:
+		return Bool
+	case reflect.Float32, reflect.Float64:
+		return Float
+	case reflect.String:
+		return String
+	}
+
+	return Int
 }
 
 // tableOf returns the table of the model type t, as package model names it.

@@ -62,6 +62,9 @@ import (
 	"go.laravel.com/routing"
 	"go.laravel.com/schedule"
 	"go.laravel.com/search"
+	"go.laravel.com/search/meilisearch"
+	"go.laravel.com/search/turbopuffer"
+	"go.laravel.com/search/typesense"
 	"go.laravel.com/session"
 	"go.laravel.com/slack"
 	"go.laravel.com/sms"
@@ -222,6 +225,10 @@ type Options struct {
 	// model writes. A listed type without search tags, or with a tag Laravel
 	// doesn't know, causes [New] to return an error that names the field.
 	Searchable []any
+	// SearchEngines registers custom search engines by name. SEARCH_ENGINE
+	// can select one, and an engine named like one of Laravel's or a
+	// package's replaces it.
+	SearchEngines map[string]search.Engine
 
 	// Listeners registers the application's event listeners (typically defined
 	// in listeners.All). They run after any listeners registered by packages.
@@ -473,9 +480,18 @@ func New(options Options) (*App, error) {
 	// mustn't cost the email another listener sends.
 	broadcaster, broadcastErr := newBroadcaster(cfg, logger, app)
 	listeners := slices.Concat(packages.listeners, options.Listeners)
+	searchEngines := map[string]search.Engine{
+		"discard":     search.Discard{},
+		"meilisearch": meilisearch.New(cfg.Search.Meilisearch),
+		"turbopuffer": turbopuffer.New(cfg.Search.Turbopuffer),
+		"typesense":   typesense.New(cfg.Search.Typesense),
+	}
+	maps.Copy(searchEngines, packages.searchEngines)
+	maps.Copy(searchEngines, options.SearchEngines)
 	searcher, searchErr := search.New(search.Config{
 		Models:      options.Searchable,
 		Engine:      cfg.Search.Engine,
+		Engines:     searchEngines,
 		Prefix:      cfg.Search.Prefix,
 		Queue:       cfg.Search.Queue,
 		DebounceFor: cfg.Search.DebounceFor,

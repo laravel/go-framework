@@ -14,7 +14,6 @@ import (
 	"go.laravel.com/db"
 	"go.laravel.com/event"
 	"go.laravel.com/internal/hooks"
-	"go.laravel.com/internal/searchengine"
 	"go.laravel.com/model"
 	"go.laravel.com/queue"
 )
@@ -83,7 +82,7 @@ func (s *Searcher) written(ctx context.Context, e any) error {
 		return nil
 	}
 
-	return s.syncOne(ctx, ix, m.FieldByIndex(ix.Key.Index).Interface())
+	return s.syncOne(ctx, ix, m.FieldByIndex(ix.Key.path).Interface())
 }
 
 // changed reports whether the model.Updated event e changes what the index
@@ -93,8 +92,9 @@ func (ix *index) changed(e any) bool {
 		return ix.callNeedsReindex(e)
 	}
 	// Go's query conditions are closures, so the columns SearchIndexed reads
-	// are unknown, and any update may move the row in or out of the index...
-	if ix.indexed != nil {
+	// are unknown, and any update may move the row in or out of the index.
+	// A document reads columns Laravel can't see either...
+	if ix.indexed != nil || ix.doc != nil {
 		return true
 	}
 	changes := reflect.ValueOf(e).FieldByName("Changes").Interface().([]model.Change)
@@ -164,22 +164,25 @@ func (s *Searcher) apply(ctx context.Context, ix *index, keys []any) error {
 	}
 	// The row was just written, so a replica may not have it yet...
 	ctx = db.From(ctx).Writer().Context(ctx)
-	rows := reflect.New(reflect.SliceOf(ix.Model))
-	if err := ix.rows().WhereIn(ix.keyColumn(), keys).GetInto(ctx, rows.Interface()); err != nil {
+	rows, err := ix.read(ctx, keys)
+	if err != nil {
 		return err
 	}
 
-	var documents []searchengine.Document
+	var documents []Document
 	found := map[string]bool{}
-	for i := range rows.Elem().Len() {
-		document := ix.Document(rows.Elem().Index(i))
+	for i := range rows.Len() {
+		document, err := ix.documentFor(ctx, rows.Index(i))
+		if err != nil {
+			return err
+		}
 		documents = append(documents, document)
 		found[keyString(document.Key)] = true
 	}
 	var missing []any
 	for _, key := range keys {
 		if !found[keyString(key)] {
-			missing = append(missing, key)
+			missing = append(missing, value(key))
 		}
 	}
 	if len(documents) > 0 {
@@ -194,16 +197,42 @@ func (s *Searcher) apply(ctx context.Context, ix *index, keys []any) error {
 	return nil
 }
 
+// read returns the rows with keys that the index holds, as a []T: through
+// the model's SearchIndexed, with its eager loads, when it has one.
+func (ix *index) read(ctx context.Context, keys []any) (reflect.Value, error) {
+	if ix.indexed != nil {
+		return hooks.ModelRows(ctx, ix.Model, "SearchIndexed", ix.keyColumn(), keys)
+	}
+
+	return model.FindAll(ctx, ix.Model, keys)
+}
+
+// documentFor returns the document that the index holds for the model m:
+// its tagged fields, or those of the document its SearchDocument returns.
+func (ix *index) documentFor(ctx context.Context, m reflect.Value) (Document, error) {
+	if ix.doc == nil {
+		return ix.document(m, m), nil
+	}
+	receiver := reflect.New(ix.Model)
+	receiver.Elem().Set(m)
+	out := receiver.MethodByName("SearchDocument").Call([]reflect.Value{reflect.ValueOf(ctx)})
+	if err, _ := out[1].Interface().(error); err != nil {
+		return Document{}, fmt.Errorf("search: %s's SearchDocument for the key %v: %w", ix.Model, m.FieldByIndex(ix.Key.path).Interface(), err)
+	}
+
+	return ix.document(m, out[0]), nil
+}
+
 // keyString returns a key as text, so keys of different Go types that an
 // index holds alike, such as int and int64, compare equal.
 func keyString(key any) string {
-	return fmt.Sprint(searchengine.Value(key))
+	return fmt.Sprint(value(key))
 }
 
 // rows returns a query of the rows the index holds: the model's rows that
 // its SearchIndexed keeps.
 func (ix *index) rows() *db.Query {
-	q := db.Table(ix.Table).Select(ix.Table + ".*")
+	q := db.Table(ix.table).Select(ix.table + ".*")
 	if ix.indexed != nil {
 		q = ix.indexed(q)
 	}
@@ -213,7 +242,7 @@ func (ix *index) rows() *db.Query {
 
 // keyColumn returns the key's column, with the model's table.
 func (ix *index) keyColumn() string {
-	return ix.Table + "." + ix.Key.Column
+	return ix.table + "." + ix.Key.Column
 }
 
 // eachChunk calls fn with the keys that q, a query selecting the key
@@ -226,7 +255,7 @@ func (ix *index) eachChunk(ctx context.Context, q *db.Query, fn func(keys []any)
 		if last != nil {
 			page = page.Where(ix.keyColumn(), ">", last)
 		}
-		keys := reflect.New(reflect.SliceOf(ix.Key.Type))
+		keys := reflect.New(reflect.SliceOf(ix.Key.goType))
 		if err := page.GetInto(ctx, keys.Interface()); err != nil {
 			return err
 		}
@@ -301,12 +330,12 @@ func Sync(ctx context.Context, models any) error {
 		return err
 	}
 	if len(list) == 1 {
-		return s.syncOne(ctx, ix, list[0].FieldByIndex(ix.Key.Index).Interface())
+		return s.syncOne(ctx, ix, list[0].FieldByIndex(ix.Key.path).Interface())
 	}
 	for chunk := range slices.Chunk(list, chunkSize) {
 		keys := make([]any, len(chunk))
 		for i, m := range chunk {
-			keys[i] = m.FieldByIndex(ix.Key.Index).Interface()
+			keys[i] = m.FieldByIndex(ix.Key.path).Interface()
 		}
 		if err := s.syncMany(ctx, ix, keys); err != nil {
 			return err
@@ -371,7 +400,7 @@ func (j syncJob) Handle(ctx context.Context) error {
 	}
 	keys := make([]any, len(j.Keys))
 	for i, raw := range j.Keys {
-		key := reflect.New(ix.Key.Type)
+		key := reflect.New(ix.Key.goType)
 		if err := json.Unmarshal(raw, key.Interface()); err != nil {
 			return queue.Fail(fmt.Errorf("search: the key %s of %s couldn't be decoded: %w", raw, ix.Model, err))
 		}

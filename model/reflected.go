@@ -46,6 +46,14 @@ func init() {
 
 		return scope, nil
 	}
+	hooks.ModelRows = func(ctx context.Context, t reflect.Type, name, column string, keys []any) (reflect.Value, error) {
+		s := schemaFor(t)
+		method := reflect.New(t).MethodByName(name)
+		b := reflect.New(method.Type().In(0).Elem()).Interface().(scopeBuilder)
+		b.start(db.Table(s.table).Select(s.table + ".*"))
+
+		return method.Call([]reflect.Value{reflect.ValueOf(b)})[0].Interface().(scopeBuilder).rows(ctx, column, keys)
+	}
 }
 
 // WithoutRelations returns a copy of model m with all relationship fields and

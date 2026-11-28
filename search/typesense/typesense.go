@@ -1,0 +1,452 @@
+// Package typesense provides the typesense [search.Engine], which keeps each
+// searchable model's documents in a Typesense collection.
+//
+// SEARCH_ENGINE=typesense selects it, and it reads TYPESENSE_HOST,
+// TYPESENSE_PORT, TYPESENSE_PROTOCOL, and TYPESENSE_API_KEY:
+//
+//	SEARCH_ENGINE=typesense
+//	TYPESENSE_HOST=127.0.0.1
+//	TYPESENSE_PORT=8108
+//	TYPESENSE_PROTOCOL=http
+//	TYPESENSE_API_KEY=xyz
+//
+// The engine derives each collection's schema from the model's search tags:
+// each tagged field with the Typesense type of its Go type, a facet for each
+// filter, and sort for each sort. The first write to a missing collection
+// creates it, and search:index creates it or adds the fields a tag added.
+// Typesense stores the model's key as each document's id, as text.
+//
+// The engine sends its requests through package httpclient, so
+// httpclienttest records them in tests.
+package typesense
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"maps"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+
+	"go.laravel.com/config"
+	"go.laravel.com/httpclient"
+	"go.laravel.com/search"
+)
+
+// maxPerPage is the most hits Typesense returns for one search request.
+const maxPerPage = 250
+
+// Engine is the typesense [search.Engine].
+type Engine struct {
+	settings config.Typesense
+}
+
+// New returns the typesense engine for settings.
+func New(settings config.Typesense) *Engine {
+	return &Engine{settings: settings}
+}
+
+// errNoKey is the error of a request without an API key, which Typesense
+// always needs.
+var errNoKey = errors.New("search: the typesense engine has no API key: set TYPESENSE_API_KEY")
+
+// client returns a client of the Typesense API.
+func (e *Engine) client() *httpclient.Client {
+	base := fmt.Sprintf("%s://%s:%d", cmp.Or(e.settings.Protocol, "http"), cmp.Or(e.settings.Host, "localhost"), cmp.Or(e.settings.Port, 8108))
+
+	return httpclient.BaseURL(base).AcceptJSON().Header("X-TYPESENSE-API-KEY", e.settings.APIKey)
+}
+
+// path returns the API path of the collection called name, followed by rest.
+func path(name, rest string) string {
+	return "/collections/" + url.PathEscape(name) + rest
+}
+
+// Upsert imports documents into the collection, replacing the documents
+// with their ids, and creates the collection when it's missing.
+func (e *Engine) Upsert(ctx context.Context, index *search.Index, documents []search.Document) error {
+	if e.settings.APIKey == "" {
+		return errNoKey
+	}
+	var body bytes.Buffer
+	for _, d := range documents {
+		values := maps.Clone(d.Values)
+		values["id"] = text(d.Values[index.Key.Column])
+		line, err := json.Marshal(values)
+		if err != nil {
+			return err
+		}
+		body.Write(line)
+		body.WriteByte('\n')
+	}
+
+	route := path(index.Name, "/documents/import?action=upsert")
+	send := func() (*httpclient.Response, error) {
+		return e.client().Body(body.Bytes(), "text/plain").Post(ctx, route)
+	}
+	res, err := send()
+	if err == nil && res.Status == 404 {
+		if err := e.create(ctx, index); err != nil {
+			return err
+		}
+		res, err = send()
+	}
+	if err := answered(res, err, "POST", route); err != nil {
+		return err
+	}
+	for line := range bytes.Lines(res.Body) {
+		var result struct {
+			Success  bool   `json:"success"`
+			Error    string `json:"error"`
+			Document string `json:"document"`
+		}
+		if err := json.Unmarshal(line, &result); err != nil {
+			return fmt.Errorf("search: Typesense's answer to `POST %s` isn't an import result: %w", route, err)
+		}
+		if !result.Success {
+			return fmt.Errorf("search: Typesense couldn't import a document into collection %s: %s: %s", index.Name, result.Error, result.Document)
+		}
+	}
+
+	return nil
+}
+
+// Delete removes the documents with keys from the collection.
+func (e *Engine) Delete(ctx context.Context, index *search.Index, keys []any) error {
+	if e.settings.APIKey == "" {
+		return errNoKey
+	}
+	ids := make([]string, len(keys))
+	for i, key := range keys {
+		id, err := quote(text(key))
+		if err != nil {
+			return err
+		}
+		ids[i] = id
+	}
+	route := path(index.Name, "/documents?"+url.Values{"filter_by": {"id:=[" + strings.Join(ids, ", ") + "]"}}.Encode())
+	res, err := e.client().Delete(ctx, route)
+	if err == nil && res.Status == 404 {
+		return nil
+	}
+
+	return answered(res, err, "DELETE", route)
+}
+
+// Search returns the ids of the documents that match request, best match
+// first, or in request's order. Typesense returns at most 250 hits a
+// request, so a search for more sends a request for each 250.
+func (e *Engine) Search(ctx context.Context, index *search.Index, request search.Request) (search.Hits, error) {
+	if e.settings.APIKey == "" {
+		return search.Hits{}, errNoKey
+	}
+	params, err := parameters(index, request)
+	if err != nil {
+		return search.Hits{}, err
+	}
+
+	hits := search.Hits{Keys: []string{}, Raw: map[string]any{}}
+	for offset := request.Offset; offset < request.Offset+request.Limit; offset += maxPerPage {
+		limit := min(request.Offset+request.Limit-offset, maxPerPage)
+		page := maps.Clone(params)
+		if offset%limit == 0 {
+			page.Set("page", strconv.Itoa(offset/limit+1))
+			page.Set("per_page", strconv.Itoa(limit))
+		} else {
+			page.Set("offset", strconv.Itoa(offset))
+			page.Set("limit", strconv.Itoa(limit))
+		}
+		for name, v := range request.Options {
+			page.Set(name, option(v))
+		}
+
+		route := path(index.Name, "/documents/search")
+		res, err := e.client().Query(page).Get(ctx, route)
+		if err == nil && res.Status == 404 {
+			return hits, nil
+		}
+		if err := answered(res, err, "GET", route); err != nil {
+			return search.Hits{}, err
+		}
+		var found struct {
+			Found int `json:"found"`
+			Hits  []struct {
+				Document struct {
+					ID string `json:"id"`
+				} `json:"document"`
+			} `json:"hits"`
+		}
+		if err := json.Unmarshal(res.Body, &found); err != nil {
+			return search.Hits{}, fmt.Errorf("search: Typesense's answer to `GET %s` isn't a search result: %w", route, err)
+		}
+		if offset == request.Offset {
+			hits.Total = found.Found
+			if err := json.Unmarshal(res.Body, &hits.Raw); err != nil {
+				return search.Hits{}, err
+			}
+		}
+		for _, hit := range found.Hits {
+			hits.Keys = append(hits.Keys, hit.Document.ID)
+		}
+		if len(found.Hits) < limit {
+			break
+		}
+	}
+
+	return hits, nil
+}
+
+// parameters returns the search parameters of request, without its page:
+// the terms, the fields to query with their weights, and the filters and
+// orders.
+func parameters(index *search.Index, request search.Request) (url.Values, error) {
+	text := queried(index)
+	columns, weights := make([]string, len(text)), make([]string, len(text))
+	weighted := false
+	for i, f := range text {
+		columns[i], weights[i] = f.Column, strconv.Itoa(f.Weight)
+		weighted = weighted || f.Weight != 1
+	}
+	params := url.Values{"q": {request.Terms}, "query_by": {strings.Join(columns, ",")}}
+	if weighted {
+		params.Set("query_by_weights", strings.Join(weights, ","))
+	}
+
+	var conditions []string
+	for _, f := range request.Filters {
+		condition, err := filter(index, f)
+		if err != nil {
+			return nil, err
+		}
+		conditions = append(conditions, condition)
+	}
+	if len(conditions) > 0 {
+		params.Set("filter_by", strings.Join(conditions, " && "))
+	}
+
+	var orders []string
+	for _, o := range request.Orders {
+		if o.Column == index.Key.Column {
+			return nil, fmt.Errorf("search: Typesense keeps the key of collection %s as each document's id, which it can't sort by; sort by a field tagged `sort`, such as `created_at`", index.Name)
+		}
+		orders = append(orders, o.Column+":"+map[bool]string{false: "asc", true: "desc"}[o.Desc])
+	}
+	if len(orders) > 0 {
+		params.Set("sort_by", strings.Join(orders, ","))
+	}
+
+	return params, nil
+}
+
+// queried returns the text fields that a search queries, with the heaviest
+// first. Typesense can't query the id, so they don't include a key tagged
+// text.
+func queried(index *search.Index) []search.Field {
+	text := slices.DeleteFunc(slices.Clone(index.Text()), func(f search.Field) bool { return f.Column == index.Key.Column || f.Column == "id" })
+	slices.SortStableFunc(text, func(a, b search.Field) int { return b.Weight - a.Weight })
+
+	return text
+}
+
+// filter returns the Typesense filter expression of f. A filter on the key
+// compares the documents' ids.
+func filter(index *search.Index, f search.Filter) (string, error) {
+	column, key := f.Column, f.Column == index.Key.Column
+	if key {
+		column = "id"
+		if f.Op != search.Eq && f.Op != search.Ne && f.Op != search.In && f.Op != search.NotIn {
+			return "", fmt.Errorf("search: Typesense keeps the key of collection %s as each document's id, which it compares only as text; filter the key with WhereEq, WhereNe, WhereIn, or WhereNotIn", index.Name)
+		}
+	}
+	literal := func(v any) (string, error) {
+		if v == nil {
+			return "", fmt.Errorf("search: Typesense can't filter `%s` of collection %s by nil, because it has no filter for a missing value", f.Column, index.Name)
+		}
+		if s, ok := v.(string); ok || key {
+			return quote(cmp.Or(s, text(v)))
+		}
+		return text(v), nil
+	}
+
+	switch f.Op {
+	case search.In, search.NotIn:
+		list := make([]string, len(f.Value.([]any)))
+		for i, v := range f.Value.([]any) {
+			l, err := literal(v)
+			if err != nil {
+				return "", err
+			}
+			list[i] = l
+		}
+		return fmt.Sprintf("%s:%s[%s]", column, map[search.Op]string{search.In: "=", search.NotIn: "!="}[f.Op], strings.Join(list, ", ")), nil
+	}
+	l, err := literal(f.Value)
+	if err != nil {
+		return "", err
+	}
+
+	return column + [...]string{":=", ":!=", ":<", ":<=", ":>", ":>="}[f.Op] + l, nil
+}
+
+// quote returns s as a Typesense string literal, in backticks. Typesense
+// can't escape a backtick, so a string with one is an error.
+func quote(s string) (string, error) {
+	if strings.Contains(s, "`") {
+		return "", fmt.Errorf("search: Typesense can't filter by %q, because it has no way to escape its backtick", s)
+	}
+
+	return "`" + s + "`", nil
+}
+
+// text returns v, as documents hold it, as text, such as 1042 for 1042.
+func text(v any) string {
+	switch v := v.(type) {
+	case string:
+		return v
+	case float64:
+		return strconv.FormatFloat(v, 'f', -1, 64)
+	}
+
+	return fmt.Sprint(v)
+}
+
+// option returns v, an option's value, as a query parameter: a string as
+// itself, a list as its elements joined with commas, and anything else as
+// JSON.
+func option(v any) string {
+	switch v := v.(type) {
+	case string:
+		return v
+	case []string:
+		return strings.Join(v, ",")
+	}
+	encoded, err := json.Marshal(v)
+	if err != nil {
+		return fmt.Sprint(v)
+	}
+
+	return string(encoded)
+}
+
+// Flush deletes the collection, which the next write creates again with the
+// schema the tags derive.
+func (e *Engine) Flush(ctx context.Context, index *search.Index) error {
+	return e.DeleteIndex(ctx, index.Name)
+}
+
+// SyncIndex creates the collection when it's missing. When it exists, it
+// adds the fields of the schema the tags derive that the collection doesn't
+// have, and replaces the fields whose type, facet, sort, or optional setting
+// changed. Fields the tags don't declare stay.
+func (e *Engine) SyncIndex(ctx context.Context, index *search.Index) error {
+	if e.settings.APIKey == "" {
+		return errNoKey
+	}
+	route := path(index.Name, "")
+	res, err := e.client().Get(ctx, route)
+	if err == nil && res.Status == 404 {
+		return e.create(ctx, index)
+	}
+	if err := answered(res, err, "GET", route); err != nil {
+		return err
+	}
+	var existing struct {
+		Fields []field `json:"fields"`
+	}
+	if err := json.Unmarshal(res.Body, &existing); err != nil {
+		return fmt.Errorf("search: Typesense's answer to `GET %s` isn't a collection: %w", route, err)
+	}
+
+	var changes []any
+	for _, f := range schema(index)["fields"].([]field) {
+		at := slices.IndexFunc(existing.Fields, func(e field) bool { return e.Name == f.Name })
+		switch {
+		case at < 0:
+			changes = append(changes, f)
+		case existing.Fields[at] != f:
+			changes = append(changes, map[string]any{"name": f.Name, "drop": true}, f)
+		}
+	}
+	if len(changes) == 0 {
+		return nil
+	}
+	res, err = e.client().JSON(map[string]any{"fields": changes}).Patch(ctx, route)
+
+	return answered(res, err, "PATCH", route)
+}
+
+// create creates the collection with the schema the tags derive.
+func (e *Engine) create(ctx context.Context, index *search.Index) error {
+	res, err := e.client().JSON(schema(index)).Post(ctx, "/collections")
+	if err == nil && res.Status == 409 {
+		return nil
+	}
+
+	return answered(res, err, "POST", "/collections")
+}
+
+// field is a field of a collection's schema.
+type field struct {
+	Name     string `json:"name"`
+	Type     string `json:"type"`
+	Facet    bool   `json:"facet"`
+	Sort     bool   `json:"sort"`
+	Optional bool   `json:"optional"`
+}
+
+// schema returns the schema of the collection that SyncIndex and the first
+// write create: the collection's name and a field for each tagged field
+// other than the key, with its Typesense type, string, int64, float, or bool,
+// a facet when it's tagged filter, sort when it's tagged sort, and optional
+// when it's a pointer.
+func schema(index *search.Index) map[string]any {
+	var fields []field
+	for _, f := range index.Fields {
+		if f.Column == index.Key.Column || f.Column == "id" {
+			continue
+		}
+		kind := [...]string{search.String: "string", search.Int: "int64", search.Float: "float", search.Bool: "bool"}[f.Kind]
+		fields = append(fields, field{Name: f.Column, Type: kind, Facet: f.Filter, Sort: f.Sort, Optional: f.Optional})
+	}
+
+	return map[string]any{"name": index.Name, "fields": fields}
+}
+
+// DeleteIndex deletes the collection called name.
+func (e *Engine) DeleteIndex(ctx context.Context, name string) error {
+	if e.settings.APIKey == "" {
+		return errNoKey
+	}
+	route := path(name, "")
+	res, err := e.client().Delete(ctx, route)
+	if err == nil && res.Status == 404 {
+		return nil
+	}
+
+	return answered(res, err, "DELETE", route)
+}
+
+// answered returns the error of the request to route, or of Typesense's
+// answer when it isn't a success.
+func answered(res *httpclient.Response, err error, method, route string) error {
+	if err != nil {
+		return fmt.Errorf("search: couldn't reach Typesense for `%s %s`: %w", method, route, err)
+	}
+	if res.Successful() {
+		return nil
+	}
+	var failure struct {
+		Message string `json:"message"`
+	}
+	message := strings.TrimSpace(res.Text())
+	if json.Unmarshal(res.Body, &failure) == nil && failure.Message != "" {
+		message = failure.Message
+	}
+
+	return fmt.Errorf("search: Typesense answered `%s %s` with HTTP %d: %s", method, route, res.Status, message)
+}

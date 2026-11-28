@@ -22,6 +22,7 @@ package searchtest
 import (
 	"cmp"
 	"context"
+	"encoding"
 	"fmt"
 	"maps"
 	"reflect"
@@ -31,8 +32,9 @@ import (
 	"testing"
 
 	"go.laravel.com/internal/fake"
-	"go.laravel.com/internal/searchengine"
+	"go.laravel.com/internal/hooks"
 	"go.laravel.com/model"
+	"go.laravel.com/search"
 )
 
 // Fake is a search engine that keeps each index's documents in memory.
@@ -43,7 +45,7 @@ type Fake struct {
 
 	mu      sync.Mutex
 	indexes map[reflect.Type]map[string]map[string]any
-	fields  map[reflect.Type]*searchengine.Index
+	fields  map[reflect.Type]*search.Index
 }
 
 // New installs a [Fake] in place of the search engine of the application that
@@ -52,11 +54,11 @@ type Fake struct {
 // already installed, and panics if client.Context does not carry a test
 // client.
 func New(client interface{ Context() context.Context }) *Fake {
-	f := &Fake{indexes: map[reflect.Type]map[string]map[string]any{}, fields: map[reflect.Type]*searchengine.Index{}}
+	f := &Fake{indexes: map[reflect.Type]map[string]map[string]any{}, fields: map[reflect.Type]*search.Index{}}
 	ctx := client.Context()
 	t := fake.Test(ctx, "searchtest.New")
 	t.Helper()
-	if !searchengine.InstallFake(ctx, f) {
+	if !hooks.InstallSearchFake(ctx, f) {
 		t.Fatalf("searchtest.New: the application under test has a search fake already, from an earlier call: keep the fake that call returned, and assert on it")
 	}
 	f.t = t
@@ -65,7 +67,7 @@ func New(client interface{ Context() context.Context }) *Fake {
 }
 
 // Upsert stores documents in the index.
-func (f *Fake) Upsert(_ context.Context, index *searchengine.Index, documents []searchengine.Document) error {
+func (f *Fake) Upsert(_ context.Context, index *search.Index, documents []search.Document) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	held := f.index(index)
@@ -77,7 +79,7 @@ func (f *Fake) Upsert(_ context.Context, index *searchengine.Index, documents []
 }
 
 // Delete removes the documents with keys from the index.
-func (f *Fake) Delete(_ context.Context, index *searchengine.Index, keys []any) error {
+func (f *Fake) Delete(_ context.Context, index *search.Index, keys []any) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	held := f.index(index)
@@ -89,7 +91,7 @@ func (f *Fake) Delete(_ context.Context, index *searchengine.Index, keys []any) 
 }
 
 // Flush removes every document from the index.
-func (f *Fake) Flush(_ context.Context, index *searchengine.Index) error {
+func (f *Fake) Flush(_ context.Context, index *search.Index) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	clear(f.index(index))
@@ -97,22 +99,45 @@ func (f *Fake) Flush(_ context.Context, index *searchengine.Index) error {
 	return nil
 }
 
+// SyncIndex creates the index when it's missing.
+func (f *Fake) SyncIndex(_ context.Context, index *search.Index) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.index(index)
+
+	return nil
+}
+
+// DeleteIndex removes the index called name, with its documents.
+func (f *Fake) DeleteIndex(_ context.Context, name string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for t, index := range f.fields {
+		if index.Name == name {
+			delete(f.indexes, t)
+			delete(f.fields, t)
+		}
+	}
+
+	return nil
+}
+
 // Search returns the keys of the documents whose text fields contain the
 // terms as typed, ignoring case, that pass the search's filters, in the
 // search's order and then with the newest key first.
-func (f *Fake) Search(_ context.Context, index *searchengine.Index, search searchengine.Search) (searchengine.Hits, error) {
+func (f *Fake) Search(_ context.Context, index *search.Index, request search.Request) (search.Hits, error) {
 	f.mu.Lock()
 	var matched []map[string]any
 	for _, d := range f.index(index) {
-		if matches(index, d, search) {
+		if matches(index, d, request) {
 			matched = append(matched, d)
 		}
 	}
 	f.mu.Unlock()
 
-	orders := search.Orders
+	orders := request.Orders
 	if len(orders) == 0 {
-		orders = []searchengine.Order{{Column: index.Key.Column, Desc: true}}
+		orders = []search.Order{{Column: index.Key.Column, Desc: true}}
 	}
 	slices.SortStableFunc(matched, func(a, b map[string]any) int {
 		for _, o := range orders {
@@ -126,20 +151,18 @@ func (f *Fake) Search(_ context.Context, index *searchengine.Index, search searc
 		return compare(b[index.Key.Column], a[index.Key.Column])
 	})
 
-	hits := searchengine.Hits{Keys: []any{}, Total: len(matched)}
-	page := matched[min(search.Offset, len(matched)):]
-	if search.Limit > 0 {
-		page = page[:min(search.Limit, len(page))]
-	}
+	hits := search.Hits{Keys: []string{}, Total: len(matched), Raw: map[string]any{}}
+	page := matched[min(request.Offset, len(matched)):]
+	page = page[:min(request.Limit, len(page))]
 	for _, d := range page {
-		hits.Keys = append(hits.Keys, d[index.Key.Column])
+		hits.Keys = append(hits.Keys, fmt.Sprint(d[index.Key.Column]))
 	}
 
 	return hits, nil
 }
 
 // index returns the documents of index by key. f.mu is held.
-func (f *Fake) index(index *searchengine.Index) map[string]map[string]any {
+func (f *Fake) index(index *search.Index) map[string]map[string]any {
 	f.fields[index.Model] = index
 	held, ok := f.indexes[index.Model]
 	if !ok {
@@ -232,19 +255,26 @@ func keyOf(m any) (reflect.Type, any) {
 	return v.Type(), v.FieldByIndex(field.Index).Interface()
 }
 
+// keyString returns a model's key as text, as documents hold it.
 func keyString(key any) string {
-	return fmt.Sprint(searchengine.Value(key))
+	if text, ok := key.(encoding.TextMarshaler); ok {
+		if b, err := text.MarshalText(); err == nil {
+			return string(b)
+		}
+	}
+
+	return fmt.Sprint(key)
 }
 
 // matches reports whether the document d matches the search.
-func matches(index *searchengine.Index, d map[string]any, search searchengine.Search) bool {
-	terms := strings.ToLower(search.Terms)
+func matches(index *search.Index, d map[string]any, request search.Request) bool {
+	terms := strings.ToLower(request.Terms)
 	found := false
 	for _, f := range index.Fields {
-		if f.Match == searchengine.NoMatch {
+		if f.Match == search.NoMatch {
 			continue
 		}
-		if text := strings.ToLower(fmt.Sprint(d[f.Column])); f.Match == searchengine.Prefix && strings.HasPrefix(text, terms) || f.Match != searchengine.Prefix && strings.Contains(text, terms) {
+		if text := strings.ToLower(fmt.Sprint(d[f.Column])); f.Match == search.Prefix && strings.HasPrefix(text, terms) || f.Match != search.Prefix && strings.Contains(text, terms) {
 			found = true
 			break
 		}
@@ -253,15 +283,15 @@ func matches(index *searchengine.Index, d map[string]any, search searchengine.Se
 		return false
 	}
 
-	for _, filter := range search.Filters {
+	for _, filter := range request.Filters {
 		value := d[filter.Column]
 		var keep bool
 		switch filter.Op {
-		case searchengine.In, searchengine.NotIn:
-			in := slices.ContainsFunc(searchengine.Values(filter.Value), func(v any) bool { return compare(value, v) == 0 })
-			keep = in == (filter.Op == searchengine.In)
+		case search.In, search.NotIn:
+			in := slices.ContainsFunc(filter.Value.([]any), func(v any) bool { return compare(value, v) == 0 })
+			keep = in == (filter.Op == search.In)
 		default:
-			c := compare(value, searchengine.Value(filter.Value))
+			c := compare(value, filter.Value)
 			keep = [...]bool{c == 0, c != 0, c < 0, c <= 0, c > 0, c >= 0}[filter.Op]
 		}
 		if !keep {

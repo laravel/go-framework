@@ -23,6 +23,7 @@ import (
 	"go.laravel.com/queue"
 	"go.laravel.com/routing"
 	"go.laravel.com/schedule"
+	"go.laravel.com/search"
 	"go.laravel.com/session"
 	"go.laravel.com/slack"
 	"go.laravel.com/web"
@@ -69,6 +70,7 @@ type Registrar struct {
 
 	listeners        []Listener
 	mailers          map[string]mail.Transport
+	searchEngines    map[string]search.Engine
 	jobs             []any
 	queueConnections map[string]queue.Connection
 
@@ -223,6 +225,26 @@ func (r *Registrar) Mailer(name string, transport mail.Transport) {
 			r.mailers = map[string]mail.Transport{}
 		}
 		r.mailers[name] = transport
+	}
+}
+
+// SearchEngine registers a named [search.Engine] that SEARCH_ENGINE can
+// select. An engine with the same name in [Options.SearchEngines] replaces
+// the package's engine. Passing an empty name, a nil engine, or a name
+// already taken by another package causes [New] to return an error.
+func (r *Registrar) SearchEngine(name string, engine search.Engine) {
+	switch {
+	case name == "":
+		r.problems = append(r.problems, errors.New("the search engine has no name: give it a name, such as algolia"))
+	case engine == nil:
+		r.problems = append(r.problems, fmt.Errorf("the search engine %s is nil: give it a search.Engine value", name))
+	case r.searchEngines[name] != nil:
+		r.problems = append(r.problems, fmt.Errorf("the search engine %s is already taken by another package", name))
+	default:
+		if r.searchEngines == nil {
+			r.searchEngines = map[string]search.Engine{}
+		}
+		r.searchEngines[name] = engine
 	}
 }
 

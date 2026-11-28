@@ -48,6 +48,8 @@ func (a *App) commands(program string) []Command {
 		&featurePurgeCommand{app: a},
 		&searchImportCommand{app: a},
 		&searchFlushCommand{app: a},
+		&searchIndexCommand{app: a},
+		&searchDeleteIndexCommand{app: a},
 	}, slices.Concat(a.queueCommands(), a.scheduleCommands(), workflowCommands(), a.ownCommands)...)
 
 	return all.commands

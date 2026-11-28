@@ -8,8 +8,9 @@ import (
 // Search holds the settings of model search, which package search reads.
 type Search struct {
 	// Engine names the engine that answers searches, read from
-	// SEARCH_ENGINE. The database engine, the default, searches each model's
-	// table directly.
+	// SEARCH_ENGINE: database, the default, which searches each model's
+	// table directly; meilisearch, typesense, or turbopuffer; discard, which
+	// keeps nothing; or an engine in laravel.Options.SearchEngines.
 	Engine string
 	// Prefix is prepended to every index name, read from SEARCH_PREFIX, so
 	// applications that share a search service don't share indexes.
@@ -23,6 +24,47 @@ type Search struct {
 	// MaxWait is the longest a queued sync of one row waits while writes to
 	// the row keep arriving. It defaults to 1 minute.
 	MaxWait time.Duration
+
+	// Meilisearch configures the meilisearch engine.
+	Meilisearch Meilisearch
+	// Typesense configures the typesense engine.
+	Typesense Typesense
+	// Turbopuffer configures the turbopuffer engine.
+	Turbopuffer Turbopuffer
+}
+
+// Meilisearch holds the settings of the meilisearch search engine.
+type Meilisearch struct {
+	// Host is the server's URL, read from MEILISEARCH_HOST. It defaults to
+	// http://localhost:7700.
+	Host string
+	// Key is the API key, read from MEILISEARCH_KEY. A server without a
+	// master key needs none.
+	Key string
+}
+
+// Typesense holds the settings of the typesense search engine.
+type Typesense struct {
+	// Host is the server's host name, read from TYPESENSE_HOST. It defaults
+	// to localhost.
+	Host string
+	// Port is the server's port, read from TYPESENSE_PORT. It defaults to
+	// 8108.
+	Port int
+	// Protocol is http or https, read from TYPESENSE_PROTOCOL. It defaults
+	// to http.
+	Protocol string
+	// APIKey is the API key, read from TYPESENSE_API_KEY.
+	APIKey string
+}
+
+// Turbopuffer holds the settings of the turbopuffer search engine.
+type Turbopuffer struct {
+	// APIKey is the API key, read from TURBOPUFFER_API_KEY.
+	APIKey string
+	// Region is the region of the key's organization, read from
+	// TURBOPUFFER_REGION. It defaults to gcp-us-central1.
+	Region string
 }
 
 func searchFromEnv(env *Env) Search {
@@ -32,5 +74,19 @@ func searchFromEnv(env *Env) Search {
 		Queue:       env.Bool("SEARCH_QUEUE", false),
 		DebounceFor: 5 * time.Second,
 		MaxWait:     time.Minute,
+		Meilisearch: Meilisearch{
+			Host: env.String("MEILISEARCH_HOST", "http://localhost:7700"),
+			Key:  env.String("MEILISEARCH_KEY", ""),
+		},
+		Typesense: Typesense{
+			Host:     env.String("TYPESENSE_HOST", "localhost"),
+			Port:     env.Int("TYPESENSE_PORT", 8108),
+			Protocol: env.String("TYPESENSE_PROTOCOL", "http"),
+			APIKey:   env.String("TYPESENSE_API_KEY", ""),
+		},
+		Turbopuffer: Turbopuffer{
+			APIKey: env.String("TURBOPUFFER_API_KEY", ""),
+			Region: env.String("TURBOPUFFER_REGION", "gcp-us-central1"),
+		},
 	}
 }

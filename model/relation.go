@@ -2,6 +2,7 @@ package model
 
 import (
 	"cmp"
+	"context"
 	"database/sql/driver"
 	"fmt"
 	"reflect"
@@ -490,6 +491,8 @@ type scopeBuilder interface {
 	// start makes the builder a query of q, and returns its model.
 	start(q *db.Query) reflect.Type
 	built() *db.Query
+	// rows returns the models whose column is one of keys, as a []T.
+	rows(ctx context.Context, column string, keys []any) (reflect.Value, error)
 }
 
 func (b *Builder[T]) start(q *db.Query) reflect.Type {
@@ -500,6 +503,12 @@ func (b *Builder[T]) start(q *db.Query) reflect.Type {
 
 func (b *Builder[T]) built() *db.Query {
 	return b.query
+}
+
+func (b *Builder[T]) rows(ctx context.Context, column string, keys []any) (reflect.Value, error) {
+	models, err := b.WhereIn(column, keys).Get(ctx)
+
+	return reflect.ValueOf(models), err
 }
 
 // applyScope returns q with the clauses of t's method called name, which

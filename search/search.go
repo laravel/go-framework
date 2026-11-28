@@ -32,21 +32,33 @@
 //     table, after SEARCH_PREFIX.
 //   - SearchIndexed(q *model.Builder[Post]) *model.Builder[Post] filters the
 //     rows the index holds, such as only published posts. Searches return only
-//     these rows.
+//     these rows, and syncs read rows through it, with its eager loads.
+//   - SearchDocument(ctx context.Context) (PostDocument, error) returns the
+//     document the index holds for the model, a struct whose search tags
+//     declare the index's fields in place of the model's, such as an author's
+//     name from a relationship.
 //   - SearchNeedsReindex(e model.Updated[Post]) bool reports whether an update
 //     changes what the index holds. Without it, an update syncs the model when
-//     it changes a tagged field, or always when the model has SearchIndexed.
+//     it changes a tagged field, or always when the model has SearchIndexed or
+//     SearchDocument.
 //
-// The database engine, the default, searches each model's table directly.
-// Other engines keep an index, which Laravel syncs after each model.Create,
-// model.Update, model.Save, and model.Delete commits, as [Sync] describes.
+// SEARCH_ENGINE selects the engine. The database engine, the default,
+// searches each model's table directly. The meilisearch, typesense, and
+// turbopuffer engines keep an index on their service, which Laravel syncs
+// after each model.Create, model.Update, model.Save, and model.Delete
+// commits, as [Sync] describes, and the discard engine keeps nothing. An
+// application registers other engines in laravel.Options.SearchEngines, each
+// an [Engine].
 package search
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -54,7 +66,6 @@ import (
 	"go.laravel.com/internal/fake"
 	"go.laravel.com/internal/hooks"
 	"go.laravel.com/internal/scope"
-	"go.laravel.com/internal/searchengine"
 	"go.laravel.com/model"
 )
 
@@ -86,9 +97,11 @@ type Config struct {
 	// Models lists a zero value of each searchable model type, such as
 	// models.Post{}.
 	Models []any
-	// Engine names the engine that answers searches. Only database, the
-	// default, ships with Laravel.
+	// Engine names the engine that answers searches: database, the default,
+	// or one of Engines.
 	Engine string
+	// Engines are the engines that Engine may name, by name.
+	Engines map[string]Engine
 	// Prefix is prepended to every index name.
 	Prefix string
 	// Queue syncs indexes with queued jobs instead of during the write.
@@ -105,18 +118,28 @@ type Searcher struct {
 	indexes []*index
 	byType  map[reflect.Type]*index
 	byModel map[string]*index
-	fake    fake.Slot[searchengine.Engine]
+	// configured is the engine SEARCH_ENGINE names, or nil for the
+	// database engine.
+	configured Engine
+	fake       fake.Slot[Engine]
 }
 
 // An index is a searchable model: its tags' declaration, and the optional
 // methods it defines.
 type index struct {
-	searchengine.Index
+	Index
+	// table is the model's table.
+	table string
 	// indexed adds the model's SearchIndexed clauses to a query of its
 	// rows, or is nil.
 	indexed func(q *db.Query) *db.Query
 	// needsReindex reports whether the model defines SearchNeedsReindex.
 	needsReindex bool
+	// doc is the type that the model's SearchDocument method returns, or
+	// nil when the model has none and documents hold its own fields.
+	doc reflect.Type
+	// columns holds the model's columns.
+	columns map[string]bool
 }
 
 // name is the model's name, such as models.Post, which sync jobs carry.
@@ -124,14 +147,23 @@ func (ix *index) name() string {
 	return ix.Model.String()
 }
 
+// tagged returns the struct whose search tags declare the index's fields:
+// the model's document struct, or the model.
+func (ix *index) tagged() reflect.Type {
+	return cmp.Or(ix.doc, ix.Model)
+}
+
 // New returns a [Searcher] for cfg's models. It returns an error naming each
 // model type that has no search tags, a tag it doesn't know, or an optional
-// method with the wrong signature.
+// method with the wrong signature, and when cfg.Engine names no engine.
 func New(cfg Config) (*Searcher, error) {
 	s := &Searcher{cfg: cfg, byType: map[reflect.Type]*index{}, byModel: map[string]*index{}}
 	var errs []error
-	if engine := cfg.Engine; engine != "" && engine != "database" {
-		errs = append(errs, fmt.Errorf("search: SEARCH_ENGINE is set to %q, which isn't a search engine: use database", engine))
+	if name := cfg.Engine; name != "" && name != "database" {
+		if s.configured = cfg.Engines[name]; s.configured == nil {
+			names := slices.Sorted(maps.Keys(cfg.Engines))
+			errs = append(errs, fmt.Errorf("search: SEARCH_ENGINE is set to %q, which isn't a search engine: use database, %s, or an engine in laravel.Options.SearchEngines", name, strings.Join(names, ", ")))
+		}
 	}
 	names := map[string]reflect.Type{}
 	for _, m := range cfg.Models {
@@ -167,13 +199,22 @@ func (s *Searcher) declare(m any) (*index, error) {
 	if named, ok := reflect.New(t).Interface().(interface{ SearchIndex() string }); ok {
 		name = named.SearchIndex()
 	}
-	declared, err := declare(t, name, s.cfg.Prefix)
+	ptr := reflect.PointerTo(t)
+	var doc reflect.Type
+	if method, ok := ptr.MethodByName("SearchDocument"); ok {
+		if doc = documentOf(method.Type); doc == nil {
+			return nil, fmt.Errorf("search: %s's SearchDocument has the wrong signature: it's func (%s) SearchDocument(ctx context.Context) (%[2]sDocument, error), returning a struct with search tags", t, t.Name())
+		}
+	}
+	declared, err := declare(t, doc, name, s.cfg.Prefix)
 	if err != nil {
 		return nil, err
 	}
 
-	ix := &index{Index: *declared}
-	ptr := reflect.PointerTo(t)
+	ix := &index{Index: *declared, table: tableOf(t), doc: doc, columns: map[string]bool{}}
+	for _, f := range db.Fields(t) {
+		ix.columns[f.Column] = true
+	}
 	if _, ok := ptr.MethodByName("SearchIndexed"); ok {
 		if ix.indexed, err = hooks.ModelScope(t, "SearchIndexed"); err != nil {
 			return nil, fmt.Errorf("search: %s's SearchIndexed has the wrong signature: it's func (%s) SearchIndexed(q *model.Builder[%[2]s]) *model.Builder[%[2]s]", t, t.Name())
@@ -187,6 +228,16 @@ func (s *Searcher) declare(m any) (*index, error) {
 	}
 
 	return ix, nil
+}
+
+// documentOf returns the struct type that the method type mt, with its
+// receiver, returns with an error when it takes a context.Context, or nil.
+func documentOf(mt reflect.Type) reflect.Type {
+	if mt.NumIn() != 2 || mt.In(1) != reflect.TypeFor[context.Context]() || mt.NumOut() != 2 || mt.Out(1) != reflect.TypeFor[error]() || mt.Out(0).Kind() != reflect.Struct {
+		return nil
+	}
+
+	return mt.Out(0)
 }
 
 // modelPackage is the path of package model, whose Created, Updated, and
@@ -217,19 +268,19 @@ func from(ctx context.Context, function string) *Searcher {
 }
 
 func init() {
-	searchengine.InstallFake = func(ctx context.Context, engine searchengine.Engine) bool {
-		return from(ctx, "searchtest.New").fake.Set(engine)
+	hooks.InstallSearchFake = func(ctx context.Context, engine any) bool {
+		return from(ctx, "searchtest.New").fake.Set(engine.(Engine))
 	}
 }
 
 // engine returns the engine that keeps the indexes, or nil for the database
 // engine, which searches each model's table and keeps no index.
-func (s *Searcher) engine() searchengine.Engine {
+func (s *Searcher) engine() Engine {
 	if f, ok := s.fake.Get(); ok {
 		return f
 	}
 
-	return nil
+	return s.configured
 }
 
 // index returns the index of the model type t.
@@ -267,8 +318,8 @@ func (s *Searcher) lookup(name string) (*index, error) {
 	return nil, fmt.Errorf("search: %s isn't a searchable model: the searchable models are %s", name, strings.Join(s.Models(), ", "))
 }
 
-// Result is what [Searcher.Import] or [Searcher.Flush] did to a model's
-// index.
+// Result is what [Searcher.Import], [Searcher.Flush], or
+// [Searcher.SyncIndexes] did to a model's index.
 type Result struct {
 	// Model is the model's name, such as models.Post.
 	Model string
@@ -330,6 +381,82 @@ func (s *Searcher) Flush(ctx context.Context, model string) (Result, error) {
 
 	return flushed, engine.Flush(ctx, &ix.Index)
 }
+
+// SyncIndexes creates the index of each searchable model when it's missing,
+// and updates the settings its tags derive, in the order
+// laravel.Options.Searchable lists the models. When models names any, such
+// as Post or models.Post, it syncs only their indexes. It does nothing on
+// the database engine, which keeps no index.
+func (s *Searcher) SyncIndexes(ctx context.Context, models ...string) ([]Result, error) {
+	indexes := s.indexes
+	if len(models) > 0 {
+		indexes = nil
+		for _, name := range models {
+			ix, err := s.lookup(name)
+			if err != nil {
+				return nil, err
+			}
+			indexes = append(indexes, ix)
+		}
+	}
+	engine := s.engine()
+	results := make([]Result, 0, len(indexes))
+	for _, ix := range indexes {
+		result := Result{Model: ix.name(), Index: ix.Name, Skipped: engine == nil}
+		if engine != nil {
+			if err := engine.SyncIndex(ctx, &ix.Index); err != nil {
+				return results, fmt.Errorf("search: index %s of %s: %w", ix.Name, ix.Model, err)
+			}
+		}
+		results = append(results, result)
+	}
+
+	return results, nil
+}
+
+// DeleteIndex deletes one index, and returns its name: the index of the
+// searchable model called name, such as Post or models.Post, or else the
+// index called name, such as posts, with SEARCH_PREFIX in front unless name
+// starts with it. It does nothing on the database engine, which keeps no
+// index, and reports that it skipped the index.
+func (s *Searcher) DeleteIndex(ctx context.Context, name string) (string, bool, error) {
+	if ix, err := s.lookup(name); err == nil {
+		name = ix.Name
+	} else if !strings.HasPrefix(name, s.cfg.Prefix) {
+		name = s.cfg.Prefix + name
+	}
+	engine := s.engine()
+	if engine == nil {
+		return name, true, nil
+	}
+
+	return name, false, engine.DeleteIndex(ctx, name)
+}
+
+// Discard is an [Engine] that keeps no documents and finds nothing, which
+// SEARCH_ENGINE=discard selects, such as for an environment that should
+// write to no search service.
+type Discard struct{}
+
+// Upsert discards documents.
+func (Discard) Upsert(context.Context, *Index, []Document) error { return nil }
+
+// Delete does nothing.
+func (Discard) Delete(context.Context, *Index, []any) error { return nil }
+
+// Search finds nothing.
+func (Discard) Search(context.Context, *Index, Request) (Hits, error) {
+	return Hits{Keys: []string{}, Raw: map[string]any{}}, nil
+}
+
+// Flush does nothing.
+func (Discard) Flush(context.Context, *Index) error { return nil }
+
+// SyncIndex does nothing.
+func (Discard) SyncIndex(context.Context, *Index) error { return nil }
+
+// DeleteIndex does nothing.
+func (Discard) DeleteIndex(context.Context, string) error { return nil }
 
 // mutedKey is the context key of [Muted].
 type mutedKey struct{}

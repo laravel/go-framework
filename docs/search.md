@@ -2,17 +2,22 @@
 
 - [Introduction](#introduction)
 - [Configuration](#configuration)
+    - [Search engines](#search-engines)
+    - [Creating the indexes](#creating-the-indexes)
 - [Making a model searchable](#making-a-model-searchable)
     - [Search tags](#search-tags)
     - [Naming the index](#naming-the-index)
+    - [Documents with other fields](#documents-with-other-fields)
 - [Searching](#searching)
     - [Filters and ordering](#filters-and-ordering)
     - [Loading relationships](#loading-relationships)
+    - [Engine parameters](#engine-parameters)
 - [Choosing what the index holds](#choosing-what-the-index-holds)
 - [Keeping the index in sync](#keeping-the-index-in-sync)
     - [Queued syncing](#queued-syncing)
     - [Writing without syncing](#writing-without-syncing)
     - [Importing and flushing](#importing-and-flushing)
+- [Custom engines](#custom-engines)
 - [Testing](#testing)
 
 <a name="introduction"></a>
@@ -26,12 +31,12 @@ For example, a blog might tag its posts' titles and bodies, then search them fro
 posts, err := search.Query[models.Post](r.Query("q")).WhereEq("published", true).Paginate(r, r.Page(15))
 ```
 
-Laravel searches with the `database` engine by default, which runs each search as a query on the model's own table, so search needs no other service. It matches text with `like` on every database, and uses the database's full-text index for long text on PostgreSQL, MySQL, and MariaDB.
+Laravel searches with the `database` engine by default, which runs each search as a query on the model's own table, so search needs no other service. It matches text with `like` on every database, and uses the database's full-text index for long text on PostgreSQL, MySQL, and MariaDB. When your application needs more, such as typo tolerance or faster searches over millions of rows, you may switch to Meilisearch, Typesense, or Turbopuffer by changing one environment variable, without changing your searches.
 
 <a name="configuration"></a>
 ## Configuration
 
-Search needs no configuration beyond listing each searchable model. List a zero value of each one in `Searchable` in `bootstrap/options.go`:
+Search needs no configuration beyond listing each searchable model. List a zero value of each one in `Searchable` in `bootstrap/app.go`:
 
 ```go
 Searchable: []any{models.Post{}},
@@ -48,6 +53,56 @@ SEARCH_QUEUE=false
 ```
 
 `SEARCH_PREFIX` goes in front of every index's name, so two applications that share a search service don't share indexes. `SEARCH_QUEUE` moves syncing onto your queue, as [queued syncing](#queued-syncing) describes.
+
+<a name="search-engines"></a>
+### Search engines
+
+The `database` engine is a good fit for most applications. Once your application needs a search service, set `SEARCH_ENGINE` to the service's engine, along with the service's variables. Each engine keeps its own index of your models, which Laravel keeps in sync as your application writes them.
+
+To search with [Meilisearch](https://www.meilisearch.com), set its host and API key. A local server without a master key needs no key:
+
+```ini
+SEARCH_ENGINE=meilisearch
+MEILISEARCH_HOST=http://127.0.0.1:7700
+MEILISEARCH_KEY=masterKey
+```
+
+To search with [Typesense](https://typesense.org), set the server's host, port, protocol, and API key:
+
+```ini
+SEARCH_ENGINE=typesense
+TYPESENSE_HOST=127.0.0.1
+TYPESENSE_PORT=8108
+TYPESENSE_PROTOCOL=http
+TYPESENSE_API_KEY=xyz
+```
+
+To search with [Turbopuffer](https://turbopuffer.com), set your API key and your organization's region, which defaults to `gcp-us-central1`:
+
+```ini
+SEARCH_ENGINE=turbopuffer
+TURBOPUFFER_API_KEY=tpuf_your_key
+TURBOPUFFER_REGION=gcp-us-central1
+```
+
+The `discard` engine keeps nothing and finds nothing, for an environment that shouldn't write to your search service, such as a staging server that shares production's data.
+
+Each engine reads its settings from your models' [search tags](#search-tags), so switching engines needs no other change. A few searches depend on what an engine can do:
+
+- Turbopuffer ranks a search by its terms or by one field, never both, and every search has terms, so a search with `OrderBy` returns an error on Turbopuffer. Let relevance rank the matches there, or search with Meilisearch or Typesense when the order matters.
+- Typesense keeps each model's key as the document's ID, as text. A search may compare the key with `WhereEq`, `WhereNe`, `WhereIn`, and `WhereNotIn` there, but can't sort by it or compare it with `WhereLt` and the other ranges.
+- Without `Limit`, `Get` returns the first 1,000 matches on an engine that keeps an index. The database engine returns every match.
+
+<a name="creating-the-indexes"></a>
+### Creating the indexes
+
+Meilisearch, Typesense, and Turbopuffer each need settings for your index, such as which fields a search may filter by. Laravel derives them from your search tags. Run `search:index` after you deploy, and whenever you change a model's search tags. It creates each index that's missing and updates its settings, and it changes nothing when they're up to date, so you may run it on every deploy:
+
+```shell
+laravel search:index
+```
+
+To sync only some models' indexes, pass their names, as in `laravel search:index Post`. Typesense and Turbopuffer also create a missing index on the first write, so an application works before anyone runs the command. Meilisearch creates one too, but rejects filters and sorts until `search:index` sets them.
 
 <a name="making-a-model-searchable"></a>
 ## Making a model searchable
@@ -100,6 +155,31 @@ func (Post) SearchIndex() string {
 }
 ```
 
+<a name="documents-with-other-fields"></a>
+### Documents with other fields
+
+Sometimes the index needs a value that isn't one of the model's columns, such as the name of a post's author, so readers can find Taylor's posts by typing "taylor". Define a `SearchDocument` method that returns a document struct, and put the search tags on the struct's fields instead of the model's. Each of the struct's fields is named in the index as a model's column would be, so `Author` is `author`:
+
+```go
+// models/post.go
+type PostDocument struct {
+	Title  string `search:"text,weight=3"`
+	Body   string `search:"fulltext"`
+	Author string `search:"text,filter"`
+}
+
+func (p Post) SearchDocument(ctx context.Context) (PostDocument, error) {
+	return PostDocument{Title: p.Title, Body: p.Body, Author: p.User.Name}, nil
+}
+
+func (Post) SearchIndexed(q *model.Builder[Post]) *model.Builder[Post] {
+	return q.With("user")
+}
+```
+
+Laravel reads the rows it syncs through [`SearchIndexed`](#choosing-what-the-index-holds), so its `With` loads each post's user before `SearchDocument` reads it. When `search:import` sends 500 posts at a time, `With` loads their users in one query. A search filters by a document's field under its name, as in `WhereEq("author", "Taylor")`.
+
+The database engine searches the model's table, so it matches only the document's text fields that are also the model's columns, such as `title` and `body`. A filter or an order on another field, such as `author`, returns an error on the database engine that names the field.
 <a name="searching"></a>
 ## Searching
 
@@ -189,6 +269,23 @@ A search returns ordinary models, so you may eager-load their [relationships](mo
 posts, err := search.Query[models.Post](terms).With("user").Paginate(r, r.Page(15))
 ```
 
+<a name="engine-parameters"></a>
+### Engine parameters
+
+Each search service has features Laravel doesn't wrap, such as Meilisearch's facets, which count the matches for each value of a field. Pass the service's own parameters with `Options`, which merges them into the request the search sends, and read the service's whole answer with `Raw`. In this example, a handler counts the matching posts by author:
+
+```go
+results, err := search.Query[models.Post](r.Query("q")).
+	Options(map[string]any{"facets": []string{"user_id"}}).
+	Raw(r)
+if err != nil {
+	return web.Fail(err)
+}
+
+return web.JSON(results["facetDistribution"])
+```
+
+`Raw` returns the service's JSON answer as a `map[string]any`. A parameter you pass with `Options` replaces Laravel's parameter of the same name, such as Meilisearch's `hitsPerPage`. The database engine ignores `Options`, and on it `Raw` returns an error, because the database engine runs each search as a query of your table.
 <a name="choosing-what-the-index-holds"></a>
 ## Choosing what the index holds
 
@@ -270,12 +367,44 @@ laravel search:import Post
 laravel search:import Post --fresh
 ```
 
-To remove every document from a model's index, run `search:flush`:
+To remove every document from a model's index, run `search:flush`. On Typesense and Turbopuffer, it deletes the model's collection or namespace, which the next write creates again:
 
 ```shell
 laravel search:flush Post
 ```
 
+To delete an index with its documents and settings, such as after you rename one with `SearchIndex`, run `search:delete-index` with the model's name or the index's name. `SEARCH_PREFIX` goes in front of an index's name, unless the name already starts with it:
+
+```shell
+laravel search:delete-index Post
+laravel search:delete-index old_posts
+```
+
+Each command touches only the one index it's given, so it never changes another application's indexes on a shared service.
+
+<a name="custom-engines"></a>
+## Custom engines
+
+To search with a service Laravel doesn't ship an engine for, such as Algolia, implement `search.Engine`. An engine stores documents and answers searches with keys. Laravel turns each search into a `search.Request`, and loads the models of the keys the engine returns, so an engine never sees a model or a query:
+
+```go
+type Engine interface {
+	Upsert(ctx context.Context, index *search.Index, documents []search.Document) error
+	Delete(ctx context.Context, index *search.Index, keys []any) error
+	Search(ctx context.Context, index *search.Index, request search.Request) (search.Hits, error)
+	Flush(ctx context.Context, index *search.Index) error
+	SyncIndex(ctx context.Context, index *search.Index) error
+	DeleteIndex(ctx context.Context, name string) error
+}
+```
+
+The `search.Index` describes the model's tagged fields, so an engine can derive its settings from them, as Laravel's engines do. Register the engine by name in `SearchEngines` in `bootstrap/app.go`, and select it with `SEARCH_ENGINE=algolia`:
+
+```go
+SearchEngines: map[string]search.Engine{"algolia": algolia.New()},
+```
+
+A package registers an engine with `r.SearchEngine("algolia", algolia.New())` in its `Register` function instead. An engine in `SearchEngines` replaces a package's engine of the same name.
 <a name="testing"></a>
 ## Testing
 

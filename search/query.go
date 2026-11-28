@@ -2,15 +2,16 @@ package search
 
 import (
 	"context"
+	"encoding"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 
 	"go.laravel.com/db"
-	"go.laravel.com/internal/searchengine"
 	"go.laravel.com/model"
 	"go.laravel.com/pagination"
 )
@@ -27,10 +28,11 @@ import (
 // that tie on every order are sorted by key, newest first.
 type Builder[T any] struct {
 	terms   string
-	filters []searchengine.Filter
-	orders  []searchengine.Order
+	filters []Filter
+	orders  []Order
 	limit   int
 	with    []string
+	options map[string]any
 }
 
 // Query starts a search of T's models for terms, which [Builder.Get],
@@ -46,56 +48,56 @@ func Query[T any](terms string) *Builder[T] {
 	return &Builder[T]{terms: terms}
 }
 
-func (b *Builder[T]) where(column string, op searchengine.Op, value any) *Builder[T] {
+func (b *Builder[T]) where(column string, op Op, value any) *Builder[T] {
 	c := *b
-	c.filters = append(slices.Clip(b.filters), searchengine.Filter{Column: column, Op: op, Value: value})
+	c.filters = append(slices.Clip(b.filters), Filter{Column: column, Op: op, Value: value})
 
 	return &c
 }
 
 // WhereEq keeps the models whose column equals value.
 func (b *Builder[T]) WhereEq(column string, value any) *Builder[T] {
-	return b.where(column, searchengine.Eq, value)
+	return b.where(column, Eq, value)
 }
 
 // WhereNe keeps the models whose column doesn't equal value.
 func (b *Builder[T]) WhereNe(column string, value any) *Builder[T] {
-	return b.where(column, searchengine.Ne, value)
+	return b.where(column, Ne, value)
 }
 
 // WhereLt keeps the models whose column is less than value.
 func (b *Builder[T]) WhereLt(column string, value any) *Builder[T] {
-	return b.where(column, searchengine.Lt, value)
+	return b.where(column, Lt, value)
 }
 
 // WhereLe keeps the models whose column is at most value.
 func (b *Builder[T]) WhereLe(column string, value any) *Builder[T] {
-	return b.where(column, searchengine.Le, value)
+	return b.where(column, Le, value)
 }
 
 // WhereGt keeps the models whose column is greater than value.
 func (b *Builder[T]) WhereGt(column string, value any) *Builder[T] {
-	return b.where(column, searchengine.Gt, value)
+	return b.where(column, Gt, value)
 }
 
 // WhereGe keeps the models whose column is at least value.
 func (b *Builder[T]) WhereGe(column string, value any) *Builder[T] {
-	return b.where(column, searchengine.Ge, value)
+	return b.where(column, Ge, value)
 }
 
 // WhereIn keeps the models whose column equals one of values, a slice.
 func (b *Builder[T]) WhereIn(column string, values any) *Builder[T] {
-	return b.where(column, searchengine.In, values)
+	return b.where(column, In, values)
 }
 
 // WhereNotIn keeps the models whose column equals none of values, a slice.
 func (b *Builder[T]) WhereNotIn(column string, values any) *Builder[T] {
-	return b.where(column, searchengine.NotIn, values)
+	return b.where(column, NotIn, values)
 }
 
 func (b *Builder[T]) order(column string, desc bool) *Builder[T] {
 	c := *b
-	c.orders = append(slices.Clip(b.orders), searchengine.Order{Column: column, Desc: desc})
+	c.orders = append(slices.Clip(b.orders), Order{Column: column, Desc: desc})
 
 	return &c
 }
@@ -139,9 +141,27 @@ func (b *Builder[T]) With(relations ...string) *Builder[T] {
 	return &c
 }
 
+// Options merges parameters of the engine's own into the request the search
+// sends it, such as Meilisearch's facets, and returns a new Builder. They
+// replace Laravel's parameters of the same name. The database engine ignores
+// them:
+//
+//	results, err := search.Query[models.Post](q).Options(map[string]any{"facets": []string{"user_id"}}).Raw(r)
+func (b *Builder[T]) Options(options map[string]any) *Builder[T] {
+	c := *b
+	c.options = maps.Clone(b.options)
+	if c.options == nil {
+		c.options = map[string]any{}
+	}
+	maps.Copy(c.options, options)
+
+	return &c
+}
+
 // Get runs the search and returns the matching models, best match first, or
 // in the order of [Builder.OrderBy]. When nothing matches, it returns an
-// empty non-nil slice.
+// empty non-nil slice. Without [Builder.Limit], the database engine returns
+// every match, and an engine that keeps an index returns the first 1,000.
 func (b *Builder[T]) Get(ctx context.Context) ([]T, error) {
 	s, ix, err := b.prepare(ctx)
 	if err != nil {
@@ -150,9 +170,25 @@ func (b *Builder[T]) Get(ctx context.Context) ([]T, error) {
 	if s.engine() == nil {
 		return b.database(ctx, ix).When(b.limit > 0, limited[T](b.limit)).Get(ctx)
 	}
-	models, _, err := b.hits(ctx, s, ix, 0, b.limit)
+	models, _, err := b.hits(ctx, s, ix, b.request(0, b.limit, false))
 
 	return models, err
+}
+
+// Raw runs the search and returns the engine's response, decoded from JSON,
+// such as the facets Meilisearch counts with Options. The database engine
+// has no response of its own, so on it Raw returns an error.
+func (b *Builder[T]) Raw(ctx context.Context) (map[string]any, error) {
+	s, ix, err := b.prepare(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if s.engine() == nil {
+		return nil, fmt.Errorf("search: the `database` engine runs `search.Query[%s]` as a query of the model's table, so it has no raw response; use Get, or set SEARCH_ENGINE to an engine that keeps an index", ix.Model)
+	}
+	hits, err := s.engine().Search(ctx, &ix.Index, b.request(0, b.limit, false))
+
+	return hits.Raw, err
 }
 
 // First runs the search and returns the best match. When nothing matches,
@@ -178,11 +214,14 @@ func (b *Builder[T]) Keys(ctx context.Context) ([]any, error) {
 		return nil, err
 	}
 	if s.engine() != nil {
-		hits, err := s.engine().Search(ctx, &ix.Index, b.search(0, b.limit))
-		return hits.Keys, err
+		hits, err := s.engine().Search(ctx, &ix.Index, b.request(0, b.limit, false))
+		if err != nil {
+			return nil, err
+		}
+		return ix.parseKeys(hits.Keys)
 	}
 
-	keys := reflect.New(reflect.SliceOf(ix.Key.Type))
+	keys := reflect.New(reflect.SliceOf(ix.Key.goType))
 	if err := b.database(ctx, ix).When(b.limit > 0, limited[T](b.limit)).Select(ix.Key.Column).GetInto(ctx, keys.Interface()); err != nil {
 		return nil, err
 	}
@@ -211,7 +250,7 @@ func (b *Builder[T]) Paginate(ctx context.Context, page pagination.Page) (*pagin
 		}
 		return paginator.WithQueryString(), nil
 	}
-	models, total, err := b.hits(ctx, s, ix, page.Offset(), max(page.Size, 1))
+	models, total, err := b.hits(ctx, s, ix, b.request(page.Offset(), max(page.Size, 1), true))
 	if err != nil {
 		return nil, err
 	}
@@ -234,7 +273,7 @@ func (b *Builder[T]) SimplePaginate(ctx context.Context, page pagination.Page) (
 		}
 		return paginator.WithQueryString(), nil
 	}
-	models, _, err := b.hits(ctx, s, ix, page.Offset(), max(page.Size, 1)+1)
+	models, _, err := b.hits(ctx, s, ix, b.request(page.Offset(), max(page.Size, 1)+1, false))
 	if err != nil {
 		return nil, err
 	}
@@ -256,16 +295,39 @@ func (b *Builder[T]) prepare(ctx context.Context) (*Searcher, *index, error) {
 
 	var errs []error
 	for _, f := range b.filters {
-		errs = append(errs, ix.check(f.Column, "filter", func(f searchengine.Field) bool { return f.Filter }))
-		if (f.Op == searchengine.In || f.Op == searchengine.NotIn) && !isList(f.Value) {
+		errs = append(errs, ix.check(f.Column, "filter", func(f Field) bool { return f.Filter }))
+		if (f.Op == In || f.Op == NotIn) && !isList(f.Value) {
 			errs = append(errs, fmt.Errorf("search: WhereIn and WhereNotIn take a slice of values for %s, but got a %T", f.Column, f.Value))
 		}
 	}
 	for _, o := range b.orders {
-		errs = append(errs, ix.check(o.Column, "sort", func(f searchengine.Field) bool { return f.Sort }))
+		errs = append(errs, ix.check(o.Column, "sort", func(f Field) bool { return f.Sort }))
+	}
+	if s.engine() == nil && ix.doc != nil {
+		for _, f := range b.filters {
+			errs = append(errs, ix.checkColumn(f.Column))
+		}
+		for _, o := range b.orders {
+			errs = append(errs, ix.checkColumn(o.Column))
+		}
+		if !slices.ContainsFunc(ix.Text(), func(f Field) bool { return ix.columns[f.Column] }) {
+			errs = append(errs, fmt.Errorf("search: the `database` engine searches `%s`'s table, which has none of the text fields of `%s`; tag a field that's also a column of `%[1]s`, or set SEARCH_ENGINE to an engine that keeps an index", ix.Model, ix.doc))
+		}
 	}
 
 	return s, ix, errors.Join(errs...)
+}
+
+// checkColumn returns an error unless the database engine can filter or sort
+// by column, which a document struct's field names: unless the model has
+// the column.
+func (ix *index) checkColumn(column string) error {
+	if ix.columns[column] {
+		return nil
+	}
+	sf, _ := ix.structField(column)
+
+	return fmt.Errorf("search: the `database` engine searches `%s`'s table, which has no column `%s` for `%s`'s `%s` field; filter and sort by fields that are columns of `%[1]s`, or set SEARCH_ENGINE to an engine that keeps an index", ix.Model, column, ix.doc, sf.Name)
 }
 
 // limited returns a function that limits a model query to n models.
@@ -280,7 +342,7 @@ func isList(v any) bool {
 
 // check returns an error unless a search may filter or sort on column, as
 // option, the tag option that allows it, names the use, and has reports.
-func (ix *index) check(column, option string, has func(searchengine.Field) bool) error {
+func (ix *index) check(column, option string, has func(Field) bool) error {
 	if column == ix.Key.Column {
 		return nil
 	}
@@ -289,17 +351,18 @@ func (ix *index) check(column, option string, has func(searchengine.Field) bool)
 		return nil
 	}
 	if sf, ok := ix.structField(column); ok {
-		return fmt.Errorf("search: a search of `%s` can't %s on `%s`, which isn't tagged `search:%q`; add `%[2]s` to the search tag of `%[1]s`'s `%[5]s` field", ix.Model, option, column, option, sf.Name)
+		return fmt.Errorf("search: a search of `%s` can't %s on `%s`, which isn't tagged `search:%q`; add `%[2]s` to the search tag of `%[6]s`'s `%[5]s` field", ix.Model, option, column, option, sf.Name, ix.tagged())
 	}
 
-	return fmt.Errorf("search: `%s` has no column `%s`", ix.Model, column)
+	return fmt.Errorf("search: `%s` has no column `%s`", ix.tagged(), column)
 }
 
-// structField returns the struct field of the model's column.
+// structField returns the field of column in the struct whose tags declare
+// the index: the model, or its document struct.
 func (ix *index) structField(column string) (reflect.StructField, bool) {
-	for _, f := range db.Fields(ix.Model) {
+	for _, f := range db.Fields(ix.tagged()) {
 		if f.Column == column {
-			return ix.Model.FieldByIndex(f.Index), true
+			return ix.tagged().FieldByIndex(f.Index), true
 		}
 	}
 
@@ -324,9 +387,9 @@ func (b *Builder[T]) database(ctx context.Context, ix *index) *model.Builder[T] 
 
 	for _, f := range b.filters {
 		switch f.Op {
-		case searchengine.In:
+		case In:
 			q = q.WhereIn(f.Column, f.Value)
-		case searchengine.NotIn:
+		case NotIn:
 			q = q.WhereNotIn(f.Column, f.Value)
 		default:
 			q = q.Where(f.Column, [...]string{"=", "!=", "<", "<=", ">", ">="}[f.Op], f.Value)
@@ -359,17 +422,17 @@ func matching[T any](q *model.Builder[T], ix *index, terms string, dialect db.Di
 	var fullText []string
 	for _, f := range ix.Fields {
 		switch {
-		case f.Match == searchengine.NoMatch:
-		case f.Column == ix.Key.Column && isInteger(ix.Key.Type):
+		case f.Match == NoMatch, !ix.columns[f.Column]:
+		case f.Column == ix.Key.Column && isInteger(ix.Key.goType):
 			if key, err := strconv.ParseInt(terms, 10, 64); err == nil {
 				q = q.OrWhere(f.Column, "=", key)
 			}
-		case f.Match == searchengine.FullText && dialect != db.SQLite:
+		case f.Match == FullText && dialect != db.SQLite:
 			fullText = append(fullText, f.Column)
-		case f.Match == searchengine.Prefix:
-			q = q.OrWhereRaw(like(dialect, ix.Table+"."+f.Column), escaped+"%", likeEscape)
+		case f.Match == Prefix:
+			q = q.OrWhereRaw(like(dialect, ix.table+"."+f.Column), escaped+"%", likeEscape)
 		default:
-			q = q.OrWhereRaw(like(dialect, ix.Table+"."+f.Column), "%"+escaped+"%", likeEscape)
+			q = q.OrWhereRaw(like(dialect, ix.table+"."+f.Column), "%"+escaped+"%", likeEscape)
 		}
 	}
 	if len(fullText) > 0 {
@@ -416,7 +479,7 @@ func isInteger(t reflect.Type) bool {
 func (ix *index) fullText() []string {
 	var columns []string
 	for _, f := range ix.Fields {
-		if f.Match == searchengine.FullText {
+		if f.Match == FullText && ix.columns[f.Column] {
 			columns = append(columns, f.Column)
 		}
 	}
@@ -424,18 +487,41 @@ func (ix *index) fullText() []string {
 	return columns
 }
 
-// search returns what the search asks an engine.
-func (b *Builder[T]) search(offset, limit int) searchengine.Search {
-	return searchengine.Search{Terms: b.terms, Filters: b.filters, Orders: b.orders, Offset: offset, Limit: limit}
+// maxHits is how many matches Get and Keys return without a limit, on an
+// engine that keeps an index.
+const maxHits = 1000
+
+// request returns what the search asks an engine for the matches from
+// offset, at most limit of them, or maxHits without a limit. count asks for
+// the number that match in all.
+func (b *Builder[T]) request(offset, limit int, count bool) Request {
+	if limit <= 0 {
+		limit = maxHits
+	}
+	filters := make([]Filter, len(b.filters))
+	for i, f := range b.filters {
+		f.Value = value(f.Value)
+		if f.Op == In || f.Op == NotIn {
+			f.Value = values(b.filters[i].Value)
+		}
+		filters[i] = f
+	}
+
+	return Request{Terms: b.terms, Filters: filters, Orders: b.orders, Offset: offset, Limit: limit, Count: count, Options: b.options}
 }
 
 // hits asks the engine for the keys that match, and loads their models in
-// the engine's order through SearchIndexed. It leaves out keys whose rows
-// are gone, which an index that's behind the database still holds.
-func (b *Builder[T]) hits(ctx context.Context, s *Searcher, ix *index, offset, limit int) ([]T, int, error) {
-	hits, err := s.engine().Search(ctx, &ix.Index, b.search(offset, limit))
+// the engine's order through SearchIndexed and With. It leaves out keys
+// whose rows are gone, which an index that's behind the database still
+// holds.
+func (b *Builder[T]) hits(ctx context.Context, s *Searcher, ix *index, request Request) ([]T, int, error) {
+	hits, err := s.engine().Search(ctx, &ix.Index, request)
 	if err != nil || len(hits.Keys) == 0 {
 		return []T{}, hits.Total, err
+	}
+	keys, err := ix.parseKeys(hits.Keys)
+	if err != nil {
+		return []T{}, 0, err
 	}
 
 	q := model.Query[T]()
@@ -444,20 +530,57 @@ func (b *Builder[T]) hits(ctx context.Context, s *Searcher, ix *index, offset, l
 	}); ok {
 		q = q.Scope(indexed.SearchIndexed)
 	}
-	found, err := q.WhereIn(ix.Key.Column, hits.Keys).With(b.with...).Get(ctx)
+	found, err := q.WhereIn(ix.keyColumn(), keys).With(b.with...).Get(ctx)
 	if err != nil {
 		return []T{}, 0, err
 	}
 	byKey := make(map[string]T, len(found))
 	for _, m := range found {
-		byKey[keyString(reflect.ValueOf(m).FieldByIndex(ix.Key.Index).Interface())] = m
+		byKey[keyString(reflect.ValueOf(m).FieldByIndex(ix.Key.path).Interface())] = m
 	}
-	models := make([]T, 0, len(hits.Keys))
+	models := make([]T, 0, len(keys))
 	for _, key := range hits.Keys {
-		if m, ok := byKey[keyString(key)]; ok {
+		if m, ok := byKey[key]; ok {
 			models = append(models, m)
 		}
 	}
 
 	return models, hits.Total, nil
+}
+
+// parseKeys returns the keys an engine found, which it returns as text, as
+// the model's key type holds them.
+func (ix *index) parseKeys(texts []string) ([]any, error) {
+	keys := make([]any, len(texts))
+	for i, text := range texts {
+		key := reflect.New(ix.Key.goType)
+		var err error
+		switch k := key.Interface().(type) {
+		case encoding.TextUnmarshaler:
+			err = k.UnmarshalText([]byte(text))
+		default:
+			switch key.Elem().Kind() {
+			case reflect.String:
+				key.Elem().SetString(text)
+			case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+				var n int64
+				if n, err = strconv.ParseInt(text, 10, 64); err == nil {
+					key.Elem().SetInt(n)
+				}
+			case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+				var n uint64
+				if n, err = strconv.ParseUint(text, 10, 64); err == nil {
+					key.Elem().SetUint(n)
+				}
+			default:
+				err = fmt.Errorf("it's a %s", ix.Key.goType)
+			}
+		}
+		if err != nil {
+			return nil, fmt.Errorf("search: the engine found the key %q in index %s, which isn't a key of %s: %w", text, ix.Name, ix.Model, err)
+		}
+		keys[i] = key.Elem().Interface()
+	}
+
+	return keys, nil
 }

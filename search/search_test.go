@@ -39,7 +39,7 @@ type post struct {
 	ID        int64     `json:"id" search:"text"`
 	UserID    int64     `json:"user_id" search:"filter"`
 	Title     string    `json:"title" search:"text,weight=3"`
-	Slug      string    `json:"slug" search:"prefix"`
+	Slug      string    `json:"slug" search:"prefix,filter"`
 	Body      string    `json:"body" search:"fulltext"`
 	Published bool      `json:"published" search:"filter"`
 	Views     int64     `json:"views"`
@@ -666,7 +666,7 @@ func TestImportAndFlushCommands(t *testing.T) {
 		client := newClient(t, cfg)
 
 		client.Command("search:import post").AssertSuccessful().AssertErrorOutputContains("The `database` engine searches `search_test.post`'s table, so there's nothing to import.")
-		client.Command("search:flush post").AssertSuccessful().AssertErrorOutputContains("The `database` engine searches `search_test.post`'s table, so there's nothing to flush.")
+		client.Command("search:flush post").AssertSuccessful().AssertErrorOutputContains("The `database` engine searches `search_test.post`'s table, so there's no index to flush.")
 		client.Command("search:import Comment").AssertFailed().AssertErrorOutputContains("search: Comment isn't a searchable model: the searchable models are search_test.post, search_test.published, search_test.counted")
 
 		index := searchtest.New(client)
