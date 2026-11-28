@@ -442,15 +442,17 @@ func TestTurbopufferRanksByBM25AndCountsTheMatches(t *testing.T) {
 	}
 	queries := sent(http, "POST /v2/namespaces/searchtest_posts/query")
 	filters := `["And",[["published","Eq",true],["id","In",[2,3,99]]]]`
-	assertJSON(t, "the query", queries[0].Body, `{"rank_by":["Sum",[["Product",3,["title","BM25","carbonara"]],["slug","BM25","carbonara"],["body","BM25","carbonara"]]],"filters":`+filters+`,"limit":2}`)
-	assertJSON(t, "the count", queries[1].Body, `{"aggregate_by":{"count":["Count"]},"filters":["And",[`+filters+`,["Or",[["title","ContainsAnyToken","carbonara"],["slug","ContainsAnyToken","carbonara"],["body","ContainsAnyToken","carbonara"]]]]]}`)
+	assertJSON(t, "the query", queries[0].Body, `{"rank_by":["Sum",[["Product",3,["Sum",[["title","BM25","carbonara"],["title","BM25","carbonara",{"last_as_prefix":true}]]]],["Sum",[["slug","BM25","carbonara"],["slug","BM25","carbonara",{"last_as_prefix":true}]]],["Sum",[["body","BM25","carbonara"],["body","BM25","carbonara",{"last_as_prefix":true}]]]]],"filters":`+filters+`,"limit":2}`)
+	assertJSON(t, "the count", queries[1].Body, `{"aggregate_by":{"count":["Count"]},"filters":["And",[`+filters+`,["Or",[["title","ContainsAnyToken","carbonara",{"last_as_prefix":true}],["slug","ContainsAnyToken","carbonara",{"last_as_prefix":true}],["body","ContainsAnyToken","carbonara",{"last_as_prefix":true}]]]]]}`)
 
-	second, err := search.Query[post]("carbonara").Get(ctx)
+	// Only the last word matches as the start of a longer word, so a
+	// whole word keeps its BM25 score...
+	second, err := search.Query[post]("weeknight  carb").Get(ctx)
 	if got := searchedTitles(t, second, err); !slices.Equal(got, []string{"Weeknight dinners", "Carbonara at home"}) {
 		t.Errorf("found %q", got)
 	}
 	queries = sent(http, "POST /v2/namespaces/searchtest_posts/query")
-	assertJSON(t, "the query without a limit", queries[len(queries)-1].Body, `{"rank_by":["Sum",[["Product",3,["title","BM25","carbonara"]],["slug","BM25","carbonara"],["body","BM25","carbonara"]]],"limit":1000}`)
+	assertJSON(t, "the query without a limit", queries[len(queries)-1].Body, `{"rank_by":["Sum",[["Product",3,["Sum",[["title","BM25","weeknight  carb"],["title","BM25","carb",{"last_as_prefix":true}]]]],["Sum",[["slug","BM25","weeknight  carb"],["slug","BM25","carb",{"last_as_prefix":true}]]],["Sum",[["body","BM25","weeknight  carb"],["body","BM25","carb",{"last_as_prefix":true}]]]]],"limit":1000}`)
 
 	if _, err := search.Query[post]("carbonara").OrderByDesc("created_at").Get(ctx); err == nil || err.Error() != "search: Turbopuffer can't order a search of namespace searchtest_posts by `created_at`; every search has terms, and Turbopuffer ranks a query by its text or by one attribute, not both, so remove OrderBy, or use another engine" {
 		t.Errorf("the ordered search returned %v", err)
@@ -1081,7 +1083,7 @@ func TestTurbopufferSearchesByMeaningAndFusesRanks(t *testing.T) {
 	assertJSON(t, "the semantic search", queries[0].Body, `{"rank_by":["embedding","ANN",[1,0,0,1]],"limit":1000}`)
 	assertJSON(t, "the paged semantic search", queries[1].Body, `{"rank_by":["embedding","ANN",[1,0,0,1]],"limit":1000}`)
 	filter := `["category","Eq","dessert"]`
-	text := `{"rank_by":["Sum",[["title","BM25","pasta"],["body","BM25","pasta"]]],"filters":` + filter + `,"limit":1000}`
+	text := `{"rank_by":["Sum",[["Sum",[["title","BM25","pasta"],["title","BM25","pasta",{"last_as_prefix":true}]]],["Sum",[["body","BM25","pasta"],["body","BM25","pasta",{"last_as_prefix":true}]]]]],"filters":` + filter + `,"limit":1000}`
 	assertJSON(t, "the hybrid search", queries[2].Body, `{"queries":[`+text+`,{"rank_by":["embedding","ANN",[1,0,0,1]],"filters":`+filter+`,"limit":1000}]}`)
 
 	// The posts have no embedding field, so Turbopuffer embeds their text

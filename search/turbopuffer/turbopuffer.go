@@ -10,7 +10,8 @@
 //
 // The engine sends each namespace's schema with every write: full-text
 // search for each text field, which searches rank by BM25 with the fields'
-// weights. The first write creates a missing namespace. Turbopuffer ranks a
+// weights. A search matches its last word as the start of a longer word, as
+// a reader types, and matches the other words whole, without typos. The first write creates a missing namespace. Turbopuffer ranks a
 // query by its text or by one attribute, not both, and every search has
 // text, so a search with an order fails on it.
 //
@@ -61,6 +62,10 @@ const maxWindow = 10000
 // neighbors is how many matches each query of a semantic or hybrid search
 // reads, and so how many matches such a search has at most.
 const neighbors = 1000
+
+// prefix is the option of a BM25 ranking or a token filter that matches its
+// last word as the start of a longer word.
+var prefix = map[string]any{"last_as_prefix": true}
 
 // nativeInput is the attribute that holds the text Turbopuffer embeds with
 // TURBOPUFFER_EMBEDDING_MODEL.
@@ -257,10 +262,11 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 	}
 
 	// The count keeps the documents a BM25 query ranks above zero: those
-	// with any of the terms' tokens in a text field...
+	// with any of the terms' tokens in a text field, or a word that starts
+	// with the last...
 	var tokens []any
 	for _, f := range queried(index) {
-		tokens = append(tokens, []any{f.Column, "ContainsAnyToken", request.Terms})
+		tokens = append(tokens, []any{f.Column, "ContainsAnyToken", request.Terms, prefix})
 	}
 	matching := []any{"Or", tokens}
 	if len(tokens) == 1 {
@@ -381,11 +387,17 @@ func (e *Engine) semantic(ctx context.Context, index *search.Index, request sear
 }
 
 // rankBy returns the BM25 ranking of the terms in the text fields, each
-// weighted by its weight.
+// weighted by its weight. Each field adds the BM25 score of the terms and a
+// score of 1 when it holds a word that starts with the terms' last word, so
+// a reader typing "carb" finds carbonara. Turbopuffer scores a prefix match
+// 1, which would replace a whole last word's BM25 score, so the prefix is
+// only the last word, ranked beside the terms.
 func rankBy(index *search.Index, terms string) any {
+	words := strings.Fields(terms)
+	last := words[len(words)-1]
 	var ranks []any
 	for _, f := range queried(index) {
-		rank := []any{f.Column, "BM25", terms}
+		rank := []any{"Sum", []any{[]any{f.Column, "BM25", terms}, []any{f.Column, "BM25", last, prefix}}}
 		if f.Weight != 1 {
 			rank = []any{"Product", f.Weight, rank}
 		}
