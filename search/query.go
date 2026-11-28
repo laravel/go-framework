@@ -238,8 +238,10 @@ func (b *Builder[T]) Get(ctx context.Context) ([]T, error) {
 //	results := raw["results"].([]any)
 //	text, semantic := results[0].(map[string]any), results[1].(map[string]any)
 //
-// The database engine has no response of its own, so on it Raw returns an
-// error.
+// When the key is tagged text and the terms are a key, the response leaves
+// out that key's row, which the engine doesn't search, while Get puts it
+// first. The database engine has no response of its own, so on it Raw
+// returns an error.
 func (b *Builder[T]) Raw(ctx context.Context) (map[string]any, error) {
 	b, s, ix, err := b.prepare(ctx)
 	if err != nil {

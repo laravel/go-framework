@@ -162,12 +162,14 @@ func list(column string, values any, not bool, name string) Filter {
 	return List{Column: column, Values: all, Not: not}
 }
 
-// And keeps the documents that pass every one of filters.
+// And keeps the documents that pass every one of filters. With no filters,
+// it keeps every document.
 func And(filters ...Filter) Filter {
 	return All(filters)
 }
 
-// Or keeps the documents that pass at least one of filters.
+// Or keeps the documents that pass at least one of filters. With no
+// filters, it keeps none.
 func Or(filters ...Filter) Filter {
 	return Any(filters)
 }
