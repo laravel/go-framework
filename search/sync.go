@@ -108,7 +108,7 @@ func (s *Searcher) written(ctx context.Context, e any) error {
 
 	key := m.FieldByIndex(ix.Key.path).Interface()
 	if err := s.syncOne(ctx, ix, key); err != nil {
-		report(ctx, fmt.Errorf("search: the write of %s %v is saved, but syncing it failed, so the index may not have it; run search:import to send the index the rows it missed: %w", ix.Model, key, err))
+		report(ctx, fmt.Errorf("search: the write of %s %v is saved, but syncing it failed, so the index may not have it; run `search:import --fresh %s` to send the index every row and embed them again: %w", ix.Model, key, ix.Model.Name(), err))
 	}
 
 	return nil

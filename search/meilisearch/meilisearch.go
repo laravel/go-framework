@@ -533,7 +533,10 @@ func nativeEmbedder(index *search.Index, embedder config.MeilisearchEmbedder) ma
 	}
 	var fields []string
 	for _, f := range index.Text() {
-		fields = append(fields, "{{doc."+f.Column+"}}")
+		// A key tagged text says nothing about the document's meaning...
+		if f.Column != index.Key.Column {
+			fields = append(fields, "{{doc."+f.Column+"}}")
+		}
 	}
 	settings["documentTemplate"] = strings.Join(fields, "\n\n")
 

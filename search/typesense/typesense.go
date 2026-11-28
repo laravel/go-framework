@@ -94,6 +94,9 @@ func (e *Engine) Upsert(ctx context.Context, index *search.Index, documents []se
 	for _, d := range documents {
 		values := maps.Clone(d.Values)
 		values["id"] = text(d.Values[index.Key.Column])
+		if index.TextKey() {
+			values[search.KeyText] = values["id"]
+		}
 		if embeds && values[embedding.Column] == nil {
 			// The field is optional, and Typesense rejects a null vector...
 			delete(values, embedding.Column)
@@ -404,7 +407,7 @@ func (e *Engine) semantic(index *search.Index, request search.Request, params ur
 // the terms, the fields to query with their weights, and the filters and
 // orders.
 func parameters(index *search.Index, request search.Request) (url.Values, error) {
-	text := queried(index)
+	text := searched(index)
 	columns, weights := make([]string, len(text)), make([]string, len(text))
 	weighted := false
 	for i, f := range text {
@@ -442,14 +445,20 @@ func parameters(index *search.Index, request search.Request) (url.Values, error)
 	return params, nil
 }
 
-// queried returns the text fields that a search queries, with the heaviest
-// first. Typesense can't query the id, so they don't include a key tagged
-// text.
-func queried(index *search.Index) []search.Field {
-	text := slices.DeleteFunc(slices.Clone(index.Text()), func(f search.Field) bool { return f.Column == index.Key.Column || f.Column == "id" })
+// searched returns the fields that a search queries, with the heaviest
+// first. Typesense can't query the id, so a key tagged text is the field
+// search.KeyText, which holds the key as text.
+func searched(index *search.Index) []search.Field {
+	text := slices.DeleteFunc(index.Searched(), func(f search.Field) bool { return f.Column == "id" })
 	slices.SortStableFunc(text, func(a, b search.Field) int { return b.Weight - a.Weight })
 
 	return text
+}
+
+// queried returns the text fields that Typesense embeds: those a search
+// queries, without the key.
+func queried(index *search.Index) []search.Field {
+	return slices.DeleteFunc(searched(index), func(f search.Field) bool { return f.Column == search.KeyText })
 }
 
 // filter returns the Typesense filter expression of f. A filter on the key
@@ -710,6 +719,9 @@ func (e *Engine) schema(index *search.Index) map[string]any {
 		}
 		kind := [...]string{search.String: "string", search.Int: "int64", search.Float: "float", search.Bool: "bool", search.Vector: "float[]"}[f.Kind]
 		fields = append(fields, field{Name: f.Column, Type: kind, Facet: f.Filter, Sort: f.Sort, Optional: f.Optional, NumDim: f.Dimensions})
+	}
+	if index.TextKey() {
+		fields = append(fields, field{Name: search.KeyText, Type: "string"})
 	}
 	if _, ok := index.Embedding(); !ok && e.settings.EmbeddingModel != "" {
 		from := &embed{}

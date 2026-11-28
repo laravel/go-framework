@@ -23,7 +23,7 @@ func (*searchImportCommand) Arguments() []Argument {
 }
 
 func (cmd *searchImportCommand) Flags(flags *flag.FlagSet) {
-	flags.BoolVar(&cmd.fresh, "fresh", false, "Remove every document from the index before importing")
+	flags.BoolVar(&cmd.fresh, "fresh", false, "Remove every document from the index before importing, and embed every row again")
 }
 
 func (cmd *searchImportCommand) Run(ctx context.Context, c *console.Console) error {
@@ -33,8 +33,14 @@ func (cmd *searchImportCommand) Run(ctx context.Context, c *console.Console) err
 	}
 
 	switch {
-	case imported.Skipped:
+	case imported.Skipped && imported.Engine == "database":
 		c.Infof("The `database` engine searches `%s`'s table, so there's nothing to import.", imported.Model)
+	case imported.Skipped:
+		c.Infof("The `%s` engine keeps no index, so there's nothing to import.", imported.Engine)
+	case imported.Embedded && cmd.fresh && imported.Queued:
+		c.Successf("%d `%s` %s queued for embedding again.", imported.Rows, imported.Model, rows(imported.Rows))
+	case imported.Embedded && cmd.fresh:
+		c.Successf("%d `%s` %s embedded again.", imported.Rows, imported.Model, rows(imported.Rows))
 	case imported.Embedded && imported.Queued:
 		c.Successf("%d `%s` %s without an embedding queued for embedding.", imported.Rows, imported.Model, rows(imported.Rows))
 	case imported.Embedded:

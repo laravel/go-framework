@@ -3,7 +3,9 @@ package search_test
 import (
 	"context"
 	"crypto/rand"
+	"database/sql/driver"
 	"encoding/hex"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -225,4 +227,72 @@ func eventuallySorted(t *testing.T, ctx context.Context, what string, s *search.
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
+}
+
+// code is a key that marshals to text, as a UUID does.
+type code [4]byte
+
+func (c code) MarshalText() ([]byte, error) { return []byte(hex.EncodeToString(c[:])), nil }
+
+func (c *code) UnmarshalText(text []byte) error {
+	if len(text) != 8 {
+		return fmt.Errorf("a code has 8 hex digits, but %q has %d", text, len(text))
+	}
+	_, err := hex.Decode(c[:], text)
+	return err
+}
+
+func (c code) Value() (driver.Value, error) { return hex.EncodeToString(c[:]), nil }
+
+func (c *code) Scan(src any) error {
+	switch src := src.(type) {
+	case string:
+		return c.UnmarshalText([]byte(src))
+	case []byte:
+		return c.UnmarshalText(src)
+	}
+	return fmt.Errorf("can't scan %T into a code", src)
+}
+
+// ticket has a key that readers type to find it.
+type ticket struct {
+	ID        code      `json:"id" search:"text"`
+	Subject   string    `json:"subject" search:"text"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+func (ticket) TableName() string { return "searchtest_tickets" }
+
+func TestAKeyThatMarshalsToTextMatchesWhenTyped(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
+		if err := conn.Schema().DropIfExists(t.Context(), "searchtest_tickets"); err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Schema().Create(t.Context(), "searchtest_tickets", func(table *db.Blueprint) {
+			table.String("id").Primary()
+			table.String("subject")
+			table.Timestamps()
+		}); err != nil {
+			t.Fatal(err)
+		}
+		client := laraveltest.New(t, laravel.Options{Config: cfg, Drivers: drivers, Searchable: []any{ticket{}}})
+		ctx := client.Context()
+		for _, row := range []ticket{{ID: code{0x0a, 0x0b, 0x0c, 0x0d}, Subject: "Printer jammed"}, {ID: code{0x01, 0x02, 0x03, 0x04}, Subject: "Login fails"}} {
+			if err := model.Create(ctx, &row); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		for terms, want := range map[string][]string{"0a0b0c0d": {"Printer jammed"}, "login": {"Login fails"}, "0a0b": {}} {
+			found, err := search.Query[ticket](terms).Get(ctx)
+			got := []string{}
+			for _, row := range found {
+				got = append(got, row.Subject)
+			}
+			if err != nil || !slices.Equal(got, want) {
+				t.Errorf("searching %q found %q, %v, want %q", terms, got, err, want)
+			}
+		}
+	})
 }

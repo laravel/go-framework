@@ -45,6 +45,7 @@ import (
 	"fmt"
 	"maps"
 	"regexp"
+	"slices"
 	"strings"
 
 	"go.laravel.com/config"
@@ -147,6 +148,9 @@ func (e *Engine) Upsert(ctx context.Context, index *search.Index, documents []se
 		}
 		row := maps.Clone(d.Values)
 		row["id"] = d.Values[index.Key.Column]
+		if index.TextKey() {
+			row[search.KeyText] = fmt.Sprint(row["id"])
+		}
 		if e.native(index) {
 			row[nativeInput] = joined(index, d.Values)
 		}
@@ -260,7 +264,7 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 	// with any of the terms' tokens in a text field, or a word that starts
 	// with the last...
 	var tokens []any
-	for _, f := range queried(index) {
+	for _, f := range searched(index) {
 		tokens = append(tokens, []any{f.Column, "ContainsAnyToken", request.Terms, prefix})
 	}
 	matching := []any{"Or", tokens}
@@ -390,7 +394,7 @@ func rankBy(index *search.Index, terms string) any {
 	words := strings.Fields(terms)
 	last := words[len(words)-1]
 	var ranks []any
-	for _, f := range queried(index) {
+	for _, f := range searched(index) {
 		rank := []any{"Sum", []any{[]any{f.Column, "BM25", terms}, []any{f.Column, "BM25", last, prefix}}}
 		if f.Weight != 1 {
 			rank = []any{"Product", f.Weight, rank}
@@ -404,17 +408,17 @@ func rankBy(index *search.Index, terms string) any {
 	return []any{"Sum", ranks}
 }
 
-// queried returns the text fields that a search ranks by. Turbopuffer can't
-// search the id with BM25, so they don't include a key tagged text.
-func queried(index *search.Index) []search.Field {
-	var text []search.Field
-	for _, f := range index.Text() {
-		if f.Column != index.Key.Column && f.Column != "id" {
-			text = append(text, f)
-		}
-	}
+// searched returns the text fields that a search ranks by. Turbopuffer
+// can't search the id with BM25, so a key tagged text is the attribute
+// search.KeyText, which holds the key as text.
+func searched(index *search.Index) []search.Field {
+	return slices.DeleteFunc(index.Searched(), func(f search.Field) bool { return f.Column == "id" })
+}
 
-	return text
+// queried returns the text fields that Turbopuffer embeds: those a search
+// ranks by, without the key.
+func queried(index *search.Index) []search.Field {
+	return slices.DeleteFunc(searched(index), func(f search.Field) bool { return f.Column == search.KeyText })
 }
 
 // filters returns the Turbopuffer filter that keeps the documents passing
@@ -510,6 +514,9 @@ func (e *Engine) schema(index *search.Index) map[string]any {
 			attribute["filterable"] = true
 		}
 		held[f.Column] = attribute
+	}
+	if index.TextKey() {
+		held[search.KeyText] = map[string]any{"type": "string", "full_text_search": true}
 	}
 	if e.native(index) {
 		held[nativeInput] = map[string]any{"type": "string", "embed": e.settings.EmbeddingModel, "filterable": false}

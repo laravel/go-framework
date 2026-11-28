@@ -433,6 +433,10 @@ func (ix *index) embeddingText(m reflect.Value, d Document) string {
 	}
 	var parts []string
 	for _, f := range ix.Text() {
+		// A key tagged text says nothing about the row's meaning...
+		if f.Column == ix.Key.Column {
+			continue
+		}
 		if text, ok := d.Values[f.Column].(string); ok && strings.TrimSpace(text) != "" {
 			parts = append(parts, text)
 		}

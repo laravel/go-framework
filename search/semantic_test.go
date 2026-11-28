@@ -3,6 +3,7 @@ package search_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -310,6 +311,16 @@ func TestSyncingEmbedsNotes(t *testing.T) {
 		if got := embedder.batches(); len(got) != 0 {
 			t.Errorf("a second import embedded %v texts, want none", got)
 		}
+		// ...and --fresh embeds every row again, such as after a failed
+		// embedding left one stale...
+		total, err := model.Query[note]().Count(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		client.Command("search:import --fresh note").AssertSuccessful().AssertErrorOutputContains(fmt.Sprintf("%d `search_test.note` rows embedded again.", total))
+		if got := embedder.batches(); !slices.Equal(got, []int{100, int(total) - 100}) {
+			t.Errorf("the fresh import embedded batches of %v texts, want 100 and %d", got, total-100)
+		}
 
 		// search.Sync embeds the rows again, and SearchEmbeddingInput says
 		// what to embed...
@@ -350,7 +361,7 @@ func TestTheDiscardEngineEmbedsNothing(t *testing.T) {
 		if err := search.Sync(ctx, model.Query[note]()); err != nil {
 			t.Fatal(err)
 		}
-		client.Command("search:import note").AssertSuccessful()
+		client.Command("search:import note").AssertSuccessful().AssertErrorOutputContains("The `discard` engine keeps no index, so there's nothing to import.")
 		found, err := search.Query[note]("pasta").Semantic().Get(ctx)
 		if err != nil || len(found) != 0 {
 			t.Errorf("the semantic search found %q, %v, want nothing", titlesOf(found), err)

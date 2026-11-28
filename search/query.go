@@ -460,6 +460,10 @@ func (ix *index) check(column, option string, has func(Field) bool) error {
 		return fmt.Errorf("search: a search of `%s` can't %s on `%s`, which isn't tagged `search:%q`; add `%[2]s` to the search tag of `%[6]s`'s `%[5]s` field", ix.Model, option, column, option, sf.Name, ix.tagged())
 	}
 
+	if ix.doc != nil {
+		return fmt.Errorf("search: `%s` has no field for `%s`; `%s`'s SearchDocument returns a `%[1]s`, whose fields replace the model's in the index, so add the field to `%[1]s`, tagged `search:%[4]q`", ix.doc, column, ix.Model, option)
+	}
+
 	return fmt.Errorf("search: `%s` has no column `%s`", ix.tagged(), column)
 }
 
@@ -525,7 +529,8 @@ func (b *Builder[T]) filtered(ctx context.Context, ix *index) *model.Builder[T] 
 // of the fulltext fields together, which leaves out the words the index
 // leaves out and which SQLite matches with like instead. The words' %, _,
 // and \ match as typed. A text-tagged integer key also matches terms that
-// parse as the key exactly.
+// parse as the key exactly, and so does a key that marshals to text, such
+// as a UUID.
 func matching[T any](q *model.Builder[T], ix *index, terms string, dialect db.Dialect) *model.Builder[T] {
 	q = q.WhereGroup(func(q *model.Builder[T]) *model.Builder[T] {
 		for _, word := range strings.Fields(terms) {
@@ -535,13 +540,19 @@ func matching[T any](q *model.Builder[T], ix *index, terms string, dialect db.Di
 		}
 		return q
 	})
-	if f, ok := ix.textKey(); ok && isInteger(ix.Key.goType) {
-		if key, err := strconv.ParseInt(terms, 10, 64); err == nil {
-			q = q.OrWhere(f.Column, "=", key)
+	if f, ok := ix.textKey(); ok && !isString(ix.Key.goType) {
+		if keys, err := ix.parseKeys([]string{strings.TrimSpace(terms)}); err == nil {
+			q = q.OrWhere(f.Column, "=", keys[0])
 		}
 	}
 
 	return q
+}
+
+// isString reports whether t, without its pointers, is a string type, whose
+// values a like pattern matches.
+func isString(t reflect.Type) bool {
+	return underlying(t).Kind() == reflect.String
 }
 
 // matchingWord returns q with a condition for each text field that word
@@ -551,7 +562,7 @@ func matchingWord[T any](q *model.Builder[T], ix *index, word string, dialect db
 	var fullText []string
 	for _, f := range ix.Fields {
 		switch {
-		case f.Match == NoMatch, !ix.columns[f.Column], f.Column == ix.Key.Column && isInteger(ix.Key.goType):
+		case f.Match == NoMatch, !ix.columns[f.Column], f.Column == ix.Key.Column && !isString(ix.Key.goType):
 		case f.Match == FullText && dialect != db.SQLite:
 			fullText = append(fullText, f.Column)
 		case f.Match == Prefix:

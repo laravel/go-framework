@@ -382,8 +382,10 @@ type Result struct {
 	// sending them to the engine.
 	Queued bool
 	// Skipped reports whether the engine keeps no index to change, which is
-	// true of the database engine.
+	// true of the database engine, and of the discard engine.
 	Skipped bool
+	// Engine names the engine, such as database or discard.
+	Engine string
 	// Synced is what SyncIndexes did to the index.
 	Synced Synced
 	// Embedded reports whether Import embedded the rows that have no
@@ -395,28 +397,32 @@ type Result struct {
 // Import sends every row of the model named model, such as models.Post or
 // Post, that the model's SearchIndexed returns to its index, 500 rows at a
 // time. With fresh, it removes every document from the index first. With
-// SEARCH_QUEUE, Import queues a job for each 500 rows instead.
+// SEARCH_QUEUE, Import queues a job for each 500 rows instead. It does
+// nothing on the discard engine, which keeps nothing.
 //
 // For a model with an embedding field, Import embeds the rows whose
 // embedding column is NULL, and sends the other rows' stored embeddings. On
-// the database engine, it only embeds those rows.
+// the database engine, it only embeds those rows. With fresh, it embeds
+// every row again, such as after a failed embedding left a row's stale.
 func (s *Searcher) Import(ctx context.Context, model string, fresh bool) (Result, error) {
 	ix, err := s.lookup(model)
 	if err != nil {
 		return Result{}, err
 	}
-	imported := Result{Model: ix.name(), Index: ix.Name, Queued: s.cfg.Queue}
+	imported := Result{Model: ix.name(), Index: ix.Name, Queued: s.cfg.Queue, Engine: cmp.Or(s.cfg.Engine, "database")}
 	engine := s.engine()
 	rows := ix.rows().Reselect(ix.keyColumn())
 	switch {
-	case engine == nil && !ix.embeds():
+	case !s.syncs(ix):
 		imported.Skipped = true
 		return imported, nil
 	case engine == nil:
 		// The table is the index, so only the rows without an embedding
-		// need one...
-		f, _ := ix.Embedding()
-		rows = rows.WhereNull(ix.table + "." + f.Column)
+		// need one, unless every row needs one again...
+		if !fresh {
+			f, _ := ix.Embedding()
+			rows = rows.WhereNull(ix.table + "." + f.Column)
+		}
 		imported.Embedded = true
 	case fresh:
 		if err := engine.Flush(ctx, &ix.Index); err != nil {
@@ -426,7 +432,7 @@ func (s *Searcher) Import(ctx context.Context, model string, fresh bool) (Result
 
 	err = ix.eachChunk(ctx, rows, func(keys []any) error {
 		imported.Rows += len(keys)
-		return s.syncMany(ctx, ix, keys, true)
+		return s.syncMany(ctx, ix, keys, !fresh)
 	})
 
 	return imported, err
