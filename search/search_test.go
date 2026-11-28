@@ -497,6 +497,16 @@ func TestOptionsNeverPageAndLimitIsPositive(t *testing.T) {
 	}
 }
 
+func TestEnginesWithoutIndexesHaveNoIndexToDelete(t *testing.T) {
+	for _, engine := range []string{"database", "discard"} {
+		cfg := laraveltest.Config()
+		cfg.Search.Engine = engine
+		client := newClient(t, cfg)
+		client.Command("search:delete-index post").AssertSuccessful().AssertErrorOutputContains("The `" + engine + "` engine keeps no indexes, so there's no index `searchtest_posts` to delete.")
+		client.Command("search:delete-index old_posts").AssertSuccessful().AssertErrorOutputContains("The `" + engine + "` engine keeps no indexes, so there's no index `old_posts` to delete.")
+	}
+}
+
 func TestPercentAndUnderscoreInTheTermsMatchOnlyThemselves(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
 		client := newClient(t, cfg)

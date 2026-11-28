@@ -133,12 +133,12 @@ func (*searchDeleteIndexCommand) Arguments() []Argument {
 }
 
 func (cmd *searchDeleteIndexCommand) Run(ctx context.Context, c *console.Console) error {
-	name, existed, skipped, err := cmd.app.searcher.DeleteIndex(ctx, c.Args[0])
+	name, existed, indexless, err := cmd.app.searcher.DeleteIndex(ctx, c.Args[0])
 	switch {
 	case err != nil:
 		return err
-	case skipped:
-		c.Infof("The `database` engine keeps no indexes, so there's no index `%s` to delete.", name)
+	case indexless != "":
+		c.Infof("The `%s` engine keeps no indexes, so there's no index `%s` to delete.", indexless, name)
 	case !existed:
 		c.Infof("Index `%s` doesn't exist, so there's nothing to delete.", name)
 	default:

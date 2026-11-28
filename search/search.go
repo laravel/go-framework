@@ -495,9 +495,9 @@ func (s *Searcher) SyncIndexes(ctx context.Context, models ...string) ([]Result,
 // index called name, such as posts, with SEARCH_PREFIX in front unless name
 // starts with it. It reports whether the index existed, and returns an error
 // when name names neither a searchable model nor an index. It does nothing
-// on the database engine, which keeps no index, and reports that it skipped
-// the index.
-func (s *Searcher) DeleteIndex(ctx context.Context, name string) (deleted string, existed, skipped bool, err error) {
+// on the database and discard engines, which keep no indexes, and returns
+// the engine's name as indexless.
+func (s *Searcher) DeleteIndex(ctx context.Context, name string) (deleted string, existed bool, indexless string, err error) {
 	ix, err := s.lookup(name)
 	model := err == nil
 	if model {
@@ -506,15 +506,18 @@ func (s *Searcher) DeleteIndex(ctx context.Context, name string) (deleted string
 		deleted = s.cfg.Prefix + name
 	}
 	engine := s.engine()
-	if engine == nil {
-		return deleted, false, true, nil
+	switch engine.(type) {
+	case nil:
+		return deleted, false, "database", nil
+	case Discard:
+		return deleted, false, "discard", nil
 	}
 	existed, err = engine.DeleteIndex(ctx, deleted)
 	if err == nil && !existed && !model {
 		err = fmt.Errorf("search: no searchable model or index is called `%s`; the searchable models are %s", name, strings.Join(s.Models(), ", "))
 	}
 
-	return deleted, existed, false, err
+	return deleted, existed, "", err
 }
 
 // Discard is an [Engine] that keeps no documents and finds nothing, which
