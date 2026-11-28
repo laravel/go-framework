@@ -16,6 +16,13 @@
 // creates it, and search:index creates it or adds the fields a tag added.
 // Typesense stores the model's key as each document's id, as text.
 //
+// A model's embedding field becomes a float[] field with its dimensions, and
+// semantic and hybrid searches send the terms' embedding in a vector_query
+// through multi-search, since an embedding overflows a query string. For a
+// model without an embedding field, TYPESENSE_EMBEDDING_MODEL names a model
+// that Typesense embeds the text fields and the terms with, such as the
+// built-in ts/all-MiniLM-L12-v2, in a field called embedding.
+//
 // The engine sends its requests through package httpclient, so
 // httpclienttest records them in tests.
 package typesense
@@ -24,6 +31,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -40,6 +48,14 @@ import (
 
 // maxPerPage is the most hits Typesense returns for one search request.
 const maxPerPage = 250
+
+// neighbors is how many nearest neighbors a semantic or hybrid search asks
+// for at least, so its number of matches counts up to that many.
+const neighbors = 1000
+
+// nativeField is the field that holds the embedding Typesense computes with
+// TYPESENSE_EMBEDDING_MODEL.
+const nativeField = "embedding"
 
 // Engine is the typesense [search.Engine].
 type Engine struct {
@@ -74,9 +90,14 @@ func (e *Engine) Upsert(ctx context.Context, index *search.Index, documents []se
 		return errNoKey
 	}
 	var body bytes.Buffer
+	embedding, embeds := index.Embedding()
 	for _, d := range documents {
 		values := maps.Clone(d.Values)
 		values["id"] = text(d.Values[index.Key.Column])
+		if embeds && values[embedding.Column] == nil {
+			// The field is optional, and Typesense rejects a null vector...
+			delete(values, embedding.Column)
+		}
 		line, err := json.Marshal(values)
 		if err != nil {
 			return err
@@ -142,15 +163,17 @@ func (e *Engine) Delete(ctx context.Context, index *search.Index, keys []any) er
 // first, or in request's order. Typesense returns at most 250 hits a
 // request, so a search for more sends a request for each 250.
 func (e *Engine) Search(ctx context.Context, index *search.Index, request search.Request) (search.Hits, error) {
-	if request.Mode != search.TextSearch {
-		return search.Hits{}, fmt.Errorf("search: the Typesense engine doesn't run semantic or hybrid searches yet; search %s with text, or set SEARCH_ENGINE=database", index.Name)
-	}
 	if e.settings.APIKey == "" {
 		return search.Hits{}, errNoKey
 	}
 	params, err := parameters(index, request)
 	if err != nil {
 		return search.Hits{}, err
+	}
+	if request.Mode != search.TextSearch {
+		if err := e.semantic(index, request, params); err != nil {
+			return search.Hits{}, err
+		}
 	}
 
 	hits := search.Hits{Keys: []string{}, Raw: map[string]any{}}
@@ -168,13 +191,12 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 			page.Set(name, option(v))
 		}
 
-		route := path(index.Name, "/documents/search")
-		res, err := e.client().Query(page).Get(ctx, route)
-		if err == nil && res.Status == 404 {
-			return hits, nil
-		}
-		if err := answered(res, err, "GET", route); err != nil {
+		body, found404, err := e.searchPage(ctx, index, page, request.Mode != search.TextSearch)
+		if err != nil {
 			return search.Hits{}, err
+		}
+		if found404 {
+			return hits, nil
 		}
 		var found struct {
 			Found int `json:"found"`
@@ -184,12 +206,12 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 				} `json:"document"`
 			} `json:"hits"`
 		}
-		if err := json.Unmarshal(res.Body, &found); err != nil {
-			return search.Hits{}, fmt.Errorf("search: Typesense's answer to `GET %s` isn't a search result: %w", route, err)
+		if err := json.Unmarshal(body, &found); err != nil {
+			return search.Hits{}, fmt.Errorf("search: Typesense's answer to a search of collection %s isn't a search result: %w", index.Name, err)
 		}
 		if offset == request.Offset {
 			hits.Total = found.Found
-			if err := json.Unmarshal(res.Body, &hits.Raw); err != nil {
+			if err := json.Unmarshal(body, &hits.Raw); err != nil {
 				return search.Hits{}, err
 			}
 		}
@@ -202,6 +224,96 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 	}
 
 	return hits, nil
+}
+
+// searchPage sends the search with params, and returns Typesense's answer,
+// or reports that the collection is missing. A search with a vector query
+// goes through multi-search, in a JSON body, since an embedding overflows a
+// query string.
+func (e *Engine) searchPage(ctx context.Context, index *search.Index, params url.Values, vector bool) ([]byte, bool, error) {
+	if !vector {
+		route := path(index.Name, "/documents/search")
+		res, err := e.client().Query(params).Get(ctx, route)
+		if err == nil && res.Status == 404 {
+			return nil, true, nil
+		}
+		if err := answered(res, err, "GET", route); err != nil {
+			return nil, false, err
+		}
+		return res.Body, false, nil
+	}
+
+	one := map[string]any{"collection": index.Name}
+	for name := range params {
+		one[name] = params.Get(name)
+	}
+	res, err := e.client().JSON(map[string]any{"searches": []any{one}}).Post(ctx, "/multi_search")
+	if err := answered(res, err, "POST", "/multi_search"); err != nil {
+		return nil, false, err
+	}
+	var answer struct {
+		Results []jsontext.Value `json:"results"`
+	}
+	if err := json.Unmarshal(res.Body, &answer); err != nil || len(answer.Results) != 1 {
+		return nil, false, fmt.Errorf("search: Typesense's answer to a multi-search of collection %s isn't one search result: %v", index.Name, err)
+	}
+	var failure struct {
+		Code  int    `json:"code"`
+		Error string `json:"error"`
+	}
+	if json.Unmarshal(answer.Results[0], &failure) == nil && failure.Error != "" {
+		if failure.Code == 404 {
+			return nil, true, nil
+		}
+		return nil, false, fmt.Errorf("search: Typesense answered a search of collection %s with HTTP %d: %s", index.Name, failure.Code, failure.Error)
+	}
+
+	return answer.Results[0], false, nil
+}
+
+// semantic sets the parameters of a semantic or hybrid search in params: a
+// vector_query of the embedding field, with the terms' embedding when the
+// application embeds, the semantic share of a hybrid ranking as alpha, and
+// the least similarity as a distance threshold. A semantic search of an
+// application's embeddings matches every document by its vector, and one of
+// Typesense's embeddings queries the embedding field with the terms.
+func (e *Engine) semantic(index *search.Index, request search.Request, params url.Values) error {
+	column, vector := nativeField, ""
+	if f, ok := index.Embedding(); ok {
+		column = f.Column
+		components := make([]string, len(request.Vector))
+		for i, c := range request.Vector {
+			components[i] = strconv.FormatFloat(float64(c), 'g', -1, 32)
+		}
+		vector = strings.Join(components, ",")
+		if request.Mode == search.SemanticSearch {
+			params.Set("q", "*")
+		}
+	} else if e.settings.EmbeddingModel == "" {
+		return fmt.Errorf("search: a semantic or hybrid search of collection %s needs embeddings; tag a db.Vector field of %s search:\"embedding,dimensions=N\" and set laravel.Options.SearchEmbedder, or set TYPESENSE_EMBEDDING_MODEL to a model Typesense embeds with, such as ts/all-MiniLM-L12-v2", index.Name, index.Model)
+	} else if request.Mode == search.SemanticSearch {
+		params.Set("query_by", nativeField)
+		params.Del("query_by_weights")
+		params.Set("prefix", "false")
+	} else {
+		// The text fields match by prefix, and the embedding field can't...
+		text := strings.Split(params.Get("query_by"), ",")
+		prefixes := slices.Repeat([]string{"true"}, len(text))
+		params.Set("query_by", strings.Join(append(text, nativeField), ","))
+		params.Set("prefix", strings.Join(append(prefixes, "false"), ","))
+		if weights := params.Get("query_by_weights"); weights != "" {
+			params.Set("query_by_weights", weights+",0")
+		}
+	}
+
+	options := []string{fmt.Sprintf("k: %d", max(request.Offset+request.Limit, neighbors)), "distance_threshold: " + strconv.FormatFloat(1-request.MinSimilarity, 'f', -1, 64)}
+	if request.Mode == search.HybridSearch {
+		options = append(options, "alpha: "+strconv.FormatFloat(request.SemanticWeight/(request.TextWeight+request.SemanticWeight), 'f', -1, 64))
+	}
+	params.Set("vector_query", fmt.Sprintf("%s:([%s], %s)", column, vector, strings.Join(options, ", ")))
+	params.Set("exclude_fields", column)
+
+	return nil
 }
 
 // parameters returns the search parameters of request, without its page:
@@ -366,12 +478,12 @@ func (e *Engine) SyncIndex(ctx context.Context, index *search.Index) error {
 	}
 
 	var changes []any
-	for _, f := range schema(index)["fields"].([]field) {
+	for _, f := range e.schema(index)["fields"].([]field) {
 		at := slices.IndexFunc(existing.Fields, func(e field) bool { return e.Name == f.Name })
 		switch {
 		case at < 0:
 			changes = append(changes, f)
-		case existing.Fields[at] != f:
+		case !existing.Fields[at].same(f):
 			changes = append(changes, map[string]any{"name": f.Name, "drop": true}, f)
 		}
 	}
@@ -385,7 +497,7 @@ func (e *Engine) SyncIndex(ctx context.Context, index *search.Index) error {
 
 // create creates the collection with the schema the tags derive.
 func (e *Engine) create(ctx context.Context, index *search.Index) error {
-	res, err := e.client().JSON(schema(index)).Post(ctx, "/collections")
+	res, err := e.client().JSON(e.schema(index)).Post(ctx, "/collections")
 	if err == nil && res.Status == 409 {
 		return nil
 	}
@@ -400,21 +512,57 @@ type field struct {
 	Facet    bool   `json:"facet"`
 	Sort     bool   `json:"sort"`
 	Optional bool   `json:"optional"`
+	// NumDim is a vector field's dimensions, which Typesense works out
+	// for a field it embeds.
+	NumDim int `json:"num_dim,omitzero"`
+	// Embed says how Typesense embeds the field, or is nil.
+	Embed *embed `json:"embed,omitzero"`
+}
+
+// embed configures a field that Typesense embeds from other fields.
+type embed struct {
+	From        []string `json:"from"`
+	ModelConfig struct {
+		ModelName string `json:"model_name"`
+	} `json:"model_config"`
+}
+
+// same reports whether the existing field f is the field want. A field that
+// Typesense embeds is the same when it embeds the same fields with the same
+// model, whatever dimensions Typesense gave it.
+func (f field) same(want field) bool {
+	if f.Embed != nil || want.Embed != nil {
+		return f.Embed != nil && want.Embed != nil && f.Name == want.Name && f.Type == want.Type &&
+			slices.Equal(f.Embed.From, want.Embed.From) && f.Embed.ModelConfig == want.Embed.ModelConfig
+	}
+	f.Embed, want.Embed = nil, nil
+
+	return f == want
 }
 
 // schema returns the schema of the collection that SyncIndex and the first
 // write create: the collection's name and a field for each tagged field
-// other than the key, with its Typesense type, string, int64, float, or bool,
-// a facet when it's tagged filter, sort when it's tagged sort, and optional
-// when it's a pointer.
-func schema(index *search.Index) map[string]any {
+// other than the key, with its Typesense type, string, int64, float, bool,
+// or float[], a facet when it's tagged filter, sort when it's tagged sort,
+// and optional when it's a pointer or an embedding. With
+// TYPESENSE_EMBEDDING_MODEL, a model without an embedding field gets an
+// embedding field that Typesense embeds from the text fields.
+func (e *Engine) schema(index *search.Index) map[string]any {
 	var fields []field
 	for _, f := range index.Fields {
 		if f.Column == index.Key.Column || f.Column == "id" {
 			continue
 		}
-		kind := [...]string{search.String: "string", search.Int: "int64", search.Float: "float", search.Bool: "bool"}[f.Kind]
-		fields = append(fields, field{Name: f.Column, Type: kind, Facet: f.Filter, Sort: f.Sort, Optional: f.Optional})
+		kind := [...]string{search.String: "string", search.Int: "int64", search.Float: "float", search.Bool: "bool", search.Vector: "float[]"}[f.Kind]
+		fields = append(fields, field{Name: f.Column, Type: kind, Facet: f.Filter, Sort: f.Sort, Optional: f.Optional, NumDim: f.Dimensions})
+	}
+	if _, ok := index.Embedding(); !ok && e.settings.EmbeddingModel != "" {
+		from := &embed{}
+		for _, f := range queried(index) {
+			from.From = append(from.From, f.Column)
+		}
+		from.ModelConfig.ModelName = e.settings.EmbeddingModel
+		fields = append(fields, field{Name: nativeField, Type: "float[]", Embed: from})
 	}
 
 	return map[string]any{"name": index.Name, "fields": fields}

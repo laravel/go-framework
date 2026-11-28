@@ -229,6 +229,9 @@ func TestFromEnv(t *testing.T) {
 		"SEARCH_QUEUE":                 "true",
 		"MEILISEARCH_HOST":             "https://search.orders.test",
 		"MEILISEARCH_KEY":              "meili-key",
+		"MEILISEARCH_EMBEDDER":         "default",
+		"TYPESENSE_EMBEDDING_MODEL":    "ts/all-MiniLM-L12-v2",
+		"TURBOPUFFER_EMBEDDING_MODEL":  "nvidia/nemotron-3-embed-8b",
 		"TYPESENSE_HOST":               "typesense.orders.test",
 		"TYPESENSE_PORT":               "443",
 		"TYPESENSE_PROTOCOL":           "https",
@@ -376,9 +379,9 @@ func TestFromEnv(t *testing.T) {
 		}},
 		Search: config.Search{
 			Engine: "meilisearch", Prefix: "orders_", Queue: true, DebounceFor: 5 * time.Second, MaxWait: time.Minute,
-			Meilisearch: config.Meilisearch{Host: "https://search.orders.test", Key: "meili-key"},
-			Typesense:   config.Typesense{Host: "typesense.orders.test", Port: 443, Protocol: "https", APIKey: "typesense-key"},
-			Turbopuffer: config.Turbopuffer{APIKey: "tpuf-key", Region: "aws-eu-central-1"},
+			Meilisearch: config.Meilisearch{Host: "https://search.orders.test", Key: "meili-key", Embedder: "default"},
+			Typesense:   config.Typesense{Host: "typesense.orders.test", Port: 443, Protocol: "https", APIKey: "typesense-key", EmbeddingModel: "ts/all-MiniLM-L12-v2"},
+			Turbopuffer: config.Turbopuffer{APIKey: "tpuf-key", Region: "aws-eu-central-1", EmbeddingModel: "nvidia/nemotron-3-embed-8b"},
 		},
 		Tracing: config.Tracing{Sampler: "parentbased_always_on", SamplerRatio: 1},
 		Cloud: config.LaravelCloud{

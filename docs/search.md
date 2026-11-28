@@ -16,6 +16,7 @@
     - [Embedding your models](#embedding-your-models)
     - [Searching by meaning](#searching-by-meaning)
     - [Hybrid search](#hybrid-search)
+    - [Letting the engine embed](#letting-the-engine-embed)
 - [Choosing what the index holds](#choosing-what-the-index-holds)
 - [Keeping the index in sync](#keeping-the-index-in-sync)
     - [Queued syncing](#queued-syncing)
@@ -388,7 +389,7 @@ func (p Post) SearchEmbeddingInput() string {
 }
 ```
 
-On the database engine, semantic search runs on PostgreSQL with the pgvector extension and on MariaDB 11.7 or later.
+On the database engine, semantic search runs on PostgreSQL with the pgvector extension and on MariaDB 11.7 or later. Meilisearch, Typesense, and Turbopuffer keep each post's embedding in their index too, beside its tagged fields. Run `search:index` after you tag the embedding field, so the Meilisearch index has an embedder for the field and the Typesense collection has the field, then run `search:import` to send the posts' embeddings to the index.
 
 <a name="searching-by-meaning"></a>
 ### Searching by meaning
@@ -422,7 +423,32 @@ Both rankings count the same by default. If you'd like meaning to count more, su
 posts, err := search.Query[models.Post](q).Hybrid().Weights(1, 2).Paginate(r, r.Page(15))
 ```
 
-`MinSimilarity` sets the least similarity of a hybrid search's semantic matches. A hybrid search has at most 1,000 matches, so a page past them returns an error.
+`MinSimilarity` sets the least similarity of a hybrid search's semantic matches on the database engine and on Typesense. Meilisearch and Turbopuffer rank every nearest neighbor into a hybrid search instead, so a hybrid search there may also find a post that matches neither the reader's words nor, closely, their meaning, after the posts that do. Meilisearch also combines the two rankings by score rather than by position, so the order of the first few posts can differ from the database engine's. A hybrid search has at most 1,000 matches, and a page past the last match is empty, as it is for a text search.
+
+<a name="letting-the-engine-embed"></a>
+### Letting the engine embed
+
+If you'd rather not call an embedding provider from your application, Meilisearch, Typesense, and Turbopuffer can embed your posts and the reader's terms themselves. Leave out the embedding field and `SearchEmbedder`, and tell the engine which model to use. `Semantic` and `Hybrid` then work as they do with your own embeddings.
+
+On Typesense, set `TYPESENSE_EMBEDDING_MODEL` to a model Typesense runs, such as its built-in `ts/all-MiniLM-L12-v2`. Then run `search:index`, which adds an `embedding` field that Typesense computes from the post's text fields:
+
+```ini
+TYPESENSE_EMBEDDING_MODEL=ts/all-MiniLM-L12-v2
+```
+
+On Turbopuffer, set `TURBOPUFFER_EMBEDDING_MODEL` to one of [Turbopuffer's embedding models](https://turbopuffer.com/docs/embedding) available in your region. Laravel writes each post's text fields, joined with blank lines, to an `embedding_input` attribute that Turbopuffer embeds. Turbopuffer bills each token it embeds, so run `search:import` once to embed the posts you already have rather than on every deploy:
+
+```ini
+TURBOPUFFER_EMBEDDING_MODEL=nvidia/nemotron-3-embed-8b
+```
+
+On Meilisearch, add an embedder to the index's settings yourself, such as a Hugging Face or OpenAI embedder with a `documentTemplate` that names the post's fields, as [Meilisearch's AI-powered search guide](https://www.meilisearch.com/docs/capabilities/hybrid_search/getting_started) describes. Then set `MEILISEARCH_EMBEDDER` to the embedder's name:
+
+```ini
+MEILISEARCH_EMBEDDER=posts
+```
+
+A semantic search of a model with neither an embedding field nor the engine's variable returns an error that names both ways to add embeddings.
 
 <a name="choosing-what-the-index-holds"></a>
 ## Choosing what the index holds

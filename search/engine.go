@@ -221,7 +221,9 @@ type Request struct {
 	// searches have no Orders.
 	Mode Mode
 	// Vector is the terms' embedding, from the application's embedder,
-	// for a semantic or hybrid search.
+	// for a semantic or hybrid search of a model with an embedding field.
+	// It's nil for a model without one, whose engine embeds the terms
+	// itself, or returns an error that says how to embed them.
 	Vector db.Vector
 	// MinSimilarity is the least cosine similarity, from 0 to 1, of a
 	// semantic or hybrid search's semantic matches.

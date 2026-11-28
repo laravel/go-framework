@@ -2,8 +2,11 @@ package search_test
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"maps"
 	"net/url"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -108,6 +111,8 @@ func TestMeilisearchWritesTaggedFieldsAndTranslatesSearches(t *testing.T) {
 			return httpclienttest.JSON(map[string]any{"message": "Index not found.", "code": "index_not_found"}).WithStatus(404)
 		case "GET /indexes/searchtest_posts/settings/ranking-rules", "GET /indexes/published_posts/settings/ranking-rules", "GET /indexes/counted_posts/settings/ranking-rules":
 			return httpclienttest.JSON([]string{"words", "typo", "proximity", "attributeRank", "sort", "wordPosition", "exactness"})
+		case "GET /tasks/1":
+			return httpclienttest.JSON(map[string]any{"uid": 1, "status": "succeeded"})
 		}
 		return httpclienttest.JSON(map[string]any{"taskUid": 1}).WithStatus(202)
 	})
@@ -179,6 +184,15 @@ func TestMeilisearchWritesTaggedFieldsAndTranslatesSearches(t *testing.T) {
 	client.Command("search:index").AssertSuccessful().AssertErrorOutputContains("Index `searchtest_posts` is up to date.")
 	created := sent(http, "POST /indexes")
 	assertJSON(t, "the index", created[0].Body, `{"uid":"searchtest_posts","primaryKey":"id"}`)
+	// The new index's ranking rules exist once its creation task is done...
+	all := http.Sent()
+	creation := slices.Index(all, created[0])
+	rules := slices.IndexFunc(all, func(req *httpclienttest.Request) bool {
+		return routeOf(req) == "GET /indexes/searchtest_posts/settings/ranking-rules"
+	})
+	if creation < 0 || rules < creation || routeOf(all[creation+1]) != "GET /tasks/1" {
+		t.Errorf("search:index read the new index's ranking rules at request %d, after creating it at %d, want the creation task awaited between them", rules, creation)
+	}
 	settings := sent(http, "PATCH /indexes/searchtest_posts/settings")
 	if len(settings) != 1 {
 		t.Fatalf("sent %d settings for searchtest_posts, want 1", len(settings))
@@ -367,8 +381,13 @@ func TestTurbopufferRanksByBM25AndCountsTheMatches(t *testing.T) {
 	if _, err := search.Query[post]("carbonara").OrderByDesc("created_at").Get(ctx); err == nil || err.Error() != "search: Turbopuffer can't order a search of namespace searchtest_posts by `created_at`; every search has terms, and Turbopuffer ranks a query by its text or by one attribute, not both, so remove OrderBy, or use another engine" {
 		t.Errorf("the ordered search returned %v", err)
 	}
-	if _, err := search.Query[post]("carbonara").Paginate(ctx, pagination.Page{Number: 1001, Size: 10}); err == nil || !strings.Contains(err.Error(), "Turbopuffer returns the first 10000 matches of a search, and this search of namespace searchtest_posts asks for matches up to 10010") {
-		t.Errorf("the page past 10,000 returned %v", err)
+	before := len(sent(http, "POST /v2/namespaces/searchtest_posts/query"))
+	past, err := search.Query[post]("carbonara").Paginate(ctx, pagination.Page{Number: 1001, Size: 10})
+	if err != nil || len(past.Items()) != 0 || past.Total() != 3 {
+		t.Errorf("the page past 10,000 has %d of %d posts, %v, want none of the 3 that match", len(past.Items()), past.Total(), err)
+	}
+	if queries = sent(http, "POST /v2/namespaces/searchtest_posts/query"); len(queries) != before+1 || !strings.Contains(string(queries[before].Body), "aggregate_by") {
+		t.Errorf("the page past 10,000 sent %d queries, want only the count", len(queries)-before)
 	}
 
 	client.Command("search:index").AssertSuccessful()
@@ -537,4 +556,297 @@ type taggedArticle struct {
 
 func (taggedArticle) SearchDocument(context.Context) (articleDocument, error) {
 	return articleDocument{}, nil
+}
+
+// vectorEngineClient returns a test client like engineClient's, on
+// PostgreSQL with pgvector when LARAVEL_TEST_POSTGRES_URL is set, of an
+// application whose notes have an embedding that keywords embeds and whose
+// posts have none, with the four notes, a fifth without text, and the posts
+// seeded.
+func vectorEngineClient(t *testing.T, configure func(cfg *config.Config), route func(req *httpclienttest.Request) httpclienttest.Answer) (context.Context, *laraveltest.Client, *httpclienttest.Fake) {
+	t.Helper()
+	file := os.Getenv("LARAVEL_TEST_POSTGRES_URL")
+	if file == "" {
+		t.Skip("LARAVEL_TEST_POSTGRES_URL isn't set")
+	}
+	conn, err := db.Open(db.Config{URL: file}, drivers...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	createTables(t, conn)
+	createNotes(t, conn)
+	cfg := laraveltest.Config()
+	cfg.Database.URL = file
+	configure(cfg)
+	client := laraveltest.New(t, laravel.Options{Config: cfg, Drivers: drivers, Searchable: []any{note{}, post{}}, SearchEmbedder: &keywords{}})
+	fake := httpclienttest.New(client).PreventStrayRequests().Respond("*", httpclienttest.AnswerFunc(route))
+	ctx := client.Context()
+	seedNotes(t, ctx)
+	if err := model.Create(ctx, &note{Category: "draft"}); err != nil {
+		t.Fatal(err)
+	}
+	seed(t, ctx)
+
+	return ctx, client, fake
+}
+
+// sentDocument returns the document with id that the last of requests
+// holding it sent, as a JSON array of documents or as JSON lines.
+func sentDocument(t *testing.T, requests []*httpclienttest.Request, rows string, id any) map[string]any {
+	t.Helper()
+	for _, req := range slices.Backward(requests) {
+		var documents []map[string]any
+		if rows != "" {
+			var body map[string]jsontext.Value
+			if json.Unmarshal(req.Body, &body) != nil || json.Unmarshal(body[rows], &documents) != nil {
+				continue
+			}
+		} else if json.Unmarshal(req.Body, &documents) != nil {
+			for line := range strings.Lines(string(req.Body)) {
+				var d map[string]any
+				if json.Unmarshal([]byte(line), &d) == nil {
+					documents = append(documents, d)
+				}
+			}
+		}
+		for _, d := range documents {
+			if reflect.DeepEqual(d["id"], id) {
+				return d
+			}
+		}
+	}
+	t.Fatalf("no request sent the document %v", id)
+
+	return nil
+}
+
+func noteTitles(t *testing.T, notes []note, err error) []string {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return titlesOf(notes)
+}
+
+func TestMeilisearchSearchesByMeaning(t *testing.T) {
+	ctx, client, http := vectorEngineClient(t, func(cfg *config.Config) {
+		cfg.Search.Engine = "meilisearch"
+		cfg.Search.Meilisearch = config.Meilisearch{Host: "http://meili.test", Key: "secret", Embedder: "posts-embedder"}
+	}, func(req *httpclienttest.Request) httpclienttest.Answer {
+		switch routeOf(req) {
+		case "POST /indexes/searchtest_notes/search":
+			return httpclienttest.JSON(map[string]any{"hits": []any{map[string]any{"id": 1}, map[string]any{"id": 3}}, "totalHits": 2})
+		case "POST /indexes/searchtest_posts/search":
+			return httpclienttest.JSON(map[string]any{"hits": []any{map[string]any{"id": 2}, map[string]any{"id": 3}}, "totalHits": 2})
+		case "GET /indexes/searchtest_notes", "GET /indexes/searchtest_posts":
+			return httpclienttest.JSON(map[string]any{"message": "Index not found.", "code": "index_not_found"}).WithStatus(404)
+		case "GET /indexes/searchtest_notes/settings/ranking-rules", "GET /indexes/searchtest_posts/settings/ranking-rules":
+			return httpclienttest.JSON([]string{"words", "typo", "proximity", "attributeRank", "sort", "wordPosition", "exactness"})
+		case "GET /tasks/1":
+			return httpclienttest.JSON(map[string]any{"uid": 1, "status": "succeeded"})
+		}
+		return httpclienttest.JSON(map[string]any{"taskUid": 1}).WithStatus(202)
+	})
+
+	// Meilisearch reads a document's embedding from _vectors, under the
+	// embedder named after the field...
+	upserts := sent(http, "POST /indexes/searchtest_notes/documents")
+	if d := sentDocument(t, upserts, "", 1.0); !reflect.DeepEqual(d["_vectors"], map[string]any{"embedding": []any{1.0, 0.0, 0.0, 1.0}}) || d["embedding"] != nil {
+		t.Errorf("sent the carbonara note as %v, want its embedding only under _vectors", d)
+	}
+	if d := sentDocument(t, upserts, "", 5.0); !reflect.DeepEqual(d["_vectors"], map[string]any{"embedding": nil}) {
+		t.Errorf("sent the note without text as %v, want a null embedding", d)
+	}
+
+	found, err := search.Query[note]("pasta").Semantic().Limit(10).Get(ctx)
+	if got := noteTitles(t, found, err); !slices.Equal(got, []string{"How I make carbonara", "Spaghetti for dessert"}) {
+		t.Errorf("found %q", got)
+	}
+	if _, err := search.Query[note]("pasta").Hybrid().Weights(1, 3).WhereEq("category", "dessert").Limit(10).Get(ctx); err != nil {
+		t.Fatal(err)
+	}
+	searches := sent(http, "POST /indexes/searchtest_notes/search")
+	// A semantic search's least similarity of 0.6 is a ranking score of
+	// 0.8, and a hybrid search keeps every match...
+	assertJSON(t, "the semantic search", searches[0].Body, `{"q":"pasta","vector":[1,0,0,1],"hybrid":{"embedder":"embedding","semanticRatio":1},"rankingScoreThreshold":0.8,"page":1,"hitsPerPage":10}`)
+	assertJSON(t, "the hybrid search", searches[1].Body, `{"q":"pasta","vector":[1,0,0,1],"hybrid":{"embedder":"embedding","semanticRatio":0.75},"filter":"category=\"dessert\"","page":1,"hitsPerPage":10}`)
+
+	// The posts have no embedding field, so Meilisearch embeds the terms
+	// with MEILISEARCH_EMBEDDER...
+	posts, err := search.Query[post]("pasta recipes").Semantic().MinSimilarity(0.5).Limit(10).Get(ctx)
+	if got := searchedTitles(t, posts, err); !slices.Equal(got, []string{"Carbonara at home", "Weeknight dinners"}) {
+		t.Errorf("found %q", got)
+	}
+	assertJSON(t, "the semantic search of posts", sent(http, "POST /indexes/searchtest_posts/search")[0].Body, `{"q":"pasta recipes","hybrid":{"embedder":"posts-embedder","semanticRatio":1},"rankingScoreThreshold":0.75,"page":1,"hitsPerPage":10}`)
+
+	client.Command("search:index").AssertSuccessful()
+	for _, settings := range sent(http, "PATCH /indexes/searchtest_notes/settings") {
+		assertJSON(t, "the notes' settings", settings.Body, `{"searchableAttributes":["title","body"],"filterableAttributes":["id","category"],"sortableAttributes":["id","created_at"],"rankingRules":["sort","words","typo","proximity","attributeRank","wordPosition","exactness"],"embedders":{"embedding":{"source":"userProvided","dimensions":4}}}`)
+	}
+	for _, settings := range sent(http, "PATCH /indexes/searchtest_posts/settings") {
+		if strings.Contains(string(settings.Body), "embedders") {
+			t.Errorf("set the posts' settings to %s, want MEILISEARCH_EMBEDDER's embedder left as the index's settings have it", settings.Body)
+		}
+	}
+}
+
+func TestTypesenseSearchesByMeaningThroughMultiSearch(t *testing.T) {
+	ctx, client, http := vectorEngineClient(t, func(cfg *config.Config) {
+		cfg.Search.Engine = "typesense"
+		cfg.Search.Typesense = config.Typesense{Host: "typesense.test", Port: 8108, Protocol: "http", APIKey: "xyz", EmbeddingModel: "ts/all-MiniLM-L12-v2"}
+	}, func(req *httpclienttest.Request) httpclienttest.Answer {
+		switch routeOf(req) {
+		case "POST /collections/searchtest_notes/documents/import", "POST /collections/searchtest_posts/documents/import":
+			return httpclienttest.Text(`{"success":true}`)
+		case "POST /multi_search":
+			ids := []any{"1", "3"}
+			if strings.Contains(string(req.Body), "searchtest_posts") {
+				ids = []any{"2", "3"}
+			}
+			var hits []any
+			for _, id := range ids {
+				hits = append(hits, map[string]any{"document": map[string]any{"id": id}})
+			}
+			return httpclienttest.JSON(map[string]any{"results": []any{map[string]any{"found": 2, "hits": hits}}})
+		case "GET /collections/searchtest_notes", "GET /collections/searchtest_posts":
+			return httpclienttest.JSON(map[string]any{"message": "Not Found"}).WithStatus(404)
+		}
+		return httpclienttest.JSON(map[string]any{})
+	})
+
+	// Typesense rejects a null vector, so a note without text has no
+	// embedding field...
+	imports := sent(http, "POST /collections/searchtest_notes/documents/import")
+	if d := sentDocument(t, imports, "", "1"); !reflect.DeepEqual(d["embedding"], []any{1.0, 0.0, 0.0, 1.0}) {
+		t.Errorf("sent the carbonara note as %v, want its embedding", d)
+	}
+	if d := sentDocument(t, imports, "", "5"); slices.Contains(slices.Collect(maps.Keys(d)), "embedding") {
+		t.Errorf("sent the note without text as %v, want no embedding field", d)
+	}
+
+	found, err := search.Query[note]("pasta").Semantic().Limit(10).Get(ctx)
+	if got := noteTitles(t, found, err); !slices.Equal(got, []string{"How I make carbonara", "Spaghetti for dessert"}) {
+		t.Errorf("found %q", got)
+	}
+	if _, err := search.Query[note]("pasta").Hybrid().Weights(1, 3).MinSimilarity(0.5).Limit(10).Get(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := search.Query[post]("pasta recipes").Semantic().Limit(10).Get(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := search.Query[post]("pasta").Hybrid().Limit(10).Get(ctx); err != nil {
+		t.Fatal(err)
+	}
+	searches := sent(http, "POST /multi_search")
+	if len(searches) != 4 {
+		t.Fatalf("sent %d multi-searches, want 4", len(searches))
+	}
+	assertJSON(t, "the semantic search", searches[0].Body, `{"searches":[{"collection":"searchtest_notes","q":"*","query_by":"title,body","vector_query":"embedding:([1,0,0,1], k: 1000, distance_threshold: 0.4)","exclude_fields":"embedding","page":"1","per_page":"10"}]}`)
+	assertJSON(t, "the hybrid search", searches[1].Body, `{"searches":[{"collection":"searchtest_notes","q":"pasta","query_by":"title,body","vector_query":"embedding:([1,0,0,1], k: 1000, distance_threshold: 0.5, alpha: 0.75)","exclude_fields":"embedding","page":"1","per_page":"10"}]}`)
+	// The posts have no embedding field, so Typesense embeds them and the
+	// terms with TYPESENSE_EMBEDDING_MODEL...
+	assertJSON(t, "the semantic search of posts", searches[2].Body, `{"searches":[{"collection":"searchtest_posts","q":"pasta recipes","query_by":"embedding","prefix":"false","vector_query":"embedding:([], k: 1000, distance_threshold: 0.4)","exclude_fields":"embedding","page":"1","per_page":"10"}]}`)
+	assertJSON(t, "the hybrid search of posts", searches[3].Body, `{"searches":[{"collection":"searchtest_posts","q":"pasta","query_by":"title,slug,body,embedding","query_by_weights":"3,1,1,0","prefix":"true,true,true,false","vector_query":"embedding:([], k: 1000, distance_threshold: 0.4, alpha: 0.5)","exclude_fields":"embedding","page":"1","per_page":"10"}]}`)
+
+	client.Command("search:index").AssertSuccessful()
+	collections := map[string][]byte{}
+	for _, created := range sent(http, "POST /collections") {
+		var collection struct {
+			Name string `json:"name"`
+		}
+		if err := json.Unmarshal(created.Body, &collection); err != nil {
+			t.Fatal(err)
+		}
+		collections[collection.Name] = created.Body
+	}
+	if len(collections) != 2 {
+		t.Fatalf("created the collections %v, want the notes and the posts", slices.Collect(maps.Keys(collections)))
+	}
+	assertJSON(t, "the notes' collection", collections["searchtest_notes"], `{"name":"searchtest_notes","fields":[
+		{"name":"title","type":"string","facet":false,"sort":false,"optional":false},
+		{"name":"body","type":"string","facet":false,"sort":false,"optional":false},
+		{"name":"category","type":"string","facet":true,"sort":false,"optional":false},
+		{"name":"embedding","type":"float[]","facet":false,"sort":false,"optional":true,"num_dim":4},
+		{"name":"created_at","type":"int64","facet":false,"sort":true,"optional":false}]}`)
+	assertJSON(t, "the posts' collection", collections["searchtest_posts"], `{"name":"searchtest_posts","fields":[
+		{"name":"user_id","type":"int64","facet":true,"sort":false,"optional":false},
+		{"name":"title","type":"string","facet":false,"sort":false,"optional":false},
+		{"name":"slug","type":"string","facet":true,"sort":false,"optional":false},
+		{"name":"body","type":"string","facet":false,"sort":false,"optional":false},
+		{"name":"published","type":"bool","facet":true,"sort":false,"optional":false},
+		{"name":"created_at","type":"int64","facet":true,"sort":true,"optional":false},
+		{"name":"embedding","type":"float[]","facet":false,"sort":false,"optional":false,"embed":{"from":["title","slug","body"],"model_config":{"model_name":"ts/all-MiniLM-L12-v2"}}}]}`)
+}
+
+func TestTurbopufferSearchesByMeaningAndFusesRanks(t *testing.T) {
+	ctx, client, http := vectorEngineClient(t, func(cfg *config.Config) {
+		cfg.Search.Engine = "turbopuffer"
+		cfg.Search.Turbopuffer = config.Turbopuffer{APIKey: "tpuf_test", Region: "gcp-us-central1", EmbeddingModel: "openai/text-embedding-3-small"}
+	}, func(req *httpclienttest.Request) httpclienttest.Answer {
+		switch routeOf(req) {
+		case "POST /v2/namespaces/searchtest_notes/query":
+			if strings.Contains(string(req.Body), "rerank_by") {
+				return httpclienttest.JSON(map[string]any{"results": []any{map[string]any{"rows": []any{
+					map[string]any{"id": 3, "$dist": 0.03},
+					map[string]any{"id": 1, "$dist": 0.02},
+					map[string]any{"id": 4, "$dist": 0.01},
+				}}}})
+			}
+			// Cosine distances of 0, 0.29, and 0.78: the Japan note is
+			// less than 0.6 similar...
+			return httpclienttest.JSON(map[string]any{"rows": []any{
+				map[string]any{"id": 1, "$dist": 0},
+				map[string]any{"id": 3, "$dist": 0.29},
+				map[string]any{"id": 4, "$dist": 0.78},
+			}})
+		case "POST /v2/namespaces/searchtest_posts/query":
+			return httpclienttest.JSON(map[string]any{"rows": []any{map[string]any{"id": 2, "$dist": 0.1}, map[string]any{"id": 3, "$dist": 0.2}}})
+		}
+		return httpclienttest.JSON(map[string]any{"status": "OK"})
+	})
+
+	// Every row of a namespace with a vector attribute has a vector, so
+	// the note without text is deleted instead...
+	writes := sent(http, "POST /v2/namespaces/searchtest_notes")
+	schema := `{"id":"uint","title":{"type":"string","full_text_search":true},"body":{"type":"string","full_text_search":true},"category":"string","embedding":{"type":"[4]f32","ann":true},"created_at":"int"}`
+	if d := sentDocument(t, writes, "upsert_rows", 1.0); !reflect.DeepEqual(d["embedding"], []any{1.0, 0.0, 0.0, 1.0}) {
+		t.Errorf("wrote the carbonara note as %v, want its embedding", d)
+	}
+	assertJSON(t, "the write of the note without text", writes[4].Body, `{"deletes":[5],"schema":`+schema+`,"distance_metric":"cosine_distance"}`)
+
+	found, err := search.Query[note]("pasta").Semantic().Limit(10).Get(ctx)
+	if got := noteTitles(t, found, err); !slices.Equal(got, []string{"How I make carbonara", "Spaghetti for dessert"}) {
+		t.Errorf("found %q, want the notes at least 0.6 similar", got)
+	}
+	page, err := search.Query[note]("pasta").Semantic().Paginate(ctx, pagination.Page{Number: 1, Size: 1})
+	if err != nil || page.Total() != 2 || !slices.Equal(titlesOf(page.Items()), []string{"How I make carbonara"}) {
+		t.Errorf("the first page has %q of %d, %v, want the carbonara note of 2", titlesOf(page.Items()), page.Total(), err)
+	}
+	hybrid, err := search.Query[note]("pasta").Hybrid().Weights(1, 3).WhereEq("category", "dessert").Limit(2).Get(ctx)
+	if got := noteTitles(t, hybrid, err); !slices.Equal(got, []string{"Spaghetti for dessert", "How I make carbonara"}) {
+		t.Errorf("the hybrid search found %q, want the fused order's first two", got)
+	}
+	queries := sent(http, "POST /v2/namespaces/searchtest_notes/query")
+	assertJSON(t, "the semantic search", queries[0].Body, `{"rank_by":["embedding","ANN",[1,0,0,1]],"limit":10}`)
+	assertJSON(t, "the counted semantic search", queries[1].Body, `{"rank_by":["embedding","ANN",[1,0,0,1]],"limit":10000}`)
+	filter := `["category","Eq","dessert"]`
+	text := `{"rank_by":["Sum",[["title","BM25","pasta"],["body","BM25","pasta"]]],"filters":` + filter + `,"limit":1000}`
+	assertJSON(t, "the hybrid search", queries[2].Body, `{"queries":[`+text+`,{"rank_by":["embedding","ANN",[1,0,0,1]],"filters":`+filter+`,"limit":1000}],"rerank_by":["RRF",{"weights":[1,3]}],"limit":1000}`)
+
+	// The posts have no embedding field, so Turbopuffer embeds their text
+	// fields, joined, and the terms with TURBOPUFFER_EMBEDDING_MODEL...
+	if d := sentDocument(t, sent(http, "POST /v2/namespaces/searchtest_posts"), "upsert_rows", 1.0); d["embedding_input"] != "Hello World\n\nhello-world\n\nA first post." {
+		t.Errorf("wrote the first post as %v, want its text fields joined in embedding_input", d)
+	}
+	posts, err := search.Query[post]("pasta recipes").Semantic().Limit(10).Get(ctx)
+	if got := searchedTitles(t, posts, err); !slices.Equal(got, []string{"Carbonara at home", "Weeknight dinners"}) {
+		t.Errorf("found %q", got)
+	}
+	assertJSON(t, "the semantic search of posts", sent(http, "POST /v2/namespaces/searchtest_posts/query")[0].Body, `{"rank_by":["embedding_input","ANN",["Embed","pasta recipes"]],"limit":10}`)
+
+	client.Command("search:index").AssertSuccessful()
+	writes = sent(http, "POST /v2/namespaces/searchtest_posts")
+	assertJSON(t, "the posts' schema", writes[len(writes)-1].Body, `{"create_namespace":true,"distance_metric":"cosine_distance","schema":{"id":"uint","user_id":"int","title":{"type":"string","full_text_search":true},"slug":{"type":"string","full_text_search":true,"filterable":true},"body":{"type":"string","full_text_search":true},"published":"bool","created_at":"int","embedding_input":{"type":"string","embed":"openai/text-embedding-3-small","filterable":false}}}`)
 }

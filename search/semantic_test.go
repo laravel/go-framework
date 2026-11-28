@@ -252,8 +252,17 @@ func TestSemanticSearchesRankNotesByMeaning(t *testing.T) {
 		if err != nil || !simple.HasMorePages() || !slices.Equal(titlesOf(simple.Items()), []string{"Spaghetti for dessert"}) {
 			t.Errorf("page 1 of the hybrid search has %q, more %v, %v, want the spaghetti note and more", titlesOf(simple.Items()), simple.HasMorePages(), err)
 		}
-		if _, err := search.Query[note]("pasta").Hybrid().Paginate(ctx, pagination.Page{Number: 11, Size: 100}); err == nil || !strings.Contains(err.Error(), "has at most 1000 matches, so it has no page 11 of 100") {
-			t.Errorf("page 11 of 100 of a hybrid search returned %v, want an error that it has at most 1,000 matches", err)
+		// A page past the last match, such as one a reader typed into the
+		// URL, is empty, and still counts the matches...
+		for _, number := range []int{3, 11} {
+			past, err := search.Query[note]("pasta").Hybrid().Paginate(ctx, pagination.Page{Number: number, Size: 100})
+			if err != nil || past.Total() != 2 || len(past.Items()) != 0 {
+				t.Errorf("page %d of 100 of the hybrid search has %q of %d, %v, want no notes of 2", number, titlesOf(past.Items()), past.Total(), err)
+			}
+		}
+		pastSimple, err := search.Query[note]("pasta").Hybrid().SimplePaginate(ctx, pagination.Page{Number: 11, Size: 100})
+		if err != nil || pastSimple.HasMorePages() || len(pastSimple.Items()) != 0 {
+			t.Errorf("simple page 11 of 100 of the hybrid search has %q, more %v, %v, want no notes and no more", titlesOf(pastSimple.Items()), pastSimple.HasMorePages(), err)
 		}
 		// The searches embedded only their terms...
 		if got := embedder.batches(); slices.ContainsFunc(got, func(n int) bool { return n != 1 }) {

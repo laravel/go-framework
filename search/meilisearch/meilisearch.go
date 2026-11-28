@@ -13,6 +13,14 @@
 // tags. Meilisearch rejects a filter or a sort on an attribute it wasn't told
 // about. The engine sends its requests through package httpclient, so
 // httpclienttest records them in tests.
+//
+// A model's embedding field becomes a userProvided embedder named after the
+// field's column, which search:index adds to the index, and documents hold
+// the field's vector under _vectors. Semantic and hybrid searches send the
+// terms' embedding with hybrid.semanticRatio. For a model without an
+// embedding field, MEILISEARCH_EMBEDDER names an embedder that you set up in
+// the index's settings, such as a Hugging Face or OpenAI embedder, which
+// Meilisearch embeds the documents and the terms with.
 package meilisearch
 
 import (
@@ -26,6 +34,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"go.laravel.com/config"
 	"go.laravel.com/httpclient"
@@ -60,9 +69,15 @@ func path(name, rest string) string {
 // Upsert adds documents to the index, replacing the documents with their
 // keys. Meilisearch creates a missing index.
 func (e *Engine) Upsert(ctx context.Context, index *search.Index, documents []search.Document) error {
+	embedding, embeds := index.Embedding()
 	body := make([]map[string]any, len(documents))
 	for i, d := range documents {
 		body[i] = d.Values
+		if embeds {
+			body[i] = maps.Clone(d.Values)
+			delete(body[i], embedding.Column)
+			body[i]["_vectors"] = map[string]any{embedding.Column: d.Values[embedding.Column]}
+		}
 	}
 	route := path(index.Name, "/documents?primaryKey="+url.QueryEscape(index.Key.Column))
 	res, err := e.client().JSON(body).Post(ctx, route)
@@ -81,10 +96,12 @@ func (e *Engine) Delete(ctx context.Context, index *search.Index, keys []any) er
 // Search returns the keys of the documents that match request, best match
 // first, or in request's order.
 func (e *Engine) Search(ctx context.Context, index *search.Index, request search.Request) (search.Hits, error) {
-	if request.Mode != search.TextSearch {
-		return search.Hits{}, fmt.Errorf("search: the Meilisearch engine doesn't run semantic or hybrid searches yet; search %s with text, or set SEARCH_ENGINE=database", index.Name)
-	}
 	body := map[string]any{"q": request.Terms}
+	if request.Mode != search.TextSearch {
+		if err := e.semantic(index, request, body); err != nil {
+			return search.Hits{}, err
+		}
+	}
 	if filter, err := filters(index, request.Filters); err != nil {
 		return search.Hits{}, err
 	} else if filter != "" {
@@ -137,6 +154,29 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 	return hits, nil
 }
 
+// semantic adds the parameters of a semantic or hybrid search to body: the
+// embedder, the share of the ranking that's semantic, the terms' embedding
+// when the application embeds, and a semantic search's least similarity.
+func (e *Engine) semantic(index *search.Index, request search.Request, body map[string]any) error {
+	embedder := e.settings.Embedder
+	if f, ok := index.Embedding(); ok {
+		embedder = f.Column
+		body["vector"] = request.Vector
+	} else if embedder == "" {
+		return fmt.Errorf("search: a semantic or hybrid search of index %s needs embeddings; tag a db.Vector field of %s search:\"embedding,dimensions=N\" and set laravel.Options.SearchEmbedder, or set MEILISEARCH_EMBEDDER to an embedder in the index's settings", index.Name, index.Model)
+	}
+	ratio := 1.0
+	if request.Mode == search.HybridSearch {
+		ratio = request.SemanticWeight / (request.TextWeight + request.SemanticWeight)
+	} else {
+		// A semantic search's ranking score is (1 + cosine similarity) / 2...
+		body["rankingScoreThreshold"] = (1 + request.MinSimilarity) / 2
+	}
+	body["hybrid"] = map[string]any{"embedder": embedder, "semanticRatio": ratio}
+
+	return nil
+}
+
 // Flush removes every document from the index.
 func (e *Engine) Flush(ctx context.Context, index *search.Index) error {
 	route := path(index.Name, "/documents")
@@ -160,6 +200,13 @@ func (e *Engine) SyncIndex(ctx context.Context, index *search.Index) error {
 	if err := answered(res, err, method, route); err != nil {
 		return err
 	}
+	if method == "POST" {
+		// The index exists once Meilisearch runs the task that creates it,
+		// and its ranking rules come from it...
+		if err := e.await(ctx, index, res.Body); err != nil {
+			return err
+		}
+	}
 
 	// Meilisearch ranks by relevance before it sorts, and an order replaces
 	// relevance, so sort goes first among the index's ranking rules...
@@ -181,10 +228,58 @@ func (e *Engine) SyncIndex(ctx context.Context, index *search.Index) error {
 	return answered(res, err, "PATCH", route)
 }
 
+// await waits for the task that created the index, whose taskUid answer
+// holds, to finish. Another process creating the index first counts as
+// created.
+func (e *Engine) await(ctx context.Context, index *search.Index, answer []byte) error {
+	var enqueued struct {
+		TaskUID int `json:"taskUid"`
+	}
+	if err := json.Unmarshal(answer, &enqueued); err != nil {
+		return fmt.Errorf("search: Meilisearch's answer to the creation of index %s isn't a task: %w", index.Name, err)
+	}
+	route := "/tasks/" + strconv.Itoa(enqueued.TaskUID)
+	for {
+		res, err := e.client().Get(ctx, route)
+		if err := answered(res, err, "GET", route); err != nil {
+			return err
+		}
+		var task struct {
+			Status string `json:"status"`
+			Error  *struct {
+				Message string `json:"message"`
+				Code    string `json:"code"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(res.Body, &task); err != nil {
+			return fmt.Errorf("search: Meilisearch's answer to `GET %s` isn't a task: %w", route, err)
+		}
+		switch task.Status {
+		case "succeeded":
+			return nil
+		case "failed", "canceled":
+			if task.Error != nil && task.Error.Code == "index_already_exists" {
+				return nil
+			}
+			message := task.Status
+			if task.Error != nil {
+				message = task.Error.Message
+			}
+			return fmt.Errorf("search: Meilisearch didn't create index %s: %s", index.Name, message)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
 // settings returns the attributes that SyncIndex sets: the
 // searchableAttributes, the text fields with the heaviest first; the
-// filterableAttributes, the key and the fields tagged filter; and the
-// sortableAttributes, the key and the fields tagged sort.
+// filterableAttributes, the key and the fields tagged filter; the
+// sortableAttributes, the key and the fields tagged sort; and for an index
+// with an embedding field, a userProvided embedder named after its column.
 func settings(index *search.Index) map[string]any {
 	text := slices.Clone(index.Text())
 	slices.SortStableFunc(text, func(a, b search.Field) int { return b.Weight - a.Weight })
@@ -202,7 +297,12 @@ func settings(index *search.Index) map[string]any {
 		}
 	}
 
-	return map[string]any{"searchableAttributes": searchable, "filterableAttributes": filterable, "sortableAttributes": sortable}
+	all := map[string]any{"searchableAttributes": searchable, "filterableAttributes": filterable, "sortableAttributes": sortable}
+	if f, ok := index.Embedding(); ok {
+		all["embedders"] = map[string]any{f.Column: map[string]any{"source": "userProvided", "dimensions": f.Dimensions}}
+	}
+
+	return all
 }
 
 // DeleteIndex deletes the index called name.

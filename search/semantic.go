@@ -133,10 +133,12 @@ func (b *Builder[T]) checkMode(s *Searcher, ix *index, dialect db.Dialect) error
 			errs = append(errs, fmt.Errorf("search: Weights takes positive weights, but the search of `%s` passed %v and %v", ix.Model, b.weights[0], b.weights[1]))
 		}
 	}
-	if _, ok := ix.Embedding(); !ok {
+	// An engine that keeps an index may embed a model without an embedding
+	// field itself, and says so when it can't...
+	if _, ok := ix.Embedding(); !ok && s.engine() == nil {
 		errs = append(errs, fmt.Errorf(`search: a %s search of `+"`%s`"+` compares embeddings, but `+"`%[3]s`"+` has no embedding field; add a db.Vector field tagged search:"embedding,dimensions=N", such as Embedding db.Vector `+"`json:\"embedding\" search:\"embedding,dimensions=1536\"`", name, ix.Model, ix.tagged()))
 	}
-	if s.cfg.Embedder == nil {
+	if s.cfg.Embedder == nil && (s.engine() == nil || ix.embeds()) {
 		errs = append(errs, s.noEmbedder(ix, name+" search"))
 	}
 	if s.engine() == nil && dialect != db.Postgres && dialect != db.MariaDB {
@@ -172,9 +174,10 @@ func (b *Builder[T]) weighed() (float64, float64) {
 }
 
 // vector returns the embedding of the search's terms, or nil for a text
-// search.
+// search, or for a model without an embedding field, whose engine embeds
+// the terms itself.
 func (b *Builder[T]) vector(ctx context.Context, s *Searcher, ix *index) (db.Vector, error) {
-	if b.mode == TextSearch {
+	if b.mode == TextSearch || !ix.embeds() {
 		return nil, nil
 	}
 	vectors, err := s.embed(ctx, ix, []string{b.terms})
@@ -310,12 +313,8 @@ func compareKeys(a, b any) int {
 }
 
 // hybridPage returns the models of page among a hybrid search's matches,
-// keys, and extra models after it. It returns an error when the page reaches
-// past the fusedHits matches that a hybrid search has at most.
+// keys, and extra models after it. A page past the last match is empty.
 func (b *Builder[T]) hybridPage(ctx context.Context, ix *index, keys []any, page pagination.Page, extra int) ([]T, error) {
-	if page.Offset()+max(page.Size, 1) > fusedHits {
-		return nil, fmt.Errorf("search: a hybrid search of `%s` has at most %d matches, so it has no page %d of %d; ask for an earlier page, or a smaller page size", ix.Model, fusedHits, page.Number, page.Size)
-	}
 	from := min(page.Offset(), len(keys))
 
 	return b.load(ctx, ix, keys[from:min(from+max(page.Size, 1)+extra, len(keys))])

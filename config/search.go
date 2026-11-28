@@ -41,6 +41,10 @@ type Meilisearch struct {
 	// Key is the API key, read from MEILISEARCH_KEY. A server without a
 	// master key needs none.
 	Key string
+	// Embedder names an embedder in each index's settings, read from
+	// MEILISEARCH_EMBEDDER, which embeds the documents and the terms of
+	// semantic and hybrid searches of models without an embedding field.
+	Embedder string
 }
 
 // Typesense holds the settings of the typesense search engine.
@@ -56,6 +60,11 @@ type Typesense struct {
 	Protocol string
 	// APIKey is the API key, read from TYPESENSE_API_KEY.
 	APIKey string
+	// EmbeddingModel names a model that Typesense embeds with, read from
+	// TYPESENSE_EMBEDDING_MODEL, such as ts/all-MiniLM-L12-v2. Collections
+	// of models without an embedding field then hold an embedding of their
+	// text fields, which semantic and hybrid searches compare.
+	EmbeddingModel string
 }
 
 // Turbopuffer holds the settings of the turbopuffer search engine.
@@ -65,6 +74,11 @@ type Turbopuffer struct {
 	// Region is the region of the key's organization, read from
 	// TURBOPUFFER_REGION. It defaults to gcp-us-central1.
 	Region string
+	// EmbeddingModel names a model that Turbopuffer embeds with, read from
+	// TURBOPUFFER_EMBEDDING_MODEL. Namespaces of models without an embedding
+	// field then hold an embedding of their text fields, which semantic and
+	// hybrid searches compare.
+	EmbeddingModel string
 }
 
 func searchFromEnv(env *Env) Search {
@@ -75,18 +89,21 @@ func searchFromEnv(env *Env) Search {
 		DebounceFor: 5 * time.Second,
 		MaxWait:     time.Minute,
 		Meilisearch: Meilisearch{
-			Host: env.String("MEILISEARCH_HOST", "http://localhost:7700"),
-			Key:  env.String("MEILISEARCH_KEY", ""),
+			Host:     env.String("MEILISEARCH_HOST", "http://localhost:7700"),
+			Key:      env.String("MEILISEARCH_KEY", ""),
+			Embedder: env.String("MEILISEARCH_EMBEDDER", ""),
 		},
 		Typesense: Typesense{
-			Host:     env.String("TYPESENSE_HOST", "localhost"),
-			Port:     env.Int("TYPESENSE_PORT", 8108),
-			Protocol: env.String("TYPESENSE_PROTOCOL", "http"),
-			APIKey:   env.String("TYPESENSE_API_KEY", ""),
+			Host:           env.String("TYPESENSE_HOST", "localhost"),
+			Port:           env.Int("TYPESENSE_PORT", 8108),
+			Protocol:       env.String("TYPESENSE_PROTOCOL", "http"),
+			APIKey:         env.String("TYPESENSE_API_KEY", ""),
+			EmbeddingModel: env.String("TYPESENSE_EMBEDDING_MODEL", ""),
 		},
 		Turbopuffer: Turbopuffer{
-			APIKey: env.String("TURBOPUFFER_API_KEY", ""),
-			Region: env.String("TURBOPUFFER_REGION", "gcp-us-central1"),
+			APIKey:         env.String("TURBOPUFFER_API_KEY", ""),
+			Region:         env.String("TURBOPUFFER_REGION", "gcp-us-central1"),
+			EmbeddingModel: env.String("TURBOPUFFER_EMBEDDING_MODEL", ""),
 		},
 	}
 }

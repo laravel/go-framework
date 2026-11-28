@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	laravel "go.laravel.com"
 	"go.laravel.com/config"
 	"go.laravel.com/db"
+	"go.laravel.com/httpclient"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/model"
 	"go.laravel.com/pagination"
@@ -78,13 +80,7 @@ func TestEnginesAnswerSearchesForReal(t *testing.T) {
 			client := laraveltest.New(t, laravel.Options{Config: cfg, Drivers: drivers, Searchable: []any{post{}}})
 			ctx := client.Context()
 
-			// Delete the one index this run creates, even when it fails, with
-			// a context that outlives the test's...
-			t.Cleanup(func() {
-				if err := engine.engine(cfg).DeleteIndex(context.WithoutCancel(ctx), prefix+"searchtest_posts"); err != nil {
-					t.Errorf("couldn't delete the index %s: %v", prefix+"searchtest_posts", err)
-				}
-			})
+			cleanUp(t, ctx, engine.name, engine.engine(cfg), prefix+"searchtest_posts")
 			client.Command("search:index").AssertSuccessful().AssertErrorOutputContains("Index `" + prefix + "searchtest_posts` is up to date.")
 			client.Command("search:index").AssertSuccessful()
 			_, _, posts := seed(t, ctx)
@@ -125,17 +121,170 @@ func TestEnginesAnswerSearchesForReal(t *testing.T) {
 	}
 }
 
+// cleanUp deletes the one index called name, which the test creates, when
+// the test ends, even when it fails, with a context that outlives the
+// test's. It logs the name, and checks that a Turbopuffer namespace is gone.
+func cleanUp(t *testing.T, ctx context.Context, name string, engine search.Engine, index string) {
+	t.Helper()
+	t.Logf("%s: this run creates the index %s", name, index)
+	t.Cleanup(func() {
+		ctx := context.WithoutCancel(ctx)
+		if err := engine.DeleteIndex(ctx, index); err != nil {
+			t.Errorf("couldn't delete the index %s: %v", index, err)
+			return
+		}
+		if name != "turbopuffer" {
+			return
+		}
+		res, err := httpclient.BaseURL("https://gcp-us-central1.turbopuffer.com").Token(os.Getenv("TURBOPUFFER_API_KEY")).Get(ctx, "/v1/namespaces/"+index+"/metadata")
+		if err != nil || res.Status != 404 {
+			t.Errorf("after deleting the namespace %s, its metadata answered %v, %v, want a 404", index, res, err)
+			return
+		}
+		t.Logf("turbopuffer: deleted the namespace %s, whose metadata now answers 404", index)
+	})
+}
+
+// TestEnginesAnswerSemanticSearchesForReal syncs notes with the keywords
+// embedder's embeddings to each live engine, from a PostgreSQL table with
+// pgvector, and checks the exact results of semantic and hybrid searches.
+func TestEnginesAnswerSemanticSearchesForReal(t *testing.T) {
+	databaseURL := os.Getenv("LARAVEL_TEST_POSTGRES_URL")
+	for _, engine := range liveEngines {
+		t.Run(engine.name, func(t *testing.T) {
+			if !engine.available() || databaseURL == "" {
+				t.Skip("the engine's URL or key, or LARAVEL_TEST_POSTGRES_URL, isn't set")
+			}
+			random := make([]byte, 4)
+			_, _ = rand.Read(random)
+			prefix := "omega_go_test_" + hex.EncodeToString(random) + "_"
+
+			conn, err := db.Open(db.Config{URL: databaseURL}, drivers...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = conn.Close() })
+			createTables(t, conn)
+			createNotes(t, conn)
+			cfg := laraveltest.Config()
+			cfg.Database.URL = databaseURL
+			cfg.Search.Engine, cfg.Search.Prefix = engine.name, prefix
+			engine.configure(cfg)
+			client := laraveltest.New(t, laravel.Options{Config: cfg, Drivers: drivers, Searchable: []any{note{}}, SearchEmbedder: &keywords{}})
+			ctx := client.Context()
+			cleanUp(t, ctx, engine.name, engine.engine(cfg), prefix+"searchtest_notes")
+			client.Command("search:index").AssertSuccessful().AssertErrorOutputContains("Index `" + prefix + "searchtest_notes` is up to date.")
+			seedNotes(t, ctx)
+
+			// "pasta" embeds as [1 0 0 1]: the carbonara note's similarity is 1,
+			// the spaghetti note's 0.71, the Japan note's 0.22, and the cake's
+			// 0.17...
+			eventually(t, ctx, "the notes at least 0.6 similar to pasta", search.Query[note]("pasta").Semantic(), []string{"How I make carbonara", "Spaghetti for dessert"})
+			eventually(t, ctx, "the notes at least 0.8 similar to pasta", search.Query[note]("pasta").Semantic().MinSimilarity(0.8), []string{"How I make carbonara"})
+			eventually(t, ctx, "the desserts similar to pasta", search.Query[note]("pasta").Semantic().WhereEq("category", "dessert"), []string{"Spaghetti for dessert"})
+			// Only the spaghetti note's text says pasta, and it's second by
+			// meaning, so it leads a fusion of ranks. Typesense keeps the
+			// semantic matches at least 0.6 similar, as the database engine
+			// does, and the others fuse every nearest neighbor. Meilisearch
+			// merges by score instead of rank, and the carbonara note's
+			// semantic score of 1 beats the spaghetti note's text score...
+			hybrid := map[string][]string{
+				"typesense":   {"Spaghetti for dessert", "How I make carbonara"},
+				"meilisearch": {"How I make carbonara", "Spaghetti for dessert", "Packing for Japan", "Chocolate cake"},
+				"turbopuffer": {"Spaghetti for dessert", "How I make carbonara", "Packing for Japan", "Chocolate cake"},
+			}[engine.name]
+			eventually(t, ctx, "the hybrid search for pasta", search.Query[note]("pasta").Hybrid(), hybrid)
+			page, err := search.Query[note]("pasta").Semantic().Paginate(ctx, pagination.Page{Number: 2, Size: 1})
+			if err != nil || page.Total() != 2 || len(page.Items()) != 1 || page.Items()[0].Title != "Spaghetti for dessert" {
+				t.Errorf("page 2 of the semantic search is %v of %d, %v, want the spaghetti note of 2", page, page.Total(), err)
+			}
+		})
+	}
+}
+
+// TestEnginesEmbedNativelyForReal searches posts by meaning with the
+// engines' own embedding models, which run in Docker: Typesense's built-in
+// ts/all-MiniLM-L12-v2, and a Hugging Face embedder in Meilisearch.
+func TestEnginesEmbedNativelyForReal(t *testing.T) {
+	for _, engine := range liveEngines[:2] {
+		t.Run(engine.name, func(t *testing.T) {
+			if !engine.available() {
+				t.Skip("the engine's URL or key isn't set")
+			}
+			random := make([]byte, 4)
+			_, _ = rand.Read(random)
+			prefix := "omega_go_test_" + hex.EncodeToString(random) + "_"
+
+			file := "sqlite://" + filepath.Join(t.TempDir(), "database.sqlite")
+			conn, err := db.Open(db.Config{URL: file}, drivers...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = conn.Close() })
+			createTables(t, conn)
+			cfg := laraveltest.Config()
+			cfg.Database.URL = file
+			cfg.Search.Engine, cfg.Search.Prefix = engine.name, prefix
+			engine.configure(cfg)
+			cfg.Search.Meilisearch.Embedder = "default"
+			cfg.Search.Typesense.EmbeddingModel = "ts/all-MiniLM-L12-v2"
+			client := laraveltest.New(t, laravel.Options{Config: cfg, Drivers: drivers, Searchable: []any{post{}}})
+			ctx := client.Context()
+			cleanUp(t, ctx, engine.name, engine.engine(cfg), prefix+"searchtest_posts")
+			client.Command("search:index").AssertSuccessful()
+			if engine.name == "meilisearch" {
+				// The application sets up the embedder that MEILISEARCH_EMBEDDER
+				// names in the index's settings...
+				embedder := map[string]any{"default": map[string]any{"source": "huggingFace", "model": "BAAI/bge-small-en-v1.5", "documentTemplate": "{{doc.title}}. {{doc.body}}"}}
+				res, err := httpclient.BaseURL(cfg.Search.Meilisearch.Host).Token(cfg.Search.Meilisearch.Key).JSON(embedder).Patch(ctx, "/indexes/"+prefix+"searchtest_posts/settings/embedders")
+				if err != nil || !res.Successful() {
+					t.Fatalf("setting up the embedder answered %v, %v", res, err)
+				}
+			}
+			seed(t, ctx)
+
+			// None of the posts says pasta, and the two about cooking carbonara
+			// mean it...
+			deadline := time.Now().Add(60 * time.Second)
+			for {
+				found, err := search.Query[post]("pasta recipes").Semantic().MinSimilarity(0).Get(ctx)
+				var titles []string
+				for _, p := range found {
+					titles = append(titles, p.Title)
+				}
+				if err == nil && len(titles) == 4 && slices.Contains(titles[:2], "Carbonara at home") && slices.Contains(titles[:2], "Weeknight dinners") {
+					t.Logf("%s: the semantic search for pasta recipes found %q", engine.name, titles)
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("the semantic search for pasta recipes found %q, %v, want the two posts about cooking carbonara first", titles, err)
+				}
+				time.Sleep(time.Second)
+			}
+			hybrid, err := search.Query[post]("carbonara").Hybrid().Get(ctx)
+			var titles []string
+			for _, p := range hybrid {
+				titles = append(titles, p.Title)
+			}
+			t.Logf("%s: the hybrid search for carbonara found %q, %v", engine.name, titles, err)
+			if err != nil || len(titles) == 0 || !strings.Contains(strings.ToLower(titles[0]), "carbonara") {
+				t.Errorf("the hybrid search for carbonara found %q, %v, want a carbonara post first", titles, err)
+			}
+		})
+	}
+}
+
 // eventually fails t unless the titles that s finds become want, in order,
 // within 30 seconds, as an engine that indexes in the background catches
 // up.
-func eventually(t *testing.T, ctx context.Context, what string, s *search.Builder[post], want []string) {
+func eventually[T any](t *testing.T, ctx context.Context, what string, s *search.Builder[T], want []string) {
 	t.Helper()
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		found, err := s.Get(ctx)
 		got := []string{}
-		for _, p := range found {
-			got = append(got, p.Title)
+		for _, m := range found {
+			got = append(got, reflect.ValueOf(m).FieldByName("Title").String())
 		}
 		if err == nil && slices.Equal(got, want) {
 			return

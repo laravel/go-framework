@@ -14,6 +14,16 @@
 // query by its text or by one attribute, not both, and every search has
 // text, so a search with an order fails on it.
 //
+// A model's embedding field becomes a vector attribute with an ANN index,
+// and the namespace compares vectors by cosine distance. A semantic search
+// ranks by the attribute's nearest neighbors to the terms' embedding, and a
+// hybrid search fuses a BM25 query and a nearest-neighbor query with
+// Turbopuffer's reciprocal rank fusion. Every row of a namespace with a
+// vector attribute needs a vector, so a row without an embedding leaves the
+// namespace. For a model without an embedding field,
+// TURBOPUFFER_EMBEDDING_MODEL names a model that Turbopuffer embeds the text
+// fields and the terms with, in an attribute called embedding_input.
+//
 // The engine sends its requests through package httpclient, so
 // httpclienttest records them in tests.
 package turbopuffer
@@ -27,6 +37,7 @@ import (
 	"fmt"
 	"maps"
 	"regexp"
+	"slices"
 	"strings"
 
 	"go.laravel.com/config"
@@ -34,9 +45,17 @@ import (
 	"go.laravel.com/search"
 )
 
-// maxWindow is the most rows a Turbopuffer query returns, so a search can't
-// reach past it.
+// maxWindow is the most rows a Turbopuffer query returns, so a search's
+// matches past it are out of reach.
 const maxWindow = 10000
+
+// neighbors is how many matches each query of a hybrid search reads, and so
+// how many matches a hybrid search has at most.
+const neighbors = 1000
+
+// nativeInput is the attribute that holds the text Turbopuffer embeds with
+// TURBOPUFFER_EMBEDDING_MODEL.
+const nativeInput = "embedding_input"
 
 // Engine is the turbopuffer [search.Engine].
 type Engine struct {
@@ -99,14 +118,66 @@ func (e *Engine) send(ctx context.Context, method, name, rest string, body any, 
 // Upsert writes documents to the namespace, with the schema the tags
 // derive. Turbopuffer creates a missing namespace.
 func (e *Engine) Upsert(ctx context.Context, index *search.Index, documents []search.Document) error {
-	rows := make([]map[string]any, len(documents))
-	for i, d := range documents {
-		rows[i] = maps.Clone(d.Values)
-		rows[i]["id"] = d.Values[index.Key.Column]
+	embedding, embeds := index.Embedding()
+	var rows []map[string]any
+	var unembedded []any
+	for _, d := range documents {
+		if embeds && d.Values[embedding.Column] == nil {
+			// Every row of a namespace with a vector attribute has a
+			// vector, so a row without one can't stay...
+			unembedded = append(unembedded, d.Values[index.Key.Column])
+			continue
+		}
+		row := maps.Clone(d.Values)
+		row["id"] = d.Values[index.Key.Column]
+		if e.native(index) {
+			row[nativeInput] = joined(index, d.Values)
+		}
+		rows = append(rows, row)
 	}
-	_, err := e.send(ctx, "POST", index.Name, "", map[string]any{"upsert_rows": rows, "schema": schema(index)}, false)
+	write := e.write(index)
+	if len(rows) > 0 {
+		write["upsert_rows"] = rows
+	}
+	if len(unembedded) > 0 {
+		write["deletes"] = unembedded
+	}
+	_, err := e.send(ctx, "POST", index.Name, "", write, false)
 
 	return err
+}
+
+// write returns the parameters of a write to the namespace: the schema the
+// tags derive, and cosine distance for a namespace with vectors.
+func (e *Engine) write(index *search.Index) map[string]any {
+	write := map[string]any{"schema": e.schema(index)}
+	if _, ok := index.Embedding(); ok || e.native(index) {
+		write["distance_metric"] = "cosine_distance"
+	}
+
+	return write
+}
+
+// native reports whether Turbopuffer embeds the index's documents: when the
+// model has no embedding field and TURBOPUFFER_EMBEDDING_MODEL names a
+// model.
+func (e *Engine) native(index *search.Index) bool {
+	_, ok := index.Embedding()
+
+	return !ok && e.settings.EmbeddingModel != ""
+}
+
+// joined returns the text fields of the document values, joined with blank
+// lines, which Turbopuffer embeds.
+func joined(index *search.Index, values map[string]any) string {
+	var parts []string
+	for _, f := range queried(index) {
+		if text, ok := values[f.Column].(string); ok && strings.TrimSpace(text) != "" {
+			parts = append(parts, text)
+		}
+	}
+
+	return strings.Join(parts, "\n\n")
 }
 
 // Delete removes the documents with keys from the namespace.
@@ -121,49 +192,49 @@ func (e *Engine) Delete(ctx context.Context, index *search.Index, keys []any) er
 // reads the matches up to the end of the page and keeps the page. Counting
 // the matches is a second query.
 func (e *Engine) Search(ctx context.Context, index *search.Index, request search.Request) (search.Hits, error) {
-	if request.Mode != search.TextSearch {
-		return search.Hits{}, fmt.Errorf("search: the Turbopuffer engine doesn't run semantic or hybrid searches yet; search %s with text, or set SEARCH_ENGINE=database", index.Name)
-	}
 	if len(request.Orders) > 0 {
 		return search.Hits{}, fmt.Errorf("search: Turbopuffer can't order a search of namespace %s by `%s`; every search has terms, and Turbopuffer ranks a query by its text or by one attribute, not both, so remove OrderBy, or use another engine", index.Name, request.Orders[0].Column)
-	}
-	window := request.Offset + request.Limit
-	if window > maxWindow {
-		return search.Hits{}, fmt.Errorf("search: Turbopuffer returns the first %d matches of a search, and this search of namespace %s asks for matches up to %d; ask for an earlier page", maxWindow, index.Name, window)
 	}
 	filter, err := filters(index, request.Filters)
 	if err != nil {
 		return search.Hits{}, err
 	}
+	if request.Mode != search.TextSearch {
+		return e.semantic(ctx, index, request, filter)
+	}
 
-	query := map[string]any{"rank_by": rankBy(index, request.Terms), "limit": window}
-	if filter != nil {
-		query["filters"] = filter
-	}
-	maps.Copy(query, request.Options)
-	res, err := e.send(ctx, "POST", index.Name, "/query", query, true)
-	if err != nil {
-		return search.Hits{}, err
-	}
-	if res.Status == 404 {
-		return search.Hits{Keys: []string{}, Raw: map[string]any{}}, nil
-	}
-	var found struct {
-		Rows []struct {
-			ID jsontext.Value `json:"id"`
-		} `json:"rows"`
-	}
+	// A page past the first maxWindow matches, such as one a reader typed
+	// into the URL, is empty...
 	hits := search.Hits{Keys: []string{}, Raw: map[string]any{}}
-	if err := json.Unmarshal(res.Body, &found); err != nil {
-		return search.Hits{}, fmt.Errorf("search: Turbopuffer's answer to a query of namespace %s isn't a query result: %w", index.Name, err)
+	if window := min(request.Offset+request.Limit, maxWindow); request.Offset < window {
+		query := map[string]any{"rank_by": rankBy(index, request.Terms), "limit": window}
+		if filter != nil {
+			query["filters"] = filter
+		}
+		maps.Copy(query, request.Options)
+		res, err := e.send(ctx, "POST", index.Name, "/query", query, true)
+		if err != nil {
+			return search.Hits{}, err
+		}
+		if res.Status == 404 {
+			return hits, nil
+		}
+		var found struct {
+			Rows []struct {
+				ID jsontext.Value `json:"id"`
+			} `json:"rows"`
+		}
+		if err := json.Unmarshal(res.Body, &found); err != nil {
+			return search.Hits{}, fmt.Errorf("search: Turbopuffer's answer to a query of namespace %s isn't a query result: %w", index.Name, err)
+		}
+		if err := json.Unmarshal(res.Body, &hits.Raw); err != nil {
+			return search.Hits{}, err
+		}
+		for _, row := range found.Rows[min(request.Offset, len(found.Rows)):min(window, len(found.Rows))] {
+			hits.Keys = append(hits.Keys, keyText(row.ID))
+		}
+		hits.Total = len(found.Rows)
 	}
-	if err := json.Unmarshal(res.Body, &hits.Raw); err != nil {
-		return search.Hits{}, err
-	}
-	for _, row := range found.Rows[min(request.Offset, len(found.Rows)):min(window, len(found.Rows))] {
-		hits.Keys = append(hits.Keys, keyText(row.ID))
-	}
-	hits.Total = len(found.Rows)
 	if !request.Count {
 		return hits, nil
 	}
@@ -181,7 +252,7 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 	if filter != nil {
 		matching = []any{"And", []any{filter, matching}}
 	}
-	res, err = e.send(ctx, "POST", index.Name, "/query", map[string]any{"aggregate_by": map[string]any{"count": []any{"Count"}}, "filters": matching}, false)
+	res, err := e.send(ctx, "POST", index.Name, "/query", map[string]any{"aggregate_by": map[string]any{"count": []any{"Count"}}, "filters": matching}, false)
 	if err != nil {
 		return search.Hits{}, err
 	}
@@ -194,6 +265,81 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 		return search.Hits{}, fmt.Errorf("search: Turbopuffer's answer to a count of namespace %s isn't a count: %w", index.Name, err)
 	}
 	hits.Total = min(counted.Aggregations.Count, maxWindow)
+
+	return hits, nil
+}
+
+// semantic runs a semantic or hybrid search. A semantic search reads the
+// nearest neighbors up to the end of the page, or up to maxWindow to count
+// them, and keeps those at most the least similarity away, since a query has
+// no distance threshold. A hybrid search fuses the first 1,000 BM25 matches
+// and the first 1,000 nearest neighbors with Turbopuffer's weighted
+// reciprocal rank fusion, and has at most 1,000 matches.
+func (e *Engine) semantic(ctx context.Context, index *search.Index, request search.Request, filter any) (search.Hits, error) {
+	var nearest []any
+	if f, ok := index.Embedding(); ok {
+		nearest = []any{f.Column, "ANN", request.Vector}
+	} else if e.settings.EmbeddingModel != "" {
+		nearest = []any{nativeInput, "ANN", []any{"Embed", request.Terms}}
+	} else {
+		return search.Hits{}, fmt.Errorf("search: a semantic or hybrid search of namespace %s needs embeddings; tag a db.Vector field of %s search:\"embedding,dimensions=N\" and set laravel.Options.SearchEmbedder, or set TURBOPUFFER_EMBEDDING_MODEL to a model Turbopuffer embeds with", index.Name, index.Model)
+	}
+
+	window := min(request.Offset+request.Limit, maxWindow)
+	if request.Count {
+		window = maxWindow
+	}
+	query := map[string]any{"rank_by": nearest, "limit": window}
+	if filter != nil {
+		query["filters"] = filter
+	}
+	if request.Mode == search.HybridSearch {
+		text := map[string]any{"rank_by": rankBy(index, request.Terms), "limit": neighbors}
+		if filter != nil {
+			text["filters"] = filter
+		}
+		query["limit"] = neighbors
+		query = map[string]any{
+			"queries":   []any{text, query},
+			"rerank_by": []any{"RRF", map[string]any{"weights": []float64{request.TextWeight, request.SemanticWeight}}},
+			"limit":     neighbors,
+		}
+	}
+	maps.Copy(query, request.Options)
+	res, err := e.send(ctx, "POST", index.Name, "/query", query, true)
+	hits := search.Hits{Keys: []string{}, Raw: map[string]any{}}
+	if err != nil || res.Status == 404 {
+		return hits, err
+	}
+
+	type row struct {
+		ID   jsontext.Value `json:"id"`
+		Dist float64        `json:"$dist"`
+	}
+	var found struct {
+		Rows    []row `json:"rows"`
+		Results []struct {
+			Rows []row `json:"rows"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal(res.Body, &found); err != nil {
+		return search.Hits{}, fmt.Errorf("search: Turbopuffer's answer to a query of namespace %s isn't a query result: %w", index.Name, err)
+	}
+	if err := json.Unmarshal(res.Body, &hits.Raw); err != nil {
+		return search.Hits{}, err
+	}
+	rows := found.Rows
+	if request.Mode == search.HybridSearch && len(found.Results) > 0 {
+		rows = found.Results[0].Rows
+	}
+	if request.Mode == search.SemanticSearch {
+		// Cosine distance is 1 minus the similarity...
+		rows = slices.DeleteFunc(rows, func(r row) bool { return r.Dist > 1-request.MinSimilarity })
+	}
+	hits.Total = len(rows)
+	for _, r := range rows[min(request.Offset, len(rows)):min(request.Offset+request.Limit, len(rows))] {
+		hits.Keys = append(hits.Keys, keyText(r.ID))
+	}
 
 	return hits, nil
 }
@@ -253,8 +399,10 @@ func filters(index *search.Index, filters []search.Filter) (any, error) {
 
 // schema returns the namespace's schema: the type of the id and of each
 // tagged field, with full-text search for each text field, which stays
-// filterable when it's tagged filter.
-func schema(index *search.Index) map[string]any {
+// filterable when it's tagged filter, and an ANN index for an embedding.
+// With TURBOPUFFER_EMBEDDING_MODEL, a model without an embedding field gets
+// an attribute of its text that Turbopuffer embeds.
+func (e *Engine) schema(index *search.Index) map[string]any {
 	types := [...]string{search.String: "string", search.Int: "int", search.Float: "float", search.Bool: "bool"}
 	id := "string"
 	if index.Key.Kind == search.Int {
@@ -263,6 +411,10 @@ func schema(index *search.Index) map[string]any {
 	held := map[string]any{"id": id}
 	for _, f := range index.Fields {
 		if f.Column == index.Key.Column || f.Column == "id" {
+			continue
+		}
+		if f.Kind == search.Vector {
+			held[f.Column] = map[string]any{"type": fmt.Sprintf("[%d]f32", f.Dimensions), "ann": true}
 			continue
 		}
 		if f.Match == search.NoMatch {
@@ -274,6 +426,9 @@ func schema(index *search.Index) map[string]any {
 			attribute["filterable"] = true
 		}
 		held[f.Column] = attribute
+	}
+	if e.native(index) {
+		held[nativeInput] = map[string]any{"type": "string", "embed": e.settings.EmbeddingModel, "filterable": false}
 	}
 
 	return held
@@ -296,7 +451,9 @@ func (e *Engine) Flush(ctx context.Context, index *search.Index) error {
 
 // SyncIndex creates the namespace when it's missing and sets its schema.
 func (e *Engine) SyncIndex(ctx context.Context, index *search.Index) error {
-	_, err := e.send(ctx, "POST", index.Name, "", map[string]any{"create_namespace": true, "schema": schema(index)}, false)
+	write := e.write(index)
+	write["create_namespace"] = true
+	_, err := e.send(ctx, "POST", index.Name, "", write, false)
 
 	return err
 }
