@@ -164,9 +164,9 @@ func (k *Kernel) ServeHTTP(w http.ResponseWriter, hr *http.Request) {
 
 	var res *Response
 	switch {
-	case k.isHealthCheck(r):
+	case k.isHealthCheck(hr):
 		r.state.route.URI, res, level = k.Health, HTML(healthy), slog.LevelDebug
-	case k.isReloadStream(r):
+	case k.isReloadStream(hr):
 		res, level = k.reloadStream(r), slog.LevelDebug
 	case k.Handler == nil:
 		res = k.renderError(r, &Error{Status: http.StatusNotFound}, 0)
@@ -253,7 +253,7 @@ func (w *statusWriter) Unwrap() http.ResponseWriter {
 	return w.ResponseWriter
 }
 
-func (k *Kernel) isHealthCheck(r *Request) bool {
+func (k *Kernel) isHealthCheck(r *http.Request) bool {
 	return k.Health != "" && r.URL.Path == k.Health && (r.Method == http.MethodGet || r.Method == http.MethodHead)
 }
 

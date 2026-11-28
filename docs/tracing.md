@@ -76,7 +76,7 @@ Laravel names each span and attaches attributes following OpenTelemetry's semant
 
 | Span | Name |
 | --- | --- |
-| Each HTTP request | The method and route, such as `GET /users/{user}` |
+| Each HTTP request, except the [health route](routing.md#the-health-route) | The method and route, such as `GET /users/{user}` |
 | Each [console command](console.md), except [long-running commands](console.md#long-running-commands) | The command's name, such as `reports:generate` |
 | Each attempt of a [queued job](queues.md) | The job's name |
 | Each [scheduled task](scheduling.md) | The task's name |

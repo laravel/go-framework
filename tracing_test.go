@@ -831,19 +831,35 @@ func TestCacheMailAndSMSLogsAttachToTheirSpans(t *testing.T) {
 	}
 }
 
-func TestHealthRouteSpanIncludesRouteName(t *testing.T) {
+func TestHealthChecksAndTheReloadStreamAreNotSpans(t *testing.T) {
+	cfg := laraveltest.Config()
+	cfg.App.Debug = true
 	options := laravel.Options{
-		Config: laraveltest.Config(),
-		Routes: laravel.Routes{Health: "/up"},
+		Config: cfg,
+		Routes: laravel.Routes{Health: "/up", Web: func(route *routing.Router, _ *config.Config) {
+			route.Get("/orders", func(*web.Request) *web.Response { return web.NoContent() })
+		}},
 	}
 	exporter := traced(&options)
-	client := laraveltest.New(t, options)
+	app, err := laravel.New(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = app.Close() }()
 
-	client.Get("/up").AssertOK()
+	app.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/up", nil))
+	app.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodHead, "/up", nil))
+	reload, cancel := context.WithCancel(t.Context())
+	cancel()
+	app.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(reload, http.MethodGet, "/_laravel/reload", nil))
+	app.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/orders", nil))
 
-	span := spanNamed(t, exporter.GetSpans(), "GET /up")
-	if got := attr(span, "http.route").AsString(); got != "/up" {
-		t.Errorf("http.route = %q, want /up", got)
+	var names []string
+	for _, span := range exporter.GetSpans() {
+		names = append(names, span.Name)
+	}
+	if !slices.Equal(names, []string{"GET /orders"}) {
+		t.Errorf("the spans are %q, want only GET /orders", names)
 	}
 }
 
