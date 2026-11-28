@@ -252,7 +252,11 @@ func (b *Builder[T]) Raw(ctx context.Context) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	hits, err := s.engine().Search(ctx, &ix.Index, b.request(0, b.limit, false, vector))
+	request := b.request(0, b.limit, false, vector)
+	if keepsNone(request.Filters) {
+		return map[string]any{}, nil
+	}
+	hits, err := s.engine().Search(ctx, &ix.Index, request)
 
 	return hits.Raw, err
 }
@@ -695,6 +699,9 @@ func (b *Builder[T]) hits(ctx context.Context, s *Searcher, ix *index, request R
 // filters, and the engine finds the other matches, which leave it out. The
 // engine never searches the key, so a part of a key matches nothing.
 func (b *Builder[T]) found(ctx context.Context, s *Searcher, ix *index, request Request) ([]any, int, error) {
+	if keepsNone(request.Filters) {
+		return []any{}, 0, nil
+	}
 	key, err := b.keyMatch(ctx, ix, request)
 	if err != nil {
 		return nil, 0, err
@@ -728,6 +735,15 @@ func (b *Builder[T]) found(ctx context.Context, s *Searcher, ix *index, request 
 	}
 
 	return keys, total, nil
+}
+
+// keepsNone reports whether one of filters keeps no document, as an empty
+// Or does.
+func keepsNone(filters []Filter) bool {
+	return slices.ContainsFunc(filters, func(f Filter) bool {
+		anyOf, ok := f.(Any)
+		return ok && len(anyOf) == 0
+	})
 }
 
 // keyMatch returns the key that a text search's terms are, when the key is

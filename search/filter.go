@@ -56,11 +56,12 @@ type Null struct {
 }
 
 // All keeps the documents that pass every filter. An engine never receives
-// an empty All.
+// an empty All, which keeps every document.
 type All []Filter
 
 // Any keeps the documents that pass at least one filter. An engine never
-// receives an empty Any.
+// receives an empty Any, which keeps no document, so Laravel finds nothing
+// without asking the engine.
 type Any []Filter
 
 // invalid is a filter that its constructor couldn't build, whose error the
@@ -238,9 +239,10 @@ func article(noun string) string {
 
 // checkFilter returns filter with its values as the compared fields' Go types
 // hold them, such as a time.Time for an RFC 3339 string, and its nested
-// groups flattened, or nil for a filter that keeps every document. It returns
-// an error for a column a search can't filter by, a value of another type
-// than its field's, and an empty Or.
+// groups flattened, or nil for a filter that keeps every document, such as an
+// empty And, or an empty Any for one that keeps none, such as an empty Or. It
+// returns an error for a column a search can't filter by and a value of
+// another type than its field's.
 func (ix *index) checkFilter(filter Filter) (Filter, error) {
 	switch f := filter.(type) {
 	case Comparison:
@@ -281,9 +283,17 @@ func (ix *index) checkFilter(filter Filter) (Filter, error) {
 			if err != nil {
 				return nil, err
 			}
-			if nested, ok := checked.(All); ok {
+			switch nested := checked.(type) {
+			case nil:
+			case All:
 				all = append(all, nested...)
-			} else if checked != nil {
+			case Any:
+				// A filter that keeps no document keeps none here either...
+				if len(nested) == 0 {
+					return Any{}, nil
+				}
+				all = append(all, checked)
+			default:
 				all = append(all, checked)
 			}
 		}
@@ -313,7 +323,7 @@ func (ix *index) checkFilter(filter Filter) (Filter, error) {
 		}
 		switch len(anyOf) {
 		case 0:
-			return nil, fmt.Errorf("search: Or needs at least one filter, and it has none")
+			return Any{}, nil
 		case 1:
 			return anyOf[0], nil
 		}
@@ -490,6 +500,9 @@ func (ix *index) sql(dialect db.Dialect, filter Filter) (string, []any) {
 	case All:
 		return ix.sqlGroup(dialect, f, " and ")
 	case Any:
+		if len(f) == 0 {
+			return "1 = 0", nil
+		}
 		return ix.sqlGroup(dialect, f, " or ")
 	}
 

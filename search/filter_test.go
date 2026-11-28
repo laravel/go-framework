@@ -98,6 +98,11 @@ func filterCases() []filterCase {
 		{"unrated", tasks.WhereEq("rating", nil), []string{"Brew tea task"}, true},
 		{"rated", tasks.WhereNe("rating", nil), []string{"Coffee review task", "Grind coffee task", "Write notes task"}, true},
 		{"unrated or notes", tasks.Where(search.Or(search.Eq("rating", nil), search.Eq("category", "notes"))), []string{"Brew tea task", "Write notes task"}, true},
+		{"an empty And", tasks.Where(search.And()), []string{"Brew tea task", "Coffee review task", "Grind coffee task", "Write notes task"}, false},
+		{"an empty Or", tasks.Where(search.Or()), []string{}, false},
+		{"not an empty Or", tasks.Where(search.Not(search.Or())), []string{"Brew tea task", "Coffee review task", "Grind coffee task", "Write notes task"}, false},
+		{"team 2 or an empty Or", tasks.Where(search.Or(search.Eq("team_id", 2), search.Or())), []string{"Coffee review task"}, false},
+		{"team 2 and an empty Or", tasks.Where(search.And(search.Eq("team_id", 2), search.Or())), []string{}, false},
 	}
 }
 
@@ -159,7 +164,6 @@ func TestFilterValuesMustFitTheirField(t *testing.T) {
 		"text in a list":  {tasks.WhereIn("owner_id", []string{"5"}), "search: a filter compares `owner_id` of `search_test.task` with \"5\", a string, but `owner_id` is an int64 field; pass an integer"},
 		"int for text":    {tasks.Where(search.Or(search.Eq("owner_id", 5), search.Eq("category", 3))), "search: a filter compares `category` of `search_test.task` with 3, an int, but `category` is a string field; pass a string"},
 		"nil range":       {tasks.WhereLt("rating", nil), "search: a filter compares `rating` with nil by <; use search.Eq(\"rating\", nil) or search.Ne(\"rating\", nil) to keep the models whose `rating` is null, or isn't"},
-		"empty Or":        {tasks.Where(search.Or()), "search: Or needs at least one filter, and it has none"},
 		"untagged in Not": {tasks.Where(search.Not(search.Eq("title", "x"))), "search: a search of `search_test.task` can't filter on `title`, which isn't tagged `search:\"filter\"`; add `filter` to the search tag of `search_test.task`'s `Title` field"},
 	} {
 		if _, err := test.query.Get(ctx); err == nil || err.Error() != test.want {
