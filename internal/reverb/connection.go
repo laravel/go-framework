@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"go.laravel.com/config"
@@ -40,9 +41,10 @@ const (
 )
 
 // An outbox queues the messages for one connection, and writes them in order
-// on a goroutine that runs only while there's something to write. An idle
-// connection holds neither a writer goroutine nor a write buffer, and its
-// queue grows only as messages wait.
+// only while there's something to write: on the server's pool when the
+// connection takes writes without blocking, and on a writer goroutine of its
+// own otherwise. An idle connection holds neither a goroutine nor a write
+// buffer, and its queue grows only as messages wait.
 type outbox struct {
 	mu    sync.Mutex
 	queue []frame
@@ -50,24 +52,41 @@ type outbox struct {
 	spare []frame
 	state outboxState
 	final frame
-	// writing reports whether a writer runs, or has closed the connection.
+	// writing reports whether the outbox waits for the pool, a writer runs,
+	// or the writer has closed the connection.
 	writing bool
-	// conn is the connection the writer writes to.
+	// conn is the connection the writer writes to, and raw its socket, which
+	// the pool writes to, or nil when the pool can't.
 	conn net.Conn
-	// write writes what's queued until the queue is empty, on a goroutine
-	// of its own. It's nil for an outbox that only queues, in tests.
-	write func()
+	raw  syscall.RawConn
+	pool *pool
+	// write writes pending, if it isn't nil, then what's queued until the
+	// queue is empty, on a goroutine of its own. It's nil for an outbox that
+	// only queues, in tests.
+	write func(pending []byte)
 }
 
-func newOutbox(conn net.Conn) *outbox {
-	return &outbox{conn: conn}
+func newOutbox(conn net.Conn, pool *pool) *outbox {
+	o := &outbox{conn: conn, pool: pool}
+	if pool != nil {
+		o.raw = rawConn(conn)
+	}
+
+	return o
 }
 
-// kick starts a writer, unless one runs. The caller holds o.mu.
+// kick hands the outbox to the pool, or starts its writer when the pool
+// can't write it or the connection is closing, unless either already has
+// it. The caller holds o.mu.
 func (o *outbox) kick() {
-	if !o.writing && o.write != nil {
+	switch {
+	case o.writing || o.write == nil:
+	case o.raw != nil && o.state == outboxOpen:
 		o.writing = true
-		go o.write()
+		o.pool.push(o)
+	default:
+		o.writing = true
+		go o.write(nil)
 	}
 }
 
@@ -173,7 +192,7 @@ func (s *server) connect(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	out := newOutbox(conn)
+	out := newOutbox(conn, s.writers)
 	c := &connection{conn: conn, out: out, written: make(chan struct{})}
 	out.write = c.write
 	if !s.open.add(out) {
@@ -209,8 +228,7 @@ func (s *server) connect(w http.ResponseWriter, r *http.Request) {
 }
 
 // A connection is a browser's WebSocket connection, from the upgrade until
-// it closes. One goroutine reads it, and another writes what its outbox
-// queues while there's something to write.
+// it closes. One goroutine reads it, and its outbox writes what it queues.
 type connection struct {
 	conn    net.Conn
 	frames  frameReader
@@ -259,10 +277,10 @@ func (c *connection) read() {
 	<-c.written
 }
 
-// write writes what the outbox queues, batching the messages that wait
-// behind each other into one flush, until the queue is empty or the
-// connection closes.
-func (c *connection) write() {
+// write writes pending, then what the outbox queues, batching the messages
+// that wait behind each other into one flush, until the queue is empty or
+// the connection closes.
+func (c *connection) write(pending []byte) {
 	w := writers.Get().(*bufio.Writer)
 	w.Reset(c.conn)
 	defer func() {
@@ -270,30 +288,36 @@ func (c *connection) write() {
 		writers.Put(w)
 	}()
 
+	if (pending == nil || c.flush(w, []frame{pending})) && c.drain(w) {
+		return
+	}
+	c.out.finished()
+	_ = c.conn.Close()
+	close(c.written)
+}
+
+// drain writes what the outbox queues until the queue is empty, and reports
+// true, or until the connection must close, and reports false.
+func (c *connection) drain(w *bufio.Writer) bool {
 	for {
 		frames, state, final, ok := c.out.take()
-		if !ok {
-			return
-		}
 		switch {
+		case !ok:
+			return true
 		case state == outboxEnded:
 			if final != nil {
 				_ = c.conn.SetWriteDeadline(time.Now().Add(writeTimeout))
 				_, _ = w.Write(final)
 				_ = w.Flush()
 			}
+			return false
 		case !c.flush(w, frames):
+			return false
 		case state == outboxClosing:
 			c.flush(w, []frame{closeFrame})
-		default:
-			c.out.recycle(frames)
-			continue
+			return false
 		}
-
-		c.out.finished()
-		_ = c.conn.Close()
-		close(c.written)
-		return
+		c.out.recycle(frames)
 	}
 }
 

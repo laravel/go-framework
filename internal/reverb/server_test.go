@@ -64,6 +64,12 @@ func serve(t *testing.T, settings config.Reverb, tlsConfig *tls.Config, log Log)
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	return serveOn(t, listener, settings, tlsConfig, log)
+}
+
+func serveOn(t *testing.T, listener net.Listener, settings config.Reverb, tlsConfig *tls.Config, log Log) *testServer {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	served := make(chan error, 1)
 	go func() { served <- Serve(ctx, listener, settings, tlsConfig, log) }()
@@ -845,6 +851,48 @@ func TestASlowConnectionIsDroppedWhenItsOutboxFills(t *testing.T) {
 	}
 }
 
+// smallSendBuffers accepts connections whose send buffers hold only a few
+// kilobytes, so writes to a connection that isn't reading soon stop short.
+type smallSendBuffers struct{ net.Listener }
+
+func (l smallSendBuffers) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if tcp, ok := conn.(*net.TCPConn); ok {
+		_ = tcp.SetWriteBuffer(4096)
+	}
+
+	return conn, err
+}
+
+func TestALaggingConnectionReceivesEveryMessageInOrder(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := config.NewReverbApp("app", "key", secret)
+	server := serveOn(t, smallSendBuffers{listener}, config.Reverb{MaxRequestSize: 1 << 20, Apps: []config.ReverbApp{app}}, nil, Log{})
+	lagging := server.browser()
+	lagging.subscribe("orders", nil)
+
+	// The browser reads nothing until every event is published, so the
+	// server's writes to it stop short, though its outbox doesn't fill...
+	const events = 600
+	for start := 0; start < events; start += 100 {
+		batch := make([]any, 100)
+		for i := range batch {
+			batch[i] = map[string]any{"name": "Tick", "channel": "orders", "data": strconv.Itoa(start+i) + ":" + strings.Repeat("x", 4000)}
+		}
+		server.request(http.MethodPost, "/apps/app/batch_events", map[string]any{"batch": batch})
+	}
+
+	for want := range events {
+		data, _ := lagging.receive()["data"].(string)
+		if got, _, _ := strings.Cut(data, ":"); got != strconv.Itoa(want) {
+			t.Fatalf("received event %s, want %d", got, want)
+		}
+	}
+}
+
 func TestMembersChurningOnAChannelKeepOneConsistentMemberList(t *testing.T) {
 	const members, rounds = 8, 200
 	server := start(t, nil)
@@ -937,12 +985,12 @@ func TestMembersChurningOnAChannelKeepOneConsistentMemberList(t *testing.T) {
 
 func TestALateLeaveFromAnEmptiedChannelKeepsItsReplacement(t *testing.T) {
 	a := newApp(config.NewReverbApp("app", "key", secret), Log{})
-	first, _ := a.open(newOutbox(nil))
+	first, _ := a.open(newOutbox(nil, nil))
 	first.subscribe(&message{kind: msgSubscribe, channel: "orders"})
 	emptied := first.channels["orders"].channel
 	first.unsubscribe("orders")
 
-	out := newOutbox(nil)
+	out := newOutbox(nil, nil)
 	second, _ := a.open(out)
 	second.subscribe(&message{kind: msgSubscribe, channel: "orders"})
 	// The first connection's leave finishes only now, after the channel came

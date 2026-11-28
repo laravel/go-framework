@@ -76,12 +76,13 @@ func Serve(ctx context.Context, listener net.Listener, settings config.Reverb, t
 
 // A server holds the state that every request and connection shares.
 type server struct {
-	apps []*app
-	open tracker
+	apps    []*app
+	open    tracker
+	writers *pool
 }
 
 func newServer(settings config.Reverb, activity Log) *server {
-	s := &server{}
+	s := &server{writers: newPool()}
 	for _, settings := range settings.Apps {
 		s.apps = append(s.apps, newApp(settings, activity))
 	}
