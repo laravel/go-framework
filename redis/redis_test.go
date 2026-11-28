@@ -3,9 +3,11 @@ package redis_test
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -485,27 +487,87 @@ func TestAddingTheSameSettingsAgainKeepsTheClient(t *testing.T) {
 	}
 }
 
-func TestCommandsOnANewConnectionAreTheirOnlySpans(t *testing.T) {
+func TestCommandsAreSpansWithTheirServerAndDatabase(t *testing.T) {
 	cfg := testConfig(t)
 	exporter := tracetest.NewInMemoryExporter()
 	client := laraveltest.New(t, laravel.Options{Config: cfg, TracerProvider: sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))})
+	server, err := url.Parse(os.Getenv("LARAVEL_TEST_REDIS_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	ctx, span := tracing.Start(client.Context(), "request")
 	// The first command dials, and go-redis sends HELLO and its other
 	// handshake commands on the new connection through the client's hooks.
-	if err := redis.Default(ctx).Set(ctx, "redistest_handshake", "1", time.Minute).Err(); err != nil {
+	c := redis.Default(ctx)
+	if err := c.Set(ctx, "redistest_handshake", "1", time.Minute).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Pipelined(ctx, func(pipe goredis.Pipeliner) error { return pipe.Get(ctx, "redistest_handshake").Err() }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.TxPipelined(ctx, func(pipe goredis.Pipeliner) error { return pipe.Incr(ctx, "redistest_counter").Err() }); err != nil {
 		t.Fatal(err)
 	}
 	span.End()
 
+	assertRedisSpans(t, exporter.GetSpans(), server.Hostname(), server.Port(), strconv.Itoa(defaultDB))
+}
+
+func TestClusterCommandsAreSpansWithTheirNode(t *testing.T) {
+	cluster := os.Getenv("LARAVEL_TEST_REDIS_CLUSTER_URL")
+	if cluster == "" {
+		t.Skip("LARAVEL_TEST_REDIS_CLUSTER_URL isn't set")
+	}
+	cfg := laraveltest.Config()
+	cfg.Redis.Connections["cache"] = config.RedisConnection{Cluster: []string{cluster}}
+	exporter := tracetest.NewInMemoryExporter()
+	client := laraveltest.New(t, laravel.Options{Config: cfg, TracerProvider: sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))})
+	server, err := url.Parse(cluster)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, span := tracing.Start(client.Context(), "request")
+	c := redis.Connection(ctx, "cache")
+	if err := c.Set(ctx, "redistest_handshake", "1", time.Minute).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Pipelined(ctx, func(pipe goredis.Pipeliner) error { return pipe.Get(ctx, "redistest_handshake").Err() }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.TxPipelined(ctx, func(pipe goredis.Pipeliner) error { return pipe.Incr(ctx, "redistest_counter").Err() }); err != nil {
+		t.Fatal(err)
+	}
+	span.End()
+
+	assertRedisSpans(t, exporter.GetSpans(), server.Hostname(), server.Port(), "0")
+}
+
+// assertRedisSpans checks that spans are a SET, a PIPELINE, and a MULTI
+// inside a request span, without the connection handshake, each naming the
+// server and database it ran on.
+func assertRedisSpans(t *testing.T, spans tracetest.SpanStubs, host, port, database string) {
+	t.Helper()
 	var names []string
-	for _, s := range exporter.GetSpans() {
+	for _, s := range spans {
 		names = append(names, s.Name)
 		if s.Status.Code == codes.Error {
 			t.Errorf("the %s span failed with %q, want no failed spans", s.Name, s.Status.Description)
 		}
+		if s.Name == "request" {
+			continue
+		}
+		attrs := map[string]string{}
+		for _, kv := range s.Attributes {
+			attrs[string(kv.Key)] = kv.Value.String()
+		}
+		want := map[string]string{"db.system.name": "redis", "db.operation.name": s.Name, "server.address": host, "server.port": port, "db.namespace": database}
+		if !maps.Equal(attrs, want) {
+			t.Errorf("the %s span's attributes are %v, want %v", s.Name, attrs, want)
+		}
 	}
-	if !slices.Equal(names, []string{"SET", "request"}) {
-		t.Errorf("the spans are %q, want SET inside request", names)
+	if !slices.Equal(names, []string{"SET", "PIPELINE", "MULTI", "request"}) {
+		t.Errorf("the spans are %q, want SET, PIPELINE, and MULTI inside request", names)
 	}
 }

@@ -267,7 +267,7 @@ func newClient(server config.RedisConnection) (Client, error) {
 		}
 
 		client := goredis.NewClient(options)
-		client.AddHook(tracingHook{})
+		client.AddHook(tracingHook{server: serverOf(options), database: options.DB})
 
 		return client, nil
 	}
@@ -293,6 +293,9 @@ func newClient(server config.RedisConnection) (Client, error) {
 
 	client := goredis.NewClusterClient(options)
 	client.AddHook(tracingHook{})
+	client.OnNewNode(func(node *goredis.Client) {
+		node.AddHook(nodeHook{node: serverOf(node.Options())})
+	})
 
 	return client, nil
 }
