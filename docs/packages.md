@@ -622,7 +622,7 @@ Laravel may call `Register` more than once on the same value, such as when a tes
 
 Place your package's tests in `_test.go` files beside its code, such as `inspire_test.go`, in an `inspire_test` package. Because Go compiles an `_test` package separately, your tests exercise your package through its exported API, as an application will.
 
-Unlike an application, a package doesn't have a `bootstrap/app.go`. Instead, pass `laraveltest.New` options that list your package, and it builds a small test application that installs the package:
+Unlike an application, a package doesn't have a `bootstrap/app.go` or `tests/tests.go`. Extract a helper function, such as `newApp`, that passes `laravel.Options` with your package installed to `laraveltest.New` and accepts variadic `laraveltest.Option` values so individual tests can override settings:
 
 ```go
 package inspire_test
@@ -636,23 +636,87 @@ import (
 	"github.com/example/inspire"
 )
 
-func TestTheRouteAnswersWithAQuote(t *testing.T) {
-	client := laraveltest.New(t, laravel.Options{
+func newApp(t testing.TB, with ...laraveltest.Option) *laraveltest.Client {
+	t.Helper()
+
+	return laraveltest.New(t, laravel.Options{
 		Packages: []laravel.Package{inspire.New()},
-	})
+	}, with...)
+}
+
+func TestTheRouteAnswersWithAQuote(t *testing.T) {
+	client := newApp(t)
 
 	client.Get("/inspire").AssertOK().AssertHeaderPresent("X-Inspiration")
 	client.Get("/vendor/inspire/inspire.css").AssertOK()
 }
 ```
 
-When a package repository has no `.env` file, your package's settings keep their fallbacks. When a test needs a setting changed, set the variable with `laraveltest.Env`:
+Extract the helper, not a shared application instance. Each call to `newApp` builds a fresh application with its own sessions, cache, fakes, clock, and configuration, so tests can't affect one another and may run in parallel with `t.Parallel()`. Calling `t.Helper()` makes Go report setup failures on the calling test's line instead of inside `newApp`.
+
+As your test suite grows across multiple files, move `newApp` into a file such as `helpers_test.go` in `package inspire_test` so every `*_test.go` file in the package can call it. If your module has several Go packages that all need the same test application, place the helper in an `internal/testapp` package.
+
+When every test in your package needs shared setup, such as a database driver and [`laraveltest.RefreshDatabase`](testing.md#refreshing-the-database) for package migrations, default environment variables, or a host route to verify package middleware, add that setup inside `newApp`. Prepend your shared `laraveltest.Option` values before `with...` so options passed by a single test override the defaults:
+
+```go
+// helpers_test.go
+package inspire_test
+
+import (
+	"testing"
+
+	laravel "go.laravel.com"
+	"go.laravel.com/config"
+	"go.laravel.com/db"
+	"go.laravel.com/db/sqlite"
+	"go.laravel.com/laraveltest"
+	"go.laravel.com/routing"
+	"go.laravel.com/web"
+
+	"github.com/example/inspire"
+)
+
+func newApp(t testing.TB, with ...laraveltest.Option) *laraveltest.Client {
+	t.Helper()
+
+	with = append([]laraveltest.Option{
+		laraveltest.Env(map[string]string{"DATABASE_URL": "sqlite::memory:"}),
+		laraveltest.RefreshDatabase,
+	}, with...)
+
+	return laraveltest.New(t, laravel.Options{
+		Drivers:  []db.Driver{sqlite.Driver},
+		Packages: []laravel.Package{inspire.New()},
+		Routes: laravel.Routes{
+			Web: func(route *routing.Router, _ *config.Config) {
+				route.Get("/host", func(r *web.Request) *web.Response {
+					return web.Text("ok")
+				})
+			},
+		},
+	}, with...)
+}
+```
+
+When a package repository has no `.env` file, your package's settings keep their fallbacks. When a single test needs a setting changed, pass `laraveltest.Env` to `newApp`:
 
 ```go
 func TestTurningOffTheHeaderSkipsTheMiddleware(t *testing.T) {
-	client := laraveltest.New(t, laravel.Options{
-		Packages: []laravel.Package{inspire.New()},
-	}, laraveltest.Env(map[string]string{"INSPIRE_HEADER": "off"}))
+	client := newApp(t, laraveltest.Env(map[string]string{"INSPIRE_HEADER": "off"}))
+
+	client.Get("/inspire").AssertOK().AssertHeaderMissing("X-Inspiration")
+}
+```
+
+If a single test needs to adjust `laravel.Options` directly, such as checking that a consuming application can remove your package's middleware, pass a `laraveltest.OptionFunc` to `newApp`:
+
+```go
+func TestAnApplicationCanRemoveTheMiddleware(t *testing.T) {
+	client := newApp(t, laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
+		options.Middleware = func(m *laravel.Middleware, _ *config.Config) {
+			m.Remove(inspire.AddInspiration{})
+		}
+	}))
 
 	client.Get("/inspire").AssertOK().AssertHeaderMissing("X-Inspiration")
 }
