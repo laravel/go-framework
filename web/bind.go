@@ -91,7 +91,9 @@ func (b *binder) decode(target reflect.Value, value any, path jsontext.Pointer) 
 	switch target.Type() {
 	case fileType, filesType:
 		switch {
-		case value != nil:
+		case value != nil, target.Type() == fileType && len(files) > 1:
+			// Validation sees several uploads as a list, so a field for
+			// one would hold an upload no rule measured.
 			b.fail(path, "file")
 		case target.Type() == filesType:
 			target.Set(reflect.ValueOf(files))
@@ -157,7 +159,7 @@ func (b *binder) decode(target reflect.Value, value any, path jsontext.Pointer) 
 		case mixed:
 			b.fail(path, "invalid")
 		case target.NumMethod() == 0:
-			target.Set(reflect.ValueOf(value))
+			target.Set(reflect.ValueOf(b.uploaded(value, path)))
 		}
 	case reflect.String:
 		if text, ok := value.(string); ok {
@@ -223,6 +225,33 @@ func (b *binder) decode(target reflect.Value, value any, path jsontext.Pointer) 
 			target.SetMapIndex(reflect.ValueOf(key).Convert(target.Type().Key()), element)
 		}
 	}
+}
+
+// uploaded returns value with the uploads at and beneath path in place of
+// the nulls that shaped holds their places with, as validation sees them.
+func (b *binder) uploaded(value any, path jsontext.Pointer) any {
+	if files := b.files[path]; len(files) == 1 {
+		return files[0]
+	} else if len(files) > 1 {
+		list := make([]any, len(files))
+		for i, file := range files {
+			list[i] = file
+		}
+		return list
+	}
+
+	switch value := value.(type) {
+	case map[string]any:
+		for key, item := range value {
+			value[key] = b.uploaded(item, path.AppendToken(key))
+		}
+	case []any:
+		for i, item := range value {
+			value[i] = b.uploaded(item, path.AppendToken(strconv.Itoa(i)))
+		}
+	}
+
+	return value
 }
 
 // decodeItem decodes an item of a list or map, or the value of a

@@ -32,6 +32,7 @@ import (
 	"go.laravel.com/middleware"
 	"go.laravel.com/routing"
 	"go.laravel.com/session"
+	"go.laravel.com/validation"
 	"go.laravel.com/web"
 	"go.laravel.com/webtest"
 )
@@ -1213,6 +1214,32 @@ func TestBindRejectsTextForAFileAndAFileForText(t *testing.T) {
 	if got := bindErrors(t, &form, nil, webtest.File{Field: "avatar"}, webtest.File{Field: "photos[]"}); got != nil {
 		t.Errorf("empty file inputs gave the errors %v", got)
 	}
+}
+
+func TestAFieldOfAnyTypeHoldsTheUploadsInsideIt(t *testing.T) {
+	c := client(t, func(r *web.Request) *web.Response {
+		var form struct {
+			Meta    any                       `json:"meta"`
+			Details validation.Sometimes[any] `json:"details"`
+		}
+		if err := r.BindInto(&form); err != nil {
+			return web.Fail(err)
+		}
+		meta := form.Meta.(map[string]any)
+		details := form.Details.Value.(map[string]any)
+
+		return web.JSON(map[string]any{
+			"caption": meta["caption"],
+			"cover":   meta["cover"].(*web.Upload).Name,
+			"proof":   details["proof"].(*web.Upload).Name,
+		})
+	})
+
+	// Validation sees the uploads in the input, so the field holds them too.
+	c.Upload("/", url.Values{"meta[caption]": {"Lakeside"}},
+		webtest.File{Field: "meta[cover]", Name: "cover.png", Content: []byte("cover")},
+		webtest.File{Field: "details[proof]", Name: "proof.pdf", Content: []byte("proof")},
+	).AssertOK().AssertExactJSON(map[string]any{"caption": "Lakeside", "cover": "cover.png", "proof": "proof.pdf"})
 }
 
 func TestBindRejectsNumbersThatArentFinite(t *testing.T) {

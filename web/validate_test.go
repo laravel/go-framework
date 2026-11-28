@@ -532,6 +532,40 @@ func TestAnUploadSharesItsPathWithNoOtherInput(t *testing.T) {
 	}
 }
 
+type changeAvatar struct {
+	Avatar *web.Upload `json:"avatar"`
+}
+
+func (changeAvatar) Rules() validation.Rules {
+	return validation.Rules{"avatar": {rule.Max(2)}}
+}
+
+func TestAFieldForOneUploadTakesOnlyOne(t *testing.T) {
+	c := client(t, func(r *web.Request) *web.Response {
+		form, err := r.Validate[changeAvatar]()
+		if err != nil {
+			return web.Fail(err)
+		}
+
+		return web.Text(form.Avatar.Name)
+	}).WithHeader("Accept", "application/json")
+
+	// Fields such as avatar, avatar[], and avatar[0] all upload to avatar.
+	// Max would count two uploads as two items, while the field bound the
+	// first, which is larger than Max allows.
+	large := []byte(strings.Repeat("x", 4<<10))
+	for _, second := range []string{"avatar", "avatar[]", "avatar[0]"} {
+		c.Upload("/", nil,
+			webtest.File{Field: "avatar", Name: "large.png", Content: large},
+			webtest.File{Field: second, Name: "small.png", Content: []byte("x")},
+		).AssertStatus(http.StatusUnprocessableEntity).
+			AssertJSONPath("errors", map[string][]string{"avatar": {"The avatar field must be a file."}})
+	}
+	c.Upload("/", nil, webtest.File{Field: "avatar[]", Name: "small.png", Content: []byte("x")}).
+		AssertOK().
+		AssertSee("small.png")
+}
+
 func TestValidateUsesFormFieldAsErrorBag(t *testing.T) {
 	var bag string
 	k := &web.Kernel{Handler: func(r *web.Request) *web.Response {

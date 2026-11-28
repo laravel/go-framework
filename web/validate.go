@@ -68,7 +68,9 @@ import (
 // or on the way to it, such as avatar=x beside an avatar upload, and uploads
 // beneath another upload, such as photos[0] beside photos, fail the type
 // rule of the field there, since the rules would check the uploads and the
-// field would hold something else.
+// field would hold something else. A field for one upload, such as a
+// *Upload, fails the file rule when the request sends several to its path,
+// as avatar and avatar[] both do.
 //
 // Validate binds and validates request input into a new value of type T.
 // To validate into a struct that already holds unexported fields (such as a
