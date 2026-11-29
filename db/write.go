@@ -273,8 +273,8 @@ func (q *Query) insertSQL(conn *DB, verb string, rows []Values) (string, []any, 
 // into returns the table an insert writes to. MySQL and MariaDB refuse an
 // alias there, so they leave out the alias of a table such as "users as u".
 func (q *Query) into(conn *DB) string {
-	if name, _, ok := cutAlias(q.table); ok && (conn.dialect == MySQL || conn.dialect == MariaDB) {
-		return conn.quote(name)
+	if conn.dialect == MySQL || conn.dialect == MariaDB {
+		return conn.quote(q.tableName())
 	}
 
 	return conn.quote(q.table)
@@ -429,10 +429,7 @@ func (q *Query) Truncate(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	table := q.table
-	if name, _, ok := cutAlias(table); ok {
-		table = name
-	}
+	table := q.tableName()
 	switch conn.dialect {
 	case Postgres:
 		_, err = conn.ExecContext(ctx, "truncate table "+conn.quote(table)+" restart identity")

@@ -308,11 +308,7 @@ func (q *Query) compileLimitPer(conn *DB) (string, []any, error) {
 	inner := q.clone()
 	inner.limitPer, inner.limit, inner.offset, inner.orders, inner.lock, inner.wait = "", nil, 0, nil, "", ""
 	if len(inner.columns) == 0 {
-		table := q.table
-		if _, alias, ok := cutAlias(table); ok {
-			table = alias
-		}
-		inner.columns = []selected{named(table + ".*")}
+		inner.columns = []selected{named(q.alias() + ".*")}
 	}
 	inner.columns = append(inner.columns, unnamed(fixed("row_number() over ("+over+") as laravel_row", orderArgs...)))
 	sql, args, err := inner.compileSelect(conn)
@@ -485,11 +481,8 @@ func (q *Query) qualify(column string) string {
 	if len(q.joins) == 0 || strings.Contains(column, ".") {
 		return column
 	}
-	if _, alias, ok := cutAlias(q.table); ok {
-		return alias + "." + column
-	}
 
-	return q.table + "." + column
+	return q.alias() + "." + column
 }
 
 // Sole returns the sole matching row scanned as T. It returns a

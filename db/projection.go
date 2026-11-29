@@ -58,6 +58,15 @@ func (q *Query) alias() string {
 	return q.table
 }
 
+// tableName returns the table the query reads, without its alias.
+func (q *Query) tableName() string {
+	if name, _, ok := cutAlias(q.table); ok {
+		return name
+	}
+
+	return q.table
+}
+
 // qualifier returns the table that column names, or "" when it names none.
 func qualifier(column string) string {
 	name, _, _ := strings.Cut(column, "->")

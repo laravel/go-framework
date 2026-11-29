@@ -65,10 +65,8 @@ func keyTypes(q *Query, t reflect.Type, columns []string) []reflect.Type {
 // reads, by its name, its alias, or no table at all.
 func (q *Query) ownColumn(column string) bool {
 	table := qualifier(column)
-	if table == "" {
-		return true
-	}
-	return table == q.alias()
+
+	return table == "" || table == q.alias()
 }
 
 // keySQL returns the select list's items for the keys, after its columns.
