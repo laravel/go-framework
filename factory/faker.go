@@ -340,29 +340,27 @@ func (f *Faker) Pick[T any](items ...T) T {
 // Past returns a random time within duration d before [Faker.Now], truncated to
 // whole seconds. It panics if d is negative.
 func (f *Faker) Past(d time.Duration) time.Time {
-	if d < 0 {
-		panic("factory: Past requires a non-negative duration")
-	}
-	now := f.Now()
-	if d == 0 {
-		return now.Truncate(time.Second)
-	}
-
-	return draw(f, func(r *rand.Rand) time.Time { return now.Add(-randomSpan(r, d)) })
+	return f.shifted("Past", d, -1)
 }
 
 // Future returns a random time within duration d after [Faker.Now], truncated
 // to whole seconds. It panics if d is negative.
 func (f *Faker) Future(d time.Duration) time.Time {
+	return f.shifted("Future", d, 1)
+}
+
+// shifted returns [Faker.Now] in whole seconds, moved a random whole number
+// of seconds up to d in the direction of sign.
+func (f *Faker) shifted(method string, d time.Duration, sign time.Duration) time.Time {
 	if d < 0 {
-		panic("factory: Future requires a non-negative duration")
+		panic("factory: " + method + " requires a non-negative duration")
 	}
-	now := f.Now()
+	now := f.Now().Truncate(time.Second)
 	if d == 0 {
-		return now.Truncate(time.Second)
+		return now
 	}
 
-	return draw(f, func(r *rand.Rand) time.Time { return now.Add(randomSpan(r, d)) })
+	return draw(f, func(r *rand.Rand) time.Time { return now.Add(sign * randomSpan(r, d)) })
 }
 
 // Between returns a random time in the inclusive range [start, end], truncated
