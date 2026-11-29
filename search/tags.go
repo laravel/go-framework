@@ -45,7 +45,7 @@ func declare(t, doc reflect.Type, name, prefix string) (*Index, error) {
 			errs = append(errs, fmt.Errorf("search: %s.%s has a search tag, but it isn't a column: tag a column, such as a string field", tagged, sf.Name))
 			continue
 		}
-		// A document struct holds the key under the key's column...
+		// A document struct holds the key under the key's column.
 		key := doc == nil && slices.Equal(sf.Index, keyField.Index) || doc != nil && columns[at].Column == ix.Key.Column
 		f, err := parseTag(tagged, sf, columns[at].Column, tag, key)
 		if err != nil {

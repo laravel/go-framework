@@ -274,20 +274,6 @@ func value(v any) any {
 	return rv.Interface()
 }
 
-// values returns each element of the slice v as [value] does.
-func values(v any) []any {
-	rv := reflect.ValueOf(v)
-	if rv.Kind() != reflect.Slice && rv.Kind() != reflect.Array {
-		return []any{value(v)}
-	}
-	all := make([]any, rv.Len())
-	for i := range rv.Len() {
-		all[i] = value(rv.Index(i).Interface())
-	}
-
-	return all
-}
-
 // document returns the document that the index holds for the model that m
 // holds, whose tagged fields doc holds: m itself, or its document struct.
 func (ix *Index) document(m, doc reflect.Value) Document {
