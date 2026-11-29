@@ -431,13 +431,6 @@ if len(picked) > 0 {
 
 A search may filter only by the key and by fields tagged `filter`, and sort only by the key and by fields tagged `sort`. Filtering or sorting on any other column returns an error naming the tag to add, such as ``add `filter` to the search tag of `models.Post`'s `Views` field``. The `database` engine enforces these tags too, so searches that work locally keep working on a dedicated search service.
 
-Meilisearch, Typesense, and Turbopuffer limit filtering and ordering in their own ways:
-
-- Typesense compares string fields only for equality, so a range of a string field, such as `WhereLt("category", "m")`, returns an error there, while the `database` engine and Meilisearch compare the text. On Typesense, filter strings with `WhereEq`, `WhereNe`, `WhereIn`, and `WhereNotIn`.
-- Typesense stores each row's key as the document's text `id`. A search on Typesense may filter the key only with `WhereEq`, `WhereNe`, `WhereIn`, and `WhereNotIn`, and can't sort by the key or compare it with range operators such as `WhereLt`. Tag another field `sort`, such as `created_at`, and sort by that field instead.
-- Typesense has no filter for a missing value, so `WhereEq(column, nil)` and `WhereNe(column, nil)` return an error there. Filter by a field that's never null instead, such as an `edited` boolean. For the same reason, Typesense can't leave out null values from `WhereNe`, `WhereNotIn`, or `search.Not` on a string field that may be `nil`, such as a `*string`, so those return an error too.
-- Turbopuffer ranks a query either by text relevance or by one field, never both, and every search has terms. Calling `OrderBy`, `OrderByDesc`, `Latest`, or `Oldest` on Turbopuffer returns an error explaining why. Let Turbopuffer rank results by relevance, or use a model query when you need rows in a fixed order.
-
 <a name="loading-relationships"></a>
 ### Loading relationships
 
@@ -556,15 +549,7 @@ func Search(r *web.Request) *web.Response {
 <a name="how-each-engine-matches"></a>
 ### How each engine matches
 
-Your searches run unchanged across every engine, but each engine decides which rows match and how to rank them. After switching engines, the same search may return a few extra posts or order the same posts differently:
-
-- The `database` engine matches a row when every word in the search terms matches at least one text column, in any order and ignoring case. Searching for "tomato soup" or "soup tomato" finds both a post titled "Tomato soup" and a post titled "Tomato" whose body mentions "soup", but not a post about "tomato sauce". Without an explicit order, PostgreSQL, MySQL, and MariaDB put the best `fulltext` matches first and break ties newest key first so results stay on the same page across requests. SQLite sorts every match newest key first.
-- The database itself also changes what matches. PostgreSQL stems the English words of `fulltext` fields, so "baking" finds a body that says "baked". MySQL and MariaDB ignore accents, so "creme" finds "Crème brûlée". SQLite ignores case only for ASCII letters, so "éclair" doesn't find "Éclair".
-- Meilisearch tolerates typos and matches the last word as a prefix, so "bread" may also find "breakfast". By default it uses the `last` matching strategy: when fewer posts contain every word than the search requests, it drops trailing words until posts match, so "tomato soup" may also find "tomato sauce". To require every word, pass `Options(map[string]any{"matchingStrategy": "all"})`.
-- Typesense matches every word as a prefix and tolerates typos. When no post contains every word, it drops words until some posts match. Typesense reads a query of `*` as "match everything", so a reader who searches for `*` gets every post.
-- Turbopuffer finds posts that contain any of the words and ranks posts matching more words higher by BM25 score. It matches the last word as the start of a longer word, as a reader types, so "carb" finds "carbonara", and matches the other words whole. Turbopuffer doesn't tolerate typos, so "carbonra" finds nothing.
-
-On the `database` engine, text matches that tie in relevance come newest key first. On Meilisearch, Typesense, and Turbopuffer, tied text matches come in the engine's own order.
+Your searches run unchanged across every engine, but each engine decides which rows match and how to rank them. After switching engines, the same search may return a few extra posts or order the same posts differently.
 
 <a name="engine-options"></a>
 ### Engine options
