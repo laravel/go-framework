@@ -430,6 +430,9 @@ func TestSearchesNeedTaggedFiltersAndSorts(t *testing.T) {
 		"filter": {search.Query[post]("hi").WhereEq("views", 3), "search: a search of `search_test.post` can't filter on `views`, which isn't tagged `search:\"filterable\"`; add `filterable` to the search tag of `search_test.post`'s `Views` field"},
 		"sort":   {search.Query[post]("hi").OrderBy("title"), "search: a search of `search_test.post` can't sort on `title`, which isn't tagged `search:\"sortable\"`; add `sortable` to the search tag of `search_test.post`'s `Title` field"},
 		"column": {search.Query[post]("hi").WhereEq("titel", 3), "search: `search_test.post` has no column `titel`"},
+		// The database runs no request, so an engine's own filter would
+		// silently drop.
+		"options": {search.Query[post]("hi").Options(map[string]any{"filter": "user_id = 1"}), "search: the `database` engine runs `search.Query[search_test.post]` as a query of the model's table, so it has no request for Options; use the Where methods and Limit, or set SEARCH_ENGINE to an engine that keeps an index"},
 	} {
 		if _, err := test.query.Get(ctx); err == nil || err.Error() != test.want {
 			t.Errorf("%s returned %v, want %q", name, err, test.want)

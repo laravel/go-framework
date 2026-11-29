@@ -455,7 +455,9 @@ func keyText(raw jsontext.Value) string {
 
 // Flush deletes the namespace, which the next write creates again.
 func (e *Engine) Flush(ctx context.Context, index *search.Index) error {
-	return e.DeleteIndex(ctx, index.Name)
+	_, err := e.DeleteIndex(ctx, index.Name)
+
+	return err
 }
 
 // SyncIndex creates the namespace when it's missing, and sends the schema the
@@ -477,10 +479,13 @@ func (e *Engine) SyncIndex(ctx context.Context, index *search.Index) error {
 
 // DeleteIndex deletes the namespace called name. It deletes only that
 // namespace, and a missing namespace isn't an error.
-func (e *Engine) DeleteIndex(ctx context.Context, name string) error {
-	_, err := e.send(ctx, "DELETE", name, "", nil, true)
+func (e *Engine) DeleteIndex(ctx context.Context, name string) (bool, error) {
+	res, err := e.send(ctx, "DELETE", name, "", nil, true)
+	if err != nil {
+		return false, err
+	}
 
-	return err
+	return res.Status != 404, nil
 }
 
 // direction returns Turbopuffer's name of an order's direction.

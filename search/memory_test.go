@@ -77,17 +77,19 @@ func (m *memory) SyncIndex(_ context.Context, index *search.Index) error {
 	return nil
 }
 
-func (m *memory) DeleteIndex(_ context.Context, name string) error {
+func (m *memory) DeleteIndex(_ context.Context, name string) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	existed := false
 	for t, index := range m.fields {
 		if index.Name == name {
 			delete(m.indexes, t)
 			delete(m.fields, t)
+			existed = true
 		}
 	}
 
-	return nil
+	return existed, nil
 }
 
 // index returns the documents of index by key. m.mu is held.

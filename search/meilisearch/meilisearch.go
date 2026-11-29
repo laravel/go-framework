@@ -387,10 +387,20 @@ func nativeEmbedder(index *search.Index, embedder config.MeilisearchEmbedder) ma
 	return settings
 }
 
-// DeleteIndex deletes the index called name. Meilisearch deletes it in a
-// task, which fails without harm when the index is missing.
-func (e *Engine) DeleteIndex(ctx context.Context, name string) error {
-	return e.delete(ctx, path(name, ""))
+// DeleteIndex deletes the index called name. Meilisearch accepts the
+// deletion of a missing index as a task that fails later, so DeleteIndex
+// first asks whether the index exists.
+func (e *Engine) DeleteIndex(ctx context.Context, name string) (bool, error) {
+	route := path(name, "")
+	res, err := e.client().Get(ctx, route)
+	if err == nil && res.Status == 404 {
+		return false, nil
+	}
+	if err := answered(res, err, "GET", route); err != nil {
+		return false, err
+	}
+
+	return true, e.delete(ctx, route)
 }
 
 // delete sends a DELETE request to route. Meilisearch deletes in a task,

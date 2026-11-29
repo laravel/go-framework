@@ -342,6 +342,8 @@ type Result struct {
 	// Skipped reports whether the engine keeps no index to change, which is
 	// true of the database engine, and of the discard engine.
 	Skipped bool
+	// Missing reports whether DeleteIndex found no index to delete.
+	Missing bool
 	// Engine names the engine when it keeps no indexes, database or
 	// discard, or else is empty.
 	Engine string
@@ -449,7 +451,10 @@ func (s *Searcher) DeleteIndex(ctx context.Context, name string) (Result, error)
 		return deleted, nil
 	}
 
-	return deleted, s.engine.DeleteIndex(ctx, deleted.Index)
+	existed, err := s.engine.DeleteIndex(ctx, deleted.Index)
+	deleted.Missing = !existed
+
+	return deleted, err
 }
 
 // Discard is an [Engine] that keeps no documents and finds nothing, which
@@ -476,8 +481,8 @@ func (Discard) Flush(context.Context, *Index) error { return nil }
 // SyncIndex does nothing, and creates no index.
 func (Discard) SyncIndex(context.Context, *Index) error { return nil }
 
-// DeleteIndex does nothing.
-func (Discard) DeleteIndex(context.Context, string) error { return nil }
+// DeleteIndex does nothing, and reports that no index existed.
+func (Discard) DeleteIndex(context.Context, string) (bool, error) { return false, nil }
 
 // mutedKey is the context key of [Muted].
 type mutedKey struct{}

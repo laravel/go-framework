@@ -131,6 +131,8 @@ func (cmd *searchDeleteIndexCommand) Run(ctx context.Context, c *console.Console
 		return err
 	case deleted.Skipped:
 		c.Infof(nothingToDo, deleted.Engine)
+	case deleted.Missing:
+		c.Infof("Index `%s` doesn't exist, so there's nothing to delete.", deleted.Index)
 	default:
 		c.Successf("Index `%s` deleted.", deleted.Index)
 	}
