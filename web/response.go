@@ -245,13 +245,13 @@ func (res *Response) With(key string, value any) *Response {
 	})
 }
 
-// WithInput flashes input to the session as old form input for the next
-// request. Password fields and keys listed in [Errors.DontFlash] are excluded
-// automatically.
-func (res *Response) WithInput(input map[string]any) *Response {
+// WithInput flashes the request's body input to the session as old form input
+// for the next request. Password fields and keys listed in [Errors.DontFlash]
+// are excluded automatically.
+func (res *Response) WithInput() *Response {
 	return res.Then(func(r *Request, _ *Response) error {
 		if r.HasSession() {
-			r.flashInput(input)
+			r.flashInput(r.data())
 		}
 
 		return nil

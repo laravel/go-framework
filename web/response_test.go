@@ -129,7 +129,7 @@ func TestDontFlashKeepsFieldsOutOfOldInput(t *testing.T) {
 	k, _ := kernel(func(r *web.Request) *web.Response {
 		r.SetSession(session.New("", nil))
 		if r.URL.Path == "/with-input" {
-			return web.Back().WithInput(r.All())
+			return web.Back().WithInput()
 		}
 
 		return web.Fail(&web.InputError{Fields: validation.Errors{{Field: "name", Messages: []string{"Taken."}}}})

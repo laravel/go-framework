@@ -91,7 +91,7 @@ func (res *Response) Fragment(names ...string) *Response {
 // WithErrors flashes the errors to the session for the next request, matching
 // [Response.With] and [Response.WithInput]:
 //
-//	return web.Redirect("/cart").WithErrors(invalid).WithInput(r.All())
+//	return web.Redirect("/cart").WithErrors(invalid).WithInput()
 func (res *Response) WithErrors(invalid *InputError) *Response {
 	if invalid == nil {
 		return res

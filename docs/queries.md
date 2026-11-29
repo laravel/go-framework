@@ -462,7 +462,14 @@ A `like` condition gets slow on large text columns and can't rank its matches. F
 
 ```go
 func Search(r *web.Request) *web.Response {
-	search := db.FullText{Columns: []string{"title", "body"}, Terms: r.Query("q")}
+	var params struct {
+		Q string `json:"q"`
+	}
+	if err := r.QueryInto(&params); err != nil {
+		return web.Fail(err)
+	}
+
+	search := db.FullText{Columns: []string{"title", "body"}, Terms: params.Q}
 
 	posts, err := db.Table("posts").
 		WhereFullText(search).
@@ -574,7 +581,7 @@ byTitle := newest.Reorder().OrderBy("title")
 To sort in a direction from the request, such as `?direction=desc`, parse it with `db.ParseDirection` and pass it to `OrderByDirection`. It accepts `asc` and `desc` in any case, and anything else is an error that responds with a `400`:
 
 ```go
-direction, err := db.ParseDirection(cmp.Or(r.Query("direction"), "asc"))
+direction, err := db.ParseDirection(cmp.Or(r.URL.Query().Get("direction"), "asc"))
 if err != nil {
 	return web.Fail(err)
 }
@@ -622,15 +629,20 @@ Sometimes you may want query clauses to apply only when a condition is met, such
 
 ```go
 func Search(r *web.Request) *web.Response {
-	title := r.Query("title")
-	author := r.Int("author")
+	var filters struct {
+		Title  string `json:"title"`
+		Author int    `json:"author"`
+	}
+	if err := r.QueryInto(&filters); err != nil {
+		return web.Fail(err)
+	}
 
 	posts, err := db.Table("posts").
-		When(title != "", func(q *db.Query) *db.Query {
-			return q.Where("title", "like", "%"+title+"%")
+		When(filters.Title != "", func(q *db.Query) *db.Query {
+			return q.Where("title", "like", "%"+filters.Title+"%")
 		}).
-		When(author != 0, func(q *db.Query) *db.Query {
-			return q.WhereEq("user_id", author)
+		When(filters.Author != 0, func(q *db.Query) *db.Query {
+			return q.WhereEq("user_id", filters.Author)
 		}).
 		Latest("created_at").
 		Get[Post](r)
@@ -800,10 +812,17 @@ If the table has an auto-incrementing ID, use `InsertGetID` to insert a row and 
 
 ```go
 func Store(r *web.Request) *web.Response {
+	var form struct {
+		Title string `json:"title"`
+	}
+	if err := r.BindInto(&form); err != nil {
+		return web.Fail(err)
+	}
+
 	now := date.Now(r)
 
 	id, err := db.Table("posts").InsertGetID(r, db.Values{
-		"title":      r.String("title"),
+		"title":      form.Title,
 		"created_at": now,
 		"updated_at": now,
 	})

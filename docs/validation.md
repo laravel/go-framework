@@ -16,7 +16,6 @@
 - [Validating in a handler](#validating-in-a-handler)
     - [Adding rules in the handler](#adding-rules-in-the-handler)
     - [Adding errors after validation](#adding-errors-after-validation)
-- [Filters that ignore bad values](#lenient-input)
 - [Available rules](#rules)
     - [Text and choices](#text-and-choices)
     - [Sizes and numbers](#sizes-and-numbers)
@@ -68,7 +67,7 @@ func Web(route *routing.Router, cfg *config.Config) {
 <a name="defining-the-input"></a>
 ### Defining the input
 
-Next, in the package that holds your post handlers, describe the form's input as a struct with `json` tags, as you would for [`r.Bind`](requests.md#binding-input-to-a-struct). Then give the struct a `Rules` method that returns each field's rules, keyed by the field's `json` name:
+Next, in the package that holds your post handlers, describe the form's input as a struct with `json` tags, as you would for [`r.Bind`](requests.md#retrieving-input). Then give the struct a `Rules` method that returns each field's rules, keyed by the field's `json` name:
 
 ```go
 package posts
@@ -492,7 +491,7 @@ func Apply(r *web.Request) *web.Response {
 	form, err := r.Validate[ApplyCoupon]()
 
 	if invalid, ok := errors.AsType[*web.InputError](err); ok {
-		return web.Redirect("/cart").WithErrors(invalid).WithInput(r.All())
+		return web.Redirect("/cart").WithErrors(invalid).WithInput()
 	}
 	if err != nil {
 		return web.Fail(err)
@@ -551,7 +550,7 @@ func Rename(r *web.Request) *web.Response {
 }
 ```
 
-`ValidateInto` still runs the form's `Authorize` method first. If validation fails, Laravel redirects a browser back to the form with the errors and the user's input, and gives an API client a `422` JSON response that lists the errors. (`ValidateInInto` and `ValidateLenientInto` offer the same pointer form for named bags and lenient filters.)
+`ValidateInto` still runs the form's `Authorize` method first. If validation fails, Laravel redirects a browser back to the form with the errors and the user's input, and gives an API client a `422` JSON response that lists the errors. (`ValidateInInto` offers the same pointer form for named bags.)
 
 <a name="adding-errors-after-validation"></a>
 ### Adding errors after validation
@@ -652,52 +651,7 @@ func Store(r *web.Request) *web.Response {
 
 If the page has [several forms](#pages-with-several-forms), set the error's `Bag` to the form's bag, as in `&web.InputError{Bag: "booking", Fields: invalid}`.
 
-<a name="lenient-input"></a>
-## Filters that ignore bad values
-
-A list page often reads its filters from the query string, as in `/issues?priority=high&assignee=7`. Users bookmark and share those URLs, so a filter may arrive with a value that's no longer valid. Redirecting back doesn't help a user who opened a bookmark, because there's no previous page with a form to show the error on. It's better to drop the bad filter and show the list.
-
-To do that, call `r.ValidateLenient` instead of `r.Validate`. `ValidateLenient` leaves each field that fails its rules or doesn't fit its type at its zero value, such as an unknown priority or `assignee=abc` for an `int64`, and binds the rest:
-
-```go
-package issues
-
-import (
-	"go.laravel.com/inertia"
-	"go.laravel.com/validation"
-	"go.laravel.com/validation/rule"
-	"go.laravel.com/web"
-)
-
-type IssueFilters struct {
-	Priority string                       `json:"priority"`
-	Assignee int64                        `json:"assignee"`
-	Search   validation.Sometimes[string] `json:"q,omitzero"`
-	Labels   []int64                      `json:"labels"`
-}
-
-func (IssueFilters) Rules() validation.Rules {
-	return validation.Rules{
-		"priority": {rule.In("low", "high")},
-		"q":        {rule.Max(100)},
-	}
-}
-
-func Index(r *web.Request) *web.Response {
-	filters, err := r.ValidateLenient[IssueFilters]()
-	if err != nil {
-		return web.Fail(err)
-	}
-
-	// Query the issues that match the filters...
-
-	return inertia.Render("Issues/Index", inertia.Props{"filters": filters})
-}
-```
-
-`/issues?priority=bogus&assignee=7` reaches the rest of the handler with `Priority` empty and `Assignee` set to `7`. A field fails as a whole, so `labels[]=1&labels[]=urgent` leaves `Labels` empty, and a `Sometimes` field that fails isn't present. `Authorize` still runs, so `ValidateLenient` returns its error as usual. Otherwise, `ValidateLenient` returns an error only when validation couldn't run, such as a [`Unique` rule](#database-records) whose query failed.
-
-The handler passes the filters back to the page, so the page can show which ones are applied. A `Sometimes` field encodes to JSON as its value, and `omitzero` leaves `q` out of the page's props when the request didn't send it.
+To validate query string parameters (such as search filters that drop bad values, or required OAuth callback parameters), use [`r.Query`](requests.md#query-string-input).
 
 <a name="rules"></a>
 ## Available rules

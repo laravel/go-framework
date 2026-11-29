@@ -198,7 +198,7 @@ func (exactPrice) Rules() validation.Rules {
 func TestValidationKeepsTheDecimalPlacesOfJSONNumbers(t *testing.T) {
 	client := laraveltest.New(t, laravel.Options{Routes: laravel.Routes{API: func(route *routing.Router, _ *config.Config) {
 		route.Post("/prices", func(r *web.Request) *web.Response {
-			if r.Query("round") == "yes" {
+			if r.URL.Query().Get("round") == "yes" {
 				r.Transform(func(key string, value any) any {
 					if key == "price" {
 						return float64(13)

@@ -733,7 +733,7 @@ func TestFlexibleRefreshRunsAsApplicationBackgroundWork(t *testing.T) {
 		Logger: slog.New(slog.NewTextHandler(logs, nil)),
 		Routes: laravel.Routes{API: func(route *routing.Router, _ *config.Config) {
 			route.Get("/weather", func(r *web.Request) *web.Response {
-				mode := r.Query("mode")
+				mode := r.URL.Query().Get("mode")
 				got, err := cache.Flexible(r, "weather", time.Minute, time.Hour, func(context.Context) (string, error) {
 					switch mode {
 					case "fail":

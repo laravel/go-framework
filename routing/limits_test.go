@@ -35,7 +35,12 @@ func TestTheClosestLimitWins(t *testing.T) {
 func TestMiddlewareReadsInputUnderTheRoutesLimits(t *testing.T) {
 	var seen string
 	reads := web.MiddlewareFunc(func(r *web.Request, next web.Next) *web.Response {
-		seen = r.String("note")
+		var body struct {
+			Note string `json:"note"`
+		}
+		if err := r.BindInto(&body); err == nil {
+			seen = body.Note
+		}
 
 		return next(r)
 	})

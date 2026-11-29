@@ -131,8 +131,8 @@ These are the calls handlers make most often:
 | --- | --- |
 | `model.FromRoute[models.Post](r, "post")` | The model that the [route parameter](models.md#finding-a-model-from-a-route) names, or an error that responds with a `404`. |
 | `r.User[models.User]()` | The [logged-in user](authentication.md#retrieving-the-logged-in-user), or nil for a guest. |
-| `r.Validate[NewPost]()` | The request's input, [validated](validation.md) into your struct. |
-| `r.String("name")` | One field of the request's [input](requests.md#retrieving-input), from the query string or the body. |
+| `r.Validate[NewPost]()` | The request's body input, [validated](validation.md) into your struct. |
+| `r.Query[PostFilters]()` | The request's [query string](requests.md#query-string-input), parsed into your struct. |
 | `r.PathValue("post")` | A [route parameter](routing.md#route-parameters), as a string. |
 | `r.Session()` | The request's [session](session.md), on routes in the `web` group. |
 | `services.From(r)` | Your application's [services](#handlers-with-dependencies). |

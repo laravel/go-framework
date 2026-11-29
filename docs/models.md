@@ -545,7 +545,7 @@ func By(userID int64) func(*model.Builder[Post]) *model.Builder[Post] {
 For a clause that depends on input, such as a search box, use `When`. It applies its function only when its condition is true:
 
 ```go
-search := r.Query("search")
+search := r.URL.Query().Get("search")
 
 posts, err := model.Query[models.Post]().
 	When(search != "", func(q *model.Builder[models.Post]) *model.Builder[models.Post] {

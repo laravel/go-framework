@@ -658,15 +658,20 @@ Laravel deletes an uploaded file once the response is sent, so `AttachUpload` re
 
 ```go
 func StoreContract(r *web.Request) *web.Response {
-	contract := r.File("contract")
-	if contract == nil {
+	var form struct {
+		Contract *web.Upload `json:"contract"`
+	}
+	if err := r.BindInto(&form); err != nil {
+		return web.Fail(err)
+	}
+	if form.Contract == nil {
 		return web.Invalid("contract", "Choose the signed contract to upload.")
 	}
 
 	err := mail.To(models.CurrentUser(r)).Queue(r, mail.Message{
 		Subject:     "Your signed contract",
 		Text:        "Here's a copy of the contract you signed.",
-		Attachments: []mail.Attachment{mail.AttachUpload(contract, "Contract.pdf")},
+		Attachments: []mail.Attachment{mail.AttachUpload(form.Contract, "Contract.pdf")},
 	})
 	if err != nil {
 		return web.Fail(err)

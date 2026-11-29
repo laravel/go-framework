@@ -144,7 +144,14 @@ import (
 )
 
 func Store(r *web.Request) *web.Response {
-	order, err := store.PlaceOrder(r, r.Int("product"))
+	var form struct {
+		Product int `json:"product"`
+	}
+	if err := r.BindInto(&form); err != nil {
+		return web.Fail(err)
+	}
+
+	order, err := store.PlaceOrder(r, form.Product)
 	if err != nil {
 		return web.Fail(err)
 	}

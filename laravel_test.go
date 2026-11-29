@@ -30,7 +30,13 @@ func text(body string) web.Handler {
 }
 
 func remember(r *web.Request) *web.Response {
-	r.Session().Put("name", r.String("name"))
+	var body struct {
+		Name string `json:"name"`
+	}
+	if err := r.BindInto(&body); err != nil {
+		return web.Fail(err)
+	}
+	r.Session().Put("name", body.Name)
 
 	return web.NoContent()
 }

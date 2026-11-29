@@ -144,7 +144,7 @@ func (belowMinimum) StatusCode() int { return http.StatusUnprocessableEntity }
 An error from a library has no `StatusCode` method, and you can't add one. To give such an error a status at the point you return it, wrap it in a `web.Error` with the status and the error as its `Err` field. For example, this handler responds with a `503` when the search service is down:
 
 ```go
-results, err := search.Posts(r, r.String("q"))
+results, err := search.Posts(r, r.URL.Query().Get("q"))
 if err != nil {
 	return web.Fail(&web.Error{Status: http.StatusServiceUnavailable, Err: err})
 }

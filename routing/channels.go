@@ -1,6 +1,7 @@
 package routing
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -144,17 +145,31 @@ func (c *Channels) authorize(r *web.Request) *web.Response {
 		r.Session().Reflash()
 	}
 
-	socket, ok := r.Input("socket_id").(string)
-	if !ok {
+	var form struct {
+		SocketID    *string `json:"socket_id"`
+		ChannelName *string `json:"channel_name"`
+	}
+	if err := r.BindInto(&form); err != nil {
+		var invalid *web.InputError
+		if errors.As(err, &invalid) {
+			if len(invalid.Fields.Messages("socket_id")) > 0 {
+				return web.Abortf(http.StatusBadRequest, "Broadcast authorization requires a `socket_id` string.")
+			}
+			return web.Abortf(http.StatusBadRequest, "Broadcast authorization requires a `channel_name` string.")
+		}
+		return web.Fail(err)
+	}
+	if form.SocketID == nil {
 		return web.Abortf(http.StatusBadRequest, "Broadcast authorization requires a `socket_id` string.")
 	}
+	socket := *form.SocketID
 	if err := broadcast.ValidateSocket(socket); err != nil {
 		return web.Fail(err)
 	}
-	wire, ok := r.Input("channel_name").(string)
-	if !ok {
+	if form.ChannelName == nil {
 		return web.Abortf(http.StatusBadRequest, "Broadcast authorization requires a `channel_name` string.")
 	}
+	wire := *form.ChannelName
 
 	var channel broadcast.Channel
 	if name, ok := strings.CutPrefix(wire, "private-"); ok && !strings.HasPrefix(name, "encrypted-") {

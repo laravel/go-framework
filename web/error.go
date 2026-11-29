@@ -414,7 +414,7 @@ func (k *Kernel) errorResponse(r *Request, err error, caller uintptr) *Response 
 	}
 
 	var invalid *InputError
-	if errors.As(err, &invalid) && r.HasSession() && !r.ExpectsJSON() {
+	if errors.As(err, &invalid) && StatusOf(err) == http.StatusUnprocessableEntity && r.HasSession() && !r.ExpectsJSON() {
 		return redirectInvalid(r, invalid)
 	}
 
@@ -451,7 +451,7 @@ func (k *Kernel) errorResponse(r *Request, err error, caller uintptr) *Response 
 // input flashed, so the form shows both.
 func redirectInvalid(r *Request, invalid *InputError) *Response {
 	r.Session().FlashErrors(cmp.Or(invalid.Bag, r.errorBag()), invalid.Fields)
-	r.flashInput(r.All())
+	r.flashInput(r.data())
 
 	// The previous URL comes from a header or the session, which can't
 	// hold a line break, so finishing the redirect can't fail.
@@ -464,11 +464,9 @@ func redirectInvalid(r *Request, invalid *InputError) *Response {
 // flashInput flashes input to the session as old input, without the fields
 // the application never flashes.
 func (r *Request) flashInput(input map[string]any) {
-	if fields := r.state.kernel.Errors.DontFlash; len(fields) > 0 {
-		input = dot.Clone(input)
-		for _, field := range fields {
-			dot.Forget(input, field)
-		}
+	input = dot.Clone(input)
+	for _, field := range r.state.kernel.Errors.DontFlash {
+		dot.Forget(input, field)
 	}
 	r.Session().FlashInput(input)
 }

@@ -419,7 +419,14 @@ import (
 )
 
 func Store(r *web.Request) *web.Response {
-	podcast := models.Podcast{Title: r.String("title")}
+	var form struct {
+		Title string `json:"title"`
+	}
+	if err := r.BindInto(&form); err != nil {
+		return web.Fail(err)
+	}
+
+	podcast := models.Podcast{Title: form.Title}
 	if err := model.Create(r, &podcast); err != nil {
 		return web.Fail(err)
 	}
@@ -464,7 +471,7 @@ When you dispatch a job inside a [database transaction](database.md#transactions
 
 ```go
 err := db.Transaction(r, func(ctx context.Context) error {
-	podcast := models.Podcast{Title: r.String("title")}
+	podcast := models.Podcast{Title: form.Title}
 	if err := model.Create(ctx, &podcast); err != nil {
 		return err
 	}

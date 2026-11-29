@@ -216,7 +216,13 @@ func TestTheRedisSessionDriverKeepsSessionsInRedis(t *testing.T) {
 		Config: cfg,
 		Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
 			route.Post("/name", func(r *web.Request) *web.Response {
-				r.Session().Put("name", r.String("name"))
+				var body struct {
+					Name string `json:"name"`
+				}
+				if err := r.BindInto(&body); err != nil {
+					return web.Fail(err)
+				}
+				r.Session().Put("name", body.Name)
 				return web.NoContent()
 			})
 			route.Get("/name", func(r *web.Request) *web.Response {

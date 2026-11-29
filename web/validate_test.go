@@ -11,7 +11,9 @@ import (
 	"time"
 
 	"go.laravel.com/date"
+	"go.laravel.com/middleware"
 	"go.laravel.com/numeric"
+	"go.laravel.com/session"
 	"go.laravel.com/validation"
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
@@ -240,11 +242,13 @@ func (searchPosts) Rules() validation.Rules {
 
 func TestAFieldHidesAnEmbeddedFieldOfTheSameName(t *testing.T) {
 	c := client(t, func(r *web.Request) *web.Response {
-		validate := r.Validate[searchPosts]
-		if r.URL.Query().Has("lenient") {
-			validate = r.ValidateLenient[searchPosts]
+		var form searchPosts
+		var err error
+		if r.URL.Query().Has("query") {
+			form, err = r.Query[searchPosts]()
+		} else {
+			form, err = r.Validate[searchPosts]()
 		}
-		form, err := validate()
 		if err != nil {
 			return web.Fail(err)
 		}
@@ -263,7 +267,7 @@ func TestAFieldHidesAnEmbeddedFieldOfTheSameName(t *testing.T) {
 	c.Post("/", url.Values{"page": {"7"}, "per_page": {"20"}}).
 		AssertOK().
 		AssertJSON(map[string]any{"page": 7, "embedded_page": "", "per_page": 20})
-	c.Post("/?lenient", url.Values{"page": {"500"}, "per_page": {"20"}}).
+	c.Get("/?query=1&page=500&per_page=20").
 		AssertOK().
 		AssertJSON(map[string]any{"page": 0, "embedded_page": "", "per_page": 20})
 }
@@ -325,6 +329,7 @@ func TestSometimesSkipsTheRulesOfAFieldTheRequestLeavesOut(t *testing.T) {
 
 type issueFilters struct {
 	Priority string                       `json:"priority"`
+	Page     int                          `json:"page"`
 	Assignee int64                        `json:"assignee"`
 	Search   validation.Sometimes[string] `json:"q,omitzero"`
 	Labels   []int64                      `json:"labels"`
@@ -333,26 +338,129 @@ type issueFilters struct {
 func (issueFilters) Rules() validation.Rules {
 	return validation.Rules{
 		"priority": {rule.In("low", "high")},
+		"page":     {rule.Min(1)},
 		"q":        {rule.Max(5)},
 	}
 }
 
-func TestValidateLenientDropsTheFieldsThatFail(t *testing.T) {
-	c := client(t, func(r *web.Request) *web.Response {
-		filters, err := r.ValidateLenient[issueFilters]()
-		if err != nil {
+func TestQueryDropsOptionalInvalidFieldsAndKeepsDefaults(t *testing.T) {
+	c := client(t, web.Handler(func(r *web.Request) *web.Response {
+		filters := issueFilters{Page: 1}
+		if err := r.QueryInto(&filters); err != nil {
 			return web.Fail(err)
 		}
 
 		return web.JSON(filters)
-	})
+	}).Through(middleware.TrimStrings{}, middleware.ConvertEmptyStrings{}))
 
-	c.Get("/?priority=bogus&assignee=7&q=bookmarked&labels[]=1&labels[]=urgent").
+	c.Get("/?priority=bogus&page=0&assignee=7&q=bookmarked&labels[]=1&labels[]=urgent").
 		AssertOK().
-		AssertJSON(map[string]any{"priority": "", "assignee": 7, "labels": []int{}})
-	c.Get("/?priority=high&assignee=me&q=bug&labels[]=1&labels[]=2").
+		AssertJSON(map[string]any{"priority": "", "page": 1, "assignee": 7, "labels": []int{}})
+	c.Get("/?priority=high&page=abc&assignee=me&q=bug&labels[]=1&labels[]=2").
 		AssertOK().
-		AssertJSON(map[string]any{"priority": "high", "assignee": 0, "q": "bug", "labels": []int{1, 2}})
+		AssertJSON(map[string]any{"priority": "high", "page": 1, "assignee": 0, "q": "bug", "labels": []int{1, 2}})
+	c.Get("/?page=").
+		AssertOK().
+		AssertJSON(map[string]any{"priority": "", "page": 1, "assignee": 0, "labels": []int{}})
+	c.Get("/?page=3").
+		AssertOK().
+		AssertJSON(map[string]any{"priority": "", "page": 3, "assignee": 0, "labels": []int{}})
+
+	// Query ignores the request body completely.
+	c.PostJSON("/?priority=high", map[string]any{"priority": "low", "page": 9, "assignee": 42}).
+		AssertOK().
+		AssertJSON(map[string]any{"priority": "high", "page": 1, "assignee": 0, "labels": []int{}})
+}
+
+type oauthCallback struct {
+	Code  string `json:"code"`
+	State string `json:"state"`
+	Page  int    `json:"page"`
+}
+
+func (oauthCallback) Rules() validation.Rules {
+	return validation.Rules{
+		"code":  {rule.Required, rule.Max(10)},
+		"state": {rule.Required},
+		"page":  {rule.Min(1)},
+	}
+}
+
+func TestQueryFailsWith400OnRequiredFields(t *testing.T) {
+	handler := web.Handler(func(r *web.Request) *web.Response {
+		r.SetSession(session.New("", nil))
+		params := oauthCallback{Page: 1}
+		if err := r.QueryInto(&params); err != nil {
+			return web.Fail(err)
+		}
+
+		return web.JSON(params)
+	}).Through(middleware.TrimStrings{}, middleware.ConvertEmptyStrings{})
+
+	c := client(t, handler).WithoutRedirects()
+	api := c.WithHeader("Accept", "application/json")
+
+	// Missing required query params return 400 JSON with errors for API clients.
+	api.Get("/?page=bad").
+		AssertStatus(http.StatusBadRequest).
+		AssertJSONPath("errors", map[string][]string{
+			"code":  {"The code field is required."},
+			"state": {"The state field is required."},
+		})
+
+	// Rule failure on a required query param keeps the original rule error (not "required").
+	api.Get("/?code=waytoolongcode&state=ok&page=0").
+		AssertStatus(http.StatusBadRequest).
+		AssertJSONPath("errors", map[string][]string{
+			"code": {"The code field must not be greater than 10 characters."},
+		})
+
+	// Browser requests with a session receive a 400 error page, never a redirect.
+	c.Get("/?state=ok").
+		AssertStatus(http.StatusBadRequest).
+		AssertSee("Bad Request")
+
+	// Valid required params succeed while an invalid optional param falls back to its default.
+	api.Get("/?code=abc123&state=xyz&page=0").
+		AssertOK().
+		AssertJSON(map[string]any{"code": "abc123", "state": "xyz", "page": 1})
+}
+
+type dateFilterQuery struct {
+	From *date.Date `json:"from"`
+	To   *date.Date `json:"to"`
+}
+
+func (dateFilterQuery) Rules() validation.Rules {
+	return validation.Rules{
+		"to": {rule.RequiredWith("from"), rule.After("from")},
+	}
+}
+
+func TestQueryEnforcesConditionalRequiredRules(t *testing.T) {
+	c := client(t, func(r *web.Request) *web.Response {
+		q, err := r.Query[dateFilterQuery]()
+		if err != nil {
+			return web.Fail(err)
+		}
+
+		return web.JSON(q)
+	}).WithHeader("Accept", "application/json")
+
+	// Missing `to` when `from` is present fails with 400.
+	c.Get("/?from=2026-01-10").
+		AssertStatus(http.StatusBadRequest).
+		AssertJSONPath("errors.to", []string{"The to field is required when from is present."})
+
+	// Invalid `to` when `from` is present fails with 400 using the date error.
+	c.Get("/?from=2026-01-10&to=nope").
+		AssertStatus(http.StatusBadRequest).
+		AssertJSONPath("errors.to", []string{"The to field must be a valid date."})
+
+	// Invalid `to` when `from` is absent falls back leniently to nil.
+	c.Get("/?to=nope").
+		AssertOK().
+		AssertJSON(map[string]any{"from": nil, "to": nil})
 }
 
 func TestInvalidAnswersAsAFailedValidation(t *testing.T) {
@@ -501,6 +609,24 @@ func TestAnUploadSharesItsPathWithNoOtherInput(t *testing.T) {
 
 		return web.NoContent()
 	}).WithHeader("Accept", "application/json")
+
+	// Validation reads only the body, so a query parameter named avatar
+	// cannot collide with or poison an avatar file upload, while a text
+	// field inside the same multipart body still fails.
+	avatarClient := client(t, func(r *web.Request) *web.Response {
+		form, err := r.Validate[changeAvatar]()
+		if err != nil {
+			return web.Fail(err)
+		}
+
+		return web.Text(form.Avatar.Name)
+	}).WithHeader("Accept", "application/json")
+	avatarClient.Upload("/?avatar=evil", nil, webtest.File{Field: "avatar", Name: "small.png", Content: []byte("x")}).
+		AssertOK().
+		AssertSee("small.png")
+	avatarClient.Upload("/", url.Values{"avatar": {"evil"}}, webtest.File{Field: "avatar", Name: "small.png", Content: []byte("x")}).
+		AssertStatus(http.StatusUnprocessableEntity).
+		AssertJSONPath("errors", map[string][]string{"avatar": {"The avatar field must be a file."}})
 
 	// Validation sees the uploads where text and uploads meet, so binding
 	// the text would hand the handler a value no rule checked.

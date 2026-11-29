@@ -58,7 +58,13 @@ func flights(databaseURL string) laravel.Options {
 		Config:     laraveltest.Config(),
 		Routes: laravel.Routes{API: func(route *routing.Router, _ *config.Config) {
 			route.Post("/flights", func(r *web.Request) *web.Response {
-				err := db.Table("laraveltest_flights").Insert(r.Context(), db.Values{"name": r.Input("name"), "status": nil})
+				var body struct {
+					Name string `json:"name"`
+				}
+				if err := r.BindInto(&body); err != nil {
+					return web.Fail(err)
+				}
+				err := db.Table("laraveltest_flights").Insert(r.Context(), db.Values{"name": body.Name, "status": nil})
 				if err != nil {
 					return web.Fail(err)
 				}
@@ -66,8 +72,15 @@ func flights(databaseURL string) laravel.Options {
 				return web.NoContent()
 			})
 			route.Post("/pairs", func(r *web.Request) *web.Response {
+				var body struct {
+					First  string `json:"first"`
+					Second string `json:"second"`
+				}
+				if err := r.BindInto(&body); err != nil {
+					return web.Fail(err)
+				}
 				err := db.Transaction(r, func(ctx context.Context) error {
-					for _, name := range []any{r.Input("first"), r.Input("second")} {
+					for _, name := range []any{body.First, body.Second} {
 						if err := db.Table("laraveltest_flights").Insert(ctx, db.Values{"name": name, "status": "paired"}); err != nil {
 							return err
 						}
@@ -88,13 +101,20 @@ func flights(databaseURL string) laravel.Options {
 			// a duplicate. With "savepoint", the insert runs in a nested
 			// transaction, which PostgreSQL needs to carry on after it fails.
 			route.Post("/bookings", func(r *web.Request) *web.Response {
+				var body struct {
+					Name      string `json:"name"`
+					Savepoint any    `json:"savepoint"`
+				}
+				if err := r.BindInto(&body); err != nil {
+					return web.Fail(err)
+				}
 				duplicate := false
 				err := db.Transaction(r, func(ctx context.Context) error {
 					insert := func(ctx context.Context) error {
-						return db.Table("laraveltest_flights").Insert(ctx, db.Values{"name": r.Input("name"), "status": "booked"})
+						return db.Table("laraveltest_flights").Insert(ctx, db.Values{"name": body.Name, "status": "booked"})
 					}
 					var err error
-					if r.Input("savepoint") != nil {
+					if body.Savepoint != nil {
 						err = db.Transaction(ctx, insert)
 					} else {
 						err = insert(ctx)

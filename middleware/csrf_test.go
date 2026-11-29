@@ -66,6 +66,7 @@ func TestRequestsThatChangeStateNeedTheSessionsToken(t *testing.T) {
 	client.WithHeader("X-CSRF-TOKEN", token+"x").Post("/profile", nil).AssertStatus(419)
 
 	client.Post("/profile", url.Values{"_token": {token}}).AssertOK().AssertSee("saved")
+	client.Post("/profile?_token="+url.QueryEscape(token), nil).AssertStatus(419)
 	client.PostJSON("/profile", map[string]string{"_token": token}).AssertOK()
 	client.WithHeader("X-CSRF-TOKEN", token).Post("/profile", nil).AssertOK()
 }

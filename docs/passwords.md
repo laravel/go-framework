@@ -145,7 +145,7 @@ func (NewPassword) Rules() validation.Rules {
 func ShowResetPassword(r *web.Request) *web.Response {
 	return inertia.Render("auth/ResetPassword", inertia.Props{
 		"token": r.PathValue("token"),
-		"email": r.Query("email"),
+		"email": r.URL.Query().Get("email"),
 	})
 }
 
@@ -201,7 +201,7 @@ A user may open an expired or already-used link. To notify them before they ente
 
 ```go
 func ShowResetPassword(r *web.Request) *web.Response {
-	token, email := r.PathValue("token"), r.Query("email")
+	token, email := r.PathValue("token"), r.URL.Query().Get("email")
 
 	user, err := auth.ValidateResetToken[models.User](r, email, token)
 	if err != nil {
