@@ -177,17 +177,12 @@ func Check(password, hashed string) bool {
 // an account exists.
 func (h Hasher) CheckLogin(password, hashed string) bool {
 	if !isBcrypt(hashed) {
-		h.wasteTime(password)
+		_, _ = bcrypt.GenerateFromPassword([]byte(password[:min(len(password), MaxBytes)]), h.rounds())
 
 		return false
 	}
 
 	return Check(password, hashed)
-}
-
-// wasteTime hashes password, for as long as checking a real hash takes.
-func (h Hasher) wasteTime(password string) {
-	_, _ = bcrypt.GenerateFromPassword([]byte(password[:min(len(password), MaxBytes)]), h.rounds())
 }
 
 func isBcrypt(hashed string) bool {
