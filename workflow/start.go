@@ -13,6 +13,7 @@ import (
 	"go.laravel.com/db"
 	"go.laravel.com/internal/scope"
 	"go.laravel.com/queue"
+	"go.laravel.com/str"
 )
 
 // PendingStart configures queue placement, initial delay, attributes, claimed
@@ -289,7 +290,7 @@ func (w *Workflows) newRun(ctx context.Context, workflow any, p *PendingStart) (
 	}
 
 	return NewRun{
-		ID:         newRunID(),
+		ID:         RunID(str.UUID7()),
 		Workflow:   d.name,
 		Input:      string(input),
 		Context:    context,

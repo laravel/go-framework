@@ -38,17 +38,11 @@ import (
 
 	"go.laravel.com/internal/fake"
 	"go.laravel.com/internal/scope"
-	"go.laravel.com/str"
 )
 
 // RunID uniquely identifies a workflow run as a UUIDv7 string, so IDs sort in
 // creation order and can be stored in UUID or text database columns.
 type RunID string
-
-// newRunID returns a new run ID.
-func newRunID() RunID {
-	return RunID(str.UUID7())
-}
 
 // Status represents the lifecycle state of a workflow run or a journal entry.
 type Status string
