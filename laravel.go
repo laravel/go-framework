@@ -445,49 +445,22 @@ func New(options Options) (*App, error) {
 	root := config.Root()
 	cfg, env, packages, prepareErr := prepare(options, root)
 
-	logger := options.Logger
-	var logs io.Closer
-	var loggerErr error
-	if logger == nil {
-		logger, logs, loggerErr = newLogger(cfg)
-	}
-	logger = packages.logger(logger)
-	if options.LogHandler != nil && prepareErr == nil {
-		handler, err := options.LogHandler(logger.Handler(), env)
-		if err != nil {
-			loggerErr = errors.Join(loggerErr, fmt.Errorf("laravel: Options.LogHandler: %w", err))
-		} else {
-			logger = slog.New(handler)
-		}
-		loggerErr = errors.Join(loggerErr, env.Err())
-	}
-	if options.Logger == nil && len(cfg.Log.Levels) > 0 {
-		logger = slog.New(spanEvents{Handler: logger.Handler(), base: minBaseLevel(cfg), overrides: cfg.Log.Levels})
-	} else {
-		logger = slog.New(spanEvents{Handler: logger.Handler()})
-	}
-
+	logger, logs, loggerErr := newAppLogger(options, cfg, env, packages, prepareErr)
 	conn, dbErr := options.DB, error(nil)
 	if conn == nil && cfg.Database.URL != "" {
 		if conn, dbErr = openDatabase(cfg, logger, options.Drivers, options.QueryListener); dbErr != nil {
 			conn = db.Unavailable(dbErr)
 		}
 	}
-
 	connections, connectionsErr := openConnections(cfg, logger, options.Drivers, options.QueryListener)
 
 	cacheConn, cacheConnErr := storeConnection(conn, connections, "DB_CACHE_CONNECTION", cfg.Cache.Connection)
 	cacheLockConn, cacheLockConnErr := storeConnection(cacheConn, connections, "DB_CACHE_LOCK_CONNECTION", cfg.Cache.LockConnection)
 	redisConnections := redis.New(cfg.Redis)
-	cacheStores := map[string]cache.Store{}
-	maps.Copy(cacheStores, packages.cacheStores)
-	maps.Copy(cacheStores, options.CacheStores)
+	cacheStores := merged(packages.cacheStores, options.CacheStores)
 	appCache, cacheErr := cacheStore(cfg, cacheConn, cacheLockConn, redisConnections, cacheStores, options.Cache)
 	namedCache := namedCaches(cfg, cacheConn, cacheLockConn, redisConnections, cacheStores, appCache)
-	sessionStores := map[string]session.Store{}
-	maps.Copy(sessionStores, packages.sessionStores)
-	maps.Copy(sessionStores, options.SessionStores)
-	m, sessionsErr := newMiddleware(cfg, conn, connections, redisConnections, sessionStores, packages.middleware, options.Middleware)
+	m, sessionsErr := newMiddleware(cfg, conn, connections, redisConnections, merged(packages.sessionStores, options.SessionStores), packages.middleware, options.Middleware)
 	featureConn, featureConnErr := storeConnection(conn, connections, "DB_FEATURE_CONNECTION", cfg.Features.Connection)
 	appFeatures, featuresErr := newFeatures(cfg, featureConn, slices.Concat(packages.features, options.Features), packages.featureStores, options.FeatureStore)
 	disks, storageErr := storage.New(cfg.Filesystems, cfg.App.BasePath, logger)
@@ -499,18 +472,15 @@ func New(options Options) (*App, error) {
 	// mustn't cost the email another listener sends.
 	broadcaster, broadcastErr := newBroadcaster(cfg, logger, app)
 	listeners := slices.Concat(packages.listeners, options.Listeners)
-	searchEngines := map[string]search.Engine{
-		"discard":     search.Discard{},
-		"meilisearch": meilisearch.New(cfg.Search.Meilisearch),
-		"turbopuffer": turbopuffer.New(cfg.Search.Turbopuffer),
-		"typesense":   typesense.New(cfg.Search.Typesense),
-	}
-	maps.Copy(searchEngines, packages.searchEngines)
-	maps.Copy(searchEngines, options.SearchEngines)
 	searcher, searchErr := search.New(search.Config{
-		Models:      options.Searchable,
-		Engine:      cfg.Search.Engine,
-		Engines:     searchEngines,
+		Models: options.Searchable,
+		Engine: cfg.Search.Engine,
+		Engines: merged(map[string]search.Engine{
+			"discard":     search.Discard{},
+			"meilisearch": meilisearch.New(cfg.Search.Meilisearch),
+			"turbopuffer": turbopuffer.New(cfg.Search.Turbopuffer),
+			"typesense":   typesense.New(cfg.Search.Typesense),
+		}, packages.searchEngines, options.SearchEngines),
 		Prefix:      cfg.Search.Prefix,
 		Queue:       cfg.Search.Queue,
 		DebounceFor: cfg.Search.DebounceFor,
@@ -789,6 +759,44 @@ func ServicesOf[T any](ctx context.Context) T {
 		}
 	}
 	panic(fmt.Sprintf("laravel: the application has no services of type %s: build them in laravel.Options.Services, or install the package that registers them in laravel.Options.Packages", reflect.TypeFor[T]()))
+}
+
+// newAppLogger returns the application's logger: [Options.Logger] or the
+// configured channels', wrapped by the packages' log handlers, then
+// [Options.LogHandler], then the span events of every record. The closer
+// is the channels' outputs, or nil for Options.Logger.
+func newAppLogger(options Options, cfg *config.Config, env *config.Env, packages *Registrar, prepareErr error) (*slog.Logger, io.Closer, error) {
+	logger, logs, err := options.Logger, io.Closer(nil), error(nil)
+	if logger == nil {
+		logger, logs, err = newLogger(cfg)
+	}
+	logger = packages.logger(logger)
+	if options.LogHandler != nil && prepareErr == nil {
+		handler, handlerErr := options.LogHandler(logger.Handler(), env)
+		if handlerErr != nil {
+			err = errors.Join(err, fmt.Errorf("laravel: Options.LogHandler: %w", handlerErr))
+		} else {
+			logger = slog.New(handler)
+		}
+		err = errors.Join(err, env.Err())
+	}
+	events := spanEvents{Handler: logger.Handler()}
+	if options.Logger == nil && len(cfg.Log.Levels) > 0 {
+		events.base, events.overrides = minBaseLevel(cfg), cfg.Log.Levels
+	}
+
+	return slog.New(events), logs, err
+}
+
+// merged returns one map of the entries of each of all, in order, so a
+// later map's entry replaces an earlier one's.
+func merged[V any](all ...map[string]V) map[string]V {
+	into := map[string]V{}
+	for _, m := range all {
+		maps.Copy(into, m)
+	}
+
+	return into
 }
 
 // A base is what New builds first, for the services that it builds on
