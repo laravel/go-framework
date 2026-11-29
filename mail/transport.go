@@ -1,6 +1,7 @@
 package mail
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -20,11 +21,7 @@ type LogTransport struct {
 
 // Send writes email to Logger and returns nil.
 func (t LogTransport) Send(ctx context.Context, email *Email) error {
-	logger := t.Logger
-	if logger == nil {
-		logger = slog.Default()
-	}
-
+	logger := cmp.Or(t.Logger, slog.Default())
 	// The preview shows the email's addresses, subject, and bodies, so it
 	// reaches the application's logs but isn't a span event.
 	ctx = telemetry.LocalOnly(ctx)

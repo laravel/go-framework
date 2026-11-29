@@ -30,6 +30,7 @@ package mail
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -153,10 +154,7 @@ func New(options Options) (*Mailer, error) {
 	if cfg == nil {
 		cfg = config.Default()
 	}
-	logger := options.Logger
-	if logger == nil {
-		logger = slog.Default()
-	}
+	logger := cmp.Or(options.Logger, slog.Default())
 	transports := maps.Clone(options.Transports)
 	if transports == nil {
 		transports = map[string]Transport{}
