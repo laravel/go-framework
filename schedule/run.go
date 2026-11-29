@@ -211,27 +211,9 @@ func (r *run) attempt(ctx context.Context, task *Task) (failed bool) {
 	}
 	ctx = values.WithEntry(ctx, slog.String("task", task.name))
 	info := task.info()
-	fail := func(result Result, fromWork bool) bool {
-		r.reportFailure(ctx, task, result.Err, fromWork)
-		r.emit(ctx, TaskFailed{Result: result})
-		if r.report != nil {
-			r.report(result)
-		}
-
-		return true
-	}
 
 	admitted, release, err := r.admit(ctx, task)
-	switch {
-	case err != nil:
-		if tracer := telemetry.Tracer(ctx); tracer != nil {
-			var span trace.Span
-			ctx, span = tracer.Start(ctx, task.name)
-			defer telemetry.End(span, err)
-		}
-
-		return fail(Result{Task: info, ExitCode: -1, Err: err}, false)
-	case !admitted:
+	if err == nil && !admitted {
 		return r.emit(ctx, TaskSkipped{Task: info})
 	}
 
@@ -241,16 +223,22 @@ func (r *run) attempt(ctx context.Context, task *Task) (failed bool) {
 	if tracer := telemetry.Tracer(ctx); tracer != nil {
 		ctx, span = tracer.Start(ctx, task.name)
 	}
-	failed = r.emit(ctx, TaskStarting{Task: info})
-	result := task.execute(ctx, r.schedule.config)
-	fromWork := result.Err != nil
-	if err := release(); err != nil && result.Err == nil {
-		result.Err = err
+	result, fromWork := Result{Task: info, ExitCode: -1, Err: err}, false
+	if err == nil {
+		failed = r.emit(ctx, TaskStarting{Task: info})
+		result = task.execute(ctx, r.schedule.config)
+		fromWork = result.Err != nil
+		if err := release(); err != nil && result.Err == nil {
+			result.Err = err
+		}
+		failed = r.emit(ctx, TaskFinished{Result: result}) || failed
 	}
-	failed = r.emit(ctx, TaskFinished{Result: result}) || failed
 	if result.Err != nil {
-		failed = fail(result, fromWork)
-	} else if r.report != nil {
+		r.reportFailure(ctx, task, result.Err, fromWork)
+		r.emit(ctx, TaskFailed{Result: result})
+		failed = true
+	}
+	if r.report != nil {
 		r.report(result)
 	}
 	if span != nil {
