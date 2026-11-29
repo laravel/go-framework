@@ -323,7 +323,7 @@ func (b *Builder[T]) hybridPage(ctx context.Context, ix *index, keys []any, page
 // documents, and sets each embedding in the row's document, or on the
 // database engine stores it in the row's embedding column with a query,
 // which dispatches no model events. A row without text to embed has no
-// embedding in its document, and keeps its column as it is.
+// embedding in its document, and NULL in its column.
 func (s *Searcher) embedRows(ctx context.Context, ix *index, rows reflect.Value, documents []Document) error {
 	var texts []string
 	var embedded []int
@@ -334,21 +334,27 @@ func (s *Searcher) embedRows(ctx context.Context, ix *index, rows reflect.Value,
 			embedded = append(embedded, i)
 		}
 	}
-	if len(texts) == 0 {
+	if len(texts) > 0 {
+		vectors, err := s.embed(ctx, ix, texts)
+		if err != nil {
+			return err
+		}
+		for j, i := range embedded {
+			documents[i].Values[EmbeddingColumn] = vectors[j]
+		}
+	}
+	if s.engine() != nil {
 		return nil
 	}
-
-	vectors, err := s.embed(ctx, ix, texts)
-	if err != nil {
-		return err
-	}
-	for j, i := range embedded {
-		documents[i].Values[EmbeddingColumn] = vectors[j]
-		if s.engine() != nil {
-			continue
+	// A row without text stores NULL, so it loses the embedding of the
+	// text it had...
+	for _, d := range documents {
+		var embedding any
+		if vector, ok := d.Values[EmbeddingColumn].(db.Vector); ok {
+			embedding = vector
 		}
-		if _, err := db.Table(ix.table).Where(ix.Key.Column, "=", documents[i].Key).Update(ctx, db.Values{EmbeddingColumn: vectors[j]}); err != nil {
-			return fmt.Errorf("search: storing the embedding of `%s` %v: %w", ix.Model, documents[i].Key, err)
+		if _, err := db.Table(ix.table).Where(ix.Key.Column, "=", d.Key).Update(ctx, db.Values{EmbeddingColumn: embedding}); err != nil {
+			return fmt.Errorf("search: storing the embedding of `%s` %v: %w", ix.Model, d.Key, err)
 		}
 	}
 

@@ -577,7 +577,7 @@ func (p Post) SearchEmbeddingInput() string {
 }
 ```
 
-When the text to embed is blank, Laravel skips calling your embedder. The post's document in the index has no embedding, so semantic searches on Meilisearch, Typesense, and Turbopuffer don't return the post. On the `database` engine, the post's `embedding` column keeps the embedding it had.
+When the text to embed is blank, Laravel skips calling your embedder and stores no embedding for the post. On the `database` engine, the post's `embedding` column is set to NULL, so semantic searches leave the post out. Meilisearch, Typesense, and Turbopuffer rank the post last in semantic searches, and Turbopuffer, which needs a vector on every row, stores a zero vector for it.
 
 <a name="searching-by-meaning"></a>
 ### Searching by meaning

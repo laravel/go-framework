@@ -1177,13 +1177,22 @@ func TestTurbopufferSearchesByMeaning(t *testing.T) {
 	})
 
 	// Every row of a namespace with a vector attribute has a vector, so
-	// the note without text is deleted instead...
+	// the note without text gets a zero vector, which ranks last...
 	writes := sent(http, "POST /v2/namespaces/searchtest_notes")
-	schema := `{"id":"uint","title":{"type":"string","full_text_search":true},"body":{"type":"string","full_text_search":true},"category":"string","embedding":{"type":"[4]f32","ann":true},"created_at":"int"}`
 	if d := sentDocument(t, writes, "upsert_rows", 1.0); !reflect.DeepEqual(d["embedding"], []any{1.0, 0.0, 0.0, 1.0}) {
 		t.Errorf("wrote the carbonara note as %v, want its embedding", d)
 	}
-	assertJSON(t, "the write of the note without text", writes[4].Body, `{"deletes":[5],"schema":`+schema+`,"distance_metric":"cosine_distance"}`)
+	if d := sentDocument(t, writes, "upsert_rows", 5.0); !reflect.DeepEqual(d["embedding"], []any{0.0, 0.0, 0.0, 0.0}) || strings.Contains(string(writes[4].Body), "deletes") {
+		t.Errorf("wrote the note without text as %s, want a zero vector", writes[4].Body)
+	}
+	// ...and Turbopuffer refuses to embed empty text, so a post without
+	// text has a space to embed...
+	if err := model.Create(ctx, &post{UserID: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if d := sentDocument(t, sent(http, "POST /v2/namespaces/searchtest_posts"), "upsert_rows", 5.0); d["embedding_input"] != " " {
+		t.Errorf("wrote the post without text as %v, want a space in embedding_input", d)
+	}
 
 	// Turbopuffer has no similarity cutoff, so MinSimilarity is an error
 	// that sends no query...

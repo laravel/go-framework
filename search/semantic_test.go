@@ -309,16 +309,24 @@ func TestSyncingEmbedsNotes(t *testing.T) {
 			t.Errorf("after the import, the last diary's embedding is %v, want %v", got, want)
 		}
 
-		// A note without text has nothing to embed, so its embedding stays
-		// as it was...
+		// A note without text has nothing to embed, so its embedding is
+		// NULL, after an update and after a fresh import...
 		if err := model.Update(ctx, &notes[1], db.Values{"title": "", "body": ""}); err != nil {
 			t.Fatal(err)
 		}
 		if got := embedder.batches(); len(got) != 0 {
 			t.Errorf("updating a note to no text embedded %v texts, want none", got)
 		}
-		if got := embeddingOf(t, ctx, notes[1].ID); got == nil {
-			t.Errorf("after the note lost its text, its embedding is %v, want the stored one", got)
+		if got := embeddingOf(t, ctx, notes[1].ID); got != nil {
+			t.Errorf("after the note lost its text, its embedding is %v, want NULL", got)
+		}
+		if _, err := db.Table("searchtest_notes").Where("id", "=", notes[1].ID).Update(ctx, db.Values{"embedding": db.Vector{1, 0, 0, 1}}); err != nil {
+			t.Fatal(err)
+		}
+		client.Command("search:import note --fresh").AssertSuccessful()
+		embedder.batches()
+		if got := embeddingOf(t, ctx, notes[1].ID); got != nil {
+			t.Errorf("after a fresh import, the note without text has the embedding %v, want NULL", got)
 		}
 
 		// search.Sync embeds the rows again, and SearchEmbeddingInput says

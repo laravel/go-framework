@@ -23,8 +23,8 @@
 // one multi-query, which Turbopuffer fuses by reciprocal rank fusion with
 // the search's weights. Turbopuffer has no similarity threshold, so a search
 // with MinSimilarity returns an error. Every row of a namespace with a
-// vector attribute needs a vector, so a row without an embedding leaves the
-// namespace. For a model
+// vector attribute needs a vector, so a row without text to embed gets a
+// zero vector, which semantic searches rank last. For a model
 // that Laravel doesn't embed, TURBOPUFFER_EMBEDDING_MODEL names a model that
 // Turbopuffer embeds the text fields and the terms with, in an attribute
 // called embedding_input.
@@ -131,29 +131,23 @@ func (e *Engine) send(ctx context.Context, method, name, rest string, body any, 
 // Upsert writes documents to the namespace, with the schema the tags
 // derive. Turbopuffer creates a missing namespace.
 func (e *Engine) Upsert(ctx context.Context, index *search.Index, documents []search.Document) error {
-	var rows []map[string]any
-	var unembedded []any
-	for _, d := range documents {
-		if index.Dimensions > 0 && d.Values[search.EmbeddingColumn] == nil {
-			// Every row of a namespace with a vector attribute has a
-			// vector, so a row without one can't stay...
-			unembedded = append(unembedded, d.Values[index.Key.Column])
-			continue
-		}
+	rows := make([]map[string]any, len(documents))
+	for i, d := range documents {
 		row := maps.Clone(d.Values)
 		row["id"] = d.Values[index.Key.Column]
-		if e.native(index) {
-			row[nativeInput] = joined(index, d.Values)
+		// Every row of a namespace with a vector attribute has a vector,
+		// so a row without text has a zero vector, which ranks last, and
+		// Turbopuffer refuses to embed empty text, so it embeds a space...
+		if index.Dimensions > 0 && row[search.EmbeddingColumn] == nil {
+			row[search.EmbeddingColumn] = make([]float32, index.Dimensions)
 		}
-		rows = append(rows, row)
+		if e.native(index) {
+			row[nativeInput] = cmp.Or(joined(index, d.Values), " ")
+		}
+		rows[i] = row
 	}
 	write := e.write(index)
-	if len(rows) > 0 {
-		write["upsert_rows"] = rows
-	}
-	if len(unembedded) > 0 {
-		write["deletes"] = unembedded
-	}
+	write["upsert_rows"] = rows
 	_, err := e.send(ctx, "POST", index.Name, "", write, false)
 
 	return err
