@@ -203,17 +203,17 @@ type Config struct {
 // Apply configures pool limits on pool from cfg. Drivers call Apply inside
 // [Driver.Open].
 func (cfg Config) Apply(pool *sql.DB) {
-	connections := cmpOr(cfg.MaxConnections, 10)
+	connections := cmp.Or(cfg.MaxConnections, 10)
 	pool.SetMaxOpenConns(connections)
 	pool.SetMaxIdleConns(connections)
-	pool.SetConnMaxIdleTime(cmpOr(cfg.IdleTimeout, 5*time.Minute))
+	pool.SetConnMaxIdleTime(cmp.Or(cfg.IdleTimeout, 5*time.Minute))
 	pool.SetConnMaxLifetime(cfg.MaxLifetime)
 }
 
 // fractionalDigits returns how many fractional digits of seconds a time
 // precision keeps.
 func fractionalDigits(precision time.Duration) (int, error) {
-	precision = cmpOr(precision, time.Microsecond)
+	precision = cmp.Or(precision, time.Microsecond)
 	for digits, unit := 0, time.Second; unit >= time.Microsecond; digits, unit = digits+1, unit/10 {
 		if precision == unit {
 			return digits, nil
@@ -221,15 +221,6 @@ func fractionalDigits(precision time.Duration) (int, error) {
 	}
 
 	return 0, fmt.Errorf("db: the time precision %v isn't a power of ten from 1µs to 1s, such as time.Millisecond", precision)
-}
-
-func cmpOr[T comparable](value, fallback T) T {
-	var zero T
-	if value == zero {
-		return fallback
-	}
-
-	return value
 }
 
 // DB runs queries against a connection pool, or against a transaction when
@@ -319,9 +310,9 @@ func Open(cfg Config, drivers ...Driver) (*DB, error) {
 				logger:              cfg.Logger,
 				listener:            cfg.Listener,
 				name:                cfg.Name,
-				url:                 cmpOr(cfg.WriteURL, cfg.URL),
+				url:                 cmp.Or(cfg.WriteURL, cfg.URL),
 				basePath:            cfg.BasePath,
-				precision:           cmpOr(cfg.TimePrecision, time.Microsecond),
+				precision:           cmp.Or(cfg.TimePrecision, time.Microsecond),
 				digits:              digits,
 				statementSavepoints: cfg.StatementSavepoints && dialect == Postgres,
 			}}
