@@ -114,7 +114,13 @@ func (*serveCommand) LongRunning() bool   { return true }
 
 func (s *serveCommand) Flags(flags *flag.FlagSet) {
 	flags.StringVar(&s.host, "host", "", "Listen on this `address`, instead of the server configuration's")
-	flags.Func("port", "Listen on this `port`, instead of the server configuration's", func(value string) error {
+	portFlag(flags, &s.port, "Listen on this `port`, instead of the server configuration's")
+}
+
+// portFlag defines a --port flag, with usage as its help, that sets *port
+// to the port number it's given.
+func portFlag(flags *flag.FlagSet, port **int, usage string) {
+	flags.Func("port", usage, func(value string) error {
 		number, err := strconv.Atoi(value)
 		switch {
 		case err != nil && !errors.Is(err, strconv.ErrRange):
@@ -122,7 +128,7 @@ func (s *serveCommand) Flags(flags *flag.FlagSet) {
 		case err != nil || number < 0 || number > 65535:
 			return errors.New("expected a number from 0 to 65535")
 		}
-		s.port = &number
+		*port = &number
 
 		return nil
 	})
