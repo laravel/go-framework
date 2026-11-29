@@ -132,7 +132,7 @@ func (t *Transport) Send(ctx context.Context, email *mail.Email) error {
 			message = rejection.Message
 		}
 
-		return &mail.RejectedError{Status: res.Status, Err: fmt.Errorf("ses: SES rejected the email with HTTP %d: %s", res.Status, message)}
+		return &mail.RejectedError{Provider: "SES", Status: res.Status, Err: fmt.Errorf("ses: SES rejected the email with HTTP %d: %s", res.Status, message)}
 	}
 
 	var created struct {

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"go.laravel.com/db"
+	"go.laravel.com/internal/telemetry"
 )
 
 // Batch describes the state and progress of a dispatched job batch loaded with
@@ -285,7 +286,7 @@ func (q *Queue) continueAfter(ctx context.Context, options batchOptions) error {
 func (q *Queue) callBatch(ctx context.Context, callbacks []encoded, method string, batch *Batch, err error) {
 	for _, callback := range callbacks {
 		if callErr := q.callback(ctx, callback, method, batch, err); callErr != nil {
-			q.shared.logger.ErrorContext(ctx, callErr.Error(), "callback", callback.Job, "batch", batchIDOf(batch))
+			q.shared.logger.ErrorContext(telemetry.LoggingError(ctx, callErr), callErr.Error(), "callback", callback.Job, "batch", batchIDOf(batch))
 		}
 	}
 }

@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -76,10 +75,11 @@ func endCommandSpan(span trace.Span, err error) {
 	}
 	code := exitCode(err)
 	span.SetAttributes(attribute.Int("process.exit.code", code))
+	var failed error
 	if code != 0 {
-		span.SetStatus(codes.Error, err.Error())
+		failed = err
 	}
-	span.End()
+	telemetry.End(span, failed)
 }
 
 // shutDownTracing exports the spans that are still waiting, within five

@@ -86,6 +86,9 @@ func (driver) Open(cfg db.Config) (*sql.DB, db.Dialect, error) {
 	return pool, db.SQLite, nil
 }
 
+// Code returns "": SQLite's errors have no SQLSTATE.
+func (driver) Code(error) string { return "" }
+
 func (driver) Failure(err error) db.Failure {
 	var sqliteErr *sqlite.Error
 	if !errors.As(err, &sqliteErr) {

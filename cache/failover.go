@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"sync"
 	"time"
+
+	"go.laravel.com/internal/telemetry"
 )
 
 // failoverCooldown is how long the failover store skips a store that
@@ -70,7 +72,7 @@ func (f *FailoverStore) attempt[T any](ctx context.Context, op func(Store) (T, e
 			return result, err
 		}
 		if member.failed() {
-			slog.WarnContext(ctx, fmt.Sprintf("%T failed, so the failover cache store moved on to its next store: %v", member.store, err))
+			slog.WarnContext(telemetry.LoggingError(ctx, err), fmt.Sprintf("%T failed, so the failover cache store moved on to its next store: %v", member.store, err))
 		}
 		errs = append(errs, err)
 	}

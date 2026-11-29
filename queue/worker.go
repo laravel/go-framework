@@ -13,6 +13,7 @@ import (
 
 	"go.laravel.com/db"
 	"go.laravel.com/internal/scope"
+	"go.laravel.com/internal/telemetry"
 	"go.laravel.com/internal/values"
 )
 
@@ -321,7 +322,7 @@ func (q *Queue) reportFailure(ctx context.Context, err error, attrs ...any) {
 		app.ReportFailure(ctx, err, attrs...)
 		return
 	}
-	q.shared.logger.ErrorContext(ctx, err.Error(), attrs...)
+	q.shared.logger.ErrorContext(telemetry.LoggingError(ctx, err), err.Error(), attrs...)
 }
 
 func (q *Queue) recordFailed(ctx context.Context, job FailedJob) {
@@ -330,7 +331,7 @@ func (q *Queue) recordFailed(ctx context.Context, job FailedJob) {
 		return
 	}
 	if err := failed.record(ctx, job); err != nil {
-		q.shared.logger.ErrorContext(ctx, "a failed job couldn't be kept: "+err.Error())
+		q.shared.logger.ErrorContext(telemetry.LoggingError(ctx, err), "a failed job couldn't be kept: "+err.Error())
 	}
 }
 
@@ -342,7 +343,7 @@ func (q *Queue) failChainAndBatch(ctx context.Context, p *payload, err error) {
 		return
 	}
 	if recordErr := q.recordMember(ctx, p, memberFailed, p.Chain.memberIDs(), nil, err); recordErr != nil {
-		q.shared.logger.ErrorContext(ctx, "the job's failure couldn't be recorded in its batch: "+recordErr.Error(), "batch", p.Batch)
+		q.shared.logger.ErrorContext(telemetry.LoggingError(ctx, recordErr), "the job's failure couldn't be recorded in its batch: "+recordErr.Error(), "batch", p.Batch)
 	}
 }
 
@@ -361,7 +362,7 @@ func (q *Queue) runFailed(ctx context.Context, p *payload, pl place, options Opt
 		return
 	}
 	if hookErr := call(d.failed, job, ctx, reflect.ValueOf(&err).Elem()); hookErr != nil {
-		q.shared.logger.ErrorContext(ctx, "the job's Failed method failed: "+hookErr.Error())
+		q.shared.logger.ErrorContext(telemetry.LoggingError(ctx, hookErr), "the job's Failed method failed: "+hookErr.Error())
 	}
 }
 

@@ -21,7 +21,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json/v2"
-	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -112,7 +111,14 @@ type Fake interface {
 // ErrNotFaked is returned when a [Fake] cannot answer a request, either because
 // stray requests are blocked and no pattern matched or because a configured
 // response sequence has been exhausted. Retries do not retry ErrNotFaked.
-var ErrNotFaked = errors.New("httpclient: no fake answers the request")
+var ErrNotFaked error = notFaked{}
+
+type notFaked struct{}
+
+func (notFaked) Error() string { return "httpclient: no fake answers the request" }
+
+// TraceSummary describes a stray request for its span.
+func (notFaked) TraceSummary() (string, string) { return "stray", "no fake answers the HTTP request" }
 
 // New creates a standalone [Client] with default timeouts (30 seconds overall,
 // 10 seconds to connect) using the provided [Options].

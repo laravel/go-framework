@@ -29,6 +29,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"sync/atomic"
 
 	"go.laravel.com/internal/terminal"
@@ -308,6 +309,16 @@ func (e *ExitError) Error() string {
 	}
 
 	return fmt.Sprintf("exit status %d", e.Code)
+}
+
+// TraceSummary describes an exit without an error by its status. One with
+// an error is described by its error.
+func (e *ExitError) TraceSummary() (string, string) {
+	if e.Err != nil {
+		return "", ""
+	}
+
+	return strconv.Itoa(e.Code), fmt.Sprintf("exited with code %d", e.Code)
 }
 
 // Unwrap returns the underlying error, or nil if none was set.

@@ -68,6 +68,9 @@ type pipeline struct {
 
 	// bag is the error bag that the request's last ValidateIn chose.
 	bag string
+	// failure is the error that the request's response rendered, for the
+	// request's span.
+	failure error
 }
 
 // cleanup is what runs once the response has been sent. A handler that

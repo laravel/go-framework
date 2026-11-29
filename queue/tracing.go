@@ -4,7 +4,6 @@ import (
 	"context"
 
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 
@@ -23,6 +22,7 @@ func startSpan(ctx context.Context, p *payload, pl place, system string) (contex
 
 	return tracer.Start(ctx, p.Job, trace.WithSpanKind(trace.SpanKindConsumer), trace.WithAttributes(
 		attribute.String("messaging.system", system),
+		attribute.String("messaging.operation.name", "process"),
 		attribute.String("messaging.operation.type", "process"),
 		attribute.String("messaging.destination.name", pl.queue),
 		attribute.String("messaging.message.id", string(p.ID)),
@@ -53,8 +53,9 @@ func endSpan(span trace.Span, res result) {
 	if span == nil {
 		return
 	}
+	var failed error
 	if res.kind == ranFailed {
-		span.SetStatus(codes.Error, res.err.Error())
+		failed = res.err
 	}
-	span.End()
+	telemetry.End(span, failed)
 }

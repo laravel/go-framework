@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"go.laravel.com/internal/scope"
+	"go.laravel.com/internal/telemetry"
 )
 
 // Transaction executes fn inside a database transaction on ctx's connection,
@@ -91,7 +92,7 @@ func (d *DB) report(ctx context.Context, err error) {
 		return
 	}
 
-	cmp.Or(d.logger, slog.Default()).ErrorContext(ctx, err.Error())
+	cmp.Or(d.logger, slog.Default()).ErrorContext(telemetry.LoggingError(ctx, err), err.Error())
 }
 
 // TransactionWithAttempts runs fn in a transaction like [Transaction] and

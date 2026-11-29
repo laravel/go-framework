@@ -12,10 +12,10 @@ import (
 	"runtime"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
-	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
 	"go.laravel.com/internal/querylog"
@@ -257,8 +257,7 @@ func (r *run) attempt(ctx context.Context, task *Task) (failed bool) {
 		case result.Err != nil:
 			telemetry.End(span, result.Err)
 		case failed:
-			span.SetStatus(codes.Error, "")
-			span.End()
+			telemetry.End(span, telemetry.Failure{Type: "_OTHER", Description: "a listener of the task failed"})
 		default:
 			span.End()
 		}
@@ -280,7 +279,7 @@ func (r *run) reportFailure(ctx context.Context, err error) {
 		ReportFailure(ctx context.Context, err error, attrs ...any)
 	}](ctx)
 	if _, exited := errors.AsType[*ExitError](err); exited || !ok {
-		r.schedule.config.Logger.ErrorContext(ctx, err.Error(), attrs...)
+		r.schedule.config.Logger.ErrorContext(telemetry.LoggingError(ctx, err), err.Error(), attrs...)
 		return
 	}
 	app.ReportFailure(ctx, err, attrs...)
@@ -352,7 +351,7 @@ func (r *run) emit(ctx context.Context, e any) bool {
 		return false
 	}
 	if err := events.Dispatch(ctx, e); err != nil {
-		r.schedule.config.Logger.ErrorContext(ctx, err.Error(), "event", fmt.Sprintf("%T", e))
+		r.schedule.config.Logger.ErrorContext(telemetry.LoggingError(ctx, err), err.Error(), "event", fmt.Sprintf("%T", e))
 
 		return true
 	}
@@ -410,7 +409,7 @@ func (t *Task) execute(ctx context.Context, config Config) Result {
 			continue
 		}
 		if _, err := recovered(ctx, func(ctx context.Context) (struct{}, error) { return struct{}{}, h.run(ctx, result) }); err != nil {
-			config.Logger.ErrorContext(ctx, err.Error())
+			config.Logger.ErrorContext(telemetry.LoggingError(ctx, err), err.Error())
 			hookErrs = append(hookErrs, err)
 		}
 	}
@@ -516,6 +515,15 @@ func (e *ExitError) Error() string {
 	}
 
 	return fmt.Sprintf("schedule: the process exited with status %d", e.Code)
+}
+
+// TraceSummary describes the exit by its status.
+func (e *ExitError) TraceSummary() (string, string) {
+	if e.Code < 0 {
+		return "signal", "the process exited with a signal"
+	}
+
+	return strconv.Itoa(e.Code), fmt.Sprintf("exited with code %d", e.Code)
 }
 
 // PanicError reports that a scheduled function, check, or hook panicked.

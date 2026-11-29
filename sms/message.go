@@ -3,6 +3,7 @@ package sms
 import (
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -70,6 +71,9 @@ func check(message Message) (Message, error) {
 // RejectedError reports that an SMS provider refused a message with a non-2xx
 // HTTP status.
 type RejectedError struct {
+	// Provider names the provider, such as Telnyx, for the span that sent
+	// the message.
+	Provider string
 	// Status is the HTTP status code returned by the provider.
 	Status int
 	// Err describes the provider's rejection.
@@ -83,6 +87,17 @@ type RejectedError struct {
 // Error returns the rejection message.
 func (e *RejectedError) Error() string {
 	return e.Err.Error()
+}
+
+// TraceSummary describes the rejection by its provider and status, never
+// the provider's message, which may repeat a phone number.
+func (e *RejectedError) TraceSummary() (string, string) {
+	provider := e.Provider
+	if provider == "" {
+		provider = "the provider"
+	}
+
+	return strconv.Itoa(e.Status), fmt.Sprintf("%s rejected the message with HTTP %d", provider, e.Status)
 }
 
 // Unwrap returns the underlying rejection error.

@@ -2,6 +2,7 @@ package cache
 
 import (
 	"context"
+	"strings"
 	"sync"
 
 	"go.laravel.com/internal/scope"
@@ -68,9 +69,10 @@ func (m *Memos) clear(c *Cache) {
 	delete(m.values, c)
 }
 
-// read returns the key's stored value, from the memo when c has one.
-func (c *Cache) read(ctx context.Context, key string) ([]byte, error) {
-	raws, err := c.readMany(ctx, []string{key})
+// read returns the key's stored value, from the memo when c has one. A
+// value that check refuses fails the read's span.
+func (c *Cache) read(ctx context.Context, key string, check func(key string, raw []byte) error) ([]byte, error) {
+	raws, err := c.readMany(ctx, []string{key}, check)
 	if err != nil {
 		return nil, err
 	}
@@ -82,7 +84,7 @@ func (c *Cache) read(ctx context.Context, key string) ([]byte, error) {
 // each key without one. A memoized cache reads the keys its unit of work
 // remembers from the memo, and remembers the others. A [ManyStore] reads
 // several keys in one round trip.
-func (c *Cache) readMany(ctx context.Context, keys []string) ([][]byte, error) {
+func (c *Cache) readMany(ctx context.Context, keys []string, check func(key string, raw []byte) error) ([][]byte, error) {
 	var memos *Memos
 	if c.memo {
 		memos = memosOf(ctx)
@@ -105,7 +107,7 @@ func (c *Cache) readMany(ctx context.Context, keys []string) ([][]byte, error) {
 		for j, i := range missing {
 			prefixed[j] = c.prefix + keys[i]
 		}
-		read, err := c.ops().GetMany(ctx, prefixed)
+		read, err := c.ops().GetMany(ctx, prefixed, c.unprefixed(check))
 		if err != nil {
 			return nil, err
 		}
@@ -114,7 +116,7 @@ func (c *Cache) readMany(ctx context.Context, keys []string) ([][]byte, error) {
 		}
 	} else {
 		for _, i := range missing {
-			raw, err := c.ops().Get(ctx, c.prefix+keys[i])
+			raw, err := c.ops().Get(ctx, c.prefix+keys[i], c.unprefixed(check))
 			if err != nil {
 				return nil, err
 			}
@@ -129,6 +131,15 @@ func (c *Cache) readMany(ctx context.Context, keys []string) ([][]byte, error) {
 	}
 
 	return raws, nil
+}
+
+// unprefixed returns check for the store's prefixed keys.
+func (c *Cache) unprefixed(check func(key string, raw []byte) error) func(string, []byte) error {
+	if check == nil {
+		return nil
+	}
+
+	return func(key string, raw []byte) error { return check(strings.TrimPrefix(key, c.prefix), raw) }
 }
 
 // forgetMemo forgets what the unit of work that ctx carries remembers of

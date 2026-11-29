@@ -27,6 +27,9 @@ type LogSender struct {
 // Send writes message to Logger and returns nil.
 func (s LogSender) Send(ctx context.Context, message Message) error {
 	logger := cmp.Or(s.Logger, slog.Default())
+	// The preview shows the message's numbers and text, so it reaches the
+	// application's logs but isn't a span event.
+	ctx = telemetry.LocalOnly(ctx)
 	logger.InfoContext(ctx, "SMS logged", "id", message.ID, "from", message.From, "to", message.To)
 	logger.DebugContext(ctx, "SMS logged text", "id", message.ID, "text", message.Text)
 
@@ -106,6 +109,7 @@ func rejection(res *httpclient.Response) error {
 	}
 
 	return &RejectedError{
+		Provider:   "Telnyx",
 		Status:     res.Status,
 		Err:        fmt.Errorf("sms: Telnyx rejected the message with HTTP %d: %s", res.Status, reason),
 		InProgress: res.Status == 409 && inProgress,

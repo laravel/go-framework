@@ -99,7 +99,7 @@ func (t *Transport) Send(ctx context.Context, email *mail.Email) error {
 			message = rejection.Message
 		}
 
-		return &mail.RejectedError{Status: res.Status, Err: fmt.Errorf("resend: Resend rejected the email with HTTP %d: %s", res.Status, message)}
+		return &mail.RejectedError{Provider: "Resend", Status: res.Status, Err: fmt.Errorf("resend: Resend rejected the email with HTTP %d: %s", res.Status, message)}
 	}
 
 	var created struct {

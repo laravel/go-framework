@@ -42,6 +42,8 @@ import (
 	"strings"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+
 	"go.laravel.com/crypt"
 	"go.laravel.com/internal/querylog"
 	"go.laravel.com/internal/telemetry"
@@ -90,6 +92,11 @@ type Driver interface {
 	Open(cfg Config) (*sql.DB, Dialect, error)
 	// Failure classifies an error returned by the underlying database driver.
 	Failure(err error) Failure
+	// Code returns the database's code for an error returned by the
+	// underlying database driver, such as PostgreSQL's SQLSTATE 23505 or
+	// MySQL's error number 1062, or "" when the error has none. Spans
+	// export it as error.type and db.response.status_code.
+	Code(err error) string
 }
 
 // Failure classifies a database error so application code can react to common
@@ -706,9 +713,12 @@ func (d *DB) finish(ctx context.Context, query string, start time.Time, err erro
 	}
 	if d.logger != nil && !querylog.IsQuiet(ctx) && d.logger.Enabled(spanCtx, slog.LevelDebug) {
 		elapsed := float64(time.Since(start).Microseconds()) / 1000
-		d.logger.DebugContext(spanCtx, "query", "sql", query, "duration_ms", elapsed, "dialect", d.dialect.String())
+		d.logger.DebugContext(spanCtx, "query", "sql", telemetry.SQL{Text: query, DoubleQuotedStrings: d.dialect.doubleQuotedStrings()}, "duration_ms", elapsed, "dialect", d.dialect.String())
 	}
 	if span != nil {
+		if queryErr, ok := wrapped.(*QueryError); ok && queryErr.Code != "" {
+			span.SetAttributes(attribute.String("db.response.status_code", queryErr.Code))
+		}
 		telemetry.End(span, wrapped)
 	}
 
@@ -721,17 +731,19 @@ func (d *DB) wrap(query string, err error) error {
 		return nil
 	}
 
-	failure := OtherFailure
+	failure, code := OtherFailure, ""
 	if d.driver != nil {
-		failure = d.driver.Failure(err)
+		failure, code = d.driver.Failure(err), d.driver.Code(err)
 	}
 
-	return &QueryError{SQL: query, Err: err, Failure: failure}
+	return &QueryError{SQL: query, Err: err, Failure: failure, Code: code}
 }
 
 // QueryError wraps an error returned by the database driver along with the SQL
-// statement and its classified [Failure]. Bound parameter values are omitted
-// from the error message so sensitive data stays out of logs.
+// statement and its classified [Failure]. The message holds the SQL with its
+// placeholders, not the bound values, though the database's own message may
+// repeat one, as PostgreSQL's does for a value it can't cast. A span exports
+// only the error's code, as "database error 22P02".
 type QueryError struct {
 	// SQL is the statement sent to the database with dialect placeholders.
 	SQL string
@@ -739,6 +751,19 @@ type QueryError struct {
 	Err error
 	// Failure classifies Err for callers checking [FailureOf].
 	Failure Failure
+	// Code is the database's code for Err, such as PostgreSQL's SQLSTATE
+	// 22P02 or MySQL's error number 1366, or "" when it has none.
+	Code string
+}
+
+// TraceSummary returns the error.type and status description that a span
+// exports for the error: its code, never the database's message.
+func (e *QueryError) TraceSummary() (string, string) {
+	if e.Code == "" {
+		return "_OTHER", "database error"
+	}
+
+	return e.Code, "database error " + e.Code
 }
 
 // Error returns the underlying driver error along with the SQL statement,

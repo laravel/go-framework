@@ -166,8 +166,8 @@ func TestARequestIsASpanWithTheWorkItDoesInside(t *testing.T) {
 
 	outgoing := spanNamed(t, spans, "GET")
 	assertChild(t, outgoing, request)
-	if outgoing.SpanKind != trace.SpanKindClient || attr(outgoing, "url.full").AsString() != "https://api.example.com/posts/7" || attr(outgoing, "server.port").AsInt64() != 443 {
-		t.Errorf("the outgoing request's span is %s with %v, want a client span without the query string", outgoing.SpanKind, outgoing.Attributes)
+	if outgoing.SpanKind != trace.SpanKindClient || attr(outgoing, "url.full").AsString() != "https://api.example.com/posts/7?key=REDACTED" || attr(outgoing, "server.port").AsInt64() != 443 {
+		t.Errorf("the outgoing request's span is %s with %v, want a client span with its query string's values redacted", outgoing.SpanKind, outgoing.Attributes)
 	}
 	if want := "00-" + incomingTrace + "-" + outgoing.SpanContext.SpanID().String() + "-01"; sentTraceparent != want {
 		t.Errorf("the outgoing request sent traceparent %q, want %q", sentTraceparent, want)
@@ -1193,9 +1193,14 @@ func TestHTTPClientRetriesStreamingAndMethodNormalization(t *testing.T) {
 		Respond("api.example.com/events", httpclienttest.Text("chunk1\nchunk2"))
 
 	client.Get("/retry").AssertNoContent()
-	retrySpan := spanNamed(t, exporter.GetSpans(), "GET")
-	if got := attr(retrySpan, "http.request.resend_count").AsInt64(); got != 2 {
-		t.Errorf("http.request.resend_count = %d, want 2", got)
+	var resends []int64
+	for _, span := range exporter.GetSpans() {
+		if span.Name == "GET" {
+			resends = append(resends, attr(span, "http.request.resend_count").AsInt64())
+		}
+	}
+	if !slices.Equal(resends, []int64{0, 1, 2}) {
+		t.Errorf("the attempts' resend counts are %v, want a span for each of the three attempts", resends)
 	}
 
 	exporter.Reset()
@@ -1214,7 +1219,7 @@ func TestHTTPClientRetriesStreamingAndMethodNormalization(t *testing.T) {
 	defer func() { _ = app.Close() }()
 	req := httptest.NewRequest("PURGE", "http://localhost/missing", nil)
 	app.ServeHTTP(httptest.NewRecorder(), req)
-	purgeSpan := spanNamed(t, exporter.GetSpans(), "_OTHER")
+	purgeSpan := spanNamed(t, exporter.GetSpans(), "HTTP")
 	if attr(purgeSpan, "http.request.method").AsString() != "_OTHER" || attr(purgeSpan, "http.request.method_original").AsString() != "PURGE" {
 		t.Errorf("PURGE span attributes = %v, want _OTHER and PURGE", purgeSpan.Attributes)
 	}

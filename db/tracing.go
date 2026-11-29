@@ -14,7 +14,8 @@ import (
 
 // startSpan starts a database client span that began at start as a child of
 // ctx's span. It returns ctx unchanged and a nil span when ctx has no span.
-// The span carries the query's SQL with placeholders, never bound values.
+// The span carries the query's SQL with its literals replaced by ?, never
+// bound values, and leaves it out when it can't read it.
 func (d *DB) startSpan(ctx context.Context, query string, start time.Time) (context.Context, trace.Span) {
 	tracer := telemetry.Child(ctx)
 	if tracer == nil {
@@ -30,7 +31,9 @@ func (d *DB) startSpan(ctx context.Context, query string, start time.Time) (cont
 	if collection != "" {
 		attrs = append(attrs, attribute.String("db.collection.name", collection))
 	}
-	attrs = append(attrs, attribute.String("db.query.text", query))
+	if text, ok := telemetry.SanitizeSQL(query, d.dialect.doubleQuotedStrings()); ok {
+		attrs = append(attrs, attribute.String("db.query.text", text))
+	}
 
 	return tracer.Start(ctx, name, trace.WithTimestamp(start), trace.WithSpanKind(trace.SpanKindClient), trace.WithAttributes(attrs...))
 }
@@ -456,4 +459,10 @@ func (d Dialect) system() string {
 	}
 
 	return d.String()
+}
+
+// doubleQuotedStrings reports whether the dialect reads "..." as a string,
+// as MySQL and MariaDB do, rather than an identifier.
+func (d Dialect) doubleQuotedStrings() bool {
+	return d == MySQL || d == MariaDB
 }

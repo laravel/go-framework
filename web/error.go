@@ -17,6 +17,7 @@ import (
 	"go.laravel.com/config"
 	"go.laravel.com/internal/dot"
 	"go.laravel.com/internal/reason"
+	"go.laravel.com/internal/telemetry"
 	"go.laravel.com/validation"
 )
 
@@ -149,6 +150,16 @@ func (e *Error) Error() string {
 // Unwrap returns the underlying cause e.Err.
 func (e *Error) Unwrap() error {
 	return e.Err
+}
+
+// TraceSummary describes an error without a cause by its status. One with
+// a cause is described by its cause.
+func (e *Error) TraceSummary() (string, string) {
+	if e.Err != nil {
+		return "", ""
+	}
+
+	return strconv.Itoa(e.Status), http.StatusText(e.Status)
 }
 
 // StatusCode returns e.Status.
@@ -301,6 +312,7 @@ const statusClientClosed = 499
 // fault. caller is the PC that called Fail, or 0.
 func (k *Kernel) renderError(r *Request, err error, caller uintptr) *Response {
 	r.state.captured.record(func() { r.state.captured.Cause = err })
+	r.state.failure = err
 
 	if ctx := r.Context(); ctx.Err() != nil && (errors.Is(err, ctx.Err()) || errors.Is(err, context.Cause(ctx))) {
 		// The error is the request ending, which is the fault, if any, of
@@ -390,7 +402,7 @@ func (k *Kernel) report(ctx context.Context, err error, caller uintptr, attrs ..
 		attrs = append(attrs, "stack", string(panicked.Stack))
 	}
 
-	k.logger().ErrorContext(ctx, err.Error(), attrs...)
+	k.logger().ErrorContext(telemetry.LoggingError(ctx, err), err.Error(), attrs...)
 	if k.Errors.Report != nil {
 		k.Errors.Report(ctx, err)
 	}

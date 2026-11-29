@@ -326,7 +326,7 @@ func (r *Run) step(name string, recorded Entry, found bool, work func(ctx contex
 	if err := r.record(entry); err != nil {
 		return "", err
 	}
-	r.logger.WarnContext(r, "a workflow step failed and will be tried again", "step", name, "attempt", entry.Tries, "error", entry.Error)
+	r.logger.WarnContext(r, "a workflow step failed and will be tried again", "step", name, "attempt", entry.Tries, "error", failure)
 	r.suspend(wakeAt)
 
 	return "", nil

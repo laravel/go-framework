@@ -143,6 +143,11 @@ func (s *commandSpan) end(err error) {
 		s.SetAttributes(s.node.attributes()...)
 	}
 	s.mu.Unlock()
+	if _, ok := errors.AsType[goredis.Error](err); ok {
+		if errorType, _ := telemetry.Summary(err); errorType != "_OTHER" {
+			s.SetAttributes(attribute.String("db.response.status_code", errorType))
+		}
+	}
 	telemetry.End(s.Span, err)
 }
 
