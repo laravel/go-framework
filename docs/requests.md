@@ -1,7 +1,6 @@
 # Requests
 
 - [Introduction](#introduction)
-- [Typed, validated input](#typed-validated-input)
 - [Accessing the request](#accessing-the-request)
 - [Request path, host, and method](#request-path-host-and-method)
 - [Request headers](#request-headers)
@@ -16,6 +15,7 @@
     - [Retrieving uploaded files](#retrieving-uploaded-files)
     - [File names, types, and extensions](#file-names-types-and-extensions)
     - [Keeping uploaded files](#keeping-uploaded-files)
+- [Typed, validated input](#typed-validated-input)
 - [Input in middleware](#input-in-middleware)
     - [Transforming input](#transforming-input)
 
@@ -25,46 +25,6 @@
 Laravel's `web.Request` lets you work with the HTTP request your application is currently handling. Through it, you may read the request's URL, headers, and cookies, as well as the input and files the client submitted. For example, a sign-up form's handler might read the name and email address the user typed, and an API endpoint might read the JSON its client sent.
 
 For most forms and API endpoints, you won't need to read fields one at a time. Instead, you may describe the input you expect as a struct, and Laravel fills the struct and validates the input for you.
-
-<a name="typed-validated-input"></a>
-## Typed, validated input
-
-To receive a form's input as a type of your own, describe the fields in a struct with `json` tags, give the struct a `Rules` method, and call `r.Validate` in your handler. For example, this handler receives a new user's name and email address:
-
-```go
-package users
-
-import (
-	"go.laravel.com/validation"
-	"go.laravel.com/validation/rule"
-	"go.laravel.com/web"
-)
-
-type NewUser struct {
-	Name  string `json:"name"`
-	Email string `json:"email"`
-}
-
-func (NewUser) Rules() validation.Rules {
-	return validation.Rules{
-		"name":  {rule.Required, rule.Max(100)},
-		"email": {rule.Required, rule.Email},
-	}
-}
-
-func Store(r *web.Request) *web.Response {
-	user, err := r.Validate[NewUser]()
-	if err != nil {
-		return web.Fail(err)
-	}
-
-	// Store the user...
-
-	return web.RedirectRoute("users.index")
-}
-```
-
-When the input passes its rules, `Validate` fills the struct and your handler carries on. Otherwise, pass the error to `web.Fail` as it is. Laravel redirects a browser back to the form with the errors and the input the user typed, and gives an API client a `422` JSON response that lists the errors. To learn more about the rules you may use, check out the [validation guide](validation.md).
 
 <a name="accessing-the-request"></a>
 ## Accessing the request
@@ -564,6 +524,46 @@ path, err := avatar.StoreAs(r, storage.Use("public"), "avatars", "profile.png")
 ```
 
 To learn more about storing uploads, such as validating an upload first, check out the file storage guide's section on [file uploads](filesystem.md#file-uploads).
+
+<a name="typed-validated-input"></a>
+## Typed, validated input
+
+To receive a form's input as a type of your own, describe the fields in a struct with `json` tags, give the struct a `Rules` method, and call `r.Validate` in your handler. For example, this handler receives a new user's name and email address:
+
+```go
+package users
+
+import (
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
+	"go.laravel.com/web"
+)
+
+type NewUser struct {
+	Name  string `json:"name"`
+	Email string `json:"email"`
+}
+
+func (NewUser) Rules() validation.Rules {
+	return validation.Rules{
+		"name":  {rule.Required, rule.Max(100)},
+		"email": {rule.Required, rule.Email},
+	}
+}
+
+func Store(r *web.Request) *web.Response {
+	user, err := r.Validate[NewUser]()
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	// Store the user...
+
+	return web.RedirectRoute("users.index")
+}
+```
+
+When the input passes its rules, `Validate` fills the struct and your handler carries on. Otherwise, pass the error to `web.Fail` as it is. Laravel redirects a browser back to the form with the errors and the input the user typed, and gives an API client a `422` JSON response that lists the errors. To learn more about the rules you may use, check out the [validation guide](validation.md).
 
 <a name="input-in-middleware"></a>
 ## Input in middleware
