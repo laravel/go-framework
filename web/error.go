@@ -357,8 +357,7 @@ func isFault(err error) bool {
 		return false
 	}
 
-	var withStatus *Error
-	if errors.As(err, &withStatus) && withStatus.Err == nil {
+	if withStatus, ok := errors.AsType[*Error](err); ok && withStatus.Err == nil {
 		return false
 	}
 
@@ -461,8 +460,7 @@ func (k *Kernel) errorResponse(r *Request, err error, caller uintptr) *Response 
 		}
 	}
 
-	var invalid *InputError
-	if errors.As(err, &invalid) && StatusOf(err) == http.StatusUnprocessableEntity && r.HasSession() && !r.ExpectsJSON() {
+	if invalid, ok := errors.AsType[*InputError](err); ok && StatusOf(err) == http.StatusUnprocessableEntity && r.HasSession() && !r.ExpectsJSON() {
 		return redirectInvalid(r, invalid)
 	}
 
@@ -487,8 +485,7 @@ func (k *Kernel) errorResponse(r *Request, err error, caller uintptr) *Response 
 	}
 	res.Status = status
 	res.cause = err
-	var withStatus *Error
-	if errors.As(err, &withStatus) {
+	if withStatus, ok := errors.AsType[*Error](err); ok {
 		maps.Copy(res.Header, withStatus.Header)
 	}
 
@@ -560,8 +557,7 @@ type errorDetail struct {
 
 func detailOf(err error) *errorDetail {
 	detail := &errorDetail{kind: errorType(err)}
-	var panicked *PanicError
-	if errors.As(err, &panicked) {
+	if panicked, ok := errors.AsType[*PanicError](err); ok {
 		detail.stack = string(panicked.Stack)
 	}
 
@@ -584,8 +580,7 @@ func errorType(err error) string {
 func errorJSON(err error, message string, detail *errorDetail) map[string]any {
 	body := map[string]any{"message": message}
 
-	var invalid *InputError
-	if errors.As(err, &invalid) {
+	if invalid, ok := errors.AsType[*InputError](err); ok {
 		body["errors"] = invalid.Fields
 	}
 

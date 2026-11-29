@@ -104,8 +104,7 @@ func (r *Request) JSONInto(dst any) error {
 }
 
 func bodyError(err error) error {
-	var withStatus *Error
-	if errors.As(err, &withStatus) {
+	if _, ok := errors.AsType[*Error](err); ok {
 		return err
 	}
 
