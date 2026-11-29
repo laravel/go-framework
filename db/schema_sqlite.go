@@ -277,7 +277,7 @@ func (t *sqliteTable) apply(b *Blueprint, command *schemaCommand) error {
 		if err := t.dropPrimary(); err != nil {
 			return err
 		}
-		t.items = append(t.items, sqliteItem{sql: "primary key (" + b.columnList(command.index.columns) + ")"})
+		t.items = append(t.items, sqliteItem{sql: "primary key (" + quoteAll(b.dialect, command.index.columns) + ")"})
 	case dropPrimary:
 		return t.dropPrimary()
 	case addForeign:
