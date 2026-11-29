@@ -18,6 +18,7 @@ import (
 	"go.laravel.com/cookie"
 	"go.laravel.com/crypt"
 	"go.laravel.com/internal/scope"
+	"go.laravel.com/session"
 	"go.laravel.com/urls"
 	"go.laravel.com/web"
 )
@@ -1115,17 +1116,15 @@ func (res *Response) AssertCookieMissing(name string) *Response {
 func (res *Response) AssertSessionHas(key string, want any) *Response {
 	res.t.Helper()
 
-	if !res.hasSession() {
-		return res
-	}
-
-	session := res.sent().Request.Session()
-	if !session.Exists(key) {
-		res.fail("the session has nothing at %q; it holds %v", key, session.All())
-		return res
-	}
-	if diff := cmp.Diff(normalize(res.t, want), normalize(res.t, session.Get(key))); diff != "" {
-		res.fail("session value at %q differs (-want +got):\n%s", key, diff)
+	s, ok := res.session()
+	switch {
+	case !ok:
+	case !s.Exists(key):
+		res.fail("the session has nothing at %q; it holds %v", key, s.All())
+	default:
+		if diff := cmp.Diff(normalize(res.t, want), normalize(res.t, s.Get(key))); diff != "" {
+			res.fail("session value at %q differs (-want +got):\n%s", key, diff)
+		}
 	}
 
 	return res
@@ -1136,8 +1135,8 @@ func (res *Response) AssertSessionHas(key string, want any) *Response {
 func (res *Response) AssertSessionMissing(key string) *Response {
 	res.t.Helper()
 
-	if session := res.sent().Request; res.hasSession() && session.Session().Exists(key) {
-		res.fail("the session has %v at %q, want nothing", session.Session().Get(key), key)
+	if s, ok := res.session(); ok && s.Exists(key) {
+		res.fail("the session has %v at %q, want nothing", s.Get(key), key)
 	}
 
 	return res
@@ -1149,8 +1148,8 @@ func (res *Response) AssertSessionMissing(key string) *Response {
 func (res *Response) AssertSessionPresent(key string) *Response {
 	res.t.Helper()
 
-	if res.hasSession() && res.sent().Request.Session().Get(key) == nil {
-		res.fail("the session has nothing at %q; it holds %v", key, res.sent().Request.Session().All())
+	if s, ok := res.session(); ok && s.Get(key) == nil {
+		res.fail("the session has nothing at %q; it holds %v", key, s.All())
 	}
 
 	return res
@@ -1164,16 +1163,15 @@ func (res *Response) AssertSessionPresent(key string) *Response {
 func (res *Response) AssertSessionWhere[T any](key string, check func(T) bool) *Response {
 	res.t.Helper()
 
-	if !res.hasSession() {
-		return res
-	}
-	session := res.sent().Request.Session()
-	if !session.Exists(key) {
-		res.fail("the session has nothing at %q; it holds %v", key, session.All())
-		return res
-	}
-	if problem := passes(normalize(res.t, session.Get(key)), check); problem != "" {
-		res.fail("the session value at %q %s", key, problem)
+	s, ok := res.session()
+	switch {
+	case !ok:
+	case !s.Exists(key):
+		res.fail("the session has nothing at %q; it holds %v", key, s.All())
+	default:
+		if problem := passes(normalize(res.t, s.Get(key)), check); problem != "" {
+			res.fail("the session value at %q %s", key, problem)
+		}
 	}
 
 	return res
@@ -1189,10 +1187,11 @@ func (res *Response) AssertSessionWhere[T any](key string, check func(T) bool) *
 func (res *Response) AssertSessionHasInput(key string, want any) *Response {
 	res.t.Helper()
 
-	if !res.hasSession() {
+	s, ok := res.session()
+	if !ok {
 		return res
 	}
-	got, ok := res.sent().Request.Session().OldInput(key)
+	got, ok := s.OldInput(key)
 	if !ok {
 		res.fail("the request flashed no old input at %q", key)
 		return res
@@ -1210,25 +1209,27 @@ func (res *Response) AssertSessionHasInput(key string, want any) *Response {
 func (res *Response) AssertSessionMissingInput(key string) *Response {
 	res.t.Helper()
 
-	if !res.hasSession() {
-		return res
-	}
-	if got, ok := res.sent().Request.Session().OldInput(key); ok {
-		res.fail("the request flashed %v as old input at %q, want nothing", got, key)
+	if s, ok := res.session(); ok {
+		if got, ok := s.OldInput(key); ok {
+			res.fail("the request flashed %v as old input at %q, want nothing", got, key)
+		}
 	}
 
 	return res
 }
 
-func (res *Response) hasSession() bool {
+// session returns the session of the request the test sent, and fails the
+// test when it had none.
+func (res *Response) session() (*session.Session, bool) {
 	res.t.Helper()
 
-	if sent := res.sent(); sent.Request == nil || !sent.Request.HasSession() {
+	sent := res.sent()
+	if sent.Request == nil || !sent.Request.HasSession() {
 		res.fail("the request had no session: its route needs the StartSession middleware")
-		return false
+		return nil, false
 	}
 
-	return true
+	return sent.Request.Session(), true
 }
 
 // fail reports a failed assertion, followed by the response's summary so the

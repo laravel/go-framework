@@ -65,10 +65,11 @@ func (res *Response) AssertGuest() *Response {
 func (res *Response) loggedIn() (id string, ok bool) {
 	res.t.Helper()
 
-	if !res.hasSession() {
+	s, ok := res.session()
+	if !ok {
 		return "", false
 	}
-	id, _ = res.sent().Request.Session().Value[string](session.UserIDKey)
+	id, _ = s.Value[string](session.UserIDKey)
 
 	return id, true
 }
