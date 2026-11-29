@@ -366,8 +366,6 @@ posts, err := search.Query[models.Post](terms).
 	Get(r)
 ```
 
-Sort by fields that always have a value, such as `created_at`. Engines place a missing value in different spots: PostgreSQL puts rows without a value last in an ascending order and first in a descending one, MySQL, MariaDB, and SQLite do the reverse, and Meilisearch and Typesense put them last in both orders. So `OrderByDesc("rating")` on a `*int64` rating may list unrated posts first on PostgreSQL and last on Meilisearch.
-
 Foreign keys are among the most common filters, such as scoping documents to the current team in a multi-tenant application. Tag the foreign key `search:"filter"` and filter by it on every search:
 
 ```go
@@ -436,7 +434,7 @@ A search may filter only by the key and by fields tagged `filter`, and sort only
 Meilisearch, Typesense, and Turbopuffer limit filtering and ordering in their own ways:
 
 - Typesense compares string fields only for equality, so a range of a string field, such as `WhereLt("category", "m")`, returns an error there, while the `database` engine and Meilisearch compare the text. On Typesense, filter strings with `WhereEq`, `WhereNe`, `WhereIn`, and `WhereNotIn`.
-- Typesense stores each row's key as the document's text `id`. A search on Typesense may filter the key only with `WhereEq`, `WhereNe`, `WhereIn`, and `WhereNotIn`, and can't sort by the key or compare it with range operators such as `WhereLt`. Tag another field `sort`, such as `created_at`, and sort by that field instead. For the same reason, matches that tie under an order on Typesense come newest written first rather than newest key first, which differs only for a row that left the index and came back, such as a draft that was unpublished and published again.
+- Typesense stores each row's key as the document's text `id`. A search on Typesense may filter the key only with `WhereEq`, `WhereNe`, `WhereIn`, and `WhereNotIn`, and can't sort by the key or compare it with range operators such as `WhereLt`. Tag another field `sort`, such as `created_at`, and sort by that field instead.
 - Typesense has no filter for a missing value, so `WhereEq(column, nil)` and `WhereNe(column, nil)` return an error there. Filter by a field that's never null instead, such as an `edited` boolean. For the same reason, Typesense can't leave out null values from `WhereNe`, `WhereNotIn`, or `search.Not` on a string field that may be `nil`, such as a `*string`, so those return an error too.
 - Turbopuffer ranks a query either by text relevance or by one field, never both, and every search has terms. Calling `OrderBy`, `OrderByDesc`, `Latest`, or `Oldest` on Turbopuffer returns an error explaining why. Let Turbopuffer rank results by relevance, or use a model query when you need rows in a fixed order.
 
@@ -563,7 +561,7 @@ Your searches run unchanged across every engine, but each engine decides which r
 - The `database` engine matches a row when every word in the search terms matches at least one text column, in any order and ignoring case. Searching for "tomato soup" or "soup tomato" finds both a post titled "Tomato soup" and a post titled "Tomato" whose body mentions "soup", but not a post about "tomato sauce". Without an explicit order, PostgreSQL, MySQL, and MariaDB put the best `fulltext` matches first and break ties newest key first so results stay on the same page across requests. SQLite sorts every match newest key first.
 - The database itself also changes what matches. PostgreSQL stems the English words of `fulltext` fields, so "baking" finds a body that says "baked". MySQL and MariaDB ignore accents, so "creme" finds "Crème brûlée". SQLite ignores case only for ASCII letters, so "éclair" doesn't find "Éclair".
 - Meilisearch tolerates typos and matches the last word as a prefix, so "bread" may also find "breakfast". By default it uses the `last` matching strategy: when fewer posts contain every word than the search requests, it drops trailing words until posts match, so "tomato soup" may also find "tomato sauce". To require every word, pass `Options(map[string]any{"matchingStrategy": "all"})`.
-- Typesense matches every word as a prefix and tolerates typos. When no post contains every word, it drops words until some posts match. Typesense expands each prefix to at most `max_candidates` words, 4 by default, so a short prefix such as "3" finds only the posts with a few of the words that start with it. To consider more words, pass `Options(map[string]any{"max_candidates": 200})`. Typesense reads a query of `*` as "match everything", so a reader who searches for `*` gets every post.
+- Typesense matches every word as a prefix and tolerates typos. When no post contains every word, it drops words until some posts match. Typesense reads a query of `*` as "match everything", so a reader who searches for `*` gets every post.
 - Turbopuffer finds posts that contain any of the words and ranks posts matching more words higher by BM25 score. It matches the last word as the start of a longer word, as a reader types, so "carb" finds "carbonara", and matches the other words whole. Turbopuffer doesn't tolerate typos, so "carbonra" finds nothing.
 
 On the `database` engine, text matches that tie in relevance come newest key first. On Meilisearch, Typesense, and Turbopuffer, tied text matches come in the engine's own order.
@@ -584,7 +582,7 @@ if err != nil {
 return web.JSON(results["facetDistribution"])
 ```
 
-A semantic search's `Raw` returns one answer, as a text search does. On Meilisearch, Typesense, and Turbopuffer, a hybrid search runs a text search and a semantic search together, so `Raw` returns both answers under `results`. The text answer comes first. On Typesense, each answer is the first page of 250 matches. When the index doesn't exist, `Raw` returns empty answers in the same shape. In this example, a handler reads the facets from both searches on Meilisearch:
+A semantic search's `Raw` returns one answer, as a text search does. On Meilisearch, Typesense, and Turbopuffer, a hybrid search runs a text search and a semantic search together, so `Raw` returns both answers under `results`. The text answer comes first. On Typesense, each answer is the first page of 250 matches. In this example, a handler reads the facets from both searches on Meilisearch:
 
 ```go
 raw, err := search.Query[models.Post](r.Query("q")).
@@ -760,7 +758,7 @@ posts, err := search.Query[models.Post]("pasta recipes").
 	Get(r)
 ```
 
-Closeness is measured by cosine similarity, where 1 represents identical meaning and values fall toward 0 for unrelated text. By default, a semantic search keeps posts whose similarity is at least `0.6` and puts equally similar posts newest key first on every engine. Meilisearch's vector search is approximate, so in a large index a semantic search may leave out a post whose similarity is above the cutoff. Pass `MinSimilarity` to tighten or relax that cutoff:
+Closeness is measured by cosine similarity, where 1 represents identical meaning and values fall toward 0 for unrelated text. By default, a semantic search keeps posts whose similarity is at least `0.6` and puts equally similar posts newest key first on every engine. Pass `MinSimilarity` to tighten or relax that cutoff:
 
 ```go
 posts, err := search.Query[models.Post](q).
@@ -769,7 +767,7 @@ posts, err := search.Query[models.Post](q).
 	Paginate(r, r.Page(15))
 ```
 
-Because each embedding model distributes cosine similarity scores differently, you'll usually need to tune `MinSimilarity` for your model. OpenAI's `text-embedding-3-small` rarely scores a short query above about `0.54`, even against a closely related post, so the `0.6` default returns nothing with the embedder above. `all-MiniLM-L12-v2` often scores closely related posts around `0.56`, and `bge-small-en-v1.5` scores most matches between `0.47` and `0.74`. Scores also vary with your text. In one set of short posts, Turbopuffer's `nvidia/nemotron-3-embed-8b` scored the right post between `0.44` and `0.56` and the wrong ones between `0.06` and `0.28`. Short documents score lower than long ones, because a sentence carries less of a topic than an article does. With posts a sentence long, the same model found only one of three carbonara posts for "carbonara" at `0.45`, and nothing for "pasta recipes" even at `0.3`. Measure your own data: run a few sample queries with a low threshold, inspect where irrelevant posts begin, and pass a cutoff above that point:
+Because each embedding model distributes cosine similarity scores differently, you'll usually need to tune `MinSimilarity` for your model and your text. Measure your own data: run a few sample queries with a low threshold, inspect where irrelevant posts begin, and pass a cutoff above that point:
 
 ```go
 posts, err := search.Query[models.Post](q).
@@ -988,7 +986,7 @@ type Engine interface {
 }
 ```
 
-The `search.Index` describes the model's tagged fields so your engine can derive its settings from them. `SyncIndex` returns `search.IndexCreated`, `search.IndexUpdated`, or `search.IndexUpToDate` so `search:index` prints the right message, and returns `search.RebuildError` for a change the service can't make to an existing index. `Flush` and `DeleteIndex` report whether the index existed so `search:flush` and `search:delete-index` can tell a missing index from one they emptied or deleted. When `Search` finds the index missing, return `search.Empty(request)`, whose raw answer has the shape that `Raw` promises. Register your engine by name in `SearchEngines` inside `bootstrap/app.go`, then select it with `SEARCH_ENGINE=algolia`:
+The `search.Index` describes the model's tagged fields so your engine can derive its settings from them. `SyncIndex` returns `search.IndexCreated`, `search.IndexUpdated`, or `search.IndexUpToDate` so `search:index` prints the right message, and returns `search.RebuildError` for a change the service can't make to an existing index. `Flush` and `DeleteIndex` report whether the index existed so `search:flush` and `search:delete-index` can tell a missing index from one they emptied or deleted. When `Search` finds the index missing, return `search.Empty(request)`. Register your engine by name in `SearchEngines` inside `bootstrap/app.go`, then select it with `SEARCH_ENGINE=algolia`:
 
 ```go
 // bootstrap/app.go
@@ -1084,20 +1082,6 @@ Run the tests tagged `integration` with `-tags`. A plain `go test ./...` leaves 
 
 ```shell
 go test -tags integration ./...
-```
-
-Typesense indexes a post before `client.Create` returns, but Meilisearch indexes it in the background, so a search that runs right away may not find it yet. On Meilisearch, retry the search for a few seconds before failing the test:
-
-```go
-var posts []models.Post
-var err error
-for range 50 {
-	posts, err = search.Query[models.Post]("carbonra").Get(client.Context())
-	if err != nil || len(posts) > 0 {
-		break
-	}
-	time.Sleep(100 * time.Millisecond)
-}
 ```
 
 A semantic search calls your `SearchEmbedder` to embed the reader's terms, so put semantic searches in the integration group too.
