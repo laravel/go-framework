@@ -130,20 +130,14 @@ func (c *Client) retryWait(ctx context.Context, err error, attempt int, deadline
 
 	backoff := c.retry.wait(attempt)
 	var asked time.Duration
-	var ok bool
 	if status != nil {
-		asked, ok = status.Response.RetryAfter(ctx)
+		asked, _ = status.Response.RetryAfter(ctx)
 	}
-	wait := backoff
-	if ok {
-		wait = max(backoff, asked)
-	}
-	switch {
-	case !deadline.IsZero():
+	wait := max(backoff, asked)
+	if !deadline.IsZero() {
 		return wait, wait < time.Until(deadline)
-	case !ok:
-		return wait, true
 	}
+
 	return wait, asked <= backoff || c.timeout > 0 && asked <= c.timeout
 }
 
@@ -350,16 +344,14 @@ func (b *idleBody) finishSpan(err error) {
 
 func (b *idleBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
-	if err != nil && err != io.EOF && context.Cause(b.ctx) == errTimedOut {
+	if err == nil {
+		b.watch.reset()
+		return n, nil
+	}
+	if err != io.EOF && context.Cause(b.ctx) == errTimedOut {
 		err = &ConnectionError{URL: b.url, Err: context.DeadlineExceeded, timeout: true}
-		b.finishSpan(err)
-		return n, err
 	}
-	if err != nil {
-		b.finishSpan(err)
-		return n, err
-	}
-	b.watch.reset()
+	b.finishSpan(err)
 
 	return n, err
 }
