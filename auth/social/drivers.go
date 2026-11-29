@@ -2,7 +2,6 @@ package social
 
 import (
 	"context"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"net/http"
@@ -12,12 +11,10 @@ import (
 	"go.laravel.com/internal/socialdrivers"
 )
 
-// A driver logs users in with one provider: one of Laravel's, or an [OAuth2]
-// provider the application adds.
-type driver interface {
-	// flow returns how provider logs users in, or a notConfigured error.
-	flow(ctx context.Context, provider Provider) (*flow, error)
-}
+// A driver returns how provider logs users in, or a notConfigured error. It
+// is one of Laravel's, or the flow method of an [OAuth2] provider the
+// application adds.
+type driver func(ctx context.Context, provider Provider) (*flow, error)
 
 // A flow is how one provider logs users in.
 type flow struct {
@@ -27,7 +24,7 @@ type flow struct {
 	// scopes are asked for on every login.
 	scopes []string
 	// profile returns the user's profile from the token endpoint's
-	// response.
+	// response. [User] sets its Provider and Token.
 	profile func(ctx context.Context, issued *tokens) (*Profile, error)
 }
 
@@ -94,16 +91,15 @@ func (o OAuth2) flow(ctx context.Context, provider Provider) (*flow, error) {
 		tokenURL:     o.TokenURL,
 		scopes:       o.Scopes,
 		profile: func(ctx context.Context, issued *tokens) (*Profile, error) {
-			token := issued.token()
-			found, err := o.User(ctx, token)
+			found, err := o.User(ctx, issued.token())
 			if err != nil {
 				return nil, providerError(provider, "couldn't fetch the %s profile: %v", provider.label(), err)
 			}
 			if found == nil || found.ID == "" {
 				return nil, providerError(provider, "the %s profile has no ID", provider.label())
 			}
+			// User may return a profile it keeps, which the login fills in.
 			profile := *found
-			profile.Provider, profile.Token = provider, token
 
 			return &profile, nil
 		},
@@ -118,22 +114,9 @@ func (o OAuth2) flow(ctx context.Context, provider Provider) (*flow, error) {
 // returns an error if the endpoint fails or returns no sub claim.
 func UserInfo(url string) func(ctx context.Context, token Token) (*Profile, error) {
 	return func(ctx context.Context, token Token) (*Profile, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("Authorization", "Bearer "+token.Access)
-		req.Header.Set("Accept", "application/json")
-
-		status, body, err := send(ctx, req)
-		if err != nil {
-			return nil, err
-		}
-		if status < 200 || status > 299 {
-			return nil, fmt.Errorf("HTTP %d: %s", status, body)
-		}
 		var claims map[string]any
-		if err := json.Unmarshal(body, &claims); err != nil {
+		header := http.Header{"Authorization": {"Bearer " + token.Access}, "Accept": {"application/json"}}
+		if err := getJSON(ctx, url, header, &claims); err != nil {
 			return nil, err
 		}
 		if text(claims, "sub") == "" {
@@ -166,7 +149,7 @@ func driverOf(ctx context.Context, provider Provider) (driver, bool) {
 		for _, service := range app.Services() {
 			if drivers, ok := service.(socialdrivers.Drivers); ok {
 				if added, ok := drivers[string(provider)]; ok {
-					return added.(OAuth2), true
+					return added.(OAuth2).flow, true
 				}
 			}
 		}
