@@ -390,7 +390,7 @@ func parameters(index *search.Index, request search.Request) (url.Values, error)
 	var orders []string
 	for _, o := range request.Orders {
 		if o.Column == index.Key.Column {
-			return nil, fmt.Errorf("search: Typesense keeps the key of collection %s as each document's id, which it can't sort by; sort by a field tagged `sort`, such as `created_at`", index.Name)
+			return nil, fmt.Errorf("search: Typesense keeps the key of collection %s as each document's id, which it can't sort by; sort by a field tagged `sortable`, such as `created_at`", index.Name)
 		}
 		orders = append(orders, o.Column+":"+map[bool]string{false: "asc", true: "desc"}[o.Desc])
 	}

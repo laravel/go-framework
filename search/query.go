@@ -21,8 +21,8 @@ import (
 // [Query].
 //
 // Filters and orders name a column of T. A search may filter by the model's
-// key and by fields tagged search:"filter", and sort by the key and by fields
-// tagged search:"sort". A filter or an order on another column makes the
+// key and by fields tagged search:"filterable", and sort by the key and by fields
+// tagged search:"sortable". A filter or an order on another column makes the
 // terminal return an error that names the tag to add, so a search that works
 // on the database engine works on the engines that keep an index. Matches
 // that tie on every order are sorted by key, newest first.
@@ -421,10 +421,10 @@ func (b *Builder[T]) prepare(ctx context.Context) (*Builder[T], *Searcher, *inde
 		errs = append(errs, fmt.Errorf("search: Limit takes a positive number of models, but the search of `%s` passed %d; pass at least 1, or remove Limit", ix.Model, b.limit))
 	}
 	for _, f := range b.filters {
-		errs = append(errs, ix.check(f.Column, "filter", func(f Field) bool { return f.Filter }))
+		errs = append(errs, ix.check(f.Column, "filter", "filterable", func(f Field) bool { return f.Filter }))
 	}
 	for _, o := range b.orders {
-		errs = append(errs, ix.check(o.Column, "sort", func(f Field) bool { return f.Sort }))
+		errs = append(errs, ix.check(o.Column, "sort", "sortable", func(f Field) bool { return f.Sort }))
 	}
 	errs = append(errs, b.checkMode(s, ix, db.From(ctx).Dialect()))
 	if s.engine() == nil && ix.doc != nil {
@@ -459,9 +459,10 @@ func limited[T any](n int) func(q *model.Builder[T]) *model.Builder[T] {
 	return func(q *model.Builder[T]) *model.Builder[T] { return q.Limit(n) }
 }
 
-// check returns an error unless a search may filter or sort on column, as
-// option, the tag option that allows it, names the use, and has reports.
-func (ix *index) check(column, option string, has func(Field) bool) error {
+// check returns an error unless a search may filter or sort on column, where
+// action is "filter" or "sort", option is the tag option that allows it, and
+// has reports whether the field carries that tag.
+func (ix *index) check(column, action, option string, has func(Field) bool) error {
 	if column == ix.Key.Column {
 		return nil
 	}
@@ -470,7 +471,7 @@ func (ix *index) check(column, option string, has func(Field) bool) error {
 		return nil
 	}
 	if sf, ok := ix.structField(column); ok {
-		return fmt.Errorf("search: a search of `%s` can't %s on `%s`, which isn't tagged `search:%q`; add `%[2]s` to the search tag of `%[6]s`'s `%[5]s` field", ix.Model, option, column, option, sf.Name, ix.tagged())
+		return fmt.Errorf("search: a search of `%s` can't %s on `%s`, which isn't tagged `search:%q`; add `%[4]s` to the search tag of `%[6]s`'s `%[5]s` field", ix.Model, action, column, option, sf.Name, ix.tagged())
 	}
 
 	if ix.doc != nil {

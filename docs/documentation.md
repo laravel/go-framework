@@ -41,7 +41,6 @@
     - [Processes](processes.md)
     - [Queues](queues.md)
     - [Rate Limiting](rate-limiting.md)
-    - [Search](search.md)
     - [Task Scheduling](scheduling.md)
     - [Workflows](workflows.md)
 - ## Database
@@ -56,6 +55,7 @@
     - [Getting Started](models.md)
     - [Relationships](model-relationships.md)
     - [Factories](factories.md)
+    - [Search](search.md)
 - ## Security
     - [Authentication](authentication.md)
     - [Authorization](authorization.md)

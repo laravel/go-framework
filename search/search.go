@@ -5,11 +5,11 @@
 //
 //	type Post struct {
 //		ID        int64     `json:"id"`
-//		UserID    int64     `json:"user_id" search:"filter"`
+//		UserID    int64     `json:"user_id" search:"filterable"`
 //		Title     string    `json:"title" search:"text,weight=3"`
 //		Body      string    `json:"body" search:"fulltext"`
-//		Published bool      `json:"published" search:"filter"`
-//		CreatedAt time.Time `json:"created_at" search:"filter,sort"`
+//		Published bool      `json:"published" search:"filterable"`
+//		CreatedAt time.Time `json:"created_at" search:"filterable,sortable"`
 //		UpdatedAt time.Time `json:"updated_at"`
 //	}
 //
@@ -23,7 +23,7 @@
 // full-text index), which say how a search matches a string field; weight=N,
 // which ranks a text field's matches above lighter fields' on engines that
 // rank; filter, for fields a search filters by; and sort, for fields it sorts
-// by. Tags combine, as in search:"filter,sort". The model's key is always in
+// by. Tags combine, as in search:"filterable,sortable". The model's key is always in
 // the index, and searches may filter by it without a tag.
 //
 // A model may also define these methods:

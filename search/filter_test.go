@@ -24,12 +24,12 @@ import (
 // rating, and due date.
 type task struct {
 	ID        int64     `json:"id"`
-	TeamID    int64     `json:"team_id" search:"filter"`
-	OwnerID   int64     `json:"owner_id" search:"filter"`
+	TeamID    int64     `json:"team_id" search:"filterable"`
+	OwnerID   int64     `json:"owner_id" search:"filterable"`
 	Title     string    `json:"title" search:"text"`
-	Category  string    `json:"category" search:"filter"`
-	Rating    *int64    `json:"rating" search:"filter"`
-	DueAt     time.Time `json:"due_at" search:"filter"`
+	Category  string    `json:"category" search:"filterable"`
+	Rating    *int64    `json:"rating" search:"filterable"`
+	DueAt     time.Time `json:"due_at" search:"filterable"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
@@ -137,7 +137,7 @@ func TestFiltersExplainMistakes(t *testing.T) {
 		query *search.Builder[task]
 		want  string
 	}{
-		"untagged": {tasks.WhereEq("title", "x"), "search: a search of `search_test.task` can't filter on `title`, which isn't tagged `search:\"filter\"`; add `filter` to the search tag of `search_test.task`'s `Title` field"},
+		"untagged": {tasks.WhereEq("title", "x"), "search: a search of `search_test.task` can't filter on `title`, which isn't tagged `search:\"filterable\"`; add `filterable` to the search tag of `search_test.task`'s `Title` field"},
 		"no slice": {tasks.WhereIn("owner_id", 5), "search: WhereIn takes a slice of values for `owner_id`, but got 5, an int"},
 	} {
 		if _, err := test.query.Get(ctx); err == nil || err.Error() != test.want {

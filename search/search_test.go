@@ -35,13 +35,13 @@ func (author) TableName() string { return "searchtest_authors" }
 
 type post struct {
 	ID        int64     `json:"id"`
-	UserID    int64     `json:"user_id" search:"filter"`
+	UserID    int64     `json:"user_id" search:"filterable"`
 	Title     string    `json:"title" search:"text,weight=3"`
-	Slug      string    `json:"slug" search:"prefix,filter"`
+	Slug      string    `json:"slug" search:"prefix,filterable"`
 	Body      string    `json:"body" search:"fulltext"`
-	Published bool      `json:"published" search:"filter"`
+	Published bool      `json:"published" search:"filterable"`
 	Views     int64     `json:"views"`
-	CreatedAt time.Time `json:"created_at" search:"filter,sort"`
+	CreatedAt time.Time `json:"created_at" search:"filterable,sortable"`
 	UpdatedAt time.Time `json:"updated_at"`
 	User      *author   `json:"user,omitzero" model:"belongs_to,foreign_key=user_id"`
 }
@@ -354,7 +354,7 @@ func TestTheDatabaseEngineRanksFullTextMatches(t *testing.T) {
 type postFields struct {
 	ID    int64  `json:"id"`
 	Title string `json:"title" search:"text"`
-	Slug  string `json:"slug" search:"filter"`
+	Slug  string `json:"slug" search:"filterable"`
 }
 
 type shared struct {
@@ -427,8 +427,8 @@ func TestSearchesNeedTaggedFiltersAndSorts(t *testing.T) {
 		query *search.Builder[post]
 		want  string
 	}{
-		"filter": {search.Query[post]("hi").WhereEq("views", 3), "search: a search of `search_test.post` can't filter on `views`, which isn't tagged `search:\"filter\"`; add `filter` to the search tag of `search_test.post`'s `Views` field"},
-		"sort":   {search.Query[post]("hi").OrderBy("title"), "search: a search of `search_test.post` can't sort on `title`, which isn't tagged `search:\"sort\"`; add `sort` to the search tag of `search_test.post`'s `Title` field"},
+		"filter": {search.Query[post]("hi").WhereEq("views", 3), "search: a search of `search_test.post` can't filter on `views`, which isn't tagged `search:\"filterable\"`; add `filterable` to the search tag of `search_test.post`'s `Views` field"},
+		"sort":   {search.Query[post]("hi").OrderBy("title"), "search: a search of `search_test.post` can't sort on `title`, which isn't tagged `search:\"sortable\"`; add `sortable` to the search tag of `search_test.post`'s `Title` field"},
 		"column": {search.Query[post]("hi").WhereEq("titel", 3), "search: `search_test.post` has no column `titel`"},
 	} {
 		if _, err := test.query.Get(ctx); err == nil || err.Error() != test.want {
@@ -622,7 +622,7 @@ func TestNewNamesTheFieldsOfBadTags(t *testing.T) {
 		want  string
 	}{
 		{untagged{}, `search: search_test.untagged has no field that a search matches: tag the fields to search with search:"text", search:"prefix", or search:"fulltext", such as a Title string field`},
-		{misspelled{}, `search: search_test.misspelled.Done has the search tag option "filtr", which isn't one of text, prefix, fulltext, weight=N with N at least 1, filter, and sort`},
+		{misspelled{}, `search: search_test.misspelled.Done has the search tag option "filtr", which isn't one of text, prefix, fulltext, weight=N with N at least 1, filterable, and sortable`},
 		{textNumber{}, "search: search_test.textNumber.Votes is tagged to match text, but it's a int64: tag a string field"},
 		// A search is text, so a query that looks like an ID is a job for
 		// the handler...

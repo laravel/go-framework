@@ -23,9 +23,9 @@ type note struct {
 	ID        int64     `json:"id"`
 	Title     string    `json:"title" search:"text"`
 	Body      string    `json:"body" search:"text"`
-	Category  string    `json:"category" search:"filter"`
+	Category  string    `json:"category" search:"filterable"`
 	Views     int64     `json:"views"`
-	CreatedAt time.Time `json:"created_at" search:"sort"`
+	CreatedAt time.Time `json:"created_at" search:"sortable"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
 

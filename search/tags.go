@@ -88,17 +88,17 @@ func parseTag(t reflect.Type, sf reflect.StructField, column, tag string, key bo
 			match = Prefix
 		case "fulltext":
 			match = FullText
-		case "filter":
+		case "filterable":
 			f.Filter = true
 			continue
-		case "sort":
+		case "sortable":
 			f.Sort = true
 			continue
 		default:
 			weight, ok := strings.CutPrefix(option, "weight=")
 			n, err := strconv.Atoi(weight)
 			if !ok || err != nil || n < 1 {
-				return f, fmt.Errorf(`search: %s has the search tag option %q, which isn't one of text, prefix, fulltext, weight=N with N at least 1, filter, and sort`, name, option)
+				return f, fmt.Errorf(`search: %s has the search tag option %q, which isn't one of text, prefix, fulltext, weight=N with N at least 1, filterable, and sortable`, name, option)
 			}
 			f.Weight, weighted = n, true
 			continue

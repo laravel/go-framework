@@ -491,7 +491,7 @@ func TestTypesenseCreatesTheCollectionOnTheFirstWriteAndTranslatesSearches(t *te
 		search *search.Builder[post]
 		want   string
 	}{
-		{search.Query[post]("carbonara").OrderBy("id"), "search: Typesense keeps the key of collection searchtest_posts as each document's id, which it can't sort by; sort by a field tagged `sort`, such as `created_at`"},
+		{search.Query[post]("carbonara").OrderBy("id"), "search: Typesense keeps the key of collection searchtest_posts as each document's id, which it can't sort by; sort by a field tagged `sortable`, such as `created_at`"},
 		{search.Query[post]("carbonara").WhereGt("id", 1), "search: Typesense keeps the key of collection searchtest_posts as each document's id, which it compares only as text; filter the key with WhereEq, WhereNe, WhereIn, or WhereNotIn"},
 		{search.Query[post]("carbonara").WhereEq("slug", "a`b"), "search: Typesense can't filter by \"a`b\", because it has no way to escape its backtick"},
 	} {
@@ -834,8 +834,8 @@ type article struct {
 
 type articleDocument struct {
 	Title  string `search:"text,weight=2"`
-	Author string `search:"text,filter"`
-	UserID int64  `search:"filter"`
+	Author string `search:"text,filterable"`
+	UserID int64  `search:"filterable"`
 }
 
 func (article) TableName() string   { return "searchtest_posts" }
@@ -878,7 +878,7 @@ func TestDocumentStructsHoldTheFieldsTheyTag(t *testing.T) {
 	if _, err := search.Query[article]("carbonara").WhereEq("author", "Taylor").Get(ctx); err == nil || err.Error() != "search: the `database` engine searches `search_test.article`'s table, which has no column `author` for `search_test.articleDocument`'s `Author` field; filter and sort by fields that are columns of `search_test.article`, or set SEARCH_ENGINE to an engine that keeps an index" {
 		t.Errorf("the filter on the author returned %v", err)
 	}
-	if _, err := search.Query[article]("carbonara").WhereEq("published", true).Get(ctx); err == nil || err.Error() != "search: `search_test.articleDocument` has no field for `published`; `search_test.article`'s SearchDocument returns a `search_test.articleDocument`, whose fields replace the model's in the index, so add the field to `search_test.articleDocument`, tagged `search:\"filter\"`" {
+	if _, err := search.Query[article]("carbonara").WhereEq("published", true).Get(ctx); err == nil || err.Error() != "search: `search_test.articleDocument` has no field for `published`; `search_test.article`'s SearchDocument returns a `search_test.articleDocument`, whose fields replace the model's in the index, so add the field to `search_test.articleDocument`, tagged `search:\"filterable\"`" {
 		t.Errorf("the filter on a column the document doesn't have returned %v", err)
 	}
 
