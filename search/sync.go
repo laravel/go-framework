@@ -306,25 +306,17 @@ func (ix *index) eachChunk(ctx context.Context, q *db.Query, fn func(keys []any)
 		if last != nil {
 			page = page.Where(ix.keyColumn(), ">", last)
 		}
-		keys := reflect.New(reflect.SliceOf(ix.Key.goType))
-		if err := page.GetInto(ctx, keys.Interface()); err != nil {
+		chunk, err := ix.keys(ctx, page)
+		if err != nil || len(chunk) == 0 {
 			return err
-		}
-		n := keys.Elem().Len()
-		if n == 0 {
-			return nil
-		}
-		chunk := make([]any, n)
-		for i := range n {
-			chunk[i] = keys.Elem().Index(i).Interface()
 		}
 		if err := fn(chunk); err != nil {
 			return err
 		}
-		if n < chunkSize {
+		if len(chunk) < chunkSize {
 			return nil
 		}
-		last = chunk[n-1]
+		last = chunk[len(chunk)-1]
 	}
 }
 

@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	"go.laravel.com/db"
-	"go.laravel.com/pagination"
 )
 
 // Embedder turns text into embeddings, the vectors that semantic and hybrid
@@ -226,7 +225,7 @@ func (s *Searcher) embed(ctx context.Context, ix *index, texts []string) ([]db.V
 // similar first, and then the key, newest first. The model doesn't map its
 // table's embedding column, so the search queries the table's rows, and
 // loads the models of the keys it reads.
-func (b *Builder[T]) semantic(ctx context.Context, ix *index, vector db.Vector) *db.Query {
+func (b *Builder[T]) semantic(ix *index, vector db.Vector) *db.Query {
 	return b.filtered(ix).Select(ix.Key.Column).WhereVectorSimilarTo(ix.table+"."+EmbeddingColumn, vector, b.similarity()).OrderByDesc(ix.keyColumn())
 }
 
@@ -234,11 +233,11 @@ func (b *Builder[T]) semantic(ctx context.Context, ix *index, vector db.Vector) 
 // first: the first fusedHits text matches and the first fusedHits semantic
 // matches, fused by their weighted reciprocal ranks, at most fusedHits.
 func (b *Builder[T]) hybrid(ctx context.Context, ix *index, vector db.Vector) ([]any, error) {
-	text, err := b.keysOf(ctx, ix, b.database(ctx, ix).Limit(fusedHits).Select(ix.Key.Column))
+	text, err := ix.keys(ctx, b.database(ctx, ix).Limit(fusedHits).Select(ix.Key.Column))
 	if err != nil {
 		return nil, err
 	}
-	semantic, err := b.keysOf(ctx, ix, b.semantic(ctx, ix, vector).Limit(fusedHits))
+	semantic, err := ix.keys(ctx, b.semantic(ix, vector).Limit(fusedHits))
 	if err != nil {
 		return nil, err
 	}
@@ -247,9 +246,9 @@ func (b *Builder[T]) hybrid(ctx context.Context, ix *index, vector db.Vector) ([
 	return fuse(text, semantic, textWeight, semanticWeight), nil
 }
 
-// keysOf returns the keys that q, a query of ix's key column, reads, in its
-// order.
-func (b *Builder[T]) keysOf(ctx context.Context, ix *index, q *db.Query) ([]any, error) {
+// keys returns the keys that q, a query of the index's key column, reads,
+// in its order.
+func (ix *index) keys(ctx context.Context, q *db.Query) ([]any, error) {
 	keys := reflect.New(reflect.SliceOf(ix.Key.goType))
 	if err := q.GetInto(ctx, keys.Interface()); err != nil {
 		return nil, err
@@ -309,14 +308,6 @@ func compareKeys(a, b any) int {
 	}
 
 	return strings.Compare(keyString(a), keyString(b))
-}
-
-// hybridPage returns the models of page among a hybrid search's matches,
-// keys, and extra models after it. A page past the last match is empty.
-func (b *Builder[T]) hybridPage(ctx context.Context, ix *index, keys []any, page pagination.Page, extra int) ([]T, error) {
-	from := min(page.Offset(), len(keys))
-
-	return b.load(ctx, ix, keys[from:min(from+max(page.Size, 1)+extra, len(keys))])
 }
 
 // embedRows embeds the rows that a sync read, whose documents are
