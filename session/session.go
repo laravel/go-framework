@@ -171,11 +171,8 @@ func decodeValue[T any](value any) (T, bool) {
 		return typed, true
 	}
 
-	// The session holds JSON types, so decode the value into T.
-	encoded, err := json.Marshal(value)
-	if err != nil {
-		return zero, false
-	}
+	// The session holds only JSON values, so encoding one can't fail.
+	encoded, _ := json.Marshal(value)
 	var typed T
 	if err := json.Unmarshal(encoded, &typed); err != nil {
 		return zero, false
