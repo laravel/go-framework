@@ -17,15 +17,6 @@ func (b *Blueprint) quote(identifier string) string {
 	return b.dialect.Quote(identifier)
 }
 
-func (b *Blueprint) columnList(columns []string) string {
-	quoted := make([]string, len(columns))
-	for i, column := range columns {
-		quoted[i] = b.quote(column)
-	}
-
-	return strings.Join(quoted, ", ")
-}
-
 // createSQL returns the statements that create the table: the create table
 // statement, then its indexes, foreign keys, and comments.
 func (b *Blueprint) createSQL() ([]string, error) {
@@ -43,7 +34,7 @@ func (b *Blueprint) createSQL() ([]string, error) {
 
 	primary := b.primaryKey()
 	if b.mysql() && primary != nil {
-		definitions = append(definitions, "primary key "+b.algorithm(primary)+"("+b.columnList(primary.columns)+")")
+		definitions = append(definitions, "primary key "+b.algorithm(primary)+"("+quoteAll(b.dialect, primary.columns)+")")
 	}
 	for _, command := range b.commands {
 		if command.kind == addCheck {
@@ -59,7 +50,7 @@ func (b *Blueprint) createSQL() ([]string, error) {
 			}
 		}
 		if primary != nil {
-			definitions = append(definitions, "primary key ("+b.columnList(primary.columns)+")")
+			definitions = append(definitions, "primary key ("+quoteAll(b.dialect, primary.columns)+")")
 		}
 	}
 
@@ -292,7 +283,7 @@ func (b *Blueprint) changeSQL(c *Column) ([]string, error) {
 }
 
 func (b *Blueprint) indexSQL(index *Index) ([]string, error) {
-	table, name, columns := b.quote(b.table), b.quote(index.name), b.columnList(index.columns)
+	table, name, columns := b.quote(b.table), b.quote(index.name), quoteAll(b.dialect, index.columns)
 
 	if b.mysql() {
 		kind := map[indexKind]string{primaryIndex: "primary key", uniqueIndex: "unique " + name, plainIndex: "index " + name, fullTextIndex: "fulltext " + name, spatialIndex: "spatial index " + name, vectorIndex: "vector index " + name}[index.kind]
@@ -367,8 +358,8 @@ func (b *Blueprint) algorithm(index *Index) string {
 }
 
 func (b *Blueprint) foreignKeySQL(fk *ForeignKey) string {
-	sql := "constraint " + b.quote(fk.name) + " foreign key (" + b.columnList(fk.columns) + ") references " +
-		b.quote(fk.on) + " (" + b.columnList(fk.references) + ")"
+	sql := "constraint " + b.quote(fk.name) + " foreign key (" + quoteAll(b.dialect, fk.columns) + ") references " +
+		b.quote(fk.on) + " (" + quoteAll(b.dialect, fk.references) + ")"
 	if fk.onDelete != "" {
 		sql += " on delete " + fk.onDelete
 	}

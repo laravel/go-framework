@@ -80,14 +80,7 @@ const migrationsTable = "migrations"
 // lock on MySQL and MariaDB (requiring at least two pool connections), and
 // SQLite's write lock per migration.
 func (m Migrator) Migrate(ctx context.Context) (int, error) {
-	m.DB = m.DB.Writer()
-	unlock, err := m.lock(ctx)
-	if err != nil {
-		return 0, err
-	}
-	defer unlock()
-
-	return m.migrate(ctx)
+	return m.migrate(ctx, false)
 }
 
 // Fresh drops every table and view in the database using
@@ -97,6 +90,12 @@ func (m Migrator) Migrate(ctx context.Context) (int, error) {
 // table owns in the schemas of the search path, so migrations and schema
 // dumps can create them again. It leaves extensions and their objects.
 func (m Migrator) Fresh(ctx context.Context) (int, error) {
+	return m.migrate(ctx, true)
+}
+
+// migrate runs the pending migrations under the migration lock, after
+// dropping everything when fresh is set.
+func (m Migrator) migrate(ctx context.Context, fresh bool) (int, error) {
 	m.DB = m.DB.Writer()
 	unlock, err := m.lock(ctx)
 	if err != nil {
@@ -104,19 +103,16 @@ func (m Migrator) Fresh(ctx context.Context) (int, error) {
 	}
 	defer unlock()
 
-	if err := m.DB.Schema().DropAllTables(ctx); err != nil {
-		return 0, err
-	}
-	if m.DB.dialect == Postgres {
-		if err := m.DB.Schema().dropPostgresObjects(ctx); err != nil {
+	if fresh {
+		if err := m.DB.Schema().DropAllTables(ctx); err != nil {
 			return 0, err
 		}
+		if m.DB.dialect == Postgres {
+			if err := m.DB.Schema().dropPostgresObjects(ctx); err != nil {
+				return 0, err
+			}
+		}
 	}
-
-	return m.migrate(ctx)
-}
-
-func (m Migrator) migrate(ctx context.Context) (int, error) {
 	if err := m.createTable(ctx); err != nil {
 		return 0, err
 	}

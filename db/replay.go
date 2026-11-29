@@ -39,14 +39,8 @@ func read(r *rows, first bool) (replay, error) {
 		}
 		set := resultSet{columns: columns}
 		for r.Next() {
-			// Scanning into an any copies the bytes that the driver may
-			// reuse for its next row.
-			values := make([]any, len(columns))
-			dests := make([]any, len(columns))
-			for i := range values {
-				dests[i] = &values[i]
-			}
-			if err := r.Scan(dests...); err != nil {
+			values, err := r.values(len(columns))
+			if err != nil {
 				return replay{}, err
 			}
 			set.rows = append(set.rows, values)
@@ -64,6 +58,19 @@ func read(r *rows, first bool) (replay, error) {
 	}
 
 	return replay{sets: sets}, r.Err()
+}
+
+// values scans the current row's n columns. Scanning into an any copies the
+// bytes that the driver may reuse for its next row, and unlike a
+// *driver.Value, an any takes a NULL.
+func (r *rows) values(n int) ([]any, error) {
+	values := make([]any, n)
+	dests := make([]any, n)
+	for i := range values {
+		dests[i] = &values[i]
+	}
+
+	return values, r.Scan(dests...)
 }
 
 // rows returns the replay as *sql.Rows.
@@ -207,14 +214,8 @@ func (r *streamRows) Next(dest []driver.Value) error {
 		}
 		return io.EOF
 	}
-	// Scanning into an any copies the bytes that the driver may reuse for
-	// its next row. Scanning into a *driver.Value would refuse a NULL.
-	values := make([]any, len(dest))
-	dests := make([]any, len(dest))
-	for i := range values {
-		dests[i] = &values[i]
-	}
-	if err := r.rows.Scan(dests...); err != nil {
+	values, err := r.rows.values(len(dest))
+	if err != nil {
 		return err
 	}
 	for i, value := range values {

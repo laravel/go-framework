@@ -137,6 +137,13 @@ func TestStatementTarget(t *testing.T) {
 			wantSpan:       "CREATE users",
 		},
 		{
+			name:           "table with several escaped quotes",
+			sql:            `select * from "a""b""c"`,
+			wantOp:         "SELECT",
+			wantCollection: `a"b"c`,
+			wantSpan:       `SELECT a"b"c`,
+		},
+		{
 			name:           "create index omits collection",
 			sql:            `CREATE INDEX "orders_tenant_idx" ON "orders" ("tenant")`,
 			wantOp:         "CREATE",

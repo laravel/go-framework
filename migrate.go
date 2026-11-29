@@ -127,10 +127,8 @@ func (m *migrateCommand) Run(ctx context.Context, c *console.Console) error {
 	case m.schemaOnly:
 	case ran == 0:
 		c.Info("No pending migrations found.")
-	case ran == 1:
-		c.Success("1 migration ran.")
 	default:
-		c.Success(strconv.Itoa(ran) + " migrations ran.")
+		c.Successf("%d %s ran.", ran, str.Plural("migration", ran))
 	}
 	if seed {
 		return m.app.runSeeders(ctx, c, target.conn, seeders)
@@ -197,11 +195,7 @@ func (s *schemaDumpCommand) Run(ctx context.Context, c *console.Console) error {
 	if err != nil {
 		return err
 	}
-	if pruned == 1 {
-		c.Success("1 migration pruned.")
-	} else {
-		c.Success(strconv.Itoa(pruned) + " migrations pruned.")
-	}
+	c.Successf("%d %s pruned.", pruned, str.Plural("migration", pruned))
 
 	return nil
 }
