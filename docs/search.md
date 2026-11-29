@@ -161,7 +161,7 @@ laravel search:delete-index Post
 laravel search:delete-index old_posts
 ```
 
-The command succeeds even if the index doesn't exist, so deploy scripts that clean up old indexes can run safely more than once.
+When the index doesn't exist, the command says there's nothing to delete and still succeeds, so deploy scripts that clean up old indexes can run safely more than once.
 
 <a name="making-models-searchable"></a>
 ## Making models searchable
@@ -427,7 +427,7 @@ posts, err := search.Query[models.Post](terms).
 <a name="engine-options"></a>
 ### Engine options
 
-Each search service offers features that Laravel doesn't wrap, such as Meilisearch's facets for counting matches per field value. Pass the service's own parameters with `Options`, which merges them into the outgoing request, and call `Raw` when you need the service's full JSON response as a `map[string]any`. In this example, a handler counts matching posts by author:
+Each search service offers features that Laravel doesn't wrap, such as Meilisearch's facets for counting matches per field value. Pass the service's own parameters with `Options`, which merges them into the outgoing request, and call `Raw` when you need the service's full JSON response as a `map[string]any`. The `database` engine sends no request, so a search with `Options` or `Raw` returns an error there. In this example, a handler counts matching posts by author:
 
 ```go
 results, err := search.Query[models.Post](terms).
@@ -564,12 +564,12 @@ posts, err := search.Query[models.Post]("pasta recipes").
 	Get(r)
 ```
 
-Closeness is measured by cosine similarity, where 1 represents identical meaning and values fall toward 0 for unrelated text. On the `database` engine, a semantic search keeps posts whose similarity is at least `0.6` by default. Meilisearch, Typesense, and Turbopuffer rank every post by similarity, without a cutoff of their own. Pass `MinSimilarity` to set the cutoff yourself. Turbopuffer has no similarity cutoff, so `MinSimilarity` returns an error there:
+Closeness is measured by cosine similarity, where 1 represents identical meaning and values fall toward 0 for unrelated text. On the `database` engine, a semantic search keeps posts whose similarity is at least `0.4` by default. Meilisearch, Typesense, and Turbopuffer rank every post by similarity, without a cutoff of their own. Pass `MinSimilarity` to set the cutoff yourself. Turbopuffer has no similarity cutoff, so `MinSimilarity` returns an error there:
 
 ```go
 posts, err := search.Query[models.Post](q).
 	Semantic().
-	MinSimilarity(0.75).
+	MinSimilarity(0.5).
 	Paginate(r, r.Page(15))
 ```
 
@@ -815,7 +815,7 @@ type Engine interface {
 	) (search.Hits, error)
 	Flush(ctx context.Context, index *search.Index) error
 	SyncIndex(ctx context.Context, index *search.Index) error
-	DeleteIndex(ctx context.Context, name string) error
+	DeleteIndex(ctx context.Context, name string) (bool, error)
 }
 ```
 

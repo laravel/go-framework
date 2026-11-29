@@ -38,8 +38,9 @@ type Engine interface {
 	// filterable.
 	SyncIndex(ctx context.Context, index *Index) error
 	// DeleteIndex deletes the index called name, with its documents and
-	// settings. A missing index isn't an error.
-	DeleteIndex(ctx context.Context, name string) error
+	// settings, and reports whether it existed. A missing index isn't an
+	// error.
+	DeleteIndex(ctx context.Context, name string) (bool, error)
 }
 
 // Index is what a searchable model's search tags declare: the index's name,

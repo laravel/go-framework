@@ -576,13 +576,19 @@ func (e *Engine) schema(index *search.Index) map[string]any {
 	return map[string]any{"name": index.Name, "fields": fields}
 }
 
-// DeleteIndex deletes the collection called name. A missing collection
-// isn't an error.
-func (e *Engine) DeleteIndex(ctx context.Context, name string) error {
+// DeleteIndex deletes the collection called name, and reports whether it
+// existed. A missing collection isn't an error.
+func (e *Engine) DeleteIndex(ctx context.Context, name string) (bool, error) {
 	if e.settings.APIKey == "" {
-		return errNoKey
+		return false, errNoKey
 	}
-	return e.delete(ctx, path(name, ""))
+	route := path(name, "")
+	res, err := e.client().Delete(ctx, route)
+	if err == nil && res.Status == 404 {
+		return false, nil
+	}
+
+	return true, answered(res, err, "DELETE", route)
 }
 
 // delete sends a DELETE request to route. A missing collection isn't an

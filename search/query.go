@@ -184,8 +184,9 @@ func (b *Builder[T]) With(relations ...string) *Builder[T] {
 
 // Options merges parameters of the engine's own into the request the search
 // sends it, such as Meilisearch's facets, and returns a new Builder. They
-// replace Laravel's parameters of the same name. The database engine ignores
-// them:
+// replace Laravel's parameters of the same name. On the database engine,
+// which runs a query rather than sending a request, the search returns an
+// error:
 //
 //	results, err := search.Query[models.Post](q).Options(map[string]any{"facets": []string{"user_id"}}).Raw(r)
 func (b *Builder[T]) Options(options map[string]any) *Builder[T] {
@@ -347,6 +348,9 @@ func (b *Builder[T]) prepare(ctx context.Context) (*Searcher, *index, db.Vector,
 		errs = append(errs, ix.check(o.Column, "sort", "sortable", func(f Field) bool { return f.Sort }))
 	}
 	errs = append(errs, b.checkMode(s, ix, db.From(ctx).Dialect()))
+	if s.engine == nil && len(b.options) > 0 {
+		errs = append(errs, fmt.Errorf("search: the `database` engine runs `search.Query[%s]` as a query of the model's table, so it has no request for Options; use the Where methods and Limit, or set SEARCH_ENGINE to an engine that keeps an index", ix.Model))
+	}
 	if s.engine == nil && ix.doc != nil {
 		for _, f := range b.filters {
 			errs = append(errs, ix.checkColumn(f.Column))

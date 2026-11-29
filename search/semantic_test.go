@@ -207,7 +207,7 @@ func TestSemanticSearchesRankNotesByMeaning(t *testing.T) {
 			search *search.Builder[note]
 			want   []string
 		}{
-			{"at least 0.6 similar, by default", search.Query[note]("pasta").Semantic(), []string{"How I make carbonara", "Spaghetti for dessert"}},
+			{"at least 0.4 similar, by default", search.Query[note]("pasta").Semantic(), []string{"How I make carbonara", "Spaghetti for dessert"}},
 			{"at least 0.8 similar", search.Query[note]("pasta").Semantic().MinSimilarity(0.8), []string{"How I make carbonara"}},
 			{"at least 0.2 similar", search.Query[note]("pasta").Semantic().MinSimilarity(0.2), []string{"How I make carbonara", "Spaghetti for dessert", "Packing for Japan"}},
 			{"desserts only", search.Query[note]("pasta").Semantic().WhereEq("category", "dessert"), []string{"Spaghetti for dessert"}},
@@ -218,10 +218,11 @@ func TestSemanticSearchesRankNotesByMeaning(t *testing.T) {
 			{"hybrid", search.Query[note]("pasta").Hybrid(), []string{"Spaghetti for dessert", "How I make carbonara"}},
 			// "dessert" matches the spaghetti and cake notes' text, newest
 			// first, and their embeddings in the other order, so they tie
-			// unless a weight breaks it...
-			{"hybrid tie, newest first", search.Query[note]("dessert").Hybrid(), []string{"Spaghetti for dessert", "Chocolate cake"}},
-			{"hybrid weighing meaning twice", search.Query[note]("dessert").Hybrid().Weights(1, 2), []string{"Chocolate cake", "Spaghetti for dessert"}},
-			{"hybrid weighing text twice", search.Query[note]("dessert").Hybrid().Weights(2, 1), []string{"Spaghetti for dessert", "Chocolate cake"}},
+			// unless a weight breaks it. The carbonara note is only 0.5
+			// similar, so it comes last...
+			{"hybrid tie, newest first", search.Query[note]("dessert").Hybrid(), []string{"Spaghetti for dessert", "Chocolate cake", "How I make carbonara"}},
+			{"hybrid weighing meaning twice", search.Query[note]("dessert").Hybrid().Weights(1, 2), []string{"Chocolate cake", "Spaghetti for dessert", "How I make carbonara"}},
+			{"hybrid weighing text twice", search.Query[note]("dessert").Hybrid().Weights(2, 1), []string{"Spaghetti for dessert", "Chocolate cake", "How I make carbonara"}},
 			{"hybrid limited", search.Query[note]("pasta").Hybrid().Limit(1), []string{"Spaghetti for dessert"}},
 		}
 		for _, c := range cases {

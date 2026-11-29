@@ -36,7 +36,7 @@ const (
 	embedBatch = 100
 	// defaultMinSimilarity is a semantic search's least similarity without
 	// MinSimilarity.
-	defaultMinSimilarity = 0.6
+	defaultMinSimilarity = 0.4
 	// fusedHits is how many of the text matches and of the semantic
 	// matches a hybrid search fuses, and so how many matches it has at most.
 	fusedHits = 1000
@@ -50,12 +50,12 @@ const (
 // and returns a new Builder. A semantic search doesn't match the text fields,
 // so "pasta recipes" finds a post titled "How I make carbonara":
 //
-//	posts, err := search.Query[models.Post](q).Semantic().MinSimilarity(0.7).Limit(10).Get(r)
+//	posts, err := search.Query[models.Post](q).Semantic().MinSimilarity(0.5).Limit(10).Get(r)
 //
 // The model needs a SearchEmbeddingDimensions method, and the application an
 // [Embedder] in laravel.Options.SearchEmbedder. On the
 // database engine, the matches are the models whose similarity is at least
-// [Builder.MinSimilarity], 0.6 by default. The search's terminals return an
+// [Builder.MinSimilarity], 0.4 by default. The search's terminals return an
 // error when it also has an order, because similarity is the order.
 func (b *Builder[T]) Semantic() *Builder[T] {
 	c := *b
@@ -84,7 +84,7 @@ func (b *Builder[T]) Hybrid() *Builder[T] {
 
 // MinSimilarity sets the least cosine similarity, from 0 to 1, of a semantic
 // search's matches, or of a hybrid search's semantic matches, and returns a
-// new Builder. It's 0.6 by default on the database engine, and an engine
+// new Builder. It's 0.4 by default on the database engine, and an engine
 // that keeps an index applies its own threshold without it. The search's
 // terminals return an error when the search isn't semantic or hybrid.
 func (b *Builder[T]) MinSimilarity(similarity float64) *Builder[T] {

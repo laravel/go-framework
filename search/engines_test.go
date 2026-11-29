@@ -374,13 +374,13 @@ func TestMeilisearchWritesTaggedFieldsAndTranslatesSearches(t *testing.T) {
 
 	client.Command("search:flush post").AssertSuccessful().AssertErrorOutputContains("Index `searchtest_posts` flushed.")
 	// Any name succeeds, so a deploy script that deletes an old index may
-	// run again...
-	client.Command("search:delete-index old_posts").AssertSuccessful().AssertErrorOutputContains("Index `old_posts` deleted.")
+	// run again, but a missing index isn't reported as deleted...
+	client.Command("search:delete-index old_posts").AssertSuccessful().AssertErrorOutputContains("Index `old_posts` doesn't exist, so there's nothing to delete.")
 	client.Command("search:delete-index post").AssertSuccessful().AssertErrorOutputContains("Index `searchtest_posts` deleted.")
 	// ...and a model that isn't searchable is named, with the searchable
 	// models.
 	client.Command("search:index Nope").AssertFailed().AssertErrorOutputContains("search: no searchable model is called `Nope`; the searchable models are search_test.post")
-	if len(sent(http, "DELETE /indexes/searchtest_posts/documents")) != 1 || len(sent(http, "DELETE /indexes/searchtest_posts")) != 1 || len(sent(http, "DELETE /indexes/old_posts")) != 1 {
+	if len(sent(http, "DELETE /indexes/searchtest_posts/documents")) != 1 || len(sent(http, "DELETE /indexes/searchtest_posts")) != 1 || len(sent(http, "DELETE /indexes/old_posts")) != 0 {
 		t.Errorf("flush and delete-index sent %v", http.Sent())
 	}
 }
