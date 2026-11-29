@@ -200,9 +200,7 @@ func (c *Console) Success(message string) { c.message("◆", terminal.Success, m
 func (c *Console) Step(message string) { c.message("◇", terminal.Success, message) }
 
 // Warn writes a warning message to standard error prefixed with ▲.
-func (c *Console) Warn(message string) {
-	c.write(c.Stderr(), "▲", terminal.Warning, message)
-}
+func (c *Console) Warn(message string) { c.message("▲", terminal.Warning, message) }
 
 // Error writes an error message to standard error prefixed with ■. Unlike
 // other output methods, Error still writes when [Verbosity] is [Quiet].

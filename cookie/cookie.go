@@ -66,9 +66,8 @@ func Forget(name string) *http.Cookie {
 
 // Encrypt encrypts value for the cookie named name using encrypter. It
 // prepends a prefix derived from name and the encryption key so that a value
-// copied into another cookie fails decryption. Encrypt returns an error if
-// encryption fails.
-func Encrypt(encrypter *crypt.Encrypter, name, value string) (string, error) {
+// copied into another cookie fails decryption.
+func Encrypt(encrypter *crypt.Encrypter, name, value string) string {
 	return encrypter.EncryptString(prefix(name, encrypter.Keys()[0]) + value)
 }
 

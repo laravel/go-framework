@@ -206,16 +206,10 @@ func Clear(ctx context.Context, key string) error {
 	return cacheOf(ctx, "rate.Clear").Forget(ctx, cacheKey(key))
 }
 
-// application is what package rate reads from the application that a
-// context carries.
-type application interface {
-	Cache() *cache.Cache
-}
-
 // cacheOf returns the cache of the application that ctx carries. function
 // names the exported function that needed it, for the panic.
 func cacheOf(ctx context.Context, function string) *cache.Cache {
-	return scope.Get[application](ctx, function).Cache()
+	return scope.Get[interface{ Cache() *cache.Cache }](ctx, function).Cache()
 }
 
 // tries is how many times a count is tried when other attempts keep

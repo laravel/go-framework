@@ -46,31 +46,14 @@ func (m *makeJobCommand) Run(_ context.Context, c *console.Console) error {
 // starts with, as in orders.Fulfill, and adds it to the All list in
 // jobs/jobs.go.
 func (a *App) makeJob(c *console.Console, name string) error {
-	pkgDir, typeName := jobsDir, strings.TrimSpace(name)
-	if before, after, ok := strings.Cut(typeName, "."); ok {
-		pkgDir, typeName = before, after
-		if !regexp.MustCompile(`^[a-z][a-z0-9_]*(/[a-z][a-z0-9_]*)*$`).MatchString(pkgDir) || token.IsKeyword(filepath.Base(pkgDir)) {
-			return fmt.Errorf("package `%s` needs a lowercase path, such as `orders`", before)
-		}
-	}
-	typeName = str.UpperFirst(typeName)
-	if strings.ContainsAny(typeName, "-_ ") {
-		typeName = str.Studly(typeName)
-	}
-	if !regexp.MustCompile(`^[A-Z][A-Za-z0-9]*$`).MatchString(typeName) || token.IsKeyword(typeName) {
-		return fmt.Errorf("job name `%s` needs to start with a letter and have only letters, digits, dashes, and underscores", name)
-	}
-
-	file := str.Snake(typeName)
-	if strings.HasSuffix(file, "_test") {
-		return fmt.Errorf("job name `%s` can't end in `test`, since Go builds a file whose name ends in `_test.go` only for tests", name)
+	pkgDir, typeName, file, err := parseJobName(name)
+	if err != nil {
+		return err
 	}
 
 	base := a.Config().App.BasePath
 	listDir := filepath.Join(base, jobsDir)
 	display := func(dir, file string) string { return filepath.ToSlash(filepath.Join(dir, file)) }
-	_, statErr := os.Stat(filepath.Join(listDir, "jobs.go"))
-	newList := errors.Is(statErr, fs.ErrNotExist)
 
 	// A job in another package is listed by its package's name, and
 	// jobs.go imports the package.
@@ -99,16 +82,11 @@ func (a *App) makeJob(c *console.Console, name string) error {
 	if err := errors.Join(os.MkdirAll(dir, 0o755), os.MkdirAll(listDir, 0o755)); err != nil {
 		return err
 	}
-	path := filepath.Join(dir, file+".go")
-	out, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-	if errors.Is(err, os.ErrExist) {
+	err = createFile(filepath.Join(dir, file+".go"), jobStub(pkg, typeName))
+	if errors.Is(err, fs.ErrExist) {
 		return fmt.Errorf("a job already exists in `%s`", display(pkgDir, file+".go"))
 	}
 	if err != nil {
-		return err
-	}
-	_, err = out.Write(jobStub(pkg, typeName))
-	if err := errors.Join(err, out.Close()); err != nil {
 		return err
 	}
 	if err := os.WriteFile(list.path, list.contents, 0o644); err != nil {
@@ -116,11 +94,36 @@ func (a *App) makeJob(c *console.Console, name string) error {
 	}
 
 	c.Success("Job created at `" + display(pkgDir, file+".go") + "`.")
-	if newList {
+	if list.created {
 		c.Info("Register your jobs with `Jobs: jobs.All` in `bootstrap/app.go`.")
 	}
 
 	return nil
+}
+
+// parseJobName reads make:job's NAME as the job's package directory, its
+// type, and its file's name without .go.
+func parseJobName(name string) (pkgDir, typeName, file string, err error) {
+	pkgDir, typeName = jobsDir, strings.TrimSpace(name)
+	if before, after, ok := strings.Cut(typeName, "."); ok {
+		pkgDir, typeName = before, after
+		if !regexp.MustCompile(`^[a-z][a-z0-9_]*(/[a-z][a-z0-9_]*)*$`).MatchString(pkgDir) || token.IsKeyword(filepath.Base(pkgDir)) {
+			return "", "", "", fmt.Errorf("package `%s` needs a lowercase path, such as `orders`", before)
+		}
+	}
+	typeName = str.UpperFirst(typeName)
+	if strings.ContainsAny(typeName, "-_ ") {
+		typeName = str.Studly(typeName)
+	}
+	if !regexp.MustCompile(`^[A-Z][A-Za-z0-9]*$`).MatchString(typeName) || token.IsKeyword(typeName) {
+		return "", "", "", fmt.Errorf("job name `%s` needs to start with a letter and have only letters, digits, dashes, and underscores", name)
+	}
+	file = str.Snake(typeName)
+	if strings.HasSuffix(file, "_test") {
+		return "", "", "", fmt.Errorf("job name `%s` can't end in `test`, since Go builds a file whose name ends in `_test.go` only for tests", name)
+	}
+
+	return pkgDir, typeName, file, nil
 }
 
 // jobsFile is a new jobs.go, with %s for its first entry.

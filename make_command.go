@@ -57,8 +57,6 @@ func (a *App) makeCommand(c *console.Console, name string) error {
 
 	dir := filepath.Join(a.Config().App.BasePath, commandsDir)
 	display := func(file string) string { return filepath.ToSlash(filepath.Join(commandsDir, file)) }
-	_, statErr := os.Stat(filepath.Join(dir, "commands.go"))
-	newList := errors.Is(statErr, fs.ErrNotExist)
 	list, err := addToAll(filepath.Join(dir, "commands.go"), display("commands.go"), "&"+typeName+"{},", commandsFile)
 	if err != nil {
 		return err
@@ -67,16 +65,11 @@ func (a *App) makeCommand(c *console.Console, name string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	path := filepath.Join(dir, file+".go")
-	out, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-	if errors.Is(err, os.ErrExist) {
+	err = createFile(filepath.Join(dir, file+".go"), commandStub(list.pkg, typeName, commandName))
+	if errors.Is(err, fs.ErrExist) {
 		return fmt.Errorf("a command already exists in `%s`", display(file+".go"))
 	}
 	if err != nil {
-		return err
-	}
-	_, err = out.Write(commandStub(list.pkg, typeName, commandName))
-	if err := errors.Join(err, out.Close()); err != nil {
 		return err
 	}
 	if err := os.WriteFile(list.path, list.contents, 0o644); err != nil {
@@ -84,11 +77,23 @@ func (a *App) makeCommand(c *console.Console, name string) error {
 	}
 
 	c.Success("Command created at `" + display(file+".go") + "`.")
-	if newList {
+	if list.created {
 		c.Info("Register your commands with `Commands: commands.All` in `bootstrap/app.go`.")
 	}
 
 	return nil
+}
+
+// createFile writes data to a new file at path. Its error matches
+// [fs.ErrExist] when there's a file at path already.
+func createFile(path string, data []byte) error {
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return err
+	}
+	_, err = file.Write(data)
+
+	return errors.Join(err, file.Close())
 }
 
 // commandNames returns a command's type name and its name on the command

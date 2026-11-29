@@ -68,28 +68,24 @@ func (s *Socket) Send(line []byte) error {
 }
 
 func (s *Socket) write(line []byte) error {
-	for range 2 {
-		reused := s.conn != nil
-		if s.conn == nil {
-			conn, err := Dial(s.address)
-			if err != nil {
-				return err
-			}
-			s.conn = conn
+	reused := s.conn != nil
+	if !reused {
+		conn, err := Dial(s.address)
+		if err != nil {
+			return err
 		}
-		_ = s.conn.SetWriteDeadline(time.Now().Add(timeout))
-		if _, err := s.conn.Write(line); err != nil {
-			_ = s.conn.Close()
-			s.conn = nil
-			if !reused {
-				return err
-			}
-			// Reconnect once when a cached connection went stale (for example,
-			// after an idle disconnect or Cloud daemon restart).
-			continue
+		s.conn = conn
+	}
+	_ = s.conn.SetWriteDeadline(time.Now().Add(timeout))
+	if _, err := s.conn.Write(line); err != nil {
+		_ = s.conn.Close()
+		s.conn = nil
+		if !reused {
+			return err
 		}
-
-		return nil
+		// Reconnect once when a cached connection went stale (for example,
+		// after an idle disconnect or Cloud daemon restart).
+		return s.write(line)
 	}
 
 	return nil

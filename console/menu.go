@@ -2,14 +2,10 @@ package console
 
 import (
 	"context"
-	"errors"
-	"io"
 	"os"
 	"strings"
 	"syscall"
 	"unicode"
-
-	"golang.org/x/term"
 
 	"go.laravel.com/internal/terminal"
 )
@@ -51,63 +47,36 @@ type picker struct {
 // and returns the indexes of the items picked with the arrow keys, the space
 // bar for a multiple-choice menu, and Enter, once accept takes them.
 func (c *Console) menu(ctx context.Context, file *os.File, p *prompt, items []item, multi bool, at int, picked []bool, accept func(indexes []int) error) ([]int, error) {
-	fd := int(file.Fd())
-	state, err := term.MakeRaw(fd)
-	if err != nil {
-		return nil, err
-	}
-	defer term.Restore(fd, state)
-
 	m := &picker{items: items, multi: multi, searchable: p.searchable, picked: picked, accept: accept}
 	m.filter()
 	m.at = max(at, 0)
-	c.drawMenu(m, p)
-	for {
-		read, err := c.readKey(ctx, file)
-		switch {
-		case ctx.Err() != nil:
-			c.finishMenu(m, p, "")
-			return nil, ctx.Err()
-		case errors.Is(err, interrupted):
-			c.finishMenu(m, p, "")
-			return nil, interrupted
-		case err != nil:
-			return nil, err
-		}
 
-		for _, key := range splitKeys(read) {
-			if key == "\x03" {
-				c.finishMenu(m, p, "")
-				return nil, interrupted
+	var indexes []int
+	err := c.raw(ctx, file, func() { c.drawMenu(m, p) }, func(answer string) { c.finish(m.rows, p.question, answer, false) },
+		func(key string) (string, bool) {
+			var done bool
+			if indexes, done = m.press(key); !done {
+				return "", false
 			}
-			if indexes, done := m.press(key); done {
-				names := make([]string, len(indexes))
-				for i, index := range indexes {
-					names[i] = items[index].label
-				}
-				c.finishMenu(m, p, strings.Join(names, ", "))
+			names := make([]string, len(indexes))
+			for i, index := range indexes {
+				names[i] = items[index].label
+			}
 
-				return indexes, nil
-			}
-		}
-		c.drawMenu(m, p)
-	}
+			return strings.Join(names, ", "), true
+		})
+
+	return indexes, err
 }
 
 // press handles one key, and reports the choices picked once they're
 // accepted.
 func (m *picker) press(key string) ([]int, bool) {
-	move := func(by int) {
-		if len(m.visible) > 0 {
-			m.at = (m.at + by + len(m.visible)) % len(m.visible)
-		}
-	}
-
 	switch key {
 	case "\x1b[A":
-		move(-1)
+		m.move(-1)
 	case "\x1b[B", "\t":
-		move(1)
+		m.move(1)
 	case " ":
 		if !m.multi {
 			m.typed(key)
@@ -159,10 +128,18 @@ func (m *picker) typed(key string) {
 			m.search = append(m.search, r...)
 			m.filter()
 		}
-	case key == "k" && len(m.visible) > 0:
-		m.at = (m.at + len(m.visible) - 1) % len(m.visible)
-	case key == "j" && len(m.visible) > 0:
-		m.at = (m.at + 1) % len(m.visible)
+	case key == "k":
+		m.move(-1)
+	case key == "j":
+		m.move(1)
+	}
+}
+
+// move highlights the choice by places after the highlighted one, wrapping
+// around the visible choices.
+func (m *picker) move(by int) {
+	if len(m.visible) > 0 {
+		m.at = (m.at + by + len(m.visible)) % len(m.visible)
 	}
 }
 
@@ -223,14 +200,6 @@ func (c *Console) drawMenu(m *picker, p *prompt) {
 	}
 
 	m.rows = c.redraw(m.rows, lines, 0, column)
-}
-
-// finishMenu replaces the menu with the question and what was picked.
-func (c *Console) finishMenu(m *picker, p *prompt, answer string) {
-	var b strings.Builder
-	clearRows(&b, m.rows)
-	b.WriteString(terminal.Accent.Paint("›", c.colors.stderr) + " " + p.question + " " + answer + "\r\n\r\n")
-	io.WriteString(c.stderr, b.String())
 }
 
 // readKey reads the next key pressed, such as \x1b[A for the up arrow, or

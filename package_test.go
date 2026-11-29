@@ -30,6 +30,7 @@ import (
 	"go.laravel.com/mail"
 	"go.laravel.com/queue"
 	"go.laravel.com/routing"
+	"go.laravel.com/search"
 	"go.laravel.com/session"
 	"go.laravel.com/view"
 	"go.laravel.com/web"
@@ -330,6 +331,23 @@ func TestPackageMistakesStopTheApplication(t *testing.T) {
 				t.Errorf("New returned %v, want an error containing %q", err, test.want)
 			}
 		})
+	}
+}
+
+func TestOptionsRegisterReplacesAPackagesSearchEngine(t *testing.T) {
+	_, err := laravel.New(laravel.Options{
+		Config: laraveltest.Config(),
+		Packages: []laravel.Package{registerFunc(func(app *laravel.Registrar) {
+			app.SearchEngine("algolia", search.Discard{})
+		})},
+		Register: func(app *laravel.Registrar) error {
+			app.SearchEngine("algolia", search.Discard{})
+
+			return nil
+		},
+	})
+	if err != nil {
+		t.Errorf("New returned %v, want the application's engine in place of the package's", err)
 	}
 }
 

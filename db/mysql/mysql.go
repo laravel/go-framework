@@ -63,7 +63,7 @@ func (driver) Open(cfg db.Config) (*sql.DB, db.Dialect, error) {
 	}
 	config.Net, config.Addr = "tcp", u.Host
 	if u.Port() == "" {
-		config.Addr = u.Hostname() + ":3306"
+		config.Addr = net.JoinHostPort(u.Hostname(), "3306")
 	}
 	config.DBName = strings.TrimPrefix(u.Path, "/")
 	if u.User != nil {

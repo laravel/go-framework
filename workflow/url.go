@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"time"
 
 	"go.laravel.com/routing"
@@ -95,40 +96,30 @@ func signURL(ctx context.Context, token, value string, options []URLOption) (str
 		option(&o)
 	}
 
-	params := urls.Params{}
-	switch {
-	case len(o.params) == 1:
-		given, ok := o.params[0].(urls.Params)
-		if !ok {
-			return "", fmt.Errorf("workflow: the parameters of the route %q are one value: give them in pairs, or as urls.Params", o.route)
-		}
-		for name, v := range given {
-			params[name] = v
-		}
-	case len(o.params)%2 != 0:
-		return "", fmt.Errorf("workflow: the parameters of the route %q aren't pairs of names and values", o.route)
-	default:
-		for i := 0; i < len(o.params); i += 2 {
-			name, ok := o.params[i].(string)
-			if !ok {
-				return "", fmt.Errorf("workflow: the parameter names of the route %q are strings, but %v isn't", o.route, o.params[i])
+	// Add the token and value to the route's parameters, which urls reads as
+	// one urls.Params or as names and values in pairs.
+	params := slices.Clone(o.params)
+	if len(params) == 1 {
+		if given, ok := params[0].(urls.Params); ok {
+			params = nil
+			for name, v := range given {
+				params = append(params, name, v)
 			}
-			params[name] = o.params[i+1]
 		}
 	}
-	params[tokenParam] = token
+	params = append(params, tokenParam, token)
 	if value != "" {
-		params[valueParam] = value
+		params = append(params, valueParam, value)
 	}
 
 	switch {
 	case o.within > 0:
-		return urls.TemporarySignedRoute(ctx, o.route, o.within, params)
+		return urls.TemporarySignedRoute(ctx, o.route, o.within, params...)
 	case !o.expires.IsZero():
-		return urls.TemporarySignedRouteUntil(ctx, o.route, o.expires, params)
+		return urls.TemporarySignedRouteUntil(ctx, o.route, o.expires, params...)
 	}
 
-	return urls.SignedRoute(ctx, o.route, params)
+	return urls.SignedRoute(ctx, o.route, params...)
 }
 
 // Accepted holds the decoded value and resume outcome returned by [Accept].

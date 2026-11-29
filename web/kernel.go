@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -297,8 +296,7 @@ func (k *Kernel) request(hr *http.Request) *Request {
 	}
 
 	if hr.Body != nil && hr.Body != http.NoBody {
-		mediaType, _, _ := mime.ParseMediaType(hr.Header.Get("Content-Type"))
-		hr.Body = &limitedBody{body: hr.Body, limits: st.limits, form: mediaType == "multipart/form-data"}
+		hr.Body = newLimitedBody(hr, st.limits)
 	}
 
 	r := &Request{Request: hr, state: st}
@@ -332,17 +330,9 @@ func (k *Kernel) trimTrailingSlashes(hr *http.Request) {
 	}
 
 	trimmed := *hr.URL
-	trimmed.RawPath = trimSlashes(escaped)
+	trimmed.RawPath = cmp.Or(strings.TrimRight(escaped, "/"), "/")
 	trimmed.Path, _ = url.PathUnescape(trimmed.RawPath)
 	hr.URL = &trimmed
-}
-
-func trimSlashes(path string) string {
-	if trimmed := strings.TrimRight(path, "/"); trimmed != "" {
-		return trimmed
-	}
-
-	return "/"
 }
 
 // RequestIDHeader is the HTTP header used to read an incoming request ID and

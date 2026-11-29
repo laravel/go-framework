@@ -119,13 +119,9 @@ func (c *Client) CommandArgs(args []string, options ...CommandOption) *CommandRe
 	}
 
 	var stdout, stderr bytes.Buffer
-	var input *commandRun
-	if len(run.answers) > 0 {
-		input = run
-	}
 	cons := console.New(nil, &stdout, &stderr)
-	if input != nil {
-		cons.Input = input
+	if len(run.answers) > 0 {
+		cons.Input = run
 	}
 	signals := make(chan os.Signal, len(run.signals))
 	for _, sig := range run.signals {

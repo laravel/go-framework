@@ -65,10 +65,8 @@ func keyTypes(q *Query, t reflect.Type, columns []string) []reflect.Type {
 // reads, by its name, its alias, or no table at all.
 func (q *Query) ownColumn(column string) bool {
 	table := qualifier(column)
-	if table == "" {
-		return true
-	}
-	return table == q.alias()
+
+	return table == "" || table == q.alias()
 }
 
 // keySQL returns the select list's items for the keys, after its columns.
@@ -123,7 +121,7 @@ func scanKeys(rows *rows, columns []string, keys *pageKeys) (*keyScan, []string,
 
 // targets returns a destination for each key column of a row, which add
 // records once the row is scanned.
-func (s *keyScan) targets(db *DB) []reflect.Value {
+func (s *keyScan) targets() []reflect.Value {
 	values := make([]reflect.Value, len(s.keys.columns))
 	for i, k := range s.at {
 		if k < 0 {
@@ -163,13 +161,13 @@ func driverKey(v reflect.Value, column *sql.ColumnType) any {
 	if valuer, ok := value.(driver.Valuer); ok {
 		value, _ = valuer.Value()
 	}
-	b, ok := value.([]byte)
-	if !ok {
-		if raw, isRaw := value.(sql.RawBytes); isRaw {
-			b, ok = raw, true
-		}
-	}
-	if !ok {
+	var b []byte
+	switch v := value.(type) {
+	case []byte:
+		b = v
+	case sql.RawBytes:
+		b = v
+	default:
 		return widened(value)
 	}
 	if b == nil {

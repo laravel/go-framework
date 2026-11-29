@@ -342,23 +342,18 @@ func (p *Progress) Advance(n int) {
 
 // Message updates the display's primary label, such as naming the current item
 // being processed.
-func (p *Progress) Message(message string) {
-	p.b.mu.Lock()
-	defer p.b.mu.Unlock()
-
-	p.message = message
-	if p.b.shown() && !p.ended {
-		p.b.draw()
-	}
-}
+func (p *Progress) Message(message string) { p.set(func() { p.message = message }) }
 
 // Hint sets dimmed secondary text shown beneath the display, such as the
 // current filename. Pass an empty string to clear the hint.
-func (p *Progress) Hint(text string) {
+func (p *Progress) Hint(text string) { p.set(func() { p.hint = text }) }
+
+// set changes the display and redraws it.
+func (p *Progress) set(change func()) {
 	p.b.mu.Lock()
 	defer p.b.mu.Unlock()
 
-	p.hint = text
+	change()
 	if p.b.shown() && !p.ended {
 		p.b.draw()
 	}

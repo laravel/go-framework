@@ -1,6 +1,7 @@
 package db
 
 import (
+	"cmp"
 	"encoding/json/v2"
 	"fmt"
 	"reflect"
@@ -198,9 +199,6 @@ func (d Dialect) compared(column string, values ...any) (string, func(any) any, 
 
 // jsonScalar reports whether value is a number or a boolean.
 func jsonScalar(value any) bool {
-	if value == nil {
-		return false
-	}
 	switch reflect.ValueOf(value).Kind() {
 	case reflect.Bool, reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
 		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Float32, reflect.Float64:
@@ -362,7 +360,7 @@ func (q *Query) WhereJSONLength(column, operator string, length int) *Query {
 	return q.add("and", func(conn *DB) (Expr, error) {
 		d := conn.dialect
 		function := map[Dialect]string{Postgres: "jsonb_array_length", SQLite: "json_array_length"}[d]
-		return Expr{SQL: cmpOr(function, "json_length") + "(" + d.document(path) + ") " + op + " ?", Args: []any{length}}, nil
+		return Expr{SQL: cmp.Or(function, "json_length") + "(" + d.document(path) + ") " + op + " ?", Args: []any{length}}, nil
 	})
 }
 

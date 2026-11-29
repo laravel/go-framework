@@ -30,6 +30,7 @@ package mail
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -153,10 +154,7 @@ func New(options Options) (*Mailer, error) {
 	if cfg == nil {
 		cfg = config.Default()
 	}
-	logger := options.Logger
-	if logger == nil {
-		logger = slog.Default()
-	}
+	logger := cmp.Or(options.Logger, slog.Default())
 	transports := maps.Clone(options.Transports)
 	if transports == nil {
 		transports = map[string]Transport{}
@@ -402,32 +400,38 @@ func (m *Mailer) Render(ctx context.Context, mailable Mailable) (email *Email, e
 		}
 	}
 
-	email.HTML = message.HTML
-	if message.View != "" {
-		html, err := m.render(ctx, message, false)
-		if err != nil {
-			return nil, err
-		}
-		email.HTML = html
-	}
-	switch {
-	case email.Text == "" && message.TextView != "":
-		text, err := m.render(ctx, message, true)
-		if err != nil {
-			return nil, err
-		}
-		email.Text = strings.TrimSpace(text)
-	case email.Text == "" && message.View != "":
-		marked, err := m.render(ctx, message, true)
-		if err != nil {
-			return nil, err
-		}
-		email.Text = textFromHTML(marked)
-	case email.Text == "" && email.HTML != "":
-		email.Text = textFromHTML(email.HTML)
+	if err := m.bodies(ctx, message, email); err != nil {
+		return nil, err
 	}
 
 	return email, nil
+}
+
+// bodies renders the email's HTML body from the message's view, and its
+// text body from the message's text view, or else from the HTML view's
+// text render or the HTML, unless the message sets the text itself.
+func (m *Mailer) bodies(ctx context.Context, message Message, email *Email) (err error) {
+	email.HTML = message.HTML
+	if message.View != "" {
+		if email.HTML, err = m.render(ctx, message, false); err != nil {
+			return err
+		}
+	}
+	switch {
+	case email.Text != "":
+	case message.TextView != "":
+		text, err := m.render(ctx, message, true)
+		email.Text = strings.TrimSpace(text)
+		return err
+	case message.View != "":
+		marked, err := m.render(ctx, message, true)
+		email.Text = textFromHTML(marked)
+		return err
+	case email.HTML != "":
+		email.Text = textFromHTML(email.HTML)
+	}
+
+	return nil
 }
 
 // render renders the message's views: its HTML view, or for the text body,

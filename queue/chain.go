@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"go.laravel.com/db"
@@ -32,7 +33,7 @@ func (q *Queue) Chain(jobs ...any) *Chain {
 // Then returns a copy of c with jobs appended to the end of the chain.
 func (c *Chain) Then(jobs ...any) *Chain {
 	copied := *c
-	copied.steps = append(append([]any(nil), c.steps...), jobs...)
+	copied.steps = slices.Concat(c.steps, jobs)
 
 	return &copied
 }
@@ -45,7 +46,7 @@ func (c *Chain) Then(jobs ...any) *Chain {
 // any callback error without retrying.
 func (c *Chain) Catch(callbacks ...any) *Chain {
 	copied := *c
-	copied.catch = append(append([]any(nil), c.catch...), callbacks...)
+	copied.catch = slices.Concat(c.catch, callbacks)
 
 	return &copied
 }

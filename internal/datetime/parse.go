@@ -16,7 +16,8 @@ func Date(text string) (time.Time, bool) {
 	return t, err == nil
 }
 
-// The latest timestamp that every UTC offset can show with a four-digit year...
+// latestInstant is the latest timestamp that every UTC offset can show with
+// a four-digit year.
 var latestInstant = time.Date(9999, 12, 30, 22, 0, 0, 999999999, time.UTC)
 
 // Time reads an RFC 3339 timestamp with seconds and an offset, such as

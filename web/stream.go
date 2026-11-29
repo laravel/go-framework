@@ -34,12 +34,19 @@ import (
 // Because the session is saved before streaming begins, make any session
 // changes in the handler rather than inside produce.
 func Stream(produce func(w io.Writer) error) *Response {
-	res := newResponse("text/plain; charset=utf-8", nil)
+	return streamed("text/plain; charset=utf-8", func(w *flusher, _ *Request) error { return produce(w) })
+}
+
+// streamed returns a response whose body produce makes as it is sent. It
+// tells proxies such as nginx to pass each chunk on as it comes.
+func streamed(contentType string, produce func(w *flusher, r *Request) error) *Response {
+	res := newResponse(contentType, nil)
+	res.Header.Set("X-Accel-Buffering", "no")
 	res.stream = func(w http.ResponseWriter, r *Request) {
 		r.state.kernel.produce(w, r, res.status(), produce)
 	}
 
-	return unbuffered(res)
+	return res
 }
 
 // StreamJSON streams a JSON array one item at a time so large result sets (such
@@ -102,13 +109,6 @@ func (s JSONStream[T]) Response() *Response {
 	return res
 }
 
-// unbuffered tells proxies such as nginx to pass each chunk on as it comes.
-func unbuffered(res *Response) *Response {
-	res.Header.Set("X-Accel-Buffering", "no")
-
-	return res
-}
-
 // errClientGone marks a write that failed because the client left.
 var errClientGone = errors.New("web: the client is no longer receiving the response")
 
@@ -139,7 +139,7 @@ func (f *flusher) Write(p []byte) (int, error) {
 // produce sends a body that is made as it's sent. A failure part way can't
 // become an error page, since the status has gone out, so it is reported
 // and the connection is cut.
-func (k *Kernel) produce(w http.ResponseWriter, r *Request, status int, produce func(w io.Writer) error) {
+func (k *Kernel) produce(w http.ResponseWriter, r *Request, status int, produce func(w *flusher, r *Request) error) {
 	defer func() {
 		if value := recover(); value != nil {
 			k.report(r, recovered(value), 0)
@@ -151,7 +151,7 @@ func (k *Kernel) produce(w http.ResponseWriter, r *Request, status int, produce 
 	out := &flusher{w: w, control: http.NewResponseController(w)}
 	out.control.Flush()
 
-	err := produce(out)
+	err := produce(out, r)
 	if err == nil || errors.Is(err, errClientGone) || r.Context().Err() != nil {
 		return
 	}
@@ -236,15 +236,10 @@ func StreamEvents(produce func(send func(Event) error) error) *Response {
 
 // Response builds the server-sent events [*Response] for s.
 func (s EventStream) Response() *Response {
-	res := newResponse("text/event-stream", nil)
+	res := streamed("text/event-stream", s.send)
 	res.Header.Set("Cache-Control", "no-cache")
-	res.stream = func(w http.ResponseWriter, r *Request) {
-		r.state.kernel.produce(w, r, res.status(), func(w io.Writer) error {
-			return s.send(w.(*flusher), r)
-		})
-	}
 
-	return unbuffered(res)
+	return res
 }
 
 func (s EventStream) send(out *flusher, r *Request) error {
@@ -264,26 +259,19 @@ func (s EventStream) send(out *flusher, r *Request) error {
 
 	defer s.keepAlive(out)()
 
-	if s.Stream != nil {
-		send := func(event Event) error {
-			if r.Context().Err() != nil {
-				return errClientGone
-			}
+	produce := s.Stream
+	if produce == nil {
+		produce = s.yielded
+	}
+	send := func(event Event) error {
+		if r.Context().Err() != nil {
+			return errClientGone
+		}
 
-			return writeEvent(out, r, event)
-		}
-		if err := s.Stream(send); err != nil {
-			return err
-		}
-	} else if s.Events != nil {
-		for event := range s.Events {
-			if r.Context().Err() != nil {
-				return nil
-			}
-			if err := writeEvent(out, r, event); err != nil {
-				return err
-			}
-		}
+		return writeEvent(out, r, event)
+	}
+	if err := produce(send); err != nil {
+		return err
 	}
 
 	switch {
@@ -294,6 +282,20 @@ func (s EventStream) send(out *flusher, r *Request) error {
 	}
 
 	return writeEvent(out, r, Event{Data: "</stream>"})
+}
+
+// yielded sends each event that s.Events yields.
+func (s EventStream) yielded(send func(Event) error) error {
+	if s.Events == nil {
+		return nil
+	}
+	for event := range s.Events {
+		if err := send(event); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 // keepAlive sends a comment whenever the stream has been quiet for the

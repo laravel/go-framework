@@ -62,9 +62,6 @@ func (k *kept) leased() bool {
 }
 
 func (s *MemoryStore) holding(id RunID, lease Lease) *kept {
-	if lease == "" {
-		return nil
-	}
 	if k := s.runs[id]; k != nil && k.run.Status == Running && k.lease == lease {
 		return k
 	}

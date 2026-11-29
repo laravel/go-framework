@@ -51,7 +51,7 @@ func FindMorph[I any](ctx context.Context, name string, key any) (I, error) {
 	t := models[i].typ
 	s := schemaFor(t)
 	if text, ok := key.(string); ok {
-		parsed, ok := s.parseKey(text)
+		parsed, ok := parse(s.key.typ, text)
 		if !ok {
 			return zero, &db.NotFoundError{Table: s.table}
 		}

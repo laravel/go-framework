@@ -305,12 +305,16 @@ func TestMapLimitsHowManyRunAtOnceAndKeepsTheOrder(t *testing.T) {
 	}
 }
 
+// Page 1's worker may not have called fn yet when page 2 fails, so only
+// the pages after the first two are sure not to start.
 func TestMapStopsStartingCallsAtTheFirstError(t *testing.T) {
 	limited := errors.New("the API answered 429")
-	var started atomic.Int32
+	var later atomic.Int32
 
 	got, err := task.Map(t.Context(), []int{1, 2, 3, 4, 5, 6}, 2, func(ctx context.Context, page int) (int, error) {
-		started.Add(1)
+		if page > 2 {
+			later.Add(1)
+		}
 		if page == 2 {
 			return 0, limited
 		}
@@ -321,8 +325,8 @@ func TestMapStopsStartingCallsAtTheFirstError(t *testing.T) {
 	if err != limited || got != nil {
 		t.Errorf("Map returned %v, %v, want the failing call's error and no results", got, err)
 	}
-	if n := started.Load(); n != 2 {
-		t.Errorf("%d calls started, want only the 2 running when the error came", n)
+	if n := later.Load(); n != 0 {
+		t.Errorf("%d calls started after the error, want none", n)
 	}
 }
 

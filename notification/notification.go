@@ -308,8 +308,10 @@ func (n *app) prepare(ctx context.Context, notification, notifiable any, message
 		if route == nil {
 			continue
 		}
-		if err := channel.validate(message); err != nil {
-			return Sent{}, fmt.Errorf("the %s message: %w", channel.name, err)
+		if v, ok := message.(interface{ Validate() error }); ok {
+			if err := v.Validate(); err != nil {
+				return Sent{}, fmt.Errorf("the %s message: %w", channel.name, err)
+			}
 		}
 		sent.Messages = append(sent.Messages, message)
 		sent.deliveries = append(sent.deliveries, delivery{channel: channel, route: route, message: message})

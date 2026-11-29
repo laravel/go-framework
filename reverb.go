@@ -32,18 +32,7 @@ func (*reverbStartCommand) LongRunning() bool   { return true }
 
 func (r *reverbStartCommand) Flags(flags *flag.FlagSet) {
 	flags.StringVar(&r.host, "host", "", "Listen on this `address`, instead of the Reverb configuration's")
-	flags.Func("port", "Listen on this `port`, instead of the Reverb configuration's", func(value string) error {
-		number, err := strconv.Atoi(value)
-		switch {
-		case err != nil && !errors.Is(err, strconv.ErrRange):
-			return errors.New("expected a whole number")
-		case err != nil || number < 0 || number > 65535:
-			return errors.New("expected a number from 0 to 65535")
-		}
-		r.port = &number
-
-		return nil
-	})
+	portFlag(flags, &r.port, "Listen on this `port`, instead of the Reverb configuration's")
 	flags.Func("path", "Prefix every route with this `path`, instead of the Reverb configuration's", func(value string) error {
 		r.path = &value
 

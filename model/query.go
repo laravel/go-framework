@@ -580,17 +580,19 @@ func (b *Builder[T]) First(ctx context.Context) (T, error) {
 // unparseable strings return [*db.NotFoundError]. Non-string keys are bound
 // directly.
 func (b *Builder[T]) Find(ctx context.Context, key any) (T, error) {
-	id := key
 	if text, ok := key.(string); ok {
-		parsed, ok := b.schema.parseKey(text)
-		if !ok {
-			var zero T
-			return zero, &db.NotFoundError{Table: b.schema.table}
-		}
-		id = parsed
+		return b.findBy(ctx, b.schema.key, text)
 	}
 
-	return b.Where(b.schema.key.Column, "=", id).First(ctx)
+	return b.Where(b.schema.key.Column, "=", key).First(ctx)
+}
+
+// FindMany returns the models whose primary keys match keys, skipping any
+// missing keys:
+//
+//	posts, err := model.Query[Post]().FindMany(ctx, form.PostIDs)
+func (b *Builder[T]) FindMany(ctx context.Context, keys any) ([]T, error) {
+	return b.WhereIn(b.schema.key.Column, keys).Get(ctx)
 }
 
 // Sole returns the single matching model. It returns [*db.NotFoundError] if no
@@ -683,7 +685,8 @@ func (b *Builder[T]) Pluck[V any](ctx context.Context, column string) ([]V, erro
 
 // Chunk iterates over matching models in offset-paginated batches of size,
 // loading any relationships requested via [Builder.With] for each batch. Rows
-// tied in the query's ORDER BY are ordered by ID for deterministic pages.
+// tied in the query's ORDER BY are ordered by ID for deterministic pages, and
+// the query's own limit and offset still apply.
 //
 // Because Chunk uses OFFSET, modifying or deleting matching rows during
 // iteration can skip records; use [Builder.ChunkByID] when mutating rows in
@@ -691,20 +694,8 @@ func (b *Builder[T]) Pluck[V any](ctx context.Context, column string) ([]V, erro
 func (b *Builder[T]) Chunk(ctx context.Context, size int) iter.Seq2[[]T, error] {
 	ctx = b.context(ctx)
 	ordered := b.OrderBy(b.schema.key.Column)
-	return func(yield func([]T, error) bool) {
-		for page := 0; ; page++ {
-			models, err := ordered.get(ctx, ordered.query.Offset(page*size).Limit(size))
-			if err == nil && len(models) == 0 {
-				return
-			}
-			if err == nil {
-				err = ordered.loadAll(ctx, models)
-			}
-			if !yield(models, err) || err != nil || len(models) < size {
-				return
-			}
-		}
-	}
+
+	return ordered.loaded(ctx, ordered.query.ChunkFunc(ctx, size, ordered.get))
 }
 
 // ChunkByID iterates over matching models in batches of size ordered by
@@ -815,9 +806,6 @@ func (s *schema) touched(ctx context.Context, values db.Values) db.Values {
 	}
 
 	touched := maps.Clone(values)
-	if touched == nil {
-		touched = db.Values{}
-	}
 	touched[s.updatedAt.Column] = stampTime(ctx)
 
 	return touched

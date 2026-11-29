@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"time"
 
 	"go.laravel.com/db"
@@ -103,7 +104,7 @@ func (b *PendingBatch) Name(name string) *PendingBatch {
 // Then(ctx context.Context, batch *queue.Batch) error.
 func (b *PendingBatch) Then(callbacks ...any) *PendingBatch {
 	copied := *b
-	copied.then = append(append([]any(nil), b.then...), callbacks...)
+	copied.then = slices.Concat(b.then, callbacks)
 
 	return &copied
 }
@@ -115,7 +116,7 @@ func (b *PendingBatch) Then(callbacks ...any) *PendingBatch {
 // Catch(ctx context.Context, batch *queue.Batch, err error) error.
 func (b *PendingBatch) Catch(callbacks ...any) *PendingBatch {
 	copied := *b
-	copied.catch = append(append([]any(nil), b.catch...), callbacks...)
+	copied.catch = slices.Concat(b.catch, callbacks)
 
 	return &copied
 }
@@ -127,7 +128,7 @@ func (b *PendingBatch) Catch(callbacks ...any) *PendingBatch {
 // Finally(ctx context.Context, batch *queue.Batch) error.
 func (b *PendingBatch) Finally(callbacks ...any) *PendingBatch {
 	copied := *b
-	copied.finally = append(append([]any(nil), b.finally...), callbacks...)
+	copied.finally = slices.Concat(b.finally, callbacks)
 
 	return &copied
 }

@@ -148,9 +148,7 @@ func (res *Response) AssertFlashMissing(path string) *Response {
 	res.t.Helper()
 
 	if page, ok := res.page(); ok {
-		if got, found := dot.Get(page.Flash, path); found {
-			res.fail("the Inertia page flashed %v at %q, want nothing", got, path)
-		}
+		res.assertMissingAt("flash data", page.Flash, path)
 	}
 
 	return res
@@ -171,6 +169,16 @@ func (res *Response) assertAt(kind string, values map[string]any, path string, w
 	}
 }
 
+// assertMissingAt checks that there's no value at a dot path in the page's
+// props or flash data.
+func (res *Response) assertMissingAt(kind string, values map[string]any, path string) {
+	res.t.Helper()
+
+	if got, found := dot.Get(values, path); found {
+		res.fail("the Inertia page has the %s %v at %q, want nothing", kind, got, path)
+	}
+}
+
 // Prop decodes the Inertia page's prop at dot path as T, similar to
 // [Response.JSON]. Use it when the test needs a prop value for a later step,
 // such as a URL to visit:
@@ -183,11 +191,7 @@ func (res *Response) Prop[T any](path string) T {
 	res.t.Helper()
 
 	var value T
-	if page, ok := res.page(); ok {
-		res.decodeAt("prop", page.Props, path, &value)
-	} else {
-		res.t.FailNow()
-	}
+	res.decodeAt("prop", res.mustPage().Props, path, &value)
 
 	return value
 }
@@ -204,11 +208,7 @@ func (res *Response) Flash[T any](path string) T {
 	res.t.Helper()
 
 	var value T
-	if page, ok := res.page(); ok {
-		res.decodeAt("flash data", page.Flash, path, &value)
-	} else {
-		res.t.FailNow()
-	}
+	res.decodeAt("flash data", res.mustPage().Flash, path, &value)
 
 	return value
 }
@@ -241,9 +241,7 @@ func (res *Response) AssertPropMissing(path string) *Response {
 	res.t.Helper()
 
 	if page, ok := res.page(); ok {
-		if got, found := dot.Get(page.Props, path); found {
-			res.fail("the Inertia page has %v at %q, want nothing", got, path)
-		}
+		res.assertMissingAt("prop", page.Props, path)
 	}
 
 	return res
@@ -259,17 +257,7 @@ func (res *Response) AssertDeferred(props ...string) *Response {
 	if !ok {
 		return res
 	}
-
-	var deferred, missing []string
-	for _, group := range page.DeferredProps {
-		deferred = append(deferred, group...)
-	}
-	for _, prop := range props {
-		if !slices.Contains(deferred, prop) {
-			missing = append(missing, prop)
-		}
-	}
-	if len(missing) > 0 {
+	if missing := notIn(props, slices.Concat(slices.Collect(maps.Values(page.DeferredProps))...)); len(missing) > 0 {
 		res.fail("the Inertia page doesn't defer %q; it defers %v", missing, page.DeferredProps)
 	}
 
@@ -287,17 +275,23 @@ func (res *Response) AssertDeferredIn(group string, props ...string) *Response {
 	if !ok {
 		return res
 	}
-	var missing []string
-	for _, prop := range props {
-		if !slices.Contains(page.DeferredProps[group], prop) {
-			missing = append(missing, prop)
-		}
-	}
-	if len(missing) > 0 {
+	if missing := notIn(props, page.DeferredProps[group]); len(missing) > 0 {
 		res.fail("the Inertia page doesn't defer %q in the group %q; it defers %v", missing, group, page.DeferredProps)
 	}
 
 	return res
+}
+
+// notIn returns the props that deferred doesn't list.
+func notIn(props, deferred []string) []string {
+	var missing []string
+	for _, prop := range props {
+		if !slices.Contains(deferred, prop) {
+			missing = append(missing, prop)
+		}
+	}
+
+	return missing
 }
 
 // ReloadOnly sends an Inertia partial reload request asking only for props
@@ -344,12 +338,7 @@ func (res *Response) Reload() *Response {
 func (res *Response) LoadDeferredProps() *Response {
 	res.t.Helper()
 
-	page, ok := res.page()
-	if !ok {
-		res.t.FailNow()
-	}
-
-	return res.LoadDeferredGroups(slices.Sorted(maps.Keys(page.DeferredProps))...)
+	return res.LoadDeferredGroups(slices.Sorted(maps.Keys(res.mustPage().DeferredProps))...)
 }
 
 // LoadDeferredGroups sends an Inertia partial reload request for the props in
@@ -362,11 +351,7 @@ func (res *Response) LoadDeferredProps() *Response {
 func (res *Response) LoadDeferredGroups(groups ...string) *Response {
 	res.t.Helper()
 
-	page, ok := res.page()
-	if !ok {
-		res.t.FailNow()
-	}
-
+	page := res.mustPage()
 	var props []string
 	for _, group := range groups {
 		deferred, ok := page.DeferredProps[group]
@@ -380,9 +365,9 @@ func (res *Response) LoadDeferredGroups(groups ...string) *Response {
 	return res.reload("X-Inertia-Partial-Data", props)
 }
 
-// reload visits the response's Inertia page again. With a header and
-// props, it's the partial reload that asks for the props by that header.
-func (res *Response) reload(header string, props []string) *Response {
+// mustPage returns the Inertia page the response carries, and stops the test
+// when there's none.
+func (res *Response) mustPage() *inertiaPage {
 	res.t.Helper()
 
 	page, ok := res.page()
@@ -390,16 +375,22 @@ func (res *Response) reload(header string, props []string) *Response {
 		res.t.FailNow()
 	}
 
-	target := page.URL
-	var requestURI string
-	if parsed, err := res.url.Parse(page.URL); err == nil {
-		target = parsed.String()
-		requestURI = parsed.RequestURI()
+	return page
+}
+
+// reload visits the response's Inertia page again. With a header and
+// props, it's the partial reload that asks for the props by that header.
+func (res *Response) reload(header string, props []string) *Response {
+	res.t.Helper()
+
+	page := res.mustPage()
+	target, err := res.url.Parse(page.URL)
+	if err != nil {
+		res.fail("the Inertia page's URL isn't a URL: %v", err)
+		res.t.FailNow()
 	}
-	request := httptest.NewRequest(http.MethodGet, target, nil)
-	if requestURI != "" {
-		request.RequestURI = requestURI
-	}
+	request := httptest.NewRequest(http.MethodGet, target.String(), nil)
+	request.RequestURI = target.RequestURI()
 	request.Header.Set("X-Inertia", "true")
 	request.Header.Set("X-Inertia-Version", page.Version)
 	if header != "" && len(props) > 0 {

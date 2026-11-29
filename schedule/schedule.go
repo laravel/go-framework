@@ -127,7 +127,7 @@ func (s *Schedule) Cache() *cache.Cache {
 // an error or panicking marks the task as failed.
 func (s *Schedule) Call(name string, run func(ctx context.Context) error) *Task {
 	task := newTask(runFunc, name)
-	task.run = run
+	task.run, task.named = run, true
 
 	return s.add(task)
 }

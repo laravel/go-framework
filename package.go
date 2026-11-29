@@ -98,6 +98,8 @@ type Registrar struct {
 	// problems are the mistakes found while the current package
 	// registers, such as a namespace another package has.
 	problems []error
+	// ownServices is where the current package's services start in services.
+	ownServices int
 }
 
 // Env returns the [config.Env] that the package reads its own settings from,
@@ -241,7 +243,7 @@ func (r *Registrar) SearchEngine(name string, engine search.Engine) {
 		r.problems = append(r.problems, errors.New("the search engine has no name: give it a name, such as algolia"))
 	case engine == nil:
 		r.problems = append(r.problems, fmt.Errorf("the search engine %s is nil: give it a search.Engine value", name))
-	case r.searchEngines[name] != nil:
+	case !r.app && r.searchEngines[name] != nil:
 		r.problems = append(r.problems, fmt.Errorf("the search engine %s is already taken by another package", name))
 	default:
 		if r.searchEngines == nil {
@@ -298,11 +300,19 @@ func (r *Registrar) Jobs(jobs ...any) {
 // Passing nil or registering two services of the same type causes [New] to
 // return an error.
 func (r *Registrar) Services(services any) {
-	if services == nil {
+	sameType := func(other any) bool { return reflect.TypeOf(other) == reflect.TypeOf(services) }
+	switch {
+	case services == nil:
 		r.problems = append(r.problems, errors.New("Services is given nil: give it the package's own value, such as the one its constructor returns"))
-		return
+	case r.app:
+		r.services = append(r.services, services)
+	case slices.ContainsFunc(r.services[:r.ownServices], sameType):
+		r.problems = append(r.problems, fmt.Errorf("its services are a %T, as another package's are: give them a type of the package's own", services))
+	case slices.ContainsFunc(r.services[r.ownServices:], sameType):
+		r.problems = append(r.problems, fmt.Errorf("registers %T in Services more than once: register each service type once", services))
+	default:
+		r.services = append(r.services, services)
 	}
-	r.services = append(r.services, services)
 }
 
 // QueueConnection registers a named [queue.Connection] backed by the package's
@@ -550,39 +560,25 @@ func register(packages []Package, appRegister func(*Registrar) error, env *confi
 	}
 
 	var errs []error
+	run := func(name string, register func(*Registrar) error) {
+		registrar.problems, registrar.ownServices = nil, len(registrar.services)
+		if err := register(registrar); err != nil {
+			registrar.problems = append(registrar.problems, err)
+		}
+		for _, problem := range registrar.problems {
+			errs = append(errs, fmt.Errorf("laravel: %s: %w", name, problem))
+		}
+	}
 	for i, pkg := range packages {
 		if pkg == nil || reflect.ValueOf(pkg).Kind() == reflect.Pointer && reflect.ValueOf(pkg).IsNil() {
 			errs = append(errs, fmt.Errorf("laravel: Options.Packages[%d] is nil: list the value that the package's constructor returns, such as inspire.New()", i))
 			continue
 		}
-		registrar.problems = nil
-		registered := len(registrar.services)
-		if err := pkg.Register(registrar); err != nil {
-			registrar.problems = append(registrar.problems, err)
-		}
-		for j, s := range registrar.services[registered:] {
-			sameType := func(other any) bool { return reflect.TypeOf(other) == reflect.TypeOf(s) }
-			switch {
-			case slices.ContainsFunc(registrar.services[:registered], sameType):
-				registrar.problems = append(registrar.problems, fmt.Errorf("its services are a %T, as another package's are: give them a type of the package's own", s))
-			case slices.ContainsFunc(registrar.services[registered:registered+j], sameType):
-				registrar.problems = append(registrar.problems, fmt.Errorf("registers %T in Services more than once: register each service type once", s))
-			}
-		}
-		for _, problem := range registrar.problems {
-			errs = append(errs, fmt.Errorf("laravel: the package %T: %w", pkg, problem))
-		}
+		run(fmt.Sprintf("the package %T", pkg), pkg.Register)
 	}
-
 	if appRegister != nil {
 		registrar.app = true
-		registrar.problems = nil
-		if err := appRegister(registrar); err != nil {
-			registrar.problems = append(registrar.problems, err)
-		}
-		for _, problem := range registrar.problems {
-			errs = append(errs, fmt.Errorf("laravel: Options.Register: %w", problem))
-		}
+		run("Options.Register", appRegister)
 	}
 
 	return registrar, errors.Join(errs...)

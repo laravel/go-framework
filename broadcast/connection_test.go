@@ -14,7 +14,7 @@ import (
 var documented = &Reverb{AppID: "3", Key: "278d425bdf160c739803", Secret: "7ad3773142a6692b25b8", URL: "http://localhost:8080"}
 
 func TestRequestsAreSignedAsThePusherAPIDocumentsThem(t *testing.T) {
-	body, err := json.Marshal(event{Name: "foo", Channels: []string{"project-3"}, Data: `{"some":"data"}`})
+	body, err := json.Marshal(event{Name: "foo", Channels: []Channel{Public("project-3")}, Data: `{"some":"data"}`})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -125,32 +125,17 @@ func dated(name, other string, passes func(order int) bool) validation.Rule {
 	}
 }
 
-// today returns a rule that compares a field's date with today's.
+// today returns a rule that compares a field's UTC calendar date with
+// today's.
 func today(name string, passes func(order int) bool) validation.Rule {
-	return todayComparison{name: name, passes: passes}
-}
+	return Func(func(ctx context.Context, f validation.Field) error {
+		value, ok := parseMoment(f.Value)
+		if ok && passes(strings.Compare(value.t.UTC().Format(time.DateOnly), date.Now(ctx).UTC().Format(time.DateOnly))) {
+			return nil
+		}
 
-type todayComparison struct {
-	name   string
-	passes func(order int) bool
-}
-
-func (c todayComparison) Validate(ctx context.Context, f validation.Field) error {
-	value, ok := parseMoment(f.Value)
-	if !ok {
-		return &validation.Failure{Rule: c.name}
-	}
-	year, month, day := value.t.UTC().Date()
-	now := date.Now(ctx).UTC()
-	if !value.instant {
-		year, month, day = value.t.Date()
-	}
-	ty, tm, td := now.Date()
-	if c.passes(time.Date(year, month, day, 0, 0, 0, 0, time.UTC).Compare(time.Date(ty, tm, td, 0, 0, 0, 0, time.UTC))) {
-		return nil
-	}
-
-	return &validation.Failure{Rule: c.name}
+		return &validation.Failure{Rule: name}
+	})
 }
 
 func calendar(value any) (time.Time, bool) {

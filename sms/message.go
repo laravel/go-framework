@@ -1,11 +1,10 @@
 package sms
 
 import (
-	"errors"
+	"cmp"
 	"fmt"
 	"strconv"
 	"strings"
-	"unicode"
 
 	"go.laravel.com/httpclient"
 )
@@ -58,11 +57,8 @@ func check(message Message) (Message, error) {
 		return Message{}, err
 	}
 	message.To = to
-	if message.Text == "" {
-		return Message{}, errors.New("sms: the message has no text")
-	}
-	if message.From != "" && strings.ContainsFunc(message.From, unicode.IsControl) {
-		return Message{}, fmt.Errorf("sms: the sender %q must be a number or a sender ID", message.From)
+	if err := (Text{Body: message.Text, From: message.From}).Validate(); err != nil {
+		return Message{}, err
 	}
 
 	return message, nil
@@ -92,12 +88,7 @@ func (e *RejectedError) Error() string {
 // TraceSummary describes the rejection by its provider and status, never
 // the provider's message, which may repeat a phone number.
 func (e *RejectedError) TraceSummary() (string, string) {
-	provider := e.Provider
-	if provider == "" {
-		provider = "the provider"
-	}
-
-	return strconv.Itoa(e.Status), fmt.Sprintf("%s rejected the message with HTTP %d", provider, e.Status)
+	return strconv.Itoa(e.Status), fmt.Sprintf("%s rejected the message with HTTP %d", cmp.Or(e.Provider, "the provider"), e.Status)
 }
 
 // Unwrap returns the underlying rejection error.

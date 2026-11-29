@@ -57,14 +57,14 @@ func Serve(ctx context.Context, listener net.Listener, settings config.Reverb, t
 
 	select {
 	case err := <-served:
-		s.stop()
+		s.open.stop()
 		return err
 	case <-ctx.Done():
 	}
 
 	deadline, cancel := context.WithTimeout(context.Background(), closeTimeout)
 	defer cancel()
-	closed := s.stop()
+	closed := s.open.stop()
 	_ = server.Shutdown(deadline)
 	select {
 	case <-closed:
@@ -108,12 +108,6 @@ func (s *server) byID(id string) *app {
 	}
 
 	return nil
-}
-
-// stop closes every connection and returns a channel that's closed once
-// they have all closed.
-func (s *server) stop() <-chan struct{} {
-	return s.open.stop()
 }
 
 func (s *server) routes(settings config.Reverb) http.Handler {

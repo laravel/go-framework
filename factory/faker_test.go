@@ -92,6 +92,12 @@ func TestFakeNumbersTimesAndAddressesStayInTheirRanges(t *testing.T) {
 		if at := fake.Between(start, end); at.Before(start) || at.After(end) || at.Nanosecond() != 0 || at.Location() != time.UTC {
 			t.Fatalf("Between returned %v, want a whole second of June 1 in UTC", at)
 		}
+		if at := fake.Past(time.Hour); at.Before(now.Truncate(time.Second).Add(-time.Hour)) || at.After(now) || at.Nanosecond() != 0 {
+			t.Fatalf("Past(time.Hour) returned %v, want a whole second in the hour before %v", at, now)
+		}
+		if at := fake.Future(time.Hour); at.Before(now) || at.After(now.Add(time.Hour)) || at.Nanosecond() != 0 {
+			t.Fatalf("Future(time.Hour) returned %v, want a whole second in the hour after %v", at, now)
+		}
 		if ip := fake.IPv4(); !documented(ip) || !strings.Contains(ip, ".") {
 			t.Fatalf("IPv4 returned %q, want an address reserved for documentation", ip)
 		}

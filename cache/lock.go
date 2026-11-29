@@ -90,19 +90,13 @@ func (l *AtomicLock) Block(ctx context.Context, wait time.Duration) error {
 //	ran, err := cache.Lock(ctx, "rebuild-index", time.Minute).Run(ctx, func(ctx context.Context) error {
 //		return rebuildIndex(ctx)
 //	})
-func (l *AtomicLock) Run(ctx context.Context, fn func(ctx context.Context) error) (ran bool, err error) {
+func (l *AtomicLock) Run(ctx context.Context, fn func(ctx context.Context) error) (bool, error) {
 	acquired, err := l.Acquire(ctx)
 	if err != nil || !acquired {
 		return false, err
 	}
-	defer func() {
-		_, releaseErr := l.Release(ctx)
-		if err == nil {
-			err = releaseErr
-		}
-	}()
 
-	return true, fn(ctx)
+	return true, l.holding(ctx, fn)
 }
 
 // BlockRun waits up to wait to acquire the lock like [AtomicLock.Block], runs
@@ -111,13 +105,19 @@ func (l *AtomicLock) Run(ctx context.Context, fn func(ctx context.Context) error
 //	err := cache.Lock(ctx, "billing-sync", time.Minute).BlockRun(ctx, 5*time.Second, func(ctx context.Context) error {
 //		return syncBilling(ctx)
 //	})
-func (l *AtomicLock) BlockRun(ctx context.Context, wait time.Duration, fn func(ctx context.Context) error) (err error) {
+func (l *AtomicLock) BlockRun(ctx context.Context, wait time.Duration, fn func(ctx context.Context) error) error {
 	if err := l.Block(ctx, wait); err != nil {
 		return err
 	}
+
+	return l.holding(ctx, fn)
+}
+
+// holding runs fn on the lock it holds, and releases the lock when fn
+// returns or panics.
+func (l *AtomicLock) holding(ctx context.Context, fn func(ctx context.Context) error) (err error) {
 	defer func() {
-		_, releaseErr := l.Release(ctx)
-		if err == nil {
+		if _, releaseErr := l.Release(ctx); err == nil {
 			err = releaseErr
 		}
 	}()

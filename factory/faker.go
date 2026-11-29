@@ -340,29 +340,27 @@ func (f *Faker) Pick[T any](items ...T) T {
 // Past returns a random time within duration d before [Faker.Now], truncated to
 // whole seconds. It panics if d is negative.
 func (f *Faker) Past(d time.Duration) time.Time {
-	if d < 0 {
-		panic("factory: Past requires a non-negative duration")
-	}
-	now := f.Now()
-	if d == 0 {
-		return now.Truncate(time.Second)
-	}
-
-	return draw(f, func(r *rand.Rand) time.Time { return now.Add(-randomSpan(r, d)) })
+	return f.shifted("Past", d, -1)
 }
 
 // Future returns a random time within duration d after [Faker.Now], truncated
 // to whole seconds. It panics if d is negative.
 func (f *Faker) Future(d time.Duration) time.Time {
+	return f.shifted("Future", d, 1)
+}
+
+// shifted returns [Faker.Now] in whole seconds, moved a random whole number
+// of seconds up to d in the direction of sign.
+func (f *Faker) shifted(method string, d time.Duration, sign time.Duration) time.Time {
 	if d < 0 {
-		panic("factory: Future requires a non-negative duration")
+		panic("factory: " + method + " requires a non-negative duration")
 	}
-	now := f.Now()
+	now := f.Now().Truncate(time.Second)
 	if d == 0 {
-		return now.Truncate(time.Second)
+		return now
 	}
 
-	return draw(f, func(r *rand.Rand) time.Time { return now.Add(randomSpan(r, d)) })
+	return draw(f, func(r *rand.Rand) time.Time { return now.Add(sign * randomSpan(r, d)) })
 }
 
 // Between returns a random time in the inclusive range [start, end], truncated
@@ -600,19 +598,24 @@ type Unique struct {
 // draws is how many repeated values Unique draws before it adds a number.
 const draws = 10
 
+// numbered adds n to value after a space, as in "Ayla Hirthe 2".
+func numbered(value string, n int) string {
+	return value + " " + strconv.Itoa(n)
+}
+
 // Name returns a full name not previously returned by Unique.Name.
 func (u Unique) Name() string {
-	return u.text("name", u.f.Name, func(name string, n int) string { return fmt.Sprintf("%s %d", name, n) })
+	return u.text("name", u.f.Name, numbered)
 }
 
 // FirstName returns a first name not previously returned by Unique.FirstName.
 func (u Unique) FirstName() string {
-	return u.text("first_name", u.f.FirstName, func(name string, n int) string { return fmt.Sprintf("%s %d", name, n) })
+	return u.text("first_name", u.f.FirstName, numbered)
 }
 
 // LastName returns a last name not previously returned by Unique.LastName.
 func (u Unique) LastName() string {
-	return u.text("last_name", u.f.LastName, func(name string, n int) string { return fmt.Sprintf("%s %d", name, n) })
+	return u.text("last_name", u.f.LastName, numbered)
 }
 
 // UserName returns a username not previously returned by Unique.UserName.
@@ -642,7 +645,7 @@ func (u Unique) Slug() string {
 
 // Company returns a company name not previously returned by Unique.Company.
 func (u Unique) Company() string {
-	return u.text("company", u.f.Company, func(name string, n int) string { return fmt.Sprintf("%s %d", name, n) })
+	return u.text("company", u.f.Company, numbered)
 }
 
 // PhoneNumber returns a phone number not previously returned by

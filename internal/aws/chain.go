@@ -89,8 +89,7 @@ func (e notLoaded) Unwrap() error {
 // required turns a provider having nothing to offer into a failure, for a
 // provider that configuration asked for by name.
 func required(err error) error {
-	var skipped notLoaded
-	if errors.As(err, &skipped) {
+	if skipped, ok := errors.AsType[notLoaded](err); ok {
 		return errors.New(skipped.Error())
 	}
 
@@ -111,8 +110,7 @@ func (c chain) Retrieve(ctx context.Context) (Credentials, error) {
 	var tried []string
 	for _, provider := range []providerFunc{c.env.fromEnvironment, c.env.fromProfile, c.env.fromWebIdentity, c.env.fromContainer, c.env.fromInstance} {
 		credentials, err := provider(ctx)
-		var skipped notLoaded
-		if errors.As(err, &skipped) {
+		if skipped, ok := errors.AsType[notLoaded](err); ok {
 			tried = append(tried, skipped.reason)
 			continue
 		}
@@ -256,7 +254,7 @@ func (e environment) metadata(ctx context.Context) (func(path string) ([]byte, e
 		return nil, err
 	}
 	req.Header.Set("X-Aws-Ec2-Metadata-Token-Ttl-Seconds", "21600")
-	token, err := fetchText(e.local, req)
+	token, err := send(e.local, req)
 	if err != nil {
 		return nil, notLoaded{reason: "the EC2 instance metadata service didn't answer: " + err.Error(), cause: err}
 	}
@@ -266,7 +264,7 @@ func (e environment) metadata(ctx context.Context) (func(path string) ([]byte, e
 		if err != nil {
 			return nil, err
 		}
-		req.Header.Set("X-Aws-Ec2-Metadata-Token", token)
+		req.Header.Set("X-Aws-Ec2-Metadata-Token", string(token))
 
 		return send(e.local, req)
 	}, nil
@@ -327,12 +325,6 @@ func send(client *http.Client, req *http.Request) ([]byte, error) {
 	}
 
 	return body, nil
-}
-
-func fetchText(client *http.Client, req *http.Request) (string, error) {
-	body, err := send(client, req)
-
-	return string(body), err
 }
 
 func fetchJSON(client *http.Client, req *http.Request, dst any) error {

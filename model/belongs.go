@@ -1,7 +1,6 @@
 package model
 
 import (
-	"context"
 	"fmt"
 	"reflect"
 
@@ -68,62 +67,4 @@ func (s *schema) belongsTo(relation string, parent any, method string) func(*db.
 	}
 
 	panic(fmt.Sprintf("model: %s keeps models by a belongs_to or morph_to relationship, but %s's %s is %s: query the related models with model.Related", method, s.name, relation, r.kind))
-}
-
-// OrHas adds a [Builder.Has] condition joined to preceding conditions with OR.
-func (b *Builder[T]) OrHas(relation string) *Builder[T] {
-	path, _ := b.schema.path(relation)
-
-	return b.with(b.query.OrWhereGroup(func(q *db.Query) *db.Query { return b.schema.has(q, path, true, nil, nil) }))
-}
-
-// OrDoesntHave adds a [Builder.DoesntHave] condition joined to preceding
-// conditions with OR.
-func (b *Builder[T]) OrDoesntHave(relation string) *Builder[T] {
-	path, _ := b.schema.path(relation)
-
-	return b.with(b.query.OrWhereGroup(func(q *db.Query) *db.Query { return b.schema.has(q, path, false, nil, nil) }))
-}
-
-// OrWhereHas adds a [Builder.WhereHas] condition joined to preceding
-// conditions with OR:
-//
-//	users, err := model.Query[User]().
-//		WhereLike("email", "%@laravel.com", false).
-//		OrWhereHas("posts", func(q *model.Builder[Post]) *model.Builder[Post] {
-//			return q.Where("votes", ">", 100)
-//		}).
-//		Get(ctx)
-func (b *Builder[T]) OrWhereHas[R any](relation string, query func(*Builder[R]) *Builder[R]) *Builder[T] {
-	path, _ := b.schema.path(relation)
-	checkRelated[R](b.schema, relation, "OrWhereHas")
-
-	return b.with(b.query.OrWhereGroup(func(q *db.Query) *db.Query {
-		return b.schema.has(q, path, true, constrain(query), reflect.TypeFor[R]())
-	}))
-}
-
-// OrWhereDoesntHave adds a [Builder.WhereDoesntHave] condition joined to
-// preceding conditions with OR.
-func (b *Builder[T]) OrWhereDoesntHave[R any](relation string, query func(*Builder[R]) *Builder[R]) *Builder[T] {
-	path, _ := b.schema.path(relation)
-	checkRelated[R](b.schema, relation, "OrWhereDoesntHave")
-
-	return b.with(b.query.OrWhereGroup(func(q *db.Query) *db.Query {
-		return b.schema.has(q, path, false, constrain(query), reflect.TypeFor[R]())
-	}))
-}
-
-// FindMany returns the models whose primary keys match keys, skipping any
-// missing keys:
-//
-//	posts, err := model.Query[Post]().FindMany(ctx, form.PostIDs)
-func (b *Builder[T]) FindMany(ctx context.Context, keys any) ([]T, error) {
-	return b.WhereIn(b.schema.key.Column, keys).Get(ctx)
-}
-
-// FindMany returns the models of type T whose primary keys match keys, as
-// described by [Builder.FindMany].
-func FindMany[T any](ctx context.Context, keys any) ([]T, error) {
-	return Query[T]().FindMany(ctx, keys)
 }

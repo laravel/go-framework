@@ -72,7 +72,7 @@ func (s Signer) signAt(credentials Credentials, req *http.Request, payloadHash s
 	}
 	signed := strings.Join(names, ";")
 
-	request := strings.Join([]string{req.Method, canonicalPath(req.URL), canonicalQuery(req.URL.Query()), canonical.String(), signed, payloadHash}, "\n")
+	request := strings.Join([]string{req.Method, canonicalPath(req.URL), Query(req.URL.Query()), canonical.String(), signed, payloadHash}, "\n")
 	scope := s.scope(stamp)
 	req.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential="+credentials.AccessKeyID+"/"+scope+", SignedHeaders="+signed+", Signature="+s.signature(credentials, stamp, scope, request))
 }
@@ -103,7 +103,7 @@ func (s Signer) presignAt(credentials Credentials, method string, link *url.URL,
 		query.Set("X-Amz-Security-Token", credentials.SessionToken)
 	}
 
-	canonical := canonicalQuery(query)
+	canonical := Query(query)
 	request := strings.Join([]string{method, canonicalPath(link), canonical, "host:" + link.Host + "\n", "host", UnsignedPayload}, "\n")
 
 	signed := *link
@@ -139,8 +139,9 @@ func canonicalPath(link *url.URL) string {
 	return cmp.Or(link.EscapedPath(), "/")
 }
 
-// canonicalQuery sorts the query by name and escapes it as SigV4 does.
-func canonicalQuery(query url.Values) string {
+// Query sorts query by name and escapes it as SigV4 does, for a request's
+// RawQuery, so the request sends what [Signer.Sign] signs.
+func Query(query url.Values) string {
 	var pairs []string
 	for _, name := range slices.Sorted(maps.Keys(query)) {
 		for _, value := range slices.Sorted(slices.Values(query[name])) {
@@ -166,10 +167,4 @@ func Escape(value string, path bool) string {
 	}
 
 	return escaped.String()
-}
-
-// Query returns query escaped as [Signer.Sign] signs it, for a request's
-// RawQuery.
-func Query(query url.Values) string {
-	return canonicalQuery(query)
 }

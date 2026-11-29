@@ -37,23 +37,23 @@ type Views interface {
 // response into a 500 Internal Server Error.
 func View(name string, data any) *Response {
 	res := HTML("")
-	res.view = &viewRender{name: name, data: data}
+	view := &renderedView{name: name, data: data}
+	res.view = view
 	return res.Then(func(r *Request, res *Response) error {
-		ctx := r.viewContext()
-		if invalid := res.view.errors; invalid != nil {
-			ctx = viewrequest.WithErrors(ctx, cmp.Or(invalid.Bag, r.errorBag(), session.DefaultBag), invalid.Fields)
+		view.ctx, view.views = r.viewContext(), r.state.kernel.views()
+		if invalid := view.errors; invalid != nil {
+			view.ctx = viewrequest.WithErrors(view.ctx, cmp.Or(invalid.Bag, r.errorBag(), session.DefaultBag), invalid.Fields)
 		}
-		rendered := &renderedView{ctx: ctx, views: r.state.kernel.views(), name: res.view.name, data: res.view.data, fragments: res.view.fragments}
 		// A test renders the view again after the session has dropped its
 		// flash data, so it renders with the session as it is now.
 		if r.state.captured != nil && r.HasSession() {
 			current := r.Session()
-			rendered.session = session.New(current.ID(), current.Encode())
+			view.session = session.New(current.ID(), current.Encode())
 		}
-		r.state.view = rendered
+		r.state.view = view
 
 		var err error
-		res.Body, err = rendered.render(res.view.name, res.view.data)
+		res.Body, err = view.render(name, data)
 
 		return err
 	})
@@ -112,22 +112,17 @@ func (res *Response) WithErrors(invalid *InputError) *Response {
 	})
 }
 
-// viewRender is what a view response renders.
-type viewRender struct {
+// renderedView is what a view response renders, and how the request
+// rendered it: with the context the handler and its middleware gave the
+// request, and the fragments asked for.
+type renderedView struct {
 	name      string
 	data      any
 	fragments []string
 	errors    *InputError
-}
 
-// renderedView is how a request rendered its view: with the context the
-// handler and its middleware gave the request, and the fragments asked for.
-type renderedView struct {
-	ctx       context.Context
-	views     Views
-	name      string
-	data      any
-	fragments []string
+	ctx   context.Context
+	views Views
 	// session is a copy of the session when the view rendered, kept for
 	// requests that a test captured.
 	session *session.Session
@@ -185,12 +180,7 @@ type Partial struct {
 // renderView renders a view with the request's helpers and returns its
 // HTML.
 func (r *Request) renderView(name string, data any) ([]byte, error) {
-	var html bytes.Buffer
-	if err := r.state.kernel.views().Render(r.viewContext(), &html, name, data); err != nil {
-		return nil, err
-	}
-
-	return html.Bytes(), nil
+	return (&renderedView{ctx: r.viewContext(), views: r.state.kernel.views()}).render(name, data)
 }
 
 // viewContext returns the request's context, carrying the request for the

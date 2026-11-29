@@ -24,7 +24,6 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
-	"sync"
 	"testing"
 
 	"go.laravel.com/internal/fake"
@@ -37,9 +36,8 @@ import (
 type Fake struct {
 	t testing.TB
 
-	mu     sync.Mutex
-	emails []*mail.Email
-	queued []mail.QueuedEmail
+	emails fake.List[*mail.Email]
+	queued fake.List[mail.QueuedEmail]
 }
 
 // New installs a [Fake] on the application that client tests and returns it.
@@ -57,9 +55,7 @@ func New(client interface{ Context() context.Context }) *Fake {
 
 // Send records a sent email. It always returns a nil error.
 func (f *Fake) Send(_ context.Context, email *mail.Email) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.emails = append(f.emails, email)
+	f.emails.Add(email)
 
 	return nil
 }
@@ -68,9 +64,7 @@ func (f *Fake) Send(_ context.Context, email *mail.Email) error {
 // Inside a database transaction, the mailer calls RecordQueued only after the
 // transaction commits. It always returns a nil error.
 func (f *Fake) RecordQueued(_ context.Context, email mail.QueuedEmail) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.queued = append(f.queued, email)
+	f.queued.Add(email)
 
 	return nil
 }
@@ -78,19 +72,13 @@ func (f *Fake) RecordQueued(_ context.Context, email mail.QueuedEmail) error {
 // QueuedEmails returns a copy of every queued email recorded by the fake, in
 // the order they were queued.
 func (f *Fake) QueuedEmails() []mail.QueuedEmail {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	return append([]mail.QueuedEmail(nil), f.queued...)
+	return f.queued.All()
 }
 
 // Emails returns a copy of every sent email recorded by the fake, in the order
 // they were sent.
 func (f *Fake) Emails() []*mail.Email {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	return append([]*mail.Email(nil), f.emails...)
+	return f.emails.All()
 }
 
 // AssertNothingSent fails the test if any email was sent or queued.
@@ -144,7 +132,7 @@ func (f *Fake) AssertSent[M mail.Mailable](match ...func(M, *mail.Email) bool) {
 	if len(match) > 0 {
 		what = "a matching"
 	}
-	f.t.Errorf("mailtest: expected %s %s to be sent, but none was. Sent:\n%s", what, typeName[M](), describe(f.Emails()))
+	f.t.Errorf("mailtest: expected %s %s to be sent, but none was. Sent:\n%s", what, reflect.TypeFor[M](), describe(f.Emails()))
 }
 
 // AssertSentTimes fails the test unless mailables of type M were sent exactly
@@ -152,7 +140,7 @@ func (f *Fake) AssertSent[M mail.Mailable](match ...func(M, *mail.Email) bool) {
 func (f *Fake) AssertSentTimes[M mail.Mailable](count int) {
 	f.t.Helper()
 	if sent := len(f.Sent[M]()); sent != count {
-		f.t.Errorf("mailtest: expected %s to be sent %d times, but it was sent %d times. Sent:\n%s", typeName[M](), count, sent, describe(f.Emails()))
+		f.t.Errorf("mailtest: expected %s to be sent %d times, but it was sent %d times. Sent:\n%s", reflect.TypeFor[M](), count, sent, describe(f.Emails()))
 	}
 }
 
@@ -160,10 +148,10 @@ func (f *Fake) AssertSentTimes[M mail.Mailable](count int) {
 func (f *Fake) AssertNotSent[M mail.Mailable]() {
 	f.t.Helper()
 	if sent := len(f.Sent[M]()); sent > 0 {
-		f.t.Errorf("mailtest: expected no %s to be sent, but %d were", typeName[M](), sent)
+		f.t.Errorf("mailtest: expected no %s to be sent, but %d were", reflect.TypeFor[M](), sent)
 	}
 	if queued := len(f.Queued[M]()); queued > 0 {
-		f.t.Errorf("mailtest: expected no %s to be sent, but %d were queued", typeName[M](), queued)
+		f.t.Errorf("mailtest: expected no %s to be sent, but %d were queued", reflect.TypeFor[M](), queued)
 	}
 }
 
@@ -207,7 +195,7 @@ func (f *Fake) AssertQueued[M mail.Mailable](match ...func(M, mail.QueuedEmail) 
 	if len(match) > 0 {
 		what = "a matching"
 	}
-	f.t.Errorf("mailtest: expected %s %s to be queued, but none was. Queued:\n%s", what, typeName[M](), describeQueued(f.QueuedEmails()))
+	f.t.Errorf("mailtest: expected %s %s to be queued, but none was. Queued:\n%s", what, reflect.TypeFor[M](), describeQueued(f.QueuedEmails()))
 }
 
 // AssertQueuedTimes fails the test unless mailables of type M were queued
@@ -215,7 +203,7 @@ func (f *Fake) AssertQueued[M mail.Mailable](match ...func(M, mail.QueuedEmail) 
 func (f *Fake) AssertQueuedTimes[M mail.Mailable](count int) {
 	f.t.Helper()
 	if queued := len(f.Queued[M]()); queued != count {
-		f.t.Errorf("mailtest: expected %s to be queued %d times, but it was queued %d times. Queued:\n%s", typeName[M](), count, queued, describeQueued(f.QueuedEmails()))
+		f.t.Errorf("mailtest: expected %s to be queued %d times, but it was queued %d times. Queued:\n%s", reflect.TypeFor[M](), count, queued, describeQueued(f.QueuedEmails()))
 	}
 }
 
@@ -227,10 +215,6 @@ func matches[M, E any](mailable M, email E, match []func(M, E) bool) bool {
 	}
 
 	return true
-}
-
-func typeName[M any]() string {
-	return reflect.TypeFor[M]().String()
 }
 
 func describe(emails []*mail.Email) string {

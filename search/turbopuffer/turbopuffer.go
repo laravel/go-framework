@@ -90,7 +90,7 @@ func (e *Engine) send(ctx context.Context, method, name, rest string, body any, 
 	}
 	route := "/v2/namespaces/" + name + rest
 	if method == "GET" {
-		// Turbopuffer reads a namespace's metadata on its v1 API...
+		// Turbopuffer reads a namespace's metadata on its v1 API.
 		route = "/v1/namespaces/" + name + rest
 	}
 	c := httpclient.BaseURL("https://" + cmp.Or(e.settings.Region, "gcp-us-central1") + ".turbopuffer.com").Token(e.settings.APIKey).AcceptJSON()
@@ -137,7 +137,7 @@ func (e *Engine) Upsert(ctx context.Context, index *search.Index, documents []se
 		row["id"] = d.Values[index.Key.Column]
 		// Every row of a namespace with a vector attribute has a vector,
 		// so a row without text has a zero vector, which ranks last, and
-		// Turbopuffer refuses to embed empty text, so it embeds a space...
+		// Turbopuffer refuses to embed empty text, so it embeds a space.
 		if index.Dimensions > 0 && row[search.EmbeddingColumn] == nil {
 			row[search.EmbeddingColumn] = make([]float32, index.Dimensions)
 		}
@@ -175,7 +175,7 @@ func (e *Engine) native(index *search.Index) bool {
 // lines, which Turbopuffer embeds.
 func joined(index *search.Index, values map[string]any) string {
 	var parts []string
-	for _, f := range searched(index) {
+	for _, f := range index.Text() {
 		if text, ok := values[f.Column].(string); ok && strings.TrimSpace(text) != "" {
 			parts = append(parts, text)
 		}
@@ -208,7 +208,7 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 	filter := filters(index, request.Filters)
 
 	// A page past the first maxWindow matches, such as one a reader typed
-	// into the URL, is empty...
+	// into the URL, is empty.
 	hits := search.Hits{Keys: []string{}}
 	if window := min(request.Offset+request.Limit, maxWindow); request.Offset < window {
 		query, err := e.query(index, request, filter, window)
@@ -237,7 +237,7 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 		if err := json.Unmarshal(res.Body, &hits.Raw); err != nil {
 			return search.Hits{}, err
 		}
-		// A reranked multi-query's answer is one combined list...
+		// A reranked multi-query's answer is one combined list.
 		rows := found.Rows
 		if request.Mode == search.HybridSearch && len(found.Results) > 0 {
 			rows = found.Results[0].Rows
@@ -251,14 +251,24 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 	if !request.Count {
 		return hits, nil
 	}
+	total, err := e.count(ctx, index, request, filter)
+	if err != nil {
+		return search.Hits{}, err
+	}
+	hits.Total = total
 
-	// A BM25 query ranks the documents with any of the terms' tokens in a
-	// text field, or a word that starts with the last, above zero, and a
-	// nearest-neighbor query ranks every document...
-	var matching any = filter
+	return hits, nil
+}
+
+// count returns how many documents match request, which passes filter, up
+// to maxWindow. A BM25 query ranks the documents with any of the terms'
+// tokens in a text field, or a word that starts with the last, above zero,
+// and a nearest-neighbor query ranks every document.
+func (e *Engine) count(ctx context.Context, index *search.Index, request search.Request, filter any) (int, error) {
+	matching := filter
 	if request.Terms != "" && request.Mode == search.TextSearch {
 		var tokens []any
-		for _, f := range searched(index) {
+		for _, f := range index.Text() {
 			tokens = append(tokens, []any{f.Column, "ContainsAnyToken", request.Terms, prefix})
 		}
 		matching = []any{"Or", tokens}
@@ -275,7 +285,7 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 	}
 	res, err := e.send(ctx, "POST", index.Name, "/query", count, false)
 	if err != nil {
-		return search.Hits{}, err
+		return 0, err
 	}
 	var counted struct {
 		Aggregations struct {
@@ -283,11 +293,10 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 		} `json:"aggregations"`
 	}
 	if err := json.Unmarshal(res.Body, &counted); err != nil {
-		return search.Hits{}, fmt.Errorf("search: Turbopuffer's answer to a count of namespace %s isn't a count: %w", index.Name, err)
+		return 0, fmt.Errorf("search: Turbopuffer's answer to a count of namespace %s isn't a count: %w", index.Name, err)
 	}
-	hits.Total = min(counted.Aggregations.Count, maxWindow)
 
-	return hits, nil
+	return min(counted.Aggregations.Count, maxWindow), nil
 }
 
 // query returns the query of request's first window matches that pass
@@ -318,8 +327,8 @@ func (e *Engine) query(index *search.Index, request search.Request, filter any, 
 		if request.Mode == search.HybridSearch {
 			text, semantic := maps.Clone(query), query
 			text["rank_by"], semantic["rank_by"] = rankBy(index, request.Terms), nearest
-			withOptions(text, request.Options)
-			withOptions(semantic, request.Options)
+			maps.Copy(text, request.Options)
+			maps.Copy(semantic, request.Options)
 			return map[string]any{
 				"queries":   []any{text, semantic},
 				"rerank_by": []any{"RRF", map[string]any{"weights": []float64{request.TextWeight, request.SemanticWeight}}},
@@ -327,15 +336,9 @@ func (e *Engine) query(index *search.Index, request search.Request, filter any, 
 		}
 		query["rank_by"] = nearest
 	}
-	withOptions(query, request.Options)
+	maps.Copy(query, request.Options)
 
 	return query, nil
-}
-
-// withOptions merges options into query, the application's values replacing
-// Laravel's.
-func withOptions(query, options map[string]any) {
-	maps.Copy(query, options)
 }
 
 // rankBy returns the BM25 ranking of the terms in the text fields, each
@@ -348,7 +351,7 @@ func rankBy(index *search.Index, terms string) any {
 	words := strings.Fields(terms)
 	last := words[len(words)-1]
 	var ranks []any
-	for _, f := range searched(index) {
+	for _, f := range index.Text() {
 		rank := []any{"Sum", []any{[]any{f.Column, "BM25", terms}, []any{f.Column, "BM25", last, prefix}}}
 		if f.Weight != 1 {
 			rank = []any{"Product", f.Weight, rank}
@@ -375,12 +378,6 @@ func orderBy(index *search.Index, orders []search.Order) any {
 	}
 
 	return []any{column, direction(order.Desc)}
-}
-
-// searched returns the text fields that a search ranks by, and that
-// Turbopuffer embeds.
-func searched(index *search.Index) []search.Field {
-	return index.Text()
 }
 
 // filters returns the Turbopuffer filter that keeps the documents passing
@@ -412,7 +409,7 @@ func filters(index *search.Index, filters []search.Filter) any {
 
 // schema returns the namespace's schema: the type of the id and of each
 // tagged field, with full-text search for each text field, which stays
-// filterable when it's tagged filter, and an ANN index for an embedding.
+// filterable when it's tagged filterable, and an ANN index for an embedding.
 // With TURBOPUFFER_EMBEDDING_MODEL, a model that Laravel doesn't embed gets
 // an attribute of its text that Turbopuffer embeds.
 func (e *Engine) schema(index *search.Index) map[string]any {

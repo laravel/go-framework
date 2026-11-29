@@ -80,16 +80,12 @@ func (a *App) publishViews(c *console.Console, namespace string, only []string) 
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 			return err
 		}
-		out, err := os.OpenFile(full, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-		if errors.Is(err, os.ErrExist) {
+		err = createFile(full, data)
+		if errors.Is(err, fs.ErrExist) {
 			c.Warn("View `" + display + "` already exists, so it was left as it is.")
 			continue
 		}
 		if err != nil {
-			return err
-		}
-		_, err = out.Write(data)
-		if err := errors.Join(err, out.Close()); err != nil {
 			return err
 		}
 		c.Success("View copied to `" + display + "`.")

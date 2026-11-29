@@ -45,7 +45,7 @@ type Response struct {
 	// origin is the stack that added the first Then hook, such as a View
 	// call's, for the location of a hook that fails.
 	origin [4]uintptr
-	view   *viewRender
+	view   *renderedView
 	cause  error
 }
 
@@ -481,10 +481,8 @@ func contentDisposition(kind, name string) string {
 	var fallback strings.Builder
 	for _, char := range name {
 		switch {
-		case char < ' ' || char == 0x7f || char == '"' || char == '\\' || char == '/':
-			fallback.WriteByte('_')
 		case char == '%':
-		case char > 0x7f:
+		case char < ' ' || char >= 0x7f || char == '"' || char == '\\' || char == '/':
 			fallback.WriteByte('_')
 		default:
 			fallback.WriteRune(char)

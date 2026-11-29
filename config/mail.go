@@ -66,12 +66,8 @@ func mailFromEnv(env *Env, appName string) Mail {
 		LogoURL:     env.String("MAIL_LOGO_URL", ""),
 		Resend:      Resend{Key: env.String("RESEND_KEY", "")},
 		SES: SES{
-			Region: env.String("AWS_DEFAULT_REGION", ""),
-			Credentials: AWSCredentials{
-				AccessKeyID:     env.String("AWS_ACCESS_KEY_ID", ""),
-				SecretAccessKey: env.String("AWS_SECRET_ACCESS_KEY", ""),
-				SessionToken:    env.String("AWS_SESSION_TOKEN", ""),
-			},
+			Region:           env.String("AWS_DEFAULT_REGION", ""),
+			Credentials:      awsCredentialsFromEnv(env),
 			ConfigurationSet: env.String("SES_CONFIGURATION_SET", ""),
 			Endpoint:         env.String("AWS_ENDPOINT_URL_SESV2", ""),
 		},

@@ -83,7 +83,7 @@ func (s *Searcher) Listener() event.Listener {
 // discard engine, which keeps nothing, so a sync there embeds nothing, nor on
 // the database engine, unless Laravel embeds the model into its table.
 func (s *Searcher) syncs(ix *index) bool {
-	switch s.engine().(type) {
+	switch s.engine.(type) {
 	case Discard:
 		return false
 	case nil:
@@ -134,7 +134,7 @@ func (ix *index) changed(e any) bool {
 	// Go's query conditions are closures, so the columns SearchIndexed reads
 	// are unknown, and any update may move the row in or out of the index.
 	// A document and an embedding input read columns Laravel can't see
-	// either...
+	// either.
 	if ix.indexed != nil || ix.doc != nil || ix.embeddingInput {
 		return true
 	}
@@ -202,11 +202,10 @@ func (ix *index) lockName(key any) string {
 // finds first, in batches of 100, into their documents, or on the database
 // engine into the table's embedding column, which is all it does there.
 func (s *Searcher) apply(ctx context.Context, ix *index, keys []any) error {
-	engine := s.engine()
 	if !s.syncs(ix) || len(keys) == 0 {
 		return nil
 	}
-	// The row was just written, so a replica may not have it yet...
+	// The row was just written, so a replica may not have it yet.
 	ctx = db.From(ctx).Writer().Context(ctx)
 	rows, err := ix.read(ctx, keys)
 	if err != nil {
@@ -228,7 +227,7 @@ func (s *Searcher) apply(ctx context.Context, ix *index, keys []any) error {
 			return err
 		}
 	}
-	if engine == nil {
+	if s.engine == nil {
 		return nil
 	}
 	var missing []any
@@ -238,12 +237,12 @@ func (s *Searcher) apply(ctx context.Context, ix *index, keys []any) error {
 		}
 	}
 	if len(documents) > 0 {
-		if err := engine.Upsert(ctx, &ix.Index, documents); err != nil {
+		if err := s.engine.Upsert(ctx, &ix.Index, documents); err != nil {
 			return err
 		}
 	}
 	if len(missing) > 0 {
-		return engine.Delete(ctx, &ix.Index, missing)
+		return s.engine.Delete(ctx, &ix.Index, missing)
 	}
 
 	return nil
@@ -281,17 +280,6 @@ func keyString(key any) string {
 	return fmt.Sprint(value(key))
 }
 
-// rows returns a query of the rows the index holds: the model's rows that
-// its SearchIndexed keeps.
-func (ix *index) rows() *db.Query {
-	q := db.Table(ix.table).Select(ix.table + ".*")
-	if ix.indexed != nil {
-		q = ix.indexed(q)
-	}
-
-	return q
-}
-
 // keyColumn returns the key's column, with the model's table.
 func (ix *index) keyColumn() string {
 	return ix.table + "." + ix.Key.Column
@@ -307,25 +295,17 @@ func (ix *index) eachChunk(ctx context.Context, q *db.Query, fn func(keys []any)
 		if last != nil {
 			page = page.Where(ix.keyColumn(), ">", last)
 		}
-		keys := reflect.New(reflect.SliceOf(ix.Key.goType))
-		if err := page.GetInto(ctx, keys.Interface()); err != nil {
+		chunk, err := ix.keys(ctx, page)
+		if err != nil || len(chunk) == 0 {
 			return err
-		}
-		n := keys.Elem().Len()
-		if n == 0 {
-			return nil
-		}
-		chunk := make([]any, n)
-		for i := range n {
-			chunk[i] = keys.Elem().Index(i).Interface()
 		}
 		if err := fn(chunk); err != nil {
 			return err
 		}
-		if n < chunkSize {
+		if len(chunk) < chunkSize {
 			return nil
 		}
-		last = chunk[n-1]
+		last = chunk[len(chunk)-1]
 	}
 }
 
@@ -358,7 +338,7 @@ func Sync(ctx context.Context, models any) error {
 	if q, ok := models.(interface {
 		Select(columns ...string) *db.Query
 	}); ok {
-		// A *model.Builder[T]'s Get returns a []T...
+		// A *model.Builder[T]'s Get returns a []T.
 		ix, err := s.index(v.MethodByName("Get").Type().Out(0).Elem())
 		if err != nil || !s.syncs(ix) {
 			return err
@@ -474,7 +454,7 @@ func (j syncJob) Handle(ctx context.Context) error {
 	}
 
 	// Another worker syncs the row, so this job tries again once it's
-	// done, and reads the row as that sync left it...
+	// done, and reads the row as that sync left it.
 	ran, err := cache.Lock(ctx, ix.lockName(keys[0]), lockTTL).Run(ctx, func(ctx context.Context) error {
 		return syncing(ix, keys, s.apply(ctx, ix, keys))
 	})

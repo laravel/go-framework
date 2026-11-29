@@ -27,6 +27,12 @@ func Find[T any](ctx context.Context, key any) (T, error) {
 	return Query[T]().Find(ctx, key)
 }
 
+// FindMany returns the models of type T whose primary keys match keys, as
+// described by [Builder.FindMany].
+func FindMany[T any](ctx context.Context, keys any) ([]T, error) {
+	return Query[T]().FindMany(ctx, keys)
+}
+
 // Create inserts m into the database and populates its fields with the stored
 // row, including the generated ID and any database defaults. If CreatedAt or
 // UpdatedAt is zero, Create sets it to the current UTC time truncated to the
@@ -611,10 +617,8 @@ func FirstOrCreate[T any](ctx context.Context, attributes, values db.Values) (m 
 		return m, false, err
 	}
 
-	row := maps.Clone(s.expand(attributes))
-	if row == nil {
-		row = db.Values{}
-	}
+	row := db.Values{}
+	maps.Copy(row, s.expand(attributes))
 	maps.Copy(row, values)
 	at := stampTime(ctx)
 	for _, f := range []*field{s.createdAt, s.updatedAt} {

@@ -112,9 +112,7 @@ func DenyWithStatus(status int) error {
 // database error. Like [User], Can reads from ctx and panics if ctx has no
 // authentication guard for type U.
 func Can[U any, A ~func(user *U) error](ctx context.Context, ability A) (bool, error) {
-	err := Authorize(ctx, ability)
-
-	return allowed(err)
+	return allowed(Authorize(ctx, ability))
 }
 
 // Authorize checks ability for the authenticated user in ctx and returns nil
@@ -127,14 +125,14 @@ func Can[U any, A ~func(user *U) error](ctx context.Context, ability A) (bool, e
 // Like [User], Authorize reads from ctx and panics if ctx has no
 // authentication guard for type U.
 func Authorize[U any, A ~func(user *U) error](ctx context.Context, ability A) error {
-	return decide(User[U](ctx), ability)
+	return AuthorizeFor(User[U](ctx), ability)
 }
 
 // Allows reports whether user satisfies ability without reading a user from
 // context. Use it to check permissions for another user or for a non-user
 // subject such as a team. A nil user represents a guest.
 func Allows[U any, A ~func(user *U) error](user *U, ability A) (bool, error) {
-	return allowed(decide(user, ability))
+	return allowed(AuthorizeFor(user, ability))
 }
 
 // AuthorizeFor checks ability for user without reading a user from context,
@@ -142,12 +140,6 @@ func Allows[U any, A ~func(user *U) error](user *U, ability A) (bool, error) {
 // other than the current request's user, or for another subject type such as a
 // team. A nil user represents a guest.
 func AuthorizeFor[U any, A ~func(user *U) error](user *U, ability A) error {
-	return decide(user, ability)
-}
-
-// decide runs the ability for user. A guest is denied unless the ability is
-// a GuestAbility.
-func decide[U any, A ~func(user *U) error](user *U, ability A) error {
 	if _, guests := any(ability).(GuestAbility[U]); user == nil && !guests {
 		return Allow(false)
 	}

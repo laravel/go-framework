@@ -11,8 +11,8 @@
 //	TYPESENSE_API_KEY=xyz
 //
 // The engine derives each collection's schema from the model's search tags:
-// each tagged field with the Typesense type of its Go type, a facet for each
-// filter, and sort for each sort. The first write to a missing collection
+// each tagged field with the Typesense type of its Go type, as a facet when
+// it's filterable and with sort when it's sortable. The first write to a missing collection
 // creates it, and search:index creates it or adds the fields a tag added.
 // Typesense stores the model's key as each document's id, as text.
 //
@@ -99,7 +99,7 @@ func (e *Engine) Upsert(ctx context.Context, index *search.Index, documents []se
 		values := maps.Clone(d.Values)
 		values["id"] = text(d.Values[index.Key.Column])
 		if index.Dimensions > 0 && values[search.EmbeddingColumn] == nil {
-			// The field is optional, and Typesense rejects a null vector...
+			// The field is optional, and Typesense rejects a null vector.
 			delete(values, search.EmbeddingColumn)
 			unembedded = append(unembedded, d.Values[index.Key.Column])
 		}
@@ -111,8 +111,8 @@ func (e *Engine) Upsert(ctx context.Context, index *search.Index, documents []se
 		body.WriteByte('\n')
 	}
 
-	// ...and Typesense's vector index keeps the vector of a document that
-	// an upsert leaves without one, so those documents go first...
+	// Typesense's vector index keeps the vector of a document that an
+	// upsert leaves without one, so those documents are deleted first.
 	if len(unembedded) > 0 {
 		if err := e.Delete(ctx, index, unembedded); err != nil {
 			return err
@@ -162,13 +162,7 @@ func (e *Engine) Delete(ctx context.Context, index *search.Index, keys []any) er
 		}
 		ids[i] = id
 	}
-	route := path(index.Name, "/documents?"+url.Values{"filter_by": {"id:=[" + strings.Join(ids, ", ") + "]"}}.Encode())
-	res, err := e.client().Delete(ctx, route)
-	if err == nil && res.Status == 404 {
-		return nil
-	}
-
-	return answered(res, err, "DELETE", route)
+	return e.delete(ctx, path(index.Name, "/documents?"+url.Values{"filter_by": {"id:=[" + strings.Join(ids, ", ") + "]"}}.Encode()))
 }
 
 // Search returns the ids of the documents that match request, best match
@@ -199,7 +193,9 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 			page.Set("offset", strconv.Itoa(offset))
 			page.Set("limit", strconv.Itoa(limit))
 		}
-		withOptions(page, request.Options)
+		for name, v := range request.Options {
+			page.Set(name, option(v))
+		}
 
 		body, found404, err := e.searchPage(ctx, index, page)
 		if err != nil {
@@ -236,14 +232,6 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 	return hits, nil
 }
 
-// withOptions sets options in params, the application's values replacing
-// Laravel's.
-func withOptions(params url.Values, options map[string]any) {
-	for name, v := range options {
-		params.Set(name, option(v))
-	}
-}
-
 // searchPage sends the search with params, and returns Typesense's answer,
 // or reports that the collection is missing. A search with a vector query
 // goes through multi-search, in a JSON body, since an embedding overflows a
@@ -261,50 +249,32 @@ func (e *Engine) searchPage(ctx context.Context, index *search.Index, params url
 		return res.Body, false, nil
 	}
 
-	results, missing, err := e.multiSearch(ctx, index, params)
-	if err != nil || missing {
-		return nil, missing, err
+	one := map[string]any{"collection": index.Name}
+	for name := range params {
+		one[name] = params.Get(name)
 	}
-
-	return results[0], false, nil
-}
-
-// multiSearch sends searches of the collection in one multi-search, and
-// returns Typesense's answer to each, or reports that the collection is
-// missing.
-func (e *Engine) multiSearch(ctx context.Context, index *search.Index, searches ...url.Values) ([]jsontext.Value, bool, error) {
-	all := make([]any, len(searches))
-	for i, params := range searches {
-		one := map[string]any{"collection": index.Name}
-		for name := range params {
-			one[name] = params.Get(name)
-		}
-		all[i] = one
-	}
-	res, err := e.client().JSON(map[string]any{"searches": all}).Post(ctx, "/multi_search")
+	res, err := e.client().JSON(map[string]any{"searches": []any{one}}).Post(ctx, "/multi_search")
 	if err := answered(res, err, "POST", "/multi_search"); err != nil {
 		return nil, false, err
 	}
 	var answer struct {
 		Results []jsontext.Value `json:"results"`
 	}
-	if err := json.Unmarshal(res.Body, &answer); err != nil || len(answer.Results) != len(searches) {
-		return nil, false, fmt.Errorf("search: Typesense's answer to a multi-search of collection %s isn't %d search results: %v", index.Name, len(searches), err)
+	if err := json.Unmarshal(res.Body, &answer); err != nil || len(answer.Results) != 1 {
+		return nil, false, fmt.Errorf("search: Typesense's answer to a multi-search of collection %s isn't one search result: %v", index.Name, err)
 	}
-	for _, result := range answer.Results {
-		var failure struct {
-			Code  int    `json:"code"`
-			Error string `json:"error"`
+	var failure struct {
+		Code  int    `json:"code"`
+		Error string `json:"error"`
+	}
+	if json.Unmarshal(answer.Results[0], &failure) == nil && failure.Error != "" {
+		if failure.Code == 404 {
+			return nil, true, nil
 		}
-		if json.Unmarshal(result, &failure) == nil && failure.Error != "" {
-			if failure.Code == 404 {
-				return nil, true, nil
-			}
-			return nil, false, fmt.Errorf("search: Typesense answered a search of collection %s with HTTP %d: %s", index.Name, failure.Code, failure.Error)
-		}
+		return nil, false, fmt.Errorf("search: Typesense answered a search of collection %s with HTTP %d: %s", index.Name, failure.Code, failure.Error)
 	}
 
-	return answer.Results, false, nil
+	return answer.Results[0], false, nil
 }
 
 // semantic sets the parameters of a semantic or hybrid search in params, as
@@ -332,7 +302,7 @@ func (e *Engine) semantic(index *search.Index, request search.Request, params ur
 	case e.settings.EmbeddingModel == "":
 		return fmt.Errorf("search: a semantic or hybrid search of collection %s needs embeddings; give %s a SearchEmbeddingDimensions method and set laravel.Options.SearchEmbedder, or set TYPESENSE_EMBEDDING_MODEL to a model Typesense embeds with, such as ts/all-MiniLM-L12-v2", index.Name, index.Model)
 	case request.Mode == search.SemanticSearch:
-		// Remote embedders reject prefix searches on embedding fields...
+		// Remote embedders reject prefix searches on embedding fields.
 		params.Set("query_by", nativeField)
 		params.Del("query_by_weights")
 		params.Set("prefix", "false")
@@ -369,7 +339,7 @@ func parameters(index *search.Index, request search.Request) (url.Values, error)
 		columns[i], weights[i] = f.Column, strconv.Itoa(f.Weight)
 		weighted = weighted || f.Weight != 1
 	}
-	// Typesense lists every document for *...
+	// Typesense lists every document for the query *.
 	params := url.Values{"q": {cmp.Or(request.Terms, "*")}, "query_by": {strings.Join(columns, ",")}}
 	if weighted {
 		params.Set("query_by_weights", strings.Join(weights, ","))
@@ -500,13 +470,7 @@ func (e *Engine) Flush(ctx context.Context, index *search.Index) error {
 	if e.settings.APIKey == "" {
 		return errNoKey
 	}
-	route := path(index.Name, "/documents?truncate=true")
-	res, err := e.client().Delete(ctx, route)
-	if err == nil && res.Status == 404 {
-		return nil
-	}
-
-	return answered(res, err, "DELETE", route)
+	return e.delete(ctx, path(index.Name, "/documents?truncate=true"))
 }
 
 // SyncIndex creates the collection when it's missing. When it exists, it
@@ -536,7 +500,8 @@ func (e *Engine) SyncIndex(ctx context.Context, index *search.Index) error {
 	var missing []field
 	for _, f := range e.schema(index)["fields"].([]field) {
 		if !slices.ContainsFunc(existing.Fields, func(e field) bool { return e.Name == f.Name }) {
-			// Typesense embeds a field it embeds for every document...
+			// Typesense computes a field it embeds for every document, so only
+			// the other new fields are optional.
 			f.Optional = f.Optional || f.Embed == nil
 			missing = append(missing, f)
 		}
@@ -584,7 +549,7 @@ type embed struct {
 // schema returns the schema of the collection that SyncIndex and the first
 // write create: the collection's name and a field for each tagged field
 // other than the key, with its Typesense type, string, int64, float, bool,
-// or float[], a facet when it's tagged filter, sort when it's tagged sort,
+// or float[], a facet when it's tagged filterable, sort when it's tagged sortable,
 // and optional when it's a pointer or an embedding. With
 // TYPESENSE_EMBEDDING_MODEL, a model that Laravel doesn't embed gets an
 // embedding field that Typesense embeds from the text fields.
@@ -617,7 +582,12 @@ func (e *Engine) DeleteIndex(ctx context.Context, name string) error {
 	if e.settings.APIKey == "" {
 		return errNoKey
 	}
-	route := path(name, "")
+	return e.delete(ctx, path(name, ""))
+}
+
+// delete sends a DELETE request to route. A missing collection isn't an
+// error.
+func (e *Engine) delete(ctx context.Context, route string) error {
 	res, err := e.client().Delete(ctx, route)
 	if err == nil && res.Status == 404 {
 		return nil

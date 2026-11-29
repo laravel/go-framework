@@ -257,12 +257,7 @@ func WordsWith(s string, n int, end string) string {
 
 // WordCount returns the number of whitespace-separated words in s.
 func WordCount(s string) int {
-	count := 0
-	for range strings.FieldsSeq(s) {
-		count++
-	}
-
-	return count
+	return len(strings.Fields(s))
 }
 
 // Excerpt extracts a snippet surrounding the first case-insensitive match of

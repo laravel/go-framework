@@ -126,22 +126,10 @@ func (m Middleware) Handle(r *web.Request, next web.Next) *web.Response {
 		return versionChanged(r, version)
 	}
 
-	shared := Props{"errors": Always(validationErrors(r, m.AllErrors))}
-	if m.Share != nil {
-		props, err := m.Share(r)
-		if err != nil {
-			return web.Fail(err)
-		}
-		if err := guardHead("shared", props); err != nil {
-			return web.Fail(err)
-		}
-		maps.Copy(shared, props)
+	shared, err := m.shared(r)
+	if err != nil {
+		return web.Fail(err)
 	}
-	// The head resolves when the page renders, after the handler merged its
-	// own. A partial reload leaves it out, and the client keeps the last.
-	shared[headProp] = Func(func(ctx context.Context) (any, error) {
-		return head.Tags(ctx)
-	})
 	st := &state{
 		view:     m.RootView,
 		rootID:   cmp.Or(m.RootID, "app"),
@@ -153,30 +141,61 @@ func (m Middleware) Handle(r *web.Request, next web.Next) *web.Response {
 	}
 
 	r = r.WithContext(context.WithValue(r.Context(), contextKey{}, st))
-	res := next(r)
-	res = m.errorPage(r, res)
+	res := m.errorPage(r, next(r))
 	vary(res)
 	if isRedirect(res.Status) && r.HasSession() && r.Session().Has(flashKey) {
 		// Flash data the visitor hasn't seen yet survives another redirect.
 		r.Session().Keep(flashKey)
 	}
-
 	if !visit {
 		return res
 	}
 
+	return visitRedirect(r, res)
+}
+
+// shared returns the props of every page: the validation errors, the
+// application's shared props, and the head.
+func (m Middleware) shared(r *web.Request) (Props, error) {
+	shared := Props{"errors": Always(validationErrors(r, m.AllErrors))}
+	if m.Share != nil {
+		props, err := m.Share(r)
+		if err != nil {
+			return nil, err
+		}
+		if err := guardHead("shared", props); err != nil {
+			return nil, err
+		}
+		maps.Copy(shared, props)
+	}
+	// The head resolves when the page renders, after the handler merged its
+	// own. A partial reload leaves it out, and the client keeps the last.
+	shared[headProp] = Func(func(ctx context.Context) (any, error) {
+		return head.Tags(ctx)
+	})
+
+	return shared, nil
+}
+
+// visitRedirect adapts a redirect for Inertia's client: one after a PUT,
+// PATCH, DELETE, or QUERY visit follows with a GET, and one to a URL with
+// a fragment goes back to the client, which visits it and keeps the
+// fragment.
+func visitRedirect(r *web.Request, res *web.Response) *web.Response {
 	if res.Status == http.StatusFound && slices.Contains([]string{http.MethodPut, http.MethodPatch, http.MethodDelete, "QUERY"}, r.Method) {
 		res.Status = http.StatusSeeOther
 	}
-	if location := res.Header.Get("Location"); isRedirect(res.Status) && strings.Contains(location, "#") && !r.IsPrefetch() {
-		redirect := web.NoContent().WithStatus(http.StatusConflict).WithHeader(headerRedirect, location)
-		for _, cookie := range res.Cookies() {
-			redirect.WithCookie(cookie)
-		}
-		return redirect
+	location := res.Header.Get("Location")
+	if !isRedirect(res.Status) || !strings.Contains(location, "#") || r.IsPrefetch() {
+		return res
 	}
 
-	return res
+	redirect := web.NoContent().WithStatus(http.StatusConflict).WithHeader(headerRedirect, location)
+	for _, cookie := range res.Cookies() {
+		redirect.WithCookie(cookie)
+	}
+
+	return redirect
 }
 
 func (m Middleware) version(r *web.Request) string {
@@ -293,9 +312,7 @@ func validationErrors(r *web.Request, all bool) Func {
 		case ok && requested != "":
 			errors[requested] = def
 		case ok:
-			for field, message := range def {
-				errors[field] = message
-			}
+			maps.Copy(errors, def)
 		default:
 			for name, bag := range bags {
 				errors[name] = bag

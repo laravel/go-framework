@@ -27,21 +27,14 @@ func (a *App) seal(payload []byte) (string, error) {
 		return "", err
 	}
 
-	return encrypter.EncryptString(string(payload))
+	return encrypter.EncryptString(string(payload)), nil
 }
 
 // dispatchDelivery pushes a delivery job to the queue connection and queue
 // named, or the defaults for empty names, to wait delay before a worker
 // may run it.
 func (a *App) dispatchDelivery(ctx context.Context, connection, onQueue string, delay time.Duration, job any) error {
-	q := a.queue.Delay(delay)
-	if connection != "" {
-		q = q.Connection(connection)
-	}
-	if onQueue != "" {
-		q = q.OnQueue(onQueue)
-	}
-	_, err := q.Dispatch(ctx, job)
+	_, err := a.queue.Connection(connection).OnQueue(onQueue).Delay(delay).Dispatch(ctx, job)
 
 	return err
 }

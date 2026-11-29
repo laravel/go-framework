@@ -153,12 +153,12 @@ func TestNewReplacesAnIDItCouldNotHaveMade(t *testing.T) {
 	}
 }
 
-func TestStoresExpireIdleSessions(t *testing.T) {
-	stores := map[string]func(t *testing.T) session.Store{
-		"memory": func(*testing.T) session.Store { return session.NewMemoryStore(time.Hour) },
-		"file":   func(t *testing.T) session.Store { return session.NewFileStore(t.TempDir(), time.Hour) },
-	}
+var stores = map[string]func(t *testing.T) session.Store{
+	"memory": func(*testing.T) session.Store { return session.NewMemoryStore(time.Hour) },
+	"file":   func(t *testing.T) session.Store { return session.NewFileStore(t.TempDir(), time.Hour) },
+}
 
+func TestStoresExpireIdleSessions(t *testing.T) {
 	for name, store := range stores {
 		t.Run(name, func(t *testing.T) {
 			ctx, id, store := context.Background(), session.NewID(), store(t)
@@ -227,11 +227,6 @@ func TestStoresExpireIdleSessions(t *testing.T) {
 // request, such as a sign-out, destroys it. Whichever runs first, the
 // session stays destroyed.
 func TestStoresKeepASessionDestroyedWhileAnotherRequestSavesIt(t *testing.T) {
-	stores := map[string]func(t *testing.T) session.Store{
-		"memory": func(*testing.T) session.Store { return session.NewMemoryStore(time.Hour) },
-		"file":   func(t *testing.T) session.Store { return session.NewFileStore(t.TempDir(), time.Hour) },
-	}
-
 	for name, store := range stores {
 		t.Run(name, func(t *testing.T) {
 			ctx, store := context.Background(), store(t)

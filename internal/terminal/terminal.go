@@ -48,15 +48,19 @@ func Detect(w io.Writer) Colors {
 
 // IsTerminal reports whether w is a terminal.
 func IsTerminal(w io.Writer) bool {
+	_, ok := terminalFile(w)
+
+	return ok
+}
+
+// terminalFile returns the file w writes to, and whether it's a terminal.
+func terminalFile(w io.Writer) (*os.File, bool) {
 	if w == Stderr {
 		w = os.Stderr
 	}
 	file, ok := w.(*os.File)
-	if !ok {
-		return false
-	}
 
-	return term.IsTerminal(int(file.Fd()))
+	return file, ok && term.IsTerminal(int(file.Fd()))
 }
 
 // A Tone is a role in console output, each with one Tailwind shade. Laravel

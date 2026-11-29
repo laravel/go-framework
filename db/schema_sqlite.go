@@ -79,37 +79,31 @@ func needsRebuild(command *schemaCommand) bool {
 	return false
 }
 
+// sqliteInPlace returns the statements for a command that SQLite makes in
+// place. It renames an index by creating it again with its new name.
 func (s *SchemaBuilder) sqliteInPlace(ctx context.Context, b *Blueprint, command *schemaCommand) ([]string, error) {
-	switch command.kind {
-	case tableComment:
-		return nil, nil
-	case renameIndex:
-		type indexMeta struct {
-			Unique bool `db:"unique"`
-		}
-		index, err := s.db.SelectOne[indexMeta](ctx, "select \"unique\" from pragma_index_list(?) where name = ?", b.table, command.name)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, fmt.Errorf("db: `%s` has no index named `%s`", b.table, command.name)
-		}
-		if err != nil {
-			return nil, err
-		}
-
-		columns, err := s.db.Select[string](ctx, "select name from pragma_index_info(?) order by seqno", command.name)
-		if err != nil {
-			return nil, err
-		}
-		kind := plainIndex
-		if index.Unique {
-			kind = uniqueIndex
-		}
-
-		statements, err := b.indexSQL(&Index{kind: kind, name: command.to, columns: columns})
-
-		return append([]string{"drop index " + b.quote(command.name)}, statements...), err
+	if command.kind != renameIndex {
+		return b.alterSQL(command)
 	}
 
-	return b.alterSQL(command)
+	unique, err := s.db.SelectOne[bool](ctx, "select \"unique\" from pragma_index_list(?) where name = ?", b.table, command.name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("db: `%s` has no index named `%s`", b.table, command.name)
+	}
+	if err != nil {
+		return nil, err
+	}
+	columns, err := s.db.Select[string](ctx, "select name from pragma_index_info(?) order by seqno", command.name)
+	if err != nil {
+		return nil, err
+	}
+	kind := plainIndex
+	if unique {
+		kind = uniqueIndex
+	}
+	statements, err := b.indexSQL(&Index{kind: kind, name: command.to, columns: columns})
+
+	return append([]string{"drop index " + b.quote(command.name)}, statements...), err
 }
 
 // rebuild rebuilds the table with the commands' changes.
@@ -277,7 +271,7 @@ func (t *sqliteTable) apply(b *Blueprint, command *schemaCommand) error {
 		if err := t.dropPrimary(); err != nil {
 			return err
 		}
-		t.items = append(t.items, sqliteItem{sql: "primary key (" + b.columnList(command.index.columns) + ")"})
+		t.items = append(t.items, sqliteItem{sql: "primary key (" + quoteAll(b.dialect, command.index.columns) + ")"})
 	case dropPrimary:
 		return t.dropPrimary()
 	case addForeign:
@@ -351,7 +345,7 @@ func (t *sqliteTable) rebuildSQL(b *Blueprint) []string {
 // transaction can't change it. When check is set, the transaction fails if it
 // leaves a row that refers to a missing one. A transaction already under way
 // runs fn as a savepoint, with the checks as they are.
-func (d *DB) sqliteWithoutForeignKeys(ctx context.Context, check bool, fn func(tx *DB) error) (err error) {
+func (d *DB) sqliteWithoutForeignKeys(ctx context.Context, check bool, fn func(tx *DB) error) error {
 	if d.err != nil {
 		return d.err
 	}
@@ -379,25 +373,14 @@ func (d *DB) sqliteWithoutForeignKeys(ctx context.Context, check bool, fn func(t
 	if err != nil {
 		return d.wrap("begin", err)
 	}
-	tx := d.child(transaction{Tx: sqlTx, depth: 1, frame: &frame{}})
 
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			_ = tx.Rollback(ctx)
-			panic(recovered)
+	return d.complete(ctx, d.child(transaction{Tx: sqlTx, depth: 1, frame: &frame{}}), func(tx *DB) error {
+		if err := fn(tx); err != nil || !check {
+			return err
 		}
-	}()
 
-	if err := fn(tx); err != nil {
-		return errors.Join(err, tx.Rollback(ctx))
-	}
-	if check {
-		if err := tx.checkForeignKeys(ctx); err != nil {
-			return errors.Join(err, tx.Rollback(ctx))
-		}
-	}
-
-	return tx.Commit(ctx)
+		return tx.checkForeignKeys(ctx)
+	})
 }
 
 func (d *DB) checkForeignKeys(ctx context.Context) error {

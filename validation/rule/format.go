@@ -201,12 +201,7 @@ func UUIDVersion(version int) validation.Rule {
 // use Go's RE2 syntax, which does not support lookarounds or backreferences.
 // Regex panics if pattern is not a valid regular expression.
 func Regex(pattern string) validation.Rule {
-	compiled := regexp.MustCompile(pattern)
-
-	return check{name: "regex", passes: func(f validation.Field) bool {
-		text, ok := textOf(f)
-		return ok && compiled.MatchString(text)
-	}}
+	return matching("regex", regexp.MustCompile(pattern))
 }
 
 // NotRegex requires text that does not match the regular expression pattern.

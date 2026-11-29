@@ -105,7 +105,7 @@ func scanLines(data []byte, atEOF bool) (int, []byte, error) {
 		case '\n':
 			return i + 1, data[:i], nil
 		case '\r':
-			// A \r at the end of what's arrived may be the start of \r\n...
+			// A \r at the end of what's arrived may be the start of \r\n.
 			if i+1 == len(data) && !atEOF {
 				return 0, nil, nil
 			}

@@ -71,27 +71,25 @@ func statementTarget(query string) (operation, collection string) {
 	return op, parseTableForOp(op, &s)
 }
 
+// parseCTE reads a with clause's common table expressions and returns the
+// statement after them, or false when it can't read them.
 func parseCTE(s *sqlScanner) (string, string, bool) {
-	saved := s.pos
 	tok := s.next()
 	if tok.isKeyword("RECURSIVE") {
 		tok = s.next()
 	}
 	for {
 		if tok.kind != sqlWord && tok.kind != sqlIdent {
-			s.pos = saved
 			return "", "", false
 		}
 		tok = s.next()
 		if tok.kind == sqlLParen {
 			if !s.skipBalancedParens() {
-				s.pos = saved
 				return "", "", false
 			}
 			tok = s.next()
 		}
 		if !tok.isKeyword("AS") {
-			s.pos = saved
 			return "", "", false
 		}
 		tok = s.next()
@@ -102,18 +100,14 @@ func parseCTE(s *sqlScanner) (string, string, bool) {
 			tok = s.next()
 		}
 		if tok.kind != sqlLParen || !s.skipBalancedParens() {
-			s.pos = saved
 			return "", "", false
 		}
-		tok = s.next()
-		if tok.kind == sqlComma {
-			tok = s.next()
-			continue
+		if tok = s.next(); tok.kind != sqlComma {
+			break
 		}
-		break
+		tok = s.next()
 	}
 	if tok.kind != sqlWord || !isASCIIAlpha(tok.text) {
-		s.pos = saved
 		return "", "", false
 	}
 	op := strings.ToUpper(tok.text)
@@ -123,9 +117,7 @@ func parseCTE(s *sqlScanner) (string, string, bool) {
 
 func parseTableForOp(op string, s *sqlScanner) string {
 	switch op {
-	case "SELECT":
-		return s.findTableAfterFrom()
-	case "DELETE":
+	case "SELECT", "DELETE":
 		return s.findTableAfterFrom()
 	case "INSERT", "REPLACE":
 		for {
@@ -269,14 +261,13 @@ func (s *sqlScanner) findTableAfterFrom() string {
 }
 
 func (s *sqlScanner) readTable(first sqlToken) string {
-	if first.kind != sqlWord && first.kind != sqlIdent {
+	if first.kind != sqlWord && first.kind != sqlIdent || first.text == "" {
 		return ""
 	}
-	if first.text == "" {
-		return ""
-	}
-	if first.kind == sqlWord && (strings.EqualFold(first.text, "LATERAL") || strings.EqualFold(first.text, "SELECT") || strings.EqualFold(first.text, "VALUES") || strings.EqualFold(first.text, "WHERE") || strings.EqualFold(first.text, "SET")) {
-		return ""
+	for _, keyword := range []string{"LATERAL", "SELECT", "VALUES", "WHERE", "SET"} {
+		if first.isKeyword(keyword) {
+			return ""
+		}
 	}
 	name := first.text
 	for {
@@ -384,7 +375,9 @@ func (s *sqlScanner) next() sqlToken {
 	return sqlToken{kind: sqlEOF}
 }
 
-func (s *sqlScanner) skipQuoted(close byte) {
+// skipQuoted moves past a quoted string or identifier, in which a doubled
+// closing quote is one character, and reports whether it ends.
+func (s *sqlScanner) skipQuoted(close byte) bool {
 	s.pos++
 	for s.pos < len(s.src) {
 		if s.src[s.pos] == close {
@@ -393,41 +386,22 @@ func (s *sqlScanner) skipQuoted(close byte) {
 				s.pos++
 				continue
 			}
-			return
+			return true
 		}
 		s.pos++
 	}
+
+	return false
 }
 
+// readQuoted reads a quoted identifier and returns it unquoted.
 func (s *sqlScanner) readQuoted(close byte) (string, bool) {
-	s.pos++
-	start := s.pos
-	var b strings.Builder
-	escaped := false
-	for s.pos < len(s.src) {
-		if s.src[s.pos] == close {
-			end := s.pos
-			s.pos++
-			if s.pos < len(s.src) && s.src[s.pos] == close {
-				if !escaped {
-					b.WriteString(s.src[start:end])
-					escaped = true
-				}
-				b.WriteByte(close)
-				s.pos++
-				start = s.pos
-				continue
-			}
-			if escaped {
-				b.WriteString(s.src[start:end])
-				return b.String(), true
-			}
-			return s.src[start:end], true
-		}
-		s.pos++
+	start := s.pos + 1
+	if !s.skipQuoted(close) {
+		return "", false
 	}
 
-	return "", false
+	return strings.ReplaceAll(s.src[start:s.pos-1], string([]byte{close, close}), string(close)), true
 }
 
 func isASCIIAlpha(s string) bool {

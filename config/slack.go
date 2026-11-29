@@ -1,6 +1,9 @@
 package config
 
-import "time"
+import (
+	"cmp"
+	"time"
+)
 
 // Slack holds the Slack app credentials used to post notifications, verify
 // interactive callbacks, and run Slack's OAuth installation flow.
@@ -24,13 +27,8 @@ type Slack struct {
 }
 
 func slackFromEnv(env *Env) Slack {
-	token, ok := env.Lookup("SLACK_BOT_TOKEN")
-	if !ok {
-		token = env.String("SLACK_BOT_USER_OAUTH_TOKEN", "")
-	}
-
 	return Slack{
-		BotToken:      token,
+		BotToken:      cmp.Or(env.String("SLACK_BOT_TOKEN", ""), env.String("SLACK_BOT_USER_OAUTH_TOKEN", "")),
 		SigningSecret: env.String("SLACK_SIGNING_SECRET", ""),
 		ClientID:      env.String("SLACK_CLIENT_ID", ""),
 		ClientSecret:  env.String("SLACK_CLIENT_SECRET", ""),

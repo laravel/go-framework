@@ -2,7 +2,6 @@ package web
 
 import (
 	"context"
-	"crypto/rand"
 	"os"
 	"strings"
 
@@ -10,6 +9,7 @@ import (
 
 	"go.laravel.com/httpclient"
 	"go.laravel.com/storage"
+	"go.laravel.com/str"
 )
 
 // Upload represents a file uploaded in a multipart HTTP request. Laravel
@@ -79,7 +79,7 @@ func (u *Upload) Attachment() httpclient.Attachment {
 //
 // Pass "" for directory to store at the disk root.
 func (u *Upload) Store(ctx context.Context, disk *storage.Disk, directory string) (string, error) {
-	name := randomName()
+	name := str.Random(40)
 	if extension := u.Extension(); extension != "" {
 		name += "." + extension
 	}
@@ -107,23 +107,4 @@ func (u *Upload) StoreAs(ctx context.Context, disk *storage.Disk, directory, nam
 	}
 
 	return path, nil
-}
-
-// randomName returns 40 random letters and digits.
-func randomName() string {
-	const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
-	name := make([]byte, 0, 40)
-	random := make([]byte, 64)
-	for len(name) < cap(name) {
-		rand.Read(random)
-		for _, b := range random {
-			// Bytes past the last whole run of the alphabet would favor its
-			// first letters.
-			if int(b) < 256/len(alphabet)*len(alphabet) && len(name) < cap(name) {
-				name = append(name, alphabet[int(b)%len(alphabet)])
-			}
-		}
-	}
-
-	return string(name)
 }

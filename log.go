@@ -173,33 +173,31 @@ func (h spanEvents) Handle(ctx context.Context, record slog.Record) error {
 }
 
 func (h spanEvents) WithAttrs(attrs []slog.Attr) slog.Handler {
-	return spanEvents{
-		Handler:   h.Handler.WithAttrs(attrs),
-		base:      h.base,
-		overrides: h.overrides,
-		group:     h.group,
-		attrs:     append(slices.Clip(h.attrs), telemetry.EventAttrs(h.group, attrs...)...),
-	}
+	h.attrs = append(slices.Clip(h.attrs), telemetry.EventAttrs(h.group, attrs...)...)
+	h.Handler = h.Handler.WithAttrs(attrs)
+
+	return h
 }
 
 func (h spanEvents) WithGroup(name string) slog.Handler {
 	if name == "" {
 		return h
 	}
+	h.Handler = h.Handler.WithGroup(name)
+	h.group = telemetry.JoinGroup(h.group, name)
 
-	return spanEvents{
-		Handler:   h.Handler.WithGroup(name),
-		base:      h.base,
-		overrides: h.overrides,
-		group:     telemetry.JoinGroup(h.group, name),
-		attrs:     h.attrs,
-	}
+	return h
+}
+
+// channelLevel returns the channel's own level, or else the configured one.
+func channelLevel(cfg *config.Config, channel config.LogChannel) slog.Leveler {
+	return cmp.Or[slog.Leveler](channel.Level, cfg.Log.Level)
 }
 
 // minLevel returns the lowest level the channel writes: its own level, or
 // a lower one that a package's override asks for.
 func minLevel(cfg *config.Config, channel config.LogChannel) slog.Level {
-	lowest := cmp.Or[slog.Leveler](channel.Level, cfg.Log.Level).Level()
+	lowest := channelLevel(cfg, channel).Level()
 	for _, lvl := range cfg.Log.Levels {
 		lowest = min(lowest, lvl)
 	}
@@ -213,9 +211,9 @@ func minBaseLevel(cfg *config.Config) slog.Level {
 	if len(cfg.Log.Channels) == 0 {
 		return cfg.Log.Level
 	}
-	lowest := cmp.Or[slog.Leveler](cfg.Log.Channels[0].Level, cfg.Log.Level).Level()
+	lowest := channelLevel(cfg, cfg.Log.Channels[0]).Level()
 	for _, channel := range cfg.Log.Channels[1:] {
-		lowest = min(lowest, cmp.Or[slog.Leveler](channel.Level, cfg.Log.Level).Level())
+		lowest = min(lowest, channelLevel(cfg, channel).Level())
 	}
 
 	return lowest
@@ -229,7 +227,7 @@ func channelLevels(cfg *config.Config, channel config.LogChannel, handler slog.H
 		return handler
 	}
 
-	return packageLevels{Handler: handler, base: cmp.Or[slog.Leveler](channel.Level, cfg.Log.Level), overrides: cfg.Log.Levels}
+	return packageLevels{Handler: handler, base: channelLevel(cfg, channel), overrides: cfg.Log.Levels}
 }
 
 // logOutputs are the outputs of the logger's channels that [App.Close]
@@ -497,20 +495,6 @@ func (h packageLevels) Handle(ctx context.Context, record slog.Record) error {
 	return h.Handler.Handle(ctx, record)
 }
 
-func packageLevel(pc uintptr, base slog.Leveler, overrides map[string]slog.Level) slog.Level {
-	need := base.Level()
-	if pc != 0 {
-		frame, _ := runtime.CallersFrames([]uintptr{pc}).Next()
-		if pkg := telemetry.Package(frame.Function); pkg != "" {
-			if lvl, ok := matchPackageLevel(pkg, overrides); ok {
-				need = lvl
-			}
-		}
-	}
-
-	return need
-}
-
 func (h packageLevels) WithAttrs(attrs []slog.Attr) slog.Handler {
 	return packageLevels{h.Handler.WithAttrs(attrs), h.base, h.overrides}
 }
@@ -519,22 +503,27 @@ func (h packageLevels) WithGroup(name string) slog.Handler {
 	return packageLevels{h.Handler.WithGroup(name), h.base, h.overrides}
 }
 
-// matchPackageLevel finds the most specific override matching pkg, by full
-// import path or trailing path segments (such as "sms" or "app/orders").
-func matchPackageLevel(pkg string, overrides map[string]slog.Level) (slog.Level, bool) {
-	if lvl, ok := overrides[pkg]; ok {
-		return lvl, true
+// packageLevel returns the level a record logged at pc needs: the most
+// specific override for the caller's package, by full import path or
+// trailing path segments (such as "sms" or "app/orders"), or else base.
+func packageLevel(pc uintptr, base slog.Leveler, overrides map[string]slog.Level) slog.Level {
+	if pc == 0 {
+		return base.Level()
 	}
-	var (
-		bestLen int
-		bestLvl slog.Level
-		matched bool
-	)
+	frame, _ := runtime.CallersFrames([]uintptr{pc}).Next()
+	pkg := telemetry.Package(frame.Function)
+	if pkg == "" {
+		return base.Level()
+	}
+	if lvl, ok := overrides[pkg]; ok {
+		return lvl
+	}
+	need, longest := base.Level(), 0
 	for pattern, lvl := range overrides {
-		if strings.HasSuffix(pkg, "/"+pattern) && len(pattern) > bestLen {
-			bestLen, bestLvl, matched = len(pattern), lvl, true
+		if len(pattern) > longest && strings.HasSuffix(pkg, "/"+pattern) {
+			need, longest = lvl, len(pattern)
 		}
 	}
 
-	return bestLvl, matched
+	return need
 }

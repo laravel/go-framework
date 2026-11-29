@@ -111,32 +111,31 @@ func (w *Workflows) advanceClaimed(ctx context.Context, record RunRecord, lease 
 	ending, suspended, wakeAt, attributes := run.ending, run.suspended, run.wakeAt, maps.Clone(run.attributes)
 	run.mu.Unlock()
 	now := scope.Now(ctx)
+	// retryLater gives up the lease, so the queue's retry of this advance
+	// can take the run.
+	retryLater := func(err error) (advanced, error) {
+		_ = w.store.Release(ctx, record.ID, lease, Outcome{Status: Waiting, WakeAt: now}, now)
+		return advanced{}, err
+	}
 	if !maps.Equal(attributes, record.Attributes) && (ending == nil || ending.kind == broken) {
 		if err := w.store.SetAttributes(ctx, record.ID, lease, attributes); err != nil {
 			if errors.Is(err, ErrLeaseLost) {
 				return advanced{}, nil
 			}
-			_ = w.store.Release(ctx, record.ID, lease, Outcome{Status: Waiting, WakeAt: now}, now)
-			return advanced{}, err
+			return retryLater(err)
 		}
 	}
 
 	switch {
 	case ending != nil && ending.kind == storeFailed:
-		// Give up the lease, so the queue's retry of this advance can take
-		// the run.
-		_ = w.store.Release(ctx, record.ID, lease, Outcome{Status: Waiting, WakeAt: now}, now)
-		return advanced{}, ending.err
+		return retryLater(ending.err)
 	case ending != nil && ending.kind == lost:
 		return advanced{}, nil
 	case ending != nil:
 		return w.fail(ctx, record, lease, d, ending.err)
 	case !returned && suspended:
 		if err := w.store.Release(ctx, record.ID, lease, Outcome{Status: Waiting, WakeAt: wakeAt}, now); err != nil {
-			if errors.Is(err, ErrLeaseLost) {
-				return advanced{}, nil
-			}
-			return advanced{}, err
+			return advanced{}, unlessLost(err)
 		}
 		// A wake-up is already queued when an earlier advance suspended
 		// until the same time.
@@ -152,14 +151,21 @@ func (w *Workflows) advanceClaimed(ctx context.Context, record RunRecord, lease 
 	}
 
 	if err := w.store.Release(ctx, record.ID, lease, Outcome{Status: Completed, Output: output}, now); err != nil {
-		if errors.Is(err, ErrLeaseLost) {
-			return advanced{}, nil
-		}
-		return advanced{}, err
+		return advanced{}, unlessLost(err)
 	}
 	emit(ctx, RunCompleted{RunID: record.ID, Workflow: record.Workflow})
 
 	return advanced{}, nil
+}
+
+// unlessLost returns err, or nil when the advance lost its lease, because
+// the run was cancelled or another advance took it over.
+func unlessLost(err error) error {
+	if errors.Is(err, ErrLeaseLost) {
+		return nil
+	}
+
+	return err
 }
 
 // drive calls the workflow's Handle in a goroutine of its own, so an
@@ -237,10 +243,7 @@ func (w *Workflows) renewing(ctx context.Context, id RunID, lease Lease, onLost 
 // dispatches [RunFailed]. A nil d is a run whose workflow can't be read.
 func (w *Workflows) fail(ctx context.Context, record RunRecord, lease Lease, d *definition, err error) (advanced, error) {
 	if releaseErr := w.store.Release(ctx, record.ID, lease, Outcome{Status: Failed, Error: err.Error()}, scope.Now(ctx)); releaseErr != nil {
-		if errors.Is(releaseErr, ErrLeaseLost) {
-			return advanced{}, nil
-		}
-		return advanced{}, releaseErr
+		return advanced{}, unlessLost(releaseErr)
 	}
 
 	report(ctx, err)

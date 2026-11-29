@@ -22,9 +22,10 @@
 // field's start), and fulltext (matched by words, through the database's
 // full-text index), which say how a search matches a string field; weight=N,
 // which ranks a text field's matches above lighter fields' on engines that
-// rank; filter, for fields a search filters by; and sort, for fields it sorts
-// by. Tags combine, as in search:"filterable,sortable". The model's key is always in
-// the index, and searches may filter by it without a tag.
+// rank; filterable, for fields a search filters by; and sortable, for fields
+// it sorts by. Tags combine, as in search:"filterable,sortable". The model's
+// key is always in the index, and searches may filter and sort by it without
+// a tag.
 //
 // A model may also define these methods:
 //
@@ -108,10 +109,9 @@ type Searcher struct {
 	cfg     Config
 	indexes []*index
 	byType  map[reflect.Type]*index
-	byModel map[string]*index
-	// configured is the engine SEARCH_ENGINE names, or nil for the
-	// database engine.
-	configured Engine
+	// engine is the engine SEARCH_ENGINE names, which keeps the indexes,
+	// or nil for the database engine, which searches each model's table.
+	engine Engine
 }
 
 // An index is a searchable model: its tags' declaration, and the optional
@@ -156,10 +156,10 @@ func (ix *index) tagged() reflect.Type {
 // model type that has no search tags, a tag it doesn't know, or an optional
 // method with the wrong signature, and when cfg.Engine names no engine.
 func New(cfg Config) (*Searcher, error) {
-	s := &Searcher{cfg: cfg, byType: map[reflect.Type]*index{}, byModel: map[string]*index{}}
+	s := &Searcher{cfg: cfg, byType: map[reflect.Type]*index{}}
 	var errs []error
 	if name := cfg.Engine; name != "" && name != "database" {
-		if s.configured = cfg.Engines[name]; s.configured == nil {
+		if s.engine = cfg.Engines[name]; s.engine == nil {
 			names := slices.Sorted(maps.Keys(cfg.Engines))
 			errs = append(errs, fmt.Errorf("search: SEARCH_ENGINE is set to %q, which isn't a search engine: use database, %s, or an engine in laravel.Options.SearchEngines", name, strings.Join(names, ", ")))
 		}
@@ -171,18 +171,17 @@ func New(cfg Config) (*Searcher, error) {
 			errs = append(errs, err)
 			continue
 		}
-		if other, ok := names[ix.Name]; ok {
-			errs = append(errs, fmt.Errorf("search: %s and %s both use the index %s: give one a SearchIndex method that names another index", other, ix.Model, ix.Name))
+		if _, ok := s.byType[ix.Model]; ok {
+			errs = append(errs, fmt.Errorf("search: laravel.Options.Searchable lists %s twice: list it once", ix.Model))
 			continue
 		}
-		if _, ok := s.byModel[ix.name()]; ok {
-			errs = append(errs, fmt.Errorf("search: laravel.Options.Searchable lists %s twice: list it once", ix.Model))
+		if other, ok := names[ix.Name]; ok {
+			errs = append(errs, fmt.Errorf("search: %s and %s both use the index %s: give one a SearchIndex method that names another index", other, ix.Model, ix.Name))
 			continue
 		}
 		names[ix.Name] = ix.Model
 		s.indexes = append(s.indexes, ix)
 		s.byType[ix.Model] = ix
-		s.byModel[ix.name()] = ix
 	}
 
 	return s, errors.Join(errs...)
@@ -286,16 +285,10 @@ func from(ctx context.Context, function string) *Searcher {
 	panic(function + " needs an application with search, but the application has none: build it with laravel.New")
 }
 
-// engine returns the engine that keeps the indexes, or nil for the database
-// engine, which searches each model's table and keeps no index.
-func (s *Searcher) engine() Engine {
-	return s.configured
-}
-
 // indexless returns the name of the engine when it keeps no indexes, which
 // is database or discard, or else "".
 func (s *Searcher) indexless() string {
-	switch s.engine().(type) {
+	switch s.engine.(type) {
 	case nil:
 		return "database"
 	case Discard:
@@ -314,17 +307,6 @@ func (s *Searcher) index(t reflect.Type) (*index, error) {
 	return nil, fmt.Errorf("search: %s isn't searchable: list %[1]s{} in laravel.Options.Searchable", t)
 }
 
-// Models returns the name of each searchable model, such as models.Post, in
-// the order laravel.Options.Searchable lists them.
-func (s *Searcher) Models() []string {
-	names := make([]string, len(s.indexes))
-	for i, ix := range s.indexes {
-		names[i] = ix.name()
-	}
-
-	return names
-}
-
 // lookup returns the index of the model named name, such as models.Post or
 // Post.
 func (s *Searcher) lookup(name string) (*index, error) {
@@ -336,14 +318,19 @@ func (s *Searcher) lookup(name string) (*index, error) {
 	if len(s.indexes) == 0 {
 		return nil, fmt.Errorf("search: the application has no searchable models, so it has no model %s: list each in laravel.Options.Searchable", name)
 	}
+	names := make([]string, len(s.indexes))
+	for i, ix := range s.indexes {
+		names[i] = ix.name()
+	}
 
-	return nil, fmt.Errorf("search: no searchable model is called `%s`; the searchable models are %s", name, strings.Join(s.Models(), ", "))
+	return nil, fmt.Errorf("search: no searchable model is called `%s`; the searchable models are %s", name, strings.Join(names, ", "))
 }
 
-// Result is what [Searcher.Import], [Searcher.Flush], or
-// [Searcher.SyncIndexes] did to a model's index.
+// Result is what [Searcher.Import], [Searcher.Flush],
+// [Searcher.SyncIndexes], or [Searcher.DeleteIndex] did to an index.
 type Result struct {
-	// Model is the model's name, such as models.Post.
+	// Model is the model's name, such as models.Post, or empty when
+	// DeleteIndex deletes an index no searchable model has.
 	Model string
 	// Index is the model's index.
 	Index string
@@ -373,19 +360,21 @@ func (s *Searcher) Import(ctx context.Context, model string, fresh bool) (Result
 		return Result{}, err
 	}
 	imported := Result{Model: ix.name(), Index: ix.Name, Queued: s.cfg.Queue, Engine: s.indexless()}
-	engine := s.engine()
-	rows := ix.rows().Reselect(ix.keyColumn())
 	switch {
 	case !s.syncs(ix):
 		imported.Skipped = true
 		return imported, nil
-	case fresh && engine != nil:
-		if err := engine.Flush(ctx, &ix.Index); err != nil {
+	case fresh && s.engine != nil:
+		if err := s.engine.Flush(ctx, &ix.Index); err != nil {
 			return imported, err
 		}
 	}
 
-	err = ix.eachChunk(ctx, rows, func(keys []any) error {
+	rows := db.Table(ix.table)
+	if ix.indexed != nil {
+		rows = ix.indexed(rows)
+	}
+	err = ix.eachChunk(ctx, rows.Reselect(ix.keyColumn()), func(keys []any) error {
 		imported.Rows += len(keys)
 		return s.syncMany(ctx, ix, keys)
 	})
@@ -407,7 +396,7 @@ func (s *Searcher) Flush(ctx context.Context, model string) (Result, error) {
 		return flushed, nil
 	}
 
-	return flushed, s.engine().Flush(ctx, &ix.Index)
+	return flushed, s.engine.Flush(ctx, &ix.Index)
 }
 
 // SyncIndexes creates the index of each searchable model when it's missing,
@@ -427,12 +416,12 @@ func (s *Searcher) SyncIndexes(ctx context.Context, models ...string) ([]Result,
 			indexes = append(indexes, ix)
 		}
 	}
-	engine, indexless := s.engine(), s.indexless()
+	indexless := s.indexless()
 	results := make([]Result, 0, len(indexes))
 	for _, ix := range indexes {
 		result := Result{Model: ix.name(), Index: ix.Name, Engine: indexless, Skipped: indexless != ""}
 		if !result.Skipped {
-			if err := engine.SyncIndex(ctx, &ix.Index); err != nil {
+			if err := s.engine.SyncIndex(ctx, &ix.Index); err != nil {
 				return results, fmt.Errorf("search: index %s of %s: %w", ix.Name, ix.Model, err)
 			}
 		}
@@ -442,24 +431,25 @@ func (s *Searcher) SyncIndexes(ctx context.Context, models ...string) ([]Result,
 	return results, nil
 }
 
-// DeleteIndex deletes one index, and returns its name: the index of the
-// searchable model called name, such as Post or models.Post, or else the
-// index called name, such as posts, with SEARCH_PREFIX in front unless name
-// starts with it. A missing index isn't an error, so a deploy script that
-// deletes an old index may run again. On the database and discard engines,
-// which keep no indexes, it does nothing, and returns the engine's name as
-// indexless.
-func (s *Searcher) DeleteIndex(ctx context.Context, name string) (deleted, indexless string, err error) {
+// DeleteIndex deletes one index: the index of the searchable model called
+// name, such as Post or models.Post, or else the index called name, such as
+// posts, with SEARCH_PREFIX in front unless name starts with it. A missing
+// index isn't an error, so a deploy script that deletes an old index may run
+// again. It does nothing on the database and discard engines, which keep no
+// indexes.
+func (s *Searcher) DeleteIndex(ctx context.Context, name string) (Result, error) {
+	deleted := Result{Index: name, Engine: s.indexless()}
 	if ix, err := s.lookup(name); err == nil {
-		deleted = ix.Name
-	} else if deleted = name; !strings.HasPrefix(name, s.cfg.Prefix) {
-		deleted = s.cfg.Prefix + name
+		deleted.Model, deleted.Index = ix.name(), ix.Name
+	} else if !strings.HasPrefix(name, s.cfg.Prefix) {
+		deleted.Index = s.cfg.Prefix + name
 	}
-	if indexless = s.indexless(); indexless != "" {
-		return deleted, indexless, nil
+	if deleted.Engine != "" {
+		deleted.Skipped = true
+		return deleted, nil
 	}
 
-	return deleted, "", s.engine().DeleteIndex(ctx, deleted)
+	return deleted, s.engine.DeleteIndex(ctx, deleted.Index)
 }
 
 // Discard is an [Engine] that keeps no documents and finds nothing, which

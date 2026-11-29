@@ -52,8 +52,7 @@ func (d *downCommand) Flags(flags *flag.FlagSet) {
 }
 
 func (d *downCommand) Run(ctx context.Context, c *console.Console) error {
-	path := maintenance.Path(d.app.Config().App.StoragePath())
-	if _, err := os.Stat(path); err == nil {
+	if IsDownForMaintenance(ctx) {
 		c.Info("The application is already down.")
 
 		return nil
@@ -75,7 +74,7 @@ func (d *downCommand) Run(ctx context.Context, c *console.Console) error {
 		mode.Template = html.String()
 	}
 
-	if err := maintenance.Write(path, mode); err != nil {
+	if err := maintenance.Write(maintenance.Path(d.app.Config().App.StoragePath()), mode); err != nil {
 		return err
 	}
 

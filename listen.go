@@ -168,9 +168,6 @@ func queuedJobs(listeners []Listener) []any {
 // checkListeners reports the connections of queued listeners that the
 // queue doesn't have.
 func checkListeners(listeners []Listener, q *queue.Queue) error {
-	if q == nil {
-		return nil
-	}
 	var errs []error
 	for _, l := range listeners {
 		listener, ok := l.(queuedListener)

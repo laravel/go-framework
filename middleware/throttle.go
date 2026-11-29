@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -82,7 +83,7 @@ func (m Throttle) WithKey(by string) Throttle {
 // WithLimits returns a copy of m enforcing additional rate limits alongside
 // m.Limit.
 func (m Throttle) WithLimits(limits ...rate.Limit) Throttle {
-	m.And = append(append([]rate.Limit(nil), m.And...), limits...)
+	m.And = slices.Concat(m.And, limits)
 
 	return m
 }

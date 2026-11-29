@@ -19,14 +19,12 @@ import (
 )
 
 // builtins are Laravel's own providers.
-var builtins = map[Provider]driver{Google: googleDriver{}, GitHub: gitHubDriver{}, Microsoft: microsoftDriver{}}
+var builtins = map[Provider]driver{Google: googleFlow, GitHub: gitHubFlow, Microsoft: microsoftFlow}
 
 // openIDScopes are what Google and Microsoft logins ask for.
 var openIDScopes = []string{"openid", "email", "profile"}
 
-type googleDriver struct{}
-
-func (googleDriver) flow(ctx context.Context, provider Provider) (*flow, error) {
+func googleFlow(ctx context.Context, provider Provider) (*flow, error) {
 	client := config.From(ctx).Social.Google
 	if client == nil {
 		return nil, unconfigured(provider)
@@ -43,9 +41,7 @@ func (googleDriver) flow(ctx context.Context, provider Provider) (*flow, error) 
 	}, nil
 }
 
-type gitHubDriver struct{}
-
-func (gitHubDriver) flow(ctx context.Context, provider Provider) (*flow, error) {
+func gitHubFlow(ctx context.Context, provider Provider) (*flow, error) {
 	cfg := config.From(ctx)
 	client := cfg.Social.GitHub
 	if client == nil {
@@ -69,9 +65,7 @@ func (gitHubDriver) flow(ctx context.Context, provider Provider) (*flow, error) 
 	}, nil
 }
 
-type microsoftDriver struct{}
-
-func (microsoftDriver) flow(ctx context.Context, provider Provider) (*flow, error) {
+func microsoftFlow(ctx context.Context, provider Provider) (*flow, error) {
 	social := config.From(ctx).Social
 	client := social.Microsoft
 	if client == nil {
@@ -216,6 +210,25 @@ func send(ctx context.Context, req *http.Request) (int, []byte, error) {
 	return res.StatusCode, body, err
 }
 
+// getJSON gets url with header and decodes its JSON response into dst.
+func getJSON(ctx context.Context, url string, header http.Header, dst any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	req.Header = header
+
+	status, body, err := send(ctx, req)
+	if err != nil {
+		return err
+	}
+	if status < 200 || status > 299 {
+		return fmt.Errorf("HTTP %d: %s", status, body)
+	}
+
+	return json.Unmarshal(body, dst)
+}
+
 func google(client *config.OAuthClient, issued *tokens) (*Profile, error) {
 	claims, err := idTokenClaims(Google, issued)
 	if err != nil {
@@ -234,13 +247,11 @@ func google(client *config.OAuthClient, issued *tokens) (*Profile, error) {
 	verified, _ := claims["email_verified"].(bool)
 
 	return &Profile{
-		Provider:      Google,
 		ID:            id,
 		Name:          text(claims, "name"),
 		Email:         text(claims, "email"),
 		EmailVerified: verified && text(claims, "email") != "",
 		Avatar:        text(claims, "picture"),
-		Token:         issued.token(),
 		Raw:           claims,
 	}, nil
 }
@@ -276,39 +287,22 @@ func microsoft(client *config.OAuthClient, issued *tokens) (*Profile, error) {
 	}
 
 	return &Profile{
-		Provider:      Microsoft,
 		ID:            id,
 		Name:          text(claims, "name"),
 		Email:         text(claims, "email"),
 		EmailVerified: verified && text(claims, "email") != "",
-		Token:         issued.token(),
 		Raw:           claims,
 	}, nil
 }
 
 func github(ctx context.Context, api string, issued *tokens, appName string) (*Profile, error) {
-	get := func(path string, dst any) error {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, api+path, nil)
-		if err != nil {
-			return err
-		}
-		req.Header.Set("Authorization", "Bearer "+issued.AccessToken)
-		req.Header.Set("Accept", "application/vnd.github+json")
-		req.Header.Set("User-Agent", cmp.Or(appName, "Laravel"))
-
-		status, body, err := send(ctx, req)
-		if err != nil {
-			return err
-		}
-		if status < 200 || status > 299 {
-			return fmt.Errorf("HTTP %d: %s", status, body)
-		}
-
-		return json.Unmarshal(body, dst)
+	header := http.Header{
+		"Authorization": {"Bearer " + issued.AccessToken},
+		"Accept":        {"application/vnd.github+json"},
+		"User-Agent":    {cmp.Or(appName, "Laravel")},
 	}
-
 	var raw map[string]any
-	if err := get("/user", &raw); err != nil {
+	if err := getJSON(ctx, api+"/user", header, &raw); err != nil {
 		return nil, providerError(GitHub, "couldn't fetch the GitHub profile: %v", err)
 	}
 	var id string
@@ -323,20 +317,18 @@ func github(ctx context.Context, api string, issued *tokens, appName string) (*P
 	}
 
 	profile := &Profile{
-		Provider: GitHub,
 		ID:       id,
 		Name:     text(raw, "name"),
 		Nickname: text(raw, "login"),
 		Email:    text(raw, "email"),
 		Avatar:   text(raw, "avatar_url"),
-		Token:    issued.token(),
 		Raw:      raw,
 	}
 
 	// Only the emails API says whether GitHub verified an address. Without
 	// it, the profile's public address stays unverified.
 	var emails []githubEmail
-	if get("/user/emails", &emails) == nil {
+	if getJSON(ctx, api+"/user/emails", header, &emails) == nil {
 		if primary := slices.IndexFunc(emails, func(email githubEmail) bool { return email.Primary }); primary >= 0 {
 			profile.Email, profile.EmailVerified = emails[primary].Email, emails[primary].Verified
 		}

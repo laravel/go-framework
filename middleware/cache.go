@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -55,10 +56,7 @@ type CacheHeaders struct {
 func (m CacheHeaders) Handle(r *web.Request, next web.Next) *web.Response {
 	res := next(r)
 
-	status := res.Status
-	if status == 0 {
-		status = http.StatusOK
-	}
+	status := cmp.Or(res.Status, http.StatusOK)
 	if r.Method != http.MethodGet && r.Method != http.MethodHead || status < 200 || status > 299 {
 		return res
 	}

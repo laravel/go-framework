@@ -127,10 +127,8 @@ func (m *migrateCommand) Run(ctx context.Context, c *console.Console) error {
 	case m.schemaOnly:
 	case ran == 0:
 		c.Info("No pending migrations found.")
-	case ran == 1:
-		c.Success("1 migration ran.")
 	default:
-		c.Success(strconv.Itoa(ran) + " migrations ran.")
+		c.Successf("%d %s ran.", ran, str.Plural("migration", ran))
 	}
 	if seed {
 		return m.app.runSeeders(ctx, c, target.conn, seeders)
@@ -197,11 +195,7 @@ func (s *schemaDumpCommand) Run(ctx context.Context, c *console.Console) error {
 	if err != nil {
 		return err
 	}
-	if pruned == 1 {
-		c.Success("1 migration pruned.")
-	} else {
-		c.Success(strconv.Itoa(pruned) + " migrations pruned.")
-	}
+	c.Successf("%d %s pruned.", pruned, str.Plural("migration", pruned))
 
 	return nil
 }
@@ -544,13 +538,7 @@ func (a *App) makeMigration(c *console.Console, name, create, table string) erro
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	path := filepath.Join(dir, migration+".go")
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-	if err != nil {
-		return err
-	}
-	_, err = file.Write(migrationStub(list.pkg, function, name, create, table))
-	if err := errors.Join(err, file.Close()); err != nil {
+	if err := createFile(filepath.Join(dir, migration+".go"), migrationStub(list.pkg, function, name, create, table)); err != nil {
 		return err
 	}
 	if err := os.WriteFile(list.path, list.contents, 0o644); err != nil {
@@ -562,10 +550,12 @@ func (a *App) makeMigration(c *console.Console, name, create, table string) erro
 	return nil
 }
 
-// An allList is a Go file with an entry added to its All list.
+// An allList is a Go file with an entry added to its All list. created
+// reports whether the file is new.
 type allList struct {
 	path, pkg string
 	contents  []byte
+	created   bool
 }
 
 // addToAll returns the file at path with entry added to the end of its All
@@ -580,7 +570,7 @@ func addToAll(path, display, entry, newFile string) (allList, error) {
 		}
 		parsed, _ := parser.ParseFile(token.NewFileSet(), path, contents, parser.PackageClauseOnly)
 
-		return allList{path: path, pkg: parsed.Name.Name, contents: contents}, nil
+		return allList{path: path, pkg: parsed.Name.Name, contents: contents, created: true}, nil
 	}
 	if err != nil {
 		return allList{}, err

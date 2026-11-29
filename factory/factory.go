@@ -214,19 +214,13 @@ func (f *Factory[M]) has[R any](relation string, count int, children *Factory[R]
 			recycled = recycled.with(children.recycled)
 			relate := func(r *R) error { return model.Relate(m, relation, r) }
 			for i := range count {
-				r, err := children.build(ctx, fake, recycled, i, nil, relate, creating)
-				if err != nil {
-					return err
+				insert := func(ctx context.Context, r *R) error {
+					if values == nil {
+						return model.CreateRelated(ctx, m, relation, r)
+					}
+					return createAttached(ctx, m, relation, r, values(i))
 				}
-				if values == nil {
-					err = model.CreateRelated(ctx, m, relation, &r)
-				} else {
-					err = createAttached(ctx, m, relation, &r, values(i))
-				}
-				if err != nil {
-					return err
-				}
-				if err := children.finish(ctx, fake, recycled, &r); err != nil {
+				if _, err := children.create(ctx, fake, recycled, i, nil, relate, insert); err != nil {
 					return err
 				}
 			}
@@ -368,14 +362,8 @@ func (f *Factory[M]) CreateMany(ctx context.Context, count int, states ...func(m
 	models := make([]M, count)
 	err := db.Transaction(ctx, func(ctx context.Context) error {
 		for i := range models {
-			m, err := f.build(ctx, fake, f.recycled, i, states, nil, creating)
+			m, err := f.create(ctx, fake, f.recycled, i, states, nil, model.Create[M])
 			if err != nil {
-				return err
-			}
-			if err := model.Create(ctx, &m); err != nil {
-				return err
-			}
-			if err := f.finish(ctx, fake, f.recycled, &m); err != nil {
 				return err
 			}
 			models[i] = m
@@ -493,6 +481,19 @@ func (p parent) resolve(ctx context.Context, fake *Faker, recycled pool, how mod
 	return p.factory.createAny(ctx, fake, recycled)
 }
 
+// create builds the ith model, inserts it with insert, and finishes it.
+func (f *Factory[M]) create(ctx context.Context, fake *Faker, recycled pool, i int, states []func(m *M), before func(m *M) error, insert func(context.Context, *M) error) (M, error) {
+	m, err := f.build(ctx, fake, recycled, i, states, before, creating)
+	if err != nil {
+		return m, err
+	}
+	if err := insert(ctx, &m); err != nil {
+		return m, err
+	}
+
+	return m, f.finish(ctx, fake, recycled, &m)
+}
+
 // finish creates the model's children and calls its AfterCreating
 // callbacks, which see the relationships the children wrote.
 func (f *Factory[M]) finish(ctx context.Context, fake *Faker, recycled pool, m *M) error {
@@ -525,15 +526,8 @@ func (f *Factory[M]) modelType() reflect.Type {
 // createAny creates a model as the parent of another factory's model, with
 // that factory's recycled models.
 func (f *Factory[M]) createAny(ctx context.Context, fake *Faker, recycled pool) (any, error) {
-	recycled = recycled.with(f.recycled)
-	m, err := f.build(ctx, fake, recycled, 0, nil, nil, creating)
+	m, err := f.create(ctx, fake, recycled.with(f.recycled), 0, nil, nil, model.Create[M])
 	if err != nil {
-		return nil, err
-	}
-	if err := model.Create(ctx, &m); err != nil {
-		return nil, err
-	}
-	if err := f.finish(ctx, fake, recycled, &m); err != nil {
 		return nil, err
 	}
 

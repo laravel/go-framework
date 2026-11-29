@@ -215,8 +215,7 @@ func chosen(values []string, f validation.Field) bool {
 }
 
 func everyItem(f validation.Field, passes func(validation.Field) bool) bool {
-	switch f.Value.(type) {
-	case []any, map[string]any:
+	if isList(f) {
 		return !slices.ContainsFunc(f.Items(), func(item validation.Field) bool { return !passes(item) })
 	}
 

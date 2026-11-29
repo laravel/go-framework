@@ -22,7 +22,7 @@
 //		return err
 //	}
 //
-//	payload, err := encrypter.EncryptString("secret")
+//	payload := encrypter.EncryptString("secret")
 //	secret, err := encrypter.DecryptString(payload)
 //
 // To encrypt database columns automatically on read and write, use the
@@ -30,7 +30,6 @@
 package crypt
 
 import (
-	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -214,7 +213,7 @@ func (e *Encrypter) Keys() [][]byte {
 
 // EncryptString encrypts value with the current key and returns the
 // base64-encoded payload.
-func (e *Encrypter) EncryptString(value string) (string, error) {
+func (e *Encrypter) EncryptString(value string) string {
 	return e.encrypt([]byte(value))
 }
 
@@ -236,7 +235,7 @@ func (e *Encrypter) Encrypt(value any) (string, error) {
 		return "", fmt.Errorf("crypt: couldn't serialize the data for encryption: %w", err)
 	}
 
-	return e.encrypt(plaintext)
+	return e.encrypt(plaintext), nil
 }
 
 // Decrypt decrypts a payload produced by [Encrypter.Encrypt] and decodes its
@@ -268,7 +267,7 @@ func EncryptString(ctx context.Context, value string) (string, error) {
 		return "", err
 	}
 
-	return e.EncryptString(value)
+	return e.EncryptString(value), nil
 }
 
 // DecryptString decrypts a payload produced by [EncryptString] using the keys
@@ -338,40 +337,40 @@ type payload struct {
 	Tag   string `json:"tag"`
 }
 
-func (e *Encrypter) encrypt(plaintext []byte) (string, error) {
+func (e *Encrypter) encrypt(plaintext []byte) string {
 	iv := make([]byte, e.cipher.ivSize())
 	rand.Read(iv)
 
-	block, err := aes.NewCipher(e.keys[0])
-	if err != nil {
-		return "", err
-	}
-
-	var p payload
-	p.IV = base64.StdEncoding.EncodeToString(iv)
-
+	p := payload{IV: base64.StdEncoding.EncodeToString(iv)}
 	if e.cipher.aead() {
-		gcm, err := cipher.NewGCM(block)
-		if err != nil {
-			return "", err
-		}
-		sealed := gcm.Seal(nil, iv, plaintext, nil)
+		sealed := newGCM(e.keys[0]).Seal(nil, iv, plaintext, nil)
 		tagAt := len(sealed) - gcmTagSize
 		p.Value = base64.StdEncoding.EncodeToString(sealed[:tagAt])
 		p.Tag = base64.StdEncoding.EncodeToString(sealed[tagAt:])
 	} else {
 		padded := pad(plaintext)
-		cipher.NewCBCEncrypter(block, iv).CryptBlocks(padded, padded)
+		cipher.NewCBCEncrypter(newBlock(e.keys[0]), iv).CryptBlocks(padded, padded)
 		p.Value = base64.StdEncoding.EncodeToString(padded)
 		p.MAC = hex.EncodeToString(mac(e.keys[0], p.IV, p.Value))
 	}
 
-	encoded, err := json.Marshal(p)
-	if err != nil {
-		return "", err
-	}
+	encoded, _ := json.Marshal(p)
 
-	return base64.StdEncoding.EncodeToString(encoded), nil
+	return base64.StdEncoding.EncodeToString(encoded)
+}
+
+// newBlock returns the AES cipher for key, which [New] checked is an AES key
+// size, so creating it can't fail.
+func newBlock(key []byte) cipher.Block {
+	block, _ := aes.NewCipher(key)
+
+	return block
+}
+
+func newGCM(key []byte) cipher.AEAD {
+	gcm, _ := cipher.NewGCM(newBlock(key))
+
+	return gcm
 }
 
 // decrypt returns the plaintext, and whether a previous key decrypted it.
@@ -418,13 +417,9 @@ func (e *Encrypter) decryptCBC(p payload, iv, ciphertext, tag []byte) ([]byte, b
 			return nil, false, ErrDecrypt
 		}
 
-		block, err := aes.NewCipher(key)
-		if err != nil {
-			return nil, false, ErrDecrypt
-		}
 		plaintext := make([]byte, len(ciphertext))
-		cipher.NewCBCDecrypter(block, iv).CryptBlocks(plaintext, ciphertext)
-		plaintext, err = unpad(plaintext)
+		cipher.NewCBCDecrypter(newBlock(key), iv).CryptBlocks(plaintext, ciphertext)
+		plaintext, err := unpad(plaintext)
 
 		return plaintext, i > 0, err
 	}
@@ -437,17 +432,9 @@ func (e *Encrypter) decryptGCM(iv, ciphertext, tag []byte) ([]byte, bool, error)
 		return nil, false, ErrDecrypt
 	}
 
-	sealed := append(bytes.Clone(ciphertext), tag...)
+	sealed := append(ciphertext, tag...)
 	for i, key := range e.keys {
-		block, err := aes.NewCipher(key)
-		if err != nil {
-			continue
-		}
-		gcm, err := cipher.NewGCM(block)
-		if err != nil {
-			continue
-		}
-		if plaintext, err := gcm.Open(nil, iv, sealed, nil); err == nil {
+		if plaintext, err := newGCM(key).Open(nil, iv, sealed, nil); err == nil {
 			return plaintext, i > 0, nil
 		}
 	}

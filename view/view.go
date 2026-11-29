@@ -104,6 +104,8 @@ func Exists(ctx context.Context, name string) bool {
 // Funcs returns the [template.FuncMap] of built-in view helpers bound to ctx.
 // Laravel attaches this map automatically when parsing application templates.
 func Funcs(ctx context.Context) template.FuncMap {
+	choose := func(field string, value, current any) bool { return chosen(ctx, field, value, current) }
+
 	return template.FuncMap{
 		"route": func(name string, params ...any) (string, error) {
 			return urls.Route(ctx, name, params...)
@@ -124,14 +126,10 @@ func Funcs(ctx context.Context) template.FuncMap {
 		"csrfToken":   func() string { return csrfToken(ctx) },
 		"methodField": methodField,
 		"old":         func(field string, fallback ...any) string { return old(ctx, field, fallback...) },
-		"selected": func(field string, value, current any) bool {
-			return chosen(ctx, field, value, current)
-		},
-		"checked": func(field string, value, current any) bool {
-			return chosen(ctx, field, value, current)
-		},
-		"error":  func(field string, bag ...string) string { return firstError(ctx, field, bag...) },
-		"errors": func(bag ...string) validation.Errors { return fieldErrors(ctx, bag...) },
+		"selected":    choose,
+		"checked":     choose,
+		"error":       func(field string, bag ...string) string { return firstError(ctx, field, bag...) },
+		"errors":      func(bag ...string) validation.Errors { return fieldErrors(ctx, bag...) },
 
 		"session": func(key string) any { return sessionValue(ctx, key) },
 		"shared":  func(key string) any { return shared(ctx)[key] },
@@ -191,10 +189,8 @@ type sharedKey struct{}
 // Templates read the value with {{with shared "team"}}{{.Name}}{{end}}. Calling
 // shared with a key that was not shared returns nil.
 func Share(r *web.Request, key string, value any) *web.Request {
-	values := maps.Clone(shared(r))
-	if values == nil {
-		values = map[string]any{}
-	}
+	values := map[string]any{}
+	maps.Copy(values, shared(r))
 	values[key] = value
 
 	return r.WithContext(context.WithValue(r.Context(), sharedKey{}, values))

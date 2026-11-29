@@ -3,7 +3,6 @@ package db
 import (
 	"context"
 	"fmt"
-	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -114,10 +113,9 @@ func fixed(sql string, args ...any) fragment {
 	return func(*DB) (Expr, error) { return expr, expr.err }
 }
 
-// quoted returns a fragment that's an identifier, quoted for the dialect,
-// with suffix after it.
-func quoted(identifier, suffix string) fragment {
-	return func(conn *DB) (Expr, error) { return Expr{SQL: conn.quote(identifier) + suffix}, nil }
+// quoted returns a fragment that's an identifier, quoted for the dialect.
+func quoted(identifier string) fragment {
+	return func(conn *DB) (Expr, error) { return Expr{SQL: conn.quote(identifier)}, nil }
 }
 
 type condition struct {
@@ -314,19 +312,19 @@ func (q *Query) CrossJoin(table string) *Query {
 // Leaving on empty causes the query to return an error; use [Query.CrossJoin]
 // when no join condition is needed.
 func (q *Query) JoinOn(table string, on func(q *Query) *Query) *Query {
-	return q.joinOn("inner join", table, quoted(table, ""), on)
+	return q.joinOn("inner join", table, quoted(table), on)
 }
 
 // LeftJoinOn adds a left outer join using custom join conditions built inside
 // on, as in [Query.JoinOn].
 func (q *Query) LeftJoinOn(table string, on func(q *Query) *Query) *Query {
-	return q.joinOn("left join", table, quoted(table, ""), on)
+	return q.joinOn("left join", table, quoted(table), on)
 }
 
 // RightJoinOn adds a right outer join using custom join conditions built inside
 // on, as in [Query.JoinOn].
 func (q *Query) RightJoinOn(table string, on func(q *Query) *Query) *Query {
-	return q.joinOn("right join", table, quoted(table, ""), on)
+	return q.joinOn("right join", table, quoted(table), on)
 }
 
 // JoinSub adds an inner join against the result set of subquery sub under
@@ -345,7 +343,7 @@ func (q *Query) LeftJoinSub(sub *Query, alias, first, operator, second string) *
 }
 
 func (q *Query) join(kind, table, first, operator, second string) *Query {
-	return q.joinOn(kind, table, quoted(table, ""), onColumns(first, operator, second))
+	return q.joinOn(kind, table, quoted(table), onColumns(first, operator, second))
 }
 
 // onColumns returns the condition of a join that compares two columns.
@@ -588,26 +586,18 @@ func (q *Query) whereIn(column, operator string, values any) *Query {
 		})
 	}
 
-	list := reflect.ValueOf(values)
-	if list.Kind() != reflect.Slice && list.Kind() != reflect.Array {
+	args, ok := elements(values)
+	switch {
+	case !ok:
 		return q.fail(fmt.Errorf("db: WhereIn needs a slice or a subquery, but it was given %T", values))
-	}
-	if list.Len() == 0 {
-		if operator == "in" {
-			return q.add("and", fixed("0 = 1"))
-		}
+	case len(args) == 0 && operator == "in":
+		return q.add("and", fixed("0 = 1"))
+	case len(args) == 0:
 		return q.add("and", fixed("1 = 1"))
 	}
 
-	values = make([]any, list.Len())
-	for i := range values.([]any) {
-		values.([]any)[i] = list.Index(i).Interface()
-	}
-
 	return q.add("and", func(conn *DB) (Expr, error) {
-		d := conn.dialect
-		args := slices.Clone(values.([]any))
-		left, bind, err := d.compared(column, args...)
+		left, bind, err := conn.dialect.compared(column, args...)
 		if err != nil {
 			return Expr{}, err
 		}
@@ -624,10 +614,6 @@ func (q *Query) whereIn(column, operator string, values any) *Query {
 
 		return Expr{SQL: left + " " + operator + " (" + strings.Join(list, ", ") + ")", Args: bound}, nil
 	})
-}
-
-func placeholders(n int) string {
-	return strings.TrimSuffix(strings.Repeat("?, ", n), ", ")
 }
 
 // WhereNull filters rows where column is NULL.
@@ -1110,16 +1096,24 @@ func (q *Query) OrderByDesc(column string) *Query {
 }
 
 func (q *Query) orderBy(column string, desc bool) *Query {
-	direction := " asc"
+	return q.order(order{column, desc, sortedBy(column, desc)})
+}
+
+// sortedBy returns the order by item that sorts by column.
+func sortedBy(column string, desc bool) fragment {
+	return func(conn *DB) (Expr, error) {
+		sql, err := conn.dialect.ordered(column)
+		return Expr{SQL: sql + directionSQL(desc)}, err
+	}
+}
+
+// directionSQL returns the SQL of a sort's direction.
+func directionSQL(desc bool) string {
 	if desc {
-		direction = " desc"
+		return " desc"
 	}
 
-	return q.order(order{column, desc, func(conn *DB) (Expr, error) {
-		d := conn.dialect
-		sql, err := d.ordered(column)
-		return Expr{SQL: sql + direction}, err
-	}})
+	return " asc"
 }
 
 // Direction specifies the sort direction for [Query.OrderByDirection]: [Asc]
@@ -1263,14 +1257,9 @@ func (q *Query) OrderBySubDesc(sub *Query) *Query {
 }
 
 func (q *Query) orderBySub(sub *Query, desc bool) *Query {
-	direction := " asc"
-	if desc {
-		direction = " desc"
-	}
-
 	return q.order(order{desc: desc, sql: func(conn *DB) (Expr, error) {
 		sql, args, err := sub.compileSelect(conn)
-		return Expr{SQL: "(" + sql + ")" + direction, Args: args}, err
+		return Expr{SQL: "(" + sql + ")" + directionSQL(desc), Args: args}, err
 	}})
 }
 

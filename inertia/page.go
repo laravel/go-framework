@@ -20,7 +20,6 @@ import (
 
 	"go.laravel.com/config"
 	"go.laravel.com/head"
-	"go.laravel.com/internal/dot"
 	"go.laravel.com/view"
 	"go.laravel.com/vite"
 	"go.laravel.com/web"
@@ -66,17 +65,9 @@ type Page interface {
 // client requested. Calling Render on a route without [Middleware] fails the
 // response with a 500 error.
 func Render(component string, props ...Props) *web.Response {
-	var merged Props
-	switch len(props) {
-	case 0:
-		merged = Props{}
-	case 1:
-		merged = props[0]
-	default:
-		merged = Props{}
-		for _, m := range props {
-			maps.Copy(merged, m)
-		}
+	merged := Props{}
+	for _, p := range props {
+		maps.Copy(merged, p)
 	}
 
 	return web.HTML("").Then(func(r *web.Request, res *web.Response) error {
@@ -99,9 +90,6 @@ func RenderPage(p Page) *web.Response {
 func pageProps(p Page) Props {
 	props := Props{}
 	v := reflect.ValueOf(p)
-	if !v.IsValid() {
-		return props
-	}
 	if v.Kind() == reflect.Pointer {
 		if v.IsNil() {
 			return props
@@ -116,19 +104,18 @@ func pageProps(p Page) Props {
 	return props
 }
 
+// collectStructProps adds a struct's exported fields to props, named as
+// their json tags name them, and the fields of an untagged embedded struct
+// as its own. Like encoding/json, it promotes the fields of an unexported
+// embedded struct, but not of a pointer to one.
 func collectStructProps(props Props, v reflect.Value) {
-	t := v.Type()
-	for i := range t.NumField() {
-		f := t.Field(i)
-		if !f.IsExported() {
-			continue
-		}
+	for f, fv := range v.Fields() {
 		tag := f.Tag.Get("json")
-		if tag == "-" {
+		name, opts, _ := strings.Cut(tag, ",")
+		promoted := f.Anonymous && f.Type.Kind() == reflect.Struct && name == ""
+		if (!f.IsExported() && !promoted) || tag == "-" {
 			continue
 		}
-		name, opts, _ := strings.Cut(tag, ",")
-		fv := v.Field(i)
 		if f.Anonymous && name == "" {
 			if fv.Kind() == reflect.Pointer {
 				if fv.IsNil() {
@@ -141,17 +128,10 @@ func collectStructProps(props Props, v reflect.Value) {
 				continue
 			}
 		}
-		if name == "" {
-			if tagged, ok := dot.Name(f); ok && tagged != "" {
-				name = tagged
-			} else {
-				name = f.Name
-			}
-		}
 		if (strings.Contains(opts, "omitzero") || strings.Contains(opts, "omitempty")) && fv.IsZero() {
 			continue
 		}
-		props[name] = fv.Interface()
+		props[cmp.Or(name, f.Name)] = fv.Interface()
 	}
 }
 

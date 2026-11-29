@@ -637,6 +637,13 @@ func TestNewNamesTheFieldsOfBadTags(t *testing.T) {
 	}
 }
 
+func TestNewRejectsAModelListedTwice(t *testing.T) {
+	_, err := laravel.New(laravel.Options{Config: laraveltest.Config(), Searchable: []any{post{}, post{}}})
+	if want := "search: laravel.Options.Searchable lists search_test.post twice: list it once"; err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("New returned %v, want an error containing %q", err, want)
+	}
+}
+
 // undimensioned embeds into embeddings of no dimensions.
 type undimensioned struct {
 	ID    int64

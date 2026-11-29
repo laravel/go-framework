@@ -110,10 +110,6 @@ func newResolver(r *web.Request, component string) *resolver {
 }
 
 func list(header string) []string {
-	if header == "" {
-		return nil
-	}
-
 	var items []string
 	for item := range strings.SplitSeq(header, ",") {
 		if item = strings.TrimSpace(item); item != "" {
@@ -365,15 +361,12 @@ func (rs *resolver) collectLive(prop Prop, path string, parentResolved bool) {
 // checkLive fails for a live prop the client couldn't follow.
 func (p Prop) checkLive(path string) error {
 	switch {
-	case p.live == nil && p.liveErrs == nil && p.throttle == nil:
-		return nil
 	case len(p.liveErrs) > 0:
 		return fmt.Errorf("inertia: the live prop %s: %w", path, errors.Join(p.liveErrs...))
-	case p.live == nil:
+	case p.live == nil && p.throttle != nil:
 		return fmt.Errorf("inertia: the prop %s has a Throttle but isn't live: give it Live or LiveOn", path)
-	}
-	// A reload would merge into the old value instead of replacing it.
-	if p.merge != noMerge || p.scroll {
+	case p.live != nil && (p.merge != noMerge || p.scroll):
+		// A reload would merge into the old value instead of replacing it.
 		return fmt.Errorf("inertia: the prop %s is live, and live props can't merge", path)
 	}
 

@@ -792,6 +792,20 @@ func TestTheFakeRecordsStartsInPlaceOfRunningThem(t *testing.T) {
 	}
 }
 
+// databaseWorkflows returns options whose workflows keep their runs in
+// conn's database, in apptest_ tables it creates.
+func databaseWorkflows(t *testing.T, cfg *config.Config, conn *db.DB, workflows ...any) laravel.Options {
+	t.Helper()
+	createWorkflowTables(t, conn, "apptest_")
+
+	return laravel.Options{
+		Config:        cfg,
+		Drivers:       databaseDrivers,
+		Workflows:     workflows,
+		WorkflowStore: workflow.NewDatabaseStore(conn).WithPrefix("apptest_"),
+	}
+}
+
 // createWorkflowTables creates the workflow store's tables, with the
 // migration the guide shows, under prefix.
 func createWorkflowTables(t *testing.T, conn *db.DB, prefix string) {
@@ -885,18 +899,10 @@ func TestTheDatabaseStoreKeepsTheStoreContract(t *testing.T) {
 
 func TestARunInTheDatabaseStoreSurvivesANewApplication(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
-		createWorkflowTables(t, conn, "apptest_")
 		cfg.Queue.Default = "sync"
-		options := func() laravel.Options {
-			return laravel.Options{
-				Config:        cfg,
-				Drivers:       databaseDrivers,
-				Workflows:     []any{checkoutFlow{}, approvalFlow{}},
-				WorkflowStore: workflow.NewDatabaseStore(conn).WithPrefix("apptest_"),
-			}
-		}
+		options := databaseWorkflows(t, cfg, conn, checkoutFlow{}, approvalFlow{})
 		key := noteKey(t)
-		client := laraveltest.New(t, options())
+		client := laraveltest.New(t, options)
 		ctx := client.Context()
 
 		id, err := workflow.Attribute("order", "5").Start(ctx, checkoutFlow{Key: key, FailCharge: 1})
@@ -908,7 +914,7 @@ func TestARunInTheDatabaseStoreSurvivesANewApplication(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		later := laraveltest.New(t, options())
+		later := laraveltest.New(t, options)
 		later.TravelTo(client.Now().Add(time.Hour))
 		later.Command("workflow:recover").AssertSuccessful().AssertErrorOutputContains("1 workflow run woken.")
 		later.Command("workflow:show " + string(id)).AssertSuccessful().
@@ -939,14 +945,8 @@ func TestARunInTheDatabaseStoreSurvivesANewApplication(t *testing.T) {
 
 func TestAStartInATransactionWaitsForTheCommit(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
-		createWorkflowTables(t, conn, "apptest_")
 		cfg.Queue.Default = "sync"
-		client := laraveltest.New(t, laravel.Options{
-			Config:        cfg,
-			Drivers:       databaseDrivers,
-			Workflows:     []any{signupFlow{}},
-			WorkflowStore: workflow.NewDatabaseStore(conn).WithPrefix("apptest_"),
-		})
+		client := laraveltest.New(t, databaseWorkflows(t, cfg, conn, signupFlow{}))
 		ctx := client.Context()
 
 		rollback := errors.New("roll back")
@@ -993,13 +993,7 @@ func TestAStartInATransactionWaitsForTheCommit(t *testing.T) {
 func TestAWorkerAdvancesARunThroughTheDatabaseQueue(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
 		useQueueTables(t, cfg, conn)
-		createWorkflowTables(t, conn, "apptest_")
-		client := laraveltest.New(t, laravel.Options{
-			Config:        cfg,
-			Drivers:       databaseDrivers,
-			Workflows:     []any{checkoutFlow{}},
-			WorkflowStore: workflow.NewDatabaseStore(conn).WithPrefix("apptest_"),
-		})
+		client := laraveltest.New(t, databaseWorkflows(t, cfg, conn, checkoutFlow{}))
 		ctx := client.Context()
 		key := noteKey(t)
 
@@ -1376,13 +1370,7 @@ func (f fencedFlow) Handle(run *workflow.Run) (string, error) {
 func TestAStaleAdvanceWhoseLeaseWasTakenOverCannotOverwriteTheRun(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
 		useQueueTables(t, cfg, conn)
-		createWorkflowTables(t, conn, "apptest_")
-		client := laraveltest.New(t, laravel.Options{
-			Config:        cfg,
-			Drivers:       databaseDrivers,
-			Workflows:     []any{fencedFlow{}},
-			WorkflowStore: workflow.NewDatabaseStore(conn).WithPrefix("apptest_"),
-		})
+		client := laraveltest.New(t, databaseWorkflows(t, cfg, conn, fencedFlow{}))
 		ctx := client.Context()
 		events := eventtest.New(client)
 

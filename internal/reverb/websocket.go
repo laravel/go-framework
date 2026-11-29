@@ -308,7 +308,7 @@ func finish(b []byte, opcode byte) frame {
 	return frame(b[start:])
 }
 
-// control returns a control frame carrying payload.
+// control returns a frame of opcode carrying payload.
 func control(opcode byte, payload []byte) frame {
 	return finish(append(newPayload(len(payload)), payload...), opcode)
 }

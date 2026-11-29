@@ -69,14 +69,5 @@ func (t Text) MarshalJSON() ([]byte, error) {
 // Channel automatically, so notifications can include a [Text] value in their
 // Channels slice.
 var Channel = notification.NewChannel("sms", Notifiable.SMSNumber, func(ctx context.Context, number string, text Text) error {
-	t := To(number)
-	if text.Sender != "" {
-		t = t.Use(text.Sender)
-	}
-	t = t.bind(ctx, "sms.Channel")
-	if text.From != "" {
-		t = t.From(text.From)
-	}
-
-	return t.send(ctx, text.ID, text.Body)
+	return To(number).Use(text.Sender).From(text.From).bind(ctx, "sms.Channel").send(ctx, text.ID, text.Body)
 })

@@ -7,43 +7,15 @@ import (
 	"time"
 )
 
-// Database holds the application's database connection settings.
+// Database holds the application's database connection settings. Its
+// embedded [Connection] is the default database, read from DATABASE_URL,
+// DB_MAX_CONNECTIONS, DB_WRITE_URL, DB_READ_HOSTS, DB_STICKY, and
+// DB_TIME_PRECISION.
 type Database struct {
-	// URL is the primary database connection string, read from DATABASE_URL,
-	// such as postgres://postgres@127.0.0.1/laravel. Its scheme selects the
-	// driver. When empty, the application runs without a default database.
-	URL string
-	// MaxConnections limits how many open connections the pool maintains, read
-	// from DB_MAX_CONNECTIONS.
-	MaxConnections int
-	// WriteURL is the writer's connection string, read from DB_WRITE_URL,
-	// such as postgres://app:secret@primary/app. When set, writes and
-	// transactions use WriteURL, and URL remains the base that host-only
-	// ReadHosts entries reuse. When empty, URL is the writer.
-	WriteURL string
-	// ReadHosts lists read replicas, read from DB_READ_HOSTS, such as
-	// replica-1:5432,postgres://reader:secret@replica-2/app. Laravel routes
-	// SELECT statements outside a transaction to a replica and sends all other
-	// statements to the writer. A full URL entry is used as written, and a host
-	// entry reuses URL's credentials, database name, and options with only the
-	// host changed, and URL's port when the entry names none. When empty, every query uses the writer.
-	ReadHosts []string
-	// Sticky routes a request's or command's subsequent reads to the writer
-	// once it has executed a write, read from DB_STICKY, so code reads its own
-	// writes while replicas catch up.
-	Sticky bool
-	// TimePrecision controls how finely the database stores timestamps, read
-	// from DB_TIME_PRECISION as fractional digits of a second from 0 to 6 (for
-	// example, 0 for [time.Second]). Queries truncate written times to this
-	// precision, and schema builder time columns keep the same number of
-	// digits. Zero defaults to [time.Microsecond].
-	TimePrecision time.Duration
-	// MaxLifetime sets how long a pooled connection stays open before the pool
-	// replaces it. Zero keeps connections open indefinitely.
-	MaxLifetime time.Duration
+	Connection
 	// Default names the entry in [Database.Connections] to use as the default
-	// database instead of URL and the top-level fields, read from
-	// DB_CONNECTION. When empty, Laravel uses URL.
+	// database instead of the embedded connection, read from DB_CONNECTION.
+	// When empty, Laravel uses the embedded connection.
 	Default string
 	// Connections holds additional named database connections that
 	// db.Connection(ctx, name) resolves. [FromEnv] leaves this map empty so
@@ -55,29 +27,43 @@ type Database struct {
 	Connections map[string]Connection
 }
 
-// Connection holds the settings for a named database connection in
-// [Database.Connections].
+// Connection holds the settings for one database connection: the default
+// database embedded in [Database], or a named entry in [Database.Connections].
 type Connection struct {
-	// URL is the connection string, following the same format as
-	// [Database.URL]. When empty, every query on this connection returns an
-	// error.
+	// URL is the connection string, such as
+	// postgres://postgres@127.0.0.1/laravel. Its scheme selects the driver.
+	// When the default database's URL is empty, the application runs without
+	// a default database. When a named connection's URL is empty, every query
+	// on it returns an error.
 	URL string
-	// MaxConnections limits how many open connections the pool maintains. Zero
-	// defaults to 10.
+	// MaxConnections limits how many open connections the pool maintains.
+	// Zero defaults to 10.
 	MaxConnections int
-	// WriteURL is the writer's connection string, matching
-	// [Database.WriteURL].
+	// WriteURL is the writer's connection string, such as
+	// postgres://app:secret@primary/app. When set, writes and transactions
+	// use WriteURL, and URL remains the base that host-only ReadHosts entries
+	// reuse. When empty, URL is the writer.
 	WriteURL string
-	// ReadHosts lists read replicas, matching [Database.ReadHosts].
+	// ReadHosts lists read replicas, such as
+	// replica-1:5432,postgres://reader:secret@replica-2/app. Laravel routes
+	// SELECT statements outside a transaction to a replica and sends all other
+	// statements to the writer. A full URL entry is used as written, and a host
+	// entry reuses URL's credentials, database name, and options with only the
+	// host changed, and URL's port when the entry names none. When empty,
+	// every query uses the writer.
 	ReadHosts []string
-	// Sticky routes reads to the writer after a write, matching
-	// [Database.Sticky].
+	// Sticky routes a request's or command's subsequent reads to the writer
+	// once it has executed a write, so code reads its own writes while
+	// replicas catch up.
 	Sticky bool
-	// TimePrecision sets timestamp truncation precision, matching
-	// [Database.TimePrecision].
+	// TimePrecision controls how finely the database stores timestamps, such
+	// as [time.Second]. DB_TIME_PRECISION sets it as fractional digits of a
+	// second from 0 to 6. Queries truncate written times to this precision,
+	// and schema builder time columns keep the same number of digits. Zero
+	// defaults to [time.Microsecond].
 	TimePrecision time.Duration
-	// MaxLifetime sets how long a pooled connection stays open, matching
-	// [Database.MaxLifetime].
+	// MaxLifetime sets how long a pooled connection stays open before the pool
+	// replaces it. Zero keeps connections open indefinitely.
 	MaxLifetime time.Duration
 }
 
@@ -88,13 +74,15 @@ func databaseFromEnv(env *Env, cloud bool) Database {
 	}
 
 	return Database{
-		Default:        env.String("DB_CONNECTION", ""),
-		URL:            url,
-		MaxConnections: Value(env, "DB_MAX_CONNECTIONS", 10, parseCount),
-		WriteURL:       env.String("DB_WRITE_URL", ""),
-		ReadHosts:      env.List("DB_READ_HOSTS"),
-		Sticky:         env.Bool("DB_STICKY", false),
-		TimePrecision:  Value(env, "DB_TIME_PRECISION", time.Microsecond, parseTimePrecision),
+		Default: env.String("DB_CONNECTION", ""),
+		Connection: Connection{
+			URL:            url,
+			MaxConnections: Value(env, "DB_MAX_CONNECTIONS", 10, parseCount),
+			WriteURL:       env.String("DB_WRITE_URL", ""),
+			ReadHosts:      env.List("DB_READ_HOSTS"),
+			Sticky:         env.Bool("DB_STICKY", false),
+			TimePrecision:  Value(env, "DB_TIME_PRECISION", time.Microsecond, parseTimePrecision),
+		},
 	}
 }
 

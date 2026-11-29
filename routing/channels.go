@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"go.laravel.com/broadcast"
+	"go.laravel.com/internal/routepattern"
 	appscope "go.laravel.com/internal/scope"
 	"go.laravel.com/web"
 )
@@ -117,7 +118,7 @@ func (c *Channels) add(kind broadcast.Kind, pattern string, authorize func(r *we
 			continue
 		}
 		name, closed := strings.CutSuffix(name, "}")
-		if !closed || !identifier.MatchString(name) || seen[name] {
+		if !closed || !routepattern.IsName(name) || seen[name] {
 			panic(fmt.Sprintf("routing: the broadcast channel %s has an invalid or repeated parameter %s", pattern, part))
 		}
 		seen[name] = true
@@ -149,25 +150,21 @@ func (c *Channels) authorize(r *web.Request) *web.Response {
 		SocketID    *string `json:"socket_id"`
 		ChannelName *string `json:"channel_name"`
 	}
-	if err := r.BindInto(&form); err != nil {
-		var invalid *web.InputError
-		if errors.As(err, &invalid) {
-			if len(invalid.Fields.Messages("socket_id")) > 0 {
-				return web.Abortf(http.StatusBadRequest, "Broadcast authorization requires a `socket_id` string.")
-			}
-			return web.Abortf(http.StatusBadRequest, "Broadcast authorization requires a `channel_name` string.")
-		}
+	var invalid *web.InputError
+	switch err := r.BindInto(&form); {
+	case errors.As(err, &invalid) && len(invalid.Fields.Messages("socket_id")) > 0, err == nil && form.SocketID == nil:
+		return requires("socket_id")
+	case errors.As(err, &invalid):
+		return requires("channel_name")
+	case err != nil:
 		return web.Fail(err)
-	}
-	if form.SocketID == nil {
-		return web.Abortf(http.StatusBadRequest, "Broadcast authorization requires a `socket_id` string.")
 	}
 	socket := *form.SocketID
 	if err := broadcast.ValidateSocket(socket); err != nil {
 		return web.Fail(err)
 	}
 	if form.ChannelName == nil {
-		return web.Abortf(http.StatusBadRequest, "Broadcast authorization requires a `channel_name` string.")
+		return requires("channel_name")
 	}
 	wire := *form.ChannelName
 
@@ -185,10 +182,7 @@ func (c *Channels) authorize(r *web.Request) *web.Response {
 
 	route, captures, ok := c.match(channel)
 	if !ok {
-		kind := "private"
-		if channel.Kind() == broadcast.PresenceChannel {
-			kind = "presence"
-		}
+		kind, _, _ := strings.Cut(wire, "-")
 
 		return refuse(r, slog.LevelWarn, wire, fmt.Sprintf("no %s channel in Routes.Channels matches it", kind))
 	}
@@ -213,6 +207,11 @@ func (c *Channels) authorize(r *web.Request) *web.Response {
 	}
 
 	return web.JSON(grant)
+}
+
+// requires is the response to a request without the field.
+func requires(field string) *web.Response {
+	return web.Abortf(http.StatusBadRequest, "Broadcast authorization requires a `%s` string.", field)
 }
 
 // refused is the response to a callback's or a grant's error. One that

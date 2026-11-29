@@ -32,7 +32,7 @@ func (cmd *searchImportCommand) Run(ctx context.Context, c *console.Console) err
 	}
 
 	// The database engine's table is the index, so an import there only
-	// embeds the rows...
+	// embeds the rows.
 	switch {
 	case imported.Skipped:
 		c.Infof(nothingToDo, imported.Engine)
@@ -125,14 +125,14 @@ func (*searchDeleteIndexCommand) Arguments() []Argument {
 }
 
 func (cmd *searchDeleteIndexCommand) Run(ctx context.Context, c *console.Console) error {
-	name, indexless, err := cmd.app.searcher.DeleteIndex(ctx, c.Args[0])
+	deleted, err := cmd.app.searcher.DeleteIndex(ctx, c.Args[0])
 	switch {
 	case err != nil:
 		return err
-	case indexless != "":
-		c.Infof(nothingToDo, indexless)
+	case deleted.Skipped:
+		c.Infof(nothingToDo, deleted.Engine)
 	default:
-		c.Successf("Index `%s` deleted.", name)
+		c.Successf("Index `%s` deleted.", deleted.Index)
 	}
 
 	return nil
