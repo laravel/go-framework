@@ -318,15 +318,7 @@ func (s *SchemaBuilder) DropAllTables(ctx context.Context) error {
 			return err
 		}
 
-		var statements []string
-		if len(views) > 0 {
-			statements = append(statements, "drop view if exists "+s.db.quoteAll(views)+" cascade")
-		}
-		if len(tables) > 0 {
-			statements = append(statements, "drop table if exists "+s.db.quoteAll(tables)+" cascade")
-		}
-
-		return s.run(ctx, statements)
+		return s.run(ctx, dropViewsAndTables(Postgres, views, tables, " cascade"))
 	case MySQL:
 		type mysqlObject struct {
 			Name string `db:"name"`
@@ -347,15 +339,7 @@ func (s *SchemaBuilder) DropAllTables(ctx context.Context) error {
 		}
 
 		return s.withoutForeignKeys(ctx, func(tx *DB) error {
-			var statements []string
-			if len(views) > 0 {
-				statements = append(statements, "drop view if exists "+tx.quoteAll(views))
-			}
-			if len(tables) > 0 {
-				statements = append(statements, "drop table if exists "+tx.quoteAll(tables))
-			}
-
-			return tx.Schema().run(ctx, statements)
+			return tx.Schema().run(ctx, dropViewsAndTables(MySQL, views, tables, ""))
 		})
 	}
 
@@ -376,4 +360,18 @@ func (s *SchemaBuilder) DropAllTables(ctx context.Context) error {
 
 		return tx.Schema().run(ctx, statements)
 	})
+}
+
+// dropViewsAndTables returns the statements that drop the views, then the
+// tables, each followed by suffix.
+func dropViewsAndTables(dialect Dialect, views, tables []string, suffix string) []string {
+	var statements []string
+	if len(views) > 0 {
+		statements = append(statements, "drop view if exists "+quoteAll(dialect, views)+suffix)
+	}
+	if len(tables) > 0 {
+		statements = append(statements, "drop table if exists "+quoteAll(dialect, tables)+suffix)
+	}
+
+	return statements
 }
