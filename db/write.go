@@ -162,12 +162,7 @@ func (q *Query) upsert(ctx context.Context, rows []Values, unique []string, upda
 		sql += " on conflict (" + conn.quoteAll(unique) + ") do update set " + strings.Join(sets, ", ")
 	}
 
-	result, err := conn.ExecContext(ctx, conn.rebind(sql), args...)
-	if err != nil {
-		return 0, err
-	}
-
-	return result.RowsAffected()
+	return affected(ctx, conn, sql, args)
 }
 
 // mysqlUpsertAlias names the incoming row of a MySQL upsert, which MySQL
@@ -225,12 +220,7 @@ func (q *Query) insert(ctx context.Context, verb, suffix string, rows []Values) 
 		return 0, err
 	}
 
-	result, err := conn.ExecContext(ctx, conn.rebind(sql+suffix), args...)
-	if err != nil {
-		return 0, err
-	}
-
-	return result.RowsAffected()
+	return affected(ctx, conn, sql+suffix, args)
 }
 
 func (q *Query) insertSQL(conn *DB, verb string, rows []Values) (string, []any, error) {
@@ -301,12 +291,7 @@ func (q *Query) InsertUsing(ctx context.Context, columns []string, query *Query)
 		into += " (" + conn.quoteAll(columns) + ")"
 	}
 
-	result, err := conn.ExecContext(ctx, conn.rebind("insert into "+into+" "+sql), args...)
-	if err != nil {
-		return 0, err
-	}
-
-	return result.RowsAffected()
+	return affected(ctx, conn, "insert into "+into+" "+sql, args)
 }
 
 // Update updates all matching rows with values and returns the number of
@@ -328,7 +313,7 @@ func (q *Query) Update(ctx context.Context, values Values) (int64, error) {
 		return 0, err
 	}
 
-	return q.exec(ctx, conn, statement, args)
+	return affected(ctx, conn, statement, args)
 }
 
 // updateSQL returns the update statement that sets values on the matching
@@ -418,7 +403,7 @@ func (q *Query) Delete(ctx context.Context) (int64, error) {
 		return 0, err
 	}
 
-	return q.exec(ctx, conn, statement, args)
+	return affected(ctx, conn, statement, args)
 }
 
 // Truncate deletes every row in the table and resets its auto-increment
@@ -469,8 +454,8 @@ func (q *Query) writeSQL(conn *DB, statement string, args []any) (string, []any,
 	return statement, args, nil
 }
 
-// exec runs a statement and returns how many rows it affected.
-func (q *Query) exec(ctx context.Context, conn *DB, statement string, args []any) (int64, error) {
+// affected runs a statement and returns how many rows it affected.
+func affected(ctx context.Context, conn *DB, statement string, args []any) (int64, error) {
 	result, err := conn.ExecContext(ctx, conn.rebind(statement), args...)
 	if err != nil {
 		return 0, err
@@ -627,32 +612,12 @@ func resolveValues(values Values) Values {
 }
 
 func resolveRows(rows []Values) []Values {
-	var out []Values
+	resolved := make([]Values, len(rows))
 	for i, row := range rows {
-		resolved := resolveValues(row)
-		if len(resolved) != len(row) || out != nil {
-			if out == nil {
-				out = slices.Clone(rows)
-			}
-			out[i] = resolved
-			continue
-		}
-		for column, value := range row {
-			if _, ok := value.(optionalValue); ok {
-				if out == nil {
-					out = slices.Clone(rows)
-				}
-				out[i] = resolved
-				break
-			}
-			_ = column
-		}
-	}
-	if out != nil {
-		return out
+		resolved[i] = resolveValues(row)
 	}
 
-	return rows
+	return resolved
 }
 
 // DeleteReturning deletes matching rows and returns the deleted rows scanned
