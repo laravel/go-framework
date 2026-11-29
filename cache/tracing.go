@@ -33,22 +33,17 @@ func (c *Cache) ops() traced {
 func (t traced) Get(ctx context.Context, key string, check func(key string, raw []byte) error) ([]byte, error) {
 	ctx, span := t.start(ctx, "cache.get", key)
 	value, err := t.store.Get(ctx, key)
-	if err == nil {
-		t.log(ctx, read(value), key)
+	if err != nil {
+		t.end(span, err)
+		return value, err
 	}
-	failed := err
-	// Only a traced read decodes the value an extra time.
-	if span != nil && err == nil && value != nil && check != nil {
-		failed = check(key, value)
-	}
+	t.log(ctx, read(value), key)
 	if span != nil {
-		if err == nil {
-			span.SetAttributes(attribute.Bool("cache.hit", value != nil))
-		}
-		telemetry.End(span, failed)
+		span.SetAttributes(attribute.Bool("cache.hit", value != nil))
+		t.end(span, t.check(check, key, value))
 	}
 
-	return value, err
+	return value, nil
 }
 
 func (t traced) GetMany(ctx context.Context, keys []string, check func(key string, raw []byte) error) ([][]byte, error) {
@@ -58,14 +53,24 @@ func (t traced) GetMany(ctx context.Context, keys []string, check func(key strin
 	if err == nil {
 		for i, key := range keys {
 			t.log(ctx, read(values[i]), key)
-			if span != nil && values[i] != nil && check != nil && failed == nil {
-				failed = check(key, values[i])
+			if span != nil && failed == nil {
+				failed = t.check(check, key, values[i])
 			}
 		}
 	}
 	t.end(span, failed)
 
 	return values, err
+}
+
+// check runs check on a value that a traced read found, with the key
+// without its prefix. Only a traced read decodes the value an extra time.
+func (t traced) check(check func(key string, raw []byte) error, key string, raw []byte) error {
+	if check == nil || raw == nil {
+		return nil
+	}
+
+	return check(strings.TrimPrefix(key, t.prefix), raw)
 }
 
 func (t traced) Put(ctx context.Context, key string, value []byte, ttl time.Duration) error {
