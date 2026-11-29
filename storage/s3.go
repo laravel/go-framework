@@ -194,6 +194,17 @@ func (s *s3) do(ctx context.Context, method, key string, query url.Values, heade
 	return res, nil
 }
 
+// send sends a request like do, for an answer whose body says nothing, and
+// returns the answer's header.
+func (s *s3) send(ctx context.Context, method, key string, query url.Values, header http.Header, body io.Reader, length int64) (http.Header, error) {
+	res, err := s.do(ctx, method, key, query, header, body, length)
+	if err != nil {
+		return nil, err
+	}
+
+	return res.Header, res.Body.Close()
+}
+
 // An s3Error is an error S3 answered with.
 type s3Error struct {
 	status  int
@@ -339,12 +350,8 @@ func (s *s3) write(ctx context.Context, key string, r io.Reader) error {
 	part := make([]byte, partSize)
 	n, err := io.ReadFull(r, part)
 	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-		res, err := s.do(ctx, http.MethodPut, key, nil, header, bytes.NewReader(part[:n]), int64(n))
-		if err != nil {
-			return err
-		}
-
-		return res.Body.Close()
+		_, err := s.send(ctx, http.MethodPut, key, nil, header, bytes.NewReader(part[:n]), int64(n))
+		return err
 	}
 	if err != nil {
 		return err
@@ -355,18 +362,14 @@ func (s *s3) write(ctx context.Context, key string, r io.Reader) error {
 		return err
 	}
 	var created struct{ UploadId string }
-	err = decodeXML(res, &created)
-	if err != nil {
+	if err := decodeXML(res, &created); err != nil {
 		return err
 	}
 
 	if err := s.upload(ctx, key, created.UploadId, part, r); err != nil {
 		// The upload's parts cost money until it's aborted, even when the
 		// caller has given up.
-		res, abortErr := s.do(context.WithoutCancel(ctx), http.MethodDelete, key, url.Values{"uploadId": {created.UploadId}}, nil, nil, 0)
-		if abortErr == nil {
-			res.Body.Close()
-		}
+		_, abortErr := s.send(context.WithoutCancel(ctx), http.MethodDelete, key, url.Values{"uploadId": {created.UploadId}}, nil, nil, 0)
 
 		return errors.Join(err, abortErr)
 	}
@@ -387,12 +390,11 @@ func (s *s3) upload(ctx context.Context, key, id string, first []byte, r io.Read
 		if number > 10000 {
 			return errors.New("storage: S3 takes at most 10,000 parts of 8 MiB in one upload")
 		}
-		res, err := s.do(ctx, http.MethodPut, key, url.Values{"partNumber": {strconv.Itoa(number)}, "uploadId": {id}}, nil, bytes.NewReader(part), int64(len(part)))
+		answer, err := s.send(ctx, http.MethodPut, key, url.Values{"partNumber": {strconv.Itoa(number)}, "uploadId": {id}}, nil, bytes.NewReader(part), int64(len(part)))
 		if err != nil {
 			return err
 		}
-		res.Body.Close()
-		parts = append(parts, completed{PartNumber: number, ETag: res.Header.Get("ETag")})
+		parts = append(parts, completed{PartNumber: number, ETag: answer.Get("ETag")})
 
 		n, err := io.ReadFull(r, first)
 		if errors.Is(err, io.EOF) {
@@ -415,17 +417,8 @@ func (s *s3) upload(ctx context.Context, key, id string, first []byte, r io.Read
 	if err != nil {
 		return err
 	}
-	// S3 may answer a completion that failed with a 200 and an error in the
-	// body.
-	var result struct{ XMLName xml.Name }
-	if err := decodeXML(res, &result); err != nil {
-		return err
-	}
-	if result.XMLName.Local == "Error" {
-		return &s3Error{status: http.StatusOK, code: "CompleteMultipartUpload", message: "S3 couldn't complete the upload"}
-	}
 
-	return nil
+	return decodeResult(res, "CompleteMultipartUpload", "S3 couldn't complete the upload")
 }
 
 func decodeXML(res *http.Response, dst any) error {
@@ -437,16 +430,28 @@ func decodeXML(res *http.Response, dst any) error {
 	return nil
 }
 
+// decodeResult reads the answer to a copy or a multipart completion, which
+// S3 may answer with a 200 and an error in the body. Op and message
+// describe that error.
+func decodeResult(res *http.Response, op, message string) error {
+	var result struct{ XMLName xml.Name }
+	if err := decodeXML(res, &result); err != nil {
+		return err
+	}
+	if result.XMLName.Local == "Error" {
+		return &s3Error{status: http.StatusOK, code: op, message: message}
+	}
+
+	return nil
+}
+
 func (s *s3) delete(ctx context.Context, key string) error {
-	res, err := s.do(ctx, http.MethodDelete, key, nil, nil, nil, 0)
+	_, err := s.send(ctx, http.MethodDelete, key, nil, nil, nil, 0)
 	if errors.Is(missing("delete", key, err), fs.ErrNotExist) {
 		return nil
 	}
-	if err != nil {
-		return err
-	}
 
-	return res.Body.Close()
+	return err
 }
 
 // copyFrom copies key from source to destination inside S3, without the
@@ -474,12 +479,8 @@ func (s *s3) copyFrom(ctx context.Context, source *s3, key, destination string) 
 	if err != nil {
 		return false, err
 	}
-	var result struct{ XMLName xml.Name }
-	if err := decodeXML(res, &result); err != nil {
+	if err := decodeResult(res, "CopyObject", "S3 couldn't copy "+key); err != nil {
 		return false, err
-	}
-	if result.XMLName.Local == "Error" {
-		return false, &s3Error{status: http.StatusOK, code: "CopyObject", message: "S3 couldn't copy " + key}
 	}
 
 	return true, nil
@@ -496,16 +497,11 @@ func (s *s3) list(ctx context.Context, directory string, recursive, directories 
 
 func (s *s3) listPrefix(ctx context.Context, prefix string, recursive, directories bool) iter.Seq2[string, error] {
 	return func(yield func(string, error) bool) {
-		token := ""
-		for {
-			query := url.Values{"list-type": {"2"}, "prefix": {prefix}, "max-keys": {"1000"}}
-			if !recursive || directories {
-				query.Set("delimiter", "/")
-			}
-			if token != "" {
-				query.Set("continuation-token", token)
-			}
-			page, err := s.listPage(ctx, query)
+		query := url.Values{"prefix": {prefix}}
+		if !recursive || directories {
+			query.Set("delimiter", "/")
+		}
+		for page, err := range s.pages(ctx, query) {
 			if err != nil {
 				yield("", err)
 				return
@@ -531,10 +527,22 @@ func (s *s3) listPrefix(ctx context.Context, prefix string, recursive, directori
 					}
 				}
 			}
+		}
+	}
+}
 
-			if token = page.NextContinuationToken; !page.IsTruncated || token == "" {
+// pages lists the objects that query asks for, a page of up to 1,000 at a
+// time.
+func (s *s3) pages(ctx context.Context, query url.Values) iter.Seq2[listing, error] {
+	return func(yield func(listing, error) bool) {
+		query.Set("list-type", "2")
+		query.Set("max-keys", "1000")
+		for {
+			page, err := s.listPage(ctx, query)
+			if !yield(page, err) || err != nil || !page.IsTruncated || page.NextContinuationToken == "" {
 				return
 			}
+			query.Set("continuation-token", page.NextContinuationToken)
 		}
 	}
 }
@@ -561,12 +569,9 @@ func (s *s3) listPage(ctx context.Context, query url.Values) (listing, error) {
 }
 
 func (s *s3) makeDirectory(ctx context.Context, key string) error {
-	res, err := s.do(ctx, http.MethodPut, key+"/", nil, nil, http.NoBody, 0)
-	if err != nil {
-		return err
-	}
+	_, err := s.send(ctx, http.MethodPut, key+"/", nil, nil, http.NoBody, 0)
 
-	return res.Body.Close()
+	return err
 }
 
 func (s *s3) directoryExists(ctx context.Context, key string) (bool, error) {
@@ -576,13 +581,7 @@ func (s *s3) directoryExists(ctx context.Context, key string) (bool, error) {
 }
 
 func (s *s3) deleteDirectory(ctx context.Context, key string) error {
-	token := ""
-	for {
-		query := url.Values{"list-type": {"2"}, "prefix": {key + "/"}, "max-keys": {"1000"}}
-		if token != "" {
-			query.Set("continuation-token", token)
-		}
-		page, err := s.listPage(ctx, query)
+	for page, err := range s.pages(ctx, url.Values{"prefix": {key + "/"}}) {
 		if err != nil {
 			return err
 		}
@@ -591,10 +590,9 @@ func (s *s3) deleteDirectory(ctx context.Context, key string) error {
 				return err
 			}
 		}
-		if token = page.NextContinuationToken; !page.IsTruncated || token == "" {
-			return nil
-		}
 	}
+
+	return nil
 }
 
 // presign returns a URL that sends method to key until lifetime has passed.
