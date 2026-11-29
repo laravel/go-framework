@@ -769,7 +769,7 @@ Laravel waits up to `SERVER_SHUTDOWN_TIMEOUT` (20 seconds by default), then canc
 <a name="testing-commands"></a>
 ## Testing commands
 
-To test a command, build a test client with [`laraveltest.New`](testing.md), then pass the command line (the part after `laravel`) to its `Command` method:
+To test a command, build a test client with [`laraveltest.New`](testing.md#configuring-your-tests), then pass the command line (the part after `laravel`) to its `Command` method:
 
 ```go
 package feature_test

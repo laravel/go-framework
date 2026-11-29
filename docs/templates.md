@@ -204,7 +204,7 @@ Most pages show something different depending on their data, such as a message f
 
 Use `not` to negate a condition, as in `{{if not .User.Verified}}`.
 
-To render something only in one environment, such as an analytics script in production, compare the application's [environment](configuration.md) from `config`:
+To render something only in one environment, such as an analytics script in production, compare the application's [environment](configuration.md#determining-the-current-environment) from `config`:
 
 ```html
 {{if eq config.App.Env "production"}}
@@ -739,7 +739,7 @@ A view passes each value to a function as it is, without converting it. So a fun
 "headline": func(value any) string { return str.Headline(fmt.Sprint(value)) },
 ```
 
-If your function has the same name as one of Laravel's helpers, your views use your function instead. A package may add functions for every view with `app.ViewFuncs`. To learn more, check out the package guide's section on [views](packages.md#views).
+If your function has the same name as one of Laravel's helpers, your views use your function instead. A package may add functions for every view with `app.ViewFuncs`. To learn more, check out the package guide's section on [what a package can add](packages.md#what-a-package-can-add).
 
 <a name="whitespace-control"></a>
 ## Whitespace control

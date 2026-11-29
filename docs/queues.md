@@ -217,7 +217,7 @@ SQS messages are limited to 1 MiB, and dispatching a larger job returns an error
 <a name="laravel-cloud"></a>
 ### Laravel Cloud
 
-On [Laravel Cloud](https://cloud.laravel.com), managed queues provide fully managed, auto-scaling queue infrastructure with no AWS setup. Because managed queues scale automatically to absorb sudden bursts of jobs, you don't need to provision SQS queues, manage IAM credentials, or size queue servers yourself. Applications with managed queues receive a preconfigured `cloud` connection automatically; set `QUEUE_CONNECTION=cloud` to use it as your default connection.
+On [Laravel Cloud](https://laravel.com/cloud), managed queues provide fully managed, auto-scaling queue infrastructure with no AWS setup. Because managed queues scale automatically to absorb sudden bursts of jobs, you don't need to provision SQS queues, manage IAM credentials, or size queue servers yourself. Applications with managed queues receive a preconfigured `cloud` connection automatically; set `QUEUE_CONNECTION=cloud` to use it as your default connection.
 
 Managed queues are backed by SQS, so they support every [`sqs` driver](#amazon-sqs) feature, including [FIFO queues](#fifo-queues) and [large payloads](#large-payloads). You may turn on payload overflow from Laravel Cloud's queue settings, or with `CLOUD_QUEUE_OVERFLOW_ENABLED` and `CLOUD_QUEUE_OVERFLOW_STORE`. The Laravel Cloud dashboard tracks each job's progress and stores permanently failed jobs instead of writing them to your `failed_jobs` table, so you can inspect, retry, or delete failed jobs directly from the dashboard.
 
@@ -1218,7 +1218,7 @@ If a worker is killed abruptly or its server crashes, another worker reclaims it
 <a name="laravel-cloud-workers"></a>
 ### Running workers on Laravel Cloud
 
-When deploying to [Laravel Cloud](https://cloud.laravel.com) with [managed queues](#laravel-cloud), you don't need to configure systemd or Supervisor, or size worker clusters by hand. Laravel Cloud continuously monitors your queues and scales worker concurrency automatically based on queue depth, job latency, and throughput.
+When deploying to [Laravel Cloud](https://laravel.com/cloud) with [managed queues](#laravel-cloud), you don't need to configure systemd or Supervisor, or size worker clusters by hand. Laravel Cloud continuously monitors your queues and scales worker concurrency automatically based on queue depth, job latency, and throughput.
 
 During traffic spikes, Laravel Cloud starts additional workers to drain backlogs before wait times build up. When your queues are idle, workers may scale down to zero, so you aren't paying for idle compute between bursts. Workers also roll over automatically on every deployment, and the Laravel Cloud dashboard shows queue depth, throughput, and failed jobs in real time.
 

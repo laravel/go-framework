@@ -313,7 +313,7 @@ post := client.Create(factories.Post.HasWith("tags", 2, factories.Tag, func(i in
 }))
 ```
 
-To set join row columns while linking tags that exist, pass `AttachWith` a map of each tag's key to its values, as [`model.AttachWith`](model-relationships.md#attaching-and-syncing-join-rows) takes:
+To set join row columns while linking tags that exist, pass `AttachWith` a map of each tag's key to its values, as [`model.AttachWith`](model-relationships.md#writing-join-row-columns) takes:
 
 ```go
 posts := client.CreateMany(5, factories.Post.AttachWith("tags", map[int64]db.Values{

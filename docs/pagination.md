@@ -98,7 +98,7 @@ func Index(r *web.Request) *web.Response {
 }
 ```
 
-Paginated model queries eager-load any relationships passed to [`With`](model-relationships.md), as `Get` does. If you want to transform each model before returning the paginator, such as into a smaller response struct, call `Map`. It returns a new paginator with each item replaced by what your function returns, and keeps the page numbers and links:
+Paginated model queries eager-load any relationships passed to [`With`](model-relationships.md#eager-loading), as `Get` does. If you want to transform each model before returning the paginator, such as into a smaller response struct, call `Map`. It returns a new paginator with each item replaced by what your function returns, and keeps the page numbers and links:
 
 ```go
 type PostSummary struct {

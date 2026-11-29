@@ -371,7 +371,7 @@ Calling `tests.New` a second time doesn't give you a second browser. It builds a
 <a name="acting-as-a-user"></a>
 ### Acting as a user
 
-Most pages of an application are for logged-in users, such as a dashboard. To send a request as a user, create one with a [factory](#refreshing-the-database) and pass it to `ActingAs`, which returns a client whose requests are that user's:
+Most pages of an application are for logged-in users, such as a dashboard. To send a request as a user, create one with a [factory](factories.md) and pass it to `ActingAs`, which returns a client whose requests are that user's:
 
 ```go
 package feature_test
@@ -1116,7 +1116,7 @@ func TestPopularPostsStartWithTheMostVoted(t *testing.T) {
 }
 ```
 
-For code that reads the logged-in user with `auth.User`, take the context from a client that acts as the user: `client.ActingAs(&user).Context()`. To run one attempt of a queued job as a worker would, through its middleware, use `client.Attempt`, which the queues guide's section on [testing](queues.md#testing) covers.
+For code that reads the logged-in user with `auth.User`, take the context from a client that acts as the user: `client.ActingAs(&user).Context()`. To run one attempt of a queued job as a worker would, through its middleware, use `client.Attempt`, which the queues guide's section on [testing a job](queues.md#testing-a-job) covers.
 
 > [!NOTE]
 > Pass `client.Context()`, not `t.Context()` or `context.Background()`. Those don't carry an application, so Laravel's functions panic and tell you which context to pass.

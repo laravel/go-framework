@@ -130,7 +130,7 @@ posts, err := importer.Run(ctx, "bash", "import.sh", "posts")
 <a name="working-directory"></a>
 ### Working directory
 
-Processes start in your application's [base path](configuration.md). To run a process somewhere else, such as a `frontend` directory that holds your build scripts, pass the directory to `Dir`. `Dir` resolves a relative path against the base path, and you may also give an absolute path:
+Processes start in your application's [base path](configuration.md#the-base-path). To run a process somewhere else, such as a `frontend` directory that holds your build scripts, pass the directory to `Dir`. `Dir` resolves a relative path against the base path, and you may also give an absolute path:
 
 ```go
 res, err := process.Dir("frontend").Run(ctx, "npm", "run", "build")
