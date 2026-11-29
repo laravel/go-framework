@@ -27,9 +27,6 @@ func Users[U any](users auth.Users[U]) UserProvider {
 func usersByType(providers []UserProvider) (map[reflect.Type]any, error) {
 	byType := make(map[reflect.Type]any, len(providers))
 	for _, provider := range providers {
-		if provider.users == nil {
-			return nil, fmt.Errorf("laravel: Options.Users has nil for %s: pass its Users, or leave it out to use auth.ModelUsers", provider.user)
-		}
 		if other, ok := byType[provider.user]; ok {
 			return nil, fmt.Errorf("laravel: Options.Users has two for %s, %T and %T: keep one", provider.user, other, provider.users)
 		}
