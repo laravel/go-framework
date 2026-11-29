@@ -55,7 +55,7 @@ func (s *Schedule) Run(ctx context.Context, report func(Result)) (due int, err e
 		}
 	}
 
-	r := &run{schedule: s, minute: minute, report: report, active: map[*Task]bool{}, elections: map[*Task]*election{}}
+	r := &run{schedule: s, minute: minute, report: report, active: map[*Task]bool{}, won: map[*Task]bool{}}
 	work := context.WithoutCancel(ctx)
 
 	interrupt := &interruption{schedule: s}
@@ -164,17 +164,12 @@ type run struct {
 	report   func(Result)
 	running  sync.WaitGroup
 
-	mu        sync.Mutex
-	active    map[*Task]bool
-	elections map[*Task]*election
-	failed    bool
-}
-
-// An election is the outcome of a task's OnOneRunner lock, which the
-// task's repeats within the minute share.
-type election struct {
-	once sync.Mutex
-	won  *bool
+	mu     sync.Mutex
+	active map[*Task]bool
+	// won holds the outcome of each OnOneRunner task's lock, which the
+	// task's repeats within the minute share.
+	won    map[*Task]bool
+	failed bool
 }
 
 // start runs the task, unless its previous run is still in progress. A
@@ -211,27 +206,9 @@ func (r *run) attempt(ctx context.Context, task *Task) (failed bool) {
 	}
 	ctx = values.WithEntry(ctx, slog.String("task", task.name))
 	info := task.info()
-	fail := func(result Result, fromWork bool) bool {
-		r.reportFailure(ctx, task, result.Err, fromWork)
-		r.emit(ctx, TaskFailed{Result: result})
-		if r.report != nil {
-			r.report(result)
-		}
-
-		return true
-	}
 
 	admitted, release, err := r.admit(ctx, task)
-	switch {
-	case err != nil:
-		if tracer := telemetry.Tracer(ctx); tracer != nil {
-			var span trace.Span
-			ctx, span = tracer.Start(ctx, task.name)
-			defer telemetry.End(span, err)
-		}
-
-		return fail(Result{Task: info, ExitCode: -1, Err: err}, false)
-	case !admitted:
+	if err == nil && !admitted {
 		return r.emit(ctx, TaskSkipped{Task: info})
 	}
 
@@ -241,16 +218,22 @@ func (r *run) attempt(ctx context.Context, task *Task) (failed bool) {
 	if tracer := telemetry.Tracer(ctx); tracer != nil {
 		ctx, span = tracer.Start(ctx, task.name)
 	}
-	failed = r.emit(ctx, TaskStarting{Task: info})
-	result := task.execute(ctx, r.schedule.config)
-	fromWork := result.Err != nil
-	if err := release(); err != nil && result.Err == nil {
-		result.Err = err
+	result, fromWork := Result{Task: info, ExitCode: -1, Err: err}, false
+	if err == nil {
+		failed = r.emit(ctx, TaskStarting{Task: info})
+		result = task.execute(ctx, r.schedule.config)
+		fromWork = result.Err != nil
+		if err := release(); err != nil && result.Err == nil {
+			result.Err = err
+		}
+		failed = r.emit(ctx, TaskFinished{Result: result}) || failed
 	}
-	failed = r.emit(ctx, TaskFinished{Result: result}) || failed
 	if result.Err != nil {
-		failed = fail(result, fromWork)
-	} else if r.report != nil {
+		r.reportFailure(ctx, task, result.Err, fromWork)
+		r.emit(ctx, TaskFailed{Result: result})
+		failed = true
+	}
+	if r.report != nil {
 		r.report(result)
 	}
 	if span != nil {
@@ -303,9 +286,8 @@ func (r *run) admit(ctx context.Context, task *Task) (admitted bool, release fun
 		return false, release, err
 	}
 
-	cache := r.schedule.config.Cache
 	if task.overlapFor > 0 {
-		lock := cache.Lock(task.lockName()+":overlap", task.overlapFor)
+		lock := r.schedule.config.Cache.Lock(task.overlapKey(), task.overlapFor)
 		ok, err := lock.Acquire(ctx)
 		if err != nil || !ok {
 			return false, release, err
@@ -329,25 +311,21 @@ func (r *run) admit(ctx context.Context, task *Task) (admitted bool, release fun
 
 // elect takes the task's lock for the minute, which the first server to
 // reach the task wins. The lock outlasts the run, so a server that reaches
-// the task late in the minute doesn't run it again.
+// the task late in the minute doesn't run it again. A task's repeats never
+// overlap within a run, so only one of them elects at a time.
 func (r *run) elect(ctx context.Context, task *Task) (bool, error) {
 	r.mu.Lock()
-	e := r.elections[task]
-	if e == nil {
-		e = &election{}
-		r.elections[task] = e
-	}
+	won, decided := r.won[task]
 	r.mu.Unlock()
-
-	e.once.Lock()
-	defer e.once.Unlock()
-	if e.won != nil {
-		return *e.won, nil
+	if decided {
+		return won, nil
 	}
 	name := fmt.Sprintf("%s:%d", task.lockName(), r.minute.Unix()/60)
 	won, err := r.schedule.config.Cache.Lock(name, time.Hour).Acquire(ctx)
 	if err == nil {
-		e.won = &won
+		r.mu.Lock()
+		r.won[task] = won
+		r.mu.Unlock()
 	}
 
 	return won, err
@@ -397,7 +375,7 @@ func (t *Task) execute(ctx context.Context, config Config) Result {
 	started := time.Now()
 	code, err := 0, error(nil)
 	for _, before := range t.before {
-		if _, err = recovered(ctx, func(ctx context.Context) (struct{}, error) { return struct{}{}, before(ctx) }); err != nil {
+		if err = safely(ctx, before); err != nil {
 			break
 		}
 	}
@@ -418,7 +396,7 @@ func (t *Task) execute(ctx context.Context, config Config) Result {
 		if !h.on(result.Succeeded()) {
 			continue
 		}
-		if _, err := recovered(ctx, func(ctx context.Context) (struct{}, error) { return struct{}{}, h.run(ctx, result) }); err != nil {
+		if err := safely(ctx, func(ctx context.Context) error { return h.run(ctx, result) }); err != nil {
 			config.Logger.ErrorContext(telemetry.LoggingError(ctx, err), err.Error())
 			hookErrs = append(hookErrs, err)
 		}
@@ -434,9 +412,7 @@ func (t *Task) execute(ctx context.Context, config Config) Result {
 func (t *Task) perform(ctx context.Context, config Config) (int, error) {
 	switch t.kind {
 	case runFunc:
-		_, err := recovered(ctx, func(ctx context.Context) (struct{}, error) { return struct{}{}, t.run(ctx) })
-
-		return 0, err
+		return 0, safely(ctx, t.run)
 	case runJob:
 		return 0, config.Dispatch(ctx, t.job, t.connection, t.queue)
 	}
@@ -560,6 +536,13 @@ func recovered[T any](ctx context.Context, fn func(ctx context.Context) (T, erro
 	return fn(ctx)
 }
 
+// safely calls fn, and returns a panic in it as a [PanicError].
+func safely(ctx context.Context, fn func(ctx context.Context) error) error {
+	_, err := recovered(ctx, func(ctx context.Context) (struct{}, error) { return struct{}{}, fn(ctx) })
+
+	return err
+}
+
 // Listed describes a scheduled task for schedule:list, including its next run
 // time and overlap lock status.
 type Listed struct {
@@ -585,7 +568,7 @@ func (s *Schedule) List(ctx context.Context, now time.Time) ([]Listed, error) {
 	for i, task := range s.tasks {
 		listed[i].TaskInfo = task.info()
 		listed[i].Next, _ = task.next(now)
-		listed[i].Named = task.named || task.kind == runFunc
+		listed[i].Named = task.named
 		if task.overlapFor > 0 {
 			listed[i].WithoutOverlapping = true
 			locked, err := s.locked(ctx, task)
@@ -608,7 +591,7 @@ func (s *Schedule) ClearLocks(ctx context.Context) ([]string, error) {
 		if task.overlapFor == 0 {
 			continue
 		}
-		key := task.lockName() + ":overlap"
+		key := task.overlapKey()
 		if seen[key] {
 			continue
 		}
@@ -630,5 +613,5 @@ func (s *Schedule) ClearLocks(ctx context.Context) ([]string, error) {
 }
 
 func (s *Schedule) locked(ctx context.Context, task *Task) (bool, error) {
-	return s.config.Cache.RestoreLock(task.lockName()+":overlap", "").IsLocked(ctx)
+	return s.config.Cache.RestoreLock(task.overlapKey(), "").IsLocked(ctx)
 }

@@ -466,7 +466,7 @@ func TestListChecksOverlapLocksWithoutAcquiringThem(t *testing.T) {
 		t.Errorf("List acquired locks %d times, want 0", spy.acquires)
 	}
 
-	lock := s.Cache().Lock(task.lockName()+":overlap", time.Minute)
+	lock := s.Cache().Lock(task.overlapKey(), time.Minute)
 	if ok, err := lock.Acquire(t.Context()); err != nil || !ok {
 		t.Fatalf("Acquire = %t, %v", ok, err)
 	}
@@ -492,7 +492,7 @@ func TestClearLocksReleasesDistinctLocksThatShareAName(t *testing.T) {
 	hourly := s.Job(digest{Plan: "free"}).Hourly().WithoutOverlapping()
 
 	for _, task := range []*Task{daily, hourly} {
-		if ok, err := s.Cache().Lock(task.lockName()+":overlap", time.Minute).Acquire(t.Context()); err != nil || !ok {
+		if ok, err := s.Cache().Lock(task.overlapKey(), time.Minute).Acquire(t.Context()); err != nil || !ok {
 			t.Fatalf("Acquire(%s) = %t, %v", task.expression(), ok, err)
 		}
 	}

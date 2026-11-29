@@ -103,12 +103,6 @@ func Map[T, R any](ctx context.Context, items []T, limit int, fn func(ctx contex
 		panic(fmt.Sprintf("task.Map: the limit is %d, but it must be at least 1, such as 5", limit))
 	}
 	results := make([]R, len(items))
-	call := func(ctx context.Context, i int) error {
-		var err error
-		results[i], err = result(ctx, func(ctx context.Context) (R, error) { return fn(ctx, items[i]) })
-
-		return err
-	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 
@@ -131,7 +125,8 @@ func Map[T, R any](ctx context.Context, items []T, limit int, fn func(ctx contex
 					fail(cause.Of(ctx))
 					return
 				}
-				if err := call(ctx, i); err != nil {
+				var err error
+				if results[i], err = result(ctx, func(ctx context.Context) (R, error) { return fn(ctx, items[i]) }); err != nil {
 					fail(err)
 					return
 				}
@@ -213,7 +208,7 @@ func Timeout[T any](ctx context.Context, limit time.Duration, fn func(ctx contex
 // is the context ending, so fn returning ctx.Err() at the limit reads as a
 // timeout.
 func timeoutOf(ctx context.Context, err error) error {
-	if err != nil && ctx.Err() != nil && err == ctx.Err() {
+	if err != nil && err == ctx.Err() {
 		return cause.Of(ctx)
 	}
 
