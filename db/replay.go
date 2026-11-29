@@ -250,4 +250,13 @@ func (r *streamRows) ColumnTypePrecisionScale(i int) (precision, scale int64, ok
 	return r.types[i].DecimalSize()
 }
 
-func (r *streamRows) Close() error { return r.rows.Close() }
+// Close closes the rows. When a caller's *sql.Rows sees its context canceled,
+// it closes them before the query's own rows may have seen it, so rows that
+// close before their last result set ends report the cancellation.
+func (r *streamRows) Close() error {
+	if !r.ended || r.more {
+		return r.rows.closeWith(r.rows.ctx.Err())
+	}
+
+	return r.rows.Close()
+}

@@ -2117,3 +2117,142 @@ func TestQueryContextReportsAFailedResultSet(t *testing.T) {
 		t.Errorf("rows.Err() is %v, want the second statement's error", err)
 	}
 }
+
+// TestPreparedStatementsReachTheListener runs statements that PrepareContext
+// prepared outside a transaction, as sqlc's prepared queries do, on a
+// connection with a logger and a listener, which see each query and
+// statement that succeeds, and none that fails or is canceled.
+func TestPreparedStatementsReachTheListener(t *testing.T) {
+	for _, u := range databaseURLs(t) {
+		t.Run(u.name, func(t *testing.T) {
+			if u.url == "" {
+				t.Skip("no database URL is set")
+			}
+			var mu sync.Mutex
+			var executed []db.ExecutedQuery
+			var logs strings.Builder
+			conn, err := db.Open(db.Config{
+				URL:    u.url,
+				Logger: slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+				Listener: func(ctx context.Context, q db.ExecutedQuery) {
+					mu.Lock()
+					defer mu.Unlock()
+					executed = append(executed, q)
+				},
+			}, drivers...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = conn.Close() })
+			ctx := conn.Context(t.Context())
+			placeholder := "?"
+			if conn.Dialect() == db.Postgres {
+				placeholder = "$1"
+			}
+			for _, statement := range []string{
+				"drop table if exists dbtest_prepared",
+				"create table dbtest_prepared (id integer primary key, body varchar(255))",
+				"insert into dbtest_prepared (id, body) values (1, 'first'), (2, null)",
+			} {
+				if _, err := conn.Exec(ctx, statement); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Cleanup(func() { _, _ = conn.Exec(context.Background(), "drop table dbtest_prepared") })
+			mu.Lock()
+			executed = nil
+			mu.Unlock()
+
+			bodies := "select body from dbtest_prepared where id >= " + placeholder + " order by id"
+			query, err := conn.PrepareContext(ctx, bodies)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer query.Close()
+			rows, err := query.QueryContext(ctx, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []sql.NullString
+			for rows.Next() {
+				var body sql.NullString
+				if err := rows.Scan(&body); err != nil {
+					t.Fatal(err)
+				}
+				got = append(got, body)
+			}
+			if err := errors.Join(rows.Err(), rows.Close()); err != nil || !slices.Equal(got, []sql.NullString{{String: "first", Valid: true}, {}}) {
+				t.Errorf("QueryContext read %v, %v, want first and NULL", got, err)
+			}
+			var body sql.NullString
+			if err := query.QueryRowContext(ctx, 2).Scan(&body); err != nil || body.Valid {
+				t.Errorf("QueryRowContext read %v, %v, want NULL", body, err)
+			}
+
+			update := "update dbtest_prepared set body = 'second' where id = " + placeholder
+			exec, err := conn.PrepareContext(ctx, update)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer exec.Close()
+			if result, err := exec.ExecContext(ctx, 2); err != nil {
+				t.Errorf("ExecContext failed: %v", err)
+			} else if affected, _ := result.RowsAffected(); affected != 1 {
+				t.Errorf("ExecContext updated %d rows, want 1", affected)
+			}
+
+			duplicate := "insert into dbtest_prepared (id, body) values (" + placeholder + ", 'again')"
+			failing, err := conn.PrepareContext(ctx, duplicate)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer failing.Close()
+			_, err = failing.ExecContext(ctx, 1)
+			var queryErr *db.QueryError
+			if !errors.As(err, &queryErr) || queryErr.SQL != duplicate {
+				t.Errorf("the duplicate insert failed with %v, want a *db.QueryError", err)
+			}
+
+			numbers := "with recursive n(i) as (select 1 union all select i + 1 from n where i < 1000) select i from n"
+			long, err := conn.PrepareContext(ctx, numbers)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer long.Close()
+			canceled, cancel := context.WithCancel(ctx)
+			rows, err = long.QueryContext(canceled)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !rows.Next() {
+				t.Fatalf("the long query returned no rows: %v", rows.Err())
+			}
+			cancel()
+			time.Sleep(50 * time.Millisecond)
+			for rows.Next() {
+			}
+			if err := rows.Err(); !errors.Is(err, context.Canceled) {
+				t.Errorf("the canceled query's rows ended with %v, want context.Canceled", err)
+			}
+			_ = rows.Close()
+
+			mu.Lock()
+			defer mu.Unlock()
+			var statements []string
+			for _, q := range executed {
+				statements = append(statements, q.SQL)
+				if q.Duration <= 0 || q.Duration > time.Minute {
+					t.Errorf("%q took %v, want the time it ran", q.SQL, q.Duration)
+				}
+			}
+			if want := []string{bodies, bodies, update}; !slices.Equal(statements, want) {
+				t.Errorf("the listener saw %q, want %q", statements, want)
+			}
+			for _, sql := range []string{bodies, update, duplicate} {
+				if !strings.Contains(logs.String(), fmt.Sprintf("sql=%q", sql)) {
+					t.Errorf("the logger didn't log %q:\n%s", sql, logs.String())
+				}
+			}
+		})
+	}
+}
