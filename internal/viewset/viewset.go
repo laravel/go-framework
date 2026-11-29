@@ -64,7 +64,6 @@ func New(options Options) (*Set, error) {
 	if options.Reload {
 		// During development, a view that doesn't parse fails the pages
 		// that render it, until it's fixed.
-		_, _ = s.load()
 		return s, nil
 	}
 
@@ -238,38 +237,15 @@ func (f *file) ordered() []*parse.Tree {
 
 // compile parses every view.
 func (s *Set) compile() *compiled {
-	sources := map[string]source{}
-	var errs []error
-	for _, namespace := range slices.Sorted(maps.Keys(s.options.Namespaces)) {
-		errs = append(errs, collect(s.options.Namespaces[namespace], namespace+"::", sources))
-	}
-	if s.options.App != nil {
-		app := map[string]source{}
-		errs = append(errs, collect(s.options.App, "", app))
-		for _, id := range slices.Sorted(maps.Keys(app)) {
-			src := app[id]
-			rest, vendored := strings.CutPrefix(src.name, "vendor.")
-			namespace, view, ok := strings.Cut(rest, ".")
-			if !vendored || !ok {
-				sources[id] = src
-				continue
-			}
-			replaced := namespace + "::" + view
-			if _, exists := sources[replaced+src.ext]; !exists {
-				errs = append(errs, fmt.Errorf("view: %s replaces %s, which isn't a view of the %s namespace", src.path, replaced, namespace))
-				continue
-			}
-			src.name = replaced
-			sources[replaced+src.ext] = src
-		}
-	}
-	if err := errors.Join(errs...); err != nil {
+	sources, err := s.sources()
+	if err != nil {
 		return &compiled{err: err}
 	}
 
 	stubs := texttemplate.FuncMap(s.funcs(context.Background()))
 	stubs["render"] = func(string, any) (template.HTML, error) { return "", nil }
 	c := &compiled{html: library{}, text: library{}}
+	var errs []error
 	for _, id := range slices.Sorted(maps.Keys(sources)) {
 		src := sources[id]
 		lib := c.html
@@ -292,6 +268,39 @@ func (s *Set) compile() *compiled {
 	}
 
 	return c
+}
+
+// sources reads every view's file, by name and extension: the namespaces',
+// then the application's, whose files in vendor/<namespace>/ replace the
+// namespace's.
+func (s *Set) sources() (map[string]source, error) {
+	sources := map[string]source{}
+	var errs []error
+	for _, namespace := range slices.Sorted(maps.Keys(s.options.Namespaces)) {
+		errs = append(errs, collect(s.options.Namespaces[namespace], namespace+"::", sources))
+	}
+	app := map[string]source{}
+	if s.options.App != nil {
+		errs = append(errs, collect(s.options.App, "", app))
+	}
+	for _, id := range slices.Sorted(maps.Keys(app)) {
+		src := app[id]
+		rest, vendored := strings.CutPrefix(src.name, "vendor.")
+		namespace, view, ok := strings.Cut(rest, ".")
+		if !vendored || !ok {
+			sources[id] = src
+			continue
+		}
+		replaced := namespace + "::" + view
+		if _, exists := sources[replaced+src.ext]; !exists {
+			errs = append(errs, fmt.Errorf("view: %s replaces %s, which isn't a view of the %s namespace", src.path, replaced, namespace))
+			continue
+		}
+		src.name = replaced
+		sources[replaced+src.ext] = src
+	}
+
+	return sources, errors.Join(errs...)
 }
 
 // A source is one view's file.
@@ -381,14 +390,12 @@ func references(node parse.Node) []string {
 		case *parse.ChainNode:
 			walk(n.Node)
 		case *parse.IfNode:
-			walk(n.Pipe)
-			walk(n.List)
-			walk(n.ElseList)
+			walk(&n.BranchNode)
 		case *parse.RangeNode:
-			walk(n.Pipe)
-			walk(n.List)
-			walk(n.ElseList)
+			walk(&n.BranchNode)
 		case *parse.WithNode:
+			walk(&n.BranchNode)
+		case *parse.BranchNode:
 			walk(n.Pipe)
 			walk(n.List)
 			walk(n.ElseList)
