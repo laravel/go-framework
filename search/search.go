@@ -355,8 +355,8 @@ type Result struct {
 	// Skipped reports whether the engine keeps no index to change, which is
 	// true of the database engine, and of the discard engine.
 	Skipped bool
-	// Engine names the engine, such as database or discard. Flush and
-	// SyncIndexes set it only when they skip the index.
+	// Engine names the engine when it keeps no indexes, database or
+	// discard, or else is empty.
 	Engine string
 }
 
@@ -372,7 +372,7 @@ func (s *Searcher) Import(ctx context.Context, model string, fresh bool) (Result
 	if err != nil {
 		return Result{}, err
 	}
-	imported := Result{Model: ix.name(), Index: ix.Name, Queued: s.cfg.Queue, Engine: cmp.Or(s.cfg.Engine, "database")}
+	imported := Result{Model: ix.name(), Index: ix.Name, Queued: s.cfg.Queue, Engine: s.indexless()}
 	engine := s.engine()
 	rows := ix.rows().Reselect(ix.keyColumn())
 	switch {

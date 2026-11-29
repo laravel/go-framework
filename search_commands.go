@@ -31,9 +31,15 @@ func (cmd *searchImportCommand) Run(ctx context.Context, c *console.Console) err
 		return err
 	}
 
+	// The database engine's table is the index, so an import there only
+	// embeds the rows...
 	switch {
 	case imported.Skipped:
 		c.Infof(nothingToDo, imported.Engine)
+	case imported.Engine == "database" && imported.Queued:
+		c.Successf("%d `%s` %s queued for embedding.", imported.Rows, imported.Model, rows(imported.Rows))
+	case imported.Engine == "database":
+		c.Successf("%d `%s` %s embedded.", imported.Rows, imported.Model, rows(imported.Rows))
 	case imported.Queued:
 		c.Successf("%d `%s` %s queued for import into index `%s`.", imported.Rows, imported.Model, rows(imported.Rows), imported.Index)
 	default:

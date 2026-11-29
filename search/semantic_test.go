@@ -301,7 +301,7 @@ func TestSyncingEmbedsNotes(t *testing.T) {
 			t.Fatal(err)
 		}
 		embedder.batches()
-		client.Command("search:import note").AssertSuccessful().AssertErrorOutputContains("154 `search_test.note` rows imported into index `searchtest_notes`.")
+		client.Command("search:import note").AssertSuccessful().AssertErrorOutputContains("154 `search_test.note` rows embedded.")
 		if got := embedder.batches(); !slices.Equal(got, []int{100, 54}) {
 			t.Errorf("the import embedded batches of %v texts, want 100 and 54", got)
 		}
