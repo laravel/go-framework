@@ -14,9 +14,9 @@
 // about. The engine sends its requests through package httpclient, so
 // httpclienttest records them in tests.
 //
-// A model's embedding field becomes a userProvided embedder named after the
-// field's column, which search:index adds to the index, and documents hold
-// the field's vector under _vectors. A semantic or hybrid search sends the
+// A model that Laravel embeds gets a userProvided embedder called embedding,
+// which search:index adds to the index, and documents hold their embedding
+// under _vectors. A semantic or hybrid search sends the
 // terms' embedding with Meilisearch's hybrid parameter, whose semanticRatio
 // is 1 for a semantic search and the semantic weight's share of both weights
 // for a hybrid one, and MinSimilarity as the rankingScoreThreshold.
@@ -27,7 +27,7 @@
 // Meilisearch adds documents to an index in the background, so a search may
 // not find a write for a moment.
 //
-// For a model without an embedding field, Meilisearch embeds the documents
+// For a model that Laravel doesn't embed, Meilisearch embeds the documents
 // and the terms itself. With MEILISEARCH_EMBEDDING_SOURCE set to huggingFace
 // or openAi, search:index sets up an embedder named laravel, whose
 // documentTemplate joins the model's text fields with blank lines. It
@@ -82,14 +82,13 @@ func path(name, rest string) string {
 // Upsert adds documents to the index, replacing the documents with their
 // keys. Meilisearch creates a missing index.
 func (e *Engine) Upsert(ctx context.Context, index *search.Index, documents []search.Document) error {
-	embedding, embeds := index.Embedding()
 	body := make([]map[string]any, len(documents))
 	for i, d := range documents {
 		body[i] = d.Values
-		if embeds {
+		if index.Dimensions > 0 {
 			body[i] = maps.Clone(d.Values)
-			delete(body[i], embedding.Column)
-			body[i]["_vectors"] = map[string]any{embedding.Column: d.Values[embedding.Column]}
+			delete(body[i], search.EmbeddingColumn)
+			body[i]["_vectors"] = map[string]any{search.EmbeddingColumn: d.Values[search.EmbeddingColumn]}
 		}
 	}
 	route := path(index.Name, "/documents?primaryKey="+url.QueryEscape(index.Key.Column))
@@ -183,11 +182,11 @@ func (e *Engine) semantic(index *search.Index, request search.Request, body map[
 	case config.NamedEmbedder:
 		embedder = configured.Name
 	}
-	if f, ok := index.Embedding(); ok {
-		embedder = f.Column
+	if index.Dimensions > 0 {
+		embedder = search.EmbeddingColumn
 		body["vector"] = request.Vector
 	} else if embedder == "" {
-		return fmt.Errorf("search: a semantic or hybrid search of index %s needs embeddings; tag a db.Vector field of %s search:\"embedding,dimensions=N\" and set laravel.Options.SearchEmbedder, or set MEILISEARCH_EMBEDDING_SOURCE to huggingFace or openAi so search:index sets up an embedder, or MEILISEARCH_EMBEDDER to an embedder in the index's settings", index.Name, index.Model)
+		return fmt.Errorf("search: a semantic or hybrid search of index %s needs embeddings; give %s a SearchEmbeddingDimensions method and set laravel.Options.SearchEmbedder, or set MEILISEARCH_EMBEDDING_SOURCE to huggingFace or openAi so search:index sets up an embedder, or MEILISEARCH_EMBEDDER to an embedder in the index's settings", index.Name, index.Model)
 	}
 	ratio := 1.0
 	if request.Mode == search.HybridSearch {
@@ -372,9 +371,8 @@ func (e *Engine) await(ctx context.Context, index *search.Index, answer []byte, 
 // settings returns the attributes that SyncIndex sets: the
 // searchableAttributes, the text fields with the heaviest first; the
 // filterableAttributes, the key and the fields tagged filter; the
-// sortableAttributes, the key and the fields tagged sort; and for an index
-// with an embedding field, a userProvided embedder named after its column,
-// or else the embedder that search:index sets up from embedder.
+// sortableAttributes, the key and the fields tagged sort; and for a model
+// that Laravel embeds, a userProvided embedder called embedding, or else the embedder that search:index sets up from embedder.
 func settings(index *search.Index, embedder config.MeilisearchEmbedder) map[string]any {
 	text := slices.Clone(index.Text())
 	slices.SortStableFunc(text, func(a, b search.Field) int { return b.Weight - a.Weight })
@@ -393,8 +391,8 @@ func settings(index *search.Index, embedder config.MeilisearchEmbedder) map[stri
 	}
 
 	all := map[string]any{"searchableAttributes": searchable, "filterableAttributes": filterable, "sortableAttributes": sortable}
-	if f, ok := index.Embedding(); ok {
-		all["embedders"] = map[string]any{f.Column: map[string]any{"source": "userProvided", "dimensions": f.Dimensions}}
+	if index.Dimensions > 0 {
+		all["embedders"] = map[string]any{search.EmbeddingColumn: map[string]any{"source": "userProvided", "dimensions": index.Dimensions}}
 	} else if native := nativeEmbedder(index, embedder); native != nil {
 		all["embedders"] = map[string]any{laravelEmbedder: native}
 	}

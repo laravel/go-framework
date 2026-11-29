@@ -79,7 +79,17 @@ type Index struct {
 	// the model's, or its document struct's when it has a SearchDocument
 	// method. The key is among them only when it's tagged.
 	Fields []Field
+	// Dimensions is the number of components of the model's embeddings,
+	// from its SearchEmbeddingDimensions method, or 0 when Laravel doesn't
+	// embed the model. Documents hold the embedding under EmbeddingColumn,
+	// or nil when the row has no text to embed.
+	Dimensions int
 }
+
+// EmbeddingColumn is the column that holds a model's embedding: the table's
+// vector column on the database engine, and the documents' attribute on the
+// others.
+const EmbeddingColumn = "embedding"
 
 // Field is a tagged field of a model or a document struct.
 type Field struct {
@@ -101,9 +111,6 @@ type Field struct {
 	// Filter and Sort report whether searches may filter and sort by the
 	// field.
 	Filter, Sort bool
-	// Dimensions is the number of components of an embedding field's
-	// vectors, from its dimensions=N tag option. It's 0 for other fields.
-	Dimensions int
 
 	// path is the field's index path in its struct, and goType is its Go
 	// type.
@@ -125,9 +132,6 @@ const (
 	Float
 	// Bool is true or false.
 	Bool
-	// Vector is an embedding, a db.Vector, which only a field tagged
-	// embedding holds. Documents hold nil until the row is embedded.
-	Vector
 )
 
 // Match is how a search's terms match a text field.
@@ -171,18 +175,6 @@ func (ix *Index) Text() []Field {
 	return text
 }
 
-// Embedding returns the field tagged embedding, whose vectors semantic and
-// hybrid searches compare, if the index has one.
-func (ix *Index) Embedding() (Field, bool) {
-	for _, f := range ix.Fields {
-		if f.Kind == Vector {
-			return f, true
-		}
-	}
-
-	return Field{}, false
-}
-
 // Document is a model as an index stores it.
 type Document struct {
 	// Key is the model's key, as its Go type holds it.
@@ -224,8 +216,8 @@ type Request struct {
 	// searches have no Orders.
 	Mode Mode
 	// Vector is the terms' embedding, from the application's embedder,
-	// for a semantic or hybrid search of a model with an embedding field.
-	// It's nil for a model without one, whose engine embeds the terms
+	// for a semantic or hybrid search of a model that Laravel embeds. It's
+	// nil for another model, whose engine embeds the terms
 	// itself, or returns an error that says how to embed them.
 	Vector db.Vector
 	// MinSimilarity is the least cosine similarity, from 0 to 1, of a

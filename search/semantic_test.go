@@ -2,7 +2,6 @@ package search_test
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -26,18 +25,19 @@ type note struct {
 	Body      string    `json:"body" search:"text"`
 	Category  string    `json:"category" search:"filter"`
 	Views     int64     `json:"views"`
-	Embedding db.Vector `json:"embedding" search:"embedding,dimensions=4"`
 	CreatedAt time.Time `json:"created_at" search:"sort"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-func (note) TableName() string { return "searchtest_notes" }
+func (note) TableName() string              { return "searchtest_notes" }
+func (note) SearchEmbeddingDimensions() int { return 4 }
 
 // titled is a note whose embedding is of its title alone.
 type titled note
 
 func (titled) TableName() string              { return "searchtest_notes" }
 func (titled) SearchIndex() string            { return "titled_notes" }
+func (titled) SearchEmbeddingDimensions() int { return 4 }
 func (t titled) SearchEmbeddingInput() string { return "Title: " + t.Title }
 
 // topics are the words that keywords counts, one topic for each of an
@@ -292,7 +292,7 @@ func TestSyncingEmbedsNotes(t *testing.T) {
 			t.Errorf("after the title changed, the embedding is %v, want %v", got, want)
 		}
 
-		// Import embeds only the rows without an embedding, 100 at a time...
+		// Import embeds every row, 100 at a time...
 		many := make([]note, 150)
 		for i := range many {
 			many[i] = note{Title: "Travel diary", Body: "A trip.", Category: "travel"}
@@ -301,28 +301,29 @@ func TestSyncingEmbedsNotes(t *testing.T) {
 			t.Fatal(err)
 		}
 		embedder.batches()
-		client.Command("search:import note").AssertSuccessful().AssertErrorOutputContains("150 `search_test.note` rows without an embedding embedded.")
-		if got := embedder.batches(); !slices.Equal(got, []int{100, 50}) {
-			t.Errorf("the import embedded batches of %v texts, want 100 and 50", got)
+		client.Command("search:import note").AssertSuccessful().AssertErrorOutputContains("154 `search_test.note` rows imported into index `searchtest_notes`.")
+		if got := embedder.batches(); !slices.Equal(got, []int{100, 54}) {
+			t.Errorf("the import embedded batches of %v texts, want 100 and 54", got)
 		}
-		client.Command("search:import note").AssertSuccessful().AssertErrorOutputContains("0 `search_test.note` rows without an embedding embedded.")
-		if got := embedder.batches(); len(got) != 0 {
-			t.Errorf("a second import embedded %v texts, want none", got)
+		if got, want := embeddingOf(t, ctx, many[149].ID), (db.Vector{0, 0, 2, 1}); !slices.Equal(got, want) {
+			t.Errorf("after the import, the last diary's embedding is %v, want %v", got, want)
 		}
-		// ...and --fresh embeds every row again, such as after a failed
-		// embedding left one stale...
-		total, err := model.Query[note]().Count(ctx)
-		if err != nil {
+
+		// A note without text has nothing to embed, so its embedding stays
+		// as it was...
+		if err := model.Update(ctx, &notes[1], db.Values{"title": "", "body": ""}); err != nil {
 			t.Fatal(err)
 		}
-		client.Command("search:import --fresh note").AssertSuccessful().AssertErrorOutputContains(fmt.Sprintf("%d `search_test.note` rows embedded again.", total))
-		if got := embedder.batches(); !slices.Equal(got, []int{100, int(total) - 100}) {
-			t.Errorf("the fresh import embedded batches of %v texts, want 100 and %d", got, total-100)
+		if got := embedder.batches(); len(got) != 0 {
+			t.Errorf("updating a note to no text embedded %v texts, want none", got)
+		}
+		if got := embeddingOf(t, ctx, notes[1].ID); got == nil {
+			t.Errorf("after the note lost its text, its embedding is %v, want the stored one", got)
 		}
 
 		// search.Sync embeds the rows again, and SearchEmbeddingInput says
 		// what to embed...
-		if err := search.Sync(ctx, model.Query[note]().WhereIn("id", []int64{notes[1].ID, notes[3].ID})); err != nil {
+		if err := search.Sync(ctx, model.Query[note]().WhereIn("id", []int64{notes[0].ID, notes[3].ID})); err != nil {
 			t.Fatal(err)
 		}
 		if got := embedder.batches(); !slices.Equal(got, []int{2}) {
@@ -381,41 +382,6 @@ func TestTheDiscardEngineEmbedsNothing(t *testing.T) {
 	}, func(cfg *config.Config) { cfg.Search.Engine = "discard" })
 }
 
-func TestQueuedImportsKeepStoredEmbeddings(t *testing.T) {
-	embedder := &keywords{}
-	eachVectorDatabase(t, embedder, func(t *testing.T, client *laraveltest.Client, conn *db.DB) {
-		ctx := client.Context()
-		index := newMemory(t, client)
-		notes := []note{{Title: "Carbonara", Body: "Pasta.", Category: "dinner"}, {Title: "Cake", Body: "Dessert.", Category: "dessert"}}
-		if err := model.CreateMany(search.Muted(ctx), notes); err != nil {
-			t.Fatal(err)
-		}
-		stored := db.Vector{9, 9, 9, 9}
-		if _, err := db.Table("searchtest_notes").Where("title", "=", "Carbonara").Update(ctx, db.Values{"embedding": stored}); err != nil {
-			t.Fatal(err)
-		}
-
-		client.Command("search:import note").AssertSuccessful().AssertErrorOutputContains("2 `search_test.note` rows queued for index `searchtest_notes`.")
-		client.Command("queue:work --stop-when-empty").AssertSuccessful()
-
-		if got := embedder.batches(); !slices.Equal(got, []int{1}) {
-			t.Errorf("the queued import embedded batches of %v texts, want one text, the cake's", got)
-		}
-		documents := index.Documents[note]()
-		if len(documents) != 2 || !slices.Equal(documents[1]["embedding"].(db.Vector), stored) || !slices.Equal(documents[0]["embedding"].(db.Vector), db.Vector{0, 2, 0, 1}) {
-			t.Errorf("the index holds %v, want the carbonara's stored embedding and the cake's new one", documents)
-		}
-		client.AssertDatabaseCount("searchtest_failed_jobs", 0)
-	}, func(cfg *config.Config) {
-		cfg.Search.Queue = true
-		cfg.Queue.Default = "database"
-		jobs := cfg.Queue.Connections["database"]
-		jobs.Table = "searchtest_jobs"
-		cfg.Queue.Connections["database"] = jobs
-		cfg.Queue.Failed.Table = "searchtest_failed_jobs"
-	})
-}
-
 func TestSemanticSearchesExplainMistakes(t *testing.T) {
 	eachVectorDatabase(t, &keywords{}, func(t *testing.T, client *laraveltest.Client, conn *db.DB) {
 		ctx := client.Context()
@@ -441,7 +407,7 @@ func TestSemanticSearchesExplainMistakes(t *testing.T) {
 				t.Errorf("a semantic or hybrid search for blank terms returned %v, want an error that says it needs terms", err)
 			}
 		}
-		if _, err := search.Query[post]("pasta").Semantic().Get(ctx); err == nil || !strings.Contains(err.Error(), "`search_test.post` has no embedding field; add a db.Vector field tagged search:\"embedding,dimensions=N\"") {
+		if _, err := search.Query[post]("pasta").Semantic().Get(ctx); err == nil || !strings.Contains(err.Error(), "Laravel doesn't embed `search_test.post`; give it a SearchEmbeddingDimensions method") {
 			t.Errorf("a semantic search of a model without an embedding returned %v, want an error that says to add one", err)
 		}
 	})

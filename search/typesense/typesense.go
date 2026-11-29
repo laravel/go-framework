@@ -16,12 +16,12 @@
 // creates it, and search:index creates it or adds the fields a tag added.
 // Typesense stores the model's key as each document's id, as text.
 //
-// A model's embedding field becomes a float[] field with its dimensions, and
+// A model that Laravel embeds gets a float[] field called embedding, and
 // semantic and hybrid searches send the terms' embedding in a vector_query
 // through multi-search, since an embedding overflows a query string. A hybrid
 // search's vector_query holds an alpha, the semantic weight's share of both
 // weights, and Typesense fuses the text and semantic rankings itself. For a
-// model without an embedding field, TYPESENSE_EMBEDDING_MODEL names a model
+// model that Laravel doesn't embed, TYPESENSE_EMBEDDING_MODEL names a model
 // that Typesense embeds the text fields and the terms with, such as the
 // built-in ts/all-MiniLM-L12-v2, in a field called embedding.
 //
@@ -94,13 +94,12 @@ func (e *Engine) Upsert(ctx context.Context, index *search.Index, documents []se
 		return errNoKey
 	}
 	var body bytes.Buffer
-	embedding, embeds := index.Embedding()
 	for _, d := range documents {
 		values := maps.Clone(d.Values)
 		values["id"] = text(d.Values[index.Key.Column])
-		if embeds && values[embedding.Column] == nil {
+		if index.Dimensions > 0 && values[search.EmbeddingColumn] == nil {
 			// The field is optional, and Typesense rejects a null vector...
-			delete(values, embedding.Column)
+			delete(values, search.EmbeddingColumn)
 		}
 		line, err := json.Marshal(values)
 		if err != nil {
@@ -309,11 +308,10 @@ func (e *Engine) multiSearch(ctx context.Context, index *search.Index, searches 
 // neighbors to count, a hybrid search's alpha, the semantic weight's share
 // of both weights, and MinSimilarity as a distance threshold.
 func (e *Engine) semantic(index *search.Index, request search.Request, params url.Values) error {
-	column, vector := nativeField, ""
-	f, embeds := index.Embedding()
+	vector := ""
+	embeds := index.Dimensions > 0
 	switch {
 	case embeds:
-		column = f.Column
 		components := make([]string, len(request.Vector))
 		for i, c := range request.Vector {
 			components[i] = strconv.FormatFloat(float64(c), 'g', -1, 32)
@@ -323,7 +321,7 @@ func (e *Engine) semantic(index *search.Index, request search.Request, params ur
 			params.Set("q", "*")
 		}
 	case e.settings.EmbeddingModel == "":
-		return fmt.Errorf("search: a semantic or hybrid search of collection %s needs embeddings; tag a db.Vector field of %s search:\"embedding,dimensions=N\" and set laravel.Options.SearchEmbedder, or set TYPESENSE_EMBEDDING_MODEL to a model Typesense embeds with, such as ts/all-MiniLM-L12-v2", index.Name, index.Model)
+		return fmt.Errorf("search: a semantic or hybrid search of collection %s needs embeddings; give %s a SearchEmbeddingDimensions method and set laravel.Options.SearchEmbedder, or set TYPESENSE_EMBEDDING_MODEL to a model Typesense embeds with, such as ts/all-MiniLM-L12-v2", index.Name, index.Model)
 	case request.Mode == search.SemanticSearch:
 		// Remote embedders reject prefix searches on embedding fields...
 		params.Set("query_by", nativeField)
@@ -345,8 +343,8 @@ func (e *Engine) semantic(index *search.Index, request search.Request, params ur
 	if request.MinSimilarity != nil {
 		options = append(options, "distance_threshold: "+strconv.FormatFloat(1-*request.MinSimilarity, 'f', -1, 64))
 	}
-	params.Set("vector_query", column+":(["+strings.Join(append([]string{vector + "]"}, options...), ", ")+")")
-	params.Set("exclude_fields", column)
+	params.Set("vector_query", search.EmbeddingColumn+":(["+strings.Join(append([]string{vector + "]"}, options...), ", ")+")")
+	params.Set("exclude_fields", search.EmbeddingColumn)
 
 	return nil
 }
@@ -655,7 +653,7 @@ func (f field) same(want field) bool {
 // other than the key, with its Typesense type, string, int64, float, bool,
 // or float[], a facet when it's tagged filter, sort when it's tagged sort,
 // and optional when it's a pointer or an embedding. With
-// TYPESENSE_EMBEDDING_MODEL, a model without an embedding field gets an
+// TYPESENSE_EMBEDDING_MODEL, a model that Laravel doesn't embed gets an
 // embedding field that Typesense embeds from the text fields.
 func (e *Engine) schema(index *search.Index) map[string]any {
 	var fields []field
@@ -663,10 +661,12 @@ func (e *Engine) schema(index *search.Index) map[string]any {
 		if f.Column == index.Key.Column || f.Column == "id" {
 			continue
 		}
-		kind := [...]string{search.String: "string", search.Int: "int64", search.Float: "float", search.Bool: "bool", search.Vector: "float[]"}[f.Kind]
-		fields = append(fields, field{Name: f.Column, Type: kind, Facet: f.Filter, Sort: f.Sort, Optional: f.Optional, NumDim: f.Dimensions})
+		kind := [...]string{search.String: "string", search.Int: "int64", search.Float: "float", search.Bool: "bool"}[f.Kind]
+		fields = append(fields, field{Name: f.Column, Type: kind, Facet: f.Filter, Sort: f.Sort, Optional: f.Optional})
 	}
-	if _, ok := index.Embedding(); !ok && e.settings.EmbeddingModel != "" {
+	if index.Dimensions > 0 {
+		fields = append(fields, field{Name: search.EmbeddingColumn, Type: "float[]", Optional: true, NumDim: index.Dimensions})
+	} else if e.settings.EmbeddingModel != "" {
 		from := &embed{}
 		for _, f := range searched(index) {
 			from.From = append(from.From, f.Column)

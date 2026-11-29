@@ -16,17 +16,17 @@
 // text or by one attribute, not both, so a search with terms and an order
 // fails on it, and a search without terms orders by at most one attribute.
 //
-// A model's embedding field becomes a vector attribute with an ANN index,
-// and the namespace compares vectors by cosine distance. A semantic search
+// A model that Laravel embeds gets a vector attribute called embedding, with
+// an ANN index, and the namespace compares vectors by cosine distance. A semantic search
 // ranks by the nearest neighbors to the terms' embedding, and a hybrid search
 // sends a BM25 query and that nearest-neighbor query in one multi-query,
 // which Turbopuffer fuses by reciprocal rank fusion with the search's
 // weights. Turbopuffer has no similarity threshold, so it ignores
 // MinSimilarity. Every row of a namespace with a vector attribute needs a
 // vector, so a row without an embedding leaves the namespace. For a model
-// without an embedding field,
-// TURBOPUFFER_EMBEDDING_MODEL names a model that Turbopuffer embeds the text
-// fields and the terms with, in an attribute called embedding_input.
+// that Laravel doesn't embed, TURBOPUFFER_EMBEDDING_MODEL names a model that
+// Turbopuffer embeds the text fields and the terms with, in an attribute
+// called embedding_input.
 //
 // Options merge into each query, and into each query of a hybrid search,
 // replacing Laravel's parameters of the same name.
@@ -130,11 +130,10 @@ func (e *Engine) send(ctx context.Context, method, name, rest string, body any, 
 // Upsert writes documents to the namespace, with the schema the tags
 // derive. Turbopuffer creates a missing namespace.
 func (e *Engine) Upsert(ctx context.Context, index *search.Index, documents []search.Document) error {
-	embedding, embeds := index.Embedding()
 	var rows []map[string]any
 	var unembedded []any
 	for _, d := range documents {
-		if embeds && d.Values[embedding.Column] == nil {
+		if index.Dimensions > 0 && d.Values[search.EmbeddingColumn] == nil {
 			// Every row of a namespace with a vector attribute has a
 			// vector, so a row without one can't stay...
 			unembedded = append(unembedded, d.Values[index.Key.Column])
@@ -163,7 +162,7 @@ func (e *Engine) Upsert(ctx context.Context, index *search.Index, documents []se
 // tags derive, and cosine distance for a namespace with vectors.
 func (e *Engine) write(index *search.Index) map[string]any {
 	write := map[string]any{"schema": e.schema(index)}
-	if _, ok := index.Embedding(); ok || e.native(index) {
+	if index.Dimensions > 0 || e.native(index) {
 		write["distance_metric"] = "cosine_distance"
 	}
 
@@ -171,12 +170,10 @@ func (e *Engine) write(index *search.Index) map[string]any {
 }
 
 // native reports whether Turbopuffer embeds the index's documents: when the
-// model has no embedding field and TURBOPUFFER_EMBEDDING_MODEL names a
+// model doesn't embed it and TURBOPUFFER_EMBEDDING_MODEL names a
 // model.
 func (e *Engine) native(index *search.Index) bool {
-	_, ok := index.Embedding()
-
-	return !ok && e.settings.EmbeddingModel != ""
+	return index.Dimensions == 0 && e.settings.EmbeddingModel != ""
 }
 
 // joined returns the text fields of the document values, joined with blank
@@ -317,12 +314,12 @@ func (e *Engine) query(index *search.Index, request search.Request, filter any, 
 		query["rank_by"] = rankBy(index, request.Terms)
 	default:
 		var nearest []any
-		if f, ok := index.Embedding(); ok {
-			nearest = []any{f.Column, "ANN", request.Vector}
+		if index.Dimensions > 0 {
+			nearest = []any{search.EmbeddingColumn, "ANN", request.Vector}
 		} else if e.settings.EmbeddingModel != "" {
 			nearest = []any{nativeInput, "ANN", []any{"Embed", request.Terms}}
 		} else {
-			return nil, fmt.Errorf("search: a semantic or hybrid search of namespace %s needs embeddings; tag a db.Vector field of %s search:\"embedding,dimensions=N\" and set laravel.Options.SearchEmbedder, or set TURBOPUFFER_EMBEDDING_MODEL to a model Turbopuffer embeds with", index.Name, index.Model)
+			return nil, fmt.Errorf("search: a semantic or hybrid search of namespace %s needs embeddings; give %s a SearchEmbeddingDimensions method and set laravel.Options.SearchEmbedder, or set TURBOPUFFER_EMBEDDING_MODEL to a model Turbopuffer embeds with", index.Name, index.Model)
 		}
 		if request.Mode == search.HybridSearch {
 			text, semantic := maps.Clone(query), query
@@ -459,7 +456,7 @@ func group(index *search.Index, op string, filters []search.Filter) any {
 // schema returns the namespace's schema: the type of the id and of each
 // tagged field, with full-text search for each text field, which stays
 // filterable when it's tagged filter, and an ANN index for an embedding.
-// With TURBOPUFFER_EMBEDDING_MODEL, a model without an embedding field gets
+// With TURBOPUFFER_EMBEDDING_MODEL, a model that Laravel doesn't embed gets
 // an attribute of its text that Turbopuffer embeds.
 func (e *Engine) schema(index *search.Index) map[string]any {
 	types := [...]string{search.String: "string", search.Int: "int", search.Float: "float", search.Bool: "bool"}
@@ -472,10 +469,6 @@ func (e *Engine) schema(index *search.Index) map[string]any {
 		if f.Column == index.Key.Column || f.Column == "id" {
 			continue
 		}
-		if f.Kind == search.Vector {
-			held[f.Column] = map[string]any{"type": fmt.Sprintf("[%d]f32", f.Dimensions), "ann": true}
-			continue
-		}
 		if f.Match == search.NoMatch {
 			held[f.Column] = types[f.Kind]
 			continue
@@ -485,6 +478,9 @@ func (e *Engine) schema(index *search.Index) map[string]any {
 			attribute["filterable"] = true
 		}
 		held[f.Column] = attribute
+	}
+	if index.Dimensions > 0 {
+		held[search.EmbeddingColumn] = map[string]any{"type": fmt.Sprintf("[%d]f32", index.Dimensions), "ann": true}
 	}
 	if e.native(index) {
 		held[nativeInput] = map[string]any{"type": "string", "embed": e.settings.EmbeddingModel, "filterable": false}

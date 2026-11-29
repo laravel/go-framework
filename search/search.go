@@ -24,13 +24,16 @@
 // which ranks a text field's matches above lighter fields' on engines that
 // rank; filter, for fields a search filters by; and sort, for fields it sorts
 // by. Tags combine, as in search:"filter,sort". The model's key is always in
-// the index, and searches may filter by it without a tag. A db.Vector field
-// tagged embedding,dimensions=N holds the embedding that [Builder.Semantic]
-// and [Builder.Hybrid] compare, which Laravel fills in with the [Embedder] in
-// laravel.Options.SearchEmbedder each time it syncs the model.
+// the index, and searches may filter by it without a tag.
 //
 // A model may also define these methods:
 //
+//   - SearchEmbeddingDimensions() int makes Laravel embed the model's text
+//     with the [Embedder] in laravel.Options.SearchEmbedder each time it
+//     syncs the model, into embeddings of that many dimensions, which
+//     [Builder.Semantic] and [Builder.Hybrid] compare. The database engine
+//     stores them in the table's embedding column, which the model doesn't
+//     map, and the other engines in the documents.
 //   - SearchIndex() string names the index, which is otherwise the model's
 //     table, after SEARCH_PREFIX.
 //   - SearchIndexed(q *model.Builder[Post]) *model.Builder[Post] filters the
@@ -94,7 +97,7 @@ type Config struct {
 	// DebounceFor and MaxWait debounce the queued sync of each row, as
 	// [queue.Options] describes.
 	DebounceFor, MaxWait time.Duration
-	// Embedder embeds the text of models with an embedding field, and the
+	// Embedder embeds the text of models that Laravel embeds, and the
 	// terms of semantic and hybrid searches, or is nil.
 	Embedder Embedder
 }
@@ -127,18 +130,15 @@ type index struct {
 	doc reflect.Type
 	// columns holds the model's columns.
 	columns map[string]bool
-	// embeddingPath is the index path, in the model, of the embedding
-	// field's column, which syncs store each embedding in, or nil.
-	embeddingPath []int
 	// embeddingInput reports whether the model defines
 	// SearchEmbeddingInput.
 	embeddingInput bool
 }
 
-// embeds reports whether the index has an embedding field, which syncs fill
-// in on every engine.
+// embeds reports whether Laravel embeds the model, which it does when the
+// model defines SearchEmbeddingDimensions.
 func (ix *index) embeds() bool {
-	return ix.embeddingPath != nil
+	return ix.Dimensions > 0
 }
 
 // name is the model's name, such as models.Post, which sync jobs carry.
@@ -219,14 +219,15 @@ func (s *Searcher) declare(m any) (*index, error) {
 			return nil, fmt.Errorf("search: %s's SearchIndexed has the wrong signature: it's func (%s) SearchIndexed(q *model.Builder[%[2]s]) *model.Builder[%[2]s]", t, t.Name())
 		}
 	}
-	if f, ok := ix.Embedding(); ok {
-		for _, mf := range db.Fields(t) {
-			if mf.Column == f.Column && t.FieldByIndex(mf.Index).Type == vectorType {
-				ix.embeddingPath = mf.Index
-			}
+	if method, ok := ptr.MethodByName("SearchEmbeddingDimensions"); ok {
+		if method.Type.NumIn() != 1 || method.Type.NumOut() != 1 || method.Type.Out(0).Kind() != reflect.Int {
+			return nil, fmt.Errorf("search: %s's SearchEmbeddingDimensions has the wrong signature: it's func (%s) SearchEmbeddingDimensions() int", t, t.Name())
 		}
-		if ix.embeddingPath == nil {
-			return nil, fmt.Errorf("search: %s's embedding field `%s` isn't a db.Vector column of %s; Laravel stores each embedding in the model's column, so give %[3]s a db.Vector field for it", ix.tagged(), f.Column, t)
+		if ix.Dimensions = reflect.New(t).MethodByName("SearchEmbeddingDimensions").Call(nil)[0].Interface().(int); ix.Dimensions < 1 {
+			return nil, fmt.Errorf("search: %s's SearchEmbeddingDimensions returns %d, but an embedding has at least 1 dimension; return your embedding model's dimensions, such as 1536", t, ix.Dimensions)
+		}
+		if _, tagged := ix.Field(EmbeddingColumn); tagged {
+			return nil, fmt.Errorf("search: %s embeds its rows into `%s`, so its tagged `%[2]s` field would be replaced; rename the field's column", ix.tagged(), EmbeddingColumn)
 		}
 	}
 	if method, ok := ptr.MethodByName("SearchEmbeddingInput"); ok {
@@ -234,7 +235,7 @@ func (s *Searcher) declare(m any) (*index, error) {
 			return nil, fmt.Errorf("search: %s's SearchEmbeddingInput has the wrong signature: it's func (%s) SearchEmbeddingInput() string", t, t.Name())
 		}
 		if !ix.embeds() {
-			return nil, fmt.Errorf(`search: %s has a SearchEmbeddingInput method, but no embedding field to store its embedding in; add a db.Vector field tagged search:"embedding,dimensions=N"`, t)
+			return nil, fmt.Errorf("search: %s has a SearchEmbeddingInput method, but Laravel doesn't embed it; give it a SearchEmbeddingDimensions method that returns your embedding model's dimensions, such as func (%s) SearchEmbeddingDimensions() int { return 1536 }", t, t.Name())
 		}
 		ix.embeddingInput = true
 	}
@@ -359,22 +360,15 @@ type Result struct {
 	Engine string
 	// Synced is what SyncIndexes did to the index.
 	Synced Synced
-	// Embedded reports whether Import embedded the rows that have no
-	// embedding instead, which the database engine does for a model with an
-	// embedding field.
-	Embedded bool
 }
 
 // Import sends every row of the model named model, such as models.Post or
 // Post, that the model's SearchIndexed returns to its index, 500 rows at a
 // time. With fresh, it removes every document from the index first. With
 // SEARCH_QUEUE, Import queues a job for each 500 rows instead. It does
-// nothing on the discard engine, which keeps nothing.
-//
-// For a model with an embedding field, Import embeds the rows whose
-// embedding column is NULL, and sends the other rows' stored embeddings. On
-// the database engine, it only embeds those rows. With fresh, it embeds
-// every row again, such as after a failed embedding left a row's stale.
+// nothing on the discard engine, which keeps nothing. For a model that
+// Laravel embeds, Import embeds every row, and on the database engine, that's
+// all it does.
 func (s *Searcher) Import(ctx context.Context, model string, fresh bool) (Result, error) {
 	ix, err := s.lookup(model)
 	if err != nil {
@@ -387,15 +381,7 @@ func (s *Searcher) Import(ctx context.Context, model string, fresh bool) (Result
 	case !s.syncs(ix):
 		imported.Skipped = true
 		return imported, nil
-	case engine == nil:
-		// The table is the index, so only the rows without an embedding
-		// need one, unless every row needs one again...
-		if !fresh {
-			f, _ := ix.Embedding()
-			rows = rows.WhereNull(ix.table + "." + f.Column)
-		}
-		imported.Embedded = true
-	case fresh:
+	case fresh && engine != nil:
 		if err := engine.Flush(ctx, &ix.Index); err != nil {
 			return imported, err
 		}
@@ -403,7 +389,7 @@ func (s *Searcher) Import(ctx context.Context, model string, fresh bool) (Result
 
 	err = ix.eachChunk(ctx, rows, func(keys []any) error {
 		imported.Rows += len(keys)
-		return s.syncMany(ctx, ix, keys, !fresh)
+		return s.syncMany(ctx, ix, keys)
 	})
 
 	return imported, err

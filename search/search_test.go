@@ -617,35 +617,18 @@ func TestNewNamesTheFieldsOfBadTags(t *testing.T) {
 		ID    int64  `search:"text"`
 		Title string `search:"text"`
 	}
-	type undimensioned struct {
-		ID        int64
-		Title     string    `search:"text"`
-		Embedding db.Vector `search:"embedding"`
-	}
-	type filteredEmbedding struct {
-		ID        int64
-		Title     string    `search:"text"`
-		Embedding db.Vector `search:"embedding,dimensions=3,filter"`
-	}
-	type floats struct {
-		ID        int64
-		Title     string    `search:"text"`
-		Embedding []float32 `search:"embedding,dimensions=3"`
-	}
 	for _, test := range []struct {
 		model any
 		want  string
 	}{
 		{untagged{}, `search: search_test.untagged has no field that a search matches: tag the fields to search with search:"text", search:"prefix", or search:"fulltext", such as a Title string field`},
-		{misspelled{}, `search: search_test.misspelled.Done has the search tag option "filtr", which isn't one of text, prefix, fulltext, weight=N with N at least 1, filter, sort, and embedding with dimensions=N`},
+		{misspelled{}, `search: search_test.misspelled.Done has the search tag option "filtr", which isn't one of text, prefix, fulltext, weight=N with N at least 1, filter, and sort`},
 		{textNumber{}, "search: search_test.textNumber.Votes is tagged to match text, but it's a int64: tag a string field"},
 		// A search is text, so a query that looks like an ID is a job for
 		// the handler...
 		{textKey{}, "search: search_test.textKey.ID is the model's key, which a search doesn't match as text: remove its text, prefix, or fulltext tag, and look a row up by its key in your handler when a query is an ID"},
 		{documented{}, "search: search_test.ticketDocument.ID is the model's key, which a search doesn't match as text"},
-		{undimensioned{}, `search: search_test.undimensioned.Embedding is tagged embedding without the vector's dimensions: add the vector column's dimensions, such as search:"embedding,dimensions=1536"`},
-		{filteredEmbedding{}, `search: search_test.filteredEmbedding.Embedding is tagged embedding, so it holds only the vector, and a search doesn't match, weigh, filter, or sort by it: tag it search:"embedding,dimensions=N" alone`},
-		{floats{}, "search: search_test.floats.Embedding is tagged embedding, but it's a []float32: tag a db.Vector field"},
+		{undimensioned{}, "search: search_test.undimensioned's SearchEmbeddingDimensions returns 0, but an embedding has at least 1 dimension"},
 	} {
 		_, err := laravel.New(laravel.Options{Config: laraveltest.Config(), Searchable: []any{test.model}})
 		if err == nil || !strings.Contains(err.Error(), test.want) {
@@ -653,6 +636,14 @@ func TestNewNamesTheFieldsOfBadTags(t *testing.T) {
 		}
 	}
 }
+
+// undimensioned embeds into embeddings of no dimensions.
+type undimensioned struct {
+	ID    int64
+	Title string `search:"text"`
+}
+
+func (undimensioned) SearchEmbeddingDimensions() int { return 0 }
 
 func TestModelWritesSyncTheIndex(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {

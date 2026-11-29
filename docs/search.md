@@ -205,7 +205,6 @@ Each search tag controls how the index treats that field:
 | `weight=N` | Text whose matches rank higher than lighter fields on engines that rank by weight. | Ignored, because `like` doesn't rank matches. |
 | `filter` | A value that a search may filter on. | Any comparison condition on the column. |
 | `sort` | A value that a search may sort by. | `order by` on the column. |
-| `embedding,dimensions=N` | A `db.Vector` column for [semantic search](#semantic-search). | Cosine similarity against the terms' embedding. |
 
 On the `database` engine, a `fulltext` field requires a full-text index on PostgreSQL, MySQL, and MariaDB. Create it in a migration with [`table.FullText`](schema.md#creating-indexes):
 
@@ -502,7 +501,18 @@ Semantic search matches posts by meaning. An embedding model converts each post'
 <a name="embedding-your-models"></a>
 ### Embedding your models
 
-Laravel stores each model's embedding in a vector column on its table. Add the column in a migration with the number of dimensions your embedding model produces, such as 1,536 for OpenAI's `text-embedding-3-small`. Make the column nullable because a post has no embedding until Laravel embeds it. To learn more about vector columns and vector indexes, check out the [schema builder guide's section on vector columns](schema.md#vector-columns):
+To make Laravel embed a model, define `SearchEmbeddingDimensions` on it, returning the number of dimensions your embedding model produces, such as 1,536 for OpenAI's `text-embedding-3-small`:
+
+```go
+// models/post.go
+func (Post) SearchEmbeddingDimensions() int {
+	return 1536
+}
+```
+
+On Meilisearch, Typesense, and Turbopuffer, Laravel sends each post's embedding to the index with its other fields, so your table needs nothing more. Run `search:index` after adding the method, so the index includes the vector field, then run `search:import` to embed your posts and send them to the index.
+
+On the `database` engine, Laravel stores each embedding in a vector column called `embedding` on the model's table. Add the column in a migration, giving it the same number of dimensions. Make the column nullable, because a post has no embedding until Laravel embeds it. Your model doesn't need a field for the column. To learn more about vector columns, check out the [schema builder guide's section on vector columns](schema.md#vector-columns):
 
 ```go
 table.Vector("embedding", 1536).Nullable()
@@ -514,41 +524,7 @@ On PostgreSQL, you may also add an HNSW index, so semantic searches don't compar
 table.Vector("embedding", 1536).Nullable().Index()
 ```
 
-Next, add a `db.Vector` field to your model and tag it with `embedding` and the matching dimension count:
-
-```go
-// models/post.go
-package models
-
-import "go.laravel.com/db"
-
-type Post struct {
-	ID        int64     `json:"id"`
-	Title     string    `json:"title" search:"text,weight=3"`
-	Body      string    `json:"body" search:"fulltext"`
-	Embedding db.Vector `json:"-" search:"embedding,dimensions=1536"`
-	// ...
-}
-```
-
-A model with a [document struct](#documents-with-other-fields) keeps its untagged `db.Vector` field, because Laravel stores each embedding in the model's column, and the `embedding` tag goes on a `db.Vector` field of the document struct with the same column name. Your `SearchDocument` may leave that field empty, because Laravel fills it from the model's column:
-
-```go
-type Post struct {
-	ID        int64     `json:"id"`
-	Title     string    `json:"title"`
-	Body      string    `json:"body"`
-	Embedding db.Vector `json:"-"`
-	// ...
-}
-
-type PostDocument struct {
-	Title     string    `search:"text,weight=3"`
-	Body      string    `search:"fulltext"`
-	Author    string    `search:"text,filter"`
-	Embedding db.Vector `search:"embedding,dimensions=1536"`
-}
-```
+Only PostgreSQL with the pgvector extension and MariaDB 11.7 or later can hold a vector column. On MySQL and SQLite, the migration's `table.Vector` returns an error, so the `database` engine runs semantic searches only on PostgreSQL and MariaDB.
 
 Laravel doesn't call an embedding provider itself, so your application supplies a `search.Embedder` whose `Embed` method returns one `db.Vector` per input text in the same order. For example, `services/embedder.go` calls OpenAI's embeddings API:
 
@@ -611,7 +587,7 @@ func Options() laravel.Options {
 }
 ```
 
-Once registered, Laravel embeds a post whenever it [syncs](#keeping-the-index-in-sync), at most 100 posts per call, and saves each embedding to the `embedding` column with a query that doesn't trigger another sync. That includes the `database` engine, which maintains no separate index but still embeds posts after `model.Create` and after any update that changes a tagged field. A sync that retries, such as after the search service failed, calls your embedder again, so an embedder that caches embeddings by their text saves those calls too. To embed posts that already exist in your database, run [`search:import`](#importing-and-flushing).
+Once registered, Laravel embeds a post whenever it [syncs](#keeping-the-index-in-sync), at most 100 posts per call. That includes the `database` engine, which maintains no separate index but still embeds posts after `model.Create` and after any update that changes a tagged field, and saves each embedding to the `embedding` column with a query that doesn't trigger another sync. A sync that retries, such as after the search service failed, calls your embedder again, so an embedder that caches embeddings by their text saves those calls too. To embed posts that already exist in your database, run [`search:import`](#importing-and-flushing).
 
 By default, Laravel embeds only the post's text fields tagged `text`, `prefix`, or `fulltext`, on the model or on its [document struct](#documents-with-other-fields), skipping empty ones and joining the rest with blank lines. A field without a search tag, such as a user's password, is never embedded or sent to the index. If you want to embed different text, such as only the title when a post body exceeds your embedding model's token limit, define `SearchEmbeddingInput`. Because Laravel can't tell which fields `SearchEmbeddingInput` reads, defining it causes the model to sync on every update unless you also define [`SearchNeedsReindex`](#keeping-the-index-in-sync):
 
@@ -621,9 +597,7 @@ func (p Post) SearchEmbeddingInput() string {
 }
 ```
 
-When the text to embed is blank, Laravel skips calling your embedder and stores `NULL`, so semantic searches don't return that post.
-
-Laravel stores each embedding in the model's `db.Vector` column, which only PostgreSQL with the pgvector extension and MariaDB 11.7 or later can hold. On MySQL and SQLite, the migration's `table.Vector` returns an error, so a model with an embedding field needs PostgreSQL or MariaDB on every engine, including `discard`, and in your tests. On Meilisearch, Typesense, and Turbopuffer, run `search:index` after tagging the embedding field so the index includes the vector field, then run `search:import` to send your posts' embeddings to the index.
+When the text to embed is blank, Laravel skips calling your embedder. The post's document in the index has no embedding, so semantic searches on Meilisearch, Typesense, and Turbopuffer don't return the post. On the `database` engine, the post's `embedding` column keeps the embedding it had.
 
 <a name="searching-by-meaning"></a>
 ### Searching by meaning
@@ -684,7 +658,7 @@ Each engine merges the two rankings its own way, so the same search may order po
 <a name="letting-the-engine-embed"></a>
 ### Letting the engine embed
 
-If you prefer not to call an embedding provider from your application, Meilisearch, Typesense, and Turbopuffer can generate embeddings for your documents and search terms themselves. Leave out the embedding field and `SearchEmbedder`, and configure the engine's embedding variable instead. `Semantic` and `Hybrid` then work as usual.
+If you prefer not to call an embedding provider from your application, Meilisearch, Typesense, and Turbopuffer can generate embeddings for your documents and search terms themselves. Leave out `SearchEmbeddingDimensions` and `SearchEmbedder`, and configure the engine's embedding variable instead. `Semantic` and `Hybrid` then work as usual.
 
 On **Typesense**, set `TYPESENSE_EMBEDDING_MODEL` to a model Typesense supports, such as its built-in `ts/all-MiniLM-L12-v2`, then run `laravel search:index`. The command adds an `embedding` field that Typesense computes from your model's text fields:
 
@@ -721,7 +695,7 @@ If you'd rather set up an embedder yourself, such as one with a `documentTemplat
 MEILISEARCH_EMBEDDER=posts
 ```
 
-When a model has an [embedding field](#embedding-your-models) and the engine's embedding variable is also set, Laravel uses the model's embedding field. That lets one model embed with your `SearchEmbedder` while the engine embeds the others. Running a semantic search on a model that has neither an embedding field nor the engine's embedding variable returns an error naming both ways to configure embeddings.
+When a model defines [`SearchEmbeddingDimensions`](#embedding-your-models) and the engine's embedding variable is also set, Laravel embeds the model with your `SearchEmbedder`. That lets one model embed with your `SearchEmbedder` while the engine embeds the others. Running a semantic search on a model that has neither `SearchEmbeddingDimensions` nor the engine's embedding variable returns an error naming both ways to configure embeddings.
 
 <a name="keeping-the-index-in-sync"></a>
 ## Keeping the index in sync
@@ -748,7 +722,7 @@ func (Post) SearchNeedsReindex(e model.Updated[Post]) bool {
 
 If the search engine fails during a sync, such as when the search service is unreachable, the database write still succeeds because the row is already saved and retrying the request could save it twice. `model.Create` and the other model writes return `nil`, inside or outside `db.Transaction`, and Laravel reports the sync error to your application's error reporter. Once the service recovers, call `search.Sync` or run [`search:import`](#importing-and-flushing) to send missed rows. Because you call `search.Sync` directly, it returns sync errors to the caller.
 
-The `database` engine queries your tables directly and has no separate index to sync, except for embedding models with an [embedding field](#embedding-your-models). Sync rules still apply when using the [search fake](#testing), which maintains an in-memory index.
+The `database` engine queries your tables directly and has no separate index to sync, except for the embeddings of a model that defines [`SearchEmbeddingDimensions`](#embedding-your-models).
 
 <a name="queueing-syncs"></a>
 ### Queueing syncs
@@ -828,7 +802,7 @@ Other model event listeners continue to receive the writes' events, and calling 
 <a name="importing-and-flushing"></a>
 ### Importing and flushing
 
-When you make an existing model searchable, or change its tags, run `search:import` with the model's name, such as `Post` or `models.Post`, to send every row that `SearchIndexed` returns in chunks of 500. When `SEARCH_QUEUE=true`, Laravel queues one job per 500 rows instead. Pass `--fresh` to clear the index first and, for a model with an [embedding field](#embedding-your-models), embed every row again:
+When you make an existing model searchable, or change its tags, run `search:import` with the model's name, such as `Post` or `models.Post`, to send every row that `SearchIndexed` returns in chunks of 500. When `SEARCH_QUEUE=true`, Laravel queues one job per 500 rows instead. Pass `--fresh` to clear the index first:
 
 ```shell
 laravel search:import Post
@@ -841,9 +815,9 @@ To remove every document from a model's index without re-importing, run `search:
 laravel search:flush Post
 ```
 
-On the `database` and `discard` engines, `search:import` and `search:flush` report that there's nothing to do.
+On the `database` and `discard` engines, `search:flush` reports that there's nothing to do, and so does `search:import`, except for a model the `database` engine embeds.
 
-For a model with an [embedding field](#embedding-your-models), `search:import` embeds only rows whose embedding column is `NULL` and sends existing stored embeddings for all other rows without re-embedding them. On the `database` engine, `search:import` reads only the rows missing an embedding and embeds them. After you switch embedding models, change the text a model embeds, such as its `text`, `prefix`, and `fulltext` tags or its `SearchEmbeddingInput`, or when a failed sync left some rows with stale embeddings, pass `--fresh` to embed every row again, on every engine. Embedding every row calls your embedding provider once per 100 rows, so expect it to take a while on a large table.
+For a model that defines [`SearchEmbeddingDimensions`](#embedding-your-models), `search:import` embeds every row, on every engine but `discard`. On the `database` engine, that's all it does, storing each embedding in the table's `embedding` column. Embedding every row calls your embedding provider once per 100 rows, so expect it to take a while on a large table.
 
 Each command acts only on the single index you name, so it never modifies another application's indexes on a shared search service.
 
@@ -918,7 +892,7 @@ func TestSearchesFindOnlyPublishedPosts(t *testing.T) {
 }
 ```
 
-If most of your tests don't care about search, you may set `SEARCH_ENGINE` to `discard` in `tests/tests.go` instead. The `discard` engine keeps nothing and finds nothing, and Laravel embeds nothing on it, so creating a model with an [embedding field](#embedding-your-models) doesn't call your embedder. A test that searches then sets the `database` engine again with `laraveltest.Env(map[string]string{"SEARCH_ENGINE": "database"})`.
+If most of your tests don't care about search, you may set `SEARCH_ENGINE` to `discard` in `tests/tests.go` instead. The `discard` engine keeps nothing and finds nothing, and Laravel embeds nothing on it, so creating a model that defines [`SearchEmbeddingDimensions`](#embedding-your-models) doesn't call your embedder. A test that searches then sets the `database` engine again with `laraveltest.Env(map[string]string{"SEARCH_ENGINE": "database"})`.
 
 Your production engine may match words differently than the `database` engine, as [how each engine matches](#how-each-engine-matches) describes. To check searches against the real engine, put those tests in a file with a build tag such as `integration`, and pass `laraveltest.Env` to `tests.New` to override the engine that `tests/tests.go` sets. In this example, the test syncs posts to Typesense, whose host and API key come from the environment your tests run in. Give these tests their own `SEARCH_PREFIX` that includes your application's name, such as `test_blog_`. The prefix names the test's index `test_blog_posts`, so `search:flush` empties that index and never your development index or another application's indexes on a shared account:
 

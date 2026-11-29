@@ -80,7 +80,7 @@ func (s *Searcher) Listener() event.Listener {
 
 // syncs reports whether a sync of ix does anything: it doesn't on the
 // discard engine, which keeps nothing, so a sync there embeds nothing, nor on
-// the database engine, unless the model has an embedding field to fill.
+// the database engine, unless Laravel embeds the model into its table.
 func (s *Searcher) syncs(ix *index) bool {
 	switch s.engine().(type) {
 	case Discard:
@@ -108,13 +108,7 @@ func (s *Searcher) written(ctx context.Context, e any) error {
 
 	key := m.FieldByIndex(ix.Key.path).Interface()
 	if err := s.syncOne(ctx, ix, key); err != nil {
-		// --fresh empties the index and embeds every row again, so only a
-		// model that embeds needs it...
-		fresh := ""
-		if _, embeds := ix.Embedding(); embeds {
-			fresh = fmt.Sprintf(", or `search:import --fresh %s` to embed every row again", ix.Model.Name())
-		}
-		report(ctx, fmt.Errorf("search: the write of %s %v is saved, but syncing it failed, so the index may not have it; sync the row again with search.Sync, or run `search:import %s`%s: %w", ix.Model, key, ix.Model.Name(), fresh, err))
+		report(ctx, fmt.Errorf("search: the write of %s %v is saved, but syncing it failed, so the index may not have it; sync the row again with search.Sync, or run `search:import %s`: %w", ix.Model, key, ix.Model.Name(), err))
 	}
 
 	return nil
@@ -174,23 +168,21 @@ func (s *Searcher) syncOne(ctx context.Context, ix *index, key any) error {
 	}
 
 	return cache.Lock(ctx, ix.lockName(key), lockTTL).BlockRun(ctx, lockWait, func() error {
-		return s.apply(ctx, ix, []any{key}, false)
+		return s.apply(ctx, ix, []any{key})
 	})
 }
 
 // syncMany makes the index match the database for the rows with keys, at
 // most chunkSize of them, without the rows' locks or debouncing: queued as
-// one job with SEARCH_QUEUE, or now. With keep, it embeds only the rows
-// without an embedding.
-func (s *Searcher) syncMany(ctx context.Context, ix *index, keys []any, keep bool) error {
+// one job with SEARCH_QUEUE, or now.
+func (s *Searcher) syncMany(ctx context.Context, ix *index, keys []any) error {
 	if !s.cfg.Queue {
-		return s.apply(ctx, ix, keys, keep)
+		return s.apply(ctx, ix, keys)
 	}
 	job, err := newSyncJob(ix, keys)
 	if err != nil {
 		return err
 	}
-	job.KeepEmbeddings = keep
 	job.Options = queue.Options{Tries: 10, Backoff: backoff}
 	_, err = queue.Dispatch(ctx, job)
 
@@ -204,10 +196,10 @@ func (ix *index) lockName(key any) string {
 
 // apply reads the rows with keys through the model's SearchIndexed, sends
 // the rows it finds to the engine, and removes the keys it doesn't find
-// from the index. For a model with an embedding field, it embeds the rows it
-// finds first, in batches of 100, and stores their embeddings: with keep,
-// only the rows without one. On the database engine, that's all it does.
-func (s *Searcher) apply(ctx context.Context, ix *index, keys []any, keep bool) error {
+// from the index. For a model that Laravel embeds, it embeds the rows it
+// finds first, in batches of 100, into their documents, or on the database
+// engine into the table's embedding column, which is all it does there.
+func (s *Searcher) apply(ctx context.Context, ix *index, keys []any) error {
 	engine := s.engine()
 	if !s.syncs(ix) || len(keys) == 0 {
 		return nil
@@ -230,7 +222,7 @@ func (s *Searcher) apply(ctx context.Context, ix *index, keys []any, keep bool) 
 		found[keyString(document.Key)] = true
 	}
 	if ix.embeds() {
-		if err := s.embedRows(ctx, ix, rows, documents, keep); err != nil {
+		if err := s.embedRows(ctx, ix, rows, documents); err != nil {
 			return err
 		}
 	}
@@ -346,8 +338,8 @@ func (ix *index) eachChunk(ctx context.Context, q *db.Query, fn func(keys []any)
 // A query reads only the rows that still exist, so after a query's Delete,
 // pass the deleted models, or their keys to [SyncKeys]. Sync handles 500 rows
 // at a time, and with SEARCH_QUEUE it queues a job for each 500 rows instead.
-// For a model with an embedding field, Sync embeds the rows again and stores
-// their embeddings, which is all it does on the database engine. On the
+// For a model that Laravel embeds, Sync embeds the rows again, and on the
+// database engine stores their embeddings, which is all it does there. On the
 // database engine, Sync does nothing for other models, because it keeps no
 // index.
 //
@@ -367,7 +359,7 @@ func Sync(ctx context.Context, models any) error {
 		}
 
 		return ix.eachChunk(ctx, q.Select(ix.Key.Column), func(keys []any) error {
-			return s.syncMany(ctx, ix, keys, false)
+			return s.syncMany(ctx, ix, keys)
 		})
 	}
 	for v.Kind() == reflect.Pointer {
@@ -432,7 +424,7 @@ func (s *Searcher) syncKeys(ctx context.Context, ix *index, keys []any) error {
 		return s.syncOne(ctx, ix, keys[0])
 	}
 	for chunk := range slices.Chunk(keys, chunkSize) {
-		if err := s.syncMany(ctx, ix, chunk, false); err != nil {
+		if err := s.syncMany(ctx, ix, chunk); err != nil {
 			return err
 		}
 	}
@@ -447,12 +439,9 @@ type syncJob struct {
 	Model string `json:"model"`
 	// Index is the model's index, with the application's prefix, which
 	// keeps two applications' syncs of a row from replacing each other.
-	Index string           `json:"index"`
-	Keys  []jsontext.Value `json:"keys"`
-	// KeepEmbeddings embeds only the rows without an embedding, as
-	// search:import does.
-	KeepEmbeddings bool          `json:"keep_embeddings,omitzero"`
-	Options        queue.Options `json:"options,omitzero"`
+	Index   string           `json:"index"`
+	Keys    []jsontext.Value `json:"keys"`
+	Options queue.Options    `json:"options,omitzero"`
 }
 
 // Jobs returns a value of each job type that searching queues, which
@@ -505,13 +494,13 @@ func (j syncJob) Handle(ctx context.Context) error {
 		keys[i] = key.Elem().Interface()
 	}
 	if len(keys) != 1 {
-		return syncing(ix, keys, s.apply(ctx, ix, keys, j.KeepEmbeddings))
+		return syncing(ix, keys, s.apply(ctx, ix, keys))
 	}
 
 	// Another worker syncs the row, so this job tries again once it's
 	// done, and reads the row as that sync left it...
 	ran, err := cache.Lock(ctx, ix.lockName(keys[0]), lockTTL).Run(ctx, func() error {
-		return syncing(ix, keys, s.apply(ctx, ix, keys, j.KeepEmbeddings))
+		return syncing(ix, keys, s.apply(ctx, ix, keys))
 	})
 	if err == nil && !ran {
 		return queue.Release(time.Second)

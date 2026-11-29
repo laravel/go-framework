@@ -1169,8 +1169,8 @@ func TestTypesenseSearchesByMeaningThroughMultiSearch(t *testing.T) {
 		{"name":"title","type":"string","facet":false,"sort":false,"optional":false},
 		{"name":"body","type":"string","facet":false,"sort":false,"optional":false},
 		{"name":"category","type":"string","facet":true,"sort":false,"optional":false},
-		{"name":"embedding","type":"float[]","facet":false,"sort":false,"optional":true,"num_dim":4},
-		{"name":"created_at","type":"int64","facet":false,"sort":true,"optional":false}]}`)
+		{"name":"created_at","type":"int64","facet":false,"sort":true,"optional":false},
+		{"name":"embedding","type":"float[]","facet":false,"sort":false,"optional":true,"num_dim":4}]}`)
 	assertJSON(t, "the posts' collection", collections["searchtest_posts"], `{"name":"searchtest_posts","fields":[
 		{"name":"user_id","type":"int64","facet":true,"sort":false,"optional":false},
 		{"name":"title","type":"string","facet":false,"sort":false,"optional":false},

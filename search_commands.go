@@ -23,7 +23,7 @@ func (*searchImportCommand) Arguments() []Argument {
 }
 
 func (cmd *searchImportCommand) Flags(flags *flag.FlagSet) {
-	flags.BoolVar(&cmd.fresh, "fresh", false, "Remove every document from the index before importing, and embed every row again")
+	flags.BoolVar(&cmd.fresh, "fresh", false, "Remove every document from the index before importing")
 }
 
 func (cmd *searchImportCommand) Run(ctx context.Context, c *console.Console) error {
@@ -35,16 +35,8 @@ func (cmd *searchImportCommand) Run(ctx context.Context, c *console.Console) err
 	switch {
 	case imported.Skipped:
 		c.Infof(nothingToDo, imported.Engine)
-	case imported.Embedded && cmd.fresh && imported.Queued:
-		c.Successf("%d `%s` %s queued for embedding again.", imported.Rows, imported.Model, rows(imported.Rows))
-	case imported.Embedded && cmd.fresh:
-		c.Successf("%d `%s` %s embedded again.", imported.Rows, imported.Model, rows(imported.Rows))
-	case imported.Embedded && imported.Queued:
-		c.Successf("%d `%s` %s without an embedding queued for embedding.", imported.Rows, imported.Model, rows(imported.Rows))
-	case imported.Embedded:
-		c.Successf("%d `%s` %s without an embedding embedded.", imported.Rows, imported.Model, rows(imported.Rows))
 	case imported.Queued:
-		c.Successf("%d `%s` %s queued for index `%s`.", imported.Rows, imported.Model, rows(imported.Rows), imported.Index)
+		c.Successf("%d `%s` %s queued for import into index `%s`.", imported.Rows, imported.Model, rows(imported.Rows), imported.Index)
 	default:
 		c.Successf("%d `%s` %s imported into index `%s`.", imported.Rows, imported.Model, rows(imported.Rows), imported.Index)
 	}

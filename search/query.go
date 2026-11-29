@@ -206,15 +206,10 @@ func (b *Builder[T]) Get(ctx context.Context) ([]T, error) {
 	}
 	if s.engine() == nil {
 		switch b.mode {
-		case SemanticSearch:
-			return b.semantic(ctx, ix, vector).When(b.limit > 0, limited[T](b.limit)).Get(ctx)
-		case HybridSearch:
-			keys, err := b.hybrid(ctx, ix, vector)
+		case SemanticSearch, HybridSearch:
+			keys, err := b.databaseKeys(ctx, ix, vector)
 			if err != nil {
 				return []T{}, err
-			}
-			if b.limit > 0 {
-				keys = keys[:min(b.limit, len(keys))]
 			}
 			return b.load(ctx, ix, keys)
 		}
@@ -285,9 +280,19 @@ func (b *Builder[T]) Keys(ctx context.Context) ([]any, error) {
 		return keys, err
 	}
 
+	return b.databaseKeys(ctx, ix, vector)
+}
+
+// databaseKeys returns the keys of the database engine's matches, best match
+// first, at most the search's limit.
+func (b *Builder[T]) databaseKeys(ctx context.Context, ix *index, vector db.Vector) ([]any, error) {
 	switch b.mode {
 	case SemanticSearch:
-		return b.keysOf(ctx, ix, b.semantic(ctx, ix, vector).When(b.limit > 0, limited[T](b.limit)))
+		q := b.semantic(ctx, ix, vector)
+		if b.limit > 0 {
+			q = q.Limit(b.limit)
+		}
+		return b.keysOf(ctx, ix, q)
 	case HybridSearch:
 		keys, err := b.hybrid(ctx, ix, vector)
 		if b.limit > 0 {
@@ -296,7 +301,7 @@ func (b *Builder[T]) Keys(ctx context.Context) ([]any, error) {
 		return keys, err
 	}
 
-	return b.keysOf(ctx, ix, b.database(ctx, ix).When(b.limit > 0, limited[T](b.limit)))
+	return b.keysOf(ctx, ix, b.database(ctx, ix).When(b.limit > 0, limited[T](b.limit)).Select(ix.Key.Column))
 }
 
 // Paginate runs the search and returns one page of the matching models
@@ -319,7 +324,17 @@ func (b *Builder[T]) Paginate(ctx context.Context, page pagination.Page) (*pagin
 		case TextSearch:
 			paginator, err = b.database(ctx, ix).Paginate(ctx, page)
 		case SemanticSearch:
-			paginator, err = b.semantic(ctx, ix, vector).Paginate(ctx, page)
+			var total int
+			var keys []any
+			q := b.semantic(ctx, ix, vector)
+			if total, err = q.Count(ctx); err == nil {
+				if keys, err = b.keysOf(ctx, ix, q.Offset(page.Offset()).Limit(max(page.Size, 1))); err == nil {
+					var models []T
+					if models, err = b.load(ctx, ix, keys); err == nil {
+						paginator = pagination.New(models, total, page)
+					}
+				}
+			}
 		case HybridSearch:
 			var keys []any
 			if keys, err = b.hybrid(ctx, ix, vector); err == nil {
@@ -360,7 +375,13 @@ func (b *Builder[T]) SimplePaginate(ctx context.Context, page pagination.Page) (
 		case TextSearch:
 			paginator, err = b.database(ctx, ix).SimplePaginate(ctx, page)
 		case SemanticSearch:
-			paginator, err = b.semantic(ctx, ix, vector).SimplePaginate(ctx, page)
+			var keys []any
+			if keys, err = b.keysOf(ctx, ix, b.semantic(ctx, ix, vector).Offset(page.Offset()).Limit(max(page.Size, 1)+1)); err == nil {
+				var models []T
+				if models, err = b.load(ctx, ix, keys); err == nil {
+					paginator = pagination.NewSimple(models, page)
+				}
+			}
 		case HybridSearch:
 			var keys []any
 			if keys, err = b.hybrid(ctx, ix, vector); err == nil {

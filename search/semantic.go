@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	"go.laravel.com/db"
-	"go.laravel.com/model"
 	"go.laravel.com/pagination"
 )
 
@@ -28,8 +27,8 @@ import (
 // search's terms when the search runs. An Embedder is safe for concurrent use.
 type Embedder interface {
 	// Embed returns one embedding for each of texts, in order, each with
-	// the dimensions of the model's embedding field. Laravel passes at most
-	// 100 texts at a time.
+	// the dimensions the model's SearchEmbeddingDimensions returns. Laravel
+	// passes at most 100 texts at a time.
 	Embed(ctx context.Context, texts []string) ([]db.Vector, error)
 }
 
@@ -48,14 +47,14 @@ const (
 )
 
 // Semantic makes the search rank the models by meaning, through their
-// embedding field's similarity to the terms' embedding, most similar first,
+// embeddings' similarity to the terms' embedding, most similar first,
 // and returns a new Builder. A semantic search doesn't match the text fields,
 // so "pasta recipes" finds a post titled "How I make carbonara":
 //
 //	posts, err := search.Query[models.Post](q).Semantic().MinSimilarity(0.7).Limit(10).Get(r)
 //
-// The model needs a db.Vector field tagged search:"embedding,dimensions=N",
-// and the application an [Embedder] in laravel.Options.SearchEmbedder. On the
+// The model needs a SearchEmbeddingDimensions method, and the application an
+// [Embedder] in laravel.Options.SearchEmbedder. On the
 // database engine, the matches are the models whose similarity is at least
 // [Builder.MinSimilarity], 0.6 by default. The search's terminals return an
 // error when it also has an order, because similarity is the order.
@@ -139,10 +138,10 @@ func (b *Builder[T]) checkMode(s *Searcher, ix *index, dialect db.Dialect) error
 			errs = append(errs, fmt.Errorf("search: Weights takes positive weights, but the search of `%s` passed %v and %v", ix.Model, b.weights[0], b.weights[1]))
 		}
 	}
-	// An engine that keeps an index may embed a model without an embedding
-	// field itself, and says so when it can't...
-	if _, ok := ix.Embedding(); !ok && s.engine() == nil {
-		errs = append(errs, fmt.Errorf(`search: a %s search of `+"`%s`"+` compares embeddings, but `+"`%[3]s`"+` has no embedding field; add a db.Vector field tagged search:"embedding,dimensions=N", such as Embedding db.Vector `+"`json:\"embedding\" search:\"embedding,dimensions=1536\"`", name, ix.Model, ix.tagged()))
+	// An engine that keeps an index may embed a model that Laravel doesn't
+	// itself, and says so when it can't...
+	if !ix.embeds() && s.engine() == nil {
+		errs = append(errs, fmt.Errorf("search: a %s search of `%s` compares embeddings, but Laravel doesn't embed `%[2]s`; give it a SearchEmbeddingDimensions method that returns your embedding model's dimensions, such as func (%s) SearchEmbeddingDimensions() int { return 1536 }, and add a vector column called embedding to its table", name, ix.Model, ix.Model.Name()))
 	}
 	if _, discards := s.engine().(Discard); s.cfg.Embedder == nil && !discards && (s.engine() == nil || ix.embeds()) {
 		errs = append(errs, s.noEmbedder(ix, name+" search"))
@@ -180,7 +179,7 @@ func (b *Builder[T]) weighed() (float64, float64) {
 }
 
 // vector returns the embedding of the search's terms, or nil for a text
-// search, for a model without an embedding field, whose engine embeds the
+// search, for a model that Laravel doesn't embed, whose engine embeds the
 // terms itself, and on the discard engine, which finds nothing.
 func (b *Builder[T]) vector(ctx context.Context, s *Searcher, ix *index) (db.Vector, error) {
 	if _, discards := s.engine().(Discard); b.mode == TextSearch || !ix.embeds() || discards {
@@ -195,13 +194,12 @@ func (b *Builder[T]) vector(ctx context.Context, s *Searcher, ix *index) (db.Vec
 }
 
 // embed returns the embeddings of texts from the application's embedder, at
-// most embedBatch at a time, and checks that there's one of the dimensions of
-// ix's embedding field for each text.
+// most embedBatch at a time, and checks that there's one with ix's
+// dimensions for each text.
 func (s *Searcher) embed(ctx context.Context, ix *index, texts []string) ([]db.Vector, error) {
 	if s.cfg.Embedder == nil {
 		return nil, s.noEmbedder(ix, "sync")
 	}
-	f, _ := ix.Embedding()
 	all := make([]db.Vector, 0, len(texts))
 	for batch := range slices.Chunk(texts, embedBatch) {
 		vectors, err := s.cfg.Embedder.Embed(ctx, batch)
@@ -212,8 +210,8 @@ func (s *Searcher) embed(ctx context.Context, ix *index, texts []string) ([]db.V
 			return nil, fmt.Errorf("search: the embedder returned %d embeddings for %d texts of `%s`; return one embedding for each text, in order", len(vectors), len(batch), ix.Model)
 		}
 		for _, v := range vectors {
-			if len(v) != f.Dimensions {
-				return nil, fmt.Errorf("search: the embedder returned an embedding of %d dimensions for `%s`, whose `%s` field is tagged dimensions=%d; tag the dimensions your embedding model returns", len(v), ix.Model, f.Column, f.Dimensions)
+			if len(v) != ix.Dimensions {
+				return nil, fmt.Errorf("search: the embedder returned an embedding of %d dimensions for `%s`, whose SearchEmbeddingDimensions returns %d; return the dimensions your embedding model returns", len(v), ix.Model, ix.Dimensions)
 			}
 		}
 		all = append(all, vectors...)
@@ -222,21 +220,21 @@ func (s *Searcher) embed(ctx context.Context, ix *index, texts []string) ([]db.V
 	return all, nil
 }
 
-// semantic returns the database engine's semantic search: a model query of
-// the rows SearchIndexed keeps whose embedding is at least the search's least
-// similarity to vector, with the search's filters, most similar first, and
-// then the key, newest first.
-func (b *Builder[T]) semantic(ctx context.Context, ix *index, vector db.Vector) *model.Builder[T] {
-	f, _ := ix.Embedding()
-
-	return b.filtered(ctx, ix).WhereVectorSimilarTo(f.Column, vector, b.similarity()).OrderByDesc(ix.Key.Column).With(b.with...)
+// semantic returns the database engine's semantic search: a query of the
+// keys of the rows SearchIndexed keeps whose embedding is at least the
+// search's least similarity to vector, with the search's filters, most
+// similar first, and then the key, newest first. The model doesn't map its
+// table's embedding column, so the search queries the table's rows, and
+// loads the models of the keys it reads.
+func (b *Builder[T]) semantic(ctx context.Context, ix *index, vector db.Vector) *db.Query {
+	return b.filtered(ctx, ix).Select(ix.Key.Column).WhereVectorSimilarTo(ix.table+"."+EmbeddingColumn, vector, b.similarity()).OrderByDesc(ix.keyColumn())
 }
 
 // hybrid returns the keys of the database engine's hybrid search, best match
 // first: the first fusedHits text matches and the first fusedHits semantic
 // matches, fused by their weighted reciprocal ranks, at most fusedHits.
 func (b *Builder[T]) hybrid(ctx context.Context, ix *index, vector db.Vector) ([]any, error) {
-	text, err := b.keysOf(ctx, ix, b.database(ctx, ix).Limit(fusedHits))
+	text, err := b.keysOf(ctx, ix, b.database(ctx, ix).Limit(fusedHits).Select(ix.Key.Column))
 	if err != nil {
 		return nil, err
 	}
@@ -249,10 +247,11 @@ func (b *Builder[T]) hybrid(ctx context.Context, ix *index, vector db.Vector) ([
 	return fuse(text, semantic, textWeight, semanticWeight), nil
 }
 
-// keysOf returns the keys of the models that q reads, in its order.
-func (b *Builder[T]) keysOf(ctx context.Context, ix *index, q *model.Builder[T]) ([]any, error) {
+// keysOf returns the keys that q, a query of ix's key column, reads, in its
+// order.
+func (b *Builder[T]) keysOf(ctx context.Context, ix *index, q *db.Query) ([]any, error) {
 	keys := reflect.New(reflect.SliceOf(ix.Key.goType))
-	if err := q.Select(ix.Key.Column).GetInto(ctx, keys.Interface()); err != nil {
+	if err := q.GetInto(ctx, keys.Interface()); err != nil {
 		return nil, err
 	}
 	all := make([]any, keys.Elem().Len())
@@ -320,34 +319,20 @@ func (b *Builder[T]) hybridPage(ctx context.Context, ix *index, keys []any, page
 	return b.load(ctx, ix, keys[from:min(from+max(page.Size, 1)+extra, len(keys))])
 }
 
-// embedRows embeds the rows that a sync read and stores each embedding in the
-// row's embedding column with a query, which dispatches no model events. It
-// sets the embedding in each row's document. With keep, it embeds only the
-// rows whose column is NULL, and documents hold the others' stored
-// embeddings.
-func (s *Searcher) embedRows(ctx context.Context, ix *index, rows reflect.Value, documents []Document, keep bool) error {
-	f, _ := ix.Embedding()
+// embedRows embeds the rows that a sync read, whose documents are
+// documents, and sets each embedding in the row's document, or on the
+// database engine stores it in the row's embedding column with a query,
+// which dispatches no model events. A row without text to embed has no
+// embedding in its document, and keeps its column as it is.
+func (s *Searcher) embedRows(ctx context.Context, ix *index, rows reflect.Value, documents []Document) error {
 	var texts []string
 	var embedded []int
 	for i := range documents {
-		stored := rows.Index(i).FieldByIndex(ix.embeddingPath).Interface().(db.Vector)
-		documents[i].Values[f.Column] = value(stored)
-		if keep && stored != nil {
-			continue
+		documents[i].Values[EmbeddingColumn] = nil
+		if text := ix.embeddingText(rows.Index(i), documents[i]); strings.TrimSpace(text) != "" {
+			texts = append(texts, text)
+			embedded = append(embedded, i)
 		}
-		text := ix.embeddingText(rows.Index(i), documents[i])
-		if strings.TrimSpace(text) == "" {
-			// There's nothing to embed, so the row has no embedding...
-			if stored != nil {
-				if err := ix.storeEmbedding(ctx, documents[i].Key, nil); err != nil {
-					return err
-				}
-				documents[i].Values[f.Column] = nil
-			}
-			continue
-		}
-		texts = append(texts, text)
-		embedded = append(embedded, i)
 	}
 	if len(texts) == 0 {
 		return nil
@@ -358,10 +343,13 @@ func (s *Searcher) embedRows(ctx context.Context, ix *index, rows reflect.Value,
 		return err
 	}
 	for j, i := range embedded {
-		if err := ix.storeEmbedding(ctx, documents[i].Key, vectors[j]); err != nil {
-			return err
+		documents[i].Values[EmbeddingColumn] = vectors[j]
+		if s.engine() != nil {
+			continue
 		}
-		documents[i].Values[f.Column] = vectors[j]
+		if _, err := db.Table(ix.table).Where(ix.Key.Column, "=", documents[i].Key).Update(ctx, db.Values{EmbeddingColumn: vectors[j]}); err != nil {
+			return fmt.Errorf("search: storing the embedding of `%s` %v: %w", ix.Model, documents[i].Key, err)
+		}
 	}
 
 	return nil
@@ -384,16 +372,4 @@ func (ix *index) embeddingText(m reflect.Value, d Document) string {
 	}
 
 	return strings.Join(parts, "\n\n")
-}
-
-// storeEmbedding writes vector, or NULL when it's nil, to the embedding column
-// of the row with key.
-func (ix *index) storeEmbedding(ctx context.Context, key any, vector db.Vector) error {
-	f, _ := ix.Embedding()
-	_, err := db.Table(ix.table).Where(ix.Key.Column, "=", key).Update(ctx, db.Values{f.Column: vector})
-	if err != nil {
-		return fmt.Errorf("search: storing the embedding of `%s` %v: %w", ix.Model, key, err)
-	}
-
-	return nil
 }
