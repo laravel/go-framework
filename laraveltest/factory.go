@@ -97,7 +97,7 @@ func (c *Client) modelExists[M any](m *M) bool {
 	c.t.Helper()
 
 	_, err := model.Fresh(c.Context(), m)
-	if notFound := (*db.NotFoundError)(nil); errors.As(err, &notFound) {
+	if _, notFound := errors.AsType[*db.NotFoundError](err); notFound {
 		return false
 	}
 	if err != nil {
@@ -126,14 +126,11 @@ func (c *Client) Faker() *factory.Faker {
 
 // fakerFor returns a faker for app that draws from t's seeded faker.
 func fakerFor(t testing.TB, app *laravel.App) *factory.Faker {
-	base, ok := fakers.Load(t)
-	if !ok {
-		name := fnv.New64a()
-		name.Write([]byte(t.Name()))
-		var loaded bool
-		if base, loaded = fakers.LoadOrStore(t, &factory.Faker{Seed: name.Sum64()}); !loaded {
-			t.Cleanup(func() { fakers.Delete(t) })
-		}
+	name := fnv.New64a()
+	name.Write([]byte(t.Name()))
+	base, loaded := fakers.LoadOrStore(t, &factory.Faker{Seed: name.Sum64()})
+	if !loaded {
+		t.Cleanup(func() { fakers.Delete(t) })
 	}
 	ctx := app.Context(t.Context())
 
