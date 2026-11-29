@@ -252,8 +252,6 @@ time=2026-11-10T03:53:15.478Z level=ERROR msg="charge declined" method=POST path
 time=2026-11-10T03:54:02.031Z level=ERROR msg="panic: runtime error: index out of range [3] with length 3" method=GET path=/reports location=/srv/app/handlers/reports/reports.go:27 type=*web.PanicError stack="goroutine 34 [running]:\n…" request_id=0b7e2d4c9a1f4e6b8d3c5a7f9e1b2d4c
 ```
 
-The error that fails a command, a queued job, or a function you scheduled with `Call` gets the same fields. Its `location` is where the command's `Run`, the job's `Handle`, or the scheduled function is declared, or the line that panicked.
-
 The error handler only logs `5xx` failures. Client errors such as a `404` or failed validation are expected outcomes and don't produce `error` lines. To exclude a specific server error from your logs as well, [ignore it](errors.md#ignoring-errors).
 
 When you handle an error and carry on, report it rather than logging it yourself. Call [`r.Report`](errors.md#reporting-and-carrying-on) in a handler, or `laravel.Report(ctx, err)` in other code, and Laravel logs the error and passes it to your error tracker.
