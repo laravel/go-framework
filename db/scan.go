@@ -217,7 +217,7 @@ func scanRow(rows *rows, fields [][]int, ptr reflect.Value, keys *keyScan) error
 		}
 		plain = []any{rows.db.target(ptr.Elem())}
 	}
-	values := keys.targets(rows.db)
+	values := keys.targets()
 	dests := make([]any, 0, len(keys.at))
 	for _, k := range keys.at {
 		if k >= 0 {

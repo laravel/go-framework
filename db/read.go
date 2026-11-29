@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"math"
 	"reflect"
 	"slices"
 	"strconv"
@@ -98,17 +99,8 @@ func (q *Query) compileUnion(conn *DB) (string, []any, error) {
 func unionOrders(orders []order) []order {
 	orders = slices.Clone(orders)
 	for i, o := range orders {
-		column := withoutTable(o.column)
-		if column == o.column {
-			continue
-		}
-		direction := " asc"
-		if o.desc {
-			direction = " desc"
-		}
-		orders[i].sql = func(conn *DB) (Expr, error) {
-			sql, err := conn.dialect.ordered(column)
-			return Expr{SQL: sql + direction}, err
+		if column := withoutTable(o.column); column != o.column {
+			orders[i].sql = sortedBy(column, o.desc)
 		}
 	}
 
@@ -118,18 +110,12 @@ func unionOrders(orders []order) []order {
 // orderSQL returns the order by clause, and args with its values added.
 func orderSQL(conn *DB, orders []order, groups []string, args []any) (string, []any, error) {
 	exprs, err := compiledOrders(conn, orders, groups)
-	var sb strings.Builder
-	for i, order := range exprs {
-		if i == 0 {
-			sb.WriteString(" order by ")
-		} else {
-			sb.WriteString(", ")
-		}
-		sb.WriteString(order.SQL)
-		args = append(args, order.Args...)
+	if err != nil || len(exprs) == 0 {
+		return "", args, err
 	}
+	sql, orderArgs := joined(exprs)
 
-	return sb.String(), args, err
+	return " order by " + sql, append(args, orderArgs...), nil
 }
 
 // compiledOrders writes each order. A JSON path that the query groups by
@@ -142,10 +128,7 @@ func compiledOrders(conn *DB, orders []order, groups []string) ([]Expr, error) {
 		if strings.Contains(o.column, "->") && slices.Contains(groups, o.column) {
 			sql = func(conn *DB) (Expr, error) {
 				column, err := conn.dialect.column(o.column)
-				if o.desc {
-					return Expr{SQL: column + " desc"}, err
-				}
-				return Expr{SQL: column + " asc"}, err
+				return Expr{SQL: column + directionSQL(o.desc)}, err
 			}
 		}
 		var err error
@@ -170,6 +153,18 @@ func compile(conn *DB, fragments []fragment) ([]Expr, error) {
 	return exprs, nil
 }
 
+// joined returns the SQL of exprs separated by commas, and their args.
+func joined(exprs []Expr) (string, []any) {
+	sqls := make([]string, len(exprs))
+	var args []any
+	for i, expr := range exprs {
+		sqls[i] = expr.SQL
+		args = append(args, expr.Args...)
+	}
+
+	return strings.Join(sqls, ", "), args
+}
+
 // compileBody writes the select statement up to its having clause.
 func (q *Query) compileBody(conn *DB) (string, []any, error) {
 	d := conn.dialect
@@ -183,7 +178,6 @@ func (q *Query) compileBody(conn *DB) (string, []any, error) {
 	}
 
 	var sb strings.Builder
-	var args []any
 	sb.WriteString("select ")
 	if q.distinct {
 		sb.WriteString("distinct ")
@@ -191,13 +185,8 @@ func (q *Query) compileBody(conn *DB) (string, []any, error) {
 	if len(columns) == 0 {
 		sb.WriteString("*")
 	}
-	for i, column := range columns {
-		if i > 0 {
-			sb.WriteString(", ")
-		}
-		sb.WriteString(column.SQL)
-		args = append(args, column.Args...)
-	}
+	list, args := joined(columns)
+	sb.WriteString(list)
 	if q.keys != nil {
 		keys, err := q.keys.keySQL(d)
 		if err != nil {
@@ -269,34 +258,12 @@ func (q *Query) compileLimitPer(conn *DB) (string, []any, error) {
 		return "", nil, err
 	}
 	over := "partition by " + partition
-	var orderArgs []any
-	for i, order := range orders {
-		if i == 0 {
-			over += " order by "
-		} else {
-			over += ", "
-		}
-		over += order.SQL
-		orderArgs = append(orderArgs, order.Args...)
+	order, orderArgs := joined(orders)
+	if order != "" {
+		over += " order by " + order
 	}
 
-	// The outer select names the query's columns, so a read of one column,
-	// such as Pluck's, doesn't read laravel_row too. Whole tables and raw
-	// expressions can't be named, so their rows have it.
-	outer := []string{}
-	for _, column := range columns {
-		name := column.SQL
-		if _, alias, ok := cutAlias(name); ok {
-			name = alias
-		} else if i := strings.LastIndex(name, "."); i >= 0 {
-			name = name[i+1:]
-		}
-		if name == "*" || strings.ContainsAny(name, "( ") {
-			outer = []string{}
-			break
-		}
-		outer = append(outer, name)
-	}
+	outer := outerNames(columns)
 	if len(outer) == 0 {
 		outer = []string{"*"}
 	} else if q.keys != nil {
@@ -308,11 +275,7 @@ func (q *Query) compileLimitPer(conn *DB) (string, []any, error) {
 	inner := q.clone()
 	inner.limitPer, inner.limit, inner.offset, inner.orders, inner.lock, inner.wait = "", nil, 0, nil, "", ""
 	if len(inner.columns) == 0 {
-		table := q.table
-		if _, alias, ok := cutAlias(table); ok {
-			table = alias
-		}
-		inner.columns = []selected{named(table + ".*")}
+		inner.columns = []selected{named(q.alias() + ".*")}
 	}
 	inner.columns = append(inner.columns, unnamed(fixed("row_number() over ("+over+") as laravel_row", orderArgs...)))
 	sql, args, err := inner.compileSelect(conn)
@@ -326,6 +289,28 @@ func (q *Query) compileLimitPer(conn *DB) (string, []any, error) {
 	}
 
 	return "select " + strings.Join(outer, ", ") + " from (" + sql + ") as laravel_table where " + strings.Join(rows, " and ") + " order by laravel_row", args, err
+}
+
+// outerNames returns the names of columns in the rows of a subquery that
+// selects them, so a read of one column, such as Pluck's, doesn't read
+// LimitPer's laravel_row too. It returns nil when a column is a whole table
+// or raw SQL, which have no name.
+func outerNames(columns []Expr) []string {
+	var names []string
+	for _, column := range columns {
+		name := column.SQL
+		if _, alias, ok := cutAlias(name); ok {
+			name = alias
+		} else if i := strings.LastIndex(name, "."); i >= 0 {
+			name = name[i+1:]
+		}
+		if name == "*" || strings.ContainsAny(name, "( ") {
+			return nil
+		}
+		names = append(names, name)
+	}
+
+	return names
 }
 
 func conditionSQL(conn *DB, conditions []condition) (string, []any, error) {
@@ -485,11 +470,8 @@ func (q *Query) qualify(column string) string {
 	if len(q.joins) == 0 || strings.Contains(column, ".") {
 		return column
 	}
-	if _, alias, ok := cutAlias(q.table); ok {
-		return alias + "." + column
-	}
 
-	return q.table + "." + column
+	return q.alias() + "." + column
 }
 
 // Sole returns the sole matching row scanned as T. It returns a
@@ -587,13 +569,16 @@ func (q *Query) only(column string) *Query {
 // Exists reports whether at least one row matches the query.
 func (q *Query) Exists(ctx context.Context) (bool, error) {
 	conn := q.conn(ctx)
-	c := q.clone()
-	c.columns, c.orders, c.keys = []selected{unnamed(fixed("1"))}, nil, nil
-	sql, args, err := c.Limit(1).compileSelect(conn)
+	var sql string
+	var args []any
+	var err error
 	if len(q.unions) > 0 {
-		var inner string
-		inner, args, err = q.compileSelect(conn)
-		sql = "select 1 from (" + inner + ") as laravel_union limit 1"
+		sql, args, err = q.compileSelect(conn)
+		sql = "select 1 from (" + sql + ") as laravel_union limit 1"
+	} else {
+		c := q.clone()
+		c.columns, c.orders, c.keys = []selected{unnamed(fixed("1"))}, nil, nil
+		sql, args, err = c.Limit(1).compileSelect(conn)
 	}
 	if err != nil {
 		return false, err
@@ -614,10 +599,7 @@ func (q *Query) Exists(ctx context.Context) (bool, error) {
 // returns the number of rows the query itself would produce (such as the number
 // of groups).
 func (q *Query) Count(ctx context.Context) (int, error) {
-	var count int
-	err := q.aggregate(ctx, "count(*)", "", &count)
-
-	return count, err
+	return aggregated[int](ctx, q, "count(*)", "")
 }
 
 // CountDistinct returns the number of distinct non-null values in column across
@@ -625,10 +607,7 @@ func (q *Query) Count(ctx context.Context) (int, error) {
 //
 //	buyers, err := db.Table("orders").CountDistinct(ctx, "user_id")
 func (q *Query) CountDistinct(ctx context.Context, column string) (int, error) {
-	var count int
-	err := q.aggregate(ctx, "count(distinct %s)", column, &count)
-
-	return count, err
+	return aggregated[int](ctx, q, "count(distinct %s)", column)
 }
 
 // Sum returns the sum of column across matching rows as V, or 0 when no rows
@@ -846,19 +825,9 @@ func (q *Query) chunkByID[T any](ctx context.Context, size int, key string, desc
 		if desc {
 			after = "<"
 		}
-		var remaining *int
-		if q.limit != nil {
-			remaining = new(*q.limit)
-		}
+		types := keyTypes(q, reflect.TypeFor[T](), []string{column})
 		var last any
-		for {
-			n := size
-			if remaining != nil {
-				n = min(n, *remaining)
-			}
-			if n == 0 {
-				return
-			}
+		for n := range pageSizes(size, q.limit) {
 			page := base.clone()
 			page.orders = nil
 			page = page.Limit(n).orderBy(column, desc)
@@ -866,7 +835,7 @@ func (q *Query) chunkByID[T any](ctx context.Context, size int, key string, desc
 				// The key condition already skips the rows before this page.
 				page = page.Offset(0).Where(column, after, last)
 			}
-			keys := &pageKeys{columns: []string{column}, types: keyTypes(q, reflect.TypeFor[T](), []string{column})}
+			keys := &pageKeys{columns: []string{column}, types: types}
 			page.keys = keys
 
 			rows, err := get(ctx, page)
@@ -892,9 +861,20 @@ func (q *Query) chunkByID[T any](ctx context.Context, size int, key string, desc
 			if len(rows) > 0 && !yield(rows, nil) || read < n {
 				return
 			}
-			if remaining != nil {
-				*remaining -= n
-			}
+		}
+	}
+}
+
+// pageSizes yields the size of each page, at most size, until the pages
+// hold limit rows, when the query has a limit.
+func pageSizes(size int, limit *int) iter.Seq[int] {
+	return func(yield func(int) bool) {
+		remaining := math.MaxInt
+		if limit != nil {
+			remaining = *limit
+		}
+		for n := min(size, remaining); n > 0 && yield(n); n = min(size, remaining) {
+			remaining -= n
 		}
 	}
 }
@@ -958,19 +938,7 @@ func (q *Query) ChunkFunc[T any](ctx context.Context, size int, get func(context
 		}
 
 		offset := q.offset
-		var remaining *int
-		if q.limit != nil {
-			remaining = new(*q.limit)
-		}
-		for {
-			n := size
-			if remaining != nil {
-				n = min(n, *remaining)
-			}
-			if n == 0 {
-				return
-			}
-
+		for n := range pageSizes(size, q.limit) {
 			rows, err := get(ctx, q.Offset(offset).Limit(n))
 			if err != nil {
 				yield(nil, err)
@@ -980,9 +948,6 @@ func (q *Query) ChunkFunc[T any](ctx context.Context, size int, get func(context
 				return
 			}
 			offset += n
-			if remaining != nil {
-				*remaining -= n
-			}
 		}
 	}
 }

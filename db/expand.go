@@ -16,20 +16,34 @@ import (
 // before any SQL runs, because `in ()` is invalid SQL. Check for empty slices
 // when the values come from user input.
 func In(values any) Expr {
-	list := reflect.ValueOf(values)
-	if list.Kind() != reflect.Slice && list.Kind() != reflect.Array {
+	args, ok := elements(values)
+	switch {
+	case !ok:
 		return Expr{err: fmt.Errorf("db: In needs a slice, but it was given %T", values)}
-	}
-	if list.Len() == 0 {
+	case len(args) == 0:
 		return Expr{err: errors.New("db: In was given an empty slice, which no SQL list can hold: check for one before you run the query")}
 	}
 
-	args := make([]any, list.Len())
-	for i := range args {
-		args[i] = list.Index(i).Interface()
+	return expanded(placeholders(len(args)), args)
+}
+
+// elements returns the elements of a slice or an array, or false for any
+// other value.
+func elements(values any) ([]any, bool) {
+	list := reflect.ValueOf(values)
+	if list.Kind() != reflect.Slice && list.Kind() != reflect.Array {
+		return nil, false
+	}
+	out := make([]any, list.Len())
+	for i := range out {
+		out[i] = list.Index(i).Interface()
 	}
 
-	return expanded(placeholders(len(args)), args)
+	return out, true
+}
+
+func placeholders(n int) string {
+	return strings.TrimSuffix(strings.Repeat("?, ", n), ", ")
 }
 
 // Rows expands a slice or array of structs or [Values] maps into parenthesized
