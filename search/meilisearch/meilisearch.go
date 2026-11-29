@@ -116,7 +116,7 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 		for i, o := range request.Orders {
 			sort[i] = o.Column + ":" + direction(o.Desc)
 		}
-		// Meilisearch breaks ties oldest key first, and Laravel newest...
+		// Meilisearch breaks ties oldest key first, and Laravel newest.
 		if !slices.ContainsFunc(request.Orders, func(o search.Order) bool { return o.Column == index.Key.Column }) {
 			sort = append(sort, index.Key.Column+":desc")
 		}
@@ -127,7 +127,7 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 			return search.Hits{}, err
 		}
 	}
-	// Pages count every match, which offset and limit only estimate...
+	// Pages count every match, which offset and limit only estimate.
 	if request.Offset%request.Limit == 0 {
 		body["page"], body["hitsPerPage"] = request.Offset/request.Limit+1, request.Limit
 	} else {
@@ -225,7 +225,7 @@ func (e *Engine) SyncIndex(ctx context.Context, index *search.Index) error {
 			return err
 		}
 		// The index exists once Meilisearch runs the task that creates it,
-		// and its settings come from it...
+		// and its settings come from it.
 		if err := e.await(ctx, index, res.Body, "create"); err != nil {
 			return err
 		}
@@ -250,17 +250,17 @@ func (e *Engine) SyncIndex(ctx context.Context, index *search.Index) error {
 	embedders, _ := want["embedders"].(map[string]any)
 	delete(want, "embedders")
 	// Meilisearch ranks by relevance before it sorts, and an order replaces
-	// relevance, so sort goes first among the index's ranking rules...
+	// relevance, so sort goes first among the index's ranking rules.
 	want["rankingRules"] = append([]string{"sort"}, slices.DeleteFunc(slices.Clone(current.RankingRules), func(rule string) bool { return rule == "sort" })...)
 	changed := map[string]any{}
 	if _, ok := current.Embedders[laravelEmbedder]; ok && embedders[laravelEmbedder] == nil {
 		// MEILISEARCH_EMBEDDING_SOURCE is no longer set, so the embedder
-		// search:index set up goes...
+		// search:index set up goes.
 		changed[laravelEmbedder] = nil
 	}
 	for name, embedder := range embedders {
 		for field, value := range embedder.(map[string]any) {
-			// Meilisearch masks the API key it answers with...
+			// Meilisearch masks the API key it answers with.
 			if field == "apiKey" {
 				continue
 			}

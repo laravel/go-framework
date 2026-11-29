@@ -134,7 +134,7 @@ func (ix *index) changed(e any) bool {
 	// Go's query conditions are closures, so the columns SearchIndexed reads
 	// are unknown, and any update may move the row in or out of the index.
 	// A document and an embedding input read columns Laravel can't see
-	// either...
+	// either.
 	if ix.indexed != nil || ix.doc != nil || ix.embeddingInput {
 		return true
 	}
@@ -205,7 +205,7 @@ func (s *Searcher) apply(ctx context.Context, ix *index, keys []any) error {
 	if !s.syncs(ix) || len(keys) == 0 {
 		return nil
 	}
-	// The row was just written, so a replica may not have it yet...
+	// The row was just written, so a replica may not have it yet.
 	ctx = db.From(ctx).Writer().Context(ctx)
 	rows, err := ix.read(ctx, keys)
 	if err != nil {
@@ -349,7 +349,7 @@ func Sync(ctx context.Context, models any) error {
 	if q, ok := models.(interface {
 		Select(columns ...string) *db.Query
 	}); ok {
-		// A *model.Builder[T]'s Get returns a []T...
+		// A *model.Builder[T]'s Get returns a []T.
 		ix, err := s.index(v.MethodByName("Get").Type().Out(0).Elem())
 		if err != nil || !s.syncs(ix) {
 			return err
@@ -465,7 +465,7 @@ func (j syncJob) Handle(ctx context.Context) error {
 	}
 
 	// Another worker syncs the row, so this job tries again once it's
-	// done, and reads the row as that sync left it...
+	// done, and reads the row as that sync left it.
 	ran, err := cache.Lock(ctx, ix.lockName(keys[0]), lockTTL).Run(ctx, func(ctx context.Context) error {
 		return syncing(ix, keys, s.apply(ctx, ix, keys))
 	})

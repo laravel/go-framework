@@ -32,7 +32,7 @@ func (cmd *searchImportCommand) Run(ctx context.Context, c *console.Console) err
 	}
 
 	// The database engine's table is the index, so an import there only
-	// embeds the rows...
+	// embeds the rows.
 	switch {
 	case imported.Skipped:
 		c.Infof(nothingToDo, imported.Engine)

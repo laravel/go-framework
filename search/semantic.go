@@ -138,7 +138,7 @@ func (b *Builder[T]) checkMode(s *Searcher, ix *index, dialect db.Dialect) error
 		}
 	}
 	// An engine that keeps an index may embed a model that Laravel doesn't
-	// itself, and says so when it can't...
+	// itself, and says so when it can't.
 	if !ix.embeds() && s.engine == nil {
 		errs = append(errs, fmt.Errorf("search: a %s search of `%s` compares embeddings, but Laravel doesn't embed `%[2]s`; give it a SearchEmbeddingDimensions method that returns your embedding model's dimensions, such as func (%s) SearchEmbeddingDimensions() int { return 1536 }, and add a vector column called embedding to its table", name, ix.Model, ix.Model.Name()))
 	}
@@ -338,7 +338,7 @@ func (s *Searcher) embedRows(ctx context.Context, ix *index, rows reflect.Value,
 		return nil
 	}
 	// A row without text stores NULL, so it loses the embedding of the
-	// text it had...
+	// text it had.
 	for _, d := range documents {
 		var embedding any
 		if vector, ok := d.Values[EmbeddingColumn].(db.Vector); ok {

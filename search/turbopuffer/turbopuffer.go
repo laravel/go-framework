@@ -90,7 +90,7 @@ func (e *Engine) send(ctx context.Context, method, name, rest string, body any, 
 	}
 	route := "/v2/namespaces/" + name + rest
 	if method == "GET" {
-		// Turbopuffer reads a namespace's metadata on its v1 API...
+		// Turbopuffer reads a namespace's metadata on its v1 API.
 		route = "/v1/namespaces/" + name + rest
 	}
 	c := httpclient.BaseURL("https://" + cmp.Or(e.settings.Region, "gcp-us-central1") + ".turbopuffer.com").Token(e.settings.APIKey).AcceptJSON()
@@ -137,7 +137,7 @@ func (e *Engine) Upsert(ctx context.Context, index *search.Index, documents []se
 		row["id"] = d.Values[index.Key.Column]
 		// Every row of a namespace with a vector attribute has a vector,
 		// so a row without text has a zero vector, which ranks last, and
-		// Turbopuffer refuses to embed empty text, so it embeds a space...
+		// Turbopuffer refuses to embed empty text, so it embeds a space.
 		if index.Dimensions > 0 && row[search.EmbeddingColumn] == nil {
 			row[search.EmbeddingColumn] = make([]float32, index.Dimensions)
 		}
@@ -208,7 +208,7 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 	filter := filters(index, request.Filters)
 
 	// A page past the first maxWindow matches, such as one a reader typed
-	// into the URL, is empty...
+	// into the URL, is empty.
 	hits := search.Hits{Keys: []string{}}
 	if window := min(request.Offset+request.Limit, maxWindow); request.Offset < window {
 		query, err := e.query(index, request, filter, window)
@@ -237,7 +237,7 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 		if err := json.Unmarshal(res.Body, &hits.Raw); err != nil {
 			return search.Hits{}, err
 		}
-		// A reranked multi-query's answer is one combined list...
+		// A reranked multi-query's answer is one combined list.
 		rows := found.Rows
 		if request.Mode == search.HybridSearch && len(found.Results) > 0 {
 			rows = found.Results[0].Rows
@@ -254,7 +254,7 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 
 	// A BM25 query ranks the documents with any of the terms' tokens in a
 	// text field, or a word that starts with the last, above zero, and a
-	// nearest-neighbor query ranks every document...
+	// nearest-neighbor query ranks every document.
 	var matching any = filter
 	if request.Terms != "" && request.Mode == search.TextSearch {
 		var tokens []any

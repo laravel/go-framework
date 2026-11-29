@@ -435,7 +435,7 @@ func (b *Builder[T]) database(ctx context.Context, ix *index) *model.Builder[T] 
 			q = q.OrderBy(o.Column)
 		}
 	}
-	// Matches that tie stay on the same page from one request to the next...
+	// Matches that tie stay on the same page from one request to the next.
 	q = q.OrderByDesc(ix.Key.Column)
 
 	return q.With(b.with...)

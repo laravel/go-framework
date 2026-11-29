@@ -99,7 +99,7 @@ func (e *Engine) Upsert(ctx context.Context, index *search.Index, documents []se
 		values := maps.Clone(d.Values)
 		values["id"] = text(d.Values[index.Key.Column])
 		if index.Dimensions > 0 && values[search.EmbeddingColumn] == nil {
-			// The field is optional, and Typesense rejects a null vector...
+			// The field is optional, and Typesense rejects a null vector.
 			delete(values, search.EmbeddingColumn)
 			unembedded = append(unembedded, d.Values[index.Key.Column])
 		}
@@ -111,8 +111,8 @@ func (e *Engine) Upsert(ctx context.Context, index *search.Index, documents []se
 		body.WriteByte('\n')
 	}
 
-	// ...and Typesense's vector index keeps the vector of a document that
-	// an upsert leaves without one, so those documents go first...
+	// Typesense's vector index keeps the vector of a document that an
+	// upsert leaves without one, so those documents are deleted first.
 	if len(unembedded) > 0 {
 		if err := e.Delete(ctx, index, unembedded); err != nil {
 			return err
@@ -332,7 +332,7 @@ func (e *Engine) semantic(index *search.Index, request search.Request, params ur
 	case e.settings.EmbeddingModel == "":
 		return fmt.Errorf("search: a semantic or hybrid search of collection %s needs embeddings; give %s a SearchEmbeddingDimensions method and set laravel.Options.SearchEmbedder, or set TYPESENSE_EMBEDDING_MODEL to a model Typesense embeds with, such as ts/all-MiniLM-L12-v2", index.Name, index.Model)
 	case request.Mode == search.SemanticSearch:
-		// Remote embedders reject prefix searches on embedding fields...
+		// Remote embedders reject prefix searches on embedding fields.
 		params.Set("query_by", nativeField)
 		params.Del("query_by_weights")
 		params.Set("prefix", "false")
@@ -369,7 +369,7 @@ func parameters(index *search.Index, request search.Request) (url.Values, error)
 		columns[i], weights[i] = f.Column, strconv.Itoa(f.Weight)
 		weighted = weighted || f.Weight != 1
 	}
-	// Typesense lists every document for *...
+	// Typesense lists every document for the query *.
 	params := url.Values{"q": {cmp.Or(request.Terms, "*")}, "query_by": {strings.Join(columns, ",")}}
 	if weighted {
 		params.Set("query_by_weights", strings.Join(weights, ","))
@@ -536,7 +536,8 @@ func (e *Engine) SyncIndex(ctx context.Context, index *search.Index) error {
 	var missing []field
 	for _, f := range e.schema(index)["fields"].([]field) {
 		if !slices.ContainsFunc(existing.Fields, func(e field) bool { return e.Name == f.Name }) {
-			// Typesense embeds a field it embeds for every document...
+			// Typesense computes a field it embeds for every document, so only
+			// the other new fields are optional.
 			f.Optional = f.Optional || f.Embed == nil
 			missing = append(missing, f)
 		}
