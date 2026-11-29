@@ -14,10 +14,8 @@ import (
 // its default. A true value renders the attribute's bare name, as in
 // disabled, and false leaves it out. Values are escaped.
 func merge(attrs, defaults map[string]any) template.HTMLAttr {
-	merged := maps.Clone(defaults)
-	if merged == nil {
-		merged = map[string]any{}
-	}
+	merged := map[string]any{}
+	maps.Copy(merged, defaults)
 	for name, value := range attrs {
 		if def, ok := merged[name]; ok && (name == "class" || name == "style") {
 			separator := " "
