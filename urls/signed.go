@@ -76,13 +76,11 @@ func (g *Generator) TemporarySignedURLUntil(path string, expires time.Time, quer
 	if g.Key == "" {
 		return "", crypt.ErrMissingKey
 	}
-	values := url.Values{}
-	for name, value := range query {
-		if err := reserved(name); err != nil {
-			return "", fmt.Errorf("urls: %w", err)
-		}
-		values[name] = value
+	if err := reserved(query); err != nil {
+		return "", fmt.Errorf("urls: %w", err)
 	}
+	values := url.Values{}
+	maps.Copy(values, query)
 	values.Set("expires", strconv.FormatInt(expires.Unix(), 10))
 
 	return g.sign(join(g.Root, "/"+strings.TrimLeft(path, "/")) + "?" + values.Encode()), nil
@@ -95,13 +93,11 @@ func (g *Generator) signedRoute(name string, given []any, signed Params) (string
 		return "", crypt.ErrMissingKey
 	}
 	params, err := paramsOf(given)
+	if err == nil {
+		err = reserved(params)
+	}
 	if err != nil {
 		return "", fmt.Errorf("urls: route %q: %w", name, err)
-	}
-	for param := range params {
-		if err := reserved(param); err != nil {
-			return "", fmt.Errorf("urls: route %q: %w", name, err)
-		}
 	}
 	maps.Copy(signed, params)
 
@@ -114,9 +110,11 @@ func (g *Generator) signedRoute(name string, given []any, signed Params) (string
 }
 
 // reserved reports a parameter that a signed URL keeps for itself.
-func reserved(name string) error {
-	if name == "signature" || name == "expires" {
-		return fmt.Errorf("%q is reserved in signed URLs, so rename the parameter", name)
+func reserved[V any](params map[string]V) error {
+	for _, name := range []string{"signature", "expires"} {
+		if _, ok := params[name]; ok {
+			return fmt.Errorf("%q is reserved in signed URLs, so rename the parameter", name)
+		}
 	}
 
 	return nil
