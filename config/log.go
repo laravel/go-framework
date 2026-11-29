@@ -87,7 +87,7 @@ func parseLogLevels(value string) (parsedLevels, error) {
 		if pkg, lvl, ok := strings.Cut(part, "="); ok {
 			pkg = strings.TrimSpace(pkg)
 			if pkg == "" {
-				return parsedLevels{}, errors.New("isn't a log level: debug, info, warning, or error")
+				return parsedLevels{}, errLevel
 			}
 			parsed, err := parseLevel(strings.TrimSpace(lvl))
 			if err != nil {
@@ -100,7 +100,7 @@ func parseLogLevels(value string) (parsedLevels, error) {
 			continue
 		}
 		if baseSet {
-			return parsedLevels{}, errors.New("isn't a log level: debug, info, warning, or error")
+			return parsedLevels{}, errLevel
 		}
 		parsed, err := parseLevel(part)
 		if err != nil {
@@ -110,11 +110,13 @@ func parseLogLevels(value string) (parsedLevels, error) {
 		baseSet = true
 	}
 	if !baseSet && len(out.packages) == 0 {
-		return parsedLevels{}, errors.New("isn't a log level: debug, info, warning, or error")
+		return parsedLevels{}, errLevel
 	}
 
 	return out, nil
 }
+
+var errLevel = errors.New("isn't a log level: debug, info, warning, or error")
 
 var errChannels = errors.New("isn't a list of the log channels stderr, stdout, daily, and laravel-cloud-socket")
 
@@ -152,7 +154,7 @@ func parseLevel(value string) (slog.Level, error) {
 		return slog.LevelError, nil
 	}
 
-	return 0, errors.New("isn't a log level: debug, info, warning, or error")
+	return 0, errLevel
 }
 
 func parseLogFormat(value string) (string, error) {

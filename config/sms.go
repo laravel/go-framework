@@ -1,6 +1,7 @@
 package config
 
 import (
+	"cmp"
 	"strings"
 	"time"
 )
@@ -59,18 +60,13 @@ type Telnyx struct {
 }
 
 func smsFromEnv(env *Env) SMS {
-	key, ok := env.Lookup("TELNYX_KEY")
-	if !ok {
-		key = env.String("TELNYX_API_KEY", "")
-	}
-
 	return SMS{
 		Sender:          strings.ToLower(env.String("SMS_SENDER", "log")),
 		From:            env.String("SMS_FROM", ""),
 		QueueConnection: env.String("SMS_QUEUE_CONNECTION", ""),
 		Queue:           env.String("SMS_QUEUE", ""),
 		Telnyx: Telnyx{
-			Key:                key,
+			Key:                cmp.Or(env.String("TELNYX_KEY", ""), env.String("TELNYX_API_KEY", "")),
 			MessagingProfileID: env.String("TELNYX_MESSAGING_PROFILE_ID", ""),
 		},
 	}

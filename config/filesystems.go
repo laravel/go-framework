@@ -90,6 +90,14 @@ type AWSCredentials struct {
 	SessionToken string
 }
 
+func awsCredentialsFromEnv(env *Env) AWSCredentials {
+	return AWSCredentials{
+		AccessKeyID:     env.String("AWS_ACCESS_KEY_ID", ""),
+		SecretAccessKey: env.String("AWS_SECRET_ACCESS_KEY", ""),
+		SessionToken:    env.String("AWS_SESSION_TOKEN", ""),
+	}
+}
+
 // CloudDisk stores files in a Laravel Cloud Object Storage bucket. On Laravel
 // Cloud, [FromEnv] registers one CloudDisk for each bucket attached to the
 // environment under the disk name configured in the dashboard, so you only
@@ -156,16 +164,12 @@ func filesystemsFromEnv(env *Env) Filesystems {
 	}
 	if bucket := env.String("AWS_BUCKET", ""); bucket != "" {
 		disks["s3"] = S3Disk{
-			Bucket:    bucket,
-			Region:    env.String("AWS_DEFAULT_REGION", ""),
-			Endpoint:  env.String("AWS_ENDPOINT", ""),
-			PathStyle: env.Bool("AWS_USE_PATH_STYLE_ENDPOINT", false),
-			URL:       env.String("AWS_URL", ""),
-			Credentials: AWSCredentials{
-				AccessKeyID:     env.String("AWS_ACCESS_KEY_ID", ""),
-				SecretAccessKey: env.String("AWS_SECRET_ACCESS_KEY", ""),
-				SessionToken:    env.String("AWS_SESSION_TOKEN", ""),
-			},
+			Bucket:      bucket,
+			Region:      env.String("AWS_DEFAULT_REGION", ""),
+			Endpoint:    env.String("AWS_ENDPOINT", ""),
+			PathStyle:   env.Bool("AWS_USE_PATH_STYLE_ENDPOINT", false),
+			URL:         env.String("AWS_URL", ""),
+			Credentials: awsCredentialsFromEnv(env),
 		}
 	}
 
