@@ -84,13 +84,10 @@ type tag struct {
 
 // tags resolves the request's layers and returns the head's tags.
 func (st *state) tags(above []Head) ([]tag, error) {
-	page := st.page
 	st.mu.Lock()
-	merged, status := st.merged, st.status
+	own, status := st.merged, st.status
 	st.mu.Unlock()
 
-	defaults := st.config.Defaults
-	own := merged
 	for _, h := range above {
 		own = overlay(own, h)
 	}
@@ -101,18 +98,16 @@ func (st *state) tags(above []Head) ([]tag, error) {
 			failure = overlay(failure, st.config.Errors(status))
 		}
 	}
+	defaults, page := st.config.Defaults, st.page
 	h := overlay(overlay(defaults, own), failure)
 
 	template := cmp.Or(h.TitleTemplate, "%s · "+page.Name)
 	if strings.Count(template, "%s") != 1 {
 		return nil, fmt.Errorf("head: the title template %q must hold %%s once", template)
 	}
-	title := page.Name
-	switch {
-	case own.Title != "" || failure.Title != "":
+	title := cmp.Or(defaults.Title, page.Name)
+	if own.Title != "" || failure.Title != "" {
 		title = strings.Replace(template, "%s", h.Title, 1)
-	case defaults.Title != "":
-		title = defaults.Title
 	}
 
 	canonical := h.Canonical
@@ -127,34 +122,8 @@ func (st *state) tags(above []Head) ([]tag, error) {
 		b.link(Link{Rel: "canonical", Href: canonical.href(page)}, "canonical")
 	}
 	b.meta("robots", h.Robots)
-
-	ogTitle, ogDescription := b.value("og:title", title), b.value("og:description", h.Description)
-	if h.Type != "" || h.SiteName != "" || len(h.Images) > 0 || b.hasMeta("og:") {
-		b.meta("og:type", h.Type)
-		b.meta("og:site_name", h.SiteName)
-		b.meta("og:title", title)
-		b.meta("og:description", h.Description)
-		for i, image := range h.Images {
-			key := "og:image:" + strconv.Itoa(i)
-			b.add(tag{key, "meta", attributes("property", "og:image", "content", b.absolute(image.URL)) + ">"})
-			b.extra(key+":alt", "og:image:alt", image.Alt)
-			if image.Width > 0 && image.Height > 0 {
-				b.extra(key+":width", "og:image:width", strconv.Itoa(image.Width))
-				b.extra(key+":height", "og:image:height", strconv.Itoa(image.Height))
-			}
-		}
-	}
-
-	if h.TwitterCard != "" || b.hasMeta("twitter:") {
-		b.meta("twitter:card", h.TwitterCard)
-		b.meta("twitter:title", ogTitle)
-		b.meta("twitter:description", ogDescription)
-		if len(h.Images) > 0 {
-			b.meta("twitter:image", b.absolute(h.Images[0].URL))
-			b.meta("twitter:image:alt", h.Images[0].Alt)
-		}
-	}
-
+	b.openGraph(h, title)
+	b.twitter(h, title)
 	for _, name := range slices.Sorted(maps.Keys(h.Meta)) {
 		b.meta(name, "")
 	}
@@ -171,6 +140,43 @@ func (st *state) tags(above []Head) ([]tag, error) {
 	}
 
 	return b.tags, nil
+}
+
+// openGraph adds the Open Graph tags, when the head has any.
+func (b *builder) openGraph(h Head, title string) {
+	if h.Type == "" && h.SiteName == "" && len(h.Images) == 0 && !b.hasMeta("og:") {
+		return
+	}
+
+	b.meta("og:type", h.Type)
+	b.meta("og:site_name", h.SiteName)
+	b.meta("og:title", title)
+	b.meta("og:description", h.Description)
+	for i, image := range h.Images {
+		key := "og:image:" + strconv.Itoa(i)
+		b.add(tag{key, "meta", attributes("property", "og:image", "content", b.absolute(image.URL)) + ">"})
+		b.extra(key+":alt", "og:image:alt", image.Alt)
+		if image.Width > 0 && image.Height > 0 {
+			b.extra(key+":width", "og:image:width", strconv.Itoa(image.Width))
+			b.extra(key+":height", "og:image:height", strconv.Itoa(image.Height))
+		}
+	}
+}
+
+// twitter adds the Twitter card's tags, when the head has one, falling back
+// to the Open Graph title and description.
+func (b *builder) twitter(h Head, title string) {
+	if h.TwitterCard == "" && !b.hasMeta("twitter:") {
+		return
+	}
+
+	b.meta("twitter:card", h.TwitterCard)
+	b.meta("twitter:title", b.value("og:title", title))
+	b.meta("twitter:description", b.value("og:description", h.Description))
+	if len(h.Images) > 0 {
+		b.meta("twitter:image", b.absolute(h.Images[0].URL))
+		b.meta("twitter:image:alt", h.Images[0].Alt)
+	}
 }
 
 // href returns the canonical link's URL.

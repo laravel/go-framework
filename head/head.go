@@ -273,10 +273,8 @@ func overlay(low, high Head) Head {
 	}
 
 	if len(high.Meta) > 0 {
-		merged.Meta = maps.Clone(low.Meta)
-		if merged.Meta == nil {
-			merged.Meta = map[string]string{}
-		}
+		merged.Meta = map[string]string{}
+		maps.Copy(merged.Meta, low.Meta)
 		maps.Copy(merged.Meta, high.Meta)
 	}
 
