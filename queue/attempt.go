@@ -5,10 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"runtime/debug"
 	"strconv"
 	"sync"
 	"time"
+
+	"go.laravel.com/internal/callsite"
 )
 
 // Release returns a control error that tells the worker to put the job back on
@@ -87,7 +88,7 @@ type PanicError struct {
 }
 
 func newPanicError(value any) *PanicError {
-	return &PanicError{Value: value, Stack: debug.Stack()}
+	return &PanicError{Value: value, Stack: callsite.Stack()}
 }
 
 // Error returns a message containing the recovered panic value.

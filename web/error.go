@@ -7,14 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"log/slog"
 	"maps"
 	"net/http"
 	"runtime"
-	"runtime/debug"
 	"strconv"
 	"strings"
 
 	"go.laravel.com/config"
+	"go.laravel.com/internal/callsite"
 	"go.laravel.com/internal/dot"
 	"go.laravel.com/internal/reason"
 	"go.laravel.com/internal/telemetry"
@@ -240,7 +241,7 @@ func recovered(value any) error {
 	pcs := make([]uintptr, 64)
 	pcs = pcs[:runtime.Callers(2, pcs)]
 
-	return &PanicError{Value: value, Stack: debug.Stack(), pcs: pcs}
+	return &PanicError{Value: value, Stack: callsite.Stack(), pcs: pcs}
 }
 
 // Responder is an error that renders its own [*Response]. If Respond returns
@@ -395,10 +396,18 @@ func (k *Kernel) report(ctx context.Context, err error, caller uintptr, attrs ..
 		r.state.captured.record(func() { r.state.captured.Reported = append(r.state.captured.Reported, err) })
 		attrs = append([]any{"method", r.Method, "path", r.URL.Path}, attrs...)
 	}
-	if at := location(caller); at != "" {
-		attrs = append(attrs, "location", at)
+	at := location(caller)
+	panicked, isPanic := errors.AsType[*PanicError](err)
+	if isPanic {
+		at = cmp.Or(at, callsite.Location(panicked.Stack))
 	}
-	if panicked, ok := errors.AsType[*PanicError](err); ok {
+	if at != "" {
+		// A job or task that failed with a panic from work it started passes
+		// its own declaration, which the panic's line replaces.
+		attrs = append(withoutLocation(attrs), "location", at)
+	}
+	attrs = append(attrs, "type", errorType(err))
+	if isPanic {
 		attrs = append(attrs, "stack", string(panicked.Stack))
 	}
 
@@ -406,6 +415,33 @@ func (k *Kernel) report(ctx context.Context, err error, caller uintptr, attrs ..
 	if k.Errors.Report != nil {
 		k.Errors.Report(ctx, err)
 	}
+}
+
+// withoutLocation returns slog's key-value pairs and attributes in attrs
+// without a location.
+func withoutLocation(attrs []any) []any {
+	kept := make([]any, 0, len(attrs))
+	for i := 0; i < len(attrs); i++ {
+		switch attr := attrs[i].(type) {
+		case slog.Attr:
+			if attr.Key != "location" {
+				kept = append(kept, attr)
+			}
+		case string:
+			if i+1 < len(attrs) {
+				i++
+				if attr != "location" {
+					kept = append(kept, attr, attrs[i])
+				}
+			} else {
+				kept = append(kept, attr)
+			}
+		default:
+			kept = append(kept, attr)
+		}
+	}
+
+	return kept
 }
 
 // errorResponse returns the response that shows err. caller is the PC that

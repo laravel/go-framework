@@ -32,12 +32,12 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"go.laravel.com/db"
+	"go.laravel.com/internal/callsite"
 	"go.laravel.com/internal/cause"
 	"go.laravel.com/web"
 )
@@ -320,7 +320,7 @@ type outcome[T any] struct {
 func result[T any](ctx context.Context, fn func(ctx context.Context) (T, error)) (value T, err error) {
 	defer func() {
 		if panicked := recover(); panicked != nil {
-			err = &web.PanicError{Value: panicked, Stack: debug.Stack()}
+			err = &web.PanicError{Value: panicked, Stack: callsite.Stack()}
 		}
 	}()
 

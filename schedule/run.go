@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"runtime/debug"
 	"slices"
 	"strconv"
 	"sync"
@@ -18,6 +17,7 @@ import (
 
 	"go.opentelemetry.io/otel/trace"
 
+	"go.laravel.com/internal/callsite"
 	"go.laravel.com/internal/querylog"
 	"go.laravel.com/internal/scope"
 	"go.laravel.com/internal/telemetry"
@@ -211,8 +211,8 @@ func (r *run) attempt(ctx context.Context, task *Task) (failed bool) {
 	}
 	ctx = values.WithEntry(ctx, slog.String("task", task.name))
 	info := task.info()
-	fail := func(result Result) bool {
-		r.reportFailure(ctx, result.Err)
+	fail := func(result Result, fromWork bool) bool {
+		r.reportFailure(ctx, task, result.Err, fromWork)
 		r.emit(ctx, TaskFailed{Result: result})
 		if r.report != nil {
 			r.report(result)
@@ -230,7 +230,7 @@ func (r *run) attempt(ctx context.Context, task *Task) (failed bool) {
 			defer telemetry.End(span, err)
 		}
 
-		return fail(Result{Task: info, ExitCode: -1, Err: err})
+		return fail(Result{Task: info, ExitCode: -1, Err: err}, false)
 	case !admitted:
 		return r.emit(ctx, TaskSkipped{Task: info})
 	}
@@ -243,12 +243,13 @@ func (r *run) attempt(ctx context.Context, task *Task) (failed bool) {
 	}
 	failed = r.emit(ctx, TaskStarting{Task: info})
 	result := task.execute(ctx, r.schedule.config)
+	fromWork := result.Err != nil
 	if err := release(); err != nil && result.Err == nil {
 		result.Err = err
 	}
 	failed = r.emit(ctx, TaskFinished{Result: result}) || failed
 	if result.Err != nil {
-		failed = fail(result)
+		failed = fail(result, fromWork)
 	} else if r.report != nil {
 		r.report(result)
 	}
@@ -269,11 +270,20 @@ func (r *run) attempt(ctx context.Context, task *Task) (failed bool) {
 // reportFailure reports a task's error to the application that ctx carries,
 // which logs it and passes it to its Errors.Report hook. A command or
 // program that exited with a status other than 0 is only logged, as is
-// every error when ctx carries no application.
-func (r *run) reportFailure(ctx context.Context, err error) {
+// every error when ctx carries no application. Its location is where the
+// task panicked, or else where a function task is declared when its work
+// failed with err.
+func (r *run) reportFailure(ctx context.Context, task *Task, err error, fromWork bool) {
 	var attrs []any
+	var at string
 	if panicked, isPanic := errors.AsType[*PanicError](err); isPanic {
+		at = callsite.Location(panicked.Stack)
 		attrs = append(attrs, "stack", string(panicked.Stack))
+	} else if fromWork && task.kind == runFunc {
+		at = callsite.Declared(task.run)
+	}
+	if at != "" {
+		attrs = append(attrs, "location", at)
 	}
 	app, ok := scope.Find[interface {
 		ReportFailure(ctx context.Context, err error, attrs ...any)
@@ -543,7 +553,7 @@ func (e *PanicError) Error() string {
 func recovered[T any](ctx context.Context, fn func(ctx context.Context) (T, error)) (value T, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = &PanicError{Value: r, Stack: debug.Stack()}
+			err = &PanicError{Value: r, Stack: callsite.Stack()}
 		}
 	}()
 
