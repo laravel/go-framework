@@ -263,7 +263,7 @@ func (Interactions) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if queued != nil {
-		if err := bot.dispatch(ctx, *queued); err != nil {
+		if err := bot.queue(ctx, *queued); err != nil {
 			bot.logger.ErrorContext(ctx, "the Slack action can't be queued", "action", queued.Action, "error", err)
 			http.Error(w, "Server Error", http.StatusInternalServerError)
 			return
@@ -276,7 +276,7 @@ func (Interactions) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func verify(ctx context.Context, secret string, header http.Header, body []byte) bool {
 	timestamp := header.Get("X-Slack-Request-Timestamp")
 	seconds, err := strconv.ParseInt(timestamp, 10, 64)
-	if err != nil || now(ctx).Sub(time.Unix(seconds, 0)).Abs() > 5*time.Minute {
+	if err != nil || scope.Now(ctx).Sub(time.Unix(seconds, 0)).Abs() > 5*time.Minute {
 		return false
 	}
 	signature, ok := strings.CutPrefix(header.Get("X-Slack-Signature"), "v0=")
@@ -389,14 +389,6 @@ func (b *Bot) interaction(ctx context.Context, body []byte) (*QueuedAction, erro
 	return &QueuedAction{Action: name, Data: data, Options: options}, nil
 }
 
-func (b *Bot) dispatch(ctx context.Context, action QueuedAction) error {
-	if b.queue == nil {
-		return errors.New("slack: Interactions needs Options.Queue, which laravel.New sets")
-	}
-
-	return b.queue(ctx, action)
-}
-
 // encoded is an action's name and JSON, as a button or menu carries it.
 type encoded struct {
 	name string
@@ -440,9 +432,4 @@ func actionID(name, kind, carried string) string {
 	h.Write([]byte(carried))
 
 	return fmt.Sprintf("%s#%08x", name, h.Sum32())
-}
-
-// now returns the current time.
-func now(ctx context.Context) time.Time {
-	return scope.Now(ctx)
 }

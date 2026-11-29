@@ -15,10 +15,9 @@ type Channel struct {
 	message    reflect.Type
 	notifiable reflect.Type
 	// route returns the notifiable's route, or nil when it has none, and
-	// false when its type can't receive the channel...
-	route    func(notifiable any) (any, bool)
-	send     func(ctx context.Context, route, message any) error
-	validate func(message any) error
+	// false when its type can't receive the channel.
+	route func(notifiable any) (any, bool)
+	send  func(ctx context.Context, route, message any) error
 	// encode stores a route and a message for a queued delivery, and
 	// deliver sends what encode stored.
 	encode  func(route, message any) ([]byte, error)
@@ -86,13 +85,6 @@ func NewChannel[N any, R comparable, M any](name string, route func(notifiable N
 		},
 		send: func(ctx context.Context, r, message any) error {
 			return send(ctx, r.(R), message.(M))
-		},
-		validate: func(message any) error {
-			if v, ok := message.(interface{ Validate() error }); ok {
-				return v.Validate()
-			}
-
-			return nil
 		},
 		encode: func(r, message any) ([]byte, error) {
 			return json.Marshal(stored[R, M]{Route: r.(R), Message: message.(M)})
