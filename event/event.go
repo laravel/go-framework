@@ -28,6 +28,7 @@ import (
 
 	"go.laravel.com/db"
 	"go.laravel.com/internal/fake"
+	"go.laravel.com/internal/hooks"
 	"go.laravel.com/internal/scope"
 )
 
@@ -41,6 +42,9 @@ type Listener struct {
 	handle          func(ctx context.Context, event any) error
 	atDispatch      bool
 	continueOnError bool
+	// only, when it isn't nil, narrows the event types the listener
+	// receives, as hooks.OnlyEvents describes.
+	only func(event reflect.Type) bool
 }
 
 // Listen returns a [Listener] that calls handle for each dispatched event of
@@ -82,8 +86,20 @@ func (l Listener) ContinueOnError() Listener {
 	return l
 }
 
+func init() {
+	hooks.OnlyEvents = func(listener any, accepts func(event reflect.Type) bool) any {
+		l := listener.(Listener)
+		l.only = accepts
+
+		return l
+	}
+}
+
 // receives reports whether the listener receives events of type t.
 func (l Listener) receives(t reflect.Type) bool {
+	if l.only != nil && !l.only(t) {
+		return false
+	}
 	if l.event.Kind() == reflect.Interface {
 		return t.Implements(l.event)
 	}

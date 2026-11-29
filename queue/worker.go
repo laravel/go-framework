@@ -138,7 +138,7 @@ func (w *Worker) Process(ctx context.Context, job Reserved) (Processed, error) {
 		if counted != nil {
 			counted.finished(ctx)
 		}
-		ran = ran.waitForLimit(ctx, p, options)
+		ran = ran.waitForLimit(ctx, p, options).withinRetryFor(ctx, p, options, job.Attempts())
 		res = &ran
 	}
 
@@ -234,9 +234,10 @@ func (w *Worker) settle(ctx, spanCtx context.Context, job Reserved, p *payload, 
 		_, err := job.Release(ctx, res.delay)
 		return Released, err
 	case ranFailed:
-		if res.retry && !w.outOfRetries(ctx, job, p, options, counted) {
-			w.q.reportFailure(spanCtx, p.Job, res.err, "attempt", pl.number)
-			_, err := job.Release(ctx, options.backoff(job.Attempts()))
+		if res.retry && !w.outOfRetries(ctx, job, options, counted) {
+			delay := options.backoff(job.Attempts())
+			w.q.warnRetry(spanCtx, res.err, "attempt", pl.number, "retry_in", delay.String())
+			_, err := job.Release(ctx, delay)
 			return Retrying, err
 		}
 		held, kept, err := remove(ctx, job, res.err)
@@ -263,12 +264,11 @@ func (w *Worker) settle(ctx, spanCtx context.Context, job Reserved, p *payload, 
 	return res.kind.outcome(), err
 }
 
-func (w *Worker) outOfRetries(ctx context.Context, job Reserved, p *payload, options Options, counted *errorCount) bool {
-	if options.RetryFor > 0 {
-		if expired(ctx, p, options) {
-			return true
-		}
-	} else if job.Attempts() >= options.tries() {
+// outOfRetries reports whether a failed job has used its last Tries or
+// MaxErrors. [result.withinRetryFor] already ended a job whose RetryFor
+// ends before its next attempt.
+func (w *Worker) outOfRetries(ctx context.Context, job Reserved, options Options, counted *errorCount) bool {
+	if options.RetryFor == 0 && job.Attempts() >= options.tries() {
 		return true
 	}
 
@@ -308,6 +308,15 @@ func (q *Queue) failForGood(ctx context.Context, p *payload, pl place, options O
 	q.runFailed(ctx, p, pl, options, err)
 	q.emit(ctx, JobFailed{Job: info(p, pl), Err: err})
 	q.reportFailure(ctx, p.Job, err, "attempt", pl.number)
+}
+
+// warnRetry logs err, with attrs, as a warning about an attempt that failed
+// and will be retried. Only the failure that ends the job is reported.
+func (q *Queue) warnRetry(ctx context.Context, err error, attrs ...any) {
+	if panicked, ok := errors.AsType[*PanicError](err); ok {
+		attrs = append(attrs, "stack", string(panicked.Stack))
+	}
+	q.shared.logger.WarnContext(telemetry.LoggingError(ctx, err), "the job failed and will be retried: "+err.Error(), attrs...)
 }
 
 // reportFailure reports err as the failure of the job named job, or of an

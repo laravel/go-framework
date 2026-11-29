@@ -669,6 +669,57 @@ func TestDelayUntilWaitsUntilATimeOnTheApplicationsClock(t *testing.T) {
 	fake.AssertPushed(func(job queuetest.Job[noteJob]) bool { return job.Job.Note == "passed" && job.Delay == 0 })
 }
 
+func TestAJobLogsEachRetryAsAWarningAndOnlyItsLastFailureAsAnError(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
+		useQueueTables(t, cfg, conn)
+		logs := &lockedBuffer{}
+		options := queueOptions(cfg)
+		options.Logger = slog.New(slog.NewTextHandler(logs, nil))
+		client := laraveltest.New(t, options)
+		if _, err := queue.Dispatch(client.Context(), triedJob{Key: noteKey(t), Tries: 3}); err != nil {
+			t.Fatal(err)
+		}
+
+		client.Command("queue:work --stop-when-empty").AssertSuccessful()
+
+		var warned, reported int
+		for line := range strings.Lines(logs.String()) {
+			if !strings.Contains(line, "the service timed out") {
+				continue
+			}
+			switch {
+			case strings.Contains(line, "level=WARN") && strings.Contains(line, "will be retried"):
+				warned++
+			case strings.Contains(line, "level=ERROR"):
+				reported++
+			}
+		}
+		if warned != 2 || reported != 1 {
+			t.Errorf("logged %d warnings and %d errors with the job's error, want 2 and 1:\n%s", warned, reported, logs)
+		}
+	})
+}
+
+func TestAJobThatRunsOutOfItsRetryForKeepsItsLastError(t *testing.T) {
+	eachQueueDatabase(t, func(t *testing.T, client *laraveltest.Client, conn *db.DB) {
+		key := noteKey(t)
+		client.TravelTo(time.Date(2030, time.March, 4, 9, 0, 0, 0, time.UTC))
+		job := optionsJob{Key: key, Options: queue.Options{RetryFor: time.Hour, Backoff: []time.Duration{40 * time.Minute}}}
+		if _, err := queue.Dispatch(client.Context(), job); err != nil {
+			t.Fatal(err)
+		}
+
+		client.Command("queue:work --stop-when-empty").AssertSuccessful()
+		client.AssertDatabaseCount("apptest_failed_jobs", 0)
+
+		client.Travel(41 * time.Minute)
+		client.Command("queue:work --stop-when-empty").AssertSuccessful().AssertErrorOutputContains("has run out of its RetryFor, so it won't be retried: not yet")
+
+		client.AssertDatabaseCount("apptest_failed_jobs", 1)
+		client.AssertDatabaseHas("apptest_failed_jobs", db.Values{"error": "queue: go.laravel.com_test.optionsJob has run out of its RetryFor, so it won't be retried: not yet"})
+	})
+}
+
 func TestRetryForCountsOnTheApplicationsClock(t *testing.T) {
 	eachQueueDatabase(t, func(t *testing.T, client *laraveltest.Client, conn *db.DB) {
 		key := noteKey(t)
@@ -718,7 +769,7 @@ func TestARateLimitedJobWaitsForTheLimitUntilItsRetryForEnds(t *testing.T) {
 			t.Fatal(err)
 		}
 		client.Command("queue:work --stop-when-empty").AssertSuccessful().AssertErrorOutputContains("briefLimitedJob failed")
-		client.AssertDatabaseHas("apptest_failed_jobs", db.Values{"error": "Too Many Attempts."})
+		client.AssertDatabaseHas("apptest_failed_jobs", db.Values{"error": "queue: go.laravel.com_test.briefLimitedJob has run out of its RetryFor, so it won't be retried: Too Many Attempts."})
 		if got := noted(brief); len(got) != 1 {
 			t.Errorf("the brief jobs ran %d times, want once", len(got))
 		}

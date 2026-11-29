@@ -61,6 +61,10 @@ import (
 	"go.laravel.com/redis"
 	"go.laravel.com/routing"
 	"go.laravel.com/schedule"
+	"go.laravel.com/search"
+	"go.laravel.com/search/meilisearch"
+	"go.laravel.com/search/turbopuffer"
+	"go.laravel.com/search/typesense"
 	"go.laravel.com/session"
 	"go.laravel.com/slack"
 	"go.laravel.com/sms"
@@ -215,6 +219,21 @@ type Options struct {
 	// relationship's type column may reference, such as models.Post{}, so
 	// morph_to queries can resolve a model type from its morph name.
 	Morphs []any
+	// Searchable registers a zero value of each model type that
+	// [go.laravel.com/search.Query] searches, such as models.Post{}. Laravel
+	// reads each model's search struct tags and keeps its index in sync after
+	// model writes. A listed type without search tags, or with a tag Laravel
+	// doesn't know, causes [New] to return an error that names the field.
+	Searchable []any
+	// SearchEngines registers custom search engines by name. SEARCH_ENGINE
+	// can select one, and an engine named like one of Laravel's or a
+	// package's replaces it.
+	SearchEngines map[string]search.Engine
+	// SearchEmbedder embeds the text of searchable models with an embedding
+	// field when they sync, and the terms of semantic and hybrid searches.
+	// Set it to a [go.laravel.com/search.Embedder] that calls your embedding
+	// provider.
+	SearchEmbedder search.Embedder
 
 	// Listeners registers the application's event listeners (typically defined
 	// in listeners.All). They run after any listeners registered by packages.
@@ -383,6 +402,7 @@ type App struct {
 	lottery     lottery.Results
 	users       map[reflect.Type]any
 	services    []any
+	searcher    *search.Searcher
 
 	cipher    *crypt.Encrypter
 	cipherErr error
@@ -479,7 +499,25 @@ func New(options Options) (*App, error) {
 	// mustn't cost the email another listener sends.
 	broadcaster, broadcastErr := newBroadcaster(cfg, logger, app)
 	listeners := slices.Concat(packages.listeners, options.Listeners)
-	events := event.New(append([]event.Listener{event.Listen(broadcaster.Event).ContinueOnError()}, bind(listeners)...))
+	searchEngines := map[string]search.Engine{
+		"discard":     search.Discard{},
+		"meilisearch": meilisearch.New(cfg.Search.Meilisearch),
+		"turbopuffer": turbopuffer.New(cfg.Search.Turbopuffer),
+		"typesense":   typesense.New(cfg.Search.Typesense),
+	}
+	maps.Copy(searchEngines, packages.searchEngines)
+	maps.Copy(searchEngines, options.SearchEngines)
+	searcher, searchErr := search.New(search.Config{
+		Models:      options.Searchable,
+		Engine:      cfg.Search.Engine,
+		Engines:     searchEngines,
+		Prefix:      cfg.Search.Prefix,
+		Queue:       cfg.Search.Queue,
+		DebounceFor: cfg.Search.DebounceFor,
+		MaxWait:     cfg.Search.MaxWait,
+		Embedder:    options.SearchEmbedder,
+	})
+	events := event.New(append([]event.Listener{event.Listen(broadcaster.Event).ContinueOnError(), searcher.Listener()}, bind(listeners)...))
 	encrypter, encrypterErr := crypt.New(cfg.App.Key, cfg.App.Cipher, cfg.App.PreviousKeys...)
 	conn = conn.WithEncrypter(encrypter).WithMorphs(options.Morphs...)
 	for name, other := range connections {
@@ -502,6 +540,7 @@ func New(options Options) (*App, error) {
 	jobs := slices.Concat(
 		[]any{deliverBroadcast{}, deliverMail{}, deliverNotification{}, deliverSMS{}, runSlackAction{}},
 		workflow.Jobs(),
+		search.Jobs(),
 		packages.jobs,
 		options.Jobs,
 		queuedJobs(listeners),
@@ -532,6 +571,7 @@ func New(options Options) (*App, error) {
 		ticksErr,
 		usersErr,
 		socialErr,
+		searchErr,
 		prepareErr,
 		loggerErr,
 		dbErr,
@@ -611,7 +651,8 @@ func New(options Options) (*App, error) {
 		process:     process.New(process.Options{BasePath: cfg.App.BasePath, Logger: logger}),
 		lottery:     options.Lottery,
 		users:       users,
-		services:    slices.Concat(packages.services, []any{workflows, socialProviders}),
+		services:    slices.Concat(packages.services, []any{workflows, socialProviders, searcher}),
+		searcher:    searcher,
 
 		cipher:    encrypter,
 		cipherErr: encrypterErr,

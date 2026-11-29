@@ -1,6 +1,7 @@
 package config_test
 
 import (
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -93,6 +94,12 @@ func TestDefault(t *testing.T) {
 			"default": {URL: "redis://127.0.0.1:6379"},
 			"cache":   {URL: "redis://127.0.0.1:6379", DB: 1},
 		}},
+		Search: config.Search{
+			Engine: "database", DebounceFor: 5 * time.Second, MaxWait: time.Minute,
+			Meilisearch: config.Meilisearch{Host: "http://localhost:7700"},
+			Typesense:   config.Typesense{Host: "localhost", Port: 8108, Protocol: "http"},
+			Turbopuffer: config.Turbopuffer{Region: "gcp-us-central1"},
+		},
 		Tracing: config.Tracing{Sampler: "parentbased_always_on", SamplerRatio: 1},
 		Cloud:   config.LaravelCloud{Socket: "unix:///tmp/cloud-init.sock"},
 	}
@@ -219,6 +226,20 @@ func TestFromEnv(t *testing.T) {
 		"BROADCAST_QUEUE_CONNECTION":   "database",
 		"BROADCAST_QUEUE":              "broadcasts",
 		"REDIS_URL":                    "rediss://app:secret@redis.internal:6380",
+		"SEARCH_ENGINE":                "Meilisearch",
+		"SEARCH_PREFIX":                "orders_",
+		"SEARCH_QUEUE":                 "true",
+		"MEILISEARCH_HOST":             "https://search.orders.test",
+		"MEILISEARCH_KEY":              "meili-key",
+		"MEILISEARCH_EMBEDDER":         "default",
+		"TYPESENSE_EMBEDDING_MODEL":    "ts/all-MiniLM-L12-v2",
+		"TURBOPUFFER_EMBEDDING_MODEL":  "nvidia/nemotron-3-embed-8b",
+		"TYPESENSE_HOST":               "typesense.orders.test",
+		"TYPESENSE_PORT":               "443",
+		"TYPESENSE_PROTOCOL":           "https",
+		"TYPESENSE_API_KEY":            "typesense-key",
+		"TURBOPUFFER_API_KEY":          "tpuf-key",
+		"TURBOPUFFER_REGION":           "aws-eu-central-1",
 		"REDIS_DB":                     "3",
 		"REDIS_CACHE_DB":               "4",
 		"REDIS_CACHE_CONNECTION":       "values",
@@ -362,6 +383,12 @@ func TestFromEnv(t *testing.T) {
 			"default": {URL: "rediss://app:secret@redis.internal:6380", DB: 3},
 			"cache":   {URL: "rediss://app:secret@redis.internal:6380", DB: 4},
 		}},
+		Search: config.Search{
+			Engine: "meilisearch", Prefix: "orders_", Queue: true, DebounceFor: 5 * time.Second, MaxWait: time.Minute,
+			Meilisearch: config.Meilisearch{Host: "https://search.orders.test", Key: "meili-key", Embedder: config.NamedEmbedder{Name: "default"}},
+			Typesense:   config.Typesense{Host: "typesense.orders.test", Port: 443, Protocol: "https", APIKey: "typesense-key", EmbeddingModel: "ts/all-MiniLM-L12-v2"},
+			Turbopuffer: config.Turbopuffer{APIKey: "tpuf-key", Region: "aws-eu-central-1", EmbeddingModel: "nvidia/nemotron-3-embed-8b"},
+		},
 		Tracing: config.Tracing{Sampler: "parentbased_always_on", SamplerRatio: 1},
 		Cloud: config.LaravelCloud{
 			Socket: "unix:///run/cloud-events.sock",
@@ -591,6 +618,32 @@ func TestPathsResolveBeneathTheBasePath(t *testing.T) {
 	}
 	if got, want := app.PublicPath(), filepath.Join("/srv/orders", "public"); got != want {
 		t.Errorf("PublicPath() = %q, want %q", got, want)
+	}
+}
+
+func TestMeilisearchEmbeddersComeFromOneKindOfVariable(t *testing.T) {
+	for _, tt := range []struct {
+		vars map[string]string
+		want config.MeilisearchEmbedder
+		err  string
+	}{
+		{map[string]string{}, nil, ""},
+		{map[string]string{"MEILISEARCH_EMBEDDER": "posts"}, config.NamedEmbedder{Name: "posts"}, ""},
+		{map[string]string{"MEILISEARCH_EMBEDDING_SOURCE": "huggingFace", "MEILISEARCH_EMBEDDING_MODEL": "BAAI/bge-small-en-v1.5", "MEILISEARCH_EMBEDDING_API_KEY": "ignored"}, config.HuggingFaceEmbedder{Model: "BAAI/bge-small-en-v1.5"}, ""},
+		{map[string]string{"MEILISEARCH_EMBEDDING_SOURCE": "openAi", "MEILISEARCH_EMBEDDING_MODEL": "text-embedding-3-small", "MEILISEARCH_EMBEDDING_API_KEY": "sk-test"}, config.OpenAIEmbedder{Model: "text-embedding-3-small", APIKey: "sk-test"}, ""},
+		{map[string]string{"MEILISEARCH_EMBEDDING_SOURCE": "ollama"}, nil, `config: MEILISEARCH_EMBEDDING_SOURCE is set to "ollama", which isn't an embedding source: use huggingFace or openAi`},
+		{map[string]string{"MEILISEARCH_EMBEDDING_SOURCE": "huggingFace"}, nil, `config: MEILISEARCH_EMBEDDING_SOURCE is set to "huggingFace", but MEILISEARCH_EMBEDDING_MODEL isn't set: name the model to embed with, such as BAAI/bge-small-en-v1.5`},
+		{map[string]string{"MEILISEARCH_EMBEDDING_SOURCE": "openAi", "MEILISEARCH_EMBEDDING_MODEL": "text-embedding-3-small"}, nil, `config: MEILISEARCH_EMBEDDING_SOURCE is set to "openAi", but MEILISEARCH_EMBEDDING_API_KEY isn't set: set it to the OpenAI API key that Meilisearch embeds with`},
+		{map[string]string{"MEILISEARCH_EMBEDDER": "posts", "MEILISEARCH_EMBEDDING_SOURCE": "openAi"}, nil, "config: MEILISEARCH_EMBEDDER and MEILISEARCH_EMBEDDING_SOURCE are both set, but Meilisearch embeds with one embedder: set MEILISEARCH_EMBEDDER to use an embedder you set up in each index's settings, or MEILISEARCH_EMBEDDING_SOURCE to have search:index set one up"},
+	} {
+		env := config.NewEnv(tt.vars)
+		got := config.FromEnv(env).Search.Meilisearch.Embedder
+		if got != tt.want {
+			t.Errorf("%v read the embedder %#v, want %#v", tt.vars, got, tt.want)
+		}
+		if err := env.Err(); fmt.Sprint(err) != tt.err && (err != nil || tt.err != "") {
+			t.Errorf("%v reported %v, want %q", tt.vars, err, tt.err)
+		}
 	}
 }
 

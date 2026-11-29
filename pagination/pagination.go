@@ -87,10 +87,14 @@ func (p Page) Offset() int {
 type links struct {
 	name string
 	path string
-	// query holds the parameters page URLs carry beside the page.
+	// query holds the parameters page URLs carry beside the page, and keys
+	// their order in the URLs.
 	query url.Values
-	// request holds the request's parameters, for WithQueryString.
-	request url.Values
+	keys  []string
+	// request holds the request's parameters, for WithQueryString, and
+	// requestKeys their order in the request's URL.
+	request     url.Values
+	requestKeys []string
 }
 
 func newLinks(page Page, name string) links {
@@ -100,29 +104,43 @@ func newLinks(page Page, name string) links {
 		path.RawQuery, path.ForceQuery, path.Fragment, path.RawFragment = "", false, "", ""
 		l.path = path.String()
 		l.request = page.URL.Query()
+		for pair := range strings.SplitSeq(page.URL.RawQuery, "&") {
+			key, _, _ := strings.Cut(pair, "=")
+			if key, err := url.QueryUnescape(key); err == nil && !slices.Contains(l.requestKeys, key) {
+				l.requestKeys = append(l.requestKeys, key)
+			}
+		}
 	}
 
 	return l
 }
 
-// url returns the URL of the page whose parameter's value is value.
+// url returns the URL of the page whose parameter's value is value, with
+// the other parameters in their order.
 func (l links) url(value string) string {
 	separator := "?"
 	if strings.Contains(l.path, "?") {
 		separator = "&"
 	}
-	query := url.QueryEscape(l.name) + "=" + url.QueryEscape(value)
-	if len(l.query) > 0 {
-		query = l.query.Encode() + "&" + query
+	var query strings.Builder
+	for _, key := range l.keys {
+		for _, v := range l.query[key] {
+			query.WriteString(url.QueryEscape(key) + "=" + url.QueryEscape(v) + "&")
+		}
 	}
+	query.WriteString(url.QueryEscape(l.name) + "=" + url.QueryEscape(value))
 
-	return l.path + separator + query
+	return l.path + separator + query.String()
 }
 
 // with returns l with values added to its query, each key replacing the
 // values that an earlier call set for it. The page's own parameter is left
 // out, and so are empty values, such as a filter that r.Query read as "" when
 // the request didn't send it.
+//
+// A new key goes after the keys already there, in the order the request's
+// URL has it, or else in alphabetical order, so links keep the order of the
+// request's query string.
 func (l links) with(values url.Values) links {
 	l.query = maps.Clone(l.query)
 	for key, value := range values {
@@ -136,6 +154,24 @@ func (l links) with(values url.Values) links {
 			l.query[key] = value
 		}
 	}
+	keys := slices.DeleteFunc(slices.Clone(l.keys), func(key string) bool { return l.query[key] == nil })
+	var added []string
+	for key := range l.query {
+		if !slices.Contains(keys, key) {
+			added = append(added, key)
+		}
+	}
+	slices.SortFunc(added, func(a, b string) int {
+		at, bt := slices.Index(l.requestKeys, a), slices.Index(l.requestKeys, b)
+		switch {
+		case at >= 0 && bt >= 0:
+			return at - bt
+		case at >= 0 || bt >= 0:
+			return bt - at
+		}
+		return strings.Compare(a, b)
+	})
+	l.keys = append(keys, added...)
 
 	return l
 }
