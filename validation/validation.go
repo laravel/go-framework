@@ -222,31 +222,8 @@ type Validator struct {
 // struct defines a Rules, Labels, or Messages method with a wrong map return
 // type.
 func (v Validator) Validate(ctx context.Context, in Input) (Errors, error) {
-	run := newRun(in)
-	own := v.Rules
-	if in.Type != nil {
-		form := reflect.New(in.Type).Interface()
-		if form, ok := form.(interface{ Rules() Rules }); ok && own == nil {
-			own = form.Rules()
-		}
-		if form, ok := form.(interface{ Labels() Labels }); ok {
-			maps.Copy(run.labels, form.Labels())
-		}
-		if form, ok := form.(interface{ Messages() Messages }); ok {
-			maps.Copy(run.messages, form.Messages())
-		}
-	}
-	for pattern, rules := range own {
-		run.rules[pattern] = []group{{rules: rules}}
-	}
-	if in.Type != nil {
-		run.gather(in.Type, "", nil, map[reflect.Type]int{})
-	}
-	maps.Copy(run.labels, v.Labels)
-	maps.Copy(run.messages, v.Messages)
-
+	run := v.prepare(in)
 	failed := run.mismatches(in)
-
 	for _, pattern := range slices.Sorted(maps.Keys(run.rules)) {
 		place, ok := walk(in.Type, pattern)
 		if !ok {
@@ -273,17 +250,42 @@ func (v Validator) Validate(ctx context.Context, in Input) (Errors, error) {
 			if err != nil {
 				return nil, err
 			}
-			for _, message := range messages {
-				// A field shows each message once, as in Laravel, even when
-				// two rules or two keys give it the same one.
-				if !slices.Contains(failed[found.pointer], message) {
-					failed[found.pointer] = append(failed[found.pointer], message)
-				}
-			}
+			failed[found.pointer] = append(failed[found.pointer], messages...)
 		}
 	}
 
 	return run.ordered(failed), nil
+}
+
+// prepare returns a run over in with v's rules, labels, and messages, or
+// else the form's, and those of the structs inside the form.
+func (v Validator) prepare(in Input) *run {
+	run := newRun(in)
+	own := v.Rules
+	if in.Type != nil {
+		form := reflect.New(in.Type).Interface()
+		if form, ok := form.(interface{ Rules() Rules }); ok && own == nil {
+			own = form.Rules()
+		}
+		if form, ok := form.(interface{ Labels() Labels }); ok {
+			maps.Copy(run.labels, form.Labels())
+		}
+		if form, ok := form.(interface{ Messages() Messages }); ok {
+			maps.Copy(run.messages, form.Messages())
+		}
+	}
+	for pattern, rules := range own {
+		run.rules[pattern] = []group{{rules: rules}}
+	}
+	if in.Type != nil {
+		run.gather(in.Type, "", nil, map[reflect.Type]int{})
+	}
+	maps.Copy(run.labels, v.Labels)
+	maps.Copy(run.messages, v.Messages)
+	run.labelKeys = slices.Sorted(maps.Keys(run.labels))
+	run.messageKeys = slices.Sorted(maps.Keys(run.messages))
+
+	return run
 }
 
 // Mismatches returns [Errors] for every entry in in.Invalid, ordered to match
@@ -326,9 +328,11 @@ type repeatKey struct {
 type run struct {
 	// rules are every rule the call runs, by pattern: the form's own, and
 	// those of the structs inside it.
-	rules       map[string][]group
-	labels      Labels
-	messages    Messages
+	rules    map[string][]group
+	labels   Labels
+	messages Messages
+	// labelKeys and messageKeys hold the keys of labels and messages in
+	// order, so the first pattern that fits a field always wins.
 	labelKeys   []string
 	messageKeys []string
 	data        map[string]any
@@ -337,22 +341,6 @@ type run struct {
 	// asks whether one is repeated.
 	counts  map[repeatKey]map[string]int
 	numbers map[jsontext.Pointer]string
-}
-
-func (r *run) sortedMessageKeys() []string {
-	if r.messageKeys == nil && len(r.messages) > 0 {
-		r.messageKeys = slices.Sorted(maps.Keys(r.messages))
-	}
-
-	return r.messageKeys
-}
-
-func (r *run) sortedLabelKeys() []string {
-	if r.labelKeys == nil && len(r.labels) > 0 {
-		r.labelKeys = slices.Sorted(maps.Keys(r.labels))
-	}
-
-	return r.labelKeys
 }
 
 // field returns the field at ptr in the input.
@@ -532,19 +520,14 @@ func (r *run) ordered(failed map[jsontext.Pointer][]string) Errors {
 		return cmp.Or(compareKeys(keys[a], keys[b]), strings.Compare(string(a), string(b)))
 	})
 
-	fields := make(Errors, 0, len(ptrs))
-	index := make(map[string]int, len(ptrs))
+	var fields Errors
 	for _, ptr := range ptrs {
 		path := strings.Join(segmentsOf(ptr), ".")
-		at, exists := index[path]
-		if !exists {
-			index[path] = len(fields)
-			fields = append(fields, FieldError{Field: path, Messages: slices.Clone(failed[ptr])})
-			continue
-		}
 		for _, message := range failed[ptr] {
-			if !slices.Contains(fields[at].Messages, message) {
-				fields[at].Messages = append(fields[at].Messages, message)
+			// A field shows each message once, as in Laravel, even when two
+			// rules or two keys give it the same one.
+			if !slices.Contains(fields.Messages(path), message) {
+				fields.Add(path, message)
 			}
 		}
 	}

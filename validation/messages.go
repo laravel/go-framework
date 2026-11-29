@@ -9,7 +9,7 @@ import (
 )
 
 func (r *run) message(field Field, failure *Failure) string {
-	text, ok := r.messages.find(field.Path, field.pathSegments(), failure.Rule, r.sortedMessageKeys())
+	text, ok := r.messages.find(field.Path, field.pathSegments(), failure.Rule, r.messageKeys)
 	if !ok {
 		text = cmp.Or(failure.Message, defaultMessage(failure.Rule, field.Kind()))
 	}

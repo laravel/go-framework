@@ -163,11 +163,7 @@ type match struct {
 // expand returns the fields that pattern names in data. A * stands for each
 // item of a list or map, so items.*.sku names items.0.sku, items.1.sku, and
 // so on, and nothing when there are no items.
-func expand(data map[string]any, pattern string) []match {
-	return expandFrom(data, pattern)
-}
-
-func expandFrom(root any, pattern string) []match {
+func expand(root any, pattern string) []match {
 	segments := strings.Split(pattern, ".")
 
 	var found []match

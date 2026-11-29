@@ -1,6 +1,7 @@
 package validation
 
 import (
+	"cmp"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"math"
@@ -96,9 +97,6 @@ var decimalType = reflect.TypeFor[numeric.Decimal]()
 func kindOfType(t reflect.Type) Kind {
 	if t == nil {
 		return Unknown
-	}
-	for t.Kind() == reflect.Pointer {
-		t = t.Elem()
 	}
 	if t == decimalType {
 		return Number
@@ -257,7 +255,7 @@ func (f Field) Items() []Field {
 // Other("items.*.cost") resolves to "items.2.cost", and inside an OrderItem's
 // own Rules method, Other("cost") resolves to "items.2.cost".
 func (f Field) Other(path string) Field {
-	stars := f.stars[min(strings.Count(f.scope, "*"), len(f.stars)):]
+	stars := f.stars[strings.Count(f.scope, "*"):]
 	segments := strings.Split(path, ".")
 	for i, segment := range segments {
 		if segment == "*" && len(stars) > 0 {
@@ -304,17 +302,11 @@ func (f Field) Input() map[string]any {
 // rule on an OrderItem at "items.2.quantity" sees "quantity", whereas a rule
 // on the root form for "items.*.quantity" sees "items.*.quantity".
 func (f Field) Name() string {
-	if f.pattern != "" {
-		if f.scope == "" {
-			return f.pattern
-		}
-		return strings.TrimPrefix(f.pattern, f.scope+".")
-	}
 	if f.scope == "" {
-		return f.Path
+		return cmp.Or(f.pattern, f.Path)
 	}
 
-	return strings.Join(f.pathSegments()[len(f.baseSegments()):], ".")
+	return strings.TrimPrefix(f.pattern, f.scope+".")
 }
 
 func (f Field) pathSegments() []string {
@@ -335,13 +327,8 @@ func (f Field) baseSegments() []string {
 	if f.scope == "" {
 		return nil
 	}
-	segments := f.pathSegments()
-	n := strings.Count(f.scope, ".") + 1
-	if n > len(segments) {
-		return segments
-	}
 
-	return segments[:n]
+	return f.pathSegments()[:strings.Count(f.scope, ".")+1]
 }
 
 // Repeated reports whether another field matched by the same wildcard rule key
@@ -369,7 +356,7 @@ func (f Field) Repeated() bool {
 	counts, ok := f.run.counts[key]
 	if !ok {
 		counts = map[string]int{}
-		for _, found := range expandFrom(start, pattern) {
+		for _, found := range expand(start, pattern) {
 			counts[sameness(found.value)]++
 		}
 		f.run.counts[key] = counts
@@ -399,7 +386,7 @@ func (f Field) Label() string {
 	var keys []string
 	if f.run != nil {
 		labels = f.run.labels
-		keys = f.run.sortedLabelKeys()
+		keys = f.run.labelKeys
 	}
 
 	return replace(labels.of(f.Path, f.pathSegments(), keys), f.positions())
