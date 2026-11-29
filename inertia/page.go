@@ -106,14 +106,16 @@ func pageProps(p Page) Props {
 
 // collectStructProps adds a struct's exported fields to props, named as
 // their json tags name them, and the fields of an untagged embedded struct
-// as its own.
+// as its own. Like encoding/json, it promotes the fields of an unexported
+// embedded struct, but not of a pointer to one.
 func collectStructProps(props Props, v reflect.Value) {
 	for f, fv := range v.Fields() {
 		tag := f.Tag.Get("json")
-		if !f.IsExported() || tag == "-" {
+		name, opts, _ := strings.Cut(tag, ",")
+		promoted := f.Anonymous && f.Type.Kind() == reflect.Struct && name == ""
+		if (!f.IsExported() && !promoted) || tag == "-" {
 			continue
 		}
-		name, opts, _ := strings.Cut(tag, ",")
 		if f.Anonymous && name == "" {
 			if fv.Kind() == reflect.Pointer {
 				if fv.IsNil() {
