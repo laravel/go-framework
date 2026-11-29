@@ -140,31 +140,20 @@ func SyncWith[T any, K comparable](ctx context.Context, m *T, relation string, l
 // and keeps the rest, which it updates when values gives them any.
 func syncing[K any](keys []K, values func(K) db.Values) func(linked []K) Changes[K] {
 	return func(linked []K) Changes[K] {
-		changes := Changes[K]{Attached: []K{}, Detached: []K{}, Updated: []K{}}
-		wanted := map[string]bool{}
-		for _, key := range keys {
-			wanted[keyString(key)] = true
-		}
-		isLinked := map[string]bool{}
+		changes := noChanges[K]()
+		wanted, isLinked := keySet(keys), keySet(linked)
 		for _, key := range linked {
-			if wanted[keyString(key)] {
-				isLinked[keyString(key)] = true
-			} else {
+			if !wanted[keyString(key)] {
 				changes.Detached = append(changes.Detached, key)
 			}
 		}
-		handled := map[string]bool{}
-		for _, key := range keys {
+		for _, key := range distinct(keys) {
 			switch {
-			case handled[keyString(key)]:
-			case isLinked[keyString(key)]:
-				if values != nil && len(values(key)) > 0 {
-					changes.Updated = append(changes.Updated, key)
-				}
-			default:
+			case !isLinked[keyString(key)]:
 				changes.Attached = append(changes.Attached, key)
+			case values != nil && len(values(key)) > 0:
+				changes.Updated = append(changes.Updated, key)
 			}
-			handled[keyString(key)] = true
 		}
 
 		return changes
@@ -177,17 +166,9 @@ func syncing[K any](keys []K, values func(K) db.Values) func(linked []K) Changes
 //	changes, err := model.Toggle(ctx, &post, "tags", []int64{tag.ID})
 func Toggle[T, K any](ctx context.Context, m *T, relation string, keys []K) (Changes[K], error) {
 	return relink(ctx, m, relation, "Toggle", func(linked []K) Changes[K] {
-		changes := Changes[K]{Attached: []K{}, Detached: []K{}, Updated: []K{}}
-		isLinked := map[string]bool{}
-		for _, key := range linked {
-			isLinked[keyString(key)] = true
-		}
-		handled := map[string]bool{}
-		for _, key := range keys {
-			if handled[keyString(key)] {
-				continue
-			}
-			handled[keyString(key)] = true
+		changes := noChanges[K]()
+		isLinked := keySet(linked)
+		for _, key := range distinct(keys) {
 			if isLinked[keyString(key)] {
 				changes.Detached = append(changes.Detached, key)
 			} else {
@@ -199,14 +180,38 @@ func Toggle[T, K any](ctx context.Context, m *T, relation string, keys []K) (Cha
 	}, nil)
 }
 
+func noChanges[K any]() Changes[K] {
+	return Changes[K]{Attached: []K{}, Detached: []K{}, Updated: []K{}}
+}
+
+// keySet returns the set of keys, by keyString.
+func keySet[K any](keys []K) map[string]bool {
+	set := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		set[keyString(key)] = true
+	}
+
+	return set
+}
+
+// distinct returns keys without the repeats of an earlier key.
+func distinct[K any](keys []K) []K {
+	seen := map[string]bool{}
+
+	return slices.DeleteFunc(slices.Clone(keys), func(key K) bool {
+		repeated := seen[keyString(key)]
+		seen[keyString(key)] = true
+		return repeated
+	})
+}
+
 // relink reads the keys the model links to, and attaches, detaches, and
 // updates the keys that change returns for them, in a transaction. The
 // rows it inserts and updates get each key's values.
 func relink[T, K any](ctx context.Context, m *T, relation, operation string, change func(linked []K) Changes[K], values func(K) db.Values) (Changes[K], error) {
-	none := Changes[K]{Attached: []K{}, Detached: []K{}, Updated: []K{}}
 	join, err := joinOf(m, relation, operation)
 	if err != nil {
-		return none, err
+		return noChanges[K](), err
 	}
 
 	var changes Changes[K]
@@ -238,7 +243,7 @@ func relink[T, K any](ctx context.Context, m *T, relation, operation string, cha
 		return nil
 	})
 	if err != nil {
-		return none, err
+		return noChanges[K](), err
 	}
 
 	return changes, nil
@@ -293,7 +298,7 @@ func (r *relation) joinFor(parent, related *schema, key any) join {
 // resolveKey extracts the primary key if key is a value or pointer of the
 // join's related model type, returning key unchanged otherwise.
 func (j join) resolveKey(key any, operation string) (any, error) {
-	if j.related == nil || key == nil {
+	if key == nil {
 		return key, nil
 	}
 	v := reflect.ValueOf(key)
@@ -335,10 +340,7 @@ func (j join) insert[K any](ctx context.Context, keys []K, values func(K) db.Val
 	for _, key := range keys {
 		row := db.Values{}
 		if values != nil {
-			row = maps.Clone(values(key))
-			if row == nil {
-				row = db.Values{}
-			}
+			maps.Copy(row, values(key))
 		}
 		row[j.parentColumn], row[j.relatedColumn] = j.key, key
 		if j.morphColumn != "" {
