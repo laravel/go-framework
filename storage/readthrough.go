@@ -40,33 +40,36 @@ func (t *readThrough) open(ctx context.Context, path string) (*File, error) {
 		return nil, err
 	}
 	spooled := &spooledFile{File: spool}
-	if _, err := io.Copy(spool, file); err != nil {
-		spooled.Close()
-		return nil, err
-	}
-
-	// Another request may have promoted the file while this one read it.
-	if promoted, err := t.primary.open(ctx, path); !errors.Is(err, fs.ErrNotExist) {
+	if promoted, err := t.promote(ctx, path, file, spool); promoted != nil || err != nil {
 		spooled.Close()
 		return promoted, err
 	}
+
+	return &File{Metadata: file.Metadata, path: path, content: spooled}, nil
+}
+
+// promote copies file to the primary through spool, and leaves spool at
+// its start to be read. It returns the primary's file instead when another
+// request promoted the file while this one read it.
+func (t *readThrough) promote(ctx context.Context, path string, file *File, spool *os.File) (*File, error) {
+	if _, err := io.Copy(spool, file); err != nil {
+		return nil, err
+	}
+	if promoted, err := t.primary.open(ctx, path); !errors.Is(err, fs.ErrNotExist) {
+		return promoted, err
+	}
 	if _, err := spool.Seek(0, io.SeekStart); err != nil {
-		spooled.Close()
 		return nil, err
 	}
 	if err := t.primary.write(ctx, path, spool); err != nil {
 		if t.promotion == config.PromoteRequired {
-			spooled.Close()
 			return nil, err
 		}
 		cmp.Or(t.logger, slog.Default()).ErrorContext(ctx, "copying a file to a read-through disk's primary failed", "path", path, "error", err)
 	}
-	if _, err := spool.Seek(0, io.SeekStart); err != nil {
-		spooled.Close()
-		return nil, err
-	}
+	_, err := spool.Seek(0, io.SeekStart)
 
-	return &File{Metadata: file.Metadata, path: path, content: spooled}, nil
+	return nil, err
 }
 
 // A spooledFile is a temporary file, removed once it's closed.
