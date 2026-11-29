@@ -7,12 +7,6 @@ import (
 	"go.laravel.com/internal/scope"
 )
 
-// from returns the notifier of the application that ctx carries. function
-// names the exported function that needed it, for the panic.
-func from(ctx context.Context, function string) *Notifier {
-	return scope.Get[interface{ Notifier() *Notifier }](ctx, function).Notifier()
-}
-
 // Send delivers notification immediately to each recipient using the
 // application's [Notifier], as [Notifier.Send] does:
 //
@@ -93,7 +87,7 @@ func (n *Notifier) bind(ctx context.Context, function string) *Notifier {
 		return n
 	}
 	c := *n
-	c.app = from(ctx, function).app
+	c.app = scope.Get[interface{ Notifier() *Notifier }](ctx, function).Notifier().app
 
 	return &c
 }
