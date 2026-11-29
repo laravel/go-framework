@@ -168,11 +168,9 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 	if err := json.Unmarshal(res.Body, &raw); err != nil {
 		return search.Hits{}, err
 	}
-	// Meilisearch counts every match, but pages through at most
-	// maxTotalHits, so the last page has hits...
-	hits := search.Hits{Keys: make([]string, 0, len(found.Hits)), Total: min(found.EstimatedTotalHits, maxTotalHits), Raw: raw}
+	hits := search.Hits{Keys: make([]string, 0, len(found.Hits)), Total: found.EstimatedTotalHits, Raw: raw}
 	if found.TotalHits != nil {
-		hits.Total = min(*found.TotalHits, maxTotalHits)
+		hits.Total = *found.TotalHits
 	}
 	for _, hit := range found.Hits {
 		hits.Keys = append(hits.Keys, keyText(hit[index.Key.Column]))
@@ -341,9 +339,6 @@ func (e *Engine) SyncIndex(ctx context.Context, index *search.Index) (search.Syn
 		SortableAttributes   []string                  `json:"sortableAttributes"`
 		RankingRules         []string                  `json:"rankingRules"`
 		Embedders            map[string]map[string]any `json:"embedders"`
-		Pagination           struct {
-			MaxTotalHits int `json:"maxTotalHits"`
-		} `json:"pagination"`
 	}
 	if err := json.Unmarshal(res.Body, &current); err != nil {
 		return synced, fmt.Errorf("search: Meilisearch's answer to `GET %s` isn't an index's settings: %w", route, err)
@@ -364,9 +359,6 @@ func (e *Engine) SyncIndex(ctx context.Context, index *search.Index) (search.Syn
 	// relevance, so sort goes first among the index's ranking rules...
 	if rules := append([]string{"sort"}, slices.DeleteFunc(slices.Clone(current.RankingRules), func(rule string) bool { return rule == "sort" })...); !slices.Equal(rules, current.RankingRules) {
 		changes["rankingRules"] = rules
-	}
-	if current.Pagination.MaxTotalHits != maxTotalHits {
-		changes["pagination"] = want["pagination"]
 	}
 	embedders, _ := want["embedders"].(map[string]any)
 	changed := map[string]any{}
@@ -478,7 +470,7 @@ func settings(index *search.Index, embedder config.MeilisearchEmbedder) map[stri
 		}
 	}
 
-	all := map[string]any{"searchableAttributes": searchable, "filterableAttributes": filterable, "sortableAttributes": sortable, "pagination": map[string]any{"maxTotalHits": maxTotalHits}}
+	all := map[string]any{"searchableAttributes": searchable, "filterableAttributes": filterable, "sortableAttributes": sortable}
 	if f, ok := index.Embedding(); ok {
 		all["embedders"] = map[string]any{f.Column: map[string]any{"source": "userProvided", "dimensions": f.Dimensions}}
 	} else if native := nativeEmbedder(index, embedder); native != nil {
@@ -487,11 +479,6 @@ func settings(index *search.Index, embedder config.MeilisearchEmbedder) map[stri
 
 	return all
 }
-
-// maxTotalHits is how many matches a search of an index may page through,
-// which search:index sets, as Turbopuffer allows, in place of Meilisearch's
-// 1,000.
-const maxTotalHits = 10000
 
 // laravelEmbedder names the embedder that search:index sets up from a
 // [config.HuggingFaceEmbedder] or a [config.OpenAIEmbedder].

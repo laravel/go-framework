@@ -458,8 +458,6 @@ posts, err := search.Query[models.Post](terms).
 
 `Paginate` counts every matching row so it can display the total number of pages. If you only need previous and next links, call `SimplePaginate` to skip the count.
 
-Meilisearch and Turbopuffer page through at most the first 10,000 results of a search, so `Paginate` stops there. Meilisearch's default limit is 1,000, so `search:index` raises it to 10,000 in each index's settings.
-
 <a name="how-each-engine-matches"></a>
 ### How each engine matches
 

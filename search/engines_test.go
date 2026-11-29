@@ -124,7 +124,6 @@ func meilisearchIndexes() func(req *httpclienttest.Request) (httpclienttest.Answ
 			settings[index.UID] = map[string]any{
 				"searchableAttributes": []any{"*"}, "filterableAttributes": []any{}, "sortableAttributes": []any{},
 				"rankingRules": []any{"words", "typo", "proximity", "attributeRank", "sort", "wordPosition", "exactness"}, "embedders": map[string]any{},
-				"pagination": map[string]any{"maxTotalHits": 1000},
 			}
 			return httpclienttest.JSON(map[string]any{"taskUid": 1}).WithStatus(202), true
 		case strings.HasPrefix(route, "GET /tasks/"):
@@ -260,11 +259,6 @@ func TestMeilisearchWritesTaggedFieldsAndTranslatesSearches(t *testing.T) {
 		}
 		switch routeOf(req) {
 		case "POST /indexes/searchtest_posts/search":
-			// Meilisearch counts every match, though it pages through only
-			// the first 10,000...
-			if strings.Contains(string(req.Body), `"q":"everything"`) {
-				return httpclienttest.JSON(map[string]any{"hits": []any{}, "totalHits": 10600})
-			}
 			// The index is behind the database: it still holds post 99.
 			return httpclienttest.JSON(map[string]any{"hits": []any{map[string]any{"id": 3}, map[string]any{"id": 99}, map[string]any{"id": 2}}, "totalHits": 3, "facetDistribution": map[string]any{"user_id": map[string]any{"1": 1, "2": 1}}})
 		}
@@ -323,9 +317,6 @@ func TestMeilisearchWritesTaggedFieldsAndTranslatesSearches(t *testing.T) {
 	searches = sent(http, "POST /indexes/searchtest_posts/search")
 	assertJSON(t, "the page's search", searches[1].Body, `{"q":"carbonara","page":2,"hitsPerPage":2}`)
 	assertJSON(t, "the simple page's search", searches[2].Body, `{"q":"carbonara","offset":2,"limit":3}`)
-	if page, err := search.Query[post]("everything").Paginate(ctx, pagination.Page{Number: 1, Size: 15}); err != nil || page.Total() != 10000 || page.LastPage() != 667 {
-		t.Errorf("10,600 matches have %d pages of %v (%v), want 667 pages of the 10,000 that Meilisearch pages through", page.LastPage(), page.Total(), err)
-	}
 
 	keys, err := search.Query[post]("carbonara").Keys(ctx)
 	if err != nil || !slices.Equal(keys, []any{int64(3), int64(99), int64(2)}) {
@@ -362,7 +353,7 @@ func TestMeilisearchWritesTaggedFieldsAndTranslatesSearches(t *testing.T) {
 	if patch := slices.Index(all, settings[0]); patch+1 >= len(all) || routeOf(all[patch+1]) != "GET /tasks/2" {
 		t.Errorf("search:index didn't await the settings task after sending the settings at request %d", patch)
 	}
-	assertJSON(t, "the settings", settings[0].Body, `{"searchableAttributes":["title","slug","body"],"filterableAttributes":["id","user_id","slug","published","created_at"],"sortableAttributes":["id","created_at"],"rankingRules":["sort","words","typo","proximity","attributeRank","wordPosition","exactness"],"pagination":{"maxTotalHits":10000}}`)
+	assertJSON(t, "the settings", settings[0].Body, `{"searchableAttributes":["title","slug","body"],"filterableAttributes":["id","user_id","slug","published","created_at"],"sortableAttributes":["id","created_at"],"rankingRules":["sort","words","typo","proximity","attributeRank","wordPosition","exactness"]}`)
 
 	// The settings are up to date, though Meilisearch lists the sortable
 	// attributes in another order, so a second run sends none...
@@ -1164,7 +1155,7 @@ func TestMeilisearchSearchesByMeaning(t *testing.T) {
 
 	client.Command("search:index").AssertSuccessful()
 	for _, settings := range sent(http, "PATCH /indexes/searchtest_notes/settings") {
-		assertJSON(t, "the notes' settings", settings.Body, `{"searchableAttributes":["title","body"],"filterableAttributes":["id","category"],"sortableAttributes":["id","created_at"],"rankingRules":["sort","words","typo","proximity","attributeRank","wordPosition","exactness"],"pagination":{"maxTotalHits":10000},"embedders":{"embedding":{"source":"userProvided","dimensions":4}}}`)
+		assertJSON(t, "the notes' settings", settings.Body, `{"searchableAttributes":["title","body"],"filterableAttributes":["id","category"],"sortableAttributes":["id","created_at"],"rankingRules":["sort","words","typo","proximity","attributeRank","wordPosition","exactness"],"embedders":{"embedding":{"source":"userProvided","dimensions":4}}}`)
 	}
 	for _, settings := range sent(http, "PATCH /indexes/searchtest_posts/settings") {
 		if strings.Contains(string(settings.Body), "embedders") {
