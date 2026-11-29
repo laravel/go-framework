@@ -198,9 +198,6 @@ func (d Dialect) compared(column string, values ...any) (string, func(any) any, 
 
 // jsonScalar reports whether value is a number or a boolean.
 func jsonScalar(value any) bool {
-	if value == nil {
-		return false
-	}
 	switch reflect.ValueOf(value).Kind() {
 	case reflect.Bool, reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
 		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Float32, reflect.Float64:

@@ -161,13 +161,13 @@ func driverKey(v reflect.Value, column *sql.ColumnType) any {
 	if valuer, ok := value.(driver.Valuer); ok {
 		value, _ = valuer.Value()
 	}
-	b, ok := value.([]byte)
-	if !ok {
-		if raw, isRaw := value.(sql.RawBytes); isRaw {
-			b, ok = raw, true
-		}
-	}
-	if !ok {
+	var b []byte
+	switch v := value.(type) {
+	case []byte:
+		b = v
+	case sql.RawBytes:
+		b = v
+	default:
 		return widened(value)
 	}
 	if b == nil {

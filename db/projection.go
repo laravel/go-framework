@@ -111,7 +111,7 @@ func (q *Query) unionIndex(column string) int {
 		return i
 	}
 	for _, u := range q.unions {
-		if i := u.query.unionIndex(column); i >= 0 && i < len(q.columns) && len(u.query.columns) == len(q.columns) {
+		if i := u.query.unionIndex(column); i >= 0 && len(u.query.columns) == len(q.columns) {
 			return i
 		}
 	}
