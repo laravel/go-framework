@@ -13,7 +13,6 @@
     - [Filtering and ordering](#filtering-and-ordering)
     - [Loading relationships](#loading-relationships)
     - [Pagination](#pagination)
-    - [How each engine matches](#how-each-engine-matches)
     - [Engine options](#engine-options)
 - [Semantic search](#semantic-search)
     - [Embedding your models](#embedding-your-models)
@@ -72,7 +71,7 @@ List a zero value of each searchable model in `Searchable` inside `bootstrap/app
 Searchable: []any{models.Post{}},
 ```
 
-Laravel validates each listed model's search tags when the application starts. If a listed model has no search tags or includes an unknown tag such as `search:"filtr"`, `laravel.New` returns an error naming the field.
+Laravel validates each listed model's search tags when the application starts and returns an error if a model has no search tags or uses an unknown tag.
 
 Laravel reads your search settings from environment variables. The defaults work for most applications:
 
@@ -137,7 +136,7 @@ Meilisearch, Typesense, and Turbopuffer each require an index per searchable mod
 laravel search:index
 ```
 
-The command prints ``Index `posts` synced.`` for each index. It creates each missing index, then sends the settings your tags derive. On Meilisearch, it sends every setting and waits until Meilisearch applies them, so searches that run right after a deploy use them. On Typesense, it adds the fields your tags added, which documents already in the collection lack until you run `search:import`. On Turbopuffer, it sends the namespace's schema. Neither Typesense nor Turbopuffer can change the type of a field an index already has, so after you change a tagged field's Go type, run `search:delete-index`, then `search:index` and `search:import` to rebuild the index. Running `search:index` again leaves your indexes as they are, so you may run it on every deploy before `search:import`.
+The command creates any missing indexes and pushes the settings derived from your tags. On Meilisearch, Laravel waits for the settings update to finish so searches immediately after a deploy use them. Neither Typesense nor Turbopuffer can change the type of an existing field, so after changing a tagged field's Go type, run `search:delete-index`, `search:index`, and `search:import` to rebuild the index. Running `search:index` again is safe when nothing changed, so you may include it in your deploy script before `search:import`.
 
 To create or update indexes for specific models, pass their names:
 
@@ -145,9 +144,9 @@ To create or update indexes for specific models, pass their names:
 laravel search:index Post
 ```
 
-Typesense and Turbopuffer also create a missing index on the first write, while Meilisearch rejects filters and sorts until `search:index` pushes its settings. On the `database` and `discard` engines, which keep no indexes, `search:index` and `search:delete-index` report that there's nothing to do.
+Typesense and Turbopuffer also create missing indexes on the first write, whereas Meilisearch rejects filters and sorts until `search:index` pushes its settings. On the `database` and `discard` engines, `search:index` and `search:delete-index` report that there is nothing to do.
 
-A search of an index that doesn't exist finds nothing instead of returning an error, so a new application can search before its first post is saved. The same happens when `SEARCH_PREFIX` differs between the application that writes the index and the one that searches it. If searches come back empty after a deploy, check that `search:index` printed the index names you expect.
+Searching an index that doesn't exist yet returns empty results rather than failing, so pages keep working before your first import. If searches on a new server find nothing at all, check that `SEARCH_PREFIX` matches the prefix used when creating the indexes.
 
 To delete an index along with all of its documents and settings, such as after renaming an index with `SearchIndex`, run `search:delete-index` with the model's name or the index's name. `SEARCH_PREFIX` is added automatically unless the name already starts with it:
 
@@ -156,7 +155,7 @@ laravel search:delete-index Post
 laravel search:delete-index old_posts
 ```
 
-If the index doesn't exist, the command still succeeds, on every engine and for any name, so a deploy script that deletes an old index may run again. A mistyped name succeeds too, so check the name you pass.
+The command succeeds even if the index doesn't exist, so deploy scripts that clean up old indexes can run safely more than once.
 
 <a name="making-models-searchable"></a>
 ## Making models searchable
@@ -206,7 +205,7 @@ Each search tag controls how the index treats that field:
 | `filter` | A value that a search may filter on. | Any comparison condition on the column. |
 | `sort` | A value that a search may sort by. | `order by` on the column. |
 
-The table describes the `database` engine. Meilisearch and Typesense match words and the starts of words, with typo tolerance, rather than any part of a field, so `onara` doesn't find "Editorial Carbonara" there. A `prefix` field on those engines also matches the start of a later word in it, so `otw` finds "Taylor Otwell". Turbopuffer matches whole words, and the last word of the terms as the start of a longer word. Turbopuffer can't order a search that has terms, so `OrderBy`, `Latest`, and the other orders return an error there. Order an empty search instead.
+The table above describes the `database` engine. Dedicated engines match words differently: Meilisearch and Typesense match whole words and word prefixes with typo tolerance (so `onara` won't match "Editorial Carbonara", while `otw` on a `prefix` field matches "Taylor Otwell"), and Turbopuffer matches whole words plus a prefix match on the final word. Turbopuffer does not support sorting queries that have search terms, so `OrderBy`, `Latest`, and `Oldest` return an error there unless the search terms are blank.
 
 On the `database` engine, a `fulltext` field requires a full-text index on PostgreSQL, MySQL, and MariaDB. Create it in a migration with [`table.FullText`](schema.md#creating-indexes):
 
@@ -233,7 +232,7 @@ func createPostsTable(ctx context.Context) error {
 }
 ```
 
-Fields tagged `text`, `prefix`, or `fulltext` must be strings, and every searchable model needs at least one of them. `filter` and `sort` tags apply to strings, numbers, booleans, `time.Time` fields, and types that marshal to text, such as a `uuid.UUID`. The model's primary key is always stored in the index, and searches may filter or sort by it without a tag. Typesense stores the key as text, so a search there can't sort by the key or filter it with `WhereLt`, `WhereLe`, `WhereGt`, or `WhereGe`, only with `WhereEq`, `WhereNe`, `WhereIn`, and `WhereNotIn`. Tagging the key `text`, `prefix`, or `fulltext` makes `laravel.New` return an error, because a search doesn't match keys as text. When a query may be an ID, look the row up by its key in your handler instead.
+Fields tagged `text`, `prefix`, or `fulltext` must be strings, and every searchable model needs at least one of them. `filter` and `sort` apply to strings, numbers, booleans, `time.Time` fields, and types that marshal to text such as `uuid.UUID`. The model's primary key is always indexed and can be filtered or sorted without a tag (on Typesense, keys are stored as text and only support `WhereEq`, `WhereNe`, `WhereIn`, and `WhereNotIn`). Primary keys can't be tagged for text search; if a query might be an ID, look the row up by primary key in your handler instead.
 
 <a name="naming-the-index"></a>
 ### Naming the index
@@ -389,7 +388,9 @@ category := r.Query("category")
 
 posts, err := search.Query[models.Post](r.Query("q")).
 	WhereEq("published", true).
-	When(category != "", func(q *search.Builder[models.Post]) *search.Builder[models.Post] {
+	When(category != "", func(
+		q *search.Builder[models.Post],
+	) *search.Builder[models.Post] {
 		return q.WhereEq("category", category)
 	}).
 	Paginate(r, r.Page(15))
@@ -436,11 +437,6 @@ posts, err := search.Query[models.Post](terms).
 
 `Paginate` counts every matching row so it can display the total number of pages. If you only need previous and next links, call `SimplePaginate` to skip the count.
 
-<a name="how-each-engine-matches"></a>
-### How each engine matches
-
-Your searches run unchanged across every engine, but each engine decides which rows match and how to rank them. After switching engines, the same search may return a few extra posts or order the same posts differently.
-
 <a name="engine-options"></a>
 ### Engine options
 
@@ -457,17 +453,19 @@ if err != nil {
 return web.JSON(results["facetDistribution"])
 ```
 
-A semantic or hybrid search's `Raw` returns the engine's one answer, as a text search's does.
+Any option with the same name as a parameter Laravel sends replaces Laravel's value. For example, passing Meilisearch's `filter` or Typesense's `filter_by` replaces Laravel's generated filters, and passing a paging option such as `per_page` overrides `Limit` and `Paginate`.
 
-An option replaces Laravel's parameter of the same name. An option that filters, such as Meilisearch's `filter` or Typesense's `filter_by`, replaces the filter Laravel builds from your `Where` conditions, and a paging option such as Typesense's `per_page` replaces the paging of `Limit` and `Paginate`.
-
-A filter option is also how you combine conditions with OR. Because the option replaces every filter Laravel builds, including a tenant filter such as `team_id`, it must hold each condition the search needs. In this example on Meilisearch, a reader sees their team's documents that are shared or that they own, with `shared` and `owner_id` tagged `filter`, as `team_id` is:
+Passing a native filter option is also how you express `OR` conditions across different fields. Because it replaces every filter Laravel builds (including tenant filters such as `team_id`), include all required conditions in the expression. For example, on Meilisearch, with `team_id`, `shared`, and `owner_id` tagged `filter`:
 
 ```go
+filter := fmt.Sprintf(
+	"team_id = %d AND (shared = true OR owner_id = %d)",
+	team.ID,
+	user.ID,
+)
+
 documents, err := search.Query[models.Document](terms).
-	Options(map[string]any{
-		"filter": fmt.Sprintf("team_id = %d AND (shared = true OR owner_id = %d)", team.ID, user.ID),
-	}).
+	Options(map[string]any{"filter": filter}).
 	Get(r)
 ```
 
@@ -615,16 +613,9 @@ posts, err := search.Query[models.Post](q).
 
 On Meilisearch, `MinSimilarity` is a threshold on Meilisearch's ranking score rather than on cosine similarity, and a post with an unrelated meaning scores about 0.5 there.
 
-Because each embedding model distributes cosine similarity scores differently, you'll usually need to tune `MinSimilarity` for your model and your text. Measure your own data: run a few sample queries with a low threshold, inspect where irrelevant posts begin, and pass a cutoff above that point:
+Because each embedding model distributes cosine similarity scores differently, you may need to tune `MinSimilarity` against your own data by testing a few sample queries and raising the threshold where irrelevant results begin.
 
-```go
-posts, err := search.Query[models.Post](q).
-	Semantic().
-	MinSimilarity(0.45).
-	Paginate(r, r.Page(15))
-```
-
-Filters, `With`, `Limit`, and all terminal methods work as they do in a text search. Because similarity determines the order, calling `OrderBy`, `OrderByDesc`, `Latest`, or `Oldest` on a semantic search returns an error naming the conflict. A semantic search compares the meaning of its terms, so it returns an error for empty terms. Run a text search when the search box is empty.
+Filters, `With`, `Limit`, and all terminal methods work as they do in a text search. Because similarity determines the order, calling `OrderBy`, `OrderByDesc`, `Latest`, or `Oldest` on a semantic search returns an error naming the conflict. A semantic or hybrid search with empty terms also returns an error, so fall back to text search when the search box is empty.
 
 <a name="hybrid-search"></a>
 ### Hybrid search
@@ -684,13 +675,13 @@ MEILISEARCH_EMBEDDING_API_KEY=sk-your-key
 
 The embedder embeds each post's text fields, joined with blank lines. Meilisearch embeds only the first 400 bytes of that text, so a long body counts only as far as its opening. `search:index` changes the embedder only when the source, the model, or your text fields change. Meilisearch hides the API key it keeps, so after you change only `MEILISEARCH_EMBEDDING_API_KEY`, `search:index` leaves the old key in place, and you'll update it in Meilisearch yourself. If you later unset `MEILISEARCH_EMBEDDING_SOURCE`, the next `search:index` removes the `laravel` embedder from each index.
 
-If you'd rather set up an embedder yourself, such as one with a `documentTemplate` of your own as [Meilisearch's AI-powered search guide](https://www.meilisearch.com/docs/capabilities/hybrid_search/getting_started) describes, set `MEILISEARCH_EMBEDDER` to its name instead, and `search:index` leaves it as it is. `laravel.New` returns an error when both `MEILISEARCH_EMBEDDER` and `MEILISEARCH_EMBEDDING_SOURCE` are set:
+If you'd rather configure an embedder yourself, such as one with a custom `documentTemplate` as [Meilisearch's AI-powered search guide](https://www.meilisearch.com/docs/capabilities/hybrid_search/getting_started) describes, set `MEILISEARCH_EMBEDDER` to its name instead, and `search:index` leaves its settings untouched:
 
 ```ini
 MEILISEARCH_EMBEDDER=posts
 ```
 
-When a model defines [`SearchEmbeddingDimensions`](#embedding-your-models) and the engine's embedding variable is also set, Laravel embeds the model with your `SearchEmbedder`. That lets one model embed with your `SearchEmbedder` while the engine embeds the others. Running a semantic search on a model that has neither `SearchEmbeddingDimensions` nor the engine's embedding variable returns an error naming both ways to configure embeddings.
+When a model defines [`SearchEmbeddingDimensions`](#embedding-your-models) while the engine's embedding variable is also set, Laravel embeds that model with your `SearchEmbedder` while the engine embeds your other searchable models.
 
 <a name="keeping-the-index-in-sync"></a>
 ## Keeping the index in sync
@@ -715,8 +706,6 @@ func (Post) SearchNeedsReindex(e model.Updated[Post]) bool {
 }
 ```
 
-If the model also defines `SearchNeedsReindex`, that method decides instead.
-
 If the search engine fails during a sync, such as when the search service is unreachable, the database write still succeeds because the row is already saved and retrying the request could save it twice. `model.Create` and the other model writes return `nil`, inside or outside `db.Transaction`, and Laravel reports the sync error to your application's error reporter. Once the service recovers, call `search.Sync` or run [`search:import`](#importing-and-flushing) to send missed rows. Because you call `search.Sync` directly, it returns sync errors to the caller.
 
 The `database` engine queries your tables directly and has no separate index to sync, except for the embeddings of a model that defines [`SearchEmbeddingDimensions`](#embedding-your-models).
@@ -730,7 +719,7 @@ By default, Laravel syncs the index during the request that writes the model. In
 SEARCH_QUEUE=true
 ```
 
-A queued sync carries the model's key and re-reads the row when a worker runs it, so the index receives the latest saved version. When an editor autosaves a post several times in a few seconds, Laravel [debounces](queues.md#debounced-jobs) each row's sync for 5 seconds while still running after at most 1 minute if edits keep arriving. When the search service fails, such as during a brief outage, a queued sync waits 1 second, then 5 seconds, then 30 seconds between each later attempt. Each sync job tries 10 times before it fails, and a failed sync lands in your failed jobs as any other queued job does. The failed job's error names the model and the keys it synced, such as `search: syncing models.Post 42: …`, so you know which rows to sync again.
+A queued sync carries the model's key and re-reads the row when a worker runs it, so the index receives the latest saved version. When an editor autosaves a post several times in a few seconds, Laravel [debounces](queues.md#debounced-jobs) single-row syncs for 5 seconds (up to 1 minute maximum) before running. If the search service is temporarily unavailable, queued syncs retry up to 10 times with a 1, 5, and 30 second backoff before moving to the failed jobs table with an error naming the model and keys (such as `search: syncing models.Post 42: ...`).
 
 Each single-row sync also acquires a lock on that row in your default [cache](cache.md) store so an older, slower sync can't overwrite a newer one. If a queued sync finds the row locked, it releases back onto the queue and tries again a second later, which counts as one of its 10 tries. Because both debouncing and row locks live in your cache, use a shared cache store such as `database` or `redis` in production.
 
@@ -830,9 +819,17 @@ If you want to use a search service that Laravel doesn't ship with, such as Algo
 
 ```go
 type Engine interface {
-	Upsert(ctx context.Context, index *search.Index, documents []search.Document) error
+	Upsert(
+		ctx context.Context,
+		index *search.Index,
+		documents []search.Document,
+	) error
 	Delete(ctx context.Context, index *search.Index, keys []any) error
-	Search(ctx context.Context, index *search.Index, request search.Request) (search.Hits, error)
+	Search(
+		ctx context.Context,
+		index *search.Index,
+		request search.Request,
+	) (search.Hits, error)
 	Flush(ctx context.Context, index *search.Index) error
 	SyncIndex(ctx context.Context, index *search.Index) error
 	DeleteIndex(ctx context.Context, name string) error
@@ -846,7 +843,7 @@ The `search.Index` describes the model's tagged fields so your engine can derive
 SearchEngines: map[string]search.Engine{"algolia": algolia.New()},
 ```
 
-A package registers an engine with `r.SearchEngine("algolia", algolia.New())` inside its `Register` function instead. An engine in `SearchEngines` overrides a package's engine of the same name. If `SEARCH_ENGINE` names an engine that no code registered, `laravel.New` returns an error listing the available engines.
+A package registers an engine with `r.SearchEngine("algolia", algolia.New())` inside its `Register` function instead. An engine in `SearchEngines` overrides a package's engine of the same name.
 
 <a name="testing"></a>
 ## Testing
@@ -887,7 +884,9 @@ func TestSearchesFindOnlyPublishedPosts(t *testing.T) {
 		p.Title, p.Published = "Draft about carbonara", false
 	})
 
-	posts, err := search.Query[models.Post]("carbonara").WhereEq("published", true).Get(client.Context())
+	posts, err := search.Query[models.Post]("carbonara").
+		WhereEq("published", true).
+		Get(client.Context())
 	if err != nil || len(posts) != 1 || posts[0].Title != "Carbonara at home" {
 		t.Errorf("found %v, %v, want only the published post", posts, err)
 	}
@@ -896,7 +895,7 @@ func TestSearchesFindOnlyPublishedPosts(t *testing.T) {
 
 If most of your tests don't care about search, you may set `SEARCH_ENGINE` to `discard` in `tests/tests.go` instead. The `discard` engine keeps nothing and finds nothing, and Laravel embeds nothing on it, so creating a model that defines [`SearchEmbeddingDimensions`](#embedding-your-models) doesn't call your embedder. A test that searches then sets the `database` engine again with `laraveltest.Env(map[string]string{"SEARCH_ENGINE": "database"})`.
 
-Your production engine may match words differently than the `database` engine, as [how each engine matches](#how-each-engine-matches) describes. To check searches against the real engine, put those tests in a file with a build tag such as `integration`, and pass `laraveltest.Env` to `tests.New` to override the engine that `tests/tests.go` sets. In this example, the test syncs posts to Typesense, whose host and API key come from the environment your tests run in. Give these tests their own `SEARCH_PREFIX` that includes your application's name, such as `test_blog_`. The prefix names the test's index `test_blog_posts`, so `search:flush` empties that index and never your development index or another application's indexes on a shared account:
+Engine-specific behavior, such as Typesense's typo tolerance, only shows up against the real service (see [search tags](#search-tags)). Keep those tests in a file with a build tag such as `integration`, override `SEARCH_ENGINE` with `laraveltest.Env`, and set a dedicated `SEARCH_PREFIX` (such as `test_blog_`) so flushing or deleting the test index never touches your development indexes:
 
 ```go
 //go:build integration
@@ -922,11 +921,12 @@ func TestTypesenseToleratesTypos(t *testing.T) {
 	}))
 	client.Command("search:flush Post").AssertSuccessful()
 	client.Command("search:index Post").AssertSuccessful()
-	// The test's context ends before t.Cleanup functions run, so defer the
-	// deletion...
+	// Defer deletion so it runs before the test context ends...
 	defer client.Command("search:delete-index Post")
 
-	client.Create(factories.Post, func(p *models.Post) { p.Title = "Carbonara at home" })
+	client.Create(factories.Post, func(p *models.Post) {
+		p.Title = "Carbonara at home"
+	})
 
 	posts, err := search.Query[models.Post]("carbonra").Get(client.Context())
 	if err != nil || len(posts) != 1 {
