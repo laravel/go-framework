@@ -867,7 +867,7 @@ func (e OrderUpdated) BroadcastProps() any {
 }
 ```
 
-Inertia's client updates those props directly in the browser without making an extra HTTP request. A listening prop that the event carries no value for refreshes with a partial reload as usual. To learn more about the event's payload, check out the broadcasting guide's section on [Inertia live props](broadcasting.md#custom-broadcasts).
+Inertia's client updates those props directly in the browser without making an extra HTTP request. A listening prop that the event carries no value for refreshes with a partial reload as usual. To learn more about the event's payload, check out the broadcasting guide's section on [custom broadcasts](broadcasting.md#custom-broadcasts).
 
 Inertia's client sends the page's socket ID on every request, so broadcasting the event with a context from [`broadcast.ToOthers`](broadcasting.md#dispatch-options) skips refreshing the tab that triggered the change.
 

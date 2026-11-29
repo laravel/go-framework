@@ -312,7 +312,7 @@ Laravel encodes the session for you, and encrypts it when `SESSION_ENCRYPT` is `
 - `Write` stores the payload. When `write.Existing` is `true`, update the record only if the session still exists so a session destroyed by a logout while the request ran stays destroyed. `write` also holds the user's ID, IP address, and user agent for stores that record them.
 - `Destroy` deletes a session, such as after its ID is regenerated or invalidated.
 
-Each method receives the request's context, so your store may reach a client in your [services](handlers.md#handlers-with-dependencies) with `services.From(ctx)`.
+Each method receives the request's context, so your store may reach a client in your [services](services.md#in-jobs-commands-and-domain-packages) with `services.From(ctx)`.
 
 Two additional interfaces are optional. Implement `session.GarbageCollector` to delete expired sessions when your backend doesn't expire keys automatically, and implement `session.UserSessions` to delete a user's other sessions when they change their password if your store can look up sessions by user ID.
 

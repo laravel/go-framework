@@ -587,4 +587,4 @@ func TestUsersCanUploadAnAvatar(t *testing.T) {
 }
 ```
 
-The faked disk also provides `AssertMissing` and `AssertContents` for checking that a file is absent or has exact contents. A faked disk keeps its mount, so its URLs still work, and a faked S3 disk serves its files at `/<name>`. Each test's fake is a directory of its own, so tests that run at the same time never share files. You can learn more about building test requests in the [testing guide](testing.md#making-requests).
+The faked disk also provides `AssertMissing` and `AssertContents` for checking that a file is absent or has exact contents. A faked disk keeps its mount, so its URLs still work, and a faked S3 disk serves its files at `/<name>`. Each test's fake is a directory of its own, so tests that run at the same time never share files. To learn more about sending files in tests, check out the testing guide's section on [uploading files](testing.md#uploading-files).

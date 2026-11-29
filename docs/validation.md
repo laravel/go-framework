@@ -133,7 +133,7 @@ Copy each field you allow into the model yourself, as this handler does with `Ti
 <a name="optional-fields"></a>
 ### Optional fields
 
-If the user may leave a field empty, such as a post's excerpt, leave out `rule.Required`. Laravel's default `TrimStrings` and `ConvertEmptyStrings` [middleware](middleware.md) turn an empty text input into `null` before validation runs. If the user does fill in the field, the field's other rules still check the value:
+If the user may leave a field empty, such as a post's excerpt, leave out `rule.Required`. Laravel's default `TrimStrings` and `ConvertEmptyStrings` [middleware](middleware.md#laravels-default-middleware) turn an empty text input into `null` before validation runs. If the user does fill in the field, the field's other rules still check the value:
 
 ```go
 type StorePost struct {
@@ -208,7 +208,7 @@ func Update(r *web.Request) *web.Response {
 | Sends `bio` as `null` or blank | Not present | Present, `nil` |
 | Sends `name` as `null` or blank | Fails: "The name field is required." | Not present |
 
-So `rule.Required` on a `Sometimes` field means "not empty, if sent". A field that can't hold `null`, such as a `Sometimes[int]` quantity, fails as required when the request sends `null`, because the rules would otherwise skip the `null` and your handler would write a `0` that `Min` never checked. If `null` should clear the field, declare it as a pointer, as `Bio` is. You may pass `Sometimes` fields directly into [`db.Values`](models.md#updating-a-model): Laravel writes the fields the request sent and leaves out the ones it didn't. When you need to inspect a field yourself, `Get` returns its value and whether the request sent it. When a `Sometimes` field holds a struct, a missing field also skips the rules of the fields inside the struct, so `"address.city": {rule.Required}` applies only when the request sends an `address`.
+So `rule.Required` on a `Sometimes` field means "not empty, if sent". A field that can't hold `null`, such as a `Sometimes[int]` quantity, fails as required when the request sends `null`, because the rules would otherwise skip the `null` and your handler would write a `0` that `Min` never checked. If `null` should clear the field, declare it as a pointer, as `Bio` is. You may pass `Sometimes` fields directly into [`db.Values`](models.md#updating-only-the-fields-a-request-sends): Laravel writes the fields the request sent and leaves out the ones it didn't. When you need to inspect a field yourself, `Get` returns its value and whether the request sent it. When a `Sometimes` field holds a struct, a missing field also skips the rules of the fields inside the struct, so `"address.city": {rule.Required}` applies only when the request sends an `address`.
 
 <a name="bail"></a>
 ### Stopping on a field's first failure
@@ -391,7 +391,7 @@ func (RenameTeam) Authorize(r *web.Request) error {
 }
 ```
 
-If any logged-in user may submit a form, such as a comment form, return `auth.Authenticated(r)`. A guest gets the same response as from the [`auth` middleware](authentication.md): a redirect to the login page, or a `401` for a request that expects JSON:
+If any logged-in user may submit a form, such as a comment form, return `auth.Authenticated(r)`. A guest gets the same response as from the [`auth.Authenticate` middleware](authentication.md#redirecting-guests): a redirect to the login page, or a `401` for a request that expects JSON:
 
 ```go
 func (StoreComment) Authorize(r *web.Request) error {
@@ -1022,7 +1022,7 @@ The comparison follows the column's collation. A MySQL column with a case-insens
 <a name="ignoring-a-row"></a>
 #### Ignoring a row
 
-When users update their profile, their current email address is already in the `users` table, so a plain `Unique` rule reports it as taken. Build the rules from the request, where you know whose row it is, and skip that row with `Ignore`. This handler runs behind the [`auth` middleware](authentication.md), so `r.User` always returns a user:
+When users update their profile, their current email address is already in the `users` table, so a plain `Unique` rule reports it as taken. Build the rules from the request, where you know whose row it is, and skip that row with `Ignore`. This handler runs behind the [`auth.Authenticate` middleware](authentication.md#protecting-routes), so `r.User` always returns a user:
 
 ```go
 package profile

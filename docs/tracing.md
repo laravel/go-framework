@@ -83,7 +83,7 @@ Laravel names each span and attaches attributes following OpenTelemetry's semant
 | Each [scheduled task](scheduling.md) | The task's name |
 | Each [tick](tasks.md#ticks) | The tick's name |
 | Each [background task](tasks.md#background-work) started with `r.Background` or `laravel.Background` | `background` |
-| Each advance of a [workflow run](workflows.md#events) | `workflow` and the workflow's name, such as `workflow orders.checkout` |
+| Each advance of a [workflow run](workflows.md#how-a-run-advances) | `workflow` and the workflow's name, such as `workflow orders.checkout` |
 | Each try of a [workflow step](workflows.md#steps) | `step` and the step's name, such as `step charge card` |
 | Each attempt of an [outgoing HTTP request](http-client.md) | The HTTP method, such as `GET`, or `HTTP` |
 | Each [database](database.md) query | The SQL operation and table, such as `SELECT orders`, or the operation alone when no table applies |

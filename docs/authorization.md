@@ -430,7 +430,7 @@ Your pages often need to know what the user may do, so they can hide an **Edit**
 <a name="sharing-abilities-in-views"></a>
 ### In views
 
-In a server-rendered [view](templates.md), pass the ability to the `can` function where the button is. `cannot` does the opposite. A view can only call the functions you give it, so add your policy functions to `ViewFuncs` in `bootstrap/app.go`, as the templates guide's section on [users and abilities](templates.md#users-and-abilities) shows. Then branch on the ability in your template:
+In a server-rendered [view](views.md), pass the ability to the `can` function where the button is. `cannot` does the opposite. A view can only call the functions you give it, so add your policy functions to `ViewFuncs` in `bootstrap/app.go`, as the templates guide's section on [users and abilities](templates.md#users-and-abilities) shows. Then branch on the ability in your template:
 
 ```html
 {{if can (updatePost .Post)}}
