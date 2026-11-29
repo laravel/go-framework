@@ -49,7 +49,7 @@ Always read the time with `date.Now`, not the standard library's `time.Now`, so 
 <a name="timezones"></a>
 ### Timezones
 
-Laravel has no application-wide timezone setting. `date.Now` returns the time in the server's location, which is usually UTC. [Scheduled tasks](scheduling.md#frequencies-and-constraints) use the same clock but evaluate schedules in UTC. Keep your dates in UTC while you calculate and store them, and convert them with the time's `In` method when you show a user their local time:
+Laravel has no application-wide timezone setting. `date.Now` returns the time in the server's location, which is usually UTC. Keep your dates in UTC while you calculate and store them, and convert them with the time's `In` method when you show a user their local time:
 
 ```go
 chicago, err := time.LoadLocation("America/Chicago")
