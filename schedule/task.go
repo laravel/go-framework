@@ -28,8 +28,8 @@ const (
 //
 //	s.Command("emails:send").Weekdays().At("08:00").WithoutOverlapping()
 //
-// By default a task runs every minute in UTC unless you configure a frequency
-// or time zone. Configuration errors, such as an invalid time of day, are
+// The scheduler evaluates frequencies and time windows in UTC. By default a
+// task runs every minute. Configuration errors, such as an invalid time of day, are
 // reported by [Schedule.Check] and prevent the application from booting.
 type Task struct {
 	kind kind
@@ -44,10 +44,8 @@ type Task struct {
 	queue      string
 	connection string
 
-	fields   [5]string
-	timezone string
-	location *time.Location
-	repeat   time.Duration
+	fields [5]string
+	repeat time.Duration
 
 	blocking     bool
 	onOneRunner  bool
@@ -72,7 +70,7 @@ type hook struct {
 }
 
 func newTask(kind kind, name string) *Task {
-	return &Task{kind: kind, name: name, fields: [5]string{"*", "*", "*", "*", "*"}, location: time.UTC}
+	return &Task{kind: kind, name: name, fields: [5]string{"*", "*", "*", "*", "*"}}
 }
 
 func (t *Task) fail(format string, args ...any) *Task {
@@ -105,20 +103,6 @@ func (t *Task) OnQueue(queue string) *Task {
 // tasks registered with [Schedule.Job].
 func (t *Task) OnConnection(connection string) *Task {
 	t.connection = connection
-
-	return t
-}
-
-// Timezone evaluates the task's schedule and time windows in the named IANA
-// time zone, such as "America/Chicago", instead of UTC. Prefer UTC for tasks
-// that run during overnight hours, because daylight saving transitions can
-// cause a local time to occur twice or not at all.
-func (t *Task) Timezone(name string) *Task {
-	location, err := time.LoadLocation(name)
-	if err != nil {
-		return t.fail("the time zone %q isn't one this system knows: %v", name, err)
-	}
-	t.timezone, t.location = name, location
 
 	return t
 }
@@ -323,20 +307,18 @@ func (t *Task) due(minute time.Time, environment string) bool {
 		return false
 	}
 
-	return t.parsed().matches(minute.In(t.location))
+	return t.parsed().matches(minute)
 }
 
 // next returns when the task runs next after now, counting its repeats in
 // the current minute.
 func (t *Task) next(now time.Time) (time.Time, bool) {
 	e := t.parsed()
-	if t.repeat > 0 && e.matches(now.In(t.location)) {
-		if next := now.Truncate(t.repeat).Add(t.repeat); next.Before(now.Truncate(time.Minute).Add(time.Minute)) {
-			return next.In(t.location), true
-		}
+	if t.repeat > 0 && e.matches(now) {
+		return now.Truncate(t.repeat).Add(t.repeat), true
 	}
 
-	return e.next(now, t.location)
+	return e.next(now)
 }
 
 // lockName is the name of the task's locks, which every server must work
@@ -348,7 +330,7 @@ func (t *Task) lockName() string {
 		hash.Write([]byte(value))
 	}
 	write(t.expression())
-	write(t.timezone)
+	write("") // Preserve lock keys for tasks that already used the default UTC schedule.
 	write(t.repeat.String())
 	write(t.name)
 	write(fmt.Sprint(t.kind))
@@ -367,7 +349,7 @@ func (t *Task) overlapKey() string {
 
 func (t *Task) info() TaskInfo {
 	return TaskInfo{
-		kind: t.kind, Name: t.name, Command: t.command, Args: t.args, Expression: t.expression(), Timezone: t.location.String(),
+		kind: t.kind, Name: t.name, Command: t.command, Args: t.args, Expression: t.expression(),
 		Repeat: t.repeat, Environments: t.environments, OnOneRunner: t.onOneRunner,
 	}
 }
@@ -378,8 +360,7 @@ type window struct {
 	inside     bool
 }
 
-// admits reports whether the minute, in the task's location, is one the
-// window lets the task run in.
+// admits reports whether the UTC minute falls within the allowed window.
 func (w window) admits(minute time.Time) bool {
 	at := minute.Hour()*60 + minute.Minute()
 	within := w.start <= at && at <= w.end

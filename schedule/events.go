@@ -16,11 +16,8 @@ type TaskInfo struct {
 	Command string
 	// Args are the arguments passed to the command or program.
 	Args []string
-	// Expression is the task's five-field cron expression.
+	// Expression is the task's five-field UTC cron expression.
 	Expression string
-	// Timezone is the IANA time zone name used to evaluate Expression, such as
-	// UTC or America/Chicago.
-	Timezone string
 	// Repeat is the interval between sub-minute runs within a due minute, or 0
 	// if the task runs once per due minute.
 	Repeat time.Duration
@@ -37,21 +34,27 @@ type TaskInfo struct {
 // its arguments, the shell script verbatim, or [TaskInfo.Name] for function
 // and job tasks.
 func (t TaskInfo) CommandLine(program string) string {
+	var command string
 	switch t.kind {
 	case runCommand:
-		words := append([]string{t.Command}, t.Args...)
+		command = t.Command
 		if program != "" {
-			words = append([]string{program}, words...)
+			command = program + " " + command
 		}
-
-		return strings.Join(quoted(words), " ")
 	case runProgram:
-		return strings.Join(quoted(append([]string{t.Command}, t.Args...)), " ")
+		command = t.Command
 	case runShell:
 		return t.Command
 	default:
 		return t.Name
 	}
+	var line strings.Builder
+	line.WriteString(command)
+	for _, arg := range t.Args {
+		line.WriteString(" '" + strings.ReplaceAll(arg, "'", `'\''`) + "'")
+	}
+
+	return line.String()
 }
 
 // Result describes the outcome of a single task execution and is passed to

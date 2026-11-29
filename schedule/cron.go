@@ -141,8 +141,7 @@ func (f field) value(text string) (int, error) {
 	return n, nil
 }
 
-// matches reports whether the expression runs in the minute t falls in, as
-// t's location reads it.
+// matches reports whether the expression runs in the UTC minute t falls in.
 func (e expression) matches(t time.Time) bool {
 	return has(e.minute, t.Minute()) && has(e.hour, t.Hour()) && has(e.month, int(t.Month())) && e.matchesDay(t)
 }
@@ -161,32 +160,27 @@ func has(set uint64, v int) bool {
 	return set&(1<<v) != 0
 }
 
-// next returns the first minute after t that the expression runs in, in
-// loc, or false when there's none in the next four years, such as for
-// February 30.
-func (e expression) next(t time.Time, loc *time.Location) (time.Time, bool) {
-	t = t.In(loc).Truncate(time.Minute).Add(time.Minute)
+// next returns the first UTC minute after t that the expression runs in, or
+// false when there's none in the next four years, such as for February 30.
+func (e expression) next(t time.Time) (time.Time, bool) {
 	end := t.AddDate(4, 0, 0)
-	for t.Before(end) {
-		var next time.Time
+	if end.Day() != t.Day() {
+		end = end.AddDate(0, 0, -1) // Clamp February 29 to February 28 in a non-leap year.
+	}
+	t = t.Truncate(time.Minute).Add(time.Minute)
+	for !t.After(end) {
 		switch {
 		case !has(e.month, int(t.Month())):
-			next = time.Date(t.Year(), t.Month()+1, 1, 0, 0, 0, 0, loc)
+			t = time.Date(t.Year(), t.Month()+1, 1, 0, 0, 0, 0, time.UTC)
 		case !e.matchesDay(t):
-			next = time.Date(t.Year(), t.Month(), t.Day()+1, 0, 0, 0, 0, loc)
+			t = time.Date(t.Year(), t.Month(), t.Day()+1, 0, 0, 0, 0, time.UTC)
 		case !has(e.hour, t.Hour()):
-			next = time.Date(t.Year(), t.Month(), t.Day(), t.Hour()+1, 0, 0, 0, loc)
+			t = t.Truncate(time.Hour).Add(time.Hour)
 		case !has(e.minute, t.Minute()):
-			next = t.Add(time.Minute)
+			t = t.Add(time.Minute)
 		default:
 			return t, true
 		}
-		// A jump across a change of daylight saving time may land before
-		// where it started, so it moves on by at least a minute.
-		if !next.After(t) {
-			next = t.Add(time.Minute)
-		}
-		t = next
 	}
 
 	return time.Time{}, false

@@ -45,7 +45,7 @@ import (
 // remaining due tasks. Missed minutes are not replayed.
 func (s *Schedule) Run(ctx context.Context, report func(Result)) (due int, err error) {
 	now := scope.Now(ctx)
-	minute := now.Truncate(time.Minute)
+	minute := now.UTC().Truncate(time.Minute)
 	end := time.Now().Add(minute.Add(time.Minute).Sub(now))
 
 	var tasks []*Task
@@ -350,9 +350,8 @@ func (r *run) emit(ctx context.Context, e any) bool {
 // passes reports whether the task's windows and checks let it run in the
 // minute.
 func (t *Task) passes(ctx context.Context, minute time.Time) (bool, error) {
-	local := minute.In(t.location)
 	for _, w := range t.windows {
-		if !w.admits(local) {
+		if !w.admits(minute) {
 			return false, nil
 		}
 	}
@@ -547,7 +546,7 @@ func safely(ctx context.Context, fn func(ctx context.Context) error) error {
 // time and overlap lock status.
 type Listed struct {
 	TaskInfo
-	// Next is the next time the task will run in its configured time zone, or
+	// Next is the next time the task is scheduled in UTC, or
 	// the zero [time.Time] if the expression does not match within four years.
 	Next time.Time
 	// WithoutOverlapping reports whether the task uses an overlap lock to
@@ -564,6 +563,7 @@ type Listed struct {
 // List returns each scheduled task along with its next run time after now and
 // whether its overlap lock is currently held.
 func (s *Schedule) List(ctx context.Context, now time.Time) ([]Listed, error) {
+	now = now.UTC()
 	listed := make([]Listed, len(s.tasks))
 	for i, task := range s.tasks {
 		listed[i].TaskInfo = task.info()

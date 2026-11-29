@@ -76,14 +76,13 @@ func TestDueTasksRunAndOthersDont(t *testing.T) {
 		s.Call("daily", func(context.Context) error { ran.add("daily"); return nil }).Daily()
 		s.Call("hourly", func(context.Context) error { ran.add("hourly"); return nil }).Hourly()
 		s.Call("staging", func(context.Context) error { ran.add("staging"); return nil }).Environments("staging")
-		s.Call("chicago-6pm", func(context.Context) error { ran.add("chicago"); return nil }).Timezone("America/Chicago").DailyAt("18:00")
+		s.Call("evening", func(context.Context) error { ran.add("evening"); return nil }).DailyAt("18:00")
 		s.Call("window", func(context.Context) error { ran.add("window"); return nil }).Between("23:00", "04:00")
 		s.Call("unless", func(context.Context) error { ran.add("unless"); return nil }).UnlessBetween("23:00", "04:00")
 		if err := s.Check(); err != nil {
 			t.Fatal(err)
 		}
 
-		// Midnight UTC on October 6th is 19:00 on the 5th in Chicago.
 		toMinute(t, "2026-10-06 00:00")
 		due, err := s.Run(t.Context(), nil)
 		if err != nil {
@@ -114,21 +113,21 @@ func sameSet(a, b string) bool {
 	return true
 }
 
-func TestTimezonesMoveWithDaylightSavingTime(t *testing.T) {
+func TestTasksUseUTCThroughDaylightSavingTransitions(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var ran recorder
 		s := newSchedule(nil, nil, nil)
-		s.Call("report", func(context.Context) error { ran.add(time.Now().UTC().Format("15:04")); return nil }).
-			Timezone("America/Chicago").DailyAt("08:00")
+		s.Call("spring", func(context.Context) error { ran.add("spring"); return nil }).DailyAt("02:30").Between("02:00", "03:00")
+		s.Call("fall", func(context.Context) error { ran.add("fall"); return nil }).DailyAt("01:30").Between("01:00", "02:00")
 
-		for _, minute := range []string{"2026-10-06 13:00", "2026-10-06 14:00", "2026-12-07 13:00", "2026-12-07 14:00"} {
+		for _, minute := range []string{"2026-03-08 02:30", "2026-03-08 08:30", "2026-11-01 01:30", "2026-11-01 06:30", "2026-11-01 07:30"} {
 			toMinute(t, minute)
 			if _, err := s.Run(t.Context(), nil); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if ran.String() != "13:00 14:00" {
-			t.Errorf("ran at %q UTC, want 13:00 in summer and 14:00 in winter", ran.String())
+		if ran.String() != "spring fall" {
+			t.Errorf("ran %q, want spring and fall once each", ran.String())
 		}
 	})
 }
@@ -401,7 +400,6 @@ func TestTasksThatCantRun(t *testing.T) {
 	s.Call("", run)
 	s.Call("a", run).At("25:00")
 	s.Call("b", run).Cron("* * *")
-	s.Call("c", run).Timezone("Mars/Olympus")
 	s.Call("d", run).SendOutputTo("storage/logs/d.log")
 	s.Command("posts:prune")
 	s.Command("schedule:run")
@@ -414,7 +412,6 @@ func TestTasksThatCantRun(t *testing.T) {
 		"the task : a function needs a name",
 		`the task a: the time "25:00" isn't a time of day`,
 		`the task b: the cron expression "* * *" needs five fields`,
-		`the task c: the time zone "Mars/Olympus" isn't one this system knows`,
 		"the task d: only commands, programs, and shell commands have output",
 		"the task posts:prune: the application has no command named posts:prune",
 		"the task schedule:run: the scheduler's commands can't be scheduled",

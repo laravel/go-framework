@@ -9,7 +9,6 @@
     - [Listing tasks](#listing-tasks)
 - [Frequencies and constraints](#frequencies-and-constraints)
     - [Additional constraints](#additional-constraints)
-    - [Timezones](#timezones)
 - [Preventing overlap](#preventing-overlap)
 - [Running on one runner](#running-on-one-runner)
     - [Naming tasks](#naming-tasks)
@@ -152,7 +151,7 @@ laravel schedule:work
 <a name="listing-tasks"></a>
 ### Listing tasks
 
-To see every task with its schedule and next run time, run `schedule:list`. Add `-v` to include each task's full command line, or `--json` for output that other tools can read:
+To see every task with its schedule and next run time in UTC, run `schedule:list`. Add `-v` to include each task's full command line, or `--json` for output that other tools can read:
 
 ```shell
 laravel schedule:list
@@ -161,7 +160,7 @@ laravel schedule:list
 <a name="frequencies-and-constraints"></a>
 ## Frequencies and constraints
 
-A task runs every minute unless you give it another frequency. You may choose any of these frequency methods:
+The scheduler evaluates cron expressions, days of the week, and time windows in UTC. A task runs every minute unless you give it another frequency. You may choose any of these frequency methods:
 
 | Method | Schedule |
 | --- | --- |
@@ -206,22 +205,11 @@ s.Command("emails:send").Daily().Environments("staging", "production")
 
 ```go
 s.Command("emails:send").Daily().Skip(func(ctx context.Context) (bool, error) {
-	_, month, day := date.Now(ctx).Date()
+	_, month, day := date.Now(ctx).UTC().Date()
 
 	return month == time.December && day == 25, nil
 })
 ```
-
-<a name="timezones"></a>
-### Timezones
-
-The scheduler reads every time in UTC unless you give a task a time zone. For example, a report that should go out at 8:00 in Chicago all year is due at 13:00 UTC in summer and 14:00 UTC in winter. `Timezone` reads the task's times in Chicago, so the task follows daylight saving time:
-
-```go
-s.Command("reports:send").Timezone("America/Chicago").DailyAt("08:00")
-```
-
-On the days the clocks change, a task scheduled in the hour the clocks skip doesn't run, and a task scheduled in the hour they repeat runs twice. Keep tasks that must run exactly once a day out of the small hours, or schedule them in UTC.
 
 <a name="preventing-overlap"></a>
 ## Preventing overlap
