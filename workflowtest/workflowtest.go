@@ -376,10 +376,7 @@ func (r *Run) String() string {
 // error.
 func (r *Run) AssertCompleted() *Run {
 	r.t.Helper()
-
-	if r.read().Status != workflow.Completed {
-		r.t.Errorf("workflowtest: the run didn't complete\n%s", r)
-	}
+	r.is(workflow.Completed, "didn't complete")
 
 	return r
 }
@@ -390,16 +387,14 @@ func (r *Run) AssertCompleted() *Run {
 func (r *Run) AssertCompletedWith(expected any) *Run {
 	r.t.Helper()
 
-	info := r.read()
-	if info.Status != workflow.Completed {
-		r.t.Errorf("workflowtest: the run didn't complete\n%s", r)
+	if !r.is(workflow.Completed, "didn't complete") {
 		return r
 	}
 	want, err := json.Marshal(expected)
 	if err != nil {
 		r.t.Fatalf("workflowtest: the expected output doesn't encode as JSON: %v", err)
 	}
-	if got := canonical(info.Output); got != canonical(want) {
+	if got := canonical(r.info.Output); got != canonical(want) {
 		r.t.Errorf("workflowtest: the run returned %s, want %s", got, canonical(want))
 	}
 
@@ -418,10 +413,7 @@ func canonical(value jsontext.Value) string {
 // AssertFailed fails the test unless the workflow run ended in [workflow.Failed].
 func (r *Run) AssertFailed() *Run {
 	r.t.Helper()
-
-	if r.read().Status != workflow.Failed {
-		r.t.Errorf("workflowtest: the run didn't fail\n%s", r)
-	}
+	r.is(workflow.Failed, "didn't fail")
 
 	return r
 }
@@ -431,13 +423,11 @@ func (r *Run) AssertFailed() *Run {
 func (r *Run) AssertFailedWith(message string) *Run {
 	r.t.Helper()
 
-	info := r.read()
-	if info.Status != workflow.Failed {
-		r.t.Errorf("workflowtest: the run didn't fail\n%s", r)
+	if !r.is(workflow.Failed, "didn't fail") {
 		return r
 	}
-	if !strings.Contains(info.Error, message) {
-		r.t.Errorf("workflowtest: the run failed with %q, which doesn't contain %q", info.Error, message)
+	if !strings.Contains(r.info.Error, message) {
+		r.t.Errorf("workflowtest: the run failed with %q, which doesn't contain %q", r.info.Error, message)
 	}
 
 	return r
@@ -446,12 +436,22 @@ func (r *Run) AssertFailedWith(message string) *Run {
 // AssertCancelled fails the test unless the workflow run was cancelled.
 func (r *Run) AssertCancelled() *Run {
 	r.t.Helper()
-
-	if r.read().Status != workflow.Cancelled {
-		r.t.Errorf("workflowtest: the run wasn't cancelled\n%s", r)
-	}
+	r.is(workflow.Cancelled, "wasn't cancelled")
 
 	return r
+}
+
+// is reports whether the run has status, and fails the test with what the
+// run didn't do when it hasn't.
+func (r *Run) is(status workflow.Status, didnt string) bool {
+	r.t.Helper()
+
+	if r.read().Status == status {
+		return true
+	}
+	r.t.Errorf("workflowtest: the run %s\n%s", didnt, r)
+
+	return false
 }
 
 // AssertSleeping fails the test unless the workflow run is currently waiting
