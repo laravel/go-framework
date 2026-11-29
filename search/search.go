@@ -307,17 +307,6 @@ func (s *Searcher) index(t reflect.Type) (*index, error) {
 	return nil, fmt.Errorf("search: %s isn't searchable: list %[1]s{} in laravel.Options.Searchable", t)
 }
 
-// Models returns the name of each searchable model, such as models.Post, in
-// the order laravel.Options.Searchable lists them.
-func (s *Searcher) Models() []string {
-	names := make([]string, len(s.indexes))
-	for i, ix := range s.indexes {
-		names[i] = ix.name()
-	}
-
-	return names
-}
-
 // lookup returns the index of the model named name, such as models.Post or
 // Post.
 func (s *Searcher) lookup(name string) (*index, error) {
@@ -329,8 +318,12 @@ func (s *Searcher) lookup(name string) (*index, error) {
 	if len(s.indexes) == 0 {
 		return nil, fmt.Errorf("search: the application has no searchable models, so it has no model %s: list each in laravel.Options.Searchable", name)
 	}
+	names := make([]string, len(s.indexes))
+	for i, ix := range s.indexes {
+		names[i] = ix.name()
+	}
 
-	return nil, fmt.Errorf("search: no searchable model is called `%s`; the searchable models are %s", name, strings.Join(s.Models(), ", "))
+	return nil, fmt.Errorf("search: no searchable model is called `%s`; the searchable models are %s", name, strings.Join(names, ", "))
 }
 
 // Result is what [Searcher.Import], [Searcher.Flush],
