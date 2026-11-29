@@ -18,7 +18,6 @@ package rule
 
 import (
 	"context"
-	"maps"
 	"strconv"
 	"strings"
 
@@ -54,7 +53,7 @@ func (c check) Implicit() bool {
 // fixed returns a replace function for placeholders that don't depend on the
 // field.
 func fixed(values map[string]string) func(validation.Field) map[string]string {
-	return func(validation.Field) map[string]string { return maps.Clone(values) }
+	return func(validation.Field) map[string]string { return values }
 }
 
 // Func adapts a function to a [validation.Rule] for one-off checks specific to
