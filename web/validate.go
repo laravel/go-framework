@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 
 	"go.laravel.com/internal/dot"
@@ -109,13 +110,20 @@ func (r *Request) ValidateIn[T any](bag string) (T, error) {
 // errors under the named error bag.
 func (r *Request) ValidateInInto(bag string, dst any) error {
 	r.state.bag = bag
-	if form, ok := dst.(interface{ Authorize(r *Request) error }); ok {
-		if err := form.Authorize(r); err != nil {
-			return err
-		}
+	if err := r.authorize(dst); err != nil {
+		return err
 	}
 
-	return r.check(dst, r.validatorFor(dst))
+	return r.check(dst, true)
+}
+
+// authorize runs the form's Authorize method, if it has one.
+func (r *Request) authorize(form any) error {
+	if form, ok := form.(interface{ Authorize(r *Request) error }); ok {
+		return form.Authorize(r)
+	}
+
+	return nil
 }
 
 // Query binds and validates the request's query string parameters into a new
@@ -167,10 +175,8 @@ func (r *Request) QueryInto(dst any) error {
 		panic(fmt.Sprintf("web: Query needs a non-nil pointer to a struct, not %T", dst))
 	}
 
-	if form, ok := dst.(interface{ Authorize(r *Request) error }); ok {
-		if err := form.Authorize(r); err != nil {
-			return err
-		}
+	if err := r.authorize(dst); err != nil {
+		return err
 	}
 
 	query, err := r.queryData()
@@ -185,7 +191,7 @@ func (r *Request) QueryInto(dst any) error {
 	b := binder{failed: map[jsontext.Pointer]validation.Failure{}}
 	b.decode(elem, query, "")
 
-	v, err := r.validatorFor(dst)()
+	v, err := r.validator(dst)
 	if err != nil {
 		return err
 	}
@@ -214,20 +220,25 @@ func (r *Request) QueryInto(dst any) error {
 	}
 	requiredTop := failingTopFields(stillFailed, fields)
 
-	var strict validation.Errors
-	for _, fieldErr := range failed {
-		top := topFieldName(fieldErr.Field, fields)
-		if requiredTop[top] {
-			strict = append(strict, fieldErr)
-		}
-	}
+	strict := slices.DeleteFunc(failed, func(failure validation.FieldError) bool {
+		return !requiredTop[topFieldName(failure.Field, fields)]
+	})
 	if len(strict) > 0 {
 		invalid := &InputError{Fields: strict}
 		return &Error{Status: http.StatusBadRequest, Message: invalid.Error(), Err: invalid}
 	}
 
-	for name := range failingTop {
-		restoreField(elem, fields, defaults, name)
+	for _, named := range fields {
+		if !failingTop[named.Name] {
+			continue
+		}
+		if field, ok := fieldAt(elem, named.Index, false); ok {
+			if saved, had := defaults[named.Name]; had {
+				field.Set(saved)
+			} else {
+				field.SetZero()
+			}
+		}
 	}
 
 	return nil
@@ -244,21 +255,6 @@ func snapshotFields(target reflect.Value, fields []dot.Field) map[string]reflect
 	}
 
 	return saved
-}
-
-func restoreField(target reflect.Value, fields []dot.Field, defaults map[string]reflect.Value, name string) {
-	for _, named := range fields {
-		if named.Name != name {
-			continue
-		}
-		if field, ok := fieldAt(target, named.Index, false); ok {
-			if saved, had := defaults[name]; had {
-				field.Set(saved)
-			} else {
-				field.SetZero()
-			}
-		}
-	}
 }
 
 func failingTopFields(failed validation.Errors, fields []dot.Field) map[string]bool {
@@ -287,24 +283,21 @@ func topFieldName(path string, fields []dot.Field) string {
 	return name
 }
 
-func (r *Request) validatorFor(dst any) func() (validation.Validator, error) {
-	return func() (validation.Validator, error) {
-		var v validation.Validator
-		switch form := dst.(type) {
-		case interface{ Rules() validation.Rules }:
-			v.Rules = form.Rules()
-		case interface {
-			Rules(r *Request) (validation.Rules, error)
-		}:
-			rules, err := form.Rules(r)
-			if err != nil {
-				return v, err
-			}
-			v.Rules = rules
-		}
-
-		return v, nil
+// validator returns the validator for the form's rules. Rules that take the
+// request may read the form's bound fields, so it runs after binding.
+func (r *Request) validator(form any) (validation.Validator, error) {
+	var v validation.Validator
+	var err error
+	switch form := form.(type) {
+	case interface{ Rules() validation.Rules }:
+		v.Rules = form.Rules()
+	case interface {
+		Rules(r *Request) (validation.Rules, error)
+	}:
+		v.Rules, err = form.Rules(r)
 	}
+
+	return v, err
 }
 
 // Invalid returns a failed [*Response] attaching message as a validation error
@@ -332,10 +325,10 @@ func InvalidErrors(fields validation.Errors) *Response {
 	return Fail(&InputError{Fields: fields})
 }
 
-// check binds body input into dst and runs the validator that validator
-// returns once the input is bound, and reports every problem as one
-// InputError. A nil validator checks only that the input fits dst.
-func (r *Request) check(dst any, validator func() (validation.Validator, error)) error {
+// check binds body input into dst and, when validate is true, runs dst's
+// rules, and reports every problem as one InputError. Without validate, it
+// checks only that the input fits dst.
+func (r *Request) check(dst any, validate bool) error {
 	if err := r.ParseInput(); err != nil {
 		return err
 	}
@@ -359,10 +352,10 @@ func (r *Request) check(dst any, validator func() (validation.Validator, error))
 
 	input := validation.Input{Data: in.data, Files: files, Type: target.Elem().Type(), Invalid: b.failed, NumberText: in.numberText}
 	var failed validation.Errors
-	if validator == nil {
+	if !validate {
 		failed = input.Mismatches()
 	} else {
-		v, err := validator()
+		v, err := r.validator(dst)
 		if err != nil {
 			return err
 		}

@@ -42,7 +42,7 @@ func (r *Request) Bind[T any]() (T, error) {
 // BindInto decodes the request's body input into the struct pointed to by dst.
 // BindInto panics if dst is not a non-nil pointer.
 func (r *Request) BindInto(dst any) error {
-	return r.check(dst, nil)
+	return r.check(dst, false)
 }
 
 // A binder decodes input into a struct. A value it can't store fails as
@@ -89,18 +89,8 @@ func (b *binder) decode(target reflect.Value, value any, path jsontext.Pointer) 
 		value = mixedInput{}
 	}
 	files := b.files[path]
-	switch target.Type() {
-	case fileType, filesType:
-		switch {
-		case value != nil, target.Type() == fileType && len(files) > 1:
-			// Validation sees several uploads as a list, so a field for
-			// one would hold an upload no rule measured.
-			b.fail(path, "file")
-		case target.Type() == filesType:
-			target.Set(reflect.ValueOf(files))
-		case len(files) > 0:
-			target.Set(reflect.ValueOf(files[0]))
-		}
+	if t := target.Type(); t == fileType || t == filesType {
+		b.decodeUploads(target, value, files, path)
 		return
 	}
 
@@ -116,38 +106,8 @@ func (b *binder) decode(target reflect.Value, value any, path jsontext.Pointer) 
 		return
 	}
 
-	if target.Type() == timeType || target.Type() == dateType {
-		text, _ := value.(string)
-		if target.Type() == timeType {
-			if parsed, ok := datetime.Time(text); ok {
-				target.Set(reflect.ValueOf(parsed))
-				return
-			}
-		} else if parsed, ok := datetime.Date(text); ok {
-			target.Set(reflect.ValueOf(date.Of(parsed)))
-			return
-		}
-		b.fail(path, "date")
-		return
-	}
-
-	if target.CanAddr() && target.Addr().Type().Implements(textUnmarshaler) {
-		text, ok := textOf(value)
-		if target.Type() == decimalType {
-			if _, number := value.(float64); number {
-				text = cmp.Or(b.numberText[path], text)
-			}
-		}
-		if !ok || target.Addr().Interface().(encoding.TextUnmarshaler).UnmarshalText([]byte(text)) != nil {
-			rule := "invalid"
-			switch target.Type() {
-			case addrType:
-				rule = "ip"
-			case decimalType:
-				rule = "numeric"
-			}
-			b.fail(path, rule)
-		}
+	if t := target.Type(); t == timeType || t == dateType || target.CanAddr() && target.Addr().Type().Implements(textUnmarshaler) {
+		b.decodeText(target, value, path)
 		return
 	}
 
@@ -226,6 +186,65 @@ func (b *binder) decode(target reflect.Value, value any, path jsontext.Pointer) 
 			target.SetMapIndex(reflect.ValueOf(key).Convert(target.Type().Key()), element)
 		}
 	}
+}
+
+// decodeUploads decodes the uploads at path into a field for one upload or
+// a list of them.
+func (b *binder) decodeUploads(target reflect.Value, value any, files []*Upload, path jsontext.Pointer) {
+	switch {
+	case value != nil, target.Type() == fileType && len(files) > 1:
+		// Validation sees several uploads as a list, so a field for one
+		// would hold an upload no rule measured.
+		b.fail(path, "file")
+	case target.Type() == filesType:
+		target.Set(reflect.ValueOf(files))
+	case len(files) > 0:
+		target.Set(reflect.ValueOf(files[0]))
+	}
+}
+
+// decodeText decodes value into a field that reads text: a time, a date,
+// or an [encoding.TextUnmarshaler].
+func (b *binder) decodeText(target reflect.Value, value any, path jsontext.Pointer) {
+	switch target.Type() {
+	case timeType:
+		if parsed, ok := datetime.Time(stringOf(value)); ok {
+			target.Set(reflect.ValueOf(parsed))
+		} else {
+			b.fail(path, "date")
+		}
+		return
+	case dateType:
+		if parsed, ok := datetime.Date(stringOf(value)); ok {
+			target.Set(reflect.ValueOf(date.Of(parsed)))
+		} else {
+			b.fail(path, "date")
+		}
+		return
+	}
+
+	text, ok := textOf(value)
+	if target.Type() == decimalType {
+		if _, number := value.(float64); number {
+			text = cmp.Or(b.numberText[path], text)
+		}
+	}
+	if !ok || target.Addr().Interface().(encoding.TextUnmarshaler).UnmarshalText([]byte(text)) != nil {
+		rule := "invalid"
+		switch target.Type() {
+		case addrType:
+			rule = "ip"
+		case decimalType:
+			rule = "numeric"
+		}
+		b.fail(path, rule)
+	}
+}
+
+func stringOf(value any) string {
+	text, _ := value.(string)
+
+	return text
 }
 
 // uploaded returns value with the uploads at and beneath path in place of
