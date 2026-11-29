@@ -361,10 +361,6 @@ func (s migrationScope) Config() *config.Config { return s.cfg }
 func (s migrationScope) DB() *db.DB             { return s.db }
 
 func migrationContext(cfg *config.Config, conn *db.DB) context.Context {
-	if cfg == nil {
-		cfg = config.Default()
-	}
-
 	return scope.With(context.Background(), migrationScope{cfg: cfg, db: conn})
 }
 

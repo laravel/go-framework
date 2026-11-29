@@ -72,18 +72,13 @@ func (res *Response) assertJSON(want any, m match) *Response {
 func (res *Response) AssertJSONPath(path string, want any) *Response {
 	res.t.Helper()
 
-	body, ok := res.decoded()
+	got, ok := res.jsonAt(path)
 	if !ok {
 		return res
 	}
-
-	got, found := at(body, path)
-	if !found {
-		res.fail("the JSON body has nothing at %q", path)
-		return res
-	}
-	if diff := difference(got, normalize(res.t, want), path, exact); diff != "" {
-		res.fail("want %s to be %s, but %s", subject(path), encode(normalize(res.t, want)), diff)
+	expected := normalize(res.t, want)
+	if diff := difference(got, expected, path, exact); diff != "" {
+		res.fail("want %s to be %s, but %s", subject(path), encode(expected), diff)
 	}
 
 	return res
@@ -96,13 +91,8 @@ func (res *Response) AssertJSONPath(path string, want any) *Response {
 func (res *Response) AssertJSONPathWhere[T any](path string, check func(T) bool) *Response {
 	res.t.Helper()
 
-	body, ok := res.decoded()
+	got, ok := res.jsonAt(path)
 	if !ok {
-		return res
-	}
-	got, found := at(body, path)
-	if !found {
-		res.fail("the JSON body has nothing at %q", path)
 		return res
 	}
 	if problem := passes(got, check); problem != "" {
@@ -136,19 +126,15 @@ func (res *Response) AssertJSONMissingPath(path string) *Response {
 func (res *Response) AssertJSONCount(path string, n int) *Response {
 	res.t.Helper()
 
-	body, ok := res.decoded()
+	got, ok := res.jsonAt(path)
 	if !ok {
 		return res
 	}
-	got, found := at(body, path)
-	count, countable := length(got)
-	switch {
-	case !found:
-		res.fail("the JSON body has nothing at %q, want %d items", path, n)
+	switch items, countable := keys(got); {
 	case !countable:
 		res.fail("%s is %s, not a list or object of %d items", subject(path), encode(got), n)
-	case count != n:
-		res.fail("%s has %d items, want %d", subject(path), count, n)
+	case len(items) != n:
+		res.fail("%s has %d items, want %d", subject(path), len(items), n)
 	}
 
 	return res
@@ -263,6 +249,23 @@ func (res *Response) matches(value any, name string, assert func(j *JSON), etc b
 	root.checkSeen()
 }
 
+// jsonAt returns the value at a dot path in the JSON body, and fails the
+// test when there's none.
+func (res *Response) jsonAt(path string) (any, bool) {
+	res.t.Helper()
+
+	body, ok := res.decoded()
+	if !ok {
+		return nil, false
+	}
+	got, found := at(body, path)
+	if !found {
+		res.fail("the JSON body has nothing at %q", path)
+	}
+
+	return got, found
+}
+
 func (res *Response) decoded() (any, bool) {
 	res.t.Helper()
 
@@ -366,18 +369,6 @@ func keys(value any) (keys []string, ok bool) {
 	}
 
 	return nil, false
-}
-
-// length returns how many items a list or object has.
-func length(value any) (int, bool) {
-	switch value := value.(type) {
-	case []any:
-		return len(value), true
-	case map[string]any:
-		return len(value), true
-	}
-
-	return 0, false
 }
 
 // match is how a JSON value has to match the one a test expects.
