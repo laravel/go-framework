@@ -280,17 +280,6 @@ func keyString(key any) string {
 	return fmt.Sprint(value(key))
 }
 
-// rows returns a query of the rows the index holds: the model's rows that
-// its SearchIndexed keeps.
-func (ix *index) rows() *db.Query {
-	q := db.Table(ix.table).Select(ix.table + ".*")
-	if ix.indexed != nil {
-		q = ix.indexed(q)
-	}
-
-	return q
-}
-
 // keyColumn returns the key's column, with the model's table.
 func (ix *index) keyColumn() string {
 	return ix.table + "." + ix.Key.Column

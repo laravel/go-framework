@@ -366,7 +366,6 @@ func (s *Searcher) Import(ctx context.Context, model string, fresh bool) (Result
 		return Result{}, err
 	}
 	imported := Result{Model: ix.name(), Index: ix.Name, Queued: s.cfg.Queue, Engine: s.indexless()}
-	rows := ix.rows().Reselect(ix.keyColumn())
 	switch {
 	case !s.syncs(ix):
 		imported.Skipped = true
@@ -377,7 +376,11 @@ func (s *Searcher) Import(ctx context.Context, model string, fresh bool) (Result
 		}
 	}
 
-	err = ix.eachChunk(ctx, rows, func(keys []any) error {
+	rows := db.Table(ix.table)
+	if ix.indexed != nil {
+		rows = ix.indexed(rows)
+	}
+	err = ix.eachChunk(ctx, rows.Reselect(ix.keyColumn()), func(keys []any) error {
 		imported.Rows += len(keys)
 		return s.syncMany(ctx, ix, keys)
 	})
