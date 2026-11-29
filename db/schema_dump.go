@@ -76,14 +76,12 @@ func (d *DB) loadSchema(ctx context.Context, dump SchemaDump) error {
 		if err != nil {
 			return err
 		}
-		if strings.HasSuffix(dump.Path, ".dump") {
-			_, err = run(ctx, "pg_restore", slices.Concat([]string{"--no-owner", "--no-acl", "--clean", "--if-exists"}, args), env, dump.Contents)
-			d.closeIdleConnections()
-
-			return err
-		}
 		// Without ON_ERROR_STOP, psql exits with 0 after a statement fails.
-		_, err = run(ctx, "psql", slices.Concat([]string{"-v", "ON_ERROR_STOP=1", "--file=-"}, args), env, dump.Contents)
+		client, flags := "psql", []string{"-v", "ON_ERROR_STOP=1", "--file=-"}
+		if strings.HasSuffix(dump.Path, ".dump") {
+			client, flags = "pg_restore", []string{"--no-owner", "--no-acl", "--clean", "--if-exists"}
+		}
+		_, err = run(ctx, client, slices.Concat(flags, args), env, dump.Contents)
 		d.closeIdleConnections()
 
 		return err
