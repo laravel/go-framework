@@ -93,5 +93,4 @@ func (m mountedDisk) serve(r *web.Request) *web.Response {
 	}
 
 	return web.NoContent()
-
 }
