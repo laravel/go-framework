@@ -17,7 +17,14 @@ import (
 func methods(route *routing.Router) {
 	for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
 		route.Match([]string{method}, "/photos", func(r *web.Request) *web.Response {
-			return web.Text(r.Method + " " + r.String("title"))
+			var body struct {
+				Title string `json:"title"`
+			}
+			if err := r.BindInto(&body); err != nil {
+				return web.Fail(err)
+			}
+
+			return web.Text(r.Method + " " + body.Title)
 		})
 	}
 }

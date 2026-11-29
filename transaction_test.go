@@ -88,7 +88,13 @@ func TestWorkInATransactionJoinsItUnlessItOutlivesIt(t *testing.T) {
 			})},
 			Routes: laravel.Routes{API: func(route *routing.Router, _ *config.Config) {
 				route.Post("/orders", func(r *web.Request) *web.Response {
-					name := r.String("name")
+					var body struct {
+						Name string `json:"name"`
+					}
+					if err := r.BindInto(&body); err != nil {
+						return web.Fail(err)
+					}
+					name := body.Name
 					err := db.Transaction(r, func(ctx context.Context) error {
 						// SQLite has one writer at a time, so a write
 						// outside its transaction would wait for it.

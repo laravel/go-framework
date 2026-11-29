@@ -273,14 +273,26 @@ func routes() func(route *routing.Router, cfg *config.Config) {
 		})
 
 		route.Post("/forgot-password", func(r *web.Request) *web.Response {
-			if err := auth.SendResetLink[User](r, r.String("email")); err != nil {
+			var body struct {
+				Email string `json:"email"`
+			}
+			if err := r.BindInto(&body); err != nil {
+				return web.Fail(err)
+			}
+			if err := auth.SendResetLink[User](r, body.Email); err != nil {
 				return web.Fail(err)
 			}
 
 			return web.Back()
 		})
 		route.Post("/forgot-password/flaky", func(r *web.Request) *web.Response {
-			err := auth.SendResetLinkWith(r, r.String("email"), func(ctx context.Context, user *User, link string) error {
+			var body struct {
+				Email string `json:"email"`
+			}
+			if err := r.BindInto(&body); err != nil {
+				return web.Fail(err)
+			}
+			err := auth.SendResetLinkWith(r, body.Email, func(ctx context.Context, user *User, link string) error {
 				if user.Name == "Broken" {
 					return errors.New("the mail provider is down")
 				}
@@ -295,7 +307,15 @@ func routes() func(route *routing.Router, cfg *config.Config) {
 		})
 		route.Get("/reset-password/{token}", func(*web.Request) *web.Response { return web.Text("reset") }).Name("password.reset")
 		route.Post("/reset-password", func(r *web.Request) *web.Response {
-			user, err := auth.ResetPassword[User](r, r.String("email"), r.String("token"), r.String("password"))
+			var body struct {
+				Email    string `json:"email"`
+				Token    string `json:"token"`
+				Password string `json:"password"`
+			}
+			if err := r.BindInto(&body); err != nil {
+				return web.Fail(err)
+			}
+			user, err := auth.ResetPassword[User](r, body.Email, body.Token, body.Password)
 			if err != nil {
 				return web.Fail(err)
 			}
@@ -321,7 +341,14 @@ func apiRoutes(route *routing.Router, cfg *config.Config) {
 		return web.JSON(user)
 	})
 	route.Post("/validate", func(r *web.Request) *web.Response {
-		user, err := auth.Validate[User](r, r.String("email"), r.String("password"))
+		var body struct {
+			Email    string `json:"email"`
+			Password string `json:"password"`
+		}
+		if err := r.BindInto(&body); err != nil {
+			return web.Fail(err)
+		}
+		user, err := auth.Validate[User](r, body.Email, body.Password)
 		if err != nil {
 			return web.Fail(err)
 		}
@@ -333,7 +360,13 @@ func apiRoutes(route *routing.Router, cfg *config.Config) {
 	})
 	route.Middleware(tokens).Group(func(route *routing.Router) {
 		route.Post("/reconfirm", func(r *web.Request) *web.Response {
-			user, err := auth.Validate[User](r, r.User[User]().Email, r.String("password"))
+			var body struct {
+				Password string `json:"password"`
+			}
+			if err := r.BindInto(&body); err != nil {
+				return web.Fail(err)
+			}
+			user, err := auth.Validate[User](r, r.User[User]().Email, body.Password)
 			if err != nil {
 				return web.Fail(err)
 			}
@@ -351,7 +384,15 @@ func apiRoutes(route *routing.Router, cfg *config.Config) {
 			return web.Text("sent")
 		})
 		route.Post("/password/reset", func(r *web.Request) *web.Response {
-			user, err := auth.ResetPassword[User](r, r.String("email"), r.String("token"), r.String("password"))
+			var body struct {
+				Email    string `json:"email"`
+				Token    string `json:"token"`
+				Password string `json:"password"`
+			}
+			if err := r.BindInto(&body); err != nil {
+				return web.Fail(err)
+			}
+			user, err := auth.ResetPassword[User](r, body.Email, body.Token, body.Password)
 			if err != nil {
 				return web.Fail(err)
 			}

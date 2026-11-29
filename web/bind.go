@@ -19,18 +19,19 @@ import (
 	"go.laravel.com/validation"
 )
 
-// Bind decodes the request's merged input (JSON, form, multipart uploads, and
-// query parameters, matching [Request.All]) into a new value of type T. Struct
-// fields match input keys by their json tag:
+// Bind decodes the request's body input (JSON, URL-encoded form, or multipart
+// fields and uploads) into a new value of type T. Struct fields match input
+// keys by their json tag:
 //
-//	form, err := r.Bind[SearchForm]()
+//	form, err := r.Bind[NewUser]()
 //	if err != nil {
 //		return web.Fail(err)
 //	}
 //
-// Missing fields keep their zero values. A value that does not fit its field
-// type returns an [*InputError], which renders a 422 response naming the
-// field.
+// Bind reads only the request body; to read query string parameters, use
+// [Request.Query]. Missing fields keep their zero values. A value that does
+// not fit its field type returns an [*InputError], which renders a 422
+// response naming the field.
 func (r *Request) Bind[T any]() (T, error) {
 	var dst T
 	err := r.BindInto(&dst)
@@ -38,8 +39,8 @@ func (r *Request) Bind[T any]() (T, error) {
 	return dst, err
 }
 
-// BindInto decodes the request's merged input into the struct pointed to by
-// dst. BindInto panics if dst is not a non-nil pointer.
+// BindInto decodes the request's body input into the struct pointed to by dst.
+// BindInto panics if dst is not a non-nil pointer.
 func (r *Request) BindInto(dst any) error {
 	return r.check(dst, nil)
 }

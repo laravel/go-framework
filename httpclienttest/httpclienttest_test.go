@@ -37,7 +37,7 @@ func (r *recorder) Errorf(format string, args ...any) {
 
 // profile is a handler that shows a GitHub user's name.
 func profile(r *web.Request) *web.Response {
-	res, err := httpclient.Token("secret").EnsureSuccessful().Get(r, "https://api.github.com/users/"+r.Query("login"))
+	res, err := httpclient.Token("secret").EnsureSuccessful().Get(r, "https://api.github.com/users/"+r.URL.Query().Get("login"))
 	if err != nil {
 		return web.Fail(err)
 	}

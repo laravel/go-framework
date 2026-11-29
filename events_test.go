@@ -86,7 +86,13 @@ func TestListenersRunWhenAnApplicationWithoutADatabaseDispatches(t *testing.T) {
 		},
 		Routes: laravel.Routes{API: func(route *routing.Router, _ *config.Config) {
 			route.Post("/orders", func(r *web.Request) *web.Response {
-				if err := event.Dispatch(r, orderPlaced{OrderID: 1, Name: r.String("name")}); err != nil {
+				var body struct {
+					Name string `json:"name"`
+				}
+				if err := r.BindInto(&body); err != nil {
+					return web.Fail(err)
+				}
+				if err := event.Dispatch(r, orderPlaced{OrderID: 1, Name: body.Name}); err != nil {
 					return web.Fail(err)
 				}
 				return web.NoContent()
@@ -142,7 +148,13 @@ func TestListenersOfEventsDispatchedInATransactionWaitForTheCommit(t *testing.T)
 		},
 		Routes: laravel.Routes{API: func(route *routing.Router, _ *config.Config) {
 			route.Post("/orders", func(r *web.Request) *web.Response {
-				name := r.String("name")
+				var body struct {
+					Name string `json:"name"`
+				}
+				if err := r.BindInto(&body); err != nil {
+					return web.Fail(err)
+				}
+				name := body.Name
 				err := db.Transaction(r, func(ctx context.Context) error {
 					if err := db.Table("eventtest_orders").Insert(ctx, db.Values{"name": name}); err != nil {
 						return err
@@ -193,7 +205,14 @@ func TestAnEventFakeRecordsEventsInPlaceOfTheirListeners(t *testing.T) {
 		},
 		Routes: laravel.Routes{API: func(route *routing.Router, _ *config.Config) {
 			route.Post("/orders", func(r *web.Request) *web.Response {
-				if err := event.Dispatch(r, orderPlaced{OrderID: r.Int("id"), Name: r.String("name")}); err != nil {
+				var body struct {
+					ID   int    `json:"id"`
+					Name string `json:"name"`
+				}
+				if err := r.BindInto(&body); err != nil {
+					return web.Fail(err)
+				}
+				if err := event.Dispatch(r, orderPlaced{OrderID: body.ID, Name: body.Name}); err != nil {
 					return web.Fail(err)
 				}
 				return web.NoContent()

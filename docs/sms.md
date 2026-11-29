@@ -131,7 +131,7 @@ Recipient phone numbers must be in E.164 format with a leading `+` and country c
 Numbers without a country code, such as `555-0123`, fail validation because national numbers are ambiguous across countries, so store user phone numbers in E.164 format when you collect them. `sms.Normalize` returns a number in that format, or an error, so a handler that saves a user's settings may check the number and tell the user what to fix:
 
 ```go
-phone, err := sms.Normalize(r.String("phone"))
+phone, err := sms.Normalize(form.Phone)
 if err != nil {
 	return web.Invalid(
 		"phone",

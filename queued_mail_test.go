@@ -260,7 +260,13 @@ func TestAQueuedEmailKeepsAnUploadThatTheRequestDeletes(t *testing.T) {
 		var uploaded string
 		options.Routes = laravel.Routes{API: func(route *routing.Router, _ *config.Config) {
 			route.Post("/contracts", func(r *web.Request) *web.Response {
-				contract := r.File("contract")
+				var form struct {
+					Contract *web.Upload `json:"contract"`
+				}
+				if err := r.BindInto(&form); err != nil {
+					return web.Fail(err)
+				}
+				contract := form.Contract
 				uploaded = contract.Path()
 
 				err := mail.To(mail.Address{Email: "taylor@laravel.com"}).Queue(r, mail.Message{

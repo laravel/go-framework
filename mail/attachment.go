@@ -68,7 +68,7 @@ type Upload interface {
 // AttachUpload attaches an uploaded file under the given file name using its
 // detected content type:
 //
-//	mail.AttachUpload(r.File("contract"), "Contract.pdf")
+//	mail.AttachUpload(form.Contract, "Contract.pdf")
 //
 // Because request uploads are deleted after the response finishes, Laravel
 // reads the file during [Mailer.Render] so queued emails retain its bytes.

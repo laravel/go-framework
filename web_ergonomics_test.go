@@ -190,8 +190,8 @@ func TestErgonomicsRequireFeatureDefaultScopesAndRedirectIntendedRoute(t *testin
 					if err := auth.Login(r, admin, false); err != nil {
 						return web.Fail(err)
 					}
-					if r.Query("team") != "" {
-						return auth.RedirectIntendedRoute("teams.show", "team", r.Query("team"))
+					if team := r.URL.Query().Get("team"); team != "" {
+						return auth.RedirectIntendedRoute("teams.show", "team", team)
 					}
 					return auth.RedirectIntendedRoute("dashboard")
 				})

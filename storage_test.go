@@ -31,7 +31,13 @@ func storageApp(t *testing.T, change ...func(cfg *config.Config)) *laraveltest.C
 		Routes: laravel.Routes{
 			API: func(route *routing.Router, _ *config.Config) {
 				route.Post("/avatar", func(r *web.Request) *web.Response {
-					path, err := r.File("avatar").Store(r, storage.Use("public"), "avatars")
+					var form struct {
+						Avatar *web.Upload `json:"avatar"`
+					}
+					if err := r.BindInto(&form); err != nil {
+						return web.Fail(err)
+					}
+					path, err := form.Avatar.Store(r, storage.Use("public"), "avatars")
 					if err != nil {
 						return web.Fail(err)
 					}
@@ -39,7 +45,13 @@ func storageApp(t *testing.T, change ...func(cfg *config.Config)) *laraveltest.C
 					return web.Text(path)
 				})
 				route.Post("/avatar/{user}", func(r *web.Request) *web.Response {
-					avatar := r.File("avatar")
+					var form struct {
+						Avatar *web.Upload `json:"avatar"`
+					}
+					if err := r.BindInto(&form); err != nil {
+						return web.Fail(err)
+					}
+					avatar := form.Avatar
 					path, err := avatar.StoreAs(r, storage.From(r).Disk("public"), "avatars/", r.PathValue("user")+"."+avatar.Extension())
 					if err != nil {
 						return web.Fail(err)

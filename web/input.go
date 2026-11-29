@@ -8,12 +8,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-
-	"go.laravel.com/internal/dot"
 )
 
-// input is a request's query and body, merged. The body is read the first
-// time something asks for input.
+// input holds a request's parsed body and query parameters separately. The
+// body is read the first time ParseInput runs; the query string is parsed on
+// demand when Query runs.
 type input struct {
 	query      map[string]any
 	data       map[string]any
@@ -25,12 +24,12 @@ type input struct {
 }
 
 // ParseInput reads and parses the request body (JSON, URL-encoded form, or
-// multipart form) and merges it over query parameters. The router calls
-// ParseInput before running a route's handler so malformed or oversized bodies
-// fail early. Calling ParseInput more than once returns the cached result.
+// multipart form). The router calls ParseInput before running a route's
+// handler so malformed or oversized bodies fail early. Calling ParseInput more
+// than once returns the cached result.
 //
 // On routes handled by a standard [http.Handler], ParseInput leaves the body
-// unread for the handler and parses only the query string.
+// unread for the handler.
 func (r *Request) ParseInput() error {
 	in := &r.state.input
 	if in.loaded {
@@ -38,11 +37,9 @@ func (r *Request) ParseInput() error {
 	}
 	in.loaded = true
 
-	if r.URL.RawQuery != "" {
-		if limit := r.state.limits.Fields; limit >= 0 && strings.Count(r.URL.RawQuery, "&") >= limit {
-			in.err = tooManyFields(limit)
-			return in.err
-		}
+	if err := r.checkQueryLimit(); err != nil {
+		in.err = err
+		return err
 	}
 
 	body, err := r.readBody()
@@ -54,29 +51,44 @@ func (r *Request) ParseInput() error {
 	for _, transform := range in.transforms {
 		transformMap(body, "", "", in.trackNumberChanges(transform))
 	}
-	in.data = dot.Clone(r.queryInput())
-	maps.Copy(in.data, body)
+	if body == nil {
+		body = map[string]any{}
+	}
+	in.data = body
 
 	return nil
 }
 
-// queryInput returns the query string's input, which is all the input known
-// before the body is read.
-func (r *Request) queryInput() map[string]any {
+func (r *Request) checkQueryLimit() error {
+	if r.URL.RawQuery != "" {
+		if limit := r.state.limits.Fields; limit >= 0 && strings.Count(r.URL.RawQuery, "&") >= limit {
+			return tooManyFields(limit)
+		}
+	}
+
+	return nil
+}
+
+// queryData returns the parsed query string input without reading the body.
+func (r *Request) queryData() (map[string]any, error) {
+	if err := r.checkQueryLimit(); err != nil {
+		return nil, err
+	}
+
 	in := &r.state.input
 	if in.query == nil {
 		in.query = nest(r.URL.Query())
 		in.transform(in.query)
 	}
 
-	return in.query
+	return in.query, nil
 }
 
-// data returns the merged input. A body that can't be read leaves only the
-// query, and the router fails the request with the body's error.
+// data returns the parsed body input, or an empty map when the body could not
+// be read.
 func (r *Request) data() map[string]any {
 	if err := r.ParseInput(); err != nil {
-		return r.queryInput()
+		return map[string]any{}
 	}
 
 	return r.state.input.data
@@ -223,11 +235,11 @@ func (in *input) trackNumberChanges(transform func(string, any) any) func(string
 	}
 }
 
-// Transform registers a function that runs on every input value, both for
-// already-parsed input and when the body is later parsed. The callback
-// receives each value's dot path and returns the replacement value. Input
-// middleware such as TrimStrings uses Transform without reading the body
-// early.
+// Transform registers a function that runs on every input value (both query
+// parameters and body fields), for already-parsed input and when the body or
+// query is later parsed. The callback receives each value's dot path and
+// returns the replacement value. Input middleware such as TrimStrings uses
+// Transform without reading the body early.
 func (r *Request) Transform(transform func(key string, value any) any) {
 	in := &r.state.input
 	in.transforms = append(in.transforms, transform)
@@ -235,209 +247,4 @@ func (r *Request) Transform(transform func(key string, value any) any) {
 		return transform(key, value)
 	})
 	transformMap(in.data, "", "", in.trackNumberChanges(transform))
-}
-
-// All returns a deep copy of the merged query string and body input.
-func (r *Request) All() map[string]any {
-	return dot.Clone(r.data())
-}
-
-// Input returns the value at the dot-separated path key from the merged query
-// and body input, or nil if absent. For example, "user.name" reads a nested
-// field and "tags.0" reads the first item of a list.
-//
-// Values from forms and query strings are strings. Values from JSON bodies
-// keep their JSON types, except whole numbers outside float64's exact integer
-// range (beyond ±2^53), which decode as int64.
-func (r *Request) Input(key string) any {
-	value, _ := dot.Get(r.data(), key)
-
-	return value
-}
-
-// Query returns the string value at the dot-separated path key from the query
-// string only, or "" if absent. Input transforms such as TrimStrings apply to
-// query values as well.
-func (r *Request) Query(key string) string {
-	value, _ := dot.Get(r.queryInput(), key)
-	text, _ := value.(string)
-
-	return text
-}
-
-// String returns the input at key formatted as a string, or "" if absent or
-// not a scalar value.
-func (r *Request) String(key string) string {
-	switch value := r.Input(key).(type) {
-	case string:
-		return value
-	case float64:
-		return strconv.FormatFloat(value, 'f', -1, 64)
-	case int64:
-		return strconv.FormatInt(value, 10)
-	case bool:
-		return strconv.FormatBool(value)
-	}
-
-	return ""
-}
-
-// Int returns the input at key as an int, or 0 if absent or not a whole
-// number. Use cmp.Or(r.Int("per_page"), 15) to apply a default.
-func (r *Request) Int(key string) int {
-	switch value := r.Input(key).(type) {
-	case string:
-		number, _ := strconv.Atoi(strings.TrimSpace(value))
-		return number
-	case float64:
-		if value == float64(int(value)) {
-			return int(value)
-		}
-	case int64:
-		return int(value)
-	}
-
-	return 0
-}
-
-// Float returns the input at key as a finite float64, or 0 if absent or not a
-// number. Use cmp.Or(r.Float("max_price"), 100) to apply a default.
-func (r *Request) Float(key string) float64 {
-	switch value := r.Input(key).(type) {
-	case string:
-		number, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
-		if err == nil && !math.IsInf(number, 0) && !math.IsNaN(number) {
-			return number
-		}
-	case float64:
-		return value
-	case int64:
-		return float64(value)
-	}
-
-	return 0
-}
-
-// Bool reports whether the input at key is truthy: true, 1, "1", "true", "on",
-// or "yes" (case-insensitive), covering HTML checkboxes and JSON booleans.
-func (r *Request) Bool(key string) bool {
-	switch value := r.Input(key).(type) {
-	case bool:
-		return value
-	case float64:
-		return value == 1
-	case string:
-		return slices.Contains([]string{"1", "true", "on", "yes"}, strings.ToLower(value))
-	}
-
-	return false
-}
-
-// Has reports whether every key in keys is present in the request input.
-func (r *Request) Has(keys ...string) bool {
-	data := r.data()
-
-	return !slices.ContainsFunc(keys, func(key string) bool {
-		_, ok := dot.Get(data, key)
-		return !ok
-	})
-}
-
-// HasAny reports whether at least one key in keys is present in the request
-// input.
-func (r *Request) HasAny(keys ...string) bool {
-	return slices.ContainsFunc(keys, func(key string) bool { return r.Has(key) })
-}
-
-// Missing reports whether key is absent from the request input.
-func (r *Request) Missing(key string) bool {
-	return !r.Has(key)
-}
-
-// Filled reports whether key is present and holds a non-blank value (not nil,
-// not a whitespace-only string, and not an empty slice or map).
-func (r *Request) Filled(key string) bool {
-	switch value := r.Input(key).(type) {
-	case nil:
-		return false
-	case string:
-		return strings.TrimSpace(value) != ""
-	case []any:
-		return len(value) > 0
-	case map[string]any:
-		return len(value) > 0
-	}
-
-	return true
-}
-
-// Only returns a copy of the request input containing only the present keys
-// from keys.
-func (r *Request) Only(keys ...string) map[string]any {
-	data, only := r.data(), map[string]any{}
-	for _, key := range keys {
-		if value, ok := dot.Get(data, key); ok {
-			dot.Set(only, key, value)
-		}
-	}
-
-	return dot.Clone(only)
-}
-
-// Except returns a copy of the request input with each key in keys removed.
-func (r *Request) Except(keys ...string) map[string]any {
-	except := r.All()
-	for _, key := range keys {
-		dot.Forget(except, key)
-	}
-
-	return except
-}
-
-// Merge copies values into the request input, overwriting existing keys. It
-// parses the body first so later reads do not overwrite the merged values.
-func (r *Request) Merge(values map[string]any) {
-	maps.Copy(r.data(), values)
-	for path := range r.state.input.numberText {
-		for key := range path.Tokens() {
-			if _, replaced := values[key]; replaced {
-				delete(r.state.input.numberText, path)
-			}
-			break
-		}
-	}
-}
-
-// Replace overwrites the entire parsed request input map with values.
-func (r *Request) Replace(values map[string]any) {
-	r.data()
-	r.state.input.data = values
-	r.state.input.numberText = nil
-}
-
-// File returns the first [*Upload] submitted under key, or nil if no file was
-// uploaded for that key.
-func (r *Request) File(key string) *Upload {
-	if files := r.Files(key); len(files) > 0 {
-		return files[0]
-	}
-
-	return nil
-}
-
-// Files returns all [*Upload] files submitted under the dot-separated path
-// key, such as from a multi-file input named "photos[]".
-func (r *Request) Files(key string) []*Upload {
-	r.data()
-	var ptr jsontext.Pointer
-	for segment := range strings.SplitSeq(key, ".") {
-		ptr = ptr.AppendToken(segment)
-	}
-
-	return r.state.input.files[ptr]
-}
-
-// HasFile reports whether at least one file was uploaded under key.
-func (r *Request) HasFile(key string) bool {
-	return r.File(key) != nil
 }

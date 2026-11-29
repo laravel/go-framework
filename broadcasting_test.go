@@ -438,13 +438,20 @@ func TestAnEventDispatchedInATransactionBroadcastsAtTheCommit(t *testing.T) {
 		Config:  laraveltest.Config(),
 		Routes: laravel.Routes{API: func(route *routing.Router, _ *config.Config) {
 			route.Post("/ship", func(r *web.Request) *web.Response {
+				var body struct {
+					ID       int64 `json:"id"`
+					RollBack bool  `json:"roll_back"`
+				}
+				if err := r.BindInto(&body); err != nil {
+					return web.Fail(err)
+				}
 				before := len(broadcasts.Broadcasts())
 				err := db.Transaction(r, func(ctx context.Context) error {
-					if err := event.Dispatch(ctx, OrderShipped{OrderID: int64(r.Int("id"))}); err != nil {
+					if err := event.Dispatch(ctx, OrderShipped{OrderID: body.ID}); err != nil {
 						return err
 					}
 					during = append(during, len(broadcasts.Broadcasts())-before)
-					if r.Bool("roll_back") {
+					if body.RollBack {
 						return errors.New("the warehouse is closed")
 					}
 					return nil

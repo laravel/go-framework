@@ -66,7 +66,7 @@ If the user has no subscription, the middleware answers with a redirect and neve
 A middleware reads what it needs from `r`, as a handler does: headers and input, a route parameter with `r.PathValue`, the signed-in user with `r.User`, and your application's [services](services.md) with `services.From(r)`. Keep in mind that `Subscribed` reads the signed-in user, so it must run on routes behind `auth.Authenticate`. To hand a value to the handler, such as the account that a subdomain names, put the value in the request's context. To learn how, check out the context guide's section on [adding values of your own](context.md#adding-values-of-your-own).
 
 > [!NOTE]
-> This example only reads the user. Reading input, such as `r.String("email")`, reads the request's body, and a global middleware runs before Laravel has read the route's request limits. To learn how to read and change input safely, check out the requests guide's section on [input in middleware](requests.md#input-in-middleware).
+> This example only reads the user. Reading body input, such as with `r.Bind`, reads the request's body, and a global middleware runs before Laravel has read the route's request limits. To learn how to read and transform input safely, check out the requests guide's section on [input in middleware](requests.md#input-in-middleware).
 
 Some middleware are short enough that a type of their own would be clutter. You may write such a middleware as a function and convert it with `web.MiddlewareFunc`. For example, this middleware asks search engines not to index a preview page:
 

@@ -172,17 +172,24 @@ func Connect(r *web.Request) *web.Response {
 }
 
 func Callback(r *web.Request) *web.Response {
+	var params struct {
+		State string `json:"state"`
+		Code  string `json:"code"`
+	}
+	if err := r.QueryInto(&params); err != nil {
+		return web.Fail(err)
+	}
+
 	state, _ := r.Session().Pull[string]("slack.state")
-	if state == "" || state != r.Query("state") {
+	if state == "" || state != params.State {
 		return web.Abort(http.StatusForbidden)
 	}
 
-	code := r.Query("code")
-	if code == "" {
+	if params.Code == "" {
 		return web.Abort(http.StatusBadRequest)
 	}
 
-	installation, err := slack.Install(r, code)
+	installation, err := slack.Install(r, params.Code)
 	if err != nil {
 		return web.Fail(err)
 	}

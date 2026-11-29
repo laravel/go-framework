@@ -1147,7 +1147,7 @@ func (d Direction) String() string {
 // [*DirectionError], which maps to HTTP 400, so supply a default for optional
 // parameters:
 //
-//	direction, err := db.ParseDirection(cmp.Or(r.Query("direction"), "asc"))
+//	direction, err := db.ParseDirection(cmp.Or(filters.Direction, "asc"))
 //	if err != nil {
 //		return web.Fail(err)
 //	}
