@@ -55,7 +55,7 @@ func (Topic) TransportOption() string { return "resend.topic" }
 
 // Transport implements [mail.Transport] using the Resend POST /emails API.
 type Transport struct {
-	// Key is the Resend API key (RESEND_KEY).
+	// Key is the Resend API key (RESEND_API_KEY).
 	Key string
 	// Endpoint overrides the Resend API base URL. Empty defaults to
 	// "https://api.resend.com".
@@ -70,7 +70,7 @@ type Transport struct {
 // responses. Send panics if ctx does not carry an application scope.
 func (t *Transport) Send(ctx context.Context, email *mail.Email) error {
 	if t.Key == "" {
-		return errors.New("resend: the mailer has no API key: set RESEND_KEY")
+		return errors.New("resend: the mailer has no API key: set RESEND_API_KEY")
 	}
 	payload, err := body(ctx, email)
 	if err != nil {

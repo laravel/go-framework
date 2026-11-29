@@ -36,7 +36,7 @@ type Mail struct {
 
 // Resend holds the settings for sending email through Resend.
 type Resend struct {
-	// Key is the Resend API key, read from RESEND_KEY.
+	// Key is the Resend API key, read from RESEND_API_KEY.
 	Key string
 }
 
@@ -64,7 +64,7 @@ func mailFromEnv(env *Env, appName string) Mail {
 		FromAddress: env.String("MAIL_FROM_ADDRESS", "hello@example.com"),
 		FromName:    env.String("MAIL_FROM_NAME", appName),
 		LogoURL:     env.String("MAIL_LOGO_URL", ""),
-		Resend:      Resend{Key: env.String("RESEND_KEY", "")},
+		Resend:      Resend{Key: env.String("RESEND_API_KEY", "")},
 		SES: SES{
 			Region:           env.String("AWS_DEFAULT_REGION", ""),
 			Credentials:      awsCredentialsFromEnv(env),

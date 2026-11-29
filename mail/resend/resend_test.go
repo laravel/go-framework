@@ -129,7 +129,7 @@ func TestAResendRejectionShowsItsMessage(t *testing.T) {
 	if rejected, ok := errors.AsType[*mail.RejectedError](err); !ok || rejected.Status != 422 || !rejected.Permanent() {
 		t.Errorf("got %#v, want a permanent *mail.RejectedError with status 422", err)
 	}
-	if err := (&resend.Transport{Endpoint: srv.URL}).Send(appContext(t), render(t, mail.Message{Text: "Hi"})); err == nil || !strings.Contains(err.Error(), "set RESEND_KEY") {
+	if err := (&resend.Transport{Endpoint: srv.URL}).Send(appContext(t), render(t, mail.Message{Text: "Hi"})); err == nil || !strings.Contains(err.Error(), "set RESEND_API_KEY") {
 		t.Errorf("without a key: %v", err)
 	}
 }

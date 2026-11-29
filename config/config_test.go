@@ -197,7 +197,7 @@ func TestFromEnv(t *testing.T) {
 		"MAIL_MAILER":                  "SES",
 		"MAIL_FROM_ADDRESS":            "orders@orders.test",
 		"MAIL_LOGO_URL":                "https://orders.test/logo.png",
-		"RESEND_KEY":                   "re_123",
+		"RESEND_API_KEY":               "re_123",
 		"SES_CONFIGURATION_SET":        "transactional",
 		"BCRYPT_ROUNDS":                "10",
 		"GITHUB_CLIENT_ID":             "Iv1.8a61f9b3a7aba766",
