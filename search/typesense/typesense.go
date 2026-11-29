@@ -94,12 +94,14 @@ func (e *Engine) Upsert(ctx context.Context, index *search.Index, documents []se
 		return errNoKey
 	}
 	var body bytes.Buffer
+	var unembedded []any
 	for _, d := range documents {
 		values := maps.Clone(d.Values)
 		values["id"] = text(d.Values[index.Key.Column])
 		if index.Dimensions > 0 && values[search.EmbeddingColumn] == nil {
 			// The field is optional, and Typesense rejects a null vector...
 			delete(values, search.EmbeddingColumn)
+			unembedded = append(unembedded, d.Values[index.Key.Column])
 		}
 		line, err := json.Marshal(values)
 		if err != nil {
@@ -109,6 +111,13 @@ func (e *Engine) Upsert(ctx context.Context, index *search.Index, documents []se
 		body.WriteByte('\n')
 	}
 
+	// ...and Typesense's vector index keeps the vector of a document that
+	// an upsert leaves without one, so those documents go first...
+	if len(unembedded) > 0 {
+		if err := e.Delete(ctx, index, unembedded); err != nil {
+			return err
+		}
+	}
 	route := path(index.Name, "/documents/import?action=upsert")
 	send := func() (*httpclient.Response, error) {
 		return e.client().Body(body.Bytes(), "text/plain").Post(ctx, route)

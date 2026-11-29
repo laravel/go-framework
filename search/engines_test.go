@@ -1084,6 +1084,16 @@ func TestTypesenseSearchesByMeaningThroughMultiSearch(t *testing.T) {
 	if d := sentDocument(t, imports, "", "5"); slices.Contains(slices.Collect(maps.Keys(d)), "embedding") {
 		t.Errorf("sent the note without text as %v, want no embedding field", d)
 	}
+	// ...and Typesense's vector index keeps the vector of a document that
+	// an upsert leaves without one, so the note is deleted before its
+	// import...
+	all := http.Sent()
+	imported := slices.IndexFunc(all, func(req *httpclienttest.Request) bool {
+		return routeOf(req) == "POST /collections/searchtest_notes/documents/import" && strings.Contains(string(req.Body), `"id":"5"`)
+	})
+	if imported < 1 || all[imported-1].URL != "http://typesense.test:8108/collections/searchtest_notes/documents?filter_by=id%3A%3D%5B%605%60%5D" {
+		t.Errorf("sent the note without text at request %d, want the deletion of its document just before it", imported)
+	}
 
 	// A semantic search lists every document by its vector, through
 	// multi-search, since an embedding overflows a query string, and keeps
