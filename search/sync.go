@@ -505,17 +505,38 @@ func (j syncJob) Handle(ctx context.Context) error {
 		keys[i] = key.Elem().Interface()
 	}
 	if len(keys) != 1 {
-		return s.apply(ctx, ix, keys, j.KeepEmbeddings)
+		return syncing(ix, keys, s.apply(ctx, ix, keys, j.KeepEmbeddings))
 	}
 
 	// Another worker syncs the row, so this job tries again once it's
 	// done, and reads the row as that sync left it...
 	ran, err := cache.Lock(ctx, ix.lockName(keys[0]), lockTTL).Run(ctx, func() error {
-		return s.apply(ctx, ix, keys, j.KeepEmbeddings)
+		return syncing(ix, keys, s.apply(ctx, ix, keys, j.KeepEmbeddings))
 	})
 	if err == nil && !ran {
 		return queue.Release(time.Second)
 	}
 
 	return err
+}
+
+// syncing names the model and the keys of a queued sync that failed with
+// err, so the failed job says which rows the index may lack.
+func syncing(ix *index, keys []any, err error) error {
+	if err == nil {
+		return nil
+	}
+	if len(keys) == 1 {
+		return fmt.Errorf("search: syncing %s %v: %w", ix.Model, keys[0], err)
+	}
+	listed := make([]string, min(len(keys), 3))
+	for i := range listed {
+		listed[i] = fmt.Sprint(keys[i])
+	}
+	more := ""
+	if len(keys) > len(listed) {
+		more = fmt.Sprintf(", and %d more", len(keys)-len(listed))
+	}
+
+	return fmt.Errorf("search: syncing %d %s rows, with the keys %s%s: %w", len(keys), ix.Model, strings.Join(listed, ", "), more, err)
 }

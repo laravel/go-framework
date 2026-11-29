@@ -888,7 +888,10 @@ func TestAFailedQueuedSyncWaitsBeforeItsRetry(t *testing.T) {
 		// An engine that's down fails every attempt, so a retry without a
 		// wait would run again at once...
 		before := time.Now().Truncate(time.Second)
-		client.Command("queue:work --max-jobs 2").AssertSuccessful()
+		// ...and each failure names the model and the keys it syncs...
+		client.Command("queue:work --max-jobs 2").AssertSuccessful().
+			AssertErrorOutputContains(fmt.Sprintf("search: syncing search_test.post %d: the search service is down", row.ID)).
+			AssertErrorOutputContains(fmt.Sprintf("search: syncing 2 search_test.post rows, with the keys %d, %d: the search service is down", row.ID, row.ID+1))
 		var waiting []struct {
 			Attempts    int       `json:"attempts"`
 			AvailableAt time.Time `json:"available_at"`
