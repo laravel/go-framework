@@ -149,11 +149,9 @@ func checkJSONLimits(raw []byte, maxFields int) error {
 		}
 
 		tok, err := dec.ReadToken()
-		if errors.Is(err, io.EOF) {
-			return nil
-		}
 		if err != nil {
-			// Let json.Unmarshal report syntax errors uniformly.
+			// At the end, or at a syntax error, which json.Unmarshal
+			// reports.
 			return nil
 		}
 		if dec.StackDepth() > maxInputNesting {
@@ -254,20 +252,11 @@ func (r *Request) readMultipart(boundary string) (map[string]any, error) {
 			if fields++; limits.Fields >= 0 && fields > limits.Fields {
 				return nil, tooManyFields(limits.Fields)
 			}
-			// Text fields are held in memory, so together they get the
-			// body limit, not the larger one for uploads.
-			var field io.Reader = part
-			if limits.Body >= 0 {
-				field = io.LimitReader(part, limits.Body-text+1)
-			}
-			value, err := io.ReadAll(field)
+			value, err := readField(part, limits.Body, &text)
 			if err != nil {
-				return nil, bodyError(err)
+				return nil, err
 			}
-			if text += int64(len(value)); limits.Body >= 0 && text > limits.Body {
-				return nil, postTooLarge(fmt.Sprintf("the form's text fields are larger than their %s limit (Limits.Body)", size(limits.Body)))
-			}
-			values.Add(part.FormName(), string(value))
+			values.Add(part.FormName(), value)
 			continue
 		}
 
@@ -292,6 +281,24 @@ func (r *Request) readMultipart(boundary string) (map[string]any, error) {
 	r.state.input.files = listed(files)
 
 	return nest(values), nil
+}
+
+// readField reads a text field. Text fields are held in memory, so together
+// they get the body limit, not the larger one for uploads. read is how much
+// text the form's earlier fields had.
+func readField(part io.Reader, limit int64, read *int64) (string, error) {
+	if limit >= 0 {
+		part = io.LimitReader(part, limit-*read+1)
+	}
+	value, err := io.ReadAll(part)
+	if err != nil {
+		return "", bodyError(err)
+	}
+	if *read += int64(len(value)); limit >= 0 && *read > limit {
+		return "", postTooLarge(fmt.Sprintf("the form's text fields are larger than their %s limit (Limits.Body)", size(limit)))
+	}
+
+	return string(value), nil
 }
 
 func pointerOf(segments []string) jsontext.Pointer {
