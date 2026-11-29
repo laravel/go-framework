@@ -2,7 +2,6 @@ package social
 
 import (
 	"context"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"net/http"
@@ -116,22 +115,9 @@ func (o OAuth2) flow(ctx context.Context, provider Provider) (*flow, error) {
 // returns an error if the endpoint fails or returns no sub claim.
 func UserInfo(url string) func(ctx context.Context, token Token) (*Profile, error) {
 	return func(ctx context.Context, token Token) (*Profile, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("Authorization", "Bearer "+token.Access)
-		req.Header.Set("Accept", "application/json")
-
-		status, body, err := send(ctx, req)
-		if err != nil {
-			return nil, err
-		}
-		if status < 200 || status > 299 {
-			return nil, fmt.Errorf("HTTP %d: %s", status, body)
-		}
 		var claims map[string]any
-		if err := json.Unmarshal(body, &claims); err != nil {
+		header := http.Header{"Authorization": {"Bearer " + token.Access}, "Accept": {"application/json"}}
+		if err := getJSON(ctx, url, header, &claims); err != nil {
 			return nil, err
 		}
 		if text(claims, "sub") == "" {

@@ -210,6 +210,25 @@ func send(ctx context.Context, req *http.Request) (int, []byte, error) {
 	return res.StatusCode, body, err
 }
 
+// getJSON gets url with header and decodes its JSON response into dst.
+func getJSON(ctx context.Context, url string, header http.Header, dst any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	req.Header = header
+
+	status, body, err := send(ctx, req)
+	if err != nil {
+		return err
+	}
+	if status < 200 || status > 299 {
+		return fmt.Errorf("HTTP %d: %s", status, body)
+	}
+
+	return json.Unmarshal(body, dst)
+}
+
 func google(client *config.OAuthClient, issued *tokens) (*Profile, error) {
 	claims, err := idTokenClaims(Google, issued)
 	if err != nil {
@@ -281,28 +300,13 @@ func microsoft(client *config.OAuthClient, issued *tokens) (*Profile, error) {
 }
 
 func github(ctx context.Context, api string, issued *tokens, appName string) (*Profile, error) {
-	get := func(path string, dst any) error {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, api+path, nil)
-		if err != nil {
-			return err
-		}
-		req.Header.Set("Authorization", "Bearer "+issued.AccessToken)
-		req.Header.Set("Accept", "application/vnd.github+json")
-		req.Header.Set("User-Agent", cmp.Or(appName, "Laravel"))
-
-		status, body, err := send(ctx, req)
-		if err != nil {
-			return err
-		}
-		if status < 200 || status > 299 {
-			return fmt.Errorf("HTTP %d: %s", status, body)
-		}
-
-		return json.Unmarshal(body, dst)
+	header := http.Header{
+		"Authorization": {"Bearer " + issued.AccessToken},
+		"Accept":        {"application/vnd.github+json"},
+		"User-Agent":    {cmp.Or(appName, "Laravel")},
 	}
-
 	var raw map[string]any
-	if err := get("/user", &raw); err != nil {
+	if err := getJSON(ctx, api+"/user", header, &raw); err != nil {
 		return nil, providerError(GitHub, "couldn't fetch the GitHub profile: %v", err)
 	}
 	var id string
@@ -330,7 +334,7 @@ func github(ctx context.Context, api string, issued *tokens, appName string) (*P
 	// Only the emails API says whether GitHub verified an address. Without
 	// it, the profile's public address stays unverified.
 	var emails []githubEmail
-	if get("/user/emails", &emails) == nil {
+	if getJSON(ctx, api+"/user/emails", header, &emails) == nil {
 		if primary := slices.IndexFunc(emails, func(email githubEmail) bool { return email.Primary }); primary >= 0 {
 			profile.Email, profile.EmailVerified = emails[primary].Email, emails[primary].Verified
 		}
