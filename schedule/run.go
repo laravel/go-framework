@@ -375,7 +375,7 @@ func (t *Task) execute(ctx context.Context, config Config) Result {
 	started := time.Now()
 	code, err := 0, error(nil)
 	for _, before := range t.before {
-		if _, err = recovered(ctx, func(ctx context.Context) (struct{}, error) { return struct{}{}, before(ctx) }); err != nil {
+		if err = safely(ctx, before); err != nil {
 			break
 		}
 	}
@@ -396,7 +396,7 @@ func (t *Task) execute(ctx context.Context, config Config) Result {
 		if !h.on(result.Succeeded()) {
 			continue
 		}
-		if _, err := recovered(ctx, func(ctx context.Context) (struct{}, error) { return struct{}{}, h.run(ctx, result) }); err != nil {
+		if err := safely(ctx, func(ctx context.Context) error { return h.run(ctx, result) }); err != nil {
 			config.Logger.ErrorContext(telemetry.LoggingError(ctx, err), err.Error())
 			hookErrs = append(hookErrs, err)
 		}
@@ -412,9 +412,7 @@ func (t *Task) execute(ctx context.Context, config Config) Result {
 func (t *Task) perform(ctx context.Context, config Config) (int, error) {
 	switch t.kind {
 	case runFunc:
-		_, err := recovered(ctx, func(ctx context.Context) (struct{}, error) { return struct{}{}, t.run(ctx) })
-
-		return 0, err
+		return 0, safely(ctx, t.run)
 	case runJob:
 		return 0, config.Dispatch(ctx, t.job, t.connection, t.queue)
 	}
@@ -536,6 +534,13 @@ func recovered[T any](ctx context.Context, fn func(ctx context.Context) (T, erro
 	}()
 
 	return fn(ctx)
+}
+
+// safely calls fn, and returns a panic in it as a [PanicError].
+func safely(ctx context.Context, fn func(ctx context.Context) error) error {
+	_, err := recovered(ctx, func(ctx context.Context) (struct{}, error) { return struct{}{}, fn(ctx) })
+
+	return err
 }
 
 // Listed describes a scheduled task for schedule:list, including its next run
