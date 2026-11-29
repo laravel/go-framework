@@ -256,7 +256,7 @@ func (noViews) Render(_ context.Context, _ io.Writer, name string, _ any, _ ...s
 
 // isReloadStream reports whether r asks for the stream that reloads pages
 // during development, which debug mode serves.
-func (k *Kernel) isReloadStream(r *Request) bool {
+func (k *Kernel) isReloadStream(r *http.Request) bool {
 	return k.config().App.Debug && r.Method == http.MethodGet && r.URL.Path == reload.Path
 }
 

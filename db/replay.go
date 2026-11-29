@@ -1,11 +1,13 @@
 package db
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"io"
+	"reflect"
 )
 
 // A replay is a query's result, read ahead, that database/sql reads back as
@@ -135,3 +137,117 @@ func (r *replayRows) NextResultSet() error {
 }
 
 func (r *replayRows) Close() error { return nil }
+
+// A stream is a query's rows that database/sql reads back, as they arrive,
+// as *sql.Rows through a connector of its own. QueryContext returns one
+// outside a transaction, so closing the *sql.Rows closes rows, which ends
+// the query's span once the caller has read what it needs.
+type stream struct{ source *rows }
+
+// rows returns the stream as *sql.Rows. The query's own rows already end
+// when its context is canceled, with the cancellation as their error, so
+// the stream's rows don't watch the context too: they would close first and
+// end the query's span without its error.
+func (s stream) rows() (*sql.Rows, error) {
+	pool := sql.OpenDB(s)
+	defer pool.Close()
+
+	return pool.QueryContext(context.Background(), "")
+}
+
+func (s stream) Connect(context.Context) (driver.Conn, error) { return s, nil }
+
+func (s stream) Driver() driver.Driver { return s }
+
+func (s stream) Open(string) (driver.Conn, error) { return s, nil }
+
+func (s stream) QueryContext(context.Context, string, []driver.NamedValue) (driver.Rows, error) {
+	types, err := s.source.ColumnTypes()
+	if err != nil {
+		_ = s.source.Close()
+		return nil, err
+	}
+
+	return &streamRows{rows: s.source, types: types}, nil
+}
+
+func (stream) Prepare(string) (driver.Stmt, error) { return nil, errReplay }
+
+func (stream) Begin() (driver.Tx, error) { return nil, errReplay }
+
+func (stream) Close() error { return nil }
+
+// streamRows reads a stream's rows. Once a result set ends, it moves to the
+// next one, if any, so database/sql closes the rows after the last.
+type streamRows struct {
+	rows  *rows
+	types []*sql.ColumnType
+	// ended is set when the current result set has ended, and more when
+	// another result set follows it.
+	ended, more bool
+}
+
+func (r *streamRows) Columns() []string {
+	columns := make([]string, len(r.types))
+	for i, typ := range r.types {
+		columns[i] = typ.Name()
+	}
+
+	return columns
+}
+
+func (r *streamRows) Next(dest []driver.Value) error {
+	if !r.rows.Next() {
+		if err := r.rows.Err(); err != nil {
+			return err
+		}
+		r.ended, r.more = true, r.rows.NextResultSet()
+		if err := r.rows.Err(); err != nil {
+			return err
+		}
+		return io.EOF
+	}
+	// Scanning into an any copies the bytes that the driver may reuse for
+	// its next row. Scanning into a *driver.Value would refuse a NULL.
+	values := make([]any, len(dest))
+	dests := make([]any, len(dest))
+	for i := range values {
+		dests[i] = &values[i]
+	}
+	if err := r.rows.Scan(dests...); err != nil {
+		return err
+	}
+	for i, value := range values {
+		dest[i] = value
+	}
+
+	return nil
+}
+
+func (r *streamRows) HasNextResultSet() bool { return r.more }
+
+func (r *streamRows) NextResultSet() error {
+	// A caller may move on before it reads the result set to its end.
+	if !r.ended && !r.rows.NextResultSet() || r.ended && !r.more {
+		return cmp.Or(r.rows.Err(), io.EOF)
+	}
+	r.ended, r.more = false, false
+	types, err := r.rows.ColumnTypes()
+	r.types = types
+
+	return err
+}
+
+func (r *streamRows) ColumnTypeDatabaseTypeName(i int) string { return r.types[i].DatabaseTypeName() }
+
+func (r *streamRows) ColumnTypeScanType(i int) reflect.Type { return r.types[i].ScanType() }
+
+func (r *streamRows) ColumnTypeNullable(i int) (nullable, ok bool) { return r.types[i].Nullable() }
+
+func (r *streamRows) ColumnTypeLength(i int) (int64, bool) { return r.types[i].Length() }
+
+func (r *streamRows) ColumnTypePrecisionScale(i int) (precision, scale int64, ok bool) {
+	return r.types[i].DecimalSize()
+}
+
+func (r *streamRows) Close() error { return r.rows.Close() }

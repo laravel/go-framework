@@ -2,20 +2,35 @@ package ses_test
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
 
+	laravel "go.laravel.com"
 	"go.laravel.com/config"
+	"go.laravel.com/laraveltest"
 	"go.laravel.com/mail"
 	"go.laravel.com/mail/ses"
 )
+
+// appContext returns the context of a test application, whose HTTP client
+// the transport sends with.
+func appContext(t *testing.T) context.Context {
+	t.Helper()
+
+	return laraveltest.New(t, laravel.Options{Config: laraveltest.Config()}).Context()
+}
 
 func render(t *testing.T, message mail.Message) *mail.Email {
 	t.Helper()
@@ -43,6 +58,9 @@ func TestSendPostsARawMessageToSES(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path, authorization = r.URL.Path, r.Header.Get("Authorization")
 		data, _ := io.ReadAll(r.Body)
+		if err := verifySignature(r, data, "secret"); err != nil {
+			t.Error(err)
+		}
 		if err := json.Unmarshal(data, &body); err != nil {
 			t.Error(err)
 		}
@@ -53,7 +71,7 @@ func TestSendPostsARawMessageToSES(t *testing.T) {
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "env-secret")
 	transport := ses.New(config.SES{Region: "eu-west-1", Credentials: config.AWSCredentials{AccessKeyID: "AKID", SecretAccessKey: "secret"}, ConfigurationSet: "transactional", Endpoint: srv.URL})
 
-	err := transport.Send(context.Background(), render(t, mail.Message{
+	err := transport.Send(appContext(t), render(t, mail.Message{
 		Subject: "Receipt",
 		Text:    "Thanks",
 		BCC:     []mail.Address{{Email: "audit@acme.test"}},
@@ -84,7 +102,7 @@ func TestASESRejectionShowsItsMessage(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	err := ses.New(config.SES{Region: "us-east-1", Credentials: config.AWSCredentials{AccessKeyID: "AKID", SecretAccessKey: "secret"}, Endpoint: srv.URL}).Send(context.Background(), render(t, mail.Message{Text: "Hi"}))
+	err := ses.New(config.SES{Region: "us-east-1", Credentials: config.AWSCredentials{AccessKeyID: "AKID", SecretAccessKey: "secret"}, Endpoint: srv.URL}).Send(appContext(t), render(t, mail.Message{Text: "Hi"}))
 	if err == nil || !strings.Contains(err.Error(), "HTTP 400: Email address is not verified.") {
 		t.Errorf("got %v", err)
 	}
@@ -104,7 +122,7 @@ func TestATransportWithoutKeysSignsWithTheDefaultChain(t *testing.T) {
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "role-secret")
 	t.Setenv("AWS_SESSION_TOKEN", "role-token")
 
-	err := ses.New(config.SES{Region: "us-east-1", Endpoint: srv.URL}).Send(context.Background(), render(t, mail.Message{Text: "Hi"}))
+	err := ses.New(config.SES{Region: "us-east-1", Endpoint: srv.URL}).Send(appContext(t), render(t, mail.Message{Text: "Hi"}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,8 +143,48 @@ func TestSendFindsTheRegion(t *testing.T) {
 	defer srv.Close()
 	t.Setenv("AWS_REGION", "ap-south-1")
 
-	err := ses.New(config.SES{Credentials: config.AWSCredentials{AccessKeyID: "AKID", SecretAccessKey: "secret"}, Endpoint: srv.URL}).Send(context.Background(), render(t, mail.Message{Text: "Hi"}))
+	err := ses.New(config.SES{Credentials: config.AWSCredentials{AccessKeyID: "AKID", SecretAccessKey: "secret"}, Endpoint: srv.URL}).Send(appContext(t), render(t, mail.Message{Text: "Hi"}))
 	if err != nil || !strings.Contains(authorization, "/ap-south-1/ses/aws4_request") {
 		t.Errorf("Send = %v, signed with %q", err, authorization)
 	}
+}
+
+// verifySignature checks the SigV4 signature of the request that r received
+// with body, as AWS does, over the headers and body that arrived.
+func verifySignature(r *http.Request, body []byte, secret string) error {
+	fields := map[string]string{}
+	for part := range strings.SplitSeq(strings.TrimPrefix(r.Header.Get("Authorization"), "AWS4-HMAC-SHA256 "), ", ") {
+		name, value, _ := strings.Cut(part, "=")
+		fields[name] = value
+	}
+	_, scope, _ := strings.Cut(fields["Credential"], "/")
+	date, region, _ := strings.Cut(scope, "/")
+	region, _, _ = strings.Cut(region, "/")
+	signed := strings.Split(fields["SignedHeaders"], ";")
+	if !slices.Contains(signed, "host") || !slices.Contains(signed, "content-type") || !slices.Contains(signed, "x-amz-date") {
+		return fmt.Errorf("the signed headers are %v, want host, content-type, and x-amz-date", signed)
+	}
+	var canonical strings.Builder
+	for _, name := range signed {
+		value := r.Header.Get(name)
+		if name == "host" {
+			value = r.Host
+		}
+		canonical.WriteString(name + ":" + strings.Join(strings.Fields(value), " ") + "\n")
+	}
+	hash := sha256.Sum256(body)
+	request := strings.Join([]string{r.Method, r.URL.EscapedPath(), r.URL.RawQuery, canonical.String(), fields["SignedHeaders"], hex.EncodeToString(hash[:])}, "\n")
+	requestHash := sha256.Sum256([]byte(request))
+	toSign := strings.Join([]string{"AWS4-HMAC-SHA256", r.Header.Get("X-Amz-Date"), scope, hex.EncodeToString(requestHash[:])}, "\n")
+	key := []byte("AWS4" + secret)
+	for _, part := range []string{date, region, "ses", "aws4_request", toSign} {
+		mac := hmac.New(sha256.New, key)
+		mac.Write([]byte(part))
+		key = mac.Sum(nil)
+	}
+	if want := hex.EncodeToString(key); fields["Signature"] != want {
+		return fmt.Errorf("the signature is %s, want %s for the request that arrived", fields["Signature"], want)
+	}
+
+	return nil
 }

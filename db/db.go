@@ -44,6 +44,7 @@ import (
 
 	"go.laravel.com/crypt"
 	"go.laravel.com/internal/querylog"
+	"go.laravel.com/internal/telemetry"
 )
 
 // Dialect identifies the SQL dialect a database speaks. The query builder and
@@ -568,14 +569,12 @@ func (d *DB) hold(ctx context.Context, kind holdKind) (func(), error) {
 // rows into memory before returning so the transaction connection stays free
 // for subsequent queries. Use [Cursor] to stream large result sets.
 func (d *DB) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
-	if d.tx == nil {
-		rows, _, err := d.query(ctx, statementHold, query, args...)
-		return rows, err
-	}
-
 	rows, err := d.rows(ctx, statementHold, query, args...)
 	if err != nil {
 		return nil, err
+	}
+	if d.tx == nil {
+		return stream{rows}.rows()
 	}
 	replayed, err := read(rows, false)
 	if err != nil {
@@ -585,57 +584,53 @@ func (d *DB) QueryContext(ctx context.Context, query string, args ...any) (*sql.
 	return replayed.rows(ctx)
 }
 
-// query runs a query as written. In a transaction, it holds the level as
-// kind and returns the function that lets go of it, once the rows are read.
-func (d *DB) query(ctx context.Context, kind holdKind, query string, args ...any) (*sql.Rows, func(), error) {
+// rows runs a query as written, as QueryContext does, holding a
+// transaction's level as kind until the rows close. Its span lasts until the
+// rows close, too. An error that the database reports while the rows are
+// read, such as MySQL's for a row that NoWait found locked, is a
+// [*QueryError] too, so FailureOf classifies it.
+func (d *DB) rows(ctx context.Context, kind holdKind, query string, args ...any) (*rows, error) {
 	if err := d.usable(); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	args, err := d.bound(ctx, args)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if d.tx == nil {
 		start := time.Now()
-		rows, err := d.reader(ctx, query).QueryContext(ctx, query, args...)
+		sqlRows, err := d.reader(ctx, query).QueryContext(ctx, query, args...)
 		d.recordWrite(ctx, query, err)
-		return rows, nil, d.finish(ctx, query, start, err)
+		if err != nil {
+			return nil, d.finish(ctx, query, start, err)
+		}
+		return &rows{Rows: sqlRows, ctx: ctx, db: d, sql: query, start: start}, nil
 	}
 
 	release, err := d.hold(ctx, kind)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	start := time.Now()
 	d.guard(ctx)
-	rows, err := d.tx.QueryContext(ctx, query, args...)
+	sqlRows, err := d.tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		release()
-		return nil, nil, d.finish(ctx, query, start, err)
+		return nil, d.finish(ctx, query, start, err)
 	}
 	d.recordWrite(ctx, query, nil)
 
-	return rows, release, d.finish(ctx, query, start, nil)
-}
-
-// rows runs a query as written, as QueryContext does, holding a
-// transaction's level as kind until the rows close. An error that the
-// database reports while the rows are read, such as MySQL's for a row that
-// NoWait found locked, is a [*QueryError] too, so FailureOf classifies it.
-func (d *DB) rows(ctx context.Context, kind holdKind, query string, args ...any) (*rows, error) {
-	sqlRows, release, err := d.query(ctx, kind, query, args...)
-	if err != nil {
-		return nil, err
-	}
-
-	return &rows{Rows: sqlRows, db: d, sql: query, release: release}, nil
+	return &rows{Rows: sqlRows, ctx: ctx, db: d, sql: query, start: start, release: release}, nil
 }
 
 type rows struct {
 	*sql.Rows
-	db      *DB
-	sql     string
-	release func()
+	ctx      context.Context
+	db       *DB
+	sql      string
+	start    time.Time
+	release  func()
+	finished bool
 }
 
 func (r *rows) Err() error {
@@ -643,9 +638,15 @@ func (r *rows) Err() error {
 }
 
 func (r *rows) Close() error {
+	rowErr := r.Rows.Err()
 	err := r.Rows.Close()
 	if r.release != nil {
 		r.release()
+		r.release = nil
+	}
+	if !r.finished {
+		r.finished = true
+		_ = r.db.finish(r.ctx, r.sql, r.start, cmp.Or(rowErr, err))
 	}
 
 	return err
@@ -655,29 +656,16 @@ func (r *rows) Close() error {
 // rewriting ? placeholders, matching the [database/sql] interface. Any error is
 // deferred until the caller calls Scan on the returned [*sql.Row].
 func (d *DB) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
-	if d.tx != nil {
-		rows, err := d.rows(ctx, statementHold, query, args...)
-		if err != nil {
-			return replay{err: err}.row(ctx)
-		}
-		replayed, err := read(rows, true)
-		if err != nil {
-			return replay{err: err}.row(ctx)
-		}
-		return replayed.row(ctx)
+	rows, err := d.rows(ctx, statementHold, query, args...)
+	if err != nil {
+		return replay{err: err}.row(ctx)
+	}
+	replayed, err := read(rows, true)
+	if err != nil {
+		return replay{err: err}.row(ctx)
 	}
 
-	args, err := d.bound(ctx, args)
-	if unusable := d.usable(); unusable != nil || err != nil {
-		return replay{err: cmp.Or(unusable, err)}.row(ctx)
-	}
-	start := time.Now()
-	defer func() { _ = d.finish(ctx, query, start, nil) }()
-
-	row := d.reader(ctx, query).QueryRowContext(ctx, query, args...)
-	d.recordWrite(ctx, query, row.Err())
-
-	return row
+	return replayed.row(ctx)
 }
 
 // PrepareContext prepares query as written without rewriting ? placeholders,
@@ -702,16 +690,20 @@ func (d *DB) PrepareContext(ctx context.Context, query string) (*sql.Stmt, error
 
 // finish logs, traces, and listens to a query, and wraps its error.
 func (d *DB) finish(ctx context.Context, query string, start time.Time, err error) error {
-	d.trace(ctx, query, start, err)
+	wrapped := d.wrap(query, err)
+	spanCtx, span := d.startSpan(ctx, query, start)
 	if err == nil {
 		d.listen(ctx, query, start)
 	}
-	if d.logger != nil && !querylog.IsQuiet(ctx) && d.logger.Enabled(ctx, slog.LevelDebug) {
+	if d.logger != nil && !querylog.IsQuiet(ctx) && d.logger.Enabled(spanCtx, slog.LevelDebug) {
 		elapsed := float64(time.Since(start).Microseconds()) / 1000
-		d.logger.DebugContext(ctx, "query", "sql", query, "duration_ms", elapsed, "dialect", d.dialect.String())
+		d.logger.DebugContext(spanCtx, "query", "sql", query, "duration_ms", elapsed, "dialect", d.dialect.String())
+	}
+	if span != nil {
+		telemetry.End(span, wrapped)
 	}
 
-	return d.wrap(query, err)
+	return wrapped
 }
 
 // wrap returns err as a [*QueryError] with its failure classified.

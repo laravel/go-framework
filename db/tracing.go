@@ -12,13 +12,13 @@ import (
 	"go.laravel.com/internal/telemetry"
 )
 
-// trace records a query that started at start as a span of ctx's span.
-// The span has the query's SQL, with its placeholders, but not the values
-// bound to them.
-func (d *DB) trace(ctx context.Context, query string, start time.Time, err error) {
+// startSpan starts a database client span that began at start as a child of
+// ctx's span. It returns ctx unchanged and a nil span when ctx has no span.
+// The span carries the query's SQL with placeholders, never bound values.
+func (d *DB) startSpan(ctx context.Context, query string, start time.Time) (context.Context, trace.Span) {
 	tracer := telemetry.Child(ctx)
 	if tracer == nil {
-		return
+		return ctx, nil
 	}
 	operation, collection := statementTarget(query)
 	name := spanName(operation, collection, d.dialect.system())
@@ -31,8 +31,8 @@ func (d *DB) trace(ctx context.Context, query string, start time.Time, err error
 		attrs = append(attrs, attribute.String("db.collection.name", collection))
 	}
 	attrs = append(attrs, attribute.String("db.query.text", query))
-	_, span := tracer.Start(ctx, name, trace.WithTimestamp(start), trace.WithSpanKind(trace.SpanKindClient), trace.WithAttributes(attrs...))
-	telemetry.End(span, d.wrap(query, err))
+
+	return tracer.Start(ctx, name, trace.WithTimestamp(start), trace.WithSpanKind(trace.SpanKindClient), trace.WithAttributes(attrs...))
 }
 
 func spanName(operation, collection, system string) string {

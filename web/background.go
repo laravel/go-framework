@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 
+	"go.opentelemetry.io/otel/trace"
+
 	"go.laravel.com/db"
+	"go.laravel.com/internal/telemetry"
 )
 
 // Background runs work in a separate goroutine so the HTTP response does not
@@ -40,6 +43,10 @@ func (r *Request) Background(work func(ctx context.Context) error) {
 // panic, to report, unless the shutdown deadline ended the work.
 func (k *Kernel) background(ctx context.Context, work func(ctx context.Context) error, report func(ctx context.Context, err error)) {
 	run := func(ctx context.Context) {
+		var span trace.Span
+		if tracer := telemetry.Child(ctx); tracer != nil {
+			ctx, span = tracer.Start(ctx, "background")
+		}
 		err := func() (err error) {
 			defer func() {
 				if value := recover(); value != nil {
@@ -49,8 +56,13 @@ func (k *Kernel) background(ctx context.Context, work func(ctx context.Context) 
 
 			return work(ctx)
 		}()
+		var failed error
 		if err != nil && !(ctx.Err() != nil && errors.Is(context.Cause(ctx), ErrShutdown)) {
 			report(ctx, err)
+			failed = err
+		}
+		if span != nil {
+			telemetry.End(span, failed)
 		}
 	}
 

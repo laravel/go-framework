@@ -1270,7 +1270,7 @@ func TestListenersSeeTheConnectionsName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(names) != 2 || names[0] != "reporting" || names[1] != "reporting" {
-		t.Errorf("the listener saw connections %v, want reporting for the query and the commit", names)
+	if !slices.Equal(names, []string{"reporting", "reporting", "reporting"}) {
+		t.Errorf("the listener saw connections %v, want reporting for the begin, the query, and the commit", names)
 	}
 }

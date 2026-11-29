@@ -11,8 +11,8 @@ type ExecutedQuery struct {
 	// SQL is the query sent to the database with dialect placeholders. Bound
 	// parameter values are excluded so secrets stay out of listener logs.
 	SQL string
-	// Duration is the elapsed time until the query completed, or until the
-	// first row became ready for a select query.
+	// Duration is the elapsed time until the query completed, or until its
+	// rows closed for a query that returns rows.
 	Duration time.Duration
 	// Dialect is the SQL dialect of the connection that ran the query.
 	Dialect Dialect
@@ -31,8 +31,8 @@ type ExecutedQuery struct {
 //		}
 //	}
 //
-// The listener runs synchronously before the query returns, so keep its work
-// brief.
+// The listener runs synchronously before the query returns, or once its rows
+// close, so keep its work brief.
 type Listener func(ctx context.Context, q ExecutedQuery)
 
 // listen calls the connection's listener for a query that started at

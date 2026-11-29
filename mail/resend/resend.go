@@ -12,20 +12,19 @@
 package resend
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
-	"net/http"
 	"slices"
 	"strings"
 	"time"
 
+	"go.laravel.com/httpclient"
+	"go.laravel.com/internal/telemetry"
 	"go.laravel.com/mail"
 )
 
@@ -61,17 +60,14 @@ type Transport struct {
 	// Endpoint overrides the Resend API base URL. Empty defaults to
 	// "https://api.resend.com".
 	Endpoint string
-	// Client sends HTTP requests. Nil uses a default client with a 30-second
-	// timeout.
-	Client *http.Client
 }
 
-var defaultClient = &http.Client{Timeout: 30 * time.Second}
-
 // Send delivers email through Resend using email.ID as the Idempotency-Key
-// header. It returns an error if Key is empty, if attachments exceed
-// [mail.AttachmentLimit], or if the HTTP request fails, and returns a
-// [*mail.RejectedError] on non-2xx responses.
+// header. It sends with the application's HTTP client from ctx, so the
+// request appears in traces and httpclienttest fakes answer it. It returns an
+// error if Key is empty, if attachments exceed [mail.AttachmentLimit], or if
+// the HTTP request fails, and returns a [*mail.RejectedError] on non-2xx
+// responses. Send panics if ctx does not carry an application scope.
 func (t *Transport) Send(ctx context.Context, email *mail.Email) error {
 	if t.Key == "" {
 		return errors.New("resend: the mailer has no API key: set RESEND_KEY")
@@ -86,31 +82,31 @@ func (t *Transport) Send(ctx context.Context, email *mail.Email) error {
 	}
 
 	endpoint := strings.TrimRight(cmp.Or(t.Endpoint, "https://api.resend.com"), "/")
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint+"/emails", bytes.NewReader(data))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Authorization", "Bearer "+t.Key)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Idempotency-Key", email.ID)
-
-	client := cmp.Or(t.Client, defaultClient)
-	res, err := client.Do(req)
+	res, err := httpclient.Token(t.Key).
+		Header("Idempotency-Key", email.ID).
+		Timeout(30*time.Second).
+		Body(data, "application/json").
+		Post(ctx, endpoint+"/emails")
 	if err != nil {
 		return fmt.Errorf("resend: couldn't send the email: %w", err)
 	}
-	defer res.Body.Close()
-	answer, _ := io.ReadAll(io.LimitReader(res.Body, 64<<10))
-	if res.StatusCode < 200 || res.StatusCode > 299 {
+	if !res.Successful() {
 		var rejection struct {
 			Message string `json:"message"`
 		}
-		message := strings.TrimSpace(string(answer))
-		if json.Unmarshal(answer, &rejection) == nil && rejection.Message != "" {
+		message := strings.TrimSpace(res.Text())
+		if json.Unmarshal(res.Body, &rejection) == nil && rejection.Message != "" {
 			message = rejection.Message
 		}
 
-		return &mail.RejectedError{Status: res.StatusCode, Err: fmt.Errorf("resend: Resend rejected the email with HTTP %d: %s", res.StatusCode, message)}
+		return &mail.RejectedError{Status: res.Status, Err: fmt.Errorf("resend: Resend rejected the email with HTTP %d: %s", res.Status, message)}
+	}
+
+	var created struct {
+		ID string `json:"id"`
+	}
+	if json.Unmarshal(res.Body, &created) == nil {
+		telemetry.SetProviderMessageID(ctx, "mail.provider.message_id", created.ID)
 	}
 
 	return nil

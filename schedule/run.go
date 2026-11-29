@@ -15,8 +15,12 @@ import (
 	"sync"
 	"time"
 
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
+
 	"go.laravel.com/internal/querylog"
 	"go.laravel.com/internal/scope"
+	"go.laravel.com/internal/telemetry"
 	"go.laravel.com/internal/values"
 )
 
@@ -137,7 +141,7 @@ type interruption struct {
 // sent reports whether a new signal arrived since the first successful
 // check.
 func (i *interruption) sent(ctx context.Context) bool {
-	signal, ok, err := i.schedule.config.Cache.Get[string](querylog.Quiet(ctx), interruptKey)
+	signal, ok, err := i.schedule.config.Cache.Get[string](telemetry.Untraced(querylog.Quiet(ctx)), interruptKey)
 	switch {
 	case err != nil:
 		i.schedule.config.Logger.WarnContext(ctx, "the scheduler couldn't read the interrupt signal from the cache", "error", err)
@@ -220,11 +224,23 @@ func (r *run) attempt(ctx context.Context, task *Task) (failed bool) {
 	admitted, release, err := r.admit(ctx, task)
 	switch {
 	case err != nil:
+		if tracer := telemetry.Tracer(ctx); tracer != nil {
+			var span trace.Span
+			ctx, span = tracer.Start(ctx, task.name)
+			defer telemetry.End(span, err)
+		}
+
 		return fail(Result{Task: info, ExitCode: -1, Err: err})
 	case !admitted:
 		return r.emit(ctx, TaskSkipped{Task: info})
 	}
 
+	// A task is a span inside schedule:run's, or starts a trace of its own
+	// under schedule:work, which is long-running and has no span.
+	var span trace.Span
+	if tracer := telemetry.Tracer(ctx); tracer != nil {
+		ctx, span = tracer.Start(ctx, task.name)
+	}
 	failed = r.emit(ctx, TaskStarting{Task: info})
 	result := task.execute(ctx, r.schedule.config)
 	if err := release(); err != nil && result.Err == nil {
@@ -232,10 +248,20 @@ func (r *run) attempt(ctx context.Context, task *Task) (failed bool) {
 	}
 	failed = r.emit(ctx, TaskFinished{Result: result}) || failed
 	if result.Err != nil {
-		return fail(result)
-	}
-	if r.report != nil {
+		failed = fail(result)
+	} else if r.report != nil {
 		r.report(result)
+	}
+	if span != nil {
+		switch {
+		case result.Err != nil:
+			telemetry.End(span, result.Err)
+		case failed:
+			span.SetStatus(codes.Error, "")
+			span.End()
+		default:
+			span.End()
+		}
 	}
 
 	return failed
@@ -441,6 +467,9 @@ func (t *Task) perform(ctx context.Context, config Config) (int, error) {
 		cmd = exec.Command("sh", "-c", t.command)
 	}
 	cmd.Dir = config.BasePath
+	if traceEnv := telemetry.Env(ctx); len(traceEnv) > 0 {
+		cmd.Env = append(os.Environ(), traceEnv...)
+	}
 	if w != nil {
 		cmd.Stdout, cmd.Stderr = w, w
 	}

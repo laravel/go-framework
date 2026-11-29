@@ -133,6 +133,7 @@ func (k *Kernel) ServeHTTP(w http.ResponseWriter, hr *http.Request) {
 	hr, span := k.startSpan(hr)
 	r := k.request(hr)
 	status := http.StatusInternalServerError
+	spanStatus := status
 	// Outside local development, the platform's access logs already record
 	// each request.
 	level := slog.LevelDebug
@@ -152,7 +153,7 @@ func (k *Kernel) ServeHTTP(w http.ResponseWriter, hr *http.Request) {
 			"status", status,
 			"duration_ms", float64(elapsed.Microseconds())/1000,
 		)
-		endSpan(span, r, status)
+		endSpan(span, r, spanStatus)
 	}()
 
 	if capture, ok := hr.Context().Value(captureKey{}).(capture); ok {
@@ -163,9 +164,9 @@ func (k *Kernel) ServeHTTP(w http.ResponseWriter, hr *http.Request) {
 
 	var res *Response
 	switch {
-	case k.isHealthCheck(r):
+	case k.isHealthCheck(hr):
 		r.state.route.URI, res, level = k.Health, HTML(healthy), slog.LevelDebug
-	case k.isReloadStream(r):
+	case k.isReloadStream(hr):
 		res, level = k.reloadStream(r), slog.LevelDebug
 	case k.Handler == nil:
 		res = k.renderError(r, &Error{Status: http.StatusNotFound}, 0)
@@ -183,12 +184,17 @@ func (k *Kernel) ServeHTTP(w http.ResponseWriter, hr *http.Request) {
 	written := &statusWriter{ResponseWriter: w}
 	res.write(written, r)
 	status = cmp.Or(written.status, res.status())
+	spanStatus = status
 	// The visitor may also leave after the handler has returned, part way
 	// through a stream or a download. The server ends the request's context
 	// when it notices, but a file sent with sendfile fails without telling
-	// it, so the writer notices too.
+	// it, so the writer notices too. Keep a 5xx status on the span so a
+	// server error isn't masked as a client disconnect.
 	if ctx := hr.Context(); written.left || ctx.Err() != nil && context.Cause(ctx) == context.Canceled {
 		status = statusClientClosed
+		if spanStatus < http.StatusInternalServerError {
+			spanStatus = statusClientClosed
+		}
 	}
 }
 
@@ -247,7 +253,7 @@ func (w *statusWriter) Unwrap() http.ResponseWriter {
 	return w.ResponseWriter
 }
 
-func (k *Kernel) isHealthCheck(r *Request) bool {
+func (k *Kernel) isHealthCheck(r *http.Request) bool {
 	return k.Health != "" && r.URL.Path == k.Health && (r.Method == http.MethodGet || r.Method == http.MethodHead)
 }
 

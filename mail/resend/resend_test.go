@@ -12,10 +12,20 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
+	laravel "go.laravel.com"
 	"go.laravel.com/config"
+	"go.laravel.com/laraveltest"
 	"go.laravel.com/mail"
 	"go.laravel.com/mail/resend"
 )
+
+// appContext returns the context of a test application, whose HTTP client
+// the transport sends with.
+func appContext(t *testing.T) context.Context {
+	t.Helper()
+
+	return laraveltest.New(t, laravel.Options{Config: laraveltest.Config()}).Context()
+}
 
 func render(t *testing.T, message mail.Message) *mail.Email {
 	t.Helper()
@@ -66,7 +76,7 @@ func TestSendPostsTheEmailToResend(t *testing.T) {
 		Options:     []mail.TransportOption{resend.Topic{ID: "product-updates"}},
 	})
 
-	if err := (&resend.Transport{Key: "re_123", Endpoint: srv.URL}).Send(context.Background(), email); err != nil {
+	if err := (&resend.Transport{Key: "re_123", Endpoint: srv.URL}).Send(appContext(t), email); err != nil {
 		t.Fatal(err)
 	}
 
@@ -96,14 +106,14 @@ func TestATemplateSuppliesTheBody(t *testing.T) {
 	srv, got := server(t, http.StatusOK, `{"id":"re_1"}`)
 	template := resend.Template{ID: "welcome", Variables: map[string]any{"CTA_LINK": "https://acme.test/start"}}
 
-	if err := (&resend.Transport{Key: "re_123", Endpoint: srv.URL}).Send(context.Background(), render(t, mail.Message{Options: []mail.TransportOption{template}})); err != nil {
+	if err := (&resend.Transport{Key: "re_123", Endpoint: srv.URL}).Send(appContext(t), render(t, mail.Message{Options: []mail.TransportOption{template}})); err != nil {
 		t.Fatal(err)
 	}
 	if diff := cmp.Diff(map[string]any{"id": "welcome", "variables": map[string]any{"CTA_LINK": "https://acme.test/start"}}, got.body["template"]); diff != "" {
 		t.Errorf("template (-want +got):\n%s", diff)
 	}
 
-	err := (&resend.Transport{Key: "re_123", Endpoint: srv.URL}).Send(context.Background(), render(t, mail.Message{Text: "Hi", Options: []mail.TransportOption{template}}))
+	err := (&resend.Transport{Key: "re_123", Endpoint: srv.URL}).Send(appContext(t), render(t, mail.Message{Text: "Hi", Options: []mail.TransportOption{template}}))
 	if err == nil || !strings.Contains(err.Error(), "can't set View or Text") {
 		t.Errorf("a template with a body sent: %v", err)
 	}
@@ -112,14 +122,14 @@ func TestATemplateSuppliesTheBody(t *testing.T) {
 func TestAResendRejectionShowsItsMessage(t *testing.T) {
 	srv, _ := server(t, http.StatusUnprocessableEntity, `{"statusCode":422,"message":"Invalid to field."}`)
 
-	err := (&resend.Transport{Key: "re_123", Endpoint: srv.URL}).Send(context.Background(), render(t, mail.Message{Text: "Hi"}))
+	err := (&resend.Transport{Key: "re_123", Endpoint: srv.URL}).Send(appContext(t), render(t, mail.Message{Text: "Hi"}))
 	if err == nil || !strings.Contains(err.Error(), "HTTP 422: Invalid to field.") {
 		t.Errorf("got %v", err)
 	}
 	if rejected, ok := errors.AsType[*mail.RejectedError](err); !ok || rejected.Status != 422 || !rejected.Permanent() {
 		t.Errorf("got %#v, want a permanent *mail.RejectedError with status 422", err)
 	}
-	if err := (&resend.Transport{Endpoint: srv.URL}).Send(context.Background(), render(t, mail.Message{Text: "Hi"})); err == nil || !strings.Contains(err.Error(), "set RESEND_KEY") {
+	if err := (&resend.Transport{Endpoint: srv.URL}).Send(appContext(t), render(t, mail.Message{Text: "Hi"})); err == nil || !strings.Contains(err.Error(), "set RESEND_KEY") {
 		t.Errorf("without a key: %v", err)
 	}
 }

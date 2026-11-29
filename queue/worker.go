@@ -11,8 +11,6 @@ import (
 	"slices"
 	"time"
 
-	"go.opentelemetry.io/otel/trace"
-
 	"go.laravel.com/db"
 	"go.laravel.com/internal/scope"
 	"go.laravel.com/internal/values"
@@ -119,20 +117,19 @@ func (w *Worker) Process(ctx context.Context, job Reserved) (Processed, error) {
 		counted = &errorCount{q: w.q, max: options.MaxErrors, id: p.ID}
 	}
 
-	var span trace.Span
-	spanCtx := ctx
-	res := w.exhausted(ctx, job, p, options, counted)
-	if res == nil {
-		spanCtx, span = startSpan(ctx, p, pl)
-		defer func() {
-			if span != nil {
-				var r result
-				if res != nil {
-					r = *res
-				}
-				endSpan(span, r)
+	spanCtx, span := startSpan(ctx, p, pl, messagingSystem(job))
+	var res *result
+	defer func() {
+		if span != nil {
+			var r result
+			if res != nil {
+				r = *res
 			}
-		}()
+			endSpan(span, r)
+		}
+	}()
+	res = w.exhausted(ctx, job, p, options, counted)
+	if res == nil {
 		stop := w.heartbeat(ctx, job)
 		ran := w.q.attempt(spanCtx, p, pl, options)
 		stop()
@@ -578,7 +575,7 @@ func (q *Queue) runOnce(ctx context.Context, job routed) error {
 	p := job.p
 	ctx = p.entry(ctx)
 	pl := place{connection: job.connection, queue: job.queue, number: 1}
-	ctx, span := startSpan(ctx, p, pl)
+	ctx, span := startSpan(ctx, p, pl, "sync")
 	var res result
 	defer func() { endSpan(span, res) }()
 	res = q.attempt(ctx, p, pl, job.options)

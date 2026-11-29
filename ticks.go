@@ -10,6 +10,9 @@ import (
 	"sync"
 	"time"
 
+	"go.opentelemetry.io/otel/trace"
+
+	"go.laravel.com/internal/telemetry"
 	"go.laravel.com/internal/values"
 )
 
@@ -132,8 +135,18 @@ func (a *App) startTick(tick Tick) <-chan struct{} {
 	ctx := values.WithEntry(a.Context(context.Background()), slog.String("tick", tick.Name))
 	a.background.start(ctx, func(ctx context.Context) {
 		defer close(finished)
-		if err := runRecovered(ctx, tick.Run); err != nil && !endedByShutdown(ctx, err) {
+		var span trace.Span
+		if tracer := telemetry.Tracer(ctx); tracer != nil {
+			ctx, span = tracer.Start(ctx, tick.Name)
+		}
+		err := runRecovered(ctx, tick.Run)
+		var failed error
+		if err != nil && !endedByShutdown(ctx, err) {
 			Report(ctx, err)
+			failed = err
+		}
+		if span != nil {
+			telemetry.End(span, failed)
 		}
 	})
 
