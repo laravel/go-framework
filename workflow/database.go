@@ -75,9 +75,6 @@ func (s *DatabaseStore) holding(id RunID, lease Lease) *db.Query {
 }
 
 func (s *DatabaseStore) checkLease(ctx context.Context, id RunID, lease Lease) error {
-	if lease == "" {
-		return ErrLeaseLost
-	}
 	held, err := s.holding(id, lease).Exists(ctx)
 	if err != nil {
 		return err
@@ -288,17 +285,10 @@ func (s *DatabaseStore) take(ctx context.Context, token string, run RunID, numbe
 	return fmt.Errorf("workflow: the token `%s` changed hands too often to claim", token)
 }
 
-// finish saves a finished run's fields, as record holds them, while its
-// status is one of from and, when lease is non-nil, while *lease is still the
-// active lease. It gives up the run's unique key and lease.
-func (s *DatabaseStore) finish(ctx context.Context, record RunRecord, lease *Lease, from ...Status) (bool, error) {
-	if lease != nil && *lease == "" {
-		return false, nil
-	}
-	statuses := make([]string, len(from))
-	for i, status := range from {
-		statuses[i] = string(status)
-	}
+// finish saves a finished run's fields, as record holds them, to the run
+// that guarded selects, and gives up the run's unique key and lease. It
+// reports false when guarded selects no run.
+func (s *DatabaseStore) finish(ctx context.Context, record RunRecord, guarded *db.Query) (bool, error) {
 	values := db.Values{
 		"status":       string(record.Status),
 		"output":       nullable(record.Output),
@@ -313,11 +303,7 @@ func (s *DatabaseStore) finish(ctx context.Context, record RunRecord, lease *Lea
 		values["input"] = record.Input
 		values["context"] = record.Context
 	}
-	q := s.run(record.ID).WhereIn("status", statuses)
-	if lease != nil {
-		q = q.Where("lease_token", "=", string(*lease))
-	}
-	finished, err := q.Update(ctx, values)
+	finished, err := guarded.Update(ctx, values)
 	if err != nil || finished == 0 {
 		return false, err
 	}
@@ -391,19 +377,18 @@ func (s *DatabaseStore) Create(ctx context.Context, run NewRun) (RunID, error) {
 // the run again.
 func (s *DatabaseStore) created(ctx context.Context, run NewRun) error {
 	for _, token := range run.Tokens {
-		err := s.take(ctx, token, run.ID, 0)
-		if err == nil {
+		taken := s.take(ctx, token, run.ID, 0)
+		if taken == nil {
 			continue
 		}
-		ids := []string{string(run.ID)}
-		if err := s.releaseTokens(ctx, ids); err != nil {
+		if err := s.releaseTokens(ctx, []string{string(run.ID)}); err != nil {
 			return err
 		}
-		if _, err := s.table(runsTable).WhereIn("id", ids).Delete(ctx); err != nil {
+		if _, err := s.run(run.ID).Delete(ctx); err != nil {
 			return err
 		}
 
-		return err
+		return taken
 	}
 
 	return s.writeAttributes(ctx, run.ID, run.Attributes)
@@ -509,35 +494,12 @@ func (s *DatabaseStore) Resume(ctx context.Context, token, value string) (RunID,
 	if err != nil || !found {
 		return "", false, err
 	}
-	numbered := false
-	for range numberTries {
-		last, err := s.kept(owner, token).Max[*int64](ctx, "number")
-		if err != nil {
-			return "", false, err
-		}
-		next := int64(1)
-		if last != nil {
-			next = *last + 1
-		}
-		inserted, err := s.table(resumesTable).InsertOrIgnore(ctx, db.Values{"run_id": string(owner), "token": token, "number": next, "value": value, "created_at": scope.Now(ctx)})
-		if err != nil {
-			return "", false, err
-		}
-		if inserted == 1 {
-			numbered = true
-			break
-		}
-	}
-	if !numbered {
-		return "", false, fmt.Errorf("workflow: the token `%s` got too many resumes at once to number its value", token)
-	}
-
-	arrived, err := s.kept(owner, token).Count(ctx)
+	number, err := s.keep(ctx, owner, token, value)
 	if err != nil {
 		return "", false, err
 	}
 	answered := func() *db.Query {
-		return s.waitRow(token, owner).WhereNotNull("number").Where("number", "<=", arrived)
+		return s.waitRow(token, owner).WhereNotNull("number").Where("number", "<=", number)
 	}
 	if _, err := answered().Update(ctx, db.Values{"resumed_at": scope.Now(ctx)}); err != nil {
 		return "", false, err
@@ -545,6 +507,24 @@ func (s *DatabaseStore) Resume(ctx context.Context, token, value string) (RunID,
 	due, err := answered().Exists(ctx)
 
 	return owner, due, err
+}
+
+// keep adds value to the end of the values that owner keeps for token, and
+// returns its number.
+func (s *DatabaseStore) keep(ctx context.Context, owner RunID, token, value string) (int64, error) {
+	for range numberTries {
+		last, err := s.kept(owner, token).Max[*int64](ctx, "number")
+		if err != nil {
+			return 0, err
+		}
+		next := deref(last) + 1
+		inserted, err := s.table(resumesTable).InsertOrIgnore(ctx, db.Values{"run_id": string(owner), "token": token, "number": next, "value": value, "created_at": scope.Now(ctx)})
+		if err != nil || inserted == 1 {
+			return next, err
+		}
+	}
+
+	return 0, fmt.Errorf("workflow: the token `%s` got too many resumes at once to number its value", token)
 }
 
 // Waiting implements [Store.Waiting].
@@ -571,9 +551,6 @@ func (s *DatabaseStore) SetAttributes(ctx context.Context, id RunID, lease Lease
 
 // Renew implements [Store.Renew].
 func (s *DatabaseStore) Renew(ctx context.Context, id RunID, lease Lease, duration time.Duration) error {
-	if lease == "" {
-		return ErrLeaseLost
-	}
 	renewed, err := s.holding(id, lease).Update(ctx, db.Values{"leased_until": time.Now().Add(duration)})
 	if err != nil {
 		return err
@@ -587,9 +564,6 @@ func (s *DatabaseStore) Renew(ctx context.Context, id RunID, lease Lease, durati
 
 // Release implements [Store.Release].
 func (s *DatabaseStore) Release(ctx context.Context, id RunID, lease Lease, outcome Outcome, now time.Time) error {
-	if lease == "" {
-		return ErrLeaseLost
-	}
 	if outcome.Status != Completed && outcome.Status != Failed {
 		released, err := s.holding(id, lease).Update(ctx, db.Values{
 			"status":       string(Waiting),
@@ -611,12 +585,12 @@ func (s *DatabaseStore) Release(ctx context.Context, id RunID, lease Lease, outc
 	if err != nil {
 		return err
 	}
-	if !found || record.Status != Running {
+	if !found {
 		return ErrLeaseLost
 	}
 	record.End(outcome, now)
 
-	finished, err := s.finish(ctx, record, &lease, Running)
+	finished, err := s.finish(ctx, record, s.holding(id, lease))
 	if err != nil {
 		return err
 	}
@@ -692,7 +666,7 @@ func (s *DatabaseStore) Cancel(ctx context.Context, id RunID, reason string, now
 	}
 	record.Cancel(reason, now)
 
-	return s.finish(ctx, record, nil, Pending, Waiting, Running)
+	return s.finish(ctx, record, s.run(id).WhereIn("status", unfinished))
 }
 
 // Retry implements [Store.Retry].
