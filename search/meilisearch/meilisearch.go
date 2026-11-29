@@ -200,13 +200,7 @@ func (e *Engine) semantic(index *search.Index, request search.Request, body map[
 // Flush removes every document from the index. Meilisearch deletes them in
 // a task, which fails without harm when the index is missing.
 func (e *Engine) Flush(ctx context.Context, index *search.Index) error {
-	route := path(index.Name, "/documents")
-	res, err := e.client().Delete(ctx, route)
-	if err == nil && res.Status == 404 {
-		return nil
-	}
-
-	return answered(res, err, "DELETE", route)
+	return e.delete(ctx, path(index.Name, "/documents"))
 }
 
 // SyncIndex creates the index when it's missing, with the model's key as
@@ -252,24 +246,7 @@ func (e *Engine) SyncIndex(ctx context.Context, index *search.Index) error {
 	// Meilisearch ranks by relevance before it sorts, and an order replaces
 	// relevance, so sort goes first among the index's ranking rules.
 	want["rankingRules"] = append([]string{"sort"}, slices.DeleteFunc(slices.Clone(current.RankingRules), func(rule string) bool { return rule == "sort" })...)
-	changed := map[string]any{}
-	if _, ok := current.Embedders[laravelEmbedder]; ok && embedders[laravelEmbedder] == nil {
-		// MEILISEARCH_EMBEDDING_SOURCE is no longer set, so the embedder
-		// search:index set up goes.
-		changed[laravelEmbedder] = nil
-	}
-	for name, embedder := range embedders {
-		for field, value := range embedder.(map[string]any) {
-			// Meilisearch masks the API key it answers with.
-			if field == "apiKey" {
-				continue
-			}
-			if have, ok := current.Embedders[name][field]; !ok || fmt.Sprint(have) != fmt.Sprint(value) {
-				changed[name] = embedder
-			}
-		}
-	}
-	if len(changed) > 0 {
+	if changed := changedEmbedders(current.Embedders, embedders); len(changed) > 0 {
 		want["embedders"] = changed
 	}
 	res, err = e.client().JSON(want).Patch(ctx, route)
@@ -278,6 +255,29 @@ func (e *Engine) SyncIndex(ctx context.Context, index *search.Index) error {
 	}
 
 	return e.await(ctx, index, res.Body, "update the settings of")
+}
+
+// changedEmbedders returns the embedders of want that differ from the
+// index's current ones, and nil for the embedder search:index set up when
+// MEILISEARCH_EMBEDDING_SOURCE is no longer set, so it goes.
+func changedEmbedders(current map[string]map[string]any, want map[string]any) map[string]any {
+	changed := map[string]any{}
+	if _, ok := current[laravelEmbedder]; ok && want[laravelEmbedder] == nil {
+		changed[laravelEmbedder] = nil
+	}
+	for name, embedder := range want {
+		for field, value := range embedder.(map[string]any) {
+			// Meilisearch masks the API key it answers with.
+			if field == "apiKey" {
+				continue
+			}
+			if have, ok := current[name][field]; !ok || fmt.Sprint(have) != fmt.Sprint(value) {
+				changed[name] = embedder
+			}
+		}
+	}
+
+	return changed
 }
 
 // await waits for the task whose taskUid answer holds, which does what to
@@ -390,7 +390,12 @@ func nativeEmbedder(index *search.Index, embedder config.MeilisearchEmbedder) ma
 // DeleteIndex deletes the index called name. Meilisearch deletes it in a
 // task, which fails without harm when the index is missing.
 func (e *Engine) DeleteIndex(ctx context.Context, name string) error {
-	route := path(name, "")
+	return e.delete(ctx, path(name, ""))
+}
+
+// delete sends a DELETE request to route. Meilisearch deletes in a task,
+// and answers 404 for a missing index, which isn't an error.
+func (e *Engine) delete(ctx context.Context, route string) error {
 	res, err := e.client().Delete(ctx, route)
 	if err == nil && res.Status == 404 {
 		return nil
