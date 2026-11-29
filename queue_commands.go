@@ -84,25 +84,9 @@ func (w *queueWorkCommand) Run(ctx context.Context, c *console.Console) error {
 	if w.concurrency < 1 || w.concurrency > 65535 {
 		return usage(usageError{message: fmt.Sprintf("invalid value `%d` for `--concurrency`\nexpected a number from 1 to 65535", w.concurrency)})
 	}
-	q := queue.From(ctx)
-	connection := q.DefaultConnection()
-	if len(c.Args) > 0 {
-		connection = c.Args[0]
-	}
-	own, ok := q.QueueOf(connection)
-	if !ok {
-		return fmt.Errorf("queue connection `%s` isn't defined", connection)
-	}
-	if err := q.CheckConnection(connection); err != nil {
-		return err
-	}
-	worker, err := q.Worker(connection)
+	worker, connection, queues, err := w.worker(ctx, c.Args)
 	if err != nil {
 		return err
-	}
-	queues := []string{own}
-	if w.queues != "" {
-		queues = strings.Split(w.queues, ",")
 	}
 	named := make([]string, len(queues))
 	for i, name := range queues {
@@ -195,6 +179,33 @@ loop:
 	running.Wait()
 
 	return nil
+}
+
+// worker returns the worker for the connection that args name, or else
+// the default one, with the connection's name and the queues it works.
+func (w *queueWorkCommand) worker(ctx context.Context, args []string) (*queue.Worker, string, []string, error) {
+	q := queue.From(ctx)
+	connection := q.DefaultConnection()
+	if len(args) > 0 {
+		connection = args[0]
+	}
+	own, ok := q.QueueOf(connection)
+	if !ok {
+		return nil, "", nil, fmt.Errorf("queue connection `%s` isn't defined", connection)
+	}
+	if err := q.CheckConnection(connection); err != nil {
+		return nil, "", nil, err
+	}
+	worker, err := q.Worker(connection)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	queues := []string{own}
+	if w.queues != "" {
+		queues = strings.Split(w.queues, ",")
+	}
+
+	return worker, connection, queues, nil
 }
 
 func (w *queueWorkCommand) process(ctx context.Context, worker *queue.Worker, job queue.Reserved, c *console.Console, printing *sync.Mutex, slots chan struct{}) {
