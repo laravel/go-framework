@@ -1182,10 +1182,20 @@ func TestTurbopufferSearchesByMeaning(t *testing.T) {
 	}
 	assertJSON(t, "the write of the note without text", writes[4].Body, `{"deletes":[5],"schema":`+schema+`,"distance_metric":"cosine_distance"}`)
 
+	// Turbopuffer has no similarity cutoff, so MinSimilarity is an error
+	// that sends no query...
+	for _, s := range []*search.Builder[note]{search.Query[note]("pasta").Semantic().MinSimilarity(0.9), search.Query[note]("pasta").Hybrid().MinSimilarity(0.75)} {
+		if _, err := s.Get(ctx); err == nil || err.Error() != "search: Turbopuffer has no similarity cutoff, so a search of namespace searchtest_notes can't use MinSimilarity; remove MinSimilarity, or use another engine" {
+			t.Errorf("a search with MinSimilarity returned %v, want Turbopuffer's error", err)
+		}
+	}
+	if queries := sent(http, "POST /v2/namespaces/searchtest_notes/query"); len(queries) != 0 {
+		t.Errorf("the searches with MinSimilarity sent %d queries, want none", len(queries))
+	}
+
 	// A semantic search ranks by the nearest neighbors, in Turbopuffer's
-	// order, which has no similarity threshold, and counts the documents
-	// that pass the filters...
-	found, err := search.Query[note]("pasta").Semantic().MinSimilarity(0.9).Limit(10).Get(ctx)
+	// order, and counts the documents that pass the filters...
+	found, err := search.Query[note]("pasta").Semantic().Limit(10).Get(ctx)
 	if got := noteTitles(t, found, err); !slices.Equal(got, []string{"Spaghetti for dessert", "How I make carbonara"}) {
 		t.Errorf("found %q, want Turbopuffer's order", got)
 	}

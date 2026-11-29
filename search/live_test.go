@@ -218,10 +218,16 @@ func TestEnginesAnswerSemanticSearchesForReal(t *testing.T) {
 			eventually(t, ctx, "the notes similar to pasta", search.Query[note]("pasta").Semantic(), all)
 			// ...and MinSimilarity(0.8) is a distance threshold of 0.2 on
 			// Typesense, a ranking score threshold of 0.8 on Meilisearch, whose
-			// semantic ranking score is (1 + similarity) / 2, and nothing on
+			// semantic ranking score is (1 + similarity) / 2, and an error on
 			// Turbopuffer, which has no threshold...
-			similar := map[string][]string{"typesense": all[:1], "meilisearch": all[:2], "turbopuffer": all}[engine.name]
-			eventually(t, ctx, "the notes with MinSimilarity(0.8) to pasta", search.Query[note]("pasta").Semantic().MinSimilarity(0.8), similar)
+			if engine.name == "turbopuffer" {
+				if _, err := search.Query[note]("pasta").Semantic().MinSimilarity(0.8).Get(ctx); err == nil || !strings.Contains(err.Error(), "Turbopuffer has no similarity cutoff") {
+					t.Errorf("MinSimilarity on Turbopuffer returned %v, want its error", err)
+				}
+			} else {
+				similar := map[string][]string{"typesense": all[:1], "meilisearch": all[:2]}[engine.name]
+				eventually(t, ctx, "the notes with MinSimilarity(0.8) to pasta", search.Query[note]("pasta").Semantic().MinSimilarity(0.8), similar)
+			}
 			eventually(t, ctx, "the desserts similar to pasta", search.Query[note]("pasta").Semantic().WhereEq("category", "dessert"), []string{"Spaghetti for dessert", "Chocolate cake"})
 			// Only the spaghetti note's text says pasta, and it's second by
 			// meaning, so rank fusion puts it first, but Meilisearch combines
@@ -281,7 +287,11 @@ func TestEnginesEmbedNativelyForReal(t *testing.T) {
 			// mean it...
 			deadline := time.Now().Add(60 * time.Second)
 			for {
-				found, err := search.Query[post]("pasta recipes").Semantic().MinSimilarity(0).Get(ctx)
+				semantic := search.Query[post]("pasta recipes").Semantic()
+				if engine.name != "turbopuffer" {
+					semantic = semantic.MinSimilarity(0)
+				}
+				found, err := semantic.Get(ctx)
 				var titles []string
 				for _, p := range found {
 					titles = append(titles, p.Title)

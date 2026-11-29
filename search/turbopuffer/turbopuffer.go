@@ -17,13 +17,14 @@
 // fails on it, and a search without terms orders by at most one attribute.
 //
 // A model that Laravel embeds gets a vector attribute called embedding, with
-// an ANN index, and the namespace compares vectors by cosine distance. A semantic search
-// ranks by the nearest neighbors to the terms' embedding, and a hybrid search
-// sends a BM25 query and that nearest-neighbor query in one multi-query,
-// which Turbopuffer fuses by reciprocal rank fusion with the search's
-// weights. Turbopuffer has no similarity threshold, so it ignores
-// MinSimilarity. Every row of a namespace with a vector attribute needs a
-// vector, so a row without an embedding leaves the namespace. For a model
+// an ANN index, and the namespace compares vectors by cosine distance. A
+// semantic search ranks by the nearest neighbors to the terms' embedding,
+// and a hybrid search sends a BM25 query and that nearest-neighbor query in
+// one multi-query, which Turbopuffer fuses by reciprocal rank fusion with
+// the search's weights. Turbopuffer has no similarity threshold, so a search
+// with MinSimilarity returns an error. Every row of a namespace with a
+// vector attribute needs a vector, so a row without an embedding leaves the
+// namespace. For a model
 // that Laravel doesn't embed, TURBOPUFFER_EMBEDDING_MODEL names a model that
 // Turbopuffer embeds the text fields and the terms with, in an attribute
 // called embedding_input.
@@ -207,6 +208,8 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 		return search.Hits{}, fmt.Errorf("search: Turbopuffer can't order a search of namespace %s with terms by `%s`; Turbopuffer ranks a query by its text or by one attribute, not both, so remove OrderBy, or use another engine", index.Name, request.Orders[0].Column)
 	case len(request.Orders) > 1:
 		return search.Hits{}, fmt.Errorf("search: Turbopuffer orders a search of namespace %s by one attribute, but the search orders by `%s` and `%s`; keep one OrderBy", index.Name, request.Orders[0].Column, request.Orders[1].Column)
+	case request.MinSimilarity != nil:
+		return search.Hits{}, fmt.Errorf("search: Turbopuffer has no similarity cutoff, so a search of namespace %s can't use MinSimilarity; remove MinSimilarity, or use another engine", index.Name)
 	}
 	filter := filters(index, request.Filters)
 
