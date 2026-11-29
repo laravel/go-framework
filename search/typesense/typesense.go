@@ -162,13 +162,7 @@ func (e *Engine) Delete(ctx context.Context, index *search.Index, keys []any) er
 		}
 		ids[i] = id
 	}
-	route := path(index.Name, "/documents?"+url.Values{"filter_by": {"id:=[" + strings.Join(ids, ", ") + "]"}}.Encode())
-	res, err := e.client().Delete(ctx, route)
-	if err == nil && res.Status == 404 {
-		return nil
-	}
-
-	return answered(res, err, "DELETE", route)
+	return e.delete(ctx, path(index.Name, "/documents?"+url.Values{"filter_by": {"id:=[" + strings.Join(ids, ", ") + "]"}}.Encode()))
 }
 
 // Search returns the ids of the documents that match request, best match
@@ -199,7 +193,9 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 			page.Set("offset", strconv.Itoa(offset))
 			page.Set("limit", strconv.Itoa(limit))
 		}
-		withOptions(page, request.Options)
+		for name, v := range request.Options {
+			page.Set(name, option(v))
+		}
 
 		body, found404, err := e.searchPage(ctx, index, page)
 		if err != nil {
@@ -236,14 +232,6 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 	return hits, nil
 }
 
-// withOptions sets options in params, the application's values replacing
-// Laravel's.
-func withOptions(params url.Values, options map[string]any) {
-	for name, v := range options {
-		params.Set(name, option(v))
-	}
-}
-
 // searchPage sends the search with params, and returns Typesense's answer,
 // or reports that the collection is missing. A search with a vector query
 // goes through multi-search, in a JSON body, since an embedding overflows a
@@ -261,50 +249,32 @@ func (e *Engine) searchPage(ctx context.Context, index *search.Index, params url
 		return res.Body, false, nil
 	}
 
-	results, missing, err := e.multiSearch(ctx, index, params)
-	if err != nil || missing {
-		return nil, missing, err
+	one := map[string]any{"collection": index.Name}
+	for name := range params {
+		one[name] = params.Get(name)
 	}
-
-	return results[0], false, nil
-}
-
-// multiSearch sends searches of the collection in one multi-search, and
-// returns Typesense's answer to each, or reports that the collection is
-// missing.
-func (e *Engine) multiSearch(ctx context.Context, index *search.Index, searches ...url.Values) ([]jsontext.Value, bool, error) {
-	all := make([]any, len(searches))
-	for i, params := range searches {
-		one := map[string]any{"collection": index.Name}
-		for name := range params {
-			one[name] = params.Get(name)
-		}
-		all[i] = one
-	}
-	res, err := e.client().JSON(map[string]any{"searches": all}).Post(ctx, "/multi_search")
+	res, err := e.client().JSON(map[string]any{"searches": []any{one}}).Post(ctx, "/multi_search")
 	if err := answered(res, err, "POST", "/multi_search"); err != nil {
 		return nil, false, err
 	}
 	var answer struct {
 		Results []jsontext.Value `json:"results"`
 	}
-	if err := json.Unmarshal(res.Body, &answer); err != nil || len(answer.Results) != len(searches) {
-		return nil, false, fmt.Errorf("search: Typesense's answer to a multi-search of collection %s isn't %d search results: %v", index.Name, len(searches), err)
+	if err := json.Unmarshal(res.Body, &answer); err != nil || len(answer.Results) != 1 {
+		return nil, false, fmt.Errorf("search: Typesense's answer to a multi-search of collection %s isn't one search result: %v", index.Name, err)
 	}
-	for _, result := range answer.Results {
-		var failure struct {
-			Code  int    `json:"code"`
-			Error string `json:"error"`
+	var failure struct {
+		Code  int    `json:"code"`
+		Error string `json:"error"`
+	}
+	if json.Unmarshal(answer.Results[0], &failure) == nil && failure.Error != "" {
+		if failure.Code == 404 {
+			return nil, true, nil
 		}
-		if json.Unmarshal(result, &failure) == nil && failure.Error != "" {
-			if failure.Code == 404 {
-				return nil, true, nil
-			}
-			return nil, false, fmt.Errorf("search: Typesense answered a search of collection %s with HTTP %d: %s", index.Name, failure.Code, failure.Error)
-		}
+		return nil, false, fmt.Errorf("search: Typesense answered a search of collection %s with HTTP %d: %s", index.Name, failure.Code, failure.Error)
 	}
 
-	return answer.Results, false, nil
+	return answer.Results[0], false, nil
 }
 
 // semantic sets the parameters of a semantic or hybrid search in params, as
@@ -500,13 +470,7 @@ func (e *Engine) Flush(ctx context.Context, index *search.Index) error {
 	if e.settings.APIKey == "" {
 		return errNoKey
 	}
-	route := path(index.Name, "/documents?truncate=true")
-	res, err := e.client().Delete(ctx, route)
-	if err == nil && res.Status == 404 {
-		return nil
-	}
-
-	return answered(res, err, "DELETE", route)
+	return e.delete(ctx, path(index.Name, "/documents?truncate=true"))
 }
 
 // SyncIndex creates the collection when it's missing. When it exists, it
@@ -618,7 +582,12 @@ func (e *Engine) DeleteIndex(ctx context.Context, name string) error {
 	if e.settings.APIKey == "" {
 		return errNoKey
 	}
-	route := path(name, "")
+	return e.delete(ctx, path(name, ""))
+}
+
+// delete sends a DELETE request to route. A missing collection isn't an
+// error.
+func (e *Engine) delete(ctx context.Context, route string) error {
 	res, err := e.client().Delete(ctx, route)
 	if err == nil && res.Status == 404 {
 		return nil
