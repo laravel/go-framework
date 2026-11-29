@@ -263,23 +263,7 @@ func (q *Query) compileLimitPer(conn *DB) (string, []any, error) {
 		over += " order by " + order
 	}
 
-	// The outer select names the query's columns, so a read of one column,
-	// such as Pluck's, doesn't read laravel_row too. Whole tables and raw
-	// expressions can't be named, so their rows have it.
-	outer := []string{}
-	for _, column := range columns {
-		name := column.SQL
-		if _, alias, ok := cutAlias(name); ok {
-			name = alias
-		} else if i := strings.LastIndex(name, "."); i >= 0 {
-			name = name[i+1:]
-		}
-		if name == "*" || strings.ContainsAny(name, "( ") {
-			outer = []string{}
-			break
-		}
-		outer = append(outer, name)
-	}
+	outer := outerNames(columns)
 	if len(outer) == 0 {
 		outer = []string{"*"}
 	} else if q.keys != nil {
@@ -305,6 +289,28 @@ func (q *Query) compileLimitPer(conn *DB) (string, []any, error) {
 	}
 
 	return "select " + strings.Join(outer, ", ") + " from (" + sql + ") as laravel_table where " + strings.Join(rows, " and ") + " order by laravel_row", args, err
+}
+
+// outerNames returns the names of columns in the rows of a subquery that
+// selects them, so a read of one column, such as Pluck's, doesn't read
+// LimitPer's laravel_row too. It returns nil when a column is a whole table
+// or raw SQL, which have no name.
+func outerNames(columns []Expr) []string {
+	var names []string
+	for _, column := range columns {
+		name := column.SQL
+		if _, alias, ok := cutAlias(name); ok {
+			name = alias
+		} else if i := strings.LastIndex(name, "."); i >= 0 {
+			name = name[i+1:]
+		}
+		if name == "*" || strings.ContainsAny(name, "( ") {
+			return nil
+		}
+		names = append(names, name)
+	}
+
+	return names
 }
 
 func conditionSQL(conn *DB, conditions []condition) (string, []any, error) {
@@ -563,13 +569,16 @@ func (q *Query) only(column string) *Query {
 // Exists reports whether at least one row matches the query.
 func (q *Query) Exists(ctx context.Context) (bool, error) {
 	conn := q.conn(ctx)
-	c := q.clone()
-	c.columns, c.orders, c.keys = []selected{unnamed(fixed("1"))}, nil, nil
-	sql, args, err := c.Limit(1).compileSelect(conn)
+	var sql string
+	var args []any
+	var err error
 	if len(q.unions) > 0 {
-		var inner string
-		inner, args, err = q.compileSelect(conn)
-		sql = "select 1 from (" + inner + ") as laravel_union limit 1"
+		sql, args, err = q.compileSelect(conn)
+		sql = "select 1 from (" + sql + ") as laravel_union limit 1"
+	} else {
+		c := q.clone()
+		c.columns, c.orders, c.keys = []selected{unnamed(fixed("1"))}, nil, nil
+		sql, args, err = c.Limit(1).compileSelect(conn)
 	}
 	if err != nil {
 		return false, err
@@ -590,10 +599,7 @@ func (q *Query) Exists(ctx context.Context) (bool, error) {
 // returns the number of rows the query itself would produce (such as the number
 // of groups).
 func (q *Query) Count(ctx context.Context) (int, error) {
-	var count int
-	err := q.aggregate(ctx, "count(*)", "", &count)
-
-	return count, err
+	return aggregated[int](ctx, q, "count(*)", "")
 }
 
 // CountDistinct returns the number of distinct non-null values in column across
@@ -601,10 +607,7 @@ func (q *Query) Count(ctx context.Context) (int, error) {
 //
 //	buyers, err := db.Table("orders").CountDistinct(ctx, "user_id")
 func (q *Query) CountDistinct(ctx context.Context, column string) (int, error) {
-	var count int
-	err := q.aggregate(ctx, "count(distinct %s)", column, &count)
-
-	return count, err
+	return aggregated[int](ctx, q, "count(distinct %s)", column)
 }
 
 // Sum returns the sum of column across matching rows as V, or 0 when no rows
