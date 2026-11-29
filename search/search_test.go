@@ -772,7 +772,8 @@ func TestMutedWritesDontSyncUntilSyncRuns(t *testing.T) {
 		index.AssertNotIndexed(posts[0])
 		index.AssertIndexed(posts[1])
 
-		// After a bulk delete, the keys are all that's left to sync...
+		// After a bulk delete, models holding only their keys sync the
+		// deleted rows...
 		ids, err := model.Query[post]().WhereEq("user_id", posts[0].UserID).Pluck[int64](ctx, "id")
 		if err != nil {
 			t.Fatal(err)
@@ -780,18 +781,15 @@ func TestMutedWritesDontSyncUntilSyncRuns(t *testing.T) {
 		if _, err := model.Query[post]().WhereIn("id", ids).Delete(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if err := search.SyncKeys[post](ctx, ids); err != nil {
+		deleted := make([]post, len(ids))
+		for i, id := range ids {
+			deleted[i] = post{ID: id}
+		}
+		if err := search.Sync(ctx, deleted); err != nil {
 			t.Fatal(err)
 		}
 		index.AssertNotIndexed(posts[1])
 		index.AssertNotIndexed(extra)
-		if err := search.SyncKeys[post](ctx, []int{int(posts[0].ID)}); err != nil {
-			t.Errorf("SyncKeys with []int returned %v, want int keys converted", err)
-		}
-		want := "search: SyncKeys takes a slice of search_test.post's keys, which are an int64, but got \"7\", a string"
-		if err := search.SyncKeys[post](ctx, []string{"7"}); err == nil || err.Error() != want {
-			t.Errorf("SyncKeys with []string returned %v, want %q", err, want)
-		}
 	})
 }
 

@@ -733,9 +733,9 @@ By default, Laravel syncs the index during the request that writes the model. In
 SEARCH_QUEUE=true
 ```
 
-A queued sync carries the model's key and re-reads the row when a worker runs it, so the index receives the latest saved version. When an editor autosaves a post several times in a few seconds, Laravel [debounces](queues.md#debounced-jobs) each row's sync for 5 seconds while still running after at most 1 minute if edits keep arriving. When the search service fails, such as during a brief outage, a queued sync waits 1 second, then 5 seconds, then 30 seconds between each later attempt. A row's sync keeps retrying for 10 minutes, and a bulk sync's job tries 10 times, before it fails like any other queued job. The failed job's error names the model and the keys it synced, such as `search: syncing models.Post 42: …`, so you know which rows to sync again.
+A queued sync carries the model's key and re-reads the row when a worker runs it, so the index receives the latest saved version. When an editor autosaves a post several times in a few seconds, Laravel [debounces](queues.md#debounced-jobs) each row's sync for 5 seconds while still running after at most 1 minute if edits keep arriving. When the search service fails, such as during a brief outage, a queued sync waits 1 second, then 5 seconds, then 30 seconds between each later attempt. Each sync job tries 10 times before it fails, and a failed sync lands in your failed jobs as any other queued job does. The failed job's error names the model and the keys it synced, such as `search: syncing models.Post 42: …`, so you know which rows to sync again.
 
-Each single-row sync also acquires a lock on that row in your default [cache](cache.md) store so an older, slower sync can't overwrite a newer one. If a queued sync finds the row locked, it releases back onto the queue and retries for up to 10 minutes. Because both debouncing and row locks live in your cache, use a shared cache store such as `database` or `redis` in production.
+Each single-row sync also acquires a lock on that row in your default [cache](cache.md) store so an older, slower sync can't overwrite a newer one. If a queued sync finds the row locked, it releases back onto the queue and tries again a second later, which counts as one of its 10 tries. Because both debouncing and row locks live in your cache, use a shared cache store such as `database` or `redis` in production.
 
 To adjust the debounce windows, set `cfg.Search.DebounceFor` and `cfg.Search.MaxWait` inside your `Configure` function in `bootstrap/app.go`:
 
@@ -765,7 +765,7 @@ err = search.Sync(r, model.Query[models.Post]().WhereEq("user_id", user.ID))
 
 `search.Sync` reads the rows in chunks of 500, sends the rows that `SearchIndexed` returns, and removes the others from the index. When `SEARCH_QUEUE=true`, a slice or query dispatches one job per 500 rows without debouncing.
 
-A query finds only rows that still exist, so after a bulk delete, `search.Sync` can't find the deleted posts to remove them. Read their keys before deleting them, then pass the keys to `search.SyncKeys`, which removes the keys whose rows are gone:
+A query finds only rows that still exist, so after a bulk delete, a query passed to `search.Sync` can't find the deleted posts to remove them. Read their keys before deleting them, then pass `search.Sync` posts that hold only those keys. Each sync reads its rows again when it runs, and removes the keys whose rows are gone:
 
 ```go
 posts := model.Query[models.Post]().WhereEq("user_id", user.ID)
@@ -779,7 +779,12 @@ if _, err := posts.Delete(r); err != nil {
 	return web.Fail(err)
 }
 
-err = search.SyncKeys[models.Post](r, ids)
+deleted := make([]models.Post, len(ids))
+for i, id := range ids {
+	deleted[i] = models.Post{ID: id}
+}
+
+err = search.Sync(r, deleted)
 ```
 
 <a name="pausing-syncing"></a>

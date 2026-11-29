@@ -28,9 +28,10 @@ const (
 	lockWait = 10 * time.Second
 )
 
-// backoff is how long a failed queued sync waits before each retry, so it
-// outlasts an engine that's down for a moment. The last delay repeats.
-var backoff = []time.Duration{time.Second, 5 * time.Second, 30 * time.Second}
+// syncOptions are a queued sync's options: 10 tries, waiting 1 second, 5
+// seconds, and then 30 seconds before each retry, so a sync outlasts an engine
+// that's down for a moment. A model write's sync also debounces.
+var syncOptions = queue.Options{Tries: 10, Backoff: []time.Duration{time.Second, 5 * time.Second, 30 * time.Second}}
 
 // A write is what a model event says about the model it carries.
 type write int
@@ -161,7 +162,8 @@ func (s *Searcher) syncOne(ctx context.Context, ix *index, key any) error {
 		if err != nil {
 			return err
 		}
-		job.Options = queue.Options{DebounceFor: s.cfg.DebounceFor, MaxWait: s.cfg.MaxWait, RetryFor: 10 * time.Minute, Backoff: backoff}
+		job.Options = syncOptions
+		job.Options.DebounceFor, job.Options.MaxWait = s.cfg.DebounceFor, s.cfg.MaxWait
 		_, err = queue.Dispatch(ctx, job)
 
 		return err
@@ -183,7 +185,7 @@ func (s *Searcher) syncMany(ctx context.Context, ix *index, keys []any) error {
 	if err != nil {
 		return err
 	}
-	job.Options = queue.Options{Tries: 10, Backoff: backoff}
+	job.Options = syncOptions
 	_, err = queue.Dispatch(ctx, job)
 
 	return err
@@ -336,7 +338,11 @@ func (ix *index) eachChunk(ctx context.Context, q *db.Query, fn func(keys []any)
 // Sync reads each row through the model's SearchIndexed when it runs, so it
 // sends the rows SearchIndexed returns and removes the others from the index.
 // A query reads only the rows that still exist, so after a query's Delete,
-// pass the deleted models, or their keys to [SyncKeys]. Sync handles 500 rows
+// pass the deleted models, or models holding only their keys:
+//
+//	err := search.Sync(ctx, []models.Post{{ID: 42}, {ID: 43}})
+//
+// Sync handles 500 rows
 // at a time, and with SEARCH_QUEUE it queues a job for each 500 rows instead.
 // For a model that Laravel embeds, Sync embeds the rows again, and on the
 // database engine stores their embeddings, which is all it does there. On the
@@ -385,36 +391,6 @@ func Sync(ctx context.Context, models any) error {
 	}
 
 	return s.syncKeys(ctx, ix, keys)
-}
-
-// SyncKeys makes the index of T match the database for the rows with keys, a
-// slice of T's key type, such as the keys of rows a query deleted:
-//
-//	ids, err := model.Query[models.Post]().WhereEq("user_id", user.ID).Pluck[int64](ctx, "id")
-//	// Delete the posts...
-//	err = search.SyncKeys[models.Post](ctx, ids)
-//
-// It syncs the rows as [Sync] does, and removes the keys whose rows are gone.
-func SyncKeys[T any](ctx context.Context, keys any) error {
-	s := from(ctx, "search.SyncKeys")
-	ix, err := s.index(reflect.TypeFor[T]())
-	if err != nil || !s.syncs(ix) {
-		return err
-	}
-	v := reflect.ValueOf(keys)
-	if v.Kind() != reflect.Slice && v.Kind() != reflect.Array {
-		return fmt.Errorf("search: SyncKeys takes a slice of %s's keys, such as []%s, but got %s", ix.Model, ix.Key.goType, describe(keys))
-	}
-	all := make([]any, v.Len())
-	for i := range v.Len() {
-		key := reflect.ValueOf(v.Index(i).Interface())
-		if !key.IsValid() || !key.Type().ConvertibleTo(ix.Key.goType) || isInteger(ix.Key.goType) != isInteger(key.Type()) {
-			return fmt.Errorf("search: SyncKeys takes a slice of %s's keys, which are %s, but got %s", ix.Model, article(ix.Key.goType.String()), describe(v.Index(i).Interface()))
-		}
-		all[i] = key.Convert(ix.Key.goType).Interface()
-	}
-
-	return s.syncKeys(ctx, ix, all)
 }
 
 // syncKeys syncs the rows with keys: one row as a model write's sync, and
