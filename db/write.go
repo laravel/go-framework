@@ -658,14 +658,10 @@ func (q *Query) returning(ctx context.Context, conn *DB, verb, statement string,
 		return err
 	}
 	clause := " returning *"
-	for i, column := range columns {
-		if i == 0 {
-			clause = " returning "
-		} else {
-			clause += ", "
-		}
-		clause += column.SQL
-		args = append(args, column.Args...)
+	if len(columns) > 0 {
+		list, columnArgs := joined(columns)
+		clause = " returning " + list
+		args = append(args, columnArgs...)
 	}
 
 	rows, err := conn.rows(ctx, statementHold, conn.rebind(statement+clause), args...)

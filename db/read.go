@@ -118,18 +118,12 @@ func unionOrders(orders []order) []order {
 // orderSQL returns the order by clause, and args with its values added.
 func orderSQL(conn *DB, orders []order, groups []string, args []any) (string, []any, error) {
 	exprs, err := compiledOrders(conn, orders, groups)
-	var sb strings.Builder
-	for i, order := range exprs {
-		if i == 0 {
-			sb.WriteString(" order by ")
-		} else {
-			sb.WriteString(", ")
-		}
-		sb.WriteString(order.SQL)
-		args = append(args, order.Args...)
+	if err != nil || len(exprs) == 0 {
+		return "", args, err
 	}
+	sql, orderArgs := joined(exprs)
 
-	return sb.String(), args, err
+	return " order by " + sql, append(args, orderArgs...), nil
 }
 
 // compiledOrders writes each order. A JSON path that the query groups by
@@ -170,6 +164,18 @@ func compile(conn *DB, fragments []fragment) ([]Expr, error) {
 	return exprs, nil
 }
 
+// joined returns the SQL of exprs separated by commas, and their args.
+func joined(exprs []Expr) (string, []any) {
+	sqls := make([]string, len(exprs))
+	var args []any
+	for i, expr := range exprs {
+		sqls[i] = expr.SQL
+		args = append(args, expr.Args...)
+	}
+
+	return strings.Join(sqls, ", "), args
+}
+
 // compileBody writes the select statement up to its having clause.
 func (q *Query) compileBody(conn *DB) (string, []any, error) {
 	d := conn.dialect
@@ -183,7 +189,6 @@ func (q *Query) compileBody(conn *DB) (string, []any, error) {
 	}
 
 	var sb strings.Builder
-	var args []any
 	sb.WriteString("select ")
 	if q.distinct {
 		sb.WriteString("distinct ")
@@ -191,13 +196,8 @@ func (q *Query) compileBody(conn *DB) (string, []any, error) {
 	if len(columns) == 0 {
 		sb.WriteString("*")
 	}
-	for i, column := range columns {
-		if i > 0 {
-			sb.WriteString(", ")
-		}
-		sb.WriteString(column.SQL)
-		args = append(args, column.Args...)
-	}
+	list, args := joined(columns)
+	sb.WriteString(list)
 	if q.keys != nil {
 		keys, err := q.keys.keySQL(d)
 		if err != nil {
@@ -269,15 +269,9 @@ func (q *Query) compileLimitPer(conn *DB) (string, []any, error) {
 		return "", nil, err
 	}
 	over := "partition by " + partition
-	var orderArgs []any
-	for i, order := range orders {
-		if i == 0 {
-			over += " order by "
-		} else {
-			over += ", "
-		}
-		over += order.SQL
-		orderArgs = append(orderArgs, order.Args...)
+	order, orderArgs := joined(orders)
+	if order != "" {
+		over += " order by " + order
 	}
 
 	// The outer select names the query's columns, so a read of one column,
