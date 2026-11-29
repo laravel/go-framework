@@ -108,7 +108,6 @@ type Searcher struct {
 	cfg     Config
 	indexes []*index
 	byType  map[reflect.Type]*index
-	byModel map[string]*index
 	// configured is the engine SEARCH_ENGINE names, or nil for the
 	// database engine.
 	configured Engine
@@ -156,7 +155,7 @@ func (ix *index) tagged() reflect.Type {
 // model type that has no search tags, a tag it doesn't know, or an optional
 // method with the wrong signature, and when cfg.Engine names no engine.
 func New(cfg Config) (*Searcher, error) {
-	s := &Searcher{cfg: cfg, byType: map[reflect.Type]*index{}, byModel: map[string]*index{}}
+	s := &Searcher{cfg: cfg, byType: map[reflect.Type]*index{}}
 	var errs []error
 	if name := cfg.Engine; name != "" && name != "database" {
 		if s.configured = cfg.Engines[name]; s.configured == nil {
@@ -171,18 +170,17 @@ func New(cfg Config) (*Searcher, error) {
 			errs = append(errs, err)
 			continue
 		}
-		if other, ok := names[ix.Name]; ok {
-			errs = append(errs, fmt.Errorf("search: %s and %s both use the index %s: give one a SearchIndex method that names another index", other, ix.Model, ix.Name))
+		if _, ok := s.byType[ix.Model]; ok {
+			errs = append(errs, fmt.Errorf("search: laravel.Options.Searchable lists %s twice: list it once", ix.Model))
 			continue
 		}
-		if _, ok := s.byModel[ix.name()]; ok {
-			errs = append(errs, fmt.Errorf("search: laravel.Options.Searchable lists %s twice: list it once", ix.Model))
+		if other, ok := names[ix.Name]; ok {
+			errs = append(errs, fmt.Errorf("search: %s and %s both use the index %s: give one a SearchIndex method that names another index", other, ix.Model, ix.Name))
 			continue
 		}
 		names[ix.Name] = ix.Model
 		s.indexes = append(s.indexes, ix)
 		s.byType[ix.Model] = ix
-		s.byModel[ix.name()] = ix
 	}
 
 	return s, errors.Join(errs...)
