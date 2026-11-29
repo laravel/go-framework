@@ -22,7 +22,7 @@
 //		return err
 //	}
 //
-//	payload, err := encrypter.EncryptString("secret")
+//	payload := encrypter.EncryptString("secret")
 //	secret, err := encrypter.DecryptString(payload)
 //
 // To encrypt database columns automatically on read and write, use the
@@ -213,8 +213,8 @@ func (e *Encrypter) Keys() [][]byte {
 
 // EncryptString encrypts value with the current key and returns the
 // base64-encoded payload.
-func (e *Encrypter) EncryptString(value string) (string, error) {
-	return e.encrypt([]byte(value)), nil
+func (e *Encrypter) EncryptString(value string) string {
+	return e.encrypt([]byte(value))
 }
 
 // DecryptString decrypts a payload produced by [Encrypter.EncryptString],
@@ -267,7 +267,7 @@ func EncryptString(ctx context.Context, value string) (string, error) {
 		return "", err
 	}
 
-	return e.EncryptString(value)
+	return e.EncryptString(value), nil
 }
 
 // DecryptString decrypts a payload produced by [EncryptString] using the keys

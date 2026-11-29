@@ -45,11 +45,7 @@ func (c *Client) WithSession(data map[string]any) *Client {
 	}
 	payload := s.Encode()
 	if c.cfg.Session.Encrypt {
-		encrypted, err := encrypter.EncryptString(string(payload))
-		if err != nil {
-			c.t.Fatal(err)
-		}
-		payload = []byte(encrypted)
+		payload = []byte(encrypter.EncryptString(string(payload)))
 	}
 	if err := c.sessions.store.Write(c.Context(), s.ID(), payload, session.Write{}); err != nil {
 		c.t.Fatal(err)
@@ -57,9 +53,7 @@ func (c *Client) WithSession(data map[string]any) *Client {
 
 	value := s.ID()
 	if c.sessions.encrypted(c.cfg) {
-		if value, err = cookie.Encrypt(encrypter, c.cfg.Session.Cookie, value); err != nil {
-			c.t.Fatal(err)
-		}
+		value = cookie.Encrypt(encrypter, c.cfg.Session.Cookie, value)
 	}
 	c.Client.SetCookie(c.cfg.Session.Cookie, value)
 

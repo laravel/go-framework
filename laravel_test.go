@@ -163,10 +163,7 @@ func TestTheAppsEncrypterUsesTheApplicationKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	payload, err := old.EncryptString("secret")
-	if err != nil {
-		t.Fatal(err)
-	}
+	payload := old.EncryptString("secret")
 	if value, err := crypt.DecryptString(app.Context(t.Context()), payload); err != nil || value != "secret" {
 		t.Errorf("a value encrypted with a previous key decrypts to %q, %v", value, err)
 	}

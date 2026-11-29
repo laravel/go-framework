@@ -53,10 +53,7 @@ func TestConstructors(t *testing.T) {
 func TestEncryptedValuesDecryptOnlyForTheirCookie(t *testing.T) {
 	e := encrypter(t, key)
 
-	value, err := cookie.Encrypt(e, "theme", "dark")
-	if err != nil {
-		t.Fatal(err)
-	}
+	value := cookie.Encrypt(e, "theme", "dark")
 
 	if got, ok := cookie.Decrypt(e, "theme", value); !ok || got != "dark" {
 		t.Errorf(`Decrypt("theme") = %q, %v, want "dark", true`, got, ok)
@@ -74,10 +71,7 @@ func TestEncryptedValuesDecryptOnlyForTheirCookie(t *testing.T) {
 func TestEncryptedValuesHaveLaravelsPrefix(t *testing.T) {
 	e := encrypter(t, key)
 
-	value, err := cookie.Encrypt(e, "theme", "dark")
-	if err != nil {
-		t.Fatal(err)
-	}
+	value := cookie.Encrypt(e, "theme", "dark")
 	plain, err := e.DecryptString(value)
 	if err != nil {
 		t.Fatal(err)
@@ -94,10 +88,7 @@ func TestValuesFromAPreviousKeyDecrypt(t *testing.T) {
 	old := encrypter(t, otherKey)
 	rotated := encrypter(t, key, otherKey)
 
-	value, err := cookie.Encrypt(old, "theme", "dark")
-	if err != nil {
-		t.Fatal(err)
-	}
+	value := cookie.Encrypt(old, "theme", "dark")
 
 	if got, ok := cookie.Decrypt(rotated, "theme", value); !ok || got != "dark" {
 		t.Errorf("Decrypt = %q, %v, want the value encrypted with the previous key", got, ok)
@@ -138,10 +129,7 @@ func TestEscapeMatchesRawurlencode(t *testing.T) {
 // An encrypted value is base64 of a JSON payload, as every Laravel
 // encrypted value is.
 func TestEncryptedValuesAreLaravelPayloads(t *testing.T) {
-	value, err := cookie.Encrypt(encrypter(t, key), "theme", "dark")
-	if err != nil {
-		t.Fatal(err)
-	}
+	value := cookie.Encrypt(encrypter(t, key), "theme", "dark")
 
 	raw, err := base64.StdEncoding.DecodeString(value)
 	if err != nil {

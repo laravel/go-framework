@@ -27,7 +27,7 @@ func (a *App) seal(payload []byte) (string, error) {
 		return "", err
 	}
 
-	return encrypter.EncryptString(string(payload))
+	return encrypter.EncryptString(string(payload)), nil
 }
 
 // dispatchDelivery pushes a delivery job to the queue connection and queue

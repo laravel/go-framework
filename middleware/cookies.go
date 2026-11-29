@@ -55,9 +55,7 @@ func (m EncryptCookies) Handle(r *web.Request, next web.Next) *web.Response {
 		}
 
 		encrypted := *c
-		if encrypted.Value, err = cookie.Encrypt(encrypter, c.Name, c.Value); err != nil {
-			return web.Fail(err)
-		}
+		encrypted.Value = cookie.Encrypt(encrypter, c.Name, c.Value)
 		cookies[i] = &encrypted
 	}
 
