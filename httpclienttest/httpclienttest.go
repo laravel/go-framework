@@ -169,7 +169,7 @@ func (f *Fake) roundTrip(req *http.Request, next http.RoundTripper) (*http.Respo
 		f.record(sent, nil)
 		return next.RoundTrip(req)
 	}
-	// A transport closes the body of each request it answers, which stops a multipart form's writer...
+	// A transport closes the body of each request it answers, which stops a multipart form's writer.
 	closeBody(req)
 	switch {
 	case answer == nil && prevent:
@@ -178,7 +178,7 @@ func (f *Fake) roundTrip(req *http.Request, next http.RoundTripper) (*http.Respo
 		answer = Status(http.StatusOK)
 	}
 
-	// The answer may call back into the fake, so it runs without the lock...
+	// The answer may call back into the fake, so it runs without the lock.
 	response, err := answer.answer(sent)
 	if err != nil {
 		f.record(sent, nil)

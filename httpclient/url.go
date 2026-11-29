@@ -71,7 +71,7 @@ func expand(rawURL string, params map[string]string) (string, error) {
 		if reserved {
 			expanded.WriteString(escape(value, isReserved))
 		} else {
-			// Parsing resolves . and .. segments, even encoded, and an empty one changes the path...
+			// Parsing resolves . and .. segments, even encoded, and an empty one changes the path.
 			if value == "" || value == "." || value == ".." {
 				return "", fmt.Errorf("httpclient: the URL parameter %s can't be %q", name, value)
 			}

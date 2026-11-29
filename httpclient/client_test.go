@@ -426,7 +426,7 @@ func TestStreamsTimeOutOnlyWhileWaiting(t *testing.T) {
 			w.(http.Flusher).Flush()
 			time.Sleep(30 * time.Millisecond)
 		}
-		// Then it stalls...
+		// Then it stalls.
 		<-r.Context().Done()
 	}))
 	t.Cleanup(server.Close)

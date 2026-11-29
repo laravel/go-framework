@@ -141,7 +141,7 @@ func TestPageURLsKeepTheQueryStringOrAppendedValues(t *testing.T) {
 	if got, want := users.WithQueryString().NextPageURL(), "https://example.com/users?search=tay+lor&sort=name&page=2"; got != want {
 		t.Errorf("with the query string: got %s, want %s", got, want)
 	}
-	// The links keep the request's order, which isn't alphabetical...
+	// The links keep the request's order, which isn't alphabetical.
 	searched := pagination.New([]string{"Taylor"}, 30, page(t, 1, 15, "https://example.com/posts?q=digest&category=digest&sort=newest&q=more"))
 	if got, want := searched.WithQueryString().Appends(url.Values{"view": {"grid"}}).NextPageURL(), "https://example.com/posts?q=digest&q=more&category=digest&sort=newest&view=grid&page=2"; got != want {
 		t.Errorf("with an unsorted query string: got %s, want %s", got, want)
