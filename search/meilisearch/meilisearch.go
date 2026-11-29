@@ -130,6 +130,10 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 		for i, o := range request.Orders {
 			sort[i] = o.Column + ":" + direction(o.Desc)
 		}
+		// Meilisearch breaks ties oldest key first, and Laravel newest...
+		if !slices.ContainsFunc(request.Orders, func(o search.Order) bool { return o.Column == index.Key.Column }) {
+			sort = append(sort, index.Key.Column+":desc")
+		}
 		body["sort"] = sort
 	}
 	if request.Mode != search.TextSearch {

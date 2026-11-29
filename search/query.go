@@ -25,7 +25,8 @@ import (
 // tagged search:"sort". A filter or an order on another column makes the
 // terminal return an error that names the tag to add, so a search that works
 // on the database engine works on the engines that keep an index. Matches
-// that tie on every order are sorted by key, newest first.
+// that tie on every order are sorted by key, newest first, except on
+// Typesense, which can't sort by the key and puts the newest written first.
 type Builder[T any] struct {
 	terms   string
 	filters []Filter

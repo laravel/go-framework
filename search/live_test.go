@@ -122,6 +122,19 @@ func TestEnginesAnswerSearchesForReal(t *testing.T) {
 			eventually(t, ctx, "the posts about hello after the flush", search.Query[post]("hello"), []string{})
 			client.Command("search:import post").AssertSuccessful().AssertErrorOutputContains("3 `search_test.post` rows imported into index `" + prefix + "searchtest_posts`.")
 			eventually(t, ctx, "the posts about hello after the import", search.Query[post]("hello"), []string{"Hello World"})
+
+			// Posts that tie under an order come newest key first, on every
+			// engine and in both directions...
+			if engine.orders {
+				for _, title := range []string{"Zebra one", "Zebra two", "Zebra three"} {
+					if err := model.Create(ctx, &post{UserID: posts[0].UserID, Title: title, Slug: "zebra", Body: "Stripes.", CreatedAt: posts[0].CreatedAt}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				newest := []string{"Zebra three", "Zebra two", "Zebra one"}
+				eventually(t, ctx, "the zebra posts in created order", search.Query[post]("zebra").OrderBy("created_at"), newest)
+				eventually(t, ctx, "the zebra posts newest created first", search.Query[post]("zebra").OrderByDesc("created_at"), newest)
+			}
 		})
 	}
 }

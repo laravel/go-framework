@@ -308,7 +308,7 @@ func TestMeilisearchWritesTaggedFieldsAndTranslatesSearches(t *testing.T) {
 		t.Errorf("the first post's user is %v, want Abigail, whom With loads", found[0].User)
 	}
 	searches := sent(http, "POST /indexes/searchtest_posts/search")
-	assertJSON(t, "the search", searches[0].Body, `{"q":"carbonara","filter":"published=true AND user_id IN [1, 2] AND created_at>=`+itoa(seededAt)+` AND slug!=\"say \\\"hi\\\" \\\\ now\" AND slug<\"z\"","sort":["created_at:desc"],"page":1,"hitsPerPage":20}`)
+	assertJSON(t, "the search", searches[0].Body, `{"q":"carbonara","filter":"published=true AND user_id IN [1, 2] AND created_at>=`+itoa(seededAt)+` AND slug!=\"say \\\"hi\\\" \\\\ now\" AND slug<\"z\"","sort":["created_at:desc","id:desc"],"page":1,"hitsPerPage":20}`)
 
 	page, err := search.Query[post]("carbonara").Paginate(ctx, pagination.Page{Number: 2, Size: 2})
 	if err != nil {
