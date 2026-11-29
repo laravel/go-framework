@@ -986,6 +986,17 @@ func TestChunkReadsPagesInTheQuerysOrder(t *testing.T) {
 		if len(pages) != 1 || len(pages[0]) != 3 {
 			t.Errorf("a query of three articles in pages of three read %v, want one page", pages)
 		}
+
+		pages = nil
+		for articles, err := range model.Query[Article]().Latest("id").Offset(1).Limit(2).Chunk(ctx, 1) {
+			if err != nil {
+				t.Fatal(err)
+			}
+			pages = append(pages, names(articles, articleTitle))
+		}
+		if diff := cmp.Diff([][]string{{"Second"}, {"Hello"}}, pages); diff != "" {
+			t.Errorf("the pages of a query's limit and offset differ (-want +got):\n%s", diff)
+		}
 	})
 }
 

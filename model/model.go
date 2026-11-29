@@ -355,12 +355,6 @@ func jsonColumn(column string) string {
 	return column
 }
 
-// parseKey converts a key from a URL to the type of the ID field. It
-// reports false when the key doesn't parse, so it can match no row.
-func (s *schema) parseKey(key string) (any, bool) {
-	return parse(s.key.typ, key)
-}
-
 // parse converts text from a URL to a value of type t, as a column's field
 // holds it. It reports false when the text doesn't parse.
 func parse(t reflect.Type, key string) (any, bool) {
