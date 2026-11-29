@@ -33,6 +33,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -158,10 +159,7 @@ func (f *Fake) roundTrip(req *http.Request, next http.RoundTripper) (*http.Respo
 			break
 		}
 	}
-	allowed := false
-	for _, p := range f.allowed {
-		allowed = allowed || matches(p, sent.URL)
-	}
+	allowed := slices.ContainsFunc(f.allowed, func(p *regexp.Regexp) bool { return matches(p, sent.URL) })
 	prevent := f.prevent
 	f.mu.Unlock()
 
@@ -228,7 +226,7 @@ func (f *Fake) Recorded() []Record {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	return append([]Record(nil), f.sent...)
+	return slices.Clone(f.sent)
 }
 
 // AssertSent fails the test unless at least one recorded request satisfies
@@ -242,14 +240,9 @@ func (f *Fake) Recorded() []Record {
 //	})
 func (f *Fake) AssertSent(match func(req *Request) bool) {
 	f.t.Helper()
-	sent := f.Sent()
-	for _, req := range sent {
-		if match(req) {
-			return
-		}
+	if sent := f.Sent(); !slices.ContainsFunc(sent, match) {
+		f.t.Errorf("httpclienttest: expected a matching request to be sent, but none was. Sent:\n%s", describe(sent))
 	}
-
-	f.t.Errorf("httpclienttest: expected a matching request to be sent, but none was. Sent:\n%s", describe(sent))
 }
 
 // AssertNotSent fails the test if any recorded request satisfies match.
@@ -356,13 +349,7 @@ type File struct {
 // HasHeader reports whether the request includes a header named name with the
 // exact value given.
 func (r *Request) HasHeader(name, value string) bool {
-	for _, sent := range r.Header.Values(name) {
-		if sent == value {
-			return true
-		}
-	}
-
-	return false
+	return slices.Contains(r.Header.Values(name), value)
 }
 
 // JSON decodes the request body as T and returns any unmarshal error:
@@ -402,13 +389,7 @@ func (r *Request) Data() map[string]any {
 // HasFile reports whether the request attached a file named name under the
 // form field named field.
 func (r *Request) HasFile(field, name string) bool {
-	for _, file := range r.Files {
-		if file.Field == field && file.Name == name {
-			return true
-		}
-	}
-
-	return false
+	return slices.ContainsFunc(r.Files, func(file File) bool { return file.Field == field && file.Name == name })
 }
 
 // snapshot reads the request as it's sent, for the fake to answer and
