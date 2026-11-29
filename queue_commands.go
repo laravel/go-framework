@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"go.laravel.com/internal/terminal"
 	"go.laravel.com/queue"
 	"go.laravel.com/queue/sqsqueue"
+	"go.laravel.com/str"
 )
 
 // queueCommands are the queue:* commands.
@@ -187,11 +189,7 @@ loop:
 
 	if n := len(slots); n > 0 {
 		printing.Lock()
-		if n == 1 {
-			c.Info("Waiting for 1 running job to finish.")
-		} else {
-			c.Infof("Waiting for %d running jobs to finish.", n)
-		}
+		c.Infof("Waiting for %d running %s to finish.", n, str.Plural("job", n))
 		printing.Unlock()
 	}
 	running.Wait()
@@ -318,10 +316,8 @@ func (q *queueClearCommand) Run(ctx context.Context, c *console.Console) error {
 		return err
 	case deleted == 0:
 		c.Infof("No jobs found on `%s:%s`.", connection, name)
-	case deleted == 1:
-		c.Successf("1 job cleared from `%s:%s`.", connection, name)
 	default:
-		c.Successf("%d jobs cleared from `%s:%s`.", deleted, connection, name)
+		c.Successf("%d %s cleared from `%s:%s`.", deleted, str.Plural("job", int(deleted)), connection, name)
 	}
 
 	return nil
@@ -502,13 +498,12 @@ func (q *queueRetryCommand) Run(ctx context.Context, c *console.Console) error {
 		}
 		failing = !retryFromCloud(ctx, q.app, c, id) || failing
 	}
-	if len(ids) == 0 && len(c.Args) > 0 {
+	if len(ids) == 0 {
 		if failing {
 			return console.Exit(1)
 		}
 		return nil
 	}
-	c.Args = ids
 
 	failed := queue.From(ctx).Failed()
 	if failed == nil {
@@ -517,19 +512,17 @@ func (q *queueRetryCommand) Run(ctx context.Context, c *console.Console) error {
 
 	var jobs []queue.FailedJob
 	var missing []string
-	if c.Args[0] == "all" {
-		all, err := failed.All(ctx)
-		if err != nil {
+	if ids[0] == "all" {
+		var err error
+		if jobs, err = failed.All(ctx); err != nil {
 			return err
 		}
-		if len(all) == 0 {
+		if len(jobs) == 0 {
 			c.Info("No failed jobs found.")
 		}
-		for i := len(all) - 1; i >= 0; i-- {
-			jobs = append(jobs, all[i])
-		}
+		slices.Reverse(jobs)
 	} else {
-		for _, id := range c.Args {
+		for _, id := range ids {
 			job, ok, err := failed.Find(ctx, queue.JobID(id))
 			if err != nil {
 				return err
@@ -546,15 +539,7 @@ func (q *queueRetryCommand) Run(ctx context.Context, c *console.Console) error {
 		c.Errorf("no failed job has the ID `%s`", id)
 		failing = true
 	}
-	for _, job := range jobs {
-		if err := queue.From(ctx).Retry(ctx, job); err != nil {
-			c.Errorf("failed job `%s` couldn't be retried: %v", job.ID, err)
-			failing = true
-			continue
-		}
-		c.Successf("Failed job `%s` retried.", job.ID)
-	}
-	if failing {
+	if !retry(ctx, c, jobs, nil) || failing {
 		return console.Exit(1)
 	}
 
@@ -584,18 +569,26 @@ func retryFromCloud(ctx context.Context, app *App, c *console.Console, url strin
 		return false
 	}
 
-	retried := true
+	return retry(ctx, c, jobs, func(job queue.FailedJob) { sqsqueue.Retried(ctx, cloud.Cloud, app.kernel.Logger, job) })
+}
+
+// retry puts each of jobs back on its queue, calls retried, if it isn't
+// nil, with each one that went back, and reports whether every one did.
+func retry(ctx context.Context, c *console.Console, jobs []queue.FailedJob, retried func(job queue.FailedJob)) bool {
+	ok := true
 	for _, job := range jobs {
 		if err := queue.From(ctx).Retry(ctx, job); err != nil {
 			c.Errorf("failed job `%s` couldn't be retried: %v", job.ID, err)
-			retried = false
+			ok = false
 			continue
 		}
-		sqsqueue.Retried(ctx, cloud.Cloud, app.kernel.Logger, job)
+		if retried != nil {
+			retried(job)
+		}
 		c.Successf("Failed job `%s` retried.", job.ID)
 	}
 
-	return retried
+	return ok
 }
 
 type queueForgetCommand struct{ app *App }
@@ -652,10 +645,8 @@ func (f *queueFlushCommand) Run(ctx context.Context, c *console.Console) error {
 		return err
 	case deleted == 0:
 		c.Info("No failed jobs found.")
-	case deleted == 1:
-		c.Success("1 failed job deleted.")
 	default:
-		c.Successf("%d failed jobs deleted.", deleted)
+		c.Successf("%d failed %s deleted.", deleted, str.Plural("job", int(deleted)))
 	}
 
 	return nil
@@ -683,10 +674,8 @@ func (q *queueRetryBatchCommand) Run(ctx context.Context, c *console.Console) er
 			failing = true
 		case retried == 0:
 			c.Infof("Batch `%s` has no failed jobs.", id)
-		case retried == 1:
-			c.Successf("1 failed job of batch `%s` retried.", id)
 		default:
-			c.Successf("%d failed jobs of batch `%s` retried.", retried, id)
+			c.Successf("%d failed %s of batch `%s` retried.", retried, str.Plural("job", retried), id)
 		}
 	}
 	if failing {
@@ -732,10 +721,8 @@ func (p *queuePruneBatchesCommand) Run(ctx context.Context, c *console.Console) 
 			return err
 		case deleted == 0:
 			c.Infof("No %s batches found.", prune.name)
-		case deleted == 1:
-			c.Successf("1 %s batch deleted.", prune.name)
 		default:
-			c.Successf("%d %s batches deleted.", deleted, prune.name)
+			c.Successf("%d %s %s deleted.", deleted, prune.name, str.Plural("batch", int(deleted)))
 		}
 	}
 
