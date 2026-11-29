@@ -342,7 +342,7 @@ func callback(r *web.Request, provider Provider) (pendingLogin, string, error) {
 // flowOf returns how provider logs users in, or ErrNotConfigured with a
 // warning that says what to set.
 func flowOf(r *web.Request, provider Provider, driver driver) (*flow, error) {
-	flow, err := driver.flow(r, provider)
+	flow, err := driver(r, provider)
 	if missing, ok := errors.AsType[*notConfigured](err); ok {
 		slog.WarnContext(r, missing.warning)
 

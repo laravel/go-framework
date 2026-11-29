@@ -19,14 +19,12 @@ import (
 )
 
 // builtins are Laravel's own providers.
-var builtins = map[Provider]driver{Google: googleDriver{}, GitHub: gitHubDriver{}, Microsoft: microsoftDriver{}}
+var builtins = map[Provider]driver{Google: googleFlow, GitHub: gitHubFlow, Microsoft: microsoftFlow}
 
 // openIDScopes are what Google and Microsoft logins ask for.
 var openIDScopes = []string{"openid", "email", "profile"}
 
-type googleDriver struct{}
-
-func (googleDriver) flow(ctx context.Context, provider Provider) (*flow, error) {
+func googleFlow(ctx context.Context, provider Provider) (*flow, error) {
 	client := config.From(ctx).Social.Google
 	if client == nil {
 		return nil, unconfigured(provider)
@@ -43,9 +41,7 @@ func (googleDriver) flow(ctx context.Context, provider Provider) (*flow, error) 
 	}, nil
 }
 
-type gitHubDriver struct{}
-
-func (gitHubDriver) flow(ctx context.Context, provider Provider) (*flow, error) {
+func gitHubFlow(ctx context.Context, provider Provider) (*flow, error) {
 	cfg := config.From(ctx)
 	client := cfg.Social.GitHub
 	if client == nil {
@@ -69,9 +65,7 @@ func (gitHubDriver) flow(ctx context.Context, provider Provider) (*flow, error) 
 	}, nil
 }
 
-type microsoftDriver struct{}
-
-func (microsoftDriver) flow(ctx context.Context, provider Provider) (*flow, error) {
+func microsoftFlow(ctx context.Context, provider Provider) (*flow, error) {
 	social := config.From(ctx).Social
 	client := social.Microsoft
 	if client == nil {

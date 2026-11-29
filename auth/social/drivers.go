@@ -12,12 +12,10 @@ import (
 	"go.laravel.com/internal/socialdrivers"
 )
 
-// A driver logs users in with one provider: one of Laravel's, or an [OAuth2]
-// provider the application adds.
-type driver interface {
-	// flow returns how provider logs users in, or a notConfigured error.
-	flow(ctx context.Context, provider Provider) (*flow, error)
-}
+// A driver returns how provider logs users in, or a notConfigured error. It
+// is one of Laravel's, or the flow method of an [OAuth2] provider the
+// application adds.
+type driver func(ctx context.Context, provider Provider) (*flow, error)
 
 // A flow is how one provider logs users in.
 type flow struct {
@@ -166,7 +164,7 @@ func driverOf(ctx context.Context, provider Provider) (driver, bool) {
 		for _, service := range app.Services() {
 			if drivers, ok := service.(socialdrivers.Drivers); ok {
 				if added, ok := drivers[string(provider)]; ok {
-					return added.(OAuth2), true
+					return added.(OAuth2).flow, true
 				}
 			}
 		}
