@@ -138,16 +138,18 @@ func configure(cfg *config.Config, env *config.Env) {
 <a name="defining-your-own-mailers"></a>
 ### Defining your own mailers
 
-When you need another mailer beyond the defaults, such as a second Resend account for marketing email, add it to your options' `Mailers` in `bootstrap/app.go`, under the name you'll send through. This example reads the second account's API key from a `RESEND_MARKETING_KEY` variable:
+When you need another mailer beyond the defaults, such as a second Resend account for marketing email, register it in your options' `Register` function in `bootstrap/app.go`, under the name you'll send through. Reading credentials from `app.Env()` respects `.env.testing` and `laraveltest.Env` in tests:
 
 ```go
 // bootstrap/app.go
 func Options() laravel.Options {
-	env := config.ReadEnv(config.Root())
-
 	return laravel.Options{
-		Mailers: map[string]mail.Transport{
-			"marketing": &resend.Transport{Key: env.String("RESEND_MARKETING_KEY", "")},
+		Register: func(app *laravel.Registrar) error {
+			app.Mailer("marketing", &resend.Transport{
+				Key: app.Env().String("RESEND_MARKETING_KEY", ""),
+			})
+
+			return nil
 		},
 		// ...
 	}
@@ -751,16 +753,18 @@ func (p Postmark) Send(ctx context.Context, email *mail.Email) error {
 
 The transport receives an email that Laravel has already rendered and checked. For a provider that takes a raw message, `email.MIME(ctx)` returns the email in MIME form with its attachments. Return provider errors from `Send`, so the code that sent the email receives them and queue workers retry failed deliveries. A `4xx` response from `EnsureSuccessful`, other than `408`, `409`, or `429`, fails a queued email immediately without retrying, because repeating the request would receive the same rejection.
 
-Add the transport as a mailer in your options' `Mailers` in `bootstrap/app.go`, under the name that `MAIL_MAILER` selects. This example reads the API token from a `POSTMARK_TOKEN` variable:
+Register the transport as a mailer in your options' `Register` function in `bootstrap/app.go`, under the name that `MAIL_MAILER` selects. This example reads the API token from a `POSTMARK_TOKEN` variable through `app.Env()`:
 
 ```go
 // bootstrap/app.go
 func Options() laravel.Options {
-	env := config.ReadEnv(config.Root())
-
 	return laravel.Options{
-		Mailers: map[string]mail.Transport{
-			"postmark": mails.Postmark{Token: env.String("POSTMARK_TOKEN", "")},
+		Register: func(app *laravel.Registrar) error {
+			app.Mailer("postmark", mails.Postmark{
+				Token: app.Env().String("POSTMARK_TOKEN", ""),
+			})
+
+			return nil
 		},
 		// ...
 	}

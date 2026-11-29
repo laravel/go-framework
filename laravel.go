@@ -248,6 +248,20 @@ type Options struct {
 	// custom [workflow.Store]. When nil, Laravel uses the store named by
 	// WORKFLOW_STORE.
 	WorkflowStore workflow.Store
+	// Register registers application components that depend on the resolved
+	// [config.Env] or [config.Config], such as custom mailers, OAuth providers,
+	// queue connections, or stores. It runs after all [Options.Packages] so the
+	// application can override package and built-in registrations, and receives
+	// the test environment in tests:
+	//
+	//	Register: func(app *laravel.Registrar) error {
+	//		app.Mailer("marketing", &resend.Transport{
+	//			Key: app.Env().String("RESEND_MARKETING_KEY", ""),
+	//		})
+	//
+	//		return nil
+	//	},
+	Register func(app *Registrar) error
 	// Services constructs the application's own services, such as third-party
 	// API clients. [New] calls it once after building the framework's own
 	// services and starting tracing. A service may hold a client created with
@@ -833,7 +847,7 @@ func prepare(options Options, root string) (*config.Config, *config.Env, *Regist
 	// The environment is read only when something reads it: Laravel for a
 	// configuration of its own, and the options that receive it.
 	env := options.Env
-	if env == nil && (options.Config == nil || len(options.Packages) > 0 || options.Services != nil || options.Configure != nil || options.LogHandler != nil) {
+	if env == nil && (options.Config == nil || len(options.Packages) > 0 || options.Register != nil || options.Services != nil || options.Configure != nil || options.LogHandler != nil) {
 		env = config.ReadEnv(root)
 	}
 
@@ -850,7 +864,7 @@ func prepare(options Options, root string) (*config.Config, *config.Env, *Regist
 		options.Configure(&own, env)
 	}
 	defaultErr := useDefaultConnection(&own.Database)
-	packages, packagesErr := register(options.Packages, env, &own)
+	packages, packagesErr := register(options.Packages, options.Register, env, &own)
 	var envErr error
 	if env != nil {
 		envErr = env.Err()

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	laravel "go.laravel.com"
+	"go.laravel.com/auth/social"
 	"go.laravel.com/cache"
 	"go.laravel.com/config"
 	"go.laravel.com/console"
@@ -142,7 +143,7 @@ func TestBatchCErgonomicsCacheLockRunAndBlockRun(t *testing.T) {
 
 	// Run acquires, executes fn, and releases.
 	var called bool
-	ran, err := cache.Lock(ctx, "job:1", time.Minute).Run(ctx, func() error {
+	ran, err := cache.Lock(ctx, "job:1", time.Minute).Run(ctx, func(ctx context.Context) error {
 		called = true
 		return nil
 	})
@@ -159,7 +160,7 @@ func TestBatchCErgonomicsCacheLockRunAndBlockRun(t *testing.T) {
 		t.Fatalf("Acquire = (%v, %v)", ok, err)
 	}
 	called = false
-	ran, err = cache.Lock(ctx, "job:2", time.Minute).Run(ctx, func() error {
+	ran, err = cache.Lock(ctx, "job:2", time.Minute).Run(ctx, func(ctx context.Context) error {
 		called = true
 		return nil
 	})
@@ -171,7 +172,7 @@ func TestBatchCErgonomicsCacheLockRunAndBlockRun(t *testing.T) {
 	// Run releases the lock even if fn panics.
 	func() {
 		defer func() { _ = recover() }()
-		_, _ = cache.Lock(ctx, "job:panic", time.Minute).Run(ctx, func() error {
+		_, _ = cache.Lock(ctx, "job:panic", time.Minute).Run(ctx, func(ctx context.Context) error {
 			panic("boom")
 		})
 	}()
@@ -189,7 +190,7 @@ func TestBatchCErgonomicsCacheLockRunAndBlockRun(t *testing.T) {
 		_, _ = holder.Release(ctx)
 	}()
 	called = false
-	if err := cache.Lock(ctx, "job:3", time.Minute).BlockRun(ctx, time.Second, func() error {
+	if err := cache.Lock(ctx, "job:3", time.Minute).BlockRun(ctx, time.Second, func(ctx context.Context) error {
 		called = true
 		return nil
 	}); err != nil || !called {
@@ -203,7 +204,7 @@ func TestBatchCErgonomicsCacheLockRunAndBlockRun(t *testing.T) {
 	holder = cache.Lock(ctx, "job:4", time.Minute)
 	_, _ = holder.Acquire(ctx)
 	defer holder.Release(ctx)
-	err = cache.Lock(ctx, "job:4", time.Minute).BlockRun(ctx, 20*time.Millisecond, func() error {
+	err = cache.Lock(ctx, "job:4", time.Minute).BlockRun(ctx, 20*time.Millisecond, func(ctx context.Context) error {
 		return nil
 	})
 	if _, ok := errors.AsType[*cache.LockTimeoutError](err); !ok {
@@ -279,5 +280,77 @@ func TestBatchCErgonomicsEventAndStorageJSON(t *testing.T) {
 	got, err := storage.JSON[prefs](client.Context(), "prefs.json")
 	if err != nil || got.Theme != "dark" {
 		t.Fatalf("storage.JSON = (%+v, %v), want {Theme:dark}", got, err)
+	}
+}
+
+type recordingTransport struct {
+	key  string
+	sent *[]string
+}
+
+func (r recordingTransport) Send(_ context.Context, email *mail.Email) error {
+	*r.sent = append(*r.sent, r.key+":"+email.Subject)
+	return nil
+}
+
+type registerTestPackage struct {
+	sent *[]string
+}
+
+func (p registerTestPackage) Register(app *laravel.Registrar) error {
+	app.Mailer("marketing", recordingTransport{key: "pkg", sent: p.sent})
+	return nil
+}
+
+type registerTestMail struct{}
+
+func (registerTestMail) Build() mail.Message {
+	return mail.Message{Subject: "Hello", Text: "World"}
+}
+
+func TestOptionsRegisterUsesTestEnv(t *testing.T) {
+	var sent []string
+	client := laraveltest.New(t, laravel.Options{
+		Packages: []laravel.Package{registerTestPackage{sent: &sent}},
+		Register: func(app *laravel.Registrar) error {
+			env := app.Env()
+			app.Mailer("marketing", recordingTransport{
+				key:  env.String("MARKETING_KEY", ""),
+				sent: &sent,
+			})
+			app.SocialProvider("gitlab", social.OAuth2{
+				AuthorizeURL: "https://gitlab.example.com/oauth/authorize",
+				TokenURL:     "https://gitlab.example.com/oauth/token",
+				Scopes:       []string{"openid"},
+				ClientID:     env.String("GITLAB_CLIENT_ID", ""),
+				ClientSecret: env.String("GITLAB_CLIENT_SECRET", ""),
+				User:         social.UserInfo("https://gitlab.example.com/oauth/userinfo"),
+			})
+			return nil
+		},
+		Routes: laravel.Routes{
+			Web: func(route *routing.Router, _ *config.Config) {
+				route.Get("/auth/gitlab", func(r *web.Request) *web.Response {
+					return social.Redirect(r, "gitlab")
+				})
+			},
+		},
+	}, laraveltest.Env(map[string]string{
+		"MARKETING_KEY":        "test-secret-key",
+		"GITLAB_CLIENT_ID":     "gitlab-client-123",
+		"GITLAB_CLIENT_SECRET": "gitlab-secret-456",
+	}))
+
+	if err := mail.Use("marketing").To(mail.Addr("taylor@laravel.com")).Send(client.Context(), registerTestMail{}); err != nil {
+		t.Fatalf("mail.Use(marketing).Send: %v", err)
+	}
+	if !slices.Equal(sent, []string{"test-secret-key:Hello"}) {
+		t.Fatalf("sent = %v, want [test-secret-key:Hello]", sent)
+	}
+
+	res := client.Get("/auth/gitlab").AssertStatus(302)
+	loc := res.Header.Get("Location")
+	if !strings.Contains(loc, "client_id=gitlab-client-123") {
+		t.Fatalf("Location = %q, want client_id=gitlab-client-123", loc)
 	}
 }

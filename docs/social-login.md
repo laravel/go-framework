@@ -422,24 +422,25 @@ You may also pass `"hd": {"example.com"}` in [`Params`](#access-scopes-and-optio
 
 In addition to Google, GitHub, and Microsoft, you may register any OAuth 2.0 provider, such as GitLab, Okta, or Keycloak, under a name of your choice. Once registered, `social.Redirect`, `social.User`, and `FakeSocial` accept that provider name with the same state and PKCE verification as the built-in providers, so your routes, callback handler, and tests work without changes. Register `/auth/{provider}/callback` as the callback URL in the provider's developer settings, such as `/auth/gitlab/callback`.
 
-To add a provider, register a `social.OAuth2` entry in `SocialProviders` inside `bootstrap/app.go` with the provider's authorization URL, token URL, and user info URL. For example, this registers GitLab and reads its base URL and credentials from `.env`, allowing you to point it at a self-hosted GitLab instance with `GITLAB_URL`:
+To add a provider, register a `social.OAuth2` entry in your options' `Register` function inside `bootstrap/app.go` with the provider's authorization URL, token URL, and user info URL. Reading settings from `app.Env()` respects `.env.testing` and `laraveltest.Env` in tests. For example, this registers GitLab and lets you point it at a self-hosted GitLab instance with `GITLAB_URL`:
 
 ```go
 // bootstrap/app.go
 func Options() laravel.Options {
-	env := config.ReadEnv(config.Root())
-	gitlab := env.String("GITLAB_URL", "https://gitlab.com")
-
 	return laravel.Options{
-		SocialProviders: map[social.Provider]social.OAuth2{
-			"gitlab": {
+		Register: func(app *laravel.Registrar) error {
+			gitlab := app.Env().String("GITLAB_URL", "https://gitlab.com")
+
+			app.SocialProvider("gitlab", social.OAuth2{
 				AuthorizeURL: gitlab + "/oauth/authorize",
 				TokenURL:     gitlab + "/oauth/token",
 				Scopes:       []string{"openid", "profile", "email"},
-				ClientID:     env.String("GITLAB_CLIENT_ID", ""),
-				ClientSecret: env.String("GITLAB_CLIENT_SECRET", ""),
+				ClientID:     app.Env().String("GITLAB_CLIENT_ID", ""),
+				ClientSecret: app.Env().String("GITLAB_CLIENT_SECRET", ""),
 				User:         social.UserInfo(gitlab + "/oauth/userinfo"),
-			},
+			})
+
+			return nil
 		},
 		// ...
 	}

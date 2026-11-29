@@ -160,7 +160,7 @@ Then add `security.ContentSecurityPolicy` to your [global middleware](middleware
 
 ```go
 Middleware: func(m *laravel.Middleware, cfg *config.Config) {
-	m.Append(security.ContentSecurityPolicy{})
+	m.Global.Append(security.ContentSecurityPolicy{})
 },
 ```
 
