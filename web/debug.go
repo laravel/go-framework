@@ -115,9 +115,7 @@ func (k *Kernel) debugErrorPage(r *Request, err error, detail *errorDetail, stat
 	}
 
 	var html strings.Builder
-	if err := debugTemplate.Execute(&html, page); err != nil {
-		return message
-	}
+	debugTemplate.Execute(&html, page)
 
 	return html.String()
 }

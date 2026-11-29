@@ -605,9 +605,7 @@ func errorPage(status int, message string) string {
 	}{status, reason.Phrase(status), message, template.CSS(errorStyle)}
 
 	var html strings.Builder
-	if err := errorTemplate.Execute(&html, page); err != nil {
-		return reason.Phrase(status)
-	}
+	errorTemplate.Execute(&html, page)
 
 	return html.String()
 }

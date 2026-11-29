@@ -330,17 +330,9 @@ func (k *Kernel) trimTrailingSlashes(hr *http.Request) {
 	}
 
 	trimmed := *hr.URL
-	trimmed.RawPath = trimSlashes(escaped)
+	trimmed.RawPath = cmp.Or(strings.TrimRight(escaped, "/"), "/")
 	trimmed.Path, _ = url.PathUnescape(trimmed.RawPath)
 	hr.URL = &trimmed
-}
-
-func trimSlashes(path string) string {
-	if trimmed := strings.TrimRight(path, "/"); trimmed != "" {
-		return trimmed
-	}
-
-	return "/"
 }
 
 // RequestIDHeader is the HTTP header used to read an incoming request ID and
