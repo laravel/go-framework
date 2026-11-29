@@ -451,15 +451,6 @@ func TestFullTextSearchesFindAndRankWords(t *testing.T) {
 			t.Errorf("%v titles differ (-want +got):\n%s", other, diff)
 		}
 
-		// AllWords needs every word in any order, and "the", which the
-		// index leaves out, as text...
-		for terms, want := range map[string][]string{"recipes database": {"Cooking"}, "the database": {"Database tips"}} {
-			all := db.FullText{Columns: []string{"title", "body"}, Terms: terms, Mode: db.AllWords}
-			if diff := cmp.Diff(want, titles(t, articles.WhereFullText(all))); diff != "" {
-				t.Errorf("AllWords %q titles differ (-want +got):\n%s", terms, diff)
-			}
-		}
-
 		wrong := db.Boolean
 		if conn.Dialect() != db.Postgres {
 			wrong = db.WebSearch

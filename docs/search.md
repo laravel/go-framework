@@ -200,8 +200,8 @@ Each search tag controls how the index treats that field:
 
 | Tag | The field is | Database engine behavior |
 | --- | --- | --- |
-| `text` | Text that matches when it contains the terms anywhere. | `like '%word%'` for each word, ignoring case. |
-| `prefix` | Text that matches when it starts with the terms, such as an email address or slug. | `like 'word%'` for each word, which can use a standard index. |
+| `text` | Text that matches when it contains the terms anywhere. | `like '%terms%'` on the whole terms, ignoring case. |
+| `prefix` | Text that matches when it starts with the terms, such as an email address or slug. | `like 'terms%'` on the whole terms, which can use a standard index. |
 | `fulltext` | Long text that matches by word through a full-text index. | Full-text search ranked by relevance. |
 | `weight=N` | Text whose matches rank higher than lighter fields on engines that rank by weight. | Ignored, because `like` doesn't rank matches. |
 | `filter` | A value that a search may filter on. | Any comparison condition on the column. |

@@ -540,26 +540,13 @@ func (b *Builder[T]) filtered(ctx context.Context, ix *index) *model.Builder[T] 
 	return q
 }
 
-// matching returns q with the condition that the row contains every word
-// of the terms, in any order: each word matches one of the text fields,
-// like '%word%' for text, like 'word%' for prefix, and a full-text search
-// of the fulltext fields together, which leaves out the words the index
-// leaves out and which SQLite matches with like instead. The words' %, _,
-// and \ match as typed.
+// matching returns q with the condition that one of the text fields
+// matches the terms as a whole, as Scout's database engine matches them:
+// like '%terms%' for text, like 'terms%' for prefix, and a full-text search
+// of the fulltext fields together, which SQLite matches with like instead.
+// The terms' %, _, and \ match as typed.
 func matching[T any](q *model.Builder[T], ix *index, terms string, dialect db.Dialect) *model.Builder[T] {
-	for _, word := range strings.Fields(terms) {
-		q = q.WhereGroup(func(q *model.Builder[T]) *model.Builder[T] {
-			return matchingWord(q, ix, word, dialect)
-		})
-	}
-
-	return q
-}
-
-// matchingWord returns q with a condition for each text field that word
-// matches, joined with OR.
-func matchingWord[T any](q *model.Builder[T], ix *index, word string, dialect db.Dialect) *model.Builder[T] {
-	escaped := likeEscaper.Replace(word)
+	escaped := likeEscaper.Replace(terms)
 	var fullText []string
 	for _, f := range ix.Fields {
 		switch {
@@ -574,7 +561,7 @@ func matchingWord[T any](q *model.Builder[T], ix *index, word string, dialect db
 	}
 	if len(fullText) > 0 {
 		q = q.OrWhereGroup(func(q *model.Builder[T]) *model.Builder[T] {
-			return q.WhereFullText(db.FullText{Columns: fullText, Terms: word, Mode: db.AllWords})
+			return q.WhereFullText(db.FullText{Columns: fullText, Terms: terms})
 		})
 	}
 
