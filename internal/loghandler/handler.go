@@ -112,47 +112,35 @@ func (h handler) contextAttrs(ctx context.Context) []slog.Attr {
 }
 
 func (h handler) WithAttrs(attrs []slog.Attr) slog.Handler {
-	eventAttrs := h.eventAttrs
 	if h.options.SpanEvents {
-		eventAttrs = append(slices.Clip(h.eventAttrs), telemetry.EventAttrs(h.eventGroup, attrs...)...)
+		h.eventAttrs = append(slices.Clip(h.eventAttrs), telemetry.EventAttrs(h.eventGroup, attrs...)...)
 	}
 	if len(h.grouped) == 0 {
-		inner := h.Handler.WithAttrs(attrs)
-		return handler{
-			Handler:    inner,
-			ungrouped:  inner,
-			options:    h.options,
-			eventGroup: h.eventGroup,
-			eventAttrs: eventAttrs,
-		}
+		h.Handler = h.Handler.WithAttrs(attrs)
+		h.ungrouped = h.Handler
+
+		return h
 	}
 
-	next := h.with(func(inner slog.Handler) slog.Handler { return inner.WithAttrs(attrs) })
-	next.eventAttrs = eventAttrs
-
-	return next
+	return h.with(func(inner slog.Handler) slog.Handler { return inner.WithAttrs(attrs) })
 }
 
 func (h handler) WithGroup(name string) slog.Handler {
 	if name == "" {
 		return h
 	}
-
-	next := h.with(func(inner slog.Handler) slog.Handler { return inner.WithGroup(name) })
 	if h.options.SpanEvents {
-		next.eventGroup = telemetry.JoinGroup(h.eventGroup, name)
+		h.eventGroup = telemetry.JoinGroup(h.eventGroup, name)
 	}
 
-	return next
+	return h.with(func(inner slog.Handler) slog.Handler { return inner.WithGroup(name) })
 }
 
+// with returns h with apply applied to its handler, and remembered for
+// replaying after the context attributes.
 func (h handler) with(apply func(slog.Handler) slog.Handler) handler {
-	return handler{
-		Handler:    apply(h.Handler),
-		ungrouped:  h.ungrouped,
-		grouped:    append(slices.Clip(h.grouped), apply),
-		options:    h.options,
-		eventGroup: h.eventGroup,
-		eventAttrs: h.eventAttrs,
-	}
+	h.Handler = apply(h.Handler)
+	h.grouped = append(slices.Clip(h.grouped), apply)
+
+	return h
 }

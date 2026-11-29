@@ -71,20 +71,14 @@ func Continue(ctx context.Context, carrier propagation.TextMapCarrier) context.C
 // and TRACESTATE environment variables as its remote parent, when ctx has no
 // active span.
 func ContinueFromEnv(ctx context.Context) context.Context {
-	if trace.SpanContextFromContext(ctx).IsValid() {
-		return ctx
-	}
 	carrier := propagation.MapCarrier{}
 	for _, key := range []string{"traceparent", "tracestate"} {
-		if value, ok := os.LookupEnv(strings.ToUpper(key)); ok && value != "" {
+		if value := os.Getenv(strings.ToUpper(key)); value != "" {
 			carrier[key] = value
 		}
 	}
-	if len(carrier) == 0 {
-		return ctx
-	}
 
-	return Propagator.Extract(ctx, carrier)
+	return Continue(ctx, carrier)
 }
 
 // Carrier returns the trace context of ctx's span, for a queued job to
