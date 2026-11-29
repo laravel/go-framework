@@ -247,13 +247,11 @@ func google(client *config.OAuthClient, issued *tokens) (*Profile, error) {
 	verified, _ := claims["email_verified"].(bool)
 
 	return &Profile{
-		Provider:      Google,
 		ID:            id,
 		Name:          text(claims, "name"),
 		Email:         text(claims, "email"),
 		EmailVerified: verified && text(claims, "email") != "",
 		Avatar:        text(claims, "picture"),
-		Token:         issued.token(),
 		Raw:           claims,
 	}, nil
 }
@@ -289,12 +287,10 @@ func microsoft(client *config.OAuthClient, issued *tokens) (*Profile, error) {
 	}
 
 	return &Profile{
-		Provider:      Microsoft,
 		ID:            id,
 		Name:          text(claims, "name"),
 		Email:         text(claims, "email"),
 		EmailVerified: verified && text(claims, "email") != "",
-		Token:         issued.token(),
 		Raw:           claims,
 	}, nil
 }
@@ -321,13 +317,11 @@ func github(ctx context.Context, api string, issued *tokens, appName string) (*P
 	}
 
 	profile := &Profile{
-		Provider: GitHub,
 		ID:       id,
 		Name:     text(raw, "name"),
 		Nickname: text(raw, "login"),
 		Email:    text(raw, "email"),
 		Avatar:   text(raw, "avatar_url"),
-		Token:    issued.token(),
 		Raw:      raw,
 	}
 

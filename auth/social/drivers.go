@@ -24,7 +24,7 @@ type flow struct {
 	// scopes are asked for on every login.
 	scopes []string
 	// profile returns the user's profile from the token endpoint's
-	// response.
+	// response. [User] sets its Provider and Token.
 	profile func(ctx context.Context, issued *tokens) (*Profile, error)
 }
 
@@ -91,16 +91,15 @@ func (o OAuth2) flow(ctx context.Context, provider Provider) (*flow, error) {
 		tokenURL:     o.TokenURL,
 		scopes:       o.Scopes,
 		profile: func(ctx context.Context, issued *tokens) (*Profile, error) {
-			token := issued.token()
-			found, err := o.User(ctx, token)
+			found, err := o.User(ctx, issued.token())
 			if err != nil {
 				return nil, providerError(provider, "couldn't fetch the %s profile: %v", provider.label(), err)
 			}
 			if found == nil || found.ID == "" {
 				return nil, providerError(provider, "the %s profile has no ID", provider.label())
 			}
+			// User may return a profile it keeps, which the login fills in.
 			profile := *found
-			profile.Provider, profile.Token = provider, token
 
 			return &profile, nil
 		},

@@ -292,12 +292,17 @@ func User(r *web.Request, provider Provider) (*Profile, error) {
 		return nil, err
 	}
 
-	tokens, err := exchange(r, provider, flow, login, code)
+	issued, err := exchange(r, provider, flow, login, code)
 	if err != nil {
 		return nil, err
 	}
+	profile, err := flow.profile(r, issued)
+	if err != nil {
+		return nil, err
+	}
+	profile.Provider, profile.Token = provider, issued.token()
 
-	return flow.profile(r, tokens)
+	return profile, nil
 }
 
 // A pendingLogin is a login waiting for its callback, kept in the session.
