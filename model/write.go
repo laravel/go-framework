@@ -617,10 +617,8 @@ func FirstOrCreate[T any](ctx context.Context, attributes, values db.Values) (m 
 		return m, false, err
 	}
 
-	row := maps.Clone(s.expand(attributes))
-	if row == nil {
-		row = db.Values{}
-	}
+	row := db.Values{}
+	maps.Copy(row, s.expand(attributes))
 	maps.Copy(row, values)
 	at := stampTime(ctx)
 	for _, f := range []*field{s.createdAt, s.updatedAt} {

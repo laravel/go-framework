@@ -1,9 +1,7 @@
 package model
 
 import (
-	"maps"
 	"reflect"
-	"slices"
 	"time"
 
 	"go.laravel.com/db"
@@ -109,9 +107,13 @@ func holds(field reflect.Value, value any) bool {
 // changes returns the columns among values whose fields differ between
 // before and after, in the order of the model's fields.
 func (s *schema) changes(before, after reflect.Value, values db.Values) []Change {
+	written := map[string]bool{}
+	for column := range values {
+		written[jsonColumn(column)] = true
+	}
 	var changes []Change
 	for _, f := range s.fields {
-		if !slices.ContainsFunc(slices.Collect(maps.Keys(values)), func(c string) bool { return jsonColumn(c) == f.Column }) {
+		if !written[f.Column] {
 			continue
 		}
 		old, value := f.Value(before).Interface(), f.Value(after).Interface()

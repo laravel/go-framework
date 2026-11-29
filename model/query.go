@@ -806,9 +806,6 @@ func (s *schema) touched(ctx context.Context, values db.Values) db.Values {
 	}
 
 	touched := maps.Clone(values)
-	if touched == nil {
-		touched = db.Values{}
-	}
 	touched[s.updatedAt.Column] = stampTime(ctx)
 
 	return touched
