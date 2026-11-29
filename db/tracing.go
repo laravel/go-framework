@@ -71,27 +71,25 @@ func statementTarget(query string) (operation, collection string) {
 	return op, parseTableForOp(op, &s)
 }
 
+// parseCTE reads a with clause's common table expressions and returns the
+// statement after them, or false when it can't read them.
 func parseCTE(s *sqlScanner) (string, string, bool) {
-	saved := s.pos
 	tok := s.next()
 	if tok.isKeyword("RECURSIVE") {
 		tok = s.next()
 	}
 	for {
 		if tok.kind != sqlWord && tok.kind != sqlIdent {
-			s.pos = saved
 			return "", "", false
 		}
 		tok = s.next()
 		if tok.kind == sqlLParen {
 			if !s.skipBalancedParens() {
-				s.pos = saved
 				return "", "", false
 			}
 			tok = s.next()
 		}
 		if !tok.isKeyword("AS") {
-			s.pos = saved
 			return "", "", false
 		}
 		tok = s.next()
@@ -102,18 +100,14 @@ func parseCTE(s *sqlScanner) (string, string, bool) {
 			tok = s.next()
 		}
 		if tok.kind != sqlLParen || !s.skipBalancedParens() {
-			s.pos = saved
 			return "", "", false
 		}
-		tok = s.next()
-		if tok.kind == sqlComma {
-			tok = s.next()
-			continue
+		if tok = s.next(); tok.kind != sqlComma {
+			break
 		}
-		break
+		tok = s.next()
 	}
 	if tok.kind != sqlWord || !isASCIIAlpha(tok.text) {
-		s.pos = saved
 		return "", "", false
 	}
 	op := strings.ToUpper(tok.text)
@@ -123,9 +117,7 @@ func parseCTE(s *sqlScanner) (string, string, bool) {
 
 func parseTableForOp(op string, s *sqlScanner) string {
 	switch op {
-	case "SELECT":
-		return s.findTableAfterFrom()
-	case "DELETE":
+	case "SELECT", "DELETE":
 		return s.findTableAfterFrom()
 	case "INSERT", "REPLACE":
 		for {
@@ -269,14 +261,13 @@ func (s *sqlScanner) findTableAfterFrom() string {
 }
 
 func (s *sqlScanner) readTable(first sqlToken) string {
-	if first.kind != sqlWord && first.kind != sqlIdent {
+	if first.kind != sqlWord && first.kind != sqlIdent || first.text == "" {
 		return ""
 	}
-	if first.text == "" {
-		return ""
-	}
-	if first.kind == sqlWord && (strings.EqualFold(first.text, "LATERAL") || strings.EqualFold(first.text, "SELECT") || strings.EqualFold(first.text, "VALUES") || strings.EqualFold(first.text, "WHERE") || strings.EqualFold(first.text, "SET")) {
-		return ""
+	for _, keyword := range []string{"LATERAL", "SELECT", "VALUES", "WHERE", "SET"} {
+		if first.isKeyword(keyword) {
+			return ""
+		}
 	}
 	name := first.text
 	for {
