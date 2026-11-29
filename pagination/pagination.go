@@ -205,12 +205,36 @@ func (p pages) rangeOf(count int) (from, to *int) {
 
 // previousURL returns the previous page's URL, or nil on the first page.
 func (p pages) previousURL() *string {
-	if p.current <= 1 {
+	return p.link(p.current > 1, p.current-1)
+}
+
+// nextURL returns the next page's URL, or nil when no page follows.
+func (p pages) nextURL(hasMore bool) *string {
+	return p.link(hasMore, p.current+1)
+}
+
+// link returns the URL of page, or nil when it isn't there.
+func (p pages) link(there bool, page int) *string {
+	if !there {
 		return nil
 	}
-	link := p.url(p.current - 1)
+	link := p.url(page)
 
 	return &link
+}
+
+// scrollMetadata returns the positions of the page for Inertia infinite
+// scroll, with previous as the previous page.
+func (p pages) scrollMetadata(previous int, hasMore bool) ScrollMetadata {
+	metadata := ScrollMetadata{PageName: p.links.name, CurrentPage: p.current}
+	if p.current > 1 {
+		metadata.PreviousPage = previous
+	}
+	if hasMore {
+		metadata.NextPage = p.current + 1
+	}
+
+	return metadata
 }
 
 // Paginator holds one page of items along with the total item count across all
@@ -312,16 +336,7 @@ func (p *Paginator[T]) PreviousPageURL() string {
 // NextPageURL returns the URL for the next page, or an empty string on the last
 // page.
 func (p *Paginator[T]) NextPageURL() string {
-	return deref(p.nextURL())
-}
-
-func (p *Paginator[T]) nextURL() *string {
-	if !p.HasMorePages() {
-		return nil
-	}
-	link := p.URL(p.CurrentPage() + 1)
-
-	return &link
+	return deref(p.pages.nextURL(p.HasMorePages()))
 }
 
 func deref(s *string) string {
@@ -497,7 +512,7 @@ func (p *Paginator[T]) MarshalJSON() ([]byte, error) {
 		LastPage:     p.LastPage(),
 		LastPageURL:  p.URL(p.LastPage()),
 		Links:        encodedLinks,
-		NextPageURL:  p.nextURL(),
+		NextPageURL:  p.pages.nextURL(p.HasMorePages()),
 		Path:         p.pages.links.path,
 		PerPage:      p.PerPage(),
 		PrevPageURL:  p.pages.previousURL(),
@@ -520,16 +535,7 @@ func nonNil[T any](items []T) []T {
 // If the current page is past the last page, PreviousPage is clamped to the
 // last page so the client skips empty pages in between.
 func (p *Paginator[T]) ScrollMetadata() ScrollMetadata {
-	current := p.CurrentPage()
-	metadata := ScrollMetadata{PageName: p.pages.links.name, CurrentPage: current}
-	if current > 1 {
-		metadata.PreviousPage = min(current-1, p.LastPage())
-	}
-	if p.HasMorePages() {
-		metadata.NextPage = current + 1
-	}
-
-	return metadata
+	return p.pages.scrollMetadata(min(p.CurrentPage()-1, p.LastPage()), p.HasMorePages())
 }
 
 // SimplePaginator holds one page of items and tracks only whether another page
@@ -603,16 +609,7 @@ func (p *SimplePaginator[T]) PreviousPageURL() string {
 // NextPageURL returns the URL for the next page, or an empty string on the last
 // page.
 func (p *SimplePaginator[T]) NextPageURL() string {
-	return deref(p.nextURL())
-}
-
-func (p *SimplePaginator[T]) nextURL() *string {
-	if !p.hasMore {
-		return nil
-	}
-	link := p.URL(p.CurrentPage() + 1)
-
-	return &link
+	return deref(p.pages.nextURL(p.hasMore))
 }
 
 // WithQueryString returns a copy of the paginator that preserves the request's
@@ -665,7 +662,7 @@ func (p *SimplePaginator[T]) MarshalJSON() ([]byte, error) {
 		Data:           nonNil(p.items),
 		FirstPageURL:   p.URL(1),
 		From:           from,
-		NextPageURL:    p.nextURL(),
+		NextPageURL:    p.pages.nextURL(p.hasMore),
 		Path:           p.pages.links.path,
 		PerPage:        p.PerPage(),
 		PrevPageURL:    p.pages.previousURL(),
@@ -675,16 +672,7 @@ func (p *SimplePaginator[T]) MarshalJSON() ([]byte, error) {
 
 // ScrollMetadata returns the page positions used by Inertia infinite scroll.
 func (p *SimplePaginator[T]) ScrollMetadata() ScrollMetadata {
-	current := p.CurrentPage()
-	metadata := ScrollMetadata{PageName: p.pages.links.name, CurrentPage: current}
-	if current > 1 {
-		metadata.PreviousPage = current - 1
-	}
-	if p.hasMore {
-		metadata.NextPage = current + 1
-	}
-
-	return metadata
+	return p.pages.scrollMetadata(p.CurrentPage()-1, p.hasMore)
 }
 
 // ScrollMetadata describes a paginator's position for Inertia infinite scroll.

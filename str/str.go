@@ -25,6 +25,7 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // Title capitalizes the first letter of each word in s. For example,
@@ -43,13 +44,17 @@ func Title(s string) string {
 // UpperFirst converts the first character of s to uppercase. For example,
 // UpperFirst("taylor otwell") returns "Taylor otwell".
 func UpperFirst(s string) string {
-	for i, r := range s {
-		if i == 0 {
-			return string(unicode.ToTitle(r)) + s[len(string(r)):]
-		}
+	return mapFirst(s, unicode.ToTitle)
+}
+
+// mapFirst returns s with its first character changed by change.
+func mapFirst(s string, change func(rune) rune) string {
+	r, size := utf8.DecodeRuneInString(s)
+	if size == 0 {
+		return s
 	}
 
-	return s
+	return string(change(r)) + s[size:]
 }
 
 // Headline converts a string in any casing style into space-separated title
@@ -90,24 +95,13 @@ func Studly(s string) string {
 // Camel converts s to camelCase. For example, Camel("blog_post") returns
 // "blogPost".
 func Camel(s string) string {
-	studly := []rune(Studly(s))
-	if len(studly) > 0 {
-		studly[0] = unicode.ToLower(studly[0])
-	}
-
-	return string(studly)
+	return LowerFirst(Studly(s))
 }
 
 // LowerFirst converts the first character of s to lowercase. For example,
 // LowerFirst("Taylor") returns "taylor".
 func LowerFirst(s string) string {
-	for i, r := range s {
-		if i == 0 {
-			return string(unicode.ToLower(r)) + s[len(string(r)):]
-		}
-	}
-
-	return s
+	return mapFirst(s, unicode.ToLower)
 }
 
 // SplitUpper splits s before each uppercase letter. For example,

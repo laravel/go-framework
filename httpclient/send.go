@@ -130,20 +130,14 @@ func (c *Client) retryWait(ctx context.Context, err error, attempt int, deadline
 
 	backoff := c.retry.wait(attempt)
 	var asked time.Duration
-	var ok bool
 	if status != nil {
-		asked, ok = status.Response.RetryAfter(ctx)
+		asked, _ = status.Response.RetryAfter(ctx)
 	}
-	wait := backoff
-	if ok {
-		wait = max(backoff, asked)
-	}
-	switch {
-	case !deadline.IsZero():
+	wait := max(backoff, asked)
+	if !deadline.IsZero() {
 		return wait, wait < time.Until(deadline)
-	case !ok:
-		return wait, true
 	}
+
 	return wait, asked <= backoff || c.timeout > 0 && asked <= c.timeout
 }
 
@@ -187,7 +181,7 @@ func (c *Client) attempt(ctx context.Context, client *http.Client, method string
 			return sent{}, err
 		}
 	case failed:
-		// A diagnostic body mustn't hide the status, or grow without a bound...
+		// A diagnostic body mustn't hide the status, or grow without a bound.
 		res.Body, _ = io.ReadAll(io.LimitReader(hres.Body, errorBodyLimit))
 		hres.Body.Close()
 		done()
@@ -227,7 +221,7 @@ func (c *Client) request(ctx context.Context, method string, u *url.URL, body *o
 			contents.Close()
 			req.Body = http.NoBody
 		}
-		// A multipart form's type names its boundary, so nothing may replace it...
+		// A multipart form's type names its boundary, so nothing may replace it.
 		if req.Header.Get("Content-Type") == "" || strings.HasPrefix(body.contentType, "multipart/") {
 			req.Header.Set("Content-Type", body.contentType)
 		}
@@ -256,7 +250,7 @@ func (invalidError) TraceSummary() (string, string) { return "invalid", "the HTT
 
 // connectionError returns the error of an attempt that got no response.
 func connectionError(ctx, attemptCtx context.Context, u *url.URL, err error) error {
-	// The standard error repeats the URL with its query string...
+	// The standard error repeats the URL with its query string.
 	var urlErr *url.Error
 	if errors.As(err, &urlErr) {
 		err = urlErr.Err
@@ -350,16 +344,14 @@ func (b *idleBody) finishSpan(err error) {
 
 func (b *idleBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
-	if err != nil && err != io.EOF && context.Cause(b.ctx) == errTimedOut {
+	if err == nil {
+		b.watch.reset()
+		return n, nil
+	}
+	if err != io.EOF && context.Cause(b.ctx) == errTimedOut {
 		err = &ConnectionError{URL: b.url, Err: context.DeadlineExceeded, timeout: true}
-		b.finishSpan(err)
-		return n, err
 	}
-	if err != nil {
-		b.finishSpan(err)
-		return n, err
-	}
-	b.watch.reset()
+	b.finishSpan(err)
 
 	return n, err
 }
