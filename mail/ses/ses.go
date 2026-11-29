@@ -115,7 +115,7 @@ func (t *Transport) Send(ctx context.Context, email *mail.Email) error {
 		Body(data, "application/json").
 		BeforeSending(func(req *http.Request) error {
 			if err := signer.Sign(req.Context(), req, hash); err != nil {
-				return fmt.Errorf("ses: couldn't sign the request: %w", err)
+				return fmt.Errorf("couldn't sign the request: %w", err)
 			}
 			return nil
 		}).
