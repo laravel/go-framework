@@ -206,6 +206,8 @@ Each search tag controls how the index treats that field:
 | `filter` | A value that a search may filter on. | Any comparison condition on the column. |
 | `sort` | A value that a search may sort by. | `order by` on the column. |
 
+The table describes the `database` engine. Meilisearch and Typesense match words and the starts of words, with typo tolerance, rather than any part of a field, so `onara` doesn't find "Editorial Carbonara" there. A `prefix` field on those engines also matches the start of a later word in it, so `otw` finds "Taylor Otwell". Turbopuffer matches whole words, and the last word of the terms as the start of a longer word. Turbopuffer can't order a search that has terms, so `OrderBy`, `Latest`, and the other orders return an error there. Order an empty search instead.
+
 On the `database` engine, a `fulltext` field requires a full-text index on PostgreSQL, MySQL, and MariaDB. Create it in a migration with [`table.FullText`](schema.md#creating-indexes):
 
 ```go
@@ -231,7 +233,7 @@ func createPostsTable(ctx context.Context) error {
 }
 ```
 
-Fields tagged `text`, `prefix`, or `fulltext` must be strings, and every searchable model needs at least one of them. `filter` and `sort` tags apply to strings, numbers, booleans, `time.Time` fields, and types that marshal to text, such as a `uuid.UUID`. The model's primary key is always stored in the index, and searches may filter or sort by it without a tag. Tagging the key `text`, `prefix`, or `fulltext` makes `laravel.New` return an error, because a search doesn't match keys as text. When a query may be an ID, look the row up by its key in your handler instead.
+Fields tagged `text`, `prefix`, or `fulltext` must be strings, and every searchable model needs at least one of them. `filter` and `sort` tags apply to strings, numbers, booleans, `time.Time` fields, and types that marshal to text, such as a `uuid.UUID`. The model's primary key is always stored in the index, and searches may filter or sort by it without a tag. Typesense stores the key as text, so a search there can't sort by the key or filter it with `WhereLt`, `WhereLe`, `WhereGt`, or `WhereGe`, only with `WhereEq`, `WhereNe`, `WhereIn`, and `WhereNotIn`. Tagging the key `text`, `prefix`, or `fulltext` makes `laravel.New` return an error, because a search doesn't match keys as text. When a query may be an ID, look the row up by its key in your handler instead.
 
 <a name="naming-the-index"></a>
 ### Naming the index
@@ -349,7 +351,7 @@ Each terminal method controls how much data Laravel returns:
 
 When the terms are empty or blank, such as on a visitor's first visit to the page, the search lists every searchable post that passes its filters, in the order you request. [Semantic and hybrid searches](#semantic-search) need terms, so they return an error for empty ones.
 
-On Meilisearch, Typesense, and Turbopuffer, calling `Get` without `Limit` returns at most the first 1,000 matches, while the `database` engine returns every match. To browse more than 1,000 results, [paginate](#pagination) the search.
+On Meilisearch, Typesense, and Turbopuffer, calling `Get` without `Limit` returns at most the first 1,000 matches, while the `database` engine returns every match. To browse more than 1,000 results, [paginate](#pagination) the search. Meilisearch stops at 1,000 matches unless you raise the index's `pagination.maxTotalHits` setting, as [Meilisearch's pagination guide](https://www.meilisearch.com/docs/guides/front_end/pagination) describes, so pages past that point are empty there. `search:index` keeps the value you set.
 
 <a name="filtering-and-ordering"></a>
 ### Filtering and ordering
@@ -459,15 +461,17 @@ A semantic or hybrid search's `Raw` returns the engine's one answer, as a text s
 
 An option replaces Laravel's parameter of the same name. An option that filters, such as Meilisearch's `filter` or Typesense's `filter_by`, replaces the filter Laravel builds from your `Where` conditions, and a paging option such as Typesense's `per_page` replaces the paging of `Limit` and `Paginate`.
 
-A filter option is also how you combine conditions with OR. In this example on Meilisearch, a reader sees published posts and their own drafts. The option replaces the filter Laravel builds, so it holds every condition the search needs:
+A filter option is also how you combine conditions with OR. Because the option replaces every filter Laravel builds, including a tenant filter such as `team_id`, it must hold each condition the search needs. In this example on Meilisearch, a reader sees their team's documents that are shared or that they own, with `shared` and `owner_id` tagged `filter`, as `team_id` is:
 
 ```go
-posts, err := search.Query[models.Post](terms).
+documents, err := search.Query[models.Document](terms).
 	Options(map[string]any{
-		"filter": fmt.Sprintf("published = true OR user_id = %d", user.ID),
+		"filter": fmt.Sprintf("team_id = %d AND (shared = true OR owner_id = %d)", team.ID, user.ID),
 	}).
 	Get(r)
 ```
+
+On Typesense, the option is `filter_by`, which writes OR as `||`. On Turbopuffer, the option is `filters`, which takes an `["Or", [...]]` condition, as [Turbopuffer's filtering docs](https://turbopuffer.com/docs/query#filtering) describe.
 
 The `database` engine ignores `Options` and returns an error from `Raw`, because it runs each search directly against your database table. A filter passed in `Options` doesn't narrow a search there either, so a test on the `database` engine finds the posts the option would leave out.
 
@@ -492,10 +496,19 @@ func (Post) SearchEmbeddingDimensions() int {
 
 On Meilisearch, Typesense, and Turbopuffer, Laravel sends each post's embedding to the index with its other fields, so your table needs nothing more. Run `search:index` after adding the method, so the index includes the vector field, then run `search:import` to embed your posts and send them to the index.
 
-On the `database` engine, Laravel stores each embedding in a vector column called `embedding` on the model's table. Add the column in a migration, giving it the same number of dimensions. Make the column nullable, because a post has no embedding until Laravel embeds it. Your model doesn't need a field for the column. To learn more about vector columns, check out the [schema builder guide's section on vector columns](schema.md#vector-columns):
+On the `database` engine, Laravel stores each embedding in a vector column called `embedding` on the model's table. Add the column in a migration, giving it the same number of dimensions. Make the column nullable, because a post has no embedding until Laravel embeds it. Your model doesn't need a field for the column. On PostgreSQL, call `schema.EnsureVectorExtension` first, which installs pgvector if the database doesn't have it yet. To learn more about vector columns, check out the [schema builder guide's section on vector columns](schema.md#vector-columns):
 
 ```go
-table.Vector("embedding", 1536).Nullable()
+// database/migrations/2026_11_21_090000_add_embedding_to_posts_table.go
+func addEmbeddingToPostsTable(ctx context.Context) error {
+	if err := schema.EnsureVectorExtension(ctx); err != nil {
+		return err
+	}
+
+	return schema.Alter(ctx, "posts", func(table *schema.Blueprint) {
+		table.Vector("embedding", 1536).Nullable()
+	})
+}
 ```
 
 On PostgreSQL, you may also add an HNSW index, so semantic searches don't compare the terms' embedding with every row. Call `.Index()` on the vector column, or call `table.VectorIndex("embedding")` to index a column that already exists, as the [schema builder guide's section on vector columns](schema.md#vector-columns) describes. Keep the column nullable. Other databases may not support a vector index on it.
@@ -600,6 +613,8 @@ posts, err := search.Query[models.Post](q).
 	Paginate(r, r.Page(15))
 ```
 
+On Meilisearch, `MinSimilarity` is a threshold on Meilisearch's ranking score rather than on cosine similarity, and a post with an unrelated meaning scores about 0.5 there.
+
 Because each embedding model distributes cosine similarity scores differently, you'll usually need to tune `MinSimilarity` for your model and your text. Measure your own data: run a few sample queries with a low threshold, inspect where irrelevant posts begin, and pass a cutoff above that point:
 
 ```go
@@ -646,7 +661,7 @@ On **Typesense**, set `TYPESENSE_EMBEDDING_MODEL` to a model Typesense supports,
 TYPESENSE_EMBEDDING_MODEL=ts/all-MiniLM-L12-v2
 ```
 
-On **Turbopuffer**, set `TURBOPUFFER_EMBEDDING_MODEL` to one of [Turbopuffer's embedding models](https://turbopuffer.com/docs/embedding) available in your region. Laravel writes each post's text fields, joined with blank lines, to an `embedding_input` attribute that Turbopuffer embeds. Because Turbopuffer bills per embedded token, run `laravel search:import` once to embed existing rows rather than on every deploy:
+On **Turbopuffer**, set `TURBOPUFFER_EMBEDDING_MODEL` to one of [Turbopuffer's embedding models](https://turbopuffer.com/docs/embedding) available in your region. Laravel writes each post's text fields, joined with blank lines, to an `embedding_input` attribute that Turbopuffer embeds. Because Turbopuffer bills per embedded token, run `laravel search:import` once to embed existing rows rather than on every deploy. If the namespace already holds documents from before you set `TURBOPUFFER_EMBEDDING_MODEL`, Turbopuffer refuses the next writes, so rebuild the namespace with `search:delete-index`, `search:index`, and `search:import`:
 
 ```ini
 TURBOPUFFER_EMBEDDING_MODEL=nvidia/nemotron-3-embed-8b
@@ -699,6 +714,8 @@ func (Post) SearchNeedsReindex(e model.Updated[Post]) bool {
 	return false
 }
 ```
+
+If the model also defines `SearchNeedsReindex`, that method decides instead.
 
 If the search engine fails during a sync, such as when the search service is unreachable, the database write still succeeds because the row is already saved and retrying the request could save it twice. `model.Create` and the other model writes return `nil`, inside or outside `db.Transaction`, and Laravel reports the sync error to your application's error reporter. Once the service recovers, call `search.Sync` or run [`search:import`](#importing-and-flushing) to send missed rows. Because you call `search.Sync` directly, it returns sync errors to the caller.
 
@@ -905,6 +922,10 @@ func TestTypesenseToleratesTypos(t *testing.T) {
 	}))
 	client.Command("search:flush Post").AssertSuccessful()
 	client.Command("search:index Post").AssertSuccessful()
+	// The test's context ends before t.Cleanup functions run, so defer the
+	// deletion...
+	defer client.Command("search:delete-index Post")
+
 	client.Create(factories.Post, func(p *models.Post) { p.Title = "Carbonara at home" })
 
 	posts, err := search.Query[models.Post]("carbonra").Get(client.Context())
