@@ -3,6 +3,7 @@ package search
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 )
 
@@ -83,7 +84,10 @@ func article(noun string) string {
 func indexed(f Filter) Filter {
 	f.Value = value(f.Value)
 	if f.Values != nil {
-		f.Values = values(f.Values)
+		f.Values = slices.Clone(f.Values)
+		for i, v := range f.Values {
+			f.Values[i] = value(v)
+		}
 	}
 
 	return f
