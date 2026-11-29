@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"log/slog"
 	"net/netip"
 	"net/url"
 	"os"
@@ -1974,6 +1975,74 @@ func TestQueryContextReadsNullColumns(t *testing.T) {
 			t.Errorf("QueryContext in a transaction read %v, %v, want three NULL bodies", bodies, err)
 		}
 	})
+}
+
+// TestPreparedStatementsInATransactionReachTheListener runs a statement that
+// PrepareContext prepared in a transaction, on a connection with a logger and
+// a listener, which see each of its queries and statements.
+func TestPreparedStatementsInATransactionReachTheListener(t *testing.T) {
+	var mu sync.Mutex
+	var executed []db.ExecutedQuery
+	var logs strings.Builder
+	conn, err := db.Open(db.Config{
+		URL:    "sqlite::memory:",
+		Logger: slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		Listener: func(ctx context.Context, q db.ExecutedQuery) {
+			mu.Lock()
+			defer mu.Unlock()
+			if ctx == nil {
+				t.Errorf("the listener got a nil context for %q", q.SQL)
+			}
+			executed = append(executed, q)
+		},
+	}, drivers...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	ctx := conn.Context(t.Context())
+
+	err = db.Transaction(ctx, func(ctx context.Context) error {
+		if _, err := db.From(ctx).ExecContext(ctx, "create table notes (body text)"); err != nil {
+			return err
+		}
+		insert, err := db.From(ctx).PrepareContext(ctx, "insert into notes (body) values (?)")
+		if err != nil {
+			return err
+		}
+		defer insert.Close()
+		if _, err := insert.ExecContext(ctx, "first"); err != nil {
+			return err
+		}
+		count, err := db.From(ctx).PrepareContext(ctx, "select count(*) from notes")
+		if err != nil {
+			return err
+		}
+		defer count.Close()
+		var notes int
+
+		return count.QueryRowContext(ctx).Scan(&notes)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	var statements []string
+	for _, q := range executed {
+		statements = append(statements, q.SQL)
+		if q.Duration < 0 || q.Duration > time.Minute {
+			t.Errorf("%q took %v, want the time it ran", q.SQL, q.Duration)
+		}
+	}
+	want := []string{"begin", "create table notes (body text)", "insert into notes (body) values (?)", "select count(*) from notes", "commit"}
+	if !slices.Equal(statements, want) {
+		t.Errorf("the listener saw %q, want %q", statements, want)
+	}
+	if !strings.Contains(logs.String(), `sql="insert into notes (body) values (?)"`) {
+		t.Errorf("the logger logged %s, want the prepared insert", logs.String())
+	}
 }
 
 // TestCanceledQueryContextReportsTheCancellation cancels a query's context

@@ -6,6 +6,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"sync"
+	"time"
 )
 
 // statements is the pool that a transaction's PrepareContext prepares
@@ -106,10 +107,13 @@ func (s prepared) ExecContext(ctx context.Context, args []driver.NamedValue) (dr
 	if err != nil {
 		return nil, err
 	}
-	defer release()
+	start := time.Now()
 	s.db.guard(ctx)
+	result, err := s.stmt.ExecContext(ctx, values(args)...)
+	s.db.recordWrite(ctx, s.sql, err)
+	release()
 
-	return s.stmt.ExecContext(ctx, values(args)...)
+	return result, s.db.finish(ctx, s.sql, start, err)
 }
 
 func (s prepared) QueryContext(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
@@ -117,13 +121,15 @@ func (s prepared) QueryContext(ctx context.Context, args []driver.NamedValue) (d
 	if err != nil {
 		return nil, err
 	}
+	start := time.Now()
 	s.db.guard(ctx)
 	sqlRows, err := s.stmt.QueryContext(ctx, values(args)...)
 	if err != nil {
 		release()
-		return nil, err
+		return nil, s.db.finish(ctx, s.sql, start, err)
 	}
-	replayed, err := read(&rows{Rows: sqlRows, db: s.db, sql: s.sql, release: release}, false)
+	s.db.recordWrite(ctx, s.sql, nil)
+	replayed, err := read(&rows{Rows: sqlRows, ctx: ctx, db: s.db, sql: s.sql, start: start, release: release}, false)
 	if err != nil {
 		return nil, err
 	}
