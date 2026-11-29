@@ -241,7 +241,7 @@ func (r *Registrar) SearchEngine(name string, engine search.Engine) {
 		r.problems = append(r.problems, errors.New("the search engine has no name: give it a name, such as algolia"))
 	case engine == nil:
 		r.problems = append(r.problems, fmt.Errorf("the search engine %s is nil: give it a search.Engine value", name))
-	case r.searchEngines[name] != nil:
+	case !r.app && r.searchEngines[name] != nil:
 		r.problems = append(r.problems, fmt.Errorf("the search engine %s is already taken by another package", name))
 	default:
 		if r.searchEngines == nil {
