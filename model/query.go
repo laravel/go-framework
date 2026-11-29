@@ -580,17 +580,11 @@ func (b *Builder[T]) First(ctx context.Context) (T, error) {
 // unparseable strings return [*db.NotFoundError]. Non-string keys are bound
 // directly.
 func (b *Builder[T]) Find(ctx context.Context, key any) (T, error) {
-	id := key
 	if text, ok := key.(string); ok {
-		parsed, ok := b.schema.parseKey(text)
-		if !ok {
-			var zero T
-			return zero, &db.NotFoundError{Table: b.schema.table}
-		}
-		id = parsed
+		return b.findBy(ctx, b.schema.key, text)
 	}
 
-	return b.Where(b.schema.key.Column, "=", id).First(ctx)
+	return b.Where(b.schema.key.Column, "=", key).First(ctx)
 }
 
 // FindMany returns the models whose primary keys match keys, skipping any
