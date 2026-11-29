@@ -66,13 +66,10 @@ func Listen[E any](handle func(ctx context.Context, event E) error) Listener {
 // through ctx join the transaction, and returning an error fails the dispatch
 // so returning it from the transaction callback rolls the transaction back.
 func ListenAtDispatch[E any](handle func(ctx context.Context, event E) error) Listener {
-	return Listener{
-		event: reflect.TypeFor[E](),
-		handle: func(ctx context.Context, event any) error {
-			return handle(ctx, event.(E))
-		},
-		atDispatch: true,
-	}
+	l := Listen(handle)
+	l.atDispatch = true
+
+	return l
 }
 
 // ContinueOnError returns a copy of l whose error does not stop later
