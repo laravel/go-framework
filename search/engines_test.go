@@ -511,9 +511,11 @@ func TestTypesenseCreatesTheCollectionOnTheFirstWriteAndTranslatesSearches(t *te
 	assertJSON(t, "the collection's changes", patches[0].Body, `{"fields":[
 		{"name":"created_at","type":"int64","facet":true,"sort":true,"optional":true}]}`)
 
+	// search:flush deletes the documents and keeps the collection...
 	client.Command("search:flush post").AssertSuccessful()
-	if len(sent(http, "DELETE /collections/searchtest_posts")) != 1 {
-		t.Errorf("flush sent %v, want the collection's deletion", http.Sent())
+	all := http.Sent()
+	if flush := all[len(all)-1]; flush.Method != "DELETE" || flush.URL != "http://typesense.test:8108/collections/searchtest_posts/documents?truncate=true" || len(sent(http, "DELETE /collections/searchtest_posts")) != 0 {
+		t.Errorf("flush sent %s %s, want the documents' deletion with truncate", flush.Method, flush.URL)
 	}
 }
 

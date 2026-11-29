@@ -485,10 +485,19 @@ func option(v any) string {
 	return string(encoded)
 }
 
-// Flush deletes the collection, which the next write creates again with the
-// schema the tags derive.
+// Flush deletes every document of the collection, and keeps the collection
+// with its schema. A missing collection isn't an error.
 func (e *Engine) Flush(ctx context.Context, index *search.Index) error {
-	return e.DeleteIndex(ctx, index.Name)
+	if e.settings.APIKey == "" {
+		return errNoKey
+	}
+	route := path(index.Name, "/documents?truncate=true")
+	res, err := e.client().Delete(ctx, route)
+	if err == nil && res.Status == 404 {
+		return nil
+	}
+
+	return answered(res, err, "DELETE", route)
 }
 
 // SyncIndex creates the collection when it's missing. When it exists, it
