@@ -683,7 +683,8 @@ func (b *Builder[T]) Pluck[V any](ctx context.Context, column string) ([]V, erro
 
 // Chunk iterates over matching models in offset-paginated batches of size,
 // loading any relationships requested via [Builder.With] for each batch. Rows
-// tied in the query's ORDER BY are ordered by ID for deterministic pages.
+// tied in the query's ORDER BY are ordered by ID for deterministic pages, and
+// the query's own limit and offset still apply.
 //
 // Because Chunk uses OFFSET, modifying or deleting matching rows during
 // iteration can skip records; use [Builder.ChunkByID] when mutating rows in
@@ -691,20 +692,8 @@ func (b *Builder[T]) Pluck[V any](ctx context.Context, column string) ([]V, erro
 func (b *Builder[T]) Chunk(ctx context.Context, size int) iter.Seq2[[]T, error] {
 	ctx = b.context(ctx)
 	ordered := b.OrderBy(b.schema.key.Column)
-	return func(yield func([]T, error) bool) {
-		for page := 0; ; page++ {
-			models, err := ordered.get(ctx, ordered.query.Offset(page*size).Limit(size))
-			if err == nil && len(models) == 0 {
-				return
-			}
-			if err == nil {
-				err = ordered.loadAll(ctx, models)
-			}
-			if !yield(models, err) || err != nil || len(models) < size {
-				return
-			}
-		}
-	}
+
+	return ordered.loaded(ctx, ordered.query.ChunkFunc(ctx, size, ordered.get))
 }
 
 // ChunkByID iterates over matching models in batches of size ordered by
