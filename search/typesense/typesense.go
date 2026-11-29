@@ -493,8 +493,9 @@ func (e *Engine) Flush(ctx context.Context, index *search.Index) error {
 
 // SyncIndex creates the collection when it's missing. When it exists, it
 // adds the fields of the schema the tags derive that the collection doesn't
-// have, and leaves the others as they are, so a field whose type changed
-// fails Typesense's next write of it.
+// have, as optional fields, since the documents it holds lack them, and
+// leaves the others as they are, so a field whose type changed fails
+// Typesense's next write of it.
 func (e *Engine) SyncIndex(ctx context.Context, index *search.Index) error {
 	if e.settings.APIKey == "" {
 		return errNoKey
@@ -517,6 +518,8 @@ func (e *Engine) SyncIndex(ctx context.Context, index *search.Index) error {
 	var missing []field
 	for _, f := range e.schema(index)["fields"].([]field) {
 		if !slices.ContainsFunc(existing.Fields, func(e field) bool { return e.Name == f.Name }) {
+			// Typesense embeds a field it embeds for every document...
+			f.Optional = f.Optional || f.Embed == nil
 			missing = append(missing, f)
 		}
 	}

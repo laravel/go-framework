@@ -137,7 +137,7 @@ Meilisearch, Typesense, and Turbopuffer each require an index per searchable mod
 laravel search:index
 ```
 
-The command prints ``Index `posts` synced.`` for each index. It creates each missing index, then sends the settings your tags derive. On Meilisearch, it sends every setting and waits until Meilisearch applies them, so searches that run right after a deploy use them. On Typesense, it adds the fields your tags added, and on Turbopuffer, it sends the namespace's schema. Neither Typesense nor Turbopuffer can change the type of a field an index already has, so after you change a tagged field's Go type, run `search:delete-index`, then `search:index` and `search:import` to rebuild the index. Running `search:index` again leaves your indexes as they are, so you may run it on every deploy before `search:import`.
+The command prints ``Index `posts` synced.`` for each index. It creates each missing index, then sends the settings your tags derive. On Meilisearch, it sends every setting and waits until Meilisearch applies them, so searches that run right after a deploy use them. On Typesense, it adds the fields your tags added, which documents already in the collection lack until you run `search:import`. On Turbopuffer, it sends the namespace's schema. Neither Typesense nor Turbopuffer can change the type of a field an index already has, so after you change a tagged field's Go type, run `search:delete-index`, then `search:index` and `search:import` to rebuild the index. Running `search:index` again leaves your indexes as they are, so you may run it on every deploy before `search:import`.
 
 To create or update indexes for specific models, pass their names:
 

@@ -505,10 +505,11 @@ func TestTypesenseCreatesTheCollectionOnTheFirstWriteAndTranslatesSearches(t *te
 	if len(patches) != 1 {
 		t.Fatalf("sent %d changes to searchtest_posts, want 1", len(patches))
 	}
-	// search:index adds the fields the collection lacks, and leaves the
-	// others as they are...
+	// search:index adds the fields the collection lacks, optional because
+	// the documents it already holds lack them, and leaves the others as
+	// they are...
 	assertJSON(t, "the collection's changes", patches[0].Body, `{"fields":[
-		{"name":"created_at","type":"int64","facet":true,"sort":true,"optional":false}]}`)
+		{"name":"created_at","type":"int64","facet":true,"sort":true,"optional":true}]}`)
 
 	client.Command("search:flush post").AssertSuccessful()
 	if len(sent(http, "DELETE /collections/searchtest_posts")) != 1 {
