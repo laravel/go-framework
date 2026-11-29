@@ -65,8 +65,7 @@ func (r *Request) PeekBody(n int) ([]byte, error) {
 
 	lb, ok := r.Body.(*limitedBody)
 	if !ok {
-		mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
-		lb = &limitedBody{body: r.Body, limits: r.state.limits, form: mediaType == "multipart/form-data"}
+		lb = newLimitedBody(r.Request, r.state.limits)
 		r.Body = lb
 	}
 
@@ -394,6 +393,12 @@ type limitedBody struct {
 	peekErr error
 }
 
+func newLimitedBody(hr *http.Request, limits *Limits) *limitedBody {
+	mediaType, _, _ := mime.ParseMediaType(hr.Header.Get("Content-Type"))
+
+	return &limitedBody{body: hr.Body, limits: limits, form: mediaType == "multipart/form-data"}
+}
+
 func (b *limitedBody) limit() int64 {
 	if b.form {
 		return b.limits.Uploads
@@ -417,12 +422,7 @@ func (b *limitedBody) peek(n int) ([]byte, error) {
 		b.peekErr = err
 	}
 
-	out := bytes.Clone(b.peeked[:min(len(b.peeked), n)])
-	if b.peekErr != nil && !errors.Is(b.peekErr, io.EOF) {
-		return out, b.peekErr
-	}
-
-	return out, nil
+	return bytes.Clone(b.peeked[:min(len(b.peeked), n)]), b.peekErr
 }
 
 func (b *limitedBody) Read(p []byte) (int, error) {

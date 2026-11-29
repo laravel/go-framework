@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -297,8 +296,7 @@ func (k *Kernel) request(hr *http.Request) *Request {
 	}
 
 	if hr.Body != nil && hr.Body != http.NoBody {
-		mediaType, _, _ := mime.ParseMediaType(hr.Header.Get("Content-Type"))
-		hr.Body = &limitedBody{body: hr.Body, limits: st.limits, form: mediaType == "multipart/form-data"}
+		hr.Body = newLimitedBody(hr, st.limits)
 	}
 
 	r := &Request{Request: hr, state: st}
