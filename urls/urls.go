@@ -25,6 +25,7 @@ import (
 	"strings"
 	"time"
 
+	"go.laravel.com/internal/routepattern"
 	"go.laravel.com/internal/scope"
 )
 
@@ -60,7 +61,7 @@ type NamedRoute struct {
 func (route NamedRoute) Params() []string {
 	var names []string
 	for _, part := range route.parts() {
-		if name, _, kind := parsePart(part); kind != literal {
+		if name, _, kind, _ := routepattern.Parse(part); kind != routepattern.Literal {
 			names = append(names, name)
 		}
 	}
@@ -338,7 +339,7 @@ func (g *Generator) keys(fields map[string]string, params Params) (Params, error
 func fieldsOf(route NamedRoute) map[string]string {
 	fields := map[string]string{}
 	for _, part := range route.parts() {
-		if name, field, kind := parsePart(part); kind != literal {
+		if name, field, kind, _ := routepattern.Parse(part); kind != routepattern.Literal {
 			fields[name] = field
 		}
 	}
@@ -389,21 +390,21 @@ func fill(pattern string, params Params) (string, error) {
 	leftOut := ""
 
 	for _, segment := range segments {
-		name, _, kind := parsePart(segment)
-		if kind == literal {
+		name, _, kind, _ := routepattern.Parse(segment)
+		if kind == routepattern.Literal {
 			filled = append(filled, segment)
 			continue
 		}
 
 		value, given := valueOf(params, name)
 		switch {
-		case !given && kind == optional:
+		case !given && kind == routepattern.Optional:
 			leftOut = cmp.Or(leftOut, name)
 		case !given:
 			return "", fmt.Errorf("missing the %q parameter", name)
 		case leftOut != "":
 			return "", fmt.Errorf("%q is given, but %q before it isn't", name, leftOut)
-		case kind == wildcard:
+		case kind == routepattern.Wildcard:
 			parts := strings.Split(value, "/")
 			for i, part := range parts {
 				parts[i] = url.PathEscape(part)
@@ -422,8 +423,8 @@ func fill(pattern string, params Params) (string, error) {
 func fillDomain(pattern string, params Params) (string, error) {
 	labels := strings.Split(pattern, ".")
 	for i, label := range labels {
-		name, _, kind := parsePart(label)
-		if kind == literal {
+		name, _, kind, _ := routepattern.Parse(label)
+		if kind == routepattern.Literal {
 			continue
 		}
 
@@ -431,7 +432,7 @@ func fillDomain(pattern string, params Params) (string, error) {
 		if !given {
 			return "", fmt.Errorf("missing the %q parameter", name)
 		}
-		if !isHostLabel(value) {
+		if !routepattern.IsHostLabel(value) {
 			return "", fmt.Errorf("the domain parameter %q must be one host label, such as acme, not %q", name, value)
 		}
 		labels[i] = strings.ToLower(value)
@@ -450,37 +451,6 @@ func valueOf(params Params, name string) (string, bool) {
 	text := fmt.Sprint(value)
 
 	return text, text != ""
-}
-
-func isHostLabel(label string) bool {
-	return strings.Trim(label, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") == ""
-}
-
-type kind int
-
-const (
-	literal kind = iota
-	parameter
-	optional
-	wildcard
-)
-
-// parsePart parses one segment of a route's path or one label of its
-// domain: the parameter's name, the field after its colon, and its kind.
-func parsePart(part string) (name, field string, k kind) {
-	if !strings.HasPrefix(part, "{") || !strings.HasSuffix(part, "}") {
-		return "", "", literal
-	}
-
-	name, k = part[1:len(part)-1], parameter
-	if trimmed, ok := strings.CutSuffix(name, "?"); ok {
-		name, k = trimmed, optional
-	} else if trimmed, ok := strings.CutSuffix(name, "..."); ok {
-		name, k = trimmed, wildcard
-	}
-	name, field, _ = strings.Cut(name, ":")
-
-	return name, field, k
 }
 
 // addQuery adds a value to the query string, repeating a slice's items

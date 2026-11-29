@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"go.laravel.com/broadcast"
+	"go.laravel.com/internal/routepattern"
 	appscope "go.laravel.com/internal/scope"
 	"go.laravel.com/web"
 )
@@ -117,7 +118,7 @@ func (c *Channels) add(kind broadcast.Kind, pattern string, authorize func(r *we
 			continue
 		}
 		name, closed := strings.CutSuffix(name, "}")
-		if !closed || !identifier.MatchString(name) || seen[name] {
+		if !closed || !routepattern.IsName(name) || seen[name] {
 			panic(fmt.Sprintf("routing: the broadcast channel %s has an invalid or repeated parameter %s", pattern, part))
 		}
 		seen[name] = true
