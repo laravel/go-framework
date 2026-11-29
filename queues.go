@@ -67,10 +67,9 @@ func newQueue(b base, app *App, jobs []any, packages map[string]queue.Connection
 			}
 			queueConnections[name] = queue.Connection{Driver: newRedisQueue(b.redis, c.Connection, c.BlockFor), Queue: c.Queue}
 		default:
-			if _, ok := options.QueueConnections[name]; ok {
-				continue
-			}
-			if _, ok := packages[name]; ok {
+			_, own := options.QueueConnections[name]
+			_, packaged := packages[name]
+			if own || packaged {
 				continue
 			}
 			errs = append(errs, fmt.Errorf("laravel: the queue connection %s has the driver %q, which isn't a queue driver: use database, redis, sqs, sync, or discard, or set Options.QueueConnections[%q] to a driver of your own", name, c.Driver, name))
@@ -125,10 +124,8 @@ func newQueue(b base, app *App, jobs []any, packages map[string]queue.Connection
 // databases are the database connections that jobs' model fields read
 // from: the default database as "", and the named connections.
 func databases(conn *db.DB, connections map[string]*db.DB) map[string]*db.DB {
-	all := maps.Clone(connections)
-	if all == nil {
-		all = map[string]*db.DB{}
-	}
+	all := map[string]*db.DB{}
+	maps.Copy(all, connections)
 	all[""] = conn
 
 	return all
@@ -139,9 +136,6 @@ func databases(conn *db.DB, connections map[string]*db.DB) map[string]*db.DB {
 // such as one the queue doesn't have, or a redis connection whose Redis
 // connection isn't configured.
 func checkQueueConnections(cfg *config.Config, q *queue.Queue) error {
-	if q == nil {
-		return nil
-	}
 	var errs []error
 	for _, setting := range []struct{ name, connection, what string }{
 		{"BROADCAST_QUEUE_CONNECTION", cfg.Broadcasting.QueueConnection, "broadcasts"},
