@@ -48,74 +48,48 @@ func Start(ctx context.Context, name string, args ...any) (context.Context, Span
 		return ctx, noop.Span{}
 	}
 
-	attrs := parseAttrs(args)
-	if len(attrs) == 0 {
-		return tracer.Start(ctx, name)
-	}
-
-	return tracer.Start(ctx, name, trace.WithAttributes(attrs...))
+	return tracer.Start(ctx, name, trace.WithAttributes(parseAttrs(args)...))
 }
 
 func parseAttrs(args []any) []attribute.KeyValue {
-	if len(args) == 0 {
-		return nil
-	}
 	attrs := make([]attribute.KeyValue, 0, len(args))
-	for i := 0; i < len(args); {
+	for i := 0; i < len(args); i++ {
 		switch a := args[i].(type) {
 		case attribute.KeyValue:
 			attrs = append(attrs, a)
-			i++
 		case slog.Attr:
-			attrs = append(attrs, toAttribute(a.Key, a.Value.Any()))
-			i++
+			attrs = append(attrs, toAttribute(a.Key, a.Value))
 		case string:
-			if i+1 < len(args) {
-				attrs = append(attrs, toAttribute(a, args[i+1]))
-				i += 2
-			} else {
+			if i+1 == len(args) {
 				attrs = append(attrs, attribute.String("!BADKEY", a))
-				i++
+				break
 			}
+			i++
+			attrs = append(attrs, toAttribute(a, slog.AnyValue(args[i])))
 		default:
 			attrs = append(attrs, attribute.String("!BADKEY", fmt.Sprint(a)))
-			i++
 		}
 	}
 
 	return attrs
 }
 
-func toAttribute(key string, value any) attribute.KeyValue {
-	switch v := value.(type) {
-	case string:
-		return attribute.String(key, v)
-	case bool:
-		return attribute.Bool(key, v)
-	case int:
-		return attribute.Int(key, v)
-	case int64:
-		return attribute.Int64(key, v)
-	case int32:
-		return attribute.Int64(key, int64(v))
-	case int16:
-		return attribute.Int64(key, int64(v))
-	case int8:
-		return attribute.Int64(key, int64(v))
-	case uint:
-		return attribute.Int64(key, int64(v))
-	case uint64:
-		return attribute.Int64(key, int64(v))
-	case uint32:
-		return attribute.Int64(key, int64(v))
-	case uint16:
-		return attribute.Int64(key, int64(v))
-	case uint8:
-		return attribute.Int64(key, int64(v))
-	case float64:
-		return attribute.Float64(key, v)
-	case float32:
-		return attribute.Float64(key, float64(v))
+// toAttribute converts value, which slog has normalized to its kinds, such
+// as an int64 for any signed integer, to an OpenTelemetry attribute.
+func toAttribute(key string, value slog.Value) attribute.KeyValue {
+	switch value.Kind() {
+	case slog.KindString:
+		return attribute.String(key, value.String())
+	case slog.KindBool:
+		return attribute.Bool(key, value.Bool())
+	case slog.KindInt64:
+		return attribute.Int64(key, value.Int64())
+	case slog.KindUint64:
+		return attribute.Int64(key, int64(value.Uint64()))
+	case slog.KindFloat64:
+		return attribute.Float64(key, value.Float64())
+	}
+	switch v := value.Any().(type) {
 	case []string:
 		return attribute.StringSlice(key, v)
 	case []int:
@@ -126,9 +100,7 @@ func toAttribute(key string, value any) attribute.KeyValue {
 		return attribute.Float64Slice(key, v)
 	case []bool:
 		return attribute.BoolSlice(key, v)
-	case fmt.Stringer:
-		return attribute.String(key, v.String())
-	default:
-		return attribute.String(key, fmt.Sprint(v))
 	}
+
+	return attribute.String(key, value.String())
 }
