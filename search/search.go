@@ -494,8 +494,8 @@ func (Discard) Upsert(context.Context, *Index, []Document) error { return nil }
 func (Discard) Delete(context.Context, *Index, []any) error { return nil }
 
 // Search finds nothing.
-func (Discard) Search(_ context.Context, _ *Index, request Request) (Hits, error) {
-	return Empty(request), nil
+func (Discard) Search(context.Context, *Index, Request) (Hits, error) {
+	return Hits{Keys: []string{}}, nil
 }
 
 // Flush does nothing.

@@ -177,7 +177,7 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 		return e.byMeaning(ctx, index, request, params)
 	}
 
-	hits := search.Hits{Keys: []string{}, Raw: map[string]any{}}
+	hits := search.Hits{Keys: []string{}}
 	for offset := request.Offset; offset < request.Offset+request.Limit; offset += maxPerPage {
 		limit := min(request.Offset+request.Limit-offset, maxPerPage)
 		page := maps.Clone(params)
@@ -307,7 +307,7 @@ func (e *Engine) byMeaning(ctx context.Context, index *search.Index, request sea
 	withOptions(params, request.Options)
 	results, missing, err := e.multiSearch(ctx, index, pages(params)...)
 	if err != nil || missing {
-		return search.Hits{Keys: []string{}, Raw: map[string]any{}}, err
+		return search.Hits{Keys: []string{}}, err
 	}
 	var similar []search.Scored
 	for _, result := range results {
@@ -379,7 +379,7 @@ func (e *Engine) hybrid(ctx context.Context, index *search.Index, request search
 	}
 	results, missing, err := e.multiSearch(ctx, index, searches...)
 	if err != nil || missing {
-		return search.Empty(request), err
+		return search.Hits{Keys: []string{}}, err
 	}
 
 	var textKeys []string

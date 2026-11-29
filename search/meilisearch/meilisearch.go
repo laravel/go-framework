@@ -150,7 +150,7 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 	route := path(index.Name, "/search")
 	res, err := e.client().JSON(body).Post(ctx, route)
 	if err == nil && res.Status == 404 && code(res) == "index_not_found" {
-		return search.Hits{Keys: []string{}, Raw: map[string]any{}}, nil
+		return search.Hits{Keys: []string{}}, nil
 	}
 	if err := answered(res, err, "POST", route); err != nil {
 		return search.Hits{}, err
@@ -203,7 +203,7 @@ func (e *Engine) byMeaning(ctx context.Context, index *search.Index, request sea
 
 	res, err := e.client().JSON(map[string]any{"queries": queries}).Post(ctx, "/multi-search")
 	if err == nil && res.Status == 404 && code(res) == "index_not_found" {
-		return search.Empty(request), nil
+		return search.Hits{Keys: []string{}}, nil
 	}
 	if err := answered(res, err, "POST", "/multi-search"); err != nil {
 		return search.Hits{}, err

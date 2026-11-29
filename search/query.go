@@ -251,7 +251,7 @@ func (b *Builder[T]) Raw(ctx context.Context) (map[string]any, error) {
 	}
 	request := b.request(0, b.limit, false, vector)
 	if keepsNone(request.Filters) {
-		return Empty(request).Raw, nil
+		return nil, nil
 	}
 	hits, err := s.engine().Search(ctx, &ix.Index, request)
 

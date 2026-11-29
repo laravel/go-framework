@@ -225,7 +225,7 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 
 	// A page past the first maxWindow matches, such as one a reader typed
 	// into the URL, is empty...
-	hits := search.Hits{Keys: []string{}, Raw: map[string]any{}}
+	hits := search.Hits{Keys: []string{}}
 	if window := min(request.Offset+request.Limit, maxWindow); request.Offset < window {
 		query := map[string]any{"rank_by": orderBy(index, request.Orders), "limit": window}
 		if request.Terms != "" {
@@ -339,7 +339,7 @@ func (e *Engine) semantic(ctx context.Context, index *search.Index, request sear
 	}
 	res, err := e.send(ctx, "POST", index.Name, "/query", body, true)
 	if err != nil || res.Status == 404 {
-		return search.Empty(request), err
+		return search.Hits{Keys: []string{}}, err
 	}
 
 	type row struct {
