@@ -142,57 +142,63 @@ func (s *BatchStore) record(ctx context.Context, id BatchID, member string, to m
 		if err != nil {
 			return err
 		}
+		due, err = s.reach(ctx, id, to == memberFailed && changed > 0, pendingBy, failedBy)
 
-		type batchStateRow struct {
-			PendingJobs int64
-			FailedJobs  int64
-			CancelledAt *time.Time
-			FinishedAt  *time.Time
-			Options     string
-		}
-		rows, err := db.Table(s.table).Select("pending_jobs", "failed_jobs", "cancelled_at", "finished_at", "options").
-			Where("id", "=", string(id)).Get[batchStateRow](ctx)
-		if err != nil || len(rows) == 0 {
-			return err
-		}
-		row := rows[0]
-		var options batchOptions
-		if err := json.Unmarshal([]byte(row.Options), &options); err != nil {
-			return fmt.Errorf("queue: the options of the batch %s couldn't be read: %w", id, err)
-		}
-
-		wasPending, wasFailed := row.PendingJobs+pendingBy, row.FailedJobs-failedBy
-		cancelled, finished := row.CancelledAt != nil, row.FinishedAt != nil
-		now := scope.Now(ctx)
-		failedNow := to == memberFailed && changed > 0
-		if failedNow && !options.AllowFailures && !cancelled {
-			if _, err := db.Table(s.table).Where("id", "=", string(id)).Update(ctx, db.Values{"cancelled_at": now}); err != nil {
-				return err
-			}
-			cancelled = true
-		}
-		finishedNow := row.PendingJobs-row.FailedJobs == 0
-		if finishedNow != finished {
-			var finishedAt any
-			if finishedNow {
-				finishedAt = now
-			}
-			if _, err := db.Table(s.table).Where("id", "=", string(id)).Update(ctx, db.Values{"finished_at": finishedAt}); err != nil {
-				return err
-			}
-		}
-		due = &reached{
-			then:      !cancelled && wasPending > 0 && row.PendingJobs == 0,
-			catch:     failedNow && wasFailed == 0,
-			finally:   finishedNow && !finished,
-			cancelled: cancelled,
-			options:   options,
-		}
-
-		return nil
+		return err
 	})
 
 	return due, err
+}
+
+// reach reads the batch's counts after a member's end moved them by
+// pendingBy and failedBy, cancels the batch when failed is a failure it
+// doesn't allow, keeps whether it has finished, and says which callbacks
+// are due. It returns nil when the batch is gone.
+func (s *BatchStore) reach(ctx context.Context, id BatchID, failed bool, pendingBy, failedBy int64) (*reached, error) {
+	batch := db.Table(s.table).Where("id", "=", string(id))
+	type batchStateRow struct {
+		PendingJobs int64
+		FailedJobs  int64
+		CancelledAt *time.Time
+		FinishedAt  *time.Time
+		Options     string
+	}
+	rows, err := batch.Select("pending_jobs", "failed_jobs", "cancelled_at", "finished_at", "options").Get[batchStateRow](ctx)
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	row := rows[0]
+	var options batchOptions
+	if err := json.Unmarshal([]byte(row.Options), &options); err != nil {
+		return nil, fmt.Errorf("queue: the options of the batch %s couldn't be read: %w", id, err)
+	}
+
+	cancelled, finished := row.CancelledAt != nil, row.FinishedAt != nil
+	now := scope.Now(ctx)
+	if failed && !options.AllowFailures && !cancelled {
+		if _, err := batch.Update(ctx, db.Values{"cancelled_at": now}); err != nil {
+			return nil, err
+		}
+		cancelled = true
+	}
+	finishedNow := row.PendingJobs-row.FailedJobs == 0
+	if finishedNow != finished {
+		var finishedAt any
+		if finishedNow {
+			finishedAt = now
+		}
+		if _, err := batch.Update(ctx, db.Values{"finished_at": finishedAt}); err != nil {
+			return nil, err
+		}
+	}
+
+	return &reached{
+		then:      !cancelled && row.PendingJobs+pendingBy > 0 && row.PendingJobs == 0,
+		catch:     failed && row.FailedJobs-failedBy == 0,
+		finally:   finishedNow && !finished,
+		cancelled: cancelled,
+		options:   options,
+	}, nil
 }
 
 func (s *BatchStore) setStatus(ctx context.Context, id BatchID, members []string, from, to memberStatus) (int64, error) {
