@@ -333,10 +333,11 @@ func (s *Searcher) lookup(name string) (*index, error) {
 	return nil, fmt.Errorf("search: no searchable model is called `%s`; the searchable models are %s", name, strings.Join(s.Models(), ", "))
 }
 
-// Result is what [Searcher.Import], [Searcher.Flush], or
-// [Searcher.SyncIndexes] did to a model's index.
+// Result is what [Searcher.Import], [Searcher.Flush],
+// [Searcher.SyncIndexes], or [Searcher.DeleteIndex] did to an index.
 type Result struct {
-	// Model is the model's name, such as models.Post.
+	// Model is the model's name, such as models.Post, or empty when
+	// DeleteIndex deletes an index no searchable model has.
 	Model string
 	// Index is the model's index.
 	Index string
@@ -437,24 +438,25 @@ func (s *Searcher) SyncIndexes(ctx context.Context, models ...string) ([]Result,
 	return results, nil
 }
 
-// DeleteIndex deletes one index, and returns its name: the index of the
-// searchable model called name, such as Post or models.Post, or else the
-// index called name, such as posts, with SEARCH_PREFIX in front unless name
-// starts with it. A missing index isn't an error, so a deploy script that
-// deletes an old index may run again. On the database and discard engines,
-// which keep no indexes, it does nothing, and returns the engine's name as
-// indexless.
-func (s *Searcher) DeleteIndex(ctx context.Context, name string) (deleted, indexless string, err error) {
+// DeleteIndex deletes one index: the index of the searchable model called
+// name, such as Post or models.Post, or else the index called name, such as
+// posts, with SEARCH_PREFIX in front unless name starts with it. A missing
+// index isn't an error, so a deploy script that deletes an old index may run
+// again. It does nothing on the database and discard engines, which keep no
+// indexes.
+func (s *Searcher) DeleteIndex(ctx context.Context, name string) (Result, error) {
+	deleted := Result{Index: name, Engine: s.indexless()}
 	if ix, err := s.lookup(name); err == nil {
-		deleted = ix.Name
-	} else if deleted = name; !strings.HasPrefix(name, s.cfg.Prefix) {
-		deleted = s.cfg.Prefix + name
+		deleted.Model, deleted.Index = ix.name(), ix.Name
+	} else if !strings.HasPrefix(name, s.cfg.Prefix) {
+		deleted.Index = s.cfg.Prefix + name
 	}
-	if indexless = s.indexless(); indexless != "" {
-		return deleted, indexless, nil
+	if deleted.Engine != "" {
+		deleted.Skipped = true
+		return deleted, nil
 	}
 
-	return deleted, "", s.engine.DeleteIndex(ctx, deleted)
+	return deleted, s.engine.DeleteIndex(ctx, deleted.Index)
 }
 
 // Discard is an [Engine] that keeps no documents and finds nothing, which

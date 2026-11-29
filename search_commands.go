@@ -125,14 +125,14 @@ func (*searchDeleteIndexCommand) Arguments() []Argument {
 }
 
 func (cmd *searchDeleteIndexCommand) Run(ctx context.Context, c *console.Console) error {
-	name, indexless, err := cmd.app.searcher.DeleteIndex(ctx, c.Args[0])
+	deleted, err := cmd.app.searcher.DeleteIndex(ctx, c.Args[0])
 	switch {
 	case err != nil:
 		return err
-	case indexless != "":
-		c.Infof(nothingToDo, indexless)
+	case deleted.Skipped:
+		c.Infof(nothingToDo, deleted.Engine)
 	default:
-		c.Successf("Index `%s` deleted.", name)
+		c.Successf("Index `%s` deleted.", deleted.Index)
 	}
 
 	return nil
