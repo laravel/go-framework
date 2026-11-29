@@ -365,8 +365,7 @@ func (e environment) fromProcess(ctx context.Context, name, command string) (Cre
 		shell = []string{"cmd.exe", "/C", command}
 	}
 	out, err := exec.CommandContext(ctx, shell[0], shell[1:]...).Output()
-	var exited *exec.ExitError
-	if errors.As(err, &exited) {
+	if exited, ok := errors.AsType[*exec.ExitError](err); ok {
 		return Credentials{}, fmt.Errorf("aws: the %s profile's credential_process failed: %w: %s", name, err, strings.TrimSpace(string(exited.Stderr)))
 	}
 	if err != nil {

@@ -230,8 +230,7 @@ func readS3Error(res *http.Response) error {
 // missing turns S3's answer for a key that isn't there into an error that
 // matches fs.ErrNotExist.
 func missing(op, key string, err error) error {
-	var answered *s3Error
-	if errors.As(err, &answered) && answered.status == http.StatusNotFound && answered.code != "NoSuchBucket" {
+	if answered, ok := errors.AsType[*s3Error](err); ok && answered.status == http.StatusNotFound && answered.code != "NoSuchBucket" {
 		return &fs.PathError{Op: op, Path: key, Err: fs.ErrNotExist}
 	}
 
@@ -472,8 +471,7 @@ func (s *s3) copyFrom(ctx context.Context, source *s3, key, destination string) 
 
 	header := http.Header{"X-Amz-Copy-Source": {"/" + source.bucket + "/" + aws.Escape(key, true)}}
 	res, err := s.do(ctx, http.MethodPut, destination, nil, header, nil, 0)
-	var answered *s3Error
-	if errors.As(err, &answered) && (answered.code == "AccessDenied" || answered.code == "NotImplemented") {
+	if answered, ok := errors.AsType[*s3Error](err); ok && (answered.code == "AccessDenied" || answered.code == "NotImplemented") {
 		return false, nil
 	}
 	if err != nil {
