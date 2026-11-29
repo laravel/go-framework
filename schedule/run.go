@@ -291,9 +291,8 @@ func (r *run) admit(ctx context.Context, task *Task) (admitted bool, release fun
 		return false, release, err
 	}
 
-	cache := r.schedule.config.Cache
 	if task.overlapFor > 0 {
-		lock := cache.Lock(task.lockName()+":overlap", task.overlapFor)
+		lock := r.schedule.config.Cache.Lock(task.overlapKey(), task.overlapFor)
 		ok, err := lock.Acquire(ctx)
 		if err != nil || !ok {
 			return false, release, err
@@ -573,7 +572,7 @@ func (s *Schedule) List(ctx context.Context, now time.Time) ([]Listed, error) {
 	for i, task := range s.tasks {
 		listed[i].TaskInfo = task.info()
 		listed[i].Next, _ = task.next(now)
-		listed[i].Named = task.named || task.kind == runFunc
+		listed[i].Named = task.named
 		if task.overlapFor > 0 {
 			listed[i].WithoutOverlapping = true
 			locked, err := s.locked(ctx, task)
@@ -596,7 +595,7 @@ func (s *Schedule) ClearLocks(ctx context.Context) ([]string, error) {
 		if task.overlapFor == 0 {
 			continue
 		}
-		key := task.lockName() + ":overlap"
+		key := task.overlapKey()
 		if seen[key] {
 			continue
 		}
@@ -618,5 +617,5 @@ func (s *Schedule) ClearLocks(ctx context.Context) ([]string, error) {
 }
 
 func (s *Schedule) locked(ctx context.Context, task *Task) (bool, error) {
-	return s.config.Cache.RestoreLock(task.lockName()+":overlap", "").IsLocked(ctx)
+	return s.config.Cache.RestoreLock(task.overlapKey(), "").IsLocked(ctx)
 }

@@ -360,6 +360,11 @@ func (t *Task) lockName() string {
 	return "framework/schedule-" + hex.EncodeToString(hash.Sum(nil))
 }
 
+// overlapKey is the name of the task's WithoutOverlapping lock.
+func (t *Task) overlapKey() string {
+	return t.lockName() + ":overlap"
+}
+
 func (t *Task) info() TaskInfo {
 	return TaskInfo{
 		kind: t.kind, Name: t.name, Command: t.command, Args: t.args, Expression: t.expression(), Timezone: t.location.String(),
