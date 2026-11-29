@@ -1097,16 +1097,24 @@ func (q *Query) OrderByDesc(column string) *Query {
 }
 
 func (q *Query) orderBy(column string, desc bool) *Query {
-	direction := " asc"
+	return q.order(order{column, desc, sortedBy(column, desc)})
+}
+
+// sortedBy returns the order by item that sorts by column.
+func sortedBy(column string, desc bool) fragment {
+	return func(conn *DB) (Expr, error) {
+		sql, err := conn.dialect.ordered(column)
+		return Expr{SQL: sql + directionSQL(desc)}, err
+	}
+}
+
+// directionSQL returns the SQL of a sort's direction.
+func directionSQL(desc bool) string {
 	if desc {
-		direction = " desc"
+		return " desc"
 	}
 
-	return q.order(order{column, desc, func(conn *DB) (Expr, error) {
-		d := conn.dialect
-		sql, err := d.ordered(column)
-		return Expr{SQL: sql + direction}, err
-	}})
+	return " asc"
 }
 
 // Direction specifies the sort direction for [Query.OrderByDirection]: [Asc]
@@ -1250,14 +1258,9 @@ func (q *Query) OrderBySubDesc(sub *Query) *Query {
 }
 
 func (q *Query) orderBySub(sub *Query, desc bool) *Query {
-	direction := " asc"
-	if desc {
-		direction = " desc"
-	}
-
 	return q.order(order{desc: desc, sql: func(conn *DB) (Expr, error) {
 		sql, args, err := sub.compileSelect(conn)
-		return Expr{SQL: "(" + sql + ")" + direction, Args: args}, err
+		return Expr{SQL: "(" + sql + ")" + directionSQL(desc), Args: args}, err
 	}})
 }
 

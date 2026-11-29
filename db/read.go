@@ -98,17 +98,8 @@ func (q *Query) compileUnion(conn *DB) (string, []any, error) {
 func unionOrders(orders []order) []order {
 	orders = slices.Clone(orders)
 	for i, o := range orders {
-		column := withoutTable(o.column)
-		if column == o.column {
-			continue
-		}
-		direction := " asc"
-		if o.desc {
-			direction = " desc"
-		}
-		orders[i].sql = func(conn *DB) (Expr, error) {
-			sql, err := conn.dialect.ordered(column)
-			return Expr{SQL: sql + direction}, err
+		if column := withoutTable(o.column); column != o.column {
+			orders[i].sql = sortedBy(column, o.desc)
 		}
 	}
 
@@ -136,10 +127,7 @@ func compiledOrders(conn *DB, orders []order, groups []string) ([]Expr, error) {
 		if strings.Contains(o.column, "->") && slices.Contains(groups, o.column) {
 			sql = func(conn *DB) (Expr, error) {
 				column, err := conn.dialect.column(o.column)
-				if o.desc {
-					return Expr{SQL: column + " desc"}, err
-				}
-				return Expr{SQL: column + " asc"}, err
+				return Expr{SQL: column + directionSQL(o.desc)}, err
 			}
 		}
 		var err error
