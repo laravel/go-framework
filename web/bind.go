@@ -42,7 +42,7 @@ func (r *Request) Bind[T any]() (T, error) {
 // BindInto decodes the request's body input into the struct pointed to by dst.
 // BindInto panics if dst is not a non-nil pointer.
 func (r *Request) BindInto(dst any) error {
-	return r.check(dst, nil)
+	return r.check(dst, false)
 }
 
 // A binder decodes input into a struct. A value it can't store fails as
