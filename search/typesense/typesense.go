@@ -18,7 +18,9 @@
 //
 // A model's embedding field becomes a float[] field with its dimensions, and
 // semantic and hybrid searches send the terms' embedding in a vector_query
-// through multi-search, since an embedding overflows a query string. For a
+// through multi-search, since an embedding overflows a query string. A hybrid
+// search's vector_query holds an alpha, the semantic weight's share of both
+// weights, and Typesense fuses the text and semantic rankings itself. For a
 // model without an embedding field, TYPESENSE_EMBEDDING_MODEL names a model
 // that Typesense embeds the text fields and the terms with, such as the
 // built-in ts/all-MiniLM-L12-v2, in a field called embedding.
@@ -50,7 +52,9 @@ import (
 const maxPerPage = 250
 
 // neighbors is how many nearest neighbors a semantic or hybrid search asks
-// for at least, so its number of matches counts up to that many.
+// for at least. Typesense counts only the neighbors it's asked for, which
+// are as many as the page reaches without a k, so a paginator would find no
+// page after the current one.
 const neighbors = 1000
 
 // nativeField is the field that holds the embedding Typesense computes with
@@ -170,11 +174,10 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 	if err != nil {
 		return search.Hits{}, err
 	}
-	switch request.Mode {
-	case search.HybridSearch:
-		return e.hybrid(ctx, index, request, params)
-	case search.SemanticSearch:
-		return e.byMeaning(ctx, index, request, params)
+	if request.Mode != search.TextSearch {
+		if err := e.semantic(index, request, params); err != nil {
+			return search.Hits{}, err
+		}
 	}
 
 	hits := search.Hits{Keys: []string{}}
@@ -190,7 +193,7 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 		}
 		withOptions(page, request.Options)
 
-		body, found404, err := e.searchPage(ctx, index, page, request.Mode != search.TextSearch)
+		body, found404, err := e.searchPage(ctx, index, page)
 		if err != nil {
 			return search.Hits{}, err
 		}
@@ -237,8 +240,8 @@ func withOptions(params url.Values, options map[string]any) {
 // or reports that the collection is missing. A search with a vector query
 // goes through multi-search, in a JSON body, since an embedding overflows a
 // query string.
-func (e *Engine) searchPage(ctx context.Context, index *search.Index, params url.Values, vector bool) ([]byte, bool, error) {
-	if !vector {
+func (e *Engine) searchPage(ctx context.Context, index *search.Index, params url.Values) ([]byte, bool, error) {
+	if !params.Has("vector_query") {
 		route := path(index.Name, "/documents/search")
 		res, err := e.client().Query(params).Get(ctx, route)
 		if err == nil && res.Status == 404 {
@@ -296,142 +299,53 @@ func (e *Engine) multiSearch(ctx context.Context, index *search.Index, searches 
 	return answer.Results, false, nil
 }
 
-// byMeaning runs a semantic search as one multi-search of the first 1,000
-// nearest documents, 250 a page, and sorts and pages them with
-// search.Ranked, so matches that tie come newest key first, as on the
-// database engine, instead of in Typesense's order.
-func (e *Engine) byMeaning(ctx context.Context, index *search.Index, request search.Request, params url.Values) (search.Hits, error) {
-	if err := e.semantic(index, request, params); err != nil {
-		return search.Hits{}, err
-	}
-	withOptions(params, request.Options)
-	results, missing, err := e.multiSearch(ctx, index, pages(params)...)
-	if err != nil || missing {
-		return search.Hits{Keys: []string{}}, err
-	}
-	var similar []search.Scored
-	for _, result := range results {
-		found, err := hitsOf(index, result)
-		if err != nil {
-			return search.Hits{}, err
-		}
-		for _, hit := range found {
-			similar = append(similar, search.Scored{Key: hit.Document.ID, Score: 1 - hit.VectorDistance})
-		}
-	}
-	hits := search.Page(request, search.Ranked(index, similar))
-
-	return hits, json.Unmarshal(results[0], &hits.Raw)
-}
-
-// pages returns the searches with params of the first 1,000 matches, 250 a
-// page.
-func pages(params url.Values) []url.Values {
-	var searches []url.Values
-	for page := 1; page <= neighbors/maxPerPage; page++ {
-		one := maps.Clone(params)
-		one.Set("page", strconv.Itoa(page))
-		one.Set("per_page", strconv.Itoa(maxPerPage))
-		searches = append(searches, one)
-	}
-
-	return searches
-}
-
-// hit is a document that a Typesense search found.
-type hit struct {
-	Document struct {
-		ID string `json:"id"`
-	} `json:"document"`
-	VectorDistance float64 `json:"vector_distance"`
-}
-
-// hitsOf returns the hits of a search's result.
-func hitsOf(index *search.Index, result jsontext.Value) ([]hit, error) {
-	var found struct {
-		Hits []hit `json:"hits"`
-	}
-	if err := json.Unmarshal(result, &found); err != nil {
-		return nil, fmt.Errorf("search: Typesense's answer to a search of collection %s isn't a search result: %w", index.Name, err)
-	}
-
-	return found.Hits, nil
-}
-
-// hybrid runs a hybrid search as one multi-search of the first 1,000 text
-// matches and the first 1,000 semantic matches, 250 a page, and fuses and
-// pages both rankings with search.Fuse, as the database engine does.
-// Typesense's own fusion with alpha repeats matches from one page to the
-// next, so Laravel fuses them instead, and a hybrid search has at most 1,000
-// matches.
-func (e *Engine) hybrid(ctx context.Context, index *search.Index, request search.Request, text url.Values) (search.Hits, error) {
-	semanticRequest := request
-	semanticRequest.Mode = search.SemanticSearch
-	semantic := maps.Clone(text)
-	if err := e.semantic(index, semanticRequest, semantic); err != nil {
-		return search.Hits{}, err
-	}
-	text.Set("exclude_fields", semantic.Get("exclude_fields"))
-	var searches []url.Values
-	for _, params := range []url.Values{text, semantic} {
-		withOptions(params, request.Options)
-		searches = append(searches, pages(params)...)
-	}
-	results, missing, err := e.multiSearch(ctx, index, searches...)
-	if err != nil || missing {
-		return search.Hits{Keys: []string{}}, err
-	}
-
-	var textKeys []string
-	var similar []search.Scored
-	for i, result := range results {
-		found, err := hitsOf(index, result)
-		if err != nil {
-			return search.Hits{}, err
-		}
-		for _, hit := range found {
-			if i < len(results)/2 {
-				textKeys = append(textKeys, hit.Document.ID)
-			} else {
-				similar = append(similar, search.Scored{Key: hit.Document.ID, Score: 1 - hit.VectorDistance})
-			}
-		}
-	}
-	hits := search.Fuse(index, request, textKeys, search.Ranked(index, similar))
-	var first, firstSemantic any
-	if err := errors.Join(json.Unmarshal(results[0], &first), json.Unmarshal(results[len(results)/2], &firstSemantic)); err != nil {
-		return search.Hits{}, err
-	}
-	hits.Raw = map[string]any{"results": []any{first, firstSemantic}}
-
-	return hits, nil
-}
-
-// semantic sets the parameters of a semantic search in params: a
-// vector_query of the embedding field, with the terms' embedding when the
-// application embeds, and the least similarity as a distance threshold. A
-// semantic search of an application's embeddings matches every document by
-// its vector, and one of Typesense's embeddings queries the embedding field
-// with the terms.
+// semantic sets the parameters of a semantic or hybrid search in params, as
+// Scout's Typesense engine does. With the application's embeddings, a
+// semantic search lists every document by its vector, and a hybrid search
+// queries the text fields beside it. With Typesense's embeddings, a semantic
+// search queries the embedding field with the terms, and a hybrid search
+// queries it after the text fields, with a weight of 0. The vector_query
+// holds the terms' embedding when the application embeds, how many
+// neighbors to count, a hybrid search's alpha, the semantic weight's share
+// of both weights, and MinSimilarity as a distance threshold.
 func (e *Engine) semantic(index *search.Index, request search.Request, params url.Values) error {
 	column, vector := nativeField, ""
-	if f, ok := index.Embedding(); ok {
+	f, embeds := index.Embedding()
+	switch {
+	case embeds:
 		column = f.Column
 		components := make([]string, len(request.Vector))
 		for i, c := range request.Vector {
 			components[i] = strconv.FormatFloat(float64(c), 'g', -1, 32)
 		}
-		vector = strings.Join(components, ",")
-		params.Set("q", "*")
-	} else if e.settings.EmbeddingModel == "" {
+		vector = strings.Join(components, ", ")
+		if request.Mode == search.SemanticSearch {
+			params.Set("q", "*")
+		}
+	case e.settings.EmbeddingModel == "":
 		return fmt.Errorf("search: a semantic or hybrid search of collection %s needs embeddings; tag a db.Vector field of %s search:\"embedding,dimensions=N\" and set laravel.Options.SearchEmbedder, or set TYPESENSE_EMBEDDING_MODEL to a model Typesense embeds with, such as ts/all-MiniLM-L12-v2", index.Name, index.Model)
-	} else {
+	case request.Mode == search.SemanticSearch:
+		// Remote embedders reject prefix searches on embedding fields...
 		params.Set("query_by", nativeField)
 		params.Del("query_by_weights")
 		params.Set("prefix", "false")
+	default:
+		fields := len(strings.Split(params.Get("query_by"), ","))
+		params.Set("query_by", params.Get("query_by")+","+nativeField)
+		if params.Has("query_by_weights") {
+			params.Set("query_by_weights", params.Get("query_by_weights")+",0")
+		}
+		params.Set("prefix", strings.Repeat("true,", fields)+"false")
 	}
 
-	params.Set("vector_query", fmt.Sprintf("%s:([%s], k: %d, distance_threshold: %s)", column, vector, max(request.Offset+request.Limit, neighbors), strconv.FormatFloat(1-request.MinSimilarity, 'f', -1, 64)))
+	options := []string{"k: " + strconv.Itoa(max(request.Offset+request.Limit, neighbors))}
+	if request.Mode == search.HybridSearch {
+		options = append(options, "alpha: "+strconv.FormatFloat(request.SemanticWeight/(request.TextWeight+request.SemanticWeight), 'f', -1, 64))
+	}
+	if request.MinSimilarity != nil {
+		options = append(options, "distance_threshold: "+strconv.FormatFloat(1-*request.MinSimilarity, 'f', -1, 64))
+	}
+	params.Set("vector_query", column+":(["+strings.Join(append([]string{vector + "]"}, options...), ", ")+")")
 	params.Set("exclude_fields", column)
 
 	return nil

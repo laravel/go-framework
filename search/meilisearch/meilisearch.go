@@ -16,20 +16,14 @@
 //
 // A model's embedding field becomes a userProvided embedder named after the
 // field's column, which search:index adds to the index, and documents hold
-// the field's vector under _vectors. A semantic search sends the terms'
-// embedding with a semanticRatio of 1 and a ranking score threshold for its
-// least similarity, in a multi-search for the first 1,000 matches, and ranks
-// them by their ranking scores with search.Ranked, which puts ties newest key
-// first. A hybrid search sends a text query and that semantic query in one
-// multi-search, and fuses their rankings as the database engine does, with
-// search.Fuse.
+// the field's vector under _vectors. A semantic or hybrid search sends the
+// terms' embedding with Meilisearch's hybrid parameter, whose semanticRatio
+// is 1 for a semantic search and the semantic weight's share of both weights
+// for a hybrid one, and MinSimilarity as the rankingScoreThreshold.
 //
 // The search:index command reads each index's settings and sends only the
 // settings that differ, so running it again queues no task. Options merge
-// into each search, replacing Laravel's parameters of the same name, except
-// filter, which joins Laravel's filter with AND. A semantic search's raw answer is one search answer, as a
-// text search's is, and a hybrid search's is the multi-search answer, whose
-// results hold the text search's answer and then the semantic search's.
+// into each search, replacing Laravel's parameters of the same name.
 // Meilisearch adds documents to an index in the background, so a search may
 // not find a write for a moment.
 //
@@ -59,10 +53,6 @@ import (
 	"go.laravel.com/httpclient"
 	"go.laravel.com/search"
 )
-
-// fused is how many text matches and semantic matches a hybrid search
-// fuses.
-const fused = 1000
 
 // Engine is the meilisearch [search.Engine].
 type Engine struct {
@@ -137,7 +127,9 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 		body["sort"] = sort
 	}
 	if request.Mode != search.TextSearch {
-		return e.byMeaning(ctx, index, request, body)
+		if err := e.semantic(index, request, body); err != nil {
+			return search.Hits{}, err
+		}
 	}
 	// Pages count every match, which offset and limit only estimate...
 	if request.Offset%request.Limit == 0 {
@@ -179,77 +171,10 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 	return hits, nil
 }
 
-// byMeaning runs a semantic or hybrid search as one multi-search: a query
-// of the first 1,000 semantic matches at least the least similarity
-// similar, with their ranking scores, and for a hybrid search a query of the
-// first 1,000 text matches before it. It sorts the semantic matches with
-// search.Ranked, since Meilisearch breaks their ties oldest key first, and
-// pages them, or fuses and pages both rankings with search.Fuse. The text
-// query is a plain search of the terms, which ranks as one with a
-// semanticRatio of 0 does, without embedding them.
-func (e *Engine) byMeaning(ctx context.Context, index *search.Index, request search.Request, body map[string]any) (search.Hits, error) {
-	body["indexUid"], body["limit"] = index.Name, fused
-	semantic := maps.Clone(body)
-	if err := e.semantic(index, request, semantic); err != nil {
-		return search.Hits{}, err
-	}
-	queries := []any{semantic}
-	if request.Mode == search.HybridSearch {
-		queries = []any{body, semantic}
-	}
-	for _, query := range queries {
-		maps.Copy(query.(map[string]any), request.Options)
-	}
-
-	res, err := e.client().JSON(map[string]any{"queries": queries}).Post(ctx, "/multi-search")
-	if err == nil && res.Status == 404 && code(res) == "index_not_found" {
-		return search.Hits{Keys: []string{}}, nil
-	}
-	if err := answered(res, err, "POST", "/multi-search"); err != nil {
-		return search.Hits{}, err
-	}
-	var found struct {
-		Results []struct {
-			Hits []map[string]jsontext.Value `json:"hits"`
-		} `json:"results"`
-	}
-	var raw struct {
-		Results []map[string]any `json:"results"`
-	}
-	if err := cmp.Or(json.Unmarshal(res.Body, &found), json.Unmarshal(res.Body, &raw)); err != nil || len(found.Results) != len(queries) {
-		return search.Hits{}, fmt.Errorf("search: Meilisearch's answer to a multi-search of index %s isn't %d search results: %v", index.Name, len(queries), err)
-	}
-	var scored []search.Scored
-	for _, hit := range found.Results[len(queries)-1].Hits {
-		var score float64
-		if err := json.Unmarshal(hit["_rankingScore"], &score); err != nil {
-			return search.Hits{}, fmt.Errorf("search: Meilisearch's semantic match in index %s has no ranking score: %w", index.Name, err)
-		}
-		scored = append(scored, search.Scored{Key: keyText(hit[index.Key.Column]), Score: score})
-	}
-	ranked := search.Ranked(index, scored)
-	hits := search.Page(request, ranked)
-	if request.Mode == search.HybridSearch {
-		var text []string
-		for _, hit := range found.Results[0].Hits {
-			text = append(text, keyText(hit[index.Key.Column]))
-		}
-		hits = search.Fuse(index, request, text, ranked)
-	}
-	// A semantic search's raw answer is its one search's answer, as a text
-	// search's is, and a hybrid search's holds the text and the semantic
-	// search's answers, whose facets count different matches...
-	hits.Raw = raw.Results[0]
-	if request.Mode == search.HybridSearch {
-		hits.Raw = map[string]any{"results": []any{raw.Results[0], raw.Results[1]}}
-	}
-
-	return hits, nil
-}
-
-// semantic adds the parameters of a semantic search to body: the embedder,
-// the terms' embedding when the application embeds, the least similarity,
-// and the matches' ranking scores.
+// semantic adds the parameters of a semantic or hybrid search to body: the
+// embedder with its semantic ratio, 1 for a semantic search and the semantic
+// weight's share for a hybrid one, the terms' embedding when the application
+// embeds, and the search's least similarity as a ranking score threshold.
 func (e *Engine) semantic(index *search.Index, request search.Request, body map[string]any) error {
 	var embedder string
 	switch configured := e.settings.Embedder.(type) {
@@ -264,10 +189,14 @@ func (e *Engine) semantic(index *search.Index, request search.Request, body map[
 	} else if embedder == "" {
 		return fmt.Errorf("search: a semantic or hybrid search of index %s needs embeddings; tag a db.Vector field of %s search:\"embedding,dimensions=N\" and set laravel.Options.SearchEmbedder, or set MEILISEARCH_EMBEDDING_SOURCE to huggingFace or openAi so search:index sets up an embedder, or MEILISEARCH_EMBEDDER to an embedder in the index's settings", index.Name, index.Model)
 	}
-	// A semantic search's ranking score is (1 + cosine similarity) / 2...
-	body["rankingScoreThreshold"] = (1 + request.MinSimilarity) / 2
-	body["hybrid"] = map[string]any{"embedder": embedder, "semanticRatio": 1}
-	body["showRankingScore"] = true
+	ratio := 1.0
+	if request.Mode == search.HybridSearch {
+		ratio = request.SemanticWeight / (request.TextWeight + request.SemanticWeight)
+	}
+	body["hybrid"] = map[string]any{"embedder": embedder, "semanticRatio": ratio}
+	if request.MinSimilarity != nil {
+		body["rankingScoreThreshold"] = *request.MinSimilarity
+	}
 
 	return nil
 }

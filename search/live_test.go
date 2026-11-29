@@ -212,32 +212,28 @@ func TestEnginesAnswerSemanticSearchesForReal(t *testing.T) {
 
 			// "pasta" embeds as [1 0 0 1]: the carbonara note's similarity is 1,
 			// the spaghetti note's 0.71, the Japan note's 0.22, and the cake's
-			// 0.17...
-			eventually(t, ctx, "the notes at least 0.6 similar to pasta", search.Query[note]("pasta").Semantic(), []string{"How I make carbonara", "Spaghetti for dessert"})
-			eventually(t, ctx, "the notes at least 0.8 similar to pasta", search.Query[note]("pasta").Semantic().MinSimilarity(0.8), []string{"How I make carbonara"})
-			eventually(t, ctx, "the desserts similar to pasta", search.Query[note]("pasta").Semantic().WhereEq("category", "dessert"), []string{"Spaghetti for dessert"})
+			// 0.17. Without MinSimilarity, an engine that keeps an index
+			// finds every note, most similar first...
+			all := []string{"How I make carbonara", "Spaghetti for dessert", "Packing for Japan", "Chocolate cake"}
+			eventually(t, ctx, "the notes similar to pasta", search.Query[note]("pasta").Semantic(), all)
+			// ...and MinSimilarity(0.8) is a distance threshold of 0.2 on
+			// Typesense, a ranking score threshold of 0.8 on Meilisearch, whose
+			// semantic ranking score is (1 + similarity) / 2, and nothing on
+			// Turbopuffer, which has no threshold...
+			similar := map[string][]string{"typesense": all[:1], "meilisearch": all[:2], "turbopuffer": all}[engine.name]
+			eventually(t, ctx, "the notes with MinSimilarity(0.8) to pasta", search.Query[note]("pasta").Semantic().MinSimilarity(0.8), similar)
+			eventually(t, ctx, "the desserts similar to pasta", search.Query[note]("pasta").Semantic().WhereEq("category", "dessert"), []string{"Spaghetti for dessert", "Chocolate cake"})
 			// Only the spaghetti note's text says pasta, and it's second by
-			// meaning, so it leads the fusion. Every engine keeps only the
-			// semantic matches at least 0.6 similar, so neither the Japan
-			// note nor the cake, which match neither, is found...
-			eventually(t, ctx, "the hybrid search for pasta", search.Query[note]("pasta").Hybrid(), []string{"Spaghetti for dessert", "How I make carbonara"})
+			// meaning, so rank fusion puts it first, but Meilisearch combines
+			// scores, and the carbonara note's similarity of 1 leads...
+			fused := []string{"Spaghetti for dessert", "How I make carbonara", "Packing for Japan", "Chocolate cake"}
+			if engine.name == "meilisearch" {
+				fused = all
+			}
+			eventually(t, ctx, "the hybrid search for pasta", search.Query[note]("pasta").Hybrid(), fused)
 			page, err := search.Query[note]("pasta").Semantic().Paginate(ctx, pagination.Page{Number: 2, Size: 1})
-			if err != nil || page.Total() != 2 || len(page.Items()) != 1 || page.Items()[0].Title != "Spaghetti for dessert" {
-				t.Errorf("page 2 of the semantic search is %v of %d, %v, want the spaghetti note of 2", page, page.Total(), err)
-			}
-
-			// Two notes with the same embedding tie, and come newest first,
-			// as on the database engine. Neither says dessert, so a hybrid
-			// search that Laravel fuses ranks them by meaning alone, though
-			// Typesense fuses its own...
-			for _, title := range []string{"Sweet cake one", "Sweet cake two"} {
-				if err := model.Create(ctx, &note{Title: title, Category: "tied"}); err != nil {
-					t.Fatal(err)
-				}
-			}
-			eventually(t, ctx, "the tied notes", search.Query[note]("dessert").Semantic().WhereEq("category", "tied"), []string{"Sweet cake two", "Sweet cake one"})
-			if engine.name != "typesense" {
-				eventually(t, ctx, "the tied notes of a hybrid search", search.Query[note]("dessert").Hybrid().WhereEq("category", "tied"), []string{"Sweet cake two", "Sweet cake one"})
+			if err != nil || page.Total() != 4 || len(page.Items()) != 1 || page.Items()[0].Title != "Spaghetti for dessert" {
+				t.Errorf("page 2 of the semantic search is %v of %d, %v, want the spaghetti note of 4", page, page.Total(), err)
 			}
 		})
 	}
@@ -308,10 +304,10 @@ func TestEnginesEmbedNativelyForReal(t *testing.T) {
 				titles = append(titles, p.Title)
 			}
 			t.Logf("%s: the hybrid search for carbonara found %q, %v", engine.name, titles, err)
-			// Hello World is less than 0.6 similar to carbonara, and doesn't
-			// say it...
-			if want := []string{"Carbonara at home", "Draft about carbonara", "Weeknight dinners"}; err != nil || !slices.Equal(titles, want) {
-				t.Errorf("the hybrid search for carbonara found %q, %v, want %q", titles, err, want)
+			// The post about cooking carbonara leads both rankings, and each
+			// engine orders the rest as its own fusion does...
+			if err != nil || len(titles) != 4 || titles[0] != "Carbonara at home" {
+				t.Errorf("the hybrid search for carbonara found %q, %v, want every post, Carbonara at home first", titles, err)
 			}
 		})
 	}

@@ -229,8 +229,9 @@ type Request struct {
 	// itself, or returns an error that says how to embed them.
 	Vector db.Vector
 	// MinSimilarity is the least cosine similarity, from 0 to 1, of a
-	// semantic or hybrid search's semantic matches.
-	MinSimilarity float64
+	// semantic or hybrid search's matches, or nil when the search didn't
+	// set one, so the engine applies its own.
+	MinSimilarity *float64
 	// TextWeight and SemanticWeight weigh a hybrid search's text and
 	// semantic rankings, each positive.
 	TextWeight, SemanticWeight float64

@@ -55,10 +55,10 @@ const (
 //	posts, err := search.Query[models.Post](q).Semantic().MinSimilarity(0.7).Limit(10).Get(r)
 //
 // The model needs a db.Vector field tagged search:"embedding,dimensions=N",
-// and the application an [Embedder] in laravel.Options.SearchEmbedder. The
-// matches are the models whose similarity is at least [Builder.MinSimilarity],
-// 0.6 by default. The search's terminals return an error when it also has an
-// order, because similarity is the order.
+// and the application an [Embedder] in laravel.Options.SearchEmbedder. On the
+// database engine, the matches are the models whose similarity is at least
+// [Builder.MinSimilarity], 0.6 by default. The search's terminals return an
+// error when it also has an order, because similarity is the order.
 func (b *Builder[T]) Semantic() *Builder[T] {
 	c := *b
 	c.mode = SemanticSearch
@@ -67,14 +67,16 @@ func (b *Builder[T]) Semantic() *Builder[T] {
 }
 
 // Hybrid makes the search rank the models by both their text and their
-// meaning, and returns a new Builder. It fuses the first 1,000 text matches
-// and the first 1,000 semantic matches, so the models that both rankings
-// place high come first, and each ranking counts as [Builder.Weights] says:
+// meaning, and returns a new Builder. The models that both rankings place
+// high come first, and each ranking counts as [Builder.Weights] says:
 //
 //	posts, err := search.Query[models.Post](q).Hybrid().Weights(1, 2).Paginate(r, r.Page(15))
 //
-// It needs what [Builder.Semantic] needs. A hybrid search has at most 1,000
-// matches, and its terminals return an error when it also has an order.
+// It needs what [Builder.Semantic] needs, and its terminals return an error
+// when it also has an order. The database engine fuses the first 1,000 text
+// matches and the first 1,000 semantic matches, so a hybrid search there has
+// at most 1,000 matches, and an engine that keeps an index fuses the
+// rankings itself.
 func (b *Builder[T]) Hybrid() *Builder[T] {
 	c := *b
 	c.mode = HybridSearch
@@ -84,8 +86,9 @@ func (b *Builder[T]) Hybrid() *Builder[T] {
 
 // MinSimilarity sets the least cosine similarity, from 0 to 1, of a semantic
 // search's matches, or of a hybrid search's semantic matches, and returns a
-// new Builder. It's 0.6 by default. The search's terminals return an error
-// when the search isn't semantic or hybrid.
+// new Builder. It's 0.6 by default on the database engine, and an engine
+// that keeps an index applies its own threshold without it. The search's
+// terminals return an error when the search isn't semantic or hybrid.
 func (b *Builder[T]) MinSimilarity(similarity float64) *Builder[T] {
 	c := *b
 	c.minSimilarity = &similarity
@@ -243,7 +246,7 @@ func (b *Builder[T]) hybrid(ctx context.Context, ix *index, vector db.Vector) ([
 	}
 	textWeight, semanticWeight := b.weighed()
 
-	return fuse(text, semantic, textWeight, semanticWeight, keyString, compareKeys), nil
+	return fuse(text, semantic, textWeight, semanticWeight), nil
 }
 
 // keysOf returns the keys of the models that q reads, in its order.
@@ -260,82 +263,21 @@ func (b *Builder[T]) keysOf(ctx context.Context, ix *index, q *model.Builder[T])
 	return all, nil
 }
 
-// Scored is a document that a semantic search found: its key, as text, and
-// its score, the higher the better, such as its cosine similarity to the
-// terms.
-type Scored struct {
-	Key   string
-	Score float64
-}
-
-// Ranked returns the keys of matches, the highest score first, and the
-// matches that tie newest key first, as the database engine orders them.
-// An engine that returns a semantic search's matches in its own order of
-// ties sorts them with Ranked.
-func Ranked(index *Index, matches []Scored) []string {
-	sorted := slices.Clone(matches)
-	newer := keyOrder(index)
-	slices.SortStableFunc(sorted, func(a, b Scored) int {
-		return cmp.Or(cmp.Compare(b.Score, a.Score), newer(b.Key, a.Key))
-	})
-	keys := make([]string, len(sorted))
-	for i, m := range sorted {
-		keys[i] = m.Key
-	}
-
-	return keys
-}
-
-// Page returns the hits of a search, request, that found keys, best first:
-// the page of them that request's Offset and Limit ask for, which is empty
-// past the last, with Total counting them all.
-func Page(request Request, keys []string) Hits {
-	from := min(request.Offset, len(keys))
-
-	return Hits{Keys: slices.Clone(keys[from:min(from+request.Limit, len(keys))]), Total: len(keys), Raw: map[string]any{}}
-}
-
-// Fuse returns the hits of a hybrid search, request, of index from the keys
-// of its text matches and of its semantic matches, each as text and best
-// first, as [Ranked] sorts semantic matches. It fuses the first 1,000 of
-// each by weighted reciprocal rank fusion: each ranking gives the key at
-// rank r, counting from 1, weight / (60 + r), with request's TextWeight and
-// SemanticWeight, and the keys with the highest sums come first, with ties
-// newest key first. It keeps at most 1,000, and returns the [Page] of them
-// that request asks for.
-//
-// The database engine and the engines that can't fuse
-// rankings themselves share Fuse, so a hybrid search ranks alike on each.
-func Fuse(index *Index, request Request, text, semantic []string) Hits {
-	fused := fuse(text, semantic, request.TextWeight, request.SemanticWeight, func(key string) string { return key }, keyOrder(index))
-
-	return Page(request, fused)
-}
-
-// keyOrder returns the order of index's keys as text, from oldest to
-// newest: integer keys by value, and other keys by their text.
-func keyOrder(index *Index) func(a, b string) int {
-	if index.Key.Kind != Int {
-		return strings.Compare
-	}
-
-	// Integer keys have no leading zeros, so the longer one is larger...
-	return func(a, b string) int { return cmp.Or(cmp.Compare(len(a), len(b)), strings.Compare(a, b)) }
-}
-
-// fuse returns the keys of the text and semantic rankings as [Fuse]
-// describes, without paging them. id returns a key's identity, and compare
-// orders two keys, the newer last.
-func fuse[K any](text, semantic []K, textWeight, semanticWeight float64, id func(K) string, compare func(a, b K) int) []K {
+// fuse returns the keys of a hybrid search's text and semantic rankings,
+// each best first, by weighted reciprocal rank fusion: each ranking gives the
+// key at rank r, counting from 1, weight / (60 + r), and the keys with the
+// highest sums come first, with ties newest key first. It fuses the first
+// fusedHits of each ranking, and keeps at most fusedHits.
+func fuse(text, semantic []any, textWeight, semanticWeight float64) []any {
 	scores := map[string]float64{}
-	var keys []K
+	var keys []any
 	for _, r := range []struct {
-		keys   []K
+		keys   []any
 		weight float64
 	}{{text, textWeight}, {semantic, semanticWeight}} {
 		seen := map[string]bool{}
 		for rank, key := range r.keys[:min(len(r.keys), fusedHits)] {
-			k := id(key)
+			k := keyString(key)
 			if seen[k] {
 				continue
 			}
@@ -346,8 +288,8 @@ func fuse[K any](text, semantic []K, textWeight, semanticWeight float64, id func
 			scores[k] += r.weight / float64(rankConstant+rank+1)
 		}
 	}
-	slices.SortStableFunc(keys, func(a, b K) int {
-		return cmp.Or(cmp.Compare(scores[id(b)], scores[id(a)]), compare(b, a))
+	slices.SortStableFunc(keys, func(a, b any) int {
+		return cmp.Or(cmp.Compare(scores[keyString(b)], scores[keyString(a)]), compareKeys(b, a))
 	})
 
 	return keys[:min(len(keys), fusedHits)]

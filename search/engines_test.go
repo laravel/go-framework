@@ -225,7 +225,7 @@ func TestMeilisearchSetsUpItsOwnEmbedder(t *testing.T) {
 	if _, err := search.Query[post]("pasta recipes").Semantic().Get(ctx); err != nil {
 		t.Fatal(err)
 	}
-	assertJSON(t, "the semantic search", sent(http, "POST /multi-search")[0].Body, `{"queries":[{"indexUid":"searchtest_posts","q":"pasta recipes","hybrid":{"embedder":"laravel","semanticRatio":1},"rankingScoreThreshold":0.8,"showRankingScore":true,"limit":1000}]}`)
+	assertJSON(t, "the semantic search", sent(http, "POST /indexes/searchtest_posts/search")[0].Body, `{"q":"pasta recipes","hybrid":{"embedder":"laravel","semanticRatio":1},"page":1,"hitsPerPage":1000}`)
 
 	// Without MEILISEARCH_EMBEDDING_SOURCE, the embedder search:index set up
 	// goes...
@@ -1016,7 +1016,6 @@ func noteTitles(t *testing.T, notes []note, err error) []string {
 
 func TestMeilisearchSearchesByMeaning(t *testing.T) {
 	indexes := meilisearchIndexes()
-	var tied atomic.Bool
 	ctx, client, http := vectorEngineClient(t, func(cfg *config.Config) {
 		cfg.Search.Engine = "meilisearch"
 		cfg.Search.Meilisearch = config.Meilisearch{Host: "http://meili.test", Key: "secret", Embedder: config.NamedEmbedder{Name: "posts-embedder"}}
@@ -1024,41 +1023,16 @@ func TestMeilisearchSearchesByMeaning(t *testing.T) {
 		if answer, ok := indexes(req); ok {
 			return answer
 		}
-		if routeOf(req) == "POST /indexes/searchtest_notes/search" {
-			return httpclienttest.JSON(map[string]any{"hits": []any{}, "totalHits": 0, "facetDistribution": map[string]any{"category": map[string]any{"dinner": 1}}})
-		}
-		if routeOf(req) != "POST /multi-search" {
+		if !strings.HasSuffix(routeOf(req), "/search") {
 			return httpclienttest.JSON(map[string]any{"taskUid": 1}).WithStatus(202)
 		}
-		var body struct {
-			Queries []struct {
-				IndexUID string `json:"indexUid"`
-			} `json:"queries"`
+		// Meilisearch ranks the matches of a search with a hybrid
+		// parameter itself, here the spaghetti note before the older
+		// carbonara note, and counts their categories...
+		if strings.Contains(string(req.Body), `"hybrid"`) {
+			return httpclienttest.JSON(map[string]any{"hits": []any{map[string]any{"id": 3}, map[string]any{"id": 1}}, "totalHits": 2, "facetDistribution": map[string]any{"category": map[string]any{"dessert": 2}}})
 		}
-		_ = json.Unmarshal(req.Body, &body)
-		hit := func(id int, score float64) any { return map[string]any{"id": id, "_rankingScore": score} }
-		// A semantic search of the notes finds the carbonara and the
-		// spaghetti note, and a hybrid search's text query finds the
-		// spaghetti note and its semantic query the cake and the
-		// spaghetti note, at least 0.6 similar...
-		text, semantic := []any{hit(3, 1)}, []any{hit(1, 0.95), hit(3, 0.85)}
-		if len(body.Queries) == 2 {
-			semantic = []any{hit(2, 0.9), hit(3, 0.85)}
-		}
-		// ...or the carbonara and the spaghetti note tie, which Meilisearch
-		// returns oldest first...
-		if tied.Load() {
-			text, semantic = []any{}, []any{hit(1, 0.9), hit(3, 0.9)}
-		}
-		if body.Queries[0].IndexUID == "searchtest_posts" {
-			semantic = []any{hit(2, 0.9), hit(3, 0.8)}
-		}
-		// ...and each answer counts its matches' categories...
-		results := []any{map[string]any{"hits": semantic, "facetDistribution": map[string]any{"category": map[string]any{"dessert": 2}}}}
-		if len(body.Queries) == 2 {
-			results = []any{map[string]any{"hits": text, "facetDistribution": map[string]any{"category": map[string]any{"dessert": 1}}}, results[0]}
-		}
-		return httpclienttest.JSON(map[string]any{"results": results})
+		return httpclienttest.JSON(map[string]any{"hits": []any{}, "totalHits": 0})
 	})
 
 	// Meilisearch reads a document's embedding from _vectors, under the
@@ -1071,76 +1045,35 @@ func TestMeilisearchSearchesByMeaning(t *testing.T) {
 		t.Errorf("sent the note without text as %v, want a null embedding", d)
 	}
 
+	// A semantic search sends the terms' embedding with a semanticRatio of
+	// 1, and keeps Meilisearch's order...
 	found, err := search.Query[note]("pasta").Semantic().Limit(10).Get(ctx)
-	if got := noteTitles(t, found, err); !slices.Equal(got, []string{"How I make carbonara", "Spaghetti for dessert"}) {
-		t.Errorf("found %q", got)
+	if got := noteTitles(t, found, err); !slices.Equal(got, []string{"Spaghetti for dessert", "How I make carbonara"}) {
+		t.Errorf("found %q, want Meilisearch's order", got)
 	}
-	// A semantic search's least similarity of 0.6 is a ranking score of
-	// 0.8, and Laravel pages its first 1,000 matches...
-	assertJSON(t, "the semantic search", sent(http, "POST /multi-search")[0].Body, `{"queries":[{"indexUid":"searchtest_notes","q":"pasta","vector":[1,0,0,1],"hybrid":{"embedder":"embedding","semanticRatio":1},"rankingScoreThreshold":0.8,"showRankingScore":true,"limit":1000}]}`)
+	assertJSON(t, "the semantic search", sent(http, "POST /indexes/searchtest_notes/search")[0].Body, `{"q":"pasta","vector":[1,0,0,1],"hybrid":{"embedder":"embedding","semanticRatio":1},"page":1,"hitsPerPage":10}`)
 
-	// A hybrid search fuses a text query's matches and the semantic
-	// query's in Go: the spaghetti note's 1/61 + 3/62 beats the cake's
-	// 3/61...
-	hybrid, err := search.Query[note]("pasta").Hybrid().Weights(1, 3).WhereEq("category", "dessert").Get(ctx)
-	if got := noteTitles(t, hybrid, err); !slices.Equal(got, []string{"Spaghetti for dessert", "Chocolate cake"}) {
-		t.Errorf("the hybrid search found %q, want the fused order", got)
+	// ...and a hybrid search's semanticRatio is the semantic weight's
+	// share of both weights, with MinSimilarity as the ranking score
+	// threshold...
+	page, err := search.Query[note]("pasta").Hybrid().Weights(1, 3).MinSimilarity(0.5).WhereEq("category", "dessert").Paginate(ctx, pagination.Page{Number: 2, Size: 1})
+	if err != nil || page.Total() != 2 {
+		t.Errorf("the hybrid search's page has %d matches, %v, want Meilisearch's 2", page.Total(), err)
 	}
-	filter := `"indexUid":"searchtest_notes","q":"pasta","filter":"category=\"dessert\"","limit":1000`
-	assertJSON(t, "the hybrid search", sent(http, "POST /multi-search")[1].Body, `{"queries":[{`+filter+`},{`+filter+`,"vector":[1,0,0,1],"hybrid":{"embedder":"embedding","semanticRatio":1},"rankingScoreThreshold":0.8,"showRankingScore":true}]}`)
-	for _, test := range []struct {
-		page int
-		want []string
-	}{{2, []string{"Chocolate cake"}}, {3, []string{}}} {
-		page, err := search.Query[note]("pasta").Hybrid().Weights(1, 3).Paginate(ctx, pagination.Page{Number: test.page, Size: 1})
-		if err != nil || page.Total() != 2 || !slices.Equal(titlesOf(page.Items()), test.want) {
-			t.Errorf("page %d of the hybrid search has %q of %d, %v, want %q of 2", test.page, titlesOf(page.Items()), page.Total(), err, test.want)
-		}
-	}
+	assertJSON(t, "the hybrid search", sent(http, "POST /indexes/searchtest_notes/search")[1].Body, `{"q":"pasta","filter":"category=\"dessert\"","vector":[1,0,0,1],"hybrid":{"embedder":"embedding","semanticRatio":0.75},"rankingScoreThreshold":0.5,"page":2,"hitsPerPage":1}`)
 
 	// The posts have no embedding field, so Meilisearch embeds the terms
 	// with MEILISEARCH_EMBEDDER...
-	posts, err := search.Query[post]("pasta recipes").Semantic().MinSimilarity(0.5).Limit(10).Get(ctx)
-	if got := searchedTitles(t, posts, err); !slices.Equal(got, []string{"Carbonara at home", "Weeknight dinners"}) {
-		t.Errorf("found %q", got)
+	if _, err := search.Query[post]("pasta recipes").Semantic().Limit(10).Get(ctx); err != nil {
+		t.Fatal(err)
 	}
-	searches := sent(http, "POST /multi-search")
-	assertJSON(t, "the semantic search of posts", searches[len(searches)-1].Body, `{"queries":[{"indexUid":"searchtest_posts","q":"pasta recipes","hybrid":{"embedder":"posts-embedder","semanticRatio":1},"rankingScoreThreshold":0.75,"showRankingScore":true,"limit":1000}]}`)
+	assertJSON(t, "the semantic search of posts", sent(http, "POST /indexes/searchtest_posts/search")[0].Body, `{"q":"pasta recipes","hybrid":{"embedder":"posts-embedder","semanticRatio":1},"page":1,"hitsPerPage":10}`)
 
-	// A text or semantic search's raw answer is one search's answer, and a
-	// hybrid search's holds the text and the semantic search's answers...
-	facets := func() *search.Builder[note] {
-		return search.Query[note]("pasta").Options(map[string]any{"facets": []string{"category"}})
-	}
-	for _, test := range []struct {
-		mode string
-		raw  func() (map[string]any, error)
-		want any
-	}{
-		{"text", func() (map[string]any, error) { return facets().Raw(ctx) }, map[string]any{"dinner": 1.0}},
-		{"semantic", func() (map[string]any, error) { return facets().Semantic().Raw(ctx) }, map[string]any{"dessert": 2.0}},
-	} {
-		raw, err := test.raw()
-		if got := raw["facetDistribution"]; err != nil || !reflect.DeepEqual(got, map[string]any{"category": test.want}) {
-			t.Errorf("the %s search's raw facets are %v, %v, want %v", test.mode, got, err, test.want)
-		}
-	}
-	raw, err := facets().Hybrid().Raw(ctx)
-	results, _ := raw["results"].([]any)
-	if err != nil || len(results) != 2 || !reflect.DeepEqual(results[0].(map[string]any)["facetDistribution"], map[string]any{"category": map[string]any{"dessert": 1.0}}) || !reflect.DeepEqual(results[1].(map[string]any)["facetDistribution"], map[string]any{"category": map[string]any{"dessert": 2.0}}) {
-		t.Errorf("the hybrid search's raw answer is %v, %v, want the text answer's facets and then the semantic answer's", raw, err)
-	}
-
-	// Matches that tie come newest key first, as on the database engine,
-	// in a semantic search and in the semantic ranking of a hybrid one...
-	tied.Store(true)
-	found, err = search.Query[note]("pasta").Semantic().Get(ctx)
-	if got := noteTitles(t, found, err); !slices.Equal(got, []string{"Spaghetti for dessert", "How I make carbonara"}) {
-		t.Errorf("the semantic search found the tied notes as %q, want the newer first", got)
-	}
-	hybrid, err = search.Query[note]("pasta").Hybrid().Get(ctx)
-	if got := noteTitles(t, hybrid, err); !slices.Equal(got, []string{"Spaghetti for dessert", "How I make carbonara"}) {
-		t.Errorf("the hybrid search found the tied notes as %q, want the newer first", got)
+	// A semantic or hybrid search's raw answer is Meilisearch's one
+	// answer, as a text search's is...
+	raw, err := search.Query[note]("pasta").Hybrid().Raw(ctx)
+	if err != nil || !reflect.DeepEqual(raw["facetDistribution"], map[string]any{"category": map[string]any{"dessert": 2.0}}) {
+		t.Errorf("the hybrid search's raw answer is %v, %v, want Meilisearch's answer", raw, err)
 	}
 
 	client.Command("search:index").AssertSuccessful()
@@ -1159,41 +1092,14 @@ func TestTypesenseSearchesByMeaningThroughMultiSearch(t *testing.T) {
 		cfg.Search.Engine = "typesense"
 		cfg.Search.Typesense = config.Typesense{Host: "typesense.test", Port: 8108, Protocol: "http", APIKey: "xyz", EmbeddingModel: "ts/all-MiniLM-L12-v2"}
 	}, func(req *httpclienttest.Request) httpclienttest.Answer {
+		// Typesense ranks a semantic or hybrid search itself, here the
+		// spaghetti note before the older carbonara note...
+		found := map[string]any{"found": 2, "hits": []any{map[string]any{"document": map[string]any{"id": "3"}}, map[string]any{"document": map[string]any{"id": "1"}}}}
 		switch routeOf(req) {
 		case "POST /collections/searchtest_notes/documents/import", "POST /collections/searchtest_posts/documents/import":
 			return httpclienttest.Text(`{"success":true}`)
 		case "POST /multi_search":
-			var body struct {
-				Searches []map[string]string `json:"searches"`
-			}
-			if err := json.Unmarshal(req.Body, &body); err != nil {
-				return httpclienttest.JSON(map[string]any{"message": err.Error()}).WithStatus(400)
-			}
-			results := []any{}
-			for _, one := range body.Searches {
-				// The text search finds the spaghetti note, and the semantic
-				// search the carbonara note, then the spaghetti note...
-				ids, distances := []string{"1", "3"}, []float64{0, 0.3}
-				if one["vector_query"] == "" {
-					ids, distances = []string{"3"}, []float64{0}
-				}
-				if one["collection"] == "searchtest_posts" {
-					ids = []string{"2", "3"}[:len(ids)]
-				}
-				// ...and a search for travel finds the cake and the trip
-				// equally similar, which Typesense returns oldest first...
-				if strings.Contains(one["vector_query"], "[0,0,1,1]") {
-					ids, distances = []string{"2", "4"}, []float64{0.2, 0.2}
-				}
-				hits := []any{}
-				for i, id := range ids {
-					if one["page"] == "1" {
-						hits = append(hits, map[string]any{"document": map[string]any{"id": id}, "vector_distance": distances[i]})
-					}
-				}
-				results = append(results, map[string]any{"found": len(ids), "hits": hits})
-			}
-			return httpclienttest.JSON(map[string]any{"results": results})
+			return httpclienttest.JSON(map[string]any{"results": []any{found}})
 		case "GET /collections/searchtest_notes", "GET /collections/searchtest_posts":
 			return httpclienttest.JSON(map[string]any{"message": "Not Found"}).WithStatus(404)
 		}
@@ -1210,68 +1116,40 @@ func TestTypesenseSearchesByMeaningThroughMultiSearch(t *testing.T) {
 		t.Errorf("sent the note without text as %v, want no embedding field", d)
 	}
 
+	// A semantic search lists every document by its vector, through
+	// multi-search, since an embedding overflows a query string, and keeps
+	// Typesense's order...
 	found, err := search.Query[note]("pasta").Semantic().Limit(10).Get(ctx)
-	if got := noteTitles(t, found, err); !slices.Equal(got, []string{"How I make carbonara", "Spaghetti for dessert"}) {
-		t.Errorf("found %q", got)
+	if got := noteTitles(t, found, err); !slices.Equal(got, []string{"Spaghetti for dessert", "How I make carbonara"}) {
+		t.Errorf("found %q, want Typesense's order", got)
 	}
-	// ...but Laravel puts the newest first, as the database engine does...
-	tied, err := search.Query[note]("travel").Semantic().Get(ctx)
-	if got := noteTitles(t, tied, err); !slices.Equal(got, []string{"Packing for Japan", "Chocolate cake"}) {
-		t.Errorf("the tied notes are %q, want the newest first", got)
+	// ...and a hybrid search queries the text fields beside the vector,
+	// with the semantic weight's share as alpha and MinSimilarity as a
+	// distance threshold...
+	hybrid, err := search.Query[note]("pasta").Hybrid().Weights(1, 3).MinSimilarity(0.5).Paginate(ctx, pagination.Page{Number: 2, Size: 1})
+	if err != nil || hybrid.Total() != 2 {
+		t.Errorf("the hybrid page has %d matches, %v, want Typesense's 2", hybrid.Total(), err)
 	}
-	// Laravel fuses the rankings: the spaghetti note leads both...
-	hybrid, err := search.Query[note]("pasta").Hybrid().Weights(1, 3).MinSimilarity(0.5).Paginate(ctx, pagination.Page{Number: 1, Size: 1})
-	if err != nil || hybrid.Total() != 2 || len(hybrid.Items()) != 1 || hybrid.Items()[0].Title != "Spaghetti for dessert" {
-		t.Errorf("the hybrid page is %v of %d, %v, want the spaghetti note of 2", hybrid.Items(), hybrid.Total(), err)
+	searches := sent(http, "POST /multi_search")
+	if len(searches) != 2 {
+		t.Fatalf("sent %d multi-searches, want 2", len(searches))
 	}
+	assertJSON(t, "the semantic search", searches[0].Body, `{"searches":[{"collection":"searchtest_notes","q":"*","query_by":"title,body","vector_query":"embedding:([1, 0, 0, 1], k: 1000)","exclude_fields":"embedding","page":"1","per_page":"10"}]}`)
+	assertJSON(t, "the hybrid search", searches[1].Body, `{"searches":[{"collection":"searchtest_notes","q":"pasta","query_by":"title,body","vector_query":"embedding:([1, 0, 0, 1], k: 1000, alpha: 0.75, distance_threshold: 0.5)","exclude_fields":"embedding","page":"2","per_page":"1"}]}`)
+
+	// The posts have no embedding field, so Typesense embeds them and the
+	// terms with TYPESENSE_EMBEDDING_MODEL: a semantic search queries the
+	// embedding field with the terms...
 	if _, err := search.Query[post]("pasta recipes").Semantic().Limit(10).Get(ctx); err != nil {
 		t.Fatal(err)
 	}
+	assertJSON(t, "the semantic search of posts", sent(http, "POST /multi_search")[2].Body, `{"searches":[{"collection":"searchtest_posts","q":"pasta recipes","query_by":"embedding","prefix":"false","vector_query":"embedding:([], k: 1000)","exclude_fields":"embedding","page":"1","per_page":"10"}]}`)
+	// ...and a hybrid search queries it after the text fields, with a
+	// weight of 0 and without prefixes...
 	if _, err := search.Query[post]("pasta").Hybrid().Limit(10).Get(ctx); err != nil {
 		t.Fatal(err)
 	}
-	searches := sent(http, "POST /multi_search")
-	if len(searches) != 5 {
-		t.Fatalf("sent %d multi-searches, want 5", len(searches))
-	}
-	searches = slices.Delete(searches, 1, 2)
-	var page = func(n int, params string) string {
-		return `{"collection":"searchtest_notes",` + params + `,"page":"` + strconv.Itoa(n) + `","per_page":"250"}`
-	}
-	// A semantic search reads the first 1,000 matches, which Laravel sorts
-	// and pages...
-	var semanticSearches []string
-	for n := 1; n <= 4; n++ {
-		semanticSearches = append(semanticSearches, page(n, `"q":"*","query_by":"title,body","vector_query":"embedding:([1,0,0,1], k: 1000, distance_threshold: 0.4)","exclude_fields":"embedding"`))
-	}
-	assertJSON(t, "the semantic search", searches[0].Body, `{"searches":[`+strings.Join(semanticSearches, ",")+`]}`)
-	var hybridSearches []string
-	for _, params := range []string{`"q":"pasta","query_by":"title,body","exclude_fields":"embedding"`, `"q":"*","query_by":"title,body","vector_query":"embedding:([1,0,0,1], k: 1000, distance_threshold: 0.5)","exclude_fields":"embedding"`} {
-		for n := 1; n <= 4; n++ {
-			hybridSearches = append(hybridSearches, page(n, params))
-		}
-	}
-	assertJSON(t, "the hybrid search", searches[1].Body, `{"searches":[`+strings.Join(hybridSearches, ",")+`]}`)
-	// The posts have no embedding field, so Typesense embeds them and the
-	// terms with TYPESENSE_EMBEDDING_MODEL...
-	var postsSearches []string
-	for n := 1; n <= 4; n++ {
-		postsSearches = append(postsSearches, `{"collection":"searchtest_posts","q":"pasta recipes","query_by":"embedding","prefix":"false","vector_query":"embedding:([], k: 1000, distance_threshold: 0.4)","exclude_fields":"embedding","page":"`+strconv.Itoa(n)+`","per_page":"250"}`)
-	}
-	assertJSON(t, "the semantic search of posts", searches[2].Body, `{"searches":[`+strings.Join(postsSearches, ",")+`]}`)
-	var posts struct {
-		Searches []map[string]string `json:"searches"`
-	}
-	if err := json.Unmarshal(searches[3].Body, &posts); err != nil || len(posts.Searches) != 8 {
-		t.Fatalf("the hybrid search of posts sent %s, %v, want 8 searches", searches[3].Body, err)
-	}
-	text, semantic := posts.Searches[0], posts.Searches[4]
-	if text["q"] != "pasta" || text["query_by"] != "title,slug,body" || text["query_by_weights"] != "3,1,1" || text["vector_query"] != "" {
-		t.Errorf("the hybrid search of posts sent the text search %v, want the terms against the text fields", text)
-	}
-	if semantic["q"] != "pasta" || semantic["query_by"] != "embedding" || semantic["vector_query"] != "embedding:([], k: 1000, distance_threshold: 0.4)" {
-		t.Errorf("the hybrid search of posts sent the semantic search %v, want the terms against Typesense's embedding", semantic)
-	}
+	assertJSON(t, "the hybrid search of posts", sent(http, "POST /multi_search")[3].Body, `{"searches":[{"collection":"searchtest_posts","q":"pasta","query_by":"title,slug,body,embedding","query_by_weights":"3,1,1,0","prefix":"true,true,true,false","vector_query":"embedding:([], k: 1000, alpha: 0.5)","exclude_fields":"embedding","page":"1","per_page":"10"}]}`)
 
 	client.Command("search:index").AssertSuccessful()
 	collections := map[string][]byte{}
@@ -1303,8 +1181,7 @@ func TestTypesenseSearchesByMeaningThroughMultiSearch(t *testing.T) {
 		{"name":"embedding","type":"float[]","facet":false,"sort":false,"optional":false,"embed":{"from":["title","slug","body"],"model_config":{"model_name":"ts/all-MiniLM-L12-v2"}}}]}`)
 }
 
-func TestTurbopufferSearchesByMeaningAndFusesRanks(t *testing.T) {
-	var tied atomic.Bool
+func TestTurbopufferSearchesByMeaning(t *testing.T) {
 	ctx, client, http := vectorEngineClient(t, func(cfg *config.Config) {
 		cfg.Search.Engine = "turbopuffer"
 		cfg.Search.Turbopuffer = config.Turbopuffer{APIKey: "tpuf_test", Region: "gcp-us-central1", EmbeddingModel: "openai/text-embedding-3-small"}
@@ -1313,34 +1190,17 @@ func TestTurbopufferSearchesByMeaningAndFusesRanks(t *testing.T) {
 		case "GET /v1/namespaces/searchtest_notes/metadata", "GET /v1/namespaces/searchtest_posts/metadata":
 			return httpclienttest.JSON(map[string]any{"status": "error", "error": "namespace not found"}).WithStatus(404)
 		case "POST /v2/namespaces/searchtest_notes/query":
-			// ...or the carbonara and the spaghetti note tie, which
-			// Turbopuffer returns oldest first...
-			if tied.Load() {
-				nearest := []any{map[string]any{"id": 1, "$dist": 0.1}, map[string]any{"id": 3, "$dist": 0.1}}
-				if strings.Contains(string(req.Body), "queries") {
-					return httpclienttest.JSON(map[string]any{"results": []any{map[string]any{"rows": []any{}}, map[string]any{"rows": nearest}}})
-				}
-				return httpclienttest.JSON(map[string]any{"rows": nearest})
+			if strings.Contains(string(req.Body), "aggregate_by") {
+				return httpclienttest.JSON(map[string]any{"aggregations": map[string]any{"count": 4}})
 			}
+			// Turbopuffer ranks the nearest neighbors, and fuses a hybrid
+			// search's rankings into one list, here the spaghetti note
+			// before the older carbonara note...
+			rows := []any{map[string]any{"id": 3, "$dist": 0.1}, map[string]any{"id": 1, "$dist": 0.2}}
 			if strings.Contains(string(req.Body), "queries") {
-				// BM25 finds the spaghetti note, and the nearest neighbors
-				// are the semantic search's below...
-				return httpclienttest.JSON(map[string]any{"results": []any{
-					map[string]any{"rows": []any{map[string]any{"id": 3, "$dist": 2.4}}},
-					map[string]any{"rows": []any{
-						map[string]any{"id": 1, "$dist": 0},
-						map[string]any{"id": 3, "$dist": 0.29},
-						map[string]any{"id": 4, "$dist": 0.78},
-					}},
-				}})
+				return httpclienttest.JSON(map[string]any{"results": []any{map[string]any{"rows": rows}}})
 			}
-			// Cosine distances of 0, 0.29, and 0.78: the Japan note is
-			// less than 0.6 similar...
-			return httpclienttest.JSON(map[string]any{"rows": []any{
-				map[string]any{"id": 1, "$dist": 0},
-				map[string]any{"id": 3, "$dist": 0.29},
-				map[string]any{"id": 4, "$dist": 0.78},
-			}})
+			return httpclienttest.JSON(map[string]any{"rows": rows})
 		case "POST /v2/namespaces/searchtest_posts/query":
 			return httpclienttest.JSON(map[string]any{"rows": []any{map[string]any{"id": 2, "$dist": 0.1}, map[string]any{"id": 3, "$dist": 0.2}}})
 		}
@@ -1356,33 +1216,31 @@ func TestTurbopufferSearchesByMeaningAndFusesRanks(t *testing.T) {
 	}
 	assertJSON(t, "the write of the note without text", writes[4].Body, `{"deletes":[5],"schema":`+schema+`,"distance_metric":"cosine_distance"}`)
 
-	found, err := search.Query[note]("pasta").Semantic().Limit(10).Get(ctx)
-	if got := noteTitles(t, found, err); !slices.Equal(got, []string{"How I make carbonara", "Spaghetti for dessert"}) {
-		t.Errorf("found %q, want the notes at least 0.6 similar", got)
+	// A semantic search ranks by the nearest neighbors, in Turbopuffer's
+	// order, which has no similarity threshold, and counts the documents
+	// that pass the filters...
+	found, err := search.Query[note]("pasta").Semantic().MinSimilarity(0.9).Limit(10).Get(ctx)
+	if got := noteTitles(t, found, err); !slices.Equal(got, []string{"Spaghetti for dessert", "How I make carbonara"}) {
+		t.Errorf("found %q, want Turbopuffer's order", got)
 	}
-	page, err := search.Query[note]("pasta").Semantic().Paginate(ctx, pagination.Page{Number: 1, Size: 1})
-	if err != nil || page.Total() != 2 || !slices.Equal(titlesOf(page.Items()), []string{"How I make carbonara"}) {
-		t.Errorf("the first page has %q of %d, %v, want the carbonara note of 2", titlesOf(page.Items()), page.Total(), err)
+	page, err := search.Query[note]("pasta").Semantic().Paginate(ctx, pagination.Page{Number: 2, Size: 1})
+	if err != nil || page.Total() != 4 || !slices.Equal(titlesOf(page.Items()), []string{"How I make carbonara"}) {
+		t.Errorf("the second page has %q of %d, %v, want the carbonara note of 4", titlesOf(page.Items()), page.Total(), err)
 	}
-	// A hybrid search keeps the neighbors at least 0.6 similar, and fuses
-	// them with the BM25 matches in Go: the spaghetti note's 1/61 + 3/62
-	// beats the carbonara note's 3/61, and the Japan note is left out...
+	// ...and a hybrid search sends the BM25 query and the nearest-neighbor
+	// query in one multi-query, which Turbopuffer fuses with the
+	// search's weights...
 	hybrid, err := search.Query[note]("pasta").Hybrid().Weights(1, 3).WhereEq("category", "dessert").Get(ctx)
 	if got := noteTitles(t, hybrid, err); !slices.Equal(got, []string{"Spaghetti for dessert", "How I make carbonara"}) {
-		t.Errorf("the hybrid search found %q, want the fused order without the Japan note", got)
-	}
-	past, err := search.Query[note]("pasta").Hybrid().Paginate(ctx, pagination.Page{Number: 3, Size: 1})
-	if err != nil || past.Total() != 2 || len(past.Items()) != 0 {
-		t.Errorf("page 3 of the hybrid search has %q of %d, %v, want none of 2", titlesOf(past.Items()), past.Total(), err)
+		t.Errorf("the hybrid search found %q, want Turbopuffer's fused order", got)
 	}
 	queries := sent(http, "POST /v2/namespaces/searchtest_notes/query")
-	// A semantic search reads the first 1,000 neighbors, which Laravel
-	// ranks, counts, and pages...
-	assertJSON(t, "the semantic search", queries[0].Body, `{"rank_by":["embedding","ANN",[1,0,0,1]],"limit":1000}`)
-	assertJSON(t, "the paged semantic search", queries[1].Body, `{"rank_by":["embedding","ANN",[1,0,0,1]],"limit":1000}`)
+	assertJSON(t, "the semantic search", queries[0].Body, `{"rank_by":["embedding","ANN",[1,0,0,1]],"limit":10}`)
+	assertJSON(t, "the paged semantic search", queries[1].Body, `{"rank_by":["embedding","ANN",[1,0,0,1]],"limit":2}`)
+	assertJSON(t, "the count of the paged semantic search", queries[2].Body, `{"aggregate_by":{"count":["Count"]}}`)
 	filter := `["category","Eq","dessert"]`
 	text := `{"rank_by":["Sum",[["Sum",[["title","BM25","pasta"],["title","BM25","pasta",{"last_as_prefix":true}]]],["Sum",[["body","BM25","pasta"],["body","BM25","pasta",{"last_as_prefix":true}]]]]],"filters":` + filter + `,"limit":1000}`
-	assertJSON(t, "the hybrid search", queries[2].Body, `{"queries":[`+text+`,{"rank_by":["embedding","ANN",[1,0,0,1]],"filters":`+filter+`,"limit":1000}]}`)
+	assertJSON(t, "the hybrid search", queries[3].Body, `{"queries":[`+text+`,{"rank_by":["embedding","ANN",[1,0,0,1]],"filters":`+filter+`,"limit":1000}],"rerank_by":["RRF",{"weights":[1,3]}]}`)
 
 	// The posts have no embedding field, so Turbopuffer embeds their text
 	// fields, joined, and the terms with TURBOPUFFER_EMBEDDING_MODEL...
@@ -1393,29 +1251,12 @@ func TestTurbopufferSearchesByMeaningAndFusesRanks(t *testing.T) {
 	if got := searchedTitles(t, posts, err); !slices.Equal(got, []string{"Carbonara at home", "Weeknight dinners"}) {
 		t.Errorf("found %q", got)
 	}
-	assertJSON(t, "the semantic search of posts", sent(http, "POST /v2/namespaces/searchtest_posts/query")[0].Body, `{"rank_by":["embedding_input","ANN",["Embed","pasta recipes"]],"limit":1000}`)
+	assertJSON(t, "the semantic search of posts", sent(http, "POST /v2/namespaces/searchtest_posts/query")[0].Body, `{"rank_by":["embedding_input","ANN",["Embed","pasta recipes"]],"limit":10}`)
 
-	// A semantic search's raw answer is its query's, and a hybrid search's
-	// holds the BM25 query's answer and then the nearest neighbors'...
-	raw, err := search.Query[note]("pasta").Semantic().Raw(ctx)
-	if rows, _ := raw["rows"].([]any); err != nil || len(rows) != 3 {
-		t.Errorf("the semantic search's raw answer is %v, %v, want its query's 3 rows", raw, err)
-	}
-	raw, err = search.Query[note]("pasta").Hybrid().Raw(ctx)
-	if results, _ := raw["results"].([]any); err != nil || len(results) != 2 {
-		t.Errorf("the hybrid search's raw answer is %v, %v, want the 2 queries' answers", raw, err)
-	}
-
-	// Matches that tie come newest key first, as on the database engine,
-	// in a semantic search and in the semantic ranking of a hybrid one...
-	tied.Store(true)
-	found, err = search.Query[note]("pasta").Semantic().Get(ctx)
-	if got := noteTitles(t, found, err); !slices.Equal(got, []string{"Spaghetti for dessert", "How I make carbonara"}) {
-		t.Errorf("the semantic search found the tied notes as %q, want the newer first", got)
-	}
-	hybrid, err = search.Query[note]("pasta").Hybrid().Get(ctx)
-	if got := noteTitles(t, hybrid, err); !slices.Equal(got, []string{"Spaghetti for dessert", "How I make carbonara"}) {
-		t.Errorf("the hybrid search found the tied notes as %q, want the newer first", got)
+	// A hybrid search's raw answer is Turbopuffer's one answer...
+	raw, err := search.Query[note]("pasta").Hybrid().Raw(ctx)
+	if results, _ := raw["results"].([]any); err != nil || len(results) != 1 {
+		t.Errorf("the hybrid search's raw answer is %v, %v, want Turbopuffer's fused list", raw, err)
 	}
 
 	client.Command("search:index").AssertSuccessful()

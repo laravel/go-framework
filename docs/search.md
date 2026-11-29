@@ -479,25 +479,7 @@ if err != nil {
 return web.JSON(results["facetDistribution"])
 ```
 
-A semantic search's `Raw` returns one answer, as a text search does. On Meilisearch, Typesense, and Turbopuffer, a hybrid search runs a text search and a semantic search together, so `Raw` returns both answers under `results`. The text answer comes first. On Typesense, each answer is the first page of 250 matches. In this example, a handler reads the facets from both searches on Meilisearch:
-
-```go
-raw, err := search.Query[models.Post](r.Query("q")).
-	Hybrid().
-	Options(map[string]any{"facets": []string{"user_id"}}).
-	Raw(r)
-if err != nil {
-	return web.Fail(err)
-}
-
-results := raw["results"].([]any)
-text, semantic := results[0].(map[string]any), results[1].(map[string]any)
-
-return web.JSON(map[string]any{
-	"text":     text["facetDistribution"],
-	"semantic": semantic["facetDistribution"],
-})
-```
+A semantic or hybrid search's `Raw` returns the engine's one answer, as a text search's does.
 
 An option replaces Laravel's parameter of the same name. An option that filters, such as Meilisearch's `filter` or Typesense's `filter_by`, replaces the filter Laravel builds from your `Where` conditions, and a paging option such as Typesense's `per_page` replaces the paging of `Limit` and `Paginate`.
 
@@ -655,7 +637,7 @@ posts, err := search.Query[models.Post]("pasta recipes").
 	Get(r)
 ```
 
-Closeness is measured by cosine similarity, where 1 represents identical meaning and values fall toward 0 for unrelated text. By default, a semantic search keeps posts whose similarity is at least `0.6` and puts equally similar posts newest key first on every engine. Pass `MinSimilarity` to tighten or relax that cutoff:
+Closeness is measured by cosine similarity, where 1 represents identical meaning and values fall toward 0 for unrelated text. On the `database` engine, a semantic search keeps posts whose similarity is at least `0.6` by default. Meilisearch, Typesense, and Turbopuffer rank every post by similarity and apply their own cutoff, if any. Pass `MinSimilarity` to set the cutoff yourself:
 
 ```go
 posts, err := search.Query[models.Post](q).
@@ -673,14 +655,12 @@ posts, err := search.Query[models.Post](q).
 	Paginate(r, r.Page(15))
 ```
 
-On Meilisearch and Turbopuffer, a semantic search evaluates at most the first 1,000 matches, so pages past them are empty.
-
-Filters, `With`, `Limit`, and all terminal methods work as they do in a text search. Because similarity determines the order, calling `OrderBy`, `OrderByDesc`, `Latest`, or `Oldest` on a semantic search returns an error naming the conflict. A semantic search still requires terms, so handle an empty search box before calling `search.Query`, as [empty searches](#empty-searches) describes.
+Filters, `With`, `Limit`, and all terminal methods work as they do in a text search. Because similarity determines the order, calling `OrderBy`, `OrderByDesc`, `Latest`, or `Oldest` on a semantic search returns an error naming the conflict. A semantic search compares the meaning of its terms, so it returns an error for empty terms. Run a text search when the search box is empty.
 
 <a name="hybrid-search"></a>
 ### Hybrid search
 
-A semantic search can miss a post that contains an exact keyword or product code, while a text search misses posts that express the same idea in different words. Calling `Hybrid` combines both: Laravel takes the first 1,000 text matches and the first 1,000 semantic matches and merges their rankings so posts that score well in both appear first:
+A semantic search can miss a post that contains an exact keyword or product code, while a text search misses posts that express the same idea in different words. Calling `Hybrid` combines both, merging the text ranking and the semantic ranking so posts that score well in both appear first:
 
 ```go
 posts, err := search.Query[models.Post](q).
@@ -697,9 +677,9 @@ posts, err := search.Query[models.Post](q).
 	Paginate(r, r.Page(15))
 ```
 
-`MinSimilarity` sets the minimum similarity for the semantic half of a hybrid search, so a post that matches neither the reader's words nor their meaning never appears. A hybrid search returns at most 1,000 results, so pages beyond them are empty.
+`MinSimilarity` sets the minimum similarity for the semantic half of a hybrid search, so a post that matches neither the reader's words nor their meaning never appears.
 
-On every engine, Laravel fuses the two rankings by each post's position, so `Weights` means the same thing everywhere. Because each engine ranks text matches differently, as [how each engine matches](#how-each-engine-matches) describes, hybrid ordering can also vary across engines.
+Each engine merges the two rankings its own way, so the same search may order posts differently on each. The `database` engine merges the first 1,000 text matches and the first 1,000 semantic matches by each post's position in them, so a hybrid search there returns at most 1,000 results.
 
 <a name="letting-the-engine-embed"></a>
 ### Letting the engine embed

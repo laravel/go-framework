@@ -226,15 +226,11 @@ func (b *Builder[T]) Get(ctx context.Context) ([]T, error) {
 }
 
 // Raw runs the search and returns the engine's response, decoded from JSON,
-// such as the facets Meilisearch counts with Options. A text or semantic
-// search returns one search's answer. A hybrid search, whose text and
-// semantic searches count different matches, returns both answers under
-// "results", the text search's first, with its first page on Typesense:
+// such as the facets Meilisearch counts with Options:
 //
-//	raw, err := search.Query[models.Post](q).Hybrid().Options(map[string]any{"facets": []string{"user_id"}}).Raw(r)
-//	results := raw["results"].([]any)
-//	text, semantic := results[0].(map[string]any), results[1].(map[string]any)
+//	raw, err := search.Query[models.Post](q).Options(map[string]any{"facets": []string{"user_id"}}).Raw(r)
 //
+// A text, semantic, or hybrid search returns the engine's one answer.
 // The database engine has no response of its own, so on it Raw returns an
 // error.
 func (b *Builder[T]) Raw(ctx context.Context) (map[string]any, error) {
@@ -621,7 +617,7 @@ func (b *Builder[T]) request(offset, limit int, count bool, vector db.Vector) Re
 	}
 	request := Request{Terms: terms, Mode: b.mode, Vector: vector, Filters: filters, Orders: b.orders, Offset: offset, Limit: limit, Count: count, Options: b.options}
 	if b.mode != TextSearch {
-		request.MinSimilarity = b.similarity()
+		request.MinSimilarity = b.minSimilarity
 	}
 	if b.mode == HybridSearch {
 		request.TextWeight, request.SemanticWeight = b.weighed()

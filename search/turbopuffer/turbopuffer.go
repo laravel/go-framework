@@ -11,26 +11,25 @@
 // The engine sends each namespace's schema with every write: full-text
 // search for each text field, which searches rank by BM25 with the fields'
 // weights. A search matches its last word as the start of a longer word, as
-// a reader types, and matches the other words whole, without typos. The first write creates a missing namespace. Turbopuffer ranks a
-// query by its text or by one attribute, not both, and every search has
-// text, so a search with an order fails on it.
+// a reader types, and matches the other words whole, without typos. The
+// first write creates a missing namespace. Turbopuffer ranks a query by its
+// text or by one attribute, not both, so a search with terms and an order
+// fails on it, and a search without terms orders by at most one attribute.
 //
 // A model's embedding field becomes a vector attribute with an ANN index,
 // and the namespace compares vectors by cosine distance. A semantic search
-// reads the attribute's first 1,000 nearest neighbors to the terms'
-// embedding, keeps those at least the search's least similarity similar, and
-// ranks them with search.Ranked, which puts ties newest key first. A hybrid
-// search reads the first 1,000 BM25 matches in the same multi-query and
-// fuses both rankings as the database engine does, with search.Fuse. Every row of a namespace with a
-// vector attribute needs a vector, so a row without an embedding leaves the
-// namespace. For a model without an embedding field,
+// ranks by the nearest neighbors to the terms' embedding, and a hybrid search
+// sends a BM25 query and that nearest-neighbor query in one multi-query,
+// which Turbopuffer fuses by reciprocal rank fusion with the search's
+// weights. Turbopuffer has no similarity threshold, so it ignores
+// MinSimilarity. Every row of a namespace with a vector attribute needs a
+// vector, so a row without an embedding leaves the namespace. For a model
+// without an embedding field,
 // TURBOPUFFER_EMBEDDING_MODEL names a model that Turbopuffer embeds the text
 // fields and the terms with, in an attribute called embedding_input.
 //
-// Options merge into each query, replacing Laravel's parameters of the same
-// name, except filters, which join Laravel's filters with And. A text or semantic search's raw answer is one query's
-// answer, and a hybrid search's is the multi-query answer, whose results hold
-// the BM25 query's answer and then the nearest-neighbor query's.
+// Options merge into each query, and into each query of a hybrid search,
+// replacing Laravel's parameters of the same name.
 //
 // The engine sends its requests through package httpclient, so
 // httpclienttest records them in tests.
@@ -55,10 +54,6 @@ import (
 // maxWindow is the most rows a Turbopuffer query returns, so a search's
 // matches past it are out of reach.
 const maxWindow = 10000
-
-// neighbors is how many matches each query of a semantic or hybrid search
-// reads, and so how many matches such a search has at most.
-const neighbors = 1000
 
 // prefix is the option of a BM25 ranking or a token filter that matches its
 // last word as the start of a longer word.
@@ -204,10 +199,11 @@ func (e *Engine) Delete(ctx context.Context, index *search.Index, keys []any) er
 	return err
 }
 
-// Search returns the ids of the documents whose text fields match the terms,
-// ranked by BM25 with the fields' weights. Turbopuffer has no offsets, so it
-// reads the matches up to the end of the page and keeps the page. Counting
-// the matches is a second query.
+// Search returns the ids of the documents that match request: ranked by BM25
+// with the fields' weights, by their nearest neighbors to the terms'
+// embedding, or by both, fused by Turbopuffer's reciprocal rank fusion.
+// Turbopuffer has no offsets, so it reads the matches up to the end of the
+// page and keeps the page. Counting the matches is a second query.
 func (e *Engine) Search(ctx context.Context, index *search.Index, request search.Request) (search.Hits, error) {
 	switch {
 	case request.Terms != "" && len(request.Orders) > 0:
@@ -219,22 +215,15 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 	if err != nil {
 		return search.Hits{}, err
 	}
-	if request.Mode != search.TextSearch {
-		return e.semantic(ctx, index, request, filter)
-	}
 
 	// A page past the first maxWindow matches, such as one a reader typed
 	// into the URL, is empty...
 	hits := search.Hits{Keys: []string{}}
 	if window := min(request.Offset+request.Limit, maxWindow); request.Offset < window {
-		query := map[string]any{"rank_by": orderBy(index, request.Orders), "limit": window}
-		if request.Terms != "" {
-			query["rank_by"] = rankBy(index, request.Terms)
+		query, err := e.query(index, request, filter, window)
+		if err != nil {
+			return search.Hits{}, err
 		}
-		if filter != nil {
-			query["filters"] = filter
-		}
-		withOptions(query, request.Options)
 		res, err := e.send(ctx, "POST", index.Name, "/query", query, true)
 		if err != nil {
 			return search.Hits{}, err
@@ -242,10 +231,14 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 		if res.Status == 404 {
 			return hits, nil
 		}
+		type row struct {
+			ID jsontext.Value `json:"id"`
+		}
 		var found struct {
-			Rows []struct {
-				ID jsontext.Value `json:"id"`
-			} `json:"rows"`
+			Rows    []row `json:"rows"`
+			Results []struct {
+				Rows []row `json:"rows"`
+			} `json:"results"`
 		}
 		if err := json.Unmarshal(res.Body, &found); err != nil {
 			return search.Hits{}, fmt.Errorf("search: Turbopuffer's answer to a query of namespace %s isn't a query result: %w", index.Name, err)
@@ -253,31 +246,37 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 		if err := json.Unmarshal(res.Body, &hits.Raw); err != nil {
 			return search.Hits{}, err
 		}
-		for _, row := range found.Rows[min(request.Offset, len(found.Rows)):min(window, len(found.Rows))] {
+		// A reranked multi-query's answer is one combined list...
+		rows := found.Rows
+		if request.Mode == search.HybridSearch && len(found.Results) > 0 {
+			rows = found.Results[0].Rows
+		}
+		rows = rows[:min(window, len(rows))]
+		for _, row := range rows[min(request.Offset, len(rows)):] {
 			hits.Keys = append(hits.Keys, keyText(row.ID))
 		}
-		hits.Total = len(found.Rows)
+		hits.Total = len(rows)
 	}
 	if !request.Count {
 		return hits, nil
 	}
 
-	// The count keeps the documents a BM25 query ranks above zero: those
-	// with any of the terms' tokens in a text field, or a word that starts
-	// with the last...
-	var tokens []any
-	for _, f := range searched(index) {
-		tokens = append(tokens, []any{f.Column, "ContainsAnyToken", request.Terms, prefix})
-	}
-	var matching any = []any{"Or", tokens}
-	switch {
-	case request.Terms == "":
-		matching = filter
-	case len(tokens) == 1:
-		matching = tokens[0]
-	}
-	if filter != nil && request.Terms != "" {
-		matching = []any{"And", []any{filter, matching}}
+	// A BM25 query ranks the documents with any of the terms' tokens in a
+	// text field, or a word that starts with the last, above zero, and a
+	// nearest-neighbor query ranks every document...
+	var matching any = filter
+	if request.Terms != "" && request.Mode == search.TextSearch {
+		var tokens []any
+		for _, f := range searched(index) {
+			tokens = append(tokens, []any{f.Column, "ContainsAnyToken", request.Terms, prefix})
+		}
+		matching = []any{"Or", tokens}
+		if len(tokens) == 1 {
+			matching = tokens[0]
+		}
+		if filter != nil {
+			matching = []any{"And", []any{filter, matching}}
+		}
 	}
 	count := map[string]any{"aggregate_by": map[string]any{"count": []any{"Count"}}}
 	if matching != nil {
@@ -300,86 +299,52 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 	return hits, nil
 }
 
+// query returns the query of request's first window matches that pass
+// filter, with the application's options. A text search ranks by BM25, or
+// without terms by its order, and a semantic search by the nearest neighbors
+// to the terms' embedding. A hybrid search is a multi-query of both rankings,
+// which Turbopuffer fuses by reciprocal rank fusion with the search's
+// weights.
+func (e *Engine) query(index *search.Index, request search.Request, filter any, window int) (any, error) {
+	query := map[string]any{"limit": window}
+	if filter != nil {
+		query["filters"] = filter
+	}
+	switch {
+	case request.Mode == search.TextSearch && request.Terms == "":
+		query["rank_by"] = orderBy(index, request.Orders)
+	case request.Mode == search.TextSearch:
+		query["rank_by"] = rankBy(index, request.Terms)
+	default:
+		var nearest []any
+		if f, ok := index.Embedding(); ok {
+			nearest = []any{f.Column, "ANN", request.Vector}
+		} else if e.settings.EmbeddingModel != "" {
+			nearest = []any{nativeInput, "ANN", []any{"Embed", request.Terms}}
+		} else {
+			return nil, fmt.Errorf("search: a semantic or hybrid search of namespace %s needs embeddings; tag a db.Vector field of %s search:\"embedding,dimensions=N\" and set laravel.Options.SearchEmbedder, or set TURBOPUFFER_EMBEDDING_MODEL to a model Turbopuffer embeds with", index.Name, index.Model)
+		}
+		if request.Mode == search.HybridSearch {
+			text, semantic := maps.Clone(query), query
+			text["rank_by"], semantic["rank_by"] = rankBy(index, request.Terms), nearest
+			withOptions(text, request.Options)
+			withOptions(semantic, request.Options)
+			return map[string]any{
+				"queries":   []any{text, semantic},
+				"rerank_by": []any{"RRF", map[string]any{"weights": []float64{request.TextWeight, request.SemanticWeight}}},
+			}, nil
+		}
+		query["rank_by"] = nearest
+	}
+	withOptions(query, request.Options)
+
+	return query, nil
+}
+
 // withOptions merges options into query, the application's values replacing
 // Laravel's.
 func withOptions(query, options map[string]any) {
 	maps.Copy(query, options)
-}
-
-// semantic runs a semantic or hybrid search. It reads the first 1,000
-// nearest neighbors, keeps those at most the least similarity away, since a
-// query has no distance threshold, and sorts them with search.Ranked, since
-// Turbopuffer breaks their ties oldest key first. A semantic search pages
-// them, and a hybrid search reads the first 1,000 BM25 matches in the same
-// multi-query and fuses and pages both rankings with search.Fuse, as the
-// database engine does.
-func (e *Engine) semantic(ctx context.Context, index *search.Index, request search.Request, filter any) (search.Hits, error) {
-	var nearest []any
-	if f, ok := index.Embedding(); ok {
-		nearest = []any{f.Column, "ANN", request.Vector}
-	} else if e.settings.EmbeddingModel != "" {
-		nearest = []any{nativeInput, "ANN", []any{"Embed", request.Terms}}
-	} else {
-		return search.Hits{}, fmt.Errorf("search: a semantic or hybrid search of namespace %s needs embeddings; tag a db.Vector field of %s search:\"embedding,dimensions=N\" and set laravel.Options.SearchEmbedder, or set TURBOPUFFER_EMBEDDING_MODEL to a model Turbopuffer embeds with", index.Name, index.Model)
-	}
-
-	queries := []map[string]any{{"rank_by": nearest, "limit": neighbors}}
-	if request.Mode == search.HybridSearch {
-		queries = append([]map[string]any{{"rank_by": rankBy(index, request.Terms), "limit": neighbors}}, queries...)
-	}
-	for _, query := range queries {
-		if filter != nil {
-			query["filters"] = filter
-		}
-		withOptions(query, request.Options)
-	}
-	var body any = queries[0]
-	if len(queries) == 2 {
-		body = map[string]any{"queries": queries}
-	}
-	res, err := e.send(ctx, "POST", index.Name, "/query", body, true)
-	if err != nil || res.Status == 404 {
-		return search.Hits{Keys: []string{}}, err
-	}
-
-	type row struct {
-		ID   jsontext.Value `json:"id"`
-		Dist float64        `json:"$dist"`
-	}
-	var found struct {
-		Rows    []row `json:"rows"`
-		Results []struct {
-			Rows []row `json:"rows"`
-		} `json:"results"`
-	}
-	if err := json.Unmarshal(res.Body, &found); err != nil || len(queries) == 2 && len(found.Results) != 2 {
-		return search.Hits{}, fmt.Errorf("search: Turbopuffer's answer to a query of namespace %s isn't a query result: %v", index.Name, err)
-	}
-	rows := found.Rows
-	if len(queries) == 2 {
-		rows = found.Results[1].Rows
-	}
-	var scored []search.Scored
-	for _, r := range rows {
-		// Cosine distance is 1 minus the similarity...
-		if similarity := 1 - r.Dist; similarity >= request.MinSimilarity {
-			scored = append(scored, search.Scored{Key: keyText(r.ID), Score: similarity})
-		}
-	}
-	ranked := search.Ranked(index, scored)
-	hits := search.Page(request, ranked)
-	if len(queries) == 2 {
-		var text []string
-		for _, r := range found.Results[0].Rows {
-			text = append(text, keyText(r.ID))
-		}
-		hits = search.Fuse(index, request, text, ranked)
-	}
-	if err := json.Unmarshal(res.Body, &hits.Raw); err != nil {
-		return search.Hits{}, err
-	}
-
-	return hits, nil
 }
 
 // rankBy returns the BM25 ranking of the terms in the text fields, each
