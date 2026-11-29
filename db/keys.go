@@ -121,7 +121,7 @@ func scanKeys(rows *rows, columns []string, keys *pageKeys) (*keyScan, []string,
 
 // targets returns a destination for each key column of a row, which add
 // records once the row is scanned.
-func (s *keyScan) targets(db *DB) []reflect.Value {
+func (s *keyScan) targets() []reflect.Value {
 	values := make([]reflect.Value, len(s.keys.columns))
 	for i, k := range s.at {
 		if k < 0 {
