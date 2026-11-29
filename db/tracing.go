@@ -384,7 +384,9 @@ func (s *sqlScanner) next() sqlToken {
 	return sqlToken{kind: sqlEOF}
 }
 
-func (s *sqlScanner) skipQuoted(close byte) {
+// skipQuoted moves past a quoted string or identifier, in which a doubled
+// closing quote is one character, and reports whether it ends.
+func (s *sqlScanner) skipQuoted(close byte) bool {
 	s.pos++
 	for s.pos < len(s.src) {
 		if s.src[s.pos] == close {
@@ -393,41 +395,22 @@ func (s *sqlScanner) skipQuoted(close byte) {
 				s.pos++
 				continue
 			}
-			return
+			return true
 		}
 		s.pos++
 	}
+
+	return false
 }
 
+// readQuoted reads a quoted identifier and returns it unquoted.
 func (s *sqlScanner) readQuoted(close byte) (string, bool) {
-	s.pos++
-	start := s.pos
-	var b strings.Builder
-	escaped := false
-	for s.pos < len(s.src) {
-		if s.src[s.pos] == close {
-			end := s.pos
-			s.pos++
-			if s.pos < len(s.src) && s.src[s.pos] == close {
-				if !escaped {
-					b.WriteString(s.src[start:end])
-					escaped = true
-				}
-				b.WriteByte(close)
-				s.pos++
-				start = s.pos
-				continue
-			}
-			if escaped {
-				b.WriteString(s.src[start:end])
-				return b.String(), true
-			}
-			return s.src[start:end], true
-		}
-		s.pos++
+	start := s.pos + 1
+	if !s.skipQuoted(close) {
+		return "", false
 	}
 
-	return "", false
+	return strings.ReplaceAll(s.src[start:s.pos-1], string([]byte{close, close}), string(close)), true
 }
 
 func isASCIIAlpha(s string) bool {
