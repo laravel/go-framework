@@ -11,10 +11,10 @@ import (
 	"slices"
 	"time"
 
-	"go.opentelemetry.io/otel/trace"
-
 	"go.laravel.com/db"
+	"go.laravel.com/internal/callsite"
 	"go.laravel.com/internal/scope"
+	"go.laravel.com/internal/telemetry"
 	"go.laravel.com/internal/values"
 )
 
@@ -119,20 +119,19 @@ func (w *Worker) Process(ctx context.Context, job Reserved) (Processed, error) {
 		counted = &errorCount{q: w.q, max: options.MaxErrors, id: p.ID}
 	}
 
-	var span trace.Span
-	spanCtx := ctx
-	res := w.exhausted(ctx, job, p, options, counted)
-	if res == nil {
-		spanCtx, span = startSpan(ctx, p, pl)
-		defer func() {
-			if span != nil {
-				var r result
-				if res != nil {
-					r = *res
-				}
-				endSpan(span, r)
+	spanCtx, span := startSpan(ctx, p, pl, messagingSystem(job))
+	var res *result
+	defer func() {
+		if span != nil {
+			var r result
+			if res != nil {
+				r = *res
 			}
-		}()
+			endSpan(span, r)
+		}
+	}()
+	res = w.exhausted(ctx, job, p, options, counted)
+	if res == nil {
 		stop := w.heartbeat(ctx, job)
 		ran := w.q.attempt(spanCtx, p, pl, options)
 		stop()
@@ -296,7 +295,7 @@ func (w *Worker) unreadable(ctx context.Context, job Reserved, err error, starte
 		})
 	}
 	if held {
-		w.q.reportFailure(ctx, err)
+		w.q.reportFailure(ctx, "", err)
 	}
 
 	return Processed{Name: name, Outcome: Failed, Duration: time.Since(started), Err: err}, nil
@@ -308,7 +307,7 @@ func (q *Queue) failForGood(ctx context.Context, p *payload, pl place, options O
 	q.failChainAndBatch(ctx, p, err)
 	q.runFailed(ctx, p, pl, options, err)
 	q.emit(ctx, JobFailed{Job: info(p, pl), Err: err})
-	q.reportFailure(ctx, err, "attempt", pl.number)
+	q.reportFailure(ctx, p.Job, err, "attempt", pl.number)
 }
 
 // warnRetry logs err, with attrs, as a warning about an attempt that failed
@@ -317,15 +316,24 @@ func (q *Queue) warnRetry(ctx context.Context, err error, attrs ...any) {
 	if panicked, ok := errors.AsType[*PanicError](err); ok {
 		attrs = append(attrs, "stack", string(panicked.Stack))
 	}
-	q.shared.logger.WarnContext(ctx, "the job failed and will be retried: "+err.Error(), attrs...)
+	q.shared.logger.WarnContext(telemetry.LoggingError(ctx, err), "the job failed and will be retried: "+err.Error(), attrs...)
 }
 
-// reportFailure reports err as the job's failure to the application that
-// ctx carries, which logs it and passes it to its Errors.Report hook, or
-// logs it with attrs when ctx carries none.
-func (q *Queue) reportFailure(ctx context.Context, err error, attrs ...any) {
+// reportFailure reports err as the failure of the job named job, or of an
+// unreadable job when job is "", to the
+// application that ctx carries, which logs it and passes it to its
+// Errors.Report hook, or logs it with attrs when ctx carries none. Its
+// location is where the job panicked, or else where its Handle is declared.
+func (q *Queue) reportFailure(ctx context.Context, job string, err error, attrs ...any) {
+	var at string
 	if panicked, ok := errors.AsType[*PanicError](err); ok {
+		at = callsite.Location(panicked.Stack)
 		attrs = append(attrs, "stack", string(panicked.Stack))
+	} else if d, ok := q.shared.byName[job]; ok {
+		at = callsite.Method(d.typ, "Handle")
+	}
+	if at != "" {
+		attrs = append(attrs, "location", at)
 	}
 	if app, ok := scope.Find[interface {
 		ReportFailure(ctx context.Context, err error, attrs ...any)
@@ -333,7 +341,7 @@ func (q *Queue) reportFailure(ctx context.Context, err error, attrs ...any) {
 		app.ReportFailure(ctx, err, attrs...)
 		return
 	}
-	q.shared.logger.ErrorContext(ctx, err.Error(), attrs...)
+	q.shared.logger.ErrorContext(telemetry.LoggingError(ctx, err), err.Error(), attrs...)
 }
 
 func (q *Queue) recordFailed(ctx context.Context, job FailedJob) {
@@ -342,7 +350,7 @@ func (q *Queue) recordFailed(ctx context.Context, job FailedJob) {
 		return
 	}
 	if err := failed.record(ctx, job); err != nil {
-		q.shared.logger.ErrorContext(ctx, "a failed job couldn't be kept: "+err.Error())
+		q.shared.logger.ErrorContext(telemetry.LoggingError(ctx, err), "a failed job couldn't be kept: "+err.Error())
 	}
 }
 
@@ -354,7 +362,7 @@ func (q *Queue) failChainAndBatch(ctx context.Context, p *payload, err error) {
 		return
 	}
 	if recordErr := q.recordMember(ctx, p, memberFailed, p.Chain.memberIDs(), nil, err); recordErr != nil {
-		q.shared.logger.ErrorContext(ctx, "the job's failure couldn't be recorded in its batch: "+recordErr.Error(), "batch", p.Batch)
+		q.shared.logger.ErrorContext(telemetry.LoggingError(ctx, recordErr), "the job's failure couldn't be recorded in its batch: "+recordErr.Error(), "batch", p.Batch)
 	}
 }
 
@@ -373,7 +381,7 @@ func (q *Queue) runFailed(ctx context.Context, p *payload, pl place, options Opt
 		return
 	}
 	if hookErr := call(d.failed, job, ctx, reflect.ValueOf(&err).Elem()); hookErr != nil {
-		q.shared.logger.ErrorContext(ctx, "the job's Failed method failed: "+hookErr.Error())
+		q.shared.logger.ErrorContext(telemetry.LoggingError(ctx, hookErr), "the job's Failed method failed: "+hookErr.Error())
 	}
 }
 
@@ -587,7 +595,7 @@ func (q *Queue) runOnce(ctx context.Context, job routed) error {
 	p := job.p
 	ctx = p.entry(ctx)
 	pl := place{connection: job.connection, queue: job.queue, number: 1}
-	ctx, span := startSpan(ctx, p, pl)
+	ctx, span := startSpan(ctx, p, pl, "sync")
 	var res result
 	defer func() { endSpan(span, res) }()
 	res = q.attempt(ctx, p, pl, job.options)

@@ -526,19 +526,23 @@ type Store interface {
 
 Each method's doc comment says what the method must do. `CompareAndSwap` must check and write in one step, because `Add` and [rate limiting](rate-limiting.md) depend on it. If your backend can read and write several keys in one round trip, you may also implement the `GetMany` and `PutMany` methods of `cache.ManyStore`, and `cache.Many` and `cache.PutMany` will use them. If your backend keeps expired values until something deletes them, implement the `Prune` method of `cache.PruningStore`, and `cache:prune` will call it.
 
-Register your store by name in the `CacheStores` option of `bootstrap/app.go`. In this example, `stores` is a package of your own that holds the Memcached store:
+Register your store by name in the `Register` option of `bootstrap/app.go`. In this example, `stores` is a package of your own that holds the Memcached store:
 
 ```go
 return laravel.Options{
 	// ...
 
-	CacheStores: map[string]cache.Store{
-		"memcached": stores.NewMemcachedStore("127.0.0.1:11211"),
+	Register: func(app *laravel.Registrar) error {
+		app.CacheStore("memcached", stores.NewMemcachedStore(
+			app.Env().String("MEMCACHED_ADDR", "127.0.0.1:11211"),
+		))
+
+		return nil
 	},
 }
 ```
 
-A [package](packages.md#what-a-package-can-add) can add its store from its `Register` method with `app.CacheStore`. Next, select the store in your `.env` file:
+A [package](packages.md#what-a-package-can-add) registers a store the same way inside its `Register` method with `app.CacheStore`. Next, select the store in your `.env` file:
 
 ```ini
 CACHE_STORE=memcached

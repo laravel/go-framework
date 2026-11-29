@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"log/slog"
 	"net/netip"
 	"net/url"
 	"os"
@@ -1591,7 +1592,7 @@ func TestListenersSeeEachQueryThatRan(t *testing.T) {
 		}
 	}
 	insert := `insert into "listened" ("id") values (?)`
-	want := []string{"create table listened (id integer)", insert, insert, "savepoint laravel_2", insert, "release savepoint laravel_2", "commit"}
+	want := []string{"create table listened (id integer)", insert, "begin", insert, "savepoint laravel_2", insert, "release savepoint laravel_2", "commit"}
 	if diff := cmp.Diff(want, statements); diff != "" {
 		t.Errorf("the listener saw other queries (-want +got):\n%s", diff)
 	}
@@ -1935,4 +1936,323 @@ func TestWorkThatWouldWaitForItselfInATransactionFails(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+}
+
+// TestQueryContextReadsNullColumns reads a NULL column through
+// database/sql's QueryContext, outside a transaction and in one.
+func TestQueryContextReadsNullColumns(t *testing.T) {
+	read := func(ctx context.Context) ([]sql.NullString, error) {
+		rows, err := db.From(ctx).QueryContext(ctx, "select body from dbtest_posts order by id")
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		var bodies []sql.NullString
+		for rows.Next() {
+			var body sql.NullString
+			if err := rows.Scan(&body); err != nil {
+				return nil, err
+			}
+			bodies = append(bodies, body)
+		}
+
+		return bodies, rows.Err()
+	}
+
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		want := []sql.NullString{{}, {}, {}}
+
+		bodies, err := read(ctx)
+		if err != nil || !slices.Equal(bodies, want) {
+			t.Errorf("QueryContext read %v, %v, want three NULL bodies", bodies, err)
+		}
+		err = db.Transaction(ctx, func(ctx context.Context) error {
+			bodies, err = read(ctx)
+			return err
+		})
+		if err != nil || !slices.Equal(bodies, want) {
+			t.Errorf("QueryContext in a transaction read %v, %v, want three NULL bodies", bodies, err)
+		}
+	})
+}
+
+// TestPreparedStatementsInATransactionReachTheListener runs a statement that
+// PrepareContext prepared in a transaction, on a connection with a logger and
+// a listener, which see each of its queries and statements.
+func TestPreparedStatementsInATransactionReachTheListener(t *testing.T) {
+	var mu sync.Mutex
+	var executed []db.ExecutedQuery
+	var logs strings.Builder
+	conn, err := db.Open(db.Config{
+		URL:    "sqlite::memory:",
+		Logger: slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		Listener: func(ctx context.Context, q db.ExecutedQuery) {
+			mu.Lock()
+			defer mu.Unlock()
+			if ctx == nil {
+				t.Errorf("the listener got a nil context for %q", q.SQL)
+			}
+			executed = append(executed, q)
+		},
+	}, drivers...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	ctx := conn.Context(t.Context())
+
+	err = db.Transaction(ctx, func(ctx context.Context) error {
+		if _, err := db.From(ctx).ExecContext(ctx, "create table notes (body text)"); err != nil {
+			return err
+		}
+		insert, err := db.From(ctx).PrepareContext(ctx, "insert into notes (body) values (?)")
+		if err != nil {
+			return err
+		}
+		defer insert.Close()
+		if _, err := insert.ExecContext(ctx, "first"); err != nil {
+			return err
+		}
+		count, err := db.From(ctx).PrepareContext(ctx, "select count(*) from notes")
+		if err != nil {
+			return err
+		}
+		defer count.Close()
+		var notes int
+
+		return count.QueryRowContext(ctx).Scan(&notes)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	var statements []string
+	for _, q := range executed {
+		statements = append(statements, q.SQL)
+		if q.Duration < 0 || q.Duration > time.Minute {
+			t.Errorf("%q took %v, want the time it ran", q.SQL, q.Duration)
+		}
+	}
+	want := []string{"begin", "create table notes (body text)", "insert into notes (body) values (?)", "select count(*) from notes", "commit"}
+	if !slices.Equal(statements, want) {
+		t.Errorf("the listener saw %q, want %q", statements, want)
+	}
+	if !strings.Contains(logs.String(), `sql="insert into notes (body) values (?)"`) {
+		t.Errorf("the logger logged %s, want the prepared insert", logs.String())
+	}
+}
+
+// TestCanceledQueryContextReportsTheCancellation cancels a query's context
+// while its rows are being read, which ends them with the cancellation.
+func TestCanceledQueryContextReportsTheCancellation(t *testing.T) {
+	var mu sync.Mutex
+	var executed []string
+	conn, err := db.Open(db.Config{URL: "sqlite::memory:", Listener: func(_ context.Context, q db.ExecutedQuery) {
+		mu.Lock()
+		defer mu.Unlock()
+		executed = append(executed, q.SQL)
+	}}, drivers...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	ctx, cancel := context.WithCancel(conn.Context(t.Context()))
+	defer cancel()
+	query := "with recursive n(i) as (select 1 union all select i + 1 from n where i < 100000) select i from n"
+
+	rows, err := conn.QueryContext(ctx, query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rows.Next() {
+		t.Fatalf("the query returned no rows: %v", rows.Err())
+	}
+	cancel()
+	read := 1
+	for rows.Next() {
+		read++
+	}
+	err = rows.Err()
+	_ = rows.Close()
+
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("reading %d rows ended with %v, want context.Canceled", read, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if slices.Contains(executed, query) {
+		t.Errorf("the listener saw the canceled query as a success")
+	}
+}
+
+// TestQueryContextReportsAFailedResultSet runs two MySQL statements whose
+// second fails, so moving to its result set reports the failure.
+func TestQueryContextReportsAFailedResultSet(t *testing.T) {
+	mysqlURL := os.Getenv("LARAVEL_TEST_MYSQL_URL")
+	if mysqlURL == "" {
+		t.Skip("LARAVEL_TEST_MYSQL_URL isn't set")
+	}
+	conn, err := db.Open(db.Config{URL: mysqlURL + "?multiStatements=true"}, drivers...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	ctx := conn.Context(t.Context())
+
+	rows, err := conn.QueryContext(ctx, "select 1; select * from dbtest_missing")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+	}
+	if rows.NextResultSet() {
+		t.Error("NextResultSet moved to the failed statement's result set")
+	}
+
+	if err := rows.Err(); !strings.Contains(fmt.Sprint(err), "dbtest_missing") {
+		t.Errorf("rows.Err() is %v, want the second statement's error", err)
+	}
+}
+
+// TestPreparedStatementsReachTheListener runs statements that PrepareContext
+// prepared outside a transaction, as sqlc's prepared queries do, on a
+// connection with a logger and a listener, which see each query and
+// statement that succeeds, and none that fails or is canceled.
+func TestPreparedStatementsReachTheListener(t *testing.T) {
+	for _, u := range databaseURLs(t) {
+		t.Run(u.name, func(t *testing.T) {
+			if u.url == "" {
+				t.Skip("no database URL is set")
+			}
+			var mu sync.Mutex
+			var executed []db.ExecutedQuery
+			var logs strings.Builder
+			conn, err := db.Open(db.Config{
+				URL:    u.url,
+				Logger: slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+				Listener: func(ctx context.Context, q db.ExecutedQuery) {
+					mu.Lock()
+					defer mu.Unlock()
+					executed = append(executed, q)
+				},
+			}, drivers...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = conn.Close() })
+			ctx := conn.Context(t.Context())
+			placeholder := "?"
+			if conn.Dialect() == db.Postgres {
+				placeholder = "$1"
+			}
+			for _, statement := range []string{
+				"drop table if exists dbtest_prepared",
+				"create table dbtest_prepared (id integer primary key, body varchar(255))",
+				"insert into dbtest_prepared (id, body) values (1, 'first'), (2, null)",
+			} {
+				if _, err := conn.Exec(ctx, statement); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Cleanup(func() { _, _ = conn.Exec(context.Background(), "drop table dbtest_prepared") })
+			mu.Lock()
+			executed = nil
+			mu.Unlock()
+
+			bodies := "select body from dbtest_prepared where id >= " + placeholder + " order by id"
+			query, err := conn.PrepareContext(ctx, bodies)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer query.Close()
+			rows, err := query.QueryContext(ctx, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []sql.NullString
+			for rows.Next() {
+				var body sql.NullString
+				if err := rows.Scan(&body); err != nil {
+					t.Fatal(err)
+				}
+				got = append(got, body)
+			}
+			if err := errors.Join(rows.Err(), rows.Close()); err != nil || !slices.Equal(got, []sql.NullString{{String: "first", Valid: true}, {}}) {
+				t.Errorf("QueryContext read %v, %v, want first and NULL", got, err)
+			}
+			var body sql.NullString
+			if err := query.QueryRowContext(ctx, 2).Scan(&body); err != nil || body.Valid {
+				t.Errorf("QueryRowContext read %v, %v, want NULL", body, err)
+			}
+
+			update := "update dbtest_prepared set body = 'second' where id = " + placeholder
+			exec, err := conn.PrepareContext(ctx, update)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer exec.Close()
+			if result, err := exec.ExecContext(ctx, 2); err != nil {
+				t.Errorf("ExecContext failed: %v", err)
+			} else if affected, _ := result.RowsAffected(); affected != 1 {
+				t.Errorf("ExecContext updated %d rows, want 1", affected)
+			}
+
+			duplicate := "insert into dbtest_prepared (id, body) values (" + placeholder + ", 'again')"
+			failing, err := conn.PrepareContext(ctx, duplicate)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer failing.Close()
+			_, err = failing.ExecContext(ctx, 1)
+			var queryErr *db.QueryError
+			if !errors.As(err, &queryErr) || queryErr.SQL != duplicate {
+				t.Errorf("the duplicate insert failed with %v, want a *db.QueryError", err)
+			}
+
+			numbers := "with recursive n(i) as (select 1 union all select i + 1 from n where i < 1000) select i from n"
+			long, err := conn.PrepareContext(ctx, numbers)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer long.Close()
+			canceled, cancel := context.WithCancel(ctx)
+			rows, err = long.QueryContext(canceled)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !rows.Next() {
+				t.Fatalf("the long query returned no rows: %v", rows.Err())
+			}
+			cancel()
+			time.Sleep(50 * time.Millisecond)
+			for rows.Next() {
+			}
+			if err := rows.Err(); !errors.Is(err, context.Canceled) {
+				t.Errorf("the canceled query's rows ended with %v, want context.Canceled", err)
+			}
+			_ = rows.Close()
+
+			mu.Lock()
+			defer mu.Unlock()
+			var statements []string
+			for _, q := range executed {
+				statements = append(statements, q.SQL)
+				if q.Duration <= 0 || q.Duration > time.Minute {
+					t.Errorf("%q took %v, want the time it ran", q.SQL, q.Duration)
+				}
+			}
+			if want := []string{bodies, bodies, update}; !slices.Equal(statements, want) {
+				t.Errorf("the listener saw %q, want %q", statements, want)
+			}
+			for _, sql := range []string{bodies, update, duplicate} {
+				if !strings.Contains(logs.String(), fmt.Sprintf("sql=%q", sql)) {
+					t.Errorf("the logger didn't log %q:\n%s", sql, logs.String())
+				}
+			}
+		})
+	}
 }

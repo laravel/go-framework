@@ -19,6 +19,7 @@ import (
 	"io"
 	"net"
 	"net/url"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -85,6 +86,14 @@ func (driver) Open(cfg db.Config) (*sql.DB, db.Dialect, error) {
 	}
 
 	return pool, dialect, nil
+}
+
+func (driver) Code(err error) string {
+	if mysqlErr, ok := errors.AsType[*driverpkg.MySQLError](err); ok {
+		return strconv.Itoa(int(mysqlErr.Number))
+	}
+
+	return ""
 }
 
 func (driver) Failure(err error) db.Failure {

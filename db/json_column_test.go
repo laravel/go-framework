@@ -2,6 +2,7 @@ package db_test
 
 import (
 	"encoding/json/v2"
+	"slices"
 	"testing"
 
 	"go.laravel.com/db"
@@ -95,4 +96,11 @@ func TestJSONColumnsRejectInvalidJSON(t *testing.T) {
 			t.Fatal("scanning text that isn't JSON succeeded")
 		}
 	})
+}
+
+func TestNewJSONInfersType(t *testing.T) {
+	j := db.NewJSON([]string{"go", "laravel"})
+	if !slices.Equal(j.V, []string{"go", "laravel"}) {
+		t.Fatalf("NewJSON V = %v, want [go laravel]", j.V)
+	}
 }

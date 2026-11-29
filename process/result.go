@@ -2,6 +2,7 @@ package process
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -62,6 +63,16 @@ func (e *ExitError) Error() string {
 	}
 
 	return fmt.Sprintf("process: `%s` failed with exit code %d", e.Result.Command, e.Result.ExitCode) + describe(e.Result)
+}
+
+// TraceSummary describes the exit by its status, without the process's
+// output.
+func (e *ExitError) TraceSummary() (string, string) {
+	if e.Result.ExitCode < 0 {
+		return "signal", "the process exited with a signal"
+	}
+
+	return strconv.Itoa(e.Result.ExitCode), fmt.Sprintf("exited with code %d", e.Result.ExitCode)
 }
 
 // TimeoutError is returned when a process exceeds its [Runner.Timeout] or

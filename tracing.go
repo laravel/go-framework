@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -63,6 +62,7 @@ func (a *App) startCommandSpan(ctx context.Context, command Command) (context.Co
 	if isLongRunning(command) {
 		return ctx, nil
 	}
+	ctx = telemetry.ContinueFromEnv(ctx)
 
 	return tracer.Start(ctx, command.Name())
 }
@@ -75,10 +75,11 @@ func endCommandSpan(span trace.Span, err error) {
 	}
 	code := exitCode(err)
 	span.SetAttributes(attribute.Int("process.exit.code", code))
+	var failed error
 	if code != 0 {
-		span.SetStatus(codes.Error, err.Error())
+		failed = err
 	}
-	span.End()
+	telemetry.End(span, failed)
 }
 
 // shutDownTracing exports the spans that are still waiting, within five
@@ -99,8 +100,13 @@ func serviceResource(cfg *config.Config) *resource.Resource {
 		attrs = append(attrs, attribute.String(key, value))
 	}
 	name := cmp.Or(cfg.Tracing.ServiceName, cfg.Tracing.ResourceAttributes["service.name"], cfg.App.Name)
+	custom := resource.NewSchemaless(append(attrs, attribute.String("service.name", name))...)
+	merged, err := resource.Merge(resource.Default(), custom)
+	if err != nil {
+		return custom
+	}
 
-	return resource.NewSchemaless(append(attrs, attribute.String("service.name", name))...)
+	return merged
 }
 
 func sampler(cfg config.Tracing) sdktrace.Sampler {

@@ -32,6 +32,7 @@ import (
 	"go.laravel.com/middleware"
 	"go.laravel.com/routing"
 	"go.laravel.com/session"
+	"go.laravel.com/validation"
 	"go.laravel.com/web"
 	"go.laravel.com/webtest"
 )
@@ -665,7 +666,12 @@ func TestAnErrorChoosesItsStatusAndVisitorsSeeOnlyItsMessage(t *testing.T) {
 
 func TestErrorHooksRenderAndWrapResponses(t *testing.T) {
 	k, _ := kernel(func(r *web.Request) *web.Response {
-		return web.Abort(r.Int("status"))
+		type params struct {
+			Status int `json:"status"`
+		}
+		q, _ := r.Query[params]()
+
+		return web.Abort(q.Status)
 	})
 	k.Errors.Render = func(_ *web.Request, err error) *web.Response {
 		if web.StatusOf(err) == http.StatusGone {
@@ -892,18 +898,57 @@ func TestAHostThatCouldMisleadURLGenerationIsReplaced(t *testing.T) {
 	}
 }
 
-func TestInputMergesTheQueryWithTheBody(t *testing.T) {
-	echo := func(r *web.Request) *web.Response { return web.JSON(r.All()) }
-	c := client(t, echo)
+func TestBindReadsOnlyTheBodyAndNestsFormFields(t *testing.T) {
+	type payload struct {
+		Page int    `json:"page"`
+		Name string `json:"name"`
+		User struct {
+			Name string `json:"name"`
+			Age  int    `json:"age"`
+		} `json:"user"`
+		Tags []string `json:"tags"`
+	}
+	c := client(t, func(r *web.Request) *web.Response {
+		got, err := r.Bind[payload]()
+		if err != nil {
+			return web.Fail(err)
+		}
 
+		return web.JSON(got)
+	})
+
+	// Query parameters never bleed into body binding.
 	c.PostJSON("/?page=2&name=query", map[string]any{"name": "body", "user": map[string]any{"age": 30}}).
-		AssertJSON(map[string]any{"page": "2", "name": "body", "user": map[string]any{"age": 30}})
+		AssertJSON(map[string]any{"page": 0, "name": "body", "user": map[string]any{"name": "", "age": 30}, "tags": []string{}})
 
 	c.Post("/?page=2", url.Values{"user[name]": {"Taylor"}, "tags[]": {"go", "php"}}).
-		AssertJSON(map[string]any{"page": "2", "user": map[string]any{"name": "Taylor"}, "tags": []string{"go", "php"}})
+		AssertJSON(map[string]any{"page": 0, "name": "", "user": map[string]any{"name": "Taylor", "age": 0}, "tags": []string{"go", "php"}})
+
+	// A field without a name has nowhere to go, as in PHP.
+	c.PostBody("/?=query&page=2", "application/x-www-form-urlencoded", []byte("=body&name=Taylor")).
+		AssertOK().
+		AssertJSON(map[string]any{"page": 0, "name": "Taylor"})
 
 	// Rows 0 to n-1 are a list in index order, even past row 9 and at any
 	// depth. Rows with a gap keep their keys, so errors name the rows sent.
+	type nestedForm struct {
+		Items []struct {
+			Qty string `json:"qty"`
+		} `json:"items"`
+		Lines []struct {
+			Tags []string `json:"tags"`
+		} `json:"lines"`
+		Gaps  map[string]string `json:"gaps"`
+		Named map[string]string `json:"named"`
+	}
+	nestedClient := client(t, func(r *web.Request) *web.Response {
+		got, err := r.Bind[nestedForm]()
+		if err != nil {
+			return web.Fail(err)
+		}
+
+		return web.JSON(got)
+	})
 	rows := url.Values{"lines[0][tags][0]": {"a"}, "lines[0][tags][1]": {"b"}, "gaps[0]": {"x"}, "gaps[2]": {"z"}, "named[a]": {"1"}}
 	for i := range 11 {
 		rows.Set(fmt.Sprintf("items[%d][qty]", i), strconv.Itoa(i))
@@ -912,7 +957,7 @@ func TestInputMergesTheQueryWithTheBody(t *testing.T) {
 	for i := range items {
 		items[i] = map[string]any{"qty": strconv.Itoa(i)}
 	}
-	c.Post("/", rows).AssertExactJSON(map[string]any{
+	nestedClient.Post("/", rows).AssertExactJSON(map[string]any{
 		"items": items,
 		"lines": []any{map[string]any{"tags": []string{"a", "b"}}},
 		"gaps":  map[string]any{"0": "x", "2": "z"},
@@ -921,79 +966,41 @@ func TestInputMergesTheQueryWithTheBody(t *testing.T) {
 }
 
 func TestJSONIntegersPast2To53StayExact(t *testing.T) {
+	type payload struct {
+		ID    int64   `json:"id"`
+		IDs   []int64 `json:"ids"`
+		Price float64 `json:"price"`
+		Big   float64 `json:"big"`
+	}
 	c := client(t, func(r *web.Request) *web.Response {
-		return web.JSON(map[string]any{"all": r.All(), "string": r.String("id"), "int": r.Int("id")})
+		got, err := r.Bind[payload]()
+		if err != nil {
+			return web.Fail(err)
+		}
+
+		return web.JSON(got)
 	})
 
 	body := `{"id": 9007199254740993, "ids": [-9007199254740993, 9007199254740992], "price": 9.5, "big": 1e30}`
 	request := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
 
-	type echoed struct {
-		All struct {
-			ID    int64   `json:"id"`
-			IDs   []int64 `json:"ids"`
-			Price float64 `json:"price"`
-			Big   float64 `json:"big"`
-		} `json:"all"`
-		String string `json:"string"`
-		Int    int    `json:"int"`
-	}
-	got := c.Do(request).AssertOK().JSON[echoed]()
-
-	want := echoed{String: "9007199254740993", Int: 9007199254740993}
-	want.All.ID, want.All.IDs, want.All.Price, want.All.Big = 9007199254740993, []int64{-9007199254740993, 9007199254740992}, 9.5, 1e30
+	got := c.Do(request).AssertOK().JSON[payload]()
+	want := payload{ID: 9007199254740993, IDs: []int64{-9007199254740993, 9007199254740992}, Price: 9.5, Big: 1e30}
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("input differs (-want +got):\n%s", diff)
 	}
 }
 
-func TestInputAccessors(t *testing.T) {
+func TestRequestURLHelpers(t *testing.T) {
 	var r *web.Request
 	c := client(t, func(request *web.Request) *web.Response {
 		r = request
-		if err := r.ParseInput(); err != nil {
-			return web.Fail(err)
-		}
-
 		return nil
 	})
-	c.PostJSON("/?q=shoes", map[string]any{
-		"user":   map[string]any{"name": "Taylor", "age": 38, "admin": true},
-		"empty":  "",
-		"blank":  "  ",
-		"none":   []any{},
-		"agreed": "on",
-		"count":  "12",
-		"price":  " 9.5",
-		"nan":    "NaN",
-	}).AssertNoContent()
+	c.Get("/?q=shoes").AssertNoContent()
 
 	checks := map[string]bool{
-		`String("user.name")`:      r.String("user.name") == "Taylor",
-		`String("user.age")`:       r.String("user.age") == "38",
-		`String("missing")`:        r.String("missing") == "",
-		`Int("user.age")`:          r.Int("user.age") == 38,
-		`Int("count")`:             r.Int("count") == 12,
-		`Int("user.name")`:         r.Int("user.name") == 0,
-		`Float("price")`:           r.Float("price") == 9.5,
-		`Float("user.age")`:        r.Float("user.age") == 38,
-		`Float("nan")`:             r.Float("nan") == 0,
-		`Bool("user.admin")`:       r.Bool("user.admin"),
-		`Bool("agreed")`:           r.Bool("agreed"),
-		`!Bool("user.name")`:       !r.Bool("user.name"),
-		`Query("q")`:               r.Query("q") == "shoes",
-		`Query("count")`:           r.Query("count") == "",
-		`Has("q", "user.name")`:    r.Has("q", "user.name"),
-		`!Has("q", "nope")`:        !r.Has("q", "nope"),
-		`HasAny("nope", "q")`:      r.HasAny("nope", "q"),
-		`Missing("nope")`:          r.Missing("nope"),
-		`Has("empty")`:             r.Has("empty"),
-		`!Filled("empty")`:         !r.Filled("empty"),
-		`!Filled("blank")`:         !r.Filled("blank"),
-		`!Filled("none")`:          !r.Filled("none"),
-		`Filled("user")`:           r.Filled("user"),
-		`Filled("user.name")`:      r.Filled("user.name"),
 		`!IsSecure()`:              !r.IsSecure(),
 		`Is("/")`:                  r.Is("/"),
 		`FullURL()`:                r.FullURL() == "http://example.com/?q=shoes",
@@ -1004,48 +1011,93 @@ func TestInputAccessors(t *testing.T) {
 			t.Errorf("%s is wrong", check)
 		}
 	}
-
-	if diff := cmp.Diff(map[string]any{"q": "shoes", "user": map[string]any{"name": "Taylor"}}, r.Only("q", "user.name", "nope")); diff != "" {
-		t.Errorf("Only differs (-want +got):\n%s", diff)
-	}
-	if diff := cmp.Diff(map[string]any{"q": "shoes", "empty": ""}, r.Except("user", "blank", "none", "agreed", "count", "price", "nan")); diff != "" {
-		t.Errorf("Except differs (-want +got):\n%s", diff)
-	}
-
-	r.Merge(map[string]any{"q": "boots", "extra": 1})
-	if r.String("q") != "boots" || r.Input("extra") != 1 || !r.Has("user.name") {
-		t.Errorf("Merge gave %v", r.All())
-	}
-	r.Replace(map[string]any{"only": "this"})
-	if diff := cmp.Diff(map[string]any{"only": "this"}, r.All()); diff != "" {
-		t.Errorf("Replace differs (-want +got):\n%s", diff)
-	}
 }
 
-func TestTransformCleansInputBeforeAndAfterTheBodyIsRead(t *testing.T) {
-	handler := web.Handler(func(r *web.Request) *web.Response { return web.JSON(r.All()) }).
-		Through(web.MiddlewareFunc(func(r *web.Request, next web.Next) *web.Response {
-			r.Transform(func(key string, value any) any {
-				if text, ok := value.(string); ok && key != "password" {
-					return strings.TrimSpace(text)
-				}
+func TestLiteralDotFieldsDoNotMatchNestedStructFields(t *testing.T) {
+	type payload struct {
+		User struct {
+			Role   string      `json:"role"`
+			Name   string      `json:"name"`
+			Avatar *web.Upload `json:"avatar"`
+		} `json:"user"`
+	}
+	c := client(t, func(r *web.Request) *web.Response {
+		form, err := r.Bind[payload]()
+		if err != nil {
+			return web.Fail(err)
+		}
 
-				return value
-			})
+		return web.JSON(map[string]any{
+			"role":   form.User.Role,
+			"name":   form.User.Name,
+			"avatar": form.User.Avatar.Name,
+		})
+	})
 
-			return next(r)
-		}))
+	// Literal dotted field names like user.role or user.avatar never answer
+	// for nested struct fields user[role] / user[avatar].
+	c.Upload("/", url.Values{"user.role": {"admin"}, "user[role]": {"member"}, "user.name": {"Taylor"}},
+		webtest.File{Field: "user.avatar", Name: "shell.php", Content: []byte("<?php")},
+		webtest.File{Field: "user[avatar]", Name: "me.txt", Content: []byte("me")},
+	).AssertOK().AssertExactJSON(map[string]any{
+		"role":   "member",
+		"name":   "",
+		"avatar": "me.txt",
+	})
+}
+
+func TestTransformCleansQueryAndBodySeparately(t *testing.T) {
+	type queryParams struct {
+		Q string `json:"q"`
+	}
+	type bodyParams struct {
+		Names    []string `json:"names"`
+		Password string   `json:"password"`
+	}
+	handler := web.Handler(func(r *web.Request) *web.Response {
+		q, err := r.Query[queryParams]()
+		if err != nil {
+			return web.Fail(err)
+		}
+		b, err := r.Bind[bodyParams]()
+		if err != nil {
+			return web.Fail(err)
+		}
+
+		return web.JSON(map[string]any{"q": q.Q, "names": b.Names, "password": b.Password})
+	}).Through(web.MiddlewareFunc(func(r *web.Request, next web.Next) *web.Response {
+		r.Transform(func(key string, value any) any {
+			if text, ok := value.(string); ok && key != "password" {
+				return strings.TrimSpace(text)
+			}
+
+			return value
+		})
+
+		return next(r)
+	}))
 
 	client(t, handler).PostJSON("/?q=+shoes+", map[string]any{"names": []string{" a ", "b "}, "password": " secret "}).
 		AssertJSON(map[string]any{"q": "shoes", "names": []string{"a", "b"}, "password": " secret "})
 }
 
-func TestTheQueryStringIsCleanedAsTheRestOfTheInputIs(t *testing.T) {
+func TestTheQueryStringIsCleanedAndIgnoresTheBody(t *testing.T) {
+	type params struct {
+		Q      string `json:"q"`
+		Filter struct {
+			Author string `json:"author"`
+		} `json:"filter"`
+	}
 	handler := web.Handler(func(r *web.Request) *web.Response {
-		return web.Text(fmt.Sprintf("q=%q author=%q", r.Query("q"), r.Query("filter.author")))
+		q, err := r.Query[params]()
+		if err != nil {
+			return web.Fail(err)
+		}
+
+		return web.Text(fmt.Sprintf("q=%q author=%q", q.Q, q.Filter.Author))
 	}).Through(middleware.TrimStrings{})
 
-	// The body's q is the input's, and the query string's is the query's.
+	// Query reads only the query string and ignores the body's q.
 	client(t, handler).Post("/?q=+shoes+&filter[author]=+Taylor+", url.Values{"q": {"boots"}}).
 		AssertSee(`q="shoes" author="Taylor"`)
 }
@@ -1187,6 +1239,32 @@ func TestBindRejectsTextForAFileAndAFileForText(t *testing.T) {
 	}
 }
 
+func TestAFieldOfAnyTypeHoldsTheUploadsInsideIt(t *testing.T) {
+	c := client(t, func(r *web.Request) *web.Response {
+		var form struct {
+			Meta    any                       `json:"meta"`
+			Details validation.Sometimes[any] `json:"details"`
+		}
+		if err := r.BindInto(&form); err != nil {
+			return web.Fail(err)
+		}
+		meta := form.Meta.(map[string]any)
+		details := form.Details.Value.(map[string]any)
+
+		return web.JSON(map[string]any{
+			"caption": meta["caption"],
+			"cover":   meta["cover"].(*web.Upload).Name,
+			"proof":   details["proof"].(*web.Upload).Name,
+		})
+	})
+
+	// Validation sees the uploads in the input, so the field holds them too.
+	c.Upload("/", url.Values{"meta[caption]": {"Lakeside"}},
+		webtest.File{Field: "meta[cover]", Name: "cover.png", Content: []byte("cover")},
+		webtest.File{Field: "details[proof]", Name: "proof.pdf", Content: []byte("proof")},
+	).AssertOK().AssertExactJSON(map[string]any{"caption": "Lakeside", "cover": "cover.png", "proof": "proof.pdf"})
+}
+
 func TestBindRejectsNumbersThatArentFinite(t *testing.T) {
 	var form struct {
 		Price float64 `json:"price"`
@@ -1246,14 +1324,33 @@ func TestBodyAndFieldLimits(t *testing.T) {
 }
 
 func TestDeeplyNestedBracketKeysAreDropped(t *testing.T) {
+	type payload struct {
+		OK       any    `json:"ok"`
+		Deep     any    `json:"deep"`
+		Empty    any    `json:"empty"`
+		Name     string `json:"name"`
+		FileOK   any    `json:"file_ok"`
+		FileDeep any    `json:"file_deep"`
+	}
 	c := client(t, web.Handler(func(r *web.Request) *web.Response {
+		var got payload
+		var err error
+		if r.Method == http.MethodGet {
+			got, err = r.Query[payload]()
+		} else {
+			got, err = r.Bind[payload]()
+		}
+		if err != nil {
+			return web.Fail(err)
+		}
+
 		return web.JSON(map[string]any{
-			"ok":         r.Has("ok"),
-			"deep":       r.Has("deep"),
-			"empty_deep": r.Has("empty"),
-			"name":       r.String("name"),
-			"file_ok":    r.HasFile("file_ok" + strings.Repeat(".a", 64)),
-			"file_deep":  r.HasFile("file_deep" + strings.Repeat(".a", 65)),
+			"ok":         got.OK != nil,
+			"deep":       got.Deep != nil,
+			"empty_deep": got.Empty != nil,
+			"name":       got.Name,
+			"file_ok":    got.FileOK != nil,
+			"file_deep":  got.FileDeep != nil,
 		})
 	}).Through(middleware.TrimStrings{}))
 
@@ -1301,6 +1398,63 @@ func TestDeeplyNestedBracketKeysAreDropped(t *testing.T) {
 	})
 }
 
+func TestJSONAndQueryInputLimits(t *testing.T) {
+	handler := web.Handler(func(r *web.Request) *web.Response {
+		if err := r.ParseInput(); err != nil {
+			return web.Fail(err)
+		}
+
+		return web.Text("read")
+	}).Through(web.MiddlewareFunc(func(r *web.Request, next web.Next) *web.Response {
+		limits := r.Limits()
+		limits.Fields = 2
+		r.SetLimits(limits)
+
+		return next(r)
+	}))
+	c := client(t, handler).WithHeader("Accept", "application/json")
+
+	// JSON bodies enforce Limits.Fields on object members and array elements.
+	c.PostJSON("/", map[string]any{"a": 1, "b": 2}).AssertOK()
+	c.PostJSON("/", map[string]any{"a": 1, "b": 2, "c": 3}).
+		AssertStatus(http.StatusRequestEntityTooLarge).
+		AssertJSON(map[string]any{"message": "The POST data is too large."})
+	c.PostBody("/", "application/json", []byte(`{"tags":[1,2]}`)).
+		AssertStatus(http.StatusRequestEntityTooLarge).
+		AssertJSON(map[string]any{"message": "The POST data is too large."})
+	c.PostBody("/", "application/json", []byte(`{"a":[[],[]]}`)).
+		AssertStatus(http.StatusRequestEntityTooLarge).
+		AssertJSON(map[string]any{"message": "The POST data is too large."})
+
+	// Query strings enforce Limits.Fields too.
+	c.Get("/?a=1&b=2").AssertOK()
+	c.Get("/?a=1&b=2&c=3").
+		AssertStatus(http.StatusRequestEntityTooLarge).
+		AssertJSON(map[string]any{"message": "The POST data is too large."})
+
+	// JSON bodies reject nesting deeper than 64 levels before decoding.
+	deep := client(t, web.Handler(func(r *web.Request) *web.Response {
+		if err := r.ParseInput(); err != nil {
+			return web.Fail(err)
+		}
+
+		return web.Text("read")
+	}).Through(web.MiddlewareFunc(func(r *web.Request, next web.Next) *web.Response {
+		limits := r.Limits()
+		limits.Fields = -1
+		r.SetLimits(limits)
+
+		return next(r)
+	}))).WithHeader("Accept", "application/json")
+
+	nestJSON := func(depth int) []byte {
+		return []byte(strings.Repeat(`{"a":`, depth) + "1" + strings.Repeat("}", depth))
+	}
+	deep.PostBody("/", "application/json", nestJSON(64)).AssertOK()
+	deep.PostBody("/", "application/json", nestJSON(65)).
+		AssertStatus(http.StatusBadRequest)
+}
+
 func TestUploadsAreSniffedAndRemovedAfterTheResponse(t *testing.T) {
 	png := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89")
 	var kept string
@@ -1315,7 +1469,7 @@ func TestUploadsAreSniffedAndRemovedAfterTheResponse(t *testing.T) {
 			return web.Fail(err)
 		}
 
-		avatar := r.File("avatar")
+		avatar := form.Avatar
 		kept = avatar.Path()
 		file, err := avatar.Open()
 		if err != nil {
@@ -1328,9 +1482,9 @@ func TestUploadsAreSniffedAndRemovedAfterTheResponse(t *testing.T) {
 		}
 
 		return web.JSON(map[string]any{
-			"title": form.Title, "bound": form.Avatar == avatar, "photos": len(form.Photos),
+			"title": form.Title, "bound": avatar != nil, "photos": len(form.Photos),
 			"name": avatar.Name, "size": avatar.Size, "type": avatar.ContentType(), "extension": avatar.Extension(),
-			"intact": bytes.Equal(content, png), "has": r.HasFile("avatar"), "missing": r.HasFile("nope"),
+			"intact": bytes.Equal(content, png),
 		})
 	}
 
@@ -1343,7 +1497,7 @@ func TestUploadsAreSniffedAndRemovedAfterTheResponse(t *testing.T) {
 	).AssertOK().AssertJSON(map[string]any{
 		"title": "Me", "bound": true, "photos": 2,
 		"name": "me.txt", "size": len(png), "type": "image/png", "extension": "png",
-		"intact": true, "has": true, "missing": false,
+		"intact": true,
 	})
 
 	if _, err := os.Stat(kept); !errors.Is(err, os.ErrNotExist) {
@@ -1538,10 +1692,13 @@ func TestStreamsSendTheirBodyAsItIsMade(t *testing.T) {
 }
 
 func TestNewRequestWrapsAStandardRequestForAUnitTest(t *testing.T) {
+	type params struct {
+		Tab string `json:"tab"`
+	}
 	r := web.NewRequest(httptest.NewRequest(http.MethodGet, "https://example.com/users/7?tab=posts", nil))
-
-	if r.Query("tab") != "posts" || r.Hostname() != "example.com" || len(r.ID()) != 32 || !r.Is("users/*") || r.Is("posts/*") {
-		t.Errorf("unexpected request: tab=%q host=%q id=%q", r.Query("tab"), r.Hostname(), r.ID())
+	q, err := r.Query[params]()
+	if err != nil || q.Tab != "posts" || r.Hostname() != "example.com" || len(r.ID()) != 32 || !r.Is("users/*") || r.Is("posts/*") {
+		t.Errorf("unexpected request: err=%v tab=%q host=%q id=%q", err, q.Tab, r.Hostname(), r.ID())
 	}
 }
 

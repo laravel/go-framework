@@ -198,11 +198,16 @@ return web.JSON(users.WithQueryString())
 `WithQueryString` keeps every parameter in the request, including ones your handler never reads. If you'd rather keep only the parameters your handler uses, pass them to `Appends` as `url.Values`, from the standard `net/url` package. `Appends` leaves out empty values, so when the request has no search, the page URLs have no `search=` parameter either. For example, this handler searches users by name and keeps the search in every page link:
 
 ```go
-search := r.Query("search")
+var filters struct {
+	Search string `json:"search"`
+}
+if err := r.QueryInto(&filters); err != nil {
+	return web.Fail(err)
+}
 
 users, err := model.Query[models.User]().
-	When(search != "", func(q *model.Builder[models.User]) *model.Builder[models.User] {
-		return q.Where("name", "like", "%"+search+"%")
+	When(filters.Search != "", func(q *model.Builder[models.User]) *model.Builder[models.User] {
+		return q.Where("name", "like", "%"+filters.Search+"%")
 	}).
 	OrderBy("name").
 	Paginate(r, r.Page(15))
@@ -210,7 +215,7 @@ if err != nil {
 	return web.Fail(err)
 }
 
-return web.JSON(users.Appends(url.Values{"search": {search}}))
+return web.JSON(users.Appends(url.Values{"search": {filters.Search}}))
 ```
 
 To build page URLs from another path, such as `https://example.com/admin/users?page=2`, call `WithPath`:

@@ -27,6 +27,7 @@
     - [Forms and CSRF](#forms-and-csrf)
     - [Validation errors and old input](#validation-errors-and-old-input)
     - [Users and abilities](#users-and-abilities)
+    - [Feature flags](#feature-flags)
     - [Session data](#session-data)
 - [Formatting values](#formatting-values)
     - [Working with lists](#working-with-lists)
@@ -442,7 +443,7 @@ Reusable components often need to accept extra HTML attributes, such as a class 
 
 Laravel gives every view functions for the work most pages share, such as loading assets, generating URLs, rendering head metadata, protecting forms, and reading session data. Each helper reads what it needs, such as the current request, from the render, so you don't pass the request along yourself.
 
-Every helper works in views that `web.View` renders, and in views that [`view.Render`](views.md#rendering-a-view-to-a-string) renders with a request. A [mail view](mail.md#mail-views), or a view that a job or a command renders, has no request. There, the helpers that read the request fail the render: `csrfField`, `csrfToken`, `old`, `selected`, `checked`, `error`, `errors`, `session`, `auth`, `guest`, `can`, `cannot`, and `head`. The other helpers still work: `user` returns nothing, `route` and `url` build URLs that start with `APP_URL`, and `vite`, `viteAsset`, and `vendorAsset` need only the application.
+Every helper works in views that `web.View` renders, and in views that [`view.Render`](views.md#rendering-a-view-to-a-string) renders with a request. A [mail view](mail.md#mail-views), or a view that a job or a command renders, has no request. There, the helpers that read the request fail the render: `csrfField`, `csrfToken`, `old`, `selected`, `checked`, `error`, `errors`, `session`, `auth`, `guest`, `can`, `cannot`, and `head`. The other helpers still work: `user` returns nothing, `feature` works for application-wide flags or when you pass a scope, `route` and `url` build URLs that start with `APP_URL`, and `vite`, `viteAsset`, and `vendorAsset` need only the application.
 
 <a name="assets-with-vite"></a>
 ### Assets with Vite
@@ -598,6 +599,21 @@ Some links make sense only to users who may follow them, such as **Edit** on a p
 
 > [!WARNING]
 > Hiding a link doesn't protect the action behind it. The handler for the action must still call [`auth.Authorize`](authorization.md#checking-abilities).
+
+<a name="feature-flags"></a>
+### Feature flags
+
+To show or hide part of a page behind a [feature flag](feature-flags.md), call `feature` with the flag's stored name. It checks the flag for the logged-in user (or globally for an application-wide flag), returning its type's zero value (such as `false` or `""`) when inactive or the flag's value when active. For a flag scoped to another model, such as a team, pass the scope as the second argument:
+
+```html
+{{if feature "new_api"}}
+	<a href="/api/docs">Try the new API</a>
+{{end}}
+
+{{if feature "billing_v2" .Team}}
+	<a href="/billing">Manage billing</a>
+{{end}}
+```
 
 <a name="session-data"></a>
 ### Session data

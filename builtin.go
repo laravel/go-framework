@@ -30,6 +30,7 @@ func (a *App) commands(program string) []Command {
 		&helpCommand{all},
 		&listCommand{all},
 		&serveCommand{app: a},
+		&reverbStartCommand{app: a},
 		&downCommand{app: a},
 		&upCommand{app: a},
 		&routeListCommand{app: a},

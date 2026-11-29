@@ -5,10 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"runtime/debug"
 	"strconv"
 	"sync"
 	"time"
+
+	"go.laravel.com/internal/callsite"
 )
 
 // Release returns a control error that tells the worker to put the job back on
@@ -35,11 +36,19 @@ func Delete() error {
 // retrying it. If err is nil, a generic failure error is used.
 func Fail(err error) error {
 	if err == nil {
-		err = errors.New("queue: the job failed")
+		err = errJobFailed{}
 	}
 
 	return &failed{err: err}
 }
+
+// errJobFailed fails a job that [Fail] gave no error.
+type errJobFailed struct{}
+
+func (errJobFailed) Error() string { return "queue: the job failed" }
+
+// TraceSummary describes the failure for the job's span.
+func (errJobFailed) TraceSummary() (string, string) { return "_OTHER", "the job failed" }
 
 type released struct{ delay time.Duration }
 
@@ -79,7 +88,7 @@ type PanicError struct {
 }
 
 func newPanicError(value any) *PanicError {
-	return &PanicError{Value: value, Stack: debug.Stack()}
+	return &PanicError{Value: value, Stack: callsite.Stack()}
 }
 
 // Error returns a message containing the recovered panic value.

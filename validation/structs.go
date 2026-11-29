@@ -27,7 +27,7 @@ var rulesType = reflect.TypeFor[interface{ Rules() Rules }]()
 // prefix, to the run. The form at the top keeps its own rules, labels, and
 // messages, which Validate adds, so only the structs below it are gathered.
 // seen counts the structs on the way to prefix.
-func (r *run) gather(t reflect.Type, prefix string, optional []int, embedded bool, seen map[reflect.Type]int) {
+func (r *run) gather(t reflect.Type, prefix string, optional []int, seen map[reflect.Type]int) {
 	depth := 0
 	if prefix != "" {
 		depth = strings.Count(prefix, ".") + 1
@@ -35,7 +35,7 @@ func (r *run) gather(t reflect.Type, prefix string, optional []int, embedded boo
 	for {
 		if t.Kind() == reflect.Pointer {
 			t = t.Elem()
-			if prefix != "" && !embedded && t.Kind() == reflect.Struct {
+			if prefix != "" && t.Kind() == reflect.Struct {
 				optional = append(slices.Clip(optional), depth)
 			}
 			continue
@@ -49,29 +49,26 @@ func (r *run) gather(t reflect.Type, prefix string, optional []int, embedded boo
 
 	switch t.Kind() {
 	case reflect.Slice, reflect.Array:
-		r.gather(t.Elem(), join(prefix, "*"), optional, false, seen)
+		r.gather(t.Elem(), join(prefix, "*"), optional, seen)
 	case reflect.Map:
 		if t.Key().Kind() == reflect.String {
-			r.gather(t.Elem(), join(prefix, "*"), optional, false, seen)
+			r.gather(t.Elem(), join(prefix, "*"), optional, seen)
 		}
 	case reflect.Struct:
 		// A struct inside itself, as a tree's node holds its children, is
 		// followed only as deep as the input sends it.
-		if seen[t] > 0 && (embedded || !r.sends(prefix)) {
+		if seen[t] > 0 && !r.sends(prefix) {
 			return
 		}
 		seen[t]++
 		defer func() { seen[t]-- }()
 		checkMethods(t)
 
-		if prefix != "" && !embedded && reflect.PointerTo(t).Implements(rulesType) {
+		if prefix != "" && reflect.PointerTo(t).Implements(rulesType) {
 			r.add(t, prefix, optional)
 		}
-		for i := range t.NumField() {
-			field := t.Field(i)
-			if name, ok := dot.Name(field); ok {
-				r.gather(field.Type, join(prefix, name), optional, name == "", seen)
-			}
+		for _, field := range dot.Fields(t) {
+			r.gather(field.Type, join(prefix, field.Name), optional, seen)
 		}
 	}
 }

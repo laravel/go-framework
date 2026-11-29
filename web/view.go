@@ -91,7 +91,7 @@ func (res *Response) Fragment(names ...string) *Response {
 // WithErrors flashes the errors to the session for the next request, matching
 // [Response.With] and [Response.WithInput]:
 //
-//	return web.Redirect("/cart").WithErrors(invalid).WithInput(r.All())
+//	return web.Redirect("/cart").WithErrors(invalid).WithInput()
 func (res *Response) WithErrors(invalid *InputError) *Response {
 	if invalid == nil {
 		return res
@@ -256,7 +256,7 @@ func (noViews) Render(_ context.Context, _ io.Writer, name string, _ any, _ ...s
 
 // isReloadStream reports whether r asks for the stream that reloads pages
 // during development, which debug mode serves.
-func (k *Kernel) isReloadStream(r *Request) bool {
+func (k *Kernel) isReloadStream(r *http.Request) bool {
 	return k.config().App.Debug && r.Method == http.MethodGet && r.URL.Path == reload.Path
 }
 

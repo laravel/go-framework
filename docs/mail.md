@@ -138,16 +138,18 @@ func configure(cfg *config.Config, env *config.Env) {
 <a name="defining-your-own-mailers"></a>
 ### Defining your own mailers
 
-When you need another mailer beyond the defaults, such as a second Resend account for marketing email, add it to your options' `Mailers` in `bootstrap/app.go`, under the name you'll send through. This example reads the second account's API key from a `RESEND_MARKETING_KEY` variable:
+When you need another mailer beyond the defaults, such as a second Resend account for marketing email, register it in your options' `Register` function in `bootstrap/app.go`, under the name you'll send through. Reading credentials from `app.Env()` respects `.env.testing` and `laraveltest.Env` in tests:
 
 ```go
 // bootstrap/app.go
 func Options() laravel.Options {
-	env := config.ReadEnv(config.Root())
-
 	return laravel.Options{
-		Mailers: map[string]mail.Transport{
-			"marketing": &resend.Transport{Key: env.String("RESEND_MARKETING_KEY", "")},
+		Register: func(app *laravel.Registrar) error {
+			app.Mailer("marketing", &resend.Transport{
+				Key: app.Env().String("RESEND_MARKETING_KEY", ""),
+			})
+
+			return nil
 		},
 		// ...
 	}
@@ -658,15 +660,20 @@ Laravel deletes an uploaded file once the response is sent, so `AttachUpload` re
 
 ```go
 func StoreContract(r *web.Request) *web.Response {
-	contract := r.File("contract")
-	if contract == nil {
+	var form struct {
+		Contract *web.Upload `json:"contract"`
+	}
+	if err := r.BindInto(&form); err != nil {
+		return web.Fail(err)
+	}
+	if form.Contract == nil {
 		return web.Invalid("contract", "Choose the signed contract to upload.")
 	}
 
 	err := mail.To(models.CurrentUser(r)).Queue(r, mail.Message{
 		Subject:     "Your signed contract",
 		Text:        "Here's a copy of the contract you signed.",
-		Attachments: []mail.Attachment{mail.AttachUpload(contract, "Contract.pdf")},
+		Attachments: []mail.Attachment{mail.AttachUpload(form.Contract, "Contract.pdf")},
 	})
 	if err != nil {
 		return web.Fail(err)
@@ -700,7 +707,7 @@ The view then shows the image with a `cid:` URL and the same content ID:
 <a name="tracing-and-logging"></a>
 ## Tracing and logging
 
-When your application [exports traces](tracing.md), Laravel traces each email in a `mail.render` span and a `mail.send` span, inside the span of the request, command, or job that sends it. The spans carry the mailable's type, the mailer, the transport, the email's ID, and how many recipients it has, but never addresses, subjects, or bodies. Each successful send also writes a `mail sent` line at the `debug` level that names the mailer, the email's ID, and the mailable's type.
+When your application [exports traces](tracing.md), Laravel traces each email in a `mail.render` span and a `mail.send` span, inside the span of the request, command, or job that sends it. The spans carry the mailable's type, the mailer, the transport, the email's ID, and how many recipients it has, but never addresses, subjects, or bodies. The Resend and SES mailers use Laravel's [HTTP client](http-client.md), so each `mail.send` span includes a child span for the provider request and the [HTTP client fake](http-client.md#testing) intercepts those requests in tests. Each successful send also writes a `mail sent` line at the `debug` level that names the mailer, the email's ID, and the mailable's type.
 
 <a name="writing-a-transport"></a>
 ## Writing a transport
@@ -746,16 +753,18 @@ func (p Postmark) Send(ctx context.Context, email *mail.Email) error {
 
 The transport receives an email that Laravel has already rendered and checked. For a provider that takes a raw message, `email.MIME(ctx)` returns the email in MIME form with its attachments. Return provider errors from `Send`, so the code that sent the email receives them and queue workers retry failed deliveries. A `4xx` response from `EnsureSuccessful`, other than `408`, `409`, or `429`, fails a queued email immediately without retrying, because repeating the request would receive the same rejection.
 
-Add the transport as a mailer in your options' `Mailers` in `bootstrap/app.go`, under the name that `MAIL_MAILER` selects. This example reads the API token from a `POSTMARK_TOKEN` variable:
+Register the transport as a mailer in your options' `Register` function in `bootstrap/app.go`, under the name that `MAIL_MAILER` selects. This example reads the API token from a `POSTMARK_TOKEN` variable through `app.Env()`:
 
 ```go
 // bootstrap/app.go
 func Options() laravel.Options {
-	env := config.ReadEnv(config.Root())
-
 	return laravel.Options{
-		Mailers: map[string]mail.Transport{
-			"postmark": mails.Postmark{Token: env.String("POSTMARK_TOKEN", "")},
+		Register: func(app *laravel.Registrar) error {
+			app.Mailer("postmark", mails.Postmark{
+				Token: app.Env().String("POSTMARK_TOKEN", ""),
+			})
+
+			return nil
 		},
 		// ...
 	}

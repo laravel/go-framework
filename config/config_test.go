@@ -63,6 +63,7 @@ func TestDefault(t *testing.T) {
 				"discard": {Driver: "discard"},
 			},
 		},
+		Reverb: config.Reverb{Host: "0.0.0.0", Port: 8080, MaxRequestSize: 10_000},
 
 		Filesystems: config.Filesystems{Default: "local", Disks: map[string]config.Disk{
 			"local":  config.LocalDisk{Root: "storage/app/private", Mount: "/storage/private/local"},
@@ -314,6 +315,10 @@ func TestFromEnv(t *testing.T) {
 			QueueConnection: "database",
 			Queue:           "broadcasts",
 		},
+		Reverb: config.Reverb{
+			Host: "0.0.0.0", Port: 8080, MaxRequestSize: 10_000,
+			Apps: []config.ReverbApp{config.NewReverbApp("orders", "orders-key", "orders-secret")},
+		},
 
 		Filesystems: config.Filesystems{Default: "s3", Disks: map[string]config.Disk{
 			"local":  config.LocalDisk{Root: "storage/app/private", Mount: "/storage/private/local"},
@@ -395,6 +400,67 @@ func TestFromEnv(t *testing.T) {
 	}
 	if err := env.Err(); err != nil {
 		t.Errorf("Err() = %v, want nil", err)
+	}
+}
+
+func TestReverbReadsTheServerAndOneApplication(t *testing.T) {
+	env := config.NewEnv(map[string]string{
+		"APP_BASE_PATH":                        "/srv/chat",
+		"REVERB_SERVER_HOST":                   "127.0.0.1",
+		"REVERB_SERVER_PORT":                   "9090",
+		"REVERB_SERVER_PATH":                   "/ws",
+		"REVERB_SERVER_TLS_CERT":               "certs/localhost.pem",
+		"REVERB_APP_ID":                        "app-1",
+		"REVERB_APP_KEY":                       "key",
+		"REVERB_APP_SECRET":                    "secret",
+		"REVERB_APP_ALLOWED_ORIGINS":           "localhost, *.test",
+		"REVERB_APP_PING_INTERVAL":             "15",
+		"REVERB_APP_MAX_CONNECTIONS":           "100",
+		"REVERB_APP_ACCEPT_CLIENT_EVENTS_FROM": "all",
+		"REVERB_APP_RATE_LIMITING_ENABLED":     "true",
+		"REVERB_APP_RATE_LIMIT_MAX_ATTEMPTS":   "5",
+	})
+
+	app := config.NewReverbApp("app-1", "key", "secret")
+	app.AllowedOrigins = []string{"localhost", "*.test"}
+	app.PingInterval = 15 * time.Second
+	app.MaxConnections = 100
+	app.ClientEvents = config.ClientEventsFromAll
+	app.RateLimit = &config.ReverbRateLimit{MaxAttempts: 5, Decay: time.Minute}
+	want := config.Reverb{
+		Host:           "127.0.0.1",
+		Port:           9090,
+		Path:           "/ws",
+		MaxRequestSize: 10_000,
+		TLSCertificate: "certs/localhost.pem",
+		Apps:           []config.ReverbApp{app},
+	}
+	if diff := cmp.Diff(want, config.FromEnv(env).Reverb); diff != "" || env.Err() != nil {
+		t.Errorf("Reverb mismatch (-want +got):\n%s\nErr() = %v", diff, env.Err())
+	}
+
+	// Without an ID there's no application, and an invalid setting keeps its
+	// default...
+	env = config.NewEnv(map[string]string{"REVERB_APP_KEY": "key"})
+	if apps := config.FromEnv(env).Reverb.Apps; apps != nil {
+		t.Errorf("Apps = %v, want none without REVERB_APP_ID", apps)
+	}
+	env = config.NewEnv(map[string]string{
+		"REVERB_APP_ID":                        "app",
+		"REVERB_APP_ACCEPT_CLIENT_EVENTS_FROM": "everyone",
+		"REVERB_APP_PING_INTERVAL":             "0",
+	})
+	invalid := config.FromEnv(env).Reverb.Apps[0]
+	if invalid.ClientEvents != config.ClientEventsFromMembers || invalid.PingInterval != time.Minute {
+		t.Errorf("invalid settings changed the application: %+v", invalid)
+	}
+	for _, want := range []string{
+		`REVERB_APP_ACCEPT_CLIENT_EVENTS_FROM is set to "everyone", which isn't all, members, or none`,
+		`REVERB_APP_PING_INTERVAL is set to "0", which isn't a whole number of seconds from 1 up`,
+	} {
+		if err := env.Err(); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("Err() = %v, want it to contain %q", err, want)
+		}
 	}
 }
 

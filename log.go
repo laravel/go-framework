@@ -23,7 +23,6 @@ import (
 	"go.laravel.com/config"
 	"go.laravel.com/internal/cloud"
 	"go.laravel.com/internal/loghandler"
-	"go.laravel.com/internal/symbol"
 	"go.laravel.com/internal/telemetry"
 	"go.laravel.com/internal/terminal"
 )
@@ -502,7 +501,7 @@ func packageLevel(pc uintptr, base slog.Leveler, overrides map[string]slog.Level
 	need := base.Level()
 	if pc != 0 {
 		frame, _ := runtime.CallersFrames([]uintptr{pc}).Next()
-		if pkg := callerPackage(frame.Function); pkg != "" {
+		if pkg := telemetry.Package(frame.Function); pkg != "" {
 			if lvl, ok := matchPackageLevel(pkg, overrides); ok {
 				need = lvl
 			}
@@ -518,17 +517,6 @@ func (h packageLevels) WithAttrs(attrs []slog.Attr) slog.Handler {
 
 func (h packageLevels) WithGroup(name string) slog.Handler {
 	return packageLevels{h.Handler.WithGroup(name), h.base, h.overrides}
-}
-
-// callerPackage returns the Go import path of the package that defined fn,
-// such as "go.laravel.com/sms".
-func callerPackage(fn string) string {
-	slash := strings.LastIndexByte(fn, '/')
-	if dot := strings.IndexByte(fn[slash+1:], '.'); dot >= 0 {
-		fn = fn[:slash+1+dot]
-	}
-
-	return symbol.Unescape(fn)
 }
 
 // matchPackageLevel finds the most specific override matching pkg, by full

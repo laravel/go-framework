@@ -621,7 +621,7 @@ If you pass a dotted name to `WithQuery`, the clauses apply only to the last rel
 <a name="counting-related-models"></a>
 ### Counting related models
 
-Sometimes you need to know how many related models there are without loading them. For example, a list of posts might show how many comments each post has. Give the model a field named for the relationship followed by `Count`, and tag the field `model:"count"`:
+Sometimes you need to know how many related models there are without loading them. For example, a list of posts might show how many comments each post has. Give the model a pointer field named for the relationship followed by `Count`, and tag the field `model:"count"`:
 
 ```go
 // models/post.go
@@ -629,9 +629,11 @@ type Post struct {
 	// ...
 
 	Comments      []Comment `json:"comments,omitzero" model:"has_many"`
-	CommentsCount int       `json:"comments_count" model:"count"`
+	CommentsCount *int      `json:"comments_count,omitzero" model:"count"`
 }
 ```
+
+Using `*int` with `omitzero` leaves `comments_count` out of JSON responses when a query doesn't count comments, while a loaded count of zero still encodes as `"comments_count": 0`. You may use a plain `int` instead if you don't serialize the model or don't need to distinguish an unloaded count from zero.
 
 Then pass the relationship to `WithCount`, and Laravel sets each post's `CommentsCount` field:
 
@@ -642,7 +644,7 @@ if err != nil {
 }
 
 for _, post := range posts {
-	fmt.Println(post.Title, "has", post.CommentsCount, "comments")
+	fmt.Println(post.Title, "has", *post.CommentsCount, "comments")
 }
 ```
 
@@ -668,9 +670,9 @@ type User struct {
 	// ...
 
 	Posts         []Post     `json:"posts,omitzero" model:"has_many"`
-	PostsVotes    int64      `json:"posts_votes" model:"sum=posts.votes"`
-	LastPublished *time.Time `json:"last_published" model:"max=posts.published_at"`
-	HasPosts      bool       `json:"has_posts" model:"exists=posts"`
+	PostsVotes    *int64     `json:"posts_votes,omitzero" model:"sum=posts.votes"`
+	LastPublished *time.Time `json:"last_published,omitzero" model:"max=posts.published_at"`
+	HasPosts      *bool      `json:"has_posts,omitzero" model:"exists=posts"`
 }
 ```
 
@@ -687,18 +689,20 @@ if err != nil {
 }
 
 for _, user := range users {
-	fmt.Println(user.Name, "has", user.PostsVotes, "votes")
+	if user.PostsVotes != nil {
+		fmt.Println(user.Name, "has", *user.PostsVotes, "votes")
+	}
 }
 ```
 
-Each function needs a field of a type that can hold its result. This table lists the field type for each tag, and the value that the field holds when the user has no posts:
+Each function needs a field of a type that can hold its result. Pointer fields with `omitzero` stay nil and are left out of JSON responses when a query doesn't load them, and plain value types work as well. This table lists the field type for each tag, and the value that the field holds when the user has no posts:
 
 | Tag | Field | Without related models |
 | --- | --- | --- |
-| `sum=posts.votes` | An integer or a float | `0` |
+| `sum=posts.votes` | A pointer to an integer or float (or value type) | `nil`, or `0` for a value type |
 | `avg=posts.votes` | A float, usually `*float64` | `nil` |
 | `min=posts.votes`, `max=posts.votes` | The column's type, usually a pointer to it | `nil`, or the zero value |
-| `exists=posts` | `bool` | `false` |
+| `exists=posts` | `*bool` (or `bool`) | `false` (non-nil for `*bool`) |
 
 Each aggregate runs one query, however many users there are. If the model has no field for an aggregate, Laravel panics and names the tag to add. To aggregate only some of the related rows, such as the votes on published posts, aggregate a [filtered relationship](#filtered-relationships), as in `sum=published_posts.votes`.
 
@@ -1553,7 +1557,7 @@ A count or an aggregate encodes under its field's `json` name, such as `comments
 }
 ```
 
-If a page should leave out a count that the query didn't load, declare the count field as an `*int` and tag it `json:"comments_count,omitzero"`. The field stays nil until a query counts the comments.
+Because pointer fields such as `*int` and `*bool` stay nil until a query loads them, `omitzero` leaves unloaded counts and aggregates out of JSON responses. A loaded count of zero still encodes as `"comments_count": 0`, and a loaded existence check with no related models still encodes as `"has_posts": false`. If you declare an aggregate as a plain `int` or `bool` instead, queries that don't load it still send `0` or `false` to the client, and adding `omitzero` would omit loaded zero and `false` values too.
 
 #### Serializing join rows
 

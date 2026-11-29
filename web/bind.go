@@ -3,6 +3,7 @@ package web
 import (
 	"cmp"
 	"encoding"
+	"encoding/json/jsontext"
 	"maps"
 	"net/netip"
 	"reflect"
@@ -18,18 +19,19 @@ import (
 	"go.laravel.com/validation"
 )
 
-// Bind decodes the request's merged input (JSON, form, multipart uploads, and
-// query parameters, matching [Request.All]) into a new value of type T. Struct
-// fields match input keys by their json tag:
+// Bind decodes the request's body input (JSON, URL-encoded form, or multipart
+// fields and uploads) into a new value of type T. Struct fields match input
+// keys by their json tag:
 //
-//	form, err := r.Bind[SearchForm]()
+//	form, err := r.Bind[NewUser]()
 //	if err != nil {
 //		return web.Fail(err)
 //	}
 //
-// Missing fields keep their zero values. A value that does not fit its field
-// type returns an [*InputError], which renders a 422 response naming the
-// field.
+// Bind reads only the request body; to read query string parameters, use
+// [Request.Query]. Missing fields keep their zero values. A value that does
+// not fit its field type returns an [*InputError], which renders a 422
+// response naming the field.
 func (r *Request) Bind[T any]() (T, error) {
 	var dst T
 	err := r.BindInto(&dst)
@@ -37,8 +39,8 @@ func (r *Request) Bind[T any]() (T, error) {
 	return dst, err
 }
 
-// BindInto decodes the request's merged input into the struct pointed to by
-// dst. BindInto panics if dst is not a non-nil pointer.
+// BindInto decodes the request's body input into the struct pointed to by dst.
+// BindInto panics if dst is not a non-nil pointer.
 func (r *Request) BindInto(dst any) error {
 	return r.check(dst, nil)
 }
@@ -47,10 +49,15 @@ func (r *Request) BindInto(dst any) error {
 // the rule its field's type stands for, such as integer for an int, so the
 // form's messages apply to it.
 type binder struct {
-	files      map[string][]*Upload
-	failed     map[string]validation.Failure
-	numberText map[string]string
+	files      map[jsontext.Pointer][]*Upload
+	mixed      map[jsontext.Pointer]bool
+	failed     map[jsontext.Pointer]validation.Failure
+	numberText map[jsontext.Pointer]string
 }
+
+// mixedInput stands in for input at a path where uploads meet other input,
+// which fails every field's type check.
+type mixedInput struct{}
 
 var (
 	fileType        = reflect.TypeFor[*Upload]()
@@ -73,16 +80,21 @@ func textOf(value any) (string, bool) {
 	return "", false
 }
 
-func (b *binder) fail(path, rule string) {
+func (b *binder) fail(path jsontext.Pointer, rule string) {
 	b.failed[path] = validation.Failure{Rule: rule}
 }
 
-func (b *binder) decode(target reflect.Value, value any, path string) {
+func (b *binder) decode(target reflect.Value, value any, path jsontext.Pointer) {
+	if b.mixed[path] {
+		value = mixedInput{}
+	}
 	files := b.files[path]
 	switch target.Type() {
 	case fileType, filesType:
 		switch {
-		case len(files) == 0 && value != nil:
+		case value != nil, target.Type() == fileType && len(files) > 1:
+			// Validation sees several uploads as a list, so a field for
+			// one would hold an upload no rule measured.
 			b.fail(path, "file")
 		case target.Type() == filesType:
 			target.Set(reflect.ValueOf(files))
@@ -144,8 +156,11 @@ func (b *binder) decode(target reflect.Value, value any, path string) {
 		target.Set(reflect.New(target.Type().Elem()))
 		b.decode(target.Elem(), value, path)
 	case reflect.Interface:
-		if target.NumMethod() == 0 {
-			target.Set(reflect.ValueOf(value))
+		switch _, mixed := value.(mixedInput); {
+		case mixed:
+			b.fail(path, "invalid")
+		case target.NumMethod() == 0:
+			target.Set(reflect.ValueOf(b.uploaded(value, path)))
 		}
 	case reflect.String:
 		if text, ok := value.(string); ok {
@@ -196,7 +211,7 @@ func (b *binder) decode(target reflect.Value, value any, path string) {
 		}
 		target.Set(reflect.MakeSlice(target.Type(), len(items), len(items)))
 		for i, item := range items {
-			b.decodeItem(target.Index(i), item, join(path, keys[i]))
+			b.decodeItem(target.Index(i), item, path.AppendToken(keys[i]))
 		}
 	case reflect.Map:
 		fields, ok := value.(map[string]any)
@@ -207,19 +222,46 @@ func (b *binder) decode(target reflect.Value, value any, path string) {
 		target.Set(reflect.MakeMapWithSize(target.Type(), len(fields)))
 		for key, item := range fields {
 			element := reflect.New(target.Type().Elem()).Elem()
-			b.decodeItem(element, item, join(path, key))
+			b.decodeItem(element, item, path.AppendToken(key))
 			target.SetMapIndex(reflect.ValueOf(key).Convert(target.Type().Key()), element)
 		}
 	}
 }
 
-// decodeItem decodes an item of a list or map. Rules skip a null item, so
-// one that a value type such as int64 would hold as its zero, an ID the
-// rules never checked, fails as required instead. A pointer, interface,
-// list, or map item holds the null as nil, and a struct item's own rules
-// check its fields. A struct that decodes text, such as a time.Time, is a
-// value.
-func (b *binder) decodeItem(target reflect.Value, item any, path string) {
+// uploaded returns value with the uploads at and beneath path in place of
+// the nulls that shaped holds their places with, as validation sees them.
+func (b *binder) uploaded(value any, path jsontext.Pointer) any {
+	if files := b.files[path]; len(files) == 1 {
+		return files[0]
+	} else if len(files) > 1 {
+		list := make([]any, len(files))
+		for i, file := range files {
+			list[i] = file
+		}
+		return list
+	}
+
+	switch value := value.(type) {
+	case map[string]any:
+		for key, item := range value {
+			value[key] = b.uploaded(item, path.AppendToken(key))
+		}
+	case []any:
+		for i, item := range value {
+			value[i] = b.uploaded(item, path.AppendToken(strconv.Itoa(i)))
+		}
+	}
+
+	return value
+}
+
+// decodeItem decodes an item of a list or map, or the value of a
+// [validation.Sometimes] the input sends. Rules skip a null, so one that a
+// value type such as int64 would hold as its zero, an ID the rules never
+// checked, fails as required instead. A pointer, interface, list, or map
+// holds the null as nil, and a struct's own rules check its fields. A struct
+// that decodes text, such as a time.Time, is a value.
+func (b *binder) decodeItem(target reflect.Value, item any, path jsontext.Pointer) {
 	if item == nil && len(b.files[path]) == 0 && holdsValue(target.Type()) {
 		b.fail(path, "required")
 		return
@@ -238,92 +280,102 @@ func holdsValue(t reflect.Type) bool {
 	return true
 }
 
-func (b *binder) decodeStruct(target reflect.Value, fields map[string]any, path string) {
-	for i := range target.NumField() {
-		name, ok := dot.Name(target.Type().Field(i))
-		switch {
-		case !ok:
-		case name == "":
-			b.decode(target.Field(i), fieldsOrNil(fields), path)
-		default:
-			field, value, present := target.Field(i), any(nil), false
-			if fields != nil {
-				value, present = fields[name]
-			}
-			if dot.Sometimes(field.Type()) {
-				field.FieldByName("Present").SetBool(present || len(b.files[join(path, name)]) > 0)
-				field = field.FieldByName("Value")
-			}
-			b.decode(field, value, join(path, name))
-		}
-	}
-}
-
-// shaped returns data with an empty object at each step of a file's path
-// that the text input leaves out, so a list or struct that holds only
-// files, such as photos.0.file, has an item to bind each file into.
-func shaped(data map[string]any, files map[string][]*Upload) map[string]any {
-	cloned := false
-	for _, key := range slices.Sorted(maps.Keys(files)) {
-		steps := strings.Split(key, ".")
-		if len(steps) == 1 {
+// decodeStruct decodes fields into the fields of target that input names.
+// The structs it embeds by pointer are made only for input that has fields.
+func (b *binder) decodeStruct(target reflect.Value, fields map[string]any, path jsontext.Pointer) {
+	for _, named := range dot.Fields(target.Type()) {
+		field, ok := fieldAt(target, named.Index, fields != nil)
+		if !ok {
 			continue
 		}
-		if !cloned {
-			data, cloned = dot.Clone(data), true
+		value, present := fields[named.Name]
+		child := path.AppendToken(named.Name)
+		if dot.Sometimes(field.Type()) {
+			present = present || len(b.files[child]) > 0
+			field.FieldByName("Present").SetBool(present)
+			if present {
+				b.decodeItem(field.FieldByName("Value"), value, child)
+			}
+			continue
 		}
-		data = ensureObject(data, steps[:len(steps)-1]).(map[string]any)
+		b.decode(field, value, child)
 	}
-
-	return data
 }
 
-func ensureObject(node any, steps []string) any {
-	if len(steps) == 0 {
-		if node == nil {
-			return map[string]any{}
+// fieldAt returns the field of target at index, making the embedded struct
+// pointers on the way when allocate is true, or reporting false at a nil one.
+func fieldAt(target reflect.Value, index []int, allocate bool) (reflect.Value, bool) {
+	for i, at := range index {
+		if i > 0 && target.Kind() == reflect.Pointer {
+			if target.IsNil() {
+				if !allocate {
+					return reflect.Value{}, false
+				}
+				target.Set(reflect.New(target.Type().Elem()))
+			}
+			target = target.Elem()
 		}
-
-		return node
+		target = target.Field(at)
 	}
 
-	key, rest := steps[0], steps[1:]
-	switch current := node.(type) {
-	case nil:
-		return map[string]any{key: ensureObject(nil, rest)}
-	case map[string]any:
-		current[key] = ensureObject(current[key], rest)
-		return current
-	case []any:
-		if index, err := strconv.Atoi(key); err == nil && index >= 0 && index < len(current) && strconv.Itoa(index) == key {
-			current[index] = ensureObject(current[index], rest)
+	return target, true
+}
+
+// shaped returns data with an entry at each step of a file's path that the
+// text input leaves out, so a list, map, or struct that holds only files,
+// such as photos.0.file or docs[a.b], has an item to bind each file into.
+//
+// It also returns the paths where uploads meet other input: text at an
+// upload's path or on the way to it, as with avatar=x beside an avatar
+// upload, or uploads beneath another upload, as with photos[0] beside
+// photos. Validation sees the uploads there, so the input fits no field.
+func shaped(data map[string]any, files map[jsontext.Pointer][]*Upload) (map[string]any, map[jsontext.Pointer]bool) {
+	mixed := map[jsontext.Pointer]bool{}
+	var place func(node any, at jsontext.Pointer, steps []string) any
+	place = func(node any, at jsontext.Pointer, steps []string) any {
+		if len(steps) == 0 {
+			if node != nil {
+				mixed[at] = true
+			}
+			return node
+		}
+		if len(files[at]) > 0 {
+			mixed[at] = true
+		}
+
+		key, rest := steps[0], steps[1:]
+		child := at.AppendToken(key)
+		switch current := node.(type) {
+		case nil:
+			return map[string]any{key: place(nil, child, rest)}
+		case map[string]any:
+			current[key] = place(current[key], child, rest)
 			return current
+		case []any:
+			if index, err := strconv.Atoi(key); err == nil && index >= 0 && index < len(current) && strconv.Itoa(index) == key {
+				current[index] = place(current[index], child, rest)
+				return current
+			}
+			fields := make(map[string]any, len(current)+1)
+			for i, item := range current {
+				fields[strconv.Itoa(i)] = item
+			}
+			fields[key] = place(nil, child, rest)
+			return fields
+		default:
+			mixed[at] = true
+			return node
 		}
-		fields := make(map[string]any, len(current)+1)
-		for i, item := range current {
-			fields[strconv.Itoa(i)] = item
-		}
-		fields[key] = ensureObject(nil, rest)
-		return fields
-	default:
-		return node
-	}
-}
-
-func fieldsOrNil(fields map[string]any) any {
-	if fields == nil {
-		return nil
 	}
 
-	return fields
-}
-
-func join(path, key string) string {
-	if path == "" {
-		return key
+	if len(files) > 0 {
+		data = dot.Clone(data)
+	}
+	for _, key := range slices.Sorted(maps.Keys(files)) {
+		data = place(data, "", slices.Collect(key.Tokens())).(map[string]any)
 	}
 
-	return path + "." + key
+	return data, mixed
 }
 
 func truth(value any) (truth, ok bool) {
@@ -372,7 +424,7 @@ func list(value any) (keys []string, items []any, ok bool) {
 		indexes := map[string]int{}
 		for key := range value {
 			index, err := strconv.Atoi(key)
-			if err != nil {
+			if err != nil || index < 0 || strconv.Itoa(index) != key {
 				return nil, nil, false
 			}
 			keys, indexes[key] = append(keys, key), index

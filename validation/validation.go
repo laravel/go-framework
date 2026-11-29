@@ -181,18 +181,19 @@ func (e Errors) MarshalJSONTo(enc *jsontext.Encoder) error {
 type Input struct {
 	// Data holds the merged query and body parameters.
 	Data map[string]any
-	// Files holds uploaded files keyed by dot path.
-	Files map[string][]File
+	// Files holds uploaded files keyed by JSON Pointer (RFC 6901), such as
+	// "/attachment" or "/items/0/file".
+	Files map[jsontext.Pointer][]File
 	// Type is the struct type the input binds to. When non-nil, every rule key
 	// must refer to a field of Type. When nil, any rule key is accepted.
 	Type reflect.Type
 	// Invalid holds fields whose raw values could not bind to Type (such as
-	// non-numeric text for an int field), mapped to the [Failure] to report.
-	// Rules are skipped for fields present in Invalid.
-	Invalid map[string]Failure
-	// NumberText holds original JSON number tokens by dot path when Data's
-	// numeric values lose their spelling or precision.
-	NumberText map[string]string
+	// non-numeric text for an int field), keyed by JSON Pointer and mapped to
+	// the [Failure] to report. Rules are skipped for fields present in Invalid.
+	Invalid map[jsontext.Pointer]Failure
+	// NumberText holds original JSON number tokens keyed by JSON Pointer when
+	// Data's numeric values lose their spelling or precision.
+	NumberText map[jsontext.Pointer]string
 }
 
 // Validator checks an [Input] against a set of rules, custom messages, and
@@ -239,7 +240,7 @@ func (v Validator) Validate(ctx context.Context, in Input) (Errors, error) {
 		run.rules[pattern] = []group{{rules: rules}}
 	}
 	if in.Type != nil {
-		run.gather(in.Type, "", nil, false, map[reflect.Type]int{})
+		run.gather(in.Type, "", nil, map[reflect.Type]int{})
 	}
 	maps.Copy(run.labels, v.Labels)
 	maps.Copy(run.messages, v.Messages)
@@ -253,11 +254,21 @@ func (v Validator) Validate(ctx context.Context, in Input) (Errors, error) {
 		}
 
 		for _, found := range expand(run.data, pattern) {
-			if _, invalid := in.Invalid[found.path]; invalid || run.leftOut(found.path, place.sometimes) {
+			if _, invalid := in.Invalid[found.pointer]; invalid || run.leftOut(found.segments, place.sometimes) {
 				continue
 			}
 
-			field := Field{Path: found.path, Value: found.value, Present: found.present, pattern: pattern, stars: found.stars, typ: place.typ, run: run}
+			field := Field{
+				Path:     found.path,
+				Value:    found.value,
+				Present:  found.present,
+				segments: found.segments,
+				pointer:  found.pointer,
+				pattern:  pattern,
+				stars:    found.stars,
+				typ:      place.typ,
+				run:      run,
+			}
 			messages, err := run.check(ctx, field, run.rules[pattern])
 			if err != nil {
 				return nil, err
@@ -265,8 +276,8 @@ func (v Validator) Validate(ctx context.Context, in Input) (Errors, error) {
 			for _, message := range messages {
 				// A field shows each message once, as in Laravel, even when
 				// two rules or two keys give it the same one.
-				if !slices.Contains(failed[found.path], message) {
-					failed[found.path] = append(failed[found.path], message)
+				if !slices.Contains(failed[found.pointer], message) {
+					failed[found.pointer] = append(failed[found.pointer], message)
 				}
 			}
 		}
@@ -291,51 +302,85 @@ func newRun(in Input) *run {
 		messages: Messages{},
 		data:     withFiles(in),
 		root:     in.Type,
-		counts:   map[string]map[string]int{},
+		counts:   map[repeatKey]map[string]int{},
 		numbers:  in.NumberText,
 	}
 }
 
-// mismatches returns the message of each value in in.Invalid, by path.
-func (r *run) mismatches(in Input) map[string][]string {
-	failed := map[string][]string{}
-	for path, failure := range in.Invalid {
-		failed[path] = []string{r.message(r.field(path), &failure)}
+// mismatches returns the message of each value in in.Invalid, by pointer.
+func (r *run) mismatches(in Input) map[jsontext.Pointer][]string {
+	failed := map[jsontext.Pointer][]string{}
+	for ptr, failure := range in.Invalid {
+		failed[ptr] = []string{r.message(r.field(ptr), &failure)}
 	}
 
 	return failed
+}
+
+type repeatKey struct {
+	base    jsontext.Pointer
+	pattern string
 }
 
 // run is one call to Validate.
 type run struct {
 	// rules are every rule the call runs, by pattern: the form's own, and
 	// those of the structs inside it.
-	rules    map[string][]group
-	labels   Labels
-	messages Messages
-	data     map[string]any
-	root     reflect.Type
+	rules       map[string][]group
+	labels      Labels
+	messages    Messages
+	labelKeys   []string
+	messageKeys []string
+	data        map[string]any
+	root        reflect.Type
 	// counts holds each pattern's values, counted the first time a rule
 	// asks whether one is repeated.
-	counts  map[string]map[string]int
-	numbers map[string]string
+	counts  map[repeatKey]map[string]int
+	numbers map[jsontext.Pointer]string
 }
 
-// field returns the field at a path of the input.
-func (r *run) field(path string) Field {
-	place, _ := walk(r.root, path)
-	value, present := lookup(r.data, path)
+func (r *run) sortedMessageKeys() []string {
+	if r.messageKeys == nil && len(r.messages) > 0 {
+		r.messageKeys = slices.Sorted(maps.Keys(r.messages))
+	}
 
-	return Field{Path: path, Value: value, Present: present, pattern: path, stars: place.stars, typ: place.typ, run: r}
+	return r.messageKeys
+}
+
+func (r *run) sortedLabelKeys() []string {
+	if r.labelKeys == nil && len(r.labels) > 0 {
+		r.labelKeys = slices.Sorted(maps.Keys(r.labels))
+	}
+
+	return r.labelKeys
+}
+
+// field returns the field at ptr in the input.
+func (r *run) field(ptr jsontext.Pointer) Field {
+	segments := segmentsOf(ptr)
+	place, _ := walkSegments(r.root, segments)
+	value, present := lookupSegments(r.data, segments)
+	path := strings.Join(segments, ".")
+
+	return Field{
+		Path:     path,
+		Value:    value,
+		Present:  present,
+		segments: segments,
+		pointer:  ptr,
+		pattern:  path,
+		stars:    place.stars,
+		typ:      place.typ,
+		run:      r,
+	}
 }
 
 // leftOut reports whether the input leaves out a [Sometimes] that holds
-// the field at path, sometimes being the number of segments that lead to
+// the field at segments, sometimes being the number of segments that lead to
 // each.
-func (r *run) leftOut(path string, sometimes []int) bool {
-	segments := strings.Split(path, ".")
+func (r *run) leftOut(segments []string, sometimes []int) bool {
 	for _, depth := range sometimes {
-		if _, present := lookup(r.data, strings.Join(segments[:depth], ".")); !present {
+		if _, present := lookupSegments(r.data, segments[:depth]); !present {
 			return true
 		}
 	}
@@ -344,12 +389,11 @@ func (r *run) leftOut(path string, sometimes []int) bool {
 }
 
 // absent reports whether the input leaves out, or sends null for, a
-// pointer to a struct that holds the field at path, optional being the
+// pointer to a struct that holds the field at segments, optional being the
 // number of segments that lead to each.
-func (r *run) absent(path string, optional []int) bool {
-	segments := strings.Split(path, ".")
+func (r *run) absent(segments []string, optional []int) bool {
 	for _, depth := range optional {
-		if value, _ := lookup(r.data, strings.Join(segments[:depth], ".")); value == nil {
+		if value, _ := lookupSegments(r.data, segments[:depth]); value == nil {
 			return true
 		}
 	}
@@ -362,7 +406,7 @@ func (r *run) check(ctx context.Context, field Field, groups []group) ([]string,
 
 	var messages []string
 	for _, g := range groups {
-		if r.absent(field.Path, g.optional) {
+		if r.absent(field.pathSegments(), g.optional) {
 			continue
 		}
 		field.scope = g.scope
@@ -425,12 +469,13 @@ func withFiles(in Input) map[string]any {
 	}
 
 	data := dot.Clone(in.Data)
-	for _, path := range slices.Sorted(maps.Keys(in.Files)) {
-		files := in.Files[path]
+	for _, ptr := range slices.Sorted(maps.Keys(in.Files)) {
+		files := in.Files[ptr]
 		if len(files) == 0 {
 			continue
 		}
-		place, _ := walk(in.Type, path)
+		segments := segmentsOf(ptr)
+		place, _ := walkSegments(in.Type, segments)
 		var value any = files[0]
 		if len(files) > 1 || kindOfType(place.typ) == List {
 			list := make([]any, len(files))
@@ -439,7 +484,7 @@ func withFiles(in Input) map[string]any {
 			}
 			value = list
 		}
-		data = setAt(data, strings.Split(path, "."), value).(map[string]any)
+		data = setAt(data, segments, value).(map[string]any)
 	}
 
 	return data
@@ -476,20 +521,32 @@ func setAt(node any, segments []string, value any) any {
 	return fields
 }
 
-func (r *run) ordered(failed map[string][]string) Errors {
-	keys := make(map[string][]part, len(failed))
-	for path := range failed {
-		place, _ := walk(r.root, path)
-		keys[path] = place.key
+func (r *run) ordered(failed map[jsontext.Pointer][]string) Errors {
+	keys := make(map[jsontext.Pointer][]part, len(failed))
+	for ptr := range failed {
+		place, _ := walkSegments(r.root, segmentsOf(ptr))
+		keys[ptr] = place.key
 	}
 
-	paths := slices.SortedFunc(maps.Keys(failed), func(a, b string) int {
-		return cmp.Or(compareKeys(keys[a], keys[b]), strings.Compare(a, b))
+	ptrs := slices.SortedFunc(maps.Keys(failed), func(a, b jsontext.Pointer) int {
+		return cmp.Or(compareKeys(keys[a], keys[b]), strings.Compare(string(a), string(b)))
 	})
 
-	fields := make(Errors, len(paths))
-	for i, path := range paths {
-		fields[i] = FieldError{Field: path, Messages: failed[path]}
+	fields := make(Errors, 0, len(ptrs))
+	index := make(map[string]int, len(ptrs))
+	for _, ptr := range ptrs {
+		path := strings.Join(segmentsOf(ptr), ".")
+		at, exists := index[path]
+		if !exists {
+			index[path] = len(fields)
+			fields = append(fields, FieldError{Field: path, Messages: slices.Clone(failed[ptr])})
+			continue
+		}
+		for _, message := range failed[ptr] {
+			if !slices.Contains(fields[at].Messages, message) {
+				fields[at].Messages = append(fields[at].Messages, message)
+			}
+		}
 	}
 
 	return fields

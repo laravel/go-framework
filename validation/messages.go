@@ -9,7 +9,7 @@ import (
 )
 
 func (r *run) message(field Field, failure *Failure) string {
-	text, ok := r.messages.find(field.Path, failure.Rule)
+	text, ok := r.messages.find(field.Path, field.pathSegments(), failure.Rule, r.sortedMessageKeys())
 	if !ok {
 		text = cmp.Or(failure.Message, defaultMessage(failure.Rule, field.Kind()))
 	}
@@ -72,16 +72,16 @@ func upperFirst(text string) string {
 	return strings.ToUpper(text)
 }
 
-func (m Messages) find(path, rule string) (string, bool) {
+func (m Messages) find(path string, segments []string, rule string, keys []string) (string, bool) {
 	if rule == "" {
 		return "", false
 	}
 	if text, ok := m[path+"."+rule]; ok {
 		return text, true
 	}
-	for _, key := range slices.Sorted(maps.Keys(m)) {
+	for _, key := range keys {
 		at := strings.LastIndex(key, ".")
-		if at > 0 && key[at+1:] == rule && matches(key[:at], path) {
+		if at > 0 && key[at+1:] == rule && matchesSegments(key[:at], segments) {
 			return m[key], true
 		}
 	}
@@ -93,16 +93,16 @@ func (m Messages) find(path, rule string) (string, bool) {
 // of returns the label of the field at path: its label, or else its path
 // in lowercase words, so last_name and lastName read "last name". A path
 // into a list, such as items.2.quantity, stays as it is, as in Laravel.
-func (l Labels) of(path string) string {
+func (l Labels) of(path string, segments []string, keys []string) string {
 	if label, ok := l[path]; ok {
 		return label
 	}
-	for _, pattern := range slices.Sorted(maps.Keys(l)) {
-		if matches(pattern, path) {
+	for _, pattern := range keys {
+		if matchesSegments(pattern, segments) {
 			return l[pattern]
 		}
 	}
-	if slices.ContainsFunc(strings.Split(path, "."), isIndex) {
+	if slices.ContainsFunc(segments, isIndex) {
 		return path
 	}
 

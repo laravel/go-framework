@@ -146,6 +146,14 @@ func lostConnection(err error) bool {
 	return errors.Is(err, sqldriver.ErrBadConn) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE)
 }
 
+func (driver) Code(err error) string {
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok {
+		return pgErr.Code
+	}
+
+	return ""
+}
+
 func (driver) Failure(err error) db.Failure {
 	var code string
 	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok {

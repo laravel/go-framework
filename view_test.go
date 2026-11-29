@@ -125,8 +125,13 @@ func viewApp(debug bool) laravel.Options {
 			route.View("/greeting", "greeting", nil).Middleware(auth.Session[testviews.Member]{})
 			route.View("/toolbar", "toolbar", int64(1)).Middleware(auth.Session[testviews.Member]{})
 			route.Get("/pages", func(r *web.Request) *web.Response {
-				total := r.Int("total")
-				return web.View("posts.pages", pagination.New([]string{"Hello"}, total, r.Page(10)))
+				var q struct {
+					Total int `json:"total"`
+				}
+				if err := r.QueryInto(&q); err != nil {
+					return web.Fail(err)
+				}
+				return web.View("posts.pages", pagination.New([]string{"Hello"}, q.Total, r.Page(10)))
 			})
 			route.Post("/status", func(r *web.Request) *web.Response {
 				return web.Redirect("/about").With("status", "Saved!")

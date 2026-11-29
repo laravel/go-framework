@@ -419,7 +419,14 @@ import (
 )
 
 func Store(r *web.Request) *web.Response {
-	podcast := models.Podcast{Title: r.String("title")}
+	var form struct {
+		Title string `json:"title"`
+	}
+	if err := r.BindInto(&form); err != nil {
+		return web.Fail(err)
+	}
+
+	podcast := models.Podcast{Title: form.Title}
 	if err := model.Create(r, &podcast); err != nil {
 		return web.Fail(err)
 	}
@@ -464,7 +471,7 @@ When you dispatch a job inside a [database transaction](database.md#transactions
 
 ```go
 err := db.Transaction(r, func(ctx context.Context) error {
-	podcast := models.Podcast{Title: r.String("title")}
+	podcast := models.Podcast{Title: form.Title}
 	if err := model.Create(ctx, &podcast); err != nil {
 		return err
 	}
@@ -1529,23 +1536,24 @@ func (j *Job) ack(ctx context.Context, body map[string]any) (ackResult, error) {
 
 Return false from `Renew`, `Delete`, or `Release` if the reservation lapsed and another worker claimed the job, which tells the current worker to stop touching it. You may also implement `queue.BulkPusher` for batched pushes, `queue.Sizer` to report `queue.Sizes`, and `queue.Failer` on reserved jobs if your backend records failed jobs itself.
 
-Add a connection that uses your driver from the package's `Register` method with `Registrar.QueueConnection`, reading any settings your driver expects from the package's environment:
+Add a connection that uses your driver in your options' `Register` function in `bootstrap/app.go` (or a package's `Register` method), reading any settings your driver expects from `app.Env()`:
 
 ```go
-// cloudflare/package.go
-func (p *Package) Register(app *laravel.Registrar) error {
-	env := app.Env()
-
+// bootstrap/app.go
+Register: func(app *laravel.Registrar) error {
 	app.QueueConnection("cloudflare", queue.Connection{
-		Driver: New(env.String("CLOUDFLARE_ACCOUNT_ID", ""), env.String("CLOUDFLARE_API_TOKEN", "")),
-		Queue:  "emails-queue-id",
+		Driver: cloudflare.New(
+			app.Env().String("CLOUDFLARE_ACCOUNT_ID", ""),
+			app.Env().String("CLOUDFLARE_API_TOKEN", ""),
+		),
+		Queue: "emails-queue-id",
 	})
 
 	return nil
-}
+},
 ```
 
-Set `QUEUE_CONNECTION=cloudflare` to make it the default connection. An application may add a connection with a driver of its own in `Options.QueueConnections` instead, and a package lists its own job types with `Registrar.Jobs`, alongside the application's `Options.Jobs`.
+Set `QUEUE_CONNECTION=cloudflare` to make it the default connection. A package lists its own job types with `Registrar.Jobs`, alongside the application's `Options.Jobs`.
 
 To check that your driver keeps the contract the worker relies on, run `queuetest.TestDriver` against a real backend in your driver's tests:
 

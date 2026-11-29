@@ -225,3 +225,74 @@ func TestARestoredLockWithNoOwnerCannotReleaseOrRefresh(t *testing.T) {
 		}
 	})
 }
+
+func TestAtomicLockRunAndBlockRun(t *testing.T) {
+	each(t, func(t *testing.T, c *cache.Cache, _ func()) {
+		ctx := t.Context()
+
+		var called bool
+		ran, err := c.Lock("job:1", time.Minute).Run(ctx, func(ctx context.Context) error {
+			called = true
+			return nil
+		})
+		if err != nil || !ran || !called {
+			t.Fatalf("Run = (%v, %v), called=%v; want (true, nil), called=true", ran, err, called)
+		}
+		if locked, _ := c.Lock("job:1", time.Minute).IsLocked(ctx); locked {
+			t.Fatal("lock was still held after Run returned")
+		}
+
+		holder := c.Lock("job:2", time.Minute)
+		if ok, err := holder.Acquire(ctx); err != nil || !ok {
+			t.Fatalf("Acquire = (%v, %v)", ok, err)
+		}
+		called = false
+		ran, err = c.Lock("job:2", time.Minute).Run(ctx, func(ctx context.Context) error {
+			called = true
+			return nil
+		})
+		if err != nil || ran || called {
+			t.Fatalf("Run while locked = (%v, %v), called=%v; want (false, nil), called=false", ran, err, called)
+		}
+		_, _ = holder.Release(ctx)
+
+		func() {
+			defer func() { _ = recover() }()
+			_, _ = c.Lock("job:panic", time.Minute).Run(ctx, func(ctx context.Context) error {
+				panic("boom")
+			})
+		}()
+		if locked, _ := c.Lock("job:panic", time.Minute).IsLocked(ctx); locked {
+			t.Fatal("lock was still held after panicking Run")
+		}
+
+		holder = c.Lock("job:3", time.Minute)
+		if ok, err := holder.Acquire(ctx); err != nil || !ok {
+			t.Fatalf("Acquire = (%v, %v)", ok, err)
+		}
+		go func() {
+			time.Sleep(50 * time.Millisecond)
+			_, _ = holder.Release(ctx)
+		}()
+		called = false
+		if err := c.Lock("job:3", time.Minute).BlockRun(ctx, time.Second, func(ctx context.Context) error {
+			called = true
+			return nil
+		}); err != nil || !called {
+			t.Fatalf("BlockRun = %v, called=%v; want nil, true", err, called)
+		}
+		if locked, _ := c.Lock("job:3", time.Minute).IsLocked(ctx); locked {
+			t.Fatal("lock was still held after BlockRun returned")
+		}
+
+		holder = c.Lock("job:4", time.Minute)
+		_, _ = holder.Acquire(ctx)
+		defer holder.Release(ctx)
+		err = c.Lock("job:4", time.Minute).BlockRun(ctx, 20*time.Millisecond, func(ctx context.Context) error {
+			return nil
+		})
+		if _, ok := errors.AsType[*cache.LockTimeoutError](err); !ok {
+			t.Fatalf("BlockRun timeout = %v, want *cache.LockTimeoutError", err)
+		}
+	})
+}

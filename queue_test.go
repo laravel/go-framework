@@ -17,6 +17,7 @@ import (
 	"go.laravel.com/config"
 	"go.laravel.com/console"
 	"go.laravel.com/db"
+	"go.laravel.com/db/sqlite"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/queue"
 	"go.laravel.com/queuetest"
@@ -1502,5 +1503,38 @@ func TestAChainForARemovedConnectionFailsInsteadOfPanicking(t *testing.T) {
 	failed, err := queue.From(second.Context()).Failed().All(second.Context())
 	if err != nil || len(failed) != 1 || !strings.Contains(failed[0].Error, "reports") {
 		t.Errorf("Failed().All returned %+v, %v, want 1 failure naming reports", failed, err)
+	}
+}
+
+type typedSliceJob struct {
+	Item int
+}
+
+func (typedSliceJob) Handle(context.Context) error { return nil }
+
+func TestQueueTypedSlices(t *testing.T) {
+	client := laraveltest.New(t, laravel.Options{
+		Drivers:    []db.Driver{sqlite.Driver},
+		Jobs:       []any{typedSliceJob{}},
+		Migrations: []db.Migration{{Name: "2026_11_27_000001_queue", Run: queue.CreateTables}},
+	}, laraveltest.Env(map[string]string{"DATABASE_URL": "sqlite::memory:"}), laraveltest.RefreshDatabase)
+
+	fake := queuetest.New(client)
+	items := []typedSliceJob{{Item: 1}, {Item: 2}, {Item: 3}}
+
+	if ids, err := queue.Bulk(client.Context(), items); err != nil || len(ids) != 3 {
+		t.Fatalf("queue.Bulk(items) = (%d ids, %v), want 3 ids", len(ids), err)
+	}
+	fake.AssertPushedTimes[typedSliceJob](3)
+
+	if _, err := queue.NewBatch(items).Name("TypedSlice").Dispatch(client.Context()); err != nil {
+		t.Fatalf("queue.NewBatch(items): %v", err)
+	}
+	fake.AssertBatched(func(b queue.Batched) bool {
+		return b.Name == "TypedSlice" && len(b.Jobs) == 3
+	})
+
+	if _, err := queue.NewChain(items).Dispatch(client.Context()); err != nil {
+		t.Fatalf("queue.NewChain(items): %v", err)
 	}
 }

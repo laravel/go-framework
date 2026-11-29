@@ -3,9 +3,9 @@
 // Each constructor returns a standard [*http.Cookie] that you attach to a
 // response with [go.laravel.com/web.Response.WithCookie]:
 //
-//	return web.Text("Saved").WithCookie(cookie.Lasting("theme", "dark", 30*24*time.Hour))
+//	return web.Text("Saved").WithCookie(cookie.New("theme", "dark", 30*24*time.Hour))
 //
-// [New], [Lasting], [Forever], and [Forget] all mark cookies as HttpOnly so
+// [New], [Session], [Forever], and [Forget] all mark cookies as HttpOnly so
 // client-side JavaScript cannot read them. When Laravel sends a response, each
 // cookie inherits the session cookie's Path, Domain, Secure, and SameSite
 // attributes unless you set them explicitly. In most cases, you only need to
@@ -28,25 +28,29 @@ import (
 	"go.laravel.com/crypt"
 )
 
-// New returns an HttpOnly cookie that lasts until the visitor closes their
-// browser.
-func New(name, value string) *http.Cookie {
-	return &http.Cookie{Name: name, Value: value, HttpOnly: true}
-}
-
-// Lasting returns an HttpOnly cookie that the browser keeps for lifetime.
-// Durations shorter than one second are rounded up to one second.
-func Lasting(name, value string, lifetime time.Duration) *http.Cookie {
-	cookie := New(name, value)
-	cookie.MaxAge = max(int(lifetime/time.Second), 1)
+// New returns an HttpOnly cookie that the browser keeps for lifetime. A
+// non-positive lifetime produces a session cookie that lasts until the browser
+// closes; positive durations shorter than one second are rounded up to one
+// second.
+func New(name, value string, lifetime time.Duration) *http.Cookie {
+	cookie := Session(name, value)
+	if lifetime > 0 {
+		cookie.MaxAge = max(int(lifetime/time.Second), 1)
+	}
 
 	return cookie
+}
+
+// Session returns an HttpOnly cookie that lasts until the visitor closes their
+// browser.
+func Session(name, value string) *http.Cookie {
+	return &http.Cookie{Name: name, Value: value, HttpOnly: true}
 }
 
 // Forever returns an HttpOnly cookie that the browser keeps for 400 days, the
 // longest lifetime browsers allow.
 func Forever(name, value string) *http.Cookie {
-	return Lasting(name, value, 400*24*time.Hour)
+	return New(name, value, 400*24*time.Hour)
 }
 
 // Forget returns an expired cookie that instructs the browser to remove the
@@ -54,7 +58,7 @@ func Forever(name, value string) *http.Cookie {
 // match the ones it was set with, so set Path and Domain on the returned
 // cookie if the original cookie set them.
 func Forget(name string) *http.Cookie {
-	cookie := New(name, "")
+	cookie := Session(name, "")
 	cookie.MaxAge = -1
 
 	return cookie

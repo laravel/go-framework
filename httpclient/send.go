@@ -9,9 +9,11 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 
 	"go.laravel.com/internal/cause"
 	"go.laravel.com/internal/telemetry"
@@ -33,15 +35,15 @@ type sent struct {
 // send sends a request, and retries it as the client was set to.
 func (c *Client) send(ctx context.Context, method, rawURL string, streaming bool) (result sent, err error) {
 	if c.err != nil {
-		return sent{}, c.err
+		return sent{}, invalidError{c.err}
 	}
 	u, err := c.resolve(rawURL)
 	if err != nil {
-		return sent{}, err
+		return sent{}, invalidError{err}
 	}
 	body, err := c.body()
 	if err != nil {
-		return sent{}, err
+		return sent{}, invalidError{err}
 	}
 
 	transport := c.transport
@@ -50,15 +52,21 @@ func (c *Client) send(ctx context.Context, method, rawURL string, streaming bool
 		transport = fake.Transport(transport)
 	}
 	client := &http.Client{Transport: transport, CheckRedirect: c.checkRedirect}
-	ctx, span := startSpan(ctx, method, u)
-	defer func() { endSpan(span, result, err) }()
 
 	var deadline time.Time
 	if c.totalTimeout > 0 {
 		deadline = time.Now().Add(c.totalTimeout)
 	}
 	for attempt := 1; ; attempt++ {
-		result, err = c.attempt(ctx, client, method, u, body, streaming, c.attemptTimeout(deadline))
+		spanCtx, span := startSpan(ctx, method, u, attempt)
+		result, err = c.attempt(spanCtx, client, method, u, body, streaming, c.attemptTimeout(deadline))
+		// A streamed response's span lasts until its body is read or
+		// closed.
+		if idle, ok := streamed(result, err); ok && span != nil {
+			idle.span, idle.failed = span, recordOutcome(span, result, nil)
+		} else {
+			endSpan(span, result, err)
+		}
 		wait, again := c.retryWait(ctx, err, attempt, deadline)
 		if !again {
 			return result, err
@@ -80,6 +88,17 @@ func (c *Client) send(ctx context.Context, method, rawURL string, streaming bool
 		case <-timer.C:
 		}
 	}
+}
+
+// streamed returns the body of a streamed response that an attempt
+// returned.
+func streamed(result sent, err error) (*idleBody, bool) {
+	if err != nil || result.stream == nil {
+		return nil, false
+	}
+	idle, ok := result.stream.Body.(*idleBody)
+
+	return idle, ok
 }
 
 // attemptTimeout returns how long an attempt that starts now may take: its
@@ -193,7 +212,7 @@ func (c *Client) attempt(ctx context.Context, client *http.Client, method string
 func (c *Client) request(ctx context.Context, method string, u *url.URL, body *outgoing) (*http.Request, error) {
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), nil)
 	if err != nil {
-		return nil, fmt.Errorf("httpclient: the request to %s can't be made: %w", redact(u.String()), err)
+		return nil, invalidError{fmt.Errorf("httpclient: the request to %s can't be made: %w", redact(u.String()), err)}
 	}
 	req.Header = c.header.Clone()
 	telemetry.Propagator.Inject(ctx, propagation.HeaderCarrier(req.Header))
@@ -201,7 +220,7 @@ func (c *Client) request(ctx context.Context, method string, u *url.URL, body *o
 	if body != nil {
 		contents, err := body.open()
 		if err != nil {
-			return nil, err
+			return nil, invalidError{err}
 		}
 		req.Body, req.GetBody, req.ContentLength = contents, body.open, body.length
 		if body.length == 0 {
@@ -225,6 +244,15 @@ func (c *Client) request(ctx context.Context, method string, u *url.URL, body *o
 
 	return req, nil
 }
+
+// invalidError is a request that's never sent, because its URL, a header,
+// or its body is invalid, and whose message may quote them.
+type invalidError struct{ error }
+
+func (e invalidError) Unwrap() error { return e.error }
+
+// TraceSummary describes the request without quoting it.
+func (invalidError) TraceSummary() (string, string) { return "invalid", "the HTTP request is invalid" }
 
 // connectionError returns the error of an attempt that got no response.
 func connectionError(ctx, attemptCtx context.Context, u *url.URL, err error) error {
@@ -297,16 +325,39 @@ func (w *watchdog) stop() {
 // for more of it rather than the whole of it.
 type idleBody struct {
 	io.ReadCloser
-	ctx   context.Context
-	url   string
-	done  func()
-	watch *watchdog
+	ctx      context.Context
+	url      string
+	done     func()
+	watch    *watchdog
+	span     trace.Span
+	spanOnce sync.Once
+	// failed is what fails the span once the body ends without an error of
+	// its own, such as a 5xx status.
+	failed error
+}
+
+func (b *idleBody) finishSpan(err error) {
+	if b.span == nil {
+		return
+	}
+	b.spanOnce.Do(func() {
+		if err == nil || errors.Is(err, io.EOF) {
+			err = b.failed
+		}
+		telemetry.End(b.span, err)
+	})
 }
 
 func (b *idleBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
 	if err != nil && err != io.EOF && context.Cause(b.ctx) == errTimedOut {
-		return n, &ConnectionError{URL: b.url, Err: context.DeadlineExceeded, timeout: true}
+		err = &ConnectionError{URL: b.url, Err: context.DeadlineExceeded, timeout: true}
+		b.finishSpan(err)
+		return n, err
+	}
+	if err != nil {
+		b.finishSpan(err)
+		return n, err
 	}
 	b.watch.reset()
 
@@ -315,6 +366,8 @@ func (b *idleBody) Read(p []byte) (int, error) {
 
 func (b *idleBody) Close() error {
 	b.done()
+	err := b.ReadCloser.Close()
+	b.finishSpan(nil)
 
-	return b.ReadCloser.Close()
+	return err
 }

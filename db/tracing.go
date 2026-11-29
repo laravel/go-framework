@@ -12,13 +12,14 @@ import (
 	"go.laravel.com/internal/telemetry"
 )
 
-// trace records a query that started at start as a span of ctx's span.
-// The span has the query's SQL, with its placeholders, but not the values
-// bound to them.
-func (d *DB) trace(ctx context.Context, query string, start time.Time, err error) {
+// startSpan starts a database client span that began at start as a child of
+// ctx's span. It returns ctx unchanged and a nil span when ctx has no span.
+// The span carries the query's SQL with its literals replaced by ?, never
+// bound values, and leaves it out when it can't read it.
+func (d *DB) startSpan(ctx context.Context, query string, start time.Time) (context.Context, trace.Span) {
 	tracer := telemetry.Child(ctx)
 	if tracer == nil {
-		return
+		return ctx, nil
 	}
 	operation, collection := statementTarget(query)
 	name := spanName(operation, collection, d.dialect.system())
@@ -30,9 +31,11 @@ func (d *DB) trace(ctx context.Context, query string, start time.Time, err error
 	if collection != "" {
 		attrs = append(attrs, attribute.String("db.collection.name", collection))
 	}
-	attrs = append(attrs, attribute.String("db.query.text", query))
-	_, span := tracer.Start(ctx, name, trace.WithTimestamp(start), trace.WithSpanKind(trace.SpanKindClient), trace.WithAttributes(attrs...))
-	telemetry.End(span, d.wrap(query, err))
+	if text, ok := telemetry.SanitizeSQL(query, d.dialect.doubleQuotedStrings()); ok {
+		attrs = append(attrs, attribute.String("db.query.text", text))
+	}
+
+	return tracer.Start(ctx, name, trace.WithTimestamp(start), trace.WithSpanKind(trace.SpanKindClient), trace.WithAttributes(attrs...))
 }
 
 func spanName(operation, collection, system string) string {
@@ -456,4 +459,10 @@ func (d Dialect) system() string {
 	}
 
 	return d.String()
+}
+
+// doubleQuotedStrings reports whether the dialect reads "..." as a string,
+// as MySQL and MariaDB do, rather than an identifier.
+func (d Dialect) doubleQuotedStrings() bool {
+	return d == MySQL || d == MariaDB
 }

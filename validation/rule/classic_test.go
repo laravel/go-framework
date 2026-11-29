@@ -184,8 +184,8 @@ func check(t *testing.T, name string, build func(f fixture) (classic, bool)) {
 
 // bound returns the fields that a request's Bind would refuse for typ:
 // those of its float64 fields that hold something other than a number.
-func bound(typ reflect.Type, input map[string]any) map[string]validation.Failure {
-	invalid := map[string]validation.Failure{}
+func bound(typ reflect.Type, input map[string]any) map[jsontext.Pointer]validation.Failure {
+	invalid := map[jsontext.Pointer]validation.Failure{}
 	if typ == nil {
 		return invalid
 	}
@@ -198,7 +198,7 @@ func bound(typ reflect.Type, input map[string]any) map[string]validation.Failure
 			continue
 		}
 		if _, ok := (validation.Field{Value: value}).Number(); !ok {
-			invalid[name] = validation.Failure{Rule: "numeric"}
+			invalid[jsontext.Pointer("").AppendToken(name)] = validation.Failure{Rule: "numeric"}
 		}
 	}
 	return invalid

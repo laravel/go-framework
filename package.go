@@ -92,6 +92,9 @@ type Registrar struct {
 
 	socialProviders map[social.Provider]social.OAuth2
 
+	// app is true while Options.Register runs, allowing the application to
+	// override registrations from packages or built-in defaults.
+	app bool
 	// problems are the mistakes found while the current package
 	// registers, such as a namespace another package has.
 	problems []error
@@ -218,7 +221,7 @@ func (r *Registrar) Mailer(name string, transport mail.Transport) {
 		r.problems = append(r.problems, errors.New("the mailer has no name: give it a name, such as postmark"))
 	case transport == nil:
 		r.problems = append(r.problems, fmt.Errorf("the mailer %s has no transport: give it a mail.Transport value", name))
-	case r.mailers[name] != nil:
+	case !r.app && r.mailers[name] != nil:
 		r.problems = append(r.problems, fmt.Errorf("the mailer %s is already taken by another package", name))
 	default:
 		if r.mailers == nil {
@@ -256,11 +259,11 @@ func (r *Registrar) SearchEngine(name string, engine search.Engine) {
 // [New] to return an error.
 func (r *Registrar) SocialProvider(name social.Provider, provider social.OAuth2) {
 	switch {
-	case name == "" || name == social.Google || name == social.GitHub || name == social.Microsoft:
+	case name == "" || (!r.app && (name == social.Google || name == social.GitHub || name == social.Microsoft)):
 		r.problems = append(r.problems, fmt.Errorf("the social provider name %q is Laravel's: give the package's provider a name of its own", name))
 	case provider.User == nil:
 		r.problems = append(r.problems, fmt.Errorf("the social provider %s has no User function: set User, such as to social.UserInfo with the provider's user info URL", name))
-	case r.socialProviders[name].User != nil:
+	case !r.app && r.socialProviders[name].User != nil:
 		r.problems = append(r.problems, fmt.Errorf("the social provider %s is already taken by another package", name))
 	default:
 		if r.socialProviders == nil {
@@ -314,7 +317,7 @@ func (r *Registrar) QueueConnection(name string, connection queue.Connection) {
 		r.problems = append(r.problems, errors.New("the queue connection has no name: give it a name, such as cloudflare"))
 	case connection.Driver == nil:
 		r.problems = append(r.problems, fmt.Errorf("the queue connection %s has no driver: set Connection.Driver", name))
-	case taken:
+	case !r.app && taken:
 		r.problems = append(r.problems, fmt.Errorf("the queue connection %s is already taken by another package", name))
 	default:
 		r.queueConnections[name] = connection
@@ -382,9 +385,9 @@ func addStore[S any](r *Registrar, kind string, stores map[string]S, name string
 	switch {
 	case any(store) == nil:
 		r.problems = append(r.problems, fmt.Errorf("the %s store %s is nil: give it the store's value", kind, name))
-	case name == "" || slices.Contains(laravel, name):
+	case name == "" || (!r.app && slices.Contains(laravel, name)):
 		r.problems = append(r.problems, fmt.Errorf("the %s store name %q is Laravel's: give the package's store a name of its own", kind, name))
-	case taken:
+	case !r.app && taken:
 		r.problems = append(r.problems, fmt.Errorf("the %s store %s is already taken by another package", kind, name))
 	default:
 		if stores == nil {
@@ -534,9 +537,9 @@ func (r *Registrar) namespace(kind string, into map[string]fs.FS, namespace stri
 	}
 }
 
-// register runs each package's Register in order. The error names each
-// package that failed.
-func register(packages []Package, env *config.Env, cfg *config.Config) (*Registrar, error) {
+// register runs each package's Register in order, followed by appRegister when
+// set. The error names each package (or Options.Register) that failed.
+func register(packages []Package, appRegister func(*Registrar) error, env *config.Env, cfg *config.Config) (*Registrar, error) {
 	registrar := &Registrar{
 		env:    env,
 		cfg:    cfg,
@@ -568,6 +571,17 @@ func register(packages []Package, env *config.Env, cfg *config.Config) (*Registr
 		}
 		for _, problem := range registrar.problems {
 			errs = append(errs, fmt.Errorf("laravel: the package %T: %w", pkg, problem))
+		}
+	}
+
+	if appRegister != nil {
+		registrar.app = true
+		registrar.problems = nil
+		if err := appRegister(registrar); err != nil {
+			registrar.problems = append(registrar.problems, err)
+		}
+		for _, problem := range registrar.problems {
+			errs = append(errs, fmt.Errorf("laravel: Options.Register: %w", problem))
 		}
 	}
 

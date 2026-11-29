@@ -367,10 +367,10 @@ func Update(r *web.Request) *web.Response {
 
 The flashed value is available only for the next request. A view may read it with [`session "status"`](templates.md#session-data). If your application uses Inertia, flash the value with [`inertia.Flash`](inertia.md#flash-data) instead, so the next page receives it in its flash data.
 
-If a check of your own fails and you send the user back to the form, chain `WithInput` with the request's input so the form can [fill itself back in](requests.md#old-input) with what the user typed, and chain `WithErrors` to flash a `*web.InputError` onto the redirect:
+If a check of your own fails and you send the user back to the form, chain `WithInput` so the form can [fill itself back in](requests.md#old-input) with what the user typed, and chain `WithErrors` to flash a `*web.InputError` onto the redirect:
 
 ```go
-return web.Back().WithInput(r.All()).With("error", "That email is taken.")
+return web.Back().WithInput().With("error", "That email is taken.")
 ```
 
 Because flash data is stored in the session, `With`, `WithInput`, and `WithErrors` on redirects only work on routes in the `web` middleware group.

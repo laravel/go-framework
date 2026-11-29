@@ -11,6 +11,7 @@ import (
 
 	"go.laravel.com/config"
 	"go.laravel.com/httpclient"
+	"go.laravel.com/internal/telemetry"
 )
 
 // LogSender is a [Sender] that logs messages instead of sending them over the
@@ -26,6 +27,9 @@ type LogSender struct {
 // Send writes message to Logger and returns nil.
 func (s LogSender) Send(ctx context.Context, message Message) error {
 	logger := cmp.Or(s.Logger, slog.Default())
+	// The preview shows the message's numbers and text, so it reaches the
+	// application's logs but isn't a span event.
+	ctx = telemetry.LocalOnly(ctx)
 	logger.InfoContext(ctx, "SMS logged", "id", message.ID, "from", message.From, "to", message.To)
 	logger.DebugContext(ctx, "SMS logged text", "id", message.ID, "text", message.Text)
 
@@ -74,6 +78,14 @@ func (t Telnyx) Send(ctx context.Context, message Message) error {
 	if !res.Successful() {
 		return rejection(res)
 	}
+	type sent struct {
+		Data struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if created, err := res.JSON[sent](); err == nil {
+		telemetry.SetProviderMessageID(ctx, "sms.provider.message_id", created.Data.ID)
+	}
 
 	return nil
 }
@@ -97,6 +109,7 @@ func rejection(res *httpclient.Response) error {
 	}
 
 	return &RejectedError{
+		Provider:   "Telnyx",
 		Status:     res.Status,
 		Err:        fmt.Errorf("sms: Telnyx rejected the message with HTTP %d: %s", res.Status, reason),
 		InProgress: res.Status == 409 && inProgress,

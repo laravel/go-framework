@@ -68,6 +68,9 @@ type pipeline struct {
 
 	// bag is the error bag that the request's last ValidateIn chose.
 	bag string
+	// failure is the error that the request's response rendered, for the
+	// request's span.
+	failure error
 }
 
 // cleanup is what runs once the response has been sent. A handler that
@@ -137,7 +140,8 @@ type Limits struct {
 	// Uploads is the maximum total size in bytes for multipart request bodies,
 	// including uploaded files.
 	Uploads int64
-	// Fields is the maximum number of form fields allowed in a request body.
+	// Fields is the maximum number of fields allowed in a JSON body, form body,
+	// or query string.
 	Fields int
 	// Files is the maximum number of uploaded files allowed in a multipart
 	// request.

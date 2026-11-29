@@ -411,25 +411,7 @@ func share(r *web.Request) (inertia.Props, error) {
 
 The map from `feature.For(user).All` leaves out application-wide features. If your pages need those too, add the map that `feature.All(r)` returns.
 
-If your pages are [views](views.md), a layout may need a feature on every page, such as to show a link to the new API in the navigation. Rather than pass the feature's value to every view, give your views a `feature` function in the `ViewFuncs` option of `bootstrap/app.go`. The function finds the feature by its stored name and checks it for the logged-in user:
-
-```go
-// bootstrap/app.go
-ViewFuncs: func(ctx context.Context) template.FuncMap {
-	return template.FuncMap{
-		"feature": func(name string) (any, error) {
-			flag, ok := feature.Find(ctx, name)
-			if !ok {
-				return nil, fmt.Errorf("there is no feature named %s", name)
-			}
-
-			return feature.For(models.CurrentUser(ctx)).ValueOf(ctx, flag)
-		},
-	}
-},
-```
-
-Any view may then check a feature by its stored name. An inactive feature is `false`, a rich value is the value itself, and a name that no feature has fails the render:
+If your pages are [views](views.md), every view has a built-in `feature` function that checks a feature by its stored name for the logged-in user, or globally for an application-wide feature. An inactive feature returns its type's zero value (such as `false` or `""`), a rich value returns the value itself, and a name that no feature has fails the render:
 
 ```html
 {{if feature "new_api"}}
@@ -438,6 +420,14 @@ Any view may then check a feature by its stored name. An inactive feature is `fa
 
 {{if eq (feature "purchase-button") "tart-orange"}}
 	<button class="bg-orange-500">Buy now</button>
+{{end}}
+```
+
+For a feature scoped to another model, such as a team, or in a mail view that has no logged-in user, pass the scope as the second argument:
+
+```html
+{{if feature "billing_v2" .Team}}
+	<a href="/billing">Manage billing</a>
 {{end}}
 ```
 
@@ -600,18 +590,24 @@ type Store interface {
 
 Each method's doc comment says what the method must do. `Add` must check and store in one atomic step, such as an insert that ignores a conflict on a unique key, so that concurrent first-time checks agree on one value.
 
-Give the store to your application in the `FeatureStore` option of `bootstrap/app.go`. In this example, `stores` is a package of your own that holds the Redis store:
+Register the store by name in the `Register` option of `bootstrap/app.go`. In this example, `stores` is a package of your own that holds the Redis store:
 
 ```go
 return laravel.Options{
 	// ...
 
-	Features:     features.All,
-	FeatureStore: stores.NewRedisFeatureStore("127.0.0.1:6379"),
+	Features: features.All,
+	Register: func(app *laravel.Registrar) error {
+		app.FeatureStore("redis", stores.NewRedisFeatureStore(
+			app.Env().String("REDIS_ADDR", "127.0.0.1:6379"),
+		))
+
+		return nil
+	},
 }
 ```
 
-When you set the `FeatureStore` option, Laravel ignores `FEATURE_STORE`. A package adds a store under a name with `app.FeatureStore` when it registers, and an application selects it with `FEATURE_STORE`. To learn more, check out the packages guide's section on [what a package can add](packages.md#what-a-package-can-add).
+Then select the store in `.env` with `FEATURE_STORE=redis`. Because `FEATURE_STORE` chooses the store, your tests stay on the `memory` store they select for you. A package registers a store the same way with `app.FeatureStore` inside its `Register` method. To learn more, check out the packages guide's section on [what a package can add](packages.md#what-a-package-can-add).
 
 <a name="testing"></a>
 ## Testing

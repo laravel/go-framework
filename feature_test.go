@@ -14,6 +14,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 
 	laravel "go.laravel.com"
+	"go.laravel.com/auth"
 	"go.laravel.com/config"
 	"go.laravel.com/console"
 	"go.laravel.com/feature"
@@ -709,4 +710,84 @@ func must(t *testing.T, err error) {
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+type authFlagUser struct {
+	ID            int64
+	Email         string
+	Password      string
+	RememberToken string
+	Admin         bool
+}
+
+func (u *authFlagUser) AuthID() string       { return strconv.FormatInt(u.ID, 10) }
+func (u *authFlagUser) FeatureScope() string { return feature.KeyOf("User", u.ID) }
+
+type authFlagUsers map[string]*authFlagUser
+
+func (u authFlagUsers) Find(_ context.Context, id string) (*authFlagUser, error) { return u[id], nil }
+func (u authFlagUsers) FindForLogin(_ context.Context, _ string) (*authFlagUser, error) {
+	return nil, nil
+}
+func (u authFlagUsers) UpdatePassword(_ context.Context, _ *authFlagUser, _ string) error { return nil }
+func (u authFlagUsers) UpdateRememberToken(_ context.Context, _ *authFlagUser, _ string) error {
+	return nil
+}
+
+func TestRequireFeatureDefaultScopesAndRedirectIntendedRoute(t *testing.T) {
+	globalFlag := feature.Define("default-scope-global", func(context.Context, feature.Global) (bool, error) {
+		return true, nil
+	})
+	userFlag := feature.Define("default-scope-beta", func(_ context.Context, u *authFlagUser) (bool, error) {
+		return u != nil && u.Admin, nil
+	})
+	admin := &authFlagUser{ID: 1, Email: "admin@example.com", Admin: true}
+	guestUser := &authFlagUser{ID: 2, Email: "member@example.com", Admin: false}
+	store := feature.NewMemoryStore()
+
+	client := laraveltest.New(t, laravel.Options{
+		Features:     []feature.Definition{globalFlag, userFlag},
+		FeatureStore: store,
+		Users:        []laravel.UserProvider{laravel.Users[authFlagUser](authFlagUsers{"1": admin, "2": guestUser})},
+		Middleware: func(m *laravel.Middleware, _ *config.Config) {
+			m.Web.Append(auth.Session[authFlagUser]{})
+		},
+		Routes: laravel.Routes{
+			Web: func(route *routing.Router, _ *config.Config) {
+				route.Get("/login", func(*web.Request) *web.Response { return web.Text("login") }).Name("login")
+				route.Get("/dashboard", func(*web.Request) *web.Response { return web.Text("dash") }).Name("dashboard")
+				route.Get("/teams/{team}", func(r *web.Request) *web.Response {
+					return web.Text("team:" + r.PathValue("team"))
+				}).Name("teams.show")
+				route.Get("/secret", func(*web.Request) *web.Response { return web.Text("secret") }).
+					Middleware(auth.Authenticate{})
+				route.Post("/sign-in", func(r *web.Request) *web.Response {
+					if err := auth.Login(r, admin, false); err != nil {
+						return web.Fail(err)
+					}
+					if team := r.URL.Query().Get("team"); team != "" {
+						return auth.RedirectIntendedRoute("teams.show", "team", team)
+					}
+					return auth.RedirectIntendedRoute("dashboard")
+				})
+				route.Middleware(middleware.RequireFeature(globalFlag)).
+					Get("/global-feature", func(*web.Request) *web.Response { return web.Text("global-ok") })
+				route.Middleware(middleware.RequireFeature(userFlag).Otherwise(func(*web.Request) *web.Response {
+					return web.Redirect("/upgrade")
+				})).Get("/beta", func(*web.Request) *web.Response { return web.Text("beta-ok") })
+			},
+		},
+	})
+
+	client.Get("/global-feature").AssertOK().AssertSee("global-ok")
+
+	client.WithoutRedirects().Get("/beta").AssertRedirect("/upgrade")
+	client.ActingAs(guestUser).WithoutRedirects().Get("/beta").AssertRedirect("/upgrade")
+	client.ActingAs(admin).Get("/beta").AssertOK().AssertSee("beta-ok")
+
+	client.WithoutRedirects().Post("/sign-in?team=7", nil).AssertRedirect("/teams/7")
+
+	browser := client.NewBrowser().WithoutRedirects()
+	browser.Get("/secret").AssertRedirect("/login")
+	browser.Post("/sign-in", nil).AssertRedirect("/secret")
 }

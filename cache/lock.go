@@ -87,10 +87,10 @@ func (l *AtomicLock) Block(ctx context.Context, wait time.Duration) error {
 // already holds the lock, (true, err) after running fn, or (false, err) if
 // acquiring the lock fails:
 //
-//	ran, err := cache.Lock(ctx, "rebuild-index", time.Minute).Run(ctx, func() error {
+//	ran, err := cache.Lock(ctx, "rebuild-index", time.Minute).Run(ctx, func(ctx context.Context) error {
 //		return rebuildIndex(ctx)
 //	})
-func (l *AtomicLock) Run(ctx context.Context, fn func() error) (ran bool, err error) {
+func (l *AtomicLock) Run(ctx context.Context, fn func(ctx context.Context) error) (ran bool, err error) {
 	acquired, err := l.Acquire(ctx)
 	if err != nil || !acquired {
 		return false, err
@@ -102,16 +102,16 @@ func (l *AtomicLock) Run(ctx context.Context, fn func() error) (ran bool, err er
 		}
 	}()
 
-	return true, fn()
+	return true, fn(ctx)
 }
 
 // BlockRun waits up to wait to acquire the lock like [AtomicLock.Block], runs
 // fn while holding it, and releases the lock when fn returns or panics:
 //
-//	err := cache.Lock(ctx, "billing-sync", time.Minute).BlockRun(ctx, 5*time.Second, func() error {
+//	err := cache.Lock(ctx, "billing-sync", time.Minute).BlockRun(ctx, 5*time.Second, func(ctx context.Context) error {
 //		return syncBilling(ctx)
 //	})
-func (l *AtomicLock) BlockRun(ctx context.Context, wait time.Duration, fn func() error) (err error) {
+func (l *AtomicLock) BlockRun(ctx context.Context, wait time.Duration, fn func(ctx context.Context) error) (err error) {
 	if err := l.Block(ctx, wait); err != nil {
 		return err
 	}
@@ -122,7 +122,7 @@ func (l *AtomicLock) BlockRun(ctx context.Context, wait time.Duration, fn func()
 		}
 	}()
 
-	return fn()
+	return fn(ctx)
 }
 
 // Refresh extends the lock's expiration to its original TTL from now while

@@ -21,10 +21,14 @@ type aggregateLoad struct {
 //	type Post struct {
 //		// ...
 //		Comments      []Comment `json:"comments,omitzero" model:"has_many"`
-//		CommentsCount int       `json:"comments_count" model:"count"`
+//		CommentsCount *int      `json:"comments_count,omitzero" model:"count"`
 //	}
 //
 //	posts, err := model.Query[Post]().WithCount("comments").Get(ctx)
+//
+// Using *int with omitzero leaves the count out of JSON when it wasn't loaded,
+// while a loaded count of 0 still encodes as 0. Plain integer fields are also
+// supported.
 //
 // WithCount panics if any relation does not exist, is a morph_to relationship,
 // or has no matching count field on T.
@@ -54,12 +58,13 @@ func (b *Builder[T]) WithCountQuery[R any](relation string, query func(*Builder[
 //	type User struct {
 //		// ...
 //		Posts      []Post `json:"posts,omitzero" model:"has_many"`
-//		PostsVotes int64  `json:"posts_votes" model:"sum=posts.votes"`
+//		PostsVotes *int64 `json:"posts_votes,omitzero" model:"sum=posts.votes"`
 //	}
 //
 //	users, err := model.Query[User]().WithSum("posts", "votes").Get(ctx)
 //
-// Models with no related rows receive 0 (or nil for a pointer field).
+// Models with no related rows receive nil for a pointer field (or 0 for a value
+// field).
 func (b *Builder[T]) WithSum(relation, column string) *Builder[T] {
 	return b.withAggregate(relation, "sum", column, nil)
 }
@@ -86,9 +91,10 @@ func (b *Builder[T]) WithMax(relation, column string) *Builder[T] {
 	return b.withAggregate(relation, "max", column, nil)
 }
 
-// WithExists populates each model's boolean field tagged
+// WithExists populates each model's boolean field (*bool or bool) tagged
 // model:"exists=relation" indicating whether at least one related row exists,
-// without loading the related models.
+// without loading the related models. Using *bool with omitzero leaves the
+// field out of JSON when unloaded while still encoding false when loaded.
 func (b *Builder[T]) WithExists(relations ...string) *Builder[T] {
 	c := b
 	for _, relation := range relations {
@@ -172,7 +178,7 @@ func (s *schema) aggregated(name, fn, column string) (*relation, aggregateField)
 		}
 	}
 	if fn == "count" {
-		panic(fmt.Sprintf("model: %s's %s has no count field: add %sCount int `model:\"count\"`", s.name, name, r.fieldName))
+		panic(fmt.Sprintf("model: %s's %s has no count field: add %sCount *int `json:\"%s_count,omitzero\" model:\"count\"`", s.name, name, r.fieldName, name))
 	}
 	tag := fn + "=" + name
 	if column != "" {

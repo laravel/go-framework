@@ -352,7 +352,7 @@ func TestPreventStaleDatabaseReadsAcrossRequests(t *testing.T) {
 			})
 			route.Post("/posts", func(r *web.Request) *web.Response {
 				var err error
-				switch r.Query("edit") {
+				switch r.URL.Query().Get("edit") {
 				case "direct":
 					err = edit(r, "Edited")
 				case "savepoint":

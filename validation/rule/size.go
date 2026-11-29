@@ -316,12 +316,14 @@ func itemTexts[T Scalar](f validation.Field) []string {
 	items := []string{}
 	for _, item := range f.Items() {
 		switch item.Value.(type) {
+		case nil, []any, map[string]any:
+			continue
 		case float64, int64:
 			if text {
 				continue
 			}
 		}
-		items = append(items, display(item))
+		items = append(items, item.String())
 	}
 
 	return items

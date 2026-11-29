@@ -135,6 +135,7 @@ func Funcs(ctx context.Context) template.FuncMap {
 
 		"session": func(key string) any { return sessionValue(ctx, key) },
 		"shared":  func(key string) any { return shared(ctx)[key] },
+		"feature": func(name string, scopes ...any) (any, error) { return featureValue(ctx, name, scopes...) },
 		"user":    func() any { return user(ctx) },
 		"auth":    func() bool { return loggedIn(ctx) },
 		"guest":   func() bool { return !loggedIn(ctx) },

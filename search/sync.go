@@ -169,7 +169,7 @@ func (s *Searcher) syncOne(ctx context.Context, ix *index, key any) error {
 		return err
 	}
 
-	return cache.Lock(ctx, ix.lockName(key), lockTTL).BlockRun(ctx, lockWait, func() error {
+	return cache.Lock(ctx, ix.lockName(key), lockTTL).BlockRun(ctx, lockWait, func(ctx context.Context) error {
 		return s.apply(ctx, ix, []any{key})
 	})
 }
@@ -475,7 +475,7 @@ func (j syncJob) Handle(ctx context.Context) error {
 
 	// Another worker syncs the row, so this job tries again once it's
 	// done, and reads the row as that sync left it...
-	ran, err := cache.Lock(ctx, ix.lockName(keys[0]), lockTTL).Run(ctx, func() error {
+	ran, err := cache.Lock(ctx, ix.lockName(keys[0]), lockTTL).Run(ctx, func(ctx context.Context) error {
 		return syncing(ix, keys, s.apply(ctx, ix, keys))
 	})
 	if err == nil && !ran {

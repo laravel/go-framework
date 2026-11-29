@@ -138,12 +138,19 @@ func (f *Flag[S, V]) ForGuests() *Flag[S, V] {
 type Definition interface {
 	// Name returns the storage name of the feature.
 	Name() string
+	// IsGlobal reports whether the feature is application-wide (scoped to [Global]).
+	IsGlobal() bool
 
 	scope() reflect.Type
 	lookupAny(ctx context.Context, f *Features, scope any) (value any, key string, decided bool)
 	settleAny(ctx context.Context, f *Features, scope any, key string, stored []byte, found bool) (any, error)
 	valueAny(ctx context.Context, f *Features, scope any) (any, error)
 	setAny(ctx context.Context, f *Features, scope any, value any) error
+}
+
+// IsGlobal reports whether f is an application-wide feature scoped to [Global].
+func (f *Flag[S, V]) IsGlobal() bool {
+	return reflect.TypeFor[S]() == reflect.TypeFor[Global]()
 }
 
 func (f *Flag[S, V]) scope() reflect.Type {

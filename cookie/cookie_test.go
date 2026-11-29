@@ -35,9 +35,10 @@ func TestConstructors(t *testing.T) {
 		got  *http.Cookie
 		want *http.Cookie
 	}{
-		{"New", cookie.New("theme", "dark"), &http.Cookie{Name: "theme", Value: "dark", HttpOnly: true}},
-		{"Lasting", cookie.Lasting("theme", "dark", 90*time.Minute), &http.Cookie{Name: "theme", Value: "dark", MaxAge: 5400, HttpOnly: true}},
-		{"Lasting rounds a short lifetime up, since zero means a session cookie", cookie.Lasting("theme", "dark", time.Millisecond), &http.Cookie{Name: "theme", Value: "dark", MaxAge: 1, HttpOnly: true}},
+		{"Session", cookie.Session("theme", "dark"), &http.Cookie{Name: "theme", Value: "dark", HttpOnly: true}},
+		{"New with zero lifetime returns a session cookie", cookie.New("theme", "dark", 0), &http.Cookie{Name: "theme", Value: "dark", HttpOnly: true}},
+		{"New", cookie.New("theme", "dark", 90*time.Minute), &http.Cookie{Name: "theme", Value: "dark", MaxAge: 5400, HttpOnly: true}},
+		{"New rounds a short lifetime up, since zero means a session cookie", cookie.New("theme", "dark", time.Millisecond), &http.Cookie{Name: "theme", Value: "dark", MaxAge: 1, HttpOnly: true}},
 		{"Forever", cookie.Forever("consent", "yes"), &http.Cookie{Name: "consent", Value: "yes", MaxAge: 400 * 24 * 60 * 60, HttpOnly: true}},
 		{"Forget", cookie.Forget("tour"), &http.Cookie{Name: "tour", MaxAge: -1, HttpOnly: true}},
 	}

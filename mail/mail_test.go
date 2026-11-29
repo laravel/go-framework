@@ -581,3 +581,30 @@ func TestMailViewsEscapeWhatTheyShow(t *testing.T) {
 		t.Errorf("the hostile URL wasn't escaped: %s", email.HTML)
 	}
 }
+
+func TestAddrBuildsRecipientAddresses(t *testing.T) {
+	client := laraveltest.New(t, laravel.Options{})
+	fake := mailtest.New(client)
+
+	err := mail.To(mail.Addr("ops@example.com")).
+		CC(mail.Addr("taylor@laravel.com", "Taylor Otwell")).
+		Send(client.Context(), mail.Message{
+			Subject: "Deployed",
+			Text:    "Release live.",
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sent := fake.Sent[mail.Message]()
+	if len(sent) != 1 {
+		t.Fatalf("sent %d emails, want 1", len(sent))
+	}
+	email := sent[0]
+	if len(email.To) != 1 || email.To[0].Email != "ops@example.com" || email.To[0].Name != "" {
+		t.Errorf("To = %+v", email.To)
+	}
+	if len(email.CC) != 1 || email.CC[0].Email != "taylor@laravel.com" || email.CC[0].Name != "Taylor Otwell" {
+		t.Errorf("CC = %+v", email.CC)
+	}
+}

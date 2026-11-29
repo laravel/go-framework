@@ -521,3 +521,19 @@ func TestEventsFollowTheSpecification(t *testing.T) {
 		t.Errorf("events (-want +got):\n%s", diff)
 	}
 }
+
+func TestEventJSONDecodesEventData(t *testing.T) {
+	stream := strings.NewReader("data: {\"delta\":\"hi\"}\n\n")
+	type chunk struct {
+		Delta string `json:"delta"`
+	}
+	for ev, err := range httpclient.Events(stream) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := ev.JSON[chunk]()
+		if err != nil || got.Delta != "hi" {
+			t.Fatalf("ev.JSON = (%+v, %v), want {Delta:hi}", got, err)
+		}
+	}
+}

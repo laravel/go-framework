@@ -12,8 +12,6 @@ import (
 )
 
 const (
-	// csrfField is the form field that carries the session's token.
-	csrfField = "_token"
 	// csrfHeader is the header that carries the session's token.
 	csrfHeader = "X-CSRF-TOKEN"
 	// csrfCookie is the cookie that gives JavaScript the session's token.
@@ -103,8 +101,11 @@ func csrfToken(r *web.Request) (string, error) {
 	if err := r.ParseInput(); err != nil {
 		return "", err
 	}
-	if field := r.String(csrfField); field != "" {
-		return field, nil
+	var body struct {
+		Token string `json:"_token"`
+	}
+	if err := r.BindInto(&body); err == nil && body.Token != "" {
+		return body.Token, nil
 	}
 	if header := r.Header.Get(csrfHeader); header != "" {
 		return header, nil

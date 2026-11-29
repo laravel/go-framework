@@ -323,8 +323,14 @@ func TestSessionsAndTheCacheMayUseANamedConnection(t *testing.T) {
 		Drivers: []db.Driver{sqlite.Driver},
 		Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
 			route.Post("/name", func(r *web.Request) *web.Response {
-				r.Session().Put("name", r.String("name"))
-				if err := cache.Put(r, "name", r.String("name"), time.Minute); err != nil {
+				var body struct {
+					Name string `json:"name"`
+				}
+				if err := r.BindInto(&body); err != nil {
+					return web.Fail(err)
+				}
+				r.Session().Put("name", body.Name)
+				if err := cache.Put(r, "name", body.Name, time.Minute); err != nil {
 					return web.Fail(err)
 				}
 				return web.NoContent()

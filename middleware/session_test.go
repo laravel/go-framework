@@ -24,14 +24,20 @@ func carts(stack ...web.Middleware) func(route *routing.Router) {
 		route = route.Middleware(stack...)
 
 		route.Post("/cart", func(r *web.Request) *web.Response {
-			r.Session().Put("cart.items", r.String("items"))
+			var body struct {
+				Items string `json:"items"`
+			}
+			if err := r.BindInto(&body); err != nil {
+				return web.Fail(err)
+			}
+			r.Session().Put("cart.items", body.Items)
 
 			return web.Redirect("/cart").With("status", "Saved.")
 		})
 		route.Get("/cart", func(r *web.Request) *web.Response {
 			items, _ := r.Session().Value[string]("cart.items")
 			status, _ := r.Session().Value[string]("status")
-			if r.Query("keep") != "" {
+			if r.URL.Query().Get("keep") != "" {
 				r.Session().Reflash()
 			}
 
@@ -207,7 +213,7 @@ func TestOldInputNeverKeepsPasswords(t *testing.T) {
 		route = route.Middleware(middleware.EncryptCookies{}, middleware.StartSession{})
 
 		route.Post("/register", func(r *web.Request) *web.Response {
-			return web.Redirect("/register").WithInput(r.All())
+			return web.Redirect("/register").WithInput()
 		})
 		route.Get("/register", func(r *web.Request) *web.Response {
 			old := map[string]any{}
@@ -241,7 +247,7 @@ func TestTextThatIsNotUTF8StillSaves(t *testing.T) {
 		route = route.Middleware(middleware.EncryptCookies{}, middleware.StartSession{})
 
 		route.Post("/register", func(r *web.Request) *web.Response {
-			return web.Redirect("/register").WithInput(r.All())
+			return web.Redirect("/register").WithInput()
 		})
 		route.Get("/register", func(r *web.Request) *web.Response {
 			email, _ := r.Session().OldInput("email")

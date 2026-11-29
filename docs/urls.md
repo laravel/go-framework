@@ -79,7 +79,7 @@ Sometimes your code decides which parameters to pass as it runs, such as a link 
 
 ```go
 params := urls.Params{"page": 2}
-if search := r.Query("search"); search != "" {
+if search := r.URL.Query().Get("search"); search != "" {
 	params["search"] = search
 }
 
@@ -256,7 +256,7 @@ func Unsubscribe(r *web.Request) *web.Response {
 ```
 
 > [!WARNING]
-> The signature covers the URL, not the request body. A form or JSON field with the same name as a query parameter replaces it in `r.Input` and `r.String`, so read signed values from route parameters with `r.PathValue` or from the query string with `r.Query`.
+> The signature covers the URL, not the request body. Read signed values from route parameters with `r.PathValue` or from the query string with `r.Query`, never from `r.Validate` or `r.Bind`.
 
 Some email providers automatically append tracking parameters, such as `utm_source`, to links in outgoing emails, which invalidates the signature. To allow specific query parameters on a single route, list them in the `Ignore` field of `ValidateSignature`:
 

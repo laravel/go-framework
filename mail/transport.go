@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+
+	"go.laravel.com/internal/telemetry"
 )
 
 // LogTransport is a [Transport] that writes emails to Logger instead of
@@ -23,6 +25,9 @@ func (t LogTransport) Send(ctx context.Context, email *Email) error {
 		logger = slog.Default()
 	}
 
+	// The preview shows the email's addresses, subject, and bodies, so it
+	// reaches the application's logs but isn't a span event.
+	ctx = telemetry.LocalOnly(ctx)
 	logger.InfoContext(ctx, "mail logged",
 		"id", email.ID,
 		"from", email.From.String(),

@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"go.laravel.com/db"
@@ -125,6 +126,9 @@ func (m *Mailer) QueueEmail(ctx context.Context, email *Email) error {
 // RejectedError reports that an HTTP email provider refused an email with a
 // non-2xx status.
 type RejectedError struct {
+	// Provider names the provider, such as Resend, for the span that
+	// sent the email.
+	Provider string
 	// Status is the HTTP status code returned by the provider.
 	Status int
 	// Err describes the provider's rejection.
@@ -134,6 +138,12 @@ type RejectedError struct {
 // Error returns the rejection message.
 func (e *RejectedError) Error() string {
 	return e.Err.Error()
+}
+
+// TraceSummary describes the rejection by its provider and status, never
+// the provider's message, which may repeat an address.
+func (e *RejectedError) TraceSummary() (string, string) {
+	return strconv.Itoa(e.Status), fmt.Sprintf("%s rejected the email with HTTP %d", cmp.Or(e.Provider, "the provider"), e.Status)
 }
 
 // Unwrap returns the underlying rejection error.

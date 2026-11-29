@@ -5,14 +5,20 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+
 	"go.laravel.com/cache"
 	"go.laravel.com/event"
+	"go.laravel.com/internal/telemetry"
 	"go.laravel.com/web"
 )
 
@@ -506,5 +512,43 @@ func TestClearLocksReleasesDistinctLocksThatShareAName(t *testing.T) {
 		if locked {
 			t.Errorf("task %s (%s) is still locked after ClearLocks", task.name, task.expression())
 		}
+	}
+}
+
+func TestTasksStartTracesOfTheirOwnWithoutARunSpan(t *testing.T) {
+	exporter := tracetest.NewInMemoryExporter()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
+	output := filepath.Join(t.TempDir(), "traceparent")
+	s := newSchedule(nil, nil, nil)
+	s.Call("prune", func(context.Context) error { return nil }).EveryMinute()
+	s.Shell(`printf %s "$TRACEPARENT"`).EveryMinute().SendOutputTo(output)
+
+	// schedule:work is long-running, so its runs have the tracer but no span.
+	if _, err := s.Run(telemetry.WithTracer(t.Context(), provider.Tracer("test")), nil); err != nil {
+		t.Fatal(err)
+	}
+
+	spans := exporter.GetSpans()
+	var prune, shell *tracetest.SpanStub
+	for i := range spans {
+		switch spans[i].Name {
+		case "prune":
+			prune = &spans[i]
+		case `printf %s "$TRACEPARENT"`:
+			shell = &spans[i]
+		}
+	}
+	if prune == nil || shell == nil {
+		t.Fatalf("got spans %v, want one for each task", spans)
+	}
+	if prune.Parent.IsValid() {
+		t.Errorf("prune's parent is %s, want it to start a trace", prune.Parent.SpanID())
+	}
+	got, err := os.ReadFile(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "00-" + shell.SpanContext.TraceID().String() + "-" + shell.SpanContext.SpanID().String() + "-01"; string(got) != want {
+		t.Errorf("the shell task saw TRACEPARENT %q, want its span's %q", got, want)
 	}
 }

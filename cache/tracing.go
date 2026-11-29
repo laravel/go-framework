@@ -28,29 +28,42 @@ func (c *Cache) ops() traced {
 	return traced{c.store, c.prefix}
 }
 
-func (t traced) Get(ctx context.Context, key string) ([]byte, error) {
+// Get reads key. When check is set, a value that it refuses fails the
+// read's span with check's error, such as a value that doesn't decode.
+func (t traced) Get(ctx context.Context, key string, check func(key string, raw []byte) error) ([]byte, error) {
 	ctx, span := t.start(ctx, "cache.get", key)
 	value, err := t.store.Get(ctx, key)
 	if err == nil {
 		t.log(ctx, read(value), key)
 	}
+	failed := err
+	// Only a traced read decodes the value an extra time.
+	if span != nil && err == nil && value != nil && check != nil {
+		failed = check(key, value)
+	}
 	if span != nil {
-		span.SetAttributes(attribute.Bool("cache.hit", value != nil))
-		telemetry.End(span, err)
+		if err == nil {
+			span.SetAttributes(attribute.Bool("cache.hit", value != nil))
+		}
+		telemetry.End(span, failed)
 	}
 
 	return value, err
 }
 
-func (t traced) GetMany(ctx context.Context, keys []string) ([][]byte, error) {
+func (t traced) GetMany(ctx context.Context, keys []string, check func(key string, raw []byte) error) ([][]byte, error) {
 	ctx, span := t.start(ctx, "cache.get", "")
 	values, err := t.store.(ManyStore).GetMany(ctx, keys)
+	failed := err
 	if err == nil {
 		for i, key := range keys {
 			t.log(ctx, read(values[i]), key)
+			if span != nil && values[i] != nil && check != nil && failed == nil {
+				failed = check(key, values[i])
+			}
 		}
 	}
-	t.end(span, err)
+	t.end(span, failed)
 
 	return values, err
 }
@@ -155,7 +168,7 @@ func (t traced) start(ctx context.Context, operation, key string) (context.Conte
 	}
 	attrs := []attribute.KeyValue{attribute.String("cache.store", storeName(t.store))}
 	if key != "" {
-		attrs = append(attrs, attribute.String("cache.key", key))
+		attrs = append(attrs, attribute.String("cache.key", strings.TrimPrefix(key, t.prefix)))
 	}
 
 	return tracer.Start(ctx, operation, trace.WithSpanKind(trace.SpanKindClient), trace.WithAttributes(attrs...))

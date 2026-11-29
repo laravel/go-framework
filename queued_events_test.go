@@ -127,7 +127,13 @@ func TestJobsDispatchedThroughATransactionWaitForItsCommit(t *testing.T) {
 		Listeners: []laravel.Listener{laravel.ListenQueued(queueReceipt(t.Name()))},
 		Routes: laravel.Routes{API: func(route *routing.Router, _ *config.Config) {
 			route.Post("/orders", func(r *web.Request) *web.Response {
-				name := r.String("name")
+				var body struct {
+					Name string `json:"name"`
+				}
+				if err := r.BindInto(&body); err != nil {
+					return web.Fail(err)
+				}
+				name := body.Name
 				err := db.Transaction(r, func(ctx context.Context) error {
 					if err := event.Dispatch(ctx, orderPlaced{OrderID: 1, Name: name}); err != nil {
 						return err

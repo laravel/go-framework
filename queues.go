@@ -11,6 +11,7 @@ import (
 	"go.laravel.com/config"
 	"go.laravel.com/db"
 	"go.laravel.com/internal/authguard"
+	"go.laravel.com/internal/telemetry"
 	"go.laravel.com/queue"
 	"go.laravel.com/queue/redisqueue"
 	"go.laravel.com/queue/sqsqueue"
@@ -98,7 +99,7 @@ func newQueue(b base, app *App, jobs []any, packages map[string]queue.Connection
 		// listeners. Nothing waits for them, so their error is logged.
 		Events: func(ctx context.Context, e any) {
 			if err := app.events.Dispatch(ctx, e); err != nil {
-				logger.ErrorContext(ctx, err.Error(), "event", fmt.Sprintf("%T", e))
+				logger.ErrorContext(telemetry.LoggingError(ctx, err), err.Error(), "event", fmt.Sprintf("%T", e))
 			}
 		},
 	}

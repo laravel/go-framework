@@ -2,6 +2,7 @@ package rule_test
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"io"
@@ -1072,7 +1073,7 @@ func TestMimesAcceptsExtensionsAndMIMETypes(t *testing.T) {
 			failed, err := validation.Validator{
 				Rules: validation.Rules{"attachment": {rule.Mimes(test.types...)}},
 			}.Validate(t.Context(), validation.Input{
-				Files: map[string][]validation.File{"attachment": {test.file}},
+				Files: map[jsontext.Pointer][]validation.File{"/attachment": {test.file}},
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -1086,5 +1087,170 @@ func TestMimesAcceptsExtensionsAndMIMETypes(t *testing.T) {
 				t.Errorf("errors differ (-want +got):\n%s", diff)
 			}
 		})
+	}
+}
+
+type mapMember struct {
+	Role                 string                       `json:"role"`
+	InviteCode           string                       `json:"invite_code"`
+	Password             string                       `json:"password"`
+	PasswordConfirmation string                       `json:"password_confirmation"`
+	Nickname             validation.Sometimes[string] `json:"nickname"`
+}
+
+func (mapMember) Rules() validation.Rules {
+	return validation.Rules{
+		"role":        {rule.Required, rule.In("member", "admin")},
+		"invite_code": {rule.RequiredIf("role", "admin")},
+		"password":    {rule.Confirmed},
+		"nickname":    {rule.Min(3)},
+	}
+}
+
+func (mapMember) Labels() validation.Labels {
+	return validation.Labels{"invite_code": "invite code"}
+}
+
+func (mapMember) Messages() validation.Messages {
+	return validation.Messages{"role.in": "Pick member or admin."}
+}
+
+type mapMembersForm struct {
+	Users map[string]*mapMember `json:"users"`
+}
+
+type mapTracksForm struct {
+	Tracks map[string]track `json:"tracks"`
+}
+
+type mapRootRulesForm struct {
+	Users map[string]struct {
+		Role                 string `json:"role"`
+		InviteCode           string `json:"invite_code"`
+		Password             string `json:"password"`
+		PasswordConfirmation string `json:"password_confirmation"`
+	} `json:"users"`
+}
+
+func (mapRootRulesForm) Rules() validation.Rules {
+	return validation.Rules{
+		"users.*.invite_code": {rule.RequiredIf("users.*.role", "admin")},
+		"users.*.password":    {rule.Confirmed},
+	}
+}
+
+func (mapRootRulesForm) Labels() validation.Labels {
+	return validation.Labels{"users.*.role": "member role"}
+}
+
+func TestMapKeysWithDotsAsterisksAndEmptyStrings(t *testing.T) {
+	t.Run("pointer struct, cross-field rules, Sometimes, labels, and messages survive dots in map keys", func(t *testing.T) {
+		got := validateAs(t, reflect.TypeFor[mapMembersForm](), nil, map[string]any{
+			"users": map[string]any{
+				"a": map[string]any{
+					"role":        "member",
+					"invite_code": "",
+				},
+				"a.b": map[string]any{
+					"role":                  "admin",
+					"invite_code":           "",
+					"password":              "secret123",
+					"password_confirmation": "different",
+					"nickname":              "ab",
+				},
+				"c.d": map[string]any{
+					"role": "superadmin",
+				},
+				"": map[string]any{
+					"role":        "admin",
+					"invite_code": "",
+				},
+			},
+		})
+		want := map[string][]string{
+			"users..invite_code":    {"The invite code field is required when users..role is admin."},
+			"users.a.b.invite_code": {"The invite code field is required when users.a.b.role is admin."},
+			"users.a.b.password":    {"The users.a.b.password field confirmation does not match."},
+			"users.a.b.nickname":    {"The users.a.b.nickname field must be at least 3 characters."},
+			"users.c.d.role":        {"Pick member or admin."},
+		}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("errors differ (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("root form wildcard cross-field rules and labels survive dots and empty keys", func(t *testing.T) {
+		got := validateAs(t, reflect.TypeFor[mapRootRulesForm](), nil, map[string]any{
+			"users": map[string]any{
+				"a.b": map[string]any{
+					"role":                  "admin",
+					"invite_code":           "",
+					"password":              "secret123",
+					"password_confirmation": "nope",
+				},
+				"": map[string]any{
+					"role":        "admin",
+					"invite_code": "",
+				},
+			},
+		})
+		want := map[string][]string{
+			"users..invite_code":    {"The users..invite code field is required when member role is admin."},
+			"users.a.b.invite_code": {"The users.a.b.invite code field is required when member role is admin."},
+			"users.a.b.password":    {"The users.a.b.password field confirmation does not match."},
+		}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("errors differ (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("distinct in nested struct survives dots and literal asterisk map keys", func(t *testing.T) {
+		got := validateAs(t, reflect.TypeFor[mapTracksForm](), nil, map[string]any{
+			"tracks": map[string]any{
+				"a.b":   map[string]any{"artists": []any{"Taylor", "Taylor"}},
+				"*":     map[string]any{"artists": []any{"Jess"}},
+				"other": map[string]any{"artists": []any{"Jess"}},
+			},
+		})
+		want := map[string][]string{
+			"tracks.a.b.artists.0": {"The tracks.a.b.artists.0 field has a duplicate value."},
+			"tracks.a.b.artists.1": {"The tracks.a.b.artists.1 field has a duplicate value."},
+		}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("errors differ (-want +got):\n%s", diff)
+		}
+	})
+}
+
+func TestLargeFailingWildcardListOrdersAndFormatsInLinearTime(t *testing.T) {
+	const count = 5000
+	items := make([]any, count)
+	for i := range items {
+		items[i] = float64(0)
+	}
+
+	type bulk struct {
+		Tags []int `json:"tags"`
+	}
+
+	failed, err := validation.Validator{
+		Rules:    validation.Rules{"tags.*": {rule.Min(1)}},
+		Labels:   validation.Labels{"tags.*": "tag #:position"},
+		Messages: validation.Messages{"tags.*.min": ":Attribute must be at least :min."},
+	}.Validate(t.Context(), validation.Input{
+		Type: reflect.TypeFor[bulk](),
+		Data: map[string]any{"tags": items},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(failed) != count {
+		t.Fatalf("got %d failed fields, want %d", len(failed), count)
+	}
+	if failed[0].Field != "tags.0" || failed[0].Messages[0] != "Tag #1 must be at least 1." {
+		t.Fatalf("first error = %+v", failed[0])
+	}
+	if failed[count-1].Field != "tags.4999" || failed[count-1].Messages[0] != "Tag #5000 must be at least 1." {
+		t.Fatalf("last error = %+v", failed[count-1])
 	}
 }

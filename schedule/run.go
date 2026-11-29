@@ -10,13 +10,17 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"runtime/debug"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
+	"go.opentelemetry.io/otel/trace"
+
+	"go.laravel.com/internal/callsite"
 	"go.laravel.com/internal/querylog"
 	"go.laravel.com/internal/scope"
+	"go.laravel.com/internal/telemetry"
 	"go.laravel.com/internal/values"
 )
 
@@ -137,7 +141,7 @@ type interruption struct {
 // sent reports whether a new signal arrived since the first successful
 // check.
 func (i *interruption) sent(ctx context.Context) bool {
-	signal, ok, err := i.schedule.config.Cache.Get[string](querylog.Quiet(ctx), interruptKey)
+	signal, ok, err := i.schedule.config.Cache.Get[string](telemetry.Untraced(querylog.Quiet(ctx)), interruptKey)
 	switch {
 	case err != nil:
 		i.schedule.config.Logger.WarnContext(ctx, "the scheduler couldn't read the interrupt signal from the cache", "error", err)
@@ -207,8 +211,8 @@ func (r *run) attempt(ctx context.Context, task *Task) (failed bool) {
 	}
 	ctx = values.WithEntry(ctx, slog.String("task", task.name))
 	info := task.info()
-	fail := func(result Result) bool {
-		r.reportFailure(ctx, result.Err)
+	fail := func(result Result, fromWork bool) bool {
+		r.reportFailure(ctx, task, result.Err, fromWork)
 		r.emit(ctx, TaskFailed{Result: result})
 		if r.report != nil {
 			r.report(result)
@@ -220,22 +224,44 @@ func (r *run) attempt(ctx context.Context, task *Task) (failed bool) {
 	admitted, release, err := r.admit(ctx, task)
 	switch {
 	case err != nil:
-		return fail(Result{Task: info, ExitCode: -1, Err: err})
+		if tracer := telemetry.Tracer(ctx); tracer != nil {
+			var span trace.Span
+			ctx, span = tracer.Start(ctx, task.name)
+			defer telemetry.End(span, err)
+		}
+
+		return fail(Result{Task: info, ExitCode: -1, Err: err}, false)
 	case !admitted:
 		return r.emit(ctx, TaskSkipped{Task: info})
 	}
 
+	// A task is a span inside schedule:run's, or starts a trace of its own
+	// under schedule:work, which is long-running and has no span.
+	var span trace.Span
+	if tracer := telemetry.Tracer(ctx); tracer != nil {
+		ctx, span = tracer.Start(ctx, task.name)
+	}
 	failed = r.emit(ctx, TaskStarting{Task: info})
 	result := task.execute(ctx, r.schedule.config)
+	fromWork := result.Err != nil
 	if err := release(); err != nil && result.Err == nil {
 		result.Err = err
 	}
 	failed = r.emit(ctx, TaskFinished{Result: result}) || failed
 	if result.Err != nil {
-		return fail(result)
-	}
-	if r.report != nil {
+		failed = fail(result, fromWork)
+	} else if r.report != nil {
 		r.report(result)
+	}
+	if span != nil {
+		switch {
+		case result.Err != nil:
+			telemetry.End(span, result.Err)
+		case failed:
+			telemetry.End(span, telemetry.Failure{Type: "_OTHER", Description: "a listener of the task failed"})
+		default:
+			span.End()
+		}
 	}
 
 	return failed
@@ -244,17 +270,26 @@ func (r *run) attempt(ctx context.Context, task *Task) (failed bool) {
 // reportFailure reports a task's error to the application that ctx carries,
 // which logs it and passes it to its Errors.Report hook. A command or
 // program that exited with a status other than 0 is only logged, as is
-// every error when ctx carries no application.
-func (r *run) reportFailure(ctx context.Context, err error) {
+// every error when ctx carries no application. Its location is where the
+// task panicked, or else where a function task is declared when its work
+// failed with err.
+func (r *run) reportFailure(ctx context.Context, task *Task, err error, fromWork bool) {
 	var attrs []any
+	var at string
 	if panicked, isPanic := errors.AsType[*PanicError](err); isPanic {
+		at = callsite.Location(panicked.Stack)
 		attrs = append(attrs, "stack", string(panicked.Stack))
+	} else if fromWork && task.kind == runFunc {
+		at = callsite.Declared(task.run)
+	}
+	if at != "" {
+		attrs = append(attrs, "location", at)
 	}
 	app, ok := scope.Find[interface {
 		ReportFailure(ctx context.Context, err error, attrs ...any)
 	}](ctx)
 	if _, exited := errors.AsType[*ExitError](err); exited || !ok {
-		r.schedule.config.Logger.ErrorContext(ctx, err.Error(), attrs...)
+		r.schedule.config.Logger.ErrorContext(telemetry.LoggingError(ctx, err), err.Error(), attrs...)
 		return
 	}
 	app.ReportFailure(ctx, err, attrs...)
@@ -326,7 +361,7 @@ func (r *run) emit(ctx context.Context, e any) bool {
 		return false
 	}
 	if err := events.Dispatch(ctx, e); err != nil {
-		r.schedule.config.Logger.ErrorContext(ctx, err.Error(), "event", fmt.Sprintf("%T", e))
+		r.schedule.config.Logger.ErrorContext(telemetry.LoggingError(ctx, err), err.Error(), "event", fmt.Sprintf("%T", e))
 
 		return true
 	}
@@ -384,7 +419,7 @@ func (t *Task) execute(ctx context.Context, config Config) Result {
 			continue
 		}
 		if _, err := recovered(ctx, func(ctx context.Context) (struct{}, error) { return struct{}{}, h.run(ctx, result) }); err != nil {
-			config.Logger.ErrorContext(ctx, err.Error())
+			config.Logger.ErrorContext(telemetry.LoggingError(ctx, err), err.Error())
 			hookErrs = append(hookErrs, err)
 		}
 	}
@@ -441,6 +476,9 @@ func (t *Task) perform(ctx context.Context, config Config) (int, error) {
 		cmd = exec.Command("sh", "-c", t.command)
 	}
 	cmd.Dir = config.BasePath
+	if traceEnv := telemetry.Env(ctx); len(traceEnv) > 0 {
+		cmd.Env = append(os.Environ(), traceEnv...)
+	}
 	if w != nil {
 		cmd.Stdout, cmd.Stderr = w, w
 	}
@@ -489,6 +527,15 @@ func (e *ExitError) Error() string {
 	return fmt.Sprintf("schedule: the process exited with status %d", e.Code)
 }
 
+// TraceSummary describes the exit by its status.
+func (e *ExitError) TraceSummary() (string, string) {
+	if e.Code < 0 {
+		return "signal", "the process exited with a signal"
+	}
+
+	return strconv.Itoa(e.Code), fmt.Sprintf("exited with code %d", e.Code)
+}
+
 // PanicError reports that a scheduled function, check, or hook panicked.
 type PanicError struct {
 	// Value is the recovered panic value.
@@ -506,7 +553,7 @@ func (e *PanicError) Error() string {
 func recovered[T any](ctx context.Context, fn func(ctx context.Context) (T, error)) (value T, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = &PanicError{Value: r, Stack: debug.Stack()}
+			err = &PanicError{Value: r, Stack: callsite.Stack()}
 		}
 	}()
 

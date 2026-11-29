@@ -7,16 +7,18 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"log/slog"
 	"maps"
 	"net/http"
 	"runtime"
-	"runtime/debug"
 	"strconv"
 	"strings"
 
 	"go.laravel.com/config"
+	"go.laravel.com/internal/callsite"
 	"go.laravel.com/internal/dot"
 	"go.laravel.com/internal/reason"
+	"go.laravel.com/internal/telemetry"
 	"go.laravel.com/validation"
 )
 
@@ -151,6 +153,16 @@ func (e *Error) Unwrap() error {
 	return e.Err
 }
 
+// TraceSummary describes an error without a cause by its status. One with
+// a cause is described by its cause.
+func (e *Error) TraceSummary() (string, string) {
+	if e.Err != nil {
+		return "", ""
+	}
+
+	return strconv.Itoa(e.Status), http.StatusText(e.Status)
+}
+
 // StatusCode returns e.Status.
 func (e *Error) StatusCode() int {
 	return e.Status
@@ -229,7 +241,7 @@ func recovered(value any) error {
 	pcs := make([]uintptr, 64)
 	pcs = pcs[:runtime.Callers(2, pcs)]
 
-	return &PanicError{Value: value, Stack: debug.Stack(), pcs: pcs}
+	return &PanicError{Value: value, Stack: callsite.Stack(), pcs: pcs}
 }
 
 // Responder is an error that renders its own [*Response]. If Respond returns
@@ -301,6 +313,7 @@ const statusClientClosed = 499
 // fault. caller is the PC that called Fail, or 0.
 func (k *Kernel) renderError(r *Request, err error, caller uintptr) *Response {
 	r.state.captured.record(func() { r.state.captured.Cause = err })
+	r.state.failure = err
 
 	if ctx := r.Context(); ctx.Err() != nil && (errors.Is(err, ctx.Err()) || errors.Is(err, context.Cause(ctx))) {
 		// The error is the request ending, which is the fault, if any, of
@@ -383,17 +396,52 @@ func (k *Kernel) report(ctx context.Context, err error, caller uintptr, attrs ..
 		r.state.captured.record(func() { r.state.captured.Reported = append(r.state.captured.Reported, err) })
 		attrs = append([]any{"method", r.Method, "path", r.URL.Path}, attrs...)
 	}
-	if at := location(caller); at != "" {
-		attrs = append(attrs, "location", at)
+	at := location(caller)
+	panicked, isPanic := errors.AsType[*PanicError](err)
+	if isPanic {
+		at = cmp.Or(at, callsite.Location(panicked.Stack))
 	}
-	if panicked, ok := errors.AsType[*PanicError](err); ok {
+	if at != "" {
+		// A job or task that failed with a panic from work it started passes
+		// its own declaration, which the panic's line replaces.
+		attrs = append(withoutLocation(attrs), "location", at)
+	}
+	attrs = append(attrs, "type", errorType(err))
+	if isPanic {
 		attrs = append(attrs, "stack", string(panicked.Stack))
 	}
 
-	k.logger().ErrorContext(ctx, err.Error(), attrs...)
+	k.logger().ErrorContext(telemetry.LoggingError(ctx, err), err.Error(), attrs...)
 	if k.Errors.Report != nil {
 		k.Errors.Report(ctx, err)
 	}
+}
+
+// withoutLocation returns slog's key-value pairs and attributes in attrs
+// without a location.
+func withoutLocation(attrs []any) []any {
+	kept := make([]any, 0, len(attrs))
+	for i := 0; i < len(attrs); i++ {
+		switch attr := attrs[i].(type) {
+		case slog.Attr:
+			if attr.Key != "location" {
+				kept = append(kept, attr)
+			}
+		case string:
+			if i+1 < len(attrs) {
+				i++
+				if attr != "location" {
+					kept = append(kept, attr, attrs[i])
+				}
+			} else {
+				kept = append(kept, attr)
+			}
+		default:
+			kept = append(kept, attr)
+		}
+	}
+
+	return kept
 }
 
 // errorResponse returns the response that shows err. caller is the PC that
@@ -414,7 +462,7 @@ func (k *Kernel) errorResponse(r *Request, err error, caller uintptr) *Response 
 	}
 
 	var invalid *InputError
-	if errors.As(err, &invalid) && r.HasSession() && !r.ExpectsJSON() {
+	if errors.As(err, &invalid) && StatusOf(err) == http.StatusUnprocessableEntity && r.HasSession() && !r.ExpectsJSON() {
 		return redirectInvalid(r, invalid)
 	}
 
@@ -451,7 +499,7 @@ func (k *Kernel) errorResponse(r *Request, err error, caller uintptr) *Response 
 // input flashed, so the form shows both.
 func redirectInvalid(r *Request, invalid *InputError) *Response {
 	r.Session().FlashErrors(cmp.Or(invalid.Bag, r.errorBag()), invalid.Fields)
-	r.flashInput(r.All())
+	r.flashInput(r.data())
 
 	// The previous URL comes from a header or the session, which can't
 	// hold a line break, so finishing the redirect can't fail.
@@ -464,11 +512,9 @@ func redirectInvalid(r *Request, invalid *InputError) *Response {
 // flashInput flashes input to the session as old input, without the fields
 // the application never flashes.
 func (r *Request) flashInput(input map[string]any) {
-	if fields := r.state.kernel.Errors.DontFlash; len(fields) > 0 {
-		input = dot.Clone(input)
-		for _, field := range fields {
-			dot.Forget(input, field)
-		}
+	input = dot.Clone(input)
+	for _, field := range r.state.kernel.Errors.DontFlash {
+		dot.Forget(input, field)
 	}
 	r.Session().FlashInput(input)
 }

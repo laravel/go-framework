@@ -73,6 +73,46 @@ func (f *Features) Store() Store {
 	return f.shared.store
 }
 
+// ValueOf evaluates flag for scope, returning the resolved value (or its
+// type's zero value when inactive). When scope is a value of type T and flag
+// expects *T, ValueOf passes a pointer to a copy of scope (and dereferences a
+// non-nil *T when flag expects T). It returns an error if scope does not match
+// flag's scope type.
+func (f *Features) ValueOf(ctx context.Context, flag Definition, scope any) (any, error) {
+	own(f, flag)
+	target, err := matchScope(flag, scope)
+	if err != nil {
+		return nil, err
+	}
+
+	return flag.valueAny(ctx, f, target)
+}
+
+func matchScope(flag Definition, scope any) (any, error) {
+	want := flag.scope()
+	if scope == nil {
+		if want.Kind() == reflect.Pointer {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("feature: %s is checked for %s, not <nil>", flag.Name(), want)
+	}
+
+	got := reflect.TypeOf(scope)
+	if got == want {
+		return scope, nil
+	}
+	if want.Kind() == reflect.Pointer && got == want.Elem() {
+		copy := reflect.New(got)
+		copy.Elem().Set(reflect.ValueOf(scope))
+		return copy.Interface(), nil
+	}
+	if got.Kind() == reflect.Pointer && got.Elem() == want && !reflect.ValueOf(scope).IsNil() {
+		return reflect.ValueOf(scope).Elem().Interface(), nil
+	}
+
+	return nil, fmt.Errorf("feature: %s is checked for %s, not %s", flag.Name(), want, got)
+}
+
 // application is what package feature reads from the application that a
 // context carries.
 type application interface {

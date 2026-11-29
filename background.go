@@ -3,12 +3,15 @@ package laravel
 import (
 	"context"
 	"errors"
-	"runtime/debug"
 	"sync"
 	"time"
 
+	"go.opentelemetry.io/otel/trace"
+
 	"go.laravel.com/db"
+	"go.laravel.com/internal/callsite"
 	"go.laravel.com/internal/scope"
+	"go.laravel.com/internal/telemetry"
 	"go.laravel.com/web"
 )
 
@@ -52,9 +55,18 @@ func (a *App) WaitBackground(ctx context.Context) error {
 // deadline ended the work.
 func (a *App) runBackground(ctx context.Context, work func(ctx context.Context) error, report func(ctx context.Context, err error)) {
 	run := func(ctx context.Context) {
+		var span trace.Span
+		if tracer := telemetry.Child(ctx); tracer != nil {
+			ctx, span = tracer.Start(ctx, "background")
+		}
 		err := runRecovered(ctx, work)
+		var failed error
 		if err != nil && !(ctx.Err() != nil && errors.Is(context.Cause(ctx), web.ErrShutdown)) {
 			report(ctx, err)
+			failed = err
+		}
+		if span != nil {
+			telemetry.End(span, failed)
 		}
 	}
 
@@ -72,7 +84,7 @@ func (a *App) runBackground(ctx context.Context, work func(ctx context.Context) 
 func runRecovered(ctx context.Context, work func(ctx context.Context) error) (err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			err = &web.PanicError{Value: recovered, Stack: debug.Stack()}
+			err = &web.PanicError{Value: recovered, Stack: callsite.Stack()}
 		}
 	}()
 

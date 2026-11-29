@@ -93,6 +93,9 @@ func (r *Request) JSONInto(dst any) error {
 	if err != nil {
 		return err
 	}
+	if err := checkJSONLimits(raw, -1); err != nil {
+		return err
+	}
 	if err := json.Unmarshal(raw, dst); err != nil {
 		return &Error{Status: http.StatusBadRequest, Message: "The request body must be valid JSON.", Err: err}
 	}
@@ -114,6 +117,9 @@ func (r *Request) readJSON() (map[string]any, error) {
 	if err != nil || len(bytes.TrimSpace(raw)) == 0 {
 		return nil, err
 	}
+	if err := checkJSONLimits(raw, r.state.limits.Fields); err != nil {
+		return nil, err
+	}
 
 	var value any
 	if err := json.Unmarshal(raw, &value, r.state.input.jsonNumbers()); err != nil {
@@ -128,6 +134,46 @@ func (r *Request) readJSON() (map[string]any, error) {
 	}
 
 	return object, nil
+}
+
+// checkJSONLimits scans raw before json.Unmarshal allocates, rejecting JSON
+// nested deeper than maxInputNesting levels and (when maxFields >= 0) payloads
+// with more than maxFields object members and array elements.
+func checkJSONLimits(raw []byte, maxFields int) error {
+	dec := jsontext.NewDecoder(bytes.NewReader(raw))
+	fields := 0
+	for {
+		depth := dec.StackDepth()
+		var parentKind jsontext.Kind
+		var parentLen int64
+		if depth > 0 {
+			parentKind, parentLen = dec.StackIndex(depth)
+		}
+
+		tok, err := dec.ReadToken()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			// Let json.Unmarshal report syntax errors uniformly.
+			return nil
+		}
+		if dec.StackDepth() > maxInputNesting {
+			return &Error{
+				Status:  http.StatusBadRequest,
+				Message: fmt.Sprintf("The request body is nested more than %d levels deep.", maxInputNesting),
+			}
+		}
+		if maxFields >= 0 && depth > 0 {
+			isMember := parentKind == '{' && parentLen%2 == 0 && tok.Kind() != '}'
+			isElement := parentKind == '[' && tok.Kind() != ']'
+			if isMember || isElement {
+				if fields++; fields > maxFields {
+					return tooManyFields(maxFields)
+				}
+			}
+		}
+	}
 }
 
 // jsonNumbers keeps the spelling of numbers whose float64 representation
@@ -151,12 +197,11 @@ func (in *input) jsonNumbers() json.Options {
 		number, err := strconv.ParseFloat(text, 64)
 		*value = number
 		if err == nil && strconv.FormatFloat(number, 'f', -1, 64) != text {
-			path := dec.StackPointer()
-			if path != "" && !strings.Contains(string(path), ".") {
+			if path := dec.StackPointer(); path != "" {
 				if in.numberText == nil {
-					in.numberText = map[string]string{}
+					in.numberText = map[jsontext.Pointer]string{}
 				}
-				in.numberText[strings.Join(slices.Collect(path.Tokens()), ".")] = text
+				in.numberText[path] = text
 			}
 		}
 
@@ -189,7 +234,7 @@ func (r *Request) readMultipart(boundary string) (map[string]any, error) {
 	limits := *r.state.limits
 	reader := multipart.NewReader(r.Body, boundary)
 	values := url.Values{}
-	files := map[string][]*Upload{}
+	files := map[jsontext.Pointer][]*Upload{}
 	fields, uploads := 0, 0
 	var text int64
 
@@ -235,12 +280,14 @@ func (r *Request) readMultipart(boundary string) (map[string]any, error) {
 		if len(path) == 0 {
 			continue
 		}
+		if len(path) > 1 && path[len(path)-1] == "" {
+			path = path[:len(path)-1]
+		}
 		file, err := r.saveUpload(part)
 		if err != nil {
 			return nil, err
 		}
-		key := strings.Join(path, ".")
-		key = strings.TrimSuffix(key, ".")
+		key := pointerOf(path)
 		files[key] = append(files[key], file)
 	}
 
@@ -249,24 +296,34 @@ func (r *Request) readMultipart(boundary string) (map[string]any, error) {
 	return nest(values), nil
 }
 
+func pointerOf(segments []string) jsontext.Pointer {
+	var ptr jsontext.Pointer
+	for _, segment := range segments {
+		ptr = ptr.AppendToken(segment)
+	}
+
+	return ptr
+}
+
 // listed returns files with the uploads at indexed keys, such as
 // attachments.0 and attachments.1, moved into their list, attachments, in
 // index order, as nest does for text. Inertia sends a list of files this way
 // by default. Keys that aren't exactly 0 to n-1 stay as they are.
-func listed(files map[string][]*Upload) map[string][]*Upload {
-	counts := map[string]int{}
+func listed(files map[jsontext.Pointer][]*Upload) map[jsontext.Pointer][]*Upload {
+	counts := map[jsontext.Pointer]int{}
 	for key := range files {
-		dot := strings.LastIndexByte(key, '.')
-		if i, err := strconv.Atoi(key[dot+1:]); dot > 0 && err == nil && strconv.Itoa(i) == key[dot+1:] {
-			counts[key[:dot]]++
+		last := key.LastToken()
+		parent := key.Parent()
+		if i, err := strconv.Atoi(last); parent != "" && err == nil && strconv.Itoa(i) == last {
+			counts[parent]++
 		}
 	}
 	for list, count := range counts {
-		keys := make([]string, count)
+		keys := make([]jsontext.Pointer, count)
 		for i := range keys {
-			keys[i] = list + "." + strconv.Itoa(i)
+			keys[i] = list.AppendToken(strconv.Itoa(i))
 		}
-		if !slices.ContainsFunc(keys, func(key string) bool { return files[key] == nil }) {
+		if !slices.ContainsFunc(keys, func(key jsontext.Pointer) bool { return files[key] == nil }) {
 			for _, key := range keys {
 				files[list] = append(files[list], files[key]...)
 				delete(files, key)
@@ -308,7 +365,7 @@ func (r *Request) saveUpload(part *multipart.Part) (*Upload, error) {
 }
 
 func tooManyFields(limit int) error {
-	return postTooLarge(fmt.Sprintf("the form has more than %s (Limits.Fields)", count(limit, "field")))
+	return postTooLarge(fmt.Sprintf("the request has more than %s (Limits.Fields)", count(limit, "field")))
 }
 
 // postTooLarge returns the 413 for a request over one of its limits: a short

@@ -19,6 +19,7 @@ import (
 	"go.laravel.com/cache"
 	"go.laravel.com/console"
 	"go.laravel.com/internal/cloud"
+	"go.laravel.com/internal/telemetry"
 	"go.laravel.com/internal/terminal"
 	"go.laravel.com/schedule"
 )
@@ -108,6 +109,9 @@ func (a *App) runScheduledCommand(ctx context.Context, args []string, output io.
 	}
 	cmd := exec.Command(program, args...)
 	cmd.Dir = a.Config().App.BasePath
+	if traceEnv := telemetry.Env(ctx); len(traceEnv) > 0 {
+		cmd.Env = append(os.Environ(), traceEnv...)
+	}
 	if output != nil {
 		cmd.Stdout, cmd.Stderr = output, output
 	}

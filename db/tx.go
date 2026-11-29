@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"go.laravel.com/internal/scope"
+	"go.laravel.com/internal/telemetry"
 )
 
 // Transaction executes fn inside a database transaction on ctx's connection,
@@ -91,7 +92,7 @@ func (d *DB) report(ctx context.Context, err error) {
 		return
 	}
 
-	cmp.Or(d.logger, slog.Default()).ErrorContext(ctx, err.Error())
+	cmp.Or(d.logger, slog.Default()).ErrorContext(telemetry.LoggingError(ctx, err), err.Error())
 }
 
 // TransactionWithAttempts runs fn in a transaction like [Transaction] and
@@ -159,9 +160,10 @@ func (d *DB) Begin(ctx context.Context) (*DB, error) {
 
 	// A transaction runs on the writer, and may write.
 	d.wrote(ctx)
+	start := time.Now()
 	sqlTx, err := d.pool.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, d.finish(ctx, "begin", time.Now(), err)
+	if err := d.finish(ctx, "begin", start, err); err != nil {
+		return nil, err
 	}
 
 	return d.child(transaction{Tx: sqlTx, depth: 1, frame: &frame{}}), nil
@@ -291,8 +293,10 @@ func (d *DB) Rollback(ctx context.Context) error {
 	// database/sql's Rollback cancels the transaction's running statements
 	// and waits for them, so it doesn't wait for the level.
 	d.end()
-	if err := d.tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
-		return d.finish(ctx, "rollback", time.Now(), err)
+	// A transaction whose context ended has already rolled back.
+	start := time.Now()
+	if err := d.tx.Rollback(); !errors.Is(err, sql.ErrTxDone) {
+		return d.finish(ctx, "rollback", start, err)
 	}
 
 	return nil

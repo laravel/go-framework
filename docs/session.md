@@ -316,15 +316,20 @@ Each method receives the request's context, so your store may reach a client in 
 
 Two additional interfaces are optional. Implement `session.GarbageCollector` to delete expired sessions when your backend doesn't expire keys automatically, and implement `session.UserSessions` to delete a user's other sessions when they change their password if your store can look up sessions by user ID.
 
-Once you've implemented the store, register it under a name in `SessionStores` in `bootstrap/app.go`, then select it with `SESSION_DRIVER=memcached`:
+Once you've implemented the store, register it under a name in your options' `Register` function in `bootstrap/app.go`, then select it with `SESSION_DRIVER=memcached`:
 
 ```go
-SessionStores: map[string]session.Store{
-	"memcached": &sessions.MemcachedStore{Lifetime: 2 * time.Hour},
+Register: func(app *laravel.Registrar) error {
+	app.SessionStore("memcached", &sessions.MemcachedStore{
+		Addr:     app.Env().String("MEMCACHED_ADDR", "127.0.0.1:11211"),
+		Lifetime: 2 * time.Hour,
+	})
+
+	return nil
 },
 ```
 
-Because `SESSION_DRIVER` chooses the store, your tests stay on the `memory` driver they select for you. A package may register a custom driver by calling `app.SessionStore("memcached", store)` inside its `Register` method, and `SESSION_DRIVER` may then name it. To learn more, check out the packages guide's section on [what a package can add](packages.md#what-a-package-can-add).
+Because `SESSION_DRIVER` chooses the store, your tests stay on the `memory` driver they select for you. A package registers a custom driver the same way with `app.SessionStore("memcached", store)` inside its `Register` method. To learn more, check out the packages guide's section on [what a package can add](packages.md#what-a-package-can-add).
 
 <a name="testing"></a>
 ## Testing

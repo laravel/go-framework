@@ -986,7 +986,7 @@ func Options() laravel.Options {
 }
 ```
 
-Laravel calls the listener after every successful query across all connections, including the commits and savepoints of [transactions](#transactions). It receives the context that ran the query and a `db.ExecutedQuery`, exposing `SQL`, `Duration`, `Dialect`, and `Connection`, such as `default` or `reporting`. The SQL keeps its placeholders but not the bound values, so passwords and tokens stay out of your logs. The listener runs before the query returns, so keep it fast. For a connection you open yourself with `db.Open`, set the `Listener` field of its `db.Config`.
+Laravel calls the listener after every successful query across all connections, including the begins, commits, rollbacks, and savepoints of [transactions](#transactions). It receives the context that ran the query and a `db.ExecutedQuery`, exposing `SQL`, `Duration`, `Dialect`, and `Connection`, such as `default` or `reporting`. The SQL keeps its placeholders but not the bound values, so passwords and tokens stay out of your logs. The listener runs before the query returns (or once the rows close for queries that return rows), so keep it fast. For a connection you open yourself with `db.Open`, set the `Listener` field of its `db.Config`.
 
 <a name="using-databasesql-directly"></a>
 ## Using database/sql directly

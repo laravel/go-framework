@@ -27,6 +27,7 @@ import (
 
 	"go.laravel.com/db"
 	"go.laravel.com/internal/scope"
+	"go.laravel.com/internal/telemetry"
 )
 
 // Store is the low-level backend interface for storing raw cached bytes and
@@ -136,7 +137,7 @@ func (c *Cache) Store() Store {
 // Get returns an error if the store fails or the stored JSON cannot decode
 // into T.
 func (c *Cache) Get[T any](ctx context.Context, key string) (T, bool, error) {
-	raw, err := c.read(ctx, key)
+	raw, err := c.read(ctx, key, checkDecodes[T])
 	if err != nil || raw == nil {
 		var zero T
 		return zero, false, err
@@ -154,7 +155,7 @@ func (c *Cache) Get[T any](ctx context.Context, key string) (T, bool, error) {
 // Many returns an error if the store fails or any found value cannot decode
 // into T.
 func (c *Cache) Many[T any](ctx context.Context, keys ...string) (map[string]T, error) {
-	raws, err := c.readMany(ctx, keys)
+	raws, err := c.readMany(ctx, keys, checkDecodes[T])
 	if err != nil {
 		return nil, err
 	}
@@ -222,7 +223,7 @@ func (c *Cache) Pull[T any](ctx context.Context, key string) (T, bool, error) {
 
 // Has reports whether key currently exists in the cache.
 func (c *Cache) Has(ctx context.Context, key string) (bool, error) {
-	raw, err := c.read(ctx, key)
+	raw, err := c.read(ctx, key, nil)
 
 	return raw != nil, err
 }
@@ -288,7 +289,7 @@ func (c *Cache) Touch(ctx context.Context, key string, ttl time.Duration) (bool,
 
 	defer c.forgetMemo(ctx, key)
 	for {
-		raw, err := c.ops().Get(ctx, c.prefix+key)
+		raw, err := c.ops().Get(ctx, c.prefix+key, nil)
 		if err != nil || raw == nil {
 			return false, err
 		}
@@ -446,7 +447,7 @@ func (c *Cache) refreshFlexible[T any](ctx context.Context, key string, created 
 		return c.putFlexible(ctx, key, value, stale)
 	}()
 	if err != nil {
-		scope.Logger(ctx).ErrorContext(ctx, fmt.Sprintf("refreshing the cache key %s failed: %v", key, err))
+		scope.Logger(ctx).ErrorContext(telemetry.LoggingError(ctx, err), fmt.Sprintf("refreshing the cache key %s failed: %v", key, err))
 	}
 }
 
@@ -498,7 +499,7 @@ func (c *Cache) Prune(ctx context.Context) (bool, error) {
 // has no value or its value doesn't decode as a T, which [Cache.Remember]
 // and [Cache.Flexible] treat as missing.
 func (c *Cache) decoded[T any](ctx context.Context, key string) (T, bool, error) {
-	raw, err := c.read(ctx, key)
+	raw, err := c.read(ctx, key, nil)
 	if err != nil || raw == nil {
 		var zero T
 		return zero, false, err
@@ -511,11 +512,27 @@ func (c *Cache) decoded[T any](ctx context.Context, key string) (T, bool, error)
 func decode[T any](key string, raw []byte) (T, error) {
 	var value T
 	if err := json.Unmarshal(raw, &value); err != nil {
-		return value, fmt.Errorf("cache: the value of %s isn't a %T: %w", key, value, err)
+		return value, decodeError{fmt.Errorf("cache: the value of %s isn't a %T: %w", key, value, err)}
 	}
 
 	return value, nil
 }
+
+// checkDecodes reports whether raw decodes as a T, for the span of the read
+// that found it.
+func checkDecodes[T any](key string, raw []byte) error {
+	_, err := decode[T](key, raw)
+
+	return err
+}
+
+// decodeError is a cached value that doesn't decode.
+type decodeError struct{ error }
+
+func (e decodeError) Unwrap() error { return e.error }
+
+// TraceSummary describes the failure without the value.
+func (decodeError) TraceSummary() (string, string) { return "decode", "cache decode failed" }
 
 func encode(key string, value any) ([]byte, error) {
 	raw, err := json.Marshal(value)
