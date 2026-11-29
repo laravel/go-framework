@@ -216,12 +216,7 @@ func (f Field) Empty() bool {
 
 // Items returns the child fields of a list or map field in order.
 func (f Field) Items() []Field {
-	var typ reflect.Type
-	if f.typ != nil {
-		place, _ := walk(f.typ, "*")
-		typ = place.typ
-	}
-
+	place, _ := walk(f.typ, "*")
 	baseSegs := f.pathSegments()
 	basePtr := f.pointer
 	if basePtr == "" && len(baseSegs) > 0 {
@@ -241,7 +236,7 @@ func (f Field) Items() []Field {
 			pattern:  f.pattern + ".*",
 			stars:    append(f.stars[:len(f.stars):len(f.stars)], key),
 			scope:    f.scope,
-			typ:      typ,
+			typ:      place.typ,
 			run:      f.run,
 		}
 	}
