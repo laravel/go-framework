@@ -235,8 +235,6 @@ func createPostsTable(ctx context.Context) error {
 
 Fields tagged `text`, `prefix`, or `fulltext` must be strings, and every searchable model needs at least one of them. `filter` and `sort` tags apply to strings, numbers, booleans, `time.Time` fields, and types that marshal to text, such as a `uuid.UUID`. The model's primary key is always stored in the index, and searches may filter or sort by it without a tag.
 
-To let readers find a post by typing its key, such as `1042` or a UUID, tag the key `search:"text"`. A query that is exactly a row's key then finds that row first on every engine, followed by the posts whose text matches the query. Only the whole key matches, so `104` doesn't find post 1042, and the first characters of a UUID don't find its row. If the search has an order of its own, such as `Latest("created_at")`, the row takes its place in that order instead of coming first. A hybrid search also puts the row first, while a semantic search compares only meaning, so it doesn't look for the key.
-
 <a name="naming-the-index"></a>
 ### Naming the index
 
@@ -302,19 +300,6 @@ posts, err := search.Query[models.Post](terms).
 ```
 
 Because `SearchDocument` can read any field on the model, every update to the post triggers a sync unless you define [`SearchNeedsReindex`](#keeping-the-index-in-sync).
-
-A model with a document struct tags every field a search reads on the document struct, including the key. For example, to let a search for a ticket's UUID find the ticket, add the key to the document struct and tag it `text`. A filter on the key still compares the ticket's `ID`, so it takes a `uuid.UUID`:
-
-```go
-type TicketDocument struct {
-	ID      uuid.UUID `search:"text"`
-	Subject string    `search:"text"`
-}
-
-func (t Ticket) SearchDocument(ctx context.Context) (TicketDocument, error) {
-	return TicketDocument{ID: t.ID, Subject: t.Subject}, nil
-}
-```
 
 An update to the related model doesn't sync the post, because the post's row didn't change. For example, when Taylor changes his name, his posts keep the old author name in the index. Sync them after saving the user, such as in the handler that updates the profile:
 
@@ -620,8 +605,6 @@ return web.JSON(map[string]any{
 ```
 
 An option that filters, such as Meilisearch's `filter` or Typesense's `filter_by`, narrows the search further, so it applies on top of your `Where` conditions instead of replacing them. Laravel pages every search itself from `Limit` and `Paginate`, so passing a paging option such as Meilisearch's `hitsPerPage`, Typesense's `per_page`, or Turbopuffer's `top_k` returns an error. Size the results with `Limit` or `Paginate` instead.
-
-`Raw` returns only the engine's response. When the query is a row's [key](#search-tags), the engine's response leaves that row out, because the engine doesn't search keys, while `Get` and `Paginate` put the row first.
 
 The `database` engine ignores `Options` and returns an error from `Raw`, because it runs each search directly against your database table. A filter passed in `Options` doesn't narrow a search there either. To combine conditions in a way that works on every engine, pass them to `Where` and group them with `search.Or` and `search.And`. For example, this search finds published posts in either of two categories:
 
@@ -1013,8 +996,6 @@ SearchEngines: map[string]search.Engine{"algolia": algolia.New()},
 ```
 
 A package registers an engine with `r.SearchEngine("algolia", algolia.New())` inside its `Register` function instead. An engine in `SearchEngines` overrides a package's engine of the same name. If `SEARCH_ENGINE` names an engine that no code registered, `laravel.New` returns an error listing the available engines.
-
-Your engine doesn't need to search keys. When the key is tagged `text` and the query is a row's key, Laravel finds that row itself and asks your engine for the other matches with a filter that leaves the row out.
 
 <a name="testing"></a>
 ## Testing

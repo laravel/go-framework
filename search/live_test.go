@@ -92,8 +92,6 @@ func TestEnginesAnswerSearchesForReal(t *testing.T) {
 			eventually(t, ctx, "the posts about carbonara but post 2", search.Query[post]("carbonara").WhereNotIn("id", []int64{posts[1].ID}), []string{"Draft about carbonara", "Weeknight dinners"})
 			eventually(t, ctx, "the post whose slug is carbonara", search.Query[post]("carbonara").WhereEq("slug", "carbonara"), []string{"Carbonara at home"})
 			eventually(t, ctx, "the posts about eggs", search.Query[post]("eggs"), []string{"Carbonara at home"})
-			// A key tagged text matches when a reader types it...
-			eventually(t, ctx, "the post whose key is typed", search.Query[post](strconv.FormatInt(posts[1].ID, 10)), []string{"Carbonara at home"})
 			// Every engine matches the last word as the start of a longer
 			// word, as a reader types...
 			eventually(t, ctx, "the posts with a word starting with guanc", search.Query[post]("guanc"), []string{"Carbonara at home"})

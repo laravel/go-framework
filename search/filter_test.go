@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -18,7 +17,6 @@ import (
 	"go.laravel.com/db"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/model"
-	"go.laravel.com/pagination"
 	"go.laravel.com/search"
 	"go.laravel.com/searchtest"
 )
@@ -293,16 +291,18 @@ func uuidv7(ms uint64, n byte) uuid {
 	return u
 }
 
+// ticket has a UUID key.
 type ticket struct {
-	ID        uuid      `json:"id" search:"text"`
-	Subject   string    `json:"subject" search:"text,sort"`
+	ID        uuid      `json:"id"`
+	Subject   string    `json:"subject" search:"text"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
 func (ticket) TableName() string { return "searchtest_tickets" }
 
-// documented is a ticket whose document struct holds its key.
+// documented is a ticket whose document struct tags its key text, which a
+// search doesn't match.
 type documented struct {
 	ID        uuid      `json:"id"`
 	Subject   string    `json:"subject"`
@@ -322,10 +322,9 @@ func (d documented) SearchDocument(context.Context) (ticketDocument, error) {
 	return ticketDocument{ID: d.ID, Subject: d.Subject}, nil
 }
 
-func TestTypedKeysMatchOnlyTheirOwnRow(t *testing.T) {
+func TestUUIDKeysFilterAndComeBackTyped(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
 		a, b := uuidv7(1733000000000, 1), uuidv7(1733000000000, 2)
-		nearMiss := uuidv7(1733000000000, 3)
 		for name, fake := range map[string]bool{"database": false, "an engine": true} {
 			createTables(t, conn)
 			if err := conn.Schema().DropIfExists(t.Context(), "searchtest_tickets"); err != nil {
@@ -338,69 +337,32 @@ func TestTypedKeysMatchOnlyTheirOwnRow(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			client := laraveltest.New(t, laravel.Options{Config: cfg, Drivers: drivers, Searchable: []any{ticket{}, documented{}, post{}}})
+			client := laraveltest.New(t, laravel.Options{Config: cfg, Drivers: drivers, Searchable: []any{ticket{}}})
 			ctx := client.Context()
 			if fake {
 				searchtest.New(client)
 			}
-			_, _, posts := seed(t, ctx)
-			for _, row := range []ticket{{ID: a, Subject: "Printer jammed"}, {ID: b, Subject: "Login fails"}, {ID: uuidv7(1733000000001, 1), Subject: "Duplicate of " + b.String()}} {
+			for _, row := range []ticket{{ID: a, Subject: "Printer jammed"}, {ID: b, Subject: "Printer offline"}, {ID: uuidv7(1733000000001, 1), Subject: "Duplicate of " + b.String()}} {
 				if err := model.Create(ctx, &row); err != nil {
 					t.Fatal(err)
 				}
 			}
 
-			// A key matches its own row first, and the text of the other
-			// rows after it, but no part of a key matches its row...
-			for terms, want := range map[string][]string{
-				a.String():        {"Printer jammed"},
-				b.String():        {"Login fails", "Duplicate of " + b.String()},
-				nearMiss.String(): {},
-				a.String()[:8]:    {"Duplicate of " + b.String()},
-				a.String()[:23]:   {"Duplicate of " + b.String()},
-				"login":           {"Login fails"},
-			} {
-				found, err := search.Query[ticket](terms).Get(ctx)
-				if got := subjects(found); err != nil || !slices.Equal(got, want) {
-					t.Errorf("on %s, searching %q found %q, %v, want %q", name, terms, got, err, want)
-				}
+			// A filter on the key takes the key's type, and Keys returns
+			// it, newest first...
+			found, err := search.Query[ticket]("printer").WhereIn("id", []uuid{a}).Get(ctx)
+			if got := subjects(found); err != nil || !slices.Equal(got, []string{"Printer jammed"}) {
+				t.Errorf("on %s, the printer tickets with a's key are %q, %v, want a's", name, got, err)
 			}
-			// ...unless a filter leaves the row out...
-			if found, err := search.Query[ticket](a.String()).WhereNe("id", a).Get(ctx); err != nil || len(found) != 0 {
-				t.Errorf("on %s, searching for a ticket's key without it found %q, %v, want none", name, subjects(found), err)
+			keys, err := search.Query[ticket]("printer").Keys(ctx)
+			if err != nil || !slices.Equal(keys, []any{b, a}) {
+				t.Errorf("on %s, the printer tickets' keys are %v, %v, want b's and a's uuids", name, keys, err)
 			}
-			// ...and a document struct holds a key tagged text, which
-			// filters still compare as a uuid...
-			if found, err := search.Query[documented](a.String()).WhereIn("id", []uuid{a, b}).Get(ctx); err != nil || len(found) != 1 || found[0].ID != a {
-				t.Errorf("on %s, searching for a documented ticket's key found %+v, %v, want that ticket", name, found, err)
-			}
-			// ...and pages count the key's row with the text matches...
-			for page, want := range map[int][]string{1: {"Login fails"}, 2: {"Duplicate of " + b.String()}, 3: {}} {
-				paginator, err := search.Query[ticket](b.String()).Paginate(ctx, pagination.Page{Number: page, Size: 1})
-				if err != nil || paginator.Total() != 2 || !slices.Equal(subjects(paginator.Items()), want) {
-					t.Errorf("on %s, page %d of the key's matches is %+v, %v, want %q of 2", name, page, paginator, err, want)
-				}
-			}
-			keys, err := search.Query[ticket](b.String()).Keys(ctx)
-			if err != nil || len(keys) != 2 || keys[0] != b {
-				t.Errorf("on %s, the keys that b matches are %v, %v, want b first", name, keys, err)
-			}
-			// ...unless the search has orders, which place the key's row
-			// among the text matches...
-			if found, err := search.Query[ticket](b.String()).OrderBy("subject").Get(ctx); err != nil || !slices.Equal(subjects(found), []string{"Duplicate of " + b.String(), "Login fails"}) {
-				t.Errorf("on %s, searching for b by subject found %q, %v, want the duplicate first", name, subjects(found), err)
-			}
-			for page, want := range map[int][]string{1: {"Duplicate of " + b.String()}, 2: {"Login fails"}, 3: {}} {
-				paginator, err := search.Query[ticket](b.String()).OrderBy("subject").Paginate(ctx, pagination.Page{Number: page, Size: 1})
-				if err != nil || paginator.Total() != 2 || !slices.Equal(subjects(paginator.Items()), want) {
-					t.Errorf("on %s, page %d of the key's matches by subject is %+v, %v, want %q of 2", name, page, paginator, err, want)
-				}
-			}
-			// ...and an integer key matches only its own row, never a
-			// longer key that starts with it.
-			typed := strconv.FormatInt(posts[1].ID, 10)
-			if got := titles[post](t)(search.Query[post](typed).Get(ctx)); !slices.Equal(got, []string{"Carbonara at home"}) {
-				t.Errorf("on %s, searching for post %s found %q, want only that post", name, typed, got)
+			// ...and a search for a key is a text search, which finds only
+			// the ticket whose text holds it.
+			found, err = search.Query[ticket](b.String()).Get(ctx)
+			if got := subjects(found); err != nil || !slices.Equal(got, []string{"Duplicate of " + b.String()}) {
+				t.Errorf("on %s, searching b's key found %q, %v, want only the ticket whose subject holds it", name, got, err)
 			}
 		}
 	})

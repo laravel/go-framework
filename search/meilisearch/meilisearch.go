@@ -135,15 +135,10 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 	if request.Mode != search.TextSearch {
 		return e.byMeaning(ctx, index, request, body)
 	}
-	// Pages count every match, which offset and limit only estimate, so a
-	// count from an offset between pages reads the hits up to it...
-	skip := 0
-	switch {
-	case request.Offset%request.Limit == 0:
+	// Pages count every match, which offset and limit only estimate...
+	if request.Offset%request.Limit == 0 {
 		body["page"], body["hitsPerPage"] = request.Offset/request.Limit+1, request.Limit
-	case request.Count:
-		body["page"], body["hitsPerPage"], skip = 1, request.Offset+request.Limit, request.Offset
-	default:
+	} else {
 		body["offset"], body["limit"] = request.Offset, request.Limit
 	}
 	if err := withOptions(body, request.Options); err != nil {
@@ -177,7 +172,7 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 	if found.TotalHits != nil {
 		hits.Total = min(*found.TotalHits, maxTotalHits)
 	}
-	for _, hit := range found.Hits[min(skip, len(found.Hits)):] {
+	for _, hit := range found.Hits {
 		hits.Keys = append(hits.Keys, keyText(hit[index.Key.Column]))
 	}
 

@@ -160,12 +160,11 @@ func (ix *Index) Field(column string) (Field, bool) {
 }
 
 // Text returns the fields that the terms match word by word: those tagged
-// text, prefix, or fulltext, without the key. Laravel matches a key tagged
-// text itself, by equality with the terms, so an engine never searches it.
+// text, prefix, or fulltext.
 func (ix *Index) Text() []Field {
 	var text []Field
 	for _, f := range ix.Fields {
-		if f.Match != NoMatch && f.Column != ix.Key.Column {
+		if f.Match != NoMatch {
 			text = append(text, f)
 		}
 	}

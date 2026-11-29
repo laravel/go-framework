@@ -326,13 +326,6 @@ func TestMeilisearchWritesTaggedFieldsAndTranslatesSearches(t *testing.T) {
 	if page, err := search.Query[post]("everything").Paginate(ctx, pagination.Page{Number: 1, Size: 15}); err != nil || page.Total() != 10000 || page.LastPage() != 667 {
 		t.Errorf("10,600 matches have %d pages of %v (%v), want 667 pages of the 10,000 that Meilisearch pages through", page.LastPage(), page.Total(), err)
 	}
-	// The second page of a search for post 2's key starts a hit early, as
-	// the key's row comes first, and still counts every match...
-	if page, err := search.Query[post](strconv.FormatInt(posts[1].ID, 10)).Paginate(ctx, pagination.Page{Number: 2, Size: 2}); err != nil || page.Total() != 4 {
-		t.Errorf("the second page of post 2's key counts %d matches (%v), want its row and Meilisearch's 3", page.Total(), err)
-	}
-	searches = sent(http, "POST /indexes/searchtest_posts/search")
-	assertJSON(t, "the second page of a key's search", searches[len(searches)-1].Body, `{"q":"`+strconv.FormatInt(posts[1].ID, 10)+`","filter":"id!=`+strconv.FormatInt(posts[1].ID, 10)+`","page":1,"hitsPerPage":3}`)
 
 	keys, err := search.Query[post]("carbonara").Keys(ctx)
 	if err != nil || !slices.Equal(keys, []any{int64(3), int64(99), int64(2)}) {
@@ -706,11 +699,11 @@ func TestTurbopufferRanksByBM25AndCountsTheMatches(t *testing.T) {
 		t.Errorf("the second search:index sent %d writes, want none", len(again)-len(writes))
 	}
 
-	// An attribute that the tags no longer search, such as an earlier
-	// release's _laravel_key, stops being searched, and then the namespace
-	// is up to date...
+	// An attribute that the tags no longer search, such as a subtitle
+	// whose text tag was removed, stops being searched, and then the
+	// namespace is up to date...
 	mu.Lock()
-	held["_laravel_key"] = map[string]any{"type": "string", "filterable": false, "full_text_search": map[string]any{"k1": 1.2}}
+	held["subtitle"] = map[string]any{"type": "string", "filterable": false, "full_text_search": map[string]any{"k1": 1.2}}
 	mu.Unlock()
 	client.Command("search:index post").AssertSuccessful().AssertErrorOutputContains("Index `searchtest_posts` updated.")
 	writes = sent(http, "POST /v2/namespaces/searchtest_posts")
@@ -720,7 +713,7 @@ func TestTurbopufferRanksByBM25AndCountsTheMatches(t *testing.T) {
 	if err := json.Unmarshal(writes[len(writes)-1].Body, &leftover); err != nil {
 		t.Fatal(err)
 	}
-	assertJSON(t, "the leftover attribute", leftover.Schema["_laravel_key"], `{"type":"string","full_text_search":false}`)
+	assertJSON(t, "the leftover attribute", leftover.Schema["subtitle"], `{"type":"string","full_text_search":false}`)
 	client.Command("search:index post").AssertSuccessful().AssertErrorOutputContains("Index `searchtest_posts` is up to date.")
 
 	// A tag that makes a field filterable changes the namespace in place,

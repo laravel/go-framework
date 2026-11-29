@@ -228,9 +228,7 @@ func (b *Builder[T]) semantic(ctx context.Context, ix *index, vector db.Vector) 
 
 // hybrid returns the keys of the database engine's hybrid search, best match
 // first: the first fusedHits text matches and the first fusedHits semantic
-// matches, fused by their weighted reciprocal ranks, at most fusedHits. The
-// row whose key the terms are, which the text search puts first, stays
-// first, as a text search has it.
+// matches, fused by their weighted reciprocal ranks, at most fusedHits.
 func (b *Builder[T]) hybrid(ctx context.Context, ix *index, vector db.Vector) ([]any, error) {
 	text, err := b.keysOf(ctx, ix, b.database(ctx, ix).Limit(fusedHits))
 	if err != nil {
@@ -241,12 +239,8 @@ func (b *Builder[T]) hybrid(ctx context.Context, ix *index, vector db.Vector) ([
 		return nil, err
 	}
 	textWeight, semanticWeight := b.weighed()
-	fused := fuse(text, semantic, textWeight, semanticWeight, keyString, compareKeys)
-	if key, ok := ix.termsKey(b.terms); ok && len(text) > 0 && keyString(text[0]) == keyString(key) {
-		fused = slices.Insert(slices.DeleteFunc(fused, func(k any) bool { return keyString(k) == keyString(key) }), 0, text[0])
-	}
 
-	return fused, nil
+	return fuse(text, semantic, textWeight, semanticWeight, keyString, compareKeys), nil
 }
 
 // keysOf returns the keys of the models that q reads, in its order.

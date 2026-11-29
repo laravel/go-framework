@@ -77,9 +77,7 @@ func declare(t, doc reflect.Type, name, prefix string) (*Index, error) {
 
 // parseTag reads the search tag of the struct field sf of t, whose column
 // is column. key reports whether the field holds the model's key, as the
-// key field does, or a document struct's field with the key's column, which
-// may be an integer or a text marshaler, such as a UUID, tagged text,
-// matched when the terms are the key.
+// key field does, or a document struct's field with the key's column.
 func parseTag(t reflect.Type, sf reflect.StructField, column, tag string, key bool) (Field, error) {
 	f := Field{Column: column, Kind: kindOf(sf.Type), Optional: sf.Type.Kind() == reflect.Pointer, Weight: 1, path: sf.Index, goType: sf.Type}
 	name := t.String() + "." + sf.Name
@@ -130,9 +128,10 @@ func parseTag(t reflect.Type, sf reflect.StructField, column, tag string, key bo
 	}
 
 	switch {
+	case key && f.Match != NoMatch:
+		return f, fmt.Errorf("search: %s is the model's key, which a search doesn't match as text: remove its text, prefix, or fulltext tag, and look a row up by its key in your handler when a query is an ID", name)
 	case weighted && f.Match == NoMatch:
 		return f, fmt.Errorf(`search: %s's search tag has a weight but no text, prefix, or fulltext: a weight ranks text matches, such as search:"text,weight=3"`, name)
-	case key && f.Match == Contains && (isInteger(sf.Type) || marshalsText(underlying(sf.Type))):
 	case f.Match != NoMatch && underlying(sf.Type).Kind() != reflect.String:
 		return f, fmt.Errorf("search: %s is tagged to match text, but it's a %s: tag a string field", name, sf.Type)
 	case !indexable(sf.Type):
