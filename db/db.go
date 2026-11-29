@@ -722,12 +722,7 @@ func (d *DB) wrap(query string, err error) error {
 		return nil
 	}
 
-	failure, code := OtherFailure, ""
-	if d.driver != nil {
-		failure, code = d.driver.Failure(err), d.driver.Code(err)
-	}
-
-	return &QueryError{SQL: query, Err: err, Failure: failure, Code: code}
+	return &QueryError{SQL: query, Err: err, Failure: d.driver.Failure(err), Code: d.driver.Code(err)}
 }
 
 // QueryError wraps an error returned by the database driver along with the SQL
