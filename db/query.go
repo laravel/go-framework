@@ -3,7 +3,6 @@ package db
 import (
 	"context"
 	"fmt"
-	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -588,26 +587,18 @@ func (q *Query) whereIn(column, operator string, values any) *Query {
 		})
 	}
 
-	list := reflect.ValueOf(values)
-	if list.Kind() != reflect.Slice && list.Kind() != reflect.Array {
+	args, ok := elements(values)
+	switch {
+	case !ok:
 		return q.fail(fmt.Errorf("db: WhereIn needs a slice or a subquery, but it was given %T", values))
-	}
-	if list.Len() == 0 {
-		if operator == "in" {
-			return q.add("and", fixed("0 = 1"))
-		}
+	case len(args) == 0 && operator == "in":
+		return q.add("and", fixed("0 = 1"))
+	case len(args) == 0:
 		return q.add("and", fixed("1 = 1"))
 	}
 
-	values = make([]any, list.Len())
-	for i := range values.([]any) {
-		values.([]any)[i] = list.Index(i).Interface()
-	}
-
 	return q.add("and", func(conn *DB) (Expr, error) {
-		d := conn.dialect
-		args := slices.Clone(values.([]any))
-		left, bind, err := d.compared(column, args...)
+		left, bind, err := conn.dialect.compared(column, args...)
 		if err != nil {
 			return Expr{}, err
 		}
@@ -624,10 +615,6 @@ func (q *Query) whereIn(column, operator string, values any) *Query {
 
 		return Expr{SQL: left + " " + operator + " (" + strings.Join(list, ", ") + ")", Args: bound}, nil
 	})
-}
-
-func placeholders(n int) string {
-	return strings.TrimSuffix(strings.Repeat("?, ", n), ", ")
 }
 
 // WhereNull filters rows where column is NULL.
