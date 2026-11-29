@@ -427,10 +427,6 @@ func filter(index *search.Index, f search.Filter) (string, error) {
 			}
 			list[i] = l
 		}
-		if len(list) == 0 {
-			// Typesense rejects a field's empty list, but not the id's...
-			return "id:" + op + "[]", nil
-		}
 		return fmt.Sprintf("%s:%s[%s]", column, op, strings.Join(list, ", ")), nil
 	}
 	if f.Op != search.Equal && f.Op != search.NotEqual {
