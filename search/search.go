@@ -358,8 +358,6 @@ type Result struct {
 	// Engine names the engine, such as database or discard. Flush and
 	// SyncIndexes set it only when they skip the index.
 	Engine string
-	// Synced is what SyncIndexes did to the index.
-	Synced Synced
 }
 
 // Import sends every row of the model named model, such as models.Post or
@@ -413,7 +411,7 @@ func (s *Searcher) Flush(ctx context.Context, model string) (Result, error) {
 }
 
 // SyncIndexes creates the index of each searchable model when it's missing,
-// and updates the settings its tags derive, in the order
+// and sends the settings its tags derive, in the order
 // laravel.Options.Searchable lists the models. When models names any, such
 // as Post or models.Post, it syncs only their indexes. It does nothing on
 // the database and discard engines, which keep no indexes.
@@ -434,11 +432,9 @@ func (s *Searcher) SyncIndexes(ctx context.Context, models ...string) ([]Result,
 	for _, ix := range indexes {
 		result := Result{Model: ix.name(), Index: ix.Name, Engine: indexless, Skipped: indexless != ""}
 		if !result.Skipped {
-			synced, err := engine.SyncIndex(ctx, &ix.Index)
-			if err != nil {
+			if err := engine.SyncIndex(ctx, &ix.Index); err != nil {
 				return results, fmt.Errorf("search: index %s of %s: %w", ix.Name, ix.Model, err)
 			}
-			result.Synced = synced
 		}
 		results = append(results, result)
 	}
@@ -488,7 +484,7 @@ func (Discard) Search(context.Context, *Index, Request) (Hits, error) {
 func (Discard) Flush(context.Context, *Index) error { return nil }
 
 // SyncIndex does nothing, and creates no index.
-func (Discard) SyncIndex(context.Context, *Index) (Synced, error) { return IndexUpToDate, nil }
+func (Discard) SyncIndex(context.Context, *Index) error { return nil }
 
 // DeleteIndex does nothing.
 func (Discard) DeleteIndex(context.Context, string) error { return nil }

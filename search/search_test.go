@@ -459,9 +459,9 @@ func TestEnginesWithoutIndexesHaveNoIndexToChange(t *testing.T) {
 		cfg := laraveltest.Config()
 		cfg.Search.Engine = engine
 		client := newClient(t, cfg)
-		client.Command("search:index").AssertSuccessful().AssertErrorOutputContains("The `" + engine + "` engine keeps no indexes, so there's no index to create.")
-		client.Command("search:index post").AssertSuccessful().AssertErrorOutputContains("The `" + engine + "` engine keeps no indexes, so there's no index to create.")
 		nothing := "The `" + engine + "` engine keeps no indexes, so there's nothing to do."
+		client.Command("search:index").AssertSuccessful().AssertErrorOutputContains(nothing)
+		client.Command("search:index post").AssertSuccessful().AssertErrorOutputContains(nothing)
 		client.Command("search:import post").AssertSuccessful().AssertErrorOutputContains(nothing)
 		client.Command("search:flush post").AssertSuccessful().AssertErrorOutputContains(nothing)
 		client.Command("search:delete-index post").AssertSuccessful().AssertErrorOutputContains(nothing)

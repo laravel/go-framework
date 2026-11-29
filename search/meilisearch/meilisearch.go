@@ -21,11 +21,10 @@
 // is 1 for a semantic search and the semantic weight's share of both weights
 // for a hybrid one, and MinSimilarity as the rankingScoreThreshold.
 //
-// The search:index command reads each index's settings and sends only the
-// settings that differ, so running it again queues no task. Options merge
-// into each search, replacing Laravel's parameters of the same name.
-// Meilisearch adds documents to an index in the background, so a search may
-// not find a write for a moment.
+// The search:index command creates each index and sends its settings.
+// Options merge into each search, replacing Laravel's parameters of the same
+// name. Meilisearch adds documents to an index in the background, so a
+// search may not find a write for a moment.
 //
 // For a model that Laravel doesn't embed, Meilisearch embeds the documents
 // and the terms itself. With MEILISEARCH_EMBEDDING_SOURCE set to huggingFace
@@ -211,75 +210,48 @@ func (e *Engine) Flush(ctx context.Context, index *search.Index) error {
 }
 
 // SyncIndex creates the index when it's missing, with the model's key as
-// its primary key, and sets its searchable attributes, heaviest first, and
+// its primary key, and sends its searchable attributes, heaviest first, and
 // its filterable and sortable attributes, each with the key. It moves sort
 // to the front of the index's ranking rules, so an order replaces relevance
-// rather than breaking its ties. It reads the index's settings first, and
-// sends only those that differ, so a second run queues no task. It waits for
+// rather than breaking its ties. It sends the embedders only when they
+// differ, so Meilisearch doesn't embed every document again. It waits for
 // the tasks it queues to finish, so a search after it uses the new settings.
-func (e *Engine) SyncIndex(ctx context.Context, index *search.Index) (search.Synced, error) {
-	method, route := "GET", path(index.Name, "")
+func (e *Engine) SyncIndex(ctx context.Context, index *search.Index) error {
+	route := path(index.Name, "")
 	res, err := e.client().Get(ctx, route)
 	if err == nil && res.Status == 404 {
-		method, route = "POST", "/indexes"
-		res, err = e.client().JSON(map[string]any{"uid": index.Name, "primaryKey": index.Key.Column}).Post(ctx, route)
-	}
-	if err := answered(res, err, method, route); err != nil {
-		return search.IndexUpToDate, err
-	}
-	synced := search.IndexUpToDate
-	if method == "POST" {
-		synced = search.IndexCreated
+		res, err = e.client().JSON(map[string]any{"uid": index.Name, "primaryKey": index.Key.Column}).Post(ctx, "/indexes")
+		if err := answered(res, err, "POST", "/indexes"); err != nil {
+			return err
+		}
 		// The index exists once Meilisearch runs the task that creates it,
 		// and its settings come from it...
 		if err := e.await(ctx, index, res.Body, "create"); err != nil {
-			return synced, err
+			return err
 		}
-	} else {
-		var existing struct {
-			PrimaryKey *string `json:"primaryKey"`
-		}
-		if err := json.Unmarshal(res.Body, &existing); err != nil {
-			return synced, fmt.Errorf("search: Meilisearch's answer to `GET %s` isn't an index: %w", route, err)
-		}
-		if existing.PrimaryKey != nil && *existing.PrimaryKey != index.Key.Column {
-			return synced, search.RebuildError("Meilisearch", index, fmt.Sprintf("the primary key from `%s` to `%s`", *existing.PrimaryKey, index.Key.Column))
-		}
+	} else if err := answered(res, err, "GET", route); err != nil {
+		return err
 	}
 
 	route = path(index.Name, "/settings")
 	res, err = e.client().Get(ctx, route)
 	if err := answered(res, err, "GET", route); err != nil {
-		return synced, err
+		return err
 	}
 	var current struct {
-		SearchableAttributes []string                  `json:"searchableAttributes"`
-		FilterableAttributes []string                  `json:"filterableAttributes"`
-		SortableAttributes   []string                  `json:"sortableAttributes"`
-		RankingRules         []string                  `json:"rankingRules"`
-		Embedders            map[string]map[string]any `json:"embedders"`
+		RankingRules []string                  `json:"rankingRules"`
+		Embedders    map[string]map[string]any `json:"embedders"`
 	}
 	if err := json.Unmarshal(res.Body, &current); err != nil {
-		return synced, fmt.Errorf("search: Meilisearch's answer to `GET %s` isn't an index's settings: %w", route, err)
+		return fmt.Errorf("search: Meilisearch's answer to `GET %s` isn't an index's settings: %w", route, err)
 	}
 
 	want := settings(index, e.settings.Embedder)
-	changes := map[string]any{}
-	if !slices.Equal(current.SearchableAttributes, want["searchableAttributes"].([]string)) {
-		changes["searchableAttributes"] = want["searchableAttributes"]
-	}
-	for _, name := range []string{"filterableAttributes", "sortableAttributes"} {
-		have := map[string][]string{"filterableAttributes": current.FilterableAttributes, "sortableAttributes": current.SortableAttributes}[name]
-		if !sameSet(have, want[name].([]string)) {
-			changes[name] = want[name]
-		}
-	}
+	embedders, _ := want["embedders"].(map[string]any)
+	delete(want, "embedders")
 	// Meilisearch ranks by relevance before it sorts, and an order replaces
 	// relevance, so sort goes first among the index's ranking rules...
-	if rules := append([]string{"sort"}, slices.DeleteFunc(slices.Clone(current.RankingRules), func(rule string) bool { return rule == "sort" })...); !slices.Equal(rules, current.RankingRules) {
-		changes["rankingRules"] = rules
-	}
-	embedders, _ := want["embedders"].(map[string]any)
+	want["rankingRules"] = append([]string{"sort"}, slices.DeleteFunc(slices.Clone(current.RankingRules), func(rule string) bool { return rule == "sort" })...)
 	changed := map[string]any{}
 	if _, ok := current.Embedders[laravelEmbedder]; ok && embedders[laravelEmbedder] == nil {
 		// MEILISEARCH_EMBEDDING_SOURCE is no longer set, so the embedder
@@ -298,25 +270,14 @@ func (e *Engine) SyncIndex(ctx context.Context, index *search.Index) (search.Syn
 		}
 	}
 	if len(changed) > 0 {
-		changes["embedders"] = changed
+		want["embedders"] = changed
 	}
-	if len(changes) == 0 {
-		return synced, nil
-	}
-	res, err = e.client().JSON(changes).Patch(ctx, route)
+	res, err = e.client().JSON(want).Patch(ctx, route)
 	if err := answered(res, err, "PATCH", route); err != nil {
-		return synced, err
-	}
-	if synced == search.IndexUpToDate {
-		synced = search.IndexUpdated
+		return err
 	}
 
-	return synced, e.await(ctx, index, res.Body, "update the settings of")
-}
-
-// sameSet reports whether a and b hold the same names, in any order.
-func sameSet(a, b []string) bool {
-	return slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b)))
+	return e.await(ctx, index, res.Body, "update the settings of")
 }
 
 // await waits for the task whose taskUid answer holds, which does what to

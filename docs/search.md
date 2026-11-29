@@ -137,7 +137,7 @@ Meilisearch, Typesense, and Turbopuffer each require an index per searchable mod
 laravel search:index
 ```
 
-The command prints ``Index `posts` created.`` for each new index, ``Index `posts` updated.`` when it changed an index's settings, and ``Index `posts` is up to date.`` when an index already matches your tags. Some changes can't be made to an existing index, such as changing a field's type on Typesense, so the command returns an error that tells you to delete the index, create it again, and import the rows. On Meilisearch, it waits until the engine finishes applying the new settings so searches that run right after a deploy use them. Running the command again changes nothing, so you may run it on every deploy before `search:import`.
+The command prints ``Index `posts` synced.`` for each index. It creates each missing index, then sends the settings your tags derive. On Meilisearch, it sends every setting and waits until Meilisearch applies them, so searches that run right after a deploy use them. On Typesense, it adds the fields your tags added, and on Turbopuffer, it sends the namespace's schema. Neither Typesense nor Turbopuffer can change the type of a field an index already has, so after you change a tagged field's Go type, run `search:delete-index`, then `search:index` and `search:import` to rebuild the index. Running `search:index` again leaves your indexes as they are, so you may run it on every deploy before `search:import`.
 
 To create or update indexes for specific models, pass their names:
 
@@ -145,7 +145,7 @@ To create or update indexes for specific models, pass their names:
 laravel search:index Post
 ```
 
-Typesense and Turbopuffer also create a missing index on the first write, while Meilisearch rejects filters and sorts until `search:index` pushes its settings. On the `database` and `discard` engines, which keep no indexes, `search:index` reports that there's no index to create, and `search:delete-index` reports that there's nothing to do.
+Typesense and Turbopuffer also create a missing index on the first write, while Meilisearch rejects filters and sorts until `search:index` pushes its settings. On the `database` and `discard` engines, which keep no indexes, `search:index` and `search:delete-index` report that there's nothing to do.
 
 A search of an index that doesn't exist finds nothing instead of returning an error, so a new application can search before its first post is saved. The same happens when `SEARCH_PREFIX` differs between the application that writes the index and the one that searches it. If searches come back empty after a deploy, check that `search:index` printed the index names you expect.
 
@@ -817,12 +817,12 @@ type Engine interface {
 	Delete(ctx context.Context, index *search.Index, keys []any) error
 	Search(ctx context.Context, index *search.Index, request search.Request) (search.Hits, error)
 	Flush(ctx context.Context, index *search.Index) error
-	SyncIndex(ctx context.Context, index *search.Index) (search.Synced, error)
+	SyncIndex(ctx context.Context, index *search.Index) error
 	DeleteIndex(ctx context.Context, name string) error
 }
 ```
 
-The `search.Index` describes the model's tagged fields so your engine can derive its settings from them. `SyncIndex` returns `search.IndexCreated`, `search.IndexUpdated`, or `search.IndexUpToDate` so `search:index` prints the right message, and returns `search.RebuildError` for a change the service can't make to an existing index. Register your engine by name in `SearchEngines` inside `bootstrap/app.go`, then select it with `SEARCH_ENGINE=algolia`:
+The `search.Index` describes the model's tagged fields so your engine can derive its settings from them. `SyncIndex` creates the index when it's missing and sends those settings, and `search:index` calls it for each searchable model. Register your engine by name in `SearchEngines` inside `bootstrap/app.go`, then select it with `SEARCH_ENGINE=algolia`:
 
 ```go
 // bootstrap/app.go

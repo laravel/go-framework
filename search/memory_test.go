@@ -69,12 +69,12 @@ func (m *memory) Flush(_ context.Context, index *search.Index) error {
 	return nil
 }
 
-func (m *memory) SyncIndex(_ context.Context, index *search.Index) (search.Synced, error) {
+func (m *memory) SyncIndex(_ context.Context, index *search.Index) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.index(index)
 
-	return search.IndexUpToDate, nil
+	return nil
 }
 
 func (m *memory) DeleteIndex(_ context.Context, name string) error {

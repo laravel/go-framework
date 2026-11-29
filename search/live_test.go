@@ -82,8 +82,8 @@ func TestEnginesAnswerSearchesForReal(t *testing.T) {
 			ctx := client.Context()
 
 			cleanUp(t, ctx, engine.name, engine.engine(cfg), prefix+"searchtest_posts")
-			client.Command("search:index").AssertSuccessful().AssertErrorOutputContains("Index `" + prefix + "searchtest_posts` created.")
-			client.Command("search:index").AssertSuccessful().AssertErrorOutputContains("Index `" + prefix + "searchtest_posts` is up to date.")
+			client.Command("search:index").AssertSuccessful().AssertErrorOutputContains("Index `" + prefix + "searchtest_posts` synced.")
+			client.Command("search:index").AssertSuccessful().AssertErrorOutputContains("Index `" + prefix + "searchtest_posts` synced.")
 			_, _, posts := seed(t, ctx)
 
 			published := search.Query[post]("carbonara").WhereEq("published", true)
@@ -207,7 +207,7 @@ func TestEnginesAnswerSemanticSearchesForReal(t *testing.T) {
 			client := laraveltest.New(t, laravel.Options{Config: cfg, Drivers: drivers, Searchable: []any{note{}}, SearchEmbedder: &keywords{}})
 			ctx := client.Context()
 			cleanUp(t, ctx, engine.name, engine.engine(cfg), prefix+"searchtest_notes")
-			client.Command("search:index").AssertSuccessful().AssertErrorOutputContains("Index `" + prefix + "searchtest_notes` created.")
+			client.Command("search:index").AssertSuccessful().AssertErrorOutputContains("Index `" + prefix + "searchtest_notes` synced.")
 			seedNotes(t, ctx)
 
 			// "pasta" embeds as [1 0 0 1]: the carbonara note's similarity is 1,
@@ -272,9 +272,9 @@ func TestEnginesEmbedNativelyForReal(t *testing.T) {
 			ctx := client.Context()
 			cleanUp(t, ctx, engine.name, engine.engine(cfg), prefix+"searchtest_posts")
 			// On Meilisearch, search:index sets up the Hugging Face embedder,
-			// and a second run finds it up to date...
+			// and a second run sends the settings again without it...
 			client.Command("search:index").AssertSuccessful()
-			client.Command("search:index").AssertSuccessful().AssertErrorOutputContains("Index `" + prefix + "searchtest_posts` is up to date.")
+			client.Command("search:index").AssertSuccessful().AssertErrorOutputContains("Index `" + prefix + "searchtest_posts` synced.")
 			seed(t, ctx)
 
 			// None of the posts says pasta, and the two about cooking carbonara

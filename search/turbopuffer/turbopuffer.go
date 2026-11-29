@@ -464,89 +464,21 @@ func (e *Engine) Flush(ctx context.Context, index *search.Index) error {
 	return e.DeleteIndex(ctx, index.Name)
 }
 
-// SyncIndex creates the namespace when it's missing, and sets the schema the
-// tags derive when an attribute is missing or differs in whether it's
-// filterable or searched by its text. Turbopuffer can't change an
-// attribute's type, so a type that changed returns an error that says to
-// delete the namespace and import the rows again.
-func (e *Engine) SyncIndex(ctx context.Context, index *search.Index) (search.Synced, error) {
+// SyncIndex creates the namespace when it's missing, and sends the schema the
+// tags derive, through a write without rows. Turbopuffer rejects a change it
+// can't make, such as an attribute's new type.
+func (e *Engine) SyncIndex(ctx context.Context, index *search.Index) error {
 	res, err := e.send(ctx, "GET", index.Name, "/metadata", nil, true)
 	if err != nil {
-		return search.IndexUpToDate, err
+		return err
 	}
 	write := e.write(index)
 	if res.Status == 404 {
 		write["create_namespace"] = true
-		_, err = e.send(ctx, "POST", index.Name, "", write, false)
-		return search.IndexCreated, err
-	}
-	var metadata struct {
-		Schema map[string]map[string]any `json:"schema"`
-	}
-	if err := json.Unmarshal(res.Body, &metadata); err != nil {
-		return search.IndexUpToDate, fmt.Errorf("search: Turbopuffer's answer to the metadata of namespace %s isn't a namespace's metadata: %w", index.Name, err)
-	}
-
-	changed := false
-	schema := write["schema"].(map[string]any)
-	for name, have := range metadata.Schema {
-		// An attribute that the tags no longer search, such as a field whose
-		// text tag was removed, stops being searched...
-		if _, declared := schema[name]; !declared && have["full_text_search"] != nil {
-			schema[name], changed = map[string]any{"type": have["type"], "full_text_search": false}, true
-		}
-	}
-	for name, want := range schema {
-		have, ok := metadata.Schema[name]
-		attribute := attributeOf(want)
-		switch {
-		case !ok:
-			changed = true
-		case have["type"] != attribute.kind:
-			return search.IndexUpToDate, search.RebuildError("Turbopuffer", index, fmt.Sprintf("the type of `%s` from %v to %s", name, have["type"], attribute.kind))
-		case attribute.vector, name == "id":
-			// Turbopuffer's metadata gives the id only its type...
-		case have["filterable"] != attribute.filterable || (have["full_text_search"] != nil) != attribute.fullText:
-			changed = true
-		}
-	}
-	if !changed {
-		return search.IndexUpToDate, nil
 	}
 	_, err = e.send(ctx, "POST", index.Name, "", write, false)
 
-	return search.IndexUpdated, err
-}
-
-// attribute is what SyncIndex compares of an attribute of a namespace's
-// schema: its type, whether filters may compare it, and whether it's searched
-// by its text. The id, a vector, and an embedded attribute compare only their
-// type.
-type attribute struct {
-	kind                 string
-	filterable, fullText bool
-	vector               bool
-}
-
-// attributeOf returns the attribute that a schema's value, a type or an
-// attribute's settings, declares, with Turbopuffer's defaults: an attribute
-// is filterable unless it's searched by its text.
-func attributeOf(schema any) attribute {
-	settings, ok := schema.(map[string]any)
-	if !ok {
-		return attribute{kind: schema.(string), filterable: true}
-	}
-	a := attribute{kind: settings["type"].(string), fullText: settings["full_text_search"] != nil}
-	a.filterable = !a.fullText
-	if filterable, ok := settings["filterable"].(bool); ok {
-		a.filterable = filterable
-	}
-	_, a.vector = settings["ann"]
-	if _, embedded := settings["embed"]; embedded {
-		a.vector = true
-	}
-
-	return a
+	return err
 }
 
 // DeleteIndex deletes the namespace called name. It deletes only that

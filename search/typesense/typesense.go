@@ -497,56 +497,39 @@ func (e *Engine) Flush(ctx context.Context, index *search.Index) error {
 
 // SyncIndex creates the collection when it's missing. When it exists, it
 // adds the fields of the schema the tags derive that the collection doesn't
-// have, and replaces the fields whose type, facet, sort, or optional setting
-// changed. Fields the tags don't declare stay.
-func (e *Engine) SyncIndex(ctx context.Context, index *search.Index) (search.Synced, error) {
+// have, and leaves the others as they are, so a field whose type changed
+// fails Typesense's next write of it.
+func (e *Engine) SyncIndex(ctx context.Context, index *search.Index) error {
 	if e.settings.APIKey == "" {
-		return search.IndexUpToDate, errNoKey
+		return errNoKey
 	}
 	route := path(index.Name, "")
 	res, err := e.client().Get(ctx, route)
 	if err == nil && res.Status == 404 {
-		return search.IndexCreated, e.create(ctx, index)
+		return e.create(ctx, index)
 	}
 	if err := answered(res, err, "GET", route); err != nil {
-		return search.IndexUpToDate, err
+		return err
 	}
 	var existing struct {
 		Fields []field `json:"fields"`
 	}
 	if err := json.Unmarshal(res.Body, &existing); err != nil {
-		return search.IndexUpToDate, fmt.Errorf("search: Typesense's answer to `GET %s` isn't a collection: %w", route, err)
+		return fmt.Errorf("search: Typesense's answer to `GET %s` isn't a collection: %w", route, err)
 	}
 
-	var changes []any
-	var changed, retyped []string
+	var missing []field
 	for _, f := range e.schema(index)["fields"].([]field) {
-		at := slices.IndexFunc(existing.Fields, func(e field) bool { return e.Name == f.Name })
-		switch {
-		case at < 0:
-			changes = append(changes, f)
-		case !existing.Fields[at].same(f):
-			changes = append(changes, map[string]any{"name": f.Name, "drop": true}, f)
-			changed = append(changed, "`"+f.Name+"`")
-			if have := existing.Fields[at].Type; have != f.Type {
-				retyped = append(retyped, fmt.Sprintf("`%s` from %s to %s", f.Name, have, f.Type))
-			}
+		if !slices.ContainsFunc(existing.Fields, func(e field) bool { return e.Name == f.Name }) {
+			missing = append(missing, f)
 		}
 	}
-	if len(changes) == 0 {
-		return search.IndexUpToDate, nil
+	if len(missing) == 0 {
+		return nil
 	}
-	res, err = e.client().JSON(map[string]any{"fields": changes}).Patch(ctx, route)
-	if err == nil && res.Status == 400 {
-		// Name only what changed, since Typesense's answer lists every field...
-		change := "the type of " + strings.Join(retyped, " and of ")
-		if len(retyped) == 0 {
-			change = "the settings of " + cmp.Or(strings.Join(changed, ", "), "the fields")
-		}
-		return search.IndexUpToDate, search.RebuildError("Typesense", index, change)
-	}
+	res, err = e.client().JSON(map[string]any{"fields": missing}).Patch(ctx, route)
 
-	return search.IndexUpdated, answered(res, err, "PATCH", route)
+	return answered(res, err, "PATCH", route)
 }
 
 // create creates the collection with the schema the tags derive.
@@ -579,19 +562,6 @@ type embed struct {
 	ModelConfig struct {
 		ModelName string `json:"model_name"`
 	} `json:"model_config"`
-}
-
-// same reports whether the existing field f is the field want. A field that
-// Typesense embeds is the same when it embeds the same fields with the same
-// model, whatever dimensions Typesense gave it.
-func (f field) same(want field) bool {
-	if f.Embed != nil || want.Embed != nil {
-		return f.Embed != nil && want.Embed != nil && f.Name == want.Name && f.Type == want.Type &&
-			slices.Equal(f.Embed.From, want.Embed.From) && f.Embed.ModelConfig == want.Embed.ModelConfig
-	}
-	f.Embed, want.Embed = nil, nil
-
-	return f == want
 }
 
 // schema returns the schema of the collection that SyncIndex and the first

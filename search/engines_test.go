@@ -201,10 +201,11 @@ func TestMeilisearchSetsUpItsOwnEmbedder(t *testing.T) {
 	assertJSON(t, "the embedders", sentSettings.Embedders, `{"laravel":{"source":"openAi","model":"text-embedding-3-small","apiKey":"sk-secret","documentTemplate":"{{doc.title}}\n\n{{doc.slug}}\n\n{{doc.body}}"}}`)
 
 	// Meilisearch masks the API key it answers with, so a second run
-	// compares the other settings and sends none...
-	client.Command("search:index post").AssertSuccessful().AssertErrorOutputContains("Index `searchtest_posts` is up to date.")
-	if settings := sent(http, "PATCH /indexes/searchtest_posts/settings"); len(settings) != 1 {
-		t.Errorf("the second search:index sent %d settings, want none after the first", len(settings)-1)
+	// compares the embedder's other settings, and sends the settings
+	// without it, so Meilisearch doesn't embed every document again...
+	client.Command("search:index post").AssertSuccessful().AssertErrorOutputContains("Index `searchtest_posts` synced.")
+	if settings := sent(http, "PATCH /indexes/searchtest_posts/settings"); len(settings) != 2 || strings.Contains(string(settings[1].Body), "embedders") {
+		t.Errorf("the second search:index sent %d settings, the last %s, want the settings without the embedder", len(settings), settings[len(settings)-1].Body)
 	}
 
 	// ...nor does a new API key alone, which Laravel can't compare...
@@ -217,9 +218,9 @@ func TestMeilisearchSetsUpItsOwnEmbedder(t *testing.T) {
 		}
 		return httpclienttest.JSON(map[string]any{"taskUid": 1}).WithStatus(202)
 	})
-	other.Command("search:index post").AssertSuccessful().AssertErrorOutputContains("Index `searchtest_posts` is up to date.")
-	if settings := sent(otherHTTP, "PATCH /indexes/searchtest_posts/settings"); len(settings) != 0 {
-		t.Errorf("search:index with a new API key sent %d settings, want none", len(settings))
+	other.Command("search:index post").AssertSuccessful().AssertErrorOutputContains("Index `searchtest_posts` synced.")
+	if settings := sent(otherHTTP, "PATCH /indexes/searchtest_posts/settings"); len(settings) != 1 || strings.Contains(string(settings[0].Body), "embedders") {
+		t.Errorf("search:index with a new API key sent %d settings, want one without the embedder", len(settings))
 	}
 
 	if _, err := search.Query[post]("pasta recipes").Semantic().Get(ctx); err != nil {
@@ -238,13 +239,18 @@ func TestMeilisearchSetsUpItsOwnEmbedder(t *testing.T) {
 		}
 		return httpclienttest.JSON(map[string]any{"taskUid": 1}).WithStatus(202)
 	})
-	plain.Command("search:index post").AssertSuccessful().AssertErrorOutputContains("Index `searchtest_posts` updated.")
+	plain.Command("search:index post").AssertSuccessful().AssertErrorOutputContains("Index `searchtest_posts` synced.")
 	removed := sent(plainHTTP, "PATCH /indexes/searchtest_posts/settings")
 	if len(removed) != 1 {
 		t.Fatalf("search:index without an embedder sent %d settings, want 1", len(removed))
 	}
-	assertJSON(t, "the settings without an embedder", removed[0].Body, `{"embedders":{"laravel":null}}`)
-	plain.Command("search:index post").AssertSuccessful().AssertErrorOutputContains("Index `searchtest_posts` is up to date.")
+	var withoutEmbedder struct {
+		Embedders jsontext.Value `json:"embedders"`
+	}
+	if err := json.Unmarshal(removed[0].Body, &withoutEmbedder); err != nil {
+		t.Fatal(err)
+	}
+	assertJSON(t, "the embedders without MEILISEARCH_EMBEDDING_SOURCE", withoutEmbedder.Embedders, `{"laravel":null}`)
 }
 
 func TestMeilisearchWritesTaggedFieldsAndTranslatesSearches(t *testing.T) {
@@ -331,7 +337,7 @@ func TestMeilisearchWritesTaggedFieldsAndTranslatesSearches(t *testing.T) {
 	searches = sent(http, "POST /indexes/searchtest_posts/search")
 	assertJSON(t, "the search with options", searches[len(searches)-1].Body, `{"q":"carbonara","filter":"published = true OR user_id = 2","facets":["user_id"],"page":1,"hitsPerPage":1000}`)
 
-	client.Command("search:index").AssertSuccessful().AssertErrorOutputContains("Index `searchtest_posts` created.")
+	client.Command("search:index").AssertSuccessful().AssertErrorOutputContains("Index `searchtest_posts` synced.")
 	created := sent(http, "POST /indexes")
 	assertJSON(t, "the index", created[0].Body, `{"uid":"searchtest_posts","primaryKey":"id"}`)
 	// The new index's settings exist once its creation task is done...
@@ -354,14 +360,16 @@ func TestMeilisearchWritesTaggedFieldsAndTranslatesSearches(t *testing.T) {
 	}
 	assertJSON(t, "the settings", settings[0].Body, `{"searchableAttributes":["title","slug","body"],"filterableAttributes":["id","user_id","slug","published","created_at"],"sortableAttributes":["id","created_at"],"rankingRules":["sort","words","typo","proximity","attributeRank","wordPosition","exactness"]}`)
 
-	// The settings are up to date, though Meilisearch lists the sortable
-	// attributes in another order, so a second run sends none...
-	if _, ok := indexes(&httpclienttest.Request{Method: "PATCH", URL: "http://meili.test/indexes/searchtest_posts/settings", Body: []byte(`{"sortableAttributes":["created_at","id"]}`)}); !ok {
-		t.Fatal("the fake didn't take the reordered settings")
+	// A second run creates no index, and sends the settings again, with
+	// sort still first among the ranking rules...
+	client.Command("search:index post").AssertSuccessful().AssertErrorOutputContains("Index `searchtest_posts` synced.")
+	if again := sent(http, "POST /indexes"); len(again) != len(created) {
+		t.Errorf("the second search:index created %d indexes, want none after the first", len(again)-len(created))
 	}
-	client.Command("search:index post").AssertSuccessful().AssertErrorOutputContains("Index `searchtest_posts` is up to date.")
-	if settings := sent(http, "PATCH /indexes/searchtest_posts/settings"); len(settings) != 1 {
-		t.Errorf("the second search:index sent %d settings, want none after the first", len(settings)-1)
+	if settings := sent(http, "PATCH /indexes/searchtest_posts/settings"); len(settings) != 2 {
+		t.Errorf("the second search:index sent %d settings, want the settings again", len(settings)-1)
+	} else {
+		assertJSON(t, "the second settings", settings[1].Body, string(settings[0].Body))
 	}
 
 	client.Command("search:flush post").AssertSuccessful().AssertErrorOutputContains("Index `searchtest_posts` flushed.")
@@ -378,7 +386,7 @@ func TestMeilisearchWritesTaggedFieldsAndTranslatesSearches(t *testing.T) {
 }
 
 func TestTypesenseCreatesTheCollectionOnTheFirstWriteAndTranslatesSearches(t *testing.T) {
-	var exists, retyped atomic.Bool
+	var exists atomic.Bool
 	client, http := engineClient(t, func(cfg *config.Config) {
 		cfg.Search.Engine = "typesense"
 		cfg.Search.Typesense = config.Typesense{Host: "typesense.test", Port: 8108, Protocol: "http", APIKey: "xyz"}
@@ -398,20 +406,11 @@ func TestTypesenseCreatesTheCollectionOnTheFirstWriteAndTranslatesSearches(t *te
 				map[string]any{"document": map[string]any{"id": "99"}},
 				map[string]any{"document": map[string]any{"id": "2"}},
 			}})
-		case "PATCH /collections/searchtest_posts":
-			if retyped.Load() {
-				return httpclienttest.JSON(map[string]any{"message": `Field "user_id" ... {"name":"user_id","type":"string"},{"name":"title","type":"string"},{"name":"slug","type":"string"}`}).WithStatus(400)
-			}
-			return httpclienttest.JSON(map[string]any{})
 		case "GET /collections/searchtest_posts":
-			// The title gained a facet, and created_at is new, or user_id
-			// is text...
-			userID := "int64"
-			if retyped.Load() {
-				userID = "string"
-			}
+			// The title has a facet its tags no longer give it, and
+			// created_at is new...
 			return httpclienttest.JSON(map[string]any{"name": "searchtest_posts", "fields": []any{
-				map[string]any{"name": "user_id", "type": userID, "facet": true, "sort": false, "optional": false, "index": true},
+				map[string]any{"name": "user_id", "type": "int64", "facet": true, "sort": false, "optional": false, "index": true},
 				map[string]any{"name": "title", "type": "string", "facet": true, "sort": false, "optional": false, "index": true},
 				map[string]any{"name": "slug", "type": "string", "facet": true, "sort": false, "optional": false},
 				map[string]any{"name": "body", "type": "string", "facet": false, "sort": false, "optional": false},
@@ -506,19 +505,10 @@ func TestTypesenseCreatesTheCollectionOnTheFirstWriteAndTranslatesSearches(t *te
 	if len(patches) != 1 {
 		t.Fatalf("sent %d changes to searchtest_posts, want 1", len(patches))
 	}
+	// search:index adds the fields the collection lacks, and leaves the
+	// others as they are...
 	assertJSON(t, "the collection's changes", patches[0].Body, `{"fields":[
-		{"name":"title","drop":true},
-		{"name":"title","type":"string","facet":false,"sort":false,"optional":false},
 		{"name":"created_at","type":"int64","facet":true,"sort":true,"optional":false}]}`)
-
-	// Typesense can't change user_id's type in place, so the error names
-	// only that field, without Typesense's answer, and the rebuild...
-	retyped.Store(true)
-	client.Command("search:index post").AssertFailed().
-		AssertErrorOutputContains("search: Typesense can't change the type of `user_id` from string to int64 of index `searchtest_posts` in place; run `search:delete-index post`, then `search:index post` and `search:import post`").
-		AssertErrorOutputMissing("title").
-		AssertErrorOutputMissing(`Field "user_id"`)
-	retyped.Store(false)
 
 	client.Command("search:flush post").AssertSuccessful()
 	if len(sent(http, "DELETE /collections/searchtest_posts")) != 1 {
@@ -689,41 +679,17 @@ func TestTurbopufferRanksByBM25AndCountsTheMatches(t *testing.T) {
 	mu.Lock()
 	held = nil
 	mu.Unlock()
-	client.Command("search:index").AssertSuccessful().AssertErrorOutputContains("Index `searchtest_posts` created.")
+	client.Command("search:index").AssertSuccessful().AssertErrorOutputContains("Index `searchtest_posts` synced.")
 	writes = sent(http, "POST /v2/namespaces/searchtest_posts")
 	assertJSON(t, "the index's schema", writes[len(writes)-1].Body, `{"create_namespace":true,"schema":`+schema+`}`)
-	client.Command("search:index post").AssertSuccessful().AssertErrorOutputContains("Index `searchtest_posts` is up to date.")
-	if again := sent(http, "POST /v2/namespaces/searchtest_posts"); len(again) != len(writes) {
-		t.Errorf("the second search:index sent %d writes, want none", len(again)-len(writes))
+	// A second run sends the schema again, to the namespace that now
+	// exists...
+	client.Command("search:index post").AssertSuccessful().AssertErrorOutputContains("Index `searchtest_posts` synced.")
+	again := sent(http, "POST /v2/namespaces/searchtest_posts")
+	if len(again) != len(writes)+1 {
+		t.Fatalf("the second search:index sent %d writes, want 1", len(again)-len(writes))
 	}
-
-	// An attribute that the tags no longer search, such as a subtitle
-	// whose text tag was removed, stops being searched, and then the
-	// namespace is up to date...
-	mu.Lock()
-	held["subtitle"] = map[string]any{"type": "string", "filterable": false, "full_text_search": map[string]any{"k1": 1.2}}
-	mu.Unlock()
-	client.Command("search:index post").AssertSuccessful().AssertErrorOutputContains("Index `searchtest_posts` updated.")
-	writes = sent(http, "POST /v2/namespaces/searchtest_posts")
-	var leftover struct {
-		Schema map[string]jsontext.Value `json:"schema"`
-	}
-	if err := json.Unmarshal(writes[len(writes)-1].Body, &leftover); err != nil {
-		t.Fatal(err)
-	}
-	assertJSON(t, "the leftover attribute", leftover.Schema["subtitle"], `{"type":"string","full_text_search":false}`)
-	client.Command("search:index post").AssertSuccessful().AssertErrorOutputContains("Index `searchtest_posts` is up to date.")
-
-	// A tag that makes a field filterable changes the namespace in place,
-	// but Turbopuffer can't change an attribute's type...
-	mu.Lock()
-	held["title"].(map[string]any)["filterable"] = true
-	mu.Unlock()
-	client.Command("search:index post").AssertSuccessful().AssertErrorOutputContains("Index `searchtest_posts` updated.")
-	mu.Lock()
-	held["user_id"] = map[string]any{"type": "string", "filterable": true}
-	mu.Unlock()
-	client.Command("search:index post").AssertFailed().AssertErrorOutputContains("search: Turbopuffer can't change the type of `user_id` from string to int of index `searchtest_posts` in place; run `search:delete-index post`, then `search:index post` and `search:import post`")
+	assertJSON(t, "the second schema", again[len(again)-1].Body, `{"schema":`+schema+`}`)
 
 	client.Command("search:flush post").AssertSuccessful()
 	var deleted []string

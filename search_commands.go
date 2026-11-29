@@ -5,7 +5,6 @@ import (
 	"flag"
 
 	"go.laravel.com/console"
-	"go.laravel.com/search"
 )
 
 type searchImportCommand struct {
@@ -69,8 +68,8 @@ func (cmd *searchFlushCommand) Run(ctx context.Context, c *console.Console) erro
 	return nil
 }
 
-// nothingToDo is what search:import, search:flush, and search:delete-index
-// print on an engine that keeps no indexes.
+// nothingToDo is what search:import, search:flush, search:index, and
+// search:delete-index print on an engine that keeps no indexes.
 const nothingToDo = "The `%s` engine keeps no indexes, so there's nothing to do."
 
 func rows(n int) string {
@@ -96,17 +95,10 @@ func (cmd *searchIndexCommand) Run(ctx context.Context, c *console.Console) erro
 	synced, err := cmd.app.searcher.SyncIndexes(ctx, c.Args...)
 	for _, result := range synced {
 		if result.Skipped {
-			c.Infof("The `%s` engine keeps no indexes, so there's no index to create.", result.Engine)
+			c.Infof(nothingToDo, result.Engine)
 			return err
 		}
-		switch result.Synced {
-		case search.IndexCreated:
-			c.Successf("Index `%s` created.", result.Index)
-		case search.IndexUpdated:
-			c.Successf("Index `%s` updated.", result.Index)
-		default:
-			c.Successf("Index `%s` is up to date.", result.Index)
-		}
+		c.Successf("Index `%s` synced.", result.Index)
 	}
 	if err == nil && len(synced) == 0 {
 		c.Infof("No model is listed in laravel.Options.Searchable, so there's no index to create.")
