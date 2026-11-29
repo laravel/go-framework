@@ -627,12 +627,17 @@ func (s *schema) has(q *db.Query, path []string, exists bool, query constraint, 
 	}
 	sub = sub.Select(k.remote).WhereNotNull(k.remote)
 
-	local := s.table + "." + k.local
 	if exists {
-		return q.WhereIn(local, sub)
+		return q.WhereIn(s.table+"."+k.local, sub)
 	}
-	// A null foreign key has no related row, but not in compares it with
-	// null, which matches nothing.
+
+	return whereNotIn(q, s.table+"."+k.local, sub)
+}
+
+// whereNotIn keeps the rows whose local key isn't among sub's. A null key
+// has no related row, but not in compares it with null, which matches
+// nothing, so the condition keeps null keys too.
+func whereNotIn(q *db.Query, local string, sub *db.Query) *db.Query {
 	return q.WhereGroup(func(g *db.Query) *db.Query {
 		return g.WhereNull(local).OrWhereGroup(func(g *db.Query) *db.Query { return g.WhereNotIn(local, sub) })
 	})
@@ -650,11 +655,22 @@ func (b *Builder[T]) Has(relation string) *Builder[T] {
 	return b.with(b.schema.has(b.query, path, true, nil, nil))
 }
 
+// OrHas adds a [Builder.Has] condition joined to preceding conditions with OR.
+func (b *Builder[T]) OrHas(relation string) *Builder[T] {
+	return b.OrWhereGroup(func(q *Builder[T]) *Builder[T] { return q.Has(relation) })
+}
+
 // DoesntHave keeps models that have no related model on relation.
 func (b *Builder[T]) DoesntHave(relation string) *Builder[T] {
 	path, _ := b.schema.path(relation)
 
 	return b.with(b.schema.has(b.query, path, false, nil, nil))
+}
+
+// OrDoesntHave adds a [Builder.DoesntHave] condition joined to preceding
+// conditions with OR.
+func (b *Builder[T]) OrDoesntHave(relation string) *Builder[T] {
+	return b.OrWhereGroup(func(q *Builder[T]) *Builder[T] { return q.DoesntHave(relation) })
 }
 
 // WhereHas keeps models that have at least one related model matching query's
@@ -677,6 +693,19 @@ func (b *Builder[T]) WhereHas[R any](relation string, query func(*Builder[R]) *B
 	return b.with(b.schema.has(b.query, path, true, constrain(query), reflect.TypeFor[R]()))
 }
 
+// OrWhereHas adds a [Builder.WhereHas] condition joined to preceding
+// conditions with OR:
+//
+//	users, err := model.Query[User]().
+//		WhereLike("email", "%@laravel.com", false).
+//		OrWhereHas("posts", func(q *model.Builder[Post]) *model.Builder[Post] {
+//			return q.Where("votes", ">", 100)
+//		}).
+//		Get(ctx)
+func (b *Builder[T]) OrWhereHas[R any](relation string, query func(*Builder[R]) *Builder[R]) *Builder[T] {
+	return b.OrWhereGroup(func(q *Builder[T]) *Builder[T] { return q.WhereHas(relation, query) })
+}
+
 // WhereDoesntHave keeps models that have no related model matching query's
 // clauses, including models with no related models at all:
 //
@@ -690,6 +719,12 @@ func (b *Builder[T]) WhereDoesntHave[R any](relation string, query func(*Builder
 	checkRelated[R](b.schema, relation, "WhereDoesntHave")
 
 	return b.with(b.schema.has(b.query, path, false, constrain(query), reflect.TypeFor[R]()))
+}
+
+// OrWhereDoesntHave adds a [Builder.WhereDoesntHave] condition joined to
+// preceding conditions with OR.
+func (b *Builder[T]) OrWhereDoesntHave[R any](relation string, query func(*Builder[R]) *Builder[R]) *Builder[T] {
+	return b.OrWhereGroup(func(q *Builder[T]) *Builder[T] { return q.WhereDoesntHave(relation, query) })
 }
 
 // HasCount keeps models whose related row count on relation satisfies operator
@@ -766,14 +801,11 @@ func (s *schema) hasCount(q *db.Query, path []string, operator string, count int
 	}
 	sub = sub.Select(k.remote).WhereNotNull(k.remote).GroupBy(k.remote).HavingRaw("count(*) "+operator+" ?", count)
 
-	local := s.table + "." + k.local
 	if !zero {
-		return q.WhereIn(local, sub)
+		return q.WhereIn(s.table+"."+k.local, sub)
 	}
 
-	return q.WhereGroup(func(g *db.Query) *db.Query {
-		return g.WhereNull(local).OrWhereGroup(func(g *db.Query) *db.Query { return g.WhereNotIn(local, sub) })
-	})
+	return whereNotIn(q, s.table+"."+k.local, sub)
 }
 
 // OrderByCount sorts models by their related row count on relation in
