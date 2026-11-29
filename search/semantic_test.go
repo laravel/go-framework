@@ -18,7 +18,6 @@ import (
 	"go.laravel.com/model"
 	"go.laravel.com/pagination"
 	"go.laravel.com/search"
-	"go.laravel.com/searchtest"
 )
 
 type note struct {
@@ -386,7 +385,7 @@ func TestQueuedImportsKeepStoredEmbeddings(t *testing.T) {
 	embedder := &keywords{}
 	eachVectorDatabase(t, embedder, func(t *testing.T, client *laraveltest.Client, conn *db.DB) {
 		ctx := client.Context()
-		index := searchtest.New(client)
+		index := newMemory(t, client)
 		notes := []note{{Title: "Carbonara", Body: "Pasta.", Category: "dinner"}, {Title: "Cake", Body: "Dessert.", Category: "dessert"}}
 		if err := model.CreateMany(search.Muted(ctx), notes); err != nil {
 			t.Fatal(err)
@@ -474,32 +473,6 @@ func TestSemanticSearchesNeedVectors(t *testing.T) {
 		want := "the `database` engine runs a semantic search of `search_test.note` on PostgreSQL with pgvector and on MariaDB 11.7 or later, but the database is " + map[db.Dialect]string{db.SQLite: "SQLite", db.MySQL: "MySQL"}[conn.Dialect()]
 		if _, err := search.Query[note]("pasta").Semantic().Get(client.Context()); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("a semantic search returned %v, want an error that says %q", err, want)
-		}
-	})
-}
-
-func TestTheFakeRanksSemanticSearches(t *testing.T) {
-	eachVectorDatabase(t, &keywords{}, func(t *testing.T, client *laraveltest.Client, conn *db.DB) {
-		ctx := client.Context()
-		index := searchtest.New(client)
-		seedNotes(t, ctx)
-
-		documents := index.Documents[note]()
-		if got, want := documents[1]["embedding"], (db.Vector{2, 2, 0, 1}); !slices.Equal(got.(db.Vector), want) {
-			t.Errorf("the fake holds the spaghetti note's embedding as %v, want %v", got, want)
-		}
-		for _, c := range []struct {
-			search *search.Builder[note]
-			want   []string
-		}{
-			{search.Query[note]("pasta").Semantic(), []string{"How I make carbonara", "Spaghetti for dessert"}},
-			{search.Query[note]("pasta").Semantic().WhereEq("category", "dessert"), []string{"Spaghetti for dessert"}},
-			{search.Query[note]("dessert").Hybrid().Weights(1, 2), []string{"Chocolate cake", "Spaghetti for dessert"}},
-		} {
-			got, err := c.search.Get(ctx)
-			if err != nil || !slices.Equal(titlesOf(got), c.want) {
-				t.Errorf("the fake found %q, %v, want %q", titlesOf(got), err, c.want)
-			}
 		}
 	})
 }

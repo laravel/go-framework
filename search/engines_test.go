@@ -27,7 +27,6 @@ import (
 	"go.laravel.com/model"
 	"go.laravel.com/pagination"
 	"go.laravel.com/search"
-	"go.laravel.com/searchtest"
 	"go.laravel.com/web"
 )
 
@@ -920,7 +919,7 @@ func TestDocumentStructsHoldTheFieldsTheyTag(t *testing.T) {
 
 	// An index's documents hold the document's tagged fields, which
 	// SearchIndexed's eager loads fill.
-	index := searchtest.New(client)
+	index := newMemory(t, client)
 	if err := search.Sync(ctx, a); err != nil {
 		t.Fatal(err)
 	}
@@ -929,11 +928,6 @@ func TestDocumentStructsHoldTheFieldsTheyTag(t *testing.T) {
 	if len(documents) != 1 || !reflect.DeepEqual(documents[0], want) {
 		t.Errorf("the index holds %v, want %v", documents, want)
 	}
-	found, err = search.Query[article]("taylor").WhereEq("author", "Taylor").Get(ctx)
-	if err != nil || len(found) != 1 || found[0].ID != a.ID {
-		t.Errorf("found %v and %v, want the article by its author", found, err)
-	}
-
 }
 
 func TestNewRejectsSearchTagsBesideADocumentStruct(t *testing.T) {

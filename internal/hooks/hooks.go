@@ -31,8 +31,3 @@ var ModelScope func(t reflect.Type, name string) (func(q *db.Query) *db.Query, e
 // of t, such as SearchIndexed, so the method's eager loads apply. It returns
 // a []t. Package model sets it.
 var ModelRows func(ctx context.Context, t reflect.Type, name, column string, keys []any) (reflect.Value, error)
-
-// InstallSearchFake puts engine, a search.Engine, in place of the search
-// engine of the application that ctx carries, and reports false when the
-// application has a fake already. Package search sets it.
-var InstallSearchFake func(ctx context.Context, engine any) bool

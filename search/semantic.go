@@ -304,7 +304,7 @@ func Page(request Request, keys []string) Hits {
 // newest key first. It keeps at most 1,000, and returns the [Page] of them
 // that request asks for.
 //
-// The database engine, the searchtest fake, and the engines that can't fuse
+// The database engine and the engines that can't fuse
 // rankings themselves share Fuse, so a hybrid search ranks alike on each.
 func Fuse(index *Index, request Request, text, semantic []string) Hits {
 	fused := fuse(text, semantic, request.TextWeight, request.SemanticWeight, func(key string) string { return key }, keyOrder(index))

@@ -1,11 +1,9 @@
 package search
 
 import (
-	"cmp"
 	"encoding"
 	"fmt"
 	"reflect"
-	"slices"
 	"strings"
 	"time"
 
@@ -521,69 +519,4 @@ func (ix *index) sqlGroup(dialect db.Dialect, filters []Filter, join string) (st
 	}
 
 	return "(" + strings.Join(conditions, join) + ")", args
-}
-
-// Passes reports whether the document passes every one of filters, which
-// hold values as documents do, comparing as SQL does: a comparison with a
-// null field is false, an empty [All] holds, and an empty [Any] doesn't. An
-// engine that filters documents in memory may use it.
-func (d Document) Passes(filters []Filter) bool {
-	return !slices.ContainsFunc(filters, func(f Filter) bool { return !d.keeps(f) })
-}
-
-// keeps reports whether the document passes filter.
-func (d Document) keeps(filter Filter) bool {
-	switch f := filter.(type) {
-	case Comparison:
-		if d.Values[f.Column] == nil {
-			return false
-		}
-		c := compareValues(d.Values[f.Column], f.Value)
-		return [...]bool{c == 0, c != 0, c < 0, c <= 0, c > 0, c >= 0}[f.Op]
-	case List:
-		if d.Values[f.Column] == nil {
-			return false
-		}
-		in := slices.ContainsFunc(f.Values, func(v any) bool { return compareValues(d.Values[f.Column], v) == 0 })
-		return in != f.Not
-	case Null:
-		return (d.Values[f.Column] == nil) != f.Not
-	case All:
-		return d.Passes(f)
-	case Any:
-		return slices.ContainsFunc(f, d.keeps)
-	}
-
-	return false
-}
-
-// compareValues orders two values as documents hold them: numbers and bools
-// by value, and other values as text.
-func compareValues(a, b any) int {
-	if x, ok := number(a); ok {
-		if y, ok := number(b); ok {
-			return cmp.Compare(x, y)
-		}
-	}
-
-	return strings.Compare(fmt.Sprint(a), fmt.Sprint(b))
-}
-
-// number returns v, as documents hold a number or a bool, as a float64.
-func number(v any) (float64, bool) {
-	switch n := v.(type) {
-	case int64:
-		return float64(n), true
-	case uint64:
-		return float64(n), true
-	case float64:
-		return n, true
-	case bool:
-		if n {
-			return 1, true
-		}
-		return 0, true
-	}
-
-	return 0, false
 }

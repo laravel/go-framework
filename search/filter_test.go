@@ -18,7 +18,6 @@ import (
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/model"
 	"go.laravel.com/search"
-	"go.laravel.com/searchtest"
 )
 
 // task has an optional rating, so its filters meet null.
@@ -125,16 +124,6 @@ func TestFiltersGroupAndTreatNullAsSQLDoes(t *testing.T) {
 			found, err := test.query.Get(ctx)
 			if got := taskTitles(found); err != nil || !slices.Equal(got, test.want) {
 				t.Errorf("%s found %q (%v), want %q", test.name, got, err, test.want)
-			}
-		}
-
-		// The fake keeps the same documents, and filters them the same way...
-		searchtest.New(client)
-		client.Command("search:import task").AssertSuccessful()
-		for _, test := range filterCases() {
-			found, err := test.query.Get(ctx)
-			if got := taskTitles(found); err != nil || !slices.Equal(got, test.want) {
-				t.Errorf("the fake's %s found %q (%v), want %q", test.name, got, err, test.want)
 			}
 		}
 	})
@@ -325,7 +314,7 @@ func (d documented) SearchDocument(context.Context) (ticketDocument, error) {
 func TestUUIDKeysFilterAndComeBackTyped(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
 		a, b := uuidv7(1733000000000, 1), uuidv7(1733000000000, 2)
-		for name, fake := range map[string]bool{"database": false, "an engine": true} {
+		for _, name := range []string{"database"} {
 			createTables(t, conn)
 			if err := conn.Schema().DropIfExists(t.Context(), "searchtest_tickets"); err != nil {
 				t.Fatal(err)
@@ -339,9 +328,6 @@ func TestUUIDKeysFilterAndComeBackTyped(t *testing.T) {
 			}
 			client := laraveltest.New(t, laravel.Options{Config: cfg, Drivers: drivers, Searchable: []any{ticket{}}})
 			ctx := client.Context()
-			if fake {
-				searchtest.New(client)
-			}
 			for _, row := range []ticket{{ID: a, Subject: "Printer jammed"}, {ID: b, Subject: "Printer offline"}, {ID: uuidv7(1733000000001, 1), Subject: "Duplicate of " + b.String()}} {
 				if err := model.Create(ctx, &row); err != nil {
 					t.Fatal(err)

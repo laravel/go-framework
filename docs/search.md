@@ -983,35 +983,5 @@ go test -tags integration ./...
 
 A semantic search calls your `SearchEmbedder` to embed the reader's terms, so put semantic searches in the integration group too.
 
-To check what your application sends to an index, without a search service, install the in-memory fake with `searchtest.New` from the `go.laravel.com/searchtest` package. While it's installed, model writes sync to the fake, and searches match the terms anywhere in each text field:
-
-```go
-// tests/feature/publish_test.go
-package feature_test
-
-import (
-	"fmt"
-	"testing"
-
-	"go.laravel.com/searchtest"
-
-	"app/database/factories"
-	"app/models"
-	"app/tests"
-)
-
-func TestPublishingAPostIndexesIt(t *testing.T) {
-	client := tests.New(t)
-	index := searchtest.New(client)
-	post := client.Create(factories.Post, func(p *models.Post) { p.Published = false })
-
-	client.Post(fmt.Sprintf("/posts/%d/publish", post.ID), nil).AssertRedirect("/posts")
-
-	index.AssertIndexed(post)
-}
-```
-
-The fake also has `AssertNotIndexed(post)`, `AssertNothingIndexed[models.Post]()`, and `Documents[models.Post]()`, which returns the documents in the index.
-
 > [!NOTE]
-> On MySQL and MariaDB, a full-text search can't see rows written inside an uncommitted transaction, and refreshed tests never commit. To test `fulltext` search on MySQL or MariaDB, use `searchtest.New` or insert the rows in a seeder with [`laraveltest.SeedOnce`](testing.md#seeding-the-database), whose rows are committed.
+> On MySQL and MariaDB, a full-text search can't see rows written inside an uncommitted transaction, and refreshed tests never commit. To test `fulltext` search on MySQL or MariaDB, insert the rows in a seeder with [`laraveltest.SeedOnce`](testing.md#seeding-the-database), whose rows are committed.

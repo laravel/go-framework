@@ -16,3 +16,8 @@ func SyncJobOf(ctx context.Context, model string, key any) (any, string) {
 
 	return job, ix.lockName(key)
 }
+
+// UseEngine puts engine in place of the application's search engine.
+func UseEngine(ctx context.Context, engine Engine) {
+	from(ctx, "UseEngine").configured = engine
+}

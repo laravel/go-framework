@@ -68,7 +68,6 @@ import (
 	"time"
 
 	"go.laravel.com/db"
-	"go.laravel.com/internal/fake"
 	"go.laravel.com/internal/hooks"
 	"go.laravel.com/internal/scope"
 	"go.laravel.com/model"
@@ -110,7 +109,6 @@ type Searcher struct {
 	// configured is the engine SEARCH_ENGINE names, or nil for the
 	// database engine.
 	configured Engine
-	fake       fake.Slot[Engine]
 }
 
 // An index is a searchable model: its tags' declaration, and the optional
@@ -287,19 +285,9 @@ func from(ctx context.Context, function string) *Searcher {
 	panic(function + " needs an application with search, but the application has none: build it with laravel.New")
 }
 
-func init() {
-	hooks.InstallSearchFake = func(ctx context.Context, engine any) bool {
-		return from(ctx, "searchtest.New").fake.Set(engine.(Engine))
-	}
-}
-
 // engine returns the engine that keeps the indexes, or nil for the database
 // engine, which searches each model's table and keeps no index.
 func (s *Searcher) engine() Engine {
-	if f, ok := s.fake.Get(); ok {
-		return f
-	}
-
 	return s.configured
 }
 

@@ -24,7 +24,6 @@ import (
 	"go.laravel.com/pagination"
 	"go.laravel.com/queuetest"
 	"go.laravel.com/search"
-	"go.laravel.com/searchtest"
 )
 
 type author struct {
@@ -386,15 +385,12 @@ func TestAModelsKeyMayComeFromAnEmbeddedStruct(t *testing.T) {
 		if want := []any{second.ID, first.ID}; err != nil || !slices.Equal(keys, want) {
 			t.Errorf("the database engine found %v, %v, want %v, newest first", keys, err, want)
 		}
-		index := searchtest.New(client)
+		index := newMemory(t, client)
 		if err := search.Sync(ctx, []shared{first, second}); err != nil {
 			t.Fatal(err)
 		}
 		index.AssertIndexed(first)
-		found, err := search.Query[shared]("carbonara").WhereEq("slug", "for-two").Get(ctx)
-		if err != nil || len(found) != 1 || found[0].ID != second.ID {
-			t.Errorf("the fake found %+v, %v, want the second post", found, err)
-		}
+		index.AssertIndexed(second)
 	})
 }
 
@@ -506,15 +502,6 @@ func TestPercentAndUnderscoreInTheTermsMatchOnlyThemselves(t *testing.T) {
 				t.Errorf("searching %q found %q, want %q", test.terms, got, test.want)
 			}
 		}
-
-		// The fake matches the terms the same way.
-		searchtest.New(client)
-		if err := search.Sync(ctx, model.Query[post]()); err != nil {
-			t.Fatal(err)
-		}
-		if got := titles[post](t)(search.Query[post]("snake_case").Get(ctx)); !slices.Equal(got, []string{"snake_case names"}) {
-			t.Errorf("the fake found %q for snake_case, want only snake_case names", got)
-		}
 	})
 }
 
@@ -555,7 +542,7 @@ func TestQueuedSyncsOfAppsWithOtherPrefixesDontReplaceEachOther(t *testing.T) {
 		var clients []*laraveltest.Client
 		for _, c := range []*config.Config{cfg, &other} {
 			client := newClient(t, c)
-			searchtest.New(client)
+			newMemory(t, client)
 			clients = append(clients, client)
 		}
 		p := post{Title: "Shared", Slug: "shared"}
@@ -668,7 +655,7 @@ func TestNewNamesTheFieldsOfBadTags(t *testing.T) {
 func TestModelWritesSyncTheIndex(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
 		client := newClient(t, cfg)
-		index := searchtest.New(client)
+		index := newMemory(t, client)
 		ctx := client.Context()
 		_, _, posts := seed(t, ctx)
 
@@ -691,12 +678,6 @@ func TestModelWritesSyncTheIndex(t *testing.T) {
 		}
 		index.AssertNotIndexed(asPublished)
 
-		// The fake answers searches from the documents it holds.
-		found := titles[post](t)(search.Query[post]("CARBONARA").WhereEq("published", true).Get(ctx))
-		if want := []string{"Carbonara at home", "Weeknight dinners"}; !slices.Equal(found, want) {
-			t.Errorf("the fake found %q, want the published posts that mention carbonara, %q", found, want)
-		}
-
 		if err := model.Delete(ctx, &posts[0]); err != nil {
 			t.Fatal(err)
 		}
@@ -707,7 +688,7 @@ func TestModelWritesSyncTheIndex(t *testing.T) {
 func TestUpdatesSyncOnlyWhenTheyChangeWhatTheIndexHolds(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
 		client := newClient(t, cfg)
-		index := searchtest.New(client)
+		index := newMemory(t, client)
 		ctx := client.Context()
 		_, _, posts := seed(t, ctx)
 		hello := posts[0]
@@ -765,7 +746,7 @@ func TestUpdatesSyncOnlyWhenTheyChangeWhatTheIndexHolds(t *testing.T) {
 func TestMutedWritesDontSyncUntilSyncRuns(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
 		client := newClient(t, cfg)
-		index := searchtest.New(client)
+		index := newMemory(t, client)
 		ctx := client.Context()
 
 		_, _, posts := seed(t, search.Muted(ctx))
@@ -878,7 +859,7 @@ func TestImportAndFlushCommands(t *testing.T) {
 		client.Command("search:flush post").AssertSuccessful().AssertErrorOutputContains("The `database` engine keeps no indexes, so there's no index `searchtest_posts` to flush.")
 		client.Command("search:import Comment").AssertFailed().AssertErrorOutputContains("search: no searchable model is called `Comment`; the searchable models are search_test.post, search_test.published, search_test.counted")
 
-		index := searchtest.New(client)
+		index := newMemory(t, client)
 		ctx := client.Context()
 		_, _, posts := seed(t, search.Muted(ctx))
 
@@ -900,7 +881,7 @@ func TestQueuedSyncsCollapseAndReadTheLatestRow(t *testing.T) {
 		cfg.Queue.Connections["database"] = jobs
 		cfg.Queue.Failed.Table = "searchtest_failed_jobs"
 		client := newClient(t, cfg)
-		index := searchtest.New(client)
+		index := newMemory(t, client)
 		ctx := client.Context()
 
 		p := post{Title: "Autosaved", Slug: "autosaved", Published: true}
@@ -938,7 +919,7 @@ func TestASyncJobWaitsForTheRowsLock(t *testing.T) {
 	cfg := laraveltest.Config()
 	cfg.Database.URL = databaseURL
 	client := newClient(t, cfg)
-	searchtest.New(client)
+	newMemory(t, client)
 	ctx := client.Context()
 	job, lock := search.SyncJobOf(ctx, "post", int64(7))
 
