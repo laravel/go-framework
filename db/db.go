@@ -256,7 +256,10 @@ type database struct {
 	digits              int
 	statementSavepoints bool
 	encrypter           *crypt.Encrypter
-	morphs              []any
+	// preparing is the pool that PrepareContext prepares statements on
+	// outside a transaction, whose connections are a [preparer].
+	preparing *sql.DB
+	morphs    []any
 	// err is the error that every query fails with, for a database that
 	// [Unavailable] returns.
 	err error
@@ -300,7 +303,7 @@ func Open(cfg Config, drivers ...Driver) (*DB, error) {
 				return nil, err
 			}
 
-			return &DB{database: &database{
+			d := &DB{database: &database{
 				pool:                pool,
 				readers:             readers,
 				sticky:              cfg.Sticky,
@@ -314,7 +317,10 @@ func Open(cfg Config, drivers ...Driver) (*DB, error) {
 				precision:           cmpOr(cfg.TimePrecision, time.Microsecond),
 				digits:              digits,
 				statementSavepoints: cfg.StatementSavepoints && dialect == Postgres,
-			}}, nil
+			}}
+			d.preparing = sql.OpenDB(preparer{d})
+
+			return d, nil
 		}
 		schemes = append(schemes, driver.Schemes()...)
 	}
@@ -355,7 +361,7 @@ func (d *DB) Close() error {
 	if d.pool == nil || d.tx != nil {
 		return nil
 	}
-	errs := []error{d.pool.Close()}
+	errs := []error{d.preparing.Close(), d.pool.Close()}
 	for _, reader := range d.readers {
 		errs = append(errs, reader.Close())
 	}
@@ -637,8 +643,12 @@ func (r *rows) Err() error {
 	return r.db.wrap(r.sql, r.Rows.Err())
 }
 
-func (r *rows) Close() error {
-	rowErr := r.Rows.Err()
+func (r *rows) Close() error { return r.closeWith(nil) }
+
+// closeWith closes the rows, and finishes the query with failed when the
+// rows themselves report no error.
+func (r *rows) closeWith(failed error) error {
+	rowErr := cmp.Or(r.Rows.Err(), failed)
 	err := r.Rows.Close()
 	if r.release != nil {
 		r.release()
@@ -683,9 +693,8 @@ func (d *DB) PrepareContext(ctx context.Context, query string) (*sql.Stmt, error
 		}
 		return pool.PrepareContext(ctx, query)
 	}
-	d.wrote(ctx)
 
-	return d.pool.PrepareContext(ctx, query)
+	return d.preparing.PrepareContext(ctx, query)
 }
 
 // finish logs, traces, and listens to a query, and wraps its error.

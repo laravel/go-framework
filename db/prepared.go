@@ -13,7 +13,8 @@ import (
 // statements on. Its connections are a [preparer], so the *sql.Stmt that
 // PrepareContext returns runs each query on the transaction in turn. The
 // pool opens with the first statement and closes when the transaction
-// ends.
+// ends. Outside a transaction, PrepareContext prepares on the connection's
+// own pool of preparers, [database.preparing].
 type statements struct {
 	mu     sync.Mutex
 	pool   *sql.DB
@@ -44,9 +45,11 @@ func (s *statements) close() {
 	}
 }
 
-// A preparer is a connection of a transaction's statements pool. It
+// A preparer is a connection of a pool that PrepareContext prepares
+// statements on, so each query that a statement runs is logged, traced, and
+// listened to like the connection's others. A transaction's preparer
 // prepares each statement on the transaction, while the transaction's turn
-// is its own.
+// is its own, and the connection's prepares it on the connection's pool.
 type preparer struct{ db *DB }
 
 func (p preparer) Connect(context.Context) (driver.Conn, error) { return p, nil }
@@ -60,6 +63,14 @@ func (p preparer) Prepare(query string) (driver.Stmt, error) {
 }
 
 func (p preparer) PrepareContext(ctx context.Context, query string) (driver.Stmt, error) {
+	if p.db.tx == nil {
+		p.db.wrote(ctx)
+		stmt, err := p.db.pool.PrepareContext(ctx, query)
+		if err != nil {
+			return nil, err
+		}
+		return prepared{db: p.db, stmt: stmt, sql: query}, nil
+	}
 	release, err := p.db.hold(ctx, statementHold)
 	if err != nil {
 		return nil, err
@@ -84,8 +95,10 @@ func (preparer) Close() error { return nil }
 // is, for the database's own driver to convert.
 func (preparer) CheckNamedValue(*driver.NamedValue) error { return nil }
 
-// A prepared is a statement on a transaction. Each of its queries takes the
-// transaction's turn, and a query reads its rows before it lets go of it.
+// A prepared is a statement on a transaction or a connection's pool. On a
+// transaction, each of its queries takes the transaction's turn, and a query
+// reads its rows before it lets go of it. On the pool, a query's rows stream
+// like [DB.QueryContext]'s.
 type prepared struct {
 	db   *DB
 	stmt *sql.Stmt
@@ -94,16 +107,31 @@ type prepared struct {
 
 func (s prepared) NumInput() int { return -1 }
 
-// Close does nothing: the transaction closes its statements when it ends,
-// once its connection is free.
-func (s prepared) Close() error { return nil }
+// Close closes a statement on the pool. A transaction's statement closes
+// when the transaction ends, once its connection is free.
+func (s prepared) Close() error {
+	if s.db.tx != nil {
+		return nil
+	}
+
+	return s.stmt.Close()
+}
 
 func (s prepared) Exec([]driver.Value) (driver.Result, error) { return nil, errPrepared }
 
 func (s prepared) Query([]driver.Value) (driver.Rows, error) { return nil, errPrepared }
 
+// hold takes the transaction's turn, if the statement is on one.
+func (s prepared) hold(ctx context.Context) (func(), error) {
+	if s.db.tx == nil {
+		return func() {}, nil
+	}
+
+	return s.db.hold(ctx, statementHold)
+}
+
 func (s prepared) ExecContext(ctx context.Context, args []driver.NamedValue) (driver.Result, error) {
-	release, err := s.db.hold(ctx, statementHold)
+	release, err := s.hold(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -117,7 +145,7 @@ func (s prepared) ExecContext(ctx context.Context, args []driver.NamedValue) (dr
 }
 
 func (s prepared) QueryContext(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
-	release, err := s.db.hold(ctx, statementHold)
+	release, err := s.hold(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -129,7 +157,11 @@ func (s prepared) QueryContext(ctx context.Context, args []driver.NamedValue) (d
 		return nil, s.db.finish(ctx, s.sql, start, err)
 	}
 	s.db.recordWrite(ctx, s.sql, nil)
-	replayed, err := read(&rows{Rows: sqlRows, ctx: ctx, db: s.db, sql: s.sql, start: start, release: release}, false)
+	r := &rows{Rows: sqlRows, ctx: ctx, db: s.db, sql: s.sql, start: start, release: release}
+	if s.db.tx == nil {
+		return stream{r}.QueryContext(ctx, "", nil)
+	}
+	replayed, err := read(r, false)
 	if err != nil {
 		return nil, err
 	}
@@ -138,7 +170,7 @@ func (s prepared) QueryContext(ctx context.Context, args []driver.NamedValue) (d
 }
 
 // values returns the arguments that database/sql passed a statement, to
-// pass on to the transaction's.
+// pass on to the statement it wraps.
 func values(args []driver.NamedValue) []any {
 	out := make([]any, len(args))
 	for i, arg := range args {
