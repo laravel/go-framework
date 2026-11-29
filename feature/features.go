@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"sync"
@@ -57,7 +58,7 @@ func New(store Store, flags ...Definition) (*Features, error) {
 	}
 	slices.SortFunc(s.defined, func(a, b Definition) int { return cmp.Compare(a.Name(), b.Name()) })
 
-	return &Features{shared: s, memo: &memo{}}, errors.Join(errs...)
+	return &Features{shared: s, memo: newMemo()}, errors.Join(errs...)
 }
 
 // Fresh returns a [Features] instance that shares f's store, flag definitions,
@@ -65,7 +66,7 @@ func New(store Store, flags ...Definition) (*Features, error) {
 // attaches a fresh instance to every request, job attempt, command, and test
 // context.
 func (f *Features) Fresh() *Features {
-	return &Features{shared: f.shared, memo: &memo{}}
+	return &Features{shared: f.shared, memo: newMemo()}
 }
 
 // Store returns the underlying [Store] that persists feature values.
@@ -231,11 +232,7 @@ func Load[S Scope, V any](ctx context.Context, flag *Flag[S, V], scopes ...S) er
 		return nil
 	}
 
-	names := make([]string, 0, len(keys))
-	for key := range keys {
-		names = append(names, key)
-	}
-	slices.Sort(names)
+	names := slices.Sorted(maps.Keys(keys))
 	stored, err := f.shared.store.Get(ctx, []string{flag.name}, names)
 	if err != nil {
 		return err
@@ -554,6 +551,10 @@ type memo struct {
 	values map[Pair]any
 }
 
+func newMemo() *memo {
+	return &memo{values: map[Pair]any{}}
+}
+
 func (m *memo) get[V any](feature, scope string) (V, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -572,9 +573,6 @@ func (m *memo) publish[V any](feature, scope string, value V) V {
 		typed, _ := earlier.(V)
 		return typed
 	}
-	if m.values == nil {
-		m.values = map[Pair]any{}
-	}
 	m.values[Pair{feature, scope}] = value
 
 	return value
@@ -583,9 +581,6 @@ func (m *memo) publish[V any](feature, scope string, value V) V {
 func (m *memo) put(feature, scope string, value any) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.values == nil {
-		m.values = map[Pair]any{}
-	}
 	m.values[Pair{feature, scope}] = value
 }
 

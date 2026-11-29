@@ -172,7 +172,7 @@ func (d *DatabaseStore) Get(ctx context.Context, features, scopes []string) (map
 		Scope string
 		Value string
 	}
-	rows, err := db.Table(d.table).On(d.conn.Within(ctx)).Select("name", "scope", "value").WhereIn("name", features).WhereIn("scope", scopes).Get[featureRow](ctx)
+	rows, err := d.query(ctx).Select("name", "scope", "value").WhereIn("name", features).WhereIn("scope", scopes).Get[featureRow](ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -190,9 +190,7 @@ func (d *DatabaseStore) Get(ctx context.Context, features, scopes []string) (map
 // returning an error.
 func (d *DatabaseStore) Add(ctx context.Context, feature, scope string, value []byte) ([]byte, error) {
 	for range 3 {
-		now := appscope.Now(ctx)
-		row := db.Values{"name": feature, "scope": scope, "value": string(value), "created_at": now, "updated_at": now}
-		inserted, err := db.Table(d.table).On(d.conn.Within(ctx)).InsertOrIgnore(ctx, row)
+		inserted, err := d.query(ctx).InsertOrIgnore(ctx, row(ctx, feature, scope, value))
 		if err != nil || inserted > 0 {
 			return nil, err
 		}
@@ -213,16 +211,14 @@ func (d *DatabaseStore) Add(ctx context.Context, feature, scope string, value []
 
 // Set upserts value for feature and scope in the database table.
 func (d *DatabaseStore) Set(ctx context.Context, feature, scope string, value []byte) error {
-	now := appscope.Now(ctx)
-	row := db.Values{"name": feature, "scope": scope, "value": string(value), "created_at": now, "updated_at": now}
-	_, err := db.Table(d.table).On(d.conn.Within(ctx)).Upsert(ctx, []db.Values{row}, []string{"name", "scope"}, []string{"value", "updated_at"})
+	_, err := d.query(ctx).Upsert(ctx, []db.Values{row(ctx, feature, scope, value)}, []string{"name", "scope"}, []string{"value", "updated_at"})
 
 	return err
 }
 
 // UpdateAll updates the value column for every stored row matching feature.
 func (d *DatabaseStore) UpdateAll(ctx context.Context, feature string, value []byte) error {
-	_, err := db.Table(d.table).On(d.conn.Within(ctx)).Where("name", "=", feature).Update(ctx, db.Values{"value": string(value), "updated_at": appscope.Now(ctx)})
+	_, err := d.query(ctx).Where("name", "=", feature).Update(ctx, db.Values{"value": string(value), "updated_at": appscope.Now(ctx)})
 
 	return err
 }
@@ -239,7 +235,7 @@ func (d *DatabaseStore) Purge(ctx context.Context, features ...string) error {
 	if len(features) == 0 {
 		return nil
 	}
-	_, err := db.Table(d.table).On(d.conn.Within(ctx)).WhereIn("name", features).Delete(ctx)
+	_, err := d.query(ctx).WhereIn("name", features).Delete(ctx)
 
 	return err
 }
@@ -247,9 +243,22 @@ func (d *DatabaseStore) Purge(ctx context.Context, features ...string) error {
 // Names returns the distinct feature names currently stored in the database
 // table.
 func (d *DatabaseStore) Names(ctx context.Context) ([]string, error) {
-	return db.Table(d.table).On(d.conn.Within(ctx)).Distinct().Pluck[string](ctx, "name")
+	return d.query(ctx).Distinct().Pluck[string](ctx, "name")
+}
+
+// query returns a query of the store's table, in ctx's transaction on the
+// store's connection, if any.
+func (d *DatabaseStore) query(ctx context.Context) *db.Query {
+	return db.Table(d.table).On(d.conn.Within(ctx))
 }
 
 func (d *DatabaseStore) pair(ctx context.Context, feature, scope string) *db.Query {
-	return db.Table(d.table).On(d.conn.Within(ctx)).Where("name", "=", feature).Where("scope", "=", scope)
+	return d.query(ctx).Where("name", "=", feature).Where("scope", "=", scope)
+}
+
+// row returns the row that stores value for feature and scope.
+func row(ctx context.Context, feature, scope string, value []byte) db.Values {
+	now := appscope.Now(ctx)
+
+	return db.Values{"name": feature, "scope": scope, "value": string(value), "created_at": now, "updated_at": now}
 }
