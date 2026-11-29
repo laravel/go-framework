@@ -27,7 +27,6 @@
     - [Files](#files)
 - [Conditional rules](#conditional-rules)
 - [Nested objects](#nested-objects)
-    - [Rules on a nested struct](#rules-on-a-nested-struct)
 - [Validating lists](#validating-lists)
     - [Contains and distinct](#contains-and-distinct)
 - [Custom messages and labels](#custom-messages-and-labels)
@@ -208,7 +207,7 @@ func Update(r *web.Request) *web.Response {
 | Sends `bio` as `null` or blank | Not present | Present, `nil` |
 | Sends `name` as `null` or blank | Fails: "The name field is required." | Not present |
 
-So `rule.Required` on a `Sometimes` field means "not empty, if sent". A field that can't hold `null`, such as a `Sometimes[int]` quantity, fails as required when the request sends `null`, because the rules would otherwise skip the `null` and your handler would write a `0` that `Min` never checked. If `null` should clear the field, declare it as a pointer, as `Bio` is. You may pass `Sometimes` fields directly into [`db.Values`](models.md#updating-only-the-fields-a-request-sends): Laravel writes the fields the request sent and leaves out the ones it didn't. When you need to inspect a field yourself, `Get` returns its value and whether the request sent it. When a `Sometimes` field holds a struct, a missing field also skips the rules of the fields inside the struct, so `"address.city": {rule.Required}` applies only when the request sends an `address`.
+So `rule.Required` on a `Sometimes` field means "not empty, if sent". A field that can't hold `null`, such as a `Sometimes[int]` quantity, fails as required when the request sends `null`, because the rules would otherwise skip the `null` and your handler would write a `0` that `Min` never checked. If `null` should clear the field, declare it as a pointer, as `Bio` is. You may pass `Sometimes` fields directly into [`db.Values`](models.md#updating-only-the-fields-a-request-sends): Laravel writes the fields the request sent and leaves out the ones it didn't. When you need to inspect a field yourself, `Get` returns its value and whether the request sent it. When a `Sometimes` field holds a struct, a missing field also skips that struct's rules, so an `Address`'s rules apply only when the request sends an `address`.
 
 <a name="bail"></a>
 ### Stopping on a field's first failure
@@ -1268,47 +1267,26 @@ For a condition these rules don't cover, add the rule with an `if` in a `Rules` 
 <a name="nested-objects"></a>
 ## Nested objects
 
-Sometimes a request nests related fields inside an object, such as the shipping address of a checkout. A JSON client sends the address as an object, as in `{"shipping": {"city": "Chicago"}}`, and an HTML form names the address's fields with brackets, as in `<input name="shipping[city]">`. Laravel reads both into the same struct.
+Sometimes a request nests related fields inside an object, such as the shipping and billing addresses of a checkout. A JSON client sends each address as an object, as in `{"shipping": {"city": "Chicago"}}`, and an HTML form names the address's fields with brackets, as in `<input name="shipping[city]">`. Laravel reads both into the same struct.
 
-To give rules to the fields inside the object, write each rule's key as a path through the input, with a dot between levels:
+To validate a nested object, declare it as its own struct and give that struct a `Rules` method of its own. Its keys name the struct's own fields, and Laravel checks every `Address` inside a validated form with those rules alongside the form's own `Rules` method:
 
 ```go
-type StoreOrder struct {
-	Email    string  `json:"email"`
-	Shipping Address `json:"shipping"`
+type Checkout struct {
+	Email    string   `json:"email"`
+	Shipping Address  `json:"shipping"`
+	Billing  *Address `json:"billing"`
+}
+
+func (Checkout) Rules() validation.Rules {
+	return validation.Rules{
+		"email": {rule.Required, rule.Email},
+	}
 }
 
 type Address struct {
 	Street  string `json:"street"`
 	City    string `json:"city"`
-	Country string `json:"country"`
-}
-
-func (StoreOrder) Rules() validation.Rules {
-	return validation.Rules{
-		"email":            {rule.Required, rule.Email},
-		"shipping.street":  {rule.Required, rule.Max(255)},
-		"shipping.city":    {rule.Required},
-		"shipping.country": {rule.Required, rule.Size(2)},
-	}
-}
-```
-
-If the shipping address is missing its city, Laravel reports the error under `shipping.city`, so your form can show it next to the right input.
-
-<a name="rules-on-a-nested-struct"></a>
-### Rules on a nested struct
-
-Sometimes several forms share a struct, such as an `Address` that a checkout form sends for shipping and billing, and a profile form sends for the user's home. Rather than repeat the address's rules in every form, give the `Address` struct a `Rules` method of its own. Its keys name the address's own fields, and Laravel checks every `Address` inside a validated form with those rules:
-
-```go
-type Checkout struct {
-	Shipping Address  `json:"shipping"`
-	Billing  *Address `json:"billing"`
-}
-
-type Address struct {
-	Street  string `json:"street"`
 	Country string `json:"country"`
 	State   string `json:"state"`
 }
@@ -1316,15 +1294,16 @@ type Address struct {
 func (Address) Rules() validation.Rules {
 	return validation.Rules{
 		"street":  {rule.Required, rule.Max(255)},
+		"city":    {rule.Required},
 		"country": {rule.Required, rule.Size(2)},
 		"state":   {rule.RequiredIf("country", "US")},
 	}
 }
 ```
 
-A rule that names another field, such as `RequiredIf("country", "US")`, reads that field from the same struct, so each address checks its own country. `Billing` is a pointer, so a customer may leave out the billing address, such as to be billed at the shipping address. When the request does include a billing address, Laravel checks it with the same `Address` rules.
+If the shipping address is missing its city, Laravel reports the error under `shipping.city`, so your form can show it next to the right input. A rule that names another field, such as `RequiredIf("country", "US")`, reads that field from the same struct, so each address checks its own country. `Billing` is a pointer, so a customer may leave out the billing address, such as to be billed at the shipping address. When the request does include a billing address, Laravel checks it with the same `Address` rules.
 
-A nested struct's `Labels` and `Messages` methods apply to its own fields, so the `Address` struct may name `state` "state or province" in every form that holds an address. The form's own rules run first, so `"shipping.street": {rule.Max(100)}` in `Checkout` adds to the address's rules rather than replacing them.
+A nested struct's `Labels` and `Messages` methods also apply to its own fields.
 
 <a name="validating-lists"></a>
 ## Validating lists
@@ -1363,7 +1342,7 @@ func (OrderItem) Rules() validation.Rules {
 
 Rules on `tags` apply to the list itself, so `rule.Max(10)` limits how many tags it holds, and `rule.Required` would reject an empty list. Laravel reports an item's errors in "dot" notation, with the item's position in the list, such as `items.2.quantity` for the quantity of the third item, or `tags.3` for the fourth tag. Forms submit lists with brackets, as in `tags[]=go` or `items[0][quantity]=2`, and JSON clients send arrays.
 
-`GT("cost")` in `OrderItem`'s rules compares each item's price with that item's own cost. If you'd rather keep every rule in the form, write `"items.*.price": {rule.GT("items.*.cost")}`, and Laravel matches the two `*`s to the same item.
+`GT("cost")` in `OrderItem`'s rules compares each item's price with that item's own cost.
 
 | Rule | Passes when the list |
 | --- | --- |
@@ -1505,7 +1484,7 @@ A `validation.Field` gives the rule what it needs to check:
 
 - `Value` is the submitted value as the request sent it. A form sends only text, so a number from a form is a string here. Read it with `String`, `Number`, or `File` rather than by its Go type.
 - `Path` is the field's path, such as `items.7.slug`.
-- `Other("country")` returns another field of the same struct. In a [nested struct's rules](#rules-on-a-nested-struct), `Other("country")` reads the same address's country. Use "dot" notation to reach into a nested object, as in `Other("shipping.country")`.
+- `Other("country")` returns another field of the same struct. In a [nested struct's rules](#nested-objects), `Other("country")` reads the same address's country. Use "dot" notation to reach into a nested object, as in `Other("shipping.country")`.
 - `Input()` returns the whole request's input, for reading a field outside the current struct, such as a top-level `currency` from inside an order item's rules.
 
 `Fail`'s message may use `:attribute` for the field's label, and `:index` and `:position` for an item in a list. To let forms replace your rule's message, and to add placeholders of your own, return a `*validation.Failure` with the rule's name in `Rule`. A form's `Messages` method then finds the message by that name, as it does for a built-in rule, such as `"slug.slug"` or `"slug"`. `Replace` fills in your placeholders:
