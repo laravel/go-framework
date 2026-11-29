@@ -233,7 +233,7 @@ func createPostsTable(ctx context.Context) error {
 }
 ```
 
-Fields tagged `text`, `prefix`, or `fulltext` must be strings, and every searchable model needs at least one of them. `filter` and `sort` tags apply to strings, numbers, booleans, `time.Time` fields, and types that marshal to text, such as a `uuid.UUID`. The model's primary key is always stored in the index, and searches may filter or sort by it without a tag.
+Fields tagged `text`, `prefix`, or `fulltext` must be strings, and every searchable model needs at least one of them. `filter` and `sort` tags apply to strings, numbers, booleans, `time.Time` fields, and types that marshal to text, such as a `uuid.UUID`. The model's primary key is always stored in the index, and searches may filter or sort by it without a tag. Tagging the key `text`, `prefix`, or `fulltext` makes `laravel.New` return an error, because a search doesn't match keys as text. When a query may be an ID, look the row up by its key in your handler instead.
 
 <a name="naming-the-index"></a>
 ### Naming the index
@@ -563,7 +563,7 @@ Your searches run unchanged across every engine, but each engine decides which r
 - The `database` engine matches a row when every word in the search terms matches at least one text column, in any order and ignoring case. Searching for "tomato soup" or "soup tomato" finds both a post titled "Tomato soup" and a post titled "Tomato" whose body mentions "soup", but not a post about "tomato sauce". Without an explicit order, PostgreSQL, MySQL, and MariaDB put the best `fulltext` matches first and break ties newest key first so results stay on the same page across requests. SQLite sorts every match newest key first.
 - The database itself also changes what matches. PostgreSQL stems the English words of `fulltext` fields, so "baking" finds a body that says "baked". MySQL and MariaDB ignore accents, so "creme" finds "Crème brûlée". SQLite ignores case only for ASCII letters, so "éclair" doesn't find "Éclair".
 - Meilisearch tolerates typos and matches the last word as a prefix, so "bread" may also find "breakfast". By default it uses the `last` matching strategy: when fewer posts contain every word than the search requests, it drops trailing words until posts match, so "tomato soup" may also find "tomato sauce". To require every word, pass `Options(map[string]any{"matchingStrategy": "all"})`.
-- Typesense matches every word as a prefix and tolerates typos. When no post contains every word, it drops words until some posts match. Typesense reads a query of `*` as "match everything", so a reader who searches for `*` gets every post.
+- Typesense matches every word as a prefix and tolerates typos. When no post contains every word, it drops words until some posts match. Typesense expands each prefix to at most `max_candidates` words, 4 by default, so a short prefix such as "3" finds only the posts with a few of the words that start with it. To consider more words, pass `Options(map[string]any{"max_candidates": 200})`. Typesense reads a query of `*` as "match everything", so a reader who searches for `*` gets every post.
 - Turbopuffer finds posts that contain any of the words and ranks posts matching more words higher by BM25 score. It matches the last word as the start of a longer word, as a reader types, so "carb" finds "carbonara", and matches the other words whole. Turbopuffer doesn't tolerate typos, so "carbonra" finds nothing.
 
 On the `database` engine, text matches that tie in relevance come newest key first. On Meilisearch, Typesense, and Turbopuffer, tied text matches come in the engine's own order.
@@ -734,7 +734,7 @@ func Options() laravel.Options {
 }
 ```
 
-Once registered, Laravel embeds a post whenever it [syncs](#keeping-the-index-in-sync), at most 100 posts per call, and saves each embedding to the `embedding` column with a query that doesn't trigger another sync. That includes the `database` engine, which maintains no separate index but still embeds posts after `model.Create` and after any update that changes a tagged field. To embed posts that already exist in your database, run [`search:import`](#importing-and-flushing).
+Once registered, Laravel embeds a post whenever it [syncs](#keeping-the-index-in-sync), at most 100 posts per call, and saves each embedding to the `embedding` column with a query that doesn't trigger another sync. That includes the `database` engine, which maintains no separate index but still embeds posts after `model.Create` and after any update that changes a tagged field. A sync that retries, such as after the search service failed, calls your embedder again, so an embedder that caches embeddings by their text saves those calls too. To embed posts that already exist in your database, run [`search:import`](#importing-and-flushing).
 
 By default, Laravel embeds only the post's text fields tagged `text`, `prefix`, or `fulltext`, on the model or on its [document struct](#documents-with-other-fields), skipping empty ones and joining the rest with blank lines. A field without a search tag, such as a user's password, is never embedded or sent to the index. If you want to embed different text, such as only the title when a post body exceeds your embedding model's token limit, define `SearchEmbeddingInput`. Because Laravel can't tell which fields `SearchEmbeddingInput` reads, defining it causes the model to sync on every update unless you also define [`SearchNeedsReindex`](#keeping-the-index-in-sync):
 
@@ -746,7 +746,7 @@ func (p Post) SearchEmbeddingInput() string {
 
 When the text to embed is blank, Laravel skips calling your embedder and stores `NULL`, so semantic searches don't return that post.
 
-On the `database` engine, semantic search requires PostgreSQL with the pgvector extension or MariaDB 11.7 or later. On Meilisearch, Typesense, and Turbopuffer, run `search:index` after tagging the embedding field so the index includes the vector field, then run `search:import` to send your posts' embeddings to the index.
+Laravel stores each embedding in the model's `db.Vector` column, which only PostgreSQL with the pgvector extension and MariaDB 11.7 or later can hold. On MySQL and SQLite, the migration's `table.Vector` returns an error, so a model with an embedding field needs PostgreSQL or MariaDB on every engine, including `discard`, and in your tests. On Meilisearch, Typesense, and Turbopuffer, run `search:index` after tagging the embedding field so the index includes the vector field, then run `search:import` to send your posts' embeddings to the index.
 
 <a name="searching-by-meaning"></a>
 ### Searching by meaning
@@ -760,7 +760,7 @@ posts, err := search.Query[models.Post]("pasta recipes").
 	Get(r)
 ```
 
-Closeness is measured by cosine similarity, where 1 represents identical meaning and values fall toward 0 for unrelated text. By default, a semantic search keeps posts whose similarity is at least `0.6` and puts equally similar posts newest key first on every engine. Pass `MinSimilarity` to tighten or relax that cutoff:
+Closeness is measured by cosine similarity, where 1 represents identical meaning and values fall toward 0 for unrelated text. By default, a semantic search keeps posts whose similarity is at least `0.6` and puts equally similar posts newest key first on every engine. Meilisearch's vector search is approximate, so in a large index a semantic search may leave out a post whose similarity is above the cutoff. Pass `MinSimilarity` to tighten or relax that cutoff:
 
 ```go
 posts, err := search.Query[models.Post](q).
@@ -968,7 +968,7 @@ laravel search:flush Post
 
 Meilisearch flushes an index by deleting all of its documents, while Typesense and Turbopuffer delete the collection or namespace, which the next write or `search:index` recreates. When the index doesn't exist, `search:flush` says there's nothing to flush. On the `database` and `discard` engines, `search:import` and `search:flush` report that there's nothing to do.
 
-For a model with an [embedding field](#embedding-your-models), `search:import` embeds only rows whose embedding column is `NULL` and sends existing stored embeddings for all other rows without re-embedding them. On the `database` engine, `search:import` reads only the rows missing an embedding and embeds them. After you switch embedding models, or when a failed sync left some rows with stale embeddings, pass `--fresh` to embed every row again, on every engine. Embedding every row calls your embedding provider once per 100 rows, so expect it to take a while on a large table.
+For a model with an [embedding field](#embedding-your-models), `search:import` embeds only rows whose embedding column is `NULL` and sends existing stored embeddings for all other rows without re-embedding them. On the `database` engine, `search:import` reads only the rows missing an embedding and embeds them. After you switch embedding models, change the text a model embeds, such as its `text`, `prefix`, and `fulltext` tags or its `SearchEmbeddingInput`, or when a failed sync left some rows with stale embeddings, pass `--fresh` to embed every row again, on every engine. Embedding every row calls your embedding provider once per 100 rows, so expect it to take a while on a large table.
 
 Each command acts only on the single index you name, so it never modifies another application's indexes on a shared search service.
 
