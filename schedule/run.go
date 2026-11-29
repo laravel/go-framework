@@ -55,7 +55,7 @@ func (s *Schedule) Run(ctx context.Context, report func(Result)) (due int, err e
 		}
 	}
 
-	r := &run{schedule: s, minute: minute, report: report, active: map[*Task]bool{}, elections: map[*Task]*election{}}
+	r := &run{schedule: s, minute: minute, report: report, active: map[*Task]bool{}, won: map[*Task]bool{}}
 	work := context.WithoutCancel(ctx)
 
 	interrupt := &interruption{schedule: s}
@@ -164,17 +164,12 @@ type run struct {
 	report   func(Result)
 	running  sync.WaitGroup
 
-	mu        sync.Mutex
-	active    map[*Task]bool
-	elections map[*Task]*election
-	failed    bool
-}
-
-// An election is the outcome of a task's OnOneRunner lock, which the
-// task's repeats within the minute share.
-type election struct {
-	once sync.Mutex
-	won  *bool
+	mu     sync.Mutex
+	active map[*Task]bool
+	// won holds the outcome of each OnOneRunner task's lock, which the
+	// task's repeats within the minute share.
+	won    map[*Task]bool
+	failed bool
 }
 
 // start runs the task, unless its previous run is still in progress. A
@@ -316,25 +311,21 @@ func (r *run) admit(ctx context.Context, task *Task) (admitted bool, release fun
 
 // elect takes the task's lock for the minute, which the first server to
 // reach the task wins. The lock outlasts the run, so a server that reaches
-// the task late in the minute doesn't run it again.
+// the task late in the minute doesn't run it again. A task's repeats never
+// overlap within a run, so only one of them elects at a time.
 func (r *run) elect(ctx context.Context, task *Task) (bool, error) {
 	r.mu.Lock()
-	e := r.elections[task]
-	if e == nil {
-		e = &election{}
-		r.elections[task] = e
-	}
+	won, decided := r.won[task]
 	r.mu.Unlock()
-
-	e.once.Lock()
-	defer e.once.Unlock()
-	if e.won != nil {
-		return *e.won, nil
+	if decided {
+		return won, nil
 	}
 	name := fmt.Sprintf("%s:%d", task.lockName(), r.minute.Unix()/60)
 	won, err := r.schedule.config.Cache.Lock(name, time.Hour).Acquire(ctx)
 	if err == nil {
-		e.won = &won
+		r.mu.Lock()
+		r.won[task] = won
+		r.mu.Unlock()
 	}
 
 	return won, err
