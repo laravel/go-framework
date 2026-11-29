@@ -46,24 +46,9 @@ func (m *makeJobCommand) Run(_ context.Context, c *console.Console) error {
 // starts with, as in orders.Fulfill, and adds it to the All list in
 // jobs/jobs.go.
 func (a *App) makeJob(c *console.Console, name string) error {
-	pkgDir, typeName := jobsDir, strings.TrimSpace(name)
-	if before, after, ok := strings.Cut(typeName, "."); ok {
-		pkgDir, typeName = before, after
-		if !regexp.MustCompile(`^[a-z][a-z0-9_]*(/[a-z][a-z0-9_]*)*$`).MatchString(pkgDir) || token.IsKeyword(filepath.Base(pkgDir)) {
-			return fmt.Errorf("package `%s` needs a lowercase path, such as `orders`", before)
-		}
-	}
-	typeName = str.UpperFirst(typeName)
-	if strings.ContainsAny(typeName, "-_ ") {
-		typeName = str.Studly(typeName)
-	}
-	if !regexp.MustCompile(`^[A-Z][A-Za-z0-9]*$`).MatchString(typeName) || token.IsKeyword(typeName) {
-		return fmt.Errorf("job name `%s` needs to start with a letter and have only letters, digits, dashes, and underscores", name)
-	}
-
-	file := str.Snake(typeName)
-	if strings.HasSuffix(file, "_test") {
-		return fmt.Errorf("job name `%s` can't end in `test`, since Go builds a file whose name ends in `_test.go` only for tests", name)
+	pkgDir, typeName, file, err := parseJobName(name)
+	if err != nil {
+		return err
 	}
 
 	base := a.Config().App.BasePath
@@ -121,6 +106,31 @@ func (a *App) makeJob(c *console.Console, name string) error {
 	}
 
 	return nil
+}
+
+// parseJobName reads make:job's NAME as the job's package directory, its
+// type, and its file's name without .go.
+func parseJobName(name string) (pkgDir, typeName, file string, err error) {
+	pkgDir, typeName = jobsDir, strings.TrimSpace(name)
+	if before, after, ok := strings.Cut(typeName, "."); ok {
+		pkgDir, typeName = before, after
+		if !regexp.MustCompile(`^[a-z][a-z0-9_]*(/[a-z][a-z0-9_]*)*$`).MatchString(pkgDir) || token.IsKeyword(filepath.Base(pkgDir)) {
+			return "", "", "", fmt.Errorf("package `%s` needs a lowercase path, such as `orders`", before)
+		}
+	}
+	typeName = str.UpperFirst(typeName)
+	if strings.ContainsAny(typeName, "-_ ") {
+		typeName = str.Studly(typeName)
+	}
+	if !regexp.MustCompile(`^[A-Z][A-Za-z0-9]*$`).MatchString(typeName) || token.IsKeyword(typeName) {
+		return "", "", "", fmt.Errorf("job name `%s` needs to start with a letter and have only letters, digits, dashes, and underscores", name)
+	}
+	file = str.Snake(typeName)
+	if strings.HasSuffix(file, "_test") {
+		return "", "", "", fmt.Errorf("job name `%s` can't end in `test`, since Go builds a file whose name ends in `_test.go` only for tests", name)
+	}
+
+	return pkgDir, typeName, file, nil
 }
 
 // jobsFile is a new jobs.go, with %s for its first entry.
