@@ -98,10 +98,10 @@ func fail(err error) *Response {
 // location returns the file and line of caller, such as /app/routes/web.go:12,
 // or "".
 func location(caller uintptr) string {
-	if caller == 0 {
+	f := frameOf(caller)
+	if f.File == "" {
 		return ""
 	}
-	f, _ := runtime.CallersFrames([]uintptr{caller}).Next()
 
 	return f.File + ":" + strconv.Itoa(f.Line)
 }

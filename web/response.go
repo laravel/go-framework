@@ -481,10 +481,8 @@ func contentDisposition(kind, name string) string {
 	var fallback strings.Builder
 	for _, char := range name {
 		switch {
-		case char < ' ' || char == 0x7f || char == '"' || char == '\\' || char == '/':
-			fallback.WriteByte('_')
 		case char == '%':
-		case char > 0x7f:
+		case char < ' ' || char >= 0x7f || char == '"' || char == '\\' || char == '/':
 			fallback.WriteByte('_')
 		default:
 			fallback.WriteRune(char)
