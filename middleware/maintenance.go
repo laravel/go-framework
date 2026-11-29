@@ -1,6 +1,8 @@
 package middleware
 
 import (
+	"cmp"
+	"maps"
 	"net/http"
 	"strconv"
 	"strings"
@@ -64,10 +66,7 @@ func (m PreventRequestsDuringMaintenance) Handle(r *web.Request, next web.Next) 
 		return web.Redirect("/" + strings.TrimLeft(mode.Redirect, "/"))
 	}
 
-	status := mode.Status
-	if status == 0 {
-		status = http.StatusServiceUnavailable
-	}
+	status := cmp.Or(mode.Status, http.StatusServiceUnavailable)
 	header := http.Header{}
 	if mode.Retry > 0 {
 		header.Set("Retry-After", strconv.Itoa(mode.Retry))
@@ -78,9 +77,7 @@ func (m PreventRequestsDuringMaintenance) Handle(r *web.Request, next web.Next) 
 
 	if mode.Template != "" {
 		res := web.HTML(mode.Template).WithStatus(status)
-		for key, values := range header {
-			res.Header[key] = values
-		}
+		maps.Copy(res.Header, header)
 
 		return res
 	}
