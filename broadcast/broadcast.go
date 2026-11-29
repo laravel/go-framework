@@ -38,7 +38,6 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
-	"slices"
 	"strings"
 
 	"go.laravel.com/db"
@@ -553,22 +552,15 @@ func withProps(name string, data jsontext.Value, props any) (jsontext.Value, err
 		return nil, fmt.Errorf("broadcast: the payload of %s has a %s field, which Inertia's live props use: rename it", name, inertiaKey)
 	}
 
-	envelope, err := json.Marshal(map[string]jsontext.Value{"props": encoded})
-	if err != nil {
-		return nil, err
-	}
-	combined := slices.Clone(data)
-	if err := combined.Compact(); err != nil {
-		return nil, err
-	}
-	combined = combined[:len(combined)-1]
+	// Marshal's output is compact, so the payload ends with its closing brace.
+	combined := data[:len(data)-1]
 	if len(payload) > 0 {
 		combined = append(combined, ',')
 	}
-	combined = append(combined, `"`+inertiaKey+`":`...)
-	combined = append(combined, envelope...)
+	combined = append(combined, `"`+inertiaKey+`":{"props":`...)
+	combined = append(combined, encoded...)
 
-	return append(combined, '}'), nil
+	return append(combined, "}}"...), nil
 }
 
 // typeName is the name of event's type, without its package, as in

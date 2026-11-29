@@ -11,14 +11,10 @@ import (
 // message, which is how Pusher clients such as pusher-js read it.
 
 var (
-	pingFrame  = textFrame(`{"event":"pusher:ping"}`)
-	pongFrame  = textFrame(`{"event":"pusher:pong"}`)
+	pingFrame  = control(opText, []byte(`{"event":"pusher:ping"}`))
+	pongFrame  = control(opText, []byte(`{"event":"pusher:pong"}`))
 	closeFrame = closing(0)
 )
-
-func textFrame(payload string) frame {
-	return finish(append(newPayload(len(payload)), payload...), opText)
-}
 
 // quote appends s to b as a JSON string.
 func quote[S ~string | ~[]byte](b []byte, s S) []byte {
@@ -46,30 +42,34 @@ func (o *jsonObject) key(name string) {
 
 func (o *jsonObject) end() []byte { return append(o.b, '}') }
 
+// internalEvent encodes one of the server's own messages, whose data is JSON
+// encoded as a string, on channel, or on no channel when it's empty.
+func internalEvent[S ~string | ~[]byte](event string, data S, channel string) frame {
+	b := append(newPayload(48+len(event)+len(data)+len(channel)), `{"event":"`...)
+	b = quote(append(append(b, event...), `","data":`...), data)
+	if channel != "" {
+		b = quote(append(b, `,"channel":`...), channel)
+	}
+
+	return finish(append(b, '}'), opText)
+}
+
 func connectionEstablished(socket string, activityTimeout time.Duration) frame {
 	data := `{"socket_id":"` + socket + `","activity_timeout":` + strconv.Itoa(int(activityTimeout/time.Second)) + `}`
-	b := append(newPayload(64+len(data)), `{"event":"pusher:connection_established","data":`...)
 
-	return finish(append(quote(b, data), '}'), opText)
+	return internalEvent("pusher:connection_established", data, "")
 }
 
 // subscriptionSucceeded answers a subscription, with the channel's data
 // already encoded as JSON.
 func subscriptionSucceeded(channel string, data []byte) frame {
-	b := append(newPayload(80+len(data)+len(channel)), `{"event":"pusher_internal:subscription_succeeded","data":`...)
-	b = append(quote(b, data), `,"channel":`...)
-
-	return finish(append(quote(b, channel), '}'), opText)
+	return internalEvent("pusher_internal:subscription_succeeded", data, channel)
 }
 
 // subscriptionError answers a subscription that the server refuses without
 // closing the connection, such as one over the connection's channel limit.
 func subscriptionError(channel, kind, message string) frame {
-	data := `{"type":"` + kind + `","error":"` + message + `","status":4300}`
-	b := append(newPayload(64+len(data)+len(channel)), `{"event":"pusher:subscription_error","data":`...)
-	b = append(quote(b, data), `,"channel":`...)
-
-	return finish(append(quote(b, channel), '}'), opText)
+	return internalEvent("pusher:subscription_error", `{"type":"`+kind+`","error":"`+message+`","status":4300}`, channel)
 }
 
 // cacheMiss answers a subscription to a cache channel that has no event to
@@ -83,18 +83,11 @@ func cacheMiss(channel string) frame {
 // memberAdded tells a presence channel's members about a new member, whose
 // channel_data the subscription carried.
 func memberAdded(channel, channelData string) frame {
-	b := append(newPayload(64+len(channelData)+len(channel)), `{"event":"pusher_internal:member_added","data":`...)
-	b = append(quote(b, channelData), `,"channel":`...)
-
-	return finish(append(quote(b, channel), '}'), opText)
+	return internalEvent("pusher_internal:member_added", channelData, channel)
 }
 
 func memberRemoved(channel string, userID jsontext.Value) frame {
-	data := append(append([]byte(`{"user_id":`), userID...), '}')
-	b := append(newPayload(64+len(data)+len(channel)), `{"event":"pusher_internal:member_removed","data":`...)
-	b = append(quote(b, data), `,"channel":`...)
-
-	return finish(append(quote(b, channel), '}'), opText)
+	return internalEvent("pusher_internal:member_removed", `{"user_id":`+string(userID)+`}`, channel)
 }
 
 // encodeEvent encodes an event the application published, whose name and
@@ -207,9 +200,7 @@ func (e pusherError) message() string {
 var errorFrames = func() []frame {
 	frames := make([]frame, errRateLimited+1)
 	for e := errUnknownApplication; e <= errRateLimited; e++ {
-		data := `{"code":` + strconv.Itoa(e.code()) + `,"message":"` + e.message() + `"}`
-		b := append(newPayload(32+len(data)), `{"event":"pusher:error","data":`...)
-		frames[e] = finish(append(quote(b, data), '}'), opText)
+		frames[e] = internalEvent("pusher:error", `{"code":`+strconv.Itoa(e.code())+`,"message":"`+e.message()+`"}`, "")
 	}
 
 	return frames
