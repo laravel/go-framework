@@ -448,7 +448,7 @@ func New(options Options) (*App, error) {
 	logger, logs, loggerErr := newAppLogger(options, cfg, env, packages, prepareErr)
 	conn, dbErr := options.DB, error(nil)
 	if conn == nil && cfg.Database.URL != "" {
-		if conn, dbErr = openDatabase(cfg, logger, options.Drivers, options.QueryListener); dbErr != nil {
+		if conn, dbErr = openDatabase(cfg, cmp.Or(cfg.Database.Default, "default"), cfg.Database.Connection, logger, options.Drivers, options.QueryListener); dbErr != nil {
 			conn = db.Unavailable(dbErr)
 		}
 	}
@@ -822,26 +822,25 @@ func (b base) connection(variable, name string) (*db.DB, error) {
 // DATABASE_URL.
 var errNoDatabase = errors.New("laravel: the application has no database: set DATABASE_URL, such as postgres://postgres@127.0.0.1/laravel")
 
-// openDatabase opens the database DATABASE_URL names.
-func openDatabase(cfg *config.Config, logger *slog.Logger, drivers []db.Driver, listener db.Listener) (*db.DB, error) {
+// openDatabase opens connection under name. It doesn't connect until its
+// first query.
+func openDatabase(cfg *config.Config, name string, connection config.Connection, logger *slog.Logger, drivers []db.Driver, listener db.Listener) (*db.DB, error) {
 	return db.Open(db.Config{
-		URL:            cfg.Database.URL,
+		URL:            connection.URL,
 		BasePath:       cfg.App.BasePath,
-		MaxConnections: cfg.Database.MaxConnections,
-		WriteURL:       cfg.Database.WriteURL,
-		ReadHosts:      cfg.Database.ReadHosts,
-		Sticky:         cfg.Database.Sticky,
-		TimePrecision:  cfg.Database.TimePrecision,
-		MaxLifetime:    cfg.Database.MaxLifetime,
-		Name:           cmp.Or(cfg.Database.Default, "default"),
+		MaxConnections: connection.MaxConnections,
+		WriteURL:       connection.WriteURL,
+		ReadHosts:      connection.ReadHosts,
+		Sticky:         connection.Sticky,
+		TimePrecision:  connection.TimePrecision,
+		MaxLifetime:    connection.MaxLifetime,
+		Name:           name,
 		Logger:         logger,
 		Listener:       listener,
 	}, drivers...)
 }
 
 // openConnections opens the named connections in config.Database.Connections.
-// Like the default database, a connection doesn't connect until its first
-// query.
 func openConnections(cfg *config.Config, logger *slog.Logger, drivers []db.Driver, listener db.Listener) (map[string]*db.DB, error) {
 	connections := map[string]*db.DB{}
 	var errs []error
@@ -851,19 +850,7 @@ func openConnections(cfg *config.Config, logger *slog.Logger, drivers []db.Drive
 			continue
 		}
 
-		conn, err := db.Open(db.Config{
-			URL:            connection.URL,
-			BasePath:       cfg.App.BasePath,
-			MaxConnections: connection.MaxConnections,
-			WriteURL:       connection.WriteURL,
-			ReadHosts:      connection.ReadHosts,
-			Sticky:         connection.Sticky,
-			TimePrecision:  connection.TimePrecision,
-			MaxLifetime:    connection.MaxLifetime,
-			Name:           name,
-			Logger:         logger,
-			Listener:       listener,
-		}, drivers...)
+		conn, err := openDatabase(cfg, name, connection, logger, drivers, listener)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("the database connection %s: %w", name, err))
 			continue
