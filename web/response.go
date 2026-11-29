@@ -45,7 +45,7 @@ type Response struct {
 	// origin is the stack that added the first Then hook, such as a View
 	// call's, for the location of a hook that fails.
 	origin [4]uintptr
-	view   *viewRender
+	view   *renderedView
 	cause  error
 }
 
