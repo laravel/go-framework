@@ -50,12 +50,18 @@ func Transaction(ctx context.Context, fn func(ctx context.Context) error) error 
 }
 
 // transaction runs fn in a transaction on d, as [Transaction] does.
-func (d *DB) transaction(ctx context.Context, fn func(tx *DB) error) (err error) {
+func (d *DB) transaction(ctx context.Context, fn func(tx *DB) error) error {
 	tx, err := d.Begin(ctx)
 	if err != nil {
 		return err
 	}
 
+	return d.complete(ctx, tx, fn)
+}
+
+// complete runs fn in tx, then commits tx, or rolls it back when fn fails
+// or panics.
+func (d *DB) complete(ctx context.Context, tx *DB, fn func(tx *DB) error) error {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			_ = tx.Rollback(ctx)
@@ -70,7 +76,7 @@ func (d *DB) transaction(ctx context.Context, fn func(tx *DB) error) (err error)
 		return err
 	}
 
-	err = tx.Commit(ctx)
+	err := tx.Commit(ctx)
 	if held, ok := errors.AsType[*AfterCommitError](err); ok {
 		// The data is committed, so the caller has nothing to undo or retry.
 		d.report(ctx, held)

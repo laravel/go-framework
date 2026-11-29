@@ -1,8 +1,10 @@
 package db_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -249,6 +251,32 @@ func TestFreshDropsEveryTableThenMigrates(t *testing.T) {
 		}
 		if _, err := conn.Exec(ctx, "select * from parent_ids"); err == nil {
 			t.Error("the view outlived Fresh")
+		}
+	})
+}
+
+func TestMigrateReportsWorkThatFailedAfterAMigrationCommitted(t *testing.T) {
+	eachIsolatedDatabase(t, func(t *testing.T, _ *db.DB, url string) {
+		var log bytes.Buffer
+		conn, err := db.Open(db.Config{URL: url, Logger: slog.New(slog.NewTextHandler(&log, nil))}, drivers...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		notify := func(ctx context.Context) error {
+			return db.AfterCommit(ctx, func(context.Context) error { return errors.New("the mailer is down") })
+		}
+		migrator := db.Migrator{DB: conn, Migrations: []db.Migration{
+			{Name: "2026_11_10_120000_notify_admins", Run: notify},
+			{Name: "2026_11_10_130000_create_flights_table", Run: createTable("flights")},
+		}}
+
+		// The first migration committed, so migrate goes on to the next.
+		if ran, err := migrator.Migrate(t.Context()); ran != 2 || err != nil {
+			t.Fatalf("Migrate ran %d with error %v, want 2", ran, err)
+		}
+		if !strings.Contains(log.String(), "the mailer is down") {
+			t.Errorf("the log is %q, want the failure after the commit reported", log.String())
 		}
 	})
 }

@@ -351,7 +351,7 @@ func (t *sqliteTable) rebuildSQL(b *Blueprint) []string {
 // transaction can't change it. When check is set, the transaction fails if it
 // leaves a row that refers to a missing one. A transaction already under way
 // runs fn as a savepoint, with the checks as they are.
-func (d *DB) sqliteWithoutForeignKeys(ctx context.Context, check bool, fn func(tx *DB) error) (err error) {
+func (d *DB) sqliteWithoutForeignKeys(ctx context.Context, check bool, fn func(tx *DB) error) error {
 	if d.err != nil {
 		return d.err
 	}
@@ -379,25 +379,14 @@ func (d *DB) sqliteWithoutForeignKeys(ctx context.Context, check bool, fn func(t
 	if err != nil {
 		return d.wrap("begin", err)
 	}
-	tx := d.child(transaction{Tx: sqlTx, depth: 1, frame: &frame{}})
 
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			_ = tx.Rollback(ctx)
-			panic(recovered)
+	return d.complete(ctx, d.child(transaction{Tx: sqlTx, depth: 1, frame: &frame{}}), func(tx *DB) error {
+		if err := fn(tx); err != nil || !check {
+			return err
 		}
-	}()
 
-	if err := fn(tx); err != nil {
-		return errors.Join(err, tx.Rollback(ctx))
-	}
-	if check {
-		if err := tx.checkForeignKeys(ctx); err != nil {
-			return errors.Join(err, tx.Rollback(ctx))
-		}
-	}
-
-	return tx.Commit(ctx)
+		return tx.checkForeignKeys(ctx)
+	})
 }
 
 func (d *DB) checkForeignKeys(ctx context.Context) error {
