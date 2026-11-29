@@ -140,13 +140,13 @@ func (b *Builder[T]) checkMode(s *Searcher, ix *index, dialect db.Dialect) error
 	}
 	// An engine that keeps an index may embed a model that Laravel doesn't
 	// itself, and says so when it can't...
-	if !ix.embeds() && s.engine() == nil {
+	if !ix.embeds() && s.engine == nil {
 		errs = append(errs, fmt.Errorf("search: a %s search of `%s` compares embeddings, but Laravel doesn't embed `%[2]s`; give it a SearchEmbeddingDimensions method that returns your embedding model's dimensions, such as func (%s) SearchEmbeddingDimensions() int { return 1536 }, and add a vector column called embedding to its table", name, ix.Model, ix.Model.Name()))
 	}
-	if _, discards := s.engine().(Discard); s.cfg.Embedder == nil && !discards && (s.engine() == nil || ix.embeds()) {
+	if _, discards := s.engine.(Discard); s.cfg.Embedder == nil && !discards && (s.engine == nil || ix.embeds()) {
 		errs = append(errs, s.noEmbedder(ix, name+" search"))
 	}
-	if s.engine() == nil && dialect != db.Postgres && dialect != db.MariaDB {
+	if s.engine == nil && dialect != db.Postgres && dialect != db.MariaDB {
 		database := map[db.Dialect]string{db.SQLite: "SQLite", db.MySQL: "MySQL"}[dialect]
 		errs = append(errs, fmt.Errorf("search: the `database` engine runs a %s search of `%s` on PostgreSQL with pgvector and on MariaDB 11.7 or later, but the database is %s; use one of them, or set SEARCH_ENGINE to an engine that keeps an index", name, ix.Model, database))
 	}
@@ -182,7 +182,7 @@ func (b *Builder[T]) weighed() (float64, float64) {
 // search, for a model that Laravel doesn't embed, whose engine embeds the
 // terms itself, and on the discard engine, which finds nothing.
 func (b *Builder[T]) vector(ctx context.Context, s *Searcher, ix *index) (db.Vector, error) {
-	if _, discards := s.engine().(Discard); b.mode == TextSearch || !ix.embeds() || discards {
+	if _, discards := s.engine.(Discard); b.mode == TextSearch || !ix.embeds() || discards {
 		return nil, nil
 	}
 	vectors, err := s.embed(ctx, ix, []string{b.terms})
@@ -343,7 +343,7 @@ func (s *Searcher) embedRows(ctx context.Context, ix *index, rows reflect.Value,
 			documents[i].Values[EmbeddingColumn] = vectors[j]
 		}
 	}
-	if s.engine() != nil {
+	if s.engine != nil {
 		return nil
 	}
 	// A row without text stores NULL, so it loses the embedding of the

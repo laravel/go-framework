@@ -83,7 +83,7 @@ func (s *Searcher) Listener() event.Listener {
 // discard engine, which keeps nothing, so a sync there embeds nothing, nor on
 // the database engine, unless Laravel embeds the model into its table.
 func (s *Searcher) syncs(ix *index) bool {
-	switch s.engine().(type) {
+	switch s.engine.(type) {
 	case Discard:
 		return false
 	case nil:
@@ -202,7 +202,6 @@ func (ix *index) lockName(key any) string {
 // finds first, in batches of 100, into their documents, or on the database
 // engine into the table's embedding column, which is all it does there.
 func (s *Searcher) apply(ctx context.Context, ix *index, keys []any) error {
-	engine := s.engine()
 	if !s.syncs(ix) || len(keys) == 0 {
 		return nil
 	}
@@ -228,7 +227,7 @@ func (s *Searcher) apply(ctx context.Context, ix *index, keys []any) error {
 			return err
 		}
 	}
-	if engine == nil {
+	if s.engine == nil {
 		return nil
 	}
 	var missing []any
@@ -238,12 +237,12 @@ func (s *Searcher) apply(ctx context.Context, ix *index, keys []any) error {
 		}
 	}
 	if len(documents) > 0 {
-		if err := engine.Upsert(ctx, &ix.Index, documents); err != nil {
+		if err := s.engine.Upsert(ctx, &ix.Index, documents); err != nil {
 			return err
 		}
 	}
 	if len(missing) > 0 {
-		return engine.Delete(ctx, &ix.Index, missing)
+		return s.engine.Delete(ctx, &ix.Index, missing)
 	}
 
 	return nil

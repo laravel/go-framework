@@ -212,7 +212,7 @@ func (b *Builder[T]) Get(ctx context.Context) ([]T, error) {
 	if err != nil {
 		return []T{}, err
 	}
-	if s.engine() == nil {
+	if s.engine == nil {
 		switch b.mode {
 		case SemanticSearch, HybridSearch:
 			keys, err := b.databaseKeys(ctx, ix, vector)
@@ -241,14 +241,14 @@ func (b *Builder[T]) Raw(ctx context.Context) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if s.engine() == nil {
+	if s.engine == nil {
 		return nil, fmt.Errorf("search: the `database` engine runs `search.Query[%s]` as a query of the model's table, so it has no raw response; use Get, or set SEARCH_ENGINE to an engine that keeps an index", ix.Model)
 	}
 	vector, err := b.vector(ctx, s, ix)
 	if err != nil {
 		return nil, err
 	}
-	hits, err := s.engine().Search(ctx, &ix.Index, b.request(0, b.limit, false, vector))
+	hits, err := s.engine.Search(ctx, &ix.Index, b.request(0, b.limit, false, vector))
 
 	return hits.Raw, err
 }
@@ -279,7 +279,7 @@ func (b *Builder[T]) Keys(ctx context.Context) ([]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if s.engine() != nil {
+	if s.engine != nil {
 		keys, _, err := b.found(ctx, s, ix, b.request(0, b.limit, false, vector))
 		return keys, err
 	}
@@ -322,7 +322,7 @@ func (b *Builder[T]) Paginate(ctx context.Context, page pagination.Page) (*pagin
 	if err != nil {
 		return nil, err
 	}
-	if s.engine() == nil {
+	if s.engine == nil {
 		var paginator *pagination.Paginator[T]
 		switch b.mode {
 		case TextSearch:
@@ -373,7 +373,7 @@ func (b *Builder[T]) SimplePaginate(ctx context.Context, page pagination.Page) (
 	if err != nil {
 		return nil, err
 	}
-	if s.engine() == nil {
+	if s.engine == nil {
 		var paginator *pagination.SimplePaginator[T]
 		switch b.mode {
 		case TextSearch:
@@ -427,7 +427,7 @@ func (b *Builder[T]) prepare(ctx context.Context) (*Builder[T], *Searcher, *inde
 		errs = append(errs, ix.check(o.Column, "sort", "sortable", func(f Field) bool { return f.Sort }))
 	}
 	errs = append(errs, b.checkMode(s, ix, db.From(ctx).Dialect()))
-	if s.engine() == nil && ix.doc != nil {
+	if s.engine == nil && ix.doc != nil {
 		for _, f := range b.filters {
 			errs = append(errs, ix.checkColumn(f.Column))
 		}
@@ -658,7 +658,7 @@ func (b *Builder[T]) hits(ctx context.Context, s *Searcher, ix *index, request R
 // found returns the keys of the matches that request asks the engine for,
 // and the number that match in all.
 func (b *Builder[T]) found(ctx context.Context, s *Searcher, ix *index, request Request) ([]any, int, error) {
-	hits, err := s.engine().Search(ctx, &ix.Index, request)
+	hits, err := s.engine.Search(ctx, &ix.Index, request)
 	if err != nil {
 		return nil, 0, err
 	}

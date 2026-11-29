@@ -108,9 +108,9 @@ type Searcher struct {
 	cfg     Config
 	indexes []*index
 	byType  map[reflect.Type]*index
-	// configured is the engine SEARCH_ENGINE names, or nil for the
-	// database engine.
-	configured Engine
+	// engine is the engine SEARCH_ENGINE names, which keeps the indexes,
+	// or nil for the database engine, which searches each model's table.
+	engine Engine
 }
 
 // An index is a searchable model: its tags' declaration, and the optional
@@ -158,7 +158,7 @@ func New(cfg Config) (*Searcher, error) {
 	s := &Searcher{cfg: cfg, byType: map[reflect.Type]*index{}}
 	var errs []error
 	if name := cfg.Engine; name != "" && name != "database" {
-		if s.configured = cfg.Engines[name]; s.configured == nil {
+		if s.engine = cfg.Engines[name]; s.engine == nil {
 			names := slices.Sorted(maps.Keys(cfg.Engines))
 			errs = append(errs, fmt.Errorf("search: SEARCH_ENGINE is set to %q, which isn't a search engine: use database, %s, or an engine in laravel.Options.SearchEngines", name, strings.Join(names, ", ")))
 		}
@@ -284,16 +284,10 @@ func from(ctx context.Context, function string) *Searcher {
 	panic(function + " needs an application with search, but the application has none: build it with laravel.New")
 }
 
-// engine returns the engine that keeps the indexes, or nil for the database
-// engine, which searches each model's table and keeps no index.
-func (s *Searcher) engine() Engine {
-	return s.configured
-}
-
 // indexless returns the name of the engine when it keeps no indexes, which
 // is database or discard, or else "".
 func (s *Searcher) indexless() string {
-	switch s.engine().(type) {
+	switch s.engine.(type) {
 	case nil:
 		return "database"
 	case Discard:
@@ -371,14 +365,13 @@ func (s *Searcher) Import(ctx context.Context, model string, fresh bool) (Result
 		return Result{}, err
 	}
 	imported := Result{Model: ix.name(), Index: ix.Name, Queued: s.cfg.Queue, Engine: s.indexless()}
-	engine := s.engine()
 	rows := ix.rows().Reselect(ix.keyColumn())
 	switch {
 	case !s.syncs(ix):
 		imported.Skipped = true
 		return imported, nil
-	case fresh && engine != nil:
-		if err := engine.Flush(ctx, &ix.Index); err != nil {
+	case fresh && s.engine != nil:
+		if err := s.engine.Flush(ctx, &ix.Index); err != nil {
 			return imported, err
 		}
 	}
@@ -405,7 +398,7 @@ func (s *Searcher) Flush(ctx context.Context, model string) (Result, error) {
 		return flushed, nil
 	}
 
-	return flushed, s.engine().Flush(ctx, &ix.Index)
+	return flushed, s.engine.Flush(ctx, &ix.Index)
 }
 
 // SyncIndexes creates the index of each searchable model when it's missing,
@@ -425,12 +418,12 @@ func (s *Searcher) SyncIndexes(ctx context.Context, models ...string) ([]Result,
 			indexes = append(indexes, ix)
 		}
 	}
-	engine, indexless := s.engine(), s.indexless()
+	indexless := s.indexless()
 	results := make([]Result, 0, len(indexes))
 	for _, ix := range indexes {
 		result := Result{Model: ix.name(), Index: ix.Name, Engine: indexless, Skipped: indexless != ""}
 		if !result.Skipped {
-			if err := engine.SyncIndex(ctx, &ix.Index); err != nil {
+			if err := s.engine.SyncIndex(ctx, &ix.Index); err != nil {
 				return results, fmt.Errorf("search: index %s of %s: %w", ix.Name, ix.Model, err)
 			}
 		}
@@ -457,7 +450,7 @@ func (s *Searcher) DeleteIndex(ctx context.Context, name string) (deleted, index
 		return deleted, indexless, nil
 	}
 
-	return deleted, "", s.engine().DeleteIndex(ctx, deleted)
+	return deleted, "", s.engine.DeleteIndex(ctx, deleted)
 }
 
 // Discard is an [Engine] that keeps no documents and finds nothing, which
