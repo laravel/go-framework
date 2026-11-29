@@ -109,14 +109,11 @@ func (a *assets) override(static, namespace, name string) (string, bool) {
 // namespace has a file of that name.
 func (a *assets) read(namespace, name string) ([]byte, bool) {
 	files := a.namespaces[namespace]
-	if files == nil || !fs.ValidPath(name) || name == "." {
+	if files == nil || !fs.ValidPath(name) {
 		return nil, false
 	}
 
-	info, err := fs.Stat(files, name)
-	if err != nil || !info.Mode().IsRegular() {
-		return nil, false
-	}
+	// Reading a directory fails, so only files are served.
 	contents, err := fs.ReadFile(files, name)
 	if err != nil {
 		return nil, false

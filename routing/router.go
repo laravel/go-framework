@@ -474,10 +474,6 @@ func caller() string {
 
 // functionName returns a handler's name, such as app/handlers/users.Show.
 func functionName(handler web.Handler) string {
-	if handler == nil {
-		return ""
-	}
-
 	function := runtime.FuncForPC(reflect.ValueOf(handler).Pointer())
 	if function == nil {
 		return ""

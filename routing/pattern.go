@@ -8,10 +8,9 @@ import (
 	"slices"
 	"strings"
 
+	"go.laravel.com/internal/routepattern"
 	"go.laravel.com/web"
 )
-
-var identifier = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // expand returns the [http.ServeMux] paths a route's URI stands for, and
 // its parameters' names. A URI with optional parameters is one path for
@@ -27,29 +26,29 @@ func expand(uri string) (paths, params []string, err error) {
 	segments := strings.Split(strings.TrimPrefix(uri, "/"), "/")
 	required := len(segments)
 	for i, segment := range segments {
-		name, _, kind, err := parseSegment(segment)
+		name, _, kind, err := routepattern.Parse(segment)
 		if err != nil {
 			return nil, nil, err
 		}
 
 		switch kind {
-		case parameter:
+		case routepattern.Parameter:
 			segments[i] = "{" + name + "}"
-		case wildcard:
+		case routepattern.Wildcard:
 			segments[i] = "{" + name + "...}"
 		}
 
 		switch {
-		case kind == optional:
+		case kind == routepattern.Optional:
 			required = min(required, i)
 			segments[i] = "{" + name + "}"
 		case required < len(segments):
 			return nil, nil, fmt.Errorf("only the last parameters of a path may be optional, and %q follows one", segment)
-		case kind == wildcard && i < len(segments)-1:
+		case kind == routepattern.Wildcard && i < len(segments)-1:
 			return nil, nil, fmt.Errorf("%q matches the rest of the path, so it must come last", segment)
 		}
 
-		if kind != literal {
+		if kind != routepattern.Literal {
 			if slices.Contains(params, name) {
 				return nil, nil, fmt.Errorf("the parameter %q appears twice", name)
 			}
@@ -67,48 +66,12 @@ func expand(uri string) (paths, params []string, err error) {
 	return paths, params, nil
 }
 
-type kind int
-
-const (
-	literal kind = iota
-	parameter
-	optional
-	wildcard
-)
-
-// parseSegment parses one segment of a route's path: the parameter's name,
-// the field after its colon, as slug in {post:slug}, and its kind.
-func parseSegment(segment string) (name, field string, k kind, err error) {
-	if segment == "" {
-		return "", "", literal, errors.New("a path can't have an empty segment")
-	}
-	if !strings.ContainsAny(segment, "{}") {
-		return "", "", literal, nil
-	}
-	if !strings.HasPrefix(segment, "{") || !strings.HasSuffix(segment, "}") {
-		return "", "", literal, fmt.Errorf("%q mixes text and a parameter: a parameter fills a whole segment, as in /users/{user}", segment)
-	}
-
-	name, k = segment[1:len(segment)-1], parameter
-	if trimmed, ok := strings.CutSuffix(name, "?"); ok {
-		name, k = trimmed, optional
-	} else if trimmed, ok := strings.CutSuffix(name, "..."); ok {
-		name, k = trimmed, wildcard
-	}
-	name, field, hasField := strings.Cut(name, ":")
-	if !identifier.MatchString(name) || hasField && (k == wildcard || !identifier.MatchString(field)) {
-		return "", "", literal, fmt.Errorf("%q isn't a parameter: write {name}, {name?}, {name...}, or {name:field}, where name and field have letters, digits, and underscores", segment)
-	}
-
-	return name, field, k, nil
-}
-
 // fields returns the field each parameter of uri names after a colon, as
 // slug in {post:slug}, or nil when none does.
 func fields(uri string) map[string]string {
 	var named map[string]string
 	for segment := range strings.SplitSeq(uri, "/") {
-		if name, field, _, err := parseSegment(segment); err == nil && field != "" {
+		if name, field, _, err := routepattern.Parse(segment); err == nil && field != "" {
 			if named == nil {
 				named = map[string]string{}
 			}
@@ -137,7 +100,7 @@ func parseDomain(pattern string) (*domain, error) {
 	for _, text := range strings.Split(pattern, ".") {
 		if name, ok := strings.CutPrefix(text, "{"); ok && strings.HasSuffix(name, "}") {
 			name = strings.TrimSuffix(name, "}")
-			if !identifier.MatchString(name) {
+			if !routepattern.IsName(name) {
 				return nil, fmt.Errorf("%q isn't a domain parameter: write {name}", text)
 			}
 			parsed.labels = append(parsed.labels, label{text: name, param: true})
@@ -145,7 +108,7 @@ func parseDomain(pattern string) (*domain, error) {
 			continue
 		}
 
-		if !isHostLabel(text) {
+		if !routepattern.IsHostLabel(text) {
 			return nil, fmt.Errorf("the domain %q must be host labels or {parameters}, without a scheme or a port", pattern)
 		}
 		parsed.labels = append(parsed.labels, label{text: strings.ToLower(text)})
@@ -164,7 +127,7 @@ func (d *domain) match(host string) (params []string, ok bool) {
 
 	for i, label := range d.labels {
 		switch {
-		case label.param && isHostLabel(labels[i]):
+		case label.param && routepattern.IsHostLabel(labels[i]):
 			params = append(params, label.text, labels[i])
 		case label.param || label.text != labels[i]:
 			return nil, false
@@ -172,20 +135,6 @@ func (d *domain) match(host string) (params []string, ok bool) {
 	}
 
 	return params, true
-}
-
-func isHostLabel(label string) bool {
-	if label == "" {
-		return false
-	}
-	for _, char := range []byte(label) {
-		isLetter := char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z'
-		if !isLetter && (char < '0' || char > '9') && char != '-' && char != '_' {
-			return false
-		}
-	}
-
-	return true
 }
 
 var placeholder = regexp.MustCompile(`\{([A-Za-z_][A-Za-z0-9_]*)(?::[A-Za-z_][A-Za-z0-9_]*)?(\?|\.\.\.)?\}`)
