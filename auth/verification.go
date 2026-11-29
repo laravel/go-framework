@@ -110,21 +110,9 @@ func VerifyEmail[U any](r *web.Request) (*U, error) {
 		return nil, ErrUnauthenticated
 	}
 
-	switch err := urls.Verify(r, r.URL); {
-	case errors.Is(err, urls.ErrExpired):
-		return nil, &web.Error{Status: http.StatusForbidden, Message: "This link has expired.", Err: err}
-	case errors.Is(err, urls.ErrInvalidSignature):
-		return nil, &web.Error{Status: http.StatusForbidden, Message: "Invalid signature.", Err: err}
-	case err != nil:
-		return nil, err
-	}
-
 	f := fieldsOf(user)
-	matches := func(name, expected string) int {
-		return subtle.ConstantTimeCompare([]byte(r.PathValue(name)), []byte(expected))
-	}
-	if matches("id", f.id())&matches("hash", emailHash(f.email())) != 1 {
-		return nil, ErrInvalidVerificationLink
+	if err := checkVerificationLink(r, f); err != nil {
+		return nil, err
 	}
 	if f.emailVerified() {
 		return user, nil
@@ -151,6 +139,28 @@ func VerifyEmail[U any](r *web.Request) (*U, error) {
 	g.set(fresh)
 
 	return fresh, nil
+}
+
+// checkVerificationLink returns an error unless r is a signed link that
+// hasn't expired, for the user's ID and current email address.
+func checkVerificationLink(r *web.Request, f fields) error {
+	switch err := urls.Verify(r, r.URL); {
+	case errors.Is(err, urls.ErrExpired):
+		return &web.Error{Status: http.StatusForbidden, Message: "This link has expired.", Err: err}
+	case errors.Is(err, urls.ErrInvalidSignature):
+		return &web.Error{Status: http.StatusForbidden, Message: "Invalid signature.", Err: err}
+	case err != nil:
+		return err
+	}
+
+	matches := func(name, expected string) int {
+		return subtle.ConstantTimeCompare([]byte(r.PathValue(name)), []byte(expected))
+	}
+	if matches("id", f.id())&matches("hash", emailHash(f.email())) != 1 {
+		return ErrInvalidVerificationLink
+	}
+
+	return nil
 }
 
 func emailHash(email string) string {
