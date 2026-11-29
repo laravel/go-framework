@@ -120,31 +120,18 @@ func (w *Worker) Process(ctx context.Context, job Reserved) (Processed, error) {
 	}
 
 	spanCtx, span := startSpan(ctx, p, pl, messagingSystem(job))
-	var res *result
-	defer func() {
-		if span != nil {
-			var r result
-			if res != nil {
-				r = *res
-			}
-			endSpan(span, r)
-		}
-	}()
-	res = w.exhausted(ctx, job, p, options, counted)
-	if res == nil {
+	res, exhausted := w.exhausted(ctx, job, p, options, counted)
+	if !exhausted {
 		stop := w.heartbeat(ctx, job)
-		ran := w.q.attempt(spanCtx, p, pl, options)
+		res = w.q.attempt(spanCtx, p, pl, options)
 		stop()
 		if counted != nil {
 			counted.finished(ctx)
 		}
-		ran = ran.waitForLimit(ctx, p, options).withinRetryFor(ctx, p, options, job.Attempts())
-		res = &ran
+		res = res.waitForLimit(ctx, p, options).withinRetryFor(ctx, p, options, job.Attempts())
 	}
-
-	outcome, err := w.settle(ctx, spanCtx, job, p, pl, options, counted, *res)
-	endSpan(span, *res)
-	span = nil
+	outcome, err := w.settle(ctx, spanCtx, job, p, pl, options, counted, res)
+	endSpan(span, res)
 	if err != nil {
 		return Processed{}, err
 	}
@@ -158,35 +145,28 @@ func (w *Worker) Process(ctx context.Context, job Reserved) (Processed, error) {
 }
 
 // exhausted fails a job that has run past its RetryFor or its Tries, or
-// that stopped its last worker on its last MaxErrors.
-func (w *Worker) exhausted(ctx context.Context, job Reserved, p *payload, options Options, counted *errorCount) *result {
-	if expired(ctx, p, options) {
-		r := failure(fmt.Errorf("queue: %s has run past its RetryFor", p.Job), false)
-		return &r
+// that stopped its last worker on its last MaxErrors, and reports whether
+// it did.
+func (w *Worker) exhausted(ctx context.Context, job Reserved, p *payload, options Options, counted *errorCount) (result, bool) {
+	if expiresWithin(ctx, p, options, 0) {
+		return failure(fmt.Errorf("queue: %s has run past its RetryFor", p.Job), false), true
 	}
 	if options.RetryFor == 0 && job.Attempts() > options.tries() {
-		r := failure(fmt.Errorf("queue: %s has been attempted more than its %d Tries allow", p.Job, options.tries()), false)
-		return &r
+		return failure(fmt.Errorf("queue: %s has been attempted more than its %d Tries allow", p.Job, options.tries()), false), true
 	}
 	if counted == nil || counted.started(ctx) {
-		return nil
+		return result{}, false
 	}
 	w.q.shared.logger.WarnContext(ctx, "the worker running this job stopped before it finished, which counts as an error")
 	if counted.exceeded(ctx) {
-		r := failure(fmt.Errorf("queue: %s stopped its worker, and that was the last of its %d MaxErrors", p.Job, counted.max), false)
-		return &r
+		return failure(fmt.Errorf("queue: %s stopped its worker, and that was the last of its %d MaxErrors", p.Job, counted.max), false), true
 	}
 
-	return nil
+	return result{}, false
 }
 
-// expired reports whether the job has run past its RetryFor, on the clock
-// of the application that ctx carries.
-func expired(ctx context.Context, p *payload, options Options) bool {
-	return expiresWithin(ctx, p, options, 0)
-}
-
-// expiresWithin reports whether the job's RetryFor ends within d.
+// expiresWithin reports whether the job's RetryFor ends within d, on the
+// clock of the application that ctx carries.
 func expiresWithin(ctx context.Context, p *payload, options Options, d time.Duration) bool {
 	return options.RetryFor > 0 && p.DispatchedAt+int64(options.RetryFor/time.Second) <= scope.Now(ctx).Add(d).Unix()
 }
@@ -372,10 +352,8 @@ func (q *Queue) runFailed(ctx context.Context, p *payload, pl place, options Opt
 	if !ok || !d.failed.IsValid() {
 		return
 	}
-	timeout := options.timeout()
-	ctx, cancel := context.WithTimeoutCause(ctx, timeout, &TimeoutError{Timeout: timeout})
+	ctx, _, cancel := q.runContext(ctx, p, pl, options)
 	defer cancel()
-	ctx = q.runContext(context.WithValue(ctx, attemptKey{}, &Attempt{id: p.ID, name: p.Job, connection: pl.connection, queue: pl.queue, number: pl.number, batch: p.Batch, q: q}))
 	job, decodeErr := q.decode(ctx, d, p.Data)
 	if decodeErr != nil {
 		return
@@ -385,43 +363,46 @@ func (q *Queue) runFailed(ctx context.Context, p *payload, pl place, options Opt
 	}
 }
 
-// runContext returns the context of a job's run, as Config.Unit makes it.
-func (q *Queue) runContext(ctx context.Context) context.Context {
+// runContext returns the context of a run of the job's Handle or Failed:
+// limited to its timeout, with its [Attempt], as Config.Unit makes it.
+func (q *Queue) runContext(ctx context.Context, p *payload, pl place, options Options) (context.Context, *Attempt, context.CancelFunc) {
+	timeout := options.timeout()
+	ctx, cancel := context.WithTimeoutCause(ctx, timeout, &TimeoutError{Timeout: timeout})
+	a := &Attempt{id: p.ID, name: p.Job, connection: pl.connection, queue: pl.queue, number: pl.number, batch: p.Batch, q: q}
+	ctx = context.WithValue(ctx, attemptKey{}, a)
 	if unit := q.shared.cfg.Unit; unit != nil {
-		return unit(ctx)
+		ctx = unit(ctx)
 	}
 
-	return ctx
+	return ctx, a, cancel
 }
 
 // attempt runs one attempt of the job: its middleware and Handle, then the
 // rest of its chain and its batch's bookkeeping.
-func (q *Queue) attempt(ctx context.Context, p *payload, pl place, options Options) (res result) {
+func (q *Queue) attempt(ctx context.Context, p *payload, pl place, options Options) result {
+	cancelled := false
 	if p.Batch != "" && q.shared.cfg.Batches != nil {
-		cancelled, err := q.shared.cfg.Batches.cancelled(ctx, p.Batch)
-		switch {
-		case err != nil:
-			return failure(err, true)
-		case cancelled:
-			res := result{kind: ranSkipped}
-			if err := q.recordMember(ctx, p, memberSkipped, p.Chain.memberIDs(), nil, nil); err != nil {
-				return failure(err, true)
-			}
-
-			return res
-		}
-	}
-
-	res, a := q.run(ctx, p, pl, options)
-	if (res.kind == ranDebounced || res.kind == ranMissingModels) && p.Batch != "" {
-		if err := q.recordMember(ctx, p, memberSkipped, p.Chain.memberIDs(), nil, nil); err != nil {
+		var err error
+		if cancelled, err = q.shared.cfg.Batches.cancelled(ctx, p.Batch); err != nil {
 			return failure(err, true)
 		}
 	}
-	if res.kind != ranSucceeded && res.kind != ranDeleted {
-		return res
+	res := result{kind: ranSkipped}
+	var a *Attempt
+	if !cancelled {
+		res, a = q.run(ctx, p, pl, options)
 	}
-	if err := q.continueChain(ctx, p, a); err != nil {
+
+	var err error
+	switch res.kind {
+	case ranSkipped, ranDebounced, ranMissingModels:
+		if p.Batch != "" {
+			err = q.recordMember(ctx, p, memberSkipped, p.Chain.memberIDs(), nil, nil)
+		}
+	case ranSucceeded, ranDeleted:
+		err = q.continueChain(ctx, p, a)
+	}
+	if err != nil {
 		return failure(err, true)
 	}
 
@@ -437,11 +418,8 @@ func (q *Queue) run(ctx context.Context, p *payload, pl place, options Options) 
 	if q.superseded(ctx, p) {
 		return result{kind: ranDebounced}, nil
 	}
-	timeout := options.timeout()
-	ctx, cancel := context.WithTimeoutCause(ctx, timeout, &TimeoutError{Timeout: timeout})
+	ctx, a, cancel := q.runContext(ctx, p, pl, options)
 	defer cancel()
-	a := &Attempt{id: p.ID, name: p.Job, connection: pl.connection, queue: pl.queue, number: pl.number, batch: p.Batch, q: q}
-	ctx = q.runContext(context.WithValue(ctx, attemptKey{}, a))
 	job, err := q.decode(ctx, d, p.Data)
 	if err != nil {
 		return q.unrestorable(ctx, options, err), nil
@@ -501,61 +479,56 @@ func runSafely(ctx context.Context, fn func(ctx context.Context) error) (err err
 }
 
 // continueChain dispatches the next step of the job's chain, with the jobs
-// it added, in the job's message group, and records its success in its
-// batch.
+// its attempt added, in the job's message group, and records its success
+// in its batch.
 func (q *Queue) continueChain(ctx context.Context, p *payload, a *Attempt) error {
+	a.mu.Lock()
 	rest := p.Chain
 	rest.Group = p.Group
-	var added []link
-	cancel := false
-	if a != nil {
-		a.mu.Lock()
-		rest.Jobs = slices.Concat(a.prepended, p.Chain.Jobs, a.appended)
-		added, cancel = a.added, a.cancel
-		a.mu.Unlock()
+	rest.Jobs = slices.Concat(a.prepended, p.Chain.Jobs, a.appended)
+	added, cancel := a.added, a.cancel
+	a.mu.Unlock()
+	if p.Batch == "" {
+		return q.dispatchChain(ctx, rest, "", 0)
 	}
 
-	if p.Batch != "" {
-		store := q.shared.cfg.Batches
-		if store == nil {
-			return errNoBatches
-		}
-		if cancel {
-			if err := store.cancel(ctx, p.Batch); err != nil {
-				return err
-			}
-		}
-		var addedMembers []chain
-		var joined []string
-		for _, l := range added {
-			if l.Batch != nil {
-				return errors.New("queue: a batch can't hold another batch")
-			}
-			addedMembers = append(addedMembers, chain{Jobs: []link{l}, Connection: p.Chain.Connection, Queue: p.Chain.Queue, Group: p.Group})
-			joined = append(joined, l.memberID())
-		}
-		original := p.Chain.memberIDs()
-		for _, l := range rest.Jobs {
-			if l.Batch != nil {
-				return errors.New("queue: a chain in a batch can't hold another batch")
-			}
-			if !slices.Contains(original, l.memberID()) {
-				joined = append(joined, l.memberID())
-			}
-		}
-		if err := q.recordMember(ctx, p, memberSucceeded, original, joined, nil); err != nil {
+	store := q.shared.cfg.Batches
+	if store == nil {
+		return errNoBatches
+	}
+	if cancel {
+		if err := store.cancel(ctx, p.Batch); err != nil {
 			return err
 		}
-		for _, m := range addedMembers {
-			if err := q.dispatchChain(ctx, m, p.Batch, 0); err != nil {
-				return err
-			}
+	}
+	var addedMembers []chain
+	var joined []string
+	for _, l := range added {
+		if l.Batch != nil {
+			return errors.New("queue: a batch can't hold another batch")
 		}
-
-		return q.dispatchChain(ctx, rest, p.Batch, 0)
+		addedMembers = append(addedMembers, chain{Jobs: []link{l}, Connection: p.Chain.Connection, Queue: p.Chain.Queue, Group: p.Group})
+		joined = append(joined, l.memberID())
+	}
+	original := p.Chain.memberIDs()
+	for _, l := range rest.Jobs {
+		if l.Batch != nil {
+			return errors.New("queue: a chain in a batch can't hold another batch")
+		}
+		if !slices.Contains(original, l.memberID()) {
+			joined = append(joined, l.memberID())
+		}
+	}
+	if err := q.recordMember(ctx, p, memberSucceeded, original, joined, nil); err != nil {
+		return err
+	}
+	for _, m := range append(addedMembers, rest) {
+		if err := q.dispatchChain(ctx, m, p.Batch, 0); err != nil {
+			return err
+		}
 	}
 
-	return q.dispatchChain(ctx, rest, "", 0)
+	return nil
 }
 
 // recordMember records how a member of a batch ended, and calls the
