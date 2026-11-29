@@ -1,6 +1,7 @@
 package console
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -36,40 +37,58 @@ type editor struct {
 // edit asks p on a terminal in raw mode, and returns the answer once the
 // prompt accepts it.
 func (c *Console) edit(ctx context.Context, file *os.File, p *prompt) (string, error) {
+	e := &editor{selected: -1}
+	e.suggest(p)
+
+	var value string
+	err := c.raw(ctx, file, func() { c.drawEditor(e, p) }, func(answer string) { c.finish(e.rows, p.question, answer, p.multiline) },
+		func(key string) (string, bool) {
+			var done bool
+			value, done = e.press(key, p)
+
+			return value, done
+		})
+
+	return value, err
+}
+
+// raw puts the terminal in raw mode and hands each key pressed to press
+// until it reports an answer, drawing the prompt first and again after
+// each read. finish replaces the prompt with the answer, or with none when
+// ctx ends or Ctrl+C cancels it.
+func (c *Console) raw(ctx context.Context, file *os.File, draw func(), finish func(answer string), press func(key string) (answer string, done bool)) error {
 	fd := int(file.Fd())
 	state, err := term.MakeRaw(fd)
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer term.Restore(fd, state)
 
-	e := &editor{selected: -1}
-	e.suggest(p)
-	c.drawEditor(e, p)
+	draw()
 	for {
 		read, err := c.readKey(ctx, file)
 		switch {
 		case ctx.Err() != nil:
-			c.finishEditor(e, p, "")
-			return "", ctx.Err()
+			finish("")
+			return ctx.Err()
 		case errors.Is(err, interrupted):
-			c.finishEditor(e, p, "")
-			return "", interrupted
+			finish("")
+			return interrupted
 		case err != nil:
-			return "", err
+			return err
 		}
 
 		for _, key := range splitKeys(read) {
 			if key == "\x03" {
-				c.finishEditor(e, p, "")
-				return "", interrupted
+				finish("")
+				return interrupted
 			}
-			if value, done := e.press(key, p); done {
-				c.finishEditor(e, p, value)
-				return value, nil
+			if answer, done := press(key); done {
+				finish(answer)
+				return nil
 			}
 		}
-		c.drawEditor(e, p)
+		draw()
 	}
 }
 
@@ -235,12 +254,13 @@ func (c *Console) redraw(drawn int, lines []string, cursor, column int) int {
 	return c.rows(lines) - below
 }
 
-// finishEditor replaces the prompt with the question and its answer.
-func (c *Console) finishEditor(e *editor, p *prompt, answer string) {
+// finish replaces the rows that a prompt drew with its question and its
+// answer, which a multiline prompt shows on the lines below the question.
+func (c *Console) finish(rows int, question, answer string, multiline bool) {
 	var b strings.Builder
-	clearRows(&b, e.rows)
-	question := terminal.Accent.Paint("›", c.colors.stderr) + " " + p.question
-	if p.multiline && answer != "" {
+	clearRows(&b, rows)
+	question = terminal.Accent.Paint("›", c.colors.stderr) + " " + question
+	if multiline && answer != "" {
 		fmt.Fprintf(&b, "%s\r\n  %s\r\n\r\n", question, strings.ReplaceAll(answer, "\n", "\r\n  "))
 	} else {
 		fmt.Fprintf(&b, "%s %s\r\n\r\n", question, answer)
@@ -259,13 +279,7 @@ func clearRows(b *strings.Builder, rows int) {
 
 // width returns the terminal's width in columns, or 80 when it's unknown.
 func (c *Console) width() int {
-	if file, ok := c.stderr.(*os.File); ok {
-		if width, _, err := term.GetSize(int(file.Fd())); err == nil && width > 0 {
-			return width
-		}
-	}
-
-	return 80
+	return cmp.Or(terminal.Columns(c.stderr), 80)
 }
 
 // rows returns how many terminal rows lines take, as they wrap.
