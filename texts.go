@@ -2,19 +2,11 @@ package laravel
 
 import (
 	"context"
-	"log/slog"
 
-	"go.laravel.com/config"
 	"go.laravel.com/internal/scope"
 	"go.laravel.com/queue"
 	"go.laravel.com/sms"
 )
-
-// newTexter returns the application's texter, with Laravel's senders and
-// those that config.SMS.Senders adds.
-func newTexter(cfg *config.Config, logger *slog.Logger, app *App) (*sms.Texter, error) {
-	return sms.New(sms.Options{Config: cfg.SMS, Queue: app.queueSMS, Logger: logger})
-}
 
 // queueSMS dispatches a job that sends the message, encrypted with the
 // application key.
