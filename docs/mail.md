@@ -700,7 +700,7 @@ The view then shows the image with a `cid:` URL and the same content ID:
 <a name="tracing-and-logging"></a>
 ## Tracing and logging
 
-When your application [exports traces](tracing.md), Laravel traces each email in a `mail.render` span and a `mail.send` span, inside the span of the request, command, or job that sends it. The spans carry the mailable's type, the mailer, the transport, the email's ID, and how many recipients it has, but never addresses, subjects, or bodies. The Resend and SES mailers send with Laravel's [HTTP client](http-client.md), so each `mail.send` span holds the span of its request to the provider, and the [HTTP client fake](http-client.md#testing) answers those requests in your tests. Each successful send also writes a `mail sent` line at the `debug` level that names the mailer, the email's ID, and the mailable's type.
+When your application [exports traces](tracing.md), Laravel traces each email in a `mail.render` span and a `mail.send` span, inside the span of the request, command, or job that sends it. The spans carry the mailable's type, the mailer, the transport, the email's ID, and how many recipients it has, but never addresses, subjects, or bodies. The Resend and SES mailers use Laravel's [HTTP client](http-client.md), so each `mail.send` span includes a child span for the provider request and the [HTTP client fake](http-client.md#testing) intercepts those requests in tests. Each successful send also writes a `mail sent` line at the `debug` level that names the mailer, the email's ID, and the mailable's type.
 
 <a name="writing-a-transport"></a>
 ## Writing a transport
