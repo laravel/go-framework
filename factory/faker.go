@@ -600,19 +600,24 @@ type Unique struct {
 // draws is how many repeated values Unique draws before it adds a number.
 const draws = 10
 
+// numbered adds n to value after a space, as in "Ayla Hirthe 2".
+func numbered(value string, n int) string {
+	return value + " " + strconv.Itoa(n)
+}
+
 // Name returns a full name not previously returned by Unique.Name.
 func (u Unique) Name() string {
-	return u.text("name", u.f.Name, func(name string, n int) string { return fmt.Sprintf("%s %d", name, n) })
+	return u.text("name", u.f.Name, numbered)
 }
 
 // FirstName returns a first name not previously returned by Unique.FirstName.
 func (u Unique) FirstName() string {
-	return u.text("first_name", u.f.FirstName, func(name string, n int) string { return fmt.Sprintf("%s %d", name, n) })
+	return u.text("first_name", u.f.FirstName, numbered)
 }
 
 // LastName returns a last name not previously returned by Unique.LastName.
 func (u Unique) LastName() string {
-	return u.text("last_name", u.f.LastName, func(name string, n int) string { return fmt.Sprintf("%s %d", name, n) })
+	return u.text("last_name", u.f.LastName, numbered)
 }
 
 // UserName returns a username not previously returned by Unique.UserName.
@@ -642,7 +647,7 @@ func (u Unique) Slug() string {
 
 // Company returns a company name not previously returned by Unique.Company.
 func (u Unique) Company() string {
-	return u.text("company", u.f.Company, func(name string, n int) string { return fmt.Sprintf("%s %d", name, n) })
+	return u.text("company", u.f.Company, numbered)
 }
 
 // PhoneNumber returns a phone number not previously returned by
