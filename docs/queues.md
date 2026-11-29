@@ -1150,10 +1150,16 @@ The worker runs continuously until you stop it, printing each job's name without
   the payment service timed out
 ```
 
-Because workers are long-lived processes, they keep running the code they started with until restarted. During local development, you may use `npm run dev` instead of managing a separate worker terminal. It starts your web server, queue worker, scheduler, and Vite dev server together, and restarts the server and worker whenever your Go code or `.env` file changes:
+Because workers are long-lived processes, they keep running the code they started with until restarted. During local development, `npm run dev` starts your web server, queue worker, and Vite dev server. It restarts the server and worker when your Go code or `.env` file changes:
 
 ```shell
 npm run dev
+```
+
+If your application has [scheduled tasks](scheduling.md#running-the-scheduler-locally), run the scheduler in a separate terminal:
+
+```shell
+laravel schedule:work
 ```
 
 <a name="worker-options"></a>

@@ -316,6 +316,18 @@ select * from "posts" where "published_at" is not null and ("featured" = $1 or "
 
 `OrWhereGroup` joins its group with `or`. When a query has other conditions beside an `OrWhere`, put the `OrWhere` inside a group, so a condition that a shared function adds later still applies to every row.
 
+For example, a work order search might match the title or description without regard to case. On PostgreSQL, use `ILIKE` and pass the pattern as a bound value. Group the matches so the status filter applies to both columns:
+
+```go
+pattern := "%pump%"
+orders := db.Table("work_orders").
+	WhereEq("status", "open").
+	WhereGroup(func(q *db.Query) *db.Query {
+		return q.WhereRaw("title ILIKE ?", pattern).
+			OrWhereRaw("description ILIKE ?", pattern)
+	})
+```
+
 <a name="lists-and-ranges"></a>
 ### Lists and ranges
 
