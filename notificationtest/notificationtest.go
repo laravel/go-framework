@@ -23,7 +23,6 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
-	"sync"
 	"testing"
 
 	"go.laravel.com/internal/fake"
@@ -36,8 +35,7 @@ import (
 // client passed to [New]. Fake is safe for concurrent use.
 type Fake struct {
 	t    testing.TB
-	mu   sync.Mutex
-	sent []notification.Sent
+	sent fake.List[notification.Sent]
 }
 
 // New installs a [Fake] on the application that client tests and returns it.
@@ -55,10 +53,7 @@ func New(client interface{ Context() context.Context }) *Fake {
 
 // Record stores the notification messages sent to a single notifiable.
 func (f *Fake) Record(sent notification.Sent) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	f.sent = append(f.sent, sent)
+	f.sent.Add(sent)
 }
 
 // Sent holds a notification of type T as delivered to one notifiable.
@@ -104,7 +99,7 @@ func Message[M, T any](sent Sent[T]) (M, bool) {
 // recipient, in the order they were recorded.
 func (f *Fake) Sent[T any]() []Sent[T] {
 	var sent []Sent[T]
-	for _, s := range f.recorded() {
+	for _, s := range f.sent.All() {
 		if n, ok := s.Notification.(T); ok {
 			sent = append(sent, Sent[T]{Notification: n, Notifiable: s.Notifiable, Mail: s.Mail, Messages: s.Messages, Queued: s.Queued, sent: s})
 		}
@@ -128,10 +123,10 @@ func (f *Fake) AssertSent[T any](match ...func(sent Sent[T]) bool) {
 		}
 	}
 	if len(match) > 0 {
-		f.fail("no matching %s was sent", typeName[T]())
+		f.fail("no matching %s was sent", reflect.TypeFor[T]())
 		return
 	}
-	f.fail("no %s was sent", typeName[T]())
+	f.fail("no %s was sent", reflect.TypeFor[T]())
 }
 
 // AssertSentTo fails the test unless a notification of type T was sent to
@@ -153,10 +148,10 @@ func (f *Fake) AssertSentTo[T any](notifiable any, match ...func(sent Sent[T]) b
 		}
 	}
 	if len(match) > 0 {
-		f.fail("no matching %s was sent to the %T", typeName[T](), notifiable)
+		f.fail("no matching %s was sent to the %T", reflect.TypeFor[T](), notifiable)
 		return
 	}
-	f.fail("no %s was sent to the %T", typeName[T](), notifiable)
+	f.fail("no %s was sent to the %T", reflect.TypeFor[T](), notifiable)
 }
 
 func matches[T any](sent Sent[T], match []func(Sent[T]) bool) bool {
@@ -176,7 +171,7 @@ func (f *Fake) AssertNotSentTo[T any](notifiable any) {
 
 	for _, sent := range f.Sent[T]() {
 		if sent.To(notifiable) {
-			f.fail("a %s was sent to the %T", typeName[T](), notifiable)
+			f.fail("a %s was sent to the %T", reflect.TypeFor[T](), notifiable)
 
 			return
 		}
@@ -189,7 +184,7 @@ func (f *Fake) AssertSentTimes[T any](count int) {
 	f.t.Helper()
 
 	if sent := len(f.Sent[T]()); sent != count {
-		f.fail("want %s sent %d times, got %d", typeName[T](), count, sent)
+		f.fail("want %s sent %d times, got %d", reflect.TypeFor[T](), count, sent)
 	}
 }
 
@@ -204,23 +199,16 @@ func (f *Fake) AssertNotSent[T any]() {
 func (f *Fake) AssertNothingSent() {
 	f.t.Helper()
 
-	if len(f.recorded()) > 0 {
+	if len(f.sent.All()) > 0 {
 		f.fail("want no notifications sent")
 	}
-}
-
-func (f *Fake) recorded() []notification.Sent {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	return append([]notification.Sent(nil), f.sent...)
 }
 
 // fail fails the test, listing what the fake recorded.
 func (f *Fake) fail(format string, args ...any) {
 	f.t.Helper()
 
-	recorded := f.recorded()
+	recorded := f.sent.All()
 	lines := make([]string, len(recorded))
 	for i, sent := range recorded {
 		lines[i] = "\t" + sent.String()
@@ -229,8 +217,4 @@ func (f *Fake) fail(format string, args ...any) {
 		lines = []string{"\tnone"}
 	}
 	f.t.Errorf("%s\nrecorded notifications:\n%s", fmt.Sprintf(format, args...), strings.Join(lines, "\n"))
-}
-
-func typeName[T any]() string {
-	return reflect.TypeFor[T]().String()
 }

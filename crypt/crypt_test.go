@@ -106,15 +106,12 @@ func TestRoundTrips(t *testing.T) {
 		t.Run(cipher.String(), func(t *testing.T) {
 			e := encrypter(t, cipher)
 
-			payload, err := e.EncryptString(plaintext)
-			if err != nil {
-				t.Fatal(err)
-			}
+			payload := e.EncryptString(plaintext)
 			if got, err := e.DecryptString(payload); err != nil || got != plaintext {
 				t.Errorf("DecryptString = %q, %v, want %q", got, err, plaintext)
 			}
 
-			payload, err = e.Encrypt(order{ID: 7, Items: []string{"desk", "lamp"}})
+			payload, err := e.Encrypt(order{ID: 7, Items: []string{"desk", "lamp"}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -137,10 +134,7 @@ func TestPayloadsUseLaravelsFormat(t *testing.T) {
 
 	for cipher, format := range formats {
 		t.Run(cipher.String(), func(t *testing.T) {
-			payload, err := encrypter(t, cipher).EncryptString(plaintext)
-			if err != nil {
-				t.Fatal(err)
-			}
+			payload := encrypter(t, cipher).EncryptString(plaintext)
 
 			json, err := base64.StdEncoding.DecodeString(payload)
 			if err != nil {
@@ -157,8 +151,8 @@ func TestEachPayloadHasItsOwnIV(t *testing.T) {
 	for _, cipher := range ciphers {
 		e := encrypter(t, cipher)
 
-		first, _ := e.EncryptString(plaintext)
-		second, _ := e.EncryptString(plaintext)
+		first := e.EncryptString(plaintext)
+		second := e.EncryptString(plaintext)
 		if first == second {
 			t.Errorf("%s: two payloads of one value are equal", cipher)
 		}
@@ -182,12 +176,9 @@ func TestRejectsTamperedPayloads(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.cipher.String()+"/"+tt.field, func(t *testing.T) {
 			e := encrypter(t, tt.cipher)
-			payload, err := e.EncryptString(plaintext)
-			if err != nil {
-				t.Fatal(err)
-			}
+			payload := e.EncryptString(plaintext)
 
-			_, err = e.DecryptString(tamper(t, payload, flip(tt.field)))
+			_, err := e.DecryptString(tamper(t, payload, flip(tt.field)))
 			if !errors.Is(err, tt.want) {
 				t.Errorf("DecryptString error = %v, want %v", err, tt.want)
 			}
@@ -237,7 +228,7 @@ func TestRejectsPayloadsEncryptedWithAnotherKey(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		payload, _ := other.EncryptString(plaintext)
+		payload := other.EncryptString(plaintext)
 
 		if _, err := encrypter(t, cipher).DecryptString(payload); !errors.Is(err, want) {
 			t.Errorf("%s: DecryptString error = %v, want %v", cipher, err, want)
@@ -262,7 +253,7 @@ func TestDecryptsWithPreviousKeys(t *testing.T) {
 	}
 
 	// New payloads use the current key only.
-	payload, _ := e.EncryptString("fresh")
+	payload := e.EncryptString("fresh")
 	if got, err := encrypter(t, crypt.AES256CBC).DecryptString(payload); err != nil || got != "fresh" {
 		t.Errorf("DecryptString of a new payload = %q, %v, want %q", got, err, "fresh")
 	}

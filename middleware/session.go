@@ -208,12 +208,7 @@ func (d *storeDriver) save(r *web.Request, s *session.Session) (string, error) {
 
 	payload := s.Encode()
 	if d.encrypter != nil {
-		encrypted, err := d.encrypter.EncryptString(string(payload))
-		if err != nil {
-			return "", err
-		}
-
-		payload = []byte(encrypted)
+		payload = []byte(d.encrypter.EncryptString(string(payload)))
 	}
 
 	write := session.Write{

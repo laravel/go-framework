@@ -48,7 +48,7 @@ func NewEncrypted[T any](v T) Encrypted[T] {
 // the ciphertext string stored in the database column.
 func (e Encrypted[T]) Encrypt(encrypter *Encrypter) (string, error) {
 	if value := reflect.ValueOf(&e.Value).Elem(); value.Kind() == reflect.String {
-		return encrypter.EncryptString(value.String())
+		return encrypter.EncryptString(value.String()), nil
 	}
 
 	return encrypter.Encrypt(e.Value)

@@ -88,10 +88,7 @@ func TestEncryptedStoresTextForStringsAndJSONForOtherTypes(t *testing.T) {
 
 func TestEncryptedDecodesTheJSONThatLaravelClassicEncrypts(t *testing.T) {
 	e := encrypter(t, crypt.AES256CBC)
-	payload, err := e.EncryptString(`{"url":"https:\/\/example.com\/deploy","secret":"s3"}`)
-	if err != nil {
-		t.Fatal(err)
-	}
+	payload := e.EncryptString(`{"url":"https:\/\/example.com\/deploy","secret":"s3"}`)
 
 	var hook crypt.Encrypted[Hook]
 	if err := hook.Decrypt(e, payload); err != nil || hook.Value != (Hook{URL: "https://example.com/deploy", Secret: "s3"}) {

@@ -951,8 +951,15 @@ type PostAuthor struct {
 	Author string
 }
 
+// postStats is unexported, as a page's shared props often are, and its
+// fields are props as encoding/json promotes them.
+type postStats struct {
+	Views int `json:"views"`
+}
+
 type showPostPage struct {
 	PostAuthor
+	postStats
 	Title    string `json:"title"`
 	Draft    bool   `json:"draft,omitzero"`
 	Comments any    `json:"comments"`
@@ -979,6 +986,7 @@ func TestInertiaOptionalPropsAndRenderPage(t *testing.T) {
 				route.Get("/posts/1", func(*web.Request) *web.Response {
 					return inertia.RenderPage(&showPostPage{
 						PostAuthor: PostAuthor{Author: "Taylor"},
+						postStats:  postStats{Views: 3},
 						Title:      "Hello",
 						Comments:   inertia.Optional(func(context.Context) (any, error) { return []string{"nice"}, nil }),
 						Ignored:    "secret",
@@ -998,6 +1006,7 @@ func TestInertiaOptionalPropsAndRenderPage(t *testing.T) {
 		AssertJSONPath("component", "Posts/Show").
 		AssertProp("title", "Hello").
 		AssertProp("Author", "Taylor").
+		AssertProp("views", 3).
 		AssertPropMissing("draft").
 		AssertPropMissing("comments").
 		AssertPropMissing("Ignored")

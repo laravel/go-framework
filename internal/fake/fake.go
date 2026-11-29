@@ -5,6 +5,7 @@ package fake
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -33,6 +34,28 @@ func (s *Slot[F]) Get() (F, bool) {
 // when it holds a fake already.
 func (s *Slot[F]) Set(f F) bool {
 	return s.fake.CompareAndSwap(nil, &f)
+}
+
+// A List holds what a fake recorded, in the order it arrived. Its zero
+// value is empty, and it's safe for concurrent use.
+type List[T any] struct {
+	mu    sync.Mutex
+	items []T
+}
+
+// Add records item.
+func (l *List[T]) Add(item T) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.items = append(l.items, item)
+}
+
+// All returns a copy of every recorded item.
+func (l *List[T]) All() []T {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return append([]T(nil), l.items...)
 }
 
 type testKey struct{}

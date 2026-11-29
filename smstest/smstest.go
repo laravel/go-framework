@@ -24,7 +24,6 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"sync"
 	"testing"
 
 	"go.laravel.com/internal/fake"
@@ -37,9 +36,8 @@ import (
 type Fake struct {
 	t testing.TB
 
-	mu     sync.Mutex
-	sent   []sms.Message
-	queued []sms.QueuedMessage
+	sent   fake.List[sms.Message]
+	queued fake.List[sms.QueuedMessage]
 }
 
 // New installs a [Fake] on the application that client tests and returns it.
@@ -57,9 +55,7 @@ func New(client interface{ Context() context.Context }) *Fake {
 
 // Send records a sent text message. It always returns a nil error.
 func (f *Fake) Send(_ context.Context, message sms.Message) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.sent = append(f.sent, message)
+	f.sent.Add(message)
 
 	return nil
 }
@@ -68,9 +64,7 @@ func (f *Fake) Send(_ context.Context, message sms.Message) error {
 // queued. Inside a database transaction, the texter calls RecordQueued only
 // after the transaction commits. It always returns a nil error.
 func (f *Fake) RecordQueued(_ context.Context, message sms.QueuedMessage) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.queued = append(f.queued, message)
+	f.queued.Add(message)
 
 	return nil
 }
@@ -78,20 +72,14 @@ func (f *Fake) RecordQueued(_ context.Context, message sms.QueuedMessage) error 
 // Sent returns a copy of every text message recorded by [Fake.Send], in the
 // order they were sent.
 func (f *Fake) Sent() []sms.Message {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	return append([]sms.Message(nil), f.sent...)
+	return f.sent.All()
 }
 
 // Queued returns a copy of every queued text message recorded by
 // [Fake.RecordQueued], including its queue metadata, in the order they were
 // queued.
 func (f *Fake) Queued() []sms.QueuedMessage {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	return append([]sms.QueuedMessage(nil), f.queued...)
+	return f.queued.All()
 }
 
 // AssertSent fails the test unless at least one sent text message satisfies

@@ -23,7 +23,6 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"sync"
 	"testing"
 
 	"go.laravel.com/internal/fake"
@@ -36,8 +35,7 @@ import (
 type Fake struct {
 	t testing.TB
 
-	mu    sync.Mutex
-	posts []slack.Post
+	posts fake.List[slack.Post]
 }
 
 // New installs a [Fake] on the application that client tests and returns it.
@@ -55,18 +53,13 @@ func New(client interface{ Context() context.Context }) *Fake {
 
 // Record stores a posted Slack message or action response.
 func (f *Fake) Record(post slack.Post) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.posts = append(f.posts, post)
+	f.posts.Add(post)
 }
 
 // Sent returns a copy of every recorded message and action response, in the
 // order they were posted. Action responses have [slack.Post.Response] set.
 func (f *Fake) Sent() []slack.Post {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	return append([]slack.Post(nil), f.posts...)
+	return f.posts.All()
 }
 
 // AssertSent fails the test unless at least one recorded Slack message or

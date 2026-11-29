@@ -54,8 +54,6 @@ func (a *App) makeJob(c *console.Console, name string) error {
 	base := a.Config().App.BasePath
 	listDir := filepath.Join(base, jobsDir)
 	display := func(dir, file string) string { return filepath.ToSlash(filepath.Join(dir, file)) }
-	_, statErr := os.Stat(filepath.Join(listDir, "jobs.go"))
-	newList := errors.Is(statErr, fs.ErrNotExist)
 
 	// A job in another package is listed by its package's name, and
 	// jobs.go imports the package.
@@ -84,16 +82,11 @@ func (a *App) makeJob(c *console.Console, name string) error {
 	if err := errors.Join(os.MkdirAll(dir, 0o755), os.MkdirAll(listDir, 0o755)); err != nil {
 		return err
 	}
-	path := filepath.Join(dir, file+".go")
-	out, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-	if errors.Is(err, os.ErrExist) {
+	err = createFile(filepath.Join(dir, file+".go"), jobStub(pkg, typeName))
+	if errors.Is(err, fs.ErrExist) {
 		return fmt.Errorf("a job already exists in `%s`", display(pkgDir, file+".go"))
 	}
 	if err != nil {
-		return err
-	}
-	_, err = out.Write(jobStub(pkg, typeName))
-	if err := errors.Join(err, out.Close()); err != nil {
 		return err
 	}
 	if err := os.WriteFile(list.path, list.contents, 0o644); err != nil {
@@ -101,7 +94,7 @@ func (a *App) makeJob(c *console.Console, name string) error {
 	}
 
 	c.Success("Job created at `" + display(pkgDir, file+".go") + "`.")
-	if newList {
+	if list.created {
 		c.Info("Register your jobs with `Jobs: jobs.All` in `bootstrap/app.go`.")
 	}
 
