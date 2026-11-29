@@ -66,11 +66,11 @@ err := mail.Use("ses").To(customer).Send(r, mails.OrderShipped{Order: order})
 <a name="resend"></a>
 ### Resend
 
-[Resend](https://resend.com) needs only an API key, so it's the shortest path from the `log` mailer to real email. Set `RESEND_KEY` to your API key, and select the mailer:
+[Resend](https://resend.com) needs only an API key, so it's the shortest path from the `log` mailer to real email. Set `RESEND_API_KEY` to your API key, and select the mailer:
 
 ```ini
 MAIL_MAILER=resend
-RESEND_KEY=re_123
+RESEND_API_KEY=re_123
 ```
 
 <a name="transport-options"></a>
