@@ -117,8 +117,7 @@ func (w *Worker) Process(ctx context.Context, job Reserved) (Processed, error) {
 		counted = &errorCount{q: w.q, max: options.MaxErrors, id: p.ID}
 	}
 
-	driver := w.q.shared.cfg.Connections[w.connection].Driver
-	spanCtx, span := startSpan(ctx, p, pl, driver)
+	spanCtx, span := startSpan(ctx, p, pl, messagingSystem(job))
 	var res *result
 	defer func() {
 		if span != nil {
@@ -576,7 +575,7 @@ func (q *Queue) runOnce(ctx context.Context, job routed) error {
 	p := job.p
 	ctx = p.entry(ctx)
 	pl := place{connection: job.connection, queue: job.queue, number: 1}
-	ctx, span := startSpan(ctx, p, pl, SyncDriver)
+	ctx, span := startSpan(ctx, p, pl, "sync")
 	var res result
 	defer func() { endSpan(span, res) }()
 	res = q.attempt(ctx, p, pl, job.options)

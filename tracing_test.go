@@ -3,6 +3,7 @@ package laravel_test
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"encoding/json/v2"
 	"errors"
@@ -1420,5 +1421,38 @@ func TestDBQueryRowContextErrorsAndDebugLogAttachToDBSpan(t *testing.T) {
 	badQuery := spanNamed(t, spans, "SELECT missing_table")
 	if badQuery.Status.Code != codes.Error {
 		t.Errorf("failed QueryRowContext span status = %v, want Error", badQuery.Status)
+	}
+}
+
+func TestARedisJobNamesRedisAsItsMessagingSystem(t *testing.T) {
+	url := os.Getenv("LARAVEL_TEST_REDIS_URL")
+	if url == "" {
+		t.Skip("LARAVEL_TEST_REDIS_URL isn't set")
+	}
+	cfg := laraveltest.Config()
+	cfg.Redis.Connections = map[string]config.RedisConnection{"default": {URL: url, DB: 9}}
+	cfg.Queue.Default = "redis"
+	cfg.Queue.Connections = map[string]config.QueueConnection{
+		"redis": {Driver: "redis", Connection: "default", Queue: "tracing-" + strings.ToLower(rand.Text())},
+	}
+	options := laravel.Options{Config: cfg, Jobs: []any{tracedJob{}}}
+	options.Routes.Web = func(route *routing.Router, _ *config.Config) {
+		route.Post("/reports", func(r *web.Request) *web.Response {
+			if _, err := queue.Dispatch(r, tracedJob{}); err != nil {
+				return web.Fail(err)
+			}
+
+			return web.NoContent()
+		})
+	}
+	exporter := traced(&options)
+	client := laraveltest.New(t, options)
+
+	client.Post("/reports", nil).AssertNoContent()
+	client.Command("queue:work redis --stop-when-empty").AssertSuccessful()
+
+	job := spanNamed(t, exporter.GetSpans(), "reports.build")
+	if got := attr(job, "messaging.system").AsString(); got != "redis" {
+		t.Errorf("messaging.system is %q, want redis", got)
 	}
 }
