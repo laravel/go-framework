@@ -574,7 +574,7 @@ func (d *DB) QueryContext(ctx context.Context, query string, args ...any) (*sql.
 		return nil, err
 	}
 	if d.tx == nil {
-		return stream{rows}.rows(ctx)
+		return stream{rows}.rows()
 	}
 	replayed, err := read(rows, false)
 	if err != nil {

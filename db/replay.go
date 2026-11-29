@@ -144,12 +144,15 @@ func (r *replayRows) Close() error { return nil }
 // the query's span once the caller has read what it needs.
 type stream struct{ source *rows }
 
-// rows returns the stream as *sql.Rows.
-func (s stream) rows(ctx context.Context) (*sql.Rows, error) {
+// rows returns the stream as *sql.Rows. The query's own rows already end
+// when its context is canceled, with the cancellation as their error, so
+// the stream's rows don't watch the context too: they would close first and
+// end the query's span without its error.
+func (s stream) rows() (*sql.Rows, error) {
 	pool := sql.OpenDB(s)
 	defer pool.Close()
 
-	return pool.QueryContext(ctx, "")
+	return pool.QueryContext(context.Background(), "")
 }
 
 func (s stream) Connect(context.Context) (driver.Conn, error) { return s, nil }
@@ -199,14 +202,26 @@ func (r *streamRows) Next(dest []driver.Value) error {
 			return err
 		}
 		r.ended, r.more = true, r.rows.NextResultSet()
+		if err := r.rows.Err(); err != nil {
+			return err
+		}
 		return io.EOF
 	}
+	// Scanning into an any copies the bytes that the driver may reuse for
+	// its next row. Scanning into a *driver.Value would refuse a NULL.
 	values := make([]any, len(dest))
+	dests := make([]any, len(dest))
 	for i := range values {
-		values[i] = &dest[i]
+		dests[i] = &values[i]
+	}
+	if err := r.rows.Scan(dests...); err != nil {
+		return err
+	}
+	for i, value := range values {
+		dest[i] = value
 	}
 
-	return r.rows.Scan(values...)
+	return nil
 }
 
 func (r *streamRows) HasNextResultSet() bool { return r.more }
