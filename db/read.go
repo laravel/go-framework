@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"math"
 	"reflect"
 	"slices"
 	"strconv"
@@ -821,19 +822,9 @@ func (q *Query) chunkByID[T any](ctx context.Context, size int, key string, desc
 		if desc {
 			after = "<"
 		}
-		var remaining *int
-		if q.limit != nil {
-			remaining = new(*q.limit)
-		}
+		types := keyTypes(q, reflect.TypeFor[T](), []string{column})
 		var last any
-		for {
-			n := size
-			if remaining != nil {
-				n = min(n, *remaining)
-			}
-			if n == 0 {
-				return
-			}
+		for n := range pageSizes(size, q.limit) {
 			page := base.clone()
 			page.orders = nil
 			page = page.Limit(n).orderBy(column, desc)
@@ -841,7 +832,7 @@ func (q *Query) chunkByID[T any](ctx context.Context, size int, key string, desc
 				// The key condition already skips the rows before this page.
 				page = page.Offset(0).Where(column, after, last)
 			}
-			keys := &pageKeys{columns: []string{column}, types: keyTypes(q, reflect.TypeFor[T](), []string{column})}
+			keys := &pageKeys{columns: []string{column}, types: types}
 			page.keys = keys
 
 			rows, err := get(ctx, page)
@@ -867,9 +858,20 @@ func (q *Query) chunkByID[T any](ctx context.Context, size int, key string, desc
 			if len(rows) > 0 && !yield(rows, nil) || read < n {
 				return
 			}
-			if remaining != nil {
-				*remaining -= n
-			}
+		}
+	}
+}
+
+// pageSizes yields the size of each page, at most size, until the pages
+// hold limit rows, when the query has a limit.
+func pageSizes(size int, limit *int) iter.Seq[int] {
+	return func(yield func(int) bool) {
+		remaining := math.MaxInt
+		if limit != nil {
+			remaining = *limit
+		}
+		for n := min(size, remaining); n > 0 && yield(n); n = min(size, remaining) {
+			remaining -= n
 		}
 	}
 }
@@ -933,19 +935,7 @@ func (q *Query) ChunkFunc[T any](ctx context.Context, size int, get func(context
 		}
 
 		offset := q.offset
-		var remaining *int
-		if q.limit != nil {
-			remaining = new(*q.limit)
-		}
-		for {
-			n := size
-			if remaining != nil {
-				n = min(n, *remaining)
-			}
-			if n == 0 {
-				return
-			}
-
+		for n := range pageSizes(size, q.limit) {
 			rows, err := get(ctx, q.Offset(offset).Limit(n))
 			if err != nil {
 				yield(nil, err)
@@ -955,9 +945,6 @@ func (q *Query) ChunkFunc[T any](ctx context.Context, size int, get func(context
 				return
 			}
 			offset += n
-			if remaining != nil {
-				*remaining -= n
-			}
 		}
 	}
 }
