@@ -260,11 +260,27 @@ func (r result) waitForLimit(ctx context.Context, p *payload, options Options) r
 	case r.kind != ranFailed || !r.retry || !limited:
 		return r
 	case expiresWithin(ctx, p, options, delay):
-		r.retry = false
-		return r
+		return r.outlived(p)
 	}
 
 	return result{kind: ranReleased, delay: delay}
+}
+
+// withinRetryFor turns a failure that may be retried into a failure for
+// good when the job's RetryFor ends before the backoff after its attempts
+// would let it run again.
+func (r result) withinRetryFor(ctx context.Context, p *payload, options Options, attempts int) result {
+	if r.kind != ranFailed || !r.retry || !expiresWithin(ctx, p, options, options.backoff(attempts)) {
+		return r
+	}
+
+	return r.outlived(p)
+}
+
+// outlived is the failure for good of a job whose RetryFor ends before it
+// could run again, keeping its attempt's error as the cause.
+func (r result) outlived(p *payload) result {
+	return failure(fmt.Errorf("queue: %s has run out of its RetryFor, so it won't be retried: %w", p.Job, r.err), false)
 }
 
 func failure(err error, retry bool) result {

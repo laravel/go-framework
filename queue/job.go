@@ -54,7 +54,9 @@ type Options struct {
 	// middleware. Zero defaults to 60 seconds.
 	Timeout time.Duration
 	// RetryFor is the time window after dispatch during which the job may be
-	// retried. When positive, it replaces Tries as the retry limit.
+	// retried. When positive, it replaces Tries as the retry limit, and a
+	// failed attempt whose backoff would run past the window fails the job
+	// for good with that attempt's error.
 	RetryFor time.Duration
 	// MaxErrors limits how many attempts may fail with an error, tracked in
 	// the queue's cache. Zero imposes no separate error limit beyond Tries or
