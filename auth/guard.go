@@ -67,17 +67,12 @@ func (m Session[U]) Handle(r *web.Request, next web.Next) *web.Response {
 	if !r.HasSession() {
 		return web.Fail(fmt.Errorf("auth: Session[%s] needs a session: append it to the web middleware group, after StartSession", typeName[U]()))
 	}
-	encrypter, err := crypt.From(r)
+	username := cmp.Or(m.Username, "email")
+	accounts, err := newAccounts[U](r, username)
 	if err != nil {
 		return web.Fail(err)
 	}
-
-	username := cmp.Or(m.Username, "email")
-	g := &guard[U]{
-		accounts: accounts[U]{users: usersOf[U](r, username), signer: encrypter.Keys(), hasher: hash.From(r)},
-		username: username,
-		session:  r.Session(),
-	}
+	g := &guard[U]{accounts: accounts, username: username, session: r.Session()}
 	if sent, err := r.Cookie(rememberCookie); err == nil {
 		var remembered remembered
 		if json.Unmarshal([]byte(sent.Value), &remembered) == nil {
@@ -135,12 +130,19 @@ func accountsOf[U any](r *web.Request) (accounts[U], error) {
 	if g, ok := authguard.Find(r).(*guard[U]); ok && g.session != nil {
 		return g.accounts, nil
 	}
+
+	return newAccounts[U](r, "email")
+}
+
+// newAccounts returns the application's accounts of type U, whose
+// ModelUsers find users by the username column.
+func newAccounts[U any](r *web.Request, username string) (accounts[U], error) {
 	encrypter, err := crypt.From(r)
 	if err != nil {
 		return accounts[U]{}, err
 	}
 
-	return accounts[U]{users: usersOf[U](r, "email"), signer: encrypter.Keys(), hasher: hash.From(r)}, nil
+	return accounts[U]{users: usersOf[U](r, username), signer: encrypter.Keys(), hasher: hash.From(r)}, nil
 }
 
 // remembered is the remember cookie's value.
