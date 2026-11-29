@@ -146,7 +146,7 @@ To create or update indexes for specific models, pass their names:
 laravel search:index Post
 ```
 
-Typesense and Turbopuffer also create a missing index on the first write, while Meilisearch rejects filters and sorts until `search:index` pushes its settings. On the `database` and `discard` engines, which keep no indexes, `search:index` reports that there's no index to create, and `search:delete-index` reports that there's no index to delete for any name, so a deploy script that deletes an old index runs in every environment.
+Typesense and Turbopuffer also create a missing index on the first write, while Meilisearch rejects filters and sorts until `search:index` pushes its settings. On the `database` and `discard` engines, which keep no indexes, `search:index` reports that there's no index to create, and `search:delete-index` reports that there's no index to delete.
 
 A search of an index that doesn't exist finds nothing instead of returning an error, so a new application can search before its first post is saved. The same happens when `SEARCH_PREFIX` differs between the application that writes the index and the one that searches it. If searches come back empty after a deploy, check that `search:index` printed the index names you expect.
 
@@ -157,7 +157,7 @@ laravel search:delete-index Post
 laravel search:delete-index old_posts
 ```
 
-If a model's index doesn't exist, the command reports that there's nothing to delete. On Meilisearch, Typesense, and Turbopuffer, a name that matches neither a searchable model nor an existing index, such as a mistyped `Posts`, fails with an error that lists your searchable models.
+If the index doesn't exist, the command reports that there's nothing to delete and succeeds, on every engine and for any name, so a deploy script that deletes an old index may run again. A mistyped name succeeds too, so when you expect the command to delete an index, check that it reports the index as deleted.
 
 <a name="making-models-searchable"></a>
 ## Making models searchable

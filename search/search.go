@@ -509,27 +509,20 @@ func (s *Searcher) SyncIndexes(ctx context.Context, models ...string) ([]Result,
 // DeleteIndex deletes one index, and returns its name: the index of the
 // searchable model called name, such as Post or models.Post, or else the
 // index called name, such as posts, with SEARCH_PREFIX in front unless name
-// starts with it. It reports whether the index existed, and returns an error
-// when name names neither a searchable model nor an index. On the database
-// and discard engines, which keep no indexes, it does nothing for any name,
-// and returns the engine's name as indexless.
+// starts with it. It reports whether the index existed, so a deploy script
+// that deletes an old index may run again. On the database and discard
+// engines, which keep no indexes, it does nothing, and returns the engine's
+// name as indexless.
 func (s *Searcher) DeleteIndex(ctx context.Context, name string) (deleted string, existed bool, indexless string, err error) {
-	ix, err := s.lookup(name)
-	model := err == nil
-	if model {
+	if ix, err := s.lookup(name); err == nil {
 		deleted = ix.Name
 	} else if deleted = name; !strings.HasPrefix(name, s.cfg.Prefix) {
 		deleted = s.cfg.Prefix + name
 	}
-	// An engine without indexes can't tell an old index's name from a
-	// typo, so a deploy script that deletes an old index runs there too...
 	if indexless = s.indexless(); indexless != "" {
 		return deleted, false, indexless, nil
 	}
 	existed, err = s.engine().DeleteIndex(ctx, deleted)
-	if err == nil && !existed && !model {
-		err = fmt.Errorf("search: no searchable model or index is called `%s`; the searchable models are %s", name, strings.Join(s.Models(), ", "))
-	}
 
 	return deleted, existed, "", err
 }
