@@ -249,9 +249,7 @@ type Request struct {
 	// own may skip it otherwise.
 	Count bool
 	// Options are the engine's own parameters from Builder.Options, which
-	// the engine merges into its request. They hold no paging parameter,
-	// and an engine joins an option that filters, such as Meilisearch's
-	// filter, to Filters with and, so it can't widen the search.
+	// the engine merges into its request, replacing its own.
 	Options map[string]any
 }
 

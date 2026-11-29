@@ -501,7 +501,7 @@ return web.JSON(map[string]any{
 })
 ```
 
-An option that filters, such as Meilisearch's `filter` or Typesense's `filter_by`, narrows the search further, so it applies on top of your `Where` conditions instead of replacing them. Laravel pages every search itself from `Limit` and `Paginate`, so passing a paging option such as Meilisearch's `hitsPerPage`, Typesense's `per_page`, or Turbopuffer's `top_k` returns an error. Size the results with `Limit` or `Paginate` instead.
+An option replaces Laravel's parameter of the same name. An option that filters, such as Meilisearch's `filter` or Typesense's `filter_by`, replaces the filter Laravel builds from your `Where` conditions, and a paging option such as Typesense's `per_page` replaces the paging of `Limit` and `Paginate`.
 
 The `database` engine ignores `Options` and returns an error from `Raw`, because it runs each search directly against your database table. A filter passed in `Options` doesn't narrow a search there either. To combine conditions in a way that works on every engine, pass them to `Where` and group them with `search.Or` and `search.And`. For example, this search finds published posts in either of two categories:
 

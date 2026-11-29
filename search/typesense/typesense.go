@@ -226,21 +226,10 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 }
 
 // withOptions sets options in params, the application's values replacing
-// Laravel's, except that the application's filter_by joins Laravel's with &&,
-// so it can't widen the search. An application's query_by drops Laravel's
-// query_by_weights, which weigh Laravel's fields, unless it sets them too.
+// Laravel's.
 func withOptions(params url.Values, options map[string]any) {
-	laravel := params.Get("filter_by")
 	for name, v := range options {
 		params.Set(name, option(v))
-	}
-	if app, ok := options["filter_by"]; ok && laravel != "" {
-		params.Set("filter_by", "("+laravel+") && ("+option(app)+")")
-	}
-	if _, ok := options["query_by"]; ok {
-		if _, weighed := options["query_by_weights"]; !weighed {
-			params.Del("query_by_weights")
-		}
 	}
 }
 

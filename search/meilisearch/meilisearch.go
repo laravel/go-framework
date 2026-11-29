@@ -145,9 +145,7 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 	} else {
 		body["offset"], body["limit"] = request.Offset, request.Limit
 	}
-	if err := withOptions(body, request.Options); err != nil {
-		return search.Hits{}, err
-	}
+	maps.Copy(body, request.Options)
 
 	route := path(index.Name, "/search")
 	res, err := e.client().JSON(body).Post(ctx, route)
@@ -183,39 +181,6 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 	return hits, nil
 }
 
-// withOptions merges options into body, the application's values replacing
-// Laravel's, except that the application's filter, a string or an array of
-// conditions, joins Laravel's with AND, so it can't widen the search.
-func withOptions(body, options map[string]any) error {
-	laravel, filtered := body["filter"].(string)
-	maps.Copy(body, options)
-	app, ok := options["filter"]
-	if !ok || !filtered {
-		return nil
-	}
-	switch app := app.(type) {
-	case string:
-		body["filter"] = "(" + laravel + ") AND (" + app + ")"
-	case []string:
-		body["filter"] = append([]any{laravel}, anys(app)...)
-	case []any:
-		body["filter"] = append([]any{laravel}, app...)
-	default:
-		return fmt.Errorf("search: Options sets `filter` to %T, but Meilisearch's filter is a string or an array of conditions, such as \"team_id = 1\"", app)
-	}
-
-	return nil
-}
-
-func anys[T any](list []T) []any {
-	all := make([]any, len(list))
-	for i, v := range list {
-		all[i] = v
-	}
-
-	return all
-}
-
 // byMeaning runs a semantic or hybrid search as one multi-search: a query
 // of the first 1,000 semantic matches at least the least similarity
 // similar, with their ranking scores, and for a hybrid search a query of the
@@ -235,9 +200,7 @@ func (e *Engine) byMeaning(ctx context.Context, index *search.Index, request sea
 		queries = []any{body, semantic}
 	}
 	for _, query := range queries {
-		if err := withOptions(query.(map[string]any), request.Options); err != nil {
-			return search.Hits{}, err
-		}
+		maps.Copy(query.(map[string]any), request.Options)
 	}
 
 	res, err := e.client().JSON(map[string]any{"queries": queries}).Post(ctx, "/multi-search")

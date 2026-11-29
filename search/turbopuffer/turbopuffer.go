@@ -279,10 +279,6 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 	if filter != nil && request.Terms != "" {
 		matching = []any{"And", []any{filter, matching}}
 	}
-	// ...and the application's filters, as the query does.
-	if app, ok := request.Options["filters"]; ok {
-		matching = []any{"And", []any{matching, app}}
-	}
 	count := map[string]any{"aggregate_by": map[string]any{"count": []any{"Count"}}}
 	if matching != nil {
 		count["filters"] = matching
@@ -305,14 +301,9 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 }
 
 // withOptions merges options into query, the application's values replacing
-// Laravel's, except that the application's filters join Laravel's with And,
-// so they can't widen the search.
+// Laravel's.
 func withOptions(query, options map[string]any) {
-	laravel, filtered := query["filters"]
 	maps.Copy(query, options)
-	if app, ok := options["filters"]; ok && filtered {
-		query["filters"] = []any{"And", []any{laravel, app}}
-	}
 }
 
 // semantic runs a semantic or hybrid search. It reads the first 1,000

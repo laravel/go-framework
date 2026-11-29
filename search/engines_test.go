@@ -332,19 +332,14 @@ func TestMeilisearchWritesTaggedFieldsAndTranslatesSearches(t *testing.T) {
 		t.Errorf("Keys returned %v and %v, want the engine's keys as int64s", keys, err)
 	}
 
-	// The application's filter narrows Laravel's, so it can't reach another
-	// user's posts...
+	// The application's options replace Laravel's parameters, filter
+	// included...
 	raw, err := search.Query[post]("carbonara").WhereEq("user_id", 1).Options(map[string]any{"facets": []string{"user_id"}, "filter": "published = true OR user_id = 2"}).Raw(ctx)
 	if err != nil || raw["facetDistribution"] == nil {
 		t.Errorf("Raw returned %v and %v, want Meilisearch's answer with its facets", raw, err)
 	}
 	searches = sent(http, "POST /indexes/searchtest_posts/search")
-	assertJSON(t, "the search with options", searches[len(searches)-1].Body, `{"q":"carbonara","filter":"(user_id=1) AND (published = true OR user_id = 2)","facets":["user_id"],"page":1,"hitsPerPage":1000}`)
-	if _, err := search.Query[post]("carbonara").WhereEq("user_id", 1).Options(map[string]any{"filter": []any{"published = true", []string{"user_id = 2", "user_id = 3"}}}).Raw(ctx); err != nil {
-		t.Fatal(err)
-	}
-	searches = sent(http, "POST /indexes/searchtest_posts/search")
-	assertJSON(t, "the search with an array filter", searches[len(searches)-1].Body, `{"q":"carbonara","filter":["user_id=1","published = true",["user_id = 2","user_id = 3"]],"page":1,"hitsPerPage":1000}`)
+	assertJSON(t, "the search with options", searches[len(searches)-1].Body, `{"q":"carbonara","filter":"published = true OR user_id = 2","facets":["user_id"],"page":1,"hitsPerPage":1000}`)
 
 	client.Command("search:index").AssertSuccessful().AssertErrorOutputContains("Index `searchtest_posts` created.")
 	created := sent(http, "POST /indexes")
@@ -497,15 +492,14 @@ func TestTypesenseCreatesTheCollectionOnTheFirstWriteAndTranslatesSearches(t *te
 		t.Errorf("Get without a limit sent %d searches, the last with %v", len(searches)-1, query(searches[len(searches)-1]))
 	}
 
-	// The application's filter_by narrows Laravel's, and its query_by drops
-	// the weights of Laravel's fields...
+	// The application's options replace Laravel's parameters...
 	if _, err := search.Query[post]("carbonara").WhereEq("published", true).Options(map[string]any{"filter_by": "user_id:=2 || user_id:=3", "query_by": "title"}).Get(ctx); err != nil {
 		t.Fatal(err)
 	}
 	searches = sent(http, "GET /collections/searchtest_posts/documents/search")
 	got := query(searches[len(searches)-1])
-	if _, weighed := got["query_by_weights"]; got["filter_by"] != "(published:=true) && (user_id:=2 || user_id:=3)" || got["query_by"] != "title" || weighed {
-		t.Errorf("the search with options sent %v, want the filters joined and no query_by_weights", got)
+	if got["filter_by"] != "user_id:=2 || user_id:=3" || got["query_by"] != "title" {
+		t.Errorf("the search with options sent %v, want the application's filter_by and query_by", got)
 	}
 
 	for _, test := range []struct {
@@ -691,10 +685,11 @@ func TestTurbopufferRanksByBM25AndCountsTheMatches(t *testing.T) {
 		t.Fatal(err)
 	}
 	queries = sent(http, "POST /v2/namespaces/searchtest_posts/query")
-	app := `["Or",[["published","Eq",true],["user_id","Eq",2]]]`
+	// The application's filters replace Laravel's in the query, and the
+	// count is Laravel's own...
 	for i, want := range map[int]string{
-		len(queries) - 2: `["And",[["user_id","Eq",1],` + app + `]]`,
-		len(queries) - 1: `["And",[["And",[["user_id","Eq",1],["Or",[["title","ContainsAnyToken","carbonara",{"last_as_prefix":true}],["slug","ContainsAnyToken","carbonara",{"last_as_prefix":true}],["body","ContainsAnyToken","carbonara",{"last_as_prefix":true}]]]]],` + app + `]]`,
+		len(queries) - 2: `["Or",[["published","Eq",true],["user_id","Eq",2]]]`,
+		len(queries) - 1: `["And",[["user_id","Eq",1],["Or",[["title","ContainsAnyToken","carbonara",{"last_as_prefix":true}],["slug","ContainsAnyToken","carbonara",{"last_as_prefix":true}],["body","ContainsAnyToken","carbonara",{"last_as_prefix":true}]]]]]`,
 	} {
 		var filtered struct {
 			Filters jsontext.Value `json:"filters"`
