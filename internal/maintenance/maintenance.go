@@ -68,6 +68,12 @@ func Read(path string) (*Mode, error) {
 	return mode, nil
 }
 
+// bypass is the bypass cookie's payload, as Laravel Classic signs it.
+type bypass struct {
+	ExpiresAt int64  `json:"expires_at"`
+	MAC       string `json:"mac"`
+}
+
 // Write puts mode in the down file at path, creating its directory.
 func Write(path string, mode Mode) error {
 	if mode.Except == nil {
@@ -99,10 +105,7 @@ func Write(path string, mode Mode) error {
 // BypassCookie returns the cookie that lets its visitor through until
 // expires, signed with secret.
 func BypassCookie(secret string, expires time.Time) *http.Cookie {
-	payload, _ := json.Marshal(struct {
-		ExpiresAt int64  `json:"expires_at"`
-		MAC       string `json:"mac"`
-	}{expires.Unix(), mac(secret, expires.Unix())})
+	payload, _ := json.Marshal(bypass{expires.Unix(), mac(secret, expires.Unix())})
 
 	return &http.Cookie{
 		Name:     CookieName,
@@ -121,10 +124,7 @@ func ValidBypass(value, secret string, now time.Time) bool {
 	if err != nil {
 		return false
 	}
-	var payload struct {
-		ExpiresAt int64  `json:"expires_at"`
-		MAC       string `json:"mac"`
-	}
+	var payload bypass
 	if json.Unmarshal(decoded, &payload) != nil {
 		return false
 	}

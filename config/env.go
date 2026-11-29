@@ -64,20 +64,20 @@ func readEnvFiles(dir string, files ...string) *Env {
 
 	for _, name := range files {
 		path := filepath.Join(dir, name)
-		switch dotenv, err := godotenv.Read(path); {
-		case err == nil:
-			env.dotenv = dotenv
-			for key, value := range dotenv {
-				env.vars[key] = value
-			}
-			goto process
-		case !errors.Is(err, fs.ErrNotExist):
-			env.record(name, fmt.Errorf("config: %s: %w", path, err))
-			goto process
+		dotenv, err := godotenv.Read(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
 		}
+		if err != nil {
+			env.record(name, fmt.Errorf("config: %s: %w", path, err))
+		} else {
+			env.dotenv = dotenv
+			maps.Copy(env.vars, dotenv)
+		}
+
+		break
 	}
 
-process:
 	for _, pair := range os.Environ() {
 		if name, value, ok := strings.Cut(pair, "="); ok {
 			env.vars[name] = value

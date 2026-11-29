@@ -184,15 +184,11 @@ func queueFromEnv(env *Env) Queue {
 
 func sqsFromEnv(env *Env) SQS {
 	return SQS{
-		Region:   env.String("AWS_DEFAULT_REGION", ""),
-		Prefix:   env.String("SQS_PREFIX", ""),
-		Suffix:   env.String("SQS_SUFFIX", ""),
-		Endpoint: env.String("AWS_ENDPOINT_URL_SQS", ""),
-		Credentials: AWSCredentials{
-			AccessKeyID:     env.String("AWS_ACCESS_KEY_ID", ""),
-			SecretAccessKey: env.String("AWS_SECRET_ACCESS_KEY", ""),
-			SessionToken:    env.String("AWS_SESSION_TOKEN", ""),
-		},
+		Region:        env.String("AWS_DEFAULT_REGION", ""),
+		Prefix:        env.String("SQS_PREFIX", ""),
+		Suffix:        env.String("SQS_SUFFIX", ""),
+		Endpoint:      env.String("AWS_ENDPOINT_URL_SQS", ""),
+		Credentials:   awsCredentialsFromEnv(env),
 		Overflow:      env.Bool("SQS_OVERFLOW_ENABLED", false),
 		OverflowStore: env.String("SQS_OVERFLOW_STORE", ""),
 	}

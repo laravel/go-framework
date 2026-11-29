@@ -142,26 +142,7 @@ var errInterrupted = console.Exit(130)
 // the signals it traps reach c.Signals.
 func (a *App) call(ctx context.Context, program string, args []string, c *console.Console, listen bool) (err error) {
 	ctx = a.Context(ctx)
-	name := "serve"
-	for i, arg := range args {
-		if isHelp(arg) {
-			name = "help"
-			args = slices.Concat(args[:i], args[i+1:])
-			break
-		}
-		if !strings.HasPrefix(arg, "-") {
-			name = arg
-			args = slices.Concat(args[:i], args[i+1:])
-			break
-		}
-		if arg == "--" {
-			break
-		}
-		if opt, _, _ := splitOption(arg); !isGlobal(opt) {
-			break
-		}
-	}
-
+	name, args := commandName(args)
 	command := find(a.commands(program), name)
 	if command == nil {
 		return unknownCommand(program, name)
@@ -208,7 +189,7 @@ func (a *App) call(ctx context.Context, program string, args []string, c *consol
 	// status 1, as a returned error does.
 	err = runRecovered(ctx, func(ctx context.Context) error { return command.Run(ctx, c) })
 	if mistake, ok := errors.AsType[*console.UsageError](err); ok {
-		err = usage(usageError{mistake.Error(), usageLine(program, command, terminal.Plain)})
+		err = rejectArguments(program, command, "%s", mistake.Error())
 	}
 	if listen && errors.Is(err, context.Canceled) && ctx.Err() != nil && parent.Err() == nil {
 		err = errInterrupted
@@ -218,6 +199,28 @@ func (a *App) call(ctx context.Context, program string, args []string, c *consol
 	endCommandSpan(span, err)
 
 	return err
+}
+
+// commandName returns the command that args name and the args without its
+// name. The name is the first argument that isn't an option, or help when
+// -h comes first. Before it, only the options every command accepts may
+// come, so args that name no command, or give the command's own option or
+// -- first, run serve.
+func commandName(args []string) (name string, rest []string) {
+	for i, arg := range args {
+		if isHelp(arg) || !strings.HasPrefix(arg, "-") {
+			if isHelp(arg) {
+				arg = "help"
+			}
+
+			return arg, slices.Concat(args[:i], args[i+1:])
+		}
+		if option, _, _ := splitOption(arg); !isGlobal(option) {
+			break
+		}
+	}
+
+	return "serve", args
 }
 
 // printedKey marks the context of a command's failure report, whose error
@@ -371,15 +374,13 @@ func fresh(c Command) Command {
 type globalOptions struct {
 	quiet, noInteraction bool
 	// verbose counts the -v options, so -vv is 2.
-	verbose counter
+	verbose int
 }
 
-// A counter is a bool option that counts each time it's given, by its step,
-// as -v counts 1 and -vv counts 2.
-type counter int
-
+// A counterFlag is a bool option that counts each time it's given, by its
+// step, as -v counts 1 and -vv counts 2.
 type counterFlag struct {
-	n    *counter
+	n    *int
 	step int
 }
 
@@ -391,7 +392,7 @@ func (f counterFlag) IsBoolFlag() bool { return true }
 func (f counterFlag) Set(value string) error {
 	if given, err := strconv.ParseBool(value); err == nil {
 		if given {
-			*f.n += counter(f.step)
+			*f.n += f.step
 		}
 
 		return nil
@@ -400,7 +401,7 @@ func (f counterFlag) Set(value string) error {
 	if err != nil || level < 0 || level > 3 {
 		return errors.New("give no value, or a level from 0 to 3")
 	}
-	*f.n = counter(level)
+	*f.n = level
 
 	return nil
 }
@@ -483,56 +484,48 @@ func optionName(name string) string {
 // error names each command that can't be added.
 func checkCommands(packages, application []Command, builtIn []Command) ([]Command, error) {
 	var commands []Command
-	var errs []error
-	add := func(from string, c Command, replace bool) {
+	add := func(from string, c Command, replace bool) error {
 		if c == nil {
-			errs = append(errs, fmt.Errorf("laravel: %s has a nil command", from))
-			return
+			return fmt.Errorf("laravel: %s has a nil command", from)
 		}
 
 		name := c.Name()
 		at := slices.IndexFunc(commands, func(other Command) bool { return other.Name() == name })
-		// aliasesTaken reports each alias that names another command.
-		aliasesTaken := func() bool {
-			taken := false
-			for _, alias := range aliases(c) {
-				if other := find(slices.Concat(builtIn, commands), alias); alias == name || badName(alias) || other != nil && other.Name() != name {
-					errs = append(errs, fmt.Errorf("laravel: %s has the command %s with the alias %q, which isn't a name of its own: give it another alias", from, name, alias))
-					taken = true
-				}
-			}
-
-			return taken
-		}
 		switch {
 		case badName(name):
-			errs = append(errs, fmt.Errorf("laravel: %s has a command named %q: give it a name without spaces, such as posts:prune", from, name))
+			return fmt.Errorf("laravel: %s has a command named %q: give it a name without spaces, such as posts:prune", from, name)
 		case find(builtIn, name) != nil:
-			errs = append(errs, fmt.Errorf("laravel: %s has a command named %s, which is one of Laravel's: give it another name", from, name))
-		case at >= 0 && replace:
-			if !aliasesTaken() {
-				if err := checkFlags(c, from); err != nil {
-					errs = append(errs, err)
-					return
-				}
-				commands[at] = c
+			return fmt.Errorf("laravel: %s has a command named %s, which is one of Laravel's: give it another name", from, name)
+		case at >= 0 && !replace:
+			return fmt.Errorf("laravel: %s has a command named %s, which another command already has", from, name)
+		case at < 0 && find(commands, name) != nil:
+			return fmt.Errorf("laravel: %s has a command named %s, which is another command's alias", from, name)
+		}
+
+		var taken []error
+		for _, alias := range aliases(c) {
+			if other := find(slices.Concat(builtIn, commands), alias); alias == name || badName(alias) || other != nil && other.Name() != name {
+				taken = append(taken, fmt.Errorf("laravel: %s has the command %s with the alias %q, which isn't a name of its own: give it another alias", from, name, alias))
 			}
-		case at >= 0:
-			errs = append(errs, fmt.Errorf("laravel: %s has a command named %s, which another command already has", from, name))
-		case find(commands, name) != nil:
-			errs = append(errs, fmt.Errorf("laravel: %s has a command named %s, which is another command's alias", from, name))
-		case aliasesTaken():
-		default:
-			if err := checkFlags(c, from); err != nil {
-				errs = append(errs, err)
-				return
-			}
+		}
+		if len(taken) > 0 {
+			return errors.Join(taken...)
+		}
+		if err := checkFlags(c, from); err != nil {
+			return err
+		}
+		if at >= 0 {
+			commands[at] = c
+		} else {
 			commands = append(commands, c)
 		}
+
+		return nil
 	}
 
+	var errs []error
 	for _, c := range packages {
-		add("a package", c, false)
+		errs = append(errs, add("a package", c, false))
 	}
 	fromPackages := len(commands)
 	for i, c := range application {
@@ -540,7 +533,7 @@ func checkCommands(packages, application []Command, builtIn []Command) ([]Comman
 		// other.
 		named := func(other Command) bool { return other != nil && c != nil && other.Name() == c.Name() }
 		replace := slices.IndexFunc(commands[:fromPackages], named) >= 0 && !slices.ContainsFunc(application[:i], named)
-		add("Options.Commands", c, replace)
+		errs = append(errs, add("Options.Commands", c, replace))
 	}
 
 	return commands, errors.Join(errs...)
@@ -603,10 +596,6 @@ func unknownCommand(program, name string) error {
 // take one dash or two, as Go's flag package accepts them, and may come
 // before or after the arguments. Everything after -- is an argument.
 func parse(program string, c Command, flags *flag.FlagSet, args []string) (rest []string, help bool, err error) {
-	unexpected := func(format string, values ...any) error {
-		return usage(usageError{fmt.Sprintf(format, values...), usageLine(program, c, terminal.Plain)})
-	}
-
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--" {
@@ -641,7 +630,7 @@ func parse(program string, c Command, flags *flag.FlagSet, args []string) (rest 
 		if f == nil {
 			given, _, _ := strings.Cut(arg, "=")
 
-			return nil, false, unexpected("unexpected argument `%s`", given)
+			return nil, false, rejectArguments(program, c, "unexpected argument `%s`", given)
 		}
 
 		switch {
@@ -671,7 +660,7 @@ func parse(program string, c Command, flags *flag.FlagSet, args []string) (rest 
 	case len(rest) < required:
 		return nil, false, rejectArguments(program, c, "missing required argument `<%s>`", described[len(rest)].Name)
 	case len(rest) > len(described) && !many:
-		return nil, false, unexpected("unexpected argument `%s`", rest[len(described)])
+		return nil, false, rejectArguments(program, c, "unexpected argument `%s`", rest[len(described)])
 	}
 
 	return rest, false, nil

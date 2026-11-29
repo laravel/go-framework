@@ -289,7 +289,7 @@ func (c *Console) Select[T comparable](ctx context.Context, question string, ite
 	}
 	if c.Input == nil {
 		if at < 0 {
-			return zero, fmt.Errorf("the prompt `%s` needs an answer, but nobody can give one: pass the value as an option, or give the prompt a default", question)
+			return zero, unanswered(question, "a default")
 		}
 
 		return items[at].Value, nil
@@ -342,7 +342,7 @@ func (c *Console) MultiSelect[T comparable](ctx context.Context, question string
 	for _, value := range defaults {
 		choice, ok := value.(T)
 		if !ok {
-			return nil, fmt.Errorf("console: the default %v of the prompt %q is a %T, but its answers are %v", value, question, value, reflect.TypeFor[T]())
+			return nil, mistyped[T](question, value)
 		}
 		i := menu.index(choice)
 		if i < 0 {
@@ -375,7 +375,7 @@ func (c *Console) MultiSelect[T comparable](ctx context.Context, question string
 	}
 	if c.Input == nil {
 		if !p.hasValues && !p.hasAnswer {
-			return nil, fmt.Errorf("the prompt `%s` needs an answer, but nobody can give one: pass the value as an option, or give the prompt defaults", question)
+			return nil, unanswered(question, "defaults")
 		}
 
 		return values(starting), nil
@@ -523,10 +523,22 @@ func newTextPrompt(question string, options []Option) (*prompt, error) {
 func defaultOf[T any](p *prompt) (T, bool, error) {
 	answer, ok := p.answer.(T)
 	if p.hasAnswer && !ok {
-		return answer, false, fmt.Errorf("console: the default %v of the prompt %q is a %T, but its answers are %v", p.answer, p.question, p.answer, reflect.TypeFor[T]())
+		return answer, false, mistyped[T](p.question, p.answer)
 	}
 
 	return answer, p.hasAnswer, nil
+}
+
+// mistyped is the error of a prompt's default that isn't of the type T
+// of its answers.
+func mistyped[T any](question string, value any) error {
+	return fmt.Errorf("console: the default %v of the prompt %q is a %T, but its answers are %v", value, question, value, reflect.TypeFor[T]())
+}
+
+// unanswered is the error of a prompt that needs an answer when there's no
+// input, and without the default it names, such as "a default".
+func unanswered(question, fallback string) error {
+	return fmt.Errorf("the prompt `%s` needs an answer, but nobody can give one: pass the value as an option, or give the prompt %s", question, fallback)
 }
 
 // checksOf returns the prompt's Validate checks, which take a T.
@@ -573,7 +585,7 @@ func (c *Console) ask(ctx context.Context, p *prompt) (string, error) {
 	switch input := c.Input.(type) {
 	case nil:
 		if p.fallback == nil {
-			return "", fmt.Errorf("the prompt `%s` needs an answer, but nobody can give one: pass the value as an option, or give the prompt a default", p.question)
+			return "", unanswered(p.question, "a default")
 		}
 
 		return *p.fallback, nil
