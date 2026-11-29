@@ -329,9 +329,10 @@ func (e *Engine) await(ctx context.Context, index *search.Index, answer []byte, 
 
 // settings returns the attributes that SyncIndex sets: the
 // searchableAttributes, the text fields with the heaviest first; the
-// filterableAttributes, the key and the fields tagged filter; the
-// sortableAttributes, the key and the fields tagged sort; and for a model
-// that Laravel embeds, a userProvided embedder called embedding, or else the embedder that search:index sets up from embedder.
+// filterableAttributes, the key and the fields tagged filterable; the
+// sortableAttributes, the key and the fields tagged sortable; and for a model
+// that Laravel embeds, a userProvided embedder called embedding, or else the
+// embedder that search:index sets up from embedder.
 func settings(index *search.Index, embedder config.MeilisearchEmbedder) map[string]any {
 	text := slices.Clone(index.Text())
 	slices.SortStableFunc(text, func(a, b search.Field) int { return b.Weight - a.Weight })

@@ -11,8 +11,8 @@
 //	TYPESENSE_API_KEY=xyz
 //
 // The engine derives each collection's schema from the model's search tags:
-// each tagged field with the Typesense type of its Go type, a facet for each
-// filter, and sort for each sort. The first write to a missing collection
+// each tagged field with the Typesense type of its Go type, as a facet when
+// it's filterable and with sort when it's sortable. The first write to a missing collection
 // creates it, and search:index creates it or adds the fields a tag added.
 // Typesense stores the model's key as each document's id, as text.
 //
@@ -585,7 +585,7 @@ type embed struct {
 // schema returns the schema of the collection that SyncIndex and the first
 // write create: the collection's name and a field for each tagged field
 // other than the key, with its Typesense type, string, int64, float, bool,
-// or float[], a facet when it's tagged filter, sort when it's tagged sort,
+// or float[], a facet when it's tagged filterable, sort when it's tagged sortable,
 // and optional when it's a pointer or an embedding. With
 // TYPESENSE_EMBEDDING_MODEL, a model that Laravel doesn't embed gets an
 // embedding field that Typesense embeds from the text fields.

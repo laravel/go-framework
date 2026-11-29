@@ -412,7 +412,7 @@ func filters(index *search.Index, filters []search.Filter) any {
 
 // schema returns the namespace's schema: the type of the id and of each
 // tagged field, with full-text search for each text field, which stays
-// filterable when it's tagged filter, and an ANN index for an embedding.
+// filterable when it's tagged filterable, and an ANN index for an embedding.
 // With TURBOPUFFER_EMBEDDING_MODEL, a model that Laravel doesn't embed gets
 // an attribute of its text that Turbopuffer embeds.
 func (e *Engine) schema(index *search.Index) map[string]any {

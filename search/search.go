@@ -22,9 +22,10 @@
 // field's start), and fulltext (matched by words, through the database's
 // full-text index), which say how a search matches a string field; weight=N,
 // which ranks a text field's matches above lighter fields' on engines that
-// rank; filter, for fields a search filters by; and sort, for fields it sorts
-// by. Tags combine, as in search:"filterable,sortable". The model's key is always in
-// the index, and searches may filter by it without a tag.
+// rank; filterable, for fields a search filters by; and sortable, for fields
+// it sorts by. Tags combine, as in search:"filterable,sortable". The model's
+// key is always in the index, and searches may filter and sort by it without
+// a tag.
 //
 // A model may also define these methods:
 //
