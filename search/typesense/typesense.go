@@ -633,7 +633,7 @@ func option(v any) string {
 
 // Flush deletes the collection, which the next write creates again with the
 // schema the tags derive.
-func (e *Engine) Flush(ctx context.Context, index *search.Index) (bool, error) {
+func (e *Engine) Flush(ctx context.Context, index *search.Index) error {
 	return e.DeleteIndex(ctx, index.Name)
 }
 
@@ -764,18 +764,19 @@ func (e *Engine) schema(index *search.Index) map[string]any {
 	return map[string]any{"name": index.Name, "fields": fields}
 }
 
-// DeleteIndex deletes the collection called name.
-func (e *Engine) DeleteIndex(ctx context.Context, name string) (bool, error) {
+// DeleteIndex deletes the collection called name. A missing collection
+// isn't an error.
+func (e *Engine) DeleteIndex(ctx context.Context, name string) error {
 	if e.settings.APIKey == "" {
-		return false, errNoKey
+		return errNoKey
 	}
 	route := path(name, "")
 	res, err := e.client().Delete(ctx, route)
 	if err == nil && res.Status == 404 {
-		return false, nil
+		return nil
 	}
 
-	return true, answered(res, err, "DELETE", route)
+	return answered(res, err, "DELETE", route)
 }
 
 // answered returns the error of the request to route, or of Typesense's

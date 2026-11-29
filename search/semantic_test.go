@@ -359,7 +359,7 @@ func TestTheDiscardEngineEmbedsNothing(t *testing.T) {
 		if err := search.Sync(ctx, model.Query[note]()); err != nil {
 			t.Fatal(err)
 		}
-		client.Command("search:import note").AssertSuccessful().AssertErrorOutputContains("The `discard` engine keeps no index, so there's nothing to import.")
+		client.Command("search:import note").AssertSuccessful().AssertErrorOutputContains("The `discard` engine keeps no indexes, so there's nothing to do.")
 		found, err := search.Query[note]("pasta").Semantic().Get(ctx)
 		if err != nil || len(found) != 0 {
 			t.Errorf("the semantic search found %q, %v, want nothing", titlesOf(found), err)

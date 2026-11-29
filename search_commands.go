@@ -33,10 +33,8 @@ func (cmd *searchImportCommand) Run(ctx context.Context, c *console.Console) err
 	}
 
 	switch {
-	case imported.Skipped && imported.Engine == "database":
-		c.Infof("The `database` engine searches `%s`'s table, so there's nothing to import.", imported.Model)
 	case imported.Skipped:
-		c.Infof("The `%s` engine keeps no index, so there's nothing to import.", imported.Engine)
+		c.Infof(nothingToDo, imported.Engine)
 	case imported.Embedded && cmd.fresh && imported.Queued:
 		c.Successf("%d `%s` %s queued for embedding again.", imported.Rows, imported.Model, rows(imported.Rows))
 	case imported.Embedded && cmd.fresh:
@@ -71,17 +69,17 @@ func (cmd *searchFlushCommand) Run(ctx context.Context, c *console.Console) erro
 		return err
 	}
 	if flushed.Skipped {
-		c.Infof("The `%s` engine keeps no indexes, so there's no index `%s` to flush.", flushed.Engine, flushed.Index)
-		return nil
-	}
-	if !flushed.Existed {
-		c.Infof("Index `%s` doesn't exist, so there's nothing to flush.", flushed.Index)
+		c.Infof(nothingToDo, flushed.Engine)
 		return nil
 	}
 	c.Successf("Index `%s` flushed.", flushed.Index)
 
 	return nil
 }
+
+// nothingToDo is what search:import, search:flush, and search:delete-index
+// print on an engine that keeps no indexes.
+const nothingToDo = "The `%s` engine keeps no indexes, so there's nothing to do."
 
 func rows(n int) string {
 	if n == 1 {
@@ -137,14 +135,12 @@ func (*searchDeleteIndexCommand) Arguments() []Argument {
 }
 
 func (cmd *searchDeleteIndexCommand) Run(ctx context.Context, c *console.Console) error {
-	name, existed, indexless, err := cmd.app.searcher.DeleteIndex(ctx, c.Args[0])
+	name, indexless, err := cmd.app.searcher.DeleteIndex(ctx, c.Args[0])
 	switch {
 	case err != nil:
 		return err
 	case indexless != "":
-		c.Infof("The `%s` engine keeps no indexes, so there's no index `%s` to delete.", indexless, name)
-	case !existed:
-		c.Infof("Index `%s` doesn't exist, so there's nothing to delete.", name)
+		c.Infof(nothingToDo, indexless)
 	default:
 		c.Successf("Index `%s` deleted.", name)
 	}

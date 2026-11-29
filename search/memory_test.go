@@ -61,12 +61,12 @@ func (m *memory) Search(context.Context, *search.Index, search.Request) (search.
 	return search.Hits{Keys: []string{}}, nil
 }
 
-func (m *memory) Flush(_ context.Context, index *search.Index) (bool, error) {
+func (m *memory) Flush(_ context.Context, index *search.Index) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	clear(m.index(index))
 
-	return true, nil
+	return nil
 }
 
 func (m *memory) SyncIndex(_ context.Context, index *search.Index) (search.Synced, error) {
@@ -77,7 +77,7 @@ func (m *memory) SyncIndex(_ context.Context, index *search.Index) (search.Synce
 	return search.IndexUpToDate, nil
 }
 
-func (m *memory) DeleteIndex(_ context.Context, name string) (bool, error) {
+func (m *memory) DeleteIndex(_ context.Context, name string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for t, index := range m.fields {
@@ -87,7 +87,7 @@ func (m *memory) DeleteIndex(_ context.Context, name string) (bool, error) {
 		}
 	}
 
-	return true, nil
+	return nil
 }
 
 // index returns the documents of index by key. m.mu is held.

@@ -272,23 +272,16 @@ func (e *Engine) semantic(index *search.Index, request search.Request, body map[
 	return nil
 }
 
-// Flush removes every document from the index, and reports whether the
-// index existed.
-func (e *Engine) Flush(ctx context.Context, index *search.Index) (bool, error) {
-	// Meilisearch deletes documents in a task, which a missing index fails
-	// later, so the index's existence comes first...
-	route := path(index.Name, "")
-	res, err := e.client().Get(ctx, route)
+// Flush removes every document from the index. Meilisearch deletes them in
+// a task, which fails without harm when the index is missing.
+func (e *Engine) Flush(ctx context.Context, index *search.Index) error {
+	route := path(index.Name, "/documents")
+	res, err := e.client().Delete(ctx, route)
 	if err == nil && res.Status == 404 {
-		return false, nil
+		return nil
 	}
-	if err := answered(res, err, "GET", route); err != nil {
-		return false, err
-	}
-	route = path(index.Name, "/documents")
-	res, err = e.client().Delete(ctx, route)
 
-	return true, answered(res, err, "DELETE", route)
+	return answered(res, err, "DELETE", route)
 }
 
 // SyncIndex creates the index when it's missing, with the model's key as
@@ -507,24 +500,16 @@ func nativeEmbedder(index *search.Index, embedder config.MeilisearchEmbedder) ma
 	return settings
 }
 
-// DeleteIndex deletes the index called name.
-func (e *Engine) DeleteIndex(ctx context.Context, name string) (bool, error) {
+// DeleteIndex deletes the index called name. Meilisearch deletes it in a
+// task, which fails without harm when the index is missing.
+func (e *Engine) DeleteIndex(ctx context.Context, name string) error {
 	route := path(name, "")
-	// Meilisearch deletes an index in a task, which a missing index fails
-	// later, so the index's existence comes first...
-	res, err := e.client().Get(ctx, route)
+	res, err := e.client().Delete(ctx, route)
 	if err == nil && res.Status == 404 {
-		return false, nil
-	}
-	if err := answered(res, err, "GET", route); err != nil {
-		return false, err
-	}
-	res, err = e.client().Delete(ctx, route)
-	if err == nil && res.Status == 404 {
-		return false, nil
+		return nil
 	}
 
-	return true, answered(res, err, "DELETE", route)
+	return answered(res, err, "DELETE", route)
 }
 
 // filters returns the Meilisearch filter expression that keeps the

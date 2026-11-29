@@ -359,8 +359,6 @@ type Result struct {
 	Engine string
 	// Synced is what SyncIndexes did to the index.
 	Synced Synced
-	// Existed reports whether the index that Flush emptied existed.
-	Existed bool
 	// Embedded reports whether Import embedded the rows that have no
 	// embedding instead, which the database engine does for a model with an
 	// embedding field.
@@ -398,7 +396,7 @@ func (s *Searcher) Import(ctx context.Context, model string, fresh bool) (Result
 		}
 		imported.Embedded = true
 	case fresh:
-		if _, err := engine.Flush(ctx, &ix.Index); err != nil {
+		if err := engine.Flush(ctx, &ix.Index); err != nil {
 			return imported, err
 		}
 	}
@@ -424,9 +422,8 @@ func (s *Searcher) Flush(ctx context.Context, model string) (Result, error) {
 		flushed.Skipped = true
 		return flushed, nil
 	}
-	flushed.Existed, err = s.engine().Flush(ctx, &ix.Index)
 
-	return flushed, err
+	return flushed, s.engine().Flush(ctx, &ix.Index)
 }
 
 // SyncIndexes creates the index of each searchable model when it's missing,
@@ -466,22 +463,21 @@ func (s *Searcher) SyncIndexes(ctx context.Context, models ...string) ([]Result,
 // DeleteIndex deletes one index, and returns its name: the index of the
 // searchable model called name, such as Post or models.Post, or else the
 // index called name, such as posts, with SEARCH_PREFIX in front unless name
-// starts with it. It reports whether the index existed, so a deploy script
-// that deletes an old index may run again. On the database and discard
-// engines, which keep no indexes, it does nothing, and returns the engine's
-// name as indexless.
-func (s *Searcher) DeleteIndex(ctx context.Context, name string) (deleted string, existed bool, indexless string, err error) {
+// starts with it. A missing index isn't an error, so a deploy script that
+// deletes an old index may run again. On the database and discard engines,
+// which keep no indexes, it does nothing, and returns the engine's name as
+// indexless.
+func (s *Searcher) DeleteIndex(ctx context.Context, name string) (deleted, indexless string, err error) {
 	if ix, err := s.lookup(name); err == nil {
 		deleted = ix.Name
 	} else if deleted = name; !strings.HasPrefix(name, s.cfg.Prefix) {
 		deleted = s.cfg.Prefix + name
 	}
 	if indexless = s.indexless(); indexless != "" {
-		return deleted, false, indexless, nil
+		return deleted, indexless, nil
 	}
-	existed, err = s.engine().DeleteIndex(ctx, deleted)
 
-	return deleted, existed, "", err
+	return deleted, "", s.engine().DeleteIndex(ctx, deleted)
 }
 
 // Discard is an [Engine] that keeps no documents and finds nothing, which
@@ -502,16 +498,14 @@ func (Discard) Search(_ context.Context, _ *Index, request Request) (Hits, error
 	return Empty(request), nil
 }
 
-// Flush does nothing, and reports that the index existed, since any index
-// may.
-func (Discard) Flush(context.Context, *Index) (bool, error) { return true, nil }
+// Flush does nothing.
+func (Discard) Flush(context.Context, *Index) error { return nil }
 
 // SyncIndex does nothing, and creates no index.
 func (Discard) SyncIndex(context.Context, *Index) (Synced, error) { return IndexUpToDate, nil }
 
-// DeleteIndex does nothing, and reports that the index existed, since any
-// index may.
-func (Discard) DeleteIndex(context.Context, string) (bool, error) { return true, nil }
+// DeleteIndex does nothing.
+func (Discard) DeleteIndex(context.Context, string) error { return nil }
 
 // mutedKey is the context key of [Muted].
 type mutedKey struct{}

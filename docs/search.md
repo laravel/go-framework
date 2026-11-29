@@ -145,7 +145,7 @@ To create or update indexes for specific models, pass their names:
 laravel search:index Post
 ```
 
-Typesense and Turbopuffer also create a missing index on the first write, while Meilisearch rejects filters and sorts until `search:index` pushes its settings. On the `database` and `discard` engines, which keep no indexes, `search:index` reports that there's no index to create, and `search:delete-index` reports that there's no index to delete.
+Typesense and Turbopuffer also create a missing index on the first write, while Meilisearch rejects filters and sorts until `search:index` pushes its settings. On the `database` and `discard` engines, which keep no indexes, `search:index` reports that there's no index to create, and `search:delete-index` reports that there's nothing to do.
 
 A search of an index that doesn't exist finds nothing instead of returning an error, so a new application can search before its first post is saved. The same happens when `SEARCH_PREFIX` differs between the application that writes the index and the one that searches it. If searches come back empty after a deploy, check that `search:index` printed the index names you expect.
 
@@ -156,7 +156,7 @@ laravel search:delete-index Post
 laravel search:delete-index old_posts
 ```
 
-If the index doesn't exist, the command reports that there's nothing to delete and succeeds, on every engine and for any name, so a deploy script that deletes an old index may run again. A mistyped name succeeds too, so when you expect the command to delete an index, check that it reports the index as deleted.
+If the index doesn't exist, the command still succeeds, on every engine and for any name, so a deploy script that deletes an old index may run again. A mistyped name succeeds too, so check the name you pass.
 
 <a name="making-models-searchable"></a>
 ## Making models searchable
@@ -861,7 +861,7 @@ To remove every document from a model's index without re-importing, run `search:
 laravel search:flush Post
 ```
 
-Meilisearch flushes an index by deleting all of its documents, while Typesense and Turbopuffer delete the collection or namespace, which the next write or `search:index` recreates. When the index doesn't exist, `search:flush` says there's nothing to flush. On the `database` and `discard` engines, `search:import` and `search:flush` report that there's nothing to do.
+On the `database` and `discard` engines, `search:import` and `search:flush` report that there's nothing to do.
 
 For a model with an [embedding field](#embedding-your-models), `search:import` embeds only rows whose embedding column is `NULL` and sends existing stored embeddings for all other rows without re-embedding them. On the `database` engine, `search:import` reads only the rows missing an embedding and embeds them. After you switch embedding models, change the text a model embeds, such as its `text`, `prefix`, and `fulltext` tags or its `SearchEmbeddingInput`, or when a failed sync left some rows with stale embeddings, pass `--fresh` to embed every row again, on every engine. Embedding every row calls your embedding provider once per 100 rows, so expect it to take a while on a large table.
 
@@ -877,13 +877,13 @@ type Engine interface {
 	Upsert(ctx context.Context, index *search.Index, documents []search.Document) error
 	Delete(ctx context.Context, index *search.Index, keys []any) error
 	Search(ctx context.Context, index *search.Index, request search.Request) (search.Hits, error)
-	Flush(ctx context.Context, index *search.Index) (existed bool, err error)
+	Flush(ctx context.Context, index *search.Index) error
 	SyncIndex(ctx context.Context, index *search.Index) (search.Synced, error)
-	DeleteIndex(ctx context.Context, name string) (existed bool, err error)
+	DeleteIndex(ctx context.Context, name string) error
 }
 ```
 
-The `search.Index` describes the model's tagged fields so your engine can derive its settings from them. `SyncIndex` returns `search.IndexCreated`, `search.IndexUpdated`, or `search.IndexUpToDate` so `search:index` prints the right message, and returns `search.RebuildError` for a change the service can't make to an existing index. `Flush` and `DeleteIndex` report whether the index existed so `search:flush` and `search:delete-index` can tell a missing index from one they emptied or deleted. When `Search` finds the index missing, return `search.Empty(request)`. Register your engine by name in `SearchEngines` inside `bootstrap/app.go`, then select it with `SEARCH_ENGINE=algolia`:
+The `search.Index` describes the model's tagged fields so your engine can derive its settings from them. `SyncIndex` returns `search.IndexCreated`, `search.IndexUpdated`, or `search.IndexUpToDate` so `search:index` prints the right message, and returns `search.RebuildError` for a change the service can't make to an existing index. When `Search` finds the index missing, return `search.Empty(request)`. Register your engine by name in `SearchEngines` inside `bootstrap/app.go`, then select it with `SEARCH_ENGINE=algolia`:
 
 ```go
 // bootstrap/app.go
