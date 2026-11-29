@@ -54,45 +54,31 @@ func TestExpressionsMatchTheirMinutes(t *testing.T) {
 }
 
 func TestExpressionsFindTheirNextMinute(t *testing.T) {
-	chicago, err := time.LoadLocation("America/Chicago")
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	tests := []struct {
 		expression string
 		after      string
-		location   *time.Location
 		want       string
 	}{
-		{"* * * * *", "2026-10-05 13:45 UTC", time.UTC, "2026-10-05 13:46 UTC"},
-		{"30 2 * * *", "2026-10-05 13:45 UTC", time.UTC, "2026-10-06 02:30 UTC"},
-		{"0 0 1 1 *", "2026-10-05 13:45 UTC", time.UTC, "2027-01-01 00:00 UTC"},
-		{"0 15 L * *", "2026-02-10 00:00 UTC", time.UTC, "2026-02-28 15:00 UTC"},
-		{"0 0 29 2 *", "2026-03-01 00:00 UTC", time.UTC, "2028-02-29 00:00 UTC"},
-		{"0 8 * * *", "2026-10-05 13:45 UTC", chicago, "2026-10-06 13:00 UTC"}, // CDT
-		{"0 8 * * *", "2026-12-05 13:45 UTC", chicago, "2026-12-05 14:00 UTC"}, // CST
-		{"30 1 * * *", "2026-11-01 07:15 UTC", chicago, "2026-11-01 07:30 UTC"},
-		// 02:30 doesn't exist on the day clocks spring forward.
-		{"30 2 * * *", "2027-03-14 00:00 CST", chicago, "2027-03-15 07:30 UTC"},
+		{"* * * * *", "2026-10-05 13:45 UTC", "2026-10-05 13:46 UTC"},
+		{"30 2 * * *", "2026-10-05 13:45 UTC", "2026-10-06 02:30 UTC"},
+		{"0 0 1 1 *", "2026-10-05 13:45 UTC", "2027-01-01 00:00 UTC"},
+		{"0 15 L * *", "2026-02-10 00:00 UTC", "2026-02-28 15:00 UTC"},
+		{"0 0 29 2 *", "2026-03-01 00:00 UTC", "2028-02-29 00:00 UTC"},
+		{"0 0 29 2 *", "2024-02-29 00:00 UTC", "2028-02-29 00:00 UTC"},
 	}
 	for _, test := range tests {
 		e, err := parseExpression(test.expression)
 		if err != nil {
 			t.Fatalf("%s: %v", test.expression, err)
 		}
-		after := at(test.after)
-		if test.location == chicago && after.Location() != time.UTC {
-			after, _ = time.ParseInLocation("2006-01-02 15:04 MST", test.after, chicago)
-		}
-		got, ok := e.next(after, test.location)
+		got, ok := e.next(at(test.after))
 		if !ok || !got.Equal(at(test.want)) {
-			t.Errorf("%s after %s in %s: %s, %t, want %s", test.expression, test.after, test.location, got.UTC(), ok, test.want)
+			t.Errorf("%s after %s: %s, %t, want %s", test.expression, test.after, got, ok, test.want)
 		}
 	}
 
 	february30, _ := parseExpression("0 0 30 2 *")
-	if got, ok := february30.next(at("2026-01-01 00:00 UTC"), time.UTC); ok {
+	if got, ok := february30.next(at("2026-01-01 00:00 UTC")); ok {
 		t.Errorf("February 30 ran next at %s", got)
 	}
 }

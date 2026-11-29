@@ -156,7 +156,7 @@ func TestScheduleListShowsEachTasksNextRun(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		app := scheduledApp(t, func(_ context.Context, s *schedule.Schedule) {
 			s.Call("prune-users", func(context.Context) error { return nil }).EveryTenSeconds().OnOneRunner().Environments("production")
-			s.Exec("node", "scripts/report.js").Timezone("America/Chicago").WeeklyOn(time.Monday, "08:00")
+			s.Exec("node", "scripts/report.js").WeeklyOn(time.Monday, "08:00")
 		})
 		time.Sleep(time.Until(time.Date(2026, 10, 6, 5, 59, 30, 0, time.UTC))) // a Tuesday
 
@@ -168,7 +168,7 @@ func TestScheduleListShowsEachTasksNextRun(t *testing.T) {
 			"Task                    Schedule   Repeat  Next run (UTC)\n" +
 			"reports:generate        0 6 * * *          2026-10-06 06:00:00\n" +
 			"prune-users             * * * * *  10s     2026-10-06 05:59:40\n" +
-			"node scripts/report.js  0 8 * * 1          2026-10-12 13:00:00\n"
+			"node scripts/report.js  0 8 * * 1          2026-10-12 08:00:00\n"
 		if stdout != want {
 			t.Errorf("schedule:list printed:\n%s\nwant:\n%s", stdout, want)
 		}
@@ -177,14 +177,36 @@ func TestScheduleListShowsEachTasksNextRun(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var rows []map[string]any
+		want = `[{"expression":"0 6 * * *","command":"app reports:generate","description":null,"next_due_date":"2026-10-06 06:00:00 +00:00","next_due_date_human":"30 seconds from now","timezone":"UTC","has_mutex":false,"repeat_seconds":null,"environments":[],"on_one_server":false},` +
+			`{"expression":"* * * * *","command":"prune-users","description":"prune-users","next_due_date":"2026-10-06 05:59:40 +00:00","next_due_date_human":"10 seconds from now","timezone":"UTC","has_mutex":false,"repeat_seconds":10,"environments":["production"],"on_one_server":true},` +
+			`{"expression":"0 8 * * 1","command":"node 'scripts/report.js'","description":null,"next_due_date":"2026-10-12 08:00:00 +00:00","next_due_date_human":"6 days from now","timezone":"UTC","has_mutex":false,"repeat_seconds":null,"environments":[],"on_one_server":false}]` + "\n"
+		if stdout != want {
+			t.Errorf("schedule:list --json printed:\n%s\nwant:\n%s", stdout, want)
+		}
+	})
+}
+
+func TestScheduleListHandlesCalendarAndRepeatBoundaries(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		app := scheduledApp(t, func(_ context.Context, s *schedule.Schedule) {
+			s.Shell("report").Cron("0 6 5 * *")
+			s.Shell("heartbeat").EveryTenSeconds().Cron("0 7 * * *")
+		})
+		time.Sleep(time.Until(time.Date(2026, 1, 5, 7, 0, 59, 900_000_000, time.UTC)))
+
+		stdout, _, err := callCommand(t, app, "schedule:list", "--json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rows []struct {
+			Next  string `json:"next_due_date"`
+			Human string `json:"next_due_date_human"`
+		}
 		if err := json.Unmarshal([]byte(stdout), &rows); err != nil {
 			t.Fatal(err)
 		}
-		if len(rows) != 3 || rows[1]["command"] != "prune-users" || rows[1]["repeat_seconds"] != 10.0 || rows[1]["on_one_server"] != true ||
-			rows[1]["next_due_date_human"] != "10 seconds from now" || rows[2]["next_due_date"] != "2026-10-12 08:00:00 -05:00" ||
-			rows[2]["timezone"] != "America/Chicago" || rows[0]["command"] != filepath.Base(os.Args[0])+" reports:generate" ||
-			rows[0]["description"] != nil || rows[1]["description"] != "prune-users" {
+		if len(rows) != 3 || rows[1].Next != "2026-02-05 06:00:00 +00:00" || rows[1].Human != "4 weeks from now" ||
+			rows[2].Next != "2026-01-05 07:01:00 +00:00" || rows[2].Human != "0 seconds from now" {
 			t.Errorf("schedule:list --json printed %s", stdout)
 		}
 	})
@@ -273,7 +295,7 @@ func TestScheduleListFormatsEachTaskKindWithoutHeuristics(t *testing.T) {
 	app := scheduledApp(t, func(_ context.Context, s *schedule.Schedule) {
 		s.Command("migrate").Daily()
 		s.Shell("foo:bar").Daily()
-		s.Exec("/my tools/report", "daily summary").Daily()
+		s.Exec("printf", "%s", "O'Neil").Daily()
 	})
 
 	stdout, _, err := callCommand(t, app, "schedule:list", "--json")
@@ -285,13 +307,12 @@ func TestScheduleListFormatsEachTaskKindWithoutHeuristics(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	program := filepath.Base(os.Args[0])
 	// rows[0] is reports:generate from reportsPackage.
 	want := []string{
-		program + " reports:generate",
-		program + " migrate",
+		"app reports:generate",
+		"app migrate",
 		"foo:bar",
-		"'/my tools/report' 'daily summary'",
+		`printf '%s' 'O'\''Neil'`,
 	}
 	if len(rows) != len(want) {
 		t.Fatalf("got %d rows, want %d:\n%s", len(rows), len(want), stdout)

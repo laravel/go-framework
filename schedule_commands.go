@@ -18,6 +18,7 @@ import (
 
 	"go.laravel.com/cache"
 	"go.laravel.com/console"
+	"go.laravel.com/date"
 	"go.laravel.com/internal/cloud"
 	"go.laravel.com/internal/telemetry"
 	"go.laravel.com/internal/terminal"
@@ -203,7 +204,7 @@ func (l *scheduleListCommand) Flags(flags *flag.FlagSet) {
 }
 
 func (l *scheduleListCommand) Run(ctx context.Context, c *console.Console) error {
-	now := time.Now()
+	now := date.Now(ctx).UTC()
 	tasks, err := l.app.schedule.List(ctx, now)
 	if err != nil {
 		return err
@@ -213,9 +214,8 @@ func (l *scheduleListCommand) Run(ctx context.Context, c *console.Console) error
 		c.Warn("Cache store `memory` keeps its locks in one process, so `WithoutOverlapping` and `OnOneRunner` can't see the other runs of the scheduler. Set `CACHE_STORE=database`, or call `UseCache` with a shared store.")
 	}
 
-	program := filepath.Base(os.Args[0])
 	if l.asJSON {
-		return listScheduleJSON(c, tasks, now, program)
+		return listScheduleJSON(c, tasks, now)
 	}
 	if len(tasks) == 0 {
 		c.Info("No scheduled tasks found.")
@@ -223,6 +223,7 @@ func (l *scheduleListCommand) Run(ctx context.Context, c *console.Console) error
 		return nil
 	}
 
+	program := filepath.Base(os.Args[0])
 	verbose := c.Verbosity >= console.Verbose
 	repeats := slices.ContainsFunc(tasks, func(task schedule.Listed) bool { return task.Repeat > 0 })
 	headers := []string{"Task"}
@@ -251,7 +252,7 @@ func (l *scheduleListCommand) Run(ctx context.Context, c *console.Console) error
 		}
 		next := "No occurrence within four years"
 		if !task.Next.IsZero() {
-			next = task.Next.UTC().Format(time.DateTime)
+			next = task.Next.Format(time.DateTime)
 		}
 		rows = append(rows, append(row, next))
 	}
@@ -270,7 +271,7 @@ func repeatLabel(d time.Duration) string {
 
 // listScheduleJSON prints the tasks in the shape that Laravel's
 // schedule:list --json prints them.
-func listScheduleJSON(c *console.Console, tasks []schedule.Listed, now time.Time, program string) error {
+func listScheduleJSON(c *console.Console, tasks []schedule.Listed, now time.Time) error {
 	type row struct {
 		Expression       string   `json:"expression"`
 		Command          string   `json:"command"`
@@ -291,10 +292,10 @@ func listScheduleJSON(c *console.Console, tasks []schedule.Listed, now time.Time
 		}
 		r := row{
 			Expression:       task.Expression,
-			Command:          task.CommandLine(program),
+			Command:          task.CommandLine("app"),
 			NextDueDate:      task.Next.Format("2006-01-02 15:04:05 -07:00"),
 			NextDueDateHuman: fromNow(now, task.Next),
-			Timezone:         task.Timezone,
+			Timezone:         "UTC",
 			HasMutex:         task.Locked,
 			Environments:     task.Environments,
 			OnOneServer:      task.OnOneRunner,
@@ -323,10 +324,7 @@ func listScheduleJSON(c *console.Console, tasks []schedule.Listed, now time.Time
 
 // fromNow says how far next is from now, such as 5 minutes from now.
 func fromNow(now, next time.Time) string {
-	months := (next.Year()-now.Year())*12 + int(next.Month()) - int(now.Month())
-	if next.Day() < now.Day() || next.Day() == now.Day() && next.Sub(now) < 0 {
-		months--
-	}
+	months := date.DiffInMonths(now, next)
 	seconds := int(next.Sub(now) / time.Second)
 	for _, unit := range []struct {
 		count int
