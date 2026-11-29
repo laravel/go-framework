@@ -584,7 +584,7 @@ if err != nil {
 return web.JSON(results["facetDistribution"])
 ```
 
-A semantic search's `Raw` returns one answer, as a text search does. On Meilisearch, Typesense, and Turbopuffer, a hybrid search runs a text search and a semantic search together, so `Raw` returns both answers under `results`. The text answer comes first. On Typesense, each answer is the first page of 250 matches. In this example, a handler reads the facets from both searches on Meilisearch:
+A semantic search's `Raw` returns one answer, as a text search does. On Meilisearch, Typesense, and Turbopuffer, a hybrid search runs a text search and a semantic search together, so `Raw` returns both answers under `results`. The text answer comes first. On Typesense, each answer is the first page of 250 matches. When the index doesn't exist, `Raw` returns empty answers in the same shape. In this example, a handler reads the facets from both searches on Meilisearch:
 
 ```go
 raw, err := search.Query[models.Post](r.Query("q")).
@@ -988,7 +988,7 @@ type Engine interface {
 }
 ```
 
-The `search.Index` describes the model's tagged fields so your engine can derive its settings from them. `SyncIndex` returns `search.IndexCreated`, `search.IndexUpdated`, or `search.IndexUpToDate` so `search:index` prints the right message, and returns `search.RebuildError` for a change the service can't make to an existing index. `Flush` and `DeleteIndex` report whether the index existed so `search:flush` and `search:delete-index` can tell a missing index from one they emptied or deleted. Register your engine by name in `SearchEngines` inside `bootstrap/app.go`, then select it with `SEARCH_ENGINE=algolia`:
+The `search.Index` describes the model's tagged fields so your engine can derive its settings from them. `SyncIndex` returns `search.IndexCreated`, `search.IndexUpdated`, or `search.IndexUpToDate` so `search:index` prints the right message, and returns `search.RebuildError` for a change the service can't make to an existing index. `Flush` and `DeleteIndex` report whether the index existed so `search:flush` and `search:delete-index` can tell a missing index from one they emptied or deleted. When `Search` finds the index missing, return `search.Empty(request)`, whose raw answer has the shape that `Raw` promises. Register your engine by name in `SearchEngines` inside `bootstrap/app.go`, then select it with `SEARCH_ENGINE=algolia`:
 
 ```go
 // bootstrap/app.go

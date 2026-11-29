@@ -334,9 +334,8 @@ func (e *Engine) semantic(ctx context.Context, index *search.Index, request sear
 		body = map[string]any{"queries": queries}
 	}
 	res, err := e.send(ctx, "POST", index.Name, "/query", body, true)
-	hits := search.Hits{Keys: []string{}, Raw: map[string]any{}}
 	if err != nil || res.Status == 404 {
-		return hits, err
+		return search.Empty(request), err
 	}
 
 	type row struct {
@@ -364,14 +363,13 @@ func (e *Engine) semantic(ctx context.Context, index *search.Index, request sear
 		}
 	}
 	ranked := search.Ranked(index, scored)
+	hits := search.Page(request, ranked)
 	if len(queries) == 2 {
 		var text []string
 		for _, r := range found.Results[0].Rows {
 			text = append(text, keyText(r.ID))
 		}
 		hits = search.Fuse(index, request, text, ranked)
-	} else {
-		hits = search.Page(request, ranked)
 	}
 	if err := json.Unmarshal(res.Body, &hits.Raw); err != nil {
 		return search.Hits{}, err

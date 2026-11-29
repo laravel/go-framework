@@ -390,7 +390,7 @@ func (e *Engine) hybrid(ctx context.Context, index *search.Index, request search
 	}
 	results, missing, err := e.multiSearch(ctx, index, searches...)
 	if err != nil || missing {
-		return search.Hits{Keys: []string{}, Raw: map[string]any{}}, err
+		return search.Empty(request), err
 	}
 
 	var textKeys []string

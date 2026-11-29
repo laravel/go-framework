@@ -265,6 +265,20 @@ type Hits struct {
 	Raw map[string]any
 }
 
+// Empty returns the hits of a search that finds nothing without asking the
+// engine's service, such as a search of an index that doesn't exist. Its
+// Raw has the shape of an engine's answer: an empty map, or for a hybrid
+// search, an empty text answer and an empty semantic answer under
+// "results".
+func Empty(request Request) Hits {
+	raw := map[string]any{}
+	if request.Mode == HybridSearch {
+		raw["results"] = []any{map[string]any{}, map[string]any{}}
+	}
+
+	return Hits{Keys: []string{}, Raw: raw}
+}
+
 // value returns v as an index stores it: a time as Unix seconds, an integer
 // as an int64 or uint64, a float as a float64, a text marshaler as its text,
 // a string or a bool as itself, and a nil pointer as nil.
