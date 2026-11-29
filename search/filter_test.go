@@ -20,7 +20,8 @@ import (
 	"go.laravel.com/search"
 )
 
-// task has an optional rating, so its filters meet null.
+// task is a team's task, which searches filter by team, owner, category,
+// rating, and due date.
 type task struct {
 	ID        int64     `json:"id"`
 	TeamID    int64     `json:"team_id" search:"filter"`
@@ -71,35 +72,25 @@ func seedTasks(t *testing.T, ctx context.Context) {
 	}
 }
 
-// filterCase is a search of the seeded tasks and the titles it finds. A
-// search with null names the engines that refuse to filter by null.
+// filterCase is a search of the seeded tasks and the titles it finds.
 type filterCase struct {
 	name  string
 	query *search.Builder[task]
 	want  []string
-	null  bool
 }
 
 func filterCases() []filterCase {
 	tasks := search.Query[task]("task")
+	due := func(day int) time.Time { return time.Date(2026, 11, day, 0, 0, 0, 0, time.UTC) }
 	return []filterCase{
-		{"team 1 and coffee or owner 7", tasks.WhereEq("team_id", 1).Where(search.Or(search.Eq("category", "coffee"), search.Eq("owner_id", 7))), []string{"Grind coffee task", "Write notes task"}, false},
-		{"not coffee", tasks.Where(search.Not(search.Eq("category", "coffee"))), []string{"Brew tea task", "Write notes task"}, false},
-		{"rating isn't 5", tasks.WhereNe("rating", 5), []string{"Coffee review task", "Write notes task"}, false},
-		{"rating not in 1", tasks.WhereNotIn("rating", []int64{1}), []string{"Coffee review task", "Grind coffee task"}, false},
-		{"not rated 5 or tea", tasks.Where(search.Not(search.Or(search.Eq("rating", 5), search.Eq("category", "tea")))), []string{"Coffee review task", "Write notes task"}, false},
-		{"not rated below 3", tasks.Where(search.Not(search.Lt("rating", 3))), []string{"Coffee review task", "Grind coffee task"}, false},
-		{"rated 2 to 4", tasks.Where(search.And(search.Ge("rating", 2), search.Lt("rating", 5))), []string{"Coffee review task"}, false},
-		{"due after an RFC 3339 time", tasks.WhereGt("due_at", "2026-11-02T00:00:00Z"), []string{"Coffee review task", "Write notes task"}, false},
-		{"due before a time.Time", tasks.WhereLt("due_at", time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC)), []string{"Grind coffee task"}, false},
-		{"unrated", tasks.WhereEq("rating", nil), []string{"Brew tea task"}, true},
-		{"rated", tasks.WhereNe("rating", nil), []string{"Coffee review task", "Grind coffee task", "Write notes task"}, true},
-		{"unrated or notes", tasks.Where(search.Or(search.Eq("rating", nil), search.Eq("category", "notes"))), []string{"Brew tea task", "Write notes task"}, true},
-		{"an empty And", tasks.Where(search.And()), []string{"Brew tea task", "Coffee review task", "Grind coffee task", "Write notes task"}, false},
-		{"an empty Or", tasks.Where(search.Or()), []string{}, false},
-		{"not an empty Or", tasks.Where(search.Not(search.Or())), []string{"Brew tea task", "Coffee review task", "Grind coffee task", "Write notes task"}, false},
-		{"team 2 or an empty Or", tasks.Where(search.Or(search.Eq("team_id", 2), search.Or())), []string{"Coffee review task"}, false},
-		{"team 2 and an empty Or", tasks.Where(search.And(search.Eq("team_id", 2), search.Or())), []string{}, false},
+		{"team 1 and coffee", tasks.WhereEq("team_id", 1).WhereEq("category", "coffee"), []string{"Grind coffee task"}},
+		{"not coffee", tasks.WhereNe("category", "coffee"), []string{"Brew tea task", "Write notes task"}},
+		{"coffee or tea", tasks.WhereIn("category", []string{"coffee", "tea"}), []string{"Brew tea task", "Coffee review task", "Grind coffee task"}},
+		{"not owner 5", tasks.WhereNotIn("owner_id", []int64{5}), []string{"Coffee review task", "Write notes task"}},
+		{"rated 2 to 4", tasks.WhereGe("rating", 2).WhereLt("rating", 5), []string{"Coffee review task"}},
+		{"due by November 2", tasks.WhereLe("due_at", due(2)), []string{"Brew tea task", "Grind coffee task"}},
+		{"due after November 2", tasks.WhereGt("due_at", due(2)), []string{"Coffee review task", "Write notes task"}},
+		{"due before November 2", tasks.WhereLt("due_at", due(2)), []string{"Grind coffee task"}},
 	}
 }
 
@@ -113,7 +104,7 @@ func taskTitles(tasks []task) []string {
 	return out
 }
 
-func TestFiltersGroupAndTreatNullAsSQLDoes(t *testing.T) {
+func TestFiltersKeepTheTasksThatPassEveryOne(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
 		createTasks(t, conn)
 		client := laraveltest.New(t, laravel.Options{Config: cfg, Drivers: drivers, Searchable: []any{task{}}})
@@ -129,7 +120,7 @@ func TestFiltersGroupAndTreatNullAsSQLDoes(t *testing.T) {
 	})
 }
 
-func TestFilterValuesMustFitTheirField(t *testing.T) {
+func TestFiltersExplainMistakes(t *testing.T) {
 	file := "sqlite://" + filepath.Join(t.TempDir(), "database.sqlite")
 	conn, err := db.Open(db.Config{URL: file}, drivers...)
 	if err != nil {
@@ -146,12 +137,8 @@ func TestFilterValuesMustFitTheirField(t *testing.T) {
 		query *search.Builder[task]
 		want  string
 	}{
-		"text for a time": {tasks.WhereGt("due_at", "yesterday"), "search: a filter compares `due_at` of `search_test.task` with \"yesterday\", a string, but `due_at` is a time.Time field; pass a time.Time or an RFC 3339 string, such as \"2026-11-28T09:00:00Z\""},
-		"bool for an int": {tasks.WhereEq("team_id", true), "search: a filter compares `team_id` of `search_test.task` with true, a bool, but `team_id` is an int64 field; pass an integer"},
-		"text in a list":  {tasks.WhereIn("owner_id", []string{"5"}), "search: a filter compares `owner_id` of `search_test.task` with \"5\", a string, but `owner_id` is an int64 field; pass an integer"},
-		"int for text":    {tasks.Where(search.Or(search.Eq("owner_id", 5), search.Eq("category", 3))), "search: a filter compares `category` of `search_test.task` with 3, an int, but `category` is a string field; pass a string"},
-		"nil range":       {tasks.WhereLt("rating", nil), "search: a filter compares `rating` with nil by <; use search.Eq(\"rating\", nil) or search.Ne(\"rating\", nil) to keep the models whose `rating` is null, or isn't"},
-		"untagged in Not": {tasks.Where(search.Not(search.Eq("title", "x"))), "search: a search of `search_test.task` can't filter on `title`, which isn't tagged `search:\"filter\"`; add `filter` to the search tag of `search_test.task`'s `Title` field"},
+		"untagged": {tasks.WhereEq("title", "x"), "search: a search of `search_test.task` can't filter on `title`, which isn't tagged `search:\"filter\"`; add `filter` to the search tag of `search_test.task`'s `Title` field"},
+		"no slice": {tasks.WhereIn("owner_id", 5), "search: WhereIn takes a slice of values for `owner_id`, but got 5, an int"},
 	} {
 		if _, err := test.query.Get(ctx); err == nil || err.Error() != test.want {
 			t.Errorf("%s returned %v, want %q", name, err, test.want)
@@ -160,7 +147,7 @@ func TestFilterValuesMustFitTheirField(t *testing.T) {
 }
 
 // TestEnginesFilterForReal checks the filter cases on each live engine, which
-// refuse text ranges and, on Typesense, null filters.
+// refuse text ranges on Typesense.
 func TestEnginesFilterForReal(t *testing.T) {
 	for _, engine := range liveEngines {
 		t.Run(engine.name, func(t *testing.T) {
@@ -189,12 +176,6 @@ func TestEnginesFilterForReal(t *testing.T) {
 			seedTasks(t, ctx)
 
 			for _, test := range filterCases() {
-				if test.null && engine.name == "typesense" {
-					if _, err := test.query.Get(ctx); err == nil || !strings.Contains(err.Error(), "Typesense can't filter `rating` of collection "+prefix+"searchtest_tasks by null") {
-						t.Errorf("%s returned %v, want Typesense's null error", test.name, err)
-					}
-					continue
-				}
 				eventuallySorted(t, ctx, test.name, test.query, test.want)
 			}
 			// Meilisearch and Turbopuffer compare text, and Typesense only

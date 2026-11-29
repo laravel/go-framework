@@ -208,10 +208,7 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 	case len(request.Orders) > 1:
 		return search.Hits{}, fmt.Errorf("search: Turbopuffer orders a search of namespace %s by one attribute, but the search orders by `%s` and `%s`; keep one OrderBy", index.Name, request.Orders[0].Column, request.Orders[1].Column)
 	}
-	filter, err := filters(index, request.Filters)
-	if err != nil {
-		return search.Hits{}, err
-	}
+	filter := filters(index, request.Filters)
 
 	// A page past the first maxWindow matches, such as one a reader typed
 	// into the URL, is empty...
@@ -390,67 +387,30 @@ func searched(index *search.Index) []search.Field {
 }
 
 // filters returns the Turbopuffer filter that keeps the documents passing
-// every filter, or nil without any.
-func filters(index *search.Index, filters []search.Filter) (any, error) {
-	if len(filters) == 0 {
-		return nil, nil
-	}
-
-	if len(filters) == 1 {
-		return filter(index, filters[0]), nil
-	}
-
-	return filter(index, search.All(filters)), nil
-}
-
-// filter returns the Turbopuffer filter of f. A filter on the key compares
-// the documents' ids. Turbopuffer's NotEq and NotIn keep the documents whose
-// attribute is null, so on an optional field they also need the attribute to
-// be set, as SQL's do.
-func filter(index *search.Index, f search.Filter) any {
-	attribute := func(column string) string {
-		if column == index.Key.Column {
-			return "id"
-		}
-		return column
-	}
-	set := func(column string, condition any) any {
-		if field, _ := index.Field(column); field.Optional {
-			return []any{"And", []any{condition, []any{column, "NotEq", nil}}}
-		}
-		return condition
-	}
-	switch f := f.(type) {
-	case search.Comparison:
-		condition := []any{attribute(f.Column), map[search.Op]string{search.Equal: "Eq", search.NotEqual: "NotEq", search.Less: "Lt", search.LessOrEqual: "Lte", search.Greater: "Gt", search.GreaterOrEqual: "Gte"}[f.Op], f.Value}
-		if f.Op == search.NotEqual {
-			return set(f.Column, condition)
-		}
-		return condition
-	case search.List:
-		if f.Not {
-			return set(f.Column, []any{attribute(f.Column), "NotIn", f.Values})
-		}
-		return []any{attribute(f.Column), "In", f.Values}
-	case search.Null:
-		return []any{attribute(f.Column), map[bool]string{false: "Eq", true: "NotEq"}[f.Not], nil}
-	case search.All:
-		return group(index, "And", f)
-	case search.Any:
-		return group(index, "Or", f)
-	}
-
-	return nil
-}
-
-// group returns the Turbopuffer filter that joins filters with op, And or Or.
-func group(index *search.Index, op string, filters []search.Filter) any {
+// every filter, or nil without any. A filter on the key compares the
+// documents' ids.
+func filters(index *search.Index, filters []search.Filter) any {
 	all := make([]any, len(filters))
 	for i, f := range filters {
-		all[i] = filter(index, f)
+		attribute := f.Column
+		if attribute == index.Key.Column {
+			attribute = "id"
+		}
+		op := map[search.Op]string{search.Equal: "Eq", search.NotEqual: "NotEq", search.Less: "Lt", search.LessOrEqual: "Lte", search.Greater: "Gt", search.GreaterOrEqual: "Gte", search.In: "In", search.NotIn: "NotIn"}[f.Op]
+		if f.Op == search.In || f.Op == search.NotIn {
+			all[i] = []any{attribute, op, f.Values}
+		} else {
+			all[i] = []any{attribute, op, f.Value}
+		}
+	}
+	switch len(all) {
+	case 0:
+		return nil
+	case 1:
+		return all[0]
 	}
 
-	return []any{op, all}
+	return []any{"And", all}
 }
 
 // schema returns the namespace's schema: the type of the id and of each

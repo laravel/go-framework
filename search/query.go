@@ -29,7 +29,10 @@ import (
 type Builder[T any] struct {
 	terms   string
 	filters []Filter
-	orders  []Order
+	// errs are the errors of filters that couldn't be built, which the
+	// terminals return.
+	errs   []error
+	orders []Order
 	// limit is the limit Limit set, which limited reports.
 	limit   int
 	limited bool
@@ -55,61 +58,66 @@ func Query[T any](terms string) *Builder[T] {
 	return &Builder[T]{terms: terms}
 }
 
-// Where keeps the models that pass every one of filters, which group
-// comparisons with [And], [Or], and [Not]:
-//
-//	posts, err := search.Query[models.Post](q).
-//		WhereEq("team_id", team.ID).
-//		Where(search.Or(search.Eq("category", "coffee"), search.Eq("user_id", user.ID))).
-//		Get(r)
-func (b *Builder[T]) Where(filters ...Filter) *Builder[T] {
+// where returns a new Builder with the filter of column by op against value.
+func (b *Builder[T]) where(column string, op Op, value any) *Builder[T] {
 	c := *b
-	c.filters = append(slices.Clip(b.filters), filters...)
+	c.filters = append(slices.Clip(b.filters), Filter{Column: column, Op: op, Value: value})
 
 	return &c
 }
 
-// WhereEq keeps the models whose column equals value, or, when value is nil,
-// whose column is null, as [Eq] does.
-func (b *Builder[T]) WhereEq(column string, value any) *Builder[T] {
-	return b.Where(Eq(column, value))
+// whereList returns a new Builder with the filter of column by op, In or
+// NotIn, against the slice values.
+func (b *Builder[T]) whereList(column string, op Op, values any) *Builder[T] {
+	c := *b
+	f, err := list(column, op, values)
+	if err != nil {
+		c.errs = append(slices.Clip(b.errs), err)
+		return &c
+	}
+	c.filters = append(slices.Clip(b.filters), f)
+
+	return &c
 }
 
-// WhereNe keeps the models whose column isn't null and doesn't equal value,
-// or, when value is nil, whose column isn't null, as [Ne] does.
+// WhereEq keeps the models whose column equals value.
+func (b *Builder[T]) WhereEq(column string, value any) *Builder[T] {
+	return b.where(column, Equal, value)
+}
+
+// WhereNe keeps the models whose column doesn't equal value.
 func (b *Builder[T]) WhereNe(column string, value any) *Builder[T] {
-	return b.Where(Ne(column, value))
+	return b.where(column, NotEqual, value)
 }
 
 // WhereLt keeps the models whose column is less than value.
 func (b *Builder[T]) WhereLt(column string, value any) *Builder[T] {
-	return b.Where(Lt(column, value))
+	return b.where(column, Less, value)
 }
 
 // WhereLe keeps the models whose column is at most value.
 func (b *Builder[T]) WhereLe(column string, value any) *Builder[T] {
-	return b.Where(Le(column, value))
+	return b.where(column, LessOrEqual, value)
 }
 
 // WhereGt keeps the models whose column is greater than value.
 func (b *Builder[T]) WhereGt(column string, value any) *Builder[T] {
-	return b.Where(Gt(column, value))
+	return b.where(column, Greater, value)
 }
 
 // WhereGe keeps the models whose column is at least value.
 func (b *Builder[T]) WhereGe(column string, value any) *Builder[T] {
-	return b.Where(Ge(column, value))
+	return b.where(column, GreaterOrEqual, value)
 }
 
 // WhereIn keeps the models whose column equals one of values, a slice.
 func (b *Builder[T]) WhereIn(column string, values any) *Builder[T] {
-	return b.Where(In(column, values))
+	return b.whereList(column, In, values)
 }
 
-// WhereNotIn keeps the models whose column isn't null and equals none of
-// values, a slice.
+// WhereNotIn keeps the models whose column equals none of values, a slice.
 func (b *Builder[T]) WhereNotIn(column string, values any) *Builder[T] {
-	return b.Where(NotIn(column, values))
+	return b.whereList(column, NotIn, values)
 }
 
 // When applies fn to the builder if condition is true, and returns b unchanged
@@ -240,11 +248,7 @@ func (b *Builder[T]) Raw(ctx context.Context) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	request := b.request(0, b.limit, false, vector)
-	if keepsNone(request.Filters) {
-		return nil, nil
-	}
-	hits, err := s.engine().Search(ctx, &ix.Index, request)
+	hits, err := s.engine().Search(ctx, &ix.Index, b.request(0, b.limit, false, vector))
 
 	return hits.Raw, err
 }
@@ -404,37 +408,28 @@ func (b *Builder[T]) SimplePaginate(ctx context.Context, page pagination.Page) (
 	return pagination.NewSimple(models, page).WithQueryString(), nil
 }
 
-// prepare returns the search with its filters checked, as [index.checkFilter]
-// returns them, the application's searcher, and T's index, and checks the
-// search's terms, filters, and orders.
+// prepare returns the search, the application's searcher, and T's index, and
+// checks the search's terms, filters, and orders.
 func (b *Builder[T]) prepare(ctx context.Context) (*Builder[T], *Searcher, *index, error) {
 	s := from(ctx, "search.Query")
 	ix, err := s.index(reflect.TypeFor[T]())
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	var errs []error
+	errs := slices.Clone(b.errs)
 	if b.limited && b.limit < 1 {
 		errs = append(errs, fmt.Errorf("search: Limit takes a positive number of models, but the search of `%s` passed %d; pass at least 1, or remove Limit", ix.Model, b.limit))
 	}
-	checked := *b
-	checked.filters = nil
 	for _, f := range b.filters {
-		f, err := ix.checkFilter(f)
-		if f != nil {
-			checked.filters = append(checked.filters, f)
-		}
-		errs = append(errs, err)
+		errs = append(errs, ix.check(f.Column, "filter", func(f Field) bool { return f.Filter }))
 	}
 	for _, o := range b.orders {
 		errs = append(errs, ix.check(o.Column, "sort", func(f Field) bool { return f.Sort }))
 	}
 	errs = append(errs, b.checkMode(s, ix, db.From(ctx).Dialect()))
 	if s.engine() == nil && ix.doc != nil {
-		for _, f := range checked.filters {
-			for _, column := range filterColumns(f) {
-				errs = append(errs, ix.checkColumn(column))
-			}
+		for _, f := range b.filters {
+			errs = append(errs, ix.checkColumn(f.Column))
 		}
 		for _, o := range b.orders {
 			errs = append(errs, ix.checkColumn(o.Column))
@@ -444,7 +439,7 @@ func (b *Builder[T]) prepare(ctx context.Context) (*Builder[T], *Searcher, *inde
 		}
 	}
 
-	return &checked, s, ix, errors.Join(errs...)
+	return b, s, ix, errors.Join(errs...)
 }
 
 // checkColumn returns an error unless the database engine can filter or sort
@@ -503,7 +498,7 @@ func (ix *index) structField(column string) (reflect.StructField, bool) {
 // first.
 func (b *Builder[T]) database(ctx context.Context, ix *index) *model.Builder[T] {
 	dialect := db.From(ctx).Dialect()
-	q, blank := b.filtered(ctx, ix), strings.TrimSpace(b.terms) == ""
+	q, blank := b.filtered(ix), strings.TrimSpace(b.terms) == ""
 	if !blank {
 		q = q.WhereGroup(func(q *model.Builder[T]) *model.Builder[T] {
 			return matching(q, ix, b.terms, dialect)
@@ -527,18 +522,26 @@ func (b *Builder[T]) database(ctx context.Context, ix *index) *model.Builder[T] 
 }
 
 // filtered returns a model query of the rows SearchIndexed keeps that pass
-// the search's filters, which prepare checked.
-func (b *Builder[T]) filtered(ctx context.Context, ix *index) *model.Builder[T] {
+// the search's filters, which prepare checked. Each filter's value goes to
+// the query as given, so a comparison with nil is IS NULL, as in a model
+// query.
+func (b *Builder[T]) filtered(ix *index) *model.Builder[T] {
 	q := model.Query[T]()
 	if indexed, ok := any(new(T)).(interface {
 		SearchIndexed(q *model.Builder[T]) *model.Builder[T]
 	}); ok {
 		q = q.Scope(indexed.SearchIndexed)
 	}
-	dialect := db.From(ctx).Dialect()
 	for _, f := range b.filters {
-		condition, args := ix.sql(dialect, f)
-		q = q.WhereRaw(condition, args...)
+		column := ix.table + "." + f.Column
+		switch f.Op {
+		case In:
+			q = q.WhereIn(column, f.Values)
+		case NotIn:
+			q = q.WhereNotIn(column, f.Values)
+		default:
+			q = q.Where(column, f.Op.String(), f.Value)
+		}
 	}
 
 	return q
@@ -591,16 +594,6 @@ func like(dialect db.Dialect, column string) string {
 	}
 
 	return column + " like ? escape ?"
-}
-
-func isInteger(t reflect.Type) bool {
-	switch underlying(t).Kind() {
-	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
-		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-		return true
-	}
-
-	return false
 }
 
 // fullText returns the columns of the fields tagged fulltext.
@@ -664,9 +657,6 @@ func (b *Builder[T]) hits(ctx context.Context, s *Searcher, ix *index, request R
 // found returns the keys of the matches that request asks the engine for,
 // and the number that match in all.
 func (b *Builder[T]) found(ctx context.Context, s *Searcher, ix *index, request Request) ([]any, int, error) {
-	if keepsNone(request.Filters) {
-		return []any{}, 0, nil
-	}
 	hits, err := s.engine().Search(ctx, &ix.Index, request)
 	if err != nil {
 		return nil, 0, err
@@ -677,15 +667,6 @@ func (b *Builder[T]) found(ctx context.Context, s *Searcher, ix *index, request 
 	}
 
 	return keys, hits.Total, nil
-}
-
-// keepsNone reports whether one of filters keeps no document, as an empty
-// Or does.
-func keepsNone(filters []Filter) bool {
-	return slices.ContainsFunc(filters, func(f Filter) bool {
-		anyOf, ok := f.(Any)
-		return ok && len(anyOf) == 0
-	})
 }
 
 // load returns the models with keys in their order, through SearchIndexed

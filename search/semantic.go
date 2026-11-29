@@ -227,7 +227,7 @@ func (s *Searcher) embed(ctx context.Context, ix *index, texts []string) ([]db.V
 // table's embedding column, so the search queries the table's rows, and
 // loads the models of the keys it reads.
 func (b *Builder[T]) semantic(ctx context.Context, ix *index, vector db.Vector) *db.Query {
-	return b.filtered(ctx, ix).Select(ix.Key.Column).WhereVectorSimilarTo(ix.table+"."+EmbeddingColumn, vector, b.similarity()).OrderByDesc(ix.keyColumn())
+	return b.filtered(ix).Select(ix.Key.Column).WhereVectorSimilarTo(ix.table+"."+EmbeddingColumn, vector, b.similarity()).OrderByDesc(ix.keyColumn())
 }
 
 // hybrid returns the keys of the database engine's hybrid search, best match

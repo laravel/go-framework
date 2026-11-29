@@ -228,7 +228,7 @@ type Request struct {
 	// semantic rankings, each positive.
 	TextWeight, SemanticWeight float64
 	// Filters keep the documents that pass every filter. Their values are
-	// as documents hold them, and they're never nil.
+	// as the application passed them, in the form documents hold.
 	Filters []Filter
 	// Orders sort the matches in place of relevance. Without any, the
 	// engine orders by relevance.

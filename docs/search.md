@@ -393,41 +393,18 @@ posts, err := search.Query[models.Post](r.Query("q")).
 	Paginate(r, r.Page(15))
 ```
 
-Pass each filter a value that matches the field's type, such as any integer for `team_id` or a `bool` for `published`. A `time.Time` field also accepts an RFC 3339 string such as `2026-11-01T00:00:00Z`, and a field whose type marshals to text, such as a `uuid.UUID`, also accepts its text, so you may filter by a date or a UUID read from the query string without parsing it first. A value of any other type returns an error naming the type to pass, because comparing a number with text would match nothing on some engines and every row on others.
+Pass each filter a value of the field's type, such as an integer for `team_id`, a `bool` for `published`, or a `time.Time` for `created_at`. Laravel sends the value to the engine as you pass it, converting a `time.Time` to the Unix seconds the index holds, so parse a date or a number read from the query string before you filter by it.
 
-To find rows whose field is null, such as posts that were never edited, pass `nil` to `WhereEq`, and pass `nil` to `WhereNe` to find rows whose field is set. Comparisons treat null as SQL does on every engine, so `WhereNe("category", "dinner")` leaves out posts without a category:
-
-```go
-posts, err := search.Query[models.Post](terms).
-	WhereEq("edited_at", nil).
-	Get(r)
-```
-
-Each `Where` method adds a condition that every match must pass. When a search needs either of two conditions, such as posts that are published or that the reader wrote, pass `search.Or` to `Where`. `search.Eq`, `search.Ne`, `search.Lt`, `search.Le`, `search.Gt`, `search.Ge`, `search.In`, and `search.NotIn` build the same conditions as the `Where` methods, `search.And` groups conditions that must all pass, and `search.Not` keeps the rows a condition doesn't. In this example, a reader sees published posts and their own drafts, but never posts by authors they muted:
+Each `Where` method adds a condition that every match must pass. To match any of several values of one field, such as posts in either of two categories, use `WhereIn`:
 
 ```go
 posts, err := search.Query[models.Post](terms).
-	Where(search.Or(
-		search.Eq("published", true),
-		search.Eq("user_id", user.ID),
-	)).
-	Where(search.Not(search.In("user_id", mutedIDs))).
+	WhereEq("published", true).
+	WhereIn("category", []string{"go", "rust"}).
 	Get(r)
 ```
 
-When you build a group from a slice, such as one `search.Eq` for each category a reader picked, the list of conditions may end up empty. An empty `search.And` keeps every post, because no condition fails, and an empty `search.Or` keeps none, because no condition passes. So a reader who picked no categories gets no results from `search.Or`. If you'd rather show every post when nothing is picked, leave the `Where` out:
-
-```go
-var picked []search.Filter
-for _, category := range categories {
-	picked = append(picked, search.Eq("category", category))
-}
-
-s := search.Query[models.Post](terms)
-if len(picked) > 0 {
-	s = s.Where(search.Or(picked...))
-}
-```
+To match either of two conditions on different fields, such as posts that are published or that the reader wrote, pass your engine's own filter through [`Options`](#engine-options).
 
 A search may filter only by the key and by fields tagged `filter`, and sort only by the key and by fields tagged `sort`. Filtering or sorting on any other column returns an error naming the tag to add, such as ``add `filter` to the search tag of `models.Post`'s `Views` field``. The `database` engine enforces these tags too, so searches that work locally keep working on a dedicated search service.
 
@@ -482,14 +459,17 @@ A semantic or hybrid search's `Raw` returns the engine's one answer, as a text s
 
 An option replaces Laravel's parameter of the same name. An option that filters, such as Meilisearch's `filter` or Typesense's `filter_by`, replaces the filter Laravel builds from your `Where` conditions, and a paging option such as Typesense's `per_page` replaces the paging of `Limit` and `Paginate`.
 
-The `database` engine ignores `Options` and returns an error from `Raw`, because it runs each search directly against your database table. A filter passed in `Options` doesn't narrow a search there either. To combine conditions in a way that works on every engine, pass them to `Where` and group them with `search.Or` and `search.And`. For example, this search finds published posts in either of two categories:
+A filter option is also how you combine conditions with OR. In this example on Meilisearch, a reader sees published posts and their own drafts. The option replaces the filter Laravel builds, so it holds every condition the search needs:
 
 ```go
 posts, err := search.Query[models.Post](terms).
-	WhereEq("published", true).
-	Where(search.Or(search.Eq("category", "go"), search.Eq("category", "rust"))).
+	Options(map[string]any{
+		"filter": fmt.Sprintf("published = true OR user_id = %d", user.ID),
+	}).
 	Get(r)
 ```
+
+The `database` engine ignores `Options` and returns an error from `Raw`, because it runs each search directly against your database table. A filter passed in `Options` doesn't narrow a search there either, so a test on the `database` engine finds the posts the option would leave out.
 
 <a name="semantic-search"></a>
 ## Semantic search
