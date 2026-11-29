@@ -113,10 +113,9 @@ func fixed(sql string, args ...any) fragment {
 	return func(*DB) (Expr, error) { return expr, expr.err }
 }
 
-// quoted returns a fragment that's an identifier, quoted for the dialect,
-// with suffix after it.
-func quoted(identifier, suffix string) fragment {
-	return func(conn *DB) (Expr, error) { return Expr{SQL: conn.quote(identifier) + suffix}, nil }
+// quoted returns a fragment that's an identifier, quoted for the dialect.
+func quoted(identifier string) fragment {
+	return func(conn *DB) (Expr, error) { return Expr{SQL: conn.quote(identifier)}, nil }
 }
 
 type condition struct {
@@ -313,19 +312,19 @@ func (q *Query) CrossJoin(table string) *Query {
 // Leaving on empty causes the query to return an error; use [Query.CrossJoin]
 // when no join condition is needed.
 func (q *Query) JoinOn(table string, on func(q *Query) *Query) *Query {
-	return q.joinOn("inner join", table, quoted(table, ""), on)
+	return q.joinOn("inner join", table, quoted(table), on)
 }
 
 // LeftJoinOn adds a left outer join using custom join conditions built inside
 // on, as in [Query.JoinOn].
 func (q *Query) LeftJoinOn(table string, on func(q *Query) *Query) *Query {
-	return q.joinOn("left join", table, quoted(table, ""), on)
+	return q.joinOn("left join", table, quoted(table), on)
 }
 
 // RightJoinOn adds a right outer join using custom join conditions built inside
 // on, as in [Query.JoinOn].
 func (q *Query) RightJoinOn(table string, on func(q *Query) *Query) *Query {
-	return q.joinOn("right join", table, quoted(table, ""), on)
+	return q.joinOn("right join", table, quoted(table), on)
 }
 
 // JoinSub adds an inner join against the result set of subquery sub under
@@ -344,7 +343,7 @@ func (q *Query) LeftJoinSub(sub *Query, alias, first, operator, second string) *
 }
 
 func (q *Query) join(kind, table, first, operator, second string) *Query {
-	return q.joinOn(kind, table, quoted(table, ""), onColumns(first, operator, second))
+	return q.joinOn(kind, table, quoted(table), onColumns(first, operator, second))
 }
 
 // onColumns returns the condition of a join that compares two columns.
