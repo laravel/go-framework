@@ -145,25 +145,23 @@ func createWorkflowTables(ctx context.Context) error {
 
 By default, Laravel keeps workflow runs in the `database` store, and switches to the `memory` store in tests, so your workflow tests need no tables. Set `WORKFLOW_STORE` to choose another store. The `memory` store loses every run when the process exits, so never use it in production.
 
-A [package](packages.md) may add a store of its own with `app.WorkflowStore` in its `Register` method, and `WORKFLOW_STORE` may then name it:
-
-```go
-func (p *Package) Register(app *laravel.Registrar) error {
-	app.WorkflowStore("dynamodb", dynamo.NewStore("workflows"))
-
-	return nil
-}
-```
-
-If you'd rather choose the store in code, such as a [store you wrote](#writing-a-store), set `WorkflowStore` in your application's options in `bootstrap/app.go`. It takes the place of the store that `WORKFLOW_STORE` names:
+Register a [store you wrote](#writing-a-store) by name in the `Register` option of `bootstrap/app.go`, then select it with `WORKFLOW_STORE=dynamodb`:
 
 ```go
 return laravel.Options{
 	// ...
-	Workflows:     workflows.All,
-	WorkflowStore: dynamo.NewStore("workflows"),
+	Workflows: workflows.All,
+	Register: func(app *laravel.Registrar) error {
+		app.WorkflowStore("dynamodb", dynamo.NewStore(
+			app.Env().String("DYNAMO_WORKFLOWS_TABLE", "workflows"),
+		))
+
+		return nil
+	},
 }
 ```
+
+Because `WORKFLOW_STORE` chooses the store, your tests stay on the `memory` store they select for you. A [package](packages.md) registers a store the same way with `app.WorkflowStore` inside its `Register` method.
 
 <a name="defining-workflows"></a>
 ## Defining workflows
@@ -1234,7 +1232,7 @@ func TestDynamoStore(t *testing.T) {
 }
 ```
 
-Then use the store. Set `WorkflowStore` in your application's options, or register it from a package with `app.WorkflowStore` so `WORKFLOW_STORE` may name it, as [choosing a store](#choosing-a-store) shows.
+Then use the store. Register it by name in your options' `Register` function (or a package's `Register` method) with `app.WorkflowStore` so `WORKFLOW_STORE` may name it, as [choosing a store](#choosing-a-store) shows.
 
 <a name="testing"></a>
 ## Testing

@@ -1461,3 +1461,39 @@ func TestARedisJobNamesRedisAsItsMessagingSystem(t *testing.T) {
 		t.Errorf("messaging.system is %q, want redis", got)
 	}
 }
+
+func TestTracingStartAcceptsKeyValueArgs(t *testing.T) {
+	options := laravel.Options{
+		Routes: laravel.Routes{
+			Web: func(route *routing.Router, _ *config.Config) {
+				route.Get("/work", func(r *web.Request) *web.Response {
+					_, span := tracing.Start(r, "CustomWork",
+						"post.id", int64(42),
+						"cached", true,
+						"tags", []string{"go", "laravel"},
+						slog.String("env", "test"),
+					)
+					span.End()
+					return web.Text("ok")
+				})
+			},
+		},
+	}
+	exporter := traced(&options)
+	client := laraveltest.New(t, options)
+
+	client.Get("/work").AssertOK()
+
+	span := spanNamed(t, exporter.GetSpans(), "CustomWork")
+	got := map[string]any{}
+	for _, attr := range span.Attributes {
+		got[string(attr.Key)] = attr.Value.AsInterface()
+	}
+	if got["post.id"] != int64(42) || got["cached"] != true || got["env"] != "test" {
+		t.Errorf("span attributes = %#v, want post.id=42 cached=true env=test", got)
+	}
+	tags, _ := got["tags"].([]string)
+	if !slices.Equal(tags, []string{"go", "laravel"}) {
+		t.Errorf("span tags = %#v, want [go laravel]", got["tags"])
+	}
+}

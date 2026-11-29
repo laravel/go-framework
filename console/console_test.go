@@ -274,3 +274,10 @@ func TestCtrlCStopsAPromptOfACommandThatTrapsIt(t *testing.T) {
 		t.Errorf("Ask returned %v, want it to stop with status 130", err)
 	}
 }
+
+func TestShutdownSignals(t *testing.T) {
+	signals := console.ShutdownSignals()
+	if !slices.Contains(signals, os.Interrupt) {
+		t.Errorf("ShutdownSignals() = %v, want os.Interrupt included", signals)
+	}
+}

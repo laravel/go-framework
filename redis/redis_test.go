@@ -577,3 +577,14 @@ func assertRedisSpans(t *testing.T, spans tracetest.SpanStubs, host, port, datab
 		t.Errorf("the spans are %q, want SET, PIPELINE, and MULTI inside request", names)
 	}
 }
+
+func TestRedisTypeAliases(t *testing.T) {
+	var script *redis.Script = redis.NewScript("return 1")
+	if script == nil {
+		t.Fatal("redis.NewScript returned nil")
+	}
+	var _ func(pipe redis.Pipeliner) *redis.StringCmd
+	var _ *redis.IntCmd
+	var _ *redis.MapStringStringCmd
+	var _ redis.Z
+}

@@ -396,3 +396,61 @@ func TestFilesInsideSlicesKeepSiblingFieldsForValidation(t *testing.T) {
 			"replies.0.files.0": []string{"The replies.0.files.0 field must be an image."},
 		})
 }
+
+type redirectErrorForm struct {
+	Title string `json:"title"`
+}
+
+func (redirectErrorForm) Rules() validation.Rules {
+	return validation.Rules{"title": {rule.Required}}
+}
+
+func TestWithErrorsOnRedirectAndInvalidErrors(t *testing.T) {
+	client := laraveltest.New(t, laravel.Options{
+		Routes: laravel.Routes{
+			Web: func(route *routing.Router, _ *config.Config) {
+				route.Get("/custom-error-dest", func(r *web.Request) *web.Response {
+					return web.JSON(r.Session().ErrorBags())
+				})
+				route.Post("/custom-redirect", func(r *web.Request) *web.Response {
+					if _, err := r.Validate[redirectErrorForm](); err != nil {
+						if invalid, ok := errors.AsType[*web.InputError](err); ok {
+							return web.Redirect("/custom-error-dest").WithErrors(invalid)
+						}
+						return web.Fail(err)
+					}
+					return web.NoContent()
+				})
+				route.Post("/multi-invalid", func(r *web.Request) *web.Response {
+					var errs validation.Errors
+					errs.Add("email", "The email is blocked.")
+					errs.Add("coupon", "The coupon expired.")
+					return web.InvalidErrors(errs)
+				})
+			},
+			API: func(route *routing.Router, _ *config.Config) {
+				route.Post("/multi-invalid", func(r *web.Request) *web.Response {
+					var errs validation.Errors
+					errs.Add("email", "The email is blocked.")
+					errs.Add("coupon", "The coupon expired.")
+					return web.InvalidErrors(errs)
+				})
+			},
+		},
+	})
+
+	client.WithoutRedirects().Post("/custom-redirect", url.Values{}).
+		AssertRedirect("/custom-error-dest").
+		AssertInvalid("title")
+
+	client.Get("/custom-error-dest").AssertOK().AssertJSON(map[string]any{
+		"default": map[string]any{
+			"title": []string{"The title field is required."},
+		},
+	})
+
+	client.PostJSON("/api/multi-invalid", map[string]any{}).
+		AssertStatus(http.StatusUnprocessableEntity).
+		AssertJSONPath("errors.email", []string{"The email is blocked."}).
+		AssertJSONPath("errors.coupon", []string{"The coupon expired."})
+}

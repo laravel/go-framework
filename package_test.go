@@ -20,6 +20,7 @@ import (
 	"time"
 
 	laravel "go.laravel.com"
+	"go.laravel.com/auth/social"
 	"go.laravel.com/cache"
 	"go.laravel.com/config"
 	"go.laravel.com/console"
@@ -32,6 +33,7 @@ import (
 	"go.laravel.com/session"
 	"go.laravel.com/view"
 	"go.laravel.com/web"
+	"go.laravel.com/workflow"
 )
 
 // quotes is a package as an author would write one: it reads its settings
@@ -842,5 +844,134 @@ func TestReplacingAPackageCommandStillChecksItsFlags(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "quiet") {
 		t.Errorf("New returned %v, want a flag collision error for quiet", err)
+	}
+}
+
+type recordingTransport struct {
+	key  string
+	sent *[]string
+}
+
+func (r recordingTransport) Send(_ context.Context, email *mail.Email) error {
+	*r.sent = append(*r.sent, r.key+":"+email.Subject)
+	return nil
+}
+
+type registerTestPackage struct {
+	sent *[]string
+}
+
+func (p registerTestPackage) Register(app *laravel.Registrar) error {
+	app.Mailer("marketing", recordingTransport{key: "pkg", sent: p.sent})
+	return nil
+}
+
+type registerTestMail struct{}
+
+func (registerTestMail) Build() mail.Message {
+	return mail.Message{Subject: "Hello", Text: "World"}
+}
+
+func TestOptionsRegisterUsesTestEnv(t *testing.T) {
+	var sent []string
+	client := laraveltest.New(t, laravel.Options{
+		Packages: []laravel.Package{registerTestPackage{sent: &sent}},
+		Register: func(app *laravel.Registrar) error {
+			env := app.Env()
+			app.Mailer("marketing", recordingTransport{
+				key:  env.String("MARKETING_KEY", ""),
+				sent: &sent,
+			})
+			app.SocialProvider("gitlab", social.OAuth2{
+				AuthorizeURL: "https://gitlab.example.com/oauth/authorize",
+				TokenURL:     "https://gitlab.example.com/oauth/token",
+				Scopes:       []string{"openid"},
+				ClientID:     env.String("GITLAB_CLIENT_ID", ""),
+				ClientSecret: env.String("GITLAB_CLIENT_SECRET", ""),
+				User:         social.UserInfo("https://gitlab.example.com/oauth/userinfo"),
+			})
+			return nil
+		},
+		Routes: laravel.Routes{
+			Web: func(route *routing.Router, _ *config.Config) {
+				route.Get("/auth/gitlab", func(r *web.Request) *web.Response {
+					return social.Redirect(r, "gitlab")
+				})
+			},
+		},
+	}, laraveltest.Env(map[string]string{
+		"MARKETING_KEY":        "test-secret-key",
+		"GITLAB_CLIENT_ID":     "gitlab-client-123",
+		"GITLAB_CLIENT_SECRET": "gitlab-secret-456",
+	}))
+
+	if err := mail.Use("marketing").To(mail.Addr("taylor@laravel.com")).Send(client.Context(), registerTestMail{}); err != nil {
+		t.Fatalf("mail.Use(marketing).Send: %v", err)
+	}
+	if !slices.Equal(sent, []string{"test-secret-key:Hello"}) {
+		t.Fatalf("sent = %v, want [test-secret-key:Hello]", sent)
+	}
+
+	res := client.Get("/auth/gitlab").AssertStatus(302)
+	loc := res.Header.Get("Location")
+	if !strings.Contains(loc, "client_id=gitlab-client-123") {
+		t.Fatalf("Location = %q, want client_id=gitlab-client-123", loc)
+	}
+}
+
+func TestOptionsRegisterNamedStoresRespectEnvAndTestDefaults(t *testing.T) {
+	customCache := cache.NewMemoryStore()
+	customSession := session.NewMemoryStore(time.Hour)
+	customFeature := feature.NewMemoryStore()
+	customWorkflow := workflow.NewMemoryStore()
+	flag := feature.Define("register_store_flag", func(context.Context, feature.Global) (bool, error) {
+		return false, nil
+	})
+
+	opts := laravel.Options{
+		Features: []feature.Definition{flag},
+		Register: func(app *laravel.Registrar) error {
+			app.CacheStore("custom-cache", customCache)
+			app.SessionStore("custom-session", customSession)
+			app.FeatureStore("custom-feature", customFeature)
+			app.WorkflowStore("custom-workflow", customWorkflow)
+			app.QueueConnection("custom-queue", queue.Connection{Driver: queue.SyncDriver, Queue: "default"})
+			return nil
+		},
+	}
+
+	// Selecting the custom stores via env routes writes into those stores.
+	env := laraveltest.Env(map[string]string{
+		"CACHE_STORE":      "custom-cache",
+		"SESSION_DRIVER":   "custom-session",
+		"FEATURE_STORE":    "custom-feature",
+		"WORKFLOW_STORE":   "custom-workflow",
+		"QUEUE_CONNECTION": "custom-queue",
+	})
+	selected := laraveltest.New(t, opts, env)
+	if err := cache.Put(selected.Context(), "k", "v", time.Minute); err != nil {
+		t.Fatalf("cache.Put: %v", err)
+	}
+	if err := feature.Activate(selected.Context(), flag); err != nil {
+		t.Fatalf("feature.Activate: %v", err)
+	}
+
+	// A second app selecting the same custom stores sees those persisted values.
+	selectedAgain := laraveltest.New(t, opts, env)
+	if got, ok, err := cache.Get[string](selectedAgain.Context(), "k"); err != nil || !ok || got != "v" {
+		t.Fatalf("selectedAgain cache.Get = (%q, %v, %v), want (\"v\", true, nil)", got, ok, err)
+	}
+	if active, err := feature.Active(selectedAgain.Context(), flag); err != nil || !active {
+		t.Fatalf("selectedAgain feature.Active = (%v, %v), want (true, nil)", active, err)
+	}
+
+	// Default test env keeps FEATURE_STORE=memory and CACHE_STORE=memory, so
+	// tests stay isolated from the custom stores registered by name.
+	isolated := laraveltest.New(t, opts)
+	if active, err := feature.Active(isolated.Context(), flag); err != nil || active {
+		t.Fatalf("isolated feature.Active = (%v, %v), want (false, nil)", active, err)
+	}
+	if _, ok, err := cache.Get[string](isolated.Context(), "k"); err != nil || ok {
+		t.Fatalf("isolated cache.Get = (%v, %v), want miss", ok, err)
 	}
 }

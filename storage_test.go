@@ -301,3 +301,17 @@ func TestFakeCloudBuckets(t *testing.T) {
 	}
 	client.Get("/avatars/1.png").AssertOK().AssertSee("png")
 }
+
+func TestStorageJSONDecodesStoredObject(t *testing.T) {
+	client := laraveltest.New(t, laravel.Options{}, laraveltest.FakeDisk("local"))
+	if err := storage.Put(client.Context(), "prefs.json", []byte(`{"theme":"dark"}`)); err != nil {
+		t.Fatal(err)
+	}
+	type prefs struct {
+		Theme string `json:"theme"`
+	}
+	got, err := storage.JSON[prefs](client.Context(), "prefs.json")
+	if err != nil || got.Theme != "dark" {
+		t.Fatalf("storage.JSON = (%+v, %v), want {Theme:dark}", got, err)
+	}
+}

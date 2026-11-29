@@ -469,15 +469,17 @@ Some OAuth 2.0 providers don't return standard OpenID Connect fields. For exampl
 
 ```go
 // bootstrap/app.go
-SocialProviders: map[social.Provider]social.OAuth2{
-	"discord": {
+Register: func(app *laravel.Registrar) error {
+	app.SocialProvider("discord", social.OAuth2{
 		AuthorizeURL: "https://discord.com/oauth2/authorize",
 		TokenURL:     "https://discord.com/api/oauth2/token",
 		Scopes:       []string{"identify", "email"},
-		ClientID:     env.String("DISCORD_CLIENT_ID", ""),
-		ClientSecret: env.String("DISCORD_CLIENT_SECRET", ""),
+		ClientID:     app.Env().String("DISCORD_CLIENT_ID", ""),
+		ClientSecret: app.Env().String("DISCORD_CLIENT_SECRET", ""),
 		User:         sociallogin.DiscordUser,
-	},
+	})
+
+	return nil
 },
 ```
 

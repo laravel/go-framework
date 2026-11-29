@@ -590,18 +590,24 @@ type Store interface {
 
 Each method's doc comment says what the method must do. `Add` must check and store in one atomic step, such as an insert that ignores a conflict on a unique key, so that concurrent first-time checks agree on one value.
 
-Give the store to your application in the `FeatureStore` option of `bootstrap/app.go`. In this example, `stores` is a package of your own that holds the Redis store:
+Register the store by name in the `Register` option of `bootstrap/app.go`. In this example, `stores` is a package of your own that holds the Redis store:
 
 ```go
 return laravel.Options{
 	// ...
 
-	Features:     features.All,
-	FeatureStore: stores.NewRedisFeatureStore("127.0.0.1:6379"),
+	Features: features.All,
+	Register: func(app *laravel.Registrar) error {
+		app.FeatureStore("redis", stores.NewRedisFeatureStore(
+			app.Env().String("REDIS_ADDR", "127.0.0.1:6379"),
+		))
+
+		return nil
+	},
 }
 ```
 
-When you set the `FeatureStore` option, Laravel ignores `FEATURE_STORE`. A package adds a store under a name with `app.FeatureStore` when it registers, and an application selects it with `FEATURE_STORE`. To learn more, check out the packages guide's section on [what a package can add](packages.md#what-a-package-can-add).
+Then select the store in `.env` with `FEATURE_STORE=redis`. Because `FEATURE_STORE` chooses the store, your tests stay on the `memory` store they select for you. A package registers a store the same way with `app.FeatureStore` inside its `Register` method. To learn more, check out the packages guide's section on [what a package can add](packages.md#what-a-package-can-add).
 
 <a name="testing"></a>
 ## Testing
