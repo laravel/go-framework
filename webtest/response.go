@@ -590,7 +590,7 @@ func pathOf(location string) string {
 func (res *Response) AssertInvalid(fields ...string) *Response {
 	res.t.Helper()
 
-	return res.assertInvalid(res.validationErrors(""), fields)
+	return res.AssertInvalidIn("", fields...)
 }
 
 // AssertInvalidIn behaves like [Response.AssertInvalid] for forms that store
@@ -600,12 +600,7 @@ func (res *Response) AssertInvalid(fields ...string) *Response {
 func (res *Response) AssertInvalidIn(bag string, fields ...string) *Response {
 	res.t.Helper()
 
-	return res.assertInvalid(res.validationErrors(bag), fields)
-}
-
-func (res *Response) assertInvalid(errors map[string][]string, fields []string) *Response {
-	res.t.Helper()
-
+	errors := res.validationErrors(bag)
 	var missing []string
 	for _, field := range fields {
 		if len(errors[field]) == 0 {
@@ -628,7 +623,7 @@ func (res *Response) assertInvalid(errors map[string][]string, fields []string) 
 func (res *Response) AssertInvalidMessage(field, text string) *Response {
 	res.t.Helper()
 
-	return res.assertInvalidMessage(res.validationErrors(""), field, text)
+	return res.AssertInvalidMessageIn("", field, text)
 }
 
 // AssertInvalidMessageIn behaves like [Response.AssertInvalidMessage] for a
@@ -637,13 +632,7 @@ func (res *Response) AssertInvalidMessage(field, text string) *Response {
 func (res *Response) AssertInvalidMessageIn(bag, field, text string) *Response {
 	res.t.Helper()
 
-	return res.assertInvalidMessage(res.validationErrors(bag), field, text)
-}
-
-func (res *Response) assertInvalidMessage(errors map[string][]string, field, text string) *Response {
-	res.t.Helper()
-
-	if !slices.ContainsFunc(errors[field], func(message string) bool { return strings.Contains(message, text) }) {
+	if !slices.ContainsFunc(res.validationErrors(bag)[field], func(message string) bool { return strings.Contains(message, text) }) {
 		res.fail("no error for %q contains %q", field, text)
 	}
 
@@ -658,7 +647,7 @@ func (res *Response) assertInvalidMessage(errors map[string][]string, field, tex
 func (res *Response) AssertValid(fields ...string) *Response {
 	res.t.Helper()
 
-	return res.assertValid(res.validationErrors(""), fields)
+	return res.AssertValidIn("", fields...)
 }
 
 // AssertValidIn behaves like [Response.AssertValid] for a named session error
@@ -666,12 +655,7 @@ func (res *Response) AssertValid(fields ...string) *Response {
 func (res *Response) AssertValidIn(bag string, fields ...string) *Response {
 	res.t.Helper()
 
-	return res.assertValid(res.validationErrors(bag), fields)
-}
-
-func (res *Response) assertValid(errors map[string][]string, fields []string) *Response {
-	res.t.Helper()
-
+	errors := res.validationErrors(bag)
 	var invalid []string
 	for _, field := range fields {
 		if len(errors[field]) > 0 {
