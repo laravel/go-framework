@@ -18,7 +18,7 @@ func RequiredIf[T Scalar](other string, values ...T) validation.Rule {
 
 // RequiredUnless requires the field unless other equals one of values.
 func RequiredUnless[T Scalar](other string, values ...T) validation.Rule {
-	return when("required_unless", other, not(holds(values)), filled, otherAndValues(other, values))
+	return when("required_unless", other, not(holds(values)), filled, otherAndValues(other, "values", values))
 }
 
 // RequiredIfAccepted requires the field when other satisfies [Accepted].
@@ -34,24 +34,24 @@ func RequiredIfDeclined(other string) validation.Rule {
 // RequiredWith requires the field when at least one field in others is
 // non-empty.
 func RequiredWith(others ...string) validation.Rule {
-	return withOthers("required_with", others, filled, func(f validation.Field) bool { return countFilled(f, others) > 0 })
+	return withOthers("required_with", others, filled, filled, some)
 }
 
 // RequiredWithAll requires the field when every field in others is non-empty.
 func RequiredWithAll(others ...string) validation.Rule {
-	return withOthers("required_with_all", others, filled, func(f validation.Field) bool { return countFilled(f, others) == len(others) })
+	return withOthers("required_with_all", others, filled, filled, every)
 }
 
 // RequiredWithout requires the field when at least one field in others is
 // missing or empty.
 func RequiredWithout(others ...string) validation.Rule {
-	return withOthers("required_without", others, filled, func(f validation.Field) bool { return countFilled(f, others) < len(others) })
+	return withOthers("required_without", others, filled, filled, notEvery)
 }
 
 // RequiredWithoutAll requires the field when every field in others is missing
 // or empty.
 func RequiredWithoutAll(others ...string) validation.Rule {
-	return withOthers("required_without_all", others, filled, func(f validation.Field) bool { return countFilled(f, others) == 0 })
+	return withOthers("required_without_all", others, filled, filled, none)
 }
 
 // ProhibitedIf applies [Prohibited] to the field when other equals any of
@@ -63,7 +63,7 @@ func ProhibitedIf[T Scalar](other string, values ...T) validation.Rule {
 // ProhibitedUnless applies [Prohibited] to the field unless other equals one
 // of values.
 func ProhibitedUnless[T Scalar](other string, values ...T) validation.Rule {
-	return prohibited(when("prohibited_unless", other, not(holds(values)), empty, otherAndValues(other, values)))
+	return prohibited(when("prohibited_unless", other, not(holds(values)), empty, otherAndValues(other, "values", values)))
 }
 
 // ProhibitedIfAccepted applies [Prohibited] to the field when other satisfies
@@ -83,7 +83,7 @@ func ProhibitedIfDeclined(other string) validation.Rule {
 func Prohibits(others ...string) validation.Rule {
 	return check{
 		name:   "prohibits",
-		passes: func(f validation.Field) bool { return f.Empty() || countFilled(f, others) == 0 },
+		passes: func(f validation.Field) bool { return f.Empty() || count(f, others, filled) == 0 },
 		replace: func(f validation.Field) map[string]string {
 			return map[string]string{"other": labels(f, others, " / ")}
 		},
@@ -112,19 +112,19 @@ func PresentIf[T Scalar](other string, values ...T) validation.Rule {
 // PresentUnless requires the field to satisfy [Present] unless other equals
 // one of values.
 func PresentUnless[T Scalar](other string, values ...T) validation.Rule {
-	return when("present_unless", other, not(holds(values)), present, otherAndValueOf(other, values))
+	return when("present_unless", other, not(holds(values)), present, otherAndValues(other, "value", values))
 }
 
 // PresentWith requires the field to satisfy [Present] when at least one field
 // in others is present in the request.
 func PresentWith(others ...string) validation.Rule {
-	return withOthers("present_with", others, present, func(f validation.Field) bool { return countPresent(f, others) > 0 })
+	return withOthers("present_with", others, present, present, some)
 }
 
 // PresentWithAll requires the field to satisfy [Present] when every field in
 // others is present in the request.
 func PresentWithAll(others ...string) validation.Rule {
-	return withOthers("present_with_all", others, present, func(f validation.Field) bool { return countPresent(f, others) == len(others) })
+	return withOthers("present_with_all", others, present, present, every)
 }
 
 // MissingIf requires the field to satisfy [Missing] when other equals any of
@@ -137,19 +137,19 @@ func MissingIf[T Scalar](other string, values ...T) validation.Rule {
 // MissingUnless requires the field to satisfy [Missing] unless other equals
 // one of values.
 func MissingUnless[T Scalar](other string, values ...T) validation.Rule {
-	return when("missing_unless", other, not(holds(values)), missing, otherAndValueOf(other, values))
+	return when("missing_unless", other, not(holds(values)), missing, otherAndValues(other, "value", values))
 }
 
 // MissingWith requires the field to satisfy [Missing] when at least one field
 // in others is present in the request.
 func MissingWith(others ...string) validation.Rule {
-	return withOthers("missing_with", others, missing, func(f validation.Field) bool { return countPresent(f, others) > 0 })
+	return withOthers("missing_with", others, missing, present, some)
 }
 
 // MissingWithAll requires the field to satisfy [Missing] when every field in
 // others is present in the request.
 func MissingWithAll(others ...string) validation.Rule {
-	return withOthers("missing_with_all", others, missing, func(f validation.Field) bool { return countPresent(f, others) == len(others) })
+	return withOthers("missing_with_all", others, missing, present, every)
 }
 
 // when returns a rule that applies test to a field when condition holds for
@@ -166,19 +166,24 @@ func when(name, other string, condition, test func(validation.Field) bool, repla
 }
 
 // withOthers returns a rule that applies test to a field when applies holds
-// for the other fields.
-func withOthers(name string, others []string, test, applies func(validation.Field) bool) validation.Rule {
+// for how many of the other fields pass counted.
+func withOthers(name string, others []string, test, counted func(validation.Field) bool, applies func(n, total int) bool) validation.Rule {
 	return check{
 		name:     name,
 		implicit: true,
 		passes: func(f validation.Field) bool {
-			return !applies(f) || test(f)
+			return !applies(count(f, others, counted), len(others)) || test(f)
 		},
 		replace: func(f validation.Field) map[string]string {
 			return map[string]string{"values": labels(f, others, " / ")}
 		},
 	}
 }
+
+func some(n, _ int) bool         { return n > 0 }
+func every(n, total int) bool    { return n == total }
+func notEvery(n, total int) bool { return n < total }
+func none(n, _ int) bool         { return n == 0 }
 
 // prohibited returns c as a rule that isn't implicit. An empty field passes
 // it anyway, and its failure doesn't stop the field's later rules, as in
@@ -228,26 +233,16 @@ func truthOf(f validation.Field) (truth, ok bool) {
 	return false, false
 }
 
-func countFilled(f validation.Field, others []string) int {
-	count := 0
+// count returns how many fields in others pass test.
+func count(f validation.Field, others []string, test func(validation.Field) bool) int {
+	n := 0
 	for _, other := range others {
-		if filled(f.Other(other)) {
-			count++
+		if test(f.Other(other)) {
+			n++
 		}
 	}
 
-	return count
-}
-
-func countPresent(f validation.Field, others []string) int {
-	count := 0
-	for _, other := range others {
-		if f.Other(other).Present {
-			count++
-		}
-	}
-
-	return count
+	return n
 }
 
 func otherLabel(other string) func(validation.Field) map[string]string {
@@ -264,16 +259,10 @@ func otherAndValue(other string) func(validation.Field) map[string]string {
 	}
 }
 
-func otherAndValues[T Scalar](other string, values []T) func(validation.Field) map[string]string {
+// otherAndValues names values in the placeholder key: :values for "unless
+// :other is in :values", or :value for "unless :other is :value".
+func otherAndValues[T Scalar](other, key string, values []T) func(validation.Field) map[string]string {
 	return func(f validation.Field) map[string]string {
-		return map[string]string{"other": f.Other(other).Label(), "values": joined(texts(values))}
-	}
-}
-
-// otherAndValueOf names the values in :value, for a rule whose message reads
-// "unless :other is :value".
-func otherAndValueOf[T Scalar](other string, values []T) func(validation.Field) map[string]string {
-	return func(f validation.Field) map[string]string {
-		return map[string]string{"other": f.Other(other).Label(), "value": joined(texts(values))}
+		return map[string]string{"other": f.Other(other).Label(), key: joined(texts(values))}
 	}
 }

@@ -230,9 +230,7 @@ func RequiredKeys(keys ...string) validation.Rule {
 
 // keysOf returns the keys of a map or object field, or of a list's indexes.
 func keysOf(f validation.Field) ([]string, bool) {
-	switch f.Value.(type) {
-	case []any, map[string]any:
-	default:
+	if !isList(f) {
 		return nil, false
 	}
 
@@ -306,9 +304,7 @@ func exact(f validation.Field, number float64) *big.Rat {
 // itemTexts returns the items of a list field as [texts] writes values of
 // T. When T is text, a number item has no text, so it matches no value.
 func itemTexts[T Scalar](f validation.Field) []string {
-	switch f.Value.(type) {
-	case []any, map[string]any:
-	default:
+	if !isList(f) {
 		return nil
 	}
 
@@ -331,4 +327,14 @@ func itemTexts[T Scalar](f validation.Field) []string {
 
 func joined(values []string) string {
 	return strings.Join(values, ", ")
+}
+
+// isList reports whether the request sent the field as a list or an object.
+func isList(f validation.Field) bool {
+	switch f.Value.(type) {
+	case []any, map[string]any:
+		return true
+	}
+
+	return false
 }

@@ -78,19 +78,12 @@ func (u UniqueRule) WhereGroup(filter func(q *db.Query) *db.Query) UniqueRule {
 // Validate queries the database and returns a [validation.Failure] if a
 // matching row already exists, or any database query error.
 func (u UniqueRule) Validate(ctx context.Context, f validation.Field) error {
-	q, ok := u.query(f)
-	if !ok {
-		return &validation.Failure{Rule: "unique"}
-	}
+	l := u.lookup
 	if u.ignore != nil {
-		q = q.Where("id", "<>", u.ignore)
-	}
-	taken, err := q.Exists(ctx)
-	if err != nil || !taken {
-		return err
+		l = l.whereGroup(func(q *db.Query) *db.Query { return q.Where("id", "<>", u.ignore) })
 	}
 
-	return &validation.Failure{Rule: "unique"}
+	return l.check(ctx, f, "unique", true)
 }
 
 // Exists requires table to contain a row whose column matches the field's
@@ -139,16 +132,7 @@ func (e ExistsRule) WhereGroup(filter func(q *db.Query) *db.Query) ExistsRule {
 // Validate queries the database and returns a [validation.Failure] if no
 // matching row exists, or any database query error.
 func (e ExistsRule) Validate(ctx context.Context, f validation.Field) error {
-	q, ok := e.query(f)
-	if !ok {
-		return &validation.Failure{Rule: "exists"}
-	}
-	found, err := q.Exists(ctx)
-	if err != nil || found {
-		return err
-	}
-
-	return &validation.Failure{Rule: "exists"}
+	return e.check(ctx, f, "exists", false)
 }
 
 // lookup is the query that Unique and Exists share.
@@ -173,20 +157,24 @@ func (l lookup) whereGroup(filter func(q *db.Query) *db.Query) lookup {
 	return l
 }
 
-// query returns the query for the rows whose column holds the field's value.
-// It reports false for a list, an object, or an upload, which have no value
-// to compare with a column.
-func (l lookup) query(f validation.Field) (*db.Query, bool) {
+// check fails the field with rule when a row whose column holds the field's
+// value exists, or doesn't, as failIfFound says. A list, an object, or an
+// upload has no value to compare with a column, so it always fails.
+func (l lookup) check(ctx context.Context, f validation.Field, rule string, failIfFound bool) error {
 	switch f.Value.(type) {
 	case string, float64, int64, bool:
 	default:
-		return nil, false
+		return &validation.Failure{Rule: rule}
 	}
 
 	q := db.Table(l.table).Where(l.column, "=", f.Value)
 	for _, filter := range l.filters {
 		q = q.WhereGroup(filter)
 	}
+	found, err := q.Exists(ctx)
+	if err != nil || found != failIfFound {
+		return err
+	}
 
-	return q, true
+	return &validation.Failure{Rule: rule}
 }

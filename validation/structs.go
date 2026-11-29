@@ -110,18 +110,14 @@ func (r *run) add(t reflect.Type, prefix string, optional []int) {
 	}
 	if form, ok := form.(interface{ Labels() Labels }); ok {
 		for key, label := range form.Labels() {
-			if _, exists := r.labels[prefix+"."+key]; !exists {
-				r.labels[prefix+"."+key] = label
-			}
+			setDefault(r.labels, prefix+"."+key, label)
 		}
 	}
 	if form, ok := form.(interface{ Messages() Messages }); ok {
 		messages := form.Messages()
 		for key, message := range messages {
 			if strings.Contains(key, ".") {
-				if _, exists := r.messages[prefix+"."+key]; !exists {
-					r.messages[prefix+"."+key] = message
-				}
+				setDefault(r.messages, prefix+"."+key, message)
 			}
 		}
 		for key, message := range messages {
@@ -131,11 +127,16 @@ func (r *run) add(t reflect.Type, prefix string, optional []int) {
 			// A rule's name alone applies to every field of the struct
 			// that a message for the field and rule doesn't replace.
 			for field := range rules {
-				if _, exists := r.messages[prefix+"."+field+"."+key]; !exists {
-					r.messages[prefix+"."+field+"."+key] = message
-				}
+				setDefault(r.messages, prefix+"."+field+"."+key, message)
 			}
 		}
+	}
+}
+
+// setDefault sets m[key] unless an outer struct already set it.
+func setDefault[M ~map[string]string](m M, key, value string) {
+	if _, exists := m[key]; !exists {
+		m[key] = value
 	}
 }
 
