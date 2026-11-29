@@ -228,13 +228,25 @@ func RedirectWith(r *web.Request, provider Provider, options Options) *web.Respo
 	if err != nil {
 		return web.Fail(err)
 	}
-	authorize, err := url.Parse(flow.authorizeURL)
+	login := pendingLogin{State: rand.Text(), Verifier: rand.Text() + rand.Text(), CallbackURL: callbackURL(r, provider, &flow.client)}
+	authorize, err := flow.authorization(login, options)
 	if err != nil {
 		return web.Fail(providerError(provider, "%s's authorization URL is invalid: %v", provider.label(), err))
 	}
 
-	login := pendingLogin{State: rand.Text(), Verifier: rand.Text() + rand.Text(), CallbackURL: callbackURL(r, provider, &flow.client)}
-	scopes := slices.Clone(flow.scopes)
+	r.Session().Put(sessionKey(provider), login)
+
+	return inertia.Location(authorize)
+}
+
+// authorization returns the URL at which the provider asks the user to
+// approve login, with the scopes and parameters in options.
+func (f *flow) authorization(login pendingLogin, options Options) (string, error) {
+	authorize, err := url.Parse(f.authorizeURL)
+	if err != nil {
+		return "", err
+	}
+	scopes := slices.Clone(f.scopes)
 	for _, scope := range options.Scopes {
 		if !slices.Contains(scopes, scope) {
 			scopes = append(scopes, scope)
@@ -248,7 +260,7 @@ func RedirectWith(r *web.Request, provider Provider, options Options) *web.Respo
 		query[name] = values
 	}
 	for name, value := range map[string]string{
-		"client_id":             flow.client.ClientID,
+		"client_id":             f.client.ClientID,
 		"redirect_uri":          login.CallbackURL,
 		"response_type":         "code",
 		"scope":                 strings.Join(scopes, " "),
@@ -260,9 +272,7 @@ func RedirectWith(r *web.Request, provider Provider, options Options) *web.Respo
 	}
 	authorize.RawQuery = query.Encode()
 
-	r.Session().Put(sessionKey(provider), login)
-
-	return inertia.Location(authorize.String())
+	return authorize.String(), nil
 }
 
 // User validates the OAuth callback on r, exchanges the authorization code for
