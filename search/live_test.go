@@ -100,6 +100,21 @@ func TestEnginesAnswerSearchesForReal(t *testing.T) {
 				eventually(t, ctx, "the posts about carbonara, newest first", search.Query[post]("carbonara").OrderByDesc("created_at"), []string{"Draft about carbonara", "Weeknight dinners", "Carbonara at home"})
 			}
 
+			// An empty search lists every post that passes the filters, in
+			// the search's order, which Turbopuffer takes too when there
+			// are no terms...
+			eventually(t, ctx, "the published posts, newest first", search.Query[post]("").WhereEq("published", true).OrderByDesc("created_at"), []string{"Weeknight dinners", "Carbonara at home", "Hello World"})
+			everything, err := search.Query[post]("").Paginate(ctx, pagination.Page{Number: 1, Size: 10})
+			if err != nil || everything.Total() != 4 || len(everything.Items()) != 4 {
+				t.Errorf("an empty search found %d of %d posts, %v, want all 4", len(everything.Items()), everything.Total(), err)
+			} else {
+				var listed []string
+				for _, p := range everything.Items() {
+					listed = append(listed, p.Title)
+				}
+				t.Logf("%s: an empty search without an order lists %q", engine.name, listed)
+			}
+
 			page, err := search.Query[post]("carbonara").Paginate(ctx, pagination.Page{Number: 2, Size: 2})
 			if err != nil {
 				t.Fatal(err)

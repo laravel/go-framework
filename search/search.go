@@ -62,7 +62,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net/http"
 	"reflect"
 	"slices"
 	"strings"
@@ -73,37 +72,7 @@ import (
 	"go.laravel.com/internal/hooks"
 	"go.laravel.com/internal/scope"
 	"go.laravel.com/model"
-	"go.laravel.com/web"
 )
-
-// ErrEmptyQuery matches the error of a search whose query is empty or blank,
-// with [errors.Is]. List the rows with a model query when the search box is
-// empty, and call [Query] only when there's something to search for. A
-// handler that fails with the error answers 422 with the message "Enter
-// something to search for.", and Laravel doesn't report it.
-var ErrEmptyQuery = errors.New("search: the search needs search terms, and they're empty")
-
-// emptyQueryError is the error of a search of model whose query is empty or
-// blank, which matches [ErrEmptyQuery]. The terms usually come from a
-// visitor, so a handler that fails with it answers 422 with a plain message,
-// and its text, which tells the developer what to do, stays in the error.
-type emptyQueryError struct {
-	model reflect.Type
-}
-
-// Unwrap returns the 422 error that a handler failing with the error
-// renders.
-func (emptyQueryError) Unwrap() error {
-	return &web.Error{Status: http.StatusUnprocessableEntity, Message: "Enter something to search for."}
-}
-
-func (e emptyQueryError) Error() string {
-	return fmt.Sprintf("search: `search.Query[%[1]s]` needs search terms, and they're empty; handle an empty query before calling `search.Query`, such as by listing the rows with `model.Query[%[1]s]()`", e.model)
-}
-
-func (emptyQueryError) Is(target error) bool {
-	return target == ErrEmptyQuery
-}
 
 // chunkSize is how many keys a bulk sync reads, sends, and queues at once.
 const chunkSize = 500

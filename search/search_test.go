@@ -2,7 +2,6 @@ package search_test
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -24,10 +23,8 @@ import (
 	"go.laravel.com/model"
 	"go.laravel.com/pagination"
 	"go.laravel.com/queuetest"
-	"go.laravel.com/routing"
 	"go.laravel.com/search"
 	"go.laravel.com/searchtest"
-	"go.laravel.com/web"
 )
 
 type author struct {
@@ -231,6 +228,16 @@ func titles[T any](t *testing.T) func(models []T, err error) []string {
 
 func sortedTitles[T any](t *testing.T, models []T, err error) []string {
 	t.Helper()
+	out := unsortedTitles(t, models, err)
+	slices.Sort(out)
+
+	return out
+}
+
+// unsortedTitles returns the titles of the models a search returned, in
+// its order, and fails t on the search's error.
+func unsortedTitles[T any](t *testing.T, models []T, err error) []string {
+	t.Helper()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +250,6 @@ func sortedTitles[T any](t *testing.T, models []T, err error) []string {
 			out = append(out, m.Title)
 		}
 	}
-	slices.Sort(out)
 
 	return out
 }
@@ -392,36 +398,35 @@ func TestAModelsKeyMayComeFromAnEmbeddedStruct(t *testing.T) {
 	})
 }
 
-func TestAnEmptySearchAnswers422(t *testing.T) {
-	client := laraveltest.New(t, laravel.Options{
-		Config:     laraveltest.Config(),
-		Drivers:    drivers,
-		Searchable: []any{post{}},
-		Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
-			route.Get("/search", func(r *web.Request) *web.Response {
-				posts, err := search.Query[post](r.Query("q")).Get(r)
-				if err != nil {
-					return web.Fail(err)
-				}
-				return web.JSON(posts)
-			})
-		}},
-	})
+func TestAnEmptySearchListsEveryIndexedRowThatPassesTheFilters(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
+		ctx := newClient(t, cfg).Context()
+		taylor, _, _ := seed(t, ctx)
 
-	client.WithHeader("Accept", "application/json").Get("/search?q=+").AssertStatus(422).AssertJSON(map[string]any{"message": "Enter something to search for."})
-	client.AssertNothingReported()
+		// Blank terms add no text condition, so the filters and the order
+		// decide...
+		for _, terms := range []string{"", "   "} {
+			got, err := search.Query[post](terms).WhereEq("user_id", taylor.ID).OrderBy("created_at").Get(ctx)
+			if names := unsortedTitles(t, got, err); !slices.Equal(names, []string{"Hello World", "Carbonara at home"}) {
+				t.Errorf("searching %q for Taylor's posts found %q, want both, oldest first", terms, names)
+			}
+		}
+		// ...and without an order, the newest key comes first, with the
+		// rows SearchIndexed leaves out left out.
+		got, err := search.Query[published]("").Get(ctx)
+		if names := unsortedTitles(t, got, err); !slices.Equal(names, []string{"Weeknight dinners", "Carbonara at home", "Hello World"}) {
+			t.Errorf("an empty search of the published posts found %q, want them newest first", names)
+		}
+		page, err := search.Query[post]("").Paginate(ctx, pagination.Page{Number: 1, Size: 3})
+		if err != nil || page.Total() != 4 || len(page.Items()) != 3 {
+			t.Errorf("the first page of an empty search has %d of %d posts, %v, want 3 of 4", len(page.Items()), page.Total(), err)
+		}
+	})
 }
 
-func TestSearchesNeedTermsAndTaggedFiltersAndSorts(t *testing.T) {
+func TestSearchesNeedTaggedFiltersAndSorts(t *testing.T) {
 	ctx := newClient(t, laraveltest.Config()).Context()
 
-	for _, terms := range []string{"", "   "} {
-		_, err := search.Query[post](terms).Get(ctx)
-		want := "search: `search.Query[search_test.post]` needs search terms, and they're empty; handle an empty query before calling `search.Query`, such as by listing the rows with `model.Query[search_test.post]()`"
-		if !errors.Is(err, search.ErrEmptyQuery) || err.Error() != want {
-			t.Errorf("searching %q returned %v, want %q, matching ErrEmptyQuery", terms, err, want)
-		}
-	}
 	for name, test := range map[string]struct {
 		query *search.Builder[post]
 		want  string

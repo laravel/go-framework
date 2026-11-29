@@ -217,7 +217,9 @@ const (
 
 // Request is what a search asks an engine.
 type Request struct {
-	// Terms are the search's terms, which aren't blank.
+	// Terms are the search's terms, or "" for a search that lists every
+	// document that passes the filters. A semantic or hybrid search has
+	// terms.
 	Terms string
 	// Mode is how the search ranks its matches. Semantic and hybrid
 	// searches have no Orders.

@@ -657,8 +657,25 @@ func TestTurbopufferRanksByBM25AndCountsTheMatches(t *testing.T) {
 	queries = sent(http, "POST /v2/namespaces/searchtest_posts/query")
 	assertJSON(t, "the query without a limit", queries[len(queries)-1].Body, `{"rank_by":["Sum",[["Product",3,["Sum",[["title","BM25","weeknight  carb"],["title","BM25","carb",{"last_as_prefix":true}]]]],["Sum",[["slug","BM25","weeknight  carb"],["slug","BM25","carb",{"last_as_prefix":true}]]],["Sum",[["body","BM25","weeknight  carb"],["body","BM25","carb",{"last_as_prefix":true}]]]]],"limit":1000}`)
 
-	if _, err := search.Query[post]("carbonara").OrderByDesc("created_at").Get(ctx); err == nil || err.Error() != "search: Turbopuffer can't order a search of namespace searchtest_posts by `created_at`; every search has terms, and Turbopuffer ranks a query by its text or by one attribute, not both, so remove OrderBy, or use another engine" {
+	if _, err := search.Query[post]("carbonara").OrderByDesc("created_at").Get(ctx); err == nil || err.Error() != "search: Turbopuffer can't order a search of namespace searchtest_posts with terms by `created_at`; Turbopuffer ranks a query by its text or by one attribute, not both, so remove OrderBy, or use another engine" {
 		t.Errorf("the ordered search returned %v", err)
+	}
+	// A search without terms ranks by its one order, or by the key...
+	for _, test := range []struct {
+		search *search.Builder[post]
+		want   string
+	}{
+		{search.Query[post]("").OrderByDesc("created_at"), `{"rank_by":["created_at","desc"],"limit":1000}`},
+		{search.Query[post](" ").WhereEq("published", true), `{"rank_by":["id","asc"],"limit":1000,"filters":["published","Eq",true]}`},
+	} {
+		if _, err := test.search.Get(ctx); err != nil {
+			t.Fatal(err)
+		}
+		queries = sent(http, "POST /v2/namespaces/searchtest_posts/query")
+		assertJSON(t, "the query without terms", queries[len(queries)-1].Body, test.want)
+	}
+	if _, err := search.Query[post]("").OrderBy("created_at").OrderBy("id").Get(ctx); err == nil || !strings.Contains(err.Error(), "Turbopuffer orders a search of namespace searchtest_posts by one attribute") {
+		t.Errorf("the search with two orders returned %v", err)
 	}
 	before := len(sent(http, "POST /v2/namespaces/searchtest_posts/query"))
 	past, err := search.Query[post]("carbonara").Paginate(ctx, pagination.Page{Number: 1001, Size: 10})

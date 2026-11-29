@@ -120,6 +120,9 @@ func (b *Builder[T]) checkMode(s *Searcher, ix *index, dialect db.Dialect) error
 		return errors.Join(errs...)
 	}
 
+	if strings.TrimSpace(b.terms) == "" {
+		errs = append(errs, fmt.Errorf("search: a %s search of `%s` compares the meaning of its terms, so it needs terms; run a text search when the terms are empty", name, ix.Model))
+	}
 	if len(b.orders) > 0 {
 		errs = append(errs, fmt.Errorf("search: a %s search of `%s` ranks its matches by similarity, so it can't also order them by `%s`; remove OrderBy, Latest, or Oldest, or search with text alone", name, ix.Model, b.orders[0].Column))
 	}

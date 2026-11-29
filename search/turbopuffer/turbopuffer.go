@@ -209,8 +209,11 @@ func (e *Engine) Delete(ctx context.Context, index *search.Index, keys []any) er
 // reads the matches up to the end of the page and keeps the page. Counting
 // the matches is a second query.
 func (e *Engine) Search(ctx context.Context, index *search.Index, request search.Request) (search.Hits, error) {
-	if len(request.Orders) > 0 {
-		return search.Hits{}, fmt.Errorf("search: Turbopuffer can't order a search of namespace %s by `%s`; every search has terms, and Turbopuffer ranks a query by its text or by one attribute, not both, so remove OrderBy, or use another engine", index.Name, request.Orders[0].Column)
+	switch {
+	case request.Terms != "" && len(request.Orders) > 0:
+		return search.Hits{}, fmt.Errorf("search: Turbopuffer can't order a search of namespace %s with terms by `%s`; Turbopuffer ranks a query by its text or by one attribute, not both, so remove OrderBy, or use another engine", index.Name, request.Orders[0].Column)
+	case len(request.Orders) > 1:
+		return search.Hits{}, fmt.Errorf("search: Turbopuffer orders a search of namespace %s by one attribute, but the search orders by `%s` and `%s`; keep one OrderBy", index.Name, request.Orders[0].Column, request.Orders[1].Column)
 	}
 	filter, err := filters(index, request.Filters)
 	if err != nil {
@@ -224,7 +227,10 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 	// into the URL, is empty...
 	hits := search.Hits{Keys: []string{}, Raw: map[string]any{}}
 	if window := min(request.Offset+request.Limit, maxWindow); request.Offset < window {
-		query := map[string]any{"rank_by": rankBy(index, request.Terms), "limit": window}
+		query := map[string]any{"rank_by": orderBy(index, request.Orders), "limit": window}
+		if request.Terms != "" {
+			query["rank_by"] = rankBy(index, request.Terms)
+		}
 		if filter != nil {
 			query["filters"] = filter
 		}
@@ -263,18 +269,25 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 	for _, f := range searched(index) {
 		tokens = append(tokens, []any{f.Column, "ContainsAnyToken", request.Terms, prefix})
 	}
-	matching := []any{"Or", tokens}
-	if len(tokens) == 1 {
-		matching = tokens[0].([]any)
+	var matching any = []any{"Or", tokens}
+	switch {
+	case request.Terms == "":
+		matching = filter
+	case len(tokens) == 1:
+		matching = tokens[0]
 	}
-	if filter != nil {
+	if filter != nil && request.Terms != "" {
 		matching = []any{"And", []any{filter, matching}}
 	}
 	// ...and the application's filters, as the query does.
 	if app, ok := request.Options["filters"]; ok {
 		matching = []any{"And", []any{matching, app}}
 	}
-	res, err := e.send(ctx, "POST", index.Name, "/query", map[string]any{"aggregate_by": map[string]any{"count": []any{"Count"}}, "filters": matching}, false)
+	count := map[string]any{"aggregate_by": map[string]any{"count": []any{"Count"}}}
+	if matching != nil {
+		count["filters"] = matching
+	}
+	res, err := e.send(ctx, "POST", index.Name, "/query", count, false)
 	if err != nil {
 		return search.Hits{}, err
 	}
@@ -400,6 +413,21 @@ func rankBy(index *search.Index, terms string) any {
 	}
 
 	return []any{"Sum", ranks}
+}
+
+// orderBy returns the ranking of a search without terms: by its one order,
+// or by the key, ascending, as Scout's Turbopuffer engine lists them.
+func orderBy(index *search.Index, orders []search.Order) any {
+	order := search.Order{Column: index.Key.Column}
+	if len(orders) > 0 {
+		order = orders[0]
+	}
+	column := order.Column
+	if column == index.Key.Column {
+		column = "id"
+	}
+
+	return []any{column, direction(order.Desc)}
 }
 
 // searched returns the text fields that a search ranks by, and that
@@ -615,4 +643,13 @@ func (e *Engine) DeleteIndex(ctx context.Context, name string) (bool, error) {
 	res, err := e.send(ctx, "DELETE", name, "", nil, true)
 
 	return err == nil && res.Status != 404, err
+}
+
+// direction returns Turbopuffer's name of an order's direction.
+func direction(desc bool) string {
+	if desc {
+		return "desc"
+	}
+
+	return "asc"
 }

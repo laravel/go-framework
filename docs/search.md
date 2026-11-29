@@ -13,7 +13,6 @@
     - [Filtering and ordering](#filtering-and-ordering)
     - [Loading relationships](#loading-relationships)
     - [Pagination](#pagination)
-    - [Empty searches](#empty-searches)
     - [How each engine matches](#how-each-engine-matches)
     - [Engine options](#engine-options)
 - [Semantic search](#semantic-search)
@@ -349,6 +348,8 @@ Each terminal method controls how much data Laravel returns:
 | `Paginate(ctx, page)` | A page of models along with the total match count. |
 | `SimplePaginate(ctx, page)` | A page of models without counting total matches. |
 
+When the terms are empty or blank, such as on a visitor's first visit to the page, the search lists every searchable post that passes its filters, in the order you request. [Semantic and hybrid searches](#semantic-search) need terms, so they return an error for empty ones.
+
 On Meilisearch, Typesense, and Turbopuffer, calling `Get` without `Limit` returns at most the first 1,000 matches, while the `database` engine returns every match. To browse more than 1,000 results, [paginate](#pagination) the search.
 
 <a name="filtering-and-ordering"></a>
@@ -458,93 +459,6 @@ posts, err := search.Query[models.Post](terms).
 `Paginate` counts every matching row so it can display the total number of pages. If you only need previous and next links, call `SimplePaginate` to skip the count.
 
 Meilisearch and Turbopuffer page through at most the first 10,000 results of a search, so `Paginate` stops there. Meilisearch's default limit is 1,000, so `search:index` raises it to 10,000 in each index's settings.
-
-<a name="empty-searches"></a>
-### Empty searches
-
-Every search requires terms. Running a search with an empty or blank query returns an error matching `search.ErrEmptyQuery`, which you may check with `errors.Is`. If a handler passes that error to `web.Fail`, the visitor gets a `422` response with the message "Enter something to search for.", and Laravel doesn't report the error, because the visitor caused it.
-
-When a search box may be empty, such as on a visitor's first visit to an index page, check the query string before calling `search.Query`. Laravel's default middleware turns blank query parameters into `""`, so checking `q == ""` catches both missing and whitespace-only values. For example, this handler lists the newest published posts until the reader enters a query:
-
-```go
-// handlers/posts/index.go
-package posts
-
-import (
-	"go.laravel.com/model"
-	"go.laravel.com/search"
-	"go.laravel.com/web"
-
-	"app/models"
-)
-
-func Index(r *web.Request) *web.Response {
-	q := r.Query("q")
-	if q == "" {
-		posts, err := model.Query[models.Post]().
-			WhereEq("published", true).
-			Latest("created_at").
-			Paginate(r, r.Page(15))
-		if err != nil {
-			return web.Fail(err)
-		}
-
-		return web.JSON(posts)
-	}
-
-	posts, err := search.Query[models.Post](q).
-		WhereEq("published", true).
-		Paginate(r, r.Page(15))
-	if err != nil {
-		return web.Fail(err)
-	}
-
-	return web.JSON(posts)
-}
-```
-
-Both branches return a `*pagination.Paginator[models.Post]`.
-
-The `422` response for an empty search has no field errors, so a form can't show the message beside the search box. If your search box is a form, such as an Inertia page that submits `q`, validate `q` with `rule.Required` before searching. Laravel then sends the reader back to the form with the error under the search box, as it does when a form fails [validation](validation.md), and `search.ErrEmptyQuery` stays a safety net for JSON endpoints:
-
-```go
-// handlers/posts/search.go
-package posts
-
-import (
-	"go.laravel.com/inertia"
-	"go.laravel.com/search"
-	"go.laravel.com/validation"
-	"go.laravel.com/validation/rule"
-	"go.laravel.com/web"
-
-	"app/models"
-)
-
-type SearchPosts struct {
-	Q string `json:"q"`
-}
-
-func (SearchPosts) Rules() validation.Rules {
-	return validation.Rules{
-		"q": {rule.Required, rule.Max(100)},
-	}
-}
-
-func Search(r *web.Request) *web.Response {
-	form, err := r.Validate[SearchPosts]()
-	if err != nil {
-		return web.Fail(err)
-	}
-
-	posts, err := search.Query[models.Post](form.Q).Paginate(r, r.Page(15))
-	if err != nil {
-		return web.Fail(err)
-	}
-
-	return inertia.Render("Posts/Search", inertia.Props{"posts": posts})
-}
-```
 
 <a name="how-each-engine-matches"></a>
 ### How each engine matches

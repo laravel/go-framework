@@ -459,7 +459,8 @@ func parameters(index *search.Index, request search.Request) (url.Values, error)
 		columns[i], weights[i] = f.Column, strconv.Itoa(f.Weight)
 		weighted = weighted || f.Weight != 1
 	}
-	params := url.Values{"q": {request.Terms}, "query_by": {strings.Join(columns, ",")}}
+	// Typesense lists every document for *...
+	params := url.Values{"q": {cmp.Or(request.Terms, "*")}, "query_by": {strings.Join(columns, ",")}}
 	if weighted {
 		params.Set("query_by_weights", strings.Join(weights, ","))
 	}

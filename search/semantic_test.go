@@ -2,7 +2,6 @@ package search_test
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -438,8 +437,10 @@ func TestSemanticSearchesExplainMistakes(t *testing.T) {
 				t.Errorf("%s: the search returned %v, want an error that says %q", c.name, err, c.want)
 			}
 		}
-		if _, err := search.Query[note](" ").Semantic().Get(ctx); !errors.Is(err, search.ErrEmptyQuery) {
-			t.Errorf("a semantic search for a blank query returned %v, want ErrEmptyQuery", err)
+		for _, blank := range []*search.Builder[note]{search.Query[note](" ").Semantic(), search.Query[note]("").Hybrid()} {
+			if _, err := blank.Get(ctx); err == nil || !strings.Contains(err.Error(), "so it needs terms; run a text search when the terms are empty") {
+				t.Errorf("a semantic or hybrid search for blank terms returned %v, want an error that says it needs terms", err)
+			}
 		}
 		if _, err := search.Query[post]("pasta").Semantic().Get(ctx); err == nil || !strings.Contains(err.Error(), "`search_test.post` has no embedding field; add a db.Vector field tagged search:\"embedding,dimensions=N\"") {
 			t.Errorf("a semantic search of a model without an embedding returned %v, want an error that says to add one", err)

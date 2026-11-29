@@ -47,10 +47,10 @@ type Builder[T any] struct {
 //
 //	posts, err := search.Query[models.Post](r.Query("q")).WhereEq("published", true).Paginate(r, r.Page(15))
 //
-// A search needs terms: when terms is empty or blank, the terminals return
-// an error that matches [ErrEmptyQuery] with [errors.Is]. List the models
-// with model.Query when the search box is empty. The terms match as typed,
-// so the % and _ in snake_case or 100% don't match other characters.
+// Empty or blank terms match every model that SearchIndexed keeps and
+// that passes the filters, so a search box that's empty lists the models.
+// The terms match as typed, so the % and _ in snake_case or 100% don't
+// match other characters.
 func Query[T any](terms string) *Builder[T] {
 	return &Builder[T]{terms: terms}
 }
@@ -399,10 +399,6 @@ func (b *Builder[T]) prepare(ctx context.Context) (*Builder[T], *Searcher, *inde
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	if strings.TrimSpace(b.terms) == "" {
-		return nil, nil, nil, emptyQueryError{model: ix.Model}
-	}
-
 	var errs []error
 	if b.limited && b.limit < 1 {
 		errs = append(errs, fmt.Errorf("search: Limit takes a positive number of models, but the search of `%s` passed %d; pass at least 1, or remove Limit", ix.Model, b.limit))
@@ -502,11 +498,14 @@ func (ix *index) structField(column string) (reflect.StructField, bool) {
 // first.
 func (b *Builder[T]) database(ctx context.Context, ix *index) *model.Builder[T] {
 	dialect := db.From(ctx).Dialect()
-	q := b.filtered(ctx, ix).WhereGroup(func(q *model.Builder[T]) *model.Builder[T] {
-		return matching(q, ix, b.terms, dialect)
-	})
+	q, blank := b.filtered(ctx, ix), strings.TrimSpace(b.terms) == ""
+	if !blank {
+		q = q.WhereGroup(func(q *model.Builder[T]) *model.Builder[T] {
+			return matching(q, ix, b.terms, dialect)
+		})
+	}
 
-	if columns := ix.fullText(); len(b.orders) == 0 && len(columns) > 0 && dialect != db.SQLite {
+	if columns := ix.fullText(); !blank && len(b.orders) == 0 && len(columns) > 0 && dialect != db.SQLite {
 		q = q.OrderByRelevance(db.FullText{Columns: columns, Terms: b.terms})
 	}
 	for _, o := range b.orders {
@@ -628,7 +627,11 @@ func (b *Builder[T]) request(offset, limit int, count bool, vector db.Vector) Re
 		filters[i] = indexed(f)
 	}
 
-	request := Request{Terms: b.terms, Mode: b.mode, Vector: vector, Filters: filters, Orders: b.orders, Offset: offset, Limit: limit, Count: count, Options: b.options}
+	terms := b.terms
+	if strings.TrimSpace(terms) == "" {
+		terms = ""
+	}
+	request := Request{Terms: terms, Mode: b.mode, Vector: vector, Filters: filters, Orders: b.orders, Offset: offset, Limit: limit, Count: count, Options: b.options}
 	if b.mode != TextSearch {
 		request.MinSimilarity = b.similarity()
 	}
