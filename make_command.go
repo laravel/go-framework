@@ -57,8 +57,6 @@ func (a *App) makeCommand(c *console.Console, name string) error {
 
 	dir := filepath.Join(a.Config().App.BasePath, commandsDir)
 	display := func(file string) string { return filepath.ToSlash(filepath.Join(commandsDir, file)) }
-	_, statErr := os.Stat(filepath.Join(dir, "commands.go"))
-	newList := errors.Is(statErr, fs.ErrNotExist)
 	list, err := addToAll(filepath.Join(dir, "commands.go"), display("commands.go"), "&"+typeName+"{},", commandsFile)
 	if err != nil {
 		return err
@@ -79,7 +77,7 @@ func (a *App) makeCommand(c *console.Console, name string) error {
 	}
 
 	c.Success("Command created at `" + display(file+".go") + "`.")
-	if newList {
+	if list.created {
 		c.Info("Register your commands with `Commands: commands.All` in `bootstrap/app.go`.")
 	}
 
