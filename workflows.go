@@ -233,7 +233,17 @@ func (s *workflowShowCommand) Run(ctx context.Context, c *console.Console) error
 
 		return nil
 	}
+	showRun(c, run)
+	if len(entries) > 0 {
+		c.NewLine()
+		showEntries(c, entries)
+	}
 
+	return nil
+}
+
+// showRun prints a run's fields, one per line.
+func showRun(c *console.Console, run workflow.RunRecord) {
 	c.Line("Run       " + string(run.ID))
 	c.Line("Workflow  " + jobLabel(run.Workflow))
 	c.Line("Status    " + paintStatus(c, run.Status))
@@ -263,11 +273,10 @@ func (s *workflowShowCommand) Run(ctx context.Context, c *console.Console) error
 		}
 		c.Line(label + run.Error)
 	}
-	if len(entries) == 0 {
-		return nil
-	}
+}
 
-	c.NewLine()
+// showEntries prints a run's journal as a table.
+func showEntries(c *console.Console, entries []workflow.Entry) {
 	rows := make([][]string, len(entries))
 	for i, entry := range entries {
 		tries, took := "", ""
@@ -280,8 +289,6 @@ func (s *workflowShowCommand) Run(ctx context.Context, c *console.Console) error
 		rows[i] = []string{string(entry.Kind), entry.Name, paintStatus(c, entry.Status), tries, took, entry.Error}
 	}
 	table(c, []string{"Kind", "Name", "Status", "Tries", "Took", "Error"}, rows)
-
-	return nil
 }
 
 type workflowRetryCommand struct{}
@@ -376,11 +383,11 @@ func (k *workflowCancelCommand) Run(ctx context.Context, c *console.Console) err
 			c.Info("No unfinished workflow runs found.")
 			return nil
 		}
-		question := fmt.Sprintf("Cancel %d workflow runs?", len(ids))
-		if len(ids) == 1 {
-			question = "Cancel 1 workflow run?"
-		}
 		if !k.force {
+			question := fmt.Sprintf("Cancel %d workflow runs?", len(ids))
+			if len(ids) == 1 {
+				question = "Cancel 1 workflow run?"
+			}
 			confirmed, err := c.Confirm(ctx, question, false)
 			if err != nil {
 				return err

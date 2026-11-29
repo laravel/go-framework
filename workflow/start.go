@@ -13,6 +13,7 @@ import (
 	"go.laravel.com/db"
 	"go.laravel.com/internal/scope"
 	"go.laravel.com/queue"
+	"go.laravel.com/str"
 )
 
 // PendingStart configures queue placement, initial delay, attributes, claimed
@@ -160,7 +161,7 @@ func (p *PendingStart) Start(ctx context.Context, workflow any) (RunID, error) {
 // ctx does not carry an application scope.
 func (p *PendingStart) StartOnce(ctx context.Context, key string, workflow any) (Started, error) {
 	if key == "" {
-		return Started{}, fmt.Errorf("workflow: StartOnce needs a key, such as expenses.42")
+		return Started{}, errors.New("workflow: StartOnce needs a key, such as expenses.42")
 	}
 
 	return p.start(ctx, key, workflow)
@@ -239,7 +240,7 @@ func (p *PendingStart) start(ctx context.Context, key string, workflow any) (Sta
 		existing, err := w.store.Create(ctx, run)
 		switch {
 		case err != nil:
-			if owned := (*TokenOwnedError)(nil); errors.As(err, &owned) {
+			if owned, ok := errors.AsType[*TokenOwnedError](err); ok {
 				return fmt.Errorf("workflow: the workflow %s can't claim the token `%s`, which the unfinished run %s owns: %w", run.Workflow, owned.Token, owned.Owner, err)
 			}
 			return err
@@ -289,7 +290,7 @@ func (w *Workflows) newRun(ctx context.Context, workflow any, p *PendingStart) (
 	}
 
 	return NewRun{
-		ID:         newRunID(),
+		ID:         RunID(str.UUID7()),
 		Workflow:   d.name,
 		Input:      string(input),
 		Context:    context,

@@ -267,7 +267,7 @@ func (r *Run) step(name string, recorded Entry, found bool, work func(ctx contex
 		option(&o)
 	}
 
-	tried := 0
+	tried, startedAt := 0, r.now()
 	if found {
 		switch recorded.Status {
 		case Completed:
@@ -275,16 +275,13 @@ func (r *Run) step(name string, recorded Entry, found bool, work func(ctx contex
 		case Failed:
 			return "", &StepFailedError{Step: name, Err: recorded.Error}
 		}
-		if recorded.WakeAt.After(r.now()) {
+		if recorded.WakeAt.After(startedAt) {
 			r.suspend(recorded.WakeAt)
 		}
-		tried = recorded.Tries
+		tried, startedAt = recorded.Tries, recorded.StartedAt
 	}
 
-	entry := Entry{Kind: KindStep, Name: name, Status: Completed, Tries: tried + 1, StartedAt: r.now()}
-	if found {
-		entry.StartedAt = recorded.StartedAt
-	}
+	entry := Entry{Kind: KindStep, Name: name, Status: Completed, Tries: tried + 1, StartedAt: startedAt}
 	var output string
 	var failure error
 	if replacement, ok := r.replacements[name]; ok {
@@ -315,31 +312,31 @@ func (r *Run) step(name string, recorded Entry, found bool, work func(ctx contex
 		return "", &StepFailedError{Step: name, Err: entry.Error}
 	}
 
-	wakeAt := r.now().Add(backoffAfter(o.backoff, entry.Tries))
-	if retry, ok := errors.AsType[*retryError](failure); ok {
-		wakeAt = retry.at
-		if wakeAt.IsZero() {
-			wakeAt = r.now().Add(retry.after)
-		}
-	}
-	entry.Status, entry.WakeAt = Pending, wakeAt
+	entry.Status, entry.WakeAt = Pending, nextTry(failure, o.backoff, entry.Tries, r.now())
 	if err := r.record(entry); err != nil {
 		return "", err
 	}
 	r.logger.WarnContext(r, "a workflow step failed and will be tried again", "step", name, "attempt", entry.Tries, "error", failure)
-	r.suspend(wakeAt)
+	r.suspend(entry.WakeAt)
 
 	return "", nil
 }
 
-// backoffAfter returns the wait before the retry after tries tries: the
-// last wait repeats once the list runs out.
-func backoffAfter(backoff []time.Duration, tries int) time.Duration {
+// nextTry returns when a step that failed its tries-th try with failure
+// tries again: when [RetryAfter] or [RetryAt] says, or else after its
+// backoff, whose last wait repeats once the list runs out.
+func nextTry(failure error, backoff []time.Duration, tries int, now time.Time) time.Time {
+	if retry, ok := errors.AsType[*retryError](failure); ok {
+		if !retry.at.IsZero() {
+			return retry.at
+		}
+		return now.Add(retry.after)
+	}
 	if len(backoff) == 0 {
-		return 0
+		return now
 	}
 
-	return backoff[min(max(tries-1, 0), len(backoff)-1)]
+	return now.Add(backoff[min(tries-1, len(backoff)-1)])
 }
 
 // errStepTimeout marks a step context canceled by its own Timeout option,
@@ -404,7 +401,7 @@ func (r *Run) attempt(name string, number int, timeout time.Duration, work func(
 		return "", fmt.Errorf("the step ran longer than its timeout of %s", timeout)
 	}
 	if res.err != nil {
-		if timeout > 0 && errors.Is(context.Cause(ctx), errStepTimeout) && (errors.Is(res.err, context.DeadlineExceeded) || errors.Is(res.err, errStepTimeout)) {
+		if errors.Is(context.Cause(ctx), errStepTimeout) && (errors.Is(res.err, context.DeadlineExceeded) || errors.Is(res.err, errStepTimeout)) {
 			return "", fmt.Errorf("the step ran longer than its timeout of %s", timeout)
 		}
 		return "", res.err
@@ -729,24 +726,18 @@ func (r *Run) wait(kind Kind, name, token string, number int, timed bool, timeou
 	}
 
 	value, ok, err := r.store.Wait(r, r.id, r.lease, token, number)
-	if errors.Is(err, ErrLeaseLost) {
-		return "", false, r.end(lost, ErrLeaseLost)
-	}
-	if owned := (*TokenOwnedError)(nil); errors.As(err, &owned) {
+	if owned, isOwned := errors.AsType[*TokenOwnedError](err); isOwned {
 		return "", false, r.end(broken, fmt.Errorf("the workflow %s waits for the token `%s`, which the unfinished run %s owns: give each run its own token, such as one with the record's ID", r.workflow, token, owned.Owner))
 	}
 	if err != nil {
-		return "", false, r.end(storeFailed, err)
+		return "", false, r.storeError(err)
 	}
 	if !ok {
 		if entry.WakeAt.IsZero() || entry.WakeAt.After(r.now()) {
 			r.suspend(entry.WakeAt)
 		}
 		if err := r.store.StopWaiting(r, r.id, r.lease, token); err != nil {
-			if errors.Is(err, ErrLeaseLost) {
-				return "", false, r.end(lost, ErrLeaseLost)
-			}
-			return "", false, r.end(storeFailed, err)
+			return "", false, r.storeError(err)
 		}
 	}
 
@@ -890,10 +881,7 @@ func (r *Run) reach(kind Kind, name string) (Entry, bool, error) {
 // advance lost its lease.
 func (r *Run) record(entry Entry) error {
 	if err := r.store.Record(r, r.id, r.lease, entry); err != nil {
-		if errors.Is(err, ErrLeaseLost) {
-			return r.end(lost, ErrLeaseLost)
-		}
-		return r.end(storeFailed, err)
+		return r.storeError(err)
 	}
 
 	r.mu.Lock()
@@ -914,6 +902,16 @@ func (r *Run) suspend(wakeAt time.Time) {
 	r.mu.Unlock()
 
 	runtime.Goexit()
+}
+
+// storeError ends the advance for an error from a store write: as lost when
+// the advance lost its lease, and as storeFailed otherwise.
+func (r *Run) storeError(err error) error {
+	if errors.Is(err, ErrLeaseLost) {
+		return r.end(lost, ErrLeaseLost)
+	}
+
+	return r.end(storeFailed, err)
 }
 
 // end ends the advance as kind says, unless it already ends, and returns
