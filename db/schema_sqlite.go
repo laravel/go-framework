@@ -79,37 +79,31 @@ func needsRebuild(command *schemaCommand) bool {
 	return false
 }
 
+// sqliteInPlace returns the statements for a command that SQLite makes in
+// place. It renames an index by creating it again with its new name.
 func (s *SchemaBuilder) sqliteInPlace(ctx context.Context, b *Blueprint, command *schemaCommand) ([]string, error) {
-	switch command.kind {
-	case tableComment:
-		return nil, nil
-	case renameIndex:
-		type indexMeta struct {
-			Unique bool `db:"unique"`
-		}
-		index, err := s.db.SelectOne[indexMeta](ctx, "select \"unique\" from pragma_index_list(?) where name = ?", b.table, command.name)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, fmt.Errorf("db: `%s` has no index named `%s`", b.table, command.name)
-		}
-		if err != nil {
-			return nil, err
-		}
-
-		columns, err := s.db.Select[string](ctx, "select name from pragma_index_info(?) order by seqno", command.name)
-		if err != nil {
-			return nil, err
-		}
-		kind := plainIndex
-		if index.Unique {
-			kind = uniqueIndex
-		}
-
-		statements, err := b.indexSQL(&Index{kind: kind, name: command.to, columns: columns})
-
-		return append([]string{"drop index " + b.quote(command.name)}, statements...), err
+	if command.kind != renameIndex {
+		return b.alterSQL(command)
 	}
 
-	return b.alterSQL(command)
+	unique, err := s.db.SelectOne[bool](ctx, "select \"unique\" from pragma_index_list(?) where name = ?", b.table, command.name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("db: `%s` has no index named `%s`", b.table, command.name)
+	}
+	if err != nil {
+		return nil, err
+	}
+	columns, err := s.db.Select[string](ctx, "select name from pragma_index_info(?) order by seqno", command.name)
+	if err != nil {
+		return nil, err
+	}
+	kind := plainIndex
+	if unique {
+		kind = uniqueIndex
+	}
+	statements, err := b.indexSQL(&Index{kind: kind, name: command.to, columns: columns})
+
+	return append([]string{"drop index " + b.quote(command.name)}, statements...), err
 }
 
 // rebuild rebuilds the table with the commands' changes.
