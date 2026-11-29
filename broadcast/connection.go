@@ -73,11 +73,7 @@ func (r *Reverb) Publish(ctx context.Context, message Message) error {
 	endpoint := strings.TrimRight(r.URL, "/") + path
 
 	for chunk := range slices.Chunk(message.Channels, 100) {
-		names := make([]string, len(chunk))
-		for i, channel := range chunk {
-			names[i] = channel.String()
-		}
-		body, err := json.Marshal(event{Name: message.Name, Channels: names, Data: string(message.Data), SocketID: message.Socket})
+		body, err := json.Marshal(event{Name: message.Name, Channels: chunk, Data: string(message.Data), SocketID: message.Socket})
 		if err != nil {
 			return err
 		}
@@ -91,10 +87,10 @@ func (r *Reverb) Publish(ctx context.Context, message Message) error {
 
 // event is the body of a request to publish an event.
 type event struct {
-	Name     string   `json:"name"`
-	Channels []string `json:"channels"`
-	Data     string   `json:"data"`
-	SocketID string   `json:"socket_id,omitzero"`
+	Name     string    `json:"name"`
+	Channels []Channel `json:"channels"`
+	Data     string    `json:"data"`
+	SocketID string    `json:"socket_id,omitzero"`
 }
 
 func (r *Reverb) post(ctx context.Context, endpoint string, body []byte) error {
