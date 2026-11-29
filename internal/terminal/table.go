@@ -2,7 +2,6 @@ package terminal
 
 import (
 	"io"
-	"os"
 	"strings"
 
 	"golang.org/x/term"
@@ -11,11 +10,8 @@ import (
 // Columns returns how many columns wide w's terminal is, or 0 when w isn't
 // a terminal.
 func Columns(w io.Writer) int {
-	if w == Stderr {
-		w = os.Stderr
-	}
-	file, ok := w.(*os.File)
-	if !ok || !IsTerminal(w) {
+	file, ok := terminalFile(w)
+	if !ok {
 		return 0
 	}
 	width, _, err := term.GetSize(int(file.Fd()))
