@@ -2,7 +2,6 @@ package cache
 
 import (
 	"context"
-	"strings"
 	"sync"
 
 	"go.laravel.com/internal/scope"
@@ -107,7 +106,7 @@ func (c *Cache) readMany(ctx context.Context, keys []string, check func(key stri
 		for j, i := range missing {
 			prefixed[j] = c.prefix + keys[i]
 		}
-		read, err := c.ops().GetMany(ctx, prefixed, c.unprefixed(check))
+		read, err := c.ops().GetMany(ctx, prefixed, check)
 		if err != nil {
 			return nil, err
 		}
@@ -116,7 +115,7 @@ func (c *Cache) readMany(ctx context.Context, keys []string, check func(key stri
 		}
 	} else {
 		for _, i := range missing {
-			raw, err := c.ops().Get(ctx, c.prefix+keys[i], c.unprefixed(check))
+			raw, err := c.ops().Get(ctx, c.prefix+keys[i], check)
 			if err != nil {
 				return nil, err
 			}
@@ -131,15 +130,6 @@ func (c *Cache) readMany(ctx context.Context, keys []string, check func(key stri
 	}
 
 	return raws, nil
-}
-
-// unprefixed returns check for the store's prefixed keys.
-func (c *Cache) unprefixed(check func(key string, raw []byte) error) func(string, []byte) error {
-	if check == nil {
-		return nil
-	}
-
-	return func(key string, raw []byte) error { return check(strings.TrimPrefix(key, c.prefix), raw) }
 }
 
 // forgetMemo forgets what the unit of work that ctx carries remembers of

@@ -19,14 +19,10 @@ func CreateBucket(ctx context.Context, cfg config.S3Disk) error {
 	if !ok {
 		return opened.(unavailable).err
 	}
-	res, err := s.do(ctx, http.MethodPut, "", nil, nil, http.NoBody, 0)
-	var answered *s3Error
-	if errors.As(err, &answered) && (answered.code == "BucketAlreadyOwnedByYou" || answered.code == "BucketAlreadyExists") {
+	_, err = s.send(ctx, http.MethodPut, "", nil, nil, http.NoBody, 0)
+	if answered, ok := errors.AsType[*s3Error](err); ok && (answered.code == "BucketAlreadyOwnedByYou" || answered.code == "BucketAlreadyExists") {
 		return nil
 	}
-	if err != nil {
-		return err
-	}
 
-	return res.Body.Close()
+	return err
 }

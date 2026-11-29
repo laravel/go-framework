@@ -19,7 +19,7 @@ func cacheStore(cfg *config.Config, conn, lockConn *db.DB, redisConnections *red
 	if own != nil {
 		return cache.New(own, cfg.Cache.Prefix), nil
 	}
-	store, err := namedCacheStore(cfg, conn, lockConn, redisConnections, packages, cfg.Cache.Store, "CACHE_STORE is set to")
+	store, err := cacheStores{cfg, conn, lockConn, redisConnections, packages}.open(cfg.Cache.Store, "CACHE_STORE is set to")
 
 	return cache.New(store, cfg.Cache.Prefix), err
 }
@@ -28,6 +28,7 @@ func cacheStore(cfg *config.Config, conn, lockConn *db.DB, redisConnections *red
 // once, the first time it's named, and gives appCache for the store that
 // CACHE_STORE names, so both reach the same values.
 func namedCaches(cfg *config.Config, conn, lockConn *db.DB, redisConnections *redis.Connections, packages map[string]cache.Store, appCache *cache.Cache) func(name string) (*cache.Cache, error) {
+	stores := cacheStores{cfg, conn, lockConn, redisConnections, packages}
 	var mu sync.Mutex
 	opened := map[string]*cache.Cache{cfg.Cache.Store: appCache}
 
@@ -37,7 +38,7 @@ func namedCaches(cfg *config.Config, conn, lockConn *db.DB, redisConnections *re
 		if c, ok := opened[name]; ok {
 			return c, nil
 		}
-		store, err := namedCacheStore(cfg, conn, lockConn, redisConnections, packages, name, "cache.Named is given")
+		store, err := stores.open(name, "cache.Named is given")
 		if err != nil {
 			return nil, err
 		}
@@ -48,49 +49,58 @@ func namedCaches(cfg *config.Config, conn, lockConn *db.DB, redisConnections *re
 	}
 }
 
-// namedCacheStore returns the store called name. Setting says where the
-// name came from, such as "CACHE_STORE is set to", for the error.
-func namedCacheStore(cfg *config.Config, conn, lockConn *db.DB, redisConnections *redis.Connections, packages map[string]cache.Store, name, setting string) (cache.Store, error) {
+// cacheStores opens the application's cache stores by name.
+type cacheStores struct {
+	cfg            *config.Config
+	conn, lockConn *db.DB
+	redis          *redis.Connections
+	packages       map[string]cache.Store
+}
+
+// open returns the store called name. Setting says where the name came
+// from, such as "CACHE_STORE is set to", for the error.
+func (s cacheStores) open(name, setting string) (cache.Store, error) {
 	switch {
-	case packages[name] != nil:
-		return packages[name], nil
+	case s.packages[name] != nil:
+		return s.packages[name], nil
 	case name == "memory":
 		return cache.NewMemoryStore(), nil
-	case name == "database" && conn == nil:
+	case name == "database" && s.conn == nil:
 		return nil, fmt.Errorf("laravel: %s database, but the application has no database: set DATABASE_URL", setting)
 	case name == "database":
-		return cache.NewDatabaseStore(conn, cfg.Cache.Table, lockConn, cfg.Cache.LockTable), nil
+		return cache.NewDatabaseStore(s.conn, s.cfg.Cache.Table, s.lockConn, s.cfg.Cache.LockTable), nil
 	case name == "redis":
-		values, valuesErr := redisConnections.Client(cfg.Cache.RedisConnection)
-		locks, locksErr := redisConnections.Client(cfg.Cache.RedisLockConnection)
+		values, valuesErr := s.redis.Client(s.cfg.Cache.RedisConnection)
+		locks, locksErr := s.redis.Client(s.cfg.Cache.RedisLockConnection)
 		if err := errors.Join(valuesErr, locksErr); err != nil {
 			return nil, fmt.Errorf("laravel: %s redis, but REDIS_CACHE_CONNECTION or REDIS_CACHE_LOCK_CONNECTION can't be used: %w", setting, err)
 		}
 
 		return redis.NewCacheStore(values, locks), nil
 	case name == "failover":
-		return failoverCacheStore(cfg, conn, lockConn, redisConnections, packages, setting)
+		return s.failover(setting)
 	case name == "discard":
 		return cache.DiscardStore{}, nil
 	default:
-		return nil, unknownCacheStore(name, setting, packages)
+		return nil, s.unknown(name, setting)
 	}
 }
 
-// failoverCacheStore returns the store that tries each store in
+// failover returns the store that tries each store in
 // CACHE_FAILOVER_STORES in turn.
-func failoverCacheStore(cfg *config.Config, conn, lockConn *db.DB, redisConnections *redis.Connections, packages map[string]cache.Store, setting string) (cache.Store, error) {
-	if len(cfg.Cache.FailoverStores) == 0 {
+func (s cacheStores) failover(setting string) (cache.Store, error) {
+	if len(s.cfg.Cache.FailoverStores) == 0 {
 		return nil, fmt.Errorf("laravel: %s failover, but config.Cache.FailoverStores lists no stores", setting)
 	}
+	const listed = "CACHE_FAILOVER_STORES lists"
 	var stores []cache.Store
 	var errs []error
-	for _, name := range cfg.Cache.FailoverStores {
+	for _, name := range s.cfg.Cache.FailoverStores {
 		if name == "failover" {
-			errs = append(errs, unknownCacheStore(name, "CACHE_FAILOVER_STORES lists", packages))
+			errs = append(errs, s.unknown(name, listed))
 			continue
 		}
-		store, err := namedCacheStore(cfg, conn, lockConn, redisConnections, packages, name, "CACHE_FAILOVER_STORES lists")
+		store, err := s.open(name, listed)
 		stores = append(stores, store)
 		errs = append(errs, err)
 	}
@@ -101,6 +111,6 @@ func failoverCacheStore(cfg *config.Config, conn, lockConn *db.DB, redisConnecti
 	return cache.NewFailoverStore(stores...), nil
 }
 
-func unknownCacheStore(name, setting string, packages map[string]cache.Store) error {
-	return fmt.Errorf("laravel: %s %q, which isn't a cache store: use %s, or set Options.Cache to a store of your own", setting, name, storeNames([]string{"memory", "database", "redis", "failover", "discard"}, packages))
+func (s cacheStores) unknown(name, setting string) error {
+	return fmt.Errorf("laravel: %s %q, which isn't a cache store: use %s, or set Options.Cache to a store of your own", setting, name, storeNames([]string{"memory", "database", "redis", "failover", "discard"}, s.packages))
 }

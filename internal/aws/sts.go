@@ -89,8 +89,7 @@ func (e environment) callSTS(ctx context.Context, region string, form url.Values
 	}
 
 	answer, err := send(e.client, req)
-	var failed *httpError
-	if errors.As(err, &failed) {
+	if _, failed := errors.AsType[*httpError](err); failed {
 		var problem struct {
 			Error struct {
 				Code    string
