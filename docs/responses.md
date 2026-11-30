@@ -367,21 +367,13 @@ func Update(r *web.Request) *web.Response {
 
 The flashed value is available only for the next request. A view may read it with [`session "status"`](templates.md#session-data). If your application uses Inertia, flash the value with [`inertia.Flash`](inertia.md#flash-data) instead, so the next page receives it in its flash data.
 
-If a check in your handler fails, such as when a coupon has expired, you may want to send the shopper to the cart with an error next to the coupon field. Add the field and its message to `validation.Errors` and pass a `*web.InputError` to `WithErrors`. Chain `WithInput` so the cart can also [restore the submitted coupon code](requests.md#old-input):
+If a check in your handler fails, such as an expired coupon, you may send the user back with an error next to that field. Add the error to `validation.Errors`, pass a `*web.InputError` to `WithErrors`, and chain `WithInput` so the form can [fill itself back in](requests.md#old-input):
 
 ```go
-import (
-	"go.laravel.com/validation"
-	"go.laravel.com/web"
-)
+var errors validation.Errors
+errors.Add("coupon", "That coupon has expired.")
 
-func expiredCoupon() *web.Response {
-	var fields validation.Errors
-	fields.Add("coupon", "That coupon has expired.")
-	inputError := &web.InputError{Fields: fields}
-
-	return web.Redirect("/cart").WithErrors(inputError).WithInput()
-}
+return web.Back().WithErrors(&web.InputError{Fields: errors}).WithInput()
 ```
 
 Because flash data is stored in the session, `With`, `WithInput`, and `WithErrors` on redirects only work on routes in the `web` middleware group.

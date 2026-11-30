@@ -317,7 +317,7 @@ In your view, pass the bag's name to `error` or `errors` to read that form's mes
 {{with error "email" "login"}}<p class="error">{{.}}</p>{{end}}
 ```
 
-Error bags separate messages, not old input. If both forms use `{{old "email"}}`, both show the email from the failed submission. To restore each form's value independently, use different field names and match them in your Go structs and templates.
+Error bags separate messages, not old input, so use distinct field names when two forms on the same page both restore their values with `old`.
 
 Inertia pages receive a named bag's errors under its name, as in `errors.login.email`. JSON responses don't name the bag.
 
@@ -1632,7 +1632,7 @@ func checkRow(ctx context.Context, row []string) (ImportedUser, validation.Error
 }
 ```
 
-`Validate` returns the fields that failed, in the order the struct declares them, and an empty list when the row passes. Each `validation.FieldError` holds a field's path and messages. Because the validator reads the struct rather than a request, it treats an empty string, a `nil` pointer, slice, or map, and a zero `time.Time` or `date.Date` as missing. Those values fail `rule.Required`, and the field's other rules skip them. A `validation.Sometimes` field counts as missing when its `Present` flag is false.
+`Validate` returns the fields that failed, in the order the struct declares them, and an empty list when the row passes. Each `validation.FieldError` holds a field's path and messages. Without request data, zero values such as an empty string, a `nil` pointer or slice, or a zero `time.Time` count as missing for `rule.Required`.
 
 <a name="testing"></a>
 ## Testing

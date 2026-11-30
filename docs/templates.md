@@ -542,16 +542,7 @@ Select menus and checkboxes need a little more, because each option decides on i
 {{end}}
 ```
 
-`checked` requires a third argument for the value to use when there's no old input. For a new form with an initially unchecked checkbox, pass `false`:
-
-```html
-<label>
-    <input type="checkbox" name="terms" value="1"{{if checked "terms" 1 false}} checked{{end}}>
-    Accept the terms
-</label>
-```
-
-A single checkbox may take a `bool` as its current value. A browser sends nothing for a box that isn't checked, so put a hidden field with the same name before the box. After a failed submission, the box then stays unchecked if the user unchecked it:
+A single checkbox may take a `bool` as its current value, or `false` on a new form where the box starts unchecked. A browser sends nothing for a box that isn't checked, so put a hidden field with the same name before the box. After a failed submission, the box then stays unchecked if the user unchecked it:
 
 ```html
 <input type="hidden" name="published" value="0">
