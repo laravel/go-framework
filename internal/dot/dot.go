@@ -244,6 +244,56 @@ func Fields(t reflect.Type) []Field {
 	return fields
 }
 
+// DuplicateName returns the first JSON field name claimed by more than one
+// field at the same embedding depth in struct type t, which [Fields] drops as
+// ambiguous.
+func DuplicateName(t reflect.Type) (string, bool) {
+	type embedded struct {
+		typ reflect.Type
+	}
+
+	hidden := map[string]bool{}
+	visited := map[reflect.Type]bool{}
+	for level := []embedded{{typ: t}}; len(level) > 0; {
+		var next []embedded
+		var names []string
+		counts := map[string]int{}
+		for _, at := range level {
+			if visited[at.typ] {
+				continue
+			}
+			visited[at.typ] = true
+			for i := range at.typ.NumField() {
+				field := at.typ.Field(i)
+				name, ok := Name(field)
+				switch {
+				case !ok:
+				case name == "":
+					inner := field.Type
+					if inner.Kind() == reflect.Pointer {
+						inner = inner.Elem()
+					}
+					next = append(next, embedded{typ: inner})
+				case !hidden[name]:
+					if counts[name] == 0 {
+						names = append(names, name)
+					}
+					counts[name]++
+				}
+			}
+		}
+		for _, name := range names {
+			if counts[name] > 1 {
+				return name, true
+			}
+			hidden[name] = true
+		}
+		level = next
+	}
+
+	return "", false
+}
+
 // Sometimes reports whether t is a validation.Sometimes, which binds its
 // input to its Value field and records in its Present field whether the
 // input has the field. The validation package imports this one, so the type

@@ -1586,36 +1586,44 @@ func TestEmbeddedStructRulesRunOnceAndRespectShadowing(t *testing.T) {
 		}
 	})
 
-	t.Run("embedded pointer struct skips when nil and runs when non-nil", func(t *testing.T) {
-		// Nil pointer embed in bound Target must not panic and skips its Rules.
-		got := validateTarget(t, &customerPointerEmbed{Name: "Taylor"}, map[string]any{"name": "Taylor"})
-		if len(got) != 0 {
-			t.Errorf("nil pointer embed produced unexpected errors: %v", got)
-		}
-
-		// Non-nil pointer embed runs its Rules.
-		got = validateTarget(t, &customerPointerEmbed{Name: "Taylor", EmbeddedAddress: &EmbeddedAddress{}}, map[string]any{"name": "Taylor"})
+	t.Run("embedded pointer struct runs concrete Rules at root and respects absent nested parent", func(t *testing.T) {
+		// Nil concrete pointer embed at root runs its Rules (matching HTTP and type-only validation).
 		want := map[string][]string{
 			"street": {"The street field is required."},
 			"city":   {"The city field is required."},
 		}
+		got := validateTarget(t, &customerPointerEmbed{Name: "Taylor"}, map[string]any{"name": "Taylor"})
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("root nil pointer embed errors differ (-want +got):\n%s", diff)
+		}
+
+		// Non-nil pointer embed runs its Rules.
+		got = validateTarget(t, &customerPointerEmbed{Name: "Taylor", EmbeddedAddress: &EmbeddedAddress{}}, map[string]any{"name": "Taylor"})
 		if diff := cmp.Diff(want, got); diff != "" {
 			t.Errorf("non-nil pointer embed errors differ (-want +got):\n%s", diff)
 		}
 
-		// Type-only mode skips embedded pointer struct when parent object is absent or null,
-		// and runs when parent object is present.
-		got = validateAs(t, reflect.TypeFor[wrapperPointerEmbed](), validation.Rules{}, map[string]any{})
-		if len(got) != 0 {
-			t.Errorf("absent parent produced unexpected errors: %v", got)
-		}
-		got = validateAs(t, reflect.TypeFor[wrapperPointerEmbed](), validation.Rules{}, map[string]any{"customer": map[string]any{}})
-		want = map[string][]string{
+		// Nested nil pointer embed skips when parent object is absent or null and runs when present,
+		// matching both bound Target and type-only modes.
+		wantNested := map[string][]string{
 			"customer.street": {"The customer.street field is required."},
 			"customer.city":   {"The customer.city field is required."},
 		}
-		if diff := cmp.Diff(want, got); diff != "" {
-			t.Errorf("present parent errors differ (-want +got):\n%s", diff)
+		for _, mode := range []string{"target", "type"} {
+			var gotAbsent, gotPresent map[string][]string
+			if mode == "target" {
+				gotAbsent = validateTarget(t, &wrapperPointerEmbed{}, map[string]any{})
+				gotPresent = validateTarget(t, &wrapperPointerEmbed{}, map[string]any{"customer": map[string]any{}})
+			} else {
+				gotAbsent = validateAs(t, reflect.TypeFor[wrapperPointerEmbed](), validation.Rules{}, map[string]any{})
+				gotPresent = validateAs(t, reflect.TypeFor[wrapperPointerEmbed](), validation.Rules{}, map[string]any{"customer": map[string]any{}})
+			}
+			if len(gotAbsent) != 0 {
+				t.Errorf("%s: absent parent produced unexpected errors: %v", mode, gotAbsent)
+			}
+			if diff := cmp.Diff(wantNested, gotPresent); diff != "" {
+				t.Errorf("%s: present parent errors differ (-want +got):\n%s", mode, diff)
+			}
 		}
 	})
 }
@@ -2700,5 +2708,334 @@ func TestLargeNumericDecimalExceedingFloat64Range(t *testing.T) {
 	})
 	if err != nil || len(errs) != 0 {
 		t.Fatalf("expected unbound 1e400 < 1e500 to pass, got errs=%v err=%v", errs, err)
+	}
+}
+
+// --- Regression tests for Round 5 red-team hardening ---
+
+type Round5RulesInner struct {
+	Code string `json:"code"`
+}
+
+func (r *Round5RulesInner) Rules() validation.Rules {
+	return validation.For(r, rule.Field(&r.Code, rule.Required))
+}
+
+type Round5DupEmbedA struct {
+	Inner Round5RulesInner `json:"Other"`
+}
+
+type Round5DupEmbedB struct {
+	Other string
+}
+
+func TestDuplicateJSONTagsPanicInValidator(t *testing.T) {
+	expectPanic := func(t *testing.T, want string, fn func()) {
+		t.Helper()
+		defer func() {
+			value := recover()
+			if value == nil || !strings.Contains(fmt.Sprint(value), want) {
+				t.Errorf("recovered %v, want panic containing %q", value, want)
+			}
+		}()
+		fn()
+	}
+
+	type dupEmbeddedRules struct {
+		Round5RulesInner `json:"Item"`
+		Item             string
+	}
+	type dupNamedRules struct {
+		Inner Round5RulesInner `json:"Other"`
+		Other string
+	}
+	type dupSiblingEmbeds struct {
+		Round5DupEmbedA
+		Round5DupEmbedB
+	}
+	explicitDupTags := reflect.StructOf([]reflect.StructField{
+		{Name: "Inner", Type: reflect.TypeFor[Round5RulesInner](), Tag: `json:"item"`},
+		{Name: "Other", Type: reflect.TypeFor[string](), Tag: `json:"item"`},
+	})
+
+	for _, tc := range []struct {
+		typ reflect.Type
+		dup string
+	}{
+		{reflect.TypeFor[dupEmbeddedRules](), "Item"},
+		{reflect.TypeFor[dupNamedRules](), "Other"},
+		{reflect.TypeFor[dupSiblingEmbeds](), "Other"},
+		{explicitDupTags, "item"},
+	} {
+		want := fmt.Sprintf("multiple fields with JSON name %q", tc.dup)
+		expectPanic(t, want, func() {
+			_, _ = validation.Validator{}.Validate(t.Context(), validation.Input{
+				Type: tc.typ,
+				Data: map[string]any{},
+			})
+		})
+		expectPanic(t, want, func() {
+			_, _ = validation.Validator{}.Validate(t.Context(), validation.Input{
+				Target: reflect.New(tc.typ).Interface(),
+				Data:   map[string]any{},
+			})
+		})
+	}
+}
+
+type round5PolicyRules interface {
+	Rules() validation.Rules
+}
+
+type round5WithIgnoredPolicy struct {
+	round5PolicyRules `json:"-"`
+}
+
+type PolicyRules interface {
+	Rules() validation.Rules
+}
+
+type Round5WithIgnoredPolicy struct {
+	PolicyRules `json:"-"`
+}
+
+type round5PolicyImpl struct {
+	Code string `json:"code"`
+}
+
+func (p *round5PolicyImpl) Rules() validation.Rules {
+	return validation.For(p, rule.Field(&p.Code, rule.Required))
+}
+
+type round5FormWithPtrToIgnoredPolicy struct {
+	*Round5WithIgnoredPolicy
+	Name string `json:"name"`
+}
+
+type Round5NestedInPtrBase struct {
+	Inner Round5RulesInner `json:"inner"`
+}
+
+type round5FormWithNestedInPtrBase struct {
+	*Round5NestedInPtrBase
+	Name string `json:"name"`
+}
+
+func TestNilEmbeddedPointerStructRulesAndInterfaces(t *testing.T) {
+	expectPanic := func(t *testing.T, want string, fn func()) {
+		t.Helper()
+		defer func() {
+			value := recover()
+			if value == nil || !strings.Contains(fmt.Sprint(value), want) {
+				t.Errorf("recovered %v, want panic containing %q", value, want)
+			}
+		}()
+		fn()
+	}
+
+	// Nil embedded pointer struct wrapping a json:"-" Rules interface must panic instead of silently skipping.
+	expectPanic(t, "nil pointer", func() {
+		_, _ = validation.Validator{}.Validate(t.Context(), validation.Input{
+			Target: &round5FormWithPtrToIgnoredPolicy{Name: "Taylor"},
+			Data:   map[string]any{"name": "Taylor"},
+		})
+	})
+	expectPanic(t, "cannot run without a bound Target", func() {
+		_, _ = validation.Validator{}.Validate(t.Context(), validation.Input{
+			Type: reflect.TypeFor[round5FormWithPtrToIgnoredPolicy](),
+			Data: map[string]any{"name": "Taylor"},
+		})
+	})
+
+	// Initialized embedded pointer struct with non-nil Rules interface runs its Rules.
+	got := validateTarget(t, &round5FormWithPtrToIgnoredPolicy{
+		Round5WithIgnoredPolicy: &Round5WithIgnoredPolicy{PolicyRules: &round5PolicyImpl{}},
+		Name:                    "Taylor",
+	}, map[string]any{"name": "Taylor"})
+	if diff := cmp.Diff(map[string][]string{"code": {"The code field is required."}}, got); diff != "" {
+		t.Errorf("initialized interface embed errors differ (-want +got):\n%s", diff)
+	}
+
+	// Nil embedded pointer struct containing a nested struct with Rules still validates the nested struct.
+	got = validateTarget(t, &round5FormWithNestedInPtrBase{Name: "Taylor"}, map[string]any{"name": "Taylor"})
+	if diff := cmp.Diff(map[string][]string{"inner.code": {"The inner.code field is required."}}, got); diff != "" {
+		t.Errorf("nested struct in nil pointer embed errors differ (-want +got):\n%s", diff)
+	}
+
+	// Unexported interface inside embedded struct panics in schema check.
+	expectPanic(t, "unexported embedded interface", func() {
+		_, _ = validation.Validator{}.Validate(t.Context(), validation.Input{
+			Target: &round5WithIgnoredPolicy{},
+			Data:   map[string]any{},
+		})
+	})
+}
+
+func TestJSONRuleRejectsNonFiniteFloatsAndFieldAndIntegerSupportDecimalAndFloat32(t *testing.T) {
+	// rule.JSON rejects NaN and +/-Inf for both float64 and float32.
+	for _, bad := range []any{
+		math.NaN(), math.Inf(1), math.Inf(-1),
+		float32(math.NaN()), float32(math.Inf(1)), float32(math.Inf(-1)),
+	} {
+		if err := rule.JSON.Validate(t.Context(), validation.Field{Path: "payload", Value: bad, Present: true}); err == nil {
+			t.Errorf("rule.JSON accepted non-finite %T(%v)", bad, bad)
+		}
+	}
+	for _, good := range []any{
+		float64(1.5), float32(1.5), int(7), int64(42), uint64(math.MaxUint64), numeric.MustParse("12.34"), `{"ok":true}`, true,
+	} {
+		if err := rule.JSON.Validate(t.Context(), validation.Field{Path: "payload", Value: good, Present: true}); err != nil {
+			t.Errorf("rule.JSON rejected valid %T(%v): %v", good, good, err)
+		}
+	}
+
+	// Field.Number and Field.Size handle numeric.Decimal and float32.
+	decField := validation.Field{Path: "price", Value: numeric.MustParse("12.50"), Present: true}
+	if n, ok := decField.Number(); !ok || n != 12.5 {
+		t.Errorf("Decimal Field.Number() = (%v, %v), want (12.5, true)", n, ok)
+	}
+	if s, ok := decField.Size(); !ok || s != 12.5 {
+		t.Errorf("Decimal Field.Size() = (%v, %v), want (12.5, true)", s, ok)
+	}
+	hugeDecField := validation.Field{Path: "huge", Value: numeric.MustParse("1e400"), Present: true}
+	if n, ok := hugeDecField.Number(); ok {
+		t.Errorf("1e400 Decimal Field.Number() = (%v, true), want false", n)
+	}
+	f32Field := validation.Field{Path: "ratio", Value: float32(3.5), Present: true}
+	if s, ok := f32Field.Size(); !ok || s != 3.5 {
+		t.Errorf("float32 Field.Size() = (%v, %v), want (3.5, true)", s, ok)
+	}
+	nan32Field := validation.Field{Path: "ratio", Value: float32(math.NaN()), Present: true}
+	if s, ok := nan32Field.Size(); ok {
+		t.Errorf("float32(NaN) Field.Size() = (%v, true), want false", s)
+	}
+
+	// rule.Integer handles numeric.Decimal (exact rational), float32, and standard Go integer types.
+	type typedIntForm struct {
+		Signed   int64  `json:"signed"`
+		Unsigned uint64 `json:"unsigned"`
+		AnyVal   any    `json:"any_val"`
+	}
+	var f typedIntForm
+	rules := validation.For(&f,
+		rule.Field(&f.Signed, rule.Integer),
+		rule.Field(&f.Unsigned, rule.Integer),
+		rule.Field(&f.AnyVal, rule.Integer),
+	)
+
+	// Passing values.
+	for _, tc := range []map[string]any{
+		{"signed": numeric.MustParse("42"), "unsigned": numeric.MustParse("9223372036854775808"), "any_val": numeric.MustParse("42.00")},
+		{"signed": float32(42), "unsigned": float32(7), "any_val": int(99)},
+		{"signed": int32(-5), "unsigned": uint32(10), "any_val": uint(12)},
+	} {
+		errs, err := validation.Validator{Rules: rules}.Validate(t.Context(), validation.Input{
+			Type: reflect.TypeFor[typedIntForm](),
+			Data: tc,
+		})
+		if err != nil || len(errs) != 0 {
+			t.Errorf("Integer failed on valid input %v: errs=%v err=%v", tc, errs, err)
+		}
+	}
+
+	// Failing values: fractional decimals (including tiny fractional beyond float64 precision),
+	// out-of-range decimals, negative on unsigned, non-finite/fractional float32.
+	for _, tc := range []struct {
+		name string
+		data map[string]any
+		fail []string
+	}{
+		{
+			name: "fractional and out-of-range decimals",
+			data: map[string]any{
+				"signed":   numeric.MustParse("9223372036854775808"),
+				"unsigned": numeric.MustParse("-1"),
+				"any_val":  numeric.MustParse("9007199254740993.0000000000000001"),
+			},
+			fail: []string{"signed", "unsigned", "any_val"},
+		},
+		{
+			name: "decimal exceeding uint64 and fractional float32 and NaN float32",
+			data: map[string]any{
+				"signed":   float32(42.5),
+				"unsigned": numeric.MustParse("18446744073709551616"),
+				"any_val":  float32(math.NaN()),
+			},
+			fail: []string{"signed", "unsigned", "any_val"},
+		},
+		{
+			name: "negative int on unsigned field and Inf float32",
+			data: map[string]any{
+				"signed":   float32(math.Inf(1)),
+				"unsigned": int(-1),
+				"any_val":  numeric.MustParse("1.5"),
+			},
+			fail: []string{"signed", "unsigned", "any_val"},
+		},
+	} {
+		errs, err := validation.Validator{Rules: rules}.Validate(t.Context(), validation.Input{
+			Type: reflect.TypeFor[typedIntForm](),
+			Data: tc.data,
+		})
+		if err != nil {
+			t.Fatalf("%s: unexpected error: %v", tc.name, err)
+		}
+		for _, field := range tc.fail {
+			if len(errs.Messages(field)) == 0 {
+				t.Errorf("%s: expected %s to fail rule.Integer, got %v", tc.name, field, errs)
+			}
+		}
+	}
+}
+
+func TestTypeOnlyFixedSizeArrayExpandsWhenOmittedOrNull(t *testing.T) {
+	type fixedArrayForm struct {
+		Items [2]Round5RulesInner `json:"items"`
+	}
+	type ptrArrayForm struct {
+		Items *[2]Round5RulesInner `json:"items"`
+	}
+	type sometimesArrayForm struct {
+		Items validation.Sometimes[[2]Round5RulesInner] `json:"items"`
+	}
+	type sometimesPtrArrayForm struct {
+		Items validation.Sometimes[*[2]Round5RulesInner] `json:"items"`
+	}
+
+	wantBoth := map[string][]string{
+		"items.0.code": {"The items.0.code field is required."},
+		"items.1.code": {"The items.1.code field is required."},
+	}
+
+	// Omitted and null value arrays [2]Item expand both slots in type-only mode, matching Target mode.
+	for _, data := range []map[string]any{{}, {"items": nil}} {
+		gotType := validateAs(t, reflect.TypeFor[fixedArrayForm](), validation.Rules{}, data)
+		gotTarget := validateTarget(t, &fixedArrayForm{}, data)
+		if diff := cmp.Diff(wantBoth, gotType); diff != "" {
+			t.Errorf("type-only fixedArrayForm(%v) differs (-want +got):\n%s", data, diff)
+		}
+		if diff := cmp.Diff(gotTarget, gotType); diff != "" {
+			t.Errorf("type-only vs Target fixedArrayForm(%v) differs (-target +type):\n%s", data, diff)
+		}
+	}
+
+	// Pointer arrays *[2]Item do NOT expand when omitted or null.
+	for _, data := range []map[string]any{{}, {"items": nil}} {
+		if got := validateAs(t, reflect.TypeFor[ptrArrayForm](), validation.Rules{}, data); len(got) != 0 {
+			t.Errorf("type-only ptrArrayForm(%v) produced unexpected errors: %v", data, got)
+		}
+	}
+
+	// Sometimes[[2]Item] skips when omitted, expands when present with null.
+	if got := validateAs(t, reflect.TypeFor[sometimesArrayForm](), validation.Rules{}, map[string]any{}); len(got) != 0 {
+		t.Errorf("omitted sometimesArrayForm produced unexpected errors: %v", got)
+	}
+	if got := validateAs(t, reflect.TypeFor[sometimesArrayForm](), validation.Rules{}, map[string]any{"items": nil}); cmp.Diff(wantBoth, got) != "" {
+		t.Errorf("null sometimesArrayForm differs (-want +got):\n%s", cmp.Diff(wantBoth, got))
+	}
+
+	// Sometimes[*[2]Item] does NOT expand when null.
+	if got := validateAs(t, reflect.TypeFor[sometimesPtrArrayForm](), validation.Rules{}, map[string]any{"items": nil}); len(got) != 0 {
+		t.Errorf("null sometimesPtrArrayForm produced unexpected errors: %v", got)
 	}
 }

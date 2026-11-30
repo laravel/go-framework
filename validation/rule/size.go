@@ -31,10 +31,40 @@ var (
 	Integer = Check{name: "integer", passes: func(f validation.Field) bool {
 		unsigned := f.Type() != nil && isUnsignedKind(f.Type().Kind())
 		switch value := f.Value.(type) {
+		case int:
+			return !unsigned || value >= 0
+		case int8:
+			return !unsigned || value >= 0
+		case int16:
+			return !unsigned || value >= 0
+		case int32:
+			return !unsigned || value >= 0
 		case int64:
 			return !unsigned || value >= 0
+		case uint:
+			return unsigned || uint64(value) <= math.MaxInt64
+		case uint8, uint16, uint32:
+			return true
 		case uint64:
 			return unsigned || value <= math.MaxInt64
+		case numeric.Decimal:
+			rat, ok := scalar.ParseRat(value.String())
+			if !ok || !rat.IsInt() {
+				return false
+			}
+			if unsigned {
+				return rat.Sign() >= 0 && rat.Num().IsUint64()
+			}
+			return rat.Num().IsInt64()
+		case float32:
+			v := float64(value)
+			if math.IsNaN(v) || math.IsInf(v, 0) || v != math.Trunc(v) {
+				return false
+			}
+			if unsigned {
+				return v >= 0 && v < float64(uint64(1)<<63)*2
+			}
+			return v >= math.MinInt64 && v < math.MaxInt64
 		case float64:
 			if text := f.NumberText(); text != "" {
 				rat, ok := scalar.ParseRat(text)
@@ -346,7 +376,7 @@ func decimalOf(f validation.Field) (numeric.Decimal, bool) {
 		return numeric.Decimal{}, false
 	}
 	switch f.Value.(type) {
-	case string, float64, float32, int64, uint64:
+	case string, float64, float32, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
 		if dec, err := numeric.Parse(strings.TrimSpace(f.NumberText())); err == nil {
 			return dec, true
 		}
@@ -473,10 +503,29 @@ func exact(f validation.Field, number float64) *big.Rat {
 	}
 
 	switch value := f.Value.(type) {
+	case int:
+		return new(big.Rat).SetInt64(int64(value))
+	case int8:
+		return new(big.Rat).SetInt64(int64(value))
+	case int16:
+		return new(big.Rat).SetInt64(int64(value))
+	case int32:
+		return new(big.Rat).SetInt64(int64(value))
 	case int64:
 		return new(big.Rat).SetInt64(value)
+	case uint:
+		return new(big.Rat).SetInt(new(big.Int).SetUint64(uint64(value)))
+	case uint8:
+		return new(big.Rat).SetInt(new(big.Int).SetUint64(uint64(value)))
+	case uint16:
+		return new(big.Rat).SetInt(new(big.Int).SetUint64(uint64(value)))
+	case uint32:
+		return new(big.Rat).SetInt(new(big.Int).SetUint64(uint64(value)))
 	case uint64:
 		return new(big.Rat).SetInt(new(big.Int).SetUint64(value))
+	case numeric.Decimal:
+		rat, _ := scalar.ParseRat(value.String())
+		return rat
 	case float32:
 		if math.IsNaN(float64(value)) || math.IsInf(float64(value), 0) {
 			return nil

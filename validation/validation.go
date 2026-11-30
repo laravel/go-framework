@@ -261,7 +261,7 @@ func (v Validator) Validate(ctx context.Context, in Input) (Errors, error) {
 			if run.leftOut(found.segments, place.sometimes) {
 				continue
 			}
-			if !g.bound && run.absent(found.segments, g.optional) {
+			if len(g.optional) > 0 && run.absent(found.segments, g.optional) {
 				continue
 			}
 			if _, seen := byPointer[found.pointer]; !seen {

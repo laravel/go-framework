@@ -242,6 +242,10 @@ func checkAuthorizeSchema(t reflect.Type, allowAuthorize bool, seen map[authSeen
 		}
 		seen[key] = true
 
+		if dup, ok := dot.DuplicateName(t); ok {
+			panic(fmt.Sprintf("web: struct %s has multiple fields with JSON name %q; rename one or tag it json:\"-\"", t, dup))
+		}
+
 		ptrType := reflect.PointerTo(t)
 		if method, ok := ptrType.MethodByName("Authorize"); ok {
 			own := definesOwnMethod(t, "Authorize")

@@ -55,3 +55,35 @@ func TestParseRatBoundsDigitsAndShift(t *testing.T) {
 		}
 	}
 }
+
+func TestParseIntAndParseUintExactBounds(t *testing.T) {
+	// Boundary floats without numberText: 2^63 overflows int64; -2^63 is exact MinInt64; 2^64 overflows uint64.
+	if v, ok := scalar.ParseInt(float64(1<<63), ""); ok {
+		t.Errorf("ParseInt(float64(1<<63)) = %d, want false", v)
+	}
+	if v, ok := scalar.ParseInt(-float64(1<<63), ""); !ok || v != math.MinInt64 {
+		t.Errorf("ParseInt(-float64(1<<63)) = (%d, %v), want (%d, true)", v, ok, int64(math.MinInt64))
+	}
+	if v, ok := scalar.ParseInt(float64(-9223372036854775808), "-9223372036854776000"); ok {
+		t.Errorf("ParseInt(-9223372036854776000 via numberText) = %d, want false", v)
+	}
+	if v, ok := scalar.ParseInt(uint64(9223372036854776000), ""); ok {
+		t.Errorf("ParseInt(uint64(9223372036854776000)) = %d, want false", v)
+	}
+
+	if v, neg, ok := scalar.ParseUint(float64(uint64(1)<<63)*2, ""); ok || neg {
+		t.Errorf("ParseUint(float64(1<<64)) = (%d, %v, %v), want (0, false, false)", v, neg, ok)
+	}
+	if v, neg, ok := scalar.ParseUint(uint64(9223372036854776000), ""); !ok || neg || v != 9223372036854776000 {
+		t.Errorf("ParseUint(uint64(9223372036854776000)) = (%d, %v, %v), want exact", v, neg, ok)
+	}
+	if v, neg, ok := scalar.ParseUint(uint64(18446744073709550000), ""); !ok || neg || v != 18446744073709550000 {
+		t.Errorf("ParseUint(uint64(18446744073709550000)) = (%d, %v, %v), want exact", v, neg, ok)
+	}
+	if v, neg, ok := scalar.ParseUint(float64(18446744073709551616), "18446744073709551616"); ok || neg {
+		t.Errorf("ParseUint(18446744073709551616 via numberText) = (%d, %v, %v), want (0, false, false)", v, neg, ok)
+	}
+	if v, neg, ok := scalar.ParseUint(float64(-9223372036854775808), "-9223372036854776000"); ok || !neg {
+		t.Errorf("ParseUint(-9223372036854776000 via numberText) = (%d, %v, %v), want (0, true, false)", v, neg, ok)
+	}
+}

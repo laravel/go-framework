@@ -194,6 +194,7 @@ func expandScoped(root any, rootType reflect.Type, base []string, bound bool, pa
 			return
 		}
 
+		rawType := curType
 		if curType != nil {
 			curType = unwrap(curType)
 		}
@@ -216,8 +217,10 @@ func expandScoped(root any, rootType reflect.Type, base []string, bound bool, pa
 
 		nextType := elemTypeOf(curType)
 		keys := keysOf(node)
-		if curType != nil && curType.Kind() == reflect.Array && isListNode(node) && len(keys) < curType.Len() && allIndexKeys(keys) {
-			keys = arrayKeys(keys, curType.Len())
+		if curType != nil && curType.Kind() == reflect.Array && len(keys) < curType.Len() && allIndexKeys(keys) {
+			if isListNode(node) || (node == nil && expandAbsentArray(rawType, present)) {
+				keys = arrayKeys(keys, curType.Len())
+			}
 		}
 		for _, key := range keys {
 			child, ok := childOf(node, key)
@@ -227,6 +230,24 @@ func expandScoped(root any, rootType reflect.Type, base []string, bound bool, pa
 	visit(root, rootType, true, 0, nil, nil, nil)
 
 	return found
+}
+
+// expandAbsentArray reports whether a fixed-size array field whose input is
+// omitted or null still instantiates its N slots (value arrays and present
+// Sometimes value arrays do; pointer arrays and absent Sometimes arrays do
+// not).
+func expandAbsentArray(rawType reflect.Type, present bool) bool {
+	if rawType == nil {
+		return false
+	}
+	if dot.Sometimes(rawType) {
+		if !present {
+			return false
+		}
+		rawType = rawType.Field(0).Type
+	}
+
+	return rawType.Kind() == reflect.Array
 }
 
 func childTypeOf(t reflect.Type, segment string) reflect.Type {

@@ -133,6 +133,13 @@ func (r *run) gatherValue(v reflect.Value, base []string, seen map[uintptr]bool)
 		for _, field := range dot.Fields(t) {
 			fv, err := v.FieldByIndexErr(field.Index)
 			if err != nil {
+				var fieldOpt []int
+				if len(base) > 0 {
+					fieldOpt = []int{len(base)}
+				}
+				if err := r.gatherType(field.Type, append(slices.Clip(base), field.Name), fieldOpt, map[reflect.Type]int{t: 1}); err != nil {
+					return err
+				}
 				continue
 			}
 			if err := r.gatherValue(fv, append(slices.Clip(base), field.Name), seen); err != nil {
@@ -180,6 +187,14 @@ func (r *run) gatherEmbeddedValue(v reflect.Value, base []string, allowed map[st
 		var trackedPtr uintptr
 		if ev.Kind() == reflect.Pointer {
 			if ev.IsNil() {
+				var embedOpt []int
+				if len(base) > 0 {
+					embedOpt = []int{len(base)}
+				}
+				embedAllowed := ownedFieldNames(named, ef.Index[0], allowed)
+				if err := r.gatherNilEmbeddedStruct(t, embedType.Elem(), base, embedOpt, embedAllowed, map[reflect.Type]bool{t: true}); err != nil {
+					return err
+				}
 				continue
 			}
 			ptr := ev.Pointer()
@@ -257,7 +272,7 @@ func (r *run) gatherType(t reflect.Type, base []string, optional []int, seen map
 				r.addRules(base, false, optional, rs, nil)
 			}
 		}
-		if err := r.gatherEmbeddedType(t, base, optional, nil, map[reflect.Type]bool{t: true}); err != nil {
+		if err := r.gatherEmbeddedType(t, base, len(base) == 0, optional, nil, map[reflect.Type]bool{t: true}); err != nil {
 			return err
 		}
 		for _, field := range dot.Fields(t) {
@@ -274,9 +289,58 @@ func (r *run) gatherType(t reflect.Type, base []string, optional []int, seen map
 	return nil
 }
 
+// gatherNilEmbeddedStruct handles a nil embedded pointer struct on a bound
+// Target: panicking when it transitively embeds a Rules interface, and
+// otherwise gathering its concrete Rules so neither root nor present nested
+// structs silently skip embedded validation rules.
+func (r *run) gatherNilEmbeddedStruct(parent, embedType reflect.Type, base []string, optional []int, allowed map[string]bool, embedSeen map[reflect.Type]bool) error {
+	if iface, owner, ok := firstRuleInterface(embedType, map[reflect.Type]bool{}); ok {
+		panic(fmt.Sprintf("validation: embedded pointer struct *%s on %s embeds interface %s on %s defining Rules, which cannot run on a nil pointer; embed by value or initialize it before ValidateInto", embedType, parent, iface.Type, owner))
+	}
+	if embedSeen[embedType] {
+		return nil
+	}
+	embedSeen[embedType] = true
+	defer delete(embedSeen, embedType)
+
+	if definesOwnMethod(embedType, "Rules") {
+		rs, ok, err := r.rulesOf(reflect.New(embedType).Interface(), embedType)
+		if err != nil {
+			return err
+		}
+		if ok {
+			r.addRules(base, true, optional, rs, allowed)
+		}
+	}
+
+	return r.gatherEmbeddedType(embedType, base, true, optional, allowed, embedSeen)
+}
+
+func firstRuleInterface(t reflect.Type, seen map[reflect.Type]bool) (reflect.StructField, reflect.Type, bool) {
+	if seen[t] {
+		return reflect.StructField{}, nil, false
+	}
+	seen[t] = true
+	if ifaces := directRuleInterfaces(t); len(ifaces) > 0 {
+		return ifaces[0], t, true
+	}
+	for _, ef := range directEmbeds(t) {
+		et := ef.Type
+		if et.Kind() == reflect.Pointer {
+			et = et.Elem()
+		}
+		if iface, owner, ok := firstRuleInterface(et, seen); ok {
+			return iface, owner, true
+		}
+	}
+
+	return reflect.StructField{}, nil, false
+}
+
 // gatherEmbeddedType walks anonymous embedded structs of t at base during
-// type-only validation, tracking optional depth for pointer embeds.
-func (r *run) gatherEmbeddedType(t reflect.Type, base []string, optional []int, allowed map[string]bool, embedSeen map[reflect.Type]bool) error {
+// type-only validation (or beneath a nil pointer embed), tracking optional
+// depth for pointer embeds.
+func (r *run) gatherEmbeddedType(t reflect.Type, base []string, bound bool, optional []int, allowed map[string]bool, embedSeen map[reflect.Type]bool) error {
 	if ifaces := directRuleInterfaces(t); len(ifaces) > 0 {
 		ef := ifaces[0]
 		panic(fmt.Sprintf("validation: embedded interface %s on %s defines Rules, which cannot run without a bound Target; pass Input.Target with a non-nil %s or define Rules on %s", ef.Type, t, ef.Type, t))
@@ -309,11 +373,11 @@ func (r *run) gatherEmbeddedType(t reflect.Type, base []string, optional []int, 
 			var ok bool
 			rs, ok, err = r.rulesOf(reflect.New(embedType).Interface(), embedType)
 			if err == nil && ok {
-				r.addRules(base, len(base) == 0, embedOpt, rs, embedAllowed)
+				r.addRules(base, bound, embedOpt, rs, embedAllowed)
 			}
 		}
 		if err == nil {
-			err = r.gatherEmbeddedType(embedType, base, embedOpt, embedAllowed, embedSeen)
+			err = r.gatherEmbeddedType(embedType, base, bound, embedOpt, embedAllowed, embedSeen)
 		}
 		delete(embedSeen, embedType)
 		if err != nil {
@@ -358,6 +422,10 @@ func (r *run) checkSchema(t reflect.Type, skipOwnRules bool, allowSometimes bool
 			return
 		}
 		seen[t] = true
+
+		if dup, ok := dot.DuplicateName(t); ok {
+			panic(fmt.Sprintf("validation: struct %s has multiple fields with JSON name %q; rename one or tag it json:\"-\"", t, dup))
+		}
 
 		r.checkAnonymousEmbeds(t)
 		for _, ef := range directEmbeds(t) {

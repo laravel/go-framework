@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -2926,4 +2927,185 @@ func TestLargeNumericDecimalValidationEndToEnd(t *testing.T) {
 		"limit":  "1e400",
 	}).AssertStatus(http.StatusUnprocessableEntity).
 		AssertInvalid("amount", "limit")
+}
+
+// --- Regression tests for Round 5 red-team hardening ---
+
+type uint64PrecisionForm struct {
+	MaxCheck uint64          `json:"max_check"`
+	InCheck  uint64          `json:"in_check"`
+	Signed   int64           `json:"signed"`
+	ExactDec numeric.Decimal `json:"exact_dec"`
+}
+
+func (f *uint64PrecisionForm) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.MaxCheck, rule.Max(uint64(9223372036854775808))),
+		rule.Field(&f.InCheck, rule.In(uint64(9223372036854775808))),
+	)
+}
+
+func TestJSONUint64ExactPrecisionAndInt64Underflow(t *testing.T) {
+	// BindInto preserves exact uint64 values whose shortest-round-trip float64 string equals their text.
+	cBind := client(t, func(r *web.Request) *web.Response {
+		var payload struct {
+			A   uint64          `json:"a"`
+			B   uint64          `json:"b"`
+			Dec numeric.Decimal `json:"dec"`
+		}
+		if err := r.BindInto(&payload); err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(map[string]string{
+			"a":   fmt.Sprint(payload.A),
+			"b":   fmt.Sprint(payload.B),
+			"dec": payload.Dec.String(),
+		})
+	}).WithHeader("Accept", "application/json")
+
+	cBind.PostBody("/", "application/json", []byte(`{
+		"a": 9223372036854776000,
+		"b": 18446744073709550000,
+		"dec": -9223372036854776000
+	}`)).AssertOK().AssertJSON(map[string]string{
+		"a":   "9223372036854776000",
+		"b":   "18446744073709550000",
+		"dec": "-9223372036854776000",
+	})
+
+	// Validate rejects 9223372036854776000 against Max(2^63) and In(2^63), and rejects -9223372036854776000 for int64.
+	cVal := client(t, func(r *web.Request) *web.Response {
+		form, err := r.Validate[uint64PrecisionForm]()
+		if err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(map[string]string{
+			"max_check": fmt.Sprint(form.MaxCheck),
+			"in_check":  fmt.Sprint(form.InCheck),
+			"signed":    fmt.Sprint(form.Signed),
+			"exact_dec": form.ExactDec.String(),
+		})
+	}).WithHeader("Accept", "application/json")
+
+	cVal.PostBody("/", "application/json", []byte(`{
+		"max_check": 9223372036854776000,
+		"in_check": 9223372036854776000,
+		"signed": -9223372036854776000
+	}`)).AssertStatus(http.StatusUnprocessableEntity).
+		AssertJSONPath("errors", map[string][]string{
+			"max_check": {"The max check field must not be greater than 9223372036854775808."},
+			"in_check":  {"The selected in check is invalid."},
+			"signed":    {"The signed field must be an integer."},
+		})
+
+	// Exact boundary values (2^63 for uint64, -2^63 for int64) pass and preserve exact values.
+	cVal.PostBody("/", "application/json", []byte(`{
+		"max_check": 9223372036854775808,
+		"in_check": 9223372036854775808,
+		"signed": -9223372036854775808,
+		"exact_dec": 9223372036854776000
+	}`)).AssertOK().AssertJSON(map[string]string{
+		"max_check": "9223372036854775808",
+		"in_check":  "9223372036854775808",
+		"signed":    "-9223372036854775808",
+		"exact_dec": "9223372036854776000",
+	})
+}
+
+type DupAuthGuard struct {
+	Token string `json:"token"`
+}
+
+func (DupAuthGuard) Authorize(*web.Request) error {
+	return &web.Error{Status: http.StatusForbidden, Message: "denied"}
+}
+
+type DupRulesInner struct {
+	Code string `json:"code"`
+}
+
+func (d *DupRulesInner) Rules() validation.Rules {
+	return validation.For(d, rule.Field(&d.Code, rule.Required))
+}
+
+type DupEmbedAuthA struct {
+	Auth DupAuthGuard `json:"Other"`
+}
+
+type DupEmbedAuthB struct {
+	Other string
+}
+
+func TestDuplicateJSONTagsCannotHideAuthorizeOrRules(t *testing.T) {
+	type dupPromotedAuthorize struct {
+		DupAuthGuard `json:"Guard"`
+		Guard        string
+	}
+	type dupNestedAuthorize struct {
+		Auth  DupAuthGuard `json:"Other"`
+		Other string
+	}
+	type dupPromotedRules struct {
+		DupRulesInner `json:"Item"`
+		Item          string
+	}
+	type dupSiblingEmbedAuthorize struct {
+		DupEmbedAuthA
+		DupEmbedAuthB
+	}
+	explicitDupAuth := reflect.StructOf([]reflect.StructField{
+		{Name: "Auth", Type: reflect.TypeFor[DupAuthGuard](), Tag: `json:"auth"`},
+		{Name: "Other", Type: reflect.TypeFor[string](), Tag: `json:"auth"`},
+	})
+
+	assertPanics(t, `multiple fields with JSON name "Guard"`, func(r *web.Request) {
+		_, _ = r.Validate[dupPromotedAuthorize]()
+	})
+	assertPanics(t, `multiple fields with JSON name "Other"`, func(r *web.Request) {
+		_, _ = r.Validate[dupNestedAuthorize]()
+	})
+	assertPanics(t, `multiple fields with JSON name "Item"`, func(r *web.Request) {
+		_, _ = r.Validate[dupPromotedRules]()
+	})
+	assertPanics(t, `multiple fields with JSON name "Other"`, func(r *web.Request) {
+		_, _ = r.Validate[dupSiblingEmbedAuthorize]()
+	})
+	assertPanics(t, `multiple fields with JSON name "auth"`, func(r *web.Request) {
+		_ = r.ValidateInto(reflect.New(explicitDupAuth).Interface())
+	})
+}
+
+type WithIgnoredReqRulesInterface struct {
+	RequestRulesInterface `json:"-"`
+}
+
+type formWithPtrToIgnoredReqRules struct {
+	*WithIgnoredReqRulesInterface
+	Title string `json:"title"`
+}
+
+func TestNilEmbeddedPointerStructWrappingRulesInterfacePanics(t *testing.T) {
+	// Nil *WithIgnoredReqRulesInterface must panic rather than silently skipping Rules(*web.Request).
+	assertPanics(t, "nil pointer", func(r *web.Request) {
+		_, _ = r.Validate[formWithPtrToIgnoredReqRules]()
+	})
+
+	// Initialized via ValidateInto runs the embedded Rules(*web.Request) interface.
+	c := client(t, func(r *web.Request) *web.Response {
+		form := formWithPtrToIgnoredReqRules{
+			WithIgnoredReqRulesInterface: &WithIgnoredReqRulesInterface{
+				RequestRulesInterface: &reqRulesImpl{},
+			},
+		}
+		if err := r.ValidateInto(&form); err != nil {
+			return web.Fail(err)
+		}
+		return web.NoContent()
+	}).WithHeader("Accept", "application/json")
+
+	c.PostJSON("/", map[string]any{}).
+		AssertStatus(http.StatusUnprocessableEntity).
+		AssertInvalid("title")
+	c.PostJSON("/", map[string]any{"title": "ok"}).
+		AssertStatus(http.StatusNoContent)
 }

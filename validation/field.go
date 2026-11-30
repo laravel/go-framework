@@ -88,7 +88,7 @@ func (f Field) Kind() Kind {
 	switch f.Value.(type) {
 	case string:
 		return Text
-	case float64, float32, int64, uint64, numeric.Decimal:
+	case float64, float32, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, numeric.Decimal:
 		return Number
 	case []any, map[string]any:
 		return List
@@ -273,8 +273,24 @@ func (f Field) String() string {
 		return strconv.FormatFloat(value, 'f', -1, 64)
 	case float32:
 		return strconv.FormatFloat(float64(value), 'f', -1, 32)
+	case int:
+		return strconv.FormatInt(int64(value), 10)
+	case int8:
+		return strconv.FormatInt(int64(value), 10)
+	case int16:
+		return strconv.FormatInt(int64(value), 10)
+	case int32:
+		return strconv.FormatInt(int64(value), 10)
 	case int64:
 		return strconv.FormatInt(value, 10)
+	case uint:
+		return strconv.FormatUint(uint64(value), 10)
+	case uint8:
+		return strconv.FormatUint(uint64(value), 10)
+	case uint16:
+		return strconv.FormatUint(uint64(value), 10)
+	case uint32:
+		return strconv.FormatUint(uint64(value), 10)
 	case uint64:
 		return strconv.FormatUint(value, 10)
 	case numeric.Decimal:
@@ -314,10 +330,28 @@ func (f Field) Number() (float64, bool) {
 			return 0, false
 		}
 		return v, true
+	case int:
+		return float64(value), true
+	case int8:
+		return float64(value), true
+	case int16:
+		return float64(value), true
+	case int32:
+		return float64(value), true
 	case int64:
+		return float64(value), true
+	case uint:
+		return float64(value), true
+	case uint8:
+		return float64(value), true
+	case uint16:
+		return float64(value), true
+	case uint32:
 		return float64(value), true
 	case uint64:
 		return float64(value), true
+	case numeric.Decimal:
+		return scalar.ParseFloat(value.String())
 	case string:
 		return scalar.ParseFloat(value)
 	}
@@ -869,8 +903,24 @@ func textMarshalerOf(rv reflect.Value) (encoding.TextMarshaler, bool) {
 
 func parseExactRat(value any, numberText string) (*big.Rat, bool) {
 	switch v := value.(type) {
+	case int:
+		return new(big.Rat).SetInt64(int64(v)), true
+	case int8:
+		return new(big.Rat).SetInt64(int64(v)), true
+	case int16:
+		return new(big.Rat).SetInt64(int64(v)), true
+	case int32:
+		return new(big.Rat).SetInt64(int64(v)), true
 	case int64:
 		return new(big.Rat).SetInt64(v), true
+	case uint:
+		return new(big.Rat).SetInt(new(big.Int).SetUint64(uint64(v))), true
+	case uint8:
+		return new(big.Rat).SetInt(new(big.Int).SetUint64(uint64(v))), true
+	case uint16:
+		return new(big.Rat).SetInt(new(big.Int).SetUint64(uint64(v))), true
+	case uint32:
+		return new(big.Rat).SetInt(new(big.Int).SetUint64(uint64(v))), true
 	case uint64:
 		return new(big.Rat).SetInt(new(big.Int).SetUint64(v)), true
 	case float64:

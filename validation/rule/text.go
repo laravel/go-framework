@@ -196,7 +196,7 @@ func digits(name string, replace map[string]string, count func(int) bool) Check 
 // textOf returns a field's text: a string, or a number as submitted.
 func textOf(f validation.Field) (string, bool) {
 	switch f.Value.(type) {
-	case string, float64, float32, int64, uint64, numeric.Decimal:
+	case string, float64, float32, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, numeric.Decimal:
 		return f.NumberText(), true
 	}
 
@@ -401,7 +401,7 @@ func matchesScalar(f validation.Field, target scalarTarget, allowCheckbox bool) 
 	if !allowCheckbox {
 		if target.isString {
 			switch f.Value.(type) {
-			case float64, int64, uint64:
+			case float64, float32, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, numeric.Decimal:
 				return false
 			}
 		}

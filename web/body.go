@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"mime"
 	"mime/multipart"
 	"net/http"
@@ -172,8 +173,9 @@ func checkJSONLimits(raw []byte, maxFields int) error {
 	}
 }
 
-// jsonNumbers keeps the spelling of numbers whose float64 representation
-// would lose it, without changing the types returned by Request.Input.
+// jsonNumbers preserves exact integer precision past 2^53 (int64 and uint64)
+// and records the raw JSON token of every number that decodes as float64 so
+// binding and validation never lose precision to shortest-round-trip formatting.
 func (in *input) jsonNumbers() json.Options {
 	return json.WithUnmarshalers(json.UnmarshalFromFunc(func(dec *jsontext.Decoder, value *any) error {
 		if dec.PeekKind() != '0' {
@@ -189,10 +191,14 @@ func (in *input) jsonNumbers() json.Options {
 			*value = integer
 			return nil
 		}
+		if unsigned, err := strconv.ParseUint(text, 10, 64); err == nil && unsigned > math.MaxInt64 {
+			*value = unsigned
+			return nil
+		}
 
 		number, err := strconv.ParseFloat(text, 64)
 		*value = number
-		if err == nil && strconv.FormatFloat(number, 'f', -1, 64) != text {
+		if err == nil {
 			if path := dec.StackPointer(); path != "" {
 				if in.numberText == nil {
 					in.numberText = map[jsontext.Pointer]string{}

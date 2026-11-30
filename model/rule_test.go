@@ -3,6 +3,8 @@ package model_test
 import (
 	"context"
 	"math"
+	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -446,6 +448,78 @@ func TestModelUniqueAndExistsRejectHighBitUint64WithoutDBError(t *testing.T) {
 		}
 		if len(errs.Messages("exists_id")) == 0 || len(errs.Messages("unique_id")) == 0 {
 			t.Fatalf("expected both exists_id and unique_id to fail validation, got %v", errs)
+		}
+	})
+}
+
+func TestTypeOnlyUniqueAndExistsRejectUncoercibleScalarWithoutSQLQuery(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+
+		hello, err := model.Query[Post]().WhereEq("slug", "hello").First(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		type form struct {
+			RuleUniqueID  int64  `json:"rule_unique_id"`
+			RuleExistsID  int64  `json:"rule_exists_id"`
+			ModelUniqueID int64  `json:"model_unique_id"`
+			ModelExistsID int64  `json:"model_exists_id"`
+			Slug          string `json:"slug"`
+		}
+		var f form
+		rules := validation.For(&f,
+			rule.Field(&f.RuleUniqueID, rule.Unique("modeltest_posts", "id")),
+			rule.Field(&f.RuleExistsID, rule.Exists("modeltest_posts", "id")),
+			rule.Field(&f.ModelUniqueID, model.Unique[Post]("id")),
+			rule.Field(&f.ModelExistsID, model.Exists[Post]()),
+			rule.Field(&f.Slug, rule.Unique("modeltest_posts", "slug")),
+		)
+
+		// Uncoercible string for int64 columns and non-string for string column must fail validation
+		// without querying SQL (neither passing Unique on SQLite nor returning a DB error).
+		errs, err := validation.Validator{Rules: rules}.Validate(ctx, validation.Input{
+			Type: reflect.TypeFor[form](),
+			Data: map[string]any{
+				"rule_unique_id":  "not-an-int",
+				"rule_exists_id":  "not-an-int",
+				"model_unique_id": "not-an-int",
+				"model_exists_id": "not-an-int",
+				"slug":            123.0,
+			},
+		})
+		if err != nil {
+			t.Fatalf("expected validation failures without SQL error, got: %v", err)
+		}
+		for _, field := range []string{"rule_unique_id", "rule_exists_id", "model_unique_id", "model_exists_id", "slug"} {
+			if len(errs.Messages(field)) == 0 {
+				t.Errorf("expected %s to fail validation, got %v", field, errs)
+			}
+		}
+
+		// Coercible numeric strings and valid strings still query SQL accurately.
+		existingID := strconv.FormatInt(hello.ID, 10)
+		errs, err = validation.Validator{Rules: rules}.Validate(ctx, validation.Input{
+			Type: reflect.TypeFor[form](),
+			Data: map[string]any{
+				"rule_unique_id":  existingID,
+				"rule_exists_id":  existingID,
+				"model_unique_id": "999999",
+				"model_exists_id": existingID,
+				"slug":            "brand-new-slug",
+			},
+		})
+		if err != nil {
+			t.Fatalf("unexpected error on coercible values: %v", err)
+		}
+		if len(errs.Messages("rule_unique_id")) != 1 {
+			t.Errorf("expected existing rule_unique_id=%s to fail Unique, got %v", existingID, errs)
+		}
+		for _, field := range []string{"rule_exists_id", "model_unique_id", "model_exists_id", "slug"} {
+			if len(errs.Messages(field)) != 0 {
+				t.Errorf("expected %s to pass, got %v", field, errs.Messages(field))
+			}
 		}
 	})
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"io"
+	"math"
 	"net"
 	"net/netip"
 	"net/url"
@@ -18,6 +19,7 @@ import (
 
 	"golang.org/x/net/idna"
 
+	"go.laravel.com/numeric"
 	"go.laravel.com/validation"
 )
 
@@ -55,12 +57,19 @@ var (
 	// HexColor requires a 3-, 4-, 6-, or 8-digit hexadecimal color prefixed with
 	// "#", such as "#1e90ff" or "#fff".
 	HexColor = matching("hex_color", regexp.MustCompile(`(?i)^#(?:(?:[0-9a-f]{3}){1,2}|(?:[0-9a-f]{4}){1,2})\n?$`))
-	// JSON requires a valid JSON string nested at most 511 levels deep. Numeric
-	// values and true also pass because HTML forms send them as text.
+	// JSON requires a valid JSON string nested at most 511 levels deep. Finite
+	// numeric values and true also pass because HTML forms send them as text.
 	JSON = Check{name: "json", passes: func(f validation.Field) bool {
 		switch value := f.Value.(type) {
-		case float64, int64:
+		case float64:
+			return !math.IsNaN(value) && !math.IsInf(value, 0)
+		case float32:
+			v := float64(value)
+			return !math.IsNaN(v) && !math.IsInf(v, 0)
+		case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
 			return true
+		case numeric.Decimal:
+			return validJSON(value.String())
 		case bool:
 			return value
 		case string:
