@@ -13,6 +13,8 @@ import (
 //
 //	rule.Field(&f.Email, rule.Required, rule.Email, rule.Unique("users", "email"))
 //
+// For tables backed by a model, use [go.laravel.com/model.Unique] instead.
+//
 // The query runs against the database connection attached to the validation
 // context (which r.Validate sets to the request). Comparisons use the column's
 // database collation, so a case-insensitive MySQL column treats
@@ -97,6 +99,8 @@ func (u UniqueRule) Validate(ctx context.Context, f validation.Field) error {
 // value, such as confirming a chosen team exists:
 //
 //	rule.Field(&f.TeamID, rule.Required, rule.Exists("teams", "id"))
+//
+// For tables backed by a model, use [go.laravel.com/model.Exists] instead.
 //
 // When validating elements of a list with [Each], Exists runs one query per
 // item. Pair it with [Max] to bound list length and [Bail] to stop after the

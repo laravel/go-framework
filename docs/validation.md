@@ -72,8 +72,11 @@ Next, in the package that holds your post handlers, describe the form's input as
 package posts
 
 import (
+	"go.laravel.com/model"
 	"go.laravel.com/validation"
 	"go.laravel.com/validation/rule"
+
+	"app/models"
 )
 
 type StorePost struct {
@@ -83,7 +86,7 @@ type StorePost struct {
 
 func (f *StorePost) Rules() validation.Rules {
 	return validation.For(f,
-		rule.Field(&f.Title, rule.Required, rule.Max(255), rule.Unique("posts", "title")),
+		rule.Field(&f.Title, rule.Required, rule.Max(255), model.Unique[models.Post]()),
 		rule.Field(&f.Body, rule.Required),
 	)
 }
@@ -217,7 +220,7 @@ rule.Field(&f.Title,
 	rule.Bail,
 	rule.Required,
 	rule.Max(255),
-	rule.Unique("posts", "title"),
+	model.Unique[models.Post](),
 )
 ```
 
@@ -533,7 +536,7 @@ func (f *RenameTeam) Rules() validation.Rules {
 		rule.Field(&f.Name,
 			rule.Required,
 			rule.Max(255),
-			rule.Unique("teams", "name").Ignore(f.team.ID),
+			model.Unique[models.Team]().Ignore(f.team),
 		),
 	)
 }
@@ -585,7 +588,7 @@ type StoreBooking struct {
 
 func (f *StoreBooking) Rules() validation.Rules {
 	return validation.For(f,
-		rule.Field(&f.RoomID, rule.Required, rule.Exists("rooms", "id")),
+		rule.Field(&f.RoomID, rule.Required, model.Exists[models.Room]()),
 		rule.Field(&f.StartsOn, rule.Required),
 		rule.Field(&f.EndsOn, rule.Required, rule.After(&f.StartsOn)),
 	)
@@ -999,7 +1002,7 @@ func (f *Register) Rules() validation.Rules {
 <a name="database-records"></a>
 ### Database records
 
-`Unique` checks that no row of a table already has the submitted value, such as an email address that's already taken. `Exists` checks that some row of a table has the submitted value, such as the ID of a category the user picked. Pass each rule the table's name, then the column's name:
+`model.Unique` checks that no row of a [model's](models.md) table already has the submitted value, such as a slug or email address that's already taken. `model.Exists` checks that some row of a model's table has the submitted value, such as the ID of a category the user picked:
 
 ```go
 type StorePost struct {
@@ -1010,16 +1013,20 @@ type StorePost struct {
 
 func (f *StorePost) Rules() validation.Rules {
 	return validation.For(f,
-		rule.Field(&f.Slug, rule.Required, rule.Max(255), rule.Unique("posts", "slug")),
-		rule.Field(&f.CategoryID, rule.Required, rule.Exists("categories", "id")),
-		rule.Field(&f.TagIDs, rule.Max(20), rule.Each(rule.Exists("tags", "id"))),
+		rule.Field(&f.Slug, rule.Required, rule.Max(255), model.Unique[models.Post]()),
+		rule.Field(&f.CategoryID, rule.Required, model.Exists[models.Category]()),
+		rule.Field(&f.TagIDs, rule.Max(20), rule.Each(model.Exists[models.Tag]())),
 	)
 }
 ```
 
-Both rules query the request's [database](database.md), inside the request's transaction when it has one. When they fail, the user sees messages such as "The slug has already been taken." and "The selected category id is invalid."
+When you omit the column name, `model.Unique` checks the column matching the validated field's name (`slug` for `Slug`), and `model.Exists` checks the model's `ID` column (`id`). If the form field and column have different names, pass the column name explicitly, as in `model.Unique[models.User]("email")` or `model.Exists[models.Category]("slug")`. Both rules check column names against the model's struct fields, so a misspelled column panics right away.
 
-Each rule checks one value. To check each ID in a list, put `rule.Exists` inside `rule.Each`, as `TagIDs` does in this example. That runs one query per item, so limit how many items the list may hold with `rule.Max`.
+For a table without a model, pass the table name and column name to `rule.Unique` or `rule.Exists`, as in `rule.Unique("posts", "slug")` or `rule.Exists("categories", "id")`.
+
+Both pairs of rules query the request's [database](database.md), inside the request's transaction when it has one. When they fail, the user sees messages such as "The slug has already been taken." and "The selected category id is invalid."
+
+Each rule checks one value. To check each ID in a list, put `model.Exists` inside `rule.Each`, as `TagIDs` does in this example. That runs one query per item, so limit how many items the list may hold with `rule.Max`.
 
 The comparison follows the column's collation. A MySQL column with a case-insensitive collation finds `Taylor@example.com` when the row has `taylor@example.com`, while PostgreSQL and SQLite compare text exactly. So on PostgreSQL and SQLite, lowercase email addresses before they're validated and stored, such as with a middleware that [transforms the input](requests.md#input-in-middleware).
 
@@ -1032,6 +1039,7 @@ When users update their profile, their current email address is already in the `
 package profile
 
 import (
+	"go.laravel.com/model"
 	"go.laravel.com/validation"
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
@@ -1050,13 +1058,13 @@ func (f *UpdateEmail) Rules(r *web.Request) (validation.Rules, error) {
 		rule.Field(&f.Email,
 			rule.Required,
 			rule.Email,
-			rule.Unique("users", "email").Ignore(user.ID),
+			model.Unique[models.User]().Ignore(user),
 		),
 	), nil
 }
 ```
 
-`Ignore` skips the row whose `id` column holds the ID you pass. A page that edits another record has the same problem. On `PUT /teams/{team}`, the team's own row already holds its current name, so pass the team's ID instead, as the [`RenameTeam` form](#adding-rules-in-the-handler) does.
+`model.Unique`'s `Ignore` accepts either the model (value or pointer) or its raw ID, and skips the row matching the model's ID column. On `rule.Unique`, `Ignore` takes the ID and skips the row whose `id` column matches. A page that edits another record has the same problem: on `PUT /teams/{team}`, the team's own row already holds its current name, so pass the team instead, as the [`RenameTeam` form](#adding-rules-in-the-handler) does.
 
 <a name="filtering-rows"></a>
 #### Filtering rows
@@ -1066,18 +1074,20 @@ Sometimes only some rows should count, such as categories that haven't been arch
 ```go
 rule.Field(&f.CategoryID,
 	rule.Required,
-	rule.Exists("categories", "id").Where("archived_at", nil),
+	model.Exists[models.Category]().Where("archived_at", nil),
 )
 ```
 
-For conditions that `Where` can't express, `WhereGroup` takes a function that adds them to a [query](queries.md). Laravel puts the conditions in parentheses, so an `OrWhere` stays inside them. For example, in a `Rules` method that takes the request, this rule accepts a public category or one the user owns:
+For conditions that `Where` can't express, `WhereGroup` takes a function that adds them to a [model query](models.md#filtering-models) (or a `*db.Query` on `rule.Unique` and `rule.Exists`). Laravel puts the conditions in parentheses, so an `OrWhere` stays inside them. For example, in a `Rules` method that takes the request, this rule accepts a public category or one the user owns:
 
 ```go
 user := r.User[models.User]()
 
-categories := rule.Exists("categories", "id").WhereGroup(func(q *db.Query) *db.Query {
-	return q.WhereEq("visibility", "public").OrWhereEq("owner_id", user.ID)
-})
+categories := model.Exists[models.Category]().WhereGroup(
+	func(q *model.Builder[models.Category]) *model.Builder[models.Category] {
+		return q.WhereEq("visibility", "public").OrWhereEq("owner_id", user.ID)
+	},
+)
 ```
 
 When a condition needs a route parameter, build the rules from the request. Here, an invitation's email must be unique within the team in the route, not across all teams:
@@ -1086,9 +1096,12 @@ When a condition needs a route parameter, build the rules from the request. Here
 package invitations
 
 import (
+	"go.laravel.com/model"
 	"go.laravel.com/validation"
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
+
+	"app/models"
 )
 
 type StoreInvitation struct {
@@ -1105,7 +1118,7 @@ func (f *StoreInvitation) Rules(r *web.Request) (validation.Rules, error) {
 		rule.Field(&f.Email,
 			rule.Required,
 			rule.Email,
-			rule.Unique("members", "email").Where("team_id", team),
+			model.Unique[models.Member]().Where("team_id", team),
 		),
 	), nil
 }
@@ -1325,7 +1338,7 @@ type OrderItem struct {
 
 func (i *OrderItem) Rules() validation.Rules {
 	return validation.For(i,
-		rule.Field(&i.ProductID, rule.Required, rule.Exists("products", "id")),
+		rule.Field(&i.ProductID, rule.Required, model.Exists[models.Product]()),
 		rule.Field(&i.Quantity, rule.Required, rule.Between(1, 99)),
 		rule.Field(&i.Price, rule.GT(&i.Cost)),
 	)
@@ -1573,8 +1586,11 @@ import (
 	"context"
 	"reflect"
 
+	"go.laravel.com/model"
 	"go.laravel.com/validation"
 	"go.laravel.com/validation/rule"
+
+	"app/models"
 )
 
 type ImportedUser struct {
@@ -1585,7 +1601,7 @@ type ImportedUser struct {
 func (f *ImportedUser) Rules() validation.Rules {
 	return validation.For(f,
 		rule.Field(&f.Name, rule.Required, rule.Max(255)),
-		rule.Field(&f.Email, rule.Required, rule.Email, rule.Unique("users", "email")),
+		rule.Field(&f.Email, rule.Required, rule.Email, model.Unique[models.User]()),
 	)
 }
 

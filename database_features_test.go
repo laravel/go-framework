@@ -22,6 +22,7 @@ import (
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/lottery"
 	"go.laravel.com/middleware"
+	"go.laravel.com/model"
 	"go.laravel.com/rate"
 	"go.laravel.com/routing"
 	"go.laravel.com/validation"
@@ -246,6 +247,94 @@ func TestUniqueAndExistsQueryTheRequestsDatabase(t *testing.T) {
 		// Each user's own address is ignored, but not another user's.
 		client.PutJSON("/api/users/1/email", map[string]any{"email": "taylor@laravel.com"}).AssertNoContent()
 		client.PutJSON("/api/users/2/email", map[string]any{"email": "taylor@laravel.com"}).
+			AssertInvalidMessage("email", "The email has already been taken.")
+	})
+}
+
+type appTestUser struct {
+	ID    int64
+	Email string
+}
+
+func (appTestUser) TableName() string { return "apptest_users" }
+
+type appTestTeam struct {
+	ID         int64
+	Name       string
+	ArchivedAt *string
+}
+
+func (appTestTeam) TableName() string { return "apptest_teams" }
+
+type joinModelTeam struct {
+	Email   string  `json:"email"`
+	TeamID  int64   `json:"team_id"`
+	TeamIDs []int64 `json:"team_ids"`
+}
+
+func (f *joinModelTeam) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Email, rule.Required, rule.Email, model.Unique[appTestUser]()),
+		rule.Field(&f.TeamID, rule.Required, model.Exists[appTestTeam]().Where("archived_at", nil)),
+		rule.Field(&f.TeamIDs, rule.Each(rule.Distinct, model.Exists[appTestTeam]())),
+	)
+}
+
+type updateModelEmail struct {
+	Email string `json:"email"`
+}
+
+func (f *updateModelEmail) Rules(r *web.Request) (validation.Rules, error) {
+	user, err := model.Find[appTestUser](r, r.PathValue("user"))
+	if err != nil {
+		return validation.Rules{}, err
+	}
+
+	return validation.For(f,
+		rule.Field(&f.Email, rule.Required, rule.Email, model.Unique[appTestUser]().Ignore(user)),
+	), nil
+}
+
+func TestModelUniqueAndExistsQueryTheRequestsDatabase(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
+		client := laraveltest.New(t, laravel.Options{
+			Config:  cfg,
+			Drivers: databaseDrivers,
+			Routes: laravel.Routes{API: func(route *routing.Router, _ *config.Config) {
+				route.Post("/model-members", func(r *web.Request) *web.Response {
+					if _, err := r.Validate[joinModelTeam](); err != nil {
+						return web.Fail(err)
+					}
+					return web.NoContent()
+				})
+				route.Put("/model-users/{user}/email", func(r *web.Request) *web.Response {
+					if _, err := r.Validate[updateModelEmail](); err != nil {
+						return web.Fail(err)
+					}
+					return web.NoContent()
+				})
+			}},
+		})
+
+		client.PostJSON("/api/model-members", map[string]any{
+			"email":    "taylor@laravel.com",
+			"team_id":  2, // archived
+			"team_ids": []any{1, 99},
+		}).
+			AssertStatus(422).
+			AssertInvalidMessage("email", "The email has already been taken.").
+			AssertInvalidMessage("team_id", "The selected team id is invalid.").
+			AssertInvalidMessage("team_ids.1", "The selected team_ids.1 is invalid.")
+
+		client.PostJSON("/api/model-members", map[string]any{
+			"email":    "jess@laravel.com",
+			"team_id":  1,
+			"team_ids": []any{1, 2},
+		}).AssertNoContent()
+
+		// Ignore(user) skips the loaded user's own row using the model's ID.
+		client.PutJSON("/api/model-users/1/email", map[string]any{"email": "taylor@laravel.com"}).AssertNoContent()
+		client.PutJSON("/api/model-users/2/email", map[string]any{"email": "taylor@laravel.com"}).
 			AssertInvalidMessage("email", "The email has already been taken.")
 	})
 }
