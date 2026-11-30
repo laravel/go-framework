@@ -98,8 +98,11 @@ type login struct {
 	Remember bool   `json:"remember"`
 }
 
-func (login) Rules() validation.Rules {
-	return validation.Rules{"email": {rule.Required}, "password": {rule.Required}}
+func (f *login) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Email, rule.Required),
+		rule.Field(&f.Password, rule.Required),
+	)
 }
 
 type changePassword struct {
@@ -111,8 +114,11 @@ func (changePassword) Authorize(r *web.Request) error {
 	return auth.Authenticated(r)
 }
 
-func (changePassword) Rules() validation.Rules {
-	return validation.Rules{"current_password": {rule.Required, auth.CurrentPassword}, "password": {rule.Required}}
+func (f *changePassword) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.CurrentPassword, rule.Required, auth.CurrentPassword),
+		rule.Field(&f.Password, rule.Required),
+	)
 }
 
 type editPost struct {
@@ -123,8 +129,8 @@ func (editPost) Authorize(r *web.Request) error {
 	return auth.Authorize(r, UpdatePost(&Post{UserID: 1}))
 }
 
-func (editPost) Rules() validation.Rules {
-	return validation.Rules{"title": {rule.Required}}
+func (f *editPost) Rules() validation.Rules {
+	return validation.For(f, rule.Field(&f.Title, rule.Required))
 }
 
 // resetLinks returns the links of the reset emails the application queued.

@@ -458,10 +458,10 @@ type UpdateAvatar struct {
 	Avatar *web.Upload `json:"avatar"`
 }
 
-func (UpdateAvatar) Rules() validation.Rules {
-	return validation.Rules{
-		"avatar": {rule.Required, rule.Image, rule.Max(2048)},
-	}
+func (f *UpdateAvatar) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Avatar, rule.Required, rule.Image, rule.Max(2048)),
+	)
 }
 
 func Update(r *web.Request) *web.Response {

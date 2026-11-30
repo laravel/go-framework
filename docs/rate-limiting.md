@@ -279,11 +279,11 @@ type Login struct {
 	Password string `json:"password"`
 }
 
-func (Login) Rules() validation.Rules {
-	return validation.Rules{
-		"email":    {rule.Required, rule.Email},
-		"password": {rule.Required},
-	}
+func (f *Login) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Email, rule.Required, rule.Email),
+		rule.Field(&f.Password, rule.Required),
+	)
 }
 
 func Store(r *web.Request) *web.Response {

@@ -78,8 +78,8 @@ type noteForm struct {
 	Body string `json:"body"`
 }
 
-func (noteForm) Rules() validation.Rules {
-	return validation.Rules{"body": {rule.Required}}
+func (f *noteForm) Rules() validation.Rules {
+	return validation.For(f, rule.Field(&f.Body, rule.Required))
 }
 
 func TestTheInAssertionsCheckTheNamedBag(t *testing.T) {

@@ -360,8 +360,8 @@ func (UpdatePost) Authorize(r *web.Request) error {
 	return auth.Authorize(r, policies.UpdatePost(&post))
 }
 
-func (UpdatePost) Rules() validation.Rules {
-	return validation.Rules{"title": {rule.Required, rule.Max(255)}}
+func (f *UpdatePost) Rules() validation.Rules {
+	return validation.For(f, rule.Field(&f.Title, rule.Required, rule.Max(255)))
 }
 
 func Update(r *web.Request) *web.Response {

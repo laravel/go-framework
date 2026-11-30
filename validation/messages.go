@@ -9,10 +9,7 @@ import (
 )
 
 func (r *run) message(field Field, failure *Failure) string {
-	text, ok := r.messages.find(field.Path, field.pathSegments(), failure.Rule, r.messageKeys)
-	if !ok {
-		text = cmp.Or(failure.Message, defaultMessage(failure.Rule, field.Kind()))
-	}
+	text := cmp.Or(failure.Message, defaultMessage(failure.Rule, field.Kind()))
 
 	label := field.Label()
 	values := field.positions()
@@ -26,9 +23,10 @@ func (r *run) message(field Field, failure *Failure) string {
 // the field, counted from 0 and from 1, or nothing outside a list.
 func (f Field) positions() map[string]string {
 	values := map[string]string{}
-	if len(f.stars) > 0 {
-		if index, err := strconv.Atoi(f.stars[0]); err == nil {
-			values["index"], values["position"] = f.stars[0], strconv.Itoa(index+1)
+	for _, star := range f.stars {
+		if index, err := strconv.Atoi(star); err == nil {
+			values["index"], values["position"] = star, strconv.Itoa(index+1)
+			break
 		}
 	}
 
@@ -72,36 +70,30 @@ func upperFirst(text string) string {
 	return strings.ToUpper(text)
 }
 
-func (m Messages) find(path string, segments []string, rule string, keys []string) (string, bool) {
-	if rule == "" {
-		return "", false
-	}
-	if text, ok := m[path+"."+rule]; ok {
-		return text, true
-	}
-	for _, key := range keys {
-		at := strings.LastIndex(key, ".")
-		if at > 0 && key[at+1:] == rule && matchesSegments(key[:at], segments) {
-			return m[key], true
+func (r *run) labelOf(path string, segments []string) string {
+	for _, entry := range r.labels {
+		if matchesScopedPattern(entry.base, entry.bound, entry.pattern, segments) {
+			return entry.text
 		}
 	}
-	text, ok := m[rule]
 
-	return text, ok
+	return defaultLabel(path, segments)
 }
 
-// of returns the label of the field at path: its label, or else its path
-// in lowercase words, so last_name and lastName read "last name". A path
-// into a list, such as items.2.quantity, stays as it is, as in Laravel.
-func (l Labels) of(path string, segments []string, keys []string) string {
-	if label, ok := l[path]; ok {
-		return label
-	}
-	for _, pattern := range keys {
-		if matchesSegments(pattern, segments) {
-			return l[pattern]
+func (r *run) invalidMessage(segments []string) (string, bool) {
+	for _, entry := range r.invalidMsgs {
+		if matchesScopedPattern(entry.base, entry.bound, entry.pattern, segments) {
+			return entry.text, true
 		}
 	}
+
+	return "", false
+}
+
+// defaultLabel returns the field's path in lowercase words, so last_name and
+// lastName read "last name". A path into a list, such as items.2.quantity,
+// stays as it is, as in Laravel.
+func defaultLabel(path string, segments []string) string {
 	if slices.ContainsFunc(segments, isIndex) {
 		return path
 	}

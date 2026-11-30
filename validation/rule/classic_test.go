@@ -132,11 +132,9 @@ func fixtures(t *testing.T, name string) []fixture {
 
 // classic is the Validator and input a fixture describes.
 type classic struct {
-	field    string
-	rules    []validation.Rule
-	labels   validation.Labels
-	messages validation.Messages
-	typ      reflect.Type
+	field string
+	rules validation.Rules
+	typ   reflect.Type
 }
 
 // check compares each fixture's errors with the errors of the Validator
@@ -160,7 +158,7 @@ func check(t *testing.T, name string, build func(f fixture) (classic, bool)) {
 		}
 
 		ran++
-		v := validation.Validator{Rules: validation.Rules{c.field: c.rules}, Labels: c.labels, Messages: c.messages}
+		v := validation.Validator{Rules: c.rules}
 		failed, err := v.Validate(context.Background(), validation.Input{Data: f.input(), Type: c.typ, Invalid: bound(c.typ, f.input())})
 		if err != nil {
 			t.Fatal(err)
@@ -204,16 +202,6 @@ func bound(typ reflect.Type, input map[string]any) map[jsontext.Pointer]validati
 	return invalid
 }
 
-// numbers returns a struct whose fields of the given json names are
-// float64s, so size rules measure their values.
-func numbers(names ...string) reflect.Type {
-	fields := make([]reflect.StructField, len(names))
-	for i, name := range names {
-		fields[i] = reflect.StructField{Name: "F" + strconv.Itoa(i), Type: reflect.TypeFor[float64](), Tag: reflect.StructTag(`json:"` + name + `"`)}
-	}
-	return reflect.StructOf(fields)
-}
-
 func number(value any) float64 {
 	return value.(float64)
 }
@@ -222,23 +210,41 @@ func integer(value any) int {
 	return int(value.(float64))
 }
 
-// textField is a struct whose test_value field is a string, so size rules
-// count its characters.
-var textField = reflect.StructOf([]reflect.StructField{{Name: "TestValue", Type: reflect.TypeFor[string](), Tag: `json:"test_value"`}})
+type catalogText struct {
+	TestValue string `json:"test_value"`
+}
+
+type catalogAny struct {
+	TestValue any `json:"test_value"`
+	Other     any `json:"other"`
+}
 
 func TestCatalogMatchesClassic(t *testing.T) {
 	check(t, "catalog", func(f fixture) (classic, bool) {
 		args := f.list("args")
-		other := func() string { return args[0].(string) }
-		value := func() (string, bool) {
-			text, ok := args[1].(string)
-			return text, ok
-		}
-		c := classic{field: "test_value", labels: validation.Labels{}}
+		labels := map[string]string{}
 		for field, label := range f["labels"].(map[string]any) {
-			c.labels[field] = label.(string)
+			labels[field] = label.(string)
 		}
 
+		switch f.text("rule") {
+		case "min_length":
+			var s catalogText
+			return classic{
+				field: "test_value",
+				typ:   reflect.TypeFor[catalogText](),
+				rules: validation.For(&s, rule.Field(&s.TestValue, rule.String, rule.Min(number(args[0]))).Label(labels["test_value"])),
+			}, true
+		case "max_length":
+			var s catalogText
+			return classic{
+				field: "test_value",
+				typ:   reflect.TypeFor[catalogText](),
+				rules: validation.For(&s, rule.Field(&s.TestValue, rule.String, rule.Max(number(args[0]))).Label(labels["test_value"])),
+			}, true
+		}
+
+		var s catalogAny
 		var r validation.Rule
 		switch f.text("rule") {
 		case "filled":
@@ -289,14 +295,6 @@ func TestCatalogMatchesClassic(t *testing.T) {
 			r = rule.ULID
 		case "base64":
 			r = rule.Base64
-		case "min_length":
-			c.typ = textField
-			c.rules = []validation.Rule{rule.String, rule.Min(number(args[0]))}
-			return c, true
-		case "max_length":
-			c.typ = textField
-			c.rules = []validation.Rule{rule.String, rule.Max(number(args[0]))}
-			return c, true
 		case "digits":
 			r = rule.Digits(integer(args[0]))
 		case "min_digits":
@@ -309,38 +307,12 @@ func TestCatalogMatchesClassic(t *testing.T) {
 			// A map[string]any has no order, so two objects with the same
 			// fields in another order are the same here.
 			if _, object := f.input()["test_value"].(map[string]any); object {
-				return c, false
+				return classic{}, false
 			}
-			r = rule.Same(other())
+			r = rule.Same(&s.Other)
 			if f.text("rule") == "different" {
-				r = rule.Different(other())
+				r = rule.Different(&s.Other)
 			}
-		case "required_if_accepted":
-			r = rule.RequiredIfAccepted(other())
-		case "required_if_declined":
-			r = rule.RequiredIfDeclined(other())
-		case "prohibited_if_accepted":
-			r = rule.ProhibitedIfAccepted(other())
-		case "prohibited_if_declined":
-			r = rule.ProhibitedIfDeclined(other())
-		case "required_with":
-			r = rule.RequiredWith(f.texts("args")...)
-		case "required_with_all":
-			r = rule.RequiredWithAll(f.texts("args")...)
-		case "required_without":
-			r = rule.RequiredWithout(f.texts("args")...)
-		case "required_without_all":
-			r = rule.RequiredWithoutAll(f.texts("args")...)
-		case "present_with":
-			r = rule.PresentWith(f.texts("args")...)
-		case "present_with_all":
-			r = rule.PresentWithAll(f.texts("args")...)
-		case "missing_with":
-			r = rule.MissingWith(f.texts("args")...)
-		case "missing_with_all":
-			r = rule.MissingWithAll(f.texts("args")...)
-		case "prohibits":
-			r = rule.Prohibits(f.texts("args")...)
 		case "starts_with":
 			r = rule.StartsWith(f.texts("args")...)
 		case "ends_with":
@@ -353,43 +325,61 @@ func TestCatalogMatchesClassic(t *testing.T) {
 			r = rule.In(f.texts("args")...)
 		case "not_one_of":
 			r = rule.NotIn(f.texts("args")...)
+		case "accepted_if", "declined_if",
+			"present_if", "present_unless", "present_with", "present_with_all",
+			"missing_if", "missing_unless", "missing_with", "missing_with_all",
+			"required_if", "required_unless", "required_if_accepted", "required_if_declined",
+			"required_with", "required_with_all", "required_without", "required_without_all",
+			"prohibited_if", "prohibited_unless", "prohibited_if_accepted", "prohibited_if_declined", "prohibits":
+			// Conditional rules are expressed with rule.When in Go.
+			return classic{}, false
 		default:
-			conditional := map[string]func(string, ...string) validation.Rule{
-				"accepted_if":       rule.AcceptedIf[string],
-				"declined_if":       rule.DeclinedIf[string],
-				"present_if":        rule.PresentIf[string],
-				"present_unless":    rule.PresentUnless[string],
-				"missing_if":        rule.MissingIf[string],
-				"missing_unless":    rule.MissingUnless[string],
-				"required_if":       rule.RequiredIf[string],
-				"required_unless":   rule.RequiredUnless[string],
-				"prohibited_if":     rule.ProhibitedIf[string],
-				"prohibited_unless": rule.ProhibitedUnless[string],
-			}[f.text("rule")]
-			if conditional == nil {
-				panic("unknown fixture rule " + f.text("rule"))
-			}
-			expected, ok := value()
-			if !ok {
-				return c, false
-			}
-			r = conditional(other(), expected)
+			panic("unknown fixture rule " + f.text("rule"))
 		}
-		c.rules = []validation.Rule{r}
-		return c, true
+
+		return classic{
+			field: "test_value",
+			typ:   reflect.TypeFor[catalogAny](),
+			rules: validation.For(&s,
+				rule.Field(&s.TestValue, r).Label(labels["test_value"]),
+				rule.Field(&s.Other).Label(labels["other"]),
+			),
+		}, true
 	})
+}
+
+type compareInput struct {
+	Maximum float64 `json:"maximum"`
+	Minimum float64 `json:"minimum"`
 }
 
 func TestComparisonsMatchClassic(t *testing.T) {
 	check(t, "comparisons", func(f fixture) (classic, bool) {
-		compare := map[string]func(string) validation.Rule{"gt": rule.GT, "gte": rule.GTE, "lt": rule.LT, "lte": rule.LTE}[f.text("rule")]
+		var s compareInput
+		var r validation.Rule
+		switch f.text("rule") {
+		case "gt":
+			r = rule.GT(&s.Minimum)
+		case "gte":
+			r = rule.GTE(&s.Minimum)
+		case "lt":
+			r = rule.LT(&s.Minimum)
+		case "lte":
+			r = rule.LTE(&s.Minimum)
+		}
 		return classic{
-			field:  "maximum",
-			rules:  []validation.Rule{compare("minimum")},
-			labels: validation.Labels{"maximum": "Maximum price", "minimum": "Minimum price"},
-			typ:    numbers("maximum", "minimum"),
+			field: "maximum",
+			typ:   reflect.TypeFor[compareInput](),
+			rules: validation.For(&s,
+				rule.Field(&s.Maximum, r).Label("Maximum price"),
+				rule.Field(&s.Minimum).Label("Minimum price"),
+			),
 		}, true
 	})
+}
+
+type quantityInput struct {
+	Quantity float64 `json:"quantity"`
 }
 
 func TestNumericBoundsMatchClassic(t *testing.T) {
@@ -420,8 +410,17 @@ func TestNumericBoundsMatchClassic(t *testing.T) {
 			}
 			r = rule.Between(low, high)
 		}
-		return classic{field: "quantity", rules: []validation.Rule{r}, labels: validation.Labels{"quantity": "Quantity"}, typ: numbers("quantity")}, true
+		var s quantityInput
+		return classic{
+			field: "quantity",
+			typ:   reflect.TypeFor[quantityInput](),
+			rules: validation.For(&s, rule.Field(&s.Quantity, r).Label("Quantity")),
+		}, true
 	})
+}
+
+type amountInput struct {
+	Amount any `json:"amount"`
 }
 
 func TestDecimalsMatchClassic(t *testing.T) {
@@ -436,8 +435,17 @@ func TestDecimalsMatchClassic(t *testing.T) {
 		default:
 			r = rule.DecimalBetween(integer(args[0]), integer(args[1]))
 		}
-		return classic{field: "amount", rules: []validation.Rule{r}, labels: validation.Labels{"amount": "Amount"}}, true
+		var s amountInput
+		return classic{
+			field: "amount",
+			typ:   reflect.TypeFor[amountInput](),
+			rules: validation.For(&s, rule.Field(&s.Amount, r).Label("Amount")),
+		}, true
 	})
+}
+
+type valueInput struct {
+	Value any `json:"value"`
 }
 
 func TestMembershipMatchesClassic(t *testing.T) {
@@ -446,35 +454,45 @@ func TestMembershipMatchesClassic(t *testing.T) {
 		if f.text("rule") == "doesnt_contain" {
 			r = rule.DoesntContain(f.texts("values")...)
 		}
-		return classic{field: "value", rules: []validation.Rule{r}, labels: validation.Labels{"value": "Values"}}, true
+		var s valueInput
+		return classic{
+			field: "value",
+			typ:   reflect.TypeFor[valueInput](),
+			rules: validation.For(&s, rule.Field(&s.Value, r).Label("Values")),
+		}, true
 	})
 }
 
 func TestShapesMatchClassic(t *testing.T) {
 	check(t, "shapes", func(f fixture) (classic, bool) {
-		c := classic{field: "value", labels: validation.Labels{"value": "Preferences"}}
+		var r rule.Check
 		switch f.text("rule") {
 		case "list":
 			// A map has no order, so it can't tell {"1":…,"0":…}, which
 			// isn't a list, from {"0":…,"1":…}, which is.
 			if object, ok := f.input()["value"].(map[string]any); ok && len(object) > 1 {
-				return c, false
+				return classic{}, false
 			}
-			c.rules = []validation.Rule{rule.List}
+			r = rule.List
 		case "allowed_keys":
 			// A map has no order, so the keys that :unexpected names can't
 			// follow the request's order when there are several.
 			if object, ok := f.input()["value"].(map[string]any); ok && len(object) > 1 && f.text("message") != "" {
-				return c, false
+				return classic{}, false
 			}
-			c.rules = []validation.Rule{rule.AllowedKeys(f.texts("keys")...)}
+			r = rule.AllowedKeys(f.texts("keys")...)
 		case "required_keys":
-			c.rules = []validation.Rule{rule.RequiredKeys(f.texts("keys")...)}
+			r = rule.RequiredKeys(f.texts("keys")...)
 		}
 		if message := f.text("message"); message != "" {
-			c.messages = validation.Messages{"value." + f.text("rule"): message}
+			r = r.Message(message)
 		}
-		return c, true
+		var s valueInput
+		return classic{
+			field: "value",
+			typ:   reflect.TypeFor[valueInput](),
+			rules: validation.For(&s, rule.Field(&s.Value, r).Label("Preferences")),
+		}, true
 	})
 }
 
@@ -492,8 +510,17 @@ func TestPatternsMatchClassic(t *testing.T) {
 		case "not_regex":
 			r = rule.NotRegex(argument.(string))
 		}
-		return classic{field: "value", rules: []validation.Rule{r}, labels: validation.Labels{"value": "Value"}}, true
+		var s valueInput
+		return classic{
+			field: "value",
+			typ:   reflect.TypeFor[valueInput](),
+			rules: validation.For(&s, rule.Field(&s.Value, r).Label("Value")),
+		}, true
 	})
+}
+
+type contactInput struct {
+	Contact any `json:"contact"`
 }
 
 func TestAddressesMatchClassic(t *testing.T) {
@@ -505,33 +532,73 @@ func TestAddressesMatchClassic(t *testing.T) {
 				r = rule.URLSchemes(schemes...)
 			}
 		}
-		return classic{field: "contact", rules: []validation.Rule{r}, labels: validation.Labels{"contact": "Contact address"}}, true
+		var s contactInput
+		return classic{
+			field: "contact",
+			typ:   reflect.TypeFor[contactInput](),
+			rules: validation.For(&s, rule.Field(&s.Contact, r).Label("Contact address")),
+		}, true
 	})
 }
 
-var dateComparisons = map[string]func(string) validation.Rule{
-	"after":           rule.After,
-	"after_or_equal":  rule.AfterOrEqual,
-	"before":          rule.Before,
-	"before_or_equal": rule.BeforeOrEqual,
+type dateInput struct {
+	EventDate any `json:"event_date"`
+	StartsOn  any `json:"starts_on"`
 }
 
 func TestDatesMatchClassic(t *testing.T) {
 	check(t, "dates", func(f fixture) (classic, bool) {
-		r := rule.Date
-		if f.text("rule") != "date" {
-			r = dateComparisons[f.text("rule")]("starts_on")
+		var s dateInput
+		var r validation.Rule
+		switch f.text("rule") {
+		case "date":
+			r = rule.Date
+		case "after":
+			r = rule.After(&s.StartsOn)
+		case "after_or_equal":
+			r = rule.AfterOrEqual(&s.StartsOn)
+		case "before":
+			r = rule.Before(&s.StartsOn)
+		case "before_or_equal":
+			r = rule.BeforeOrEqual(&s.StartsOn)
 		}
-		return classic{field: "event_date", rules: []validation.Rule{r}, labels: validation.Labels{"event_date": "Event date", "starts_on": "Start date"}}, true
+		return classic{
+			field: "event_date",
+			typ:   reflect.TypeFor[dateInput](),
+			rules: validation.For(&s,
+				rule.Field(&s.EventDate, r).Label("Event date"),
+				rule.Field(&s.StartsOn).Label("Start date"),
+			),
+		}, true
 	})
+}
+
+type dateTimeInput struct {
+	EventTime any `json:"event_time"`
+	StartsAt  any `json:"starts_at"`
 }
 
 func TestDateTimesMatchClassic(t *testing.T) {
 	check(t, "datetime", func(f fixture) (classic, bool) {
+		var s dateTimeInput
 		rules := []validation.Rule{rule.Bail, rule.DateTime}
-		if f.text("rule") != "datetime" {
-			rules = append(rules, dateComparisons[f.text("rule")]("starts_at"))
+		switch f.text("rule") {
+		case "after":
+			rules = append(rules, rule.After(&s.StartsAt))
+		case "after_or_equal":
+			rules = append(rules, rule.AfterOrEqual(&s.StartsAt))
+		case "before":
+			rules = append(rules, rule.Before(&s.StartsAt))
+		case "before_or_equal":
+			rules = append(rules, rule.BeforeOrEqual(&s.StartsAt))
 		}
-		return classic{field: "event_time", rules: rules, labels: validation.Labels{"event_time": "Event time", "starts_at": "Start time"}}, true
+		return classic{
+			field: "event_time",
+			typ:   reflect.TypeFor[dateTimeInput](),
+			rules: validation.For(&s,
+				rule.Field(&s.EventTime, rules...).Label("Event time"),
+				rule.Field(&s.StartsAt).Label("Start time"),
+			),
+		}, true
 	})
 }

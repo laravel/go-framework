@@ -102,26 +102,26 @@ type joinTeam struct {
 	TeamID int64  `json:"team_id"`
 }
 
-func (joinTeam) Rules() validation.Rules {
-	return validation.Rules{
-		"email":   {rule.Required, rule.Email, rule.Unique("apptest_users", "email")},
-		"team_id": {rule.Required, rule.Exists("apptest_teams", "id")},
-	}
+func (f *joinTeam) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Email, rule.Required, rule.Email, rule.Unique("apptest_users", "email")),
+		rule.Field(&f.TeamID, rule.Required, rule.Exists("apptest_teams", "id")),
+	)
 }
 
 // joinActiveTeam is joinTeam for a team that isn't archived, by an email
 // address that no user with the ID 2 or 3 has.
 type joinActiveTeam joinTeam
 
-func (joinActiveTeam) Rules() validation.Rules {
-	return validation.Rules{
+func (f *joinActiveTeam) Rules() validation.Rules {
+	return validation.For(f,
 		// The filter's or stays in parentheses, or it would match user 2
 		// whatever the email.
-		"email": {rule.Required, rule.Email, rule.Unique("apptest_users", "email").WhereGroup(func(q *db.Query) *db.Query {
+		rule.Field(&f.Email, rule.Required, rule.Email, rule.Unique("apptest_users", "email").WhereGroup(func(q *db.Query) *db.Query {
 			return q.Where("id", "=", 3).OrWhere("id", "=", 2)
-		})},
-		"team_id": {rule.Required, rule.Exists("apptest_teams", "id").Where("archived_at", nil)},
-	}
+		})),
+		rule.Field(&f.TeamID, rule.Required, rule.Exists("apptest_teams", "id").Where("archived_at", nil)),
+	)
 }
 
 // joinTeamByName names an active team, by an email address that user 2
@@ -131,32 +131,32 @@ type joinTeamByName struct {
 	Team  string `json:"team"`
 }
 
-func (joinTeamByName) Rules() validation.Rules {
-	return validation.Rules{
-		"email": {rule.Required, rule.Unique("apptest_users", "email").Where("id", 2)},
-		"team":  {rule.Required, rule.Exists("apptest_teams", "name").Where("archived_at", nil)},
-	}
+func (f *joinTeamByName) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Email, rule.Required, rule.Unique("apptest_users", "email").Where("id", 2)),
+		rule.Field(&f.Team, rule.Required, rule.Exists("apptest_teams", "name").Where("archived_at", nil)),
+	)
 }
 
 type updateEmail struct {
 	Email string `json:"email"`
 }
 
-func (updateEmail) Rules(r *web.Request) (validation.Rules, error) {
+func (f *updateEmail) Rules(r *web.Request) (validation.Rules, error) {
 	id, err := r.PathInt("user")
 	if err != nil {
-		return nil, err
+		return validation.Rules{}, err
 	}
 
-	return validation.Rules{"email": {rule.Required, rule.Unique("apptest_users", "email").Ignore(id)}}, nil
+	return validation.For(f, rule.Field(&f.Email, rule.Required, rule.Unique("apptest_users", "email").Ignore(id))), nil
 }
 
 type tagTeams struct {
 	TeamIDs []int64 `json:"team_ids"`
 }
 
-func (tagTeams) Rules() validation.Rules {
-	return validation.Rules{"team_ids.*": {rule.Distinct, rule.Exists("apptest_teams", "id")}}
+func (f *tagTeams) Rules() validation.Rules {
+	return validation.For(f, rule.Field(&f.TeamIDs, rule.Each(rule.Distinct, rule.Exists("apptest_teams", "id"))))
 }
 
 func membershipRoutes(route *routing.Router, _ *config.Config) {

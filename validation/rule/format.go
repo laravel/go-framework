@@ -27,37 +27,37 @@ var (
 	// and internationalized domains are accepted. Display names, comments, IP
 	// domain literals such as [127.0.0.1], local parts over 64 bytes, and total
 	// addresses over 254 bytes fail.
-	Email validation.Rule = check{name: "email", passes: func(f validation.Field) bool {
+	Email = Check{name: "email", passes: func(f validation.Field) bool {
 		text, ok := f.Value.(string)
 		return ok && validEmail(text)
 	}}
 	// URL requires an http or https URL with a valid host. Whitespace, control
 	// characters, and port numbers above 65535 fail.
-	URL validation.Rule = URLSchemes("http", "https")
+	URL = URLSchemes("http", "https")
 	// UUID requires a 36-character hyphenated UUID.
-	UUID validation.Rule = check{name: "uuid", passes: func(f validation.Field) bool {
+	UUID = Check{name: "uuid", passes: func(f validation.Field) bool {
 		_, ok := parseUUID(f.String())
 		return ok
 	}}
 	// ULID requires a 26-character ULID, such as "01ARZ3NDEKTSV4RRFFQ69G5FAV".
-	ULID validation.Rule = matching("ulid", regexp.MustCompile(`^[0-7][0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{25}$`))
+	ULID = matching("ulid", regexp.MustCompile(`^[0-7][0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{25}$`))
 	// IP requires a valid IPv4 or IPv6 address without a zone identifier.
-	IP validation.Rule = ip("ip", func(netip.Addr) bool { return true })
+	IP = ip("ip", func(netip.Addr) bool { return true })
 	// IPv4 requires a valid IPv4 address.
-	IPv4 validation.Rule = ip("ipv4", netip.Addr.Is4)
+	IPv4 = ip("ipv4", netip.Addr.Is4)
 	// IPv6 requires a valid IPv6 address without a zone identifier.
-	IPv6 validation.Rule = ip("ipv6", netip.Addr.Is6)
+	IPv6 = ip("ipv6", netip.Addr.Is6)
 	// MACAddress requires a 6-byte MAC address, such as "00:1A:2B:3C:4D:5E".
-	MACAddress validation.Rule = check{name: "mac_address", passes: func(f validation.Field) bool {
+	MACAddress = Check{name: "mac_address", passes: func(f validation.Field) bool {
 		address, err := net.ParseMAC(f.String())
 		return err == nil && len(address) == 6
 	}}
 	// HexColor requires a 3-, 4-, 6-, or 8-digit hexadecimal color prefixed with
 	// "#", such as "#1e90ff" or "#fff".
-	HexColor validation.Rule = matching("hex_color", regexp.MustCompile(`(?i)^#(?:(?:[0-9a-f]{3}){1,2}|(?:[0-9a-f]{4}){1,2})\n?$`))
+	HexColor = matching("hex_color", regexp.MustCompile(`(?i)^#(?:(?:[0-9a-f]{3}){1,2}|(?:[0-9a-f]{4}){1,2})\n?$`))
 	// JSON requires a valid JSON string nested at most 511 levels deep. Numeric
 	// values and true also pass because HTML forms send them as text.
-	JSON validation.Rule = check{name: "json", passes: func(f validation.Field) bool {
+	JSON = Check{name: "json", passes: func(f validation.Field) bool {
 		switch value := f.Value.(type) {
 		case float64, int64:
 			return true
@@ -69,7 +69,7 @@ var (
 		return false
 	}}
 	// Base64 requires strict, padded standard Base64 text without line breaks.
-	Base64 validation.Rule = check{name: "base64", passes: func(f validation.Field) bool {
+	Base64 = Check{name: "base64", passes: func(f validation.Field) bool {
 		text, ok := f.Value.(string)
 		_, err := base64.StdEncoding.Strict().DecodeString(text)
 		return ok && err == nil && !strings.ContainsAny(text, "\r\n")
@@ -78,8 +78,8 @@ var (
 
 // URLSchemes requires a URL with a valid host and one of the listed schemes,
 // such as URLSchemes("https", "wss").
-func URLSchemes(schemes ...string) validation.Rule {
-	return check{name: "url", passes: func(f validation.Field) bool {
+func URLSchemes(schemes ...string) Check {
+	return Check{name: "url", passes: func(f validation.Field) bool {
 		text, ok := f.Value.(string)
 		return ok && validURL(text, schemes)
 	}}
@@ -190,8 +190,8 @@ func validHost(host string, bracketed bool) bool {
 }
 
 // UUIDVersion requires a hyphenated UUID of the given version, such as 4 or 7.
-func UUIDVersion(version int) validation.Rule {
-	return check{name: "uuid", passes: func(f validation.Field) bool {
+func UUIDVersion(version int) Check {
+	return Check{name: "uuid", passes: func(f validation.Field) bool {
 		id, ok := parseUUID(f.String())
 		return ok && int(id[6]>>4) == version
 	}}
@@ -200,16 +200,16 @@ func UUIDVersion(version int) validation.Rule {
 // Regex requires text that matches the regular expression pattern. Patterns
 // use Go's RE2 syntax, which does not support lookarounds or backreferences.
 // Regex panics if pattern is not a valid regular expression.
-func Regex(pattern string) validation.Rule {
+func Regex(pattern string) Check {
 	return matching("regex", regexp.MustCompile(pattern))
 }
 
 // NotRegex requires text that does not match the regular expression pattern.
 // NotRegex panics if pattern is not a valid regular expression.
-func NotRegex(pattern string) validation.Rule {
+func NotRegex(pattern string) Check {
 	compiled := regexp.MustCompile(pattern)
 
-	return check{name: "not_regex", passes: func(f validation.Field) bool {
+	return Check{name: "not_regex", passes: func(f validation.Field) bool {
 		text, ok := textOf(f)
 		return ok && !compiled.MatchString(text)
 	}}
@@ -239,8 +239,8 @@ func parseUUID(text string) (uuid.UUID, bool) {
 	return id, err == nil
 }
 
-func ip(name string, version func(netip.Addr) bool) validation.Rule {
-	return check{name: name, passes: func(f validation.Field) bool {
+func ip(name string, version func(netip.Addr) bool) Check {
+	return Check{name: name, passes: func(f validation.Field) bool {
 		address, err := netip.ParseAddr(f.String())
 		return err == nil && address.Zone() == "" && version(address)
 	}}

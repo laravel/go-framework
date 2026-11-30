@@ -91,12 +91,12 @@ type SignUp struct {
 	Password string `json:"password"`
 }
 
-func (SignUp) Rules() validation.Rules {
-	return validation.Rules{
-		"name":     {rule.Required, rule.Max(255)},
-		"email":    {rule.Required, rule.Email, rule.Unique("users", "email")},
-		"password": {rule.Required, rule.Min(8), hash.Password, rule.Confirmed},
-	}
+func (f *SignUp) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Name, rule.Required, rule.Max(255)),
+		rule.Field(&f.Email, rule.Required, rule.Email, rule.Unique("users", "email")),
+		rule.Field(&f.Password, rule.Required, rule.Min(8), hash.Password, rule.Confirmed),
+	)
 }
 
 func Store(r *web.Request) *web.Response {
@@ -276,14 +276,14 @@ type UpdateEmail struct {
 	Email string `json:"email"`
 }
 
-func (UpdateEmail) Rules(r *web.Request) (validation.Rules, error) {
-	return validation.Rules{
-		"email": {
+func (f *UpdateEmail) Rules(r *web.Request) (validation.Rules, error) {
+	return validation.For(f,
+		rule.Field(&f.Email,
 			rule.Required,
 			rule.Email,
 			rule.Unique("users", "email").Ignore(r.User[models.User]().ID),
-		},
-	}, nil
+		),
+	), nil
 }
 
 func UpdateEmailAddress(r *web.Request) *web.Response {

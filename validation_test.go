@@ -25,13 +25,13 @@ type signUp struct {
 	Avatar   *web.Upload `json:"avatar"`
 }
 
-func (signUp) Rules() validation.Rules {
-	return validation.Rules{
-		"name":     {rule.Required, rule.Max(20)},
-		"email":    {rule.Required, rule.Email},
-		"password": {rule.Required, rule.Min(8)},
-		"avatar":   {rule.Image},
-	}
+func (f *signUp) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Name, rule.Required, rule.Max(20)),
+		rule.Field(&f.Email, rule.Required, rule.Email),
+		rule.Field(&f.Password, rule.Required, rule.Min(8)),
+		rule.Field(&f.Avatar, rule.Image),
+	)
 }
 
 func storeSignUp(r *web.Request) *web.Response {
@@ -48,12 +48,12 @@ type coupon struct {
 	Name string `json:"name"`
 }
 
-func (coupon) Rules() validation.Rules {
+func (f *coupon) Rules() validation.Rules {
 	down := rule.Func(func(context.Context, validation.Field) error {
 		return errors.New("the coupon service is down")
 	})
 
-	return validation.Rules{"name": {down}}
+	return validation.For(f, rule.Field(&f.Name, down))
 }
 
 func signUpRoutes() laravel.Routes {
@@ -157,11 +157,11 @@ type pricing struct {
 	Tip   *numeric.Decimal `json:"tip"`
 }
 
-func (pricing) Rules() validation.Rules {
-	return validation.Rules{
-		"price": {rule.Required, rule.Min(1), rule.Max(100)},
-		"tip":   {rule.Max(10)},
-	}
+func (f *pricing) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Price, rule.Required, rule.Min(1), rule.Max(100)),
+		rule.Field(&f.Tip, rule.Max(10)),
+	)
 }
 
 func TestDecimalFieldsAreValidatedAsNumbers(t *testing.T) {
@@ -191,8 +191,8 @@ type exactPrice struct {
 	Price numeric.Decimal `json:"price"`
 }
 
-func (exactPrice) Rules() validation.Rules {
-	return validation.Rules{"price": {rule.Required, rule.Decimal(2), rule.MultipleOf(0.05)}}
+func (f *exactPrice) Rules() validation.Rules {
+	return validation.For(f, rule.Field(&f.Price, rule.Required, rule.Decimal(2), rule.MultipleOf(0.05)))
 }
 
 func TestValidationKeepsTheDecimalPlacesOfJSONNumbers(t *testing.T) {
@@ -229,13 +229,19 @@ func TestValidationKeepsTheDecimalPlacesOfJSONNumbers(t *testing.T) {
 }
 
 type checkout struct {
-	Email    string          `json:"email"`
-	Shipping checkoutAddress `json:"shipping"`
-	Items    []checkoutItem  `json:"items"`
+	Email    string            `json:"email"`
+	Phone    string            `json:"phone"`
+	Shipping checkoutAddress   `json:"shipping"`
+	Billing  *checkoutAddress  `json:"billing"`
+	Items    []checkoutItem    `json:"items"`
+	Stops    []checkoutAddress `json:"stops"`
 }
 
-func (checkout) Rules() validation.Rules {
-	return validation.Rules{"items": {rule.Required}}
+func (f *checkout) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Phone, rule.When(f.Billing != nil && f.Billing.Country == "US", rule.Required)),
+		rule.Field(&f.Items, rule.Required),
+	)
 }
 
 type checkoutAddress struct {
@@ -244,19 +250,19 @@ type checkoutAddress struct {
 	State   string `json:"state"`
 }
 
-func (checkoutAddress) Rules() validation.Rules {
-	return validation.Rules{
-		"city":  {rule.Required},
-		"state": {rule.RequiredIf("country", "US")},
-	}
+func (a *checkoutAddress) Rules() validation.Rules {
+	return validation.For(a,
+		rule.Field(&a.City, rule.Required),
+		rule.Field(&a.State, rule.When(a.Country == "US", rule.Required)),
+	)
 }
 
 type checkoutItem struct {
 	Quantity int `json:"quantity"`
 }
 
-func (checkoutItem) Rules() validation.Rules {
-	return validation.Rules{"quantity": {rule.Required, rule.Min(1)}}
+func (i *checkoutItem) Rules() validation.Rules {
+	return validation.For(i, rule.Field(&i.Quantity, rule.Required, rule.Min(1)))
 }
 
 func TestNestedStructsAreValidatedWithTheirOwnRules(t *testing.T) {
@@ -279,12 +285,29 @@ func TestNestedStructsAreValidatedWithTheirOwnRules(t *testing.T) {
 		AssertStatus(http.StatusUnprocessableEntity).
 		AssertJSONPath("errors", map[string]any{
 			"shipping.city":    []string{"The shipping.city field is required."},
-			"shipping.state":   []string{"The shipping.state field is required when shipping.country is US."},
+			"shipping.state":   []string{"The shipping.state field is required."},
 			"items.0.quantity": []string{"The items.0.quantity field must be at least 1."},
 		})
 
 	client.PostJSON("/api/checkout", map[string]any{"shipping": map[string]any{"city": "Toronto", "country": "CA"}, "items": []any{map[string]any{"quantity": 1}}}).
 		AssertNoContent()
+
+	// Per-item rule.When runs on each bound slice item, and parent rule.When
+	// guards nullable pointer structs without nil dereferences.
+	client.PostJSON("/api/checkout", map[string]any{
+		"shipping": map[string]any{"city": "Toronto", "country": "CA"},
+		"billing":  map[string]any{"city": "Austin", "country": "US", "state": "TX"},
+		"items":    []any{map[string]any{"quantity": 1}},
+		"stops": []any{
+			map[string]any{"city": "Chicago", "country": "US"},
+			map[string]any{"city": "Montreal", "country": "CA"},
+		},
+	}).
+		AssertStatus(http.StatusUnprocessableEntity).
+		AssertJSONPath("errors", map[string]any{
+			"phone":         []string{"The phone field is required."},
+			"stops.0.state": []string{"The stops.0.state field is required."},
+		})
 
 	client.PostJSON("/api/bind", map[string]any{}).AssertNoContent()
 }
@@ -314,7 +337,7 @@ func TestAFormWithoutRulesOfItsOwnChecksItsNestedStructs(t *testing.T) {
 		AssertStatus(http.StatusUnprocessableEntity).
 		AssertJSONPath("errors", map[string]any{
 			"shipping.city":  []string{"The shipping.city field is required."},
-			"shipping.state": []string{"The shipping.state field is required when shipping.country is US."},
+			"shipping.state": []string{"The shipping.state field is required."},
 		})
 
 	client.PostJSON("/api/bind", map[string]any{"shipping": map[string]any{"country": "US"}}).AssertNoContent()
@@ -343,20 +366,22 @@ func TestAHandlerMayCollectErrorsAsItGoes(t *testing.T) {
 		})
 }
 
-type ticket struct {
-	Replies []struct {
-		Body  string        `json:"body"`
-		Note  string        `json:"note"`
-		Files []*web.Upload `json:"files"`
-	} `json:"replies"`
+type ticketReply struct {
+	Body  string        `json:"body"`
+	Note  string        `json:"note"`
+	Files []*web.Upload `json:"files"`
 }
 
-func (ticket) Rules() validation.Rules {
-	return validation.Rules{
-		"replies.*.body":    {rule.Required, rule.Max(10)},
-		"replies.*.note":    {rule.Max(5)},
-		"replies.*.files.*": {rule.Image},
-	}
+func (r *ticketReply) Rules() validation.Rules {
+	return validation.For(r,
+		rule.Field(&r.Body, rule.Required, rule.Max(10)),
+		rule.Field(&r.Note, rule.Max(5)),
+		rule.Field(&r.Files, rule.Each(rule.Image)),
+	)
+}
+
+type ticket struct {
+	Replies []ticketReply `json:"replies"`
 }
 
 func TestFilesInsideSlicesKeepSiblingFieldsForValidation(t *testing.T) {
@@ -401,8 +426,8 @@ type redirectErrorForm struct {
 	Title string `json:"title"`
 }
 
-func (redirectErrorForm) Rules() validation.Rules {
-	return validation.Rules{"title": {rule.Required}}
+func (f *redirectErrorForm) Rules() validation.Rules {
+	return validation.For(f, rule.Field(&f.Title, rule.Required))
 }
 
 func TestWithErrorsOnRedirectAndInvalidErrors(t *testing.T) {

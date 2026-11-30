@@ -147,8 +147,8 @@ type post struct {
 	Title string `json:"title"`
 }
 
-func (post) Rules() validation.Rules {
-	return validation.Rules{"title": {rule.Required}}
+func (f *post) Rules() validation.Rules {
+	return validation.For(f, rule.Field(&f.Title, rule.Required))
 }
 
 // blog returns a client for an application whose posts need a title and

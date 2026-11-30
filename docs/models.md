@@ -793,11 +793,11 @@ type StorePost struct {
 	Body  string `json:"body"`
 }
 
-func (StorePost) Rules() validation.Rules {
-	return validation.Rules{
-		"title": {rule.Required, rule.Max(255)},
-		"body":  {rule.Required},
-	}
+func (f *StorePost) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Title, rule.Required, rule.Max(255)),
+		rule.Field(&f.Body, rule.Required),
+	)
 }
 
 func Store(r *web.Request) *web.Response {
@@ -1038,11 +1038,11 @@ type EditProfile struct {
 	Bio  validation.Sometimes[*string] `json:"bio"`
 }
 
-func (EditProfile) Rules() validation.Rules {
-	return validation.Rules{
-		"name": {rule.Required, rule.Max(255)},
-		"bio":  {rule.Max(1000)},
-	}
+func (f *EditProfile) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Name, rule.Required, rule.Max(255)),
+		rule.Field(&f.Bio, rule.Max(1000)),
+	)
 }
 
 func Update(r *web.Request) *web.Response {

@@ -1,26 +1,25 @@
 // Package validation validates incoming request data against declarative rules
 // before a handler uses it.
 //
-// Define a form struct with json tags and a Rules method that maps each
-// field's dot path to the rules it must satisfy. Use a * segment to validate
-// every element of a slice or map:
+// Define a form struct with json tags and a Rules method that binds rules to
+// its fields with [For] and [go.laravel.com/validation/rule.Field]:
 //
 //	type StorePost struct {
 //		Title string   `json:"title"`
 //		Tags  []string `json:"tags"`
 //	}
 //
-//	func (StorePost) Rules() validation.Rules {
-//		return validation.Rules{
-//			"title":  {rule.Required, rule.Max(255)},
-//			"tags.*": {rule.Distinct},
-//		}
+//	func (f *StorePost) Rules() validation.Rules {
+//		return validation.For(f,
+//			rule.Field(&f.Title, rule.Required, rule.Max(255)),
+//			rule.Field(&f.Tags, rule.Each(rule.Distinct)),
+//		)
 //	}
 //
 // Validate and bind the request in a handler in one step:
 //
-//	var form StorePost
-//	if err := r.Validate(&form); err != nil {
+//	form, err := r.Validate[StorePost]()
+//	if err != nil {
 //		return web.Fail(err)
 //	}
 //
@@ -59,21 +58,14 @@ type Rule interface {
 	Validate(ctx context.Context, field Field) error
 }
 
-// Rules maps each field's dot-separated path, such as "author.name" or
-// "items.*.sku", to the slice of [Rule] values evaluated in order for that
-// field.
-type Rules map[string][]Rule
-
-// Messages overrides default validation error messages. Keys can target a
-// specific field and rule, such as "title.required" or "items.*.sku.distinct",
-// or a rule name alone (such as "required") to apply to every field.
-type Messages map[string]string
-
-// Labels maps field paths to human-readable names used in validation messages
-// in place of the raw field path. Keys may contain * wildcards, just like
-// [Rules], and a label may use :index and :position for the list item that
-// holds the field, as in "invites.*": "invite #:position".
-type Labels map[string]string
+// Rules holds the validation rules, field labels, and type-mismatch messages
+// for a struct. Build Rules with [For] and [go.laravel.com/validation/rule.Field].
+type Rules struct {
+	set     bool
+	fields  map[string][]Rule
+	labels  map[string]string
+	invalid map[string]string
+}
 
 // File represents an uploaded file inspected by file validation rules.
 type File interface {
@@ -93,7 +85,7 @@ type File interface {
 // Failure reports that a [Field] did not satisfy a [Rule].
 type Failure struct {
 	// Rule names the failed rule, such as "max", used to look up the default
-	// message and any override in [Messages].
+	// message.
 	Rule string
 	// Message is an explicit message template supporting placeholders such as
 	// :attribute. Leave it empty to use the default message for Rule.
@@ -176,17 +168,21 @@ func (e Errors) MarshalJSONTo(enc *jsontext.Encoder) error {
 	return enc.WriteToken(jsontext.EndObject)
 }
 
-// Input holds the parsed request data, uploaded files, target struct type, and
-// binding mismatches checked by a [Validator].
+// Input holds the parsed request data, uploaded files, target struct type or
+// bound struct pointer, and binding mismatches checked by a [Validator].
 type Input struct {
 	// Data holds the merged query and body parameters.
 	Data map[string]any
 	// Files holds uploaded files keyed by JSON Pointer (RFC 6901), such as
 	// "/attachment" or "/items/0/file".
 	Files map[jsontext.Pointer][]File
-	// Type is the struct type the input binds to. When non-nil, every rule key
-	// must refer to a field of Type. When nil, any rule key is accepted.
+	// Type is the struct type the input binds to. When nil and Target is set,
+	// Type is inferred from Target.
 	Type reflect.Type
+	// Target is an optional pointer to the bound struct being validated. When
+	// set, nested structs' Rules methods run on each bound instance so rules
+	// may inspect bound values with rule.When.
+	Target any
 	// Invalid holds fields whose raw values could not bind to Type (such as
 	// non-numeric text for an int field), keyed by JSON Pointer and mapped to
 	// the [Failure] to report. Rules are skipped for fields present in Invalid.
@@ -196,94 +192,138 @@ type Input struct {
 	NumberText map[jsontext.Pointer]string
 }
 
-// Validator checks an [Input] against a set of rules, custom messages, and
-// field labels.
+// Validator checks an [Input] against a set of rules.
 //
-// When Rules is nil and Input.Type implements Rules() Rules, Validator uses
-// the struct's Rules, Labels, and Messages methods automatically. Labels and
-// Messages set directly on Validator override those defined on Input.Type.
+// When Rules is empty and Input.Target or Input.Type implements Rules() Rules,
+// Validator calls that method automatically.
 type Validator struct {
-	Rules    Rules
-	Messages Messages
-	Labels   Labels
+	Rules Rules
 }
 
 // Validate checks in against v's rules and returns any failing fields as
 // [Errors], ordered to match the struct fields in in.Type. If a rule returns
 // an error that is not a [*Failure], Validate stops and returns that error.
 //
-// Nested structs inside in.Type that define their own Rules method (such as an
-// Address field or an OrderItem slice element) are validated automatically,
-// with their own Labels and Messages applied. Inside a nested struct's Rules,
-// keys and [Field.Other] paths are relative to that nested struct. Pointer
-// fields to nested structs are validated only when the input includes them.
-//
-// Validate panics if a rule key does not match any field of in.Type, or if a
-// struct defines a Rules, Labels, or Messages method with a wrong map return
-// type.
+// Nested structs inside in.Target (or in.Type) that define their own Rules
+// method (such as an Address field or an OrderItem slice element) are validated
+// automatically. Pointer fields to nested structs are validated only when the
+// input includes them.
 func (v Validator) Validate(ctx context.Context, in Input) (Errors, error) {
+	if in.Type == nil && in.Target != nil {
+		rt := reflect.TypeOf(in.Target)
+		if rt.Kind() == reflect.Pointer {
+			in.Type = rt.Elem()
+		}
+	}
+
 	run := v.prepare(in)
 	failed := run.mismatches(in)
-	for _, pattern := range slices.Sorted(maps.Keys(run.rules)) {
-		place, ok := walk(in.Type, pattern)
-		if !ok {
-			panic(fmt.Sprintf("validation: the rules name %q, which isn't a field of %s: rule keys are the fields' json names", pattern, in.Type))
-		}
 
-		for _, found := range expand(run.data, pattern) {
-			if _, invalid := in.Invalid[found.pointer]; invalid || run.leftOut(found.segments, place.sometimes) {
+	// Group expanded matches by concrete pointer so rules from multiple
+	// declarations targeting the same field share Bail state cleanly.
+	type planned struct {
+		found match
+		group ruleGroupEntry
+		place place
+	}
+	byPointer := map[jsontext.Pointer][]planned{}
+	var order []jsontext.Pointer
+
+	for _, g := range run.groups {
+		for _, found := range expandScoped(run.data, g.base, g.bound, g.pattern) {
+			if _, invalid := in.Invalid[found.pointer]; invalid {
 				continue
 			}
-
-			field := Field{
-				Path:     found.path,
-				Value:    found.value,
-				Present:  found.present,
-				segments: found.segments,
-				pointer:  found.pointer,
-				pattern:  pattern,
-				stars:    found.stars,
-				typ:      place.typ,
-				run:      run,
+			place, _ := walkSegments(in.Type, found.segments)
+			if run.leftOut(found.segments, place.sometimes) {
+				continue
 			}
-			messages, err := run.check(ctx, field, run.rules[pattern])
+			if !g.bound && run.absent(found.segments, g.optional) {
+				continue
+			}
+			if _, seen := byPointer[found.pointer]; !seen {
+				order = append(order, found.pointer)
+			}
+			byPointer[found.pointer] = append(byPointer[found.pointer], planned{
+				found: found,
+				group: g,
+				place: place,
+			})
+		}
+	}
+
+	for _, ptr := range order {
+		entries := byPointer[ptr]
+		bail := slices.ContainsFunc(entries, func(p planned) bool {
+			return slices.ContainsFunc(p.group.rules, isBail)
+		})
+		for _, p := range entries {
+			stars := p.found.stars
+			if len(stars) == 0 {
+				stars = p.place.stars
+			}
+			field := Field{
+				Path:       p.found.path,
+				Value:      p.found.value,
+				Present:    p.found.present,
+				segments:   p.found.segments,
+				pointer:    p.found.pointer,
+				relPattern: p.group.pattern,
+				stars:      stars,
+				base:       p.found.base,
+				typ:        p.place.typ,
+				run:        run,
+			}
+			messages, stopped, err := run.checkOne(ctx, field, p.group.rules, bail)
 			if err != nil {
 				return nil, err
 			}
-			failed[found.pointer] = append(failed[found.pointer], messages...)
+			failed[ptr] = append(failed[ptr], messages...)
+			if stopped {
+				break
+			}
 		}
 	}
 
 	return run.ordered(failed), nil
 }
 
-// prepare returns a run over in with v's rules, labels, and messages, or
-// else the form's, and those of the structs inside the form.
+// prepare returns a run over in with v's rules (or the root struct's) and the
+// rules of every nested struct inside the form.
 func (v Validator) prepare(in Input) *run {
 	run := newRun(in)
 	own := v.Rules
-	if in.Type != nil {
-		form := reflect.New(in.Type).Interface()
-		if form, ok := form.(interface{ Rules() Rules }); ok && own == nil {
-			own = form.Rules()
+	if in.Target != nil {
+		rv := reflect.ValueOf(in.Target)
+		if rv.Kind() == reflect.Pointer && !rv.IsNil() && rv.Elem().Kind() == reflect.Struct {
+			checkMethods(rv.Elem().Type())
+			if !own.set {
+				if form, ok := in.Target.(interface{ Rules() Rules }); ok {
+					own = form.Rules()
+				}
+			}
 		}
-		if form, ok := form.(interface{ Labels() Labels }); ok {
-			maps.Copy(run.labels, form.Labels())
-		}
-		if form, ok := form.(interface{ Messages() Messages }); ok {
-			maps.Copy(run.messages, form.Messages())
+	} else if in.Type != nil && in.Type.Kind() == reflect.Struct {
+		checkMethods(in.Type)
+		if !own.set {
+			form := reflect.New(in.Type).Interface()
+			if form, ok := form.(interface{ Rules() Rules }); ok {
+				own = form.Rules()
+			}
 		}
 	}
-	for pattern, rules := range own {
-		run.rules[pattern] = []group{{rules: rules}}
+	if own.set {
+		run.addRules(nil, true, nil, own)
 	}
-	if in.Type != nil {
-		run.gather(in.Type, "", nil, map[reflect.Type]int{})
+
+	if in.Target != nil {
+		rv := reflect.ValueOf(in.Target)
+		if rv.Kind() == reflect.Pointer && !rv.IsNil() && rv.Elem().Kind() == reflect.Struct {
+			run.gatherValue(rv, nil, map[uintptr]bool{})
+		}
+	} else if in.Type != nil {
+		run.gatherType(in.Type, nil, nil, map[reflect.Type]int{})
 	}
-	maps.Copy(run.labels, v.Labels)
-	maps.Copy(run.messages, v.Messages)
-	run.labelKeys = slices.Sorted(maps.Keys(run.labels))
-	run.messageKeys = slices.Sorted(maps.Keys(run.messages))
 
 	return run
 }
@@ -299,13 +339,11 @@ func (in Input) Mismatches() Errors {
 // newRun returns a run over in with no rules yet.
 func newRun(in Input) *run {
 	return &run{
-		rules:    map[string][]group{},
-		labels:   Labels{},
-		messages: Messages{},
-		data:     withFiles(in),
-		root:     in.Type,
-		counts:   map[repeatKey]map[string]int{},
-		numbers:  in.NumberText,
+		data:          withFiles(in),
+		root:          in.Type,
+		counts:        map[repeatKey]map[string]int{},
+		numbers:       in.NumberText,
+		invalidInputs: in.Invalid,
 	}
 }
 
@@ -313,7 +351,11 @@ func newRun(in Input) *run {
 func (r *run) mismatches(in Input) map[jsontext.Pointer][]string {
 	failed := map[jsontext.Pointer][]string{}
 	for ptr, failure := range in.Invalid {
-		failed[ptr] = []string{r.message(r.field(ptr), &failure)}
+		field := r.field(ptr)
+		if text, ok := r.invalidMessage(field.pathSegments()); ok {
+			failure.Message = text
+		}
+		failed[ptr] = []string{r.message(field, &failure)}
 	}
 
 	return failed
@@ -326,21 +368,14 @@ type repeatKey struct {
 
 // run is one call to Validate.
 type run struct {
-	// rules are every rule the call runs, by pattern: the form's own, and
-	// those of the structs inside it.
-	rules    map[string][]group
-	labels   Labels
-	messages Messages
-	// labelKeys and messageKeys hold the keys of labels and messages in
-	// order, so the first pattern that fits a field always wins.
-	labelKeys   []string
-	messageKeys []string
-	data        map[string]any
-	root        reflect.Type
-	// counts holds each pattern's values, counted the first time a rule
-	// asks whether one is repeated.
-	counts  map[repeatKey]map[string]int
-	numbers map[jsontext.Pointer]string
+	groups        []ruleGroupEntry
+	labels        []scopedText
+	invalidMsgs   []scopedText
+	data          map[string]any
+	root          reflect.Type
+	counts        map[repeatKey]map[string]int
+	numbers       map[jsontext.Pointer]string
+	invalidInputs map[jsontext.Pointer]Failure
 }
 
 // field returns the field at ptr in the input.
@@ -351,15 +386,15 @@ func (r *run) field(ptr jsontext.Pointer) Field {
 	path := strings.Join(segments, ".")
 
 	return Field{
-		Path:     path,
-		Value:    value,
-		Present:  present,
-		segments: segments,
-		pointer:  ptr,
-		pattern:  path,
-		stars:    place.stars,
-		typ:      place.typ,
-		run:      r,
+		Path:       path,
+		Value:      value,
+		Present:    present,
+		segments:   segments,
+		pointer:    ptr,
+		relPattern: path,
+		stars:      place.stars,
+		typ:        place.typ,
+		run:        r,
 	}
 }
 
@@ -389,43 +424,33 @@ func (r *run) absent(segments []string, optional []int) bool {
 	return false
 }
 
-func (r *run) check(ctx context.Context, field Field, groups []group) ([]string, error) {
-	bail := slices.ContainsFunc(groups, func(g group) bool { return slices.ContainsFunc(g.rules, isBail) })
-
-	var messages []string
-	for _, g := range groups {
-		if r.absent(field.pathSegments(), g.optional) {
+func (r *run) checkOne(ctx context.Context, field Field, rules []Rule, bail bool) (messages []string, stopped bool, err error) {
+	for _, rule := range rules {
+		if isBail(rule) {
 			continue
 		}
-		field.scope = g.scope
 
-		for _, rule := range g.rules {
-			if isBail(rule) {
-				continue
-			}
+		implicit := isImplicit(rule)
+		if !implicit && isBlank(field.Value) {
+			continue
+		}
 
-			implicit := isImplicit(rule)
-			if !implicit && isBlank(field.Value) {
-				continue
-			}
+		err := rule.Validate(ctx, field)
+		if err == nil {
+			continue
+		}
+		var failure *Failure
+		if !errors.As(err, &failure) {
+			return nil, false, fmt.Errorf("validation: %s: %w", field.Path, err)
+		}
 
-			err := rule.Validate(ctx, field)
-			if err == nil {
-				continue
-			}
-			var failure *Failure
-			if !errors.As(err, &failure) {
-				return nil, fmt.Errorf("validation: %s: %w", field.Path, err)
-			}
-
-			messages = append(messages, r.message(field, failure))
-			if bail || implicit {
-				return messages, nil
-			}
+		messages = append(messages, r.message(field, failure))
+		if bail || implicit {
+			return messages, true, nil
 		}
 	}
 
-	return messages, nil
+	return messages, false, nil
 }
 
 func isImplicit(rule Rule) bool {

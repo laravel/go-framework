@@ -151,6 +151,7 @@ func compareKeys(a, b []part) int {
 
 // A match is a field that a pattern names in the input.
 type match struct {
+	base     []string
 	segments []string
 	path     string
 	pointer  jsontext.Pointer
@@ -160,17 +161,26 @@ type match struct {
 	stars []string
 }
 
-// expand returns the fields that pattern names in data. A * stands for each
-// item of a list or map, so items.*.sku names items.0.sku, items.1.sku, and
-// so on, and nothing when there are no items.
-func expand(root any, pattern string) []match {
-	segments := strings.Split(pattern, ".")
+// expandScoped returns the fields matched by walking base (exact keys when
+// bound is true, "*" wildcards when bound is false) followed by dot-separated
+// pattern segments (where "*" is always a wildcard).
+func expandScoped(root any, base []string, bound bool, pattern string) []match {
+	var patSegs []string
+	if pattern != "" {
+		patSegs = strings.Split(pattern, ".")
+	}
+	baseLen := len(base)
+	totalLen := baseLen + len(patSegs)
 
 	var found []match
-	var visit func(node any, present bool, depth int, path, stars []string)
-	visit = func(node any, present bool, depth int, path, stars []string) {
-		if depth == len(segments) {
+	var visit func(node any, present bool, depth int, concreteBase, path, stars []string)
+	visit = func(node any, present bool, depth int, concreteBase, path, stars []string) {
+		if depth == baseLen {
+			concreteBase = path
+		}
+		if depth == totalLen {
 			found = append(found, match{
+				base:     concreteBase,
 				segments: path,
 				path:     strings.Join(path, "."),
 				pointer:  pointerOf(path),
@@ -181,20 +191,36 @@ func expand(root any, pattern string) []match {
 			return
 		}
 
-		segment := segments[depth]
-		if segment != "*" {
+		var segment string
+		wildcard := false
+		if depth < baseLen {
+			segment = base[depth]
+			wildcard = !bound && segment == "*"
+		} else {
+			segment = patSegs[depth-baseLen]
+			wildcard = segment == "*"
+		}
+
+		if !wildcard {
 			child, ok := childOf(node, segment)
-			visit(child, present && ok, depth+1, append(path[:len(path):len(path)], segment), stars)
+			visit(child, present && ok, depth+1, concreteBase, append(path[:len(path):len(path)], segment), stars)
 			return
 		}
 		for _, key := range keysOf(node) {
 			child, _ := childOf(node, key)
-			visit(child, true, depth+1, append(path[:len(path):len(path)], key), append(stars[:len(stars):len(stars)], key))
+			visit(child, true, depth+1, concreteBase, append(path[:len(path):len(path)], key), append(stars[:len(stars):len(stars)], key))
 		}
 	}
-	visit(root, true, 0, nil, nil)
+	visit(root, true, 0, nil, nil, nil)
 
 	return found
+}
+
+// expand returns the fields that pattern names in data. A * stands for each
+// item of a list or map, so items.*.sku names items.0.sku, items.1.sku, and
+// so on, and nothing when there are no items.
+func expand(root any, pattern string) []match {
+	return expandScoped(root, nil, true, pattern)
 }
 
 // lookupSegments returns the value at segments in data and whether it's there.
@@ -275,12 +301,4 @@ func join(prefix, name string) string {
 	}
 
 	return prefix + "." + name
-}
-
-// matchesSegments reports whether exact path segments fit a dot-separated
-// pattern whose * segments match any one segment.
-func matchesSegments(pattern string, segments []string) bool {
-	patterns := strings.Split(pattern, ".")
-
-	return slices.EqualFunc(patterns, segments, func(want, got string) bool { return want == "*" || want == got })
 }
