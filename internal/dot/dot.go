@@ -2,6 +2,7 @@
 package dot
 
 import (
+	"fmt"
 	"reflect"
 	"slices"
 	"strconv"
@@ -181,4 +182,47 @@ func Fields(t reflect.Type) []Field {
 // is found by its package and name.
 func Sometimes(t reflect.Type) bool {
 	return t.Kind() == reflect.Struct && t.PkgPath() == "go.laravel.com/validation" && strings.HasPrefix(t.Name(), "Sometimes[")
+}
+
+// CheckSometimes panics if validation.Sometimes[T] appears anywhere reachable
+// from t other than as a direct named struct field (such as a pointer, slice,
+// array, map element, anonymous embed, top-level type, or nested Sometimes).
+func CheckSometimes(t reflect.Type) {
+	checkSometimes(t, false, map[reflect.Type]bool{})
+}
+
+func checkSometimes(t reflect.Type, allow bool, seen map[reflect.Type]bool) {
+	if t == nil {
+		return
+	}
+	if Sometimes(t) {
+		if !allow {
+			panic(fmt.Sprintf("validation: %s can only be used as a direct struct field", t))
+		}
+		checkSometimes(t.Field(0).Type, false, seen)
+		return
+	}
+
+	switch t.Kind() {
+	case reflect.Pointer, reflect.Slice, reflect.Array:
+		checkSometimes(t.Elem(), false, seen)
+	case reflect.Map:
+		if t.Key().Kind() == reflect.String {
+			checkSometimes(t.Elem(), false, seen)
+		}
+	case reflect.Struct:
+		if seen[t] {
+			return
+		}
+		seen[t] = true
+		for i := range t.NumField() {
+			f := t.Field(i)
+			if name, ok := Name(f); ok && name == "" {
+				checkSometimes(f.Type, false, seen)
+			}
+		}
+		for _, field := range Fields(t) {
+			checkSometimes(field.Type, true, seen)
+		}
+	}
 }

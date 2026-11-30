@@ -1753,3 +1753,123 @@ func TestCoercedBoundValuesMatchComparisonMembershipAndDistinctRules(t *testing.
 		}
 	}
 }
+
+func TestHardenedURLNumericExponentWhenMessageAndScalarMembership(t *testing.T) {
+	t.Run("URL rejects empty-host and malformed-domain URLs", func(t *testing.T) {
+		type form struct {
+			Link string `json:"link"`
+		}
+		bad := []string{
+			"http://:80",
+			"http://:",
+			"http://user@:",
+			"https://user:pass@:443/path",
+			"http://...",
+			"http://foo..bar",
+			"http://-example.com",
+			"http://example-.com",
+			"http://.",
+		}
+		for _, raw := range bad {
+			f := &form{Link: raw}
+			errs, err := validation.Validator{Rules: validation.For(f, rule.Field(&f.Link, rule.URL))}.Validate(t.Context(), validation.Input{
+				Data:   map[string]any{"link": raw},
+				Target: f,
+			})
+			if err != nil {
+				t.Fatalf("%q: unexpected error: %v", raw, err)
+			}
+			if len(errs.Messages("link")) == 0 {
+				t.Errorf("rule.URL accepted malformed URL %q", raw)
+			}
+		}
+	})
+
+	t.Run("Message wraps When rules and When panics outside validation.For", func(t *testing.T) {
+		type form struct {
+			Name string `json:"name"`
+			Note string `json:"note"`
+		}
+		f := &form{}
+		rules := validation.For(f,
+			rule.Field(&f.Name, rule.Message(rule.When(true, rule.Required), "custom required")),
+			rule.Field(&f.Note, rule.Message(rule.When(false, rule.Required), "should not run")),
+		)
+		errs, err := validation.Validator{Rules: rules}.Validate(t.Context(), validation.Input{
+			Data:   map[string]any{},
+			Target: f,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := errs.Messages("name"); len(got) != 1 || got[0] != "custom required" {
+			t.Fatalf("name errors = %v, want [custom required]", got)
+		}
+		if got := errs.Messages("note"); len(got) != 0 {
+			t.Fatalf("note errors = %v, want none", got)
+		}
+
+		defer func() {
+			r := recover()
+			if r == nil {
+				t.Fatal("expected rule.When.Validate outside validation.For to panic")
+			}
+		}()
+		_ = rule.When(true, rule.Required).Validate(t.Context(), validation.Field{Path: "name"})
+	})
+
+	t.Run("huge exponents and Go-only numeric syntax are bounded and rejected", func(t *testing.T) {
+		type form struct {
+			Items []float64 `json:"items"`
+			Raw   string    `json:"raw"`
+		}
+		f := &form{}
+		rules := validation.For(f,
+			rule.Field(&f.Items, rule.Each(rule.Distinct, rule.Max(100))),
+			rule.Field(&f.Raw, rule.Numeric),
+		)
+		// Type-only validation must finish quickly without OOM on "1e1000000000" or "1/2".
+		for _, bad := range []string{"1e1000000000", "1/2", "1_000", "0x1p10"} {
+			errs, err := validation.Validator{Rules: rules}.Validate(t.Context(), validation.Input{
+				Data: map[string]any{
+					"items": []any{bad, 1.0},
+					"raw":   bad,
+				},
+				Type: reflect.TypeFor[form](),
+			})
+			if err != nil {
+				t.Fatalf("%q: unexpected error: %v", bad, err)
+			}
+			if len(errs.Messages("raw")) == 0 {
+				t.Errorf("rule.Numeric accepted %q", bad)
+			}
+		}
+	})
+
+	t.Run("NotIn and In parse decimal strings against bound int and float fields", func(t *testing.T) {
+		type form struct {
+			Rate  float64 `json:"rate"`
+			Count int     `json:"count"`
+			Ok    float64 `json:"ok"`
+		}
+		f := &form{Rate: 1.0, Count: 1, Ok: 1.0}
+		rules := validation.For(f,
+			rule.Field(&f.Rate, rule.NotIn("1.0")),
+			rule.Field(&f.Count, rule.NotIn("1.0")),
+			rule.Field(&f.Ok, rule.In("1.0")),
+		)
+		errs, err := validation.Validator{Rules: rules}.Validate(t.Context(), validation.Input{
+			Data:   map[string]any{"rate": 1.0, "count": 1.0, "ok": 1.0},
+			Target: f,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(errs.Messages("rate")) == 0 || len(errs.Messages("count")) == 0 {
+			t.Fatalf("expected rate and count to fail NotIn(\"1.0\"), got %v", errs)
+		}
+		if len(errs.Messages("ok")) != 0 {
+			t.Fatalf("expected ok to pass In(\"1.0\"), got %v", errs)
+		}
+	})
+}

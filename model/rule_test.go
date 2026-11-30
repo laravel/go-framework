@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"go.laravel.com/db"
 	"go.laravel.com/model"
@@ -159,6 +160,78 @@ func TestModelUniqueAndExistsRules(t *testing.T) {
 			check("raw ID other row", hello.ID, "popular", false)
 			check("untyped nil", nil, "hello", false)
 			check("typed nil pointer", (*Post)(nil), "hello", false)
+			check("typed nil ID pointer", (*int64)(nil), "hello", false)
+		})
+
+		t.Run("typed nil pointers in Ignore and Where match NULL instead of bypassing", func(t *testing.T) {
+			type form struct {
+				Slug   string `json:"slug"`
+				PostID int64  `json:"post_id"`
+			}
+			var nilID *int64
+			var nilTime *time.Time
+
+			// rule.Unique.Ignore(typedNil) must not generate "id <> NULL" (which would bypass uniqueness).
+			f := &form{}
+			errs, err := validateData(ctx, validation.For(f,
+				rule.Field(&f.Slug, rule.Unique("modeltest_posts", "slug").Ignore(nilID)),
+			), map[string]any{"slug": "hello"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(errs.Messages("slug")) != 1 {
+				t.Fatalf("rule.Unique.Ignore((*int64)(nil)) bypassed uniqueness: %v", errs)
+			}
+
+			// rule.Unique.Where and model.Unique.Where with typed nil match NULL rows (draft has published_at IS NULL).
+			errs, err = validateData(ctx, validation.For(f,
+				rule.Field(&f.Slug, rule.Unique("modeltest_posts", "slug").Where("published_at", nilTime)),
+			), map[string]any{"slug": "draft"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(errs.Messages("slug")) != 1 {
+				t.Fatalf("rule.Unique.Where(typedNil) bypassed uniqueness: %v", errs)
+			}
+
+			errs, err = validateData(ctx, validation.For(f,
+				rule.Field(&f.Slug, model.Unique[Post]().Where("published_at", nilTime)),
+			), map[string]any{"slug": "draft"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(errs.Messages("slug")) != 1 {
+				t.Fatalf("model.Unique.Where(typedNil) bypassed uniqueness: %v", errs)
+			}
+
+			// rule.Exists.Where and model.Exists.Where with typed nil match NULL rows (draft passes, popular fails).
+			errs, err = validateData(ctx, validation.For(f,
+				rule.Field(&f.PostID, rule.Exists("modeltest_posts", "id").Where("published_at", nilTime)),
+			), map[string]any{"post_id": draft.ID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(errs) != 0 {
+				t.Fatalf("rule.Exists.Where(typedNil) failed for NULL row: %v", errs)
+			}
+			errs, err = validateData(ctx, validation.For(f,
+				rule.Field(&f.PostID, model.Exists[Post]().Where("published_at", nilTime)),
+			), map[string]any{"post_id": draft.ID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(errs) != 0 {
+				t.Fatalf("model.Exists.Where(typedNil) failed for NULL row: %v", errs)
+			}
+			errs, err = validateData(ctx, validation.For(f,
+				rule.Field(&f.PostID, model.Exists[Post]().Where("published_at", nilTime)),
+			), map[string]any{"post_id": popular.ID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(errs.Messages("post_id")) != 1 {
+				t.Fatalf("model.Exists.Where(typedNil) should fail for non-NULL row: %v", errs)
+			}
 		})
 
 		t.Run("Where and WhereGroup scope queries with model.Builder", func(t *testing.T) {

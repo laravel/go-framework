@@ -96,10 +96,25 @@ func (r *run) gatherValue(v reflect.Value, base []string, seen map[uintptr]bool)
 	case reflect.Array:
 		node, _ := lookupSegments(r.data, base)
 		keys := keysOf(node)
+		used := make(map[string]bool, len(keys))
+		for _, k := range keys {
+			used[k] = true
+		}
+		nextUnused := 0
 		for i := range v.Len() {
-			key := strconv.Itoa(i)
+			var key string
 			if i < len(keys) {
 				key = keys[i]
+			} else {
+				key = strconv.Itoa(i)
+				if used[key] {
+					for used[strconv.Itoa(nextUnused)] {
+						nextUnused++
+					}
+					key = strconv.Itoa(nextUnused)
+					nextUnused++
+				}
+				used[key] = true
 			}
 			if err := r.gatherValue(v.Index(i), append(slices.Clip(base), key), seen); err != nil {
 				return err
@@ -303,31 +318,31 @@ func (r *run) gatherEmbeddedType(t reflect.Type, base []string, optional []int, 
 	return nil
 }
 
-// checkSchema validates every struct reachable from t: rejecting JSON field
-// names that contain validation path syntax ("." or literal "*") and panicking
-// on any Rules method that Validate cannot invoke.
-func (r *run) checkSchema(t reflect.Type, skipOwnRules bool, seen map[reflect.Type]bool) {
-	for t != nil {
-		if t.Kind() == reflect.Pointer {
-			t = t.Elem()
-			continue
-		}
-		if dot.Sometimes(t) {
-			t = t.Field(0).Type
-			continue
-		}
-		break
-	}
+// checkSchema validates every struct reachable from t: rejecting non-direct
+// validation.Sometimes fields, JSON field names that contain validation path
+// syntax ("." or literal "*"), and any Rules method that Validate cannot invoke.
+func (r *run) checkSchema(t reflect.Type, skipOwnRules bool, allowSometimes bool, seen map[reflect.Type]bool) {
 	if t == nil {
+		return
+	}
+	if dot.Sometimes(t) {
+		if !allowSometimes {
+			panic(fmt.Sprintf("validation: %s can only be used as a direct struct field", t))
+		}
+		r.checkSchema(t.Field(0).Type, false, false, seen)
+		return
+	}
+	if t.Kind() == reflect.Pointer {
+		r.checkSchema(t.Elem(), false, false, seen)
 		return
 	}
 
 	switch t.Kind() {
 	case reflect.Slice, reflect.Array:
-		r.checkSchema(t.Elem(), false, seen)
+		r.checkSchema(t.Elem(), false, false, seen)
 	case reflect.Map:
 		if t.Key().Kind() == reflect.String {
-			r.checkSchema(t.Elem(), false, seen)
+			r.checkSchema(t.Elem(), false, false, seen)
 		}
 	case reflect.Struct:
 		if !skipOwnRules {
@@ -339,13 +354,13 @@ func (r *run) checkSchema(t reflect.Type, skipOwnRules bool, seen map[reflect.Ty
 		seen[t] = true
 
 		for _, ef := range directEmbeds(t) {
-			r.checkSchema(ef.Type, false, seen)
+			r.checkSchema(ef.Type, false, false, seen)
 		}
 		for _, field := range dot.Fields(t) {
 			if strings.Contains(field.Name, ".") || field.Name == "*" {
 				panic(fmt.Sprintf("validation: JSON name %q in %s.%s contains validation path syntax; use a JSON name without dots or a literal *", field.Name, t, field.Name))
 			}
-			r.checkSchema(field.Type, false, seen)
+			r.checkSchema(field.Type, false, true, seen)
 		}
 	}
 }

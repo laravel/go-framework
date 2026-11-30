@@ -1,6 +1,7 @@
 package web
 
 import (
+	"encoding"
 	"encoding/json/jsontext"
 	"fmt"
 	"io"
@@ -9,8 +10,11 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
+	"time"
 
+	"go.laravel.com/date"
 	"go.laravel.com/internal/dot"
+	"go.laravel.com/numeric"
 	"go.laravel.com/validation"
 )
 
@@ -135,9 +139,14 @@ func (r *Request) authorize(dst any) error {
 	}
 
 	elem := rv.Elem()
-	checkAuthorizeSchema(elem.Type(), true, map[reflect.Type]bool{})
+	checkAuthorizeSchema(elem.Type(), true, map[authSeenKey]bool{})
 
 	return r.authorizeStruct(elem, true)
+}
+
+type authSeenKey struct {
+	typ            reflect.Type
+	allowAuthorize bool
 }
 
 func (r *Request) authorizeStruct(elem reflect.Value, isRoot bool) error {
@@ -154,7 +163,7 @@ func (r *Request) authorizeStruct(elem reflect.Value, isRoot bool) error {
 
 	for i := range t.NumField() {
 		f := t.Field(i)
-		if name, ok := dot.Name(f); !ok || name != "" {
+		if !isExportedEmbed(f) {
 			continue
 		}
 		ev := elem.Field(i)
@@ -175,7 +184,7 @@ func (r *Request) authorizeStruct(elem reflect.Value, isRoot bool) error {
 	return nil
 }
 
-func checkAuthorizeSchema(t reflect.Type, allowAuthorize bool, seen map[reflect.Type]bool) {
+func checkAuthorizeSchema(t reflect.Type, allowAuthorize bool, seen map[authSeenKey]bool) {
 	for t != nil {
 		if t.Kind() == reflect.Pointer {
 			t = t.Elem()
@@ -199,6 +208,12 @@ func checkAuthorizeSchema(t reflect.Type, allowAuthorize bool, seen map[reflect.
 			checkAuthorizeSchema(t.Elem(), false, seen)
 		}
 	case reflect.Struct:
+		key := authSeenKey{typ: t, allowAuthorize: allowAuthorize}
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+
 		ptrType := reflect.PointerTo(t)
 		if method, ok := ptrType.MethodByName("Authorize"); ok {
 			own := definesOwnMethod(t, "Authorize")
@@ -211,21 +226,68 @@ func checkAuthorizeSchema(t reflect.Type, allowAuthorize bool, seen map[reflect.
 				}
 			}
 		}
-		if seen[t] {
-			return
-		}
-		seen[t] = true
 
 		for i := range t.NumField() {
 			f := t.Field(i)
-			if name, ok := dot.Name(f); ok && name == "" {
+			if isExportedEmbed(f) {
 				checkAuthorizeSchema(f.Type, allowAuthorize, seen)
+				continue
+			}
+			if f.Anonymous && !f.IsExported() {
+				et := f.Type
+				if et.Kind() == reflect.Pointer {
+					et = et.Elem()
+				}
+				if et.Kind() == reflect.Struct && structOrEmbedHasAuthorize(et, map[reflect.Type]bool{}) {
+					panic(fmt.Sprintf("web: unexported embedded struct %s on %s defines Authorize, which Laravel cannot invoke; export %s or call it from %s's own Authorize method", et, t, et, t))
+				}
 			}
 		}
 		for _, field := range dot.Fields(t) {
 			checkAuthorizeSchema(field.Type, false, seen)
 		}
 	}
+}
+
+func isExportedEmbed(f reflect.StructField) bool {
+	if !f.Anonymous || !f.IsExported() {
+		return false
+	}
+	tag, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+	if tag != "" && tag != "-" {
+		return false
+	}
+	et := f.Type
+	if et.Kind() == reflect.Pointer {
+		et = et.Elem()
+	}
+
+	return et.Kind() == reflect.Struct
+}
+
+func structOrEmbedHasAuthorize(t reflect.Type, seen map[reflect.Type]bool) bool {
+	if seen[t] {
+		return false
+	}
+	seen[t] = true
+	if _, ok := reflect.PointerTo(t).MethodByName("Authorize"); ok {
+		return true
+	}
+	for i := range t.NumField() {
+		f := t.Field(i)
+		if !f.Anonymous {
+			continue
+		}
+		et := f.Type
+		if et.Kind() == reflect.Pointer {
+			et = et.Elem()
+		}
+		if et.Kind() == reflect.Struct && structOrEmbedHasAuthorize(et, seen) {
+			return true
+		}
+	}
+
+	return false
 }
 
 func structPtr(v reflect.Value) any {
@@ -269,7 +331,7 @@ func embeddedHasAuthorize(t reflect.Type, seen map[reflect.Type]bool) bool {
 	}
 	for i := range t.NumField() {
 		f := t.Field(i)
-		if name, ok := dot.Name(f); !ok || name != "" {
+		if !isExportedEmbed(f) {
 			continue
 		}
 		et := f.Type
@@ -332,6 +394,7 @@ func (r *Request) QueryInto(dst any) error {
 	if target.Kind() != reflect.Pointer || target.IsNil() || target.Elem().Kind() != reflect.Struct {
 		panic(fmt.Sprintf("web: Query needs a non-nil pointer to a struct, not %T", dst))
 	}
+	dot.CheckSometimes(target.Elem().Type())
 
 	if err := r.authorize(dst); err != nil {
 		return err
@@ -349,7 +412,7 @@ func (r *Request) QueryInto(dst any) error {
 	b := binder{failed: map[jsontext.Pointer]validation.Failure{}}
 	b.decode(elem, query, "")
 
-	failed, err := r.validateQuery(dst, elem.Type(), query, b.failed)
+	failed, err := r.validateQuery(dst, elem.Type(), query, queryDefaults(fields, query, defaults), b.failed)
 	if err != nil {
 		return err
 	}
@@ -360,7 +423,8 @@ func (r *Request) QueryInto(dst any) error {
 	// Drop failing top-level query parameters, restore their defaults on dst,
 	// and re-validate until the remaining state either passes or reaches a
 	// fixed point. Re-running rules on the restored dst ensures rule.When and
-	// cross-field checks (such as LTE) evaluate against the final values.
+	// cross-field checks (such as LTE and Different) evaluate against the final
+	// values.
 	firstSeen := map[string][]validation.FieldError{}
 	recordFirstErrors(firstSeen, failed, fields)
 
@@ -382,7 +446,7 @@ func (r *Request) QueryInto(dst any) error {
 		}
 
 		restoreFields(elem, fields, defaults, dropped)
-		current, err = r.validateQuery(dst, elem.Type(), stripped, nil)
+		current, err = r.validateQuery(dst, elem.Type(), stripped, queryDefaults(fields, stripped, defaults), nil)
 		if err != nil {
 			return err
 		}
@@ -412,14 +476,134 @@ func (r *Request) QueryInto(dst any) error {
 	return &Error{Status: http.StatusBadRequest, Message: invalid.Error(), Err: invalid}
 }
 
-func (r *Request) validateQuery(dst any, typ reflect.Type, data map[string]any, invalid map[jsontext.Pointer]validation.Failure) (validation.Errors, error) {
+func (r *Request) validateQuery(dst any, typ reflect.Type, data, defaults map[string]any, invalid map[jsontext.Pointer]validation.Failure) (validation.Errors, error) {
 	return validation.Validator{}.Validate(r.Context(), validation.Input{
 		Data:         data,
+		Defaults:     defaults,
 		Type:         typ,
 		Target:       dst,
 		Invalid:      invalid,
 		RuleResolver: requestRuleResolver{r},
 	})
+}
+
+func queryDefaults(fields []dot.Field, active map[string]any, defaults map[string]reflect.Value) map[string]any {
+	var out map[string]any
+	for _, named := range fields {
+		if val, present := active[named.Name]; present && (val != nil || dot.Sometimes(named.Type)) {
+			continue
+		}
+		saved, ok := defaults[named.Name]
+		if !ok {
+			continue
+		}
+		raw, hasDefault := defaultInputValue(saved)
+		if !hasDefault {
+			continue
+		}
+		if out == nil {
+			out = map[string]any{}
+		}
+		out[named.Name] = raw
+	}
+
+	return out
+}
+
+func defaultInputValue(v reflect.Value) (any, bool) {
+	if !v.IsValid() {
+		return nil, false
+	}
+	if dot.Sometimes(v.Type()) {
+		if !v.Field(1).Bool() {
+			return nil, false
+		}
+		return encodeDefaultValue(v.Field(0))
+	}
+	if v.IsZero() {
+		return nil, false
+	}
+
+	return encodeDefaultValue(v)
+}
+
+func encodeDefaultValue(v reflect.Value) (any, bool) {
+	for v.Kind() == reflect.Pointer || v.Kind() == reflect.Interface {
+		if v.IsNil() {
+			return nil, false
+		}
+		v = v.Elem()
+	}
+
+	if v.CanInterface() {
+		switch val := v.Interface().(type) {
+		case time.Time:
+			return val.Format(time.RFC3339Nano), true
+		case date.Date:
+			return val.String(), true
+		case numeric.Decimal:
+			return val.String(), true
+		}
+		if tm, ok := v.Interface().(encoding.TextMarshaler); ok {
+			if text, err := tm.MarshalText(); err == nil {
+				return string(text), true
+			}
+		}
+	}
+
+	switch v.Kind() {
+	case reflect.Bool:
+		return v.Bool(), true
+	case reflect.String:
+		return v.String(), true
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return v.Int(), true
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return v.Uint(), true
+	case reflect.Float32, reflect.Float64:
+		return v.Float(), true
+	case reflect.Slice, reflect.Array:
+		if v.Len() == 0 {
+			return nil, false
+		}
+		items := make([]any, v.Len())
+		for i := range v.Len() {
+			if item, ok := encodeDefaultValue(v.Index(i)); ok {
+				items[i] = item
+			}
+		}
+		return items, true
+	case reflect.Map:
+		if v.Type().Key().Kind() != reflect.String || v.Len() == 0 {
+			return nil, false
+		}
+		m := make(map[string]any, v.Len())
+		iter := v.MapRange()
+		for iter.Next() {
+			if item, ok := encodeDefaultValue(iter.Value()); ok {
+				m[iter.Key().String()] = item
+			}
+		}
+		if len(m) == 0 {
+			return nil, false
+		}
+		return m, true
+	case reflect.Struct:
+		m := map[string]any{}
+		for _, field := range dot.Fields(v.Type()) {
+			if fv, ok := fieldAt(v, field.Index, false); ok {
+				if item, has := defaultInputValue(fv); has {
+					m[field.Name] = item
+				}
+			}
+		}
+		if len(m) == 0 {
+			return nil, false
+		}
+		return m, true
+	}
+
+	return nil, false
 }
 
 func recordFirstErrors(firstSeen map[string][]validation.FieldError, failed validation.Errors, fields []dot.Field) {
@@ -545,6 +729,7 @@ func (r *Request) check(dst any, validate bool) error {
 	if target.Kind() != reflect.Pointer || target.IsNil() {
 		panic(fmt.Sprintf("web: Bind and Validate need a non-nil pointer, not %T", dst))
 	}
+	dot.CheckSometimes(target.Elem().Type())
 
 	in := r.state.input
 	data, mixed := shaped(in.data, in.files)

@@ -175,6 +175,9 @@ func validURL(text string, schemes []string) bool {
 // validHost reports whether a URL's host is an IP address or a domain. A
 // host whose last label is a number must be an IPv4 address.
 func validHost(host string, bracketed bool) bool {
+	if host == "" {
+		return false
+	}
 	if bracketed {
 		address, err := netip.ParseAddr(host)
 		return err == nil && address.Is6()
@@ -184,9 +187,9 @@ func validHost(host string, bracketed bool) bool {
 		address, err := netip.ParseAddr(host)
 		return err == nil && address.Is4()
 	}
-	_, err := idna.Lookup.ToASCII(host)
+	ascii, err := domains.ToASCII(host)
 
-	return err == nil
+	return err == nil && ascii != "" && ascii != "."
 }
 
 // UUIDVersion requires a hyphenated UUID of the given version, such as 4 or 7.

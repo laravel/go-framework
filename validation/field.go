@@ -5,7 +5,6 @@ import (
 	"encoding"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
-	"math"
 	"math/big"
 	"reflect"
 	"slices"
@@ -15,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"go.laravel.com/internal/dot"
+	"go.laravel.com/internal/scalar"
 	"go.laravel.com/numeric"
 )
 
@@ -128,10 +128,8 @@ func (r *run) boundAt(segments []string, ptr jsontext.Pointer, typ reflect.Type)
 	if ptr == "" && len(segments) > 0 {
 		ptr = pointerOf(segments)
 	}
-	if ptr != "" {
-		if _, invalid := r.invalidInputs[ptr]; invalid {
-			return nil, false
-		}
+	if ptr != "" && r.hasInvalidUnder(ptr) {
+		return nil, false
 	}
 
 	v := r.target
@@ -293,8 +291,8 @@ func (f Field) NumberText() string {
 }
 
 // Number parses the field's value as a finite float64 from a JSON number or a
-// numeric string such as "42.5". Strings such as "NaN" or "Infinity" return
-// false.
+// numeric string such as "42.5". Strings such as "NaN", "Infinity", "1_000",
+// or "0x1p10" return false.
 func (f Field) Number() (float64, bool) {
 	switch value := f.Value.(type) {
 	case float64:
@@ -304,8 +302,7 @@ func (f Field) Number() (float64, bool) {
 	case uint64:
 		return float64(value), true
 	case string:
-		number, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
-		return number, err == nil && !math.IsNaN(number) && !math.IsInf(number, 0)
+		return scalar.ParseFloat(value)
 	}
 
 	return 0, false
@@ -414,6 +411,11 @@ func (f Field) Other(path string) Field {
 	}
 	if f.run != nil {
 		other.Value, other.Present = lookupSegments(f.run.data, concrete)
+		if (!other.Present || other.Value == nil) && len(f.run.defaults) > 0 {
+			if defVal, ok := lookupSegments(f.run.defaults, concrete); ok {
+				other.Value, other.Present = defVal, true
+			}
+		}
 		place, _ := walkSegments(f.run.root, concrete)
 		other.typ = place.typ
 	}
@@ -478,27 +480,52 @@ func (f Field) Repeated() bool {
 			if len(f.base) > 0 {
 				fullSegs = append(slices.Clip(f.base), found.segments...)
 			}
+			if f.run.hasInvalidUnder(pointerOf(fullSegs)) {
+				continue
+			}
 			counts[f.run.samenessKey(fullSegs, found.value, f.typ)]++
 		}
 		f.run.counts[key] = counts
 	}
 
-	return counts[f.run.samenessKey(f.pathSegments(), f.Value, f.typ)] > 1
+	segs := f.pathSegments()
+	if f.run.hasInvalidUnder(pointerOf(segs)) {
+		return false
+	}
+
+	return counts[f.run.samenessKey(segs, f.Value, f.typ)] > 1
+}
+
+// hasInvalidUnder reports whether ptr, any ancestor of ptr, or any descendant
+// under ptr failed binding, so unbound or partially unbound values are not
+// treated as cleanly bound or hashed for distinctness.
+func (r *run) hasInvalidUnder(ptr jsontext.Pointer) bool {
+	if len(r.invalidInputs) == 0 {
+		return false
+	}
+	if _, invalid := r.invalidInputs[ptr]; invalid {
+		return true
+	}
+	s := string(ptr)
+	prefix := s + "/"
+	for p := range r.invalidInputs {
+		ps := string(p)
+		if strings.HasPrefix(ps, prefix) || (ps != "" && strings.HasPrefix(s, ps+"/")) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // samenessKey returns a key that two values share when Repeated counts them as
 // the same. For concrete Go field types, values that bind to the same typed
-// value (such as 1, "1", "01", and "+1" for int, or true, "yes", "on", and
-// "TRUE" for bool) share one key.
+// value (such as 1, "1", "01", and "+1" for int, true, "yes", "on", and "TRUE"
+// for bool, or structs/slices/maps whose bound values match) share one key.
 func (r *run) samenessKey(segments []string, value any, typ reflect.Type) string {
-	switch value.(type) {
-	case nil:
+	if value == nil {
 		return "="
-	case []any, map[string]any:
-		raw, _ := json.Marshal(value, json.Deterministic(true))
-		return string(raw)
 	}
-
 	if typ == nil || typ.Kind() == reflect.Interface {
 		return sameness(value)
 	}
@@ -511,18 +538,19 @@ func (r *run) samenessKey(segments []string, value any, typ reflect.Type) string
 		return canonicalKey(bound)
 	}
 
+	switch value.(type) {
+	case []any, map[string]any:
+		return sameness(value)
+	}
+
 	switch {
 	case typ.Kind() == reflect.Bool:
-		if b, ok := parseBool(value); ok {
-			return "B:" + strconv.FormatBool(b)
+		if b, ok := scalar.ParseBool(value); ok {
+			return "B:" + strconv.FormatBool(b) + ";"
 		}
-	case kindOfType(typ) == Number && !typ.Implements(textMarshalerType):
+	case typ == decimalType || (kindOfType(typ) == Number && !typ.Implements(textMarshalerType)):
 		if rat, ok := parseExactRat(value, r.numbers[ptr]); ok {
-			return "N:" + rat.RatString()
-		}
-	case typ == decimalType:
-		if rat, ok := parseExactRat(value, r.numbers[ptr]); ok {
-			return "N:" + rat.RatString()
+			return "N:" + rat.RatString() + ";"
 		}
 	}
 
@@ -530,65 +558,196 @@ func (r *run) samenessKey(segments []string, value any, typ reflect.Type) string
 }
 
 func canonicalKey(bound any) string {
-	switch v := bound.(type) {
-	case time.Time:
-		return "T:" + v.UTC().Format(time.RFC3339Nano)
-	case numeric.Decimal:
-		if rat, ok := new(big.Rat).SetString(v.String()); ok {
-			return "N:" + rat.RatString()
-		}
-		return "N:" + v.String()
-	case bool:
-		return "B:" + strconv.FormatBool(v)
-	case string:
-		return "=" + v
-	}
+	var b strings.Builder
+	writeCanonicalKey(&b, reflect.ValueOf(bound), map[uintptr]bool{})
 
-	if tm, ok := bound.(encoding.TextMarshaler); ok {
-		if text, err := tm.MarshalText(); err == nil {
-			return "M:" + string(text)
-		}
-	}
-
-	rv := reflect.ValueOf(bound)
-	switch {
-	case rv.Kind() == reflect.Bool:
-		return "B:" + strconv.FormatBool(rv.Bool())
-	case rv.Kind() == reflect.String:
-		return "=" + rv.String()
-	case rv.CanInt():
-		return "N:" + strconv.FormatInt(rv.Int(), 10) + "/1"
-	case rv.CanUint():
-		return "N:" + strconv.FormatUint(rv.Uint(), 10) + "/1"
-	case rv.CanFloat():
-		text := strconv.FormatFloat(rv.Float(), 'f', -1, rv.Type().Bits())
-		if rat, ok := new(big.Rat).SetString(text); ok {
-			return "N:" + rat.RatString()
-		}
-		return "N:" + text
-	}
-
-	return sameness(bound)
+	return b.String()
 }
 
-func parseBool(value any) (bool, bool) {
-	switch v := value.(type) {
-	case bool:
-		return v, true
-	case float64:
-		return v == 1, v == 0 || v == 1
-	case int64:
-		return v == 1, v == 0 || v == 1
-	case string:
-		switch strings.ToLower(v) {
-		case "1", "true", "on", "yes":
-			return true, true
-		case "0", "false", "off", "no", "":
-			return false, true
+func writeCanonicalKey(b *strings.Builder, rv reflect.Value, seen map[uintptr]bool) {
+	if !rv.IsValid() {
+		b.WriteString("nil;")
+		return
+	}
+
+	for {
+		switch rv.Kind() {
+		case reflect.Pointer:
+			if rv.IsNil() {
+				b.WriteString("nil;")
+				return
+			}
+			ptr := rv.Pointer()
+			if seen[ptr] {
+				b.WriteString("cycle;")
+				return
+			}
+			seen[ptr] = true
+			defer delete(seen, ptr)
+			rv = rv.Elem()
+			continue
+		case reflect.Interface:
+			if rv.IsNil() {
+				b.WriteString("nil;")
+				return
+			}
+			rv = rv.Elem()
+			continue
+		}
+		break
+	}
+
+	if dot.Sometimes(rv.Type()) {
+		if !rv.Field(1).Bool() {
+			b.WriteString("absent;")
+			return
+		}
+		b.WriteString("present(")
+		writeCanonicalKey(b, rv.Field(0), seen)
+		b.WriteString(");")
+		return
+	}
+
+	if rv.CanInterface() {
+		switch v := rv.Interface().(type) {
+		case time.Time:
+			b.WriteString("T:")
+			b.WriteString(v.UTC().Format(time.RFC3339Nano))
+			b.WriteByte(';')
+			return
+		case numeric.Decimal:
+			b.WriteString("N:")
+			if rat, ok := scalar.ParseRat(v.String()); ok {
+				b.WriteString(rat.RatString())
+			} else {
+				b.WriteString(v.String())
+			}
+			b.WriteByte(';')
+			return
+		}
+		if tm, ok := textMarshalerOf(rv); ok {
+			if text, err := tm.MarshalText(); err == nil {
+				writeTagged(b, 'M', string(text))
+				return
+			}
 		}
 	}
 
-	return false, false
+	switch rv.Kind() {
+	case reflect.Bool:
+		b.WriteString("B:")
+		b.WriteString(strconv.FormatBool(rv.Bool()))
+		b.WriteByte(';')
+	case reflect.String:
+		writeTagged(b, 'S', rv.String())
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		b.WriteString("N:")
+		b.WriteString(strconv.FormatInt(rv.Int(), 10))
+		b.WriteString("/1;")
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		b.WriteString("N:")
+		b.WriteString(strconv.FormatUint(rv.Uint(), 10))
+		b.WriteString("/1;")
+	case reflect.Float32, reflect.Float64:
+		text := strconv.FormatFloat(rv.Float(), 'g', -1, rv.Type().Bits())
+		if rat, ok := scalar.ParseRat(text); ok {
+			b.WriteString("N:")
+			b.WriteString(rat.RatString())
+			b.WriteByte(';')
+		} else {
+			writeTagged(b, 'F', text)
+		}
+	case reflect.Slice:
+		if rv.IsNil() {
+			b.WriteString("nil;")
+			return
+		}
+		writeSequenceKey(b, rv, seen)
+	case reflect.Array:
+		writeSequenceKey(b, rv, seen)
+	case reflect.Map:
+		if rv.IsNil() {
+			b.WriteString("nil;")
+			return
+		}
+		type entry struct {
+			key   string
+			value reflect.Value
+		}
+		entries := make([]entry, 0, rv.Len())
+		iter := rv.MapRange()
+		for iter.Next() {
+			var kb strings.Builder
+			writeCanonicalKey(&kb, iter.Key(), seen)
+			entries = append(entries, entry{key: kb.String(), value: iter.Value()})
+		}
+		slices.SortFunc(entries, func(a, c entry) int { return strings.Compare(a.key, c.key) })
+		b.WriteString("D:")
+		b.WriteString(strconv.Itoa(len(entries)))
+		b.WriteString(":{")
+		for _, e := range entries {
+			b.WriteString(e.key)
+			b.WriteByte('=')
+			writeCanonicalKey(b, e.value, seen)
+		}
+		b.WriteString("};")
+	case reflect.Struct:
+		t := rv.Type()
+		b.WriteString("O:{")
+		for i := range t.NumField() {
+			f := t.Field(i)
+			if !f.IsExported() {
+				continue
+			}
+			writeTagged(b, 'K', f.Name)
+			b.WriteByte('=')
+			writeCanonicalKey(b, rv.Field(i), seen)
+		}
+		b.WriteString("};")
+	default:
+		if rv.CanInterface() {
+			writeTagged(b, 'X', sameness(rv.Interface()))
+		} else {
+			b.WriteString("unknown;")
+		}
+	}
+}
+
+func writeSequenceKey(b *strings.Builder, rv reflect.Value, seen map[uintptr]bool) {
+	b.WriteString("L:")
+	b.WriteString(strconv.Itoa(rv.Len()))
+	b.WriteString(":[")
+	for i := range rv.Len() {
+		writeCanonicalKey(b, rv.Index(i), seen)
+	}
+	b.WriteString("];")
+}
+
+func writeTagged(b *strings.Builder, tag byte, s string) {
+	b.WriteByte(tag)
+	b.WriteByte(':')
+	b.WriteString(strconv.Itoa(len(s)))
+	b.WriteByte(':')
+	b.WriteString(s)
+	b.WriteByte(';')
+}
+
+func textMarshalerOf(rv reflect.Value) (encoding.TextMarshaler, bool) {
+	if tm, ok := rv.Interface().(encoding.TextMarshaler); ok {
+		return tm, true
+	}
+	if rv.CanAddr() && rv.Addr().CanInterface() {
+		if tm, ok := rv.Addr().Interface().(encoding.TextMarshaler); ok {
+			return tm, true
+		}
+	}
+	if reflect.PointerTo(rv.Type()).Implements(textMarshalerType) {
+		cp := reflect.New(rv.Type())
+		cp.Elem().Set(rv)
+		return cp.Interface().(encoding.TextMarshaler), true
+	}
+
+	return nil, false
 }
 
 func parseExactRat(value any, numberText string) (*big.Rat, bool) {
@@ -598,10 +757,10 @@ func parseExactRat(value any, numberText string) (*big.Rat, bool) {
 	case uint64:
 		return new(big.Rat).SetInt(new(big.Int).SetUint64(v)), true
 	case float64:
-		text := cmp.Or(numberText, strconv.FormatFloat(v, 'f', -1, 64))
-		return new(big.Rat).SetString(strings.TrimSpace(text))
+		text := cmp.Or(numberText, strconv.FormatFloat(v, 'g', -1, 64))
+		return scalar.ParseRat(text)
 	case string:
-		return new(big.Rat).SetString(strings.TrimSpace(v))
+		return scalar.ParseRat(v)
 	}
 
 	return nil, false

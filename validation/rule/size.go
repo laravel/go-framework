@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 
+	"go.laravel.com/internal/scalar"
+	"go.laravel.com/numeric"
 	"go.laravel.com/validation"
 )
 
@@ -19,20 +21,52 @@ var (
 		_, ok := f.Number()
 		return ok
 	}}
-	// Integer requires a whole number that fits in an int64, or a string
-	// representation without leading zeros. For example, 42 and "-7" pass, while
-	// "042" fails.
+	// Integer requires a whole number that fits in an int64 (or uint64 for an
+	// unsigned field), or a string representation without leading zeros. For
+	// example, 42 and "-7" pass, while "042" fails.
 	Integer = Check{name: "integer", passes: func(f validation.Field) bool {
+		unsigned := f.Type() != nil && isUnsignedKind(f.Type().Kind())
 		switch value := f.Value.(type) {
 		case int64:
-			return true
+			return !unsigned || value >= 0
+		case uint64:
+			return unsigned || value <= math.MaxInt64
 		case float64:
-			return value == math.Trunc(value) && value >= math.MinInt64 && value < math.MaxInt64
+			if text := f.NumberText(); text != "" {
+				rat, ok := scalar.ParseRat(text)
+				if !ok || !rat.IsInt() {
+					return false
+				}
+				if unsigned {
+					return rat.Sign() >= 0 && rat.Num().IsUint64()
+				}
+				return rat.Num().IsInt64()
+			}
+			if math.IsNaN(value) || math.IsInf(value, 0) || value != math.Trunc(value) {
+				return false
+			}
+			if unsigned {
+				return value >= 0 && value < float64(uint64(1)<<63)*2
+			}
+			return value >= math.MinInt64 && value < math.MaxInt64
 		case string:
 			text := strings.TrimSpace(value)
-			_, err := strconv.ParseInt(text, 10, 64)
+			if text == "" {
+				return false
+			}
 			digits := strings.TrimLeft(text, "+-")
-			return err == nil && (digits == "0" || !strings.HasPrefix(digits, "0"))
+			if digits == "" || (digits != "0" && strings.HasPrefix(digits, "0")) {
+				return false
+			}
+			if unsigned {
+				if strings.HasPrefix(text, "-") {
+					return digits == "0"
+				}
+				_, err := strconv.ParseUint(strings.TrimPrefix(text, "+"), 10, 64)
+				return err == nil
+			}
+			_, err := strconv.ParseInt(text, 10, 64)
+			return err == nil
 		}
 		return false
 	}}
@@ -313,7 +347,7 @@ func exactNumber[T Number](n T) (*big.Rat, string) {
 	default:
 		f := v.Float()
 		text := strconv.FormatFloat(f, 'f', -1, v.Type().Bits())
-		rat, _ := new(big.Rat).SetString(text)
+		rat, _ := scalar.ParseRat(strconv.FormatFloat(f, 'g', -1, v.Type().Bits()))
 		return rat, text
 	}
 }
@@ -351,22 +385,52 @@ func compared(name string, other any, passes func(size, limit float64) bool) Che
 	}
 }
 
-// exact reads a field's number from its original input when available.
+// exact reads a field's number as a bounded rational. For bound float32 and
+// float64 fields, it uses the rounded float value actually bound to the field
+// so inputs that round to the limit (such as 0.99999999999999999 into float64
+// or 1e-50 into float32) cannot bypass LT/GT/Max/Min/Between/Size.
 func exact(f validation.Field, number float64) *big.Rat {
+	if bound, ok := f.Bound(); ok {
+		if dec, ok := bound.(numeric.Decimal); ok {
+			rat, _ := scalar.ParseRat(dec.String())
+			return rat
+		}
+		rv := reflect.ValueOf(bound)
+		switch {
+		case rv.CanFloat():
+			rat, _ := scalar.ParseRat(strconv.FormatFloat(rv.Float(), 'g', -1, rv.Type().Bits()))
+			return rat
+		case rv.CanInt():
+			return new(big.Rat).SetInt64(rv.Int())
+		case rv.CanUint():
+			return new(big.Rat).SetInt(new(big.Int).SetUint64(rv.Uint()))
+		}
+	}
+
 	switch value := f.Value.(type) {
 	case int64:
 		return new(big.Rat).SetInt64(value)
 	case uint64:
 		return new(big.Rat).SetInt(new(big.Int).SetUint64(value))
 	case string, float64:
-		if exact, ok := new(big.Rat).SetString(strings.TrimSpace(f.NumberText())); ok {
-			return exact
+		if rat, ok := scalar.ParseRat(f.NumberText()); ok {
+			return rat
 		}
+		return nil
 	}
 
-	exact, _ := new(big.Rat).SetString(format(number))
+	rat, _ := scalar.ParseRat(strconv.FormatFloat(number, 'g', -1, 64))
 
-	return exact
+	return rat
+}
+
+func isUnsignedKind(k reflect.Kind) bool {
+	switch k {
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return true
+	}
+
+	return false
 }
 
 func joined(values []string) string {

@@ -202,6 +202,11 @@ type Input struct {
 	// NumberText holds original JSON number tokens keyed by JSON Pointer when
 	// Data's numeric values lose their spelling or precision.
 	NumberText map[jsontext.Pointer]string
+	// Defaults holds fallback values for omitted fields (such as pre-populated
+	// struct defaults in web.Request.QueryInto) so cross-field rules calling
+	// Field.Other compare against the effective default without satisfying
+	// presence rules like Required on the omitted field itself.
+	Defaults map[string]any
 	// RuleResolver optionally invokes caller-specific Rules signatures on the
 	// root form, embedded structs, and nested structs.
 	RuleResolver RuleResolver
@@ -315,7 +320,7 @@ func (v Validator) prepare(in Input) (*run, error) {
 		rv := reflect.ValueOf(in.Target)
 		if rv.Kind() == reflect.Pointer && !rv.IsNil() && rv.Elem().Kind() == reflect.Struct {
 			t := rv.Elem().Type()
-			run.checkSchema(t, own.set, map[reflect.Type]bool{})
+			run.checkSchema(t, own.set, false, map[reflect.Type]bool{})
 			if !own.set && definesOwnMethod(t, "Rules") {
 				rs, ok, err := run.rulesOf(in.Target, t)
 				if err != nil {
@@ -327,7 +332,7 @@ func (v Validator) prepare(in Input) (*run, error) {
 			}
 		}
 	} else if in.Type != nil && in.Type.Kind() == reflect.Struct {
-		run.checkSchema(in.Type, own.set, map[reflect.Type]bool{})
+		run.checkSchema(in.Type, own.set, false, map[reflect.Type]bool{})
 		if !own.set && definesOwnMethod(in.Type, "Rules") {
 			form := reflect.New(in.Type).Interface()
 			rs, ok, err := run.rulesOf(form, in.Type)
@@ -379,6 +384,7 @@ func newRun(in Input) *run {
 
 	return &run{
 		data:          withFiles(in),
+		defaults:      in.Defaults,
 		root:          in.Type,
 		target:        target,
 		resolver:      in.RuleResolver,
@@ -413,6 +419,7 @@ type run struct {
 	labels        []scopedText
 	invalidMsgs   []scopedText
 	data          map[string]any
+	defaults      map[string]any
 	root          reflect.Type
 	target        reflect.Value
 	resolver      RuleResolver

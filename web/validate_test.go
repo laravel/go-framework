@@ -1,9 +1,11 @@
 package web_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
+	"math/big"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -1153,6 +1155,20 @@ type badAuthorizeSig struct {
 
 func (badAuthorizeSig) Authorize() error { return nil }
 
+func assertPanics(t *testing.T, want string, handler func(r *web.Request)) {
+	t.Helper()
+	var got any
+	c := client(t, func(r *web.Request) *web.Response {
+		defer func() { got = recover() }()
+		handler(r)
+		return web.NoContent()
+	})
+	c.PostJSON("/", map[string]any{})
+	if got == nil || !strings.Contains(fmt.Sprint(got), want) {
+		t.Fatalf("recovered %v, want panic containing %q", got, want)
+	}
+}
+
 func TestEmbeddedAuthorizeRunsOnceAndNestedOrBadAuthorizePanics(t *testing.T) {
 	c1 := client(t, func(r *web.Request) *web.Response {
 		if _, err := r.Validate[formWithEmbeddedAuth](); err != nil {
@@ -1182,20 +1198,6 @@ func TestEmbeddedAuthorizeRunsOnceAndNestedOrBadAuthorizePanics(t *testing.T) {
 	c2.WithHeader("X-Auth-A", "ok").PostJSON("/", map[string]any{}).AssertStatus(http.StatusForbidden)
 	if authMixinACalls != 1 || authMixinBCalls != 1 {
 		t.Fatalf("calls = (%d, %d), want (1, 1)", authMixinACalls, authMixinBCalls)
-	}
-
-	assertPanics := func(t *testing.T, want string, handler func(r *web.Request)) {
-		t.Helper()
-		var got any
-		c := client(t, func(r *web.Request) *web.Response {
-			defer func() { got = recover() }()
-			handler(r)
-			return web.NoContent()
-		})
-		c.PostJSON("/", map[string]any{})
-		if got == nil || !strings.Contains(fmt.Sprint(got), want) {
-			t.Fatalf("recovered %v, want panic containing %q", got, want)
-		}
 	}
 
 	// Nested Authorize panics rather than being silently bypassed.
@@ -1280,8 +1282,11 @@ func TestQueryIntoPreventsCrossFieldAndConditionalFallbackBypasses(t *testing.T)
 	cStrict.Get("/?limit=999999&offset=500").
 		AssertStatus(http.StatusBadRequest).
 		AssertJSONPath("errors", map[string][]string{
-			"offset": {"The offset field must be less than or equal to limit."},
+			"offset": {"The offset field must be less than or equal to 10."},
 		})
+	cStrict.Get("/?limit=999999&offset=5").
+		AssertOK().
+		AssertJSON(map[string]any{"limit": 10, "offset": 5})
 	cStrict.Get("/?limit=50&offset=25").
 		AssertOK().
 		AssertJSON(map[string]any{"limit": 50, "offset": 25})
@@ -1481,4 +1486,414 @@ func TestBindArraysExactIntegersUint64AndNullValueStructs(t *testing.T) {
 		AssertJSONPath("errors.codes", []string{"The codes field must be a list."}).
 		AssertJSONPath("errors.signed", []string{"The signed field must be an integer."}).
 		AssertJSONPath("errors.unsigned", []string{"The unsigned field must be at least 0."})
+}
+
+// --- Regression tests for validation audit hardening ---
+
+type nonDirectSometimesPtr struct {
+	Opt *validation.Sometimes[editProfileAddress] `json:"opt"`
+}
+
+type nonDirectSometimesSlice struct {
+	Items []validation.Sometimes[editProfileAddress] `json:"items"`
+}
+
+type nonDirectSometimesArray struct {
+	Items [2]validation.Sometimes[editProfileAddress] `json:"items"`
+}
+
+type nonDirectSometimesMap struct {
+	Items map[string]validation.Sometimes[editProfileAddress] `json:"items"`
+}
+
+type nonDirectSometimesNested struct {
+	Opt validation.Sometimes[validation.Sometimes[editProfileAddress]] `json:"opt"`
+}
+
+type nonDirectSometimesEmbed struct {
+	validation.Sometimes[editProfileAddress]
+}
+
+func TestNonDirectSometimesPanicsInBindValidateAndQuery(t *testing.T) {
+	assertPanics(t, "can only be used as a direct struct field", func(r *web.Request) {
+		_, _ = r.Validate[nonDirectSometimesPtr]()
+	})
+	assertPanics(t, "can only be used as a direct struct field", func(r *web.Request) {
+		_, _ = r.Validate[nonDirectSometimesSlice]()
+	})
+	assertPanics(t, "can only be used as a direct struct field", func(r *web.Request) {
+		_, _ = r.Validate[nonDirectSometimesArray]()
+	})
+	assertPanics(t, "can only be used as a direct struct field", func(r *web.Request) {
+		_, _ = r.Validate[nonDirectSometimesMap]()
+	})
+	assertPanics(t, "can only be used as a direct struct field", func(r *web.Request) {
+		_, _ = r.Validate[nonDirectSometimesNested]()
+	})
+	assertPanics(t, "can only be used as a direct struct field", func(r *web.Request) {
+		_, _ = r.Validate[nonDirectSometimesEmbed]()
+	})
+	assertPanics(t, "can only be used as a direct struct field", func(r *web.Request) {
+		_, _ = r.Validate[validation.Sometimes[editProfileAddress]]()
+	})
+	assertPanics(t, "can only be used as a direct struct field", func(r *web.Request) {
+		_, _ = r.Bind[nonDirectSometimesPtr]()
+	})
+	assertPanics(t, "can only be used as a direct struct field", func(r *web.Request) {
+		_, _ = r.Query[nonDirectSometimesPtr]()
+	})
+}
+
+type strictBoolForm struct {
+	Opt   validation.Sometimes[bool] `json:"opt"`
+	Ptr   *bool                      `json:"ptr"`
+	Flags []bool                     `json:"flags"`
+	Plain bool                       `json:"plain"`
+}
+
+func (f *strictBoolForm) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Opt, rule.In(true)),
+		rule.Field(&f.Ptr, rule.NotIn(false)),
+		rule.Field(&f.Flags, rule.Each(rule.Boolean)),
+		rule.Field(&f.Plain, rule.Func(func(_ context.Context, field validation.Field) error {
+			return field.Fail("must not bypass")
+		})),
+	)
+}
+
+func TestEmptyStringDoesNotCoerceToBoolFalse(t *testing.T) {
+	c := client(t, func(r *web.Request) *web.Response {
+		if _, err := r.Validate[strictBoolForm](); err != nil {
+			return web.Fail(err)
+		}
+		return web.NoContent()
+	}).WithHeader("Accept", "application/json")
+
+	c.PostJSON("/", map[string]any{
+		"opt":   "",
+		"ptr":   "",
+		"flags": []any{""},
+		"plain": "",
+	}).AssertStatus(http.StatusUnprocessableEntity).
+		AssertJSONPath("errors", map[string][]string{
+			"opt":     {"The opt field must be true or false."},
+			"ptr":     {"The ptr field must be true or false."},
+			"flags.0": {"The flags.0 field must be true or false."},
+			"plain":   {"The plain field must be true or false."},
+		})
+}
+
+type sparseArrayItem struct {
+	Name string `json:"name"`
+	Role string `json:"role"`
+}
+
+func (f *sparseArrayItem) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Name, rule.Required),
+		rule.Field(&f.Role, rule.Required),
+	)
+}
+
+type sparseArrayForm struct {
+	Items [2]sparseArrayItem `json:"items"`
+}
+
+func TestSparseFormIndexOnFixedSizeArrayValidatesUnpopulatedSlot(t *testing.T) {
+	c := client(t, func(r *web.Request) *web.Response {
+		if _, err := r.Validate[sparseArrayForm](); err != nil {
+			return web.Fail(err)
+		}
+		return web.NoContent()
+	}).WithHeader("Accept", "application/json")
+
+	c.Post("/", url.Values{
+		"items[1][name]": {"ok"},
+		"items[1][role]": {"user"},
+	}).AssertStatus(http.StatusUnprocessableEntity).
+		AssertInvalid("items.0.name", "items.0.role")
+}
+
+type diffQueryStrict struct {
+	Limit  int `json:"limit"`
+	Offset int `json:"offset"`
+}
+
+func (q *diffQueryStrict) Rules() validation.Rules {
+	return validation.For(q,
+		rule.Field(&q.Limit, rule.Max(100)),
+		rule.Field(&q.Offset, rule.Required, rule.Different(&q.Limit)),
+	)
+}
+
+type diffQueryOptional struct {
+	Limit  int `json:"limit"`
+	Offset int `json:"offset"`
+}
+
+func (q *diffQueryOptional) Rules() validation.Rules {
+	return validation.For(q,
+		rule.Field(&q.Limit, rule.Max(100)),
+		rule.Field(&q.Offset, rule.Different(&q.Limit)),
+	)
+}
+
+func TestQueryIntoEnforcesDifferentAgainstRestoredAndOmittedDefaults(t *testing.T) {
+	cStrict := client(t, web.Handler(func(r *web.Request) *web.Response {
+		q := diffQueryStrict{Limit: 10}
+		if err := r.QueryInto(&q); err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(q)
+	}).Through(middleware.ConvertEmptyStrings{})).WithHeader("Accept", "application/json")
+
+	// Failing limit restores default 10, so offset=10 violates Different(&q.Limit).
+	cStrict.Get("/?limit=999999&offset=10").
+		AssertStatus(http.StatusBadRequest).
+		AssertJSONPath("errors.offset", []string{"The offset field and limit must be different."})
+
+	// Omitted limit keeps default 10, so offset=10 violates Different(&q.Limit).
+	cStrict.Get("/?offset=10").
+		AssertStatus(http.StatusBadRequest).
+		AssertJSONPath("errors.offset", []string{"The offset field and limit must be different."})
+
+	// Empty limit converted to nil keeps default 10, so offset=10 violates Different(&q.Limit).
+	cStrict.Get("/?limit=&offset=10").
+		AssertStatus(http.StatusBadRequest).
+		AssertJSONPath("errors.offset", []string{"The offset field and limit must be different."})
+
+	// Different offset passes when limit falls back to 10.
+	cStrict.Get("/?limit=999999&offset=20").
+		AssertOK().
+		AssertJSON(map[string]any{"limit": 10, "offset": 20})
+
+	// Optional offset conflicting with restored default limit drops back to 0.
+	cOpt := client(t, func(r *web.Request) *web.Response {
+		q := diffQueryOptional{Limit: 10}
+		if err := r.QueryInto(&q); err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(q)
+	}).WithHeader("Accept", "application/json")
+
+	cOpt.Get("/?limit=999999&offset=10").
+		AssertOK().
+		AssertJSON(map[string]any{"limit": 10, "offset": 0})
+}
+
+type floatPrecisionForm struct {
+	Cap    float64 `json:"cap"`
+	Amount float64 `json:"amount"`
+	Zero   float32 `json:"zero"`
+	Rate   float32 `json:"rate"`
+	Limit  float32 `json:"limit"`
+	Score  float32 `json:"score"`
+}
+
+func (f *floatPrecisionForm) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Amount, rule.LT(&f.Cap)),
+		rule.Field(&f.Rate, rule.GT(&f.Zero)),
+		rule.Field(&f.Score, rule.LT(&f.Limit), rule.Max(float32(0.9999999))),
+	)
+}
+
+func TestFloat64AndFloat32RoundingCannotBypassNumericComparisons(t *testing.T) {
+	c := client(t, func(r *web.Request) *web.Response {
+		if _, err := r.Validate[floatPrecisionForm](); err != nil {
+			return web.Fail(err)
+		}
+		return web.NoContent()
+	}).WithHeader("Accept", "application/json")
+
+	c.PostBody("/", "application/json", []byte(`{
+		"cap": 1,
+		"amount": 0.99999999999999999,
+		"zero": 0,
+		"rate": 1e-50,
+		"limit": 1,
+		"score": 0.99999999
+	}`)).AssertStatus(http.StatusUnprocessableEntity).
+		AssertInvalid("amount", "rate", "score")
+
+	c.PostBody("/", "application/json", []byte(`{
+		"cap": 1,
+		"amount": 0.5,
+		"zero": 0,
+		"rate": 0.25,
+		"limit": 1,
+		"score": 0.5
+	}`)).AssertNoContent()
+}
+
+type numberTextRulesForm struct {
+	Amount  numeric.Decimal `json:"amount"`
+	ID      uint64          `json:"id"`
+	Big     big.Int         `json:"big"`
+	FloatIn float64         `json:"float_in"`
+	Items   []int           `json:"items"`
+}
+
+func (f *numberTextRulesForm) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Amount,
+			rule.Integer,
+			rule.Digits(2),
+			rule.AlphaNum,
+			rule.NotRegex(`\.`),
+			rule.EndsWith("0"),
+			rule.DoesntEndWith("1"),
+		),
+		rule.Field(&f.ID, rule.Integer, rule.EndsWith("000"), rule.DoesntEndWith("5")),
+		rule.Field(&f.Big, rule.Max(uint64(18446744073709551615))),
+		rule.Field(&f.Items, rule.Each(rule.Distinct)),
+	)
+}
+
+func TestNumberTextPrecisionBigIntUnmarshalerAndBoundedExponents(t *testing.T) {
+	c := client(t, func(r *web.Request) *web.Response {
+		form, err := r.Validate[numberTextRulesForm]()
+		if err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(map[string]any{"big": form.Big.String()})
+	}).WithHeader("Accept", "application/json")
+
+	// Decimal precision beyond float64 must fail Integer/Digits/AlphaNum/NotRegex/EndsWith/DoesntEndWith;
+	// uint64 must use exact digits; Go-only underscore float must fail binding; huge exponent must not OOM.
+	c.PostBody("/", "application/json", []byte(`{
+		"amount": 10.000000000000000001,
+		"id": 18446744073709551615,
+		"big": 18446744073709551615,
+		"float_in": "1_000",
+		"items": ["1e1000000000", 1]
+	}`)).AssertStatus(http.StatusUnprocessableEntity).
+		AssertInvalid("amount", "id", "float_in", "items.0")
+
+	// Hex float syntax also fails float binding.
+	c.PostBody("/", "application/json", []byte(`{
+		"float_in": "0x1p10"
+	}`)).AssertStatus(http.StatusUnprocessableEntity).
+		AssertInvalid("float_in")
+
+	// Exact big.Int (non-Decimal TextUnmarshaler) preserves full JSON number precision.
+	cBig := client(t, func(r *web.Request) *web.Response {
+		type bigForm struct {
+			Big big.Int `json:"big"`
+		}
+		form, err := r.Validate[bigForm]()
+		if err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(map[string]any{"big": form.Big.String()})
+	}).WithHeader("Accept", "application/json")
+
+	cBig.PostBody("/", "application/json", []byte(`{"big": 18446744073709551615}`)).
+		AssertOK().
+		AssertJSON(map[string]any{"big": "18446744073709551615"})
+}
+
+type compositePair struct {
+	ID   int  `json:"id"`
+	Flag bool `json:"flag"`
+}
+
+type compositeEvent struct {
+	At    time.Time       `json:"at"`
+	Price numeric.Decimal `json:"price"`
+}
+
+type compositeDistinctAndCompareForm struct {
+	Pairs  []compositePair  `json:"pairs"`
+	Groups [][]int          `json:"groups"`
+	Maps   []map[string]int `json:"maps"`
+	Events []compositeEvent `json:"events"`
+	First  compositeEvent   `json:"first"`
+	Second compositeEvent   `json:"second"`
+}
+
+func (f *compositeDistinctAndCompareForm) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Pairs, rule.Each(rule.Distinct)),
+		rule.Field(&f.Groups, rule.Each(rule.Distinct)),
+		rule.Field(&f.Maps, rule.Each(rule.Distinct)),
+		rule.Field(&f.Events, rule.Each(rule.Distinct)),
+		rule.Field(&f.Second, rule.Different(&f.First)),
+	)
+}
+
+func TestDistinctAndDifferentCanonicalizeCompositeBoundValues(t *testing.T) {
+	c := client(t, func(r *web.Request) *web.Response {
+		if _, err := r.Validate[compositeDistinctAndCompareForm](); err != nil {
+			return web.Fail(err)
+		}
+		return web.NoContent()
+	}).WithHeader("Accept", "application/json")
+
+	c.PostJSON("/", map[string]any{
+		"pairs": []any{
+			map[string]any{"id": 1, "flag": true},
+			map[string]any{"id": "01", "flag": "yes", "ignored": 123},
+		},
+		"groups": []any{[]any{1}, []any{"01"}},
+		"maps":   []any{map[string]any{"a": 1}, map[string]any{"a": "01"}},
+		"events": []any{
+			map[string]any{"at": "2026-01-01T12:00:00Z", "price": "1.0"},
+			map[string]any{"at": "2026-01-01T13:00:00+01:00", "price": "1.00"},
+		},
+		"first":  map[string]any{"at": "2026-01-01T12:00:00Z", "price": "1.0"},
+		"second": map[string]any{"at": "2026-01-01T13:00:00+01:00", "price": "1.00"},
+	}).AssertStatus(http.StatusUnprocessableEntity).
+		AssertInvalid(
+			"pairs.0", "pairs.1",
+			"groups.0", "groups.1",
+			"maps.0", "maps.1",
+			"events.0", "events.1",
+			"second",
+		)
+
+	c.PostJSON("/", map[string]any{
+		"pairs": []any{
+			map[string]any{"id": 1, "flag": true},
+			map[string]any{"id": 2, "flag": true},
+		},
+		"groups": []any{[]any{1}, []any{2}},
+		"maps":   []any{map[string]any{"a": 1}, map[string]any{"a": 2}},
+		"events": []any{
+			map[string]any{"at": "2026-01-01T12:00:00Z", "price": "1.0"},
+			map[string]any{"at": "2026-01-01T12:00:00Z", "price": "2.0"},
+		},
+		"first":  map[string]any{"at": "2026-01-01T12:00:00Z", "price": "1.0"},
+		"second": map[string]any{"at": "2026-01-01T14:00:00Z", "price": "1.00"},
+	}).AssertNoContent()
+}
+
+type unexportedAuthEmbed struct{}
+
+func (unexportedAuthEmbed) Authorize(*web.Request) error {
+	return &web.Error{Status: http.StatusForbidden}
+}
+
+type formWithUnexportedAuthEmbed struct {
+	unexportedAuthEmbed
+	Title string `json:"title"`
+}
+
+type DualAuthWrapper struct {
+	AuthMixinA
+}
+
+type formWithEmbeddedAndNestedAuthWrapper struct {
+	DualAuthWrapper
+	Child DualAuthWrapper `json:"child"`
+}
+
+func TestUnexportedEmbedAuthorizeAndRootPlusNestedAuthWrapperPanic(t *testing.T) {
+	assertPanics(t, "unexported embedded struct", func(r *web.Request) {
+		_, _ = r.Validate[formWithUnexportedAuthEmbed]()
+	})
+	assertPanics(t, "nested struct", func(r *web.Request) {
+		_, _ = r.Validate[formWithEmbeddedAndNestedAuthWrapper]()
+	})
 }

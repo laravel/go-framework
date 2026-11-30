@@ -12,6 +12,8 @@ import (
 	"unicode/utf8"
 
 	"go.laravel.com/internal/datetime"
+	"go.laravel.com/internal/dot"
+	"go.laravel.com/internal/scalar"
 	"go.laravel.com/numeric"
 	"go.laravel.com/validation"
 )
@@ -190,11 +192,11 @@ func digits(name string, replace map[string]string, count func(int) bool) Check 
 	}
 }
 
-// textOf returns a field's text: a string, or a number as a form writes it.
+// textOf returns a field's text: a string, or a number as submitted.
 func textOf(f validation.Field) (string, bool) {
 	switch f.Value.(type) {
-	case string, float64, int64:
-		return f.String(), true
+	case string, float64, int64, uint64:
+		return f.NumberText(), true
 	}
 
 	return "", false
@@ -238,7 +240,7 @@ func scalarTargets[T Scalar](values []T) []scalarTarget {
 			out[i] = scalarTarget{text: strconv.FormatUint(n, 10), rat: new(big.Rat).SetInt(new(big.Int).SetUint64(n))}
 		default:
 			text := strconv.FormatFloat(v.Float(), 'f', -1, v.Type().Bits())
-			rat, _ := new(big.Rat).SetString(text)
+			rat, _ := scalar.ParseRat(strconv.FormatFloat(v.Float(), 'g', -1, v.Type().Bits()))
 			out[i] = scalarTarget{text: text, rat: rat}
 		}
 	}
@@ -258,11 +260,11 @@ func matchesScalar(f validation.Field, target scalarTarget, allowCheckbox bool) 
 	if bound, ok := f.Bound(); ok {
 		switch v := bound.(type) {
 		case numeric.Decimal:
-			if fr, ok := new(big.Rat).SetString(v.String()); ok {
+			if fr, ok := scalar.ParseRat(v.String()); ok {
 				if target.rat != nil {
 					return fr.Cmp(target.rat) == 0
 				}
-				if tr, ok := new(big.Rat).SetString(strings.TrimSpace(target.text)); ok {
+				if tr, ok := scalar.ParseRat(target.text); ok {
 					return fr.Cmp(tr) == 0
 				}
 			}
@@ -292,9 +294,13 @@ func matchesScalar(f validation.Field, target scalarTarget, allowCheckbox bool) 
 		case rv.Kind() == reflect.String:
 			return rv.String() == target.text
 		case rv.CanInt(), rv.CanUint(), rv.CanFloat():
-			if target.rat != nil {
-				br := boundRat(rv)
-				return br != nil && br.Cmp(target.rat) == 0
+			if br := boundRat(rv); br != nil {
+				if target.rat != nil {
+					return br.Cmp(target.rat) == 0
+				}
+				if tr, ok := scalar.ParseRat(target.text); ok {
+					return br.Cmp(tr) == 0
+				}
 			}
 			return canonicalNumberString(rv) == target.text
 		}
@@ -303,7 +309,7 @@ func matchesScalar(f validation.Field, target scalarTarget, allowCheckbox bool) 
 	if typ := f.Type(); typ != nil && typ.Kind() != reflect.Interface {
 		switch {
 		case typ.Kind() == reflect.Bool:
-			if b, ok := parseBoolValue(f.Value); ok {
+			if b, ok := scalar.ParseBool(f.Value); ok {
 				if target.isBool {
 					return b == target.boolVal
 				}
@@ -318,7 +324,7 @@ func matchesScalar(f validation.Field, target scalarTarget, allowCheckbox bool) 
 					if target.rat != nil {
 						return fr.Cmp(target.rat) == 0
 					}
-					if tr, ok := new(big.Rat).SetString(strings.TrimSpace(target.text)); ok {
+					if tr, ok := scalar.ParseRat(target.text); ok {
 						return fr.Cmp(tr) == 0
 					}
 				}
@@ -370,8 +376,8 @@ func equalFields(a, b validation.Field) bool {
 	if at != nil && bt != nil && at.Kind() != reflect.Interface && bt.Kind() != reflect.Interface {
 		switch {
 		case at.Kind() == reflect.Bool && bt.Kind() == reflect.Bool:
-			if ba, okA := parseBoolValue(a.Value); okA {
-				if bb, okB := parseBoolValue(b.Value); okB {
+			if ba, okA := scalar.ParseBool(a.Value); okA {
+				if bb, okB := scalar.ParseBool(b.Value); okB {
 					return ba == bb
 				}
 			}
@@ -396,30 +402,168 @@ func equalFields(a, b validation.Field) bool {
 	return reflect.DeepEqual(a.Value, b.Value)
 }
 
+type seenPair struct {
+	a, b uintptr
+	typ  reflect.Type
+}
+
 func equalBoundValues(a, b any) bool {
-	if ta, ok := a.(time.Time); ok {
-		if tb, ok := b.(time.Time); ok {
-			return ta.Equal(tb)
+	return equalBoundReflect(reflect.ValueOf(a), reflect.ValueOf(b), map[seenPair]bool{})
+}
+
+func equalBoundReflect(av, bv reflect.Value, seen map[seenPair]bool) bool {
+	for av.IsValid() && av.Kind() == reflect.Interface {
+		if av.IsNil() {
+			av = reflect.Value{}
+			break
 		}
+		av = av.Elem()
 	}
-	if ra, okA := numericRat(a); okA {
-		if rb, okB := numericRat(b); okB {
-			return ra.Cmp(rb) == 0
+	for bv.IsValid() && bv.Kind() == reflect.Interface {
+		if bv.IsNil() {
+			bv = reflect.Value{}
+			break
 		}
+		bv = bv.Elem()
 	}
-	if reflect.TypeOf(a) == reflect.TypeOf(b) {
-		if ta, ok := a.(encoding.TextMarshaler); ok {
-			if tb, ok := b.(encoding.TextMarshaler); ok {
-				ab, errA := ta.MarshalText()
-				bb, errB := tb.MarshalText()
-				if errA == nil && errB == nil {
-					return string(ab) == string(bb)
+	if !av.IsValid() || !bv.IsValid() {
+		return av.IsValid() == bv.IsValid()
+	}
+
+	if av.Kind() == reflect.Pointer || bv.Kind() == reflect.Pointer {
+		if av.Kind() == reflect.Pointer && bv.Kind() == reflect.Pointer {
+			if av.IsNil() || bv.IsNil() {
+				return av.IsNil() && bv.IsNil()
+			}
+			if av.Type() == bv.Type() {
+				key := seenPair{a: av.Pointer(), b: bv.Pointer(), typ: av.Type()}
+				if seen[key] {
+					return true
+				}
+				seen[key] = true
+			}
+			return equalBoundReflect(av.Elem(), bv.Elem(), seen)
+		}
+		if av.Kind() == reflect.Pointer {
+			if av.IsNil() {
+				return false
+			}
+			return equalBoundReflect(av.Elem(), bv, seen)
+		}
+		if bv.IsNil() {
+			return false
+		}
+		return equalBoundReflect(av, bv.Elem(), seen)
+	}
+
+	if dot.Sometimes(av.Type()) && dot.Sometimes(bv.Type()) {
+		ap, bp := av.Field(1).Bool(), bv.Field(1).Bool()
+		if ap != bp {
+			return false
+		}
+		if !ap {
+			return true
+		}
+		return equalBoundReflect(av.Field(0), bv.Field(0), seen)
+	}
+
+	if av.CanInterface() && bv.CanInterface() {
+		ai, bi := av.Interface(), bv.Interface()
+		if ta, ok := ai.(time.Time); ok {
+			if tb, ok := bi.(time.Time); ok {
+				return ta.Equal(tb)
+			}
+		}
+		if ra, okA := numericRat(ai); okA {
+			if rb, okB := numericRat(bi); okB {
+				return ra.Cmp(rb) == 0
+			}
+		}
+		if av.Type() == bv.Type() {
+			if ta, okA := textMarshalerOf(av); okA {
+				if tb, okB := textMarshalerOf(bv); okB {
+					ab, errA := ta.MarshalText()
+					bb, errB := tb.MarshalText()
+					if errA == nil && errB == nil {
+						return string(ab) == string(bb)
+					}
 				}
 			}
 		}
 	}
 
-	return reflect.DeepEqual(a, b)
+	switch av.Kind() {
+	case reflect.Slice:
+		if bv.Kind() != reflect.Slice || av.IsNil() != bv.IsNil() || av.Len() != bv.Len() {
+			return false
+		}
+		for i := range av.Len() {
+			if !equalBoundReflect(av.Index(i), bv.Index(i), seen) {
+				return false
+			}
+		}
+		return true
+	case reflect.Array:
+		if bv.Kind() != reflect.Array || av.Len() != bv.Len() {
+			return false
+		}
+		for i := range av.Len() {
+			if !equalBoundReflect(av.Index(i), bv.Index(i), seen) {
+				return false
+			}
+		}
+		return true
+	case reflect.Map:
+		if bv.Kind() != reflect.Map || av.Type().Key() != bv.Type().Key() || av.IsNil() != bv.IsNil() || av.Len() != bv.Len() {
+			return false
+		}
+		iter := av.MapRange()
+		for iter.Next() {
+			mv := bv.MapIndex(iter.Key())
+			if !mv.IsValid() || !equalBoundReflect(iter.Value(), mv, seen) {
+				return false
+			}
+		}
+		return true
+	case reflect.Struct:
+		if bv.Kind() != reflect.Struct || av.Type() != bv.Type() {
+			return false
+		}
+		t := av.Type()
+		for i := range t.NumField() {
+			if !t.Field(i).IsExported() {
+				continue
+			}
+			if !equalBoundReflect(av.Field(i), bv.Field(i), seen) {
+				return false
+			}
+		}
+		return true
+	}
+
+	if av.CanInterface() && bv.CanInterface() {
+		return reflect.DeepEqual(av.Interface(), bv.Interface())
+	}
+
+	return false
+}
+
+func textMarshalerOf(rv reflect.Value) (encoding.TextMarshaler, bool) {
+	if tm, ok := rv.Interface().(encoding.TextMarshaler); ok {
+		return tm, true
+	}
+	if rv.CanAddr() && rv.Addr().CanInterface() {
+		if tm, ok := rv.Addr().Interface().(encoding.TextMarshaler); ok {
+			return tm, true
+		}
+	}
+	if reflect.PointerTo(rv.Type()).Implements(textMarshalerType) {
+		cp := reflect.New(rv.Type())
+		cp.Elem().Set(rv)
+		return cp.Interface().(encoding.TextMarshaler), true
+	}
+
+	return nil, false
 }
 
 func isNumericField(f validation.Field) bool {
@@ -433,7 +577,7 @@ func isNumericField(f validation.Field) bool {
 
 func numericRat(v any) (*big.Rat, bool) {
 	if dec, ok := v.(numeric.Decimal); ok {
-		return new(big.Rat).SetString(dec.String())
+		return scalar.ParseRat(dec.String())
 	}
 	if _, ok := v.(encoding.TextMarshaler); ok {
 		return nil, false
@@ -454,8 +598,8 @@ func boundRat(rv reflect.Value) *big.Rat {
 	case rv.CanUint():
 		return new(big.Rat).SetInt(new(big.Int).SetUint64(rv.Uint()))
 	case rv.CanFloat():
-		text := strconv.FormatFloat(rv.Float(), 'f', -1, rv.Type().Bits())
-		rat, _ := new(big.Rat).SetString(text)
+		text := strconv.FormatFloat(rv.Float(), 'g', -1, rv.Type().Bits())
+		rat, _ := scalar.ParseRat(text)
 		return rat
 	}
 
@@ -473,26 +617,6 @@ func canonicalNumberString(rv reflect.Value) string {
 	}
 
 	return ""
-}
-
-func parseBoolValue(value any) (bool, bool) {
-	switch v := value.(type) {
-	case bool:
-		return v, true
-	case float64:
-		return v == 1, v == 0 || v == 1
-	case int64:
-		return v == 1, v == 0 || v == 1
-	case string:
-		switch strings.ToLower(v) {
-		case "1", "true", "on", "yes":
-			return true, true
-		case "0", "false", "off", "no", "":
-			return false, true
-		}
-	}
-
-	return false, false
 }
 
 // chosen reports whether a field's value matches any target in values.

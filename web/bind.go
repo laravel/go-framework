@@ -4,19 +4,18 @@ import (
 	"cmp"
 	"encoding"
 	"encoding/json/jsontext"
+	"fmt"
 	"maps"
-	"math"
-	"math/big"
 	"net/netip"
 	"reflect"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"go.laravel.com/date"
 	"go.laravel.com/internal/datetime"
 	"go.laravel.com/internal/dot"
+	"go.laravel.com/internal/scalar"
 	"go.laravel.com/numeric"
 	"go.laravel.com/validation"
 )
@@ -75,7 +74,7 @@ var (
 // which a field that decodes text, such as a numeric.Decimal, reads.
 func textOf(value any) (string, bool) {
 	switch value.(type) {
-	case string, float64, int64:
+	case string, float64, int64, uint64:
 		return (validation.Field{Value: value}).String(), true
 	}
 
@@ -87,6 +86,9 @@ func (b *binder) fail(path jsontext.Pointer, rule string) {
 }
 
 func (b *binder) decode(target reflect.Value, value any, path jsontext.Pointer) {
+	if dot.Sometimes(target.Type()) {
+		panic(fmt.Sprintf("validation: %s can only be used as a direct struct field", target.Type()))
+	}
 	if b.mixed[path] {
 		value = mixedInput{}
 	}
@@ -131,20 +133,20 @@ func (b *binder) decode(target reflect.Value, value any, path jsontext.Pointer) 
 			b.fail(path, "string")
 		}
 	case reflect.Bool:
-		if truth, ok := truth(value); ok {
+		if truth, ok := scalar.ParseBool(value); ok {
 			target.SetBool(truth)
 		} else {
 			b.fail(path, "boolean")
 		}
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		number, ok := b.integer(value, path)
+		number, ok := scalar.ParseInt(value, b.numberText[path])
 		if ok && !target.OverflowInt(number) {
 			target.SetInt(number)
 		} else {
 			b.fail(path, "integer")
 		}
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-		number, negative, ok := b.uinteger(value, path)
+		number, negative, ok := scalar.ParseUint(value, b.numberText[path])
 		switch {
 		case negative:
 			b.failed[path] = validation.Failure{Rule: "min", Replace: map[string]string{"min": "0"}}
@@ -242,10 +244,8 @@ func (b *binder) decodeText(target reflect.Value, value any, path jsontext.Point
 	}
 
 	text, ok := textOf(value)
-	if target.Type() == decimalType {
-		if _, number := value.(float64); number {
-			text = cmp.Or(b.numberText[path], text)
-		}
+	if _, number := value.(float64); number {
+		text = cmp.Or(b.numberText[path], text)
 	}
 	if !ok || target.Addr().Interface().(encoding.TextUnmarshaler).UnmarshalText([]byte(text)) != nil {
 		rule := "invalid"
@@ -410,108 +410,6 @@ func shaped(data map[string]any, files map[jsontext.Pointer][]*Upload) (map[stri
 	}
 
 	return data, mixed
-}
-
-func truth(value any) (truth, ok bool) {
-	switch value := value.(type) {
-	case bool:
-		return value, true
-	case float64:
-		return value == 1, value == 0 || value == 1
-	case int64:
-		return value == 1, value == 0 || value == 1
-	case string:
-		switch strings.ToLower(value) {
-		case "1", "true", "on", "yes":
-			return true, true
-		case "0", "false", "off", "no", "":
-			return false, true
-		}
-	}
-
-	return false, false
-}
-
-func (b *binder) integer(value any, path jsontext.Pointer) (int64, bool) {
-	switch value := value.(type) {
-	case int64:
-		return value, true
-	case float64:
-		if text, ok := b.numberText[path]; ok {
-			rat, ok := new(big.Rat).SetString(strings.TrimSpace(text))
-			if !ok || !rat.IsInt() || !rat.Num().IsInt64() {
-				return 0, false
-			}
-			return rat.Num().Int64(), true
-		}
-		if math.IsNaN(value) || math.IsInf(value, 0) || value != math.Trunc(value) || value < math.MinInt64 || value >= math.MaxInt64 {
-			return 0, false
-		}
-		return int64(value), true
-	case string:
-		number, err := strconv.ParseInt(strings.TrimSpace(value), 10, 64)
-		return number, err == nil
-	}
-
-	return 0, false
-}
-
-func (b *binder) uinteger(value any, path jsontext.Pointer) (val uint64, negative, ok bool) {
-	switch value := value.(type) {
-	case int64:
-		if value < 0 {
-			return 0, true, false
-		}
-		return uint64(value), false, true
-	case float64:
-		if text, hasText := b.numberText[path]; hasText {
-			rat, ok := new(big.Rat).SetString(strings.TrimSpace(text))
-			if !ok || !rat.IsInt() {
-				return 0, false, false
-			}
-			if rat.Sign() < 0 {
-				return 0, true, false
-			}
-			if !rat.Num().IsUint64() {
-				return 0, false, false
-			}
-			return rat.Num().Uint64(), false, true
-		}
-		if math.IsNaN(value) || math.IsInf(value, 0) || value != math.Trunc(value) {
-			return 0, false, false
-		}
-		if value < 0 {
-			return 0, true, false
-		}
-		if value >= float64(uint64(1)<<63)*2 {
-			return 0, false, false
-		}
-		return uint64(value), false, true
-	case string:
-		trimmed := strings.TrimSpace(value)
-		if trimmed == "" {
-			return 0, false, false
-		}
-		if strings.HasPrefix(trimmed, "-") {
-			if n, ok := new(big.Int).SetString(trimmed, 10); ok {
-				if n.Sign() == 0 {
-					return 0, false, true
-				}
-				return 0, true, false
-			}
-			return 0, false, false
-		}
-		if strings.HasPrefix(trimmed, "+") {
-			if len(trimmed) < 2 || trimmed[1] < '0' || trimmed[1] > '9' {
-				return 0, false, false
-			}
-			trimmed = trimmed[1:]
-		}
-		number, err := strconv.ParseUint(trimmed, 10, 64)
-		return number, false, err == nil
-	}
-
-	return 0, false, false
 }
 
 // list returns value as a list, with the key of each item in the input. A
