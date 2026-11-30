@@ -14,6 +14,7 @@ import (
 	"go.laravel.com/internal/reload"
 	"go.laravel.com/internal/viewrequest"
 	"go.laravel.com/session"
+	"go.laravel.com/validation"
 )
 
 // Views renders HTML templates by dot-separated name, such as "posts.show" for
@@ -71,6 +72,23 @@ func (res *Response) Fragment(names ...string) *Response {
 	return res
 }
 
+// WithError attaches a validation error message for field to res.
+//
+// On a view response, template error helpers (error and errors) read directly
+// from the attached errors instead of session flash data. On any other response
+// (such as a redirect), WithError flashes the error to the session for the next
+// request, matching [Response.With] and [Response.WithInput]:
+//
+//	return web.Back().WithError("coupon", "That coupon has expired.").WithInput()
+//
+// Chaining WithError or combining it with [Response.WithErrors] accumulates
+// each error in order.
+func (res *Response) WithError(field, message string) *Response {
+	return res.WithErrors(&InputError{
+		Fields: validation.Errors{{Field: field, Messages: []string{message}}},
+	})
+}
+
 // WithErrors attaches validation errors from invalid to res.
 //
 // On a view response, template error helpers (error and errors) read directly
@@ -92,24 +110,65 @@ func (res *Response) Fragment(names ...string) *Response {
 // [Response.With] and [Response.WithInput]:
 //
 //	return web.Redirect("/cart").WithErrors(invalid).WithInput()
+//
+// Chaining WithErrors or combining it with [Response.WithError] accumulates
+// errors in the same bag in order.
 func (res *Response) WithErrors(invalid *InputError) *Response {
 	if invalid == nil {
 		return res
 	}
 	if res.view != nil {
-		res.view.errors = invalid
+		if res.view.errors == nil {
+			res.view.errors = &InputError{Bag: invalid.Bag}
+		} else if invalid.Bag != "" {
+			if res.view.errors.Bag != "" && res.view.errors.Bag != invalid.Bag {
+				res.view.errors = &InputError{Bag: invalid.Bag}
+			} else {
+				res.view.errors.Bag = invalid.Bag
+			}
+		}
+		mergeValidationErrors(&res.view.errors.Fields, invalid.Fields)
 		return res
 	}
 
-	return res.Then(func(r *Request, _ *Response) error {
+	copied := &InputError{Bag: invalid.Bag}
+	mergeValidationErrors(&copied.Fields, invalid.Fields)
+	first := len(res.errors) == 0
+	res.errors = append(res.errors, copied)
+	if !first {
+		return res
+	}
+
+	return res.Then(func(r *Request, res *Response) error {
 		if !r.HasSession() {
 			r.state.kernel.logger().WarnContext(r.Context(), "validation errors flashed with a response were dropped, since the route has no session; flash data needs the StartSession middleware")
 			return nil
 		}
-		r.Session().FlashErrors(cmp.Or(invalid.Bag, r.errorBag()), invalid.Fields)
+		var bagOrder []string
+		byBag := make(map[string]validation.Errors, len(res.errors))
+		for _, entry := range res.errors {
+			bag := cmp.Or(entry.Bag, r.errorBag(), session.DefaultBag)
+			if _, seen := byBag[bag]; !seen {
+				bagOrder = append(bagOrder, bag)
+			}
+			fields := byBag[bag]
+			mergeValidationErrors(&fields, entry.Fields)
+			byBag[bag] = fields
+		}
+		for _, bag := range bagOrder {
+			r.Session().FlashErrors(bag, byBag[bag])
+		}
 
 		return nil
 	})
+}
+
+func mergeValidationErrors(dst *validation.Errors, src validation.Errors) {
+	for field, messages := range src.All() {
+		for _, message := range messages {
+			dst.Add(field, message)
+		}
+	}
 }
 
 // renderedView is what a view response renders, and how the request
