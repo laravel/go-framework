@@ -2,11 +2,14 @@ package web
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"math"
 	"mime"
 	"mime/multipart"
 	"net/http"
@@ -172,8 +175,9 @@ func checkJSONLimits(raw []byte, maxFields int) error {
 	}
 }
 
-// jsonNumbers keeps the spelling of numbers whose float64 representation
-// would lose it, without changing the types returned by Request.Input.
+// jsonNumbers preserves exact integer precision past 2^53 (int64 and uint64)
+// and records the raw JSON token of every number that decodes as float64 so
+// binding and validation never lose precision to shortest-round-trip formatting.
 func (in *input) jsonNumbers() json.Options {
 	return json.WithUnmarshalers(json.UnmarshalFromFunc(func(dec *jsontext.Decoder, value *any) error {
 		if dec.PeekKind() != '0' {
@@ -189,10 +193,14 @@ func (in *input) jsonNumbers() json.Options {
 			*value = integer
 			return nil
 		}
+		if unsigned, err := strconv.ParseUint(text, 10, 64); err == nil && unsigned > math.MaxInt64 {
+			*value = unsigned
+			return nil
+		}
 
 		number, err := strconv.ParseFloat(text, 64)
 		*value = number
-		if err == nil && strconv.FormatFloat(number, 'f', -1, 64) != text {
+		if err == nil {
 			if path := dec.StackPointer(); path != "" {
 				if in.numberText == nil {
 					in.numberText = map[jsontext.Pointer]string{}
@@ -313,7 +321,8 @@ func pointerOf(segments []string) jsontext.Pointer {
 // listed returns files with the uploads at indexed keys, such as
 // attachments.0 and attachments.1, moved into their list, attachments, in
 // index order, as nest does for text. Inertia sends a list of files this way
-// by default. Keys that aren't exactly 0 to n-1 stay as they are.
+// by default. Keys that aren't exactly 0 to n-1 stay as they are, and paths
+// that already hold an upload are left separate so shaped marks the conflict.
 func listed(files map[jsontext.Pointer][]*Upload) map[jsontext.Pointer][]*Upload {
 	counts := map[jsontext.Pointer]int{}
 	for key := range files {
@@ -323,7 +332,14 @@ func listed(files map[jsontext.Pointer][]*Upload) map[jsontext.Pointer][]*Upload
 			counts[parent]++
 		}
 	}
-	for list, count := range counts {
+	lists := slices.SortedFunc(maps.Keys(counts), func(a, b jsontext.Pointer) int {
+		return cmp.Or(cmp.Compare(strings.Count(string(a), "/"), strings.Count(string(b), "/")), strings.Compare(string(a), string(b)))
+	})
+	for _, list := range lists {
+		if files[list] != nil {
+			continue
+		}
+		count := counts[list]
 		keys := make([]jsontext.Pointer, count)
 		for i := range keys {
 			keys[i] = list.AppendToken(strconv.Itoa(i))

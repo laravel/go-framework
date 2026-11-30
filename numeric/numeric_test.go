@@ -3,7 +3,9 @@ package numeric_test
 import (
 	"encoding/json/v2"
 	"fmt"
+	"strings"
 	"testing"
+	"time"
 
 	"go.laravel.com/numeric"
 )
@@ -30,6 +32,38 @@ func TestParseKeepsDigitsAsWritten(t *testing.T) {
 	for _, input := range []string{"", ".", "-", "1.2.3", "1,5", " 1", "1e", "1e1001", "0x10", "NaN", "1_000"} {
 		if d, err := numeric.Parse(input); err == nil {
 			t.Errorf("Parse(%q) = %s, want an error", input, d)
+		}
+	}
+}
+
+func TestParseBoundsHugeMantissaAndScale(t *testing.T) {
+	// Boundary exponents still parse and round-trip through String.
+	for _, valid := range []string{"1e1000", "1e-1000", strings.Repeat("9", 1000), "0." + strings.Repeat("5", 1000)} {
+		d, err := numeric.Parse(valid)
+		if err != nil {
+			t.Fatalf("Parse(%q...) failed: %v", valid[:min(len(valid), 32)], err)
+		}
+		roundTrip, err := numeric.Parse(d.String())
+		if err != nil || !roundTrip.Equal(d) {
+			t.Fatalf("round-trip Parse(d.String()) failed for %q...: %v", valid[:min(len(valid), 32)], err)
+		}
+	}
+
+	for _, bad := range []string{
+		"0." + strings.Repeat("5", 1_500_000),
+		"0." + strings.Repeat("0", 1_500_000),
+		"1" + strings.Repeat("0", 1_500_000),
+		strings.Repeat("5", 1001),
+		"0." + strings.Repeat("5", 1001),
+		"1.5e-1000",
+		"1" + strings.Repeat("0", 999) + "e1000",
+	} {
+		start := time.Now()
+		if _, err := numeric.Parse(bad); err == nil {
+			t.Errorf("Parse(%q...) succeeded, want error", bad[:min(len(bad), 32)])
+		}
+		if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+			t.Errorf("Parse(%q...) took %v, want fast rejection", bad[:min(len(bad), 32)], elapsed)
 		}
 	}
 }

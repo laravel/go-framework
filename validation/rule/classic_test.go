@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
+	"go.laravel.com/numeric"
 	"go.laravel.com/validation"
 	"go.laravel.com/validation/rule"
 )
@@ -158,8 +159,9 @@ func check(t *testing.T, name string, build func(f fixture) (classic, bool)) {
 		}
 
 		ran++
+		target, invalid := bindClassic(c.typ, f.input())
 		v := validation.Validator{Rules: c.rules}
-		failed, err := v.Validate(context.Background(), validation.Input{Data: f.input(), Type: c.typ, Invalid: bound(c.typ, f.input())})
+		failed, err := v.Validate(context.Background(), validation.Input{Data: f.input(), Target: target, Invalid: invalid})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -180,26 +182,59 @@ func check(t *testing.T, name string, build func(f fixture) (classic, bool)) {
 	}
 }
 
-// bound returns the fields that a request's Bind would refuse for typ:
-// those of its float64 fields that hold something other than a number.
-func bound(typ reflect.Type, input map[string]any) map[jsontext.Pointer]validation.Failure {
+// bindClassic decodes input into a new instance of typ and returns any binding
+// mismatches, matching how web.Bind prepares Target for Validator.Validate.
+func bindClassic(typ reflect.Type, input map[string]any) (any, map[jsontext.Pointer]validation.Failure) {
+	target := reflect.New(typ)
+	elem := target.Elem()
 	invalid := map[jsontext.Pointer]validation.Failure{}
-	if typ == nil {
-		return invalid
-	}
 	for i := range typ.NumField() {
 		field := typ.Field(i)
 		name := strings.TrimSuffix(field.Tag.Get("json"), ",omitzero")
 		value, present := input[name]
-		text, isText := value.(string)
-		if field.Type.Kind() != reflect.Float64 || !present || value == nil || isText && strings.TrimSpace(text) == "" {
+		if !present || value == nil {
 			continue
 		}
-		if _, ok := (validation.Field{Value: value}).Number(); !ok {
-			invalid[jsontext.Pointer("").AppendToken(name)] = validation.Failure{Rule: "numeric"}
+		fv := elem.Field(i)
+		switch {
+		case field.Type == reflect.TypeFor[numeric.Decimal]():
+			if text, ok := value.(string); ok && strings.TrimSpace(text) == "" {
+				continue
+			}
+			var raw string
+			switch value.(type) {
+			case string, float64, float32, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, numeric.Decimal:
+				raw = (validation.Field{Value: value}).String()
+			default:
+				invalid[jsontext.Pointer("").AppendToken(name)] = validation.Failure{Rule: "numeric"}
+				continue
+			}
+			if dec, err := numeric.Parse(strings.TrimSpace(raw)); err == nil {
+				fv.Set(reflect.ValueOf(dec))
+			} else {
+				invalid[jsontext.Pointer("").AppendToken(name)] = validation.Failure{Rule: "numeric"}
+			}
+		case field.Type.Kind() == reflect.Interface:
+			fv.Set(reflect.ValueOf(value))
+		case field.Type.Kind() == reflect.String:
+			if text, ok := value.(string); ok {
+				fv.SetString(text)
+			} else {
+				invalid[jsontext.Pointer("").AppendToken(name)] = validation.Failure{Rule: "string"}
+			}
+		case field.Type.Kind() == reflect.Float64:
+			if text, ok := value.(string); ok && strings.TrimSpace(text) == "" {
+				continue
+			}
+			if n, ok := (validation.Field{Value: value}).Number(); ok {
+				fv.SetFloat(n)
+			} else {
+				invalid[jsontext.Pointer("").AppendToken(name)] = validation.Failure{Rule: "numeric"}
+			}
 		}
 	}
-	return invalid
+
+	return target.Interface(), invalid
 }
 
 func number(value any) float64 {
@@ -349,8 +384,8 @@ func TestCatalogMatchesClassic(t *testing.T) {
 }
 
 type compareInput struct {
-	Maximum float64 `json:"maximum"`
-	Minimum float64 `json:"minimum"`
+	Maximum numeric.Decimal `json:"maximum"`
+	Minimum numeric.Decimal `json:"minimum"`
 }
 
 func TestComparisonsMatchClassic(t *testing.T) {

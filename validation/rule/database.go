@@ -5,6 +5,8 @@ import (
 	"slices"
 
 	"go.laravel.com/db"
+	"go.laravel.com/internal/dbrule"
+	"go.laravel.com/internal/scalar"
 	"go.laravel.com/validation"
 )
 
@@ -45,7 +47,14 @@ type UniqueRule struct {
 // email address:
 //
 //	rule.Field(&f.Email, rule.Required, rule.Email, rule.Unique("users", "email").Ignore(user.ID))
+//
+// Passing nil or a typed nil pointer ignores no rows.
 func (u UniqueRule) Ignore(id any) UniqueRule {
+	if scalar.IsNil(id) {
+		u.ignore = nil
+
+		return u
+	}
 	u.ignore = id
 
 	return u
@@ -88,7 +97,7 @@ func (u UniqueRule) Message(text string) UniqueRule {
 // matching row already exists, or any database query error.
 func (u UniqueRule) Validate(ctx context.Context, f validation.Field) error {
 	l := u.lookup
-	if u.ignore != nil {
+	if !scalar.IsNil(u.ignore) {
 		l = l.whereGroup(func(q *db.Query) *db.Query { return q.Where("id", "<>", u.ignore) })
 	}
 
@@ -162,7 +171,7 @@ type lookup struct {
 
 func (l lookup) where(column string, value any) lookup {
 	return l.whereGroup(func(q *db.Query) *db.Query {
-		if value == nil {
+		if scalar.IsNil(value) {
 			return q.WhereNull(column)
 		}
 
@@ -180,13 +189,12 @@ func (l lookup) whereGroup(filter func(q *db.Query) *db.Query) lookup {
 // value exists, or doesn't, as failIfFound says. A list, an object, or an
 // upload has no value to compare with a column, so it always fails.
 func (l lookup) check(ctx context.Context, f validation.Field, rule string, failIfFound bool) error {
-	switch f.Value.(type) {
-	case string, float64, int64, bool:
-	default:
+	value, ok := dbrule.QueryValue(f)
+	if !ok {
 		return &validation.Failure{Rule: rule, Message: l.message}
 	}
 
-	q := db.Table(l.table).Where(l.column, "=", f.Value)
+	q := db.Table(l.table).Where(l.column, "=", value)
 	for _, filter := range l.filters {
 		q = q.WhereGroup(filter)
 	}

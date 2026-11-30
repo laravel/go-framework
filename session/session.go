@@ -319,22 +319,59 @@ func (s *Session) AgeFlash() {
 	s.payload.FlashOld, s.payload.FlashNew = s.payload.FlashNew, nil
 }
 
-// passwordFields are left out of old input, so a password is never written
-// to the session's store or sent back in a form.
-var passwordFields = []string{"password", "password_confirmation", "current_password", "_form"}
+// passwordFields are left out of old input at any nesting depth, so a password
+// is never written to the session's store or sent back in a form.
+var passwordFields = []string{"password", "password_confirmation", "current_password"}
 
 // FlashInput flashes form input for the next request so a form can repopulate
 // what the visitor typed. Password fields (password, password_confirmation,
-// current_password) and _form are excluded automatically.
+// current_password) at any nesting depth and top-level _form are excluded
+// automatically.
 func (s *Session) FlashInput(input map[string]any) {
+	if input == nil {
+		s.flashCopied(oldInputKey, map[string]any{})
+		return
+	}
+	copied, _ := jsonCopy(input).(map[string]any)
+	kept := scrubInputMap(copied, true)
+
+	s.flashCopied(oldInputKey, kept)
+}
+
+func (s *Session) flashCopied(key string, value any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	dot.Set(s.payload.Data, key, value)
+	s.payload.FlashNew = appendUnique(s.payload.FlashNew, key)
+	s.payload.FlashOld = without(s.payload.FlashOld, key)
+}
+
+func scrubInputMap(input map[string]any, root bool) map[string]any {
 	kept := make(map[string]any, len(input))
 	for key, value := range input {
-		if !slices.Contains(passwordFields, key) {
-			kept[key] = value
+		if slices.Contains(passwordFields, key) || (root && key == "_form") {
+			continue
 		}
+		kept[key] = scrubInputValue(value)
 	}
 
-	s.Flash(oldInputKey, kept)
+	return kept
+}
+
+func scrubInputValue(value any) any {
+	switch v := value.(type) {
+	case map[string]any:
+		return scrubInputMap(v, false)
+	case []any:
+		kept := make([]any, len(v))
+		for i, item := range v {
+			kept[i] = scrubInputValue(item)
+		}
+		return kept
+	default:
+		return value
+	}
 }
 
 // OldInput returns the value at key from the input flashed by the previous

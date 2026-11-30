@@ -44,6 +44,7 @@ import (
 	"strings"
 
 	"go.laravel.com/internal/dot"
+	"go.laravel.com/internal/querycheck"
 )
 
 // Rule validates a single [Field]. Validate returns nil when the field passes,
@@ -168,86 +169,112 @@ func (e Errors) MarshalJSONTo(enc *jsontext.Encoder) error {
 	return enc.WriteToken(jsontext.EndObject)
 }
 
-// Input holds the parsed request data, uploaded files, target struct type or
-// bound struct pointer, and binding mismatches checked by a [Validator].
+// RuleResolver resolves validation rules for structs that declare a Rules
+// method with a caller-specific signature beyond Rules() Rules, such as web's
+// Rules(*web.Request) (Rules, error).
+type RuleResolver interface {
+	// SupportsRules reports whether ResolveRules can invoke the Rules method on
+	// pointer type t.
+	SupportsRules(t reflect.Type) bool
+	// ResolveRules invokes target's Rules method and returns its rules or any
+	// error it produces.
+	ResolveRules(target any) (Rules, error)
+}
+
+// Input holds the bound target struct pointer and optional request data,
+// uploaded files, binding mismatches, and numeric tokens checked by a
+// [Validator].
 type Input struct {
-	// Data holds the merged query and body parameters.
+	// Target is a required non-nil pointer to the bound struct being validated.
+	// When Data and Files are empty, Validate inspects Target's Go fields
+	// directly. Nested structs' Rules methods run on each bound instance so
+	// rules may inspect bound values with rule.When.
+	Target any
+	// Data optionally holds the merged request parameters (such as query or
+	// body input) that were bound into Target. When nil (and Files is empty),
+	// presence and values are read directly from Target.
 	Data map[string]any
 	// Files holds uploaded files keyed by JSON Pointer (RFC 6901), such as
 	// "/attachment" or "/items/0/file".
 	Files map[jsontext.Pointer][]File
-	// Type is the struct type the input binds to. When nil and Target is set,
-	// Type is inferred from Target.
-	Type reflect.Type
-	// Target is an optional pointer to the bound struct being validated. When
-	// set, nested structs' Rules methods run on each bound instance so rules
-	// may inspect bound values with rule.When.
-	Target any
-	// Invalid holds fields whose raw values could not bind to Type (such as
+	// Invalid holds fields whose raw values could not bind to Target (such as
 	// non-numeric text for an int field), keyed by JSON Pointer and mapped to
 	// the [Failure] to report. Rules are skipped for fields present in Invalid.
 	Invalid map[jsontext.Pointer]Failure
 	// NumberText holds original JSON number tokens keyed by JSON Pointer when
-	// Data's numeric values lose their spelling or precision.
+	// numeric values lose their spelling or precision during decoding.
 	NumberText map[jsontext.Pointer]string
+	// DefaultsFromTarget, when true alongside Data, evaluates non-implicit
+	// rules on omitted fields and cross-field Field.Other lookups against
+	// non-zero values already held on Target (as web.Request.QueryInto does)
+	// while implicit presence rules such as Required still check Data.
+	DefaultsFromTarget bool
+	// RuleResolver optionally invokes caller-specific Rules signatures on the
+	// root form, embedded structs, and nested structs.
+	RuleResolver RuleResolver
 }
 
 // Validator checks an [Input] against a set of rules.
 //
-// When Rules is empty and Input.Target or Input.Type implements Rules() Rules,
-// Validator calls that method automatically.
+// When Rules is empty and Input.Target implements Rules() Rules, Validator
+// calls that method automatically.
 type Validator struct {
 	Rules Rules
 }
 
 // Validate checks in against v's rules and returns any failing fields as
-// [Errors], ordered to match the struct fields in in.Type. If a rule returns
+// [Errors], ordered to match the struct fields in in.Target. If a rule returns
 // an error that is not a [*Failure], Validate stops and returns that error.
 //
-// Nested structs inside in.Target (or in.Type) that define their own Rules
-// method (such as an Address field or an OrderItem slice element) are validated
-// automatically. Pointer fields to nested structs are validated only when the
-// input includes them.
+// Validate panics if in.Target is nil or not a pointer to a struct.
+//
+// Nested structs inside in.Target that define their own Rules method (such as
+// an Address field or an OrderItem slice element) are validated automatically.
+// Pointer fields to nested structs are validated only when non-nil.
 func (v Validator) Validate(ctx context.Context, in Input) (Errors, error) {
-	if in.Type == nil && in.Target != nil {
-		rt := reflect.TypeOf(in.Target)
-		if rt.Kind() == reflect.Pointer {
-			in.Type = rt.Elem()
-		}
+	rv := reflect.ValueOf(in.Target)
+	if !rv.IsValid() || rv.Kind() != reflect.Pointer || rv.IsNil() || rv.Elem().Kind() != reflect.Struct {
+		panic(fmt.Sprintf("validation: Input.Target must be a non-nil pointer to a struct, not %T", in.Target))
 	}
 
-	run := v.prepare(in)
+	run, err := v.prepare(in, rv)
+	if err != nil {
+		return nil, err
+	}
 	failed := run.mismatches(in)
 
 	// Group expanded matches by concrete pointer so rules from multiple
 	// declarations targeting the same field share Bail state cleanly.
 	type planned struct {
-		found match
-		group ruleGroupEntry
-		place place
+		found   match
+		group   ruleGroupEntry
+		place   place
+		leftOut bool
 	}
 	byPointer := map[jsontext.Pointer][]planned{}
 	var order []jsontext.Pointer
 
 	for _, g := range run.groups {
-		for _, found := range expandScoped(run.data, g.base, g.bound, g.pattern) {
-			if _, invalid := in.Invalid[found.pointer]; invalid {
+		for _, found := range run.expand(g.base, g.pattern) {
+			if hasInvalidSelfOrAncestor(in.Invalid, found.pointer) {
 				continue
 			}
-			place, _ := walkSegments(in.Type, found.segments)
-			if run.leftOut(found.segments, place.sometimes) {
-				continue
+			place, _ := walkSegments(run.root, found.segments)
+			leftOut := found.leftOut || (run.hasData && run.leftOut(found.segments, place.sometimes))
+			if len(g.optional) > 0 && run.hasData && run.absent(found.segments, g.optional) {
+				leftOut = true
 			}
-			if !g.bound && run.absent(found.segments, g.optional) {
+			if leftOut && !run.hasDefaultAt(found.segments) {
 				continue
 			}
 			if _, seen := byPointer[found.pointer]; !seen {
 				order = append(order, found.pointer)
 			}
 			byPointer[found.pointer] = append(byPointer[found.pointer], planned{
-				found: found,
-				group: g,
-				place: place,
+				found:   found,
+				group:   g,
+				place:   place,
+				leftOut: leftOut,
 			})
 		}
 	}
@@ -274,7 +301,7 @@ func (v Validator) Validate(ctx context.Context, in Input) (Errors, error) {
 				typ:        p.place.typ,
 				run:        run,
 			}
-			messages, stopped, err := run.checkOne(ctx, field, p.group.rules, bail)
+			messages, stopped, err := run.checkOne(ctx, field, p.group.rules, bail, p.leftOut)
 			if err != nil {
 				return nil, err
 			}
@@ -289,47 +316,33 @@ func (v Validator) Validate(ctx context.Context, in Input) (Errors, error) {
 }
 
 // prepare returns a run over in with v's rules (or the root struct's) and the
-// rules of every nested struct inside the form.
-func (v Validator) prepare(in Input) *run {
+// rules of every embedded and nested struct inside in.Target.
+func (v Validator) prepare(in Input, rv reflect.Value) (*run, error) {
 	run := newRun(in)
 	own := v.Rules
-	if in.Target != nil {
-		rv := reflect.ValueOf(in.Target)
-		if rv.Kind() == reflect.Pointer && !rv.IsNil() && rv.Elem().Kind() == reflect.Struct {
-			checkMethods(rv.Elem().Type())
-			if !own.set {
-				if form, ok := in.Target.(interface{ Rules() Rules }); ok {
-					own = form.Rules()
-				}
-			}
+	t := rv.Elem().Type()
+	run.checkSchema(t, own.set, false, false, map[reflect.Type]bool{})
+	if !own.set && definesOwnMethod(t, "Rules") {
+		rs, ok, err := run.rulesOf(in.Target, t)
+		if err != nil {
+			return nil, err
 		}
-	} else if in.Type != nil && in.Type.Kind() == reflect.Struct {
-		checkMethods(in.Type)
-		if !own.set {
-			form := reflect.New(in.Type).Interface()
-			if form, ok := form.(interface{ Rules() Rules }); ok {
-				own = form.Rules()
-			}
+		if ok {
+			own = rs
 		}
 	}
 	if own.set {
-		run.addRules(nil, true, nil, own)
+		run.addRules(nil, nil, own, nil)
+	}
+	if err := run.gatherValue(rv, nil, nil, map[uintptr]bool{}); err != nil {
+		return nil, err
 	}
 
-	if in.Target != nil {
-		rv := reflect.ValueOf(in.Target)
-		if rv.Kind() == reflect.Pointer && !rv.IsNil() && rv.Elem().Kind() == reflect.Struct {
-			run.gatherValue(rv, nil, map[uintptr]bool{})
-		}
-	} else if in.Type != nil {
-		run.gatherType(in.Type, nil, nil, map[reflect.Type]int{})
-	}
-
-	return run
+	return run, nil
 }
 
 // Mismatches returns [Errors] for every entry in in.Invalid, ordered to match
-// the struct fields in in.Type, without running any validation rules.
+// the struct fields in in.Target, without running any validation rules.
 func (in Input) Mismatches() Errors {
 	run := newRun(in)
 
@@ -338,12 +351,27 @@ func (in Input) Mismatches() Errors {
 
 // newRun returns a run over in with no rules yet.
 func newRun(in Input) *run {
+	var target reflect.Value
+	var root reflect.Type
+	if in.Target != nil {
+		rv := reflect.ValueOf(in.Target)
+		if rv.Kind() == reflect.Pointer && !rv.IsNil() {
+			target = rv.Elem()
+			root = target.Type()
+		}
+	}
+	hasData := in.Data != nil || len(in.Files) > 0
+
 	return &run{
-		data:          withFiles(in),
-		root:          in.Type,
-		counts:        map[repeatKey]map[string]int{},
-		numbers:       in.NumberText,
-		invalidInputs: in.Invalid,
+		data:               withFiles(in, root),
+		hasData:            hasData,
+		defaultsFromTarget: hasData && in.DefaultsFromTarget,
+		root:               root,
+		target:             target,
+		resolver:           in.RuleResolver,
+		counts:             map[repeatKey]map[any]int{},
+		numbers:            in.NumberText,
+		invalidInputs:      in.Invalid,
 	}
 }
 
@@ -366,16 +394,50 @@ type repeatKey struct {
 	pattern string
 }
 
+type omittedCheckState struct {
+	called    bool
+	anyFound  bool
+	submitted []string
+}
+
 // run is one call to Validate.
 type run struct {
-	groups        []ruleGroupEntry
-	labels        []scopedText
-	invalidMsgs   []scopedText
-	data          map[string]any
-	root          reflect.Type
-	counts        map[repeatKey]map[string]int
-	numbers       map[jsontext.Pointer]string
-	invalidInputs map[jsontext.Pointer]Failure
+	groups             []ruleGroupEntry
+	labels             []scopedText
+	invalidMsgs        []scopedText
+	data               map[string]any
+	hasData            bool
+	defaultsFromTarget bool
+	root               reflect.Type
+	target             reflect.Value
+	resolver           RuleResolver
+	counts             map[repeatKey]map[any]int
+	numbers            map[jsontext.Pointer]string
+	invalidInputs      map[jsontext.Pointer]Failure
+	omittedCheck       *omittedCheckState
+	ruleOtherReads     *[]string
+}
+
+func hasInvalidSelfOrAncestor(invalid map[jsontext.Pointer]Failure, ptr jsontext.Pointer) bool {
+	if len(invalid) == 0 {
+		return false
+	}
+	for p := ptr; p != ""; p = p.Parent() {
+		if _, ok := invalid[p]; ok {
+			return true
+		}
+	}
+
+	return false
+}
+
+func (r *run) hasDefaultAt(segments []string) bool {
+	if !r.defaultsFromTarget {
+		return false
+	}
+	_, ok := r.targetDefaultAt(segments)
+
+	return ok
 }
 
 // field returns the field at ptr in the input.
@@ -412,8 +474,8 @@ func (r *run) leftOut(segments []string, sometimes []int) bool {
 }
 
 // absent reports whether the input leaves out, or sends null for, a
-// pointer to a struct that holds the field at segments, optional being the
-// number of segments that lead to each.
+// pointer to a struct, slice, or map that holds the field at segments,
+// optional being the number of segments that lead to each.
 func (r *run) absent(segments []string, optional []int) bool {
 	for _, depth := range optional {
 		if value, _ := lookupSegments(r.data, segments[:depth]); value == nil {
@@ -424,18 +486,61 @@ func (r *run) absent(segments []string, optional []int) bool {
 	return false
 }
 
-func (r *run) checkOne(ctx context.Context, field Field, rules []Rule, bail bool) (messages []string, stopped bool, err error) {
+func (r *run) checkOne(ctx context.Context, field Field, rules []Rule, bail, leftOut bool) (messages []string, stopped bool, err error) {
+	var defVal any
+	hasDefault := false
+	if isBlank(field.Value) && r.defaultsFromTarget {
+		defVal, hasDefault = r.targetDefaultAt(field.segments)
+	}
+
 	for _, rule := range rules {
 		if isBail(rule) {
 			continue
 		}
 
 		implicit := isImplicit(rule)
-		if !implicit && isBlank(field.Value) {
+		if implicit {
+			if leftOut {
+				continue
+			}
+			querycheck.RecordImplicit(ctx, field.Path)
+		} else if isBlank(field.Value) {
+			if !hasDefault {
+				continue
+			}
+			defaultField := field
+			defaultField.Value = defVal
+			defaultField.Present = true
+
+			oc := &omittedCheckState{}
+			r.omittedCheck = oc
+			err := rule.Validate(ctx, defaultField)
+			r.omittedCheck = nil
+			if err == nil {
+				continue
+			}
+			var failure *Failure
+			if !errors.As(err, &failure) {
+				return nil, false, fmt.Errorf("validation: %s: %w", field.Path, err)
+			}
+			if oc.called && !oc.anyFound {
+				continue
+			}
+
+			messages = append(messages, r.message(defaultField, failure))
+			querycheck.Record(ctx, field.Path, oc.submitted)
+			if bail {
+				return messages, true, nil
+			}
 			continue
 		}
 
+		var reads []string
+		if querycheck.From(ctx) != nil {
+			r.ruleOtherReads = &reads
+		}
 		err := rule.Validate(ctx, field)
+		r.ruleOtherReads = nil
 		if err == nil {
 			continue
 		}
@@ -444,6 +549,7 @@ func (r *run) checkOne(ctx context.Context, field Field, rules []Rule, bail bool
 			return nil, false, fmt.Errorf("validation: %s: %w", field.Path, err)
 		}
 
+		querycheck.RecordDeps(ctx, field.Path, reads)
 		messages = append(messages, r.message(field, failure))
 		if bail || implicit {
 			return messages, true, nil
@@ -466,14 +572,22 @@ func isBail(rule Rule) bool {
 }
 
 func isBlank(value any) bool {
-	text, ok := value.(string)
+	if value == nil {
+		return true
+	}
+	if text, ok := value.(string); ok {
+		return strings.TrimSpace(text) == ""
+	}
+	if rv := reflect.ValueOf(value); rv.Kind() == reflect.String {
+		return strings.TrimSpace(rv.String()) == ""
+	}
 
-	return value == nil || ok && strings.TrimSpace(text) == ""
+	return false
 }
 
 // withFiles returns the input with each upload at its path, so rules see
 // files as they see other values.
-func withFiles(in Input) map[string]any {
+func withFiles(in Input, root reflect.Type) map[string]any {
 	if len(in.Files) == 0 {
 		if in.Data == nil {
 			return map[string]any{}
@@ -488,7 +602,7 @@ func withFiles(in Input) map[string]any {
 			continue
 		}
 		segments := segmentsOf(ptr)
-		place, _ := walkSegments(in.Type, segments)
+		place, _ := walkSegments(root, segments)
 		var value any = files[0]
 		if len(files) > 1 || kindOfType(place.typ) == List {
 			list := make([]any, len(files))

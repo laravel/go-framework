@@ -196,7 +196,9 @@ type whenGroup struct {
 	rules []validation.Rule
 }
 
-func (whenGroup) Validate(context.Context, validation.Field) error { return nil }
+func (whenGroup) Validate(context.Context, validation.Field) error {
+	panic("validation: rule.When must be used directly inside validation.For")
+}
 
 func (w whenGroup) UnwrapRules() []validation.Rule {
 	return w.rules
@@ -206,6 +208,32 @@ func (w whenGroup) UnwrapRules() []validation.Rule {
 // its default message. Built-in rules also provide a .Message(text) method
 // directly.
 func Message(r validation.Rule, text string) validation.Rule {
+	if r == nil {
+		return nil
+	}
+	if each, ok := r.(EachRule); ok {
+		wrapped := make([]validation.Rule, 0, len(each.rules))
+		for _, item := range each.rules {
+			if item == nil {
+				continue
+			}
+			wrapped = append(wrapped, Message(item, text))
+		}
+		each.rules = wrapped
+		return each
+	}
+	if group, ok := r.(interface{ UnwrapRules() []validation.Rule }); ok {
+		inner := group.UnwrapRules()
+		wrapped := make([]validation.Rule, 0, len(inner))
+		for _, item := range inner {
+			if item == nil {
+				continue
+			}
+			wrapped = append(wrapped, Message(item, text))
+		}
+		return whenGroup{rules: wrapped}
+	}
+
 	return customMessage{inner: r, text: text}
 }
 

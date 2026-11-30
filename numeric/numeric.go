@@ -22,9 +22,13 @@ import (
 	"strings"
 )
 
-// maxExponent limits the exponent accepted by [Parse] so inputs such as
-// 1e999999999 cannot allocate a billion-digit integer.
-const maxExponent = 1000
+// maxExponent limits the exponent and effective scale accepted by [Parse] so
+// inputs such as 1e999999999 or millions of fractional digits cannot allocate
+// huge integers. maxDigits limits the total significant digits accepted.
+const (
+	maxExponent = 1000
+	maxDigits   = 1000
+)
 
 // Decimal is an exact decimal number with a fixed scale, which is the number of
 // digits after the decimal point (for example, 19.990 has a scale of 3). The
@@ -44,8 +48,8 @@ var ten = big.NewInt(10)
 
 // Parse parses a decimal string such as "19.99", "-0.5", or "1.5e3". It
 // preserves trailing fractional zeros, so "19.90" has a scale of 2. Parse
-// returns an error if s is not a valid decimal or if its exponent is outside
-// the range -1000 to 1000.
+// returns an error if s is not a valid decimal, exceeds 1000 significant
+// digits, or has an exponent or effective scale outside -1000 to 1000.
 func Parse(s string) (Decimal, error) {
 	text := s
 	exponent := 0
@@ -62,19 +66,58 @@ func Parse(s string) (Decimal, error) {
 		sign, text = text[:1], text[1:]
 	}
 	whole, fraction, _ := strings.Cut(text, ".")
-	digits := whole + fraction
-	if digits == "" || strings.IndexFunc(digits, func(r rune) bool { return r < '0' || r > '9' }) >= 0 {
+	if len(whole)+len(fraction) == 0 || !allDigits(whole) || !allDigits(fraction) {
 		return Decimal{}, syntaxError(s)
 	}
 
-	unscaled, _ := new(big.Int).SetString(sign+digits, 10)
+	whole = strings.TrimLeft(whole, "0")
 	scale := len(fraction) - exponent
+	if scale > maxExponent || scale < -maxExponent {
+		return Decimal{}, syntaxError(s)
+	}
+
+	fracTrim := strings.TrimRight(fraction, "0")
+	if whole == "" && fracTrim == "" {
+		if scale < 0 {
+			scale = 0
+		}
+		return Decimal{new(big.Int), int32(scale)}, nil
+	}
+
+	var sigLen, shift int
+	switch {
+	case fracTrim == "":
+		wholeSig := strings.TrimRight(whole, "0")
+		sigLen = len(wholeSig)
+		shift = exponent + (len(whole) - len(wholeSig))
+	case whole == "":
+		sigLen = len(strings.TrimLeft(fracTrim, "0"))
+		shift = exponent - len(fracTrim)
+	default:
+		sigLen = len(whole) + len(fracTrim)
+		shift = exponent - len(fracTrim)
+	}
+	if sigLen > maxDigits || shift > maxExponent || shift < -maxExponent {
+		return Decimal{}, syntaxError(s)
+	}
+
+	unscaled, _ := new(big.Int).SetString(sign+whole+fraction, 10)
 	if scale < 0 {
 		unscaled.Mul(unscaled, pow10(-scale))
 		scale = 0
 	}
 
 	return Decimal{unscaled, int32(scale)}, nil
+}
+
+func allDigits(s string) bool {
+	for i := range len(s) {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+
+	return true
 }
 
 func syntaxError(s string) error {

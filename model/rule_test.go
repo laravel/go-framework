@@ -2,8 +2,10 @@ package model_test
 
 import (
 	"context"
+	"math"
 	"strings"
 	"testing"
+	"time"
 
 	"go.laravel.com/db"
 	"go.laravel.com/model"
@@ -26,8 +28,8 @@ func (e *nestedSlugEntry) Rules() validation.Rules {
 	return validation.For(e, rule.Field(&e.Slug, model.Unique[Post]()))
 }
 
-func validateData(ctx context.Context, rules validation.Rules, data map[string]any) (validation.Errors, error) {
-	return validation.Validator{Rules: rules}.Validate(ctx, validation.Input{Data: data})
+func validateTarget(ctx context.Context, target any, rules validation.Rules) (validation.Errors, error) {
+	return validation.Validator{Rules: rules}.Validate(ctx, validation.Input{Target: target})
 }
 
 func TestModelUniqueAndExistsRules(t *testing.T) {
@@ -59,7 +61,8 @@ func TestModelUniqueAndExistsRules(t *testing.T) {
 			)
 
 			// Existing slug fails Unique; missing ID fails Exists.
-			errs, err := validateData(ctx, rules, map[string]any{"slug": "hello", "post_id": int64(9999)})
+			f.Slug, f.PostID = "hello", 9999
+			errs, err := validateTarget(ctx, f, rules)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -71,7 +74,8 @@ func TestModelUniqueAndExistsRules(t *testing.T) {
 			}
 
 			// Unused slug passes Unique; existing ID passes Exists.
-			errs, err = validateData(ctx, rules, map[string]any{"slug": "brand-new", "post_id": hello.ID})
+			f.Slug, f.PostID = "brand-new", hello.ID
+			errs, err = validateTarget(ctx, f, rules)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -85,13 +89,13 @@ func TestModelUniqueAndExistsRules(t *testing.T) {
 				URLSlug    string `json:"url_slug"`
 				ParentSlug string `json:"parent_slug"`
 			}
-			f := &form{}
+			f := &form{URLSlug: "hello", ParentSlug: "missing"}
 			rules := validation.For(f,
 				rule.Field(&f.URLSlug, model.Unique[Post]("slug").Message("That slug is taken.")),
 				rule.Field(&f.ParentSlug, model.Exists[Post]("slug").Message("Pick an existing post.")),
 			)
 
-			errs, err := validateData(ctx, rules, map[string]any{"url_slug": "hello", "parent_slug": "missing"})
+			errs, err := validateTarget(ctx, f, rules)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -102,7 +106,8 @@ func TestModelUniqueAndExistsRules(t *testing.T) {
 				t.Fatalf("parent_slug errors = %v", got)
 			}
 
-			errs, err = validateData(ctx, rules, map[string]any{"url_slug": "fresh", "parent_slug": "popular"})
+			f.URLSlug, f.ParentSlug = "fresh", "popular"
+			errs, err = validateTarget(ctx, f, rules)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -117,7 +122,6 @@ func TestModelUniqueAndExistsRules(t *testing.T) {
 			}
 			b := &batch{Items: []nestedSlugEntry{{Slug: "hello"}, {Slug: "fresh"}}}
 			errs, err := validation.Validator{Rules: validation.For(b)}.Validate(ctx, validation.Input{
-				Data:   map[string]any{"items": []any{map[string]any{"slug": "hello"}, map[string]any{"slug": "fresh"}}},
 				Target: b,
 			})
 			if err != nil {
@@ -137,9 +141,9 @@ func TestModelUniqueAndExistsRules(t *testing.T) {
 			}
 			check := func(name string, target any, slug string, wantPass bool) {
 				t.Helper()
-				f := &form{}
+				f := &form{Slug: slug}
 				rules := validation.For(f, rule.Field(&f.Slug, model.Unique[Post]().Ignore(target)))
-				errs, err := validateData(ctx, rules, map[string]any{"slug": slug})
+				errs, err := validateTarget(ctx, f, rules)
 				if err != nil {
 					t.Fatalf("%s: %v", name, err)
 				}
@@ -159,6 +163,81 @@ func TestModelUniqueAndExistsRules(t *testing.T) {
 			check("raw ID other row", hello.ID, "popular", false)
 			check("untyped nil", nil, "hello", false)
 			check("typed nil pointer", (*Post)(nil), "hello", false)
+			check("typed nil ID pointer", (*int64)(nil), "hello", false)
+		})
+
+		t.Run("typed nil pointers in Ignore and Where match NULL instead of bypassing", func(t *testing.T) {
+			type form struct {
+				Slug   string `json:"slug"`
+				PostID int64  `json:"post_id"`
+			}
+			var nilID *int64
+			var nilTime *time.Time
+
+			// rule.Unique.Ignore(typedNil) must not generate "id <> NULL" (which would bypass uniqueness).
+			f := &form{Slug: "hello"}
+			errs, err := validateTarget(ctx, f, validation.For(f,
+				rule.Field(&f.Slug, rule.Unique("modeltest_posts", "slug").Ignore(nilID)),
+			))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(errs.Messages("slug")) != 1 {
+				t.Fatalf("rule.Unique.Ignore((*int64)(nil)) bypassed uniqueness: %v", errs)
+			}
+
+			// rule.Unique.Where and model.Unique.Where with typed nil match NULL rows (draft has published_at IS NULL).
+			f.Slug = "draft"
+			errs, err = validateTarget(ctx, f, validation.For(f,
+				rule.Field(&f.Slug, rule.Unique("modeltest_posts", "slug").Where("published_at", nilTime)),
+			))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(errs.Messages("slug")) != 1 {
+				t.Fatalf("rule.Unique.Where(typedNil) bypassed uniqueness: %v", errs)
+			}
+
+			errs, err = validateTarget(ctx, f, validation.For(f,
+				rule.Field(&f.Slug, model.Unique[Post]().Where("published_at", nilTime)),
+			))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(errs.Messages("slug")) != 1 {
+				t.Fatalf("model.Unique.Where(typedNil) bypassed uniqueness: %v", errs)
+			}
+
+			// rule.Exists.Where and model.Exists.Where with typed nil match NULL rows (draft passes, popular fails).
+			f.PostID = draft.ID
+			errs, err = validateTarget(ctx, f, validation.For(f,
+				rule.Field(&f.PostID, rule.Exists("modeltest_posts", "id").Where("published_at", nilTime)),
+			))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(errs) != 0 {
+				t.Fatalf("rule.Exists.Where(typedNil) failed for NULL row: %v", errs)
+			}
+			errs, err = validateTarget(ctx, f, validation.For(f,
+				rule.Field(&f.PostID, model.Exists[Post]().Where("published_at", nilTime)),
+			))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(errs) != 0 {
+				t.Fatalf("model.Exists.Where(typedNil) failed for NULL row: %v", errs)
+			}
+			f.PostID = popular.ID
+			errs, err = validateTarget(ctx, f, validation.For(f,
+				rule.Field(&f.PostID, model.Exists[Post]().Where("published_at", nilTime)),
+			))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(errs.Messages("post_id")) != 1 {
+				t.Fatalf("model.Exists.Where(typedNil) should fail for non-NULL row: %v", errs)
+			}
 		})
 
 		t.Run("Where and WhereGroup scope queries with model.Builder", func(t *testing.T) {
@@ -170,7 +249,7 @@ func TestModelUniqueAndExistsRules(t *testing.T) {
 			baseExists := model.Exists[Post]()
 
 			// Where("published_at", nil) restricts to drafts; WhereGroup wraps OR in parentheses.
-			f := &form{}
+			f := &form{Slug: "hello", PostID: draft.ID}
 			rules := validation.For(f,
 				rule.Field(&f.Slug, baseUnique.WhereGroup(func(q *model.Builder[Post]) *model.Builder[Post] {
 					return q.WhereEq("votes", 99).OrWhereEq("votes", 500)
@@ -179,7 +258,7 @@ func TestModelUniqueAndExistsRules(t *testing.T) {
 			)
 
 			// "hello" has 12 votes (outside WhereGroup) so it passes Unique; draft.ID has NULL published_at so it passes Exists.
-			errs, err := validateData(ctx, rules, map[string]any{"slug": "hello", "post_id": draft.ID})
+			errs, err := validateTarget(ctx, f, rules)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -188,7 +267,8 @@ func TestModelUniqueAndExistsRules(t *testing.T) {
 			}
 
 			// "popular" has 99 votes (inside WhereGroup) so it fails; popular.ID is published so it fails Where("published_at", nil).
-			errs, err = validateData(ctx, rules, map[string]any{"slug": "popular", "post_id": popular.ID})
+			f.Slug, f.PostID = "popular", popular.ID
+			errs, err = validateTarget(ctx, f, rules)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -197,10 +277,11 @@ func TestModelUniqueAndExistsRules(t *testing.T) {
 			}
 
 			// Base rules were not mutated by chained calls.
-			errs, err = validateData(ctx, validation.For(f,
+			f.Slug, f.PostID = "hello", popular.ID
+			errs, err = validateTarget(ctx, f, validation.For(f,
 				rule.Field(&f.Slug, baseUnique),
 				rule.Field(&f.PostID, baseExists),
-			), map[string]any{"slug": "hello", "post_id": popular.ID})
+			))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -226,14 +307,14 @@ func TestModelUniqueAndExistsRules(t *testing.T) {
 				Code   string `json:"code"`
 				ItemID int64  `json:"item_id"`
 			}
-			f := &form{}
+			f := &form{Code: "ALPHA", ItemID: 7}
 			rules := validation.For(f,
 				rule.Field(&f.Code, model.Unique[customKeyModel]().Ignore(&alpha)),
 				rule.Field(&f.ItemID, model.Exists[customKeyModel]()),
 			)
 
 			// Same row's code is ignored via item_id; item_id 7 exists.
-			errs, err := validateData(ctx, rules, map[string]any{"code": "ALPHA", "item_id": int64(7)})
+			errs, err := validateTarget(ctx, f, rules)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -242,7 +323,8 @@ func TestModelUniqueAndExistsRules(t *testing.T) {
 			}
 
 			// Another row's code still fails; item_id 99 doesn't exist.
-			errs, err = validateData(ctx, rules, map[string]any{"code": "BETA", "item_id": int64(99)})
+			f.Code, f.ItemID = "BETA", 99
+			errs, err = validateTarget(ctx, f, rules)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -348,6 +430,79 @@ func TestModelRulePanics(t *testing.T) {
 		assertPanicsWith(t, "not a join-row wrapper", func() {
 			model.Exists[joinPost]()
 		})
+	})
+}
+
+func TestModelUniqueAndExistsRejectHighBitUint64WithoutDBError(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		type form struct {
+			ExistsID uint64 `json:"exists_id"`
+			UniqueID uint64 `json:"unique_id"`
+		}
+		f := &form{ExistsID: math.MaxUint64, UniqueID: math.MaxUint64}
+		rules := validation.For(f,
+			rule.Field(&f.ExistsID, model.Exists[Post]()),
+			rule.Field(&f.UniqueID, model.Unique[Post]("id")),
+		)
+		errs, err := validation.Validator{Rules: rules}.Validate(ctx, validation.Input{
+			Data:   map[string]any{"exists_id": uint64(math.MaxUint64), "unique_id": uint64(math.MaxUint64)},
+			Target: f,
+		})
+		if err != nil {
+			t.Fatalf("expected validation failure instead of DB error, got: %v", err)
+		}
+		if len(errs.Messages("exists_id")) == 0 || len(errs.Messages("unique_id")) == 0 {
+			t.Fatalf("expected both exists_id and unique_id to fail validation, got %v", errs)
+		}
+	})
+}
+
+func TestDirectStructUniqueAndExistsValidateBoundValues(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+
+		hello, err := model.Query[Post]().WhereEq("slug", "hello").First(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		type form struct {
+			RuleUniqueID  int64  `json:"rule_unique_id"`
+			RuleExistsID  int64  `json:"rule_exists_id"`
+			ModelUniqueID int64  `json:"model_unique_id"`
+			ModelExistsID int64  `json:"model_exists_id"`
+			Slug          string `json:"slug"`
+		}
+		f := &form{
+			RuleUniqueID:  hello.ID,
+			RuleExistsID:  hello.ID,
+			ModelUniqueID: 999999,
+			ModelExistsID: hello.ID,
+			Slug:          "brand-new-slug",
+		}
+		rules := validation.For(f,
+			rule.Field(&f.RuleUniqueID, rule.Unique("modeltest_posts", "id")),
+			rule.Field(&f.RuleExistsID, rule.Exists("modeltest_posts", "id")),
+			rule.Field(&f.ModelUniqueID, model.Unique[Post]("id")),
+			rule.Field(&f.ModelExistsID, model.Exists[Post]()),
+			rule.Field(&f.Slug, rule.Unique("modeltest_posts", "slug")),
+		)
+
+		errs, err := validation.Validator{Rules: rules}.Validate(ctx, validation.Input{
+			Target: f,
+		})
+		if err != nil {
+			t.Fatalf("unexpected error on bound values: %v", err)
+		}
+		if len(errs.Messages("rule_unique_id")) != 1 {
+			t.Errorf("expected existing rule_unique_id=%d to fail Unique, got %v", hello.ID, errs)
+		}
+		for _, field := range []string{"rule_exists_id", "model_unique_id", "model_exists_id", "slug"} {
+			if len(errs.Messages(field)) != 0 {
+				t.Errorf("expected %s to pass, got %v", field, errs.Messages(field))
+			}
+		}
 	})
 }
 

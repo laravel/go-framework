@@ -155,12 +155,13 @@ type pointerRange struct {
 }
 
 type fieldIndex struct {
-	root      reflect.Type
-	baseStart uintptr
-	baseEnd   uintptr
-	byKey     map[fieldKey]fieldInfo
-	ambiguous map[fieldKey]bool
-	pointers  []pointerRange
+	root          reflect.Type
+	baseStart     uintptr
+	baseEnd       uintptr
+	byKey         map[fieldKey]fieldInfo
+	ambiguous     map[fieldKey]bool
+	pointers      []pointerRange
+	scalarStructs []pointerRange
 }
 
 func indexFields(elem reflect.Value) *fieldIndex {
@@ -210,11 +211,21 @@ func (idx *fieldIndex) walk(elem reflect.Value, prefix, ambiguousParent string) 
 			})
 		}
 
-		// Recurse into inline value structs so value-nested cross-field references
-		// like &c.Shipping.Country resolve cleanly. Skip Sometimes[T], whose Value
-		// and Present fields are internal wrappers rather than nested JSON keys.
-		if f.Type.Kind() == reflect.Struct && !dot.Sometimes(f.Type) {
+		// Recurse into inline plain value structs so value-nested cross-field
+		// references like &c.Shipping.Country resolve cleanly. Skip Sometimes[T]
+		// and scalar structs (such as time.Time, date.Date, numeric.Decimal, and
+		// encoding.TextUnmarshaler types), which bind as scalar text rather than
+		// nested JSON objects.
+		if isPlainStruct(f.Type) {
 			idx.walk(fv, path, ambiguousName)
+		} else if f.Type.Kind() == reflect.Struct && !dot.Sometimes(f.Type) {
+			fs := fv.UnsafeAddr()
+			idx.scalarStructs = append(idx.scalarStructs, pointerRange{
+				start: fs,
+				end:   fs + f.Type.Size(),
+				field: path,
+				elem:  f.Type,
+			})
 		}
 	}
 }
@@ -246,6 +257,11 @@ func (idx *fieldIndex) lookup(ptr any) fieldInfo {
 			panic(fmt.Sprintf("validation: cannot reference a field through pointer field %s.%s; define rules on %s or guard with rule.When", idx.root, pr.field, pr.elem))
 		}
 	}
+	for _, sr := range idx.scalarStructs {
+		if addr >= sr.start && addr < sr.end {
+			panic(fmt.Sprintf("validation: cannot reference subfield inside scalar field %s.%s (%s); validate %s.%s directly", idx.root, sr.field, sr.elem, idx.root, sr.field))
+		}
+	}
 	if addr >= idx.baseStart && addr < idx.baseEnd {
 		panic(fmt.Sprintf("validation: field pointer of type %T on %s refers to an unexported or json:\"-\" field", ptr, idx.root))
 	}
@@ -257,8 +273,10 @@ func (idx *fieldIndex) resolvePath(ptr any) string {
 	return idx.lookup(ptr).path
 }
 
-// isInvalidKey reports whether a field path matches an invalid-message pattern.
-func matchesScopedPattern(base []string, bound bool, pattern string, segments []string) bool {
+// matchesScopedPattern reports whether concrete path segments match a rule's
+// concrete base followed by its dot-separated pattern (where "*" matches any
+// single segment).
+func matchesScopedPattern(base []string, pattern string, segments []string) bool {
 	var patSegs []string
 	if pattern != "" {
 		patSegs = strings.Split(pattern, ".")
@@ -267,11 +285,7 @@ func matchesScopedPattern(base []string, bound bool, pattern string, segments []
 		return false
 	}
 	for i, b := range base {
-		if bound {
-			if b != segments[i] {
-				return false
-			}
-		} else if b != "*" && b != segments[i] {
+		if b != segments[i] {
 			return false
 		}
 	}

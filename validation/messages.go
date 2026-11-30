@@ -72,7 +72,7 @@ func upperFirst(text string) string {
 
 func (r *run) labelOf(path string, segments []string) string {
 	for _, entry := range r.labels {
-		if matchesScopedPattern(entry.base, entry.bound, entry.pattern, segments) {
+		if matchesScopedPattern(entry.base, entry.pattern, segments) {
 			return entry.text
 		}
 	}
@@ -82,7 +82,7 @@ func (r *run) labelOf(path string, segments []string) string {
 
 func (r *run) invalidMessage(segments []string) (string, bool) {
 	for _, entry := range r.invalidMsgs {
-		if matchesScopedPattern(entry.base, entry.bound, entry.pattern, segments) {
+		if matchesScopedPattern(entry.base, entry.pattern, segments) {
 			return entry.text, true
 		}
 	}

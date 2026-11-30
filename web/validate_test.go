@@ -20,6 +20,67 @@ import (
 	"go.laravel.com/webtest"
 )
 
+// queryClient returns a JSON client whose handler binds the query string into
+// a fresh struct from defaults with QueryInto and responds with that struct as
+// JSON.
+func queryClient[T any](t *testing.T, defaults func() T) *webtest.Client {
+	return client(t, func(r *web.Request) *web.Response {
+		form := defaults()
+		if err := r.QueryInto(&form); err != nil {
+			return web.Fail(err)
+		}
+
+		return web.JSON(form)
+	}).WithHeader("Accept", "application/json")
+}
+
+// validateClient returns a JSON client whose handler validates the body as a
+// T and responds with 204 No Content when it passes.
+func validateClient[T any](t *testing.T) *webtest.Client {
+	return client(t, func(r *web.Request) *web.Response {
+		if _, err := r.Validate[T](); err != nil {
+			return web.Fail(err)
+		}
+
+		return web.NoContent()
+	}).WithHeader("Accept", "application/json")
+}
+
+// A requestCase is a request and the response it must get: its status, and
+// then the JSON at path, the whole JSON body, or the fields that failed.
+type requestCase struct {
+	query   string
+	body    any
+	status  int
+	path    string
+	want    any
+	invalid []string
+}
+
+// assertRequests sends each case's query as a GET, or its body as a JSON POST,
+// and checks the response.
+func assertRequests(t *testing.T, c *webtest.Client, cases []requestCase) {
+	t.Helper()
+
+	for _, tc := range cases {
+		var res *webtest.Response
+		if tc.query != "" {
+			res = c.Get(tc.query)
+		} else {
+			res = c.PostJSON("/", tc.body)
+		}
+		res.AssertStatus(tc.status)
+		switch {
+		case tc.path != "":
+			res.AssertJSONPath(tc.path, tc.want)
+		case tc.want != nil:
+			res.AssertJSON(tc.want)
+		case tc.invalid != nil:
+			res.AssertInvalid(tc.invalid...)
+		}
+	}
+}
+
 type updateProfile struct {
 	Name     string `json:"name"`
 	Age      int    `json:"age"`
@@ -84,13 +145,11 @@ func TestRulesFromTheRequestSeeTheBoundInputAndTheHandlersFields(t *testing.T) {
 		return web.NoContent()
 	})
 
-	c.PostJSON("/", map[string]any{"kind": "http", "target": "example.com"}).
-		AssertStatus(http.StatusUnprocessableEntity).
-		AssertJSONPath("errors.target", []string{"The target field must be a valid URL."})
-	c.PostJSON("/", map[string]any{"kind": "ping", "target": "example.com"}).AssertNoContent()
-	c.PostJSON("/", map[string]any{"kind": "ping", "target": "status.example.com.internal"}).
-		AssertStatus(http.StatusUnprocessableEntity).
-		AssertJSONPath("errors.target", []string{"The target field must not be greater than 20 characters."})
+	assertRequests(t, c, []requestCase{
+		{body: map[string]any{"kind": "http", "target": "example.com"}, status: http.StatusUnprocessableEntity, path: "errors.target", want: []string{"The target field must be a valid URL."}},
+		{body: map[string]any{"kind": "ping", "target": "example.com"}, status: http.StatusNoContent},
+		{body: map[string]any{"kind": "ping", "target": "status.example.com.internal"}, status: http.StatusUnprocessableEntity, path: "errors.target", want: []string{"The target field must not be greater than 20 characters."}},
+	})
 	c.PostJSON("/?flags-down", map[string]any{"kind": "ping", "target": "example.com"}).
 		AssertStatus(http.StatusInternalServerError)
 }
@@ -248,12 +307,10 @@ func TestAnEmbeddedFieldThatIsntAStructIsNamedByItsType(t *testing.T) {
 		return web.JSON(form.Tags)
 	})
 
-	c.PostJSON("/", map[string]any{"title": "Go", "Tags": []string{"web", "go"}}).
-		AssertOK().
-		AssertJSON([]string{"web", "go"})
-	c.PostJSON("/", map[string]any{"title": "Go", "Tags": "web"}).
-		AssertStatus(http.StatusUnprocessableEntity).
-		AssertJSONPath("errors", map[string][]string{"Tags": {"The tags field must be a list."}})
+	assertRequests(t, c, []requestCase{
+		{body: map[string]any{"title": "Go", "Tags": []string{"web", "go"}}, status: http.StatusOK, want: []string{"web", "go"}},
+		{body: map[string]any{"title": "Go", "Tags": "web"}, status: http.StatusUnprocessableEntity, path: "errors", want: map[string][]string{"Tags": {"The tags field must be a list."}}},
+	})
 }
 
 type Paging struct {
@@ -391,18 +448,12 @@ func TestQueryDropsOptionalInvalidFieldsAndKeepsDefaults(t *testing.T) {
 		return web.JSON(filters)
 	}).Through(middleware.TrimStrings{}, middleware.ConvertEmptyStrings{}))
 
-	c.Get("/?priority=bogus&page=0&assignee=7&q=bookmarked&labels[]=1&labels[]=urgent").
-		AssertOK().
-		AssertJSON(map[string]any{"priority": "", "page": 1, "assignee": 7, "labels": []int{}})
-	c.Get("/?priority=high&page=abc&assignee=me&q=bug&labels[]=1&labels[]=2").
-		AssertOK().
-		AssertJSON(map[string]any{"priority": "high", "page": 1, "assignee": 0, "q": "bug", "labels": []int{1, 2}})
-	c.Get("/?page=").
-		AssertOK().
-		AssertJSON(map[string]any{"priority": "", "page": 1, "assignee": 0, "labels": []int{}})
-	c.Get("/?page=3").
-		AssertOK().
-		AssertJSON(map[string]any{"priority": "", "page": 3, "assignee": 0, "labels": []int{}})
+	assertRequests(t, c, []requestCase{
+		{query: "/?priority=bogus&page=0&assignee=7&q=bookmarked&labels[]=1&labels[]=urgent", status: http.StatusOK, want: map[string]any{"priority": "", "page": 1, "assignee": 7, "labels": []int{}}},
+		{query: "/?priority=high&page=abc&assignee=me&q=bug&labels[]=1&labels[]=2", status: http.StatusOK, want: map[string]any{"priority": "high", "page": 1, "assignee": 0, "q": "bug", "labels": []int{1, 2}}},
+		{query: "/?page=", status: http.StatusOK, want: map[string]any{"priority": "", "page": 1, "assignee": 0, "labels": []int{}}},
+		{query: "/?page=3", status: http.StatusOK, want: map[string]any{"priority": "", "page": 3, "assignee": 0, "labels": []int{}}},
+	})
 
 	// Query ignores the request body completely.
 	c.PostJSON("/?priority=high", map[string]any{"priority": "low", "page": 9, "assignee": 42}).
@@ -489,19 +540,13 @@ func TestQueryEnforcesConditionalRequiredRules(t *testing.T) {
 	}).WithHeader("Accept", "application/json")
 
 	// Missing `to` when `from` is present fails with 400.
-	c.Get("/?from=2026-01-10").
-		AssertStatus(http.StatusBadRequest).
-		AssertJSONPath("errors.to", []string{"The to field is required."})
-
-	// Invalid `to` when `from` is present fails with 400 using the date error.
-	c.Get("/?from=2026-01-10&to=nope").
-		AssertStatus(http.StatusBadRequest).
-		AssertJSONPath("errors.to", []string{"The to field must be a valid date."})
-
-	// Invalid `to` when `from` is absent falls back leniently to nil.
-	c.Get("/?to=nope").
-		AssertOK().
-		AssertJSON(map[string]any{"from": nil, "to": nil})
+	assertRequests(t, c, []requestCase{
+		{query: "/?from=2026-01-10", status: http.StatusBadRequest, path: "errors.to", want: []string{"The to field is required."}},
+		// Invalid `to` when `from` is present fails with 400 using the date error.
+		{query: "/?from=2026-01-10&to=nope", status: http.StatusBadRequest, path: "errors.to", want: []string{"The to field must be a valid date."}},
+		// Invalid `to` when `from` is absent falls back leniently to nil.
+		{query: "/?to=nope", status: http.StatusOK, want: map[string]any{"from": nil, "to": nil}},
+	})
 }
 
 func TestInvalidAnswersAsAFailedValidation(t *testing.T) {
@@ -650,13 +695,7 @@ func (f *signUpWithUploads) Rules() validation.Rules {
 func TestAnUploadSharesItsPathWithNoOtherInput(t *testing.T) {
 	gif := []byte("GIF89a\x01\x00\x01\x00\x00\x00\x00;")
 	script := []byte("<?php system($_GET['c']);")
-	c := client(t, func(r *web.Request) *web.Response {
-		if _, err := r.Validate[signUpWithUploads](); err != nil {
-			return web.Fail(err)
-		}
-
-		return web.NoContent()
-	}).WithHeader("Accept", "application/json")
+	c := validateClient[signUpWithUploads](t)
 
 	// Validation reads only the body, so a query parameter named avatar
 	// cannot collide with or poison an avatar file upload, while a text
@@ -829,10 +868,10 @@ func TestTimeFieldsUseTheSameFormatAsTheDateTimeRule(t *testing.T) {
 		return web.JSON(map[string]string{"starts_at": form.StartsAt.UTC().Format(time.RFC3339), "on": form.On.String()})
 	})
 
-	c.PostJSON("/", map[string]string{"starts_at": "2024-02-29t09:30:00-05:00", "ends_at": "2024-02-29t10:30:00-05:00", "on": "2024-02-29"}).
-		AssertOK().AssertJSON(map[string]string{"starts_at": "2024-02-29T14:30:00Z", "on": "2024-02-29"})
-	c.PostJSON("/", map[string]string{"starts_at": "2024-02-29T09:30:00+01:60", "ends_at": "2024-02-29T10:30:00+01:60", "on": "0000-02-29"}).
-		AssertStatus(422).AssertInvalid("starts_at", "ends_at", "on")
+	assertRequests(t, c, []requestCase{
+		{body: map[string]string{"starts_at": "2024-02-29t09:30:00-05:00", "ends_at": "2024-02-29t10:30:00-05:00", "on": "2024-02-29"}, status: http.StatusOK, want: map[string]string{"starts_at": "2024-02-29T14:30:00Z", "on": "2024-02-29"}},
+		{body: map[string]string{"starts_at": "2024-02-29T09:30:00+01:60", "ends_at": "2024-02-29T10:30:00+01:60", "on": "0000-02-29"}, status: 422, invalid: []string{"starts_at", "ends_at", "on"}},
+	})
 }
 
 type dottedMapForm struct {
@@ -943,13 +982,7 @@ func (f *bypassForm) Rules() validation.Rules {
 }
 
 func TestValidationBypassPayloads(t *testing.T) {
-	c := client(t, func(r *web.Request) *web.Response {
-		if _, err := r.Validate[bypassForm](); err != nil {
-			return web.Fail(err)
-		}
-
-		return web.NoContent()
-	}).WithHeader("Accept", "application/json")
+	c := validateClient[bypassForm](t)
 
 	// Special map keys (dots, asterisks, empty string, backslashes, slashes, tildes,
 	// and Laravel PHP placeholder names) must all be validated in JSON and form bodies.

@@ -2,6 +2,7 @@ package rule_test
 
 import (
 	"context"
+	"encoding"
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
@@ -16,6 +17,9 @@ import (
 	"github.com/google/go-cmp/cmp"
 
 	laravel "go.laravel.com"
+	"go.laravel.com/date"
+	"go.laravel.com/internal/dot"
+	"go.laravel.com/internal/scalar"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/validation"
 	"go.laravel.com/validation/rule"
@@ -88,14 +92,12 @@ func validate(t *testing.T, rules validation.Rules, data map[string]any) map[str
 	return validateAs(t, reflect.TypeFor[order](), rules, data)
 }
 
-// validateAs validates data against typ (and optional explicit rules).
+// validateAs binds data into a new instance of typ and validates it.
 func validateAs(t *testing.T, typ reflect.Type, rules validation.Rules, data map[string]any) map[string][]string {
 	t.Helper()
 
-	failed, err := validation.Validator{Rules: rules}.Validate(t.Context(), validation.Input{Data: data, Type: typ})
-	if err != nil {
-		t.Fatal(err)
-	}
+	target := bindTestTarget(typ, data)
+	failed := mustValidate(t, rules, validation.Input{Data: data, Target: target})
 
 	got := map[string][]string{}
 	for _, field := range failed {
@@ -105,14 +107,128 @@ func validateAs(t *testing.T, typ reflect.Type, rules validation.Rules, data map
 	return got
 }
 
+// bindTestTarget populates a fresh struct pointer of typ from data for unit
+// tests that exercise rules with raw map inputs.
+func bindTestTarget(typ reflect.Type, data map[string]any) any {
+	ptr := reflect.New(typ)
+	bindTestValue(ptr.Elem(), data)
+
+	return ptr.Interface()
+}
+
+var testTextUnmarshaler = reflect.TypeFor[encoding.TextUnmarshaler]()
+
+func bindTestValue(dst reflect.Value, val any) {
+	if val == nil {
+		return
+	}
+	if dot.Sometimes(dst.Type()) {
+		dst.Field(1).SetBool(true)
+		bindTestValue(dst.Field(0), val)
+		return
+	}
+	if dst.Kind() == reflect.Pointer {
+		dst.Set(reflect.New(dst.Type().Elem()))
+		bindTestValue(dst.Elem(), val)
+		return
+	}
+	if dst.CanAddr() && dst.Addr().Type().Implements(testTextUnmarshaler) {
+		if rv := reflect.ValueOf(val); rv.Type().AssignableTo(dst.Type()) {
+			dst.Set(rv)
+			return
+		}
+		text := (validation.Field{Value: val}).String()
+		_ = dst.Addr().Interface().(encoding.TextUnmarshaler).UnmarshalText([]byte(text))
+		return
+	}
+	switch dst.Kind() {
+	case reflect.Interface:
+		if dst.NumMethod() == 0 {
+			dst.Set(reflect.ValueOf(val))
+		}
+	case reflect.String:
+		if s, ok := val.(string); ok {
+			dst.SetString(s)
+		}
+	case reflect.Bool:
+		if b, ok := scalar.ParseBool(val); ok {
+			dst.SetBool(b)
+		}
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		if n, ok := scalar.ParseInt(val, ""); ok && !dst.OverflowInt(n) {
+			dst.SetInt(n)
+		}
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		if n, neg, ok := scalar.ParseUint(val, ""); !neg && ok && !dst.OverflowUint(n) {
+			dst.SetUint(n)
+		}
+	case reflect.Float32, reflect.Float64:
+		if n, ok := (validation.Field{Value: val}).Number(); ok && !dst.OverflowFloat(n) {
+			dst.SetFloat(n)
+		}
+	case reflect.Slice:
+		if list, ok := val.([]any); ok {
+			s := reflect.MakeSlice(dst.Type(), len(list), len(list))
+			for i, item := range list {
+				bindTestValue(s.Index(i), item)
+			}
+			dst.Set(s)
+		}
+	case reflect.Array:
+		if list, ok := val.([]any); ok {
+			for i := 0; i < len(list) && i < dst.Len(); i++ {
+				bindTestValue(dst.Index(i), list[i])
+			}
+		}
+	case reflect.Map:
+		if m, ok := val.(map[string]any); ok && dst.Type().Key().Kind() == reflect.String {
+			out := reflect.MakeMapWithSize(dst.Type(), len(m))
+			for k, item := range m {
+				elem := reflect.New(dst.Type().Elem()).Elem()
+				bindTestValue(elem, item)
+				out.SetMapIndex(reflect.ValueOf(k).Convert(dst.Type().Key()), elem)
+			}
+			dst.Set(out)
+		}
+	case reflect.Struct:
+		if rv := reflect.ValueOf(val); rv.Type().AssignableTo(dst.Type()) {
+			dst.Set(rv)
+			return
+		}
+		if m, ok := val.(map[string]any); ok {
+			for _, f := range dot.Fields(dst.Type()) {
+				raw, present := m[f.Name]
+				if !present {
+					continue
+				}
+				fv, err := dst.FieldByIndexErr(f.Index)
+				if err != nil {
+					continue
+				}
+				bindTestValue(fv, raw)
+			}
+		}
+	}
+}
+
+// mustValidate validates in against rules, or the target's own rules when
+// rules is empty, and fails the test if validation can't complete.
+func mustValidate(t *testing.T, rules validation.Rules, in validation.Input) validation.Errors {
+	t.Helper()
+
+	errs, err := validation.Validator{Rules: rules}.Validate(t.Context(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return errs
+}
+
 // validateTarget validates data against a bound struct pointer target.
 func validateTarget(t *testing.T, target any, data map[string]any) map[string][]string {
 	t.Helper()
 
-	failed, err := validation.Validator{}.Validate(t.Context(), validation.Input{Data: data, Target: target})
-	if err != nil {
-		t.Fatal(err)
-	}
+	failed := mustValidate(t, validation.Rules{}, validation.Input{Data: data, Target: target})
 
 	got := map[string][]string{}
 	for _, field := range failed {
@@ -370,14 +486,14 @@ func TestRules(t *testing.T) {
 		{
 			name: "integer fails leading zeros and numbers past int64, as PHP's filter_var does",
 			rules: orderRules(func(o *order) []validation.FieldRules {
-				return []validation.FieldRules{rule.Field(&o.Tags, rule.Each(rule.Integer))}
+				return []validation.FieldRules{rule.Field(&o.Anything, rule.Each(rule.Integer))}
 			}),
-			data: map[string]any{"tags": []any{"0", "-0", "+42", "-7", "042", "00", "-042", 1e20, 42.0}},
+			data: map[string]any{"anything": []any{"0", "-0", "+42", "-7", "042", "00", "-042", 1e20, 42.0}},
 			want: map[string][]string{
-				"tags.4": {"The tags.4 field must be an integer."},
-				"tags.5": {"The tags.5 field must be an integer."},
-				"tags.6": {"The tags.6 field must be an integer."},
-				"tags.7": {"The tags.7 field must be an integer."},
+				"anything.4": {"The anything.4 field must be an integer."},
+				"anything.5": {"The anything.5 field must be an integer."},
+				"anything.6": {"The anything.6 field must be an integer."},
+				"anything.7": {"The anything.7 field must be an integer."},
 			},
 		},
 		{
@@ -481,17 +597,10 @@ func (o *orderedOrder) Rules() validation.Rules {
 }
 
 func TestFieldsAreOrderedLikeTheStruct(t *testing.T) {
-	items := make([]any, 11)
-	for i := range items {
-		items[i] = map[string]any{"quantity": 0.0}
-	}
-	failed, err := validation.Validator{}.Validate(t.Context(), validation.Input{
-		Data: map[string]any{"items": items},
-		Type: reflect.TypeFor[orderedOrder](),
+	items := make([]orderedItem, 11)
+	failed := mustValidate(t, validation.Rules{}, validation.Input{
+		Target: &orderedOrder{Items: items},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	var paths []string
 	for _, field := range failed {
@@ -536,13 +645,10 @@ func TestMessagesAndLabelsReplaceTheDefaults(t *testing.T) {
 	target := &labeledOrder{
 		Items: []labeledItem{{}, {Tags: []string{"", "go"}}},
 	}
-	failed, err := validation.Validator{}.Validate(t.Context(), validation.Input{
+	failed := mustValidate(t, validation.Rules{}, validation.Input{
 		Data:   map[string]any{"items": []any{map[string]any{}, map[string]any{"tags": []any{nil, "go"}}}},
 		Target: target,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	want := validation.Errors{
 		{Field: "name", Messages: []string{"Tell us your name."}},
@@ -568,13 +674,10 @@ func (u *importedUser) Rules() validation.Rules {
 	)
 }
 
-func TestAValidatorReadsTheRulesOfItsType(t *testing.T) {
-	in := validation.Input{Data: map[string]any{}, Type: reflect.TypeFor[importedUser]()}
+func TestAValidatorReadsTheRulesOfItsTarget(t *testing.T) {
+	in := validation.Input{Target: &importedUser{}}
 
-	failed, err := validation.Validator{}.Validate(t.Context(), in)
-	if err != nil {
-		t.Fatal(err)
-	}
+	failed := mustValidate(t, validation.Rules{}, in)
 	want := validation.Errors{
 		{Field: "name", Messages: []string{"Every row needs a name."}},
 		{Field: "email", Messages: []string{"The email address field is required."}},
@@ -583,14 +686,9 @@ func TestAValidatorReadsTheRulesOfItsType(t *testing.T) {
 		t.Errorf("errors differ (-want +got):\n%s", diff)
 	}
 
-	// Explicit Validator.Rules replaces the type's own Rules.
+	// Explicit Validator.Rules replaces the target's own Rules.
 	var u importedUser
-	failed, err = validation.Validator{
-		Rules: validation.For(&u, rule.Field(&u.Email, rule.Required).Label("work email")),
-	}.Validate(t.Context(), in)
-	if err != nil {
-		t.Fatal(err)
-	}
+	failed = mustValidate(t, validation.For(&u, rule.Field(&u.Email, rule.Required).Label("work email")), in)
 	want = validation.Errors{{Field: "email", Messages: []string{"The work email field is required."}}}
 	if diff := cmp.Diff(want, failed); diff != "" {
 		t.Errorf("errors with the validator's own rules differ (-want +got):\n%s", diff)
@@ -598,16 +696,10 @@ func TestAValidatorReadsTheRulesOfItsType(t *testing.T) {
 }
 
 func TestAllowedKeysNamesTheUnexpectedKeys(t *testing.T) {
-	var o order
-	failed, err := validation.Validator{
-		Rules: validation.For(&o, rule.Field(&o.Preferences, rule.AllowedKeys("theme").Message("Unknown :attribute: :unexpected."))),
-	}.Validate(t.Context(), validation.Input{
-		Data: map[string]any{"preferences": map[string]any{"theme": "dark", "admin": "1", "root": "1"}},
-		Type: reflect.TypeFor[order](),
+	o := order{Preferences: map[string]string{"theme": "dark", "admin": "1", "root": "1"}}
+	failed := mustValidate(t, validation.For(&o, rule.Field(&o.Preferences, rule.AllowedKeys("theme").Message("Unknown :attribute: :unexpected."))), validation.Input{
+		Target: &o,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	if got := failed.Messages("preferences"); !slices.Equal(got, []string{"Unknown preferences: admin, root."}) {
 		t.Errorf("messages are %q", got)
@@ -638,10 +730,10 @@ func TestCustomRulesAndRuleMessageWrapper(t *testing.T) {
 		t.Errorf("errors differ (-want +got):\n%s", diff)
 	}
 
-	var o order
+	o := order{Name: "x"}
 	_, err := validation.Validator{
 		Rules: validation.For(&o, rule.Field(&o.Name, failing)),
-	}.Validate(t.Context(), validation.Input{Data: map[string]any{"name": "x"}, Type: reflect.TypeFor[order]()})
+	}.Validate(t.Context(), validation.Input{Target: &o})
 	if !errors.Is(err, broken) {
 		t.Errorf("a rule's own error came back as %v, want it wrapped", err)
 	}
@@ -667,7 +759,7 @@ func TestForAndFormMethodPanics(t *testing.T) {
 
 	t.Run("wrong Rules return type panics", func(t *testing.T) {
 		expectPanic(t, "func (*rule_test.plainRules) Rules() validation.Rules", func() {
-			_, _ = validation.Validator{}.Validate(t.Context(), validation.Input{Type: reflect.TypeFor[plainRules](), Data: map[string]any{}})
+			_, _ = validation.Validator{}.Validate(t.Context(), validation.Input{Target: &plainRules{}})
 		})
 	})
 
@@ -801,15 +893,15 @@ func TestTodayRulesCompareWithTheApplicationsDateInUTC(t *testing.T) {
 		rule.Field(&s.UntilAt, rule.TodayOrBefore),
 		rule.Field(&s.Text, rule.Date, rule.AfterToday),
 	)
-	data := map[string]any{
-		"later":    "2026-03-16",
-		"from":     "2026-03-16",
-		"earlier":  "2026-03-16",
-		"until":    "2026-03-17",
-		"until_at": "2026-03-16T01:00:00+02:00",
-		"text":     "tomorrow",
+	s = schedule{
+		Later:   "2026-03-16",
+		From:    "2026-03-16",
+		Earlier: "2026-03-16",
+		Until:   "2026-03-17",
+		UntilAt: "2026-03-16T01:00:00+02:00",
+		Text:    "tomorrow",
 	}
-	failed, err := validation.Validator{Rules: rules}.Validate(client.Context(), validation.Input{Data: data, Type: reflect.TypeFor[schedule]()})
+	failed, err := validation.Validator{Rules: rules}.Validate(client.Context(), validation.Input{Target: &s})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -827,8 +919,8 @@ func TestTodayRulesCompareWithTheApplicationsDateInUTC(t *testing.T) {
 		t.Errorf("errors differ (-want +got):\n%s", diff)
 	}
 
-	data = map[string]any{"later": "2026-03-17", "from": "2026-03-15", "earlier": "2026-03-15", "until": "2026-03-16"}
-	failed, _ = validation.Validator{Rules: rules}.Validate(client.Context(), validation.Input{Data: data, Type: reflect.TypeFor[schedule]()})
+	s = schedule{Later: "2026-03-17", From: "2026-03-15", Earlier: "2026-03-15", Until: "2026-03-16"}
+	failed, _ = validation.Validator{Rules: rules}.Validate(client.Context(), validation.Input{Target: &s})
 	if want := []string{"The from field must be a date after or equal to today."}; !slices.Equal(failed.Messages("from"), want) || len(failed) != 1 {
 		t.Errorf("errors = %v, want only from to fail", failed)
 	}
@@ -1188,15 +1280,10 @@ func TestMimesAcceptsExtensionsAndMIMETypes(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var f uploadForm
-			failed, err := validation.Validator{
-				Rules: validation.For(&f, rule.Field(&f.Attachment, rule.Mimes(test.types...))),
-			}.Validate(t.Context(), validation.Input{
-				Type:  reflect.TypeFor[uploadForm](),
-				Files: map[jsontext.Pointer][]validation.File{"/attachment": {test.file}},
+			failed := mustValidate(t, validation.For(&f, rule.Field(&f.Attachment, rule.Mimes(test.types...))), validation.Input{
+				Target: &f,
+				Files:  map[jsontext.Pointer][]validation.File{"/attachment": {test.file}},
 			})
-			if err != nil {
-				t.Fatal(err)
-			}
 
 			got := map[string][]string{}
 			for field, messages := range failed.All() {
@@ -1310,27 +1397,16 @@ func TestMapKeysWithDotsAsterisksAndEmptyStrings(t *testing.T) {
 
 func TestLargeFailingWildcardListOrdersAndFormatsInLinearTime(t *testing.T) {
 	const count = 5000
-	items := make([]any, count)
-	for i := range items {
-		items[i] = float64(0)
-	}
-
 	type bulk struct {
 		Tags []int `json:"tags"`
 	}
 
-	var b bulk
-	failed, err := validation.Validator{
-		Rules: validation.For(&b,
-			rule.Field(&b.Tags, rule.Each(rule.Min(1).Message(":Attribute must be at least :min.")).Label("tag #:position")),
-		),
-	}.Validate(t.Context(), validation.Input{
-		Type: reflect.TypeFor[bulk](),
-		Data: map[string]any{"tags": items},
+	b := bulk{Tags: make([]int, count)}
+	failed := mustValidate(t, validation.For(&b,
+		rule.Field(&b.Tags, rule.Each(rule.Min(1).Message(":Attribute must be at least :min.")).Label("tag #:position")),
+	), validation.Input{
+		Target: &b,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	if len(failed) != count {
 		t.Fatalf("got %d failed fields, want %d", len(failed), count)
 	}
@@ -1339,5 +1415,170 @@ func TestLargeFailingWildcardListOrdersAndFormatsInLinearTime(t *testing.T) {
 	}
 	if failed[count-1].Field != "tags.4999" || failed[count-1].Messages[0] != "Tag #5000 must be at least 1." {
 		t.Fatalf("last error = %+v", failed[count-1])
+	}
+}
+
+func TestDirectStructTimeDateAndPresenceValidation(t *testing.T) {
+	utc := time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC)
+	plus2 := time.Date(2026, time.January, 2, 5, 4, 5, 0, time.FixedZone("EET", 2*3600))
+	later := time.Date(2026, time.January, 2, 4, 0, 0, 0, time.UTC)
+	day1 := date.Date{Year: 2026, Month: time.January, Day: 2}
+	day2 := date.Date{Year: 2026, Month: time.January, Day: 3}
+
+	type scheduleForm struct {
+		At       time.Time   `json:"at"`
+		OtherAt  time.Time   `json:"other_at"`
+		SameAt   time.Time   `json:"same_at"`
+		Slots    []time.Time `json:"slots"`
+		Day      date.Date   `json:"day"`
+		OtherDay date.Date   `json:"other_day"`
+		Days     []date.Date `json:"days"`
+		AnyAt    any         `json:"any_at"`
+		AnyOther any         `json:"any_other"`
+		AnySlots []any       `json:"any_slots"`
+		AnyDay   any         `json:"any_day"`
+		AnyDays  []any       `json:"any_days"`
+	}
+	var f scheduleForm
+	rules := validation.For(&f,
+		rule.Field(&f.At, rule.NotIn("2026-01-02T03:04:05Z"), rule.Different(&f.OtherAt)),
+		rule.Field(&f.SameAt, rule.Same(&f.OtherAt)),
+		rule.Field(&f.Slots, rule.Each(rule.Distinct)),
+		rule.Field(&f.Day, rule.NotIn("2026-01-02"), rule.Different(&f.OtherDay)),
+		rule.Field(&f.Days, rule.Each(rule.Distinct)),
+		rule.Field(&f.AnyAt, rule.NotIn("2026-01-02T03:04:05Z"), rule.Different(&f.AnyOther)),
+		rule.Field(&f.AnySlots, rule.Each(rule.Distinct)),
+		rule.Field(&f.AnyDay, rule.NotIn("2026-01-02")),
+		rule.Field(&f.AnyDays, rule.Each(rule.Distinct)),
+	)
+
+	// Matching native time.Time (even in a different *time.Location) and date.Date
+	// must fail NotIn, Different, and Distinct, while passing Same.
+	matching := scheduleForm{
+		At:       plus2,
+		OtherAt:  utc,
+		SameAt:   plus2,
+		Slots:    []time.Time{utc, plus2},
+		Day:      day1,
+		OtherDay: day1,
+		Days:     []date.Date{day1, day1},
+		AnyAt:    plus2,
+		AnyOther: utc,
+		AnySlots: []any{utc, plus2},
+		AnyDay:   day1,
+		AnyDays:  []any{day1, day1},
+	}
+	errs := mustValidate(t, rules, validation.Input{Target: &matching})
+	for _, field := range []string{"at", "slots.0", "slots.1", "day", "days.0", "days.1", "any_at", "any_slots.0", "any_slots.1", "any_day", "any_days.0", "any_days.1"} {
+		if len(errs.Messages(field)) == 0 {
+			t.Errorf("expected validation failure on %q, got %v", field, errs)
+		}
+	}
+	if len(errs.Messages("at")) < 2 || len(errs.Messages("day")) < 2 || len(errs.Messages("any_at")) < 2 {
+		t.Errorf("expected both NotIn and Different failures, got %v", errs)
+	}
+	if len(errs.Messages("same_at")) != 0 {
+		t.Errorf("Same on equal instants in different locations failed: %v", errs.Messages("same_at"))
+	}
+
+	// Distinct native time.Time and date.Date values must pass NotIn, Different, and Distinct.
+	distinct := scheduleForm{
+		At:       later,
+		OtherAt:  utc,
+		SameAt:   plus2,
+		Slots:    []time.Time{utc, later},
+		Day:      day2,
+		OtherDay: day1,
+		Days:     []date.Date{day1, day2},
+		AnyAt:    later,
+		AnyOther: utc,
+		AnySlots: []any{utc, later},
+		AnyDay:   day2,
+		AnyDays:  []any{day1, day2},
+	}
+	if errs, err := (validation.Validator{Rules: rules}).Validate(t.Context(), validation.Input{Target: &distinct}); err != nil || len(errs) != 0 {
+		t.Errorf("distinct native time.Time/date.Date values returned unexpected errors: err=%v errs=%v", err, errs)
+	}
+
+	// Direct-struct validation (Data == nil): presence, blankness, zero time/date, nil/empty slices, Sometimes[T].
+	type csvRow struct {
+		Name      string                       `json:"name"`
+		Email     string                       `json:"email"`
+		Age       int                          `json:"age"`
+		Active    bool                         `json:"active"`
+		Note      *string                      `json:"note"`
+		Tags      []string                     `json:"tags"`
+		Empty     []string                     `json:"empty"`
+		At        time.Time                    `json:"at"`
+		Day       date.Date                    `json:"day"`
+		OptSkip   validation.Sometimes[string] `json:"opt_skip"`
+		OptBlank  validation.Sometimes[string] `json:"opt_blank"`
+		OptVal    validation.Sometimes[string] `json:"opt_val"`
+		Forbidden string                       `json:"forbidden"`
+		Blocked   string                       `json:"blocked"`
+	}
+	row := csvRow{
+		Name:      "   ",
+		Email:     "not-an-email",
+		Age:       0,
+		Active:    false,
+		Note:      nil,
+		Tags:      nil,
+		Empty:     []string{},
+		OptSkip:   validation.Sometimes[string]{Present: false},
+		OptBlank:  validation.Sometimes[string]{Value: "", Present: true},
+		OptVal:    validation.Sometimes[string]{Value: "ab", Present: true},
+		Forbidden: "",
+		Blocked:   "present",
+	}
+	rowRules := validation.For(&row,
+		rule.Field(&row.Name, rule.Required, rule.Min(3)),
+		rule.Field(&row.Email, rule.Required, rule.Email),
+		rule.Field(&row.Age, rule.Required, rule.Present, rule.Filled, rule.Min(1)),
+		rule.Field(&row.Active, rule.Required, rule.Declined),
+		rule.Field(&row.Note, rule.Required, rule.Email),
+		rule.Field(&row.Tags, rule.Required, rule.Min(1)),
+		rule.Field(&row.Empty, rule.Required, rule.Min(1)),
+		rule.Field(&row.At, rule.Required, rule.DateTime),
+		rule.Field(&row.Day, rule.Required, rule.Date),
+		rule.Field(&row.OptSkip, rule.Required, rule.Min(5)),
+		rule.Field(&row.OptBlank, rule.Required),
+		rule.Field(&row.OptVal, rule.Required, rule.Min(5)),
+		rule.Field(&row.Forbidden, rule.Prohibited),
+		rule.Field(&row.Blocked, rule.Prohibited),
+	)
+	errs = mustValidate(t, rowRules, validation.Input{Target: &row})
+	wantRow := map[string][]string{
+		"name":      {"The name field is required."},
+		"email":     {"The email field must be a valid email address."},
+		"age":       {"The age field must be at least 1."},
+		"note":      {"The note field is required."},
+		"tags":      {"The tags field is required."},
+		"empty":     {"The empty field is required."},
+		"at":        {"The at field is required."},
+		"day":       {"The day field is required."},
+		"opt_blank": {"The opt blank field is required."},
+		"opt_val":   {"The opt val field must be at least 5 characters."},
+		"blocked":   {"The blocked field is prohibited."},
+	}
+	gotRow := map[string][]string{}
+	for field, msgs := range errs.All() {
+		gotRow[field] = msgs
+	}
+	if diff := cmp.Diff(wantRow, gotRow); diff != "" {
+		t.Errorf("direct-struct validation errors differ (-want +got):\n%s", diff)
+	}
+
+	// Optional zero time/date/nil slice skip non-implicit rules while non-nil empty slice fails Min(1).
+	optRow := csvRow{Tags: nil, Empty: []string{}}
+	optRules := validation.For(&optRow,
+		rule.Field(&optRow.Tags, rule.Min(1)),
+		rule.Field(&optRow.Empty, rule.Min(1)),
+		rule.Field(&optRow.At, rule.DateTime),
+		rule.Field(&optRow.Day, rule.Date),
+	)
+	errs = mustValidate(t, optRules, validation.Input{Target: &optRow})
+	if len(errs) != 1 || len(errs.Messages("empty")) != 1 {
+		t.Errorf("expected only non-nil empty slice to fail Min(1), got %v", errs)
 	}
 }

@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 
+	"go.laravel.com/internal/dbrule"
+	"go.laravel.com/internal/scalar"
 	"go.laravel.com/validation"
 )
 
@@ -141,7 +143,7 @@ func (u UniqueRule[T]) Message(text string) UniqueRule[T] {
 func (u UniqueRule[T]) Validate(ctx context.Context, f validation.Field) error {
 	s := u.lookup.modelSchema()
 	l := u.lookup
-	if u.ignore != nil {
+	if !scalar.IsNil(u.ignore) {
 		l = l.whereGroup(func(q *Builder[T]) *Builder[T] {
 			return q.Where(s.key.Column, "<>", u.ignore)
 		})
@@ -241,7 +243,7 @@ func (l ruleLookup[T]) modelSchema() *schema {
 
 func (l ruleLookup[T]) where(column string, value any) ruleLookup[T] {
 	s := l.modelSchema()
-	if value == nil {
+	if scalar.IsNil(value) {
 		s.column(column)
 
 		return l.whereGroup(func(q *Builder[T]) *Builder[T] {
@@ -273,13 +275,12 @@ func (l ruleLookup[T]) check(ctx context.Context, f validation.Field, rule strin
 		col = inferRuleColumn(s, f.Path)
 	}
 
-	switch f.Value.(type) {
-	case string, float64, int64, bool:
-	default:
+	value, ok := dbrule.QueryValue(f)
+	if !ok {
 		return &validation.Failure{Rule: rule, Message: l.message}
 	}
 
-	q := Query[T]().Where(col, "=", f.Value)
+	q := Query[T]().Where(col, "=", value)
 	for _, filter := range l.filters {
 		q = q.WhereGroup(filter)
 	}

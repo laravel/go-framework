@@ -155,6 +155,72 @@ func TestDontFlashKeepsFieldsOutOfOldInput(t *testing.T) {
 	}
 }
 
+func TestDontFlashHandlesSlicesWildcardsAndNestedPasswords(t *testing.T) {
+	k, _ := kernel(func(r *web.Request) *web.Response {
+		r.SetSession(session.New("", nil))
+		if r.URL.Path == "/with-input" {
+			return web.Back().WithInput()
+		}
+
+		return web.Fail(&web.InputError{Fields: validation.Errors{{Field: "email", Messages: []string{"Invalid."}}}})
+	})
+	k.Errors.DontFlash = []string{"cards.0.number", "cards.*.cvv", "tokens.*"}
+	c := webtest.New(t, k).WithoutRedirects()
+
+	for _, path := range []string{"/invalid", "/with-input"} {
+		res := c.Post(path, url.Values{
+			"user[email]":                 {"taylor@laravel.com"},
+			"user[password]":              {"secret-nested"},
+			"user[password_confirmation]": {"secret-nested"},
+			"user[current_password]":      {"old-secret"},
+			"users[0][name]":              {"Alice"},
+			"users[0][password]":          {"alice-pass"},
+			"cards[0][number]":            {"4111"},
+			"cards[0][cvv]":               {"123"},
+			"cards[0][brand]":             {"visa"},
+			"cards[1][number]":            {"5500"},
+			"cards[1][cvv]":               {"456"},
+			"cards[1][brand]":             {"mastercard"},
+			"tokens[0]":                   {"tok-a"},
+			"tokens[1]":                   {"tok-b"},
+		})
+		old := res.Request.Session()
+
+		if got, _ := old.OldInput("user.email"); got != "taylor@laravel.com" {
+			t.Errorf("%s: user.email = %v, want taylor@laravel.com", path, got)
+		}
+		if got, _ := old.OldInput("users.0.name"); got != "Alice" {
+			t.Errorf("%s: users.0.name = %v, want Alice", path, got)
+		}
+		if got, _ := old.OldInput("cards.0.brand"); got != "visa" {
+			t.Errorf("%s: cards.0.brand = %v, want visa", path, got)
+		}
+		if got, _ := old.OldInput("cards.1.number"); got != "5500" {
+			t.Errorf("%s: cards.1.number = %v, want 5500 (only cards.0.number was excluded)", path, got)
+		}
+		if got, _ := old.OldInput("cards.1.brand"); got != "mastercard" {
+			t.Errorf("%s: cards.1.brand = %v, want mastercard", path, got)
+		}
+
+		excluded := []string{
+			"user.password",
+			"user.password_confirmation",
+			"user.current_password",
+			"users.0.password",
+			"cards.0.number",
+			"cards.0.cvv",
+			"cards.1.cvv",
+			"tokens.0",
+			"tokens.1",
+		}
+		for _, field := range excluded {
+			if value, ok := old.OldInput(field); ok {
+				t.Errorf("%s: old input %s leaked as %v, want it excluded", path, field, value)
+			}
+		}
+	}
+}
+
 var errDeclined = errors.New("the card was declined")
 
 func TestTestsSeeTheErrorAResponseWasRenderedFromAndWhatWasReported(t *testing.T) {

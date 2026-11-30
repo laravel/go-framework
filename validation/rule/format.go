@@ -5,9 +5,12 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"io"
+	"math"
+	"math/big"
 	"net"
 	"net/netip"
 	"net/url"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -18,6 +21,7 @@ import (
 
 	"golang.org/x/net/idna"
 
+	"go.laravel.com/numeric"
 	"go.laravel.com/validation"
 )
 
@@ -28,7 +32,7 @@ var (
 	// domain literals such as [127.0.0.1], local parts over 64 bytes, and total
 	// addresses over 254 bytes fail.
 	Email = Check{name: "email", passes: func(f validation.Field) bool {
-		text, ok := f.Value.(string)
+		text, ok := stringValue(f.Value)
 		return ok && validEmail(text)
 	}}
 	// URL requires an http or https URL with a valid host. Whitespace, control
@@ -55,22 +59,46 @@ var (
 	// HexColor requires a 3-, 4-, 6-, or 8-digit hexadecimal color prefixed with
 	// "#", such as "#1e90ff" or "#fff".
 	HexColor = matching("hex_color", regexp.MustCompile(`(?i)^#(?:(?:[0-9a-f]{3}){1,2}|(?:[0-9a-f]{4}){1,2})\n?$`))
-	// JSON requires a valid JSON string nested at most 511 levels deep. Numeric
-	// values and true also pass because HTML forms send them as text.
+	// JSON requires a valid JSON string nested at most 511 levels deep. Finite
+	// numeric values and true also pass because HTML forms send them as text.
 	JSON = Check{name: "json", passes: func(f validation.Field) bool {
 		switch value := f.Value.(type) {
-		case float64, int64:
+		case nil:
+			return false
+		case float64:
+			return !math.IsNaN(value) && !math.IsInf(value, 0)
+		case float32:
+			v := float64(value)
+			return !math.IsNaN(v) && !math.IsInf(v, 0)
+		case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, big.Int:
 			return true
+		case *big.Int:
+			return value != nil
+		case numeric.Decimal:
+			return validJSON(value.String())
 		case bool:
 			return value
 		case string:
 			return validJSON(value)
+		default:
+			rv := reflect.ValueOf(value)
+			switch {
+			case rv.Kind() == reflect.String:
+				return validJSON(rv.String())
+			case rv.Kind() == reflect.Bool:
+				return rv.Bool()
+			case rv.CanInt(), rv.CanUint():
+				return true
+			case rv.CanFloat():
+				v := rv.Float()
+				return !math.IsNaN(v) && !math.IsInf(v, 0)
+			}
 		}
 		return false
 	}}
 	// Base64 requires strict, padded standard Base64 text without line breaks.
 	Base64 = Check{name: "base64", passes: func(f validation.Field) bool {
-		text, ok := f.Value.(string)
+		text, ok := stringValue(f.Value)
 		_, err := base64.StdEncoding.Strict().DecodeString(text)
 		return ok && err == nil && !strings.ContainsAny(text, "\r\n")
 	}}
@@ -80,7 +108,7 @@ var (
 // such as URLSchemes("https", "wss").
 func URLSchemes(schemes ...string) Check {
 	return Check{name: "url", passes: func(f validation.Field) bool {
-		text, ok := f.Value.(string)
+		text, ok := stringValue(f.Value)
 		return ok && validURL(text, schemes)
 	}}
 }
@@ -175,6 +203,9 @@ func validURL(text string, schemes []string) bool {
 // validHost reports whether a URL's host is an IP address or a domain. A
 // host whose last label is a number must be an IPv4 address.
 func validHost(host string, bracketed bool) bool {
+	if host == "" {
+		return false
+	}
 	if bracketed {
 		address, err := netip.ParseAddr(host)
 		return err == nil && address.Is6()
@@ -184,9 +215,9 @@ func validHost(host string, bracketed bool) bool {
 		address, err := netip.ParseAddr(host)
 		return err == nil && address.Is4()
 	}
-	_, err := idna.Lookup.ToASCII(host)
+	ascii, err := domains.ToASCII(host)
 
-	return err == nil
+	return err == nil && ascii != "" && ascii != "."
 }
 
 // UUIDVersion requires a hyphenated UUID of the given version, such as 4 or 7.

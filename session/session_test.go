@@ -249,3 +249,60 @@ func TestStoresKeepASessionDestroyedWhileAnotherRequestSavesIt(t *testing.T) {
 		})
 	}
 }
+
+func TestFlashInputScrubsNestedPasswordFieldsWithoutMutatingCaller(t *testing.T) {
+	s := session.New("", nil)
+
+	nestedUser := map[string]any{
+		"email":                 "taylor@laravel.com",
+		"password":              "secret",
+		"password_confirmation": "secret",
+		"current_password":      "old-secret",
+	}
+	nestedSlice := []any{
+		map[string]any{"name": "Alice", "password": "p1"},
+		map[string]any{"name": "Bob", "current_password": "p2"},
+	}
+	input := map[string]any{
+		"password": "top-secret",
+		"_form":    "signup",
+		"user":     nestedUser,
+		"users":    nestedSlice,
+		"typed":    map[string]string{"password": "typed-secret", "role": "editor"},
+	}
+
+	s.FlashInput(input)
+
+	for _, leaked := range []string{
+		"password",
+		"_form",
+		"user.password",
+		"user.password_confirmation",
+		"user.current_password",
+		"users.0.password",
+		"users.1.current_password",
+		"typed.password",
+	} {
+		if val, ok := s.OldInput(leaked); ok {
+			t.Errorf("OldInput(%q) leaked %v, want it excluded", leaked, val)
+		}
+	}
+
+	if got, ok := s.OldInput("user.email"); !ok || got != "taylor@laravel.com" {
+		t.Errorf("OldInput(user.email) = %v, %v, want taylor@laravel.com, true", got, ok)
+	}
+	if got, ok := s.OldInput("users.0.name"); !ok || got != "Alice" {
+		t.Errorf("OldInput(users.0.name) = %v, %v, want Alice, true", got, ok)
+	}
+	if got, ok := s.OldInput("typed.role"); !ok || got != "editor" {
+		t.Errorf("OldInput(typed.role) = %v, %v, want editor, true", got, ok)
+	}
+
+	// Caller's nested maps and slices must not be mutated in place.
+	if nestedUser["password"] != "secret" {
+		t.Errorf("caller's nestedUser[password] was mutated to %v", nestedUser["password"])
+	}
+	if nestedSlice[0].(map[string]any)["password"] != "p1" {
+		t.Errorf("caller's nestedSlice[0][password] was mutated")
+	}
+}

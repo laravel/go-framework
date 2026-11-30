@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -23,6 +24,7 @@ import (
 	"go.laravel.com/lottery"
 	"go.laravel.com/middleware"
 	"go.laravel.com/model"
+	"go.laravel.com/numeric"
 	"go.laravel.com/rate"
 	"go.laravel.com/routing"
 	"go.laravel.com/validation"
@@ -336,6 +338,265 @@ func TestModelUniqueAndExistsQueryTheRequestsDatabase(t *testing.T) {
 		client.PutJSON("/api/model-users/1/email", map[string]any{"email": "taylor@laravel.com"}).AssertNoContent()
 		client.PutJSON("/api/model-users/2/email", map[string]any{"email": "taylor@laravel.com"}).
 			AssertInvalidMessage("email", "The email has already been taken.")
+	})
+}
+
+type coercedRecord struct {
+	ID       int64
+	Code     int64
+	Active   bool
+	StartsAt time.Time
+	Amount   numeric.Decimal
+}
+
+func (coercedRecord) TableName() string { return "apptest_coerced_records" }
+
+type coercedDBRuleForm struct {
+	Code     int64           `json:"code"`
+	Active   bool            `json:"active"`
+	StartsAt time.Time       `json:"starts_at"`
+	Amount   numeric.Decimal `json:"amount"`
+}
+
+func (f *coercedDBRuleForm) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Code, rule.Unique("apptest_coerced_records", "code"), model.Unique[coercedRecord]("code")),
+		rule.Field(&f.Active, rule.Exists("apptest_coerced_records", "active"), model.Exists[coercedRecord]("active")),
+		rule.Field(&f.StartsAt, rule.Unique("apptest_coerced_records", "starts_at"), model.Unique[coercedRecord]("starts_at")),
+		rule.Field(&f.Amount, rule.Unique("apptest_coerced_records", "amount"), model.Unique[coercedRecord]("amount")),
+	)
+}
+
+func TestDatabaseRulesUseBoundTypedValues(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		if _, err := conn.Exec(ctx, "drop table if exists apptest_coerced_records"); err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Schema().Create(ctx, "apptest_coerced_records", func(table *db.Blueprint) {
+			table.ID()
+			table.BigInteger("code")
+			table.Boolean("active")
+			table.Timestamp("starts_at")
+			table.Decimal("amount", 10, 2)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := model.Create(ctx, &coercedRecord{
+			Code:     42,
+			Active:   true,
+			StartsAt: time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC),
+			Amount:   numeric.MustParse("10.00"),
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		client := laraveltest.New(t, laravel.Options{
+			Config:  cfg,
+			Drivers: databaseDrivers,
+			Routes: laravel.Routes{API: func(route *routing.Router, _ *config.Config) {
+				route.Post("/coerced", func(r *web.Request) *web.Response {
+					if _, err := r.Validate[coercedDBRuleForm](); err != nil {
+						return web.Fail(err)
+					}
+					return web.NoContent()
+				})
+			}},
+		})
+
+		// Non-canonical spellings ("+42", "yes", +01:00 offset, "+10.00") bind to
+		// the exact stored values, so Unique must reject code/starts_at/amount
+		// while Exists must accept active="yes".
+		client.PostJSON("/api/coerced", map[string]any{
+			"code":      "+42",
+			"active":    "yes",
+			"starts_at": "2026-01-01T13:00:00+01:00",
+			"amount":    "+10.00",
+		}).AssertStatus(422).
+			AssertJSONPath("errors", map[string][]string{
+				"code":      {"The code has already been taken."},
+				"starts_at": {"The starts at has already been taken."},
+				"amount":    {"The amount has already been taken."},
+			})
+
+		// Active="no" binds to false, which does not exist in the table.
+		client.PostJSON("/api/coerced", map[string]any{
+			"code":      "042",
+			"active":    "no",
+			"starts_at": "2026-01-02T12:00:00Z",
+			"amount":    "20.00",
+		}).AssertStatus(422).
+			AssertJSONPath("errors", map[string][]string{
+				"code":   {"The code has already been taken."},
+				"active": {"The selected active is invalid."},
+			})
+
+		// Distinct values with active="on" pass all Unique and Exists checks.
+		client.PostJSON("/api/coerced", map[string]any{
+			"code":      "99",
+			"active":    "on",
+			"starts_at": "2026-01-02T12:00:00Z",
+			"amount":    "20.00",
+		}).AssertNoContent()
+	})
+}
+
+type highBitUintForm struct {
+	ExistsID uint64 `json:"exists_id"`
+	UniqueID uint64 `json:"unique_id"`
+}
+
+func (f *highBitUintForm) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.ExistsID, rule.Exists("apptest_hosts", "id")),
+		rule.Field(&f.UniqueID, rule.Unique("apptest_hosts", "id")),
+	)
+}
+
+func TestDatabaseRulesStandaloneTextUnmarshalerAndHighBitUint64(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		if _, err := conn.Exec(ctx, "drop table if exists apptest_hosts"); err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Schema().Create(ctx, "apptest_hosts", func(table *db.Blueprint) {
+			table.ID()
+			table.String("ip")
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Table("apptest_hosts").Insert(ctx, db.Values{
+			"ip": netip.MustParseAddr("2001:db8::1"),
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Finding 9a: direct-struct Validator.Validate with bound netip.Addr
+		// queries Unique/Exists using the canonical IP value.
+		type standaloneForm struct {
+			UniqueIP netip.Addr `json:"unique_ip"`
+			ExistsIP netip.Addr `json:"exists_ip"`
+		}
+		sf := standaloneForm{
+			UniqueIP: netip.MustParseAddr("2001:0db8::0001"),
+			ExistsIP: netip.MustParseAddr("2001:0db8:0000:0000::1"),
+		}
+		rules := validation.For(&sf,
+			rule.Field(&sf.UniqueIP, rule.Unique("apptest_hosts", "ip")),
+			rule.Field(&sf.ExistsIP, rule.Exists("apptest_hosts", "ip")),
+		)
+		errs, err := validation.Validator{Rules: rules}.Validate(ctx, validation.Input{
+			Target: &sf,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := errs.Messages("unique_ip"); len(got) == 0 {
+			t.Fatalf("expected canonical IPv6 to fail Unique, got %v", errs)
+		}
+		if got := errs.Messages("exists_ip"); len(got) != 0 {
+			t.Fatalf("expected canonical IPv6 to pass Exists, got %v", errs)
+		}
+
+		// Finding 9b: uint64 > math.MaxInt64 fails validation with 422 instead of 500.
+		client := laraveltest.New(t, laravel.Options{
+			Config:  cfg,
+			Drivers: databaseDrivers,
+			Routes: laravel.Routes{API: func(route *routing.Router, _ *config.Config) {
+				route.Post("/uint-check", func(r *web.Request) *web.Response {
+					if _, err := r.Validate[highBitUintForm](); err != nil {
+						return web.Fail(err)
+					}
+					return web.NoContent()
+				})
+			}},
+		})
+
+		client.PostBody("/api/uint-check", "application/json",
+			[]byte(`{"exists_id": 18446744073709551615, "unique_id": 18446744073709551615}`)).
+			AssertStatus(422).
+			AssertInvalid("exists_id", "unique_id")
+	})
+}
+
+type textMarshalerOnlyStruct struct {
+	Raw string `json:"raw"`
+}
+
+func (s textMarshalerOnlyStruct) MarshalText() ([]byte, error) {
+	return []byte(s.Raw), nil
+}
+
+type textMarshalerAndScannerStruct struct {
+	Raw string
+}
+
+func (s textMarshalerAndScannerStruct) MarshalText() ([]byte, error) {
+	return []byte(s.Raw), nil
+}
+
+func (s *textMarshalerAndScannerStruct) UnmarshalText(b []byte) error {
+	s.Raw = string(b)
+	return nil
+}
+
+func (s *textMarshalerAndScannerStruct) Scan(src any) error {
+	return nil
+}
+
+type textMarshalerOnlyDBRuleForm struct {
+	UniqueObj     textMarshalerOnlyStruct       `json:"unique_obj"`
+	ExistsObj     textMarshalerOnlyStruct       `json:"exists_obj"`
+	UniqueScanner textMarshalerAndScannerStruct `json:"unique_scanner"`
+	ExistsScanner textMarshalerAndScannerStruct `json:"exists_scanner"`
+}
+
+func (f *textMarshalerOnlyDBRuleForm) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.UniqueObj, rule.Unique("apptest_hosts", "ip")),
+		rule.Field(&f.ExistsObj, rule.Exists("apptest_hosts", "ip")),
+		rule.Field(&f.UniqueScanner, rule.Unique("apptest_hosts", "ip")),
+		rule.Field(&f.ExistsScanner, rule.Exists("apptest_hosts", "ip")),
+	)
+}
+
+func TestDatabaseValidationRulesRejectNonBindableTextMarshalerStructs(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		if _, err := conn.Exec(ctx, "drop table if exists apptest_hosts"); err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Schema().Create(ctx, "apptest_hosts", func(table *db.Blueprint) {
+			table.ID()
+			table.String("ip")
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		client := laraveltest.New(t, laravel.Options{
+			Config:  cfg,
+			Drivers: databaseDrivers,
+			Routes: laravel.Routes{API: func(route *routing.Router, _ *config.Config) {
+				route.Post("/tm-check", func(r *web.Request) *web.Response {
+					if _, err := r.Validate[textMarshalerOnlyDBRuleForm](); err != nil {
+						return web.Fail(err)
+					}
+					return web.NoContent()
+				})
+			}},
+		})
+
+		// A JSON-object struct implementing only MarshalText (no UnmarshalText) or a
+		// struct implementing sql.Scanner without driver.Valuer cannot bind as a SQL
+		// scalar and must fail validation with 422 rather than crashing with 500.
+		client.PostBody("/api/tm-check", "application/json", []byte(`{
+			"unique_obj": {"raw": "abc"},
+			"exists_obj": {"raw": "abc"},
+			"unique_scanner": "abc",
+			"exists_scanner": "abc"
+		}`)).
+			AssertStatus(422).
+			AssertInvalid("unique_obj", "exists_obj", "unique_scanner", "exists_scanner")
 	})
 }
 
