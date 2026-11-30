@@ -414,6 +414,32 @@ func TestQueryDropsOptionalInvalidFieldsAndKeepsDefaults(t *testing.T) {
 		AssertJSON(map[string]any{"priority": "high", "page": 1, "assignee": 0, "labels": []int{}})
 }
 
+type bigLimit struct {
+	Limit big.Int `json:"limit"`
+}
+
+func (f *bigLimit) Rules() validation.Rules {
+	return validation.For(f, rule.Field(&f.Limit, rule.Max(1000)))
+}
+
+func TestQueryIntoKeepsATextUnmarshalerDefaultWhenItsValueFails(t *testing.T) {
+	c := client(t, func(r *web.Request) *web.Response {
+		var filters bigLimit
+		filters.Limit.SetInt64(7)
+		if err := r.QueryInto(&filters); err != nil {
+			return web.Fail(err)
+		}
+
+		return web.JSON(map[string]string{"limit": filters.Limit.String()})
+	})
+
+	// big.Int's UnmarshalText reuses the digits of the value it replaces, so
+	// decoding in place used to overwrite the default QueryInto restores.
+	c.Get("/?limit=100000").AssertOK().AssertJSON(map[string]any{"limit": "7"})
+	c.Get("/?limit=abc").AssertOK().AssertJSON(map[string]any{"limit": "7"})
+	c.Get("/?limit=999").AssertOK().AssertJSON(map[string]any{"limit": "999"})
+}
+
 type oauthCallback struct {
 	Code  string `json:"code"`
 	State string `json:"state"`

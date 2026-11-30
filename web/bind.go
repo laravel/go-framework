@@ -361,7 +361,13 @@ func (b *binder) decodeText(target reflect.Value, value any, path jsontext.Point
 	if _, number := value.(float64); number {
 		text = cmp.Or(b.numberText[path], text)
 	}
-	if !ok || target.Addr().Interface().(encoding.TextUnmarshaler).UnmarshalText([]byte(text)) != nil {
+	// Unmarshal into a fresh value: UnmarshalText may reuse or leave half
+	// written the memory of the value it replaces, such as a big.Int's
+	// digits, and that value can be a default QueryInto restores.
+	fresh := reflect.New(target.Type())
+	if ok && fresh.Interface().(encoding.TextUnmarshaler).UnmarshalText([]byte(text)) == nil {
+		target.Set(fresh.Elem())
+	} else {
 		rule := "invalid"
 		switch target.Type() {
 		case addrType:
