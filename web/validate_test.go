@@ -24,6 +24,32 @@ import (
 	"go.laravel.com/webtest"
 )
 
+// queryClient returns a JSON client whose handler binds the query string into
+// a fresh struct from defaults with QueryInto and responds with that struct as
+// JSON.
+func queryClient[T any](t *testing.T, defaults func() T) *webtest.Client {
+	return client(t, func(r *web.Request) *web.Response {
+		form := defaults()
+		if err := r.QueryInto(&form); err != nil {
+			return web.Fail(err)
+		}
+
+		return web.JSON(form)
+	}).WithHeader("Accept", "application/json")
+}
+
+// validateClient returns a JSON client whose handler validates the body as a
+// T and responds with 204 No Content when it passes.
+func validateClient[T any](t *testing.T) *webtest.Client {
+	return client(t, func(r *web.Request) *web.Response {
+		if _, err := r.Validate[T](); err != nil {
+			return web.Fail(err)
+		}
+
+		return web.NoContent()
+	}).WithHeader("Accept", "application/json")
+}
+
 type updateProfile struct {
 	Name     string `json:"name"`
 	Age      int    `json:"age"`
@@ -680,13 +706,7 @@ func (f *signUpWithUploads) Rules() validation.Rules {
 func TestAnUploadSharesItsPathWithNoOtherInput(t *testing.T) {
 	gif := []byte("GIF89a\x01\x00\x01\x00\x00\x00\x00;")
 	script := []byte("<?php system($_GET['c']);")
-	c := client(t, func(r *web.Request) *web.Response {
-		if _, err := r.Validate[signUpWithUploads](); err != nil {
-			return web.Fail(err)
-		}
-
-		return web.NoContent()
-	}).WithHeader("Accept", "application/json")
+	c := validateClient[signUpWithUploads](t)
 
 	// Validation reads only the body, so a query parameter named avatar
 	// cannot collide with or poison an avatar file upload, while a text
@@ -973,13 +993,7 @@ func (f *bypassForm) Rules() validation.Rules {
 }
 
 func TestValidationBypassPayloads(t *testing.T) {
-	c := client(t, func(r *web.Request) *web.Response {
-		if _, err := r.Validate[bypassForm](); err != nil {
-			return web.Fail(err)
-		}
-
-		return web.NoContent()
-	}).WithHeader("Accept", "application/json")
+	c := validateClient[bypassForm](t)
 
 	// Special map keys (dots, asterisks, empty string, backslashes, slashes, tildes,
 	// and Laravel PHP placeholder names) must all be validated in JSON and form bodies.
@@ -1088,13 +1102,7 @@ type requestAwareOrder struct {
 }
 
 func TestNestedAndEmbeddedRequestRulesRunInValidateAndQuery(t *testing.T) {
-	c := client(t, func(r *web.Request) *web.Response {
-		if _, err := r.Validate[requestAwareOrder](); err != nil {
-			return web.Fail(err)
-		}
-
-		return web.NoContent()
-	}).WithHeader("Accept", "application/json")
+	c := validateClient[requestAwareOrder](t)
 
 	// Nested slice item and embedded struct both invoke Rules(r *web.Request).
 	c.PostJSON("/", map[string]any{
@@ -1320,26 +1328,18 @@ func TestQueryIntoPreventsCrossFieldAndConditionalFallbackBypasses(t *testing.T)
 
 	// Bug A (optional): when offset is optional, dropping invalid limit also
 	// drops inconsistent offset back to its default instead of returning Limit: 10, Offset: 500.
-	cOpt := client(t, func(r *web.Request) *web.Response {
-		q := paginatedOptionalQuery{Limit: 10}
-		if err := r.QueryInto(&q); err != nil {
-			return web.Fail(err)
-		}
-		return web.JSON(q)
-	}).WithHeader("Accept", "application/json")
+	cOpt := queryClient(t, func() paginatedOptionalQuery {
+		return paginatedOptionalQuery{Limit: 10}
+	})
 
 	cOpt.Get("/?limit=999999&offset=500").
 		AssertOK().
 		AssertJSON(map[string]any{"limit": 10, "offset": 0})
 
 	// Bug B: ?mode=bogus resets Mode to default "strict", which makes Q required -> 400.
-	cMode := client(t, func(r *web.Request) *web.Response {
-		q := strictModeQuery{Mode: "strict"}
-		if err := r.QueryInto(&q); err != nil {
-			return web.Fail(err)
-		}
-		return web.JSON(q)
-	}).WithHeader("Accept", "application/json")
+	cMode := queryClient(t, func() strictModeQuery {
+		return strictModeQuery{Mode: "strict"}
+	})
 
 	cMode.Get("/?mode=bogus").
 		AssertStatus(http.StatusBadRequest).
@@ -1350,13 +1350,9 @@ func TestQueryIntoPreventsCrossFieldAndConditionalFallbackBypasses(t *testing.T)
 
 	// Bug C: nested struct's Rules() sees reset default Filter (Kind: "private")
 	// rather than attacker's bound Kind: "bogus" during re-validation -> 400.
-	cNested := client(t, func(r *web.Request) *web.Response {
-		q := nestedFilterQuery{Filter: nestedQueryFilter{Kind: "private"}}
-		if err := r.QueryInto(&q); err != nil {
-			return web.Fail(err)
-		}
-		return web.JSON(q)
-	}).WithHeader("Accept", "application/json")
+	cNested := queryClient(t, func() nestedFilterQuery {
+		return nestedFilterQuery{Filter: nestedQueryFilter{Kind: "private"}}
+	})
 
 	cNested.Get("/?filter[kind]=bogus").
 		AssertStatus(http.StatusBadRequest).
@@ -1392,12 +1388,7 @@ func (f *transferForm) Rules() validation.Rules {
 }
 
 func TestValidateRejectsCoercionAndPrecisionBypassPayloads(t *testing.T) {
-	c := client(t, func(r *web.Request) *web.Response {
-		if _, err := r.Validate[transferForm](); err != nil {
-			return web.Fail(err)
-		}
-		return web.NoContent()
-	}).WithHeader("Accept", "application/json")
+	c := validateClient[transferForm](t)
 
 	c.PostBody("/", "application/json", []byte(`{
 		"from_account_id": 42,
@@ -1590,12 +1581,7 @@ func (f *strictBoolForm) Rules() validation.Rules {
 }
 
 func TestEmptyStringDoesNotCoerceToBoolFalse(t *testing.T) {
-	c := client(t, func(r *web.Request) *web.Response {
-		if _, err := r.Validate[strictBoolForm](); err != nil {
-			return web.Fail(err)
-		}
-		return web.NoContent()
-	}).WithHeader("Accept", "application/json")
+	c := validateClient[strictBoolForm](t)
 
 	c.PostJSON("/", map[string]any{
 		"opt":   "",
@@ -1628,12 +1614,7 @@ type sparseArrayForm struct {
 }
 
 func TestSparseFormIndexOnFixedSizeArrayValidatesUnpopulatedSlot(t *testing.T) {
-	c := client(t, func(r *web.Request) *web.Response {
-		if _, err := r.Validate[sparseArrayForm](); err != nil {
-			return web.Fail(err)
-		}
-		return web.NoContent()
-	}).WithHeader("Accept", "application/json")
+	c := validateClient[sparseArrayForm](t)
 
 	c.Post("/", url.Values{
 		"items[1][name]": {"ok"},
@@ -1696,13 +1677,9 @@ func TestQueryIntoEnforcesDifferentAgainstRestoredAndOmittedDefaults(t *testing.
 		AssertJSON(map[string]any{"limit": 10, "offset": 20})
 
 	// Optional offset conflicting with restored default limit drops back to 0.
-	cOpt := client(t, func(r *web.Request) *web.Response {
-		q := diffQueryOptional{Limit: 10}
-		if err := r.QueryInto(&q); err != nil {
-			return web.Fail(err)
-		}
-		return web.JSON(q)
-	}).WithHeader("Accept", "application/json")
+	cOpt := queryClient(t, func() diffQueryOptional {
+		return diffQueryOptional{Limit: 10}
+	})
 
 	cOpt.Get("/?limit=999999&offset=10").
 		AssertOK().
@@ -1727,12 +1704,7 @@ func (f *floatPrecisionForm) Rules() validation.Rules {
 }
 
 func TestFloat64AndFloat32RoundingCannotBypassNumericComparisons(t *testing.T) {
-	c := client(t, func(r *web.Request) *web.Response {
-		if _, err := r.Validate[floatPrecisionForm](); err != nil {
-			return web.Fail(err)
-		}
-		return web.NoContent()
-	}).WithHeader("Accept", "application/json")
+	c := validateClient[floatPrecisionForm](t)
 
 	c.PostBody("/", "application/json", []byte(`{
 		"cap": 1,
@@ -1851,12 +1823,7 @@ func (f *compositeDistinctAndCompareForm) Rules() validation.Rules {
 }
 
 func TestDistinctAndDifferentCanonicalizeCompositeBoundValues(t *testing.T) {
-	c := client(t, func(r *web.Request) *web.Response {
-		if _, err := r.Validate[compositeDistinctAndCompareForm](); err != nil {
-			return web.Fail(err)
-		}
-		return web.NoContent()
-	}).WithHeader("Accept", "application/json")
+	c := validateClient[compositeDistinctAndCompareForm](t)
 
 	c.PostJSON("/", map[string]any{
 		"pairs": []any{
@@ -1925,8 +1892,6 @@ func TestUnexportedEmbedAuthorizeAndRootPlusNestedAuthWrapperPanic(t *testing.T)
 	})
 }
 
-// --- Regression tests for Round 2 red-team hardening ---
-
 type nestedQueryRangeDiff struct {
 	Min int `json:"min"`
 	Max int `json:"max"`
@@ -1991,13 +1956,9 @@ func TestQueryIntoPreservesNestedStructDefaultsWhenPartiallySent(t *testing.T) {
 		AssertJSONPath("errors.limit", []string{"The limit field and range.min must be different."})
 
 	// Case 3: ?range[max]=25 with GTE(&r.Min) passes with Min=10, Max=25; ?range[max]=5 resets.
-	cGTE := client(t, func(r *web.Request) *web.Response {
-		s := nestedQuerySearchGTE{Range: nestedQueryRangeGTE{Min: 10, Max: 20}}
-		if err := r.QueryInto(&s); err != nil {
-			return web.Fail(err)
-		}
-		return web.JSON(s)
-	}).WithHeader("Accept", "application/json")
+	cGTE := queryClient(t, func() nestedQuerySearchGTE {
+		return nestedQuerySearchGTE{Range: nestedQueryRangeGTE{Min: 10, Max: 20}}
+	})
 
 	cGTE.Get("/?range[max]=25").
 		AssertOK().
@@ -2011,13 +1972,9 @@ func TestQueryIntoPreservesNestedStructDefaultsWhenPartiallySent(t *testing.T) {
 		})
 
 	// Nested pointer-to-struct default is also preserved without mutating saved snapshot.
-	cPtr := client(t, func(r *web.Request) *web.Response {
-		s := nestedQueryPtrSearch{Range: &nestedQueryRangeGTE{Min: 10, Max: 20}}
-		if err := r.QueryInto(&s); err != nil {
-			return web.Fail(err)
-		}
-		return web.JSON(s)
-	}).WithHeader("Accept", "application/json")
+	cPtr := queryClient(t, func() nestedQueryPtrSearch {
+		return nestedQueryPtrSearch{Range: &nestedQueryRangeGTE{Min: 10, Max: 20}}
+	})
 
 	cPtr.Get("/?range[max]=25").
 		AssertOK().
@@ -2121,12 +2078,7 @@ func (f *opaqueTokenForm) Rules() validation.Rules {
 }
 
 func TestUnexportedFieldTextUnmarshalerRespectsSameConfirmedAndDistinct(t *testing.T) {
-	c := client(t, func(r *web.Request) *web.Response {
-		if _, err := r.Validate[opaqueTokenForm](); err != nil {
-			return web.Fail(err)
-		}
-		return web.NoContent()
-	}).WithHeader("Accept", "application/json")
+	c := validateClient[opaqueTokenForm](t)
 
 	// Different values must fail Same and Confirmed; normalized duplicates fail Distinct.
 	c.PostJSON("/", map[string]any{
@@ -2185,12 +2137,7 @@ func (f *definedTypesForm) Rules() validation.Rules {
 }
 
 func TestDefinedStringAndBoolTypesEnforceDistinctDifferentAndSame(t *testing.T) {
-	c := client(t, func(r *web.Request) *web.Response {
-		if _, err := r.Validate[definedTypesForm](); err != nil {
-			return web.Fail(err)
-		}
-		return web.NoContent()
-	}).WithHeader("Accept", "application/json")
+	c := validateClient[definedTypesForm](t)
 
 	c.PostJSON("/", map[string]any{
 		"slugs":     []any{"Admin", "admin"},
@@ -2604,12 +2551,7 @@ func (f *unexportedFieldsCompareForm) Rules() validation.Rules {
 }
 
 func TestUnexportedFieldsWithCanonicalExportedTypesInDistinctAndDifferent(t *testing.T) {
-	c := client(t, func(r *web.Request) *web.Response {
-		if _, err := r.Validate[unexportedFieldsCompareForm](); err != nil {
-			return web.Fail(err)
-		}
-		return web.NoContent()
-	}).WithHeader("Accept", "application/json")
+	c := validateClient[unexportedFieldsCompareForm](t)
 
 	// Equivalent Decimal scales, equivalent UTC instants, and distinct *int pointers with same value
 	// must be treated as equal in both Distinct and Different even when the struct has unexported fields.
@@ -2662,12 +2604,7 @@ func (f *fixedPtrArrayInForm) Rules() validation.Rules {
 }
 
 func TestFixedArrayRuleInRejectsUnsubmittedSlots(t *testing.T) {
-	c := client(t, func(r *web.Request) *web.Response {
-		if _, err := r.Validate[fixedPtrArrayInForm](); err != nil {
-			return web.Fail(err)
-		}
-		return web.NoContent()
-	}).WithHeader("Accept", "application/json")
+	c := validateClient[fixedPtrArrayInForm](t)
 
 	// Submitting only 1 item into [3]*int leaves 2 unsubmitted nil slots, which must fail rule.In.
 	c.PostJSON("/", map[string]any{"codes": []any{1}}).
@@ -2678,8 +2615,6 @@ func TestFixedArrayRuleInRejectsUnsubmittedSlots(t *testing.T) {
 	c.PostJSON("/", map[string]any{"codes": []any{1, 2, 1}}).
 		AssertStatus(http.StatusNoContent)
 }
-
-// --- Regression tests for Round 4 red-team hardening ---
 
 type ptrEnumRole int
 
@@ -2725,12 +2660,7 @@ func (f *ptrEnumRoleForm) Rules() validation.Rules {
 }
 
 func TestPointerReceiverTextMarshalerCannotBypassNotInOrDoesntContain(t *testing.T) {
-	c := client(t, func(r *web.Request) *web.Response {
-		if _, err := r.Validate[ptrEnumRoleForm](); err != nil {
-			return web.Fail(err)
-		}
-		return web.NoContent()
-	}).WithHeader("Accept", "application/json")
+	c := validateClient[ptrEnumRoleForm](t)
 
 	c.PostJSON("/", map[string]any{
 		"role":  "admin",
@@ -2934,12 +2864,7 @@ func (f *largeDecimalForm) Rules() validation.Rules {
 }
 
 func TestLargeNumericDecimalValidationEndToEnd(t *testing.T) {
-	c := client(t, func(r *web.Request) *web.Response {
-		if _, err := r.Validate[largeDecimalForm](); err != nil {
-			return web.Fail(err)
-		}
-		return web.NoContent()
-	}).WithHeader("Accept", "application/json")
+	c := validateClient[largeDecimalForm](t)
 
 	// 1e400 < 1e500 exceeds float64 range (~1.8e308) and must pass.
 	c.PostJSON("/", map[string]any{
@@ -2954,8 +2879,6 @@ func TestLargeNumericDecimalValidationEndToEnd(t *testing.T) {
 	}).AssertStatus(http.StatusUnprocessableEntity).
 		AssertInvalid("amount", "limit")
 }
-
-// --- Regression tests for Round 5 red-team hardening ---
 
 type uint64PrecisionForm struct {
 	MaxCheck uint64          `json:"max_check"`
@@ -3285,50 +3208,34 @@ func TestQueryIntoEnforcesCrossFieldRulesOnDefaultBearingOmittedFields(t *testin
 	})
 
 	// 2. NumericRange with default Min/Max (and zero Min) and rule on Max (GTE(&q.Min)).
-	cNum := client(t, func(r *web.Request) *web.Response {
-		q := queryNumericRange{Min: 10, Max: 20}
-		if err := r.QueryInto(&q); err != nil {
-			return web.Fail(err)
-		}
-		return web.JSON(q)
-	}).WithHeader("Accept", "application/json")
+	cNum := queryClient(t, func() queryNumericRange {
+		return queryNumericRange{Min: 10, Max: 20}
+	})
 
 	cNum.Get("/?min=15").AssertOK().AssertJSON(map[string]any{"min": 15, "max": 20})
 	cNum.Get("/?min=30").AssertOK().AssertJSON(map[string]any{"min": 10, "max": 20})
 	cNum.Get("/?min=30&max=15").AssertOK().AssertJSON(map[string]any{"min": 10, "max": 20})
 
-	cNumZeroMin := client(t, func(r *web.Request) *web.Response {
-		q := queryNumericRange{Min: 0, Max: 20}
-		if err := r.QueryInto(&q); err != nil {
-			return web.Fail(err)
-		}
-		return web.JSON(q)
-	}).WithHeader("Accept", "application/json")
+	cNumZeroMin := queryClient(t, func() queryNumericRange {
+		return queryNumericRange{Min: 0, Max: 20}
+	})
 
 	cNumZeroMin.Get("/").AssertOK().AssertJSON(map[string]any{"min": 0, "max": 20})
 	cNumZeroMin.Get("/?min=30").AssertOK().AssertJSON(map[string]any{"min": 0, "max": 20})
 
 	// 3. DiffQuery with rule on Limit (Different(&q.Offset)) where Limit carries default 10.
-	cDiff := client(t, func(r *web.Request) *web.Response {
-		q := queryDiffOnDefault{Limit: 10}
-		if err := r.QueryInto(&q); err != nil {
-			return web.Fail(err)
-		}
-		return web.JSON(q)
-	}).WithHeader("Accept", "application/json")
+	cDiff := queryClient(t, func() queryDiffOnDefault {
+		return queryDiffOnDefault{Limit: 10}
+	})
 
 	cDiff.Get("/").AssertOK().AssertJSON(map[string]any{"limit": 10, "offset": 0})
 	cDiff.Get("/?offset=5").AssertOK().AssertJSON(map[string]any{"limit": 10, "offset": 5})
 	cDiff.Get("/?offset=10").AssertOK().AssertJSON(map[string]any{"limit": 10, "offset": 0})
 	cDiff.Get("/?limit=999&offset=10").AssertOK().AssertJSON(map[string]any{"limit": 10, "offset": 0})
 
-	cDiffStrict := client(t, func(r *web.Request) *web.Response {
-		q := queryDiffOnDefaultStrict{Limit: 10}
-		if err := r.QueryInto(&q); err != nil {
-			return web.Fail(err)
-		}
-		return web.JSON(q)
-	}).WithHeader("Accept", "application/json")
+	cDiffStrict := queryClient(t, func() queryDiffOnDefaultStrict {
+		return queryDiffOnDefaultStrict{Limit: 10}
+	})
 
 	cDiffStrict.Get("/?offset=10").
 		AssertStatus(http.StatusBadRequest).
@@ -3339,13 +3246,9 @@ func TestQueryIntoEnforcesCrossFieldRulesOnDefaultBearingOmittedFields(t *testin
 
 	// 4. Nested range default (?range[min]=30 vs default Max=20), conditional rule.When,
 	// and Sometimes[date.Date]{Present: true} default.
-	cNested := client(t, func(r *web.Request) *web.Response {
-		s := nestedQuerySearchGTE{Range: nestedQueryRangeGTE{Min: 10, Max: 20}}
-		if err := r.QueryInto(&s); err != nil {
-			return web.Fail(err)
-		}
-		return web.JSON(s)
-	}).WithHeader("Accept", "application/json")
+	cNested := queryClient(t, func() nestedQuerySearchGTE {
+		return nestedQuerySearchGTE{Range: nestedQueryRangeGTE{Min: 10, Max: 20}}
+	})
 
 	cNested.Get("/?range[min]=30").AssertOK().AssertJSON(map[string]any{
 		"range": map[string]any{"min": 10, "max": 20},
@@ -3354,13 +3257,9 @@ func TestQueryIntoEnforcesCrossFieldRulesOnDefaultBearingOmittedFields(t *testin
 		"range": map[string]any{"min": 15, "max": 20},
 	})
 
-	cWhen := client(t, func(r *web.Request) *web.Response {
-		q := queryModeLimit{Mode: "relaxed", Limit: 50}
-		if err := r.QueryInto(&q); err != nil {
-			return web.Fail(err)
-		}
-		return web.JSON(q)
-	}).WithHeader("Accept", "application/json")
+	cWhen := queryClient(t, func() queryModeLimit {
+		return queryModeLimit{Mode: "relaxed", Limit: 50}
+	})
 
 	cWhen.Get("/?mode=strict").AssertOK().AssertJSON(map[string]any{"mode": "relaxed", "limit": 50})
 	cWhen.Get("/?mode=strict&limit=5").AssertOK().AssertJSON(map[string]any{"mode": "strict", "limit": 5})
@@ -3734,16 +3633,12 @@ func TestQueryIntoEnforcesEachRulesOnOmittedDefaultSlicesAndMaps(t *testing.T) {
 	})
 
 	// Strict rule.Required on the slice/map itself still rejects omitted defaults with 400.
-	cStrict := client(t, func(r *web.Request) *web.Response {
-		f := queryStrictSliceMapForm{
+	cStrict := queryClient(t, func() queryStrictSliceMapForm {
+		return queryStrictSliceMapForm{
 			Tags: []string{"alpha"},
 			Meta: map[string]string{"k": "v"},
 		}
-		if err := r.QueryInto(&f); err != nil {
-			return web.Fail(err)
-		}
-		return web.JSON(f)
-	}).WithHeader("Accept", "application/json")
+	})
 
 	cStrict.Get("/").
 		AssertStatus(http.StatusBadRequest).
@@ -3788,16 +3683,12 @@ type queryArrayPtrStructForm struct {
 }
 
 func TestQueryIntoFixedSizeArrayStructsClearStaleDefaultsAndValidateOmitted(t *testing.T) {
-	cVal := client(t, func(r *web.Request) *web.Response {
-		f := queryArrayStructForm{
+	cVal := queryClient(t, func() queryArrayStructForm {
+		return queryArrayStructForm{
 			Cap:    200,
 			Ranges: [2]queryArrayRange{{Min: 50, Max: 100}, {Min: 60, Max: 120}},
 		}
-		if err := r.QueryInto(&f); err != nil {
-			return web.Fail(err)
-		}
-		return web.JSON(f)
-	}).WithHeader("Accept", "application/json")
+	})
 
 	// Submitting partial element on index 0 or non-contiguous index 1 zeroes array elements
 	// before decoding instead of leaking stale Min=50 (which would violate Different(&rg.Min)
@@ -3843,16 +3734,12 @@ func TestQueryIntoFixedSizeArrayStructsClearStaleDefaultsAndValidateOmitted(t *t
 	// Same checks for [2]*queryArrayRange without mutating caller's shared pointers.
 	shared0 := &queryArrayRange{Min: 50, Max: 100}
 	shared1 := &queryArrayRange{Min: 60, Max: 120}
-	cPtr := client(t, func(r *web.Request) *web.Response {
-		f := queryArrayPtrStructForm{
+	cPtr := queryClient(t, func() queryArrayPtrStructForm {
+		return queryArrayPtrStructForm{
 			Cap:    200,
 			Ranges: [2]*queryArrayRange{shared0, shared1},
 		}
-		if err := r.QueryInto(&f); err != nil {
-			return web.Fail(err)
-		}
-		return web.JSON(f)
-	}).WithHeader("Accept", "application/json")
+	})
 
 	cPtr.Get("/?ranges[0][max]=50").AssertOK().AssertJSON(map[string]any{
 		"cap": 200,
@@ -3907,13 +3794,9 @@ func (f *queryBlankSiblingDates) Rules() validation.Rules {
 func TestQueryIntoCatchesBlankSiblingWithoutConvertEmptyStrings(t *testing.T) {
 	// Without ConvertEmptyStrings, ?secondary= sends secondary:"" in data.
 	// Omitted Primary default must compare against it, fail Same, and drop secondary.
-	cSame := client(t, func(r *web.Request) *web.Response {
-		f := queryBlankSiblingSame{Primary: "alpha", Secondary: "alpha", Page: 1}
-		if err := r.QueryInto(&f); err != nil {
-			return web.Fail(err)
-		}
-		return web.JSON(f)
-	}).WithHeader("Accept", "application/json")
+	cSame := queryClient(t, func() queryBlankSiblingSame {
+		return queryBlankSiblingSame{Primary: "alpha", Secondary: "alpha", Page: 1}
+	})
 
 	cSame.Get("/?secondary=&page=3").AssertOK().AssertJSON(map[string]any{
 		"primary":   "alpha",
@@ -3922,13 +3805,9 @@ func TestQueryIntoCatchesBlankSiblingWithoutConvertEmptyStrings(t *testing.T) {
 	})
 
 	// Truly absent sibling (omitted from query and zero default) still skips the check.
-	cSameZero := client(t, func(r *web.Request) *web.Response {
-		f := queryBlankSiblingSame{Primary: "alpha", Page: 1}
-		if err := r.QueryInto(&f); err != nil {
-			return web.Fail(err)
-		}
-		return web.JSON(f)
-	}).WithHeader("Accept", "application/json")
+	cSameZero := queryClient(t, func() queryBlankSiblingSame {
+		return queryBlankSiblingSame{Primary: "alpha", Page: 1}
+	})
 
 	cSameZero.Get("/").AssertOK().AssertJSON(map[string]any{
 		"primary":   "alpha",
@@ -3937,13 +3816,9 @@ func TestQueryIntoCatchesBlankSiblingWithoutConvertEmptyStrings(t *testing.T) {
 	})
 
 	// Same for BeforeOrEqual when ?end= is blank without ConvertEmptyStrings.
-	cDate := client(t, func(r *web.Request) *web.Response {
-		f := queryBlankSiblingDates{Start: "2026-01-01", End: "2026-01-31", Page: 1}
-		if err := r.QueryInto(&f); err != nil {
-			return web.Fail(err)
-		}
-		return web.JSON(f)
-	}).WithHeader("Accept", "application/json")
+	cDate := queryClient(t, func() queryBlankSiblingDates {
+		return queryBlankSiblingDates{Start: "2026-01-01", End: "2026-01-31", Page: 1}
+	})
 
 	cDate.Get("/?end=&page=2").AssertOK().AssertJSON(map[string]any{
 		"start": "2026-01-01",
@@ -4103,13 +3978,9 @@ func (f *queryFloat32DecimalForm) Rules() validation.Rules {
 }
 
 func TestQueryIntoPreservesFloat32DefaultPrecisionForDecimalRule(t *testing.T) {
-	c := client(t, func(r *web.Request) *web.Response {
-		f := queryFloat32DecimalForm{Step: float32(0.1), Page: 1}
-		if err := r.QueryInto(&f); err != nil {
-			return web.Fail(err)
-		}
-		return web.JSON(f)
-	}).WithHeader("Accept", "application/json")
+	c := queryClient(t, func() queryFloat32DecimalForm {
+		return queryFloat32DecimalForm{Step: float32(0.1), Page: 1}
+	})
 
 	c.Get("/").AssertOK().AssertJSON(map[string]any{"step": float32(0.1), "page": 1})
 	c.Get("/?page=2").AssertOK().AssertJSON(map[string]any{"step": float32(0.1), "page": 2})
@@ -4466,13 +4337,9 @@ func TestQueryIntoOmittedFixedSizeArrayDefaults(t *testing.T) {
 	c.Get("/?page=2").AssertOK().AssertJSON(map[string]any{"page": 2, "tags": []string{"a", "b"}})
 
 	// Non-zero default array with a zero element [2]int{0, 5} still enforces Each(Min(1)).
-	cZeroElem := client(t, func(r *web.Request) *web.Response {
-		f := queryArrayZeroElementForm{Codes: [2]int{0, 5}}
-		if err := r.QueryInto(&f); err != nil {
-			return web.Fail(err)
-		}
-		return web.JSON(f)
-	}).WithHeader("Accept", "application/json")
+	cZeroElem := queryClient(t, func() queryArrayZeroElementForm {
+		return queryArrayZeroElementForm{Codes: [2]int{0, 5}}
+	})
 	cZeroElem.Get("/").
 		AssertStatus(http.StatusBadRequest).
 		AssertJSONPath("errors", map[string][]string{
@@ -4480,13 +4347,9 @@ func TestQueryIntoOmittedFixedSizeArrayDefaults(t *testing.T) {
 		})
 
 	// Unset all-zero array default [2]int{0, 0} passes on GET /.
-	cUnset := client(t, func(r *web.Request) *web.Response {
-		var f queryArrayZeroElementForm
-		if err := r.QueryInto(&f); err != nil {
-			return web.Fail(err)
-		}
-		return web.JSON(f)
-	}).WithHeader("Accept", "application/json")
+	cUnset := queryClient(t, func() queryArrayZeroElementForm {
+		return queryArrayZeroElementForm{}
+	})
 	cUnset.Get("/").AssertOK().AssertJSON(map[string]any{"codes": []int{0, 0}})
 
 	// Explicit rule.Required on the array field itself still fails 400 when omitted.
@@ -4560,13 +4423,9 @@ func (q *boundedPaginatedStrictQuery) Rules() validation.Rules {
 }
 
 func TestQueryIntoKeepsValidRequiredSiblingWhenOptionalSiblingFails(t *testing.T) {
-	cStrict := client(t, func(r *web.Request) *web.Response {
-		q := boundedPaginatedStrictQuery{Limit: 10}
-		if err := r.QueryInto(&q); err != nil {
-			return web.Fail(err)
-		}
-		return web.JSON(q)
-	}).WithHeader("Accept", "application/json")
+	cStrict := queryClient(t, func() boundedPaginatedStrictQuery {
+		return boundedPaginatedStrictQuery{Limit: 10}
+	})
 
 	// Optional limit fails binding (abc), Min (0), or Max (999999); restoring
 	// Limit:10 first allows valid required offset=5 to pass.
@@ -4587,13 +4446,9 @@ func TestQueryIntoKeepsValidRequiredSiblingWhenOptionalSiblingFails(t *testing.T
 		})
 
 	// Conditional rule.When on required sibling also re-evaluates after dropping optional mode.
-	cMode := client(t, func(r *web.Request) *web.Response {
-		q := modeConditionalRequiredQuery{Mode: "relaxed"}
-		if err := r.QueryInto(&q); err != nil {
-			return web.Fail(err)
-		}
-		return web.JSON(q)
-	}).WithHeader("Accept", "application/json")
+	cMode := queryClient(t, func() modeConditionalRequiredQuery {
+		return modeConditionalRequiredQuery{Mode: "relaxed"}
+	})
 	cMode.Get("/?mode=bogus&token=abc").AssertOK().AssertJSON(map[string]any{"mode": "relaxed", "token": "abc"})
 }
 

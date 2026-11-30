@@ -262,12 +262,9 @@ func (v Validator) Validate(ctx context.Context, in Input) (Errors, error) {
 			place, _ := walkSegments(run.root, found.segments)
 			leftOut := found.leftOut || (run.hasData && run.leftOut(found.segments, place.sometimes))
 			if len(g.optional) > 0 && run.hasData && run.absent(found.segments, g.optional) {
-				if !run.defaultsFromTarget || !run.hasDefaultAt(found.segments) {
-					continue
-				}
 				leftOut = true
 			}
-			if leftOut && (!run.defaultsFromTarget || !run.hasDefaultAt(found.segments)) {
+			if leftOut && !run.hasDefaultAt(found.segments) {
 				continue
 			}
 			if _, seen := byPointer[found.pointer]; !seen {

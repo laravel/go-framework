@@ -1589,7 +1589,7 @@ func (ValidCoupon) Validate(ctx context.Context, field validation.Field) error {
 <a name="validating-data-without-a-request"></a>
 ### Validating data without a request
 
-Sometimes you'll need to check data that didn't come from a request, such as each row of a CSV file that a console command imports. Fill your struct and pass a pointer to it as `Target` in `validation.Validator`. The validator reads the struct's fields directly and runs its `Rules` method, just as `r.Validate` does for a form. `Unique` and `Exists` query the database that `ctx` carries:
+Sometimes you'll need to check data that didn't come from a request, such as each row of a CSV file that a console command imports. Fill your struct and pass a pointer to it as the `Target` of a `validation.Input`. The validator reads the struct's fields directly and runs its `Rules` method, as `r.Validate` does for a form. `Unique` and `Exists` query the database that `ctx` carries:
 
 ```go
 package imports
@@ -1630,7 +1630,7 @@ func checkRow(ctx context.Context, row []string) (ImportedUser, validation.Error
 }
 ```
 
-`Validate` returns the fields that failed, in the order the struct declares them, and an empty list when the row passes. Each `validation.FieldError` holds a field's path and messages. When `Data` is omitted, blank strings, `nil` pointers, `nil` slices and maps, and zero `time.Time` or `date.Date` values fail `rule.Required` and skip optional rules, while `validation.Sometimes` fields follow their `Present` flag.
+`Validate` returns the fields that failed, in the order the struct declares them, and an empty list when the row passes. Each `validation.FieldError` holds a field's path and messages. Because the validator reads the struct rather than a request, it treats an empty string, a `nil` pointer, slice, or map, and a zero `time.Time` or `date.Date` as missing. Those values fail `rule.Required`, and the field's other rules skip them. A `validation.Sometimes` field counts as missing when its `Present` flag is false.
 
 <a name="testing"></a>
 ## Testing

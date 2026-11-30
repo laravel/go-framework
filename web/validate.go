@@ -739,90 +739,17 @@ func restoreFields(elem reflect.Value, fields []dot.Field, defaults map[string]r
 	}
 }
 
-type cloneKey struct {
-	ptr uintptr
-	typ reflect.Type
-}
-
 func snapshotFields(target reflect.Value, fields []dot.Field) map[string]reflect.Value {
 	saved := make(map[string]reflect.Value, len(fields))
-	seen := map[cloneKey]reflect.Value{}
 	for _, named := range fields {
 		if field, ok := fieldAt(target, named.Index, false); ok {
-			saved[named.Name] = cloneDefault(field, seen)
+			copyVal := reflect.New(field.Type()).Elem()
+			copyVal.Set(field)
+			saved[named.Name] = copyVal
 		}
 	}
 
 	return saved
-}
-
-func cloneDefault(v reflect.Value, seen map[cloneKey]reflect.Value) reflect.Value {
-	switch v.Kind() {
-	case reflect.Pointer:
-		if v.IsNil() {
-			return reflect.Zero(v.Type())
-		}
-		if v.Type() == fileType {
-			return v
-		}
-		key := cloneKey{ptr: v.Pointer(), typ: v.Type()}
-		if existing, ok := seen[key]; ok {
-			return existing
-		}
-		cp := reflect.New(v.Type().Elem())
-		seen[key] = cp
-		cp.Elem().Set(cloneDefault(v.Elem(), seen))
-		return cp
-	case reflect.Struct:
-		cp := reflect.New(v.Type()).Elem()
-		cp.Set(v)
-		if dot.Sometimes(v.Type()) {
-			if v.Field(1).Bool() {
-				cp.Field(0).Set(cloneDefault(v.Field(0), seen))
-			}
-			return cp
-		}
-		if !isPlainStruct(v.Type()) {
-			return cp
-		}
-		t := v.Type()
-		for i := range t.NumField() {
-			if !t.Field(i).IsExported() {
-				continue
-			}
-			cp.Field(i).Set(cloneDefault(v.Field(i), seen))
-		}
-		return cp
-	case reflect.Slice:
-		if v.IsNil() {
-			return reflect.Zero(v.Type())
-		}
-		cp := reflect.MakeSlice(v.Type(), v.Len(), v.Len())
-		for i := range v.Len() {
-			cp.Index(i).Set(cloneDefault(v.Index(i), seen))
-		}
-		return cp
-	case reflect.Array:
-		cp := reflect.New(v.Type()).Elem()
-		for i := range v.Len() {
-			cp.Index(i).Set(cloneDefault(v.Index(i), seen))
-		}
-		return cp
-	case reflect.Map:
-		if v.IsNil() {
-			return reflect.Zero(v.Type())
-		}
-		cp := reflect.MakeMapWithSize(v.Type(), v.Len())
-		iter := v.MapRange()
-		for iter.Next() {
-			cp.SetMapIndex(iter.Key(), cloneDefault(iter.Value(), seen))
-		}
-		return cp
-	default:
-		cp := reflect.New(v.Type()).Elem()
-		cp.Set(v)
-		return cp
-	}
 }
 
 func failingTopFields(failed validation.Errors, fields []dot.Field) map[string]bool {

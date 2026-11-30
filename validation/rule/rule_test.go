@@ -2326,8 +2326,6 @@ func TestFixedArrayFieldItemsExpandsUnsubmittedSlots(t *testing.T) {
 	}
 }
 
-// --- Regression tests for Round 4 red-team hardening ---
-
 type ptrRole int
 
 const (
@@ -2725,21 +2723,19 @@ func TestLargeNumericDecimalExceedingFloat64Range(t *testing.T) {
 	}
 }
 
-// --- Regression tests for Round 5 red-team hardening ---
-
-type Round5RulesInner struct {
+type RulesInner struct {
 	Code string `json:"code"`
 }
 
-func (r *Round5RulesInner) Rules() validation.Rules {
+func (r *RulesInner) Rules() validation.Rules {
 	return validation.For(r, rule.Field(&r.Code, rule.Required))
 }
 
-type Round5DupEmbedA struct {
-	Inner Round5RulesInner `json:"Other"`
+type DupEmbedA struct {
+	Inner RulesInner `json:"Other"`
 }
 
-type Round5DupEmbedB struct {
+type DupEmbedB struct {
 	Other string
 }
 
@@ -2756,19 +2752,19 @@ func TestDuplicateJSONTagsPanicInValidator(t *testing.T) {
 	}
 
 	type dupEmbeddedRules struct {
-		Round5RulesInner `json:"Item"`
-		Item             string
+		RulesInner `json:"Item"`
+		Item       string
 	}
 	type dupNamedRules struct {
-		Inner Round5RulesInner `json:"Other"`
+		Inner RulesInner `json:"Other"`
 		Other string
 	}
 	type dupSiblingEmbeds struct {
-		Round5DupEmbedA
-		Round5DupEmbedB
+		DupEmbedA
+		DupEmbedB
 	}
 	explicitDupTags := reflect.StructOf([]reflect.StructField{
-		{Name: "Inner", Type: reflect.TypeFor[Round5RulesInner](), Tag: `json:"item"`},
+		{Name: "Inner", Type: reflect.TypeFor[RulesInner](), Tag: `json:"item"`},
 		{Name: "Other", Type: reflect.TypeFor[string](), Tag: `json:"item"`},
 	})
 
@@ -2796,41 +2792,41 @@ func TestDuplicateJSONTagsPanicInValidator(t *testing.T) {
 	}
 }
 
-type round5PolicyRules interface {
+type policyRules interface {
 	Rules() validation.Rules
 }
 
-type round5WithIgnoredPolicy struct {
-	round5PolicyRules `json:"-"`
+type withIgnoredPolicy struct {
+	policyRules `json:"-"`
 }
 
 type PolicyRules interface {
 	Rules() validation.Rules
 }
 
-type Round5WithIgnoredPolicy struct {
+type WithIgnoredPolicy struct {
 	PolicyRules `json:"-"`
 }
 
-type round5PolicyImpl struct {
+type policyImpl struct {
 	Code string `json:"code"`
 }
 
-func (p *round5PolicyImpl) Rules() validation.Rules {
+func (p *policyImpl) Rules() validation.Rules {
 	return validation.For(p, rule.Field(&p.Code, rule.Required))
 }
 
-type round5FormWithPtrToIgnoredPolicy struct {
-	*Round5WithIgnoredPolicy
+type formWithPtrToIgnoredPolicy struct {
+	*WithIgnoredPolicy
 	Name string `json:"name"`
 }
 
-type Round5NestedInPtrBase struct {
-	Inner Round5RulesInner `json:"inner"`
+type NestedInPtrBase struct {
+	Inner RulesInner `json:"inner"`
 }
 
-type round5FormWithNestedInPtrBase struct {
-	*Round5NestedInPtrBase
+type formWithNestedInPtrBase struct {
+	*NestedInPtrBase
 	Name string `json:"name"`
 }
 
@@ -2849,22 +2845,22 @@ func TestNilEmbeddedPointerStructRulesAndInterfaces(t *testing.T) {
 	// Nil embedded pointer struct wrapping a json:"-" Rules interface must panic instead of silently skipping.
 	expectPanic(t, "nil pointer", func() {
 		_, _ = validation.Validator{}.Validate(t.Context(), validation.Input{
-			Target: &round5FormWithPtrToIgnoredPolicy{Name: "Taylor"},
+			Target: &formWithPtrToIgnoredPolicy{Name: "Taylor"},
 			Data:   map[string]any{"name": "Taylor"},
 		})
 	})
 
 	// Initialized embedded pointer struct with non-nil Rules interface runs its Rules.
-	got := validateTarget(t, &round5FormWithPtrToIgnoredPolicy{
-		Round5WithIgnoredPolicy: &Round5WithIgnoredPolicy{PolicyRules: &round5PolicyImpl{}},
-		Name:                    "Taylor",
+	got := validateTarget(t, &formWithPtrToIgnoredPolicy{
+		WithIgnoredPolicy: &WithIgnoredPolicy{PolicyRules: &policyImpl{}},
+		Name:              "Taylor",
 	}, map[string]any{"name": "Taylor"})
 	if diff := cmp.Diff(map[string][]string{"code": {"The code field is required."}}, got); diff != "" {
 		t.Errorf("initialized interface embed errors differ (-want +got):\n%s", diff)
 	}
 
 	// Nil embedded pointer struct containing a nested struct with Rules still validates the nested struct.
-	got = validateTarget(t, &round5FormWithNestedInPtrBase{Name: "Taylor"}, map[string]any{"name": "Taylor"})
+	got = validateTarget(t, &formWithNestedInPtrBase{Name: "Taylor"}, map[string]any{"name": "Taylor"})
 	if diff := cmp.Diff(map[string][]string{"inner.code": {"The inner.code field is required."}}, got); diff != "" {
 		t.Errorf("nested struct in nil pointer embed errors differ (-want +got):\n%s", diff)
 	}
@@ -2872,7 +2868,7 @@ func TestNilEmbeddedPointerStructRulesAndInterfaces(t *testing.T) {
 	// Unexported interface inside embedded struct panics in schema check.
 	expectPanic(t, "unexported embedded interface", func() {
 		_, _ = validation.Validator{}.Validate(t.Context(), validation.Input{
-			Target: &round5WithIgnoredPolicy{},
+			Target: &withIgnoredPolicy{},
 			Data:   map[string]any{},
 		})
 	})
@@ -2972,16 +2968,16 @@ func TestJSONRuleRejectsNonFiniteFloatsAndFieldAndIntegerSupportDecimalAndFloat3
 
 func TestFixedSizeArrayExpandsWhenOmittedOrNull(t *testing.T) {
 	type fixedArrayForm struct {
-		Items [2]Round5RulesInner `json:"items"`
+		Items [2]RulesInner `json:"items"`
 	}
 	type ptrArrayForm struct {
-		Items *[2]Round5RulesInner `json:"items"`
+		Items *[2]RulesInner `json:"items"`
 	}
 	type sometimesArrayForm struct {
-		Items validation.Sometimes[[2]Round5RulesInner] `json:"items"`
+		Items validation.Sometimes[[2]RulesInner] `json:"items"`
 	}
 	type sometimesPtrArrayForm struct {
-		Items validation.Sometimes[*[2]Round5RulesInner] `json:"items"`
+		Items validation.Sometimes[*[2]RulesInner] `json:"items"`
 	}
 
 	wantBoth := map[string][]string{
@@ -3008,12 +3004,12 @@ func TestFixedSizeArrayExpandsWhenOmittedOrNull(t *testing.T) {
 	if got := validateTarget(t, &sometimesArrayForm{}, map[string]any{}); len(got) != 0 {
 		t.Errorf("omitted sometimesArrayForm produced unexpected errors: %v", got)
 	}
-	if got := validateTarget(t, &sometimesArrayForm{Items: validation.Sometimes[[2]Round5RulesInner]{Present: true}}, map[string]any{"items": nil}); cmp.Diff(wantBoth, got) != "" {
+	if got := validateTarget(t, &sometimesArrayForm{Items: validation.Sometimes[[2]RulesInner]{Present: true}}, map[string]any{"items": nil}); cmp.Diff(wantBoth, got) != "" {
 		t.Errorf("present sometimesArrayForm differs (-want +got):\n%s", cmp.Diff(wantBoth, got))
 	}
 
 	// Sometimes[*[2]Item] does NOT expand when nil.
-	if got := validateTarget(t, &sometimesPtrArrayForm{Items: validation.Sometimes[*[2]Round5RulesInner]{Present: true}}, map[string]any{"items": nil}); len(got) != 0 {
+	if got := validateTarget(t, &sometimesPtrArrayForm{Items: validation.Sometimes[*[2]RulesInner]{Present: true}}, map[string]any{"items": nil}); len(got) != 0 {
 		t.Errorf("null sometimesPtrArrayForm produced unexpected errors: %v", got)
 	}
 }
