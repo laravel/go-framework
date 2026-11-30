@@ -2,6 +2,7 @@ package rule_test
 
 import (
 	"context"
+	"encoding"
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
@@ -19,6 +20,8 @@ import (
 
 	laravel "go.laravel.com"
 	"go.laravel.com/date"
+	"go.laravel.com/internal/dot"
+	"go.laravel.com/internal/scalar"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/numeric"
 	"go.laravel.com/validation"
@@ -92,11 +95,12 @@ func validate(t *testing.T, rules validation.Rules, data map[string]any) map[str
 	return validateAs(t, reflect.TypeFor[order](), rules, data)
 }
 
-// validateAs validates data against typ (and optional explicit rules).
+// validateAs binds data into a new instance of typ and validates it.
 func validateAs(t *testing.T, typ reflect.Type, rules validation.Rules, data map[string]any) map[string][]string {
 	t.Helper()
 
-	failed, err := validation.Validator{Rules: rules}.Validate(t.Context(), validation.Input{Data: data, Type: typ})
+	target := bindTestTarget(typ, data)
+	failed, err := validation.Validator{Rules: rules}.Validate(t.Context(), validation.Input{Data: data, Target: target})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,6 +111,110 @@ func validateAs(t *testing.T, typ reflect.Type, rules validation.Rules, data map
 	}
 
 	return got
+}
+
+// bindTestTarget populates a fresh struct pointer of typ from data for unit
+// tests that exercise rules with raw map inputs.
+func bindTestTarget(typ reflect.Type, data map[string]any) any {
+	ptr := reflect.New(typ)
+	bindTestValue(ptr.Elem(), data)
+
+	return ptr.Interface()
+}
+
+var testTextUnmarshaler = reflect.TypeFor[encoding.TextUnmarshaler]()
+
+func bindTestValue(dst reflect.Value, val any) {
+	if val == nil {
+		return
+	}
+	if dot.Sometimes(dst.Type()) {
+		dst.Field(1).SetBool(true)
+		bindTestValue(dst.Field(0), val)
+		return
+	}
+	if dst.Kind() == reflect.Pointer {
+		dst.Set(reflect.New(dst.Type().Elem()))
+		bindTestValue(dst.Elem(), val)
+		return
+	}
+	if dst.CanAddr() && dst.Addr().Type().Implements(testTextUnmarshaler) {
+		if rv := reflect.ValueOf(val); rv.Type().AssignableTo(dst.Type()) {
+			dst.Set(rv)
+			return
+		}
+		text := (validation.Field{Value: val}).String()
+		_ = dst.Addr().Interface().(encoding.TextUnmarshaler).UnmarshalText([]byte(text))
+		return
+	}
+	switch dst.Kind() {
+	case reflect.Interface:
+		if dst.NumMethod() == 0 {
+			dst.Set(reflect.ValueOf(val))
+		}
+	case reflect.String:
+		if s, ok := val.(string); ok {
+			dst.SetString(s)
+		}
+	case reflect.Bool:
+		if b, ok := scalar.ParseBool(val); ok {
+			dst.SetBool(b)
+		}
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		if n, ok := scalar.ParseInt(val, ""); ok && !dst.OverflowInt(n) {
+			dst.SetInt(n)
+		}
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		if n, neg, ok := scalar.ParseUint(val, ""); !neg && ok && !dst.OverflowUint(n) {
+			dst.SetUint(n)
+		}
+	case reflect.Float32, reflect.Float64:
+		if n, ok := (validation.Field{Value: val}).Number(); ok && !dst.OverflowFloat(n) {
+			dst.SetFloat(n)
+		}
+	case reflect.Slice:
+		if list, ok := val.([]any); ok {
+			s := reflect.MakeSlice(dst.Type(), len(list), len(list))
+			for i, item := range list {
+				bindTestValue(s.Index(i), item)
+			}
+			dst.Set(s)
+		}
+	case reflect.Array:
+		if list, ok := val.([]any); ok {
+			for i := 0; i < len(list) && i < dst.Len(); i++ {
+				bindTestValue(dst.Index(i), list[i])
+			}
+		}
+	case reflect.Map:
+		if m, ok := val.(map[string]any); ok && dst.Type().Key().Kind() == reflect.String {
+			out := reflect.MakeMapWithSize(dst.Type(), len(m))
+			for k, item := range m {
+				elem := reflect.New(dst.Type().Elem()).Elem()
+				bindTestValue(elem, item)
+				out.SetMapIndex(reflect.ValueOf(k).Convert(dst.Type().Key()), elem)
+			}
+			dst.Set(out)
+		}
+	case reflect.Struct:
+		if rv := reflect.ValueOf(val); rv.Type().AssignableTo(dst.Type()) {
+			dst.Set(rv)
+			return
+		}
+		if m, ok := val.(map[string]any); ok {
+			for _, f := range dot.Fields(dst.Type()) {
+				raw, present := m[f.Name]
+				if !present {
+					continue
+				}
+				fv, err := dst.FieldByIndexErr(f.Index)
+				if err != nil {
+					continue
+				}
+				bindTestValue(fv, raw)
+			}
+		}
+	}
 }
 
 // validateTarget validates data against a bound struct pointer target.
@@ -374,14 +482,14 @@ func TestRules(t *testing.T) {
 		{
 			name: "integer fails leading zeros and numbers past int64, as PHP's filter_var does",
 			rules: orderRules(func(o *order) []validation.FieldRules {
-				return []validation.FieldRules{rule.Field(&o.Tags, rule.Each(rule.Integer))}
+				return []validation.FieldRules{rule.Field(&o.Anything, rule.Each(rule.Integer))}
 			}),
-			data: map[string]any{"tags": []any{"0", "-0", "+42", "-7", "042", "00", "-042", 1e20, 42.0}},
+			data: map[string]any{"anything": []any{"0", "-0", "+42", "-7", "042", "00", "-042", 1e20, 42.0}},
 			want: map[string][]string{
-				"tags.4": {"The tags.4 field must be an integer."},
-				"tags.5": {"The tags.5 field must be an integer."},
-				"tags.6": {"The tags.6 field must be an integer."},
-				"tags.7": {"The tags.7 field must be an integer."},
+				"anything.4": {"The anything.4 field must be an integer."},
+				"anything.5": {"The anything.5 field must be an integer."},
+				"anything.6": {"The anything.6 field must be an integer."},
+				"anything.7": {"The anything.7 field must be an integer."},
 			},
 		},
 		{
@@ -485,13 +593,9 @@ func (o *orderedOrder) Rules() validation.Rules {
 }
 
 func TestFieldsAreOrderedLikeTheStruct(t *testing.T) {
-	items := make([]any, 11)
-	for i := range items {
-		items[i] = map[string]any{"quantity": 0.0}
-	}
+	items := make([]orderedItem, 11)
 	failed, err := validation.Validator{}.Validate(t.Context(), validation.Input{
-		Data: map[string]any{"items": items},
-		Type: reflect.TypeFor[orderedOrder](),
+		Target: &orderedOrder{Items: items},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -572,8 +676,8 @@ func (u *importedUser) Rules() validation.Rules {
 	)
 }
 
-func TestAValidatorReadsTheRulesOfItsType(t *testing.T) {
-	in := validation.Input{Data: map[string]any{}, Type: reflect.TypeFor[importedUser]()}
+func TestAValidatorReadsTheRulesOfItsTarget(t *testing.T) {
+	in := validation.Input{Target: &importedUser{}}
 
 	failed, err := validation.Validator{}.Validate(t.Context(), in)
 	if err != nil {
@@ -587,7 +691,7 @@ func TestAValidatorReadsTheRulesOfItsType(t *testing.T) {
 		t.Errorf("errors differ (-want +got):\n%s", diff)
 	}
 
-	// Explicit Validator.Rules replaces the type's own Rules.
+	// Explicit Validator.Rules replaces the target's own Rules.
 	var u importedUser
 	failed, err = validation.Validator{
 		Rules: validation.For(&u, rule.Field(&u.Email, rule.Required).Label("work email")),
@@ -602,12 +706,11 @@ func TestAValidatorReadsTheRulesOfItsType(t *testing.T) {
 }
 
 func TestAllowedKeysNamesTheUnexpectedKeys(t *testing.T) {
-	var o order
+	o := order{Preferences: map[string]string{"theme": "dark", "admin": "1", "root": "1"}}
 	failed, err := validation.Validator{
 		Rules: validation.For(&o, rule.Field(&o.Preferences, rule.AllowedKeys("theme").Message("Unknown :attribute: :unexpected."))),
 	}.Validate(t.Context(), validation.Input{
-		Data: map[string]any{"preferences": map[string]any{"theme": "dark", "admin": "1", "root": "1"}},
-		Type: reflect.TypeFor[order](),
+		Target: &o,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -642,10 +745,10 @@ func TestCustomRulesAndRuleMessageWrapper(t *testing.T) {
 		t.Errorf("errors differ (-want +got):\n%s", diff)
 	}
 
-	var o order
+	o := order{Name: "x"}
 	_, err := validation.Validator{
 		Rules: validation.For(&o, rule.Field(&o.Name, failing)),
-	}.Validate(t.Context(), validation.Input{Data: map[string]any{"name": "x"}, Type: reflect.TypeFor[order]()})
+	}.Validate(t.Context(), validation.Input{Target: &o})
 	if !errors.Is(err, broken) {
 		t.Errorf("a rule's own error came back as %v, want it wrapped", err)
 	}
@@ -671,7 +774,7 @@ func TestForAndFormMethodPanics(t *testing.T) {
 
 	t.Run("wrong Rules return type panics", func(t *testing.T) {
 		expectPanic(t, "func (*rule_test.plainRules) Rules() validation.Rules", func() {
-			_, _ = validation.Validator{}.Validate(t.Context(), validation.Input{Type: reflect.TypeFor[plainRules](), Data: map[string]any{}})
+			_, _ = validation.Validator{}.Validate(t.Context(), validation.Input{Target: &plainRules{}})
 		})
 	})
 
@@ -805,15 +908,15 @@ func TestTodayRulesCompareWithTheApplicationsDateInUTC(t *testing.T) {
 		rule.Field(&s.UntilAt, rule.TodayOrBefore),
 		rule.Field(&s.Text, rule.Date, rule.AfterToday),
 	)
-	data := map[string]any{
-		"later":    "2026-03-16",
-		"from":     "2026-03-16",
-		"earlier":  "2026-03-16",
-		"until":    "2026-03-17",
-		"until_at": "2026-03-16T01:00:00+02:00",
-		"text":     "tomorrow",
+	s = schedule{
+		Later:   "2026-03-16",
+		From:    "2026-03-16",
+		Earlier: "2026-03-16",
+		Until:   "2026-03-17",
+		UntilAt: "2026-03-16T01:00:00+02:00",
+		Text:    "tomorrow",
 	}
-	failed, err := validation.Validator{Rules: rules}.Validate(client.Context(), validation.Input{Data: data, Type: reflect.TypeFor[schedule]()})
+	failed, err := validation.Validator{Rules: rules}.Validate(client.Context(), validation.Input{Target: &s})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -831,8 +934,8 @@ func TestTodayRulesCompareWithTheApplicationsDateInUTC(t *testing.T) {
 		t.Errorf("errors differ (-want +got):\n%s", diff)
 	}
 
-	data = map[string]any{"later": "2026-03-17", "from": "2026-03-15", "earlier": "2026-03-15", "until": "2026-03-16"}
-	failed, _ = validation.Validator{Rules: rules}.Validate(client.Context(), validation.Input{Data: data, Type: reflect.TypeFor[schedule]()})
+	s = schedule{Later: "2026-03-17", From: "2026-03-15", Earlier: "2026-03-15", Until: "2026-03-16"}
+	failed, _ = validation.Validator{Rules: rules}.Validate(client.Context(), validation.Input{Target: &s})
 	if want := []string{"The from field must be a date after or equal to today."}; !slices.Equal(failed.Messages("from"), want) || len(failed) != 1 {
 		t.Errorf("errors = %v, want only from to fail", failed)
 	}
@@ -1195,8 +1298,8 @@ func TestMimesAcceptsExtensionsAndMIMETypes(t *testing.T) {
 			failed, err := validation.Validator{
 				Rules: validation.For(&f, rule.Field(&f.Attachment, rule.Mimes(test.types...))),
 			}.Validate(t.Context(), validation.Input{
-				Type:  reflect.TypeFor[uploadForm](),
-				Files: map[jsontext.Pointer][]validation.File{"/attachment": {test.file}},
+				Target: &f,
+				Files:  map[jsontext.Pointer][]validation.File{"/attachment": {test.file}},
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -1314,23 +1417,17 @@ func TestMapKeysWithDotsAsterisksAndEmptyStrings(t *testing.T) {
 
 func TestLargeFailingWildcardListOrdersAndFormatsInLinearTime(t *testing.T) {
 	const count = 5000
-	items := make([]any, count)
-	for i := range items {
-		items[i] = float64(0)
-	}
-
 	type bulk struct {
 		Tags []int `json:"tags"`
 	}
 
-	var b bulk
+	b := bulk{Tags: make([]int, count)}
 	failed, err := validation.Validator{
 		Rules: validation.For(&b,
 			rule.Field(&b.Tags, rule.Each(rule.Min(1).Message(":Attribute must be at least :min.")).Label("tag #:position")),
 		),
 	}.Validate(t.Context(), validation.Input{
-		Type: reflect.TypeFor[bulk](),
-		Data: map[string]any{"tags": items},
+		Target: &b,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1385,13 +1482,6 @@ func TestAmbiguousJSONTagsAndUnsupportedRulesPanics(t *testing.T) {
 			Inner *starParent `json:"inner"`
 		}
 
-		// Type-only validation (Target == nil) must not turn json:"*" into a wildcard.
-		expectPanic(t, `JSON name "*"`, func() {
-			_, _ = validation.Validator{}.Validate(t.Context(), validation.Input{
-				Type: reflect.TypeFor[starParent](),
-				Data: map[string]any{"other": map[string]any{}},
-			})
-		})
 		// Bound validation panics even when Billing is nil and parent has no Rules().
 		expectPanic(t, `JSON name "*"`, func() {
 			_, _ = validation.Validator{}.Validate(t.Context(), validation.Input{
@@ -1417,14 +1507,12 @@ func TestAmbiguousJSONTagsAndUnsupportedRulesPanics(t *testing.T) {
 	t.Run("unsupported Rules signatures panic on root and nested structs", func(t *testing.T) {
 		expectPanic(t, "cannot be called here", func() {
 			_, _ = validation.Validator{}.Validate(t.Context(), validation.Input{
-				Type: reflect.TypeFor[badRulesReturnErr](),
-				Data: map[string]any{},
+				Target: &badRulesReturnErr{},
 			})
 		})
 		expectPanic(t, "cannot be called here", func() {
 			_, _ = validation.Validator{}.Validate(t.Context(), validation.Input{
 				Target: &nestedBadRulesParent{},
-				Data:   map[string]any{},
 			})
 		})
 	})
@@ -1544,7 +1632,10 @@ func TestEmbeddedStructRulesRunOnceAndRespectShadowing(t *testing.T) {
 	})
 
 	t.Run("two embedded structs both run their Rules", func(t *testing.T) {
-		target := &customerTwoEmbeds{}
+		target := &customerTwoEmbeds{
+			EmbeddedAddress: EmbeddedAddress{City: "123"},
+			EmbeddedContact: EmbeddedContact{Email: "not-an-email"},
+		}
 		got := validateTarget(t, target, map[string]any{"city": "123", "email": "not-an-email"})
 		want := map[string][]string{
 			"street": {"The street field is required."},
@@ -1570,7 +1661,10 @@ func TestEmbeddedStructRulesRunOnceAndRespectShadowing(t *testing.T) {
 	})
 
 	t.Run("outer field shadowing embedded field skips embedded rules for shadowed field", func(t *testing.T) {
-		target := &customerShadowingCity{City: 20}
+		target := &customerShadowingCity{
+			EmbeddedAddress: EmbeddedAddress{Street: "Main"},
+			City:            20,
+		}
 		got := validateTarget(t, target, map[string]any{"street": "Main", "city": 20.0})
 		if len(got) != 0 {
 			t.Errorf("expected shadowed int city=20 to pass without embedded Alpha rule, got %v", got)
@@ -1653,21 +1747,18 @@ func TestExactNumericBoundsAvoidFloat64PrecisionLoss(t *testing.T) {
 		rule.Field(&f.MinDec, rule.Min(100)),
 	)
 
+	f = bigBounds{
+		MaxInt:     9007199254740993,
+		MinInt:     9007199254740992,
+		BetweenInt: 9007199254740995,
+		SizeInt:    9007199254740992,
+		MultInt:    9007199254740992,
+		MaxUint:    18446744073709551615,
+		MaxDec:     numeric.MustParse("100.00000000000000001"),
+		MinDec:     numeric.MustParse("99.99999999999999999"),
+	}
 	failed, err := validation.Validator{Rules: rules}.Validate(t.Context(), validation.Input{
-		Type: reflect.TypeFor[bigBounds](),
-		Data: map[string]any{
-			"max_int":     int64(9007199254740993),
-			"min_int":     int64(9007199254740992),
-			"between_int": int64(9007199254740995),
-			"size_int":    int64(9007199254740992),
-			"mult_int":    int64(9007199254740992),
-			"max_uint":    float64(18446744073709551615),
-			"max_dec":     "100.00000000000000001",
-			"min_dec":     "99.99999999999999999",
-		},
-		NumberText: map[jsontext.Pointer]string{
-			"/max_uint": "18446744073709551615",
-		},
+		Target: &f,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1829,22 +1920,20 @@ func TestHardenedURLNumericExponentWhenMessageAndScalarMembership(t *testing.T) 
 
 	t.Run("huge exponents and Go-only numeric syntax are bounded and rejected", func(t *testing.T) {
 		type form struct {
-			Items []float64 `json:"items"`
-			Raw   string    `json:"raw"`
+			Items []any  `json:"items"`
+			Raw   string `json:"raw"`
 		}
 		f := &form{}
 		rules := validation.For(f,
 			rule.Field(&f.Items, rule.Each(rule.Distinct, rule.Max(100))),
 			rule.Field(&f.Raw, rule.Numeric),
 		)
-		// Type-only validation must finish quickly without OOM on "1e1000000000" or "1/2".
+		// Validation must finish quickly without OOM on "1e1000000000" or "1/2".
 		for _, bad := range []string{"1e1000000000", "1/2", "1_000", "0x1p10"} {
+			f.Items = []any{bad, 1.0}
+			f.Raw = bad
 			errs, err := validation.Validator{Rules: rules}.Validate(t.Context(), validation.Input{
-				Data: map[string]any{
-					"items": []any{bad, 1.0},
-					"raw":   bad,
-				},
-				Type: reflect.TypeFor[form](),
+				Target: f,
 			})
 			if err != nil {
 				t.Fatalf("%q: unexpected error: %v", bad, err)
@@ -1910,35 +1999,35 @@ func TestHardenedURLNumericExponentWhenMessageAndScalarMembership(t *testing.T) 
 		}
 	})
 
-	t.Run("Integer rejects malformed multi-sign strings on signed and unsigned fields", func(t *testing.T) {
+	t.Run("Integer rejects malformed multi-sign strings on any and string fields", func(t *testing.T) {
 		type form struct {
-			Unsigned uint64 `json:"unsigned"`
-			Signed   int64  `json:"signed"`
+			Raw  string `json:"raw"`
+			Text any    `json:"text"`
 		}
 		f := &form{}
 		rules := validation.For(f,
-			rule.Field(&f.Unsigned, rule.Integer),
-			rule.Field(&f.Signed, rule.Integer),
+			rule.Field(&f.Raw, rule.Integer),
+			rule.Field(&f.Text, rule.Integer),
 		)
 		for _, bad := range []string{"-------0", "-+-+0", "++0", "--0", "--1", "+-1"} {
+			f.Raw, f.Text = bad, bad
 			errs, err := validation.Validator{Rules: rules}.Validate(t.Context(), validation.Input{
-				Data: map[string]any{"unsigned": bad, "signed": bad},
-				Type: reflect.TypeFor[form](),
+				Target: f,
 			})
 			if err != nil {
 				t.Fatalf("%q: unexpected error: %v", bad, err)
 			}
-			if len(errs.Messages("unsigned")) == 0 {
-				t.Errorf("rule.Integer accepted %q for unsigned field", bad)
+			if len(errs.Messages("raw")) == 0 {
+				t.Errorf("rule.Integer accepted %q for string field", bad)
 			}
-			if len(errs.Messages("signed")) == 0 {
-				t.Errorf("rule.Integer accepted %q for signed field", bad)
+			if len(errs.Messages("text")) == 0 {
+				t.Errorf("rule.Integer accepted %q for any field", bad)
 			}
 		}
 		for _, okVal := range []string{"0", "-0", "+0", "42", "+42"} {
+			f.Raw, f.Text = okVal, okVal
 			errs, err := validation.Validator{Rules: rules}.Validate(t.Context(), validation.Input{
-				Data: map[string]any{"unsigned": okVal, "signed": okVal},
-				Type: reflect.TypeFor[form](),
+				Target: f,
 			})
 			if err != nil || len(errs) != 0 {
 				t.Errorf("rule.Integer rejected valid %q: errs=%v err=%v", okVal, errs, err)
@@ -1948,13 +2037,14 @@ func TestHardenedURLNumericExponentWhenMessageAndScalarMembership(t *testing.T) 
 
 	t.Run("huge mantissas are rejected quickly and cannot round-bypass Min or Max", func(t *testing.T) {
 		type form struct {
-			Amount numeric.Decimal `json:"amount"`
+			Amount any             `json:"amount"`
 			Price  numeric.Decimal `json:"price"`
 			Limit  numeric.Decimal `json:"limit"`
 		}
 		f := &form{
-			Price: numeric.MustParse("10.00"),
-			Limit: numeric.MustParse("10.000"),
+			Amount: "0." + strings.Repeat("9", 1500),
+			Price:  numeric.MustParse("10.00"),
+			Limit:  numeric.MustParse("10.000"),
 		}
 		rules := validation.For(f,
 			rule.Field(&f.Amount, rule.Min(1), rule.MultipleOf(1)),
@@ -1963,12 +2053,7 @@ func TestHardenedURLNumericExponentWhenMessageAndScalarMembership(t *testing.T) 
 
 		start := time.Now()
 		errs, err := validation.Validator{Rules: rules}.Validate(t.Context(), validation.Input{
-			Data: map[string]any{
-				"amount": "0." + strings.Repeat("9", 1500),
-				"price":  "10.00",
-				"limit":  "10.000",
-			},
-			Type: reflect.TypeFor[form](),
+			Target: f,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -1976,56 +2061,59 @@ func TestHardenedURLNumericExponentWhenMessageAndScalarMembership(t *testing.T) 
 		if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
 			t.Fatalf("validation took %v on huge mantissa", elapsed)
 		}
-		if len(errs.Messages("amount")) != 2 {
-			t.Fatalf("expected amount to fail both Min(1) and MultipleOf(1), got %v", errs)
+		if len(errs.Messages("amount")) != 1 {
+			t.Fatalf("expected amount to fail MultipleOf(1), got %v", errs)
+		}
+		if _, err := numeric.Parse("0." + strings.Repeat("9", 1500)); err == nil {
+			t.Fatal("expected numeric.Parse to reject 1500-digit mantissa")
 		}
 		if len(errs.Messages("price")) != 0 {
 			t.Fatalf("expected equal numeric.Decimal comparison to pass, got %v", errs)
 		}
-
-		// Also verify bound numeric.Decimal direct comparison in compared().
-		errs, err = validation.Validator{Rules: rules}.Validate(t.Context(), validation.Input{
-			Data: map[string]any{
-				"price": "10.00",
-				"limit": "10.000",
-			},
-			Target: f,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(errs) != 0 {
-			t.Fatalf("expected bound numeric.Decimal comparison to pass, got %v", errs)
-		}
 	})
 
-	t.Run("Validator panics on non-struct root types containing Sometimes", func(t *testing.T) {
-		assertPanics := func(t *testing.T, fn func()) {
+	t.Run("Validator panics on nil or non-struct Input.Target", func(t *testing.T) {
+		assertPanics := func(t *testing.T, want string, fn func()) {
 			t.Helper()
 			defer func() {
 				r := recover()
 				if r == nil {
 					t.Fatal("expected panic, got none")
 				}
-				if !strings.Contains(fmt.Sprint(r), "can only be used as a direct struct field") {
-					t.Fatalf("unexpected panic: %v", r)
+				if !strings.Contains(fmt.Sprint(r), want) {
+					t.Fatalf("unexpected panic: %v, want substring %q", r, want)
 				}
 			}()
 			fn()
 		}
 
-		assertPanics(t, func() {
-			_, _ = (validation.Validator{}).Validate(t.Context(), validation.Input{
-				Data: map[string]any{},
-				Type: reflect.TypeFor[[]validation.Sometimes[int]](),
-			})
+		assertPanics(t, "Input.Target must be a non-nil pointer to a struct", func() {
+			_, _ = (validation.Validator{}).Validate(t.Context(), validation.Input{})
 		})
-		assertPanics(t, func() {
+		assertPanics(t, "Input.Target must be a non-nil pointer to a struct", func() {
 			var s []validation.Sometimes[int]
-			_, _ = (validation.Validator{}).Validate(t.Context(), validation.Input{
-				Data:   map[string]any{},
-				Target: &s,
-			})
+			_, _ = (validation.Validator{}).Validate(t.Context(), validation.Input{Target: &s})
+		})
+		assertPanics(t, "Input.Target must be a non-nil pointer to a struct", func() {
+			var nilStruct *directTargetItem
+			_, _ = (validation.Validator{}).Validate(t.Context(), validation.Input{Target: nilStruct})
+		})
+		assertPanics(t, "Input.Target must be a non-nil pointer to a struct", func() {
+			item := &directTargetItem{}
+			_, _ = (validation.Validator{}).Validate(t.Context(), validation.Input{Target: &item})
+		})
+		assertPanics(t, "Input.Target must be a non-nil pointer to a struct", func() {
+			_, _ = (validation.Validator{}).Validate(t.Context(), validation.Input{Target: directTargetItem{}})
+		})
+		assertPanics(t, "Input.Target must be a non-nil pointer to a struct", func() {
+			n := 42
+			_, _ = (validation.Validator{}).Validate(t.Context(), validation.Input{Target: &n})
+		})
+		assertPanics(t, "can only be used as a direct struct field", func() {
+			type badSometimes struct {
+				Items []validation.Sometimes[int] `json:"items"`
+			}
+			_, _ = (validation.Validator{}).Validate(t.Context(), validation.Input{Target: &badSometimes{}})
 		})
 	})
 }
@@ -2040,76 +2128,6 @@ func (i *directTargetItem) Rules() validation.Rules {
 		rule.Field(&i.Name, rule.Required),
 		rule.Field(&i.Code, rule.In(1, 2)),
 	)
-}
-
-func TestValidatorTargetNonStructAndPointerUnwrap(t *testing.T) {
-	t.Run("pointer to pointer struct target runs Rules and supports Bound", func(t *testing.T) {
-		item := &directTargetItem{Name: "", Code: 1}
-		errs, err := (validation.Validator{}).Validate(t.Context(), validation.Input{
-			Data:   map[string]any{"name": "", "code": "01"},
-			Target: &item,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(errs.Messages("name")) == 0 || len(errs.Messages("code")) != 0 {
-			t.Fatalf("got errors %v, want only name required (code=1 bound)", errs)
-		}
-
-		// Nil inner pointer still runs struct Rules.
-		var nilItem *directTargetItem
-		errs, err = (validation.Validator{}).Validate(t.Context(), validation.Input{
-			Data:   map[string]any{"name": ""},
-			Target: &nilItem,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(errs.Messages("name")) == 0 {
-			t.Fatalf("expected nil *struct target to still run Rules, got %v", errs)
-		}
-	})
-
-	t.Run("slice, array, and map targets run nested struct Rules and support Bound", func(t *testing.T) {
-		sliceTarget := []directTargetItem{{Name: "", Code: 1}}
-		errs, err := (validation.Validator{}).Validate(t.Context(), validation.Input{
-			Data:   map[string]any{"0": map[string]any{"name": "", "code": "01"}},
-			Target: &sliceTarget,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(errs.Messages("0.name")) == 0 || len(errs.Messages("0.code")) != 0 {
-			t.Fatalf("slice target got %v, want only 0.name", errs)
-		}
-
-		arrayTarget := [2]directTargetItem{{Name: "ok", Code: 2}, {Name: "", Code: 9}}
-		errs, err = (validation.Validator{}).Validate(t.Context(), validation.Input{
-			Data: map[string]any{
-				"0": map[string]any{"name": "ok", "code": 2},
-				"1": map[string]any{"name": "", "code": 9},
-			},
-			Target: &arrayTarget,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(errs.Messages("1.name")) == 0 || len(errs.Messages("1.code")) == 0 || len(errs.Messages("0.name")) != 0 {
-			t.Fatalf("array target got %v, want 1.name and 1.code", errs)
-		}
-
-		mapTarget := map[string]directTargetItem{"first": {Name: "", Code: 1}}
-		errs, err = (validation.Validator{}).Validate(t.Context(), validation.Input{
-			Data:   map[string]any{"first": map[string]any{"name": "", "code": "01"}},
-			Target: &mapTarget,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(errs.Messages("first.name")) == 0 || len(errs.Messages("first.code")) != 0 {
-			t.Fatalf("map target got %v, want only first.name", errs)
-		}
-	})
 }
 
 type lowerText string
@@ -2128,7 +2146,7 @@ func (o *opaqueLowerToken) UnmarshalText(b []byte) error {
 	return nil
 }
 
-func TestTypeOnlyTextUnmarshalerComparisons(t *testing.T) {
+func TestDirectStructTextUnmarshalerComparisons(t *testing.T) {
 	type form struct {
 		IP              netip.Addr       `json:"ip"`
 		IPOther         netip.Addr       `json:"ip_other"`
@@ -2144,6 +2162,20 @@ func TestTypeOnlyTextUnmarshalerComparisons(t *testing.T) {
 	}
 
 	var f form
+	_ = f.Tag.UnmarshalText([]byte("  ADMIN "))
+	_ = f.TagOther.UnmarshalText([]byte("admin"))
+	_ = f.TagConfirmation.UnmarshalText([]byte("Admin"))
+	var tagElem lowerText
+	_ = tagElem.UnmarshalText([]byte("ADMIN"))
+	f.Tags = []lowerText{tagElem}
+	f.IP = netip.MustParseAddr("2001:0db8::0001")
+	f.IPOther = netip.MustParseAddr("2001:db8:0:0::1")
+	f.IPConfirmation = netip.MustParseAddr("2001:0db8:0000:0000:0000:0000:0000:0001")
+	f.IPs = []netip.Addr{netip.MustParseAddr("2001:0db8::0001")}
+	_ = f.Tok.UnmarshalText([]byte("SECRET"))
+	_ = f.TokOther.UnmarshalText([]byte("secret"))
+	_ = f.TokConfirmation.UnmarshalText([]byte(" Secret "))
+
 	rules := validation.For(&f,
 		rule.Field(&f.IP, rule.Same(&f.IPOther), rule.Confirmed, rule.In("2001:db8::1"), rule.NotIn("2001:db8::1")),
 		rule.Field(&f.IPOther, rule.Different(&f.IP)),
@@ -2156,20 +2188,7 @@ func TestTypeOnlyTextUnmarshalerComparisons(t *testing.T) {
 	)
 
 	errs, err := validation.Validator{Rules: rules}.Validate(t.Context(), validation.Input{
-		Data: map[string]any{
-			"ip":               "2001:0db8::0001",
-			"ip_other":         "2001:db8:0:0::1",
-			"ip_confirmation":  "2001:0db8:0000:0000:0000:0000:0000:0001",
-			"ips":              []any{"2001:0db8::0001"},
-			"tag":              "  ADMIN ",
-			"tag_other":        "admin",
-			"tag_confirmation": "Admin",
-			"tags":             []any{"ADMIN"},
-			"tok":              "SECRET",
-			"tok_other":        "secret",
-			"tok_confirmation": " Secret ",
-		},
-		Type: reflect.TypeFor[form](),
+		Target: &f,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -2281,7 +2300,8 @@ func TestFixedArrayFieldItemsExpandsUnsubmittedSlots(t *testing.T) {
 		Codes [3]int  `json:"codes"`
 		Ptrs  [3]*int `json:"ptrs"`
 	}
-	var f form
+	one := 1
+	f := form{Codes: [3]int{1, 0, 0}, Ptrs: [3]*int{&one, nil, nil}}
 	rules := validation.For(&f,
 		rule.Field(&f.Codes, rule.In(1, 2), rule.RequiredKeys("0", "1")),
 		rule.Field(&f.Ptrs, rule.In(1, 2)),
@@ -2292,7 +2312,7 @@ func TestFixedArrayFieldItemsExpandsUnsubmittedSlots(t *testing.T) {
 			"codes": []any{1},
 			"ptrs":  []any{1},
 		},
-		Type: reflect.TypeFor[form](),
+		Target: &f,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -2405,23 +2425,22 @@ func TestPointerReceiverTextMarshalerInNotInContainsDoesntContain(t *testing.T) 
 		t.Fatalf("expected roles=[guest] to fail Contains(ptrRoleAdmin) mentioning 'admin', got %v", got)
 	}
 
-	// Unbound type-only mode must enforce the exact same checks.
+	// Direct-struct validation (Data == nil) enforces the exact same checks.
 	errs, err = validation.Validator{Rules: notInRules}.Validate(t.Context(), validation.Input{
-		Data: map[string]any{"role": "admin", "roles": []any{"admin"}},
-		Type: reflect.TypeFor[form](),
+		Target: &boundAdmin,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(errs.Messages("role")) == 0 || len(errs.Messages("roles")) == 0 {
-		t.Fatalf("expected unbound admin to fail NotIn and DoesntContain, got %v", errs)
+		t.Fatalf("expected direct-struct admin to fail NotIn and DoesntContain, got %v", errs)
 	}
 
 	// MarshalText returning an error must never fall back to matching its raw integer value ("3").
 	errRules := validation.For(&f, rule.Field(&f.Role, rule.In(ptrRoleInvalid)))
+	badRole := form{Role: ptrRoleInvalid}
 	errs, err = validation.Validator{Rules: errRules}.Validate(t.Context(), validation.Input{
-		Data: map[string]any{"role": "3"},
-		Type: reflect.TypeFor[form](),
+		Target: &badRole,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -2573,12 +2592,6 @@ func TestEmbeddedRulesUnexportedJSONIgnoredAndInterfaceNeverSilentlySkipped(t *t
 			Target: &formWithExportedRulesInterface{},
 		})
 	})
-	assertValidationPanics(t, "without a bound Target", func() {
-		_, _ = (validation.Validator{}).Validate(t.Context(), validation.Input{
-			Data: map[string]any{},
-			Type: reflect.TypeFor[formWithExportedRulesInterface](),
-		})
-	})
 
 	// Non-nil exported embedded interface invokes Rules at root.
 	got := validateTarget(t, &formWithExportedRulesInterface{
@@ -2629,9 +2642,9 @@ func TestNaNAndInfRejectedInDirectValidatorCalls(t *testing.T) {
 			t.Errorf("Field{Value: %T(%v)}.Number() succeeded, want false", bad, bad)
 		}
 
+		f.A, f.B = bad, 10.0
 		errs, err := validation.Validator{Rules: rules}.Validate(t.Context(), validation.Input{
-			Data: map[string]any{"a": bad, "b": 10.0},
-			Type: reflect.TypeFor[form](),
+			Target: &f,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -2702,13 +2715,12 @@ func TestLargeNumericDecimalExceedingFloat64Range(t *testing.T) {
 		t.Fatalf("expected -1e400 <= 0 and < 1e400 to pass, got errs=%v err=%v", errs, err)
 	}
 
-	// Unbound type-only validation also handles numeric.Decimal > 1.8e308.
+	// Direct-struct validation (Data == nil) also handles numeric.Decimal > 1.8e308.
 	errs, err = validation.Validator{Rules: passRules}.Validate(t.Context(), validation.Input{
-		Data: map[string]any{"amount": "1e400", "limit": "1e500", "cap": 100.0},
-		Type: reflect.TypeFor[form](),
+		Target: &target,
 	})
 	if err != nil || len(errs) != 0 {
-		t.Fatalf("expected unbound 1e400 < 1e500 to pass, got errs=%v err=%v", errs, err)
+		t.Fatalf("expected direct-struct 1e400 < 1e500 to pass, got errs=%v err=%v", errs, err)
 	}
 }
 
@@ -2771,8 +2783,7 @@ func TestDuplicateJSONTagsPanicInValidator(t *testing.T) {
 		want := fmt.Sprintf("multiple fields with JSON name %q", tc.dup)
 		expectPanic(t, want, func() {
 			_, _ = validation.Validator{}.Validate(t.Context(), validation.Input{
-				Type: tc.typ,
-				Data: map[string]any{},
+				Target: reflect.New(tc.typ).Interface(),
 			})
 		})
 		expectPanic(t, want, func() {
@@ -2839,12 +2850,6 @@ func TestNilEmbeddedPointerStructRulesAndInterfaces(t *testing.T) {
 		_, _ = validation.Validator{}.Validate(t.Context(), validation.Input{
 			Target: &round5FormWithPtrToIgnoredPolicy{Name: "Taylor"},
 			Data:   map[string]any{"name": "Taylor"},
-		})
-	})
-	expectPanic(t, "cannot run without a bound Target", func() {
-		_, _ = validation.Validator{}.Validate(t.Context(), validation.Input{
-			Type: reflect.TypeFor[round5FormWithPtrToIgnoredPolicy](),
-			Data: map[string]any{"name": "Taylor"},
 		})
 	})
 
@@ -2925,71 +2930,46 @@ func TestJSONRuleRejectsNonFiniteFloatsAndFieldAndIntegerSupportDecimalAndFloat3
 	)
 
 	// Passing values.
-	for _, tc := range []map[string]any{
-		{"signed": numeric.MustParse("42"), "unsigned": numeric.MustParse("9223372036854775808"), "any_val": numeric.MustParse("42.00")},
-		{"signed": float32(42), "unsigned": float32(7), "any_val": int(99)},
-		{"signed": int32(-5), "unsigned": uint32(10), "any_val": uint(12)},
+	for _, tc := range []typedIntForm{
+		{Signed: 42, Unsigned: 9223372036854775808, AnyVal: numeric.MustParse("42.00")},
+		{Signed: 42, Unsigned: 7, AnyVal: int(99)},
+		{Signed: -5, Unsigned: 10, AnyVal: uint(12)},
+		{Signed: 1, Unsigned: 2, AnyVal: float32(7)},
 	} {
 		errs, err := validation.Validator{Rules: rules}.Validate(t.Context(), validation.Input{
-			Type: reflect.TypeFor[typedIntForm](),
-			Data: tc,
+			Target: &tc,
 		})
 		if err != nil || len(errs) != 0 {
-			t.Errorf("Integer failed on valid input %v: errs=%v err=%v", tc, errs, err)
+			t.Errorf("Integer failed on valid input %+v: errs=%v err=%v", tc, errs, err)
 		}
 	}
 
-	// Failing values: fractional decimals (including tiny fractional beyond float64 precision),
-	// out-of-range decimals, negative on unsigned, non-finite/fractional float32.
-	for _, tc := range []struct {
-		name string
-		data map[string]any
-		fail []string
-	}{
-		{
-			name: "fractional and out-of-range decimals",
-			data: map[string]any{
-				"signed":   numeric.MustParse("9223372036854775808"),
-				"unsigned": numeric.MustParse("-1"),
-				"any_val":  numeric.MustParse("9007199254740993.0000000000000001"),
-			},
-			fail: []string{"signed", "unsigned", "any_val"},
-		},
-		{
-			name: "decimal exceeding uint64 and fractional float32 and NaN float32",
-			data: map[string]any{
-				"signed":   float32(42.5),
-				"unsigned": numeric.MustParse("18446744073709551616"),
-				"any_val":  float32(math.NaN()),
-			},
-			fail: []string{"signed", "unsigned", "any_val"},
-		},
-		{
-			name: "negative int on unsigned field and Inf float32",
-			data: map[string]any{
-				"signed":   float32(math.Inf(1)),
-				"unsigned": int(-1),
-				"any_val":  numeric.MustParse("1.5"),
-			},
-			fail: []string{"signed", "unsigned", "any_val"},
-		},
+	// Failing values on untyped any: fractional decimals (including tiny fractional beyond float64 precision),
+	// out-of-range decimals, non-finite/fractional float32, and uint64 > MaxInt64.
+	for _, bad := range []any{
+		numeric.MustParse("9223372036854775808"),
+		numeric.MustParse("9007199254740993.0000000000000001"),
+		numeric.MustParse("18446744073709551616"),
+		numeric.MustParse("1.5"),
+		float32(42.5),
+		float32(math.NaN()),
+		float32(math.Inf(1)),
+		uint64(math.MaxInt64) + 1,
 	} {
+		row := typedIntForm{AnyVal: bad}
 		errs, err := validation.Validator{Rules: rules}.Validate(t.Context(), validation.Input{
-			Type: reflect.TypeFor[typedIntForm](),
-			Data: tc.data,
+			Target: &row,
 		})
 		if err != nil {
-			t.Fatalf("%s: unexpected error: %v", tc.name, err)
+			t.Fatalf("%T(%v): unexpected error: %v", bad, bad, err)
 		}
-		for _, field := range tc.fail {
-			if len(errs.Messages(field)) == 0 {
-				t.Errorf("%s: expected %s to fail rule.Integer, got %v", tc.name, field, errs)
-			}
+		if len(errs.Messages("any_val")) == 0 {
+			t.Errorf("expected %T(%v) to fail rule.Integer, got %v", bad, bad, errs)
 		}
 	}
 }
 
-func TestTypeOnlyFixedSizeArrayExpandsWhenOmittedOrNull(t *testing.T) {
+func TestFixedSizeArrayExpandsWhenOmittedOrNull(t *testing.T) {
 	type fixedArrayForm struct {
 		Items [2]Round5RulesInner `json:"items"`
 	}
@@ -3008,35 +2988,31 @@ func TestTypeOnlyFixedSizeArrayExpandsWhenOmittedOrNull(t *testing.T) {
 		"items.1.code": {"The items.1.code field is required."},
 	}
 
-	// Omitted and null value arrays [2]Item expand both slots in type-only mode, matching Target mode.
+	// Omitted and null value arrays [2]Item expand both slots.
 	for _, data := range []map[string]any{{}, {"items": nil}} {
-		gotType := validateAs(t, reflect.TypeFor[fixedArrayForm](), validation.Rules{}, data)
 		gotTarget := validateTarget(t, &fixedArrayForm{}, data)
-		if diff := cmp.Diff(wantBoth, gotType); diff != "" {
-			t.Errorf("type-only fixedArrayForm(%v) differs (-want +got):\n%s", data, diff)
-		}
-		if diff := cmp.Diff(gotTarget, gotType); diff != "" {
-			t.Errorf("type-only vs Target fixedArrayForm(%v) differs (-target +type):\n%s", data, diff)
+		if diff := cmp.Diff(wantBoth, gotTarget); diff != "" {
+			t.Errorf("fixedArrayForm(%v) differs (-want +got):\n%s", data, diff)
 		}
 	}
 
-	// Pointer arrays *[2]Item do NOT expand when omitted or null.
+	// Pointer arrays *[2]Item do NOT expand when nil.
 	for _, data := range []map[string]any{{}, {"items": nil}} {
-		if got := validateAs(t, reflect.TypeFor[ptrArrayForm](), validation.Rules{}, data); len(got) != 0 {
-			t.Errorf("type-only ptrArrayForm(%v) produced unexpected errors: %v", data, got)
+		if got := validateTarget(t, &ptrArrayForm{}, data); len(got) != 0 {
+			t.Errorf("ptrArrayForm(%v) produced unexpected errors: %v", data, got)
 		}
 	}
 
-	// Sometimes[[2]Item] skips when omitted, expands when present with null.
-	if got := validateAs(t, reflect.TypeFor[sometimesArrayForm](), validation.Rules{}, map[string]any{}); len(got) != 0 {
+	// Sometimes[[2]Item] skips when absent, expands when present.
+	if got := validateTarget(t, &sometimesArrayForm{}, map[string]any{}); len(got) != 0 {
 		t.Errorf("omitted sometimesArrayForm produced unexpected errors: %v", got)
 	}
-	if got := validateAs(t, reflect.TypeFor[sometimesArrayForm](), validation.Rules{}, map[string]any{"items": nil}); cmp.Diff(wantBoth, got) != "" {
-		t.Errorf("null sometimesArrayForm differs (-want +got):\n%s", cmp.Diff(wantBoth, got))
+	if got := validateTarget(t, &sometimesArrayForm{Items: validation.Sometimes[[2]Round5RulesInner]{Present: true}}, map[string]any{"items": nil}); cmp.Diff(wantBoth, got) != "" {
+		t.Errorf("present sometimesArrayForm differs (-want +got):\n%s", cmp.Diff(wantBoth, got))
 	}
 
-	// Sometimes[*[2]Item] does NOT expand when null.
-	if got := validateAs(t, reflect.TypeFor[sometimesPtrArrayForm](), validation.Rules{}, map[string]any{"items": nil}); len(got) != 0 {
+	// Sometimes[*[2]Item] does NOT expand when nil.
+	if got := validateTarget(t, &sometimesPtrArrayForm{Items: validation.Sometimes[*[2]Round5RulesInner]{Present: true}}, map[string]any{"items": nil}); len(got) != 0 {
 		t.Errorf("null sometimesPtrArrayForm produced unexpected errors: %v", got)
 	}
 }
@@ -3074,9 +3050,9 @@ func TestDiamondEmbeddingPanicsInsteadOfDroppingEmbeddedRules(t *testing.T) {
 	}
 
 	assertValidationPanics(t, `multiple fields with JSON name "Role"`, func() {
+		form := valueDiamondForm{}
 		_, _ = (validation.Validator{}).Validate(t.Context(), validation.Input{
-			Type: reflect.TypeFor[valueDiamondForm](),
-			Data: map[string]any{"Role": "admin", "title": "hi"},
+			Target: &form,
 		})
 	})
 	assertValidationPanics(t, `multiple fields with JSON name "Role"`, func() {
@@ -3087,100 +3063,14 @@ func TestDiamondEmbeddingPanicsInsteadOfDroppingEmbeddedRules(t *testing.T) {
 		})
 	})
 	assertValidationPanics(t, `multiple fields with JSON name "Role"`, func() {
+		form := ptrDiamondForm{}
 		_, _ = (validation.Validator{}).Validate(t.Context(), validation.Input{
-			Type: reflect.TypeFor[ptrDiamondForm](),
-			Data: map[string]any{"Role": "admin", "title": "hi"},
+			Target: &form,
 		})
 	})
 }
 
-func TestTypeOnlyDistinctNormalizesLowercaseRFC3339TimestampsAndDates(t *testing.T) {
-	type scheduleForm struct {
-		Slots []time.Time `json:"slots"`
-		Days  []date.Date `json:"days"`
-	}
-	var f scheduleForm
-	rules := validation.For(&f,
-		rule.Field(&f.Slots, rule.Each(rule.Distinct)),
-		rule.Field(&f.Days, rule.Each(rule.Distinct)),
-	)
-
-	// Lowercase t/z, equivalent timezone offsets, and trailing fractional zeros are duplicates.
-	for _, slots := range [][]any{
-		{"2026-01-02T03:04:05Z", "2026-01-02t03:04:05z"},
-		{"2026-01-02t03:04:05z", "2026-01-02T05:04:05+02:00"},
-		{"2026-01-02t03:04:05.000z", "2026-01-02T03:04:05Z"},
-	} {
-		got := validateAs(t, reflect.TypeFor[scheduleForm](), rules, map[string]any{"slots": slots})
-		if len(got["slots.0"]) == 0 || len(got["slots.1"]) == 0 {
-			t.Errorf("Distinct(%v) = %v, want duplicate errors on slots.0 and slots.1", slots, got)
-		}
-	}
-
-	// Distinct instants (even with lowercase t/z) and distinct dates pass.
-	if got := validateAs(t, reflect.TypeFor[scheduleForm](), rules, map[string]any{
-		"slots": []any{"2026-01-02t03:04:05z", "2026-01-02t03:04:06z"},
-		"days":  []any{"2026-01-02", "2026-01-03"},
-	}); len(got) != 0 {
-		t.Errorf("Distinct unique timestamps/dates returned unexpected errors: %v", got)
-	}
-
-	// Duplicate dates fail Distinct.
-	gotDays := validateAs(t, reflect.TypeFor[scheduleForm](), rules, map[string]any{
-		"days": []any{"2026-01-02", "2026-01-02"},
-	})
-	if len(gotDays["days.0"]) == 0 || len(gotDays["days.1"]) == 0 {
-		t.Errorf("Distinct duplicate dates = %v, want errors on days.0 and days.1", gotDays)
-	}
-}
-
-type textNumToken string
-
-func (tk *textNumToken) UnmarshalText(text []byte) error {
-	*tk = textNumToken("tok:" + strings.TrimSpace(string(text)))
-	return nil
-}
-
-func (tk textNumToken) MarshalText() ([]byte, error) {
-	return []byte(tk), nil
-}
-
-func TestTypeOnlyBoolAndTextUnmarshalerRulesHandleNativeIntsAndFloat32(t *testing.T) {
-	type flagForm struct {
-		Admin  bool           `json:"admin"`
-		Flags  []bool         `json:"flags"`
-		Tokens []textNumToken `json:"tokens"`
-	}
-	var f flagForm
-	rules := validation.For(&f,
-		rule.Field(&f.Admin, rule.NotIn(true)),
-		rule.Field(&f.Flags, rule.DoesntContain(true)),
-		rule.Field(&f.Tokens, rule.Each(rule.Distinct)),
-	)
-
-	for _, one := range []any{
-		int(1), int8(1), int16(1), int32(1),
-		uint(1), uint8(1), uint16(1), uint32(1),
-		float32(1),
-	} {
-		got := validateAs(t, reflect.TypeFor[flagForm](), rules, map[string]any{
-			"admin":  one,
-			"flags":  []any{false, one},
-			"tokens": []any{"1", one},
-		})
-		if len(got["admin"]) == 0 {
-			t.Errorf("NotIn(true) with %T(1) passed, want failure", one)
-		}
-		if len(got["flags"]) == 0 {
-			t.Errorf("DoesntContain(true) with %T(1) passed, want failure", one)
-		}
-		if len(got["tokens.0"]) == 0 || len(got["tokens.1"]) == 0 {
-			t.Errorf("Distinct(TextUnmarshaler) with \"1\" and %T(1) = %v, want duplicate errors", one, got)
-		}
-	}
-}
-
-func TestTypeOnlyRulesHandleNativeTimeAndDateInInputData(t *testing.T) {
+func TestDirectStructTimeDateAndPresenceValidation(t *testing.T) {
 	utc := time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC)
 	plus2 := time.Date(2026, time.January, 2, 5, 4, 5, 0, time.FixedZone("EET", 2*3600))
 	later := time.Date(2026, time.January, 2, 4, 0, 0, 0, time.UTC)
@@ -3216,53 +3106,140 @@ func TestTypeOnlyRulesHandleNativeTimeAndDateInInputData(t *testing.T) {
 
 	// Matching native time.Time (even in a different *time.Location) and date.Date
 	// must fail NotIn, Different, and Distinct, while passing Same.
-	got := validateAs(t, reflect.TypeFor[scheduleForm](), rules, map[string]any{
-		"at":        plus2,
-		"other_at":  utc,
-		"same_at":   plus2,
-		"slots":     []any{utc, plus2},
-		"day":       day1,
-		"other_day": day1,
-		"days":      []any{day1, day1},
-		"any_at":    plus2,
-		"any_other": utc,
-		"any_slots": []any{utc, plus2},
-		"any_day":   day1,
-		"any_days":  []any{day1, day1},
-	})
+	matching := scheduleForm{
+		At:       plus2,
+		OtherAt:  utc,
+		SameAt:   plus2,
+		Slots:    []time.Time{utc, plus2},
+		Day:      day1,
+		OtherDay: day1,
+		Days:     []date.Date{day1, day1},
+		AnyAt:    plus2,
+		AnyOther: utc,
+		AnySlots: []any{utc, plus2},
+		AnyDay:   day1,
+		AnyDays:  []any{day1, day1},
+	}
+	errs, err := validation.Validator{Rules: rules}.Validate(t.Context(), validation.Input{Target: &matching})
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, field := range []string{"at", "slots.0", "slots.1", "day", "days.0", "days.1", "any_at", "any_slots.0", "any_slots.1", "any_day", "any_days.0", "any_days.1"} {
-		if len(got[field]) == 0 {
-			t.Errorf("expected validation failure on %q, got %v", field, got)
+		if len(errs.Messages(field)) == 0 {
+			t.Errorf("expected validation failure on %q, got %v", field, errs)
 		}
 	}
-	if len(got["at"]) < 2 {
-		t.Errorf("expected both NotIn and Different failures on at, got %v", got["at"])
+	if len(errs.Messages("at")) < 2 || len(errs.Messages("day")) < 2 || len(errs.Messages("any_at")) < 2 {
+		t.Errorf("expected both NotIn and Different failures, got %v", errs)
 	}
-	if len(got["day"]) < 2 {
-		t.Errorf("expected both NotIn and Different failures on day, got %v", got["day"])
-	}
-	if len(got["any_at"]) < 2 {
-		t.Errorf("expected both NotIn and Different failures on any_at, got %v", got["any_at"])
-	}
-	if len(got["same_at"]) != 0 {
-		t.Errorf("Same on equal instants in different locations failed: %v", got["same_at"])
+	if len(errs.Messages("same_at")) != 0 {
+		t.Errorf("Same on equal instants in different locations failed: %v", errs.Messages("same_at"))
 	}
 
 	// Distinct native time.Time and date.Date values must pass NotIn, Different, and Distinct.
-	if got := validateAs(t, reflect.TypeFor[scheduleForm](), rules, map[string]any{
-		"at":        later,
-		"other_at":  utc,
-		"same_at":   plus2,
-		"slots":     []any{utc, later},
-		"day":       day2,
-		"other_day": day1,
-		"days":      []any{day1, day2},
-		"any_at":    later,
-		"any_other": utc,
-		"any_slots": []any{utc, later},
-		"any_day":   day2,
-		"any_days":  []any{day1, day2},
-	}); len(got) != 0 {
-		t.Errorf("distinct native time.Time/date.Date values returned unexpected errors: %v", got)
+	distinct := scheduleForm{
+		At:       later,
+		OtherAt:  utc,
+		SameAt:   plus2,
+		Slots:    []time.Time{utc, later},
+		Day:      day2,
+		OtherDay: day1,
+		Days:     []date.Date{day1, day2},
+		AnyAt:    later,
+		AnyOther: utc,
+		AnySlots: []any{utc, later},
+		AnyDay:   day2,
+		AnyDays:  []any{day1, day2},
+	}
+	if errs, err := (validation.Validator{Rules: rules}).Validate(t.Context(), validation.Input{Target: &distinct}); err != nil || len(errs) != 0 {
+		t.Errorf("distinct native time.Time/date.Date values returned unexpected errors: err=%v errs=%v", err, errs)
+	}
+
+	// Direct-struct validation (Data == nil): presence, blankness, zero time/date, nil/empty slices, Sometimes[T].
+	type csvRow struct {
+		Name      string                       `json:"name"`
+		Email     string                       `json:"email"`
+		Age       int                          `json:"age"`
+		Active    bool                         `json:"active"`
+		Note      *string                      `json:"note"`
+		Tags      []string                     `json:"tags"`
+		Empty     []string                     `json:"empty"`
+		At        time.Time                    `json:"at"`
+		Day       date.Date                    `json:"day"`
+		OptSkip   validation.Sometimes[string] `json:"opt_skip"`
+		OptBlank  validation.Sometimes[string] `json:"opt_blank"`
+		OptVal    validation.Sometimes[string] `json:"opt_val"`
+		Forbidden string                       `json:"forbidden"`
+		Blocked   string                       `json:"blocked"`
+	}
+	row := csvRow{
+		Name:      "   ",
+		Email:     "not-an-email",
+		Age:       0,
+		Active:    false,
+		Note:      nil,
+		Tags:      nil,
+		Empty:     []string{},
+		OptSkip:   validation.Sometimes[string]{Present: false},
+		OptBlank:  validation.Sometimes[string]{Value: "", Present: true},
+		OptVal:    validation.Sometimes[string]{Value: "ab", Present: true},
+		Forbidden: "",
+		Blocked:   "present",
+	}
+	rowRules := validation.For(&row,
+		rule.Field(&row.Name, rule.Required, rule.Min(3)),
+		rule.Field(&row.Email, rule.Required, rule.Email),
+		rule.Field(&row.Age, rule.Required, rule.Present, rule.Filled, rule.Min(1)),
+		rule.Field(&row.Active, rule.Required, rule.Declined),
+		rule.Field(&row.Note, rule.Required, rule.Email),
+		rule.Field(&row.Tags, rule.Required, rule.Min(1)),
+		rule.Field(&row.Empty, rule.Required, rule.Min(1)),
+		rule.Field(&row.At, rule.Required, rule.DateTime),
+		rule.Field(&row.Day, rule.Required, rule.Date),
+		rule.Field(&row.OptSkip, rule.Required, rule.Min(5)),
+		rule.Field(&row.OptBlank, rule.Required),
+		rule.Field(&row.OptVal, rule.Required, rule.Min(5)),
+		rule.Field(&row.Forbidden, rule.Prohibited),
+		rule.Field(&row.Blocked, rule.Prohibited),
+	)
+	errs, err = validation.Validator{Rules: rowRules}.Validate(t.Context(), validation.Input{Target: &row})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantRow := map[string][]string{
+		"name":      {"The name field is required."},
+		"email":     {"The email field must be a valid email address."},
+		"age":       {"The age field must be at least 1."},
+		"note":      {"The note field is required."},
+		"tags":      {"The tags field is required."},
+		"empty":     {"The empty field is required."},
+		"at":        {"The at field is required."},
+		"day":       {"The day field is required."},
+		"opt_blank": {"The opt blank field is required."},
+		"opt_val":   {"The opt val field must be at least 5 characters."},
+		"blocked":   {"The blocked field is prohibited."},
+	}
+	gotRow := map[string][]string{}
+	for field, msgs := range errs.All() {
+		gotRow[field] = msgs
+	}
+	if diff := cmp.Diff(wantRow, gotRow); diff != "" {
+		t.Errorf("direct-struct validation errors differ (-want +got):\n%s", diff)
+	}
+
+	// Optional zero time/date/nil slice skip non-implicit rules while non-nil empty slice fails Min(1).
+	optRow := csvRow{Tags: nil, Empty: []string{}}
+	optRules := validation.For(&optRow,
+		rule.Field(&optRow.Tags, rule.Min(1)),
+		rule.Field(&optRow.Empty, rule.Min(1)),
+		rule.Field(&optRow.At, rule.DateTime),
+		rule.Field(&optRow.Day, rule.Date),
+	)
+	errs, err = validation.Validator{Rules: optRules}.Validate(t.Context(), validation.Input{Target: &optRow})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(errs) != 1 || len(errs.Messages("empty")) != 1 {
+		t.Errorf("expected only non-nil empty slice to fail Min(1), got %v", errs)
 	}
 }

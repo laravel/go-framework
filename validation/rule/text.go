@@ -34,7 +34,7 @@ var (
 	// String requires the field's value to be a string, useful for fields typed
 	// as any.
 	String = Check{name: "string", passes: func(f validation.Field) bool {
-		_, ok := f.Value.(string)
+		_, ok := stringValue(f.Value)
 		return ok
 	}}
 	// Alpha requires text containing only Unicode letters and marks.
@@ -46,17 +46,17 @@ var (
 	AlphaDash = matching("alpha_dash", regexp.MustCompile(`^[\pL\pM\pN_-]+$`))
 	// ASCII requires text containing only 7-bit ASCII characters.
 	ASCII = Check{name: "ascii", passes: func(f validation.Field) bool {
-		text, ok := f.Value.(string)
+		text, ok := stringValue(f.Value)
 		return ok && !strings.ContainsFunc(text, func(r rune) bool { return r >= utf8.RuneSelf })
 	}}
 	// Lowercase requires text that equals its lowercase form.
 	Lowercase = Check{name: "lowercase", passes: func(f validation.Field) bool {
-		text, ok := f.Value.(string)
+		text, ok := stringValue(f.Value)
 		return ok && strings.ToLower(text) == text
 	}}
 	// Uppercase requires text that equals its uppercase form.
 	Uppercase = Check{name: "uppercase", passes: func(f validation.Field) bool {
-		text, ok := f.Value.(string)
+		text, ok := stringValue(f.Value)
 		return ok && strings.ToUpper(text) == text
 	}}
 	// Confirmed requires the field to match a sibling field named with a
@@ -193,23 +193,39 @@ func digits(name string, replace map[string]string, count func(int) bool) Check 
 	}
 }
 
+// stringValue extracts a string from a plain string or defined string type.
+func stringValue(value any) (string, bool) {
+	if value == nil {
+		return "", false
+	}
+	if text, ok := value.(string); ok {
+		return text, true
+	}
+	if rv := reflect.ValueOf(value); rv.Kind() == reflect.String {
+		return rv.String(), true
+	}
+
+	return "", false
+}
+
 // textOf returns a field's text: a string, or a number as submitted.
 func textOf(f validation.Field) (string, bool) {
+	if f.Value == nil {
+		return "", false
+	}
 	switch f.Value.(type) {
 	case string, float64, float32, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, numeric.Decimal:
+		return f.NumberText(), true
+	}
+	rv := reflect.ValueOf(f.Value)
+	if rv.Kind() == reflect.String || rv.CanInt() || rv.CanUint() || rv.CanFloat() {
 		return f.NumberText(), true
 	}
 
 	return "", false
 }
 
-var (
-	timeType            = reflect.TypeFor[time.Time]()
-	dateType            = reflect.TypeFor[date.Date]()
-	decimalType         = reflect.TypeFor[numeric.Decimal]()
-	textMarshalerType   = reflect.TypeFor[encoding.TextMarshaler]()
-	textUnmarshalerType = reflect.TypeFor[encoding.TextUnmarshaler]()
-)
+var textMarshalerType = reflect.TypeFor[encoding.TextMarshaler]()
 
 type scalarTarget struct {
 	text     string
@@ -253,48 +269,6 @@ func scalarTargets[T Scalar](values []T) []scalarTarget {
 	}
 
 	return out
-}
-
-func unmarshalTextField(f validation.Field) (any, bool) {
-	typ := f.Type()
-	if typ == nil || typ.Kind() == reflect.Interface || typ == decimalType {
-		return nil, false
-	}
-	switch typ {
-	case timeType:
-		switch v := f.Value.(type) {
-		case time.Time:
-			return v, true
-		case string:
-			if parsed, ok := datetime.Time(v); ok {
-				return parsed, true
-			}
-		}
-		return nil, false
-	case dateType:
-		switch v := f.Value.(type) {
-		case date.Date:
-			return v, true
-		case string:
-			if parsed, ok := datetime.Date(v); ok {
-				return date.Of(parsed), true
-			}
-		}
-		return nil, false
-	}
-	if !reflect.PointerTo(typ).Implements(textUnmarshalerType) {
-		return nil, false
-	}
-	text, ok := textOf(f)
-	if !ok {
-		return nil, false
-	}
-	dst := reflect.New(typ)
-	if dst.Interface().(encoding.TextUnmarshaler).UnmarshalText([]byte(text)) != nil {
-		return nil, false
-	}
-
-	return dst.Elem().Interface(), true
 }
 
 func matchesBoundScalar(bound any, f validation.Field, target scalarTarget, allowCheckbox bool) (matched, handled bool) {
@@ -350,14 +324,10 @@ func matchesBoundScalar(bound any, f validation.Field, target scalarTarget, allo
 }
 
 // matchesScalar reports whether f's value matches target. For concrete Go field
-// types, comparisons use the bound (or coerced) typed value so form strings and
-// non-canonical spellings cannot bypass membership checks.
+// types, comparisons use the bound value on Input.Target; untyped any fields
+// compare as sent.
 func matchesScalar(f validation.Field, target scalarTarget, allowCheckbox bool) bool {
-	if target.invalid {
-		return false
-	}
-	switch f.Value.(type) {
-	case nil, []any, map[string]any:
+	if target.invalid || f.Value == nil || isList(f) {
 		return false
 	}
 
@@ -365,50 +335,12 @@ func matchesScalar(f validation.Field, target scalarTarget, allowCheckbox bool) 
 		if matched, handled := matchesBoundScalar(bound, f, target, allowCheckbox); handled {
 			return matched
 		}
-	} else if unmarshaled, ok := unmarshalTextField(f); ok {
-		if matched, handled := matchesBoundScalar(unmarshaled, f, target, allowCheckbox); handled {
-			return matched
-		}
-	} else if _, isTime := f.Value.(time.Time); isTime {
-		if matched, handled := matchesBoundScalar(f.Value, f, target, allowCheckbox); handled {
-			return matched
-		}
-	} else if _, isDate := f.Value.(date.Date); isDate {
-		if matched, handled := matchesBoundScalar(f.Value, f, target, allowCheckbox); handled {
-			return matched
-		}
-	}
-
-	if typ := f.Type(); typ != nil && typ.Kind() != reflect.Interface {
-		switch {
-		case typ.Kind() == reflect.Bool:
-			if b, ok := scalar.ParseBool(f.Value); ok {
-				if target.isBool {
-					return b == target.boolVal
-				}
-				if target.text == strconv.FormatBool(b) {
-					return true
-				}
-				return allowCheckbox && target.text == map[bool]string{true: "1", false: ""}[b]
+	} else {
+		switch f.Value.(type) {
+		case time.Time, date.Date, numeric.Decimal:
+			if matched, handled := matchesBoundScalar(f.Value, f, target, allowCheckbox); handled {
+				return matched
 			}
-		case typ == decimalType || (f.Kind() == validation.Number && !implementsTextMarshaler(typ)):
-			var fr *big.Rat
-			if dec, ok := decimalOf(f); ok {
-				fr, _ = scalar.ParseRat(dec.String())
-			} else if n, ok := f.Number(); ok {
-				fr = exact(f, n)
-			}
-			if fr != nil {
-				if target.rat != nil {
-					return fr.Cmp(target.rat) == 0
-				}
-				if tr, ok := scalar.ParseRat(target.text); ok {
-					return fr.Cmp(tr) == 0
-				}
-			}
-		case typ.Kind() == reflect.String && !implementsTextMarshaler(typ):
-			text, ok := f.Value.(string)
-			return ok && text == target.text
 		}
 	}
 
@@ -432,9 +364,8 @@ func matchesScalar(f validation.Field, target scalarTarget, allowCheckbox bool) 
 }
 
 // equalFields compares two fields for Same, Different, and Confirmed. Concrete
-// Go field types compare by their bound (or coerced) values so 42, "42", "042",
-// and "+42" are equal for integer fields, and true, "yes", "on", and "TRUE" are
-// equal for boolean fields. Untyped any fields compare as sent by the request.
+// Go field types compare by their bound values on Input.Target; untyped any
+// fields compare as sent.
 func equalFields(a, b validation.Field) bool {
 	if !a.Present || !b.Present {
 		return !a.Present && !b.Present
@@ -444,53 +375,9 @@ func equalFields(a, b validation.Field) bool {
 	}
 
 	ab, aOK := a.Bound()
-	if !aOK {
-		ab, aOK = unmarshalTextField(a)
-	}
 	bb, bOK := b.Bound()
-	if !bOK {
-		bb, bOK = unmarshalTextField(b)
-	}
 	if aOK && bOK {
 		return equalBoundValues(ab, bb)
-	}
-
-	at, bt := a.Type(), b.Type()
-	if at != nil && bt != nil && at.Kind() != reflect.Interface && bt.Kind() != reflect.Interface {
-		switch {
-		case at.Kind() == reflect.Bool && bt.Kind() == reflect.Bool:
-			if ba, okA := scalar.ParseBool(a.Value); okA {
-				if bb, okB := scalar.ParseBool(b.Value); okB {
-					return ba == bb
-				}
-			}
-		case isNumericField(a) && isNumericField(b):
-			da, okDecA := decimalOf(a)
-			db, okDecB := decimalOf(b)
-			if okDecA && okDecB {
-				return da.Equal(db)
-			}
-			var ra, rb *big.Rat
-			if okDecA {
-				ra, _ = scalar.ParseRat(da.String())
-			} else if na, okA := a.Number(); okA {
-				ra = exact(a, na)
-			}
-			if okDecB {
-				rb, _ = scalar.ParseRat(db.String())
-			} else if nb, okB := b.Number(); okB {
-				rb = exact(b, nb)
-			}
-			if ra != nil && rb != nil {
-				return ra.Cmp(rb) == 0
-			}
-		case at == reflect.TypeFor[time.Time]() && bt == reflect.TypeFor[time.Time]():
-			if ta, okA := instant(a.Value); okA {
-				if tb, okB := instant(b.Value); okB {
-					return ta.Equal(tb)
-				}
-			}
-		}
 	}
 
 	if ta, okA := a.Value.(time.Time); okA {
@@ -685,10 +572,6 @@ func unexportedOnly(v reflect.Value) any {
 	return cp.Interface()
 }
 
-func implementsTextMarshaler(t reflect.Type) bool {
-	return t != nil && (t.Implements(textMarshalerType) || reflect.PointerTo(t).Implements(textMarshalerType))
-}
-
 func textMarshalerOf(rv reflect.Value) (encoding.TextMarshaler, bool) {
 	if !rv.IsValid() || !rv.CanInterface() || (rv.Kind() == reflect.Pointer && rv.IsNil()) {
 		return nil, false
@@ -708,15 +591,6 @@ func textMarshalerOf(rv reflect.Value) (encoding.TextMarshaler, bool) {
 	}
 
 	return nil, false
-}
-
-func isNumericField(f validation.Field) bool {
-	t := f.Type()
-	if t == nil {
-		return false
-	}
-
-	return t == decimalType || (f.Kind() == validation.Number && !implementsTextMarshaler(t))
 }
 
 func numericRat(v any) (*big.Rat, bool) {

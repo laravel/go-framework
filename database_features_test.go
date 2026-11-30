@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -472,32 +471,31 @@ func TestDatabaseRulesStandaloneTextUnmarshalerAndHighBitUint64(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// Finding 9a: standalone Validator.Validate without Target still canonicalizes
-		// TextUnmarshaler fields such as netip.Addr before querying Unique/Exists.
+		// Finding 9a: direct-struct Validator.Validate with bound netip.Addr
+		// queries Unique/Exists using the canonical IP value.
 		type standaloneForm struct {
 			UniqueIP netip.Addr `json:"unique_ip"`
 			ExistsIP netip.Addr `json:"exists_ip"`
 		}
-		var sf standaloneForm
+		sf := standaloneForm{
+			UniqueIP: netip.MustParseAddr("2001:0db8::0001"),
+			ExistsIP: netip.MustParseAddr("2001:0db8:0000:0000::1"),
+		}
 		rules := validation.For(&sf,
 			rule.Field(&sf.UniqueIP, rule.Unique("apptest_hosts", "ip")),
 			rule.Field(&sf.ExistsIP, rule.Exists("apptest_hosts", "ip")),
 		)
 		errs, err := validation.Validator{Rules: rules}.Validate(ctx, validation.Input{
-			Data: map[string]any{
-				"unique_ip": "2001:0db8::0001",
-				"exists_ip": "2001:0db8:0000:0000::1",
-			},
-			Type: reflect.TypeFor[standaloneForm](),
+			Target: &sf,
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if got := errs.Messages("unique_ip"); len(got) == 0 {
-			t.Fatalf("expected non-canonical IPv6 to fail Unique without Target, got %v", errs)
+			t.Fatalf("expected canonical IPv6 to fail Unique, got %v", errs)
 		}
 		if got := errs.Messages("exists_ip"); len(got) != 0 {
-			t.Fatalf("expected non-canonical IPv6 to pass Exists without Target, got %v", errs)
+			t.Fatalf("expected canonical IPv6 to pass Exists, got %v", errs)
 		}
 
 		// Finding 9b: uint64 > math.MaxInt64 fails validation with 422 instead of 500.

@@ -27,7 +27,7 @@ var (
 	// Timezone requires a valid IANA time zone name, such as "America/Chicago".
 	// Empty strings and "Local" fail.
 	Timezone = Check{name: "timezone", passes: func(f validation.Field) bool {
-		name, ok := f.Value.(string)
+		name, ok := stringValue(f.Value)
 		if !ok || name == "" || name == "Local" {
 			return false
 		}
@@ -53,7 +53,7 @@ func DateFormat(layouts ...string) Check {
 	return Check{
 		name: "date_format",
 		passes: func(f validation.Field) bool {
-			text, ok := f.Value.(string)
+			text, ok := stringValue(f.Value)
 			for _, layout := range layouts {
 				if t, err := time.Parse(layout, text); ok && err == nil && t.Format(layout) == text {
 					return true

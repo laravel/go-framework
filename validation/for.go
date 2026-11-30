@@ -257,8 +257,10 @@ func (idx *fieldIndex) resolvePath(ptr any) string {
 	return idx.lookup(ptr).path
 }
 
-// isInvalidKey reports whether a field path matches an invalid-message pattern.
-func matchesScopedPattern(base []string, bound bool, pattern string, segments []string) bool {
+// matchesScopedPattern reports whether concrete path segments match a rule's
+// concrete base followed by its dot-separated pattern (where "*" matches any
+// single segment).
+func matchesScopedPattern(base []string, pattern string, segments []string) bool {
 	var patSegs []string
 	if pattern != "" {
 		patSegs = strings.Split(pattern, ".")
@@ -267,11 +269,7 @@ func matchesScopedPattern(base []string, bound bool, pattern string, segments []
 		return false
 	}
 	for i, b := range base {
-		if bound {
-			if b != segments[i] {
-				return false
-			}
-		} else if b != "*" && b != segments[i] {
+		if b != segments[i] {
 			return false
 		}
 	}

@@ -6,7 +6,6 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"math"
-	"math/big"
 	"reflect"
 	"slices"
 	"strconv"
@@ -15,7 +14,6 @@ import (
 	"unicode/utf8"
 
 	"go.laravel.com/date"
-	"go.laravel.com/internal/datetime"
 	"go.laravel.com/internal/dot"
 	"go.laravel.com/internal/scalar"
 	"go.laravel.com/numeric"
@@ -59,12 +57,13 @@ func (k Kind) messageKey() string {
 type Field struct {
 	// Path is the field's dot-separated path in the input, such as "items.2.sku".
 	Path string
-	// Value is the raw value sent by the request: nil, string, float64, bool,
-	// []any, map[string]any, or [File]. HTML forms send all scalar values as
-	// strings, so a form number arrives here as a string.
+	// Value is the field's value: the bound Go value from Input.Target when
+	// present and valid, a [File] (or []any of [File]) for uploads, the raw
+	// decoded value for any fields, or nil when omitted or null.
 	Value any
-	// Present reports whether the request included the field, even with a null
-	// value.
+	// Present reports whether the input included the field, even with a null
+	// value. When validating a struct directly without Input.Data, non-Sometimes
+	// fields are present and [Sometimes] fields report their Present flag.
 	Present bool
 
 	segments   []string
@@ -86,19 +85,14 @@ func (f Field) Kind() Kind {
 	if kind := kindOfType(f.typ); kind != Unknown {
 		return kind
 	}
-
-	switch f.Value.(type) {
-	case string:
-		return Text
-	case float64, float32, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, numeric.Decimal:
-		return Number
-	case []any, map[string]any:
-		return List
-	case File:
+	if f.Value == nil {
+		return Unknown
+	}
+	if _, ok := f.Value.(File); ok {
 		return Upload
 	}
 
-	return Unknown
+	return kindOfType(reflect.TypeOf(f.Value))
 }
 
 var (
@@ -128,6 +122,29 @@ func (f Field) Bound() (any, bool) {
 	return f.run.boundAt(f.pathSegments(), f.pointer, f.typ)
 }
 
+func (r *run) targetValueAt(segments []string) reflect.Value {
+	v := r.target
+	var dataNode any
+	if r.hasData {
+		dataNode = r.data
+	}
+	for _, seg := range segments {
+		cur, absentSometimes := unwrapTarget(v)
+		if absentSometimes || !cur.IsValid() {
+			return reflect.Value{}
+		}
+		v = targetChild(cur, dataNode, seg)
+		if !v.IsValid() {
+			return reflect.Value{}
+		}
+		if r.hasData {
+			dataNode, _ = childOf(dataNode, seg)
+		}
+	}
+
+	return v
+}
+
 func (r *run) boundAt(segments []string, ptr jsontext.Pointer, typ reflect.Type) (any, bool) {
 	if !r.target.IsValid() || typ == nil || typ.Kind() == reflect.Interface {
 		return nil, false
@@ -139,109 +156,13 @@ func (r *run) boundAt(segments []string, ptr jsontext.Pointer, typ reflect.Type)
 		return nil, false
 	}
 
-	v := r.target
-	var dataNode any = r.data
-	for _, seg := range segments {
-		for {
-			if !v.IsValid() {
-				return nil, false
-			}
-			if v.Kind() == reflect.Pointer {
-				if v.IsNil() {
-					return nil, false
-				}
-				v = v.Elem()
-				continue
-			}
-			if dot.Sometimes(v.Type()) {
-				if !v.Field(1).Bool() {
-					return nil, false
-				}
-				v = v.Field(0)
-				continue
-			}
-			break
-		}
-
-		switch v.Kind() {
-		case reflect.Struct:
-			field, ok := fieldNamed(v.Type(), seg)
-			if !ok {
-				return nil, false
-			}
-			fv, err := v.FieldByIndexErr(field.Index)
-			if err != nil {
-				return nil, false
-			}
-			v = fv
-		case reflect.Slice:
-			if keys := keysOf(dataNode); len(keys) == v.Len() {
-				i := slices.Index(keys, seg)
-				if i < 0 {
-					return nil, false
-				}
-				v = v.Index(i)
-			} else {
-				i, err := strconv.Atoi(seg)
-				if err != nil || i < 0 || i >= v.Len() {
-					return nil, false
-				}
-				v = v.Index(i)
-			}
-		case reflect.Array:
-			if keys := keysOf(dataNode); len(keys) <= v.Len() && allIndexKeys(keys) {
-				i := slices.Index(arrayKeys(keys, v.Len()), seg)
-				if i < 0 {
-					return nil, false
-				}
-				v = v.Index(i)
-			} else {
-				i, err := strconv.Atoi(seg)
-				if err != nil || i < 0 || i >= v.Len() {
-					return nil, false
-				}
-				v = v.Index(i)
-			}
-		case reflect.Map:
-			if v.Type().Key().Kind() != reflect.String || v.IsNil() {
-				return nil, false
-			}
-			mv := v.MapIndex(reflect.ValueOf(seg).Convert(v.Type().Key()))
-			if !mv.IsValid() {
-				return nil, false
-			}
-			v = mv
-		default:
-			return nil, false
-		}
-		dataNode, _ = childOf(dataNode, seg)
-	}
-
-	for {
-		if !v.IsValid() {
-			return nil, false
-		}
-		if v.Kind() == reflect.Pointer {
-			if v.IsNil() {
-				return nil, false
-			}
-			v = v.Elem()
-			continue
-		}
-		if dot.Sometimes(v.Type()) {
-			if !v.Field(1).Bool() {
-				return nil, false
-			}
-			v = v.Field(0)
-			continue
-		}
-		break
-	}
-	if v.Kind() == reflect.Interface {
+	v := r.targetValueAt(segments)
+	cur, absentSometimes := unwrapTarget(v)
+	if absentSometimes || !cur.IsValid() || cur.Kind() == reflect.Interface {
 		return nil, false
 	}
 
-	return v.Interface(), true
+	return cur.Interface(), true
 }
 
 func kindOfType(t reflect.Type) Kind {
@@ -267,9 +188,12 @@ func kindOfType(t reflect.Type) Kind {
 }
 
 // String returns the field's value as text: strings verbatim, numbers and
-// booleans formatted as text, and an empty string for all other types.
+// booleans formatted as text, [encoding.TextMarshaler] values via MarshalText,
+// and an empty string for all other types.
 func (f Field) String() string {
 	switch value := f.Value.(type) {
+	case nil:
+		return ""
 	case string:
 		return value
 	case float64:
@@ -306,26 +230,54 @@ func (f Field) String() string {
 		return strconv.FormatBool(value)
 	}
 
+	rv := reflect.ValueOf(f.Value)
+	if tm, ok := textMarshalerOf(rv); ok {
+		if text, err := tm.MarshalText(); err == nil {
+			return string(text)
+		}
+	}
+	switch {
+	case rv.Kind() == reflect.String:
+		return rv.String()
+	case rv.Kind() == reflect.Bool:
+		return strconv.FormatBool(rv.Bool())
+	case rv.CanInt():
+		return strconv.FormatInt(rv.Int(), 10)
+	case rv.CanUint():
+		return strconv.FormatUint(rv.Uint(), 10)
+	case rv.CanFloat():
+		return strconv.FormatFloat(rv.Float(), 'f', -1, rv.Type().Bits())
+	}
+
 	return ""
 }
 
 // NumberText returns the original spelling of a submitted number when
 // available, or [Field.String] otherwise.
 func (f Field) NumberText() string {
-	if _, number := f.Value.(float64); number && f.run != nil {
+	if f.run != nil && f.Present {
 		if text, ok := f.run.numbers[f.pointer]; ok {
 			return text
+		}
+		if f.run.hasData {
+			if raw, ok := lookupSegments(f.run.data, f.pathSegments()); ok {
+				if text, ok := raw.(string); ok {
+					return text
+				}
+			}
 		}
 	}
 
 	return f.String()
 }
 
-// Number parses the field's value as a finite float64 from a JSON number or a
+// Number parses the field's value as a finite float64 from a numeric value or a
 // numeric string such as "42.5". Non-finite floats (NaN, +Inf, -Inf) and
 // strings such as "NaN", "Infinity", "1_000", or "0x1p10" return false.
 func (f Field) Number() (float64, bool) {
 	switch value := f.Value.(type) {
+	case nil:
+		return 0, false
 	case float64:
 		if math.IsNaN(value) || math.IsInf(value, 0) {
 			return 0, false
@@ -363,6 +315,22 @@ func (f Field) Number() (float64, bool) {
 		return scalar.ParseFloat(value)
 	}
 
+	rv := reflect.ValueOf(f.Value)
+	switch {
+	case rv.CanInt():
+		return float64(rv.Int()), true
+	case rv.CanUint():
+		return float64(rv.Uint()), true
+	case rv.CanFloat():
+		v := rv.Float()
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return 0, false
+		}
+		return v, true
+	case rv.Kind() == reflect.String:
+		return scalar.ParseFloat(rv.String())
+	}
+
 	return 0, false
 }
 
@@ -373,16 +341,30 @@ func (f Field) Number() (float64, bool) {
 func (f Field) Size() (float64, bool) {
 	switch f.Kind() {
 	case Text:
-		text, ok := f.Value.(string)
-		return float64(utf8.RuneCountInString(text)), ok
+		if text, ok := f.Value.(string); ok {
+			return float64(utf8.RuneCountInString(text)), true
+		}
+		if f.Value != nil {
+			if rv := reflect.ValueOf(f.Value); rv.Kind() == reflect.String {
+				return float64(utf8.RuneCountInString(rv.String())), true
+			}
+		}
 	case Number:
 		return f.Number()
 	case List:
 		switch value := f.Value.(type) {
+		case nil:
+			return 0, false
 		case []any:
 			return float64(len(value)), true
 		case map[string]any:
 			return float64(len(value)), true
+		default:
+			rv := reflect.ValueOf(value)
+			switch rv.Kind() {
+			case reflect.Slice, reflect.Array, reflect.Map:
+				return float64(rv.Len()), true
+			}
 		}
 	case Upload:
 		if file, ok := f.File(); ok {
@@ -415,11 +397,19 @@ func (f Field) Empty() bool {
 		return len(value) == 0
 	}
 
+	rv := reflect.ValueOf(f.Value)
+	switch rv.Kind() {
+	case reflect.String:
+		return strings.TrimSpace(rv.String()) == ""
+	case reflect.Slice, reflect.Map:
+		return rv.Len() == 0
+	}
+
 	return false
 }
 
 // Items returns the child fields of a list or map field in order. For a
-// fixed-size array field whose value is a list or index map with fewer items
+// fixed-size array field whose input is a list or index map with fewer items
 // than the array's length, Items also includes the unsubmitted slots with
 // Present false and Value nil.
 func (f Field) Items() []Field {
@@ -429,14 +419,86 @@ func (f Field) Items() []Field {
 	if basePtr == "" && len(baseSegs) > 0 {
 		basePtr = pointerOf(baseSegs)
 	}
-	keys := keysOf(f.Value)
-	if f.typ != nil && f.typ.Kind() == reflect.Array && isListNode(f.Value) && len(keys) < f.typ.Len() && allIndexKeys(keys) {
-		keys = arrayKeys(keys, f.typ.Len())
+
+	if f.run != nil && f.run.hasData {
+		dataNode, dataPresent := lookupSegments(f.run.data, baseSegs)
+		if dataPresent && dataNode != nil {
+			keys := keysOf(dataNode)
+			if f.typ != nil && f.typ.Kind() == reflect.Array && isListNode(dataNode) && len(keys) < f.typ.Len() && allIndexKeys(keys) {
+				keys = arrayKeys(keys, f.typ.Len())
+			}
+			curTarget, _ := unwrapTarget(f.run.targetValueAt(baseSegs))
+			items := make([]Field, len(keys))
+			for i, key := range keys {
+				childData, present := childOf(dataNode, key)
+				childSegs := append(baseSegs[:len(baseSegs):len(baseSegs)], key)
+				childPtr := basePtr.AppendToken(key)
+				var childTarget reflect.Value
+				if curTarget.IsValid() && (curTarget.Kind() == reflect.Slice || curTarget.Kind() == reflect.Array) && i < curTarget.Len() && len(keys) == curTarget.Len() {
+					childTarget = curTarget.Index(i)
+				} else {
+					childTarget = targetChild(curTarget, dataNode, key)
+				}
+				value, itemPresent, _ := f.run.leafValue(childPtr, childData, childTarget, present, false)
+				items[i] = Field{
+					Path:       f.Path + "." + key,
+					Value:      value,
+					Present:    itemPresent,
+					segments:   childSegs,
+					pointer:    childPtr,
+					relPattern: f.relPattern + ".*",
+					stars:      append(f.stars[:len(f.stars):len(f.stars)], key),
+					base:       f.base,
+					typ:        place.typ,
+					run:        f.run,
+				}
+			}
+			return items
+		}
+	}
+
+	if keys := keysOf(f.Value); keys != nil || isListNode(f.Value) {
+		if f.typ != nil && f.typ.Kind() == reflect.Array && isListNode(f.Value) && len(keys) < f.typ.Len() && allIndexKeys(keys) {
+			keys = arrayKeys(keys, f.typ.Len())
+		}
+		items := make([]Field, len(keys))
+		for i, key := range keys {
+			value, present := childOf(f.Value, key)
+			childSegs := append(baseSegs[:len(baseSegs):len(baseSegs)], key)
+			items[i] = Field{
+				Path:       f.Path + "." + key,
+				Value:      value,
+				Present:    present,
+				segments:   childSegs,
+				pointer:    basePtr.AppendToken(key),
+				relPattern: f.relPattern + ".*",
+				stars:      append(f.stars[:len(f.stars):len(f.stars)], key),
+				base:       f.base,
+				typ:        place.typ,
+				run:        f.run,
+			}
+		}
+		return items
+	}
+
+	if f.Value == nil {
+		return nil
+	}
+	rv := reflect.ValueOf(f.Value)
+	keys := targetKeys(rv)
+	if len(keys) == 0 {
+		return nil
 	}
 	items := make([]Field, len(keys))
 	for i, key := range keys {
-		value, present := childOf(f.Value, key)
 		childSegs := append(baseSegs[:len(baseSegs):len(baseSegs)], key)
+		childVal := targetChild(rv, nil, key)
+		cur, absentSometimes := unwrapTarget(childVal)
+		var value any
+		present := f.Present && !absentSometimes
+		if !absentSometimes && cur.IsValid() {
+			value = directTargetValue(cur)
+		}
 		items[i] = Field{
 			Path:       f.Path + "." + key,
 			Value:      value,
@@ -474,25 +536,32 @@ func (f Field) Other(path string) Field {
 		run:        f.run,
 	}
 	if f.run != nil {
-		other.Value, other.Present = lookupSegments(f.run.data, concrete)
+		place, _ := walkSegments(f.run.root, concrete)
+		other.typ = place.typ
+		if !f.run.hasData {
+			other.Value, other.Present, _ = f.run.inspectTarget(concrete)
+			return other
+		}
+
+		dataVal, present := lookupSegments(f.run.data, concrete)
+		targetVal := f.run.targetValueAt(concrete)
+		other.Value, other.Present, _ = f.run.leafValue(ptr, dataVal, targetVal, present, false)
 		fromData := other.Present
-		if (!other.Present || other.Value == nil) && len(f.run.defaults) > 0 {
-			if defVal, ok := lookupSegments(f.run.defaults, concrete); ok {
+		if (!other.Present || other.Value == nil) && f.run.defaultsFromTarget {
+			if defVal, ok := f.run.targetDefaultAt(concrete); ok {
 				other.Value, other.Present = defVal, true
 				fromData = false
 			}
 		}
-		if dc := f.run.defaultCheck; dc != nil {
-			dc.called = true
+		if oc := f.run.omittedCheck; oc != nil {
+			oc.called = true
 			if fromData || (other.Present && !isBlank(other.Value)) {
-				dc.anyFound = true
+				oc.anyFound = true
 			}
-			if fromData && !slices.Contains(dc.submitted, other.Path) {
-				dc.submitted = append(dc.submitted, other.Path)
+			if fromData && !slices.Contains(oc.submitted, other.Path) {
+				oc.submitted = append(oc.submitted, other.Path)
 			}
 		}
-		place, _ := walkSegments(f.run.root, concrete)
-		other.typ = place.typ
 	}
 
 	return other
@@ -531,23 +600,16 @@ func (f Field) pathSegments() []string {
 // holds the same value, such as another entry of a slice validated with
 // rule.Each(rule.Distinct). Inside a nested struct's Rules method, comparisons
 // stay within that struct instance (so a track's artists compare only against
-// that track's artists). Scalars compare by their string representation so "1"
-// and 1 count as equal, while slices and maps compare structurally.
+// that track's artists). Concrete Go types compare by their canonical bound
+// values, while untyped any values compare structurally.
 func (f Field) Repeated() bool {
 	if f.run == nil {
 		return false
 	}
 
 	var base jsontext.Pointer
-	var start any = f.run.data
-	var defStart any = f.run.defaults
-	baseType := f.run.root
 	if len(f.base) > 0 {
 		base = pointerOf(f.base)
-		start, _ = lookupSegments(f.run.data, f.base)
-		defStart, _ = lookupSegments(f.run.defaults, f.base)
-		place, _ := walkSegments(f.run.root, f.base)
-		baseType = place.typ
 	}
 	pattern := f.relPattern
 
@@ -555,21 +617,17 @@ func (f Field) Repeated() bool {
 	counts, ok := f.run.counts[key]
 	if !ok {
 		counts = map[any]int{}
-		for _, found := range expandScoped(start, defStart, baseType, nil, true, pattern) {
-			fullSegs := found.segments
-			if len(f.base) > 0 {
-				fullSegs = append(slices.Clip(f.base), found.segments...)
-			}
-			if f.run.hasInvalidUnder(pointerOf(fullSegs)) {
+		for _, found := range f.run.expand(f.base, pattern) {
+			if f.run.hasInvalidUnder(found.pointer) {
 				continue
 			}
 			val := found.value
-			if isBlank(val) && len(f.run.defaults) > 0 {
-				if defVal, ok := lookupSegments(f.run.defaults, fullSegs); ok && !isBlank(defVal) {
+			if isBlank(val) && f.run.defaultsFromTarget {
+				if defVal, ok := f.run.targetDefaultAt(found.segments); ok {
 					val = defVal
 				}
 			}
-			counts[f.run.samenessKey(fullSegs, val, f.typ)]++
+			counts[f.run.samenessKey(found.segments, val, f.typ)]++
 		}
 		f.run.counts[key] = counts
 	}
@@ -610,10 +668,8 @@ type comparableBound struct {
 }
 
 // samenessKey returns a comparable key that two values share when Repeated
-// counts them as the same. For concrete Go field types, values that bind to the
-// same typed value (such as 1, "1", "01", and "+1" for int, true, "yes", "on",
-// and "TRUE" for bool, or structs/slices/maps whose bound values match) share
-// one key.
+// counts them as the same. Concrete Go field types compare by their bound
+// values on Target; untyped any and plain string fields compare via sameness.
 func (r *run) samenessKey(segments []string, value any, typ reflect.Type) any {
 	if typ != nil && typ.Kind() != reflect.Interface && typ != stringType {
 		ptr := pointerOf(segments)
@@ -625,66 +681,6 @@ func (r *run) samenessKey(segments []string, value any, typ reflect.Type) any {
 	}
 	if value == nil {
 		return "="
-	}
-	if typ == nil || typ.Kind() == reflect.Interface || typ == stringType {
-		return sameness(value)
-	}
-
-	switch value.(type) {
-	case []any, map[string]any:
-		return sameness(value)
-	}
-
-	ptr := pointerOf(segments)
-	switch {
-	case typ == timeType:
-		switch v := value.(type) {
-		case time.Time:
-			if key, ok := boundSamenessKey(v); ok {
-				return key
-			}
-		case string:
-			if parsed, ok := datetime.Time(v); ok {
-				if key, ok := boundSamenessKey(parsed); ok {
-					return key
-				}
-			}
-		}
-	case typ == dateType:
-		switch v := value.(type) {
-		case date.Date:
-			if key, ok := boundSamenessKey(v); ok {
-				return key
-			}
-		case string:
-			if parsed, ok := datetime.Date(v); ok {
-				if key, ok := boundSamenessKey(date.Of(parsed)); ok {
-					return key
-				}
-			}
-		}
-	case typ.Kind() == reflect.Bool:
-		if b, ok := scalar.ParseBool(value); ok {
-			return "B:" + strconv.FormatBool(b) + ";"
-		}
-	case typ == decimalType || (kindOfType(typ) == Number && !implementsTextMarshaler(typ)):
-		if rat, ok := parseExactRat(value, r.numbers[ptr]); ok {
-			return "N:" + rat.RatString() + ";"
-		}
-	case reflect.PointerTo(typ).Implements(textUnmarshalerType):
-		var text string
-		switch value.(type) {
-		case string, float64, float32, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, numeric.Decimal:
-			text = Field{Value: value, pointer: ptr, run: r}.NumberText()
-		default:
-			return sameness(value)
-		}
-		dst := reflect.New(typ)
-		if dst.Interface().(encoding.TextUnmarshaler).UnmarshalText([]byte(text)) == nil {
-			if key, ok := boundSamenessKey(dst.Elem().Interface()); ok {
-				return key
-			}
-		}
 	}
 
 	return sameness(value)
@@ -928,10 +924,6 @@ func writeTagged(b *strings.Builder, tag byte, s string) {
 	b.WriteByte(';')
 }
 
-func implementsTextMarshaler(t reflect.Type) bool {
-	return t != nil && (t.Implements(textMarshalerType) || reflect.PointerTo(t).Implements(textMarshalerType))
-}
-
 func textMarshalerOf(rv reflect.Value) (encoding.TextMarshaler, bool) {
 	if !rv.IsValid() || !rv.CanInterface() || (rv.Kind() == reflect.Pointer && rv.IsNil()) {
 		return nil, false
@@ -948,49 +940,6 @@ func textMarshalerOf(rv reflect.Value) (encoding.TextMarshaler, bool) {
 		cp := reflect.New(rv.Type())
 		cp.Elem().Set(rv)
 		return cp.Interface().(encoding.TextMarshaler), true
-	}
-
-	return nil, false
-}
-
-func parseExactRat(value any, numberText string) (*big.Rat, bool) {
-	switch v := value.(type) {
-	case int:
-		return new(big.Rat).SetInt64(int64(v)), true
-	case int8:
-		return new(big.Rat).SetInt64(int64(v)), true
-	case int16:
-		return new(big.Rat).SetInt64(int64(v)), true
-	case int32:
-		return new(big.Rat).SetInt64(int64(v)), true
-	case int64:
-		return new(big.Rat).SetInt64(v), true
-	case uint:
-		return new(big.Rat).SetInt(new(big.Int).SetUint64(uint64(v))), true
-	case uint8:
-		return new(big.Rat).SetInt(new(big.Int).SetUint64(uint64(v))), true
-	case uint16:
-		return new(big.Rat).SetInt(new(big.Int).SetUint64(uint64(v))), true
-	case uint32:
-		return new(big.Rat).SetInt(new(big.Int).SetUint64(uint64(v))), true
-	case uint64:
-		return new(big.Rat).SetInt(new(big.Int).SetUint64(v)), true
-	case float64:
-		if math.IsNaN(v) || math.IsInf(v, 0) {
-			return nil, false
-		}
-		text := cmp.Or(numberText, strconv.FormatFloat(v, 'g', -1, 64))
-		return scalar.ParseRat(text)
-	case float32:
-		f := float64(v)
-		if math.IsNaN(f) || math.IsInf(f, 0) {
-			return nil, false
-		}
-		return scalar.ParseRat(strconv.FormatFloat(f, 'g', -1, 32))
-	case numeric.Decimal:
-		return scalar.ParseRat(v.String())
-	case string:
-		return scalar.ParseRat(v)
 	}
 
 	return nil, false

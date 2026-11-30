@@ -45,13 +45,14 @@ func TestQueryValueSupportsNativeIntsAndFloat32(t *testing.T) {
 		}
 	}
 
-	// Typed fields coerce native Go ints and float32 cleanly via Validator.
+	// Bound struct fields return their exact Go types cleanly via direct-struct Validator.
 	type typedRow struct {
 		Signed   int64           `json:"signed"`
 		Unsigned uint64          `json:"unsigned"`
 		Active   bool            `json:"active"`
 		Amount   numeric.Decimal `json:"amount"`
 		Code     customTextCode  `json:"code"`
+		Ratio    float32         `json:"ratio"`
 	}
 
 	captured := map[string]any{}
@@ -66,24 +67,25 @@ func TestQueryValueSupportsNativeIntsAndFloat32(t *testing.T) {
 		})
 	}
 
-	var f typedRow
-	rules := validation.For(&f,
-		rule.Field(&f.Signed, capture("signed")),
-		rule.Field(&f.Unsigned, capture("unsigned")),
-		rule.Field(&f.Active, capture("active")),
-		rule.Field(&f.Amount, capture("amount")),
-		rule.Field(&f.Code, capture("code")),
+	row := typedRow{
+		Signed:   -42,
+		Unsigned: 99,
+		Active:   true,
+		Amount:   numeric.MustParse("250"),
+		Code:     customTextCode("code:7"),
+		Ratio:    float32(1.5),
+	}
+	rules := validation.For(&row,
+		rule.Field(&row.Signed, capture("signed")),
+		rule.Field(&row.Unsigned, capture("unsigned")),
+		rule.Field(&row.Active, capture("active")),
+		rule.Field(&row.Amount, capture("amount")),
+		rule.Field(&row.Code, capture("code")),
+		rule.Field(&row.Ratio, capture("ratio")),
 	)
 
 	errs, err := validation.Validator{Rules: rules}.Validate(t.Context(), validation.Input{
-		Type: reflect.TypeFor[typedRow](),
-		Data: map[string]any{
-			"signed":   int32(-42),
-			"unsigned": uint16(99),
-			"active":   int(1),
-			"amount":   int16(250),
-			"code":     uint8(7),
-		},
+		Target: &row,
 	})
 	if err != nil || len(errs) > 0 {
 		t.Fatalf("Validate failed: err=%v errs=%v", err, errs)
@@ -103,24 +105,8 @@ func TestQueryValueSupportsNativeIntsAndFloat32(t *testing.T) {
 	if captured["code"] != customTextCode("code:7") {
 		t.Errorf("code QueryValue = %#v, want customTextCode(\"code:7\")", captured["code"])
 	}
-
-	// Also check float32 coercion into int64, bool, Decimal, and TextUnmarshaler.
-	captured = map[string]any{}
-	errs, err = validation.Validator{Rules: rules}.Validate(t.Context(), validation.Input{
-		Type: reflect.TypeFor[typedRow](),
-		Data: map[string]any{
-			"signed":   float32(12),
-			"unsigned": float32(34),
-			"active":   float32(1),
-			"amount":   float32(12.5),
-			"code":     float32(5),
-		},
-	})
-	if err != nil || len(errs) > 0 {
-		t.Fatalf("Validate(float32) failed: err=%v errs=%v", err, errs)
-	}
-	if captured["signed"] != int64(12) || captured["unsigned"] != uint64(34) || captured["active"] != true || captured["code"] != customTextCode("code:5") {
-		t.Errorf("float32 coerced QueryValues = %#v", captured)
+	if captured["ratio"] != float32(1.5) {
+		t.Errorf("ratio QueryValue = %#v, want float32(1.5)", captured["ratio"])
 	}
 }
 
@@ -136,9 +122,11 @@ func TestQueryValueSupportsNativeTimeAndDate(t *testing.T) {
 	}
 
 	type eventRow struct {
-		At    time.Time `json:"at"`
-		Day   date.Date `json:"day"`
-		Label string    `json:"label"`
+		At      time.Time `json:"at"`
+		Day     date.Date `json:"day"`
+		BadNum  float64   `json:"bad_num"`
+		BigUint uint64    `json:"big_uint"`
+		List    []string  `json:"list"`
 	}
 
 	captured := map[string]any{}
@@ -154,20 +142,23 @@ func TestQueryValueSupportsNativeTimeAndDate(t *testing.T) {
 		})
 	}
 
-	var f eventRow
-	rules := validation.For(&f,
-		rule.Field(&f.At, inspect("at")),
-		rule.Field(&f.Day, inspect("day")),
-		rule.Field(&f.Label, inspect("label")),
+	row := eventRow{
+		At:      when,
+		Day:     day,
+		BadNum:  math.NaN(),
+		BigUint: uint64(math.MaxInt64) + 1,
+		List:    []string{"a"},
+	}
+	rules := validation.For(&row,
+		rule.Field(&row.At, inspect("at")),
+		rule.Field(&row.Day, inspect("day")),
+		rule.Field(&row.BadNum, inspect("bad_num")),
+		rule.Field(&row.BigUint, inspect("big_uint")),
+		rule.Field(&row.List, inspect("list")),
 	)
 
 	errs, err := validation.Validator{Rules: rules}.Validate(t.Context(), validation.Input{
-		Type: reflect.TypeFor[eventRow](),
-		Data: map[string]any{
-			"at":    when,
-			"day":   day,
-			"label": when,
-		},
+		Target: &row,
 	})
 	if err != nil || len(errs) > 0 {
 		t.Fatalf("Validate failed: err=%v errs=%v", err, errs)
@@ -178,24 +169,9 @@ func TestQueryValueSupportsNativeTimeAndDate(t *testing.T) {
 	if captured["day"] != day {
 		t.Errorf("typed date.Date QueryValue = %#v, want %v", captured["day"], day)
 	}
-	if !rejected["label"] {
-		t.Errorf("expected time.Time on string field to be rejected, captured=%#v", captured["label"])
-	}
-
-	// Cross-type mismatches (date.Date on time.Time field, time.Time on date.Date field) are rejected.
-	captured = map[string]any{}
-	rejected = map[string]bool{}
-	errs, err = validation.Validator{Rules: rules}.Validate(t.Context(), validation.Input{
-		Type: reflect.TypeFor[eventRow](),
-		Data: map[string]any{
-			"at":  day,
-			"day": when,
-		},
-	})
-	if err != nil || len(errs) > 0 {
-		t.Fatalf("Validate(mismatch) failed: err=%v errs=%v", err, errs)
-	}
-	if !rejected["at"] || !rejected["day"] {
-		t.Errorf("expected cross-type mismatches to be rejected: captured=%#v rejected=%#v", captured, rejected)
+	for _, key := range []string{"bad_num", "big_uint", "list"} {
+		if !rejected[key] {
+			t.Errorf("expected %s to be rejected, captured=%#v", key, captured[key])
+		}
 	}
 }

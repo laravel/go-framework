@@ -30,7 +30,7 @@ var (
 	// domain literals such as [127.0.0.1], local parts over 64 bytes, and total
 	// addresses over 254 bytes fail.
 	Email = Check{name: "email", passes: func(f validation.Field) bool {
-		text, ok := f.Value.(string)
+		text, ok := stringValue(f.Value)
 		return ok && validEmail(text)
 	}}
 	// URL requires an http or https URL with a valid host. Whitespace, control
@@ -79,7 +79,7 @@ var (
 	}}
 	// Base64 requires strict, padded standard Base64 text without line breaks.
 	Base64 = Check{name: "base64", passes: func(f validation.Field) bool {
-		text, ok := f.Value.(string)
+		text, ok := stringValue(f.Value)
 		_, err := base64.StdEncoding.Strict().DecodeString(text)
 		return ok && err == nil && !strings.ContainsAny(text, "\r\n")
 	}}
@@ -89,7 +89,7 @@ var (
 // such as URLSchemes("https", "wss").
 func URLSchemes(schemes ...string) Check {
 	return Check{name: "url", passes: func(f validation.Field) bool {
-		text, ok := f.Value.(string)
+		text, ok := stringValue(f.Value)
 		return ok && validURL(text, schemes)
 	}}
 }

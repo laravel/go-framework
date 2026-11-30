@@ -1532,7 +1532,7 @@ rule.Field(&f.Username, rule.Func(func(ctx context.Context, field validation.Fie
 
 A `validation.Field` gives the rule what it needs to check:
 
-- `Value` is the submitted value as the request sent it. A form sends only text, so a number from a form is a string here. Read it with `String`, `Number`, or `File` rather than by its Go type.
+- `Value` is the bound Go value on the struct, a `validation.File` for an upload, or `nil` when the field is missing or `null`. You may also read it with `String`, `Number`, or `File` when writing a rule that handles several field types.
 - `Path` is the field's path, such as `items.7.slug`.
 - `Other("country")` returns another field of the same struct. In a [nested struct's rules](#nested-objects), `Other("country")` reads the same address's country. Use "dot" notation to reach into a nested object, as in `Other("shipping.country")`.
 - `Input()` returns the whole request's input, for reading a field outside the current struct, such as a top-level `currency` from inside an order item's rules.
@@ -1589,14 +1589,13 @@ func (ValidCoupon) Validate(ctx context.Context, field validation.Field) error {
 <a name="validating-data-without-a-request"></a>
 ### Validating data without a request
 
-Sometimes you'll need to check input that didn't come from a request, such as each row of a CSV file that a console command imports. Pass the data to a `validation.Validator`, and set `Type` to the struct the data binds to. The validator uses the struct's `Rules` method, as `r.Validate` does for a form. `Unique` and `Exists` query the database that `ctx` carries:
+Sometimes you'll need to check data that didn't come from a request, such as each row of a CSV file that a console command imports. Fill your struct and pass a pointer to it as `Target` in `validation.Validator`. The validator reads the struct's fields directly and runs its `Rules` method, just as `r.Validate` does for a form. `Unique` and `Exists` query the database that `ctx` carries:
 
 ```go
 package imports
 
 import (
 	"context"
-	"reflect"
 
 	"go.laravel.com/model"
 	"go.laravel.com/validation"
@@ -1617,15 +1616,21 @@ func (f *ImportedUser) Rules() validation.Rules {
 	)
 }
 
-func checkRow(ctx context.Context, row []string) (validation.Errors, error) {
-	return validation.Validator{}.Validate(ctx, validation.Input{
-		Data: map[string]any{"name": row[0], "email": row[1]},
-		Type: reflect.TypeFor[ImportedUser](),
+func checkRow(ctx context.Context, row []string) (ImportedUser, validation.Errors, error) {
+	user := ImportedUser{
+		Name:  row[0],
+		Email: row[1],
+	}
+
+	failed, err := validation.Validator{}.Validate(ctx, validation.Input{
+		Target: &user,
 	})
+
+	return user, failed, err
 }
 ```
 
-`Validate` returns the fields that failed, in the order the struct declares them, and an empty list when the row passes. Each `validation.FieldError` holds a field's path and messages. `Validate` doesn't fill the struct, so build the struct from the data once the row passes.
+`Validate` returns the fields that failed, in the order the struct declares them, and an empty list when the row passes. Each `validation.FieldError` holds a field's path and messages. When `Data` is omitted, blank strings, `nil` pointers, `nil` slices and maps, and zero `time.Time` or `date.Date` values fail `rule.Required` and skip optional rules, while `validation.Sometimes` fields follow their `Present` flag.
 
 <a name="testing"></a>
 ## Testing

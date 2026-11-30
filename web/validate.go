@@ -1,7 +1,6 @@
 package web
 
 import (
-	"encoding"
 	"encoding/json/jsontext"
 	"fmt"
 	"io"
@@ -11,11 +10,9 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"time"
 
-	"go.laravel.com/date"
 	"go.laravel.com/internal/dot"
-	"go.laravel.com/numeric"
+	"go.laravel.com/internal/querycheck"
 	"go.laravel.com/validation"
 )
 
@@ -131,10 +128,7 @@ func (r *Request) ValidateInInto(bag string, dst any) error {
 	return r.check(dst, true)
 }
 
-var (
-	authorizeType     = reflect.TypeFor[interface{ Authorize(r *Request) error }]()
-	textMarshalerType = reflect.TypeFor[encoding.TextMarshaler]()
-)
+var authorizeType = reflect.TypeFor[interface{ Authorize(r *Request) error }]()
 
 // authorize validates Authorize method placement/signatures across dst's struct
 // schema and runs Authorize on the root form and any anonymous embedded
@@ -494,7 +488,7 @@ func (r *Request) QueryInto(dst any) error {
 	b := binder{failed: map[jsontext.Pointer]validation.Failure{}, preserveDefaults: true}
 	b.decode(elem, query, "")
 
-	failed, defaultFailures, err := r.validateQuery(dst, elem.Type(), query, queryDefaults(fields, query, defaults), b.failed)
+	failed, defaultFailures, err := r.validateQuery(dst, query, b.failed)
 	if err != nil {
 		return err
 	}
@@ -578,7 +572,7 @@ func (r *Request) QueryInto(dst any) error {
 		}
 
 		restoreFields(elem, fields, defaults, dropped)
-		current, currentDefaults, err = r.validateQuery(dst, elem.Type(), stripped, queryDefaults(fields, stripped, defaults), nil)
+		current, currentDefaults, err = r.validateQuery(dst, stripped, nil)
 		if err != nil {
 			return err
 		}
@@ -614,236 +608,17 @@ func (r *Request) QueryInto(dst any) error {
 	return &Error{Status: http.StatusBadRequest, Message: invalid.Error(), Err: invalid}
 }
 
-type queryRuleResolver struct {
-	requestRuleResolver
-	defaultFailures map[string][]string
-}
-
-func (qr *queryRuleResolver) RecordDefaultFailure(field string, others []string) {
-	if qr.defaultFailures == nil {
-		qr.defaultFailures = map[string][]string{}
-	}
-	existing := qr.defaultFailures[field]
-	for _, other := range others {
-		if !slices.Contains(existing, other) {
-			existing = append(existing, other)
-		}
-	}
-	qr.defaultFailures[field] = existing
-}
-
-func (r *Request) validateQuery(dst any, typ reflect.Type, data, defaults map[string]any, invalid map[jsontext.Pointer]validation.Failure) (validation.Errors, map[string][]string, error) {
-	if defaults == nil {
-		defaults = map[string]any{}
-	}
-	resolver := &queryRuleResolver{requestRuleResolver: requestRuleResolver{r}}
-	failed, err := validation.Validator{}.Validate(r.Context(), validation.Input{
-		Data:         data,
-		Defaults:     defaults,
-		Type:         typ,
-		Target:       dst,
-		Invalid:      invalid,
-		RuleResolver: resolver,
+func (r *Request) validateQuery(dst any, data map[string]any, invalid map[jsontext.Pointer]validation.Failure) (validation.Errors, map[string][]string, error) {
+	ctx, tracker := querycheck.With(r.Context())
+	failed, err := validation.Validator{}.Validate(ctx, validation.Input{
+		Data:               data,
+		Target:             dst,
+		Invalid:            invalid,
+		DefaultsFromTarget: true,
+		RuleResolver:       requestRuleResolver{r},
 	})
 
-	return failed, resolver.defaultFailures, err
-}
-
-func queryDefaults(fields []dot.Field, active map[string]any, defaults map[string]reflect.Value) map[string]any {
-	var out map[string]any
-	for _, named := range fields {
-		saved, ok := defaults[named.Name]
-		if !ok {
-			continue
-		}
-		if val, present := active[named.Name]; present && (val != nil || dot.Sometimes(named.Type)) {
-			if activeMap, isMap := val.(map[string]any); isMap {
-				if nested := nestedQueryDefaults(saved, activeMap); len(nested) > 0 {
-					if out == nil {
-						out = map[string]any{}
-					}
-					out[named.Name] = nested
-				}
-			}
-			continue
-		}
-		raw, hasDefault := defaultInputValue(saved)
-		if !hasDefault {
-			continue
-		}
-		if out == nil {
-			out = map[string]any{}
-		}
-		out[named.Name] = raw
-	}
-
-	return out
-}
-
-func nestedQueryDefaults(saved reflect.Value, active map[string]any) map[string]any {
-	v := saved
-	for {
-		if !v.IsValid() {
-			return nil
-		}
-		if dot.Sometimes(v.Type()) {
-			if !v.Field(1).Bool() {
-				return nil
-			}
-			v = v.Field(0)
-			continue
-		}
-		if v.Kind() == reflect.Pointer {
-			if v.IsNil() {
-				return nil
-			}
-			v = v.Elem()
-			continue
-		}
-		break
-	}
-	if !isPlainStruct(v.Type()) {
-		return nil
-	}
-
-	var out map[string]any
-	for _, named := range dot.Fields(v.Type()) {
-		fv, ok := fieldAt(v, named.Index, false)
-		if !ok {
-			continue
-		}
-		if val, present := active[named.Name]; present && (val != nil || dot.Sometimes(named.Type)) {
-			if activeMap, isMap := val.(map[string]any); isMap {
-				if nested := nestedQueryDefaults(fv, activeMap); len(nested) > 0 {
-					if out == nil {
-						out = map[string]any{}
-					}
-					out[named.Name] = nested
-				}
-			}
-			continue
-		}
-		raw, hasDefault := defaultInputValue(fv)
-		if !hasDefault {
-			continue
-		}
-		if out == nil {
-			out = map[string]any{}
-		}
-		out[named.Name] = raw
-	}
-
-	return out
-}
-
-func defaultInputValue(v reflect.Value) (any, bool) {
-	if !v.IsValid() {
-		return nil, false
-	}
-	if dot.Sometimes(v.Type()) {
-		if !v.Field(1).Bool() {
-			return nil, false
-		}
-		return encodeDefaultValue(v.Field(0))
-	}
-	if v.IsZero() {
-		return nil, false
-	}
-
-	return encodeDefaultValue(v)
-}
-
-func encodeDefaultValue(v reflect.Value) (any, bool) {
-	for v.Kind() == reflect.Pointer || v.Kind() == reflect.Interface {
-		if v.IsNil() {
-			return nil, false
-		}
-		v = v.Elem()
-	}
-
-	if v.CanInterface() {
-		switch val := v.Interface().(type) {
-		case time.Time:
-			return val.Format(time.RFC3339Nano), true
-		case date.Date:
-			return val.String(), true
-		case numeric.Decimal:
-			return val.String(), true
-		}
-		if tm, ok := v.Interface().(encoding.TextMarshaler); ok {
-			if text, err := tm.MarshalText(); err == nil {
-				return string(text), true
-			}
-		} else if v.CanAddr() && v.Addr().CanInterface() {
-			if tm, ok := v.Addr().Interface().(encoding.TextMarshaler); ok {
-				if text, err := tm.MarshalText(); err == nil {
-					return string(text), true
-				}
-			}
-		} else if reflect.PointerTo(v.Type()).Implements(textMarshalerType) {
-			cp := reflect.New(v.Type())
-			cp.Elem().Set(v)
-			if text, err := cp.Interface().(encoding.TextMarshaler).MarshalText(); err == nil {
-				return string(text), true
-			}
-		}
-	}
-
-	switch v.Kind() {
-	case reflect.Bool:
-		return v.Bool(), true
-	case reflect.String:
-		return v.String(), true
-	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		return v.Int(), true
-	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-		return v.Uint(), true
-	case reflect.Float32:
-		return float32(v.Float()), true
-	case reflect.Float64:
-		return v.Float(), true
-	case reflect.Slice, reflect.Array:
-		if v.Len() == 0 {
-			return nil, false
-		}
-		items := make([]any, v.Len())
-		for i := range v.Len() {
-			if item, ok := encodeDefaultValue(v.Index(i)); ok {
-				items[i] = item
-			}
-		}
-		return items, true
-	case reflect.Map:
-		if v.Type().Key().Kind() != reflect.String || v.Len() == 0 {
-			return nil, false
-		}
-		m := make(map[string]any, v.Len())
-		iter := v.MapRange()
-		for iter.Next() {
-			if item, ok := encodeDefaultValue(iter.Value()); ok {
-				m[iter.Key().String()] = item
-			}
-		}
-		if len(m) == 0 {
-			return nil, false
-		}
-		return m, true
-	case reflect.Struct:
-		m := map[string]any{}
-		for _, field := range dot.Fields(v.Type()) {
-			if fv, ok := fieldAt(v, field.Index, false); ok {
-				if item, has := defaultInputValue(fv); has {
-					m[field.Name] = item
-				}
-			}
-		}
-		if len(m) == 0 {
-			return nil, false
-		}
-		return m, true
-	}
-
-	return nil, false
+	return failed, tracker.Conflicts, err
 }
 
 func recordFirstErrors(firstSeen map[string][]validation.FieldError, failed validation.Errors, fields []dot.Field) {
@@ -1063,7 +838,6 @@ func (r *Request) check(dst any, validate bool) error {
 	input := validation.Input{
 		Data:         in.data,
 		Files:        files,
-		Type:         target.Elem().Type(),
 		Target:       dst,
 		Invalid:      b.failed,
 		NumberText:   in.numberText,

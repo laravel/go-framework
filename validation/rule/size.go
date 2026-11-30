@@ -104,6 +104,26 @@ var (
 			}
 			_, err := strconv.ParseInt(text, 10, 64)
 			return err == nil
+		default:
+			if f.Value == nil {
+				return false
+			}
+			rv := reflect.ValueOf(f.Value)
+			switch {
+			case rv.CanInt():
+				return !unsigned || rv.Int() >= 0
+			case rv.CanUint():
+				return unsigned || rv.Uint() <= math.MaxInt64
+			case rv.CanFloat():
+				v := rv.Float()
+				if math.IsNaN(v) || math.IsInf(v, 0) || v != math.Trunc(v) {
+					return false
+				}
+				if unsigned {
+					return v >= 0 && v < float64(uint64(1)<<63)*2
+				}
+				return v >= math.MinInt64 && v < math.MaxInt64
+			}
 		}
 		return false
 	}}
@@ -115,6 +135,8 @@ var (
 	// starting at 0.
 	List = Check{name: "list", passes: func(f validation.Field) bool {
 		switch value := f.Value.(type) {
+		case nil:
+			return false
 		case []any:
 			return true
 		case map[string]any:
@@ -124,6 +146,22 @@ var (
 				}
 			}
 			return true
+		default:
+			rv := reflect.ValueOf(value)
+			switch rv.Kind() {
+			case reflect.Slice, reflect.Array:
+				return true
+			case reflect.Map:
+				if rv.Type().Key().Kind() != reflect.String {
+					return false
+				}
+				for i := range rv.Len() {
+					if !rv.MapIndex(reflect.ValueOf(strconv.Itoa(i)).Convert(rv.Type().Key())).IsValid() {
+						return false
+					}
+				}
+				return true
+			}
 		}
 		return false
 	}}
@@ -364,25 +402,12 @@ func keysOf(f validation.Field) ([]string, bool) {
 
 func decimalOf(f validation.Field) (numeric.Decimal, bool) {
 	if bound, ok := f.Bound(); ok {
-		if dec, ok := bound.(numeric.Decimal); ok {
-			return dec, true
-		}
-		return numeric.Decimal{}, false
+		dec, ok := bound.(numeric.Decimal)
+		return dec, ok
 	}
-	if dec, ok := f.Value.(numeric.Decimal); ok {
-		return dec, true
-	}
-	if f.Type() != decimalType {
-		return numeric.Decimal{}, false
-	}
-	switch f.Value.(type) {
-	case string, float64, float32, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
-		if dec, err := numeric.Parse(strings.TrimSpace(f.NumberText())); err == nil {
-			return dec, true
-		}
-	}
+	dec, ok := f.Value.(numeric.Decimal)
 
-	return numeric.Decimal{}, false
+	return dec, ok
 }
 
 func sized(name string, replace map[string]string, cmpFloat func(size float64) bool, cmpRat func(size *big.Rat) bool) Check {
@@ -560,10 +585,17 @@ func joined(values []string) string {
 	return strings.Join(values, ", ")
 }
 
-// isList reports whether the request sent the field as a list or an object.
+// isList reports whether the field holds a slice, array, or map value.
 func isList(f validation.Field) bool {
+	if f.Value == nil {
+		return false
+	}
 	switch f.Value.(type) {
 	case []any, map[string]any:
+		return true
+	}
+	switch reflect.TypeOf(f.Value).Kind() {
+	case reflect.Slice, reflect.Array, reflect.Map:
 		return true
 	}
 

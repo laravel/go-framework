@@ -15,17 +15,14 @@ import (
 // A ruleGroupEntry holds the rules that one struct instance's Rules method
 // gives a relative pattern, such as "street" or "artists.*".
 type ruleGroupEntry struct {
-	// base holds the path segments to the struct instance whose Rules method
-	// produced these rules (for example, ["items", "2"] or ["tracks", "a.b"]).
-	// When bound is false (type-only validation without a Target), slice and
-	// map segments in base are "*".
+	// base holds the exact concrete path segments to the struct instance whose
+	// Rules method produced these rules (for example, ["items", "2"] or
+	// ["tracks", "a.b"]).
 	base []string
-	// bound reports whether base holds exact concrete segments from a bound
-	// struct instance rather than wildcard type segments.
-	bound bool
-	// optional holds the depths of pointer-to-struct segments on the way to
-	// base when bound is false, so rules don't run when the input leaves one
-	// out or sends null.
+	// optional holds the depths of pointer, slice, or map segments on the way
+	// to base when DefaultsFromTarget is active, so omitted default-bearing
+	// nested structs skip implicit presence rules while still running
+	// non-implicit rules against their defaults.
 	optional []int
 	// pattern is the dot-separated rule key relative to base, such as "street"
 	// or "tags.*".
@@ -35,7 +32,6 @@ type ruleGroupEntry struct {
 
 type scopedText struct {
 	base    []string
-	bound   bool
 	pattern string
 	text    string
 }
@@ -45,10 +41,10 @@ var rulesType = reflect.TypeFor[interface{ Rules() Rules }]()
 // gatherValue walks a bound struct value and gathers Rules from every embedded
 // and nested struct instance (including non-nil pointers, present Sometimes
 // values, slice/array elements, and map values) so Rules methods can inspect
-// bound values with rule.When. When defaults are active, pointer, slice, and
-// map ancestors are recorded in optional so omitted default-bearing nested
-// structs skip implicit presence rules while still running non-implicit rules
-// against their defaults.
+// bound values with rule.When. When DefaultsFromTarget is active, pointer,
+// slice, and map ancestors are recorded in optional so omitted default-bearing
+// nested structs skip implicit presence rules while still running non-implicit
+// rules against their defaults.
 func (r *run) gatherValue(v reflect.Value, base []string, optional []int, seen map[uintptr]bool) error {
 	depth := len(base)
 	crossedPtr := false
@@ -79,7 +75,7 @@ func (r *run) gatherValue(v reflect.Value, base []string, optional []int, seen m
 		}
 		break
 	}
-	if crossedPtr && depth > 0 && r.defaults != nil {
+	if crossedPtr && depth > 0 && r.defaultsFromTarget {
 		optional = append(slices.Clip(optional), depth)
 	}
 
@@ -92,11 +88,14 @@ func (r *run) gatherValue(v reflect.Value, base []string, optional []int, seen m
 	switch v.Kind() {
 	case reflect.Slice:
 		elemOpt := optional
-		if depth > 0 && r.defaults != nil && !slices.Contains(elemOpt, depth) {
+		if depth > 0 && r.defaultsFromTarget && !slices.Contains(elemOpt, depth) {
 			elemOpt = append(slices.Clip(elemOpt), depth)
 		}
-		node, _ := lookupSegments(r.data, base)
-		keys := keysOf(node)
+		var keys []string
+		if r.hasData {
+			node, _ := lookupSegments(r.data, base)
+			keys = keysOf(node)
+		}
 		for i := range v.Len() {
 			key := strconv.Itoa(i)
 			if len(keys) == v.Len() {
@@ -107,8 +106,13 @@ func (r *run) gatherValue(v reflect.Value, base []string, optional []int, seen m
 			}
 		}
 	case reflect.Array:
-		node, _ := lookupSegments(r.data, base)
-		keys := arrayKeys(keysOf(node), v.Len())
+		var keys []string
+		if r.hasData {
+			node, _ := lookupSegments(r.data, base)
+			keys = arrayKeys(keysOf(node), v.Len())
+		} else {
+			keys = arrayKeys(nil, v.Len())
+		}
 		for i := range v.Len() {
 			if err := r.gatherValue(v.Index(i), append(slices.Clip(base), keys[i]), optional, seen); err != nil {
 				return err
@@ -119,7 +123,7 @@ func (r *run) gatherValue(v reflect.Value, base []string, optional []int, seen m
 			return nil
 		}
 		elemOpt := optional
-		if depth > 0 && r.defaults != nil && !slices.Contains(elemOpt, depth) {
+		if depth > 0 && r.defaultsFromTarget && !slices.Contains(elemOpt, depth) {
 			elemOpt = append(slices.Clip(elemOpt), depth)
 		}
 		keys := make([]string, 0, v.Len())
@@ -141,7 +145,7 @@ func (r *run) gatherValue(v reflect.Value, base []string, optional []int, seen m
 				return err
 			}
 			if ok {
-				r.addRules(base, true, optional, rs, nil)
+				r.addRules(base, optional, rs, nil)
 			}
 		}
 		if err := r.gatherEmbeddedValue(v, base, optional, nil, seen); err != nil {
@@ -154,7 +158,7 @@ func (r *run) gatherValue(v reflect.Value, base []string, optional []int, seen m
 				if len(base) > 0 && !slices.Contains(fieldOpt, len(base)) {
 					fieldOpt = append(slices.Clip(fieldOpt), len(base))
 				}
-				if err := r.gatherType(field.Type, append(slices.Clip(base), field.Name), fieldOpt, map[reflect.Type]int{t: 1}); err != nil {
+				if err := r.gatherValue(reflect.New(field.Type).Elem(), append(slices.Clip(base), field.Name), fieldOpt, seen); err != nil {
 					return err
 				}
 				continue
@@ -189,7 +193,7 @@ func (r *run) gatherEmbeddedValue(v reflect.Value, base []string, optional []int
 			return err
 		}
 		if ok {
-			r.addRules(base, true, optional, rs, nil)
+			r.addRules(base, optional, rs, nil)
 		}
 	}
 
@@ -231,7 +235,7 @@ func (r *run) gatherEmbeddedValue(v reflect.Value, base []string, optional []int
 			var ok bool
 			rs, ok, err = r.rulesOf(structPointer(ev), embedType)
 			if err == nil && ok {
-				r.addRules(base, true, optional, rs, embedAllowed)
+				r.addRules(base, optional, rs, embedAllowed)
 			}
 		}
 		if err == nil {
@@ -248,68 +252,11 @@ func (r *run) gatherEmbeddedValue(v reflect.Value, base []string, optional []int
 	return nil
 }
 
-// gatherType walks a reflect.Type when Validate runs without a bound Target.
-func (r *run) gatherType(t reflect.Type, base []string, optional []int, seen map[reflect.Type]int) error {
-	depth := len(base)
-	for {
-		if t.Kind() == reflect.Pointer {
-			t = t.Elem()
-			if depth > 0 && t.Kind() == reflect.Struct {
-				optional = append(slices.Clip(optional), depth)
-			}
-			continue
-		}
-		if dot.Sometimes(t) {
-			t = t.Field(0).Type
-			continue
-		}
-		break
-	}
-
-	switch t.Kind() {
-	case reflect.Slice, reflect.Array:
-		return r.gatherType(t.Elem(), append(slices.Clip(base), "*"), optional, seen)
-	case reflect.Map:
-		if t.Key().Kind() == reflect.String {
-			return r.gatherType(t.Elem(), append(slices.Clip(base), "*"), optional, seen)
-		}
-	case reflect.Struct:
-		if seen[t] > 0 && !r.sendsSegments(base) {
-			return nil
-		}
-		seen[t]++
-		defer func() { seen[t]-- }()
-
-		if len(base) > 0 && definesOwnMethod(t, "Rules") {
-			rs, ok, err := r.rulesOf(reflect.New(t).Interface(), t)
-			if err != nil {
-				return err
-			}
-			if ok {
-				r.addRules(base, false, optional, rs, nil)
-			}
-		}
-		if err := r.gatherEmbeddedType(t, base, len(base) == 0, optional, nil, map[reflect.Type]bool{t: true}); err != nil {
-			return err
-		}
-		for _, field := range dot.Fields(t) {
-			fieldOpt := optional
-			if len(base) > 0 && crossesPointer(t, field.Index) {
-				fieldOpt = append(slices.Clip(fieldOpt), len(base))
-			}
-			if err := r.gatherType(field.Type, append(slices.Clip(base), field.Name), fieldOpt, seen); err != nil {
-				return err
-			}
-		}
-	}
-
-	return nil
-}
-
 // gatherNilEmbeddedStruct handles a nil embedded pointer struct on a bound
 // Target: panicking when it transitively embeds a Rules interface, and
-// otherwise gathering its concrete Rules so neither root nor present nested
-// structs silently skip embedded validation rules.
+// otherwise gathering its concrete Rules (and its own embedded structs' Rules)
+// so neither root nor present nested structs silently skip embedded validation
+// rules.
 func (r *run) gatherNilEmbeddedStruct(parent, embedType reflect.Type, base []string, optional []int, allowed map[string]bool, embedSeen map[reflect.Type]bool) error {
 	if iface, owner, ok := firstRuleInterface(embedType, map[reflect.Type]bool{}); ok {
 		panic(fmt.Sprintf("validation: embedded pointer struct *%s on %s embeds interface %s on %s defining Rules, which cannot run on a nil pointer; embed by value or initialize it before ValidateInto", embedType, parent, iface.Type, owner))
@@ -326,11 +273,27 @@ func (r *run) gatherNilEmbeddedStruct(parent, embedType reflect.Type, base []str
 			return err
 		}
 		if ok {
-			r.addRules(base, true, optional, rs, allowed)
+			r.addRules(base, optional, rs, allowed)
 		}
 	}
 
-	return r.gatherEmbeddedType(embedType, base, true, optional, allowed, embedSeen)
+	named := dot.Fields(embedType)
+	for _, ef := range directEmbeds(embedType) {
+		nestedType := ef.Type
+		nestedOpt := optional
+		if nestedType.Kind() == reflect.Pointer {
+			nestedType = nestedType.Elem()
+			if len(base) > 0 && !slices.Contains(nestedOpt, len(base)) {
+				nestedOpt = append(slices.Clip(nestedOpt), len(base))
+			}
+		}
+		nestedAllowed := ownedFieldNames(named, ef.Index[0], allowed)
+		if err := r.gatherNilEmbeddedStruct(embedType, nestedType, base, nestedOpt, nestedAllowed, embedSeen); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 func firstRuleInterface(t reflect.Type, seen map[reflect.Type]bool) (reflect.StructField, reflect.Type, bool) {
@@ -352,57 +315,6 @@ func firstRuleInterface(t reflect.Type, seen map[reflect.Type]bool) (reflect.Str
 	}
 
 	return reflect.StructField{}, nil, false
-}
-
-// gatherEmbeddedType walks anonymous embedded structs of t at base during
-// type-only validation (or beneath a nil pointer embed), tracking optional
-// depth for pointer embeds.
-func (r *run) gatherEmbeddedType(t reflect.Type, base []string, bound bool, optional []int, allowed map[string]bool, embedSeen map[reflect.Type]bool) error {
-	if ifaces := directRuleInterfaces(t); len(ifaces) > 0 {
-		ef := ifaces[0]
-		panic(fmt.Sprintf("validation: embedded interface %s on %s defines Rules, which cannot run without a bound Target; pass Input.Target with a non-nil %s or define Rules on %s", ef.Type, t, ef.Type, t))
-	}
-
-	embeds := directEmbeds(t)
-	if len(embeds) == 0 {
-		return nil
-	}
-
-	named := dot.Fields(t)
-	for _, ef := range embeds {
-		embedType := ef.Type
-		embedOpt := optional
-		if embedType.Kind() == reflect.Pointer {
-			embedType = embedType.Elem()
-			if len(base) > 0 {
-				embedOpt = append(slices.Clip(embedOpt), len(base))
-			}
-		}
-		if embedSeen[embedType] {
-			continue
-		}
-		embedSeen[embedType] = true
-
-		embedAllowed := ownedFieldNames(named, ef.Index[0], allowed)
-		var err error
-		if definesOwnMethod(embedType, "Rules") {
-			var rs Rules
-			var ok bool
-			rs, ok, err = r.rulesOf(reflect.New(embedType).Interface(), embedType)
-			if err == nil && ok {
-				r.addRules(base, bound, embedOpt, rs, embedAllowed)
-			}
-		}
-		if err == nil {
-			err = r.gatherEmbeddedType(embedType, base, bound, embedOpt, embedAllowed, embedSeen)
-		}
-		delete(embedSeen, embedType)
-		if err != nil {
-			return err
-		}
-	}
-
-	return nil
 }
 
 // checkSchema validates every struct reachable from t: rejecting non-direct
@@ -641,20 +553,6 @@ func ownedFieldNames(named []dot.Field, embedIndex int, allowed map[string]bool)
 	return owned
 }
 
-// crossesPointer reports whether following index from struct type t passes
-// through an embedded struct pointer.
-func crossesPointer(t reflect.Type, index []int) bool {
-	cur := t
-	for _, i := range index[:len(index)-1] {
-		if cur.Kind() == reflect.Pointer {
-			return true
-		}
-		cur = cur.Field(i).Type
-	}
-
-	return cur.Kind() == reflect.Pointer
-}
-
 // definesOwnMethod reports whether struct type t declares method name directly
 // (on either T or *T) rather than inheriting it through an embedded struct.
 func definesOwnMethod(t reflect.Type, name string) bool {
@@ -757,7 +655,7 @@ func structOrEmbedHasMethod(t reflect.Type, name string, seen map[reflect.Type]b
 // addRules adds the rules, labels, and invalid messages from rs at base. When
 // allowed is non-nil, only entries whose top-level segment appears in allowed
 // are added (filtering out fields shadowed by an enclosing struct).
-func (r *run) addRules(base []string, bound bool, optional []int, rs Rules, allowed map[string]bool) {
+func (r *run) addRules(base []string, optional []int, rs Rules, allowed map[string]bool) {
 	for _, key := range slices.Sorted(maps.Keys(rs.fields)) {
 		if allowed != nil {
 			top, _, _ := strings.Cut(key, ".")
@@ -767,7 +665,6 @@ func (r *run) addRules(base []string, bound bool, optional []int, rs Rules, allo
 		}
 		r.groups = append(r.groups, ruleGroupEntry{
 			base:     slices.Clone(base),
-			bound:    bound,
 			optional: slices.Clone(optional),
 			pattern:  key,
 			rules:    rs.fields[key],
@@ -782,7 +679,6 @@ func (r *run) addRules(base []string, bound bool, optional []int, rs Rules, allo
 		}
 		r.labels = append(r.labels, scopedText{
 			base:    slices.Clone(base),
-			bound:   bound,
 			pattern: key,
 			text:    rs.labels[key],
 		})
@@ -796,15 +692,8 @@ func (r *run) addRules(base []string, bound bool, optional []int, rs Rules, allo
 		}
 		r.invalidMsgs = append(r.invalidMsgs, scopedText{
 			base:    slices.Clone(base),
-			bound:   bound,
 			pattern: key,
 			text:    rs.invalid[key],
 		})
 	}
-}
-
-// sendsSegments reports whether the input holds a value other than null at any
-// field matching base (where "*" is a wildcard segment).
-func (r *run) sendsSegments(base []string) bool {
-	return slices.ContainsFunc(expandScoped(r.data, nil, r.root, base, false, ""), func(found match) bool { return found.value != nil })
 }

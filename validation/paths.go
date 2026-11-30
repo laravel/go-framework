@@ -8,7 +8,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
+	"go.laravel.com/date"
 	"go.laravel.com/internal/dot"
 )
 
@@ -149,29 +151,30 @@ func compareKeys(a, b []part) int {
 	return cmp.Compare(len(a), len(b))
 }
 
-// A match is a field that a pattern names in the input.
+// A match is a field that a pattern names in the input or target struct.
 type match struct {
-	base        []string
-	segments    []string
-	path        string
-	pointer     jsontext.Pointer
-	value       any
-	present     bool
-	fromDefault bool
+	base     []string
+	segments []string
+	path     string
+	pointer  jsontext.Pointer
+	value    any
+	present  bool
+	leftOut  bool
 	// stars are the segments the pattern's wildcards stood for.
 	stars []string
 }
 
-// expandScoped returns the fields matched by walking base (exact keys when
-// bound is true, "*" wildcards when bound is false) followed by dot-separated
-// pattern segments (where "*" is always a wildcard). When rootType names a
-// fixed-size array along a wildcard step and node is a list or index map with
-// fewer items than the array's length, all N array slots are expanded so rules
-// also check unsubmitted slots. When a wildcard container is absent from root
-// and defaults holds elements at that path, those default elements are expanded
-// with fromDefault set so non-implicit rules evaluate against them without
+// expand returns the concrete fields matched by walking concrete base segments
+// followed by dot-separated pattern segments (where "*" is a wildcard).
+//
+// In direct-struct mode (!r.hasData), values, presence, and wildcard elements
+// come straight from r.target. In request mode (r.hasData), submitted presence
+// and collection keys come from r.data while concrete field values come from
+// r.target; when DefaultsFromTarget is enabled and a wildcard slice or map is
+// absent from r.data, its non-empty default elements on r.target are expanded
+// with leftOut set so non-implicit rules evaluate against them without
 // triggering implicit presence rules on omitted containers.
-func expandScoped(root, defaults any, rootType reflect.Type, base []string, bound bool, pattern string) []match {
+func (r *run) expand(base []string, pattern string) []match {
 	var patSegs []string
 	if pattern != "" {
 		patSegs = strings.Split(pattern, ".")
@@ -180,126 +183,393 @@ func expandScoped(root, defaults any, rootType reflect.Type, base []string, boun
 	totalLen := baseLen + len(patSegs)
 
 	var found []match
-	var visit func(node, defNode any, curType reflect.Type, present, fromDefault bool, depth int, concreteBase, path, stars []string)
-	visit = func(node, defNode any, curType reflect.Type, present, fromDefault bool, depth int, concreteBase, path, stars []string) {
-		if depth == baseLen {
-			concreteBase = path
-		}
+	var visit func(dataNode any, targetNode reflect.Value, present, leftOut bool, depth int, path, stars []string)
+	visit = func(dataNode any, targetNode reflect.Value, present, leftOut bool, depth int, path, stars []string) {
 		if depth == totalLen {
+			ptr := pointerOf(path)
+			val, leafPresent, leafLeftOut := r.leafValue(ptr, dataNode, targetNode, present, leftOut)
 			found = append(found, match{
-				base:        concreteBase,
-				segments:    path,
-				path:        strings.Join(path, "."),
-				pointer:     pointerOf(path),
-				value:       node,
-				present:     present,
-				fromDefault: fromDefault,
-				stars:       stars,
+				base:     base,
+				segments: path,
+				path:     strings.Join(path, "."),
+				pointer:  ptr,
+				value:    val,
+				present:  leafPresent,
+				leftOut:  leafLeftOut,
+				stars:    stars,
 			})
 			return
 		}
 
-		rawType := curType
-		if curType != nil {
-			curType = unwrap(curType)
+		curTarget, absentSometimes := unwrapTarget(targetNode)
+		if !r.hasData && absentSometimes {
+			leftOut = true
+			present = false
 		}
 
 		var segment string
 		wildcard := false
 		if depth < baseLen {
 			segment = base[depth]
-			wildcard = !bound && segment == "*"
 		} else {
 			segment = patSegs[depth-baseLen]
 			wildcard = segment == "*"
 		}
 
 		if !wildcard {
-			child, ok := childOf(node, segment)
-			defChild, _ := childOf(defNode, segment)
-			visit(child, defChild, childTypeOf(curType, segment), present && ok, fromDefault, depth+1, concreteBase, append(path[:len(path):len(path)], segment), stars)
+			var nextData any
+			var dataOK bool
+			if r.hasData {
+				nextData, dataOK = childOf(dataNode, segment)
+			}
+			nextTarget := targetChild(curTarget, dataNode, segment)
+			nextPresent := present && dataOK
+			if !r.hasData {
+				nextPresent = present && !absentSometimes && nextTarget.IsValid()
+			}
+			visit(nextData, nextTarget, nextPresent, leftOut, depth+1, append(path[:len(path):len(path)], segment), stars)
 			return
 		}
 
-		nextType := elemTypeOf(curType)
-		keys := keysOf(node)
-		if curType != nil && curType.Kind() == reflect.Array && len(keys) < curType.Len() && allIndexKeys(keys) {
-			if isListNode(node) || (node == nil && expandAbsentArray(rawType, present)) {
-				keys = arrayKeys(keys, curType.Len())
+		if !r.hasData {
+			if !curTarget.IsValid() {
+				return
+			}
+			for _, key := range targetKeys(curTarget) {
+				nextTarget := targetChild(curTarget, nil, key)
+				visit(nil, nextTarget, present && !absentSometimes, leftOut, depth+1, append(path[:len(path):len(path)], key), append(stars[:len(stars):len(stars)], key))
+			}
+			return
+		}
+
+		keys := keysOf(dataNode)
+		if curTarget.IsValid() && curTarget.Kind() == reflect.Array && len(keys) < curTarget.Len() && allIndexKeys(keys) {
+			if isListNode(dataNode) || dataNode == nil {
+				keys = arrayKeys(keys, curTarget.Len())
 			}
 		}
-		if len(keys) == 0 && node == nil && defNode != nil {
-			if defKeys := keysOf(defNode); len(defKeys) > 0 {
-				for _, key := range defKeys {
-					defChild, _ := childOf(defNode, key)
-					visit(nil, defChild, nextType, false, true, depth+1, concreteBase, append(path[:len(path):len(path)], key), append(stars[:len(stars):len(stars)], key))
+		if len(keys) == 0 && dataNode == nil && r.defaultsFromTarget && curTarget.IsValid() {
+			if tKeys := targetKeys(curTarget); len(tKeys) > 0 {
+				for _, key := range tKeys {
+					nextTarget := targetChild(curTarget, nil, key)
+					visit(nil, nextTarget, false, true, depth+1, append(path[:len(path):len(path)], key), append(stars[:len(stars):len(stars)], key))
 				}
 				return
 			}
 		}
-		for _, key := range keys {
-			child, ok := childOf(node, key)
-			defChild, _ := childOf(defNode, key)
-			visit(child, defChild, nextType, present && ok, fromDefault, depth+1, concreteBase, append(path[:len(path):len(path)], key), append(stars[:len(stars):len(stars)], key))
+		for i, key := range keys {
+			nextData, dataOK := childOf(dataNode, key)
+			var nextTarget reflect.Value
+			if curTarget.IsValid() && (curTarget.Kind() == reflect.Slice || curTarget.Kind() == reflect.Array) && i < curTarget.Len() && len(keys) == curTarget.Len() {
+				nextTarget = curTarget.Index(i)
+			} else {
+				nextTarget = targetChild(curTarget, dataNode, key)
+			}
+			visit(nextData, nextTarget, present && dataOK, leftOut, depth+1, append(path[:len(path):len(path)], key), append(stars[:len(stars):len(stars)], key))
 		}
 	}
-	visit(root, defaults, rootType, true, false, 0, nil, nil, nil)
+	visit(r.data, r.target, true, false, 0, nil, nil)
 
 	return found
 }
 
-// expandAbsentArray reports whether a fixed-size array field whose input is
-// omitted or null still instantiates its N slots (value arrays and present
-// Sometimes value arrays do; pointer arrays and absent Sometimes arrays do
-// not).
-func expandAbsentArray(rawType reflect.Type, present bool) bool {
-	if rawType == nil {
+// leafValue resolves the field value, presence, and leftOut state at a leaf.
+func (r *run) leafValue(ptr jsontext.Pointer, dataNode any, targetNode reflect.Value, present, leftOut bool) (any, bool, bool) {
+	if !r.hasData {
+		cur, absentSometimes := unwrapTarget(targetNode)
+		if absentSometimes {
+			return nil, false, true
+		}
+		if !present || !cur.IsValid() {
+			return nil, present, leftOut
+		}
+		return directTargetValue(cur), true, leftOut
+	}
+
+	if !present || dataNode == nil {
+		return nil, present, leftOut
+	}
+	if isBlank(dataNode) {
+		return dataNode, true, leftOut
+	}
+	if _, isFile := dataNode.(File); isFile || isFileSlice(dataNode) {
+		return dataNode, true, leftOut
+	}
+	if ptr != "" && r.hasInvalidUnder(ptr) {
+		return dataNode, true, leftOut
+	}
+
+	cur, absentSometimes := unwrapTarget(targetNode)
+	if !absentSometimes && cur.IsValid() {
+		if cur.Kind() == reflect.Struct && isPlainStruct(cur.Type()) {
+			if _, isMap := dataNode.(map[string]any); isMap {
+				return dataNode, true, leftOut
+			}
+		}
+		return cur.Interface(), true, leftOut
+	}
+
+	return dataNode, true, leftOut
+}
+
+// directTargetValue returns the value exposed to rules when validating a Go
+// struct directly without a Data map. Nil slices/maps and zero time.Time or
+// date.Date values map to nil so Required fails and optional rules skip them.
+func directTargetValue(cur reflect.Value) any {
+	switch cur.Kind() {
+	case reflect.Slice, reflect.Map:
+		if cur.IsNil() {
+			return nil
+		}
+	}
+	val := cur.Interface()
+	switch v := val.(type) {
+	case time.Time:
+		if v.IsZero() {
+			return nil
+		}
+	case date.Date:
+		if v == (date.Date{}) {
+			return nil
+		}
+	}
+
+	return val
+}
+
+// inspectTarget walks r.target directly along segments for direct-struct mode
+// (!r.hasData) and returns the field's value, presence, and leftOut state.
+func (r *run) inspectTarget(segments []string) (any, bool, bool) {
+	v := r.target
+	for _, seg := range segments {
+		cur, absentSometimes := unwrapTarget(v)
+		if absentSometimes {
+			return nil, false, true
+		}
+		if !cur.IsValid() {
+			return nil, false, false
+		}
+		v = targetChild(cur, nil, seg)
+		if !v.IsValid() {
+			return nil, false, false
+		}
+	}
+	cur, absentSometimes := unwrapTarget(v)
+	if absentSometimes {
+		return nil, false, true
+	}
+	if !cur.IsValid() {
+		return nil, true, false
+	}
+
+	return directTargetValue(cur), true, false
+}
+
+// targetDefaultAt returns the pre-populated default value on r.target at
+// segments when DefaultsFromTarget is active. Unset Go zero struct fields,
+// absent Sometimes wrappers, nil pointers, blank strings, empty slices/maps,
+// and zero dates/times report false.
+func (r *run) targetDefaultAt(segments []string) (any, bool) {
+	if !r.target.IsValid() {
+		return nil, false
+	}
+	v := r.target
+	var dataNode any = r.data
+	fromCollection := false
+	for i, seg := range segments {
+		cur, absentSometimes := unwrapTarget(v)
+		if absentSometimes || !cur.IsValid() {
+			return nil, false
+		}
+		if i == len(segments)-1 {
+			switch cur.Kind() {
+			case reflect.Slice, reflect.Map:
+				fromCollection = true
+			}
+		}
+		v = targetChild(cur, dataNode, seg)
+		if !v.IsValid() {
+			return nil, false
+		}
+		dataNode, _ = childOf(dataNode, seg)
+	}
+
+	explicit := fromCollection
+	if dot.Sometimes(v.Type()) {
+		if !v.Field(1).Bool() {
+			return nil, false
+		}
+		v = v.Field(0)
+		explicit = true
+	}
+	if !explicit && v.IsZero() {
+		return nil, false
+	}
+
+	cur, absentSometimes := unwrapTarget(v)
+	if absentSometimes || !cur.IsValid() {
+		return nil, false
+	}
+	switch cur.Kind() {
+	case reflect.String:
+		if strings.TrimSpace(cur.String()) == "" {
+			return nil, false
+		}
+	case reflect.Slice, reflect.Map:
+		if cur.Len() == 0 {
+			return nil, false
+		}
+	}
+	val := cur.Interface()
+	switch typed := val.(type) {
+	case time.Time:
+		if typed.IsZero() {
+			return nil, false
+		}
+	case date.Date:
+		if typed == (date.Date{}) {
+			return nil, false
+		}
+	}
+
+	return val, true
+}
+
+func unwrapTarget(v reflect.Value) (reflect.Value, bool) {
+	for v.IsValid() {
+		if dot.Sometimes(v.Type()) {
+			if !v.Field(1).Bool() {
+				return reflect.Value{}, true
+			}
+			v = v.Field(0)
+			continue
+		}
+		if v.Kind() == reflect.Pointer || v.Kind() == reflect.Interface {
+			if v.IsNil() {
+				return reflect.Value{}, false
+			}
+			v = v.Elem()
+			continue
+		}
+		break
+	}
+
+	return v, false
+}
+
+func targetChild(cur reflect.Value, dataNode any, seg string) reflect.Value {
+	if !cur.IsValid() {
+		return reflect.Value{}
+	}
+	switch cur.Kind() {
+	case reflect.Struct:
+		field, ok := fieldNamed(cur.Type(), seg)
+		if !ok {
+			return reflect.Value{}
+		}
+		fv, err := cur.FieldByIndexErr(field.Index)
+		if err != nil {
+			return reflect.Value{}
+		}
+		return fv
+	case reflect.Slice:
+		if _, isMap := dataNode.(map[string]any); isMap {
+			if keys := keysOf(dataNode); len(keys) == cur.Len() {
+				i := slices.Index(keys, seg)
+				if i < 0 {
+					return reflect.Value{}
+				}
+				return cur.Index(i)
+			}
+		}
+		i, err := strconv.Atoi(seg)
+		if err != nil || i < 0 || i >= cur.Len() {
+			return reflect.Value{}
+		}
+		return cur.Index(i)
+	case reflect.Array:
+		if _, isMap := dataNode.(map[string]any); isMap {
+			if keys := keysOf(dataNode); len(keys) <= cur.Len() && allIndexKeys(keys) {
+				i := slices.Index(arrayKeys(keys, cur.Len()), seg)
+				if i < 0 {
+					return reflect.Value{}
+				}
+				return cur.Index(i)
+			}
+		}
+		i, err := strconv.Atoi(seg)
+		if err != nil || i < 0 || i >= cur.Len() {
+			return reflect.Value{}
+		}
+		return cur.Index(i)
+	case reflect.Map:
+		if cur.Type().Key().Kind() != reflect.String || cur.IsNil() {
+			return reflect.Value{}
+		}
+		return cur.MapIndex(reflect.ValueOf(seg).Convert(cur.Type().Key()))
+	}
+
+	return reflect.Value{}
+}
+
+func targetKeys(cur reflect.Value) []string {
+	switch cur.Kind() {
+	case reflect.Slice, reflect.Array:
+		keys := make([]string, cur.Len())
+		for i := range cur.Len() {
+			keys[i] = strconv.Itoa(i)
+		}
+		return keys
+	case reflect.Map:
+		if cur.Type().Key().Kind() != reflect.String || cur.IsNil() {
+			return nil
+		}
+		keys := make([]string, 0, cur.Len())
+		for _, k := range cur.MapKeys() {
+			keys = append(keys, k.String())
+		}
+		slices.SortFunc(keys, compareCollectionKeys)
+		return keys
+	}
+
+	return nil
+}
+
+func compareCollectionKeys(a, b string) int {
+	x, xErr := strconv.Atoi(a)
+	y, yErr := strconv.Atoi(b)
+	if xErr == nil && yErr == nil {
+		return cmp.Compare(x, y)
+	}
+	if (xErr == nil) != (yErr == nil) {
+		if xErr == nil {
+			return -1
+		}
+		return 1
+	}
+
+	return strings.Compare(a, b)
+}
+
+func isPlainStruct(t reflect.Type) bool {
+	if t.Kind() != reflect.Struct || dot.Sometimes(t) {
 		return false
 	}
-	if dot.Sometimes(rawType) {
-		if !present {
-			return false
-		}
-		rawType = rawType.Field(0).Type
+	if t == timeType || t == dateType || t == decimalType {
+		return false
 	}
 
-	return rawType.Kind() == reflect.Array
+	return !reflect.PointerTo(t).Implements(textUnmarshalerType)
 }
 
-func childTypeOf(t reflect.Type, segment string) reflect.Type {
-	if t == nil {
-		return nil
+func isFileSlice(node any) bool {
+	list, ok := node.([]any)
+	if !ok || len(list) == 0 {
+		return false
 	}
-	switch t.Kind() {
-	case reflect.Struct:
-		if field, ok := fieldNamed(t, segment); ok {
-			return field.Type
-		}
-	case reflect.Slice, reflect.Array:
-		return t.Elem()
-	case reflect.Map:
-		if t.Key().Kind() == reflect.String {
-			return t.Elem()
-		}
-	}
+	_, ok = list[0].(File)
 
-	return nil
-}
-
-func elemTypeOf(t reflect.Type) reflect.Type {
-	if t == nil {
-		return nil
-	}
-	switch t.Kind() {
-	case reflect.Slice, reflect.Array:
-		return t.Elem()
-	case reflect.Map:
-		if t.Key().Kind() == reflect.String {
-			return t.Elem()
-		}
-	}
-
-	return nil
+	return ok
 }
 
 func isListNode(node any) bool {
@@ -399,20 +669,7 @@ func childOf(node any, key string) (any, bool) {
 func keysOf(node any) []string {
 	switch node := node.(type) {
 	case map[string]any:
-		return slices.SortedFunc(maps.Keys(node), func(a, b string) int {
-			x, xErr := strconv.Atoi(a)
-			y, yErr := strconv.Atoi(b)
-			if xErr == nil && yErr == nil {
-				return cmp.Compare(x, y)
-			}
-			if (xErr == nil) != (yErr == nil) {
-				if xErr == nil {
-					return -1
-				}
-				return 1
-			}
-			return strings.Compare(a, b)
-		})
+		return slices.SortedFunc(maps.Keys(node), compareCollectionKeys)
 	case []any:
 		keys := make([]string, len(node))
 		for i := range node {
