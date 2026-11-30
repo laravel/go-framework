@@ -23,9 +23,9 @@
 //		return web.Fail(err)
 //	}
 //
-// Built-in rules live in the rule subpackage. Call [Validator.Validate]
-// directly when validating input outside an HTTP request, or implement [Rule]
-// for custom checks.
+// Built-in rules live in the rule subpackage. Call [Validate] directly when
+// validating a struct outside an HTTP request, or implement [Rule] for custom
+// checks.
 package validation
 
 import (
@@ -212,6 +212,36 @@ type Input struct {
 	// RuleResolver optionally invokes caller-specific Rules signatures on the
 	// root form, embedded structs, and nested structs.
 	RuleResolver RuleResolver
+}
+
+// Validate checks target's fields directly, without an HTTP request, and
+// returns any failing fields as [Errors], ordered to match target's struct
+// fields. If a rule returns an error that is not a [*Failure], Validate stops
+// and returns that error.
+//
+// When no fields are passed, Validate runs target's Rules() Rules method if it
+// defines one. When fields are passed, Validate builds rules for target with
+// [For] and uses them in place of target's own Rules method. Embedded and
+// nested structs inside target that define a Rules method are validated
+// automatically; pointer fields to nested structs are validated only when
+// non-nil.
+//
+// Validate panics if target is nil or not a pointer to a struct, or if any
+// passed [FieldRules] does not refer to an exported field of target.
+func Validate[S any](ctx context.Context, target *S, fields ...FieldRules) (Errors, error) {
+	if target == nil {
+		panic(fmt.Sprintf("validation: Validate requires a non-nil pointer to a struct, not nil %T", target))
+	}
+	if reflect.ValueOf(target).Elem().Kind() != reflect.Struct {
+		panic(fmt.Sprintf("validation: Validate requires a pointer to a struct, not %T", target))
+	}
+
+	var v Validator
+	if len(fields) > 0 {
+		v.Rules = For(target, fields...)
+	}
+
+	return v.Validate(ctx, Input{Target: target})
 }
 
 // Validator checks an [Input] against a set of rules.

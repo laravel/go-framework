@@ -695,6 +695,136 @@ func TestAValidatorReadsTheRulesOfItsTarget(t *testing.T) {
 	}
 }
 
+func TestValidateHelperChecksStructsDirectly(t *testing.T) {
+	t.Run("runs Rules method on target", func(t *testing.T) {
+		var u importedUser
+		failed, err := validation.Validate(t.Context(), &u)
+		if err != nil {
+			t.Fatalf("Validate returned unexpected error: %v", err)
+		}
+		want := validation.Errors{
+			{Field: "name", Messages: []string{"Every row needs a name."}},
+			{Field: "email", Messages: []string{"The email address field is required."}},
+		}
+		if diff := cmp.Diff(want, failed); diff != "" {
+			t.Errorf("errors differ (-want +got):\n%s", diff)
+		}
+
+		valid := importedUser{Name: "Taylor", Email: "taylor@laravel.com"}
+		failed, err = validation.Validate(t.Context(), &valid)
+		if err != nil {
+			t.Fatalf("Validate returned unexpected error: %v", err)
+		}
+		if len(failed) != 0 {
+			t.Errorf("valid struct failed with %v", failed)
+		}
+	})
+
+	t.Run("validates ad-hoc struct with inline rules", func(t *testing.T) {
+		type row struct {
+			Name     string `json:"name"`
+			Email    string `json:"email"`
+			Confirm  string `json:"confirm"`
+			Internal string `json:"internal"`
+		}
+
+		r := row{
+			Name:    "",
+			Email:   "not-an-email",
+			Confirm: "other@example.com",
+		}
+		failed, err := validation.Validate(t.Context(), &r,
+			rule.Field(&r.Name, rule.Required),
+			rule.Field(&r.Email, rule.Required, rule.Email),
+			rule.Field(&r.Confirm, rule.Same(&r.Email)),
+		)
+		if err != nil {
+			t.Fatalf("Validate returned unexpected error: %v", err)
+		}
+		want := validation.Errors{
+			{Field: "name", Messages: []string{"The name field is required."}},
+			{Field: "email", Messages: []string{"The email field must be a valid email address."}},
+			{Field: "confirm", Messages: []string{"The confirm field must match email."}},
+		}
+		if diff := cmp.Diff(want, failed); diff != "" {
+			t.Errorf("errors differ (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("inline rules replace root Rules while nested Rules still run", func(t *testing.T) {
+		type batch struct {
+			Title string       `json:"title"`
+			Owner importedUser `json:"owner"`
+		}
+
+		var u importedUser
+		failed, err := validation.Validate(t.Context(), &u,
+			rule.Field(&u.Email, rule.Required).Label("work email"),
+		)
+		if err != nil {
+			t.Fatalf("Validate returned unexpected error: %v", err)
+		}
+		want := validation.Errors{{Field: "email", Messages: []string{"The work email field is required."}}}
+		if diff := cmp.Diff(want, failed); diff != "" {
+			t.Errorf("override errors differ (-want +got):\n%s", diff)
+		}
+
+		var b batch
+		failed, err = validation.Validate(t.Context(), &b,
+			rule.Field(&b.Title, rule.Required),
+		)
+		if err != nil {
+			t.Fatalf("Validate returned unexpected error: %v", err)
+		}
+		want = validation.Errors{
+			{Field: "title", Messages: []string{"The title field is required."}},
+			{Field: "owner.name", Messages: []string{"Every row needs a name."}},
+			{Field: "owner.email", Messages: []string{"The email address field is required."}},
+		}
+		if diff := cmp.Diff(want, failed); diff != "" {
+			t.Errorf("nested errors differ (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("propagates non-failure rule errors", func(t *testing.T) {
+		broken := errors.New("db offline")
+		var o order
+		o.Name = "x"
+		_, err := validation.Validate(t.Context(), &o,
+			rule.Field(&o.Name, rule.Func(func(context.Context, validation.Field) error { return broken })),
+		)
+		if !errors.Is(err, broken) {
+			t.Errorf("got error %v, want %v", err, broken)
+		}
+	})
+
+	t.Run("panics on nil or non-struct target", func(t *testing.T) {
+		expectPanic := func(t *testing.T, want string, fn func()) {
+			t.Helper()
+			defer func() {
+				value := recover()
+				if value == nil || !strings.Contains(fmt.Sprint(value), want) {
+					t.Errorf("recovered %v, want panic containing %q", value, want)
+				}
+			}()
+			fn()
+		}
+
+		expectPanic(t, "validation: Validate requires a non-nil pointer to a struct", func() {
+			var u *importedUser
+			_, _ = validation.Validate(t.Context(), u)
+		})
+		expectPanic(t, "validation: Validate requires a pointer to a struct", func() {
+			n := 42
+			_, _ = validation.Validate(t.Context(), &n)
+		})
+		expectPanic(t, "validation: Validate requires a pointer to a struct", func() {
+			var x any = importedUser{}
+			_, _ = validation.Validate(t.Context(), &x)
+		})
+	})
+}
+
 func TestAllowedKeysNamesTheUnexpectedKeys(t *testing.T) {
 	o := order{Preferences: map[string]string{"theme": "dark", "admin": "1", "root": "1"}}
 	failed := mustValidate(t, validation.For(&o, rule.Field(&o.Preferences, rule.AllowedKeys("theme").Message("Unknown :attribute: :unexpected."))), validation.Input{
