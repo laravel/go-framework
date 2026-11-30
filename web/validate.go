@@ -488,7 +488,7 @@ func (r *Request) QueryInto(dst any) error {
 	b := binder{failed: map[jsontext.Pointer]validation.Failure{}, preserveDefaults: true}
 	b.decode(elem, query, "")
 
-	failed, defaultFailures, err := r.validateQuery(dst, query, b.failed)
+	failed, tracker, err := r.validateQuery(dst, query, b.failed)
 	if err != nil {
 		return err
 	}
@@ -502,28 +502,35 @@ func (r *Request) QueryInto(dst any) error {
 	// cross-field checks (such as LTE, AfterOrEqual, and Different) evaluate
 	// against the final values, including defaults held by omitted fields.
 	firstSeen := map[string][]validation.FieldError{}
-	recordFirstErrors(firstSeen, failed, fields)
+	bindingFailed := failingTopPointers(b.failed, fields)
 
 	stripped := maps.Clone(query)
 	dropped := map[string]bool{}
 	current := failed
-	currentDefaults := defaultFailures
+	currentTracker := tracker
 
 	for {
 		newlyDropped := false
+		var candidates []string
 		for name := range failingTopFields(current, fields) {
 			if _, present := stripped[name]; present {
-				delete(stripped, name)
-				dropped[name] = true
-				newlyDropped = true
+				candidates = append(candidates, name)
 			}
+		}
+		slices.Sort(candidates)
+		for _, name := range selectQueryDrops(candidates, bindingFailed, currentTracker.Deps, currentTracker.Implicit, fields) {
+			recordFirstErrorsFor(firstSeen, current, fields, name)
+			delete(stripped, name)
+			delete(bindingFailed, name)
+			dropped[name] = true
+			newlyDropped = true
 		}
 
 		// When a rule on an omitted default-bearing field fails against a
 		// submitted sibling field via Field.Other, drop that submitted sibling.
-		if !newlyDropped && len(currentDefaults) > 0 {
+		if !newlyDropped && len(currentTracker.Conflicts) > 0 {
 			for _, fe := range current {
-				others, isDefault := currentDefaults[fe.Field]
+				others, isDefault := currentTracker.Conflicts[fe.Field]
 				if !isDefault {
 					continue
 				}
@@ -534,6 +541,7 @@ func (r *Request) QueryInto(dst any) error {
 							firstSeen[top] = []validation.FieldError{fe}
 						}
 						delete(stripped, top)
+						delete(bindingFailed, top)
 						dropped[top] = true
 						newlyDropped = true
 					}
@@ -545,11 +553,11 @@ func (r *Request) QueryInto(dst any) error {
 		// culprit (such as a conditional rule.When triggered by another
 		// submitted parameter), drop remaining submitted parameters so dst
 		// never returns an invalid combination.
-		if !newlyDropped && len(currentDefaults) > 0 && len(stripped) > 0 {
+		if !newlyDropped && len(currentTracker.Conflicts) > 0 && len(stripped) > 0 {
 			var trigger validation.FieldError
 			hasDefaultErr := false
 			for _, fe := range current {
-				if _, isDefault := currentDefaults[fe.Field]; isDefault {
+				if _, isDefault := currentTracker.Conflicts[fe.Field]; isDefault {
 					trigger = fe
 					hasDefaultErr = true
 					break
@@ -561,6 +569,7 @@ func (r *Request) QueryInto(dst any) error {
 						firstSeen[name] = []validation.FieldError{trigger}
 					}
 					delete(stripped, name)
+					delete(bindingFailed, name)
 					dropped[name] = true
 					newlyDropped = true
 				}
@@ -572,14 +581,13 @@ func (r *Request) QueryInto(dst any) error {
 		}
 
 		restoreFields(elem, fields, defaults, dropped)
-		current, currentDefaults, err = r.validateQuery(dst, stripped, nil)
+		current, currentTracker, err = r.validateQuery(dst, stripped, nil)
 		if err != nil {
 			return err
 		}
 		if len(current) == 0 {
 			return nil
 		}
-		recordFirstErrors(firstSeen, current, fields)
 	}
 
 	var strict validation.Errors
@@ -608,7 +616,7 @@ func (r *Request) QueryInto(dst any) error {
 	return &Error{Status: http.StatusBadRequest, Message: invalid.Error(), Err: invalid}
 }
 
-func (r *Request) validateQuery(dst any, data map[string]any, invalid map[jsontext.Pointer]validation.Failure) (validation.Errors, map[string][]string, error) {
+func (r *Request) validateQuery(dst any, data map[string]any, invalid map[jsontext.Pointer]validation.Failure) (validation.Errors, *querycheck.Tracker, error) {
 	ctx, tracker := querycheck.With(r.Context())
 	failed, err := validation.Validator{}.Validate(ctx, validation.Input{
 		Data:               data,
@@ -618,19 +626,102 @@ func (r *Request) validateQuery(dst any, data map[string]any, invalid map[jsonte
 		RuleResolver:       requestRuleResolver{r},
 	})
 
-	return failed, tracker.Conflicts, err
+	return failed, tracker, err
 }
 
-func recordFirstErrors(firstSeen map[string][]validation.FieldError, failed validation.Errors, fields []dot.Field) {
-	added := map[string]bool{}
+func recordFirstErrorsFor(firstSeen map[string][]validation.FieldError, failed validation.Errors, fields []dot.Field, target string) {
+	if _, exists := firstSeen[target]; exists {
+		return
+	}
 	for _, fe := range failed {
-		top := topFieldName(fe.Field, fields)
-		if _, exists := firstSeen[top]; exists && !added[top] {
+		if topFieldName(fe.Field, fields) == target {
+			firstSeen[target] = append(firstSeen[target], fe)
+		}
+	}
+}
+
+func failingTopPointers(invalid map[jsontext.Pointer]validation.Failure, fields []dot.Field) map[string]bool {
+	names := make(map[string]bool, len(invalid))
+	for ptr := range invalid {
+		path := strings.Join(slices.Collect(ptr.Tokens()), ".")
+		if top := topFieldName(path, fields); top != "" {
+			names[top] = true
+		}
+	}
+
+	return names
+}
+
+func selectQueryDrops(
+	candidates []string,
+	bindingFailed map[string]bool,
+	deps map[string][]string,
+	implicit map[string]bool,
+	fields []dot.Field,
+) []string {
+	if len(candidates) <= 1 {
+		return candidates
+	}
+
+	// Drop fields that failed binding first so cross-field checks against them
+	// re-evaluate against their restored defaults before dropping valid siblings.
+	var bindFails []string
+	for _, name := range candidates {
+		if bindingFailed[name] {
+			bindFails = append(bindFails, name)
+		}
+	}
+	if len(bindFails) > 0 && len(bindFails) < len(candidates) {
+		return bindFails
+	}
+
+	// Drop independent failing fields before fields whose failure depended on
+	// another failing candidate via Field.Other.
+	inCandidates := make(map[string]bool, len(candidates))
+	for _, name := range candidates {
+		inCandidates[name] = true
+	}
+	depTargets := map[string]bool{}
+	for path, others := range deps {
+		top := topFieldName(path, fields)
+		if !inCandidates[top] {
 			continue
 		}
-		added[top] = true
-		firstSeen[top] = append(firstSeen[top], fe)
+		for _, otherPath := range others {
+			otherTop := topFieldName(otherPath, fields)
+			if otherTop != top && inCandidates[otherTop] {
+				depTargets[top] = true
+				break
+			}
+		}
 	}
+	var independent []string
+	for _, name := range candidates {
+		if !depTargets[name] {
+			independent = append(independent, name)
+		}
+	}
+	if len(independent) > 0 && len(independent) < len(candidates) {
+		return independent
+	}
+
+	// Drop optional failing fields before required ones so conditional rules
+	// (such as rule.When) re-evaluate against restored defaults.
+	requiredTop := map[string]bool{}
+	for path := range implicit {
+		requiredTop[topFieldName(path, fields)] = true
+	}
+	var optional []string
+	for _, name := range candidates {
+		if !requiredTop[name] {
+			optional = append(optional, name)
+		}
+	}
+	if len(optional) > 0 && len(optional) < len(candidates) {
+		return optional
+	}
+
+	return candidates
 }
 
 func restoreFields(elem reflect.Value, fields []dot.Field, defaults map[string]reflect.Value, dropped map[string]bool) {

@@ -6,6 +6,7 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"math"
+	"math/big"
 	"reflect"
 	"slices"
 	"strconv"
@@ -100,6 +101,8 @@ var (
 	timeType            = reflect.TypeFor[time.Time]()
 	dateType            = reflect.TypeFor[date.Date]()
 	decimalType         = reflect.TypeFor[numeric.Decimal]()
+	bigIntType          = reflect.TypeFor[big.Int]()
+	bigIntPtrType       = reflect.TypeFor[*big.Int]()
 	textMarshalerType   = reflect.TypeFor[encoding.TextMarshaler]()
 	textUnmarshalerType = reflect.TypeFor[encoding.TextUnmarshaler]()
 )
@@ -169,7 +172,7 @@ func kindOfType(t reflect.Type) Kind {
 	if t == nil {
 		return Unknown
 	}
-	if t == decimalType {
+	if t == decimalType || t == bigIntType || t == bigIntPtrType {
 		return Number
 	}
 
@@ -222,6 +225,13 @@ func (f Field) String() string {
 		return strconv.FormatUint(value, 10)
 	case numeric.Decimal:
 		return value.String()
+	case big.Int:
+		return value.String()
+	case *big.Int:
+		if value != nil {
+			return value.String()
+		}
+		return ""
 	case time.Time:
 		return value.Format(time.RFC3339Nano)
 	case date.Date:
@@ -310,6 +320,13 @@ func (f Field) Number() (float64, bool) {
 	case uint64:
 		return float64(value), true
 	case numeric.Decimal:
+		return scalar.ParseFloat(value.String())
+	case big.Int:
+		return scalar.ParseFloat(value.String())
+	case *big.Int:
+		if value == nil {
+			return 0, false
+		}
 		return scalar.ParseFloat(value.String())
 	case string:
 		return scalar.ParseFloat(value)
@@ -422,7 +439,7 @@ func (f Field) Items() []Field {
 
 	if f.run != nil && f.run.hasData {
 		dataNode, dataPresent := lookupSegments(f.run.data, baseSegs)
-		if dataPresent && dataNode != nil {
+		if dataPresent && dataNode != nil && !isBlank(dataNode) {
 			keys := keysOf(dataNode)
 			if f.typ != nil && f.typ.Kind() == reflect.Array && isListNode(dataNode) && len(keys) < f.typ.Len() && allIndexKeys(keys) {
 				keys = arrayKeys(keys, f.typ.Len())
@@ -495,7 +512,7 @@ func (f Field) Items() []Field {
 		childVal := targetChild(rv, nil, key)
 		cur, absentSometimes := unwrapTarget(childVal)
 		var value any
-		present := f.Present && !absentSometimes
+		present := !absentSometimes
 		if !absentSometimes && cur.IsValid() {
 			value = directTargetValue(cur)
 		}
@@ -561,6 +578,9 @@ func (f Field) Other(path string) Field {
 			if fromData && !slices.Contains(oc.submitted, other.Path) {
 				oc.submitted = append(oc.submitted, other.Path)
 			}
+		}
+		if reads := f.run.ruleOtherReads; reads != nil && !slices.Contains(*reads, other.Path) {
+			*reads = append(*reads, other.Path)
 		}
 	}
 
@@ -769,6 +789,11 @@ func writeCanonicalKey(b *strings.Builder, rv reflect.Value, seen map[uintptr]bo
 			}
 			b.WriteByte(';')
 			return true
+		case big.Int:
+			b.WriteString("N:")
+			b.WriteString(v.String())
+			b.WriteString("/1;")
+			return true
 		}
 		if tm, ok := textMarshalerOf(rv); ok {
 			if text, err := tm.MarshalText(); err == nil {
@@ -776,7 +801,7 @@ func writeCanonicalKey(b *strings.Builder, rv reflect.Value, seen map[uintptr]bo
 				return true
 			}
 		}
-	} else if t := rv.Type(); t == timeType || t == decimalType || t.Implements(textMarshalerType) || reflect.PointerTo(t).Implements(textMarshalerType) {
+	} else if t := rv.Type(); t == timeType || t == decimalType || t == bigIntType || t.Implements(textMarshalerType) || reflect.PointerTo(t).Implements(textMarshalerType) {
 		if rv.IsZero() {
 			b.WriteString("zero;")
 			return true

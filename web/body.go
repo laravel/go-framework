@@ -2,11 +2,13 @@ package web
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"mime"
 	"mime/multipart"
@@ -319,7 +321,8 @@ func pointerOf(segments []string) jsontext.Pointer {
 // listed returns files with the uploads at indexed keys, such as
 // attachments.0 and attachments.1, moved into their list, attachments, in
 // index order, as nest does for text. Inertia sends a list of files this way
-// by default. Keys that aren't exactly 0 to n-1 stay as they are.
+// by default. Keys that aren't exactly 0 to n-1 stay as they are, and paths
+// that already hold an upload are left separate so shaped marks the conflict.
 func listed(files map[jsontext.Pointer][]*Upload) map[jsontext.Pointer][]*Upload {
 	counts := map[jsontext.Pointer]int{}
 	for key := range files {
@@ -329,7 +332,14 @@ func listed(files map[jsontext.Pointer][]*Upload) map[jsontext.Pointer][]*Upload
 			counts[parent]++
 		}
 	}
-	for list, count := range counts {
+	lists := slices.SortedFunc(maps.Keys(counts), func(a, b jsontext.Pointer) int {
+		return cmp.Or(cmp.Compare(strings.Count(string(a), "/"), strings.Count(string(b), "/")), strings.Compare(string(a), string(b)))
+	})
+	for _, list := range lists {
+		if files[list] != nil {
+			continue
+		}
+		count := counts[list]
 		keys := make([]jsontext.Pointer, count)
 		for i := range keys {
 			keys[i] = list.AppendToken(strconv.Itoa(i))

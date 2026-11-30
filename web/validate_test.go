@@ -4090,3 +4090,513 @@ func TestQueryIntoPreservesFloat32DefaultPrecisionForDecimalRule(t *testing.T) {
 	c.Get("/?step=0.25&page=3").AssertOK().AssertJSON(map[string]any{"step": float32(0.1), "page": 3})
 	c.Get("/?step=0.5&page=4").AssertOK().AssertJSON(map[string]any{"step": float32(0.5), "page": 4})
 }
+
+type queryBlankDefaultForm struct {
+	Mode   string                       `json:"mode"`
+	Status *string                      `json:"status"`
+	Role   validation.Sometimes[string] `json:"role"`
+	Secret string                       `json:"secret"`
+}
+
+func (f *queryBlankDefaultForm) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Mode, rule.In("strict", "relaxed")),
+		rule.Field(&f.Secret, rule.When(f.Mode == "strict", rule.Required)),
+	)
+}
+
+func TestQueryIntoPreservesStringDefaultsWhenBlankWithoutConvertEmptyStrings(t *testing.T) {
+	c := client(t, func(r *web.Request) *web.Response {
+		active := "active"
+		f := queryBlankDefaultForm{
+			Mode:   "strict",
+			Status: &active,
+			Role:   validation.Sometimes[string]{Value: "user", Present: true},
+		}
+		if err := r.QueryInto(&f); err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(map[string]any{
+			"mode":         f.Mode,
+			"status":       *f.Status,
+			"role":         f.Role.Value,
+			"role_present": f.Role.Present,
+			"secret":       f.Secret,
+		})
+	}).WithHeader("Accept", "application/json")
+
+	// Without ConvertEmptyStrings, ?mode= must NOT wipe Mode:"strict", so
+	// rule.When(f.Mode == "strict", rule.Required) still rejects missing secret.
+	c.Get("/?mode=").
+		AssertStatus(http.StatusBadRequest).
+		AssertJSONPath("errors.secret", []string{"The secret field is required."})
+	c.Get("/?mode=%20%20").
+		AssertStatus(http.StatusBadRequest).
+		AssertJSONPath("errors.secret", []string{"The secret field is required."})
+
+	// Blank ?secret= on a Required string field also fails with 400.
+	c.Get("/?mode=&secret=").
+		AssertStatus(http.StatusBadRequest).
+		AssertJSONPath("errors.secret", []string{"The secret field is required."})
+
+	// Blank ?mode=, ?status=, ?role= preserve defaults when secret is provided.
+	c.Get("/?mode=&status=&role=&secret=ok").
+		AssertOK().
+		AssertJSON(map[string]any{
+			"mode":         "strict",
+			"status":       "active",
+			"role":         "user",
+			"role_present": true,
+			"secret":       "ok",
+		})
+
+	// Explicit non-blank values still overwrite defaults cleanly.
+	c.Get("/?mode=relaxed&status=paused&role=admin").
+		AssertOK().
+		AssertJSON(map[string]any{
+			"mode":         "relaxed",
+			"status":       "paused",
+			"role":         "admin",
+			"role_present": true,
+			"secret":       "",
+		})
+}
+
+type listShapeForm struct {
+	Tags   []string  `json:"tags"`
+	Fixed  [2]string `json:"fixed"`
+	Fixed3 [3]string `json:"fixed3"`
+}
+
+func (f *listShapeForm) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Tags, rule.List),
+		rule.Field(&f.Fixed, rule.List),
+		rule.Field(&f.Fixed3, rule.List),
+	)
+}
+
+func TestRuleListRejectsSparseMapsOnSlicesAndArrays(t *testing.T) {
+	c := client(t, func(r *web.Request) *web.Response {
+		form, err := r.Validate[listShapeForm]()
+		if err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(form)
+	}).WithHeader("Accept", "application/json")
+
+	// Sparse numeric index maps in form encoding and JSON must fail rule.List on []T and [N]T.
+	c.Post("/", url.Values{"tags[0]": {"a"}, "tags[2]": {"b"}}).
+		AssertStatus(http.StatusUnprocessableEntity).
+		AssertJSONPath("errors.tags", []string{"The tags field must be a list."})
+	c.PostJSON("/", map[string]any{"tags": map[string]any{"0": "a", "2": "b"}}).
+		AssertStatus(http.StatusUnprocessableEntity).
+		AssertJSONPath("errors.tags", []string{"The tags field must be a list."})
+	c.PostJSON("/", map[string]any{"fixed": map[string]any{"0": "a", "2": "b"}}).
+		AssertStatus(http.StatusUnprocessableEntity).
+		AssertJSONPath("errors.fixed", []string{"The fixed field must be a list."})
+	c.PostJSON("/", map[string]any{"fixed3": map[string]any{"0": "a", "2": "b"}}).
+		AssertStatus(http.StatusUnprocessableEntity).
+		AssertJSONPath("errors.fixed3", []string{"The fixed3 field must be a list."})
+
+	// Genuine lists pass in JSON, form encoding, and direct struct validation.
+	c.PostJSON("/", map[string]any{
+		"tags":   []string{"a", "b"},
+		"fixed":  []string{"x", "y"},
+		"fixed3": []string{"p", "q", "r"},
+	}).AssertOK()
+	c.Post("/", url.Values{
+		"tags[0]":  {"a"},
+		"tags[1]":  {"b"},
+		"fixed[0]": {"x"},
+		"fixed[1]": {"y"},
+	}).AssertOK()
+
+	direct := listShapeForm{
+		Tags:   []string{"a", "b"},
+		Fixed:  [2]string{"x", "y"},
+		Fixed3: [3]string{"p", "q", "r"},
+	}
+	errs, err := (validation.Validator{}).Validate(t.Context(), validation.Input{Target: &direct})
+	if err != nil || len(errs) != 0 {
+		t.Fatalf("expected direct Target slices/arrays to pass rule.List, got errs=%v err=%v", errs, err)
+	}
+}
+
+type rateFloat32 float32
+type amountFloat64 float64
+
+type fractionalFloatIntegerForm struct {
+	Raw32  float32       `json:"raw32"`
+	Rate   rateFloat32   `json:"rate"`
+	Amount amountFloat64 `json:"amount"`
+}
+
+func (f *fractionalFloatIntegerForm) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Raw32, rule.Integer),
+		rule.Field(&f.Rate, rule.Integer),
+		rule.Field(&f.Amount, rule.Integer),
+	)
+}
+
+func TestRuleIntegerRejectsFractionalFloat32AndDefinedFloats(t *testing.T) {
+	c := client(t, func(r *web.Request) *web.Response {
+		form, err := r.Validate[fractionalFloatIntegerForm]()
+		if err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(form)
+	}).WithHeader("Accept", "application/json")
+
+	// Non-integer fractional floats that round to integers in float32/float64 must fail rule.Integer.
+	c.PostBody("/", "application/json", []byte(`{
+		"raw32": 16777216.5,
+		"rate": 16777216.5,
+		"amount": 9007199254740992.5
+	}`)).AssertStatus(http.StatusUnprocessableEntity).
+		AssertInvalid("raw32", "rate", "amount")
+
+	// True whole numbers pass.
+	c.PostBody("/", "application/json", []byte(`{
+		"raw32": 16777216,
+		"rate": 42,
+		"amount": 9007199254740992
+	}`)).AssertOK()
+}
+
+type equalCustomRole string
+
+type mixedEqualityForm struct {
+	FromID    int64           `json:"from_id"`
+	ToAny     any             `json:"to_any"`
+	Role      equalCustomRole `json:"role"`
+	OtherRole any             `json:"other_role"`
+	AnyA      any             `json:"any_a"`
+	AnyB      any             `json:"any_b"`
+	Code      int             `json:"code"`
+	Day       date.Date       `json:"day"`
+	At        time.Time       `json:"at"`
+}
+
+func (f *mixedEqualityForm) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.FromID, rule.Different(&f.ToAny)),
+		rule.Field(&f.Role, rule.Different(&f.OtherRole), rule.Confirmed),
+		rule.Field(&f.AnyA, rule.Different(&f.AnyB)),
+		rule.Field(&f.Code, rule.Confirmed),
+		rule.Field(&f.Day, rule.Confirmed),
+		rule.Field(&f.At, rule.Confirmed),
+	)
+}
+
+func TestEqualFieldsAcrossConcreteAnyAndUndeclaredConfirmation(t *testing.T) {
+	c := client(t, func(r *web.Request) *web.Response {
+		form, err := r.Validate[mixedEqualityForm]()
+		if err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(form)
+	}).WithHeader("Accept", "application/json")
+
+	// Different must fail across int64 vs any(float64), customRole vs any(string),
+	// and any(int64) vs any(float64) with equal mathematical value.
+	c.PostBody("/", "application/json", []byte(`{
+		"from_id": 42,
+		"to_any": 42,
+		"role": "admin",
+		"role_confirmation": "admin",
+		"other_role": "admin",
+		"any_a": 9007199254740994,
+		"any_b": 9007199254740994.0,
+		"code": 42,
+		"code_confirmation": 42,
+		"day": "2026-01-02",
+		"day_confirmation": "2026-01-02",
+		"at": "2026-01-02T03:04:05Z",
+		"at_confirmation": "2026-01-02T05:04:05+02:00"
+	}`)).AssertStatus(http.StatusUnprocessableEntity).
+		AssertJSONPath("errors", map[string][]string{
+			"from_id": {"The from id field and to any must be different."},
+			"role":    {"The role field and other role must be different."},
+			"any_a":   {"The any a field and any b must be different."},
+		})
+
+	// Distinct values with matching undeclared *_confirmation fields pass all rules.
+	c.PostBody("/", "application/json", []byte(`{
+		"from_id": 42,
+		"to_any": 43,
+		"role": "admin",
+		"role_confirmation": "admin",
+		"other_role": "user",
+		"any_a": 9007199254740992,
+		"any_b": 9007199254740992.5,
+		"code": 42,
+		"code_confirmation": 42,
+		"day": "2026-01-02",
+		"day_confirmation": "2026-01-02",
+		"at": "2026-01-02T03:04:05Z",
+		"at_confirmation": "2026-01-02T05:04:05+02:00"
+	}`)).AssertOK()
+
+	// Mismatched undeclared *_confirmation fails Confirmed on customRole and int.
+	c.PostBody("/", "application/json", []byte(`{
+		"role": "admin",
+		"role_confirmation": "guest",
+		"code": 42,
+		"code_confirmation": 99
+	}`)).AssertStatus(http.StatusUnprocessableEntity).
+		AssertInvalid("role", "code")
+}
+
+func TestMultipartNestedNumericUploadConflictsFailDeterministically(t *testing.T) {
+	type docsForm struct {
+		Docs []*web.Upload `json:"docs"`
+	}
+	c := client(t, func(r *web.Request) *web.Response {
+		form, err := r.Validate[docsForm]()
+		if err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(map[string]int{"count": len(form.Docs)})
+	}).WithHeader("Accept", "application/json")
+
+	// Nested numeric paths docs[0] + docs[0][0] must deterministically return 422.
+	for range 100 {
+		c.Upload("/", nil,
+			webtest.File{Field: "docs[0]", Name: "a.txt", Content: []byte("a")},
+			webtest.File{Field: "docs[0][0]", Name: "b.txt", Content: []byte("b")},
+		).AssertStatus(http.StatusUnprocessableEntity).
+			AssertJSONPath("errors.docs", []string{"The docs field must be a file."})
+	}
+
+	// Direct upload beside indexed child (docs + docs[0]) also fails deterministically.
+	c.Upload("/", nil,
+		webtest.File{Field: "docs", Name: "a.txt", Content: []byte("a")},
+		webtest.File{Field: "docs[0]", Name: "b.txt", Content: []byte("b")},
+	).AssertStatus(http.StatusUnprocessableEntity).
+		AssertJSONPath("errors.docs", []string{"The docs field must be a file."})
+
+	// Normal indexed uploads docs[0] + docs[1] continue to succeed.
+	c.Upload("/", nil,
+		webtest.File{Field: "docs[0]", Name: "a.txt", Content: []byte("a")},
+		webtest.File{Field: "docs[1]", Name: "b.txt", Content: []byte("b")},
+	).AssertOK().AssertJSON(map[string]any{"count": 2})
+}
+
+type queryArrayRequiredStructForm struct {
+	Page   int                       `json:"page"`
+	Ranges [2]queryRequiredDateRange `json:"ranges"`
+	Tags   [2]string                 `json:"tags"`
+}
+
+func (f *queryArrayRequiredStructForm) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Tags, rule.Each(rule.Required, rule.Min(1))),
+	)
+}
+
+type queryArrayZeroElementForm struct {
+	Codes [2]int `json:"codes"`
+}
+
+func (f *queryArrayZeroElementForm) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Codes, rule.Each(rule.Min(1))),
+	)
+}
+
+type queryArrayStrictParentForm struct {
+	Ranges [2]queryRequiredDateRange `json:"ranges"`
+}
+
+func (f *queryArrayStrictParentForm) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Ranges, rule.Required),
+	)
+}
+
+func TestQueryIntoOmittedFixedSizeArrayDefaults(t *testing.T) {
+	jan1 := date.Date{Year: 2026, Month: time.January, Day: 1}
+	jan31 := date.Date{Year: 2026, Month: time.January, Day: 31}
+
+	c := client(t, func(r *web.Request) *web.Response {
+		f := queryArrayRequiredStructForm{
+			Page: 1,
+			Ranges: [2]queryRequiredDateRange{
+				{Start: jan1, End: jan31},
+				{Start: jan1, End: jan31},
+			},
+			Tags: [2]string{"a", "b"},
+		}
+		if err := r.QueryInto(&f); err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(map[string]any{"page": f.Page, "tags": f.Tags})
+	}).WithHeader("Accept", "application/json")
+
+	// Omitted [N]Struct and [N]T defaults skip inner Required on GET / and GET /?page=2.
+	c.Get("/").AssertOK().AssertJSON(map[string]any{"page": 1, "tags": []string{"a", "b"}})
+	c.Get("/?page=2").AssertOK().AssertJSON(map[string]any{"page": 2, "tags": []string{"a", "b"}})
+
+	// Non-zero default array with a zero element [2]int{0, 5} still enforces Each(Min(1)).
+	cZeroElem := client(t, func(r *web.Request) *web.Response {
+		f := queryArrayZeroElementForm{Codes: [2]int{0, 5}}
+		if err := r.QueryInto(&f); err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(f)
+	}).WithHeader("Accept", "application/json")
+	cZeroElem.Get("/").
+		AssertStatus(http.StatusBadRequest).
+		AssertJSONPath("errors", map[string][]string{
+			"codes.0": {"The codes.0 field must be at least 1."},
+		})
+
+	// Unset all-zero array default [2]int{0, 0} passes on GET /.
+	cUnset := client(t, func(r *web.Request) *web.Response {
+		var f queryArrayZeroElementForm
+		if err := r.QueryInto(&f); err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(f)
+	}).WithHeader("Accept", "application/json")
+	cUnset.Get("/").AssertOK().AssertJSON(map[string]any{"codes": []int{0, 0}})
+
+	// Explicit rule.Required on the array field itself still fails 400 when omitted.
+	cStrict := client(t, func(r *web.Request) *web.Response {
+		f := queryArrayStrictParentForm{
+			Ranges: [2]queryRequiredDateRange{{Start: jan1, End: jan31}, {Start: jan1, End: jan31}},
+		}
+		if err := r.QueryInto(&f); err != nil {
+			return web.Fail(err)
+		}
+		return web.NoContent()
+	}).WithHeader("Accept", "application/json")
+	cStrict.Get("/").
+		AssertStatus(http.StatusBadRequest).
+		AssertJSONPath("errors.ranges", []string{"The ranges field is required."})
+}
+
+type invalidAncestorEachForm struct {
+	Items []int  `json:"items"`
+	Fixed [2]int `json:"fixed"`
+}
+
+func (f *invalidAncestorEachForm) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Items, rule.Each(rule.Min(10))),
+		rule.Field(&f.Fixed, rule.Each(rule.Min(10))),
+	)
+}
+
+func TestInvalidAncestorSkipsChildEachRulesInHTTP(t *testing.T) {
+	c := client(t, func(r *web.Request) *web.Response {
+		form, err := r.Validate[invalidAncestorEachForm]()
+		if err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(form)
+	}).WithHeader("Accept", "application/json")
+
+	c.PostJSON("/", map[string]any{
+		"items": map[string]any{"a": 1},
+		"fixed": []int{1, 2, 3},
+	}).AssertStatus(http.StatusUnprocessableEntity).
+		AssertJSONPath("errors", map[string][]string{
+			"items": {"The items field must be a list."},
+			"fixed": {"The fixed field must not have more than 2 items."},
+		})
+}
+
+type modeConditionalRequiredQuery struct {
+	Mode  string `json:"mode"`
+	Token string `json:"token"`
+}
+
+func (q *modeConditionalRequiredQuery) Rules() validation.Rules {
+	return validation.For(q,
+		rule.Field(&q.Mode, rule.In("strict", "relaxed")),
+		rule.Field(&q.Token, rule.Required, rule.When(q.Mode != "relaxed", rule.Min(10))),
+	)
+}
+
+type boundedPaginatedStrictQuery struct {
+	Limit  int `json:"limit"`
+	Offset int `json:"offset"`
+}
+
+func (q *boundedPaginatedStrictQuery) Rules() validation.Rules {
+	return validation.For(q,
+		rule.Field(&q.Limit, rule.Min(1), rule.Max(100)),
+		rule.Field(&q.Offset, rule.Required, rule.Min(0), rule.LTE(&q.Limit)),
+	)
+}
+
+func TestQueryIntoKeepsValidRequiredSiblingWhenOptionalSiblingFails(t *testing.T) {
+	cStrict := client(t, func(r *web.Request) *web.Response {
+		q := boundedPaginatedStrictQuery{Limit: 10}
+		if err := r.QueryInto(&q); err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(q)
+	}).WithHeader("Accept", "application/json")
+
+	// Optional limit fails binding (abc), Min (0), or Max (999999); restoring
+	// Limit:10 first allows valid required offset=5 to pass.
+	cStrict.Get("/?limit=abc&offset=5").AssertOK().AssertJSON(map[string]any{"limit": 10, "offset": 5})
+	cStrict.Get("/?limit=0&offset=5").AssertOK().AssertJSON(map[string]any{"limit": 10, "offset": 5})
+	cStrict.Get("/?limit=999999&offset=5").AssertOK().AssertJSON(map[string]any{"limit": 10, "offset": 5})
+
+	// Offset exceeding the restored Limit:10 still fails 400 with the accurate limit message.
+	cStrict.Get("/?limit=abc&offset=50").
+		AssertStatus(http.StatusBadRequest).
+		AssertJSONPath("errors", map[string][]string{
+			"offset": {"The offset field must be less than or equal to 10."},
+		})
+	cStrict.Get("/?limit=0&offset=50").
+		AssertStatus(http.StatusBadRequest).
+		AssertJSONPath("errors", map[string][]string{
+			"offset": {"The offset field must be less than or equal to 10."},
+		})
+
+	// Conditional rule.When on required sibling also re-evaluates after dropping optional mode.
+	cMode := client(t, func(r *web.Request) *web.Response {
+		q := modeConditionalRequiredQuery{Mode: "relaxed"}
+		if err := r.QueryInto(&q); err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(q)
+	}).WithHeader("Accept", "application/json")
+	cMode.Get("/?mode=bogus&token=abc").AssertOK().AssertJSON(map[string]any{"mode": "relaxed", "token": "abc"})
+}
+
+type bigIntHTTPForm struct {
+	Big big.Int `json:"big"`
+}
+
+func (f *bigIntHTTPForm) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Big, rule.Max(uint64(18446744073709551615))),
+	)
+}
+
+func TestBigIntValidationInHTTP(t *testing.T) {
+	c := client(t, func(r *web.Request) *web.Response {
+		form, err := r.Validate[bigIntHTTPForm]()
+		if err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(map[string]any{"big": form.Big.String()})
+	}).WithHeader("Accept", "application/json")
+
+	c.PostBody("/", "application/json", []byte(`{"big": 1}`)).
+		AssertOK().
+		AssertJSON(map[string]any{"big": "1"})
+	c.PostBody("/", "application/json", []byte(`{"big": 18446744073709551615}`)).
+		AssertOK().
+		AssertJSON(map[string]any{"big": "18446744073709551615"})
+	c.PostBody("/", "application/json", []byte(`{"big": "18446744073709551616"}`)).
+		AssertStatus(http.StatusUnprocessableEntity).
+		AssertJSONPath("errors.big", []string{"The big field must not be greater than 18446744073709551615."})
+}

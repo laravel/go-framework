@@ -60,6 +60,9 @@ func walkSegments(t reflect.Type, segments []string) (place, bool) {
 
 		switch t.Kind() {
 		case reflect.Struct:
+			if !isPlainStruct(t) {
+				return p, false
+			}
 			field, ok := fieldNamed(t, segment)
 			if !ok {
 				return p, false
@@ -243,18 +246,21 @@ func (r *run) expand(base []string, pattern string) []match {
 		}
 
 		keys := keysOf(dataNode)
-		if curTarget.IsValid() && curTarget.Kind() == reflect.Array && len(keys) < curTarget.Len() && allIndexKeys(keys) {
-			if isListNode(dataNode) || dataNode == nil {
-				keys = arrayKeys(keys, curTarget.Len())
-			}
-		}
 		if len(keys) == 0 && dataNode == nil && r.defaultsFromTarget && curTarget.IsValid() {
+			if curTarget.Kind() == reflect.Array && curTarget.IsZero() {
+				return
+			}
 			if tKeys := targetKeys(curTarget); len(tKeys) > 0 {
 				for _, key := range tKeys {
 					nextTarget := targetChild(curTarget, nil, key)
 					visit(nil, nextTarget, false, true, depth+1, append(path[:len(path):len(path)], key), append(stars[:len(stars):len(stars)], key))
 				}
 				return
+			}
+		}
+		if curTarget.IsValid() && curTarget.Kind() == reflect.Array && len(keys) < curTarget.Len() && allIndexKeys(keys) {
+			if isListNode(dataNode) || dataNode == nil {
+				keys = arrayKeys(keys, curTarget.Len())
 			}
 		}
 		for i, key := range keys {
@@ -376,15 +382,21 @@ func (r *run) targetDefaultAt(segments []string) (any, bool) {
 	v := r.target
 	var dataNode any = r.data
 	fromCollection := false
+	hasNonZeroArray := false
 	for i, seg := range segments {
 		cur, absentSometimes := unwrapTarget(v)
 		if absentSometimes || !cur.IsValid() {
 			return nil, false
 		}
+		if cur.Kind() == reflect.Array && !cur.IsZero() {
+			hasNonZeroArray = true
+		}
 		if i == len(segments)-1 {
 			switch cur.Kind() {
 			case reflect.Slice, reflect.Map:
 				fromCollection = true
+			case reflect.Array:
+				fromCollection = !cur.IsZero() || hasNonZeroArray
 			}
 		}
 		v = targetChild(cur, dataNode, seg)

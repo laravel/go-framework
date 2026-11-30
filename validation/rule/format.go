@@ -6,9 +6,11 @@ import (
 	"errors"
 	"io"
 	"math"
+	"math/big"
 	"net"
 	"net/netip"
 	"net/url"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -61,19 +63,36 @@ var (
 	// numeric values and true also pass because HTML forms send them as text.
 	JSON = Check{name: "json", passes: func(f validation.Field) bool {
 		switch value := f.Value.(type) {
+		case nil:
+			return false
 		case float64:
 			return !math.IsNaN(value) && !math.IsInf(value, 0)
 		case float32:
 			v := float64(value)
 			return !math.IsNaN(v) && !math.IsInf(v, 0)
-		case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
+		case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, big.Int:
 			return true
+		case *big.Int:
+			return value != nil
 		case numeric.Decimal:
 			return validJSON(value.String())
 		case bool:
 			return value
 		case string:
 			return validJSON(value)
+		default:
+			rv := reflect.ValueOf(value)
+			switch {
+			case rv.Kind() == reflect.String:
+				return validJSON(rv.String())
+			case rv.Kind() == reflect.Bool:
+				return rv.Bool()
+			case rv.CanInt(), rv.CanUint():
+				return true
+			case rv.CanFloat():
+				v := rv.Float()
+				return !math.IsNaN(v) && !math.IsInf(v, 0)
+			}
 		}
 		return false
 	}}

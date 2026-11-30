@@ -147,7 +147,10 @@ func calendar(value any) (time.Time, bool) {
 	if d, ok := value.(date.Date); ok {
 		return datetime.Date(d.String())
 	}
-	text, _ := value.(string)
+	text, ok := stringValue(value)
+	if !ok {
+		return time.Time{}, false
+	}
 
 	return datetime.Date(text)
 }
@@ -156,7 +159,10 @@ func instant(value any) (time.Time, bool) {
 	if t, ok := value.(time.Time); ok {
 		return t, true
 	}
-	text, _ := value.(string)
+	text, ok := stringValue(value)
+	if !ok {
+		return time.Time{}, false
+	}
 
 	return datetime.Time(text)
 }

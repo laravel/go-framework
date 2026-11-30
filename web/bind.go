@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"go.laravel.com/date"
@@ -159,7 +160,7 @@ func (b *binder) decode(target reflect.Value, value any, path jsontext.Pointer) 
 		value = files[0]
 	}
 
-	if value == nil {
+	if value == nil || (b.preserveDefaults && isBlankString(value)) {
 		if !b.preserveDefaults {
 			if isPlainStruct(target.Type()) {
 				b.decodeStruct(target, nil, path)
@@ -304,9 +305,11 @@ func (b *binder) decode(target reflect.Value, value any, path jsontext.Pointer) 
 			return
 		}
 		target.Set(reflect.MakeMapWithSize(target.Type(), len(fields)))
+		elemBinder := *b
+		elemBinder.preserveDefaults = false
 		for key, item := range fields {
 			element := reflect.New(target.Type().Elem()).Elem()
-			b.decodeItem(element, item, path.AppendToken(key))
+			elemBinder.decodeItem(element, item, path.AppendToken(key))
 			target.SetMapIndex(reflect.ValueOf(key).Convert(target.Type().Key()), element)
 		}
 	default:
@@ -374,6 +377,12 @@ func stringOf(value any) string {
 	text, _ := value.(string)
 
 	return text
+}
+
+func isBlankString(value any) bool {
+	text, ok := value.(string)
+
+	return ok && strings.TrimSpace(text) == ""
 }
 
 // uploaded returns value with the uploads at and beneath path in place of
@@ -460,6 +469,9 @@ func (b *binder) decodeStruct(target reflect.Value, fields map[string]any, path 
 		if dot.Sometimes(field.Type()) {
 			present = present || len(b.files[child]) > 0
 			if present {
+				if b.preserveDefaults && len(b.files[child]) == 0 && isBlankString(value) {
+					continue
+				}
 				presentField := field.FieldByName("Present")
 				if b.preserveDefaults && !presentField.Bool() {
 					field.FieldByName("Value").SetZero()

@@ -22,6 +22,9 @@ var (
 		if _, ok := decimalOf(f); ok {
 			return true
 		}
+		if _, ok := bigIntOf(f); ok {
+			return true
+		}
 		_, ok := f.Number()
 		return ok
 	}}
@@ -56,54 +59,16 @@ var (
 				return rat.Sign() >= 0 && rat.Num().IsUint64()
 			}
 			return rat.Num().IsInt64()
+		case big.Int:
+			return !unsigned || value.Sign() >= 0
+		case *big.Int:
+			return value != nil && (!unsigned || value.Sign() >= 0)
 		case float32:
-			v := float64(value)
-			if math.IsNaN(v) || math.IsInf(v, 0) || v != math.Trunc(v) {
-				return false
-			}
-			if unsigned {
-				return v >= 0 && v < float64(uint64(1)<<63)*2
-			}
-			return v >= math.MinInt64 && v < math.MaxInt64
+			return isFloatInteger(f, float64(value), unsigned)
 		case float64:
-			if text := f.NumberText(); text != "" {
-				rat, ok := scalar.ParseRat(text)
-				if !ok || !rat.IsInt() {
-					return false
-				}
-				if unsigned {
-					return rat.Sign() >= 0 && rat.Num().IsUint64()
-				}
-				return rat.Num().IsInt64()
-			}
-			if math.IsNaN(value) || math.IsInf(value, 0) || value != math.Trunc(value) {
-				return false
-			}
-			if unsigned {
-				return value >= 0 && value < float64(uint64(1)<<63)*2
-			}
-			return value >= math.MinInt64 && value < math.MaxInt64
+			return isFloatInteger(f, value, unsigned)
 		case string:
-			text := strings.TrimSpace(value)
-			if text == "" {
-				return false
-			}
-			digits := text
-			if digits[0] == '+' || digits[0] == '-' {
-				digits = digits[1:]
-			}
-			if digits == "" || (digits != "0" && digits[0] == '0') {
-				return false
-			}
-			if unsigned {
-				if text[0] == '-' {
-					return digits == "0"
-				}
-				_, err := strconv.ParseUint(digits, 10, 64)
-				return err == nil
-			}
-			_, err := strconv.ParseInt(text, 10, 64)
-			return err == nil
+			return isStringInteger(value, unsigned)
 		default:
 			if f.Value == nil {
 				return false
@@ -115,14 +80,9 @@ var (
 			case rv.CanUint():
 				return unsigned || rv.Uint() <= math.MaxInt64
 			case rv.CanFloat():
-				v := rv.Float()
-				if math.IsNaN(v) || math.IsInf(v, 0) || v != math.Trunc(v) {
-					return false
-				}
-				if unsigned {
-					return v >= 0 && v < float64(uint64(1)<<63)*2
-				}
-				return v >= math.MinInt64 && v < math.MaxInt64
+				return isFloatInteger(f, rv.Float(), unsigned)
+			case rv.Kind() == reflect.String:
+				return isStringInteger(rv.String(), unsigned)
 			}
 		}
 		return false
@@ -134,36 +94,22 @@ var (
 	// List requires an array or an object whose keys are consecutive integers
 	// starting at 0.
 	List = Check{name: "list", passes: func(f validation.Field) bool {
-		switch value := f.Value.(type) {
-		case nil:
+		if !isList(f) {
 			return false
-		case []any:
-			return true
-		case map[string]any:
-			for i := range len(value) {
-				if _, ok := value[strconv.Itoa(i)]; !ok {
-					return false
-				}
-			}
-			return true
-		default:
-			rv := reflect.ValueOf(value)
-			switch rv.Kind() {
-			case reflect.Slice, reflect.Array:
-				return true
-			case reflect.Map:
-				if rv.Type().Key().Kind() != reflect.String {
-					return false
-				}
-				for i := range rv.Len() {
-					if !rv.MapIndex(reflect.ValueOf(strconv.Itoa(i)).Convert(rv.Type().Key())).IsValid() {
-						return false
-					}
-				}
-				return true
+		}
+		if rv := reflect.ValueOf(f.Value); rv.Kind() == reflect.Map && rv.Type().Key().Kind() != reflect.String {
+			return false
+		}
+		keys, ok := keysOf(f)
+		if !ok {
+			return false
+		}
+		for i, key := range keys {
+			if key != strconv.Itoa(i) {
+				return false
 			}
 		}
-		return false
+		return true
 	}}
 	// Distinct requires each element inside [Each] to be unique within its list
 	// or map, such as rule.Field(&f.Tags, rule.Each(rule.Distinct)).
@@ -266,8 +212,10 @@ func decimal(places string, min, max int) Check {
 		name: "decimal",
 		passes: func(f validation.Field) bool {
 			if _, ok := decimalOf(f); !ok {
-				if _, ok := f.Number(); !ok {
-					return false
+				if _, ok := bigIntOf(f); !ok {
+					if _, ok := f.Number(); !ok {
+						return false
+					}
 				}
 			}
 			match := decimalPlaces.FindStringSubmatch(f.NumberText())
@@ -292,6 +240,8 @@ func MultipleOf[T Number](n T) Check {
 			var val *big.Rat
 			if dec, ok := decimalOf(f); ok {
 				val, _ = scalar.ParseRat(dec.String())
+			} else if bi, ok := bigIntOf(f); ok {
+				val = new(big.Rat).SetInt(bi)
 			} else if value, ok := f.Number(); ok {
 				val = exact(f, value)
 			}
@@ -410,6 +360,74 @@ func decimalOf(f validation.Field) (numeric.Decimal, bool) {
 	return dec, ok
 }
 
+func bigIntOf(f validation.Field) (*big.Int, bool) {
+	if bound, ok := f.Bound(); ok {
+		switch v := bound.(type) {
+		case big.Int:
+			return &v, true
+		case *big.Int:
+			return v, v != nil
+		}
+		return nil, false
+	}
+	switch v := f.Value.(type) {
+	case big.Int:
+		return &v, true
+	case *big.Int:
+		return v, v != nil
+	}
+
+	return nil, false
+}
+
+func isFloatInteger(f validation.Field, v float64, unsigned bool) bool {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return false
+	}
+	if text := f.NumberText(); text != "" {
+		rat, ok := scalar.ParseRat(text)
+		if !ok || !rat.IsInt() {
+			return false
+		}
+		if unsigned {
+			return rat.Sign() >= 0 && rat.Num().IsUint64()
+		}
+		return rat.Num().IsInt64()
+	}
+	if v != math.Trunc(v) {
+		return false
+	}
+	if unsigned {
+		return v >= 0 && v < float64(uint64(1)<<63)*2
+	}
+
+	return v >= math.MinInt64 && v < math.MaxInt64
+}
+
+func isStringInteger(value string, unsigned bool) bool {
+	text := strings.TrimSpace(value)
+	if text == "" {
+		return false
+	}
+	digits := text
+	if digits[0] == '+' || digits[0] == '-' {
+		digits = digits[1:]
+	}
+	if digits == "" || (digits != "0" && digits[0] == '0') {
+		return false
+	}
+	if unsigned {
+		if text[0] == '-' {
+			return digits == "0"
+		}
+		_, err := strconv.ParseUint(digits, 10, 64)
+		return err == nil
+	}
+	_, err := strconv.ParseInt(text, 10, 64)
+
+	return err == nil
+}
+
 func sized(name string, replace map[string]string, cmpFloat func(size float64) bool, cmpRat func(size *big.Rat) bool) Check {
 	return Check{
 		name: name,
@@ -417,6 +435,9 @@ func sized(name string, replace map[string]string, cmpFloat func(size float64) b
 			if dec, ok := decimalOf(f); ok {
 				val, ok := scalar.ParseRat(dec.String())
 				return ok && cmpRat(val)
+			}
+			if bi, ok := bigIntOf(f); ok {
+				return cmpRat(new(big.Rat).SetInt(bi))
 			}
 			size, ok := f.Size()
 			if !ok {
@@ -467,11 +488,15 @@ func compared(name string, other any, passes func(size, limit float64) bool) Che
 				var a, b *big.Rat
 				if okA {
 					a, _ = scalar.ParseRat(da.String())
+				} else if bi, ok := bigIntOf(f); ok {
+					a = new(big.Rat).SetInt(bi)
 				} else if size, ok := f.Number(); ok {
 					a = exact(f, size)
 				}
 				if okB {
 					b, _ = scalar.ParseRat(db.String())
+				} else if bi, ok := bigIntOf(o); ok {
+					b = new(big.Rat).SetInt(bi)
 				} else if limit, ok := o.Number(); ok {
 					b = exact(o, limit)
 				}
@@ -488,6 +513,9 @@ func compared(name string, other any, passes func(size, limit float64) bool) Che
 			o := f.Other(otherPath)
 			if dec, ok := decimalOf(o); ok {
 				return map[string]string{"value": cmp.Or(strings.TrimSpace(o.NumberText()), dec.String())}
+			}
+			if bi, ok := bigIntOf(o); ok {
+				return map[string]string{"value": cmp.Or(strings.TrimSpace(o.NumberText()), bi.String())}
 			}
 			if limit, ok := o.Size(); ok {
 				// A number reads as the request sent it, such as 1e3.
@@ -507,9 +535,17 @@ func compared(name string, other any, passes func(size, limit float64) bool) Che
 // or 1e-50 into float32) cannot bypass LT/GT/Max/Min/Between/Size.
 func exact(f validation.Field, number float64) *big.Rat {
 	if bound, ok := f.Bound(); ok {
-		if dec, ok := bound.(numeric.Decimal); ok {
-			rat, _ := scalar.ParseRat(dec.String())
+		switch v := bound.(type) {
+		case numeric.Decimal:
+			rat, _ := scalar.ParseRat(v.String())
 			return rat
+		case big.Int:
+			return new(big.Rat).SetInt(&v)
+		case *big.Int:
+			if v != nil {
+				return new(big.Rat).SetInt(v)
+			}
+			return nil
 		}
 		rv := reflect.ValueOf(bound)
 		switch {
@@ -551,6 +587,13 @@ func exact(f validation.Field, number float64) *big.Rat {
 	case numeric.Decimal:
 		rat, _ := scalar.ParseRat(value.String())
 		return rat
+	case big.Int:
+		return new(big.Rat).SetInt(&value)
+	case *big.Int:
+		if value != nil {
+			return new(big.Rat).SetInt(value)
+		}
+		return nil
 	case float32:
 		if math.IsNaN(float64(value)) || math.IsInf(float64(value), 0) {
 			return nil
@@ -558,6 +601,12 @@ func exact(f validation.Field, number float64) *big.Rat {
 		rat, _ := scalar.ParseRat(strconv.FormatFloat(float64(value), 'g', -1, 32))
 		return rat
 	case string, float64:
+		if rat, ok := scalar.ParseRat(f.NumberText()); ok {
+			return rat
+		}
+		return nil
+	}
+	if rv := reflect.ValueOf(f.Value); rv.IsValid() && rv.Kind() == reflect.String {
 		if rat, ok := scalar.ParseRat(f.NumberText()); ok {
 			return rat
 		}

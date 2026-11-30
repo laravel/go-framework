@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/big"
 	"net/netip"
 	"reflect"
 	"slices"
@@ -3241,5 +3242,270 @@ func TestDirectStructTimeDateAndPresenceValidation(t *testing.T) {
 	}
 	if len(errs) != 1 || len(errs.Messages("empty")) != 1 {
 		t.Errorf("expected only non-nil empty slice to fail Min(1), got %v", errs)
+	}
+}
+
+type customTextStruct struct {
+	Inner string `json:"inner"`
+}
+
+func (c *customTextStruct) UnmarshalText(b []byte) error {
+	c.Inner = string(b)
+	return nil
+}
+
+type customTextStructWithRules struct {
+	Inner string `json:"inner"`
+}
+
+func (c *customTextStructWithRules) UnmarshalText(b []byte) error {
+	c.Inner = string(b)
+	return nil
+}
+
+func (c *customTextStructWithRules) Rules() validation.Rules {
+	return validation.For(c, rule.Field(&c.Inner, rule.Required))
+}
+
+func TestForAndSchemaRejectTextUnmarshalerSubfieldsAndRules(t *testing.T) {
+	t.Run("validation.For panics on date.Date subfield", func(t *testing.T) {
+		type form struct {
+			Birthday date.Date `json:"birthday"`
+		}
+		var f form
+		defer func() {
+			r := recover()
+			if r == nil {
+				t.Fatal("expected panic when referencing &f.Birthday.Year")
+			}
+			if !strings.Contains(fmt.Sprint(r), "scalar field") {
+				t.Fatalf("unexpected panic message: %v", r)
+			}
+		}()
+		_ = validation.For(&f, rule.Field(&f.Birthday.Year, rule.Min(2000)))
+	})
+
+	t.Run("validation.For panics on custom TextUnmarshaler struct subfield", func(t *testing.T) {
+		type form struct {
+			Custom customTextStruct `json:"custom"`
+		}
+		var f form
+		defer func() {
+			r := recover()
+			if r == nil {
+				t.Fatal("expected panic when referencing &f.Custom.Inner")
+			}
+			if !strings.Contains(fmt.Sprint(r), "scalar field") {
+				t.Fatalf("unexpected panic message: %v", r)
+			}
+		}()
+		_ = validation.For(&f, rule.Field(&f.Custom.Inner, rule.Required))
+	})
+
+	for _, tc := range []struct {
+		name   string
+		target any
+	}{
+		{
+			name:   "direct field",
+			target: &struct{ C customTextStructWithRules }{},
+		},
+		{
+			name:   "pointer field",
+			target: &struct{ C *customTextStructWithRules }{},
+		},
+		{
+			name:   "slice field",
+			target: &struct{ C []customTextStructWithRules }{},
+		},
+		{
+			name: "sometimes field",
+			target: &struct {
+				C validation.Sometimes[customTextStructWithRules]
+			}{},
+		},
+	} {
+		t.Run("checkSchema panics on nested TextUnmarshaler with Rules: "+tc.name, func(t *testing.T) {
+			defer func() {
+				r := recover()
+				if r == nil {
+					t.Fatal("expected panic for nested TextUnmarshaler struct defining Rules")
+				}
+				if !strings.Contains(fmt.Sprint(r), "TextUnmarshaler") {
+					t.Fatalf("unexpected panic message: %v", r)
+				}
+			}()
+			_, _ = (validation.Validator{}).Validate(t.Context(), validation.Input{
+				Data:   map[string]any{},
+				Target: tc.target,
+			})
+		})
+	}
+}
+
+func TestDefinedPrimitiveTypesWorkAcrossAllRules(t *testing.T) {
+	type customStr string
+	type customInt int
+	type customBool bool
+	type customFloat float64
+
+	type form struct {
+		JSONStr    customStr   `json:"json_str"`
+		JSONBad    customStr   `json:"json_bad"`
+		JSONInt    customInt   `json:"json_int"`
+		JSONTrue   customBool  `json:"json_true"`
+		JSONFalse  customBool  `json:"json_false"`
+		JSONFloat  customFloat `json:"json_float"`
+		IntOK      customStr   `json:"int_ok"`
+		IntBadLead customStr   `json:"int_bad_lead"`
+		IntBadFrac customStr   `json:"int_bad_frac"`
+		StartDate  customStr   `json:"start_date"`
+		EndDate    customStr   `json:"end_date"`
+		SameDate   customStr   `json:"same_date"`
+		StartTS    customStr   `json:"start_ts"`
+		EndTS      customStr   `json:"end_ts"`
+		PastDate   customStr   `json:"past_date"`
+		FutureDate customStr   `json:"future_date"`
+		BigOddStr  customStr   `json:"big_odd_str"`
+	}
+
+	client := laraveltest.New(t, laravel.Options{})
+	client.TravelTo(time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC))
+	ctx := client.Context()
+
+	f := form{
+		JSONStr:    `{"ok":true}`,
+		JSONBad:    `{bad`,
+		JSONInt:    42,
+		JSONTrue:   true,
+		JSONFalse:  false,
+		JSONFloat:  1.5,
+		IntOK:      "42",
+		IntBadLead: "042",
+		IntBadFrac: "42.5",
+		StartDate:  "2026-06-10",
+		EndDate:    "2026-06-20",
+		SameDate:   "2026-06-10",
+		StartTS:    "2026-06-10T10:00:00Z",
+		EndTS:      "2026-06-20T10:00:00Z",
+		PastDate:   "2026-06-01",
+		FutureDate: "2026-06-30",
+		BigOddStr:  "9007199254740993",
+	}
+	rules := validation.For(&f,
+		rule.Field(&f.JSONStr, rule.JSON),
+		rule.Field(&f.JSONBad, rule.JSON),
+		rule.Field(&f.JSONInt, rule.JSON),
+		rule.Field(&f.JSONTrue, rule.JSON),
+		rule.Field(&f.JSONFalse, rule.JSON),
+		rule.Field(&f.JSONFloat, rule.JSON),
+		rule.Field(&f.IntOK, rule.Integer),
+		rule.Field(&f.IntBadLead, rule.Integer),
+		rule.Field(&f.IntBadFrac, rule.Integer),
+		rule.Field(&f.StartDate, rule.Date, rule.Before(&f.EndDate), rule.BeforeOrEqual(&f.SameDate), rule.DateEquals(&f.SameDate)),
+		rule.Field(&f.EndDate, rule.Date, rule.After(&f.StartDate), rule.AfterOrEqual(&f.StartDate)),
+		rule.Field(&f.StartTS, rule.DateTime, rule.Before(&f.EndTS)),
+		rule.Field(&f.EndTS, rule.DateTime, rule.After(&f.StartTS)),
+		rule.Field(&f.PastDate, rule.BeforeToday, rule.TodayOrBefore),
+		rule.Field(&f.FutureDate, rule.AfterToday, rule.TodayOrAfter),
+		rule.Field(&f.BigOddStr, rule.MultipleOf(2)),
+	)
+
+	errs, err := validation.Validator{Rules: rules}.Validate(ctx, validation.Input{Target: &f})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wantFailed := map[string]bool{
+		"json_bad":     true,
+		"json_false":   true,
+		"int_bad_lead": true,
+		"int_bad_frac": true,
+		"big_odd_str":  true,
+	}
+	gotFailed := map[string]bool{}
+	for field := range errs.All() {
+		gotFailed[field] = true
+	}
+	if diff := cmp.Diff(wantFailed, gotFailed); diff != "" {
+		t.Errorf("failed fields differ (-want +got):\n%s\nfull errors: %v", diff, errs)
+	}
+}
+
+func TestInvalidAncestorSkipsChildEachRules(t *testing.T) {
+	type form struct {
+		Items []int `json:"items"`
+	}
+	var f form
+	rules := validation.For(&f,
+		rule.Field(&f.Items, rule.Each(rule.Min(10))),
+	)
+	errs, err := validation.Validator{Rules: rules}.Validate(t.Context(), validation.Input{
+		Data:    map[string]any{"items": map[string]any{"a": 1, "b": 2}},
+		Target:  &f,
+		Invalid: map[jsontext.Pointer]validation.Failure{"/items": {Rule: "list"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][]string{
+		"items": {"The items field must be a list."},
+	}
+	got := map[string][]string{}
+	for field, msgs := range errs.All() {
+		got[field] = msgs
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("errors differ (-want +got):\n%s", diff)
+	}
+}
+
+func TestBigIntNumericSizeAndComparisonRules(t *testing.T) {
+	type form struct {
+		Small   big.Int   `json:"small"`
+		TooBig  big.Int   `json:"too_big"`
+		Ptr     *big.Int  `json:"ptr"`
+		Other   big.Int   `json:"other"`
+		Odd     big.Int   `json:"odd"`
+		Items   []big.Int `json:"items"`
+		SameRef big.Int   `json:"same_ref"`
+	}
+
+	overUint64, _ := new(big.Int).SetString("18446744073709551616", 10)
+	hugeOdd, _ := new(big.Int).SetString("999999999999999999999999999999999999999", 10)
+	f := form{
+		Small:   *big.NewInt(42),
+		TooBig:  *overUint64,
+		Ptr:     big.NewInt(100),
+		Other:   *big.NewInt(50),
+		Odd:     *hugeOdd,
+		Items:   []big.Int{*big.NewInt(7), *big.NewInt(7)},
+		SameRef: *big.NewInt(42),
+	}
+	rules := validation.For(&f,
+		rule.Field(&f.Small, rule.Numeric, rule.Integer, rule.JSON, rule.Min(1), rule.Max(uint64(18446744073709551615)), rule.Between(10, 50), rule.Size(42), rule.MultipleOf(2), rule.In(42), rule.Same(&f.SameRef), rule.LT(&f.Other)),
+		rule.Field(&f.TooBig, rule.Max(uint64(18446744073709551615))),
+		rule.Field(&f.Ptr, rule.Numeric, rule.Integer, rule.GT(&f.Other), rule.Different(&f.Small)),
+		rule.Field(&f.Odd, rule.MultipleOf(2)),
+		rule.Field(&f.Items, rule.Each(rule.Distinct)),
+	)
+
+	errs, err := validation.Validator{Rules: rules}.Validate(t.Context(), validation.Input{Target: &f})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := map[string][]string{
+		"too_big": {"The too big field must not be greater than 18446744073709551615."},
+		"odd":     {"The odd field must be a multiple of 2."},
+		"items.0": {"The items.0 field has a duplicate value."},
+		"items.1": {"The items.1 field has a duplicate value."},
+	}
+	got := map[string][]string{}
+	for field, msgs := range errs.All() {
+		got[field] = msgs
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("big.Int errors differ (-want +got):\n%s", diff)
 	}
 }

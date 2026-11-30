@@ -256,7 +256,7 @@ func (v Validator) Validate(ctx context.Context, in Input) (Errors, error) {
 
 	for _, g := range run.groups {
 		for _, found := range run.expand(g.base, g.pattern) {
-			if _, invalid := in.Invalid[found.pointer]; invalid {
+			if hasInvalidSelfOrAncestor(in.Invalid, found.pointer) {
 				continue
 			}
 			place, _ := walkSegments(run.root, found.segments)
@@ -324,7 +324,7 @@ func (v Validator) prepare(in Input, rv reflect.Value) (*run, error) {
 	run := newRun(in)
 	own := v.Rules
 	t := rv.Elem().Type()
-	run.checkSchema(t, own.set, false, map[reflect.Type]bool{})
+	run.checkSchema(t, own.set, false, false, map[reflect.Type]bool{})
 	if !own.set && definesOwnMethod(t, "Rules") {
 		rs, ok, err := run.rulesOf(in.Target, t)
 		if err != nil {
@@ -418,6 +418,20 @@ type run struct {
 	numbers            map[jsontext.Pointer]string
 	invalidInputs      map[jsontext.Pointer]Failure
 	omittedCheck       *omittedCheckState
+	ruleOtherReads     *[]string
+}
+
+func hasInvalidSelfOrAncestor(invalid map[jsontext.Pointer]Failure, ptr jsontext.Pointer) bool {
+	if len(invalid) == 0 {
+		return false
+	}
+	for p := ptr; p != ""; p = p.Parent() {
+		if _, ok := invalid[p]; ok {
+			return true
+		}
+	}
+
+	return false
 }
 
 func (r *run) hasDefaultAt(segments []string) bool {
@@ -492,6 +506,7 @@ func (r *run) checkOne(ctx context.Context, field Field, rules []Rule, bail, lef
 			if leftOut {
 				continue
 			}
+			querycheck.RecordImplicit(ctx, field.Path)
 		} else if isBlank(field.Value) {
 			if !hasDefault {
 				continue
@@ -523,7 +538,12 @@ func (r *run) checkOne(ctx context.Context, field Field, rules []Rule, bail, lef
 			continue
 		}
 
+		var reads []string
+		if querycheck.From(ctx) != nil {
+			r.ruleOtherReads = &reads
+		}
 		err := rule.Validate(ctx, field)
+		r.ruleOtherReads = nil
 		if err == nil {
 			continue
 		}
@@ -532,6 +552,7 @@ func (r *run) checkOne(ctx context.Context, field Field, rules []Rule, bail, lef
 			return nil, false, fmt.Errorf("validation: %s: %w", field.Path, err)
 		}
 
+		querycheck.RecordDeps(ctx, field.Path, reads)
 		messages = append(messages, r.message(field, failure))
 		if bail || implicit {
 			return messages, true, nil

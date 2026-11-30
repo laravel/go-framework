@@ -2,6 +2,7 @@ package rule
 
 import (
 	"encoding"
+	"math"
 	"math/big"
 	"reflect"
 	"regexp"
@@ -213,9 +214,14 @@ func textOf(f validation.Field) (string, bool) {
 	if f.Value == nil {
 		return "", false
 	}
-	switch f.Value.(type) {
-	case string, float64, float32, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, numeric.Decimal:
+	switch v := f.Value.(type) {
+	case string, float64, float32, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, numeric.Decimal, big.Int:
 		return f.NumberText(), true
+	case *big.Int:
+		if v != nil {
+			return f.NumberText(), true
+		}
+		return "", false
 	}
 	rv := reflect.ValueOf(f.Value)
 	if rv.Kind() == reflect.String || rv.CanInt() || rv.CanUint() || rv.CanFloat() {
@@ -225,7 +231,10 @@ func textOf(f validation.Field) (string, bool) {
 	return "", false
 }
 
-var textMarshalerType = reflect.TypeFor[encoding.TextMarshaler]()
+var (
+	textMarshalerType = reflect.TypeFor[encoding.TextMarshaler]()
+	plainStringType   = reflect.TypeFor[string]()
+)
 
 type scalarTarget struct {
 	text     string
@@ -283,6 +292,27 @@ func matchesBoundScalar(bound any, f validation.Field, target scalarTarget, allo
 			}
 		}
 		return v.String() == target.text, true
+	case big.Int:
+		fr := new(big.Rat).SetInt(&v)
+		if target.rat != nil {
+			return fr.Cmp(target.rat) == 0, true
+		}
+		if tr, ok := scalar.ParseRat(target.text); ok {
+			return fr.Cmp(tr) == 0, true
+		}
+		return v.String() == target.text, true
+	case *big.Int:
+		if v == nil {
+			return false, true
+		}
+		fr := new(big.Rat).SetInt(v)
+		if target.rat != nil {
+			return fr.Cmp(target.rat) == 0, true
+		}
+		if tr, ok := scalar.ParseRat(target.text); ok {
+			return fr.Cmp(tr) == 0, true
+		}
+		return v.String() == target.text, true
 	case time.Time:
 		if parsed, ok := datetime.Time(target.text); ok {
 			return v.Equal(parsed), true
@@ -337,7 +367,7 @@ func matchesScalar(f validation.Field, target scalarTarget, allowCheckbox bool) 
 		}
 	} else {
 		switch f.Value.(type) {
-		case time.Time, date.Date, numeric.Decimal:
+		case time.Time, date.Date, numeric.Decimal, big.Int, *big.Int:
 			if matched, handled := matchesBoundScalar(f.Value, f, target, allowCheckbox); handled {
 				return matched
 			}
@@ -347,8 +377,12 @@ func matchesScalar(f validation.Field, target scalarTarget, allowCheckbox bool) 
 	if !allowCheckbox {
 		if target.isString {
 			switch f.Value.(type) {
-			case float64, float32, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, numeric.Decimal:
+			case float64, float32, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, numeric.Decimal, big.Int, *big.Int:
 				return false
+			default:
+				if rv := reflect.ValueOf(f.Value); rv.CanInt() || rv.CanUint() || rv.CanFloat() {
+					return false
+				}
 			}
 		}
 		return f.String() == target.text
@@ -358,14 +392,18 @@ func matchesScalar(f validation.Field, target scalarTarget, allowCheckbox bool) 
 		if target.text == map[bool]string{true: "1", false: ""}[b] {
 			return true
 		}
+	} else if rv := reflect.ValueOf(f.Value); rv.Kind() == reflect.Bool {
+		if target.text == map[bool]string{true: "1", false: ""}[rv.Bool()] {
+			return true
+		}
 	}
 
 	return f.String() == target.text
 }
 
-// equalFields compares two fields for Same, Different, and Confirmed. Concrete
-// Go field types compare by their bound values on Input.Target; untyped any
-// fields compare as sent.
+// equalFields compares two fields for Same, Different, and Confirmed using
+// canonical bound/value equality (including exact rational comparison for
+// numbers and MarshalText comparison for TextMarshaler types).
 func equalFields(a, b validation.Field) bool {
 	if !a.Present || !b.Present {
 		return !a.Present && !b.Present
@@ -374,19 +412,41 @@ func equalFields(a, b validation.Field) bool {
 		return a.Value == nil && b.Value == nil
 	}
 
-	ab, aOK := a.Bound()
-	bb, bOK := b.Bound()
-	if aOK && bOK {
-		return equalBoundValues(ab, bb)
-	}
-
-	if ta, okA := a.Value.(time.Time); okA {
-		if tb, okB := b.Value.(time.Time); okB {
-			return ta.Equal(tb)
+	if ra, okA := fieldNumericRat(a); okA {
+		if rb, okB := fieldNumericRat(b); okB {
+			return ra.Cmp(rb) == 0
 		}
 	}
 
-	return reflect.DeepEqual(a.Value, b.Value)
+	av := a.Value
+	if ab, ok := a.Bound(); ok {
+		av = ab
+	}
+	bv := b.Value
+	if bb, ok := b.Bound(); ok {
+		bv = bb
+	}
+
+	return equalBoundValues(av, bv)
+}
+
+func fieldNumericRat(f validation.Field) (*big.Rat, bool) {
+	if bound, ok := f.Bound(); ok {
+		return numericRat(bound)
+	}
+	if v, ok := f.Value.(float64); ok {
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return nil, false
+		}
+		if text := f.NumberText(); text != "" {
+			if rat, ok := scalar.ParseRat(text); ok {
+				return rat, true
+			}
+		}
+		return scalar.ParseRat(strconv.FormatFloat(v, 'g', -1, 64))
+	}
+
+	return numericRat(f.Value)
 }
 
 type seenPair struct {
@@ -460,6 +520,16 @@ func equalBoundReflect(av, bv reflect.Value, seen map[seenPair]bool) bool {
 			if tb, ok := bi.(time.Time); ok {
 				return ta.Equal(tb)
 			}
+			if bv.Type() == plainStringType {
+				if parsed, ok := datetime.Time(bv.String()); ok {
+					return ta.Equal(parsed)
+				}
+			}
+		}
+		if tb, ok := bi.(time.Time); ok && av.Type() == plainStringType {
+			if parsed, ok := datetime.Time(av.String()); ok {
+				return tb.Equal(parsed)
+			}
 		}
 		if da, ok := ai.(numeric.Decimal); ok {
 			if db, ok := bi.(numeric.Decimal); ok {
@@ -470,6 +540,10 @@ func equalBoundReflect(av, bv reflect.Value, seen map[seenPair]bool) bool {
 			if rb, okB := numericRat(bi); okB {
 				return ra.Cmp(rb) == 0
 			}
+			return false
+		}
+		if _, okB := numericRat(bi); okB {
+			return false
 		}
 		if av.Type() == bv.Type() {
 			if ta, okA := textMarshalerOf(av); okA {
@@ -479,6 +553,18 @@ func equalBoundReflect(av, bv reflect.Value, seen map[seenPair]bool) bool {
 					if errA == nil && errB == nil {
 						return string(ab) == string(bb)
 					}
+				}
+			}
+		} else if bv.Type() == plainStringType {
+			if ta, okA := textMarshalerOf(av); okA {
+				if ab, errA := ta.MarshalText(); errA == nil {
+					return string(ab) == bv.String()
+				}
+			}
+		} else if av.Type() == plainStringType {
+			if tb, okB := textMarshalerOf(bv); okB {
+				if bb, errB := tb.MarshalText(); errB == nil {
+					return av.String() == string(bb)
 				}
 			}
 		}
@@ -594,8 +680,16 @@ func textMarshalerOf(rv reflect.Value) (encoding.TextMarshaler, bool) {
 }
 
 func numericRat(v any) (*big.Rat, bool) {
-	if dec, ok := v.(numeric.Decimal); ok {
-		return scalar.ParseRat(dec.String())
+	switch n := v.(type) {
+	case numeric.Decimal:
+		return scalar.ParseRat(n.String())
+	case big.Int:
+		return new(big.Rat).SetInt(&n), true
+	case *big.Int:
+		if n == nil {
+			return nil, false
+		}
+		return new(big.Rat).SetInt(n), true
 	}
 	rv := reflect.ValueOf(v)
 	if !rv.IsValid() {
