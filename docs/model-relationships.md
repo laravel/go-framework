@@ -936,7 +936,7 @@ type PostTags struct {
 
 func (f *PostTags) Rules() validation.Rules {
 	return validation.For(f,
-		rule.Field(&f.TagIDs, rule.Max(20), rule.Each(rule.Exists("tags", "id"))),
+		rule.Field(&f.TagIDs, rule.Max(20), rule.Each(model.Exists[models.Tag]())),
 	)
 }
 
@@ -991,7 +991,7 @@ type GrantRole struct {
 
 func (f *GrantRole) Rules() validation.Rules {
 	return validation.For(f,
-		rule.Field(&f.RoleID, rule.Required, rule.Exists("roles", "id")),
+		rule.Field(&f.RoleID, rule.Required, model.Exists[models.Role]()),
 		rule.Field(&f.Level, rule.Required, rule.In("owner", "member")),
 	)
 }
