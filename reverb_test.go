@@ -16,7 +16,7 @@ import (
 
 func TestReverbStartNeedsAnApplicationWithCredentials(t *testing.T) {
 	_, _, err := runCommand(t, application(t, t.TempDir(), nil), "reverb:start")
-	if err == nil || err.Error() != "there is no Reverb application to serve; set `REVERB_APP_ID`, `REVERB_APP_KEY`, and `REVERB_APP_SECRET`" {
+	if err == nil || err.Error() != "no Reverb application is configured; set `REVERB_APP_ID`, `REVERB_APP_KEY`, and `REVERB_APP_SECRET`" {
 		t.Errorf("reverb:start without an application returned %v", err)
 	}
 

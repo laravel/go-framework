@@ -183,6 +183,9 @@ func (c *Console) Secret(ctx context.Context, question string, options ...Option
 // Confirm asks a yes-or-no question and returns the boolean result. An empty
 // submission or non-interactive execution returns fallback.
 func (c *Console) Confirm(ctx context.Context, question string, fallback bool) (bool, error) {
+	if file, ok := c.Input.(*os.File); ok && c.marks {
+		return c.confirm(ctx, file, question, fallback)
+	}
 	p := newPrompt(question, nil)
 	p.suffix, p.fallback = "[y/N]", new("no")
 	if fallback {
@@ -202,6 +205,55 @@ func (c *Console) Confirm(ctx context.Context, question string, fallback bool) (
 	answer, err := c.ask(ctx, p)
 
 	return answer == "yes", err
+}
+
+// confirm asks a yes-or-no question in raw mode on a terminal, matching the
+// interactive prompt markers and muted answer styling.
+func (c *Console) confirm(ctx context.Context, file *os.File, question string, fallback bool) (bool, error) {
+	yes := fallback
+	rows := 0
+	label := func(v bool) string {
+		if v {
+			return "Yes"
+		}
+		return "No"
+	}
+	draw := func() {
+		colors := c.colors.stderr
+		yesChoice := terminal.Muted.Paint("○", colors) + " " + terminal.Muted.Paint("Yes", colors)
+		noChoice := terminal.Muted.Paint("○", colors) + " " + terminal.Muted.Paint("No", colors)
+		if yes {
+			yesChoice = terminal.Accent.Paint("●", colors) + " Yes"
+		} else {
+			noChoice = terminal.Accent.Paint("●", colors) + " No"
+		}
+		lines := []string{
+			terminal.Accent.Paint("›", colors) + " " + question,
+			"  " + yesChoice + " " + terminal.Muted.Paint("/", colors) + " " + noChoice,
+		}
+		rows = c.redraw(rows, lines, 1, terminal.Width(lines[1]))
+	}
+	finish := func(answer string, cancelled bool) {
+		c.finish(rows, question, answer, cancelled)
+	}
+	err := c.raw(ctx, file, draw, finish, func(key string) (string, bool) {
+		switch key {
+		case "\r", "\n":
+			return label(yes), true
+		case "\x1b[A", "\x1b[B", "\x1b[C", "\x1b[D", "\t", " ", "h", "l", "j", "k":
+			yes = !yes
+		case "y", "Y":
+			yes = true
+		case "n", "N":
+			yes = false
+		}
+		return "", false
+	})
+	if err != nil {
+		return false, err
+	}
+
+	return yes, nil
 }
 
 // Choice prompts the user to pick one string from choices. On an interactive
@@ -596,29 +648,35 @@ func (c *Console) ask(ctx context.Context, p *prompt) (string, error) {
 		}
 		value, err := p.check(strings.TrimSpace(answer))
 		if err != nil {
-			return "", fmt.Errorf("the answer %q to `%s` isn't accepted: %w", answer, p.question, err)
+			return "", fmt.Errorf("the answer `%s` to `%s` isn't accepted: %w", answer, p.question, err)
 		}
 
 		return value, nil
 	}
 
-	if file, ok := c.Input.(*os.File); ok && c.marks && (p.suggest != nil || p.multiline || p.placeholder != "" || p.hint != "") && !p.secret {
+	if file, ok := c.Input.(*os.File); ok && c.marks && !p.secret {
 		return c.edit(ctx, file, p)
 	}
 
+	c.spaceAfterPrompt()
 	if p.hint != "" {
 		io.WriteString(c.stderr, terminal.Muted.Paint("  "+p.hint, c.colors.stderr)+"\n")
 	}
-	question := p.question
-	if p.suffix != "" {
-		question += " " + terminal.Muted.Paint(p.suffix, c.colors.stderr)
+	formatQuestion := func(tone terminal.Tone) string {
+		question := p.question
+		if p.suffix != "" {
+			question += " " + terminal.Muted.Paint(p.suffix, c.colors.stderr)
+		}
+		if c.marks {
+			question = tone.Paint("›", c.colors.stderr) + " " + question
+		}
+
+		return question
 	}
-	if c.marks {
-		question = terminal.Accent.Paint("›", c.colors.stderr) + " " + question
-	}
+	tone := terminal.Accent
 
 	for {
-		io.WriteString(c.stderr, question+" ")
+		io.WriteString(c.stderr, formatQuestion(tone)+" ")
 		line, err := c.readLine(ctx, p.secret)
 		for p.multiline && err == nil && strings.TrimSpace(line) != "" {
 			var next string
@@ -642,13 +700,22 @@ func (c *Console) ask(ctx context.Context, p *prompt) (string, error) {
 
 		value, invalid := p.check(strings.TrimSpace(line))
 		if invalid == nil {
-			io.WriteString(c.stderr, "\n")
+			if c.marks {
+				c.answered = true
+			} else {
+				io.WriteString(c.stderr, "\n")
+			}
 			return value, nil
 		}
 		if err != nil {
 			return "", fmt.Errorf("the prompt `%s` needs an answer: %w", p.question, invalid)
 		}
-		io.WriteString(c.stderr, terminal.Warning.Paint("  "+invalid.Error(), c.colors.stderr)+"\n")
+		tone = terminal.Warning
+		if c.marks {
+			io.WriteString(c.stderr, "  "+terminal.Warning.Paint("▲", c.colors.stderr)+" "+invalid.Error()+"\n")
+		} else {
+			io.WriteString(c.stderr, "  "+invalid.Error()+"\n")
+		}
 	}
 }
 

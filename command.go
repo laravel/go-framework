@@ -158,6 +158,8 @@ func (a *App) call(ctx context.Context, program string, args []string, c *consol
 	}
 
 	switch {
+	case global.quiet && global.verbose > 0:
+		return rejectArguments(program, command, "argument `--quiet` can't be used with `--verbose`")
 	case global.quiet:
 		c.Verbosity = console.Quiet
 	case global.verbose > 0:
@@ -830,6 +832,9 @@ func listing(program string, commands []Command, colors terminal.Colors) string 
 			previous = group
 		}
 		fmt.Fprintf(&b, "\n  %s  %s", accent(fmt.Sprintf("%-*s", width, command.Name())), command.Description())
+		if names := aliases(command); len(names) > 0 {
+			fmt.Fprintf(&b, " [aliases: %s]", strings.Join(names, ", "))
+		}
 	}
 
 	return b.String()

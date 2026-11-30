@@ -91,10 +91,10 @@ func (s *workflowSelection) flags(flags *flag.FlagSet) {
 		return nil
 	})
 	flags.StringVar(&s.name, "name", "", "Only runs of the workflow with this registered `name`")
-	flags.Func("attribute", "Only runs with this attribute, as `NAME=VALUE`; repeat it to require several", func(value string) error {
+	flags.Func("attribute", "Only runs with this attribute, as `name=value`; repeat it to require several", func(value string) error {
 		name, v, ok := strings.Cut(value, "=")
 		if !ok {
-			return errors.New("expected name=value")
+			return errors.New("expected `name=value`")
 		}
 		if s.attributes == nil {
 			s.attributes = map[string]string{}
@@ -249,7 +249,7 @@ func showRun(c *console.Console, run workflow.RunRecord) {
 	c.Line("Status    " + paintStatus(c, run.Status))
 	c.Line("Queue     " + run.Connection + ":" + run.Queue)
 	if run.Purge && run.Status.Ended() {
-		c.Line("Input     <data deleted>")
+		c.Line("Input     " + c.Paint(console.Muted, "<data deleted>"))
 	} else {
 		c.Line("Input     " + run.Input)
 	}
@@ -284,7 +284,7 @@ func showEntries(c *console.Console, entries []workflow.Entry) {
 			tries = fmt.Sprint(entry.Tries)
 		}
 		if !entry.FinishedAt.IsZero() {
-			took = terminal.Elapsed(entry.FinishedAt.Sub(entry.StartedAt))
+			took = c.Paint(console.Muted, terminal.Elapsed(entry.FinishedAt.Sub(entry.StartedAt)))
 		}
 		rows[i] = []string{string(entry.Kind), entry.Name, paintStatus(c, entry.Status), tries, took, entry.Error}
 	}
@@ -427,10 +427,8 @@ func (k *workflowCancelCommand) Run(ctx context.Context, c *console.Console) err
 
 type workflowRecoverCommand struct{}
 
-func (*workflowRecoverCommand) Name() string { return "workflow:recover" }
-func (*workflowRecoverCommand) Description() string {
-	return "Requeue workflow runs whose sleep, timeout, retry, or resume is due"
-}
+func (*workflowRecoverCommand) Name() string        { return "workflow:recover" }
+func (*workflowRecoverCommand) Description() string { return "Wake overdue workflow runs" }
 
 func (*workflowRecoverCommand) Run(ctx context.Context, c *console.Console) error {
 	woken, err := workflow.From(ctx).Recover(ctx)

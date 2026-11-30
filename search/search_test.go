@@ -472,8 +472,8 @@ func TestEnginesWithoutIndexesHaveNoIndexToChange(t *testing.T) {
 		// runs on every engine, while the commands that take a model still
 		// name an unknown one...
 		client.Command("search:delete-index old_posts").AssertSuccessful().AssertErrorOutputContains(nothing)
-		client.Command("search:index Nope").AssertFailed().AssertErrorOutputContains("search: no searchable model is called `Nope`; the searchable models are search_test.post")
-		client.Command("search:flush Nope").AssertFailed().AssertErrorOutputContains("search: no searchable model is called `Nope`; the searchable models are search_test.post")
+		client.Command("search:index Nope").AssertFailed().AssertErrorOutputContains("no searchable model is called `Nope`; the searchable models are `search_test.post`")
+		client.Command("search:flush Nope").AssertFailed().AssertErrorOutputContains("no searchable model is called `Nope`; the searchable models are `search_test.post`")
 	}
 }
 
@@ -858,7 +858,7 @@ func TestImportAndFlushCommands(t *testing.T) {
 
 		client.Command("search:import post").AssertSuccessful().AssertErrorOutputContains("The `database` engine keeps no indexes, so there's nothing to do.")
 		client.Command("search:flush post").AssertSuccessful().AssertErrorOutputContains("The `database` engine keeps no indexes, so there's nothing to do.")
-		client.Command("search:import Comment").AssertFailed().AssertErrorOutputContains("search: no searchable model is called `Comment`; the searchable models are search_test.post, search_test.published, search_test.counted")
+		client.Command("search:import Comment").AssertFailed().AssertErrorOutputContains("no searchable model is called `Comment`; the searchable models are `search_test.post`, `search_test.published`, `search_test.counted`")
 
 		index := newMemory(t, client)
 		ctx := client.Context()

@@ -79,7 +79,7 @@ func TestDBSeedRunsTheSeedersInOrder(t *testing.T) {
 		t.Errorf("db:seed wrote the users %v, want Taylor then Abigail", names)
 	}
 
-	if _, stderr, err := runCommand(t, app, "db:seed", "members"); !db.IsUniqueViolation(err) || seeded(stderr) != "members failed  <time>\n" {
+	if _, stderr, err := runCommand(t, app, "db:seed", "members"); exitCode(err) != 1 || !strings.HasPrefix(seeded(stderr), "members failed  <time>\n") || !strings.Contains(stderr, "UNIQUE") {
 		t.Errorf("db:seed members again printed %q and returned %v, want the failure and the unique violation", stderr, err)
 	}
 	_, _, err = runCommand(t, app, "db:seed", "guests")
@@ -125,8 +125,8 @@ func TestASeederThatFailsKeepsNothingTheRunWrote(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, _, err := runCommand(t, app, "db:seed"); !errors.Is(err, failed) {
-		t.Errorf("db:seed returned %v, want the seeder's error", err)
+	if _, stderr, err := runCommand(t, app, "db:seed"); exitCode(err) != 1 || !strings.Contains(seeded(stderr), "imports failed  <time>\nthe import feed is down\n") {
+		t.Errorf("db:seed printed %q and returned %v, want exit 1 with the seeder's error", stderr, err)
 	}
 	if names := userNames(t, app.Context(t.Context())); len(names) != 0 {
 		t.Errorf("after a failed seeder, the users are %v, want none", names)
@@ -168,8 +168,8 @@ func TestMigrateSeedsAfterMigrating(t *testing.T) {
 	if names := userNames(t, db.Connection(app.Context(t.Context()), "reporting")); strings.Join(names, ",") != "Taylor" {
 		t.Errorf("the reporting database's users are %v, want Taylor", names)
 	}
-	if _, _, err := runCommand(t, app, "db:seed", "--database", "reporting"); !db.IsUniqueViolation(err) {
-		t.Errorf("db:seed --database reporting returned %v, want the unique violation of a second Taylor", err)
+	if _, stderr, err := runCommand(t, app, "db:seed", "--database", "reporting"); exitCode(err) != 1 || !strings.Contains(stderr, "UNIQUE") {
+		t.Errorf("db:seed --database reporting printed %q and returned %v, want exit 1 with the unique violation of a second Taylor", stderr, err)
 	}
 }
 

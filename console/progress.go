@@ -266,6 +266,7 @@ func (b *board) show(animate bool) {
 		return
 	}
 
+	b.c.spaceAfterPrompt()
 	b.c.board.Store(b)
 	if b.c.stderr == io.Writer(os.Stderr) {
 		b.hide = terminal.Show(b.c.above)

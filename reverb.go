@@ -52,7 +52,7 @@ func (r *reverbStartCommand) Run(ctx context.Context, c *console.Console) error 
 		settings.Path = *r.path
 	}
 	if len(settings.Apps) == 0 {
-		return errors.New("there is no Reverb application to serve; set `REVERB_APP_ID`, `REVERB_APP_KEY`, and `REVERB_APP_SECRET`")
+		return errors.New("no Reverb application is configured; set `REVERB_APP_ID`, `REVERB_APP_KEY`, and `REVERB_APP_SECRET`")
 	}
 	for _, app := range settings.Apps {
 		if app.ID == "" || app.Key == "" || app.Secret == "" {

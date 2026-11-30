@@ -60,7 +60,7 @@ func (m *migrateCommand) Description() string {
 		return "Drop all tables and run every migration"
 	}
 
-	return "Run the database migrations"
+	return "Run the pending migrations"
 }
 
 func (m *migrateCommand) Flags(flags *flag.FlagSet) {
@@ -144,7 +144,7 @@ type migrateStatusCommand struct {
 }
 
 func (*migrateStatusCommand) Name() string        { return "migrate:status" }
-func (*migrateStatusCommand) Description() string { return "Show whether each migration has run" }
+func (*migrateStatusCommand) Description() string { return "List migrations and their status" }
 
 func (m *migrateStatusCommand) Flags(flags *flag.FlagSet) {
 	flags.StringVar(&m.database, "database", "", "Read the connection with this `name`, instead of the default database")
@@ -278,6 +278,10 @@ func (m *makeMigrationCommand) Flags(flags *flag.FlagSet) {
 }
 
 func (m *makeMigrationCommand) Run(_ context.Context, c *console.Console) error {
+	if m.create != "" && m.table != "" {
+		return console.Usagef("argument `--create` can't be used with `--table`")
+	}
+
 	return m.app.makeMigration(c, c.Args[0], m.create, m.table)
 }
 

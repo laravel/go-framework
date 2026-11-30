@@ -41,7 +41,7 @@ func (c *Console) edit(ctx context.Context, file *os.File, p *prompt) (string, e
 	e.suggest(p)
 
 	var value string
-	err := c.raw(ctx, file, func() { c.drawEditor(e, p) }, func(answer string) { c.finish(e.rows, p.question, answer, p.multiline) },
+	err := c.raw(ctx, file, func() { c.drawEditor(e, p) }, func(answer string, cancelled bool) { c.finish(e.rows, p.question, answer, cancelled) },
 		func(key string) (string, bool) {
 			var done bool
 			value, done = e.press(key, p)
@@ -56,7 +56,9 @@ func (c *Console) edit(ctx context.Context, file *os.File, p *prompt) (string, e
 // until it reports an answer, drawing the prompt first and again after
 // each read. finish replaces the prompt with the answer, or with none when
 // ctx ends or Ctrl+C cancels it.
-func (c *Console) raw(ctx context.Context, file *os.File, draw func(), finish func(answer string), press func(key string) (answer string, done bool)) error {
+func (c *Console) raw(ctx context.Context, file *os.File, draw func(), finish func(answer string, cancelled bool), press func(key string) (answer string, done bool)) error {
+	c.spaceAfterPrompt()
+
 	fd := int(file.Fd())
 	state, err := term.MakeRaw(fd)
 	if err != nil {
@@ -69,10 +71,10 @@ func (c *Console) raw(ctx context.Context, file *os.File, draw func(), finish fu
 		read, err := c.readKey(ctx, file)
 		switch {
 		case ctx.Err() != nil:
-			finish("")
+			finish("", true)
 			return ctx.Err()
 		case errors.Is(err, interrupted):
-			finish("")
+			finish("", true)
 			return interrupted
 		case err != nil:
 			return err
@@ -80,11 +82,11 @@ func (c *Console) raw(ctx context.Context, file *os.File, draw func(), finish fu
 
 		for _, key := range splitKeys(read) {
 			if key == "\x03" {
-				finish("")
+				finish("", true)
 				return interrupted
 			}
 			if answer, done := press(key); done {
-				finish(answer)
+				finish(answer, false)
 				return nil
 			}
 		}
@@ -203,15 +205,20 @@ func (c *Console) drawEditor(e *editor, p *prompt) {
 	}
 	cursor := len(lines) - 1
 	column := terminal.Width(lines[cursor])
-	if len(e.answer) == 0 && p.placeholder != "" {
-		lines[cursor] += terminal.Muted.Paint(p.placeholder, colors)
+	if len(e.answer) == 0 {
+		switch {
+		case p.placeholder != "":
+			lines[cursor] += terminal.Muted.Paint(p.placeholder, colors)
+		case p.fallback != nil && *p.fallback != "":
+			lines[cursor] += terminal.Muted.Paint(*p.fallback, colors)
+		}
 	}
 
 	if p.hint != "" {
 		lines = append(lines, terminal.Muted.Paint("  "+p.hint, colors))
 	}
 	if e.invalid != "" {
-		lines = append(lines, terminal.Warning.Paint("  "+e.invalid, colors))
+		lines = append(lines, "  "+terminal.Warning.Paint("▲", colors)+" "+e.invalid)
 	}
 	switch {
 	case e.reviewing:
@@ -221,7 +228,7 @@ func (c *Console) drawEditor(e *editor, p *prompt) {
 	}
 	for i, suggestion := range e.suggestions[:min(len(e.suggestions), maxSuggestions)] {
 		if i == e.selected {
-			lines = append(lines, "  "+terminal.Accent.Paint("●", colors)+" "+terminal.Accent.Paint(suggestion, colors))
+			lines = append(lines, "  "+terminal.Accent.Paint("●", colors)+" "+suggestion)
 		} else {
 			lines = append(lines, "  "+terminal.Muted.Paint("○", colors)+" "+suggestion)
 		}
@@ -255,17 +262,29 @@ func (c *Console) redraw(drawn int, lines []string, cursor, column int) int {
 }
 
 // finish replaces the rows that a prompt drew with its question and its
-// answer, which a multiline prompt shows on the lines below the question.
-func (c *Console) finish(rows int, question, answer string, multiline bool) {
+// answer indented two spaces below it. A cancelled prompt uses the error
+// tone for its marker and shows no answer.
+func (c *Console) finish(rows int, question, answer string, cancelled bool) {
 	var b strings.Builder
 	clearRows(&b, rows)
-	question = terminal.Accent.Paint("›", c.colors.stderr) + " " + question
-	if multiline && answer != "" {
-		fmt.Fprintf(&b, "%s\r\n  %s\r\n\r\n", question, strings.ReplaceAll(answer, "\n", "\r\n  "))
+	tone := terminal.Muted
+	if cancelled {
+		tone = terminal.Error
+	}
+	question = tone.Paint("›", c.colors.stderr) + " " + question
+	if cancelled || answer == "" {
+		fmt.Fprintf(&b, "%s\r\n", question)
 	} else {
-		fmt.Fprintf(&b, "%s %s\r\n\r\n", question, answer)
+		lines := strings.Split(answer, "\n")
+		fmt.Fprintf(&b, "%s\r\n", question)
+		for _, line := range lines {
+			fmt.Fprintf(&b, "  %s\r\n", terminal.Muted.Paint(line, c.colors.stderr))
+		}
 	}
 	io.WriteString(c.stderr, b.String())
+	if !cancelled {
+		c.answered = true
+	}
 }
 
 // clearRows moves to the first of the rows a prompt drew, from the last of

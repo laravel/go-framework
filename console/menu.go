@@ -52,7 +52,7 @@ func (c *Console) menu(ctx context.Context, file *os.File, p *prompt, items []it
 	m.at = max(at, 0)
 
 	var indexes []int
-	err := c.raw(ctx, file, func() { c.drawMenu(m, p) }, func(answer string) { c.finish(m.rows, p.question, answer, false) },
+	err := c.raw(ctx, file, func() { c.drawMenu(m, p) }, func(answer string, cancelled bool) { c.finish(m.rows, p.question, answer, cancelled) },
 		func(key string) (string, bool) {
 			var done bool
 			if indexes, done = m.press(key); !done {
@@ -160,8 +160,12 @@ func (c *Console) drawMenu(m *picker, p *prompt) {
 	colors := c.colors.stderr
 	accent := func(text string) string { return terminal.Accent.Paint(text, colors) }
 	muted := func(text string) string { return terminal.Muted.Paint(text, colors) }
+	markerTone := terminal.Accent
+	if m.invalid != "" {
+		markerTone = terminal.Warning
+	}
 
-	lines := []string{accent("›") + " " + p.question}
+	lines := []string{markerTone.Paint("›", colors) + " " + p.question}
 	if m.searchable {
 		lines[0] += " " + string(m.search)
 	}
@@ -173,7 +177,7 @@ func (c *Console) drawMenu(m *picker, p *prompt) {
 		lines = append(lines, muted("  "+p.hint))
 	}
 	if m.invalid != "" {
-		lines = append(lines, terminal.Warning.Paint("  "+m.invalid, colors))
+		lines = append(lines, "  "+terminal.Warning.Paint("▲", colors)+" "+m.invalid)
 	}
 	if len(m.visible) == 0 {
 		lines = append(lines, muted("  No matches."))
@@ -188,7 +192,7 @@ func (c *Console) drawMenu(m *picker, p *prompt) {
 		choice := m.items[index]
 		line := "  " + muted(marker) + " " + choice.label
 		if i+first == m.at {
-			line = "  " + accent(marker) + " " + accent(choice.label)
+			line = "  " + accent(marker) + " " + choice.label
 		}
 		if choice.hint != "" {
 			line += "  " + muted(choice.hint)

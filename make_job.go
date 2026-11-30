@@ -72,7 +72,7 @@ func (a *App) makeJob(c *console.Console, name string) error {
 	}
 	if importPath != "" {
 		if list.contents, err = addImport(list.contents, importPath); err != nil {
-			return fmt.Errorf("`%s` can't import %s: %w", display(jobsDir, "jobs.go"), importPath, err)
+			return fmt.Errorf("`%s` can't import `%s`: %w", display(jobsDir, "jobs.go"), importPath, err)
 		}
 	} else {
 		pkg = list.pkg

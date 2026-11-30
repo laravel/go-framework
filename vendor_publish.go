@@ -17,14 +17,12 @@ import (
 
 type vendorPublishCommand struct{ app *App }
 
-func (*vendorPublishCommand) Name() string { return "vendor:publish" }
-func (*vendorPublishCommand) Description() string {
-	return "Copy Laravel's or a package's views into resources/views/vendor to change them"
-}
+func (*vendorPublishCommand) Name() string        { return "vendor:publish" }
+func (*vendorPublishCommand) Description() string { return "Publish Laravel or package views" }
 
 func (*vendorPublishCommand) Arguments() []Argument {
 	return []Argument{
-		{Name: "NAMESPACE", Description: "The views' namespace, such as mail", Required: true},
+		{Name: "NAMESPACE", Description: "The views' namespace, such as mail, copied into resources/views/vendor", Required: true},
 		{Name: "VIEW", Description: "The views to copy, such as button; omit them to copy every view", Many: true},
 	}
 }
@@ -38,7 +36,12 @@ func (v *vendorPublishCommand) Run(_ context.Context, c *console.Console) error 
 func (a *App) publishViews(c *console.Console, namespace string, only []string) error {
 	files, ok := a.viewNamespaces[namespace]
 	if !ok {
-		return fmt.Errorf("there are no views in the `%s` namespace: use one of %s", namespace, strings.Join(slices.Sorted(maps.Keys(a.viewNamespaces)), ", "))
+		names := slices.Sorted(maps.Keys(a.viewNamespaces))
+		for i, name := range names {
+			names[i] = "`" + name + "`"
+		}
+
+		return fmt.Errorf("there are no views in the `%s` namespace; use one of %s", namespace, strings.Join(names, ", "))
 	}
 
 	var names []string

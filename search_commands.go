@@ -2,10 +2,23 @@ package laravel
 
 import (
 	"context"
+	"errors"
 	"flag"
+	"strings"
 
 	"go.laravel.com/console"
 )
+
+func searchCommandError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if trimmed, ok := strings.CutPrefix(err.Error(), "search: "); ok {
+		return errors.New(trimmed)
+	}
+
+	return err
+}
 
 type searchImportCommand struct {
 	app   *App
@@ -14,7 +27,7 @@ type searchImportCommand struct {
 
 func (*searchImportCommand) Name() string { return "search:import" }
 func (*searchImportCommand) Description() string {
-	return "Send a searchable model's rows to its search index"
+	return "Import a searchable model's rows into its index"
 }
 
 func (*searchImportCommand) Arguments() []Argument {
@@ -28,7 +41,7 @@ func (cmd *searchImportCommand) Flags(flags *flag.FlagSet) {
 func (cmd *searchImportCommand) Run(ctx context.Context, c *console.Console) error {
 	imported, err := cmd.app.searcher.Import(ctx, c.Args[0], cmd.fresh)
 	if err != nil {
-		return err
+		return searchCommandError(err)
 	}
 
 	// The database engine's table is the index, so an import there only
@@ -53,7 +66,7 @@ type searchFlushCommand struct{ app *App }
 
 func (*searchFlushCommand) Name() string { return "search:flush" }
 func (*searchFlushCommand) Description() string {
-	return "Remove every document from a searchable model's index"
+	return "Remove all documents from a model's search index"
 }
 
 func (*searchFlushCommand) Arguments() []Argument {
@@ -63,7 +76,7 @@ func (*searchFlushCommand) Arguments() []Argument {
 func (cmd *searchFlushCommand) Run(ctx context.Context, c *console.Console) error {
 	flushed, err := cmd.app.searcher.Flush(ctx, c.Args[0])
 	if err != nil {
-		return err
+		return searchCommandError(err)
 	}
 	if flushed.Skipped {
 		c.Infof(nothingToDo, flushed.Engine)
@@ -102,23 +115,21 @@ func (cmd *searchIndexCommand) Run(ctx context.Context, c *console.Console) erro
 	for _, result := range synced {
 		if result.Skipped {
 			c.Infof(nothingToDo, result.Engine)
-			return err
+			return searchCommandError(err)
 		}
 		c.Successf("Index `%s` synced.", result.Index)
 	}
 	if err == nil && len(synced) == 0 {
-		c.Infof("No model is listed in laravel.Options.Searchable, so there's no index to create.")
+		c.Info("No model is listed in `laravel.Options.Searchable`, so there's no index to create.")
 	}
 
-	return err
+	return searchCommandError(err)
 }
 
 type searchDeleteIndexCommand struct{ app *App }
 
-func (*searchDeleteIndexCommand) Name() string { return "search:delete-index" }
-func (*searchDeleteIndexCommand) Description() string {
-	return "Delete a search index and its documents"
-}
+func (*searchDeleteIndexCommand) Name() string        { return "search:delete-index" }
+func (*searchDeleteIndexCommand) Description() string { return "Delete a search index" }
 
 func (*searchDeleteIndexCommand) Arguments() []Argument {
 	return []Argument{{Name: "NAME", Description: "The searchable model whose index to delete, such as Post, or the index's name, such as posts, which SEARCH_PREFIX goes in front of", Required: true}}
@@ -128,7 +139,7 @@ func (cmd *searchDeleteIndexCommand) Run(ctx context.Context, c *console.Console
 	deleted, err := cmd.app.searcher.DeleteIndex(ctx, c.Args[0])
 	switch {
 	case err != nil:
-		return err
+		return searchCommandError(err)
 	case deleted.Skipped:
 		c.Infof(nothingToDo, deleted.Engine)
 	case deleted.Missing:

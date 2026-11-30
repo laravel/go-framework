@@ -316,11 +316,11 @@ func (s *Searcher) lookup(name string) (*index, error) {
 		}
 	}
 	if len(s.indexes) == 0 {
-		return nil, fmt.Errorf("search: the application has no searchable models, so it has no model %s: list each in laravel.Options.Searchable", name)
+		return nil, fmt.Errorf("search: no searchable model is called `%s`, and no model is listed in `laravel.Options.Searchable`", name)
 	}
 	names := make([]string, len(s.indexes))
 	for i, ix := range s.indexes {
-		names[i] = ix.name()
+		names[i] = "`" + ix.name() + "`"
 	}
 
 	return nil, fmt.Errorf("search: no searchable model is called `%s`; the searchable models are %s", name, strings.Join(names, ", "))

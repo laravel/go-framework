@@ -1,6 +1,7 @@
 package laravel
 
 import (
+	"cmp"
 	"context"
 	"flag"
 	"slices"
@@ -18,7 +19,7 @@ type featurePurgeCommand struct {
 }
 
 func (*featurePurgeCommand) Name() string        { return "feature:purge" }
-func (*featurePurgeCommand) Description() string { return "Purge features from storage" }
+func (*featurePurgeCommand) Description() string { return "Delete stored feature values" }
 
 func (*featurePurgeCommand) Arguments() []Argument {
 	return []Argument{{Name: "FEATURES", Description: "The features to purge; omit them to purge every stored feature", Many: true}}
@@ -73,7 +74,7 @@ func (p *featurePurgeCommand) Run(ctx context.Context, c *console.Console) error
 	}
 
 	if _, ok := store.(*feature.MemoryStore); ok {
-		c.Warn("Feature store `memory` only reaches this process, so other processes keep their values.")
+		c.Warnf("Feature store `%s` only reaches this process, so other processes keep their values.", cmp.Or(p.app.Config().Features.Store, "memory"))
 	}
 	if len(names) == 1 {
 		c.Successf("Feature `%s` purged.", names[0])

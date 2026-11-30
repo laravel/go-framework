@@ -12,6 +12,7 @@ import (
 	"go.laravel.com/db"
 	"go.laravel.com/event"
 	"go.laravel.com/factory"
+	"go.laravel.com/internal/scope"
 	"go.laravel.com/internal/terminal"
 )
 
@@ -53,7 +54,7 @@ type dbSeedCommand struct {
 }
 
 func (*dbSeedCommand) Name() string        { return "db:seed" }
-func (*dbSeedCommand) Description() string { return "Seed the database with rows" }
+func (*dbSeedCommand) Description() string { return "Seed the database" }
 
 func (*dbSeedCommand) Arguments() []Argument {
 	return []Argument{{Name: "SEEDER", Description: "The seeder to run; omit it to run every seeder"}}
@@ -149,10 +150,16 @@ func (a *App) runSeeders(ctx context.Context, c *console.Console, conn *db.DB, s
 		return nil
 	}
 
+	reported := false
 	ctx, run := a.seeding(ctx, func(name string, took time.Duration, err error) {
 		elapsed := terminal.Muted.Paint(terminal.Elapsed(took), terminal.Detect(c.Stderr()))
 		if err != nil {
-			c.Errorf("%s failed  %s", name, elapsed)
+			if !reported {
+				reported = true
+				c.Errorf("%s failed  %s\n%s", name, elapsed, err)
+			} else {
+				c.Errorf("%s failed  %s", name, elapsed)
+			}
 		} else {
 			c.Successf("%s  %s", name, elapsed)
 		}
@@ -167,6 +174,13 @@ func (a *App) runSeeders(ctx context.Context, c *console.Console, conn *db.DB, s
 		return nil
 	})
 	if err != nil {
+		if reported {
+			scope.Get[interface {
+				ReportFailure(ctx context.Context, err error, attrs ...any)
+			}](ctx, "laravel.dbSeedCommand").ReportFailure(context.WithValue(ctx, printedKey{}, true), err)
+			return console.Exit(1)
+		}
+
 		return err
 	}
 	c.Success("Database seeded.")

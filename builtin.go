@@ -179,7 +179,7 @@ func (*keyGenerateCommand) Name() string        { return "key:generate" }
 func (*keyGenerateCommand) Description() string { return "Generate an application key" }
 
 func (k *keyGenerateCommand) Flags(flags *flag.FlagSet) {
-	flags.BoolVar(&k.show, "show", false, "Print the key without changing `.env`")
+	flags.BoolVar(&k.show, "show", false, "Print the key without changing .env")
 	flags.BoolVar(&k.force, "force", false, "Replace an existing key, making previously encrypted data unreadable")
 }
 
@@ -202,10 +202,8 @@ func (cmd *cacheClearCommand) Run(ctx context.Context, c *console.Console) error
 
 type cachePruneCommand struct{ app *App }
 
-func (*cachePruneCommand) Name() string { return "cache:prune" }
-func (*cachePruneCommand) Description() string {
-	return "Remove expired values and locks from the cache"
-}
+func (*cachePruneCommand) Name() string        { return "cache:prune" }
+func (*cachePruneCommand) Description() string { return "Prune expired cache entries" }
 
 func (*cachePruneCommand) Arguments() []Argument {
 	return []Argument{{Name: "STORE", Description: "The cache store to prune; omit it to prune the CACHE_STORE store"}}
@@ -381,7 +379,7 @@ func (a *App) generateKey(c *console.Console, show, force bool) error {
 	}
 
 	if app.Key != "" && !force {
-		return errors.New("the application already has a key: pass `--force` to replace it, which signs out every visitor and makes encrypted data unreadable unless the old key is in `APP_PREVIOUS_KEYS`")
+		return errors.New("an application key is already set; pass `--force` to replace it, which signs out every visitor and makes existing encrypted data unreadable unless the old key is in `APP_PREVIOUS_KEYS`")
 	}
 
 	path := filepath.Join(a.root, ".env")

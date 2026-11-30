@@ -115,7 +115,7 @@ func TestSuggestionsCompleteTheAnswerOnATerminal(t *testing.T) {
 			if err != nil || answer != tt.want {
 				t.Errorf("Ask returned %q, %v; want %q", answer, err, tt.want)
 			}
-			if out := s.output(); !strings.Contains(out, "› Which language? "+tt.want+"\r\n") {
+			if out := s.output(); !strings.Contains(out, "› Which language?\r\n  "+tt.want+"\r\n") {
 				t.Errorf("the terminal shows %q, want the question and its answer", out)
 			}
 		})
@@ -267,7 +267,7 @@ func TestMenusOnATerminal(t *testing.T) {
 				t.Errorf("the menu returned %q, %v; want %q", answer, err, tt.want)
 			}
 			out := s.output()
-			if !strings.Contains(out, tt.showing) || !strings.HasSuffix(out, " "+tt.want+"\r\n\r\n") {
+			if !strings.Contains(out, tt.showing) || !strings.HasSuffix(out, "\r\n  "+tt.want+"\r\n") {
 				t.Errorf("the terminal shows %q, want %q and then the answer", out, tt.showing)
 			}
 		})
@@ -290,7 +290,7 @@ func TestSelectShowsLabelsAndHintsOnATerminal(t *testing.T) {
 		t.Errorf("Select returned %v, %v; want the Team plan's value", answer, err)
 	}
 	out := s.output()
-	if !strings.Contains(out, "○ Solo  One seat") || !strings.HasSuffix(out, "› Which plan? Team\r\n\r\n") {
+	if !strings.Contains(out, "○ Solo  One seat") || !strings.HasSuffix(out, "› Which plan?\r\n  Team\r\n") {
 		t.Errorf("the terminal shows %q, want each label with its hint, then the label picked", out)
 	}
 }
@@ -305,8 +305,89 @@ func TestAPlaceholderShowsInTheEmptyAnswer(t *testing.T) {
 		t.Errorf("Ask returned %q, %v", answer, err)
 	}
 	out := s.output()
-	if !strings.Contains(out, "› Email? you@example.com\r\n  We never share it.") || !strings.Contains(out, "› Email? taylor@laravel.com\r\n\r\n") {
+	if !strings.Contains(out, "› Email? you@example.com\r\n  We never share it.") || !strings.HasSuffix(out, "› Email?\r\n  taylor@laravel.com\r\n") {
 		t.Errorf("the terminal shows %q", out)
+	}
+}
+
+func TestPromptColorsAndSpacingMatchTheTheme(t *testing.T) {
+	s := openScreen(t)
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("COLORTERM", "truecolor")
+	c := console.New(s.tty, s.tty, s.tty)
+	go s.typeKeys("\r", "\x1b[B", "\r")
+
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	_, err := c.Choice(ctx, "Which role?", []string{"admin", "editor"}, console.Validate(func(role string) error {
+		if role == "admin" {
+			return errors.New("Pick another role.")
+		}
+		return nil
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Success("Role saved.")
+
+	out := s.output()
+	accent := terminal.Accent.Paint("›", terminal.RGB)
+	warning := terminal.Warning.Paint("›", terminal.RGB)
+	warnMark := terminal.Warning.Paint("▲", terminal.RGB)
+	muted := terminal.Muted.Paint("›", terminal.RGB)
+	mutedAnswer := terminal.Muted.Paint("editor", terminal.RGB)
+	for _, want := range []string{
+		accent + " Which role?",
+		warning + " Which role?\r\n  " + warnMark + " Pick another role.",
+		muted + " Which role?\r\n  " + mutedAnswer + "\r\n\r\n" + terminal.Success.Paint("◆", terminal.RGB) + " Role saved.\r\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the terminal shows %q, want %q", out, want)
+		}
+	}
+}
+
+func TestCancelledPromptUsesErrorMarker(t *testing.T) {
+	s := openScreen(t)
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("COLORTERM", "truecolor")
+	c := console.New(s.tty, s.tty, s.tty)
+	go s.typeKeys("\x03")
+
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	_, err := c.Choice(ctx, "Which role?", []string{"admin", "editor"})
+	if err == nil {
+		t.Fatal("expected cancellation error")
+	}
+
+	want := terminal.Error.Paint("›", terminal.RGB) + " Which role?\r\n"
+	if out := s.output(); !strings.HasSuffix(out, want) {
+		t.Errorf("the terminal shows %q, want suffix %q", out, want)
+	}
+}
+
+func TestConfirmOnATerminal(t *testing.T) {
+	s := openScreen(t)
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("COLORTERM", "truecolor")
+	c := console.New(s.tty, s.tty, s.tty)
+	go s.typeKeys("\x1b[C", "\r")
+
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	confirmed, err := c.Confirm(ctx, "Continue?", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if confirmed {
+		t.Fatal("confirmed = true after toggling from Yes to No")
+	}
+
+	out := s.output()
+	wantAnswered := terminal.Muted.Paint("›", terminal.RGB) + " Continue?\r\n  " + terminal.Muted.Paint("No", terminal.RGB) + "\r\n"
+	if !strings.HasSuffix(out, wantAnswered) {
+		t.Errorf("the terminal shows %q, want suffix %q", out, wantAnswered)
 	}
 }
 

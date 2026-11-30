@@ -347,6 +347,8 @@ func TestCommandLineMistakesAreUsageErrors(t *testing.T) {
 		{[]string{"serve", "--port", "99999"}, "invalid value `99999` for `--port`\nexpected a number from 0 to 65535\n\nFor more information, try `--help`."},
 		{[]string{"serve", "--port"}, "argument `--port` requires a value\n\nFor more information, try `--help`."},
 		{[]string{"help", "rouet:list"}, "unknown command `rouet:list`\n\nUsage: app [OPTIONS] <COMMAND>\n\nFor more information, try `--help`."},
+		{[]string{"list", "-q", "-v"}, "argument `--quiet` can't be used with `--verbose`\n\nUsage: app list [OPTIONS]\n\nFor more information, try `--help`."},
+		{[]string{"make:migration", "create_posts_table", "--create", "posts", "--table", "posts"}, "argument `--create` can't be used with `--table`\n\nUsage: app make:migration [OPTIONS] <NAME>\n\nFor more information, try `--help`."},
 	}
 
 	for _, test := range tests {
@@ -367,7 +369,7 @@ func TestHelpDescribesTheCommands(t *testing.T) {
 		stdout, _, err := runCommand(t, app, args...)
 		if err != nil || !strings.HasPrefix(stdout, "Laravel for Go\n\nUsage: app [OPTIONS] <COMMAND>\n") ||
 			!strings.Contains(stdout, "\nOptions:\n  -q, --quiet           Show errors only\n  -v, --verbose         Increase output detail (-v, -vv, -vvv)\n  -n, --no-interaction  Use prompt defaults without asking questions\n  -h, --help            Print help\n") ||
-			!strings.Contains(stdout, "\n  serve                 Serve the application\n  up                    Bring the application out of maintenance mode\n\n cache\n  cache:clear           Clear the application cache\n  cache:prune           Remove expired values and locks from the cache\n\n db\n  db:seed               Seed the database with rows\n\n feature\n  feature:purge         Purge features from storage\n\n key\n  key:generate          Generate an application key\n\n make\n  make:command          Create a command\n  make:job              Create a queued job\n  make:migration        Create a migration\n\n migrate\n  migrate:fresh         Drop all tables and run every migration\n  migrate:status        Show whether each migration has run\n\n queue\n  queue:clear           Delete the jobs waiting on a queue\n  queue:continue        Let the workers take a paused queue's jobs again\n  queue:failed          List the failed jobs\n  queue:flush           Delete the failed jobs\n  queue:forget          Delete a failed job\n  queue:pause           Stop the workers from taking a queue's jobs\n  queue:prune-batches   Delete old batches from the batches tables\n  queue:restart         Tell the workers to exit once their running jobs finish\n  queue:retry           Put failed jobs back on their queues\n  queue:retry-batch     Retry the failed jobs of batches\n  queue:work            Run the jobs on a queue connection as they become available\n\n reverb\n  reverb:start          Start the Reverb server\n\n route\n  route:list            List registered routes\n") {
+			!strings.Contains(stdout, "\n  serve                 Serve the application\n  up                    Bring the application out of maintenance mode\n\n cache\n  cache:clear           Clear the application cache\n  cache:prune           Prune expired cache entries\n\n db\n  db:seed               Seed the database\n\n feature\n  feature:purge         Delete stored feature values\n\n key\n  key:generate          Generate an application key\n\n make\n  make:command          Create a command\n  make:job              Create a queued job\n  make:migration        Create a migration\n\n migrate\n  migrate:fresh         Drop all tables and run every migration\n  migrate:status        List migrations and their status\n\n queue\n  queue:clear           Delete all jobs on a queue\n  queue:continue        Continue a paused queue\n  queue:failed          List failed queue jobs\n  queue:flush           Delete failed queue jobs\n  queue:forget          Delete a failed queue job\n  queue:pause           Pause a queue\n  queue:prune-batches   Delete old batches\n  queue:restart         Restart the queue workers\n  queue:retry           Retry failed queue jobs\n  queue:retry-batch     Retry the failed jobs of batches\n  queue:work            Process jobs on the queue\n\n reverb\n  reverb:start          Start the Reverb server\n\n route\n  route:list            List registered routes\n") {
 			t.Errorf("%v printed %q with error %v", args, stdout, err)
 		}
 	}
@@ -1172,7 +1174,7 @@ func TestVendorPublishCopiesViewsToChange(t *testing.T) {
 	if _, _, err := runCommand(t, app, "vendor:publish", "mail", "buton"); err == nil || err.Error() != "the `mail` namespace has no view named `buton`" {
 		t.Errorf("vendor:publish for a misspelled view returned %v", err)
 	}
-	if _, _, err := runCommand(t, app, "vendor:publish", "mial"); err == nil || !strings.Contains(err.Error(), "use one of auth, mail, pagination") {
+	if _, _, err := runCommand(t, app, "vendor:publish", "mial"); err == nil || !strings.Contains(err.Error(), "use one of `auth`, `mail`, `pagination`") {
 		t.Errorf("vendor:publish for a misspelled namespace returned %v", err)
 	}
 }
@@ -1441,6 +1443,9 @@ func TestACommandRunsByItsAliases(t *testing.T) {
 	}
 	if help, _, err := runCommand(t, app, "help", "publish"); err != nil || !strings.Contains(help, "Usage: app posts:publish [OPTIONS]\n\nAliases: publish, p\n") {
 		t.Errorf("help publish printed %q with error %v", help, err)
+	}
+	if list, _, err := runCommand(t, app, "list"); err != nil || !strings.Contains(list, "Publish a post [aliases: publish, p]\n") {
+		t.Errorf("list printed %q with error %v", list, err)
 	}
 
 	_, err = packagedApp(t,

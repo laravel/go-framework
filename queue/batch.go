@@ -365,9 +365,9 @@ func (q *Queue) RetryBatch(ctx context.Context, id BatchID) (int, error) {
 	case err != nil:
 		return 0, err
 	case !ok:
-		return 0, fmt.Errorf("queue: no batch has the ID %s", id)
+		return 0, fmt.Errorf("queue: no batch has the ID `%s`", id)
 	case batch.Cancelled():
-		return 0, fmt.Errorf("queue: the batch %s was cancelled, so its jobs can't be retried: dispatch it with AllowFailures to retry its failed jobs", id)
+		return 0, fmt.Errorf("queue: batch `%s` was cancelled, so its failed jobs can't be retried: dispatch it with `AllowFailures` to retry its failed jobs", id)
 	}
 	ids, err := store.failedJobs(ctx, id)
 	if err != nil {

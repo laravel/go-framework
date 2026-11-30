@@ -87,6 +87,9 @@ type Console struct {
 	lines *bufio.Reader
 	// board is the display that's redrawing in place, if any.
 	board atomic.Pointer[board]
+	// answered reports whether a prompt was just answered on a terminal, so
+	// the next output starts after a blank line.
+	answered bool
 }
 
 // New creates a [Console] that writes results to stdout, writes status
@@ -136,8 +139,20 @@ func (c *Console) Stderr() io.Writer {
 	return c.stderr
 }
 
+// spaceAfterPrompt leaves one blank line after an answered prompt on a
+// terminal, before whatever output or prompt comes next.
+func (c *Console) spaceAfterPrompt() {
+	if c.answered {
+		c.answered = false
+		io.WriteString(c.stderr, "\n")
+	}
+}
+
 // Line writes text followed by a newline to standard output.
 func (c *Console) Line(text string) {
+	if c.Verbosity != Quiet {
+		c.spaceAfterPrompt()
+	}
 	c.above(func() { io.WriteString(c.Stdout(), text+"\n") })
 }
 
@@ -158,6 +173,9 @@ func (c *Console) Linef(format string, args ...any) { c.Line(fmt.Sprintf(format,
 //		{"1025", c.Paint(console.Warning, "Overdue")},
 //	})
 func (c *Console) Table(headers []string, rows [][]string) {
+	if c.Verbosity != Quiet {
+		c.spaceAfterPrompt()
+	}
 	c.above(func() { io.WriteString(c.Stdout(), terminal.Boxed(headers, rows, terminal.Columns(c.stdout))) })
 }
 
@@ -226,6 +244,7 @@ func (c *Console) Debug(message string) { c.detail(Debug, message) }
 
 func (c *Console) detail(level Verbosity, message string) {
 	if c.Verbosity >= level {
+		c.spaceAfterPrompt()
 		c.above(func() { io.WriteString(c.stderr, message+"\n") })
 	}
 }
@@ -274,6 +293,9 @@ func (c *Console) message(marker string, tone terminal.Tone, message string) {
 // a terminal, the marker comes first and the message's later lines are
 // indented under its first.
 func (c *Console) write(w io.Writer, marker string, tone terminal.Tone, message string) {
+	if w != io.Discard {
+		c.spaceAfterPrompt()
+	}
 	if c.marks {
 		message = terminal.Marked(tone.Paint(marker, c.colors.stderr), message)
 	}

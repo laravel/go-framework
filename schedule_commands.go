@@ -1,6 +1,7 @@
 package laravel
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -131,7 +132,7 @@ func (a *App) scheduleCommands() []Command {
 type scheduleRunCommand struct{ app *App }
 
 func (*scheduleRunCommand) Name() string        { return "schedule:run" }
-func (*scheduleRunCommand) Description() string { return "Run the scheduled tasks that are due" }
+func (*scheduleRunCommand) Description() string { return "Run due scheduled tasks" }
 
 func (s *scheduleRunCommand) Run(ctx context.Context, c *console.Console) error {
 	return s.app.runSchedule(ctx, c, false, new(sync.Mutex))
@@ -166,7 +167,7 @@ func (a *App) runSchedule(ctx context.Context, c *console.Console, quietWhenIdle
 type scheduleWorkCommand struct{ app *App }
 
 func (*scheduleWorkCommand) Name() string        { return "schedule:work" }
-func (*scheduleWorkCommand) Description() string { return "Run the scheduled tasks every minute" }
+func (*scheduleWorkCommand) Description() string { return "Run the scheduler every minute" }
 func (*scheduleWorkCommand) LongRunning() bool   { return true }
 
 func (cmd *scheduleWorkCommand) Run(ctx context.Context, c *console.Console) error {
@@ -197,7 +198,7 @@ type scheduleListCommand struct {
 }
 
 func (*scheduleListCommand) Name() string        { return "schedule:list" }
-func (*scheduleListCommand) Description() string { return "List the scheduled tasks" }
+func (*scheduleListCommand) Description() string { return "List scheduled tasks" }
 
 func (l *scheduleListCommand) Flags(flags *flag.FlagSet) {
 	flags.BoolVar(&l.asJSON, "json", false, "Print the tasks as JSON")
@@ -211,7 +212,7 @@ func (l *scheduleListCommand) Run(ctx context.Context, c *console.Console) error
 	}
 	locks := slices.ContainsFunc(tasks, func(task schedule.Listed) bool { return task.OnOneRunner || task.WithoutOverlapping })
 	if _, ok := l.app.schedule.Cache().Store().(*cache.MemoryStore); ok && locks {
-		c.Warn("Cache store `memory` keeps its locks in one process, so `WithoutOverlapping` and `OnOneRunner` can't see the other runs of the scheduler. Set `CACHE_STORE=database`, or call `UseCache` with a shared store.")
+		c.Warnf("Cache store `%s` keeps its locks in one process, so `WithoutOverlapping` and `OnOneRunner` can't see the other runs of the scheduler. Set `CACHE_STORE=database`, or call `UseCache` with a shared store.", l.app.scheduleCacheName("memory"))
 	}
 
 	if l.asJSON {
@@ -351,10 +352,8 @@ func plural(n int, unit string) string {
 
 type scheduleClearCacheCommand struct{ app *App }
 
-func (*scheduleClearCacheCommand) Name() string { return "schedule:clear-cache" }
-func (*scheduleClearCacheCommand) Description() string {
-	return "Release the overlap locks of the scheduled tasks"
-}
+func (*scheduleClearCacheCommand) Name() string        { return "schedule:clear-cache" }
+func (*scheduleClearCacheCommand) Description() string { return "Clear scheduled task overlap locks" }
 
 func (cmd *scheduleClearCacheCommand) Run(ctx context.Context, c *console.Console) error {
 	cleared, err := cmd.app.schedule.ClearLocks(ctx)
@@ -370,17 +369,15 @@ func (cmd *scheduleClearCacheCommand) Run(ctx context.Context, c *console.Consol
 
 type scheduleInterruptCommand struct{ app *App }
 
-func (*scheduleInterruptCommand) Name() string { return "schedule:interrupt" }
-func (*scheduleInterruptCommand) Description() string {
-	return "Stop the sub-minute repeats of the scheduler runs in progress"
-}
+func (*scheduleInterruptCommand) Name() string        { return "schedule:interrupt" }
+func (*scheduleInterruptCommand) Description() string { return "Interrupt the current scheduler run" }
 
 func (cmd *scheduleInterruptCommand) Run(ctx context.Context, c *console.Console) error {
 	switch cmd.app.schedule.Cache().Store().(type) {
 	case cache.DiscardStore, *cache.DiscardStore:
-		return errors.New("cache store `discard` keeps nothing, so no scheduler would see this; set `CACHE_STORE` to a shared store, such as `database`, or call `UseCache` with one")
+		return fmt.Errorf("cache store `%s` keeps nothing, so no scheduler would see this; set `CACHE_STORE` to a shared store, such as `database`, or call `UseCache` with one", cmd.app.scheduleCacheName("discard"))
 	case *cache.MemoryStore:
-		c.Warn("Cache store `memory` only reaches this process. Set `CACHE_STORE` to a shared store, such as `database`, or call `UseCache` with one.")
+		c.Warnf("Cache store `%s` only reaches this process. Set `CACHE_STORE` to a shared store, such as `database`, or call `UseCache` with one.", cmd.app.scheduleCacheName("memory"))
 	}
 	if err := cmd.app.schedule.Interrupt(ctx); err != nil {
 		return err
@@ -388,4 +385,14 @@ func (cmd *scheduleInterruptCommand) Run(ctx context.Context, c *console.Console
 	c.Success("Interrupt signal sent.")
 
 	return nil
+}
+
+// scheduleCacheName returns the configured name of the scheduler's cache
+// store, or fallback when UseCache installed another store.
+func (a *App) scheduleCacheName(fallback string) string {
+	if a.schedule.Cache() == a.cache {
+		return cmp.Or(a.Config().Cache.Store, fallback)
+	}
+
+	return fallback
 }
