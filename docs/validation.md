@@ -525,7 +525,11 @@ type RenameTeam struct {
 
 func (f *RenameTeam) Rules() validation.Rules {
 	return validation.For(f,
-		rule.Field(&f.Name, rule.Required, rule.Max(255), rule.Unique("teams", "name").Ignore(f.team.ID)),
+		rule.Field(&f.Name,
+			rule.Required,
+			rule.Max(255),
+			rule.Unique("teams", "name").Ignore(f.team.ID),
+		),
 	)
 }
 
@@ -1038,7 +1042,11 @@ func (f *UpdateEmail) Rules(r *web.Request) (validation.Rules, error) {
 	user := r.User[models.User]()
 
 	return validation.For(f,
-		rule.Field(&f.Email, rule.Required, rule.Email, rule.Unique("users", "email").Ignore(user.ID)),
+		rule.Field(&f.Email,
+			rule.Required,
+			rule.Email,
+			rule.Unique("users", "email").Ignore(user.ID),
+		),
 	), nil
 }
 ```
@@ -1051,7 +1059,10 @@ func (f *UpdateEmail) Rules(r *web.Request) (validation.Rules, error) {
 Sometimes only some rows should count, such as categories that haven't been archived. `Where` limits a `Unique` or `Exists` rule to the rows whose column holds a value, or is null when the value is `nil`. For example, this rule only accepts categories that aren't archived:
 
 ```go
-rule.Field(&f.CategoryID, rule.Required, rule.Exists("categories", "id").Where("archived_at", nil))
+rule.Field(&f.CategoryID,
+	rule.Required,
+	rule.Exists("categories", "id").Where("archived_at", nil),
+)
 ```
 
 For conditions that `Where` can't express, `WhereGroup` takes a function that adds them to a [query](queries.md). Laravel puts the conditions in parentheses, so an `OrWhere` stays inside them. For example, in a `Rules` method that takes the request, this rule accepts a public category or one the user owns:
@@ -1086,7 +1097,11 @@ func (f *StoreInvitation) Rules(r *web.Request) (validation.Rules, error) {
 	}
 
 	return validation.For(f,
-		rule.Field(&f.Email, rule.Required, rule.Email, rule.Unique("members", "email").Where("team_id", team)),
+		rule.Field(&f.Email,
+			rule.Required,
+			rule.Email,
+			rule.Unique("members", "email").Where("team_id", team),
+		),
 	), nil
 }
 
@@ -1231,7 +1246,9 @@ func (f *StoreShipment) Rules() validation.Rules {
 Because `r.Bind` decodes form checkboxes (`"on"`, `"yes"`, `"1"`) and JSON booleans into `bool` fields, you may check a checkbox field directly, as in `rule.When(f.Gift, rule.Required)`. To check whether a field was sent at all, declare it as [`validation.Sometimes`](#fields-a-request-may-leave-out) and check `f.Email.Present`. To check a field inside an optional nested struct pointer, guard against `nil` first:
 
 ```go
-rule.Field(&f.Phone, rule.When(f.Billing != nil && f.Billing.Country == "US", rule.Required))
+rule.Field(&f.Phone,
+	rule.When(f.Billing != nil && f.Billing.Country == "US", rule.Required),
+)
 ```
 
 <a name="nested-objects"></a>
@@ -1287,7 +1304,10 @@ type StoreOrder struct {
 func (f *StoreOrder) Rules() validation.Rules {
 	return validation.For(f,
 		rule.Field(&f.Items, rule.Required, rule.Max(50)),
-		rule.Field(&f.Tags, rule.Max(10), rule.Each(rule.Required, rule.Max(50), rule.Distinct)),
+		rule.Field(&f.Tags,
+			rule.Max(10),
+			rule.Each(rule.Required, rule.Max(50), rule.Distinct),
+		),
 	)
 }
 
@@ -1331,7 +1351,11 @@ type UpdatePreferences struct {
 
 func (f *UpdatePreferences) Rules() validation.Rules {
 	return validation.For(f,
-		rule.Field(&f.Preferences, rule.Required, rule.AllowedKeys("theme", "locale"), rule.RequiredKeys("theme")),
+		rule.Field(&f.Preferences,
+			rule.Required,
+			rule.AllowedKeys("theme", "locale"),
+			rule.RequiredKeys("theme"),
+		),
 	)
 }
 ```
