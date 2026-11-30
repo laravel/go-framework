@@ -1045,7 +1045,7 @@ The comparison follows the column's collation. A MySQL column with a case-insens
 <a name="ignoring-a-row"></a>
 #### Ignoring a row
 
-When users update their profile, their current email address is already in the `users` table, so a plain `Unique` rule reports it as taken. Build the rules from the request, where you know whose row it is, and skip that row with `Ignore`. This handler runs behind the [`auth.Authenticate` middleware](authentication.md#protecting-routes), so `r.User` always returns a user:
+When users update their profile, their current email address is already in the `users` table, so a plain `Unique` rule reports it as taken. Accept the request in your `Rules` method and call `Ignore` with the authenticated user to skip their row. Since this route runs behind the [`auth.Authenticate` middleware](authentication.md#protecting-routes), `r.User` always returns the logged-in user:
 
 ```go
 package profile
