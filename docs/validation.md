@@ -317,6 +317,8 @@ In your view, pass the bag's name to `error` or `errors` to read that form's mes
 {{with error "email" "login"}}<p class="error">{{.}}</p>{{end}}
 ```
 
+Error bags separate messages, not old input. If both forms use `{{old "email"}}`, both show the email from the failed submission. To restore each form's value independently, use different field names and match them in your Go structs and templates.
+
 Inertia pages receive a named bag's errors under its name, as in `errors.login.email`. JSON responses don't name the bag.
 
 <a name="request-hooks"></a>
