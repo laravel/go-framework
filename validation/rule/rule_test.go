@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
+	"net/netip"
 	"reflect"
 	"slices"
 	"strconv"
@@ -17,6 +19,7 @@ import (
 
 	laravel "go.laravel.com"
 	"go.laravel.com/laraveltest"
+	"go.laravel.com/numeric"
 	"go.laravel.com/validation"
 	"go.laravel.com/validation/rule"
 )
@@ -1339,5 +1342,414 @@ func TestLargeFailingWildcardListOrdersAndFormatsInLinearTime(t *testing.T) {
 	}
 	if failed[count-1].Field != "tags.4999" || failed[count-1].Messages[0] != "Tag #5000 must be at least 1." {
 		t.Fatalf("last error = %+v", failed[count-1])
+	}
+}
+
+type badRulesReturnErr struct {
+	Name string `json:"name"`
+}
+
+func (*badRulesReturnErr) Rules() (validation.Rules, error) { return validation.Rules{}, nil }
+
+type badRulesParam struct {
+	Name string `json:"name"`
+}
+
+func (*badRulesParam) Rules(_ int) validation.Rules { return validation.Rules{} }
+
+type nestedBadRulesParent struct {
+	Child *badRulesParam `json:"child"`
+}
+
+func TestAmbiguousJSONTagsAndUnsupportedRulesPanics(t *testing.T) {
+	expectPanic := func(t *testing.T, want string, fn func()) {
+		t.Helper()
+		defer func() {
+			value := recover()
+			if value == nil || !strings.Contains(fmt.Sprint(value), want) {
+				t.Errorf("recovered %v, want panic containing %q", value, want)
+			}
+		}()
+		fn()
+	}
+
+	t.Run("unreferenced wildcard or dotted JSON tag on parent or nested struct panics", func(t *testing.T) {
+		type starParent struct {
+			Billing *address `json:"*"`
+		}
+		type dotParent struct {
+			Billing address `json:"billing.contact"`
+		}
+		type nestedStar struct {
+			Inner *starParent `json:"inner"`
+		}
+
+		// Type-only validation (Target == nil) must not turn json:"*" into a wildcard.
+		expectPanic(t, `JSON name "*"`, func() {
+			_, _ = validation.Validator{}.Validate(t.Context(), validation.Input{
+				Type: reflect.TypeFor[starParent](),
+				Data: map[string]any{"other": map[string]any{}},
+			})
+		})
+		// Bound validation panics even when Billing is nil and parent has no Rules().
+		expectPanic(t, `JSON name "*"`, func() {
+			_, _ = validation.Validator{}.Validate(t.Context(), validation.Input{
+				Target: &starParent{},
+				Data:   map[string]any{},
+			})
+		})
+		expectPanic(t, `JSON name "billing.contact"`, func() {
+			_, _ = validation.Validator{}.Validate(t.Context(), validation.Input{
+				Target: &dotParent{},
+				Data:   map[string]any{},
+			})
+		})
+		// Even a nil pointer to a nested struct with a bad JSON tag panics immediately.
+		expectPanic(t, `JSON name "*"`, func() {
+			_, _ = validation.Validator{}.Validate(t.Context(), validation.Input{
+				Target: &nestedStar{},
+				Data:   map[string]any{},
+			})
+		})
+	})
+
+	t.Run("unsupported Rules signatures panic on root and nested structs", func(t *testing.T) {
+		expectPanic(t, "cannot be called here", func() {
+			_, _ = validation.Validator{}.Validate(t.Context(), validation.Input{
+				Type: reflect.TypeFor[badRulesReturnErr](),
+				Data: map[string]any{},
+			})
+		})
+		expectPanic(t, "cannot be called here", func() {
+			_, _ = validation.Validator{}.Validate(t.Context(), validation.Input{
+				Target: &nestedBadRulesParent{},
+				Data:   map[string]any{},
+			})
+		})
+	})
+}
+
+var embeddedRuleCalls int
+
+type EmbeddedAddress struct {
+	Street string `json:"street"`
+	City   string `json:"city"`
+}
+
+func (a *EmbeddedAddress) Rules() validation.Rules {
+	embeddedRuleCalls++
+	return validation.For(a,
+		rule.Field(&a.Street, rule.Required),
+		rule.Field(&a.City, rule.Required, rule.Alpha),
+	)
+}
+
+type EmbeddedContact struct {
+	Email string `json:"email"`
+}
+
+func (c *EmbeddedContact) Rules() validation.Rules {
+	return validation.For(c, rule.Field(&c.Email, rule.Required, rule.Email))
+}
+
+type EmbeddedLevel1 struct {
+	EmbeddedAddress
+	Region string `json:"region"`
+}
+
+func (l *EmbeddedLevel1) Rules() validation.Rules {
+	return validation.For(l, rule.Field(&l.Region, rule.Required))
+}
+
+type customerWithOwnRules struct {
+	Name string `json:"name"`
+	EmbeddedAddress
+}
+
+func (c *customerWithOwnRules) Rules() validation.Rules {
+	return validation.For(c, rule.Field(&c.Name, rule.Required))
+}
+
+type customerInheritingRules struct {
+	Name string `json:"name"`
+	EmbeddedAddress
+}
+
+type customerTwoEmbeds struct {
+	EmbeddedAddress
+	EmbeddedContact
+}
+
+type customerMultiLevel struct {
+	EmbeddedLevel1
+}
+
+type customerShadowingCity struct {
+	EmbeddedAddress
+	City int `json:"city"`
+}
+
+func (c *customerShadowingCity) Rules() validation.Rules {
+	return validation.For(c, rule.Field(&c.City, rule.Min(10)))
+}
+
+type customerPointerEmbed struct {
+	Name string `json:"name"`
+	*EmbeddedAddress
+}
+
+type wrapperPointerEmbed struct {
+	Customer customerPointerEmbed `json:"customer"`
+}
+
+func TestEmbeddedStructRulesRunOnceAndRespectShadowing(t *testing.T) {
+	t.Run("embedded Rules run alongside outer Rules", func(t *testing.T) {
+		target := &customerWithOwnRules{}
+		got := validateTarget(t, target, map[string]any{})
+		want := map[string][]string{
+			"name":   {"The name field is required."},
+			"street": {"The street field is required."},
+			"city":   {"The city field is required."},
+		}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("errors differ (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("promoted Rules from embedded struct run exactly once", func(t *testing.T) {
+		embeddedRuleCalls = 0
+		target := &customerInheritingRules{}
+		got := validateTarget(t, target, map[string]any{})
+		want := map[string][]string{
+			"street": {"The street field is required."},
+			"city":   {"The city field is required."},
+		}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("errors differ (-want +got):\n%s", diff)
+		}
+		if embeddedRuleCalls != 1 {
+			t.Errorf("EmbeddedAddress.Rules called %d times, want 1", embeddedRuleCalls)
+		}
+
+		// Type-only mode also invokes EmbeddedAddress.Rules exactly once.
+		embeddedRuleCalls = 0
+		got = validateAs(t, reflect.TypeFor[customerInheritingRules](), validation.Rules{}, map[string]any{})
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("type-only errors differ (-want +got):\n%s", diff)
+		}
+		if embeddedRuleCalls != 1 {
+			t.Errorf("type-only EmbeddedAddress.Rules called %d times, want 1", embeddedRuleCalls)
+		}
+	})
+
+	t.Run("two embedded structs both run their Rules", func(t *testing.T) {
+		target := &customerTwoEmbeds{}
+		got := validateTarget(t, target, map[string]any{"city": "123", "email": "not-an-email"})
+		want := map[string][]string{
+			"street": {"The street field is required."},
+			"city":   {"The city field must only contain letters."},
+			"email":  {"The email field must be a valid email address."},
+		}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("errors differ (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("multi-level embedding runs Rules at every level", func(t *testing.T) {
+		target := &customerMultiLevel{}
+		got := validateTarget(t, target, map[string]any{})
+		want := map[string][]string{
+			"street": {"The street field is required."},
+			"city":   {"The city field is required."},
+			"region": {"The region field is required."},
+		}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("errors differ (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("outer field shadowing embedded field skips embedded rules for shadowed field", func(t *testing.T) {
+		target := &customerShadowingCity{City: 20}
+		got := validateTarget(t, target, map[string]any{"street": "Main", "city": 20.0})
+		if len(got) != 0 {
+			t.Errorf("expected shadowed int city=20 to pass without embedded Alpha rule, got %v", got)
+		}
+
+		target2 := &customerShadowingCity{City: 5}
+		got2 := validateTarget(t, target2, map[string]any{"city": 5.0})
+		want2 := map[string][]string{
+			"street": {"The street field is required."},
+			"city":   {"The city field must be at least 10."},
+		}
+		if diff := cmp.Diff(want2, got2); diff != "" {
+			t.Errorf("errors differ (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("embedded pointer struct skips when nil and runs when non-nil", func(t *testing.T) {
+		// Nil pointer embed in bound Target must not panic and skips its Rules.
+		got := validateTarget(t, &customerPointerEmbed{Name: "Taylor"}, map[string]any{"name": "Taylor"})
+		if len(got) != 0 {
+			t.Errorf("nil pointer embed produced unexpected errors: %v", got)
+		}
+
+		// Non-nil pointer embed runs its Rules.
+		got = validateTarget(t, &customerPointerEmbed{Name: "Taylor", EmbeddedAddress: &EmbeddedAddress{}}, map[string]any{"name": "Taylor"})
+		want := map[string][]string{
+			"street": {"The street field is required."},
+			"city":   {"The city field is required."},
+		}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("non-nil pointer embed errors differ (-want +got):\n%s", diff)
+		}
+
+		// Type-only mode skips embedded pointer struct when parent object is absent or null,
+		// and runs when parent object is present.
+		got = validateAs(t, reflect.TypeFor[wrapperPointerEmbed](), validation.Rules{}, map[string]any{})
+		if len(got) != 0 {
+			t.Errorf("absent parent produced unexpected errors: %v", got)
+		}
+		got = validateAs(t, reflect.TypeFor[wrapperPointerEmbed](), validation.Rules{}, map[string]any{"customer": map[string]any{}})
+		want = map[string][]string{
+			"customer.street": {"The customer.street field is required."},
+			"customer.city":   {"The customer.city field is required."},
+		}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("present parent errors differ (-want +got):\n%s", diff)
+		}
+	})
+}
+
+func TestExactNumericBoundsAvoidFloat64PrecisionLoss(t *testing.T) {
+	type bigBounds struct {
+		MaxInt     int64           `json:"max_int"`
+		MinInt     int64           `json:"min_int"`
+		BetweenInt int64           `json:"between_int"`
+		SizeInt    int64           `json:"size_int"`
+		MultInt    int64           `json:"mult_int"`
+		MaxUint    uint64          `json:"max_uint"`
+		MaxDec     numeric.Decimal `json:"max_dec"`
+		MinDec     numeric.Decimal `json:"min_dec"`
+	}
+
+	var f bigBounds
+	rules := validation.For(&f,
+		rule.Field(&f.MaxInt, rule.Max(int64(9007199254740992))),
+		rule.Field(&f.MinInt, rule.Min(int64(9007199254740993))),
+		rule.Field(&f.BetweenInt, rule.Between(int64(9007199254740992), int64(9007199254740994))),
+		rule.Field(&f.SizeInt, rule.Size(int64(9007199254740993))),
+		rule.Field(&f.MultInt, rule.MultipleOf(int64(9007199254740993))),
+		rule.Field(&f.MaxUint, rule.Max(uint64(math.MaxUint64-1))),
+		rule.Field(&f.MaxDec, rule.Max(100)),
+		rule.Field(&f.MinDec, rule.Min(100)),
+	)
+
+	failed, err := validation.Validator{Rules: rules}.Validate(t.Context(), validation.Input{
+		Type: reflect.TypeFor[bigBounds](),
+		Data: map[string]any{
+			"max_int":     int64(9007199254740993),
+			"min_int":     int64(9007199254740992),
+			"between_int": int64(9007199254740995),
+			"size_int":    int64(9007199254740992),
+			"mult_int":    int64(9007199254740992),
+			"max_uint":    float64(18446744073709551615),
+			"max_dec":     "100.00000000000000001",
+			"min_dec":     "99.99999999999999999",
+		},
+		NumberText: map[jsontext.Pointer]string{
+			"/max_uint": "18446744073709551615",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string][]string{}
+	for field, msgs := range failed.All() {
+		got[field] = msgs
+	}
+	want := map[string][]string{
+		"max_int":     {"The max int field must not be greater than 9007199254740992."},
+		"min_int":     {"The min int field must be at least 9007199254740993."},
+		"between_int": {"The between int field must be between 9007199254740992 and 9007199254740994."},
+		"size_int":    {"The size int field must be 9007199254740993."},
+		"mult_int":    {"The mult int field must be a multiple of 9007199254740993."},
+		"max_uint":    {"The max uint field must not be greater than 18446744073709551614."},
+		"max_dec":     {"The max dec field must not be greater than 100."},
+		"min_dec":     {"The min dec field must be at least 100."},
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("errors differ (-want +got):\n%s", diff)
+	}
+}
+
+type coercedRulesForm struct {
+	FromID int64           `json:"from_id"`
+	ToID   int64           `json:"to_id"`
+	FlagA  bool            `json:"flag_a"`
+	FlagB  bool            `json:"flag_b"`
+	Start  time.Time       `json:"start"`
+	End    time.Time       `json:"end"`
+	IDs    []int           `json:"ids"`
+	Flags  []bool          `json:"flags"`
+	Code   int             `json:"code"`
+	Active bool            `json:"active"`
+	IP     netip.Addr      `json:"ip"`
+	Amount numeric.Decimal `json:"amount"`
+}
+
+func (f *coercedRulesForm) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.ToID, rule.Different(&f.FromID)),
+		rule.Field(&f.FlagB, rule.Different(&f.FlagA)),
+		rule.Field(&f.End, rule.Different(&f.Start)),
+		rule.Field(&f.IDs, rule.DoesntContain(1), rule.Each(rule.Distinct)),
+		rule.Field(&f.Flags, rule.DoesntContain(true), rule.Each(rule.Distinct)),
+		rule.Field(&f.Code, rule.NotIn(1)),
+		rule.Field(&f.Active, rule.NotIn(true)),
+		rule.Field(&f.IP, rule.NotIn("2001:db8::1")),
+		rule.Field(&f.Amount, rule.NotIn(10)),
+	)
+}
+
+func TestCoercedBoundValuesMatchComparisonMembershipAndDistinctRules(t *testing.T) {
+	t1 := time.Date(2026, 1, 1, 13, 0, 0, 0, time.FixedZone("CET", 3600))
+	t2 := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	target := &coercedRulesForm{
+		FromID: 42,
+		ToID:   42,
+		FlagA:  true,
+		FlagB:  true,
+		Start:  t1,
+		End:    t2,
+		IDs:    []int{1, 1, 1},
+		Flags:  []bool{true, true, true},
+		Code:   1,
+		Active: true,
+		IP:     netip.MustParseAddr("2001:0db8::1"),
+		Amount: numeric.MustParse("10.00"),
+	}
+	got := validateTarget(t, target, map[string]any{
+		"from_id": 42.0,
+		"to_id":   "+42",
+		"flag_a":  true,
+		"flag_b":  "yes",
+		"start":   "2026-01-01T13:00:00+01:00",
+		"end":     "2026-01-01T12:00:00Z",
+		"ids":     []any{"1", "01", "+1"},
+		"flags":   []any{"yes", "on", "TRUE"},
+		"code":    "01",
+		"active":  "on",
+		"ip":      "2001:0db8::1",
+		"amount":  "10.00",
+	})
+	for _, field := range []string{
+		"to_id", "flag_b", "end",
+		"ids", "ids.0", "ids.1", "ids.2",
+		"flags", "flags.0", "flags.1", "flags.2",
+		"code", "active", "ip", "amount",
+	} {
+		if len(got[field]) == 0 {
+			t.Errorf("expected %s to fail validation, got errors: %v", field, got)
+		}
 	}
 }

@@ -5,6 +5,8 @@ import (
 	"encoding"
 	"encoding/json/jsontext"
 	"maps"
+	"math"
+	"math/big"
 	"net/netip"
 	"reflect"
 	"slices"
@@ -135,19 +137,19 @@ func (b *binder) decode(target reflect.Value, value any, path jsontext.Pointer) 
 			b.fail(path, "boolean")
 		}
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		number, ok := integer(value)
+		number, ok := b.integer(value, path)
 		if ok && !target.OverflowInt(number) {
 			target.SetInt(number)
 		} else {
 			b.fail(path, "integer")
 		}
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-		number, ok := integer(value)
+		number, negative, ok := b.uinteger(value, path)
 		switch {
-		case ok && number < 0:
+		case negative:
 			b.failed[path] = validation.Failure{Rule: "min", Replace: map[string]string{"min": "0"}}
-		case ok && !target.OverflowUint(uint64(number)):
-			target.SetUint(uint64(number))
+		case ok && !target.OverflowUint(number):
+			target.SetUint(number)
 		default:
 			b.fail(path, "integer")
 		}
@@ -170,6 +172,22 @@ func (b *binder) decode(target reflect.Value, value any, path jsontext.Pointer) 
 			return
 		}
 		target.Set(reflect.MakeSlice(target.Type(), len(items), len(items)))
+		for i, item := range items {
+			b.decodeItem(target.Index(i), item, path.AppendToken(keys[i]))
+		}
+	case reflect.Array:
+		keys, items, ok := list(value)
+		if !ok {
+			b.fail(path, "list")
+			return
+		}
+		if len(items) > target.Len() {
+			b.failed[path] = validation.Failure{
+				Rule:    "max",
+				Replace: map[string]string{"max": strconv.Itoa(target.Len())},
+			}
+			return
+		}
 		for i, item := range items {
 			b.decodeItem(target.Index(i), item, path.AppendToken(keys[i]))
 		}
@@ -276,10 +294,9 @@ func (b *binder) uploaded(value any, path jsontext.Pointer) any {
 
 // decodeItem decodes an item of a list or map, or the value of a
 // [validation.Sometimes] the input sends. Rules skip a null, so one that a
-// value type such as int64 would hold as its zero, an ID the rules never
-// checked, fails as required instead. A pointer, interface, list, or map
-// holds the null as nil, and a struct's own rules check its fields. A struct
-// that decodes text, such as a time.Time, is a value.
+// non-nilable value type (such as int64, Address, or [3]int) would hold as its
+// zero value fails as required instead. Pointers, interfaces, slices, and maps
+// hold null as nil.
 func (b *binder) decodeItem(target reflect.Value, item any, path jsontext.Pointer) {
 	if item == nil && len(b.files[path]) == 0 && holdsValue(target.Type()) {
 		b.fail(path, "required")
@@ -292,8 +309,6 @@ func holdsValue(t reflect.Type) bool {
 	switch t.Kind() {
 	case reflect.Pointer, reflect.Interface, reflect.Slice, reflect.Map:
 		return false
-	case reflect.Struct:
-		return reflect.PointerTo(t).Implements(textUnmarshaler)
 	}
 
 	return true
@@ -403,6 +418,8 @@ func truth(value any) (truth, ok bool) {
 		return value, true
 	case float64:
 		return value == 1, value == 0 || value == 1
+	case int64:
+		return value == 1, value == 0 || value == 1
 	case string:
 		switch strings.ToLower(value) {
 		case "1", "true", "on", "yes":
@@ -415,18 +432,86 @@ func truth(value any) (truth, ok bool) {
 	return false, false
 }
 
-func integer(value any) (int64, bool) {
+func (b *binder) integer(value any, path jsontext.Pointer) (int64, bool) {
 	switch value := value.(type) {
 	case int64:
 		return value, true
 	case float64:
-		return int64(value), value == float64(int64(value))
+		if text, ok := b.numberText[path]; ok {
+			rat, ok := new(big.Rat).SetString(strings.TrimSpace(text))
+			if !ok || !rat.IsInt() || !rat.Num().IsInt64() {
+				return 0, false
+			}
+			return rat.Num().Int64(), true
+		}
+		if math.IsNaN(value) || math.IsInf(value, 0) || value != math.Trunc(value) || value < math.MinInt64 || value >= math.MaxInt64 {
+			return 0, false
+		}
+		return int64(value), true
 	case string:
 		number, err := strconv.ParseInt(strings.TrimSpace(value), 10, 64)
 		return number, err == nil
 	}
 
 	return 0, false
+}
+
+func (b *binder) uinteger(value any, path jsontext.Pointer) (val uint64, negative, ok bool) {
+	switch value := value.(type) {
+	case int64:
+		if value < 0 {
+			return 0, true, false
+		}
+		return uint64(value), false, true
+	case float64:
+		if text, hasText := b.numberText[path]; hasText {
+			rat, ok := new(big.Rat).SetString(strings.TrimSpace(text))
+			if !ok || !rat.IsInt() {
+				return 0, false, false
+			}
+			if rat.Sign() < 0 {
+				return 0, true, false
+			}
+			if !rat.Num().IsUint64() {
+				return 0, false, false
+			}
+			return rat.Num().Uint64(), false, true
+		}
+		if math.IsNaN(value) || math.IsInf(value, 0) || value != math.Trunc(value) {
+			return 0, false, false
+		}
+		if value < 0 {
+			return 0, true, false
+		}
+		if value >= float64(uint64(1)<<63)*2 {
+			return 0, false, false
+		}
+		return uint64(value), false, true
+	case string:
+		trimmed := strings.TrimSpace(value)
+		if trimmed == "" {
+			return 0, false, false
+		}
+		if strings.HasPrefix(trimmed, "-") {
+			if n, ok := new(big.Int).SetString(trimmed, 10); ok {
+				if n.Sign() == 0 {
+					return 0, false, true
+				}
+				return 0, true, false
+			}
+			return 0, false, false
+		}
+		if strings.HasPrefix(trimmed, "+") {
+			if len(trimmed) < 2 || trimmed[1] < '0' || trimmed[1] > '9' {
+				return 0, false, false
+			}
+			trimmed = trimmed[1:]
+		}
+		number, err := strconv.ParseUint(trimmed, 10, 64)
+		return number, false, err == nil
+	}
+
+	return 0, false, false
 }
 
 // list returns value as a list, with the key of each item in the input. A

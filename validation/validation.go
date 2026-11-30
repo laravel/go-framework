@@ -168,6 +168,18 @@ func (e Errors) MarshalJSONTo(enc *jsontext.Encoder) error {
 	return enc.WriteToken(jsontext.EndObject)
 }
 
+// RuleResolver resolves validation rules for structs that declare a Rules
+// method with a caller-specific signature beyond Rules() Rules, such as web's
+// Rules(*web.Request) (Rules, error).
+type RuleResolver interface {
+	// SupportsRules reports whether ResolveRules can invoke the Rules method on
+	// pointer type t.
+	SupportsRules(t reflect.Type) bool
+	// ResolveRules invokes target's Rules method and returns its rules or any
+	// error it produces.
+	ResolveRules(target any) (Rules, error)
+}
+
 // Input holds the parsed request data, uploaded files, target struct type or
 // bound struct pointer, and binding mismatches checked by a [Validator].
 type Input struct {
@@ -190,6 +202,9 @@ type Input struct {
 	// NumberText holds original JSON number tokens keyed by JSON Pointer when
 	// Data's numeric values lose their spelling or precision.
 	NumberText map[jsontext.Pointer]string
+	// RuleResolver optionally invokes caller-specific Rules signatures on the
+	// root form, embedded structs, and nested structs.
+	RuleResolver RuleResolver
 }
 
 // Validator checks an [Input] against a set of rules.
@@ -216,7 +231,10 @@ func (v Validator) Validate(ctx context.Context, in Input) (Errors, error) {
 		}
 	}
 
-	run := v.prepare(in)
+	run, err := v.prepare(in)
+	if err != nil {
+		return nil, err
+	}
 	failed := run.mismatches(in)
 
 	// Group expanded matches by concrete pointer so rules from multiple
@@ -289,43 +307,56 @@ func (v Validator) Validate(ctx context.Context, in Input) (Errors, error) {
 }
 
 // prepare returns a run over in with v's rules (or the root struct's) and the
-// rules of every nested struct inside the form.
-func (v Validator) prepare(in Input) *run {
+// rules of every embedded and nested struct inside the form.
+func (v Validator) prepare(in Input) (*run, error) {
 	run := newRun(in)
 	own := v.Rules
 	if in.Target != nil {
 		rv := reflect.ValueOf(in.Target)
 		if rv.Kind() == reflect.Pointer && !rv.IsNil() && rv.Elem().Kind() == reflect.Struct {
-			checkMethods(rv.Elem().Type())
-			if !own.set {
-				if form, ok := in.Target.(interface{ Rules() Rules }); ok {
-					own = form.Rules()
+			t := rv.Elem().Type()
+			run.checkSchema(t, own.set, map[reflect.Type]bool{})
+			if !own.set && definesOwnMethod(t, "Rules") {
+				rs, ok, err := run.rulesOf(in.Target, t)
+				if err != nil {
+					return nil, err
+				}
+				if ok {
+					own = rs
 				}
 			}
 		}
 	} else if in.Type != nil && in.Type.Kind() == reflect.Struct {
-		checkMethods(in.Type)
-		if !own.set {
+		run.checkSchema(in.Type, own.set, map[reflect.Type]bool{})
+		if !own.set && definesOwnMethod(in.Type, "Rules") {
 			form := reflect.New(in.Type).Interface()
-			if form, ok := form.(interface{ Rules() Rules }); ok {
-				own = form.Rules()
+			rs, ok, err := run.rulesOf(form, in.Type)
+			if err != nil {
+				return nil, err
+			}
+			if ok {
+				own = rs
 			}
 		}
 	}
 	if own.set {
-		run.addRules(nil, true, nil, own)
+		run.addRules(nil, true, nil, own, nil)
 	}
 
 	if in.Target != nil {
 		rv := reflect.ValueOf(in.Target)
 		if rv.Kind() == reflect.Pointer && !rv.IsNil() && rv.Elem().Kind() == reflect.Struct {
-			run.gatherValue(rv, nil, map[uintptr]bool{})
+			if err := run.gatherValue(rv, nil, map[uintptr]bool{}); err != nil {
+				return nil, err
+			}
 		}
 	} else if in.Type != nil {
-		run.gatherType(in.Type, nil, nil, map[reflect.Type]int{})
+		if err := run.gatherType(in.Type, nil, nil, map[reflect.Type]int{}); err != nil {
+			return nil, err
+		}
 	}
 
-	return run
+	return run, nil
 }
 
 // Mismatches returns [Errors] for every entry in in.Invalid, ordered to match
@@ -338,9 +369,19 @@ func (in Input) Mismatches() Errors {
 
 // newRun returns a run over in with no rules yet.
 func newRun(in Input) *run {
+	var target reflect.Value
+	if in.Target != nil {
+		rv := reflect.ValueOf(in.Target)
+		if rv.Kind() == reflect.Pointer && !rv.IsNil() && rv.Elem().Kind() == reflect.Struct {
+			target = rv.Elem()
+		}
+	}
+
 	return &run{
 		data:          withFiles(in),
 		root:          in.Type,
+		target:        target,
+		resolver:      in.RuleResolver,
 		counts:        map[repeatKey]map[string]int{},
 		numbers:       in.NumberText,
 		invalidInputs: in.Invalid,
@@ -373,6 +414,8 @@ type run struct {
 	invalidMsgs   []scopedText
 	data          map[string]any
 	root          reflect.Type
+	target        reflect.Value
+	resolver      RuleResolver
 	counts        map[repeatKey]map[string]int
 	numbers       map[jsontext.Pointer]string
 	invalidInputs map[jsontext.Pointer]Failure

@@ -7,7 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"reflect"
-	"slices"
+	"runtime"
 	"strings"
 
 	"go.laravel.com/internal/dot"
@@ -60,13 +60,14 @@ import (
 // Values that do not fit their target field type fail the corresponding type
 // rule and skip remaining rules on that field: string, integer (or min for
 // negative values in unsigned types), numeric for floats, boolean, array for
-// structs and maps, list for slices, file for uploads, and invalid for
-// [encoding.TextUnmarshaler] types such as [time.Time]. A null item in a
-// list or map of values, such as a null in []int64, fails the required rule,
-// because rules skip null and the item would otherwise hold a zero no rule
-// checked, and so does a null sent for a [validation.Sometimes] of a value,
-// such as a Sometimes[int]. Declare pointers, such as []*int64 or
-// Sometimes[*int], to accept null.
+// structs and maps, list for slices and arrays, file for uploads, and invalid
+// for [encoding.TextUnmarshaler] types such as [time.Time]. A null item in a
+// list or map of value types, such as a null in []int64 or []Address, fails the
+// required rule, because rules skip null and the item would otherwise hold a
+// zero value no rule checked, and so does a null sent for a
+// [validation.Sometimes] of a value type, such as a Sometimes[int] or
+// Sometimes[Address]. Declare pointers, such as []*int64 or Sometimes[*int], to
+// accept null.
 //
 // An upload shares its path with no other input. Text at an upload's path
 // or on the way to it, such as avatar=x beside an avatar upload, and uploads
@@ -118,13 +119,169 @@ func (r *Request) ValidateInInto(bag string, dst any) error {
 	return r.check(dst, true)
 }
 
-// authorize runs the form's Authorize method, if it has one.
-func (r *Request) authorize(form any) error {
-	if form, ok := form.(interface{ Authorize(r *Request) error }); ok {
-		return form.Authorize(r)
+var authorizeType = reflect.TypeFor[interface{ Authorize(r *Request) error }]()
+
+// authorize validates Authorize method placement/signatures across dst's struct
+// schema and runs Authorize on the root form and any anonymous embedded
+// structs. Nested non-embedded structs defining Authorize panic so authorization
+// checks are never silently skipped.
+func (r *Request) authorize(dst any) error {
+	rv := reflect.ValueOf(dst)
+	if rv.Kind() != reflect.Pointer || rv.IsNil() || rv.Elem().Kind() != reflect.Struct {
+		if form, ok := dst.(interface{ Authorize(r *Request) error }); ok {
+			return form.Authorize(r)
+		}
+		return nil
+	}
+
+	elem := rv.Elem()
+	checkAuthorizeSchema(elem.Type(), true, map[reflect.Type]bool{})
+
+	return r.authorizeStruct(elem, true)
+}
+
+func (r *Request) authorizeStruct(elem reflect.Value, isRoot bool) error {
+	t := elem.Type()
+	if definesOwnMethod(t, "Authorize") {
+		if err := structPtr(elem).(interface{ Authorize(r *Request) error }).Authorize(r); err != nil {
+			return err
+		}
+	} else if isRoot && !embeddedHasAuthorize(t, map[reflect.Type]bool{}) {
+		if form, ok := structPtr(elem).(interface{ Authorize(r *Request) error }); ok {
+			return form.Authorize(r)
+		}
+	}
+
+	for i := range t.NumField() {
+		f := t.Field(i)
+		if name, ok := dot.Name(f); !ok || name != "" {
+			continue
+		}
+		ev := elem.Field(i)
+		if ev.Kind() == reflect.Pointer {
+			if ev.IsNil() {
+				if embeddedHasAuthorize(f.Type.Elem(), map[reflect.Type]bool{}) {
+					panic(fmt.Sprintf("web: embedded pointer struct *%s on %s defines Authorize, which cannot run on a nil pointer; embed %s by value or initialize it before ValidateInto", f.Type.Elem(), t, f.Type.Elem()))
+				}
+				continue
+			}
+			ev = ev.Elem()
+		}
+		if err := r.authorizeStruct(ev, false); err != nil {
+			return err
+		}
 	}
 
 	return nil
+}
+
+func checkAuthorizeSchema(t reflect.Type, allowAuthorize bool, seen map[reflect.Type]bool) {
+	for t != nil {
+		if t.Kind() == reflect.Pointer {
+			t = t.Elem()
+			continue
+		}
+		if dot.Sometimes(t) {
+			t = t.Field(0).Type
+			continue
+		}
+		break
+	}
+	if t == nil {
+		return
+	}
+
+	switch t.Kind() {
+	case reflect.Slice, reflect.Array:
+		checkAuthorizeSchema(t.Elem(), false, seen)
+	case reflect.Map:
+		if t.Key().Kind() == reflect.String {
+			checkAuthorizeSchema(t.Elem(), false, seen)
+		}
+	case reflect.Struct:
+		ptrType := reflect.PointerTo(t)
+		if method, ok := ptrType.MethodByName("Authorize"); ok {
+			own := definesOwnMethod(t, "Authorize")
+			if own || !embeddedHasAuthorize(t, map[reflect.Type]bool{}) {
+				if !ptrType.Implements(authorizeType) {
+					panic(fmt.Sprintf("web: the Authorize method of %s has signature %s, so Laravel would ignore it: declare it as func (*%s) Authorize(*web.Request) error", t, method.Type, t))
+				}
+				if !allowAuthorize {
+					panic(fmt.Sprintf("web: nested struct %s defines Authorize, which only runs on the top-level form; call it from the root form's Authorize method or extract a struct without Authorize", t))
+				}
+			}
+		}
+		if seen[t] {
+			return
+		}
+		seen[t] = true
+
+		for i := range t.NumField() {
+			f := t.Field(i)
+			if name, ok := dot.Name(f); ok && name == "" {
+				checkAuthorizeSchema(f.Type, allowAuthorize, seen)
+			}
+		}
+		for _, field := range dot.Fields(t) {
+			checkAuthorizeSchema(field.Type, false, seen)
+		}
+	}
+}
+
+func structPtr(v reflect.Value) any {
+	if v.CanAddr() {
+		return v.Addr().Interface()
+	}
+	cp := reflect.New(v.Type())
+	cp.Elem().Set(v)
+
+	return cp.Interface()
+}
+
+func definesOwnMethod(t reflect.Type, name string) bool {
+	if m, ok := t.MethodByName(name); ok && !isAutogenerated(m) {
+		return true
+	}
+	if m, ok := reflect.PointerTo(t).MethodByName(name); ok && !isAutogenerated(m) {
+		return true
+	}
+
+	return false
+}
+
+func isAutogenerated(m reflect.Method) bool {
+	fn := runtime.FuncForPC(m.Func.Pointer())
+	if fn == nil {
+		return false
+	}
+	file, _ := fn.FileLine(m.Func.Pointer())
+
+	return file == "<autogenerated>"
+}
+
+func embeddedHasAuthorize(t reflect.Type, seen map[reflect.Type]bool) bool {
+	if seen[t] {
+		return false
+	}
+	seen[t] = true
+	if definesOwnMethod(t, "Authorize") {
+		return true
+	}
+	for i := range t.NumField() {
+		f := t.Field(i)
+		if name, ok := dot.Name(f); !ok || name != "" {
+			continue
+		}
+		et := f.Type
+		if et.Kind() == reflect.Pointer {
+			et = et.Elem()
+		}
+		if embeddedHasAuthorize(et, seen) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // Query binds and validates the request's query string parameters into a new
@@ -192,13 +349,7 @@ func (r *Request) QueryInto(dst any) error {
 	b := binder{failed: map[jsontext.Pointer]validation.Failure{}}
 	b.decode(elem, query, "")
 
-	v, err := r.validator(dst)
-	if err != nil {
-		return err
-	}
-
-	input := validation.Input{Data: query, Type: elem.Type(), Target: dst, Invalid: b.failed}
-	failed, err := v.Validate(r.Context(), input)
+	failed, err := r.validateQuery(dst, elem.Type(), query, b.failed)
 	if err != nil {
 		return err
 	}
@@ -206,31 +357,86 @@ func (r *Request) QueryInto(dst any) error {
 		return nil
 	}
 
-	// Check which failing top-level fields are required in this request: drop
-	// every failing top-level key and re-validate. Any field that still fails
-	// cannot fall back to its default and fails the request with 400.
-	failingTop := failingTopFields(failed, fields)
+	// Drop failing top-level query parameters, restore their defaults on dst,
+	// and re-validate until the remaining state either passes or reaches a
+	// fixed point. Re-running rules on the restored dst ensures rule.When and
+	// cross-field checks (such as LTE) evaluate against the final values.
+	firstSeen := map[string][]validation.FieldError{}
+	recordFirstErrors(firstSeen, failed, fields)
+
 	stripped := maps.Clone(query)
-	for name := range failingTop {
-		delete(stripped, name)
+	dropped := map[string]bool{}
+	current := failed
+
+	for {
+		newlyDropped := false
+		for name := range failingTopFields(current, fields) {
+			if _, present := stripped[name]; present {
+				delete(stripped, name)
+				dropped[name] = true
+				newlyDropped = true
+			}
+		}
+		if !newlyDropped {
+			break
+		}
+
+		restoreFields(elem, fields, defaults, dropped)
+		current, err = r.validateQuery(dst, elem.Type(), stripped, nil)
+		if err != nil {
+			return err
+		}
+		if len(current) == 0 {
+			return nil
+		}
+		recordFirstErrors(firstSeen, current, fields)
 	}
 
-	stillFailed, err := v.Validate(r.Context(), validation.Input{Data: stripped, Type: elem.Type(), Target: dst})
-	if err != nil {
-		return err
+	var strict validation.Errors
+	seenTop := map[string]bool{}
+	for _, fe := range current {
+		top := topFieldName(fe.Field, fields)
+		if seenTop[top] {
+			continue
+		}
+		seenTop[top] = true
+		if orig := firstSeen[top]; len(orig) > 0 {
+			strict = append(strict, orig...)
+		} else {
+			strict = append(strict, fe)
+		}
 	}
-	requiredTop := failingTopFields(stillFailed, fields)
 
-	strict := slices.DeleteFunc(failed, func(failure validation.FieldError) bool {
-		return !requiredTop[topFieldName(failure.Field, fields)]
+	invalid := &InputError{Fields: strict}
+
+	return &Error{Status: http.StatusBadRequest, Message: invalid.Error(), Err: invalid}
+}
+
+func (r *Request) validateQuery(dst any, typ reflect.Type, data map[string]any, invalid map[jsontext.Pointer]validation.Failure) (validation.Errors, error) {
+	return validation.Validator{}.Validate(r.Context(), validation.Input{
+		Data:         data,
+		Type:         typ,
+		Target:       dst,
+		Invalid:      invalid,
+		RuleResolver: requestRuleResolver{r},
 	})
-	if len(strict) > 0 {
-		invalid := &InputError{Fields: strict}
-		return &Error{Status: http.StatusBadRequest, Message: invalid.Error(), Err: invalid}
-	}
+}
 
+func recordFirstErrors(firstSeen map[string][]validation.FieldError, failed validation.Errors, fields []dot.Field) {
+	added := map[string]bool{}
+	for _, fe := range failed {
+		top := topFieldName(fe.Field, fields)
+		if _, exists := firstSeen[top]; exists && !added[top] {
+			continue
+		}
+		added[top] = true
+		firstSeen[top] = append(firstSeen[top], fe)
+	}
+}
+
+func restoreFields(elem reflect.Value, fields []dot.Field, defaults map[string]reflect.Value, dropped map[string]bool) {
 	for _, named := range fields {
-		if !failingTop[named.Name] {
+		if !dropped[named.Name] {
 			continue
 		}
 		if field, ok := fieldAt(elem, named.Index, false); ok {
@@ -241,8 +447,6 @@ func (r *Request) QueryInto(dst any) error {
 			}
 		}
 	}
-
-	return nil
 }
 
 func snapshotFields(target reflect.Value, fields []dot.Field) map[string]reflect.Value {
@@ -284,21 +488,24 @@ func topFieldName(path string, fields []dot.Field) string {
 	return name
 }
 
-// validator returns the validator for the form's rules. Rules that take the
-// request may read the form's bound fields, so it runs after binding.
-func (r *Request) validator(form any) (validation.Validator, error) {
-	var v validation.Validator
-	var err error
-	switch form := form.(type) {
-	case interface{ Rules() validation.Rules }:
-		v.Rules = form.Rules()
-	case interface {
-		Rules(r *Request) (validation.Rules, error)
-	}:
-		v.Rules, err = form.Rules(r)
-	}
+// requestRuleResolver invokes Rules(*Request) (validation.Rules, error) on
+// root, embedded, and nested form structs.
+type requestRuleResolver struct {
+	r *Request
+}
 
-	return v, err
+var requestRulesType = reflect.TypeFor[interface {
+	Rules(r *Request) (validation.Rules, error)
+}]()
+
+func (rr requestRuleResolver) SupportsRules(t reflect.Type) bool {
+	return t.Implements(requestRulesType)
+}
+
+func (rr requestRuleResolver) ResolveRules(target any) (validation.Rules, error) {
+	return target.(interface {
+		Rules(r *Request) (validation.Rules, error)
+	}).Rules(rr.r)
 }
 
 // Invalid returns a failed [*Response] attaching message as a validation error
@@ -351,16 +558,21 @@ func (r *Request) check(dst any, validate bool) error {
 		}
 	}
 
-	input := validation.Input{Data: in.data, Files: files, Type: target.Elem().Type(), Target: dst, Invalid: b.failed, NumberText: in.numberText}
+	input := validation.Input{
+		Data:         in.data,
+		Files:        files,
+		Type:         target.Elem().Type(),
+		Target:       dst,
+		Invalid:      b.failed,
+		NumberText:   in.numberText,
+		RuleResolver: requestRuleResolver{r},
+	}
 	var failed validation.Errors
 	if !validate {
 		failed = input.Mismatches()
 	} else {
-		v, err := r.validator(dst)
-		if err != nil {
-			return err
-		}
-		if failed, err = v.Validate(r.Context(), input); err != nil {
+		var err error
+		if failed, err = (validation.Validator{}).Validate(r.Context(), input); err != nil {
 			return err
 		}
 	}

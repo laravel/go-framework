@@ -23,6 +23,7 @@ import (
 	"go.laravel.com/lottery"
 	"go.laravel.com/middleware"
 	"go.laravel.com/model"
+	"go.laravel.com/numeric"
 	"go.laravel.com/rate"
 	"go.laravel.com/routing"
 	"go.laravel.com/validation"
@@ -336,6 +337,106 @@ func TestModelUniqueAndExistsQueryTheRequestsDatabase(t *testing.T) {
 		client.PutJSON("/api/model-users/1/email", map[string]any{"email": "taylor@laravel.com"}).AssertNoContent()
 		client.PutJSON("/api/model-users/2/email", map[string]any{"email": "taylor@laravel.com"}).
 			AssertInvalidMessage("email", "The email has already been taken.")
+	})
+}
+
+type coercedRecord struct {
+	ID       int64
+	Code     int64
+	Active   bool
+	StartsAt time.Time
+	Amount   numeric.Decimal
+}
+
+func (coercedRecord) TableName() string { return "apptest_coerced_records" }
+
+type coercedDBRuleForm struct {
+	Code     int64           `json:"code"`
+	Active   bool            `json:"active"`
+	StartsAt time.Time       `json:"starts_at"`
+	Amount   numeric.Decimal `json:"amount"`
+}
+
+func (f *coercedDBRuleForm) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Code, rule.Unique("apptest_coerced_records", "code"), model.Unique[coercedRecord]("code")),
+		rule.Field(&f.Active, rule.Exists("apptest_coerced_records", "active"), model.Exists[coercedRecord]("active")),
+		rule.Field(&f.StartsAt, rule.Unique("apptest_coerced_records", "starts_at"), model.Unique[coercedRecord]("starts_at")),
+		rule.Field(&f.Amount, rule.Unique("apptest_coerced_records", "amount"), model.Unique[coercedRecord]("amount")),
+	)
+}
+
+func TestDatabaseRulesUseBoundTypedValues(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		if _, err := conn.Exec(ctx, "drop table if exists apptest_coerced_records"); err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Schema().Create(ctx, "apptest_coerced_records", func(table *db.Blueprint) {
+			table.ID()
+			table.BigInteger("code")
+			table.Boolean("active")
+			table.Timestamp("starts_at")
+			table.Decimal("amount", 10, 2)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := model.Create(ctx, &coercedRecord{
+			Code:     42,
+			Active:   true,
+			StartsAt: time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC),
+			Amount:   numeric.MustParse("10.00"),
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		client := laraveltest.New(t, laravel.Options{
+			Config:  cfg,
+			Drivers: databaseDrivers,
+			Routes: laravel.Routes{API: func(route *routing.Router, _ *config.Config) {
+				route.Post("/coerced", func(r *web.Request) *web.Response {
+					if _, err := r.Validate[coercedDBRuleForm](); err != nil {
+						return web.Fail(err)
+					}
+					return web.NoContent()
+				})
+			}},
+		})
+
+		// Non-canonical spellings ("+42", "yes", +01:00 offset, "+10.00") bind to
+		// the exact stored values, so Unique must reject code/starts_at/amount
+		// while Exists must accept active="yes".
+		client.PostJSON("/api/coerced", map[string]any{
+			"code":      "+42",
+			"active":    "yes",
+			"starts_at": "2026-01-01T13:00:00+01:00",
+			"amount":    "+10.00",
+		}).AssertStatus(422).
+			AssertJSONPath("errors", map[string][]string{
+				"code":      {"The code has already been taken."},
+				"starts_at": {"The starts at has already been taken."},
+				"amount":    {"The amount has already been taken."},
+			})
+
+		// Active="no" binds to false, which does not exist in the table.
+		client.PostJSON("/api/coerced", map[string]any{
+			"code":      "042",
+			"active":    "no",
+			"starts_at": "2026-01-02T12:00:00Z",
+			"amount":    "20.00",
+		}).AssertStatus(422).
+			AssertJSONPath("errors", map[string][]string{
+				"code":   {"The code has already been taken."},
+				"active": {"The selected active is invalid."},
+			})
+
+		// Distinct values with active="on" pass all Unique and Exists checks.
+		client.PostJSON("/api/coerced", map[string]any{
+			"code":      "99",
+			"active":    "on",
+			"starts_at": "2026-01-02T12:00:00Z",
+			"amount":    "20.00",
+		}).AssertNoContent()
 	})
 }
 

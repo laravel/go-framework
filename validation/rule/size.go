@@ -67,34 +67,51 @@ var (
 // numeric value for numbers, item count for slices and maps, or kilobytes for
 // uploaded files.
 func Min[T Number](n T) Check {
-	limit := float64(n)
+	limit, text := exactNumber(n)
+	limitF := float64(n)
 
-	return sized("min", map[string]string{"min": format(limit)}, func(size float64) bool { return size >= limit })
+	return sized("min", map[string]string{"min": text},
+		func(size float64) bool { return size >= limitF },
+		func(size *big.Rat) bool { return limit != nil && size.Cmp(limit) >= 0 },
+	)
 }
 
 // Max requires a field's size to be at most n: Unicode characters for strings,
 // numeric value for numbers, item count for slices and maps, or kilobytes for
 // uploaded files.
 func Max[T Number](n T) Check {
-	limit := float64(n)
+	limit, text := exactNumber(n)
+	limitF := float64(n)
 
-	return sized("max", map[string]string{"max": format(limit)}, func(size float64) bool { return size <= limit })
+	return sized("max", map[string]string{"max": text},
+		func(size float64) bool { return size <= limitF },
+		func(size *big.Rat) bool { return limit != nil && size.Cmp(limit) <= 0 },
+	)
 }
 
 // Between requires a field's size to fall between min and max, inclusive.
 func Between[T Number](min, max T) Check {
-	low, high := float64(min), float64(max)
+	low, lowText := exactNumber(min)
+	high, highText := exactNumber(max)
+	lowF, highF := float64(min), float64(max)
 
-	return sized("between", map[string]string{"min": format(low), "max": format(high)}, func(size float64) bool {
-		return size >= low && size <= high
-	})
+	return sized("between", map[string]string{"min": lowText, "max": highText},
+		func(size float64) bool { return size >= lowF && size <= highF },
+		func(size *big.Rat) bool {
+			return low != nil && high != nil && size.Cmp(low) >= 0 && size.Cmp(high) <= 0
+		},
+	)
 }
 
 // Size requires a field's size to equal n exactly.
 func Size[T Number](n T) Check {
-	want := float64(n)
+	want, text := exactNumber(n)
+	wantF := float64(n)
 
-	return sized("size", map[string]string{"size": format(want)}, func(size float64) bool { return size == want })
+	return sized("size", map[string]string{"size": text},
+		func(size float64) bool { return size == wantF },
+		func(size *big.Rat) bool { return want != nil && size.Cmp(want) == 0 },
+	)
 }
 
 // GT requires the field's size to be strictly greater than the field pointed to
@@ -153,42 +170,65 @@ func decimal(places string, min, max int) Check {
 // arithmetic, so 0.3 passes MultipleOf(0.1) and 9007199254740993 fails
 // MultipleOf(2).
 func MultipleOf[T Number](n T) Check {
-	step, _ := new(big.Rat).SetString(format(float64(n)))
+	step, text := exactNumber(n)
 
 	return Check{
 		name: "multiple_of",
 		passes: func(f validation.Field) bool {
 			value, ok := f.Number()
-			if !ok || step.Sign() == 0 {
+			if !ok || step == nil || step.Sign() == 0 {
 				return false
 			}
-			return new(big.Rat).Quo(exact(f, value), step).IsInt()
+			val := exact(f, value)
+			return val != nil && new(big.Rat).Quo(val, step).IsInt()
 		},
-		replace: fixed(map[string]string{"value": format(float64(n))}),
+		replace: fixed(map[string]string{"value": text}),
 	}
 }
 
 // Contains requires a list or map field to include every value in values.
 //
-// Values are matched against items as sent by the request, so Contains(1) does
-// not match the string "1". Because HTML forms send all values as strings,
-// pass string arguments such as Contains("1") for form submissions.
+// On typed collections (such as []int or []bool), values match against the
+// bound element values so form strings such as "1" or "on" match 1 or true.
+// On untyped fields (such as []any), values are matched as sent by the request.
 func Contains[T Scalar](values ...T) Check {
+	targets := scalarTargets(values)
 	wanted := texts(values)
 
 	return Check{name: "contains", passes: func(f validation.Field) bool {
-		items := itemTexts[T](f)
-		return items != nil && !slices.ContainsFunc(wanted, func(value string) bool { return !slices.Contains(items, value) })
+		if !isList(f) {
+			return false
+		}
+		items := f.Items()
+		for _, target := range targets {
+			if !slices.ContainsFunc(items, func(item validation.Field) bool {
+				return matchesScalar(item, target, false)
+			}) {
+				return false
+			}
+		}
+		return true
 	}, replace: fixed(map[string]string{"values": joined(wanted)})}
 }
 
 // DoesntContain requires a list or map field to contain none of values.
 func DoesntContain[T Scalar](values ...T) Check {
+	targets := scalarTargets(values)
 	forbidden := texts(values)
 
 	return Check{name: "doesnt_contain", passes: func(f validation.Field) bool {
-		items := itemTexts[T](f)
-		return items != nil && !slices.ContainsFunc(forbidden, func(value string) bool { return slices.Contains(items, value) })
+		if !isList(f) {
+			return false
+		}
+		items := f.Items()
+		for _, target := range targets {
+			if slices.ContainsFunc(items, func(item validation.Field) bool {
+				return matchesScalar(item, target, false)
+			}) {
+				return false
+			}
+		}
+		return true
 	}, replace: fixed(map[string]string{"values": joined(forbidden)})}
 }
 
@@ -242,14 +282,39 @@ func keysOf(f validation.Field) ([]string, bool) {
 	return keys, true
 }
 
-func sized(name string, replace map[string]string, passes func(size float64) bool) Check {
+func sized(name string, replace map[string]string, cmpFloat func(size float64) bool, cmpRat func(size *big.Rat) bool) Check {
 	return Check{
 		name: name,
 		passes: func(f validation.Field) bool {
 			size, ok := f.Size()
-			return ok && passes(size)
+			if !ok {
+				return false
+			}
+			if f.Kind() == validation.Number {
+				if val := exact(f, size); val != nil {
+					return cmpRat(val)
+				}
+			}
+			return cmpFloat(size)
 		},
 		replace: fixed(replace),
+	}
+}
+
+func exactNumber[T Number](n T) (*big.Rat, string) {
+	v := reflect.ValueOf(n)
+	switch {
+	case v.CanInt():
+		i := v.Int()
+		return new(big.Rat).SetInt64(i), strconv.FormatInt(i, 10)
+	case v.CanUint():
+		u := v.Uint()
+		return new(big.Rat).SetInt(new(big.Int).SetUint64(u)), strconv.FormatUint(u, 10)
+	default:
+		f := v.Float()
+		text := strconv.FormatFloat(f, 'f', -1, v.Type().Bits())
+		rat, _ := new(big.Rat).SetString(text)
+		return rat, text
 	}
 }
 
@@ -268,7 +333,7 @@ func compared(name string, other any, passes func(size, limit float64) bool) Che
 				// Two numbers compare exactly, so 9007199254740993 sent
 				// as text is greater than 9007199254740992.
 				a, b := exact(f, size), exact(o, limit)
-				return passes(float64(a.Cmp(b)), 0)
+				return a != nil && b != nil && passes(float64(a.Cmp(b)), 0)
 			}
 			return passes(size, limit)
 		},
@@ -277,7 +342,7 @@ func compared(name string, other any, passes func(size, limit float64) bool) Che
 			if limit, ok := o.Size(); ok {
 				// A number reads as the request sent it, such as 1e3.
 				if o.Kind() == validation.Number {
-					return map[string]string{"value": strings.TrimSpace(o.String())}
+					return map[string]string{"value": strings.TrimSpace(o.NumberText())}
 				}
 				return map[string]string{"value": format(limit)}
 			}
@@ -291,6 +356,8 @@ func exact(f validation.Field, number float64) *big.Rat {
 	switch value := f.Value.(type) {
 	case int64:
 		return new(big.Rat).SetInt64(value)
+	case uint64:
+		return new(big.Rat).SetInt(new(big.Int).SetUint64(value))
 	case string, float64:
 		if exact, ok := new(big.Rat).SetString(strings.TrimSpace(f.NumberText())); ok {
 			return exact
@@ -300,30 +367,6 @@ func exact(f validation.Field, number float64) *big.Rat {
 	exact, _ := new(big.Rat).SetString(format(number))
 
 	return exact
-}
-
-// itemTexts returns the items of a list field as [texts] writes values of
-// T. When T is text, a number item has no text, so it matches no value.
-func itemTexts[T Scalar](f validation.Field) []string {
-	if !isList(f) {
-		return nil
-	}
-
-	text := reflect.TypeFor[T]().Kind() == reflect.String
-	items := []string{}
-	for _, item := range f.Items() {
-		switch item.Value.(type) {
-		case nil, []any, map[string]any:
-			continue
-		case float64, int64:
-			if text {
-				continue
-			}
-		}
-		items = append(items, item.String())
-	}
-
-	return items
 }
 
 func joined(values []string) string {

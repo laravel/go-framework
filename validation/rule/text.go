@@ -2,13 +2,17 @@ package rule
 
 import (
 	"encoding"
+	"math/big"
 	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
+	"go.laravel.com/internal/datetime"
+	"go.laravel.com/numeric"
 	"go.laravel.com/validation"
 )
 
@@ -55,7 +59,7 @@ var (
 	// Confirmed requires the field to match a sibling field named with a
 	// "_confirmation" suffix, such as "password_confirmation" for "password".
 	Confirmed = Check{name: "confirmed", passes: func(f validation.Field) bool {
-		return equal(f.Value, f.Other(f.Name()+"_confirmation").Value)
+		return equalFields(f, f.Other(f.Name()+"_confirmation"))
 	}}
 )
 
@@ -69,7 +73,7 @@ var (
 // must share one type, so pass a typed slice such as []string rather than
 // []any.
 func In[T Scalar](values ...T) Check {
-	allowed := texts(values)
+	allowed := scalarTargets(values)
 
 	return Check{name: "in", passes: func(f validation.Field) bool {
 		return !f.Empty() && everyItem(f, func(item validation.Field) bool { return chosen(allowed, item) })
@@ -79,7 +83,7 @@ func In[T Scalar](values ...T) Check {
 // NotIn requires the field not to equal any of values. For a list or map
 // field, none of its elements may equal any of values.
 func NotIn[T Scalar](values ...T) Check {
-	forbidden := texts(values)
+	forbidden := scalarTargets(values)
 
 	return Check{name: "not_in", passes: func(f validation.Field) bool {
 		return everyItem(f, func(item validation.Field) bool { return !chosen(forbidden, item) })
@@ -92,7 +96,7 @@ func Same[F any](other *F) Check {
 		name:     "same",
 		otherPtr: other,
 		passesRef: func(f validation.Field, otherPath string) bool {
-			return equal(f.Value, f.Other(otherPath).Value)
+			return equalFields(f, f.Other(otherPath))
 		},
 		replaceRef: otherLabelRef,
 	}
@@ -106,7 +110,7 @@ func Different[F any](other *F) Check {
 		otherPtr: other,
 		passesRef: func(f validation.Field, otherPath string) bool {
 			o := f.Other(otherPath)
-			return !o.Present || !equal(f.Value, o.Value)
+			return !o.Present || !equalFields(f, o)
 		},
 		replaceRef: otherLabelRef,
 	}
@@ -196,25 +200,306 @@ func textOf(f validation.Field) (string, bool) {
 	return "", false
 }
 
-// equal compares two input values as the request sent them, so "1" and 1
-// differ.
-func equal(a, b any) bool {
-	return reflect.DeepEqual(a, b)
+var (
+	decimalType       = reflect.TypeFor[numeric.Decimal]()
+	textMarshalerType = reflect.TypeFor[encoding.TextMarshaler]()
+)
+
+type scalarTarget struct {
+	text     string
+	rat      *big.Rat
+	isString bool
+	isBool   bool
+	boolVal  bool
 }
 
-// chosen reports whether a field's value is one of values. A bool is also
-// one of "1" and "" for true and false, as a form's checkbox would send it.
-func chosen(values []string, f validation.Field) bool {
-	switch value := f.Value.(type) {
+func scalarTargets[T Scalar](values []T) []scalarTarget {
+	out := make([]scalarTarget, len(values))
+	for i, value := range values {
+		if marshaler, ok := any(value).(encoding.TextMarshaler); ok {
+			if text, err := marshaler.MarshalText(); err == nil {
+				out[i] = scalarTarget{text: string(text)}
+				continue
+			}
+		}
+
+		v := reflect.ValueOf(value)
+		switch {
+		case v.Kind() == reflect.String:
+			out[i] = scalarTarget{text: v.String(), isString: true}
+		case v.Kind() == reflect.Bool:
+			b := v.Bool()
+			out[i] = scalarTarget{text: strconv.FormatBool(b), isBool: true, boolVal: b}
+		case v.CanInt():
+			n := v.Int()
+			out[i] = scalarTarget{text: strconv.FormatInt(n, 10), rat: new(big.Rat).SetInt64(n)}
+		case v.CanUint():
+			n := v.Uint()
+			out[i] = scalarTarget{text: strconv.FormatUint(n, 10), rat: new(big.Rat).SetInt(new(big.Int).SetUint64(n))}
+		default:
+			text := strconv.FormatFloat(v.Float(), 'f', -1, v.Type().Bits())
+			rat, _ := new(big.Rat).SetString(text)
+			out[i] = scalarTarget{text: text, rat: rat}
+		}
+	}
+
+	return out
+}
+
+// matchesScalar reports whether f's value matches target. For concrete Go field
+// types, comparisons use the bound (or coerced) typed value so form strings and
+// non-canonical spellings cannot bypass membership checks.
+func matchesScalar(f validation.Field, target scalarTarget, allowCheckbox bool) bool {
+	switch f.Value.(type) {
 	case nil, []any, map[string]any:
 		return false
-	case bool:
-		if slices.Contains(values, map[bool]string{true: "1", false: ""}[value]) {
+	}
+
+	if bound, ok := f.Bound(); ok {
+		switch v := bound.(type) {
+		case numeric.Decimal:
+			if fr, ok := new(big.Rat).SetString(v.String()); ok {
+				if target.rat != nil {
+					return fr.Cmp(target.rat) == 0
+				}
+				if tr, ok := new(big.Rat).SetString(strings.TrimSpace(target.text)); ok {
+					return fr.Cmp(tr) == 0
+				}
+			}
+			return v.String() == target.text
+		case time.Time:
+			if parsed, ok := datetime.Time(target.text); ok {
+				return v.Equal(parsed)
+			}
+			return f.String() == target.text
+		}
+		if tm, ok := bound.(encoding.TextMarshaler); ok {
+			text, err := tm.MarshalText()
+			return err == nil && string(text) == target.text
+		}
+
+		rv := reflect.ValueOf(bound)
+		switch {
+		case rv.Kind() == reflect.Bool:
+			b := rv.Bool()
+			if target.isBool {
+				return b == target.boolVal
+			}
+			if target.text == strconv.FormatBool(b) {
+				return true
+			}
+			return allowCheckbox && target.text == map[bool]string{true: "1", false: ""}[b]
+		case rv.Kind() == reflect.String:
+			return rv.String() == target.text
+		case rv.CanInt(), rv.CanUint(), rv.CanFloat():
+			if target.rat != nil {
+				br := boundRat(rv)
+				return br != nil && br.Cmp(target.rat) == 0
+			}
+			return canonicalNumberString(rv) == target.text
+		}
+	}
+
+	if typ := f.Type(); typ != nil && typ.Kind() != reflect.Interface {
+		switch {
+		case typ.Kind() == reflect.Bool:
+			if b, ok := parseBoolValue(f.Value); ok {
+				if target.isBool {
+					return b == target.boolVal
+				}
+				if target.text == strconv.FormatBool(b) {
+					return true
+				}
+				return allowCheckbox && target.text == map[bool]string{true: "1", false: ""}[b]
+			}
+		case typ == decimalType || (f.Kind() == validation.Number && !typ.Implements(textMarshalerType)):
+			if n, ok := f.Number(); ok {
+				if fr := exact(f, n); fr != nil {
+					if target.rat != nil {
+						return fr.Cmp(target.rat) == 0
+					}
+					if tr, ok := new(big.Rat).SetString(strings.TrimSpace(target.text)); ok {
+						return fr.Cmp(tr) == 0
+					}
+				}
+			}
+		case typ.Kind() == reflect.String && !typ.Implements(textMarshalerType):
+			text, ok := f.Value.(string)
+			return ok && text == target.text
+		}
+	}
+
+	if !allowCheckbox {
+		if target.isString {
+			switch f.Value.(type) {
+			case float64, int64, uint64:
+				return false
+			}
+		}
+		return f.String() == target.text
+	}
+
+	if b, ok := f.Value.(bool); ok {
+		if target.text == map[bool]string{true: "1", false: ""}[b] {
 			return true
 		}
 	}
 
-	return slices.Contains(values, f.String())
+	return f.String() == target.text
+}
+
+// equalFields compares two fields for Same, Different, and Confirmed. Concrete
+// Go field types compare by their bound (or coerced) values so 42, "42", "042",
+// and "+42" are equal for integer fields, and true, "yes", "on", and "TRUE" are
+// equal for boolean fields. Untyped any fields compare as sent by the request.
+func equalFields(a, b validation.Field) bool {
+	if !a.Present || !b.Present {
+		return !a.Present && !b.Present
+	}
+	if a.Value == nil || b.Value == nil {
+		return a.Value == nil && b.Value == nil
+	}
+
+	if ab, aOK := a.Bound(); aOK {
+		if bb, bOK := b.Bound(); bOK {
+			return equalBoundValues(ab, bb)
+		}
+	}
+
+	at, bt := a.Type(), b.Type()
+	if at != nil && bt != nil && at.Kind() != reflect.Interface && bt.Kind() != reflect.Interface {
+		switch {
+		case at.Kind() == reflect.Bool && bt.Kind() == reflect.Bool:
+			if ba, okA := parseBoolValue(a.Value); okA {
+				if bb, okB := parseBoolValue(b.Value); okB {
+					return ba == bb
+				}
+			}
+		case isNumericField(a) && isNumericField(b):
+			if na, okA := a.Number(); okA {
+				if nb, okB := b.Number(); okB {
+					ra, rb := exact(a, na), exact(b, nb)
+					if ra != nil && rb != nil {
+						return ra.Cmp(rb) == 0
+					}
+				}
+			}
+		case at == reflect.TypeFor[time.Time]() && bt == reflect.TypeFor[time.Time]():
+			if ta, okA := instant(a.Value); okA {
+				if tb, okB := instant(b.Value); okB {
+					return ta.Equal(tb)
+				}
+			}
+		}
+	}
+
+	return reflect.DeepEqual(a.Value, b.Value)
+}
+
+func equalBoundValues(a, b any) bool {
+	if ta, ok := a.(time.Time); ok {
+		if tb, ok := b.(time.Time); ok {
+			return ta.Equal(tb)
+		}
+	}
+	if ra, okA := numericRat(a); okA {
+		if rb, okB := numericRat(b); okB {
+			return ra.Cmp(rb) == 0
+		}
+	}
+	if reflect.TypeOf(a) == reflect.TypeOf(b) {
+		if ta, ok := a.(encoding.TextMarshaler); ok {
+			if tb, ok := b.(encoding.TextMarshaler); ok {
+				ab, errA := ta.MarshalText()
+				bb, errB := tb.MarshalText()
+				if errA == nil && errB == nil {
+					return string(ab) == string(bb)
+				}
+			}
+		}
+	}
+
+	return reflect.DeepEqual(a, b)
+}
+
+func isNumericField(f validation.Field) bool {
+	t := f.Type()
+	if t == nil {
+		return false
+	}
+
+	return t == decimalType || (f.Kind() == validation.Number && !t.Implements(textMarshalerType))
+}
+
+func numericRat(v any) (*big.Rat, bool) {
+	if dec, ok := v.(numeric.Decimal); ok {
+		return new(big.Rat).SetString(dec.String())
+	}
+	if _, ok := v.(encoding.TextMarshaler); ok {
+		return nil, false
+	}
+	rv := reflect.ValueOf(v)
+	if !rv.IsValid() {
+		return nil, false
+	}
+	rat := boundRat(rv)
+
+	return rat, rat != nil
+}
+
+func boundRat(rv reflect.Value) *big.Rat {
+	switch {
+	case rv.CanInt():
+		return new(big.Rat).SetInt64(rv.Int())
+	case rv.CanUint():
+		return new(big.Rat).SetInt(new(big.Int).SetUint64(rv.Uint()))
+	case rv.CanFloat():
+		text := strconv.FormatFloat(rv.Float(), 'f', -1, rv.Type().Bits())
+		rat, _ := new(big.Rat).SetString(text)
+		return rat
+	}
+
+	return nil
+}
+
+func canonicalNumberString(rv reflect.Value) string {
+	switch {
+	case rv.CanInt():
+		return strconv.FormatInt(rv.Int(), 10)
+	case rv.CanUint():
+		return strconv.FormatUint(rv.Uint(), 10)
+	case rv.CanFloat():
+		return strconv.FormatFloat(rv.Float(), 'f', -1, rv.Type().Bits())
+	}
+
+	return ""
+}
+
+func parseBoolValue(value any) (bool, bool) {
+	switch v := value.(type) {
+	case bool:
+		return v, true
+	case float64:
+		return v == 1, v == 0 || v == 1
+	case int64:
+		return v == 1, v == 0 || v == 1
+	case string:
+		switch strings.ToLower(v) {
+		case "1", "true", "on", "yes":
+			return true, true
+		case "0", "false", "off", "no", "":
+			return false, true
+		}
+	}
+
+	return false, false
+}
+
+// chosen reports whether a field's value matches any target in values.
+func chosen(values []scalarTarget, f validation.Field) bool {
+	return slices.ContainsFunc(values, func(target scalarTarget) bool {
+		return matchesScalar(f, target, true)
+	})
 }
 
 func everyItem(f validation.Field, passes func(validation.Field) bool) bool {

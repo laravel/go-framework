@@ -2,11 +2,18 @@ package model
 
 import (
 	"context"
+	"database/sql/driver"
+	"encoding"
 	"fmt"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 
+	"go.laravel.com/date"
+	"go.laravel.com/internal/datetime"
+	"go.laravel.com/numeric"
 	"go.laravel.com/validation"
 )
 
@@ -273,13 +280,12 @@ func (l ruleLookup[T]) check(ctx context.Context, f validation.Field, rule strin
 		col = inferRuleColumn(s, f.Path)
 	}
 
-	switch f.Value.(type) {
-	case string, float64, int64, bool:
-	default:
+	value, ok := ruleQueryValue(f)
+	if !ok {
 		return &validation.Failure{Rule: rule, Message: l.message}
 	}
 
-	q := Query[T]().Where(col, "=", f.Value)
+	q := Query[T]().Where(col, "=", value)
 	for _, filter := range l.filters {
 		q = q.WhereGroup(filter)
 	}
@@ -289,6 +295,130 @@ func (l ruleLookup[T]) check(ctx context.Context, f validation.Field, rule strin
 	}
 
 	return &validation.Failure{Rule: rule, Message: l.message}
+}
+
+func ruleQueryValue(f validation.Field) (any, bool) {
+	if bound, ok := f.Bound(); ok {
+		if isRuleScalar(bound) {
+			return bound, true
+		}
+		return nil, false
+	}
+
+	switch f.Value.(type) {
+	case string, float64, int64, uint64, bool:
+	default:
+		return nil, false
+	}
+
+	if typ := f.Type(); typ != nil && typ.Kind() != reflect.Interface {
+		if coerced, ok := coerceRuleScalar(f, typ); ok {
+			return coerced, true
+		}
+	}
+
+	return f.Value, true
+}
+
+func isRuleScalar(value any) bool {
+	if value == nil {
+		return false
+	}
+	switch value.(type) {
+	case time.Time, driver.Valuer, encoding.TextMarshaler:
+		return true
+	}
+
+	switch reflect.ValueOf(value).Kind() {
+	case reflect.Bool, reflect.String,
+		reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
+		reflect.Float32, reflect.Float64:
+		return true
+	}
+
+	return false
+}
+
+func coerceRuleScalar(f validation.Field, typ reflect.Type) (any, bool) {
+	switch typ {
+	case reflect.TypeFor[time.Time]():
+		if text, ok := f.Value.(string); ok {
+			if parsed, ok := datetime.Time(text); ok {
+				return parsed, true
+			}
+		}
+		return nil, false
+	case reflect.TypeFor[date.Date]():
+		if text, ok := f.Value.(string); ok {
+			if parsed, ok := datetime.Date(text); ok {
+				return date.Of(parsed), true
+			}
+		}
+		return nil, false
+	case reflect.TypeFor[numeric.Decimal]():
+		if parsed, err := numeric.Parse(strings.TrimSpace(f.NumberText())); err == nil {
+			return parsed, true
+		}
+		return nil, false
+	}
+
+	switch typ.Kind() {
+	case reflect.Bool:
+		switch v := f.Value.(type) {
+		case bool:
+			return v, true
+		case float64:
+			return v == 1, v == 0 || v == 1
+		case int64:
+			return v == 1, v == 0 || v == 1
+		case string:
+			switch strings.ToLower(v) {
+			case "1", "true", "on", "yes":
+				return true, true
+			case "0", "false", "off", "no", "":
+				return false, true
+			}
+		}
+		return nil, false
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		switch v := f.Value.(type) {
+		case int64:
+			return v, true
+		case float64:
+			if v == float64(int64(v)) && v >= -1<<63 && v < 1<<63 {
+				return int64(v), true
+			}
+		case string:
+			if n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64); err == nil {
+				return n, true
+			}
+		}
+		return nil, false
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		switch v := f.Value.(type) {
+		case uint64:
+			return v, true
+		case int64:
+			if v >= 0 {
+				return uint64(v), true
+			}
+		case float64:
+			if v >= 0 && v == float64(uint64(v)) && v < float64(uint64(1)<<63)*2 {
+				return uint64(v), true
+			}
+		case string:
+			text := strings.TrimPrefix(strings.TrimSpace(v), "+")
+			if n, err := strconv.ParseUint(text, 10, 64); err == nil {
+				return n, true
+			}
+		}
+		return nil, false
+	case reflect.Float32, reflect.Float64:
+		return f.Number()
+	}
+
+	return nil, false
 }
 
 func ruleSchema[T any](name string) *schema {

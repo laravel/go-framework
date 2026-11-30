@@ -2,14 +2,19 @@ package validation
 
 import (
 	"cmp"
+	"encoding"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"math"
+	"math/big"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
+	"go.laravel.com/internal/dot"
 	"go.laravel.com/numeric"
 )
 
@@ -82,7 +87,7 @@ func (f Field) Kind() Kind {
 	switch f.Value.(type) {
 	case string:
 		return Text
-	case float64, int64:
+	case float64, int64, uint64:
 		return Number
 	case []any, map[string]any:
 		return List
@@ -93,7 +98,146 @@ func (f Field) Kind() Kind {
 	return Unknown
 }
 
-var decimalType = reflect.TypeFor[numeric.Decimal]()
+var (
+	decimalType       = reflect.TypeFor[numeric.Decimal]()
+	textMarshalerType = reflect.TypeFor[encoding.TextMarshaler]()
+)
+
+// Type returns the unwrapped target Go type of the field, or nil when
+// validating without a struct type or below an interface field.
+func (f Field) Type() reflect.Type {
+	return f.typ
+}
+
+// Bound returns the typed Go value bound into Input.Target for this field when
+// Input.Target is set, the field is present and non-null, did not fail binding,
+// and has a concrete (non-interface) Go type. Pointers and [Sometimes] wrappers
+// are unwrapped.
+func (f Field) Bound() (any, bool) {
+	if f.run == nil || !f.Present || f.Value == nil {
+		return nil, false
+	}
+
+	return f.run.boundAt(f.pathSegments(), f.pointer, f.typ)
+}
+
+func (r *run) boundAt(segments []string, ptr jsontext.Pointer, typ reflect.Type) (any, bool) {
+	if !r.target.IsValid() || typ == nil || typ.Kind() == reflect.Interface {
+		return nil, false
+	}
+	if ptr == "" && len(segments) > 0 {
+		ptr = pointerOf(segments)
+	}
+	if ptr != "" {
+		if _, invalid := r.invalidInputs[ptr]; invalid {
+			return nil, false
+		}
+	}
+
+	v := r.target
+	var dataNode any = r.data
+	for _, seg := range segments {
+		for {
+			if !v.IsValid() {
+				return nil, false
+			}
+			if v.Kind() == reflect.Pointer {
+				if v.IsNil() {
+					return nil, false
+				}
+				v = v.Elem()
+				continue
+			}
+			if dot.Sometimes(v.Type()) {
+				if !v.Field(1).Bool() {
+					return nil, false
+				}
+				v = v.Field(0)
+				continue
+			}
+			break
+		}
+
+		switch v.Kind() {
+		case reflect.Struct:
+			field, ok := fieldNamed(v.Type(), seg)
+			if !ok {
+				return nil, false
+			}
+			fv, err := v.FieldByIndexErr(field.Index)
+			if err != nil {
+				return nil, false
+			}
+			v = fv
+		case reflect.Slice:
+			if keys := keysOf(dataNode); len(keys) == v.Len() {
+				i := slices.Index(keys, seg)
+				if i < 0 {
+					return nil, false
+				}
+				v = v.Index(i)
+			} else {
+				i, err := strconv.Atoi(seg)
+				if err != nil || i < 0 || i >= v.Len() {
+					return nil, false
+				}
+				v = v.Index(i)
+			}
+		case reflect.Array:
+			if keys := keysOf(dataNode); len(keys) > 0 && len(keys) <= v.Len() {
+				i := slices.Index(keys, seg)
+				if i < 0 {
+					return nil, false
+				}
+				v = v.Index(i)
+			} else {
+				i, err := strconv.Atoi(seg)
+				if err != nil || i < 0 || i >= v.Len() {
+					return nil, false
+				}
+				v = v.Index(i)
+			}
+		case reflect.Map:
+			if v.Type().Key().Kind() != reflect.String || v.IsNil() {
+				return nil, false
+			}
+			mv := v.MapIndex(reflect.ValueOf(seg).Convert(v.Type().Key()))
+			if !mv.IsValid() {
+				return nil, false
+			}
+			v = mv
+		default:
+			return nil, false
+		}
+		dataNode, _ = childOf(dataNode, seg)
+	}
+
+	for {
+		if !v.IsValid() {
+			return nil, false
+		}
+		if v.Kind() == reflect.Pointer {
+			if v.IsNil() {
+				return nil, false
+			}
+			v = v.Elem()
+			continue
+		}
+		if dot.Sometimes(v.Type()) {
+			if !v.Field(1).Bool() {
+				return nil, false
+			}
+			v = v.Field(0)
+			continue
+		}
+		break
+	}
+	if v.Kind() == reflect.Interface {
+		return nil, false
+	}
+
+	return v.Interface(), true
+}
 
 func kindOfType(t reflect.Type) Kind {
 	if t == nil {
@@ -127,6 +271,8 @@ func (f Field) String() string {
 		return strconv.FormatFloat(value, 'f', -1, 64)
 	case int64:
 		return strconv.FormatInt(value, 10)
+	case uint64:
+		return strconv.FormatUint(value, 10)
 	case bool:
 		return strconv.FormatBool(value)
 	}
@@ -154,6 +300,8 @@ func (f Field) Number() (float64, bool) {
 	case float64:
 		return value, true
 	case int64:
+		return float64(value), true
+	case uint64:
 		return float64(value), true
 	case string:
 		number, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
@@ -326,12 +474,137 @@ func (f Field) Repeated() bool {
 	if !ok {
 		counts = map[string]int{}
 		for _, found := range expand(start, pattern) {
-			counts[sameness(found.value)]++
+			fullSegs := found.segments
+			if len(f.base) > 0 {
+				fullSegs = append(slices.Clip(f.base), found.segments...)
+			}
+			counts[f.run.samenessKey(fullSegs, found.value, f.typ)]++
 		}
 		f.run.counts[key] = counts
 	}
 
-	return counts[sameness(f.Value)] > 1
+	return counts[f.run.samenessKey(f.pathSegments(), f.Value, f.typ)] > 1
+}
+
+// samenessKey returns a key that two values share when Repeated counts them as
+// the same. For concrete Go field types, values that bind to the same typed
+// value (such as 1, "1", "01", and "+1" for int, or true, "yes", "on", and
+// "TRUE" for bool) share one key.
+func (r *run) samenessKey(segments []string, value any, typ reflect.Type) string {
+	switch value.(type) {
+	case nil:
+		return "="
+	case []any, map[string]any:
+		raw, _ := json.Marshal(value, json.Deterministic(true))
+		return string(raw)
+	}
+
+	if typ == nil || typ.Kind() == reflect.Interface {
+		return sameness(value)
+	}
+	if typ.Kind() == reflect.String && !typ.Implements(textMarshalerType) {
+		return sameness(value)
+	}
+
+	ptr := pointerOf(segments)
+	if bound, ok := r.boundAt(segments, ptr, typ); ok {
+		return canonicalKey(bound)
+	}
+
+	switch {
+	case typ.Kind() == reflect.Bool:
+		if b, ok := parseBool(value); ok {
+			return "B:" + strconv.FormatBool(b)
+		}
+	case kindOfType(typ) == Number && !typ.Implements(textMarshalerType):
+		if rat, ok := parseExactRat(value, r.numbers[ptr]); ok {
+			return "N:" + rat.RatString()
+		}
+	case typ == decimalType:
+		if rat, ok := parseExactRat(value, r.numbers[ptr]); ok {
+			return "N:" + rat.RatString()
+		}
+	}
+
+	return sameness(value)
+}
+
+func canonicalKey(bound any) string {
+	switch v := bound.(type) {
+	case time.Time:
+		return "T:" + v.UTC().Format(time.RFC3339Nano)
+	case numeric.Decimal:
+		if rat, ok := new(big.Rat).SetString(v.String()); ok {
+			return "N:" + rat.RatString()
+		}
+		return "N:" + v.String()
+	case bool:
+		return "B:" + strconv.FormatBool(v)
+	case string:
+		return "=" + v
+	}
+
+	if tm, ok := bound.(encoding.TextMarshaler); ok {
+		if text, err := tm.MarshalText(); err == nil {
+			return "M:" + string(text)
+		}
+	}
+
+	rv := reflect.ValueOf(bound)
+	switch {
+	case rv.Kind() == reflect.Bool:
+		return "B:" + strconv.FormatBool(rv.Bool())
+	case rv.Kind() == reflect.String:
+		return "=" + rv.String()
+	case rv.CanInt():
+		return "N:" + strconv.FormatInt(rv.Int(), 10) + "/1"
+	case rv.CanUint():
+		return "N:" + strconv.FormatUint(rv.Uint(), 10) + "/1"
+	case rv.CanFloat():
+		text := strconv.FormatFloat(rv.Float(), 'f', -1, rv.Type().Bits())
+		if rat, ok := new(big.Rat).SetString(text); ok {
+			return "N:" + rat.RatString()
+		}
+		return "N:" + text
+	}
+
+	return sameness(bound)
+}
+
+func parseBool(value any) (bool, bool) {
+	switch v := value.(type) {
+	case bool:
+		return v, true
+	case float64:
+		return v == 1, v == 0 || v == 1
+	case int64:
+		return v == 1, v == 0 || v == 1
+	case string:
+		switch strings.ToLower(v) {
+		case "1", "true", "on", "yes":
+			return true, true
+		case "0", "false", "off", "no", "":
+			return false, true
+		}
+	}
+
+	return false, false
+}
+
+func parseExactRat(value any, numberText string) (*big.Rat, bool) {
+	switch v := value.(type) {
+	case int64:
+		return new(big.Rat).SetInt64(v), true
+	case uint64:
+		return new(big.Rat).SetInt(new(big.Int).SetUint64(v)), true
+	case float64:
+		text := cmp.Or(numberText, strconv.FormatFloat(v, 'f', -1, 64))
+		return new(big.Rat).SetString(strings.TrimSpace(text))
+	case string:
+		return new(big.Rat).SetString(strings.TrimSpace(v))
+	}
+
+	return nil, false
 }
 
 // sameness returns a key that two values share when Repeated counts them as

@@ -3,6 +3,7 @@ package web_test
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -1015,4 +1016,469 @@ func TestValidationBypassPayloads(t *testing.T) {
 	c.PostBody("/", "application/json", []byte(`{"tags":[{}]}`)).
 		AssertStatus(http.StatusUnprocessableEntity).
 		AssertInvalid("tags")
+}
+
+type requestAwareItem struct {
+	SKU      string `json:"sku"`
+	Quantity int    `json:"quantity"`
+}
+
+func (i *requestAwareItem) Rules(r *web.Request) (validation.Rules, error) {
+	if r.URL.Query().Has("item-err") {
+		return validation.Rules{}, errors.New("inventory service down")
+	}
+	maxQty := 5
+	if r.Header.Get("X-VIP") == "1" {
+		maxQty = 50
+	}
+
+	return validation.For(i,
+		rule.Field(&i.SKU, rule.Required),
+		rule.Field(&i.Quantity, rule.Min(1), rule.Max(maxQty)),
+	), nil
+}
+
+type RequestAwareMeta struct {
+	Source string `json:"source"`
+}
+
+func (m *RequestAwareMeta) Rules(r *web.Request) (validation.Rules, error) {
+	allowed := []string{"web", "mobile"}
+	if r.Header.Get("X-Internal") == "1" {
+		allowed = append(allowed, "cli")
+	}
+
+	return validation.For(m,
+		rule.Field(&m.Source, rule.Required, rule.In(allowed...)),
+	), nil
+}
+
+type requestAwareOrder struct {
+	RequestAwareMeta
+	Items []requestAwareItem `json:"items"`
+}
+
+func TestNestedAndEmbeddedRequestRulesRunInValidateAndQuery(t *testing.T) {
+	c := client(t, func(r *web.Request) *web.Response {
+		if _, err := r.Validate[requestAwareOrder](); err != nil {
+			return web.Fail(err)
+		}
+
+		return web.NoContent()
+	}).WithHeader("Accept", "application/json")
+
+	// Nested slice item and embedded struct both invoke Rules(r *web.Request).
+	c.PostJSON("/", map[string]any{
+		"source": "cli",
+		"items":  []any{map[string]any{"sku": "A1", "quantity": 10}},
+	}).AssertStatus(http.StatusUnprocessableEntity).
+		AssertJSONPath("errors", map[string][]string{
+			"source":           {"The selected source is invalid."},
+			"items.0.quantity": {"The items.0.quantity field must not be greater than 5."},
+		})
+
+	// Request headers change both embedded and nested Rules(r).
+	c.WithHeader("X-VIP", "1").WithHeader("X-Internal", "1").PostJSON("/", map[string]any{
+		"source": "cli",
+		"items":  []any{map[string]any{"sku": "A1", "quantity": 10}},
+	}).AssertNoContent()
+
+	// Error returned by a nested Rules(r) aborts validation with 500.
+	c.PostJSON("/?item-err=1", map[string]any{
+		"source": "web",
+		"items":  []any{map[string]any{"sku": "A1", "quantity": 1}},
+	}).AssertStatus(http.StatusInternalServerError)
+
+	// Standalone Validator.Validate without web panics instead of silently skipping Rules(*web.Request).
+	defer func() {
+		if v := recover(); v == nil || !strings.Contains(fmt.Sprint(v), "cannot be called here") {
+			t.Fatalf("expected panic for standalone validation of Rules(*web.Request), got %v", v)
+		}
+	}()
+	_, _ = validation.Validator{}.Validate(t.Context(), validation.Input{
+		Target: &requestAwareOrder{},
+		Data:   map[string]any{},
+	})
+}
+
+var (
+	authMixinACalls int
+	authMixinBCalls int
+)
+
+type AuthMixinA struct{}
+
+func (AuthMixinA) Authorize(r *web.Request) error {
+	authMixinACalls++
+	if r.Header.Get("X-Auth-A") != "ok" {
+		return &web.Error{Status: http.StatusForbidden, Message: "missing A"}
+	}
+
+	return nil
+}
+
+type AuthMixinB struct{}
+
+func (AuthMixinB) Authorize(r *web.Request) error {
+	authMixinBCalls++
+	if r.Header.Get("X-Auth-B") != "ok" {
+		return &web.Error{Status: http.StatusForbidden, Message: "missing B"}
+	}
+
+	return nil
+}
+
+type formWithEmbeddedAuth struct {
+	AuthMixinA
+	Name string `json:"name"`
+}
+
+type formWithTwoEmbeddedAuths struct {
+	AuthMixinA
+	AuthMixinB
+	Name string `json:"name"`
+}
+
+type formWithNestedAuth struct {
+	Child AuthMixinA `json:"child"`
+}
+
+type formWithNilPtrEmbeddedAuth struct {
+	*AuthMixinA
+}
+
+type badAuthorizeSig struct {
+	Name string `json:"name"`
+}
+
+func (badAuthorizeSig) Authorize() error { return nil }
+
+func TestEmbeddedAuthorizeRunsOnceAndNestedOrBadAuthorizePanics(t *testing.T) {
+	c1 := client(t, func(r *web.Request) *web.Response {
+		if _, err := r.Validate[formWithEmbeddedAuth](); err != nil {
+			return web.Fail(err)
+		}
+		return web.NoContent()
+	})
+	authMixinACalls = 0
+	c1.PostJSON("/", map[string]any{"name": "ok"}).AssertStatus(http.StatusForbidden)
+	if authMixinACalls != 1 {
+		t.Fatalf("AuthMixinA.Authorize called %d times, want 1", authMixinACalls)
+	}
+	authMixinACalls = 0
+	c1.WithHeader("X-Auth-A", "ok").PostJSON("/", map[string]any{"name": "ok"}).AssertNoContent()
+	if authMixinACalls != 1 {
+		t.Fatalf("AuthMixinA.Authorize called %d times, want 1", authMixinACalls)
+	}
+
+	// Two embedded structs defining Authorize both run.
+	c2 := client(t, func(r *web.Request) *web.Response {
+		if _, err := r.Validate[formWithTwoEmbeddedAuths](); err != nil {
+			return web.Fail(err)
+		}
+		return web.NoContent()
+	})
+	authMixinACalls, authMixinBCalls = 0, 0
+	c2.WithHeader("X-Auth-A", "ok").PostJSON("/", map[string]any{}).AssertStatus(http.StatusForbidden)
+	if authMixinACalls != 1 || authMixinBCalls != 1 {
+		t.Fatalf("calls = (%d, %d), want (1, 1)", authMixinACalls, authMixinBCalls)
+	}
+
+	assertPanics := func(t *testing.T, want string, handler func(r *web.Request)) {
+		t.Helper()
+		var got any
+		c := client(t, func(r *web.Request) *web.Response {
+			defer func() { got = recover() }()
+			handler(r)
+			return web.NoContent()
+		})
+		c.PostJSON("/", map[string]any{})
+		if got == nil || !strings.Contains(fmt.Sprint(got), want) {
+			t.Fatalf("recovered %v, want panic containing %q", got, want)
+		}
+	}
+
+	// Nested Authorize panics rather than being silently bypassed.
+	assertPanics(t, "nested struct", func(r *web.Request) {
+		_, _ = r.Validate[formWithNestedAuth]()
+	})
+
+	// Nil pointer-embedded Authorize panics cleanly.
+	assertPanics(t, "nil pointer", func(r *web.Request) {
+		_, _ = r.Validate[formWithNilPtrEmbeddedAuth]()
+	})
+
+	// Unsupported Authorize signature panics.
+	assertPanics(t, "Authorize(*web.Request) error", func(r *web.Request) {
+		_, _ = r.Validate[badAuthorizeSig]()
+	})
+}
+
+type paginatedStrictQuery struct {
+	Limit  int `json:"limit"`
+	Offset int `json:"offset"`
+}
+
+func (q *paginatedStrictQuery) Rules() validation.Rules {
+	return validation.For(q,
+		rule.Field(&q.Limit, rule.Max(100)),
+		rule.Field(&q.Offset, rule.Required, rule.LTE(&q.Limit)),
+	)
+}
+
+type paginatedOptionalQuery struct {
+	Limit  int `json:"limit"`
+	Offset int `json:"offset"`
+}
+
+func (q *paginatedOptionalQuery) Rules() validation.Rules {
+	return validation.For(q,
+		rule.Field(&q.Limit, rule.Max(100)),
+		rule.Field(&q.Offset, rule.LTE(&q.Limit)),
+	)
+}
+
+type strictModeQuery struct {
+	Mode string `json:"mode"`
+	Q    string `json:"q"`
+}
+
+func (q *strictModeQuery) Rules() validation.Rules {
+	return validation.For(q,
+		rule.Field(&q.Mode, rule.In("strict", "relaxed")),
+		rule.Field(&q.Q, rule.When(q.Mode == "strict", rule.Required)),
+	)
+}
+
+type nestedQueryFilter struct {
+	Kind  string `json:"kind"`
+	Token string `json:"token"`
+}
+
+func (f *nestedQueryFilter) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Kind, rule.In("public", "private")),
+		rule.Field(&f.Token, rule.When(f.Kind == "private", rule.Required)),
+	)
+}
+
+type nestedFilterQuery struct {
+	Filter nestedQueryFilter `json:"filter"`
+}
+
+func TestQueryIntoPreventsCrossFieldAndConditionalFallbackBypasses(t *testing.T) {
+	// Bug A (strict): ?limit=999999&offset=500 fails limit; dropping limit breaks
+	// offset's LTE(&f.Limit) and offset is required, so QueryInto must fail 400.
+	cStrict := client(t, func(r *web.Request) *web.Response {
+		q := paginatedStrictQuery{Limit: 10}
+		if err := r.QueryInto(&q); err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(q)
+	}).WithHeader("Accept", "application/json")
+
+	cStrict.Get("/?limit=999999&offset=500").
+		AssertStatus(http.StatusBadRequest).
+		AssertJSONPath("errors", map[string][]string{
+			"offset": {"The offset field must be less than or equal to limit."},
+		})
+	cStrict.Get("/?limit=50&offset=25").
+		AssertOK().
+		AssertJSON(map[string]any{"limit": 50, "offset": 25})
+
+	// Bug A (optional): when offset is optional, dropping invalid limit also
+	// drops inconsistent offset back to its default instead of returning Limit: 10, Offset: 500.
+	cOpt := client(t, func(r *web.Request) *web.Response {
+		q := paginatedOptionalQuery{Limit: 10}
+		if err := r.QueryInto(&q); err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(q)
+	}).WithHeader("Accept", "application/json")
+
+	cOpt.Get("/?limit=999999&offset=500").
+		AssertOK().
+		AssertJSON(map[string]any{"limit": 10, "offset": 0})
+
+	// Bug B: ?mode=bogus resets Mode to default "strict", which makes Q required -> 400.
+	cMode := client(t, func(r *web.Request) *web.Response {
+		q := strictModeQuery{Mode: "strict"}
+		if err := r.QueryInto(&q); err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(q)
+	}).WithHeader("Accept", "application/json")
+
+	cMode.Get("/?mode=bogus").
+		AssertStatus(http.StatusBadRequest).
+		AssertJSONPath("errors.q", []string{"The q field is required."})
+	cMode.Get("/?mode=bogus&q=hello").
+		AssertOK().
+		AssertJSON(map[string]any{"mode": "strict", "q": "hello"})
+
+	// Bug C: nested struct's Rules() sees reset default Filter (Kind: "private")
+	// rather than attacker's bound Kind: "bogus" during re-validation -> 400.
+	cNested := client(t, func(r *web.Request) *web.Response {
+		q := nestedFilterQuery{Filter: nestedQueryFilter{Kind: "private"}}
+		if err := r.QueryInto(&q); err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(q)
+	}).WithHeader("Accept", "application/json")
+
+	cNested.Get("/?filter[kind]=bogus").
+		AssertStatus(http.StatusBadRequest).
+		AssertJSONPath("errors", map[string][]string{
+			"filter.kind": {"The selected filter.kind is invalid."},
+		})
+}
+
+type transferForm struct {
+	FromAccountID int64           `json:"from_account_id"`
+	ToAccountID   int64           `json:"to_account_id"`
+	AccountIDs    []int64         `json:"account_ids"`
+	Flags         []bool          `json:"flags"`
+	Admin         bool            `json:"admin"`
+	BlockedID     int64           `json:"blocked_id"`
+	StartsAt      time.Time       `json:"starts_at"`
+	EndsAt        time.Time       `json:"ends_at"`
+	Amount        numeric.Decimal `json:"amount"`
+	Limit         int64           `json:"limit"`
+}
+
+func (f *transferForm) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.ToAccountID, rule.Different(&f.FromAccountID)),
+		rule.Field(&f.AccountIDs, rule.DoesntContain(int64(1)), rule.Each(rule.Distinct)),
+		rule.Field(&f.Flags, rule.DoesntContain(true), rule.Each(rule.Distinct)),
+		rule.Field(&f.Admin, rule.NotIn(true)),
+		rule.Field(&f.BlockedID, rule.NotIn(int64(1))),
+		rule.Field(&f.EndsAt, rule.Different(&f.StartsAt)),
+		rule.Field(&f.Amount, rule.Max(100)),
+		rule.Field(&f.Limit, rule.Max(int64(9007199254740992))),
+	)
+}
+
+func TestValidateRejectsCoercionAndPrecisionBypassPayloads(t *testing.T) {
+	c := client(t, func(r *web.Request) *web.Response {
+		if _, err := r.Validate[transferForm](); err != nil {
+			return web.Fail(err)
+		}
+		return web.NoContent()
+	}).WithHeader("Accept", "application/json")
+
+	c.PostBody("/", "application/json", []byte(`{
+		"from_account_id": 42,
+		"to_account_id": "042",
+		"account_ids": ["1", "01", "+1"],
+		"flags": ["yes", "on", "TRUE"],
+		"admin": "yes",
+		"blocked_id": "+1",
+		"starts_at": "2026-01-01T13:00:00+01:00",
+		"ends_at": "2026-01-01T12:00:00Z",
+		"amount": 100.00000000000000001,
+		"limit": 9007199254740993
+	}`)).AssertStatus(http.StatusUnprocessableEntity).
+		AssertInvalid(
+			"to_account_id",
+			"account_ids", "account_ids.0", "account_ids.1", "account_ids.2",
+			"flags", "flags.0", "flags.1", "flags.2",
+			"admin",
+			"blocked_id",
+			"ends_at",
+			"amount",
+			"limit",
+		)
+
+	// Valid payload passes.
+	c.PostBody("/", "application/json", []byte(`{
+		"from_account_id": 42,
+		"to_account_id": "43",
+		"account_ids": ["2", "3"],
+		"flags": ["no"],
+		"admin": "no",
+		"blocked_id": "2",
+		"starts_at": "2026-01-01T12:00:00Z",
+		"ends_at": "2026-01-01T13:00:00Z",
+		"amount": 100.00,
+		"limit": 9007199254740992
+	}`)).AssertNoContent()
+}
+
+type arrayAndBoundsForm struct {
+	Codes    [2]int                                    `json:"codes"`
+	Items    [2]storeOrderItem                         `json:"items"`
+	Signed   int64                                     `json:"signed"`
+	Unsigned uint64                                    `json:"unsigned"`
+	Addr     validation.Sometimes[editProfileAddress]  `json:"addr"`
+	OptAddr  validation.Sometimes[*editProfileAddress] `json:"opt_addr"`
+	List     []editProfileAddress                      `json:"list"`
+}
+
+func (f *arrayAndBoundsForm) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Codes, rule.Each(rule.Min(1))),
+		rule.Field(&f.Unsigned, rule.Max(uint64(math.MaxUint64))),
+	)
+}
+
+func TestBindArraysExactIntegersUint64AndNullValueStructs(t *testing.T) {
+	c := client(t, func(r *web.Request) *web.Response {
+		form, err := r.Validate[arrayAndBoundsForm]()
+		if err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(map[string]any{
+			"codes":    form.Codes,
+			"signed":   form.Signed,
+			"unsigned": fmt.Sprint(form.Unsigned),
+			"opt_pres": form.OptAddr.Present,
+			"opt_nil":  form.OptAddr.Value == nil,
+		})
+	}).WithHeader("Accept", "application/json")
+
+	// Fixed-size arrays bind, enforce length cap, validate elements, and run nested struct Rules.
+	c.PostBody("/", "application/json", []byte(`{
+		"codes": [10, 20],
+		"items": [{"quantity": 1}, {"quantity": 2}],
+		"signed": 9007199254740993.0,
+		"unsigned": 18446744073709551615,
+		"opt_addr": null
+	}`)).AssertOK().AssertJSON(map[string]any{
+		"codes":    []int{10, 20},
+		"signed":   int64(9007199254740993),
+		"unsigned": "18446744073709551615",
+		"opt_pres": true,
+		"opt_nil":  true,
+	})
+
+	// Excess array items, int64 overflow (2^63 must not clamp on ARM64), uint64 overflow,
+	// and null in Sometimes[Struct] / []Struct all fail validation.
+	c.PostBody("/", "application/json", []byte(`{
+		"codes": [1, 2, 3],
+		"items": [{"quantity": 1}, {"quantity": 0}],
+		"signed": 9223372036854775808,
+		"unsigned": 18446744073709551616,
+		"addr": null,
+		"list": [null]
+	}`)).AssertStatus(http.StatusUnprocessableEntity).
+		AssertJSONPath("errors", map[string][]string{
+			"codes":            {"The codes field must not have more than 2 items."},
+			"items.1.quantity": {"The quantity of item #2 field must be at least 1."},
+			"signed":           {"The signed field must be an integer."},
+			"unsigned":         {"The unsigned field must be an integer."},
+			"addr":             {"The addr field is required."},
+			"list.0":           {"The list.0 field is required."},
+		})
+
+	// Fractional float past 2^53 fails int64; negative fails uint64 with min:0.
+	c.PostBody("/", "application/json", []byte(`{
+		"codes": "not-an-array",
+		"items": [{"quantity": 1}, {"quantity": 1}],
+		"signed": 9007199254740993.5,
+		"unsigned": -1
+	}`)).AssertStatus(http.StatusUnprocessableEntity).
+		AssertJSONPath("errors.codes", []string{"The codes field must be a list."}).
+		AssertJSONPath("errors.signed", []string{"The signed field must be an integer."}).
+		AssertJSONPath("errors.unsigned", []string{"The unsigned field must be at least 0."})
 }
