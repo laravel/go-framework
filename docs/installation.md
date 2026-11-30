@@ -14,6 +14,9 @@
 <a name="meet-laravel"></a>
 ## Meet Laravel
 
+> [!WARNING]
+> Laravel for Go is currently in beta. Releases before 1.0 may include breaking changes to APIs and configuration.
+
 Laravel for Go is a full-stack web application framework. It includes the routing, middleware, sessions, database tools, queues, and testing helpers that every web application needs, so you can spend your time on what your application does.
 
 Laravel is built on Go's standard `net/http` package, which gives it a solid foundation: each request runs in its own goroutine, so a request waiting on the database or another service never holds up the rest. Your application is an `http.Handler`, each request embeds the standard `*http.Request`, and you may use the [handlers](handlers.md#standard-handlers) and [middleware](middleware.md#standard-middleware) that other Go libraries provide. On that foundation, Laravel adds a variety of full-stack features for building ambitious applications, from authentication and validation to queues, mail, notifications, and broadcasting.
