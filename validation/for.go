@@ -42,6 +42,8 @@ type eachRule interface {
 // For panics if target is nil or not a pointer to a struct, if any field
 // pointer does not refer to an exported field of target (or reaches through a
 // pointer field), or if [rule.Each] is applied to a non-collection field.
+// For also panics if a referenced field's path uses a JSON name containing a
+// dot or the literal name "*". Use JSON names without validation path syntax.
 func For[S any](target *S, fields ...FieldRules) Rules {
 	if target == nil {
 		panic(fmt.Sprintf("validation: For requires a non-nil pointer to a struct, not nil %T", target))
@@ -140,8 +142,9 @@ type fieldKey struct {
 }
 
 type fieldInfo struct {
-	path string
-	typ  reflect.Type
+	path          string
+	typ           reflect.Type
+	ambiguousName string
 }
 
 type pointerRange struct {
@@ -170,12 +173,12 @@ func indexFields(elem reflect.Value) *fieldIndex {
 		byKey:     map[fieldKey]fieldInfo{},
 		ambiguous: map[fieldKey]bool{},
 	}
-	idx.walk(elem, "")
+	idx.walk(elem, "", "")
 
 	return idx
 }
 
-func (idx *fieldIndex) walk(elem reflect.Value, prefix string) {
+func (idx *fieldIndex) walk(elem reflect.Value, prefix, ambiguousParent string) {
 	t := elem.Type()
 	for _, f := range dot.Fields(t) {
 		fv, err := elem.FieldByIndexErr(f.Index)
@@ -183,11 +186,15 @@ func (idx *fieldIndex) walk(elem reflect.Value, prefix string) {
 			continue
 		}
 		path := join(prefix, f.Name)
+		ambiguousName := ambiguousParent
+		if strings.Contains(f.Name, ".") || f.Name == "*" {
+			ambiguousName = f.Name
+		}
 		key := fieldKey{addr: fv.UnsafeAddr(), typ: f.Type}
 		if _, exists := idx.byKey[key]; exists {
 			idx.ambiguous[key] = true
 		} else {
-			idx.byKey[key] = fieldInfo{path: path, typ: f.Type}
+			idx.byKey[key] = fieldInfo{path: path, typ: f.Type, ambiguousName: ambiguousName}
 		}
 
 		// Track non-nil pointer-to-struct fields so referencing &c.Billing.Country
@@ -207,7 +214,7 @@ func (idx *fieldIndex) walk(elem reflect.Value, prefix string) {
 		// like &c.Shipping.Country resolve cleanly. Skip Sometimes[T], whose Value
 		// and Present fields are internal wrappers rather than nested JSON keys.
 		if f.Type.Kind() == reflect.Struct && !dot.Sometimes(f.Type) {
-			idx.walk(fv, path)
+			idx.walk(fv, path, ambiguousName)
 		}
 	}
 }
@@ -228,6 +235,9 @@ func (idx *fieldIndex) lookup(ptr any) fieldInfo {
 		panic(fmt.Sprintf("validation: field pointer of type %T on %s is ambiguous (multiple zero-sized fields share the same address)", ptr, idx.root))
 	}
 	if info, ok := idx.byKey[key]; ok {
+		if info.ambiguousName != "" {
+			panic(fmt.Sprintf("validation: JSON name %q in %s.%s contains validation path syntax; use a JSON name without dots or a literal *", info.ambiguousName, idx.root, info.path))
+		}
 		return info
 	}
 
