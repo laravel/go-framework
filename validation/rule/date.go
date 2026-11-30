@@ -14,19 +14,19 @@ import (
 var (
 	// Date requires a valid calendar date with a four-digit year, such as
 	// "2026-02-28".
-	Date validation.Rule = check{name: "date", passes: func(f validation.Field) bool {
+	Date = Check{name: "date", passes: func(f validation.Field) bool {
 		_, ok := calendar(f.Value)
 		return ok
 	}}
 	// DateTime requires an RFC 3339 timestamp with seconds and a UTC offset,
 	// such as "2026-02-28T09:30:00Z".
-	DateTime validation.Rule = check{name: "date", passes: func(f validation.Field) bool {
+	DateTime = Check{name: "date", passes: func(f validation.Field) bool {
 		_, ok := instant(f.Value)
 		return ok
 	}}
 	// Timezone requires a valid IANA time zone name, such as "America/Chicago".
 	// Empty strings and "Local" fail.
-	Timezone validation.Rule = check{name: "timezone", passes: func(f validation.Field) bool {
+	Timezone = Check{name: "timezone", passes: func(f validation.Field) bool {
 		name, ok := f.Value.(string)
 		if !ok || name == "" || name == "Local" {
 			return false
@@ -37,20 +37,20 @@ var (
 
 	// AfterToday requires a date strictly after today. Today is determined from
 	// [date.Now] in UTC, and timestamps are compared by their UTC calendar date.
-	AfterToday validation.Rule = today("after_today", func(order int) bool { return order > 0 })
+	AfterToday = today("after_today", func(order int) bool { return order > 0 })
 	// TodayOrAfter requires today's date or a later date.
-	TodayOrAfter validation.Rule = today("today_or_after", func(order int) bool { return order >= 0 })
+	TodayOrAfter = today("today_or_after", func(order int) bool { return order >= 0 })
 	// BeforeToday requires a date strictly before today.
-	BeforeToday validation.Rule = today("before_today", func(order int) bool { return order < 0 })
+	BeforeToday = today("before_today", func(order int) bool { return order < 0 })
 	// TodayOrBefore requires today's date or an earlier date.
-	TodayOrBefore validation.Rule = today("today_or_before", func(order int) bool { return order <= 0 })
+	TodayOrBefore = today("today_or_before", func(order int) bool { return order <= 0 })
 )
 
 // DateFormat requires text that matches at least one Go time layout (as used
 // by [time.Parse]) exactly. For example, DateFormat("02/01/2006") accepts
 // "29/02/2024" and rejects "29/02/2023" and "1/02/2024".
-func DateFormat(layouts ...string) validation.Rule {
-	return check{
+func DateFormat(layouts ...string) Check {
+	return Check{
 		name: "date_format",
 		passes: func(f validation.Field) bool {
 			text, ok := f.Value.(string)
@@ -65,30 +65,35 @@ func DateFormat(layouts ...string) validation.Rule {
 	}
 }
 
-// After requires a date or timestamp strictly after other. Both fields must be
-// calendar dates (as accepted by [Date]) or both must be timestamps (as
-// accepted by [DateTime]), with timestamps compared by instant.
-func After(other string) validation.Rule {
+// After requires a date or timestamp strictly after the field pointed to by
+// other. Both fields must be calendar dates (as accepted by [Date]) or both
+// must be timestamps (as accepted by [DateTime]), with timestamps compared by
+// instant.
+func After[F any](other *F) Check {
 	return dated("after", other, func(order int) bool { return order > 0 })
 }
 
-// AfterOrEqual requires a date or timestamp on or after other.
-func AfterOrEqual(other string) validation.Rule {
+// AfterOrEqual requires a date or timestamp on or after the field pointed to by
+// other.
+func AfterOrEqual[F any](other *F) Check {
 	return dated("after_or_equal", other, func(order int) bool { return order >= 0 })
 }
 
-// Before requires a date or timestamp strictly before other.
-func Before(other string) validation.Rule {
+// Before requires a date or timestamp strictly before the field pointed to by
+// other.
+func Before[F any](other *F) Check {
 	return dated("before", other, func(order int) bool { return order < 0 })
 }
 
-// BeforeOrEqual requires a date or timestamp on or before other.
-func BeforeOrEqual(other string) validation.Rule {
+// BeforeOrEqual requires a date or timestamp on or before the field pointed to
+// by other.
+func BeforeOrEqual[F any](other *F) Check {
 	return dated("before_or_equal", other, func(order int) bool { return order <= 0 })
 }
 
-// DateEquals requires the same date or timestamp as other.
-func DateEquals(other string) validation.Rule {
+// DateEquals requires the same date or timestamp as the field pointed to by
+// other.
+func DateEquals[F any](other *F) Check {
 	return dated("date_equals", other, func(order int) bool { return order == 0 })
 }
 
@@ -110,16 +115,17 @@ func parseMoment(value any) (moment, bool) {
 // dated returns a rule that compares a field's moment with another
 // field's. A field that isn't a date or a timestamp fails, with the rule's
 // own message, as in Laravel.
-func dated(name, other string, passes func(order int) bool) validation.Rule {
-	return check{
-		name: name,
-		passes: func(f validation.Field) bool {
+func dated(name string, other any, passes func(order int) bool) Check {
+	return Check{
+		name:     name,
+		otherPtr: other,
+		passesRef: func(f validation.Field, otherPath string) bool {
 			value, ok := parseMoment(f.Value)
-			limit, otherOK := parseMoment(f.Other(other).Value)
+			limit, otherOK := parseMoment(f.Other(otherPath).Value)
 			return ok && otherOK && limit.instant == value.instant && passes(value.t.Compare(limit.t))
 		},
-		replace: func(f validation.Field) map[string]string {
-			label := f.Other(other).Label()
+		replaceRef: func(f validation.Field, otherPath string) map[string]string {
+			label := f.Other(otherPath).Label()
 			return map[string]string{"date": label, "other": label}
 		},
 	}
@@ -127,15 +133,14 @@ func dated(name, other string, passes func(order int) bool) validation.Rule {
 
 // today returns a rule that compares a field's UTC calendar date with
 // today's.
-func today(name string, passes func(order int) bool) validation.Rule {
-	return Func(func(ctx context.Context, f validation.Field) error {
-		value, ok := parseMoment(f.Value)
-		if ok && passes(strings.Compare(value.t.UTC().Format(time.DateOnly), date.Now(ctx).UTC().Format(time.DateOnly))) {
-			return nil
-		}
-
-		return &validation.Failure{Rule: name}
-	})
+func today(name string, passes func(order int) bool) Check {
+	return Check{
+		name: name,
+		passesCtx: func(ctx context.Context, f validation.Field) bool {
+			value, ok := parseMoment(f.Value)
+			return ok && passes(strings.Compare(value.t.UTC().Format(time.DateOnly), date.Now(ctx).UTC().Format(time.DateOnly)))
+		},
+	}
 }
 
 func calendar(value any) (time.Time, bool) {

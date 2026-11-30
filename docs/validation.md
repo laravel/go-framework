@@ -66,7 +66,7 @@ func Web(route *routing.Router, cfg *config.Config) {
 <a name="defining-the-input"></a>
 ### Defining the input
 
-Next, in the package that holds your post handlers, describe the form's input as a struct with `json` tags, as you would for [`r.Bind`](requests.md#retrieving-input). Then give the struct a `Rules` method that returns each field's rules, keyed by the field's `json` name:
+Next, in the package that holds your post handlers, describe the form's input as a struct with `json` tags, as you would for [`r.Bind`](requests.md#retrieving-input). Then give the struct a `Rules` method that attaches rules to its fields with `validation.For` and `rule.Field`:
 
 ```go
 package posts
@@ -81,19 +81,17 @@ type StorePost struct {
 	Body  string `json:"body"`
 }
 
-func (StorePost) Rules() validation.Rules {
-	return validation.Rules{
-		"title": {rule.Required, rule.Max(255), rule.Unique("posts", "title")},
-		"body":  {rule.Required},
-	}
+func (f *StorePost) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Title, rule.Required, rule.Max(255), rule.Unique("posts", "title")),
+		rule.Field(&f.Body, rule.Required),
+	)
 }
 ```
 
-Laravel checks each field's rules in the order you write them. To learn more about the rules you may use, check out the [available rules](#rules).
+Laravel checks each field's rules in the order you write them, and matches each field pointer to its `json` tag name when reading input and reporting errors. Because each field is referenced by its struct pointer (`&f.Title`), misspelled field names fail to compile. To learn more about the rules you may use, check out the [available rules](#rules).
 
 You don't need a rule for a field's Go type, because Laravel checks the type for you. A `string` field accepts only text, and an `int` field accepts only whole numbers. For example, `age=abc` fails with "The age field must be an integer.", and the field's other rules don't run.
-
-If a rule's key names no field of the struct, such as a misspelled `"tilte"`, `Validate` panics the first time it validates the form, so your tests catch the typo before a visitor does.
 
 <a name="handling-the-request"></a>
 ### Handling the request
@@ -140,11 +138,11 @@ type StorePost struct {
 	Excerpt *string `json:"excerpt"`
 }
 
-func (StorePost) Rules() validation.Rules {
-	return validation.Rules{
-		"title":   {rule.Required, rule.Max(255)},
-		"excerpt": {rule.Max(500)},
-	}
+func (f *StorePost) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Title, rule.Required, rule.Max(255)),
+		rule.Field(&f.Excerpt, rule.Max(500)),
+	)
 }
 ```
 
@@ -175,11 +173,11 @@ type EditProfile struct {
 	Bio  validation.Sometimes[*string] `json:"bio"`
 }
 
-func (EditProfile) Rules() validation.Rules {
-	return validation.Rules{
-		"name": {rule.Required, rule.Max(255)},
-		"bio":  {rule.Max(1000)},
-	}
+func (f *EditProfile) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Name, rule.Required, rule.Max(255)),
+		rule.Field(&f.Bio, rule.Max(1000)),
+	)
 }
 
 func Update(r *web.Request) *web.Response {
@@ -215,7 +213,7 @@ So `rule.Required` on a `Sometimes` field means "not empty, if sent". A field th
 Sometimes you'll want to stop checking a field after its first failure, such as to skip a database query for a title that's already too long. To do so, put `rule.Bail` first in the field's rules. In this example, if the title is longer than 255 characters, the `Unique` rule never queries the database:
 
 ```go
-"title": {rule.Bail, rule.Required, rule.Max(255), rule.Unique("posts", "title")},
+rule.Field(&f.Title, rule.Bail, rule.Required, rule.Max(255), rule.Unique("posts", "title"))
 ```
 
 `Bail` stops only its own field. Other fields keep validating, so the user still sees every field that needs fixing. When a [presence rule](#presence-and-acceptance) such as `rule.Required` fails, Laravel skips the rest of that field's rules even without `Bail`.
@@ -342,15 +340,15 @@ func (UpdateTeam) Authorize(r *web.Request) error {
 	return auth.Allow(user != nil && user.IsAdmin)
 }
 
-func (UpdateTeam) Rules(r *web.Request) (validation.Rules, error) {
+func (f *UpdateTeam) Rules(r *web.Request) (validation.Rules, error) {
 	limit := 50
 	if user := r.User[models.User](); user != nil && user.IsPremium {
 		limit = 255
 	}
 
-	return validation.Rules{
-		"name": {rule.Required, rule.Max(limit)},
-	}, nil
+	return validation.For(f,
+		rule.Field(&f.Name, rule.Required, rule.Max(limit)),
+	), nil
 }
 
 func Update(r *web.Request) *web.Response {
@@ -437,15 +435,15 @@ type StoreOrder struct {
 	Quantity int `json:"quantity"`
 }
 
-func (StoreOrder) Rules(r *web.Request) (validation.Rules, error) {
+func (f *StoreOrder) Rules(r *web.Request) (validation.Rules, error) {
 	product, err := model.FromRoute[models.Product](r, "product")
 	if err != nil {
-		return nil, err
+		return validation.Rules{}, err
 	}
 
-	return validation.Rules{
-		"quantity": {rule.Required, rule.Min(1), rule.Max(product.Stock)},
-	}, nil
+	return validation.For(f,
+		rule.Field(&f.Quantity, rule.Required, rule.Min(1), rule.Max(product.Stock)),
+	), nil
 }
 ```
 
@@ -459,16 +457,15 @@ type StoreMonitor struct {
 	Target string `json:"target"`
 }
 
-func (form StoreMonitor) Rules(r *web.Request) (validation.Rules, error) {
-	target := rule.Regex(`^[A-Za-z0-9.-]+$`)
-	if form.Kind == "http" {
-		target = rule.URL
-	}
-
-	return validation.Rules{
-		"kind":   {rule.Required, rule.In("http", "ping")},
-		"target": {rule.Required, target},
-	}, nil
+func (f *StoreMonitor) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Kind, rule.Required, rule.In("http", "ping")),
+		rule.Field(&f.Target,
+			rule.Required,
+			rule.When(f.Kind == "http", rule.URL),
+			rule.When(f.Kind != "http", rule.Regex(`^[A-Za-z0-9.-]+$`)),
+		),
+	)
 }
 ```
 
@@ -526,10 +523,10 @@ type RenameTeam struct {
 	team models.Team
 }
 
-func (form RenameTeam) Rules() validation.Rules {
-	return validation.Rules{
-		"name": {rule.Required, rule.Max(255), rule.Unique("teams", "name").Ignore(form.team.ID)},
-	}
+func (f *RenameTeam) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Name, rule.Required, rule.Max(255), rule.Unique("teams", "name").Ignore(f.team.ID)),
+	)
 }
 
 func Rename(r *web.Request) *web.Response {
@@ -577,12 +574,12 @@ type StoreBooking struct {
 	EndsOn   date.Date `json:"ends_on"`
 }
 
-func (StoreBooking) Rules() validation.Rules {
-	return validation.Rules{
-		"room_id":   {rule.Required, rule.Exists("rooms", "id")},
-		"starts_on": {rule.Required},
-		"ends_on":   {rule.Required, rule.After("starts_on")},
-	}
+func (f *StoreBooking) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.RoomID, rule.Required, rule.Exists("rooms", "id")),
+		rule.Field(&f.StartsOn, rule.Required),
+		rule.Field(&f.EndsOn, rule.Required, rule.After(&f.StartsOn)),
+	)
 }
 
 func Store(r *web.Request) *web.Response {
@@ -658,11 +655,11 @@ To validate query string parameters (such as search filters that drop bad values
 The sections below list every rule Laravel includes, grouped by the kind of value each rule checks. The rules are in the `go.laravel.com/validation/rule` package. You call a rule that takes settings as a function, such as `rule.Max(100)`, and use a rule without settings as a value, such as `rule.Required`:
 
 ```go
-func (StorePost) Rules() validation.Rules {
-	return validation.Rules{
-		"title":  {rule.Required, rule.Max(100)},
-		"status": {rule.Required, rule.In("draft", "published")},
-	}
+func (f *StorePost) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Title, rule.Required, rule.Max(100)),
+		rule.Field(&f.Status, rule.Required, rule.In("draft", "published")),
+	)
 }
 ```
 
@@ -678,8 +675,8 @@ Most rules skip a field that's missing, blank, or `null`, so add `rule.Required`
 | `In("draft", "published")` | One of the choices. A list passes when every item is one |
 | `NotIn("admin", "root")` | None of the choices |
 | `Confirmed` | The same as the `<name>_confirmation` field, such as `password_confirmation` |
-| `Same("email")` | The same as another field |
-| `Different("username")` | Different from another field |
+| `Same(&f.Email)` | The same as another field |
+| `Different(&f.Username)` | Different from another field |
 | `Alpha` | Letters only, from any language, such as `José` |
 | `AlphaNum` | Letters from any language, and numbers |
 | `AlphaDash` | Letters from any language, numbers, dashes, and underscores |
@@ -709,10 +706,10 @@ Lengths count characters, not bytes, and limits are inclusive.
 | `Max(100)` | At most 100 |
 | `Between(1, 99)` | From 1 to 99, inclusive |
 | `Size(12)` | Exactly 12 |
-| `GT("minimum")` | Greater than another field |
-| `GTE("minimum")` | Greater than or equal to another field |
-| `LT("price")` | Less than another field |
-| `LTE("price")` | Less than or equal to another field |
+| `GT(&f.Minimum)` | Greater than another field |
+| `GTE(&f.Minimum)` | Greater than or equal to another field |
+| `LT(&f.Price)` | Less than another field |
+| `LTE(&f.Price)` | Less than or equal to another field |
 | `Decimal(2)` | A number with exactly 2 decimal places |
 | `DecimalBetween(2, 4)` | A number with 2 to 4 decimal places |
 | `MultipleOf(12)` | A multiple of 12 |
@@ -726,16 +723,16 @@ type StoreOrder struct {
 	Rating   *float64 `json:"rating"`
 }
 
-func (StoreOrder) Rules() validation.Rules {
-	return validation.Rules{
-		"quantity": {rule.Required, rule.Min(1), rule.Max(100)},
-		"rating":   {rule.Between(0, 5)},
-	}
+func (f *StoreOrder) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Quantity, rule.Required, rule.Min(1), rule.Max(100)),
+		rule.Field(&f.Rating, rule.Between(0, 5)),
+	)
 }
 ```
 
 <a name="comparing-numeric-fields"></a>
-`GT`, `GTE`, `LT`, and `LTE` always name another field, never a literal number. Use `Min`, `Max`, or `Between` for a fixed limit. A comparison fails when the other field is missing, so add `rule.Required` to that field if clients must send it:
+`GT`, `GTE`, `LT`, and `LTE` always take a pointer to another field, never a literal number. Use `Min`, `Max`, or `Between` for a fixed limit. A comparison fails when the other field is missing, so add `rule.Required` to that field if clients must send it:
 
 ```go
 type PriceRange struct {
@@ -743,11 +740,11 @@ type PriceRange struct {
 	Maximum int `json:"maximum"`
 }
 
-func (PriceRange) Rules() validation.Rules {
-	return validation.Rules{
-		"minimum": {rule.Required, rule.Min(0)},
-		"maximum": {rule.Required, rule.GTE("minimum")},
-	}
+func (f *PriceRange) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Minimum, rule.Required, rule.Min(0)),
+		rule.Field(&f.Maximum, rule.Required, rule.GTE(&f.Minimum)),
+	)
 }
 ```
 
@@ -770,11 +767,11 @@ type StoreProduct struct {
 	Quantity int             `json:"quantity"`
 }
 
-func (StoreProduct) Rules() validation.Rules {
-	return validation.Rules{
-		"price":    {rule.Required, rule.Decimal(2), rule.Min(0)},
-		"quantity": {rule.Required, rule.MultipleOf(12)},
-	}
+func (f *StoreProduct) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Price, rule.Required, rule.Decimal(2), rule.Min(0)),
+		rule.Field(&f.Quantity, rule.Required, rule.MultipleOf(12)),
+	)
 }
 ```
 
@@ -789,11 +786,11 @@ For money and other exact amounts, declare the field as a `numeric.Decimal` rath
 | `DateTime` | A timestamp with seconds and a UTC offset, such as `2024-02-29T09:30:00Z` |
 | `DateFormat("02/01/2006")` | Text in one of the layouts |
 | `Timezone` | A time zone name, such as `America/Chicago` |
-| `After("starts_on")` | After another field's date or time |
-| `AfterOrEqual("starts_on")` | On or after another field's date or time |
-| `Before("ends_on")` | Before another field's date or time |
-| `BeforeOrEqual("ends_on")` | On or before another field's date or time |
-| `DateEquals("starts_on")` | The same as another field's date or time |
+| `After(&f.StartsOn)` | After another field's date or time |
+| `AfterOrEqual(&f.StartsOn)` | On or after another field's date or time |
+| `Before(&f.EndsOn)` | Before another field's date or time |
+| `BeforeOrEqual(&f.EndsOn)` | On or before another field's date or time |
+| `DateEquals(&f.StartsOn)` | The same as another field's date or time |
 | `AfterToday` | A date after today |
 | `TodayOrAfter` | Today or a later date |
 | `BeforeToday` | A date before today |
@@ -815,11 +812,11 @@ type StoreBooking struct {
 	EndsOn   date.Date `json:"ends_on"`
 }
 
-func (StoreBooking) Rules() validation.Rules {
-	return validation.Rules{
-		"starts_on": {rule.Required, rule.TodayOrAfter},
-		"ends_on":   {rule.Required, rule.AfterOrEqual("starts_on")},
-	}
+func (f *StoreBooking) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.StartsOn, rule.Required, rule.TodayOrAfter),
+		rule.Field(&f.EndsOn, rule.Required, rule.AfterOrEqual(&f.StartsOn)),
+	)
 }
 ```
 
@@ -838,11 +835,11 @@ type StoreAppointment struct {
 	EndsAt   time.Time `json:"ends_at"`
 }
 
-func (StoreAppointment) Rules() validation.Rules {
-	return validation.Rules{
-		"starts_at": {rule.Required},
-		"ends_at":   {rule.Required, rule.After("starts_at")},
-	}
+func (f *StoreAppointment) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.StartsAt, rule.Required),
+		rule.Field(&f.EndsAt, rule.Required, rule.After(&f.StartsAt)),
+	)
 }
 ```
 
@@ -871,10 +868,10 @@ type UpdateProfile struct {
 	Birthday string `json:"birthday"`
 }
 
-func (UpdateProfile) Rules() validation.Rules {
-	return validation.Rules{
-		"birthday": {rule.Required, rule.DateFormat("02/01/2006")},
-	}
+func (f *UpdateProfile) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Birthday, rule.Required, rule.DateFormat("02/01/2006")),
+	)
 }
 
 func Update(r *web.Request) *web.Response {
@@ -926,12 +923,12 @@ type UpdateContact struct {
 	Callback string `json:"callback"`
 }
 
-func (UpdateContact) Rules() validation.Rules {
-	return validation.Rules{
-		"email":    {rule.Required, rule.Email},
-		"website":  {rule.URL},
-		"callback": {rule.URLSchemes("https")},
-	}
+func (f *UpdateContact) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Email, rule.Required, rule.Email),
+		rule.Field(&f.Website, rule.URL),
+		rule.Field(&f.Callback, rule.URLSchemes("https")),
+	)
 }
 ```
 
@@ -943,7 +940,7 @@ For an IP address, you may declare the field as a `netip.Addr` instead of using 
 Patterns use Go's [`regexp` syntax](https://pkg.go.dev/regexp/syntax), without `/` delimiters. A pattern matches anywhere in the text, so anchor it with `^` and `$` to match the whole value:
 
 ```go
-"sku": {rule.Required, rule.Regex(`^[A-Z]{3}-[0-9]{4}$`)},
+rule.Field(&f.SKU, rule.Required, rule.Regex(`^[A-Z]{3}-[0-9]{4}$`))
 ```
 
 Go's `regexp` syntax doesn't support look-around or backreferences.
@@ -961,7 +958,7 @@ Go's `regexp` syntax doesn't support look-around or backreferences.
 | `Accepted` | `"yes"`, `"on"`, `"1"`, `1`, `true`, or `"true"` |
 | `Declined` | `"no"`, `"off"`, `"0"`, `0`, `false`, or `"false"` |
 
-An empty value is `null`, blank text, or an empty list. Unlike other rules, these rules check fields that are missing or empty. When one of them fails, Laravel skips the field's later rules. The one rule that doesn't do this is `Prohibited`. If a field the user shouldn't have sent is also malformed, the user sees both errors. To learn more about rules that only apply when another field has a certain value, such as `RequiredIf`, check out [conditional rules](#conditional-rules).
+An empty value is `null`, blank text, or an empty list. Unlike other rules, these rules check fields that are missing or empty. When one of them fails, Laravel skips the field's later rules. The one rule that doesn't do this is `Prohibited`. If a field the user shouldn't have sent is also malformed, the user sees both errors. To learn more about rules that only apply when a condition holds, check out [conditional rules](#conditional-rules).
 
 Use `Accepted` for a checkbox that the user must tick, such as accepting your terms of service. A browser doesn't submit an unchecked checkbox at all, so an optional checkbox needs no rule: its `bool` field is `false` when the box isn't checked:
 
@@ -981,12 +978,12 @@ type Register struct {
 	Newsletter bool   `json:"newsletter"`
 }
 
-func (Register) Rules() validation.Rules {
-	return validation.Rules{
-		"email":    {rule.Required, rule.Email},
-		"password": {rule.Required, rule.Min(8), hash.Password, rule.Confirmed},
-		"terms":    {rule.Accepted},
-	}
+func (f *Register) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Email, rule.Required, rule.Email),
+		rule.Field(&f.Password, rule.Required, rule.Min(8), hash.Password, rule.Confirmed),
+		rule.Field(&f.Terms, rule.Accepted),
+	)
 }
 ```
 
@@ -1002,19 +999,18 @@ type StorePost struct {
 	TagIDs     []int64 `json:"tag_ids"`
 }
 
-func (StorePost) Rules() validation.Rules {
-	return validation.Rules{
-		"slug":        {rule.Required, rule.Max(255), rule.Unique("posts", "slug")},
-		"category_id": {rule.Required, rule.Exists("categories", "id")},
-		"tag_ids":     {rule.Max(20)},
-		"tag_ids.*":   {rule.Exists("tags", "id")},
-	}
+func (f *StorePost) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Slug, rule.Required, rule.Max(255), rule.Unique("posts", "slug")),
+		rule.Field(&f.CategoryID, rule.Required, rule.Exists("categories", "id")),
+		rule.Field(&f.TagIDs, rule.Max(20), rule.Each(rule.Exists("tags", "id"))),
+	)
 }
 ```
 
 Both rules query the request's [database](database.md), inside the request's transaction when it has one. When they fail, the user sees messages such as "The slug has already been taken." and "The selected category id is invalid."
 
-Each rule checks one value. To check each ID in a list, give the rule to the list's items, as `tag_ids.*` does in this example. That runs one query per item, so limit how many items the list may hold with `rule.Max`.
+Each rule checks one value. To check each ID in a list, put `rule.Exists` inside `rule.Each`, as `TagIDs` does in this example. That runs one query per item, so limit how many items the list may hold with `rule.Max`.
 
 The comparison follows the column's collation. A MySQL column with a case-insensitive collation finds `Taylor@example.com` when the row has `taylor@example.com`, while PostgreSQL and SQLite compare text exactly. So on PostgreSQL and SQLite, lowercase email addresses before they're validated and stored, such as with a middleware that [transforms the input](requests.md#input-in-middleware).
 
@@ -1038,12 +1034,12 @@ type UpdateEmail struct {
 	Email string `json:"email"`
 }
 
-func (UpdateEmail) Rules(r *web.Request) (validation.Rules, error) {
+func (f *UpdateEmail) Rules(r *web.Request) (validation.Rules, error) {
 	user := r.User[models.User]()
 
-	return validation.Rules{
-		"email": {rule.Required, rule.Email, rule.Unique("users", "email").Ignore(user.ID)},
-	}, nil
+	return validation.For(f,
+		rule.Field(&f.Email, rule.Required, rule.Email, rule.Unique("users", "email").Ignore(user.ID)),
+	), nil
 }
 ```
 
@@ -1055,7 +1051,7 @@ func (UpdateEmail) Rules(r *web.Request) (validation.Rules, error) {
 Sometimes only some rows should count, such as categories that haven't been archived. `Where` limits a `Unique` or `Exists` rule to the rows whose column holds a value, or is null when the value is `nil`. For example, this rule only accepts categories that aren't archived:
 
 ```go
-"category_id": {rule.Required, rule.Exists("categories", "id").Where("archived_at", nil)},
+rule.Field(&f.CategoryID, rule.Required, rule.Exists("categories", "id").Where("archived_at", nil))
 ```
 
 For conditions that `Where` can't express, `WhereGroup` takes a function that adds them to a [query](queries.md). Laravel puts the conditions in parentheses, so an `OrWhere` stays inside them. For example, in a `Rules` method that takes the request, this rule accepts a public category or one the user owns:
@@ -1083,15 +1079,15 @@ type StoreInvitation struct {
 	Email string `json:"email"`
 }
 
-func (StoreInvitation) Rules(r *web.Request) (validation.Rules, error) {
+func (f *StoreInvitation) Rules(r *web.Request) (validation.Rules, error) {
 	team, err := r.PathInt("team")
 	if err != nil {
-		return nil, err
+		return validation.Rules{}, err
 	}
 
-	return validation.Rules{
-		"email": {rule.Required, rule.Email, rule.Unique("members", "email").Where("team_id", team)},
-	}, nil
+	return validation.For(f,
+		rule.Field(&f.Email, rule.Required, rule.Email, rule.Unique("members", "email").Where("team_id", team)),
+	), nil
 }
 
 // POST /teams/{team}/invitations
@@ -1127,11 +1123,11 @@ type UpdatePassword struct {
 	Password        string `json:"password"`
 }
 
-func (UpdatePassword) Rules() validation.Rules {
-	return validation.Rules{
-		"current_password": {rule.Required, auth.CurrentPassword},
-		"password":         {rule.Required, rule.Min(8), hash.Password, rule.Confirmed},
-	}
+func (f *UpdatePassword) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.CurrentPassword, rule.Required, auth.CurrentPassword),
+		rule.Field(&f.Password, rule.Required, rule.Min(8), hash.Password, rule.Confirmed),
+	)
 }
 ```
 
@@ -1164,12 +1160,12 @@ type UpdateProfile struct {
 	Resume *web.Upload `json:"resume"`
 }
 
-func (UpdateProfile) Rules() validation.Rules {
-	return validation.Rules{
-		"name":   {rule.Required, rule.Max(255)},
-		"avatar": {rule.Required, rule.Image, rule.Max(2048)},
-		"resume": {rule.Mimes("pdf"), rule.Max(10240)},
-	}
+func (f *UpdateProfile) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Name, rule.Required, rule.Max(255)),
+		rule.Field(&f.Avatar, rule.Required, rule.Image, rule.Max(2048)),
+		rule.Field(&f.Resume, rule.Mimes("pdf"), rule.Max(10240)),
+	)
 }
 
 func Update(r *web.Request) *web.Response {
@@ -1192,7 +1188,7 @@ func Update(r *web.Request) *web.Response {
 }
 ```
 
-A `*web.Upload` field is `nil` when the request sends no file, so the optional `Resume` field needs no extra rule. For an `<input type="file" name="photos[]" multiple>`, declare the field as a `[]*web.Upload`. Rules on `photos` count the files, and rules on `photos.*` check each file, as in `"photos.*": {rule.Image, rule.Max(5120)}`.
+A `*web.Upload` field is `nil` when the request sends no file, so the optional `Resume` field needs no extra rule. For an `<input type="file" name="photos[]" multiple>`, declare the field as a `[]*web.Upload`. Rules outside `rule.Each` count the files, and rules inside `rule.Each` check each file, as in `rule.Field(&f.Photos, rule.Max(5), rule.Each(rule.Image, rule.Max(5120)))`.
 
 | Rule | Passes when the field is |
 | --- | --- |
@@ -1212,7 +1208,7 @@ By default, a request may be up to 16 MiB and upload at most 20 files, and Larav
 <a name="conditional-rules"></a>
 ## Conditional rules
 
-Some fields matter only when another field has a certain value. A shipping address is required when the customer wants delivery, and pickup instructions make no sense then. Give such fields a rule that names the other field:
+Some fields matter only when another field has a certain value. A shipping address is required when the customer wants delivery, and pickup instructions make no sense then. Because `Validate` binds the request into your struct before calling `Rules`, pass any Go condition to `rule.When`:
 
 ```go
 type StoreShipment struct {
@@ -1221,55 +1217,29 @@ type StoreShipment struct {
 	PickupNotes string `json:"pickup_notes"`
 }
 
-func (StoreShipment) Rules() validation.Rules {
-	return validation.Rules{
-		"delivery":     {rule.Required, rule.In("ship", "pickup")},
-		"address":      {rule.RequiredIf("delivery", "ship")},
-		"pickup_notes": {rule.ProhibitedIf("delivery", "ship")},
-	}
+func (f *StoreShipment) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Delivery, rule.Required, rule.In("ship", "pickup")),
+		rule.Field(&f.Address, rule.When(f.Delivery == "ship", rule.Required)),
+		rule.Field(&f.PickupNotes, rule.When(f.Delivery == "ship", rule.Prohibited)),
+	)
 }
 ```
 
-| Rule | The field is required, or must be empty |
-| --- | --- |
-| `RequiredIf("delivery", "ship")` | Required when `delivery` is `ship` |
-| `RequiredUnless("delivery", "pickup")` | Required unless `delivery` is `pickup` |
-| `RequiredWith("phone", "email")` | Required when any of the fields isn't empty |
-| `RequiredWithAll("phone", "email")` | Required when none of the fields is empty |
-| `RequiredWithout("phone", "email")` | Required when any of the fields is empty |
-| `RequiredWithoutAll("phone", "email")` | Required when all of the fields are empty |
-| `RequiredIfAccepted("terms")` | Required when the field is [accepted](#presence-and-acceptance) |
-| `RequiredIfDeclined("terms")` | Required when the field is declined |
-| `ProhibitedIf("delivery", "pickup")` | Empty when `delivery` is `pickup` |
-| `ProhibitedUnless("delivery", "ship")` | Empty unless `delivery` is `ship` |
-| `ProhibitedIfAccepted("terms")` | Empty when the field is accepted |
-| `ProhibitedIfDeclined("terms")` | Empty when the field is declined |
-| `Prohibits("phone", "email")` | The other fields must be empty when this one isn't |
-| `AcceptedIf("delivery", "ship")` | Accepted when `delivery` is `ship` |
-| `DeclinedIf("delivery", "ship")` | Declined when `delivery` is `ship` |
+`rule.When` applies its rules only when the condition is `true`, and skips them when it's `false`. You may pass several rules to `rule.When`, including `rule.Bail` or `rule.Each`, and write any Go expression for the condition.
 
-Each `Required` and `Prohibited` rule has `Present` and `Missing` forms too, which ask whether a field was submitted at all, rather than whether it's empty: `PresentIf`, `PresentUnless`, `PresentWith`, `PresentWithAll`, `MissingIf`, `MissingUnless`, `MissingWith`, and `MissingWithAll`.
-
-To check a field inside a nested object, name it with "dot" notation. For example, this order requires a phone number when its shipping address is in the US:
+Because `r.Bind` decodes form checkboxes (`"on"`, `"yes"`, `"1"`) and JSON booleans into `bool` fields, you may check a checkbox field directly, as in `rule.When(f.Gift, rule.Required)`. To check whether a field was sent at all, declare it as [`validation.Sometimes`](#fields-a-request-may-leave-out) and check `f.Email.Present`. To check a field inside an optional nested struct pointer, guard against `nil` first:
 
 ```go
-"phone": {rule.RequiredIf("shipping.country", "US")},
+rule.Field(&f.Phone, rule.When(f.Billing != nil && f.Billing.Country == "US", rule.Required))
 ```
-
-A conditional rule names the other field by its `json` name, as the request sends it, such as `shippingCountry` for a field tagged `json:"shippingCountry"`.
-
-The value a rule compares with must match exactly, so `RequiredIf("country", "US")` doesn't apply when the request sends `"us"`.
-
-Booleans and numbers are more forgiving. HTML forms send every value as text, so a checked checkbox arrives as `"on"` rather than `true`. Laravel accounts for this, so `rule.RequiredIf("gift", true)` applies whether a JSON client sends `true` or a form sends `"on"`. In the same way, `rule.RequiredIf("guests", 2)` matches both `2` and `"2"`.
-
-For a condition these rules don't cover, add the rule with an `if` in a `Rules` method. To learn more, check out [adding rules from the request](#adding-rules-from-the-request).
 
 <a name="nested-objects"></a>
 ## Nested objects
 
 Sometimes a request nests related fields inside an object, such as the shipping and billing addresses of a checkout. A JSON client sends each address as an object, as in `{"shipping": {"city": "Chicago"}}`, and an HTML form names the address's fields with brackets, as in `<input name="shipping[city]">`. Laravel reads both into the same struct.
 
-To validate a nested object, declare it as its own struct and give that struct a `Rules` method of its own. Its keys name the struct's own fields, and Laravel checks every `Address` inside a validated form with those rules alongside the form's own `Rules` method:
+To validate a nested object, declare it as its own struct and give that struct a `Rules` method of its own. Laravel checks every `Address` inside a validated form with those rules alongside the form's own `Rules` method:
 
 ```go
 type Checkout struct {
@@ -1278,10 +1248,10 @@ type Checkout struct {
 	Billing  *Address `json:"billing"`
 }
 
-func (Checkout) Rules() validation.Rules {
-	return validation.Rules{
-		"email": {rule.Required, rule.Email},
-	}
+func (c *Checkout) Rules() validation.Rules {
+	return validation.For(c,
+		rule.Field(&c.Email, rule.Required, rule.Email),
+	)
 }
 
 type Address struct {
@@ -1291,24 +1261,22 @@ type Address struct {
 	State   string `json:"state"`
 }
 
-func (Address) Rules() validation.Rules {
-	return validation.Rules{
-		"street":  {rule.Required, rule.Max(255)},
-		"city":    {rule.Required},
-		"country": {rule.Required, rule.Size(2)},
-		"state":   {rule.RequiredIf("country", "US")},
-	}
+func (a *Address) Rules() validation.Rules {
+	return validation.For(a,
+		rule.Field(&a.Street, rule.Required, rule.Max(255)),
+		rule.Field(&a.City, rule.Required),
+		rule.Field(&a.Country, rule.Required, rule.Size(2)),
+		rule.Field(&a.State, rule.When(a.Country == "US", rule.Required)),
+	)
 }
 ```
 
-If the shipping address is missing its city, Laravel reports the error under `shipping.city`, so your form can show it next to the right input. A rule that names another field, such as `RequiredIf("country", "US")`, reads that field from the same struct, so each address checks its own country. `Billing` is a pointer, so a customer may leave out the billing address, such as to be billed at the shipping address. When the request does include a billing address, Laravel checks it with the same `Address` rules.
-
-A nested struct's `Labels` and `Messages` methods also apply to its own fields.
+If the shipping address is missing its city, Laravel reports the error under `shipping.city`, so your form can show it next to the right input. Laravel runs `Address`'s `Rules` method on each bound address, so `a.Country == "US"` checks that address's own country. `Billing` is a pointer, so a customer may leave out the billing address, such as to be billed at the shipping address. When the request does include a billing address, Laravel checks it with the same `Address` rules.
 
 <a name="validating-lists"></a>
 ## Validating lists
 
-Many forms send lists, such as the items in an order or the tags on a post. To give rules to each item of a list, write a `*` in the rule's key where the item's position goes. A slice of a struct with its own `Rules` method, such as `[]OrderItem`, validates every item with those rules:
+Many forms send lists, such as the items in an order or the tags on a post. A slice of a struct with its own `Rules` method, such as `[]OrderItem`, validates every item with those rules. For a list of text, numbers, or other single values, put the rules for each item inside `rule.Each`:
 
 ```go
 type StoreOrder struct {
@@ -1316,12 +1284,11 @@ type StoreOrder struct {
 	Tags  []string    `json:"tags"`
 }
 
-func (StoreOrder) Rules() validation.Rules {
-	return validation.Rules{
-		"items":  {rule.Required, rule.Max(50)},
-		"tags":   {rule.Max(10)},
-		"tags.*": {rule.Required, rule.Max(50), rule.Distinct},
-	}
+func (f *StoreOrder) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Items, rule.Required, rule.Max(50)),
+		rule.Field(&f.Tags, rule.Max(10), rule.Each(rule.Required, rule.Max(50), rule.Distinct)),
+	)
 }
 
 type OrderItem struct {
@@ -1331,24 +1298,24 @@ type OrderItem struct {
 	Cost      float64 `json:"cost"`
 }
 
-func (OrderItem) Rules() validation.Rules {
-	return validation.Rules{
-		"product_id": {rule.Required, rule.Exists("products", "id")},
-		"quantity":   {rule.Required, rule.Between(1, 99)},
-		"price":      {rule.GT("cost")},
-	}
+func (i *OrderItem) Rules() validation.Rules {
+	return validation.For(i,
+		rule.Field(&i.ProductID, rule.Required, rule.Exists("products", "id")),
+		rule.Field(&i.Quantity, rule.Required, rule.Between(1, 99)),
+		rule.Field(&i.Price, rule.GT(&i.Cost)),
+	)
 }
 ```
 
-Rules on `tags` apply to the list itself, so `rule.Max(10)` limits how many tags it holds, and `rule.Required` would reject an empty list. Laravel reports an item's errors in "dot" notation, with the item's position in the list, such as `items.2.quantity` for the quantity of the third item, or `tags.3` for the fourth tag. Forms submit lists with brackets, as in `tags[]=go` or `items[0][quantity]=2`, and JSON clients send arrays.
+Rules outside `rule.Each` apply to the list itself, so `rule.Max(10)` limits how many tags it holds, and `rule.Required` would reject an empty list. Laravel reports an item's errors in "dot" notation, with the item's position in the list, such as `items.2.quantity` for the quantity of the third item, or `tags.3` for the fourth tag. Forms submit lists with brackets, as in `tags[]=go` or `items[0][quantity]=2`, and JSON clients send arrays.
 
-`GT("cost")` in `OrderItem`'s rules compares each item's price with that item's own cost.
+`GT(&i.Cost)` in `OrderItem`'s rules compares each item's price with that item's own cost.
 
 | Rule | Passes when the list |
 | --- | --- |
 | `Min(1)` | Has at least 1 item |
 | `Max(10)` | Has at most 10 items |
-| `Distinct` | Has no duplicate items, when given to the items, as in `"tags.*"` |
+| `Distinct` | Has no duplicate items, when used inside `rule.Each` |
 | `Contains("editor")` | Includes every one of the listed values |
 | `DoesntContain("admin")` | Includes none of the listed values |
 | `List` | Has keys `0`, `1`, `2`, and so on, in order |
@@ -1362,14 +1329,14 @@ type UpdatePreferences struct {
 	Preferences map[string]string `json:"preferences"`
 }
 
-func (UpdatePreferences) Rules() validation.Rules {
-	return validation.Rules{
-		"preferences": {rule.Required, rule.AllowedKeys("theme", "locale"), rule.RequiredKeys("theme")},
-	}
+func (f *UpdatePreferences) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Preferences, rule.Required, rule.AllowedKeys("theme", "locale"), rule.RequiredKeys("theme")),
+	)
 }
 ```
 
-`{"preferences": {"theme": "dark"}}` passes. An `admin` key fails `AllowedKeys`, and sending only `locale` fails `RequiredKeys`.
+`{"preferences": {"theme": "dark"}}` passes. An `admin` key fails `AllowedKeys`, and sending only `locale` fails `RequiredKeys`. To validate each value in a map, use `rule.Each` on the map field, as you would for a slice.
 
 <a name="contains-and-distinct"></a>
 ### Contains and distinct
@@ -1381,36 +1348,61 @@ type UpdateRoles struct {
 	Roles []string `json:"roles"`
 }
 
-func (UpdateRoles) Rules() validation.Rules {
-	return validation.Rules{
-		"roles":   {rule.Required, rule.Contains("member"), rule.DoesntContain("owner")},
-		"roles.*": {rule.Distinct},
-	}
+func (f *UpdateRoles) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Roles,
+			rule.Required,
+			rule.Contains("member"),
+			rule.DoesntContain("owner"),
+			rule.Each(rule.Distinct),
+		),
+	)
 }
 ```
 
 <a name="custom-messages-and-labels"></a>
 ## Custom messages and labels
 
-Every built-in rule has an English message with the field's name filled in, such as "The email field is required." To show a different name in the messages, such as "email address" instead of "email", give the struct a `Labels` method. To replace a rule's message entirely, give the struct a `Messages` method:
+Every built-in rule has an English message with the field's name filled in, such as "The email field is required." To show a different name in the messages, such as "email address" instead of "email", chain `Label` onto `rule.Field`. To replace a rule's message, chain `Message` onto the rule itself:
 
 ```go
-func (StoreUser) Labels() validation.Labels {
-	return validation.Labels{"email": "email address"}
+type StoreUser struct {
+	Email string `json:"email"`
 }
 
-func (StoreUser) Messages() validation.Messages {
-	return validation.Messages{
-		"email.required": "Please enter your :attribute.",
-	}
+func (f *StoreUser) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Email,
+			rule.Required.Message("Please enter your :attribute."),
+			rule.Email,
+		).Label("email address"),
+	)
 }
 ```
 
 A missing email now reads "Please enter your email address.", and an invalid one reads "The email address field must be a valid email address." Labels change only the message, not the field's key in `errors`.
 
-A message key is the field's path and the rule's name in snake case, such as `max` for `rule.Max` and `required_if` for `rule.RequiredIf`. A rule's name alone, such as `required`, replaces its message for every field. For a list's items, write the key with a `*`, as in `"tags.*.distinct": "Tag #:position is listed twice."`.
+When a rule's message mentions another field, it uses that field's label too. For example, if `StartsOn` has `Label("arrival date")` and `EndsOn` has `Label("departure date")`, the `After(&f.StartsOn)` rule on `EndsOn` fails with "The departure date field must be a date after arrival date."
 
-When a rule's message mentions another field, it uses that field's label too. For example, if `starts_on` has the label "arrival date", and `ends_on` has the label "departure date", the `After("starts_on")` rule on `ends_on` fails with "The departure date field must be a date after arrival date."
+For a list validated with `rule.Each`, chain `Label` onto `rule.Each` and `Message` onto each item's rules:
+
+```go
+type StoreArticle struct {
+	Tags []string `json:"tags"`
+}
+
+func (f *StoreArticle) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Tags,
+			rule.Max(10).Message("Choose at most :max tags."),
+			rule.Each(
+				rule.Required.Message("Tag #:position can't be blank."),
+				rule.Distinct.Message("Tag #:position is listed twice."),
+			).Label("tag"),
+		),
+	)
+}
+```
 
 Messages may use these placeholders:
 
@@ -1423,19 +1415,23 @@ Messages may use these placeholders:
 | `:values` | The values that a rule compares with |
 | `:format` | The layout of `DateFormat` |
 | `:unexpected` | The keys that `AllowedKeys` rejected |
-| `:index`, `:position` | The list item's index, from 0, or its position, from 1, for the key's first `*`. |
+| `:index`, `:position` | The list item's index, from 0, or its position, from 1 |
 
-A field's type checks its value too, even without a rule. For example, an `int` field rejects `"two"` with the `integer` rule's message, and a `bool` field rejects `"maybe"` with the `boolean` rule's message. To change the message for that check, give the form a message for the rule the type stands for:
+A field's type checks its value too, even without a rule. For example, an `int` field rejects `"two"` and a `date.Date` field rejects text that isn't a valid date. To replace the message for that check, chain `Invalid` onto `rule.Field` (or `rule.Each` for list items):
 
 ```go
-func (StoreTickets) Messages() validation.Messages {
-	return validation.Messages{
-		"quantity.integer": "Enter a whole number of tickets.",
-	}
+type StoreTickets struct {
+	Quantity int `json:"quantity"`
+}
+
+func (f *StoreTickets) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Quantity).Invalid("Enter a whole number of tickets."),
+	)
 }
 ```
 
-A field of a type that reads text, such as a `numeric.Decimal` or a `date.Date`, fails with the `numeric` or `date` rule's message. Any other such type fails with `invalid`, as in `"code.invalid"`. These messages only replace the message for a value that doesn't fit the field's type. Failures of the rules you give the field, such as `Required` or `Max`, keep their own messages.
+`Invalid` only replaces the message for a value that doesn't fit the field's type. Failures of the rules you give the field, such as `Required` or `Max`, keep their own messages.
 
 <a name="custom-rules"></a>
 ## Custom rules
@@ -1465,19 +1461,19 @@ func (Slug) Validate(ctx context.Context, field validation.Field) error {
 ```
 
 ```go
-"slug": {rule.Required, rule.Max(100), rules.Slug{}},
+rule.Field(&f.Slug, rule.Required, rule.Max(100), rules.Slug{})
 ```
 
 For a check that only one form needs, you may write the check inline instead. `rule.Func` turns a function into a rule:
 
 ```go
-"username": {rule.Func(func(ctx context.Context, field validation.Field) error {
+rule.Field(&f.Username, rule.Func(func(ctx context.Context, field validation.Field) error {
 	if field.String() == "admin" {
 		return field.Fail("The :attribute is reserved.")
 	}
 
 	return nil
-})},
+}))
 ```
 
 A `validation.Field` gives the rule what it needs to check:
@@ -1487,7 +1483,7 @@ A `validation.Field` gives the rule what it needs to check:
 - `Other("country")` returns another field of the same struct. In a [nested struct's rules](#nested-objects), `Other("country")` reads the same address's country. Use "dot" notation to reach into a nested object, as in `Other("shipping.country")`.
 - `Input()` returns the whole request's input, for reading a field outside the current struct, such as a top-level `currency` from inside an order item's rules.
 
-`Fail`'s message may use `:attribute` for the field's label, and `:index` and `:position` for an item in a list. To let forms replace your rule's message, and to add placeholders of your own, return a `*validation.Failure` with the rule's name in `Rule`. A form's `Messages` method then finds the message by that name, as it does for a built-in rule, such as `"slug.slug"` or `"slug"`. `Replace` fills in your placeholders:
+`Fail`'s message may use `:attribute` for the field's label, and `:index` and `:position` for an item in a list. To replace a custom rule's message on a particular field, wrap the rule with `rule.Message(rules.Slug{}, "Choose a valid :attribute.")`. To add placeholders of your own, return a `*validation.Failure` whose `Replace` fills them in:
 
 ```go
 return &validation.Failure{
@@ -1539,7 +1535,7 @@ func (ValidCoupon) Validate(ctx context.Context, field validation.Field) error {
 <a name="validating-data-without-a-request"></a>
 ### Validating data without a request
 
-Sometimes you'll need to check input that didn't come from a request, such as each row of a CSV file that a console command imports. Pass the data to a `validation.Validator`, and set `Type` to the struct the data binds to. The validator uses the struct's `Rules`, `Labels`, and `Messages` methods, as `r.Validate` does for a form. `Unique` and `Exists` query the database that `ctx` carries:
+Sometimes you'll need to check input that didn't come from a request, such as each row of a CSV file that a console command imports. Pass the data to a `validation.Validator`, and set `Type` to the struct the data binds to. The validator uses the struct's `Rules` method, as `r.Validate` does for a form. `Unique` and `Exists` query the database that `ctx` carries:
 
 ```go
 package imports
@@ -1557,11 +1553,11 @@ type ImportedUser struct {
 	Email string `json:"email"`
 }
 
-func (ImportedUser) Rules() validation.Rules {
-	return validation.Rules{
-		"name":  {rule.Required, rule.Max(255)},
-		"email": {rule.Required, rule.Email, rule.Unique("users", "email")},
-	}
+func (f *ImportedUser) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Name, rule.Required, rule.Max(255)),
+		rule.Field(&f.Email, rule.Required, rule.Email, rule.Unique("users", "email")),
+	)
 }
 
 func checkRow(ctx context.Context, row []string) (validation.Errors, error) {

@@ -39,11 +39,11 @@ type NewPost struct {
 	Body  string `json:"body"`
 }
 
-func (NewPost) Rules() validation.Rules {
-	return validation.Rules{
-		"title": {rule.Required, rule.Max(255)},
-		"body":  {rule.Required},
-	}
+func (f *NewPost) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Title, rule.Required, rule.Max(255)),
+		rule.Field(&f.Body, rule.Required),
+	)
 }
 
 func Index(r *web.Request) *web.Response {
@@ -156,10 +156,10 @@ type EditProfile struct {
 	Name string `json:"name"`
 }
 
-func (EditProfile) Rules() validation.Rules {
-	return validation.Rules{
-		"name": {rule.Required, rule.Max(255)},
-	}
+func (f *EditProfile) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Name, rule.Required, rule.Max(255)),
+	)
 }
 
 func Update(r *web.Request) *web.Response {

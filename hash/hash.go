@@ -63,23 +63,38 @@ func (tooLong) StatusCode() int { return http.StatusUnprocessableEntity }
 // multiple bytes, a password that passes rule.Max(72) can still exceed the
 // bcrypt limit:
 //
-//	"password": {rule.Required, rule.Min(8), hash.Password, rule.Confirmed},
+//	rule.Field(&f.Password, rule.Required, rule.Min(8), hash.Password, rule.Confirmed)
 //
 // When validation fails, Password reports "The password field must not be
-// greater than 72 bytes." under the max_bytes rule, which you can customize
-// with [validation.Messages].
-var Password validation.Rule = password{}
+// greater than 72 bytes." Call [PasswordRule.Message] to customize the message.
+var Password = PasswordRule{}
 
-type password struct{}
+// PasswordRule is the [validation.Rule] for [Password].
+type PasswordRule struct {
+	message string
+}
 
-func (password) Validate(_ context.Context, f validation.Field) error {
+// Message returns a copy of r that reports text when validation fails.
+func (r PasswordRule) Message(text string) PasswordRule {
+	r.message = text
+
+	return r
+}
+
+// Validate checks that f is at most [MaxBytes] bytes long.
+func (r PasswordRule) Validate(_ context.Context, f validation.Field) error {
 	if len(f.String()) <= MaxBytes {
 		return nil
 	}
 
+	msg := r.message
+	if msg == "" {
+		msg = "The :attribute field must not be greater than :max bytes."
+	}
+
 	return &validation.Failure{
 		Rule:    "max_bytes",
-		Message: "The :attribute field must not be greater than :max bytes.",
+		Message: msg,
 		Replace: map[string]string{"max": strconv.Itoa(MaxBytes)},
 	}
 }

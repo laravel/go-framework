@@ -10,10 +10,10 @@ import (
 
 var (
 	// File requires the field to be an uploaded [validation.File].
-	File validation.Rule = upload("file", func(validation.File) bool { return true }, nil)
+	File = upload("file", func(validation.File) bool { return true }, nil)
 	// Image requires an uploaded JPEG, PNG, GIF, BMP, or WebP file, detected
 	// from the file contents.
-	Image validation.Rule = upload("image", func(file validation.File) bool {
+	Image = upload("image", func(file validation.File) bool {
 		return slices.Contains([]string{"image/jpeg", "image/png", "image/gif", "image/bmp", "image/webp"}, file.ContentType())
 	}, nil)
 )
@@ -22,7 +22,7 @@ var (
 // types. Each entry may be a file extension such as "pdf", a MIME type such as
 // "application/pdf", or a wildcard family such as "video/*". Both "jpg" and
 // "jpeg" match JPEG files.
-func Mimes(types ...string) validation.Rule {
+func Mimes(types ...string) Check {
 	return upload("mimes", func(file validation.File) bool {
 		extension := file.Extension()
 		detected := file.ContentType()
@@ -39,15 +39,15 @@ func Mimes(types ...string) validation.Rule {
 // with one of extensions, such as Extensions("csv"). Because clients control
 // filenames, combine Extensions with [Mimes] when the actual file format
 // matters.
-func Extensions(extensions ...string) validation.Rule {
+func Extensions(extensions ...string) Check {
 	return upload("extensions", func(file validation.File) bool {
 		extension := strings.TrimPrefix(path.Ext(file.Name()), ".")
 		return slices.ContainsFunc(extensions, func(want string) bool { return strings.EqualFold(want, extension) })
 	}, map[string]string{"values": joined(extensions)})
 }
 
-func upload(name string, passes func(validation.File) bool, replace map[string]string) validation.Rule {
-	return check{
+func upload(name string, passes func(validation.File) bool, replace map[string]string) Check {
+	return Check{
 		name: name,
 		passes: func(f validation.Field) bool {
 			file, ok := f.File()

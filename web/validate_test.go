@@ -26,19 +26,12 @@ type updateProfile struct {
 	Nickname string `json:"nickname"`
 }
 
-func (updateProfile) Rules() validation.Rules {
-	return validation.Rules{
-		"name":     {rule.Required},
-		"nickname": {rule.Max(10), rule.Alpha},
-	}
-}
-
-func (updateProfile) Labels() validation.Labels {
-	return validation.Labels{"age": "your age", "nickname": "nick"}
-}
-
-func (updateProfile) Messages() validation.Messages {
-	return validation.Messages{"name.required": "Who are you?", "age.integer": ":Attribute is a whole number."}
+func (f *updateProfile) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Name, rule.Required.Message("Who are you?")),
+		rule.Field(&f.Age).Label("your age").Invalid(":Attribute is a whole number."),
+		rule.Field(&f.Nickname, rule.Max(10), rule.Alpha).Label("nick"),
+	)
 }
 
 func TestValidateUsesTheFormsRulesLabelsAndMessages(t *testing.T) {
@@ -66,16 +59,19 @@ type storeMonitor struct {
 	limit  int
 }
 
-func (form storeMonitor) Rules(r *web.Request) (validation.Rules, error) {
+func (form *storeMonitor) Rules(r *web.Request) (validation.Rules, error) {
 	if r.URL.Query().Has("flags-down") {
-		return nil, errors.New("the feature flags can't be read")
-	}
-	target := []validation.Rule{rule.Required, rule.Max(form.limit)}
-	if form.Kind == "http" {
-		target = append(target, rule.URL)
+		return validation.Rules{}, errors.New("the feature flags can't be read")
 	}
 
-	return validation.Rules{"kind": {rule.In("http", "ping")}, "target": target}, nil
+	return validation.For(form,
+		rule.Field(&form.Kind, rule.In("http", "ping")),
+		rule.Field(&form.Target,
+			rule.Required,
+			rule.Max(form.limit),
+			rule.When(form.Kind == "http", rule.URL),
+		),
+	), nil
 }
 
 func TestRulesFromTheRequestSeeTheBoundInputAndTheHandlersFields(t *testing.T) {
@@ -99,18 +95,20 @@ func TestRulesFromTheRequestSeeTheBoundInputAndTheHandlersFields(t *testing.T) {
 		AssertStatus(http.StatusInternalServerError)
 }
 
+type storeOrderItem struct {
+	Quantity uint `json:"quantity"`
+}
+
+func (i *storeOrderItem) Rules() validation.Rules {
+	return validation.For(i,
+		rule.Field(&i.Quantity, rule.Min(1)).
+			Label("quantity of item #:position").
+			Invalid("Item #:position needs a whole number."),
+	)
+}
+
 type storeOrder struct {
-	Items []struct {
-		Quantity uint `json:"quantity"`
-	} `json:"items"`
-}
-
-func (storeOrder) Labels() validation.Labels {
-	return validation.Labels{"items.*.quantity": "quantity of item #:position"}
-}
-
-func (storeOrder) Messages() validation.Messages {
-	return validation.Messages{"items.*.quantity.integer": "Item #:position needs a whole number."}
+	Items []storeOrderItem `json:"items"`
 }
 
 func TestValueOfTheWrongTypeFailsAsARuleWithTheFormsMessages(t *testing.T) {
@@ -122,11 +120,11 @@ func TestValueOfTheWrongTypeFailsAsARuleWithTheFormsMessages(t *testing.T) {
 		return web.NoContent()
 	})
 
-	c.PostJSON("/", map[string]any{"items": []any{map[string]any{"quantity": 2}, map[string]any{"quantity": "two"}, map[string]any{"quantity": -1}}}).
+	c.PostJSON("/", map[string]any{"items": []any{map[string]any{"quantity": 2}, map[string]any{"quantity": "two"}, map[string]any{"quantity": 0}}}).
 		AssertStatus(http.StatusUnprocessableEntity).
 		AssertJSONPath("errors", map[string][]string{
 			"items.1.quantity": {"Item #2 needs a whole number."},
-			"items.2.quantity": {"The quantity of item #3 field must be at least 0."},
+			"items.2.quantity": {"The quantity of item #3 field must be at least 1."},
 		})
 }
 
@@ -137,13 +135,13 @@ type signUp struct {
 	Terms    bool   `json:"terms"`
 }
 
-func (signUp) Rules() validation.Rules {
-	return validation.Rules{
-		"name":     {rule.Required},
-		"email":    {rule.Required},
-		"password": {rule.Required},
-		"terms":    {rule.Accepted},
-	}
+func (f *signUp) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Name, rule.Required),
+		rule.Field(&f.Email, rule.Required),
+		rule.Field(&f.Password, rule.Required),
+		rule.Field(&f.Terms, rule.Accepted),
+	)
 }
 
 func TestTheJSONErrorsFollowTheFormsFields(t *testing.T) {
@@ -174,12 +172,12 @@ type bigOrder struct {
 	Ref      string  `json:"ref"`
 }
 
-func (bigOrder) Rules() validation.Rules {
-	return validation.Rules{
-		"id":       {rule.Required, rule.Integer, rule.Min(1)},
-		"quantity": {rule.Numeric},
-		"ref":      {rule.In("9007199254740993")},
-	}
+func (f *bigOrder) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.ID, rule.Required, rule.Integer, rule.Min(1)),
+		rule.Field(&f.Quantity, rule.Numeric),
+		rule.Field(&f.Ref, rule.In("9007199254740993")),
+	)
 }
 
 func TestValidateKeepsAJSONIntegerPast2To53Exact(t *testing.T) {
@@ -204,8 +202,8 @@ type tagPost struct {
 	Tags
 }
 
-func (tagPost) Rules() validation.Rules {
-	return validation.Rules{"Tags": {rule.Max(2)}}
+func (f *tagPost) Rules() validation.Rules {
+	return validation.For(f, rule.Field(&f.Tags, rule.Max(2)))
 }
 
 func TestAnEmbeddedFieldThatIsntAStructIsNamedByItsType(t *testing.T) {
@@ -236,8 +234,11 @@ type searchPosts struct {
 	Page int `json:"page"`
 }
 
-func (searchPosts) Rules() validation.Rules {
-	return validation.Rules{"page": {rule.Max(100)}, "per_page": {rule.Max(50)}}
+func (f *searchPosts) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Page, rule.Max(100)),
+		rule.Field(&f.PerPage, rule.Max(50)),
+	)
 }
 
 func TestAFieldHidesAnEmbeddedFieldOfTheSameName(t *testing.T) {
@@ -272,22 +273,27 @@ func TestAFieldHidesAnEmbeddedFieldOfTheSameName(t *testing.T) {
 		AssertJSON(map[string]any{"page": 0, "embedded_page": "", "per_page": 20})
 }
 
-type editProfile struct {
-	Name    validation.Sometimes[string]  `json:"name,omitzero"`
-	Bio     validation.Sometimes[*string] `json:"bio,omitzero"`
-	Age     validation.Sometimes[int]     `json:"age,omitzero"`
-	Address validation.Sometimes[struct {
-		City string `json:"city"`
-	}] `json:"address,omitzero"`
+type editProfileAddress struct {
+	City string `json:"city"`
 }
 
-func (editProfile) Rules() validation.Rules {
-	return validation.Rules{
-		"name":         {rule.Required, rule.Max(5)},
-		"bio":          {rule.Max(10)},
-		"age":          {rule.Max(120)},
-		"address.city": {rule.Required},
-	}
+func (a *editProfileAddress) Rules() validation.Rules {
+	return validation.For(a, rule.Field(&a.City, rule.Required))
+}
+
+type editProfile struct {
+	Name    validation.Sometimes[string]             `json:"name,omitzero"`
+	Bio     validation.Sometimes[*string]            `json:"bio,omitzero"`
+	Age     validation.Sometimes[int]                `json:"age,omitzero"`
+	Address validation.Sometimes[editProfileAddress] `json:"address,omitzero"`
+}
+
+func (f *editProfile) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Name, rule.Required, rule.Max(5)),
+		rule.Field(&f.Bio, rule.Max(10)),
+		rule.Field(&f.Age, rule.Max(120)),
+	)
 }
 
 func TestSometimesSkipsTheRulesOfAFieldTheRequestLeavesOut(t *testing.T) {
@@ -335,12 +341,12 @@ type issueFilters struct {
 	Labels   []int64                      `json:"labels"`
 }
 
-func (issueFilters) Rules() validation.Rules {
-	return validation.Rules{
-		"priority": {rule.In("low", "high")},
-		"page":     {rule.Min(1)},
-		"q":        {rule.Max(5)},
-	}
+func (f *issueFilters) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Priority, rule.In("low", "high")),
+		rule.Field(&f.Page, rule.Min(1)),
+		rule.Field(&f.Search, rule.Max(5)),
+	)
 }
 
 func TestQueryDropsOptionalInvalidFieldsAndKeepsDefaults(t *testing.T) {
@@ -378,12 +384,12 @@ type oauthCallback struct {
 	Page  int    `json:"page"`
 }
 
-func (oauthCallback) Rules() validation.Rules {
-	return validation.Rules{
-		"code":  {rule.Required, rule.Max(10)},
-		"state": {rule.Required},
-		"page":  {rule.Min(1)},
-	}
+func (f *oauthCallback) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Code, rule.Required, rule.Max(10)),
+		rule.Field(&f.State, rule.Required),
+		rule.Field(&f.Page, rule.Min(1)),
+	)
 }
 
 func TestQueryFailsWith400OnRequiredFields(t *testing.T) {
@@ -431,10 +437,13 @@ type dateFilterQuery struct {
 	To   *date.Date `json:"to"`
 }
 
-func (dateFilterQuery) Rules() validation.Rules {
-	return validation.Rules{
-		"to": {rule.RequiredWith("from"), rule.After("from")},
-	}
+func (q *dateFilterQuery) Rules() validation.Rules {
+	return validation.For(q,
+		rule.Field(&q.To,
+			rule.When(q.From != nil, rule.Required),
+			rule.After(&q.From),
+		),
+	)
 }
 
 func TestQueryEnforcesConditionalRequiredRules(t *testing.T) {
@@ -450,7 +459,7 @@ func TestQueryEnforcesConditionalRequiredRules(t *testing.T) {
 	// Missing `to` when `from` is present fails with 400.
 	c.Get("/?from=2026-01-10").
 		AssertStatus(http.StatusBadRequest).
-		AssertJSONPath("errors.to", []string{"The to field is required when from is present."})
+		AssertJSONPath("errors.to", []string{"The to field is required."})
 
 	// Invalid `to` when `from` is present fails with 400 using the date error.
 	c.Get("/?from=2026-01-10&to=nope").
@@ -484,8 +493,10 @@ type newTicket struct {
 	} `json:"replies"`
 }
 
-func (newTicket) Rules() validation.Rules {
-	return validation.Rules{"attachments": {rule.Max(2)}, "attachments.*": {rule.File}}
+func (f *newTicket) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Attachments, rule.Max(2), rule.Each(rule.File)),
+	)
 }
 
 func TestFilesWithIndexedKeysBindInIndexOrder(t *testing.T) {
@@ -581,22 +592,27 @@ func TestBindKeepsFileOnlyItemsInMixedSlices(t *testing.T) {
 	).AssertStatus(http.StatusUnprocessableEntity).AssertJSONPath("errors.replies.0", "The replies field must be a list.")
 }
 
-type signUpWithUploads struct {
-	Username string   `json:"username"`
-	Tags     []string `json:"tags"`
-	Replies  []struct {
-		Body string `json:"body"`
-	} `json:"replies"`
-	Photos []*web.Upload `json:"photos"`
+type signUpReply struct {
+	Body string `json:"body"`
 }
 
-func (signUpWithUploads) Rules() validation.Rules {
-	return validation.Rules{
-		"username":       {rule.NotIn("admin")},
-		"tags.*":         {rule.NotIn("admin")},
-		"replies.*.body": {rule.Max(5)},
-		"photos.*":       {rule.Image},
-	}
+func (r *signUpReply) Rules() validation.Rules {
+	return validation.For(r, rule.Field(&r.Body, rule.Max(5)))
+}
+
+type signUpWithUploads struct {
+	Username string        `json:"username"`
+	Tags     []string      `json:"tags"`
+	Replies  []signUpReply `json:"replies"`
+	Photos   []*web.Upload `json:"photos"`
+}
+
+func (f *signUpWithUploads) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Username, rule.NotIn("admin")),
+		rule.Field(&f.Tags, rule.Each(rule.NotIn("admin"))),
+		rule.Field(&f.Photos, rule.Each(rule.Image)),
+	)
 }
 
 func TestAnUploadSharesItsPathWithNoOtherInput(t *testing.T) {
@@ -662,8 +678,8 @@ type changeAvatar struct {
 	Avatar *web.Upload `json:"avatar"`
 }
 
-func (changeAvatar) Rules() validation.Rules {
-	return validation.Rules{"avatar": {rule.Max(2)}}
+func (f *changeAvatar) Rules() validation.Rules {
+	return validation.For(f, rule.Field(&f.Avatar, rule.Max(2)))
 }
 
 func TestAFieldForOneUploadTakesOnlyOne(t *testing.T) {
@@ -767,8 +783,8 @@ type appointment struct {
 	On       date.Date `json:"on"`
 }
 
-func (appointment) Rules() validation.Rules {
-	return validation.Rules{"ends_at": {rule.DateTime}}
+func (f *appointment) Rules() validation.Rules {
+	return validation.For(f, rule.Field(&f.EndsAt, rule.DateTime))
 }
 
 func TestTimeFieldsUseTheSameFormatAsTheDateTimeRule(t *testing.T) {
@@ -793,12 +809,12 @@ type dottedMapForm struct {
 	Docs   map[string]*web.Upload     `json:"docs"`
 }
 
-func (dottedMapForm) Rules() validation.Rules {
-	return validation.Rules{
-		"prices.*": {rule.Decimal(2)},
-		"data.*.*": {rule.Min(10)},
-		"docs.*":   {rule.Image},
-	}
+func (f *dottedMapForm) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Prices, rule.Each(rule.Decimal(2))),
+		rule.Field(&f.Data, rule.Each(rule.Each(rule.Min(10)))),
+		rule.Field(&f.Docs, rule.Each(rule.Image)),
+	)
 }
 
 func TestValidatePreservesExactMapKeysWithDotsInJSONAndUploads(t *testing.T) {
@@ -869,11 +885,11 @@ type bypassMember struct {
 	InviteCode string `json:"invite_code"`
 }
 
-func (bypassMember) Rules() validation.Rules {
-	return validation.Rules{
-		"role":        {rule.Required, rule.In("member", "admin")},
-		"invite_code": {rule.RequiredIf("role", "admin")},
-	}
+func (m *bypassMember) Rules() validation.Rules {
+	return validation.For(m,
+		rule.Field(&m.Role, rule.Required, rule.In("member", "admin")),
+		rule.Field(&m.InviteCode, rule.When(m.Role == "admin", rule.Required)),
+	)
 }
 
 type bypassForm struct {
@@ -885,13 +901,13 @@ type bypassForm struct {
 	Tags    []any                    `json:"tags"`
 }
 
-func (bypassForm) Rules() validation.Rules {
-	return validation.Rules{
-		"matrix.*.*": {rule.Min(1)},
-		"choice":     {rule.In("1", "2", "3")},
-		"choices":    {rule.In("empty", "full")},
-		"tags":       {rule.Contains("empty")},
-	}
+func (f *bypassForm) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Matrix, rule.Each(rule.Each(rule.Min(1)))),
+		rule.Field(&f.Choice, rule.In("1", "2", "3")),
+		rule.Field(&f.Choices, rule.In("empty", "full")),
+		rule.Field(&f.Tags, rule.Contains("empty")),
+	)
 }
 
 func TestValidationBypassPayloads(t *testing.T) {

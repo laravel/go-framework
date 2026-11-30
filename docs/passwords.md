@@ -79,8 +79,8 @@ type ForgotPassword struct {
 	Email string `json:"email"`
 }
 
-func (ForgotPassword) Rules() validation.Rules {
-	return validation.Rules{"email": {rule.Required, rule.Email}}
+func (f *ForgotPassword) Rules() validation.Rules {
+	return validation.For(f, rule.Field(&f.Email, rule.Required, rule.Email))
 }
 
 func ShowForgotPassword(r *web.Request) *web.Response {
@@ -134,12 +134,12 @@ type NewPassword struct {
 	Password string `json:"password"`
 }
 
-func (NewPassword) Rules() validation.Rules {
-	return validation.Rules{
-		"token":    {rule.Required},
-		"email":    {rule.Required, rule.Email},
-		"password": {rule.Required, rule.Min(8), hash.Password, rule.Confirmed},
-	}
+func (f *NewPassword) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Token, rule.Required),
+		rule.Field(&f.Email, rule.Required, rule.Email),
+		rule.Field(&f.Password, rule.Required, rule.Min(8), hash.Password, rule.Confirmed),
+	)
 }
 
 func ShowResetPassword(r *web.Request) *web.Response {

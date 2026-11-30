@@ -2,40 +2,144 @@ package validation
 
 import (
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
-	"strings"
+	"strconv"
 
 	"go.laravel.com/internal/dot"
 )
 
-// A group is the rules that one struct's Rules method gives a pattern.
-type group struct {
-	// scope is the pattern of the struct whose rules these are, such as
-	// items.*, or "" for the form's own.
-	scope string
-	// optional holds the number of segments that lead to each pointer to
-	// a struct on the way to scope, so the rules don't run when the input
-	// leaves one out or sends null.
+// A ruleGroupEntry holds the rules that one struct instance's Rules method
+// gives a relative pattern, such as "street" or "artists.*".
+type ruleGroupEntry struct {
+	// base holds the path segments to the struct instance whose Rules method
+	// produced these rules (for example, ["items", "2"] or ["tracks", "a.b"]).
+	// When bound is false (type-only validation without a Target), slice and
+	// map segments in base are "*".
+	base []string
+	// bound reports whether base holds exact concrete segments from a bound
+	// struct instance rather than wildcard type segments.
+	bound bool
+	// optional holds the depths of pointer-to-struct segments on the way to
+	// base when bound is false, so rules don't run when the input leaves one
+	// out or sends null.
 	optional []int
-	rules    []Rule
+	// pattern is the dot-separated rule key relative to base, such as "street"
+	// or "tags.*".
+	pattern string
+	rules   []Rule
 }
 
-var rulesType = reflect.TypeFor[interface{ Rules() Rules }]()
+type scopedText struct {
+	base    []string
+	bound   bool
+	pattern string
+	text    string
+}
 
-// gather adds the rules of the structs inside t, which input fills at
-// prefix, to the run. The form at the top keeps its own rules, labels, and
-// messages, which Validate adds, so only the structs below it are gathered.
-// seen counts the structs on the way to prefix.
-func (r *run) gather(t reflect.Type, prefix string, optional []int, seen map[reflect.Type]int) {
-	depth := 0
-	if prefix != "" {
-		depth = strings.Count(prefix, ".") + 1
+var (
+	rulesType   = reflect.TypeFor[interface{ Rules() Rules }]()
+	rulesOfType = reflect.TypeFor[Rules]()
+)
+
+// gatherValue walks a bound struct value and gathers Rules from every nested
+// struct instance (including non-nil pointers, present Sometimes values, slice
+// elements, and map values) so nested Rules methods can inspect bound values
+// with rule.When.
+func (r *run) gatherValue(v reflect.Value, base []string, seen map[uintptr]bool) {
+	for {
+		if !v.IsValid() {
+			return
+		}
+		if v.Kind() == reflect.Pointer {
+			if v.IsNil() {
+				return
+			}
+			ptr := v.Pointer()
+			if seen[ptr] {
+				return
+			}
+			seen[ptr] = true
+			defer delete(seen, ptr)
+			v = v.Elem()
+			continue
+		}
+		if dot.Sometimes(v.Type()) {
+			if !v.Field(1).Bool() {
+				return
+			}
+			v = v.Field(0)
+			continue
+		}
+		break
 	}
+
+	if len(base) > 0 {
+		if _, invalid := r.invalidInputs[pointerOf(base)]; invalid {
+			return
+		}
+	}
+
+	switch v.Kind() {
+	case reflect.Slice:
+		node, _ := lookupSegments(r.data, base)
+		keys := keysOf(node)
+		for i := range v.Len() {
+			key := strconv.Itoa(i)
+			if len(keys) == v.Len() {
+				key = keys[i]
+			}
+			r.gatherValue(v.Index(i), append(slices.Clip(base), key), seen)
+		}
+	case reflect.Array:
+		for i := range v.Len() {
+			r.gatherValue(v.Index(i), append(slices.Clip(base), strconv.Itoa(i)), seen)
+		}
+	case reflect.Map:
+		if v.Type().Key().Kind() != reflect.String || v.IsNil() {
+			return
+		}
+		keys := make([]string, 0, v.Len())
+		for _, k := range v.MapKeys() {
+			keys = append(keys, k.String())
+		}
+		slices.Sort(keys)
+		for _, key := range keys {
+			mv := v.MapIndex(reflect.ValueOf(key).Convert(v.Type().Key()))
+			r.gatherValue(mv, append(slices.Clip(base), key), seen)
+		}
+	case reflect.Struct:
+		t := v.Type()
+		checkMethods(t)
+		if len(base) > 0 && reflect.PointerTo(t).Implements(rulesType) {
+			var form any
+			if v.CanAddr() {
+				form = v.Addr().Interface()
+			} else {
+				cp := reflect.New(t)
+				cp.Elem().Set(v)
+				form = cp.Interface()
+			}
+			r.addRules(base, true, nil, form.(interface{ Rules() Rules }).Rules())
+		}
+		for _, field := range dot.Fields(t) {
+			fv, err := v.FieldByIndexErr(field.Index)
+			if err != nil {
+				continue
+			}
+			r.gatherValue(fv, append(slices.Clip(base), field.Name), seen)
+		}
+	}
+}
+
+// gatherType walks a reflect.Type when Validate runs without a bound Target.
+func (r *run) gatherType(t reflect.Type, base []string, optional []int, seen map[reflect.Type]int) {
+	depth := len(base)
 	for {
 		if t.Kind() == reflect.Pointer {
 			t = t.Elem()
-			if prefix != "" && t.Kind() == reflect.Struct {
+			if depth > 0 && t.Kind() == reflect.Struct {
 				optional = append(slices.Clip(optional), depth)
 			}
 			continue
@@ -49,99 +153,73 @@ func (r *run) gather(t reflect.Type, prefix string, optional []int, seen map[ref
 
 	switch t.Kind() {
 	case reflect.Slice, reflect.Array:
-		r.gather(t.Elem(), join(prefix, "*"), optional, seen)
+		r.gatherType(t.Elem(), append(slices.Clip(base), "*"), optional, seen)
 	case reflect.Map:
 		if t.Key().Kind() == reflect.String {
-			r.gather(t.Elem(), join(prefix, "*"), optional, seen)
+			r.gatherType(t.Elem(), append(slices.Clip(base), "*"), optional, seen)
 		}
 	case reflect.Struct:
-		// A struct inside itself, as a tree's node holds its children, is
-		// followed only as deep as the input sends it.
-		if seen[t] > 0 && !r.sends(prefix) {
+		if seen[t] > 0 && !r.sendsSegments(base) {
 			return
 		}
 		seen[t]++
 		defer func() { seen[t]-- }()
 		checkMethods(t)
 
-		if prefix != "" && reflect.PointerTo(t).Implements(rulesType) {
-			r.add(t, prefix, optional)
+		if len(base) > 0 && reflect.PointerTo(t).Implements(rulesType) {
+			form := reflect.New(t).Interface()
+			r.addRules(base, false, optional, form.(interface{ Rules() Rules }).Rules())
 		}
 		for _, field := range dot.Fields(t) {
-			r.gather(field.Type, join(prefix, field.Name), optional, seen)
+			r.gatherType(field.Type, append(slices.Clip(base), field.Name), optional, seen)
 		}
 	}
 }
 
-var (
-	labelsType   = reflect.TypeFor[Labels]()
-	messagesType = reflect.TypeFor[Messages]()
-	rulesOfType  = reflect.TypeFor[Rules]()
-)
-
-// checkMethods panics when the struct t has a Rules, Labels, or Messages
-// method that returns the wrong kind of map, such as a plain
-// map[string]string, because Validate would ignore it without a word.
-// Methods that take arguments or return something else, such as a model's
-// relationship, are none of Validate's business.
+// checkMethods panics when the struct t has a Rules method that returns a plain
+// map instead of validation.Rules, because Validate would ignore it without a
+// word.
 func checkMethods(t reflect.Type) {
-	for name, want := range map[string]reflect.Type{"Rules": rulesOfType, "Labels": labelsType, "Messages": messagesType} {
-		method, ok := reflect.PointerTo(t).MethodByName(name)
-		if !ok || method.Type.NumIn() != 1 || method.Type.NumOut() != 1 {
-			continue
-		}
-		if out := method.Type.Out(0); out.Kind() == reflect.Map && out != want {
-			panic(fmt.Sprintf("validation: the %s method of %s returns %s, so Laravel would ignore it: declare it as func (%s) %s() validation.%s", name, t, out, t, name, name))
-		}
+	method, ok := reflect.PointerTo(t).MethodByName("Rules")
+	if !ok || method.Type.NumIn() != 1 || method.Type.NumOut() != 1 {
+		return
+	}
+	if out := method.Type.Out(0); out.Kind() == reflect.Map && out != rulesOfType {
+		panic(fmt.Sprintf("validation: the Rules method of %s returns %s, so Laravel would ignore it: declare it as func (*%s) Rules() validation.Rules", t, out, t))
 	}
 }
 
-// add adds the rules, labels, and messages of the struct t, which input
-// fills at prefix.
-func (r *run) add(t reflect.Type, prefix string, optional []int) {
-	form := reflect.New(t).Interface()
-	rules := form.(interface{ Rules() Rules }).Rules()
-	for key, list := range rules {
-		if _, ok := walk(t, key); !ok {
-			panic(fmt.Sprintf("validation: the rules of %s name %q, which isn't a field of it: rule keys are the fields' json names", t, key))
-		}
-		pattern := prefix + "." + key
-		r.rules[pattern] = append(r.rules[pattern], group{scope: prefix, optional: optional, rules: list})
+// addRules adds the rules, labels, and invalid messages from rs at base.
+func (r *run) addRules(base []string, bound bool, optional []int, rs Rules) {
+	for _, key := range slices.Sorted(maps.Keys(rs.fields)) {
+		r.groups = append(r.groups, ruleGroupEntry{
+			base:     slices.Clone(base),
+			bound:    bound,
+			optional: slices.Clone(optional),
+			pattern:  key,
+			rules:    rs.fields[key],
+		})
 	}
-	if form, ok := form.(interface{ Labels() Labels }); ok {
-		for key, label := range form.Labels() {
-			setDefault(r.labels, prefix+"."+key, label)
-		}
+	for _, key := range slices.Sorted(maps.Keys(rs.labels)) {
+		r.labels = append(r.labels, scopedText{
+			base:    slices.Clone(base),
+			bound:   bound,
+			pattern: key,
+			text:    rs.labels[key],
+		})
 	}
-	if form, ok := form.(interface{ Messages() Messages }); ok {
-		messages := form.Messages()
-		for key, message := range messages {
-			if strings.Contains(key, ".") {
-				setDefault(r.messages, prefix+"."+key, message)
-			}
-		}
-		for key, message := range messages {
-			if strings.Contains(key, ".") {
-				continue
-			}
-			// A rule's name alone applies to every field of the struct
-			// that a message for the field and rule doesn't replace.
-			for field := range rules {
-				setDefault(r.messages, prefix+"."+field+"."+key, message)
-			}
-		}
+	for _, key := range slices.Sorted(maps.Keys(rs.invalid)) {
+		r.invalidMsgs = append(r.invalidMsgs, scopedText{
+			base:    slices.Clone(base),
+			bound:   bound,
+			pattern: key,
+			text:    rs.invalid[key],
+		})
 	}
 }
 
-// setDefault sets m[key] unless an outer struct already set it.
-func setDefault[M ~map[string]string](m M, key, value string) {
-	if _, exists := m[key]; !exists {
-		m[key] = value
-	}
-}
-
-// sends reports whether the input holds a value other than null at the
-// fields that pattern names.
-func (r *run) sends(pattern string) bool {
-	return slices.ContainsFunc(expand(r.data, pattern), func(found match) bool { return found.value != nil })
+// sendsSegments reports whether the input holds a value other than null at any
+// field matching base (where "*" is a wildcard segment).
+func (r *run) sendsSegments(base []string) bool {
+	return slices.ContainsFunc(expandScoped(r.data, base, false, ""), func(found match) bool { return found.value != nil })
 }

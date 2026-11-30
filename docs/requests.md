@@ -269,11 +269,11 @@ type ProductFilters struct {
 	Since    *date.Date `json:"since"`
 }
 
-func (ProductFilters) Rules() validation.Rules {
-	return validation.Rules{
-		"page":   {rule.Min(1)},
-		"status": {rule.In("active", "archived")},
-	}
+func (f *ProductFilters) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Page, rule.Min(1)),
+		rule.Field(&f.Status, rule.In("active", "archived")),
+	)
 }
 
 func Index(r *web.Request) *web.Response {
@@ -298,11 +298,11 @@ type OAuthCallback struct {
 	State string `json:"state"`
 }
 
-func (OAuthCallback) Rules() validation.Rules {
-	return validation.Rules{
-		"code":  {rule.Required},
-		"state": {rule.Required},
-	}
+func (f *OAuthCallback) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Code, rule.Required),
+		rule.Field(&f.State, rule.Required),
+	)
 }
 
 func Callback(r *web.Request) *web.Response {
@@ -544,11 +544,11 @@ type NewUser struct {
 	Email string `json:"email"`
 }
 
-func (NewUser) Rules() validation.Rules {
-	return validation.Rules{
-		"name":  {rule.Required, rule.Max(100)},
-		"email": {rule.Required, rule.Email},
-	}
+func (f *NewUser) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Name, rule.Required, rule.Max(100)),
+		rule.Field(&f.Email, rule.Required, rule.Email),
+	)
 }
 
 func Store(r *web.Request) *web.Response {

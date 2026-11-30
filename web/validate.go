@@ -17,13 +17,13 @@ import (
 // Validate binds request body input into a new value of type T (as
 // [Request.Bind] does) and validates it against the struct's rules. Validate
 // reads only the request body; to read query string parameters, use
-// [Request.Query]. Define rules via a Rules method, optional field display
-// names via Labels, and custom error messages via Messages:
+// [Request.Query]. Define rules via a Rules method using [validation.For] and
+// [rule.Field]:
 //
-//	func (StorePost) Rules() validation.Rules {
-//		return validation.Rules{
-//			"title": {rule.Required, rule.Max(255)},
-//		}
+//	func (f *StorePost) Rules() validation.Rules {
+//		return validation.For(f,
+//			rule.Field(&f.Title, rule.Required, rule.Max(255)),
+//		)
 //	}
 //
 //	form, err := r.Validate[StorePost]()
@@ -43,13 +43,14 @@ import (
 // Validate calls it after binding input and returns its error without running
 // validation:
 //
-//	func (form StoreMonitor) Rules(r *web.Request) (validation.Rules, error) {
-//		target := rule.Regex(`^[A-Za-z0-9.-]+$`)
-//		if form.Kind == "http" {
-//			target = rule.URL
-//		}
-//
-//		return validation.Rules{"target": {rule.Required, target}}, nil
+//	func (f *StoreMonitor) Rules(r *web.Request) (validation.Rules, error) {
+//		return validation.For(f,
+//			rule.Field(&f.Target,
+//				rule.Required,
+//				rule.When(f.Kind == "http", rule.URL),
+//				rule.When(f.Kind != "http", rule.Regex(`^[A-Za-z0-9.-]+$`)),
+//			),
+//		), nil
 //	}
 //
 // Validation failures return an [*InputError]. Passed to [Fail], browser forms
@@ -196,7 +197,7 @@ func (r *Request) QueryInto(dst any) error {
 		return err
 	}
 
-	input := validation.Input{Data: query, Type: elem.Type(), Invalid: b.failed}
+	input := validation.Input{Data: query, Type: elem.Type(), Target: dst, Invalid: b.failed}
 	failed, err := v.Validate(r.Context(), input)
 	if err != nil {
 		return err
@@ -214,7 +215,7 @@ func (r *Request) QueryInto(dst any) error {
 		delete(stripped, name)
 	}
 
-	stillFailed, err := v.Validate(r.Context(), validation.Input{Data: stripped, Type: elem.Type()})
+	stillFailed, err := v.Validate(r.Context(), validation.Input{Data: stripped, Type: elem.Type(), Target: dst})
 	if err != nil {
 		return err
 	}
@@ -350,7 +351,7 @@ func (r *Request) check(dst any, validate bool) error {
 		}
 	}
 
-	input := validation.Input{Data: in.data, Files: files, Type: target.Elem().Type(), Invalid: b.failed, NumberText: in.numberText}
+	input := validation.Input{Data: in.data, Files: files, Type: target.Elem().Type(), Target: dst, Invalid: b.failed, NumberText: in.numberText}
 	var failed validation.Errors
 	if !validate {
 		failed = input.Mismatches()

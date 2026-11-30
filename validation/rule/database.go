@@ -11,7 +11,7 @@ import (
 // Unique fails when table already contains a row whose column matches the
 // field's value, such as an email address that is already registered:
 //
-//	"email": {rule.Required, rule.Email, rule.Unique("users", "email")},
+//	rule.Field(&f.Email, rule.Required, rule.Email, rule.Unique("users", "email"))
 //
 // The query runs against the database connection attached to the validation
 // context (which r.Validate sets to the request). Comparisons use the column's
@@ -42,7 +42,7 @@ type UniqueRule struct {
 // such as allowing a user to save their profile without changing their own
 // email address:
 //
-//	"email": {rule.Required, rule.Email, rule.Unique("users", "email").Ignore(user.ID)},
+//	rule.Field(&f.Email, rule.Required, rule.Email, rule.Unique("users", "email").Ignore(user.ID))
 func (u UniqueRule) Ignore(id any) UniqueRule {
 	u.ignore = id
 
@@ -75,6 +75,13 @@ func (u UniqueRule) WhereGroup(filter func(q *db.Query) *db.Query) UniqueRule {
 	return u
 }
 
+// Message returns a copy of u that reports text when validation fails.
+func (u UniqueRule) Message(text string) UniqueRule {
+	u.message = text
+
+	return u
+}
+
 // Validate queries the database and returns a [validation.Failure] if a
 // matching row already exists, or any database query error.
 func (u UniqueRule) Validate(ctx context.Context, f validation.Field) error {
@@ -89,11 +96,11 @@ func (u UniqueRule) Validate(ctx context.Context, f validation.Field) error {
 // Exists requires table to contain a row whose column matches the field's
 // value, such as confirming a chosen team exists:
 //
-//	"team_id": {rule.Required, rule.Exists("teams", "id")},
+//	rule.Field(&f.TeamID, rule.Required, rule.Exists("teams", "id"))
 //
-// When validating elements of a list (such as "tag_ids.*"), Exists runs one
-// query per item. Pair it with [Max] to bound list length and [Bail] to stop
-// after the first failure.
+// When validating elements of a list with [Each], Exists runs one query per
+// item. Pair it with [Max] to bound list length and [Bail] to stop after the
+// first failure.
 func Exists(table, column string) ExistsRule {
 	return ExistsRule{lookup{table: table, column: column}}
 }
@@ -129,6 +136,13 @@ func (e ExistsRule) WhereGroup(filter func(q *db.Query) *db.Query) ExistsRule {
 	return e
 }
 
+// Message returns a copy of e that reports text when validation fails.
+func (e ExistsRule) Message(text string) ExistsRule {
+	e.message = text
+
+	return e
+}
+
 // Validate queries the database and returns a [validation.Failure] if no
 // matching row exists, or any database query error.
 func (e ExistsRule) Validate(ctx context.Context, f validation.Field) error {
@@ -138,6 +152,7 @@ func (e ExistsRule) Validate(ctx context.Context, f validation.Field) error {
 // lookup is the query that Unique and Exists share.
 type lookup struct {
 	table, column string
+	message       string
 	filters       []func(q *db.Query) *db.Query
 }
 
@@ -164,7 +179,7 @@ func (l lookup) check(ctx context.Context, f validation.Field, rule string, fail
 	switch f.Value.(type) {
 	case string, float64, int64, bool:
 	default:
-		return &validation.Failure{Rule: rule}
+		return &validation.Failure{Rule: rule, Message: l.message}
 	}
 
 	q := db.Table(l.table).Where(l.column, "=", f.Value)
@@ -176,5 +191,5 @@ func (l lookup) check(ctx context.Context, f validation.Field, rule string, fail
 		return err
 	}
 
-	return &validation.Failure{Rule: rule}
+	return &validation.Failure{Rule: rule, Message: l.message}
 }

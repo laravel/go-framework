@@ -82,8 +82,8 @@ type GitHubToken struct {
 	Token string `json:"token"`
 }
 
-func (GitHubToken) Rules() validation.Rules {
-	return validation.Rules{"token": {rule.Required}}
+func (f *GitHubToken) Rules() validation.Rules {
+	return validation.For(f, rule.Field(&f.Token, rule.Required))
 }
 
 func StoreGitHubToken(r *web.Request) *web.Response {
@@ -227,8 +227,8 @@ type GitHubToken struct {
 	Token string `json:"token"`
 }
 
-func (GitHubToken) Rules() validation.Rules {
-	return validation.Rules{"token": {rule.Required}}
+func (f *GitHubToken) Rules() validation.Rules {
+	return validation.For(f, rule.Field(&f.Token, rule.Required))
 }
 
 func StoreGitHubToken(r *web.Request) *web.Response {

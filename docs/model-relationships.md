@@ -823,10 +823,10 @@ type StoreComment struct {
 	Body string `json:"body"`
 }
 
-func (StoreComment) Rules() validation.Rules {
-	return validation.Rules{
-		"body": {rule.Required, rule.Max(2000)},
-	}
+func (f *StoreComment) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Body, rule.Required, rule.Max(2000)),
+	)
 }
 
 func Store(r *web.Request) *web.Response {
@@ -934,11 +934,10 @@ type PostTags struct {
 	TagIDs []int64 `json:"tag_ids"`
 }
 
-func (PostTags) Rules() validation.Rules {
-	return validation.Rules{
-		"tag_ids":   {rule.Max(20)},
-		"tag_ids.*": {rule.Exists("tags", "id")},
-	}
+func (f *PostTags) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.TagIDs, rule.Max(20), rule.Each(rule.Exists("tags", "id"))),
+	)
 }
 
 func UpdateTags(r *web.Request) *web.Response {
@@ -990,11 +989,11 @@ type GrantRole struct {
 	Level  string `json:"level"`
 }
 
-func (GrantRole) Rules() validation.Rules {
-	return validation.Rules{
-		"role_id": {rule.Required, rule.Exists("roles", "id")},
-		"level":   {rule.Required, rule.In("owner", "member")},
-	}
+func (f *GrantRole) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.RoleID, rule.Required, rule.Exists("roles", "id")),
+		rule.Field(&f.Level, rule.Required, rule.In("owner", "member")),
+	)
 }
 
 func Grant(r *web.Request) *web.Response {
@@ -1428,11 +1427,11 @@ type ImageOwner struct {
 	ImageableID   int64  `json:"imageable_id"`
 }
 
-func (ImageOwner) Rules() validation.Rules {
-	return validation.Rules{
-		"imageable_type": {rule.Required, rule.In("post", "user")},
-		"imageable_id":   {rule.Required},
-	}
+func (f *ImageOwner) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.ImageableType, rule.Required, rule.In("post", "user")),
+		rule.Field(&f.ImageableID, rule.Required),
+	)
 }
 
 func UpdateOwner(r *web.Request) *web.Response {

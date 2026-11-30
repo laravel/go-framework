@@ -68,8 +68,8 @@ type signUp struct {
 	Password string `json:"password"`
 }
 
-func (signUp) Rules() validation.Rules {
-	return validation.Rules{"password": {rule.Required, rule.Max(72), hash.Password}}
+func (f *signUp) Rules() validation.Rules {
+	return validation.For(f, rule.Field(&f.Password, rule.Required, rule.Max(72), hash.Password))
 }
 
 func TestPasswordFieldsRejectWhatBcryptCantHash(t *testing.T) {

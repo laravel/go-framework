@@ -59,15 +59,16 @@ type Field struct {
 	// value.
 	Present bool
 
-	segments []string
-	pointer  jsontext.Pointer
-	pattern  string
-	stars    []string
-	// scope is the pattern of the struct whose rules check the field, such
-	// as items.* for an OrderItem's rules, or "" for the form's own.
-	scope string
-	typ   reflect.Type
-	run   *run
+	segments   []string
+	pointer    jsontext.Pointer
+	relPattern string
+	stars      []string
+	// base holds the exact concrete path segments of the struct instance whose
+	// Rules method checks the field (such as ["items", "2"]), or nil for the
+	// root form.
+	base []string
+	typ  reflect.Type
+	run  *run
 }
 
 // Kind returns the field's [Kind], inferred from the target Go struct field
@@ -228,16 +229,16 @@ func (f Field) Items() []Field {
 		value, _ := childOf(f.Value, key)
 		childSegs := append(baseSegs[:len(baseSegs):len(baseSegs)], key)
 		items[i] = Field{
-			Path:     f.Path + "." + key,
-			Value:    value,
-			Present:  true,
-			segments: childSegs,
-			pointer:  basePtr.AppendToken(key),
-			pattern:  f.pattern + ".*",
-			stars:    append(f.stars[:len(f.stars):len(f.stars)], key),
-			scope:    f.scope,
-			typ:      place.typ,
-			run:      f.run,
+			Path:       f.Path + "." + key,
+			Value:      value,
+			Present:    true,
+			segments:   childSegs,
+			pointer:    basePtr.AppendToken(key),
+			relPattern: f.relPattern + ".*",
+			stars:      append(f.stars[:len(f.stars):len(f.stars)], key),
+			base:       f.base,
+			typ:        place.typ,
+			run:        f.run,
 		}
 	}
 
@@ -245,32 +246,23 @@ func (f Field) Items() []Field {
 }
 
 // Other looks up a sibling field relative to the struct whose Rules method is
-// currently running, such as a field used for comparison. Each * segment in
-// path expands to the same index or key as in f.Path: from "items.2.price",
-// Other("items.*.cost") resolves to "items.2.cost", and inside an OrderItem's
-// own Rules method, Other("cost") resolves to "items.2.cost".
+// currently running, such as a field used for comparison. Inside an OrderItem's
+// own Rules method at "items.2.price", Other("cost") resolves to "items.2.cost".
 func (f Field) Other(path string) Field {
-	stars := f.stars[strings.Count(f.scope, "*"):]
 	segments := strings.Split(path, ".")
-	for i, segment := range segments {
-		if segment == "*" && len(stars) > 0 {
-			segments[i], stars = stars[0], stars[1:]
-		}
-	}
-	base := f.baseSegments()
-	concrete := make([]string, 0, len(base)+len(segments))
-	concrete = append(concrete, base...)
+	concrete := make([]string, 0, len(f.base)+len(segments))
+	concrete = append(concrete, f.base...)
 	concrete = append(concrete, segments...)
 	ptr := pointerOf(concrete)
 
 	other := Field{
-		Path:     strings.Join(concrete, "."),
-		segments: concrete,
-		pointer:  ptr,
-		pattern:  join(f.scope, path),
-		stars:    f.stars,
-		scope:    f.scope,
-		run:      f.run,
+		Path:       strings.Join(concrete, "."),
+		segments:   concrete,
+		pointer:    ptr,
+		relPattern: path,
+		stars:      f.stars,
+		base:       f.base,
+		run:        f.run,
 	}
 	if f.run != nil {
 		other.Value, other.Present = lookupSegments(f.run.data, concrete)
@@ -294,14 +286,9 @@ func (f Field) Input() map[string]any {
 
 // Name returns the field's path relative to the struct whose Rules method is
 // checking it, matching the path format used by [Field.Other]. For example, a
-// rule on an OrderItem at "items.2.quantity" sees "quantity", whereas a rule
-// on the root form for "items.*.quantity" sees "items.*.quantity".
+// rule on an OrderItem at "items.2.quantity" sees "quantity".
 func (f Field) Name() string {
-	if f.scope == "" {
-		return cmp.Or(f.pattern, f.Path)
-	}
-
-	return strings.TrimPrefix(f.pattern, f.scope+".")
+	return cmp.Or(f.relPattern, f.Path)
 }
 
 func (f Field) pathSegments() []string {
@@ -315,21 +302,10 @@ func (f Field) pathSegments() []string {
 	return strings.Split(f.Path, ".")
 }
 
-// baseSegments returns the exact path segments of the struct whose Rules
-// method checks the field, such as ["items", "2"] for an OrderItem's rule at
-// items.2.quantity, or nil for the form's own rules.
-func (f Field) baseSegments() []string {
-	if f.scope == "" {
-		return nil
-	}
-
-	return f.pathSegments()[:strings.Count(f.scope, ".")+1]
-}
-
-// Repeated reports whether another field matched by the same wildcard rule key
-// holds the same value, such as another "items.*.sku" entry matching
-// "items.2.sku". Inside a nested struct's Rules method, comparisons stay
-// within that struct instance (so a track's "artists.*" compares only against
+// Repeated reports whether another field matched by the same wildcard rule
+// holds the same value, such as another entry of a slice validated with
+// rule.Each(rule.Distinct). Inside a nested struct's Rules method, comparisons
+// stay within that struct instance (so a track's artists compare only against
 // that track's artists). Scalars compare by their string representation so "1"
 // and 1 count as equal, while slices and maps compare structurally.
 func (f Field) Repeated() bool {
@@ -339,13 +315,11 @@ func (f Field) Repeated() bool {
 
 	var base jsontext.Pointer
 	var start any = f.run.data
-	pattern := f.pattern
-	if f.scope != "" {
-		baseSegs := f.baseSegments()
-		base = pointerOf(baseSegs)
-		start, _ = lookupSegments(f.run.data, baseSegs)
-		pattern = strings.TrimPrefix(f.pattern, f.scope+".")
+	if len(f.base) > 0 {
+		base = pointerOf(f.base)
+		start, _ = lookupSegments(f.run.data, f.base)
 	}
+	pattern := f.relPattern
 
 	key := repeatKey{base: base, pattern: pattern}
 	counts, ok := f.run.counts[key]
@@ -373,18 +347,18 @@ func sameness(value any) string {
 }
 
 // Label returns the human-readable field name used in error messages: the
-// matching entry from [Labels], with its :index and :position filled in, or
-// the field path converted to lowercase words (so "last_name" and
-// "lastName" become "last name").
+// label set on the field (with its :index and :position filled in), or the
+// field path converted to lowercase words (so "last_name" and "lastName"
+// become "last name").
 func (f Field) Label() string {
-	var labels Labels
-	var keys []string
+	var text string
 	if f.run != nil {
-		labels = f.run.labels
-		keys = f.run.labelKeys
+		text = f.run.labelOf(f.Path, f.pathSegments())
+	} else {
+		text = defaultLabel(f.Path, f.pathSegments())
 	}
 
-	return replace(labels.of(f.Path, f.pathSegments(), keys), f.positions())
+	return replace(text, f.positions())
 }
 
 // Fail returns a [*Failure] with the given message template for use in custom

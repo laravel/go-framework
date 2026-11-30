@@ -305,8 +305,8 @@ type StorePost struct {
 	Title string `json:"title"`
 }
 
-func (StorePost) Rules() validation.Rules {
-	return validation.Rules{"title": {rule.Required, rule.Max(255)}}
+func (f *StorePost) Rules() validation.Rules {
+	return validation.For(f, rule.Field(&f.Title, rule.Required, rule.Max(255)))
 }
 
 func Store(r *web.Request) *web.Response {

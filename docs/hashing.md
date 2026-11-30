@@ -53,12 +53,12 @@ type SignUp struct {
 	Password string `json:"password"`
 }
 
-func (SignUp) Rules() validation.Rules {
-	return validation.Rules{
-		"name":     {rule.Required, rule.Max(255)},
-		"email":    {rule.Required, rule.Email},
-		"password": {rule.Required, rule.Min(8), hash.Password, rule.Confirmed},
-	}
+func (f *SignUp) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Name, rule.Required, rule.Max(255)),
+		rule.Field(&f.Email, rule.Required, rule.Email),
+		rule.Field(&f.Password, rule.Required, rule.Min(8), hash.Password, rule.Confirmed),
+	)
 }
 
 func Store(r *web.Request) *web.Response {

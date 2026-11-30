@@ -611,8 +611,8 @@ type Subscribe struct {
 	Email string `json:"email"`
 }
 
-func (Subscribe) Rules() validation.Rules {
-	return validation.Rules{"email": {rule.Required, rule.Email}}
+func (f *Subscribe) Rules() validation.Rules {
+	return validation.For(f, rule.Field(&f.Email, rule.Required, rule.Email))
 }
 
 func Store(r *web.Request) *web.Response {

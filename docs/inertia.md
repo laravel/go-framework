@@ -619,11 +619,11 @@ func (StorePost) Authorize(r *web.Request) error {
 	return auth.Authenticated(r)
 }
 
-func (StorePost) Rules() validation.Rules {
-	return validation.Rules{
-		"title": {rule.Required, rule.Max(255)},
-		"body":  {rule.Required},
-	}
+func (f *StorePost) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Title, rule.Required, rule.Max(255)),
+		rule.Field(&f.Body, rule.Required),
+	)
 }
 
 func Store(r *web.Request) *web.Response {

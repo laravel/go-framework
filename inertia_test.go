@@ -805,8 +805,8 @@ type slugged struct {
 	Slug string `json:"slug"`
 }
 
-func (slugged) Rules() validation.Rules {
-	return validation.Rules{"slug": {rule.Min(5), rule.StartsWith("post-")}}
+func (f *slugged) Rules() validation.Rules {
+	return validation.For(f, rule.Field(&f.Slug, rule.Min(5), rule.StartsWith("post-")))
 }
 
 func TestAllErrorsSendsEveryMessageOfAField(t *testing.T) {

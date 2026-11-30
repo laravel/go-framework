@@ -34,8 +34,8 @@ type titled struct {
 	Title string `json:"title"`
 }
 
-func (titled) Rules() validation.Rules {
-	return validation.Rules{"title": {rule.Required, rule.Min(5)}}
+func (f *titled) Rules() validation.Rules {
+	return validation.For(f, rule.Field(&f.Title, rule.Required, rule.Min(5)))
 }
 
 // book's fields fail in the order it declares them, which isn't the
@@ -47,13 +47,13 @@ type book struct {
 	Blurb  string `json:"blurb"`
 }
 
-func (book) Rules() validation.Rules {
-	return validation.Rules{
-		"title":  {rule.Required},
-		"pages":  {rule.Required},
-		"author": {rule.Required},
-		"blurb":  {rule.Required},
-	}
+func (f *book) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Title, rule.Required),
+		rule.Field(&f.Pages, rule.Required),
+		rule.Field(&f.Author, rule.Required),
+		rule.Field(&f.Blurb, rule.Required),
+	)
 }
 
 func contentSecurityPolicy(r *web.Request, next web.Next) *web.Response {
