@@ -1639,7 +1639,47 @@ failed, err := validation.Validate(ctx, &user,
 )
 ```
 
-`Validate` returns the fields that failed, in the order the struct declares them, and an empty list when the row passes. Each `validation.FieldError` holds a field's path and messages. Without request data, zero values such as an empty string, a `nil` pointer or slice, or a zero `time.Time` count as missing for `rule.Required`.
+`Validate` returns the fields that failed, in the order the struct declares them, and an empty list when the row passes. A non-nil `err` means a rule couldn't complete, such as a failed database query, rather than invalid data. Without request data, zero values such as an empty string, a `nil` pointer or slice, or a zero `time.Time` count as missing for `rule.Required`.
+
+To inspect the failures in a command or background job, loop over `failed.All` to visit each field and its messages in order, or call `failed.Messages` to read the messages for a single field:
+
+```go
+if err != nil {
+	return err
+}
+
+for field, messages := range failed.All() {
+	for _, message := range messages {
+		fmt.Printf("%s: %s\n", field, message)
+	}
+}
+
+emailErrors := failed.Messages("email")
+```
+
+If you call `validation.Validate` inside an HTTP handler, pass `r` as the context and return any failures with `web.InvalidErrors`. Laravel redirects a browser back to the form with the errors, or gives an API client a `422` JSON response that lists them:
+
+```go
+func Import(r *web.Request) *web.Response {
+	user := ImportedUser{
+		Name:  "Taylor",
+		Email: "not-an-email",
+	}
+
+	failed, err := validation.Validate(r, &user)
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	if len(failed) > 0 {
+		return web.InvalidErrors(failed)
+	}
+
+	// Store the user...
+
+	return web.RedirectRoute("users.index")
+}
+```
 
 <a name="testing"></a>
 ## Testing
