@@ -99,8 +99,10 @@ func (f Field) Kind() Kind {
 }
 
 var (
-	decimalType       = reflect.TypeFor[numeric.Decimal]()
-	textMarshalerType = reflect.TypeFor[encoding.TextMarshaler]()
+	stringType          = reflect.TypeFor[string]()
+	decimalType         = reflect.TypeFor[numeric.Decimal]()
+	textMarshalerType   = reflect.TypeFor[encoding.TextMarshaler]()
+	textUnmarshalerType = reflect.TypeFor[encoding.TextUnmarshaler]()
 )
 
 // Type returns the unwrapped target Go type of the field, or nil when
@@ -182,8 +184,8 @@ func (r *run) boundAt(segments []string, ptr jsontext.Pointer, typ reflect.Type)
 				v = v.Index(i)
 			}
 		case reflect.Array:
-			if keys := keysOf(dataNode); len(keys) > 0 && len(keys) <= v.Len() {
-				i := slices.Index(keys, seg)
+			if keys := keysOf(dataNode); len(keys) <= v.Len() && allIndexKeys(keys) {
+				i := slices.Index(arrayKeys(keys, v.Len()), seg)
 				if i < 0 {
 					return nil, false
 				}
@@ -465,17 +467,20 @@ func (f Field) Repeated() bool {
 
 	var base jsontext.Pointer
 	var start any = f.run.data
+	baseType := f.run.root
 	if len(f.base) > 0 {
 		base = pointerOf(f.base)
 		start, _ = lookupSegments(f.run.data, f.base)
+		place, _ := walkSegments(f.run.root, f.base)
+		baseType = place.typ
 	}
 	pattern := f.relPattern
 
 	key := repeatKey{base: base, pattern: pattern}
 	counts, ok := f.run.counts[key]
 	if !ok {
-		counts = map[string]int{}
-		for _, found := range expand(start, pattern) {
+		counts = map[any]int{}
+		for _, found := range expandScoped(start, baseType, nil, true, pattern) {
 			fullSegs := found.segments
 			if len(f.base) > 0 {
 				fullSegs = append(slices.Clip(f.base), found.segments...)
@@ -518,24 +523,30 @@ func (r *run) hasInvalidUnder(ptr jsontext.Pointer) bool {
 	return false
 }
 
-// samenessKey returns a key that two values share when Repeated counts them as
-// the same. For concrete Go field types, values that bind to the same typed
-// value (such as 1, "1", "01", and "+1" for int, true, "yes", "on", and "TRUE"
-// for bool, or structs/slices/maps whose bound values match) share one key.
-func (r *run) samenessKey(segments []string, value any, typ reflect.Type) string {
+type comparableBound struct {
+	typ reflect.Type
+	val any
+}
+
+// samenessKey returns a comparable key that two values share when Repeated
+// counts them as the same. For concrete Go field types, values that bind to the
+// same typed value (such as 1, "1", "01", and "+1" for int, true, "yes", "on",
+// and "TRUE" for bool, or structs/slices/maps whose bound values match) share
+// one key.
+func (r *run) samenessKey(segments []string, value any, typ reflect.Type) any {
+	if typ != nil && typ.Kind() != reflect.Interface && typ != stringType {
+		ptr := pointerOf(segments)
+		if bound, ok := r.boundAt(segments, ptr, typ); ok {
+			if key, ok := boundSamenessKey(bound); ok {
+				return key
+			}
+		}
+	}
 	if value == nil {
 		return "="
 	}
-	if typ == nil || typ.Kind() == reflect.Interface {
+	if typ == nil || typ.Kind() == reflect.Interface || typ == stringType {
 		return sameness(value)
-	}
-	if typ.Kind() == reflect.String && !typ.Implements(textMarshalerType) {
-		return sameness(value)
-	}
-
-	ptr := pointerOf(segments)
-	if bound, ok := r.boundAt(segments, ptr, typ); ok {
-		return canonicalKey(bound)
 	}
 
 	switch value.(type) {
@@ -543,6 +554,7 @@ func (r *run) samenessKey(segments []string, value any, typ reflect.Type) string
 		return sameness(value)
 	}
 
+	ptr := pointerOf(segments)
 	switch {
 	case typ.Kind() == reflect.Bool:
 		if b, ok := scalar.ParseBool(value); ok {
@@ -552,22 +564,50 @@ func (r *run) samenessKey(segments []string, value any, typ reflect.Type) string
 		if rat, ok := parseExactRat(value, r.numbers[ptr]); ok {
 			return "N:" + rat.RatString() + ";"
 		}
+	case reflect.PointerTo(typ).Implements(textUnmarshalerType):
+		var text string
+		switch value.(type) {
+		case string, float64, int64, uint64:
+			text = Field{Value: value, pointer: ptr, run: r}.NumberText()
+		default:
+			return sameness(value)
+		}
+		dst := reflect.New(typ)
+		if dst.Interface().(encoding.TextUnmarshaler).UnmarshalText([]byte(text)) == nil {
+			if key, ok := boundSamenessKey(dst.Elem().Interface()); ok {
+				return key
+			}
+		}
 	}
 
 	return sameness(value)
 }
 
-func canonicalKey(bound any) string {
-	var b strings.Builder
-	writeCanonicalKey(&b, reflect.ValueOf(bound), map[uintptr]bool{})
+func boundSamenessKey(bound any) (any, bool) {
+	if key, ok := canonicalKey(bound); ok {
+		return key, true
+	}
+	rv := reflect.ValueOf(bound)
+	if rv.IsValid() && isSafelyComparableType(rv.Type()) {
+		return comparableBound{typ: rv.Type(), val: bound}, true
+	}
 
-	return b.String()
+	return nil, false
 }
 
-func writeCanonicalKey(b *strings.Builder, rv reflect.Value, seen map[uintptr]bool) {
+func canonicalKey(bound any) (string, bool) {
+	var b strings.Builder
+	if !writeCanonicalKey(&b, reflect.ValueOf(bound), map[uintptr]bool{}) {
+		return "", false
+	}
+
+	return b.String(), true
+}
+
+func writeCanonicalKey(b *strings.Builder, rv reflect.Value, seen map[uintptr]bool) bool {
 	if !rv.IsValid() {
 		b.WriteString("nil;")
-		return
+		return true
 	}
 
 	for {
@@ -575,12 +615,12 @@ func writeCanonicalKey(b *strings.Builder, rv reflect.Value, seen map[uintptr]bo
 		case reflect.Pointer:
 			if rv.IsNil() {
 				b.WriteString("nil;")
-				return
+				return true
 			}
 			ptr := rv.Pointer()
 			if seen[ptr] {
 				b.WriteString("cycle;")
-				return
+				return true
 			}
 			seen[ptr] = true
 			defer delete(seen, ptr)
@@ -589,7 +629,7 @@ func writeCanonicalKey(b *strings.Builder, rv reflect.Value, seen map[uintptr]bo
 		case reflect.Interface:
 			if rv.IsNil() {
 				b.WriteString("nil;")
-				return
+				return true
 			}
 			rv = rv.Elem()
 			continue
@@ -600,12 +640,14 @@ func writeCanonicalKey(b *strings.Builder, rv reflect.Value, seen map[uintptr]bo
 	if dot.Sometimes(rv.Type()) {
 		if !rv.Field(1).Bool() {
 			b.WriteString("absent;")
-			return
+			return true
 		}
 		b.WriteString("present(")
-		writeCanonicalKey(b, rv.Field(0), seen)
+		if !writeCanonicalKey(b, rv.Field(0), seen) {
+			return false
+		}
 		b.WriteString(");")
-		return
+		return true
 	}
 
 	if rv.CanInterface() {
@@ -614,7 +656,7 @@ func writeCanonicalKey(b *strings.Builder, rv reflect.Value, seen map[uintptr]bo
 			b.WriteString("T:")
 			b.WriteString(v.UTC().Format(time.RFC3339Nano))
 			b.WriteByte(';')
-			return
+			return true
 		case numeric.Decimal:
 			b.WriteString("N:")
 			if rat, ok := scalar.ParseRat(v.String()); ok {
@@ -623,12 +665,12 @@ func writeCanonicalKey(b *strings.Builder, rv reflect.Value, seen map[uintptr]bo
 				b.WriteString(v.String())
 			}
 			b.WriteByte(';')
-			return
+			return true
 		}
 		if tm, ok := textMarshalerOf(rv); ok {
 			if text, err := tm.MarshalText(); err == nil {
 				writeTagged(b, 'M', string(text))
-				return
+				return true
 			}
 		}
 	}
@@ -660,15 +702,15 @@ func writeCanonicalKey(b *strings.Builder, rv reflect.Value, seen map[uintptr]bo
 	case reflect.Slice:
 		if rv.IsNil() {
 			b.WriteString("nil;")
-			return
+			return true
 		}
-		writeSequenceKey(b, rv, seen)
+		return writeSequenceKey(b, rv, seen)
 	case reflect.Array:
-		writeSequenceKey(b, rv, seen)
+		return writeSequenceKey(b, rv, seen)
 	case reflect.Map:
 		if rv.IsNil() {
 			b.WriteString("nil;")
-			return
+			return true
 		}
 		type entry struct {
 			key   string
@@ -678,7 +720,9 @@ func writeCanonicalKey(b *strings.Builder, rv reflect.Value, seen map[uintptr]bo
 		iter := rv.MapRange()
 		for iter.Next() {
 			var kb strings.Builder
-			writeCanonicalKey(&kb, iter.Key(), seen)
+			if !writeCanonicalKey(&kb, iter.Key(), seen) {
+				return false
+			}
 			entries = append(entries, entry{key: kb.String(), value: iter.Value()})
 		}
 		slices.SortFunc(entries, func(a, c entry) int { return strings.Compare(a.key, c.key) })
@@ -688,20 +732,24 @@ func writeCanonicalKey(b *strings.Builder, rv reflect.Value, seen map[uintptr]bo
 		for _, e := range entries {
 			b.WriteString(e.key)
 			b.WriteByte('=')
-			writeCanonicalKey(b, e.value, seen)
+			if !writeCanonicalKey(b, e.value, seen) {
+				return false
+			}
 		}
 		b.WriteString("};")
 	case reflect.Struct:
 		t := rv.Type()
+		if hasUnexportedFields(t) {
+			return false
+		}
 		b.WriteString("O:{")
 		for i := range t.NumField() {
 			f := t.Field(i)
-			if !f.IsExported() {
-				continue
-			}
 			writeTagged(b, 'K', f.Name)
 			b.WriteByte('=')
-			writeCanonicalKey(b, rv.Field(i), seen)
+			if !writeCanonicalKey(b, rv.Field(i), seen) {
+				return false
+			}
 		}
 		b.WriteString("};")
 	default:
@@ -711,16 +759,58 @@ func writeCanonicalKey(b *strings.Builder, rv reflect.Value, seen map[uintptr]bo
 			b.WriteString("unknown;")
 		}
 	}
+
+	return true
 }
 
-func writeSequenceKey(b *strings.Builder, rv reflect.Value, seen map[uintptr]bool) {
+func hasUnexportedFields(t reflect.Type) bool {
+	for i := range t.NumField() {
+		if !t.Field(i).IsExported() {
+			return true
+		}
+	}
+
+	return false
+}
+
+// isSafelyComparableType reports whether values of type t can be used as map
+// keys without panicking at runtime (excluding interfaces that could hold
+// non-comparable dynamic values).
+func isSafelyComparableType(t reflect.Type) bool {
+	switch t.Kind() {
+	case reflect.Bool, reflect.String,
+		reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr,
+		reflect.Float32, reflect.Float64,
+		reflect.Complex64, reflect.Complex128,
+		reflect.Pointer, reflect.Chan, reflect.UnsafePointer:
+		return true
+	case reflect.Array:
+		return isSafelyComparableType(t.Elem())
+	case reflect.Struct:
+		for i := range t.NumField() {
+			if !isSafelyComparableType(t.Field(i).Type) {
+				return false
+			}
+		}
+		return true
+	}
+
+	return false
+}
+
+func writeSequenceKey(b *strings.Builder, rv reflect.Value, seen map[uintptr]bool) bool {
 	b.WriteString("L:")
 	b.WriteString(strconv.Itoa(rv.Len()))
 	b.WriteString(":[")
 	for i := range rv.Len() {
-		writeCanonicalKey(b, rv.Index(i), seen)
+		if !writeCanonicalKey(b, rv.Index(i), seen) {
+			return false
+		}
 	}
 	b.WriteString("];")
+
+	return true
 }
 
 func writeTagged(b *strings.Builder, tag byte, s string) {

@@ -10,10 +10,15 @@ import (
 	"strings"
 )
 
-// maxExponent limits scientific-notation exponents in [ParseRat] so compact
-// inputs such as "1e1000000000" cannot allocate gigabytes of memory. The bound
-// matches numeric.Parse and covers the full float64 range ([-324, 308]).
-const maxExponent = 1000
+// maxExponent limits exponents and decimal shifts in [ParseRat] so compact or
+// huge inputs such as "1e1000000000" or millions of fractional digits cannot
+// allocate gigabytes of memory. The bound matches numeric.Parse and covers the
+// full float64 range ([-324, 308]).
+const (
+	maxExponent = 1000
+	// maxDigits limits the total significant digits accepted by [ParseRat].
+	maxDigits = 1000
+)
 
 var ten = big.NewInt(10)
 
@@ -103,11 +108,30 @@ func ParseRat(s string) (*big.Rat, bool) {
 		return new(big.Rat), true
 	}
 
-	num, ok := new(big.Int).SetString(sign+whole+frac, 10)
+	var sig string
+	var shift int
+	switch {
+	case frac == "":
+		sig = strings.TrimRight(whole, "0")
+		shift = exp + (len(whole) - len(sig))
+	case whole == "":
+		sig = strings.TrimLeft(frac, "0")
+		shift = exp - len(frac)
+	default:
+		if len(whole)+len(frac) > maxDigits {
+			return nil, false
+		}
+		sig = whole + frac
+		shift = exp - len(frac)
+	}
+	if len(sig) > maxDigits || shift > maxExponent || shift < -maxExponent {
+		return nil, false
+	}
+
+	num, ok := new(big.Int).SetString(sign+sig, 10)
 	if !ok {
 		return nil, false
 	}
-	shift := exp - len(frac)
 	switch {
 	case shift > 0:
 		num.Mul(num, pow10(shift))

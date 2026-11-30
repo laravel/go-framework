@@ -253,7 +253,7 @@ func (v Validator) Validate(ctx context.Context, in Input) (Errors, error) {
 	var order []jsontext.Pointer
 
 	for _, g := range run.groups {
-		for _, found := range expandScoped(run.data, g.base, g.bound, g.pattern) {
+		for _, found := range expandScoped(run.data, run.root, g.base, g.bound, g.pattern) {
 			if _, invalid := in.Invalid[found.pointer]; invalid {
 				continue
 			}
@@ -318,10 +318,10 @@ func (v Validator) prepare(in Input) (*run, error) {
 	own := v.Rules
 	if in.Target != nil {
 		rv := reflect.ValueOf(in.Target)
-		if rv.Kind() == reflect.Pointer && !rv.IsNil() && rv.Elem().Kind() == reflect.Struct {
+		if rv.Kind() == reflect.Pointer && !rv.IsNil() {
 			t := rv.Elem().Type()
-			run.checkSchema(t, own.set, false, map[reflect.Type]bool{})
-			if !own.set && definesOwnMethod(t, "Rules") {
+			run.checkSchema(t, own.set && t.Kind() == reflect.Struct, false, map[reflect.Type]bool{})
+			if t.Kind() == reflect.Struct && !own.set && definesOwnMethod(t, "Rules") {
 				rs, ok, err := run.rulesOf(in.Target, t)
 				if err != nil {
 					return nil, err
@@ -330,10 +330,12 @@ func (v Validator) prepare(in Input) (*run, error) {
 					own = rs
 				}
 			}
+		} else if in.Type != nil {
+			run.checkSchema(in.Type, own.set && in.Type.Kind() == reflect.Struct, false, map[reflect.Type]bool{})
 		}
-	} else if in.Type != nil && in.Type.Kind() == reflect.Struct {
-		run.checkSchema(in.Type, own.set, false, map[reflect.Type]bool{})
-		if !own.set && definesOwnMethod(in.Type, "Rules") {
+	} else if in.Type != nil {
+		run.checkSchema(in.Type, own.set && in.Type.Kind() == reflect.Struct, false, map[reflect.Type]bool{})
+		if in.Type.Kind() == reflect.Struct && !own.set && definesOwnMethod(in.Type, "Rules") {
 			form := reflect.New(in.Type).Interface()
 			rs, ok, err := run.rulesOf(form, in.Type)
 			if err != nil {
@@ -388,7 +390,7 @@ func newRun(in Input) *run {
 		root:          in.Type,
 		target:        target,
 		resolver:      in.RuleResolver,
-		counts:        map[repeatKey]map[string]int{},
+		counts:        map[repeatKey]map[any]int{},
 		numbers:       in.NumberText,
 		invalidInputs: in.Invalid,
 	}
@@ -423,7 +425,7 @@ type run struct {
 	root          reflect.Type
 	target        reflect.Value
 	resolver      RuleResolver
-	counts        map[repeatKey]map[string]int
+	counts        map[repeatKey]map[any]int
 	numbers       map[jsontext.Pointer]string
 	invalidInputs map[jsontext.Pointer]Failure
 }

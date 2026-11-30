@@ -50,10 +50,11 @@ func (r *Request) BindInto(dst any) error {
 // the rule its field's type stands for, such as integer for an int, so the
 // form's messages apply to it.
 type binder struct {
-	files      map[jsontext.Pointer][]*Upload
-	mixed      map[jsontext.Pointer]bool
-	failed     map[jsontext.Pointer]validation.Failure
-	numberText map[jsontext.Pointer]string
+	files            map[jsontext.Pointer][]*Upload
+	mixed            map[jsontext.Pointer]bool
+	failed           map[jsontext.Pointer]validation.Failure
+	numberText       map[jsontext.Pointer]string
+	preserveDefaults bool
 }
 
 // mixedInput stands in for input at a path where uploads meet other input,
@@ -104,7 +105,15 @@ func (b *binder) decode(target reflect.Value, value any, path jsontext.Pointer) 
 	}
 
 	if value == nil {
-		if target.Kind() == reflect.Struct {
+		if !b.preserveDefaults {
+			if isPlainStruct(target.Type()) {
+				b.decodeStruct(target, nil, path)
+			} else {
+				target.SetZero()
+			}
+			return
+		}
+		if isPlainStruct(target.Type()) {
 			b.decodeStruct(target, nil, path)
 		}
 		return
@@ -117,7 +126,13 @@ func (b *binder) decode(target reflect.Value, value any, path jsontext.Pointer) 
 
 	switch target.Kind() {
 	case reflect.Pointer:
-		target.Set(reflect.New(target.Type().Elem()))
+		if b.preserveDefaults && !target.IsNil() && isPlainStruct(target.Type().Elem()) {
+			cloned := reflect.New(target.Type().Elem())
+			cloned.Elem().Set(target.Elem())
+			target.Set(cloned)
+		} else {
+			target.Set(reflect.New(target.Type().Elem()))
+		}
 		b.decode(target.Elem(), value, path)
 	case reflect.Interface:
 		switch _, mixed := value.(mixedInput); {
@@ -193,6 +208,30 @@ func (b *binder) decode(target reflect.Value, value any, path jsontext.Pointer) 
 		for i, item := range items {
 			b.decodeItem(target.Index(i), item, path.AppendToken(keys[i]))
 		}
+		if len(items) < target.Len() {
+			used := make(map[string]bool, target.Len())
+			for _, k := range keys {
+				used[k] = true
+			}
+			nextUnused := 0
+			elemType := target.Type().Elem()
+			requireSlot := holdsValue(elemType) && !isPlainStruct(elemType)
+			for i := len(items); i < target.Len(); i++ {
+				target.Index(i).SetZero()
+				key := strconv.Itoa(i)
+				if used[key] {
+					for used[strconv.Itoa(nextUnused)] {
+						nextUnused++
+					}
+					key = strconv.Itoa(nextUnused)
+					nextUnused++
+				}
+				used[key] = true
+				if requireSlot {
+					b.fail(path.AppendToken(key), "required")
+				}
+			}
+		}
 	case reflect.Map:
 		fields, ok := value.(map[string]any)
 		if !ok || target.Type().Key().Kind() != reflect.String {
@@ -220,6 +259,8 @@ func (b *binder) decodeUploads(target reflect.Value, value any, files []*Upload,
 		target.Set(reflect.ValueOf(files))
 	case len(files) > 0:
 		target.Set(reflect.ValueOf(files[0]))
+	case !b.preserveDefaults:
+		target.SetZero()
 	}
 }
 
@@ -298,8 +339,15 @@ func (b *binder) uploaded(value any, path jsontext.Pointer) any {
 // zero value fails as required instead. Pointers, interfaces, slices, and maps
 // hold null as nil.
 func (b *binder) decodeItem(target reflect.Value, item any, path jsontext.Pointer) {
-	if item == nil && len(b.files[path]) == 0 && holdsValue(target.Type()) {
-		b.fail(path, "required")
+	if item == nil && len(b.files[path]) == 0 {
+		if holdsValue(target.Type()) {
+			if !b.preserveDefaults {
+				target.SetZero()
+			}
+			b.fail(path, "required")
+			return
+		}
+		target.SetZero()
 		return
 	}
 	b.decode(target, item, path)
@@ -314,6 +362,17 @@ func holdsValue(t reflect.Type) bool {
 	return true
 }
 
+func isPlainStruct(t reflect.Type) bool {
+	if t.Kind() != reflect.Struct || dot.Sometimes(t) {
+		return false
+	}
+	if t == timeType || t == dateType || t == decimalType {
+		return false
+	}
+
+	return !reflect.PointerTo(t).Implements(textUnmarshaler)
+}
+
 // decodeStruct decodes fields into the fields of target that input names.
 // The structs it embeds by pointer are made only for input that has fields.
 func (b *binder) decodeStruct(target reflect.Value, fields map[string]any, path jsontext.Pointer) {
@@ -326,9 +385,11 @@ func (b *binder) decodeStruct(target reflect.Value, fields map[string]any, path 
 		child := path.AppendToken(named.Name)
 		if dot.Sometimes(field.Type()) {
 			present = present || len(b.files[child]) > 0
-			field.FieldByName("Present").SetBool(present)
 			if present {
+				field.FieldByName("Present").SetBool(true)
 				b.decodeItem(field.FieldByName("Value"), value, child)
+			} else if !b.preserveDefaults {
+				field.SetZero()
 			}
 			continue
 		}

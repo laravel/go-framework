@@ -95,28 +95,9 @@ func (r *run) gatherValue(v reflect.Value, base []string, seen map[uintptr]bool)
 		}
 	case reflect.Array:
 		node, _ := lookupSegments(r.data, base)
-		keys := keysOf(node)
-		used := make(map[string]bool, len(keys))
-		for _, k := range keys {
-			used[k] = true
-		}
-		nextUnused := 0
+		keys := arrayKeys(keysOf(node), v.Len())
 		for i := range v.Len() {
-			var key string
-			if i < len(keys) {
-				key = keys[i]
-			} else {
-				key = strconv.Itoa(i)
-				if used[key] {
-					for used[strconv.Itoa(nextUnused)] {
-						nextUnused++
-					}
-					key = strconv.Itoa(nextUnused)
-					nextUnused++
-				}
-				used[key] = true
-			}
-			if err := r.gatherValue(v.Index(i), append(slices.Clip(base), key), seen); err != nil {
+			if err := r.gatherValue(v.Index(i), append(slices.Clip(base), keys[i]), seen); err != nil {
 				return err
 			}
 		}
@@ -563,5 +544,5 @@ func (r *run) addRules(base []string, bound bool, optional []int, rs Rules, allo
 // sendsSegments reports whether the input holds a value other than null at any
 // field matching base (where "*" is a wildcard segment).
 func (r *run) sendsSegments(base []string) bool {
-	return slices.ContainsFunc(expandScoped(r.data, base, false, ""), func(found match) bool { return found.value != nil })
+	return slices.ContainsFunc(expandScoped(r.data, r.root, base, false, ""), func(found match) bool { return found.value != nil })
 }

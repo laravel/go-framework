@@ -409,7 +409,7 @@ func (r *Request) QueryInto(dst any) error {
 	fields := dot.Fields(elem.Type())
 	defaults := snapshotFields(elem, fields)
 
-	b := binder{failed: map[jsontext.Pointer]validation.Failure{}}
+	b := binder{failed: map[jsontext.Pointer]validation.Failure{}, preserveDefaults: true}
 	b.decode(elem, query, "")
 
 	failed, err := r.validateQuery(dst, elem.Type(), query, queryDefaults(fields, query, defaults), b.failed)
@@ -490,14 +490,67 @@ func (r *Request) validateQuery(dst any, typ reflect.Type, data, defaults map[st
 func queryDefaults(fields []dot.Field, active map[string]any, defaults map[string]reflect.Value) map[string]any {
 	var out map[string]any
 	for _, named := range fields {
-		if val, present := active[named.Name]; present && (val != nil || dot.Sometimes(named.Type)) {
-			continue
-		}
 		saved, ok := defaults[named.Name]
 		if !ok {
 			continue
 		}
+		if val, present := active[named.Name]; present && (val != nil || dot.Sometimes(named.Type)) {
+			if activeMap, isMap := val.(map[string]any); isMap {
+				if nested := nestedQueryDefaults(saved, activeMap); len(nested) > 0 {
+					if out == nil {
+						out = map[string]any{}
+					}
+					out[named.Name] = nested
+				}
+			}
+			continue
+		}
 		raw, hasDefault := defaultInputValue(saved)
+		if !hasDefault {
+			continue
+		}
+		if out == nil {
+			out = map[string]any{}
+		}
+		out[named.Name] = raw
+	}
+
+	return out
+}
+
+func nestedQueryDefaults(saved reflect.Value, active map[string]any) map[string]any {
+	if !saved.IsValid() || dot.Sometimes(saved.Type()) {
+		return nil
+	}
+	v := saved
+	for v.Kind() == reflect.Pointer {
+		if v.IsNil() {
+			return nil
+		}
+		v = v.Elem()
+	}
+	if !isPlainStruct(v.Type()) {
+		return nil
+	}
+
+	var out map[string]any
+	for _, named := range dot.Fields(v.Type()) {
+		fv, ok := fieldAt(v, named.Index, false)
+		if !ok {
+			continue
+		}
+		if val, present := active[named.Name]; present && (val != nil || dot.Sometimes(named.Type)) {
+			if activeMap, isMap := val.(map[string]any); isMap {
+				if nested := nestedQueryDefaults(fv, activeMap); len(nested) > 0 {
+					if out == nil {
+						out = map[string]any{}
+					}
+					out[named.Name] = nested
+				}
+			}
+			continue
+		}
+		raw, hasDefault := defaultInputValue(fv)
 		if !hasDefault {
 			continue
 		}

@@ -5,6 +5,7 @@ package dbrule
 import (
 	"database/sql/driver"
 	"encoding"
+	"math"
 	"reflect"
 	"strings"
 	"time"
@@ -17,18 +18,20 @@ import (
 )
 
 var (
-	timeType    = reflect.TypeFor[time.Time]()
-	dateType    = reflect.TypeFor[date.Date]()
-	decimalType = reflect.TypeFor[numeric.Decimal]()
+	timeType            = reflect.TypeFor[time.Time]()
+	dateType            = reflect.TypeFor[date.Date]()
+	decimalType         = reflect.TypeFor[numeric.Decimal]()
+	textUnmarshalerType = reflect.TypeFor[encoding.TextUnmarshaler]()
 )
 
 // QueryValue returns the scalar value to compare against a database column for
 // f, preferring f's bound Go value (or coerced typed value when validating
 // without a target) so non-canonical spellings cannot bypass uniqueness or
-// existence checks. Lists, objects, and uploads return false.
+// existence checks. Lists, objects, uploads, and uint64 values exceeding
+// math.MaxInt64 (which database/sql rejects) return false.
 func QueryValue(f validation.Field) (any, bool) {
 	if bound, ok := f.Bound(); ok {
-		if isScalar(bound) {
+		if isScalar(bound) && !isUnsupportedUint(bound) {
 			return bound, true
 		}
 		return nil, false
@@ -42,11 +45,26 @@ func QueryValue(f validation.Field) (any, bool) {
 
 	if typ := f.Type(); typ != nil && typ.Kind() != reflect.Interface {
 		if coerced, ok := coerceScalar(f, typ); ok {
+			if isUnsupportedUint(coerced) {
+				return nil, false
+			}
 			return coerced, true
 		}
 	}
+	if isUnsupportedUint(f.Value) {
+		return nil, false
+	}
 
 	return f.Value, true
+}
+
+func isUnsupportedUint(value any) bool {
+	if _, ok := value.(driver.Valuer); ok {
+		return false
+	}
+	rv := reflect.ValueOf(value)
+
+	return rv.IsValid() && rv.CanUint() && rv.Uint() > math.MaxInt64
 }
 
 func isScalar(value any) bool {
@@ -88,6 +106,24 @@ func coerceScalar(f validation.Field, typ reflect.Type) (any, bool) {
 	case decimalType:
 		if parsed, err := numeric.Parse(strings.TrimSpace(f.NumberText())); err == nil {
 			return parsed, true
+		}
+		return nil, false
+	}
+
+	if reflect.PointerTo(typ).Implements(textUnmarshalerType) {
+		var text string
+		switch f.Value.(type) {
+		case string, float64, int64, uint64:
+			text = f.NumberText()
+		default:
+			return nil, false
+		}
+		ptr := reflect.New(typ)
+		if ptr.Interface().(encoding.TextUnmarshaler).UnmarshalText([]byte(text)) == nil {
+			val := ptr.Elem().Interface()
+			if isScalar(val) {
+				return val, true
+			}
 		}
 		return nil, false
 	}

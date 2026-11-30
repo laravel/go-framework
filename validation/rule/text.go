@@ -474,6 +474,11 @@ func equalBoundReflect(av, bv reflect.Value, seen map[seenPair]bool) bool {
 				return ta.Equal(tb)
 			}
 		}
+		if da, ok := ai.(numeric.Decimal); ok {
+			if db, ok := bi.(numeric.Decimal); ok {
+				return da.Equal(db)
+			}
+		}
 		if ra, okA := numericRat(ai); okA {
 			if rb, okB := numericRat(bi); okB {
 				return ra.Cmp(rb) == 0
@@ -493,6 +498,17 @@ func equalBoundReflect(av, bv reflect.Value, seen map[seenPair]bool) bool {
 	}
 
 	switch av.Kind() {
+	case reflect.Bool:
+		return bv.Kind() == reflect.Bool && av.Bool() == bv.Bool()
+	case reflect.String:
+		if bv.Kind() != reflect.String {
+			return false
+		}
+		_, aMarshaler := textMarshalerOf(av)
+		_, bMarshaler := textMarshalerOf(bv)
+		if !aMarshaler && !bMarshaler {
+			return av.String() == bv.String()
+		}
 	case reflect.Slice:
 		if bv.Kind() != reflect.Slice || av.IsNil() != bv.IsNil() || av.Len() != bv.Len() {
 			return false
@@ -530,10 +546,10 @@ func equalBoundReflect(av, bv reflect.Value, seen map[seenPair]bool) bool {
 			return false
 		}
 		t := av.Type()
+		if hasUnexportedFields(t) {
+			return av.CanInterface() && bv.CanInterface() && reflect.DeepEqual(av.Interface(), bv.Interface())
+		}
 		for i := range t.NumField() {
-			if !t.Field(i).IsExported() {
-				continue
-			}
 			if !equalBoundReflect(av.Field(i), bv.Field(i), seen) {
 				return false
 			}
@@ -543,6 +559,16 @@ func equalBoundReflect(av, bv reflect.Value, seen map[seenPair]bool) bool {
 
 	if av.CanInterface() && bv.CanInterface() {
 		return reflect.DeepEqual(av.Interface(), bv.Interface())
+	}
+
+	return false
+}
+
+func hasUnexportedFields(t reflect.Type) bool {
+	for i := range t.NumField() {
+		if !t.Field(i).IsExported() {
+			return true
+		}
 	}
 
 	return false

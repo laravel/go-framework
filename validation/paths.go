@@ -163,8 +163,11 @@ type match struct {
 
 // expandScoped returns the fields matched by walking base (exact keys when
 // bound is true, "*" wildcards when bound is false) followed by dot-separated
-// pattern segments (where "*" is always a wildcard).
-func expandScoped(root any, base []string, bound bool, pattern string) []match {
+// pattern segments (where "*" is always a wildcard). When rootType names a
+// fixed-size array along a wildcard step and node is a list or index map with
+// fewer items than the array's length, all N array slots are expanded so rules
+// also check unsubmitted slots.
+func expandScoped(root any, rootType reflect.Type, base []string, bound bool, pattern string) []match {
 	var patSegs []string
 	if pattern != "" {
 		patSegs = strings.Split(pattern, ".")
@@ -173,8 +176,8 @@ func expandScoped(root any, base []string, bound bool, pattern string) []match {
 	totalLen := baseLen + len(patSegs)
 
 	var found []match
-	var visit func(node any, present bool, depth int, concreteBase, path, stars []string)
-	visit = func(node any, present bool, depth int, concreteBase, path, stars []string) {
+	var visit func(node any, curType reflect.Type, present bool, depth int, concreteBase, path, stars []string)
+	visit = func(node any, curType reflect.Type, present bool, depth int, concreteBase, path, stars []string) {
 		if depth == baseLen {
 			concreteBase = path
 		}
@@ -191,6 +194,10 @@ func expandScoped(root any, base []string, bound bool, pattern string) []match {
 			return
 		}
 
+		if curType != nil {
+			curType = unwrap(curType)
+		}
+
 		var segment string
 		wildcard := false
 		if depth < baseLen {
@@ -203,24 +210,109 @@ func expandScoped(root any, base []string, bound bool, pattern string) []match {
 
 		if !wildcard {
 			child, ok := childOf(node, segment)
-			visit(child, present && ok, depth+1, concreteBase, append(path[:len(path):len(path)], segment), stars)
+			visit(child, childTypeOf(curType, segment), present && ok, depth+1, concreteBase, append(path[:len(path):len(path)], segment), stars)
 			return
 		}
-		for _, key := range keysOf(node) {
-			child, _ := childOf(node, key)
-			visit(child, true, depth+1, concreteBase, append(path[:len(path):len(path)], key), append(stars[:len(stars):len(stars)], key))
+
+		nextType := elemTypeOf(curType)
+		keys := keysOf(node)
+		if curType != nil && curType.Kind() == reflect.Array && isListNode(node) && len(keys) < curType.Len() && allIndexKeys(keys) {
+			keys = arrayKeys(keys, curType.Len())
+		}
+		for _, key := range keys {
+			child, ok := childOf(node, key)
+			visit(child, nextType, present && ok, depth+1, concreteBase, append(path[:len(path):len(path)], key), append(stars[:len(stars):len(stars)], key))
 		}
 	}
-	visit(root, true, 0, nil, nil, nil)
+	visit(root, rootType, true, 0, nil, nil, nil)
 
 	return found
 }
 
-// expand returns the fields that pattern names in data. A * stands for each
-// item of a list or map, so items.*.sku names items.0.sku, items.1.sku, and
-// so on, and nothing when there are no items.
-func expand(root any, pattern string) []match {
-	return expandScoped(root, nil, true, pattern)
+func childTypeOf(t reflect.Type, segment string) reflect.Type {
+	if t == nil {
+		return nil
+	}
+	switch t.Kind() {
+	case reflect.Struct:
+		if field, ok := fieldNamed(t, segment); ok {
+			return field.Type
+		}
+	case reflect.Slice, reflect.Array:
+		return t.Elem()
+	case reflect.Map:
+		if t.Key().Kind() == reflect.String {
+			return t.Elem()
+		}
+	}
+
+	return nil
+}
+
+func elemTypeOf(t reflect.Type) reflect.Type {
+	if t == nil {
+		return nil
+	}
+	switch t.Kind() {
+	case reflect.Slice, reflect.Array:
+		return t.Elem()
+	case reflect.Map:
+		if t.Key().Kind() == reflect.String {
+			return t.Elem()
+		}
+	}
+
+	return nil
+}
+
+func isListNode(node any) bool {
+	switch node.(type) {
+	case []any, map[string]any:
+		return true
+	}
+
+	return false
+}
+
+func allIndexKeys(keys []string) bool {
+	for _, key := range keys {
+		index, err := strconv.Atoi(key)
+		if err != nil || index < 0 || strconv.Itoa(index) != key {
+			return false
+		}
+	}
+
+	return true
+}
+
+// arrayKeys returns all length slot keys for a fixed-size array: submitted keys
+// first in order, followed by unused non-negative integer keys for unsubmitted
+// slots.
+func arrayKeys(submitted []string, length int) []string {
+	if len(submitted) >= length {
+		return submitted
+	}
+	keys := make([]string, length)
+	used := make(map[string]bool, length)
+	for i, k := range submitted {
+		keys[i] = k
+		used[k] = true
+	}
+	nextUnused := 0
+	for i := len(submitted); i < length; i++ {
+		key := strconv.Itoa(i)
+		if used[key] {
+			for used[strconv.Itoa(nextUnused)] {
+				nextUnused++
+			}
+			key = strconv.Itoa(nextUnused)
+			nextUnused++
+		}
+		used[key] = true
+		keys[i] = key
+	}
+
+	return keys
 }
 
 // lookupSegments returns the value at segments in data and whether it's there.

@@ -1897,3 +1897,435 @@ func TestUnexportedEmbedAuthorizeAndRootPlusNestedAuthWrapperPanic(t *testing.T)
 		_, _ = r.Validate[formWithEmbeddedAndNestedAuthWrapper]()
 	})
 }
+
+// --- Regression tests for Round 2 red-team hardening ---
+
+type nestedQueryRangeDiff struct {
+	Min int `json:"min"`
+	Max int `json:"max"`
+}
+
+func (r *nestedQueryRangeDiff) Rules() validation.Rules {
+	return validation.For(r,
+		rule.Field(&r.Max, rule.Different(&r.Min)),
+	)
+}
+
+type nestedQueryRangeGTE struct {
+	Min int `json:"min"`
+	Max int `json:"max"`
+}
+
+func (r *nestedQueryRangeGTE) Rules() validation.Rules {
+	return validation.For(r,
+		rule.Field(&r.Max, rule.GTE(&r.Min)),
+	)
+}
+
+type nestedQuerySearch struct {
+	Range nestedQueryRangeDiff `json:"range"`
+	Limit int                  `json:"limit"`
+}
+
+func (s *nestedQuerySearch) Rules() validation.Rules {
+	return validation.For(s,
+		rule.Field(&s.Limit, rule.Required, rule.Different(&s.Range.Min)),
+	)
+}
+
+type nestedQuerySearchGTE struct {
+	Range nestedQueryRangeGTE `json:"range"`
+}
+
+type nestedQueryPtrSearch struct {
+	Range *nestedQueryRangeGTE `json:"range"`
+}
+
+func TestQueryIntoPreservesNestedStructDefaultsWhenPartiallySent(t *testing.T) {
+	// Case 1: ?range[max]=10 with Different(&r.Min) when Min defaults to 10 resets range.
+	cDiff := client(t, func(r *web.Request) *web.Response {
+		s := nestedQuerySearch{Range: nestedQueryRangeDiff{Min: 10, Max: 20}, Limit: 5}
+		if err := r.QueryInto(&s); err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(s)
+	}).WithHeader("Accept", "application/json")
+
+	cDiff.Get("/?range[max]=10&limit=5").
+		AssertOK().
+		AssertJSON(map[string]any{
+			"range": map[string]any{"min": 10, "max": 20},
+			"limit": 5,
+		})
+
+	// Case 2: ?range[max]=30&limit=10 with Different(&s.Range.Min) fails 400.
+	cDiff.Get("/?range[max]=30&limit=10").
+		AssertStatus(http.StatusBadRequest).
+		AssertJSONPath("errors.limit", []string{"The limit field and range.min must be different."})
+
+	// Case 3: ?range[max]=25 with GTE(&r.Min) passes with Min=10, Max=25; ?range[max]=5 resets.
+	cGTE := client(t, func(r *web.Request) *web.Response {
+		s := nestedQuerySearchGTE{Range: nestedQueryRangeGTE{Min: 10, Max: 20}}
+		if err := r.QueryInto(&s); err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(s)
+	}).WithHeader("Accept", "application/json")
+
+	cGTE.Get("/?range[max]=25").
+		AssertOK().
+		AssertJSON(map[string]any{
+			"range": map[string]any{"min": 10, "max": 25},
+		})
+	cGTE.Get("/?range[max]=5").
+		AssertOK().
+		AssertJSON(map[string]any{
+			"range": map[string]any{"min": 10, "max": 20},
+		})
+
+	// Nested pointer-to-struct default is also preserved without mutating saved snapshot.
+	cPtr := client(t, func(r *web.Request) *web.Response {
+		s := nestedQueryPtrSearch{Range: &nestedQueryRangeGTE{Min: 10, Max: 20}}
+		if err := r.QueryInto(&s); err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(s)
+	}).WithHeader("Accept", "application/json")
+
+	cPtr.Get("/?range[max]=25").
+		AssertOK().
+		AssertJSON(map[string]any{
+			"range": map[string]any{"min": 10, "max": 25},
+		})
+	cPtr.Get("/?range[max]=5").
+		AssertOK().
+		AssertJSON(map[string]any{
+			"range": map[string]any{"min": 10, "max": 20},
+		})
+}
+
+type fixedArrayRulesForm struct {
+	Codes [3]int  `json:"codes"`
+	Ptrs  [3]*int `json:"ptrs"`
+	Pairs [2]struct {
+		A int `json:"a"`
+	} `json:"pairs"`
+}
+
+func (f *fixedArrayRulesForm) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Codes,
+			rule.DoesntContain(0),
+			rule.In(10, 20, 30),
+			rule.Each(rule.Required, rule.Min(10), rule.NotIn(0), rule.Distinct),
+		),
+		rule.Field(&f.Ptrs, rule.Each(rule.Required)),
+		rule.Field(&f.Pairs, rule.Each(rule.Distinct)),
+	)
+}
+
+func TestFixedSizeArrayUnsubmittedSlotsCannotBypassRulesOrKeepStaleData(t *testing.T) {
+	c := client(t, func(r *web.Request) *web.Response {
+		form := fixedArrayRulesForm{Codes: [3]int{99, 98, 97}}
+		err := r.ValidateInto(&form)
+		if err != nil {
+			// Verify trailing slots were zeroed rather than keeping stale values.
+			if form.Codes[1] != 0 || form.Codes[2] != 0 {
+				t.Errorf("stale trailing array slots left behind: %v", form.Codes)
+			}
+			return web.Fail(err)
+		}
+		return web.JSON(form.Codes)
+	}).WithHeader("Accept", "application/json")
+
+	// Short array on [3]int, [3]*int, and [2]Pair (whose unsubmitted zero Pair duplicates {a:0}) all fail.
+	c.PostJSON("/", map[string]any{
+		"codes": []any{20},
+		"ptrs":  []any{20},
+		"pairs": []any{map[string]any{"a": 0}},
+	}).AssertStatus(http.StatusUnprocessableEntity).
+		AssertInvalid("codes.1", "codes.2", "ptrs.1", "ptrs.2", "pairs.0")
+
+	// Full valid arrays pass.
+	c.PostJSON("/", map[string]any{
+		"codes": []any{10, 20, 30},
+		"ptrs":  []any{1, 2, 3},
+		"pairs": []any{map[string]any{"a": 1}, map[string]any{"a": 2}},
+	}).AssertOK().AssertJSON([]int{10, 20, 30})
+}
+
+type opaqueToken struct {
+	raw string
+}
+
+func (t *opaqueToken) UnmarshalText(b []byte) error {
+	t.raw = strings.ToLower(string(b))
+	return nil
+}
+
+type opaqueSliceToken struct {
+	raw []byte
+}
+
+func (t *opaqueSliceToken) UnmarshalText(b []byte) error {
+	t.raw = append([]byte(nil), b...)
+	return nil
+}
+
+type opaqueTokenForm struct {
+	Primary      opaqueToken        `json:"primary"`
+	Confirm      opaqueToken        `json:"confirm"`
+	Secret       opaqueToken        `json:"secret"`
+	SecretConf   opaqueToken        `json:"secret_confirmation"`
+	Tokens       []opaqueToken      `json:"tokens"`
+	SlicePrimary opaqueSliceToken   `json:"slice_primary"`
+	SliceConfirm opaqueSliceToken   `json:"slice_confirm"`
+	SliceTokens  []opaqueSliceToken `json:"slice_tokens"`
+}
+
+func (f *opaqueTokenForm) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Confirm, rule.Same(&f.Primary)),
+		rule.Field(&f.Secret, rule.Confirmed),
+		rule.Field(&f.Tokens, rule.Each(rule.Distinct)),
+		rule.Field(&f.SliceConfirm, rule.Same(&f.SlicePrimary)),
+		rule.Field(&f.SliceTokens, rule.Each(rule.Distinct)),
+	)
+}
+
+func TestUnexportedFieldTextUnmarshalerRespectsSameConfirmedAndDistinct(t *testing.T) {
+	c := client(t, func(r *web.Request) *web.Response {
+		if _, err := r.Validate[opaqueTokenForm](); err != nil {
+			return web.Fail(err)
+		}
+		return web.NoContent()
+	}).WithHeader("Accept", "application/json")
+
+	// Different values must fail Same and Confirmed; normalized duplicates fail Distinct.
+	c.PostJSON("/", map[string]any{
+		"primary":             "abc",
+		"confirm":             "xyz",
+		"secret":              "one",
+		"secret_confirmation": "two",
+		"tokens":              []any{"abc", "ABC"},
+		"slice_primary":       "foo",
+		"slice_confirm":       "bar",
+		"slice_tokens":        []any{"dup", "dup"},
+	}).AssertStatus(http.StatusUnprocessableEntity).
+		AssertInvalid("confirm", "secret", "tokens.0", "tokens.1", "slice_confirm", "slice_tokens.0", "slice_tokens.1")
+
+	// Matching values pass Same and Confirmed; distinct values pass Distinct (not collapsed to O:{};).
+	c.PostJSON("/", map[string]any{
+		"primary":             "ABC",
+		"confirm":             "abc",
+		"secret":              "One",
+		"secret_confirmation": "one",
+		"tokens":              []any{"abc", "xyz"},
+		"slice_primary":       "foo",
+		"slice_confirm":       "foo",
+		"slice_tokens":        []any{"alpha", "beta"},
+	}).AssertNoContent()
+}
+
+type normSlug string
+
+func (s *normSlug) UnmarshalText(b []byte) error {
+	*s = normSlug(strings.ToLower(strings.TrimSpace(string(b))))
+	return nil
+}
+
+type definedRole string
+type definedFlag bool
+
+type definedTypesForm struct {
+	Slugs    []normSlug  `json:"slugs"`
+	RoleA    definedRole `json:"role_a"`
+	RoleB    string      `json:"role_b"`
+	SameRole string      `json:"same_role"`
+	FlagA    definedFlag `json:"flag_a"`
+	FlagB    bool        `json:"flag_b"`
+	SameFlag bool        `json:"same_flag"`
+}
+
+func (f *definedTypesForm) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Slugs, rule.Each(rule.Distinct)),
+		rule.Field(&f.RoleB, rule.Different(&f.RoleA)),
+		rule.Field(&f.SameRole, rule.Same(&f.RoleA)),
+		rule.Field(&f.FlagB, rule.Different(&f.FlagA)),
+		rule.Field(&f.SameFlag, rule.Same(&f.FlagA)),
+	)
+}
+
+func TestDefinedStringAndBoolTypesEnforceDistinctDifferentAndSame(t *testing.T) {
+	c := client(t, func(r *web.Request) *web.Response {
+		if _, err := r.Validate[definedTypesForm](); err != nil {
+			return web.Fail(err)
+		}
+		return web.NoContent()
+	}).WithHeader("Accept", "application/json")
+
+	c.PostJSON("/", map[string]any{
+		"slugs":     []any{"Admin", "admin"},
+		"role_a":    "admin",
+		"role_b":    "admin",
+		"same_role": "guest",
+		"flag_a":    true,
+		"flag_b":    true,
+		"same_flag": false,
+	}).AssertStatus(http.StatusUnprocessableEntity).
+		AssertInvalid("slugs.0", "slugs.1", "role_b", "same_role", "flag_b", "same_flag")
+
+	c.PostJSON("/", map[string]any{
+		"slugs":     []any{"Admin", "editor"},
+		"role_a":    "admin",
+		"role_b":    "guest",
+		"same_role": "admin",
+		"flag_a":    true,
+		"flag_b":    false,
+		"same_flag": true,
+	}).AssertNoContent()
+}
+
+type validateIntoClearForm struct {
+	Title  string                        `json:"title"`
+	Count  int                           `json:"count"`
+	Note   *string                       `json:"note"`
+	Tags   []string                      `json:"tags"`
+	Meta   map[string]string             `json:"meta"`
+	Codes  [2]int                        `json:"codes"`
+	At     time.Time                     `json:"at"`
+	Opt    validation.Sometimes[*string] `json:"opt"`
+	secret string
+}
+
+func (f *validateIntoClearForm) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Title, rule.Max(50)),
+	)
+}
+
+func TestValidateIntoZeroesPrePopulatedExportedFieldsOnNullAndKeepsUnexported(t *testing.T) {
+	c := client(t, func(r *web.Request) *web.Response {
+		note := "stale-note"
+		optNote := "stale-opt"
+		form := validateIntoClearForm{
+			Title:  "stale-title",
+			Count:  42,
+			Note:   &note,
+			Tags:   []string{"a"},
+			Meta:   map[string]string{"k": "v"},
+			Codes:  [2]int{1, 2},
+			At:     time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+			Opt:    validation.Sometimes[*string]{Value: &optNote, Present: true},
+			secret: "keep-me",
+		}
+		if err := r.ValidateInto(&form); err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(map[string]any{
+			"title":       form.Title,
+			"count":       form.Count,
+			"note_nil":    form.Note == nil,
+			"tags_nil":    form.Tags == nil,
+			"meta_nil":    form.Meta == nil,
+			"codes":       form.Codes,
+			"at_zero":     form.At.IsZero(),
+			"opt_present": form.Opt.Present,
+			"opt_nil":     form.Opt.Value == nil,
+			"secret":      form.secret,
+		})
+	}).WithHeader("Accept", "application/json")
+
+	// Explicit JSON nulls must clear every pre-populated exported field while preserving unexported fields.
+	c.PostBody("/", "application/json", []byte(`{
+		"title": null,
+		"count": null,
+		"note": null,
+		"tags": null,
+		"meta": null,
+		"codes": null,
+		"at": null,
+		"opt": null
+	}`)).AssertOK().AssertJSON(map[string]any{
+		"title":       "",
+		"count":       0,
+		"note_nil":    true,
+		"tags_nil":    true,
+		"meta_nil":    true,
+		"codes":       []int{0, 0},
+		"at_zero":     true,
+		"opt_present": true,
+		"opt_nil":     true,
+		"secret":      "keep-me",
+	})
+
+	// Omitted fields in ValidateInto also clear pre-populated exported fields.
+	c.PostBody("/", "application/json", []byte(`{}`)).AssertOK().AssertJSON(map[string]any{
+		"title":       "",
+		"count":       0,
+		"note_nil":    true,
+		"tags_nil":    true,
+		"meta_nil":    true,
+		"codes":       []int{0, 0},
+		"at_zero":     true,
+		"opt_present": false,
+		"opt_nil":     true,
+		"secret":      "keep-me",
+	})
+
+	// QueryInto with explicit nil on Sometimes[*string] clears the pointer value.
+	type queryOptForm struct {
+		Opt validation.Sometimes[*string] `json:"opt"`
+	}
+	cQuery := client(t, web.Handler(func(r *web.Request) *web.Response {
+		old := "stale"
+		q := queryOptForm{Opt: validation.Sometimes[*string]{Value: &old, Present: true}}
+		if err := r.QueryInto(&q); err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(map[string]any{
+			"present": q.Opt.Present,
+			"is_nil":  q.Opt.Value == nil,
+		})
+	}).Through(middleware.ConvertEmptyStrings{})).WithHeader("Accept", "application/json")
+
+	cQuery.Get("/?opt=").AssertOK().AssertJSON(map[string]any{
+		"present": true,
+		"is_nil":  true,
+	})
+}
+
+func TestHugeDecimalMantissaRejectedQuicklyInValidate(t *testing.T) {
+	type hugeForm struct {
+		Amount numeric.Decimal `json:"amount"`
+		Raw    string          `json:"raw"`
+	}
+	c := client(t, func(r *web.Request) *web.Response {
+		var f hugeForm
+		if err := r.ValidateInto(&f); err != nil {
+			return web.Fail(err)
+		}
+		rules := validation.For(&f, rule.Field(&f.Raw, rule.Min(1)))
+		errs, err := validation.Validator{Rules: rules}.Validate(r, validation.Input{
+			Data:   map[string]any{"raw": f.Raw},
+			Target: &f,
+		})
+		if err != nil {
+			return web.Fail(err)
+		}
+		if len(errs) > 0 {
+			return web.InvalidErrors(errs)
+		}
+		return web.NoContent()
+	}).WithHeader("Accept", "application/json")
+
+	huge := "0." + strings.Repeat("5", 500_000)
+	start := time.Now()
+	c.PostJSON("/", map[string]any{"amount": huge, "raw": huge}).
+		AssertStatus(http.StatusUnprocessableEntity).
+		AssertInvalid("amount")
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("validating huge decimal took %v, want fast rejection", elapsed)
+	}
+}

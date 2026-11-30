@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -437,6 +439,85 @@ func TestDatabaseRulesUseBoundTypedValues(t *testing.T) {
 			"starts_at": "2026-01-02T12:00:00Z",
 			"amount":    "20.00",
 		}).AssertNoContent()
+	})
+}
+
+type highBitUintForm struct {
+	ExistsID uint64 `json:"exists_id"`
+	UniqueID uint64 `json:"unique_id"`
+}
+
+func (f *highBitUintForm) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.ExistsID, rule.Exists("apptest_hosts", "id")),
+		rule.Field(&f.UniqueID, rule.Unique("apptest_hosts", "id")),
+	)
+}
+
+func TestDatabaseRulesStandaloneTextUnmarshalerAndHighBitUint64(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		if _, err := conn.Exec(ctx, "drop table if exists apptest_hosts"); err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Schema().Create(ctx, "apptest_hosts", func(table *db.Blueprint) {
+			table.ID()
+			table.String("ip")
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Table("apptest_hosts").Insert(ctx, db.Values{
+			"ip": netip.MustParseAddr("2001:db8::1"),
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Finding 9a: standalone Validator.Validate without Target still canonicalizes
+		// TextUnmarshaler fields such as netip.Addr before querying Unique/Exists.
+		type standaloneForm struct {
+			UniqueIP netip.Addr `json:"unique_ip"`
+			ExistsIP netip.Addr `json:"exists_ip"`
+		}
+		var sf standaloneForm
+		rules := validation.For(&sf,
+			rule.Field(&sf.UniqueIP, rule.Unique("apptest_hosts", "ip")),
+			rule.Field(&sf.ExistsIP, rule.Exists("apptest_hosts", "ip")),
+		)
+		errs, err := validation.Validator{Rules: rules}.Validate(ctx, validation.Input{
+			Data: map[string]any{
+				"unique_ip": "2001:0db8::0001",
+				"exists_ip": "2001:0db8:0000:0000::1",
+			},
+			Type: reflect.TypeFor[standaloneForm](),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := errs.Messages("unique_ip"); len(got) == 0 {
+			t.Fatalf("expected non-canonical IPv6 to fail Unique without Target, got %v", errs)
+		}
+		if got := errs.Messages("exists_ip"); len(got) != 0 {
+			t.Fatalf("expected non-canonical IPv6 to pass Exists without Target, got %v", errs)
+		}
+
+		// Finding 9b: uint64 > math.MaxInt64 fails validation with 422 instead of 500.
+		client := laraveltest.New(t, laravel.Options{
+			Config:  cfg,
+			Drivers: databaseDrivers,
+			Routes: laravel.Routes{API: func(route *routing.Router, _ *config.Config) {
+				route.Post("/uint-check", func(r *web.Request) *web.Response {
+					if _, err := r.Validate[highBitUintForm](); err != nil {
+						return web.Fail(err)
+					}
+					return web.NoContent()
+				})
+			}},
+		})
+
+		client.PostBody("/api/uint-check", "application/json",
+			[]byte(`{"exists_id": 18446744073709551615, "unique_id": 18446744073709551615}`)).
+			AssertStatus(422).
+			AssertInvalid("exists_id", "unique_id")
 	})
 }
 

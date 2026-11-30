@@ -211,6 +211,17 @@ func Message(r validation.Rule, text string) validation.Rule {
 	if r == nil {
 		return nil
 	}
+	if each, ok := r.(EachRule); ok {
+		wrapped := make([]validation.Rule, 0, len(each.rules))
+		for _, item := range each.rules {
+			if item == nil {
+				continue
+			}
+			wrapped = append(wrapped, Message(item, text))
+		}
+		each.rules = wrapped
+		return each
+	}
 	if group, ok := r.(interface{ UnwrapRules() []validation.Rule }); ok {
 		inner := group.UnwrapRules()
 		wrapped := make([]validation.Rule, 0, len(inner))

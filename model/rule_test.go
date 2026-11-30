@@ -2,6 +2,7 @@ package model_test
 
 import (
 	"context"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -421,6 +422,31 @@ func TestModelRulePanics(t *testing.T) {
 		assertPanicsWith(t, "not a join-row wrapper", func() {
 			model.Exists[joinPost]()
 		})
+	})
+}
+
+func TestModelUniqueAndExistsRejectHighBitUint64WithoutDBError(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		type form struct {
+			ExistsID uint64 `json:"exists_id"`
+			UniqueID uint64 `json:"unique_id"`
+		}
+		f := &form{ExistsID: math.MaxUint64, UniqueID: math.MaxUint64}
+		rules := validation.For(f,
+			rule.Field(&f.ExistsID, model.Exists[Post]()),
+			rule.Field(&f.UniqueID, model.Unique[Post]("id")),
+		)
+		errs, err := validation.Validator{Rules: rules}.Validate(ctx, validation.Input{
+			Data:   map[string]any{"exists_id": uint64(math.MaxUint64), "unique_id": uint64(math.MaxUint64)},
+			Target: f,
+		})
+		if err != nil {
+			t.Fatalf("expected validation failure instead of DB error, got: %v", err)
+		}
+		if len(errs.Messages("exists_id")) == 0 || len(errs.Messages("unique_id")) == 0 {
+			t.Fatalf("expected both exists_id and unique_id to fail validation, got %v", errs)
+		}
 	})
 }
 

@@ -1872,4 +1872,151 @@ func TestHardenedURLNumericExponentWhenMessageAndScalarMembership(t *testing.T) 
 			t.Fatalf("expected ok to pass In(\"1.0\"), got %v", errs)
 		}
 	})
+
+	t.Run("Message wraps Each and When(Each) while keeping labels", func(t *testing.T) {
+		type form struct {
+			Tags  []string `json:"tags"`
+			Codes []string `json:"codes"`
+		}
+		f := &form{}
+		rules := validation.For(f,
+			rule.Field(&f.Tags, rule.Message(rule.Each(rule.Required).Label("tag"), "Provide :attribute.")),
+			rule.Field(&f.Codes, rule.Message(rule.When(true, rule.Each(rule.Min(3))), "Each code needs 3 chars.")),
+		)
+		errs, err := validation.Validator{Rules: rules}.Validate(t.Context(), validation.Input{
+			Data: map[string]any{
+				"tags":  []any{""},
+				"codes": []any{"ab"},
+			},
+			Target: f,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := errs.Messages("tags.0"); len(got) != 1 || got[0] != "Provide tag." {
+			t.Fatalf("tags.0 errors = %v, want [Provide tag.]", got)
+		}
+		if got := errs.Messages("codes.0"); len(got) != 1 || got[0] != "Each code needs 3 chars." {
+			t.Fatalf("codes.0 errors = %v, want [Each code needs 3 chars.]", got)
+		}
+	})
+
+	t.Run("Integer rejects malformed multi-sign strings on signed and unsigned fields", func(t *testing.T) {
+		type form struct {
+			Unsigned uint64 `json:"unsigned"`
+			Signed   int64  `json:"signed"`
+		}
+		f := &form{}
+		rules := validation.For(f,
+			rule.Field(&f.Unsigned, rule.Integer),
+			rule.Field(&f.Signed, rule.Integer),
+		)
+		for _, bad := range []string{"-------0", "-+-+0", "++0", "--0", "--1", "+-1"} {
+			errs, err := validation.Validator{Rules: rules}.Validate(t.Context(), validation.Input{
+				Data: map[string]any{"unsigned": bad, "signed": bad},
+				Type: reflect.TypeFor[form](),
+			})
+			if err != nil {
+				t.Fatalf("%q: unexpected error: %v", bad, err)
+			}
+			if len(errs.Messages("unsigned")) == 0 {
+				t.Errorf("rule.Integer accepted %q for unsigned field", bad)
+			}
+			if len(errs.Messages("signed")) == 0 {
+				t.Errorf("rule.Integer accepted %q for signed field", bad)
+			}
+		}
+		for _, okVal := range []string{"0", "-0", "+0", "42", "+42"} {
+			errs, err := validation.Validator{Rules: rules}.Validate(t.Context(), validation.Input{
+				Data: map[string]any{"unsigned": okVal, "signed": okVal},
+				Type: reflect.TypeFor[form](),
+			})
+			if err != nil || len(errs) != 0 {
+				t.Errorf("rule.Integer rejected valid %q: errs=%v err=%v", okVal, errs, err)
+			}
+		}
+	})
+
+	t.Run("huge mantissas are rejected quickly and cannot round-bypass Min or Max", func(t *testing.T) {
+		type form struct {
+			Amount numeric.Decimal `json:"amount"`
+			Price  numeric.Decimal `json:"price"`
+			Limit  numeric.Decimal `json:"limit"`
+		}
+		f := &form{
+			Price: numeric.MustParse("10.00"),
+			Limit: numeric.MustParse("10.000"),
+		}
+		rules := validation.For(f,
+			rule.Field(&f.Amount, rule.Min(1), rule.MultipleOf(1)),
+			rule.Field(&f.Price, rule.GTE(&f.Limit), rule.LTE(&f.Limit)),
+		)
+
+		start := time.Now()
+		errs, err := validation.Validator{Rules: rules}.Validate(t.Context(), validation.Input{
+			Data: map[string]any{
+				"amount": "0." + strings.Repeat("9", 1500),
+				"price":  "10.00",
+				"limit":  "10.000",
+			},
+			Type: reflect.TypeFor[form](),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+			t.Fatalf("validation took %v on huge mantissa", elapsed)
+		}
+		if len(errs.Messages("amount")) != 2 {
+			t.Fatalf("expected amount to fail both Min(1) and MultipleOf(1), got %v", errs)
+		}
+		if len(errs.Messages("price")) != 0 {
+			t.Fatalf("expected equal numeric.Decimal comparison to pass, got %v", errs)
+		}
+
+		// Also verify bound numeric.Decimal direct comparison in compared().
+		errs, err = validation.Validator{Rules: rules}.Validate(t.Context(), validation.Input{
+			Data: map[string]any{
+				"price": "10.00",
+				"limit": "10.000",
+			},
+			Target: f,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(errs) != 0 {
+			t.Fatalf("expected bound numeric.Decimal comparison to pass, got %v", errs)
+		}
+	})
+
+	t.Run("Validator panics on non-struct root types containing Sometimes", func(t *testing.T) {
+		assertPanics := func(t *testing.T, fn func()) {
+			t.Helper()
+			defer func() {
+				r := recover()
+				if r == nil {
+					t.Fatal("expected panic, got none")
+				}
+				if !strings.Contains(fmt.Sprint(r), "can only be used as a direct struct field") {
+					t.Fatalf("unexpected panic: %v", r)
+				}
+			}()
+			fn()
+		}
+
+		assertPanics(t, func() {
+			_, _ = (validation.Validator{}).Validate(t.Context(), validation.Input{
+				Data: map[string]any{},
+				Type: reflect.TypeFor[[]validation.Sometimes[int]](),
+			})
+		})
+		assertPanics(t, func() {
+			var s []validation.Sometimes[int]
+			_, _ = (validation.Validator{}).Validate(t.Context(), validation.Input{
+				Data:   map[string]any{},
+				Target: &s,
+			})
+		})
+	})
 }

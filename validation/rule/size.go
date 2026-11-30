@@ -54,15 +54,18 @@ var (
 			if text == "" {
 				return false
 			}
-			digits := strings.TrimLeft(text, "+-")
-			if digits == "" || (digits != "0" && strings.HasPrefix(digits, "0")) {
+			digits := text
+			if digits[0] == '+' || digits[0] == '-' {
+				digits = digits[1:]
+			}
+			if digits == "" || (digits != "0" && digits[0] == '0') {
 				return false
 			}
 			if unsigned {
-				if strings.HasPrefix(text, "-") {
+				if text[0] == '-' {
 					return digits == "0"
 				}
-				_, err := strconv.ParseUint(strings.TrimPrefix(text, "+"), 10, 64)
+				_, err := strconv.ParseUint(digits, 10, 64)
 				return err == nil
 			}
 			_, err := strconv.ParseInt(text, 10, 64)
@@ -325,9 +328,8 @@ func sized(name string, replace map[string]string, cmpFloat func(size float64) b
 				return false
 			}
 			if f.Kind() == validation.Number {
-				if val := exact(f, size); val != nil {
-					return cmpRat(val)
-				}
+				val := exact(f, size)
+				return val != nil && cmpRat(val)
 			}
 			return cmpFloat(size)
 		},
@@ -364,6 +366,17 @@ func compared(name string, other any, passes func(size, limit float64) bool) Che
 				return false
 			}
 			if f.Kind() == validation.Number {
+				// Compare bound numeric.Decimal fields directly without a
+				// string-to-rational round-trip.
+				if ab, okA := f.Bound(); okA {
+					if da, okA := ab.(numeric.Decimal); okA {
+						if bb, okB := o.Bound(); okB {
+							if db, okB := bb.(numeric.Decimal); okB {
+								return passes(float64(da.Cmp(db)), 0)
+							}
+						}
+					}
+				}
 				// Two numbers compare exactly, so 9007199254740993 sent
 				// as text is greater than 9007199254740992.
 				a, b := exact(f, size), exact(o, limit)
