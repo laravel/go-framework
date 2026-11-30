@@ -95,6 +95,38 @@ func TestRulesFromTheRequestSeeTheBoundInputAndTheHandlersFields(t *testing.T) {
 		AssertStatus(http.StatusInternalServerError)
 }
 
+type checkoutConfirmation struct {
+	Shipping struct {
+		Country string `json:"countryCode"`
+	} `json:"shippingAddress"`
+	Country string `json:"confirmedCountry"`
+}
+
+func (f *checkoutConfirmation) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Shipping.Country).Label("shipping country"),
+		rule.Field(&f.Country, rule.Same(&f.Shipping.Country).Message("Choose the same country as :other.")),
+	)
+}
+
+func TestValidateComparesTheBoundNestedField(t *testing.T) {
+	c := client(t, func(r *web.Request) *web.Response {
+		if _, err := r.Validate[checkoutConfirmation](); err != nil {
+			return web.Fail(err)
+		}
+		return web.NoContent()
+	})
+
+	c.PostJSON("/", map[string]any{
+		"shippingAddress":  map[string]any{"countryCode": "CA"},
+		"confirmedCountry": "US",
+	}).AssertInvalidMessage("confirmedCountry", "Choose the same country as shipping country.")
+	c.PostJSON("/", map[string]any{
+		"shippingAddress":  map[string]any{"countryCode": "CA"},
+		"confirmedCountry": "CA",
+	}).AssertNoContent()
+}
+
 type storeOrderItem struct {
 	Quantity uint `json:"quantity"`
 }

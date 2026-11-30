@@ -715,6 +715,23 @@ func TestForAndFormMethodPanics(t *testing.T) {
 		})
 	})
 
+	t.Run("literal path syntax in a JSON tag panics", func(t *testing.T) {
+		type contact struct {
+			Email string `json:"email"`
+		}
+		var form struct {
+			Contact contact `json:"billing.contact"`
+			Name    string  `json:"name"`
+			Heading string  `json:"*"`
+		}
+		expectPanic(t, `JSON name "billing.contact"`, func() {
+			_ = validation.For(&form, rule.Field(&form.Name, rule.Same(&form.Contact.Email)))
+		})
+		expectPanic(t, `JSON name "*"`, func() {
+			_ = validation.For(&form, rule.Field(&form.Heading, rule.Max(20)))
+		})
+	})
+
 	t.Run("rule.Each on a scalar field panics", func(t *testing.T) {
 		expectPanic(t, "requires a slice, array, or map field", func() {
 			var o order
