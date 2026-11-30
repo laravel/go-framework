@@ -479,3 +479,89 @@ func TestWithErrorsOnRedirectAndInvalidErrors(t *testing.T) {
 		AssertJSONPath("errors.email", []string{"The email is blocked."}).
 		AssertJSONPath("errors.coupon", []string{"The coupon expired."})
 }
+
+func TestWithErrorOnRedirectAndView(t *testing.T) {
+	var saved *web.InputError
+	client := laraveltest.New(t, laravel.Options{
+		Routes: laravel.Routes{
+			Web: func(route *routing.Router, _ *config.Config) {
+				route.Get("/checkout", func(r *web.Request) *web.Response {
+					coupon, _ := r.Session().OldInput("coupon")
+					return web.JSON(map[string]any{
+						"bags":   r.Session().ErrorBags(),
+						"coupon": coupon,
+					})
+				})
+				route.Post("/checkout", func(r *web.Request) *web.Response {
+					return web.Back().
+						WithError("coupon", "That coupon has expired.").
+						WithInput()
+				})
+				route.Post("/checkout/multi", func(r *web.Request) *web.Response {
+					return web.Redirect("/checkout").
+						WithError("coupon", "That coupon has expired.").
+						WithError("coupon", "Coupons require a $50 minimum.").
+						WithError("quantity", "Only 3 are left in stock.").
+						WithInput()
+				})
+				route.Post("/checkout/combined", func(r *web.Request) *web.Response {
+					if _, err := r.Validate[redirectErrorForm](); err != nil {
+						if invalid, ok := errors.AsType[*web.InputError](err); ok {
+							saved = invalid
+							return web.Redirect("/checkout").
+								WithErrors(invalid).
+								WithError("coupon", "That coupon has expired.")
+						}
+						return web.Fail(err)
+					}
+					return web.NoContent()
+				})
+			},
+		},
+	})
+
+	client.WithoutRedirects().From("/checkout").Post("/checkout", url.Values{"coupon": {"SPRING20"}}).
+		AssertRedirectBackWithErrors("coupon").
+		AssertSessionHasInput("coupon", "SPRING20")
+
+	client.Get("/checkout").AssertOK().AssertJSON(map[string]any{
+		"bags": map[string]any{
+			"default": map[string]any{
+				"coupon": []string{"That coupon has expired."},
+			},
+		},
+		"coupon": "SPRING20",
+	})
+
+	client.WithoutRedirects().Post("/checkout/multi", url.Values{"coupon": {"OLD"}}).
+		AssertRedirect("/checkout").
+		AssertInvalid("coupon", "quantity")
+
+	client.Get("/checkout").AssertOK().AssertJSON(map[string]any{
+		"bags": map[string]any{
+			"default": map[string]any{
+				"coupon":   []string{"That coupon has expired.", "Coupons require a $50 minimum."},
+				"quantity": []string{"Only 3 are left in stock."},
+			},
+		},
+		"coupon": "OLD",
+	})
+
+	client.WithoutRedirects().Post("/checkout/combined", url.Values{}).
+		AssertRedirect("/checkout").
+		AssertInvalid("title", "coupon")
+
+	if saved == nil || len(saved.Fields.Messages("coupon")) != 0 {
+		t.Errorf("WithError mutated the caller's *InputError: %+v", saved)
+	}
+
+	client.Get("/checkout").AssertOK().AssertJSON(map[string]any{
+		"bags": map[string]any{
+			"default": map[string]any{
+				"title":  []string{"The title field is required."},
+				"coupon": []string{"That coupon has expired."},
+			},
+		},
+		"coupon": nil,
+	})
+}

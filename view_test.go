@@ -107,6 +107,12 @@ func viewApp(debug bool) laravel.Options {
 				}
 				return web.NoContent()
 			})
+			route.Post("/books/form", func(r *web.Request) *web.Response {
+				return web.View("books.errors", nil).
+					WithError("title", "That title is taken.").
+					WithError("pages", "Enter a positive page count.").
+					WithStatus(http.StatusUnprocessableEntity)
+			})
 			route.Post("/books", func(r *web.Request) *web.Response {
 				if _, err := r.Validate[book](); err != nil {
 					return web.Fail(err)
@@ -251,6 +257,9 @@ func TestAFormMayShowItsErrorsInPlace(t *testing.T) {
 	if !strings.HasPrefix(res.Body, "<form") {
 		t.Errorf("the response is %q, want the form alone", res.Body)
 	}
+
+	client.Post("/books/form", nil).AssertStatus(http.StatusUnprocessableEntity).
+		AssertSee("<ul><li>That title is taken.</li><li>Enter a positive page count.</li></ul>")
 }
 
 func TestErrorsListInTheOrderTheFormDeclaresItsFields(t *testing.T) {

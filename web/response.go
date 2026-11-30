@@ -46,6 +46,7 @@ type Response struct {
 	// call's, for the location of a hook that fails.
 	origin [4]uintptr
 	view   *renderedView
+	errors []*InputError
 	cause  error
 }
 
