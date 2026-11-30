@@ -122,6 +122,37 @@ func (f *validateIntoClearForm) Rules() validation.Rules {
 	)
 }
 
+type nullItemMessagesForm struct {
+	Tags  []string                  `json:"tags"`
+	IDs   []int64                   `json:"ids"`
+	Codes [2]int                    `json:"codes"`
+	Age   validation.Sometimes[int] `json:"age"`
+}
+
+func (f *nullItemMessagesForm) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Tags,
+			rule.Each(
+				rule.Required.Message("Tag #:position can't be blank."),
+				rule.Distinct.Message("Tag #:position is listed twice."),
+			).Label("tag").Invalid("Tag #:position must be text."),
+		),
+		rule.Field(&f.IDs,
+			rule.Each(rule.Min(1)).Invalid("ID #:position must be a number."),
+		),
+		rule.Field(&f.Codes,
+			rule.Each(
+				rule.Required.Message("Code #:position is required."),
+				rule.Min(1),
+			).Invalid("Code #:position must be a number."),
+		),
+		rule.Field(&f.Age,
+			rule.Required.Message("Please provide an age."),
+			rule.Min(1),
+		).Invalid("Age must be a whole number."),
+	)
+}
+
 // TestValidateChecksEveryItemItBinds checks that lists, fixed-size arrays, nulls, and uploads bind only items the rules checked.
 func TestValidateChecksEveryItemItBinds(t *testing.T) {
 	t.Run("bind arrays exact integers uint64 and null value structs", func(t *testing.T) {
@@ -421,5 +452,56 @@ func TestValidateChecksEveryItemItBinds(t *testing.T) {
 			"present": true,
 			"is_nil":  true,
 		})
+	})
+
+	t.Run("null value items honor Required.Message and do not trigger Invalid", func(t *testing.T) {
+		c := client(t, web.Handler(func(r *web.Request) *web.Response {
+			form, err := r.Validate[nullItemMessagesForm]()
+			if err != nil {
+				return web.Fail(err)
+			}
+			return web.JSON(form)
+		}).Through(middleware.ConvertEmptyStrings{})).WithHeader("Accept", "application/json")
+
+		// Blank string (converted to null) and explicit null honor Required.Message,
+		// keep the required floor when Required is omitted (ids.0), and never trigger Invalid.
+		c.PostBody("/", "application/json", []byte(`{
+			"tags": ["a", "", "a"],
+			"ids": [null],
+			"codes": [10],
+			"age": null
+		}`)).AssertStatus(http.StatusUnprocessableEntity).
+			AssertJSONPath("errors", map[string][]string{
+				"tags.0":  {"Tag #1 is listed twice."},
+				"tags.1":  {"Tag #2 can't be blank."},
+				"tags.2":  {"Tag #3 is listed twice."},
+				"ids.0":   {"The ids.0 field is required."},
+				"codes.1": {"Code #2 is required."},
+				"age":     {"Please provide an age."},
+			})
+
+		// Explicit JSON null in []string also honors Required.Message rather than Invalid.
+		c.PostBody("/", "application/json", []byte(`{
+			"tags": ["a", null],
+			"ids": [1],
+			"codes": [10, 20]
+		}`)).AssertStatus(http.StatusUnprocessableEntity).
+			AssertJSONPath("errors", map[string][]string{
+				"tags.1": {"Tag #2 can't be blank."},
+			})
+
+		// Real type mismatches still use Invalid.
+		c.PostBody("/", "application/json", []byte(`{
+			"tags": ["a", 123],
+			"ids": ["bad"],
+			"codes": [10, "bad"],
+			"age": "abc"
+		}`)).AssertStatus(http.StatusUnprocessableEntity).
+			AssertJSONPath("errors", map[string][]string{
+				"tags.1":  {"Tag #2 must be text."},
+				"ids.0":   {"ID #1 must be a number."},
+				"codes.1": {"Code #2 must be a number."},
+				"age":     {"Age must be a whole number."},
+			})
 	})
 }

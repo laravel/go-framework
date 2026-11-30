@@ -286,7 +286,10 @@ func (v Validator) Validate(ctx context.Context, in Input) (Errors, error) {
 
 	for _, g := range run.groups {
 		for _, found := range run.expand(g.base, g.pattern) {
-			if hasInvalidSelfOrAncestor(in.Invalid, found.pointer) {
+			if hasInvalidAncestor(in.Invalid, found.pointer) {
+				continue
+			}
+			if failure, invalid := in.Invalid[found.pointer]; invalid && failure.Rule != "required" {
 				continue
 			}
 			place, _ := walkSegments(run.root, found.segments)
@@ -314,6 +317,7 @@ func (v Validator) Validate(ctx context.Context, in Input) (Errors, error) {
 		bail := slices.ContainsFunc(entries, func(p planned) bool {
 			return slices.ContainsFunc(p.group.rules, isBail)
 		})
+		var messages []string
 		for _, p := range entries {
 			stars := p.found.stars
 			if len(stars) == 0 {
@@ -331,13 +335,20 @@ func (v Validator) Validate(ctx context.Context, in Input) (Errors, error) {
 				typ:        p.place.typ,
 				run:        run,
 			}
-			messages, stopped, err := run.checkOne(ctx, field, p.group.rules, bail, p.leftOut)
+			got, stopped, err := run.checkOne(ctx, field, p.group.rules, bail, p.leftOut)
 			if err != nil {
 				return nil, err
 			}
-			failed[ptr] = append(failed[ptr], messages...)
+			messages = append(messages, got...)
 			if stopped {
 				break
+			}
+		}
+		if len(messages) > 0 {
+			if failure, invalid := in.Invalid[ptr]; invalid && failure.Rule == "required" {
+				failed[ptr] = messages
+			} else {
+				failed[ptr] = append(failed[ptr], messages...)
 			}
 		}
 	}
@@ -410,8 +421,10 @@ func (r *run) mismatches(in Input) map[jsontext.Pointer][]string {
 	failed := map[jsontext.Pointer][]string{}
 	for ptr, failure := range in.Invalid {
 		field := r.field(ptr)
-		if text, ok := r.invalidMessage(field.pathSegments()); ok {
-			failure.Message = text
+		if failure.Rule != "required" {
+			if text, ok := r.invalidMessage(field.pathSegments()); ok {
+				failure.Message = text
+			}
 		}
 		failed[ptr] = []string{r.message(field, &failure)}
 	}
@@ -448,11 +461,11 @@ type run struct {
 	ruleOtherReads     *[]string
 }
 
-func hasInvalidSelfOrAncestor(invalid map[jsontext.Pointer]Failure, ptr jsontext.Pointer) bool {
+func hasInvalidAncestor(invalid map[jsontext.Pointer]Failure, ptr jsontext.Pointer) bool {
 	if len(invalid) == 0 {
 		return false
 	}
-	for p := ptr; p != ""; p = p.Parent() {
+	for p := ptr.Parent(); p != ""; p = p.Parent() {
 		if _, ok := invalid[p]; ok {
 			return true
 		}
@@ -520,7 +533,9 @@ func (r *run) checkOne(ctx context.Context, field Field, rules []Rule, bail, lef
 	var defVal any
 	hasDefault := false
 	if isBlank(field.Value) && r.defaultsFromTarget {
-		defVal, hasDefault = r.targetDefaultAt(field.segments)
+		if _, invalid := r.invalidInputs[field.pointer]; !invalid {
+			defVal, hasDefault = r.targetDefaultAt(field.segments)
+		}
 	}
 
 	for _, rule := range rules {
