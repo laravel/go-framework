@@ -213,7 +213,12 @@ So `rule.Required` on a `Sometimes` field means "not empty, if sent". A field th
 Sometimes you'll want to stop checking a field after its first failure, such as to skip a database query for a title that's already too long. To do so, put `rule.Bail` first in the field's rules. In this example, if the title is longer than 255 characters, the `Unique` rule never queries the database:
 
 ```go
-rule.Field(&f.Title, rule.Bail, rule.Required, rule.Max(255), rule.Unique("posts", "title"))
+rule.Field(&f.Title,
+	rule.Bail,
+	rule.Required,
+	rule.Max(255),
+	rule.Unique("posts", "title"),
+)
 ```
 
 `Bail` stops only its own field. Other fields keep validating, so the user still sees every field that needs fixing. When a [presence rule](#presence-and-acceptance) such as `rule.Required` fails, Laravel skips the rest of that field's rules even without `Bail`.
