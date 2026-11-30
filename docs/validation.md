@@ -251,10 +251,41 @@ The JSON response has a `message` with the first error and a count of the rest, 
 <a name="errors-and-old-input"></a>
 ## Displaying errors and old input
 
-> [!NOTE]
-> If your application uses [Inertia](inertia.md#validation-errors), your pages receive each field's first error in the `errors` prop, where Inertia's form helpers read them.
+When validation fails on a web route, Laravel redirects the user back with the validation errors so your page can display them next to each field or in a summary above the form.
 
-When a form fails validation and Laravel redirects the user back, the errors and the user's input are in the session for the next request. So your form's [view](views.md) can show each field's error next to the field, and fill the field back in with what the user typed. Use `error` to read a field's first error, and `old` to read the value the user submitted:
+#### Inertia
+
+If your application uses [Inertia](inertia.md#validation-errors), Laravel populates the page's `errors` prop automatically while keeping the user's input intact. Inertia's `<Form>` component exposes `errors` through its render prop, so you can show an individual field's message or loop through every error on the form:
+
+```tsx
+import { Form } from "@inertiajs/react";
+
+export default function CreatePost() {
+    return (
+        <Form action="/posts" method="post">
+            {({ errors }) => (
+                <>
+                    {Object.keys(errors).length > 0 && (
+                        <ul className="errors">
+                            {Object.entries(errors).map(([field, message]) => (
+                                <li key={field}>{message}</li>
+                            ))}
+                        </ul>
+                    )}
+
+                    <label htmlFor="title">Title</label>
+                    <input id="title" name="title" />
+                    {errors.title && <p className="error">{errors.title}</p>}
+                </>
+            )}
+        </Form>
+    );
+}
+```
+
+#### Templates
+
+When rendering server-side [views](views.md), Laravel flashes the errors and the submitted input to the session for the next request. Use `error` to read a field's first error and `old` to fill the field back in with what the user typed:
 
 ```html
 <!-- resources/views/posts/create.html -->
@@ -281,7 +312,7 @@ func Create(r *web.Request) *web.Response {
 
 `old` takes a default value as its second argument, which an edit form uses for the record's current value, as in `{{old "title" .Post.Title}}`. The field shows that value until the user submits the form, and what the user typed after a failed submission.
 
-Your views may also read every error with `errors`, in the order your form's struct declares the fields. For example, to list every message above the form, loop over the fields and their messages:
+Your views may also read every error with `errors`, in the order your form's struct declares the fields. To list every message above the form, loop over the fields and their messages:
 
 ```html
 {{with errors}}
@@ -309,17 +340,63 @@ if err != nil {
 }
 ```
 
-Additional errors that the handler reports after `r.ValidateIn` go in the same bag. For example, when `auth.Attempt` rejects the login form's password, or a [rate limit](rate-limiting.md)'s `On` method turns too many attempts into an error, the message lands in the `login` bag next to the form's other errors.
+#### Inertia
 
-In your view, pass the bag's name to `error` or `errors` to read that form's messages. Without a name, they read the default bag, where `r.Validate` puts its errors. When a page repeats one form per item (such as an inline edit form for each comment), include a hidden `_form` input with a unique name like `comment-42`; `r.Validate` automatically uses `_form` as the error bag and leaves it out of old input:
+Inertia pages receive a named bag's errors under its name, such as `errors.login.email`. Pass `errorBag` to `<Form>` so its `errors` render prop is scoped to that form automatically:
+
+```tsx
+import { Form } from "@inertiajs/react";
+
+export default function LoginForm() {
+    return (
+        <Form action="/login" method="post" errorBag="login">
+            {({ errors }) => (
+                <>
+                    {Object.keys(errors).length > 0 && (
+                        <ul className="errors">
+                            {Object.entries(errors).map(([field, message]) => (
+                                <li key={field}>{message}</li>
+                            ))}
+                        </ul>
+                    )}
+
+                    <label htmlFor="email">Email</label>
+                    <input id="email" name="email" type="email" />
+                    {errors.email && <p className="error">{errors.email}</p>}
+                </>
+            )}
+        </Form>
+    );
+}
+```
+
+#### Templates
+
+In a template, pass the bag's name to `error` or `errors` to read that form's messages. Without a name, they read the default bag, where `r.Validate` puts its errors:
 
 ```html
 {{with error "email" "login"}}<p class="error">{{.}}</p>{{end}}
 ```
 
+To list every message for a named form, pass the bag's name to `errors`:
+
+```html
+{{with errors "login"}}
+    <ul class="errors">
+        {{range .}}{{range .Messages}}<li>{{.}}</li>{{end}}{{end}}
+    </ul>
+{{end}}
+```
+
 Error bags separate messages, not old input, so use distinct field names when two forms on the same page both restore their values with `old`.
 
-Inertia pages receive a named bag's errors under its name, as in `errors.login.email`. JSON responses don't name the bag.
+#### Scoping handler errors
+
+Additional errors that the handler reports after `r.ValidateIn` go in the same bag. For example, when `auth.Attempt` rejects the login form's password, or a [rate limit](rate-limiting.md)'s `On` method turns too many attempts into an error, the message lands in the `login` bag next to the form's other errors.
+
+#### Dynamic form names
+
+When a page repeats one form per item, such as an inline edit form for each comment, include a hidden `_form` input with a unique name like `comment-42`. `r.Validate` automatically uses `_form` as the error bag and leaves it out of old input. JSON responses don't name the bag.
 
 <a name="request-hooks"></a>
 ## Authorization and rules from the request
