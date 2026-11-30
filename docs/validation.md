@@ -1020,7 +1020,14 @@ func (f *StorePost) Rules() validation.Rules {
 }
 ```
 
-When you omit the column name, `model.Unique` checks the column matching the validated field's name (`slug` for `Slug`), and `model.Exists` checks the model's `ID` column (`id`). If the form field and column have different names, pass the column name explicitly, as in `model.Unique[models.User]("email")` or `model.Exists[models.Category]("slug")`. Both rules check column names against the model's struct fields, so a misspelled column panics right away.
+When you omit the column name, `model.Unique` checks the column matching the validated field's name (`slug` for `Slug`), and `model.Exists` checks the model's `ID` column (`id`). If the form field and column have different names, pass the column name explicitly:
+
+```go
+rule.Field(&f.NewEmail, rule.Required, rule.Email, model.Unique[models.User]("email")),
+rule.Field(&f.CategorySlug, rule.Required, model.Exists[models.Category]("slug")),
+```
+
+Both rules check column names against the model's struct fields, so a misspelled column panics right away.
 
 For a table without a model, pass the table name and column name to `rule.Unique` or `rule.Exists`:
 
