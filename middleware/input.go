@@ -13,7 +13,7 @@ var passwordFields = []string{"password", "password_confirmation", "current_pass
 
 // TrimStrings trims leading and trailing whitespace from every string value in
 // the request input. Password fields (password, password_confirmation, and
-// current_password) are never trimmed.
+// current_password) at any nesting depth are never trimmed.
 type TrimStrings struct {
 	// Except lists additional field dot paths to leave untrimmed, such as
 	// "profile.bio".
@@ -24,7 +24,7 @@ type TrimStrings struct {
 func (m TrimStrings) Handle(r *web.Request, next web.Next) *web.Response {
 	r.Transform(func(key string, value any) any {
 		text, ok := value.(string)
-		if !ok || slices.Contains(passwordFields, key) || slices.Contains(m.Except, key) {
+		if !ok || isPasswordField(key) || slices.Contains(m.Except, key) {
 			return value
 		}
 
@@ -32,6 +32,15 @@ func (m TrimStrings) Handle(r *web.Request, next web.Next) *web.Response {
 	})
 
 	return next(r)
+}
+
+func isPasswordField(key string) bool {
+	leaf := key
+	if i := strings.LastIndexByte(key, '.'); i >= 0 {
+		leaf = key[i+1:]
+	}
+
+	return slices.Contains(passwordFields, leaf)
 }
 
 // ConvertEmptyStrings converts empty string values in the request input to

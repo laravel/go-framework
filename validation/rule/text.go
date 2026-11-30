@@ -196,7 +196,7 @@ func digits(name string, replace map[string]string, count func(int) bool) Check 
 // textOf returns a field's text: a string, or a number as submitted.
 func textOf(f validation.Field) (string, bool) {
 	switch f.Value.(type) {
-	case string, float64, int64, uint64:
+	case string, float64, float32, int64, uint64, numeric.Decimal:
 		return f.NumberText(), true
 	}
 
@@ -217,19 +217,22 @@ type scalarTarget struct {
 	isString bool
 	isBool   bool
 	boolVal  bool
+	invalid  bool
 }
 
 func scalarTargets[T Scalar](values []T) []scalarTarget {
 	out := make([]scalarTarget, len(values))
 	for i, value := range values {
-		if marshaler, ok := any(value).(encoding.TextMarshaler); ok {
+		v := reflect.ValueOf(value)
+		if marshaler, ok := textMarshalerOf(v); ok {
 			if text, err := marshaler.MarshalText(); err == nil {
 				out[i] = scalarTarget{text: string(text)}
-				continue
+			} else {
+				out[i] = scalarTarget{invalid: true}
 			}
+			continue
 		}
 
-		v := reflect.ValueOf(value)
 		switch {
 		case v.Kind() == reflect.String:
 			out[i] = scalarTarget{text: v.String(), isString: true}
@@ -344,6 +347,9 @@ func matchesBoundScalar(bound any, f validation.Field, target scalarTarget, allo
 // types, comparisons use the bound (or coerced) typed value so form strings and
 // non-canonical spellings cannot bypass membership checks.
 func matchesScalar(f validation.Field, target scalarTarget, allowCheckbox bool) bool {
+	if target.invalid {
+		return false
+	}
 	switch f.Value.(type) {
 	case nil, []any, map[string]any:
 		return false
@@ -371,18 +377,22 @@ func matchesScalar(f validation.Field, target scalarTarget, allowCheckbox bool) 
 				}
 				return allowCheckbox && target.text == map[bool]string{true: "1", false: ""}[b]
 			}
-		case typ == decimalType || (f.Kind() == validation.Number && !typ.Implements(textMarshalerType)):
-			if n, ok := f.Number(); ok {
-				if fr := exact(f, n); fr != nil {
-					if target.rat != nil {
-						return fr.Cmp(target.rat) == 0
-					}
-					if tr, ok := scalar.ParseRat(target.text); ok {
-						return fr.Cmp(tr) == 0
-					}
+		case typ == decimalType || (f.Kind() == validation.Number && !implementsTextMarshaler(typ)):
+			var fr *big.Rat
+			if dec, ok := decimalOf(f); ok {
+				fr, _ = scalar.ParseRat(dec.String())
+			} else if n, ok := f.Number(); ok {
+				fr = exact(f, n)
+			}
+			if fr != nil {
+				if target.rat != nil {
+					return fr.Cmp(target.rat) == 0
+				}
+				if tr, ok := scalar.ParseRat(target.text); ok {
+					return fr.Cmp(tr) == 0
 				}
 			}
-		case typ.Kind() == reflect.String && !typ.Implements(textMarshalerType):
+		case typ.Kind() == reflect.String && !implementsTextMarshaler(typ):
 			text, ok := f.Value.(string)
 			return ok && text == target.text
 		}
@@ -441,13 +451,24 @@ func equalFields(a, b validation.Field) bool {
 				}
 			}
 		case isNumericField(a) && isNumericField(b):
-			if na, okA := a.Number(); okA {
-				if nb, okB := b.Number(); okB {
-					ra, rb := exact(a, na), exact(b, nb)
-					if ra != nil && rb != nil {
-						return ra.Cmp(rb) == 0
-					}
-				}
+			da, okDecA := decimalOf(a)
+			db, okDecB := decimalOf(b)
+			if okDecA && okDecB {
+				return da.Equal(db)
+			}
+			var ra, rb *big.Rat
+			if okDecA {
+				ra, _ = scalar.ParseRat(da.String())
+			} else if na, okA := a.Number(); okA {
+				ra = exact(a, na)
+			}
+			if okDecB {
+				rb, _ = scalar.ParseRat(db.String())
+			} else if nb, okB := b.Number(); okB {
+				rb = exact(b, nb)
+			}
+			if ra != nil && rb != nil {
+				return ra.Cmp(rb) == 0
 			}
 		case at == reflect.TypeFor[time.Time]() && bt == reflect.TypeFor[time.Time]():
 			if ta, okA := instant(a.Value); okA {
@@ -644,7 +665,14 @@ func unexportedOnly(v reflect.Value) any {
 	return cp.Interface()
 }
 
+func implementsTextMarshaler(t reflect.Type) bool {
+	return t != nil && (t.Implements(textMarshalerType) || reflect.PointerTo(t).Implements(textMarshalerType))
+}
+
 func textMarshalerOf(rv reflect.Value) (encoding.TextMarshaler, bool) {
+	if !rv.IsValid() || !rv.CanInterface() || (rv.Kind() == reflect.Pointer && rv.IsNil()) {
+		return nil, false
+	}
 	if tm, ok := rv.Interface().(encoding.TextMarshaler); ok {
 		return tm, true
 	}
@@ -668,18 +696,18 @@ func isNumericField(f validation.Field) bool {
 		return false
 	}
 
-	return t == decimalType || (f.Kind() == validation.Number && !t.Implements(textMarshalerType))
+	return t == decimalType || (f.Kind() == validation.Number && !implementsTextMarshaler(t))
 }
 
 func numericRat(v any) (*big.Rat, bool) {
 	if dec, ok := v.(numeric.Decimal); ok {
 		return scalar.ParseRat(dec.String())
 	}
-	if _, ok := v.(encoding.TextMarshaler); ok {
-		return nil, false
-	}
 	rv := reflect.ValueOf(v)
 	if !rv.IsValid() {
+		return nil, false
+	}
+	if _, ok := textMarshalerOf(rv); ok {
 		return nil, false
 	}
 	rat := boundRat(rv)
@@ -736,14 +764,14 @@ func everyItem(f validation.Field, passes func(validation.Field) bool) bool {
 func texts[T Scalar](values []T) []string {
 	texts := make([]string, len(values))
 	for i, value := range values {
-		if marshaler, ok := any(value).(encoding.TextMarshaler); ok {
+		v := reflect.ValueOf(value)
+		if marshaler, ok := textMarshalerOf(v); ok {
 			if text, err := marshaler.MarshalText(); err == nil {
 				texts[i] = string(text)
 				continue
 			}
 		}
 
-		v := reflect.ValueOf(value)
 		switch {
 		case v.Kind() == reflect.String:
 			texts[i] = v.String()

@@ -129,12 +129,15 @@ func (r *Request) ValidateInInto(bag string, dst any) error {
 	return r.check(dst, true)
 }
 
-var authorizeType = reflect.TypeFor[interface{ Authorize(r *Request) error }]()
+var (
+	authorizeType     = reflect.TypeFor[interface{ Authorize(r *Request) error }]()
+	textMarshalerType = reflect.TypeFor[encoding.TextMarshaler]()
+)
 
 // authorize validates Authorize method placement/signatures across dst's struct
 // schema and runs Authorize on the root form and any anonymous embedded
-// structs. Nested non-embedded structs defining Authorize panic so authorization
-// checks are never silently skipped.
+// structs or interfaces. Nested non-embedded structs defining Authorize panic
+// so authorization checks are never silently skipped.
 func (r *Request) authorize(dst any) error {
 	rv := reflect.ValueOf(dst)
 	if rv.Kind() != reflect.Pointer || rv.IsNil() || rv.Elem().Kind() != reflect.Struct {
@@ -147,7 +150,7 @@ func (r *Request) authorize(dst any) error {
 	elem := rv.Elem()
 	checkAuthorizeSchema(elem.Type(), true, map[authSeenKey]bool{})
 
-	return r.authorizeStruct(elem, true)
+	return r.authorizeStruct(elem, map[uintptr]bool{})
 }
 
 type authSeenKey struct {
@@ -155,34 +158,53 @@ type authSeenKey struct {
 	allowAuthorize bool
 }
 
-func (r *Request) authorizeStruct(elem reflect.Value, isRoot bool) error {
+func (r *Request) authorizeStruct(elem reflect.Value, seen map[uintptr]bool) error {
 	t := elem.Type()
 	if definesOwnMethod(t, "Authorize") {
 		if err := structPtr(elem).(interface{ Authorize(r *Request) error }).Authorize(r); err != nil {
 			return err
 		}
-	} else if isRoot && !embeddedHasAuthorize(t, map[reflect.Type]bool{}) {
-		if form, ok := structPtr(elem).(interface{ Authorize(r *Request) error }); ok {
-			return form.Authorize(r)
-		}
 	}
 
 	for i := range t.NumField() {
 		f := t.Field(i)
+		if f.Anonymous && f.IsExported() && f.Type.Kind() == reflect.Interface {
+			if f.Type.Implements(authorizeType) {
+				ev := elem.Field(i)
+				if ev.IsNil() {
+					panic(fmt.Sprintf("web: embedded interface %s on %s defines Authorize, which cannot run on a nil interface; initialize it before ValidateInto", f.Type, t))
+				}
+				if err := ev.Interface().(interface{ Authorize(r *Request) error }).Authorize(r); err != nil {
+					return err
+				}
+			}
+			continue
+		}
 		if !isExportedEmbed(f) {
 			continue
 		}
 		ev := elem.Field(i)
+		var trackedPtr uintptr
 		if ev.Kind() == reflect.Pointer {
 			if ev.IsNil() {
-				if embeddedHasAuthorize(f.Type.Elem(), map[reflect.Type]bool{}) {
+				if structOrEmbedHasAuthorize(f.Type.Elem(), map[reflect.Type]bool{}) {
 					panic(fmt.Sprintf("web: embedded pointer struct *%s on %s defines Authorize, which cannot run on a nil pointer; embed %s by value or initialize it before ValidateInto", f.Type.Elem(), t, f.Type.Elem()))
 				}
 				continue
 			}
+			ptr := ev.Pointer()
+			if seen[ptr] {
+				continue
+			}
+			seen[ptr] = true
+			trackedPtr = ptr
 			ev = ev.Elem()
 		}
-		if err := r.authorizeStruct(ev, false); err != nil {
+		err := r.authorizeStruct(ev, seen)
+		if trackedPtr != 0 {
+			delete(seen, trackedPtr)
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -239,13 +261,42 @@ func checkAuthorizeSchema(t reflect.Type, allowAuthorize bool, seen map[authSeen
 				checkAuthorizeSchema(f.Type, allowAuthorize, seen)
 				continue
 			}
-			if f.Anonymous && !f.IsExported() {
-				et := f.Type
-				if et.Kind() == reflect.Pointer {
-					et = et.Elem()
-				}
-				if et.Kind() == reflect.Struct && structOrEmbedHasAuthorize(et, map[reflect.Type]bool{}) {
+			if !f.Anonymous {
+				continue
+			}
+			et := f.Type
+			if et.Kind() == reflect.Pointer {
+				et = et.Elem()
+			}
+			if !f.IsExported() {
+				switch {
+				case et.Kind() == reflect.Struct && structOrEmbedHasAuthorize(et, map[reflect.Type]bool{}):
 					panic(fmt.Sprintf("web: unexported embedded struct %s on %s defines Authorize, which Laravel cannot invoke; export %s or call it from %s's own Authorize method", et, t, et, t))
+				case f.Type.Kind() == reflect.Interface:
+					if _, ok := f.Type.MethodByName("Authorize"); ok {
+						panic(fmt.Sprintf("web: unexported embedded interface %s on %s defines Authorize, which Laravel cannot invoke; export %s or call it from %s's own Authorize method", f.Type, t, f.Type, t))
+					}
+				case et.Kind() != reflect.Struct:
+					if _, ok := reflect.PointerTo(et).MethodByName("Authorize"); ok {
+						panic(fmt.Sprintf("web: unexported embedded type %s on %s defines Authorize, which Laravel cannot invoke; call it from %s's own Authorize method", et, t, t))
+					}
+				}
+				continue
+			}
+			if f.Type.Kind() == reflect.Interface {
+				if method, ok := f.Type.MethodByName("Authorize"); ok {
+					if !f.Type.Implements(authorizeType) {
+						panic(fmt.Sprintf("web: the Authorize method of %s has signature %s, so Laravel would ignore it: declare it as Authorize(*web.Request) error", f.Type, method.Type))
+					}
+					if !allowAuthorize {
+						panic(fmt.Sprintf("web: nested struct %s embeds %s which defines Authorize, and Authorize only runs on the top-level form; call it from the root form's Authorize method or extract a struct without Authorize", t, f.Type))
+					}
+				}
+				continue
+			}
+			if et.Kind() != reflect.Struct {
+				if _, ok := reflect.PointerTo(et).MethodByName("Authorize"); ok {
+					panic(fmt.Sprintf("web: embedded non-struct type %s on %s defines Authorize, which Laravel cannot invoke; embed a struct or call it from %s's own Authorize method", et, t, t))
 				}
 			}
 		}
@@ -288,7 +339,19 @@ func structOrEmbedHasAuthorize(t reflect.Type, seen map[reflect.Type]bool) bool 
 		if et.Kind() == reflect.Pointer {
 			et = et.Elem()
 		}
-		if et.Kind() == reflect.Struct && structOrEmbedHasAuthorize(et, seen) {
+		if et.Kind() == reflect.Interface {
+			if _, ok := et.MethodByName("Authorize"); ok {
+				return true
+			}
+			continue
+		}
+		if et.Kind() == reflect.Struct {
+			if structOrEmbedHasAuthorize(et, seen) {
+				return true
+			}
+			continue
+		}
+		if _, ok := reflect.PointerTo(et).MethodByName("Authorize"); ok {
 			return true
 		}
 	}
@@ -337,6 +400,12 @@ func embeddedHasAuthorize(t reflect.Type, seen map[reflect.Type]bool) bool {
 	}
 	for i := range t.NumField() {
 		f := t.Field(i)
+		if f.Anonymous && f.IsExported() && f.Type.Kind() == reflect.Interface {
+			if _, ok := f.Type.MethodByName("Authorize"); ok {
+				return true
+			}
+			continue
+		}
 		if !isExportedEmbed(f) {
 			continue
 		}
@@ -616,6 +685,18 @@ func encodeDefaultValue(v reflect.Value) (any, bool) {
 		}
 		if tm, ok := v.Interface().(encoding.TextMarshaler); ok {
 			if text, err := tm.MarshalText(); err == nil {
+				return string(text), true
+			}
+		} else if v.CanAddr() && v.Addr().CanInterface() {
+			if tm, ok := v.Addr().Interface().(encoding.TextMarshaler); ok {
+				if text, err := tm.MarshalText(); err == nil {
+					return string(text), true
+				}
+			}
+		} else if reflect.PointerTo(v.Type()).Implements(textMarshalerType) {
+			cp := reflect.New(v.Type())
+			cp.Elem().Set(v)
+			if text, err := cp.Interface().(encoding.TextMarshaler).MarshalText(); err == nil {
 				return string(text), true
 			}
 		}

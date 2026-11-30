@@ -85,3 +85,89 @@ func TestEmptyStringsBecomeNil(t *testing.T) {
 		"nickname": "",
 	})
 }
+
+func TestTrimStringsLeavesNestedPasswordsUntrimmed(t *testing.T) {
+	type creds struct {
+		Name                 string `json:"name"`
+		Password             string `json:"password"`
+		PasswordConfirmation string `json:"password_confirmation"`
+		CurrentPassword      string `json:"current_password"`
+		PasswordHint         string `json:"password_hint"`
+	}
+	type payload struct {
+		User  creds   `json:"user"`
+		Users []creds `json:"users"`
+	}
+
+	client := serve(t, settings(), func(route *routing.Router) {
+		route.Post("/nested", func(r *web.Request) *web.Response {
+			b, err := r.Bind[payload]()
+			if err != nil {
+				return web.Fail(err)
+			}
+			return web.JSON(b)
+		})
+	}, middleware.TrimStrings{})
+
+	// URL-encoded form with bracketed nested passwords.
+	client.Post("/nested", url.Values{
+		"user[name]":                  {"  Taylor  "},
+		"user[password]":              {"  secret  "},
+		"user[password_confirmation]": {"  secret  "},
+		"user[current_password]":      {"  old  "},
+		"user[password_hint]":         {"  hint  "},
+		"users[0][name]":              {"  Alice  "},
+		"users[0][password]":          {"  alice-pw  "},
+	}).AssertJSON(map[string]any{
+		"user": map[string]any{
+			"name":                  "Taylor",
+			"password":              "  secret  ",
+			"password_confirmation": "  secret  ",
+			"current_password":      "  old  ",
+			"password_hint":         "hint",
+		},
+		"users": []any{
+			map[string]any{
+				"name":                  "Alice",
+				"password":              "  alice-pw  ",
+				"password_confirmation": "",
+				"current_password":      "",
+				"password_hint":         "",
+			},
+		},
+	})
+
+	// JSON payload with nested passwords.
+	client.PostJSON("/nested", map[string]any{
+		"user": map[string]any{
+			"name":                  "  Taylor  ",
+			"password":              "  secret  ",
+			"password_confirmation": "  secret  ",
+			"current_password":      "  old  ",
+			"password_hint":         "  hint  ",
+		},
+		"users": []any{
+			map[string]any{
+				"name":     "  Alice  ",
+				"password": "  alice-pw  ",
+			},
+		},
+	}).AssertJSON(map[string]any{
+		"user": map[string]any{
+			"name":                  "Taylor",
+			"password":              "  secret  ",
+			"password_confirmation": "  secret  ",
+			"current_password":      "  old  ",
+			"password_hint":         "hint",
+		},
+		"users": []any{
+			map[string]any{
+				"name":                  "Alice",
+				"password":              "  alice-pw  ",
+				"password_confirmation": "",
+				"current_password":      "",
+				"password_hint":         "",
+			},
+		},
+	})
+}

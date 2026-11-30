@@ -1,6 +1,7 @@
 package rule
 
 import (
+	"cmp"
 	"math"
 	"math/big"
 	"reflect"
@@ -18,6 +19,9 @@ var (
 	// Numeric requires a finite number or a string that parses as one, useful
 	// for fields typed as string or any.
 	Numeric = Check{name: "numeric", passes: func(f validation.Field) bool {
+		if _, ok := decimalOf(f); ok {
+			return true
+		}
 		_, ok := f.Number()
 		return ok
 	}}
@@ -193,8 +197,10 @@ func decimal(places string, min, max int) Check {
 	return Check{
 		name: "decimal",
 		passes: func(f validation.Field) bool {
-			if _, ok := f.Number(); !ok {
-				return false
+			if _, ok := decimalOf(f); !ok {
+				if _, ok := f.Number(); !ok {
+					return false
+				}
 			}
 			match := decimalPlaces.FindStringSubmatch(f.NumberText())
 			return match != nil && len(match[1]) >= min && len(match[1]) <= max
@@ -212,11 +218,15 @@ func MultipleOf[T Number](n T) Check {
 	return Check{
 		name: "multiple_of",
 		passes: func(f validation.Field) bool {
-			value, ok := f.Number()
-			if !ok || step == nil || step.Sign() == 0 {
+			if step == nil || step.Sign() == 0 {
 				return false
 			}
-			val := exact(f, value)
+			var val *big.Rat
+			if dec, ok := decimalOf(f); ok {
+				val, _ = scalar.ParseRat(dec.String())
+			} else if value, ok := f.Number(); ok {
+				val = exact(f, value)
+			}
 			return val != nil && new(big.Rat).Quo(val, step).IsInt()
 		},
 		replace: fixed(map[string]string{"value": text}),
@@ -322,10 +332,37 @@ func keysOf(f validation.Field) ([]string, bool) {
 	return keys, true
 }
 
+func decimalOf(f validation.Field) (numeric.Decimal, bool) {
+	if bound, ok := f.Bound(); ok {
+		if dec, ok := bound.(numeric.Decimal); ok {
+			return dec, true
+		}
+		return numeric.Decimal{}, false
+	}
+	if dec, ok := f.Value.(numeric.Decimal); ok {
+		return dec, true
+	}
+	if f.Type() != decimalType {
+		return numeric.Decimal{}, false
+	}
+	switch f.Value.(type) {
+	case string, float64, float32, int64, uint64:
+		if dec, err := numeric.Parse(strings.TrimSpace(f.NumberText())); err == nil {
+			return dec, true
+		}
+	}
+
+	return numeric.Decimal{}, false
+}
+
 func sized(name string, replace map[string]string, cmpFloat func(size float64) bool, cmpRat func(size *big.Rat) bool) Check {
 	return Check{
 		name: name,
 		passes: func(f validation.Field) bool {
+			if dec, ok := decimalOf(f); ok {
+				val, ok := scalar.ParseRat(dec.String())
+				return ok && cmpRat(val)
+			}
 			size, ok := f.Size()
 			if !ok {
 				return false
@@ -363,32 +400,40 @@ func compared(name string, other any, passes func(size, limit float64) bool) Che
 		otherPtr: other,
 		passesRef: func(f validation.Field, otherPath string) bool {
 			o := f.Other(otherPath)
-			size, ok := f.Size()
-			limit, otherOK := o.Size()
-			if !ok || !otherOK || o.Kind() != f.Kind() {
+			if o.Kind() != f.Kind() {
 				return false
 			}
 			if f.Kind() == validation.Number {
-				// Compare bound numeric.Decimal fields directly without a
-				// string-to-rational round-trip.
-				if ab, okA := f.Bound(); okA {
-					if da, okA := ab.(numeric.Decimal); okA {
-						if bb, okB := o.Bound(); okB {
-							if db, okB := bb.(numeric.Decimal); okB {
-								return passes(float64(da.Cmp(db)), 0)
-							}
-						}
-					}
+				da, okA := decimalOf(f)
+				db, okB := decimalOf(o)
+				if okA && okB {
+					return passes(float64(da.Cmp(db)), 0)
 				}
-				// Two numbers compare exactly, so 9007199254740993 sent
-				// as text is greater than 9007199254740992.
-				a, b := exact(f, size), exact(o, limit)
+				var a, b *big.Rat
+				if okA {
+					a, _ = scalar.ParseRat(da.String())
+				} else if size, ok := f.Number(); ok {
+					a = exact(f, size)
+				}
+				if okB {
+					b, _ = scalar.ParseRat(db.String())
+				} else if limit, ok := o.Number(); ok {
+					b = exact(o, limit)
+				}
 				return a != nil && b != nil && passes(float64(a.Cmp(b)), 0)
+			}
+			size, ok := f.Size()
+			limit, otherOK := o.Size()
+			if !ok || !otherOK {
+				return false
 			}
 			return passes(size, limit)
 		},
 		replaceRef: func(f validation.Field, otherPath string) map[string]string {
 			o := f.Other(otherPath)
+			if dec, ok := decimalOf(o); ok {
+				return map[string]string{"value": cmp.Or(strings.TrimSpace(o.NumberText()), dec.String())}
+			}
 			if limit, ok := o.Size(); ok {
 				// A number reads as the request sent it, such as 1e3.
 				if o.Kind() == validation.Number {
@@ -414,7 +459,11 @@ func exact(f validation.Field, number float64) *big.Rat {
 		rv := reflect.ValueOf(bound)
 		switch {
 		case rv.CanFloat():
-			rat, _ := scalar.ParseRat(strconv.FormatFloat(rv.Float(), 'g', -1, rv.Type().Bits()))
+			fv := rv.Float()
+			if math.IsNaN(fv) || math.IsInf(fv, 0) {
+				return nil
+			}
+			rat, _ := scalar.ParseRat(strconv.FormatFloat(fv, 'g', -1, rv.Type().Bits()))
 			return rat
 		case rv.CanInt():
 			return new(big.Rat).SetInt64(rv.Int())
@@ -428,6 +477,12 @@ func exact(f validation.Field, number float64) *big.Rat {
 		return new(big.Rat).SetInt64(value)
 	case uint64:
 		return new(big.Rat).SetInt(new(big.Int).SetUint64(value))
+	case float32:
+		if math.IsNaN(float64(value)) || math.IsInf(float64(value), 0) {
+			return nil
+		}
+		rat, _ := scalar.ParseRat(strconv.FormatFloat(float64(value), 'g', -1, 32))
+		return rat
 	case string, float64:
 		if rat, ok := scalar.ParseRat(f.NumberText()); ok {
 			return rat
@@ -435,6 +490,9 @@ func exact(f validation.Field, number float64) *big.Rat {
 		return nil
 	}
 
+	if math.IsNaN(number) || math.IsInf(number, 0) {
+		return nil
+	}
 	rat, _ := scalar.ParseRat(strconv.FormatFloat(number, 'g', -1, 64))
 
 	return rat

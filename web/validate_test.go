@@ -2651,3 +2651,279 @@ func TestFixedArrayRuleInRejectsUnsubmittedSlots(t *testing.T) {
 	c.PostJSON("/", map[string]any{"codes": []any{1, 2, 1}}).
 		AssertStatus(http.StatusNoContent)
 }
+
+// --- Regression tests for Round 4 red-team hardening ---
+
+type ptrEnumRole int
+
+const (
+	ptrEnumUser ptrEnumRole = iota
+	ptrEnumAdmin
+)
+
+func (r *ptrEnumRole) MarshalText() ([]byte, error) {
+	switch *r {
+	case ptrEnumUser:
+		return []byte("user"), nil
+	case ptrEnumAdmin:
+		return []byte("admin"), nil
+	default:
+		return nil, errors.New("unknown role")
+	}
+}
+
+func (r *ptrEnumRole) UnmarshalText(text []byte) error {
+	switch string(text) {
+	case "user":
+		*r = ptrEnumUser
+	case "admin":
+		*r = ptrEnumAdmin
+	default:
+		return errors.New("unknown role")
+	}
+
+	return nil
+}
+
+type ptrEnumRoleForm struct {
+	Role  ptrEnumRole   `json:"role"`
+	Roles []ptrEnumRole `json:"roles"`
+}
+
+func (f *ptrEnumRoleForm) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Role, rule.Required, rule.NotIn(ptrEnumAdmin)),
+		rule.Field(&f.Roles, rule.DoesntContain(ptrEnumAdmin)),
+	)
+}
+
+func TestPointerReceiverTextMarshalerCannotBypassNotInOrDoesntContain(t *testing.T) {
+	c := client(t, func(r *web.Request) *web.Response {
+		if _, err := r.Validate[ptrEnumRoleForm](); err != nil {
+			return web.Fail(err)
+		}
+		return web.NoContent()
+	}).WithHeader("Accept", "application/json")
+
+	c.PostJSON("/", map[string]any{
+		"role":  "admin",
+		"roles": []string{"user", "admin"},
+	}).AssertStatus(http.StatusUnprocessableEntity).
+		AssertInvalid("role", "roles")
+
+	c.PostJSON("/", map[string]any{
+		"role":  "user",
+		"roles": []string{"user"},
+	}).AssertStatus(http.StatusNoContent)
+}
+
+type unexportedRequestRulesEmbed struct {
+	Title string `json:"title"`
+}
+
+func (u *unexportedRequestRulesEmbed) Rules(*web.Request) (validation.Rules, error) {
+	return validation.For(u, rule.Field(&u.Title, rule.Required)), nil
+}
+
+type formWithUnexportedReqRulesEmbed struct {
+	unexportedRequestRulesEmbed
+	Body string `json:"body"`
+}
+
+type ExportedReqRulesEmbed struct {
+	Title string `json:"title"`
+}
+
+func (e *ExportedReqRulesEmbed) Rules(*web.Request) (validation.Rules, error) {
+	return validation.For(e, rule.Field(&e.Title, rule.Required)), nil
+}
+
+type formWithJSONIgnoredReqRulesEmbed struct {
+	ExportedReqRulesEmbed `json:"-"`
+	Body                  string `json:"body"`
+}
+
+type RequestRulesInterface interface {
+	Rules(*web.Request) (validation.Rules, error)
+}
+
+type formWithReqRulesInterface struct {
+	RequestRulesInterface `json:"-"`
+	Title                 string `json:"title"`
+}
+
+type reqRulesImpl struct {
+	Title string `json:"title"`
+}
+
+func (p *reqRulesImpl) Rules(*web.Request) (validation.Rules, error) {
+	return validation.For(p, rule.Field(&p.Title, rule.Required)), nil
+}
+
+type AuthInterface interface {
+	Authorize(*web.Request) error
+}
+
+type unexportedAuthInterface interface {
+	Authorize(*web.Request) error
+}
+
+type BadAuthInterface interface {
+	Authorize() error
+}
+
+type formWithAuthInterface struct {
+	AuthInterface `json:"-"`
+	Name          string `json:"name"`
+}
+
+type AuthInterfaceWrapper struct {
+	AuthInterface `json:"-"`
+}
+
+type formWithOwnAuthAndWrappedAuthInterface struct {
+	AuthInterfaceWrapper
+	Name string `json:"name"`
+}
+
+func (formWithOwnAuthAndWrappedAuthInterface) Authorize(*web.Request) error {
+	return nil
+}
+
+type formWithUnexportedAuthInterface struct {
+	unexportedAuthInterface
+}
+
+type formWithBadAuthInterface struct {
+	BadAuthInterface
+}
+
+type formWithNestedAuthInterface struct {
+	Child AuthInterfaceWrapper `json:"child"`
+}
+
+type formWithNilPtrWrappedAuthInterface struct {
+	*AuthInterfaceWrapper
+}
+
+type formWithJSONIgnoredAuthMixin struct {
+	AuthMixinA `json:"-"`
+	Name       string `json:"name"`
+}
+
+type denyAllAuth struct {
+	calls int
+}
+
+func (d *denyAllAuth) Authorize(*web.Request) error {
+	d.calls++
+	return &web.Error{Status: http.StatusForbidden, Message: "denied by interface"}
+}
+
+func TestEmbeddedRulesAndAuthorizeInterfacesAndIgnoredEmbeds(t *testing.T) {
+	// Unexported and json:"-" Rules(*web.Request) embeds must panic rather than silently skip.
+	assertPanics(t, "unexported embedded struct", func(r *web.Request) {
+		_, _ = r.Validate[formWithUnexportedReqRulesEmbed]()
+	})
+	assertPanics(t, `json:"-"`, func(r *web.Request) {
+		_, _ = r.Validate[formWithJSONIgnoredReqRulesEmbed]()
+	})
+	assertPanics(t, "nil interface", func(r *web.Request) {
+		_, _ = r.Validate[formWithReqRulesInterface]()
+	})
+
+	// Non-nil embedded Rules(*web.Request) interface runs via ValidateInto.
+	cRules := client(t, func(r *web.Request) *web.Response {
+		form := formWithReqRulesInterface{RequestRulesInterface: &reqRulesImpl{}}
+		if err := r.ValidateInto(&form); err != nil {
+			return web.Fail(err)
+		}
+		return web.NoContent()
+	}).WithHeader("Accept", "application/json")
+	cRules.PostJSON("/", map[string]any{}).
+		AssertStatus(http.StatusUnprocessableEntity).
+		AssertInvalid("title")
+	cRules.PostJSON("/", map[string]any{"title": "hello"}).
+		AssertStatus(http.StatusNoContent)
+
+	// Embedded Authorize interface inside an exported embedded struct MUST run even
+	// when the outer form defines its own Authorize method.
+	auth := &denyAllAuth{}
+	cAuth := client(t, func(r *web.Request) *web.Response {
+		form := formWithOwnAuthAndWrappedAuthInterface{
+			AuthInterfaceWrapper: AuthInterfaceWrapper{AuthInterface: auth},
+		}
+		if err := r.ValidateInto(&form); err != nil {
+			return web.Fail(err)
+		}
+		return web.NoContent()
+	}).WithHeader("Accept", "application/json")
+	cAuth.PostJSON("/", map[string]any{"name": "ok"}).AssertStatus(http.StatusForbidden)
+	if auth.calls != 1 {
+		t.Fatalf("wrapped AuthInterface.Authorize called %d times, want 1", auth.calls)
+	}
+
+	// Nil, unexported, bad-signature, nested, and nil-ptr-wrapped Authorize interfaces all panic.
+	assertPanics(t, "nil interface", func(r *web.Request) {
+		_, _ = r.Validate[formWithAuthInterface]()
+	})
+	assertPanics(t, "unexported embedded interface", func(r *web.Request) {
+		_, _ = r.Validate[formWithUnexportedAuthInterface]()
+	})
+	assertPanics(t, "Authorize(*web.Request) error", func(r *web.Request) {
+		_, _ = r.Validate[formWithBadAuthInterface]()
+	})
+	assertPanics(t, "nested struct", func(r *web.Request) {
+		_, _ = r.Validate[formWithNestedAuthInterface]()
+	})
+	assertPanics(t, "nil pointer", func(r *web.Request) {
+		_, _ = r.Validate[formWithNilPtrWrappedAuthInterface]()
+	})
+
+	// Exported json:"-" embedded Authorize struct still runs (never silently skipped).
+	authMixinACalls = 0
+	cIgnoredAuth := client(t, func(r *web.Request) *web.Response {
+		if _, err := r.Validate[formWithJSONIgnoredAuthMixin](); err != nil {
+			return web.Fail(err)
+		}
+		return web.NoContent()
+	})
+	cIgnoredAuth.PostJSON("/", map[string]any{"name": "ok"}).AssertStatus(http.StatusForbidden)
+	if authMixinACalls != 1 {
+		t.Fatalf("json:\"-\" AuthMixinA.Authorize called %d times, want 1", authMixinACalls)
+	}
+}
+
+type largeDecimalForm struct {
+	Amount numeric.Decimal `json:"amount"`
+	Limit  numeric.Decimal `json:"limit"`
+}
+
+func (f *largeDecimalForm) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Amount, rule.Required, rule.Min(0), rule.LT(&f.Limit)),
+		rule.Field(&f.Limit, rule.Required, rule.GT(&f.Amount)),
+	)
+}
+
+func TestLargeNumericDecimalValidationEndToEnd(t *testing.T) {
+	c := client(t, func(r *web.Request) *web.Response {
+		if _, err := r.Validate[largeDecimalForm](); err != nil {
+			return web.Fail(err)
+		}
+		return web.NoContent()
+	}).WithHeader("Accept", "application/json")
+
+	// 1e400 < 1e500 exceeds float64 range (~1.8e308) and must pass.
+	c.PostJSON("/", map[string]any{
+		"amount": "1e400",
+		"limit":  "1e500",
+	}).AssertStatus(http.StatusNoContent)
+
+	// Reversed order must fail LT/GT.
+	c.PostJSON("/", map[string]any{
+		"amount": "1e500",
+		"limit":  "1e400",
+	}).AssertStatus(http.StatusUnprocessableEntity).
+		AssertInvalid("amount", "limit")
+}

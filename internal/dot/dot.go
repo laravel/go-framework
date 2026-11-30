@@ -52,17 +52,85 @@ func Set(data map[string]any, path string, value any) {
 	data[segments[len(segments)-1]] = value
 }
 
-// Forget removes the value at path.
+// Forget removes the value at path, descending through maps and concrete slice
+// indices (such as "cards.0.number"). Removing a leaf slice index clears that
+// slot to nil so later indices do not shift.
 func Forget(data map[string]any, path string) {
-	segments := strings.Split(path, ".")
-	for _, segment := range segments[:len(segments)-1] {
-		next, ok := data[segment].(map[string]any)
-		if !ok {
-			return
-		}
-		data = next
+	if data == nil || path == "" {
+		return
 	}
-	delete(data, segments[len(segments)-1])
+	forget(data, strings.Split(path, "."), false)
+}
+
+// ForgetPattern removes every value matching pattern, descending through maps
+// and slices with support for "*" wildcard segments (such as "cards.*.number"
+// or "cards.*").
+func ForgetPattern(data map[string]any, pattern string) {
+	if data == nil || pattern == "" {
+		return
+	}
+	forget(data, strings.Split(pattern, "."), true)
+}
+
+func forget(node any, segments []string, wildcard bool) any {
+	if len(segments) == 0 {
+		return node
+	}
+	seg, rest := segments[0], segments[1:]
+
+	switch cur := node.(type) {
+	case map[string]any:
+		if len(rest) == 0 {
+			if wildcard && seg == "*" {
+				clear(cur)
+			} else {
+				delete(cur, seg)
+			}
+			return cur
+		}
+		if wildcard && seg == "*" {
+			for k, v := range cur {
+				cur[k] = forget(v, rest, wildcard)
+			}
+			return cur
+		}
+		if next, ok := cur[seg]; ok {
+			cur[seg] = forget(next, rest, wildcard)
+		}
+		return cur
+
+	case []any:
+		if len(rest) == 0 {
+			if wildcard && seg == "*" {
+				return []any{}
+			}
+			if idx, ok := sliceIndex(seg, len(cur)); ok {
+				cur[idx] = nil
+			}
+			return cur
+		}
+		if wildcard && seg == "*" {
+			for i, v := range cur {
+				cur[i] = forget(v, rest, wildcard)
+			}
+			return cur
+		}
+		if idx, ok := sliceIndex(seg, len(cur)); ok {
+			cur[idx] = forget(cur[idx], rest, wildcard)
+		}
+		return cur
+	}
+
+	return node
+}
+
+func sliceIndex(segment string, length int) (int, bool) {
+	idx, err := strconv.Atoi(segment)
+	if err != nil || idx < 0 || idx >= length || strconv.Itoa(idx) != segment {
+		return 0, false
+	}
+
+	return idx, true
 }
 
 // Clone copies data deeply, so a change to the copy leaves data alone.

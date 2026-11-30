@@ -144,11 +144,31 @@ func (r *run) gatherValue(v reflect.Value, base []string, seen map[uintptr]bool)
 	return nil
 }
 
-// gatherEmbeddedValue walks anonymous embedded structs of v at base, running
-// each embedded struct's own Rules method on its non-shadowed fields.
+// gatherEmbeddedValue walks anonymous embedded structs and interfaces of v at
+// base, running each embedded struct's own Rules method on its non-shadowed
+// fields and each embedded interface's Rules method when non-nil.
 func (r *run) gatherEmbeddedValue(v reflect.Value, base []string, allowed map[string]bool, seen map[uintptr]bool) error {
 	t := v.Type()
 	embeds := directEmbeds(t)
+	ifaces := directRuleInterfaces(t)
+	if len(embeds) == 0 && len(ifaces) == 0 {
+		return nil
+	}
+
+	for _, ef := range ifaces {
+		ev := v.Field(ef.Index[0])
+		if ev.IsNil() {
+			panic(fmt.Sprintf("validation: embedded interface %s on %s defines Rules, which cannot run on a nil interface; initialize it before ValidateInto or define Rules on %s", ef.Type, t, t))
+		}
+		rs, ok, err := r.rulesOfInterface(ev.Interface(), ef.Type)
+		if err != nil {
+			return err
+		}
+		if ok {
+			r.addRules(base, true, nil, rs, nil)
+		}
+	}
+
 	if len(embeds) == 0 {
 		return nil
 	}
@@ -257,6 +277,11 @@ func (r *run) gatherType(t reflect.Type, base []string, optional []int, seen map
 // gatherEmbeddedType walks anonymous embedded structs of t at base during
 // type-only validation, tracking optional depth for pointer embeds.
 func (r *run) gatherEmbeddedType(t reflect.Type, base []string, optional []int, allowed map[string]bool, embedSeen map[reflect.Type]bool) error {
+	if ifaces := directRuleInterfaces(t); len(ifaces) > 0 {
+		ef := ifaces[0]
+		panic(fmt.Sprintf("validation: embedded interface %s on %s defines Rules, which cannot run without a bound Target; pass Input.Target with a non-nil %s or define Rules on %s", ef.Type, t, ef.Type, t))
+	}
+
 	embeds := directEmbeds(t)
 	if len(embeds) == 0 {
 		return nil
@@ -334,6 +359,7 @@ func (r *run) checkSchema(t reflect.Type, skipOwnRules bool, allowSometimes bool
 		}
 		seen[t] = true
 
+		r.checkAnonymousEmbeds(t)
 		for _, ef := range directEmbeds(t) {
 			r.checkSchema(ef.Type, false, false, seen)
 		}
@@ -344,6 +370,71 @@ func (r *run) checkSchema(t reflect.Type, skipOwnRules bool, allowSometimes bool
 			r.checkSchema(field.Type, false, true, seen)
 		}
 	}
+}
+
+// checkAnonymousEmbeds panics when an anonymous embedded field defines Rules
+// in a way Validate would otherwise skip (unexported embeds, json:"-" struct
+// embeds, non-struct embeds, or interfaces with an unsupported Rules signature).
+func (r *run) checkAnonymousEmbeds(t reflect.Type) {
+	for i := range t.NumField() {
+		f := t.Field(i)
+		if !f.Anonymous {
+			continue
+		}
+		et := f.Type
+		if et.Kind() == reflect.Pointer {
+			et = et.Elem()
+		}
+
+		if !f.IsExported() {
+			switch {
+			case et.Kind() == reflect.Struct && structOrEmbedHasMethod(et, "Rules", map[reflect.Type]bool{}):
+				panic(fmt.Sprintf("validation: unexported embedded struct %s on %s defines Rules, which Laravel cannot invoke; export %s or call it from %s's own Rules method", et, t, et, t))
+			case f.Type.Kind() == reflect.Interface:
+				if _, ok := f.Type.MethodByName("Rules"); ok {
+					panic(fmt.Sprintf("validation: unexported embedded interface %s on %s defines Rules, which Laravel cannot invoke; export %s or define Rules on %s", f.Type, t, f.Type, t))
+				}
+			case et.Kind() != reflect.Struct && typeHasMethod(et, "Rules"):
+				panic(fmt.Sprintf("validation: unexported embedded type %s on %s defines Rules, which Laravel cannot invoke; define Rules on %s instead", et, t, t))
+			}
+			continue
+		}
+
+		if f.Type.Kind() == reflect.Interface {
+			r.checkInterfaceRules(f.Type)
+			continue
+		}
+
+		tag, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		if et.Kind() == reflect.Struct {
+			if tag == "-" && structOrEmbedHasMethod(et, "Rules", map[reflect.Type]bool{}) {
+				panic(fmt.Sprintf("validation: embedded struct %s on %s is tagged json:\"-\" and defines Rules, so Laravel would ignore its rules; remove the json:\"-\" tag or define Rules on %s", et, t, t))
+			}
+			continue
+		}
+		if typeHasMethod(et, "Rules") {
+			panic(fmt.Sprintf("validation: embedded non-struct type %s on %s defines Rules, which Laravel cannot invoke; embed a struct or define Rules on %s", et, t, t))
+		}
+	}
+}
+
+func (r *run) checkInterfaceRules(iface reflect.Type) {
+	method, ok := iface.MethodByName("Rules")
+	if !ok {
+		return
+	}
+	if iface.Implements(rulesType) {
+		return
+	}
+	if r.resolver != nil && r.resolver.SupportsRules(iface) {
+		return
+	}
+	if method.Type.NumIn() == 0 && method.Type.NumOut() == 1 {
+		out := method.Type.Out(0)
+		panic(fmt.Sprintf("validation: the Rules method of %s returns %s, so Laravel would ignore it: declare it as Rules() validation.Rules", iface, out))
+	}
+
+	panic(fmt.Sprintf("validation: the Rules method of %s has signature %s, which cannot be called here: declare it as Rules() validation.Rules or validate through web.Request when using Rules(*web.Request) (validation.Rules, error)", iface, method.Type))
 }
 
 // checkMethods panics when the struct t defines a Rules method that Validate
@@ -392,6 +483,21 @@ func (r *run) rulesOf(form any, t reflect.Type) (Rules, bool, error) {
 	return Rules{}, false, nil
 }
 
+func (r *run) rulesOfInterface(val any, iface reflect.Type) (Rules, bool, error) {
+	if iface.Implements(rulesType) {
+		return val.(interface{ Rules() Rules }).Rules(), true, nil
+	}
+	if r.resolver != nil && r.resolver.SupportsRules(iface) {
+		rs, err := r.resolver.ResolveRules(val)
+		if err != nil {
+			return Rules{}, false, err
+		}
+		return rs, true, nil
+	}
+
+	return Rules{}, false, nil
+}
+
 // structPointer returns a pointer to the struct value v, copying it if v is
 // not addressable (such as a struct stored by value in a map).
 func structPointer(v reflect.Value) any {
@@ -416,6 +522,22 @@ func directEmbeds(t reflect.Type) []reflect.StructField {
 	}
 
 	return embeds
+}
+
+// directRuleInterfaces returns the exported anonymous embedded interface fields
+// of t that declare a Rules method.
+func directRuleInterfaces(t reflect.Type) []reflect.StructField {
+	var ifaces []reflect.StructField
+	for i := range t.NumField() {
+		f := t.Field(i)
+		if f.Anonymous && f.IsExported() && f.Type.Kind() == reflect.Interface {
+			if _, ok := f.Type.MethodByName("Rules"); ok {
+				ifaces = append(ifaces, f)
+			}
+		}
+	}
+
+	return ifaces
 }
 
 // ownedFieldNames returns the JSON field names of t that come from the direct
@@ -476,6 +598,14 @@ func embeddedHasMethod(t reflect.Type, name string, seen map[reflect.Type]bool) 
 		return false
 	}
 	seen[t] = true
+	for i := range t.NumField() {
+		f := t.Field(i)
+		if f.Anonymous && f.IsExported() && f.Type.Kind() == reflect.Interface {
+			if _, ok := f.Type.MethodByName(name); ok {
+				return true
+			}
+		}
+	}
 	for _, ef := range directEmbeds(t) {
 		et := ef.Type
 		if et.Kind() == reflect.Pointer {
@@ -485,6 +615,53 @@ func embeddedHasMethod(t reflect.Type, name string, seen map[reflect.Type]bool) 
 			return true
 		}
 		if embeddedHasMethod(et, name, seen) {
+			return true
+		}
+	}
+
+	return false
+}
+
+func typeHasMethod(t reflect.Type, name string) bool {
+	if t.Kind() == reflect.Interface {
+		_, ok := t.MethodByName(name)
+		return ok
+	}
+	_, ok := reflect.PointerTo(t).MethodByName(name)
+
+	return ok
+}
+
+func structOrEmbedHasMethod(t reflect.Type, name string, seen map[reflect.Type]bool) bool {
+	if seen[t] {
+		return false
+	}
+	seen[t] = true
+	if _, ok := reflect.PointerTo(t).MethodByName(name); ok {
+		return true
+	}
+	for i := range t.NumField() {
+		f := t.Field(i)
+		if !f.Anonymous {
+			continue
+		}
+		et := f.Type
+		if et.Kind() == reflect.Pointer {
+			et = et.Elem()
+		}
+		if et.Kind() == reflect.Interface {
+			if _, ok := et.MethodByName(name); ok {
+				return true
+			}
+			continue
+		}
+		if et.Kind() == reflect.Struct {
+			if structOrEmbedHasMethod(et, name, seen) {
+				return true
+			}
+			continue
+		}
+		if typeHasMethod(et, name) {
 			return true
 		}
 	}

@@ -5,6 +5,7 @@ import (
 	"encoding"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"math"
 	"math/big"
 	"reflect"
 	"slices"
@@ -87,7 +88,7 @@ func (f Field) Kind() Kind {
 	switch f.Value.(type) {
 	case string:
 		return Text
-	case float64, int64, uint64:
+	case float64, float32, int64, uint64, numeric.Decimal:
 		return Number
 	case []any, map[string]any:
 		return List
@@ -270,10 +271,14 @@ func (f Field) String() string {
 		return value
 	case float64:
 		return strconv.FormatFloat(value, 'f', -1, 64)
+	case float32:
+		return strconv.FormatFloat(float64(value), 'f', -1, 32)
 	case int64:
 		return strconv.FormatInt(value, 10)
 	case uint64:
 		return strconv.FormatUint(value, 10)
+	case numeric.Decimal:
+		return value.String()
 	case bool:
 		return strconv.FormatBool(value)
 	}
@@ -294,12 +299,21 @@ func (f Field) NumberText() string {
 }
 
 // Number parses the field's value as a finite float64 from a JSON number or a
-// numeric string such as "42.5". Strings such as "NaN", "Infinity", "1_000",
-// or "0x1p10" return false.
+// numeric string such as "42.5". Non-finite floats (NaN, +Inf, -Inf) and
+// strings such as "NaN", "Infinity", "1_000", or "0x1p10" return false.
 func (f Field) Number() (float64, bool) {
 	switch value := f.Value.(type) {
 	case float64:
+		if math.IsNaN(value) || math.IsInf(value, 0) {
+			return 0, false
+		}
 		return value, true
+	case float32:
+		v := float64(value)
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return 0, false
+		}
+		return v, true
 	case int64:
 		return float64(value), true
 	case uint64:
@@ -567,7 +581,7 @@ func (r *run) samenessKey(segments []string, value any, typ reflect.Type) any {
 		if b, ok := scalar.ParseBool(value); ok {
 			return "B:" + strconv.FormatBool(b) + ";"
 		}
-	case typ == decimalType || (kindOfType(typ) == Number && !typ.Implements(textMarshalerType)):
+	case typ == decimalType || (kindOfType(typ) == Number && !implementsTextMarshaler(typ)):
 		if rat, ok := parseExactRat(value, r.numbers[ptr]); ok {
 			return "N:" + rat.RatString() + ";"
 		}
@@ -828,7 +842,14 @@ func writeTagged(b *strings.Builder, tag byte, s string) {
 	b.WriteByte(';')
 }
 
+func implementsTextMarshaler(t reflect.Type) bool {
+	return t != nil && (t.Implements(textMarshalerType) || reflect.PointerTo(t).Implements(textMarshalerType))
+}
+
 func textMarshalerOf(rv reflect.Value) (encoding.TextMarshaler, bool) {
+	if !rv.IsValid() || !rv.CanInterface() || (rv.Kind() == reflect.Pointer && rv.IsNil()) {
+		return nil, false
+	}
 	if tm, ok := rv.Interface().(encoding.TextMarshaler); ok {
 		return tm, true
 	}
@@ -853,8 +874,19 @@ func parseExactRat(value any, numberText string) (*big.Rat, bool) {
 	case uint64:
 		return new(big.Rat).SetInt(new(big.Int).SetUint64(v)), true
 	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return nil, false
+		}
 		text := cmp.Or(numberText, strconv.FormatFloat(v, 'g', -1, 64))
 		return scalar.ParseRat(text)
+	case float32:
+		f := float64(v)
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return nil, false
+		}
+		return scalar.ParseRat(strconv.FormatFloat(f, 'g', -1, 32))
+	case numeric.Decimal:
+		return scalar.ParseRat(v.String())
 	case string:
 		return scalar.ParseRat(v)
 	}

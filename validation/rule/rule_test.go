@@ -2295,3 +2295,410 @@ func TestFixedArrayFieldItemsExpandsUnsubmittedSlots(t *testing.T) {
 		t.Fatalf("expected ptrs to fail In on unsubmitted slots, got %v", got)
 	}
 }
+
+// --- Regression tests for Round 4 red-team hardening ---
+
+type ptrRole int
+
+const (
+	ptrRoleGuest ptrRole = iota
+	ptrRoleAdmin
+	ptrRoleMember
+	ptrRoleInvalid
+)
+
+func (r *ptrRole) MarshalText() ([]byte, error) {
+	switch *r {
+	case ptrRoleGuest:
+		return []byte("guest"), nil
+	case ptrRoleAdmin:
+		return []byte("admin"), nil
+	case ptrRoleMember:
+		return []byte("member"), nil
+	default:
+		return nil, errors.New("unknown role")
+	}
+}
+
+func (r *ptrRole) UnmarshalText(text []byte) error {
+	switch string(text) {
+	case "guest":
+		*r = ptrRoleGuest
+	case "admin":
+		*r = ptrRoleAdmin
+	case "member":
+		*r = ptrRoleMember
+	default:
+		return errors.New("unknown role")
+	}
+
+	return nil
+}
+
+func TestPointerReceiverTextMarshalerInNotInContainsDoesntContain(t *testing.T) {
+	type form struct {
+		Role  ptrRole   `json:"role"`
+		Other ptrRole   `json:"other"`
+		Roles []ptrRole `json:"roles"`
+	}
+
+	var f form
+	notInRules := validation.For(&f,
+		rule.Field(&f.Role, rule.NotIn(ptrRoleAdmin)),
+		rule.Field(&f.Roles, rule.DoesntContain(ptrRoleAdmin)),
+	)
+	inRules := validation.For(&f,
+		rule.Field(&f.Role, rule.In(ptrRoleGuest, ptrRoleMember)),
+		rule.Field(&f.Roles, rule.Contains(ptrRoleAdmin).Message("Must include :values.")),
+	)
+
+	// Bound Target: "admin" must fail NotIn(ptrRoleAdmin) and DoesntContain(ptrRoleAdmin),
+	// and fail In(ptrRoleGuest, ptrRoleMember), while passing Contains(ptrRoleAdmin).
+	boundAdmin := form{Role: ptrRoleAdmin, Roles: []ptrRole{ptrRoleGuest, ptrRoleAdmin}}
+	errs, err := validation.Validator{Rules: notInRules}.Validate(t.Context(), validation.Input{
+		Data:   map[string]any{"role": "admin", "roles": []any{"guest", "admin"}},
+		Target: &boundAdmin,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(errs.Messages("role")) == 0 {
+		t.Fatalf("expected role=admin to fail NotIn(ptrRoleAdmin), got %v", errs)
+	}
+	if got := errs.Messages("roles"); len(got) == 0 || !strings.Contains(got[0], "admin") {
+		t.Fatalf("expected roles to fail DoesntContain with 'admin' in message, got %v", got)
+	}
+
+	// Bound Target: safe role passes NotIn and DoesntContain, and passes In while failing Contains(ptrRoleAdmin).
+	boundMember := form{Role: ptrRoleMember, Roles: []ptrRole{ptrRoleGuest}}
+	errs, err = validation.Validator{Rules: notInRules}.Validate(t.Context(), validation.Input{
+		Data:   map[string]any{"role": "member", "roles": []any{"guest"}},
+		Target: &boundMember,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(errs) != 0 {
+		t.Fatalf("expected member/guest to pass NotIn and DoesntContain, got %v", errs)
+	}
+
+	errs, err = validation.Validator{Rules: inRules}.Validate(t.Context(), validation.Input{
+		Data:   map[string]any{"role": "member", "roles": []any{"guest"}},
+		Target: &boundMember,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(errs.Messages("role")) != 0 {
+		t.Fatalf("expected role=member to pass In(guest, member), got %v", errs)
+	}
+	if got := errs.Messages("roles"); len(got) == 0 || !strings.Contains(got[0], "admin") {
+		t.Fatalf("expected roles=[guest] to fail Contains(ptrRoleAdmin) mentioning 'admin', got %v", got)
+	}
+
+	// Unbound type-only mode must enforce the exact same checks.
+	errs, err = validation.Validator{Rules: notInRules}.Validate(t.Context(), validation.Input{
+		Data: map[string]any{"role": "admin", "roles": []any{"admin"}},
+		Type: reflect.TypeFor[form](),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(errs.Messages("role")) == 0 || len(errs.Messages("roles")) == 0 {
+		t.Fatalf("expected unbound admin to fail NotIn and DoesntContain, got %v", errs)
+	}
+
+	// MarshalText returning an error must never fall back to matching its raw integer value ("3").
+	errRules := validation.For(&f, rule.Field(&f.Role, rule.In(ptrRoleInvalid)))
+	errs, err = validation.Validator{Rules: errRules}.Validate(t.Context(), validation.Input{
+		Data: map[string]any{"role": "3"},
+		Type: reflect.TypeFor[form](),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(errs.Messages("role")) == 0 {
+		t.Fatalf("expected unmarshalable target to match nothing (not raw int '3'), got %v", errs)
+	}
+
+	// Same / Different on pointer-receiver TextMarshaler compares via MarshalText, not raw int.
+	sameRules := validation.For(&f, rule.Field(&f.Role, rule.Same(&f.Other)))
+	sameTarget := form{Role: ptrRoleAdmin, Other: ptrRoleAdmin}
+	errs, err = validation.Validator{Rules: sameRules}.Validate(t.Context(), validation.Input{
+		Data:   map[string]any{"role": "admin", "other": "admin"},
+		Target: &sameTarget,
+	})
+	if err != nil || len(errs) != 0 {
+		t.Fatalf("expected matching pointer-receiver roles to pass Same, got errs=%v err=%v", errs, err)
+	}
+}
+
+type unexportedRulesEmbed struct {
+	Secret string `json:"secret"`
+}
+
+func (u *unexportedRulesEmbed) Rules() validation.Rules {
+	return validation.For(u, rule.Field(&u.Secret, rule.Required))
+}
+
+type formWithUnexportedRulesEmbed struct {
+	unexportedRulesEmbed
+	Title string `json:"title"`
+}
+
+type formWithUnexportedPtrRulesEmbed struct {
+	*unexportedRulesEmbed
+	Title string `json:"title"`
+}
+
+type formWithJSONIgnoredRulesEmbed struct {
+	EmbeddedAddress `json:"-"`
+	Title           string `json:"title"`
+}
+
+type formWithJSONIgnoredPtrRulesEmbed struct {
+	*EmbeddedAddress `json:"-"`
+	Title            string `json:"title"`
+}
+
+type unexportedRulesInterface interface {
+	Rules() validation.Rules
+}
+
+type formWithUnexportedRulesInterface struct {
+	unexportedRulesInterface
+	Title string `json:"title"`
+}
+
+type ExportedRulesInterface interface {
+	Rules() validation.Rules
+}
+
+type BadRulesInterface interface {
+	Rules() int
+}
+
+type formWithBadRulesInterface struct {
+	BadRulesInterface
+	Title string `json:"title"`
+}
+
+type formWithExportedRulesInterface struct {
+	ExportedRulesInterface `json:"-"`
+	Title                  string `json:"title"`
+}
+
+type WrapperWithRulesInterface struct {
+	ExportedRulesInterface `json:"-"`
+}
+
+type formWithWrappedRulesInterface struct {
+	WrapperWithRulesInterface
+	Title string `json:"title"`
+	Code  string `json:"code"`
+}
+
+func (f *formWithWrappedRulesInterface) Rules() validation.Rules {
+	return validation.For(f, rule.Field(&f.Code, rule.Required))
+}
+
+type titleRequiredProvider struct {
+	Title string `json:"title"`
+}
+
+func (p *titleRequiredProvider) Rules() validation.Rules {
+	return validation.For(p, rule.Field(&p.Title, rule.Required))
+}
+
+func assertValidationPanics(t *testing.T, want string, fn func()) {
+	t.Helper()
+	defer func() {
+		got := recover()
+		if got == nil || !strings.Contains(fmt.Sprint(got), want) {
+			t.Fatalf("recovered %v, want panic containing %q", got, want)
+		}
+	}()
+	fn()
+}
+
+func TestEmbeddedRulesUnexportedJSONIgnoredAndInterfaceNeverSilentlySkipped(t *testing.T) {
+	assertValidationPanics(t, "unexported embedded struct", func() {
+		_, _ = (validation.Validator{}).Validate(t.Context(), validation.Input{
+			Data:   map[string]any{},
+			Target: &formWithUnexportedRulesEmbed{},
+		})
+	})
+	assertValidationPanics(t, "unexported embedded struct", func() {
+		_, _ = (validation.Validator{}).Validate(t.Context(), validation.Input{
+			Data:   map[string]any{},
+			Target: &formWithUnexportedPtrRulesEmbed{},
+		})
+	})
+	assertValidationPanics(t, `json:"-"`, func() {
+		_, _ = (validation.Validator{}).Validate(t.Context(), validation.Input{
+			Data:   map[string]any{},
+			Target: &formWithJSONIgnoredRulesEmbed{},
+		})
+	})
+	assertValidationPanics(t, `json:"-"`, func() {
+		_, _ = (validation.Validator{}).Validate(t.Context(), validation.Input{
+			Data:   map[string]any{},
+			Target: &formWithJSONIgnoredPtrRulesEmbed{},
+		})
+	})
+	assertValidationPanics(t, "unexported embedded interface", func() {
+		_, _ = (validation.Validator{}).Validate(t.Context(), validation.Input{
+			Data:   map[string]any{},
+			Target: &formWithUnexportedRulesInterface{},
+		})
+	})
+	assertValidationPanics(t, "returns int", func() {
+		_, _ = (validation.Validator{}).Validate(t.Context(), validation.Input{
+			Data:   map[string]any{},
+			Target: &formWithBadRulesInterface{},
+		})
+	})
+	assertValidationPanics(t, "nil interface", func() {
+		_, _ = (validation.Validator{}).Validate(t.Context(), validation.Input{
+			Data:   map[string]any{},
+			Target: &formWithExportedRulesInterface{},
+		})
+	})
+	assertValidationPanics(t, "without a bound Target", func() {
+		_, _ = (validation.Validator{}).Validate(t.Context(), validation.Input{
+			Data: map[string]any{},
+			Type: reflect.TypeFor[formWithExportedRulesInterface](),
+		})
+	})
+
+	// Non-nil exported embedded interface invokes Rules at root.
+	got := validateTarget(t, &formWithExportedRulesInterface{
+		ExportedRulesInterface: &titleRequiredProvider{},
+	}, map[string]any{})
+	if diff := cmp.Diff(map[string][]string{"title": {"The title field is required."}}, got); diff != "" {
+		t.Errorf("root interface embed errors differ (-want +got):\n%s", diff)
+	}
+
+	// Non-nil exported embedded interface inside an exported embedded struct wrapper
+	// runs alongside the outer struct's own Rules.
+	got = validateTarget(t, &formWithWrappedRulesInterface{
+		WrapperWithRulesInterface: WrapperWithRulesInterface{
+			ExportedRulesInterface: &titleRequiredProvider{},
+		},
+	}, map[string]any{})
+	want := map[string][]string{
+		"code":  {"The code field is required."},
+		"title": {"The title field is required."},
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("wrapped interface embed errors differ (-want +got):\n%s", diff)
+	}
+}
+
+func TestNaNAndInfRejectedInDirectValidatorCalls(t *testing.T) {
+	type form struct {
+		A any `json:"a"`
+		B any `json:"b"`
+	}
+	var f form
+	rules := validation.For(&f,
+		rule.Field(&f.A, rule.Numeric, rule.Min(0), rule.Max(100)),
+		rule.Field(&f.B, rule.GT(&f.A)),
+	)
+
+	nonFinite := []any{
+		math.NaN(),
+		math.Inf(1),
+		math.Inf(-1),
+		float32(math.NaN()),
+		float32(math.Inf(1)),
+		float32(math.Inf(-1)),
+	}
+	for _, bad := range nonFinite {
+		field := validation.Field{Path: "a", Value: bad, Present: true}
+		if _, ok := field.Number(); ok {
+			t.Errorf("Field{Value: %T(%v)}.Number() succeeded, want false", bad, bad)
+		}
+
+		errs, err := validation.Validator{Rules: rules}.Validate(t.Context(), validation.Input{
+			Data: map[string]any{"a": bad, "b": 10.0},
+			Type: reflect.TypeFor[form](),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(errs.Messages("a")) != 3 {
+			t.Errorf("value %T(%v): expected Numeric, Min, and Max to fail on a, got %v", bad, bad, errs.Messages("a"))
+		}
+		if len(errs.Messages("b")) == 0 {
+			t.Errorf("value %T(%v): expected GT to fail when compared against non-finite a, got %v", bad, bad, errs)
+		}
+	}
+}
+
+func TestLargeNumericDecimalExceedingFloat64Range(t *testing.T) {
+	type form struct {
+		Amount numeric.Decimal `json:"amount"`
+		Limit  numeric.Decimal `json:"limit"`
+		Cap    float64         `json:"cap"`
+	}
+	var f form
+
+	// Bound Target tests with 1e400 and 1e500 (> math.MaxFloat64 ~1.8e308).
+	d400 := numeric.MustParse("1e400")
+	d500 := numeric.MustParse("1e500")
+	neg400 := numeric.MustParse("-1e400")
+
+	passRules := validation.For(&f,
+		rule.Field(&f.Amount, rule.Numeric, rule.Min(0), rule.LT(&f.Limit), rule.LTE(&f.Limit), rule.GT(&f.Cap), rule.MultipleOf(10)),
+		rule.Field(&f.Limit, rule.GT(&f.Amount), rule.GTE(&f.Amount)),
+	)
+	target := form{Amount: d400, Limit: d500, Cap: 100}
+	errs, err := validation.Validator{Rules: passRules}.Validate(t.Context(), validation.Input{
+		Data:   map[string]any{"amount": "1e400", "limit": "1e500", "cap": 100.0},
+		Target: &target,
+	})
+	if err != nil || len(errs) != 0 {
+		t.Fatalf("expected 1e400 < 1e500 and > 100 to pass, got errs=%v err=%v", errs, err)
+	}
+
+	// Failing bounds: Max(100), Between(0, 100), Size(100), GT(limit), GTE(limit) must all fail on 1e400 < 1e500.
+	failRules := validation.For(&f,
+		rule.Field(&f.Amount, rule.Max(100), rule.Between(0, 100), rule.Size(100), rule.GT(&f.Limit), rule.GTE(&f.Limit)),
+	)
+	errs, err = validation.Validator{Rules: failRules}.Validate(t.Context(), validation.Input{
+		Data:   map[string]any{"amount": "1e400", "limit": "1e500"},
+		Target: &target,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := errs.Messages("amount"); len(got) != 5 {
+		t.Fatalf("expected all 5 failing rules on 1e400, got %v", got)
+	}
+	if !strings.Contains(errs.Messages("amount")[3], "1e500") {
+		t.Errorf("expected GT failure message to include '1e500', got %q", errs.Messages("amount")[3])
+	}
+
+	// Negative huge decimal: Max(0) passes, Min(0) fails.
+	negTarget := form{Amount: neg400, Limit: d400}
+	negRules := validation.For(&f,
+		rule.Field(&f.Amount, rule.Max(0), rule.LT(&f.Limit)),
+	)
+	errs, err = validation.Validator{Rules: negRules}.Validate(t.Context(), validation.Input{
+		Data:   map[string]any{"amount": "-1e400", "limit": "1e400"},
+		Target: &negTarget,
+	})
+	if err != nil || len(errs) != 0 {
+		t.Fatalf("expected -1e400 <= 0 and < 1e400 to pass, got errs=%v err=%v", errs, err)
+	}
+
+	// Unbound type-only validation also handles numeric.Decimal > 1.8e308.
+	errs, err = validation.Validator{Rules: passRules}.Validate(t.Context(), validation.Input{
+		Data: map[string]any{"amount": "1e400", "limit": "1e500", "cap": 100.0},
+		Type: reflect.TypeFor[form](),
+	})
+	if err != nil || len(errs) != 0 {
+		t.Fatalf("expected unbound 1e400 < 1e500 to pass, got errs=%v err=%v", errs, err)
+	}
+}

@@ -270,10 +270,10 @@ type Errors struct {
 	// and returns the final [*Response] to send. If the returned response is
 	// nil or fails to finish, res is sent unchanged.
 	Respond func(r *Request, res *Response, err error) *Response
-	// DontFlash lists input field dot paths (such as "ssn" or "card.number")
-	// excluded from flashed old input on validation redirects and
-	// [Response.WithInput]. Password fields (password, password_confirmation,
-	// current_password) are always excluded.
+	// DontFlash lists input field dot paths (such as "ssn", "card.number", or
+	// "cards.*.number") excluded from flashed old input on validation redirects
+	// and [Response.WithInput]. Password fields (password,
+	// password_confirmation, current_password) at any depth are always excluded.
 	DontFlash []string
 }
 
@@ -511,7 +511,7 @@ func redirectInvalid(r *Request, invalid *InputError) *Response {
 func (r *Request) flashInput(input map[string]any) {
 	input = dot.Clone(input)
 	for _, field := range r.state.kernel.Errors.DontFlash {
-		dot.Forget(input, field)
+		dot.ForgetPattern(input, field)
 	}
 	r.Session().FlashInput(input)
 }
