@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"go.laravel.com/date"
 	"go.laravel.com/internal/datetime"
 	"go.laravel.com/internal/dot"
 	"go.laravel.com/internal/scalar"
@@ -203,8 +204,11 @@ func textOf(f validation.Field) (string, bool) {
 }
 
 var (
-	decimalType       = reflect.TypeFor[numeric.Decimal]()
-	textMarshalerType = reflect.TypeFor[encoding.TextMarshaler]()
+	timeType            = reflect.TypeFor[time.Time]()
+	dateType            = reflect.TypeFor[date.Date]()
+	decimalType         = reflect.TypeFor[numeric.Decimal]()
+	textMarshalerType   = reflect.TypeFor[encoding.TextMarshaler]()
+	textUnmarshalerType = reflect.TypeFor[encoding.TextUnmarshaler]()
 )
 
 type scalarTarget struct {
@@ -248,6 +252,94 @@ func scalarTargets[T Scalar](values []T) []scalarTarget {
 	return out
 }
 
+func unmarshalTextField(f validation.Field) (any, bool) {
+	typ := f.Type()
+	if typ == nil || typ.Kind() == reflect.Interface || typ == decimalType {
+		return nil, false
+	}
+	switch typ {
+	case timeType:
+		if text, ok := f.Value.(string); ok {
+			if parsed, ok := datetime.Time(text); ok {
+				return parsed, true
+			}
+		}
+		return nil, false
+	case dateType:
+		if text, ok := f.Value.(string); ok {
+			if parsed, ok := datetime.Date(text); ok {
+				return date.Of(parsed), true
+			}
+		}
+		return nil, false
+	}
+	if !reflect.PointerTo(typ).Implements(textUnmarshalerType) {
+		return nil, false
+	}
+	text, ok := textOf(f)
+	if !ok {
+		return nil, false
+	}
+	dst := reflect.New(typ)
+	if dst.Interface().(encoding.TextUnmarshaler).UnmarshalText([]byte(text)) != nil {
+		return nil, false
+	}
+
+	return dst.Elem().Interface(), true
+}
+
+func matchesBoundScalar(bound any, f validation.Field, target scalarTarget, allowCheckbox bool) (matched, handled bool) {
+	switch v := bound.(type) {
+	case numeric.Decimal:
+		if fr, ok := scalar.ParseRat(v.String()); ok {
+			if target.rat != nil {
+				return fr.Cmp(target.rat) == 0, true
+			}
+			if tr, ok := scalar.ParseRat(target.text); ok {
+				return fr.Cmp(tr) == 0, true
+			}
+		}
+		return v.String() == target.text, true
+	case time.Time:
+		if parsed, ok := datetime.Time(target.text); ok {
+			return v.Equal(parsed), true
+		}
+		return f.String() == target.text, true
+	}
+
+	rv := reflect.ValueOf(bound)
+	if tm, ok := textMarshalerOf(rv); ok {
+		text, err := tm.MarshalText()
+		return err == nil && string(text) == target.text, true
+	}
+
+	switch {
+	case rv.Kind() == reflect.Bool:
+		b := rv.Bool()
+		if target.isBool {
+			return b == target.boolVal, true
+		}
+		if target.text == strconv.FormatBool(b) {
+			return true, true
+		}
+		return allowCheckbox && target.text == map[bool]string{true: "1", false: ""}[b], true
+	case rv.Kind() == reflect.String:
+		return rv.String() == target.text, true
+	case rv.CanInt(), rv.CanUint(), rv.CanFloat():
+		if br := boundRat(rv); br != nil {
+			if target.rat != nil {
+				return br.Cmp(target.rat) == 0, true
+			}
+			if tr, ok := scalar.ParseRat(target.text); ok {
+				return br.Cmp(tr) == 0, true
+			}
+		}
+		return canonicalNumberString(rv) == target.text, true
+	}
+
+	return false, false
+}
+
 // matchesScalar reports whether f's value matches target. For concrete Go field
 // types, comparisons use the bound (or coerced) typed value so form strings and
 // non-canonical spellings cannot bypass membership checks.
@@ -258,51 +350,12 @@ func matchesScalar(f validation.Field, target scalarTarget, allowCheckbox bool) 
 	}
 
 	if bound, ok := f.Bound(); ok {
-		switch v := bound.(type) {
-		case numeric.Decimal:
-			if fr, ok := scalar.ParseRat(v.String()); ok {
-				if target.rat != nil {
-					return fr.Cmp(target.rat) == 0
-				}
-				if tr, ok := scalar.ParseRat(target.text); ok {
-					return fr.Cmp(tr) == 0
-				}
-			}
-			return v.String() == target.text
-		case time.Time:
-			if parsed, ok := datetime.Time(target.text); ok {
-				return v.Equal(parsed)
-			}
-			return f.String() == target.text
+		if matched, handled := matchesBoundScalar(bound, f, target, allowCheckbox); handled {
+			return matched
 		}
-		if tm, ok := bound.(encoding.TextMarshaler); ok {
-			text, err := tm.MarshalText()
-			return err == nil && string(text) == target.text
-		}
-
-		rv := reflect.ValueOf(bound)
-		switch {
-		case rv.Kind() == reflect.Bool:
-			b := rv.Bool()
-			if target.isBool {
-				return b == target.boolVal
-			}
-			if target.text == strconv.FormatBool(b) {
-				return true
-			}
-			return allowCheckbox && target.text == map[bool]string{true: "1", false: ""}[b]
-		case rv.Kind() == reflect.String:
-			return rv.String() == target.text
-		case rv.CanInt(), rv.CanUint(), rv.CanFloat():
-			if br := boundRat(rv); br != nil {
-				if target.rat != nil {
-					return br.Cmp(target.rat) == 0
-				}
-				if tr, ok := scalar.ParseRat(target.text); ok {
-					return br.Cmp(tr) == 0
-				}
-			}
-			return canonicalNumberString(rv) == target.text
+	} else if unmarshaled, ok := unmarshalTextField(f); ok {
+		if matched, handled := matchesBoundScalar(unmarshaled, f, target, allowCheckbox); handled {
+			return matched
 		}
 	}
 
@@ -366,10 +419,16 @@ func equalFields(a, b validation.Field) bool {
 		return a.Value == nil && b.Value == nil
 	}
 
-	if ab, aOK := a.Bound(); aOK {
-		if bb, bOK := b.Bound(); bOK {
-			return equalBoundValues(ab, bb)
-		}
+	ab, aOK := a.Bound()
+	if !aOK {
+		ab, aOK = unmarshalTextField(a)
+	}
+	bb, bOK := b.Bound()
+	if !bOK {
+		bb, bOK = unmarshalTextField(b)
+	}
+	if aOK && bOK {
+		return equalBoundValues(ab, bb)
 	}
 
 	at, bt := a.Type(), b.Type()
@@ -546,15 +605,23 @@ func equalBoundReflect(av, bv reflect.Value, seen map[seenPair]bool) bool {
 			return false
 		}
 		t := av.Type()
-		if hasUnexportedFields(t) {
-			return av.CanInterface() && bv.CanInterface() && reflect.DeepEqual(av.Interface(), bv.Interface())
-		}
+		unexported := false
 		for i := range t.NumField() {
+			if !t.Field(i).IsExported() {
+				unexported = true
+				continue
+			}
 			if !equalBoundReflect(av.Field(i), bv.Field(i), seen) {
 				return false
 			}
 		}
-		return true
+		if !unexported {
+			return true
+		}
+		if !av.CanInterface() || !bv.CanInterface() {
+			return false
+		}
+		return reflect.DeepEqual(unexportedOnly(av), unexportedOnly(bv))
 	}
 
 	if av.CanInterface() && bv.CanInterface() {
@@ -564,14 +631,17 @@ func equalBoundReflect(av, bv reflect.Value, seen map[seenPair]bool) bool {
 	return false
 }
 
-func hasUnexportedFields(t reflect.Type) bool {
+func unexportedOnly(v reflect.Value) any {
+	cp := reflect.New(v.Type()).Elem()
+	cp.Set(v)
+	t := v.Type()
 	for i := range t.NumField() {
-		if !t.Field(i).IsExported() {
-			return true
+		if t.Field(i).IsExported() {
+			cp.Field(i).SetZero()
 		}
 	}
 
-	return false
+	return cp.Interface()
 }
 
 func textMarshalerOf(rv reflect.Value) (encoding.TextMarshaler, bool) {

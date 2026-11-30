@@ -316,28 +316,57 @@ func (v Validator) Validate(ctx context.Context, in Input) (Errors, error) {
 func (v Validator) prepare(in Input) (*run, error) {
 	run := newRun(in)
 	own := v.Rules
+	var targetVal reflect.Value
+	var typeOnly reflect.Type
+	resolved := false
 	if in.Target != nil {
 		rv := reflect.ValueOf(in.Target)
 		if rv.Kind() == reflect.Pointer && !rv.IsNil() {
-			t := rv.Elem().Type()
-			run.checkSchema(t, own.set && t.Kind() == reflect.Struct, false, map[reflect.Type]bool{})
-			if t.Kind() == reflect.Struct && !own.set && definesOwnMethod(t, "Rules") {
-				rs, ok, err := run.rulesOf(in.Target, t)
-				if err != nil {
-					return nil, err
+			elem := rv.Elem()
+			cur := elem
+			for cur.Kind() == reflect.Pointer && !cur.IsNil() {
+				cur = cur.Elem()
+			}
+			if cur.Kind() == reflect.Pointer && cur.IsNil() {
+				ut := unwrapPointers(cur.Type())
+				run.checkSchema(elem.Type(), own.set && ut.Kind() == reflect.Struct, false, map[reflect.Type]bool{})
+				if ut.Kind() == reflect.Struct && !own.set && definesOwnMethod(ut, "Rules") {
+					rs, ok, err := run.rulesOf(reflect.New(ut).Interface(), ut)
+					if err != nil {
+						return nil, err
+					}
+					if ok {
+						own = rs
+					}
 				}
-				if ok {
-					own = rs
+				typeOnly = ut
+				resolved = true
+			} else {
+				t := cur.Type()
+				run.checkSchema(elem.Type(), own.set && t.Kind() == reflect.Struct, false, map[reflect.Type]bool{})
+				if t.Kind() == reflect.Struct && !own.set && definesOwnMethod(t, "Rules") {
+					rs, ok, err := run.rulesOf(structPointer(cur), t)
+					if err != nil {
+						return nil, err
+					}
+					if ok {
+						own = rs
+					}
 				}
+				targetVal = rv
+				resolved = true
 			}
 		} else if in.Type != nil {
-			run.checkSchema(in.Type, own.set && in.Type.Kind() == reflect.Struct, false, map[reflect.Type]bool{})
+			typeOnly = in.Type
 		}
 	} else if in.Type != nil {
-		run.checkSchema(in.Type, own.set && in.Type.Kind() == reflect.Struct, false, map[reflect.Type]bool{})
-		if in.Type.Kind() == reflect.Struct && !own.set && definesOwnMethod(in.Type, "Rules") {
-			form := reflect.New(in.Type).Interface()
-			rs, ok, err := run.rulesOf(form, in.Type)
+		typeOnly = in.Type
+	}
+	if !resolved && typeOnly != nil {
+		ut := unwrapPointers(typeOnly)
+		run.checkSchema(typeOnly, own.set && ut.Kind() == reflect.Struct, false, map[reflect.Type]bool{})
+		if ut.Kind() == reflect.Struct && !own.set && definesOwnMethod(ut, "Rules") {
+			rs, ok, err := run.rulesOf(reflect.New(ut).Interface(), ut)
 			if err != nil {
 				return nil, err
 			}
@@ -350,20 +379,25 @@ func (v Validator) prepare(in Input) (*run, error) {
 		run.addRules(nil, true, nil, own, nil)
 	}
 
-	if in.Target != nil {
-		rv := reflect.ValueOf(in.Target)
-		if rv.Kind() == reflect.Pointer && !rv.IsNil() && rv.Elem().Kind() == reflect.Struct {
-			if err := run.gatherValue(rv, nil, map[uintptr]bool{}); err != nil {
-				return nil, err
-			}
+	if targetVal.IsValid() {
+		if err := run.gatherValue(targetVal, nil, map[uintptr]bool{}); err != nil {
+			return nil, err
 		}
-	} else if in.Type != nil {
-		if err := run.gatherType(in.Type, nil, nil, map[reflect.Type]int{}); err != nil {
+	} else if typeOnly != nil {
+		if err := run.gatherType(typeOnly, nil, nil, map[reflect.Type]int{}); err != nil {
 			return nil, err
 		}
 	}
 
 	return run, nil
+}
+
+func unwrapPointers(t reflect.Type) reflect.Type {
+	for t != nil && t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+
+	return t
 }
 
 // Mismatches returns [Errors] for every entry in in.Invalid, ordered to match
@@ -379,7 +413,7 @@ func newRun(in Input) *run {
 	var target reflect.Value
 	if in.Target != nil {
 		rv := reflect.ValueOf(in.Target)
-		if rv.Kind() == reflect.Pointer && !rv.IsNil() && rv.Elem().Kind() == reflect.Struct {
+		if rv.Kind() == reflect.Pointer && !rv.IsNil() {
 			target = rv.Elem()
 		}
 	}

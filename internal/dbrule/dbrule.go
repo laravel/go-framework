@@ -3,6 +3,7 @@
 package dbrule
 
 import (
+	"database/sql"
 	"database/sql/driver"
 	"encoding"
 	"math"
@@ -21,6 +22,8 @@ var (
 	timeType            = reflect.TypeFor[time.Time]()
 	dateType            = reflect.TypeFor[date.Date]()
 	decimalType         = reflect.TypeFor[numeric.Decimal]()
+	scannerType         = reflect.TypeFor[sql.Scanner]()
+	textMarshalerType   = reflect.TypeFor[encoding.TextMarshaler]()
 	textUnmarshalerType = reflect.TypeFor[encoding.TextUnmarshaler]()
 )
 
@@ -72,11 +75,12 @@ func isScalar(value any) bool {
 		return false
 	}
 	switch value.(type) {
-	case time.Time, driver.Valuer, encoding.TextMarshaler:
+	case time.Time, driver.Valuer:
 		return true
 	}
 
-	switch reflect.ValueOf(value).Kind() {
+	rv := reflect.ValueOf(value)
+	switch rv.Kind() {
 	case reflect.Bool, reflect.String,
 		reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
 		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
@@ -84,7 +88,11 @@ func isScalar(value any) bool {
 		return true
 	}
 
-	return false
+	t := rv.Type()
+
+	return t.Implements(textMarshalerType) &&
+		reflect.PointerTo(t).Implements(textUnmarshalerType) &&
+		!reflect.PointerTo(t).Implements(scannerType)
 }
 
 func coerceScalar(f validation.Field, typ reflect.Type) (any, bool) {

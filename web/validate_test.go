@@ -2329,3 +2329,325 @@ func TestHugeDecimalMantissaRejectedQuicklyInValidate(t *testing.T) {
 		t.Fatalf("validating huge decimal took %v, want fast rejection", elapsed)
 	}
 }
+
+type authAndRulesForm struct {
+	Name string `json:"name"`
+}
+
+func (authAndRulesForm) Authorize(*web.Request) error {
+	return &web.Error{Status: http.StatusForbidden}
+}
+
+func (f *authAndRulesForm) Rules() validation.Rules {
+	return validation.For(f, rule.Field(&f.Name, rule.Required))
+}
+
+func TestValidatePanicsOnNonStructTargets(t *testing.T) {
+	assertPanics(t, "non-nil pointer to a struct", func(r *web.Request) {
+		_, _ = r.Validate[*authAndRulesForm]()
+	})
+	assertPanics(t, "non-nil pointer to a struct", func(r *web.Request) {
+		_, _ = r.Validate[map[string]authAndRulesForm]()
+	})
+	assertPanics(t, "non-nil pointer to a struct", func(r *web.Request) {
+		_, _ = r.Validate[[]authAndRulesForm]()
+	})
+	assertPanics(t, "non-nil pointer to a struct", func(r *web.Request) {
+		_, _ = r.Validate[[2]authAndRulesForm]()
+	})
+	assertPanics(t, "non-nil pointer to a struct", func(r *web.Request) {
+		_, _ = r.Validate[int]()
+	})
+	assertPanics(t, "non-nil pointer to a struct", func(r *web.Request) {
+		_ = r.ValidateInto(nil)
+	})
+	assertPanics(t, "non-nil pointer to a struct", func(r *web.Request) {
+		_ = r.ValidateInto((*authAndRulesForm)(nil))
+	})
+	assertPanics(t, "non-nil pointer to a struct", func(r *web.Request) {
+		_ = r.ValidateInto(authAndRulesForm{})
+	})
+
+	// Bind still accepts non-struct pointer targets such as map[string]any.
+	c := client(t, func(r *web.Request) *web.Response {
+		got, err := r.Bind[map[string]any]()
+		if err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(got)
+	}).WithHeader("Accept", "application/json")
+	c.PostJSON("/", map[string]any{"k": "v"}).AssertOK().AssertJSON(map[string]any{"k": "v"})
+}
+
+type NestedEmbedPaging struct {
+	Page    int `json:"page"`
+	PerPage int `json:"per_page"`
+}
+
+func (p *NestedEmbedPaging) Rules() validation.Rules {
+	return validation.For(p,
+		rule.Field(&p.Page, rule.Min(1), rule.Max(100), rule.Different(&p.PerPage)),
+		rule.Field(&p.PerPage, rule.Min(1), rule.Max(100)),
+	)
+}
+
+type nestedEmbedFilter struct {
+	*NestedEmbedPaging
+	Sort string `json:"sort"`
+}
+
+type nestedEmbedSearch struct {
+	Filter nestedEmbedFilter `json:"filter"`
+}
+
+func TestQueryIntoPreservesDefaultsForNestedEmbeddedPointerStruct(t *testing.T) {
+	origPaging := &NestedEmbedPaging{Page: 1, PerPage: 20}
+	c := client(t, func(r *web.Request) *web.Response {
+		s := nestedEmbedSearch{
+			Filter: nestedEmbedFilter{
+				NestedEmbedPaging: origPaging,
+				Sort:              "asc",
+			},
+		}
+		if err := r.QueryInto(&s); err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(map[string]any{
+			"page":     s.Filter.Page,
+			"per_page": s.Filter.PerPage,
+			"sort":     s.Filter.Sort,
+		})
+	}).WithHeader("Accept", "application/json")
+
+	// Failing nested embedded pointer field drops filter and restores untouched defaults.
+	c.Get("/?filter[page]=999999").AssertOK().AssertJSON(map[string]any{
+		"page":     1,
+		"per_page": 20,
+		"sort":     "asc",
+	})
+	if origPaging.Page != 1 {
+		t.Fatalf("caller's shared *NestedEmbedPaging was mutated to Page=%d, want 1", origPaging.Page)
+	}
+
+	// Cross-field Different(&p.PerPage) sees preserved default PerPage=20 and drops filter.
+	c.Get("/?filter[page]=20").AssertOK().AssertJSON(map[string]any{
+		"page":     1,
+		"per_page": 20,
+		"sort":     "asc",
+	})
+	if origPaging.Page != 1 {
+		t.Fatalf("caller's shared *NestedEmbedPaging was mutated to Page=%d, want 1", origPaging.Page)
+	}
+
+	// Valid query updates page while keeping defaults and leaving caller's original pointer untouched.
+	c.Get("/?filter[page]=5").AssertOK().AssertJSON(map[string]any{
+		"page":     5,
+		"per_page": 20,
+		"sort":     "asc",
+	})
+	if origPaging.Page != 1 {
+		t.Fatalf("caller's shared *NestedEmbedPaging was mutated to Page=%d, want 1", origPaging.Page)
+	}
+}
+
+type queryRange struct {
+	Min int `json:"min"`
+	Max int `json:"max"`
+}
+
+func (rg *queryRange) Rules() validation.Rules {
+	return validation.For(rg,
+		rule.Field(&rg.Max, rule.Different(&rg.Min)),
+	)
+}
+
+func TestQueryIntoPreservesDefaultsForSometimesStruct(t *testing.T) {
+	type valueForm struct {
+		Range validation.Sometimes[queryRange] `json:"range"`
+	}
+	cVal := client(t, func(r *web.Request) *web.Response {
+		f := valueForm{
+			Range: validation.Sometimes[queryRange]{
+				Value:   queryRange{Min: 50, Max: 100},
+				Present: true,
+			},
+		}
+		if err := r.QueryInto(&f); err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(map[string]any{
+			"present": f.Range.Present,
+			"min":     f.Range.Value.Min,
+			"max":     f.Range.Value.Max,
+		})
+	}).WithHeader("Accept", "application/json")
+
+	// ?range[max]=50 collides with preserved default Min=50 via Different(&rg.Min) and reverts to default.
+	cVal.Get("/?range[max]=50").AssertOK().AssertJSON(map[string]any{
+		"present": true,
+		"min":     50,
+		"max":     100,
+	})
+	// ?range[max]=75 differs from preserved default Min=50 and succeeds.
+	cVal.Get("/?range[max]=75").AssertOK().AssertJSON(map[string]any{
+		"present": true,
+		"min":     50,
+		"max":     75,
+	})
+
+	// Same behavior for Sometimes[*queryRange].
+	type ptrForm struct {
+		Range validation.Sometimes[*queryRange] `json:"range"`
+	}
+	origRange := &queryRange{Min: 50, Max: 100}
+	cPtr := client(t, func(r *web.Request) *web.Response {
+		f := ptrForm{
+			Range: validation.Sometimes[*queryRange]{
+				Value:   origRange,
+				Present: true,
+			},
+		}
+		if err := r.QueryInto(&f); err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(map[string]any{
+			"present": f.Range.Present,
+			"min":     f.Range.Value.Min,
+			"max":     f.Range.Value.Max,
+		})
+	}).WithHeader("Accept", "application/json")
+
+	cPtr.Get("/?range[max]=50").AssertOK().AssertJSON(map[string]any{
+		"present": true,
+		"min":     50,
+		"max":     100,
+	})
+	cPtr.Get("/?range[max]=75").AssertOK().AssertJSON(map[string]any{
+		"present": true,
+		"min":     50,
+		"max":     75,
+	})
+	if origRange.Max != 100 {
+		t.Fatalf("caller's shared *queryRange was mutated to Max=%d, want 100", origRange.Max)
+	}
+
+	// An absent Sometimes (Present: false) does not leak stale struct values as defaults.
+	cAbsent := client(t, func(r *web.Request) *web.Response {
+		f := valueForm{
+			Range: validation.Sometimes[queryRange]{
+				Value:   queryRange{Min: 50, Max: 100},
+				Present: false,
+			},
+		}
+		if err := r.QueryInto(&f); err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(map[string]any{
+			"present": f.Range.Present,
+			"min":     f.Range.Value.Min,
+			"max":     f.Range.Value.Max,
+		})
+	}).WithHeader("Accept", "application/json")
+
+	cAbsent.Get("/?range[max]=50").AssertOK().AssertJSON(map[string]any{
+		"present": true,
+		"min":     0,
+		"max":     50,
+	})
+}
+
+type itemWithUnexportedField struct {
+	meta  string
+	Price numeric.Decimal `json:"price"`
+	At    time.Time       `json:"at"`
+	ID    *int            `json:"id"`
+}
+
+type unexportedFieldsCompareForm struct {
+	Items []itemWithUnexportedField `json:"items"`
+	A     itemWithUnexportedField   `json:"a"`
+	B     itemWithUnexportedField   `json:"b"`
+}
+
+func (f *unexportedFieldsCompareForm) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Items, rule.Each(rule.Distinct)),
+		rule.Field(&f.A, rule.Different(&f.B)),
+	)
+}
+
+func TestUnexportedFieldsWithCanonicalExportedTypesInDistinctAndDifferent(t *testing.T) {
+	c := client(t, func(r *web.Request) *web.Response {
+		if _, err := r.Validate[unexportedFieldsCompareForm](); err != nil {
+			return web.Fail(err)
+		}
+		return web.NoContent()
+	}).WithHeader("Accept", "application/json")
+
+	// Equivalent Decimal scales, equivalent UTC instants, and distinct *int pointers with same value
+	// must be treated as equal in both Distinct and Different even when the struct has unexported fields.
+	c.PostJSON("/", map[string]any{
+		"items": []map[string]any{
+			{"price": "10.00", "at": "2026-01-01T00:00:00Z", "id": 7},
+			{"price": "10", "at": "2026-01-01T02:00:00+02:00", "id": 7},
+		},
+		"a": map[string]any{"price": "25.00", "at": "2026-06-01T12:00:00Z", "id": 3},
+		"b": map[string]any{"price": "25", "at": "2026-06-01T14:00:00+02:00", "id": 3},
+	}).AssertStatus(http.StatusUnprocessableEntity).
+		AssertInvalid("items.0", "items.1", "a")
+
+	// Distinct values pass.
+	c.PostJSON("/", map[string]any{
+		"items": []map[string]any{
+			{"price": "10.00", "at": "2026-01-01T00:00:00Z", "id": 7},
+			{"price": "10.01", "at": "2026-01-01T00:00:00Z", "id": 7},
+		},
+		"a": map[string]any{"price": "25.00", "at": "2026-06-01T12:00:00Z", "id": 3},
+		"b": map[string]any{"price": "25.00", "at": "2026-06-01T12:00:00Z", "id": 4},
+	}).AssertStatus(http.StatusNoContent)
+
+	// Pre-populated distinct unexported fields via ValidateInto remain distinct even when exported fields match.
+	cInto := client(t, func(r *web.Request) *web.Response {
+		form := unexportedFieldsCompareForm{
+			A: itemWithUnexportedField{meta: "first"},
+			B: itemWithUnexportedField{meta: "second"},
+		}
+		if err := r.ValidateInto(&form); err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(map[string]string{"a": form.A.meta, "b": form.B.meta})
+	}).WithHeader("Accept", "application/json")
+
+	cInto.PostJSON("/", map[string]any{
+		"a": map[string]any{"price": "25.00", "at": "2026-06-01T12:00:00Z", "id": 3},
+		"b": map[string]any{"price": "25", "at": "2026-06-01T14:00:00+02:00", "id": 3},
+	}).AssertOK().AssertJSON(map[string]string{"a": "first", "b": "second"})
+}
+
+type fixedPtrArrayInForm struct {
+	Codes [3]*int `json:"codes"`
+}
+
+func (f *fixedPtrArrayInForm) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Codes, rule.In(1, 2)),
+	)
+}
+
+func TestFixedArrayRuleInRejectsUnsubmittedSlots(t *testing.T) {
+	c := client(t, func(r *web.Request) *web.Response {
+		if _, err := r.Validate[fixedPtrArrayInForm](); err != nil {
+			return web.Fail(err)
+		}
+		return web.NoContent()
+	}).WithHeader("Accept", "application/json")
+
+	// Submitting only 1 item into [3]*int leaves 2 unsubmitted nil slots, which must fail rule.In.
+	c.PostJSON("/", map[string]any{"codes": []any{1}}).
+		AssertStatus(http.StatusUnprocessableEntity).
+		AssertInvalid("codes")
+
+	// Submitting all 3 valid items passes.
+	c.PostJSON("/", map[string]any{"codes": []any{1, 2, 1}}).
+		AssertStatus(http.StatusNoContent)
+}

@@ -521,6 +521,87 @@ func TestDatabaseRulesStandaloneTextUnmarshalerAndHighBitUint64(t *testing.T) {
 	})
 }
 
+type textMarshalerOnlyStruct struct {
+	Raw string `json:"raw"`
+}
+
+func (s textMarshalerOnlyStruct) MarshalText() ([]byte, error) {
+	return []byte(s.Raw), nil
+}
+
+type textMarshalerAndScannerStruct struct {
+	Raw string
+}
+
+func (s textMarshalerAndScannerStruct) MarshalText() ([]byte, error) {
+	return []byte(s.Raw), nil
+}
+
+func (s *textMarshalerAndScannerStruct) UnmarshalText(b []byte) error {
+	s.Raw = string(b)
+	return nil
+}
+
+func (s *textMarshalerAndScannerStruct) Scan(src any) error {
+	return nil
+}
+
+type textMarshalerOnlyDBRuleForm struct {
+	UniqueObj     textMarshalerOnlyStruct       `json:"unique_obj"`
+	ExistsObj     textMarshalerOnlyStruct       `json:"exists_obj"`
+	UniqueScanner textMarshalerAndScannerStruct `json:"unique_scanner"`
+	ExistsScanner textMarshalerAndScannerStruct `json:"exists_scanner"`
+}
+
+func (f *textMarshalerOnlyDBRuleForm) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.UniqueObj, rule.Unique("apptest_hosts", "ip")),
+		rule.Field(&f.ExistsObj, rule.Exists("apptest_hosts", "ip")),
+		rule.Field(&f.UniqueScanner, rule.Unique("apptest_hosts", "ip")),
+		rule.Field(&f.ExistsScanner, rule.Exists("apptest_hosts", "ip")),
+	)
+}
+
+func TestDatabaseValidationRulesRejectNonBindableTextMarshalerStructs(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		if _, err := conn.Exec(ctx, "drop table if exists apptest_hosts"); err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Schema().Create(ctx, "apptest_hosts", func(table *db.Blueprint) {
+			table.ID()
+			table.String("ip")
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		client := laraveltest.New(t, laravel.Options{
+			Config:  cfg,
+			Drivers: databaseDrivers,
+			Routes: laravel.Routes{API: func(route *routing.Router, _ *config.Config) {
+				route.Post("/tm-check", func(r *web.Request) *web.Response {
+					if _, err := r.Validate[textMarshalerOnlyDBRuleForm](); err != nil {
+						return web.Fail(err)
+					}
+					return web.NoContent()
+				})
+			}},
+		})
+
+		// A JSON-object struct implementing only MarshalText (no UnmarshalText) or a
+		// struct implementing sql.Scanner without driver.Valuer cannot bind as a SQL
+		// scalar and must fail validation with 422 rather than crashing with 500.
+		client.PostBody("/api/tm-check", "application/json", []byte(`{
+			"unique_obj": {"raw": "abc"},
+			"exists_obj": {"raw": "abc"},
+			"unique_scanner": "abc",
+			"exists_scanner": "abc"
+		}`)).
+			AssertStatus(422).
+			AssertInvalid("unique_obj", "exists_obj", "unique_scanner", "exists_scanner")
+	})
+}
+
 func TestTheDatabaseSessionDriverKeepsSessionsInTheTable(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
 		cfg.Session.Driver = "database"

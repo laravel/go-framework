@@ -100,6 +100,7 @@ func (f Field) Kind() Kind {
 
 var (
 	stringType          = reflect.TypeFor[string]()
+	timeType            = reflect.TypeFor[time.Time]()
 	decimalType         = reflect.TypeFor[numeric.Decimal]()
 	textMarshalerType   = reflect.TypeFor[encoding.TextMarshaler]()
 	textUnmarshalerType = reflect.TypeFor[encoding.TextUnmarshaler]()
@@ -362,7 +363,10 @@ func (f Field) Empty() bool {
 	return false
 }
 
-// Items returns the child fields of a list or map field in order.
+// Items returns the child fields of a list or map field in order. For a
+// fixed-size array field whose value is a list or index map with fewer items
+// than the array's length, Items also includes the unsubmitted slots with
+// Present false and Value nil.
 func (f Field) Items() []Field {
 	place, _ := walk(f.typ, "*")
 	baseSegs := f.pathSegments()
@@ -371,14 +375,17 @@ func (f Field) Items() []Field {
 		basePtr = pointerOf(baseSegs)
 	}
 	keys := keysOf(f.Value)
+	if f.typ != nil && f.typ.Kind() == reflect.Array && isListNode(f.Value) && len(keys) < f.typ.Len() && allIndexKeys(keys) {
+		keys = arrayKeys(keys, f.typ.Len())
+	}
 	items := make([]Field, len(keys))
 	for i, key := range keys {
-		value, _ := childOf(f.Value, key)
+		value, present := childOf(f.Value, key)
 		childSegs := append(baseSegs[:len(baseSegs):len(baseSegs)], key)
 		items[i] = Field{
 			Path:       f.Path + "." + key,
 			Value:      value,
-			Present:    true,
+			Present:    present,
 			segments:   childSegs,
 			pointer:    basePtr.AppendToken(key),
 			relPattern: f.relPattern + ".*",
@@ -673,6 +680,12 @@ func writeCanonicalKey(b *strings.Builder, rv reflect.Value, seen map[uintptr]bo
 				return true
 			}
 		}
+	} else if t := rv.Type(); t == timeType || t == decimalType || t.Implements(textMarshalerType) || reflect.PointerTo(t).Implements(textMarshalerType) {
+		if rv.IsZero() {
+			b.WriteString("zero;")
+			return true
+		}
+		return false
 	}
 
 	switch rv.Kind() {
@@ -739,13 +752,13 @@ func writeCanonicalKey(b *strings.Builder, rv reflect.Value, seen map[uintptr]bo
 		b.WriteString("};")
 	case reflect.Struct:
 		t := rv.Type()
-		if hasUnexportedFields(t) {
-			return false
-		}
 		b.WriteString("O:{")
 		for i := range t.NumField() {
 			f := t.Field(i)
-			writeTagged(b, 'K', f.Name)
+			if f.Name == "_" {
+				continue
+			}
+			writeTagged(b, 'K', strconv.Itoa(i)+":"+f.Name)
 			b.WriteByte('=')
 			if !writeCanonicalKey(b, rv.Field(i), seen) {
 				return false
@@ -753,37 +766,30 @@ func writeCanonicalKey(b *strings.Builder, rv reflect.Value, seen map[uintptr]bo
 		}
 		b.WriteString("};")
 	default:
-		if rv.CanInterface() {
-			writeTagged(b, 'X', sameness(rv.Interface()))
-		} else {
-			b.WriteString("unknown;")
+		if rv.IsZero() {
+			b.WriteString("zero;")
+			return true
 		}
+		return false
 	}
 
 	return true
 }
 
-func hasUnexportedFields(t reflect.Type) bool {
-	for i := range t.NumField() {
-		if !t.Field(i).IsExported() {
-			return true
-		}
-	}
-
-	return false
-}
-
 // isSafelyComparableType reports whether values of type t can be used as map
-// keys without panicking at runtime (excluding interfaces that could hold
-// non-comparable dynamic values).
+// keys without panicking or comparing by pointer/time-location/decimal-scale
+// identity.
 func isSafelyComparableType(t reflect.Type) bool {
+	if t == timeType || t == decimalType {
+		return false
+	}
 	switch t.Kind() {
 	case reflect.Bool, reflect.String,
 		reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
 		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr,
 		reflect.Float32, reflect.Float64,
 		reflect.Complex64, reflect.Complex128,
-		reflect.Pointer, reflect.Chan, reflect.UnsafePointer:
+		reflect.Chan, reflect.UnsafePointer:
 		return true
 	case reflect.Array:
 		return isSafelyComparableType(t.Elem())

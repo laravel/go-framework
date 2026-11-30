@@ -2020,3 +2020,278 @@ func TestHardenedURLNumericExponentWhenMessageAndScalarMembership(t *testing.T) 
 		})
 	})
 }
+
+type directTargetItem struct {
+	Name string `json:"name"`
+	Code int    `json:"code"`
+}
+
+func (i *directTargetItem) Rules() validation.Rules {
+	return validation.For(i,
+		rule.Field(&i.Name, rule.Required),
+		rule.Field(&i.Code, rule.In(1, 2)),
+	)
+}
+
+func TestValidatorTargetNonStructAndPointerUnwrap(t *testing.T) {
+	t.Run("pointer to pointer struct target runs Rules and supports Bound", func(t *testing.T) {
+		item := &directTargetItem{Name: "", Code: 1}
+		errs, err := (validation.Validator{}).Validate(t.Context(), validation.Input{
+			Data:   map[string]any{"name": "", "code": "01"},
+			Target: &item,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(errs.Messages("name")) == 0 || len(errs.Messages("code")) != 0 {
+			t.Fatalf("got errors %v, want only name required (code=1 bound)", errs)
+		}
+
+		// Nil inner pointer still runs struct Rules.
+		var nilItem *directTargetItem
+		errs, err = (validation.Validator{}).Validate(t.Context(), validation.Input{
+			Data:   map[string]any{"name": ""},
+			Target: &nilItem,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(errs.Messages("name")) == 0 {
+			t.Fatalf("expected nil *struct target to still run Rules, got %v", errs)
+		}
+	})
+
+	t.Run("slice, array, and map targets run nested struct Rules and support Bound", func(t *testing.T) {
+		sliceTarget := []directTargetItem{{Name: "", Code: 1}}
+		errs, err := (validation.Validator{}).Validate(t.Context(), validation.Input{
+			Data:   map[string]any{"0": map[string]any{"name": "", "code": "01"}},
+			Target: &sliceTarget,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(errs.Messages("0.name")) == 0 || len(errs.Messages("0.code")) != 0 {
+			t.Fatalf("slice target got %v, want only 0.name", errs)
+		}
+
+		arrayTarget := [2]directTargetItem{{Name: "ok", Code: 2}, {Name: "", Code: 9}}
+		errs, err = (validation.Validator{}).Validate(t.Context(), validation.Input{
+			Data: map[string]any{
+				"0": map[string]any{"name": "ok", "code": 2},
+				"1": map[string]any{"name": "", "code": 9},
+			},
+			Target: &arrayTarget,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(errs.Messages("1.name")) == 0 || len(errs.Messages("1.code")) == 0 || len(errs.Messages("0.name")) != 0 {
+			t.Fatalf("array target got %v, want 1.name and 1.code", errs)
+		}
+
+		mapTarget := map[string]directTargetItem{"first": {Name: "", Code: 1}}
+		errs, err = (validation.Validator{}).Validate(t.Context(), validation.Input{
+			Data:   map[string]any{"first": map[string]any{"name": "", "code": "01"}},
+			Target: &mapTarget,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(errs.Messages("first.name")) == 0 || len(errs.Messages("first.code")) != 0 {
+			t.Fatalf("map target got %v, want only first.name", errs)
+		}
+	})
+}
+
+type lowerText string
+
+func (l *lowerText) UnmarshalText(b []byte) error {
+	*l = lowerText(strings.ToLower(strings.TrimSpace(string(b))))
+	return nil
+}
+
+type opaqueLowerToken struct {
+	raw string
+}
+
+func (o *opaqueLowerToken) UnmarshalText(b []byte) error {
+	o.raw = strings.ToLower(strings.TrimSpace(string(b)))
+	return nil
+}
+
+func TestTypeOnlyTextUnmarshalerComparisons(t *testing.T) {
+	type form struct {
+		IP              netip.Addr       `json:"ip"`
+		IPOther         netip.Addr       `json:"ip_other"`
+		IPConfirmation  netip.Addr       `json:"ip_confirmation"`
+		IPs             []netip.Addr     `json:"ips"`
+		Tag             lowerText        `json:"tag"`
+		TagOther        lowerText        `json:"tag_other"`
+		TagConfirmation lowerText        `json:"tag_confirmation"`
+		Tags            []lowerText      `json:"tags"`
+		Tok             opaqueLowerToken `json:"tok"`
+		TokOther        opaqueLowerToken `json:"tok_other"`
+		TokConfirmation opaqueLowerToken `json:"tok_confirmation"`
+	}
+
+	var f form
+	rules := validation.For(&f,
+		rule.Field(&f.IP, rule.Same(&f.IPOther), rule.Confirmed, rule.In("2001:db8::1"), rule.NotIn("2001:db8::1")),
+		rule.Field(&f.IPOther, rule.Different(&f.IP)),
+		rule.Field(&f.IPs, rule.Contains("2001:db8::1"), rule.DoesntContain("2001:db8::1")),
+		rule.Field(&f.Tag, rule.Same(&f.TagOther), rule.Confirmed, rule.In("admin"), rule.NotIn("admin")),
+		rule.Field(&f.TagOther, rule.Different(&f.Tag)),
+		rule.Field(&f.Tags, rule.Contains("admin"), rule.DoesntContain("admin")),
+		rule.Field(&f.Tok, rule.Same(&f.TokOther), rule.Confirmed),
+		rule.Field(&f.TokOther, rule.Different(&f.Tok)),
+	)
+
+	errs, err := validation.Validator{Rules: rules}.Validate(t.Context(), validation.Input{
+		Data: map[string]any{
+			"ip":               "2001:0db8::0001",
+			"ip_other":         "2001:db8:0:0::1",
+			"ip_confirmation":  "2001:0db8:0000:0000:0000:0000:0000:0001",
+			"ips":              []any{"2001:0db8::0001"},
+			"tag":              "  ADMIN ",
+			"tag_other":        "admin",
+			"tag_confirmation": "Admin",
+			"tags":             []any{"ADMIN"},
+			"tok":              "SECRET",
+			"tok_other":        "secret",
+			"tok_confirmation": " Secret ",
+		},
+		Type: reflect.TypeFor[form](),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Same, Confirmed, In, and Contains must all PASS; NotIn, Different, and DoesntContain must FAIL.
+	for _, tc := range []struct {
+		field string
+		want  []string
+	}{
+		{"ip", []string{"The selected ip is invalid."}},
+		{"ip_other", []string{"The ip other field and ip must be different."}},
+		{"ips", []string{"The ips field must not contain any of the following: 2001:db8::1."}},
+		{"tag", []string{"The selected tag is invalid."}},
+		{"tag_other", []string{"The tag other field and tag must be different."}},
+		{"tags", []string{"The tags field must not contain any of the following: admin."}},
+		{"tok_other", []string{"The tok other field and tok must be different."}},
+	} {
+		if diff := cmp.Diff(tc.want, errs.Messages(tc.field)); diff != "" {
+			t.Errorf("field %q errors differ (-want +got):\n%s", tc.field, diff)
+		}
+	}
+	if got := errs.Messages("tok"); len(got) != 0 {
+		t.Errorf("expected tok Same+Confirmed to pass, got %v", got)
+	}
+}
+
+func TestUnexportedFieldsWithCanonicalTypesAndNestedUnexportedMap(t *testing.T) {
+	type record struct {
+		meta  string
+		extra map[string]int
+		Price numeric.Decimal `json:"price"`
+		At    time.Time       `json:"at"`
+		ID    *int            `json:"id"`
+	}
+	type form struct {
+		Items []record `json:"items"`
+		A     record   `json:"a"`
+		B     record   `json:"b"`
+	}
+
+	id1, id2 := 7, 7
+	p1, _ := numeric.Parse("10.00")
+	p2, _ := numeric.Parse("10")
+	t1 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	t2 := t1.In(time.FixedZone("UTC+2", 2*3600))
+
+	// Same unexported fields + canonical equal exported fields -> duplicate / equal.
+	sameTarget := form{
+		Items: []record{
+			{meta: "x", extra: map[string]int{"k": 1}, Price: p1, At: t1, ID: &id1},
+			{meta: "x", extra: map[string]int{"k": 1}, Price: p2, At: t2, ID: &id2},
+		},
+		A: record{meta: "x", extra: map[string]int{"k": 1}, Price: p1, At: t1, ID: &id1},
+		B: record{meta: "x", extra: map[string]int{"k": 1}, Price: p2, At: t2, ID: &id2},
+	}
+	rules := validation.For(&sameTarget,
+		rule.Field(&sameTarget.Items, rule.Each(rule.Distinct)),
+		rule.Field(&sameTarget.A, rule.Different(&sameTarget.B)),
+	)
+	errs, err := validation.Validator{Rules: rules}.Validate(t.Context(), validation.Input{
+		Data: map[string]any{
+			"items": []any{
+				map[string]any{"price": "10.00", "at": "2026-01-01T00:00:00Z", "id": 7},
+				map[string]any{"price": "10", "at": "2026-01-01T02:00:00+02:00", "id": 7},
+			},
+			"a": map[string]any{"price": "10.00", "at": "2026-01-01T00:00:00Z", "id": 7},
+			"b": map[string]any{"price": "10", "at": "2026-01-01T02:00:00+02:00", "id": 7},
+		},
+		Target: &sameTarget,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(errs.Messages("items.0")) == 0 || len(errs.Messages("items.1")) == 0 || len(errs.Messages("a")) == 0 {
+		t.Fatalf("expected items.0, items.1, and a to fail, got %v", errs)
+	}
+
+	// Different unexported fields -> distinct / different even when exported fields match!
+	diffTarget := form{
+		Items: []record{
+			{meta: "x", extra: map[string]int{"k": 1}, Price: p1, At: t1, ID: &id1},
+			{meta: "y", extra: map[string]int{"k": 1}, Price: p2, At: t2, ID: &id2},
+		},
+		A: record{meta: "x", extra: map[string]int{"k": 1}, Price: p1, At: t1, ID: &id1},
+		B: record{meta: "y", extra: map[string]int{"k": 1}, Price: p2, At: t2, ID: &id2},
+	}
+	errs, err = validation.Validator{Rules: rules}.Validate(t.Context(), validation.Input{
+		Data: map[string]any{
+			"items": []any{
+				map[string]any{"price": "10.00", "at": "2026-01-01T00:00:00Z", "id": 7},
+				map[string]any{"price": "10", "at": "2026-01-01T02:00:00+02:00", "id": 7},
+			},
+			"a": map[string]any{"price": "10.00", "at": "2026-01-01T00:00:00Z", "id": 7},
+			"b": map[string]any{"price": "10", "at": "2026-01-01T02:00:00+02:00", "id": 7},
+		},
+		Target: &diffTarget,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(errs) != 0 {
+		t.Fatalf("expected distinct unexported fields to pass, got %v", errs)
+	}
+}
+
+func TestFixedArrayFieldItemsExpandsUnsubmittedSlots(t *testing.T) {
+	type form struct {
+		Codes [3]int  `json:"codes"`
+		Ptrs  [3]*int `json:"ptrs"`
+	}
+	var f form
+	rules := validation.For(&f,
+		rule.Field(&f.Codes, rule.In(1, 2), rule.RequiredKeys("0", "1")),
+		rule.Field(&f.Ptrs, rule.In(1, 2)),
+	)
+
+	errs, err := validation.Validator{Rules: rules}.Validate(t.Context(), validation.Input{
+		Data: map[string]any{
+			"codes": []any{1},
+			"ptrs":  []any{1},
+		},
+		Type: reflect.TypeFor[form](),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := errs.Messages("codes"); len(got) != 2 {
+		t.Fatalf("expected codes to fail both In and RequiredKeys, got %v", got)
+	}
+	if got := errs.Messages("ptrs"); len(got) != 1 {
+		t.Fatalf("expected ptrs to fail In on unsubmitted slots, got %v", got)
+	}
+}

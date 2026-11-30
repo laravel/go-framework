@@ -376,8 +376,12 @@ func isPlainStruct(t reflect.Type) bool {
 // decodeStruct decodes fields into the fields of target that input names.
 // The structs it embeds by pointer are made only for input that has fields.
 func (b *binder) decodeStruct(target reflect.Value, fields map[string]any, path jsontext.Pointer) {
+	var cloned map[uintptr]bool
+	if b.preserveDefaults && fields != nil {
+		cloned = map[uintptr]bool{}
+	}
 	for _, named := range dot.Fields(target.Type()) {
-		field, ok := fieldAt(target, named.Index, fields != nil)
+		field, ok := b.fieldAt(target, named.Index, fields != nil, cloned)
 		if !ok {
 			continue
 		}
@@ -386,7 +390,11 @@ func (b *binder) decodeStruct(target reflect.Value, fields map[string]any, path 
 		if dot.Sometimes(field.Type()) {
 			present = present || len(b.files[child]) > 0
 			if present {
-				field.FieldByName("Present").SetBool(true)
+				presentField := field.FieldByName("Present")
+				if b.preserveDefaults && !presentField.Bool() {
+					field.FieldByName("Value").SetZero()
+				}
+				presentField.SetBool(true)
 				b.decodeItem(field.FieldByName("Value"), value, child)
 			} else if !b.preserveDefaults {
 				field.SetZero()
@@ -395,6 +403,36 @@ func (b *binder) decodeStruct(target reflect.Value, fields map[string]any, path 
 		}
 		b.decode(field, value, child)
 	}
+}
+
+// fieldAt returns the field of target at index, making embedded struct pointers
+// when allocate is true, cloning non-nil embedded struct pointers before
+// mutating them when preserving defaults, or reporting false at a nil one.
+func (b *binder) fieldAt(target reflect.Value, index []int, allocate bool, cloned map[uintptr]bool) (reflect.Value, bool) {
+	for i, at := range index {
+		if i > 0 && target.Kind() == reflect.Pointer {
+			if target.IsNil() {
+				if !allocate {
+					return reflect.Value{}, false
+				}
+				target.Set(reflect.New(target.Type().Elem()))
+				if cloned != nil {
+					cloned[target.Pointer()] = true
+				}
+			} else if allocate && b.preserveDefaults && !cloned[target.Pointer()] {
+				cp := reflect.New(target.Type().Elem())
+				cp.Elem().Set(target.Elem())
+				target.Set(cp)
+				if cloned != nil {
+					cloned[target.Pointer()] = true
+				}
+			}
+			target = target.Elem()
+		}
+		target = target.Field(at)
+	}
+
+	return target, true
 }
 
 // fieldAt returns the field of target at index, making the embedded struct

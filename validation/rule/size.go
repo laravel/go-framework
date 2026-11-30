@@ -313,6 +313,9 @@ func keysOf(f validation.Field) ([]string, bool) {
 
 	var keys []string
 	for _, item := range f.Items() {
+		if !item.Present {
+			continue
+		}
 		keys = append(keys, strings.TrimPrefix(item.Path, f.Path+"."))
 	}
 

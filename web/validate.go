@@ -94,8 +94,8 @@ func (r *Request) Validate[T any]() (T, error) {
 // to by dst. Use ValidateInto when the form struct carries pre-populated
 // fields, such as a loaded model used by Authorize or Rules.
 //
-// ValidateInto panics if dst is not a non-nil pointer or if a rule names a
-// field that the struct does not declare.
+// ValidateInto panics if dst is not a non-nil pointer to a struct or if a rule
+// names a field that the struct does not declare.
 func (r *Request) ValidateInto(dst any) error {
 	return r.ValidateInInto("", dst)
 }
@@ -115,6 +115,12 @@ func (r *Request) ValidateIn[T any](bag string) (T, error) {
 // ValidateInInto works like [Request.ValidateInto] and stores validation
 // errors under the named error bag.
 func (r *Request) ValidateInInto(bag string, dst any) error {
+	target := reflect.ValueOf(dst)
+	if target.Kind() != reflect.Pointer || target.IsNil() || target.Elem().Kind() != reflect.Struct {
+		panic(fmt.Sprintf("web: Validate needs a non-nil pointer to a struct, not %T", dst))
+	}
+	dot.CheckSometimes(target.Elem().Type())
+
 	r.state.bag = bag
 	if err := r.authorize(dst); err != nil {
 		return err
@@ -519,15 +525,26 @@ func queryDefaults(fields []dot.Field, active map[string]any, defaults map[strin
 }
 
 func nestedQueryDefaults(saved reflect.Value, active map[string]any) map[string]any {
-	if !saved.IsValid() || dot.Sometimes(saved.Type()) {
-		return nil
-	}
 	v := saved
-	for v.Kind() == reflect.Pointer {
-		if v.IsNil() {
+	for {
+		if !v.IsValid() {
 			return nil
 		}
-		v = v.Elem()
+		if dot.Sometimes(v.Type()) {
+			if !v.Field(1).Bool() {
+				return nil
+			}
+			v = v.Field(0)
+			continue
+		}
+		if v.Kind() == reflect.Pointer {
+			if v.IsNil() {
+				return nil
+			}
+			v = v.Elem()
+			continue
+		}
+		break
 	}
 	if !isPlainStruct(v.Type()) {
 		return nil
@@ -686,17 +703,90 @@ func restoreFields(elem reflect.Value, fields []dot.Field, defaults map[string]r
 	}
 }
 
+type cloneKey struct {
+	ptr uintptr
+	typ reflect.Type
+}
+
 func snapshotFields(target reflect.Value, fields []dot.Field) map[string]reflect.Value {
 	saved := make(map[string]reflect.Value, len(fields))
+	seen := map[cloneKey]reflect.Value{}
 	for _, named := range fields {
 		if field, ok := fieldAt(target, named.Index, false); ok {
-			copyVal := reflect.New(field.Type()).Elem()
-			copyVal.Set(field)
-			saved[named.Name] = copyVal
+			saved[named.Name] = cloneDefault(field, seen)
 		}
 	}
 
 	return saved
+}
+
+func cloneDefault(v reflect.Value, seen map[cloneKey]reflect.Value) reflect.Value {
+	switch v.Kind() {
+	case reflect.Pointer:
+		if v.IsNil() {
+			return reflect.Zero(v.Type())
+		}
+		if v.Type() == fileType {
+			return v
+		}
+		key := cloneKey{ptr: v.Pointer(), typ: v.Type()}
+		if existing, ok := seen[key]; ok {
+			return existing
+		}
+		cp := reflect.New(v.Type().Elem())
+		seen[key] = cp
+		cp.Elem().Set(cloneDefault(v.Elem(), seen))
+		return cp
+	case reflect.Struct:
+		cp := reflect.New(v.Type()).Elem()
+		cp.Set(v)
+		if dot.Sometimes(v.Type()) {
+			if v.Field(1).Bool() {
+				cp.Field(0).Set(cloneDefault(v.Field(0), seen))
+			}
+			return cp
+		}
+		if !isPlainStruct(v.Type()) {
+			return cp
+		}
+		t := v.Type()
+		for i := range t.NumField() {
+			if !t.Field(i).IsExported() {
+				continue
+			}
+			cp.Field(i).Set(cloneDefault(v.Field(i), seen))
+		}
+		return cp
+	case reflect.Slice:
+		if v.IsNil() {
+			return reflect.Zero(v.Type())
+		}
+		cp := reflect.MakeSlice(v.Type(), v.Len(), v.Len())
+		for i := range v.Len() {
+			cp.Index(i).Set(cloneDefault(v.Index(i), seen))
+		}
+		return cp
+	case reflect.Array:
+		cp := reflect.New(v.Type()).Elem()
+		for i := range v.Len() {
+			cp.Index(i).Set(cloneDefault(v.Index(i), seen))
+		}
+		return cp
+	case reflect.Map:
+		if v.IsNil() {
+			return reflect.Zero(v.Type())
+		}
+		cp := reflect.MakeMapWithSize(v.Type(), v.Len())
+		iter := v.MapRange()
+		for iter.Next() {
+			cp.SetMapIndex(iter.Key(), cloneDefault(iter.Value(), seen))
+		}
+		return cp
+	default:
+		cp := reflect.New(v.Type()).Elem()
+		cp.Set(v)
+		return cp
+	}
 }
 
 func failingTopFields(failed validation.Errors, fields []dot.Field) map[string]bool {
@@ -781,6 +871,9 @@ func (r *Request) check(dst any, validate bool) error {
 	target := reflect.ValueOf(dst)
 	if target.Kind() != reflect.Pointer || target.IsNil() {
 		panic(fmt.Sprintf("web: Bind and Validate need a non-nil pointer, not %T", dst))
+	}
+	if validate && target.Elem().Kind() != reflect.Struct {
+		panic(fmt.Sprintf("web: Validate needs a non-nil pointer to a struct, not %T", dst))
 	}
 	dot.CheckSometimes(target.Elem().Type())
 

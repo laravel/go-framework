@@ -314,7 +314,7 @@ func (r *run) checkSchema(t reflect.Type, skipOwnRules bool, allowSometimes bool
 		return
 	}
 	if t.Kind() == reflect.Pointer {
-		r.checkSchema(t.Elem(), false, false, seen)
+		r.checkSchema(t.Elem(), skipOwnRules, false, seen)
 		return
 	}
 
