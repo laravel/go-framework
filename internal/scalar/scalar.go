@@ -40,7 +40,25 @@ func ParseBool(value any) (bool, bool) {
 		return v, true
 	case float64:
 		return v == 1, v == 0 || v == 1
+	case float32:
+		return v == 1, v == 0 || v == 1
+	case int:
+		return v == 1, v == 0 || v == 1
+	case int8:
+		return v == 1, v == 0 || v == 1
+	case int16:
+		return v == 1, v == 0 || v == 1
+	case int32:
+		return v == 1, v == 0 || v == 1
 	case int64:
+		return v == 1, v == 0 || v == 1
+	case uint:
+		return v == 1, v == 0 || v == 1
+	case uint8:
+		return v == 1, v == 0 || v == 1
+	case uint16:
+		return v == 1, v == 0 || v == 1
+	case uint32:
 		return v == 1, v == 0 || v == 1
 	case uint64:
 		return v == 1, v == 0 || v == 1
@@ -147,13 +165,38 @@ func ParseRat(s string) (*big.Rat, bool) {
 // a JSON float64 so integers beyond 2^53 keep full precision.
 func ParseInt(value any, numberText string) (int64, bool) {
 	switch v := value.(type) {
+	case int:
+		return int64(v), true
+	case int8:
+		return int64(v), true
+	case int16:
+		return int64(v), true
+	case int32:
+		return int64(v), true
 	case int64:
 		return v, true
+	case uint:
+		if uint64(v) <= math.MaxInt64 {
+			return int64(v), true
+		}
+		return 0, false
+	case uint8:
+		return int64(v), true
+	case uint16:
+		return int64(v), true
+	case uint32:
+		return int64(v), true
 	case uint64:
 		if v <= math.MaxInt64 {
 			return int64(v), true
 		}
 		return 0, false
+	case float32:
+		f := float64(v)
+		if math.IsNaN(f) || math.IsInf(f, 0) || f != math.Trunc(f) || f < math.MinInt64 || f >= math.MaxInt64 {
+			return 0, false
+		}
+		return int64(f), true
 	case float64:
 		if numberText != "" {
 			rat, ok := ParseRat(numberText)
@@ -178,13 +221,53 @@ func ParseInt(value any, numberText string) (int64, bool) {
 // separately so callers can fail them with min:0 instead of integer.
 func ParseUint(value any, numberText string) (val uint64, negative, ok bool) {
 	switch v := value.(type) {
+	case uint:
+		return uint64(v), false, true
+	case uint8:
+		return uint64(v), false, true
+	case uint16:
+		return uint64(v), false, true
+	case uint32:
+		return uint64(v), false, true
 	case uint64:
 		return v, false, true
+	case int:
+		if v < 0 {
+			return 0, true, false
+		}
+		return uint64(v), false, true
+	case int8:
+		if v < 0 {
+			return 0, true, false
+		}
+		return uint64(v), false, true
+	case int16:
+		if v < 0 {
+			return 0, true, false
+		}
+		return uint64(v), false, true
+	case int32:
+		if v < 0 {
+			return 0, true, false
+		}
+		return uint64(v), false, true
 	case int64:
 		if v < 0 {
 			return 0, true, false
 		}
 		return uint64(v), false, true
+	case float32:
+		f := float64(v)
+		if math.IsNaN(f) || math.IsInf(f, 0) || f != math.Trunc(f) {
+			return 0, false, false
+		}
+		if f < 0 {
+			return 0, true, false
+		}
+		if f >= float64(uint64(1)<<63)*2 {
+			return 0, false, false
+		}
+		return uint64(f), false, true
 	case float64:
 		if numberText != "" {
 			rat, parsed := ParseRat(numberText)

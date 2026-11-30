@@ -162,7 +162,8 @@ func cloneValue(value any) any {
 // tag, or its Go name without one, so an embedded Tags []string is "Tags".
 // An embedded struct or struct pointer without a tag has the name "", since
 // its fields belong to the struct around it. Name reports false for a field
-// tagged "-" or one that isn't exported.
+// tagged "-", one that isn't exported, or an untagged anonymous embedded
+// interface.
 func Name(field reflect.StructField) (string, bool) {
 	tag, _, _ := strings.Cut(field.Tag.Get("json"), ",")
 	if !field.IsExported() || tag == "-" {
@@ -172,6 +173,9 @@ func Name(field reflect.StructField) (string, bool) {
 		return tag, true
 	}
 
+	if field.Anonymous && field.Type.Kind() == reflect.Interface {
+		return "", false
+	}
 	t := field.Type
 	if t.Kind() == reflect.Pointer {
 		t = t.Elem()
@@ -199,20 +203,21 @@ func Fields(t reflect.Type) []Field {
 	type embedded struct {
 		typ   reflect.Type
 		index []int
+		count int
 	}
 
 	var fields []Field
 	hidden := map[string]bool{}
 	visited := map[reflect.Type]bool{}
-	for level := []embedded{{typ: t}}; len(level) > 0; {
+	for level := []embedded{{typ: t, count: 1}}; len(level) > 0; {
 		var next []embedded
+		nextPos := map[reflect.Type]int{}
 		var found []Field
 		named := map[string]int{}
 		for _, at := range level {
 			if visited[at.typ] {
 				continue
 			}
-			visited[at.typ] = true
 			for i := range at.typ.NumField() {
 				field := at.typ.Field(i)
 				name, ok := Name(field)
@@ -224,13 +229,25 @@ func Fields(t reflect.Type) []Field {
 					if inner.Kind() == reflect.Pointer {
 						inner = inner.Elem()
 					}
-					next = append(next, embedded{typ: inner, index: index})
+					if pos, exists := nextPos[inner]; exists {
+						if next[pos].count < 2 {
+							next[pos].count = 2
+						}
+					} else {
+						nextPos[inner] = len(next)
+						next = append(next, embedded{typ: inner, index: index, count: at.count})
+					}
 				case !hidden[name]:
-					field.Index = index
-					found = append(found, Field{Name: name, StructField: field})
-					named[name]++
+					if named[name] == 0 {
+						field.Index = index
+						found = append(found, Field{Name: name, StructField: field})
+					}
+					named[name] += at.count
 				}
 			}
+		}
+		for _, at := range level {
+			visited[at.typ] = true
 		}
 		for _, field := range found {
 			if named[field.Name] == 1 {
@@ -249,20 +266,21 @@ func Fields(t reflect.Type) []Field {
 // ambiguous.
 func DuplicateName(t reflect.Type) (string, bool) {
 	type embedded struct {
-		typ reflect.Type
+		typ   reflect.Type
+		count int
 	}
 
 	hidden := map[string]bool{}
 	visited := map[reflect.Type]bool{}
-	for level := []embedded{{typ: t}}; len(level) > 0; {
+	for level := []embedded{{typ: t, count: 1}}; len(level) > 0; {
 		var next []embedded
+		nextPos := map[reflect.Type]int{}
 		var names []string
 		counts := map[string]int{}
 		for _, at := range level {
 			if visited[at.typ] {
 				continue
 			}
-			visited[at.typ] = true
 			for i := range at.typ.NumField() {
 				field := at.typ.Field(i)
 				name, ok := Name(field)
@@ -273,14 +291,24 @@ func DuplicateName(t reflect.Type) (string, bool) {
 					if inner.Kind() == reflect.Pointer {
 						inner = inner.Elem()
 					}
-					next = append(next, embedded{typ: inner})
+					if pos, exists := nextPos[inner]; exists {
+						if next[pos].count < 2 {
+							next[pos].count = 2
+						}
+					} else {
+						nextPos[inner] = len(next)
+						next = append(next, embedded{typ: inner, count: at.count})
+					}
 				case !hidden[name]:
 					if counts[name] == 0 {
 						names = append(names, name)
 					}
-					counts[name]++
+					counts[name] += at.count
 				}
 			}
+		}
+		for _, at := range level {
+			visited[at.typ] = true
 		}
 		for _, name := range names {
 			if counts[name] > 1 {

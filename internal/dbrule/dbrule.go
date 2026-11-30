@@ -43,7 +43,7 @@ func QueryValue(f validation.Field) (any, bool) {
 	}
 
 	switch v := f.Value.(type) {
-	case string, int64, uint64, bool, numeric.Decimal:
+	case string, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, bool, numeric.Decimal:
 	case float64:
 		if math.IsNaN(v) || math.IsInf(v, 0) {
 			return nil, false
@@ -135,7 +135,7 @@ func coerceScalar(f validation.Field, typ reflect.Type) (any, bool) {
 			return dec, true
 		}
 		switch f.Value.(type) {
-		case string, float64, float32, int64, uint64:
+		case string, float64, float32, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
 			if parsed, err := numeric.Parse(strings.TrimSpace(f.NumberText())); err == nil {
 				return parsed, true
 			}
@@ -146,7 +146,7 @@ func coerceScalar(f validation.Field, typ reflect.Type) (any, bool) {
 	if reflect.PointerTo(typ).Implements(textUnmarshalerType) {
 		var text string
 		switch f.Value.(type) {
-		case string, float64, float32, int64, uint64, numeric.Decimal:
+		case string, float64, float32, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, numeric.Decimal:
 			text = f.NumberText()
 		default:
 			return nil, false

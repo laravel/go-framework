@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -120,6 +121,7 @@ func (r *Request) ValidateInInto(bag string, dst any) error {
 		panic(fmt.Sprintf("web: Validate needs a non-nil pointer to a struct, not %T", dst))
 	}
 	dot.CheckSometimes(target.Elem().Type())
+	checkBindSchema(target.Elem().Type())
 
 	r.state.bag = bag
 	if err := r.authorize(dst); err != nil {
@@ -474,6 +476,7 @@ func (r *Request) QueryInto(dst any) error {
 		panic(fmt.Sprintf("web: Query needs a non-nil pointer to a struct, not %T", dst))
 	}
 	dot.CheckSometimes(target.Elem().Type())
+	checkBindSchema(target.Elem().Type())
 
 	if err := r.authorize(dst); err != nil {
 		return err
@@ -491,7 +494,7 @@ func (r *Request) QueryInto(dst any) error {
 	b := binder{failed: map[jsontext.Pointer]validation.Failure{}, preserveDefaults: true}
 	b.decode(elem, query, "")
 
-	failed, err := r.validateQuery(dst, elem.Type(), query, queryDefaults(fields, query, defaults), b.failed)
+	failed, defaultFailures, err := r.validateQuery(dst, elem.Type(), query, queryDefaults(fields, query, defaults), b.failed)
 	if err != nil {
 		return err
 	}
@@ -502,14 +505,15 @@ func (r *Request) QueryInto(dst any) error {
 	// Drop failing top-level query parameters, restore their defaults on dst,
 	// and re-validate until the remaining state either passes or reaches a
 	// fixed point. Re-running rules on the restored dst ensures rule.When and
-	// cross-field checks (such as LTE and Different) evaluate against the final
-	// values.
+	// cross-field checks (such as LTE, AfterOrEqual, and Different) evaluate
+	// against the final values, including defaults held by omitted fields.
 	firstSeen := map[string][]validation.FieldError{}
 	recordFirstErrors(firstSeen, failed, fields)
 
 	stripped := maps.Clone(query)
 	dropped := map[string]bool{}
 	current := failed
+	currentDefaults := defaultFailures
 
 	for {
 		newlyDropped := false
@@ -520,12 +524,61 @@ func (r *Request) QueryInto(dst any) error {
 				newlyDropped = true
 			}
 		}
+
+		// When a rule on an omitted default-bearing field fails against a
+		// submitted sibling field via Field.Other, drop that submitted sibling.
+		if !newlyDropped && len(currentDefaults) > 0 {
+			for _, fe := range current {
+				others, isDefault := currentDefaults[fe.Field]
+				if !isDefault {
+					continue
+				}
+				for _, otherPath := range others {
+					top := topFieldName(otherPath, fields)
+					if _, present := stripped[top]; present {
+						if _, recorded := firstSeen[top]; !recorded {
+							firstSeen[top] = []validation.FieldError{fe}
+						}
+						delete(stripped, top)
+						dropped[top] = true
+						newlyDropped = true
+					}
+				}
+			}
+		}
+
+		// When a default-backed rule fails without a tracked Field.Other
+		// culprit (such as a conditional rule.When triggered by another
+		// submitted parameter), drop remaining submitted parameters so dst
+		// never returns an invalid combination.
+		if !newlyDropped && len(currentDefaults) > 0 && len(stripped) > 0 {
+			var trigger validation.FieldError
+			hasDefaultErr := false
+			for _, fe := range current {
+				if _, isDefault := currentDefaults[fe.Field]; isDefault {
+					trigger = fe
+					hasDefaultErr = true
+					break
+				}
+			}
+			if hasDefaultErr {
+				for name := range stripped {
+					if _, recorded := firstSeen[name]; !recorded {
+						firstSeen[name] = []validation.FieldError{trigger}
+					}
+					delete(stripped, name)
+					dropped[name] = true
+					newlyDropped = true
+				}
+			}
+		}
+
 		if !newlyDropped {
 			break
 		}
 
 		restoreFields(elem, fields, defaults, dropped)
-		current, err = r.validateQuery(dst, elem.Type(), stripped, queryDefaults(fields, stripped, defaults), nil)
+		current, currentDefaults, err = r.validateQuery(dst, elem.Type(), stripped, queryDefaults(fields, stripped, defaults), nil)
 		if err != nil {
 			return err
 		}
@@ -543,10 +596,16 @@ func (r *Request) QueryInto(dst any) error {
 			continue
 		}
 		seenTop[top] = true
-		if orig := firstSeen[top]; len(orig) > 0 {
-			strict = append(strict, orig...)
-		} else {
-			strict = append(strict, fe)
+		chosen := firstSeen[top]
+		if len(chosen) == 0 {
+			chosen = []validation.FieldError{fe}
+		}
+		for _, item := range chosen {
+			for _, msg := range item.Messages {
+				if !slices.Contains(strict.Messages(item.Field), msg) {
+					strict.Add(item.Field, msg)
+				}
+			}
 		}
 	}
 
@@ -555,15 +614,36 @@ func (r *Request) QueryInto(dst any) error {
 	return &Error{Status: http.StatusBadRequest, Message: invalid.Error(), Err: invalid}
 }
 
-func (r *Request) validateQuery(dst any, typ reflect.Type, data, defaults map[string]any, invalid map[jsontext.Pointer]validation.Failure) (validation.Errors, error) {
-	return validation.Validator{}.Validate(r.Context(), validation.Input{
+type queryRuleResolver struct {
+	requestRuleResolver
+	defaultFailures map[string][]string
+}
+
+func (qr *queryRuleResolver) RecordDefaultFailure(field string, others []string) {
+	if qr.defaultFailures == nil {
+		qr.defaultFailures = map[string][]string{}
+	}
+	existing := qr.defaultFailures[field]
+	for _, other := range others {
+		if !slices.Contains(existing, other) {
+			existing = append(existing, other)
+		}
+	}
+	qr.defaultFailures[field] = existing
+}
+
+func (r *Request) validateQuery(dst any, typ reflect.Type, data, defaults map[string]any, invalid map[jsontext.Pointer]validation.Failure) (validation.Errors, map[string][]string, error) {
+	resolver := &queryRuleResolver{requestRuleResolver: requestRuleResolver{r}}
+	failed, err := validation.Validator{}.Validate(r.Context(), validation.Input{
 		Data:         data,
 		Defaults:     defaults,
 		Type:         typ,
 		Target:       dst,
 		Invalid:      invalid,
-		RuleResolver: requestRuleResolver{r},
+		RuleResolver: resolver,
 	})
+
+	return failed, resolver.defaultFailures, err
 }
 
 func queryDefaults(fields []dot.Field, active map[string]any, defaults map[string]reflect.Value) map[string]any {
@@ -961,6 +1041,7 @@ func (r *Request) check(dst any, validate bool) error {
 		panic(fmt.Sprintf("web: Validate needs a non-nil pointer to a struct, not %T", dst))
 	}
 	dot.CheckSometimes(target.Elem().Type())
+	checkBindSchema(target.Elem().Type())
 
 	in := r.state.input
 	data, mixed := shaped(in.data, in.files)

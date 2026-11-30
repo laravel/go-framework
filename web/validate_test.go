@@ -3109,3 +3109,440 @@ func TestNilEmbeddedPointerStructWrappingRulesInterfacePanics(t *testing.T) {
 	c.PostJSON("/", map[string]any{"title": "ok"}).
 		AssertStatus(http.StatusNoContent)
 }
+
+type queryDateRange struct {
+	Start date.Date `json:"start"`
+	End   date.Date `json:"end"`
+	Page  int       `json:"page"`
+}
+
+func (q *queryDateRange) Rules() validation.Rules {
+	return validation.For(q,
+		rule.Field(&q.End, rule.AfterOrEqual(&q.Start)),
+		rule.Field(&q.Page, rule.Min(1)),
+	)
+}
+
+type queryDateRangeRequiredStart struct {
+	Start date.Date `json:"start"`
+	End   date.Date `json:"end"`
+}
+
+func (q *queryDateRangeRequiredStart) Rules() validation.Rules {
+	return validation.For(q,
+		rule.Field(&q.Start, rule.Required),
+		rule.Field(&q.End, rule.AfterOrEqual(&q.Start)),
+	)
+}
+
+type queryNumericRange struct {
+	Min int `json:"min"`
+	Max int `json:"max"`
+}
+
+func (q *queryNumericRange) Rules() validation.Rules {
+	return validation.For(q,
+		rule.Field(&q.Max, rule.GTE(&q.Min)),
+	)
+}
+
+type queryDiffOnDefault struct {
+	Limit  int `json:"limit"`
+	Offset int `json:"offset"`
+}
+
+func (q *queryDiffOnDefault) Rules() validation.Rules {
+	return validation.For(q,
+		rule.Field(&q.Limit, rule.Max(100), rule.Different(&q.Offset)),
+	)
+}
+
+type queryDiffOnDefaultStrict struct {
+	Limit  int `json:"limit"`
+	Offset int `json:"offset"`
+}
+
+func (q *queryDiffOnDefaultStrict) Rules() validation.Rules {
+	return validation.For(q,
+		rule.Field(&q.Limit, rule.Max(100), rule.Different(&q.Offset)),
+		rule.Field(&q.Offset, rule.Required),
+	)
+}
+
+type queryModeLimit struct {
+	Mode  string `json:"mode"`
+	Limit int    `json:"limit"`
+}
+
+func (q *queryModeLimit) Rules() validation.Rules {
+	return validation.For(q,
+		rule.Field(&q.Mode, rule.In("relaxed", "strict")),
+		rule.Field(&q.Limit, rule.When(q.Mode == "strict", rule.Max(10))),
+	)
+}
+
+type querySometimesDateRange struct {
+	Start date.Date                       `json:"start"`
+	End   validation.Sometimes[date.Date] `json:"end"`
+}
+
+func (q *querySometimesDateRange) Rules() validation.Rules {
+	return validation.For(q,
+		rule.Field(&q.End, rule.AfterOrEqual(&q.Start)),
+	)
+}
+
+func TestQueryIntoEnforcesCrossFieldRulesOnDefaultBearingOmittedFields(t *testing.T) {
+	jan1 := date.Date{Year: 2026, Month: time.January, Day: 1}
+	jan31 := date.Date{Year: 2026, Month: time.January, Day: 31}
+
+	// 1. DateRange with default Start/End and rule on End (AfterOrEqual(&q.Start)).
+	cDate := client(t, web.Handler(func(r *web.Request) *web.Response {
+		q := queryDateRange{Start: jan1, End: jan31, Page: 1}
+		if err := r.QueryInto(&q); err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(map[string]any{
+			"start": q.Start.String(),
+			"end":   q.End.String(),
+			"page":  q.Page,
+		})
+	}).Through(middleware.ConvertEmptyStrings{})).WithHeader("Accept", "application/json")
+
+	cDate.Get("/").AssertOK().AssertJSON(map[string]any{
+		"start": "2026-01-01", "end": "2026-01-31", "page": 1,
+	})
+	cDate.Get("/?start=2026-01-10").AssertOK().AssertJSON(map[string]any{
+		"start": "2026-01-10", "end": "2026-01-31", "page": 1,
+	})
+	// Omitted End holds default 2026-01-31, which conflicts with start=2099-01-01;
+	// start is dropped while unrelated valid page=3 is preserved.
+	cDate.Get("/?start=2099-01-01&page=3").AssertOK().AssertJSON(map[string]any{
+		"start": "2026-01-01", "end": "2026-01-31", "page": 3,
+	})
+	// Submitted end=2026-01-15 fails Pass 1 and reverts to 2026-01-31, which STILL
+	// conflicts with start=2099-01-01 on Pass 2, so start is also dropped.
+	cDate.Get("/?start=2099-01-01&end=2026-01-15").AssertOK().AssertJSON(map[string]any{
+		"start": "2026-01-01", "end": "2026-01-31", "page": 1,
+	})
+	cDate.Get("/?start=2099-01-01&end=bad").AssertOK().AssertJSON(map[string]any{
+		"start": "2026-01-01", "end": "2026-01-31", "page": 1,
+	})
+	cDate.Get("/?start=2099-01-01&end=").AssertOK().AssertJSON(map[string]any{
+		"start": "2026-01-01", "end": "2026-01-31", "page": 1,
+	})
+	// Valid start=2026-01-10 with invalid end=2026-01-05 keeps start and reverts only end.
+	cDate.Get("/?start=2026-01-10&end=2026-01-05").AssertOK().AssertJSON(map[string]any{
+		"start": "2026-01-10", "end": "2026-01-31", "page": 1,
+	})
+
+	// Strict Start: ?start=2099-01-01 conflicts with default End and must fail 400.
+	cDateStrict := client(t, func(r *web.Request) *web.Response {
+		q := queryDateRangeRequiredStart{Start: jan1, End: jan31}
+		if err := r.QueryInto(&q); err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(map[string]any{"start": q.Start.String(), "end": q.End.String()})
+	}).WithHeader("Accept", "application/json")
+
+	cDateStrict.Get("/?start=2099-01-01").
+		AssertStatus(http.StatusBadRequest).
+		AssertJSONPath("errors.end", []string{"The end field must be a date after or equal to start."})
+	cDateStrict.Get("/?start=2099-01-01&end=2026-01-15").
+		AssertStatus(http.StatusBadRequest).
+		AssertJSONPath("errors.end", []string{"The end field must be a date after or equal to start."})
+	cDateStrict.Get("/").
+		AssertStatus(http.StatusBadRequest).
+		AssertJSONPath("errors.start", []string{"The start field is required."})
+	cDateStrict.Get("/?start=2026-01-10").AssertOK().AssertJSON(map[string]any{
+		"start": "2026-01-10", "end": "2026-01-31",
+	})
+
+	// 2. NumericRange with default Min/Max (and zero Min) and rule on Max (GTE(&q.Min)).
+	cNum := client(t, func(r *web.Request) *web.Response {
+		q := queryNumericRange{Min: 10, Max: 20}
+		if err := r.QueryInto(&q); err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(q)
+	}).WithHeader("Accept", "application/json")
+
+	cNum.Get("/?min=15").AssertOK().AssertJSON(map[string]any{"min": 15, "max": 20})
+	cNum.Get("/?min=30").AssertOK().AssertJSON(map[string]any{"min": 10, "max": 20})
+	cNum.Get("/?min=30&max=15").AssertOK().AssertJSON(map[string]any{"min": 10, "max": 20})
+
+	cNumZeroMin := client(t, func(r *web.Request) *web.Response {
+		q := queryNumericRange{Min: 0, Max: 20}
+		if err := r.QueryInto(&q); err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(q)
+	}).WithHeader("Accept", "application/json")
+
+	cNumZeroMin.Get("/").AssertOK().AssertJSON(map[string]any{"min": 0, "max": 20})
+	cNumZeroMin.Get("/?min=30").AssertOK().AssertJSON(map[string]any{"min": 0, "max": 20})
+
+	// 3. DiffQuery with rule on Limit (Different(&q.Offset)) where Limit carries default 10.
+	cDiff := client(t, func(r *web.Request) *web.Response {
+		q := queryDiffOnDefault{Limit: 10}
+		if err := r.QueryInto(&q); err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(q)
+	}).WithHeader("Accept", "application/json")
+
+	cDiff.Get("/").AssertOK().AssertJSON(map[string]any{"limit": 10, "offset": 0})
+	cDiff.Get("/?offset=5").AssertOK().AssertJSON(map[string]any{"limit": 10, "offset": 5})
+	cDiff.Get("/?offset=10").AssertOK().AssertJSON(map[string]any{"limit": 10, "offset": 0})
+	cDiff.Get("/?limit=999&offset=10").AssertOK().AssertJSON(map[string]any{"limit": 10, "offset": 0})
+
+	cDiffStrict := client(t, func(r *web.Request) *web.Response {
+		q := queryDiffOnDefaultStrict{Limit: 10}
+		if err := r.QueryInto(&q); err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(q)
+	}).WithHeader("Accept", "application/json")
+
+	cDiffStrict.Get("/?offset=10").
+		AssertStatus(http.StatusBadRequest).
+		AssertJSONPath("errors.limit", []string{"The limit field and offset must be different."})
+	cDiffStrict.Get("/?limit=999&offset=10").
+		AssertStatus(http.StatusBadRequest).
+		AssertJSONPath("errors.limit", []string{"The limit field and offset must be different."})
+
+	// 4. Nested range default (?range[min]=30 vs default Max=20), conditional rule.When,
+	// and Sometimes[date.Date]{Present: true} default.
+	cNested := client(t, func(r *web.Request) *web.Response {
+		s := nestedQuerySearchGTE{Range: nestedQueryRangeGTE{Min: 10, Max: 20}}
+		if err := r.QueryInto(&s); err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(s)
+	}).WithHeader("Accept", "application/json")
+
+	cNested.Get("/?range[min]=30").AssertOK().AssertJSON(map[string]any{
+		"range": map[string]any{"min": 10, "max": 20},
+	})
+	cNested.Get("/?range[min]=15").AssertOK().AssertJSON(map[string]any{
+		"range": map[string]any{"min": 15, "max": 20},
+	})
+
+	cWhen := client(t, func(r *web.Request) *web.Response {
+		q := queryModeLimit{Mode: "relaxed", Limit: 50}
+		if err := r.QueryInto(&q); err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(q)
+	}).WithHeader("Accept", "application/json")
+
+	cWhen.Get("/?mode=strict").AssertOK().AssertJSON(map[string]any{"mode": "relaxed", "limit": 50})
+	cWhen.Get("/?mode=strict&limit=5").AssertOK().AssertJSON(map[string]any{"mode": "strict", "limit": 5})
+
+	cSometimes := client(t, func(r *web.Request) *web.Response {
+		q := querySometimesDateRange{
+			Start: jan1,
+			End:   validation.Sometimes[date.Date]{Value: jan31, Present: true},
+		}
+		if err := r.QueryInto(&q); err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(map[string]any{
+			"start":   q.Start.String(),
+			"end":     q.End.Value.String(),
+			"present": q.End.Present,
+		})
+	}).WithHeader("Accept", "application/json")
+
+	cSometimes.Get("/?start=2099-01-01").AssertOK().AssertJSON(map[string]any{
+		"start": "2026-01-01", "end": "2026-01-31", "present": true,
+	})
+	cSometimes.Get("/?start=2026-01-10").AssertOK().AssertJSON(map[string]any{
+		"start": "2026-01-10", "end": "2026-01-31", "present": true,
+	})
+}
+
+type untaggedRulesInterfaceForm struct {
+	RequestRulesInterface
+	Title string `json:"title"`
+}
+
+type allowAuthImpl struct {
+	calls int
+}
+
+func (a *allowAuthImpl) Authorize(*web.Request) error {
+	a.calls++
+	return nil
+}
+
+type untaggedAuthInterfaceForm struct {
+	AuthInterface
+	Title string `json:"title"`
+}
+
+type untaggedStringerForm struct {
+	fmt.Stringer
+	Title string `json:"title"`
+}
+
+type stringerStub string
+
+func (s stringerStub) String() string { return string(s) }
+
+type namedInterfaceForm struct {
+	Actor fmt.Stringer `json:"actor"`
+	Title string       `json:"title"`
+}
+
+func (f *namedInterfaceForm) Rules() validation.Rules {
+	return validation.For(f, rule.Field(&f.Actor, rule.Required))
+}
+
+type taggedEmbeddedInterfaceForm struct {
+	fmt.Stringer `json:"actor"`
+	Title        string `json:"title"`
+}
+
+type unbindableFuncForm struct {
+	OnSave func() `json:"on_save"`
+	Title  string `json:"title"`
+}
+
+type unbindableChanForm struct {
+	Ch chan int `json:"ch"`
+}
+
+type unbindableComplexForm struct {
+	Z complex128 `json:"z"`
+}
+
+type ignoredInterfaceForm struct {
+	Actor  fmt.Stringer `json:"-"`
+	onSave func()
+	Title  string `json:"title"`
+}
+
+type WebDiamondShared struct {
+	Role string
+}
+
+type WebDiamondLeft struct {
+	WebDiamondShared
+}
+
+type WebDiamondRight struct {
+	WebDiamondShared
+}
+
+func (r *WebDiamondRight) Rules() validation.Rules {
+	return validation.For(r, rule.Field(&r.Role, rule.NotIn("admin")))
+}
+
+type webDiamondForm struct {
+	WebDiamondLeft
+	WebDiamondRight
+	Title string `json:"title"`
+}
+
+func TestUntaggedEmbeddedInterfacesPreservedAndUnbindableFieldsPanic(t *testing.T) {
+	// Untagged embedded Rules(*web.Request) interface is preserved (not wiped to nil) in ValidateInto.
+	cRules := client(t, func(r *web.Request) *web.Response {
+		form := untaggedRulesInterfaceForm{RequestRulesInterface: &reqRulesImpl{}}
+		if err := r.ValidateInto(&form); err != nil {
+			return web.Fail(err)
+		}
+		if form.RequestRulesInterface == nil {
+			t.Error("untagged embedded RequestRulesInterface was wiped to nil")
+		}
+		return web.NoContent()
+	}).WithHeader("Accept", "application/json")
+
+	cRules.PostJSON("/", map[string]any{}).
+		AssertStatus(http.StatusUnprocessableEntity).
+		AssertInvalid("title")
+	cRules.PostJSON("/", map[string]any{"title": "ok"}).
+		AssertStatus(http.StatusNoContent)
+
+	// Untagged embedded Authorize interface runs and stays non-nil after ValidateInto.
+	auth := &allowAuthImpl{}
+	cAuth := client(t, func(r *web.Request) *web.Response {
+		form := untaggedAuthInterfaceForm{AuthInterface: auth}
+		if err := r.ValidateInto(&form); err != nil {
+			return web.Fail(err)
+		}
+		if form.AuthInterface == nil {
+			t.Error("untagged embedded AuthInterface was wiped to nil")
+		}
+		return web.NoContent()
+	}).WithHeader("Accept", "application/json")
+
+	cAuth.PostJSON("/", map[string]any{"title": "ok"}).AssertStatus(http.StatusNoContent)
+	if auth.calls != 1 {
+		t.Fatalf("AuthInterface.Authorize called %d times, want 1", auth.calls)
+	}
+
+	// General untagged embedded interface (fmt.Stringer) is also preserved in ValidateInto.
+	cStr := client(t, func(r *web.Request) *web.Response {
+		form := untaggedStringerForm{Stringer: stringerStub("keep-me")}
+		if err := r.ValidateInto(&form); err != nil {
+			return web.Fail(err)
+		}
+		if form.Stringer == nil || form.String() != "keep-me" {
+			t.Errorf("untagged embedded Stringer = %v, want keep-me", form.Stringer)
+		}
+		return web.NoContent()
+	}).WithHeader("Accept", "application/json")
+
+	cStr.PostJSON("/", map[string]any{"title": "ok"}).AssertStatus(http.StatusNoContent)
+
+	// json:"-" and unexported non-empty interface / func fields are preserved untouched.
+	cIgnored := client(t, func(r *web.Request) *web.Response {
+		called := false
+		form := ignoredInterfaceForm{Actor: stringerStub("alice"), onSave: func() { called = true }}
+		if err := r.ValidateInto(&form); err != nil {
+			return web.Fail(err)
+		}
+		if form.Actor == nil || form.Actor.String() != "alice" || form.onSave == nil {
+			t.Fatalf("ignored fields were mutated: %#v", form)
+		}
+		form.onSave()
+		if !called {
+			t.Error("onSave did not run")
+		}
+		return web.NoContent()
+	}).WithHeader("Accept", "application/json")
+	cIgnored.PostJSON("/", map[string]any{"title": "ok"}).AssertStatus(http.StatusNoContent)
+
+	// Named non-empty interface, explicitly tagged embedded interface, and unbindable kinds panic.
+	assertPanics(t, "non-empty interface", func(r *web.Request) {
+		_, _ = r.Validate[namedInterfaceForm]()
+	})
+	assertPanics(t, "non-empty interface", func(r *web.Request) {
+		form := namedInterfaceForm{Actor: stringerStub("stale")}
+		_ = r.ValidateInto(&form)
+	})
+	assertPanics(t, "non-empty interface", func(r *web.Request) {
+		_, _ = r.Bind[namedInterfaceForm]()
+	})
+	assertPanics(t, "non-empty interface", func(r *web.Request) {
+		_, _ = r.Query[namedInterfaceForm]()
+	})
+	assertPanics(t, "non-empty interface", func(r *web.Request) {
+		_, _ = r.Validate[taggedEmbeddedInterfaceForm]()
+	})
+	assertPanics(t, "unbindable type", func(r *web.Request) {
+		_, _ = r.Validate[unbindableFuncForm]()
+	})
+	assertPanics(t, "unbindable type", func(r *web.Request) {
+		_, _ = r.Validate[unbindableChanForm]()
+	})
+	assertPanics(t, "unbindable type", func(r *web.Request) {
+		_, _ = r.Validate[unbindableComplexForm]()
+	})
+
+	// Diamond embedding panics in Validate instead of silently dropping embedded Rules().
+	assertPanics(t, `multiple fields with JSON name "Role"`, func(r *web.Request) {
+		_, _ = r.Validate[webDiamondForm]()
+	})
+}

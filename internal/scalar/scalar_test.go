@@ -87,3 +87,83 @@ func TestParseIntAndParseUintExactBounds(t *testing.T) {
 		t.Errorf("ParseUint(-9223372036854776000 via numberText) = (%d, %v, %v), want (0, true, false)", v, neg, ok)
 	}
 }
+
+func TestParseBoolIntUintSupportAllGoIntegerTypesAndFloat32(t *testing.T) {
+	for _, truthy := range []any{
+		int(1), int8(1), int16(1), int32(1), int64(1),
+		uint(1), uint8(1), uint16(1), uint32(1), uint64(1),
+		float32(1), float64(1),
+	} {
+		if b, ok := scalar.ParseBool(truthy); !ok || !b {
+			t.Errorf("ParseBool(%T(%v)) = (%v, %v), want (true, true)", truthy, truthy, b, ok)
+		}
+	}
+	for _, falsy := range []any{
+		int(0), int8(0), int16(0), int32(0), int64(0),
+		uint(0), uint8(0), uint16(0), uint32(0), uint64(0),
+		float32(0), float64(0),
+	} {
+		if b, ok := scalar.ParseBool(falsy); !ok || b {
+			t.Errorf("ParseBool(%T(%v)) = (%v, %v), want (false, true)", falsy, falsy, b, ok)
+		}
+	}
+	for _, badBool := range []any{int(2), int8(-1), uint16(2), float32(1.5), float32(math.NaN())} {
+		if b, ok := scalar.ParseBool(badBool); ok {
+			t.Errorf("ParseBool(%T(%v)) = (%v, true), want false", badBool, badBool, b)
+		}
+	}
+
+	for _, tc := range []struct {
+		in   any
+		want int64
+	}{
+		{int(-7), -7},
+		{int8(-8), -8},
+		{int16(-16), -16},
+		{int32(-32), -32},
+		{uint(7), 7},
+		{uint8(8), 8},
+		{uint16(16), 16},
+		{uint32(32), 32},
+		{float32(42), 42},
+		{float32(-1 << 63), math.MinInt64},
+	} {
+		if got, ok := scalar.ParseInt(tc.in, ""); !ok || got != tc.want {
+			t.Errorf("ParseInt(%T(%v)) = (%d, %v), want (%d, true)", tc.in, tc.in, got, ok, tc.want)
+		}
+	}
+	for _, badInt := range []any{float32(1.5), float32(math.NaN()), float32(math.Inf(1)), float32(1 << 63)} {
+		if got, ok := scalar.ParseInt(badInt, ""); ok {
+			t.Errorf("ParseInt(%T(%v)) = (%d, true), want false", badInt, badInt, got)
+		}
+	}
+
+	for _, tc := range []struct {
+		in   any
+		want uint64
+	}{
+		{int(7), 7},
+		{int8(8), 8},
+		{int16(16), 16},
+		{int32(32), 32},
+		{uint(7), 7},
+		{uint8(8), 8},
+		{uint16(16), 16},
+		{uint32(32), 32},
+		{float32(42), 42},
+	} {
+		if got, neg, ok := scalar.ParseUint(tc.in, ""); !ok || neg || got != tc.want {
+			t.Errorf("ParseUint(%T(%v)) = (%d, %v, %v), want (%d, false, true)", tc.in, tc.in, got, neg, ok, tc.want)
+		}
+	}
+	for _, negIn := range []any{int(-1), int8(-2), int16(-3), int32(-4), float32(-5)} {
+		if got, neg, ok := scalar.ParseUint(negIn, ""); ok || !neg {
+			t.Errorf("ParseUint(%T(%v)) = (%d, %v, %v), want (0, true, false)", negIn, negIn, got, neg, ok)
+		}
+	}
+	for _, badUint := range []any{float32(1.5), float32(math.NaN()), float32(math.Inf(1)), float32(float64(uint64(1)<<63) * 2)} {
+		if got, neg, ok := scalar.ParseUint(badUint, ""); ok || neg {
+			t.Errorf("ParseUint(%T(%v)) = (%d, %v, %v), want (0, false, false)", badUint, badUint, got, neg, ok)
+		}
+	}
+}

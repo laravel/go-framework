@@ -203,9 +203,10 @@ type Input struct {
 	// Data's numeric values lose their spelling or precision.
 	NumberText map[jsontext.Pointer]string
 	// Defaults holds fallback values for omitted fields (such as pre-populated
-	// struct defaults in web.Request.QueryInto) so cross-field rules calling
-	// Field.Other compare against the effective default without satisfying
-	// presence rules like Required on the omitted field itself.
+	// struct defaults in web.Request.QueryInto) so non-implicit rules on those
+	// fields and cross-field rules calling Field.Other compare against the
+	// effective defaults without satisfying presence rules like Required on
+	// omitted fields.
 	Defaults map[string]any
 	// RuleResolver optionally invokes caller-specific Rules signatures on the
 	// root form, embedded structs, and nested structs.
@@ -245,9 +246,10 @@ func (v Validator) Validate(ctx context.Context, in Input) (Errors, error) {
 	// Group expanded matches by concrete pointer so rules from multiple
 	// declarations targeting the same field share Bail state cleanly.
 	type planned struct {
-		found match
-		group ruleGroupEntry
-		place place
+		found   match
+		group   ruleGroupEntry
+		place   place
+		leftOut bool
 	}
 	byPointer := map[jsontext.Pointer][]planned{}
 	var order []jsontext.Pointer
@@ -258,19 +260,21 @@ func (v Validator) Validate(ctx context.Context, in Input) (Errors, error) {
 				continue
 			}
 			place, _ := walkSegments(in.Type, found.segments)
-			if run.leftOut(found.segments, place.sometimes) {
+			leftOut := run.leftOut(found.segments, place.sometimes)
+			if leftOut && !run.hasDefaultAt(found.segments) {
 				continue
 			}
-			if len(g.optional) > 0 && run.absent(found.segments, g.optional) {
+			if len(g.optional) > 0 && run.absent(found.segments, g.optional) && !run.hasDefaultAt(found.segments) {
 				continue
 			}
 			if _, seen := byPointer[found.pointer]; !seen {
 				order = append(order, found.pointer)
 			}
 			byPointer[found.pointer] = append(byPointer[found.pointer], planned{
-				found: found,
-				group: g,
-				place: place,
+				found:   found,
+				group:   g,
+				place:   place,
+				leftOut: leftOut,
 			})
 		}
 	}
@@ -297,7 +301,7 @@ func (v Validator) Validate(ctx context.Context, in Input) (Errors, error) {
 				typ:        p.place.typ,
 				run:        run,
 			}
-			messages, stopped, err := run.checkOne(ctx, field, p.group.rules, bail)
+			messages, stopped, err := run.checkOne(ctx, field, p.group.rules, bail, p.leftOut)
 			if err != nil {
 				return nil, err
 			}
@@ -449,6 +453,16 @@ type repeatKey struct {
 	pattern string
 }
 
+type defaultFailureRecorder interface {
+	RecordDefaultFailure(field string, others []string)
+}
+
+type defaultCheckState struct {
+	called    bool
+	anyFound  bool
+	submitted []string
+}
+
 // run is one call to Validate.
 type run struct {
 	groups        []ruleGroupEntry
@@ -462,6 +476,16 @@ type run struct {
 	counts        map[repeatKey]map[any]int
 	numbers       map[jsontext.Pointer]string
 	invalidInputs map[jsontext.Pointer]Failure
+	defaultCheck  *defaultCheckState
+}
+
+func (r *run) hasDefaultAt(segments []string) bool {
+	if len(r.defaults) == 0 {
+		return false
+	}
+	v, ok := lookupSegments(r.defaults, segments)
+
+	return ok && !isBlank(v)
 }
 
 // field returns the field at ptr in the input.
@@ -510,14 +534,55 @@ func (r *run) absent(segments []string, optional []int) bool {
 	return false
 }
 
-func (r *run) checkOne(ctx context.Context, field Field, rules []Rule, bail bool) (messages []string, stopped bool, err error) {
+func (r *run) checkOne(ctx context.Context, field Field, rules []Rule, bail, leftOut bool) (messages []string, stopped bool, err error) {
+	var defVal any
+	hasDefault := false
+	if isBlank(field.Value) && len(r.defaults) > 0 {
+		if v, ok := lookupSegments(r.defaults, field.segments); ok && !isBlank(v) {
+			defVal, hasDefault = v, true
+		}
+	}
+
 	for _, rule := range rules {
 		if isBail(rule) {
 			continue
 		}
 
 		implicit := isImplicit(rule)
-		if !implicit && isBlank(field.Value) {
+		if implicit {
+			if leftOut {
+				continue
+			}
+		} else if isBlank(field.Value) {
+			if !hasDefault {
+				continue
+			}
+			defaultField := field
+			defaultField.Value = defVal
+			defaultField.Present = true
+
+			dc := &defaultCheckState{}
+			r.defaultCheck = dc
+			err := rule.Validate(ctx, defaultField)
+			r.defaultCheck = nil
+			if err == nil {
+				continue
+			}
+			var failure *Failure
+			if !errors.As(err, &failure) {
+				return nil, false, fmt.Errorf("validation: %s: %w", field.Path, err)
+			}
+			if dc.called && !dc.anyFound {
+				continue
+			}
+
+			messages = append(messages, r.message(defaultField, failure))
+			if rec, ok := r.resolver.(defaultFailureRecorder); ok {
+				rec.RecordDefaultFailure(field.Path, dc.submitted)
+			}
+			if bail {
+				return messages, true, nil
+			}
 			continue
 		}
 

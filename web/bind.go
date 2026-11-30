@@ -75,11 +75,66 @@ var (
 // which a field that decodes text, such as a numeric.Decimal, reads.
 func textOf(value any) (string, bool) {
 	switch value.(type) {
-	case string, float64, int64, uint64:
+	case string, float64, float32, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, numeric.Decimal:
 		return (validation.Field{Value: value}).String(), true
 	}
 
 	return "", false
+}
+
+// checkBindSchema panics when t (or any bindable field reachable from it)
+// uses a Go type that HTTP request binding can never decode into, such as a
+// non-empty interface, func, chan, complex number, uintptr, or unsafe.Pointer.
+func checkBindSchema(t reflect.Type) {
+	checkBindType(t, "", nil, map[reflect.Type]bool{})
+}
+
+func checkBindType(t reflect.Type, fieldName string, owner reflect.Type, seen map[reflect.Type]bool) {
+	if t == nil || t == fileType || t == filesType || t == timeType || t == dateType || t == decimalType {
+		return
+	}
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+		if t == timeType || t == dateType || t == decimalType {
+			return
+		}
+	}
+	if dot.Sometimes(t) {
+		checkBindType(t.Field(0).Type, fieldName, owner, seen)
+		return
+	}
+	if reflect.PointerTo(t).Implements(textUnmarshaler) {
+		return
+	}
+
+	switch t.Kind() {
+	case reflect.Interface:
+		if t.NumMethod() > 0 {
+			if owner != nil {
+				panic(fmt.Sprintf("web: field %s on %s has unbindable non-empty interface type %s; tag it json:\"-\", unexport it, or use a concrete type", fieldName, owner, t))
+			}
+			panic(fmt.Sprintf("web: cannot bind request input into non-empty interface type %s; use a concrete type", t))
+		}
+	case reflect.Func, reflect.Chan, reflect.Complex64, reflect.Complex128, reflect.Uintptr, reflect.UnsafePointer:
+		if owner != nil {
+			panic(fmt.Sprintf("web: field %s on %s has unbindable type %s; tag it json:\"-\", unexport it, or use a supported type", fieldName, owner, t))
+		}
+		panic(fmt.Sprintf("web: cannot bind request input into type %s; use a supported type", t))
+	case reflect.Slice, reflect.Array:
+		checkBindType(t.Elem(), fieldName, owner, seen)
+	case reflect.Map:
+		if t.Key().Kind() == reflect.String {
+			checkBindType(t.Elem(), fieldName, owner, seen)
+		}
+	case reflect.Struct:
+		if seen[t] {
+			return
+		}
+		seen[t] = true
+		for _, field := range dot.Fields(t) {
+			checkBindType(field.Type, field.Name, t, seen)
+		}
+	}
 }
 
 func (b *binder) fail(path jsontext.Pointer, rule string) {
@@ -140,6 +195,11 @@ func (b *binder) decode(target reflect.Value, value any, path jsontext.Pointer) 
 			b.fail(path, "invalid")
 		case target.NumMethod() == 0:
 			target.Set(reflect.ValueOf(b.uploaded(value, path)))
+		default:
+			if !b.preserveDefaults {
+				target.SetZero()
+			}
+			b.fail(path, "invalid")
 		}
 	case reflect.String:
 		if text, ok := value.(string); ok {
@@ -244,6 +304,11 @@ func (b *binder) decode(target reflect.Value, value any, path jsontext.Pointer) 
 			b.decodeItem(element, item, path.AppendToken(key))
 			target.SetMapIndex(reflect.ValueOf(key).Convert(target.Type().Key()), element)
 		}
+	default:
+		if !b.preserveDefaults {
+			target.SetZero()
+		}
+		b.fail(path, "invalid")
 	}
 }
 

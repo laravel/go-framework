@@ -18,6 +18,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 
 	laravel "go.laravel.com"
+	"go.laravel.com/date"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/numeric"
 	"go.laravel.com/validation"
@@ -3037,5 +3038,144 @@ func TestTypeOnlyFixedSizeArrayExpandsWhenOmittedOrNull(t *testing.T) {
 	// Sometimes[*[2]Item] does NOT expand when null.
 	if got := validateAs(t, reflect.TypeFor[sometimesPtrArrayForm](), validation.Rules{}, map[string]any{"items": nil}); len(got) != 0 {
 		t.Errorf("null sometimesPtrArrayForm produced unexpected errors: %v", got)
+	}
+}
+
+type DiamondSharedRole struct {
+	Role string
+}
+
+type DiamondLeftEmbed struct {
+	DiamondSharedRole
+}
+
+type DiamondRightEmbed struct {
+	DiamondSharedRole
+}
+
+func (r *DiamondRightEmbed) Rules() validation.Rules {
+	return validation.For(r, rule.Field(&r.Role, rule.NotIn("admin")))
+}
+
+type DiamondPtrLeftEmbed struct {
+	*DiamondSharedRole
+}
+
+func TestDiamondEmbeddingPanicsInsteadOfDroppingEmbeddedRules(t *testing.T) {
+	type valueDiamondForm struct {
+		DiamondLeftEmbed
+		DiamondRightEmbed
+		Title string `json:"title"`
+	}
+	type ptrDiamondForm struct {
+		DiamondPtrLeftEmbed
+		DiamondRightEmbed
+		Title string `json:"title"`
+	}
+
+	assertValidationPanics(t, `multiple fields with JSON name "Role"`, func() {
+		_, _ = (validation.Validator{}).Validate(t.Context(), validation.Input{
+			Type: reflect.TypeFor[valueDiamondForm](),
+			Data: map[string]any{"Role": "admin", "title": "hi"},
+		})
+	})
+	assertValidationPanics(t, `multiple fields with JSON name "Role"`, func() {
+		form := valueDiamondForm{}
+		_, _ = (validation.Validator{}).Validate(t.Context(), validation.Input{
+			Target: &form,
+			Data:   map[string]any{"Role": "admin", "title": "hi"},
+		})
+	})
+	assertValidationPanics(t, `multiple fields with JSON name "Role"`, func() {
+		_, _ = (validation.Validator{}).Validate(t.Context(), validation.Input{
+			Type: reflect.TypeFor[ptrDiamondForm](),
+			Data: map[string]any{"Role": "admin", "title": "hi"},
+		})
+	})
+}
+
+func TestTypeOnlyDistinctNormalizesLowercaseRFC3339TimestampsAndDates(t *testing.T) {
+	type scheduleForm struct {
+		Slots []time.Time `json:"slots"`
+		Days  []date.Date `json:"days"`
+	}
+	var f scheduleForm
+	rules := validation.For(&f,
+		rule.Field(&f.Slots, rule.Each(rule.Distinct)),
+		rule.Field(&f.Days, rule.Each(rule.Distinct)),
+	)
+
+	// Lowercase t/z, equivalent timezone offsets, and trailing fractional zeros are duplicates.
+	for _, slots := range [][]any{
+		{"2026-01-02T03:04:05Z", "2026-01-02t03:04:05z"},
+		{"2026-01-02t03:04:05z", "2026-01-02T05:04:05+02:00"},
+		{"2026-01-02t03:04:05.000z", "2026-01-02T03:04:05Z"},
+	} {
+		got := validateAs(t, reflect.TypeFor[scheduleForm](), rules, map[string]any{"slots": slots})
+		if len(got["slots.0"]) == 0 || len(got["slots.1"]) == 0 {
+			t.Errorf("Distinct(%v) = %v, want duplicate errors on slots.0 and slots.1", slots, got)
+		}
+	}
+
+	// Distinct instants (even with lowercase t/z) and distinct dates pass.
+	if got := validateAs(t, reflect.TypeFor[scheduleForm](), rules, map[string]any{
+		"slots": []any{"2026-01-02t03:04:05z", "2026-01-02t03:04:06z"},
+		"days":  []any{"2026-01-02", "2026-01-03"},
+	}); len(got) != 0 {
+		t.Errorf("Distinct unique timestamps/dates returned unexpected errors: %v", got)
+	}
+
+	// Duplicate dates fail Distinct.
+	gotDays := validateAs(t, reflect.TypeFor[scheduleForm](), rules, map[string]any{
+		"days": []any{"2026-01-02", "2026-01-02"},
+	})
+	if len(gotDays["days.0"]) == 0 || len(gotDays["days.1"]) == 0 {
+		t.Errorf("Distinct duplicate dates = %v, want errors on days.0 and days.1", gotDays)
+	}
+}
+
+type textNumToken string
+
+func (tk *textNumToken) UnmarshalText(text []byte) error {
+	*tk = textNumToken("tok:" + strings.TrimSpace(string(text)))
+	return nil
+}
+
+func (tk textNumToken) MarshalText() ([]byte, error) {
+	return []byte(tk), nil
+}
+
+func TestTypeOnlyBoolAndTextUnmarshalerRulesHandleNativeIntsAndFloat32(t *testing.T) {
+	type flagForm struct {
+		Admin  bool           `json:"admin"`
+		Flags  []bool         `json:"flags"`
+		Tokens []textNumToken `json:"tokens"`
+	}
+	var f flagForm
+	rules := validation.For(&f,
+		rule.Field(&f.Admin, rule.NotIn(true)),
+		rule.Field(&f.Flags, rule.DoesntContain(true)),
+		rule.Field(&f.Tokens, rule.Each(rule.Distinct)),
+	)
+
+	for _, one := range []any{
+		int(1), int8(1), int16(1), int32(1),
+		uint(1), uint8(1), uint16(1), uint32(1),
+		float32(1),
+	} {
+		got := validateAs(t, reflect.TypeFor[flagForm](), rules, map[string]any{
+			"admin":  one,
+			"flags":  []any{false, one},
+			"tokens": []any{"1", one},
+		})
+		if len(got["admin"]) == 0 {
+			t.Errorf("NotIn(true) with %T(1) passed, want failure", one)
+		}
+		if len(got["flags"]) == 0 {
+			t.Errorf("DoesntContain(true) with %T(1) passed, want failure", one)
+		}
+		if len(got["tokens.0"]) == 0 || len(got["tokens.1"]) == 0 {
+			t.Errorf("Distinct(TextUnmarshaler) with \"1\" and %T(1) = %v, want duplicate errors", one, got)
+		}
 	}
 }

@@ -14,6 +14,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"go.laravel.com/date"
+	"go.laravel.com/internal/datetime"
 	"go.laravel.com/internal/dot"
 	"go.laravel.com/internal/scalar"
 	"go.laravel.com/numeric"
@@ -102,6 +104,7 @@ func (f Field) Kind() Kind {
 var (
 	stringType          = reflect.TypeFor[string]()
 	timeType            = reflect.TypeFor[time.Time]()
+	dateType            = reflect.TypeFor[date.Date]()
 	decimalType         = reflect.TypeFor[numeric.Decimal]()
 	textMarshalerType   = reflect.TypeFor[encoding.TextMarshaler]()
 	textUnmarshalerType = reflect.TypeFor[encoding.TextUnmarshaler]()
@@ -468,9 +471,19 @@ func (f Field) Other(path string) Field {
 	}
 	if f.run != nil {
 		other.Value, other.Present = lookupSegments(f.run.data, concrete)
+		fromData := other.Present && !isBlank(other.Value)
 		if (!other.Present || other.Value == nil) && len(f.run.defaults) > 0 {
 			if defVal, ok := lookupSegments(f.run.defaults, concrete); ok {
 				other.Value, other.Present = defVal, true
+			}
+		}
+		if dc := f.run.defaultCheck; dc != nil {
+			dc.called = true
+			if other.Present && !isBlank(other.Value) {
+				dc.anyFound = true
+			}
+			if fromData && !slices.Contains(dc.submitted, other.Path) {
+				dc.submitted = append(dc.submitted, other.Path)
 			}
 		}
 		place, _ := walkSegments(f.run.root, concrete)
@@ -611,6 +624,22 @@ func (r *run) samenessKey(segments []string, value any, typ reflect.Type) any {
 
 	ptr := pointerOf(segments)
 	switch {
+	case typ == timeType:
+		if text, ok := value.(string); ok {
+			if parsed, ok := datetime.Time(text); ok {
+				if key, ok := boundSamenessKey(parsed); ok {
+					return key
+				}
+			}
+		}
+	case typ == dateType:
+		if text, ok := value.(string); ok {
+			if parsed, ok := datetime.Date(text); ok {
+				if key, ok := boundSamenessKey(date.Of(parsed)); ok {
+					return key
+				}
+			}
+		}
 	case typ.Kind() == reflect.Bool:
 		if b, ok := scalar.ParseBool(value); ok {
 			return "B:" + strconv.FormatBool(b) + ";"
@@ -622,7 +651,7 @@ func (r *run) samenessKey(segments []string, value any, typ reflect.Type) any {
 	case reflect.PointerTo(typ).Implements(textUnmarshalerType):
 		var text string
 		switch value.(type) {
-		case string, float64, int64, uint64:
+		case string, float64, float32, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, numeric.Decimal:
 			text = Field{Value: value, pointer: ptr, run: r}.NumberText()
 		default:
 			return sameness(value)
