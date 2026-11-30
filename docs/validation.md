@@ -1591,7 +1591,7 @@ func (ValidCoupon) Validate(ctx context.Context, field validation.Field) error {
 <a name="validating-data-without-a-request"></a>
 ### Validating data without a request
 
-Sometimes you'll need to check data that didn't come from a request, such as each row of a CSV file that a console command imports. Fill your struct and pass a pointer to it as the `Target` of a `validation.Input`. The validator reads the struct's fields directly and runs its `Rules` method, as `r.Validate` does for a form. `Unique` and `Exists` query the database that `ctx` carries:
+Sometimes you'll need to check data that didn't come from a request, such as each row of a CSV file that a console command imports. Fill your struct and pass a pointer to it to `validation.Validate`. It reads the struct's fields directly and runs its `Rules` method, as `r.Validate` does for a form. `Unique` and `Exists` query the database that `ctx` carries:
 
 ```go
 package imports
@@ -1624,15 +1624,62 @@ func checkRow(ctx context.Context, row []string) (ImportedUser, validation.Error
 		Email: row[1],
 	}
 
-	failed, err := validation.Validator{}.Validate(ctx, validation.Input{
-		Target: &user,
-	})
+	failed, err := validation.Validate(ctx, &user)
 
 	return user, failed, err
 }
 ```
 
-`Validate` returns the fields that failed, in the order the struct declares them, and an empty list when the row passes. Each `validation.FieldError` holds a field's path and messages. Without request data, zero values such as an empty string, a `nil` pointer or slice, or a zero `time.Time` count as missing for `rule.Required`.
+If a struct doesn't define a `Rules` method, or you want to check it with one-off rules instead, pass `rule.Field` arguments directly to `validation.Validate`:
+
+```go
+failed, err := validation.Validate(ctx, &user,
+	rule.Field(&user.Name, rule.Required, rule.Max(255)),
+	rule.Field(&user.Email, rule.Required, rule.Email, model.Unique[models.User]()),
+)
+```
+
+`Validate` returns the fields that failed, in the order the struct declares them, and an empty list when the row passes. A non-nil `err` means a rule couldn't complete, such as a failed database query, rather than invalid data. Without request data, zero values such as an empty string, a `nil` pointer or slice, or a zero `time.Time` count as missing for `rule.Required`.
+
+To inspect the failures in a command or background job, loop over `failed.All` to visit each field and its messages in order, or call `failed.Messages` to read the messages for a single field:
+
+```go
+if err != nil {
+	return err
+}
+
+for field, messages := range failed.All() {
+	for _, message := range messages {
+		fmt.Printf("%s: %s\n", field, message)
+	}
+}
+
+emailErrors := failed.Messages("email")
+```
+
+If you call `validation.Validate` inside an HTTP handler, pass `r` as the context and return any failures with `web.InvalidErrors`. Laravel redirects a browser back to the form with the errors, or gives an API client a `422` JSON response that lists them:
+
+```go
+func Import(r *web.Request) *web.Response {
+	user := ImportedUser{
+		Name:  "Taylor",
+		Email: "not-an-email",
+	}
+
+	failed, err := validation.Validate(r, &user)
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	if len(failed) > 0 {
+		return web.InvalidErrors(failed)
+	}
+
+	// Store the user...
+
+	return web.RedirectRoute("users.index")
+}
+```
 
 <a name="testing"></a>
 ## Testing
