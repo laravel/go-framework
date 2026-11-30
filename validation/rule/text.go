@@ -262,15 +262,21 @@ func unmarshalTextField(f validation.Field) (any, bool) {
 	}
 	switch typ {
 	case timeType:
-		if text, ok := f.Value.(string); ok {
-			if parsed, ok := datetime.Time(text); ok {
+		switch v := f.Value.(type) {
+		case time.Time:
+			return v, true
+		case string:
+			if parsed, ok := datetime.Time(v); ok {
 				return parsed, true
 			}
 		}
 		return nil, false
 	case dateType:
-		if text, ok := f.Value.(string); ok {
-			if parsed, ok := datetime.Date(text); ok {
+		switch v := f.Value.(type) {
+		case date.Date:
+			return v, true
+		case string:
+			if parsed, ok := datetime.Date(v); ok {
 				return date.Of(parsed), true
 			}
 		}
@@ -361,6 +367,14 @@ func matchesScalar(f validation.Field, target scalarTarget, allowCheckbox bool) 
 		}
 	} else if unmarshaled, ok := unmarshalTextField(f); ok {
 		if matched, handled := matchesBoundScalar(unmarshaled, f, target, allowCheckbox); handled {
+			return matched
+		}
+	} else if _, isTime := f.Value.(time.Time); isTime {
+		if matched, handled := matchesBoundScalar(f.Value, f, target, allowCheckbox); handled {
+			return matched
+		}
+	} else if _, isDate := f.Value.(date.Date); isDate {
+		if matched, handled := matchesBoundScalar(f.Value, f, target, allowCheckbox); handled {
 			return matched
 		}
 	}
@@ -476,6 +490,12 @@ func equalFields(a, b validation.Field) bool {
 					return ta.Equal(tb)
 				}
 			}
+		}
+	}
+
+	if ta, okA := a.Value.(time.Time); okA {
+		if tb, okB := b.Value.(time.Time); okB {
+			return ta.Equal(tb)
 		}
 	}
 

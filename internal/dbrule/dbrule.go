@@ -43,7 +43,7 @@ func QueryValue(f validation.Field) (any, bool) {
 	}
 
 	switch v := f.Value.(type) {
-	case string, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, bool, numeric.Decimal:
+	case string, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, bool, numeric.Decimal, time.Time, date.Date:
 	case float64:
 		if math.IsNaN(v) || math.IsInf(v, 0) {
 			return nil, false
@@ -117,15 +117,21 @@ func isScalar(value any) bool {
 func coerceScalar(f validation.Field, typ reflect.Type) (any, bool) {
 	switch typ {
 	case timeType:
-		if text, ok := f.Value.(string); ok {
-			if parsed, ok := datetime.Time(text); ok {
+		switch v := f.Value.(type) {
+		case time.Time:
+			return v, true
+		case string:
+			if parsed, ok := datetime.Time(v); ok {
 				return parsed, true
 			}
 		}
 		return nil, false
 	case dateType:
-		if text, ok := f.Value.(string); ok {
-			if parsed, ok := datetime.Date(text); ok {
+		switch v := f.Value.(type) {
+		case date.Date:
+			return v, true
+		case string:
+			if parsed, ok := datetime.Date(v); ok {
 				return date.Of(parsed), true
 			}
 		}

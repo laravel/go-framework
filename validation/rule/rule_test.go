@@ -3179,3 +3179,90 @@ func TestTypeOnlyBoolAndTextUnmarshalerRulesHandleNativeIntsAndFloat32(t *testin
 		}
 	}
 }
+
+func TestTypeOnlyRulesHandleNativeTimeAndDateInInputData(t *testing.T) {
+	utc := time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC)
+	plus2 := time.Date(2026, time.January, 2, 5, 4, 5, 0, time.FixedZone("EET", 2*3600))
+	later := time.Date(2026, time.January, 2, 4, 0, 0, 0, time.UTC)
+	day1 := date.Date{Year: 2026, Month: time.January, Day: 2}
+	day2 := date.Date{Year: 2026, Month: time.January, Day: 3}
+
+	type scheduleForm struct {
+		At       time.Time   `json:"at"`
+		OtherAt  time.Time   `json:"other_at"`
+		SameAt   time.Time   `json:"same_at"`
+		Slots    []time.Time `json:"slots"`
+		Day      date.Date   `json:"day"`
+		OtherDay date.Date   `json:"other_day"`
+		Days     []date.Date `json:"days"`
+		AnyAt    any         `json:"any_at"`
+		AnyOther any         `json:"any_other"`
+		AnySlots []any       `json:"any_slots"`
+		AnyDay   any         `json:"any_day"`
+		AnyDays  []any       `json:"any_days"`
+	}
+	var f scheduleForm
+	rules := validation.For(&f,
+		rule.Field(&f.At, rule.NotIn("2026-01-02T03:04:05Z"), rule.Different(&f.OtherAt)),
+		rule.Field(&f.SameAt, rule.Same(&f.OtherAt)),
+		rule.Field(&f.Slots, rule.Each(rule.Distinct)),
+		rule.Field(&f.Day, rule.NotIn("2026-01-02"), rule.Different(&f.OtherDay)),
+		rule.Field(&f.Days, rule.Each(rule.Distinct)),
+		rule.Field(&f.AnyAt, rule.NotIn("2026-01-02T03:04:05Z"), rule.Different(&f.AnyOther)),
+		rule.Field(&f.AnySlots, rule.Each(rule.Distinct)),
+		rule.Field(&f.AnyDay, rule.NotIn("2026-01-02")),
+		rule.Field(&f.AnyDays, rule.Each(rule.Distinct)),
+	)
+
+	// Matching native time.Time (even in a different *time.Location) and date.Date
+	// must fail NotIn, Different, and Distinct, while passing Same.
+	got := validateAs(t, reflect.TypeFor[scheduleForm](), rules, map[string]any{
+		"at":        plus2,
+		"other_at":  utc,
+		"same_at":   plus2,
+		"slots":     []any{utc, plus2},
+		"day":       day1,
+		"other_day": day1,
+		"days":      []any{day1, day1},
+		"any_at":    plus2,
+		"any_other": utc,
+		"any_slots": []any{utc, plus2},
+		"any_day":   day1,
+		"any_days":  []any{day1, day1},
+	})
+	for _, field := range []string{"at", "slots.0", "slots.1", "day", "days.0", "days.1", "any_at", "any_slots.0", "any_slots.1", "any_day", "any_days.0", "any_days.1"} {
+		if len(got[field]) == 0 {
+			t.Errorf("expected validation failure on %q, got %v", field, got)
+		}
+	}
+	if len(got["at"]) < 2 {
+		t.Errorf("expected both NotIn and Different failures on at, got %v", got["at"])
+	}
+	if len(got["day"]) < 2 {
+		t.Errorf("expected both NotIn and Different failures on day, got %v", got["day"])
+	}
+	if len(got["any_at"]) < 2 {
+		t.Errorf("expected both NotIn and Different failures on any_at, got %v", got["any_at"])
+	}
+	if len(got["same_at"]) != 0 {
+		t.Errorf("Same on equal instants in different locations failed: %v", got["same_at"])
+	}
+
+	// Distinct native time.Time and date.Date values must pass NotIn, Different, and Distinct.
+	if got := validateAs(t, reflect.TypeFor[scheduleForm](), rules, map[string]any{
+		"at":        later,
+		"other_at":  utc,
+		"same_at":   plus2,
+		"slots":     []any{utc, later},
+		"day":       day2,
+		"other_day": day1,
+		"days":      []any{day1, day2},
+		"any_at":    later,
+		"any_other": utc,
+		"any_slots": []any{utc, later},
+		"any_day":   day2,
+		"any_days":  []any{day1, day2},
+	}); len(got) != 0 {
+		t.Errorf("distinct native time.Time/date.Date values returned unexpected errors: %v", got)
+	}
+}

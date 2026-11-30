@@ -298,6 +298,10 @@ func (f Field) String() string {
 		return strconv.FormatUint(value, 10)
 	case numeric.Decimal:
 		return value.String()
+	case time.Time:
+		return value.Format(time.RFC3339Nano)
+	case date.Date:
+		return value.String()
 	case bool:
 		return strconv.FormatBool(value)
 	}
@@ -471,15 +475,16 @@ func (f Field) Other(path string) Field {
 	}
 	if f.run != nil {
 		other.Value, other.Present = lookupSegments(f.run.data, concrete)
-		fromData := other.Present && !isBlank(other.Value)
+		fromData := other.Present
 		if (!other.Present || other.Value == nil) && len(f.run.defaults) > 0 {
 			if defVal, ok := lookupSegments(f.run.defaults, concrete); ok {
 				other.Value, other.Present = defVal, true
+				fromData = false
 			}
 		}
 		if dc := f.run.defaultCheck; dc != nil {
 			dc.called = true
-			if other.Present && !isBlank(other.Value) {
+			if fromData || (other.Present && !isBlank(other.Value)) {
 				dc.anyFound = true
 			}
 			if fromData && !slices.Contains(dc.submitted, other.Path) {
@@ -535,10 +540,12 @@ func (f Field) Repeated() bool {
 
 	var base jsontext.Pointer
 	var start any = f.run.data
+	var defStart any = f.run.defaults
 	baseType := f.run.root
 	if len(f.base) > 0 {
 		base = pointerOf(f.base)
 		start, _ = lookupSegments(f.run.data, f.base)
+		defStart, _ = lookupSegments(f.run.defaults, f.base)
 		place, _ := walkSegments(f.run.root, f.base)
 		baseType = place.typ
 	}
@@ -548,7 +555,7 @@ func (f Field) Repeated() bool {
 	counts, ok := f.run.counts[key]
 	if !ok {
 		counts = map[any]int{}
-		for _, found := range expandScoped(start, baseType, nil, true, pattern) {
+		for _, found := range expandScoped(start, defStart, baseType, nil, true, pattern) {
 			fullSegs := found.segments
 			if len(f.base) > 0 {
 				fullSegs = append(slices.Clip(f.base), found.segments...)
@@ -556,7 +563,13 @@ func (f Field) Repeated() bool {
 			if f.run.hasInvalidUnder(pointerOf(fullSegs)) {
 				continue
 			}
-			counts[f.run.samenessKey(fullSegs, found.value, f.typ)]++
+			val := found.value
+			if isBlank(val) && len(f.run.defaults) > 0 {
+				if defVal, ok := lookupSegments(f.run.defaults, fullSegs); ok && !isBlank(defVal) {
+					val = defVal
+				}
+			}
+			counts[f.run.samenessKey(fullSegs, val, f.typ)]++
 		}
 		f.run.counts[key] = counts
 	}
@@ -625,16 +638,26 @@ func (r *run) samenessKey(segments []string, value any, typ reflect.Type) any {
 	ptr := pointerOf(segments)
 	switch {
 	case typ == timeType:
-		if text, ok := value.(string); ok {
-			if parsed, ok := datetime.Time(text); ok {
+		switch v := value.(type) {
+		case time.Time:
+			if key, ok := boundSamenessKey(v); ok {
+				return key
+			}
+		case string:
+			if parsed, ok := datetime.Time(v); ok {
 				if key, ok := boundSamenessKey(parsed); ok {
 					return key
 				}
 			}
 		}
 	case typ == dateType:
-		if text, ok := value.(string); ok {
-			if parsed, ok := datetime.Date(text); ok {
+		switch v := value.(type) {
+		case date.Date:
+			if key, ok := boundSamenessKey(v); ok {
+				return key
+			}
+		case string:
+			if parsed, ok := datetime.Date(v); ok {
 				if key, ok := boundSamenessKey(date.Of(parsed)); ok {
 					return key
 				}
@@ -976,7 +999,11 @@ func parseExactRat(value any, numberText string) (*big.Rat, bool) {
 // sameness returns a key that two values share when Repeated counts them as
 // the same.
 func sameness(value any) string {
-	switch value.(type) {
+	switch v := value.(type) {
+	case time.Time:
+		return "T:" + v.UTC().Format(time.RFC3339Nano) + ";"
+	case date.Date:
+		return "D:" + v.String() + ";"
 	case []any, map[string]any:
 		raw, _ := json.Marshal(value, json.Deterministic(true))
 		return string(raw)

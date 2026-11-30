@@ -5,7 +5,9 @@ import (
 	"math"
 	"reflect"
 	"testing"
+	"time"
 
+	"go.laravel.com/date"
 	"go.laravel.com/internal/dbrule"
 	"go.laravel.com/numeric"
 	"go.laravel.com/validation"
@@ -119,5 +121,81 @@ func TestQueryValueSupportsNativeIntsAndFloat32(t *testing.T) {
 	}
 	if captured["signed"] != int64(12) || captured["unsigned"] != uint64(34) || captured["active"] != true || captured["code"] != customTextCode("code:5") {
 		t.Errorf("float32 coerced QueryValues = %#v", captured)
+	}
+}
+
+func TestQueryValueSupportsNativeTimeAndDate(t *testing.T) {
+	when := time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC)
+	day := date.Date{Year: 2026, Month: time.January, Day: 2}
+
+	if got, ok := dbrule.QueryValue(validation.Field{Value: when}); !ok || !when.Equal(got.(time.Time)) {
+		t.Errorf("QueryValue(untyped time.Time) = (%#v, %v), want (%v, true)", got, ok, when)
+	}
+	if got, ok := dbrule.QueryValue(validation.Field{Value: day}); !ok || got != day {
+		t.Errorf("QueryValue(untyped date.Date) = (%#v, %v), want (%v, true)", got, ok, day)
+	}
+
+	type eventRow struct {
+		At    time.Time `json:"at"`
+		Day   date.Date `json:"day"`
+		Label string    `json:"label"`
+	}
+
+	captured := map[string]any{}
+	rejected := map[string]bool{}
+	inspect := func(key string) validation.Rule {
+		return rule.Func(func(_ context.Context, f validation.Field) error {
+			if val, ok := dbrule.QueryValue(f); ok {
+				captured[key] = val
+			} else {
+				rejected[key] = true
+			}
+			return nil
+		})
+	}
+
+	var f eventRow
+	rules := validation.For(&f,
+		rule.Field(&f.At, inspect("at")),
+		rule.Field(&f.Day, inspect("day")),
+		rule.Field(&f.Label, inspect("label")),
+	)
+
+	errs, err := validation.Validator{Rules: rules}.Validate(t.Context(), validation.Input{
+		Type: reflect.TypeFor[eventRow](),
+		Data: map[string]any{
+			"at":    when,
+			"day":   day,
+			"label": when,
+		},
+	})
+	if err != nil || len(errs) > 0 {
+		t.Fatalf("Validate failed: err=%v errs=%v", err, errs)
+	}
+	if gotAt, ok := captured["at"].(time.Time); !ok || !gotAt.Equal(when) {
+		t.Errorf("typed time.Time QueryValue = %#v, want %v", captured["at"], when)
+	}
+	if captured["day"] != day {
+		t.Errorf("typed date.Date QueryValue = %#v, want %v", captured["day"], day)
+	}
+	if !rejected["label"] {
+		t.Errorf("expected time.Time on string field to be rejected, captured=%#v", captured["label"])
+	}
+
+	// Cross-type mismatches (date.Date on time.Time field, time.Time on date.Date field) are rejected.
+	captured = map[string]any{}
+	rejected = map[string]bool{}
+	errs, err = validation.Validator{Rules: rules}.Validate(t.Context(), validation.Input{
+		Type: reflect.TypeFor[eventRow](),
+		Data: map[string]any{
+			"at":  day,
+			"day": when,
+		},
+	})
+	if err != nil || len(errs) > 0 {
+		t.Fatalf("Validate(mismatch) failed: err=%v errs=%v", err, errs)
+	}
+	if !rejected["at"] || !rejected["day"] {
+		t.Errorf("expected cross-type mismatches to be rejected: captured=%#v rejected=%#v", captured, rejected)
 	}
 }

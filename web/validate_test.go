@@ -3546,3 +3546,547 @@ func TestUntaggedEmbeddedInterfacesPreservedAndUnbindableFieldsPanic(t *testing.
 		_, _ = r.Validate[webDiamondForm]()
 	})
 }
+
+type queryDefaultSliceMapForm struct {
+	Tags   []string                                `json:"tags"`
+	PtrTag *[]string                               `json:"ptr_tags"`
+	OptTag validation.Sometimes[[]string]          `json:"opt_tags"`
+	Meta   map[string]string                       `json:"meta"`
+	PtrMap *map[string]string                      `json:"ptr_meta"`
+	OptMap validation.Sometimes[map[string]string] `json:"opt_meta"`
+	Scores []int                                   `json:"scores"`
+	Limits map[string]int                          `json:"limits"`
+	Matrix [][]int                                 `json:"matrix"`
+	Groups map[string][]string                     `json:"groups"`
+	Ban    string                                  `json:"ban"`
+	Cap    int                                     `json:"cap"`
+	Mode   string                                  `json:"mode"`
+	Page   int                                     `json:"page"`
+}
+
+func (f *queryDefaultSliceMapForm) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Tags, rule.Each(rule.Required, rule.Different(&f.Ban)), rule.When(f.Mode == "strict", rule.Each(rule.In("only")))),
+		rule.Field(&f.PtrTag, rule.Each(rule.Different(&f.Ban))),
+		rule.Field(&f.OptTag, rule.Each(rule.Different(&f.Ban))),
+		rule.Field(&f.Meta, rule.Each(rule.Required, rule.Different(&f.Ban)), rule.When(f.Mode == "strict_map", rule.Each(rule.In("only")))),
+		rule.Field(&f.PtrMap, rule.Each(rule.Different(&f.Ban))),
+		rule.Field(&f.OptMap, rule.Each(rule.Different(&f.Ban))),
+		rule.Field(&f.Scores, rule.Each(rule.LTE(&f.Cap))),
+		rule.Field(&f.Limits, rule.Each(rule.LTE(&f.Cap))),
+		rule.Field(&f.Matrix, rule.Each(rule.Each(rule.LTE(&f.Cap)))),
+		rule.Field(&f.Groups, rule.Each(rule.Each(rule.Different(&f.Ban)))),
+		rule.Field(&f.Page, rule.Min(1)),
+	)
+}
+
+type queryStrictSliceMapForm struct {
+	Tags []string          `json:"tags"`
+	Meta map[string]string `json:"meta"`
+	Ban  string            `json:"ban"`
+}
+
+func (f *queryStrictSliceMapForm) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Tags, rule.Required, rule.Each(rule.Different(&f.Ban))),
+		rule.Field(&f.Meta, rule.Required, rule.Each(rule.Different(&f.Ban))),
+	)
+}
+
+func TestQueryIntoEnforcesEachRulesOnOmittedDefaultSlicesAndMaps(t *testing.T) {
+	c := client(t, func(r *web.Request) *web.Response {
+		ptrTags := []string{"ptr_a"}
+		ptrMeta := map[string]string{"pk": "pm_a"}
+		f := queryDefaultSliceMapForm{
+			Tags:   []string{"alpha", "beta"},
+			PtrTag: &ptrTags,
+			OptTag: validation.Sometimes[[]string]{Value: []string{"opt_a"}, Present: true},
+			Meta:   map[string]string{"k1": "m_alpha"},
+			PtrMap: &ptrMeta,
+			OptMap: validation.Sometimes[map[string]string]{Value: map[string]string{"ok": "om_a"}, Present: true},
+			Scores: []int{10, 30},
+			Limits: map[string]int{"max": 40},
+			Matrix: [][]int{{5, 25}, {50}},
+			Groups: map[string][]string{"eng": {"go", "rust"}},
+			Ban:    "none",
+			Cap:    100,
+			Mode:   "open",
+			Page:   1,
+		}
+		if err := r.QueryInto(&f); err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(map[string]any{
+			"tags": f.Tags,
+			"meta": f.Meta,
+			"ban":  f.Ban,
+			"cap":  f.Cap,
+			"mode": f.Mode,
+			"page": f.Page,
+		})
+	}).WithHeader("Accept", "application/json")
+
+	// Omitted slices/maps with Each(Required, ...) succeed on GET / with defaults intact.
+	c.Get("/").AssertOK().AssertJSON(map[string]any{
+		"tags": []string{"alpha", "beta"},
+		"meta": map[string]string{"k1": "m_alpha"},
+		"ban":  "none",
+		"cap":  100,
+		"mode": "open",
+		"page": 1,
+	})
+
+	// Submitting ban matching an omitted default element in slice, *slice, Sometimes[slice],
+	// map, *map, Sometimes[map], or nested map[string][]string drops ONLY ban and keeps page.
+	for _, banned := range []string{"alpha", "ptr_a", "opt_a", "m_alpha", "pm_a", "om_a", "rust"} {
+		c.Get("/?ban=" + banned + "&page=3").AssertOK().AssertJSON(map[string]any{
+			"tags": []string{"alpha", "beta"},
+			"meta": map[string]string{"k1": "m_alpha"},
+			"ban":  "none",
+			"cap":  100,
+			"mode": "open",
+			"page": 3,
+		})
+	}
+
+	// Non-conflicting ban is accepted.
+	c.Get("/?ban=gamma&page=2").AssertOK().AssertJSON(map[string]any{
+		"tags": []string{"alpha", "beta"},
+		"meta": map[string]string{"k1": "m_alpha"},
+		"ban":  "gamma",
+		"cap":  100,
+		"mode": "open",
+		"page": 2,
+	})
+
+	// Each(LTE(&f.Cap)) on omitted []int, map[string]int, and [][]int drops conflicting cap.
+	for _, lowCap := range []string{"20", "35", "45"} {
+		c.Get("/?cap=" + lowCap + "&page=4").AssertOK().AssertJSON(map[string]any{
+			"tags": []string{"alpha", "beta"},
+			"meta": map[string]string{"k1": "m_alpha"},
+			"ban":  "none",
+			"cap":  100,
+			"mode": "open",
+			"page": 4,
+		})
+	}
+	c.Get("/?cap=60&page=4").AssertOK().AssertJSON(map[string]any{
+		"tags": []string{"alpha", "beta"},
+		"meta": map[string]string{"k1": "m_alpha"},
+		"ban":  "none",
+		"cap":  60,
+		"mode": "open",
+		"page": 4,
+	})
+
+	// rule.When(..., rule.Each(rule.In(...))) on omitted default slice and map drops mode.
+	c.Get("/?mode=strict").AssertOK().AssertJSON(map[string]any{
+		"tags": []string{"alpha", "beta"},
+		"meta": map[string]string{"k1": "m_alpha"},
+		"ban":  "none",
+		"cap":  100,
+		"mode": "open",
+		"page": 1,
+	})
+	c.Get("/?mode=strict_map").AssertOK().AssertJSON(map[string]any{
+		"tags": []string{"alpha", "beta"},
+		"meta": map[string]string{"k1": "m_alpha"},
+		"ban":  "none",
+		"cap":  100,
+		"mode": "open",
+		"page": 1,
+	})
+
+	// Explicitly submitting a blank slice element fails Each(Required) and restores defaults.
+	c.Get("/?tags[]=").AssertOK().AssertJSON(map[string]any{
+		"tags": []string{"alpha", "beta"},
+		"meta": map[string]string{"k1": "m_alpha"},
+		"ban":  "none",
+		"cap":  100,
+		"mode": "open",
+		"page": 1,
+	})
+
+	// Strict rule.Required on the slice/map itself still rejects omitted defaults with 400.
+	cStrict := client(t, func(r *web.Request) *web.Response {
+		f := queryStrictSliceMapForm{
+			Tags: []string{"alpha"},
+			Meta: map[string]string{"k": "v"},
+		}
+		if err := r.QueryInto(&f); err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(f)
+	}).WithHeader("Accept", "application/json")
+
+	cStrict.Get("/").
+		AssertStatus(http.StatusBadRequest).
+		AssertJSONPath("errors.tags", []string{"The tags field is required."}).
+		AssertJSONPath("errors.meta", []string{"The meta field is required."})
+}
+
+type queryArrayRange struct {
+	Min int `json:"min"`
+	Max int `json:"max"`
+}
+
+func (rg *queryArrayRange) Rules() validation.Rules {
+	return validation.For(rg,
+		rule.Field(&rg.Max, rule.Different(&rg.Min), rule.Func(func(_ context.Context, field validation.Field) error {
+			raw, ok := field.Input()["cap"]
+			if !ok {
+				return nil
+			}
+			capField := validation.Field{Value: raw}
+			limit, ok := capField.Number()
+			if !ok {
+				return nil
+			}
+			val, ok := field.Number()
+			if ok && val > limit {
+				return field.Fail("The :attribute exceeds cap.")
+			}
+			return nil
+		})),
+	)
+}
+
+type queryArrayStructForm struct {
+	Cap    int                `json:"cap"`
+	Ranges [2]queryArrayRange `json:"ranges"`
+}
+
+type queryArrayPtrStructForm struct {
+	Cap    int                 `json:"cap"`
+	Ranges [2]*queryArrayRange `json:"ranges"`
+}
+
+func TestQueryIntoFixedSizeArrayStructsClearStaleDefaultsAndValidateOmitted(t *testing.T) {
+	cVal := client(t, func(r *web.Request) *web.Response {
+		f := queryArrayStructForm{
+			Cap:    200,
+			Ranges: [2]queryArrayRange{{Min: 50, Max: 100}, {Min: 60, Max: 120}},
+		}
+		if err := r.QueryInto(&f); err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(f)
+	}).WithHeader("Accept", "application/json")
+
+	// Submitting partial element on index 0 or non-contiguous index 1 zeroes array elements
+	// before decoding instead of leaking stale Min=50 (which would violate Different(&rg.Min)
+	// with max=50!).
+	cVal.Get("/?ranges[0][max]=50").AssertOK().AssertJSON(map[string]any{
+		"cap": 200,
+		"ranges": []any{
+			map[string]any{"min": 0, "max": 50},
+			map[string]any{"min": 0, "max": 0},
+		},
+	})
+	cVal.Get("/?ranges[1][max]=50").AssertOK().AssertJSON(map[string]any{
+		"cap": 200,
+		"ranges": []any{
+			map[string]any{"min": 0, "max": 50},
+			map[string]any{"min": 0, "max": 0},
+		},
+	})
+	// Invalid submitted range (min == max violates Different) reverts to the saved default array.
+	cVal.Get("/?ranges[0][min]=30&ranges[0][max]=30").AssertOK().AssertJSON(map[string]any{
+		"cap": 200,
+		"ranges": []any{
+			map[string]any{"min": 50, "max": 100},
+			map[string]any{"min": 60, "max": 120},
+		},
+	})
+	// When ranges is omitted, element rules still run against default array values.
+	cVal.Get("/?cap=10").AssertOK().AssertJSON(map[string]any{
+		"cap": 200,
+		"ranges": []any{
+			map[string]any{"min": 50, "max": 100},
+			map[string]any{"min": 60, "max": 120},
+		},
+	})
+	cVal.Get("/?cap=150").AssertOK().AssertJSON(map[string]any{
+		"cap": 150,
+		"ranges": []any{
+			map[string]any{"min": 50, "max": 100},
+			map[string]any{"min": 60, "max": 120},
+		},
+	})
+
+	// Same checks for [2]*queryArrayRange without mutating caller's shared pointers.
+	shared0 := &queryArrayRange{Min: 50, Max: 100}
+	shared1 := &queryArrayRange{Min: 60, Max: 120}
+	cPtr := client(t, func(r *web.Request) *web.Response {
+		f := queryArrayPtrStructForm{
+			Cap:    200,
+			Ranges: [2]*queryArrayRange{shared0, shared1},
+		}
+		if err := r.QueryInto(&f); err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(f)
+	}).WithHeader("Accept", "application/json")
+
+	cPtr.Get("/?ranges[0][max]=50").AssertOK().AssertJSON(map[string]any{
+		"cap": 200,
+		"ranges": []any{
+			map[string]any{"min": 0, "max": 50},
+			nil,
+		},
+	})
+	cPtr.Get("/?ranges[1][max]=50").AssertOK().AssertJSON(map[string]any{
+		"cap": 200,
+		"ranges": []any{
+			map[string]any{"min": 0, "max": 50},
+			nil,
+		},
+	})
+	cPtr.Get("/?cap=10").AssertOK().AssertJSON(map[string]any{
+		"cap": 200,
+		"ranges": []any{
+			map[string]any{"min": 50, "max": 100},
+			map[string]any{"min": 60, "max": 120},
+		},
+	})
+	if shared0.Min != 50 || shared0.Max != 100 || shared1.Min != 60 || shared1.Max != 120 {
+		t.Fatalf("caller's shared array element pointers were mutated: %+v %+v", shared0, shared1)
+	}
+}
+
+type queryBlankSiblingSame struct {
+	Primary   string `json:"primary"`
+	Secondary string `json:"secondary"`
+	Page      int    `json:"page"`
+}
+
+func (f *queryBlankSiblingSame) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Primary, rule.Same(&f.Secondary)),
+	)
+}
+
+type queryBlankSiblingDates struct {
+	Start string `json:"start"`
+	End   string `json:"end"`
+	Page  int    `json:"page"`
+}
+
+func (f *queryBlankSiblingDates) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Start, rule.BeforeOrEqual(&f.End)),
+	)
+}
+
+func TestQueryIntoCatchesBlankSiblingWithoutConvertEmptyStrings(t *testing.T) {
+	// Without ConvertEmptyStrings, ?secondary= sends secondary:"" in data.
+	// Omitted Primary default must compare against it, fail Same, and drop secondary.
+	cSame := client(t, func(r *web.Request) *web.Response {
+		f := queryBlankSiblingSame{Primary: "alpha", Secondary: "alpha", Page: 1}
+		if err := r.QueryInto(&f); err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(f)
+	}).WithHeader("Accept", "application/json")
+
+	cSame.Get("/?secondary=&page=3").AssertOK().AssertJSON(map[string]any{
+		"primary":   "alpha",
+		"secondary": "alpha",
+		"page":      3,
+	})
+
+	// Truly absent sibling (omitted from query and zero default) still skips the check.
+	cSameZero := client(t, func(r *web.Request) *web.Response {
+		f := queryBlankSiblingSame{Primary: "alpha", Page: 1}
+		if err := r.QueryInto(&f); err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(f)
+	}).WithHeader("Accept", "application/json")
+
+	cSameZero.Get("/").AssertOK().AssertJSON(map[string]any{
+		"primary":   "alpha",
+		"secondary": "",
+		"page":      1,
+	})
+
+	// Same for BeforeOrEqual when ?end= is blank without ConvertEmptyStrings.
+	cDate := client(t, func(r *web.Request) *web.Response {
+		f := queryBlankSiblingDates{Start: "2026-01-01", End: "2026-01-31", Page: 1}
+		if err := r.QueryInto(&f); err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(f)
+	}).WithHeader("Accept", "application/json")
+
+	cDate.Get("/?end=&page=2").AssertOK().AssertJSON(map[string]any{
+		"start": "2026-01-01",
+		"end":   "2026-01-31",
+		"page":  2,
+	})
+}
+
+type queryRequiredDateRange struct {
+	Start date.Date `json:"start"`
+	End   date.Date `json:"end"`
+}
+
+func (d *queryRequiredDateRange) Rules() validation.Rules {
+	return validation.For(d,
+		rule.Field(&d.Start, rule.Required),
+		rule.Field(&d.End, rule.Required, rule.AfterOrEqual(&d.Start)),
+	)
+}
+
+type queryPartialRequiredDateRange struct {
+	Start date.Date `json:"start"`
+	End   date.Date `json:"end"`
+}
+
+func (d *queryPartialRequiredDateRange) Rules() validation.Rules {
+	return validation.For(d,
+		rule.Field(&d.Start, rule.Required),
+		rule.Field(&d.End, rule.AfterOrEqual(&d.Start)),
+	)
+}
+
+type queryPtrNestedRequiredForm struct {
+	Page  int                     `json:"page"`
+	Range *queryRequiredDateRange `json:"range"`
+}
+
+type queryPtrNestedPartialForm struct {
+	Page  int                            `json:"page"`
+	Range *queryPartialRequiredDateRange `json:"range"`
+}
+
+type queryPtrNestedStrictParentForm struct {
+	Range *queryRequiredDateRange `json:"range"`
+}
+
+func (f *queryPtrNestedStrictParentForm) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Range, rule.Required),
+	)
+}
+
+func TestQueryIntoAllowsOmittedPointerNestedStructDefaultsWithRequired(t *testing.T) {
+	jan1 := date.Date{Year: 2026, Month: time.January, Day: 1}
+	jan31 := date.Date{Year: 2026, Month: time.January, Day: 31}
+
+	c := client(t, func(r *web.Request) *web.Response {
+		f := queryPtrNestedRequiredForm{
+			Page:  1,
+			Range: &queryRequiredDateRange{Start: jan1, End: jan31},
+		}
+		if err := r.QueryInto(&f); err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(map[string]any{
+			"page":  f.Page,
+			"start": f.Range.Start.String(),
+			"end":   f.Range.End.String(),
+		})
+	}).WithHeader("Accept", "application/json")
+
+	// Omitted *NestedStruct default skips inner Required on GET / and GET /?page=2.
+	c.Get("/").AssertOK().AssertJSON(map[string]any{
+		"page": 1, "start": "2026-01-01", "end": "2026-01-31",
+	})
+	c.Get("/?page=2").AssertOK().AssertJSON(map[string]any{
+		"page": 2, "start": "2026-01-01", "end": "2026-01-31",
+	})
+	// Submitting complete valid range updates it.
+	c.Get("/?range[start]=2026-01-10&range[end]=2026-01-20").AssertOK().AssertJSON(map[string]any{
+		"page": 1, "start": "2026-01-10", "end": "2026-01-20",
+	})
+	// Submitting incomplete range triggers inner Required on end, drops range, restores defaults.
+	c.Get("/?range[start]=2026-01-10").AssertOK().AssertJSON(map[string]any{
+		"page": 1, "start": "2026-01-01", "end": "2026-01-31",
+	})
+
+	// When End is optional (not Required), partial ?range[start]=... keeps default End and checks AfterOrEqual.
+	cPartial := client(t, func(r *web.Request) *web.Response {
+		f := queryPtrNestedPartialForm{
+			Page:  1,
+			Range: &queryPartialRequiredDateRange{Start: jan1, End: jan31},
+		}
+		if err := r.QueryInto(&f); err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(map[string]any{
+			"page":  f.Page,
+			"start": f.Range.Start.String(),
+			"end":   f.Range.End.String(),
+		})
+	}).WithHeader("Accept", "application/json")
+
+	cPartial.Get("/?range[start]=2026-01-10").AssertOK().AssertJSON(map[string]any{
+		"page": 1, "start": "2026-01-10", "end": "2026-01-31",
+	})
+	cPartial.Get("/?range[start]=2026-02-10").AssertOK().AssertJSON(map[string]any{
+		"page": 1, "start": "2026-01-01", "end": "2026-01-31",
+	})
+
+	// Empty non-nil *NestedStruct with no other defaults also succeeds on GET /.
+	cEmpty := client(t, func(r *web.Request) *web.Response {
+		f := queryPtrNestedRequiredForm{Range: &queryRequiredDateRange{}}
+		if err := r.QueryInto(&f); err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(map[string]any{"non_nil": f.Range != nil})
+	}).WithHeader("Accept", "application/json")
+	cEmpty.Get("/").AssertOK().AssertJSON(map[string]any{"non_nil": true})
+
+	// Explicit rule.Required on the pointer field itself still fails 400 when omitted.
+	cStrict := client(t, func(r *web.Request) *web.Response {
+		f := queryPtrNestedStrictParentForm{Range: &queryRequiredDateRange{Start: jan1, End: jan31}}
+		if err := r.QueryInto(&f); err != nil {
+			return web.Fail(err)
+		}
+		return web.NoContent()
+	}).WithHeader("Accept", "application/json")
+	cStrict.Get("/").
+		AssertStatus(http.StatusBadRequest).
+		AssertJSONPath("errors.range", []string{"The range field is required."})
+
+	// Regular Validate / ValidateInto without Defaults keeps exact existing behavior.
+	cPost := client(t, func(r *web.Request) *web.Response {
+		f := queryPtrNestedRequiredForm{Range: &queryRequiredDateRange{Start: jan1, End: jan31}}
+		if err := r.ValidateInto(&f); err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(map[string]any{"nil_range": f.Range == nil})
+	}).WithHeader("Accept", "application/json")
+	cPost.PostJSON("/", map[string]any{}).AssertOK().AssertJSON(map[string]any{"nil_range": true})
+	cPost.PostJSON("/", map[string]any{"range": map[string]any{"start": "2026-01-10"}}).
+		AssertStatus(http.StatusUnprocessableEntity).
+		AssertInvalid("range.end")
+}
+
+type queryFloat32DecimalForm struct {
+	Step float32 `json:"step"`
+	Page int     `json:"page"`
+}
+
+func (f *queryFloat32DecimalForm) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Step, rule.Decimal(1), rule.MultipleOf(0.1)),
+		rule.Field(&f.Page, rule.Min(1)),
+	)
+}
+
+func TestQueryIntoPreservesFloat32DefaultPrecisionForDecimalRule(t *testing.T) {
+	c := client(t, func(r *web.Request) *web.Response {
+		f := queryFloat32DecimalForm{Step: float32(0.1), Page: 1}
+		if err := r.QueryInto(&f); err != nil {
+			return web.Fail(err)
+		}
+		return web.JSON(f)
+	}).WithHeader("Accept", "application/json")
+
+	c.Get("/").AssertOK().AssertJSON(map[string]any{"step": float32(0.1), "page": 1})
+	c.Get("/?page=2").AssertOK().AssertJSON(map[string]any{"step": float32(0.1), "page": 2})
+	c.Get("/?step=0.25&page=3").AssertOK().AssertJSON(map[string]any{"step": float32(0.1), "page": 3})
+	c.Get("/?step=0.5&page=4").AssertOK().AssertJSON(map[string]any{"step": float32(0.5), "page": 4})
+}

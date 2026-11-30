@@ -249,8 +249,10 @@ func (b *binder) decode(target reflect.Value, value any, path jsontext.Pointer) 
 			return
 		}
 		target.Set(reflect.MakeSlice(target.Type(), len(items), len(items)))
+		elemBinder := *b
+		elemBinder.preserveDefaults = false
 		for i, item := range items {
-			b.decodeItem(target.Index(i), item, path.AppendToken(keys[i]))
+			elemBinder.decodeItem(target.Index(i), item, path.AppendToken(keys[i]))
 		}
 	case reflect.Array:
 		keys, items, ok := list(value)
@@ -265,8 +267,11 @@ func (b *binder) decode(target reflect.Value, value any, path jsontext.Pointer) 
 			}
 			return
 		}
+		elemBinder := *b
+		elemBinder.preserveDefaults = false
 		for i, item := range items {
-			b.decodeItem(target.Index(i), item, path.AppendToken(keys[i]))
+			target.Index(i).SetZero()
+			elemBinder.decodeItem(target.Index(i), item, path.AppendToken(keys[i]))
 		}
 		if len(items) < target.Len() {
 			used := make(map[string]bool, target.Len())

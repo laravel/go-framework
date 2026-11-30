@@ -255,16 +255,19 @@ func (v Validator) Validate(ctx context.Context, in Input) (Errors, error) {
 	var order []jsontext.Pointer
 
 	for _, g := range run.groups {
-		for _, found := range expandScoped(run.data, run.root, g.base, g.bound, g.pattern) {
+		for _, found := range expandScoped(run.data, run.defaults, run.root, g.base, g.bound, g.pattern) {
 			if _, invalid := in.Invalid[found.pointer]; invalid {
 				continue
 			}
 			place, _ := walkSegments(in.Type, found.segments)
-			leftOut := run.leftOut(found.segments, place.sometimes)
-			if leftOut && !run.hasDefaultAt(found.segments) {
-				continue
+			leftOut := found.fromDefault || run.leftOut(found.segments, place.sometimes)
+			if len(g.optional) > 0 && run.absent(found.segments, g.optional) {
+				if run.defaults == nil || !run.hasDefaultAt(found.segments) {
+					continue
+				}
+				leftOut = true
 			}
-			if len(g.optional) > 0 && run.absent(found.segments, g.optional) && !run.hasDefaultAt(found.segments) {
+			if leftOut && !run.hasDefaultAt(found.segments) {
 				continue
 			}
 			if _, seen := byPointer[found.pointer]; !seen {
@@ -384,7 +387,7 @@ func (v Validator) prepare(in Input) (*run, error) {
 	}
 
 	if targetVal.IsValid() {
-		if err := run.gatherValue(targetVal, nil, map[uintptr]bool{}); err != nil {
+		if err := run.gatherValue(targetVal, nil, nil, map[uintptr]bool{}); err != nil {
 			return nil, err
 		}
 	} else if typeOnly != nil {

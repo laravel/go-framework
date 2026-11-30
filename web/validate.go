@@ -633,6 +633,9 @@ func (qr *queryRuleResolver) RecordDefaultFailure(field string, others []string)
 }
 
 func (r *Request) validateQuery(dst any, typ reflect.Type, data, defaults map[string]any, invalid map[jsontext.Pointer]validation.Failure) (validation.Errors, map[string][]string, error) {
+	if defaults == nil {
+		defaults = map[string]any{}
+	}
 	resolver := &queryRuleResolver{requestRuleResolver: requestRuleResolver{r}}
 	failed, err := validation.Validator{}.Validate(r.Context(), validation.Input{
 		Data:         data,
@@ -795,7 +798,9 @@ func encodeDefaultValue(v reflect.Value) (any, bool) {
 		return v.Int(), true
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
 		return v.Uint(), true
-	case reflect.Float32, reflect.Float64:
+	case reflect.Float32:
+		return float32(v.Float()), true
+	case reflect.Float64:
 		return v.Float(), true
 	case reflect.Slice, reflect.Array:
 		if v.Len() == 0 {

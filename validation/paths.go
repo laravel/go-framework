@@ -151,12 +151,13 @@ func compareKeys(a, b []part) int {
 
 // A match is a field that a pattern names in the input.
 type match struct {
-	base     []string
-	segments []string
-	path     string
-	pointer  jsontext.Pointer
-	value    any
-	present  bool
+	base        []string
+	segments    []string
+	path        string
+	pointer     jsontext.Pointer
+	value       any
+	present     bool
+	fromDefault bool
 	// stars are the segments the pattern's wildcards stood for.
 	stars []string
 }
@@ -166,8 +167,11 @@ type match struct {
 // pattern segments (where "*" is always a wildcard). When rootType names a
 // fixed-size array along a wildcard step and node is a list or index map with
 // fewer items than the array's length, all N array slots are expanded so rules
-// also check unsubmitted slots.
-func expandScoped(root any, rootType reflect.Type, base []string, bound bool, pattern string) []match {
+// also check unsubmitted slots. When a wildcard container is absent from root
+// and defaults holds elements at that path, those default elements are expanded
+// with fromDefault set so non-implicit rules evaluate against them without
+// triggering implicit presence rules on omitted containers.
+func expandScoped(root, defaults any, rootType reflect.Type, base []string, bound bool, pattern string) []match {
 	var patSegs []string
 	if pattern != "" {
 		patSegs = strings.Split(pattern, ".")
@@ -176,20 +180,21 @@ func expandScoped(root any, rootType reflect.Type, base []string, bound bool, pa
 	totalLen := baseLen + len(patSegs)
 
 	var found []match
-	var visit func(node any, curType reflect.Type, present bool, depth int, concreteBase, path, stars []string)
-	visit = func(node any, curType reflect.Type, present bool, depth int, concreteBase, path, stars []string) {
+	var visit func(node, defNode any, curType reflect.Type, present, fromDefault bool, depth int, concreteBase, path, stars []string)
+	visit = func(node, defNode any, curType reflect.Type, present, fromDefault bool, depth int, concreteBase, path, stars []string) {
 		if depth == baseLen {
 			concreteBase = path
 		}
 		if depth == totalLen {
 			found = append(found, match{
-				base:     concreteBase,
-				segments: path,
-				path:     strings.Join(path, "."),
-				pointer:  pointerOf(path),
-				value:    node,
-				present:  present,
-				stars:    stars,
+				base:        concreteBase,
+				segments:    path,
+				path:        strings.Join(path, "."),
+				pointer:     pointerOf(path),
+				value:       node,
+				present:     present,
+				fromDefault: fromDefault,
+				stars:       stars,
 			})
 			return
 		}
@@ -211,7 +216,8 @@ func expandScoped(root any, rootType reflect.Type, base []string, bound bool, pa
 
 		if !wildcard {
 			child, ok := childOf(node, segment)
-			visit(child, childTypeOf(curType, segment), present && ok, depth+1, concreteBase, append(path[:len(path):len(path)], segment), stars)
+			defChild, _ := childOf(defNode, segment)
+			visit(child, defChild, childTypeOf(curType, segment), present && ok, fromDefault, depth+1, concreteBase, append(path[:len(path):len(path)], segment), stars)
 			return
 		}
 
@@ -222,12 +228,22 @@ func expandScoped(root any, rootType reflect.Type, base []string, bound bool, pa
 				keys = arrayKeys(keys, curType.Len())
 			}
 		}
+		if len(keys) == 0 && node == nil && defNode != nil {
+			if defKeys := keysOf(defNode); len(defKeys) > 0 {
+				for _, key := range defKeys {
+					defChild, _ := childOf(defNode, key)
+					visit(nil, defChild, nextType, false, true, depth+1, concreteBase, append(path[:len(path):len(path)], key), append(stars[:len(stars):len(stars)], key))
+				}
+				return
+			}
+		}
 		for _, key := range keys {
 			child, ok := childOf(node, key)
-			visit(child, nextType, present && ok, depth+1, concreteBase, append(path[:len(path):len(path)], key), append(stars[:len(stars):len(stars)], key))
+			defChild, _ := childOf(defNode, key)
+			visit(child, defChild, nextType, present && ok, fromDefault, depth+1, concreteBase, append(path[:len(path):len(path)], key), append(stars[:len(stars):len(stars)], key))
 		}
 	}
-	visit(root, rootType, true, 0, nil, nil, nil)
+	visit(root, defaults, rootType, true, false, 0, nil, nil, nil)
 
 	return found
 }

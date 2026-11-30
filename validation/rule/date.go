@@ -144,12 +144,18 @@ func today(name string, passes func(order int) bool) Check {
 }
 
 func calendar(value any) (time.Time, bool) {
+	if d, ok := value.(date.Date); ok {
+		return datetime.Date(d.String())
+	}
 	text, _ := value.(string)
 
 	return datetime.Date(text)
 }
 
 func instant(value any) (time.Time, bool) {
+	if t, ok := value.(time.Time); ok {
+		return t, true
+	}
 	text, _ := value.(string)
 
 	return datetime.Time(text)
