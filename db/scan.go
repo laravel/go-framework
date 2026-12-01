@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 
 	"go.laravel.com/str"
 )
@@ -30,7 +31,23 @@ type Field struct {
 // Money field maps to total_amount and total_currency, and `db:"price,embed"`
 // maps to price_amount and price_currency. Fields panics if `db:",embed"` is
 // applied to a non-struct field or a [time.Time].
+//
+// The mappings are computed once per type and shared, so callers must not
+// modify them.
 func Fields(t reflect.Type) []Field {
+	if fields, ok := typeFields.Load(t); ok {
+		return fields.([]Field)
+	}
+	fields, _ := typeFields.LoadOrStore(t, slices.Clip(fieldsOf(t)))
+
+	return fields.([]Field)
+}
+
+// typeFields caches [Fields] by struct type.
+var typeFields sync.Map
+
+// fieldsOf computes the column mappings that [Fields] returns.
+func fieldsOf(t reflect.Type) []Field {
 	var out []Field
 	for i := range t.NumField() {
 		f := t.Field(i)
