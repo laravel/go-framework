@@ -122,13 +122,26 @@ func (st *state) tags(above []Head) ([]tag, error) {
 		b.link(Link{Rel: "canonical", Href: canonical.href(page)}, "canonical")
 	}
 	b.meta("robots", h.Robots)
+	b.themeColors(h.ThemeColors)
+	b.icons(h.Icons)
+	if h.Manifest != "" {
+		b.add(tag{"manifest", "link", attributes("rel", "manifest", "href", h.Manifest) + ">"})
+	}
+	for _, origin := range h.Preconnect {
+		if origin == "" {
+			continue
+		}
+		b.add(tag{"preconnect:" + origin, "link", attributes("rel", "preconnect", "href", origin) + ">"})
+	}
+	b.preloads(h.Preloads)
+	b.feeds(h.Feeds)
 	b.openGraph(h, title)
 	b.twitter(h, title)
 	for _, name := range slices.Sorted(maps.Keys(h.Meta)) {
 		b.meta(name, "")
 	}
 	for _, link := range h.Links {
-		b.link(link, "link:"+link.Rel+":"+link.Hreflang)
+		b.link(link, linkKey(link))
 	}
 	for _, schema := range h.Schemas {
 		document, err := jsonLD(schema)
@@ -250,12 +263,111 @@ func (b *builder) extra(key, name, content string) {
 	b.add(tag{key, "meta", attributes(attribute, name, "content", content) + ">"})
 }
 
+func (b *builder) themeColors(colors []ThemeColor) {
+	for _, tc := range colors {
+		if tc.Media == "" {
+			b.meta("theme-color", tc.Color)
+			continue
+		}
+		if tc.Color == "" {
+			continue
+		}
+		b.add(tag{
+			"theme-color:" + tc.Media,
+			"meta",
+			attributes("name", "theme-color", "content", tc.Color, "media", tc.Media) + ">",
+		})
+	}
+}
+
+func (b *builder) icons(icons []Icon) {
+	for _, icon := range icons {
+		if icon.Href == "" {
+			continue
+		}
+		rel := iconRel(icon)
+		attrs := attributes("rel", rel, "href", icon.Href)
+		if icon.Type != "" {
+			attrs += attributes("type", icon.Type)
+		}
+		if icon.Sizes != "" {
+			attrs += attributes("sizes", icon.Sizes)
+		}
+		if icon.Media != "" {
+			attrs += attributes("media", icon.Media)
+		}
+		key := "icon:" + rel + ":" + icon.Href + ":" + icon.Sizes + ":" + icon.Media
+		b.add(tag{key, "link", attrs + ">"})
+	}
+}
+
+func (b *builder) preloads(preloads []Preload) {
+	for _, p := range preloads {
+		if p.Href == "" || p.As == "" {
+			continue
+		}
+		attrs := attributes("rel", "preload", "href", p.Href, "as", p.As)
+		if p.Type != "" {
+			attrs += attributes("type", p.Type)
+		}
+		if p.CrossOrigin != "" {
+			attrs += attributes("crossorigin", p.CrossOrigin)
+		} else if p.As == "font" {
+			attrs += " crossorigin"
+		}
+		if p.Media != "" {
+			attrs += attributes("media", p.Media)
+		}
+		b.add(tag{"preload:" + p.As + ":" + p.Href, "link", attrs + ">"})
+	}
+}
+
+func (b *builder) feeds(feeds []Feed) {
+	for _, f := range feeds {
+		if f.Href == "" || f.Type == "" {
+			continue
+		}
+		attrs := attributes("rel", "alternate", "type", f.Type)
+		if f.Title != "" {
+			attrs += attributes("title", f.Title)
+		}
+		attrs += attributes("href", f.Href)
+		b.add(tag{"feed:" + f.Type + ":" + f.Href, "link", attrs + ">"})
+	}
+}
+
 func (b *builder) link(link Link, key string) {
 	attrs := attributes("rel", link.Rel, "href", b.absolute(link.Href))
 	if link.Hreflang != "" {
 		attrs += attributes("hreflang", link.Hreflang)
 	}
+	if link.Type != "" {
+		attrs += attributes("type", link.Type)
+	}
+	if link.Sizes != "" {
+		attrs += attributes("sizes", link.Sizes)
+	}
+	if link.As != "" {
+		attrs += attributes("as", link.As)
+	}
+	if link.Media != "" {
+		attrs += attributes("media", link.Media)
+	}
+	if link.Title != "" {
+		attrs += attributes("title", link.Title)
+	}
+	if link.CrossOrigin != "" {
+		attrs += attributes("crossorigin", link.CrossOrigin)
+	}
 	b.add(tag{key, "link", attrs + ">"})
+}
+
+func linkKey(link Link) string {
+	if link.Hreflang != "" || link.Rel == "prev" || link.Rel == "next" || link.Rel == "canonical" || link.Rel == "manifest" {
+		return "link:" + link.Rel + ":" + link.Hreflang
+	}
+
+	return "link:" + link.Rel + ":" + link.Href + ":" + link.Type + ":" + link.Sizes + ":" + link.Media
 }
 
 func (b *builder) absolute(path string) string {
