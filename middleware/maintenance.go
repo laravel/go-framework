@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 
 	"go.laravel.com/config"
 	"go.laravel.com/date"
@@ -39,7 +40,9 @@ type PreventRequestsDuringMaintenance struct {
 // Handle checks whether maintenance mode is active and either forwards r to
 // next, issues a bypass cookie redirect, or returns the maintenance response.
 func (m PreventRequestsDuringMaintenance) Handle(r *web.Request, next web.Next) *web.Response {
-	mode, err := maintenance.Read(maintenance.Path(config.From(r).App.StoragePath()))
+	// The down file is read on every request, so `down` and `up` from
+	// another process take effect at once.
+	mode, err := maintenance.Read(downPath(config.From(r).App.BasePath))
 	if mode == nil {
 		return next(r)
 	}
@@ -84,3 +87,18 @@ func (m PreventRequestsDuringMaintenance) Handle(r *web.Request, next web.Next) 
 
 	return web.Fail(&web.Error{Status: status, Header: header})
 }
+
+// downPath returns the path of the down file of the application at base,
+// joining it once for each base path.
+func downPath(base string) string {
+	if path, ok := downPaths.Load(base); ok {
+		return path.(string)
+	}
+	path := maintenance.Path(config.App{BasePath: base}.StoragePath())
+	downPaths.Store(base, path)
+
+	return path
+}
+
+// downPaths holds the down file's path by application base path.
+var downPaths sync.Map

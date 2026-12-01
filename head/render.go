@@ -85,7 +85,11 @@ type tag struct {
 // tags resolves the request's layers and returns the head's tags.
 func (st *state) tags(above []Head) ([]tag, error) {
 	st.mu.Lock()
-	own, status := st.merged, st.status
+	var own Head
+	if st.merged != nil {
+		own = *st.merged
+	}
+	status := st.status
 	st.mu.Unlock()
 
 	for _, h := range above {

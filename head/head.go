@@ -316,8 +316,10 @@ type state struct {
 	config Config
 	page   Page
 
-	mu     sync.Mutex
-	merged Head
+	mu sync.Mutex
+	// merged is nil until a route or handler merges metadata, which most
+	// requests never do.
+	merged *Head
 	status int
 }
 
@@ -349,7 +351,12 @@ func Merge(ctx context.Context, h Head) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 
-	st.merged = overlay(st.merged, h)
+	var current Head
+	if st.merged != nil {
+		current = *st.merged
+	}
+	merged := overlay(current, h)
+	st.merged = &merged
 }
 
 // ErrorPage marks the request carried by ctx as an error page with the given
