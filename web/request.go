@@ -131,8 +131,12 @@ type Route struct {
 	JSON bool
 }
 
-// Limits configures maximum sizes and counts accepted in a request body. A
-// negative value disables that limit.
+// NoLimit disables a limit in [Limits], such as for a route that streams its
+// own request body.
+const NoLimit = -1
+
+// Limits configures maximum sizes and counts accepted in a request body. Pass
+// [NoLimit] (or any negative value) to disable a limit.
 type Limits struct {
 	// Body is the maximum size in bytes for non-multipart request bodies and
 	// for total text fields in multipart requests.

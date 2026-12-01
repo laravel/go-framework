@@ -20,7 +20,7 @@ func TestTheClosestLimitWins(t *testing.T) {
 		small := route.Limits(web.Limits{Body: 16})
 		small.Post("/small", say("small"))
 		small.Post("/large", say("large")).Limits(web.Limits{Body: 64})
-		small.Post("/any", say("any")).Limits(web.Limits{Body: -1})
+		small.Post("/any", say("any")).Limits(web.Limits{Body: web.NoLimit})
 		route.Post("/default", say("default"))
 	})
 	form := url.Values{"note": {strings.Repeat("a", 32)}}
