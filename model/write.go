@@ -750,6 +750,11 @@ func rowsOf[T any](ctx context.Context, s *schema, models []T) ([]field, []db.Va
 	for i := range models {
 		v := reflect.New(reflect.TypeFor[T]()).Elem()
 		v.Set(reflect.ValueOf(models[i]))
+		if s.key.Value(v).IsZero() {
+			if generated, ok := s.generateKey(); ok {
+				s.key.Value(v).Set(reflect.ValueOf(generated))
+			}
+		}
 		stamp(v, s.createdAt, at, true)
 		stamp(v, s.updatedAt, at, true)
 		stamped[i] = v
@@ -788,6 +793,11 @@ func (s *schema) requireID(v reflect.Value, operation string) error {
 // and SQLite return it from the insert. MySQL and MariaDB read it back by
 // its ID.
 func (s *schema) insert(ctx context.Context, v reflect.Value, values db.Values) error {
+	if _, set := values[s.key.Column]; !set {
+		if generated, ok := s.generateKey(); ok {
+			values[s.key.Column] = generated
+		}
+	}
 	conn := db.From(ctx)
 	values, err := s.encrypting(values)
 	if err != nil {
