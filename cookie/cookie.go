@@ -102,7 +102,38 @@ func prefix(name string, key []byte) string {
 // hold arbitrary text. The HTTP kernel escapes each outgoing cookie
 // automatically.
 func Escape(value string) string {
-	return strings.ReplaceAll(url.QueryEscape(value), "+", "%20")
+	// The value is escaped as url.QueryEscape escapes it, but with %20 for
+	// a space, in one allocation.
+	escaped := 0
+	for i := range len(value) {
+		if !unreserved(value[i]) {
+			escaped++
+		}
+	}
+	if escaped == 0 {
+		return value
+	}
+
+	var b strings.Builder
+	b.Grow(len(value) + 2*escaped)
+	for i := range len(value) {
+		if c := value[i]; unreserved(c) {
+			b.WriteByte(c)
+		} else {
+			b.WriteByte('%')
+			b.WriteByte(upperHex[c>>4])
+			b.WriteByte(upperHex[c&15])
+		}
+	}
+
+	return b.String()
+}
+
+const upperHex = "0123456789ABCDEF"
+
+// unreserved reports whether c stands for itself in an escaped value.
+func unreserved(c byte) bool {
+	return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || c == '-' || c == '_' || c == '.' || c == '~'
 }
 
 // Unescape reverses [Escape]. It returns values that are not percent-encoded

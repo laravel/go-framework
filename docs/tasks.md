@@ -9,6 +9,7 @@
 - [Starting a task](#starting-a-task)
 - [Tasks in a transaction](#tasks-in-a-transaction)
 - [Ticks](#ticks)
+    - [Choosing where ticks run](#choosing-where-ticks-run)
     - [Testing ticks](#testing-ticks)
 
 <a name="introduction"></a>
@@ -313,7 +314,7 @@ Inside a transaction, such as inside `db.Transaction` or in a test that uses [`R
 <a name="ticks"></a>
 ## Ticks
 
-Sometimes each server process keeps state in memory, such as view counts that you buffer and flush every few seconds, rather than writing to the database on every request. A tick runs a function at an interval inside each running server process. List your ticks in `Options.Ticks` in `bootstrap/app.go`:
+Sometimes each process of your application keeps state in memory, such as view counts that you buffer and flush every few seconds, rather than writing to the database on every request. A tick runs a function at an interval inside each running server process and each [queue worker](queues.md#running-the-worker). List your ticks in `Options.Ticks` in `bootstrap/app.go`:
 
 ```go
 func Options() laravel.Options {
@@ -323,6 +324,7 @@ func Options() laravel.Options {
 			{
 				Name:          "flush-view-counts",
 				Every:         10 * time.Second,
+				When:          func(host laravel.Host) bool { return host.IsServer() },
 				Run:           flushViewCounts,
 				RunOnShutdown: true,
 			},
@@ -342,14 +344,55 @@ The interval counts from when the previous tick finishes, so ticks never overlap
 | Field | Effect |
 | --- | --- |
 | `Name` | Names the tick in its log lines and in [tests](#testing-ticks). Every tick needs a name of its own. |
-| `Immediately` | Runs the first tick as soon as the server starts, rather than one interval later. |
-| `Jitter` | Waits up to this much longer or shorter than the interval, at random, so servers started together don't tick in lockstep. It must be shorter than `Every`. |
-| `RunOnShutdown` | Runs the tick one final time when the server stops, after the requests and background work in progress finish, so what they buffered isn't lost. |
+| `Immediately` | Runs the first tick as soon as the process starts, rather than one interval later. |
+| `Jitter` | Waits up to this much longer or shorter than the interval, at random, so processes started together don't tick in lockstep. It must be shorter than `Every`. |
+| `RunOnShutdown` | Runs the tick one final time when the process stops, after the requests, jobs, and background work in progress finish, so what they buffered isn't lost. |
+| `When` | Runs the tick only in the [hosts](#choosing-where-ticks-run) for which the function returns `true`. |
 
-Only `serve` runs ticks. Other commands, the scheduler, and tests don't run them on their own.
+Ticks run in `serve`, in every [queue worker](queues.md#running-the-worker) (`queue:work`), and in [long-running console commands](console.md#long-running-commands) that implement `WithTicks() bool`. Other commands, the scheduler, and tests don't run them on their own.
 
 > [!NOTE]
-> Every server process runs every tick independently. For work that should run once across all your servers, or at a time of day, use the [scheduler](scheduling.md) instead.
+> Every matching process runs every tick independently. For work that should run once across all your servers, or at a time of day, use the [scheduler](scheduling.md) instead.
+
+<a name="choosing-where-ticks-run"></a>
+### Choosing where ticks run
+
+Some ticks only apply to one kind of process. For example, if only HTTP requests increment your buffered view counts, queue workers have nothing to flush. Set `When` on a tick to inspect the current `laravel.Host` and return `true` when the tick should run (Laravel calls `When` before each tick, so you may also check configuration values):
+
+```go
+Ticks: []laravel.Tick{
+	{
+		Name:  "flush-view-counts",
+		Every: 10 * time.Second,
+		When:  func(host laravel.Host) bool { return host.IsServer() },
+		Run:   flushViewCounts,
+	},
+	{
+		Name:  "flush-job-metrics",
+		Every: 10 * time.Second,
+		When:  func(host laravel.Host) bool { return host.IsWorker() },
+		Run:   flushJobMetrics,
+	},
+	{
+		Name:  "flush-priority-metrics",
+		Every: 10 * time.Second,
+		When: func(host laravel.Host) bool {
+			return host.IsWorker() && slices.Contains(host.Queues, "high")
+		},
+		Run: flushPriorityMetrics,
+	},
+}
+```
+
+`host.IsServer()` matches the HTTP server, `host.IsWorker()` matches `queue:work` (with `host.Connection` and `host.Queues`), and `host.IsCommand()` matches a [long-running command](console.md#long-running-commands) that enables ticks (with `host.Command`).
+
+You may also inspect the current host anywhere in your application, such as inside a job or service, by calling `laravel.CurrentHost(ctx)`. It returns `false` in one-off console commands and tests:
+
+```go
+if host, ok := laravel.CurrentHost(ctx); ok && host.IsWorker() {
+	// Running in a queue worker...
+}
+```
 
 <a name="testing-ticks"></a>
 ### Testing ticks

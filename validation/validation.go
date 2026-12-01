@@ -572,15 +572,17 @@ func (r *run) checkOne(ctx context.Context, field Field, rules []Rule, bail, lef
 			if err == nil {
 				continue
 			}
-			var failure *Failure
-			if !errors.As(err, &failure) {
+			failures, ok := extractFailures(err)
+			if !ok {
 				return nil, false, fmt.Errorf("validation: %s: %w", field.Path, err)
 			}
 			if oc.called && !oc.anyFound {
 				continue
 			}
 
-			messages = append(messages, r.message(defaultField, failure))
+			for _, failure := range failures {
+				messages = append(messages, r.message(defaultField, failure))
+			}
 			querycheck.Record(ctx, field.Path, oc.submitted)
 			if bail {
 				return messages, true, nil
@@ -597,19 +599,47 @@ func (r *run) checkOne(ctx context.Context, field Field, rules []Rule, bail, lef
 		if err == nil {
 			continue
 		}
-		var failure *Failure
-		if !errors.As(err, &failure) {
+		failures, ok := extractFailures(err)
+		if !ok {
 			return nil, false, fmt.Errorf("validation: %s: %w", field.Path, err)
 		}
 
 		querycheck.RecordDeps(ctx, field.Path, reads)
-		messages = append(messages, r.message(field, failure))
+		for _, failure := range failures {
+			messages = append(messages, r.message(field, failure))
+		}
 		if bail || implicit {
 			return messages, true, nil
 		}
 	}
 
 	return messages, false, nil
+}
+
+func extractFailures(err error) ([]*Failure, bool) {
+	if multi, ok := err.(interface{ Unwrap() []error }); ok {
+		errs := multi.Unwrap()
+		if len(errs) == 0 {
+			return nil, false
+		}
+		out := make([]*Failure, 0, len(errs))
+		for _, item := range errs {
+			var failure *Failure
+			if !errors.As(item, &failure) {
+				return nil, false
+			}
+			out = append(out, failure)
+		}
+
+		return out, true
+	}
+
+	var failure *Failure
+	if !errors.As(err, &failure) {
+		return nil, false
+	}
+
+	return []*Failure{failure}, true
 }
 
 func isImplicit(rule Rule) bool {

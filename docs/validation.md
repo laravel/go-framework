@@ -24,6 +24,7 @@
     - [Formats](#formats)
     - [Presence and acceptance](#presence-and-acceptance)
     - [Database records](#database-records)
+    - [Passwords](#passwords)
     - [Current password](#current-password)
     - [Files](#files)
 - [Conditional rules](#conditional-rules)
@@ -1262,6 +1263,59 @@ func Store(r *web.Request) *web.Response {
 	return web.Back()
 }
 ```
+
+<a name="passwords"></a>
+### Passwords
+
+Use `rule.Password` on forms that accept a new password, such as registration or password reset:
+
+```go
+package auth
+
+import (
+	"go.laravel.com/hash"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
+)
+
+type Register struct {
+	Email    string `json:"email"`
+	Password string `json:"password"`
+}
+
+func (f *Register) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Email, rule.Required, rule.Email),
+		rule.Field(&f.Password, rule.Required, rule.Password, hash.Password, rule.Confirmed),
+	)
+}
+```
+
+By default, `rule.Password` requires at least 8 characters. To configure your application's password requirements in one place, set `Password` on `laravel.Options` in `bootstrap/app.go`:
+
+```go
+return laravel.Options{
+	// ...
+	Password: rule.Password.Min(8).Letters().MixedCase().Numbers(),
+}
+```
+
+| Method | Requires |
+| --- | --- |
+| `Min(8)` | At least 8 characters |
+| `Max(64)` | At most 64 characters |
+| `Letters()` | At least one letter |
+| `MixedCase()` | At least one uppercase and one lowercase letter |
+| `Numbers()` | At least one number |
+| `Symbols()` | At least one symbol, punctuation character, or space |
+
+If a specific form needs different requirements than your application defaults, such as an admin password requiring 12 characters and a symbol, chain those methods directly onto `rule.Password` on that field:
+
+```go
+rule.Field(&f.Password, rule.Required, rule.Password.Min(12).Symbols(), hash.Password, rule.Confirmed)
+```
+
+A password that misses more than one requirement reports a message for each one. Call `Message` to replace them with a single message.
 
 <a name="current-password"></a>
 ### Current password

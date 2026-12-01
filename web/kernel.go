@@ -264,14 +264,17 @@ func (k *Kernel) request(hr *http.Request) *Request {
 	cfg := k.config()
 	id := requestID(hr.Header)
 	ctx, cancel := context.WithCancel(hr.Context())
-	hr = hr.WithContext(loghandler.WithRequestID(ctx, id))
+	ctx = loghandler.WithRequestID(ctx, id)
 	if cloudID := hr.Header.Get("Cloud-Request-ID"); isReasonableID(cloudID) {
-		hr = hr.WithContext(cloud.WithRequestID(hr.Context(), cloudID))
+		ctx = cloud.WithRequestID(ctx, cloudID)
 	}
+	// The kernel copies the server's request once, then changes its own
+	// copy in place.
+	hr = hr.WithContext(ctx)
 	ip, secure := k.Proxies.apply(hr)
 	k.trimTrailingSlashes(hr)
 	root := scheme(secure) + "://" + hr.Host
-	hr = hr.WithContext(head.NewContext(hr.Context(), k.Head, head.Page{Name: cfg.App.Name, Root: root, URL: hr.URL}))
+	setContext(hr, head.NewContext(ctx, k.Head, head.Page{Name: cfg.App.Name, Root: root, URL: hr.URL}))
 
 	cookies := hr.Cookies()
 	for _, c := range cookies {
@@ -301,12 +304,18 @@ func (k *Kernel) request(hr *http.Request) *Request {
 
 	r := &Request{Request: hr, state: st}
 	if k.Scope != nil {
-		r.Request = r.Request.WithContext(k.Scope(r))
+		setContext(hr, k.Scope(r))
 	} else {
-		r.Request = r.Request.WithContext(scope.With(r.Context(), kernelScope{k: k, request: r}))
+		setContext(hr, scope.With(r.Context(), kernelScope{k: k, request: r}))
 	}
 
 	return r
+}
+
+// setContext points hr, a request the kernel owns, at ctx. Unlike
+// WithContext, it doesn't copy hr to the heap.
+func setContext(hr *http.Request, ctx context.Context) {
+	*hr = *hr.WithContext(ctx)
 }
 
 // trimTrailingSlashes routes /users/ as /users, so routing and everything

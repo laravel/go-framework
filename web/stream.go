@@ -189,8 +189,10 @@ type EventStream struct {
 	KeepAlive time.Duration
 	// End overrides the final event sent when the stream finishes without
 	// error. When nil, EventStream sends an "update" event with data
-	// "</stream>".
+	// "</stream>" unless WithoutEndEvent is true.
 	End *Event
+	// WithoutEndEvent omits the final event when the stream finishes.
+	WithoutEndEvent bool
 }
 
 // Events returns a server-sent events [*Response] for browsers consuming an
@@ -275,7 +277,7 @@ func (s EventStream) send(out *flusher, r *Request) error {
 	}
 
 	switch {
-	case r.Context().Err() != nil:
+	case r.Context().Err() != nil || s.WithoutEndEvent:
 		return nil
 	case s.End != nil:
 		return writeEvent(out, r, *s.End)

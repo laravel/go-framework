@@ -568,6 +568,64 @@ func TestWithErrorOnRedirectAndView(t *testing.T) {
 	})
 }
 
+type appPasswordForm struct {
+	Password string `json:"password"`
+}
+
+func (f *appPasswordForm) Rules() validation.Rules {
+	return validation.For(f, rule.Field(&f.Password, rule.Required, rule.Password))
+}
+
+type adminPasswordForm struct {
+	Password string `json:"password"`
+}
+
+func (f *adminPasswordForm) Rules() validation.Rules {
+	return validation.For(f, rule.Field(&f.Password, rule.Required, rule.Password.Min(12).Symbols()))
+}
+
+func TestApplicationPasswordDefaultsAndPerFieldOverride(t *testing.T) {
+	client := laraveltest.New(t, laravel.Options{
+		Config:   laraveltest.Config(),
+		Password: rule.Password.Min(8).Letters().MixedCase().Numbers(),
+		Routes: laravel.Routes{
+			API: func(route *routing.Router, _ *config.Config) {
+				route.Post("/sign-up", func(r *web.Request) *web.Response {
+					if _, err := r.Validate[appPasswordForm](); err != nil {
+						return web.Fail(err)
+					}
+
+					return web.NoContent()
+				})
+				route.Post("/admin", func(r *web.Request) *web.Response {
+					if _, err := r.Validate[adminPasswordForm](); err != nil {
+						return web.Fail(err)
+					}
+
+					return web.NoContent()
+				})
+			},
+		},
+	})
+
+	client.PostJSON("/api/sign-up", map[string]string{"password": "alllowercase"}).
+		AssertStatus(http.StatusUnprocessableEntity).
+		AssertInvalidMessage("password", "The password field must contain at least one uppercase and one lowercase letter.").
+		AssertInvalidMessage("password", "The password field must contain at least one number.")
+
+	client.PostJSON("/api/sign-up", map[string]string{"password": "Password1"}).
+		AssertNoContent()
+
+	// Admin overrides the app default: needs 12 chars + symbol, does NOT require mixed case or numbers.
+	client.PostJSON("/api/admin", map[string]string{"password": "Password1"}).
+		AssertStatus(http.StatusUnprocessableEntity).
+		AssertInvalidMessage("password", "The password field must be at least 12 characters.").
+		AssertInvalidMessage("password", "The password field must contain at least one symbol.")
+
+	client.PostJSON("/api/admin", map[string]string{"password": "alllowercase!"}).
+		AssertNoContent()
+}
+
 type registerEmailForm struct {
 	Name  string `json:"name"`
 	Email string `json:"email" transform:"lowercase"`

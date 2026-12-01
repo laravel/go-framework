@@ -92,6 +92,15 @@ func (w *queueWorkCommand) Run(ctx context.Context, c *console.Console) error {
 	}
 	c.Infof("Processing jobs from %s. Press Ctrl+C to stop.", strings.Join(named, ", "))
 
+	host := Host{Kind: HostWorker, Connection: connection, Queues: slices.Clone(queues)}
+	ctx = withHost(ctx, host)
+	stopTicks := make(chan struct{})
+	ticking := w.app.startTicks(stopTicks, host)
+	defer func() {
+		close(stopTicks)
+		w.app.finishTicks(ctx, ticking, host, c.Warnf)
+	}()
+
 	var deadline time.Time
 	if w.maxTime > 0 {
 		deadline = time.Now().Add(time.Duration(w.maxTime) * time.Second)

@@ -750,12 +750,13 @@ A server that accepts request bodies of any size lets one client fill its memory
 | `Fields` | 1000 | The number of fields in a JSON body, form body, or query string. |
 | `Files` | 20 | The number of files in a body. |
 
-The defaults suit most routes, but some routes need more room, such as a video upload. Call `Limits` on that route to raise its limit, and the rest of your application keeps the defaults:
+The defaults suit most routes, but some routes need more room, such as a video upload. Call `Limits` on that route to raise its limit, and the rest of your application keeps the defaults. Pass `web.NoLimit` to remove a limit on a route that streams its own request body:
 
 ```go
 import "go.laravel.com/web"
 
 route.Post("/videos", videos.Store).Limits(web.Limits{Uploads: 512 << 20})
+route.Post("/streams", streams.Ingest).Limits(web.Limits{Body: web.NoLimit})
 ```
 
 You may also call `Limits` on a router, such as `route.Prefix("/imports").Limits(...)`, to change the limits of every route in the group. A field that you leave at zero keeps the limit the route already had. To change the default number of fields and files for your whole application, set `SERVER_MAX_INPUT_VARS` and `SERVER_MAX_FILE_UPLOADS` in your `.env` file.

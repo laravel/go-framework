@@ -11,7 +11,7 @@
 - [Metadata for a page](#metadata-for-a-page)
     - [How layers combine](#how-layers-combine)
 - [Open Graph and Twitter](#open-graph-and-twitter)
-- [Other tags](#other-tags)
+- [Icons, hints, and other tags](#icons-hints-and-other-tags)
 - [Structured data](#structured-data)
 - [Testing the head](#testing-the-head)
 
@@ -248,7 +248,7 @@ Laravel merges metadata from six layers, from lowest priority to highest:
 5. The title a view passes to `head`, as in `{{head "Users"}}`.
 6. On error pages, the status's reason phrase as the title, followed by the metadata from the `Errors` function.
 
-For each field, such as `Title` or `Description`, the highest layer that sets it takes precedence, while lower layers keep their other fields. So a route's description stays in place when a handler only sets the title. `Meta` entries and `Links` are combined, unless a higher layer sets the same `Meta` name, or a link with the same `Rel` and `Hreflang`. A page's `Images` replace those from the lower layers, so a post's photo isn't rendered alongside your site's default social image.
+For each field, such as `Title` or `Description`, the highest layer that sets it takes precedence, while lower layers keep their other fields. So a route's description stays in place when a handler only sets the title. `Meta`, `Links`, `ThemeColors`, `Icons`, `Preconnect`, `Preloads`, and `Feeds` combine across layers, and a higher layer replaces matching entries such as the same `Meta` name, the same `ThemeColor` media query, or a link with the same `Rel` and `Hreflang`. A page's `Images` replace those from the lower layers, so a post's photo isn't rendered alongside your site's default social image.
 
 <a name="open-graph-and-twitter"></a>
 ## Open Graph and Twitter
@@ -290,12 +290,37 @@ head.Merge(r, head.Head{Meta: map[string]string{"og:title": "Read this first"}})
 
 Relative image paths such as `/images/social.jpg` are expanded to absolute URLs, since social crawlers require full URLs.
 
-<a name="other-tags"></a>
-## Other tags
+<a name="icons-hints-and-other-tags"></a>
+## Icons, hints, and other tags
 
-Browsers also read `<head>` for favicons, theme colors, resource preloads, and feeds. Because those tags are usually the same on every page, write them as plain HTML in your layout or Inertia root view, as `resources/views/app.html` does for its favicon in new applications.
+Browsers also read `<head>` for favicons, theme colors, resource preloads, and RSS or Atom feeds. Most applications set these once in `Head.Defaults` inside `bootstrap/app.go`:
 
-For any other `<meta>` tag that changes from page to page, such as an article's author, add the tag to `Meta` by name. Open Graph names, such as `og:locale` and `article:author`, render with a `property` attribute, and other names render with a `name` attribute:
+```go
+Head: head.Config{
+	Defaults: head.Head{
+		ThemeColors: []head.ThemeColor{
+			{Color: "#ffffff"},
+			{Color: "#111827", Media: head.Dark},
+		},
+		Icons: []head.Icon{
+			{Href: "/favicon.svg", Type: "image/svg+xml"},
+			head.AppleTouchIcon("/apple-touch-icon.png", "180x180"),
+		},
+		Manifest:   "/site.webmanifest",
+		Preconnect: []string{"https://fonts.bunny.net"},
+		Preloads: []head.Preload{
+			{Href: "/fonts/inter.woff2", As: "font", Type: "font/woff2"},
+		},
+		Feeds: []head.Feed{
+			head.Atom("/feed.atom", "Laravel Atom"),
+		},
+	},
+},
+```
+
+For `Preloads` with `As: "font"`, Laravel adds a `crossorigin` attribute automatically unless you set `CrossOrigin` explicitly, because browsers always fetch preloaded fonts in CORS mode. For RSS feeds, use `head.RSS` in place of `head.Atom`.
+
+For any `<meta>` tag without a dedicated field, such as an article's author, add the tag to `Meta` by name. Open Graph names, such as `og:locale` and `article:author`, render with a `property` attribute, and other names render with a `name` attribute:
 
 ```go
 head.Merge(r, head.Head{Meta: map[string]string{
@@ -304,11 +329,12 @@ head.Merge(r, head.Head{Meta: map[string]string{
 }})
 ```
 
-`Links` adds `<link>` tags, such as a link to the page in another language:
+For any other `<link>` tag, such as a link to the page in another language or an OpenSearch description, add entries to `Links`:
 
 ```go
 head.Merge(r, head.Head{Links: []head.Link{
 	{Rel: "alternate", Href: "/fr/posts", Hreflang: "fr"},
+	{Rel: "search", Href: "/opensearch.xml", Type: "application/opensearchdescription+xml", Title: "Search"},
 }})
 ```
 
