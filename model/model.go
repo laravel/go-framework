@@ -102,9 +102,11 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"uuid"
 
 	"go.laravel.com/db"
 	"go.laravel.com/internal/scope"
+	"go.laravel.com/str"
 )
 
 // schema is what the package knows about a model type, or about an element
@@ -139,15 +141,29 @@ type joinRow struct {
 	fields []field
 }
 
+type keyGenerator uint8
+
+const (
+	keyNone keyGenerator = iota
+	keyUUIDv7
+	keyULID
+)
+
 type field struct {
 	db.Field
 	typ reflect.Type
 	// fallback marks a db:",default" field, which an insert leaves out when
 	// it's zero so the column's default applies.
 	fallback bool
+	// generate records automatic key generation for an ID field: uuid.UUID
+	// (unless tagged db:",default") or a string ID tagged db:",uuid" or db:",ulid".
+	generate keyGenerator
 }
 
-var timeType = reflect.TypeFor[time.Time]()
+var (
+	timeType = reflect.TypeFor[time.Time]()
+	uuidType = reflect.TypeFor[uuid.UUID]()
+)
 
 // schemaOf reads T's fields. It panics when T isn't a struct with an ID
 // field, since that's a mistake in the program.
@@ -161,7 +177,48 @@ func schemaOf[T any]() *schema {
 // encoders.
 var schemas sync.Map
 
-// schemaFor returns the schema of the model type t, as schemaOf does.
+func keyGeneratorFor(model reflect.Type, f reflect.StructField, options []string, fallback bool) keyGenerator {
+	hasUUID := slices.Contains(options, "uuid")
+	hasULID := slices.Contains(options, "ulid")
+	if hasUUID && hasULID {
+		panic(fmt.Sprintf("model: %s.%s can't be tagged with both uuid and ulid", model.Name(), f.Name))
+	}
+	if hasULID {
+		if f.Type.Kind() != reflect.String {
+			panic(fmt.Sprintf("model: %s.%s is tagged db:\",ulid\", so its type must be string (or a defined string type), not %s", model.Name(), f.Name, f.Type))
+		}
+
+		return keyULID
+	}
+	if hasUUID {
+		if f.Type != uuidType && f.Type.Kind() != reflect.String {
+			panic(fmt.Sprintf("model: %s.%s is tagged db:\",uuid\", so its type must be uuid.UUID or string, not %s", model.Name(), f.Name, f.Type))
+		}
+
+		return keyUUIDv7
+	}
+	if f.Type == uuidType && !fallback {
+		return keyUUIDv7
+	}
+
+	return keyNone
+}
+
+func (s *schema) generateKey() (any, bool) {
+	switch s.key.generate {
+	case keyUUIDv7:
+		if s.key.typ == uuidType {
+			return uuid.NewV7(), true
+		}
+
+		return reflect.ValueOf(str.UUID7()).Convert(s.key.typ).Interface(), true
+	case keyULID:
+		return reflect.ValueOf(str.ULID()).Convert(s.key.typ).Interface(), true
+	default:
+		return nil, false
+	}
+}
+
 func schemaFor(t reflect.Type) *schema {
 	if s, ok := schemas.Load(t); ok {
 		return s.(*schema)
@@ -198,12 +255,22 @@ func readSchema(t reflect.Type) *schema {
 	id, hasID := t.FieldByName("ID")
 	for _, f := range db.Fields(t) {
 		structField := t.FieldByIndex(f.Index)
-		_, options, _ := strings.Cut(structField.Tag.Get("db"), ",")
-		field := field{Field: f, typ: structField.Type, fallback: slices.Contains(strings.Split(options, ","), "default")}
+		_, rawOptions, _ := strings.Cut(structField.Tag.Get("db"), ",")
+		options := strings.Split(rawOptions, ",")
+		field := field{
+			Field:    f,
+			typ:      structField.Type,
+			fallback: slices.Contains(options, "default"),
+		}
+
+		isKey := hasID && slices.Equal(f.Index, id.Index)
+		if isKey {
+			field.generate = keyGeneratorFor(t, structField, options, field.fallback)
+		}
 		s.fields = append(s.fields, field)
 
 		switch {
-		case hasID && slices.Equal(f.Index, id.Index):
+		case isKey:
 			s.key = field
 		case (f.Column == "created_at" || f.Column == "updated_at") && (field.typ == timeType || field.typ == reflect.PointerTo(timeType)):
 			if f.Column == "created_at" {

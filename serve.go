@@ -70,7 +70,8 @@ func (a *App) serve(ctx context.Context, addr string, c *console.Console) error 
 	ctx, release := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer release()
 
-	requests, cutOff := context.WithCancelCause(context.Background())
+	host := Host{Kind: HostServer}
+	requests, cutOff := context.WithCancelCause(withHost(context.Background(), host))
 	defer cutOff(nil)
 
 	// There is no read or write timeout for the whole request: uploads and
@@ -85,7 +86,7 @@ func (a *App) serve(ctx context.Context, addr string, c *console.Console) error 
 
 	served := make(chan error, 1)
 	go func() { served <- server.Serve(listener) }()
-	ticking := a.startTicks(a.kernel.Stop)
+	ticking := a.startTicks(a.kernel.Stop, host)
 
 	c.Infof("Server running at `http://%s`. Press Ctrl+C to stop.", listener.Addr())
 
@@ -122,7 +123,7 @@ func (a *App) serve(ctx context.Context, addr string, c *console.Console) error 
 	case <-deadline.Done():
 	}
 	if a.background.wait(deadline) == nil {
-		a.runShutdownTicks()
+		a.runShutdownTicks(host)
 	}
 	if a.background.finish(deadline) || cutShort {
 		c.Warnf("Stopped with work still in progress after %s.", timeout)

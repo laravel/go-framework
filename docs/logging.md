@@ -52,6 +52,12 @@ The log level controls which messages Laravel records: `debug`, `info`, `warning
 
 The level applies to your own messages and to Laravel's alike. For example, setting `LOG_LEVEL=debug` also shows each database query your application runs, along with the other [framework log lines](#framework-log-lines) that Laravel writes at the `debug` level.
 
+You may also set a different level for specific packages by appending comma-separated `package=level` entries to `LOG_LEVEL`. Each package name matches either a full import path or its trailing path segments. For example, this setting keeps most logs at `info`, enables `debug` logs for `app/orders`, and raises `sms` to `warning`:
+
+```ini
+LOG_LEVEL=info,app/orders=debug,sms=warning
+```
+
 <a name="formats"></a>
 ### Formats
 

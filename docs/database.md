@@ -129,6 +129,14 @@ DB_MAX_CONNECTIONS=25
 
 For named connections, set the `MaxConnections` field of `config.Connection`, as `reporting` does above. Laravel opens connections lazily on the first query, so an unreachable database does not prevent your application from starting.
 
+If every new pooled connection needs session settings, such as a PostgreSQL `search_path` or a SQLite `PRAGMA`, list those statements in `Init` on `cfg.Database.Init` or a named `config.Connection`:
+
+```go
+func configure(cfg *config.Config, env *config.Env) {
+	cfg.Database.Init = []string{"set search_path to app, public"}
+}
+```
+
 To run a query on a named connection, see [Using more than one database](#using-more-than-one-database).
 
 > [!NOTE]
@@ -293,6 +301,18 @@ updated, err := result.RowsAffected()
 ```
 
 Run statements that return nothing, such as `drop table`, with `Exec` too. To get the new row's ID back, see [Returning inserted IDs](#returning-inserted-ids).
+
+To run multiple statements separated by semicolons without preparing them or binding values, use `db.Unprepared`:
+
+```go
+_, err := db.Unprepared(ctx, `
+	create table audit_logs (id integer primary key, message text);
+	create index audit_logs_message_index on audit_logs (message);
+`)
+```
+
+> [!WARNING]
+> Never interpolate user input into `db.Unprepared`. It sends the SQL directly without parameter binding.
 
 <a name="binding-values"></a>
 ### Binding values

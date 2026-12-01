@@ -65,6 +65,9 @@ type Connection struct {
 	// MaxLifetime sets how long a pooled connection stays open before the pool
 	// replaces it. Zero keeps connections open indefinitely.
 	MaxLifetime time.Duration
+	// Init lists SQL statements executed on each new connection opened by the
+	// pool (such as "set search_path to app, public" or SQLite PRAGMAs).
+	Init []string
 }
 
 func databaseFromEnv(env *Env, cloud bool) Database {

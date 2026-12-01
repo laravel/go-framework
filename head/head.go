@@ -63,19 +63,124 @@ type Head struct {
 	// When set, Twitter title, description, and image tags fall back to the
 	// corresponding Open Graph values.
 	TwitterCard string
+	// ThemeColors sets <meta name="theme-color"> tags, optionally scoped to a
+	// media query such as [Light] or [Dark]. A higher layer entry with the same
+	// Media replaces the lower layer's entry.
+	ThemeColors []ThemeColor
+	// Icons sets favicon and touch icon <link> tags. Higher layers combine with
+	// lower layers, replacing an entry with the same Rel, Href, Sizes, and Media.
+	Icons []Icon
+	// Manifest sets <link rel="manifest" href="...">, such as
+	// "/site.webmanifest".
+	Manifest string
+	// Preconnect lists origin URLs to warm up with <link rel="preconnect">,
+	// such as "https://fonts.bunny.net". Higher layers append unique origins.
+	Preconnect []string
+	// Preloads lists resources to preload with <link rel="preload">. Higher
+	// layers combine with lower layers, deduplicating by Href and As.
+	Preloads []Preload
+	// Feeds lists RSS or Atom <link rel="alternate"> feeds, constructed with
+	// [RSS] or [Atom]. Higher layers combine with lower layers, replacing an
+	// entry with the same Href and Type.
+	Feeds []Feed
 	// Meta holds additional <meta> tags keyed by tag name, such as "og:locale",
 	// "article:author", or "twitter:site". Open Graph names render with a
 	// property attribute and all other names render with a name attribute. An
 	// entry overrides any tag generated from a struct field with the same name.
 	Meta map[string]string
-	// Links holds additional <link> tags, such as alternate language pages or
-	// pagination links. A higher layer's link with the same Rel and Hreflang
-	// replaces the lower layer's entry.
+	// Links holds additional <link> tags, such as alternate language pages,
+	// pagination links, or OpenSearch descriptions. A higher layer's link with
+	// the same identity replaces the lower layer's entry.
 	Links []Link
 	// Schemas holds JSON-LD structured data items, each rendered as a
 	// <script type="application/ld+json"> element. Higher layers append to lower
 	// layers, and identical encoded documents render only once.
 	Schemas []Schema
+}
+
+// Common media queries for [ThemeColor.Media], [Icon.Media], and [Link.Media].
+const (
+	Light = "(prefers-color-scheme: light)"
+	Dark  = "(prefers-color-scheme: dark)"
+)
+
+// ThemeColor describes a <meta name="theme-color"> tag, optionally scoped to a
+// media query such as [Light] or [Dark]:
+//
+//	ThemeColors: []head.ThemeColor{
+//		{Color: "#ffffff"},
+//		{Color: "#111827", Media: head.Dark},
+//	}
+type ThemeColor struct {
+	// Color is the CSS color value rendered in content, such as "#111827".
+	Color string
+	// Media is an optional media query, such as [Dark].
+	Media string
+}
+
+// Icon describes a favicon or touch icon <link> tag. Href is rendered verbatim.
+type Icon struct {
+	// Href is the icon path or URL, such as "/favicon.svg".
+	Href string
+	// Rel sets the link relation. When empty, defaults to "icon".
+	Rel string
+	// Type sets the MIME type attribute, such as "image/svg+xml" or "image/png".
+	Type string
+	// Sizes sets the sizes attribute, such as "32x32" or "180x180".
+	Sizes string
+	// Media is an optional media query, such as [Dark].
+	Media string
+}
+
+// AppleTouchIcon returns an [Icon] with Rel set to "apple-touch-icon" and an
+// optional sizes value such as "180x180".
+func AppleTouchIcon(href string, sizes ...string) Icon {
+	icon := Icon{Href: href, Rel: "apple-touch-icon"}
+	if len(sizes) > 0 {
+		icon.Sizes = sizes[0]
+	}
+
+	return icon
+}
+
+// Preload describes a <link rel="preload"> resource hint. Href is rendered
+// verbatim.
+type Preload struct {
+	// Href is the resource path or URL, such as "/fonts/inter.woff2".
+	Href string
+	// As sets the destination type, such as "font", "style", "script", or
+	// "image".
+	As string
+	// Type sets an optional MIME type, such as "font/woff2".
+	Type string
+	// CrossOrigin sets the crossorigin attribute (such as "anonymous" or
+	// "use-credentials"). When As is "font" and CrossOrigin is empty, Laravel
+	// emits a bare crossorigin attribute since browsers fetch fonts in CORS mode.
+	CrossOrigin string
+	// Media is an optional media query.
+	Media string
+}
+
+// Feed describes an RSS or Atom <link rel="alternate"> feed tag. Href is
+// rendered verbatim.
+type Feed struct {
+	// Href is the feed path or URL, such as "/feed.atom".
+	Href string
+	// Type is the feed MIME type, such as "application/atom+xml" or
+	// "application/rss+xml".
+	Type string
+	// Title is the human-readable feed title rendered in the title attribute.
+	Title string
+}
+
+// RSS returns a [Feed] with Type "application/rss+xml".
+func RSS(href, title string) Feed {
+	return Feed{Href: href, Type: "application/rss+xml", Title: title}
+}
+
+// Atom returns a [Feed] with Type "application/atom+xml".
+func Atom(href, title string) Feed {
+	return Feed{Href: href, Type: "application/atom+xml", Title: title}
 }
 
 // Schema represents JSON-LD structured data for a schema.org type. It must
@@ -115,12 +220,25 @@ type Image struct {
 // Link describes a <link> element. Relative paths in Href are resolved to full
 // URLs against [Page.Root].
 type Link struct {
-	// Rel is the link relation, such as "alternate", "prev", or "next".
+	// Rel is the link relation, such as "alternate", "prev", "next", or "search".
 	Rel string
 	// Href is the target URL or application-relative path.
 	Href string
 	// Hreflang is the language code of the linked page, such as "fr".
 	Hreflang string
+	// Type is an optional MIME type, such as "application/opensearchdescription+xml".
+	Type string
+	// Sizes is an optional sizes attribute, such as "180x180".
+	Sizes string
+	// As is an optional preload destination, such as "font" or "style".
+	As string
+	// Media is an optional media query.
+	Media string
+	// Title is an optional title attribute.
+	Title string
+	// CrossOrigin is an optional crossorigin attribute, such as "anonymous" or
+	// "use-credentials".
+	CrossOrigin string
 }
 
 // Canonical describes a page's canonical <link> element, constructed with
@@ -260,6 +378,7 @@ func overlay(low, high Head) Head {
 		{&merged.Type, &high.Type},
 		{&merged.SiteName, &high.SiteName},
 		{&merged.TwitterCard, &high.TwitterCard},
+		{&merged.Manifest, &high.Manifest},
 	} {
 		if *field.high != "" {
 			*field.low = *field.high
@@ -272,6 +391,22 @@ func overlay(low, high Head) Head {
 		merged.Images = slices.Clone(high.Images)
 	}
 
+	merged.ThemeColors = mergeBy(low.ThemeColors, high.ThemeColors, func(a, b ThemeColor) bool {
+		return a.Media == b.Media
+	})
+	merged.Icons = mergeBy(low.Icons, high.Icons, func(a, b Icon) bool {
+		return iconRel(a) == iconRel(b) && a.Href == b.Href && a.Sizes == b.Sizes && a.Media == b.Media
+	})
+	merged.Preconnect = mergeBy(low.Preconnect, high.Preconnect, func(a, b string) bool {
+		return a == b
+	})
+	merged.Preloads = mergeBy(low.Preloads, high.Preloads, func(a, b Preload) bool {
+		return a.Href == b.Href && a.As == b.As
+	})
+	merged.Feeds = mergeBy(low.Feeds, high.Feeds, func(a, b Feed) bool {
+		return a.Href == b.Href && a.Type == b.Type
+	})
+
 	if len(high.Meta) > 0 {
 		merged.Meta = map[string]string{}
 		maps.Copy(merged.Meta, low.Meta)
@@ -282,13 +417,37 @@ func overlay(low, high Head) Head {
 		merged.Schemas = append(slices.Clone(low.Schemas), high.Schemas...)
 	}
 
-	merged.Links = slices.Clone(low.Links)
-	for _, link := range high.Links {
-		at := slices.IndexFunc(merged.Links, func(l Link) bool { return l.Rel == link.Rel && l.Hreflang == link.Hreflang })
-		if at >= 0 {
-			merged.Links[at] = link
+	merged.Links = mergeBy(low.Links, high.Links, sameLink)
+
+	return merged
+}
+
+func iconRel(i Icon) string {
+	if i.Rel != "" {
+		return i.Rel
+	}
+
+	return "icon"
+}
+
+func sameLink(a, b Link) bool {
+	if a.Rel != b.Rel {
+		return false
+	}
+	if a.Hreflang != "" || b.Hreflang != "" || a.Rel == "prev" || a.Rel == "next" || a.Rel == "canonical" || a.Rel == "manifest" {
+		return a.Hreflang == b.Hreflang
+	}
+
+	return a.Href == b.Href && a.Type == b.Type && a.Sizes == b.Sizes && a.Media == b.Media
+}
+
+func mergeBy[T any](low, high []T, same func(a, b T) bool) []T {
+	merged := slices.Clone(low)
+	for _, item := range high {
+		if at := slices.IndexFunc(merged, func(existing T) bool { return same(existing, item) }); at >= 0 {
+			merged[at] = item
 		} else {
-			merged.Links = append(merged.Links, link)
+			merged = append(merged, item)
 		}
 	}
 

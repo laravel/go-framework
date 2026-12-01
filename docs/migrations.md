@@ -3,6 +3,7 @@
 - [Introduction](#introduction)
 - [Generating migrations](#generating-migrations)
 - [Migration structure](#migration-structure)
+    - [Framework tables](#framework-tables)
     - [Changing a migration that has run](#changing-a-migration-that-has-run)
     - [Running a migration without a transaction](#running-a-migration-without-a-transaction)
     - [Supporting several databases](#supporting-several-databases)
@@ -76,6 +77,37 @@ To see every column type, index, and constraint you may add to a table, check ou
 Laravel runs each migration and its entry in the `migrations` table in a single transaction, which the migration's `ctx` carries. Every schema builder call, query, and model write that you run with `ctx` joins that transaction. On PostgreSQL and SQLite, a failed migration rolls back cleanly without leaving partial schema changes behind, so you can fix the migration and run `migrate` again.
 
 MySQL and MariaDB commit the transaction whenever they run a statement that changes a table, such as `CREATE TABLE`, so a failed migration on those databases can leave its earlier statements applied. To avoid half-applied migrations on MySQL and MariaDB, keep each table change in its own migration.
+
+<a name="framework-tables"></a>
+### Framework tables
+
+Some of Laravel's database drivers keep their data in tables you rarely change, such as the `database` cache store's `cache` table or the `database` queue driver's `jobs` table. Rather than writing out each driver's columns in your application, you may pass the driver's migration helper directly as `Run` in `database/migrations/migrations.go`:
+
+```go
+// database/migrations/migrations.go
+package migrations
+
+import (
+	"go.laravel.com/cache"
+	"go.laravel.com/db"
+	"go.laravel.com/queue"
+)
+
+var All = []db.Migration{
+	{Name: "0001_01_01_000001_create_cache_table", Run: cache.CreateTables},
+	{Name: "0001_01_01_000002_create_jobs_table", Run: queue.CreateTables},
+}
+```
+
+| Helper | Creates |
+| --- | --- |
+| `cache.CreateTables` | The [cache store's](cache.md#the-database-store) `cache` and `cache_locks` tables |
+| `feature.CreateTable` | The [feature flag store's](feature-flags.md#the-features-table) `features` table |
+| `queue.CreateTables` | The [queue's](queues.md#the-jobs-table) `jobs`, `failed_jobs`, `job_batches`, and `job_batch_jobs` tables |
+| `session.CreateTable` | The [session driver's](session.md#the-database-session-table) `sessions` table |
+| `workflow.CreateTables` | The [workflow store's](workflows.md#the-workflow-tables) five `workflow_*` tables |
+
+If you'd like to customize one of these tables later, such as adding an index or a column, write a new forward migration after it has run.
 
 <a name="changing-a-migration-that-has-run"></a>
 ### Changing a migration that has run

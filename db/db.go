@@ -35,9 +35,11 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -198,6 +200,50 @@ type Config struct {
 	// nested [Transaction], aren't wrapped: a failed one aborts the
 	// savepoint, which then fails to release and rolls back.
 	StatementSavepoints bool
+	// Init lists SQL statements run on every new connection opened by the pool
+	// (including read replicas), such as "set search_path to app, public" or
+	// SQLite PRAGMAs. If any statement fails, opening the connection fails.
+	Init []string
+}
+
+// WrapConnector wraps connector so every new connection opened by the pool
+// executes [Config.Init] statements in order. Drivers call WrapConnector before
+// passing connector to [sql.OpenDB]. When Init is empty, WrapConnector returns
+// connector unchanged.
+func (cfg Config) WrapConnector(connector driver.Connector) driver.Connector {
+	if len(cfg.Init) == 0 {
+		return connector
+	}
+
+	return initConnector{Connector: connector, init: slices.Clone(cfg.Init)}
+}
+
+type initConnector struct {
+	driver.Connector
+	init []string
+}
+
+func (c initConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	conn, err := c.Connector.Connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	execer, ok := conn.(driver.ExecerContext)
+	if !ok {
+		_ = conn.Close()
+		return nil, errors.New("db: driver connection does not support ExecContext for Init statements")
+	}
+	for _, stmt := range c.init {
+		if strings.TrimSpace(stmt) == "" {
+			continue
+		}
+		if _, err := execer.ExecContext(ctx, stmt, nil); err != nil {
+			_ = conn.Close()
+			return nil, fmt.Errorf("db: connection init %q: %w", stmt, err)
+		}
+	}
+
+	return conn, nil
 }
 
 // Apply configures pool limits on pool from cfg. Drivers call Apply inside
@@ -248,6 +294,7 @@ type database struct {
 	// url is the writer's URL, and basePath resolves its relative SQLite
 	// path, for the command-line clients that dump and load a schema.
 	url, basePath string
+	init          []string
 	// precision is how finely the connection keeps times, and digits is
 	// how many fractional digits of seconds that is.
 	precision           time.Duration
@@ -312,6 +359,7 @@ func Open(cfg Config, drivers ...Driver) (*DB, error) {
 				name:                cfg.Name,
 				url:                 cmp.Or(cfg.WriteURL, cfg.URL),
 				basePath:            cfg.BasePath,
+				init:                slices.Clone(cfg.Init),
 				precision:           cmp.Or(cfg.TimePrecision, time.Microsecond),
 				digits:              digits,
 				statementSavepoints: cfg.StatementSavepoints && dialect == Postgres,
@@ -419,6 +467,58 @@ func (d *DB) Exec(ctx context.Context, query string, args ...any) (sql.Result, e
 	}
 
 	return d.ExecContext(ctx, d.rebind(query), args...)
+}
+
+// Unprepared runs one or more semicolon-separated SQL statements directly
+// without preparing them or binding parameters, such as a multi-statement DDL
+// script:
+//
+//	_, err := conn.Unprepared(ctx, `
+//		create table audit_logs (id integer primary key, message text);
+//		create index audit_logs_message_index on audit_logs (message);
+//	`)
+//
+// Never interpolate untrusted input into query.
+func (d *DB) Unprepared(ctx context.Context, query string) (sql.Result, error) {
+	if err := d.usable(); err != nil {
+		return nil, err
+	}
+	if d.tx == nil && (d.dialect == MySQL || d.dialect == MariaDB) && d.driver != nil && d.url != "" {
+		multiURL, err := withMultiStatements(d.url)
+		if err != nil {
+			return nil, err
+		}
+		pool, _, err := d.driver.Open(Config{
+			URL:            multiURL,
+			MaxConnections: 1,
+			Init:           d.init,
+		})
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = pool.Close() }()
+
+		start := time.Now()
+		d.wrote(ctx)
+		result, err := pool.ExecContext(ctx, query)
+		d.recordWrite(ctx, query, err)
+
+		return result, d.finish(ctx, query, start, err)
+	}
+
+	return d.ExecContext(ctx, query)
+}
+
+func withMultiStatements(rawURL string) (string, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return "", fmt.Errorf("db: the database URL isn't valid: %w", errors.Unwrap(err))
+	}
+	q := u.Query()
+	q.Set("multiStatements", "true")
+	u.RawQuery = q.Encode()
+
+	return u.String(), nil
 }
 
 // Select runs a query with ? placeholders and returns every row scanned as T:

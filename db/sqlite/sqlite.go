@@ -70,10 +70,11 @@ func (driver) Open(cfg db.Config) (*sql.DB, db.Dialect, error) {
 		path = filepath.Join(cfg.BasePath, path)
 	}
 
-	pool, err := sql.Open("sqlite", path+"?"+params.Encode())
+	connector, err := sqlite.NewConnector(path + "?" + params.Encode())
 	if err != nil {
 		return nil, 0, err
 	}
+	pool := sql.OpenDB(cfg.WrapConnector(connector))
 	cfg.Apply(pool)
 	if memory {
 		// Each connection to :memory: is a database of its own, so the pool
