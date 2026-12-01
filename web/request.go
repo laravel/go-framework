@@ -648,6 +648,11 @@ const browserCookieLimit = 4096
 // take a page down.
 func (r *Request) ensureBrowsersKeep(cookies []*http.Cookie) error {
 	for _, c := range cookies {
+		// Escaping at most triples a value, so most cookies fit without
+		// escaping them here as well as when they're sent.
+		if len(c.Name)+len("=")+3*len(c.Value) <= browserCookieLimit {
+			continue
+		}
 		size := len(c.Name) + len("=") + len(cookie.Escape(c.Value))
 		if size <= browserCookieLimit {
 			continue
