@@ -74,9 +74,10 @@ type Field struct {
 	// base holds the exact concrete path segments of the struct instance whose
 	// Rules method checks the field (such as ["items", "2"]), or nil for the
 	// root form.
-	base []string
-	typ  reflect.Type
-	run  *run
+	base      []string
+	typ       reflect.Type
+	transform string
+	run       *run
 }
 
 // Kind returns the field's [Kind], inferred from the target Go struct field
@@ -585,6 +586,79 @@ func (f Field) Other(path string) Field {
 	}
 
 	return other
+}
+
+// Confirmation returns the sibling confirmation field (<name>_confirmation)
+// checked by [go.laravel.com/validation/rule.Confirmed]. When the confirmation
+// field is not declared on the target struct, it applies this field's
+// transform tag so transformed fields match confirmations submitted with the
+// original casing.
+func (f Field) Confirmation() Field {
+	other := f.Other(f.Name() + "_confirmation")
+	if f.transform != "" && other.Present && other.typ == nil {
+		if f.run != nil {
+			key := confirmTransformKey{pointer: other.pointer, transform: f.transform, typ: f.typ}
+			if cached, ok := f.run.transformedConfirmations[key]; ok {
+				other.Value = cached
+				return other
+			}
+			transformed := transformValueForType(other.Value, f.typ, f.transform)
+			if f.run.transformedConfirmations == nil {
+				f.run.transformedConfirmations = map[confirmTransformKey]any{}
+			}
+			f.run.transformedConfirmations[key] = transformed
+			other.Value = transformed
+		} else {
+			other.Value = transformValueForType(other.Value, f.typ, f.transform)
+		}
+	}
+
+	return other
+}
+
+// transformValueForType applies tag only to values whose shape matches t, so
+// a mismatched confirmation payload (such as a nested object for a string
+// field) is left untouched in O(1).
+func transformValueForType(value any, t reflect.Type, tag string) any {
+	if value == nil || tag == "" || t == nil {
+		return value
+	}
+	t = unwrap(t)
+
+	switch t.Kind() {
+	case reflect.String:
+		if text, ok := value.(string); ok {
+			return dot.ApplyTransform(text, tag)
+		}
+		return value
+	case reflect.Slice, reflect.Array:
+		switch v := value.(type) {
+		case []any:
+			out := make([]any, len(v))
+			for i, item := range v {
+				out[i] = transformValueForType(item, t.Elem(), tag)
+			}
+			return out
+		case map[string]any:
+			out := make(map[string]any, len(v))
+			for k, item := range v {
+				out[k] = transformValueForType(item, t.Elem(), tag)
+			}
+			return out
+		}
+		return value
+	case reflect.Map:
+		if v, ok := value.(map[string]any); ok && t.Key().Kind() == reflect.String {
+			out := make(map[string]any, len(v))
+			for k, item := range v {
+				out[k] = transformValueForType(item, t.Elem(), tag)
+			}
+			return out
+		}
+		return value
+	default:
+		return value
+	}
 }
 
 // Input returns the full input map, including uploaded files at their dot
