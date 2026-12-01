@@ -43,8 +43,8 @@ type Tracing struct {
 }
 
 func tracingFromEnv(env *Env) Tracing {
-	headers := Value(env, "OTEL_EXPORTER_OTLP_HEADERS", nil, parseKeyValues)
-	for name, value := range Value(env, "OTEL_EXPORTER_OTLP_TRACES_HEADERS", nil, parseKeyValues) {
+	headers := env.Value("OTEL_EXPORTER_OTLP_HEADERS", nil, parseKeyValues)
+	for name, value := range env.Value("OTEL_EXPORTER_OTLP_TRACES_HEADERS", nil, parseKeyValues) {
 		if headers == nil {
 			headers = map[string]string{}
 		}
@@ -55,9 +55,9 @@ func tracingFromEnv(env *Env) Tracing {
 		Endpoint:           tracesEndpoint(env),
 		Headers:            headers,
 		ServiceName:        env.String("OTEL_SERVICE_NAME", ""),
-		ResourceAttributes: Value(env, "OTEL_RESOURCE_ATTRIBUTES", nil, parseKeyValues),
-		Sampler:            Value(env, "OTEL_TRACES_SAMPLER", "parentbased_always_on", parseSampler),
-		SamplerRatio:       Value(env, "OTEL_TRACES_SAMPLER_ARG", 1.0, parseRatio),
+		ResourceAttributes: env.Value("OTEL_RESOURCE_ATTRIBUTES", nil, parseKeyValues),
+		Sampler:            env.Value("OTEL_TRACES_SAMPLER", "parentbased_always_on", parseSampler),
+		SamplerRatio:       env.Value("OTEL_TRACES_SAMPLER_ARG", 1.0, parseRatio),
 	}
 }
 
@@ -65,10 +65,10 @@ func tracesEndpoint(env *Env) string {
 	if env.Bool("OTEL_SDK_DISABLED", false) || strings.EqualFold(env.String("OTEL_TRACES_EXPORTER", "otlp"), "none") {
 		return ""
 	}
-	if endpoint := Value(env, "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "", parseEndpoint); endpoint != "" {
+	if endpoint := env.Value("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "", parseEndpoint); endpoint != "" {
 		return endpoint
 	}
-	if base := Value(env, "OTEL_EXPORTER_OTLP_ENDPOINT", "", parseEndpoint); base != "" {
+	if base := env.Value("OTEL_EXPORTER_OTLP_ENDPOINT", "", parseEndpoint); base != "" {
 		return strings.TrimRight(base, "/") + "/v1/traces"
 	}
 

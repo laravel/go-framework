@@ -353,7 +353,7 @@ func Show(r *web.Request) *web.Response {
 }
 ```
 
-When a model's ID comes from a route parameter like this, you'll usually let [`model.FromRoute`](#finding-a-model-from-a-route) find the model, which also responds with a 404 for a parameter that doesn't parse, such as `/posts/hello`. To handle a missing row yourself, such as in code that skips a post someone deleted, check `errors.Is(err, sql.ErrNoRows)`, which matches a `*db.NotFoundError`.
+When a model's ID comes from a route parameter like this, you'll usually let [`model.FromRoute`](#finding-a-model-from-a-route) find the model, which also responds with a 404 for a parameter that doesn't parse, such as `/posts/hello`. To handle a missing row yourself, such as in code that skips a post someone deleted, check `db.IsNotFound(err)`, which matches both `*db.NotFoundError` and `sql.ErrNoRows`.
 
 To retrieve several models by their IDs in one query, such as the posts a user picked in a form, pass the IDs to `FindMany`. It returns the models it finds, in the query's order, and skips an ID with no row:
 

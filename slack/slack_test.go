@@ -291,7 +291,7 @@ func TestTheFakesRecordSlackMessages(t *testing.T) {
 		t.Fatal(err)
 	}
 	notifications.AssertSentTo(ops, func(sent notificationtest.Sent[deployed]) bool {
-		message, ok := notificationtest.Message[slack.Message](sent)
+		message, ok := sent.Message[slack.Message]()
 		return ok && strings.Contains(string(message.Text), "was deployed")
 	})
 }

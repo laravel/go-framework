@@ -590,7 +590,7 @@ func TestShippingAnOrderBroadcastsIt(t *testing.T) {
 }
 ```
 
-The function receives the event and its `Broadcast`, which holds the channels and payload that subscribers would have received. `Payload` decodes the payload as JSON, so a number in it is a `float64`. The broadcast fake also provides `AssertBroadcastedTimes`, `AssertNotBroadcasted`, and `AssertNothingBroadcasted`, and `AssertBroadcasted` may be called with only the event's type, as in `broadcasts.AssertBroadcasted[events.OrderShipped]()`. To inspect a one-off broadcast, look it up by event name:
+The function receives the event and its `Broadcast`, which holds the channels and payload that subscribers would have received. `Payload` decodes the payload into a `map[string]any` (where JSON numbers decode as `float64`), or call `b.JSON[T]()` to decode it into a typed struct. The broadcast fake also provides `AssertBroadcastedTimes`, `AssertNotBroadcasted`, and `AssertNothingBroadcasted`, and `AssertBroadcasted` may be called with only the event's type, as in `broadcasts.AssertBroadcasted[events.OrderShipped]()`. To inspect a one-off broadcast, look it up by event name:
 
 ```go
 progress := broadcasts.Named("export.progress")

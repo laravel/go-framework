@@ -389,3 +389,20 @@ func TestAnEventsInertiaPropsJoinItsPayload(t *testing.T) {
 		t.Errorf("Reverb received (-want +got):\n%s", diff)
 	}
 }
+
+func TestMessageJSONDecodesTypedPayload(t *testing.T) {
+	type shipped struct {
+		OrderID int64  `json:"order_id"`
+		Status  string `json:"status"`
+	}
+	msg := broadcast.Message{Data: []byte(`{"order_id":42,"status":"shipped"}`)}
+	got, err := msg.JSON[shipped]()
+	if err != nil || got != (shipped{OrderID: 42, Status: "shipped"}) {
+		t.Fatalf("msg.JSON() = (%+v, %v), want {OrderID:42 Status:shipped}", got, err)
+	}
+
+	bad := broadcast.Message{Data: []byte(`not json`)}
+	if _, err := bad.JSON[shipped](); err == nil {
+		t.Fatal("msg.JSON() on invalid JSON returned nil error")
+	}
+}

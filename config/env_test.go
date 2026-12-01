@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"go.laravel.com/config"
 )
@@ -140,5 +141,29 @@ func TestEnvWithOverlaysWithoutMutatingOriginal(t *testing.T) {
 	}
 	if _, ok := overlaid.Lookup("STRIPE_KEY"); ok {
 		t.Error("overlaid STRIPE_KEY should be cleared")
+	}
+}
+
+func TestEnvValueParsesAndRecordsErrors(t *testing.T) {
+	env := config.NewEnv(map[string]string{
+		"TIMEOUT": "30s",
+		"BROKEN":  "not-a-duration",
+	})
+
+	if got := env.Value("TIMEOUT", 5*time.Second, time.ParseDuration); got != 30*time.Second {
+		t.Errorf("TIMEOUT = %v, want 30s", got)
+	}
+	if got := env.Value("MISSING", 5*time.Second, time.ParseDuration); got != 5*time.Second {
+		t.Errorf("MISSING = %v, want 5s", got)
+	}
+	if err := env.Err(); err != nil {
+		t.Fatalf("unexpected error before bad key: %v", err)
+	}
+
+	if got := env.Value("BROKEN", 5*time.Second, time.ParseDuration); got != 5*time.Second {
+		t.Errorf("BROKEN = %v, want fallback 5s", got)
+	}
+	if err := env.Err(); err == nil || !strings.Contains(err.Error(), "BROKEN") {
+		t.Errorf("Err() = %v, want error naming BROKEN", err)
 	}
 }

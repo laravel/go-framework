@@ -94,7 +94,7 @@ func TestTheFakeRecordsWhatAHandlerSent(t *testing.T) {
 	notifications.AssertSent[invoicePaid]()
 	notifications.AssertSentTo[invoicePaid](&user{ID: 1, Email: "taylor@laravel.com"})
 	notifications.AssertSentTo(users["1"], func(sent notificationtest.Sent[invoicePaid]) bool {
-		message, ok := sent.Mail.Mailable.(mail.Message)
+		message, ok := sent.Mailable[mail.Message]()
 
 		return sent.Notification.Invoice == 7 && sent.Mail.Subject == "Invoice #7 is paid" && ok && message.Text == "Thanks."
 	})

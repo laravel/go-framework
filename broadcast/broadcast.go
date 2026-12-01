@@ -206,6 +206,16 @@ func (m Message) Payload() map[string]any {
 	return payload
 }
 
+// JSON decodes the message's JSON payload into a value of type T:
+//
+//	payload, err := message.JSON[OrderShipped]()
+func (m Message) JSON[T any]() (T, error) {
+	var value T
+	err := json.Unmarshal(m.Data, &value)
+
+	return value, err
+}
+
 // QueuedMessage pairs a [Message] with the queue connection and queue name
 // that should deliver it.
 type QueuedMessage struct {

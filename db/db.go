@@ -805,6 +805,12 @@ func (e *NotFoundError) StatusCode() int { return 404 }
 // Is reports whether target is [sql.ErrNoRows].
 func (e *NotFoundError) Is(target error) bool { return target == sql.ErrNoRows }
 
+// IsNotFound reports whether err represents a missing row from a query,
+// matching both [*NotFoundError] and [sql.ErrNoRows] anywhere in err's chain.
+func IsNotFound(err error) bool {
+	return errors.Is(err, sql.ErrNoRows)
+}
+
 // MultipleRowsError is returned by [Query.Sole] when a query expecting a single
 // row matches more than one.
 type MultipleRowsError struct {

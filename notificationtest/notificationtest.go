@@ -66,7 +66,7 @@ type Sent[T any] struct {
 	// this recipient.
 	Mail *mail.Email
 	// Messages holds the messages produced for package channels, in order. Use
-	// [Message] to extract one by type.
+	// [Sent.Message] to extract one by type.
 	Messages []any
 	// Queued reports whether the notification was queued with
 	// [notification.Notifier.Queue] instead of sent immediately.
@@ -81,12 +81,26 @@ func (s Sent[T]) To(notifiable any) bool {
 	return s.sent.To(notifiable)
 }
 
-// Message returns the first package-channel message of type M in sent, such as
-// notificationtest.Message[discord.Message](sent). It returns the zero value
-// and false if sent contains no message of type M.
-func Message[M, T any](sent Sent[T]) (M, bool) {
-	for _, message := range sent.Messages {
+// Message returns the first package-channel message of type M in s, such as
+// sent.Message[discord.Message](). It returns the zero value and false if s
+// contains no message of type M.
+func (s Sent[T]) Message[M any]() (M, bool) {
+	for _, message := range s.Messages {
 		if m, ok := message.(M); ok {
+			return m, true
+		}
+	}
+	var zero M
+
+	return zero, false
+}
+
+// Mailable returns the mailable of type M sent on the mail channel, such as
+// sent.Mailable[mail.Message](). It returns the zero value and false if no
+// email was sent or its mailable is not of type M.
+func (s Sent[T]) Mailable[M mail.Mailable]() (M, bool) {
+	if s.Mail != nil {
+		if m, ok := s.Mail.Mailable.(M); ok {
 			return m, true
 		}
 	}

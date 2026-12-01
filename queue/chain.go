@@ -51,6 +51,42 @@ func (c *Chain) Catch(callbacks ...any) *Chain {
 	return &copied
 }
 
+// OnConnection returns a copy of c whose jobs dispatch on the named connection.
+// Dispatching panics if the application does not configure that connection.
+func (c *Chain) OnConnection(name string) *Chain {
+	copied := *c
+	copied.q = c.q.onConnection(name)
+
+	return &copied
+}
+
+// OnQueue returns a copy of c whose jobs dispatch on the named queue instead
+// of each job's or connection's default queue.
+func (c *Chain) OnQueue(name string) *Chain {
+	copied := *c
+	copied.q = c.q.OnQueue(name)
+
+	return &copied
+}
+
+// Delay returns a copy of c whose first job waits d before becoming available
+// to workers. Jobs on [SyncDriver] still run immediately.
+func (c *Chain) Delay(d time.Duration) *Chain {
+	copied := *c
+	copied.q = c.q.Delay(d)
+
+	return &copied
+}
+
+// DelayUntil returns a copy of c whose first job waits until t on the
+// application's clock before becoming available to workers.
+func (c *Chain) DelayUntil(t time.Time) *Chain {
+	copied := *c
+	copied.q = c.q.DelayUntil(t)
+
+	return &copied
+}
+
 // Dispatch pushes the chain's first step onto the queue and returns its
 // [JobID], or an empty string if the chain is empty or its first step is a
 // [*PendingBatch]. Inside a database transaction, the chain is dispatched

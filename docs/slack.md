@@ -563,7 +563,7 @@ Slack permits up to five responses to a click within 30 minutes. After that, sen
 <a name="testing"></a>
 ## Testing
 
-In tests, you may check that Slack notifications are sent with the expected content without posting to a real workspace. The [notification fake](notifications.md#testing) records Slack messages along with the other channels, and `notificationtest.Message[slack.Message]` returns the message that was built:
+In tests, you may check that Slack notifications are sent with the expected content without posting to a real workspace. The [notification fake](notifications.md#testing) records Slack messages along with the other channels, and `Message[slack.Message]()` returns the message that was built:
 
 ```go
 package feature_test
@@ -594,7 +594,7 @@ func TestDeployingNotifiesTheTeam(t *testing.T) {
 	client.Post(fmt.Sprintf("/teams/%d/deployments", team.ID), nil).AssertOK()
 
 	sent.AssertSentTo(team, func(deployed notificationtest.Sent[notifications.Deployed]) bool {
-		message, ok := notificationtest.Message[slack.Message](deployed)
+		message, ok := deployed.Message[slack.Message]()
 
 		return ok && strings.Contains(string(message.Text), "was deployed")
 	})

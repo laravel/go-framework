@@ -144,9 +144,9 @@ type ReverbRateLimit struct {
 func reverbFromEnv(env *Env) Reverb {
 	reverb := Reverb{
 		Host:           env.String("REVERB_SERVER_HOST", "0.0.0.0"),
-		Port:           Value(env, "REVERB_SERVER_PORT", 8080, parsePort),
+		Port:           env.Value("REVERB_SERVER_PORT", 8080, parsePort),
 		Path:           env.String("REVERB_SERVER_PATH", ""),
-		MaxRequestSize: int64(Value(env, "REVERB_MAX_REQUEST_SIZE", 10_000, parseCount)),
+		MaxRequestSize: int64(env.Value("REVERB_MAX_REQUEST_SIZE", 10_000, parseCount)),
 		TLSCertificate: env.String("REVERB_SERVER_TLS_CERT", ""),
 		TLSKey:         env.String("REVERB_SERVER_TLS_KEY", ""),
 	}
@@ -160,7 +160,7 @@ func reverbFromEnv(env *Env) Reverb {
 func reverbAppFromEnv(env *Env) ReverbApp {
 	app := NewReverbApp(env.String("REVERB_APP_ID", ""), env.String("REVERB_APP_KEY", ""), env.String("REVERB_APP_SECRET", ""))
 	seconds := func(name string, fallback time.Duration) time.Duration {
-		return time.Duration(Value(env, name, int(fallback/time.Second), parseSeconds)) * time.Second
+		return time.Duration(env.Value(name, int(fallback/time.Second), parseSeconds)) * time.Second
 	}
 
 	if origins := env.List("REVERB_APP_ALLOWED_ORIGINS"); len(origins) > 0 {
@@ -168,13 +168,13 @@ func reverbAppFromEnv(env *Env) ReverbApp {
 	}
 	app.PingInterval = seconds("REVERB_APP_PING_INTERVAL", app.PingInterval)
 	app.ActivityTimeout = seconds("REVERB_APP_ACTIVITY_TIMEOUT", app.ActivityTimeout)
-	app.MaxMessageSize = Value(env, "REVERB_APP_MAX_MESSAGE_SIZE", app.MaxMessageSize, parseCount)
-	app.MaxConnections = Value(env, "REVERB_APP_MAX_CONNECTIONS", 0, parseCount)
-	app.MaxChannelsPerConnection = Value(env, "REVERB_APP_MAX_CHANNELS_PER_CONNECTION", app.MaxChannelsPerConnection, parseCount)
-	app.ClientEvents = Value(env, "REVERB_APP_ACCEPT_CLIENT_EVENTS_FROM", ClientEventsFromMembers, parseClientEvents)
+	app.MaxMessageSize = env.Value("REVERB_APP_MAX_MESSAGE_SIZE", app.MaxMessageSize, parseCount)
+	app.MaxConnections = env.Value("REVERB_APP_MAX_CONNECTIONS", 0, parseCount)
+	app.MaxChannelsPerConnection = env.Value("REVERB_APP_MAX_CHANNELS_PER_CONNECTION", app.MaxChannelsPerConnection, parseCount)
+	app.ClientEvents = env.Value("REVERB_APP_ACCEPT_CLIENT_EVENTS_FROM", ClientEventsFromMembers, parseClientEvents)
 	if env.Bool("REVERB_APP_RATE_LIMITING_ENABLED", false) {
 		app.RateLimit = &ReverbRateLimit{
-			MaxAttempts: Value(env, "REVERB_APP_RATE_LIMIT_MAX_ATTEMPTS", 60, parseCount),
+			MaxAttempts: env.Value("REVERB_APP_RATE_LIMIT_MAX_ATTEMPTS", 60, parseCount),
 			Decay:       seconds("REVERB_APP_RATE_LIMIT_DECAY_SECONDS", 60*time.Second),
 			Terminate:   env.Bool("REVERB_APP_RATE_LIMIT_TERMINATE", false),
 		}

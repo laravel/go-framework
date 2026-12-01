@@ -80,6 +80,9 @@ func TestReadsGoToTheReplicaAndWritesToTheWriter(t *testing.T) {
 	if got := server(t, ctx, conn.Writer()); got != "written" {
 		t.Errorf("Writer() read %q, want the writer's updated row", got)
 	}
+	if got := server(t, ctx, db.Writer(conn.Context(ctx))); got != "written" {
+		t.Errorf("db.Writer(ctx) read %q, want the writer's updated row", got)
+	}
 
 	err := db.Transaction(conn.Context(ctx), func(ctx context.Context) error {
 		if got := server(t, ctx, db.From(ctx)); got != "written" {
@@ -378,4 +381,14 @@ func TestMigratorAndSchemaReadFromTheWriter(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestWriterHelperUsesContextConnection(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		count, err := db.Table("dbtest_users").On(db.Writer(ctx)).Count(ctx)
+		if err != nil || count == 0 {
+			t.Fatalf("db.Writer(ctx) Count = (%d, %v), want non-zero and nil error", count, err)
+		}
+	})
 }

@@ -59,6 +59,41 @@ func Delete(ctx context.Context, url string) (*Response, error) {
 	return application().Delete(ctx, url)
 }
 
+// GetJSON sends an HTTP GET request using the application's [Client] from ctx,
+// following [Client.GetJSON]. GetJSON panics if ctx does not carry an
+// application scope.
+func GetJSON[T any](ctx context.Context, url string) (T, error) {
+	return application().GetJSON[T](ctx, url)
+}
+
+// PostJSON sends an HTTP POST request using the application's [Client] from
+// ctx, following [Client.PostJSON]. PostJSON panics if ctx does not carry an
+// application scope.
+func PostJSON[T any](ctx context.Context, url string) (T, error) {
+	return application().PostJSON[T](ctx, url)
+}
+
+// PutJSON sends an HTTP PUT request using the application's [Client] from ctx,
+// following [Client.PutJSON]. PutJSON panics if ctx does not carry an
+// application scope.
+func PutJSON[T any](ctx context.Context, url string) (T, error) {
+	return application().PutJSON[T](ctx, url)
+}
+
+// PatchJSON sends an HTTP PATCH request using the application's [Client] from
+// ctx, following [Client.PatchJSON]. PatchJSON panics if ctx does not carry an
+// application scope.
+func PatchJSON[T any](ctx context.Context, url string) (T, error) {
+	return application().PatchJSON[T](ctx, url)
+}
+
+// DeleteJSON sends an HTTP DELETE request using the application's [Client]
+// from ctx, following [Client.DeleteJSON]. DeleteJSON panics if ctx does not
+// carry an application scope.
+func DeleteJSON[T any](ctx context.Context, url string) (T, error) {
+	return application().DeleteJSON[T](ctx, url)
+}
+
 // Send executes an HTTP request with method and url using the application's
 // [Client] from ctx, following [Client.Send]. Send panics if ctx does not carry
 // an application scope.
@@ -123,6 +158,12 @@ func UserAgent(userAgent string) *Client {
 // Query returns an application-scoped [Client] configured with [Client.Query].
 func Query(values url.Values) *Client {
 	return application().Query(values)
+}
+
+// QueryParam returns an application-scoped [Client] configured with
+// [Client.QueryParam].
+func QueryParam(key, value string) *Client {
+	return application().QueryParam(key, value)
 }
 
 // URLParameters returns an application-scoped [Client] configured with

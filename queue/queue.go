@@ -188,6 +188,18 @@ func (q *Queue) Connection(name string) *Queue {
 	return q.with(s)
 }
 
+// onConnection sets the target connection on q, deferring validation until
+// dispatch when q is a package-started placeholder without a shared queue.
+func (q *Queue) onConnection(name string) *Queue {
+	if q.shared != nil {
+		return q.Connection(name)
+	}
+	copied := *q
+	copied.connection = name
+
+	return &copied
+}
+
 // with returns a copy of q that dispatches with s. It panics when s names
 // a connection that q doesn't have.
 func (q *Queue) with(s settings) *Queue {

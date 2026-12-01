@@ -971,10 +971,10 @@ func Transfer(ctx context.Context, from, to, amount int64) error {
 }
 ```
 
-When a connection is configured with [read and write connections](database.md#read-and-write-connections), read queries use a replica automatically. To force a specific query to read from the writer instead, such as for a row another request has just written, run it on `db.From(r).Writer()`:
+When a connection is configured with [read and write connections](database.md#read-and-write-connections), read queries use a replica automatically. To force a specific query to read from the writer instead, such as for a row another request has just written, run it on `db.Writer(r)`:
 
 ```go
-order, err := db.Table("orders").On(db.From(r).Writer()).Find[Order](r, id)
+order, err := db.Table("orders").On(db.Writer(r)).Find[Order](r, id)
 ```
 
 <a name="pessimistic-locking"></a>

@@ -342,3 +342,89 @@ func TestMapReportsTheCallersCancellation(t *testing.T) {
 		t.Errorf("Map returned %v, want the caller's error and cause rather than partial results", err)
 	}
 }
+
+func TestBothReturnsValuesAndCancelsOnError(t *testing.T) {
+	name, count, err := task.Both(t.Context(),
+		func(context.Context) (string, error) { return "Taylor", nil },
+		func(context.Context) (int, error) { return 42, nil },
+	)
+	if err != nil || name != "Taylor" || count != 42 {
+		t.Fatalf("Both returned (%q, %d, %v), want (Taylor, 42, nil)", name, count, err)
+	}
+
+	boom := errors.New("failed")
+	canceled := make(chan struct{})
+	name, count, err = task.Both(t.Context(),
+		func(context.Context) (string, error) { return "ignored", boom },
+		func(ctx context.Context) (int, error) {
+			<-ctx.Done()
+			close(canceled)
+			return 99, ctx.Err()
+		},
+	)
+	if !errors.Is(err, boom) || name != "" || count != 0 {
+		t.Fatalf("Both on error returned (%q, %d, %v), want zero values and %v", name, count, err, boom)
+	}
+	<-canceled
+}
+
+func TestEachBoundsConcurrencyAndStopsOnError(t *testing.T) {
+	var inFlight, peak atomic.Int32
+	var seen atomic.Int32
+
+	err := task.Each(t.Context(), []int{1, 2, 3, 4, 5, 6}, 2, func(context.Context, int) error {
+		cur := inFlight.Add(1)
+		for prev := peak.Load(); cur > prev && !peak.CompareAndSwap(prev, cur); prev = peak.Load() {
+		}
+		time.Sleep(10 * time.Millisecond)
+		inFlight.Add(-1)
+		seen.Add(1)
+		return nil
+	})
+	if err != nil || seen.Load() != 6 || peak.Load() > 2 {
+		t.Fatalf("Each returned err=%v seen=%d peak=%d, want nil, 6, <=2", err, seen.Load(), peak.Load())
+	}
+
+	boom := errors.New("stop")
+	err = task.Each(t.Context(), []int{1, 2, 3}, 1, func(_ context.Context, item int) error {
+		if item == 2 {
+			return boom
+		}
+		return nil
+	})
+	if !errors.Is(err, boom) {
+		t.Fatalf("Each on error returned %v, want %v", err, boom)
+	}
+}
+
+func TestGroupRunsConcurrentlyCancelsOnErrorAndRecoversPanics(t *testing.T) {
+	g := task.NewGroup(t.Context())
+	var sum atomic.Int32
+	for _, n := range []int32{1, 2, 3} {
+		g.Go(func(context.Context) error {
+			sum.Add(n)
+			return nil
+		})
+	}
+	if err := g.Wait(); err != nil || sum.Load() != 6 {
+		t.Fatalf("Group Wait = %v, sum = %d, want nil and 6", err, sum.Load())
+	}
+
+	boom := errors.New("group boom")
+	g = task.NewGroup(t.Context())
+	g.Go(func(context.Context) error { return boom })
+	g.Go(func(ctx context.Context) error {
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	if err := g.Wait(); !errors.Is(err, boom) {
+		t.Fatalf("Group Wait on error = %v, want %v", err, boom)
+	}
+
+	g = task.NewGroup(t.Context())
+	g.Go(func(context.Context) error { panic("uh oh") })
+	err := g.Wait()
+	if panicked, ok := errors.AsType[*web.PanicError](err); !ok || panicked.Value != "uh oh" {
+		t.Fatalf("Group Wait on panic = %v, want *web.PanicError(\"uh oh\")", err)
+	}
+}

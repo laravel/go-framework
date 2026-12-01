@@ -49,6 +49,32 @@ func Transaction(ctx context.Context, fn func(ctx context.Context) error) error 
 	})
 }
 
+// TransactionValue executes fn inside a database transaction on ctx's
+// connection like [Transaction] and returns fn's value when the transaction
+// commits:
+//
+//	order, err := db.TransactionValue(r, func(ctx context.Context) (models.Order, error) {
+//		return createOrder(ctx, input)
+//	})
+//
+// If fn returns an error or committing fails, TransactionValue returns the zero
+// value of T and that error. TransactionValue panics if ctx carries no database
+// connection.
+func TransactionValue[T any](ctx context.Context, fn func(ctx context.Context) (T, error)) (T, error) {
+	var result T
+	err := connection(ctx, "db.TransactionValue").transaction(ctx, func(tx *DB) error {
+		var err error
+		result, err = fn(tx.Context(ctx))
+		return err
+	})
+	if err != nil {
+		var zero T
+		return zero, err
+	}
+
+	return result, nil
+}
+
 // transaction runs fn in a transaction on d, as [Transaction] does.
 func (d *DB) transaction(ctx context.Context, fn func(tx *DB) error) error {
 	tx, err := d.Begin(ctx)
@@ -129,6 +155,43 @@ func TransactionWithAttempts(ctx context.Context, attempts int, fn func(ctx cont
 	}
 
 	return err
+}
+
+// TransactionValueWithAttempts runs fn in a transaction like [TransactionValue]
+// and retries it up to attempts times when the database returns a [Deadlock] or
+// [LockTimeout] failure, matching [TransactionWithAttempts]. If every attempt
+// fails, it returns the zero value of T and the final error.
+// TransactionValueWithAttempts panics if ctx carries no database connection.
+func TransactionValueWithAttempts[T any](ctx context.Context, attempts int, fn func(ctx context.Context) (T, error)) (T, error) {
+	conn := connection(ctx, "db.TransactionValueWithAttempts")
+	if conn.tx != nil {
+		attempts = 1
+	}
+	var (
+		result T
+		err    error
+	)
+	for range max(attempts, 1) {
+		var zero T
+		result = zero
+		err = conn.transaction(ctx, func(tx *DB) error {
+			var err error
+			result, err = fn(tx.Context(ctx))
+			return err
+		})
+		if failure := FailureOf(err); failure != Deadlock && failure != LockTimeout {
+			break
+		}
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	if err != nil {
+		var zero T
+		return zero, err
+	}
+
+	return result, nil
 }
 
 // Begin starts a transaction on d for callers that manage [DB.Commit] and

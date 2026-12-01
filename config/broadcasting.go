@@ -60,8 +60,8 @@ type BroadcastConnection struct {
 
 func broadcastingFromEnv(env *Env) Broadcasting {
 	host := env.String("REVERB_HOST", "localhost")
-	port := Value(env, "REVERB_PORT", 8080, parsePort)
-	scheme := Value(env, "REVERB_SCHEME", "http", parseScheme)
+	port := env.Value("REVERB_PORT", 8080, parsePort)
+	scheme := env.Value("REVERB_SCHEME", "http", parseScheme)
 
 	return Broadcasting{
 		Connection: strings.ToLower(env.String("BROADCAST_CONNECTION", "discard")),

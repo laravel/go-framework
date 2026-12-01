@@ -1538,3 +1538,45 @@ func TestQueueTypedSlices(t *testing.T) {
 		t.Fatalf("queue.NewChain(items): %v", err)
 	}
 }
+
+func TestChainAndBatchChainableRoutingAndDelay(t *testing.T) {
+	cfg := laraveltest.Config()
+	cfg.App.Env = config.Production
+	cfg.Database.URL = "sqlite::memory:"
+	cfg.Queue.Default = "sync"
+	cfg.Queue.Connections["reports"] = cfg.Queue.Connections["sync"]
+
+	client := laraveltest.New(t, laravel.Options{
+		Config:     cfg,
+		Drivers:    []db.Driver{sqlite.Driver},
+		Jobs:       []any{typedSliceJob{}},
+		Migrations: []db.Migration{{Name: "2026_11_27_000001_queue", Run: queue.CreateTables}},
+	}, laraveltest.RefreshDatabase)
+
+	fake := queuetest.New(client)
+	items := []typedSliceJob{{Item: 1}, {Item: 2}}
+
+	if _, err := queue.NewChain(items).
+		OnConnection("reports").
+		OnQueue("podcasts").
+		Delay(5 * time.Minute).
+		Dispatch(client.Context()); err != nil {
+		t.Fatalf("chain dispatch: %v", err)
+	}
+	fake.AssertPushed(func(p queuetest.Job[typedSliceJob]) bool {
+		return p.Job.Item == 1 && p.Connection == "reports" && p.Queue == "podcasts" && p.Delay == 5*time.Minute
+	})
+
+	until := client.Now().Add(2 * time.Hour)
+	if _, err := queue.NewBatch(items).
+		Name("Reports").
+		OnConnection("reports").
+		OnQueue("imports").
+		DelayUntil(until).
+		Dispatch(client.Context()); err != nil {
+		t.Fatalf("batch dispatch: %v", err)
+	}
+	fake.AssertBatched(func(b queue.Batched) bool {
+		return b.Name == "Reports" && b.Connection == "reports" && b.Queue == "imports"
+	})
+}

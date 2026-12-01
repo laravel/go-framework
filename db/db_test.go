@@ -266,6 +266,18 @@ func TestMissingRowsAreNotFoundErrors(t *testing.T) {
 		if !errors.Is(err, sql.ErrNoRows) {
 			t.Error("errors.Is doesn't match the NotFoundError with sql.ErrNoRows")
 		}
+		if !db.IsNotFound(err) {
+			t.Error("db.IsNotFound didn't match *db.NotFoundError")
+		}
+		if !db.IsNotFound(fmt.Errorf("load post: %w", err)) {
+			t.Error("db.IsNotFound didn't match wrapped *db.NotFoundError")
+		}
+		if !db.IsNotFound(sql.ErrNoRows) {
+			t.Error("db.IsNotFound didn't match sql.ErrNoRows")
+		}
+		if db.IsNotFound(nil) || db.IsNotFound(errors.New("other")) {
+			t.Error("db.IsNotFound matched nil or an unrelated error")
+		}
 
 		_, err = db.Table("dbtest_posts").On(conn).Where("votes", ">", 0).Sole[Post](t.Context())
 		if _, ok := errors.AsType[*db.MultipleRowsError](err); !ok {
@@ -2255,4 +2267,44 @@ func TestPreparedStatementsReachTheListener(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTransactionValueReturnsResultOrRollsBack(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+
+		id, err := db.TransactionValue(ctx, func(ctx context.Context) (int64, error) {
+			return db.Table("dbtest_users").InsertGetID(ctx, db.Values{"name": "TxValue", "email": "txvalue@laravel.com"})
+		})
+		if err != nil || id == 0 {
+			t.Fatalf("TransactionValue returned (%d, %v), want non-zero ID and nil error", id, err)
+		}
+		name, err := db.Table("dbtest_users").WhereEq("id", id).Value[string](ctx, "name")
+		if err != nil || name != "TxValue" {
+			t.Fatalf("committed row = (%q, %v), want TxValue", name, err)
+		}
+
+		boom := errors.New("rollback")
+		gotID, err := db.TransactionValue(ctx, func(ctx context.Context) (int64, error) {
+			created, err := db.Table("dbtest_users").InsertGetID(ctx, db.Values{"name": "RolledBack", "email": "rolledback@laravel.com"})
+			if err != nil {
+				return 0, err
+			}
+			return created, boom
+		})
+		if !errors.Is(err, boom) || gotID != 0 {
+			t.Fatalf("failed TransactionValue returned (%d, %v), want (0, %v)", gotID, err, boom)
+		}
+		exists, err := db.Table("dbtest_users").WhereEq("email", "rolledback@laravel.com").Exists(ctx)
+		if err != nil || exists {
+			t.Fatalf("rolled-back row exists = (%v, %v), want (false, nil)", exists, err)
+		}
+
+		attemptID, err := db.TransactionValueWithAttempts(ctx, 3, func(ctx context.Context) (int64, error) {
+			return db.Table("dbtest_users").InsertGetID(ctx, db.Values{"name": "TxAttempts", "email": "txattempts@laravel.com"})
+		})
+		if err != nil || attemptID == 0 {
+			t.Fatalf("TransactionValueWithAttempts returned (%d, %v), want non-zero ID and nil error", attemptID, err)
+		}
+	})
 }

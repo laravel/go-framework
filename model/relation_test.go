@@ -1830,3 +1830,110 @@ func titlesOf[M any](models []M, name func(M) string) []string {
 
 	return out
 }
+
+func TestWhereRelationFiltersBySingleRelatedCondition(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		related(t, conn)
+
+		// WhereRelation / WhereRelationEq on HasMany, dotted paths, and BelongsToMany.
+		popular, err := model.Query[User]().WhereRelation("articles", "votes", ">", 20).OrderBy("name").Get(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff([]string{"Taylor"}, titlesOf(popular, userName)); diff != "" {
+			t.Errorf("WhereRelation articles votes > 20 (-want +got):\n%s", diff)
+		}
+
+		byTitle, err := model.Query[User]().WhereRelationEq("articles", "title", "Guest").OrderBy("name").Get(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff([]string{"Abigail"}, titlesOf(byTitle, userName)); diff != "" {
+			t.Errorf("WhereRelationEq articles title = Guest (-want +got):\n%s", diff)
+		}
+
+		dotted, err := model.Query[User]().WhereRelationEq("articles.tags", "name", "rust").OrderBy("name").Get(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff([]string{"Taylor"}, titlesOf(dotted, userName)); diff != "" {
+			t.Errorf("WhereRelationEq dotted articles.tags (-want +got):\n%s", diff)
+		}
+
+		// OrWhereRelation / OrWhereRelationEq.
+		orMatched, err := model.Query[User]().
+			WhereEq("name", "Nuno").
+			OrWhereRelation("articles", "votes", ">", 20).
+			OrderBy("name").
+			Get(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff([]string{"Nuno", "Taylor"}, titlesOf(orMatched, userName)); diff != "" {
+			t.Errorf("OrWhereRelation (-want +got):\n%s", diff)
+		}
+
+		orEq, err := model.Query[User]().
+			WhereEq("name", "Nuno").
+			OrWhereRelationEq("articles", "title", "Guest").
+			OrderBy("name").
+			Get(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff([]string{"Abigail", "Nuno"}, titlesOf(orEq, userName)); diff != "" {
+			t.Errorf("OrWhereRelationEq (-want +got):\n%s", diff)
+		}
+
+		// WhereDoesntHaveRelation / WhereDoesntHaveRelationEq / OrWhereDoesntHaveRelation*.
+		withoutPopular, err := model.Query[User]().WhereDoesntHaveRelation("articles", "votes", ">", 20).OrderBy("name").Get(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff([]string{"Abigail", "Nuno"}, titlesOf(withoutPopular, userName)); diff != "" {
+			t.Errorf("WhereDoesntHaveRelation (-want +got):\n%s", diff)
+		}
+
+		withoutGuest, err := model.Query[User]().WhereDoesntHaveRelationEq("articles", "title", "Guest").OrderBy("name").Get(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff([]string{"Nuno", "Taylor"}, titlesOf(withoutGuest, userName)); diff != "" {
+			t.Errorf("WhereDoesntHaveRelationEq (-want +got):\n%s", diff)
+		}
+
+		orDoesntHave, err := model.Query[User]().
+			WhereEq("name", "Taylor").
+			OrWhereDoesntHaveRelation("articles", "votes", ">", 20).
+			OrderBy("name").
+			Get(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff([]string{"Abigail", "Nuno", "Taylor"}, titlesOf(orDoesntHave, userName)); diff != "" {
+			t.Errorf("OrWhereDoesntHaveRelation (-want +got):\n%s", diff)
+		}
+
+		orDoesntHaveEq, err := model.Query[User]().
+			WhereEq("name", "Abigail").
+			OrWhereDoesntHaveRelationEq("articles", "title", "Guest").
+			OrderBy("name").
+			Get(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff([]string{"Abigail", "Nuno", "Taylor"}, titlesOf(orDoesntHaveEq, userName)); diff != "" {
+			t.Errorf("OrWhereDoesntHaveRelationEq (-want +got):\n%s", diff)
+		}
+
+		// BelongsToMany join-row column qualification also works without ambiguity.
+		rustArticles, err := model.Query[Article]().WhereRelationEq("tags", "name", "rust").OrderBy("title").Get(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff([]string{"Hello"}, titlesOf(rustArticles, articleTitle)); diff != "" {
+			t.Errorf("WhereRelationEq on belongs_to_many (-want +got):\n%s", diff)
+		}
+	})
+}

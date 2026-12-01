@@ -77,11 +77,11 @@ func databaseFromEnv(env *Env, cloud bool) Database {
 		Default: env.String("DB_CONNECTION", ""),
 		Connection: Connection{
 			URL:            url,
-			MaxConnections: Value(env, "DB_MAX_CONNECTIONS", 10, parseCount),
+			MaxConnections: env.Value("DB_MAX_CONNECTIONS", 10, parseCount),
 			WriteURL:       env.String("DB_WRITE_URL", ""),
 			ReadHosts:      env.List("DB_READ_HOSTS"),
 			Sticky:         env.Bool("DB_STICKY", false),
-			TimePrecision:  Value(env, "DB_TIME_PRECISION", time.Microsecond, parseTimePrecision),
+			TimePrecision:  env.Value("DB_TIME_PRECISION", time.Microsecond, parseTimePrecision),
 		},
 	}
 }
