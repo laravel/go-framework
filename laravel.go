@@ -70,6 +70,7 @@ import (
 	"go.laravel.com/sms"
 	"go.laravel.com/storage"
 	"go.laravel.com/urls"
+	"go.laravel.com/validation/rule"
 	"go.laravel.com/vite"
 	"go.laravel.com/web"
 	"go.laravel.com/workflow"
@@ -148,6 +149,11 @@ type Options struct {
 	ViewFuncs func(ctx context.Context) template.FuncMap
 	// Errors customizes how Laravel reports and renders errors.
 	Errors web.Errors
+	// Password sets the application's default password complexity rules used by
+	// [rule.Password], such as rule.Password.Min(8).Letters().MixedCase().Numbers().
+	// When left at its zero value, [rule.Password] requires at least 8
+	// characters.
+	Password rule.PasswordRule
 	// Head sets the default HTML head metadata for every page, such as
 	// descriptions and social tags.
 	Head head.Config
@@ -383,26 +389,27 @@ type App struct {
 	// root is the directory that holds the .env file.
 	root string
 
-	db          *db.DB
-	connections map[string]*db.DB
-	events      *event.Dispatcher
-	redis       *redis.Connections
-	cache       *cache.Cache
-	namedCache  func(name string) (*cache.Cache, error)
-	features    *feature.Features
-	broadcast   *broadcast.Broadcaster
-	storage     *storage.Disk
-	mailer      *mail.Mailer
-	sms         *sms.Texter
-	slack       *slack.Bot
-	queue       *queue.Queue
-	notifier    *notification.Notifier
-	http        *httpclient.Client
-	process     *process.Runner
-	lottery     lottery.Results
-	users       map[reflect.Type]any
-	services    []any
-	searcher    *search.Searcher
+	db           *db.DB
+	connections  map[string]*db.DB
+	events       *event.Dispatcher
+	redis        *redis.Connections
+	cache        *cache.Cache
+	namedCache   func(name string) (*cache.Cache, error)
+	features     *feature.Features
+	broadcast    *broadcast.Broadcaster
+	storage      *storage.Disk
+	mailer       *mail.Mailer
+	sms          *sms.Texter
+	slack        *slack.Bot
+	queue        *queue.Queue
+	notifier     *notification.Notifier
+	http         *httpclient.Client
+	process      *process.Runner
+	lottery      lottery.Results
+	passwordRule rule.PasswordRule
+	users        map[reflect.Type]any
+	services     []any
+	searcher     *search.Searcher
 
 	cipher    *crypt.Encrypter
 	cipherErr error
@@ -603,26 +610,27 @@ func New(options Options) (*App, error) {
 		router: router,
 		root:   root,
 
-		db:          conn,
-		connections: connections,
-		events:      events,
-		redis:       redisConnections,
-		cache:       appCache,
-		namedCache:  namedCache,
-		features:    appFeatures,
-		broadcast:   broadcaster,
-		storage:     disks,
-		mailer:      mailer,
-		sms:         texter,
-		slack:       bot,
-		queue:       jobQueue,
-		notifier:    notifier,
-		http:        httpClient,
-		process:     process.New(process.Options{BasePath: cfg.App.BasePath, Logger: logger}),
-		lottery:     options.Lottery,
-		users:       users,
-		services:    slices.Concat(packages.services, []any{workflows, socialProviders, searcher}),
-		searcher:    searcher,
+		db:           conn,
+		connections:  connections,
+		events:       events,
+		redis:        redisConnections,
+		cache:        appCache,
+		namedCache:   namedCache,
+		features:     appFeatures,
+		broadcast:    broadcaster,
+		storage:      disks,
+		mailer:       mailer,
+		sms:          texter,
+		slack:        bot,
+		queue:        jobQueue,
+		notifier:     notifier,
+		http:         httpClient,
+		process:      process.New(process.Options{BasePath: cfg.App.BasePath, Logger: logger}),
+		lottery:      options.Lottery,
+		passwordRule: options.Password,
+		users:        users,
+		services:     slices.Concat(packages.services, []any{workflows, socialProviders, searcher}),
+		searcher:     searcher,
 
 		cipher:    encrypter,
 		cipherErr: encrypterErr,
