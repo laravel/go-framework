@@ -77,7 +77,7 @@ func (driver) Open(cfg db.Config) (*sql.DB, db.Dialect, error) {
 	if err != nil {
 		return nil, 0, err
 	}
-	pool := sql.OpenDB(connector)
+	pool := sql.OpenDB(cfg.WrapConnector(connector))
 	cfg.Apply(pool)
 
 	dialect := db.MySQL

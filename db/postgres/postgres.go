@@ -48,7 +48,7 @@ func (driver) Open(cfg db.Config) (*sql.DB, db.Dialect, error) {
 	if _, set := config.RuntimeParams["timezone"]; !set {
 		config.RuntimeParams["timezone"] = "UTC"
 	}
-	pool := sql.OpenDB(connector{stdlib.GetConnector(*config, stdlib.OptionAfterConnect(encodeExactly))})
+	pool := sql.OpenDB(cfg.WrapConnector(connector{stdlib.GetConnector(*config, stdlib.OptionAfterConnect(encodeExactly))}))
 	cfg.Apply(pool)
 
 	return pool, db.Postgres, nil

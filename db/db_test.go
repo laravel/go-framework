@@ -2308,3 +2308,88 @@ func TestTransactionValueReturnsResultOrRollsBack(t *testing.T) {
 		}
 	})
 }
+
+func TestConnectionInitRunsOnEveryNewConnection(t *testing.T) {
+	cases := []struct {
+		name  string
+		url   string
+		init  []string
+		query string
+		want  string
+	}{
+		{
+			name:  "sqlite",
+			url:   "sqlite::memory:",
+			init:  []string{"pragma user_version = 42"},
+			query: "pragma user_version",
+			want:  "42",
+		},
+		{
+			name:  "postgres",
+			url:   os.Getenv("LARAVEL_TEST_POSTGRES_URL"),
+			init:  []string{"set application_name = 'laravel-init-test'"},
+			query: "show application_name",
+			want:  "laravel-init-test",
+		},
+		{
+			name:  "mysql",
+			url:   os.Getenv("LARAVEL_TEST_MYSQL_URL"),
+			init:  []string{"set @laravel_init_test = 'ok'"},
+			query: "select @laravel_init_test",
+			want:  "ok",
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if c.url == "" {
+				t.Skip("no database URL is set")
+			}
+			conn, err := db.Open(db.Config{URL: c.url, Init: c.init}, drivers...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = conn.Close() })
+
+			got, err := db.SelectOne[string](conn.Context(t.Context()), c.query)
+			if err != nil || got != c.want {
+				t.Errorf("%s init query = %q, %v; want %q", c.name, got, err, c.want)
+			}
+
+			// A failing Init statement fails connection acquisition cleanly.
+			bad, err := db.Open(db.Config{URL: c.url, Init: []string{"select * from dbtest_nonexistent_init_table"}}, drivers...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = bad.Close() })
+			if _, err := bad.Exec(t.Context(), "select 1"); err == nil {
+				t.Errorf("%s invalid Init succeeded, want an error", c.name)
+			}
+		})
+	}
+}
+
+func TestUnpreparedRunsMultipleStatements(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		_ = conn.Schema().DropIfExists(ctx, "dbtest_unprepared")
+		t.Cleanup(func() { _ = conn.Schema().DropIfExists(context.Background(), "dbtest_unprepared") })
+
+		script := `
+			create table dbtest_unprepared (id integer primary key, message varchar(255));
+			insert into dbtest_unprepared (id, message) values (1, 'first');
+			insert into dbtest_unprepared (id, message) values (2, 'second');
+		`
+		if _, err := db.Unprepared(ctx, script); err != nil {
+			t.Fatalf("Unprepared failed: %v", err)
+		}
+
+		messages, err := db.Select[string](ctx, "select message from dbtest_unprepared order by id")
+		if err != nil {
+			t.Fatalf("Select after Unprepared failed: %v", err)
+		}
+		if diff := cmp.Diff([]string{"first", "second"}, messages); diff != "" {
+			t.Errorf("messages after Unprepared differ (-want +got):\n%s", diff)
+		}
+	})
+}
