@@ -335,8 +335,8 @@ type Options struct {
 	Lottery lottery.Results
 
 	// Ticks registers periodic [Tick] tasks that run inside each server
-	// process alongside package ticks. Only the serve command and [App.Serve]
-	// run ticks.
+	// process, queue worker, and long-running command with WithTicks()
+	// alongside package ticks.
 	Ticks []Tick
 	// Schedule registers the application's scheduled tasks (typically defined
 	// in commands.Schedule) after package schedules. The context carries the

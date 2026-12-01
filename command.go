@@ -185,6 +185,17 @@ func (a *App) call(ctx context.Context, program string, args []string, c *consol
 	if !isLongRunning(command) {
 		ctx = values.WithEntry(ctx, slog.String("command", command.Name()))
 	}
+	var (
+		tickHost  Host
+		stopTicks chan struct{}
+		ticking   <-chan struct{}
+	)
+	if isLongRunning(command) && withTicks(command) {
+		tickHost = Host{Kind: HostCommand, Command: command.Name()}
+		ctx = withHost(ctx, tickHost)
+		stopTicks = make(chan struct{})
+		ticking = a.startTicks(stopTicks, tickHost)
+	}
 	started := time.Now()
 	ctx, span := a.startCommandSpan(ctx, command)
 	// A panic becomes a *web.PanicError, so it's reported and exits with
@@ -196,7 +207,12 @@ func (a *App) call(ctx context.Context, program string, args []string, c *consol
 	if listen && errors.Is(err, context.Canceled) && ctx.Err() != nil && parent.Err() == nil {
 		err = errInterrupted
 	}
-	a.waitForBackground(ctx, c.Warnf)
+	if stopTicks != nil {
+		close(stopTicks)
+		a.finishTicks(ctx, ticking, tickHost, c.Warnf)
+	} else {
+		a.waitForBackground(ctx, c.Warnf)
+	}
 	a.finishCommand(ctx, command, err, started)
 	endCommandSpan(span, err)
 
@@ -307,6 +323,9 @@ func exitCode(err error) int {
 //   - LongRunning() bool returning true omits the root trace span so
 //     long-lived workers do not create a single span lasting the lifetime of
 //     the process.
+//   - WithTicks() bool returning true (on a LongRunning command) runs the
+//     application's [Tick] tasks while the command executes, with
+//     [HostCommand] as the process host.
 //   - Aliases() []string lists alternate names for invoking the command, such
 //     as publish for posts:publish, which also appear in help output.
 //
@@ -846,4 +865,12 @@ func isLongRunning(c Command) bool {
 	long, ok := c.(interface{ LongRunning() bool })
 
 	return ok && long.LongRunning()
+}
+
+// withTicks reports whether a long-running command runs the application's
+// ticks while executing.
+func withTicks(c Command) bool {
+	ticks, ok := c.(interface{ WithTicks() bool })
+
+	return ok && ticks.WithTicks()
 }
