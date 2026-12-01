@@ -74,9 +74,10 @@ type Field struct {
 	// base holds the exact concrete path segments of the struct instance whose
 	// Rules method checks the field (such as ["items", "2"]), or nil for the
 	// root form.
-	base []string
-	typ  reflect.Type
-	run  *run
+	base      []string
+	typ       reflect.Type
+	transform string
+	run       *run
 }
 
 // Kind returns the field's [Kind], inferred from the target Go struct field
@@ -582,6 +583,20 @@ func (f Field) Other(path string) Field {
 		if reads := f.run.ruleOtherReads; reads != nil && !slices.Contains(*reads, other.Path) {
 			*reads = append(*reads, other.Path)
 		}
+	}
+
+	return other
+}
+
+// Confirmation returns the sibling confirmation field (<name>_confirmation)
+// checked by [go.laravel.com/validation/rule.Confirmed]. When the confirmation
+// field is not declared on the target struct, it applies this field's
+// transform tag so transformed fields match confirmations submitted with the
+// original casing.
+func (f Field) Confirmation() Field {
+	other := f.Other(f.Name() + "_confirmation")
+	if f.transform != "" && other.Present && other.typ == nil {
+		other.Value = dot.ApplyTransformValue(other.Value, f.transform)
 	}
 
 	return other

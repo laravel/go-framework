@@ -333,6 +333,7 @@ func (v Validator) Validate(ctx context.Context, in Input) (Errors, error) {
 				stars:      stars,
 				base:       p.found.base,
 				typ:        p.place.typ,
+				transform:  p.place.transform,
 				run:        run,
 			}
 			got, stopped, err := run.checkOne(ctx, field, p.group.rules, bail, p.leftOut)

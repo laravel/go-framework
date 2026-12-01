@@ -9,6 +9,8 @@ import (
 
 	laravel "go.laravel.com"
 	"go.laravel.com/config"
+	"go.laravel.com/db"
+	"go.laravel.com/db/sqlite"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/numeric"
 	"go.laravel.com/routing"
@@ -564,4 +566,105 @@ func TestWithErrorOnRedirectAndView(t *testing.T) {
 		},
 		"coupon": nil,
 	})
+}
+
+type registerEmailForm struct {
+	Name  string `json:"name"`
+	Email string `json:"email" transform:"lowercase"`
+}
+
+func (f *registerEmailForm) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Name, rule.Required),
+		rule.Field(&f.Email, rule.Required, rule.Email, rule.Unique("users", "email")),
+	)
+}
+
+type lookupEmailForm struct {
+	Email string `json:"email" transform:"lowercase"`
+}
+
+func (f *lookupEmailForm) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Email, rule.Required, rule.Email, rule.Exists("users", "email")),
+	)
+}
+
+func TestTransformPreservesOldInputAndQueriesDatabaseWithTransformedValues(t *testing.T) {
+	cfg := laraveltest.Config()
+	cfg.Database.URL = "sqlite::memory:"
+
+	options := laravel.Options{
+		Config:  cfg,
+		Drivers: []db.Driver{sqlite.Driver},
+		Routes: laravel.Routes{
+			Web: func(route *routing.Router, _ *config.Config) {
+				route.Get("/signup", func(r *web.Request) *web.Response {
+					oldEmail, _ := r.Session().OldInput("email")
+					return web.JSON(map[string]any{"old_email": oldEmail})
+				})
+				route.Post("/signup", func(r *web.Request) *web.Response {
+					form, err := r.Validate[registerEmailForm]()
+					if err != nil {
+						return web.Fail(err)
+					}
+					return web.Text(form.Email)
+				})
+			},
+			API: func(route *routing.Router, _ *config.Config) {
+				route.Post("/register", func(r *web.Request) *web.Response {
+					form, err := r.Validate[registerEmailForm]()
+					if err != nil {
+						return web.Fail(err)
+					}
+					return web.Text(form.Email)
+				})
+				route.Post("/lookup", func(r *web.Request) *web.Response {
+					form, err := r.Validate[lookupEmailForm]()
+					if err != nil {
+						return web.Fail(err)
+					}
+					return web.Text(form.Email)
+				})
+			},
+		},
+	}
+	client := laraveltest.New(t, options)
+
+	ctx := client.Context()
+	if _, err := db.Exec(ctx, "CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "INSERT INTO users (email) VALUES ('taylor@example.com')"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Browser form validation failure keeps what the user originally typed in old input.
+	client.WithoutRedirects().From("/signup").Post("/signup", url.Values{
+		"name":  {""},
+		"email": {"Taylor@Example.COM"},
+	}).
+		AssertRedirectBackWithErrors("name").
+		AssertSessionHasInput("email", "Taylor@Example.COM")
+
+	client.Get("/signup").AssertOK().AssertJSON(map[string]any{
+		"old_email": "Taylor@Example.COM",
+	})
+
+	// Mixed-case duplicate email is lowercased before Unique queries the database.
+	client.PostJSON("/api/register", map[string]any{
+		"name":  "Taylor",
+		"email": "Taylor@Example.COM",
+	}).AssertStatus(http.StatusUnprocessableEntity).AssertInvalid("email")
+
+	// Unused email passes Unique and arrives lowercased in the handler.
+	client.PostJSON("/api/register", map[string]any{
+		"name":  "New User",
+		"email": "NewUser@Example.COM",
+	}).AssertOK().AssertSee("newuser@example.com")
+
+	// Mixed-case existing email matches Exists after lowercasing.
+	client.PostJSON("/api/lookup", map[string]any{
+		"email": "TAYLOR@EXAMPLE.COM",
+	}).AssertOK().AssertSee("taylor@example.com")
 }

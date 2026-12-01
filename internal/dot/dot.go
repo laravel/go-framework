@@ -322,6 +322,52 @@ func DuplicateName(t reflect.Type) (string, bool) {
 	return "", false
 }
 
+// ValidTransform reports whether tag is a supported field transform tag value.
+func ValidTransform(tag string) bool {
+	return tag == "lowercase" || tag == "uppercase"
+}
+
+// ApplyTransform returns text transformed according to a struct field's
+// transform tag ("lowercase" or "uppercase"), or text unchanged when tag is
+// empty.
+func ApplyTransform(text, tag string) string {
+	switch tag {
+	case "lowercase":
+		return strings.ToLower(text)
+	case "uppercase":
+		return strings.ToUpper(text)
+	default:
+		return text
+	}
+}
+
+// ApplyTransformValue recursively transforms string values inside raw input
+// (strings, slices, and maps) according to tag without mutating the caller's
+// maps or slices.
+func ApplyTransformValue(value any, tag string) any {
+	if tag == "" {
+		return value
+	}
+	switch v := value.(type) {
+	case string:
+		return ApplyTransform(v, tag)
+	case []any:
+		out := make([]any, len(v))
+		for i, item := range v {
+			out[i] = ApplyTransformValue(item, tag)
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(v))
+		for k, item := range v {
+			out[k] = ApplyTransformValue(item, tag)
+		}
+		return out
+	default:
+		return value
+	}
+}
+
 // Sometimes reports whether t is a validation.Sometimes, which binds its
 // input to its Value field and records in its Present field whether the
 // input has the field. The validation package imports this one, so the type

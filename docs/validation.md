@@ -6,6 +6,7 @@
     - [Handling the request](#handling-the-request)
     - [Optional fields](#optional-fields)
     - [Fields a request may leave out](#fields-a-request-may-leave-out)
+    - [Transforming input fields](#transforming-input-fields)
     - [Stopping on a field's first failure](#bail)
     - [Validation responses](#validation-responses)
 - [Displaying errors and old input](#errors-and-old-input)
@@ -209,6 +210,41 @@ func Update(r *web.Request) *web.Response {
 | Sends `name` as `null` or blank | Fails: "The name field is required." | Not present |
 
 So `rule.Required` on a `Sometimes` field means "not empty, if sent". A field that can't hold `null`, such as a `Sometimes[int]` quantity, fails as required when the request sends `null`, because the rules would otherwise skip the `null` and your handler would write a `0` that `Min` never checked. If `null` should clear the field, declare it as a pointer, as `Bio` is. You may pass `Sometimes` fields directly into [`db.Values`](models.md#updating-only-the-fields-a-request-sends): Laravel writes the fields the request sent and leaves out the ones it didn't. When you need to inspect a field yourself, `Get` returns its value and whether the request sent it. When a `Sometimes` field holds a struct, a missing field also skips that struct's rules, so an `Address`'s rules apply only when the request sends an `address`.
+
+<a name="transforming-input-fields"></a>
+### Transforming input fields
+
+Sometimes you'll want to normalize a field's casing before you validate or store it, such as lowercasing email addresses so database unique indexes match regardless of how the user typed them, or uppercasing country and coupon codes. You may add a `transform:"lowercase"` or `transform:"uppercase"` tag to any string field on an input struct:
+
+```go
+package auth
+
+import (
+	"go.laravel.com/model"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
+
+	"app/models"
+)
+
+type RegisterUser struct {
+	Name    string `json:"name"`
+	Email   string `json:"email" transform:"lowercase"`
+	Country string `json:"country" transform:"uppercase"`
+}
+
+func (f *RegisterUser) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Name, rule.Required, rule.Max(255)),
+		rule.Field(&f.Email, rule.Required, rule.Email, model.Unique[models.User]()),
+		rule.Field(&f.Country, rule.Required, rule.Size(2)),
+	)
+}
+```
+
+Laravel runs the `transform` tag while binding the request into the struct, before `Rules`, validation rules, and your handler see the value. If a user submits `Taylor@Example.com`, `model.Unique` queries the database for `taylor@example.com`, and your handler receives `taylor@example.com`. When a browser form fails validation, old input keeps what the user originally typed.
+
+The `transform` tag supports `string` fields (and defined string types), as well as pointers, `validation.Sometimes`, slices, arrays, and maps of strings. It applies across `r.Validate`, `r.Bind`, `r.Query`, and their `*Into` variants. To transform a field across every request regardless of which struct binds it, use a middleware with [`r.Transform`](requests.md#transforming-input) instead.
 
 <a name="bail"></a>
 ### Stopping on a field's first failure
