@@ -104,42 +104,45 @@ func Exists(ctx context.Context, name string) bool {
 // Funcs returns the [template.FuncMap] of built-in view helpers bound to ctx.
 // Laravel attaches this map automatically when parsing application templates.
 func Funcs(ctx context.Context) template.FuncMap {
-	choose := func(field string, value, current any) bool { return chosen(ctx, field, value, current) }
+	// Each helper reads its context when it's called, so Laravel binds the
+	// helpers once to a pooled template that renders for many requests.
+	current := viewrequest.Current(ctx)
+	choose := func(field string, value, cur any) bool { return chosen(current(), field, value, cur) }
 
 	return template.FuncMap{
 		"route": func(name string, params ...any) (string, error) {
-			return urls.Route(ctx, name, params...)
+			return urls.Route(current(), name, params...)
 		},
-		"url":    func(path string) string { return urls.To(ctx, path) },
-		"config": func() *config.Config { return config.From(ctx) },
+		"url":    func(path string) string { return urls.To(current(), path) },
+		"config": func() *config.Config { return config.From(current()) },
 
-		"vite":      func(entries ...string) (template.HTML, error) { return viteTags(ctx, entries) },
-		"viteAsset": func(path string) (string, error) { return viteAsset(ctx, path) },
+		"vite":      func(entries ...string) (template.HTML, error) { return viteTags(current(), entries) },
+		"viteAsset": func(path string) (string, error) { return viteAsset(current(), path) },
 		"viteReactRefresh": func() template.HTML {
-			return vite.From(ctx).ReactRefresh(ctx)
+			return vite.From(current()).ReactRefresh(current())
 		},
-		"vendorAsset": func(namespace, name string) string { return VendorAsset(ctx, namespace, name) },
-		"cspNonce":    func() string { return vite.CSPNonce(ctx) },
-		"head":        func(title ...string) (template.HTML, error) { return headTags(ctx, title) },
+		"vendorAsset": func(namespace, name string) string { return VendorAsset(current(), namespace, name) },
+		"cspNonce":    func() string { return vite.CSPNonce(current()) },
+		"head":        func(title ...string) (template.HTML, error) { return headTags(current(), title) },
 
-		"csrfField":   func() template.HTML { return csrfField(ctx) },
-		"csrfToken":   func() string { return csrfToken(ctx) },
+		"csrfField":   func() template.HTML { return csrfField(current()) },
+		"csrfToken":   func() string { return csrfToken(current()) },
 		"methodField": methodField,
-		"old":         func(field string, fallback ...any) string { return old(ctx, field, fallback...) },
+		"old":         func(field string, fallback ...any) string { return old(current(), field, fallback...) },
 		"selected":    choose,
 		"checked":     choose,
-		"error":       func(field string, bag ...string) string { return firstError(ctx, field, bag...) },
-		"errors":      func(bag ...string) validation.Errors { return fieldErrors(ctx, bag...) },
+		"error":       func(field string, bag ...string) string { return firstError(current(), field, bag...) },
+		"errors":      func(bag ...string) validation.Errors { return fieldErrors(current(), bag...) },
 
-		"session": func(key string) any { return sessionValue(ctx, key) },
-		"shared":  func(key string) any { return shared(ctx)[key] },
-		"feature": func(name string, scopes ...any) (any, error) { return featureValue(ctx, name, scopes...) },
-		"user":    func() any { return user(ctx) },
-		"auth":    func() bool { return loggedIn(ctx) },
-		"guest":   func() bool { return !loggedIn(ctx) },
-		"can":     func(ability any) (bool, error) { return can(ctx, ability) },
+		"session": func(key string) any { return sessionValue(current(), key) },
+		"shared":  func(key string) any { return shared(current())[key] },
+		"feature": func(name string, scopes ...any) (any, error) { return featureValue(current(), name, scopes...) },
+		"user":    func() any { return user(current()) },
+		"auth":    func() bool { return loggedIn(current()) },
+		"guest":   func() bool { return !loggedIn(current()) },
+		"can":     func(ability any) (bool, error) { return can(current(), ability) },
 		"cannot": func(ability any) (bool, error) {
-			allowed, err := can(ctx, ability)
+			allowed, err := can(current(), ability)
 			return !allowed, err
 		},
 
@@ -147,18 +150,18 @@ func Funcs(ctx context.Context) template.FuncMap {
 		"json":      toJSON,
 		"pageLinks": pageLinks,
 		"mso":       mso,
-		"isText":    func() bool { return mail.IsText(ctx) },
+		"isText":    func() bool { return mail.IsText(current()) },
 
 		"upper":            caseOf(strings.ToUpper),
 		"lower":            caseOf(strings.ToLower),
 		"title":            caseOf(str.Title),
 		"date":             formatDate,
-		"forHumans":        func(t any) (string, error) { return forHumans(ctx, t, false) },
-		"compactForHumans": func(t any) (string, error) { return forHumans(ctx, t, true) },
-		"now":              func() time.Time { return date.Now(ctx) },
+		"forHumans":        func(t any) (string, error) { return forHumans(current(), t, false) },
+		"compactForHumans": func(t any) (string, error) { return forHumans(current(), t, true) },
+		"now":              func() time.Time { return date.Now(current()) },
 		"default":          fallback,
 		"round":            round,
-		"dump":             func(value any) template.HTML { return dump(ctx, value) },
+		"dump":             func(value any) template.HTML { return dump(current(), value) },
 
 		"list":    func(items ...any) []any { return items },
 		"join":    join,
