@@ -1328,6 +1328,21 @@ func TestCreateManyCreatesEveryModelOrNone(t *testing.T) {
 			t.Errorf("CreateMany of stories returned %v and %+v, want each slug set by its Creating hook", err, stories)
 		}
 	})
+
+	for name, slice := range map[string][]*Post{
+		"empty":     nil,
+		"non-empty": {{Title: "Ptr"}},
+	} {
+		t.Run("pointers/"+name, func(t *testing.T) {
+			defer func() {
+				want := "model: a model is a struct value with an ID field, not a pointer: use model_test.Post instead of *model_test.Post"
+				if got := fmt.Sprint(recover()); got != want {
+					t.Errorf("panicked with %q, want %q", got, want)
+				}
+			}()
+			_ = model.CreateMany(context.Background(), slice)
+		})
+	}
 }
 
 func TestModelQueriesReadBackwardsAndByCursor(t *testing.T) {

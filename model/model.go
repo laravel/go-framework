@@ -173,6 +173,9 @@ func schemaFor(t reflect.Type) *schema {
 
 // readSchema reads the fields of the model type t.
 func readSchema(t reflect.Type) *schema {
+	if t.Kind() == reflect.Pointer && t.Elem().Kind() == reflect.Struct {
+		panic(fmt.Sprintf("model: a model is a struct value with an ID field, not a pointer: use %s instead of %s", t.Elem(), t))
+	}
 	if t.Kind() != reflect.Struct {
 		panic(fmt.Sprintf("model: a model is a struct with an ID field, but %s is a %s", t, t.Kind()))
 	}

@@ -79,6 +79,8 @@ func Create[T any](ctx context.Context, m *T) error {
 // transaction commits. If any insert fails, the transaction rolls back, no
 // events are dispatched, and models is left unchanged.
 func CreateMany[T any](ctx context.Context, models []T) error {
+	writeSchema[T]("CreateMany")
+
 	return createAll(ctx, models, Create[T])
 }
 
