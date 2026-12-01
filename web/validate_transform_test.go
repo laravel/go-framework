@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/netip"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -320,6 +321,17 @@ func TestInvalidTransformTagsAndNonStringFieldTypesPanic(t *testing.T) {
 			},
 			want: "only supports string fields",
 		},
+		{
+			name: "recursive slice type",
+			call: func(r *web.Request) {
+				type recursive []recursive
+				var dst struct {
+					Loop recursive `json:"loop" transform:"lowercase"`
+				}
+				_ = r.BindInto(&dst)
+			},
+			want: "only supports string fields",
+		},
 	}
 
 	for _, tc := range cases {
@@ -338,4 +350,49 @@ func TestInvalidTransformTagsAndNonStringFieldTypesPanic(t *testing.T) {
 			}
 		})
 	}
+}
+
+type eachConfirmedTransformForm struct {
+	Tags map[string]string `json:"tags" transform:"lowercase"`
+}
+
+func (f *eachConfirmedTransformForm) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Tags, rule.Each(rule.Confirmed)),
+	)
+}
+
+func TestTransformConfirmationScalesLinearlyUnderWildcardAndMismatchedPayloads(t *testing.T) {
+	c := client(t, func(r *web.Request) *web.Response {
+		if _, err := r.Validate[eachConfirmedTransformForm](); err != nil {
+			return web.Fail(err)
+		}
+		return web.NoContent()
+	}).WithHeader("Accept", "application/json")
+
+	tags := make(map[string]string, 901)
+	for i := range 900 {
+		tags[strconv.Itoa(i)] = "a"
+	}
+	tags["*_confirmation"] = strings.Repeat("A", 200_000)
+
+	start := time.Now()
+	c.PostJSON("/", map[string]any{"tags": tags}).AssertStatus(http.StatusUnprocessableEntity)
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("wildcard confirmation took %v, want linear-time validation", elapsed)
+	}
+
+	emailClient := client(t, func(r *web.Request) *web.Response {
+		if _, err := r.Validate[dynamicTransformForm](); err != nil {
+			return web.Fail(err)
+		}
+		return web.NoContent()
+	}).WithHeader("Accept", "application/json")
+
+	emailClient.PostJSON("/", map[string]any{
+		"email":              "Taylor@Example.COM",
+		"email_confirmation": map[string]any{"nested": []any{"Taylor@Example.COM"}},
+		"role":               "member",
+		"note":               "hello",
+	}).AssertStatus(http.StatusUnprocessableEntity).AssertInvalid("email")
 }

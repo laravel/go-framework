@@ -111,6 +111,10 @@ func checkBindType(t reflect.Type, fieldName string, owner reflect.Type, seen ma
 	if reflect.PointerTo(t).Implements(textUnmarshaler) {
 		return
 	}
+	if seen[t] {
+		return
+	}
+	seen[t] = true
 
 	switch t.Kind() {
 	case reflect.Interface:
@@ -132,16 +136,12 @@ func checkBindType(t reflect.Type, fieldName string, owner reflect.Type, seen ma
 			checkBindType(t.Elem(), fieldName, owner, seen)
 		}
 	case reflect.Struct:
-		if seen[t] {
-			return
-		}
-		seen[t] = true
 		for _, field := range dot.Fields(t) {
 			if tag := field.Tag.Get("transform"); tag != "" {
 				if !dot.ValidTransform(tag) {
 					panic(fmt.Sprintf("web: field %s on %s has unknown transform %q; use \"lowercase\" or \"uppercase\"", field.Name, t, tag))
 				}
-				if !isTransformableStringType(field.Type) {
+				if !isTransformableStringType(field.Type, map[reflect.Type]bool{}) {
 					panic(fmt.Sprintf("web: field %s on %s has transform %q, which only supports string fields (or pointers, Sometimes, slices, arrays, or maps of strings), not %s", field.Name, t, tag, field.Type))
 				}
 			}
@@ -150,8 +150,12 @@ func checkBindType(t reflect.Type, fieldName string, owner reflect.Type, seen ma
 	}
 }
 
-func isTransformableStringType(t reflect.Type) bool {
+func isTransformableStringType(t reflect.Type, seen map[reflect.Type]bool) bool {
 	for t != nil {
+		if seen[t] {
+			return false
+		}
+		seen[t] = true
 		if t.Kind() == reflect.Pointer {
 			t = t.Elem()
 			continue
@@ -170,9 +174,9 @@ func isTransformableStringType(t reflect.Type) bool {
 	case reflect.String:
 		return true
 	case reflect.Slice, reflect.Array:
-		return isTransformableStringType(t.Elem())
+		return isTransformableStringType(t.Elem(), seen)
 	case reflect.Map:
-		return t.Key().Kind() == reflect.String && isTransformableStringType(t.Elem())
+		return t.Key().Kind() == reflect.String && isTransformableStringType(t.Elem(), seen)
 	default:
 		return false
 	}

@@ -341,33 +341,6 @@ func ApplyTransform(text, tag string) string {
 	}
 }
 
-// ApplyTransformValue recursively transforms string values inside raw input
-// (strings, slices, and maps) according to tag without mutating the caller's
-// maps or slices.
-func ApplyTransformValue(value any, tag string) any {
-	if tag == "" {
-		return value
-	}
-	switch v := value.(type) {
-	case string:
-		return ApplyTransform(v, tag)
-	case []any:
-		out := make([]any, len(v))
-		for i, item := range v {
-			out[i] = ApplyTransformValue(item, tag)
-		}
-		return out
-	case map[string]any:
-		out := make(map[string]any, len(v))
-		for k, item := range v {
-			out[k] = ApplyTransformValue(item, tag)
-		}
-		return out
-	default:
-		return value
-	}
-}
-
 // Sometimes reports whether t is a validation.Sometimes, which binds its
 // input to its Value field and records in its Present field whether the
 // input has the field. The validation package imports this one, so the type
@@ -394,6 +367,10 @@ func checkSometimes(t reflect.Type, allow bool, seen map[reflect.Type]bool) {
 		checkSometimes(t.Field(0).Type, false, seen)
 		return
 	}
+	if seen[t] {
+		return
+	}
+	seen[t] = true
 
 	switch t.Kind() {
 	case reflect.Pointer, reflect.Slice, reflect.Array:
@@ -403,10 +380,6 @@ func checkSometimes(t reflect.Type, allow bool, seen map[reflect.Type]bool) {
 			checkSometimes(t.Elem(), false, seen)
 		}
 	case reflect.Struct:
-		if seen[t] {
-			return
-		}
-		seen[t] = true
 		for i := range t.NumField() {
 			f := t.Field(i)
 			if name, ok := Name(f); ok && name == "" {
