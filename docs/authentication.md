@@ -194,7 +194,7 @@ import (
 )
 
 type Login struct {
-	Email    string `json:"email"`
+	Email    string `json:"email" transform:"lowercase"`
 	Password string `json:"password"`
 	Remember bool   `json:"remember"`
 }
@@ -265,7 +265,7 @@ import (
 
 type SignUp struct {
 	Name     string `json:"name"`
-	Email    string `json:"email"`
+	Email    string `json:"email" transform:"lowercase"`
 	Password string `json:"password"`
 }
 
@@ -302,6 +302,8 @@ func Store(r *web.Request) *web.Response {
 ```
 
 [Hash](hashing.md) the password before you store it, so the plain text never reaches your database. The `hash.Password` rule fails validation for a password too long to hash, so the user sees an error on the password field instead of an error page.
+
+On PostgreSQL and SQLite, text comparisons are case-sensitive, so `Taylor@example.com` and `taylor@example.com` don't match during sign-up or login. Adding `transform:"lowercase"` normalizes the email address before `model.Unique` and `auth.Attempt` run. To learn more, check out the validation guide's section on [transforming input fields](validation.md#transforming-input-fields).
 
 <a name="handling-a-failed-login-yourself"></a>
 ### Handling a failed login yourself

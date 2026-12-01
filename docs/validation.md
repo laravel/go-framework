@@ -1156,10 +1156,10 @@ Both pairs of rules query the request's [database](database.md), inside the requ
 
 Each rule checks one value. To check each ID in a list, put `model.Exists` inside `rule.Each`, as `TagIDs` does in this example. That runs one query per item, so limit how many items the list may hold with `rule.Max`.
 
-The comparison follows the column's collation. A MySQL column with a case-insensitive collation finds `Taylor@example.com` when the row has `taylor@example.com`, while PostgreSQL and SQLite compare text exactly. Call `IgnoreCase()` on `model.Unique` or `rule.Unique` to compare case-insensitively on every database, or lowercase email addresses before they're validated and stored with a middleware that [transforms the input](requests.md#input-in-middleware):
+The comparison follows the column's collation. A MySQL column with a case-insensitive collation finds `Taylor@example.com` when the row has `taylor@example.com`, while PostgreSQL and SQLite compare text exactly. For fields whose casing you want to normalize before validation and storage, such as email addresses, add `transform:"lowercase"` as [Transforming input fields](#transforming-input-fields) describes. When you want to keep the user's original casing (such as a username or display name) while still rejecting case-insensitive duplicates across every database, call `IgnoreCase()` on `model.Unique` or `rule.Unique`:
 
 ```go
-rule.Field(&f.Email, rule.Required, rule.Email, model.Unique[models.User]().IgnoreCase())
+rule.Field(&f.Username, rule.Required, model.Unique[models.User]().IgnoreCase())
 ```
 
 <a name="ignoring-a-row"></a>
