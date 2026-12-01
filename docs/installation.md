@@ -81,11 +81,14 @@ Your `.env` file holds the settings that change between your machine and your se
 <a name="databases-and-migrations"></a>
 ### Databases and migrations
 
-Your application stores its users, queued jobs, and other data in a database, so set one up before you start the application. By default, your application uses a PostgreSQL database named `laravel` on your machine. Your `.env` file holds the database's URL:
+Your application stores its users, queued jobs, and other data in a database, so set one up before you start the application. New applications default to PostgreSQL, and we recommend developing against the same database you plan to run in production so your queries, migrations, and tests behave the same way. By default, your `.env` file connects to a local PostgreSQL database named `laravel`:
 
 ```ini
 DATABASE_URL=postgres://postgres@127.0.0.1/laravel
 ```
+
+> [!NOTE]
+> If you don't have PostgreSQL installed locally yet, [DBngin](https://dbngin.com/) (macOS and Windows) and [Postgres.app](https://postgresapp.com/) (macOS) let you start a local PostgreSQL server in a few clicks.
 
 If your PostgreSQL server uses another user, password, or port, change this URL to match. To learn more about this setting, check out the database guide's section on [configuration](database.md#configuration). Then run your [migrations](migrations.md) from your application's directory to create the `users`, `sessions`, and queue tables:
 
