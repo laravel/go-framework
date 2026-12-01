@@ -479,35 +479,47 @@ authors, err := model.Query[models.User]().Has("posts").Get(r)
 lurkers, err := model.Query[models.User]().DoesntHave("posts").Get(r)
 ```
 
-To keep the models whose related models match conditions, use `WhereHas`. It takes a function that receives a builder for the related model and adds clauses to its query. This query finds the users who have written a post with more than 10 votes:
+To keep the models whose related models match a single condition without writing a callback, use `WhereRelation` or `WhereRelationEq`. These queries find users who have written a post with more than 10 votes or a published post:
+
+```go
+popular, err := model.Query[models.User]().
+	WhereRelation("posts", "votes", ">", 10).
+	Get(r)
+
+publishers, err := model.Query[models.User]().
+	WhereRelationEq("posts", "published", true).
+	Get(r)
+```
+
+When a filter needs more than one condition, a scope, or a `morph_to` relationship, use `WhereHas`. It takes a function that receives a builder for the related model and adds clauses to its query:
 
 ```go
 popular, err := model.Query[models.User]().
 	WhereHas("posts", func(q *model.Builder[models.Post]) *model.Builder[models.Post] {
-		return q.Where("votes", ">", 10)
+		return q.Where("votes", ">", 10).WhereNotNull("published_at")
 	}).
 	Get(r)
 ```
 
-`WhereDoesntHave` is the opposite of `WhereHas`. This table lists what each method keeps when you filter users by their posts:
+`WhereDoesntHave` and `WhereDoesntHaveRelation` (along with `WhereDoesntHaveRelationEq`) are the opposites. This table lists what each method keeps when you filter users by their posts:
 
 | Method | Keeps the models that have |
 | --- | --- |
 | `Has("posts")` | At least one post |
+| `WhereRelation("posts", "votes", ">", 10)` | At least one post matching the condition |
 | `WhereHas("posts", query)` | At least one post that `query` matches |
 | `DoesntHave("posts")` | No posts |
+| `WhereDoesntHaveRelation("posts", "status", "=", "flagged")` | No post matching the condition, which includes having no posts |
 | `WhereDoesntHave("posts", query)` | No post that `query` matches, which includes having no posts |
 
-A dotted name looks through each relationship in turn. For example, `Has("posts.comments")` keeps the users who have a post with at least one comment.
+A dotted name looks through each relationship in turn. For example, `Has("posts.comments")` keeps the users who have a post with at least one comment, and `WhereRelationEq("posts.tags", "name", "go")` keeps the users who have a post tagged `go`.
 
-Each of these methods joins its condition to the ones before it with `and`. To join it with `or` instead, use `OrHas`, `OrDoesntHave`, `OrWhereHas`, or `OrWhereDoesntHave`. For example, this query finds the users who have either written a post with more than 10 votes or have a `laravel.com` address:
+Each of these methods joins its condition to the ones before it with `and`. To join it with `or` instead, use `OrHas`, `OrDoesntHave`, `OrWhereRelation`, `OrWhereRelationEq`, `OrWhereDoesntHaveRelation`, `OrWhereDoesntHaveRelationEq`, `OrWhereHas`, or `OrWhereDoesntHave`. For example, this query finds the users who have either written a post with more than 10 votes or have a `laravel.com` address:
 
 ```go
 users, err := model.Query[models.User]().
 	WhereLike("email", "%@laravel.com", false).
-	OrWhereHas("posts", func(q *model.Builder[models.Post]) *model.Builder[models.Post] {
-		return q.Where("votes", ">", 10)
-	}).
+	OrWhereRelation("posts", "votes", ">", 10).
 	Get(r)
 ```
 

@@ -542,7 +542,7 @@ type Task[T any] struct {
 //
 // If one concurrent step suspends for a retry, sibling tasks finish their
 // current attempts first and keep their recorded results for the next advance.
-// Wait for all tasks before calling an unnamed [Run.Sleep] or [NewToken],
+// Wait for all tasks before calling an unnamed [Run.Sleep] or [Run.NewToken],
 // because doing so while a task is outstanding fails the run.
 func (r *Run) Go[T any](name string, work func(ctx context.Context) (T, error), options ...StepOption) *Task[T] {
 	task := &Task[T]{run: r, done: make(chan struct{})}
@@ -684,14 +684,14 @@ func (r *Run) WaitWithin[T any](token Token[T], timeout time.Duration) (T, bool,
 // NewToken generates a deterministic [Token] scoped to run r, useful when only
 // [ResumeURL] or [WebhookURL] needs the token:
 //
-//	decision := workflow.NewToken[Decision](run)
+//	decision := run.NewToken[Decision]()
 //
 // Generated tokens combine the run ID with a sequence number, so every replay
 // produces the same tokens in the same order. Inserting a new wait ahead of an
 // existing one shifts later numbers and invalidates URLs already sent out; use
 // an explicit domain token when workflow code may change mid-flight. Calling
 // NewToken while a [Run.Go] task is outstanding fails the run.
-func NewToken[T any](r *Run) Token[T] {
+func (r *Run) NewToken[T any]() Token[T] {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 

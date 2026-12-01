@@ -177,13 +177,13 @@ func (e *Env) Require(name string) string {
 // invalid. It accepts true, 1, on, yes, and (true) for true, and false, 0,
 // off, no, and (false) for false, in any letter case.
 func (e *Env) Bool(name string, fallback bool) bool {
-	return Value(e, name, fallback, parseBool)
+	return e.Value(name, fallback, parseBool)
 }
 
 // Int parses name as a base-10 integer, returning fallback when name is unset
 // or invalid.
 func (e *Env) Int(name string, fallback int) int {
-	return Value(e, name, fallback, func(value string) (int, error) {
+	return e.Value(name, fallback, func(value string) (int, error) {
 		n, err := strconv.Atoi(value)
 		if err != nil {
 			return 0, errors.New("isn't a whole number")
@@ -209,26 +209,26 @@ func (e *Env) List(name string) []string {
 }
 
 // Value parses name with parse, returning fallback when name is unset or when
-// parse returns an error. On a parse error, env records the failure so
+// parse returns an error. On a parse error, e records the failure so
 // [Env.Err] reports it; the error text should complete the phrase
 // `NAME is set to "value", which ...`:
 //
-//	level := config.Value(env, "COMPRESSION", gzip.DefaultCompression, func(value string) (int, error) {
+//	level := env.Value("COMPRESSION", gzip.DefaultCompression, func(value string) (int, error) {
 //		if level, err := strconv.Atoi(value); err == nil && level <= gzip.BestCompression {
 //			return level, nil
 //		}
 //
 //		return 0, errors.New("isn't a compression level from 0 to 9")
 //	})
-func Value[T any](env *Env, name string, fallback T, parse func(string) (T, error)) T {
-	raw, ok := env.Lookup(name)
+func (e *Env) Value[T any](name string, fallback T, parse func(string) (T, error)) T {
+	raw, ok := e.Lookup(name)
 	if !ok {
 		return fallback
 	}
 
 	value, err := parse(raw)
 	if err != nil {
-		env.record(name, fmt.Errorf("config: %s is set to %q, which %w", name, raw, err))
+		e.record(name, fmt.Errorf("config: %s is set to %q, which %w", name, raw, err))
 
 		return fallback
 	}

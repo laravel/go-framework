@@ -8,11 +8,13 @@
 //	// ...
 //	orderCount, err := orders.Wait()
 //
-// Use [Run] to run functions concurrently and wait for all of them, [Map] to
-// process a slice with a concurrency limit, [First] to race competing
-// functions, [Timeout] to bound how long a function may run, [Sleep] to pause
-// with context cancellation, and [Go] to start background work you collect
-// later with [Task.Wait].
+// Use [Run] to run functions concurrently and wait for all of them, [Both] to
+// run two value-returning functions concurrently, [NewGroup] to collect a
+// dynamic set of concurrent functions, [Map] and [Each] to process a slice
+// with a concurrency limit, [First] to race competing functions, [Timeout] to
+// bound how long a function may run, [Sleep] to pause with context
+// cancellation, and [Go] to start background work you collect later with
+// [Task.Wait].
 //
 // Each function receives a context that preserves the caller's values, such as
 // the application, the authenticated user, and the active trace, so the
@@ -86,6 +88,93 @@ func Run(ctx context.Context, fns ...func(ctx context.Context) error) error {
 	return first
 }
 
+// Both executes fnA and fnB concurrently and returns both values once both
+// finish. If either function fails or panics, Both cancels the other's context
+// with that error as the cause, waits for both to return, and returns the zero
+// values with the first error:
+//
+//	user, orders, err := task.Both(r,
+//		func(ctx context.Context) (models.User, error) { return model.Find[models.User](ctx, id) },
+//		func(ctx context.Context) ([]models.Order, error) {
+//			return model.Query[models.Order]().WhereEq("user_id", id).Get(ctx)
+//		},
+//	)
+func Both[A, B any](ctx context.Context, fnA func(ctx context.Context) (A, error), fnB func(ctx context.Context) (B, error)) (A, B, error) {
+	var (
+		a A
+		b B
+	)
+	err := Run(ctx,
+		func(ctx context.Context) (err error) {
+			a, err = fnA(ctx)
+			return err
+		},
+		func(ctx context.Context) (err error) {
+			b, err = fnB(ctx)
+			return err
+		},
+	)
+	if err != nil {
+		var zeroA A
+		var zeroB B
+		return zeroA, zeroB, err
+	}
+
+	return a, b, nil
+}
+
+// Group runs a dynamic set of functions concurrently with shared cancellation
+// on the first error, preserving the application scope and recovering panics
+// as [*web.PanicError]. Create a Group with [NewGroup], add functions with
+// [Group.Go], and wait for them with [Group.Wait]:
+//
+//	g := task.NewGroup(r)
+//	g.Go(func(ctx context.Context) error { return syncContacts(ctx) })
+//	if includeBilling {
+//		g.Go(func(ctx context.Context) error { return syncInvoices(ctx) })
+//	}
+//	if err := g.Wait(); err != nil {
+//		return web.Fail(err)
+//	}
+type Group struct {
+	ctx    context.Context
+	cancel context.CancelCauseFunc
+	wg     sync.WaitGroup
+	once   sync.Once
+	first  error
+}
+
+// NewGroup creates a [*Group] derived from ctx. Always call [Group.Wait] to
+// release resources and wait for every started function to finish.
+func NewGroup(ctx context.Context) *Group {
+	ctx, cancel := context.WithCancelCause(ctx)
+
+	return &Group{ctx: ctx, cancel: cancel}
+}
+
+// Go starts fn in a new goroutine belonging to g. The function receives the
+// group's context, which is canceled when any function in g returns an error
+// or panics.
+func (g *Group) Go(fn func(ctx context.Context) error) {
+	g.wg.Go(func() {
+		if _, err := result(g.ctx, func(ctx context.Context) (struct{}, error) { return struct{}{}, fn(ctx) }); err != nil {
+			g.once.Do(func() {
+				g.first = err
+				g.cancel(err)
+			})
+		}
+	})
+}
+
+// Wait blocks until every function started with [Group.Go] returns, releases
+// the group's context, and returns the first non-nil error, if any.
+func (g *Group) Wait() error {
+	g.wg.Wait()
+	g.cancel(nil)
+
+	return g.first
+}
+
 // Map calls fn for each element of items with at most limit calls running at
 // once, and returns the results in the same order as items. Use it to fan out
 // work, such as fetching pages from an API, without flooding the upstream
@@ -139,6 +228,26 @@ func Map[T, R any](ctx context.Context, items []T, limit int, fn func(ctx contex
 	}
 
 	return results, nil
+}
+
+// Each calls fn for each element of items with at most limit calls running at
+// once, stopping at the first error as [Map] does. Use it for bounded
+// concurrent work that produces no result slice:
+//
+//	err := task.Each(r, emails, 5, func(ctx context.Context, email string) error {
+//		return mail.Send(ctx, email, welcome)
+//	})
+//
+// Each panics if limit is less than 1.
+func Each[T any](ctx context.Context, items []T, limit int, fn func(ctx context.Context, item T) error) error {
+	if limit < 1 {
+		panic(fmt.Sprintf("task.Each: the limit is %d, but it must be at least 1, such as 5", limit))
+	}
+	_, err := Map(ctx, items, limit, func(ctx context.Context, item T) (struct{}, error) {
+		return struct{}{}, fn(ctx, item)
+	})
+
+	return err
 }
 
 // First runs the given functions concurrently and returns the result of

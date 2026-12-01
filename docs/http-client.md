@@ -97,6 +97,13 @@ if err != nil {
 name := raw["name"]
 ```
 
+When you expect a 2xx JSON response and don't need to inspect headers or status codes yourself, call `GetJSON`, `PostJSON`, `PutJSON`, `PatchJSON`, or `DeleteJSON`. Each method fails with a `*StatusError` on a non-2xx status and decodes the body into the target type:
+
+```go
+user, err := httpclient.Token(token).
+	GetJSON[GitHubUser](r, "https://api.github.com/user")
+```
+
 <a name="request-data"></a>
 ### Request data
 
@@ -107,10 +114,11 @@ res, err := httpclient.JSON(map[string]string{"name": "Steve", "role": "Network 
 	Post(r, "https://example.com/users")
 ```
 
-To add query parameters, pass `Query` a `url.Values`. Each call to `Query` adds its parameters after any parameters already in the URL:
+To add query parameters, chain `QueryParam` for individual parameters, or pass `Query` a `url.Values`. Each call adds its parameters after any parameters already in the URL:
 
 ```go
-res, err := httpclient.Query(url.Values{"name": {"Taylor"}, "page": {"2"}}).
+res, err := httpclient.QueryParam("name", "Taylor").
+	QueryParam("page", "2").
 	Get(r, "https://example.com/users")
 ```
 

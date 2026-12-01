@@ -49,25 +49,25 @@ type LogChannel struct {
 }
 
 func logFromEnv(env *Env) Log {
-	names := Value(env, "LOG_CHANNEL", []string{"stderr"}, parseLogChannels)
+	names := env.Value("LOG_CHANNEL", []string{"stderr"}, parseLogChannels)
 	channels := make([]LogChannel, len(names))
 	for i, name := range names {
 		channels[i].Name = name
 		prefix := "LOG_" + strings.ToUpper(strings.ReplaceAll(name, "-", "_"))
 		if _, ok := env.Lookup(prefix + "_LEVEL"); ok {
-			channels[i].Level = Value(env, prefix+"_LEVEL", slog.LevelInfo, parseLevel)
+			channels[i].Level = env.Value(prefix+"_LEVEL", slog.LevelInfo, parseLevel)
 		}
-		channels[i].Format = Value(env, prefix+"_FORMAT", "", parseLogFormat)
+		channels[i].Format = env.Value(prefix+"_FORMAT", "", parseLogFormat)
 	}
 
-	levelSpec := Value(env, "LOG_LEVEL", parsedLevels{base: slog.LevelInfo}, parseLogLevels)
+	levelSpec := env.Value("LOG_LEVEL", parsedLevels{base: slog.LevelInfo}, parseLogLevels)
 
 	return Log{
 		Level:    levelSpec.base,
 		Levels:   levelSpec.packages,
-		Format:   Value(env, "LOG_FORMAT", "text", parseLogFormat),
+		Format:   env.Value("LOG_FORMAT", "text", parseLogFormat),
 		Channels: channels,
-		Days:     Value(env, "LOG_DAILY_DAYS", 14, parseCount),
+		Days:     env.Value("LOG_DAILY_DAYS", 14, parseCount),
 	}
 }
 

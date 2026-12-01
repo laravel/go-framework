@@ -252,6 +252,14 @@ func (c *Client) Query(values url.Values) *Client {
 	})
 }
 
+// QueryParam returns a [Client] that appends a single query parameter to each
+// request's query string, matching [Client.Query]:
+//
+//	res, err := httpclient.QueryParam("page", "2").QueryParam("per_page", "50").Get(r, url)
+func (c *Client) QueryParam(key, value string) *Client {
+	return c.Query(url.Values{key: {value}})
+}
+
 // URLParameters returns a [Client] that substitutes {name} placeholders in the
 // request URL using alternating name-value pairs:
 //
@@ -471,6 +479,57 @@ func (c *Client) Patch(ctx context.Context, url string) (*Response, error) {
 // Delete sends an HTTP DELETE request to url, following [Client.Send].
 func (c *Client) Delete(ctx context.Context, url string) (*Response, error) {
 	return c.in(ctx, "httpclient.Delete").Send(ctx, http.MethodDelete, url)
+}
+
+// GetJSON sends an HTTP GET request to url, fails with a [*StatusError] if the
+// status code is not 2xx, and decodes the response body as T with
+// [Response.JSON]:
+//
+//	user, err := httpclient.Token(token).GetJSON[GitHubUser](r, "https://api.github.com/user")
+func (c *Client) GetJSON[T any](ctx context.Context, url string) (T, error) {
+	return sendJSON[T](c, ctx, http.MethodGet, url, "httpclient.GetJSON")
+}
+
+// PostJSON sends an HTTP POST request to url, fails with a [*StatusError] if
+// the status code is not 2xx, and decodes the response body as T with
+// [Response.JSON]. Attach a request body first with [Client.JSON],
+// [Client.Form], [Client.Body], or [Client.BodyFile].
+func (c *Client) PostJSON[T any](ctx context.Context, url string) (T, error) {
+	return sendJSON[T](c, ctx, http.MethodPost, url, "httpclient.PostJSON")
+}
+
+// PutJSON sends an HTTP PUT request to url, fails with a [*StatusError] if the
+// status code is not 2xx, and decodes the response body as T with
+// [Response.JSON].
+func (c *Client) PutJSON[T any](ctx context.Context, url string) (T, error) {
+	return sendJSON[T](c, ctx, http.MethodPut, url, "httpclient.PutJSON")
+}
+
+// PatchJSON sends an HTTP PATCH request to url, fails with a [*StatusError] if
+// the status code is not 2xx, and decodes the response body as T with
+// [Response.JSON].
+func (c *Client) PatchJSON[T any](ctx context.Context, url string) (T, error) {
+	return sendJSON[T](c, ctx, http.MethodPatch, url, "httpclient.PatchJSON")
+}
+
+// DeleteJSON sends an HTTP DELETE request to url, fails with a [*StatusError]
+// if the status code is not 2xx, and decodes the response body as T with
+// [Response.JSON].
+func (c *Client) DeleteJSON[T any](ctx context.Context, url string) (T, error) {
+	return sendJSON[T](c, ctx, http.MethodDelete, url, "httpclient.DeleteJSON")
+}
+
+func sendJSON[T any](c *Client, ctx context.Context, method, url, caller string) (T, error) {
+	var zero T
+	res, err := c.in(ctx, caller).Send(ctx, method, url)
+	if err != nil {
+		return zero, err
+	}
+	if err := res.EnsureSuccessful(); err != nil {
+		return zero, err
+	}
+
+	return res.JSON[T]()
 }
 
 // Send executes an HTTP request with method and url, buffering the entire

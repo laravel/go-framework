@@ -591,7 +591,7 @@ A query that fails returns a `*db.QueryError`, so passing it to `web.Fail` from 
 
 Two kinds of failure usually need a different answer than a `500`:
 
-- When `SelectOne` finds no row, it returns a `*db.NotFoundError`, which responds with a `404`, so a handler that shows a record needs no check of its own. To handle a missing row yourself, check `errors.Is(err, sql.ErrNoRows)`, which matches it.
+- When `SelectOne` finds no row, it returns a `*db.NotFoundError`, which responds with a `404`, so a handler that shows a record needs no check of its own. To handle a missing row yourself, check `db.IsNotFound(err)`, which matches both `*db.NotFoundError` and `sql.ErrNoRows`.
 - When a write breaks a unique index, such as a second account with the same email address, `db.IsUniqueViolation(err)` reports it.
 
 For example, this handler subscribes an email address to a newsletter. When the address is already subscribed, it shows the user a validation error instead of a `500`:
@@ -674,7 +674,15 @@ func Transfer(ctx context.Context, from, to, amount int64) error {
 }
 ```
 
-`Transaction` returns the function's error as it is, so a `*db.NotFoundError` inside still responds with a `404`, and `errors.Is` still matches your own errors. To run a transaction on a named connection, pass `Transaction` the context that [`db.Connection`](#using-more-than-one-database) returns.
+`Transaction` returns the function's error as it is, so a `*db.NotFoundError` inside still responds with a `404`, and `errors.Is` still matches your own errors. When the transaction produces a value, use `db.TransactionValue` (or `db.TransactionValueWithAttempts`) so you don't need to declare a variable outside the closure:
+
+```go
+order, err := db.TransactionValue(r, func(ctx context.Context) (models.Order, error) {
+	return createOrder(ctx, form)
+})
+```
+
+To run a transaction on a named connection, pass `Transaction` or `TransactionValue` the context that [`db.Connection`](#using-more-than-one-database) returns.
 
 Inside the function, everything that runs with its context joins the transaction: raw queries, the [query builder](queries.md), [model](models.md) writes and their hooks, [factories](factories.md), the [`Unique` and `Exists`](validation.md#database-records) validation rules, and any function of yours that you pass the context to. Writes to the [database cache store](cache.md#the-database-store) join it too, when the cache lives on the same database.
 
@@ -902,10 +910,10 @@ Every URL on a connection must use the same database driver, so you can't pair a
 
 A select outside a transaction reads from a replica, unless it locks rows with `LockForUpdate` or `SharedLock`. Every other statement, and every query in a transaction, uses the primary: `DB_WRITE_URL` when it's set, and `DATABASE_URL` otherwise. Raw queries, the query builder, and models all follow these rules.
 
-Replicas can lag briefly behind the primary. With `DB_STICKY` set to `true`, once a request, queued job, or console command writes to a connection, its later reads on that connection use the primary, so it always reads its own writes. To force a single query onto the primary, such as one that reads a row another request wrote a moment ago, run the query on the connection's `Writer`:
+Replicas can lag briefly behind the primary. With `DB_STICKY` set to `true`, once a request, queued job, or console command writes to a connection, its later reads on that connection use the primary, so it always reads its own writes. To force a single query onto the primary, such as one that reads a row another request wrote a moment ago, run the query on `db.Writer(r)`:
 
 ```go
-post, err := db.Table("posts").On(db.From(r).Writer()).Find[models.Post](r, id)
+post, err := db.Table("posts").On(db.Writer(r)).Find[models.Post](r, id)
 ```
 
 To send every read to the primary for the rest of the request, call `db.ReadFromWriter` with the request:

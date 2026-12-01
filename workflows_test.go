@@ -1507,3 +1507,38 @@ func TestACancelledStepDoesNotLogARetryWarning(t *testing.T) {
 		t.Fatalf("cancelled run logged a spurious retry warning:\n%s", written)
 	}
 }
+
+type generatedTokenFlow struct {
+	Key string `json:"key"`
+}
+
+func (f generatedTokenFlow) Handle(run *workflow.Run) (string, error) {
+	token := run.NewToken[string]()
+	return run.WaitFor(token)
+}
+
+func TestRunNewTokenGeneratesDeterministicTokens(t *testing.T) {
+	app, err := laravel.New(laravel.Options{
+		Config:    laraveltest.Config(),
+		Workflows: []any{generatedTokenFlow{}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = app.Close() }()
+
+	ctx := app.Context(t.Context())
+	id, err := workflow.Start(ctx, generatedTokenFlow{Key: noteKey(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	token := workflow.Token[string](string(id) + ".1")
+	if resumed, err := workflow.Resume(ctx, token, "approved"); err != nil || resumed != workflow.ResumeDelivered {
+		t.Fatalf("Resume = (%v, %v), want (%v, nil)", resumed, err, workflow.ResumeDelivered)
+	}
+	info, found, err := workflow.Find(ctx, id)
+	if err != nil || !found || info.Status != workflow.Completed || string(info.Output) != `"approved"` {
+		t.Fatalf("Find = (%+v, %v, %v), want completed with approved", info, found, err)
+	}
+}

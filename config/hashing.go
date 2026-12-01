@@ -16,7 +16,7 @@ type Hashing struct {
 }
 
 func hashingFromEnv(env *Env) Hashing {
-	return Hashing{Rounds: Value(env, "BCRYPT_ROUNDS", 12, parseRounds)}
+	return Hashing{Rounds: env.Value("BCRYPT_ROUNDS", 12, parseRounds)}
 }
 
 func parseRounds(value string) (int, error) {

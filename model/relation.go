@@ -727,6 +727,98 @@ func (b *Builder[T]) OrWhereDoesntHave[R any](relation string, query func(*Build
 	return b.OrWhereGroup(func(q *Builder[T]) *Builder[T] { return q.WhereDoesntHave(relation, query) })
 }
 
+// WhereRelation keeps models that have at least one related model on relation
+// where column satisfies operator against value, avoiding a [Builder.WhereHas]
+// callback for single-condition filters:
+//
+//	popular, err := model.Query[User]().WhereRelation("posts", "votes", ">", 100).Get(ctx)
+//
+// Dotted paths such as "posts.comments" filter the final relationship in the
+// chain. Embedded struct columns tagged db:",embed" compare every column they
+// span, matching [Builder.Where]. WhereRelation panics if relation does not
+// exist or is a morph_to relationship.
+func (b *Builder[T]) WhereRelation(relation, column, operator string, value any) *Builder[T] {
+	return b.whereRelation(relation, column, operator, value, true)
+}
+
+// WhereRelationEq keeps models that have at least one related model on
+// relation where column equals value, matching [Builder.WhereRelation]:
+//
+//	publishers, err := model.Query[User]().WhereRelationEq("posts", "published", true).Get(ctx)
+func (b *Builder[T]) WhereRelationEq(relation, column string, value any) *Builder[T] {
+	return b.whereRelation(relation, column, "=", value, true)
+}
+
+// OrWhereRelation adds a [Builder.WhereRelation] condition joined to preceding
+// conditions with OR.
+func (b *Builder[T]) OrWhereRelation(relation, column, operator string, value any) *Builder[T] {
+	return b.OrWhereGroup(func(q *Builder[T]) *Builder[T] {
+		return q.WhereRelation(relation, column, operator, value)
+	})
+}
+
+// OrWhereRelationEq adds a [Builder.WhereRelationEq] condition joined to
+// preceding conditions with OR.
+func (b *Builder[T]) OrWhereRelationEq(relation, column string, value any) *Builder[T] {
+	return b.OrWhereGroup(func(q *Builder[T]) *Builder[T] {
+		return q.WhereRelationEq(relation, column, value)
+	})
+}
+
+// WhereDoesntHaveRelation keeps models that have no related model on relation
+// where column satisfies operator against value, including models with no
+// related models at all:
+//
+//	unflagged, err := model.Query[User]().WhereDoesntHaveRelation("posts", "status", "=", "flagged").Get(ctx)
+//
+// WhereDoesntHaveRelation panics if relation does not exist or is a morph_to
+// relationship.
+func (b *Builder[T]) WhereDoesntHaveRelation(relation, column, operator string, value any) *Builder[T] {
+	return b.whereRelation(relation, column, operator, value, false)
+}
+
+// WhereDoesntHaveRelationEq keeps models that have no related model on
+// relation where column equals value, matching
+// [Builder.WhereDoesntHaveRelation]:
+//
+//	unflagged, err := model.Query[User]().WhereDoesntHaveRelationEq("posts", "status", "flagged").Get(ctx)
+func (b *Builder[T]) WhereDoesntHaveRelationEq(relation, column string, value any) *Builder[T] {
+	return b.whereRelation(relation, column, "=", value, false)
+}
+
+// OrWhereDoesntHaveRelation adds a [Builder.WhereDoesntHaveRelation] condition
+// joined to preceding conditions with OR.
+func (b *Builder[T]) OrWhereDoesntHaveRelation(relation, column, operator string, value any) *Builder[T] {
+	return b.OrWhereGroup(func(q *Builder[T]) *Builder[T] {
+		return q.WhereDoesntHaveRelation(relation, column, operator, value)
+	})
+}
+
+// OrWhereDoesntHaveRelationEq adds a [Builder.WhereDoesntHaveRelationEq]
+// condition joined to preceding conditions with OR.
+func (b *Builder[T]) OrWhereDoesntHaveRelationEq(relation, column string, value any) *Builder[T] {
+	return b.OrWhereGroup(func(q *Builder[T]) *Builder[T] {
+		return q.WhereDoesntHaveRelationEq(relation, column, value)
+	})
+}
+
+func (b *Builder[T]) whereRelation(relation, column, operator string, value any, exists bool) *Builder[T] {
+	path, last := b.schema.path(relation)
+	if last.kind == morphTo {
+		panic(fmt.Sprintf("model: %s's %s is a morph_to relationship, which can point to different tables: filter it with WhereHas[Model](%q, ...)", b.schema.name, last.name, relation))
+	}
+	related := schemaFor(last.related)
+	filter := func(q *db.Query) (*db.Query, loading) {
+		if e, ok := related.embedded(column); ok {
+			return q.WhereGroup(e.equals(related, operator, value)), loading{}
+		}
+
+		return q.Where(related.column(column), operator, value), loading{}
+	}
+
+	return b.with(b.schema.has(b.query, path, exists, filter, nil))
+}
+
 // HasCount keeps models whose related row count on relation satisfies operator
 // (=, <>, !=, <, <=, >, or >=) against count:
 //

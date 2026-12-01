@@ -146,10 +146,10 @@ roles := env.List("ADMIN_ROLES") // ADMIN_ROLES=admin,editor gives ["admin", "ed
 
 Use `Require` for a variable your application can't start without; if it isn't set, Laravel reports it alongside any other invalid variables at startup.
 
-For a setting with a type of its own, such as a length of time, `config.Value` takes a function that parses the variable's text:
+For a setting with a type of its own, such as a length of time, `env.Value` takes a function that parses the variable's text:
 
 ```go
-timeout := config.Value(env, "REPORTING_TIMEOUT", 10*time.Second, time.ParseDuration)
+timeout := env.Value("REPORTING_TIMEOUT", 10*time.Second, time.ParseDuration)
 ```
 
 When a variable has a value that doesn't make sense, such as `APP_DEBUG=maybe`, your application refuses to start and lists every problem, including those in the variables your own code reads:

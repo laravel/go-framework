@@ -831,15 +831,15 @@ _, err := chain.Then(jobs.ReleasePodcast{PodcastID: podcast.ID}).Dispatch(r)
 
 Each job keeps its configured [options](#job-options), so it's retried on its own before the chain continues. A job that [releases itself](#releasing-deleting-and-failing) pauses the chain until it succeeds, while a job that deletes itself lets the chain continue. A job deleted because [a model's row is gone](#models-in-jobs) ends the chain without running the jobs after it.
 
-By default, each job in the chain uses its own connection and queue. To send every job in the chain to the same connection or queue, start the chain with `queue.OnConnection` or `queue.OnQueue`. A `Delay` delays the first job in the chain:
+By default, each job in the chain uses its own connection and queue. To send every job in the chain to the same connection or queue, chain `OnConnection`, `OnQueue`, `Delay`, or `DelayUntil` before `Dispatch`. A `Delay` delays the first job in the chain:
 
 ```go
-_, err := queue.OnConnection("redis").
+_, err := queue.NewChain(
+	jobs.ProcessPodcast{PodcastID: podcast.ID},
+	jobs.OptimizePodcast{PodcastID: podcast.ID},
+).
+	OnConnection("redis").
 	OnQueue("podcasts").
-	Chain(
-		jobs.ProcessPodcast{PodcastID: podcast.ID},
-		jobs.OptimizePodcast{PodcastID: podcast.ID},
-	).
 	Dispatch(r)
 ```
 
@@ -946,7 +946,7 @@ func Start(r *web.Request) *web.Response {
 }
 ```
 
-`Dispatch` stores the batch, dispatches every job, and returns the batch's `queue.BatchID`, which you may use to [inspect its progress](#inspecting-batches). Jobs in a batch may finish in any order. To route every job in the batch to a specific connection and queue, start the batch with `queue.OnConnection` or `queue.OnQueue`, as in `queue.OnQueue("imports").Batch(...)`.
+`Dispatch` stores the batch, dispatches every job, and returns the batch's `queue.BatchID`, which you may use to [inspect its progress](#inspecting-batches). Jobs in a batch may finish in any order. To route or delay every job in the batch, chain `OnConnection`, `OnQueue`, `Delay`, or `DelayUntil` before `Dispatch`, as in `queue.NewBatch(...).OnQueue("imports").Dispatch(r)`.
 
 <a name="the-batches-tables"></a>
 ### The batches tables

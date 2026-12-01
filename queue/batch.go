@@ -143,6 +143,42 @@ func (b *PendingBatch) AllowFailures() *PendingBatch {
 	return &copied
 }
 
+// OnConnection returns a copy of b whose jobs dispatch on the named connection.
+// Dispatching panics if the application does not configure that connection.
+func (b *PendingBatch) OnConnection(name string) *PendingBatch {
+	copied := *b
+	copied.q = b.q.onConnection(name)
+
+	return &copied
+}
+
+// OnQueue returns a copy of b whose jobs dispatch on the named queue instead
+// of each job's or connection's default queue.
+func (b *PendingBatch) OnQueue(name string) *PendingBatch {
+	copied := *b
+	copied.q = b.q.OnQueue(name)
+
+	return &copied
+}
+
+// Delay returns a copy of b whose jobs wait d before becoming available to
+// workers. Jobs on [SyncDriver] still run immediately.
+func (b *PendingBatch) Delay(d time.Duration) *PendingBatch {
+	copied := *b
+	copied.q = b.q.Delay(d)
+
+	return &copied
+}
+
+// DelayUntil returns a copy of b whose jobs wait until t on the application's
+// clock before becoming available to workers.
+func (b *PendingBatch) DelayUntil(t time.Time) *PendingBatch {
+	copied := *b
+	copied.q = b.q.DelayUntil(t)
+
+	return &copied
+}
+
 // Dispatch persists the batch, dispatches all of its jobs, and returns the new
 // [BatchID]. Inside a database transaction, the batch is created and
 // dispatched after the outermost transaction commits.

@@ -95,7 +95,7 @@ func (NamedEmbedder) meilisearchEmbedder()       {}
 // error when both kinds of variable are set.
 func meilisearchEmbedderFromEnv(env *Env) MeilisearchEmbedder {
 	name := env.String("MEILISEARCH_EMBEDDER", "")
-	source := Value(env, "MEILISEARCH_EMBEDDING_SOURCE", "", func(value string) (string, error) {
+	source := env.Value("MEILISEARCH_EMBEDDING_SOURCE", "", func(value string) (string, error) {
 		if value != "huggingFace" && value != "openAi" {
 			return "", errors.New("isn't an embedding source: use huggingFace or openAi")
 		}

@@ -563,7 +563,7 @@ func (i ImportContacts) Handle(run *workflow.Run) error {
 - **Do all I/O inside steps.** A query or an HTTP call outside a step may return something different on the next advance.
 - **Branch only on the workflow's fields and on what steps, sleeps, and waits returned.** Read the time and random values inside steps. `run.ID()` and `run.StartedAt()` return the same values on every advance, so you may use them anywhere.
 - **Give each step and sleep its own name, and wait for each token once.** Reusing a step's name or a wait's token fails the run, as does reading one token's inbox through two inboxes.
-- **Run steps in goroutines only through `run.Go`, and wait for each task before you sleep or generate a token.** An unnamed sleep or a `workflow.NewToken` call while a task is outstanding fails the run, since its number could change on the next advance.
+- **Run steps in goroutines only through `run.Go`, and wait for each task before you sleep or generate a token.** An unnamed sleep or a `run.NewToken` call while a task is outstanding fails the run, since its number could change on the next advance.
 
 When an operation suspends the run, it doesn't return, and code after it doesn't run in that advance. Deferred functions in `Handle` still run, so don't defer work that should happen once, such as sending an email.
 
@@ -763,10 +763,10 @@ _, err := workflow.Resume(r, workflows.DecisionFor(expenseID), workflows.Approve
 
 A token is a string, so a model or a workflow struct may keep one.
 
-When no code of yours needs to know the token, such as for a wait that only a [resume URL](#resume-urls) reaches, `workflow.NewToken` generates one from the run's ID:
+When no code of yours needs to know the token, such as for a wait that only a [resume URL](#resume-urls) reaches, `run.NewToken` generates one from the run's ID:
 
 ```go
-decision := workflow.NewToken[Decision](run)
+decision := run.NewToken[Decision]()
 ```
 
 <a name="resume-urls"></a>

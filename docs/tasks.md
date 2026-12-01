@@ -57,6 +57,28 @@ func Show(r *web.Request) *web.Response {
 
 Pass each function's `ctx` to its work, not `r`. When one function fails, `Run` returns that function's error, and the other functions' contexts end with it as the cause, so a query or HTTP request still in flight stops early rather than doing work nobody will read.
 
+When you have two functions that each return a value, `task.Both` runs them concurrently and returns both values without declaring outer variables:
+
+```go
+users, orders, err := task.Both(r,
+	func(ctx context.Context) (int, error) { return db.Table("users").Count(ctx) },
+	func(ctx context.Context) (int, error) { return db.Table("orders").Count(ctx) },
+)
+```
+
+When the set of tasks is decided dynamically, such as in a loop or behind conditionals, create a group with `task.NewGroup`, start each function with `g.Go`, and wait for all of them with `g.Wait`:
+
+```go
+g := task.NewGroup(r)
+g.Go(func(ctx context.Context) error { return syncContacts(ctx) })
+if includeBilling {
+	g.Go(func(ctx context.Context) error { return syncInvoices(ctx) })
+}
+if err := g.Wait(); err != nil {
+	return web.Fail(err)
+}
+```
+
 <a name="taking-the-first-result"></a>
 ### Taking the first result
 
@@ -137,6 +159,14 @@ func Index(r *web.Request) *web.Response {
 ```
 
 `responses[0]` is the response for `laravel`, whichever request finished first. When one call fails, `Map` returns that call's error, starts no more calls, and ends the context of the calls still running, as `task.Run` does.
+
+When the work produces no result slice, such as sending notifications to a list of recipients, use `task.Each` instead:
+
+```go
+err := task.Each(r, emails, 5, func(ctx context.Context, email string) error {
+	return mail.Send(ctx, email, welcome)
+})
+```
 
 <a name="time-limits-and-pauses"></a>
 ## Time limits and pauses

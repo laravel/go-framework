@@ -423,14 +423,14 @@ func TestPayingAnInvoiceNotifiesTheCustomer(t *testing.T) {
 }
 ```
 
-The fake records one `notificationtest.Sent` for each notifiable. Its `Notification` field is the original notification, and its `Queued` field tells you whether it was queued rather than sent. You can also inspect the rendered email in its `Mail` field, and the mailable that built the email in `Mail.Mailable`:
+The fake records one `notificationtest.Sent` for each notifiable. Its `Notification` field is the original notification, and its `Queued` field tells you whether it was queued rather than sent. You can also inspect the rendered email in its `Mail` field, and extract the mailable that built the email with `Mailable`:
 
 ```go
 sent.AssertSentTo(&customer, func(paid notificationtest.Sent[notifications.InvoicePaid]) bool {
 	if !paid.Queued || paid.Mail == nil {
 		return false
 	}
-	email, ok := paid.Mail.Mailable.(mails.InvoicePaidEmail)
+	email, ok := paid.Mailable[mails.InvoicePaidEmail]()
 
 	return ok &&
 		paid.Mail.Subject == fmt.Sprintf("Invoice #%d is paid", invoice.ID) &&
@@ -438,27 +438,27 @@ sent.AssertSentTo(&customer, func(paid notificationtest.Sent[notifications.Invoi
 })
 ```
 
-`Mail` is `nil` when the notifiable received no email. For every other channel, `notificationtest.Message` returns the message the notifiable received, and `false` when the channel was skipped. For example, Taylor above has no phone number, so no text message was sent. For a customer with one, check the text:
+`Mail` is `nil` when the notifiable received no email. For every other channel, `Message` returns the message the notifiable received, and `false` when the channel was skipped. For example, Taylor above has no phone number, so no text message was sent. For a customer with one, check the text:
 
 ```go
 sent.AssertSentTo(&customer, func(paid notificationtest.Sent[notifications.InvoicePaid]) bool {
-	text, ok := notificationtest.Message[sms.Text](paid)
+	text, ok := paid.Message[sms.Text]()
 
 	return ok && strings.Contains(text.Body, "Thanks!")
 })
 ```
 
-To inspect a Slack or package channel message, pass the message's type to `notificationtest.Message` as well:
+To inspect a Slack or package channel message, call `Message` with that message's type as well:
 
 ```go
 sent.AssertSentTo(&team, func(paid notificationtest.Sent[notifications.TeamInvoicePaid]) bool {
-	message, ok := notificationtest.Message[slack.Message](paid)
+	message, ok := paid.Message[slack.Message]()
 
 	return ok && strings.Contains(string(message.Text), fmt.Sprintf("Invoice #%d", invoice.ID))
 })
 
 sent.AssertSentTo(&customer, func(paid notificationtest.Sent[notifications.InvoicePaid]) bool {
-	message, ok := notificationtest.Message[discord.Message](paid)
+	message, ok := paid.Message[discord.Message]()
 
 	return ok && strings.Contains(message.Content, fmt.Sprintf("Invoice #%d", invoice.ID))
 })

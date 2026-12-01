@@ -97,7 +97,7 @@ func closeAll(pools []*sql.DB) {
 // writer instead of read replicas, which is useful when reading a row that
 // another request just wrote:
 //
-//	err := db.Table("orders").On(db.From(r).Writer()).Find(r, &order, id)
+//	order, err := db.Table("orders").On(db.Writer(r)).Find[Order](r, id)
 //
 // The writer is [Config.WriteURL] when it's set, and [Config.URL] otherwise.
 // When d has no configured [Config.ReadHosts], Writer returns d unchanged.
@@ -106,6 +106,17 @@ func (d *DB) Writer() *DB {
 		return d
 	}
 	return d.with(func(c *database) { c.readers = nil })
+}
+
+// Writer returns ctx's default database connection routed to the primary
+// writer instead of read replicas, matching [DB.Writer]:
+//
+//	order, err := db.Table("orders").On(db.Writer(r)).Find[Order](r, id)
+//
+// Writer panics if ctx carries neither an application nor a database
+// connection.
+func Writer(ctx context.Context) *DB {
+	return connection(ctx, "db.Writer").Writer()
 }
 
 // TrackWrites returns a copy of ctx that records which sticky connections have
