@@ -96,18 +96,24 @@ func (s *Set) Render(ctx context.Context, w io.Writer, name string, data any, fr
 		return err
 	}
 
-	b := v.get(s)
-	defer v.pool.Put(b)
-	b.ctx.Context = ctx
-	defer func() { b.ctx.Context = nil }()
+	t := v.get()
+	defer v.pool.Put(t)
+	funcs := s.funcs(ctx)
+	funcs["render"] = func(name string, data any) (template.HTML, error) {
+		var html bytes.Buffer
+		err := t.ExecuteTemplate(&html, name, data)
+
+		return template.HTML(html.String()), err
+	}
+	t.Funcs(funcs)
 	if len(fragments) == 0 {
-		return b.template.ExecuteTemplate(w, name, data)
+		return t.ExecuteTemplate(w, name, data)
 	}
 	for _, fragment := range fragments {
-		if b.template.Lookup(fragment) == nil {
+		if t.Lookup(fragment) == nil {
 			continue
 		}
-		if err := b.template.ExecuteTemplate(w, fragment, data); err != nil {
+		if err := t.ExecuteTemplate(w, fragment, data); err != nil {
 			return err
 		}
 	}
@@ -465,37 +471,15 @@ func (c *compiled) view(name string) (*view, error) {
 	return v.(*view), nil
 }
 
-// A binding is a clone of a view's set whose functions read the context
-// of the render that holds it.
-type binding struct {
-	template *template.Template
-	ctx      *renderContext
-}
-
-// renderContext is the context of the render that holds a binding, which
-// the binding's functions were given when it was cloned.
-type renderContext struct {
-	context.Context
-}
-
-func (v *view) get(s *Set) *binding {
-	if b, ok := v.pool.Get().(*binding); ok {
-		return b
+func (v *view) get() *template.Template {
+	if t, ok := v.pool.Get().(*template.Template); ok {
+		return t
 	}
 
 	// The pristine set is never executed, so it always clones.
 	t, _ := v.pristine.Clone()
-	b := &binding{template: t, ctx: &renderContext{}}
-	funcs := s.funcs(b.ctx)
-	funcs["render"] = func(name string, data any) (template.HTML, error) {
-		var html bytes.Buffer
-		err := t.ExecuteTemplate(&html, name, data)
 
-		return template.HTML(html.String()), err
-	}
-	t.Funcs(funcs)
-
-	return b
+	return t
 }
 
 // missingView returns an error for a view that wasn't registered.
