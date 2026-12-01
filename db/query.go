@@ -789,22 +789,34 @@ func (q *Query) distinctFrom(column string, value any, negated bool) *Query {
 //
 //	db.Table("coupons").WhereLike("code", "SUMMER%", true)
 func (q *Query) WhereLike(column, pattern string, caseSensitive bool) *Query {
-	return q.like(column, pattern, caseSensitive, false)
+	return q.like("and", column, pattern, caseSensitive, false)
+}
+
+// OrWhereLike adds an OR condition where column matches a SQL LIKE pattern,
+// using the same case-sensitivity behavior as [Query.WhereLike].
+func (q *Query) OrWhereLike(column, pattern string, caseSensitive bool) *Query {
+	return q.like("or", column, pattern, caseSensitive, false)
 }
 
 // WhereNotLike filters rows where column does not match a SQL LIKE pattern,
 // using the same case-sensitivity behavior as [Query.WhereLike].
 func (q *Query) WhereNotLike(column, pattern string, caseSensitive bool) *Query {
-	return q.like(column, pattern, caseSensitive, true)
+	return q.like("and", column, pattern, caseSensitive, true)
 }
 
-func (q *Query) like(column, pattern string, caseSensitive, negated bool) *Query {
+// OrWhereNotLike adds an OR condition where column does not match a SQL LIKE
+// pattern, using the same case-sensitivity behavior as [Query.WhereLike].
+func (q *Query) OrWhereNotLike(column, pattern string, caseSensitive bool) *Query {
+	return q.like("or", column, pattern, caseSensitive, true)
+}
+
+func (q *Query) like(boolean, column, pattern string, caseSensitive, negated bool) *Query {
 	not := ""
 	if negated {
 		not = " not"
 	}
 
-	return q.add("and", func(conn *DB) (Expr, error) {
+	return q.add(boolean, func(conn *DB) (Expr, error) {
 		d := conn.dialect
 		left, err := d.column(column)
 		if err != nil {

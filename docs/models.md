@@ -416,7 +416,7 @@ A model query has the query builder's other conditions too. Here are the ones yo
 | `WhereIn(column, values)`, `WhereNotIn` | Is, or isn't, in a slice or a [subquery](#comparing-with-subqueries). An empty slice matches no models |
 | `WhereBetween(column, low, high)` | Is between the two values |
 | `WhereNull(column)`, `WhereNotNull` | Is, or isn't, NULL |
-| `WhereLike(column, pattern, caseSensitive)` | Matches a `like` pattern, ignoring case or not on every database |
+| `WhereLike(column, pattern, caseSensitive)` | Matches a `like` pattern, ignoring case or not on every database (`OrWhereLike`, `WhereNotLike`, and `OrWhereNotLike` are also available) |
 | `WhereColumn(first, operator, second)` | Compares true with another column of the same row |
 | `WherePast(column)`, `WhereFuture` | Is before, or after, the current time |
 | `WhereToday(column)`, `WhereBeforeToday`, `WhereAfterToday` | Has a date that's today, before today, or after today, in UTC |

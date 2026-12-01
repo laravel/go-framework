@@ -735,10 +735,13 @@ func TestNullSafeComparisonsAndCaseSensitiveLikes(t *testing.T) {
 			{"not distinct from a value", posts.WhereNotDistinctFrom("body", "x"), []string{"Hello"}},
 			{"not distinct from null", posts.WhereNotDistinctFrom("body", nil), []string{"Popular", "Draft", "Why?", "Whyx"}},
 			{"like ignores case", posts.WhereLike("title", "hel%", false), []string{"Hello"}},
+			{"or like ignores case", posts.WhereLike("title", "hel%", false).OrWhereLike("title", "dra%", false), []string{"Hello", "Draft"}},
+			{"or like with case", posts.WhereLike("title", "hel%", true).OrWhereLike("title", "Dra%", true), []string{"Draft"}},
 			{"like with case", posts.WhereLike("title", "hel%", true), []string{}},
 			{"like with the right case", posts.WhereLike("title", "Hel_o", true), []string{"Hello"}},
 			{"not like with case", posts.WhereNotLike("title", "%o%", true), []string{"Draft", "Why?", "Whyx"}},
 			{"not like ignores case", posts.WhereNotLike("title", "%H%", false), []string{"Popular", "Draft"}},
+			{"or not like ignores case", posts.WhereLike("title", "hel%", false).OrWhereNotLike("title", "%h%", false), []string{"Hello", "Popular", "Draft"}},
 			{"a question mark is literal", posts.WhereLike("title", "Why?", true), []string{"Why?"}},
 			{"a star is literal", posts.WhereLike("title", "Why*", true), []string{}},
 		}

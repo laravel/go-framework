@@ -281,6 +281,29 @@ func (c *Client) GetJSON(path string) *Response {
 	return c.WithHeader("Accept", "application/json").Get(path)
 }
 
+// DeleteJSON sends an HTTP DELETE request to path with Accept set to
+// application/json. When a non-nil body is passed, it is marshaled as JSON
+// with Content-Type set to application/json, failing the test if body cannot
+// be encoded.
+func (c *Client) DeleteJSON(path string, body ...any) *Response {
+	c.t.Helper()
+
+	switch len(body) {
+	case 0:
+		return c.WithHeader("Accept", "application/json").Delete(path)
+	case 1:
+		if body[0] == nil {
+			return c.WithHeader("Accept", "application/json").Delete(path)
+		}
+
+		return c.json(http.MethodDelete, path, body[0])
+	default:
+		c.t.Fatalf("webtest: DeleteJSON accepts at most one body argument, got %d", len(body))
+
+		return nil
+	}
+}
+
 // File describes a file to upload in a multipart form request through
 // [Client.Upload]. Use [FakeFile] or [FakeImage] to generate test files.
 type File struct {

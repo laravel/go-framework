@@ -579,7 +579,7 @@ Go shows what a test logs only when the test fails, or when you pass `-v` to `go
 <a name="testing-json-apis"></a>
 ## Testing JSON APIs
 
-`GetJSON` sends a `GET` request that asks for JSON back. `PostJSON`, `PutJSON`, and `PatchJSON` do the same and send a value of yours as the JSON body, such as a struct or a map.
+`GetJSON` sends a `GET` request that asks for JSON back. `PostJSON`, `PutJSON`, and `PatchJSON` do the same and send a value of yours as the JSON body, such as a struct or a map. `DeleteJSON` sends a `DELETE` request that asks for JSON back, with an optional JSON body.
 
 `AssertJSON` checks that the body contains a value. Mirror the structure down to the fields you care about, and Laravel ignores the keys of an object that you don't mention, such as `id`, `email`, or `meta`, and the items of a list after the ones you give. A list's items are compared in order, starting from the first. For example, if `/api/users` returns:
 
@@ -728,7 +728,7 @@ For deferred props, flash data, partial reloads, and checking every prop with `A
 <a name="testing-views"></a>
 ## Testing views
 
-A response that rendered a [view](views.md) keeps the view's name and the data your handler passed it, so you may check them without matching the HTML. `AssertViewIs` checks the name, and `AssertViewHas` checks a value at a dot path, such as `Users.0.Name`:
+A response that rendered a [view](views.md) keeps the view's name and the data your handler passed it, so you may check them without matching the HTML. `AssertViewIs` checks the name, and `AssertViewHas` checks a value at a dot path across map keys, exported struct fields, zero-argument exported methods (such as a paginator's `Items`), and slice indexes, such as `Users.0.Name` or `Posts.Items.0.Title`:
 
 ```go
 func TestTheUserListShowsEachUser(t *testing.T) {

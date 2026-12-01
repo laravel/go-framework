@@ -55,7 +55,7 @@ A mailer is a named way to send email, such as through Resend or Amazon SES. `MA
 | `log` | Writes each email to the application log instead of sending. |
 | `failover` | Tries mailers in order until one succeeds when [failing over](#failing-over). |
 
-The `log` mailer is the default, so a new application sends nothing until you choose a provider. Keep it for local development. It logs each email's sender, recipients, and subject at the `info` level, and the bodies at `debug`, so you can read what your application would have sent.
+The `log` mailer is the default, so a new application sends nothing until you choose a provider. Keep it for local development. It logs each email's sender, recipients, subject, and plain-text body at the `info` level, and the HTML body at `debug`, so you can read what your application would have sent.
 
 Sometimes one kind of email should go through a different provider, such as receipts through SES while the rest of your email goes through Resend. To send one email through a mailer other than the default, start with `mail.Use` and the mailer's name instead of `mail.To`:
 

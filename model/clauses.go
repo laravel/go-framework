@@ -134,9 +134,21 @@ func (b *Builder[T]) WhereLike(column, pattern string, caseSensitive bool) *Buil
 	return b.with(b.query.WhereLike(b.schema.column(column), pattern, caseSensitive))
 }
 
+// OrWhereLike keeps models whose column matches the SQL LIKE pattern, joined
+// with OR.
+func (b *Builder[T]) OrWhereLike(column, pattern string, caseSensitive bool) *Builder[T] {
+	return b.with(b.query.OrWhereLike(b.schema.column(column), pattern, caseSensitive))
+}
+
 // WhereNotLike keeps models whose column does not match the SQL LIKE pattern.
 func (b *Builder[T]) WhereNotLike(column, pattern string, caseSensitive bool) *Builder[T] {
 	return b.with(b.query.WhereNotLike(b.schema.column(column), pattern, caseSensitive))
+}
+
+// OrWhereNotLike keeps models whose column does not match the SQL LIKE pattern,
+// joined with OR.
+func (b *Builder[T]) OrWhereNotLike(column, pattern string, caseSensitive bool) *Builder[T] {
+	return b.with(b.query.OrWhereNotLike(b.schema.column(column), pattern, caseSensitive))
 }
 
 // Having adds a HAVING condition on grouped rows, as described by

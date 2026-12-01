@@ -2,6 +2,8 @@ package rule
 
 import (
 	"context"
+	"fmt"
+	"reflect"
 	"strings"
 	"time"
 	_ "time/tzdata" // Timezone works on servers without a zoneinfo database.
@@ -65,35 +67,39 @@ func DateFormat(layouts ...string) Check {
 	}
 }
 
-// After requires a date or timestamp strictly after the field pointed to by
-// other. Both fields must be calendar dates (as accepted by [Date]) or both
-// must be timestamps (as accepted by [DateTime]), with timestamps compared by
-// instant.
-func After[F any](other *F) Check {
+// After requires a date or timestamp strictly after other, which may be a
+// pointer to another field on the form (such as &f.StartsOn), a [date.Date],
+// or a [time.Time]. Both values must be calendar dates (as accepted by [Date])
+// or both must be timestamps (as accepted by [DateTime]), with timestamps
+// compared by instant.
+//
+// After panics if other is nil, a nil pointer, a zero or invalid date/time, or
+// another unsupported type.
+func After(other any) Check {
 	return dated("after", other, func(order int) bool { return order > 0 })
 }
 
-// AfterOrEqual requires a date or timestamp on or after the field pointed to by
-// other.
-func AfterOrEqual[F any](other *F) Check {
+// AfterOrEqual requires a date or timestamp on or after other, which may be a
+// pointer to another field on the form, a [date.Date], or a [time.Time].
+func AfterOrEqual(other any) Check {
 	return dated("after_or_equal", other, func(order int) bool { return order >= 0 })
 }
 
-// Before requires a date or timestamp strictly before the field pointed to by
-// other.
-func Before[F any](other *F) Check {
+// Before requires a date or timestamp strictly before other, which may be a
+// pointer to another field on the form, a [date.Date], or a [time.Time].
+func Before(other any) Check {
 	return dated("before", other, func(order int) bool { return order < 0 })
 }
 
-// BeforeOrEqual requires a date or timestamp on or before the field pointed to
-// by other.
-func BeforeOrEqual[F any](other *F) Check {
+// BeforeOrEqual requires a date or timestamp on or before other, which may be a
+// pointer to another field on the form, a [date.Date], or a [time.Time].
+func BeforeOrEqual(other any) Check {
 	return dated("before_or_equal", other, func(order int) bool { return order <= 0 })
 }
 
-// DateEquals requires the same date or timestamp as the field pointed to by
-// other.
-func DateEquals[F any](other *F) Check {
+// DateEquals requires the same date or timestamp as other, which may be a
+// pointer to another field on the form, a [date.Date], or a [time.Time].
+func DateEquals(other any) Check {
 	return dated("date_equals", other, func(order int) bool { return order == 0 })
 }
 
@@ -112,10 +118,36 @@ func parseMoment(value any) (moment, bool) {
 	return moment{t: t, instant: true}, ok
 }
 
-// dated returns a rule that compares a field's moment with another
-// field's. A field that isn't a date or a timestamp fails, with the rule's
-// own message, as in Laravel.
+// dated returns a rule that compares a field's moment with another field's or
+// with a fixed date.Date or time.Time. A field that isn't a date or a timestamp
+// fails, with the rule's own message, as in Laravel.
 func dated(name string, other any, passes func(order int) bool) Check {
+	switch target := other.(type) {
+	case date.Date:
+		t, ok := calendar(target)
+		if !ok {
+			panic(fmt.Sprintf("validation: rule.%s requires a valid date.Date (pass &f.Field to compare against another field)", name))
+		}
+		label := target.String()
+
+		return fixedDated(name, moment{t: t}, label, passes)
+	case time.Time:
+		if target.IsZero() {
+			panic(fmt.Sprintf("validation: rule.%s requires a non-zero time.Time (pass &f.Field to compare against another field)", name))
+		}
+		layout := time.RFC3339
+		if target.Nanosecond() != 0 {
+			layout = time.RFC3339Nano
+		}
+
+		return fixedDated(name, moment{t: target, instant: true}, target.Format(layout), passes)
+	}
+
+	rv := reflect.ValueOf(other)
+	if !rv.IsValid() || rv.Kind() != reflect.Pointer || rv.IsNil() {
+		panic(fmt.Sprintf("validation: rule.%s takes a field pointer, date.Date, or time.Time, not %T", name, other))
+	}
+
 	return Check{
 		name:     name,
 		otherPtr: other,
@@ -128,6 +160,17 @@ func dated(name string, other any, passes func(order int) bool) Check {
 			label := f.Other(otherPath).Label()
 			return map[string]string{"date": label, "other": label}
 		},
+	}
+}
+
+func fixedDated(name string, limit moment, label string, passes func(order int) bool) Check {
+	return Check{
+		name: name,
+		passes: func(f validation.Field) bool {
+			value, ok := parseMoment(f.Value)
+			return ok && limit.instant == value.instant && passes(value.t.Compare(limit.t))
+		},
+		replace: fixed(map[string]string{"date": label, "other": label}),
 	}
 }
 
