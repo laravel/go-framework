@@ -2,16 +2,21 @@ package view_test
 
 import (
 	"context"
+	"html/template"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 
 	laravel "go.laravel.com"
 	"go.laravel.com/auth"
 	"go.laravel.com/config"
+	"go.laravel.com/db"
+	"go.laravel.com/db/sqlite"
 	"go.laravel.com/feature"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/routing"
+	"go.laravel.com/schema"
 	"go.laravel.com/view"
 	"go.laravel.com/web"
 )
@@ -164,4 +169,83 @@ func TestFeatureViewHelperEvaluatesGlobalUserGuestAndExplicitScopes(t *testing.T
 	if _, err := view.Render(client.Context(), "too-many", map[string]any{"A": 1, "B": 2}); err == nil || !strings.Contains(err.Error(), "at most one scope") {
 		t.Errorf("too-many error = %v, want arity error", err)
 	}
+}
+
+func TestViewFuncsContextSurvivesDatabaseQueriesAfterRender(t *testing.T) {
+	cfg := laraveltest.Config()
+	cfg.Database.URL = "sqlite::memory:"
+
+	client := laraveltest.New(t, laravel.Options{
+		Config:  cfg,
+		Drivers: []db.Driver{sqlite.Driver},
+		Views: fstest.MapFS{
+			"item.html": {Data: []byte(`{{if can (editItem .ID)}}edit{{else}}view{{end}}`)},
+		},
+		ViewFuncs: func(ctx context.Context) template.FuncMap {
+			return template.FuncMap{
+				"editItem": func(id int64) auth.Ability[viewUser] {
+					return func(user *viewUser) error {
+						allowed, err := db.Table("view_item_editors").
+							Where("item_id", "=", id).
+							Where("user_id", "=", user.ID).
+							Exists(ctx)
+						if err != nil {
+							return err
+						}
+						if !allowed {
+							return auth.Deny("forbidden")
+						}
+						return nil
+					}
+				},
+			}
+		},
+		Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
+			route.Get("/items/{id}", func(r *web.Request) *web.Response {
+				var id int64
+				if r.PathValue("id") == "1" {
+					id = 1
+				} else {
+					id = 2
+				}
+				return web.View("item", struct{ ID int64 }{ID: id})
+			})
+		}},
+	})
+
+	ctx := client.Context()
+	if err := db.From(ctx).Schema().Create(ctx, "view_item_editors", func(table *schema.Blueprint) {
+		table.ID()
+		table.BigInteger("item_id")
+		table.BigInteger("user_id")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Table("view_item_editors").Insert(ctx, db.Values{"item_id": 1, "user_id": 10}); err != nil {
+		t.Fatal(err)
+	}
+
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 20 {
+				var cancel context.CancelFunc
+				client.ActingAs(&viewUser{ID: 10}).WithContext(func(ctx context.Context) context.Context {
+					ctx, cancel = context.WithCancel(ctx)
+					return ctx
+				}).Get("/items/1").AssertOK().AssertSee("edit")
+				cancel()
+
+				var cancel2 context.CancelFunc
+				client.ActingAs(&viewUser{ID: 10}).WithContext(func(ctx context.Context) context.Context {
+					ctx, cancel2 = context.WithCancel(ctx)
+					return ctx
+				}).Get("/items/2").AssertOK().AssertSee("view")
+				cancel2()
+			}
+		}()
+	}
+	wg.Wait()
 }

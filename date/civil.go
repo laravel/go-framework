@@ -44,6 +44,11 @@ func Parse(s string) (Date, error) {
 	return Of(t), nil
 }
 
+// IsZero reports whether d is the zero value Date{}.
+func (d Date) IsZero() bool {
+	return d == Date{}
+}
+
 // String formats d in ISO 8601 date format (YYYY-MM-DD), such as "2026-10-05".
 func (d Date) String() string {
 	return fmt.Sprintf("%04d-%02d-%02d", d.Year, d.Month, d.Day)
