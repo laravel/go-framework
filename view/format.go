@@ -49,13 +49,16 @@ func formatDate(args ...any) (string, error) {
 	return t.Format(layout), nil
 }
 
-// forHumans says how long ago, or until, a time is, or nothing for a nil
-// time.
+// forHumans says how long ago, or until, a time is, or nothing for a nil or
+// zero time or date.
 func forHumans(ctx context.Context, value any, compact bool) (string, error) {
 	if d, ok := value.(*date.Date); ok && d != nil {
 		value = *d
 	}
 	if d, ok := value.(date.Date); ok {
+		if d.IsZero() {
+			return "", nil
+		}
 		if compact {
 			return d.CompactForHumans(ctx), nil
 		}
@@ -72,23 +75,32 @@ func forHumans(ctx context.Context, value any, compact bool) (string, error) {
 	return date.ForHumans(ctx, t), nil
 }
 
-// timeOf returns the time a value holds, and false for a nil *time.Time
-// or *date.Date, as a nullable column scans into. A date.Date is its
-// midnight in UTC, so a layout formats the day it names.
+// timeOf returns the time a value holds, and false for a nil or zero
+// time.Time or date.Date, as a nullable column or an empty create-form model
+// holds. A date.Date is its midnight in UTC, so a layout formats the day it
+// names.
 func timeOf(value any) (time.Time, bool, error) {
 	switch value := value.(type) {
 	case time.Time:
+		if value.IsZero() {
+			return time.Time{}, false, nil
+		}
+
 		return value, true, nil
 	case *time.Time:
-		if value == nil {
+		if value == nil || value.IsZero() {
 			return time.Time{}, false, nil
 		}
 
 		return *value, true, nil
 	case date.Date:
+		if value.IsZero() {
+			return time.Time{}, false, nil
+		}
+
 		return value.In(time.UTC), true, nil
 	case *date.Date:
-		if value == nil {
+		if value == nil || value.IsZero() {
 			return time.Time{}, false, nil
 		}
 
