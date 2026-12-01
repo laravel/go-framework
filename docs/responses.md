@@ -805,12 +805,17 @@ source.addEventListener("update", (event) => {
 });
 ```
 
-If you'd like to send a different final event, build a `web.EventStream` with an `End` event and call its `Response` method:
+If you'd like to send a different final event, or omit it altogether, build a `web.EventStream` and call its `Response` method:
 
 ```go
 return web.EventStream{
 	Events: events,
 	End:    &web.Event{Name: "done", Data: "complete"},
+}.Response()
+
+return web.EventStream{
+	Events:          events,
+	WithoutEndEvent: true,
 }.Response()
 ```
 

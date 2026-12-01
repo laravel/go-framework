@@ -598,7 +598,7 @@ Read body input only in middleware you attach to routes or groups. A [global mid
 <a name="transforming-input"></a>
 ### Transforming input
 
-Sometimes a middleware should change a field whenever it's read, without forcing the body to load. For that, use `r.Transform`. Laravel calls your function with each value's "dot" notation key and the value, and uses the value your function returns. It runs your function on the input the request has so far, and again on the body's fields once the request reads them. Laravel's own `TrimStrings` and `ConvertEmptyStrings` middleware work this way. For example, this middleware lowercases the `email` field:
+Sometimes a middleware should change a field whenever it's read across every route, without forcing the body to load. For that, use `r.Transform`. Laravel calls your function with each value's "dot" notation key and the value, and uses the value your function returns. It runs your function on the input the request has so far, and again on the body's fields once the request reads them. Laravel's own `TrimStrings` and `ConvertEmptyStrings` middleware work this way. For example, this middleware lowercases the `email` field:
 
 ```go
 package input
@@ -623,3 +623,5 @@ func (LowercaseEmails) Handle(r *web.Request, next web.Next) *web.Response {
 	return next(r)
 }
 ```
+
+If you only need to lowercase or uppercase specific fields on an input struct, you may tag those fields directly with `transform:"lowercase"` or `transform:"uppercase"` instead of writing a middleware. To learn more, check out the validation guide's section on [transforming input fields](validation.md#transforming-input-fields).

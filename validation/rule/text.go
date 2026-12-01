@@ -63,7 +63,7 @@ var (
 	// Confirmed requires the field to match a sibling field named with a
 	// "_confirmation" suffix, such as "password_confirmation" for "password".
 	Confirmed = Check{name: "confirmed", passes: func(f validation.Field) bool {
-		return equalFields(f, f.Other(f.Name()+"_confirmation"))
+		return equalFields(f, f.Confirmation())
 	}}
 )
 

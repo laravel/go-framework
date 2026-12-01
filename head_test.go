@@ -270,3 +270,121 @@ func TestPaginatedHeadSetsCanonicalAndNeighborLinks(t *testing.T) {
 		AssertLink("prev", "http://example.com/feed?cursor="+prevCursor).
 		AssertLink("next", "http://example.com/feed?cursor="+nextCursor)
 }
+
+func TestHeadIconsThemeColorsHintsAndFeeds(t *testing.T) {
+	cfg := laraveltest.Config()
+	cfg.App.Name = "Acme"
+	cfg.App.URL = "https://acme.test"
+
+	var inertiaTags []string
+
+	client := laraveltest.New(t, laravel.Options{
+		Config: cfg,
+		Head: head.Config{
+			Defaults: head.Head{
+				ThemeColors: []head.ThemeColor{
+					{Color: "#ffffff"},
+					{Color: "#111827", Media: head.Dark},
+				},
+				Icons: []head.Icon{
+					{Href: "/favicon.svg", Type: "image/svg+xml"},
+					{Href: "/favicon-32.png", Type: "image/png", Sizes: "32x32"},
+					{Href: "/favicon-dark.svg", Type: "image/svg+xml", Media: head.Dark},
+					head.AppleTouchIcon("/apple-touch-icon.png", "180x180"),
+				},
+				Manifest:   "/site.webmanifest",
+				Preconnect: []string{"https://fonts.bunny.net"},
+				Preloads: []head.Preload{
+					{Href: "/fonts/inter.woff2", As: "font", Type: "font/woff2"},
+					{Href: "/css/critical.css", As: "style"},
+				},
+				Feeds: []head.Feed{
+					head.Atom("/feed.atom", "Acme Blog"),
+				},
+			},
+		},
+		Views: errorViews(),
+		Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
+			route.Get("/", func(r *web.Request) *web.Response {
+				var err error
+				inertiaTags, err = head.Tags(r)
+				if err != nil {
+					return web.Fail(err)
+				}
+
+				return web.View("page", "")
+			})
+			route.Get("/blog", func(r *web.Request) *web.Response {
+				head.Merge(r, head.Head{
+					Title: "Blog",
+					// Replaces default unscoped theme color while keeping Dark.
+					ThemeColors: []head.ThemeColor{
+						{Color: "#f8fafc"},
+					},
+					Manifest:   "/blog.webmanifest",
+					Preconnect: []string{"https://fonts.bunny.net", "https://cdn.acme.test"},
+					Preloads: []head.Preload{
+						{Href: "/fonts/mono.woff2", As: "font", Type: "font/woff2", CrossOrigin: "anonymous"},
+					},
+					Feeds: []head.Feed{
+						head.Atom("/feed.atom", "Acme Engineering"),
+						head.RSS("/blog/rss.xml", "Engineering RSS"),
+					},
+					Links: []head.Link{
+						{Rel: "search", Href: "/opensearch.xml", Type: "application/opensearchdescription+xml", Title: "Search Acme"},
+						{Rel: "search", Href: "/blog-search.xml", Type: "application/opensearchdescription+xml", Title: "Search Blog"},
+					},
+				})
+
+				return web.View("page", "")
+			})
+		}},
+	}).Client
+
+	client.Get("/").AssertOK().
+		AssertSee(`<meta name="theme-color" content="#ffffff">`).
+		AssertSee(`<meta name="theme-color" content="#111827" media="(prefers-color-scheme: dark)">`).
+		AssertSee(`<link rel="icon" href="/favicon.svg" type="image/svg+xml">`).
+		AssertSee(`<link rel="icon" href="/favicon-32.png" type="image/png" sizes="32x32">`).
+		AssertSee(`<link rel="icon" href="/favicon-dark.svg" type="image/svg+xml" media="(prefers-color-scheme: dark)">`).
+		AssertSee(`<link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180">`).
+		AssertSee(`<link rel="manifest" href="/site.webmanifest">`).
+		AssertSee(`<link rel="preconnect" href="https://fonts.bunny.net">`).
+		AssertSee(`<link rel="preload" href="/fonts/inter.woff2" as="font" type="font/woff2" crossorigin>`).
+		AssertSee(`<link rel="preload" href="/css/critical.css" as="style">`).
+		AssertSee(`<link rel="alternate" type="application/atom+xml" title="Acme Blog" href="/feed.atom">`)
+
+	// Verify Inertia data-inertia keys are unique and present on the new tags.
+	joinedTags := strings.Join(inertiaTags, "\n")
+	for _, want := range []string{
+		`<meta data-inertia="theme-color" name="theme-color" content="#ffffff">`,
+		`<meta data-inertia="theme-color:(prefers-color-scheme: dark)" name="theme-color" content="#111827" media="(prefers-color-scheme: dark)">`,
+		`<link data-inertia="manifest" rel="manifest" href="/site.webmanifest">`,
+		`<link data-inertia="preconnect:https://fonts.bunny.net" rel="preconnect" href="https://fonts.bunny.net">`,
+		`<link data-inertia="preload:font:/fonts/inter.woff2" rel="preload" href="/fonts/inter.woff2" as="font" type="font/woff2" crossorigin>`,
+		`<link data-inertia="feed:application/atom+xml:/feed.atom" rel="alternate" type="application/atom+xml" title="Acme Blog" href="/feed.atom">`,
+	} {
+		if !strings.Contains(joinedTags, want) {
+			t.Errorf("Inertia tags missing %s\ngot:\n%s", want, joinedTags)
+		}
+	}
+
+	res := client.Get("/blog").AssertOK().
+		AssertSee(`<meta name="theme-color" content="#f8fafc">`).
+		AssertDontSee(`content="#ffffff"`).
+		AssertSee(`<meta name="theme-color" content="#111827" media="(prefers-color-scheme: dark)">`).
+		AssertSee(`<link rel="manifest" href="/blog.webmanifest">`).
+		AssertDontSee(`href="/site.webmanifest"`).
+		AssertSee(`<link rel="preconnect" href="https://fonts.bunny.net">`).
+		AssertSee(`<link rel="preconnect" href="https://cdn.acme.test">`).
+		AssertSee(`<link rel="preload" href="/fonts/mono.woff2" as="font" type="font/woff2" crossorigin="anonymous">`).
+		AssertSee(`<link rel="alternate" type="application/atom+xml" title="Acme Engineering" href="/feed.atom">`).
+		AssertDontSee(`title="Acme Blog"`).
+		AssertSee(`<link rel="alternate" type="application/rss+xml" title="Engineering RSS" href="/blog/rss.xml">`).
+		AssertSee(`<link rel="search" href="http://example.com/opensearch.xml" type="application/opensearchdescription+xml" title="Search Acme">`).
+		AssertSee(`<link rel="search" href="http://example.com/blog-search.xml" type="application/opensearchdescription+xml" title="Search Blog">`)
+
+	if n := strings.Count(res.Body, `href="https://fonts.bunny.net"`); n != 1 {
+		t.Errorf("expected preconnect deduplication, got %d occurrences", n)
+	}
+}

@@ -133,9 +133,17 @@ func (Person) TableName() string {
 <a name="primary-keys"></a>
 ### Primary keys
 
-A model's key is its `ID` field, which is usually an `int64` that the database assigns, such as from an auto-incrementing column. When you [create a model](#creating-models) with a zero ID, the database assigns one and `Create` sets the field.
+A model's key is its `ID` field, which is usually an `int64` that the database assigns, such as from an auto-incrementing column. When you [create a model](#creating-models) with a zero ID, Laravel chooses how to assign the key from the field's type and `db` tag:
 
-The key may be a `string` instead, or a type of your own, such as a `uuid.UUID`. Then set the ID before you create the model, such as with `uuid.NewV7()`. A key type that implements `encoding.TextUnmarshaler` lets [`model.FromRoute`](#finding-a-model-from-a-route) parse it from a route parameter.
+| Key field | New keys |
+| --- | --- |
+| `int64`, `int32`, and other integer types | Assigned by the database, such as from `table.ID()` |
+| `uuid.UUID` | `Create`, `FirstOrCreate`, `InsertMany`, and `Upsert` generate a version 7 UUID when zero (tag `db:",default"` to let the database assign one instead) |
+| `string` tagged `db:",uuid"` | Generates a version 7 UUID string when empty |
+| `string` tagged `db:",ulid"` | Generates a 26-character ULID string when empty |
+| Plain `string` or custom type | Must be set before creating the model |
+
+If you set a `uuid.UUID`, `db:",uuid"`, or `db:",ulid"` key yourself before creating the model, Laravel keeps your value. A key type that implements `encoding.TextUnmarshaler` (such as `uuid.UUID`) lets [`model.FromRoute`](#finding-a-model-from-a-route) parse it from a route parameter.
 
 <a name="defining-fields"></a>
 ### Defining fields

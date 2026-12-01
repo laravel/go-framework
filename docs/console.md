@@ -709,6 +709,15 @@ func (*WatchFeeds) Run(ctx context.Context, c *console.Console) error {
 
 When the work only needs to happen on a timetable, [schedule](scheduling.md) it instead, so you don't need a process manager to keep the command running.
 
+If a long-running command keeps state in memory that needs periodic upkeep, such as counters you flush to the database, enable your application's [ticks](tasks.md#ticks) for that command by adding a `WithTicks` method returning `true`:
+
+```go
+func (*WatchFeeds) LongRunning() bool { return true }
+func (*WatchFeeds) WithTicks() bool   { return true }
+```
+
+Inside those ticks, `laravel.CurrentHost(ctx)` reports `HostCommand` with `Command` set to `"feeds:watch"`, and any tick with `RunOnShutdown` runs one final time when the command exits.
+
 <a name="background-work"></a>
 ## Background work
 

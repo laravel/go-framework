@@ -31,9 +31,12 @@ import (
 //	}
 //
 // Bind reads only the request body; to read query string parameters, use
-// [Request.Query]. Missing fields keep their zero values. A value that does
-// not fit its field type returns an [*InputError], which renders a 422
-// response naming the field.
+// [Request.Query]. String fields (and pointers, [validation.Sometimes],
+// slices, arrays, or maps of strings) may carry a transform:"lowercase" or
+// transform:"uppercase" tag to normalize casing during binding without
+// altering the request's stored input. Missing fields keep their zero values.
+// A value that does not fit its field type returns an [*InputError], which
+// renders a 422 response naming the field.
 func (r *Request) Bind[T any]() (T, error) {
 	var dst T
 	err := r.BindInto(&dst)
@@ -56,6 +59,7 @@ type binder struct {
 	failed           map[jsontext.Pointer]validation.Failure
 	numberText       map[jsontext.Pointer]string
 	preserveDefaults bool
+	transform        string
 }
 
 // mixedInput stands in for input at a path where uploads meet other input,
@@ -107,6 +111,10 @@ func checkBindType(t reflect.Type, fieldName string, owner reflect.Type, seen ma
 	if reflect.PointerTo(t).Implements(textUnmarshaler) {
 		return
 	}
+	if seen[t] {
+		return
+	}
+	seen[t] = true
 
 	switch t.Kind() {
 	case reflect.Interface:
@@ -128,13 +136,49 @@ func checkBindType(t reflect.Type, fieldName string, owner reflect.Type, seen ma
 			checkBindType(t.Elem(), fieldName, owner, seen)
 		}
 	case reflect.Struct:
-		if seen[t] {
-			return
-		}
-		seen[t] = true
 		for _, field := range dot.Fields(t) {
+			if tag := field.Tag.Get("transform"); tag != "" {
+				if !dot.ValidTransform(tag) {
+					panic(fmt.Sprintf("web: field %s on %s has unknown transform %q; use \"lowercase\" or \"uppercase\"", field.Name, t, tag))
+				}
+				if !isTransformableStringType(field.Type, map[reflect.Type]bool{}) {
+					panic(fmt.Sprintf("web: field %s on %s has transform %q, which only supports string fields (or pointers, Sometimes, slices, arrays, or maps of strings), not %s", field.Name, t, tag, field.Type))
+				}
+			}
 			checkBindType(field.Type, field.Name, t, seen)
 		}
+	}
+}
+
+func isTransformableStringType(t reflect.Type, seen map[reflect.Type]bool) bool {
+	for t != nil {
+		if seen[t] {
+			return false
+		}
+		seen[t] = true
+		if t.Kind() == reflect.Pointer {
+			t = t.Elem()
+			continue
+		}
+		if dot.Sometimes(t) {
+			t = t.Field(0).Type
+			continue
+		}
+		break
+	}
+	if t == nil || reflect.PointerTo(t).Implements(textUnmarshaler) {
+		return false
+	}
+
+	switch t.Kind() {
+	case reflect.String:
+		return true
+	case reflect.Slice, reflect.Array:
+		return isTransformableStringType(t.Elem(), seen)
+	case reflect.Map:
+		return t.Key().Kind() == reflect.String && isTransformableStringType(t.Elem(), seen)
+	default:
+		return false
 	}
 }
 
@@ -204,7 +248,7 @@ func (b *binder) decode(target reflect.Value, value any, path jsontext.Pointer) 
 		}
 	case reflect.String:
 		if text, ok := value.(string); ok {
-			target.SetString(text)
+			target.SetString(dot.ApplyTransform(text, b.transform))
 		} else {
 			b.fail(path, "string")
 		}
@@ -472,6 +516,8 @@ func (b *binder) decodeStruct(target reflect.Value, fields map[string]any, path 
 		}
 		value, present := fields[named.Name]
 		child := path.AppendToken(named.Name)
+		fieldBinder := *b
+		fieldBinder.transform = named.Tag.Get("transform")
 		if dot.Sometimes(field.Type()) {
 			present = present || len(b.files[child]) > 0
 			if present {
@@ -483,13 +529,13 @@ func (b *binder) decodeStruct(target reflect.Value, fields map[string]any, path 
 					field.FieldByName("Value").SetZero()
 				}
 				presentField.SetBool(true)
-				b.decodeItem(field.FieldByName("Value"), value, child)
+				fieldBinder.decodeItem(field.FieldByName("Value"), value, child)
 			} else if !b.preserveDefaults {
 				field.SetZero()
 			}
 			continue
 		}
-		b.decode(field, value, child)
+		fieldBinder.decode(field, value, child)
 	}
 }
 

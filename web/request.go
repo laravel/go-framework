@@ -131,8 +131,12 @@ type Route struct {
 	JSON bool
 }
 
-// Limits configures maximum sizes and counts accepted in a request body. A
-// negative value disables that limit.
+// NoLimit disables a limit in [Limits], such as for a route that streams its
+// own request body.
+const NoLimit = -1
+
+// Limits configures maximum sizes and counts accepted in a request body. Pass
+// [NoLimit] (or any negative value) to disable a limit.
 type Limits struct {
 	// Body is the maximum size in bytes for non-multipart request bodies and
 	// for total text fields in multipart requests.
@@ -288,11 +292,36 @@ func (r *Request) IP() string {
 
 // Hostname returns the request host without its port, such as "example.com".
 func (r *Request) Hostname() string {
-	if u, err := url.Parse("//" + r.Host); err == nil {
+	return hostname(r.Host)
+}
+
+// hostname returns host, as in a Host header or a URL's authority, without
+// its port, such as "example.com" for "example.com:8000". A host that doesn't
+// parse is returned as it is.
+func hostname(host string) string {
+	// A name or IPv4 address with an optional port needs no parsing, which
+	// covers nearly every request.
+	name, port, _ := strings.Cut(host, ":")
+	if plainHost(name) && strings.Trim(port, "0123456789") == "" {
+		return name
+	}
+	if u, err := url.Parse("//" + host); err == nil {
 		return u.Hostname()
 	}
 
-	return r.Host
+	return host
+}
+
+// plainHost reports whether host holds only letters, digits, dots, and
+// hyphens, which url.Parse accepts as they are.
+func plainHost(host string) bool {
+	for i := range len(host) {
+		if c := host[i]; !('a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || c == '.' || c == '-') {
+			return false
+		}
+	}
+
+	return true
 }
 
 // Root returns the request's scheme and host, such as "https://example.com".
@@ -619,6 +648,11 @@ const browserCookieLimit = 4096
 // take a page down.
 func (r *Request) ensureBrowsersKeep(cookies []*http.Cookie) error {
 	for _, c := range cookies {
+		// Escaping at most triples a value, so most cookies fit without
+		// escaping them here as well as when they're sent.
+		if len(c.Name)+len("=")+3*len(c.Value) <= browserCookieLimit {
+			continue
+		}
 		size := len(c.Name) + len("=") + len(cookie.Escape(c.Value))
 		if size <= browserCookieLimit {
 			continue

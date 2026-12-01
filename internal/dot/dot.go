@@ -322,6 +322,25 @@ func DuplicateName(t reflect.Type) (string, bool) {
 	return "", false
 }
 
+// ValidTransform reports whether tag is a supported field transform tag value.
+func ValidTransform(tag string) bool {
+	return tag == "lowercase" || tag == "uppercase"
+}
+
+// ApplyTransform returns text transformed according to a struct field's
+// transform tag ("lowercase" or "uppercase"), or text unchanged when tag is
+// empty.
+func ApplyTransform(text, tag string) string {
+	switch tag {
+	case "lowercase":
+		return strings.ToLower(text)
+	case "uppercase":
+		return strings.ToUpper(text)
+	default:
+		return text
+	}
+}
+
 // Sometimes reports whether t is a validation.Sometimes, which binds its
 // input to its Value field and records in its Present field whether the
 // input has the field. The validation package imports this one, so the type
@@ -348,6 +367,10 @@ func checkSometimes(t reflect.Type, allow bool, seen map[reflect.Type]bool) {
 		checkSometimes(t.Field(0).Type, false, seen)
 		return
 	}
+	if seen[t] {
+		return
+	}
+	seen[t] = true
 
 	switch t.Kind() {
 	case reflect.Pointer, reflect.Slice, reflect.Array:
@@ -357,10 +380,6 @@ func checkSometimes(t reflect.Type, allow bool, seen map[reflect.Type]bool) {
 			checkSometimes(t.Elem(), false, seen)
 		}
 	case reflect.Struct:
-		if seen[t] {
-			return
-		}
-		seen[t] = true
 		for i := range t.NumField() {
 			f := t.Field(i)
 			if name, ok := Name(f); ok && name == "" {

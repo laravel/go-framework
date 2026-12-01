@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"testing"
 	"time"
 
@@ -122,4 +123,18 @@ func TestARouteErrorStillCarriesTheHeaders(t *testing.T) {
 	client.WithHeader("Origin", "https://spa.test").Get("/api/missing").
 		AssertNotFound().
 		AssertHeader("Access-Control-Allow-Origin", "*")
+}
+
+func TestTheHandlersHeadersAreKeptWithTheCORSHeaders(t *testing.T) {
+	client := serve(t, settings(), func(route *routing.Router) {
+		route.Get("/api/users", func(*web.Request) *web.Response {
+			return web.Text("users").WithHeader("Vary", "Accept").WithHeader("Access-Control-Allow-Origin", "https://own.test")
+		})
+	}, middleware.HandleCORS{})
+
+	res := client.WithHeader("Origin", "https://spa.test").Get("/api/users").AssertOK().AssertSee("users")
+	if vary := res.Header.Values("Vary"); !slices.Equal(vary, []string{"Origin", "Accept"}) {
+		t.Errorf("Vary is %q, want [Origin Accept]", vary)
+	}
+	res.AssertHeader("Access-Control-Allow-Origin", "https://own.test")
 }

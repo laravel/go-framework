@@ -14,16 +14,80 @@ import (
 	"go.laravel.com/internal/values"
 )
 
-// Tick runs a function at a fixed interval inside each server process, such as
-// flushing buffered metrics or view counts. Register ticks in [Options.Ticks]:
+// HostKind identifies which kind of long-running process is hosting the
+// application.
+type HostKind uint8
+
+const (
+	// HostServer is the HTTP server (serve or [App.Serve]).
+	HostServer HostKind = iota + 1
+	// HostWorker is a queue worker (queue:work).
+	HostWorker
+	// HostCommand is a long-running console command that enables ticks by
+	// implementing WithTicks() bool.
+	HostCommand
+)
+
+// Host describes the long-running process hosting the application, passed to
+// [Tick.When] and returned by [CurrentHost].
+type Host struct {
+	// Kind identifies whether the process is a server, queue worker, or
+	// long-running console command.
+	Kind HostKind
+	// Connection is the queue connection name when Kind is [HostWorker].
+	Connection string
+	// Queues lists the queue names worked when Kind is [HostWorker].
+	Queues []string
+	// Command is the command name when Kind is [HostCommand].
+	Command string
+}
+
+// IsServer reports whether h is the HTTP server.
+func (h Host) IsServer() bool { return h.Kind == HostServer }
+
+// IsWorker reports whether h is a queue worker.
+func (h Host) IsWorker() bool { return h.Kind == HostWorker }
+
+// IsCommand reports whether h is a long-running console command.
+func (h Host) IsCommand() bool { return h.Kind == HostCommand }
+
+func (h Host) clone() Host {
+	h.Queues = slices.Clone(h.Queues)
+
+	return h
+}
+
+type hostKey struct{}
+
+func withHost(ctx context.Context, host Host) context.Context {
+	return context.WithValue(ctx, hostKey{}, host.clone())
+}
+
+// CurrentHost returns the long-running [Host] hosting the current process
+// (HTTP server, queue worker, or long-running console command with ticks),
+// and whether ctx is running inside one. One-off commands and tests return
+// the zero Host and false.
+func CurrentHost(ctx context.Context) (Host, bool) {
+	host, ok := ctx.Value(hostKey{}).(Host)
+	if !ok || host.Kind == 0 {
+		return Host{}, false
+	}
+
+	return host.clone(), true
+}
+
+// Tick runs a function at a fixed interval inside each server process, queue
+// worker, and long-running console command that enables ticks, such as flushing
+// buffered metrics or view counts. Register ticks in [Options.Ticks]:
 //
 //	Ticks: []laravel.Tick{
 //		{Name: "flush-view-counts", Every: 10 * time.Second, Run: counts.Flush, RunOnShutdown: true},
 //	},
 //
-// Only the serve command and [App.Serve] run ticks. Other commands and tests
+// The serve command, [App.Serve], queue:work, and long-running commands with a
+// WithTicks() bool method returning true run ticks. Other commands and tests
 // do not; call laraveltest's Client.Tick to exercise a tick in tests. Because
-// every server process runs every tick, use the scheduler for work that must
+// every matching process runs every tick, use the scheduler for work that must
 // run once across your fleet or at a specific time of day.
 type Tick struct {
 	// Name identifies the tick in logs. Every tick must have a unique name;
@@ -36,17 +100,21 @@ type Tick struct {
 	// [Tick.Every] so servers started together do not tick in lockstep. Jitter
 	// must be shorter than Every.
 	Jitter time.Duration
-	// Immediately runs the first tick as soon as the server starts rather than
-	// waiting one interval. The server begins accepting requests without
-	// waiting for the first run to finish.
+	// Immediately runs the first tick as soon as the process starts rather than
+	// waiting one interval. The process begins handling work without waiting
+	// for the first run to finish.
 	Immediately bool
 	// RunOnShutdown runs the tick one final time during graceful shutdown,
-	// after in-flight requests and background work finish, so buffered state
-	// is not lost.
+	// after in-flight work and background tasks finish, so buffered state is
+	// not lost.
 	RunOnShutdown bool
+	// When filters which [Host] processes run this tick. Laravel evaluates When
+	// before each scheduled run and before a shutdown run. When nil, the tick
+	// runs in every host.
+	When func(host Host) bool
 	// Run executes the tick's work. Laravel reports returned errors and panics
 	// the same way it reports handler failures, then schedules the next run as
-	// usual. Its context is canceled if the server's shutdown timeout expires.
+	// usual. Its context is canceled if the process's shutdown timeout expires.
 	Run func(ctx context.Context) error
 }
 
@@ -92,10 +160,14 @@ func (t Tick) wait() time.Duration {
 	return t.Every - t.Jitter + rand.N(2*t.Jitter+1)
 }
 
+func (t Tick) runsOn(host Host) bool {
+	return t.When == nil || t.When(host.clone())
+}
+
 // startTicks runs each tick at its interval until stop is closed. The
 // channel it returns is closed once every tick has stopped, which waits
 // for the ticks in progress.
-func (a *App) startTicks(stop <-chan struct{}) <-chan struct{} {
+func (a *App) startTicks(stop <-chan struct{}, host Host) <-chan struct{} {
 	var ticking sync.WaitGroup
 	for _, tick := range a.ticks {
 		ticking.Go(func() {
@@ -111,7 +183,9 @@ func (a *App) startTicks(stop <-chan struct{}) <-chan struct{} {
 					return
 				case <-timer.C:
 				}
-				<-a.startTick(tick)
+				if tick.runsOn(host) {
+					<-a.startTick(tick, host)
+				}
 				wait = tick.wait()
 			}
 		})
@@ -128,9 +202,9 @@ func (a *App) startTicks(stop <-chan struct{}) <-chan struct{} {
 
 // startTick runs the tick once as background work, so shutdown waits for
 // it and its deadline cuts it off. The channel is closed when it's done.
-func (a *App) startTick(tick Tick) <-chan struct{} {
+func (a *App) startTick(tick Tick, host Host) <-chan struct{} {
 	finished := make(chan struct{})
-	ctx := values.WithEntry(a.Context(context.Background()), slog.String("tick", tick.Name))
+	ctx := withHost(values.WithEntry(a.Context(context.Background()), slog.String("tick", tick.Name)), host)
 	a.background.start(ctx, func(ctx context.Context) {
 		defer close(finished)
 		runSpan(ctx, telemetry.Tracer(ctx), tick.Name, tick.Run, Report, endedByShutdown)
@@ -139,12 +213,32 @@ func (a *App) startTick(tick Tick) <-chan struct{} {
 	return finished
 }
 
-// runShutdownTicks starts the ticks that run once more when the server
-// stops, as background work.
-func (a *App) runShutdownTicks() {
+// runShutdownTicks starts the ticks that run once more when the host stops,
+// as background work.
+func (a *App) runShutdownTicks(host Host) {
 	for _, tick := range a.ticks {
-		if tick.RunOnShutdown {
-			a.startTick(tick)
+		if tick.RunOnShutdown && tick.runsOn(host) {
+			a.startTick(tick, host)
 		}
+	}
+}
+
+// finishTicks waits for running ticks and background work up to the shutdown
+// timeout, runs shutdown ticks once that work completes, and warns if any work
+// is cut off at the deadline.
+func (a *App) finishTicks(ctx context.Context, ticking <-chan struct{}, host Host, warn func(format string, args ...any)) {
+	timeout := a.Config().Server.ShutdownTimeout
+	deadline, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+	defer cancel()
+
+	select {
+	case <-ticking:
+	case <-deadline.Done():
+	}
+	if a.background.wait(deadline) == nil {
+		a.runShutdownTicks(host)
+	}
+	if a.background.finish(deadline) {
+		warn("Stopped background work still in progress after %s.", timeout)
 	}
 }

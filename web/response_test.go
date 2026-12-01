@@ -337,7 +337,8 @@ func TestStreamEventsStreamsAndStopsWithoutEndEventOnError(t *testing.T) {
 	boom := errors.New("upstream failed")
 	var reported error
 	k, _ := kernel(func(r *web.Request) *web.Response {
-		if r.URL.Path == "/fail" {
+		switch r.URL.Path {
+		case "/fail":
 			return web.StreamEvents(func(send func(web.Event) error) error {
 				if err := send(web.Event{Data: "first"}); err != nil {
 					return err
@@ -345,6 +346,14 @@ func TestStreamEventsStreamsAndStopsWithoutEndEventOnError(t *testing.T) {
 
 				return boom
 			})
+		case "/without-end":
+			return web.EventStream{
+				Stream: func(send func(web.Event) error) error {
+					return send(web.Event{Data: "only"})
+				},
+				End:             &web.Event{Name: "done", Data: "ignored"},
+				WithoutEndEvent: true,
+			}.Response()
 		}
 
 		return web.StreamEvents(func(send func(web.Event) error) error {
@@ -363,6 +372,9 @@ func TestStreamEventsStreamsAndStopsWithoutEndEventOnError(t *testing.T) {
 	want := "event: update\ndata: one\n\nevent: custom\ndata: {\"n\":2}\n\nevent: update\ndata: </stream>\n\n"
 	if diff := cmp.Diff(want, c.Get("/ok").Body); diff != "" {
 		t.Errorf("StreamEvents body differs (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff("event: update\ndata: only\n\n", c.Get("/without-end").Body); diff != "" {
+		t.Errorf("WithoutEndEvent body differs (-want +got):\n%s", diff)
 	}
 
 	rec := httptest.NewRecorder()

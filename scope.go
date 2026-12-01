@@ -29,6 +29,7 @@ import (
 	"go.laravel.com/sms"
 	"go.laravel.com/storage"
 	"go.laravel.com/urls"
+	"go.laravel.com/validation/rule"
 	"go.laravel.com/vite"
 	"go.laravel.com/web"
 )
@@ -108,6 +109,10 @@ func (a appScope) NamedCache(name string) (*cache.Cache, error) {
 
 func (a appScope) Lottery() lottery.Results {
 	return a.app.lottery
+}
+
+func (a appScope) PasswordRule() rule.PasswordRule {
+	return a.app.passwordRule
 }
 
 func (a appScope) Redis() *redis.Connections {

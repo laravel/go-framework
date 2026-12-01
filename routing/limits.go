@@ -18,7 +18,7 @@ const noTimeout time.Duration = -1
 
 // Limits returns a derived [Router] that overrides request body limits for
 // routes registered through it. Zero fields inherit the current limit, and
-// negative fields remove the limit:
+// [web.NoLimit] (or any negative value) removes the limit:
 //
 //	uploads := route.Limits(web.Limits{Uploads: 512 << 20})
 //	uploads.Post("/videos", videos.Store)
@@ -40,7 +40,7 @@ func (rt *Router) Timeout(timeout time.Duration) *Router {
 }
 
 // Limits overrides request body limits for this route. Zero fields inherit the
-// router's limit, and negative fields remove the limit.
+// router's limit, and [web.NoLimit] (or any negative value) removes the limit.
 func (route *Route) Limits(limits web.Limits) *Route {
 	route.limits = override(route.limits, limits)
 

@@ -36,6 +36,9 @@ type place struct {
 	// on the way, so a field inside one that the input leaves out is
 	// skipped.
 	sometimes []int
+	// transform holds the struct field's transform tag ("lowercase" or
+	// "uppercase"), if any.
+	transform string
 }
 
 // walk follows a dot-separated rule pattern through a type, and reports whether
@@ -70,6 +73,7 @@ func walkSegments(t reflect.Type, segments []string) (place, bool) {
 			for _, index := range field.Index {
 				p.key = append(p.key, part{number: index})
 			}
+			p.transform = field.Tag.Get("transform")
 			t = field.Type
 			if dot.Sometimes(t) {
 				p.sometimes = append(p.sometimes, depth)

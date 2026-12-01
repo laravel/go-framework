@@ -138,6 +138,21 @@ func Exec(ctx context.Context, query string, args ...any) (sql.Result, error) {
 	return connection(ctx, "db.Exec").Exec(ctx, query, args...)
 }
 
+// Unprepared runs one or more semicolon-separated SQL statements on ctx's
+// connection without preparing them or binding parameters, delegating to
+// [DB.Unprepared]:
+//
+//	_, err := db.Unprepared(ctx, `
+//		create table audit_logs (id integer primary key, message text);
+//		create index audit_logs_message_index on audit_logs (message);
+//	`)
+//
+// Unprepared panics if ctx carries neither an application nor a database
+// connection.
+func Unprepared(ctx context.Context, query string) (sql.Result, error) {
+	return connection(ctx, "db.Unprepared").Unprepared(ctx, query)
+}
+
 // Select runs a query with ? placeholders on ctx's connection (see [From]) and
 // returns every row scanned as T:
 //

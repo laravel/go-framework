@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -341,7 +343,7 @@ func TestTicksRunAtTheirInterval(t *testing.T) {
 		})
 
 		stop := make(chan struct{})
-		ticking := app.startTicks(stop)
+		ticking := app.startTicks(stop, Host{Kind: HostServer})
 		time.Sleep(25 * time.Second)
 		close(stop)
 		<-ticking
@@ -377,7 +379,7 @@ func TestTickErrorsAndPanicsAreReported(t *testing.T) {
 	})
 
 	for _, tick := range app.Ticks() {
-		<-app.startTick(tick)
+		<-app.startTick(tick, Host{Kind: HostServer})
 	}
 
 	mu.Lock()
@@ -419,5 +421,154 @@ func TestTicksThatCantRunStopTheApplication(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("New returned %v, want an error that says %s", err, want)
 		}
+	}
+}
+
+type tickedCommand struct {
+	ticks bool
+	ran   func(ctx context.Context)
+}
+
+func (c *tickedCommand) Name() string        { return "feeds:watch" }
+func (c *tickedCommand) Description() string { return "Watch feeds" }
+func (c *tickedCommand) LongRunning() bool   { return true }
+func (c *tickedCommand) WithTicks() bool     { return c.ticks }
+func (c *tickedCommand) Run(ctx context.Context, _ *console.Console) error {
+	if c.ran != nil {
+		c.ran(ctx)
+	}
+
+	return nil
+}
+
+func TestTicksRunInLongRunningCommandsWithTicksAndFilterByHost(t *testing.T) {
+	var mu sync.Mutex
+	var events []string
+	record := func(event string) {
+		mu.Lock()
+		defer mu.Unlock()
+		events = append(events, event)
+	}
+
+	var seenHost Host
+	var seenOK bool
+	cmd := &tickedCommand{
+		ticks: true,
+		ran: func(ctx context.Context) {
+			seenHost, seenOK = CurrentHost(ctx)
+			time.Sleep(35 * time.Millisecond)
+		},
+	}
+
+	app, _ := backgroundApp(t, nil, func(options *Options) {
+		options.Commands = []Command{cmd}
+		options.Ticks = []Tick{
+			{
+				Name:          "server-only",
+				Every:         10 * time.Millisecond,
+				Immediately:   true,
+				RunOnShutdown: true,
+				When:          func(h Host) bool { return h.IsServer() },
+				Run: func(ctx context.Context) error {
+					record("server-only")
+					return nil
+				},
+			},
+			{
+				Name:          "command-only",
+				Every:         time.Hour,
+				Immediately:   true,
+				RunOnShutdown: true,
+				When:          func(h Host) bool { return h.IsCommand() && h.Command == "feeds:watch" },
+				Run: func(ctx context.Context) error {
+					h, ok := CurrentHost(ctx)
+					record(fmt.Sprintf("cmd:%v:%s", ok, h.Command))
+					return nil
+				},
+			},
+		}
+	})
+
+	if err := app.run(t.Context(), "app", []string{"feeds:watch"}, console.New(nil, io.Discard, io.Discard)); err != nil {
+		t.Fatalf("feeds:watch failed: %v", err)
+	}
+	if !seenOK || !seenHost.IsCommand() || seenHost.Command != "feeds:watch" {
+		t.Errorf("CurrentHost in command = (%+v, %v), want HostCommand(feeds:watch)", seenHost, seenOK)
+	}
+
+	mu.Lock()
+	got := slices.Clone(events)
+	mu.Unlock()
+	if slices.Contains(got, "server-only") {
+		t.Errorf("server-only tick ran inside command: %v", got)
+	}
+	// Immediately + RunOnShutdown = 2 runs.
+	if len(got) != 2 || got[0] != "cmd:true:feeds:watch" || got[1] != "cmd:true:feeds:watch" {
+		t.Errorf("command-only tick events = %v, want 2 runs with HostCommand(feeds:watch)", got)
+	}
+
+	// Without WithTicks(), ticks don't run and CurrentHost is false.
+	mu.Lock()
+	events = nil
+	mu.Unlock()
+	seenHost, seenOK = Host{}, false
+	cmd.ticks = false
+	if err := app.run(t.Context(), "app", []string{"feeds:watch"}, console.New(nil, io.Discard, io.Discard)); err != nil {
+		t.Fatalf("feeds:watch without ticks failed: %v", err)
+	}
+	if seenOK {
+		t.Errorf("CurrentHost without WithTicks() = %+v, want false", seenHost)
+	}
+	mu.Lock()
+	got = slices.Clone(events)
+	mu.Unlock()
+	if len(got) != 0 {
+		t.Errorf("ticks ran without WithTicks(): %v", got)
+	}
+}
+
+func TestTicksRunInQueueWorkerWithHostFilter(t *testing.T) {
+	var mu sync.Mutex
+	var seen []Host
+
+	app, _ := backgroundApp(t, nil, func(options *Options) {
+		options.Ticks = []Tick{
+			{
+				Name:          "server-only",
+				Every:         time.Hour,
+				RunOnShutdown: true,
+				When:          func(h Host) bool { return h.IsServer() },
+				Run: func(ctx context.Context) error {
+					mu.Lock()
+					defer mu.Unlock()
+					h, _ := CurrentHost(ctx)
+					seen = append(seen, h)
+					return nil
+				},
+			},
+			{
+				Name:          "worker-high",
+				Every:         time.Hour,
+				RunOnShutdown: true,
+				When:          func(h Host) bool { return h.IsWorker() && slices.Contains(h.Queues, "high") },
+				Run: func(ctx context.Context) error {
+					mu.Lock()
+					defer mu.Unlock()
+					h, _ := CurrentHost(ctx)
+					seen = append(seen, h)
+					return nil
+				},
+			},
+		}
+	})
+
+	if err := app.run(t.Context(), "app", []string{"queue:work", "--queue=high,default", "--stop-when-empty"}, console.New(nil, io.Discard, io.Discard)); err != nil {
+		t.Fatalf("queue:work failed: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) != 1 || !seen[0].IsWorker() || !slices.Equal(seen[0].Queues, []string{"high", "default"}) {
+		t.Errorf("worker ticks saw %+v, want one HostWorker with queues [high default]", seen)
 	}
 }
