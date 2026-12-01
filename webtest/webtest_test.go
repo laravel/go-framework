@@ -511,3 +511,16 @@ func TestInertiaReloadPreservesHostAndScheme(t *testing.T) {
 	page.Reload().AssertOK().AssertProp("host", "acme.example.org")
 	page.LoadDeferredProps().AssertOK().AssertProp("host", "acme.example.org").AssertProp("partial", "stats")
 }
+
+func TestDeleteJSONSendsAcceptAndOptionalJSONBody(t *testing.T) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		_, _ = fmt.Fprintf(w, "%s|%s|%s|%s", r.Method, r.Header.Get("Accept"), r.Header.Get("Content-Type"), string(body))
+	})
+	client := webtest.New(t, handler)
+	client.DeleteJSON("/items/1").AssertOK().AssertSee("DELETE|application/json||")
+	client.DeleteJSON("/items/1", nil).AssertOK().AssertSee("DELETE|application/json||")
+	client.DeleteJSON("/items/1", map[string]any{"reason": "duplicate"}).
+		AssertOK().
+		AssertSee(`DELETE|application/json|application/json|{"reason":"duplicate"}`)
+}

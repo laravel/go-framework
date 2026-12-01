@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"go.laravel.com/db"
 	"go.laravel.com/internal/dbrule"
 	"go.laravel.com/internal/scalar"
 	"go.laravel.com/validation"
@@ -99,6 +100,16 @@ func (u UniqueRule[T]) Ignore(target any) UniqueRule[T] {
 	}
 
 	u.ignore = target
+
+	return u
+}
+
+// IgnoreCase makes the uniqueness check compare text without regard to case,
+// using lower(column) = lower(value) across PostgreSQL, MySQL, and SQLite:
+//
+//	rule.Field(&f.Email, rule.Required, rule.Email, model.Unique[User]().IgnoreCase())
+func (u UniqueRule[T]) IgnoreCase() UniqueRule[T] {
+	u.lookup.ignoreCase = true
 
 	return u
 }
@@ -227,10 +238,11 @@ func (e ExistsRule[T]) Validate(ctx context.Context, f validation.Field) error {
 
 // ruleLookup is the model-backed query that UniqueRule and ExistsRule share.
 type ruleLookup[T any] struct {
-	schema  *schema
-	column  string
-	message string
-	filters []func(q *Builder[T]) *Builder[T]
+	schema     *schema
+	column     string
+	message    string
+	ignoreCase bool
+	filters    []func(q *Builder[T]) *Builder[T]
 }
 
 func (l ruleLookup[T]) modelSchema() *schema {
@@ -280,7 +292,16 @@ func (l ruleLookup[T]) check(ctx context.Context, f validation.Field, rule strin
 		return &validation.Failure{Rule: rule, Message: l.message}
 	}
 
-	q := Query[T]().Where(col, "=", value)
+	var q *Builder[T]
+	if l.ignoreCase {
+		colName := s.column(col)
+		q = Query[T]()
+		q.query = q.query.WhereGroupOn(func(conn *db.DB, inner *db.Query) *db.Query {
+			return inner.WhereRaw("lower("+conn.Dialect().Quote(colName)+") = lower(?)", value)
+		})
+	} else {
+		q = Query[T]().Where(col, "=", value)
+	}
 	for _, filter := range l.filters {
 		q = q.WhereGroup(filter)
 	}

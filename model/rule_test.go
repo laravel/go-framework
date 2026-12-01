@@ -506,6 +506,52 @@ func TestDirectStructUniqueAndExistsValidateBoundValues(t *testing.T) {
 	})
 }
 
+func TestUniqueIgnoreCaseAcrossDialects(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		hello, err := model.Query[Post]().WhereEq("slug", "hello").First(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		type form struct {
+			ModelSlug   string `json:"model_slug"`
+			RuleSlug    string `json:"rule_slug"`
+			IgnoredSlug string `json:"ignored_slug"`
+			FreshSlug   string `json:"fresh_slug"`
+		}
+		f := &form{
+			ModelSlug:   "HELLO",
+			RuleSlug:    "Hello",
+			IgnoredSlug: "HELLO",
+			FreshSlug:   "Different-Slug",
+		}
+		rules := validation.For(f,
+			rule.Field(&f.ModelSlug, model.Unique[Post]("slug").IgnoreCase()),
+			rule.Field(&f.RuleSlug, rule.Unique("modeltest_posts", "slug").IgnoreCase()),
+			rule.Field(&f.IgnoredSlug, model.Unique[Post]("slug").IgnoreCase().Ignore(hello)),
+			rule.Field(&f.FreshSlug, model.Unique[Post]("slug").IgnoreCase()),
+		)
+
+		errs, err := validation.Validator{Rules: rules}.Validate(ctx, validation.Input{Target: f})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(errs.Messages("model_slug")) != 1 {
+			t.Errorf("expected model_slug to fail case-insensitive unique, got %v", errs)
+		}
+		if len(errs.Messages("rule_slug")) != 1 {
+			t.Errorf("expected rule_slug to fail case-insensitive unique, got %v", errs)
+		}
+		if len(errs.Messages("ignored_slug")) != 0 {
+			t.Errorf("expected ignored_slug to pass when ignoring own row, got %v", errs)
+		}
+		if len(errs.Messages("fresh_slug")) != 0 {
+			t.Errorf("expected fresh_slug to pass, got %v", errs)
+		}
+	})
+}
+
 func toString(v any) string {
 	switch s := v.(type) {
 	case string:

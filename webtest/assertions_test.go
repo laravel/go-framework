@@ -18,6 +18,7 @@ import (
 	"go.laravel.com/config"
 	"go.laravel.com/internal/testviews"
 	"go.laravel.com/laraveltest"
+	"go.laravel.com/pagination"
 	"go.laravel.com/routing"
 	"go.laravel.com/urls"
 	"go.laravel.com/web"
@@ -551,6 +552,46 @@ func TestTheViewAssertionsReadTheViewsData(t *testing.T) {
 		`the view's data has [Hello Again] at "Posts"`,
 		"the response rendered no view",
 	)
+}
+
+type viewItem struct {
+	Title string
+}
+
+func (i viewItem) Label() string { return "item:" + i.Title }
+
+func (i viewItem) Checked() (string, error) { return i.Title, nil }
+
+func (i viewItem) Failing() (string, error) { return "", errors.New("boom") }
+
+func (i viewItem) WithArg(prefix string) string { return prefix + i.Title }
+
+func TestTheViewAssertionsFollowZeroArgMethods(t *testing.T) {
+	page := pagination.New([]viewItem{{Title: "Laracon"}, {Title: "GopherCon"}}, 2, pagination.Page{Number: 1, Size: 10})
+	client := laraveltest.New(t, laravel.Options{
+		Views:     testviews.Files,
+		ViewFuncs: testviews.Funcs,
+		Routes: laravel.Routes{Web: func(r *routing.Router, _ *config.Config) {
+			r.Get("/conferences", func(r *web.Request) *web.Response {
+				return web.View("greeting", struct {
+					Name        string
+					Conferences *pagination.Paginator[viewItem]
+					Empty       *pagination.Paginator[viewItem]
+				}{Name: "Conferences", Conferences: page})
+			})
+		}},
+	})
+
+	client.Get("/conferences").
+		AssertViewIs("greeting").
+		AssertViewHas("Conferences.Total", 2).
+		AssertViewHas("Conferences.Items.0.Title", "Laracon").
+		AssertViewHas("Conferences.Items.1.Label", "item:GopherCon").
+		AssertViewHas("Conferences.Items.0.Checked", "Laracon").
+		AssertViewWhere("Conferences.Items", func(items []viewItem) bool { return len(items) == 2 }).
+		AssertViewMissing("Conferences.Items.0.Failing").
+		AssertViewMissing("Conferences.Items.0.WithArg").
+		AssertViewMissing("Empty.Items")
 }
 
 func TestTheErrorAssertionsMatchTheErrorsType(t *testing.T) {

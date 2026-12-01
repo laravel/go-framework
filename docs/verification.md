@@ -87,7 +87,7 @@ import (
 
 type SignUp struct {
 	Name     string `json:"name"`
-	Email    string `json:"email"`
+	Email    string `json:"email" transform:"lowercase"`
 	Password string `json:"password"`
 }
 
@@ -273,7 +273,7 @@ import (
 )
 
 type UpdateEmail struct {
-	Email string `json:"email"`
+	Email string `json:"email" transform:"lowercase"`
 }
 
 func (f *UpdateEmail) Rules(r *web.Request) (validation.Rules, error) {

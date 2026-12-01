@@ -1,6 +1,7 @@
 package mail_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io/fs"
@@ -606,5 +607,38 @@ func TestAddrBuildsRecipientAddresses(t *testing.T) {
 	}
 	if len(email.CC) != 1 || email.CC[0].Email != "taylor@laravel.com" || email.CC[0].Name != "Taylor Otwell" {
 		t.Errorf("CC = %+v", email.CC)
+	}
+}
+
+func TestLogTransportLogsTextBodyAtInfo(t *testing.T) {
+	email := &mail.Email{
+		ID:      "msg-1",
+		From:    mail.Addr("app@example.com"),
+		To:      []mail.Address{mail.Addr("taylor@laravel.com")},
+		Subject: "Reset password",
+		HTML:    "<p>Click https://example.test/reset</p>",
+		Text:    "Visit https://example.test/reset to reset your password.",
+	}
+
+	var infoBuf bytes.Buffer
+	infoLogger := slog.New(slog.NewTextHandler(&infoBuf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	if err := (mail.LogTransport{Logger: infoLogger}).Send(t.Context(), email); err != nil {
+		t.Fatal(err)
+	}
+	infoOut := infoBuf.String()
+	if !strings.Contains(infoOut, "Visit https://example.test/reset to reset your password.") {
+		t.Errorf("expected text body in info log, got:\n%s", infoOut)
+	}
+	if strings.Contains(infoOut, "<p>Click") {
+		t.Errorf("did not expect html body in info log, got:\n%s", infoOut)
+	}
+
+	var debugBuf bytes.Buffer
+	debugLogger := slog.New(slog.NewTextHandler(&debugBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	if err := (mail.LogTransport{Logger: debugLogger}).Send(t.Context(), email); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(debugBuf.String(), "<p>Click https://example.test/reset</p>") {
+		t.Errorf("expected html body in debug log, got:\n%s", debugBuf.String())
 	}
 }

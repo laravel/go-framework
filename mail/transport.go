@@ -11,9 +11,10 @@ import (
 )
 
 // LogTransport is a [Transport] that writes emails to Logger instead of
-// delivering them over the network. It logs sender, recipients, subject, and
-// attachment count at the info level and the HTML and text bodies at the debug
-// level. LogTransport is the default mailer for local development.
+// delivering them over the network. It logs sender, recipients, subject,
+// attachment count, and the plain-text body at the info level, and the HTML
+// body at the debug level. LogTransport is the default mailer for local
+// development.
 type LogTransport struct {
 	// Logger receives logged emails. Nil uses [slog.Default].
 	Logger *slog.Logger
@@ -33,8 +34,11 @@ func (t LogTransport) Send(ctx context.Context, email *Email) error {
 		"bcc", addressList(email.BCC),
 		"subject", email.Subject,
 		"attachments", len(email.Attachments),
+		"text", email.Text,
 	)
-	logger.DebugContext(ctx, "mail logged bodies", "id", email.ID, "html", email.HTML, "text", email.Text)
+	if email.HTML != "" {
+		logger.DebugContext(ctx, "mail logged html", "id", email.ID, "html", email.HTML)
+	}
 
 	return nil
 }

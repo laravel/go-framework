@@ -1088,6 +1088,92 @@ func TestDateComparisonsNeedTwoValuesOfOneKind(t *testing.T) {
 	}
 }
 
+func TestDateComparisonRulesAcceptFixedDateAndTimeValues(t *testing.T) {
+	minDate := date.Date{Year: 2026, Month: time.May, Day: 1}
+	maxDate := date.Date{Year: 2026, Month: time.May, Day: 10}
+	cutoff := time.Date(2026, time.May, 1, 9, 0, 0, 0, time.UTC)
+
+	type input struct {
+		AfterDate         date.Date `json:"after_date"`
+		AfterOrEqualDate  date.Date `json:"after_or_equal_date"`
+		BeforeDate        date.Date `json:"before_date"`
+		BeforeOrEqualDate date.Date `json:"before_or_equal_date"`
+		EqualDate         date.Date `json:"equal_date"`
+		AfterTime         time.Time `json:"after_time"`
+		BeforeTime        time.Time `json:"before_time"`
+		EqualTime         time.Time `json:"equal_time"`
+		Mismatch          time.Time `json:"mismatch"`
+	}
+	var s input
+	rules := validation.For(&s,
+		rule.Field(&s.AfterDate, rule.After(minDate)),
+		rule.Field(&s.AfterOrEqualDate, rule.AfterOrEqual(minDate)),
+		rule.Field(&s.BeforeDate, rule.Before(maxDate)),
+		rule.Field(&s.BeforeOrEqualDate, rule.BeforeOrEqual(maxDate)),
+		rule.Field(&s.EqualDate, rule.DateEquals(minDate)),
+		rule.Field(&s.AfterTime, rule.After(cutoff)),
+		rule.Field(&s.BeforeTime, rule.Before(cutoff)),
+		rule.Field(&s.EqualTime, rule.DateEquals(cutoff)),
+		rule.Field(&s.Mismatch, rule.After(minDate)),
+	)
+
+	// Passing values at exact boundaries.
+	passGot := validateAs(t, reflect.TypeFor[input](), rules, map[string]any{
+		"after_date":           "2026-05-02",
+		"after_or_equal_date":  "2026-05-01",
+		"before_date":          "2026-05-09",
+		"before_or_equal_date": "2026-05-10",
+		"equal_date":           "2026-05-01",
+		"after_time":           "2026-05-01T09:00:01Z",
+		"before_time":          "2026-05-01T08:59:59Z",
+		"equal_time":           "2026-05-01T04:00:00-05:00",
+		"mismatch":             "2026-05-02T00:00:00Z",
+	})
+	wantPass := map[string][]string{
+		"mismatch": {"The mismatch field must be a date after 2026-05-01."},
+	}
+	if diff := cmp.Diff(wantPass, passGot); diff != "" {
+		t.Errorf("boundary pass errors differ (-want +got):\n%s", diff)
+	}
+
+	// Failing values on the wrong side of each boundary.
+	failGot := validateAs(t, reflect.TypeFor[input](), rules, map[string]any{
+		"after_date":           "2026-05-01",
+		"after_or_equal_date":  "2026-04-30",
+		"before_date":          "2026-05-10",
+		"before_or_equal_date": "2026-05-11",
+		"equal_date":           "2026-05-02",
+		"after_time":           "2026-05-01T09:00:00Z",
+		"before_time":          "2026-05-01T09:00:00Z",
+		"equal_time":           "2026-05-01T10:00:00Z",
+	})
+	wantFail := map[string][]string{
+		"after_date":           {"The after date field must be a date after 2026-05-01."},
+		"after_or_equal_date":  {"The after or equal date field must be a date after or equal to 2026-05-01."},
+		"before_date":          {"The before date field must be a date before 2026-05-10."},
+		"before_or_equal_date": {"The before or equal date field must be a date before or equal to 2026-05-10."},
+		"equal_date":           {"The equal date field must be a date equal to 2026-05-01."},
+		"after_time":           {"The after time field must be a date after 2026-05-01T09:00:00Z."},
+		"before_time":          {"The before time field must be a date before 2026-05-01T09:00:00Z."},
+		"equal_time":           {"The equal time field must be a date equal to 2026-05-01T09:00:00Z."},
+	}
+	if diff := cmp.Diff(wantFail, failGot); diff != "" {
+		t.Errorf("boundary fail errors differ (-want +got):\n%s", diff)
+	}
+
+	// Invalid targets panic immediately at rule construction.
+	for _, bad := range []any{nil, (*date.Date)(nil), date.Date{}, time.Time{}, "2026-05-01"} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("rule.After(%#v) did not panic", bad)
+				}
+			}()
+			_ = rule.After(bad)
+		}()
+	}
+}
+
 func TestDecimalAndMultipleOfReadTheNumberExactly(t *testing.T) {
 	type numInput struct {
 		Exact    any `json:"exact"`

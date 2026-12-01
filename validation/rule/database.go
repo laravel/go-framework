@@ -60,6 +60,16 @@ func (u UniqueRule) Ignore(id any) UniqueRule {
 	return u
 }
 
+// IgnoreCase makes the uniqueness check compare text without regard to case,
+// using lower(column) = lower(value) across PostgreSQL, MySQL, and SQLite:
+//
+//	rule.Field(&f.Email, rule.Required, rule.Email, rule.Unique("users", "email").IgnoreCase())
+func (u UniqueRule) IgnoreCase() UniqueRule {
+	u.ignoreCase = true
+
+	return u
+}
+
 // Where restricts the uniqueness check to rows where column equals value, or
 // where column is NULL when value is nil:
 //
@@ -166,6 +176,7 @@ func (e ExistsRule) Validate(ctx context.Context, f validation.Field) error {
 type lookup struct {
 	table, column string
 	message       string
+	ignoreCase    bool
 	filters       []func(q *db.Query) *db.Query
 }
 
@@ -194,7 +205,14 @@ func (l lookup) check(ctx context.Context, f validation.Field, rule string, fail
 		return &validation.Failure{Rule: rule, Message: l.message}
 	}
 
-	q := db.Table(l.table).Where(l.column, "=", value)
+	var q *db.Query
+	if l.ignoreCase {
+		q = db.Table(l.table).WhereGroupOn(func(conn *db.DB, inner *db.Query) *db.Query {
+			return inner.WhereRaw("lower("+conn.Dialect().Quote(l.column)+") = lower(?)", value)
+		})
+	} else {
+		q = db.Table(l.table).Where(l.column, "=", value)
+	}
 	for _, filter := range l.filters {
 		q = q.WhereGroup(filter)
 	}

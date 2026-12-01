@@ -914,11 +914,11 @@ For money and other exact amounts, declare the field as a `numeric.Decimal` rath
 | `DateTime` | A timestamp with seconds and a UTC offset, such as `2024-02-29T09:30:00Z` |
 | `DateFormat("02/01/2006")` | Text in one of the layouts |
 | `Timezone` | A time zone name, such as `America/Chicago` |
-| `After(&f.StartsOn)` | After another field's date or time |
-| `AfterOrEqual(&f.StartsOn)` | On or after another field's date or time |
-| `Before(&f.EndsOn)` | Before another field's date or time |
-| `BeforeOrEqual(&f.EndsOn)` | On or before another field's date or time |
-| `DateEquals(&f.StartsOn)` | The same as another field's date or time |
+| `After(&f.StartsOn)` | After another field's date or time, or after a fixed `date.Date` or `time.Time` |
+| `AfterOrEqual(&f.StartsOn)` | On or after another field's date or time, or a fixed `date.Date` or `time.Time` |
+| `Before(&f.EndsOn)` | Before another field's date or time, or before a fixed `date.Date` or `time.Time` |
+| `BeforeOrEqual(&f.EndsOn)` | On or before another field's date or time, or a fixed `date.Date` or `time.Time` |
+| `DateEquals(&f.StartsOn)` | The same as another field's date or time, or a fixed `date.Date` or `time.Time` |
 | `AfterToday` | A date after today |
 | `TodayOrAfter` | Today or a later date |
 | `BeforeToday` | A date before today |
@@ -1156,7 +1156,11 @@ Both pairs of rules query the request's [database](database.md), inside the requ
 
 Each rule checks one value. To check each ID in a list, put `model.Exists` inside `rule.Each`, as `TagIDs` does in this example. That runs one query per item, so limit how many items the list may hold with `rule.Max`.
 
-The comparison follows the column's collation. A MySQL column with a case-insensitive collation finds `Taylor@example.com` when the row has `taylor@example.com`, while PostgreSQL and SQLite compare text exactly. So on PostgreSQL and SQLite, lowercase email addresses before they're validated and stored, such as with a middleware that [transforms the input](requests.md#input-in-middleware).
+The comparison follows the column's collation. A MySQL column with a case-insensitive collation finds `Taylor@example.com` when the row has `taylor@example.com`, while PostgreSQL and SQLite compare text exactly. For fields whose casing you want to normalize before validation and storage, such as email addresses, add `transform:"lowercase"` as [Transforming input fields](#transforming-input-fields) describes. When you want to keep the user's original casing (such as a username or display name) while still rejecting case-insensitive duplicates across every database, call `IgnoreCase()` on `model.Unique` or `rule.Unique`:
+
+```go
+rule.Field(&f.Username, rule.Required, model.Unique[models.User]().IgnoreCase())
+```
 
 <a name="ignoring-a-row"></a>
 #### Ignoring a row

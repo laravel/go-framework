@@ -21,7 +21,8 @@ func (res *Response) AssertViewIs(name string) *Response {
 }
 
 // AssertViewHas fails the test unless the view data at dot path (resolving map
-// keys, exported struct fields, and slice indexes such as "Post.Title" or
+// keys, exported struct fields, zero-argument exported methods, and slice
+// indexes such as "Post.Title", "Conferences.Items.0.Name", or
 // "posts.0.Title") equals want after normalizing both through JSON encoding,
 // and returns res for chaining:
 //
@@ -120,8 +121,11 @@ func (res *Response) viewValue(path string) (any, bool) {
 	return got, found
 }
 
+var errorType = reflect.TypeFor[error]()
+
 // lookup returns the value at a dot path in data: a map's key, a struct's
-// exported field, or a list's index. The path "" is data itself.
+// exported field, a zero-argument exported method (returning T or (T, error)),
+// or a list's index. The path "" is data itself.
 func lookup(data any, path string) (any, bool) {
 	if path == "" {
 		return data, true
@@ -129,43 +133,89 @@ func lookup(data any, path string) (any, bool) {
 
 	v := reflect.ValueOf(data)
 	for segment := range strings.SplitSeq(path, ".") {
-		for v.Kind() == reflect.Pointer || v.Kind() == reflect.Interface {
+		if !v.IsValid() {
+			return nil, false
+		}
+		for v.Kind() == reflect.Interface {
 			if v.IsNil() {
 				return nil, false
 			}
 			v = v.Elem()
 		}
-		switch v.Kind() {
-		case reflect.Map:
-			if v.Type().Key().Kind() != reflect.String {
-				return nil, false
-			}
-			v = v.MapIndex(reflect.ValueOf(segment).Convert(v.Type().Key()))
-		case reflect.Struct:
-			field, ok := v.Type().FieldByName(segment)
-			if !ok || !field.IsExported() {
-				return nil, false
-			}
-			var err error
-			if v, err = v.FieldByIndexErr(field.Index); err != nil {
-				return nil, false
-			}
-		case reflect.Slice, reflect.Array:
-			i, err := strconv.Atoi(segment)
-			if err != nil || i < 0 || i >= v.Len() {
-				return nil, false
-			}
-			v = v.Index(i)
-		default:
+		if v.Kind() == reflect.Pointer && v.IsNil() {
 			return nil, false
 		}
-		if !v.IsValid() {
+
+		orig := v
+		for v.Kind() == reflect.Pointer {
+			if v.IsNil() {
+				return nil, false
+			}
+			v = v.Elem()
+		}
+
+		next, ok := lookupStep(orig, v, segment)
+		if !ok || !next.IsValid() {
 			return nil, false
 		}
+		v = next
 	}
 	if !v.CanInterface() {
 		return nil, false
 	}
 
 	return v.Interface(), true
+}
+
+func lookupStep(orig, deref reflect.Value, segment string) (reflect.Value, bool) {
+	switch deref.Kind() {
+	case reflect.Map:
+		if deref.Type().Key().Kind() == reflect.String {
+			if elem := deref.MapIndex(reflect.ValueOf(segment).Convert(deref.Type().Key())); elem.IsValid() {
+				return elem, true
+			}
+		}
+	case reflect.Struct:
+		if field, ok := deref.Type().FieldByName(segment); ok && field.IsExported() {
+			next, err := deref.FieldByIndexErr(field.Index)
+			if err != nil {
+				return reflect.Value{}, false
+			}
+
+			return next, true
+		}
+	case reflect.Slice, reflect.Array:
+		if i, err := strconv.Atoi(segment); err == nil && i >= 0 && i < deref.Len() {
+			return deref.Index(i), true
+		}
+	}
+
+	return lookupMethod(orig, deref, segment)
+}
+
+func lookupMethod(orig, deref reflect.Value, name string) (reflect.Value, bool) {
+	m := orig.MethodByName(name)
+	if !m.IsValid() && orig.Kind() != reflect.Pointer && deref.CanAddr() {
+		m = deref.Addr().MethodByName(name)
+	}
+	if !m.IsValid() || m.Type().NumIn() != 0 {
+		return reflect.Value{}, false
+	}
+
+	switch m.Type().NumOut() {
+	case 1:
+		return m.Call(nil)[0], true
+	case 2:
+		if !m.Type().Out(1).Implements(errorType) {
+			return reflect.Value{}, false
+		}
+		out := m.Call(nil)
+		if !out[1].IsNil() {
+			return reflect.Value{}, false
+		}
+
+		return out[0], true
+	default:
+		return reflect.Value{}, false
+	}
 }

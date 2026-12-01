@@ -274,7 +274,7 @@ db.Table("users").WhereLike("name", "%taylor%", false)
 db.Table("coupons").WhereLike("code", "SUMMER%", true)
 ```
 
-`WhereNotLike` takes the same arguments and keeps the rows that don't match.
+`WhereNotLike` takes the same arguments and keeps the rows that don't match. `OrWhereLike` and `OrWhereNotLike` join their conditions with `or`.
 
 `WhereNull` checks for `NULL`, and `WhereNotNull` checks for `IS NOT NULL`. Comparing with `nil`, such as `Where("deleted_at", "=", nil)`, also writes `is null`:
 
