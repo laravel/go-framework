@@ -33,6 +33,8 @@ import (
 	"time"
 
 	texttemplate "text/template"
+
+	"go.laravel.com/internal/viewrequest"
 )
 
 // Options are the views a set renders and the functions they call.
@@ -44,9 +46,19 @@ type Options struct {
 	App fs.FS
 	// Reload reads App again when its files change, for development.
 	Reload bool
-	// Funcs returns the functions that views call, bound to ctx, which
-	// stands for the context of each render. They're called with no
-	// render in progress too, to learn their names.
+	// Helpers returns a new map of the framework's view functions, bound to
+	// ctx. Each pooled template binds them once, to a
+	// [viewrequest.Scope] that stands for whichever render holds the
+	// template, so they must read the render's context through
+	// [viewrequest.Current] each time they're called.
+	Helpers func(ctx context.Context) template.FuncMap
+	// Funcs returns a new map of the other functions that views call,
+	// bound to ctx, the context of each render, and replacing helpers of
+	// the same name. It's called for every render, since its functions
+	// may keep ctx past the render. Nil means there are none.
+	//
+	// Helpers and Funcs are also called with no render in progress, to
+	// learn the functions' names.
 	Funcs func(ctx context.Context) template.FuncMap
 }
 
@@ -96,16 +108,19 @@ func (s *Set) Render(ctx context.Context, w io.Writer, name string, data any, fr
 		return err
 	}
 
-	t := v.get()
-	defer v.pool.Put(t)
-	funcs := s.funcs(ctx)
-	funcs["render"] = func(name string, data any) (template.HTML, error) {
-		var html bytes.Buffer
-		err := t.ExecuteTemplate(&html, name, data)
-
-		return template.HTML(html.String()), err
+	pooled := s.clone(v)
+	pooled.scope.Set(ctx)
+	defer func() {
+		// A helper called after its render ends finds no context.
+		pooled.scope.Context = nil
+		v.pool.Put(pooled)
+	}()
+	t := pooled.t
+	if s.options.Funcs != nil {
+		if funcs := s.options.Funcs(ctx); len(funcs) > 0 {
+			t.Funcs(funcs)
+		}
 	}
-	t.Funcs(funcs)
 	if len(fragments) == 0 {
 		return t.ExecuteTemplate(w, name, data)
 	}
@@ -154,9 +169,22 @@ func (s *Set) RenderText(ctx context.Context, w io.Writer, name string, data any
 
 // funcs returns every function a view may call, bound to ctx.
 func (s *Set) funcs(ctx context.Context) template.FuncMap {
-	funcs := template.FuncMap{"dict": dict}
+	funcs := s.helpers(ctx)
 	if s.options.Funcs != nil {
 		maps.Copy(funcs, s.options.Funcs(ctx))
+	}
+
+	return funcs
+}
+
+// helpers returns the framework's view functions, bound to ctx.
+func (s *Set) helpers(ctx context.Context) template.FuncMap {
+	funcs := template.FuncMap{}
+	if s.options.Helpers != nil {
+		funcs = s.options.Helpers(ctx)
+	}
+	if _, ok := funcs["dict"]; !ok {
+		funcs["dict"] = dict
 	}
 
 	return funcs
@@ -442,11 +470,18 @@ func (l library) closure(name string) []*file {
 	return files
 }
 
-// A view is one HTML view's set, parsed and never executed, which each
-// render clones once and then reuses.
+// A view is one HTML view's set, parsed and never executed, which renders
+// clone and then reuse.
 type view struct {
 	pristine *template.Template
 	pool     sync.Pool
+}
+
+// A clone is a view's set ready to execute, with the framework's helpers
+// bound once to its scope, which each render points at its own context.
+type clone struct {
+	t     *template.Template
+	scope *viewrequest.Scope
 }
 
 // view returns the HTML view named name, building its set the first time.
@@ -471,15 +506,25 @@ func (c *compiled) view(name string) (*view, error) {
 	return v.(*view), nil
 }
 
-func (v *view) get() *template.Template {
-	if t, ok := v.pool.Get().(*template.Template); ok {
-		return t
+// clone returns an idle clone of v, making one when there's none.
+func (s *Set) clone(v *view) *clone {
+	if c, ok := v.pool.Get().(*clone); ok {
+		return c
 	}
 
 	// The pristine set is never executed, so it always clones.
 	t, _ := v.pristine.Clone()
+	c := &clone{t: t, scope: &viewrequest.Scope{}}
+	funcs := s.helpers(c.scope)
+	funcs["render"] = func(name string, data any) (template.HTML, error) {
+		var html bytes.Buffer
+		err := t.ExecuteTemplate(&html, name, data)
 
-	return t
+		return template.HTML(html.String()), err
+	}
+	t.Funcs(funcs)
+
+	return c
 }
 
 // missingView returns an error for a view that wasn't registered.

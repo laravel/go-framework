@@ -45,3 +45,29 @@ func Errors(ctx context.Context, bag string) (validation.Errors, bool) {
 
 	return errors.fields, true
 }
+
+// A Scope stands for the context of whichever render holds a pooled
+// template, so the framework's view helpers are bound to it once instead of
+// for every render. The helpers read the render's context from it each time
+// they're called, through [Current], and pass that context on, never the
+// Scope, since work they start, such as a query's cancellation watcher, may
+// outlive the render.
+type Scope struct {
+	context.Context
+}
+
+// Set points the scope at ctx, the context of the render that holds it.
+func (s *Scope) Set(ctx context.Context) {
+	s.Context = ctx
+}
+
+// Current returns a function that returns the context that ctx stands for
+// when it's called: the context of the render that holds ctx when ctx is a
+// *Scope, and ctx itself otherwise.
+func Current(ctx context.Context) func() context.Context {
+	if s, ok := ctx.(*Scope); ok {
+		return func() context.Context { return s.Context }
+	}
+
+	return func() context.Context { return ctx }
+}

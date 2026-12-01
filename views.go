@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"go.laravel.com/config"
 	"go.laravel.com/internal/views"
@@ -40,16 +41,27 @@ func newViews(cfg *config.Config, namespaces map[string]fs.FS, packages []func(c
 		Namespaces: namespaces,
 		App:        app,
 		Reload:     reload,
-		Funcs: func(ctx context.Context) template.FuncMap {
-			funcs := view.Funcs(ctx)
-			for _, own := range packages {
-				maps.Copy(funcs, own(ctx))
-			}
-			if options.ViewFuncs != nil {
-				maps.Copy(funcs, options.ViewFuncs(ctx))
-			}
-
-			return funcs
-		},
+		Helpers:    view.Funcs,
+		Funcs:      otherViewFuncs(packages, options.ViewFuncs),
 	})
+}
+
+// otherViewFuncs returns the view functions of the packages, then the
+// application's, or nil when there are none.
+func otherViewFuncs(packages []func(ctx context.Context) template.FuncMap, app func(ctx context.Context) template.FuncMap) func(ctx context.Context) template.FuncMap {
+	if app != nil {
+		packages = append(slices.Clip(packages), app)
+	}
+	if len(packages) == 0 {
+		return nil
+	}
+
+	return func(ctx context.Context) template.FuncMap {
+		funcs := template.FuncMap{}
+		for _, own := range packages {
+			maps.Copy(funcs, own(ctx))
+		}
+
+		return funcs
+	}
 }

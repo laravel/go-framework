@@ -144,6 +144,9 @@ var (
 type Encrypter struct {
 	keys   [][]byte // the current key, then the previous keys
 	cipher Cipher
+	// blocks are the AES ciphers of keys, which are safe for concurrent
+	// use, so each key's schedule is expanded once.
+	blocks []cipher.Block
 }
 
 // New returns an [Encrypter] configured with cipher, current key, and optional
@@ -170,7 +173,7 @@ func New(key string, cipher Cipher, previous ...string) (*Encrypter, error) {
 		keys = append(keys, k)
 	}
 
-	return &Encrypter{keys: keys, cipher: cipher}, nil
+	return &Encrypter{keys: keys, cipher: cipher, blocks: newBlocks(keys)}, nil
 }
 
 func parseKey(key string, cipher Cipher) ([]byte, error) {
@@ -343,13 +346,13 @@ func (e *Encrypter) encrypt(plaintext []byte) string {
 
 	p := payload{IV: base64.StdEncoding.EncodeToString(iv)}
 	if e.cipher.aead() {
-		sealed := newGCM(e.keys[0]).Seal(nil, iv, plaintext, nil)
+		sealed := newGCM(e.blocks[0]).Seal(nil, iv, plaintext, nil)
 		tagAt := len(sealed) - gcmTagSize
 		p.Value = base64.StdEncoding.EncodeToString(sealed[:tagAt])
 		p.Tag = base64.StdEncoding.EncodeToString(sealed[tagAt:])
 	} else {
 		padded := pad(plaintext)
-		cipher.NewCBCEncrypter(newBlock(e.keys[0]), iv).CryptBlocks(padded, padded)
+		cipher.NewCBCEncrypter(e.blocks[0], iv).CryptBlocks(padded, padded)
 		p.Value = base64.StdEncoding.EncodeToString(padded)
 		p.MAC = hex.EncodeToString(mac(e.keys[0], p.IV, p.Value))
 	}
@@ -359,16 +362,19 @@ func (e *Encrypter) encrypt(plaintext []byte) string {
 	return base64.StdEncoding.EncodeToString(encoded)
 }
 
-// newBlock returns the AES cipher for key, which [New] checked is an AES key
-// size, so creating it can't fail.
-func newBlock(key []byte) cipher.Block {
-	block, _ := aes.NewCipher(key)
+// newBlocks returns the AES cipher of each key, which parseKey checked is an
+// AES key size, so creating them can't fail.
+func newBlocks(keys [][]byte) []cipher.Block {
+	blocks := make([]cipher.Block, len(keys))
+	for i, key := range keys {
+		blocks[i], _ = aes.NewCipher(key)
+	}
 
-	return block
+	return blocks
 }
 
-func newGCM(key []byte) cipher.AEAD {
-	gcm, _ := cipher.NewGCM(newBlock(key))
+func newGCM(block cipher.Block) cipher.AEAD {
+	gcm, _ := cipher.NewGCM(block)
 
 	return gcm
 }
@@ -418,7 +424,7 @@ func (e *Encrypter) decryptCBC(p payload, iv, ciphertext, tag []byte) ([]byte, b
 		}
 
 		plaintext := make([]byte, len(ciphertext))
-		cipher.NewCBCDecrypter(newBlock(key), iv).CryptBlocks(plaintext, ciphertext)
+		cipher.NewCBCDecrypter(e.blocks[i], iv).CryptBlocks(plaintext, ciphertext)
 		plaintext, err := unpad(plaintext)
 
 		return plaintext, i > 0, err
@@ -433,8 +439,8 @@ func (e *Encrypter) decryptGCM(iv, ciphertext, tag []byte) ([]byte, bool, error)
 	}
 
 	sealed := append(ciphertext, tag...)
-	for i, key := range e.keys {
-		if plaintext, err := newGCM(key).Open(nil, iv, sealed, nil); err == nil {
+	for i, block := range e.blocks {
+		if plaintext, err := newGCM(block).Open(nil, iv, sealed, nil); err == nil {
 			return plaintext, i > 0, nil
 		}
 	}

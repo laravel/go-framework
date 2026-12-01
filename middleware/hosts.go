@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 
 	"go.laravel.com/config"
 	"go.laravel.com/web"
@@ -41,8 +42,8 @@ func (m TrustHosts) Handle(r *web.Request, next web.Next) *web.Response {
 func (m TrustHosts) trusts(host, appURL string) bool {
 	patterns := m.Hosts
 	if len(patterns) == 0 {
-		app := appHost(appURL)
-		patterns = []string{app, "*." + app}
+		app := strings.ToLower(appHost(appURL))
+		return app == "*" || host == app || isSubdomain(host, app)
 	}
 
 	return slices.ContainsFunc(patterns, func(pattern string) bool {
@@ -55,14 +56,22 @@ func (m TrustHosts) trusts(host, appURL string) bool {
 	})
 }
 
+// appHost returns the host of appURL, parsing each URL once.
 func appHost(appURL string) string {
-	parsed, err := url.Parse(appURL)
-	if err != nil {
-		return ""
+	if host, ok := appHosts.Load(appURL); ok {
+		return host.(string)
 	}
+	var host string
+	if parsed, err := url.Parse(appURL); err == nil {
+		host = parsed.Hostname()
+	}
+	appHosts.Store(appURL, host)
 
-	return parsed.Hostname()
+	return host
 }
+
+// appHosts holds the host of each APP_URL that appHost has parsed.
+var appHosts sync.Map
 
 func isSubdomain(host, parent string) bool {
 	subdomain, ok := strings.CutSuffix(host, "."+parent)
