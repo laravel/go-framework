@@ -165,7 +165,7 @@ When the work produces no result slice, such as sending notifications to a list 
 
 ```go
 err := task.Each(r, emails, 5, func(ctx context.Context, email string) error {
-	return mail.Send(ctx, email, welcome)
+	return mail.To(mail.Addr(email)).Send(ctx, welcome)
 })
 ```
 

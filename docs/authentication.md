@@ -264,7 +264,7 @@ func Store(r *web.Request) *web.Response {
 	}
 
 	if err := auth.Attempt(r, form.Email, form.Password, form.Remember); err != nil {
-		_, _ = rate.Hit(r, key, limit)
+		_ = rate.Hit(r, key, limit)
 
 		return web.Fail(err)
 	}
