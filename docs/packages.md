@@ -477,9 +477,15 @@ To register the command, call `app.Commands` in `Register` with the package's ow
 app.Commands(&ListQuotes{quotes: q})
 ```
 
-A command that needs the application's routes, such as one that exports them for JavaScript, reads them from its `ctx` with `laravel.RoutesOf`. It returns the same routes as `route:list`, including the ones other packages added, in registration order:
+A command that needs the application's routes, such as one that exports them for JavaScript, reads them from its `ctx` with `laravel.RoutesOf`. It returns the routes that `route:list` shows, including the ones other packages added, in registration order. Only the health check is left out, because it answers before routing:
 
 ```go
+// ExportRoutes prints the name and URI of each named route.
+type ExportRoutes struct{}
+
+func (*ExportRoutes) Name() string        { return "inspire:routes" }
+func (*ExportRoutes) Description() string { return "Print the application's named routes" }
+
 func (*ExportRoutes) Run(ctx context.Context, c *console.Console) error {
 	for _, route := range laravel.RoutesOf(ctx) {
 		if route.Name != "" {
