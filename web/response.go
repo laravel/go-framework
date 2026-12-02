@@ -5,7 +5,6 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"io"
-	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -18,6 +17,7 @@ import (
 
 	"go.laravel.com/config"
 	"go.laravel.com/cookie"
+	"go.laravel.com/internal/mediatype"
 	"go.laravel.com/internal/reason"
 	"go.laravel.com/urls"
 )
@@ -465,7 +465,7 @@ func Attachment(name string, content io.Reader) *Response {
 // Streaming lifecycle and error handling match [Stream]. Content-Type is
 // inferred from name's extension unless set explicitly.
 func StreamDownload(name string, produce func(w io.Writer) error) *Response {
-	contentType := mime.TypeByExtension(filepath.Ext(name))
+	contentType := mediatype.ByExtension(filepath.Ext(name))
 	if contentType == "" {
 		contentType = "application/octet-stream"
 	}

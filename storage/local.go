@@ -8,11 +8,12 @@ import (
 	"io"
 	"io/fs"
 	"iter"
-	"mime"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
+
+	"go.laravel.com/internal/mediatype"
 )
 
 // local keeps files in a directory. Each operation opens the directory as
@@ -81,7 +82,7 @@ func localMetadata(name string, info fs.FileInfo) Metadata {
 
 // contentType returns the type that name's extension implies, or "".
 func contentType(name string) string {
-	return mime.TypeByExtension(path.Ext(name))
+	return mediatype.ByExtension(path.Ext(name))
 }
 
 // write writes to a temporary file beside the destination and renames it

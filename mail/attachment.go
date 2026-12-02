@@ -15,6 +15,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"go.laravel.com/internal/mediatype"
 )
 
 // AttachmentLimit is the maximum combined byte size of all attachments on one
@@ -151,7 +153,7 @@ func (a Attachment) ContentType() string {
 		return a.contentType
 	}
 
-	return cmp.Or(mime.TypeByExtension(path.Ext(a.Name())), "application/octet-stream")
+	return cmp.Or(mediatype.ByExtension(path.Ext(a.Name())), "application/octet-stream")
 }
 
 // ContentID returns the content ID for an inline image referenced in HTML as

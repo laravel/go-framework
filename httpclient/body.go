@@ -15,6 +15,8 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+
+	"go.laravel.com/internal/mediatype"
 )
 
 // payload is the body a client sends: one of bytes, a form, or a file.
@@ -73,7 +75,7 @@ func (a Attachment) ContentType() string {
 	if a.contentType != "" {
 		return a.contentType
 	}
-	if guessed, _, err := mime.ParseMediaType(mime.TypeByExtension(filepath.Ext(a.name))); err == nil {
+	if guessed, _, err := mime.ParseMediaType(mediatype.ByExtension(filepath.Ext(a.name))); err == nil {
 		return guessed
 	}
 
