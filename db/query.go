@@ -535,9 +535,17 @@ func (q *Query) WhereGroupOn(group func(conn *DB, q *Query) *Query) *Query {
 // already contains top-level OR conditions, Scope parenthesizes them too so
 // the scoped conditions constrain all prior branches.
 func (q *Query) Scope(scope func(q *Query) *Query) *Query {
-	scoped := scope(q)
-	if scoped.err != nil || len(scoped.wheres) <= len(q.wheres) {
+	base := q.clone()
+	base.wheres = nil
+	scoped := scope(base)
+	if scoped.err != nil {
 		return scoped
+	}
+	if len(scoped.wheres) == 0 {
+		c := scoped.clone()
+		c.wheres = slices.Clone(q.wheres)
+
+		return c
 	}
 
 	before := slices.Clone(q.wheres)
@@ -545,7 +553,8 @@ func (q *Query) Scope(scope func(q *Query) *Query) *Query {
 		before = []condition{{"and", parenthesized(before)}}
 	}
 	c := scoped.clone()
-	c.wheres = append(before, condition{"and", parenthesized(scoped.wheres[len(q.wheres):])})
+	added := c.wheres
+	c.wheres = append(before, condition{"and", parenthesized(added)})
 
 	return c
 }
