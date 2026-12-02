@@ -524,3 +524,64 @@ func TestDeleteJSONSendsAcceptAndOptionalJSONBody(t *testing.T) {
 		AssertOK().
 		AssertSee(`DELETE|application/json|application/json|{"reason":"duplicate"}`)
 }
+
+func TestInertiaAssertionsRevivePreservedBigIntegers(t *testing.T) {
+	type order struct {
+		ID     int64 `json:"id"`
+		Lowest int64 `json:"lowest"`
+		Safe   int64 `json:"safe"`
+	}
+
+	page := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Inertia", "true")
+		switch r.URL.Path {
+		case "/orders":
+			_, _ = w.Write([]byte(`{"component":"Orders/Show","preserveBigIntegers":true,"props":{"order":{"id":{"$bigint":"9007199254740993"},"lowest":{"$bigint":"-9007199254740992"},"safe":9007199254740991},"ids":[{"$bigint":"9007199254740993"},42]},"flash":{"created":{"$bigint":"18446744073709551615"}}}`))
+		case "/plain":
+			_, _ = w.Write([]byte(`{"component":"Plain","props":{"raw":{"$bigint":"9007199254740993"}}}`))
+		}
+	})
+
+	res := webtest.New(t, page).Get("/orders").
+		AssertProp("order.id", int64(9007199254740993)).
+		AssertProp("order.lowest", int64(-9007199254740992)).
+		AssertProp("order.safe", 9007199254740991).
+		AssertProp("order", order{ID: 9007199254740993, Lowest: -9007199254740992, Safe: 9007199254740991}).
+		AssertFlash("created", uint64(18446744073709551615)).
+		AssertInertiaMatches(func(props *webtest.JSON) {
+			props.Contains("ids", int64(9007199254740993)).
+				Scope("order", func(o *webtest.JSON) {
+					o.Equals("id", int64(9007199254740993)).
+						Equals("lowest", int64(-9007199254740992)).
+						Equals("safe", 9007199254740991).
+						Where("id", func(id int64) bool { return id == 9007199254740993 })
+				})
+		})
+
+	if got := res.Prop[int64]("order.id"); got != 9007199254740993 {
+		t.Errorf("Prop[int64](order.id) = %d, want 9007199254740993", got)
+	}
+	if got := res.Prop[order]("order"); got.ID != 9007199254740993 || got.Lowest != -9007199254740992 || got.Safe != 9007199254740991 {
+		t.Errorf("Prop[order](order) = %+v", got)
+	}
+	if got := res.Flash[uint64]("created"); got != 18446744073709551615 {
+		t.Errorf("Flash[uint64](created) = %d, want 18446744073709551615", got)
+	}
+
+	// Neighboring 64-bit integers that round to the same float64 must still fail.
+	failing := &recorder{TB: t}
+	webtest.New(failing, page).Get("/orders").
+		AssertProp("order.id", int64(9007199254740992)).
+		AssertProp("order.id", map[string]any{"$bigint": "9007199254740993"}).
+		AssertFlash("created", uint64(18446744073709551614)).
+		AssertInertiaMatches(func(props *webtest.JSON) {
+			props.Equals("order.id", int64(9007199254740992)).
+				Contains("ids", int64(9007199254740992))
+		})
+	if len(failing.failures) != 5 {
+		t.Errorf("the failures are %q, want 5", failing.failures)
+	}
+
+	// Without preserveBigIntegers, literal {"$bigint": ...} objects stay objects.
+	webtest.New(t, page).Get("/plain").AssertProp("raw", map[string]any{"$bigint": "9007199254740993"})
+}

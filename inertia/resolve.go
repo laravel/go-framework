@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"go.laravel.com/internal/scope"
 	"go.laravel.com/pagination"
 	"go.laravel.com/web"
 )
@@ -336,7 +337,11 @@ func (rs *resolver) collectOnce(prop Prop, path string) {
 	}
 
 	once := onceProp{Prop: path}
-	if !prop.expires.IsZero() {
+	switch {
+	case prop.hasTTL:
+		at := scope.Now(rs.r).Add(prop.ttl).UnixMilli()
+		once.ExpiresAt = &at
+	case !prop.expires.IsZero():
 		at := prop.expires.UnixMilli()
 		once.ExpiresAt = &at
 	}

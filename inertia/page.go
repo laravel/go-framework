@@ -351,10 +351,29 @@ func Flash(r *web.Request, key string, value any) {
 	s.Flash(flashKey, flashed)
 }
 
-// EncryptHistory encrypts the state of the page rendered by r in browser
-// history. It panics if the route does not have [Middleware].
-func EncryptHistory(r *web.Request) {
-	mustFrom(r, "EncryptHistory").encrypt = true
+// Share adds a prop shared with the page rendered by r, such as from
+// route-group middleware or a handler:
+//
+//	inertia.Share(r, "tenant", tenant)
+//
+// A page's own prop replaces a shared prop with the same name, while a dotted
+// key such as "auth.can" merges into a shared "auth" prop. Share panics if the
+// route does not have [Middleware] or if key would replace the reserved "head"
+// prop.
+func Share(r *web.Request, key string, value any) {
+	st := mustFrom(r, "Share")
+	if isHeadProp(key) {
+		panic(fmt.Sprintf("inertia.Share: the shared prop %q would replace the page's head, which Laravel sends as the prop %q: rename it", key, headProp))
+	}
+	st.shared[key] = value
+}
+
+// EncryptHistory controls whether the state of the page rendered by r is
+// encrypted in browser history. Calling EncryptHistory(r) enables encryption;
+// passing false disables it for this page even when [Middleware.EncryptHistory]
+// is enabled globally. It panics if the route does not have [Middleware].
+func EncryptHistory(r *web.Request, enabled ...bool) {
+	mustFrom(r, "EncryptHistory").encrypt = len(enabled) == 0 || enabled[0]
 }
 
 // ViewData attaches a key-value pair to [Root.Data] for the root template of
@@ -378,12 +397,13 @@ func WithoutSSR(r *web.Request) {
 	mustFrom(r, "WithoutSSR").noSSR = true
 }
 
-// PreserveBigIntegers enables BigInt encoding for integers outside
-// JavaScript's safe range on the page rendered by r, matching
-// [Middleware.PreserveBigIntegers] for a single response. It panics if the
-// route does not have [Middleware].
-func PreserveBigIntegers(r *web.Request) {
-	mustFrom(r, "PreserveBigIntegers").bigInts = true
+// PreserveBigIntegers controls BigInt encoding for integers outside
+// JavaScript's safe range on the page rendered by r. Calling
+// PreserveBigIntegers(r) enables it; passing false disables it for this page
+// even when [Middleware.PreserveBigIntegers] is enabled globally. It panics if
+// the route does not have [Middleware].
+func PreserveBigIntegers(r *web.Request, enabled ...bool) {
+	mustFrom(r, "PreserveBigIntegers").bigInts = len(enabled) == 0 || enabled[0]
 }
 
 // PreserveFragment tells the Inertia client to carry the original URL fragment

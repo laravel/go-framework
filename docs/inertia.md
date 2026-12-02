@@ -291,7 +291,7 @@ A prop you don't add is omitted completely rather than sent as `null`, unlike a 
 
 Every prop is sent to the browser and visible to anyone inspecting the page. Send only what the page needs, and leave a struct's private fields out of its JSON with `json:"-"`, as the `User` model in new applications does for its password and remember token.
 
-JavaScript holds integers exactly only up to `9007199254740991`, so the browser rounds a larger one, such as a 64-bit ID from another system, and a link built from it would point at the wrong record. If your props hold such integers, set `PreserveBigIntegers: true` on `inertia.Middleware`, or call `inertia.PreserveBigIntegers(r)` in a single page's handler. Inertia's client then receives each of those integers as a [`BigInt`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/BigInt), so type the prop as `bigint` in your component.
+JavaScript holds integers exactly only up to `9007199254740991`, so the browser rounds a larger one, such as a 64-bit ID from another system, and a link built from it would point at the wrong record. If your props hold such integers, set `PreserveBigIntegers: true` on `inertia.Middleware`, or call `inertia.PreserveBigIntegers(r)` in a single page's handler. If `PreserveBigIntegers` is enabled globally, call `inertia.PreserveBigIntegers(r, false)` to turn it off for a specific page. Inertia's client then receives each of those integers as a [`BigInt`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/BigInt), so type the prop as `bigint` in your component.
 
 <a name="deferred-props"></a>
 ### Deferred props
@@ -414,7 +414,7 @@ Beyond deferred props, Inertia provides prop types that control when each prop i
 | `inertia.Optional(fn)` | Sent only when a partial reload explicitly requests it. |
 | `inertia.Always(value)` | Included in every response, even partial reloads that didn't ask for it. |
 | `inertia.Merge(value)` | Appended to the existing prop value on the client, such as in "load more" lists. Chain `.Prepend()` to put new items first, `.MatchOn("id")` to replace items the page already has, or `.AppendAt("data")` to merge only the list inside a [paginator](pagination.md). `inertia.DeepMerge(value)` merges at every depth. |
-| `inertia.Once(value)` | Resolved once and cached on the client. Chain `.Until(t)` to expire it at a `time.Time`. |
+| `inertia.Once(value)` | Resolved once and cached on the client. Chain `.For(24 * time.Hour)` to expire it after a duration, `.Until(t)` to expire it at a `time.Time`, or `.Fresh(condition)` to force a refresh when a condition is true. |
 | `inertia.Scroll(fn)` | Wraps a [paginator](pagination.md#infinite-scroll) for Inertia's `<InfiniteScroll>` component. |
 
 You may combine these with method calls, so `inertia.Defer(fn).Merge()` is a deferred prop that merges.
@@ -464,6 +464,23 @@ func share(r *web.Request) (inertia.Props, error) {
 ```
 
 Because `Share` reads the authenticated user before your handler runs, always redirect after logging a user in or out so the next page receives the updated user.
+
+Sometimes a prop belongs only on a group of routes, such as the active team on routes under `/teams/{team}`. Rather than checking the route inside `bootstrap/app.go`, call `inertia.Share` from that group's middleware or from a handler:
+
+```go
+func ShareTeam(r *web.Request, next web.Next) *web.Response {
+	team, err := model.FromRoute[models.Team](r, "team")
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	inertia.Share(r, "team", team)
+
+	return next(r)
+}
+```
+
+Props shared with `inertia.Share` follow the same rules as `Middleware.Share`: a page's own prop replaces a shared prop of the same name, and dotted keys such as `"auth.can"` merge into a shared object.
 
 <a name="links-and-prefetching"></a>
 ## Links and prefetching
@@ -972,6 +989,14 @@ If you only want to encrypt specific pages, such as billing pages, leave `Encryp
 inertia.EncryptHistory(r)
 
 return inertia.Render("Billing/Invoices", inertia.Props{"invoices": invoices})
+```
+
+If you enable `EncryptHistory` globally on `inertia.Middleware`, you may opt an individual page out by passing `false`:
+
+```go
+inertia.EncryptHistory(r, false)
+
+return inertia.Render("Pricing")
 ```
 
 History encryption relies on the browser's Web Crypto API, which is available only over HTTPS and on `localhost`.
