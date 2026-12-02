@@ -99,11 +99,10 @@ func grouped(text string) string {
 // the amount. Unlisted currencies append their code instead, such as "1,999.50 CHF".
 var symbols = map[string]string{"USD": "$", "EUR": "€", "GBP": "£", "JPY": "¥", "CAD": "CA$", "AUD": "A$"}
 
-// zeroDecimal lists currencies with no minor unit, such as JPY, whose amounts
-// Currency formats without decimal places.
-var zeroDecimal = map[string]bool{
-	"BIF": true, "CLP": true, "DJF": true, "GNF": true, "ISK": true, "JPY": true, "KMF": true, "KRW": true,
-	"PYG": true, "RWF": true, "UGX": true, "VND": true, "VUV": true, "XAF": true, "XOF": true, "XPF": true,
+// currencyDecimals lists currencies whose precision differs from the default of two decimal places.
+var currencyDecimals = map[string]int{
+	"BIF": 0, "CLP": 0, "DJF": 0, "GNF": 0, "ISK": 0, "JPY": 0, "KMF": 0, "KRW": 0, "KWD": 3,
+	"PYG": 0, "RWF": 0, "UGX": 0, "VND": 0, "VUV": 0, "XAF": 0, "XOF": 0, "XPF": 0,
 }
 
 // Currency formats amount as money using the given ISO 4217 currency code.
@@ -139,8 +138,8 @@ func Cents[N ~int | ~int32 | ~int64](cents N, currency string) string {
 }
 
 func decimals(currency string) int {
-	if zeroDecimal[currency] {
-		return 0
+	if places, ok := currencyDecimals[currency]; ok {
+		return places
 	}
 
 	return 2
