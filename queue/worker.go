@@ -54,6 +54,19 @@ type JobFailed struct {
 	Err error
 }
 
+// QueueBusy is emitted by queue:monitor when a queue's total job count meets or
+// exceeds the configured threshold.
+type QueueBusy struct {
+	// Connection is the queue connection name.
+	Connection string
+	// Queue is the queue name.
+	Queue string
+	// Size is the total number of pending, delayed, and reserved jobs.
+	Size int64
+	// Max is the configured busy threshold.
+	Max int64
+}
+
 // Worker reserves and executes jobs from a single queue connection. The
 // queue:work command runs a Worker loop.
 type Worker struct {

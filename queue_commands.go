@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -35,6 +36,7 @@ func (a *App) queueCommands() []Command {
 		&queueFlushCommand{app: a},
 		&queueRetryBatchCommand{app: a},
 		&queuePruneBatchesCommand{app: a},
+		&queueMonitorCommand{app: a},
 	}
 }
 
@@ -743,4 +745,128 @@ func (p *queuePruneBatchesCommand) Run(ctx context.Context, c *console.Console) 
 	}
 
 	return nil
+}
+
+const defaultMonitorMax = 100
+
+type queueMonitorCommand struct {
+	app *App
+	max int
+}
+
+func (*queueMonitorCommand) Name() string        { return "queue:monitor" }
+func (*queueMonitorCommand) Description() string { return "Monitor the size of the specified queues" }
+
+func (*queueMonitorCommand) Arguments() []Argument {
+	return []Argument{{Name: "QUEUES", Description: "The queues to monitor, as connection:queue or queue on the default connection, separated by commas", Required: true, Many: true}}
+}
+
+func (m *queueMonitorCommand) Flags(flags *flag.FlagSet) {
+	flags.IntVar(&m.max, "max", defaultMonitorMax, "The maximum number of jobs before a queue is considered busy")
+}
+
+type monitorTarget struct {
+	connection string
+	queue      string
+}
+
+func (m *queueMonitorCommand) Run(ctx context.Context, c *console.Console) error {
+	if m.max < 0 {
+		return console.Usagef("`--max` must be 0 or greater, not `%d`", m.max)
+	}
+
+	q := queue.From(ctx)
+	targets, err := parseMonitorTargets(q, c.Args)
+	if err != nil {
+		return err
+	}
+
+	rows := make([][]string, 0, len(targets))
+	failing := false
+	for _, target := range targets {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := q.CheckConnection(target.connection); err != nil {
+			c.Errorf("couldn't monitor `%s:%s`: %v", target.connection, target.queue, err)
+			rows = append(rows, []string{target.connection, target.queue, "-", "-", "-", "-", c.Paint(console.Error, "ERROR")})
+			failing = true
+			continue
+		}
+
+		sizes, ok, err := q.Sizes(ctx, target.connection, target.queue)
+		if err != nil {
+			c.Errorf("couldn't monitor `%s:%s`: %v", target.connection, target.queue, err)
+			rows = append(rows, []string{target.connection, target.queue, "-", "-", "-", "-", c.Paint(console.Error, "ERROR")})
+			failing = true
+			continue
+		}
+		if !ok {
+			c.Warnf("Queue `%s:%s` does not support size monitoring.", target.connection, target.queue)
+			rows = append(rows, []string{target.connection, target.queue, "-", "-", "-", "-", c.Paint(console.Warning, "UNSUPPORTED")})
+			failing = true
+			continue
+		}
+
+		total := sizes.Total()
+		status := c.Paint(console.Success, "OK")
+		if total >= int64(m.max) {
+			status = c.Paint(console.Warning, "BUSY")
+			if err := m.app.events.Dispatch(ctx, queue.QueueBusy{
+				Connection: target.connection,
+				Queue:      target.queue,
+				Size:       total,
+				Max:        int64(m.max),
+			}); err != nil {
+				return err
+			}
+		}
+
+		rows = append(rows, []string{
+			target.connection,
+			target.queue,
+			strconv.FormatInt(sizes.Pending, 10),
+			strconv.FormatInt(sizes.Delayed, 10),
+			strconv.FormatInt(sizes.Reserved, 10),
+			strconv.FormatInt(total, 10),
+			status,
+		})
+	}
+
+	table(c, []string{"Connection", "Queue", "Pending", "Delayed", "Reserved", "Total", "Status"}, rows)
+	if failing {
+		return console.Exit(1)
+	}
+
+	return nil
+}
+
+func parseMonitorTargets(q *queue.Queue, args []string) ([]monitorTarget, error) {
+	var targets []monitorTarget
+	for _, arg := range args {
+		for spec := range strings.SplitSeq(arg, ",") {
+			if spec == "" {
+				return nil, console.Usagef("queue name cannot be empty")
+			}
+			connection, name, hasColon := strings.Cut(spec, ":")
+			if !hasColon {
+				connection, name = q.DefaultConnection(), spec
+			} else if connection == "" {
+				return nil, console.Usagef("invalid queue `%s`: missing connection name", spec)
+			}
+			own, ok := q.QueueOf(connection)
+			if !ok {
+				return nil, fmt.Errorf("queue connection `%s` isn't defined", connection)
+			}
+			targets = append(targets, monitorTarget{
+				connection: connection,
+				queue:      cmp.Or(name, own),
+			})
+		}
+	}
+	if len(targets) == 0 {
+		return nil, console.Usagef("missing required argument `<QUEUES>`")
+	}
+
+	return targets, nil
 }
