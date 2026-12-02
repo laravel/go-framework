@@ -7,11 +7,13 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
+	"go.laravel.com/internal/mediatype"
 	"go.laravel.com/web"
 )
 
@@ -148,6 +150,9 @@ func (a *assets) serve(r *web.Request) *web.Response {
 	return web.WrapHandler(http.HandlerFunc(func(w http.ResponseWriter, hr *http.Request) {
 		w.Header().Set("ETag", `"`+hash+`"`)
 		w.Header().Set("Cache-Control", cacheControl)
+		if contentType := mediatype.ByExtension(path.Ext(name)); contentType != "" {
+			w.Header().Set("Content-Type", contentType)
+		}
 		http.ServeContent(w, hr, name, time.Time{}, bytes.NewReader(contents))
 	}))(r)
 }

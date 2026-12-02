@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"mime"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -1609,6 +1610,28 @@ func TestFilesAnswerRangeRequestsAndDownloadsAreNamed(t *testing.T) {
 	default:
 		t.Error("OnFinish didn't run once the response was sent")
 	}
+}
+
+func TestFilesHaveTheSameTypeOnEveryOperatingSystem(t *testing.T) {
+	// Windows' registry often maps .csv to Excel's type.
+	if err := mime.AddExtensionType(".csv", "application/vnd.ms-excel"); err != nil {
+		t.Fatal(err)
+	}
+	export := filepath.Join(t.TempDir(), "users.csv")
+	if err := os.WriteFile(export, []byte("id,name\n1,Taylor\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	c := client(t, func(r *web.Request) *web.Response {
+		if r.URL.Path == "/stream" {
+			return web.Attachment("users.csv", strings.NewReader("id,name\n1,Taylor\n"))
+		}
+
+		return web.Download(export, "")
+	})
+
+	c.Get("/").AssertOK().AssertHeader("Content-Type", "text/csv; charset=utf-8")
+	c.Get("/stream").AssertOK().AssertHeader("Content-Type", "text/csv; charset=utf-8")
 }
 
 func TestAJSONStreamThatFailsIsReportedAndCutShort(t *testing.T) {

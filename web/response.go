@@ -430,6 +430,10 @@ func serveContent(w http.ResponseWriter, r *Request, name string, modified time.
 			request.Header.Del(name)
 		}
 	}
+	// ServeContent would ask the operating system for the type.
+	if contentType := mediatype.ByExtension(filepath.Ext(name)); contentType != "" && w.Header().Get("Content-Type") == "" {
+		w.Header().Set("Content-Type", contentType)
+	}
 
 	http.ServeContent(w, request, name, modified, content)
 }
