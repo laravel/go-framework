@@ -252,7 +252,7 @@ On Typesense, primary keys are stored as text, so searches can't sort by the pri
 <a name="turbopuffer-engine"></a>
 #### Turbopuffer
 
-Turbopuffer matches whole words and treats the last word of the search terms as a prefix. Turbopuffer does not support sorting queries that have search terms, so `OrderBy`, `Latest`, and `Oldest` return an error there unless the search terms are blank.
+Turbopuffer matches whole words and treats the last word of the search terms as a prefix. Turbopuffer does not support sorting queries that have search terms, so `OrderBy`, `Latest`, and `Oldest` return an error there unless the search terms are blank, and even then it orders by only one attribute.
 
 <a name="naming-the-index"></a>
 ### Naming the index
@@ -328,7 +328,7 @@ ids, err := search.Query[models.Post]("carbonara").Keys(r)
 <a name="filtering-and-ordering"></a>
 ### Filtering and ordering
 
-A search accepts the same filter conditions as a model query. Use `WhereEq`, `WhereNe`, `WhereLt`, `WhereLe`, `WhereGt`, and `WhereGe` to compare a column with a value, and `WhereIn` or `WhereNotIn` to compare against a slice of values:
+Use `WhereEq`, `WhereNe`, `WhereLt`, `WhereLe`, `WhereGt`, and `WhereGe` to compare a column with a value, and `WhereIn` or `WhereNotIn` to compare against a slice of values:
 
 ```go
 posts, err := search.Query[models.Post](terms).
