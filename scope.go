@@ -95,6 +95,10 @@ func (a appScope) Services() []any {
 	return a.app.services
 }
 
+func (a appScope) Routes() []web.Route {
+	return a.app.Routes()
+}
+
 func (a appScope) Cache() *cache.Cache {
 	return a.app.cache
 }

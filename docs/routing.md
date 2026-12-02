@@ -221,6 +221,8 @@ laravel route:list
 
 You may also add a few options to the command. `--middleware` (or `-v`) shows each route's middleware, and `--json` prints the list as JSON for scripts and other tools. To see only some of your routes, filter the list by URI with `--path=admin`, by name with `--name=users`, by handler with `--handler=photos`, or by method with `--method=POST`.
 
+To read the same list in Go, such as from a command or a [package](packages.md#commands), pass a request or a command's `ctx` to `laravel.RoutesOf`, which returns each route's name, URI, methods, handler, and middleware.
+
 <a name="route-parameters"></a>
 ## Route parameters
 

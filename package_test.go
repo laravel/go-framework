@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -992,4 +993,60 @@ func TestOptionsRegisterNamedStoresRespectEnvAndTestDefaults(t *testing.T) {
 	if _, ok, err := cache.Get[string](isolated.Context(), "k"); err != nil || ok {
 		t.Fatalf("isolated cache.Get = (%v, %v), want miss", ok, err)
 	}
+}
+
+// listRoutes is a package command that prints the application's routes from
+// its ctx, as a package such as Ziggy would read them.
+type listRoutes struct{}
+
+func (listRoutes) Name() string        { return "pkg:routes" }
+func (listRoutes) Description() string { return "List the application's routes" }
+func (listRoutes) Run(ctx context.Context, out *console.Console) error {
+	for _, route := range laravel.RoutesOf(ctx) {
+		out.Line(route.Name + " " + route.URI)
+	}
+
+	return nil
+}
+
+func TestAPackageCommandReadsTheApplicationsRoutes(t *testing.T) {
+	var app *laravel.App
+	client := laraveltest.New(t, laravel.Options{
+		Packages: []laravel.Package{&quotes{}, registerFunc(func(app *laravel.Registrar) { app.Commands(listRoutes{}) })},
+		Services: func(_ *config.Env, built *laravel.App) any {
+			app = built
+			return nil
+		},
+		Routes: laravel.Routes{
+			Web: func(route *routing.Router, _ *config.Config) {
+				route.Prefix("/admin").Name("admin.").Get("/users", recall).Name("users.index")
+				route.Get("/routes", func(r *web.Request) *web.Response {
+					return web.Text(strconv.Itoa(len(laravel.RoutesOf(r))))
+				})
+			},
+			API: func(route *routing.Router, _ *config.Config) {
+				route.Get("/posts", recall).Name("posts.index")
+			},
+		},
+	})
+
+	command := client.Command("pkg:routes").AssertSuccessful()
+	for _, line := range []string{"inspire /inspire", "inspire.page /inspire/page", "admin.users.index /admin/users", "posts.index /api/posts"} {
+		command.AssertOutputContains(line)
+	}
+	if got, want := laravel.RoutesOf(client.Context()), app.Routes(); !reflect.DeepEqual(got, want) {
+		t.Errorf("RoutesOf returned %v, want %v as App.Routes does", got, want)
+	}
+	client.Get("/routes").AssertOK().AssertSee(strconv.Itoa(len(app.Routes())))
+}
+
+func TestRoutesOfAContextWithoutTheApplicationPanicsWithTheFix(t *testing.T) {
+	defer func() {
+		message, _ := recover().(string)
+		if want := "laravel.RoutesOf needs the application's context"; !strings.HasPrefix(message, want) {
+			t.Errorf("the panic was %q, want one that starts %q", message, want)
+		}
+	}()
+
+	laravel.RoutesOf(t.Context())
 }
