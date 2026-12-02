@@ -79,8 +79,8 @@ Sometimes your code decides which parameters to pass as it runs, such as a link 
 
 ```go
 params := urls.Params{"page": 2}
-if search := r.URL.Query().Get("search"); search != "" {
-	params["search"] = search
+if filters.Search != "" {
+	params["search"] = filters.Search
 }
 
 link, err := urls.Route(r, "users.index", params)

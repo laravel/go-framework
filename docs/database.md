@@ -577,7 +577,7 @@ func AddShipping(ctx context.Context, id int64) error {
 	}
 
 	total = total.Add(numeric.MustParse("4.99"))
-	_, err := db.Exec(ctx, "update orders set total = ? where id = ?", total, id)
+	_, err = db.Exec(ctx, "update orders set total = ? where id = ?", total, id)
 
 	return err
 }
@@ -641,7 +641,7 @@ func Store(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	_, err := db.Exec(r, "insert into subscribers (email_address) values (?)", form.Email)
+	_, err = db.Exec(r, "insert into subscribers (email_address) values (?)", form.Email)
 	if db.IsUniqueViolation(err) {
 		return web.Invalid("email", "That email address is already subscribed.")
 	}

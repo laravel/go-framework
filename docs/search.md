@@ -727,7 +727,7 @@ Bulk query operations such as `db.Table("posts").Update` or `Insert` don't dispa
 
 ```go
 _, err := db.Table("posts").
-	Where("user_id", "=", user.ID).
+	WhereEq("user_id", user.ID).
 	Update(r, db.Values{"published": false})
 if err != nil {
 	return web.Fail(err)

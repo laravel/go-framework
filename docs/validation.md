@@ -34,7 +34,7 @@
 - [Custom messages and labels](#custom-messages-and-labels)
 - [Custom rules](#custom-rules)
     - [Querying the database](#querying-the-database)
-    - [Validating data without a request](#validating-data-without-a-request)
+- [Validating data without a request](#validating-data-without-a-request)
 - [Testing](#testing)
 
 <a name="introduction"></a>
@@ -1760,9 +1760,9 @@ func (ValidCoupon) Validate(ctx context.Context, field validation.Field) error {
 `db.Table` queries the request's database, inside the request's transaction when it has one. Put cheap rules first and add `rule.Bail`, so input that's already invalid never reaches the query. Return any error other than `field.Fail`'s, such as a failed query, as it is. It stops validation and reaches your error handler, rather than showing up as a field error.
 
 <a name="validating-data-without-a-request"></a>
-### Validating data without a request
+## Validating data without a request
 
-Sometimes you'll need to check data that didn't come from a request, such as each row of a CSV file that a console command imports. Fill your struct and pass a pointer to it to `validation.Validate`. It reads the struct's fields directly and runs its `Rules` method, as `r.Validate` does for a form. `Unique` and `Exists` query the database that `ctx` carries:
+To validate data that didn't come from an HTTP request, such as each row of a CSV file imported by a console command, fill your struct and pass a pointer to it to `validation.Validate`. It reads the struct's fields directly and runs its `Rules` method, as `r.Validate` does for a form. `Unique` and `Exists` query the database that `ctx` carries:
 
 ```go
 package imports

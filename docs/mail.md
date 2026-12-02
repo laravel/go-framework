@@ -778,7 +778,7 @@ MAIL_MAILER=postmark
 POSTMARK_TOKEN=pm_123
 ```
 
-A mailer in `Mailers` with the name of one of Laravel's own, such as `ses`, replaces Laravel's mailer. If you're shipping a reusable transport in a [package](packages.md), add the mailer from the package's `Register` method with `app.Mailer("postmark", transport)` instead. An application's own mailer with the same name wins.
+Registering a mailer with the name of one of Laravel's built-in mailers, such as `ses`, replaces Laravel's mailer. If you're shipping a reusable transport in a [package](packages.md), add the mailer from the package's `Register` method with `app.Mailer("postmark", transport)` instead. An application's own mailer with the same name wins.
 
 A custom transport may also define provider-specific options, like Resend's templates and topics. An option is a type whose `TransportOption` method returns the option's name. A queued email holds its options as JSON, so the option's type must encode to JSON:
 

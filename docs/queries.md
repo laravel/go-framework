@@ -581,7 +581,14 @@ byTitle := newest.Reorder().OrderBy("title")
 To sort in a direction from the request, such as `?direction=desc`, parse it with `db.ParseDirection` and pass it to `OrderByDirection`. It accepts `asc` and `desc` in any case, and anything else is an error that responds with a `400`:
 
 ```go
-direction, err := db.ParseDirection(cmp.Or(r.URL.Query().Get("direction"), "asc"))
+var params struct {
+	Direction string `json:"direction"`
+}
+if err := r.QueryInto(&params); err != nil {
+	return web.Fail(err)
+}
+
+direction, err := db.ParseDirection(cmp.Or(params.Direction, "asc"))
 if err != nil {
 	return web.Fail(err)
 }
@@ -639,7 +646,7 @@ func Search(r *web.Request) *web.Response {
 
 	posts, err := db.Table("posts").
 		When(filters.Title != "", func(q *db.Query) *db.Query {
-			return q.Where("title", "like", "%"+filters.Title+"%")
+			return q.WhereLike("title", "%"+filters.Title+"%", false)
 		}).
 		When(filters.Author != 0, func(q *db.Query) *db.Query {
 			return q.WhereEq("user_id", filters.Author)

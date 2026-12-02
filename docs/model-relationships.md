@@ -90,7 +90,7 @@ import (
 func Show(r *web.Request) *web.Response {
 	post, err := model.Query[models.Post]().
 		With("user", "comments").
-		Find(r, r.PathValue("post"))
+		FromRoute(r, "post")
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -279,7 +279,7 @@ A `has_one` relationship with `of_many` works like any other `has_one` relations
 ```go
 waiting, err := model.Query[models.User]().
 	WhereHas("latest_order", func(q *model.Builder[models.Order]) *model.Builder[models.Order] {
-		return q.Where("status", "=", "pending")
+		return q.WhereEq("status", "pending")
 	}).
 	With("latest_order").
 	Get(r)
@@ -334,7 +334,7 @@ You may use a through relationship with `With`, `WithCount`, `Has`, `WhereHas`, 
 
 ```go
 deployments, err := model.Related[models.Deployment](&project, "deployments").
-	Where("environments.name", "=", "production").
+	WhereEq("environments.name", "production").
 	Get(r)
 ```
 
@@ -378,7 +378,7 @@ A `belongs_to_many` scope may also filter by the columns of the join table. For 
 ```go
 // models/role.go
 func (Role) Administered(q *model.Builder[Role]) *model.Builder[Role] {
-	return q.Where("role_user.level", "=", "admin")
+	return q.WhereEq("role_user.level", "admin")
 }
 ```
 
@@ -449,7 +449,7 @@ Counting and deleting related rows follow the same pattern:
 ```go
 count, err := model.Related[models.Post](user, "posts").Count(r)
 
-deleted, err := model.Related[models.Post](user, "posts").Where("votes", "<", -10).Delete(r)
+deleted, err := model.Related[models.Post](user, "posts").WhereLt("votes", -10).Delete(r)
 ```
 
 Laravel joins your conditions to the condition that keeps this user's posts with `and`. A condition that you add with `OrWhere` would be joined with `or` instead, and would match other users' posts too. To combine conditions with `or`, put them in a `WhereGroup`. For example, this query reads the user's popular posts and their posts titled "Hello", and never another user's post:
@@ -457,7 +457,7 @@ Laravel joins your conditions to the condition that keeps this user's posts with
 ```go
 posts, err := model.Related[models.Post](user, "posts").
 	WhereGroup(func(q *model.Builder[models.Post]) *model.Builder[models.Post] {
-		return q.Where("votes", ">", 100).OrWhere("title", "=", "Hello")
+		return q.WhereGt("votes", 100).OrWhereEq("title", "Hello")
 	}).
 	Get(r)
 ```
@@ -496,7 +496,7 @@ When a filter needs more than one condition, a scope, or a `morph_to` relationsh
 ```go
 popular, err := model.Query[models.User]().
 	WhereHas("posts", func(q *model.Builder[models.Post]) *model.Builder[models.Post] {
-		return q.Where("votes", ">", 10).WhereNotNull("published_at")
+		return q.WhereGt("votes", 10).WhereNotNull("published_at")
 	}).
 	Get(r)
 ```
@@ -537,7 +537,7 @@ To count only some of the related models, use `WhereHasCount`, which also takes 
 ```go
 popular, err := model.Query[models.User]().
 	WhereHasCount("posts", ">=", 3, func(q *model.Builder[models.Post]) *model.Builder[models.Post] {
-		return q.Where("votes", ">", 10)
+		return q.WhereGt("votes", 10)
 	}).
 	Get(r)
 ```
@@ -622,7 +622,7 @@ users, err := model.Query[models.User]().
 			Latest("published_at").
 			Limit(3).
 			WithQuery("comments", func(q *model.Builder[models.Comment]) *model.Builder[models.Comment] {
-				return q.Where("approved", "=", true)
+				return q.WhereEq("approved", true)
 			})
 	}).
 	Get(r)
@@ -665,7 +665,7 @@ To count only some of the related models, use `WithCountQuery`. Like `WithQuery`
 ```go
 posts, err := model.Query[models.Post]().
 	WithCountQuery("comments", func(q *model.Builder[models.Comment]) *model.Builder[models.Comment] {
-		return q.Where("approved", "=", true)
+		return q.WhereEq("approved", true)
 	}).
 	Get(r)
 ```
@@ -800,7 +800,7 @@ These functions load into one model at a time. When you read many models, add `W
 Once a relationship is loaded, its field holds the related models, so you read them as you read any other field: `post.User` is a `*User`, and `post.Comments` is a `[]Comment` that you may range over:
 
 ```go
-post, err := model.Query[models.Post]().With("user", "comments").Find(r, r.PathValue("post"))
+post, err := model.Query[models.Post]().With("user", "comments").FromRoute(r, "post")
 if err != nil {
 	return web.Fail(err)
 }
@@ -1122,7 +1122,7 @@ When you load the relationship, Laravel reads each role's join row along with th
 
 ```go
 func Show(r *web.Request) *web.Response {
-	user, err := model.Query[models.User]().With("roles").Find(r, r.PathValue("user"))
+	user, err := model.Query[models.User]().With("roles").FromRoute(r, "user")
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -1164,7 +1164,7 @@ Sometimes you need only the related models whose join rows match a condition, su
 ```go
 users, err := model.Query[models.User]().
 	WithQuery("roles", func(q *model.Builder[models.UserRole]) *model.Builder[models.UserRole] {
-		return q.Where("role_user.level", "=", "owner").Latest("role_user.created_at")
+		return q.WhereEq("role_user.level", "owner").Latest("role_user.created_at")
 	}).
 	Get(r)
 ```
@@ -1174,7 +1174,7 @@ To find the users who own any role, filter `WhereHas` by the join table's column
 ```go
 owners, err := model.Query[models.User]().
 	WhereHas("roles", func(q *model.Builder[models.Role]) *model.Builder[models.Role] {
-		return q.Where("role_user.level", "=", "owner")
+		return q.WhereEq("role_user.level", "owner")
 	}).
 	Get(r)
 ```
@@ -1183,8 +1183,8 @@ To check one user's level without loading their roles, such as in an [ability th
 
 ```go
 isOwner, err := model.Related[models.Role](&user, "roles").
-	Where("name", "=", "billing").
-	Where("role_user.level", "=", "owner").
+	WhereEq("name", "billing").
+	WhereEq("role_user.level", "owner").
 	Exists(r)
 ```
 
@@ -1296,7 +1296,7 @@ A `morph_one` relationship follows the same pattern as `morph_many` when a paren
 You may use `morph_many` and `morph_one` relationships with `With`, `Has`, `WhereHas`, `WithCount`, `model.Related`, and `model.CreateRelated`, as you would `has_many` and `has_one` relationships. They read only the rows whose type column holds the parent's morph name, so a video's comments never show up under the post with the same ID:
 
 ```go
-post, err := model.Query[models.Post]().With("comments", "image").Find(r, r.PathValue("post"))
+post, err := model.Query[models.Post]().With("comments", "image").FromRoute(r, "post")
 if err != nil {
 	return web.Fail(err)
 }
@@ -1372,7 +1372,7 @@ You may filter by a `morph_to` relationship as you filter by other relationships
 ```go
 aboutGo, err := model.Query[models.Comment]().
 	WhereHas("commentable", func(q *model.Builder[models.Post]) *model.Builder[models.Post] {
-		return q.Where("title", "like", "%Go%")
+		return q.WhereLike("title", "%Go%", false)
 	}).
 	Get(r)
 ```
@@ -1382,10 +1382,10 @@ To match more than one kind of parent in one query, join a second `WhereHas` wit
 ```go
 aboutGo, err := model.Query[models.Comment]().
 	WhereHas("commentable", func(q *model.Builder[models.Post]) *model.Builder[models.Post] {
-		return q.Where("title", "like", "%Go%")
+		return q.WhereLike("title", "%Go%", false)
 	}).
 	OrWhereHas("commentable", func(q *model.Builder[models.Video]) *model.Builder[models.Video] {
-		return q.Where("name", "like", "%Go%")
+		return q.WhereLike("name", "%Go%", false)
 	}).
 	Get(r)
 ```
@@ -1402,7 +1402,7 @@ To filter by the kind of parent without a model in hand, compare the type column
 
 ```go
 onVideos, err := model.Query[models.Comment]().
-	Where("commentable_type", "=", model.MorphName[models.Video]()).
+	WhereEq("commentable_type", model.MorphName[models.Video]()).
 	Get(r)
 ```
 
@@ -1529,7 +1529,7 @@ When you return a model as JSON, such as with `web.JSON` or in [Inertia](inertia
 
 ```go
 func Show(r *web.Request) *web.Response {
-	user, err := model.Query[models.User]().With("posts").Find(r, r.PathValue("user"))
+	user, err := model.Query[models.User]().With("posts").FromRoute(r, "user")
 	if err != nil {
 		return web.Fail(err)
 	}

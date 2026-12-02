@@ -24,7 +24,7 @@
 <a name="introduction"></a>
 ## Introduction
 
-Sometimes your application needs another program to do part of its work. For example, you may run `ffmpeg` to make a thumbnail of an uploaded video, or `git` to pull the latest code during a deploy. Laravel's `process` package runs the program and gives you its output and exit code. It stops a program that runs too long or whose request has ended, and it lets you fake processes in your tests, so your test suite never depends on the programs installed on your machine.
+Laravel's `process` package runs external programs (such as `ffmpeg` to generate a video thumbnail or `git` during a deploy) and gives you their output and exit code. It stops a program that exceeds its timeout or whose request has ended, and lets you fake processes in tests so your suite never depends on binaries installed on the host machine.
 
 Every process takes a context, which carries your application. A handler passes `r`, and a job, listener, or command passes the `ctx` it received. Because each process runs through your application, your tests' [fakes](#testing) can answer every one of them.
 

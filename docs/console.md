@@ -1,7 +1,6 @@
 # Console
 
 - [Introduction](#introduction)
-- [Clearing the cache](#clearing-the-cache)
 - [Writing commands](#writing-commands)
     - [Arguments and options](#arguments-and-options)
     - [Exit status](#exit-status)
@@ -39,17 +38,6 @@ laravel help route:list       # show a command's help
 In production, you run the binary you built with the same arguments, such as `./app migrate --force`.
 
 Every command receives a context that carries your application, so `config.From(ctx)`, your database queries, and your [log channels](logging.md) work as they do in handlers. Because there is no incoming HTTP request, a command has no session or cookies.
-
-<a name="clearing-the-cache"></a>
-## Clearing the cache
-
-After a deploy that changes what your application caches, you may want to start from an empty cache. The `cache:clear` command removes every value from your application's [cache](cache.md) store:
-
-```shell
-laravel cache:clear
-```
-
-The default `memory` store lives inside each process, so `cache:clear` can't empty the `memory` store of a server that's already running. Restart the server instead.
 
 <a name="writing-commands"></a>
 ## Writing commands

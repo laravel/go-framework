@@ -281,6 +281,7 @@ import (
 )
 
 type MemcachedStore struct {
+	Addr     string
 	Lifetime time.Duration
 	// Your Memcached client...
 }

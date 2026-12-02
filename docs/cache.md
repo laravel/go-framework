@@ -287,7 +287,7 @@ err := cache.Forget(r, "user:42:name")
 err = cache.Flush(r)
 ```
 
-You may also flush the default store, or a store by name, using the [`cache:clear`](console.md#clearing-the-cache) command:
+You may also flush the default store, or a store by name, using the `cache:clear` command:
 
 ```shell
 laravel cache:clear

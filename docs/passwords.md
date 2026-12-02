@@ -13,7 +13,7 @@
 <a name="introduction"></a>
 ## Introduction
 
-Most web applications let users reset a forgotten password. For example, a user who can't remember their password asks for a reset link on your forgot password page, opens the email that Laravel sends them, and picks a new password. Laravel creates and checks the reset tokens, sends the email, and saves the new password, while your application stays in charge of the routes and forms.
+Laravel includes password reset support for creating and verifying reset tokens, emailing reset links, and updating hashed passwords while leaving the routes and forms under your application's control.
 
 Before getting started, set up [authentication](authentication.md) so users can log in.
 

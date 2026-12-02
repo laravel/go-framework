@@ -1246,7 +1246,7 @@ When you test a handler and only need to know that it started a workflow, call `
 
 ```go
 func TestRegisteringStartsOnboarding(t *testing.T) {
-	client := laraveltest.New(t, bootstrap.Options())
+	client := tests.New(t)
 	started := workflowtest.New(client)
 
 	client.Post("/register", url.Values{"email": {"taylor@laravel.com"}}).
@@ -1266,7 +1266,7 @@ The fake also has `AssertStartedTimes`, `AssertNotStarted`, and `AssertNothingSt
 
 ```go
 func TestOnboardingSendsTipsWhenTheUserHasNoProjects(t *testing.T) {
-	client := laraveltest.New(t, bootstrap.Options())
+	client := tests.New(t)
 	sent := mailtest.New(client)
 	user := client.Create(factories.User)
 
@@ -1302,7 +1302,7 @@ When a workflow waits with `WaitFor` or reads an inbox, check its token with `ru
 
 ```go
 func TestApprovedExpensesArePaidOut(t *testing.T) {
-	client := laraveltest.New(t, bootstrap.Options())
+	client := tests.New(t)
 	token := workflows.DecisionFor(42)
 
 	run := workflowtest.Start(client, workflows.ApproveExpense{ExpenseID: 42})

@@ -8,6 +8,7 @@
     - [Naming pages](#naming-pages)
 - [Logging users in](#logging-users-in)
     - [Attempting a login](#attempting-a-login)
+    - [Throttling login attempts](#throttling-login-attempts)
     - [Remembering users](#remembering-users)
     - [Logging in a user you already have](#logging-in-a-user-you-already-have)
     - [Handling a failed login yourself](#handling-a-failed-login-yourself)
@@ -24,7 +25,7 @@
 <a name="introduction"></a>
 ## Introduction
 
-Most web applications let their users log in, and keep some pages, such as a dashboard or account settings, for logged-in users. Laravel checks passwords, keeps users logged in with the [session](session.md) and a "remember me" cookie, [resets forgotten passwords](passwords.md), and [verifies email addresses](verification.md). Your application provides the pages and the forms. If you'd like users to log in with Google, GitHub, or Microsoft, check out the [social login guide](social-login.md).
+Laravel includes session-based authentication for checking passwords, keeping users logged in with the [session](session.md) and a "remember me" cookie, [resetting forgotten passwords](passwords.md), and [verifying email addresses](verification.md). Your application provides the pages and forms. If you'd like users to log in with Google, GitHub, or Microsoft, check out the [social login guide](social-login.md).
 
 Authentication works through middleware and a set of user queries. The `auth.Session` middleware identifies the user for each request from the session cookie on `web` routes, while the queries load that user from storage, typically your `users` table. For API clients that send a token instead of a session cookie, you may write a [request guard](#stateless-authentication).
 
@@ -228,8 +229,51 @@ On success, `Attempt` gives the session a new ID and stores the user in it. `aut
 
 Laravel hashes passwords with bcrypt. When you raise `BCRYPT_ROUNDS`, `Attempt` hashes the user's password again with the new rounds the next time they log in, as [Hashing](hashing.md#determining-if-a-password-needs-to-be-rehashed) describes.
 
-> [!NOTE]
-> Throttle your login route, so an attacker can't try thousands of passwords a minute. [Rate limiting](rate-limiting.md#counting-only-some-attempts) shows a login handler that allows 5 failed attempts a minute.
+<a name="throttling-login-attempts"></a>
+### Throttling login attempts
+
+Throttle your login handler so an attacker can't try thousands of passwords a minute. To count only failed attempts and clear the counter once the user signs in, check the [rate limit](rate-limiting.md#counting-only-some-attempts) before calling `auth.Attempt` and call `rate.Hit` only on failure:
+
+```go
+package sessions
+
+import (
+	"errors"
+	"strings"
+
+	"go.laravel.com/auth"
+	"go.laravel.com/rate"
+	"go.laravel.com/web"
+)
+
+func Store(r *web.Request) *web.Response {
+	form, err := r.Validate[Login]()
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	limit := rate.PerMinute(5)
+	key := "login:" + strings.ToLower(form.Email) + "|" + r.IP()
+
+	if _, err := rate.Check(r, key, limit); err != nil {
+		if tooMany, ok := errors.AsType[*rate.TooManyAttemptsError](err); ok {
+			return web.Fail(tooMany.On("email", "Too many login attempts. Please try again later."))
+		}
+
+		return web.Fail(err)
+	}
+
+	if err := auth.Attempt(r, form.Email, form.Password, form.Remember); err != nil {
+		_, _ = rate.Hit(r, key, limit)
+
+		return web.Fail(err)
+	}
+
+	_ = rate.Clear(r, key)
+
+	return auth.RedirectIntendedRoute("dashboard")
+}
+```
 
 <a name="remembering-users"></a>
 ### Remembering users
@@ -352,7 +396,7 @@ func Store(r *web.Request) *web.Response {
 <a name="retrieving-the-logged-in-user"></a>
 ## Retrieving the logged-in user
 
-Most pages need the user who's looking at them, to greet them by name or to show their own orders. In a handler, `r.User` returns the logged-in user, or nil for a guest. Name your user type in brackets:
+In a handler, call `r.User` with your user type to retrieve the logged-in user, or `nil` for a guest:
 
 ```go
 package dashboard

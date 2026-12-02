@@ -9,6 +9,7 @@
     - [Listing tasks](#listing-tasks)
 - [Frequencies and constraints](#frequencies-and-constraints)
     - [Additional constraints](#additional-constraints)
+    - [Timezones](#timezones)
 - [Preventing overlap](#preventing-overlap)
 - [Running on one runner](#running-on-one-runner)
     - [Naming tasks](#naming-tasks)
@@ -19,7 +20,6 @@
 - [Task hooks](#task-hooks)
 - [Events](#events)
 - [Scheduling from packages](#scheduling-from-packages)
-- [Ticks](#ticks)
 - [Testing](#testing)
 
 <a name="introduction"></a>
@@ -211,6 +211,19 @@ s.Command("emails:send").Daily().Skip(func(ctx context.Context) (bool, error) {
 })
 ```
 
+<a name="timezones"></a>
+### Timezones
+
+The scheduler evaluates all times in UTC. If a task must follow a local timezone across daylight saving transitions, such as sending a report at 8:00 AM Chicago time all year, schedule both candidate UTC hours and check the local hour in a `When` predicate:
+
+```go
+chicago, _ := time.LoadLocation("America/Chicago")
+
+s.Command("reports:send").TwiceDaily(13, 14).When(func(ctx context.Context) (bool, error) {
+	return date.Now(ctx).In(chicago).Hour() == 8, nil
+})
+```
+
 <a name="preventing-overlap"></a>
 ## Preventing overlap
 
@@ -291,7 +304,7 @@ s.Command("orders:sync").EveryTenSeconds()
 
 When a sub-minute task is due, `schedule:run` keeps running for the rest of the minute and repeats the task within it. The other frequency methods still pick the minutes, so `EveryTenSeconds().Weekdays()` repeats only on weekdays. If a repeat comes due while the previous run is still going, the scheduler skips that repeat. Keep sub-minute tasks short by [scheduling a queued job](#scheduling-queued-jobs) for longer work, and use [`OnOneRunner`](#running-on-one-runner) when several servers run the scheduler.
 
-For work that repeats inside each server process, such as flushing counts buffered in memory, use a [tick](#ticks) instead. Ticks run inside `serve` and need no cron entry.
+For work that repeats inside each server process, such as flushing counts buffered in memory, use a [tick](tasks.md#ticks) instead. Ticks run inside `serve` and need no cron entry.
 
 <a name="interrupting-sub-minute-tasks"></a>
 ### Interrupting sub-minute tasks
@@ -410,11 +423,6 @@ func (Package) Register(app *laravel.Registrar) error {
 ```
 
 Here, `GenerateReport` is the package's command. To learn more about writing packages, check out the [package guide](packages.md).
-
-<a name="ticks"></a>
-## Ticks
-
-For work that repeats every few seconds inside each server process, such as flushing buffered view counts from memory, use a tick instead of the scheduler. To learn more, check out the concurrency and tasks guide's section on [ticks](tasks.md#ticks).
 
 <a name="testing"></a>
 ## Testing

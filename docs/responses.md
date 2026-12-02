@@ -527,18 +527,13 @@ package invoices
 import (
 	"net/http"
 
+	"go.laravel.com/httpclient"
 	"go.laravel.com/web"
 )
 
 func Download(r *web.Request) *web.Response {
-	request, err := http.NewRequestWithContext(
-		r, http.MethodGet, "https://billing.example.com/invoices/7.pdf", nil,
-	)
-	if err != nil {
-		return web.Fail(err)
-	}
-
-	invoice, err := http.DefaultClient.Do(request)
+	invoice, err := httpclient.EnsureSuccessful().
+		Stream(r, http.MethodGet, "https://billing.example.com/invoices/7.pdf")
 	if err != nil {
 		return web.Fail(err)
 	}

@@ -9,7 +9,7 @@
 - [Input](#input)
     - [Retrieving input](#retrieving-input)
     - [Query string input](#query-string-input)
-    - [The raw body and JSON](#the-raw-body)
+    - [The raw body and JSON](#the-raw-body-and-json)
     - [Old input](#old-input)
 - [Files](#files)
     - [Retrieving uploaded files](#retrieving-uploaded-files)
@@ -316,9 +316,7 @@ func Callback(r *web.Request) *web.Response {
 }
 ```
 
-If you only need a single raw query value without parsing or validation, you may also read `r.URL.Query().Get("name")` from the embedded `*http.Request`.
-
-<a name="the-raw-body"></a>
+<a name="the-raw-body-and-json"></a>
 ### The raw body and JSON
 
 `r.Validate` and `r.Bind` only read named fields, so they can't read a JSON body whose top level is an array or a single value, such as `[{"sku": "A-1", "quantity": 2}]`. To decode the JSON body directly into any type, call `r.JSON[T]()`, which returns a `400` error for empty or malformed JSON and leaves `r.Body` readable again (use `r.JSONInto(&dst)` to decode into an existing value):

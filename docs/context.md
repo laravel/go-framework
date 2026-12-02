@@ -124,7 +124,7 @@ type contextKey struct{}
 
 func Resolve(r *web.Request, next web.Next) *web.Response {
 	team, err := model.Query[models.Team]().
-		Where("slug", "=", r.PathValue("team")).
+		WhereEq("slug", r.PathValue("team")).
 		First(r)
 	if err != nil {
 		return web.Fail(err)
