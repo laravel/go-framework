@@ -650,18 +650,21 @@ func aggregated[V any](ctx context.Context, q *Query, format, column string) (V,
 
 // aggregate runs the function that format writes, with column in place of
 // its %s, over the matching rows. A query that groups, reads distinct rows,
-// limits them, or has a union is aggregated as a subquery.
+// filters groups with having, limits them, has a union, or locks rows on a
+// database with row locks is aggregated as a subquery.
 func (q *Query) aggregate(ctx context.Context, format, column string, dst any) error {
 	conn := q.conn(ctx)
 	c := q.clone()
 	c.orders, c.keys = nil, nil
-	// PostgreSQL refuses to lock the rows of an aggregate.
-	c.lock, c.wait = "", ""
+
+	derived := len(q.groups) > 0 || len(q.havings) > 0 || q.distinct || q.limit != nil || q.offset > 0 || len(q.unions) > 0
+	lockSubquery := !derived && q.lock != "" && conn.dialect != SQLite
 
 	var sql string
 	var args []any
 	var err error
-	if len(q.groups) > 0 || q.distinct || q.limit != nil || q.offset > 0 || len(q.unions) > 0 {
+	switch {
+	case derived:
 		c.orders = q.orders
 		var outer string
 		if outer, err = c.derivedAggregate(ctx, conn, format, column); err != nil {
@@ -669,7 +672,22 @@ func (q *Query) aggregate(ctx context.Context, format, column string, dst any) e
 		}
 		inner, innerArgs, innerErr := c.compileSelect(conn)
 		sql, args, err = "select "+outer+" from ("+inner+") as laravel_aggregate", innerArgs, innerErr
-	} else {
+	case lockSubquery:
+		outer := format
+		if column == "" {
+			c.columns = []selected{unnamed(fixed("1"))}
+		} else {
+			columnSQL, err := conn.dialect.column(column)
+			if err != nil {
+				return err
+			}
+			value := conn.dialect.Quote("laravel_value")
+			c.columns = []selected{unnamed(fixed(columnSQL + " as " + value))}
+			outer = fmt.Sprintf(format, value)
+		}
+		inner, innerArgs, innerErr := c.compileSelect(conn)
+		sql, args, err = "select "+outer+" from ("+inner+") as laravel_aggregate", innerArgs, innerErr
+	default:
 		fn := format
 		if column != "" {
 			columnSQL, err := conn.dialect.column(column)

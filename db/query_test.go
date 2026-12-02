@@ -1368,3 +1368,220 @@ func TestSometimesValuesAreUnwrappedAndOmittedInDBWrites(t *testing.T) {
 		}
 	})
 }
+
+func TestLockedAggregatesLockTheRowsTheyRead(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		published := func(q *db.DB) *db.Query {
+			return db.Table("dbtest_posts").On(q).WhereNotNull("published_at")
+		}
+		assertLocked := func(t *testing.T, label string) {
+			t.Helper()
+			if conn.Dialect() == db.SQLite {
+				return
+			}
+			other, err := conn.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer other.Rollback(ctx)
+			if _, err := published(other).LockForUpdate().NoWait().Count(ctx); db.FailureOf(err) != db.LockTimeout {
+				t.Errorf("%s: competing NoWait Count returned %v, want LockTimeout", label, err)
+			}
+		}
+
+		// Each aggregate runs in its own transaction so its lock is tested on its own.
+		tx, err := conn.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if count, err := published(tx).LockForUpdate().Count(ctx); err != nil || count != 2 {
+			t.Errorf("LockForUpdate Count = (%d, %v), want 2", count, err)
+		}
+		assertLocked(t, "Count")
+		_ = tx.Rollback(ctx)
+
+		tx, err = conn.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if maxVotes, err := published(tx).LockForUpdate().Max[*int64](ctx, "votes"); err != nil || maxVotes == nil || *maxVotes != 99 {
+			t.Errorf("LockForUpdate Max = (%v, %v), want 99", maxVotes, err)
+		}
+		assertLocked(t, "Max")
+		_ = tx.Rollback(ctx)
+
+		tx, err = conn.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if distinctVotes, err := published(tx).LockForUpdate().CountDistinct(ctx, "votes"); err != nil || distinctVotes != 2 {
+			t.Errorf("LockForUpdate CountDistinct = (%d, %v), want 2", distinctVotes, err)
+		}
+		assertLocked(t, "CountDistinct")
+		_ = tx.Rollback(ctx)
+
+		tx, err = conn.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sumVotes, err := published(tx).SharedLock().Sum[int64](ctx, "votes"); err != nil || sumVotes != 111 {
+			t.Errorf("SharedLock Sum = (%d, %v), want 111", sumVotes, err)
+		}
+		if conn.Dialect() != db.SQLite {
+			other, err := conn.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// A shared lock allows another shared lock without waiting.
+			if count, err := published(other).SharedLock().Count(ctx); err != nil || count != 2 {
+				t.Errorf("competing SharedLock Count = (%d, %v), want 2", count, err)
+			}
+			if _, err := published(other).LockForUpdate().NoWait().Count(ctx); db.FailureOf(err) != db.LockTimeout {
+				t.Errorf("SharedLock Sum: competing LockForUpdate returned %v, want LockTimeout", err)
+			}
+			_ = other.Rollback(ctx)
+		}
+		_ = tx.Rollback(ctx)
+
+		// Prior Select projections must not change what a plain locked aggregate reads.
+		tx, err = conn.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		if maxVotes, err := published(tx).Select("id").LockForUpdate().Max[*int64](ctx, "votes"); err != nil || maxVotes == nil || *maxVotes != 99 {
+			t.Errorf("Select(id) LockForUpdate Max = (%v, %v), want 99", maxVotes, err)
+		}
+		if maxVotes, err := published(tx).Select("id as votes").LockForUpdate().Max[*int64](ctx, "votes"); err != nil || maxVotes == nil || *maxVotes != 99 {
+			t.Errorf("Select(id as votes) LockForUpdate Max = (%v, %v), want 99", maxVotes, err)
+		}
+		if count, err := published(tx).SelectRaw("sum(votes) as total").LockForUpdate().Count(ctx); err != nil || count != 2 {
+			t.Errorf("SelectRaw(sum) LockForUpdate Count = (%d, %v), want 2", count, err)
+		}
+	})
+}
+
+func TestLockedAggregatesKeepTheLockOnDerivedQueries(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+
+		// Limited locked count locks only the limited rows.
+		tx, err := conn.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if count, err := db.Table("dbtest_posts").On(tx).OrderBy("id").Limit(2).LockForUpdate().Count(ctx); err != nil || count != 2 {
+			t.Errorf("limited LockForUpdate Count = (%d, %v), want 2", count, err)
+		}
+		if conn.Dialect() != db.SQLite {
+			other, err := conn.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if count, err := db.Table("dbtest_posts").On(other).WhereEq("id", 3).LockForUpdate().NoWait().Count(ctx); err != nil || count != 1 {
+				t.Errorf("row 3 past the limit returned (%d, %v), want 1", count, err)
+			}
+			if _, err := db.Table("dbtest_posts").On(other).WhereEq("id", 1).LockForUpdate().NoWait().Count(ctx); db.FailureOf(err) != db.LockTimeout {
+				t.Errorf("row 1 should be locked by limited Count, got %v", err)
+			}
+			_ = other.Rollback(ctx)
+		}
+		_ = tx.Rollback(ctx)
+
+		grouped := func(q *db.DB) *db.Query { return db.Table("dbtest_posts").On(q).GroupBy("user_id").LockForUpdate() }
+		distinct := func(q *db.DB) *db.Query {
+			return db.Table("dbtest_posts").On(q).Select("user_id").Distinct().SharedLock()
+		}
+		having := func(q *db.DB) *db.Query {
+			return db.Table("dbtest_posts").On(q).SelectRaw("sum(votes) as total").Having("sum(votes)", ">", 100).LockForUpdate()
+		}
+
+		if conn.Dialect() == db.Postgres {
+			// PostgreSQL rejects row locks with GROUP BY, DISTINCT, and HAVING, just as on Get.
+			for name, q := range map[string]*db.Query{
+				"grouped":  grouped(conn),
+				"distinct": distinct(conn),
+				"having":   having(conn),
+			} {
+				if _, err := q.Count(ctx); err == nil {
+					t.Errorf("%s locked Count succeeded on PostgreSQL, want an error", name)
+				}
+			}
+		} else {
+			for _, tc := range []struct {
+				name  string
+				query func(*db.DB) *db.Query
+				want  int
+			}{
+				{"grouped", grouped, 1},
+				{"distinct", distinct, 1},
+				{"having", having, 1},
+			} {
+				tx, err := conn.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got, err := tc.query(tx).Count(ctx); err != nil || got != tc.want {
+					t.Errorf("%s locked Count = (%d, %v), want %d", tc.name, got, err, tc.want)
+				}
+				if conn.Dialect() != db.SQLite {
+					other, err := conn.Begin(ctx)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, err := db.Table("dbtest_posts").On(other).WhereEq("id", 1).LockForUpdate().NoWait().Count(ctx); db.FailureOf(err) != db.LockTimeout {
+						t.Errorf("%s locked Count did not lock row 1: %v", tc.name, err)
+					}
+					_ = other.Rollback(ctx)
+				}
+				_ = tx.Rollback(ctx)
+			}
+		}
+
+		// Union queries can't lock rows on any dialect, including SQLite.
+		a := db.Table("dbtest_posts").On(conn).Select("id").WhereLt("votes", 50)
+		b := db.Table("dbtest_posts").On(conn).Select("id").WhereGt("votes", 100)
+		if _, err := a.Union(b).LockForUpdate().Count(ctx); err == nil || !strings.Contains(err.Error(), "can't lock its rows") {
+			t.Errorf("locked union Count returned %v, want union lock error", err)
+		}
+	})
+}
+
+func TestSQLiteLockedAggregateSkipsDerivedTable(t *testing.T) {
+	var queries []string
+	conn, err := db.Open(db.Config{
+		URL: "sqlite::memory:",
+		Listener: func(_ context.Context, q db.ExecutedQuery) {
+			queries = append(queries, q.SQL)
+		},
+	}, drivers...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	ctx := conn.Context(t.Context())
+	if _, err := conn.Exec(ctx, "create table items (id integer primary key, total integer not null)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(ctx, "insert into items (total) values (10), (25)"); err != nil {
+		t.Fatal(err)
+	}
+	queries = nil
+
+	if count, err := db.Table("items").On(conn).LockForUpdate().Count(ctx); err != nil || count != 2 {
+		t.Fatalf("Count = (%d, %v), want 2", count, err)
+	}
+	if maxTotal, err := db.Table("items").On(conn).Select("id as total").LockForUpdate().Max[int64](ctx, "total"); err != nil || maxTotal != 25 {
+		t.Fatalf("Max = (%d, %v), want 25", maxTotal, err)
+	}
+	if len(queries) != 2 {
+		t.Fatalf("ran %d queries (%v), want 2", len(queries), queries)
+	}
+	for _, sql := range queries {
+		if strings.Contains(sql, "laravel_aggregate") {
+			t.Errorf("SQLite wrapped a locked aggregate in a derived table: %s", sql)
+		}
+	}
+}

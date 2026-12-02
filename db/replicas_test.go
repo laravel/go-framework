@@ -105,6 +105,10 @@ func TestReadsGoToTheReplicaAndWritesToTheWriter(t *testing.T) {
 		if err != nil || len(names) != 1 || names[0] != "written" {
 			t.Errorf("%s outside a transaction read %v (%v), want the writer's row", name, names, err)
 		}
+		maxName, err := locked.Max[string](ctx, "name")
+		if err != nil || maxName != "written" {
+			t.Errorf("%s Max outside a transaction read %q (%v), want the writer's row", name, maxName, err)
+		}
 	}
 	if name, err := conn.SelectOne[string](ctx, "with servers as (select name from dbtest_servers) select name from servers"); err != nil || name != "written" {
 		t.Errorf("a with query read %q (%v), want the writer's row, since a with clause may write", name, err)
