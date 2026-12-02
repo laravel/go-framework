@@ -249,7 +249,7 @@ func isPluralAcronym(name string, lastIndex int, prev, last string) bool {
 // lower case.
 func matchCase(word, like string) string {
 	switch {
-	case like == strings.ToUpper(like) && len(like) > 1:
+	case like == strings.ToUpper(like) && like != strings.ToLower(like) && len(like) > 1:
 		return strings.ToUpper(word)
 	case unicode.IsUpper([]rune(like)[0]):
 		return UpperFirst(word)

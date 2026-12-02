@@ -138,6 +138,8 @@ func TestPlurals(t *testing.T) {
 		"user_canvas": "user_canvases",
 		"iPhone":      "iPhones",
 		"CHILD":       "CHILDREN",
+		"report_2024": "report_2024s",
+		"Version 10":  "Version 10s",
 	}
 	for word, plural := range plurals {
 		if got := str.Plural(word); got != plural {
