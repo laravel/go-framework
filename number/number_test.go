@@ -50,6 +50,20 @@ func TestNumbers(t *testing.T) {
 	}
 }
 
+func TestCurrenciesWithThreeDecimalPlaces(t *testing.T) {
+	for _, currency := range []string{"BHD", "IQD", "JOD", "KWD", "LYD", "OMR", "TND"} {
+		t.Run(currency, func(t *testing.T) {
+			want := "1.234 " + currency
+			if got := number.Currency(1.234, currency); got != want {
+				t.Errorf("Currency = %q, want %q", got, want)
+			}
+			if got := number.Cents(1234, currency); got != want {
+				t.Errorf("Cents = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 func TestOrdinals(t *testing.T) {
 	for n, want := range map[int]string{1: "1st", 2: "2nd", 3: "3rd", 4: "4th", 11: "11th", 12: "12th", 13: "13th", 22: "22nd", 101: "101st", 111: "111th"} {
 		if got := number.Ordinal(n); got != want {
