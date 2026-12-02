@@ -62,6 +62,40 @@ func TestStringsAreTrimmedExceptPasswords(t *testing.T) {
 	})
 }
 
+func TestInvisibleCharactersAreTrimmed(t *testing.T) {
+	type userBody struct {
+		Email    string  `json:"email"`
+		Name     string  `json:"name"`
+		Emoji    string  `json:"emoji"`
+		Bio      *string `json:"bio"`
+		Password string  `json:"password"`
+	}
+	client := serve(t, settings(), func(route *routing.Router) {
+		route.Post("/users", func(r *web.Request) *web.Response {
+			b, err := r.Bind[userBody]()
+			if err != nil {
+				return web.Fail(err)
+			}
+
+			return web.JSON(b)
+		})
+	}, middleware.TrimStrings{}, middleware.ConvertEmptyStrings{})
+
+	client.Post("/users", url.Values{
+		"email":    {"\u200btaylor@example.com\u200b "},
+		"name":     {"\ufeff\u2060Taylor\u00ad\u200e"},
+		"emoji":    {" \U0001F469\u200d\U0001F4BB "},
+		"bio":      {"\u200b\u00a0"},
+		"password": {"\u200bsecret "},
+	}).AssertJSON(map[string]any{
+		"email":    "taylor@example.com",
+		"name":     "Taylor",
+		"emoji":    "\U0001F469\u200d\U0001F4BB",
+		"bio":      nil,
+		"password": "\u200bsecret ",
+	})
+}
+
 func TestEmptyStringsBecomeNil(t *testing.T) {
 	type userBody struct {
 		Name     string  `json:"name"`

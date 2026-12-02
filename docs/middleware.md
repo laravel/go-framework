@@ -314,7 +314,7 @@ A new Laravel application comes with several middleware already registered. Some
 | `TrustHosts` | Global | Rejects requests for [hosts your application doesn't serve](#trusting-hosts). |
 | `HandleCORS` | Global | Answers [cross-origin requests](routing.md#cors) to your API. |
 | `SpoofMethods` | Global | Lets [HTML forms](routing.md#form-method-spoofing) send `PUT`, `PATCH`, and `DELETE` requests. |
-| `TrimStrings` | Global | Trims whitespace from string input, except passwords. |
+| `TrimStrings` | Global | Trims whitespace and invisible characters from string input, except passwords. |
 | `ConvertEmptyStrings` | Global | Turns empty string input into `nil`, so a blank field reads as missing. |
 | `EncryptCookies` | `web` | Encrypts the [cookies](cookies.md) you set, and decrypts them when they come back. |
 | `StartSession` | `web` | Loads the [session](session.md) before the request and saves it after. |
