@@ -1,4 +1,4 @@
-# Database: models
+# Database: Models
 
 - [Introduction](#introduction)
 - [Declaring models](#declaring-models)

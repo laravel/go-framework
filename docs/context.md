@@ -1,4 +1,4 @@
-# The context
+# The Context
 
 - [Introduction](#introduction)
     - [Where each context comes from](#where-each-context-comes-from)

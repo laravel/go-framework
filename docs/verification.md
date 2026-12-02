@@ -1,4 +1,4 @@
-# Email verification
+# Email Verification
 
 - [Introduction](#introduction)
 - [Setting up verification](#setting-up-verification)

@@ -1,4 +1,4 @@
-# CSRF protection
+# CSRF Protection
 
 - [Introduction](#introduction)
 - [How Laravel protects your application](#how-laravel-protects-your-application)

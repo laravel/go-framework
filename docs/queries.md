@@ -1,4 +1,4 @@
-# Database: query builder
+# Database: Query Builder
 
 - [Introduction](#introduction)
 - [Running queries](#running-queries)

@@ -1,4 +1,4 @@
-# URL generation
+# URL Generation
 
 - [Introduction](#introduction)
 - [Configuration](#configuration)

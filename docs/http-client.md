@@ -1,4 +1,4 @@
-# HTTP client
+# HTTP Client
 
 - [Introduction](#introduction)
 - [Making requests](#making-requests)

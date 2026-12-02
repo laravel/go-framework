@@ -1,4 +1,4 @@
-# Strings and numbers
+# Strings and Numbers
 
 - [Introduction](#introduction)
 - [Available functions](#available-functions)

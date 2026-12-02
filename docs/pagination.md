@@ -1,4 +1,4 @@
-# Database: pagination
+# Database: Pagination
 
 - [Introduction](#introduction)
 - [Basic usage](#basic-usage)

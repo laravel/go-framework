@@ -1,4 +1,4 @@
-# Dates and time
+# Dates and Time
 
 - [Introduction](#introduction)
 - [The current time](#the-current-time)

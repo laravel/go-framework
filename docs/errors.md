@@ -1,4 +1,4 @@
-# Error handling
+# Error Handling
 
 - [Introduction](#introduction)
 - [Debug mode](#debug-mode)

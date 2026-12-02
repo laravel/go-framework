@@ -1,4 +1,4 @@
-# Asset bundling (Vite)
+# Asset Bundling (Vite)
 
 - [Introduction](#introduction)
 - [Running Vite](#running-vite)
