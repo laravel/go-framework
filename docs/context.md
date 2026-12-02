@@ -88,6 +88,8 @@ if tenant, ok := log.Value(ctx, "tenant"); ok {
 }
 ```
 
+A log value is a label for your log lines, not the tenant the request acts as. To decide which tenant or team a request acts as, load the record in a middleware and keep it under a private context key, as the `teams.Resolve` middleware does in [adding values of your own](#adding-values-of-your-own).
+
 A [queued job](queues.md) starts with the log values of the context that dispatched it, so the job's log lines carry the same tenant as the request. When the request reports a server error, the report carries the log values too, and your [report hook](errors.md#reporting-errors) may read them with `log.Attrs(r)`, such as to tag the error in your error tracker. To see how log values look in your log files, check out the logging guide's section on [adding context](logging.md#adding-context).
 
 <a name="hidden-values"></a>
@@ -165,6 +167,8 @@ var UserCount = laravel.Once(func(ctx context.Context) (int, error) {
 ```
 
 A handler calls `models.UserCount(r)`. The function runs once even when several goroutines ask at the same time. The result is only remembered for the current request, so the next request runs the function again, and each job attempt, command, and run of a scheduled task remembers results of its own. `Once` remembers an error like any other result, so a failed query isn't run again until the next request. A call that panics, or that fails because its context ended, isn't remembered.
+
+The result is shared by every context derived from the request, job attempt, or command, whatever values those contexts carry. If the function's result depends on a context value, such as the current team, use [`laravel.OnceFor`](#keyed-values) with that value as the key.
 
 Every caller gets the same result, so when the function returns a pointer, a slice, or a map, every caller shares what it points to. Don't change that value in one caller, or copy it before you change it.
 

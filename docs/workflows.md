@@ -306,7 +306,7 @@ id, err := workflow.DelayUntil(team.TrialEndsAt).
 	Start(r, workflows.ConvertTrial{TeamID: team.ID})
 ```
 
-A run started inside `db.Transaction` waits for the transaction to commit, and doesn't start at all if it rolls back, as [dispatching a job](queues.md#jobs-and-database-transactions) does. Laravel also keeps the request's [context values](context.md#adding-to-the-context), such as the active tenant, and restores them on every advance of the run.
+A run started inside `db.Transaction` waits for the transaction to commit, and doesn't start at all if it rolls back, as [dispatching a job](queues.md#jobs-and-database-transactions) does. Laravel also keeps the request's [context values](context.md#adding-to-the-context), such as a tenant label, and restores them on every advance of the run.
 
 <a name="starting-a-run-once"></a>
 ### Starting a run once
@@ -1023,7 +1023,7 @@ func Schedule(ctx context.Context, s *schedule.Schedule) {
 <a name="events"></a>
 ## Events
 
-Laravel dispatches [events](events.md) as runs end: `workflow.RunCompleted` when a workflow returns, `workflow.RunFailed` after a run fails for good and its `Failed` method has run, and `workflow.RunCancelled` with its `Reason` when a run is cancelled. Laravel also reports a failed run's error to your [error reporting](errors.md). Listeners receive the [context values](context.md#adding-to-the-context) the run started with, such as the active tenant, so their log entries include them:
+Laravel dispatches [events](events.md) as runs end: `workflow.RunCompleted` when a workflow returns, `workflow.RunFailed` after a run fails for good and its `Failed` method has run, and `workflow.RunCancelled` with its `Reason` when a run is cancelled. Laravel also reports a failed run's error to your [error reporting](errors.md). Listeners receive the [context values](context.md#adding-to-the-context) the run started with, such as a tenant label, so their log entries include them:
 
 ```go
 // listeners/log_failed_workflow.go

@@ -299,7 +299,7 @@ The command writes `store/fulfill_order.go` and lists `store.FulfillOrder{}` in 
 
 Because the queue stores a job's exported fields as JSON until a worker runs it, a job should carry plain data or [models](#models-in-jobs) rather than database connections or open files. A `json` tag renames a field, and `json:"-"` leaves one out.
 
-`Handle` returns `nil` when the job succeeds, or an error to fail it. Its `ctx` carries your application, so the job reaches the database, the cache, the queue, and your configuration through `ctx`, as a command does, though there is no HTTP request, session, or logged-in user. Laravel carries the [log values](context.md#adding-to-the-context) of the context that dispatched the job, such as the active tenant, into the job's `ctx`.
+`Handle` returns `nil` when the job succeeds, or an error to fail it. Its `ctx` carries your application, so the job reaches the database, the cache, the queue, and your configuration through `ctx`, as a command does, though there is no HTTP request, session, or logged-in user. Laravel carries the [log values](context.md#adding-to-the-context) of the context that dispatched the job, such as a tenant label, into the job's `ctx`.
 
 <a name="models-in-jobs"></a>
 ### Models in jobs
@@ -547,7 +547,7 @@ func (j UpdateSearchIndex) Handle(ctx context.Context) error {
 }
 ```
 
-Each dispatch waits 30 seconds before becoming eligible to run. When its turn arrives, the worker discards it if a newer dispatch for the same post is still pending. Without a `DebounceID` method, every dispatch of that job type supersedes earlier ones.
+Each dispatch waits 30 seconds before becoming eligible to run. When its turn arrives, the worker discards it if a newer dispatch for the same post is still pending. Without a `DebounceID` method, every dispatch of that job type supersedes earlier ones. The ID must include everything that makes two jobs distinct, so if each account numbers its own posts, return an ID such as `fmt.Sprintf("%d:%d", j.AccountID, j.PostID)`.
 
 If edits arrive continuously, each dispatch would reset the window indefinitely. To cap the total delay, set `MaxWait`. Once the oldest pending dispatch reaches that age, the next dispatch runs immediately:
 

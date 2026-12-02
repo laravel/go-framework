@@ -311,7 +311,7 @@ theme, ok, err := settings.Get[string](r, "settings:theme") // Reads the store..
 theme, ok, err = settings.Get[string](r, "settings:theme")  // Served from memory...
 ```
 
-Every `cache.Memo(r)` in one request shares the same memo, so a middleware and a handler read the store once between them. To memoize another store, call `Memo` on it, as in `cache.Named(r, "database").Memo()`. Writing or forgetting a key clears its memoized value, so the request always sees its own writes.
+Every `cache.Memo(r)` in one request shares the same memo, so a middleware and a handler read the store once between them. To memoize another store, call `Memo` on it, as in `cache.Named(r, "database").Memo()`. Writing or forgetting a key clears its memoized value, so the request always sees its own writes. The memo is shared by every context derived from the request, whatever values those contexts carry, so a function whose result depends on a context value, such as the current team, should use [`laravel.OnceFor`](context.md#keyed-values) with that value as the key instead.
 
 <a name="atomic-locks"></a>
 ## Atomic locks

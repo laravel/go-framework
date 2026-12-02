@@ -246,6 +246,8 @@ The value reaches the lines of the code the request calls, the errors the reques
 time=2026-11-10T03:53:15.478Z level=INFO msg="Order placed." order=1042 total=4999 request_id=ab42b08da41e7b2ddd21a1bf552b06d7 tenant=acme
 ```
 
+A log value is a label for your log lines, not the tenant the request acts as. To decide which tenant or team a request acts as, check out the `teams.Resolve` middleware in the context guide's section on [adding values of your own](context.md#adding-values-of-your-own).
+
 Laravel writes the line for each finished request with the context the request started with, so that line carries the request's ID but not a value that a middleware adds. To store a value without writing it to your logs, use [`log.WithHidden`](context.md#hidden-values) instead. To learn more, check out the context guide's section on [values for log lines and jobs](context.md#adding-to-the-context).
 
 <a name="errors-and-panics"></a>
