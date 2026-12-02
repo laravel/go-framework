@@ -57,6 +57,8 @@ type Prop struct {
 	once    bool
 	onceKey string
 	expires time.Time
+	ttl     time.Duration
+	hasTTL  bool
 	fresh   bool
 
 	live     []liveListener
@@ -331,19 +333,38 @@ func (p *Prop) As(key string) *Prop {
 	return p
 }
 
+// For marks the prop as a once prop that expires after d, after which the
+// client reloads it on the next visit:
+//
+//	"plans": inertia.Once(loadPlans).For(24 * time.Hour),
+func (p *Prop) For(d time.Duration) *Prop {
+	p.once = true
+	p.ttl = d
+	p.hasTTL = true
+	p.expires = time.Time{}
+
+	return p
+}
+
 // Until marks the prop as a once prop that expires at t, after which the
 // client reloads it on the next visit.
 func (p *Prop) Until(t time.Time) *Prop {
 	p.once = true
 	p.expires = t
+	p.ttl = 0
+	p.hasTTL = false
 
 	return p
 }
 
 // Fresh forces a once prop to be sent on this response even if the client
-// already has it cached, such as after the underlying data changed.
-func (p *Prop) Fresh() *Prop {
-	p.fresh = true
+// already has it cached, such as after the underlying data changed. Calling
+// Fresh() always refreshes the prop; passing a condition refreshes it only
+// when the condition is true:
+//
+//	"plans": inertia.Once(loadPlans).Fresh(r.URL.Query().Get("refresh") == "1"),
+func (p *Prop) Fresh(when ...bool) *Prop {
+	p.fresh = len(when) == 0 || when[0]
 
 	return p
 }

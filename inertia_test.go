@@ -645,9 +645,16 @@ func TestHistoryEncryptionAndClearing(t *testing.T) {
 
 	everywhere := inertiaApp(t, inertiaOptions{
 		middleware: inertia.Middleware{EncryptHistory: true},
-		routes:     func(route *routing.Router, _ *config.Config) { route.Inertia("/", "Welcome") },
+		routes: func(route *routing.Router, _ *config.Config) {
+			route.Inertia("/", "Welcome")
+			route.Get("/public", func(r *web.Request) *web.Response {
+				inertia.EncryptHistory(r, false)
+				return inertia.Render("Public", nil)
+			})
+		},
 	})
 	visit(everywhere).Get("/").AssertJSONPath("encryptHistory", true)
+	visit(everywhere).Get("/public").AssertOK().AssertDontSee("encryptHistory")
 }
 
 func TestServerSideRenderingFillsTheRootView(t *testing.T) {
@@ -855,9 +862,14 @@ func TestPreservedBigIntegersReachTheClientAsBigIntMarkers(t *testing.T) {
 			inertia.PreserveBigIntegers(r)
 			return inertia.Render("One", inertia.Props{"id": int64(9007199254740993)})
 		})
+		route.Get("/plain", func(r *web.Request) *web.Response {
+			inertia.PreserveBigIntegers(r, false)
+			return inertia.Render("Plain", inertia.Props{"id": int64(9007199254740993)})
+		})
 	}
 
-	res := visit(inertiaApp(t, inertiaOptions{middleware: inertia.Middleware{PreserveBigIntegers: true}, routes: routes})).
+	global := visit(inertiaApp(t, inertiaOptions{middleware: inertia.Middleware{PreserveBigIntegers: true}, routes: routes}))
+	res := global.
 		Get("/orders").AssertOK().
 		AssertJSONPath("preserveBigIntegers", true).
 		AssertJSONPath("props.order", map[string]any{
@@ -867,18 +879,28 @@ func TestPreservedBigIntegersReachTheClientAsBigIntMarkers(t *testing.T) {
 			"total":  1e300,
 			"label":  "12345678901234567890",
 		}).
-		AssertJSONPath("flash.created", map[string]any{"$bigint": "18446744073709551615"})
+		AssertJSONPath("flash.created", map[string]any{"$bigint": "18446744073709551615"}).
+		AssertProp("order.id", int64(9007199254740993)).
+		AssertProp("order.lowest", int64(-9007199254740992)).
+		AssertFlash("created", uint64(18446744073709551615))
+	if got := res.Prop[int64]("order.id"); got != 9007199254740993 {
+		t.Errorf("Prop[int64](order.id) = %d, want 9007199254740993", got)
+	}
 	if strings.Contains(res.Body, `"version":{"$bigint"`) {
 		t.Errorf("the page's metadata was rewritten: %s", res.Body)
 	}
+	global.Get("/plain").AssertOK().AssertDontSee("preserveBigIntegers").AssertDontSee("$bigint")
 
 	// A full visit embeds the markers in the root view's script.
 	inertiaApp(t, inertiaOptions{middleware: inertia.Middleware{PreserveBigIntegers: true}, routes: routes}).Get("/orders").AssertOK().
-		AssertSee(`"id":{"$bigint":"9007199254740993"}`)
+		AssertSee(`"id":{"$bigint":"9007199254740993"}`).
+		AssertProp("order.id", int64(9007199254740993))
 
 	plain := visit(inertiaApp(t, inertiaOptions{routes: routes}))
 	plain.Get("/orders").AssertOK().AssertDontSee("preserveBigIntegers").AssertDontSee("$bigint")
-	plain.Get("/one").AssertOK().AssertJSONPath("props.id", map[string]any{"$bigint": "9007199254740993"})
+	plain.Get("/one").AssertOK().
+		AssertJSONPath("props.id", map[string]any{"$bigint": "9007199254740993"}).
+		AssertProp("id", int64(9007199254740993))
 }
 
 func TestTheRootViewReceivesThePageAndMountsInTheRootID(t *testing.T) {
@@ -1015,4 +1037,133 @@ func TestInertiaOptionalPropsAndRenderPage(t *testing.T) {
 		WithHeader("X-Inertia-Partial-Data", "comments").
 		Get("/posts/1").AssertOK().
 		AssertProp("comments", []string{"nice"})
+}
+
+func TestOncePropsRefreshConditionallyAndExpireAfterADuration(t *testing.T) {
+	now := time.Date(2026, time.December, 2, 10, 0, 0, 0, time.UTC)
+	fixed := now.Add(2 * time.Hour)
+
+	client := laraveltest.New(t, laravel.Options{
+		Views:     testviews.Files,
+		ViewFuncs: testviews.Funcs,
+		Middleware: func(m *laravel.Middleware, _ *config.Config) {
+			m.Web.Append(inertia.Middleware{})
+		},
+		Routes: laravel.Routes{
+			Web: func(route *routing.Router, _ *config.Config) {
+				route.Get("/plans", func(r *web.Request) *web.Response {
+					return inertia.Render("Plans", inertia.Props{
+						"plans":  inertia.Once([]string{"pro"}).Fresh(r.URL.Query().Get("refresh") == "1").For(24 * time.Hour),
+						"always": inertia.Once([]string{"v2"}).Fresh(),
+						"plain":  inertia.Lazy(func(context.Context) (string, error) { return "ok", nil }).Fresh(false),
+						"until":  inertia.Once("a").For(time.Hour).Until(fixed),
+						"for":    inertia.Once("b").Until(fixed).For(30 * time.Minute),
+					})
+				})
+			},
+		},
+	})
+	client.TravelTo(now)
+
+	v := client.WithHeader("X-Inertia", "true")
+	v.Get("/plans").AssertOK().
+		AssertProp("plans", []string{"pro"}).
+		AssertProp("plain", "ok").
+		AssertJSONPath("onceProps.plans.expiresAt", now.Add(24*time.Hour).UnixMilli()).
+		AssertJSONPath("onceProps.until.expiresAt", fixed.UnixMilli()).
+		AssertJSONPath("onceProps.for.expiresAt", now.Add(30*time.Minute).UnixMilli()).
+		AssertJSONMissingPath("onceProps.plain")
+
+	cached := v.WithHeader("X-Inertia-Except-Once-Props", "plans,always")
+	cached.Get("/plans").AssertOK().
+		AssertPropMissing("plans").
+		AssertProp("always", []string{"v2"})
+	cached.Get("/plans?refresh=1").AssertOK().
+		AssertProp("plans", []string{"pro"})
+}
+
+func TestShareAddsPerRequestSharedProps(t *testing.T) {
+	tenantMiddleware := web.MiddlewareFunc(func(r *web.Request, next web.Next) *web.Response {
+		inertia.Share(r, "tenant", "acme")
+		inertia.Share(r, "auth.can", []string{"edit"})
+		return next(r)
+	})
+
+	client := laraveltest.New(t, laravel.Options{
+		Views:     testviews.Files,
+		ViewFuncs: testviews.Funcs,
+		Middleware: func(m *laravel.Middleware, _ *config.Config) {
+			m.Web.Append(inertia.Middleware{
+				ErrorPage: "Error",
+				Share: func(*web.Request) (inertia.Props, error) {
+					return inertia.Props{
+						"auth": inertia.Func(func(context.Context) (any, error) {
+							return inertia.Props{"user": "Taylor"}, nil
+						}),
+					}, nil
+				},
+			})
+		},
+		Routes: laravel.Routes{
+			Web: func(route *routing.Router, _ *config.Config) {
+				route.Inertia("/home", "Home")
+				route.Middleware(tenantMiddleware).Group(func(route *routing.Router) {
+					route.Inertia("/billing", "Billing")
+					route.Get("/override", func(*web.Request) *web.Response {
+						return inertia.Render("Billing", inertia.Props{"tenant": "custom"})
+					})
+					route.Get("/forbidden", func(*web.Request) *web.Response {
+						return web.Abort(http.StatusForbidden)
+					})
+				})
+				route.Get("/head-clash", func(r *web.Request) *web.Response {
+					var panicked any
+					func() {
+						defer func() { panicked = recover() }()
+						inertia.Share(r, "head", "nope")
+					}()
+					var nested any
+					func() {
+						defer func() { nested = recover() }()
+						inertia.Share(r, "head.title", "nope")
+					}()
+					return web.JSON(map[string]any{"head": fmt.Sprint(panicked), "nested": fmt.Sprint(nested)})
+				})
+			},
+			API: func(route *routing.Router, _ *config.Config) {
+				route.Get("/no-inertia", func(r *web.Request) *web.Response {
+					var panicked any
+					func() {
+						defer func() { panicked = recover() }()
+						inertia.Share(r, "tenant", "acme")
+					}()
+					return web.Text(fmt.Sprint(panicked))
+				})
+			},
+		},
+	})
+
+	v := client.WithHeader("X-Inertia", "true")
+	v.Get("/billing").AssertOK().
+		AssertProp("tenant", "acme").
+		AssertProp("auth", map[string]any{"user": "Taylor", "can": []string{"edit"}}).
+		AssertJSONPath("sharedProps", []string{"auth", "errors", "head", "tenant"})
+
+	v.Get("/home").AssertOK().
+		AssertPropMissing("tenant").
+		AssertProp("auth", map[string]any{"user": "Taylor"})
+
+	v.Get("/override").AssertOK().
+		AssertProp("tenant", "custom")
+
+	v.Get("/forbidden").AssertForbidden().
+		AssertInertia("Error").
+		AssertProp("tenant", "acme")
+
+	client.Get("/head-clash").AssertOK().
+		AssertSee(`inertia.Share: the shared prop \"head\" would replace the page's head`).
+		AssertSee(`inertia.Share: the shared prop \"head.title\" would replace the page's head`)
+
+	client.Get("/api/no-inertia").AssertOK().
+		AssertSee("inertia.Share: GET /api/no-inertia has no Inertia")
 }

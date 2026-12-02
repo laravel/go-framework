@@ -255,11 +255,17 @@ func (m Middleware) errorPage(r *web.Request, res *web.Response) *web.Response {
 // client reads with its serverHead option.
 const headProp = "head"
 
+// isHeadProp reports whether key would replace or merge into the reserved
+// head prop.
+func isHeadProp(key string) bool {
+	return key == headProp || strings.HasPrefix(key, headProp+".")
+}
+
 // guardHead fails for props that would replace the head prop, since
 // Inertia's client adds that prop's strings to the document as markup.
 func guardHead(kind string, props Props) error {
 	for key := range props {
-		if key == headProp || strings.HasPrefix(key, headProp+".") {
+		if isHeadProp(key) {
 			return fmt.Errorf("inertia: the %s prop %q would replace the page's head, which Laravel sends as the prop %q: rename it", kind, key, headProp)
 		}
 	}

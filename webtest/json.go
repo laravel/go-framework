@@ -234,17 +234,17 @@ func (res *Response) AssertJSONMatches(assert func(j *JSON)) *Response {
 	res.t.Helper()
 
 	if body, ok := res.decoded(); ok {
-		res.matches(body, "the JSON body", assert, false)
+		res.matches(body, "the JSON body", assert, false, false)
 	}
 
 	return res
 }
 
 // matches runs assert on a JSON at the root of value.
-func (res *Response) matches(value any, name string, assert func(j *JSON), etc bool) {
+func (res *Response) matches(value any, name string, assert func(j *JSON), etc, preserveBigInts bool) {
 	res.t.Helper()
 
-	root := &JSON{res: res, value: value, name: name, seen: map[string]bool{}, etc: etc}
+	root := &JSON{res: res, value: value, name: name, seen: map[string]bool{}, etc: etc, preserveBigInts: preserveBigInts}
 	assert(root)
 	root.checkSeen()
 }
@@ -283,9 +283,22 @@ func (res *Response) decoded() (any, bool) {
 func normalize(t testing.TB, value any) any {
 	t.Helper()
 
+	return normalizeFor(t, value, false)
+}
+
+func normalizeFor(t testing.TB, value any, preserveBigInts bool) any {
+	t.Helper()
+
 	encoded, err := json.Marshal(value)
 	if err != nil {
 		t.Fatalf("webtest: the expected value doesn't encode to JSON: %v", err)
+	}
+	if preserveBigInts {
+		normalized, err := unmarshalWithBigInts(encoded)
+		if err != nil {
+			t.Fatalf("webtest: %v", err)
+		}
+		return normalized
 	}
 
 	var normalized any

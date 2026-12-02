@@ -1,7 +1,10 @@
 package webtest
 
 import (
+	"bytes"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/google/go-cmp/cmp"
@@ -19,12 +23,13 @@ import (
 
 // An inertiaPage is the page object an Inertia response carries.
 type inertiaPage struct {
-	Component     string              `json:"component"`
-	Props         map[string]any      `json:"props"`
-	URL           string              `json:"url"`
-	Version       string              `json:"version"`
-	DeferredProps map[string][]string `json:"deferredProps"`
-	Flash         map[string]any      `json:"flash"`
+	Component           string              `json:"component"`
+	Props               map[string]any      `json:"props"`
+	URL                 string              `json:"url"`
+	Version             string              `json:"version"`
+	DeferredProps       map[string][]string `json:"deferredProps"`
+	PreserveBigIntegers bool                `json:"preserveBigIntegers"`
+	Flash               map[string]any      `json:"flash"`
 }
 
 // pageScript matches the script element that holds a full visit's page. As
@@ -51,6 +56,10 @@ func (res *Response) page() (*inertiaPage, bool) {
 	if err := json.Unmarshal([]byte(body), &page); err != nil {
 		res.fail("the response's Inertia page isn't valid JSON: %v", err)
 		return nil, false
+	}
+	if page.PreserveBigIntegers {
+		page.Props = reviveBigIntMap(page.Props)
+		page.Flash = reviveBigIntMap(page.Flash)
 	}
 
 	return &page, true
@@ -96,12 +105,14 @@ func (res *Response) AssertInertia(component string) *Response {
 
 // AssertProp fails the test unless the Inertia page has a prop at dot path
 // (such as "user.name") equal to want after normalizing want through JSON
-// encoding, and returns res for chaining.
+// encoding, and returns res for chaining. On pages with PreserveBigIntegers
+// enabled, preserved big integers compare as exact integers rather than raw
+// {"$bigint": ...} markers.
 func (res *Response) AssertProp(path string, want any) *Response {
 	res.t.Helper()
 
 	if page, ok := res.page(); ok {
-		res.assertAt("prop", page.Props, path, want)
+		res.assertAt("prop", page.Props, path, want, page.PreserveBigIntegers)
 	}
 
 	return res
@@ -123,7 +134,7 @@ func (res *Response) AssertInertiaMatches(assert func(props *JSON)) *Response {
 	res.t.Helper()
 
 	if page, ok := res.page(); ok {
-		res.matches(map[string]any(page.Props), "the Inertia page's props", assert, true)
+		res.matches(map[string]any(page.Props), "the Inertia page's props", assert, true, page.PreserveBigIntegers)
 	}
 
 	return res
@@ -136,7 +147,7 @@ func (res *Response) AssertFlash(path string, want any) *Response {
 	res.t.Helper()
 
 	if page, ok := res.page(); ok {
-		res.assertAt("flash data", page.Flash, path, want)
+		res.assertAt("flash data", page.Flash, path, want, page.PreserveBigIntegers)
 	}
 
 	return res
@@ -156,7 +167,7 @@ func (res *Response) AssertFlashMissing(path string) *Response {
 
 // assertAt checks the value at a dot path in the page's props or flash
 // data.
-func (res *Response) assertAt(kind string, values map[string]any, path string, want any) {
+func (res *Response) assertAt(kind string, values map[string]any, path string, want any, preserveBigInts bool) {
 	res.t.Helper()
 
 	got, found := dot.Get(values, path)
@@ -164,7 +175,7 @@ func (res *Response) assertAt(kind string, values map[string]any, path string, w
 		res.fail("the Inertia page has no %s %q, only %v", kind, path, values)
 		return
 	}
-	if diff := cmp.Diff(normalize(res.t, want), got); diff != "" {
+	if diff := cmp.Diff(normalizeFor(res.t, want, preserveBigInts), got); diff != "" {
 		res.fail("Inertia %s %q differs (-want +got):\n%s", kind, path, diff)
 	}
 }
@@ -399,4 +410,132 @@ func (res *Response) reload(header string, props []string) *Response {
 	}
 
 	return res.client.Do(request)
+}
+
+// maxSafeInteger is the largest integer JavaScript holds exactly, 2^53-1.
+const maxSafeInteger = "9007199254740991"
+
+// bigInt is a JSON integer beyond JavaScript's safe range, kept as its exact
+// decimal digits so comparisons and decoding do not lose precision to float64.
+type bigInt string
+
+func (b bigInt) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return enc.WriteValue(jsontext.Value(b))
+}
+
+func reviveBigIntMap(values map[string]any) map[string]any {
+	if values == nil {
+		return nil
+	}
+	out := make(map[string]any, len(values))
+	for k, v := range values {
+		out[k] = reviveBigInts(v)
+	}
+
+	return out
+}
+
+func reviveBigInts(value any) any {
+	switch value := value.(type) {
+	case map[string]any:
+		if len(value) == 1 {
+			if raw, ok := value["$bigint"].(string); ok && isJSONInteger(raw) {
+				if unsafeInteger(raw) {
+					return bigInt(raw)
+				}
+				if n, err := strconv.ParseInt(raw, 10, 64); err == nil {
+					return float64(n)
+				}
+			}
+		}
+		return reviveBigIntMap(value)
+	case []any:
+		out := make([]any, len(value))
+		for i, v := range value {
+			out[i] = reviveBigInts(v)
+		}
+		return out
+	}
+
+	return value
+}
+
+func isJSONInteger(s string) bool {
+	digits := strings.TrimPrefix(s, "-")
+	if len(digits) == 0 || (len(digits) > 1 && digits[0] == '0') {
+		return false
+	}
+
+	return !strings.ContainsFunc(digits, func(c rune) bool { return c < '0' || c > '9' })
+}
+
+func unsafeInteger(number string) bool {
+	digits := strings.TrimPrefix(number, "-")
+	if len(digits) == 0 || strings.ContainsFunc(digits, func(c rune) bool { return c < '0' || c > '9' }) {
+		return false
+	}
+
+	return len(digits) > len(maxSafeInteger) || len(digits) == len(maxSafeInteger) && digits > maxSafeInteger
+}
+
+func unmarshalWithBigInts(data []byte) (any, error) {
+	return decodeJSONValue(jsontext.NewDecoder(bytes.NewReader(data)))
+}
+
+func decodeJSONValue(dec *jsontext.Decoder) (any, error) {
+	switch dec.PeekKind() {
+	case '{':
+		if _, err := dec.ReadToken(); err != nil {
+			return nil, err
+		}
+		m := map[string]any{}
+		for dec.PeekKind() != '}' {
+			key, err := dec.ReadToken()
+			if err != nil {
+				return nil, err
+			}
+			name := key.String()
+			val, err := decodeJSONValue(dec)
+			if err != nil {
+				return nil, err
+			}
+			m[name] = val
+		}
+		_, err := dec.ReadToken()
+		return m, err
+	case '[':
+		if _, err := dec.ReadToken(); err != nil {
+			return nil, err
+		}
+		items := []any{}
+		for dec.PeekKind() != ']' {
+			val, err := decodeJSONValue(dec)
+			if err != nil {
+				return nil, err
+			}
+			items = append(items, val)
+		}
+		_, err := dec.ReadToken()
+		return items, err
+	default:
+		tok, err := dec.ReadToken()
+		if err != nil {
+			return nil, err
+		}
+		switch tok.Kind() {
+		case 'n':
+			return nil, nil
+		case 't', 'f':
+			return tok.Bool(), nil
+		case '"':
+			return tok.String(), nil
+		case '0':
+			if raw := tok.String(); unsafeInteger(raw) {
+				return bigInt(raw), nil
+			}
+			return tok.Float()
+		default:
+			return nil, fmt.Errorf("unexpected JSON token %v", tok.Kind())
+		}
+	}
 }
