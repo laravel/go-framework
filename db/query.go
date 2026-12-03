@@ -603,6 +603,7 @@ func (q *Query) whereIn(column, operator string, values any) *Query {
 		}
 		list := make([]string, len(args))
 		var bound []any
+		placeholders := true
 		for i, arg := range args {
 			operand, err := conn.operand(bind(arg))
 			if err != nil {
@@ -610,6 +611,16 @@ func (q *Query) whereIn(column, operator string, values any) *Query {
 			}
 			list[i] = operand.SQL
 			bound = append(bound, operand.Args...)
+			placeholders = placeholders && operand.SQL == "?"
+		}
+		// One array parameter makes a list of any length one prepared
+		// statement, rather than one for each length.
+		if conn.dialect == Postgres && placeholders && !strings.Contains(column, "->") {
+			compare := " = any(?)"
+			if operator == "not in" {
+				compare = " <> all(?)"
+			}
+			return Expr{SQL: left + compare, Args: []any{array(bound)}}, nil
 		}
 
 		return Expr{SQL: left + " " + operator + " (" + strings.Join(list, ", ") + ")", Args: bound}, nil

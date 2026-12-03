@@ -48,24 +48,70 @@ func (driver) Open(cfg db.Config) (*sql.DB, db.Dialect, error) {
 	if _, set := config.RuntimeParams["timezone"]; !set {
 		config.RuntimeParams["timezone"] = "UTC"
 	}
-	pool := sql.OpenDB(cfg.WrapConnector(connector{stdlib.GetConnector(*config, stdlib.OptionAfterConnect(encodeExactly))}))
+	pool := sql.OpenDB(cfg.WrapConnector(connector{stdlib.GetConnector(*config, stdlib.OptionAfterConnect(configureTypes))}))
 	cfg.Apply(pool)
 
 	return pool, db.Postgres, nil
+}
+
+func configureTypes(_ context.Context, conn *pgx.Conn) error {
+	types := conn.TypeMap()
+	encodeExactly(types)
+	types.TryWrapEncodePlanFuncs = append(types.TryWrapEncodePlanFuncs, func(value any) (pgtype.WrappedEncodePlanNextSetter, any, bool) {
+		_, ok := value.([]any)
+		return &arrayLiteral{types: types}, "", ok
+	})
+
+	return nil
 }
 
 // encodeExactly stops pgx from changing a value to fit a parameter's type.
 // pgx writes a time to a timestamp as its wall clock in its own location,
 // and truncates a float bound to an integer, as in votes < 12.5. Here the
 // time is written in UTC, and the float is an error unless it's whole.
-func encodeExactly(_ context.Context, conn *pgx.Conn) error {
-	types := conn.TypeMap()
+func encodeExactly(types *pgtype.Map) {
 	for _, oid := range []uint32{pgtype.TimestampOID, pgtype.Int2OID, pgtype.Int4OID, pgtype.Int8OID} {
 		t, _ := types.TypeForOID(oid)
 		types.RegisterType(&pgtype.Type{Name: t.Name, OID: t.OID, Codec: exact{t.Codec}})
 	}
+}
 
-	return nil
+// arrayLiteral writes a []any as an array literal, each element as pgx
+// writes it on its own, so the server infers the array's type. pgx gets here
+// only when it doesn't know the parameter's type, as in the exec and
+// simple_protocol query modes.
+type arrayLiteral struct {
+	types *pgtype.Map
+	next  pgtype.EncodePlan
+}
+
+func (p *arrayLiteral) SetNext(next pgtype.EncodePlan) { p.next = next }
+
+func (p *arrayLiteral) Encode(value any, buf []byte) ([]byte, error) {
+	literal := []byte{'{'}
+	for i, element := range value.([]any) {
+		if i > 0 {
+			literal = append(literal, ',')
+		}
+		text, err := p.types.Encode(0, pgtype.TextFormatCode, element, []byte{})
+		if err != nil {
+			return nil, err
+		}
+		if text == nil {
+			literal = append(literal, "NULL"...)
+			continue
+		}
+		literal = append(literal, '"')
+		for _, b := range text {
+			if b == '"' || b == '\\' {
+				literal = append(literal, '\\')
+			}
+			literal = append(literal, b)
+		}
+		literal = append(literal, '"')
+	}
+
+	return p.next.Encode(string(append(literal, '}')), buf)
 }
 
 type exact struct{ pgtype.Codec }

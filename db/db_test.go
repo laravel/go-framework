@@ -83,6 +83,15 @@ func each(t *testing.T, test func(t *testing.T, conn *db.DB)) {
 
 var published = time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
 
+type postTitle struct{ text string }
+
+func (p postTitle) MarshalText() ([]byte, error) { return []byte(p.text), nil }
+
+func (p *postTitle) UnmarshalText(text []byte) error {
+	p.text = string(text)
+	return nil
+}
+
 func insert(t *testing.T, conn *db.DB, table string, values db.Values) int64 {
 	t.Helper()
 
@@ -311,6 +320,11 @@ func TestTheBuilderFiltersOrdersAndAggregates(t *testing.T) {
 			"in":             posts.WhereIn("title", []string{"Hello", "Draft"}),
 			"empty in":       posts.WhereIn("title", []string{}),
 			"empty not in":   posts.WhereNotIn("title", []string{}),
+			"not in":         posts.WhereNotIn("title", []string{"Hello"}),
+			"in a null":      posts.WhereIn("title", []any{"Hello", nil}),
+			"not in a null":  posts.WhereNotIn("title", []any{"Hello", nil}),
+			"in times":       posts.WhereIn("published_at", []time.Time{published.In(time.FixedZone("EST", -5*60*60))}),
+			"in text":        posts.WhereIn("title", []postTitle{{"Hello"}, {"Draft"}}),
 			"between":        posts.WhereBetween("votes", 12, 99),
 			"raw between":    posts.WhereBetween("votes", db.Raw("? + 2", 10), db.Raw("?", 99)),
 			"raw in":         posts.WhereIn("votes", []any{db.Raw("? * 4", 3), 500}),
@@ -321,7 +335,7 @@ func TestTheBuilderFiltersOrdersAndAggregates(t *testing.T) {
 			"limit negative": posts.Limit(-1),
 			"limit, grouped": posts.Select("user_id").GroupBy("user_id"),
 		}
-		want := map[string]int{"published": 2, "drafts": 1, "in": 2, "empty in": 0, "empty not in": 3, "between": 2, "raw between": 2, "raw in": 2, "subquery": 3, "offset only": 2, "limit, offset": 1, "limit zero": 0, "limit negative": 0, "limit, grouped": 1}
+		want := map[string]int{"published": 2, "drafts": 1, "in": 2, "empty in": 0, "empty not in": 3, "not in": 2, "in a null": 1, "not in a null": 0, "in times": 2, "in text": 2, "between": 2, "raw between": 2, "raw in": 2, "subquery": 3, "offset only": 2, "limit, offset": 1, "limit zero": 0, "limit negative": 0, "limit, grouped": 1}
 		for name, q := range counts {
 			count, err := q.Count(ctx)
 			if err != nil {
@@ -974,6 +988,62 @@ func TestWithinJoinsTheTransactionThatBeganOnTheConnection(t *testing.T) {
 			t.Errorf("%d rows that Within wrote in a savepoint outlived its rollback, %v, want none", count, err)
 		}
 	})
+}
+
+func TestWhereInMatchesInEveryPostgresQueryMode(t *testing.T) {
+	url := os.Getenv("LARAVEL_TEST_POSTGRES_URL")
+	if url == "" {
+		t.Skip("LARAVEL_TEST_POSTGRES_URL isn't set")
+	}
+	separator := "?"
+	if strings.Contains(url, "?") {
+		separator = "&"
+	}
+
+	for _, mode := range []string{"cache_statement", "cache_describe", "describe_exec", "exec", "simple_protocol"} {
+		t.Run(mode, func(t *testing.T) {
+			conn, err := db.Open(db.Config{URL: url + separator + "default_query_exec_mode=" + mode}, drivers...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = conn.Close() })
+
+			ctx := conn.Context(t.Context())
+			if err := conn.Schema().DropIfExists(ctx, "dbtest_modes"); err != nil {
+				t.Fatal(err)
+			}
+			if err := conn.Schema().Create(ctx, "dbtest_modes", func(table *db.Blueprint) {
+				table.Integer("id").Primary()
+				table.String("title")
+				table.Timestamp("published_at").Nullable()
+			}); err != nil {
+				t.Fatal(err)
+			}
+			for id, title := range []string{"Hello", `Dr\aft`, `a"b`} {
+				insert(t, conn, "dbtest_modes", db.Values{"id": id + 1, "title": title, "published_at": published})
+			}
+
+			rows := db.Table("dbtest_modes").On(conn)
+			counts := map[string]*db.Query{
+				"ids":       rows.WhereIn("id", []int{1, 3, 9}),
+				"not ids":   rows.WhereNotIn("id", []int{1}),
+				"quote":     rows.WhereIn("title", []string{`x","Hello`, `a"b`}),
+				"backslash": rows.WhereIn("title", []string{`Dr\aft`}),
+				"a null":    rows.WhereIn("title", []any{"Hello", nil}),
+				"times":     rows.WhereIn("published_at", []time.Time{published.In(time.FixedZone("EST", -5*60*60))}),
+				"text":      rows.WhereIn("title", []postTitle{{"Hello"}, {`Dr\aft`}}),
+			}
+			want := map[string]int{"ids": 2, "not ids": 2, "quote": 1, "backslash": 1, "a null": 1, "times": 3, "text": 2}
+			for name, q := range counts {
+				count, err := q.Count(ctx)
+				if err != nil {
+					t.Errorf("%s: %v", name, err)
+				} else if count != want[name] {
+					t.Errorf("%s counted %d rows, want %d", name, count, want[name])
+				}
+			}
+		})
+	}
 }
 
 func TestStatementSavepointsCommitsAfterAHandledFailedStatement(t *testing.T) {
