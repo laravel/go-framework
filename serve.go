@@ -38,15 +38,60 @@ import (
 // returns an error before listening if APP_KEY is set to an invalid value or
 // if binding addr fails. Unlike [App.Run], Serve does not set the default
 // logger or export .env variables into the process environment.
+//
+// To listen on a Unix domain socket instead of a TCP address, use
+// [App.ServeUnix].
 func (a *App) Serve(ctx context.Context, addr string) error {
-	return a.serve(ctx, addr, console.New(nil, os.Stdout, os.Stderr))
+	return a.serve(ctx, listenTCP(addr), console.New(nil, os.Stdout, os.Stderr))
 }
 
-// serve answers requests at addr until ctx is done or the process gets
-// SIGINT or SIGTERM, and runs the application's ticks meanwhile. It then
-// stops accepting connections and starting ticks, and gives the requests,
-// ticks, and background work in progress the shutdown timeout to finish.
-// The ticks that run on shutdown then run once more within what's left of
+// ServeUnix serves the application on the Unix domain socket at path, as
+// [App.Serve] does on a TCP address. A web server such as nginx on the same
+// machine forwards requests to the socket.
+//
+// A socket left behind by a server that stopped without removing it, such as
+// after a crash, is replaced, and the server removes its socket when it stops
+// listening, unless a newer server has already replaced it. ServeUnix returns
+// an error before listening if another server is listening on the socket or
+// something other than a socket is at path. [config.Server.SocketMode] sets
+// the socket's permissions.
+//
+// Requests see their peer as 127.0.0.1, since only processes on the same
+// machine can connect, so trusting 127.0.0.1 in [Middleware.Proxies] trusts
+// the web server's forwarded headers. Unix domain sockets are available on
+// Unix-like systems only.
+func (a *App) ServeUnix(ctx context.Context, path string) error {
+	return a.serve(ctx, a.listenUnix(path), console.New(nil, os.Stdout, os.Stderr))
+}
+
+// A listen opens the listener the server accepts connections from.
+type listen func() (net.Listener, error)
+
+// listenTCP listens on the TCP address addr.
+func listenTCP(addr string) listen {
+	return func() (net.Listener, error) { return net.Listen("tcp", addr) }
+}
+
+// listenUnix listens on the Unix domain socket at path, with the configured
+// permissions.
+func (a *App) listenUnix(path string) listen {
+	return func() (net.Listener, error) { return listenUnix(path, a.Config().Server.SocketMode) }
+}
+
+// location is where listener answers, as the console shows it.
+func location(listener net.Listener) string {
+	if addr, ok := listener.Addr().(*net.UnixAddr); ok {
+		return "unix:" + addr.Name
+	}
+
+	return "http://" + listener.Addr().String()
+}
+
+// serve answers requests on the listener that listen opens until ctx is done
+// or the process gets SIGINT or SIGTERM, and runs the application's ticks
+// meanwhile. It then stops accepting connections and starting ticks, and
+// gives the requests, ticks, and background work in progress the shutdown
+// timeout to finish. The ticks that run on shutdown then run once more within what's left of
 // it. A request still running at that deadline has its context canceled
 // with [web.ErrShutdown], and a handler that fails because of it answers
 // with a 503. Background work and ticks have theirs canceled the same way.
@@ -54,15 +99,18 @@ func (a *App) Serve(ctx context.Context, addr string) error {
 // An APP_KEY that is set but isn't valid stops serve before it listens,
 // since every encrypted cookie would fail. A missing key doesn't, so an
 // application that encrypts nothing needs none.
-func (a *App) serve(ctx context.Context, addr string, c *console.Console) error {
+func (a *App) serve(ctx context.Context, listen listen, c *console.Console) error {
 	if _, err := a.encrypter(); err != nil && !errors.Is(err, crypt.ErrMissingKey) {
 		return err
 	}
 
-	listener, err := net.Listen("tcp", addr)
+	listener, err := listen()
 	if err != nil {
 		return err
 	}
+	// The server closes the listener when it stops serving. Closing it here
+	// too removes a Unix socket on a return that never got that far.
+	defer listener.Close()
 	if maxConns := a.Config().Server.MaxConnections; maxConns > 0 {
 		listener = netutil.LimitListener(listener, maxConns)
 	}
@@ -88,7 +136,7 @@ func (a *App) serve(ctx context.Context, addr string, c *console.Console) error 
 	go func() { served <- server.Serve(listener) }()
 	ticking := a.startTicks(a.kernel.Stop, host)
 
-	c.Infof("Server running at `http://%s`. Press Ctrl+C to stop.", listener.Addr())
+	c.Infof("Server running at `%s`. Press Ctrl+C to stop.", location(listener))
 
 	select {
 	case err := <-served:

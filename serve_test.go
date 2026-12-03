@@ -20,7 +20,7 @@ func TestServeRefusesAKeyThatIsntValid(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
 	defer cancel()
 	var out bytes.Buffer
-	err := app.serve(ctx, "127.0.0.1:0", console.New(nil, &out, &out))
+	err := app.serve(ctx, listenTCP("127.0.0.1:0"), console.New(nil, &out, &out))
 
 	if err == nil || !strings.Contains(err.Error(), "is 9 bytes, but AES-256-CBC needs 32") {
 		t.Errorf("serve returned %v, want the key's problem", err)
@@ -38,7 +38,7 @@ func TestServeHoldsConnectionsPastMaxConnections(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	output, written := io.Pipe()
 	served := make(chan error, 1)
-	go func() { served <- app.serve(ctx, "127.0.0.1:0", console.New(nil, written, written)) }()
+	go func() { served <- app.serve(ctx, listenTCP("127.0.0.1:0"), console.New(nil, written, written)) }()
 	defer func() {
 		cancel()
 		if err := <-served; err != nil {
