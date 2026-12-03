@@ -32,7 +32,7 @@ func (q *Queue) claimDebounce(ctx context.Context, p *payload, options Options, 
 
 	waited := false
 	if maxWait := options.MaxWait; maxWait > 0 {
-		now := scope.Now(ctx).Unix()
+		now := scope.Now(ctx).UnixNano()
 		added, err := c.Add(ctx, waitingSince, now, max(ttl, maxWait+options.DebounceFor))
 		if err != nil {
 			return 0, nil, err
@@ -42,7 +42,7 @@ func (q *Queue) claimDebounce(ctx context.Context, p *payload, options Options, 
 			if err != nil {
 				return 0, nil, err
 			}
-			if ok && now-since >= int64(maxWait/time.Second) {
+			if ok && now-since >= int64(maxWait) {
 				if err := c.Forget(ctx, waitingSince); err != nil {
 					return 0, nil, err
 				}
