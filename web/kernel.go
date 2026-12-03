@@ -148,10 +148,12 @@ func (k *Kernel) ServeHTTP(w http.ResponseWriter, hr *http.Request) {
 		r.state.finish(w)
 		r.state.captured.record(func() { r.state.captured.answered = true })
 
-		k.logger().Log(r.Context(), level, fmt.Sprintf("%s %s %d", r.Method, r.URL.Path, status),
-			"status", status,
-			"duration_ms", float64(elapsed.Microseconds())/1000,
-		)
+		if logger := k.logger(); logger.Enabled(r.Context(), level) {
+			logger.Log(r.Context(), level, fmt.Sprintf("%s %s %d", r.Method, r.URL.Path, status),
+				"status", status,
+				"duration_ms", float64(elapsed.Microseconds())/1000,
+			)
+		}
 		endSpan(span, r, spanStatus)
 	}()
 
