@@ -43,11 +43,9 @@ func FindAll(ctx context.Context, t reflect.Type, keys []any) (reflect.Value, er
 }
 
 // Scope returns a function that adds the clauses of model type t's method
-// called name to a query of t's table, for reflection-based callers that
-// know a model only by its reflect.Type, such as the search package with a
-// model's SearchIndexed method, or a package that reads a scope's name from
-// a struct tag. The method is a scope that takes and returns a *Builder of
-// t:
+// called name to a query of t's table, for reflection-based callers such as
+// a package that reads a scope's name from a struct tag. The method is a
+// scope that takes and returns a *Builder of the model:
 //
 //	func (Post) Published(q *model.Builder[Post]) *model.Builder[Post] {
 //		return q.WhereNotNull("published_at")
@@ -56,19 +54,35 @@ func FindAll(ctx context.Context, t reflect.Type, keys []any) (reflect.Value, er
 //	published, err := model.Scope(reflect.TypeFor[Post](), "Published")
 //	count, err := published(db.Table("posts")).Count(ctx)
 //
+// t may also be a belongs_to_many element type that embeds the model and
+// holds a join row, whose methods include the model's.
+//
 // The function wraps the method's conditions in parentheses, as
-// [Builder.Scope] does, so an OrWhere inside it can't widen the query. The
-// method names columns with t's table, so apply the function to a query of
-// that table, not of an alias. Eager loads that the method adds with With
-// don't apply. Scope returns an error if t isn't a model or has no method
-// called name that takes and returns a *Builder of t.
+// [Builder.Scope] does, so an OrWhere inside it can't widen the query. It
+// keeps the joins, orders, and limits that the method adds, but not what a
+// Builder holds outside its query: eager loads from With, aggregates from
+// WithCount, and a connection from On. The method names columns with the
+// model's table, so apply the function to a query of that table, not of an
+// alias. The method runs each time the function is applied, so a mistake
+// inside it, such as a column the model doesn't have, panics then.
+//
+// Scope returns an error if t isn't a model or has no method called name,
+// on a value or pointer receiver, that takes and returns a *Builder of the
+// model. Any such method resolves, so check names that come from input
+// against the scopes you allow.
 func Scope(t reflect.Type, name string) (func(q *db.Query) *db.Query, error) {
-	if _, err := KeyField(t); err != nil {
+	model := t
+	if t != nil && t.Kind() == reflect.Struct && holdsJoinRow(t) {
+		embedded, _, _ := elementOf(t)
+		model = embedded.Type
+	}
+	if _, err := KeyField(model); err != nil {
 		return nil, err
 	}
-	scope, ok := scopeOf(t, schemaFor(t), name)
+	s := schemaFor(t)
+	scope, ok := scopeOf(t, s, name)
 	if !ok {
-		return nil, fmt.Errorf("model: %s has no method func (%[1]s) %[2]s(q *model.Builder[%[1]s]) *model.Builder[%[1]s]", t.Name(), name)
+		return nil, fmt.Errorf("model: %s has no method func (%[1]s) %[2]s(q *model.Builder[%[3]s]) *model.Builder[%[3]s]", t, name, s.model)
 	}
 
 	return scope, nil

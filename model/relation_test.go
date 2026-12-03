@@ -101,6 +101,12 @@ func (Article) Highlighted(q *model.Builder[Article]) *model.Builder[Article] {
 	return q.Where("votes", ">", 20).OrWhere("title", "=", "Hello")
 }
 
+// TopByAuthor is a scope on a pointer receiver that joins, orders, limits,
+// and eager loads, for the tests of model.Scope.
+func (*Article) TopByAuthor(q *model.Builder[Article]) *model.Builder[Article] {
+	return q.Join("modeltest_users", "modeltest_users.id", "=", "user_id").With("comments").OrderByDesc("votes").Limit(1)
+}
+
 type Comment struct {
 	ID        int64  `json:"id"`
 	ArticleID int64  `json:"article_id"`
@@ -1973,6 +1979,33 @@ func TestScopeAppliesAModelsMethodByName(t *testing.T) {
 		if got := titles(highlighted(articles.Where("title", "=", "Guest"))); len(got) != 0 {
 			t.Errorf("Highlighted widened the Guest query to %v, want its conditions in parentheses", got)
 		}
+
+		// The function keeps the joins, orders, and limits the method adds,
+		// but not its eager loads, and finds methods on pointer receivers.
+		topByAuthor, err := model.Scope(reflect.TypeFor[Article](), "TopByAuthor")
+		if err != nil {
+			t.Fatal(err)
+		}
+		top := topByAuthor(db.Table("modeltest_articles").On(conn).Select("modeltest_articles.title"))
+		sql, _, err := top.ToSQL(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if lower := strings.ToLower(sql); !strings.Contains(lower, "inner join") || !strings.Contains(lower, "limit") || strings.Contains(lower, "modeltest_comments") {
+			t.Errorf("TopByAuthor's query is %s, want its join and limit without its eager load of comments", sql)
+		}
+		if diff := cmp.Diff([]string{"Second"}, titles(top)); diff != "" {
+			t.Errorf("TopByAuthor titles differ (-want +got):\n%s", diff)
+		}
+
+		// A join row's element type finds its model's methods.
+		pinned, err := model.Scope(reflect.TypeFor[ArticleTag](), "Pinned")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sql, _, err := pinned(db.Table("modeltest_tags").On(conn)).ToSQL(ctx); err != nil || !strings.Contains(sql, "pinned") {
+			t.Errorf("Pinned's query is %s (%v), want its join-row condition", sql, err)
+		}
 	})
 
 	for name, c := range map[string]struct {
@@ -1980,10 +2013,12 @@ func TestScopeAppliesAModelsMethodByName(t *testing.T) {
 		method string
 		want   string
 	}{
-		"no such method":      {reflect.TypeFor[Article](), "Missing", "model: Article has no method func (Article) Missing(q *model.Builder[Article]) *model.Builder[Article]"},
-		"another signature":   {reflect.TypeFor[Article](), "TableName", "model: Article has no method func (Article) TableName(q *model.Builder[Article]) *model.Builder[Article]"},
-		"another model's":     {reflect.TypeFor[User](), "Popular", "model: User has no method func (User) Popular(q *model.Builder[User]) *model.Builder[User]"},
+		"no such method":      {reflect.TypeFor[Article](), "Missing", "model: model_test.Article has no method func (model_test.Article) Missing(q *model.Builder[model_test.Article]) *model.Builder[model_test.Article]"},
+		"another signature":   {reflect.TypeFor[Article](), "TableName", "model: model_test.Article has no method func (model_test.Article) TableName(q *model.Builder[model_test.Article]) *model.Builder[model_test.Article]"},
+		"another model's":     {reflect.TypeFor[User](), "Popular", "model: model_test.User has no method func (model_test.User) Popular(q *model.Builder[model_test.User]) *model.Builder[model_test.User]"},
+		"a join row's model":  {reflect.TypeFor[ArticleTag](), "Popular", "model: model_test.ArticleTag has no method func (model_test.ArticleTag) Popular(q *model.Builder[model_test.Tag]) *model.Builder[model_test.Tag]"},
 		"not a model":         {reflect.TypeFor[int](), "Popular", "model: a model is a struct with an ID field, but int is a int"},
+		"a pointer":           {reflect.TypeFor[*Article](), "Popular", "model: a model is a struct with an ID field, but *model_test.Article is a ptr"},
 		"a struct with no ID": {reflect.TypeFor[struct{ Name string }](), "Popular", "has no ID field"},
 	} {
 		t.Run(name, func(t *testing.T) {
