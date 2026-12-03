@@ -109,6 +109,8 @@ func TestDurationForHumans(t *testing.T) {
 		-4 * time.Minute:       "4 minutes",
 		90 * time.Minute:       "1 hour",
 		15 * 24 * time.Hour:    "2 weeks",
+		364 * 24 * time.Hour:   "11 months",
+		365 * 24 * time.Hour:   "1 year",
 	}
 	for d, want := range tests {
 		if got := date.DurationForHumans(d); got != want {

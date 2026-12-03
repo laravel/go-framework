@@ -131,7 +131,13 @@ func largestUnit(d time.Duration) (int64, string) {
 		{time.Hour, "hour"}, {time.Minute, "minute"},
 	} {
 		if d >= u.size {
-			return int64(d / u.size), u.name
+			n := int64(d / u.size)
+			if u.name == "month" {
+				// 360 to 364 days are 12 thirty-day months, but less than a year.
+				n = min(n, 11)
+			}
+
+			return n, u.name
 		}
 	}
 
