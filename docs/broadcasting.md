@@ -533,7 +533,7 @@ One-off broadcasts do not dispatch an application event, so no listeners run.
 <a name="delivery-and-transactions"></a>
 ## Queues and transactions
 
-Dispatching a broadcast event prepares its channels and payload, then pushes a job onto your queue to publish them. If Reverb is temporarily unreachable, the job retries automatically. If Reverb rejects the broadcast, such as for an invalid `REVERB_APP_SECRET`, the job fails immediately with Reverb's error message. Inside a [database transaction](database.md#transactions), the broadcast waits until the outermost transaction commits, and a rollback discards it so browsers never receive updates for rolled-back data:
+Dispatching a broadcast event prepares its channels and payload, then pushes a job onto your queue to publish them. The job holds them encrypted with your application key, so private channel names and payloads aren't readable in your queue or its failed jobs. If Reverb is temporarily unreachable, the job retries automatically. If Reverb rejects the broadcast, such as for an invalid `REVERB_APP_SECRET`, the job fails immediately with Reverb's error message. Inside a [database transaction](database.md#transactions), the broadcast waits until the outermost transaction commits, and a rollback discards it so browsers never receive updates for rolled-back data:
 
 ```go
 err := db.Transaction(r, func(ctx context.Context) error {
