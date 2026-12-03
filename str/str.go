@@ -166,7 +166,20 @@ func Squish(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
-var pluralizer = sync.OnceValue(pluralize.NewClient)
+// pluralizer adds to go-pluralize's rules the words that Laravel inflects
+// differently. Its rule for "churches" would make "caches" a "cach", so cache,
+// niche, and avalanche are irregular words, and data and metadata stay as
+// they are rather than becoming "datum" and "metadatum".
+var pluralizer = sync.OnceValue(func() *pluralize.Client {
+	client := pluralize.NewClient()
+	client.AddIrregularRule("cache", "caches")
+	client.AddIrregularRule("niche", "niches")
+	client.AddIrregularRule("avalanche", "avalanches")
+	client.AddUncountableRule("data")
+	client.AddUncountableRule("metadata")
+
+	return client
+})
 
 // Plural returns the English plural form of word, such as "categories" for
 // "category" or "children" for "child". Words that are already plural,

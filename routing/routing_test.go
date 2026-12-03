@@ -326,6 +326,8 @@ func TestResourcesRegisterTheConventionalRoutes(t *testing.T) {
 	router.Resource("people", routing.Resource{Show: say("show", "person")})
 	router.Resource("news", routing.Resource{Show: say("show", "news")})
 	router.Resource("statuses", routing.Resource{Show: say("show", "status")})
+	router.Resource("caches", routing.Resource{Show: say("show", "cache")})
+	router.Resource("metadata", routing.Resource{Show: say("show", "metadata")})
 	router.Resource("categories", routing.Resource{Show: say("show", "slug"), Parameter: "slug"})
 	admin := router.Prefix("/admin").Name("admin.")
 	admin.Resource("people", routing.Resource{Index: say("admin people")})
@@ -355,6 +357,8 @@ func TestResourcesRegisterTheConventionalRoutes(t *testing.T) {
 		"GET|HEAD /people/{person} people.show",
 		"GET|HEAD /news/{news} news.show",
 		"GET|HEAD /statuses/{status} statuses.show",
+		"GET|HEAD /caches/{cache} caches.show",
+		"GET|HEAD /metadata/{metadata} metadata.show",
 		"GET|HEAD /categories/{slug} categories.show",
 		"GET|HEAD /admin/people admin.people.index",
 		"GET|HEAD /admin/reports admin.reports.index",
