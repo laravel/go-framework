@@ -210,6 +210,18 @@ type definition struct {
 	failWhenMissingModels bool
 }
 
+// decodedJob is a job read from its stored data before its model fields are
+// restored, so the worker decodes it once for both its options and its run.
+// A nil decodedJob means the queue doesn't know the job, which fails the
+// attempt with an [*UnknownJobError]. err is why a known job's data couldn't
+// be decoded.
+type decodedJob struct {
+	def    *definition
+	job    reflect.Value
+	stored reflect.Value
+	err    error
+}
+
 var (
 	contextType    = reflect.TypeFor[context.Context]()
 	middlewareType = reflect.TypeFor[[]Middleware]()

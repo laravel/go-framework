@@ -23,6 +23,7 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"sync"
 	"time"
 
 	"go.laravel.com/db"
@@ -100,12 +101,16 @@ type Cache struct {
 	// itself, which names the cache's values in a unit of work's [Memos].
 	root *Cache
 	memo bool
+	// refreshing marks the keys with a [Cache.Flexible] refresh in flight, so
+	// a hot stale key starts one refresh per process instead of one per
+	// caller. Memoized views share their root's guard.
+	refreshing *refreshGuard
 }
 
 // New creates a [Cache] backed by store that prepends prefix to every cache
 // key and lock name.
 func New(store Store, prefix string) *Cache {
-	c := &Cache{store: store, prefix: prefix}
+	c := &Cache{store: store, prefix: prefix, refreshing: &refreshGuard{}}
 	c.root = c
 
 	return c
@@ -124,7 +129,7 @@ func New(store Store, prefix string) *Cache {
 // memo entries, and [Cache.Flush] clears all memoized entries for c. Reading
 // through a memoized cache panics if ctx does not carry an application scope.
 func (c *Cache) Memo() *Cache {
-	return &Cache{store: c.store, prefix: c.prefix, root: c.root, memo: true}
+	return &Cache{store: c.store, prefix: c.prefix, root: c.root, refreshing: c.root.refreshing, memo: true}
 }
 
 // Store returns the underlying [Store] used by c.
@@ -365,8 +370,9 @@ func (c *Cache) Remember[T any](ctx context.Context, key string, ttl time.Durati
 //
 // The background refresh detaches from ctx's cancellation and database
 // transaction so it completes after the HTTP response finishes. An internal
-// lock ensures only one caller refreshes a stale key at a time. If a refresh
-// fails, the stale value remains cached and the error is logged.
+// lock ensures only one caller refreshes a stale key at a time across
+// processes, and one refresh per key runs in the process at a time. If a
+// refresh fails, the stale value remains cached and the error is logged.
 func (c *Cache) Flexible[T any](ctx context.Context, key string, fresh, stale time.Duration, fn func(ctx context.Context) (T, error)) (T, error) {
 	created, found, err := c.Get[int64](ctx, flexibleCreated(key))
 	if err != nil {
@@ -386,7 +392,7 @@ func (c *Cache) Flexible[T any](ctx context.Context, key string, fresh, stale ti
 
 			// The refresh reads past the memo, which may still remember
 			// the creation time another caller's refresh replaced.
-			startRefresh(ctx, func(ctx context.Context) {
+			c.startFlexibleRefresh(ctx, key, func(ctx context.Context) {
 				c.root.refreshFlexible(ctx, key, created, stale, fn)
 			})
 
@@ -400,6 +406,48 @@ func (c *Cache) Flexible[T any](ctx context.Context, key string, fresh, stale ti
 	}
 
 	return value, c.putFlexible(ctx, key, value, stale)
+}
+
+// refreshGuard tracks the keys with a background refresh in flight.
+type refreshGuard struct {
+	mu   sync.Mutex
+	keys map[string]struct{}
+}
+
+// start marks key as refreshing and reports whether the caller may start its
+// refresh.
+func (g *refreshGuard) start(key string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if _, running := g.keys[key]; running {
+		return false
+	}
+	if g.keys == nil {
+		g.keys = map[string]struct{}{}
+	}
+	g.keys[key] = struct{}{}
+
+	return true
+}
+
+// finish marks key's refresh as done, so a later stale read may start another.
+func (g *refreshGuard) finish(key string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	delete(g.keys, key)
+}
+
+// startFlexibleRefresh refreshes key in the background unless a refresh of it
+// is already in flight in this process.
+func (c *Cache) startFlexibleRefresh(ctx context.Context, key string, work func(context.Context)) {
+	root := c.root
+	if !root.refreshing.start(key) {
+		return
+	}
+	startRefresh(ctx, func(ctx context.Context) {
+		defer root.refreshing.finish(key)
+		work(ctx)
+	})
 }
 
 type background interface {

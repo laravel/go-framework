@@ -36,14 +36,15 @@ func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{values: map[string]entry{}, locks: map[string]entry{}, swept: time.Now()}
 }
 
-// Get returns the raw bytes stored under key, or nil if the key is missing or
-// has expired.
+// Get returns a copy of the raw bytes stored under key, or nil if the key is
+// missing or has expired. A caller may change the returned slice without
+// changing the cached value or racing another reader.
 func (m *MemoryStore) Get(ctx context.Context, key string) ([]byte, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	if e, ok := m.values[key]; ok && e.live(scope.Now(ctx)) {
-		return e.value, nil
+		return bytes.Clone(e.value), nil
 	}
 
 	return nil, nil
