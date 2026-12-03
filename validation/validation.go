@@ -43,7 +43,6 @@ import (
 	"strconv"
 	"strings"
 
-	"go.laravel.com/internal/dot"
 	"go.laravel.com/internal/querycheck"
 )
 
@@ -286,7 +285,7 @@ func (v Validator) Validate(ctx context.Context, in Input) (Errors, error) {
 
 	for _, g := range run.groups {
 		for _, found := range run.expand(g.base, g.pattern) {
-			if hasInvalidAncestor(in.Invalid, found.pointer) {
+			if run.hasInvalidAncestor(found.pointer) {
 				continue
 			}
 			if failure, invalid := in.Invalid[found.pointer]; invalid && failure.Rule != "required" {
@@ -363,7 +362,7 @@ func (v Validator) prepare(in Input, rv reflect.Value) (*run, error) {
 	run := newRun(in)
 	own := v.Rules
 	t := rv.Elem().Type()
-	run.checkSchema(t, own.set, false, false, map[reflect.Type]bool{})
+	schemaPlanFor(t, own.set, false, false).check(run.resolver)
 	if !own.set && definesOwnMethod(t, "Rules") {
 		rs, ok, err := run.rulesOf(in.Target, t)
 		if err != nil {
@@ -404,7 +403,7 @@ func newRun(in Input) *run {
 	}
 	hasData := in.Data != nil || len(in.Files) > 0
 
-	return &run{
+	run := &run{
 		data:               withFiles(in, root),
 		hasData:            hasData,
 		defaultsFromTarget: hasData && in.DefaultsFromTarget,
@@ -414,6 +413,29 @@ func newRun(in Input) *run {
 		counts:             map[repeatKey]map[any]int{},
 		numbers:            in.NumberText,
 		invalidInputs:      in.Invalid,
+	}
+	run.indexInvalid()
+
+	return run
+}
+
+// indexInvalid records each failed pointer and all of its ancestors once, so
+// hasInvalidUnder answers in O(depth) instead of scanning every invalid pointer
+// for every field it checks.
+func (r *run) indexInvalid() {
+	if len(r.invalidInputs) == 0 {
+		return
+	}
+	r.invalidExact = make(map[jsontext.Pointer]bool, len(r.invalidInputs))
+	r.invalidAncestors = map[jsontext.Pointer]bool{}
+	for ptr := range r.invalidInputs {
+		r.invalidExact[ptr] = true
+		for parent := ptr.Parent(); ; parent = parent.Parent() {
+			r.invalidAncestors[parent] = true
+			if parent == "" {
+				break
+			}
+		}
 	}
 }
 
@@ -465,21 +487,11 @@ type run struct {
 	transformedConfirmations map[confirmTransformKey]any
 	numbers                  map[jsontext.Pointer]string
 	invalidInputs            map[jsontext.Pointer]Failure
+	invalidExact             map[jsontext.Pointer]bool
+	invalidAncestors         map[jsontext.Pointer]bool
+	labelCache               map[jsontext.Pointer]string
 	omittedCheck             *omittedCheckState
 	ruleOtherReads           *[]string
-}
-
-func hasInvalidAncestor(invalid map[jsontext.Pointer]Failure, ptr jsontext.Pointer) bool {
-	if len(invalid) == 0 {
-		return false
-	}
-	for p := ptr.Parent(); p != ""; p = p.Parent() {
-		if _, ok := invalid[p]; ok {
-			return true
-		}
-	}
-
-	return false
 }
 
 func (r *run) hasDefaultAt(segments []string) bool {
@@ -678,7 +690,10 @@ func withFiles(in Input, root reflect.Type) map[string]any {
 		return in.Data
 	}
 
-	data := dot.Clone(in.Data)
+	// Input.Data is the request's parsed body, which the caller may read again
+	// (such as when flashing old input). Copy only the maps and slices along
+	// each file's path instead of deep-cloning the whole request.
+	data := in.Data
 	for _, ptr := range slices.Sorted(maps.Keys(in.Files)) {
 		files := in.Files[ptr]
 		if len(files) == 0 {
@@ -694,16 +709,16 @@ func withFiles(in Input, root reflect.Type) map[string]any {
 			}
 			value = list
 		}
-		data = setAt(data, segments, value).(map[string]any)
+		data = setAtCopy(data, segments, value).(map[string]any)
 	}
 
 	return data
 }
 
-// setAt stores value at segments in node without discarding sibling fields or
-// elements of existing slices. When a slice receives an out-of-bounds or
-// non-numeric key, it becomes a map carrying its existing indexed items.
-func setAt(node any, segments []string, value any) any {
+// setAtCopy stores value at segments in node without discarding sibling fields
+// or elements of existing slices, copying only the containers on the path from
+// node to the stored value. Untouched branches stay shared with node.
+func setAtCopy(node any, segments []string, value any) any {
 	if len(segments) == 0 {
 		return value
 	}
@@ -711,22 +726,27 @@ func setAt(node any, segments []string, value any) any {
 	key, rest := segments[0], segments[1:]
 	if list, ok := node.([]any); ok {
 		if index, err := strconv.Atoi(key); err == nil && index >= 0 && index < len(list) && strconv.Itoa(index) == key {
-			list[index] = setAt(list[index], rest, value)
-			return list
+			copied := slices.Clone(list)
+			copied[index] = setAtCopy(copied[index], rest, value)
+			return copied
 		}
 		fields := make(map[string]any, len(list)+1)
 		for i, item := range list {
 			fields[strconv.Itoa(i)] = item
 		}
-		fields[key] = setAt(nil, rest, value)
+		fields[key] = setAtCopy(nil, rest, value)
 		return fields
 	}
 
 	fields, ok := node.(map[string]any)
 	if !ok {
 		fields = map[string]any{}
+	} else {
+		copied := make(map[string]any, len(fields)+1)
+		maps.Copy(copied, fields)
+		fields = copied
 	}
-	fields[key] = setAt(fields[key], rest, value)
+	fields[key] = setAtCopy(fields[key], rest, value)
 
 	return fields
 }
@@ -743,14 +763,30 @@ func (r *run) ordered(failed map[jsontext.Pointer][]string) Errors {
 	})
 
 	var fields Errors
+	index := make(map[string]int, len(failed))
+	seen := make(map[string]map[string]bool, len(failed))
 	for _, ptr := range ptrs {
+		messages := failed[ptr]
+		if len(messages) == 0 {
+			continue
+		}
 		path := strings.Join(segmentsOf(ptr), ".")
-		for _, message := range failed[ptr] {
-			// A field shows each message once, as in Laravel, even when two
-			// rules or two keys give it the same one.
-			if !slices.Contains(fields.Messages(path), message) {
-				fields.Add(path, message)
+		i, ok := index[path]
+		if !ok {
+			i = len(fields)
+			index[path] = i
+			fields = append(fields, FieldError{Field: path})
+			seen[path] = map[string]bool{}
+		}
+		// A field shows each message once, as in Laravel, even when two
+		// rules or two keys give it the same one.
+		unique := seen[path]
+		for _, message := range messages {
+			if unique[message] {
+				continue
 			}
+			unique[message] = true
+			fields[i].Messages = append(fields[i].Messages, message)
 		}
 	}
 
