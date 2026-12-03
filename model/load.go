@@ -36,7 +36,7 @@ func constrain[R any](query func(*Builder[R]) *Builder[R]) constraint {
 		q = q.Scope(func(q *db.Query) *db.Query {
 			b := query(&Builder[R]{schema: schemaOf[R](), query: q})
 			l = b.loading
-			return b.query
+			return b.scoped()
 		})
 		return q, l
 	}
@@ -274,11 +274,8 @@ func (s *schema) loadRelation(ctx context.Context, models []reflect.Value, g *gr
 			Select(append(r.columns(s, related), k.remote+" as laravel_parent")...).
 			WhereIn(k.remote, keys).
 			LimitPer(k.remote)
-		if g.query != nil {
-			var more loading
-			q, more = g.query(q)
-			nested = loading{slices.Concat(nested.loads, more.loads), more.aggregates}
-		}
+		q, more := related.constrained(q, g.query)
+		nested = loading{slices.Concat(nested.loads, more.loads), more.aggregates}
 		if err := q.GetInto(ctx, rows.Addr().Interface()); err != nil {
 			return err
 		}

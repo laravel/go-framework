@@ -97,7 +97,7 @@ func (m ModelUsers[U]) UpdateRememberToken(ctx context.Context, user *U, token s
 	if _, ok := reflect.TypeFor[U]().FieldByName("UpdatedAt"); ok {
 		values["updated_at"] = db.Raw("updated_at")
 	}
-	if _, err := model.Query[U]().Where("id", "=", fieldsOf(user).id()).Update(ctx, values); err != nil {
+	if _, err := model.Query[U]().WithoutGlobalScopes().Where("id", "=", fieldsOf(user).id()).Update(ctx, values); err != nil {
 		return err
 	}
 	fieldsOf(user).setRememberToken(token)

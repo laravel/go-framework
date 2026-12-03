@@ -289,7 +289,7 @@ func Save[T any](ctx context.Context, m *T) error {
 	}
 
 	return db.Transaction(ctx, func(ctx context.Context) error {
-		before, err := Query[T]().Where(s.key.Column, "=", s.keyOf(v)).LockForUpdate().First(ctx)
+		before, err := Query[T]().WithoutGlobalScopes().Where(s.key.Column, "=", s.keyOf(v)).LockForUpdate().First(ctx)
 		if err != nil {
 			return err
 		}
@@ -527,7 +527,7 @@ func Refresh[T any](ctx context.Context, m *T) error {
 			held = append(held, r.name)
 		}
 	}
-	fresh, err := Query[T]().With(held...).Where(s.key.Column, "=", s.keyOf(v)).First(ctx)
+	fresh, err := Query[T]().WithoutGlobalScopes().With(held...).Where(s.key.Column, "=", s.keyOf(v)).First(ctx)
 	if err == nil {
 		*m = fresh
 	}
@@ -541,7 +541,7 @@ func Refresh[T any](ctx context.Context, m *T) error {
 func Fresh[T any](ctx context.Context, m *T) (T, error) {
 	s := writeSchema[T]("Fresh")
 
-	return Query[T]().Where(s.key.Column, "=", s.keyOf(reflect.ValueOf(m).Elem())).First(ctx)
+	return Query[T]().WithoutGlobalScopes().Where(s.key.Column, "=", s.keyOf(reflect.ValueOf(m).Elem())).First(ctx)
 }
 
 // Destroy loads and deletes the models whose primary keys are in keys inside a

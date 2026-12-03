@@ -587,6 +587,21 @@ func (q *Query) Scope(scope func(q *Query) *Query) *Query {
 	return c
 }
 
+// ScopeConditions applies scope to q as [Query.Scope] does, and keeps only the
+// conditions scope adds. Any other clause scope adds, such as an order, is
+// dropped, which suits a query that updates or deletes the rows it matches.
+func (q *Query) ScopeConditions(scope func(q *Query) *Query) *Query {
+	scoped := q.Scope(scope)
+	if q.err != nil || scoped.err != nil {
+		return scoped
+	}
+
+	c := q.clone()
+	c.wheres = scoped.wheres
+
+	return c
+}
+
 // parenthesized returns the conditions as one, in parentheses.
 func parenthesized(conditions []condition) fragment {
 	return func(conn *DB) (Expr, error) {

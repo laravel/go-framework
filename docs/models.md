@@ -16,6 +16,7 @@
     - [Comparing with subqueries](#comparing-with-subqueries)
     - [Paginating results](#paginating-results)
     - [Scopes](#scopes)
+    - [Global scopes](#global-scopes)
     - [Chunking and streaming](#chunking-and-streaming)
     - [Ordering results](#ordering-results)
     - [Comparing models](#comparing-models)
@@ -565,6 +566,154 @@ posts, err := model.Query[models.Post]().
 	}).
 	Get(r)
 ```
+
+<a name="global-scopes"></a>
+### Global scopes
+
+A global scope is a constraint that every query of a model carries. For example, an application that only ever shows active users can make that a rule of the `User` model instead of adding the condition to each query.
+
+<a name="writing-global-scopes"></a>
+#### Writing global scopes
+
+A global scope is a type that implements `model.Scope`. Its `Apply` method receives the query and an empty model, and returns the query with the scope's clauses:
+
+```go
+// models/scopes.go
+type AncientScope struct{}
+
+func (AncientScope) Apply(query *model.Builder[User], _ *User) *model.Builder[User] {
+	return query.Where("created_at", "<", time.Now().AddDate(-2000, 0, 0))
+}
+```
+
+To share one scope among several models, give the type a type parameter:
+
+```go
+type ActiveScope[T any] struct{}
+
+func (ActiveScope[T]) Apply(query *model.Builder[T], _ *T) *model.Builder[T] {
+	return query.Where("active", "=", true)
+}
+```
+
+<a name="applying-global-scopes"></a>
+#### Applying global scopes
+
+To give a model its scopes, return them from a `ScopedBy` method, which serves as Laravel's `ScopedBy` attribute does in PHP:
+
+```go
+// models/user.go
+func (User) ScopedBy() []model.Scope[User] {
+	return []model.Scope[User]{ActiveScope[User]{}, AncientScope{}}
+}
+```
+
+Or add them in the model's `Booted` method, which Laravel calls once, before the model's first query:
+
+```go
+func (User) Booted() {
+	model.AddGlobalScope(ActiveScope[User]{})
+}
+```
+
+Every query of the model now applies the scopes. Laravel wraps the conditions each scope adds in parentheses, so an `OrWhere` inside a scope can't widen the rest of the query:
+
+```go
+// select * from users where (active = true)
+users, err := model.Query[models.User]().Get(r)
+```
+
+The scopes apply whichever method runs the query: `Get`, `First`, `Find`, `Count` and the other aggregates, `Paginate`, the chunking methods, and `Update` and `Delete` on a query. They also apply to `model.Find`, to [route model binding](#finding-a-model-from-a-route), and to the queries that read the model through a [relationship](model-relationships.md): eager loads, `Has` and `WhereHas`, relationship counts, and `model.Related`.
+
+A scope may also order the rows. Laravel uses that order when it reads models, and leaves it out of a query's `Update` or `Delete` and of relationship counts, where an order has no meaning.
+
+<a name="anonymous-global-scopes"></a>
+#### Anonymous global scopes
+
+A simple scope doesn't need a type of its own. Give `model.AddGlobalScopeAs` a name and a `model.ScopeFunc`:
+
+```go
+func (User) Booted() {
+	model.AddGlobalScopeAs("ancient", model.ScopeFunc[User](func(query *model.Builder[User]) *model.Builder[User] {
+		return query.Where("created_at", "<", time.Now().AddDate(-2000, 0, 0))
+	}))
+}
+```
+
+`model.AddGlobalScopes` adds several scopes at once, and `model.HasGlobalScope[User]("ancient")` reports whether a model has a scope. Adding a scope of a type, or under a name, that the model already has replaces the first one.
+
+<a name="sharing-global-scopes"></a>
+#### Sharing global scopes between models
+
+Where PHP gives several models the same scopes with a trait or a parent class, embed a struct that has the `ScopedBy` method:
+
+```go
+type Activated[T any] struct{}
+
+func (Activated[T]) ScopedBy() []model.Scope[T] {
+	return []model.Scope[T]{ActiveScope[T]{}}
+}
+
+type User struct {
+	Activated[User]
+
+	ID     int64
+	Active bool
+}
+```
+
+<a name="removing-global-scopes"></a>
+#### Removing global scopes
+
+To leave a global scope out of one query, pass `WithoutGlobalScope` a value of the scope's type, or the name an anonymous scope was added under:
+
+```go
+users, err := model.Query[models.User]().WithoutGlobalScope(models.ActiveScope[models.User]{}).Get(r)
+
+users, err = model.Query[models.User]().WithoutGlobalScope("ancient").Get(r)
+```
+
+`WithoutGlobalScopes` leaves out several scopes, or every scope when you call it without any, and `WithoutGlobalScopesExcept` leaves out every scope except the ones you give it:
+
+```go
+// Every scope.
+users, err := model.Query[models.User]().WithoutGlobalScopes().Get(r)
+
+// Some of the scopes.
+users, err = model.Query[models.User]().WithoutGlobalScopes(models.ActiveScope[models.User]{}, "ancient").Get(r)
+
+// Every scope but one.
+users, err = model.Query[models.User]().WithoutGlobalScopesExcept("ancient").Get(r)
+```
+
+A scope that the model doesn't have is ignored. `RemovedScopes` returns the scopes a query leaves out.
+
+When a relationship reads the model, remove the scope in the clauses you give `WithQuery`, `WhereHas`, or `WithCountQuery`, or from the query `model.Related` returns:
+
+```go
+team, err := model.Query[models.Team]().
+	WithQuery("users", func(q *model.Builder[models.User]) *model.Builder[models.User] {
+		return q.WithoutGlobalScopes()
+	}).
+	Find(r, id)
+
+users, err := model.Related[models.User](&team, "users").WithoutGlobalScopes().Get(r)
+```
+
+A scope you remove inside `Scope` or `WhereGroup` is removed from the whole query. In a `Union`, each query keeps its own global scopes, so remove a scope from a query before you combine it.
+
+<a name="global-scopes-and-models-you-hold"></a>
+#### Global scopes and models you hold
+
+Global scopes decide which models a query finds. Once you hold a model, Laravel finds its row by its ID alone: `model.Update`, `model.Save`, `model.Delete`, `model.Refresh`, and `model.Fresh` work on a model even when one of its global scopes would hide it. For example, you may deactivate a user and keep working with it:
+
+```go
+err := model.Update(r, &user, db.Values{"active": false})
+
+err = model.Refresh(r, &user)
+```
+
+The [`model.Unique` and `model.Exists` validation rules](validation.md) also read every row of the table, since a value that a hidden row holds is still taken. To check only some rows, give the rule a `Where` or `WhereGroup` filter.
 
 <a name="chunking-and-streaming"></a>
 ### Chunking and streaming

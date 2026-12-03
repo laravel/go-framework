@@ -491,6 +491,9 @@ type scopeBuilder interface {
 	// start makes the builder a query of q, and returns its model.
 	start(q *db.Query) reflect.Type
 	built() *db.Query
+	// adopt adds scope to the global scopes of model, and reports false
+	// when it isn't a Scope of the builder's model, or model isn't.
+	adopt(model reflect.Type, scope any) bool
 	// rows returns the models whose column is one of keys, as a []T.
 	rows(ctx context.Context, column string, keys []any) (reflect.Value, error)
 }
@@ -619,11 +622,10 @@ func (s *schema) has(q *db.Query, path []string, exists bool, query constraint, 
 	k := r.keys(s, related)
 
 	sub := r.rows(s, related, nil)
-	switch {
-	case len(path) > 1:
-		sub = related.has(sub, path[1:], true, query, of)
-	case query != nil:
-		sub, _ = query(sub)
+	if len(path) > 1 {
+		sub = related.globallyScoped(related.has(sub, path[1:], true, query, of), unscoped{})
+	} else {
+		sub, _ = related.constrained(sub, query)
 	}
 	sub = sub.Select(k.remote).WhereNotNull(k.remote)
 
@@ -810,10 +812,12 @@ func (b *Builder[T]) whereRelation(relation, column, operator string, value any,
 	related := schemaFor(last.related)
 	filter := func(q *db.Query) (*db.Query, loading) {
 		if e, ok := related.embedded(column); ok {
-			return q.WhereGroup(e.equals(related, operator, value)), loading{}
+			q = q.WhereGroup(e.equals(related, operator, value))
+		} else {
+			q = q.Where(related.column(column), operator, value)
 		}
 
-		return q.Where(related.column(column), operator, value), loading{}
+		return related.globallyScoped(q, unscoped{}), loading{}
 	}
 
 	return b.with(b.schema.has(b.query, path, exists, filter, nil))
@@ -875,15 +879,12 @@ func (s *schema) hasCount(q *db.Query, path []string, operator string, count int
 	related := schemaFor(r.related)
 	if len(path) > 1 {
 		return s.has(q, path[:1], true, func(sub *db.Query) (*db.Query, loading) {
-			return related.hasCount(sub, path[1:], operator, count, query), loading{}
+			return related.globallyScoped(related.hasCount(sub, path[1:], operator, count, query), unscoped{}), loading{}
 		}, nil)
 	}
 
 	k := r.keys(s, related)
-	sub := r.rows(s, related, nil)
-	if query != nil {
-		sub, _ = query(sub)
-	}
+	sub, _ := related.constrained(r.rows(s, related, nil), query)
 	// A model without related rows has none in the subquery's groups, so
 	// when no rows compare, the condition keeps the models outside the
 	// groups that don't.
@@ -891,7 +892,9 @@ func (s *schema) hasCount(q *db.Query, path []string, operator string, count int
 	if zero {
 		operator = counts[operator]
 	}
-	sub = sub.Select(k.remote).WhereNotNull(k.remote).GroupBy(k.remote).HavingRaw("count(*) "+operator+" ?", count)
+	// A global scope may order the related rows, which a grouped count can't
+	// be ordered by.
+	sub = sub.Reorder().Select(k.remote).WhereNotNull(k.remote).GroupBy(k.remote).HavingRaw("count(*) "+operator+" ?", count)
 
 	if !zero {
 		return q.WhereIn(s.table+"."+k.local, sub)
@@ -928,7 +931,8 @@ func (b *Builder[T]) orderByCount(relation, direction string) *Builder[T] {
 	related := schemaFor(r.related)
 	k := r.keys(s, related)
 	alias := "laravel_count_" + relation
-	counts := r.rows(s, related, nil).
+	counts := related.globallyScoped(r.rows(s, related, nil), unscoped{}).
+		Reorder().
 		Select(k.remote + " as laravel_parent").
 		SelectRaw("count(*) as laravel_count").
 		WhereNotNull(k.remote).
