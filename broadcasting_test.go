@@ -610,7 +610,7 @@ func (f *flaky) messages() []broadcast.Message {
 	return slices.Clone(f.published)
 }
 
-func TestAWorkerPublishesAQueuedBroadcastAndRetriesIt(t *testing.T) {
+func TestAQueuedBroadcastIsEncryptedAndTheWorkerPublishesAndRetriesIt(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
 		createQueueTables(t, conn)
 		cfg.Queue.Default = "database"
@@ -630,6 +630,18 @@ func TestAWorkerPublishesAQueuedBroadcastAndRetriesIt(t *testing.T) {
 		client.AssertDatabaseCount("apptest_jobs", 1)
 		if got := reverb.messages(); len(got) > 0 {
 			t.Fatalf("the broadcast published before a worker ran: %+v", got)
+		}
+		payload, err := db.Table("apptest_jobs").On(conn).Value[string](t.Context(), "payload")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, plain := range []string{"order_id", "orders.42", "111.222"} {
+			if strings.Contains(payload, plain) {
+				t.Errorf("the job's payload holds %q in plain text: %s", plain, payload)
+			}
+		}
+		if !strings.Contains(payload, `"name":"OrderShipped"`) {
+			t.Errorf("the job's payload doesn't name the broadcast: %s", payload)
 		}
 
 		client.Command("queue:work --stop-when-empty").AssertSuccessful().AssertErrorOutputContains("reverb is down")
