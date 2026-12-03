@@ -72,7 +72,6 @@ import (
 	"time"
 
 	"go.laravel.com/db"
-	"go.laravel.com/internal/hooks"
 	"go.laravel.com/internal/scope"
 	"go.laravel.com/model"
 )
@@ -214,7 +213,7 @@ func (s *Searcher) declare(m any) (*index, error) {
 		ix.columns[f.Column] = true
 	}
 	if _, ok := ptr.MethodByName("SearchIndexed"); ok {
-		if ix.indexed, err = hooks.ModelScope(t, "SearchIndexed"); err != nil {
+		if ix.indexed, err = model.Scope(t, "SearchIndexed"); err != nil {
 			return nil, fmt.Errorf("search: %s's SearchIndexed has the wrong signature: it's func (%s) SearchIndexed(q *model.Builder[%[2]s]) *model.Builder[%[2]s]", t, t.Name())
 		}
 	}

@@ -42,15 +42,39 @@ func FindAll(ctx context.Context, t reflect.Type, keys []any) (reflect.Value, er
 	return models.Elem(), err
 }
 
-func init() {
-	hooks.ModelScope = func(t reflect.Type, name string) (func(q *db.Query) *db.Query, error) {
-		scope, ok := scopeOf(t, schemaFor(t), name)
-		if !ok {
-			return nil, fmt.Errorf("model: %s has no method func (%[1]s) %[2]s(q *model.Builder[%[1]s]) *model.Builder[%[1]s]", t.Name(), name)
-		}
-
-		return scope, nil
+// Scope returns a function that adds the clauses of model type t's method
+// called name to a query of t's table, for reflection-based callers that
+// know a model only by its reflect.Type, such as the search package with a
+// model's SearchIndexed method, or a package that reads a scope's name from
+// a struct tag. The method is a scope that takes and returns a *Builder of
+// t:
+//
+//	func (Post) Published(q *model.Builder[Post]) *model.Builder[Post] {
+//		return q.WhereNotNull("published_at")
+//	}
+//
+//	published, err := model.Scope(reflect.TypeFor[Post](), "Published")
+//	count, err := published(db.Table("posts")).Count(ctx)
+//
+// The function wraps the method's conditions in parentheses, as
+// [Builder.Scope] does, so an OrWhere inside it can't widen the query. The
+// method names columns with t's table, so apply the function to a query of
+// that table, not of an alias. Eager loads that the method adds with With
+// don't apply. Scope returns an error if t isn't a model or has no method
+// called name that takes and returns a *Builder of t.
+func Scope(t reflect.Type, name string) (func(q *db.Query) *db.Query, error) {
+	if _, err := KeyField(t); err != nil {
+		return nil, err
 	}
+	scope, ok := scopeOf(t, schemaFor(t), name)
+	if !ok {
+		return nil, fmt.Errorf("model: %s has no method func (%[1]s) %[2]s(q *model.Builder[%[1]s]) *model.Builder[%[1]s]", t.Name(), name)
+	}
+
+	return scope, nil
+}
+
+func init() {
 	hooks.ModelRows = func(ctx context.Context, t reflect.Type, name, column string, keys []any) (reflect.Value, error) {
 		s := schemaFor(t)
 		method := reflect.New(t).MethodByName(name)

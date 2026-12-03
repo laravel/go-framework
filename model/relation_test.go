@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -1936,4 +1937,59 @@ func TestWhereRelationFiltersBySingleRelatedCondition(t *testing.T) {
 			t.Errorf("WhereRelationEq on belongs_to_many (-want +got):\n%s", diff)
 		}
 	})
+}
+
+func TestScopeAppliesAModelsMethodByName(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		related(t, conn)
+		ctx := conn.Context(t.Context())
+		articles := db.Table("modeltest_articles").On(conn).OrderBy("id")
+		titles := func(q *db.Query) []string {
+			t.Helper()
+			got, err := q.Pluck[string](ctx, "title")
+			if err != nil {
+				t.Fatal(err)
+			}
+			return got
+		}
+
+		popular, err := model.Scope(reflect.TypeFor[Article](), "Popular")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff([]string{"Second"}, titles(popular(articles))); diff != "" {
+			t.Errorf("Popular titles differ (-want +got):\n%s", diff)
+		}
+
+		// Highlighted is votes > 20 or title = Hello, so without parentheses
+		// it would add Hello to the Guest query.
+		highlighted, err := model.Scope(reflect.TypeFor[Article](), "Highlighted")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff([]string{"Hello", "Second"}, titles(highlighted(articles))); diff != "" {
+			t.Errorf("Highlighted titles differ (-want +got):\n%s", diff)
+		}
+		if got := titles(highlighted(articles.Where("title", "=", "Guest"))); len(got) != 0 {
+			t.Errorf("Highlighted widened the Guest query to %v, want its conditions in parentheses", got)
+		}
+	})
+
+	for name, c := range map[string]struct {
+		model  reflect.Type
+		method string
+		want   string
+	}{
+		"no such method":      {reflect.TypeFor[Article](), "Missing", "model: Article has no method func (Article) Missing(q *model.Builder[Article]) *model.Builder[Article]"},
+		"another signature":   {reflect.TypeFor[Article](), "TableName", "model: Article has no method func (Article) TableName(q *model.Builder[Article]) *model.Builder[Article]"},
+		"another model's":     {reflect.TypeFor[User](), "Popular", "model: User has no method func (User) Popular(q *model.Builder[User]) *model.Builder[User]"},
+		"not a model":         {reflect.TypeFor[int](), "Popular", "model: a model is a struct with an ID field, but int is a int"},
+		"a struct with no ID": {reflect.TypeFor[struct{ Name string }](), "Popular", "has no ID field"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := model.Scope(c.model, c.method); err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Errorf("Scope returned %v, want an error containing %q", err, c.want)
+			}
+		})
+	}
 }
