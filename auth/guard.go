@@ -421,7 +421,9 @@ func (g *guard[U]) rememberToken(user *U) string {
 	}
 
 	f := fieldsOf(user)
-	if g.sent != nil && g.sent.ID == f.id() && g.sent.Token == f.rememberToken() {
+	stored := f.rememberToken()
+	if g.sent != nil && g.sent.ID == f.id() && stored != "" &&
+		subtle.ConstantTimeCompare([]byte(g.sent.Token), []byte(stored)) == 1 {
 		return g.sent.Token
 	}
 

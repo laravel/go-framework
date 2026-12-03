@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -86,8 +87,9 @@ func NewMemoryStore(lifetime time.Duration) *MemoryStore {
 	return &MemoryStore{lifetime: lifetime, sessions: map[string]memorySession{}}
 }
 
-// Read returns the payload stored under id, or nil, nil if the session is
-// missing or expired.
+// Read returns a copy of the payload stored under id, or nil, nil if the
+// session is missing or expired. The copy belongs to the caller, so changing
+// it does not change the stored session.
 func (m *MemoryStore) Read(ctx context.Context, id string) ([]byte, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -97,11 +99,12 @@ func (m *MemoryStore) Read(ctx context.Context, id string) ([]byte, error) {
 		return nil, nil
 	}
 
-	return session.payload, nil
+	return bytes.Clone(session.payload), nil
 }
 
-// Write stores payload under id. If write.Existing is true and the session was
-// already destroyed, Write does nothing and returns nil.
+// Write stores a copy of payload under id. If write.Existing is true and the
+// session was already destroyed, Write does nothing and returns nil. The copy
+// means the caller can reuse or change payload after Write returns.
 func (m *MemoryStore) Write(ctx context.Context, id string, payload []byte, write Write) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -109,7 +112,7 @@ func (m *MemoryStore) Write(ctx context.Context, id string, payload []byte, writ
 	if _, stored := m.sessions[id]; write.Existing && !stored {
 		return nil
 	}
-	m.sessions[id] = memorySession{payload: payload, written: scope.Now(ctx)}
+	m.sessions[id] = memorySession{payload: bytes.Clone(payload), written: scope.Now(ctx)}
 
 	return nil
 }

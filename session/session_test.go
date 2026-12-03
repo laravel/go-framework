@@ -2,6 +2,7 @@ package session_test
 
 import (
 	"context"
+	"strconv"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -70,6 +71,36 @@ func TestValuesReadFromTheSessionAreCopies(t *testing.T) {
 	}
 }
 
+func TestPullIsSafeWhileNestedValuesChange(t *testing.T) {
+	type cart struct {
+		Items []string `json:"items"`
+	}
+
+	s := session.New("", nil)
+	s.Put("cart", map[string]any{"items": []any{"book"}})
+
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for range 2000 {
+			s.Put("cart.items", []any{"book", "extra"})
+		}
+	})
+
+	for range 2000 {
+		// A type other than the stored map forces Pull to encode and decode
+		// the nested value while the other goroutine writes.
+		if pulled, ok := s.Pull[cart]("cart"); ok && (len(pulled.Items) == 0 || pulled.Items[0] != "book") {
+			t.Errorf("Pull returned %v", pulled)
+		}
+		s.Put("cart", map[string]any{"items": []any{"book"}})
+	}
+	wg.Wait()
+
+	if _, ok := s.Value[map[string]any]("cart"); !ok {
+		t.Error("the cart was lost after the concurrent writes")
+	}
+}
+
 func TestFlashDataLastsOneMoreRequest(t *testing.T) {
 	s := session.New("", nil)
 	s.Flash("status", "Saved.")
@@ -129,6 +160,79 @@ func TestRegenerateChangesTheIDAndTokenAndKeepsData(t *testing.T) {
 	s.Invalidate()
 	if s.Exists("name") || s.Token() == token || len(s.Token()) != 40 {
 		t.Error("Invalidate should clear the data and issue a new token")
+	}
+}
+
+// A sign-out clears the data and replaces the ID in one step. A Put that
+// finishes before the new ID exists must therefore be gone: only a Put that
+// runs after the sign-out may add data again.
+func TestInvalidateCannotBeUndoneByAConcurrentPut(t *testing.T) {
+	const writers = 16
+
+	for range 500 {
+		s := session.New("", nil)
+		s.Put("seed", "value")
+		oldID := s.ID()
+
+		start := make(chan struct{})
+		ready := make(chan struct{}, writers)
+		type record struct {
+			key    string
+			sawOld bool
+		}
+		records := make([]record, writers)
+
+		var wg sync.WaitGroup
+		for i := range writers {
+			wg.Go(func() {
+				key := "key-" + strconv.Itoa(i)
+				s.Put(key, i)
+				ready <- struct{}{}
+				<-start
+				s.Put(key, i)
+				records[i] = record{key: key, sawOld: s.ID() == oldID}
+			})
+		}
+		for range writers {
+			<-ready
+		}
+
+		close(start)
+		s.Invalidate()
+		wg.Wait()
+
+		for _, written := range records {
+			if written.sawOld && s.Exists(written.key) {
+				t.Fatalf("Put(%q) finished before the new ID but survived sign-out", written.key)
+			}
+		}
+	}
+}
+
+func TestInvalidateClearsEverythingAndRecordsTheOldID(t *testing.T) {
+	s := session.New("", nil)
+	s.Put("name", "Taylor")
+	s.Flash("status", "Saved.")
+	s.SetPreviousURL("/before")
+	s.DestroyOtherSessions("7")
+	oldID, oldToken := s.ID(), s.Token()
+
+	s.Invalidate()
+
+	if s.Exists("name") || s.Exists("status") || s.PreviousURL() != "" {
+		t.Error("Invalidate kept data, flash data, or the previous URL")
+	}
+	if s.ID() == oldID || !session.ValidID(s.ID()) {
+		t.Errorf("ID = %q, want a new valid ID", s.ID())
+	}
+	if s.Token() == oldToken || len(s.Token()) != 40 {
+		t.Errorf("Token = %q, want a new token", s.Token())
+	}
+	if diff := cmp.Diff([]string{oldID}, s.Destroyed()); diff != "" {
+		t.Errorf("Destroyed (-want +got):\n%s", diff)
+	}
+	if s.OthersDestroyed() != "7" {
+		t.Errorf("OthersDestroyed() = %q, want the user whose other sessions are ending", s.OthersDestroyed())
 	}
 }
 
@@ -247,6 +351,37 @@ func TestStoresKeepASessionDestroyedWhileAnotherRequestSavesIt(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestMemoryStoreKeepsItsOwnPayload(t *testing.T) {
+	ctx, id, store := context.Background(), session.NewID(), session.NewMemoryStore(time.Hour)
+
+	payload := []byte(`{"name":"Taylor"}`)
+	if err := store.Write(ctx, id, payload, session.Write{}); err != nil {
+		t.Fatal(err)
+	}
+
+	// The caller reuses its buffer after writing, as the session middleware
+	// does when it encodes the next request.
+	payload[0] = '['
+
+	stored, err := store.Read(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(stored) != `{"name":"Taylor"}` {
+		t.Fatalf("Read = %q after the caller changed its buffer", stored)
+	}
+
+	// Changing a read's result must not change what the next read sees.
+	stored[0] = '['
+	again, err := store.Read(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(again) != `{"name":"Taylor"}` {
+		t.Fatalf("Read after changing an earlier read = %q", again)
 	}
 }
 
