@@ -21,6 +21,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -272,7 +273,7 @@ func (c *Client) QueryParam(key, value string) *Client {
 // placeholder value causes sending the request to return an error.
 func (c *Client) URLParameters(pairs ...any) *Client {
 	if len(pairs)%2 != 0 {
-		return c.invalid(fmt.Errorf("httpclient: give the URL parameters as names and values in pairs"))
+		return c.invalid(errors.New("httpclient: give the URL parameters as names and values in pairs"))
 	}
 
 	return c.with(func(c *Client) {

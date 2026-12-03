@@ -113,11 +113,11 @@ func quoted(query string, start int, quote byte) (int, bool) {
 // dollarQuoted returns the end of PostgreSQL's $tag$…$tag$ string that
 // starts at start, or false when start isn't one.
 func dollarQuoted(query string, start int) (int, bool) {
-	close := strings.IndexByte(query[start+1:], '$')
-	if close < 0 {
+	closing := strings.IndexByte(query[start+1:], '$')
+	if closing < 0 {
 		return 0, false
 	}
-	tag := query[start : start+1+close+1]
+	tag := query[start : start+1+closing+1]
 	for _, c := range []byte(tag[1 : len(tag)-1]) {
 		if !isIdentifier(c) {
 			return 0, false

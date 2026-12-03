@@ -94,7 +94,7 @@ func TestAnEmptyPageHasNoRangeAndNoNeighbors(t *testing.T) {
 
 // labels returns the labels of the page links, without previous and next.
 func labels(links []pagination.Link) string {
-	var out []string
+	out := make([]string, 0, len(links)-2)
 	for _, link := range links[1 : len(links)-1] {
 		out = append(out, link.Label)
 	}

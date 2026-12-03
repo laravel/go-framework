@@ -211,7 +211,7 @@ func TestStreamingLargeFiles(t *testing.T) {
 
 		file, err := disk.ReadStream(ctx, dir+"/export.bin")
 		must(t, err)
-		defer file.Close()
+		defer func() { _ = file.Close() }()
 		if file.Size != int64(len(contents)) {
 			t.Fatalf("Size = %d, want %d", file.Size, len(contents))
 		}
@@ -859,7 +859,7 @@ func TestS3ReadsGzipEncodedObject(t *testing.T) {
 
 	file, err := disk.ReadStream(ctx, key)
 	must(t, err)
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	if file.Size != size {
 		t.Errorf("ReadStream file.Size = %d, want %d", file.Size, size)
 	}
@@ -916,7 +916,7 @@ func TestS3ReadsChunkedObject(t *testing.T) {
 
 	file, err := disk.ReadStream(ctx, key)
 	must(t, err)
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	if _, err := file.Seek(5, io.SeekStart); !errors.Is(err, errors.ErrUnsupported) {
 		t.Errorf("Seek on chunked object = %v, want errors.ErrUnsupported", err)
 	}

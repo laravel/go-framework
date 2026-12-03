@@ -85,7 +85,7 @@ func transfer(ctx context.Context, source driver, path string, target driver, de
 			return err
 		}
 		err = to.write(ctx, destination, file)
-		file.Close()
+		_ = file.Close()
 		if err != nil {
 			return err
 		}

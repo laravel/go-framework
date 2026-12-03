@@ -432,7 +432,7 @@ func TestAFailedSendMarksItsSpanAsFailed(t *testing.T) {
 }
 
 func names(spans tracetest.SpanStubs) []string {
-	var names []string
+	names := make([]string, 0, len(spans))
 	for _, span := range spans {
 		names = append(names, span.Name)
 	}

@@ -2,6 +2,7 @@ package slack_test
 
 import (
 	"errors"
+	"net/http"
 	"net/url"
 	"testing"
 
@@ -66,7 +67,7 @@ func TestInstallTradesTheCodeForTheWorkspacesBotToken(t *testing.T) {
 	}
 	sent := api.Sent()
 	wantForm := map[string]any{"code": "code-1", "client_id": "123.456", "client_secret": "client-secret"}
-	if len(sent) != 1 || sent[0].Method != "POST" || !cmp.Equal(sent[0].Data(), wantForm) {
+	if len(sent) != 1 || sent[0].Method != http.MethodPost || !cmp.Equal(sent[0].Data(), wantForm) {
 		t.Fatalf("Slack got %+v, want one form post of %v", sent, wantForm)
 	}
 }

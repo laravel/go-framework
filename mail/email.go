@@ -75,8 +75,6 @@ func (e *Email) Option[T TransportOption]() (T, bool, error) {
 	var zero T
 	for _, option := range e.Options {
 		switch option := option.(type) {
-		case T:
-			return option, true, nil
 		case encodedOption:
 			if option.name != zero.TransportOption() {
 				continue
@@ -86,6 +84,8 @@ func (e *Email) Option[T TransportOption]() (T, bool, error) {
 				return zero, false, fmt.Errorf("mail: couldn't read the transport option %s: %w", option.name, err)
 			}
 			return value, true, nil
+		case T:
+			return option, true, nil
 		}
 	}
 

@@ -199,7 +199,7 @@ func TestEmptySequencesMayKeepAnswering(t *testing.T) {
 	client := app(t)
 	httpclienttest.New(client).Respond("*", httpclienttest.NewSequence(httpclienttest.Text("first")).WhenEmpty(httpclienttest.Status(404)))
 
-	var statuses []int
+	statuses := make([]int, 0, 3)
 	for range 3 {
 		res, err := httpclient.Get(client.Context(), "https://example.com")
 		if err != nil {
@@ -248,9 +248,15 @@ func TestRequestsShowTheirData(t *testing.T) {
 	ctx := app.Context()
 	client := httpclient.BaseURL("https://example.com/v1")
 
-	client.JSON(map[string]any{"name": "Taylor", "age": 40}).Post(ctx, "/users")
-	client.Form(url.Values{"name": {"Sara"}}).Query(url.Values{"page": {"2"}}).Post(ctx, "/users")
-	client.Attach("report", httpclient.AttachData([]byte("%PDF"), "q3.pdf")).Form(url.Values{"quarter": {"Q3"}}).Post(ctx, "/reports")
+	if _, err := client.JSON(map[string]any{"name": "Taylor", "age": 40}).Post(ctx, "/users"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Form(url.Values{"name": {"Sara"}}).Query(url.Values{"page": {"2"}}).Post(ctx, "/users"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Attach("report", httpclient.AttachData([]byte("%PDF"), "q3.pdf")).Form(url.Values{"quarter": {"Q3"}}).Post(ctx, "/reports"); err != nil {
+		t.Fatal(err)
+	}
 
 	sent := fake.Sent()
 	type userPayload struct {
@@ -271,8 +277,8 @@ func TestFailedAssertionsListTheRequests(t *testing.T) {
 	failing := &recorder{TB: t}
 	client := app(failing)
 	fake := httpclienttest.New(client)
-	httpclient.Get(client.Context(), "https://example.com/users")
-	httpclient.Delete(client.Context(), "https://example.com/users/1")
+	_, _ = httpclient.Get(client.Context(), "https://example.com/users")
+	_, _ = httpclient.Delete(client.Context(), "https://example.com/users/1")
 
 	fake.AssertSent(func(req *httpclienttest.Request) bool { return req.Method == http.MethodPost })
 	fake.AssertNotSent(func(req *httpclienttest.Request) bool { return req.Method == http.MethodDelete })
@@ -347,7 +353,7 @@ func TestStreamedFakesCarryEvents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 
 	var data []string
 	for event, err := range httpclient.Events(res.Body) {

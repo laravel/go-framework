@@ -65,7 +65,7 @@ func fakeSTS(t *testing.T) (*httptest.Server, *http.Request) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
 		*last = *r
-		fmt.Fprint(w, strings.Replace(stsAnswer, "AssumeRole", r.PostForm.Get("Action"), -1))
+		fmt.Fprint(w, strings.ReplaceAll(stsAnswer, "AssumeRole", r.PostForm.Get("Action")))
 	}))
 	t.Cleanup(server.Close)
 

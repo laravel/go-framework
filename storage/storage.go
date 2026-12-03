@@ -298,7 +298,7 @@ func (d *Disk) GetWithLimit(ctx context.Context, path string, limit int64) ([]by
 	if err != nil {
 		return nil, err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	if file.Size > limit {
 		return nil, fmt.Errorf("%w: %s is %d bytes, over the limit of %d", ErrTooLarge, path, file.Size, limit)
@@ -622,6 +622,7 @@ func (u unavailable) deleteDirectory(context.Context, string) error  { return u.
 func (u unavailable) directoryExists(context.Context, string) (bool, error) {
 	return false, u.err
 }
+
 func (u unavailable) list(context.Context, string, bool, bool) iter.Seq2[string, error] {
 	return func(yield func(string, error) bool) { yield("", u.err) }
 }

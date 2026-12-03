@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json/v2"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -108,9 +109,7 @@ func clicked(element map[string]any, used map[string]any) map[string]any {
 		id = "WaXA"
 	}
 	action := map[string]any{"type": element["type"], "action_id": id, "block_id": "b1"}
-	for key, value := range used {
-		action[key] = value
-	}
+	maps.Copy(action, used)
 
 	return map[string]any{
 		"type":         "block_actions",
@@ -164,7 +163,7 @@ func TestButtonsAndMenusRunTheirActionsWithTheInteraction(t *testing.T) {
 	delete(outside, "container")
 	client.Do(signed(outside, 10*time.Second, secret)).AssertStatus(http.StatusBadRequest)
 
-	var replies []map[string]any
+	replies := make([]map[string]any, 0, len(api.Sent())-1)
 	for _, req := range api.Sent()[1:] {
 		if req.URL != "https://hooks.slack.com/actions/T1/1/xyz" {
 			t.Errorf("a reply went to %s, want the response URL", req.URL)
@@ -204,7 +203,7 @@ func TestTheFakeRecordsAnActionsResponsesInPlaceOfPostingThem(t *testing.T) {
 		t.Error("the fake recorded a reply without text, want it to fail as a real reply would")
 	}
 
-	var got []string
+	got := make([]string, 0, len(posts.Sent()))
 	for _, post := range posts.Sent() {
 		got = append(got, fmt.Sprintf("%s %s %s", post.Response, post.Route.Channel, post.Message.Text))
 	}

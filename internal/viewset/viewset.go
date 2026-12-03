@@ -222,6 +222,7 @@ func fingerprint(fsys fs.FS) string {
 	var stamp strings.Builder
 	_ = fs.WalkDir(fsys, ".", func(name string, entry fs.DirEntry, err error) error {
 		if err != nil || entry.IsDir() {
+			//nolint:nilerr // a missing or unreadable file isn't part of the fingerprint.
 			return nil
 		}
 		if info, err := entry.Info(); err == nil {

@@ -224,12 +224,12 @@ func parseColor(value string) (color, bool) {
 		return color{ansi: -1, rgb: [3]uint8{uint8(n >> 16), uint8(n >> 8), uint8(n)}}, true
 	}
 
-	dash := strings.LastIndexByte(value, '-')
-	if dash < 0 {
+	name, shade, ok := strings.CutLast(value, "-")
+	if !ok {
 		return color{}, false
 	}
-	values, known := palette[value[:dash]]
-	at := slices.Index(shades, value[dash+1:])
+	values, known := palette[name]
+	at := slices.Index(shades, shade)
 	if !known || at < 0 {
 		return color{}, false
 	}
@@ -288,8 +288,22 @@ func nearest(rgb [3]uint8, first, last int) int {
 // xterm returns the RGB of one of xterm's 256 colors.
 func xterm(index int) [3]uint8 {
 	ansi := [16][3]uint8{
-		{0, 0, 0}, {128, 0, 0}, {0, 128, 0}, {128, 128, 0}, {0, 0, 128}, {128, 0, 128}, {0, 128, 128}, {192, 192, 192},
-		{128, 128, 128}, {255, 0, 0}, {0, 255, 0}, {255, 255, 0}, {0, 0, 255}, {255, 0, 255}, {0, 255, 255}, {255, 255, 255},
+		{0, 0, 0},
+		{128, 0, 0},
+		{0, 128, 0},
+		{128, 128, 0},
+		{0, 0, 128},
+		{128, 0, 128},
+		{0, 128, 128},
+		{192, 192, 192},
+		{128, 128, 128},
+		{255, 0, 0},
+		{0, 255, 0},
+		{255, 255, 0},
+		{0, 0, 255},
+		{255, 0, 255},
+		{0, 255, 255},
+		{255, 255, 255},
 	}
 	levels := [6]uint8{0, 95, 135, 175, 215, 255}
 	switch {

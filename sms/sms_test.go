@@ -79,7 +79,7 @@ func TestTheMessagesNumberWinsOverTheSendersAndTheSendersOverSMSFrom(t *testing.
 		}
 	}
 
-	var got []string
+	got := make([]string, 0, len(telnyx.Sent()))
 	for _, req := range telnyx.Sent() {
 		data := req.Data()
 		got = append(got, fmt.Sprintf("%s %s %v %s", data["text"], data["from"], data["messaging_profile_id"], req.Header.Get("Authorization")))

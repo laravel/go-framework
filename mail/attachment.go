@@ -206,7 +206,7 @@ func readFile(open func(string) (fs.File, error), name string, limit int64) ([]b
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	return io.ReadAll(io.LimitReader(f, limit+1))
 }

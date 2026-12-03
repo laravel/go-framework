@@ -194,7 +194,7 @@ func (s *Searcher) declare(m any) (*index, error) {
 		return nil, fmt.Errorf("search: laravel.Options.Searchable lists %v, which isn't a model: list a zero value of each model type, such as models.Post{}", t)
 	}
 	name := ""
-	if named, ok := reflect.New(t).Interface().(interface{ SearchIndex() string }); ok {
+	if named, ok := reflect.TypeAssert[interface{ SearchIndex() string }](reflect.New(t)); ok {
 		name = named.SearchIndex()
 	}
 	ptr := reflect.PointerTo(t)

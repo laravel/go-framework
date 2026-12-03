@@ -63,6 +63,7 @@ func summarize(err error) (string, string, bool) {
 		if isJSON(err) {
 			return "json", "JSON error", true
 		}
+		//nolint:errorlint // summarize walks the unwrap chain itself.
 		switch wrapper := err.(type) {
 		case interface{ Unwrap() []error }:
 			for _, err := range wrapper.Unwrap() {
@@ -85,6 +86,7 @@ func summarize(err error) (string, string, bool) {
 // the input it couldn't handle and the object member names on the path to
 // it, such as a map key.
 func isJSON(err error) bool {
+	//nolint:errorlint // summarize walks the unwrap chain itself.
 	switch err.(type) {
 	case *json.SemanticError, *jsontext.SyntacticError, *jsonv1.SyntaxError, *jsonv1.UnmarshalTypeError,
 		*jsonv1.InvalidUnmarshalError, *jsonv1.UnsupportedTypeError, *jsonv1.UnsupportedValueError, *jsonv1.MarshalerError:

@@ -276,7 +276,7 @@ func (t *Task) check(commands []string) error {
 	case t.kind == runCommand && strings.HasPrefix(t.command, "schedule:"):
 		problem = "the scheduler's commands can't be scheduled"
 	case t.kind == runCommand && !slices.Contains(commands, t.command):
-		problem = fmt.Sprintf("the application has no command named %s", t.command)
+		problem = "the application has no command named " + t.command
 	}
 	if problem == "" {
 		if _, err := parseExpression(t.expression()); err != nil {
@@ -326,8 +326,8 @@ func (t *Task) next(now time.Time) (time.Time, bool) {
 func (t *Task) lockName() string {
 	hash := sha256.New()
 	write := func(value string) {
-		binary.Write(hash, binary.BigEndian, uint64(len(value)))
-		hash.Write([]byte(value))
+		_ = binary.Write(hash, binary.BigEndian, uint64(len(value)))
+		_, _ = hash.Write([]byte(value))
 	}
 	write(t.expression())
 	write("") // Preserve lock keys for tasks that already used the default UTC schedule.

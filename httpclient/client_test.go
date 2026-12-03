@@ -139,7 +139,9 @@ func TestFormsFilesAndMultipart(t *testing.T) {
 	var form *http.Request
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
-			r.ParseMultipartForm(1 << 20)
+			if err := r.ParseMultipartForm(1 << 20); err != nil {
+				t.Error(err)
+			}
 			form = r
 			return
 		}
@@ -464,6 +466,7 @@ func TestFailedStreamsKeepTheStartOfTheirBody(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
+	//nolint:bodyclose // send reads and closes the body into the status error.
 	_, err := httpclient.New(httpclient.Options{}).EnsureSuccessful().Stream(t.Context(), http.MethodGet, server.URL)
 
 	var status *httpclient.StatusError

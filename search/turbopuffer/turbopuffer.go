@@ -267,7 +267,7 @@ func (e *Engine) Search(ctx context.Context, index *search.Index, request search
 func (e *Engine) count(ctx context.Context, index *search.Index, request search.Request, filter any) (int, error) {
 	matching := filter
 	if request.Terms != "" && request.Mode == search.TextSearch {
-		var tokens []any
+		tokens := make([]any, 0, len(index.Text()))
 		for _, f := range index.Text() {
 			tokens = append(tokens, []any{f.Column, "ContainsAnyToken", request.Terms, prefix})
 		}
@@ -317,11 +317,12 @@ func (e *Engine) query(index *search.Index, request search.Request, filter any, 
 		query["rank_by"] = rankBy(index, request.Terms)
 	default:
 		var nearest []any
-		if index.Dimensions > 0 {
+		switch {
+		case index.Dimensions > 0:
 			nearest = []any{search.EmbeddingColumn, "ANN", request.Vector}
-		} else if e.settings.EmbeddingModel != "" {
+		case e.settings.EmbeddingModel != "":
 			nearest = []any{nativeInput, "ANN", []any{"Embed", request.Terms}}
-		} else {
+		default:
 			return nil, fmt.Errorf("search: a semantic or hybrid search of namespace %s needs embeddings; give %s a SearchEmbeddingDimensions method and set laravel.Options.SearchEmbedder, or set TURBOPUFFER_EMBEDDING_MODEL to a model Turbopuffer embeds with", index.Name, index.Model)
 		}
 		if request.Mode == search.HybridSearch {
@@ -350,7 +351,7 @@ func (e *Engine) query(index *search.Index, request search.Request, filter any, 
 func rankBy(index *search.Index, terms string) any {
 	words := strings.Fields(terms)
 	last := words[len(words)-1]
-	var ranks []any
+	ranks := make([]any, 0, len(index.Text()))
 	for _, f := range index.Text() {
 		rank := []any{"Sum", []any{[]any{f.Column, "BM25", terms}, []any{f.Column, "BM25", last, prefix}}}
 		if f.Weight != 1 {

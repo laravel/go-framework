@@ -408,7 +408,7 @@ func (t *Task) execute(ctx context.Context, config Config) Result {
 }
 
 // perform runs the task's work, and returns its exit status.
-func (t *Task) perform(ctx context.Context, config Config) (int, error) {
+func (t *Task) perform(ctx context.Context, config Config) (code int, err error) {
 	switch t.kind {
 	case runFunc:
 		return 0, safely(ctx, t.run)
@@ -423,11 +423,11 @@ func (t *Task) perform(ctx context.Context, config Config) (int, error) {
 	var w io.Writer
 	switch {
 	case output != nil:
-		defer output.Close()
+		defer func() { err = errors.Join(err, output.Close()) }()
 		w = output
 	case config.Output != nil:
 		if fallback := config.Output(); fallback != nil {
-			defer fallback.Close()
+			defer func() { err = errors.Join(err, fallback.Close()) }()
 			w = fallback
 		}
 	}

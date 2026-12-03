@@ -164,7 +164,7 @@ func (s *testServer) dial(path string, header http.Header) (*browser, *http.Resp
 	if s.tls != nil {
 		conn = tls.Client(conn, s.tls)
 	}
-	s.t.Cleanup(func() { conn.Close() })
+	s.t.Cleanup(func() { _ = conn.Close() })
 
 	key := make([]byte, 16)
 	rand.Read(key)
@@ -191,6 +191,7 @@ func (s *testServer) dial(path string, header http.Header) (*browser, *http.Resp
 
 func (s *testServer) connect(key string) *browser {
 	s.t.Helper()
+	//nolint:bodyclose // the body is the upgraded connection, closed with the browser's conn.
 	b, res := s.dial("/app/"+key+"?protocol=7&client=js&version=8.4.0", nil)
 	if res.StatusCode != http.StatusSwitchingProtocols {
 		s.t.Fatalf("the handshake answered %d, want 101", res.StatusCode)
@@ -496,7 +497,7 @@ func TestPresenceChannelsTrackMembersAcrossTheirTabs(t *testing.T) {
 	first.writeFrame(true, opClose, nil)
 	first.closes()
 	jess.receivesNothing()
-	secondTab.conn.Close()
+	_ = secondTab.conn.Close()
 	equalJSON(t, jess.receive(), `{"event":"pusher_internal:member_removed","channel":"presence-team.1","data":{"user_id":1}}`)
 }
 
@@ -561,17 +562,21 @@ func TestRefusesUnknownKeysOriginsAndConnectionsOverTheLimit(t *testing.T) {
 	equalJSON(t, unknown.receive()["data"], `{"code":4001,"message":"Application does not exist"}`)
 	unknown.closes()
 
+	//nolint:bodyclose // the body is the upgraded connection, closed with the browser's conn.
 	stranger, _ := server.dial("/app/key", http.Header{"Origin": {"https://evil.test"}})
 	equalJSON(t, stranger.receive()["data"], `{"code":4009,"message":"Origin not allowed"}`)
 
+	//nolint:bodyclose // the body is the upgraded connection, closed with the browser's conn.
 	first, _ := server.dial("/app/key", http.Header{"Origin": {"https://chat.laravel.test:5173"}})
 	equalJSON(t, first.receive()["event"], `"pusher:connection_established"`)
+	//nolint:bodyclose // the body is the upgraded connection, closed with the browser's conn.
 	second, _ := server.dial("/app/key", http.Header{"Origin": {"https://chat.laravel.test"}})
 	equalJSON(t, second.receive()["data"], `{"code":4004,"message":"Application is over connection quota"}`)
 
 	// A closed connection makes room for another...
-	first.conn.Close()
+	_ = first.conn.Close()
 	for attempt := 0; ; attempt++ {
+		//nolint:bodyclose // the body is the upgraded connection, closed with the browser's conn.
 		third, _ := server.dial("/app/key", http.Header{"Origin": {"https://chat.laravel.test"}})
 		if third.receive()["event"] == "pusher:connection_established" {
 			break
@@ -775,7 +780,7 @@ func TestReadsFragmentedMessagesAndClosesOnProtocolErrors(t *testing.T) {
 
 	// Browsers must mask what they send...
 	b = server.browser()
-	b.conn.Write([]byte{0x81, 0x02, '{', '}'})
+	_, _ = b.conn.Write([]byte{0x81, 0x02, '{', '}'})
 	if code := b.closes(); code != closeProtocolError {
 		t.Errorf("an unmasked frame closed with %d, want %d", code, closeProtocolError)
 	}
@@ -830,7 +835,7 @@ func TestASlowConnectionIsDroppedWhenItsOutboxFills(t *testing.T) {
 		}
 	})
 	defer wg.Wait()
-	defer fast.conn.Close()
+	defer func() { _ = fast.conn.Close() }()
 	batch := make([]any, 100)
 	for i := range batch {
 		batch[i] = map[string]any{"name": "Tick", "channel": "orders", "data": strings.Repeat("x", 9000)}
@@ -1024,8 +1029,8 @@ func TestServesSecureWebSocketsWithTheConfiguredCertificate(t *testing.T) {
 
 	// The port speaks only TLS...
 	conn, _ := net.Dial("tcp", server.addr)
-	defer conn.Close()
-	io.WriteString(conn, "GET /up HTTP/1.1\r\nHost: localhost\r\n\r\n")
+	defer func() { _ = conn.Close() }()
+	_, _ = io.WriteString(conn, "GET /up HTTP/1.1\r\nHost: localhost\r\n\r\n")
 	answer, _ := io.ReadAll(io.LimitReader(conn, 512))
 	if bytes.Contains(answer, []byte("health")) {
 		t.Errorf("the TLS port answered plain HTTP: %q", answer)

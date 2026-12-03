@@ -198,7 +198,7 @@ func (c *Client) copyAttachment(w io.Writer, file Attachment) error {
 	if err != nil {
 		return fmt.Errorf("httpclient: the %s attachment can't be read: %w", file.name, err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	_, err = io.Copy(w, f)
 
 	return err

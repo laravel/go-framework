@@ -33,6 +33,10 @@ type screen struct {
 func openScreen(t *testing.T) *screen {
 	t.Helper()
 	t.Setenv("TERM", "xterm-256color")
+	// A terminal profile is inherited from whoever runs the tests. Pin it so
+	// a developer's COLORTERM=truecolor can't change the escape sequences a
+	// test expects; tests that want 24-bit color set it themselves.
+	t.Setenv("COLORTERM", "")
 	t.Setenv("NO_COLOR", "1")
 
 	master, err := os.OpenFile("/dev/ptmx", os.O_RDWR, 0)
@@ -68,7 +72,7 @@ func openScreen(t *testing.T) *screen {
 	// test holds tty's descriptor number and restores its terminal state when
 	// it returns, which would land on a later test's terminal if the number
 	// were reused.
-	t.Cleanup(func() { master.Close() })
+	t.Cleanup(func() { _ = master.Close() })
 
 	return s
 }

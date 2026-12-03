@@ -267,7 +267,7 @@ func (ix *index) documentFor(ctx context.Context, m reflect.Value) (Document, er
 	receiver := reflect.New(ix.Model)
 	receiver.Elem().Set(m)
 	out := receiver.MethodByName("SearchDocument").Call([]reflect.Value{reflect.ValueOf(ctx)})
-	if err, _ := out[1].Interface().(error); err != nil {
+	if err, ok := reflect.TypeAssert[error](out[1]); ok && err != nil {
 		return Document{}, fmt.Errorf("search: %s's SearchDocument for the key %v: %w", ix.Model, m.FieldByIndex(ix.Key.path).Interface(), err)
 	}
 

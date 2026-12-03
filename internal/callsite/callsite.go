@@ -71,8 +71,8 @@ func Method(typ reflect.Type, name string) string {
 	if typ.Kind() != reflect.Struct {
 		return ""
 	}
-	for i := range typ.NumField() {
-		if field := typ.Field(i); field.Anonymous {
+	for field := range typ.Fields() {
+		if field.Anonymous {
 			if at := Method(field.Type, name); at != "" {
 				return at
 			}

@@ -1,0 +1,109 @@
+version: "2"
+
+run:
+  timeout: 5m
+  tests: true
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+
+linters:
+  # Start from nothing so this file is the single source of truth for what
+  # runs. Every linter below is enabled on purpose.
+  default: none
+  enable:
+    # Correctness and resources.
+    - govet
+    - staticcheck
+    - errcheck
+    - ineffassign
+    - unused
+    - errorlint
+    - nilerr
+    - bodyclose
+    - sqlclosecheck
+    - rowserrcheck
+    # Modernization and small, safe simplifications.
+    - copyloopvar
+    - intrange
+    - modernize
+    - perfsprint
+    - prealloc
+    - usestdlibvars
+    # A curated slice of revive and gocritic. The full sets are noisy on a
+    # framework whose exported surface is deliberately wide.
+    - revive
+    - gocritic
+  settings:
+    errcheck:
+      check-type-assertions: false
+      # Closing a reader or a directory handle is best effort: the bytes were
+      # already read, and there is nothing actionable to do with the error.
+      # Writes, flushes, and *os.File closes stay checked, because a failed
+      # close there can lose data.
+      exclude-functions:
+        - (io.ReadCloser).Close
+        - (*os.Root).Close
+    staticcheck:
+      checks:
+        - all
+        # SA4023 (impossible interface nil comparison) panics inside
+        # staticcheck's nilness facts on this Go 1.27 codebase, which aborts
+        # the whole run. Leave it off until the analyzer handles these
+        # functions.
+        - -SA4023
+    revive:
+      rules:
+        - name: blank-imports
+        - name: context-keys-type
+        - name: dot-imports
+        - name: empty-block
+        - name: error-naming
+        - name: error-return
+        - name: error-strings
+        - name: errorf
+        - name: if-return
+        - name: increment-decrement
+        - name: indent-error-flow
+        - name: range
+        - name: redefines-builtin-id
+        - name: superfluous-else
+        - name: time-naming
+        - name: unexported-return
+        - name: unreachable-code
+        - name: use-any
+        - name: var-declaration
+        - name: var-naming
+        - name: waitgroup-by-value
+    gocritic:
+      # gocritic's stable checks are the default. appendAssign fires on the
+      # deliberate "build a slice elsewhere, then store it" pattern.
+      disabled-checks:
+        - appendAssign
+  exclusions:
+    generated: lax
+    rules:
+      # Console output goes to a terminal that has already failed if it stops
+      # accepting bytes, so those writes are best effort. Flushes elsewhere
+      # stay checked.
+      - linters: [errcheck]
+        path: ^console/
+        text: 'Error return value of `(io\.WriteString|fmt\.Fprintf|term\.Restore)` is not checked'
+      # Tests write to recorders and temporary fixtures whose failure shows up
+      # as a failed assertion a line later. Client calls, multipart parsing,
+      # and other meaningful errors stay checked.
+      - linters: [errcheck]
+        path: _test\.go
+        text: 'Error return value of `(fmt\.Fprint|fmt\.Fprintf|io\.WriteString|w\.Write|os\.WriteFile|os\.Unsetenv|io\.ReadFull)` is not checked'
+      # Test errors here are the messages a prompt echoes back to the person
+      # answering it, not error values that callers inspect.
+      - linters: [revive]
+        path: _test\.go
+        text: 'error-strings: error strings should not be capitalized'
+
+formatters:
+  enable:
+    - gofumpt
+  exclusions:
+    generated: lax
