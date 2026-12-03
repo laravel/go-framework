@@ -40,9 +40,7 @@ type PreventRequestsDuringMaintenance struct {
 // Handle checks whether maintenance mode is active and either forwards r to
 // next, issues a bypass cookie redirect, or returns the maintenance response.
 func (m PreventRequestsDuringMaintenance) Handle(r *web.Request, next web.Next) *web.Response {
-	// The down file is read on every request, so `down` and `up` from
-	// another process take effect at once.
-	mode, err := maintenance.Read(downPath(config.From(r).App.BasePath))
+	mode, err := maintenance.Current(downPath(config.From(r).App.BasePath))
 	if mode == nil {
 		return next(r)
 	}

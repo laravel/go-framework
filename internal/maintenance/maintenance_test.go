@@ -1,6 +1,8 @@
 package maintenance
 
 import (
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -47,5 +49,46 @@ func TestTheBypassCookieMatchesLaravelClassics(t *testing.T) {
 	}
 	if ValidBypass("not base64!", "let-me-in", expires) {
 		t.Error("a malformed cookie is valid")
+	}
+}
+
+func TestCurrentSeesWriteAndRemoveAtOnce(t *testing.T) {
+	path := Path(t.TempDir())
+	if mode, _ := Current(path); mode != nil {
+		t.Fatalf("Current = %+v before down, want nil", mode)
+	}
+
+	if err := Write(path, Mode{Retry: 60}); err != nil {
+		t.Fatal(err)
+	}
+	if mode, _ := Current(path); mode == nil || mode.Retry != 60 {
+		t.Fatalf("Current = %+v after Write, want retry 60", mode)
+	}
+
+	if err := Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if mode, _ := Current(path); mode != nil {
+		t.Fatalf("Current = %+v after Remove, want nil", mode)
+	}
+}
+
+func TestCurrentSeesAnotherProcessesDownWithinARecheck(t *testing.T) {
+	path := Path(t.TempDir())
+	Current(path)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"except":[]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if mode, _ := Current(path); mode != nil {
+		t.Fatalf("Current = %+v right after another process's down, want the last read", mode)
+	}
+	last, _ := reads.Load(path)
+	last.(*read).at = time.Now().Add(-recheck)
+	if mode, _ := Current(path); mode == nil {
+		t.Fatal("Current = nil a recheck after another process's down, want down")
 	}
 }

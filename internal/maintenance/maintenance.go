@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"time"
 )
 
@@ -68,6 +69,35 @@ func Read(path string) (*Mode, error) {
 	return mode, nil
 }
 
+// recheck is how long [Current] trusts what it last read. A down or up run
+// by another process takes effect within it.
+const recheck = time.Second
+
+// read is the down file's mode as [Current] last read it.
+type read struct {
+	mode *Mode
+	err  error
+	at   time.Time
+}
+
+// reads holds the last read of each down file, by path.
+var reads sync.Map
+
+// Current returns what [Read] returns for path, reading the file at most
+// once a [recheck], so a busy server doesn't open it on every request.
+// [Write] and [Remove] take effect at once in their own process.
+func Current(path string) (*Mode, error) {
+	if last, ok := reads.Load(path); ok {
+		if last := last.(*read); time.Since(last.at) < recheck {
+			return last.mode, last.err
+		}
+	}
+	mode, err := Read(path)
+	reads.Store(path, &read{mode: mode, err: err, at: time.Now()})
+
+	return mode, err
+}
+
 // bypass is the bypass cookie's payload, as Laravel Classic signs it.
 type bypass struct {
 	ExpiresAt int64  `json:"expires_at"`
@@ -99,7 +129,16 @@ func Write(path string, mode Mode) error {
 		return err
 	}
 
+	defer reads.Delete(path)
+
 	return os.Rename(temporary, path)
+}
+
+// Remove deletes the down file at path, bringing the application up.
+func Remove(path string) error {
+	defer reads.Delete(path)
+
+	return os.Remove(path)
 }
 
 // BypassCookie returns the cookie that lets its visitor through until
