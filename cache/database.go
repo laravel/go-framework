@@ -3,11 +3,13 @@ package cache
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"time"
 
 	"go.laravel.com/db"
 	"go.laravel.com/internal/scope"
+	"go.laravel.com/internal/telemetry"
 )
 
 // DatabaseStore stores cache entries and distributed locks in database tables
@@ -21,8 +23,10 @@ import (
 //
 // DatabaseStore prunes expired rows automatically about once an hour on writes.
 // When called inside a transaction on the values table's connection, value
-// writes join the transaction and roll back with it. Locks stay outside the
-// caller's transaction, except on SQLite, so a rollback doesn't release them.
+// writes join the transaction and roll back with it. Pruning does not: it runs
+// after that transaction commits, on the connection outside it, so a rollback
+// neither restores expired rows nor skips the next prune. Locks stay outside
+// the caller's transaction, except on SQLite, so a rollback doesn't release them.
 type DatabaseStore struct {
 	conn      *db.DB
 	table     string
@@ -221,29 +225,64 @@ func (d *DatabaseStore) LockOwner(ctx context.Context, name string) (string, err
 }
 
 // Prune deletes all expired rows from both the cache and lock tables.
+// The delete uses the store's own connection, outside any transaction ctx
+// carries, and a failure leaves the hourly prune free to try again.
 func (d *DatabaseStore) Prune(ctx context.Context) error {
 	now := scope.Now(ctx)
+	if err := d.deleteExpired(ctx, now); err != nil {
+		return err
+	}
 	d.pruned.Store(now.Unix())
 
-	return d.deleteExpired(ctx, now)
+	return nil
 }
 
 // prune deletes expired values and locks when an hour has passed since it
 // last did. Of several writes that find the hour has passed, one prunes.
-// Pruning is housekeeping that the write it follows doesn't depend on, so
-// a failure waits for the next hour's try rather than failing the write.
+// Inside a transaction the delete waits for the commit and is discarded on
+// rollback, so the expired rows are not locked for the rest of the caller's
+// work and a rollback does not consume this hour's attempt. Pruning is
+// housekeeping the write doesn't depend on, so a failure is logged and the
+// next write tries again.
 func (d *DatabaseStore) prune(ctx context.Context, now time.Time) {
+	if now.Unix()-d.pruned.Load() < 3600 {
+		return
+	}
+	if d.joinsCallerTransaction(ctx) {
+		_ = db.AfterCommit(ctx, func(ctx context.Context) error {
+			d.pruneNow(ctx, now)
+			return nil
+		})
+		return
+	}
+	d.pruneNow(ctx, now)
+}
+
+// joinsCallerTransaction reports whether ctx has a transaction on the
+// values or lock connection. A delete on that connection would join the
+// transaction, or, on SQLite, wait on its write lock.
+func (d *DatabaseStore) joinsCallerTransaction(ctx context.Context) bool {
+	return d.conn.Within(ctx) != d.conn || d.lockConn.Within(ctx) != d.lockConn
+}
+
+// pruneNow deletes expired rows unless another caller already has this hour.
+// A failed delete gives the hour back so the next write can retry.
+func (d *DatabaseStore) pruneNow(ctx context.Context, now time.Time) {
 	last := d.pruned.Load()
 	if now.Unix()-last < 3600 || !d.pruned.CompareAndSwap(last, now.Unix()) {
 		return
 	}
-
-	_ = d.deleteExpired(ctx, now)
+	if err := d.deleteExpired(ctx, now); err != nil {
+		d.pruned.CompareAndSwap(now.Unix(), last)
+		scope.Logger(ctx).ErrorContext(telemetry.LoggingError(ctx, err), fmt.Sprintf("pruning the cache failed: %v", err))
+	}
 }
 
+// deleteExpired removes expired values and locks on the store's connections,
+// ignoring any transaction carried by ctx.
 func (d *DatabaseStore) deleteExpired(ctx context.Context, now time.Time) error {
-	_, valuesErr := db.Table(d.table).On(d.conn.Within(ctx)).Where("expiration", "<=", now).Delete(ctx)
-	_, locksErr := d.locks(ctx).Where("expiration", "<=", now).Delete(ctx)
+	_, valuesErr := db.Table(d.table).On(d.conn).Where("expiration", "<=", now).Delete(ctx)
+	_, locksErr := db.Table(d.lockTable).On(d.lockConn).Where("expiration", "<=", now).Delete(ctx)
 
 	return errors.Join(valuesErr, locksErr)
 }
