@@ -287,6 +287,24 @@ func TestDBConnectionNamesTheDefaultDatabaseAndListenersSeeEveryConnection(t *te
 	}
 }
 
+func TestDBConnectionKeepsTheNamedConnectionsInitStatements(t *testing.T) {
+	options := laravel.Options{Drivers: []db.Driver{sqlite.Driver}, Config: laraveltest.Config()}
+	options.Config.Database.Default = "main"
+	options.Config.Database.Connections = map[string]config.Connection{"main": {
+		URL:  "sqlite::memory:",
+		Init: []string{"create temp table init_ran (name text)"},
+	}}
+	app, err := laravel.New(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = app.Close() })
+
+	if _, err := db.Exec(app.Context(t.Context()), "select count(*) from init_ran"); err != nil {
+		t.Errorf("the default database didn't run the main connection's Init statements: %v", err)
+	}
+}
+
 func TestANamedConnectionWithoutItsDriverDoesntStart(t *testing.T) {
 	options := laravel.Options{Drivers: []db.Driver{sqlite.Driver}, Config: laraveltest.Config()}
 	options.Config.Database.Connections = map[string]config.Connection{"reporting": {URL: "postgres://reports@127.0.0.1/reporting"}}
