@@ -167,10 +167,12 @@ func Squish(s string) string {
 }
 
 // pluralizer adds to go-pluralize's rules the singular words that end in s,
-// which its rules would otherwise strip, such as "axis" and "lens".
+// which its rules would otherwise strip, such as "axis" and "lens". Taxi
+// keeps its plural, which the rule for axis would otherwise keep as taxis.
 var pluralizer = sync.OnceValue(func() *pluralize.Client {
 	client := pluralize.NewClient()
-	client.AddSingularRule(`(?i)(?:axis|sis)$`, `$0`)
+	client.AddSingularRule(`(?i)(?:ax|s)is$`, `$0`)
+	client.AddIrregularRule("taxi", "taxis")
 	client.AddIrregularRule("bias", "biases")
 	client.AddIrregularRule("lens", "lenses")
 	client.AddIrregularRule("oasis", "oases")

@@ -143,6 +143,8 @@ func TestPlurals(t *testing.T) {
 		"oasis":       "oases",
 		"species":     "species",
 		"UserBias":    "UserBiases",
+		"taxi":        "taxis",
+		"UserTaxi":    "UserTaxis",
 	}
 	for word, plural := range plurals {
 		if got := str.Plural(word); got != plural {
@@ -188,7 +190,7 @@ func TestPlurals(t *testing.T) {
 		t.Errorf("Plural(%q) = %q, want %q", "AP Is", got, "AP Are")
 	}
 
-	// Singular words ending in "is" keep their s.
+	// Singular words ending in -sis or axis keep their s.
 	for _, singular := range []string{"axis", "basis", "osmosis", "nemesis", "paralysis", "metamorphosis"} {
 		if got := str.Singular(singular); got != singular {
 			t.Errorf("Singular(%q) = %q, want it unchanged", singular, got)
