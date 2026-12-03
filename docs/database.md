@@ -29,6 +29,7 @@
     - [Preventing stale reads across requests](#preventing-stale-reads-across-requests)
 - [Logging queries](#logging-queries)
 - [Listening for queries](#listening-for-queries)
+- [Monitoring your databases](#monitoring-your-databases)
 - [Using database/sql directly](#using-databasesql-directly)
 - [Testing](#testing)
 
@@ -1015,6 +1016,42 @@ func Options() laravel.Options {
 ```
 
 Laravel calls the listener after every successful query across all connections, including the begins, commits, rollbacks, and savepoints of [transactions](#transactions). It receives the context that ran the query and a `db.ExecutedQuery`, exposing `SQL`, `Duration`, `Dialect`, and `Connection` (`default` or `reporting`, for example). The SQL keeps its placeholders but not the bound values, so passwords and tokens stay out of your logs. The listener runs before the query returns (or once the rows close for queries that return rows), so keep it fast. For a connection you open yourself with `db.Open`, set the `Listener` field of its `db.Config`.
+
+<a name="monitoring-your-databases"></a>
+## Monitoring your databases
+
+The `db:monitor` command shows how many connections each database server has open, so you can hear about a database running out of connections before it starts refusing them. Pass the connections to check, separated by commas, and the number of open connections at which a database is busy:
+
+```shell
+laravel db:monitor --databases=default,reporting --max=100
+```
+
+Without `--databases`, the command checks the default database. The count comes from the database server, so it includes every client's connections, not only your application's. On PostgreSQL, it also includes the server's own background processes. On a connection with [read replicas](#read-and-write-connections), the command asks the primary, never a replica. SQLite has no server, so the command lists SQLite connections without a count and never marks them busy.
+
+For each database with at least `--max` open connections, the command dispatches a `db.Busy` [event](events.md). [Schedule](scheduling.md) the command in `commands/schedule.go` to check your databases every minute:
+
+```go
+func Schedule(ctx context.Context, s *schedule.Schedule) {
+	s.Command("db:monitor --databases=default,reporting --max=100").EveryMinute()
+}
+```
+
+The command doesn't notify anyone on its own, so define a [listener](events.md#defining-listeners) in your `listeners` package to alert you or your team. The event's `Connection` is the connection's name, and `OpenConnections` is how many connections its server has open:
+
+```go
+func ReportBusyDatabase(ctx context.Context, e db.Busy) error {
+	slog.WarnContext(
+		ctx,
+		"A database is running out of connections.",
+		"connection", e.Connection,
+		"connections", e.OpenConnections,
+	)
+
+	return nil
+}
+```
+
+To register the listener, add `laravel.Listen(ReportBusyDatabase)` to `listeners.All`.
 
 <a name="using-databasesql-directly"></a>
 ## Using database/sql directly
