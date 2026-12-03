@@ -135,7 +135,10 @@ func Slug(s string) string {
 
 // SlugWith converts s into a lowercase URL slug whose words are joined by
 // separator. For example, SlugWith("Hello World", "_") returns "hello_world".
+// Apostrophes are dropped rather than splitting a word, so "Don't Stop"
+// becomes "dont-stop".
 func SlugWith(s, separator string) string {
+	s = strings.NewReplacer("'", "", "’", "").Replace(s)
 	var words []string
 	for word := range strings.FieldsFuncSeq(s, func(r rune) bool { return !isWordRune(r) }) {
 		words = append(words, strings.ToLower(word))
