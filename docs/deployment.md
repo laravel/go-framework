@@ -34,6 +34,14 @@ go build -o app .
 GOOS=linux GOARCH=amd64 go build -o app .
 ```
 
+If your frontend imports the TypeScript that [Wayfinder](wayfinder.md) generates and you don't commit it, generate it before you build your frontend. Generating reads your source and connects to no service, so it works on any build server:
+
+```shell
+go run . wayfinder:generate
+npm run build
+go build -o app .
+```
+
 If you use Inertia's [server-side rendering](inertia.md#server-side-rendering), build with `npm run build:ssr` instead, and set `INERTIA_SSR=true` in your production environment.
 
 <a name="what-goes-on-the-server"></a>

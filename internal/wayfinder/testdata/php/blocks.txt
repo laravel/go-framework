@@ -1,0 +1,180 @@
+==> App/Http/Controllers/OptionalController.ts
+/**
+ * @see \App\Http\Controllers\OptionalController::manyOptional
+ * @see /app/workbench/app/Http/Controllers/OptionalController.php:12
+ * @route "/many-optional/{one?}/{two?}/{three?}"
+ */
+manyOptional.url = (args?: { one?: string | number, two?: string | number, three?: string | number } | [ one: string | number, two: string | number, three: string | number ], options?: RouteQueryOptions) => {
+    if (Array.isArray(args)) {
+        args = {
+        one: args[0],
+        two: args[1],
+        three: args[2],
+    }
+    }
+    
+    args = applyUrlDefaults(args)
+    
+    validateParameters(args, ["one","two","three"])
+    
+    const parsedArgs = {
+        one: args?.one,
+        two: args?.two,
+        three: args?.three,
+    }
+    
+    return manyOptional.definition.url
+        .replace("{one?}", parsedArgs.one?.toString() ?? '')
+        .replace("{two?}", parsedArgs.two?.toString() ?? '')
+        .replace("{three?}", parsedArgs.three?.toString() ?? '')
+        .replace(/\/+$/, "") + queryParams(options)
+}
+
+==> App/Http/Controllers/UrlDefaultsController.ts
+/**
+ * @see \App\Http\Controllers\UrlDefaultsController::quotedDefaults
+ * @see /app/workbench/app/Http/Controllers/UrlDefaultsController.php:17
+ * @param quoted - Default: say "hi" now
+ * @route "/with-quoted-defaults/{quoted?}"
+ */
+quotedDefaults.url = (args?: { quoted?: string | number } | [ quoted: string | number ] | string | number, options?: RouteQueryOptions) => {
+    if (typeof args === "string" || typeof args === "number") {
+        args = { quoted: args }
+    }
+    
+    if (Array.isArray(args)) {
+        args = {
+        quoted: args[0],
+    }
+    }
+    
+    args = applyUrlDefaults(args)
+    
+    validateParameters(args, ["quoted"])
+    
+    const parsedArgs = {
+        quoted: (args?.quoted) ?? "say \"hi\" now",
+    }
+    
+    return quotedDefaults.definition.url
+        .replace("{quoted?}", parsedArgs.quoted?.toString() ?? '')
+        .replace(/\/+$/, "") + queryParams(options)
+}
+
+==> App/Http/Controllers/DomainController.ts
+/**
+ * @see \App\Http\Controllers\DomainController::defaultParametersDomain
+ * @see /app/workbench/app/Http/Controllers/DomainController.php:12
+ * @route "//{defaultDomain}.au/default-parameters-domain/{param}"
+ */
+defaultParametersDomain.url = (args: { defaultDomain: string | number, param: string | number } | [ defaultDomain: string | number, param: string | number ], options?: RouteQueryOptions) => {
+    if (Array.isArray(args)) {
+        args = {
+        defaultDomain: args[0],
+        param: args[1],
+    }
+    }
+    
+    args = applyUrlDefaults(args)
+    
+    const parsedArgs = {
+        defaultDomain: args.defaultDomain,
+        param: args.param,
+    }
+    
+    return defaultParametersDomain.definition.url
+        .replace("{defaultDomain}", parsedArgs.defaultDomain.toString())
+        .replace("{param}", parsedArgs.param.toString())
+        .replace(/\/+$/, "") + queryParams(options)
+}
+
+==> App/Http/Controllers/SearchController.ts
+/**
+ * @see \App\Http\Controllers\SearchController::show
+ * @see /app/workbench/app/Http/Controllers/SearchController.php:12
+ * @route "/search/{type}"
+ */
+show.query = (args: { type: string | number } | [ type: string | number ] | string | number, options?: RouteQueryOptions): RouteDefinition<"query"> => ({
+    url: show.url(args, options),
+    method: "query",
+})
+
+==> App/Http/Controllers/DisallowedMethodNameController.ts
+/**
+ * @see \App\Http\Controllers\DisallowedMethodNameController::delete
+ * @see /app/workbench/app/Http/Controllers/DisallowedMethodNameController.php:7
+ * @route "/disallowed/delete"
+ */
+export const deleteMethod = (options?: RouteQueryOptions): RouteDefinition<"get"> => ({
+    url: deleteMethod.url(options),
+    method: "get",
+})
+
+==> routes/index.ts
+/**
+ * @see /app/workbench/routes/web.php:67
+ * @route "/invalid-js-name"
+ */
+invalid_js_name.url = (options?: RouteQueryOptions) => {
+    return invalid_js_name.definition.url + queryParams(options)
+}
+
+==> routes/posts/index.ts
+/**
+ * @see \App\Http\Controllers\PostController::update
+ * @see /app/workbench/app/Http/Controllers/PostController.php:34
+ * @route "/posts/{post}"
+ */
+update.url = (args: { post: string | number } | [ post: string | number ] | string | number, options?: RouteQueryOptions) => {
+    if (typeof args === "string" || typeof args === "number") {
+        args = { post: args }
+    }
+    
+    if (Array.isArray(args)) {
+        args = {
+        post: args[0],
+    }
+    }
+    
+    args = applyUrlDefaults(args)
+    
+    const parsedArgs = {
+        post: args.post,
+    }
+    
+    return update.definition.url
+        .replace("{post}", parsedArgs.post.toString())
+        .replace(/\/+$/, "") + queryParams(options)
+}
+
+==> routes/nested/index.ts
+const nested = {
+    child: Object.assign(child, childA5ec863),
+}
+
+==> App/Http/Controllers/TwoRoutesSameActionController.ts
+export const same = {
+    "/two-routes-one-action-1": samee56f6500fb09da740f771421e4026070,
+    "/two-routes-one-action-2": same56cca9ae0647934b302433abe80a55a4,
+}
+
+==> routes/disallowed/index.ts
+const disallowed = {
+    "404": method404,
+}
+
+export default disallowed
+
+==> routes/index.ts
+    "invalid#js@name": invalid_js_name,
+
+==> App/Http/Controllers/SearchController.ts (forms)
+/**
+ * @see \App\Http\Controllers\SearchController::show
+ * @see /app/workbench/app/Http/Controllers/SearchController.php:12
+ * @route "/search/{type}"
+ */
+showForm.query = (args: { type: string | number } | [ type: string | number ] | string | number, options?: RouteQueryOptions): RouteFormDefinition<"post"> => ({
+    action: show.url(args, formSafeOptions("query", options)),
+    method: "post",
+})

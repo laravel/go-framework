@@ -34,6 +34,7 @@ func (a *App) commands(program string) []Command {
 		&downCommand{app: a},
 		&upCommand{app: a},
 		&routeListCommand{app: a},
+		&wayfinderGenerateCommand{app: a},
 		&keyGenerateCommand{app: a},
 		&cacheClearCommand{app: a},
 		&cachePruneCommand{app: a},
@@ -140,6 +141,7 @@ func (s *serveCommand) Run(ctx context.Context, c *console.Console) error {
 	if s.port != nil {
 		port = *s.port
 	}
+	s.app.refreshWayfinder(c)
 
 	return s.app.serve(ctx, net.JoinHostPort(cmp.Or(s.host, server.Host), strconv.Itoa(port)), c)
 }

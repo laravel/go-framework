@@ -28,6 +28,7 @@
     - [Templates](templates.md)
     - [Head Metadata](head.md)
     - [Asset Bundling (Vite)](vite.md)
+    - [Wayfinder](wayfinder.md)
 - ## Digging Deeper
     - [Broadcasting](broadcasting.md)
     - [Cache](cache.md)
