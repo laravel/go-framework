@@ -412,11 +412,14 @@ func (r *Request) IsAJAX() bool {
 }
 
 // IsPrefetch reports whether the request is a browser prefetch (via X-Moz,
-// Purpose, or Sec-Purpose headers).
+// Purpose, or Sec-Purpose headers). Chrome sends a prerender as
+// Sec-Purpose: prefetch;prerender.
 func (r *Request) IsPrefetch() bool {
+	purpose, _, _ := strings.Cut(r.Header.Get("Sec-Purpose"), ";")
+
 	return strings.EqualFold(r.Header.Get("X-Moz"), "prefetch") ||
 		strings.EqualFold(r.Header.Get("Purpose"), "prefetch") ||
-		strings.EqualFold(r.Header.Get("Sec-Purpose"), "prefetch")
+		strings.EqualFold(strings.TrimSpace(purpose), "prefetch")
 }
 
 // ExpectsJSON reports whether the client expects a JSON response: the matched

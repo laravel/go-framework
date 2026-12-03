@@ -1527,6 +1527,22 @@ func TestContentNegotiation(t *testing.T) {
 	c.WithHeader("X-Requested-With", "XMLHttpRequest").WithHeader("Accept", "*/*").Get("/").AssertSee("expects=true wants=false")
 }
 
+func TestPrefetchRequests(t *testing.T) {
+	c := client(t, func(r *web.Request) *web.Response { return web.Text(strconv.FormatBool(r.IsPrefetch())) })
+
+	for header, want := range map[string]string{
+		"Purpose: prefetch":               "true",
+		"Sec-Purpose: prefetch":           "true",
+		"Sec-Purpose: prefetch;prerender": "true",
+		"Sec-Purpose: prefetchable":       "false",
+	} {
+		name, value, _ := strings.Cut(header, ": ")
+		if got := c.WithHeader(name, value).Get("/").Body; got != want {
+			t.Errorf("%s gives %s, want %s", header, got, want)
+		}
+	}
+}
+
 func TestResponses(t *testing.T) {
 	c := client(t, func(r *web.Request) *web.Response {
 		switch r.URL.Path {
