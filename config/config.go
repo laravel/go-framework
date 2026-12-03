@@ -57,6 +57,7 @@ type Config struct {
 	Search      Search
 	Tracing     Tracing
 	Workflow    Workflow
+	Docker      Docker
 
 	// Cloud holds the endpoints and reporting settings that Laravel Cloud uses
 	// for log lines and errors.
@@ -343,6 +344,7 @@ func FromEnv(env *Env) *Config {
 		Search:      searchFromEnv(env),
 		Tracing:     tracingFromEnv(env),
 		Workflow:    workflowFromEnv(env),
+		Docker:      dockerFromEnv(env),
 
 		Cloud: cloudFromEnv(env),
 	}
