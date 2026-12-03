@@ -97,7 +97,7 @@ func (m Migrator) Fresh(ctx context.Context) (int, error) {
 // migrate runs the pending migrations under the migration lock, after
 // dropping everything when fresh is set.
 func (m Migrator) migrate(ctx context.Context, fresh bool) (int, error) {
-	m.DB = m.DB.Writer()
+	m.DB = m.DB.ForMigrations()
 	unlock, err := m.lock(ctx)
 	if err != nil {
 		return 0, err
@@ -296,7 +296,7 @@ func (m Migrator) Status(ctx context.Context) ([]MigrationStatus, error) {
 	if err := m.check(); err != nil {
 		return nil, err
 	}
-	m.DB = m.DB.Writer()
+	m.DB = m.DB.ForMigrations()
 
 	ran := map[string]migrationRecord{}
 	exists, err := m.DB.Schema().HasTable(ctx, migrationsTable)
