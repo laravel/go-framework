@@ -386,8 +386,7 @@ func (r *run) checkSchema(t reflect.Type, skipOwnRules bool, allowSometimes bool
 // in a way Validate would otherwise skip (unexported embeds, json:"-" struct
 // embeds, non-struct embeds, or interfaces with an unsupported Rules signature).
 func (r *run) checkAnonymousEmbeds(t reflect.Type) {
-	for i := range t.NumField() {
-		f := t.Field(i)
+	for f := range t.Fields() {
 		if !f.Anonymous {
 			continue
 		}
@@ -524,8 +523,7 @@ func structPointer(v reflect.Value) any {
 // struct) fields of t that dot.Fields traverses.
 func directEmbeds(t reflect.Type) []reflect.StructField {
 	var embeds []reflect.StructField
-	for i := range t.NumField() {
-		f := t.Field(i)
+	for f := range t.Fields() {
 		if name, ok := dot.Name(f); ok && name == "" {
 			embeds = append(embeds, f)
 		}
@@ -538,8 +536,7 @@ func directEmbeds(t reflect.Type) []reflect.StructField {
 // of t that declare a Rules method.
 func directRuleInterfaces(t reflect.Type) []reflect.StructField {
 	var ifaces []reflect.StructField
-	for i := range t.NumField() {
-		f := t.Field(i)
+	for f := range t.Fields() {
 		if f.Anonymous && f.IsExported() && f.Type.Kind() == reflect.Interface {
 			if _, ok := f.Type.MethodByName("Rules"); ok {
 				ifaces = append(ifaces, f)
@@ -594,8 +591,7 @@ func embeddedHasMethod(t reflect.Type, name string, seen map[reflect.Type]bool) 
 		return false
 	}
 	seen[t] = true
-	for i := range t.NumField() {
-		f := t.Field(i)
+	for f := range t.Fields() {
 		if f.Anonymous && f.IsExported() && f.Type.Kind() == reflect.Interface {
 			if _, ok := f.Type.MethodByName(name); ok {
 				return true
@@ -636,8 +632,7 @@ func structOrEmbedHasMethod(t reflect.Type, name string, seen map[reflect.Type]b
 	if _, ok := reflect.PointerTo(t).MethodByName(name); ok {
 		return true
 	}
-	for i := range t.NumField() {
-		f := t.Field(i)
+	for f := range t.Fields() {
 		if !f.Anonymous {
 			continue
 		}

@@ -150,8 +150,7 @@ func AuthorizeFor[U any, A ~func(user *U) error](user *U, ability A) error {
 // allowed splits an ability's error into whether it allowed the action and
 // a failure.
 func allowed(err error) (bool, error) {
-	var denial *Denial
-	if errors.As(err, &denial) {
+	if _, ok := errors.AsType[*Denial](err); ok {
 		return false, nil
 	}
 

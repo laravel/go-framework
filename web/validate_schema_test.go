@@ -521,7 +521,7 @@ func TestFormsRunEveryRulesAndAuthorizeMethod(t *testing.T) {
 		auth := &denyAllAuth{}
 		cAuth := client(t, func(r *web.Request) *web.Response {
 			form := formWithOwnAuthAndWrappedAuthInterface{
-				AuthInterfaceWrapper: AuthInterfaceWrapper{AuthInterface: auth},
+				AuthInterface: auth,
 			}
 			if err := r.ValidateInto(&form); err != nil {
 				return web.Fail(err)

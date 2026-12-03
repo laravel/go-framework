@@ -216,12 +216,13 @@ func (j *cloudJob) Fail(ctx context.Context, err error) (bool, error) {
 	// A Go error doesn't record where it was created, so the preview names
 	// only its type and message, and the description adds a panic's stack.
 	preview := cloud.ErrorType(err) + ": " + err.Error()
-	described := preview
+	var described strings.Builder
+	described.WriteString(preview)
 	for cause := errors.Unwrap(err); cause != nil; cause = errors.Unwrap(cause) {
-		described += "\nCaused by: " + cause.Error()
+		described.WriteString("\nCaused by: " + cause.Error())
 	}
 	if panicked, ok := errors.AsType[*queue.PanicError](err); ok {
-		described += "\nStack trace:\n" + string(panicked.Stack)
+		described.WriteString("\nStack trace:\n" + string(panicked.Stack))
 	}
 	event := map[string]any{
 		"_cloud_event":      "failed_job",
@@ -232,7 +233,7 @@ func (j *cloudJob) Fail(ctx context.Context, err error) (bool, error) {
 		"payload":           string(j.Payload()),
 		"exception_preview": truncate(preview, 1001),
 		"job_name":          stored.Job,
-		"exception":         described,
+		"exception":         described.String(),
 	}
 	j.driver.events.emit(ctx, event)
 	j.finished(ctx, "failed", failedAt)

@@ -177,7 +177,7 @@ func TestRouteKeyIsWhatALinkToTheModelHolds(t *testing.T) {
 }
 
 func TestRouteKeyOfAModelWithItsJoinRowIsItsModels(t *testing.T) {
-	tagging := ArticleTag{Tag: Tag{ID: 7, Name: "go"}, Join: Tagging{Pinned: true}}
+	tagging := ArticleTag{ID: 7, Name: "go", Join: Tagging{Pinned: true}}
 	for _, value := range []any{tagging, &tagging} {
 		if key, err := model.RouteKey(value, ""); err != nil || key != int64(7) {
 			t.Errorf("RouteKey of %T returned %#v (%v), want the tag's ID 7", value, key, err)

@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"iter"
+	"maps"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -174,9 +175,7 @@ func (s *s3) do(ctx context.Context, method, key string, query url.Values, heade
 	req.URL = s.object(region, key, query)
 	req.Host = req.URL.Host
 	req.ContentLength = length
-	for name, values := range header {
-		req.Header[name] = values
-	}
+	maps.Copy(req.Header, header)
 	if err := s.signer(region).Sign(ctx, req, aws.UnsignedPayload); err != nil {
 		return nil, fmt.Errorf("storage: S3: %w", err)
 	}

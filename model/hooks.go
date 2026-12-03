@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"fmt"
+	"maps"
 	"reflect"
 
 	"go.laravel.com/db"
@@ -95,9 +96,7 @@ func (s *schema) creating(ctx context.Context, v reflect.Value, row db.Values) (
 	}
 
 	changed := db.Values{}
-	for column, value := range row {
-		changed[column] = value
-	}
+	maps.Copy(changed, row)
 	for i, f := range s.fields {
 		if after := f.Value(v).Interface(); !reflect.DeepEqual(before[i], after) {
 			changed[f.Column] = after

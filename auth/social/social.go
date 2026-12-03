@@ -33,6 +33,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -256,9 +257,7 @@ func (f *flow) authorization(login pendingLogin, options Options) (string, error
 	// The authorization URL may carry parameters of its own, such as a
 	// tenant, which the login's parameters join.
 	query := authorize.Query()
-	for name, values := range options.Params {
-		query[name] = values
-	}
+	maps.Copy(query, options.Params)
 	for name, value := range map[string]string{
 		"client_id":             f.client.ClientID,
 		"redirect_uri":          login.CallbackURL,

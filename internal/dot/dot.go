@@ -281,8 +281,7 @@ func DuplicateName(t reflect.Type) (string, bool) {
 			if visited[at.typ] {
 				continue
 			}
-			for i := range at.typ.NumField() {
-				field := at.typ.Field(i)
+			for field := range at.typ.Fields() {
 				name, ok := Name(field)
 				switch {
 				case !ok:
@@ -380,8 +379,7 @@ func checkSometimes(t reflect.Type, allow bool, seen map[reflect.Type]bool) {
 			checkSometimes(t.Elem(), false, seen)
 		}
 	case reflect.Struct:
-		for i := range t.NumField() {
-			f := t.Field(i)
+		for f := range t.Fields() {
 			if name, ok := Name(f); ok && name == "" {
 				checkSometimes(f.Type, false, seen)
 			}

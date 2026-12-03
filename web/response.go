@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"io"
+	"maps"
 	"mime"
 	"net/http"
 	"net/url"
@@ -327,9 +328,7 @@ func (res *Response) finish(r *Request) error {
 // write sends the response to the client.
 func (res *Response) write(w http.ResponseWriter, r *Request) {
 	header := w.Header()
-	for key, values := range res.Header {
-		header[key] = values
-	}
+	maps.Copy(header, res.Header)
 	for _, cookie := range res.cookies {
 		http.SetCookie(w, r.finishCookie(cookie))
 	}

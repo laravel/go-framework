@@ -2,6 +2,7 @@ package webtest
 
 import (
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -142,9 +143,7 @@ func (j *JSON) Contains(path string, item any) *JSON {
 	case []any:
 		items = got
 	case map[string]any:
-		for _, value := range got {
-			items = append(items, value)
-		}
+		items = slices.Collect(maps.Values(got))
 	default:
 		j.res.fail("want %s to be a list or object, but it's %s", j.where(path), encode(got))
 		return j

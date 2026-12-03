@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"reflect"
 	"slices"
 	"strconv"
@@ -1035,10 +1036,7 @@ func TestTodayRulesCompareWithTheApplicationsDateInUTC(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := map[string][]string{}
-	for field, messages := range failed.All() {
-		got[field] = messages
-	}
+	got := maps.Collect(failed.All())
 	want := map[string][]string{
 		"later":   {"The later field must be a date after today."},
 		"earlier": {"The earlier field must be a date before today."},
@@ -1501,10 +1499,7 @@ func TestMimesAcceptsExtensionsAndMIMETypes(t *testing.T) {
 				Files:  map[jsontext.Pointer][]validation.File{"/attachment": {test.file}},
 			})
 
-			got := map[string][]string{}
-			for field, messages := range failed.All() {
-				got[field] = messages
-			}
+			got := maps.Collect(failed.All())
 			if diff := cmp.Diff(test.want, got); diff != "" {
 				t.Errorf("errors differ (-want +got):\n%s", diff)
 			}
@@ -1777,10 +1772,7 @@ func TestDirectStructTimeDateAndPresenceValidation(t *testing.T) {
 		"opt_val":   {"The opt val field must be at least 5 characters."},
 		"blocked":   {"The blocked field is prohibited."},
 	}
-	gotRow := map[string][]string{}
-	for field, msgs := range errs.All() {
-		gotRow[field] = msgs
-	}
+	gotRow := maps.Collect(errs.All())
 	if diff := cmp.Diff(wantRow, gotRow); diff != "" {
 		t.Errorf("direct-struct validation errors differ (-want +got):\n%s", diff)
 	}

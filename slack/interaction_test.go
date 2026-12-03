@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json/v2"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -108,9 +109,7 @@ func clicked(element map[string]any, used map[string]any) map[string]any {
 		id = "WaXA"
 	}
 	action := map[string]any{"type": element["type"], "action_id": id, "block_id": "b1"}
-	for key, value := range used {
-		action[key] = value
-	}
+	maps.Copy(action, used)
 
 	return map[string]any{
 		"type":         "block_actions",

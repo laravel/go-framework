@@ -48,8 +48,7 @@ func TestRequestOptionsKeepTheApplicationsClient(t *testing.T) {
 
 func TestEveryWayToChangeTheClientKeepsTheApplication(t *testing.T) {
 	web, app := reflect.TypeFor[*webtest.Client](), reflect.TypeFor[*laraveltest.Client]()
-	for i := range web.NumMethod() {
-		method := web.Method(i)
+	for method := range web.Methods() {
 		if method.Type.NumOut() != 1 || method.Type.Out(0) != web {
 			continue
 		}

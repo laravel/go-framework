@@ -316,8 +316,8 @@ func elementOf(t reflect.Type) (embedded, join reflect.StructField, ok bool) {
 	if !holdsJoinRow(t) {
 		return embedded, join, false
 	}
-	for i := range t.NumField() {
-		switch f := t.Field(i); {
+	for f := range t.Fields() {
+		switch {
 		case f.Tag.Get("model") == "join" && f.Type.Kind() == reflect.Struct:
 			join = f
 		case f.Anonymous && f.Type.Kind() == reflect.Struct && f.IsExported():
@@ -333,8 +333,8 @@ func elementOf(t reflect.Type) (embedded, join reflect.StructField, ok bool) {
 
 // holdsJoinRow reports whether the struct t has a field tagged model:"join".
 func holdsJoinRow(t reflect.Type) bool {
-	for i := range t.NumField() {
-		if t.Field(i).Tag.Get("model") == "join" {
+	for field := range t.Fields() {
+		if field.Tag.Get("model") == "join" {
 			return true
 		}
 	}

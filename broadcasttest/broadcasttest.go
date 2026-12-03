@@ -63,7 +63,7 @@ func New(client interface{ Context() context.Context }) *Fake {
 // Publish records a message that would have been published immediately. It
 // always returns a nil error.
 func (f *Fake) Publish(_ context.Context, message broadcast.Message) error {
-	f.record(Broadcast{QueuedMessage: broadcast.QueuedMessage{Message: message}})
+	f.record(Broadcast{Message: message})
 
 	return nil
 }

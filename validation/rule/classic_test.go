@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"reflect"
 	"strconv"
@@ -165,10 +166,7 @@ func check(t *testing.T, name string, build func(f fixture) (classic, bool)) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		actual := map[string][]string{}
-		for field, messages := range failed.All() {
-			actual[field] = messages
-		}
+		actual := maps.Collect(failed.All())
 		if diff := cmp.Diff(f.expected(), actual); diff != "" {
 			raw, _ := json.Marshal(f)
 			failures = append(failures, fmt.Sprintf("%s (-want +got):\n%s", raw, diff))

@@ -19,12 +19,12 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -960,11 +960,7 @@ func TestMembersChurningOnAChannelKeepOneConsistentMemberList(t *testing.T) {
 				}
 			}
 			if len(present) != members {
-				ids := make([]float64, 0, len(present))
-				for id := range present {
-					ids = append(ids, id)
-				}
-				sort.Float64s(ids)
+				ids := slices.Sorted(maps.Keys(present))
 				t.Errorf("user %d's member list is %v, want all %d members", user, ids, members)
 			}
 		})

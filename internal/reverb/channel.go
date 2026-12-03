@@ -3,6 +3,7 @@ package reverb
 import (
 	"cmp"
 	"encoding/json/jsontext"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -196,13 +197,9 @@ func (c *channel) closeUser(key string) {
 
 // roster returns the presence members in the order they joined.
 func (c *channel) roster() []*presenceMember {
-	members := make([]*presenceMember, 0, len(c.members))
-	for _, m := range c.members {
-		members = append(members, m)
-	}
-	slices.SortFunc(members, func(a, b *presenceMember) int { return cmp.Compare(a.joined, b.joined) })
-
-	return members
+	return slices.SortedFunc(maps.Values(c.members), func(a, b *presenceMember) int {
+		return cmp.Compare(a.joined, b.joined)
+	})
 }
 
 func (c *channel) userIDs() []jsontext.Value {

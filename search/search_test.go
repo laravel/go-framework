@@ -373,8 +373,8 @@ func TestAModelsKeyMayComeFromAnEmbeddedStruct(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
 		client := laraveltest.New(t, laravel.Options{Config: cfg, Drivers: drivers, Searchable: []any{shared{}}})
 		ctx := client.Context()
-		first := shared{postFields: postFields{Title: "Carbonara at home", Slug: "carbonara"}}
-		second := shared{postFields: postFields{Title: "Carbonara for two", Slug: "for-two"}}
+		first := shared{Title: "Carbonara at home", Slug: "carbonara"}
+		second := shared{Title: "Carbonara for two", Slug: "for-two"}
 		for _, p := range []*shared{&first, &second} {
 			if err := model.Create(ctx, p); err != nil {
 				t.Fatal(err)

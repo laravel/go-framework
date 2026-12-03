@@ -251,8 +251,7 @@ func (invalidError) TraceSummary() (string, string) { return "invalid", "the HTT
 // connectionError returns the error of an attempt that got no response.
 func connectionError(ctx, attemptCtx context.Context, u *url.URL, err error) error {
 	// The standard error repeats the URL with its query string.
-	var urlErr *url.Error
-	if errors.As(err, &urlErr) {
+	if urlErr, ok := errors.AsType[*url.Error](err); ok {
 		err = urlErr.Err
 	}
 	if errors.Is(err, ErrNotFaked) {

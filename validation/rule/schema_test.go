@@ -474,8 +474,8 @@ func TestValidatorRunsEveryRulesMethodOrPanics(t *testing.T) {
 
 		t.Run("two embedded structs both run their Rules", func(t *testing.T) {
 			target := &customerTwoEmbeds{
-				EmbeddedAddress: EmbeddedAddress{City: "123"},
-				EmbeddedContact: EmbeddedContact{Email: "not-an-email"},
+				City:  "123",
+				Email: "not-an-email",
 			}
 			got := validateTarget(t, target, map[string]any{"city": "123", "email": "not-an-email"})
 			want := map[string][]string{
@@ -503,8 +503,8 @@ func TestValidatorRunsEveryRulesMethodOrPanics(t *testing.T) {
 
 		t.Run("outer field shadowing embedded field skips embedded rules for shadowed field", func(t *testing.T) {
 			target := &customerShadowingCity{
-				EmbeddedAddress: EmbeddedAddress{Street: "Main"},
-				City:            20,
+				Street: "Main",
+				City:   20,
 			}
 			got := validateTarget(t, target, map[string]any{"street": "Main", "city": 20.0})
 			if len(got) != 0 {
@@ -619,9 +619,7 @@ func TestValidatorRunsEveryRulesMethodOrPanics(t *testing.T) {
 		// Non-nil exported embedded interface inside an exported embedded struct wrapper
 		// runs alongside the outer struct's own Rules.
 		got = validateTarget(t, &formWithWrappedRulesInterface{
-			WrapperWithRulesInterface: WrapperWithRulesInterface{
-				ExportedRulesInterface: &titleRequiredProvider{},
-			},
+			ExportedRulesInterface: &titleRequiredProvider{},
 		}, map[string]any{})
 		want := map[string][]string{
 			"code":  {"The code field is required."},

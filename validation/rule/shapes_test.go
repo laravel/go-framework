@@ -2,6 +2,7 @@ package rule_test
 
 import (
 	"encoding/json/jsontext"
+	"maps"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -102,10 +103,7 @@ func TestRulesCheckEveryItem(t *testing.T) {
 		want := map[string][]string{
 			"items": {"The items field must be a list."},
 		}
-		got := map[string][]string{}
-		for field, msgs := range errs.All() {
-			got[field] = msgs
-		}
+		got := maps.Collect(errs.All())
 		if diff := cmp.Diff(want, got); diff != "" {
 			t.Errorf("errors differ (-want +got):\n%s", diff)
 		}

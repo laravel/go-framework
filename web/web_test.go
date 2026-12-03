@@ -505,11 +505,9 @@ func TestBackgroundErrorWhileWithinFinishesDoesNotRace(t *testing.T) {
 		Handler: inner.Through(outer),
 		Logger:  slog.New(slog.DiscardHandler),
 		Background: func(ctx context.Context, work func(ctx context.Context)) {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
+			wg.Go(func() {
 				work(ctx)
-			}()
+			})
 		},
 		Errors: web.Errors{
 			Report: func(ctx context.Context, err error) {

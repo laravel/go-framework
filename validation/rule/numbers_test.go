@@ -2,6 +2,7 @@ package rule_test
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"math/big"
 	"strings"
@@ -55,10 +56,7 @@ func TestRulesCheckNumbersExactly(t *testing.T) {
 		failed := mustValidate(t, rules, validation.Input{
 			Target: &f,
 		})
-		got := map[string][]string{}
-		for field, msgs := range failed.All() {
-			got[field] = msgs
-		}
+		got := maps.Collect(failed.All())
 		want := map[string][]string{
 			"max_int":     {"The max int field must not be greater than 9007199254740992."},
 			"min_int":     {"The min int field must be at least 9007199254740993."},
@@ -175,10 +173,7 @@ func TestRulesCheckNumbersExactly(t *testing.T) {
 			"items.0": {"The items.0 field has a duplicate value."},
 			"items.1": {"The items.1 field has a duplicate value."},
 		}
-		got := map[string][]string{}
-		for field, msgs := range errs.All() {
-			got[field] = msgs
-		}
+		got := maps.Collect(errs.All())
 		if diff := cmp.Diff(want, got); diff != "" {
 			t.Errorf("big.Int errors differ (-want +got):\n%s", diff)
 		}
