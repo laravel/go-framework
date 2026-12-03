@@ -116,7 +116,8 @@ type group struct {
 	// idle is closed when the last running work returns.
 	idle chan struct{}
 	// ended ends when the group is cut off, which ends the context of the
-	// work still running, and of work started afterward.
+	// work still running, and of work started before the cut-off work's
+	// moment to return is over. Work started after that gets a new one.
 	ended  context.Context
 	cutOff context.CancelCauseFunc
 }
@@ -190,13 +191,22 @@ func (g *group) finish(ctx context.Context) bool {
 	}
 
 	g.mu.Lock()
-	g.endedLocked()
+	ended := g.endedLocked()
 	g.cutOff(web.ErrShutdown)
 	g.mu.Unlock()
 
 	moment, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	g.wait(moment)
+
+	// Work started from now on, such as by the next command, isn't cut off.
+	// A finish at the same time may have done this already, and newer work
+	// may have a new context that isn't this one to drop.
+	g.mu.Lock()
+	if g.ended == ended {
+		g.ended, g.cutOff = nil, nil
+	}
+	g.mu.Unlock()
 
 	return true
 }

@@ -262,6 +262,52 @@ func TestCommandsCutOffBackgroundWorkAtTheShutdownTimeout(t *testing.T) {
 	})
 }
 
+func TestBackgroundWorkOfACommandAfterOneThatWasCutOffStillRuns(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		first, second := make(chan error, 1), make(chan error, 1)
+		app, _ := backgroundApp(t, nil, func(options *Options) {
+			options.Commands = []Command{&testCommand{name: "posts:announce", run: func(ctx context.Context, c *console.Console) error {
+				Background(ctx, func(ctx context.Context) error {
+					<-ctx.Done()
+					first <- context.Cause(ctx)
+
+					return ctx.Err()
+				})
+
+				return nil
+			}}, &testCommand{name: "posts:ping", run: func(ctx context.Context, c *console.Console) error {
+				Background(ctx, func(ctx context.Context) error {
+					// The work takes well under the shutdown timeout.
+					select {
+					case <-ctx.Done():
+						second <- context.Cause(ctx)
+					case <-time.After(time.Second):
+						second <- nil
+					}
+
+					return nil
+				})
+
+				return nil
+			}}}
+		})
+
+		if err := app.Call(t.Context(), console.New(nil, io.Discard, io.Discard), "posts:announce"); err != nil {
+			t.Fatal(err)
+		}
+		if got := <-first; !errors.Is(got, web.ErrShutdown) {
+			t.Errorf("the first command's work ended with %v, want web.ErrShutdown", got)
+		}
+
+		if err := app.Call(t.Context(), console.New(nil, io.Discard, io.Discard), "posts:ping"); err != nil {
+			t.Fatal(err)
+		}
+		if got := <-second; got != nil {
+			t.Errorf("the second command's work started with its context ended by %v", got)
+		}
+	})
+}
+
 func TestServeWaitsForBackgroundWorkAndRunsShutdownTicks(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	var order []string
