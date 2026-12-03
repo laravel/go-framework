@@ -118,14 +118,17 @@ type Token struct {
 	ExpiresAt time.Time `json:"expires_at,omitzero"`
 	// Scopes lists the OAuth scopes granted by the user.
 	Scopes []string `json:"scopes"`
+	// IDToken is the OpenID Connect ID token, if the provider issued one. It
+	// only describes the login it came with, so it isn't encoded as JSON.
+	IDToken string `json:"-"`
 }
 
-// String formats t with its access and refresh tokens redacted.
+// String formats t with its access, refresh, and ID tokens redacted.
 func (t Token) String() string {
-	return fmt.Sprintf("{Access:[redacted] Refresh:%s ExpiresAt:%s Scopes:%v}", redacted(t.Refresh), t.ExpiresAt, t.Scopes)
+	return fmt.Sprintf("{Access:[redacted] Refresh:%s ExpiresAt:%s Scopes:%v IDToken:%s}", redacted(t.Refresh), t.ExpiresAt, t.Scopes, redacted(t.IDToken))
 }
 
-// GoString formats t for %#v with its access and refresh tokens redacted.
+// GoString formats t for %#v with its access, refresh, and ID tokens redacted.
 func (t Token) GoString() string {
 	return "social.Token" + t.String()
 }
