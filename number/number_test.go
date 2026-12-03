@@ -1,6 +1,7 @@
 package number_test
 
 import (
+	"math"
 	"testing"
 
 	"go.laravel.com/number"
@@ -38,6 +39,14 @@ func TestNumbers(t *testing.T) {
 		{"FileSize in gigabytes", number.FileSize(int64(5 << 30)), "5 GB"},
 		{"Abbreviate below a thousand", number.Abbreviate(950), "950"},
 		{"Abbreviate millions", number.Abbreviate(1_250_000), "1.3M"},
+		{"Format infinity", number.Format(math.Inf(1)), "∞"},
+		{"Format negative infinity", number.Format(math.Inf(-1), 2), "-∞"},
+		{"Format NaN", number.Format(math.NaN()), "NaN"},
+		{"Format a float too large to scale", number.Format(1.5e308, 2), number.Format(1.5e308) + ".00"},
+		{"Percentage of infinity", number.Percentage(math.Inf(1)), "∞%"},
+		{"Currency of negative infinity", number.Currency(math.Inf(-1), "USD"), "-$∞"},
+		{"Abbreviate infinity", number.Abbreviate(math.Inf(1)), "∞"},
+		{"FileSize of NaN", number.FileSize(math.NaN()), "NaN"},
 		{"Percentage", number.Percentage(87.25), "87%"},
 		{"Percentage with decimals", number.Percentage(87.25, 1), "87.3%"},
 	}

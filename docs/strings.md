@@ -212,7 +212,7 @@ When you show a count, a file's size, or a rank, you'll want it formatted the wa
 | `number.Percentage(87.25, 1)` | `87.3%` |
 | `number.Ordinal(22)` | `22nd` |
 
-A half rounds away from zero, so `number.Format(1234.5)` is `1,235`. Every function uses English formats, which put a comma between thousands and a period before decimals.
+A half rounds away from zero, so `number.Format(1234.5)` is `1,235`. Every function uses English formats, which put a comma between thousands and a period before decimals. An infinite value shows as `∞` or `-∞`, and NaN as `NaN`, so `number.Percentage(math.Inf(1))` is `∞%`.
 
 <a name="money"></a>
 ### Money

@@ -43,6 +43,9 @@ func Format[N Number](n N, decimals ...int) string {
 		places = decimals[0]
 	}
 	if reflect.ValueOf(n).CanFloat() {
+		if f := float64(n); math.IsInf(f, 0) || math.IsNaN(f) {
+			return nonFinite(f)
+		}
 		return grouped(strconv.FormatFloat(round(float64(n), places), 'f', places, 64))
 	}
 	sign, magnitude := signMagnitude(n)
@@ -161,6 +164,9 @@ func Abbreviate[N Number](n N) string {
 }
 
 func scaled(n, step float64, units []string) string {
+	if math.IsInf(n, 0) || math.IsNaN(n) {
+		return nonFinite(n)
+	}
 	unit := 0
 	for math.Abs(n) >= step && unit < len(units)-1 {
 		n /= step
@@ -170,10 +176,27 @@ func scaled(n, step float64, units []string) string {
 	return strconv.FormatFloat(round(n, 1), 'f', -1, 64) + units[unit]
 }
 
+// nonFinite writes infinity as "∞" or "-∞", and NaN as "NaN", as Laravel PHP's
+// NumberFormatter does, in place of digits to group.
+func nonFinite(n float64) string {
+	switch {
+	case math.IsInf(n, 1):
+		return "∞"
+	case math.IsInf(n, -1):
+		return "-∞"
+	default:
+		return "NaN"
+	}
+}
+
 // round rounds n to places decimal places, rounding halves away from zero so
 // 1234.5 rounds to 1235. Negative values that round to zero return positive 0.
 func round(n float64, places int) float64 {
 	scale := math.Pow10(places)
+	if math.IsInf(n*scale, 0) {
+		// n is too large to have any decimals left to round.
+		return n
+	}
 	rounded := math.Round(n*scale) / scale
 	if rounded == 0 {
 		return 0
