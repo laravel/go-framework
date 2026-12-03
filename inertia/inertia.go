@@ -143,7 +143,7 @@ func (m Middleware) Handle(r *web.Request, next web.Next) *web.Response {
 	r = r.WithContext(context.WithValue(r.Context(), contextKey{}, st))
 	res := m.errorPage(r, next(r))
 	vary(res)
-	if isRedirect(res.Status) && r.HasSession() && r.Session().Has(flashKey) {
+	if (isRedirect(res.Status) || isLocation(res)) && r.HasSession() && r.Session().Has(flashKey) {
 		// Flash data the visitor hasn't seen yet survives another redirect.
 		r.Session().Keep(flashKey)
 	}
@@ -286,6 +286,10 @@ func vary(res *web.Response) {
 
 func isRedirect(status int) bool {
 	return status >= 300 && status < 400
+}
+
+func isLocation(res *web.Response) bool {
+	return res.Status == http.StatusConflict && res.Header.Get(headerLocation) != ""
 }
 
 // validationErrors returns the errors the previous request flashed, as
