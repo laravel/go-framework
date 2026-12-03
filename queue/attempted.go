@@ -41,7 +41,7 @@ func (q *Queue) Attempt(ctx context.Context, job any, number int, batch BatchID)
 	dispatched := q.routed(ctx, e, options)
 	p := dispatched.p
 	p.DebounceID, p.Batch = "", batch
-	res, a := q.run(ctx, p, place{connection: dispatched.connection, queue: dispatched.queue, number: max(number, 1)}, options)
+	res, a := q.run(ctx, p, place{connection: dispatched.connection, queue: dispatched.queue, number: max(number, 1)}, options, nil)
 	res = res.waitForLimit(ctx, p, options)
 
 	out := Attempted{Outcome: res.kind.outcome(), Delay: res.delay, Err: res.err, Retryable: res.retry}

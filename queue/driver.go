@@ -95,7 +95,8 @@ type Reserved interface {
 	// increment the count.
 	Attempts() int
 	// Renew extends the reservation to [Lease] from now and reports whether
-	// this worker still owns the job.
+	// this worker still owns the job. When it reports false, the worker
+	// cancels the running attempt's context with [ErrLeaseLost].
 	Renew(ctx context.Context) (bool, error)
 	// Delete removes the job from the queue and reports whether this worker
 	// still owned it.

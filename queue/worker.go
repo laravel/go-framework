@@ -102,6 +102,10 @@ type place struct {
 // every [Heartbeat], then deletes, releases, or permanently fails it according
 // to the result. It returns an error only if settling the job with the driver
 // fails, such as when the backend cannot be reached.
+//
+// If a renewal reports that another worker took the job over after its lease
+// lapsed, the worker cancels the attempt's context with [ErrLeaseLost] so a
+// cooperative job stops instead of doing work the new owner may repeat.
 func (w *Worker) Process(ctx context.Context, job Reserved) (Processed, error) {
 	ctx = db.TrackWrites(ctx)
 	started := time.Now()
@@ -113,7 +117,7 @@ func (w *Worker) Process(ctx context.Context, job Reserved) (Processed, error) {
 		return w.unreadable(ctx, job, err, started)
 	}
 	pl := place{connection: w.connection, queue: job.Queue(), number: job.Attempts()}
-	options := w.q.options(p.Job, p.Data)
+	decoded, options := w.q.readJob(p)
 	var counted *errorCount
 	if options.MaxErrors > 0 {
 		counted = &errorCount{q: w.q, max: options.MaxErrors, id: p.ID}
@@ -122,9 +126,11 @@ func (w *Worker) Process(ctx context.Context, job Reserved) (Processed, error) {
 	spanCtx, span := startSpan(ctx, p, pl, messagingSystem(job))
 	res, exhausted := w.exhausted(ctx, job, p, options, counted)
 	if !exhausted {
-		stop := w.heartbeat(ctx, job)
-		res = w.q.attempt(spanCtx, p, pl, options)
-		stop()
+		attemptCtx, stop := w.heartbeat(spanCtx, job)
+		res = func() result {
+			defer stop()
+			return w.q.attempt(attemptCtx, p, pl, options, decoded)
+		}()
 		if counted != nil {
 			counted.finished(ctx)
 		}
@@ -171,9 +177,29 @@ func expiresWithin(ctx context.Context, p *payload, options Options, d time.Dura
 	return options.RetryFor > 0 && p.DispatchedAt+int64(options.RetryFor/time.Second) <= scope.Now(ctx).Add(d).Unix()
 }
 
+// ErrLeaseLost is the cause the worker gives an attempt's context when a
+// renewal reports that another worker took the job over after its reservation
+// lapsed. A job that returns ctx.Err() fails with this error, and a job that
+// checks errors.Is(err, queue.ErrLeaseLost) can tell it apart from a timeout
+// or a shutdown.
+var ErrLeaseLost = errors.New("queue: another worker took over the job after its reservation lapsed")
+
+// renewTimeout bounds one reservation renewal, and renewStopTimeout bounds how
+// long stopping the heartbeat waits for the renewal loop after canceling it.
+// A driver that ignores its context must not block the worker forever.
+const (
+	renewTimeout     = 5 * time.Second
+	renewStopTimeout = 10 * time.Second
+)
+
 // heartbeat renews the job's reservation every [Heartbeat] until stop is
-// called.
-func (w *Worker) heartbeat(ctx context.Context, job Reserved) (stop func()) {
+// called. It returns the context of the attempt, which it cancels with
+// [ErrLeaseLost] when the job's lease is lost: another worker may then run the
+// job, so the current attempt should stop rather than repeat its work. stop is
+// safe to defer and never waits longer than renewStopTimeout for a driver
+// call.
+func (w *Worker) heartbeat(ctx context.Context, job Reserved) (context.Context, func()) {
+	attemptCtx, lost := context.WithCancelCause(ctx)
 	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	done := make(chan struct{})
 	go func() {
@@ -185,21 +211,32 @@ func (w *Worker) heartbeat(ctx context.Context, job Reserved) (stop func()) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				held, err := job.Renew(ctx)
+				renewCtx, cancelRenew := context.WithTimeout(ctx, renewTimeout)
+				held, err := job.Renew(renewCtx)
+				cancelRenew()
 				switch {
 				case err != nil:
-					w.q.shared.logger.WarnContext(ctx, "the job's reservation couldn't be renewed", "error", err)
+					if ctx.Err() == nil {
+						w.q.shared.logger.WarnContext(ctx, "the job's reservation couldn't be renewed", "error", err)
+					}
 				case !held:
-					w.q.shared.logger.WarnContext(ctx, "another worker took over this job after its reservation lapsed, so it may run twice")
+					w.q.shared.logger.WarnContext(ctx, "another worker took over this job after its reservation lapsed, so the attempt stops instead of running it twice")
+					lost(ErrLeaseLost)
 					return
 				}
 			}
 		}
 	}()
 
-	return func() {
+	return attemptCtx, func() {
 		cancel()
-		<-done
+		timer := time.NewTimer(renewStopTimeout)
+		defer timer.Stop()
+		select {
+		case <-done:
+		case <-timer.C:
+			w.q.shared.logger.WarnContext(context.WithoutCancel(ctx), "the job's reservation stopped renewing, but its renewal call hasn't returned")
+		}
 	}
 }
 
@@ -378,8 +415,9 @@ func (q *Queue) runContext(ctx context.Context, p *payload, pl place, options Op
 }
 
 // attempt runs one attempt of the job: its middleware and Handle, then the
-// rest of its chain and its batch's bookkeeping.
-func (q *Queue) attempt(ctx context.Context, p *payload, pl place, options Options) result {
+// rest of its chain and its batch's bookkeeping. decoded is the job read
+// before its options, or nil to read it now.
+func (q *Queue) attempt(ctx context.Context, p *payload, pl place, options Options, decoded *decodedJob) result {
 	cancelled := false
 	if p.Batch != "" && q.shared.cfg.Batches != nil {
 		var err error
@@ -390,7 +428,7 @@ func (q *Queue) attempt(ctx context.Context, p *payload, pl place, options Optio
 	res := result{kind: ranSkipped}
 	var a *Attempt
 	if !cancelled {
-		res, a = q.run(ctx, p, pl, options)
+		res, a = q.run(ctx, p, pl, options, decoded)
 	}
 
 	var err error
@@ -409,8 +447,10 @@ func (q *Queue) attempt(ctx context.Context, p *payload, pl place, options Optio
 	return res
 }
 
-// run decodes the job and runs its middleware and Handle.
-func (q *Queue) run(ctx context.Context, p *payload, pl place, options Options) (result, *Attempt) {
+// run decodes the job and runs its middleware and Handle. decoded is the job
+// read before its options, so it isn't decoded twice; a nil or mismatched
+// decoded job is read here, as a sync dispatch's is.
+func (q *Queue) run(ctx context.Context, p *payload, pl place, options Options, decoded *decodedJob) (result, *Attempt) {
 	d, ok := q.shared.byName[p.Job]
 	if !ok {
 		return failure(&UnknownJobError{Job: p.Job}, false), nil
@@ -420,7 +460,7 @@ func (q *Queue) run(ctx context.Context, p *payload, pl place, options Options) 
 	}
 	ctx, a, cancel := q.runContext(ctx, p, pl, options)
 	defer cancel()
-	job, err := q.decode(ctx, d, p.Data)
+	job, err := q.jobForRun(ctx, d, p, decoded)
 	if err != nil {
 		return q.unrestorable(ctx, options, err), nil
 	}
@@ -448,6 +488,26 @@ func (q *Queue) run(ctx context.Context, p *payload, pl place, options Options) 
 	}
 
 	return ended(err), a
+}
+
+// jobForRun returns the job to run, from decoded when it holds the job's data,
+// with its model fields restored here so reads use the attempt's context and
+// connection. It reads the job itself when decoded is nil or for another
+// definition, as the worker does for a sync dispatch.
+func (q *Queue) jobForRun(ctx context.Context, d *definition, p *payload, decoded *decodedJob) (any, error) {
+	if decoded == nil || decoded.def != d {
+		return q.decode(ctx, d, p.Data)
+	}
+	if decoded.err != nil {
+		return nil, decoded.err
+	}
+	if d.models != nil {
+		if err := d.models.restore(ctx, d.name, q.shared.cfg.Databases, decoded.job, decoded.stored); err != nil {
+			return nil, err
+		}
+	}
+
+	return d.value(decoded.job), nil
 }
 
 // unrestorable is how a job ends when it couldn't be read back: deleted
@@ -571,7 +631,7 @@ func (q *Queue) runOnce(ctx context.Context, job routed) error {
 	ctx, span := startSpan(ctx, p, pl, "sync")
 	var res result
 	defer func() { endSpan(span, res) }()
-	res = q.attempt(ctx, p, pl, job.options)
+	res = q.attempt(ctx, p, pl, job.options, nil)
 	if res.kind != ranFailed {
 		return nil
 	}

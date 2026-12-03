@@ -417,6 +417,88 @@ func TestTouchGivesTheValueANewLifetime(t *testing.T) {
 	})
 }
 
+func TestMemoryStoreGetReturnsACopy(t *testing.T) {
+	ctx := t.Context()
+	store := cache.NewMemoryStore()
+	stored := []byte("original")
+	if err := store.Put(ctx, "report", stored, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	stored[0] = 'X'
+
+	got, err := store.Get(ctx, "report")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "original" {
+		t.Fatalf("Get returned %q after its caller changed the stored slice, want original", got)
+	}
+
+	got[0] = 'Y'
+	again, err := store.Get(ctx, "report")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(again) != "original" {
+		t.Errorf("Get returned %q after its caller changed an earlier result, want original", again)
+	}
+}
+
+// countingStore counts the locks it acquired, to observe how many refreshes a
+// stale key starts.
+type countingStore struct {
+	*cache.MemoryStore
+	acquires atomic.Int64
+}
+
+func (s *countingStore) AcquireLock(ctx context.Context, name, owner string, ttl time.Duration) (bool, error) {
+	s.acquires.Add(1)
+
+	return s.MemoryStore.AcquireLock(ctx, name, owner, ttl)
+}
+
+func TestFlexibleStartsOneRefreshPerKeyWhileOneIsInFlight(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := &countingStore{MemoryStore: cache.NewMemoryStore()}
+		c := cache.New(store, "app_")
+		var calls atomic.Int64
+		release := make(chan struct{})
+		count := func(context.Context) (int64, error) {
+			n := calls.Add(1)
+			if n == 2 {
+				// Hold the refresh until every stale caller has asked.
+				<-release
+			}
+			return n, nil
+		}
+
+		if got, err := c.Flexible(t.Context(), "posts:count", time.Minute, time.Hour, count); got != 1 || err != nil {
+			t.Fatalf("the first call returned %d, %v, want 1", got, err)
+		}
+		time.Sleep(2 * time.Minute)
+
+		for range 10 {
+			if got, err := c.Flexible(t.Context(), "posts:count", time.Minute, time.Hour, count); got != 1 || err != nil {
+				t.Fatalf("a stale call returned %d, %v, want the stale 1", got, err)
+			}
+		}
+		synctest.Wait()
+
+		if got := store.acquires.Load(); got != 1 {
+			t.Errorf("10 stale reads started %d refreshes, want 1", got)
+		}
+		close(release)
+		synctest.Wait()
+
+		if got := calls.Load(); got != 2 {
+			t.Errorf("the function ran %d times, want 2", got)
+		}
+		if got, ok, err := c.Get[int64](t.Context(), "posts:count"); got != 2 || !ok || err != nil {
+			t.Errorf("after the refresh, the cache holds %d, %t, %v, want 2", got, ok, err)
+		}
+	})
+}
+
 func TestFlexibleServesAStaleValueWhileOneCallerRefreshesIt(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := cache.New(cache.NewMemoryStore(), "app_")

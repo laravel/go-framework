@@ -137,8 +137,8 @@ type shared struct {
 
 // New constructs a [Queue] from cfg. It returns a joined error if any job or
 // callback type has an invalid signature, two types share a job name, a model
-// tag references an unknown database connection, or [Config.Default] is not in
-// [Config.Connections].
+// tag references an unknown database connection, a connection has no usable
+// driver, or [Config.Default] is not in [Config.Connections].
 func New(cfg Config) (*Queue, error) {
 	s := &shared{
 		cfg:     cfg,
@@ -175,8 +175,32 @@ func New(cfg Config) (*Queue, error) {
 	if _, ok := cfg.Connections[cfg.Default]; !ok {
 		errs = append(errs, fmt.Errorf("laravel: QUEUE_CONNECTION is set to %q, which isn't a queue connection: use one of %v", cfg.Default, slices.Sorted(maps.Keys(cfg.Connections))))
 	}
+	for _, name := range slices.Sorted(maps.Keys(cfg.Connections)) {
+		if err := driverError(name, cfg.Connections[name].Driver); err != nil {
+			errs = append(errs, err)
+		}
+	}
 
 	return &Queue{shared: s}, errors.Join(errs...)
+}
+
+// driverError explains why d can't drive the named connection, or returns nil
+// when it can. A typed nil pointer, map, slice, function, channel, or interface
+// in a Driver is not nil, so validating only the interface would let it through
+// and panic on the first dispatch.
+func driverError(name string, d Driver) error {
+	if d == nil {
+		return fmt.Errorf("queue: the %q queue connection has no driver: set its Connection.Driver", name)
+	}
+	value := reflect.ValueOf(d)
+	switch value.Kind() {
+	case reflect.Pointer, reflect.Interface, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan:
+		if value.IsNil() {
+			return fmt.Errorf("queue: the %q queue connection's driver is a nil %s: set its Connection.Driver to a driver value", name, value.Type())
+		}
+	}
+
+	return nil
 }
 
 // Connection returns a copy of q that dispatches to the named connection. It
@@ -640,6 +664,24 @@ func (q *Queue) options(name string, data []byte) Options {
 	}
 
 	return optionsOf(d.value(job))
+}
+
+// readJob decodes the job named by p once, for both its options and its
+// attempt, so a job with [Options] isn't decoded again by the worker. It
+// returns nil when the queue doesn't know p's job; the attempt then fails with
+// an [*UnknownJobError] as before.
+func (q *Queue) readJob(p *payload) (*decodedJob, Options) {
+	d, ok := q.shared.byName[p.Job]
+	if !ok {
+		return nil, Options{}
+	}
+	job, stored, err := d.read(p.Data)
+	if err != nil {
+		return &decodedJob{def: d, err: err}, Options{}
+	}
+	decoded := &decodedJob{def: d, job: job, stored: stored}
+
+	return decoded, optionsOf(d.value(job))
 }
 
 // routeTo returns the connection a job named for connection goes to, and
