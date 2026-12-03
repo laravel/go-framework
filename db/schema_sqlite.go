@@ -256,7 +256,16 @@ func (t *sqliteTable) apply(b *Blueprint, command *schemaCommand) error {
 		if !command.column.generated() {
 			item.source = t.items[at].source
 		}
+		// The other databases keep a changed column's primary key, which
+		// SQLite writes into the column's own definition.
+		keepPrimary := containsWord(t.items[at].sql, "primary key") && !containsWord(item.sql, "primary key")
 		t.items[at] = item
+		if keepPrimary {
+			t.items = append(t.items, sqliteItem{
+				sql:        "primary key (" + b.quote(item.column) + ")",
+				constraint: sqliteConstraint{kind: "primary key", columns: []string{item.column}},
+			})
+		}
 	case dropColumn:
 		for _, column := range command.columns {
 			at := t.column(column)

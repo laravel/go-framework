@@ -475,6 +475,51 @@ func TestSQLiteRebuildsKeepTheRowsThatReferToTheTable(t *testing.T) {
 	}
 }
 
+func TestSQLiteChangingThePrimaryKeyColumnKeepsTheKey(t *testing.T) {
+	conn := open(t, "sqlite:"+t.TempDir()+"/primary.sqlite")
+	ctx := conn.Context(t.Context())
+	create(t, conn, "things", func(table *db.Blueprint) {
+		table.ID()
+		table.String("title")
+	})
+
+	err := conn.Schema().Alter(ctx, "things", func(table *db.Blueprint) {
+		table.Integer("id").Change()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	indexes, err := conn.Schema().Indexes(ctx, "things")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var primary []string
+	for _, index := range indexes {
+		if index.Primary {
+			primary = index.Columns
+		}
+	}
+	if diff := cmp.Diff([]string{"id"}, primary); diff != "" {
+		t.Errorf("primary key differs (-want +got):\n%s", diff)
+	}
+
+	err = conn.Schema().Alter(ctx, "things", func(table *db.Blueprint) {
+		table.BigInteger("id").Change()
+		table.DropPrimary()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	indexes, err = conn.Schema().Indexes(ctx, "things")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(indexes, func(index db.IndexInfo) bool { return index.Primary }) {
+		t.Errorf("the table still has a primary key after DropPrimary: %+v", indexes)
+	}
+}
+
 func TestSQLiteRebuildsFailWhenTheyLeaveOrphans(t *testing.T) {
 	conn := open(t, "sqlite:"+t.TempDir()+"/orphans.sqlite")
 	ctx := conn.Context(t.Context())
