@@ -33,7 +33,9 @@ type Throttle struct {
 	Limit rate.Limit
 	// And specifies additional limits that each request must also satisfy,
 	// such as rate.PerDay(1000) alongside a per-minute Limit. If any limit is
-	// exceeded, the request consumes no capacity from any of them.
+	// exceeded, the request consumes no capacity from any of them. Limits
+	// that share a span, such as rate.PerMinute(60) and rate.PerMinute(10),
+	// count as the strictest of them.
 	And []rate.Limit
 	// Bucket isolates a route or group under its own counter instead of
 	// sharing counters with other routes that have the same limits. Because

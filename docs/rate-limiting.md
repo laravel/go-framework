@@ -99,6 +99,8 @@ route.Prefix("/exports").
 	})
 ```
 
+Limits that share a span count as the strictest of them, so `ThrottlePerMinute(60).WithLimits(rate.PerMinute(10))` allows 10 requests a minute.
+
 <a name="one-limit-for-every-client"></a>
 ### One limit for every client
 

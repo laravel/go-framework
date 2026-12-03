@@ -40,13 +40,13 @@ func withCache(t *testing.T, store cache.Store) context.Context {
 	return scope.With(t.Context(), cacheScope{cache.New(store, "")})
 }
 
-// burst attempts until the limit refuses, and returns how many attempts it
-// allowed and how long the refused one must wait.
-func burst(t *testing.T, ctx context.Context, key string, limit rate.Limit) (int, time.Duration) {
+// burst attempts until the limits refuse, and returns how many attempts
+// they allowed and how long the refused one must wait.
+func burst(t *testing.T, ctx context.Context, key string, limit rate.Limit, more ...rate.Limit) (int, time.Duration) {
 	t.Helper()
 
 	for allowed := 0; ; allowed++ {
-		_, err := rate.Attempt(ctx, key, limit)
+		_, err := rate.Attempt(ctx, key, limit, more...)
 		var tooMany *rate.TooManyAttemptsError
 		if errors.As(err, &tooMany) {
 			return allowed, tooMany.RetryAfter
@@ -201,19 +201,8 @@ func TestLimitsThatShareASpanCountAsTheStrictest(t *testing.T) {
 		if err != nil || quota != (rate.Quota{Limit: 10, Remaining: 9}) {
 			t.Errorf("the first attempt left %+v (%v), want the stricter minute's 9 of 10", quota, err)
 		}
-		allowed := 1
-		var tooMany *rate.TooManyAttemptsError
-		for ; allowed < 100; allowed++ {
-			_, err := rate.Attempt(ctx, "export", perMinute, perDay, strictPerMinute)
-			if errors.As(err, &tooMany) {
-				break
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-		}
-		if allowed != 10 || tooMany == nil || tooMany.Limit != 10 || tooMany.RetryAfter != 6*time.Second {
-			t.Errorf("a burst allowed %d attempts and was refused with %+v, want 10 and then the stricter minute's 6s wait", allowed, tooMany)
+		if allowed, wait := burst(t, ctx, "export", perMinute, perDay, strictPerMinute); allowed != 9 || wait != 6*time.Second {
+			t.Errorf("the rest of the burst allowed %d attempts and then waited %s, want 9 more and the stricter minute's 6s", allowed, wait)
 		}
 
 		time.Sleep(6 * time.Second)

@@ -108,3 +108,22 @@ func TestThrottleHelpers(t *testing.T) {
 	client.Get("/api/combo").AssertOK()
 	client.Get("/api/combo").AssertStatus(http.StatusTooManyRequests)
 }
+
+func TestAThrottleWithLimitsThatShareASpanAllowsTheStrictest(t *testing.T) {
+	client := laraveltest.New(t, laravel.Options{
+		Routes: laravel.Routes{
+			API: func(route *routing.Router, _ *config.Config) {
+				route.Middleware(middleware.ThrottlePerMinute(60).WithLimits(rate.PerMinute(10))).
+					Get("/exports", func(*web.Request) *web.Response { return web.Text("ok") })
+			},
+		},
+	})
+
+	client.Get("/api/exports").AssertOK().
+		AssertHeader("X-RateLimit-Limit", "10").
+		AssertHeader("X-RateLimit-Remaining", "9")
+	for range 9 {
+		client.Get("/api/exports").AssertOK()
+	}
+	client.Get("/api/exports").AssertStatus(http.StatusTooManyRequests)
+}

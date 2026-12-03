@@ -182,12 +182,16 @@ func Attempt(ctx context.Context, key string, limit Limit, more ...Limit) (Quota
 }
 
 // strictest keeps the limit that allows the fewest attempts for each span.
-// Over one span, that limit is spent whenever a looser one is, so counting
-// the others in the same bucket would only spend it faster. The kept limits
-// stay in the order they were given, so the first of several limits with
-// the same attempts left still reports its quota.
+// Over one span, that limit runs out no later than a looser one, so the
+// looser ones never decide an attempt, and counting them in the same bucket
+// would only spend it faster. The kept limits stay in the order they were
+// given, so the first of several limits with the same attempts left still
+// reports its quota.
 func strictest(limits []Limit) []Limit {
-	var kept []Limit
+	if len(limits) == 1 {
+		return limits
+	}
+	kept := make([]Limit, 0, len(limits))
 	for _, limit := range limits {
 		at := slices.IndexFunc(kept, func(other Limit) bool { return other.span == limit.span })
 		switch {
