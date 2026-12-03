@@ -76,12 +76,24 @@ func (d *DB) loadSchema(ctx context.Context, dump SchemaDump) error {
 		if err != nil {
 			return err
 		}
-		// Without ON_ERROR_STOP, psql exits with 0 after a statement fails.
-		client, flags := "psql", []string{"-v", "ON_ERROR_STOP=1", "--file=-"}
+		script := dump.Contents
 		if strings.HasSuffix(dump.Path, ".dump") {
-			client, flags = "pg_restore", []string{"--no-owner", "--no-acl", "--clean", "--if-exists"}
+			// pg_restore writes the archive as a script, which psql runs as
+			// it runs a plain dump.
+			script, err = run(ctx, "pg_restore", []string{"--no-owner", "--no-acl", "--clean", "--if-exists", "--file=-"}, nil, dump.Contents)
+			if err != nil {
+				return err
+			}
 		}
-		_, err = run(ctx, client, slices.Concat(flags, args), env, dump.Contents)
+		// A dump starts with session settings, such as an empty search_path.
+		// Behind a transaction pooler, such as PgBouncer or the pooled
+		// endpoints of Neon and Laravel Cloud, they would stay on a server
+		// connection that the application's queries go on to share. In one
+		// transaction the script keeps one server connection, and RESET ALL
+		// puts its settings back before the commit. Without ON_ERROR_STOP,
+		// psql exits with 0 after a statement fails.
+		script = append(slices.Clip(script), "\nRESET ALL;\n"...)
+		_, err = run(ctx, "psql", slices.Concat([]string{"-v", "ON_ERROR_STOP=1", "--single-transaction", "--file=-"}, args), env, script)
 		d.closeIdleConnections()
 
 		return err
