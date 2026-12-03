@@ -4,6 +4,7 @@ package testviews
 import (
 	"context"
 	"embed"
+	"fmt"
 	"html/template"
 	"io/fs"
 
@@ -40,6 +41,18 @@ type Member struct {
 	Name          string
 	Password      string
 	RememberToken string
+}
+
+func (m Member) AuthIdentifier() string { return fmt.Sprint(m.ID) }
+
+func (m Member) AuthPassword() string { return m.Password }
+
+func (m Member) AuthRememberToken() string { return m.RememberToken }
+
+func (m Member) WithAuthRememberToken(token string) Member {
+	m.RememberToken = token
+
+	return m
 }
 
 // UserKey is the context key under which a middleware shares the user.

@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -165,17 +166,31 @@ func TestACallbacksErrorFailsTheSubscription(t *testing.T) {
 	subscribe(client.Client, "private-orders.42").AssertStatus(http.StatusInternalServerError).AssertReported(failure)
 }
 
+// channelUser is the user type that channel routes log in.
+type channelUser struct {
+	ID            int64
+	Email         string
+	Password      string
+	RememberToken string
+}
+
+func (c channelUser) AuthIdentifier() string { return fmt.Sprint(c.ID) }
+
+func (c channelUser) AuthPassword() string { return c.Password }
+
+func (c channelUser) AuthRememberToken() string { return c.RememberToken }
+
+func (c channelUser) WithAuthRememberToken(token string) channelUser {
+	c.RememberToken = token
+
+	return c
+}
+
 func TestUnauthenticatedChannelCallbacksReturnForbiddenEvenWithALoginRoute(t *testing.T) {
-	type member struct {
-		ID            int64
-		Email         string
-		Password      string
-		RememberToken string
-	}
 	client := laraveltest.New(t, laravel.Options{
 		Config: reverbConfig(),
 		Middleware: func(m *laravel.Middleware, _ *config.Config) {
-			m.Web.Append(auth.Session[member]{})
+			m.Web.Append(auth.Session[channelUser]{})
 		},
 		Routes: laravel.Routes{
 			Web: func(route *routing.Router, _ *config.Config) {
