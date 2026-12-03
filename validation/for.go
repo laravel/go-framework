@@ -3,7 +3,9 @@ package validation
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
+	"sync"
 
 	"go.laravel.com/internal/dot"
 )
@@ -53,7 +55,7 @@ func For[S any](target *S, fields ...FieldRules) Rules {
 		panic(fmt.Sprintf("validation: For requires a pointer to a struct, not %T", target))
 	}
 
-	idx := indexFields(elem)
+	idx := newFieldIndex(elem)
 	rs := Rules{set: true}
 	for _, entry := range fields {
 		if entry == nil {
@@ -141,6 +143,11 @@ type fieldKey struct {
 	typ  reflect.Type
 }
 
+type fieldOffset struct {
+	offset uintptr
+	typ    reflect.Type
+}
+
 type fieldInfo struct {
 	path          string
 	typ           reflect.Type
@@ -154,61 +161,88 @@ type pointerRange struct {
 	elem  reflect.Type
 }
 
-type fieldIndex struct {
+// plannedField describes one field's location in a struct type. index leads to
+// it from the root, and info holds the type-level path and display metadata.
+type plannedField struct {
+	index []int
+	info  fieldInfo
+}
+
+// fieldPlan is the type-level part of a field index: paths, offsets, and the
+// fields whose address must be resolved on each instance (those reached
+// through embedded pointers).
+type fieldPlan struct {
 	root          reflect.Type
-	baseStart     uintptr
-	baseEnd       uintptr
-	byKey         map[fieldKey]fieldInfo
-	ambiguous     map[fieldKey]bool
-	pointers      []pointerRange
-	scalarStructs []pointerRange
+	byOffset      map[fieldOffset]fieldInfo
+	ambiguous     map[fieldOffset]bool
+	indirect      []plannedField
+	pointerFields []plannedField
+	scalarFields  []plannedField
 }
 
-func indexFields(elem reflect.Value) *fieldIndex {
-	t := elem.Type()
-	start := elem.UnsafeAddr()
-	idx := &fieldIndex{
-		root:      t,
-		baseStart: start,
-		baseEnd:   start + t.Size(),
-		byKey:     map[fieldKey]fieldInfo{},
-		ambiguous: map[fieldKey]bool{},
+var fieldPlans sync.Map // map[reflect.Type]*fieldPlan
+
+func fieldPlanFor(t reflect.Type) *fieldPlan {
+	if plan, ok := fieldPlans.Load(t); ok {
+		return plan.(*fieldPlan)
 	}
-	idx.walk(elem, "", "")
 
-	return idx
+	plan := &fieldPlan{
+		root:      t,
+		byOffset:  map[fieldOffset]fieldInfo{},
+		ambiguous: map[fieldOffset]bool{},
+	}
+	plan.walk(t, nil, 0, "", "", false)
+	actual, _ := fieldPlans.LoadOrStore(t, plan)
+
+	return actual.(*fieldPlan)
 }
 
-func (idx *fieldIndex) walk(elem reflect.Value, prefix, ambiguousParent string) {
-	t := elem.Type()
+// walk records t's fields. prefixIndex and prefixOffset locate t inside the
+// root struct; indirect reports that reaching t crossed an embedded pointer,
+// so its fields' offsets are not relative to the root.
+func (plan *fieldPlan) walk(t reflect.Type, prefixIndex []int, prefixOffset uintptr, prefix, ambiguousParent string, indirect bool) {
 	for _, f := range dot.Fields(t) {
-		fv, err := elem.FieldByIndexErr(f.Index)
-		if err != nil {
-			continue
+		index := append(slices.Clip(prefixIndex), f.Index...)
+		offset := prefixOffset
+		crossesPointer := indirect
+		cur := t
+		for i, fieldIndex := range f.Index {
+			field := cur.Field(fieldIndex)
+			if !crossesPointer {
+				offset += field.Offset
+			}
+			if i < len(f.Index)-1 {
+				cur = field.Type
+				if cur.Kind() == reflect.Pointer {
+					crossesPointer = true
+					cur = cur.Elem()
+				}
+			}
 		}
+
 		path := join(prefix, f.Name)
 		ambiguousName := ambiguousParent
 		if strings.Contains(f.Name, ".") || f.Name == "*" {
 			ambiguousName = f.Name
 		}
-		key := fieldKey{addr: fv.UnsafeAddr(), typ: f.Type}
-		if _, exists := idx.byKey[key]; exists {
-			idx.ambiguous[key] = true
+		info := fieldInfo{path: path, typ: f.Type, ambiguousName: ambiguousName}
+
+		if crossesPointer {
+			plan.indirect = append(plan.indirect, plannedField{index: slices.Clip(index), info: info})
 		} else {
-			idx.byKey[key] = fieldInfo{path: path, typ: f.Type, ambiguousName: ambiguousName}
+			key := fieldOffset{offset: offset, typ: f.Type}
+			if _, exists := plan.byOffset[key]; exists {
+				plan.ambiguous[key] = true
+			} else {
+				plan.byOffset[key] = info
+			}
 		}
 
-		// Track non-nil pointer-to-struct fields so referencing &c.Billing.Country
+		// Track pointer-to-struct fields so referencing &c.Billing.Country
 		// fails with a clear message even when Billing happens to be non-nil.
-		if f.Type.Kind() == reflect.Pointer && f.Type.Elem().Kind() == reflect.Struct && !fv.IsNil() {
-			pe := fv.Elem()
-			ps := pe.UnsafeAddr()
-			idx.pointers = append(idx.pointers, pointerRange{
-				start: ps,
-				end:   ps + pe.Type().Size(),
-				field: path,
-				elem:  pe.Type(),
-			})
+		if f.Type.Kind() == reflect.Pointer && f.Type.Elem().Kind() == reflect.Struct {
+			plan.pointerFields = append(plan.pointerFields, plannedField{index: slices.Clip(index), info: info})
 		}
 
 		// Recurse into inline plain value structs so value-nested cross-field
@@ -217,17 +251,83 @@ func (idx *fieldIndex) walk(elem reflect.Value, prefix, ambiguousParent string) 
 		// encoding.TextUnmarshaler types), which bind as scalar text rather than
 		// nested JSON objects.
 		if isPlainStruct(f.Type) {
-			idx.walk(fv, path, ambiguousName)
+			plan.walk(f.Type, index, offset, path, ambiguousName, crossesPointer)
 		} else if f.Type.Kind() == reflect.Struct && !dot.Sometimes(f.Type) {
-			fs := fv.UnsafeAddr()
-			idx.scalarStructs = append(idx.scalarStructs, pointerRange{
-				start: fs,
-				end:   fs + f.Type.Size(),
-				field: path,
-				elem:  f.Type,
-			})
+			plan.scalarFields = append(plan.scalarFields, plannedField{index: slices.Clip(index), info: info})
 		}
 	}
+}
+
+// fieldIndex resolves one instance against its type's fieldPlan.
+type fieldIndex struct {
+	plan          *fieldPlan
+	root          reflect.Type
+	baseStart     uintptr
+	baseEnd       uintptr
+	byOffset      map[fieldOffset]fieldInfo
+	ambiguous     map[fieldOffset]bool
+	indirect      map[fieldKey]fieldInfo
+	indirectAmbig map[fieldKey]bool
+	pointers      []pointerRange
+	scalarStructs []pointerRange
+}
+
+func newFieldIndex(elem reflect.Value) *fieldIndex {
+	plan := fieldPlanFor(elem.Type())
+	start := elem.UnsafeAddr()
+	idx := &fieldIndex{
+		plan:      plan,
+		root:      plan.root,
+		baseStart: start,
+		baseEnd:   start + plan.root.Size(),
+		byOffset:  plan.byOffset,
+		ambiguous: plan.ambiguous,
+	}
+	if len(plan.indirect) > 0 {
+		idx.indirect = make(map[fieldKey]fieldInfo, len(plan.indirect))
+		idx.indirectAmbig = map[fieldKey]bool{}
+		for _, field := range plan.indirect {
+			fv, err := elem.FieldByIndexErr(field.index)
+			if err != nil {
+				continue
+			}
+			key := fieldKey{addr: fv.UnsafeAddr(), typ: field.info.typ}
+			if _, exists := idx.indirect[key]; exists {
+				idx.indirectAmbig[key] = true
+			} else {
+				idx.indirect[key] = field.info
+			}
+		}
+	}
+	for _, field := range plan.pointerFields {
+		fv, err := elem.FieldByIndexErr(field.index)
+		if err != nil || fv.IsNil() {
+			continue
+		}
+		pe := fv.Elem()
+		ps := pe.UnsafeAddr()
+		idx.pointers = append(idx.pointers, pointerRange{
+			start: ps,
+			end:   ps + pe.Type().Size(),
+			field: field.info.path,
+			elem:  pe.Type(),
+		})
+	}
+	for _, field := range plan.scalarFields {
+		fv, err := elem.FieldByIndexErr(field.index)
+		if err != nil {
+			continue
+		}
+		fs := fv.UnsafeAddr()
+		idx.scalarStructs = append(idx.scalarStructs, pointerRange{
+			start: fs,
+			end:   fs + field.info.typ.Size(),
+			field: field.info.path,
+			elem:  field.info.typ,
+		})
+	}
+
+	return idx
 }
 
 func (idx *fieldIndex) lookup(ptr any) fieldInfo {
@@ -240,12 +340,23 @@ func (idx *fieldIndex) lookup(ptr any) fieldInfo {
 	}
 	addr := rv.Pointer()
 	elemType := rv.Type().Elem()
-	key := fieldKey{addr: addr, typ: elemType}
+	offsetKey := fieldOffset{offset: addr - idx.baseStart, typ: elemType}
 
-	if idx.ambiguous[key] {
+	if idx.ambiguous[offsetKey] {
 		panic(fmt.Sprintf("validation: field pointer of type %T on %s is ambiguous (multiple zero-sized fields share the same address)", ptr, idx.root))
 	}
-	if info, ok := idx.byKey[key]; ok {
+	if info, ok := idx.byOffset[offsetKey]; ok {
+		if info.ambiguousName != "" {
+			panic(fmt.Sprintf("validation: JSON name %q in %s.%s contains validation path syntax; use a JSON name without dots or a literal *", info.ambiguousName, idx.root, info.path))
+		}
+		return info
+	}
+
+	key := fieldKey{addr: addr, typ: elemType}
+	if idx.indirectAmbig[key] {
+		panic(fmt.Sprintf("validation: field pointer of type %T on %s is ambiguous (multiple zero-sized fields share the same address)", ptr, idx.root))
+	}
+	if info, ok := idx.indirect[key]; ok {
 		if info.ambiguousName != "" {
 			panic(fmt.Sprintf("validation: JSON name %q in %s.%s contains validation path syntax; use a JSON name without dots or a literal *", info.ambiguousName, idx.root, info.path))
 		}

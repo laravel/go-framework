@@ -741,14 +741,26 @@ func (r *run) hasInvalidUnder(ptr jsontext.Pointer) bool {
 	if len(r.invalidInputs) == 0 {
 		return false
 	}
-	if _, invalid := r.invalidInputs[ptr]; invalid {
+	if r.invalidExact[ptr] {
 		return true
 	}
-	s := string(ptr)
-	prefix := s + "/"
-	for p := range r.invalidInputs {
-		ps := string(p)
-		if strings.HasPrefix(ps, prefix) || (ps != "" && strings.HasPrefix(s, ps+"/")) {
+	for parent := ptr.Parent(); parent != ""; parent = parent.Parent() {
+		if r.invalidExact[parent] {
+			return true
+		}
+	}
+
+	return r.invalidAncestors[ptr]
+}
+
+// hasInvalidAncestor reports whether one of ptr's ancestors failed binding,
+// without considering ptr itself or its descendants.
+func (r *run) hasInvalidAncestor(ptr jsontext.Pointer) bool {
+	if len(r.invalidInputs) == 0 {
+		return false
+	}
+	for parent := ptr.Parent(); parent != ""; parent = parent.Parent() {
+		if r.invalidExact[parent] {
 			return true
 		}
 	}
@@ -1065,14 +1077,9 @@ func sameness(value any) string {
 // field path converted to lowercase words (so "last_name" and "lastName"
 // become "last name").
 func (f Field) Label() string {
-	var text string
-	if f.run != nil {
-		text = f.run.labelOf(f.Path, f.pathSegments())
-	} else {
-		text = defaultLabel(f.Path, f.pathSegments())
-	}
+	label, _, _, _ := f.labelParts()
 
-	return replace(text, f.positions())
+	return label
 }
 
 // Fail returns a [*Failure] with the given message template for use in custom

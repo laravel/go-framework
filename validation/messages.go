@@ -2,7 +2,7 @@ package validation
 
 import (
 	"cmp"
-	"maps"
+	"encoding/json/jsontext"
 	"slices"
 	"strconv"
 	"strings"
@@ -10,43 +10,157 @@ import (
 
 func (r *run) message(field Field, failure *Failure) string {
 	text := cmp.Or(failure.Message, defaultMessage(failure.Rule, field.Kind()))
+	if !strings.ContainsRune(text, ':') {
+		return text
+	}
 
-	label := field.Label()
-	values := field.positions()
-	values["attribute"], values["Attribute"], values["ATTRIBUTE"] = label, upperFirst(label), strings.ToUpper(label)
-	maps.Copy(values, failure.Replace)
+	// Compute the label and positions at most once per failure, and only when
+	// the message actually names them.
+	var label, index, position string
+	var hasPosition, labelReady bool
+	return fillPlaceholders(text, failure.Replace, func(name string) (string, bool) {
+		if value, ok := failure.Replace[name]; ok {
+			return value, true
+		}
+		switch name {
+		case "attribute", "Attribute", "ATTRIBUTE":
+			if !labelReady {
+				label, index, position, hasPosition = field.labelParts()
+				labelReady = true
+			}
+			switch name {
+			case "attribute":
+				return label, true
+			case "Attribute":
+				return upperFirst(label), true
+			default:
+				return strings.ToUpper(label), true
+			}
+		case "index", "position":
+			if !labelReady {
+				label, index, position, hasPosition = field.labelParts()
+				labelReady = true
+			}
+			if !hasPosition {
+				return "", false
+			}
+			if name == "index" {
+				return index, true
+			}
+			return position, true
+		}
 
-	return replace(text, values)
+		return "", false
+	})
 }
 
-// positions returns the :index and :position of the list item that holds
+// labelParts returns the field's display label with :index and :position filled
+// in, along with those position values for the message itself.
+func (f Field) labelParts() (label, index, position string, hasPosition bool) {
+	label = f.rawLabel()
+	index, position, hasPosition = f.positionParts()
+	if hasPosition {
+		label = fillPositions(label, index, position)
+	}
+
+	return label, index, position, hasPosition
+}
+
+// rawLabel returns the field's label before :index and :position are filled in.
+func (f Field) rawLabel() string {
+	if f.run == nil {
+		return defaultLabel(f.Path, f.pathSegments())
+	}
+
+	return f.run.labelFor(f.pathSegments(), f.Path)
+}
+
+// positionParts returns the :index and :position of the list item that holds
 // the field, counted from 0 and from 1, or nothing outside a list.
-func (f Field) positions() map[string]string {
-	values := map[string]string{}
+func (f Field) positionParts() (index, position string, ok bool) {
 	for _, star := range f.stars {
-		if index, err := strconv.Atoi(star); err == nil {
-			values["index"], values["position"] = star, strconv.Itoa(index+1)
-			break
+		if value, err := strconv.Atoi(star); err == nil {
+			return star, strconv.Itoa(value + 1), true
 		}
 	}
 
-	return values
+	return "", "", false
 }
 
-// replace fills in each :name placeholder in text with values[name].
-func replace(text string, values map[string]string) string {
-	// The longest placeholder goes first, so :values isn't read as :value.
-	// One pass replaces them all, so a value that holds a placeholder, such
-	// as a key named :values, stays as it is.
-	names := slices.SortedFunc(maps.Keys(values), func(a, b string) int {
-		return cmp.Or(len(b)-len(a), strings.Compare(a, b))
-	})
-	pairs := make([]string, 0, 2*len(names))
-	for _, name := range names {
-		pairs = append(pairs, ":"+name, values[name])
+// fixedPlaceholders are the placeholders every message may use without a
+// rule-supplied replacement.
+var fixedPlaceholders = [...]string{"attribute", "Attribute", "ATTRIBUTE", "index", "position"}
+
+// fillPlaceholders replaces each :name in text in one pass, preferring the
+// longest matching name so :values is not read as :value. Values that hold a
+// placeholder are left as they are.
+func fillPlaceholders(text string, extra map[string]string, lookup func(string) (string, bool)) string {
+	var b strings.Builder
+	last := 0
+	for i := 0; i < len(text); {
+		if text[i] != ':' {
+			i++
+			continue
+		}
+		name := ""
+		matched := false
+		for _, candidate := range fixedPlaceholders {
+			if len(candidate) > len(name) && strings.HasPrefix(text[i+1:], candidate) {
+				name, matched = candidate, true
+			}
+		}
+		for candidate := range extra {
+			if len(candidate) > len(name) && strings.HasPrefix(text[i+1:], candidate) {
+				name, matched = candidate, true
+			}
+		}
+		if !matched {
+			// An empty replacement key matches any remaining colon, as the
+			// previous strings.Replacer-based implementation did.
+			if _, ok := extra[""]; ok {
+				name, matched = "", true
+			}
+		}
+		if !matched {
+			i++
+			continue
+		}
+		value, ok := lookup(name)
+		if !ok {
+			i++
+			continue
+		}
+		if b.Cap() == 0 {
+			b.Grow(len(text) + 16)
+		}
+		b.WriteString(text[last:i])
+		b.WriteString(value)
+		i += 1 + len(name)
+		last = i
+	}
+	if last == 0 {
+		return text
+	}
+	b.WriteString(text[last:])
+
+	return b.String()
+}
+
+func fillPositions(text, index, position string) string {
+	if !strings.ContainsRune(text, ':') {
+		return text
 	}
 
-	return strings.NewReplacer(pairs...).Replace(text)
+	return fillPlaceholders(text, nil, func(name string) (string, bool) {
+		switch name {
+		case "index":
+			return index, true
+		case "position":
+			return position, true
+		}
+
+		return "", false
+	})
 }
 
 func defaultMessage(rule string, kind Kind) string {
@@ -68,6 +182,20 @@ func upperFirst(text string) string {
 	}
 
 	return strings.ToUpper(text)
+}
+
+func (r *run) labelFor(segments []string, path string) string {
+	ptr := pointerOf(segments)
+	if text, ok := r.labelCache[ptr]; ok {
+		return text
+	}
+	text := r.labelOf(path, segments)
+	if r.labelCache == nil {
+		r.labelCache = map[jsontext.Pointer]string{}
+	}
+	r.labelCache[ptr] = text
+
+	return text
 }
 
 func (r *run) labelOf(path string, segments []string) string {
