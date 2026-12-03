@@ -34,7 +34,8 @@ import (
 // Route(r, "posts.show", "post", 7). Pass a single Params value instead when
 // building parameters dynamically. Entries that do not match a route parameter
 // become query string parameters. A nil value or nil pointer is omitted, and
-// an empty value for an optional parameter is omitted as well.
+// an empty value for an optional parameter is omitted as well. Other pointers
+// use the value they point to.
 //
 // When [Generator.RouteKey] is set, models resolve to their route key or to
 // the column named by the route parameter (such as slug in {post:slug}). Other
@@ -313,12 +314,21 @@ func (g *Generator) route(name string, params Params) (string, error) {
 }
 
 // keys returns params without nil values, nil pointers included, and with
-// each value replaced by what the URL holds for it, as RouteKey decides from
+// each value replaced by what the URL holds for it: what a pointer points to,
+// unless the pointer is a [fmt.Stringer], and then what RouteKey decides from
 // the field its parameter names.
 func (g *Generator) keys(fields map[string]string, params Params) (Params, error) {
 	keyed := make(Params, len(params))
 	for name, value := range params {
-		if value == nil || reflect.ValueOf(value).Kind() == reflect.Pointer && reflect.ValueOf(value).IsNil() {
+		if pointer := reflect.ValueOf(value); pointer.Kind() == reflect.Pointer {
+			if pointer.IsNil() {
+				continue
+			}
+			if _, ok := value.(fmt.Stringer); !ok {
+				value = pointer.Elem().Interface()
+			}
+		}
+		if value == nil {
 			continue
 		}
 		if g.RouteKey != nil {
