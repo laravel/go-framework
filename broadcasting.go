@@ -3,6 +3,7 @@ package laravel
 import (
 	"cmp"
 	"context"
+	"encoding/json/v2"
 	"fmt"
 	"log/slog"
 	"time"
@@ -58,18 +59,31 @@ func newBroadcaster(cfg *config.Config, logger *slog.Logger, app *App) (*broadca
 	}), nil
 }
 
-// queueBroadcast dispatches a job that publishes the message.
+// queueBroadcast dispatches a job that publishes the message, encrypted
+// with the application key.
 func (a *App) queueBroadcast(ctx context.Context, message broadcast.QueuedMessage) error {
-	return a.dispatchDelivery(ctx, message.QueueConnection, message.Queue, 0, deliverBroadcast{Message: message.Message})
+	encoded, err := json.Marshal(message.Message)
+	if err != nil {
+		return err
+	}
+	sealed, err := a.seal(encoded)
+	if err != nil {
+		return err
+	}
+
+	return a.dispatchDelivery(ctx, message.QueueConnection, message.Queue, 0, deliverBroadcast{Name: message.Name, Message: sealed})
 }
 
 // deliverBroadcast is the job that publishes a queued broadcast. It holds
 // the channels, name, payload, and socket that the dispatch prepared, so
-// every try publishes the same message, with the worker's credentials. A
-// refusal that can't change, such as a 401 for a wrong secret, fails the
-// job without another try.
+// every try publishes the same message, with the worker's credentials. Name
+// names the event in the clear, so a failed job shows which broadcast it
+// was, while the channels and payload stay encrypted. A refusal that can't
+// change, such as a 401 for a wrong secret, fails the job without another
+// try.
 type deliverBroadcast struct {
-	Message broadcast.Message `json:"message"`
+	Name    string `json:"name,omitzero"`
+	Message string `json:"message"`
 }
 
 func (deliverBroadcast) JobName() string { return "laravel.broadcast.deliver" }
@@ -79,5 +93,14 @@ func (deliverBroadcast) JobOptions() queue.Options {
 }
 
 func (j deliverBroadcast) Handle(ctx context.Context) error {
-	return settle(broadcast.From(ctx).Publish(ctx, j.Message))
+	data, err := openDelivery(ctx, j.Message)
+	if err != nil {
+		return err
+	}
+	var message broadcast.Message
+	if err := json.Unmarshal(data, &message); err != nil {
+		return queue.Fail(err)
+	}
+
+	return settle(broadcast.From(ctx).Publish(ctx, message))
 }

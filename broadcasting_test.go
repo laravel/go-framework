@@ -631,6 +631,15 @@ func TestAWorkerPublishesAQueuedBroadcastAndRetriesIt(t *testing.T) {
 		if got := reverb.messages(); len(got) > 0 {
 			t.Fatalf("the broadcast published before a worker ran: %+v", got)
 		}
+		payload, err := db.Table("apptest_jobs").On(conn).Value[string](t.Context(), "payload")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, plain := range []string{"order_id", "orders.42", "111.222"} {
+			if strings.Contains(payload, plain) {
+				t.Errorf("the job's payload holds %q in plain text: %s", plain, payload)
+			}
+		}
 
 		client.Command("queue:work --stop-when-empty").AssertSuccessful().AssertErrorOutputContains("reverb is down")
 		client.AssertDatabaseCount("apptest_jobs", 1)
