@@ -53,7 +53,9 @@ type Package interface {
 // Registrar collects the routes, middleware, views, migrations, commands, and
 // services that a [Package] registers during [Package.Register]. Each method
 // corresponds to a field on [Options], and the application's own options apply
-// after all packages so the application always takes precedence.
+// after all packages so the application always takes precedence. During
+// [Options.Register], a service registered with [Registrar.Services] replaces a
+// package's service of the same type.
 type Registrar struct {
 	env *config.Env
 	cfg *config.Config
@@ -158,7 +160,13 @@ func (r *Registrar) Migrations(migrations ...db.Migration) {
 // [Options.Seeders]. An application seeder with the same name replaces the
 // package's seeder.
 func (r *Registrar) Seeders(seeders ...Seeder) {
-	r.seeders = append(r.seeders, seeders...)
+	for _, seeder := range seeders {
+		if seeder.Run == nil {
+			r.problems = append(r.problems, fmt.Errorf("the seeder %s has no Run function: give it the function that seeds the database", seeder.Name))
+			continue
+		}
+		r.seeders = append(r.seeders, seeder)
+	}
 }
 
 // Channels registers authorization callbacks for the package's private and
@@ -175,7 +183,13 @@ func (r *Registrar) Channels(channels func(channel *routing.Channels)) {
 // Features registers the package's feature flag definitions alongside
 // [Options.Features] so feature:purge --except-defined preserves them.
 func (r *Registrar) Features(flags ...feature.Definition) {
-	r.features = append(r.features, flags...)
+	for _, flag := range flags {
+		if isNil(flag) {
+			r.problems = append(r.problems, fmt.Errorf("a feature is a nil %T: define it with feature.Define", flag))
+			continue
+		}
+		r.features = append(r.features, flag)
+	}
 }
 
 // Assets mounts static files from files (such as stylesheets and scripts) at
@@ -210,7 +224,13 @@ func (r *Registrar) Commands(commands ...Command) {
 // Listeners registers event [Listener] values that run before the
 // application's own listeners in [Options.Listeners] for the same events.
 func (r *Registrar) Listeners(listeners ...Listener) {
-	r.listeners = append(r.listeners, listeners...)
+	for _, listener := range listeners {
+		if isNil(listener) {
+			r.problems = append(r.problems, fmt.Errorf("a listener is a nil %T: build it with laravel.Listen, laravel.ListenAtDispatch, or laravel.ListenQueued", listener))
+			continue
+		}
+		r.listeners = append(r.listeners, listener)
+	}
 }
 
 // Mailer registers a named [mail.Transport] that MAIL_MAILER can select. A
@@ -221,7 +241,7 @@ func (r *Registrar) Mailer(name string, transport mail.Transport) {
 	switch {
 	case name == "":
 		r.problems = append(r.problems, errors.New("the mailer has no name: give it a name, such as postmark"))
-	case transport == nil:
+	case isNil(transport):
 		r.problems = append(r.problems, fmt.Errorf("the mailer %s has no transport: give it a mail.Transport value", name))
 	case !r.app && r.mailers[name] != nil:
 		r.problems = append(r.problems, fmt.Errorf("the mailer %s is already taken by another package", name))
@@ -241,7 +261,7 @@ func (r *Registrar) SearchEngine(name string, engine search.Engine) {
 	switch {
 	case name == "":
 		r.problems = append(r.problems, errors.New("the search engine has no name: give it a name, such as algolia"))
-	case engine == nil:
+	case isNil(engine):
 		r.problems = append(r.problems, fmt.Errorf("the search engine %s is nil: give it a search.Engine value", name))
 	case !r.app && r.searchEngines[name] != nil:
 		r.problems = append(r.problems, fmt.Errorf("the search engine %s is already taken by another package", name))
@@ -278,7 +298,13 @@ func (r *Registrar) SocialProvider(name social.Provider, provider social.OAuth2)
 // Jobs registers the package's queued job and callback types alongside
 // [Options.Jobs].
 func (r *Registrar) Jobs(jobs ...any) {
-	r.jobs = append(r.jobs, jobs...)
+	for _, job := range jobs {
+		if isNil(job) {
+			r.problems = append(r.problems, fmt.Errorf("a job is a nil %T: give the job's zero value, such as jobs.ProcessPodcast{}", job))
+			continue
+		}
+		r.jobs = append(r.jobs, job)
+	}
 }
 
 // Services registers the package's services value so the package's jobs,
@@ -298,21 +324,30 @@ func (r *Registrar) Jobs(jobs ...any) {
 //	}
 //
 // Passing nil or registering two services of the same type causes [New] to
-// return an error.
+// return an error. During [Options.Register], registering a type that a
+// package already registered replaces the package's service, so the
+// application's own service takes precedence.
 func (r *Registrar) Services(services any) {
-	sameType := func(other any) bool { return reflect.TypeOf(other) == reflect.TypeOf(services) }
-	switch {
-	case services == nil:
+	if isNil(services) {
 		r.problems = append(r.problems, errors.New("Services is given nil: give it the package's own value, such as the one its constructor returns"))
-	case r.app:
-		r.services = append(r.services, services)
-	case slices.ContainsFunc(r.services[:r.ownServices], sameType):
-		r.problems = append(r.problems, fmt.Errorf("its services are a %T, as another package's are: give them a type of the package's own", services))
-	case slices.ContainsFunc(r.services[r.ownServices:], sameType):
-		r.problems = append(r.problems, fmt.Errorf("registers %T in Services more than once: register each service type once", services))
-	default:
-		r.services = append(r.services, services)
+		return
 	}
+	sameType := func(other any) bool { return reflect.TypeOf(other) == reflect.TypeOf(services) }
+	if slices.ContainsFunc(r.services[r.ownServices:], sameType) {
+		r.problems = append(r.problems, fmt.Errorf("registers %T in Services more than once: register each service type once", services))
+		return
+	}
+	if at := slices.IndexFunc(r.services[:r.ownServices], sameType); at >= 0 {
+		if !r.app {
+			r.problems = append(r.problems, fmt.Errorf("its services are a %T, as another package's are: give them a type of the package's own", services))
+			return
+		}
+		// Drop the package's service so the application's is the only one of
+		// its type, registered after every package's other services.
+		r.services = slices.Delete(r.services, at, at+1)
+		r.ownServices--
+	}
+	r.services = append(r.services, services)
 }
 
 // QueueConnection registers a named [queue.Connection] backed by the package's
@@ -325,7 +360,7 @@ func (r *Registrar) QueueConnection(name string, connection queue.Connection) {
 	switch {
 	case name == "":
 		r.problems = append(r.problems, errors.New("the queue connection has no name: give it a name, such as cloudflare"))
-	case connection.Driver == nil:
+	case isNil(connection.Driver):
 		r.problems = append(r.problems, fmt.Errorf("the queue connection %s has no driver: set Connection.Driver", name))
 	case !r.app && taken:
 		r.problems = append(r.problems, fmt.Errorf("the queue connection %s is already taken by another package", name))
@@ -393,7 +428,7 @@ func (r *Registrar) FeatureStore(name string, store feature.Store) {
 func addStore[S any](r *Registrar, kind string, stores map[string]S, name string, store S, laravel ...string) map[string]S {
 	_, taken := stores[name]
 	switch {
-	case any(store) == nil:
+	case isNil(store):
 		r.problems = append(r.problems, fmt.Errorf("the %s store %s is nil: give it the store's value", kind, name))
 	case name == "" || (!r.app && slices.Contains(laravel, name)):
 		r.problems = append(r.problems, fmt.Errorf("the %s store name %q is Laravel's: give the package's store a name of its own", kind, name))
@@ -570,7 +605,7 @@ func register(packages []Package, appRegister func(*Registrar) error, env *confi
 		}
 	}
 	for i, pkg := range packages {
-		if pkg == nil || reflect.ValueOf(pkg).Kind() == reflect.Pointer && reflect.ValueOf(pkg).IsNil() {
+		if isNil(pkg) {
 			errs = append(errs, fmt.Errorf("laravel: Options.Packages[%d] is nil: list the value that the package's constructor returns, such as inspire.New()", i))
 			continue
 		}

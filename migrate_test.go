@@ -412,14 +412,21 @@ func TestSchemaDumpPrunesTheMigrationsAndMigrateLoadsTheDump(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// helpers.go goes too, but isn't a migration, so it isn't counted.
+		// helpers.go stays: it's a source file, not a migration.
 		_, stderr, err := runCommand(t, app, "schema:dump", "--prune")
 		if err != nil || stderr != "Database schema dumped to `database/schema/default-schema.sql`.\n2 migrations pruned.\n" {
 			t.Fatalf("schema:dump --prune printed %q with error %v", stderr, err)
 		}
 		left, _ := filepath.Glob(filepath.Join(migrations, "*"))
-		if want := []string{"migrations.go", "migrations_test.go", "testdata"}; len(left) != len(want) || filepath.Base(left[0]) != want[0] || filepath.Base(left[1]) != want[1] || filepath.Base(left[2]) != want[2] {
+		if want := []string{"helpers.go", "migrations.go", "migrations_test.go", "testdata"}; len(left) != len(want) {
 			t.Errorf("--prune left %v, want %v", left, want)
+		} else {
+			for i, name := range want {
+				if filepath.Base(left[i]) != name {
+					t.Errorf("--prune left %v, want %v", left, want)
+					break
+				}
+			}
 		}
 		if list, _ := os.ReadFile(filepath.Join(migrations, "migrations.go")); string(list) != "package migrations\n\nimport \"go.laravel.com/db\"\n\n// All are the migrations.\nvar All = []db.Migration{}\n" {
 			t.Errorf("--prune left migrations.go as:\n%s", list)

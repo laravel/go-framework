@@ -220,6 +220,10 @@ type Options struct {
 	// [App.Close] closes. When nil, [New] opens the database configured by
 	// DATABASE_URL. laraveltest.RefreshDatabase sets this to the test's
 	// transaction.
+	//
+	// New takes ownership of the database it is given: it closes it when New
+	// returns an error, just as [App.Close] closes it after a successful
+	// start.
 	DB *db.DB
 	// Morphs registers a zero value of each model type that a polymorphic
 	// relationship's type column may reference, such as models.Post{}, so
@@ -440,12 +444,27 @@ type App struct {
 	// stopTracing exports the spans still waiting, or is nil when the
 	// tracer provider has no Shutdown.
 	stopTracing func(ctx context.Context) error
+
+	// closeOnce runs Close's cleanup once, so a caller may close the
+	// application more than once. closeErr is what that cleanup returned.
+	closeOnce sync.Once
+	closeErr  error
 }
 
 // New builds an [App] from options. It returns an error joining every startup
 // problem when the configuration is invalid, a package fails to register, or
 // route definitions conflict.
 func New(options Options) (*App, error) {
+	options = normalizeOptions(options)
+	if err := validateOptions(options); err != nil {
+		// New owns the database it is given, even when it rejects the options
+		// before building anything.
+		if !isNil(options.DB) {
+			err = errors.Join(err, options.DB.Close())
+		}
+		return nil, err
+	}
+
 	// The queue and the broadcaster hold the application for the jobs and
 	// broadcasts they run later, so it exists before they're built.
 	app := new(App)
@@ -454,7 +473,7 @@ func New(options Options) (*App, error) {
 
 	logger, logs, loggerErr := newAppLogger(options, cfg, env, packages, prepareErr)
 	conn, dbErr := options.DB, error(nil)
-	if conn == nil && cfg.Database.URL != "" {
+	if isNil(conn) && cfg.Database.URL != "" {
 		if conn, dbErr = openDatabase(cfg, cmp.Or(cfg.Database.Default, "default"), cfg.Database.Connection, logger, options.Drivers, options.QueryListener); dbErr != nil {
 			conn = db.Unavailable(dbErr)
 		}
@@ -471,7 +490,7 @@ func New(options Options) (*App, error) {
 	featureConn, featureConnErr := storeConnection(conn, connections, "DB_FEATURE_CONNECTION", cfg.Features.Connection)
 	appFeatures, featuresErr := newFeatures(cfg, featureConn, slices.Concat(packages.features, options.Features), packages.featureStores, options.FeatureStore)
 	disks, storageErr := storage.New(cfg.Filesystems, cfg.App.BasePath, logger)
-	if conn == nil {
+	if isNil(conn) {
 		conn = db.Unavailable(errNoDatabase)
 	}
 	// Broadcasting listens first, so browsers hear of an event before slow
@@ -577,15 +596,7 @@ func New(options Options) (*App, error) {
 		checkQueueConnections(cfg, jobQueue),
 	)
 	if err != nil {
-		_ = conn.Close()
-		for _, other := range connections {
-			_ = other.Close()
-		}
-		_ = redisConnections.Close()
-		if logs != nil {
-			_ = logs.Close()
-		}
-		return nil, err
+		return nil, errors.Join(err, closeResources(jobQueue, conn, connections, redisConnections, logs))
 	}
 
 	stop := make(chan struct{})
@@ -664,7 +675,12 @@ func New(options Options) (*App, error) {
 	if options.Services != nil {
 		// The environment's problems before now stopped New above, so any
 		// problem now is a variable that the services read.
-		app.services = append(app.services, options.Services(env, app))
+		services := options.Services(env, app)
+		if isNil(services) {
+			_ = app.Close()
+			return nil, errors.New("laravel: Options.Services returned nil: return the application's services value, such as one built by laravel.BuildServices")
+		}
+		app.services = append(app.services, services)
 		if err := env.Err(); err != nil {
 			_ = app.Close()
 			return nil, err
@@ -676,6 +692,146 @@ func New(options Options) (*App, error) {
 	}
 
 	return app, nil
+}
+
+// isNil reports whether v is nil, including a typed nil pointer, interface,
+// map, slice, function, or channel stored in an interface. A typed nil isn't
+// == nil, so it would otherwise reach a builder and panic when used.
+func isNil(v any) bool {
+	if v == nil {
+		return true
+	}
+	value := reflect.ValueOf(v)
+	switch value.Kind() {
+	case reflect.Pointer, reflect.Interface, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan:
+		return value.IsNil()
+	}
+
+	return false
+}
+
+// normalizeOptions turns a typed nil in an optional pointer or interface into
+// the nil that asks Laravel for its default, so a builder never calls a method
+// on a value that only looks present.
+func normalizeOptions(options Options) Options {
+	if isNil(options.DB) {
+		options.DB = nil
+	}
+	if isNil(options.Config) {
+		options.Config = nil
+	}
+	if isNil(options.Env) {
+		options.Env = nil
+	}
+	if isNil(options.Logger) {
+		options.Logger = nil
+	}
+	if isNil(options.Cache) {
+		options.Cache = nil
+	}
+	if isNil(options.Lottery) {
+		options.Lottery = nil
+	}
+	if isNil(options.FeatureStore) {
+		options.FeatureStore = nil
+	}
+	if isNil(options.TracerProvider) {
+		options.TracerProvider = nil
+	}
+
+	return options
+}
+
+// validateOptions reports nil entries that can't be defaulted, such as a nil
+// driver or listener. Laravel checks them before it builds anything, so a
+// mistake names the option instead of panicking when a builder uses it.
+func validateOptions(options Options) error {
+	var errs []error
+	add := func(format string, args ...any) {
+		errs = append(errs, fmt.Errorf("laravel: "+format, args...))
+	}
+	for i, driver := range options.Drivers {
+		if isNil(driver) {
+			add("Options.Drivers[%d] is nil: give it a db.Driver, such as sqlite.Driver", i)
+		}
+	}
+	for i, provider := range options.Users {
+		if provider.user == nil || isNil(provider.users) {
+			add("Options.Users[%d] has no users: build it with laravel.Users[models.User](models.Users{})", i)
+		}
+	}
+	for i, listener := range options.Listeners {
+		if isNil(listener) {
+			add("Options.Listeners[%d] is nil: build it with laravel.Listen, laravel.ListenAtDispatch, or laravel.ListenQueued", i)
+		}
+	}
+	for i, seeder := range options.Seeders {
+		if seeder.Run == nil {
+			add("Options.Seeders[%d] has no Run function: give it the function that seeds the database", i)
+		}
+	}
+	for i, model := range options.Morphs {
+		if isNil(model) {
+			add("Options.Morphs[%d] is nil: give the model's zero value, such as models.Post{}", i)
+		}
+	}
+	for i, model := range options.Searchable {
+		if isNil(model) {
+			add("Options.Searchable[%d] is nil: give the model's zero value, such as models.Post{}", i)
+		}
+	}
+	for i, job := range options.Jobs {
+		if isNil(job) {
+			add("Options.Jobs[%d] is nil: give the job's zero value, such as jobs.ProcessPodcast{}", i)
+		}
+	}
+	for i, flag := range options.Features {
+		if isNil(flag) {
+			add("Options.Features[%d] is nil: define it with feature.Define", i)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(options.Mailers)) {
+		switch {
+		case name == "":
+			add("Options.Mailers has a mailer with no name: give it a name, such as postmark")
+		case isNil(options.Mailers[name]):
+			add("Options.Mailers[%q] is nil: give it a mail.Transport value", name)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(options.SearchEngines)) {
+		switch {
+		case name == "":
+			add("Options.SearchEngines has an engine with no name: give it a name, such as algolia")
+		case isNil(options.SearchEngines[name]):
+			add("Options.SearchEngines[%q] is nil: give it a search.Engine value", name)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(options.QueueConnections)) {
+		switch {
+		case name == "":
+			add("Options.QueueConnections has a connection with no name: give it a name, such as cloudflare")
+		case isNil(options.QueueConnections[name].Driver):
+			add("Options.QueueConnections[%q] has no driver: set its Driver", name)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(options.CacheStores)) {
+		switch {
+		case name == "":
+			add("Options.CacheStores has a store with no name: give it a name, such as vault")
+		case isNil(options.CacheStores[name]):
+			add("Options.CacheStores[%q] is nil: give it a cache.Store value", name)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(options.SessionStores)) {
+		switch {
+		case name == "":
+			add("Options.SessionStores has a store with no name: give it a name, such as vault")
+		case isNil(options.SessionStores[name]):
+			add("Options.SessionStores[%q] is nil: give it a session.Store value", name)
+		}
+	}
+
+	return errors.Join(errs...)
 }
 
 // ServeHTTP dispatches an HTTP request through the application's middleware
@@ -717,15 +873,37 @@ func (a *App) Context(ctx context.Context) context.Context {
 
 // Close flushes pending trace spans (up to five seconds), waits up to five
 // seconds for buffered Laravel Cloud log lines, and closes the application's
-// database pools, Redis clients, queue connections, and daily log files. It
-// returns any errors joined with [errors.Join].
+// queue connections, database pools, Redis clients, and daily log files, in
+// that order so the work that uses a resource stops before the resource does.
+// It returns any errors joined with [errors.Join]. Calling Close more than
+// once returns the same result and closes nothing twice.
 func (a *App) Close() error {
-	errs := []error{a.shutDownTracing(), a.db.Close(), a.queue.Close(), a.redis.Close()}
-	for _, conn := range a.connections {
-		errs = append(errs, conn.Close())
+	a.closeOnce.Do(func() {
+		a.closeErr = errors.Join(a.shutDownTracing(), closeResources(a.queue, a.db, a.connections, a.redis, a.logs))
+	})
+
+	return a.closeErr
+}
+
+// closeResources closes the application's queue, databases, Redis clients,
+// named connections, and log outputs in that order. It tolerates a nil
+// resource, so New's failure path can use it before the application exists.
+func closeResources(q *queue.Queue, database *db.DB, connections map[string]*db.DB, redisConnections *redis.Connections, logs io.Closer) error {
+	var errs []error
+	if q != nil {
+		errs = append(errs, q.Close())
 	}
-	if a.logs != nil {
-		errs = append(errs, a.logs.Close())
+	if database != nil {
+		errs = append(errs, database.Close())
+	}
+	if redisConnections != nil {
+		errs = append(errs, redisConnections.Close())
+	}
+	for _, name := range slices.Sorted(maps.Keys(connections)) {
+		errs = append(errs, connections[name].Close())
+	}
+	if logs != nil {
+		errs = append(errs, logs.Close())
 	}
 
 	return errors.Join(errs...)
@@ -738,21 +916,29 @@ func (a *App) Routes() []web.Route {
 }
 
 // BuildServices adapts a typed services constructor for [Options.Services].
-// The application stores a pointer to the value that build returns:
+// When build returns a pointer or an interface, the application stores that
+// value as it is. When build returns any other value, the application stores a
+// pointer to it, so a constructor that returns Services is reached with
+// [ServicesOf][*Services]:
 //
 //	Services: laravel.BuildServices(services.New),
 func BuildServices[S any](build func(env *config.Env, app *App) S) func(env *config.Env, app *App) any {
 	return func(env *config.Env, app *App) any {
 		s := build(env, app)
-
-		return &s
+		switch reflect.TypeFor[S]().Kind() {
+		case reflect.Pointer, reflect.Interface:
+			return s
+		default:
+			return &s
+		}
 	}
 }
 
 // ServicesOf returns the registered services value of type T from the
 // application attached to ctx, whether created by [Options.Services] or
-// registered by a package with [Registrar.Services]. Wrap it in a helper
-// function for your application or package:
+// registered by a package with [Registrar.Services]. The application's own
+// services take precedence over a package's of the same type. Wrap it in a
+// helper function for your application or package:
 //
 //	func From(ctx context.Context) *Services {
 //		return laravel.ServicesOf[*Services](ctx)
@@ -761,8 +947,9 @@ func BuildServices[S any](build func(env *config.Env, app *App) S) func(env *con
 // It panics when ctx does not carry an application scope or when no services
 // of type T are registered.
 func ServicesOf[T any](ctx context.Context) T {
-	for _, s := range scope.Get[interface{ Services() []any }](ctx, "laravel.ServicesOf").Services() {
-		if found, ok := s.(T); ok {
+	services := scope.Get[interface{ Services() []any }](ctx, "laravel.ServicesOf").Services()
+	for _, s := range slices.Backward(services) {
+		if found, ok := s.(T); ok && !isNil(found) {
 			return found
 		}
 	}
@@ -853,7 +1040,8 @@ func openDatabase(cfg *config.Config, name string, connection config.Connection,
 func openConnections(cfg *config.Config, logger *slog.Logger, drivers []db.Driver, listener db.Listener) (map[string]*db.DB, error) {
 	connections := map[string]*db.DB{}
 	var errs []error
-	for name, connection := range cfg.Database.Connections {
+	for _, name := range slices.Sorted(maps.Keys(cfg.Database.Connections)) {
+		connection := cfg.Database.Connections[name]
 		if connection.URL == "" {
 			connections[name] = db.Unavailable(fmt.Errorf("laravel: the database connection %s has no URL: set it in config.Database.Connections", name))
 			continue
@@ -892,12 +1080,12 @@ func prepare(options Options, root string) (*config.Config, *config.Env, *Regist
 	// The environment is read only when something reads it: Laravel for a
 	// configuration of its own, and the options that receive it.
 	env := options.Env
-	if env == nil && (options.Config == nil || len(options.Packages) > 0 || options.Register != nil || options.Services != nil || options.Configure != nil || options.LogHandler != nil) {
+	if isNil(env) && (isNil(options.Config) || len(options.Packages) > 0 || options.Register != nil || options.Services != nil || options.Configure != nil || options.LogHandler != nil) {
 		env = config.ReadEnv(root)
 	}
 
 	cfg := options.Config
-	if cfg == nil {
+	if isNil(cfg) {
 		cfg = config.FromEnv(env)
 	}
 	own := *cfg
@@ -947,9 +1135,9 @@ func useDefaultConnection(database *config.Database) error {
 	if !ok {
 		return fmt.Errorf("laravel: DB_CONNECTION is set to %q, which isn't a connection in config.Database.Connections", database.Default)
 	}
-	database.URL, database.WriteURL, database.ReadHosts, database.Sticky = connection.URL, connection.WriteURL, connection.ReadHosts, connection.Sticky
-	database.MaxConnections = connection.MaxConnections
-	database.TimePrecision, database.MaxLifetime = connection.TimePrecision, connection.MaxLifetime
+	// Keep the whole connection, including Init, which the default database
+	// runs when it opens one. Default stays set so commands still name it.
+	database.Connection = connection
 
 	return nil
 }

@@ -506,7 +506,7 @@ func optionName(name string) string {
 func checkCommands(packages, application []Command, builtIn []Command) ([]Command, error) {
 	var commands []Command
 	add := func(from string, c Command, replace bool) error {
-		if c == nil {
+		if isNil(c) {
 			return fmt.Errorf("laravel: %s has a nil command", from)
 		}
 
