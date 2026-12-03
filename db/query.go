@@ -831,7 +831,10 @@ func (q *Query) like(boolean, column, pattern string, caseSensitive, negated boo
 		case d == SQLite && caseSensitive:
 			return Expr{SQL: left + not + " glob ?", Args: []any{globPattern(pattern)}}, nil
 		case caseSensitive:
-			return Expr{SQL: left + not + " like ? collate utf8mb4_bin", Args: []any{pattern}}, nil
+			// MySQL 8.0 types a bound pattern as binary text when it prepares
+			// the statement, and binary text can't take a collation, so the
+			// pattern is converted first.
+			return Expr{SQL: left + not + " like convert(? using utf8mb4) collate utf8mb4_bin", Args: []any{pattern}}, nil
 		case d == MySQL || d == MariaDB:
 			return Expr{SQL: "lower(" + left + ")" + not + " like lower(?)", Args: []any{pattern}}, nil
 		}
