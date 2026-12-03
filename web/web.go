@@ -60,9 +60,10 @@ func (f MiddlewareFunc) Handle(r *Request, next Next) *Response {
 // Through wraps h in middleware, with the first element running outermost.
 func (h Handler) Through(middleware ...Middleware) Handler {
 	for _, m := range slices.Backward(middleware) {
-		inner := h
+		// The method value is made once here, not on every request.
+		next := Next(h.Respond)
 		h = func(r *Request) *Response {
-			return m.Handle(r, inner.Respond)
+			return m.Handle(r, next)
 		}
 	}
 
