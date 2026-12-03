@@ -129,7 +129,7 @@ func VerifyEmail[U any](r *web.Request) (*U, error) {
 	if err := verifier.MarkEmailAsVerified(ctx, user); err != nil {
 		return nil, err
 	}
-	fresh, err := a.users.Find(ctx, f.id())
+	fresh, err := a.users.Find(fromWriter(ctx), f.id())
 	if err != nil {
 		return nil, err
 	}

@@ -171,7 +171,7 @@ func ResetPassword[U any](r *web.Request, email, token, password string) (*U, er
 	if err := a.users.UpdatePassword(ctx, user, hashed); err != nil {
 		return nil, err
 	}
-	fresh, err := a.users.Find(ctx, fieldsOf(user).id())
+	fresh, err := a.users.Find(fromWriter(ctx), fieldsOf(user).id())
 	if err != nil {
 		return nil, err
 	}

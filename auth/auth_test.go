@@ -819,6 +819,83 @@ func TestLoggingInRehashesPasswordsWithOtherRounds(t *testing.T) {
 	client.Get("/whoami").AssertSee("Taylor")
 }
 
+// TestPasswordWritesReadTheUserBackFromTheWriter gives the application a
+// read replica that holds the users as they were before each request, as a
+// replica that lags the writer does, and catches it up between requests.
+// A user read back from the replica right after a password write has the
+// old hash, so the session would keep a fingerprint that stops matching once
+// the replica catches up.
+func TestPasswordWritesReadTheUserBackFromTheWriter(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		rounds int
+		write  func(client *laraveltest.Client)
+	}{
+		{"updating the password", hash.MinRounds, func(client *laraveltest.Client) {
+			client.Post("/password", url.Values{"current_password": {"secret"}, "password": {"new-secret"}}).AssertOK()
+		}},
+		{"rehashing on login", hash.MinRounds + 1, func(*laraveltest.Client) {}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			open := func(name string) (*db.DB, string) {
+				t.Helper()
+				// One connection, so an attached database stays attached.
+				link := "sqlite://" + dir + "/" + name + ".db"
+				conn, err := db.Open(db.Config{URL: link, MaxConnections: 1}, sqlite.Driver)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = conn.Close() })
+				if err := createUsers(conn.Context(t.Context())); err != nil {
+					t.Fatal(err)
+				}
+
+				return conn, link
+			}
+			writer, writerURL := open("writer")
+			replica, replicaURL := open("replica")
+			replicate := func() {
+				t.Helper()
+				for _, statement := range []string{
+					"attach database '" + dir + "/writer.db' as writer",
+					"delete from users",
+					"insert into users select * from writer.users",
+					"detach database writer",
+				} {
+					if _, err := replica.Exec(t.Context(), statement); err != nil {
+						t.Fatalf("%s: %v", statement, err)
+					}
+				}
+			}
+
+			hashed, err := hash.Hasher{Rounds: tt.rounds}.Make("secret")
+			if err != nil {
+				t.Fatal(err)
+			}
+			user := User{Name: "Taylor", Email: "taylor@laravel.com", Password: hashed}
+			if err := model.Create(writer.Context(t.Context()), &user); err != nil {
+				t.Fatal(err)
+			}
+			replicate()
+
+			opts := options()
+			opts.Config.Database.URL = writerURL
+			opts.Config.Database.ReadHosts = []string{replicaURL}
+			opts.Migrations = nil
+			// A request while the replica lags reads the old hash, so the
+			// client doesn't follow the login's redirect before it catches up.
+			client := laraveltest.New(t, opts).WithoutRedirects()
+
+			client.Post("/login", url.Values{"email": {"taylor@laravel.com"}, "password": {"secret"}}).AssertRedirect("/dashboard")
+			tt.write(client)
+			replicate()
+
+			client.Get("/whoami").AssertSee("Taylor")
+		})
+	}
+}
+
 func TestPasswordResetLinksWorkOnce(t *testing.T) {
 	client, fake := newClient(t)
 	createUser(t, client, "Taylor", "taylor@laravel.com", "secret")

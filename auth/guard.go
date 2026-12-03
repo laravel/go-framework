@@ -287,7 +287,7 @@ func (a accounts[U]) validate(ctx context.Context, login, password string) (*U, 
 			return nil, err
 		}
 
-		return a.users.Find(ctx, fieldsOf(user).id())
+		return a.users.Find(fromWriter(ctx), fieldsOf(user).id())
 	}
 
 	return user, nil
@@ -374,7 +374,7 @@ func (g *guard[U]) updatePassword(ctx context.Context, password string) error {
 		return err
 	}
 
-	fresh, err := g.users.Find(ctx, fieldsOf(user).id())
+	fresh, err := g.users.Find(fromWriter(ctx), fieldsOf(user).id())
 	if err != nil {
 		return err
 	}

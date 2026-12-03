@@ -111,6 +111,13 @@ func (m ModelUsers[U]) MarkEmailAsVerified(ctx context.Context, user *U) error {
 	return model.Update(ctx, user, db.Values{"email_verified_at": scope.Now(ctx)})
 }
 
+// fromWriter returns ctx with its reads sent to each connection's writer, so
+// a user read back right after a write sees the write, however far the read
+// replicas lag. The rest of the request keeps reading as it did.
+func fromWriter(ctx context.Context) context.Context {
+	return db.ReadFromWriter(db.TrackWrites(ctx))
+}
+
 // Found adapts a model query result to the [Users] contract, returning nil, nil
 // when err matches [sql.ErrNoRows], nil, err for any other error, or user, nil
 // on success.
