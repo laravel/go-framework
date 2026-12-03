@@ -166,7 +166,18 @@ func Squish(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
-var pluralizer = sync.OnceValue(pluralize.NewClient)
+// pluralizer adds to go-pluralize's rules the singular words that end in s,
+// which its rules would otherwise strip, such as "axis" and "lens".
+var pluralizer = sync.OnceValue(func() *pluralize.Client {
+	client := pluralize.NewClient()
+	client.AddSingularRule(`(?i)(?:axis|sis)$`, `$0`)
+	client.AddIrregularRule("bias", "biases")
+	client.AddIrregularRule("lens", "lenses")
+	client.AddIrregularRule("oasis", "oases")
+	client.AddUncountableRule("species")
+
+	return client
+})
 
 // Plural returns the English plural form of word, such as "categories" for
 // "category" or "children" for "child". Words that are already plural,
