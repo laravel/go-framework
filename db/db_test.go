@@ -1242,9 +1242,10 @@ func TestSQLiteResolvesRelativePathsAgainstTheBasePath(t *testing.T) {
 	}
 }
 
-func TestInMemorySQLiteKeepsItsDataPastMaxLifetime(t *testing.T) {
+func TestSQLiteInMemoryDatabaseOutlivesMaxLifetime(t *testing.T) {
+	// The bubble's fake clock steps past MaxLifetime without waiting.
 	synctest.Test(t, func(t *testing.T) {
-		conn, err := db.Open(db.Config{URL: "sqlite::memory:", MaxLifetime: time.Minute}, sqlite.Driver)
+		conn, err := db.Open(db.Config{URL: "sqlite::memory:", IdleTimeout: time.Minute, MaxLifetime: time.Minute}, sqlite.Driver)
 		if err != nil {
 			t.Fatal(err)
 		}

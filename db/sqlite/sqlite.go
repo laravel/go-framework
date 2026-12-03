@@ -79,7 +79,7 @@ func (driver) Open(cfg db.Config) (*sql.DB, db.Dialect, error) {
 	if memory {
 		// Each connection to :memory: is a database of its own, so the pool
 		// keeps one connection open for as long as it lives, whatever the
-		// config's idle timeout and max lifetime.
+		// config's pool settings.
 		pool.SetMaxOpenConns(1)
 		pool.SetMaxIdleConns(1)
 		pool.SetConnMaxIdleTime(0)
