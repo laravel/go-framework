@@ -363,6 +363,8 @@ If you don't know your load balancer's address, such as behind a cloud load bala
 
 On [Laravel Cloud](https://laravel.com/cloud), you don't need to configure anything. Unless you list proxies yourself, Laravel trusts every proxy there.
 
+When your application [listens on a Unix socket](deployment.md#listening-on-a-unix-socket), requests arrive from `127.0.0.1`, so trust `127.0.0.1` to believe the web server in front of it.
+
 > [!WARNING]
 > Trust `"*"` only when your load balancer replaces any `X-Forwarded-For` header the visitor sent. Otherwise, the first address is whatever the visitor claims, and the visitor may choose the address that [rate limits](rate-limiting.md) count.
 
