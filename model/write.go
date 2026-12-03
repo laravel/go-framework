@@ -614,6 +614,8 @@ func FirstOrCreate[T any](ctx context.Context, attributes, values db.Values) (m 
 		s.field(column)
 	}
 
+	conn := db.From(ctx)
+	query = query.On(conn.Writer())
 	m, err = query.First(ctx)
 	if !errors.Is(err, sql.ErrNoRows) {
 		return m, false, err
@@ -647,7 +649,7 @@ func FirstOrCreate[T any](ctx context.Context, attributes, values db.Values) (m 
 
 		return dispatcher(ctx).Dispatch(ctx, Created[T]{Model: m})
 	}
-	if _, hooked := any(&m).(CreatingHook); hooked || db.From(ctx).InTransaction() {
+	if _, hooked := any(&m).(CreatingHook); hooked || conn.InTransaction() {
 		err = db.Transaction(ctx, insert)
 	} else {
 		err = insert(ctx)

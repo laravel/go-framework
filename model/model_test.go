@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -931,6 +932,125 @@ func TestFirstOrCreateInATransactionReturnsARowAnotherRequestCommitted(t *testin
 			t.Fatal(err)
 		}
 	})
+}
+
+// TestFirstOrCreateAndUpdateOrCreateReadFromTheWriter pairs a writer database
+// with a lagging read replica that lacks newly inserted rows and holds a stale
+// copy of an updated row.
+func TestFirstOrCreateAndUpdateOrCreateReadFromTheWriter(t *testing.T) {
+	dir := t.TempDir()
+	writerURL := "sqlite://" + filepath.Join(dir, "writer.sqlite")
+	replicaURL := "sqlite://" + filepath.Join(dir, "replica.sqlite")
+
+	schema := "create table modeltest_posts (id integer primary key autoincrement, title varchar(255) not null, slug varchar(255) not null unique, body text null, votes integer not null default 0, status varchar(20) not null default 'draft', published_at datetime null, created_at datetime null, updated_at datetime null)"
+
+	writer, err := db.Open(db.Config{URL: writerURL}, sqlite.Driver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = writer.Close() })
+
+	replica, err := db.Open(db.Config{URL: replicaURL}, sqlite.Driver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = replica.Close() })
+
+	for _, conn := range []*db.DB{writer, replica} {
+		if _, err := conn.Exec(t.Context(), schema); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// "hello" is "published" on the writer, while the replica still has the
+	// older "draft" row. "fresh" exists only on the writer.
+	hello := Post{Title: "Hello", Slug: "hello", Status: "published"}
+	if err := model.Create(writer.Context(t.Context()), &hello); err != nil {
+		t.Fatal(err)
+	}
+	staleHello := Post{ID: hello.ID, Title: "Hello", Slug: "hello", Status: "draft"}
+	if err := model.Create(replica.Context(t.Context()), &staleHello); err != nil {
+		t.Fatal(err)
+	}
+	fresh := Post{Title: "Fresh", Slug: "fresh", Status: "draft"}
+	if err := model.Create(writer.Context(t.Context()), &fresh); err != nil {
+		t.Fatal(err)
+	}
+
+	replicated, err := db.Open(db.Config{URL: writerURL, ReadHosts: []string{replicaURL}}, sqlite.Driver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = replicated.Close() })
+	ctx := replicated.Context(t.Context())
+
+	if stale, err := model.Query[Post]().Where("slug", "=", "hello").First(ctx); err != nil || stale.Status != "draft" {
+		t.Fatalf("plain select read %+v (%v), want the replica's stale draft row", stale, err)
+	}
+
+	// FirstOrCreate returns the writer's current row rather than the replica's
+	// stale copy.
+	found, created, err := model.FirstOrCreate[Post](ctx, db.Values{"slug": "hello"}, db.Values{"title": "Ignored"})
+	if err != nil || created || found.ID != hello.ID || found.Status != "published" {
+		t.Errorf("FirstOrCreate = (%+v, created=%v, %v), want existing post %d with status published", found, created, err, hello.ID)
+	}
+
+	// FirstOrCreate finds the writer-only row instead of inserting a duplicate
+	// on a non-unique lookup column.
+	found, created, err = model.FirstOrCreate[Post](ctx, db.Values{"title": "Fresh"}, db.Values{"slug": "duplicate"})
+	if err != nil || created || found.ID != fresh.ID || found.Slug != "fresh" {
+		t.Errorf("FirstOrCreate = (%+v, created=%v, %v), want existing post %d with slug fresh", found, created, err, fresh.ID)
+	}
+	if count, err := model.Query[Post]().Count(writer.Context(t.Context())); err != nil || count != 2 {
+		t.Errorf("writer has %d posts (%v), want 2", count, err)
+	}
+
+	// UpdateOrCreate loads the current "published" row from the writer so its
+	// dirty check does not skip reverting status back to "draft".
+	updated, created, err := model.UpdateOrCreate[Post](ctx, db.Values{"slug": "hello"}, db.Values{"status": "draft"})
+	if err != nil || created || updated.ID != hello.ID || updated.Status != "draft" {
+		t.Errorf("UpdateOrCreate = (%+v, created=%v, %v), want updated post %d with status draft", updated, created, err, hello.ID)
+	}
+	if stored := find(t, writer, "hello"); stored.Status != "draft" {
+		t.Errorf("writer still has status %q for hello, want draft", stored.Status)
+	}
+
+	// UpdateOrCreate updates the writer-only row instead of inserting a duplicate.
+	updated, created, err = model.UpdateOrCreate[Post](ctx, db.Values{"title": "Fresh"}, db.Values{"status": "published"})
+	if err != nil || created || updated.ID != fresh.ID || updated.Status != "published" {
+		t.Errorf("UpdateOrCreate = (%+v, created=%v, %v), want updated post %d with status published", updated, created, err, fresh.ID)
+	}
+	if stored := find(t, writer, "fresh"); stored.Status != "published" {
+		t.Errorf("writer still has status %q for fresh, want published", stored.Status)
+	}
+	if count, err := model.Query[Post]().Count(writer.Context(t.Context())); err != nil || count != 2 {
+		t.Errorf("writer has %d posts (%v), want 2", count, err)
+	}
+
+	// Inside a transaction on a replicated connection, FirstOrCreate and
+	// UpdateOrCreate stay on that transaction and roll back with it.
+	rollback := errors.New("rollback")
+	err = db.Transaction(ctx, func(ctx context.Context) error {
+		pending := Post{Title: "Pending", Slug: "pending", Status: "published"}
+		if err := model.Create(ctx, &pending); err != nil {
+			return err
+		}
+		got, created, err := model.FirstOrCreate[Post](ctx, db.Values{"title": "Pending"}, db.Values{"slug": "pending-dup"})
+		if err != nil || created || got.ID != pending.ID {
+			t.Errorf("in transaction FirstOrCreate = (%+v, created=%v, %v), want existing post %d", got, created, err, pending.ID)
+		}
+		got, created, err = model.UpdateOrCreate[Post](ctx, db.Values{"slug": "pending"}, db.Values{"status": "draft"})
+		if err != nil || created || got.ID != pending.ID || got.Status != "draft" {
+			t.Errorf("in transaction UpdateOrCreate = (%+v, created=%v, %v), want updated post %d with status draft", got, created, err, pending.ID)
+		}
+		return rollback
+	})
+	if !errors.Is(err, rollback) {
+		t.Fatalf("Transaction returned %v, want rollback", err)
+	}
+	if count, err := model.Query[Post]().Count(writer.Context(t.Context())); err != nil || count != 2 {
+		t.Errorf("after rollback writer has %d posts (%v), want 2", count, err)
+	}
 }
 
 type Follow struct {
