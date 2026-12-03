@@ -193,6 +193,53 @@ func TestAnAttemptOverOneOfSeveralLimitsCountsAgainstNone(t *testing.T) {
 	})
 }
 
+func TestLimitsThatShareASpanCountAsTheStrictest(t *testing.T) {
+	inBubble(t, func(t *testing.T, ctx context.Context) {
+		perMinute, strictPerMinute, perDay := rate.PerMinute(60), rate.PerMinute(10), rate.PerDay(1000)
+
+		quota, err := rate.Attempt(ctx, "export", perMinute, perDay, strictPerMinute)
+		if err != nil || quota != (rate.Quota{Limit: 10, Remaining: 9}) {
+			t.Errorf("the first attempt left %+v (%v), want the stricter minute's 9 of 10", quota, err)
+		}
+		allowed := 1
+		var tooMany *rate.TooManyAttemptsError
+		for ; allowed < 100; allowed++ {
+			_, err := rate.Attempt(ctx, "export", perMinute, perDay, strictPerMinute)
+			if errors.As(err, &tooMany) {
+				break
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		if allowed != 10 || tooMany == nil || tooMany.Limit != 10 || tooMany.RetryAfter != 6*time.Second {
+			t.Errorf("a burst allowed %d attempts and was refused with %+v, want 10 and then the stricter minute's 6s wait", allowed, tooMany)
+		}
+
+		time.Sleep(6 * time.Second)
+		if _, err := rate.Attempt(ctx, "export", strictPerMinute, perMinute, perDay); err != nil {
+			t.Errorf("an attempt once the stricter minute gave one back returned %v, want it allowed in any order", err)
+		}
+	})
+}
+
+func TestTheStrictestOfLimitsThatShareASpanKeepsItsPlace(t *testing.T) {
+	inBubble(t, func(t *testing.T, ctx context.Context) {
+		limits := []rate.Limit{rate.PerMinute(60), rate.PerSecond(9), rate.PerMinute(10)}
+		if _, err := rate.Attempt(ctx, "export", limits[0], limits[1:]...); err != nil {
+			t.Fatal(err)
+		}
+
+		// A second later, the second and the stricter minute both have 8
+		// left, and the second, listed first, reports its quota.
+		time.Sleep(time.Second)
+		quota, err := rate.Attempt(ctx, "export", limits[0], limits[1:]...)
+		if err != nil || quota != (rate.Quota{Limit: 9, Remaining: 8}) {
+			t.Errorf("the second attempt left %+v (%v), want the second's 8 of 9", quota, err)
+		}
+	})
+}
+
 func TestTooManyAttemptsSaysWhenToRetry(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		err := &rate.TooManyAttemptsError{Limit: 60, RetryAfter: 1500 * time.Millisecond}

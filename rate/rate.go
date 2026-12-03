@@ -170,13 +170,35 @@ func (e *TooManyAttemptsError) Header() http.Header {
 //
 // When you pass multiple limits, such as [PerMinute](10) and [PerDay](100),
 // the attempt counts against all of them or none. The returned [Quota] has the
-// fewest remaining attempts, and a refusal reports the longest wait. Give each
-// limit on the same key a distinct duration span.
+// fewest remaining attempts, and a refusal reports the longest wait. A key
+// keeps one count for each span, so limits that share a span, such as
+// [PerMinute](60) and [PerMinute](10), count as the strictest of them, the
+// one that allows the fewest attempts.
 //
 // Attempt returns a cache error if the underlying store fails, and panics if
 // ctx does not carry an application scope.
 func Attempt(ctx context.Context, key string, limit Limit, more ...Limit) (Quota, error) {
-	return count(ctx, cacheOf(ctx, "rate.Attempt"), key, append([]Limit{limit}, more...), ifAllowed)
+	return count(ctx, cacheOf(ctx, "rate.Attempt"), key, strictest(append([]Limit{limit}, more...)), ifAllowed)
+}
+
+// strictest keeps the limit that allows the fewest attempts for each span.
+// Over one span, that limit is spent whenever a looser one is, so counting
+// the others in the same bucket would only spend it faster. The kept limits
+// stay in the order they were given, so the first of several limits with
+// the same attempts left still reports its quota.
+func strictest(limits []Limit) []Limit {
+	var kept []Limit
+	for _, limit := range limits {
+		at := slices.IndexFunc(kept, func(other Limit) bool { return other.span == limit.span })
+		switch {
+		case at < 0:
+			kept = append(kept, limit)
+		case limit.max < kept[at].max:
+			kept = append(slices.Delete(kept, at, at+1), limit)
+		}
+	}
+
+	return kept
 }
 
 // Check reports whether an attempt for key would fall within limit without

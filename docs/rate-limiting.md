@@ -247,11 +247,13 @@ func Store(r *web.Request) *web.Response {
 }
 ```
 
-To enforce several windows against the same action (like `WithLimits` on route middleware), pass the extra limits after the first. The attempt is allowed only when it's within every limit. Give each limit a different span, because a key keeps one count for each span:
+To enforce several windows against the same action (like `WithLimits` on route middleware), pass the extra limits after the first. The attempt is allowed only when it's within every limit:
 
 ```go
 _, err := rate.Attempt(r, fmt.Sprintf("messages:%d", user.ID), rate.PerMinute(5), rate.PerDay(100))
 ```
+
+A key keeps one count for each span, so limits that share a span, such as `rate.PerMinute(60)` and `rate.PerMinute(10)`, count as the strictest of them.
 
 <a name="counting-only-some-attempts"></a>
 ### Counting only some attempts
