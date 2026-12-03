@@ -28,6 +28,40 @@ func titles(t *testing.T, q *db.Query) []string {
 	return got
 }
 
+func TestQueriesKeepTheirProjectionsWhenReused(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		posts := db.Table("dbtest_posts").On(conn)
+		base := posts.Select("id", "title", "votes")
+		withBody := base.Select("body")
+		withDate := base.Select("published_at")
+		for _, test := range []struct {
+			query *db.Query
+			want  string
+		}{
+			{withBody, "body"},
+			{withDate, "published_at"},
+		} {
+			sql, _, err := test.query.ToSQL(ctx)
+			if err != nil || !strings.Contains(sql, test.want) {
+				t.Errorf("ToSQL = %q (%v), want a projection containing %s", sql, err, test.want)
+			}
+		}
+
+		distinct := posts.Select("id as value", "votes as value").Distinct()
+		before, _, err := distinct.ToSQL(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if count, err := distinct.Count(ctx); err != nil || count != 3 {
+			t.Fatalf("Count = %d (%v), want 3", count, err)
+		}
+		if after, _, err := distinct.ToSQL(ctx); err != nil || after != before {
+			t.Errorf("ToSQL after Count = %q (%v), want %q", after, err, before)
+		}
+	})
+}
+
 func TestScopedKeepsAnOrAmongTheConditionsItAdds(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		posts := db.Table("dbtest_posts").On(conn)

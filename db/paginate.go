@@ -287,6 +287,7 @@ func (q *Query) cursorPage(orders []order, cursor pagination.Cursor, backwards b
 // as a subquery.
 func everyQuery(q *Query, add func(g *Query) *Query) *Query {
 	c := q.grouped().WhereGroup(add)
+	c.unions = slices.Clone(c.unions)
 	for i, u := range c.unions {
 		member := u.query
 		if member.limit != nil || member.offset > 0 {
