@@ -183,8 +183,9 @@ func (g *group) wait(ctx context.Context) error {
 }
 
 // finish waits for the running work until ctx ends. Then it cuts the work
-// off with [web.ErrShutdown] and gives it a second to return. It reports
-// whether work was still running when ctx ended.
+// off with [web.ErrShutdown] and gives it a second to return, cutting off
+// work started in that second too. Work started after that second gets a
+// new context. It reports whether work was still running when ctx ended.
 func (g *group) finish(ctx context.Context) bool {
 	if g.wait(ctx) == nil {
 		return false

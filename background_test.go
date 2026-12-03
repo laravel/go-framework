@@ -308,6 +308,74 @@ func TestBackgroundWorkOfACommandAfterOneThatWasCutOffStillRuns(t *testing.T) {
 	})
 }
 
+// outcome runs as background work and reports the cause of its context
+// ending, or nil if it's still live after a minute.
+func outcome(ended chan<- error) func(ctx context.Context) {
+	return func(ctx context.Context) {
+		select {
+		case <-ctx.Done():
+			ended <- context.Cause(ctx)
+		case <-time.After(time.Minute):
+			ended <- nil
+		}
+	}
+}
+
+func TestBackgroundWorkStartedWhileItsBeingCutOffIsCutOffToo(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var g group
+		during, after := make(chan error, 1), make(chan error, 1)
+		g.start(t.Context(), func(ctx context.Context) {
+			<-ctx.Done()
+			g.start(context.Background(), outcome(during))
+		})
+
+		deadline, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if !g.finish(deadline) {
+			t.Fatal("finish reported no work still running at the deadline")
+		}
+		if got := <-during; !errors.Is(got, web.ErrShutdown) {
+			t.Errorf("work started while the group was cut off ended with %v, want web.ErrShutdown", got)
+		}
+
+		g.start(context.Background(), outcome(after))
+		if got := <-after; got != nil {
+			t.Errorf("work started after the cut-off started with its context ended by %v", got)
+		}
+	})
+}
+
+func TestOverlappingCutOffsDontKeepNewerWorkFromTheNext(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var g group
+		// The work ignores its context, so it outlasts every finish below.
+		g.start(t.Context(), func(context.Context) { time.Sleep(10 * time.Second) })
+
+		finish := func(timeout time.Duration) {
+			deadline, cancel := context.WithTimeout(t.Context(), timeout)
+			defer cancel()
+			g.finish(deadline)
+		}
+		var finishing sync.WaitGroup
+		// The first finish cuts off at 1s and is over at 2s, the second
+		// cuts off at 1.5s and is over at 2.5s.
+		finishing.Go(func() { finish(time.Second) })
+		finishing.Go(func() { finish(1500 * time.Millisecond) })
+
+		time.Sleep(2200 * time.Millisecond)
+		ended := make(chan error, 1)
+		g.start(context.Background(), outcome(ended))
+		finishing.Wait()
+
+		finish(time.Millisecond)
+		if got := <-ended; !errors.Is(got, web.ErrShutdown) {
+			t.Errorf("work started between overlapping cut-offs ended with %v at the next one, want web.ErrShutdown", got)
+		}
+		g.wait(t.Context())
+	})
+}
+
 func TestServeWaitsForBackgroundWorkAndRunsShutdownTicks(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	var order []string
