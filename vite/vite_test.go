@@ -159,7 +159,7 @@ func TestTheDevelopmentServerLinksEveryStylesheetExtension(t *testing.T) {
 	write(t, filepath.Join(dir, "hot"), "http://localhost:5173")
 	v := vite.New(dir)
 
-	for _, extension := range []string{"css", "scss", "sass", "less", "styl", "stylus", "pcss", "postcss"} {
+	for _, extension := range []string{"css", "scss", "sass", "less", "styl", "stylus", "pcss", "postcss", "sss"} {
 		entry := "resources/css/app." + extension
 		want := `<link rel="stylesheet" href="http://localhost:5173/` + entry + `">`
 		if got := tags(t, v, entry); !strings.HasSuffix(got, "\n"+want) {
