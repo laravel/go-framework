@@ -51,9 +51,8 @@ func (r *Request) ParseInput() error {
 	for _, transform := range in.transforms {
 		transformMap(body, "", "", in.trackNumberChanges(transform))
 	}
-	if body == nil {
-		body = map[string]any{}
-	}
+	// A request without a body has no data. Leaving it nil keeps a bodyless
+	// GET, health check, or static request from allocating an empty map.
 	in.data = body
 
 	return nil
@@ -84,11 +83,11 @@ func (r *Request) queryData() (map[string]any, error) {
 	return in.query, nil
 }
 
-// data returns the parsed body input, or an empty map when the body could not
-// be read.
+// data returns the parsed body input, or nil when the body is empty or could
+// not be read. Reading a nil map is safe.
 func (r *Request) data() map[string]any {
 	if err := r.ParseInput(); err != nil {
-		return map[string]any{}
+		return nil
 	}
 
 	return r.state.input.data

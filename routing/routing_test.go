@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -133,6 +134,33 @@ func TestAPathWithoutARouteForTheMethodIsA405(t *testing.T) {
 
 	request, _ := http.NewRequest(http.MethodOptions, "/users", nil)
 	client.Do(request).AssertOK().AssertHeader("Allow", "GET, HEAD, POST")
+}
+
+func TestDispatchIsSafeForConcurrentRequests(t *testing.T) {
+	router := routing.New()
+	router.Get("/users/{id}", say("user", "id"))
+	router.Post("/users/{id}", say("update", "id"))
+	handler, err := router.Handler()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 100 {
+				request := web.NewRequest(httptest.NewRequest(http.MethodGet, "/users/7", nil))
+				res := handler(request)
+				if res == nil || res.Status != http.StatusOK {
+					t.Errorf("dispatch returned %v, want 200", res)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
 }
 
 func TestA405OnAJSONRouteIsJSON(t *testing.T) {

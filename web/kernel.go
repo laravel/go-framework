@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -14,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -21,7 +21,6 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"go.laravel.com/config"
-	"go.laravel.com/cookie"
 	"go.laravel.com/head"
 	"go.laravel.com/internal/cloud"
 	"go.laravel.com/internal/loghandler"
@@ -148,10 +147,14 @@ func (k *Kernel) ServeHTTP(w http.ResponseWriter, hr *http.Request) {
 		r.state.finish(w)
 		r.state.captured.record(func() { r.state.captured.answered = true })
 
-		k.logger().Log(r.Context(), level, fmt.Sprintf("%s %s %d", r.Method, r.URL.Path, status),
-			"status", status,
-			"duration_ms", float64(elapsed.Microseconds())/1000,
-		)
+		// Only build the message and attributes when the logger will use
+		// them: most environments log requests below their level.
+		if logger := k.logger(); logger.Enabled(r.Context(), level) {
+			logger.LogAttrs(r.Context(), level, r.Method+" "+r.URL.Path+" "+strconv.Itoa(status),
+				slog.Int("status", status),
+				slog.Float64("duration_ms", float64(elapsed.Microseconds())/1000),
+			)
+		}
 		endSpan(span, r, spanStatus)
 	}()
 
@@ -276,19 +279,13 @@ func (k *Kernel) request(hr *http.Request) *Request {
 	root := scheme(secure) + "://" + hr.Host
 	setContext(hr, head.NewContext(ctx, k.Head, head.Page{Name: cfg.App.Name, Root: root, URL: hr.URL}))
 
-	cookies := hr.Cookies()
-	for _, c := range cookies {
-		c.Value = cookie.Unescape(c.Value)
-	}
-
 	st := &state{
-		kernel:   k,
-		id:       id,
-		ip:       ip,
-		secure:   secure,
-		cancel:   cancel,
-		cleanup:  &cleanup{},
-		pipeline: pipeline{cookies: cookies},
+		kernel:  k,
+		id:      id,
+		ip:      ip,
+		secure:  secure,
+		cancel:  cancel,
+		cleanup: &cleanup{},
 
 		limits: &Limits{
 			Body:    2 << 20,
@@ -373,8 +370,8 @@ func isReasonableID(id string) bool {
 	if len(id) < 1 || len(id) > 128 {
 		return false
 	}
-	for _, char := range []byte(id) {
-		if !isAlphanumeric(char) && !strings.ContainsRune("-_.:", rune(char)) {
+	for i := 0; i < len(id); i++ {
+		if char := id[i]; !isAlphanumeric(char) && strings.IndexByte("-_.:", char) < 0 {
 			return false
 		}
 	}

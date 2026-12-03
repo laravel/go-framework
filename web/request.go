@@ -1,6 +1,7 @@
 package web
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -33,6 +34,29 @@ type Request struct {
 	*http.Request
 
 	state *state
+	// cache holds what the request parsed lazily. It lives on the Request
+	// rather than the shared state, because WithHTTP may wrap a request
+	// whose headers differ, and a request that never negotiates content or
+	// inspects its route allocates nothing.
+	cache *requestCache
+}
+
+// requestCache is a Request's parsed Accept header and private copy of its
+// matched Route.
+type requestCache struct {
+	mediaTypes   []string
+	acceptParsed bool
+	route        *Route
+	routeVersion uint64
+}
+
+// ensureCache returns the request's cache, making it on first use.
+func (r *Request) ensureCache() *requestCache {
+	if r.cache == nil {
+		r.cache = &requestCache{}
+	}
+
+	return r.cache
 }
 
 // state is what one request carries through the pipeline. Copies of a
@@ -60,11 +84,24 @@ type state struct {
 // pipeline holds the per-request state that handlers and middleware may
 // mutate while serving a request.
 type pipeline struct {
-	route   Route
-	input   input
-	cookies []*http.Cookie
-	session *session.Session
-	view    *renderedView
+	route Route
+	// routeVersion changes when SetRoute replaces the route, so every copy
+	// of the request knows to make a fresh private copy.
+	routeVersion uint64
+	input        input
+	cookies      []*http.Cookie
+	// cookiesParsed reports whether cookies holds the request's cookies,
+	// parsed on first access or replaced by SetCookies.
+	cookiesParsed bool
+	// cookiesExplicit reports whether SetCookies replaced the cookies, which
+	// then apply to every wrapper of the request rather than the underlying
+	// request's Cookie header.
+	cookiesExplicit bool
+	// cookiesFrom is the request whose Cookie header filled cookies, so
+	// WithHTTP can parse a wrapper with different headers again.
+	cookiesFrom *http.Request
+	session     *session.Session
+	view        *renderedView
 
 	// bag is the error bag that the request's last ValidateIn chose.
 	bag string
@@ -200,8 +237,20 @@ func (r *Request) Value(key any) any {
 // Route returns the matched [Route], or the zero [Route] in global middleware
 // or when no route matched. When a path matches only API routes for other HTTP
 // methods, Route has only JSON set to true.
+//
+// The returned Route owns its Methods, Middleware, and Fields: changing them
+// affects this request only, not the route table that every request shares.
 func (r *Request) Route() Route {
-	return r.state.route
+	cache := r.ensureCache()
+	if cache.route == nil || cache.routeVersion != r.state.routeVersion {
+		route := r.state.route
+		route.Methods = slices.Clone(route.Methods)
+		route.Middleware = slices.Clone(route.Middleware)
+		route.Fields = maps.Clone(route.Fields)
+		cache.route, cache.routeVersion = &route, r.state.routeVersion
+	}
+
+	return *cache.route
 }
 
 // RouteField returns the model binding column declared after a colon in the
@@ -215,6 +264,7 @@ func (r *Request) RouteField(param string) string {
 // dispatch.
 func (r *Request) SetRoute(route Route) {
 	r.state.route = route
+	r.state.routeVersion++
 }
 
 // RouteIs reports whether the matched route's name matches any pattern in
@@ -450,6 +500,10 @@ func (r *Request) Accepts(contentTypes ...string) bool {
 // the request's Accept header, or "" if none match. A request with no Accept
 // header returns contentTypes[0].
 func (r *Request) Prefers(contentTypes ...string) string {
+	if len(contentTypes) == 0 {
+		return ""
+	}
+
 	accepted := r.accepted()
 	if len(accepted) == 0 {
 		return contentTypes[0]
@@ -475,6 +529,12 @@ func (r *Request) acceptsAnything() bool {
 // accepted returns the media types in the Accept header, most preferred
 // first.
 func (r *Request) accepted() []string {
+	cache := r.ensureCache()
+	if cache.acceptParsed {
+		return cache.mediaTypes
+	}
+	cache.acceptParsed = true
+
 	type preference struct {
 		mediaType string
 		quality   float64
@@ -498,13 +558,14 @@ func (r *Request) accepted() []string {
 	}
 
 	slices.SortStableFunc(preferences, func(a, b preference) int {
-		return int(b.quality*1000) - int(a.quality*1000)
+		return cmp.Compare(b.quality, a.quality)
 	})
 
 	accepted := make([]string, len(preferences))
 	for i, preference := range preferences {
 		accepted[i] = preference.mediaType
 	}
+	cache.mediaTypes = accepted
 
 	return accepted
 }
@@ -597,6 +658,17 @@ func (r *Request) CookieValue(name string) string {
 // Cookies returns all incoming cookies with values decoded as described by
 // [Request.Cookie].
 func (r *Request) Cookies() []*http.Cookie {
+	if !r.state.cookiesParsed || (!r.state.cookiesExplicit && r.state.cookiesFrom != r.Request) {
+		cookies := r.Request.Cookies()
+		for _, c := range cookies {
+			c.Value = cookie.Unescape(c.Value)
+		}
+		r.state.cookies = cookies
+		r.state.cookiesParsed = true
+		r.state.cookiesExplicit = false
+		r.state.cookiesFrom = r.Request
+	}
+
 	return r.state.cookies
 }
 
@@ -605,6 +677,9 @@ func (r *Request) Cookies() []*http.Cookie {
 // cookies.
 func (r *Request) SetCookies(cookies []*http.Cookie) {
 	r.state.cookies = slices.Clip(cookies)
+	r.state.cookiesParsed = true
+	r.state.cookiesExplicit = true
+	r.state.cookiesFrom = nil
 }
 
 // SentPlainCookie reports whether a test client sent the cookie named name as

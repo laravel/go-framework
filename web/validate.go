@@ -842,7 +842,14 @@ func (r *Request) check(dst any, validate bool) error {
 	checkBindSchema(target.Elem().Type())
 
 	in := r.state.input
-	data, mixed := shaped(in.data, in.files)
+	inputData := in.data
+	if inputData == nil {
+		// Validation treats an empty body as a request with no fields, not
+		// as a struct validated on its own, so it needs an empty map. This
+		// path allocates only when a handler validates a bodyless request.
+		inputData = map[string]any{}
+	}
+	data, mixed := shaped(inputData, in.files)
 	b := binder{files: in.files, mixed: mixed, failed: map[jsontext.Pointer]validation.Failure{}, numberText: in.numberText}
 	b.decode(target.Elem(), data, "")
 
@@ -854,7 +861,7 @@ func (r *Request) check(dst any, validate bool) error {
 	}
 
 	input := validation.Input{
-		Data:         in.data,
+		Data:         inputData,
 		Files:        files,
 		Target:       dst,
 		Invalid:      b.failed,
