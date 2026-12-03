@@ -73,7 +73,7 @@ func (ListedPlayer) Booted() {
 	model.AddGlobalScopeAs("or_scope", model.ScopeFunc[ListedPlayer](func(query *model.Builder[ListedPlayer]) *model.Builder[ListedPlayer] {
 		return query.Where("email", "=", "taylor@gmail.com").OrWhere("email", "=", "someone@else.com")
 	}))
-	model.AddGlobalScopes[ListedPlayer](
+	model.AddGlobalScopes(
 		model.ScopeFunc[ListedPlayer](func(query *model.Builder[ListedPlayer]) *model.Builder[ListedPlayer] {
 			return query.OrderBy("name")
 		}),
@@ -341,13 +341,13 @@ func TestGlobalScopesAreKnownByTheirTypeOrName(t *testing.T) {
 		t.Fatal("the model has global scopes before any is added")
 	}
 
-	model.AddGlobalScope[Recruit](recruitScope{"approved"})
+	model.AddGlobalScope(recruitScope{"approved"})
 	model.AddGlobalScopeAs("active", model.ScopeFunc[Recruit](func(query *model.Builder[Recruit]) *model.Builder[Recruit] {
 		return query.Where("approved", "=", false)
 	}))
 	// A scope of the same type, or under the same name, replaces the first.
-	model.AddGlobalScope[Recruit](recruitScope{"active"})
-	model.AddGlobalScopeAs[Recruit]("active", recruitScope{"should_approve"})
+	model.AddGlobalScope(recruitScope{"active"})
+	model.AddGlobalScopeAs("active", recruitScope{"should_approve"})
 
 	if !model.HasGlobalScope[Recruit](recruitScope{}) || !model.HasGlobalScope[Recruit]("active") || model.HasGlobalScope[Recruit]("other") {
 		t.Error("HasGlobalScope doesn't report the scopes that were added")
