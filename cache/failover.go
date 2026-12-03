@@ -56,11 +56,20 @@ func NewFailoverStore(stores ...Store) *FailoverStore {
 // says nothing about the store, such as a canceled context or a value that
 // isn't an integer, is returned at once.
 func (f *FailoverStore) attempt[T any](ctx context.Context, op func(Store) (T, error)) (T, error) {
+	if err := ctx.Err(); err != nil {
+		var zero T
+		return zero, err
+	}
+
 	var errs []error
 	last := len(f.members) - 1
 	for i, member := range f.members {
-		if i < last && member.skip() {
-			continue
+		var previous, probeUntil time.Time
+		if i < last {
+			var skipped bool
+			if skipped, previous, probeUntil = member.skip(); skipped {
+				continue
+			}
 		}
 
 		result, err := op(member.store)
@@ -69,6 +78,9 @@ func (f *FailoverStore) attempt[T any](ctx context.Context, op func(Store) (T, e
 			member.recovered()
 			return result, err
 		case ctx.Err() != nil:
+			if !probeUntil.IsZero() {
+				member.cancelProbe(previous, probeUntil)
+			}
 			return result, err
 		}
 		if member.failed() {
@@ -83,20 +95,35 @@ func (f *FailoverStore) attempt[T any](ctx context.Context, op func(Store) (T, e
 
 // skip reports whether the store failed less than the cooldown ago. Once
 // the cooldown passes, the first operation to ask tries the store, and the
-// others skip it for another cooldown.
-func (m *failoverMember) skip() bool {
+// others skip it for another cooldown; previous and probeUntil record the
+// replaced and new deadlines so a canceled probe can restore previous.
+func (m *failoverMember) skip() (skipped bool, previous, probeUntil time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	now := time.Now()
 	switch {
 	case m.retryAt.IsZero():
-		return false
+		return false, time.Time{}, time.Time{}
 	case now.Before(m.retryAt):
-		return true
+		return true, time.Time{}, time.Time{}
 	default:
-		m.retryAt = now.Add(failoverCooldown)
-		return false
+		previous = m.retryAt
+		probeUntil = now.Add(failoverCooldown)
+		m.retryAt = probeUntil
+		return false, previous, probeUntil
+	}
+}
+
+// cancelProbe restores previous when a probe's context is canceled before
+// the store answers, provided no concurrent operation has already updated
+// retryAt.
+func (m *failoverMember) cancelProbe(previous, probeUntil time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.retryAt.Equal(probeUntil) {
+		m.retryAt = previous
 	}
 }
 
