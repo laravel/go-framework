@@ -26,25 +26,43 @@ func (d *dispatcher) file(r *web.Request) *web.Response {
 	}
 
 	name := filepath.Join(d.static, filepath.FromSlash(requested))
-	info, err := os.Stat(name)
+	file, err := os.Open(name)
 	if err != nil {
+		return nil
+	}
+	info, err := file.Stat()
+	if err != nil {
+		file.Close()
+
 		return nil
 	}
 
 	if info.IsDir() {
+		file.Close()
 		index := filepath.Join(name, "index.html")
-		if indexInfo, err := os.Stat(index); err != nil || !indexInfo.Mode().IsRegular() {
+		file, err = os.Open(index)
+		if err != nil {
+			return nil
+		}
+		if info, err = file.Stat(); err != nil || !info.Mode().IsRegular() {
+			file.Close()
+
 			return nil
 		}
 		if !strings.HasSuffix(requested, "/") {
+			file.Close()
 			location := url.URL{Path: requested + "/", RawPath: r.URL.RawPath + "/", RawQuery: r.URL.RawQuery}
 
 			return web.Redirect(location.String()).WithStatus(http.StatusMovedPermanently)
 		}
 		name = index
 	} else if !info.Mode().IsRegular() || strings.HasSuffix(requested, "/") {
+		file.Close()
+
 		return nil
 	}
 
-	return web.File(name)
+	// The file is already open, so FileHandle serves it without another
+	// stat or open.
+	return web.FileHandle(filepath.Base(name), file, info)
 }

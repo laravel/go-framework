@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"io"
+	"io/fs"
 	"mime"
 	"net/http"
 	"net/url"
@@ -18,7 +19,6 @@ import (
 
 	"go.laravel.com/config"
 	"go.laravel.com/cookie"
-	"go.laravel.com/internal/reason"
 	"go.laravel.com/urls"
 )
 
@@ -126,7 +126,7 @@ func RedirectRoute(name string, params ...any) *Response {
 // page: the request's Referer header, falling back to the session's previous
 // URL, and finally to the application root ("/").
 func Back() *Response {
-	return Redirect("").Then(func(r *Request, res *Response) error {
+	return Redirect("").then(func(r *Request, res *Response) error {
 		res.Header.Set("Location", r.previousURL())
 
 		return nil
@@ -164,6 +164,15 @@ func (res *Response) Then(finish func(r *Request, res *Response) error) *Respons
 		// Skip runtime.Callers and Then...
 		runtime.Callers(2, res.origin[:])
 	}
+
+	return res
+}
+
+// then registers a hook that cannot fail, so it needs no stack to locate a
+// failure. Built-in response builders use it to avoid capturing a stack on
+// every redirect and flash.
+func (res *Response) then(finish func(r *Request, res *Response) error) *Response {
+	res.pending = append(res.pending, finish)
 
 	return res
 }
@@ -235,7 +244,7 @@ func (res *Response) Cookies() []*http.Cookie {
 // With requires a session on the route; if no session is present, it logs a
 // warning and drops the value.
 func (res *Response) With(key string, value any) *Response {
-	return res.Then(func(r *Request, _ *Response) error {
+	return res.then(func(r *Request, _ *Response) error {
 		if !r.HasSession() {
 			r.state.kernel.logger().WarnContext(r.Context(), "data flashed with a response was dropped, since the route has no session; flash data needs the StartSession middleware", "key", key)
 			return nil
@@ -250,7 +259,7 @@ func (res *Response) With(key string, value any) *Response {
 // for the next request. Password fields and keys listed in [Errors.DontFlash]
 // are excluded automatically.
 func (res *Response) WithInput() *Response {
-	return res.Then(func(r *Request, _ *Response) error {
+	return res.then(func(r *Request, _ *Response) error {
 		if r.HasSession() {
 			r.flashInput(r.data())
 		}
@@ -268,7 +277,7 @@ func (res *Response) WithQuery(query url.Values) *Response {
 		return res
 	}
 
-	return res.Then(func(_ *Request, res *Response) error {
+	return res.then(func(_ *Request, res *Response) error {
 		base, fragment, hasFragment := strings.Cut(res.Header.Get("Location"), "#")
 		separator := "?"
 		if strings.Contains(base, "?") {
@@ -287,7 +296,7 @@ func (res *Response) WithQuery(query url.Values) *Response {
 // WithFragment appends or replaces the URL fragment (after "#") on a redirect
 // response's Location header.
 func (res *Response) WithFragment(fragment string) *Response {
-	return res.Then(func(_ *Request, res *Response) error {
+	return res.then(func(_ *Request, res *Response) error {
 		location, _, _ := strings.Cut(res.Header.Get("Location"), "#")
 		res.Header.Set("Location", location+"#"+strings.TrimPrefix(fragment, "#"))
 
@@ -391,32 +400,62 @@ func fileResponse(path, kind, name string) *Response {
 		if !filepath.IsAbs(path) {
 			path = filepath.Join(config.From(r).App.BasePath, path)
 		}
-		info, err := os.Stat(path)
+		file, info, err := openFile(path)
 		if err != nil || !info.Mode().IsRegular() {
+			if file != nil {
+				file.Close()
+			}
+
 			return &Error{Status: http.StatusNotFound, Err: err}
 		}
-
-		res.stream = func(w http.ResponseWriter, r *Request) { serveFile(w, r, path) }
+		res.serveOpened(filepath.Base(path), file, info)
 
 		return nil
 	})
 }
 
-func serveFile(w http.ResponseWriter, r *Request, path string) {
+// FileHandle returns a [*Response] that serves file, an already-open file
+// named name, as [File] serves the file at path. It takes ownership of file
+// and closes it once the response has been sent.
+//
+// Use FileHandle when the caller has already opened and inspected the file,
+// such as a static file router, so serving it needs no further stat or open.
+// info must describe file, as from file.Stat().
+func FileHandle(name string, file *os.File, info fs.FileInfo) *Response {
+	res := newResponse("", nil)
+	res.then(func(*Request, *Response) error {
+		res.serveOpened(name, file, info)
+
+		return nil
+	})
+
+	return res
+}
+
+// openFile opens path and returns its metadata, so serving the open file needs
+// no further stat.
+func openFile(path string) (*os.File, fs.FileInfo, error) {
 	file, err := os.Open(path)
 	if err != nil {
-		http.Error(w, reason.Phrase(http.StatusNotFound), http.StatusNotFound)
-		return
+		return nil, nil, err
 	}
-	defer file.Close()
-
 	info, err := file.Stat()
 	if err != nil {
-		http.Error(w, reason.Phrase(http.StatusNotFound), http.StatusNotFound)
-		return
+		file.Close()
+
+		return nil, nil, err
 	}
 
-	serveContent(w, r, filepath.Base(path), info.ModTime(), file)
+	return file, info, nil
+}
+
+// serveOpened streams file, which the response then owns.
+func (res *Response) serveOpened(name string, file *os.File, info fs.FileInfo) {
+	res.stream = func(w http.ResponseWriter, r *Request) {
+		defer file.Close()
+
+		serveContent(w, r, name, info.ModTime(), file)
+	}
 }
 
 // serveContent sends content, answering range and conditional requests.

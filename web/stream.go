@@ -357,10 +357,11 @@ func (e Event) encode(r *Request) (string, error) {
 	if name == "" {
 		name = "update"
 	}
-	for field, value := range map[string]string{"name": name, "ID": e.ID} {
-		if strings.ContainsAny(value, "\r\n\x00") {
-			return "", fmt.Errorf("web: an event's %s can't contain line breaks: %q", field, value)
-		}
+	if strings.ContainsAny(name, "\r\n\x00") {
+		return "", fmt.Errorf("web: an event's name can't contain line breaks: %q", name)
+	}
+	if strings.ContainsAny(e.ID, "\r\n\x00") {
+		return "", fmt.Errorf("web: an event's ID can't contain line breaks: %q", e.ID)
 	}
 
 	var data string
@@ -383,15 +384,29 @@ func (e Event) encode(r *Request) (string, error) {
 		data = string(encoded)
 	}
 
+	// Only normalize line endings when there are any; most events already
+	// use "\n".
+	if strings.ContainsRune(data, '\r') {
+		data = strings.ReplaceAll(data, "\r\n", "\n")
+		data = strings.ReplaceAll(data, "\r", "\n")
+	}
+
 	var text strings.Builder
-	fmt.Fprintf(&text, "event: %s\n", name)
+	text.Grow(len(name) + len(data) + len(e.ID) + 16)
+	text.WriteString("event: ")
+	text.WriteString(name)
+	text.WriteByte('\n')
 	// Browsers drop an event without data, so an empty one still gets a
 	// data line.
-	for line := range strings.SplitSeq(strings.ReplaceAll(strings.ReplaceAll(data, "\r\n", "\n"), "\r", "\n"), "\n") {
-		fmt.Fprintf(&text, "data: %s\n", line)
+	for line := range strings.SplitSeq(data, "\n") {
+		text.WriteString("data: ")
+		text.WriteString(line)
+		text.WriteByte('\n')
 	}
 	if e.ID != "" {
-		fmt.Fprintf(&text, "id: %s\n", e.ID)
+		text.WriteString("id: ")
+		text.WriteString(e.ID)
+		text.WriteByte('\n')
 	}
 	text.WriteByte('\n')
 

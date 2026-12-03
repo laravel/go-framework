@@ -395,6 +395,23 @@ func TestStreamEventsStreamsAndStopsWithoutEndEventOnError(t *testing.T) {
 	}
 }
 
+func TestEventDataLineEndingsAreNormalized(t *testing.T) {
+	k, _ := kernel(func(*web.Request) *web.Response {
+		return web.EventStream{
+			Events: func(yield func(web.Event) bool) {
+				yield(web.Event{Name: "multi", Data: "one\r\ntwo\rthree"})
+				yield(web.Event{Name: "empty", Data: ""})
+			},
+			WithoutEndEvent: true,
+		}.Response()
+	})
+
+	want := "event: multi\ndata: one\ndata: two\ndata: three\n\nevent: empty\ndata: \n\n"
+	if diff := cmp.Diff(want, webtest.New(t, k).Get("/events").Body); diff != "" {
+		t.Errorf("events differ (-want +got):\n%s", diff)
+	}
+}
+
 func TestRedirectWithQueryAndFragment(t *testing.T) {
 	c := client(t, func(r *web.Request) *web.Response {
 		switch r.URL.Path {

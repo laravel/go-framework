@@ -108,19 +108,26 @@ func (h Handler) Respond(r *Request) (res *Response) {
 // responds with 503 Service Unavailable if h exceeds timeout or is still
 // running at the server's shutdown deadline.
 //
-// Within executes h against an isolated copy of the request state and commits
-// that state back only if h finishes in time. A handler that outlives the
-// deadline cannot mutate the session, input, or cookies of the 503 response.
+// Within executes h against a copy of the request state and commits that copy
+// back only if h finishes in time. A handler that outlives the deadline cannot
+// attach or replace the session, replace the cookie list, change the matched
+// route, or swap the parsed input on the 503 response.
+//
+// The copy is shallow: values that were already shared stay shared. A late
+// handler that mutates an attached session's data, nested input maps, a
+// cookie's fields, or the body limits changes data the 503 response may still
+// read. Do not let request state escape into goroutines that outlive the
+// handler.
 func (h Handler) Within(timeout time.Duration, cause error) Handler {
 	return func(r *Request) *Response {
 		// The context stays live after an answer in time, since a streamed
 		// body is sent after the handler returns.
 		ctx, cancel := context.WithCancelCause(r.Context())
-		timedOut := make(chan struct{})
-		timer := time.AfterFunc(timeout, func() {
-			cancel(cause)
-			close(timedOut)
-		})
+		deadline := time.Now().Add(timeout)
+		// The timer cancels the context rather than closing its own channel,
+		// so a handler that answers in time allocates no timer channel and
+		// the context stays live for a streamed body.
+		timer := time.AfterFunc(timeout, func() { cancel(cause) })
 		defer timer.Stop()
 
 		detached := *r.state
@@ -137,10 +144,16 @@ func (h Handler) Within(timeout time.Duration, cause error) Handler {
 			}
 
 			// The visitor left, so wait for the handler's answer up to the
-			// timeout.
+			// timeout. This path is rare, so its timer can allocate.
+			remaining := time.Until(deadline)
+			if remaining <= 0 {
+				return Fail(&Error{Status: http.StatusServiceUnavailable, Err: cause})
+			}
+			wait := time.NewTimer(remaining)
+			defer wait.Stop()
 			select {
 			case res = <-answered:
-			case <-timedOut:
+			case <-wait.C:
 				return Fail(&Error{Status: http.StatusServiceUnavailable, Err: cause})
 			}
 		}

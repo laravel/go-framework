@@ -38,6 +38,21 @@ func (r *Request) Background(work func(ctx context.Context) error) {
 	})
 }
 
+// endedByShutdown reports whether err is the work ending with the shutdown
+// deadline, rather than the work failing. An unrelated error that happens to
+// run while the context is canceled is still reported.
+func endedByShutdown(ctx context.Context, err error) bool {
+	if ctx.Err() == nil {
+		return false
+	}
+	cause := context.Cause(ctx)
+	if !errors.Is(cause, ErrShutdown) {
+		return false
+	}
+
+	return errors.Is(err, ErrShutdown) || errors.Is(err, ctx.Err()) || errors.Is(err, cause)
+}
+
 // background runs work in a goroutine, once ctx's transaction commits, with
 // ctx's values but not its cancellation or its transaction, and passes the work's error, or its
 // panic, to report, unless the shutdown deadline ended the work.
@@ -57,7 +72,7 @@ func (k *Kernel) background(ctx context.Context, work func(ctx context.Context) 
 			return work(ctx)
 		}()
 		var failed error
-		if err != nil && !(ctx.Err() != nil && errors.Is(context.Cause(ctx), ErrShutdown)) {
+		if err != nil && !endedByShutdown(ctx, err) {
 			report(ctx, err)
 			failed = err
 		}

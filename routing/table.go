@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 
 	"go.laravel.com/head"
 	"go.laravel.com/urls"
@@ -281,24 +282,39 @@ type probe struct {
 	matched *match
 }
 
-func (p *probe) Header() http.Header         { return p.header }
+// Header allocates only when the mux writes one, which a successful match
+// never does.
+func (p *probe) Header() http.Header {
+	if p.header == nil {
+		p.header = http.Header{}
+	}
+
+	return p.header
+}
+
 func (p *probe) Write(b []byte) (int, error) { return len(b), nil }
 func (p *probe) WriteHeader(int)             {}
+
+// probes reuses the response writers that find serves a mux with, so matching
+// a route allocates neither the probe nor a header.
+var probes = sync.Pool{New: func() any { return new(probe) }}
 
 // find returns the route in mux that matches r, or the methods that the
 // path does answer. Serving the mux is what fills the request's path values.
 func find(mux *http.ServeMux, r *http.Request) (matched *match, allowed []string) {
-	probe := &probe{header: http.Header{}}
-	mux.ServeHTTP(probe, r)
-	if probe.matched != nil {
-		return probe.matched, nil
+	p := probes.Get().(*probe)
+	p.matched, p.header = nil, nil
+	mux.ServeHTTP(p, r)
+	matched = p.matched
+	if matched == nil && p.header != nil {
+		if allow := p.header.Get("Allow"); allow != "" {
+			allowed = strings.Split(allow, ", ")
+		}
 	}
+	p.matched, p.header = nil, nil
+	probes.Put(p)
 
-	if allow := probe.header.Get("Allow"); allow != "" {
-		allowed = strings.Split(allow, ", ")
-	}
-
-	return nil, allowed
+	return matched, allowed
 }
 
 // A hostMatch is a host whose domain matches a request's, with the
@@ -317,26 +333,32 @@ func (m hostMatch) serve(r *web.Request, handler web.Handler) *web.Response {
 }
 
 func (d *dispatcher) dispatch(r *web.Request) *web.Response {
-	hostname := r.Hostname()
-	hosts := make([]hostMatch, 0, len(d.hosts)+1)
-	for _, host := range d.hosts {
-		if params, ok := host.domain.match(hostname); ok {
-			hosts = append(hosts, hostMatch{host, params})
-		}
-	}
-	hosts = append(hosts, hostMatch{host: d.anyHost})
-
 	var allowed []string
 	asJSON := false
-	for _, host := range hosts {
-		matched, methods := find(host.mux, r.Request)
-		if matched != nil {
-			return host.serve(r, matched.handler)
+
+	// A router without domain routes skips parsing the hostname and trying
+	// the domain hosts, and builds no host slice on the common path.
+	var hostname string
+	if len(d.hosts) > 0 {
+		hostname = r.Hostname()
+	}
+	for _, host := range d.hosts {
+		params, ok := host.domain.match(hostname)
+		if !ok {
+			continue
 		}
-		if len(methods) > 0 {
+		if res, methods := d.serveHost(r, hostMatch{host, params}); res != nil {
+			return res
+		} else if len(methods) > 0 {
 			allowed = append(allowed, methods...)
 			asJSON = asJSON || answersJSON(host.mux, r.Request, methods)
 		}
+	}
+	if res, methods := d.serveHost(r, hostMatch{host: d.anyHost}); res != nil {
+		return res
+	} else if len(methods) > 0 {
+		allowed = append(allowed, methods...)
+		asJSON = asJSON || answersJSON(d.anyHost.mux, r.Request, methods)
 	}
 
 	if len(allowed) > 0 {
@@ -348,27 +370,54 @@ func (d *dispatcher) dispatch(r *web.Request) *web.Response {
 	if res := d.assets.serve(r); res != nil {
 		return res
 	}
-	for _, host := range hosts {
-		if matched, _ := find(host.fallbacks, r.Request); matched != nil {
-			return host.serve(r, matched.handler)
+	for _, host := range d.hosts {
+		params, ok := host.domain.match(hostname)
+		if !ok {
+			continue
 		}
-		if host.fallback != nil {
-			r.SetPathValue("fallback", strings.TrimPrefix(r.URL.Path, "/"))
-
-			return host.serve(r, host.fallback)
+		if res := d.serveFallback(r, hostMatch{host, params}); res != nil {
+			return res
 		}
+	}
+	if res := d.serveFallback(r, hostMatch{host: d.anyHost}); res != nil {
+		return res
 	}
 
 	return web.Abort(http.StatusNotFound)
+}
+
+// serveHost serves host's mux for r, returning the response when a route
+// matched, or the methods that the path answers.
+func (d *dispatcher) serveHost(r *web.Request, host hostMatch) (*web.Response, []string) {
+	matched, methods := find(host.mux, r.Request)
+	if matched != nil {
+		return host.serve(r, matched.handler), nil
+	}
+
+	return nil, methods
+}
+
+// serveFallback serves host's fallback for r, or returns nil when it has none.
+func (d *dispatcher) serveFallback(r *web.Request, host hostMatch) *web.Response {
+	if matched, _ := find(host.fallbacks, r.Request); matched != nil {
+		return host.serve(r, matched.handler)
+	}
+	if host.fallback != nil {
+		r.SetPathValue("fallback", strings.TrimPrefix(r.URL.Path, "/"))
+
+		return host.serve(r, host.fallback)
+	}
+
+	return nil
 }
 
 // answersJSON reports whether any route that answers r's path with one of
 // the other methods answers its errors as JSON, so the 405 can be JSON too.
 func answersJSON(mux *http.ServeMux, r *http.Request, methods []string) bool {
 	return slices.ContainsFunc(methods, func(method string) bool {
-		other := r.WithContext(r.Context())
+		other := *r
 		other.Method = method
-		matched, _ := find(mux, other)
+		matched, _ := find(mux, &other)
 
 		return matched != nil && matched.route.json
 	})

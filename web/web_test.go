@@ -152,6 +152,30 @@ func TestAnErrorfFromBelowTheHandlerRespondsWithItsStatusAndMessage(t *testing.T
 	}
 }
 
+func TestAnErrorfWithSeveralCausesKeepsThemAll(t *testing.T) {
+	first := errors.New("the database is down")
+	second := errors.New("the cache is down")
+	err := web.Errorf(http.StatusBadGateway, "both failed: %w and %w", first, second)
+
+	if !errors.Is(err, first) || !errors.Is(err, second) {
+		t.Fatalf("Errorf dropped a cause: %v", err)
+	}
+
+	k, _ := kernel(func(*web.Request) *web.Response {
+		return web.Fail(err)
+	})
+	var reported error
+	k.Errors.Report = func(_ context.Context, err error) { reported = err }
+
+	webtest.New(t, k).GetJSON("/").AssertStatus(http.StatusBadGateway).
+		AssertJSON(map[string]any{"message": "Server Error"}).
+		AssertDontSee("database")
+
+	if reported == nil {
+		t.Error("a 502 with several causes was not reported as a fault")
+	}
+}
+
 func TestAReportedErrorsLogLineHasTheLineThatFailed(t *testing.T) {
 	var failedAt, abortedAt string
 	k, logs := kernel(func(r *web.Request) *web.Response {
@@ -477,6 +501,96 @@ func TestWithinEnforcesTimeoutAfterClientDisconnects(t *testing.T) {
 	case <-done:
 	case <-time.After(200 * time.Millisecond):
 		t.Fatal("ServeHTTP did not return after the route timeout once the client disconnected")
+	}
+}
+
+func TestWithinKeepsALateHandlersChangesOutOfTheAnswer(t *testing.T) {
+	late := make(chan struct{})
+	handler := web.Handler(func(r *web.Request) *web.Response {
+		<-r.Context().Done()
+		r.SetSession(session.New("late", nil))
+		r.SetCookies([]*http.Cookie{{Name: "late", Value: "1"}})
+		r.SetRoute(web.Route{Name: "late"})
+		close(late)
+
+		return web.Text("late")
+	}).Within(10*time.Millisecond, errors.New("too slow"))
+
+	sees := web.MiddlewareFunc(func(r *web.Request, next web.Next) *web.Response {
+		res := next(r)
+		<-late
+
+		route := r.Route()
+		res.Header.Set("X-Session", strconv.FormatBool(r.HasSession()))
+		res.Header.Set("X-Cookies", strconv.Itoa(len(r.Cookies())))
+		res.Header.Set("X-Route", route.Name)
+
+		return res
+	})
+
+	client(t, handler.Through(sees)).Get("/").
+		AssertStatus(http.StatusServiceUnavailable).
+		AssertHeader("X-Session", "false").
+		AssertHeader("X-Cookies", "0").
+		AssertHeader("X-Route", "")
+}
+
+func TestBackgroundReportsAnUnrelatedErrorAfterShutdown(t *testing.T) {
+	tests := []struct {
+		name    string
+		cause   error
+		work    func(context.Context) error
+		reports int
+	}{
+		{
+			name:    "unrelated error is reported",
+			cause:   web.ErrShutdown,
+			work:    func(context.Context) error { return errors.New("the webhook rejected the payload") },
+			reports: 1,
+		},
+		{
+			name:    "the shutdown cause is not reported",
+			cause:   web.ErrShutdown,
+			work:    func(ctx context.Context) error { return context.Cause(ctx) },
+			reports: 0,
+		},
+		{
+			name:    "a cancellation that is not shutdown is reported",
+			cause:   errors.New("the server stopped"),
+			work:    func(ctx context.Context) error { return context.Cause(ctx) },
+			reports: 1,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			done := make(chan struct{})
+			var reported []error
+			k := &web.Kernel{
+				Handler: web.Handler(func(r *web.Request) *web.Response {
+					r.Background(tt.work)
+
+					return web.Text("ok")
+				}),
+				Logger: slog.New(slog.DiscardHandler),
+				Background: func(ctx context.Context, work func(context.Context)) {
+					ctx, cancel := context.WithCancelCause(ctx)
+					cancel(tt.cause)
+					work(ctx)
+					close(done)
+				},
+				Errors: web.Errors{Report: func(_ context.Context, err error) {
+					reported = append(reported, err)
+				}},
+			}
+
+			webtest.New(t, k).Get("/").AssertOK()
+			<-done
+
+			if len(reported) != tt.reports {
+				t.Errorf("reported %d errors, want %d: %v", len(reported), tt.reports, reported)
+			}
+		})
 	}
 }
 
@@ -1527,6 +1641,30 @@ func TestContentNegotiation(t *testing.T) {
 	c.WithHeader("X-Requested-With", "XMLHttpRequest").WithHeader("Accept", "*/*").Get("/").AssertSee("expects=true wants=false")
 }
 
+func TestPrefersWithoutCandidatesReturnsEmpty(t *testing.T) {
+	for _, accept := range []string{"", "text/html", "application/json"} {
+		r := web.NewRequest(httptest.NewRequest(http.MethodGet, "/", nil))
+		if accept != "" {
+			r.Header.Set("Accept", accept)
+		}
+		if got := r.Prefers(); got != "" {
+			t.Errorf("Prefers() with Accept %q = %q, want empty", accept, got)
+		}
+	}
+}
+
+func TestPrefersOrdersByQuality(t *testing.T) {
+	r := web.NewRequest(httptest.NewRequest(http.MethodGet, "/", nil))
+	r.Header.Set("Accept", "text/html;q=0.5, application/json;q=0.9, application/xml;q=0")
+
+	if got := r.Prefers("text/html", "application/json"); got != "application/json" {
+		t.Errorf("Prefers = %q, want application/json", got)
+	}
+	if r.Accepts("application/xml") {
+		t.Error("Accepts accepted a media type with quality 0")
+	}
+}
+
 func TestResponses(t *testing.T) {
 	c := client(t, func(r *web.Request) *web.Response {
 		switch r.URL.Path {
@@ -1560,6 +1698,60 @@ func TestResponses(t *testing.T) {
 
 	if head := c.Head("/"); head.Body != "" {
 		t.Errorf("a HEAD response has the body %q", head.Body)
+	}
+}
+
+func TestRouteMetadataIsTheRequestsOwnCopy(t *testing.T) {
+	shared := web.Route{
+		Name:       "users.show",
+		Methods:    []string{"GET", "HEAD"},
+		Middleware: []string{"web.auth"},
+		Fields:     map[string]string{"user": "id"},
+	}
+	var got string
+	k, _ := kernel(func(r *web.Request) *web.Response {
+		r.SetRoute(shared)
+		route := r.Route()
+		route.Methods[0] = "POST"
+		route.Middleware[0] = "changed"
+		route.Fields["user"] = "slug"
+		seen := r.Route()
+		got = seen.Methods[0] + " " + seen.Middleware[0] + " " + seen.Fields["user"]
+
+		return web.Text("ok")
+	})
+
+	webtest.New(t, k).Get("/").AssertOK()
+
+	if got != "POST changed slug" {
+		t.Errorf("the request did not see its own route changes: %q", got)
+	}
+	if shared.Methods[0] != "GET" || shared.Middleware[0] != "web.auth" || shared.Fields["user"] != "id" {
+		t.Errorf("changing a request's route changed the shared route: %+v", shared)
+	}
+}
+
+func TestFileHandleServesAnOpenFileAndClosesIt(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "report.txt")
+	if err := os.WriteFile(path, []byte("the report"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := file.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	k, _ := kernel(func(*web.Request) *web.Response {
+		return web.FileHandle("report.txt", file, info)
+	})
+	webtest.New(t, k).Get("/").AssertOK().AssertSee("the report")
+
+	if _, err := file.Stat(); !errors.Is(err, os.ErrClosed) {
+		t.Errorf("the file is still open after the response: %v", err)
 	}
 }
 

@@ -134,7 +134,21 @@ func Abortf(status int, format string, args ...any) *Response {
 func Errorf(status int, format string, args ...any) error {
 	err := fmt.Errorf(format, args...)
 
-	return &Error{Status: status, Message: err.Error(), Err: errors.Unwrap(err)}
+	return &Error{Status: status, Message: err.Error(), Err: unwrapped(err)}
+}
+
+// unwrapped returns the error that fmt.Errorf wrapped. A format with several
+// %w verbs produces an error whose Unwrap returns a slice, which errors.Unwrap
+// reports as nil; joining those causes keeps the error a fault.
+func unwrapped(err error) error {
+	if cause := errors.Unwrap(err); cause != nil {
+		return cause
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		return errors.Join(joined.Unwrap()...)
+	}
+
+	return nil
 }
 
 // Error returns e.Message, or the status text combined with e.Err (such as
@@ -460,7 +474,8 @@ func (k *Kernel) errorResponse(r *Request, err error, caller uintptr) *Response 
 		}
 	}
 
-	if invalid, ok := errors.AsType[*InputError](err); ok && StatusOf(err) == http.StatusUnprocessableEntity && r.HasSession() && !r.ExpectsJSON() {
+	expectsJSON := r.ExpectsJSON()
+	if invalid, ok := errors.AsType[*InputError](err); ok && StatusOf(err) == http.StatusUnprocessableEntity && r.HasSession() && !expectsJSON {
 		return redirectInvalid(r, invalid)
 	}
 
@@ -473,7 +488,7 @@ func (k *Kernel) errorResponse(r *Request, err error, caller uintptr) *Response 
 
 	var res *Response
 	switch {
-	case r.ExpectsJSON():
+	case expectsJSON:
 		res = JSON(errorJSON(err, message, detail))
 	case detail != nil:
 		res = HTML(k.debugErrorPage(r, err, detail, status, message, caller))
