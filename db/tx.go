@@ -219,7 +219,7 @@ func (d *DB) Begin(ctx context.Context) (*DB, error) {
 			release()
 			return nil, err
 		}
-		if _, err := savepoint.execHeld(ctx, hold, "savepoint "+savepoint.savepoint()); err != nil {
+		if _, err := savepoint.execHeld(ctx, func(error) { hold() }, "savepoint "+savepoint.savepoint()); err != nil {
 			release()
 			return nil, err
 		}
@@ -312,7 +312,12 @@ func (d *DB) Commit(ctx context.Context) error {
 		return err
 	}
 	if d.tx.depth > 1 {
-		_, err = d.execHeld(ctx, release, "release savepoint "+d.savepoint())
+		_, err = d.execHeld(ctx, func(err error) {
+			if err == nil {
+				d.ending()
+			}
+			release()
+		}, "release savepoint "+d.savepoint())
 		if err != nil {
 			return errors.Join(err, d.Rollback(ctx))
 		}
@@ -320,6 +325,7 @@ func (d *DB) Commit(ctx context.Context) error {
 		d.guard(ctx)
 		start := time.Now()
 		commitErr := d.tx.Commit()
+		d.ending()
 		release()
 		err = d.finish(ctx, "commit", start, commitErr)
 	}
@@ -354,7 +360,10 @@ func (d *DB) Rollback(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		_, err = d.execHeld(rollbackCtx, release, "rollback to savepoint "+d.savepoint())
+		_, err = d.execHeld(rollbackCtx, func(error) {
+			d.ending()
+			release()
+		}, "rollback to savepoint "+d.savepoint())
 		d.end()
 		return err
 	}
@@ -369,6 +378,15 @@ func (d *DB) Rollback(ctx context.Context) error {
 	}
 
 	return nil
+}
+
+// ending marks the transaction or savepoint as ended before its commit or
+// rollback lets go of its level, so work waiting for the level fails with
+// [ErrTransactionEnded] rather than run after it. A savepoint shares its
+// parent's connection, so a statement that ran there would land in the parent
+// transaction. [DB.end] finishes ending it.
+func (d *DB) ending() {
+	d.tx.ended.Store(true)
 }
 
 // end ends the transaction or savepoint, and lets a savepoint's parent run
