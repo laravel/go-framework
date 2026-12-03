@@ -96,7 +96,9 @@ func calendarUnit(earlier, later time.Time) (int, string, string) {
 	d := later.Sub(earlier)
 	switch {
 	case d >= time.Hour:
-		return int(d / time.Hour), "hour", "h"
+		// A day the clocks fall back runs 25 hours, so cap the count below
+		// the day the calendar hasn't completed yet.
+		return min(int(d/time.Hour), 23), "hour", "h"
 	case d >= time.Minute:
 		return int(d / time.Minute), "minute", "m"
 	}

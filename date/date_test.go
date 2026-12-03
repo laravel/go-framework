@@ -73,6 +73,13 @@ func TestForHumansFollowsTheCalendar(t *testing.T) {
 	if got := date.ForHumans(february, time.Date(2026, 2, 1, 9, 0, 0, 0, time.UTC)); got != "1 month ago" {
 		t.Errorf("February 1 from March 1 is %q, want 1 month ago", got)
 	}
+
+	// The clocks fall back overnight, so 24.5 hours pass before the next day's 11:30.
+	loc := chicago(t)
+	fallBack := at(t, time.Date(2026, 11, 1, 11, 30, 0, 0, loc))
+	if got := date.ForHumans(fallBack, time.Date(2026, 10, 31, 12, 0, 0, 0, loc)); got != "23 hours ago" {
+		t.Errorf("noon before the clocks fall back is %q, want 23 hours ago", got)
+	}
 }
 
 func TestAddMonthsKeepsTheEndOfTheMonth(t *testing.T) {
