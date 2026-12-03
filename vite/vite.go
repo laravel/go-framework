@@ -360,7 +360,7 @@ func exists(path string) bool {
 }
 
 func isCSS(path string) bool {
-	return slices.ContainsFunc([]string{".css", ".scss", ".sass", ".less", ".styl", ".pcss"}, func(extension string) bool {
+	return slices.ContainsFunc([]string{".css", ".scss", ".sass", ".less", ".styl", ".stylus", ".pcss", ".postcss"}, func(extension string) bool {
 		return strings.HasSuffix(path, extension)
 	})
 }

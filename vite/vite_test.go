@@ -154,6 +154,20 @@ func TestTheDevelopmentServer(t *testing.T) {
 	}
 }
 
+func TestTheDevelopmentServerLinksEveryStylesheetExtension(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "hot"), "http://localhost:5173")
+	v := vite.New(dir)
+
+	for _, extension := range []string{"css", "scss", "sass", "less", "styl", "stylus", "pcss", "postcss"} {
+		entry := "resources/css/app." + extension
+		want := `<link rel="stylesheet" href="http://localhost:5173/` + entry + `">`
+		if got := tags(t, v, entry); !strings.HasSuffix(got, "\n"+want) {
+			t.Errorf("tags for %s are\n%s\nwant a stylesheet", entry, got)
+		}
+	}
+}
+
 func TestTagAttributesAreEscaped(t *testing.T) {
 	dir := t.TempDir()
 	write(t, filepath.Join(dir, "hot"), "http://localhost:5173")
