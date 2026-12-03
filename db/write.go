@@ -233,13 +233,21 @@ func (q *Query) insertSQL(conn *DB, verb string, rows []Values) (string, []any, 
 		return "", nil, errors.New("db: an insert needs at least one column")
 	}
 
-	var tuples []string
-	var args []any
+	head := verb + " " + q.into(conn) + " (" + conn.quoteAll(columns) + ") values "
+	// Most operands are a single "?", so reserve room for each one and its
+	// separator up front and keep every row in one builder.
+	var sb strings.Builder
+	sb.Grow(len(head) + len(rows)*(3*len(columns)+3))
+	sb.WriteString(head)
+	args := make([]any, 0, len(rows)*len(columns))
 	for i, row := range rows {
 		if len(row) != len(columns) {
 			return "", nil, fmt.Errorf("db: every inserted row needs the same columns, but row %d has %d and row 0 has %d", i, len(row), len(columns))
 		}
-		marks := make([]string, len(columns))
+		if i > 0 {
+			sb.WriteString(", ")
+		}
+		sb.WriteByte('(')
 		for j, column := range columns {
 			value, ok := row[column]
 			if !ok {
@@ -249,15 +257,16 @@ func (q *Query) insertSQL(conn *DB, verb string, rows []Values) (string, []any, 
 			if err != nil {
 				return "", nil, err
 			}
-			marks[j] = operand.SQL
+			if j > 0 {
+				sb.WriteString(", ")
+			}
+			sb.WriteString(operand.SQL)
 			args = append(args, operand.Args...)
 		}
-		tuples = append(tuples, "("+strings.Join(marks, ", ")+")")
+		sb.WriteByte(')')
 	}
 
-	sql := verb + " " + q.into(conn) + " (" + conn.quoteAll(columns) + ") values " + strings.Join(tuples, ", ")
-
-	return sql, args, nil
+	return sb.String(), args, nil
 }
 
 // into returns the table an insert writes to. MySQL and MariaDB refuse an
@@ -281,7 +290,7 @@ func (q *Query) InsertUsing(ctx context.Context, columns []string, query *Query)
 	if err := q.writable(); err != nil {
 		return 0, err
 	}
-	sql, args, err := query.compileSelect(conn)
+	sql, args, _, err := query.compileSelect(conn)
 	if err != nil {
 		return 0, err
 	}

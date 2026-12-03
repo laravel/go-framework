@@ -267,7 +267,7 @@ func TableSub(sub *Query, alias string) *Query {
 // (select ...) as "alias".
 func subquery(sub *Query, alias string) fragment {
 	return func(conn *DB) (Expr, error) {
-		sql, args, err := sub.compileSelect(conn)
+		sql, args, _, err := sub.compileSelect(conn)
 		return Expr{SQL: "(" + sql + ") as " + conn.dialect.quotePart(alias), Args: args}, err
 	}
 }
@@ -469,7 +469,7 @@ func (d *DB) operand(value any) (Expr, error) {
 	case Expr:
 		return v, v.err
 	case *Query:
-		sql, args, err := v.compileSelect(d)
+		sql, args, _, err := v.compileSelect(d)
 		return Expr{SQL: "(" + sql + ")", Args: args}, err
 	case Vector:
 		return vectorValue(d.dialect, v)
@@ -689,7 +689,7 @@ func (q *Query) WhereNotExists(sub *Query) *Query {
 
 func (q *Query) exists(operator string, sub *Query) *Query {
 	return q.add("and", func(conn *DB) (Expr, error) {
-		sql, args, err := sub.compileSelect(conn)
+		sql, args, _, err := sub.compileSelect(conn)
 		return Expr{SQL: operator + " (" + sql + ")", Args: args}, err
 	})
 }
@@ -1270,7 +1270,7 @@ func (q *Query) OrderBySubDesc(sub *Query) *Query {
 
 func (q *Query) orderBySub(sub *Query, desc bool) *Query {
 	return q.order(order{desc: desc, sql: func(conn *DB) (Expr, error) {
-		sql, args, err := sub.compileSelect(conn)
+		sql, args, _, err := sub.compileSelect(conn)
 		return Expr{SQL: "(" + sql + ")" + directionSQL(desc), Args: args}, err
 	}})
 }

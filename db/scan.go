@@ -132,13 +132,15 @@ func scanSet(rows *rows, dst any, from source) error {
 	if err != nil {
 		return err
 	}
-	fields, err := columnFields(slice.Type().Elem(), columns, from)
+	element := slice.Type().Elem()
+	plan, err := scanPlanFor(element, columns, from, rows.db.dialect)
 	if err != nil {
 		return err
 	}
+	scanner := newRowScanner(rows.db, plan, keys)
 	for rows.Next() {
-		item := reflect.New(slice.Type().Elem())
-		if err := scanRow(rows, fields, item, keys); err != nil {
+		item := reflect.New(element)
+		if err := scanner.scan(rows, item); err != nil {
 			return err
 		}
 		slice.Set(reflect.Append(slice, item.Elem()))
@@ -156,7 +158,7 @@ func scanOne(rows *rows, dst any, from source) error {
 		return err
 	}
 	ptr := reflect.ValueOf(dst)
-	fields, err := columnFields(ptr.Type().Elem(), columns, from)
+	plan, err := scanPlanFor(ptr.Type().Elem(), columns, from, rows.db.dialect)
 	if err != nil {
 		return err
 	}
@@ -167,7 +169,7 @@ func scanOne(rows *rows, dst any, from source) error {
 		return &NotFoundError{Table: from.table}
 	}
 
-	return scanRow(rows, fields, ptr, nil)
+	return newRowScanner(rows.db, plan, nil).scan(rows, ptr)
 }
 
 // scansWhole reports whether t scans as a single column value rather than a
@@ -176,24 +178,87 @@ func scansWhole(t reflect.Type) bool {
 	return t.Kind() != reflect.Struct || t == timeType || textual(t) || reflect.PointerTo(t).Implements(scannerType) || reflect.PointerTo(t).Implements(encryptedColumnType)
 }
 
-// columnFields returns the index of the field that each column scans into,
-// or nil for a column without one. It returns nil for a type that scans
-// whole: a single value, a time, a [crypt.Encrypted], or a type with a Scan
-// or an UnmarshalText method. When the query read every column, a field without one is an
-// error, since the struct and the table disagree.
-func columnFields(t reflect.Type, columns []string, from source) ([][]int, error) {
+// A scanPlan is how a result set's columns scan into one type. It is
+// computed once per type, dialect, and column list, so a row doesn't repeat
+// the field lookup and the kind checks that db.target makes.
+type scanPlan struct {
+	// whole reports that the type scans as one value rather than by field:
+	// a scalar, a time, a [crypt.Encrypted], or a type with a Scan or an
+	// UnmarshalText method.
+	whole bool
+	// steps hold how each column scans, in column order.
+	steps []scanStep
+}
+
+// A scanStep is how one column scans: the field it sets, and how the column
+// reads it.
+type scanStep struct {
+	index []int
+	kind  scanKind
+}
+
+type scanKind uint8
+
+const (
+	// scanDiscard is a column without a field.
+	scanDiscard scanKind = iota
+	// scanPlain sets the field from the column as database/sql reads it.
+	scanPlain
+	// scanText unmarshals the column's text into a [textual] field.
+	scanText
+	// scanSQLiteTime reads the text that SQLite stores an expression's time
+	// as.
+	scanSQLiteTime
+	// scanEncrypted decrypts the column into a [crypt.Encrypted] field.
+	scanEncrypted
+)
+
+var wholeScanPlan = &scanPlan{whole: true}
+
+// scanPlanKey identifies a plan: a type, the dialect that reads its
+// columns, whether the query read every column, and the columns themselves.
+type scanPlanKey struct {
+	typ         reflect.Type
+	dialect     Dialect
+	everyColumn bool
+	columns     string
+}
+
+// scanPlans caches the plans by type, dialect, and columns. A fault in a
+// struct's columns names the table it read, so only plans that fit are
+// cached.
+var scanPlans sync.Map
+
+// scanPlanFor returns the plan that scans columns into t, or the whole-value
+// plan for a type that scans as one value. When the query read every column,
+// a field without one is an error, since the struct and the table disagree.
+func scanPlanFor(t reflect.Type, columns []string, from source, d Dialect) (*scanPlan, error) {
 	if scansWhole(t) {
-		return nil, nil
+		return wholeScanPlan, nil
 	}
 
-	read := map[string]bool{}
+	key := scanPlanKey{t, d, from.everyColumn, strings.Join(columns, "\x00")}
+	if plan, ok := scanPlans.Load(key); ok {
+		return plan.(*scanPlan), nil
+	}
+	plan, err := buildScanPlan(t, columns, from, d)
+	if err != nil {
+		return nil, err
+	}
+	stored, _ := scanPlans.LoadOrStore(key, plan)
+
+	return stored.(*scanPlan), nil
+}
+
+func buildScanPlan(t reflect.Type, columns []string, from source, d Dialect) (*scanPlan, error) {
+	read := make(map[string]bool, len(columns))
 	for _, column := range columns {
 		read[column] = true
 	}
-	byColumn := map[string][]int{}
+	fields := make(map[string]Field, len(columns))
 	var missing []string
 	for _, f := range Fields(t) {
-		byColumn[f.Column] = f.Index
+		fields[f.Column] = f
 		if from.everyColumn && !read[f.Column] {
 			missing = append(missing, fmt.Sprintf("%s for %s.%s", f.Column, t.Name(), t.FieldByIndex(f.Index).Name))
 		}
@@ -202,27 +267,82 @@ func columnFields(t reflect.Type, columns []string, from source) ([][]int, error
 		return nil, fmt.Errorf("db: %s has no column %s: name the column in a db tag, such as db:\"column_name\", or tag a field that isn't a column db:\"-\"", from.table, strings.Join(missing, ", "))
 	}
 
-	fields := make([][]int, len(columns))
+	steps := make([]scanStep, len(columns))
 	for i, column := range columns {
-		fields[i] = byColumn[column]
+		f, ok := fields[column]
+		if !ok {
+			steps[i] = scanStep{kind: scanDiscard}
+			continue
+		}
+		steps[i] = scanStep{index: f.Index, kind: scanKindFor(t.FieldByIndex(f.Index).Type, d)}
 	}
 
-	return fields, nil
+	return &scanPlan{steps: steps}, nil
 }
 
-// scanRow scans the current row into ptr, by the fields that columnFields
-// returned for its type, and records the row's page keys when keys isn't
-// nil.
-func scanRow(rows *rows, fields [][]int, ptr reflect.Value, keys *keyScan) error {
-	if keys == nil {
-		if fields == nil {
-			return rows.Scan(rows.db.target(ptr.Elem()))
-		}
-		return rows.Scan(rowTargets(rows.db, fields, ptr)...)
+// scanKindFor returns how a column scans into a field of type t.
+func scanKindFor(t reflect.Type, d Dialect) scanKind {
+	base := t
+	if base.Kind() == reflect.Pointer {
+		base = base.Elem()
+	}
+	switch {
+	case base == timeType && d == SQLite:
+		return scanSQLiteTime
+	case textual(base):
+		return scanText
+	case reflect.PointerTo(base).Implements(encryptedColumnType):
+		return scanEncrypted
 	}
 
-	plain := rowTargets(rows.db, fields, ptr)
-	if fields == nil {
+	return scanPlain
+}
+
+// A rowScanner scans a set's rows by a plan, reusing one destination for
+// each column and one for the columns without a field.
+type rowScanner struct {
+	plan  *scanPlan
+	db    *DB
+	dests []any
+	keys  *keyScan
+	// keyDests holds a destination for each column, in key order.
+	keyDests []any
+	// discard receives the columns without a field.
+	discard any
+}
+
+func newRowScanner(db *DB, plan *scanPlan, keys *keyScan) *rowScanner {
+	sc := &rowScanner{plan: plan, db: db, keys: keys}
+	if !plan.whole {
+		sc.dests = make([]any, len(plan.steps))
+	}
+	if keys != nil {
+		sc.keyDests = make([]any, len(keys.at))
+	}
+
+	return sc
+}
+
+// scan scans the current row into ptr by the plan, and records the row's
+// page keys when the scanner has them.
+func (sc *rowScanner) scan(rows *rows, ptr reflect.Value) error {
+	if sc.keys != nil {
+		return sc.scanKeyed(rows, ptr)
+	}
+	if sc.plan.whole {
+		return rows.Scan(sc.db.target(ptr.Elem()))
+	}
+	sc.targets(ptr.Elem())
+
+	return rows.Scan(sc.dests...)
+}
+
+// scanKeyed scans the current row into ptr and its key columns into the
+// page's keys.
+func (sc *rowScanner) scanKeyed(rows *rows, ptr reflect.Value) error {
+	keys := sc.keys
+	var plain []any
+	if sc.plan.whole {
 		read := 0
 		for _, k := range keys.at {
 			if k < 0 {
@@ -232,16 +352,19 @@ func scanRow(rows *rows, fields [][]int, ptr reflect.Value, keys *keyScan) error
 		if read != 1 {
 			return fmt.Errorf("db: a %s holds one column, but the query reads %d", ptr.Elem().Type(), read)
 		}
-		plain = []any{rows.db.target(ptr.Elem())}
+		plain = []any{sc.db.target(ptr.Elem())}
+	} else {
+		sc.targets(ptr.Elem())
+		plain = sc.dests
 	}
-	values := keys.targets()
-	dests := make([]any, 0, len(keys.at))
-	for _, k := range keys.at {
+
+	values, dests := keys.targets(), sc.keyDests
+	for i, k := range keys.at {
 		if k >= 0 {
-			dests = append(dests, rows.db.target(values[k]))
+			dests[i] = sc.db.target(values[k])
 			continue
 		}
-		dests, plain = append(dests, plain[0]), plain[1:]
+		dests[i], plain = plain[0], plain[1:]
 	}
 	if err := rows.Scan(dests...); err != nil {
 		return err
@@ -251,19 +374,25 @@ func scanRow(rows *rows, fields [][]int, ptr reflect.Value, keys *keyScan) error
 	return nil
 }
 
-// rowTargets returns the destination of each column, by the fields that
-// columnFields returned.
-func rowTargets(db *DB, fields [][]int, ptr reflect.Value) []any {
-	dests := make([]any, len(fields))
-	for i, index := range fields {
-		if index == nil {
-			dests[i] = new(any)
+// targets fills the destination of each column for the row at elem.
+func (sc *rowScanner) targets(elem reflect.Value) {
+	for i, step := range sc.plan.steps {
+		if step.index == nil {
+			sc.dests[i] = &sc.discard
 			continue
 		}
-		dests[i] = db.target(field(ptr.Elem(), index))
+		value := field(elem, step.index)
+		switch step.kind {
+		case scanText:
+			sc.dests[i] = fieldScanner{value, readText}
+		case scanSQLiteTime:
+			sc.dests[i] = fieldScanner{value, readSQLiteTime}
+		case scanEncrypted:
+			sc.dests[i] = fieldScanner{value, sc.db.readEncrypted}
+		default:
+			sc.dests[i] = value.Addr().Interface()
+		}
 	}
-
-	return dests
 }
 
 // Value returns the field within addressable struct v, allocating any nil
