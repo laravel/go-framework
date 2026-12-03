@@ -452,6 +452,9 @@ func (r *relation) base(parent, related *schema) *db.Query {
 // each parent. With keys, it picks for the parents with those keys only.
 func (r *relation) rows(parent, related *schema, keys []any) *db.Query {
 	q := r.scoped(r.base(parent, related), related)
+	if r.scope == "" {
+		q = related.present(q)
+	}
 	if r.ofMany == nil {
 		return q
 	}
@@ -571,7 +574,7 @@ func (b *Builder[T]) start(q *db.Query) reflect.Type {
 }
 
 func (b *Builder[T]) built() *db.Query {
-	return b.query
+	return b.keeping()
 }
 
 func (b *Builder[T]) complex() bool {
