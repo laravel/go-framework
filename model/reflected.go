@@ -68,15 +68,16 @@ func FindAll(ctx context.Context, t reflect.Type, keys []any) (reflect.Value, er
 //
 // Scope returns an error if t isn't a model or has no method called name,
 // on a value or pointer receiver, that takes and returns a *Builder of the
-// model. Any such method resolves, so check names that come from input
-// against the scopes you allow.
+// model. It panics, as [Query] does, if t is a join-row element type that's
+// declared wrongly. Any such method resolves, so check names that come from
+// input against the scopes you allow.
 func Scope(t reflect.Type, name string) (func(q *db.Query) *db.Query, error) {
-	model := t
-	if t != nil && t.Kind() == reflect.Struct && holdsJoinRow(t) {
+	of := t
+	if t.Kind() == reflect.Struct && holdsJoinRow(t) {
 		embedded, _, _ := elementOf(t)
-		model = embedded.Type
+		of = embedded.Type
 	}
-	if _, err := KeyField(model); err != nil {
+	if _, err := KeyField(of); err != nil {
 		return nil, err
 	}
 	s := schemaFor(t)
