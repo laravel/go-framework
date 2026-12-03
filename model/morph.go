@@ -34,9 +34,10 @@ func morphNameOf(t reflect.Type) string {
 //
 // FindMorph looks up models registered in laravel.Options.Morphs whose pointer
 // implements I. String keys are parsed into the matched model's ID type like
-// [Builder.Find]. If no registered model matches name or no row matches key,
-// FindMorph returns [*db.NotFoundError]. FindMorph panics if I is not an
-// interface or if no registered models implement I.
+// [Builder.Find], and the model's global scopes apply. If no registered model
+// matches name or no row matches key, FindMorph returns [*db.NotFoundError].
+// FindMorph panics if I is not an interface or if no registered models
+// implement I.
 func FindMorph[I any](ctx context.Context, name string, key any) (I, error) {
 	var zero I
 	iface := reflect.TypeFor[I]()
@@ -59,7 +60,8 @@ func FindMorph[I any](ctx context.Context, name string, key any) (I, error) {
 	}
 
 	found := reflect.New(t)
-	err := db.Table(s.table).Select(s.table+".*").Where(s.table+"."+s.key.Column, "=", key).FirstInto(ctx, found.Interface())
+	q := s.globallyScoped(db.Table(s.table).Select(s.table+".*").Where(s.table+"."+s.key.Column, "=", key), unscoped{})
+	err := q.FirstInto(ctx, found.Interface())
 	if err != nil {
 		return zero, err
 	}
@@ -166,10 +168,7 @@ func (s *schema) hasMorphOn(conn *db.DB, q *db.Query, r *relation, exists bool, 
 	}
 	keys := func(m morphModel) *db.Query {
 		related := schemaFor(m.typ)
-		sub := db.Table(related.table).Select(related.table + "." + related.key.Column)
-		if query != nil {
-			sub, _ = query(sub)
-		}
+		sub, _ := related.constrained(db.Table(related.table).Select(related.table+"."+related.key.Column), query)
 
 		return sub
 	}
@@ -236,10 +235,7 @@ func (s *schema) loadMorph(ctx context.Context, models []reflect.Value, r *relat
 		}
 		related := schemaFor(m.typ)
 		q := db.Table(related.table).Select(related.table+".*").WhereIn(related.table+"."+related.key.Column, keys[m.name])
-		var nested loading
-		if query := g.queryFor(m.typ); query != nil {
-			q, nested = query(q)
-		}
+		q, nested := related.constrained(q, g.queryFor(m.typ))
 		rows := reflect.New(reflect.SliceOf(m.typ)).Elem()
 		if err := q.GetInto(ctx, rows.Addr().Interface()); err != nil {
 			return err

@@ -295,12 +295,12 @@ func (l ruleLookup[T]) check(ctx context.Context, f validation.Field, rule strin
 	var q *Builder[T]
 	if l.ignoreCase {
 		colName := s.column(col)
-		q = Query[T]()
+		q = Query[T]().WithoutGlobalScopes()
 		q.query = q.query.WhereGroupOn(func(conn *db.DB, inner *db.Query) *db.Query {
 			return inner.WhereRaw("lower("+conn.Dialect().Quote(colName)+") = lower(?)", value)
 		})
 	} else {
-		q = Query[T]().Where(col, "=", value)
+		q = Query[T]().WithoutGlobalScopes().Where(col, "=", value)
 	}
 	for _, filter := range l.filters {
 		q = q.WhereGroup(filter)

@@ -216,11 +216,10 @@ func (s *schema) loadAggregate(ctx context.Context, models []reflect.Value, a ag
 			{Name: "LaravelParent", Type: reflect.TypeFor[any](), Tag: `db:"laravel_parent"`},
 			{Name: "LaravelValue", Type: reflect.PointerTo(scanType), Tag: `db:"laravel_value"`},
 		}))).Elem()
-		q := r.rows(s, related, keys).WhereIn(k.remote, keys)
-		if a.query != nil {
-			q, _ = a.query(q)
-		}
-		q = q.Select(k.remote + " as laravel_parent").
+		q, _ := related.constrained(r.rows(s, related, keys).WhereIn(k.remote, keys), a.query)
+		// A global scope may order the related rows, which a grouped
+		// aggregate can't be ordered by.
+		q = q.Reorder().Select(k.remote + " as laravel_parent").
 			SelectRaw(expr + " as laravel_value").
 			GroupBy(k.remote)
 		if err := q.GetInto(ctx, rows.Addr().Interface()); err != nil {

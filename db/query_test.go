@@ -44,6 +44,36 @@ func TestScopedKeepsAnOrAmongTheConditionsItAdds(t *testing.T) {
 	})
 }
 
+func TestScopeConditionsKeepsTheConditionsAndDropsTheOtherClauses(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		posts := db.Table("dbtest_posts").On(conn)
+		draftOrPopularByTitle := func(q *db.Query) *db.Query {
+			return q.Where("title", "=", "Draft").OrWhere("votes", "=", 99).OrderBy("title").Limit(1)
+		}
+
+		// With the scope's order and limit, the update would be an error.
+		scoped := posts.Where("votes", "<", 100).ScopeConditions(draftOrPopularByTitle)
+		if n, err := scoped.Update(ctx, db.Values{"votes": 98}); err != nil || n != 1 {
+			t.Fatalf("the update changed %d rows (%v), want Popular only", n, err)
+		}
+		if got := titles(t, posts.Where("votes", "=", 98)); !slices.Equal(got, []string{"Popular"}) {
+			t.Errorf("the update changed %v, want Popular", got)
+		}
+
+		// The query's own clauses stay.
+		if got := titles(t, posts.OrderByDesc("votes").ScopeConditions(draftOrPopularByTitle)); !slices.Equal(got, []string{"Draft"}) {
+			t.Errorf("the scoped query read %v, want Draft, since Popular's votes changed", got)
+		}
+		kept := posts.OrderByDesc("votes").ScopeConditions(func(q *db.Query) *db.Query {
+			return q.Where("votes", ">", 0).OrderBy("title")
+		})
+		if got := titles(t, kept); len(got) == 0 || got[0] != "Draft" {
+			t.Errorf("the scoped query read %v, want Draft first, by the query's own order", got)
+		}
+	})
+}
+
 func TestNestedScopesPreserveConditionsAndOuterVisibility(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		posts := db.Table("dbtest_posts").On(conn)
