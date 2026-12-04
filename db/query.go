@@ -182,14 +182,16 @@ func (q *Query) conn(ctx context.Context) *DB {
 
 func (q *Query) clone() *Query {
 	c := *q
-	c.columns = slices.Clone(q.columns)
-	c.joins = slices.Clone(q.joins)
-	c.joined = slices.Clone(q.joined)
-	c.wheres = slices.Clone(q.wheres)
-	c.groups = slices.Clone(q.groups)
-	c.havings = slices.Clone(q.havings)
-	c.orders = slices.Clone(q.orders)
-	c.unions = slices.Clone(q.unions)
+	// Share existing clauses. Clipping makes appends allocate their own
+	// backing array. Replacing an existing element requires a copy.
+	c.columns = slices.Clip(q.columns)
+	c.joins = slices.Clip(q.joins)
+	c.joined = slices.Clip(q.joined)
+	c.wheres = slices.Clip(q.wheres)
+	c.groups = slices.Clip(q.groups)
+	c.havings = slices.Clip(q.havings)
+	c.orders = slices.Clip(q.orders)
+	c.unions = slices.Clip(q.unions)
 
 	return &c
 }

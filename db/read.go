@@ -540,7 +540,7 @@ func (q *Query) only(column string) *Query {
 
 	inner := q.clone()
 	inner.orders, inner.limit, inner.offset = nil, nil, 0
-	inner.columns = unique(inner.columns)
+	inner.columns = unique(slices.Clone(inner.columns))
 	wildcard := slices.ContainsFunc(inner.columns, selected.wildcard)
 	name := func(column string) string {
 		i := inner.unionIndex(column)
@@ -731,7 +731,7 @@ func (c *Query) derivedAggregate(ctx context.Context, conn *DB, format, column s
 	if err := c.expandWildcards(ctx, conn); err != nil {
 		return "", err
 	}
-	c.columns = unique(c.columns)
+	c.columns = unique(slices.Clone(c.columns))
 	if column == "" {
 		return format, nil
 	}
