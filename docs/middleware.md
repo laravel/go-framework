@@ -17,6 +17,7 @@
     - [Security headers](#security-headers)
 - [Rate limiting](#rate-limiting)
 - [Cache headers](#cache-headers)
+- [Compression](#compression)
 - [Standard middleware](#standard-middleware)
 
 <a name="introduction"></a>
@@ -450,6 +451,51 @@ With `ETag`, a browser that already has the current version of a response gets a
 
 > [!WARNING]
 > The `web` group sets cookies (like the session cookie) on its responses, and shared caches shouldn't keep a response that sets cookies. Use `Public` only on routes outside the `web` group, such as your API's, and never on a response that shows anything about the signed-in user.
+
+<a name="compression"></a>
+## Compression
+
+The `middleware.Compress` middleware compresses HTTP responses using gzip or deflate based on the client's `Accept-Encoding` header. This reduces bandwidth usage and improves load times for large responses. For example, this compresses all API responses:
+
+```go
+route.Prefix("/api").Middleware(middleware.Compress{}).Group(func(route *routing.Router) {
+	route.Get("/users", users.Index)
+	route.Get("/posts", posts.Index)
+})
+```
+
+By default, only responses larger than 1KB are compressed, since the overhead of compressing tiny responses outweighs the benefit. Only text-based content types are compressed, such as `text/*`, `application/json`, and `application/javascript`. Binary formats like images and videos are skipped.
+
+You may customize the compression level and minimum size:
+
+```go
+middleware.Compress{
+	Level: 9,           // 1-9, default 6 (balanced)
+	MinSize: 2048,      // bytes, default 1024
+}
+```
+
+Higher compression levels produce smaller output but take longer. Level 1 is fastest with less compression, while level 9 gives the best compression but is slowest.
+
+To exclude specific paths or content types from compression:
+
+```go
+middleware.Compress{
+	ExceptPaths: []string{"/health", "/metrics"},
+	ExceptContentTypes: []string{"application/pdf"},
+}
+```
+
+> [!WARNING]
+> By default, `text/html` responses are **not compressed** to protect against BREACH attacks. Compressing HTML pages that contain both CSRF tokens and user-controlled content can leak the token through compression side-channels. Only enable HTML compression if your application has mitigations in place, such as random CSRF token length, rate limiting, or same-site cookies:
+>
+> ```go
+> middleware.Compress{
+>     CompressHTML: true, // Only enable with BREACH mitigations
+> }
+> ```
+
+The middleware automatically handles the technical details: it parses quality values in the `Accept-Encoding` header, adds the `Vary: Accept-Encoding` header for cache correctness, converts strong ETags to weak ones since the body changed, and skips compression for partial content (206 responses) and HEAD requests.
 
 <a name="standard-middleware"></a>
 ## Standard middleware
