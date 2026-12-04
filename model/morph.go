@@ -175,7 +175,7 @@ func (s *schema) hasMorphOn(conn *db.DB, q *db.Query, r *relation, exists bool, 
 			column += " as " + alias
 		}
 
-		return sub.Reselect(column)
+		return sub.Reorder().Reselect(column)
 	}
 
 	if exists {

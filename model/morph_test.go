@@ -355,6 +355,13 @@ func TestHasFiltersThroughPolymorphicRelationships(t *testing.T) {
 		if got := bodies(notOnIntro); !slices.Equal(got, []string{"Nice", "Orphan"}) {
 			t.Errorf("WhereDoesntHave of episodes titled Intro kept %v, want Nice and Orphan", got)
 		}
+		ordered := func(q *model.Builder[Episode]) *model.Builder[Episode] { return q.Distinct().OrderBy("title") }
+		if got := bodies(remarks.WhereHas("commentable", ordered)); !slices.Equal(got, []string{"First", "Second"}) {
+			t.Errorf("WhereHas of distinct episodes in order kept %v, want First and Second", got)
+		}
+		if got := bodies(remarks.WhereDoesntHave("commentable", ordered)); !slices.Equal(got, []string{"Nice", "Orphan"}) {
+			t.Errorf("WhereDoesntHave of distinct episodes in order kept %v, want Nice and Orphan", got)
+		}
 		niceOrOrphan := remarks.Where("body", "=", "Nice").OrDoesntHave("commentable")
 		if got := bodies(niceOrOrphan); !slices.Equal(got, []string{"Nice", "Orphan"}) {
 			t.Errorf("OrDoesntHave kept %v, want Nice and Orphan", got)
