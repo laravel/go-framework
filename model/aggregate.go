@@ -249,7 +249,7 @@ func (s *schema) loadAggregate(ctx context.Context, models []reflect.Value, a ag
 			value = value.Convert(valueType)
 		case a.fn == "count":
 			value, ok = reflect.Zero(valueType), true
-		case a.fn == "exists" && hasKey:
+		case a.fn == "exists":
 			value, ok = reflect.ValueOf(ok && value.Int() > 0).Convert(valueType), true
 		}
 		switch {

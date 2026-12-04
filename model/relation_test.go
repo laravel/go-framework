@@ -2276,3 +2276,57 @@ func TestDoesntHaveAndHasCountPlanAntiJoinOnPostgres(t *testing.T) {
 		}
 	})
 }
+
+type editedArticle struct {
+	ID        int64  `json:"id"`
+	EditorID  *int64 `json:"editor_id"`
+	Title     string `json:"title"`
+	Editor    *User  `model:"belongs_to"`
+	HasEditor *bool  `model:"exists=editor"`
+}
+
+func (editedArticle) TableName() string { return "modeltest_articles" }
+
+func TestWithExistsSetsFalseForNullForeignKey(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		b := related(t, conn)
+
+		articles, err := model.Query[editedArticle]().WithExists("editor").OrderBy("id").Get(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]*bool{}
+		for _, a := range articles {
+			got[a.Title] = a.HasEditor
+		}
+		yes, no := true, false
+		want := map[string]*bool{"Hello": &yes, "Second": &no, "Guest": &no}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("WithExists on nullable belongs_to differs (-want +got):\n%s", diff)
+		}
+
+		// LoadExists also sets false rather than nil when the foreign key is NULL.
+		second, err := model.Find[editedArticle](ctx, b.second.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := model.LoadExists(ctx, &second, "editor"); err != nil {
+			t.Fatal(err)
+		}
+		if second.HasEditor == nil || *second.HasEditor {
+			t.Errorf("LoadExists on nil foreign key = %v, want *false", second.HasEditor)
+		}
+
+		hello, err := model.Find[editedArticle](ctx, b.hello.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := model.LoadExists(ctx, &hello, "editor"); err != nil {
+			t.Fatal(err)
+		}
+		if hello.HasEditor == nil || !*hello.HasEditor {
+			t.Errorf("LoadExists on set foreign key = %v, want *true", hello.HasEditor)
+		}
+	})
+}
