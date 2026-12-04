@@ -4,9 +4,17 @@ import (
 	"strings"
 	"testing"
 
+	driverpkg "github.com/go-sql-driver/mysql"
+
 	"go.laravel.com/db"
 	"go.laravel.com/db/mysql"
 )
+
+func TestDriverCodeReportsMySQLErrorNumber(t *testing.T) {
+	if got := mysql.Driver.Code(&driverpkg.MySQLError{Number: 1064}); got != "1064" {
+		t.Errorf("Code = %q, want 1064", got)
+	}
+}
 
 func TestAnIPv6HostWithoutAPortDialsTheDefaultPort(t *testing.T) {
 	conn, err := db.Open(db.Config{URL: "mysql://root@[::1]/app?timeout=1s"}, mysql.Driver)
