@@ -6,8 +6,8 @@ When upgrading across multiple versions, apply each version section between your
 
 ---
 
-<a name="unreleased"></a>
-## Unreleased
+<a name="v0-2-0"></a>
+## v0.2.0
 
 ### Breaking API changes
 
@@ -58,11 +58,6 @@ Keep the value receivers. A pointer receiver doesn't satisfy the interface. If y
 Laravel also no longer recognizes an `EmailVerified` bool field, or an `EmailVerifiedAt` of type `time.Time` or `sql.NullTime`. Whatever your fields are, `HasVerifiedEmail` now decides.
 
 ---
-
-<a name="v0-1-3"></a>
-## v0.1.3
-
-### Breaking API changes
 
 #### `auth.Ability` and `auth.GuestAbility` receive `context.Context`
 
