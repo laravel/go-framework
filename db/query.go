@@ -758,7 +758,7 @@ func (q *Query) WhereSub(sub *Query, operator string, value any) *Query {
 // comparison returns the condition that left compares with value, where
 // nil, or a nil pointer such as (*int)(nil), is NULL.
 func comparison(conn *DB, left Expr, op string, value any) (Expr, error) {
-	if rv := reflect.ValueOf(value); value == nil || rv.Kind() == reflect.Pointer && rv.IsNil() {
+	if isNil(value) {
 		switch op {
 		case "=":
 			return Expr{SQL: left.SQL + " is null", Args: left.Args}, nil
@@ -769,6 +769,16 @@ func comparison(conn *DB, left Expr, op string, value any) (Expr, error) {
 	operand, err := conn.operand(value)
 
 	return Expr{SQL: left.SQL + " " + op + " " + operand.SQL, Args: append(slices.Clone(left.Args), operand.Args...)}, err
+}
+
+// isNil reports whether value is nil or a typed nil pointer.
+func isNil(value any) bool {
+	if value == nil {
+		return true
+	}
+	rv := reflect.ValueOf(value)
+
+	return rv.Kind() == reflect.Pointer && rv.IsNil()
 }
 
 // WhereDistinctFrom filters rows where column differs from value using
@@ -1232,8 +1242,8 @@ func (q *Query) OrderByDirection(column string, direction Direction) *Query {
 //
 //	db.Table("tickets").InOrderOf("status", "escalated", "open", "pending").OrderBy("id")
 //
-// A nil entry matches SQL NULL, and passing no values leaves the query
-// unchanged. InOrderOf cannot be combined with [Query.CursorPaginate] or
+// A nil entry or nil pointer matches SQL NULL, and passing no values leaves the
+// query unchanged. InOrderOf cannot be combined with [Query.CursorPaginate] or
 // [Query.Union].
 func (q *Query) InOrderOf(column string, values ...any) *Query {
 	if len(values) == 0 {
@@ -1250,7 +1260,7 @@ func (q *Query) InOrderOf(column string, values ...any) *Query {
 		var args []any
 		sb.WriteString("case")
 		for i, value := range values {
-			if value == nil {
+			if isNil(value) {
 				fmt.Fprintf(&sb, " when %s is null then %d", left, i)
 				continue
 			}
