@@ -56,6 +56,12 @@ The view renders right after your handler returns. If the view doesn't exist, or
 
 For a static page that needs no handler logic or data of its own, register it directly in `routes/web.go` with [`route.View("/about", "about", nil)`](routing.md#view-and-inertia-routes).
 
+You may also create a view with the `make:view` command, which writes an empty template to `resources/views`. Dots in the name stand for directories, so this command writes `resources/views/posts/index.html`:
+
+```shell
+laravel make:view posts.index
+```
+
 <a name="nested-view-directories"></a>
 ### Nested view directories
 

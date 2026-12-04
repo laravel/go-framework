@@ -6,6 +6,7 @@
     - [Redirect routes](#redirect-routes)
     - [View and Inertia routes](#view-and-inertia-routes)
     - [Listing your routes](#listing-your-routes)
+    - [Adding routes from the console](#adding-routes-from-the-console)
 - [Route parameters](#route-parameters)
     - [Optional parameters](#optional-parameters)
     - [Restricting parameter values](#restricting-parameter-values)
@@ -220,6 +221,17 @@ laravel route:list
 ```
 
 You may also add a few options to the command. `--middleware` (or `-v`) shows each route's middleware, and `--json` prints the list as JSON for scripts and other tools. To see only some of your routes, filter the list by URI with `--path=admin`, by name with `--name=users`, by handler with `--handler=photos`, or by method with `--method=POST`.
+
+<a name="adding-routes-from-the-console"></a>
+### Adding routes from the console
+
+The `make:route` command adds a route to the `Web` function in `routes/web.go`, before its [fallback route](#fallback-routes), and imports the handler's package. Pass the route's method, its path, and its handler, which names the handler's package under `handlers/` and the handler's function:
+
+```shell
+laravel make:route GET /posts/{post} posts.Show --name=posts.show
+```
+
+This adds `route.Get("/posts/{post}", posts.Show).Name("posts.show")` to `routes/web.go`. A handler in a nested package, such as `handlers/admin/users`, is named `admin/users.Index`. The handler needs to exist before you add its route, and `make:route` won't add a second route for a method and path that `routes/web.go` already registers.
 
 <a name="route-parameters"></a>
 ## Route parameters
