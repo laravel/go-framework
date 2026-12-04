@@ -1107,3 +1107,186 @@ func TestAuthorizeForChecksAnySubject(t *testing.T) {
 		t.Errorf("nil subject status = %d (%v), want 403", web.StatusOf(err), err)
 	}
 }
+
+type Staff struct {
+	ID            int64     `json:"id"`
+	Name          string    `json:"name"`
+	Email         string    `json:"email"`
+	Password      string    `json:"-"`
+	RememberToken *string   `json:"-"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+func (s Staff) MailAddress() mail.Address {
+	return mail.Address{Name: s.Name, Email: s.Email}
+}
+
+func createStaff(ctx context.Context) error {
+	return db.From(ctx).Schema().Create(ctx, "staff", func(table *db.Blueprint) {
+		table.ID()
+		table.String("name")
+		table.String("email").Unique()
+		table.String("password")
+		table.RememberToken()
+		table.Timestamps()
+	})
+}
+
+// twoGuards returns options whose routes log users in through the default
+// guard and staff through the guard named "staff", under /staff.
+func twoGuards() laravel.Options {
+	app := options()
+	app.Migrations = append(app.Migrations, db.Migration{Name: "0002_create_staff_table", Run: createStaff})
+	app.Middleware = nil
+	app.Routes.Web = func(route *routing.Router, cfg *config.Config) {
+		guards := map[string]*routing.Router{
+			"":       route.Middleware(auth.Session[User]{}),
+			"/staff": route.Prefix("/staff").Middleware(auth.Session[Staff]{}.Named("staff")),
+		}
+		for _, guarded := range guards {
+			guarded.Post("/login", func(r *web.Request) *web.Response {
+				form, err := r.Validate[login]()
+				if err != nil {
+					return web.Fail(err)
+				}
+				if err := auth.Attempt(r, form.Email, form.Password, form.Remember); err != nil {
+					return web.Fail(err)
+				}
+
+				return web.Text("logged in")
+			})
+			guarded.Post("/password", func(r *web.Request) *web.Response {
+				form, err := r.Validate[changePassword]()
+				if err != nil {
+					return web.Fail(err)
+				}
+				if err := auth.UpdatePassword(r, form.Password); err != nil {
+					return web.Fail(err)
+				}
+
+				return web.Text("updated")
+			})
+		}
+		guards[""].Get("/whoami", func(r *web.Request) *web.Response {
+			if user := auth.User[User](r); user != nil {
+				return web.Text(user.Name)
+			}
+
+			return web.Text("guest")
+		})
+		guards["/staff"].Post("/forgot-password", func(r *web.Request) *web.Response {
+			var body struct {
+				Email string `json:"email"`
+			}
+			if err := r.BindInto(&body); err != nil {
+				return web.Fail(err)
+			}
+			if err := auth.SendResetLink[Staff](r, body.Email); err != nil {
+				return web.Fail(err)
+			}
+
+			return web.Text("sent")
+		})
+		guards["/staff"].Get("/reset-password/{token}", func(*web.Request) *web.Response { return web.Text("reset") }).Name("password.reset")
+		guards["/staff"].Post("/reset-password", func(r *web.Request) *web.Response {
+			var body struct {
+				Email    string `json:"email"`
+				Token    string `json:"token"`
+				Password string `json:"password"`
+			}
+			if err := r.BindInto(&body); err != nil {
+				return web.Fail(err)
+			}
+			staff, err := auth.ResetPassword[Staff](r, body.Email, body.Token, body.Password)
+			if err != nil {
+				return web.Fail(err)
+			}
+
+			return web.Text("reset " + staff.Name)
+		})
+		guards["/staff"].Get("/whoami", func(r *web.Request) *web.Response {
+			if staff := auth.User[Staff](r); staff != nil {
+				return web.Text(staff.Name)
+			}
+
+			return web.Text("guest")
+		})
+	}
+
+	return app
+}
+
+func createStaffMember(t *testing.T, client *laraveltest.Client, name, email, password string) {
+	t.Helper()
+
+	hashed, err := hash.Hasher{Rounds: hash.MinRounds}.Make(password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := model.Create(client.Context(), &Staff{Name: name, Email: email, Password: hashed}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNamedSessionGuardsKeepTheirUsersApart(t *testing.T) {
+	client := laraveltest.New(t, twoGuards(), laraveltest.RefreshDatabase)
+	createUser(t, client, "Taylor", "taylor@laravel.com", "secret")
+	createStaffMember(t, client, "Abigail", "abigail@laravel.com", "staff-secret")
+
+	client.Post("/login", url.Values{"email": {"taylor@laravel.com"}, "password": {"secret"}, "remember": {"1"}}).AssertOK()
+	staff := client.Post("/staff/login", url.Values{"email": {"abigail@laravel.com"}, "password": {"staff-secret"}, "remember": {"1"}}).AssertOK()
+	if staff.Cookie("remember_staff") == nil {
+		t.Errorf("the staff guard's remember cookie isn't named remember_staff")
+	}
+
+	client.Get("/whoami").AssertSee("Taylor")
+	client.Get("/staff/whoami").AssertSee("Abigail")
+
+	client.SetCookie(laraveltest.Config().Session.Cookie, "")
+	client.Get("/whoami").AssertSee("Taylor")
+	client.Get("/staff/whoami").AssertSee("Abigail")
+}
+
+func TestANamedGuardsPasswordChangeKeepsTheDefaultGuardsSessions(t *testing.T) {
+	app := twoGuards()
+	app.Config.Session.Driver = "database"
+	app.Migrations = append(app.Migrations, db.Migration{Name: "0003_create_sessions_table", Run: createSessions})
+	user := laraveltest.New(t, app, laraveltest.RefreshDatabase)
+	staff := user.NewBrowser()
+	createUser(t, user, "Taylor", "taylor@laravel.com", "secret")
+	createStaffMember(t, user, "Abigail", "abigail@laravel.com", "staff-secret")
+
+	user.Post("/login", url.Values{"email": {"taylor@laravel.com"}, "password": {"secret"}}).AssertOK()
+	staff.Post("/staff/login", url.Values{"email": {"abigail@laravel.com"}, "password": {"staff-secret"}}).AssertOK()
+	staff.Post("/staff/password", url.Values{"current_password": {"staff-secret"}, "password": {"new-secret"}}).AssertOK()
+
+	staff.Get("/staff/whoami").AssertSee("Abigail")
+	user.Get("/whoami").AssertSee("Taylor")
+}
+
+func TestANamedGuardsPasswordResetKeepsTheDefaultGuardsSessions(t *testing.T) {
+	app := twoGuards()
+	app.Config.Session.Driver = "database"
+	app.Migrations = append(app.Migrations, db.Migration{Name: "0003_create_sessions_table", Run: createSessions})
+	user := laraveltest.New(t, app, laraveltest.RefreshDatabase)
+	fake := mailtest.New(user)
+	staff := user.NewBrowser()
+	createUser(t, user, "Taylor", "taylor@laravel.com", "secret")
+	createStaffMember(t, user, "Abigail", "abigail@laravel.com", "staff-secret")
+
+	user.Post("/login", url.Values{"email": {"taylor@laravel.com"}, "password": {"secret"}}).AssertOK()
+	staff.Post("/staff/forgot-password", url.Values{"email": {"abigail@laravel.com"}}).AssertOK()
+	links := resetLinks(fake)
+	if len(links) != 1 {
+		t.Fatalf("sent %d reset links, want one", len(links))
+	}
+	link, err := url.Parse(links[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := strings.TrimPrefix(link.Path, "/staff/reset-password/")
+	staff.Post("/staff/reset-password", url.Values{"email": {"abigail@laravel.com"}, "token": {token}, "password": {"new-secret"}}).AssertOK().AssertSee("reset Abigail")
+
+	user.Get("/whoami").AssertSee("Taylor")
+}
