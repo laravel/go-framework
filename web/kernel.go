@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 
 	"go.laravel.com/config"
@@ -69,6 +70,8 @@ type Kernel struct {
 	// Tracer creates OpenTelemetry server spans for requests. When nil,
 	// tracing is disabled.
 	Tracer trace.Tracer
+	// RequestDuration records completed HTTP requests when configured.
+	RequestDuration metric.Float64Histogram
 	// Background runs tasks scheduled with [Request.Background] and tracks
 	// them for graceful shutdown. When nil, tasks run in untracked goroutines.
 	Background func(ctx context.Context, work func(ctx context.Context))
@@ -133,6 +136,8 @@ func (k *Kernel) ServeHTTP(w http.ResponseWriter, hr *http.Request) {
 	r := k.request(hr)
 	status := http.StatusInternalServerError
 	spanStatus := status
+	responseStatus := 0
+	var written *statusWriter
 	// Outside local development, the platform's access logs already record
 	// each request.
 	level := slog.LevelDebug
@@ -144,6 +149,10 @@ func (k *Kernel) ServeHTTP(w http.ResponseWriter, hr *http.Request) {
 		// Cleanup happens after the visitor has the response, so it stays
 		// out of the duration.
 		elapsed := time.Since(started)
+		if responseStatus == 0 && written != nil {
+			responseStatus = written.status
+		}
+		k.recordRequestDuration(r, elapsed, responseStatus, spanStatus, status == statusClientClosed)
 		r.state.cancel()
 		r.state.finish(w)
 		r.state.captured.record(func() { r.state.captured.answered = true })
@@ -180,10 +189,11 @@ func (k *Kernel) ServeHTTP(w http.ResponseWriter, hr *http.Request) {
 		res.Header.Set(RequestIDHeader, r.ID())
 	}
 
-	written := &statusWriter{ResponseWriter: w}
+	written = &statusWriter{ResponseWriter: w}
 	res.write(written, r)
 	status = cmp.Or(written.status, res.status())
 	spanStatus = status
+	responseStatus = status
 	// The visitor may also leave after the handler has returned, part way
 	// through a stream or a download. The server ends the request's context
 	// when it notices, but a file sent with sendfile fails without telling

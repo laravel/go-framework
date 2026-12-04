@@ -440,6 +440,7 @@ type App struct {
 	// stopTracing exports the spans still waiting, or is nil when the
 	// tracer provider has no Shutdown.
 	stopTracing func(ctx context.Context) error
+	stopMetrics func(ctx context.Context) error
 }
 
 // New builds an [App] from options. It returns an error joining every startup
@@ -661,6 +662,10 @@ func New(options Options) (*App, error) {
 		_ = app.Close()
 		return nil, err
 	}
+	if err := app.startMetrics(cfg); err != nil {
+		_ = app.Close()
+		return nil, err
+	}
 	if options.Services != nil {
 		// The environment's problems before now stopped New above, so any
 		// problem now is a variable that the services read.
@@ -715,12 +720,12 @@ func (a *App) Context(ctx context.Context) context.Context {
 	return ctx
 }
 
-// Close flushes pending trace spans (up to five seconds), waits up to five
+// Close flushes pending telemetry (up to five seconds per signal), waits up to five
 // seconds for buffered Laravel Cloud log lines, and closes the application's
 // database pools, Redis clients, queue connections, and daily log files. It
 // returns any errors joined with [errors.Join].
 func (a *App) Close() error {
-	errs := []error{a.shutDownTracing(), a.db.Close(), a.queue.Close(), a.redis.Close()}
+	errs := []error{a.shutDownTracing(), a.shutDownMetrics(), a.db.Close(), a.queue.Close(), a.redis.Close()}
 	for _, conn := range a.connections {
 		errs = append(errs, conn.Close())
 	}
