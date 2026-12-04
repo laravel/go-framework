@@ -27,16 +27,22 @@ type group struct {
 	Items []any
 }
 
-// elements returns a list's items and their type. A nil list has no items.
-func elements(list any) (reflect.Type, []reflect.Value, error) {
+// listValue returns the underlying slice or array, or the zero Value for nil.
+func listValue(list any) (reflect.Value, error) {
 	v := indirect(reflect.ValueOf(list))
-	if !v.IsValid() {
-		return nil, nil, nil
-	}
-	if v.Kind() != reflect.Slice && v.Kind() != reflect.Array {
-		return nil, nil, fmt.Errorf("a list is needed, not %T", list)
+	if v.IsValid() && v.Kind() != reflect.Slice && v.Kind() != reflect.Array {
+		return reflect.Value{}, fmt.Errorf("a list is needed, not %T", list)
 	}
 
+	return v, nil
+}
+
+// elements returns a list's items and their type. A nil list has no items.
+func elements(list any) (reflect.Type, []reflect.Value, error) {
+	v, err := listValue(list)
+	if err != nil || !v.IsValid() {
+		return nil, nil, err
+	}
 	items := make([]reflect.Value, v.Len())
 	for i := range items {
 		items[i] = v.Index(i)
@@ -159,22 +165,22 @@ func join(separator string, list any) (string, error) {
 
 // first returns a list's first item, or nil for an empty list.
 func first(list any) (any, error) {
-	_, items, err := elements(list)
-	if err != nil || len(items) == 0 {
+	v, err := listValue(list)
+	if !v.IsValid() || v.Len() == 0 {
 		return nil, err
 	}
 
-	return items[0].Interface(), nil
+	return v.Index(0).Interface(), nil
 }
 
 // last returns a list's last item, or nil for an empty list.
 func last(list any) (any, error) {
-	_, items, err := elements(list)
-	if err != nil || len(items) == 0 {
+	v, err := listValue(list)
+	if !v.IsValid() || v.Len() == 0 {
 		return nil, err
 	}
 
-	return items[len(items)-1].Interface(), nil
+	return v.Index(v.Len() - 1).Interface(), nil
 }
 
 // sortList returns a list sorted by its items, or by a field of each, which
