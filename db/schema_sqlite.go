@@ -325,6 +325,15 @@ func (t *sqliteTable) rebuildSQL(b *Blueprint) []string {
 	if len(columns) > 0 {
 		statements = append(statements, "insert into "+temporary+" ("+strings.Join(columns, ", ")+") select "+strings.Join(sources, ", ")+" from "+table)
 	}
+	// The new table's sequence starts at its largest copied key, so it would
+	// hand out the keys of deleted rows again. SQLite only has the sequence
+	// table once some table uses autoincrement.
+	if slices.ContainsFunc(t.items, func(item sqliteItem) bool { return containsWord(item.sql, "autoincrement") }) {
+		statements = append(statements,
+			"delete from sqlite_sequence where name = "+b.literal("__temp__"+t.name),
+			"insert into sqlite_sequence (name, seq) select "+b.literal("__temp__"+t.name)+", seq from sqlite_sequence where name = "+b.literal(t.name)+" collate nocase",
+		)
+	}
 	// The legacy setting renames the table without checking the views that
 	// refer to it, which have no table until the rename.
 	statements = append(statements,

@@ -475,6 +475,37 @@ func TestSQLiteRebuildsKeepTheRowsThatReferToTheTable(t *testing.T) {
 	}
 }
 
+func TestSQLiteRebuildsKeepTheAutoincrementSequence(t *testing.T) {
+	conn := open(t, "sqlite:"+t.TempDir()+"/sequence.sqlite")
+	ctx := conn.Context(t.Context())
+	create(t, conn, "things", func(table *db.Blueprint) {
+		table.ID()
+		table.String("title")
+	})
+	things := db.Table("things").On(conn)
+	if err := things.Insert(ctx, db.Values{"title": "a"}, db.Values{"title": "b"}, db.Values{"title": "c"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := things.Where("id", "=", 3).Delete(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	err := conn.Schema().Alter(ctx, "things", func(table *db.Blueprint) {
+		table.String("title").Length(50).Nullable().Change()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	id, err := things.InsertGetID(ctx, db.Values{"title": "d"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id != 4 {
+		t.Errorf("the next id is %d, want 4: a deleted row's id came back", id)
+	}
+}
+
 func TestSQLiteRebuildsFailWhenTheyLeaveOrphans(t *testing.T) {
 	conn := open(t, "sqlite:"+t.TempDir()+"/orphans.sqlite")
 	ctx := conn.Context(t.Context())
