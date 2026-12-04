@@ -10,6 +10,21 @@ import (
 	"go.laravel.com/internal/dot"
 )
 
+func TestGetIndexesSlicesOnlyByCanonicalIndices(t *testing.T) {
+	data := map[string]any{"cart": map[string]any{"items": []any{"apple", "pear"}}}
+
+	for path, want := range map[string]any{"cart.items.0": "apple", "cart.items.1": "pear"} {
+		if got, ok := dot.Get(data, path); !ok || got != want {
+			t.Errorf("Get(%q) = %v, %v; want %v, true", path, got, ok, want)
+		}
+	}
+	for _, path := range []string{"cart.items.01", "cart.items.+1", "cart.items.-0", "cart.items.2", "cart.items.-1", "cart.items. 1"} {
+		if got, ok := dot.Get(data, path); ok {
+			t.Errorf("Get(%q) = %v, true; want nothing, as Forget finds nothing there", path, got)
+		}
+	}
+}
+
 func TestForgetHandlesNestedMapsAndConcreteSliceIndices(t *testing.T) {
 	data := map[string]any{
 		"cards": []any{
