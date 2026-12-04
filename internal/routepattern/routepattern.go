@@ -6,6 +6,7 @@ package routepattern
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strings"
 )
@@ -63,4 +64,14 @@ func Parse(part string) (name, field string, kind Kind, err error) {
 // IsHostLabel reports whether label is one non-empty label of a host name.
 func IsHostLabel(label string) bool {
 	return label != "" && strings.Trim(label, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") == ""
+}
+
+// EscapeSegment escapes one path segment for a URL. A "." or ".." segment is
+// written as %2E or %2E%2E, since browsers resolve dot segments away (RFC 3986
+// section 5.2.4) and the URL would point somewhere else.
+func EscapeSegment(segment string) string {
+	if segment == "." || segment == ".." {
+		return strings.Repeat("%2E", len(segment))
+	}
+	return url.PathEscape(segment)
 }

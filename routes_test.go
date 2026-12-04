@@ -50,6 +50,30 @@ func TestClientRouteHelpers(t *testing.T) {
 	client.Get(client.TemporarySignedRoute("invite", time.Hour, "code", "abc")).AssertOK().AssertSee("invited:abc")
 }
 
+func TestDotSegmentParametersRouteBackToTheirRoute(t *testing.T) {
+	client := laraveltest.New(t, laravel.Options{
+		Routes: laravel.Routes{
+			Web: func(route *routing.Router, _ *config.Config) {
+				route.Get("/posts/{post}", func(r *web.Request) *web.Response {
+					return web.Text("post:" + r.PathValue("post"))
+				}).Name("posts.show")
+				route.Get("/files/{path...}", func(r *web.Request) *web.Response {
+					return web.Text("file:" + r.PathValue("path"))
+				}).Name("files")
+				route.Middleware(middleware.ValidateSignature{}).
+					Get("/unsubscribe/{user}", func(r *web.Request) *web.Response {
+						return web.Text("unsubscribed:" + r.PathValue("user"))
+					}).Name("unsubscribe")
+			},
+		},
+	})
+
+	client.Get(client.Route("posts.show", "post", "..")).AssertOK().AssertSee("post:..")
+	client.Get(client.Route("posts.show", "post", ".")).AssertOK().AssertSee("post:.")
+	client.Get(client.Route("files", "path", "../../admin")).AssertOK().AssertSee("file:../../admin")
+	client.Get(client.SignedRoute("unsubscribe", "user", "..")).AssertOK().AssertSee("unsubscribed:..")
+}
+
 func TestPathInt64AndCookieValue(t *testing.T) {
 	client := laraveltest.New(t, laravel.Options{
 		Routes: laravel.Routes{

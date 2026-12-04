@@ -3,7 +3,6 @@ package routing
 import (
 	"errors"
 	"fmt"
-	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -161,7 +160,7 @@ func destination(to string, r *web.Request) string {
 		filled.WriteString(before)
 
 		if suffix != "..." {
-			filled.WriteString(url.PathEscape(value))
+			filled.WriteString(routepattern.EscapeSegment(value))
 			continue
 		}
 		// A leading slash in a wildcard came from an encoded %2F; keeping it
@@ -171,7 +170,7 @@ func destination(to string, r *web.Request) string {
 		if rest := value[leading:]; rest != "" {
 			segments := strings.Split(rest, "/")
 			for i, segment := range segments {
-				segments[i] = url.PathEscape(segment)
+				segments[i] = routepattern.EscapeSegment(segment)
 			}
 			filled.WriteString(strings.Join(segments, "/"))
 		}

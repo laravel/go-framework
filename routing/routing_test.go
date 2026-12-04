@@ -296,6 +296,8 @@ func TestRedirectsReuseTheRoutesParameters(t *testing.T) {
 	client.Get("/old").AssertHeader("Location", "/posts?from=old")
 	client.Get("/old/2").AssertHeader("Location", "/posts/2?from=old")
 	client.Get("/start").AssertHeader("Location", "/")
+	client.Get("/u/%2E%2E").AssertHeader("Location", "/users/%2E%2E/profile")
+	client.Get("/blog/a/%2E%2E/b").AssertHeader("Location", "https://blog.example.com/a/%2E%2E/b")
 }
 
 func TestWildcardRedirectsCannotEscapeToAnotherHost(t *testing.T) {

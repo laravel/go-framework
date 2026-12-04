@@ -407,11 +407,11 @@ func fill(pattern string, params Params) (string, error) {
 		case kind == routepattern.Wildcard:
 			parts := strings.Split(value, "/")
 			for i, part := range parts {
-				parts[i] = url.PathEscape(part)
+				parts[i] = routepattern.EscapeSegment(part)
 			}
 			filled = append(filled, strings.Join(parts, "/"))
 		default:
-			filled = append(filled, url.PathEscape(value))
+			filled = append(filled, routepattern.EscapeSegment(value))
 		}
 	}
 

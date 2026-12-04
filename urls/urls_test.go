@@ -57,6 +57,11 @@ func TestRoute(t *testing.T) {
 		{"archive", Params{"year": 2026, "month": 11}, "http://localhost/archive/2026/11"},
 		{"archive", Params{"year": nil, "tab": nil, "page": 2}, "http://localhost/archive?page=2"},
 		{"files", Params{"path": "docs/read me.txt"}, "http://localhost/files/docs/read%20me.txt"},
+		{"users.show", Params{"user": ".."}, "http://localhost/users/%2E%2E"},
+		{"users.show", Params{"user": "."}, "http://localhost/users/%2E"},
+		{"users.show", Params{"user": "..."}, "http://localhost/users/..."},
+		{"files", Params{"path": "../../admin"}, "http://localhost/files/%2E%2E/%2E%2E/admin"},
+		{"files", Params{"path": "a/./b"}, "http://localhost/files/a/%2E/b"},
 		{"tenant.home", Params{"account": "Acme"}, "http://acme.example.com/dashboard"},
 	}
 
