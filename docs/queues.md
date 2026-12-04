@@ -829,7 +829,7 @@ The lock's cache key is `laravel-queue-overlap:`, followed by the job's [name](#
 queue.WithoutOverlapping("credit-scores", queue.Shared())
 
 key := queue.OverlapKey(jobs.UpdateCreditScore{}, "42")
-err := cache.RestoreLock(ctx, key, "").ForceRelease(ctx)
+err := cache.ForceReleaseLock(ctx, key)
 ```
 
 The lock only prevents overlaps across workers that share a cache store, so use a shared store such as Redis or the database when running workers on more than one server.

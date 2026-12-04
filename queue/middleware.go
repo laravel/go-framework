@@ -115,7 +115,7 @@ func WithoutOverlapping(key string, options ...OverlapOption) Middleware {
 // to inspect or release the lock with the queue's cache:
 //
 //	key := queue.OverlapKey(jobs.UpdateCreditRating{}, "42")
-//	err := cache.RestoreLock(ctx, key, "").ForceRelease(ctx)
+//	err := cache.ForceReleaseLock(ctx, key)
 func OverlapKey(job any, key string, options ...OverlapOption) string {
 	name := ""
 	if named, ok := job.(interface{ JobName() string }); ok {
