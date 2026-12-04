@@ -139,7 +139,8 @@ func (f *Factory[M]) Sequence(state func(fake *Faker, m *M, i int)) *Factory[M] 
 //
 //	factories.Comment.For("commentable", factories.Video)
 //
-// The created model stores a copy of its parent in the relationship field.
+// The created model stores a copy of its parent in the relationship field,
+// holding the relationships that the parent's factory wrote.
 // Calling For again for the same relationship replaces the previous entry. If a
 // state already sets the foreign key directly, For skips creating a parent.
 //
@@ -209,7 +210,7 @@ func (f *Factory[M]) HasWith[R any](relation string, count int, children *Factor
 func (f *Factory[M]) has[R any](relation string, count int, children *Factory[R], values func(i int) db.Values) *Factory[M] {
 	g := f.clone()
 	g.children = append(g.children, child[M]{
-		loads: append([]string{relation}, prefixed(relation, children.loads())...),
+		loads: slices.Concat([]string{relation}, prefixed(relation, children.relations()), prefixed(relation, children.loads())),
 		create: func(ctx context.Context, fake *Faker, recycled pool, m *M) error {
 			recycled = recycled.with(children.recycled)
 			relate := func(r *R) error { return model.Relate(m, relation, r) }
@@ -369,6 +370,9 @@ func (f *Factory[M]) CreateMany(ctx context.Context, count int, states ...func(m
 			models[i] = m
 		}
 		if len(f.children) > 0 {
+			if err := model.LoadManyMissing(ctx, models, f.relations()...); err != nil {
+				return err
+			}
 			return model.LoadMany(ctx, models, f.loads()...)
 		}
 
@@ -506,6 +510,9 @@ func (f *Factory[M]) finish(ctx context.Context, fake *Faker, recycled pool, m *
 		return nil
 	}
 	if len(f.children) > 0 {
+		if err := model.LoadMissing(ctx, m, f.relations()...); err != nil {
+			return err
+		}
 		if err := model.Load(ctx, m, f.loads()...); err != nil {
 			return err
 		}
@@ -524,23 +531,35 @@ func (f *Factory[M]) modelType() reflect.Type {
 }
 
 // createAny creates a model as the parent of another factory's model, with
-// that factory's recycled models.
+// that factory's recycled models, holding the relationships it wrote.
 func (f *Factory[M]) createAny(ctx context.Context, fake *Faker, recycled pool) (any, error) {
 	m, err := f.create(ctx, fake, recycled.with(f.recycled), 0, nil, nil, model.Create[M])
 	if err != nil {
+		return nil, err
+	}
+	if err := model.Load(ctx, &m, f.loads()...); err != nil {
 		return nil, err
 	}
 
 	return m, nil
 }
 
-// loads returns the relationship paths that the factory writes: its
-// parents' and its children's, and theirs in turn.
+// relations returns the names of the factory's parent relationships. A
+// model already holds the parents that For gave it, so loading these with
+// LoadMissing reads only the parents whose keys a state set.
+func (f *Factory[M]) relations() []string {
+	relations := make([]string, len(f.parents))
+	for i, p := range f.parents {
+		relations[i] = p.relation
+	}
+
+	return relations
+}
+
+// loads returns the relationship paths that the factory's children write,
+// and theirs in turn.
 func (f *Factory[M]) loads() []string {
 	var loads []string
-	for _, p := range f.parents {
-		loads = append(loads, p.relation)
-	}
 	for _, child := range f.children {
 		for _, load := range child.loads {
 			if !slices.Contains(loads, load) {
