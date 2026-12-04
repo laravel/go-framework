@@ -731,6 +731,7 @@ func TestOrderingByListsRandomlyAndAgain(t *testing.T) {
 			{"reorder", posts.Latest("votes").Reorder().OrderBy("title"), []string{"Draft", "Hello", "Popular"}},
 			{"for page", posts.OrderBy("id").ForPage(2, 2), []string{"Draft"}},
 			{"for page zero", posts.OrderBy("id").ForPage(0, 2), []string{"Hello", "Popular"}},
+			{"for a page too far to count", posts.OrderBy("id").ForPage(1<<62, 100), []string{}},
 			{"direction", posts.OrderByDirection("votes", db.Desc), []string{"Draft", "Popular", "Hello"}},
 		}
 		for _, c := range cases {

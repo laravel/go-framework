@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"fmt"
+	"math"
 	"reflect"
 	"regexp"
 	"slices"
@@ -1358,7 +1359,13 @@ func (q *Query) Offset(n int) *Query {
 // rows per page. For example, ForPage(3, 15) is equivalent to
 // Limit(15).Offset(30). Page numbers below 1 are treated as page 1.
 func (q *Query) ForPage(page, perPage int) *Query {
-	return q.Offset((max(page, 1) - 1) * max(perPage, 0)).Limit(perPage)
+	before, size := max(page, 1)-1, max(perPage, 0)
+	offset := math.MaxInt
+	if size == 0 || before <= math.MaxInt/size {
+		offset = before * size
+	}
+
+	return q.Offset(offset).Limit(perPage)
 }
 
 // LimitPer applies [Query.Limit] and [Query.Offset] independently to each
