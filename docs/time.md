@@ -168,7 +168,7 @@ if date.IsBetween(date.Now(r), startsAt, endsAt) {
 <a name="the-time-between-dates"></a>
 ### The time between dates
 
-To show how many days a trial has left, count the whole days until it ends with `date.DiffInDays`, the whole months with `date.DiffInMonths`, or the whole years with `date.DiffInYears`. The result is negative when the second time is earlier. Both follow the calendar rather than counting hours, so a 23-hour day across a daylight saving change still counts as one day:
+To show how many days a trial has left, count the whole days until it ends with `date.DiffInDays`, the whole months with `date.DiffInMonths`, or the whole years with `date.DiffInYears`. The result is negative when the second time is earlier. All three follow the calendar rather than counting hours, so a 23-hour day across a daylight saving change still counts as one day:
 
 ```go
 trialEndsAt := user.CreatedAt.AddDate(0, 0, 30)
