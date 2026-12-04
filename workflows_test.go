@@ -1045,6 +1045,47 @@ func TestAStepFailsWhenItOutlivesItsTimeout(t *testing.T) {
 	}
 }
 
+// lateFlow runs a step that ignores its context and finishes after the
+// deadline of the job advancing it, the way a long call outlives the queue's
+// job timeout.
+type lateFlow struct {
+	Key   string    `json:"key"`
+	Until time.Time `json:"until"`
+}
+
+func (l lateFlow) Handle(run *workflow.Run) error {
+	return run.Do("call the late API", func(ctx context.Context) error {
+		note(l.Key, "called")
+		time.Sleep(time.Until(l.Until) + 20*time.Millisecond)
+
+		return nil
+	})
+}
+
+func TestAStepFinishesWhenItOutlivesTheAdvanceJobsDeadline(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
+		cfg.Queue.Default = "sync"
+		client := laraveltest.New(t, databaseWorkflows(t, cfg, conn, lateFlow{}))
+
+		key := noteKey(t)
+		until := time.Now().Add(250 * time.Millisecond)
+		ctx, cancel := context.WithDeadline(client.Context(), until)
+		defer cancel()
+
+		id, err := workflow.Start(ctx, lateFlow{Key: key, Until: until})
+		if err != nil {
+			t.Fatal(err)
+		}
+		info, found, err := workflow.Find(client.Context(), id)
+		if err != nil || !found || info.Status != workflow.Completed {
+			t.Errorf("the run is %+v, %v, %v, want completed", info, found, err)
+		}
+		if got := strings.Join(noted(key), ","); got != "called" {
+			t.Errorf("the step noted %q, want it called once", got)
+		}
+	})
+}
+
 func TestStartingAndResumingARunContinueTheCallersTrace(t *testing.T) {
 	options := laravel.Options{Workflows: []any{approvalFlow{}}}
 	options.Routes.Web = func(route *routing.Router, _ *config.Config) {

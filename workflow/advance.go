@@ -376,6 +376,10 @@ func (advanceJob) JobOptions() queue.Options {
 }
 
 func (j advanceJob) Handle(ctx context.Context) error {
+	// The step's own Timeout bounds it, and the lease keeps other advances
+	// out, so the advance doesn't end with the job's deadline.
+	ctx = context.WithoutCancel(ctx)
+
 	return from(ctx, "the workflow advance job").wake(ctx, j.RunID)
 }
 
