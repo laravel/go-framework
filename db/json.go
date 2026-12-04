@@ -2,6 +2,7 @@ package db
 
 import (
 	"cmp"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
 	"reflect"
@@ -235,9 +236,12 @@ func (q *Query) jsonContains(column string, value any, negated bool) *Query {
 	if err != nil {
 		return q.fail(fmt.Errorf("db: the value a JSON document should contain can't be JSON: %w", err))
 	}
-	var decoded any
-	if err := json.Unmarshal(encoded, &decoded); err != nil {
-		return q.fail(err)
+	// SQLite has no containment, so an array needs each of its elements.
+	elements := []jsontext.Value{encoded}
+	if elements[0].Kind() == '[' {
+		if err := json.Unmarshal(encoded, &elements); err != nil {
+			return q.fail(err)
+		}
 	}
 
 	not := ""
@@ -259,19 +263,16 @@ func (q *Query) jsonContains(column string, value any, negated bool) *Query {
 			return Expr{SQL: not + "coalesce(json_contains(" + document + ", ?), 0)", Args: []any{string(encoded)}}, nil
 		}
 
-		// SQLite has no containment, so an array needs each of its elements.
-		elements, ok := decoded.([]any)
-		if !ok {
-			elements = []any{decoded}
-		}
+		// json_extract parses each element as json_each parses the document,
+		// so a number keeps its exact value and an array compares as JSON text.
 		var conditions []string
 		var args []any
 		for _, element := range elements {
-			if _, ok := element.(map[string]any); ok {
+			if element.Kind() == '{' {
 				return Expr{}, fmt.Errorf("db: SQLite can't check that a JSON document at %s contains an object: compare its keys with Where instead", column)
 			}
-			conditions = append(conditions, "exists (select 1 from json_each("+d.document(path)+") where \"json_each\".\"value\" is ?)")
-			args = append(args, eachValue(element))
+			conditions = append(conditions, "exists (select 1 from json_each("+d.document(path)+") where \"json_each\".\"value\" is json_extract(?, '$'))")
+			args = append(args, string(element))
 		}
 		if len(conditions) == 0 {
 			// Every array contains no values, as on the other databases.
@@ -280,18 +281,6 @@ func (q *Query) jsonContains(column string, value any, negated bool) *Query {
 
 		return Expr{SQL: not + "(" + strings.Join(conditions, " and ") + ")", Args: args}, nil
 	})
-}
-
-// eachValue returns an element as SQLite's json_each reports it: a scalar
-// as an SQL value, and an array or an object as JSON text.
-func eachValue(element any) any {
-	switch element.(type) {
-	case []any, map[string]any:
-		encoded, _ := json.Marshal(element)
-		return string(encoded)
-	}
-
-	return element
 }
 
 // WhereJSONContainsKey filters rows whose JSON column contains the final key
