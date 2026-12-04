@@ -104,13 +104,15 @@ You may use SQLite, MySQL, or MariaDB instead. In `bootstrap/app.go`, replace `p
 go mod tidy
 ```
 
-Then point `.env` at your database:
+Then point `.env` at your database, with the line for the database you chose:
 
 ```ini
 DATABASE_URL=sqlite:storage/database.sqlite
+DATABASE_URL=mysql://root@127.0.0.1/laravel
+DATABASE_URL=mariadb://root@127.0.0.1/laravel
 ```
 
-Laravel creates the SQLite file the first time your application connects. Your application's migrations work on every supported database.
+Laravel creates the SQLite file the first time your application connects. MySQL and MariaDB share a driver, but their SQL differs in places, so start the URL with `mariadb://` for a MariaDB server. With `mysql://`, Laravel writes MySQL's SQL, and MariaDB rejects some of it, such as when it saves a session. Your application's migrations work on every supported database.
 
 <a name="running-the-application"></a>
 ### Running the application
