@@ -2007,6 +2007,30 @@ func TestGroupedRelationQueriesIgnoreOrderBy(t *testing.T) {
 			}
 		})
 
+		t.Run("WhereHas and WhereDoesntHave", func(t *testing.T) {
+			distinct := func(q *model.Builder[Article]) *model.Builder[Article] { return q.Distinct() }
+			for name, test := range map[string]struct {
+				query *model.Builder[orderedArticlesUser]
+				want  []string
+			}{
+				"WhereHas":        {model.Query[orderedArticlesUser]().WhereHas("recent_articles", distinct), []string{"Abigail", "Taylor"}},
+				"WhereDoesntHave": {model.Query[orderedArticlesUser]().WhereDoesntHave("recent_articles", distinct), []string{"Nuno"}},
+			} {
+				users, err := test.query.OrderBy("name").Get(ctx)
+				if err != nil {
+					t.Errorf("%s on an ordered relation failed: %v", name, err)
+					continue
+				}
+				got := make([]string, len(users))
+				for i, u := range users {
+					got[i] = u.Name
+				}
+				if diff := cmp.Diff(test.want, got); diff != "" {
+					t.Errorf("%s users differ (-want +got):\n%s", name, diff)
+				}
+			}
+		})
+
 		t.Run("OrderByCount", func(t *testing.T) {
 			users, err := model.Query[orderedArticlesUser]().
 				OrderByCountDesc("recent_articles").

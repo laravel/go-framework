@@ -625,6 +625,7 @@ func (s *schema) has(q *db.Query, path []string, exists bool, query constraint, 
 	case query != nil:
 		sub, _ = query(sub)
 	}
+	sub = sub.Reorder()
 	if exists {
 		return q.WhereIn(s.table+"."+k.local, sub.Reselect(k.remote).WhereNotNull(k.remote))
 	}
