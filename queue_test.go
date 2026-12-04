@@ -1365,6 +1365,67 @@ func TestRetryingAFailedChainInABatchRevivesItsRemainingJobs(t *testing.T) {
 	})
 }
 
+func TestAChainAfterABatchThatAllowsFailuresWaitsForRetries(t *testing.T) {
+	eachQueueDatabase(t, func(t *testing.T, client *laraveltest.Client, conn *db.DB) {
+		ctx := client.Context()
+
+		batchID := func(name string) string {
+			t.Helper()
+			type batchIDRow struct {
+				ID string
+			}
+			rows, err := db.Table("apptest_job_batches").WhereEq("name", name).Select("id").Get[batchIDRow](ctx)
+			if err != nil || len(rows) != 1 {
+				t.Fatalf("looking up batch %q returned %+v, %v", name, rows, err)
+			}
+
+			return rows[0].ID
+		}
+
+		// Single failing job in an AllowFailures batch: the downstream chain waits for retry and runs once.
+		key := noteKey(t) + "/job"
+		if _, err := queue.NewChain(
+			queue.NewBatch(noteJob{Key: key, Note: "a", Fail: 1}, noteJob{Key: key, Note: "b"}).
+				Name(key).AllowFailures().Then(batchNotes{Key: key}).Finally(batchNotes{Key: key}),
+			noteJob{Key: key, Note: "after"},
+		).Dispatch(ctx); err != nil {
+			t.Fatal(err)
+		}
+
+		client.Command("queue:work --stop-when-empty").AssertSuccessful()
+		if want := []string{"a", "failed: a failed", "b", "finally cancelled=false"}; !slices.Equal(noted(key), want) {
+			t.Fatalf("noted %q before retry, want after to wait while the batch has failures", noted(key))
+		}
+
+		client.Command("queue:retry-batch " + batchID(key)).AssertSuccessful()
+		client.Command("queue:work --stop-when-empty").AssertSuccessful()
+		if want := []string{"a", "failed: a failed", "b", "finally cancelled=false", "a", "then 2/2", "after"}; !slices.Equal(noted(key), want) {
+			t.Errorf("noted %q after retry, want after to run once every retried job succeeds", noted(key))
+		}
+
+		// Sub-chain inside an AllowFailures batch: after must not run on failure or twice after retry.
+		chainKey := noteKey(t) + "/chain"
+		if _, err := queue.NewChain(
+			queue.NewBatch(queue.NewChain(noteJob{Key: chainKey, Note: "a", Fail: 1}, noteJob{Key: chainKey, Note: "b"})).
+				Name(chainKey).AllowFailures().Then(batchNotes{Key: chainKey}).Finally(batchNotes{Key: chainKey}),
+			noteJob{Key: chainKey, Note: "after"},
+		).Dispatch(ctx); err != nil {
+			t.Fatal(err)
+		}
+
+		client.Command("queue:work --stop-when-empty").AssertSuccessful()
+		if want := []string{"a", "finally cancelled=false", "failed: a failed"}; !slices.Equal(noted(chainKey), want) {
+			t.Fatalf("noted %q before chain retry, want after to wait", noted(chainKey))
+		}
+
+		client.Command("queue:retry-batch " + batchID(chainKey)).AssertSuccessful()
+		client.Command("queue:work --stop-when-empty").AssertSuccessful()
+		if want := []string{"a", "finally cancelled=false", "failed: a failed", "a", "b", "then 2/2", "finally cancelled=false", "after"}; !slices.Equal(noted(chainKey), want) {
+			t.Errorf("noted %q after chain retry, want after to run once after b completes", noted(chainKey))
+		}
+	})
+}
+
 func TestABatchMemberAddingToItsChainCompletesOnSync(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
 		useQueueTables(t, cfg, conn)

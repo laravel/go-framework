@@ -554,9 +554,9 @@ func (q *Queue) recordMember(ctx context.Context, p *payload, to memberStatus, r
 	}
 	if due.finally {
 		q.callBatch(ctx, due.options.Finally, "Finally", batch, nil)
-		if !due.cancelled {
-			return q.continueAfter(ctx, due.options)
-		}
+	}
+	if due.then {
+		return q.continueAfter(ctx, due.options)
 	}
 
 	return nil
