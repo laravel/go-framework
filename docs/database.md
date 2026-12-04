@@ -376,7 +376,7 @@ subscribers, err := db.Select[Subscriber](ctx, "select * from subscribers order 
 
 Watch for names that Go capitalizes inside a word: `GitHubLogin` reads `git_hub_login` unless a tag says `github_login`. The `db` and `json` tags are separate, so a struct that you return as JSON needs both.
 
-Mapping ignores extra columns. A `NULL` in a field that isn't a pointer returns an error. When a [query builder](queries.md) query reads every column, a field without a column is an error too, so a misspelled tag fails with `db: subscribers has no column git_hub_login for Subscriber.GitHubLogin`. A [model](models.md) query selects its struct's columns by name, so the database rejects a missing column directly. Tag a field that isn't a column with `db:"-"`, as the example does for `Unread`.
+Mapping ignores extra columns. A `NULL` in a field that isn't a pointer returns an error. When a [model](models.md) or a [query builder](queries.md) query reads every column, a field without a column is an error too, so a misspelled tag fails with `db: subscribers has no column git_hub_login for Subscriber.GitHubLogin`. Tag a field that isn't a column with `db:"-"`, as the example does for `Unread`.
 
 When several tables share columns, such as `created_at` and `updated_at`, you may put those fields in a struct of their own and embed it. The embedded struct's fields map to columns as if the outer struct declared them:
 
