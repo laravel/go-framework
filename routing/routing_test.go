@@ -3,6 +3,7 @@ package routing_test
 import (
 	"bytes"
 	"context"
+	"io"
 	"log/slog"
 	"mime/multipart"
 	"net/http"
@@ -795,4 +796,101 @@ func TestAFieldOnAWildcardIsAnError(t *testing.T) {
 	if _, err := router.Handler(); err == nil || !strings.Contains(err.Error(), "{name:field}") {
 		t.Errorf("Handler() = %v, want the parameter syntax explained", err)
 	}
+}
+
+func TestQueryRoutesMatchTheQueryMethod(t *testing.T) {
+	client := serve(t, func(route *routing.Router) {
+		route.Query("/search", say("search"))
+		route.Query("/users/{user}/search", say("user search", "user"))
+		route.Match([]string{routing.MethodQuery, http.MethodPost}, "/reports", say("reports"))
+	})
+
+	query := func(path string) *webtest.Response {
+		request, _ := http.NewRequest(routing.MethodQuery, path, nil)
+
+		return client.Do(request)
+	}
+
+	query("/search").AssertOK().AssertSee("search")
+	query("/users/7/search").AssertSee("user search user=7")
+	query("/reports").AssertSee("reports")
+	client.Post("/reports", nil).AssertSee("reports")
+
+	// QUERY is not GET: a route registered for one doesn't answer the other.
+	client.Get("/search").AssertStatus(http.StatusMethodNotAllowed)
+	client.Post("/search", nil).AssertStatus(http.StatusMethodNotAllowed)
+	query("/missing").AssertNotFound()
+}
+
+func TestQueryIsListedAmongTheAllowedMethods(t *testing.T) {
+	client := serve(t, func(route *routing.Router) {
+		route.Get("/search", say("get"))
+		route.Query("/search", say("query"))
+	})
+
+	client.Delete("/search").AssertStatus(http.StatusMethodNotAllowed).AssertHeader("Allow", "GET, HEAD, QUERY")
+
+	request, _ := http.NewRequest(http.MethodOptions, "/search", nil)
+	client.Do(request).AssertOK().AssertHeader("Allow", "GET, HEAD, QUERY")
+}
+
+func TestAQueryRouteListsItsMethod(t *testing.T) {
+	router := routing.New()
+	router.Query("/search", say("search")).Name("search")
+
+	want := []web.Route{
+		{
+			Name:    "search",
+			URI:     "/search",
+			Methods: []string{"QUERY"},
+			Handler: "go.laravel.com/routing_test.say.func1",
+		},
+	}
+	if diff := cmp.Diff(want, router.Routes()); diff != "" {
+		t.Errorf("routes (-want +got):\n%s", diff)
+	}
+}
+
+func TestAQueryRouteReadsItsBody(t *testing.T) {
+	client := serve(t, func(route *routing.Router) {
+		route.Query("/search", func(r *web.Request) *web.Response {
+			body, _ := io.ReadAll(r.Body)
+
+			return web.Text("query " + string(body))
+		})
+	})
+
+	request, _ := http.NewRequest(routing.MethodQuery, "/search", strings.NewReader(`{"q":"go"}`))
+	request.Header.Set("Content-Type", "application/json")
+	client.Do(request).AssertOK().AssertSee(`query {"q":"go"}`)
+}
+
+func TestAMalformedQueryBodyFailsBeforeTheHandler(t *testing.T) {
+	called := false
+	client := serve(t, func(route *routing.Router) {
+		route.Query("/search", func(r *web.Request) *web.Response {
+			called = true
+
+			return web.NoContent()
+		})
+	})
+
+	request, _ := http.NewRequest(routing.MethodQuery, "/search", strings.NewReader(`{"q":`))
+	request.Header.Set("Content-Type", "application/json")
+	client.Do(request).AssertStatus(http.StatusBadRequest)
+	if called {
+		t.Error("the handler ran with a body that couldn't be read")
+	}
+}
+
+func TestQueryRoutesInheritTheScope(t *testing.T) {
+	client := serve(t, func(route *routing.Router) {
+		route.Prefix("/api").JSON().Middleware(tag("api")).Query("/search", say("search"))
+	})
+
+	request, _ := http.NewRequest(routing.MethodQuery, "/api/search", nil)
+	client.Do(request).AssertOK().AssertHeader("X-Ran", "api")
+
+	client.Post("/api/search", nil).AssertStatus(http.StatusMethodNotAllowed).
+		AssertHeader("Allow", "QUERY").AssertJSON(map[string]any{"message": "Method Not Allowed"})
 }

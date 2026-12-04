@@ -10,6 +10,7 @@ import (
 
 	"github.com/rs/cors"
 
+	"go.laravel.com/routing"
 	"go.laravel.com/web"
 )
 
@@ -185,7 +186,7 @@ func (m HandleCORS) options() cors.Options {
 	if len(options.AllowedMethods) == 0 {
 		options.AllowedMethods = []string{
 			http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut,
-			http.MethodPatch, http.MethodDelete, http.MethodOptions,
+			http.MethodPatch, http.MethodDelete, http.MethodOptions, routing.MethodQuery,
 		}
 	}
 	if len(options.AllowedHeaders) == 0 {

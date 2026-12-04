@@ -86,6 +86,12 @@ type scope struct {
 	wheres     map[string]Constraint
 }
 
+// MethodQuery is the HTTP QUERY method (RFC 10008): a safe, idempotent
+// request that carries a body.
+//
+// TODO: replace with http.MethodQuery once the minimum supported Go version has it.
+const MethodQuery = "QUERY"
+
 // New returns an empty [Router].
 func New() *Router {
 	return &Router{table: &table{}}
@@ -94,6 +100,11 @@ func New() *Router {
 // Get registers a route for GET and HEAD requests.
 func (rt *Router) Get(uri string, handler web.Handler) *Route {
 	return rt.Match([]string{http.MethodGet}, uri, handler)
+}
+
+// Query registers a route for QUERY requests.
+func (rt *Router) Query(uri string, handler web.Handler) *Route {
+	return rt.Match([]string{MethodQuery}, uri, handler)
 }
 
 // Post registers a route for POST requests.
