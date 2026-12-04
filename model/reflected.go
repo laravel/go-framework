@@ -42,16 +42,16 @@ func FindAll(ctx context.Context, t reflect.Type, keys []any) (reflect.Value, er
 	return models.Elem(), err
 }
 
-// Scope returns a function that adds the clauses of model type t's method
-// called name to a query of t's table, for reflection-based callers such as
-// a package that reads a scope's name from a struct tag. The method is a
+// NamedScope returns a function that adds the clauses of model type t's
+// scope method called name to a query of t's table, for reflection-based
+// callers such as a package that reads a scope's name from a struct tag. The method is a
 // scope that takes and returns a *Builder of the model:
 //
 //	func (Post) Published(q *model.Builder[Post]) *model.Builder[Post] {
 //		return q.WhereNotNull("published_at")
 //	}
 //
-//	published, err := model.Scope(reflect.TypeFor[Post](), "Published")
+//	published, err := model.NamedScope(reflect.TypeFor[Post](), "Published")
 //	count, err := published(db.Table("posts")).Count(ctx)
 //
 // t may also be a belongs_to_many element type that embeds the model and
@@ -66,12 +66,16 @@ func FindAll(ctx context.Context, t reflect.Type, keys []any) (reflect.Value, er
 // alias. The method runs each time the function is applied, so a mistake
 // inside it, such as a column the model doesn't have, panics then.
 //
-// Scope returns an error if t isn't a model or has no method called name,
-// on a value or pointer receiver, that takes and returns a *Builder of the
-// model. It panics, as [Query] does, if t is a join-row element type that's
-// declared wrongly. Any such method resolves, so check names that come from
-// input against the scopes you allow.
-func Scope(t reflect.Type, name string) (func(q *db.Query) *db.Query, error) {
+// NamedScope returns an error if t isn't a model or has no method called
+// name, on a value or pointer receiver, that takes and returns a *Builder
+// of the model. It panics, as [Query] does, if t is a join-row element type
+// that's declared wrongly. Any such method resolves, so check names that
+// come from input against the scopes you allow.
+//
+// Unlike Laravel's callNamedScope, NamedScope takes no parameters: a scope
+// with parameters is a function that returns one, such as By(userID), which
+// isn't a method that a name can find.
+func NamedScope(t reflect.Type, name string) (func(q *db.Query) *db.Query, error) {
 	of := t
 	if t.Kind() == reflect.Struct && holdsJoinRow(t) {
 		embedded, _, _ := elementOf(t)

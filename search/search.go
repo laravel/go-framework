@@ -213,7 +213,7 @@ func (s *Searcher) declare(m any) (*index, error) {
 		ix.columns[f.Column] = true
 	}
 	if _, ok := ptr.MethodByName("SearchIndexed"); ok {
-		if ix.indexed, err = model.Scope(t, "SearchIndexed"); err != nil {
+		if ix.indexed, err = model.NamedScope(t, "SearchIndexed"); err != nil {
 			return nil, fmt.Errorf("search: %s's SearchIndexed has the wrong signature: it's func (%s) SearchIndexed(q *model.Builder[%[2]s]) *model.Builder[%[2]s]", t, t.Name())
 		}
 	}

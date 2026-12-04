@@ -102,7 +102,7 @@ func (Article) Highlighted(q *model.Builder[Article]) *model.Builder[Article] {
 }
 
 // TopByAuthor is a scope on a pointer receiver that joins, orders, limits,
-// and eager loads, for the tests of model.Scope.
+// and eager loads, for the tests of model.NamedScope.
 func (*Article) TopByAuthor(q *model.Builder[Article]) *model.Builder[Article] {
 	return q.Join("modeltest_users", "modeltest_users.id", "=", "user_id").With("comments").OrderByDesc("votes").Limit(1)
 }
@@ -1945,7 +1945,7 @@ func TestWhereRelationFiltersBySingleRelatedCondition(t *testing.T) {
 	})
 }
 
-func TestScopeAppliesAModelsMethodByName(t *testing.T) {
+func TestNamedScopeAppliesAModelsMethodByName(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		related(t, conn)
 		ctx := conn.Context(t.Context())
@@ -1959,7 +1959,7 @@ func TestScopeAppliesAModelsMethodByName(t *testing.T) {
 			return got
 		}
 
-		popular, err := model.Scope(reflect.TypeFor[Article](), "Popular")
+		popular, err := model.NamedScope(reflect.TypeFor[Article](), "Popular")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1969,7 +1969,7 @@ func TestScopeAppliesAModelsMethodByName(t *testing.T) {
 
 		// Highlighted is votes > 20 or title = Hello, so without parentheses
 		// it would add Hello to the Guest query.
-		highlighted, err := model.Scope(reflect.TypeFor[Article](), "Highlighted")
+		highlighted, err := model.NamedScope(reflect.TypeFor[Article](), "Highlighted")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1983,7 +1983,7 @@ func TestScopeAppliesAModelsMethodByName(t *testing.T) {
 		// The function keeps the joins, orders, and limits the method adds,
 		// even when it also eager loads, and finds methods on pointer
 		// receivers.
-		topByAuthor, err := model.Scope(reflect.TypeFor[Article](), "TopByAuthor")
+		topByAuthor, err := model.NamedScope(reflect.TypeFor[Article](), "TopByAuthor")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2000,7 +2000,7 @@ func TestScopeAppliesAModelsMethodByName(t *testing.T) {
 		}
 
 		// A join row's element type finds its model's methods.
-		pinned, err := model.Scope(reflect.TypeFor[ArticleTag](), "Pinned")
+		pinned, err := model.NamedScope(reflect.TypeFor[ArticleTag](), "Pinned")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2023,8 +2023,8 @@ func TestScopeAppliesAModelsMethodByName(t *testing.T) {
 		"a struct with no ID": {reflect.TypeFor[struct{ Name string }](), "Popular", "has no ID field"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := model.Scope(c.model, c.method); err == nil || !strings.Contains(err.Error(), c.want) {
-				t.Errorf("Scope returned %v, want an error containing %q", err, c.want)
+			if _, err := model.NamedScope(c.model, c.method); err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Errorf("NamedScope returned %v, want an error containing %q", err, c.want)
 			}
 		})
 	}
