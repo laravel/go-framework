@@ -114,7 +114,7 @@ func (driver) Failure(err error) db.Failure {
 		return db.UniqueViolation
 	case 1451, 1452:
 		return db.ForeignKeyViolation
-	case 1213:
+	case 1213, 1020: // a deadlock, or MariaDB's snapshot isolation conflict
 		return db.Deadlock
 	case 1205, 3572: // a lock wait that timed out, or a NOWAIT read of a locked row
 		return db.LockTimeout
