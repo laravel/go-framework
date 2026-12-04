@@ -737,6 +737,14 @@ func (a *App) Routes() []web.Route {
 	return a.router.Routes()
 }
 
+// RoutesOf returns the HTTP routes of the application attached to ctx, as
+// [App.Routes] does, so a package's command or handler can read the routes
+// that route:list prints. Unlike route:list, it leaves out the health check,
+// which answers before routing. It panics when ctx carries no application.
+func RoutesOf(ctx context.Context) []web.Route {
+	return scope.Get[interface{ Routes() []web.Route }](ctx, "laravel.RoutesOf").Routes()
+}
+
 // BuildServices adapts a typed services constructor for [Options.Services].
 // The application stores a pointer to the value that build returns:
 //

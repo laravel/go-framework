@@ -477,6 +477,26 @@ To register the command, call `app.Commands` in `Register` with the package's ow
 app.Commands(&ListQuotes{quotes: q})
 ```
 
+A command that needs the application's routes, such as one that exports them for JavaScript, reads them from its `ctx` with `laravel.RoutesOf`. It returns the routes that `route:list` shows, including the ones other packages added, in registration order. Only the health check is left out, because it answers before routing:
+
+```go
+// ExportRoutes prints the name and URI of each named route.
+type ExportRoutes struct{}
+
+func (*ExportRoutes) Name() string        { return "inspire:routes" }
+func (*ExportRoutes) Description() string { return "Print the application's named routes" }
+
+func (*ExportRoutes) Run(ctx context.Context, c *console.Console) error {
+	for _, route := range laravel.RoutesOf(ctx) {
+		if route.Name != "" {
+			c.Line(route.Name + " " + route.URI)
+		}
+	}
+
+	return nil
+}
+```
+
 Start your commands' names with your package's name, as `inspire:list` does, so `laravel list` shows them together. If an application defines a command with the same name, the application's command replaces the package's.
 
 If your package needs to run recurring work (for example, emailing a quote of the day to its subscribers each morning), write the work as a [queued job](queues.md#creating-jobs) and schedule it with `app.Schedule`, which takes the same kind of function as an application's [schedule](scheduling.md#scheduling-from-packages). Register a value of the job's type with `app.Jobs` too, so the application's workers know how to run it. If you leave the type out, dispatching the job returns an error:
