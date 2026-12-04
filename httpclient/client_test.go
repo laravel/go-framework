@@ -109,6 +109,7 @@ func TestInvalidOptionsFailTheRequest(t *testing.T) {
 		"unpaired":          {client.URLParameters("login"), "https://example.com", "names and values in pairs"},
 		"attachment on raw": {client.JSON(1).Attach("f", httpclient.AttachData(nil, "a.txt")), "https://example.com", "files can't be attached to a JSON or raw body"},
 		"file name":         {client.Attach("f", httpclient.AttachData(nil, "a\r\nb")), "https://example.com", "can't hold a line break"},
+		"multipart on raw":  {client.JSON(1).AsMultipart(), "https://example.com", "a JSON or raw body can't be sent as a multipart form"},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -172,6 +173,33 @@ func TestFormsFilesAndMultipart(t *testing.T) {
 	got := []string{form.FormValue("quarter"), report.Filename, report.Header.Get("Content-Type"), avatar.Filename, avatar.Header.Get("Content-Type")}
 	if diff := cmp.Diff([]string{"Q3", "q3.pdf", "application/pdf", "avatar.png", "image/png"}, got); diff != "" {
 		t.Errorf("multipart form (-want +got):\n%s", diff)
+	}
+}
+
+func TestAsMultipartSendsFormFieldsWithoutFiles(t *testing.T) {
+	var fields []url.Values
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseMultipartForm(1 << 20); err != nil {
+			t.Errorf("Content-Type %q: %v", r.Header.Get("Content-Type"), err)
+			return
+		}
+		fields = append(fields, r.MultipartForm.Value)
+	}))
+	t.Cleanup(server.Close)
+	client := httpclient.New(httpclient.Options{})
+
+	for _, multipart := range []*httpclient.Client{
+		client.AsMultipart().Form(url.Values{"quarter": {"Q3"}, "tag": {"a", "b"}}),
+		client.Form(url.Values{"quarter": {"Q3"}, "tag": {"a", "b"}}).AsMultipart(),
+	} {
+		if _, err := multipart.Post(t.Context(), server.URL); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	want := url.Values{"quarter": {"Q3"}, "tag": {"a", "b"}}
+	if diff := cmp.Diff([]url.Values{want, want}, fields); diff != "" {
+		t.Errorf("multipart fields (-want +got):\n%s", diff)
 	}
 }
 

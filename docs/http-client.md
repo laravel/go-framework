@@ -146,6 +146,14 @@ res, err := httpclient.Attach("report", httpclient.AttachFile("storage/app/repor
 	Post(r, "https://example.com/reports")
 ```
 
+Some APIs accept only multipart forms, even when you send no files. To send `Form` fields as a multipart form without attaching anything, call `AsMultipart`:
+
+```go
+res, err := httpclient.AsMultipart().
+	Form(url.Values{"quarter": {"Q3"}}).
+	Post(r, "https://example.com/reports")
+```
+
 `httpclient.AttachFile` streams a file from disk, and resolves a relative path against your application's base path. `httpclient.AttachData(data, "avatar.png")` sends bytes you already have in memory under the file name you give. The client guesses each file's content type from its name. To send a different name or content type, use `As` and `WithMime`:
 
 ```go

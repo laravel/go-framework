@@ -80,6 +80,7 @@ type Client struct {
 	params           map[string]string
 	payload          payload
 	attachments      []attachment
+	asMultipart      bool
 	retry            retry
 	retryWhen        func(err error, attempt int) bool
 	ensureSuccessful bool
@@ -315,10 +316,19 @@ func (c *Client) JSON(body any) *Client {
 
 // Form returns a [Client] that sends values as an
 // "application/x-www-form-urlencoded" request body. When combined with
-// [Client.Attach], the fields are encoded into a multipart form alongside the
-// attached files.
+// [Client.Attach] or [Client.AsMultipart], the fields are encoded into a
+// multipart form instead.
 func (c *Client) Form(values url.Values) *Client {
 	return c.with(func(c *Client) { c.payload = payload{form: values} })
+}
+
+// AsMultipart returns a [Client] that sends its [Client.Form] fields as a
+// "multipart/form-data" request body even when no files are attached, for APIs
+// that accept only multipart forms. A request without form fields or files
+// still sends no body, and a [Client.JSON], [Client.Body], or
+// [Client.BodyFile] body causes sending the request to fail.
+func (c *Client) AsMultipart() *Client {
+	return c.with(func(c *Client) { c.asMultipart = true })
 }
 
 // Body returns a [Client] that sends raw bytes with the given contentType.
