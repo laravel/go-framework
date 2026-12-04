@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"sync"
 	"time"
 
 	"go.laravel.com/crypt"
@@ -159,16 +160,45 @@ func (d *DB) target(v reflect.Value) any {
 	if t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
-	switch {
-	case t == timeType && d.dialect == SQLite:
+	if t == timeType && d.dialect == SQLite {
 		return fieldScanner{v, readSQLiteTime}
-	case textual(t):
+	}
+	switch targetKindOf(t) {
+	case textTarget:
 		return fieldScanner{v, readText}
-	case reflect.PointerTo(t).Implements(encryptedColumnType):
+	case encryptedTarget:
 		return fieldScanner{v, d.readEncrypted}
 	}
 
 	return v.Addr().Interface()
+}
+
+// targetKind caches target's dialect-independent reflection checks per type,
+// so scanning a row no longer walks method sets for every column.
+type targetKind uint8
+
+const (
+	plainTarget targetKind = iota
+	textTarget
+	encryptedTarget
+)
+
+var targetKinds sync.Map // reflect.Type -> targetKind
+
+func targetKindOf(t reflect.Type) targetKind {
+	if k, ok := targetKinds.Load(t); ok {
+		return k.(targetKind)
+	}
+	kind := plainTarget
+	switch {
+	case textual(t):
+		kind = textTarget
+	case reflect.PointerTo(t).Implements(encryptedColumnType):
+		kind = encryptedTarget
+	}
+	targetKinds.Store(t, kind)
+
+	return kind
 }
 
 // A fieldScanner scans a column into a field, or a pointer to one, which
