@@ -1703,6 +1703,7 @@ A `validation.Field` gives the rule what it needs to check:
 - `Value` is the bound Go value on the struct, a `validation.File` for an upload, or `nil` when the field is missing or `null`. You may also read it with `String`, `Number`, or `File` when writing a rule that handles several field types.
 - `Path` is the field's path (for example, `items.7.slug`).
 - `Other("country")` returns another field of the same struct. In a [nested struct's rules](#nested-objects), `Other("country")` reads the same address's country. Use "dot" notation to reach into a nested object, as in `Other("shipping.country")`.
+- `Root("country")` starts at the root of the form, including when a nested rule validates a typed value directly.
 - `Input()` returns the whole request's input, for reading a field outside the current struct (like a top-level `currency` from inside an order item's rules).
 
 `Fail`'s message may use `:attribute` for the field's label, and `:index` and `:position` for an item in a list. To replace a custom rule's message on a particular field, wrap the rule with `rule.Message(rules.Slug{}, "Choose a valid :attribute.")`. To add placeholders of your own, return a `*validation.Failure` whose `Replace` fills them in:

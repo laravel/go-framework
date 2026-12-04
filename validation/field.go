@@ -534,6 +534,15 @@ func (f Field) Items() []Field {
 	return items
 }
 
+// Root looks up a dot-separated path from the root of the validation input.
+// It uses the same value and presence rules as [Field.Other].
+func (f Field) Root(path string) Field {
+	f.base = nil
+	f.stars = nil
+
+	return f.Other(path)
+}
+
 // Other looks up a sibling field relative to the struct whose Rules method is
 // currently running, such as a field used for comparison. Inside an OrderItem's
 // own Rules method at "items.2.price", Other("cost") resolves to "items.2.cost".
