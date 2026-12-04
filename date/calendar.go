@@ -107,6 +107,17 @@ func LastOfMonth(t time.Time) time.Time {
 	return EndOfDay(time.Date(year, month+1, 0, 0, 0, 0, 0, t.Location()))
 }
 
+// FirstOfYear returns midnight on January 1 of t's year in t's location.
+func FirstOfYear(t time.Time) time.Time {
+	return time.Date(t.Year(), time.January, 1, 0, 0, 0, 0, t.Location())
+}
+
+// LastOfYear returns the last nanosecond of December 31 of t's year in t's
+// location. Together, [FirstOfYear] and LastOfYear bound a full calendar year.
+func LastOfYear(t time.Time) time.Time {
+	return EndOfDay(time.Date(t.Year(), time.December, 31, 0, 0, 0, 0, t.Location()))
+}
+
 // AddMonths shifts t forward (or backward for negative values) by the given
 // number of calendar months while preserving its time of day and location. If
 // the target month has fewer days than t's day of month, the day is clamped to

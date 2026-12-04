@@ -111,6 +111,8 @@ func TestBoundaries(t *testing.T) {
 	chicago := chicago(t)
 	wednesday := time.Date(2024, 2, 14, 15, 4, 5, 6, chicago)
 	sunday := time.Date(2024, 2, 18, 9, 0, 0, 0, chicago)
+	// At 10 p.m. on New Year's Eve in Chicago, it's already 2025 in UTC.
+	newYearsEve := time.Date(2024, 12, 31, 22, 0, 0, 0, chicago)
 
 	tests := []struct {
 		name      string
@@ -123,6 +125,10 @@ func TestBoundaries(t *testing.T) {
 		{"FirstOfMonth", date.FirstOfMonth(wednesday), time.Date(2024, 2, 1, 0, 0, 0, 0, chicago)},
 		{"LastOfMonth in a leap year", date.LastOfMonth(wednesday), time.Date(2024, 2, 29, 23, 59, 59, 999_999_999, chicago)},
 		{"LastOfMonth in December", date.LastOfMonth(time.Date(2024, 12, 5, 0, 0, 0, 0, time.UTC)), time.Date(2024, 12, 31, 23, 59, 59, 999_999_999, time.UTC)},
+		{"FirstOfYear", date.FirstOfYear(wednesday), time.Date(2024, 1, 1, 0, 0, 0, 0, chicago)},
+		{"LastOfYear", date.LastOfYear(wednesday), time.Date(2024, 12, 31, 23, 59, 59, 999_999_999, chicago)},
+		{"FirstOfYear on New Year's Eve", date.FirstOfYear(newYearsEve), time.Date(2024, 1, 1, 0, 0, 0, 0, chicago)},
+		{"LastOfYear on New Year's Eve", date.LastOfYear(newYearsEve), time.Date(2024, 12, 31, 23, 59, 59, 999_999_999, chicago)},
 	}
 	for _, test := range tests {
 		if !test.got.Equal(test.want) || test.got.Location() != test.want.Location() {
