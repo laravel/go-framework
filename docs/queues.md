@@ -27,6 +27,7 @@
 - [Job middleware](#job-middleware)
     - [Defining middleware](#defining-middleware)
     - [Assigning middleware to jobs](#assigning-middleware-to-jobs)
+    - [Preventing job overlaps](#preventing-job-overlaps)
 - [Job chains](#job-chains)
     - [Adding jobs to the chain](#adding-jobs-to-the-chain)
     - [Chain failures](#chain-failures)
@@ -676,7 +677,7 @@ func (j ProcessPodcast) Failed(ctx context.Context, err error) error {
 <a name="job-middleware"></a>
 ## Job middleware
 
-When multiple jobs share the same guard or rate-limiting logic, such as staying within a mail provider's sending limit or skipping unverified users, extract it into job middleware instead of repeating it in every `Handle` method. To stop a job from overlapping with itself, build a middleware around a [cache lock](cache.md#atomic-locks).
+When multiple jobs share the same guard or rate-limiting logic, such as staying within a mail provider's sending limit or skipping unverified users, extract it into job middleware instead of repeating it in every `Handle` method. To stop a job from overlapping with itself, use the built-in [`queue.WithoutOverlapping`](#preventing-job-overlaps) middleware.
 
 <a name="defining-middleware"></a>
 ### Defining middleware
@@ -792,6 +793,46 @@ func (j SendNewsletter) Middleware() []queue.Middleware {
 ```
 
 A job's [`Timeout`](#job-options) applies to its middleware and `Handle` together. Middleware runs wherever the job executes, including on the `sync` connection, with `DispatchSync`, and in [test attempts](#testing-a-job).
+
+<a name="preventing-job-overlaps"></a>
+### Preventing job overlaps
+
+The `queue.WithoutOverlapping` middleware stops jobs of the same type from running at the same time for the same key. For example, imagine a job that updates a user's credit score: two runs for one user at once would race each other, while runs for different users may still go in parallel. Pass the user's ID as the key:
+
+```go
+func (j UpdateCreditScore) Middleware() []queue.Middleware {
+	return []queue.Middleware{queue.WithoutOverlapping(strconv.FormatInt(j.UserID, 10))}
+}
+```
+
+The middleware holds a [cache lock](cache.md#atomic-locks) in the queue's cache while the job runs, and releases it when the job returns, fails, or panics. A job that finds the lock taken is released back onto its queue right away, and each release counts toward its [`Tries`](#job-options). To have it wait before it runs again, pass `queue.ReleaseAfter`:
+
+```go
+queue.WithoutOverlapping(strconv.FormatInt(j.UserID, 10), queue.ReleaseAfter(time.Minute))
+```
+
+To discard an overlapping job instead of retrying it, pass `queue.DontRelease`. The skipped job ends as if it had succeeded, so its chain continues:
+
+```go
+queue.WithoutOverlapping(strconv.FormatInt(j.UserID, 10), queue.DontRelease())
+```
+
+If a worker dies while running the job, its lock stays held until it expires, which is after 24 hours by default. Pass `queue.ExpireAfter` with a duration longer than the job's longest run to free it sooner:
+
+```go
+queue.WithoutOverlapping(strconv.FormatInt(j.UserID, 10), queue.ExpireAfter(3*time.Minute))
+```
+
+The lock's cache key is `laravel-queue-overlap:`, followed by the job's [name](#job-names) and the key, so only jobs of the same type share a lock. To share it with every job that uses the same key, whatever its type, pass `queue.Shared`. `queue.OverlapPrefix` replaces the `laravel-queue-overlap:` prefix, and `queue.OverlapKey` returns the key of a job's lock, so you may inspect or release it with the [cache](cache.md#atomic-locks):
+
+```go
+queue.WithoutOverlapping("credit-scores", queue.Shared())
+
+key := queue.OverlapKey(jobs.UpdateCreditScore{}, "42")
+err := cache.RestoreLock(ctx, key, "").ForceRelease(ctx)
+```
+
+The lock only prevents overlaps across workers that share a cache store, so use a shared store such as Redis or the database when running workers on more than one server.
 
 <a name="job-chains"></a>
 ## Job chains
