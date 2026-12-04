@@ -42,6 +42,7 @@ func (a *App) commands(program string) []Command {
 		&migrateStatusCommand{app: a},
 		&schemaDumpCommand{app: a},
 		&dbSeedCommand{app: a},
+		&dbMonitorCommand{app: a},
 		&makeMigrationCommand{app: a},
 		&makeCommandCommand{app: a},
 		&makeJobCommand{app: a},
