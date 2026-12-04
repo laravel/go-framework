@@ -59,10 +59,35 @@ const MaxGet = 8 << 20
 // an S3-compatible bucket, or a read-through disk backed by a primary and a
 // fallback. All methods are safe for concurrent use.
 type Disk struct {
-	name   string
-	driver driver
-	disks  *disks
-	urls   *urls.Generator
+	name       string
+	driver     driver
+	disks      *disks
+	urls       *urls.Generator
+	visibility Visibility
+}
+
+// Visibility is who may read the files a disk writes, as in Laravel's
+// file visibility. On S3 disks it sets the object's ACL, and on local disks
+// the file's permissions.
+type Visibility string
+
+const (
+	// Public lets anyone read the file: S3 disks give the object the
+	// public-read ACL, and local disks make the file readable by every user.
+	Public Visibility = "public"
+	// Private lets only the owner read the file: S3 disks give the object
+	// the private ACL, and local disks make the file readable only by the
+	// application's user.
+	Private Visibility = "private"
+)
+
+// acl returns the canned S3 ACL for v.
+func (v Visibility) acl() string {
+	if v == Public {
+		return "public-read"
+	}
+
+	return "private"
 }
 
 // disks are an application's disks, which every [Disk] it returns shares.
@@ -247,6 +272,24 @@ func (d *Disk) WithURLs(g *urls.Generator) *Disk {
 	return &clone
 }
 
+// WithVisibility returns a shallow copy of d whose [Disk.Put] and
+// [Disk.WriteStream] give the files they write visibility v, as Laravel's
+// $disk->put($path, $contents, 'public') does:
+//
+//	err := storage.Use("s3").WithVisibility(storage.Public).Put(r, "avatars/1.png", avatar)
+//
+// Without it, S3 objects get the bucket's default ACL and local files the
+// permissions that [config.LocalDisk.Public] implies. Laravel Cloud buckets
+// ignore v, because the bucket's visibility governs all its files. Writes
+// fail with an error matching [fs.ErrInvalid] when v is neither [Public] nor
+// [Private].
+func (d *Disk) WithVisibility(v Visibility) *Disk {
+	clone := *d
+	clone.visibility = v
+
+	return &clone
+}
+
 // ReadStream opens the file at path for streaming reads, regardless of file
 // size. Close the returned [*File] when done. On a read-through disk, reading a
 // file from the fallback promotes it to the primary according to the disk's
@@ -274,8 +317,11 @@ func (d *Disk) WriteStream(ctx context.Context, path string, r io.Reader) error 
 	if err != nil {
 		return err
 	}
+	if d.visibility != "" && d.visibility != Public && d.visibility != Private {
+		return &fs.PathError{Op: "write", Path: path, Err: fmt.Errorf("%w: the visibility %q isn't storage.Public or storage.Private", fs.ErrInvalid, d.visibility)}
+	}
 
-	return d.driver.write(ctx, path, r)
+	return d.driver.write(ctx, path, r, d.visibility)
 }
 
 // Put writes contents to path, replacing any existing file at that location.
@@ -599,7 +645,7 @@ func (d *Disk) label() string {
 type driver interface {
 	open(ctx context.Context, path string) (*File, error)
 	stat(ctx context.Context, path string) (Metadata, error)
-	write(ctx context.Context, path string, r io.Reader) error
+	write(ctx context.Context, path string, r io.Reader, visibility Visibility) error
 	delete(ctx context.Context, path string) error
 	list(ctx context.Context, directory string, recursive, directories bool) iter.Seq2[string, error]
 	makeDirectory(ctx context.Context, path string) error
@@ -613,12 +659,12 @@ type unavailable struct {
 	err error
 }
 
-func (u unavailable) open(context.Context, string) (*File, error)    { return nil, u.err }
-func (u unavailable) stat(context.Context, string) (Metadata, error) { return Metadata{}, u.err }
-func (u unavailable) write(context.Context, string, io.Reader) error { return u.err }
-func (u unavailable) delete(context.Context, string) error           { return u.err }
-func (u unavailable) makeDirectory(context.Context, string) error    { return u.err }
-func (u unavailable) deleteDirectory(context.Context, string) error  { return u.err }
+func (u unavailable) open(context.Context, string) (*File, error)                { return nil, u.err }
+func (u unavailable) stat(context.Context, string) (Metadata, error)             { return Metadata{}, u.err }
+func (u unavailable) write(context.Context, string, io.Reader, Visibility) error { return u.err }
+func (u unavailable) delete(context.Context, string) error                       { return u.err }
+func (u unavailable) makeDirectory(context.Context, string) error                { return u.err }
+func (u unavailable) deleteDirectory(context.Context, string) error              { return u.err }
 func (u unavailable) directoryExists(context.Context, string) (bool, error) {
 	return false, u.err
 }

@@ -61,7 +61,7 @@ func (t *readThrough) promote(ctx context.Context, path string, file *File, spoo
 	if _, err := spool.Seek(0, io.SeekStart); err != nil {
 		return nil, err
 	}
-	if err := t.primary.write(ctx, path, spool); err != nil {
+	if err := t.primary.write(ctx, path, spool, ""); err != nil {
 		if t.promotion == config.PromoteRequired {
 			return nil, err
 		}
@@ -89,8 +89,8 @@ func (t *readThrough) stat(ctx context.Context, path string) (Metadata, error) {
 	return t.fallback.stat(ctx, path)
 }
 
-func (t *readThrough) write(ctx context.Context, path string, r io.Reader) error {
-	return t.primary.write(ctx, path, r)
+func (t *readThrough) write(ctx context.Context, path string, r io.Reader, visibility Visibility) error {
+	return t.primary.write(ctx, path, r, visibility)
 }
 
 // delete removes the file from both disks, so an old copy can't come back
