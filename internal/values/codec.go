@@ -13,7 +13,7 @@ import (
 // is an object of its own.
 func encodeObject(attrs []slog.Attr) (jsontext.Value, error) {
 	var buf bytes.Buffer
-	enc := jsontext.NewEncoder(&buf)
+	enc := jsontext.NewEncoder(&buf, validUTF8)
 	if err := writeObject(enc, attrs); err != nil {
 		return nil, err
 	}
@@ -21,11 +21,18 @@ func encodeObject(attrs []slog.Attr) (jsontext.Value, error) {
 	return bytes.TrimSpace(buf.Bytes()), nil
 }
 
+// validUTF8 writes invalid UTF-8, such as a client's header, as U+FFFD the
+// way slog's JSON handler does, so the JSON stays valid for the job to read.
+var validUTF8 = jsontext.AllowInvalidUTF8(true)
+
 func writeObject(enc *jsontext.Encoder, attrs []slog.Attr) error {
 	_ = enc.WriteToken(jsontext.BeginObject)
-	for _, attr := range attrs {
+	// A group can repeat a key, which a JSON object can't, so the last wins.
+	for _, attr := range merge(nil, attrs) {
 		value := attr.Value.Resolve()
-		_ = enc.WriteToken(jsontext.String(attr.Key))
+		if err := enc.WriteToken(jsontext.String(attr.Key)); err != nil {
+			return err
+		}
 		if value.Kind() == slog.KindGroup {
 			if err := writeObject(enc, value.Group()); err != nil {
 				return err
@@ -46,7 +53,7 @@ func writeObject(enc *jsontext.Encoder, attrs []slog.Attr) error {
 // its text, so a value added for the log lines never stops a dispatch.
 func encodeValue(value slog.Value) jsontext.Value {
 	text := func(s string) jsontext.Value {
-		raw, _ := json.Marshal(s)
+		raw, _ := json.Marshal(s, validUTF8)
 
 		return raw
 	}
@@ -56,7 +63,7 @@ func encodeValue(value slog.Value) jsontext.Value {
 	if _, ok := value.Any().(error); ok {
 		return text(value.String())
 	}
-	raw, err := json.Marshal(value.Any())
+	raw, err := json.Marshal(value.Any(), validUTF8)
 	if err != nil {
 		return text(value.String())
 	}

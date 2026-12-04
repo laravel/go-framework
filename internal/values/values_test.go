@@ -95,3 +95,23 @@ func TestLoggedValuesThatArentJSONTravelAsTheirText(t *testing.T) {
 		t.Errorf("the uint64 came back as %s %v", big.Kind(), big)
 	}
 }
+
+func TestLoggedValuesThatArentValidJSONTextStillTravel(t *testing.T) {
+	ctx := WithLogged(context.Background(),
+		slog.String("user_agent", "Mozilla\xff"),
+		slog.String("k\xff", "v"),
+		slog.Any("cause", errors.New("bad \xff")),
+		slog.Group("req", slog.Int("id", 1), slog.Int("id", 2)),
+	)
+
+	logged, _, err := Encode(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "{\"user_agent\":\"Mozilla\uFFFD\",\"k\uFFFD\":\"v\",\"cause\":\"bad \uFFFD\",\"req\":{\"id\":2}}"; string(logged) != want {
+		t.Errorf("Encode returned %s, want %s", logged, want)
+	}
+	if _, err := Restore(context.Background(), logged, nil); err != nil {
+		t.Errorf("Restore returned %v", err)
+	}
+}
