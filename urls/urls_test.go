@@ -1,6 +1,7 @@
 package urls
 
 import (
+	"math/big"
 	"net"
 	"slices"
 	"strings"
@@ -52,10 +53,13 @@ func TestRoute(t *testing.T) {
 		{"users.show", Params{"user": "a b/c", "tab": "posts"}, "http://localhost/users/a%20b%2Fc?tab=posts"},
 		{"home", Params{"ids": []int{1, 2}}, "http://localhost?ids%5B%5D=1&ids%5B%5D=2"},
 		{"home", Params{"ip": net.ParseIP("10.0.0.1")}, "http://localhost?ip=10.0.0.1"},
+		{"users.show", Params{"user": big.NewInt(42)}, "http://localhost/users/42"},
 		{"archive", nil, "http://localhost/archive"},
 		{"archive", Params{"year": 2026}, "http://localhost/archive/2026"},
 		{"archive", Params{"year": 2026, "month": 11}, "http://localhost/archive/2026/11"},
 		{"archive", Params{"year": nil, "tab": nil, "page": 2}, "http://localhost/archive?page=2"},
+		{"archive", Params{"year": (*int)(nil), "tab": (*string)(nil)}, "http://localhost/archive"},
+		{"archive", Params{"year": new(2026), "tab": new("drafts")}, "http://localhost/archive/2026?tab=drafts"},
 		{"files", Params{"path": "docs/read me.txt"}, "http://localhost/files/docs/read%20me.txt"},
 		{"tenant.home", Params{"account": "Acme"}, "http://acme.example.com/dashboard"},
 	}
@@ -77,6 +81,7 @@ func TestRouteReportsWhatIsMissing(t *testing.T) {
 		{"users.show", nil, `missing the "user" parameter`},
 		{"users.show", Params{"user": ""}, `missing the "user" parameter`},
 		{"users.show", Params{"user": nil}, `missing the "user" parameter`},
+		{"users.show", Params{"user": (*int)(nil)}, `missing the "user" parameter`},
 		{"files", nil, `missing the "path" parameter`},
 		{"files", Params{"path": ""}, `missing the "path" parameter`},
 		{"archive", Params{"month": 11}, `"month" is given, but "year" before it isn't`},
