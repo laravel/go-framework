@@ -42,7 +42,7 @@ func newRouter(cfg *config.Config, m *Middleware, packages *Registrar, options O
 		// A path under the prefix that matches no route is a JSON 404, as the
 		// errors of matched API routes are. A fallback of the app's own
 		// comes first.
-		api.Fallback(notFound)
+		api.MatchFallback(nil, notFound)
 	}
 	for _, routes := range packages.bare {
 		routes(router, cfg)

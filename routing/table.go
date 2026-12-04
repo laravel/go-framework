@@ -104,7 +104,7 @@ type host struct {
 	prefixes  map[string]bool
 	// fallback is the one without a prefix. It stays out of the mux, which
 	// would answer a path that isn't clean, such as /a//b, with a redirect.
-	fallback web.Handler
+	fallback *match
 }
 
 func newHost(pattern string, domain *domain) *host {
@@ -129,18 +129,27 @@ func (d *dispatcher) add(route *Route) error {
 		return err
 	}
 
-	// A pattern without a method answers them all.
-	methods := route.methods
+	matched := &match{route: route, handler: route.pipeline()}
+	for _, path := range paths {
+		if err := registerMethods(host.mux, path, matched); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// registerMethods registers path for each of the route's methods. A pattern
+// without a method answers them all.
+func registerMethods(mux *http.ServeMux, path string, matched *match) error {
+	methods := matched.route.methods
 	if len(methods) == 0 {
 		methods = []string{""}
 	}
 
-	matched := &match{route: route, handler: route.pipeline()}
-	for _, path := range paths {
-		for _, method := range methods {
-			if err := register(host.mux, strings.TrimSpace(method+" "+path), matched); err != nil {
-				return err
-			}
+	for _, method := range methods {
+		if err := register(mux, strings.TrimSpace(method+" "+path), matched); err != nil {
+			return err
 		}
 	}
 
@@ -159,14 +168,14 @@ func (d *dispatcher) addFallback(route *Route) error {
 		switch {
 		case prefix == "/{$}":
 			if host.fallback == nil {
-				host.fallback = matched.handler
+				host.fallback = matched
 			}
 		case !host.prefixes[prefix]:
 			host.prefixes[prefix] = true
-			if err := register(host.fallbacks, prefix, matched); err != nil {
+			if err := registerMethods(host.fallbacks, prefix, matched); err != nil {
 				return err
 			}
-			if err := register(host.fallbacks, prefix+"/{fallback...}", matched); err != nil {
+			if err := registerMethods(host.fallbacks, prefix+"/{fallback...}", matched); err != nil {
 				return err
 			}
 		}
@@ -349,14 +358,28 @@ func (d *dispatcher) dispatch(r *web.Request) *web.Response {
 		return res
 	}
 	for _, host := range hosts {
-		if matched, _ := find(host.fallbacks, r.Request); matched != nil {
+		matched, methods := find(host.fallbacks, r.Request)
+		if matched != nil {
 			return host.serve(r, matched.handler)
 		}
-		if host.fallback != nil {
-			r.SetPathValue("fallback", strings.TrimPrefix(r.URL.Path, "/"))
+		allowed = append(allowed, methods...)
+		asJSON = asJSON || answersJSON(host.fallbacks, r.Request, methods)
 
-			return host.serve(r, host.fallback)
+		if host.fallback == nil {
+			continue
 		}
+		if route := host.fallback.route; len(route.methods) > 0 && !slices.Contains(route.answered(), r.Method) {
+			allowed = append(allowed, route.answered()...)
+			asJSON = asJSON || route.json
+			continue
+		}
+		r.SetPathValue("fallback", strings.TrimPrefix(r.URL.Path, "/"))
+
+		return host.serve(r, host.fallback.handler)
+	}
+
+	if len(allowed) > 0 {
+		return methodNotAllowed(r, allowed, asJSON)
 	}
 
 	return web.Abort(http.StatusNotFound)

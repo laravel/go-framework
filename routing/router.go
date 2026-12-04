@@ -225,8 +225,25 @@ func (rt *Router) Inertia(uri, component string) *Route {
 // "/api/users/7"). Longer prefixes take precedence, and domain-scoped
 // fallbacks take precedence over domainless ones. Static files in the public
 // directory are served before fallbacks run.
+//
+// Like a [Router.Get] route, a fallback answers GET and HEAD requests. Any
+// other method on an unmatched path gets 405 Method Not Allowed with an Allow
+// header, unless another fallback answers that method. Use
+// [Router.MatchFallback] for a fallback that answers other methods.
 func (rt *Router) Fallback(handler web.Handler) *Route {
-	route := rt.route(nil, "{fallback...}", handler)
+	return rt.MatchFallback([]string{http.MethodGet}, handler)
+}
+
+// MatchFallback registers a fallback, as [Router.Fallback] does, for the
+// specified HTTP methods, matched case-insensitively. Pass nil or an empty
+// slice to answer every method.
+func (rt *Router) MatchFallback(methods []string, handler web.Handler) *Route {
+	methods = slices.Clone(methods)
+	for i, method := range methods {
+		methods[i] = strings.ToUpper(method)
+	}
+
+	route := rt.route(methods, "{fallback...}", handler)
 	route.action = functionName(handler)
 	rt.table.fallbacks = append(rt.table.fallbacks, route)
 

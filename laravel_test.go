@@ -99,6 +99,7 @@ func TestUnmatchedAPIPathsAnswerWithJSON(t *testing.T) {
 	client := laraveltest.New(t, laravel.Options{Routes: routes()})
 
 	client.Get("/api/missing").AssertNotFound().AssertJSON(map[string]any{"message": "Not Found"})
+	client.Delete("/api/missing").AssertNotFound().AssertJSON(map[string]any{"message": "Not Found"})
 	client.Get("/missing").AssertNotFound().AssertHeader("Content-Type", "text/html; charset=utf-8")
 	client.Get("/apiary").AssertNotFound().AssertHeader("Content-Type", "text/html; charset=utf-8")
 }

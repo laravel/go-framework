@@ -689,6 +689,12 @@ route.Fallback(pages.NotFound)
 
 New applications end `routes/web.go` with a fallback that returns `web.Abort(http.StatusNotFound)`. A fallback in `routes/web.go` runs the `web` middleware group like the file's other routes, so unknown pages render as your Inertia [error page](inertia.md#error-pages). A fallback handles only paths under its group's prefix. For example, a fallback registered on `route.Prefix("/v2")` handles unknown paths under `/v2`, and the fallback at the end of `routes/web.go` handles everything else.
 
+Like a `Get` route, a fallback answers `GET` and `HEAD` requests. Any other method on an unmatched path gets a `405` response with an `Allow` header. To answer other methods too, register the fallback with `MatchFallback`, which takes the methods like `Match` does, or `nil` for every method:
+
+```go
+route.Prefix("/uploads").MatchFallback(nil, uploads.Handle)
+```
+
 Before a request reaches your fallback, Laravel serves a matching file from your application's `public` directory, if there is one. For example, a request for `/robots.txt` gets `public/robots.txt`.
 
 <a name="form-method-spoofing"></a>
