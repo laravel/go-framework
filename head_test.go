@@ -333,6 +333,8 @@ func TestHeadIconsThemeColorsHintsAndFeeds(t *testing.T) {
 					Links: []head.Link{
 						{Rel: "search", Href: "/opensearch.xml", Type: "application/opensearchdescription+xml", Title: "Search Acme"},
 						{Rel: "search", Href: "/blog-search.xml", Type: "application/opensearchdescription+xml", Title: "Search Blog"},
+						{Rel: "alternate", Href: "android-app://com.acme/https/acme.test/blog"},
+						{Rel: "me", Href: "mailto:taylor@acme.test"},
 					},
 				})
 
@@ -382,7 +384,9 @@ func TestHeadIconsThemeColorsHintsAndFeeds(t *testing.T) {
 		AssertDontSee(`title="Acme Blog"`).
 		AssertSee(`<link rel="alternate" type="application/rss+xml" title="Engineering RSS" href="/blog/rss.xml">`).
 		AssertSee(`<link rel="search" href="http://example.com/opensearch.xml" type="application/opensearchdescription+xml" title="Search Acme">`).
-		AssertSee(`<link rel="search" href="http://example.com/blog-search.xml" type="application/opensearchdescription+xml" title="Search Blog">`)
+		AssertSee(`<link rel="search" href="http://example.com/blog-search.xml" type="application/opensearchdescription+xml" title="Search Blog">`).
+		AssertSee(`<link rel="alternate" href="android-app://com.acme/https/acme.test/blog">`).
+		AssertSee(`<link rel="me" href="mailto:taylor@acme.test">`)
 
 	if n := strings.Count(res.Body, `href="https://fonts.bunny.net"`); n != 1 {
 		t.Errorf("expected preconnect deduplication, got %d occurrences", n)

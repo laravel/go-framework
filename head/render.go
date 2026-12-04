@@ -384,6 +384,11 @@ func absolute(root, path string) string {
 	if strings.HasPrefix(path, "http://") || strings.HasPrefix(path, "https://") || strings.HasPrefix(path, "//") || root == "" {
 		return path
 	}
+	// A URL with another scheme, such as mailto:taylor@laravel.com, is one
+	// already too.
+	if link, err := url.Parse(path); err == nil && link.Scheme != "" {
+		return path
+	}
 
 	return strings.TrimRight(root, "/") + "/" + strings.TrimLeft(path, "/")
 }
