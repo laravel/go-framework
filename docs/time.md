@@ -121,6 +121,8 @@ date.EndOfDay(now)        // October 5, 23:59:59.999999999
 date.StartOfWeek(now)     // Monday, October 5, 00:00:00
 date.FirstOfMonth(now)    // October 1, 00:00:00
 date.LastOfMonth(now)     // October 31, 23:59:59.999999999
+date.FirstOfYear(now)     // January 1, 00:00:00
+date.LastOfYear(now)      // December 31, 23:59:59.999999999
 now.Truncate(time.Minute) // October 5, 14:30:00
 ```
 
