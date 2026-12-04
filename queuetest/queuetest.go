@@ -327,7 +327,7 @@ type Result struct {
 // through the job's middleware as a worker would, and returns its [Result].
 // It does not retry the job, call its Failed method, or dispatch chained jobs.
 // The job runs without ctx's authenticated user or database transaction, and
-// its context is cancelled when t finishes:
+// its context is canceled when t finishes:
 //
 //	queuetest.Attempt(t, ctx, jobs.ProcessPodcast{PodcastID: podcast.ID}).
 //		AssertReleasedAfter(30 * time.Second)

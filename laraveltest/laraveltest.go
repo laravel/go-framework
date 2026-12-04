@@ -145,7 +145,7 @@ type Client struct {
 // Queries executed with this context run inside the client's transaction when
 // [RefreshDatabase] is active, and factories use the client's [Client.Faker].
 // On a client returned by [Client.ActingAs], the context also carries that
-// authenticated user for auth.User. The context is cancelled when the test
+// authenticated user for auth.User. The context is canceled when the test
 // finishes.
 func (c *Client) Context() context.Context {
 	ctx := fake.WithTest(factory.WithFaker(c.app.Context(c.t.Context()), c.Faker()), c.t)
