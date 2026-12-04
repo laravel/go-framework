@@ -193,6 +193,33 @@ func LTE[F any](other *F) Check {
 	return compared("lte", other, func(size, limit float64) bool { return size <= limit })
 }
 
+// GreaterThan requires a numeric field to be strictly greater than n, like
+// Laravel's gt:0. Non-numeric values fail. Use [GT] to compare with another
+// field.
+func GreaterThan[T Number](n T) Check {
+	return literal("gt", n, func(order int) bool { return order > 0 })
+}
+
+// GreaterThanOrEqualTo requires a numeric field to be greater than or equal to
+// n, like Laravel's gte:0. Non-numeric values fail. Use [GTE] to compare with
+// another field.
+func GreaterThanOrEqualTo[T Number](n T) Check {
+	return literal("gte", n, func(order int) bool { return order >= 0 })
+}
+
+// LessThan requires a numeric field to be strictly less than n, like Laravel's
+// lt:100. Non-numeric values fail. Use [LT] to compare with another field.
+func LessThan[T Number](n T) Check {
+	return literal("lt", n, func(order int) bool { return order < 0 })
+}
+
+// LessThanOrEqualTo requires a numeric field to be less than or equal to n,
+// like Laravel's lte:100. Non-numeric values fail. Use [LTE] to compare with
+// another field.
+func LessThanOrEqualTo[T Number](n T) Check {
+	return literal("lte", n, func(order int) bool { return order <= 0 })
+}
+
 var decimalPlaces = regexp.MustCompile(`^[+-]?\d*\.?(\d*)$`)
 
 // Decimal requires a number with exactly places decimal digits as submitted,
@@ -467,6 +494,26 @@ func exactNumber[T Number](n T) (*big.Rat, string) {
 		text := strconv.FormatFloat(f, 'f', -1, v.Type().Bits())
 		rat, _ := scalar.ParseRat(strconv.FormatFloat(f, 'g', -1, v.Type().Bits()))
 		return rat, text
+	}
+}
+
+func literal[T Number](name string, n T, passes func(order int) bool) Check {
+	limit, text := exactNumber(n)
+
+	return Check{
+		name: name,
+		passes: func(f validation.Field) bool {
+			var val *big.Rat
+			if dec, ok := decimalOf(f); ok {
+				val, _ = scalar.ParseRat(dec.String())
+			} else if bi, ok := bigIntOf(f); ok {
+				val = new(big.Rat).SetInt(bi)
+			} else if value, ok := f.Number(); ok {
+				val = exact(f, value)
+			}
+			return val != nil && limit != nil && passes(val.Cmp(limit))
+		},
+		replace: fixed(map[string]string{"value": text}),
 	}
 }
 

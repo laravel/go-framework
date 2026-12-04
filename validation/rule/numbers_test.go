@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -642,4 +643,61 @@ func TestRulesCheckNumbersExactly(t *testing.T) {
 			})
 		})
 	})
+}
+
+func TestLiteralComparisonRules(t *testing.T) {
+	type form struct {
+		Price    int             `json:"price"`
+		Discount float64         `json:"discount"`
+		Rate     numeric.Decimal `json:"rate"`
+		Stock    int             `json:"stock"`
+		Score    int             `json:"score"`
+		Code     any             `json:"code"`
+	}
+	var f form
+	rules := validation.For(&f,
+		rule.Field(&f.Price, rule.GreaterThan(0)),
+		rule.Field(&f.Discount, rule.GreaterThanOrEqualTo(0.5)),
+		rule.Field(&f.Rate, rule.GreaterThan(0)),
+		rule.Field(&f.Stock, rule.LessThan(100)),
+		rule.Field(&f.Score, rule.LessThanOrEqualTo(10)),
+		rule.Field(&f.Code, rule.GreaterThan(0)),
+	)
+
+	tests := []struct {
+		name string
+		data map[string]any
+		want map[string][]string
+	}{
+		{
+			name: "values inside the limits pass",
+			data: map[string]any{"price": 1, "discount": 0.5, "rate": "0.00000000000000000001", "stock": 99, "score": 10, "code": "7"},
+			want: map[string][]string{},
+		},
+		{
+			name: "values on or past the limits fail",
+			data: map[string]any{"price": 0, "discount": 0.49, "rate": "0", "stock": 100, "score": 11},
+			want: map[string][]string{
+				"price":    {"The price field must be greater than 0."},
+				"discount": {"The discount field must be greater than or equal to 0.5."},
+				"rate":     {"The rate field must be greater than 0."},
+				"stock":    {"The stock field must be less than 100."},
+				"score":    {"The score field must be less than or equal to 10."},
+			},
+		},
+		{
+			name: "non-numeric values fail",
+			data: map[string]any{"code": "abc"},
+			want: map[string][]string{
+				"code": {"The code field must be greater than 0 characters."},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if diff := cmp.Diff(tt.want, validateAs(t, reflect.TypeFor[form](), rules, tt.data)); diff != "" {
+				t.Errorf("errors differ (-want +got):\n%s", diff)
+			}
+		})
+	}
 }

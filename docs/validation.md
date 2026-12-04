@@ -833,6 +833,10 @@ Lengths count characters, not bytes, and limits are inclusive.
 | `GTE(&f.Minimum)` | Greater than or equal to another field |
 | `LT(&f.Price)` | Less than another field |
 | `LTE(&f.Price)` | Less than or equal to another field |
+| `GreaterThan(0)` | A number greater than 0 |
+| `GreaterThanOrEqualTo(0)` | A number greater than or equal to 0 |
+| `LessThan(100)` | A number less than 100 |
+| `LessThanOrEqualTo(100)` | A number less than or equal to 100 |
 | `Decimal(2)` | A number with exactly 2 decimal places |
 | `DecimalBetween(2, 4)` | A number with 2 to 4 decimal places |
 | `MultipleOf(12)` | A multiple of 12 |
@@ -855,7 +859,7 @@ func (f *StoreOrder) Rules() validation.Rules {
 ```
 
 <a name="comparing-numeric-fields"></a>
-`GT`, `GTE`, `LT`, and `LTE` always take a pointer to another field, never a literal number. Use `Min`, `Max`, or `Between` for a fixed limit. A comparison fails when the other field is missing, so add `rule.Required` to that field if clients must send it:
+`GT`, `GTE`, `LT`, and `LTE` always take a pointer to another field, never a literal number. For a fixed limit, use `Min`, `Max`, or `Between`, which are inclusive, or `GreaterThan`, `GreaterThanOrEqualTo`, `LessThan`, and `LessThanOrEqualTo`, which compare a number with a literal like Laravel's `gt:0` and fail on any value that is not a number. For example, `rule.GreaterThan(0)` rejects a price of `0` and accepts `0.01`. A comparison fails when the other field is missing, so add `rule.Required` to that field if clients must send it:
 
 ```go
 type PriceRange struct {
