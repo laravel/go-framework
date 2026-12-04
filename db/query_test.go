@@ -728,6 +728,7 @@ func TestOrderingByListsRandomlyAndAgain(t *testing.T) {
 			{"in order of", posts.InOrderOf("title", "Draft", "Hello").OrderBy("id"), []string{"Draft", "Hello", "Popular"}},
 			{"in order of nothing", posts.InOrderOf("title").OrderByDesc("id"), []string{"Draft", "Popular", "Hello"}},
 			{"in order of null", posts.InOrderOf("published_at", nil).OrderBy("id"), []string{"Draft", "Hello", "Popular"}},
+			{"in order of typed nil", posts.InOrderOf("published_at", (*time.Time)(nil)).OrderBy("id"), []string{"Draft", "Hello", "Popular"}},
 			{"reorder", posts.Latest("votes").Reorder().OrderBy("title"), []string{"Draft", "Hello", "Popular"}},
 			{"for page", posts.OrderBy("id").ForPage(2, 2), []string{"Draft"}},
 			{"for page zero", posts.OrderBy("id").ForPage(0, 2), []string{"Hello", "Popular"}},
