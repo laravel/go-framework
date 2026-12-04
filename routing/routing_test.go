@@ -3,6 +3,7 @@ package routing_test
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"log/slog"
 	"mime/multipart"
 	"net/http"
@@ -277,6 +278,56 @@ func TestDomainsRouteByHost(t *testing.T) {
 	on("example.com", "/").AssertSee("home")
 	on("acme.example.com", "/about").AssertSee("about")
 	on("a.b.example.com", "/users/7").AssertNotFound()
+}
+
+func TestLiteralDomainCaseVariantsKeepTheirRegistrationOrder(t *testing.T) {
+	client := serve(t, func(router *routing.Router) {
+		first := router.Domain("SHOP.example.com")
+		second := router.Domain("shop.EXAMPLE.com")
+		first.Get("/both", say("first"))
+		second.Get("/both", say("second"))
+		second.Get("/second", say("second"))
+		router.Domain("{account}.example.com").Get("/dynamic", say("dynamic", "account"))
+		router.Get("/any", say("any"))
+		first.Fallback(say("fallback"))
+	})
+	for path, want := range map[string]string{
+		"/both": "first", "/second": "second", "/dynamic": "dynamic account=shop",
+		"/any": "any", "/missing": "fallback",
+	} {
+		req := httptest.NewRequest(http.MethodGet, "http://Shop.Example.com:8080"+path, nil)
+		client.Do(req).AssertOK().AssertSee(want)
+	}
+}
+
+func BenchmarkLiteralDomains(b *testing.B) {
+	for _, count := range []int{0, 1, 64} {
+		b.Run(fmt.Sprint(count), func(b *testing.B) {
+			router := routing.New()
+			respond := func(*web.Request) *web.Response { return web.NoContent() }
+			host := "example.com"
+			if count == 0 {
+				router.Get("/index", respond)
+			}
+			for i := range count {
+				host = fmt.Sprintf("site%d.example.com", i)
+				router.Domain(host).Get("/index", respond)
+			}
+			handler, err := router.Handler()
+			if err != nil {
+				b.Fatal(err)
+			}
+			k := web.Kernel{Handler: handler, Logger: slog.New(slog.DiscardHandler)}
+			req := httptest.NewRequest(http.MethodGet, "http://"+host+"/index", nil)
+			for b.Loop() {
+				w := httptest.NewRecorder()
+				k.ServeHTTP(w, req)
+				if w.Code != http.StatusNoContent {
+					b.Fatal(w.Code)
+				}
+			}
+		})
+	}
 }
 
 func TestRedirectsReuseTheRoutesParameters(t *testing.T) {

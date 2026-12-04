@@ -51,6 +51,17 @@ func (rt *Router) Handler() (web.Handler, error) {
 	slices.SortStableFunc(dispatcher.hosts, func(a, b *host) int {
 		return cmp.Compare(len(a.domain.params), len(b.domain.params))
 	})
+	// Literal domains sort first. Keep case variants in registration order:
+	// one can serve a route the other didn't register.
+	for len(dispatcher.hosts) > 0 && len(dispatcher.hosts[0].domain.params) == 0 {
+		if dispatcher.literal == nil {
+			dispatcher.literal = make(map[string][]*host)
+		}
+		host := dispatcher.hosts[0]
+		name := strings.ToLower(host.pattern)
+		dispatcher.literal[name] = append(dispatcher.literal[name], host)
+		dispatcher.hosts = dispatcher.hosts[1:]
+	}
 	rt.table.names = names
 
 	return dispatcher.dispatch, nil
@@ -80,7 +91,10 @@ func (rt *Router) Routes() []web.Route {
 
 // A dispatcher finds the route for a request.
 type dispatcher struct {
-	// hosts are the routes with a domain. A domain with fewer parameters
+	// literal holds the hosts indexed by lowercase name after registration.
+	literal map[string][]*host
+	// hosts holds all domains during registration, then just the domains
+	// with parameters during dispatch. A domain with fewer parameters
 	// is more specific and comes first, so admin.example.com answers before
 	// {account}.example.com. Domains with as many come in the order they
 	// were first used.
@@ -318,7 +332,14 @@ func (m hostMatch) serve(r *web.Request, handler web.Handler) *web.Response {
 
 func (d *dispatcher) dispatch(r *web.Request) *web.Response {
 	hostname := r.Hostname()
-	hosts := make([]hostMatch, 0, len(d.hosts)+1)
+	var literal []*host
+	if len(d.literal) > 0 {
+		literal = d.literal[strings.ToLower(hostname)]
+	}
+	hosts := make([]hostMatch, 0, len(literal)+len(d.hosts)+1)
+	for _, host := range literal {
+		hosts = append(hosts, hostMatch{host: host})
+	}
 	for _, host := range d.hosts {
 		if params, ok := host.domain.match(hostname); ok {
 			hosts = append(hosts, hostMatch{host, params})
