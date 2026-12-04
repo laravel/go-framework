@@ -46,6 +46,7 @@ import (
 
 	"go.opentelemetry.io/otel/attribute"
 
+	"go.laravel.com/config"
 	"go.laravel.com/crypt"
 	"go.laravel.com/internal/querylog"
 	"go.laravel.com/internal/telemetry"
@@ -189,10 +190,11 @@ type Config struct {
 	// its credentials, database, and options. When empty, every query runs on
 	// the writer.
 	ReadHosts []string
-	// Sticky routes subsequent reads in the same request or command to the
-	// writer after a write occurs, so callers read their own writes while
-	// replicas catch up.
-	Sticky bool
+	// Sticky controls where subsequent reads in the same request or command
+	// go after a write. The zero value, [config.StickyAfterWrites], sends them
+	// to the writer so callers read their own writes while replicas catch up.
+	// [config.NeverSticky] keeps them on the replicas.
+	Sticky config.Sticky
 	// StatementSavepoints wraps each statement inside a PostgreSQL transaction
 	// with a savepoint so a failed statement leaves the transaction usable,
 	// matching MySQL and SQLite at the cost of an extra round trip per
@@ -351,7 +353,7 @@ func Open(cfg Config, drivers ...Driver) (*DB, error) {
 			d := &DB{database: &database{
 				pool:                pool,
 				readers:             readers,
-				sticky:              cfg.Sticky,
+				sticky:              cfg.Sticky == config.StickyAfterWrites,
 				dialect:             dialect,
 				driver:              driver,
 				logger:              cfg.Logger,

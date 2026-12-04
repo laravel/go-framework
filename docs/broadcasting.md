@@ -227,12 +227,7 @@ func Channels(channel *routing.Channels) {
 	channel.Presence("teams.{team}", team)
 }
 
-func order(r *web.Request) (bool, error) {
-	user := r.User[models.User]()
-	if user == nil {
-		return false, nil
-	}
-
+func order(r *web.Request, user *models.User) (bool, error) {
 	order, err := model.FromRoute[models.Order](r, "order")
 	if err != nil {
 		return false, err
@@ -241,9 +236,8 @@ func order(r *web.Request) (bool, error) {
 	return order.UserID == user.ID, nil
 }
 
-func team(r *web.Request) (*broadcast.Member, error) {
-	user := r.User[models.User]()
-	if user == nil || strconv.FormatInt(user.TeamID, 10) != r.PathValue("team") {
+func team(r *web.Request, user *models.User) (*broadcast.Member, error) {
+	if strconv.FormatInt(user.TeamID, 10) != r.PathValue("team") {
 		return nil, nil
 	}
 
@@ -254,16 +248,13 @@ func team(r *web.Request) (*broadcast.Member, error) {
 }
 ```
 
-A private channel callback returns `true` to authorize the subscription or `false` to deny it. A presence channel callback returns a `*broadcast.Member` with the member data visible to other subscribers on the channel, or `nil` to deny the subscription. Only include member fields that every subscriber on the channel may see, and take them from the signed-in user, never from the request's input.
+Laravel rejects unauthenticated guests with a `403` before running your callback, so `user` is never `nil`. A private channel callback returns `true` to authorize the subscription or `false` to deny it. A presence channel callback returns a `*broadcast.Member` with the member data visible to other subscribers on the channel, or `nil` to deny the subscription. Only include member fields that every subscriber on the channel may see, and take them from the signed-in user, never from the request's input.
 
 Channel patterns omit the `private-` or `presence-` prefix, and each `{parameter}` matches a single dot-separated segment, which the callback reads with `r.PathValue` or binds to a model with `model.FromRoute`. Browsers cannot subscribe to any private or presence channel that has not been registered.
 
-If a callback returns an error that would respond with a `401`, `403`, or `404` (from `auth.Authenticated(r)`, `auth.Authorize`, or a missing model, for example), Laravel rejects the subscription with a `403` rather than redirecting to a login page. Any other error fails the request as it would fail a handler. The browser only learns that it was refused, so Laravel logs the reason along with the channel's name.
+If a callback returns an error that would respond with a `401`, `403`, or `404` (from `auth.Authorize` or a missing model, for example), Laravel rejects the subscription with a `403` rather than redirecting to a login page. Any other error fails the request as it would fail a handler. The browser only learns that it was refused, so Laravel logs the reason along with the channel's name.
 
-New applications include a sample `example-channel` in `routes/channels.go` that returns `true`; replace it with your own channels.
-
-> [!WARNING]
-> Registering a channel does not require authentication on its own. A callback that returns `true` without checking the user allows guests to subscribe as well.
+New applications include a sample `example-channel` in `routes/channels.go` that authorizes any signed-in user; replace it with your own channels. For a channel authenticated without a user model (such as a signed checkout token, or a reusable [package](packages.md#routes) that doesn't know the application's user type), use `channel.PrivateRequest` or `channel.PresenceRequest`, which pass only `*web.Request` and leave guest checks to your callback.
 
 <a name="receiving-broadcasts"></a>
 ## Receiving broadcasts

@@ -628,34 +628,18 @@ An `InputError`'s `Fields` holds the field errors, and its `Bag` names the form'
 <a name="adding-rules-in-the-handler"></a>
 ### Adding rules in the handler
 
-Sometimes a rule needs a value that only the handler has, like the team the handler loaded. Give the form an unexported field for the value, set the field on a struct value, and pass its pointer to `r.ValidateInto`. Binding the input leaves unexported fields alone, so `Rules` reads the value you set. For example, this form ignores the team's own row when it checks that the name is unique:
+Sometimes a rule needs a value that only the handler has, like the team the handler loaded, or a small endpoint doesn't need a package-level form struct. Pass `rule.Field` arguments directly to `r.ValidateInto` to validate an inline struct with rules that capture the handler's values. For example, this handler ignores the team's own row when checking that the new name is unique:
 
 ```go
 package teams
 
 import (
 	"go.laravel.com/model"
-	"go.laravel.com/validation"
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
 
 	"app/models"
 )
-
-type RenameTeam struct {
-	Name string `json:"name"`
-	team models.Team
-}
-
-func (f *RenameTeam) Rules() validation.Rules {
-	return validation.For(f,
-		rule.Field(&f.Name,
-			rule.Required,
-			rule.Max(255),
-			model.Unique[models.Team]().Ignore(f.team),
-		),
-	)
-}
 
 func Rename(r *web.Request) *web.Response {
 	team, err := model.FromRoute[models.Team](r, "team")
@@ -663,8 +647,17 @@ func Rename(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	form := RenameTeam{team: team}
-	if err := r.ValidateInto(&form); err != nil {
+	var form struct {
+		Name string `json:"name"`
+	}
+	err = r.ValidateInto(&form,
+		rule.Field(&form.Name,
+			rule.Required,
+			rule.Max(255),
+			model.Unique[models.Team]().Ignore(team),
+		),
+	)
+	if err != nil {
 		return web.Fail(err)
 	}
 
@@ -674,7 +667,9 @@ func Rename(r *web.Request) *web.Response {
 }
 ```
 
-`ValidateInto` still runs the form's `Authorize` method first. If validation fails, Laravel redirects a browser back to the form with the errors and the user's input, and gives an API client a `422` JSON response that lists the errors. (`ValidateInInto` offers the same pointer form for named bags.)
+When you prefer a named form struct with its own `Rules` and `Authorize` methods, add an unexported field for the loaded value, set it on the struct, and call `r.ValidateInto(&form)` with no extra arguments. Binding leaves unexported fields alone, so `Authorize` and `Rules` read what you set. (`ValidateInInto` takes a bag name before the pointer for [named error bags](#pages-with-several-forms), and `r.QueryInto` accepts inline `rule.Field` arguments the same way.)
+
+If validation fails, Laravel redirects a browser back to the form with the errors and the user's input, and gives an API client a `422` JSON response that lists the errors.
 
 <a name="adding-errors-after-validation"></a>
 ### Adding errors after validation

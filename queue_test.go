@@ -460,7 +460,7 @@ func TestQueueConfigurationMistakesStopTheApplication(t *testing.T) {
 		"isn't a job or a callback",
 		"the method laravel_test.contextMiddlewareJob.Middleware has the wrong signature: it takes no arguments",
 		"the method laravel_test.batchFirstCatch.Catch has the wrong signature: it takes (ctx context.Context, err error) or (ctx context.Context, batch *queue.Batch, err error)",
-		`the exports queue connection's OverflowStore can't be used: laravel: cache.Named is given "dynamo", which isn't a cache store`,
+		`the exports queue connection's OverflowStore can't be used: laravel: cache.Use is given "dynamo", which isn't a cache store`,
 	} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("New returned %v, want an error containing %q", err, want)

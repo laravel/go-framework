@@ -82,7 +82,7 @@ Each part of the framework has a section of `config.Config`, and each of its fie
 | `Database.URL` | `DATABASE_URL` | none | The [database](database.md#configuration) to connect to. |
 | `Database.WriteURL` | `DB_WRITE_URL` | `DATABASE_URL` | The database that writes and transactions use when the connection has [read replicas](database.md#read-and-write-connections). |
 | `Database.ReadHosts` | `DB_READ_HOSTS` | none | The [read replicas](database.md#read-and-write-connections), as hosts or full URLs separated by commas. |
-| `Database.Sticky` | `DB_STICKY` | `false` | Whether reads after a write use the primary [for the rest of the request](database.md#read-and-write-connections). |
+| `Database.Sticky` | `DB_STICKY` | `config.StickyAfterWrites` | Whether reads after a write use the primary [for the rest of the request](database.md#read-and-write-connections). Setting `DB_STICKY` to `false` sets it to `config.NeverSticky`. |
 | `Session.Driver` | `SESSION_DRIVER` | `cookie` | Where [session](session.md#configuration) data is kept. |
 | `Session.Lifetime` | `SESSION_LIFETIME` | `120` minutes | How long an idle session lasts. |
 | `Cache.Store` | `CACHE_STORE` | `memory` | Where the [cache](cache.md#configuration) keeps its values. |

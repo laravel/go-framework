@@ -63,6 +63,9 @@ func (a *App) buildSchedule(define ...func(ctx context.Context, s *schedule.Sche
 			define(ctx, a.schedule)
 		}
 	}
+	if c := a.schedule.Cache(); c != nil {
+		a.schedule.UseCache(c.Resolve(ctx))
+	}
 
 	return a.schedule.Check()
 }

@@ -140,12 +140,12 @@ Laravel logs a warning when a store starts failing. Values aren't copied between
 <a name="using-several-stores"></a>
 ### Using several stores
 
-Most applications only need the store that `CACHE_STORE` selects. Sometimes you'll want a second store as well, for example keeping reports in the database while everything else is in Redis. Pass the store's name to `cache.Named`, which returns a `*cache.Cache` with a method for each function on this page:
+Most applications only need the store that `CACHE_STORE` selects. Sometimes you'll want a second store as well, for example keeping reports in the database while everything else is in Redis. Pass the store's name to `cache.Use`, which returns a `*cache.Cache` with a method for each function on this page:
 
 ```go
-reports := cache.Named(r, "database")
+reports := cache.Use("database")
 
-total, err := reports.Remember[int](
+total, err := reports.Remember(
 	r,
 	"reports:total",
 	time.Hour,
@@ -155,7 +155,7 @@ total, err := reports.Remember[int](
 )
 ```
 
-`cache.Named` takes the name of any store in the [table of stores](#configuration), a [store of your own](#cache-stores-of-your-own), or a store that a [package](packages.md) added. Naming a store that doesn't exist, or the `database` store in an application without a database, panics with a message that says what to fix.
+`cache.Use` takes the name of any store in the [table of stores](#configuration), a [store of your own](#cache-stores-of-your-own), or a store that a [package](packages.md) added. Naming a store that doesn't exist, or the `database` store in an application without a database, panics when you call a method on it with a message that says what to fix.
 
 <a name="using-the-cache"></a>
 ## Using the cache
@@ -305,13 +305,13 @@ Each running process keeps a `memory` store of its own, so `cache:clear` can't c
 When a single request reads the same cache key several times (a settings value that a middleware, the layout, and the handler each need, for example), `cache.Memo` avoids the extra round trips to the store. It returns the default store with a memo, which keeps each value it reads in memory for the rest of the current request:
 
 ```go
-settings := cache.Memo(r)
+settings := cache.Memo()
 
 theme, ok, err := settings.Get[string](r, "settings:theme") // Reads the store...
 theme, ok, err = settings.Get[string](r, "settings:theme")  // Served from memory...
 ```
 
-Every `cache.Memo(r)` in one request shares the same memo, so a middleware and a handler read the store once between them. To memoize another store, call `Memo` on it: `cache.Named(r, "database").Memo()`. Writing or forgetting a key clears its memoized value, so the request always sees its own writes.
+Every `cache.Memo()` in one request shares the same memo, so a middleware and a handler read the store once between them. To memoize another store, call `Memo` on it: `cache.Use("database").Memo()`. Writing or forgetting a key clears its memoized value, so the request always sees its own writes.
 
 <a name="atomic-locks"></a>
 ## Atomic locks
@@ -335,7 +335,7 @@ import (
 )
 
 func Generate(r *web.Request) *web.Response {
-	lock := cache.Lock(r, "reports", 10*time.Second)
+	lock := cache.Lock("reports", 10*time.Second)
 
 	acquired, err := lock.Run(r, func(ctx context.Context) error {
 		// Generate the report...
@@ -355,7 +355,7 @@ func Generate(r *web.Request) *web.Response {
 If the lock is unavailable, you may wait for it with `BlockRun`, passing how long to wait and the function to run. If the lock can't be taken before the time runs out, `BlockRun` returns a `*cache.LockTimeoutError`, which Laravel renders as a `423 Locked` response when you pass it to `web.Fail`:
 
 ```go
-lock := cache.Lock(r, "reports", 10*time.Second)
+lock := cache.Lock("reports", 10*time.Second)
 err := lock.BlockRun(r, 5*time.Second, func(ctx context.Context) error {
 	// Lock acquired after waiting up to 5 seconds...
 	return nil
@@ -404,7 +404,7 @@ func Process(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	lock := cache.Lock(r, "processing", 2*time.Minute)
+	lock := cache.Lock("processing", 2*time.Minute)
 
 	acquired, err := lock.Acquire(r)
 	if err != nil {
@@ -442,16 +442,16 @@ type ProcessPodcast struct {
 func (j ProcessPodcast) Handle(ctx context.Context) error {
 	// Process the podcast...
 
-	_, err := cache.RestoreLock(ctx, "processing", j.Owner).Release(ctx)
+	_, err := cache.RestoreLock("processing", j.Owner).Release(ctx)
 
 	return err
 }
 ```
 
-To release a lock regardless of its current owner, call `ForceRelease`:
+To release a lock regardless of its current owner, call `ForceReleaseLock`:
 
 ```go
-err := cache.RestoreLock(r, "processing", "").ForceRelease(r)
+err := cache.ForceReleaseLock(r, "processing")
 ```
 
 <a name="refreshing-locks"></a>
@@ -460,7 +460,7 @@ err := cache.RestoreLock(r, "processing", "").ForceRelease(r)
 For long-running work, take a short lock and extend it as the work progresses rather than guessing a long time up front. `Refresh` extends the lock by its original lifetime from now, and reports `false` if another owner holds the lock:
 
 ```go
-lock := cache.Lock(r, "yearly-reports", time.Minute)
+lock := cache.Lock("yearly-reports", time.Minute)
 
 acquired, err := lock.Acquire(r)
 if err != nil {
@@ -548,7 +548,7 @@ A [package](packages.md#what-a-package-can-add) registers a store the same way i
 CACHE_STORE=memcached
 ```
 
-The name works everywhere else a store's name does, including `cache.Named(r, "memcached")` and `CACHE_FAILOVER_STORES=memcached,memory`. A store with the name of a built-in store, like `redis`, replaces the built-in store.
+The name works everywhere else a store's name does, including `cache.Use("memcached")` and `CACHE_FAILOVER_STORES=memcached,memory`. A store with the name of a built-in store, like `redis`, replaces the built-in store.
 
 <a name="testing"></a>
 ## Testing

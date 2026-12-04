@@ -891,7 +891,7 @@ func (s *schema) hasCount(q *db.Query, path []string, operator string, count int
 	if zero {
 		operator = counts[operator]
 	}
-	sub = sub.Select(k.remote).WhereNotNull(k.remote).GroupBy(k.remote).HavingRaw("count(*) "+operator+" ?", count)
+	sub = sub.Select(k.remote).WhereNotNull(k.remote).GroupBy(k.remote).HavingRaw("count(*) "+operator+" ?", count).Reorder()
 
 	if !zero {
 		return q.WhereIn(s.table+"."+k.local, sub)
@@ -932,7 +932,8 @@ func (b *Builder[T]) orderByCount(relation, direction string) *Builder[T] {
 		Select(k.remote + " as laravel_parent").
 		SelectRaw("count(*) as laravel_count").
 		WhereNotNull(k.remote).
-		GroupBy(k.remote)
+		GroupBy(k.remote).
+		Reorder()
 	q := b.query.LeftJoinSub(counts, alias, alias+".laravel_parent", "=", s.table+"."+k.local)
 
 	return b.with(q.OrderByRaw("coalesce(" + alias + ".laravel_count, 0) " + direction))

@@ -1937,3 +1937,73 @@ func TestWhereRelationFiltersBySingleRelatedCondition(t *testing.T) {
 		}
 	})
 }
+
+func (Article) Recent(q *model.Builder[Article]) *model.Builder[Article] {
+	return q.Latest("id")
+}
+
+type orderedArticlesUser struct {
+	ID             int64     `json:"id"`
+	Name           string    `json:"name"`
+	RecentArticles []Article `model:"has_many,foreign_key=user_id,scope=Recent"`
+}
+
+func (orderedArticlesUser) TableName() string { return "modeltest_users" }
+
+func TestGroupedRelationQueriesIgnoreOrderBy(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		related(t, conn)
+
+		t.Run("WithCountQuery", func(t *testing.T) {
+			users, err := model.Query[User]().
+				WithCountQuery("articles", func(q *model.Builder[Article]) *model.Builder[Article] {
+					return q.Where("votes", ">", 0).Latest("id")
+				}).
+				OrderBy("id").
+				Get(ctx)
+			if err != nil {
+				t.Fatalf("WithCountQuery failed: %v", err)
+			}
+			got := map[string]int{}
+			for _, u := range users {
+				got[u.Name] = u.ArticlesCount
+			}
+			if diff := cmp.Diff(map[string]int{"Taylor": 2, "Abigail": 1, "Nuno": 0}, got); diff != "" {
+				t.Errorf("WithCountQuery counts differ (-want +got):\n%s", diff)
+			}
+		})
+
+		t.Run("WhereHasCount", func(t *testing.T) {
+			users, err := model.Query[User]().
+				WhereHasCount("articles", ">=", 1, func(q *model.Builder[Article]) *model.Builder[Article] {
+					return q.Where("votes", ">", 0).Latest("id")
+				}).
+				OrderBy("name").
+				Get(ctx)
+			if err != nil {
+				t.Fatalf("WhereHasCount failed: %v", err)
+			}
+			if diff := cmp.Diff([]string{"Abigail", "Taylor"}, titlesOf(users, userName)); diff != "" {
+				t.Errorf("WhereHasCount users differ (-want +got):\n%s", diff)
+			}
+		})
+
+		t.Run("OrderByCount", func(t *testing.T) {
+			users, err := model.Query[orderedArticlesUser]().
+				OrderByCountDesc("recent_articles").
+				OrderBy("name").
+				Get(ctx)
+			if err != nil {
+				t.Fatalf("OrderByCountDesc failed: %v", err)
+			}
+			got := make([]string, len(users))
+			for i, u := range users {
+				got[i] = u.Name
+			}
+			if diff := cmp.Diff([]string{"Taylor", "Abigail", "Nuno"}, got); diff != "" {
+				t.Errorf("OrderByCountDesc order differs (-want +got):\n%s", diff)
+			}
+		})
+	})
+}

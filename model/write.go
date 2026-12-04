@@ -614,6 +614,8 @@ func FirstOrCreate[T any](ctx context.Context, attributes, values db.Values) (m 
 		s.field(column)
 	}
 
+	conn := db.From(ctx)
+	query = query.On(conn.Writer())
 	m, err = query.First(ctx)
 	if !errors.Is(err, sql.ErrNoRows) {
 		return m, false, err
@@ -647,7 +649,7 @@ func FirstOrCreate[T any](ctx context.Context, attributes, values db.Values) (m 
 
 		return dispatcher(ctx).Dispatch(ctx, Created[T]{Model: m})
 	}
-	if _, hooked := any(&m).(CreatingHook); hooked || db.From(ctx).InTransaction() {
+	if _, hooked := any(&m).(CreatingHook); hooked || conn.InTransaction() {
 		err = db.Transaction(ctx, insert)
 	} else {
 		err = insert(ctx)
@@ -821,7 +823,7 @@ func (s *schema) insert(ctx context.Context, v reflect.Value, values db.Values) 
 		return err
 	}
 
-	return db.Table(s.table).Where(s.key.Column, "=", key).FirstInto(ctx, v.Addr().Interface())
+	return db.Table(s.table).On(conn.Writer()).Where(s.key.Column, "=", key).FirstInto(ctx, v.Addr().Interface())
 }
 
 // insertDefaults inserts a row whose columns all take their database defaults
@@ -839,7 +841,7 @@ func (s *schema) insertDefaults(ctx context.Context, conn *db.DB, v reflect.Valu
 		return err
 	}
 
-	return db.Table(s.table).Where(s.key.Column, "=", key).FirstInto(ctx, v.Addr().Interface())
+	return db.Table(s.table).On(conn.Writer()).Where(s.key.Column, "=", key).FirstInto(ctx, v.Addr().Interface())
 }
 
 // update sets values on the model's row and scans the returned columns of
@@ -850,11 +852,12 @@ func (s *schema) update(ctx context.Context, v reflect.Value, values db.Values, 
 		return err
 	}
 
-	query := db.Table(s.table).Where(s.key.Column, "=", s.keyOf(v))
+	conn := db.From(ctx)
+	query := db.Table(s.table).On(conn.Writer()).Where(s.key.Column, "=", s.keyOf(v))
 	if returned != nil {
 		query = query.Select(returned...)
 	}
-	if returns(db.From(ctx)) {
+	if returns(conn) {
 		return query.UpdateReturningInto(ctx, v.Addr().Interface(), values)
 	}
 	if _, err := query.Update(ctx, values); err != nil {
