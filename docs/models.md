@@ -50,7 +50,11 @@ Laravel includes a built-in object-relational mapper (ORM) for working with your
 
 A model is a Go struct where each field maps to a column and each instance represents a row. Models build on the same [query builder](queries.md) used for raw tables and require no base struct or code generation.
 
-Before getting started, [configure your database](database.md#configuration) and create the model's table with a [migration](migrations.md). Models live in your application's `models` package, one file per model, alongside the included `User` model:
+Before getting started, [configure your database](database.md#configuration) and create the model's table with a [migration](migrations.md). Models live in your application's `models` package, one file per model, alongside the included `User` model. `make:model` writes that file, and `--migration` writes the table's migration too:
+
+```shell
+laravel make:model Post --migration
+```
 
 ```go
 // models/post.go

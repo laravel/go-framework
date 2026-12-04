@@ -11,7 +11,11 @@
 <a name="introduction"></a>
 ## Introduction
 
-Instead of writing all of your request handling as function literals in your route files, you may organize it in handlers. A handler is a function that takes a request and returns a response, and related handlers live together in a package. For example, a `posts` package might hold the handlers that list, show, and create blog posts. Your application keeps these packages in the `handlers` directory.
+Instead of writing all of your request handling as function literals in your route files, you may organize it in handlers. A handler is a function that takes a request and returns a response, and related handlers live together in a package. For example, a `posts` package might hold the handlers that list, show, and create blog posts. Your application keeps these packages in the `handlers` directory. `make:handler` writes one package with the resource actions:
+
+```shell
+laravel make:handler posts
+```
 
 <a name="writing-handlers"></a>
 ## Writing handlers

@@ -369,7 +369,7 @@ func TestHelpDescribesTheCommands(t *testing.T) {
 		stdout, _, err := runCommand(t, app, args...)
 		if err != nil || !strings.HasPrefix(stdout, "Laravel for Go\n\nUsage: app [OPTIONS] <COMMAND>\n") ||
 			!strings.Contains(stdout, "\nOptions:\n  -q, --quiet           Show errors only\n  -v, --verbose         Increase output detail (-v, -vv, -vvv)\n  -n, --no-interaction  Use prompt defaults without asking questions\n  -h, --help            Print help\n") ||
-			!strings.Contains(stdout, "\n  serve                 Serve the application\n  up                    Bring the application out of maintenance mode\n\n cache\n  cache:clear           Clear the application cache\n  cache:prune           Prune expired cache entries\n\n db\n  db:seed               Seed the database\n\n feature\n  feature:purge         Delete stored feature values\n\n key\n  key:generate          Generate an application key\n\n make\n  make:command          Create a command\n  make:job              Create a queued job\n  make:migration        Create a migration\n\n migrate\n  migrate:fresh         Drop all tables and run every migration\n  migrate:status        List migrations and their status\n\n queue\n  queue:clear           Delete all jobs on a queue\n  queue:continue        Continue a paused queue\n  queue:failed          List failed queue jobs\n  queue:flush           Delete failed queue jobs\n  queue:forget          Delete a failed queue job\n  queue:pause           Pause a queue\n  queue:prune-batches   Delete old batches\n  queue:restart         Restart the queue workers\n  queue:retry           Retry failed queue jobs\n  queue:retry-batch     Retry the failed jobs of batches\n  queue:work            Process jobs on the queue\n\n reverb\n  reverb:start          Start the Reverb server\n\n route\n  route:list            List registered routes\n") {
+			!strings.Contains(stdout, "\n  serve                 Serve the application\n  up                    Bring the application out of maintenance mode\n\n cache\n  cache:clear           Clear the application cache\n  cache:prune           Prune expired cache entries\n\n db\n  db:seed               Seed the database\n\n feature\n  feature:purge         Delete stored feature values\n\n key\n  key:generate          Generate an application key\n\n make\n  make:command          Create a command\n  make:handler          Create a resource handler\n  make:job              Create a queued job\n  make:migration        Create a migration\n  make:model            Create a model\n\n migrate\n  migrate:fresh         Drop all tables and run every migration\n  migrate:status        List migrations and their status\n\n queue\n  queue:clear           Delete all jobs on a queue\n  queue:continue        Continue a paused queue\n  queue:failed          List failed queue jobs\n  queue:flush           Delete failed queue jobs\n  queue:forget          Delete a failed queue job\n  queue:pause           Pause a queue\n  queue:prune-batches   Delete old batches\n  queue:restart         Restart the queue workers\n  queue:retry           Retry failed queue jobs\n  queue:retry-batch     Retry the failed jobs of batches\n  queue:work            Process jobs on the queue\n\n reverb\n  reverb:start          Start the Reverb server\n\n route\n  route:list            List registered routes\n") {
 			t.Errorf("%v printed %q with error %v", args, stdout, err)
 		}
 	}
@@ -1144,6 +1144,124 @@ func TestMakeJobInAPackageStartsTheJobsList(t *testing.T) {
 	list, err := os.ReadFile(filepath.Join(dir, "jobs", "jobs.go"))
 	if err != nil || !strings.Contains(string(list), "import \"app/orders\"\n") || !strings.Contains(string(list), "\torders.Fulfill{},\n") {
 		t.Errorf("jobs.go is %q (%v), want it to import app/orders and list orders.Fulfill", list, err)
+	}
+}
+
+func TestMakeModelWritesTheModelAndItsMigration(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Default()
+	cfg.App.Key = crypt.GenerateKey(cfg.App.Cipher)
+	cfg.App.BasePath = dir
+	app, err := New(Options{Config: cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = app.Close() })
+
+	_, stderr, err := runCommand(t, app, "make:model", "Post", "--migration")
+	if err != nil || !strings.Contains(stderr, "Model created at `models/post.go`.\n") || !strings.Contains(stderr, "Migration created at `database/migrations/") || !strings.Contains(stderr, "_create_posts_table.go`.\n") {
+		t.Fatalf("make:model printed %q with error %v", stderr, err)
+	}
+	if _, stderr, err := runCommand(t, app, "make:model", "charge_invoice"); err != nil || stderr != "Model created at `models/charge_invoice.go`.\n" {
+		t.Fatalf("the second make:model printed %q with error %v", stderr, err)
+	}
+	if _, _, err := runCommand(t, app, "make:model", "Post"); err == nil || err.Error() != "a model already exists in `models/post.go`" {
+		t.Errorf("make:model for an existing model returned %v", err)
+	}
+
+	source, err := os.ReadFile(filepath.Join(dir, "models", "post.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parser.ParseFile(token.NewFileSet(), "post.go", source, 0); err != nil {
+		t.Fatalf("post.go doesn't parse: %v\n%s", err, source)
+	}
+	for _, want := range []string{"package models\n", "type Post struct {", "ID        int64", "CreatedAt time.Time", "UpdatedAt time.Time"} {
+		if !strings.Contains(string(source), want) {
+			t.Errorf("post.go is:\n%s\nwant it to contain %s", source, want)
+		}
+	}
+
+	matches, err := filepath.Glob(filepath.Join(dir, "database", "migrations", "*_create_posts_table.go"))
+	if err != nil || len(matches) != 1 {
+		t.Fatalf("migration files = %v, %v", matches, err)
+	}
+	migration, err := os.ReadFile(matches[0])
+	if err != nil || !strings.Contains(string(migration), `schema.Create(ctx, "posts"`) {
+		t.Fatalf("migration is %q, %v", migration, err)
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module app\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, stderr, err := runCommand(t, app, "make:model", "orders.Invoice"); err != nil || stderr != "Model created at `orders/invoice.go`.\n" {
+		t.Fatalf("make:model orders.Invoice printed %q with error %v", stderr, err)
+	}
+	invoice, err := os.ReadFile(filepath.Join(dir, "orders", "invoice.go"))
+	if err != nil || !strings.HasPrefix(string(invoice), "package orders\n") || !strings.Contains(string(invoice), "type Invoice struct {") {
+		t.Fatalf("invoice.go is %q, %v", invoice, err)
+	}
+	if _, _, err := runCommand(t, app, "make:model", "Orders.Invoice"); err == nil {
+		t.Error("make:model accepted a package with a capital letter")
+	}
+	for _, name := range []string{"", "123", "post now", "func"} {
+		if _, _, err := runCommand(t, app, "make:model", "--", name); err == nil {
+			t.Errorf("make:model accepted %q", name)
+		}
+	}
+}
+
+func TestMakeHandlerWritesTheResource(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Default()
+	cfg.App.Key = crypt.GenerateKey(cfg.App.Cipher)
+	cfg.App.BasePath = dir
+	app, err := New(Options{Config: cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = app.Close() })
+
+	_, stderr, err := runCommand(t, app, "make:handler", "posts")
+	if err != nil || stderr != "Handler created at `handlers/posts/posts.go`.\nRegister it with `route.Resource(\"posts\", routing.Resource{Index: posts.Index})` in `routes/web.go`.\n" {
+		t.Fatalf("make:handler printed %q with error %v", stderr, err)
+	}
+	if _, stderr, err := runCommand(t, app, "make:handler", "BlogPosts"); err != nil || !strings.HasPrefix(stderr, "Handler created at `handlers/blog_posts/blog_posts.go`.\n") {
+		t.Fatalf("make:handler BlogPosts printed %q with error %v", stderr, err)
+	}
+	if _, _, err := runCommand(t, app, "make:handler", "posts"); err == nil || err.Error() != "a handler already exists in `handlers/posts/posts.go`" {
+		t.Errorf("make:handler for an existing handler returned %v", err)
+	}
+
+	source, err := os.ReadFile(filepath.Join(dir, "handlers", "posts", "posts.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parser.ParseFile(token.NewFileSet(), "posts.go", source, 0); err != nil {
+		t.Fatalf("posts.go doesn't parse: %v\n%s", err, source)
+	}
+	for _, action := range []string{"Index", "Create", "Store", "Show", "Edit", "Update", "Destroy"} {
+		if !strings.Contains(string(source), "func "+action+"(r *web.Request) *web.Response {") {
+			t.Errorf("posts.go is:\n%s\nwant %s", source, action)
+		}
+	}
+
+	if err := os.MkdirAll(filepath.Join(dir, "handlers", "billing", "invoices"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "handlers", "billing", "invoices", "keep.go"), []byte("package invoicing\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, stderr, err := runCommand(t, app, "make:handler", "billing/invoices"); err != nil || !strings.Contains(stderr, "Index: invoicing.Index") {
+		t.Fatalf("make:handler billing/invoices printed %q with error %v", stderr, err)
+	}
+	if written, err := os.ReadFile(filepath.Join(dir, "handlers", "billing", "invoices", "invoices.go")); err != nil || !strings.HasPrefix(string(written), "package invoicing\n") {
+		t.Fatalf("invoices.go is %q, %v", written, err)
+	}
+	for _, name := range []string{"", "Posts Now", "func", "posts_test"} {
+		if _, _, err := runCommand(t, app, "make:handler", "--", name); err == nil {
+			t.Errorf("make:handler accepted %q", name)
+		}
 	}
 }
 
