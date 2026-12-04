@@ -517,7 +517,21 @@ func (q *Query) SoleInto(ctx context.Context, dst any) error {
 //
 //	email, err := db.Table("users").Where("name", "=", "Taylor").Value[string](ctx, "email")
 func (q *Query) Value[V any](ctx context.Context, column string) (V, error) {
-	return q.only(column).First[V](ctx)
+	read, name := q.only(column)
+	if name == "" {
+		return read.First[V](ctx)
+	}
+
+	var value V
+	values, err := readColumn[V](ctx, read.Limit(1), name)
+	if err == nil && len(values) == 0 {
+		err = &NotFoundError{Table: q.table}
+	}
+	if err != nil {
+		return value, err
+	}
+
+	return values[0], nil
 }
 
 // Pluck fetches a single column from every matching row and returns the values
@@ -525,17 +539,37 @@ func (q *Query) Value[V any](ctx context.Context, column string) (V, error) {
 //
 //	titles, err := db.Table("posts").OrderBy("title").Pluck[string](ctx, "title")
 func (q *Query) Pluck[V any](ctx context.Context, column string) ([]V, error) {
-	return q.only(column).Get[V](ctx)
+	read, name := q.only(column)
+	if name == "" {
+		return read.Get[V](ctx)
+	}
+
+	return readColumn[V](ctx, read, name)
 }
 
-// only returns the query that reads column of q's rows. Each query of a
-// union reads the columns it selects, so a union's column is read from
-// its rows, which name it without a table, and the union's order and
-// limit move outside them. The union's rows name each column once, and
-// the pluck reads the one that the first query selects for column.
-func (q *Query) only(column string) *Query {
+// only returns the query that reads column of q's rows, and the name its
+// rows hold the column under, or "" when they hold only that column. A
+// query that selects the column, or selects raw SQL that may name it as
+// in "max(id) as id", keeps its select list, as Laravel's pluck does,
+// since reading the column alone can change its rows or break its group.
+// Each query of a union reads the columns it selects, so a union's column
+// is read from its rows, which name it without a table, and the union's
+// order and limit move outside them. The union's rows name each column
+// once, and the pluck reads the one that the first query selects for
+// column.
+func (q *Query) only(column string) (*Query, string) {
 	if len(q.unions) == 0 {
-		return q.Reselect(column)
+		if i := selectedIndex(q.columns, column); i >= 0 {
+			c := q.clone()
+			if c.columns[i].output() == "" {
+				c.columns[i] = c.columns[i].as("laravel_value")
+			}
+			return c, c.columns[i].output()
+		}
+		if q.unnamedItems() && qualifier(column) == "" {
+			return q, column
+		}
+		return q.Reselect(column), ""
 	}
 
 	inner := q.clone()
@@ -564,7 +598,51 @@ func (q *Query) only(column string) *Query {
 	}
 	outer.limit, outer.offset = q.limit, q.offset
 
-	return outer
+	return outer, ""
+}
+
+// readColumn runs q and returns the column of each row that its rows name
+// name, as a V.
+func readColumn[V any](ctx context.Context, q *Query, name string) ([]V, error) {
+	rows, _, err := q.query(ctx, statementHold)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	columns, err := rows.Columns()
+	if err != nil {
+		return nil, err
+	}
+	at := slices.IndexFunc(columns, func(column string) bool { return strings.EqualFold(column, name) })
+	if at < 0 {
+		return nil, fmt.Errorf("db: the query's rows have no column %s: select it", name)
+	}
+
+	fields, err := columnFields(reflect.TypeFor[V](), columns[at:at+1], source{})
+	if err != nil {
+		return nil, err
+	}
+
+	values := []V{}
+	dests := make([]any, len(columns))
+	for rows.Next() {
+		var value V
+		for i := range dests {
+			dests[i] = new(any)
+		}
+		if fields == nil {
+			dests[at] = rows.db.target(reflect.ValueOf(&value).Elem())
+		} else {
+			dests[at] = rowTargets(rows.db, fields, reflect.ValueOf(&value))[0]
+		}
+		if err := rows.Scan(dests...); err != nil {
+			return nil, err
+		}
+		values = append(values, value)
+	}
+
+	return values, rows.Err()
 }
 
 // Exists reports whether at least one row matches the query.

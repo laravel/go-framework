@@ -753,13 +753,12 @@ func TestAggregatesOfJoinedRowsReadTheNamedTablesColumn(t *testing.T) {
 func TestReadingAColumnTheRowsLackFails(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())
-		// Pluck and Value read only the column, so a select alias is gone.
-		scored := db.Table("dbtest_posts").On(conn).Select("title", "votes as score")
+		scored := db.Table("dbtest_posts").On(conn).Select("title").SelectRaw("votes as score")
 
-		if scores, err := scored.Pluck[string](ctx, "score"); err == nil {
+		if scores, err := scored.Pluck[string](ctx, "rating"); err == nil {
 			t.Errorf("Pluck of a missing column = %q, want an error", scores)
 		}
-		if score, err := scored.Value[string](ctx, "score"); err == nil {
+		if score, err := scored.Value[string](ctx, "rating"); err == nil {
 			t.Errorf("Value of a missing column = %q, want an error", score)
 		}
 	})

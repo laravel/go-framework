@@ -1682,3 +1682,57 @@ func TestSQLiteLockedAggregateSkipsDerivedTable(t *testing.T) {
 		}
 	}
 }
+
+func TestPluckAndValueKeepTheQuerysOwnSelect(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		posts := db.Table("dbtest_posts").On(conn)
+
+		totals, err := posts.SelectRaw("sum(votes) as total").GroupBy("user_id").Pluck[int64](ctx, "total")
+		if err != nil || !slices.Equal(totals, []int64{611}) {
+			t.Errorf("a grouped pluck of an alias read %v (%v), want [611]", totals, err)
+		}
+
+		newest, err := posts.OrderByDesc("id").Value[int64](ctx, "id")
+		if err != nil {
+			t.Fatal(err)
+		}
+		latest, err := posts.SelectRaw("max(id) as id").GroupBy("user_id").Pluck[int64](ctx, "id")
+		if err != nil || !slices.Equal(latest, []int64{newest}) {
+			t.Errorf("a grouped pluck of max(id) as id read %v (%v), want [%d]", latest, err, newest)
+		}
+
+		most, err := posts.SelectRaw("max(votes) as most").Value[int64](ctx, "most")
+		if err != nil || most != 500 {
+			t.Errorf("a value of an alias read %d (%v), want 500", most, err)
+		}
+
+		titles, err := posts.Select("id", "dbtest_posts.title").OrderBy("id").Pluck[string](ctx, "dbtest_posts.title")
+		if err != nil || !slices.Equal(titles, []string{"Hello", "Popular", "Draft"}) {
+			t.Errorf("a pluck among selected columns read %v (%v), want Hello, Popular, Draft", titles, err)
+		}
+
+		score, err := posts.Select("id", "votes as score").OrderByDesc("votes").Value[int64](ctx, "score")
+		if err != nil || score != 500 {
+			t.Errorf("a value among selected columns read %d (%v), want 500", score, err)
+		}
+
+		_, err = posts.SelectRaw("max(votes) as most").Where("votes", ">", 1000).GroupBy("user_id").Value[int64](ctx, "most")
+		var notFound *db.NotFoundError
+		if !errors.As(err, &notFound) {
+			t.Errorf("a value of no rows returned %v, want a NotFoundError", err)
+		}
+
+		type titled struct {
+			Title string `db:"title"`
+		}
+		rows, err := posts.Select("id", "title").OrderBy("id").Pluck[titled](ctx, "title")
+		if err != nil || !slices.Equal(rows, []titled{{"Hello"}, {"Popular"}, {"Draft"}}) {
+			t.Errorf("a pluck into a struct among selected columns read %v (%v), want Hello, Popular, Draft", rows, err)
+		}
+
+		if _, err := posts.SelectRaw("max(votes) as most").Pluck[int64](ctx, "least"); err == nil {
+			t.Error("a pluck of a column the rows don't have read it, want an error")
+		}
+	})
+}
