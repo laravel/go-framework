@@ -1528,6 +1528,41 @@ func TestRawQueriesSpreadListsAndRows(t *testing.T) {
 	})
 }
 
+func TestRowsBindsEachConcreteStructInColumnOrder(t *testing.T) {
+	type product struct {
+		Name string
+		ID   int
+	}
+	type renamed struct {
+		Key   int    `db:"id"`
+		Label string `db:"name"`
+	}
+	rows := []any{product{"one", 1}, &renamed{2, "two"}, db.Values{"id": 3, "name": "three"}, product{"four", 4}}
+	expr := db.Rows(rows, "id", "name", "id")
+	want := []any{1, "one", 1, 2, "two", 2, 3, "three", 3, 4, "four", 4}
+	if diff := cmp.Diff(want, expr.Args); diff != "" {
+		t.Errorf("bindings (-want +got):\n%s", diff)
+	}
+}
+
+func BenchmarkRowsStructBatch(b *testing.B) {
+	type item struct {
+		SKU      string
+		Quantity int
+		Price    int
+	}
+	items := make([]item, 500)
+	for i := range items {
+		items[i] = item{"SKU-101", i, 500}
+	}
+	for b.Loop() {
+		expr := db.Rows(items, "sku", "quantity", "price")
+		if len(expr.Args) != 3*len(items) {
+			b.Fatal("missing row bindings")
+		}
+	}
+}
+
 func TestSelectSetsScansEachResultSet(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())

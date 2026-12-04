@@ -66,9 +66,10 @@ func Rows(rows any, columns ...string) Expr {
 
 	tuple := "(" + placeholders(len(columns)) + ")"
 	var args []any
+	var plan rowPlan
+	row := make([]any, len(columns))
 	for i := range list.Len() {
-		row, err := rowValues(list.Index(i), columns)
-		if err != nil {
+		if err := plan.read(row, list.Index(i), columns); err != nil {
 			return Expr{err: err}
 		}
 		args = append(args, row...)
@@ -77,45 +78,55 @@ func Rows(rows any, columns ...string) Expr {
 	return expanded(strings.TrimSuffix(strings.Repeat(tuple+", ", list.Len()), ", "), args)
 }
 
-// rowValues returns a struct's or a map's values for the columns.
-func rowValues(row reflect.Value, columns []string) ([]any, error) {
+// rowPlan remembers the field indexes for the previous struct type in a batch.
+type rowPlan struct {
+	typ     reflect.Type
+	indexes [][]int
+}
+
+func (p *rowPlan) read(values []any, row reflect.Value, columns []string) error {
 	for row.Kind() == reflect.Pointer || row.Kind() == reflect.Interface {
 		if row.IsNil() {
-			return nil, errors.New("db: Rows was given a nil row")
+			return errors.New("db: Rows was given a nil row")
 		}
 		row = row.Elem()
 	}
-	values := make([]any, len(columns))
 	switch row.Kind() {
 	case reflect.Map:
 		for i, column := range columns {
 			value := row.MapIndex(reflect.ValueOf(column))
 			if !value.IsValid() {
-				return nil, fmt.Errorf("db: Rows was given a row without the column %s", column)
+				return fmt.Errorf("db: Rows was given a row without the column %s", column)
 			}
 			values[i] = value.Interface()
 		}
 	case reflect.Struct:
-		fields := map[string][]int{}
-		for _, f := range Fields(row.Type()) {
-			fields[f.Column] = f.Index
+		if p.typ != row.Type() {
+			p.typ = row.Type()
+			byName := map[string][]int{}
+			for _, f := range Fields(p.typ) {
+				byName[f.Column] = f.Index
+			}
+			p.indexes = make([][]int, len(columns))
+			for i, column := range columns {
+				p.indexes[i] = byName[column]
+			}
 		}
-		for i, column := range columns {
-			index, ok := fields[column]
-			if !ok {
-				return nil, fmt.Errorf("db: Rows was given %s, which has no field for the column %s", row.Type(), column)
+		for i, index := range p.indexes {
+			if index == nil {
+				return fmt.Errorf("db: Rows was given %s, which has no field for the column %s", row.Type(), columns[i])
 			}
 			field, err := row.FieldByIndexErr(index)
 			if err != nil {
-				return nil, fmt.Errorf("db: Rows can't read the column %s of %s: %w", column, row.Type(), err)
+				return fmt.Errorf("db: Rows can't read the column %s of %s: %w", columns[i], row.Type(), err)
 			}
 			values[i] = field.Interface()
 		}
 	default:
-		return nil, fmt.Errorf("db: Rows needs rows that are structs or db.Values, but it was given %s", row.Type())
+		return fmt.Errorf("db: Rows needs rows that are structs or db.Values, but it was given %s", row.Type())
 	}
 
-	return values, nil
+	return nil
 }
 
 // expanded returns raw SQL with its [Expr] arguments written in place.
