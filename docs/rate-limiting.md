@@ -256,6 +256,8 @@ _, err := rate.Attempt(r, fmt.Sprintf("messages:%d", user.ID), rate.PerMinute(5)
 <a name="counting-only-some-attempts"></a>
 ### Counting only some attempts
 
+Use `rate.Attempt` before an operation when it must reserve capacity atomically, even if some outcomes should not count. When the outcome should not count, call `rate.Release` once with the same key and limits. It credits the current buckets, capped at full capacity. Release promptly, before the buckets can refill or be cleared and reused, and handle any cache error it returns.
+
 Sometimes only failed attempts should count against a limit. On a login form, for example, you want to throttle repeated wrong passwords without counting successful logins. Call `rate.Check` to verify the remaining capacity without counting an attempt, call `rate.Hit` only when an attempt fails, and call `rate.Clear` to reset the count on success.
 
 This login handler allows 5 failed attempts per minute for each email address and IP address, and clears the count once the user logs in:
