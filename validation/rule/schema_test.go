@@ -263,6 +263,28 @@ type formWithNestedInPtrBase struct {
 	Name string `json:"name"`
 }
 
+type RecursiveBranch struct {
+	Child RecursiveNode `json:"child"`
+}
+
+type RecursiveNode struct {
+	*RecursiveBranch
+	Code string `json:"code"`
+}
+
+func (n *RecursiveNode) Rules() validation.Rules {
+	return validation.For(n, rule.Field(&n.Code, rule.Required))
+}
+
+type RecursiveArrayBranch struct {
+	Children [1]RecursiveArrayNode `json:"children"`
+}
+
+type RecursiveArrayNode struct {
+	*RecursiveArrayBranch
+	Code string `json:"code"`
+}
+
 type customTextStruct struct {
 	Inner string `json:"inner"`
 }
@@ -665,6 +687,25 @@ func TestValidatorRunsEveryRulesMethodOrPanics(t *testing.T) {
 		got = validateTarget(t, &formWithNestedInPtrBase{Name: "Taylor"}, map[string]any{"name": "Taylor"})
 		if diff := cmp.Diff(map[string][]string{"inner.code": {"The inner.code field is required."}}, got); diff != "" {
 			t.Errorf("nested struct in nil pointer embed errors differ (-want +got):\n%s", diff)
+		}
+
+		// Nil embedded pointer struct promoting a field of the enclosing type must not recurse infinitely.
+		got = validateTarget(t, &RecursiveNode{Code: "ok"}, map[string]any{"code": "ok"})
+		if len(got) != 0 {
+			t.Errorf("recursive node with nil embedded branch = %v, want no errors", got)
+		}
+
+		got = validateTarget(t, &RecursiveNode{
+			RecursiveBranch: &RecursiveBranch{Child: RecursiveNode{}},
+			Code:            "ok",
+		}, map[string]any{"code": "ok", "child": map[string]any{}})
+		if diff := cmp.Diff(map[string][]string{"child.code": {"The child.code field is required."}}, got); diff != "" {
+			t.Errorf("initialized child under recursive node errors differ (-want +got):\n%s", diff)
+		}
+
+		got = validateTarget(t, &RecursiveArrayNode{Code: "ok"}, map[string]any{"code": "ok"})
+		if len(got) != 0 {
+			t.Errorf("recursive array node with nil embedded branch = %v, want no errors", got)
 		}
 
 		// Unexported interface inside embedded struct panics in schema check.
