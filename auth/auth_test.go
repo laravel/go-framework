@@ -560,6 +560,96 @@ func rememberOnly(header string) string {
 	return ""
 }
 
+func TestLoggingInWithoutRememberClearsAnExistingRememberCookie(t *testing.T) {
+	client, _ := newClient(t)
+	createUser(t, client, "Taylor", "taylor@laravel.com", "secret")
+	createUser(t, client, "Abigail", "abigail@laravel.com", "secret")
+	sessionCookie := laraveltest.Config().Session.Cookie
+	otherDevice := client.NewBrowser()
+
+	// Logging in without remember when no remember cookie exists does not emit one.
+	client.Post("/login", url.Values{"email": {"taylor@laravel.com"}, "password": {"secret"}}).
+		AssertRedirect("/dashboard").
+		AssertCookieMissing("remember_web")
+
+	// Switching accounts without remember clears the previous user's remember cookie
+	// on this browser without logging out their other devices.
+	otherDevice.Post("/login", url.Values{"email": {"taylor@laravel.com"}, "password": {"secret"}, "remember": {"1"}}).AssertRedirect("/dashboard")
+	client.Post("/login", url.Values{"email": {"taylor@laravel.com"}, "password": {"secret"}, "remember": {"1"}}).AssertRedirect("/dashboard")
+	client.Post("/login", url.Values{"email": {"abigail@laravel.com"}, "password": {"secret"}}).
+		AssertRedirect("/dashboard").
+		AssertCookieExpired("remember_web")
+	client.Get("/whoami").AssertSee("Abigail")
+
+	client.SetCookie(sessionCookie, "")
+	client.Get("/whoami").AssertSee("guest")
+
+	otherDevice.SetCookie(sessionCookie, "")
+	otherDevice.Get("/whoami").AssertSee("Taylor")
+
+	// Re-logging in as the same user without remember also clears their remember cookie.
+	client.Post("/login", url.Values{"email": {"taylor@laravel.com"}, "password": {"secret"}, "remember": {"1"}}).AssertRedirect("/dashboard")
+	client.Post("/login", url.Values{"email": {"taylor@laravel.com"}, "password": {"secret"}}).
+		AssertRedirect("/dashboard").
+		AssertCookieExpired("remember_web")
+
+	client.SetCookie(sessionCookie, "")
+	client.Get("/whoami").AssertSee("guest")
+}
+
+func TestLoginWithoutRememberDoesNotLeakRememberTokenToUpdatePassword(t *testing.T) {
+	var taylor, abigail User
+	app := options()
+	baseRoutes := app.Routes.Web
+	app.Routes.Web = func(route *routing.Router, cfg *config.Config) {
+		baseRoutes(route, cfg)
+		route.Post("/switch-and-update", func(r *web.Request) *web.Response {
+			if err := auth.Login(r, &abigail, false); err != nil {
+				return web.Fail(err)
+			}
+			if err := auth.UpdatePassword(r, "abigail-new"); err != nil {
+				return web.Fail(err)
+			}
+
+			return web.Text("switched")
+		})
+		route.Post("/relogin-and-update", func(r *web.Request) *web.Response {
+			if err := auth.Login(r, &taylor, false); err != nil {
+				return web.Fail(err)
+			}
+			if err := auth.UpdatePassword(r, "taylor-new"); err != nil {
+				return web.Fail(err)
+			}
+
+			return web.Text("relogged")
+		})
+	}
+
+	client := laraveltest.New(t, app, laraveltest.RefreshDatabase)
+	taylor = createUser(t, client, "Taylor", "taylor@laravel.com", "secret")
+	abigail = createUser(t, client, "Abigail", "abigail@laravel.com", "secret")
+	sessionCookie := laraveltest.Config().Session.Cookie
+
+	// Restore Taylor from the remember cookie, switch to Abigail without remember,
+	// and update Abigail's password in the same request.
+	client.Post("/login", url.Values{"email": {"taylor@laravel.com"}, "password": {"secret"}, "remember": {"1"}}).AssertRedirect("/dashboard")
+	client.SetCookie(sessionCookie, "")
+	client.Post("/switch-and-update", nil).AssertOK().AssertCookieExpired("remember_web")
+	client.Get("/whoami").AssertSee("Abigail")
+
+	client.SetCookie(sessionCookie, "")
+	client.Get("/whoami").AssertSee("guest")
+
+	// With both an active session and a remember cookie, re-login as Taylor without
+	// remember and update Taylor's password in the same request.
+	client.Post("/login", url.Values{"email": {"taylor@laravel.com"}, "password": {"secret"}, "remember": {"1"}}).AssertRedirect("/dashboard")
+	client.Post("/relogin-and-update", nil).AssertOK().AssertCookieExpired("remember_web")
+	client.Get("/whoami").AssertSee("Taylor")
+
+	client.SetCookie(sessionCookie, "")
+	client.Get("/whoami").AssertSee("guest")
+}
+
 func TestUpdatingThePasswordLogsOutOtherDevices(t *testing.T) {
 	client := laraveltest.New(t, options(), laraveltest.RefreshDatabase)
 	hashed, _ := hash.Make(client.Context(), "secret")

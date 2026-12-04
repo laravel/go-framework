@@ -170,6 +170,9 @@ type guard[U any] struct {
 	user *U
 	// token is the remember token this request's cookie holds, or "".
 	token string
+	// forgotten reports whether this request cleared any incoming remember
+	// cookie, preventing g.sent from being re-issued later in the request.
+	forgotten bool
 	// queued is the remember cookie this request sets or forgets, or nil.
 	queued *http.Cookie
 }
@@ -322,6 +325,8 @@ func (g *guard[U]) login(ctx context.Context, user *U, remember bool) error {
 			}
 		}
 		g.queueRememberCookie(user, token)
+	} else {
+		g.forgetRememberCookie()
 	}
 
 	g.startSession(user)
@@ -344,10 +349,7 @@ func (g *guard[U]) logout(ctx context.Context) error {
 	}
 	g.forgetRememberCookie()
 	g.session.Invalidate()
-
-	g.mu.Lock()
-	g.user, g.token = nil, ""
-	g.mu.Unlock()
+	g.set(nil)
 
 	return nil
 }
@@ -414,10 +416,13 @@ func (g *guard[U]) startSession(user *U) {
 // the user, or "".
 func (g *guard[U]) rememberToken(user *U) string {
 	g.mu.Lock()
-	token := g.token
+	token, forgotten := g.token, g.forgotten
 	g.mu.Unlock()
 	if token != "" {
 		return token
+	}
+	if forgotten {
+		return ""
 	}
 
 	f := fieldsOf(user)
@@ -435,6 +440,7 @@ func (g *guard[U]) queueRememberCookie(user *U, token string) {
 	defer g.mu.Unlock()
 
 	g.token = token
+	g.forgotten = false
 	g.queued = cookie.Forever(rememberCookie, string(value))
 }
 
@@ -445,6 +451,8 @@ func (g *guard[U]) forgetRememberCookie() {
 	if g.sent != nil || g.token != "" {
 		g.queued = cookie.Forget(rememberCookie)
 	}
+	g.token = ""
+	g.forgotten = true
 }
 
 func (g *guard[U]) queuedCookie() *http.Cookie {
@@ -500,8 +508,8 @@ func newToken() string {
 }
 
 // Attempt verifies login (such as an email address) and password, logs the
-// user into the session, and optionally issues a remember cookie when remember
-// is true:
+// user into the session, and issues a remember cookie when remember is true
+// (or clears any existing one when remember is false):
 //
 //	if err := auth.Attempt(r, form.Email, form.Password, form.Remember); err != nil {
 //		return web.Fail(err)
@@ -538,9 +546,9 @@ func Validate[U any](r *web.Request, login, password string) (*U, error) {
 
 // Login authenticates an existing user into the session without checking a
 // password, such as immediately after registration or social login. When
-// remember is true, Login also issues a remember cookie. It returns an error
-// on routes without [Session], and panics if r has no authentication guard for
-// type U.
+// remember is true, Login also issues a remember cookie; when false, it clears
+// any existing one. It returns an error on routes without [Session], and panics
+// if r has no authentication guard for type U.
 func Login[U any](r *web.Request, user *U, remember bool) error {
 	return guardOf[U](r.Context()).login(r.Context(), user, remember)
 }
