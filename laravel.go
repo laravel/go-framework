@@ -37,6 +37,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"go.laravel.com/auth/social"
+	"go.laravel.com/blade"
 	"go.laravel.com/broadcast"
 	"go.laravel.com/cache"
 	"go.laravel.com/config"
@@ -147,6 +148,15 @@ type Options struct {
 	// A function with the same name as a built-in or package function replaces
 	// it.
 	ViewFuncs func(ctx context.Context) template.FuncMap
+	// Blade registers what the application's Blade views use, the
+	// .blade.html and .blade.txt files: class components, custom
+	// directives, and the values that @inject and @use give views:
+	//
+	//	Blade: []blade.Extension{
+	//		blade.Component[components.Alert]("alert"),
+	//		blade.Expose("OrderStatus", map[string]any{"Shipped": enums.Shipped}),
+	//	},
+	Blade []blade.Extension
 	// Errors customizes how Laravel reports and renders errors.
 	Errors web.Errors
 	// Password sets the application's default password complexity rules used by
@@ -527,7 +537,7 @@ func New(options Options) (*App, error) {
 	listenersErr := checkListeners(listeners, jobQueue)
 	workflows, workflowsErr := newWorkflows(built, packages, options)
 	namespaces := viewNamespaces(packages.views)
-	appViews, viewsErr := newViews(cfg, namespaces, packages.viewFuncs, options)
+	appViews, viewsErr := newViews(cfg, namespaces, packages.viewFuncs, packages.blade, options)
 	mailer, mailErr := newMailer(cfg, logger, disks, app, packages.mailers, appViews, options)
 	texter, smsErr := sms.New(sms.Options{Config: cfg.SMS, Queue: app.queueSMS, Logger: logger})
 	bot, slackErr := slack.New(slack.Options{Actions: slices.Concat(packages.slackActions, options.SlackActions), Queue: app.queueSlackAction, Logger: logger})

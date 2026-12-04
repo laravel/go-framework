@@ -27,6 +27,7 @@
     - [Inertia (React / Vue / Svelte)](inertia.md)
     - [Views](views.md)
     - [Templates](templates.md)
+    - [Blade templates](blade.md)
     - [Head Metadata](head.md)
     - [Asset Bundling (Vite)](vite.md)
 - ## Digging Deeper

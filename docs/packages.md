@@ -304,7 +304,7 @@ Here, `AddInspiration` is the package's middleware, which adds a quote to each r
 Because a deployed Laravel application is often a single binary without your package's source files beside it, embed your package's [views](views.md) with `//go:embed` and register them under a namespace with `app.Views`:
 
 ```go
-//go:embed views
+//go:embed all:views
 var views embed.FS
 
 func (q *Quotes) Register(app *laravel.Registrar) error {
@@ -317,6 +317,8 @@ func (q *Quotes) Register(app *laravel.Registrar) error {
 	return nil
 }
 ```
+
+The `all:` prefix keeps files whose names start with `_` or `.`, such as Blade partials like `_rows.blade.html`, which `//go:embed views` would leave out.
 
 Package views are `html/template` files, and they may call every one of [Laravel's helpers](templates.md#laravels-helpers), including `csrfField`, `route`, and `vendorAsset`:
 

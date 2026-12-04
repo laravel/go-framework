@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"html/template"
@@ -25,15 +26,18 @@ import (
 	"io/fs"
 	"maps"
 	"path"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"text/template/parse"
-	"time"
 
 	texttemplate "text/template"
 
+	"go.laravel.com/internal/bladec"
+	"go.laravel.com/internal/bladert"
 	"go.laravel.com/internal/viewrequest"
 )
 
@@ -60,6 +64,9 @@ type Options struct {
 	// Helpers and Funcs are also called with no render in progress, to
 	// learn the functions' names.
 	Funcs func(ctx context.Context) template.FuncMap
+	// Blade is what the application registers for its Blade views, the
+	// .blade.html and .blade.txt files. Nil means it registers nothing.
+	Blade *bladert.Registry
 }
 
 // A Set renders views by name.
@@ -72,6 +79,12 @@ type Set struct {
 // New parses the views, and fails on a file that doesn't parse, or that
 // replaces a namespace's view that doesn't exist.
 func New(options Options) (*Set, error) {
+	if options.Blade == nil {
+		options.Blade = bladert.NewRegistry()
+	}
+	if err := options.Blade.Err(); err != nil {
+		return nil, err
+	}
 	s := &Set{options: options}
 	if options.Reload {
 		// During development, a view that doesn't parse fails the pages
@@ -79,7 +92,7 @@ func New(options Options) (*Set, error) {
 		return s, nil
 	}
 
-	c := s.compile()
+	c := s.compile(nil)
 	if c.err != nil {
 		return nil, c.err
 	}
@@ -108,14 +121,36 @@ func (s *Set) Render(ctx context.Context, w io.Writer, name string, data any, fr
 		return err
 	}
 
+	ctx, state, started := bladert.Start(ctx)
+	out := w
+	var buffered bytes.Buffer
+	if started && v.blade {
+		out = &buffered
+	}
+	if err := s.execute(ctx, v, out, name, data, fragments); err != nil {
+		return c.explain(err)
+	}
+	if out == w {
+		return nil
+	}
+	_, err = io.WriteString(w, state.Finish(buffered.String()))
+
+	return err
+}
+
+// execute renders the view, or its fragments, with a pooled clone.
+func (s *Set) execute(ctx context.Context, v *view, w io.Writer, name string, data any, fragments []string) error {
 	pooled := s.clone(v)
 	pooled.scope.Set(ctx)
+	pooled.out.w = w
 	defer func() {
 		// A helper called after its render ends finds no context.
 		pooled.scope.Context = nil
-		v.pool.Put(pooled)
+		pooled.out.w, pooled.out.captures = nil, pooled.out.captures[:0]
+		v.release(pooled)
 	}()
 	t := pooled.t
+	w = pooled.out
 	if s.options.Funcs != nil {
 		if funcs := s.options.Funcs(ctx); len(funcs) > 0 {
 			t.Funcs(funcs)
@@ -136,6 +171,24 @@ func (s *Set) Render(ctx context.Context, w io.Writer, name string, data any, fr
 	return nil
 }
 
+// renderNested renders a view that a Blade view names only as it renders,
+// such as a dynamic component, as part of the render of ctx.
+func (s *Set) renderNested(ctx context.Context, name string, data any) (template.HTML, error) {
+	var html bytes.Buffer
+	err := s.Render(ctx, &html, name, data)
+
+	return template.HTML(html.String()), err
+}
+
+// nested is the Set as the Blade runtime renders views with it.
+type nested struct{ s *Set }
+
+func (n nested) Has(name string) bool { return n.s.Has(name) }
+
+func (n nested) Render(ctx context.Context, name string, data any) (template.HTML, error) {
+	return n.s.renderNested(ctx, name, data)
+}
+
 // RenderText renders the text view named name with data, with text/template,
 // which escapes nothing.
 func (s *Set) RenderText(ctx context.Context, w io.Writer, name string, data any) error {
@@ -147,13 +200,21 @@ func (s *Set) RenderText(ctx context.Context, w io.Writer, name string, data any
 		return missingView("text ", name, ".txt")
 	}
 
+	ctx, state, started := bladert.Start(ctx)
 	t := texttemplate.New(name)
 	funcs := texttemplate.FuncMap(s.funcs(ctx))
-	funcs["render"] = func(name string, data any) (string, error) {
-		var text strings.Builder
-		err := t.ExecuteTemplate(&text, name, data)
+	out := &output{w: w}
+	render := func(name string, data any) (template.HTML, error) {
+		out.Start()
+		err := t.ExecuteTemplate(out, name, data)
 
-		return text.String(), err
+		return out.End(), err
+	}
+	maps.Copy(funcs, texttemplate.FuncMap(bladert.CloneFuncs(ctx, s.options.Blade, nested{s}, render, func(name string) bool { return t.Lookup(name) != nil }, out)))
+	funcs["render"] = func(name string, data any) (string, error) {
+		text, err := render(name, data)
+
+		return string(text), err
 	}
 	t.Funcs(funcs)
 	for _, f := range c.text.closure(name) {
@@ -164,7 +225,17 @@ func (s *Set) RenderText(ctx context.Context, w io.Writer, name string, data any
 		}
 	}
 
-	return t.ExecuteTemplate(w, name, data)
+	if !started {
+		return c.explain(t.ExecuteTemplate(out, name, data))
+	}
+	var text strings.Builder
+	out.w = &text
+	if err := t.ExecuteTemplate(out, name, data); err != nil {
+		return c.explain(err)
+	}
+	_, err = io.WriteString(w, state.Finish(text.String()))
+
+	return err
 }
 
 // funcs returns every function a view may call, bound to ctx.
@@ -186,6 +257,7 @@ func (s *Set) helpers(ctx context.Context) template.FuncMap {
 	if _, ok := funcs["dict"]; !ok {
 		funcs["dict"] = dict
 	}
+	maps.Copy(funcs, bladert.Funcs(ctx, s.options.Blade))
 
 	return funcs
 }
@@ -207,7 +279,7 @@ func (s *Set) load() (*compiled, error) {
 	if c := s.current.Load(); c != nil && c.stamp == stamp {
 		return c, c.err
 	}
-	c = s.compile()
+	c = s.compile(s.current.Load())
 	c.stamp = stamp
 	s.current.Store(c)
 
@@ -219,19 +291,22 @@ func fingerprint(fsys fs.FS) string {
 	if fsys == nil {
 		return ""
 	}
-	var stamp strings.Builder
+	var stamp []byte
 	_ = fs.WalkDir(fsys, ".", func(name string, entry fs.DirEntry, err error) error {
 		if err != nil || entry.IsDir() {
 			return nil
 		}
 		if info, err := entry.Info(); err == nil {
-			fmt.Fprintf(&stamp, "%s %d %s\n", name, info.Size(), info.ModTime().Format(time.RFC3339Nano))
+			stamp = append(stamp, name...)
+			stamp = strconv.AppendInt(append(stamp, ' '), info.Size(), 10)
+			stamp = strconv.AppendInt(append(stamp, ' '), info.ModTime().UnixNano(), 10)
+			stamp = append(stamp, '\n')
 		}
 
 		return nil
 	})
 
-	return stamp.String()
+	return string(stamp)
 }
 
 // compiled is every view, parsed, or the error that kept them from
@@ -241,6 +316,17 @@ type compiled struct {
 	views      sync.Map
 	stamp      string
 	err        error
+	// blade are the Blade files, by the name their trees were parsed with,
+	// so an error names the line of the file that the developer wrote.
+	blade map[string]*file
+	// stubs are the functions views call, to parse inline Blade templates.
+	stubs texttemplate.FuncMap
+	// inline are the views of blade.Render's templates, by source.
+	inline sync.Map
+	// texts and files are each source's text and parsed file, by the
+	// source's name and extension, so a reload parses only changed files.
+	texts map[string]string
+	files map[string]*file
 }
 
 // A library is the parsed files of one kind, HTML or text, by name.
@@ -252,6 +338,12 @@ type file struct {
 	name  string
 	trees map[string]*parse.Tree
 	refs  []string
+	// path and lines are a Blade file's path, and its line for each line
+	// of its compiled source.
+	path  string
+	lines []int
+	// blade reports whether the file is a Blade view.
+	blade bool
 }
 
 // ordered returns the file's blocks, then its own tree, in a fixed order.
@@ -269,39 +361,138 @@ func (f *file) ordered() []*parse.Tree {
 	return trees
 }
 
-// compile parses every view.
-func (s *Set) compile() *compiled {
+// compile parses every view. Given the views parsed before, it reuses the
+// files whose text hasn't changed, when no file was added or removed.
+func (s *Set) compile(previous *compiled) *compiled {
 	sources, err := s.sources()
 	if err != nil {
 		return &compiled{err: err}
 	}
 
 	stubs := texttemplate.FuncMap(s.funcs(context.Background()))
+	maps.Copy(stubs, texttemplate.FuncMap(bladert.CloneFuncs(context.Background(), s.options.Blade, nested{s}, nil, nil, nil)))
 	stubs["render"] = func(string, any) (template.HTML, error) { return "", nil }
-	c := &compiled{html: library{}, text: library{}}
-	var errs []error
-	for _, id := range slices.Sorted(maps.Keys(sources)) {
-		src := sources[id]
-		lib := c.html
-		if src.ext == ".txt" {
-			lib = c.text
+	c := &compiled{html: library{}, text: library{}, blade: map[string]*file{}, stubs: stubs, texts: map[string]string{}, files: map[string]*file{}}
+	reuse := previous != nil && previous.err == nil && len(previous.texts) == len(sources)
+	for id := range sources {
+		if !reuse {
+			break
 		}
-		trees, err := parseTrees(src, stubs)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("view: %s doesn't parse: %w", src.path, err))
+		_, reuse = previous.texts[id]
+	}
+	exists := func(ext string) func(string) bool {
+		return func(name string) bool {
+			_, ok := sources[name+ext]
+			return ok
+		}
+	}
+	hasFunc := func(name string) bool {
+		_, ok := stubs[name]
+		return ok
+	}
+	ids := slices.Sorted(maps.Keys(sources))
+	parsed := make([]*file, len(ids))
+	errs := make([]error, len(ids))
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, runtime.GOMAXPROCS(0))
+	for i, id := range ids {
+		src := sources[id]
+		c.texts[id] = src.text
+		if f := previous.reused(reuse, id, src.text); f != nil {
+			parsed[i] = f
 			continue
 		}
-		f := &file{name: src.name, trees: trees}
-		for _, tree := range f.ordered() {
-			f.refs = append(f.refs, references(tree.Root)...)
+		wg.Go(func() {
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			parsed[i], errs[i] = s.parse(src, exists(src.ext), hasFunc, stubs)
+		})
+	}
+	wg.Wait()
+	for i, id := range ids {
+		f := parsed[i]
+		if f == nil {
+			continue
 		}
-		lib[src.name] = f
+		c.files[id] = f
+		if f.blade {
+			c.blade[f.name] = f
+		}
+		if sources[id].ext == ".txt" {
+			c.text[f.name] = f
+		} else {
+			c.html[f.name] = f
+		}
 	}
 	if err := errors.Join(errs...); err != nil {
 		return &compiled{err: err}
 	}
+	if reuse {
+		c.keepViews(previous)
+	}
 
 	return c
+}
+
+// parse compiles a view's source, when it's Blade, and parses its trees.
+// Views parse in parallel, so it only reads what they share.
+func (s *Set) parse(src source, exists, hasFunc func(string) bool, stubs texttemplate.FuncMap) (*file, error) {
+	var result *bladec.Result
+	if src.blade {
+		var err error
+		options := s.options.Blade.Options(src.name, exists, hasFunc)
+		if result, err = bladec.Compile(s.options.Blade.Precompile(src.text), options); err != nil {
+			return nil, bladeError(src.path, err)
+		}
+		src.text = result.Source
+	}
+	trees, err := parseTrees(src, stubs)
+	if err != nil {
+		if result != nil {
+			err = mapLines(err, src.name, src.path, result.Lines)
+		}
+
+		return nil, fmt.Errorf("view: %s doesn't parse: %w", src.path, err)
+	}
+	f := &file{name: src.name, trees: trees}
+	if result != nil {
+		f.path, f.lines, f.blade = src.path, result.Lines, true
+	}
+	for _, tree := range f.ordered() {
+		f.refs = append(f.refs, references(tree.Root)...)
+	}
+
+	return f, nil
+}
+
+// keepViews keeps the views built before whose files all stayed the same,
+// with their clones, so a reload builds and escapes only the views that
+// include a changed file.
+func (c *compiled) keepViews(previous *compiled) {
+	previous.views.Range(func(key, value any) bool {
+		name := key.(string)
+		if c.html[name] == nil {
+			return true
+		}
+		for _, f := range c.html.closure(name) {
+			if previous.html[f.name] != f {
+				return true
+			}
+		}
+		c.views.Store(name, value)
+
+		return true
+	})
+}
+
+// reused returns the file parsed before for the source id when its text
+// is the same, or nil.
+func (c *compiled) reused(reuse bool, id, text string) *file {
+	if !reuse || c.texts[id] != text {
+		return nil
+	}
+
+	return c.files[id]
 }
 
 // sources reads every view's file, by name and extension: the namespaces',
@@ -312,6 +503,9 @@ func (s *Set) sources() (map[string]source, error) {
 	var errs []error
 	for _, namespace := range slices.Sorted(maps.Keys(s.options.Namespaces)) {
 		errs = append(errs, collect(s.options.Namespaces[namespace], namespace+"::", sources))
+	}
+	for name, text := range s.options.Blade.Templates() {
+		sources[name+".html"] = source{name: name, ext: ".html", path: "component " + name, text: text, blade: true}
 	}
 	app := map[string]source{}
 	if s.options.App != nil {
@@ -341,11 +535,14 @@ func (s *Set) sources() (map[string]source, error) {
 type source struct {
 	name, ext, path string
 	text            string
+	// blade sources are Blade views, .blade.html and .blade.txt files.
+	blade bool
 }
 
 // collect reads the .html and .txt files of fsys into sources, named with
-// prefix and their paths without extensions, with dots for slashes. It
-// fails when two files have one name, such as a/b.c.html and a/b/c.html.
+// prefix and their paths without extensions, with dots for slashes. Blade
+// views end in .blade.html and .blade.txt. It fails when two files have
+// one name, such as a/b.c.html and a/b/c.html, or a.html and a.blade.html.
 func collect(fsys fs.FS, prefix string, sources map[string]source) error {
 	return fs.WalkDir(fsys, ".", func(name string, entry fs.DirEntry, err error) error {
 		if err != nil {
@@ -359,8 +556,9 @@ func collect(fsys fs.FS, prefix string, sources map[string]source) error {
 		if err != nil {
 			return err
 		}
-		view := strings.ReplaceAll(strings.TrimSuffix(name, ext), "/", ".")
-		src := source{name: prefix + view, ext: ext, path: cmp.Or(prefix, "resources/views/") + name, text: string(text)}
+		base, blade := strings.CutSuffix(strings.TrimSuffix(name, ext), ".blade")
+		view := strings.ReplaceAll(base, "/", ".")
+		src := source{name: prefix + view, ext: ext, path: cmp.Or(prefix, "resources/views/") + name, text: string(text), blade: blade}
 		if other, exists := sources[src.name+ext]; exists {
 			return fmt.Errorf("view: %s and %s are both named %s: rename one of them", other.path, src.path, src.name)
 		}
@@ -374,18 +572,16 @@ func collect(fsys fs.FS, prefix string, sources map[string]source) error {
 // parse as text/template does too: html/template escapes a tree only when
 // it executes.
 func parseTrees(src source, funcs texttemplate.FuncMap) (map[string]*parse.Tree, error) {
-	t, err := texttemplate.New(src.name).Funcs(funcs).Parse(src.text)
-	if err != nil {
-		return nil, err
-	}
-	trees := map[string]*parse.Tree{}
-	for _, x := range t.Templates() {
-		if x.Tree != nil {
-			trees[x.Name()] = x.Tree
-		}
-	}
+	// parse.Parse only checks that each function's name exists, which
+	// spares copying and checking every function for each file.
+	return parse.Parse(src.name, src.text, "", "", funcs, builtins)
+}
 
-	return trees, nil
+// builtins are the names of text/template's predefined functions.
+var builtins = map[string]any{
+	"and": true, "call": true, "html": true, "index": true, "slice": true, "js": true, "len": true, "not": true,
+	"or": true, "print": true, "printf": true, "println": true, "urlquery": true,
+	"eq": true, "ge": true, "gt": true, "le": true, "lt": true, "ne": true,
 }
 
 // references returns the names that a tree may include: those of the
@@ -474,7 +670,13 @@ func (l library) closure(name string) []*file {
 // clone and then reuse.
 type view struct {
 	pristine *template.Template
-	pool     sync.Pool
+	// idle are the clones no render is using. Unlike a sync.Pool's, they
+	// survive garbage collection, which would otherwise make each one again.
+	mu   sync.Mutex
+	idle []*clone
+	// blade reports whether the view includes a Blade file, whose stacks
+	// are filled in once the render ends.
+	blade bool
 }
 
 // A clone is a view's set ready to execute, with the framework's helpers
@@ -482,6 +684,37 @@ type view struct {
 type clone struct {
 	t     *template.Template
 	scope *viewrequest.Scope
+	out   *output
+}
+
+// output is what a clone writes to: the render's writer, or the innermost
+// capture, which turns a slot's or a push's content into a value.
+type output struct {
+	w        io.Writer
+	captures []*bytes.Buffer
+}
+
+func (o *output) Write(p []byte) (int, error) {
+	if n := len(o.captures); n > 0 {
+		return o.captures[n-1].Write(p)
+	}
+
+	return o.w.Write(p)
+}
+
+func (o *output) Start() {
+	o.captures = append(o.captures, &bytes.Buffer{})
+}
+
+func (o *output) End() template.HTML {
+	n := len(o.captures)
+	if n == 0 {
+		return ""
+	}
+	html := o.captures[n-1].String()
+	o.captures = o.captures[:n-1]
+
+	return template.HTML(html)
 }
 
 // view returns the HTML view named name, building its set the first time.
@@ -493,38 +726,122 @@ func (c *compiled) view(name string) (*view, error) {
 		return nil, missingView("", name, ".html")
 	}
 
+	v, err := c.html.build(name)
+	if err != nil {
+		return nil, err
+	}
+	stored, _ := c.views.LoadOrStore(name, v)
+
+	return stored.(*view), nil
+}
+
+// build parses the view named name with the files it includes.
+func (l library) build(name string) (*view, error) {
 	pristine := template.New(name)
-	for _, f := range c.html.closure(name) {
+	blade := false
+	for _, f := range l.closure(name) {
+		blade = blade || f.blade
 		for _, tree := range f.ordered() {
-			if _, err := pristine.AddParseTree(tree.Name, tree.Copy()); err != nil {
+			if _, err := pristine.AddParseTree(tree.Name, tree); err != nil {
 				return nil, err
 			}
 		}
 	}
-	v, _ := c.views.LoadOrStore(name, &view{pristine: pristine})
+	return &view{pristine: pristine, blade: blade}, nil
+}
 
-	return v.(*view), nil
+// RenderString renders a Blade template written as a string, for
+// blade.Render, compiling each source once.
+func (s *Set) RenderString(ctx context.Context, w *bytes.Buffer, source string, data any) error {
+	c, err := s.load()
+	if err != nil {
+		return err
+	}
+	name := fmt.Sprintf("__blade.inline.%x", sha256.Sum256([]byte(source)))
+	v, ok := c.inline.Load(source)
+	if !ok {
+		built, err := s.inlineView(c, name, source)
+		if err != nil {
+			return err
+		}
+		v, _ = c.inline.LoadOrStore(source, built)
+	}
+
+	ctx, state, started := bladert.Start(ctx)
+	var html bytes.Buffer
+	if err := s.execute(ctx, v.(*view), &html, name, data, nil); err != nil {
+		return err
+	}
+	if started {
+		_, err = w.WriteString(state.Finish(html.String()))
+
+		return err
+	}
+	_, err = w.Write(html.Bytes())
+
+	return err
+}
+
+func (s *Set) inlineView(c *compiled, name, text string) (*view, error) {
+	exists := func(view string) bool { return c.html[view] != nil }
+	hasFunc := func(fn string) bool {
+		_, ok := c.stubs[fn]
+		return ok
+	}
+	result, err := bladec.Compile(s.options.Blade.Precompile(text), s.options.Blade.Options(name, exists, hasFunc))
+	if err != nil {
+		return nil, bladeError("blade.Render", err)
+	}
+	trees, err := parseTrees(source{name: name, text: result.Source}, c.stubs)
+	if err != nil {
+		return nil, fmt.Errorf("blade.Render: %w", mapLines(err, name, "blade.Render", result.Lines))
+	}
+	f := &file{name: name, trees: trees, blade: true}
+	for _, tree := range f.ordered() {
+		f.refs = append(f.refs, references(tree.Root)...)
+	}
+	lib := maps.Clone(c.html)
+	lib[name] = f
+
+	return lib.build(name)
 }
 
 // clone returns an idle clone of v, making one when there's none.
 func (s *Set) clone(v *view) *clone {
-	if c, ok := v.pool.Get().(*clone); ok {
+	v.mu.Lock()
+	if n := len(v.idle); n > 0 {
+		c := v.idle[n-1]
+		v.idle = v.idle[:n-1]
+		v.mu.Unlock()
+
 		return c
 	}
+	v.mu.Unlock()
 
 	// The pristine set is never executed, so it always clones.
 	t, _ := v.pristine.Clone()
-	c := &clone{t: t, scope: &viewrequest.Scope{}}
+	c := &clone{t: t, scope: &viewrequest.Scope{}, out: &output{}}
 	funcs := s.helpers(c.scope)
-	funcs["render"] = func(name string, data any) (template.HTML, error) {
-		var html bytes.Buffer
-		err := t.ExecuteTemplate(&html, name, data)
+	render := func(name string, data any) (template.HTML, error) {
+		c.out.Start()
+		err := t.ExecuteTemplate(c.out, name, data)
 
-		return template.HTML(html.String()), err
+		return c.out.End(), err
 	}
+	funcs["render"] = render
+	maps.Copy(funcs, bladert.CloneFuncs(c.scope, s.options.Blade, nested{s}, render, func(name string) bool { return t.Lookup(name) != nil }, c.out))
 	t.Funcs(funcs)
 
 	return c
+}
+
+// release keeps c for the next render, up to one idle clone per processor.
+func (v *view) release(c *clone) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if len(v.idle) < runtime.GOMAXPROCS(0) {
+		v.idle = append(v.idle, c)
+	}
 }
 
 // missingView returns an error for a view that wasn't registered.

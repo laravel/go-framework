@@ -993,3 +993,19 @@ func TestOptionsRegisterNamedStoresRespectEnvAndTestDefaults(t *testing.T) {
 		t.Fatalf("isolated cache.Get = (%v, %v), want miss", ok, err)
 	}
 }
+
+func TestVendorPublishNamesBladeViewsWithoutTheirExtension(t *testing.T) {
+	cfg := laraveltest.Config()
+	cfg.App.BasePath = t.TempDir()
+	pkg := registerFunc(func(app *laravel.Registrar) {
+		app.Views("billing", fstest.MapFS{
+			"invoice.blade.html": {Data: []byte(`<p>{{ Total }}</p>`)},
+			"receipt.blade.html": {Data: []byte(`<p>{{ Total }}</p>`)},
+		})
+	})
+
+	client := laraveltest.New(t, laravel.Options{Config: cfg, Packages: []laravel.Package{pkg}})
+	client.Command("vendor:publish billing invoice").AssertSuccessful().
+		AssertErrorOutputContains("View copied to `resources/views/vendor/billing/invoice.blade.html`.").
+		AssertErrorOutputMissing("receipt")
+}

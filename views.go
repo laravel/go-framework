@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 
+	"go.laravel.com/blade"
 	"go.laravel.com/config"
 	"go.laravel.com/internal/views"
 	"go.laravel.com/internal/viewset"
@@ -29,7 +30,7 @@ func viewNamespaces(packages map[string]fs.FS) map[string]fs.FS {
 // application's. In debug mode, the application's views are read from
 // resources/views on disk when it's there, and read again when they change,
 // so an edit shows without a restart.
-func newViews(cfg *config.Config, namespaces map[string]fs.FS, packages []func(ctx context.Context) template.FuncMap, options Options) (*viewset.Set, error) {
+func newViews(cfg *config.Config, namespaces map[string]fs.FS, packages []func(ctx context.Context) template.FuncMap, packageBlade []blade.Extension, options Options) (*viewset.Set, error) {
 	app, reload := options.Views, false
 	if dir := filepath.Join(cfg.App.BasePath, "resources", "views"); cfg.App.Debug && app != nil {
 		if info, err := os.Stat(dir); err == nil && info.IsDir() {
@@ -43,6 +44,7 @@ func newViews(cfg *config.Config, namespaces map[string]fs.FS, packages []func(c
 		Reload:     reload,
 		Helpers:    view.Funcs,
 		Funcs:      otherViewFuncs(packages, options.ViewFuncs),
+		Blade:      blade.Registry(slices.Concat(packageBlade, options.Blade)...),
 	})
 }
 

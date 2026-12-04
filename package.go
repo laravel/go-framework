@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"go.laravel.com/auth/social"
+	"go.laravel.com/blade"
 	"go.laravel.com/cache"
 	"go.laravel.com/config"
 	"go.laravel.com/db"
@@ -85,6 +86,7 @@ type Registrar struct {
 	featureStores map[string]feature.Store
 	logHandlers   []func(next slog.Handler) slog.Handler
 	viewFuncs     []func(ctx context.Context) template.FuncMap
+	blade         []blade.Extension
 	errorHandlers []web.Errors
 
 	workflows      []any
@@ -518,6 +520,13 @@ func (r *Registrar) ViewFuncs(funcs func(ctx context.Context) template.FuncMap) 
 	if funcs != nil {
 		r.viewFuncs = append(r.viewFuncs, funcs)
 	}
+}
+
+// Blade registers class components, custom directives, and the values that
+// @inject and @use give Blade views, alongside [Options.Blade], whose
+// registrations replace the package's of the same name.
+func (r *Registrar) Blade(extensions ...blade.Extension) {
+	r.blade = append(r.blade, extensions...)
 }
 
 // logger returns logger, with its handler wrapped by the packages' log
