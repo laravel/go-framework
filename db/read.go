@@ -47,8 +47,9 @@ func (q *Query) compileSelect(conn *DB) (string, []any, error) {
 		return "", nil, err
 	}
 	order, args, err := orderSQL(conn, q.orders, q.groups, args)
+	limit, limitArgs := q.limitSQL(d)
 
-	return sql + order + q.limitSQL(d) + q.lockSQL(d), args, err
+	return sql + order + limit + q.lockSQL(d), append(args, limitArgs...), err
 }
 
 // compileUnion writes the query and the queries it adds with Union, each
@@ -90,8 +91,9 @@ func (q *Query) compileUnion(conn *DB) (string, []any, error) {
 		args = append(args, memberArgs...)
 	}
 	order, args, err := orderSQL(conn, unionOrders(q.orders), nil, args)
+	limit, limitArgs := q.limitSQL(d)
 
-	return sql + order + q.limitSQL(d), args, err
+	return sql + order + limit, append(args, limitArgs...), err
 }
 
 // unionOrders returns orders with each column named without its table,
@@ -331,21 +333,25 @@ func conditionSQL(conn *DB, conditions []condition) (string, []any, error) {
 	return sb.String(), args, nil
 }
 
-func (q *Query) limitSQL(d Dialect) string {
+// limitSQL returns the query's limit and offset clause and its arguments.
+// Binding them makes every page of a query one prepared statement.
+func (q *Query) limitSQL(d Dialect) (string, []any) {
+	var sql string
+	var args []any
 	switch {
-	case q.limit != nil && q.offset > 0:
-		return fmt.Sprintf(" limit %d offset %d", *q.limit, q.offset)
 	case q.limit != nil:
-		return fmt.Sprintf(" limit %d", *q.limit)
+		sql, args = " limit ?", []any{*q.limit}
 	case q.offset > 0 && d == SQLite:
-		return fmt.Sprintf(" limit -1 offset %d", q.offset)
+		sql = " limit -1"
 	case q.offset > 0 && (d == MySQL || d == MariaDB):
-		return fmt.Sprintf(" limit 18446744073709551615 offset %d", q.offset)
-	case q.offset > 0:
-		return fmt.Sprintf(" offset %d", q.offset)
+		sql = " limit 18446744073709551615"
+	}
+	if q.offset > 0 {
+		sql += " offset ?"
+		args = append(args, q.offset)
 	}
 
-	return ""
+	return sql, args
 }
 
 func (q *Query) lockSQL(d Dialect) string {
