@@ -162,7 +162,7 @@ func storedKey(shape modelShape, t reflect.Type, key []int) reflect.Type {
 // isn't one of databases.
 func (m *jobModels) check(job string, databases map[string]*db.DB) error {
 	for _, f := range m.fields {
-		if _, ok := databases[f.connection]; ok {
+		if databases[f.connection] != nil {
 			continue
 		}
 		if f.connection == "" {
@@ -270,7 +270,8 @@ type modelGroup struct {
 }
 
 // restore reads the rows of the job's models from the writers of
-// databases, or of ctx's connection for the default database, and sets its model fields to them. It fails with a
+// databases (reusing an active transaction on ctx when it is on the same
+// connection) and sets its model fields to them. It fails with a
 // [*MissingModelsError] when the row of a model or pointer field is gone,
 // naming the first model in field order whose rows are gone.
 func (m *jobModels) restore(ctx context.Context, name string, databases map[string]*db.DB, job, stored reflect.Value) error {
@@ -292,10 +293,7 @@ func (m *jobModels) restore(ctx context.Context, name string, databases map[stri
 			continue
 		}
 		conn := databases[g.connection]
-		if g.connection == "" {
-			conn = db.From(ctx)
-		}
-		rows, err := model.FindAll(conn.Writer().Context(ctx), g.model, keys[g])
+		rows, err := model.FindAll(conn.Within(ctx).Writer().Context(ctx), g.model, keys[g])
 		if err != nil {
 			return err
 		}
