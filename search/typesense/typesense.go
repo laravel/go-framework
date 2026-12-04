@@ -260,8 +260,11 @@ func (e *Engine) searchPage(ctx context.Context, index *search.Index, params url
 	var answer struct {
 		Results []jsontext.Value `json:"results"`
 	}
-	if err := json.Unmarshal(res.Body, &answer); err != nil || len(answer.Results) != 1 {
-		return nil, false, fmt.Errorf("search: Typesense's answer to a multi-search of collection %s isn't one search result: %v", index.Name, err)
+	if err := json.Unmarshal(res.Body, &answer); err != nil {
+		return nil, false, fmt.Errorf("search: Typesense's answer to a multi-search of collection %s isn't one search result: %w", index.Name, err)
+	}
+	if len(answer.Results) != 1 {
+		return nil, false, fmt.Errorf("search: Typesense's answer to a multi-search of collection %s has %d search results, want one", index.Name, len(answer.Results))
 	}
 	var failure struct {
 		Code  int    `json:"code"`

@@ -120,7 +120,7 @@ func TestDevNullIsNotATerminal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer null.Close()
+	defer func() { _ = null.Close() }()
 
 	if IsTerminal(null) {
 		t.Error("IsTerminal(os.DevNull) = true, want false")

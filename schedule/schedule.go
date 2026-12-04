@@ -148,11 +148,12 @@ func (s *Schedule) Command(line string, args ...string) *Task {
 	line = strings.TrimSpace(line)
 	words, err := split(line)
 	task := newTask(runCommand, line)
-	if err != nil {
+	switch {
+	case err != nil:
 		task.fail("the command line %q %v", line, err)
-	} else if len(words) == 0 {
+	case len(words) == 0:
 		task.fail("the command line is empty")
-	} else {
+	default:
 		task.command, task.args = words[0], append(words[1:], args...)
 	}
 	if len(args) > 0 {
@@ -207,7 +208,7 @@ func (s *Schedule) add(task *Task) *Task {
 // any invalid configuration, such as a malformed time of day or an unknown
 // command name.
 func (s *Schedule) Check() error {
-	var errs []error
+	errs := make([]error, 0, len(s.tasks))
 	for _, task := range s.tasks {
 		errs = append(errs, task.check(s.config.Commands))
 	}

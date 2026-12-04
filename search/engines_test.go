@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	nethttp "net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -93,7 +94,7 @@ func searchedTitles(t *testing.T, posts []post, err error) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	titles := []string{}
+	titles := make([]string, 0, len(posts))
 	for _, p := range posts {
 		titles = append(titles, p.Title)
 	}
@@ -131,11 +132,11 @@ func meilisearchIndexes() func(req *httpclienttest.Request) (httpclienttest.Answ
 			return nil, false
 		case settings[name] == nil:
 			return httpclienttest.JSON(map[string]any{"message": "Index not found.", "code": "index_not_found"}).WithStatus(404), true
-		case req.Method == "GET" && rest == "":
+		case req.Method == nethttp.MethodGet && rest == "":
 			return httpclienttest.JSON(map[string]any{"uid": name}), true
-		case req.Method == "GET":
+		case req.Method == nethttp.MethodGet:
 			return httpclienttest.JSON(settings[name]), true
-		case req.Method == "PATCH":
+		case req.Method == nethttp.MethodPatch:
 			var changes map[string]any
 			_ = json.Unmarshal(req.Body, &changes)
 			// Meilisearch answers with each embedder's API key masked...
@@ -161,7 +162,7 @@ func meilisearchIndexes() func(req *httpclienttest.Request) (httpclienttest.Answ
 			}
 			maps.Copy(settings[name], changes)
 			return httpclienttest.JSON(map[string]any{"taskUid": 2}).WithStatus(202), true
-		case req.Method == "DELETE" && rest == "":
+		case req.Method == nethttp.MethodDelete && rest == "":
 			delete(settings, name)
 			return httpclienttest.JSON(map[string]any{"taskUid": 3}).WithStatus(202), true
 		}
@@ -262,8 +263,7 @@ func TestMeilisearchWritesTaggedFieldsAndTranslatesSearches(t *testing.T) {
 		if answer, ok := indexes(req); ok {
 			return answer
 		}
-		switch routeOf(req) {
-		case "POST /indexes/searchtest_posts/search":
+		if routeOf(req) == "POST /indexes/searchtest_posts/search" {
 			// The index is behind the database: it still holds post 99.
 			return httpclienttest.JSON(map[string]any{"hits": []any{map[string]any{"id": 3}, map[string]any{"id": 99}, map[string]any{"id": 2}}, "totalHits": 3, "facetDistribution": map[string]any{"user_id": map[string]any{"1": 1, "2": 1}}})
 		}
@@ -514,7 +514,7 @@ func TestTypesenseCreatesTheCollectionOnTheFirstWriteAndTranslatesSearches(t *te
 	// search:flush deletes the documents and keeps the collection...
 	client.Command("search:flush post").AssertSuccessful()
 	all := http.Sent()
-	if flush := all[len(all)-1]; flush.Method != "DELETE" || flush.URL != "http://typesense.test:8108/collections/searchtest_posts/documents?truncate=true" || len(sent(http, "DELETE /collections/searchtest_posts")) != 0 {
+	if flush := all[len(all)-1]; flush.Method != nethttp.MethodDelete || flush.URL != "http://typesense.test:8108/collections/searchtest_posts/documents?truncate=true" || len(sent(http, "DELETE /collections/searchtest_posts")) != 0 {
 		t.Errorf("flush sent %s %s, want the documents' deletion with truncate", flush.Method, flush.URL)
 	}
 }
@@ -697,7 +697,7 @@ func TestTurbopufferRanksByBM25AndCountsTheMatches(t *testing.T) {
 	client.Command("search:flush post").AssertSuccessful()
 	var deleted []string
 	for _, req := range http.Sent() {
-		if req.Method == "DELETE" {
+		if req.Method == nethttp.MethodDelete {
 			deleted = append(deleted, req.URL)
 		}
 	}

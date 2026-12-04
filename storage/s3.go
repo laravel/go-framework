@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"iter"
+	"maps"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -174,9 +175,7 @@ func (s *s3) do(ctx context.Context, method, key string, query url.Values, heade
 	req.URL = s.object(region, key, query)
 	req.Host = req.URL.Host
 	req.ContentLength = length
-	for name, values := range header {
-		req.Header[name] = values
-	}
+	maps.Copy(req.Header, header)
 	if err := s.signer(region).Sign(ctx, req, aws.UnsignedPayload); err != nil {
 		return nil, fmt.Errorf("storage: S3: %w", err)
 	}
@@ -244,6 +243,7 @@ func s3Metadata(header http.Header, size int64) Metadata {
 }
 
 func (s *s3) open(ctx context.Context, key string) (*File, error) {
+	//nolint:bodyclose // the body is stored in s3Object and closed when it is.
 	res, err := s.do(ctx, http.MethodGet, key, nil, nil, nil, 0)
 	if err != nil {
 		return nil, missing("open", key, err)
@@ -360,15 +360,17 @@ func (s *s3) write(ctx context.Context, key string, r io.Reader) error {
 	if err != nil {
 		return err
 	}
-	var created struct{ UploadId string }
+	var created struct {
+		UploadID string `xml:"UploadId"`
+	}
 	if err := decodeXML(res, &created); err != nil {
 		return err
 	}
 
-	if err := s.upload(ctx, key, created.UploadId, part, r); err != nil {
+	if err := s.upload(ctx, key, created.UploadID, part, r); err != nil {
 		// The upload's parts cost money until it's aborted, even when the
 		// caller has given up.
-		_, abortErr := s.send(context.WithoutCancel(ctx), http.MethodDelete, key, url.Values{"uploadId": {created.UploadId}}, nil, nil, 0)
+		_, abortErr := s.send(context.WithoutCancel(ctx), http.MethodDelete, key, url.Values{"uploadId": {created.UploadID}}, nil, nil, 0)
 
 		return errors.Join(err, abortErr)
 	}
@@ -412,6 +414,7 @@ func (s *s3) upload(ctx context.Context, key, id string, first []byte, r io.Read
 	if err != nil {
 		return err
 	}
+	//nolint:bodyclose // decodeResult closes the body.
 	res, err := s.do(ctx, http.MethodPost, key, url.Values{"uploadId": {id}}, nil, bytes.NewReader(body), int64(len(body)))
 	if err != nil {
 		return err
@@ -470,6 +473,7 @@ func (s *s3) copyFrom(ctx context.Context, source *s3, key, destination string) 
 	}
 
 	header := http.Header{"X-Amz-Copy-Source": {"/" + source.bucket + "/" + aws.Escape(key, true)}}
+	//nolint:bodyclose // decodeResult closes the body.
 	res, err := s.do(ctx, http.MethodPut, destination, nil, header, nil, 0)
 	if answered, ok := errors.AsType[*s3Error](err); ok && (answered.code == "AccessDenied" || answered.code == "NotImplemented") {
 		return false, nil

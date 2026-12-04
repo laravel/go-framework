@@ -80,7 +80,7 @@ func parseTag(t reflect.Type, sf reflect.StructField, column, tag string, key bo
 	weighted := false
 	for option := range strings.SplitSeq(tag, ",") {
 		option = strings.TrimSpace(option)
-		match := NoMatch
+		var match Match
 		switch option {
 		case "text":
 			match = Contains
@@ -183,7 +183,7 @@ func kindOf(t reflect.Type) Kind {
 
 // tableOf returns the table of the model type t, as package model names it.
 func tableOf(t reflect.Type) string {
-	if named, ok := reflect.New(t).Interface().(interface{ TableName() string }); ok {
+	if named, ok := reflect.TypeAssert[interface{ TableName() string }](reflect.New(t)); ok {
 		return named.TableName()
 	}
 

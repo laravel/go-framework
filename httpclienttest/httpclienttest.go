@@ -212,7 +212,7 @@ func (f *Fake) record(req *Request, res *httpclient.Response) {
 // Sent returns every outgoing request recorded by f, in order, including
 // retries and requests that received no response.
 func (f *Fake) Sent() []*Request {
-	var sent []*Request
+	sent := make([]*Request, 0, len(f.Recorded()))
 	for _, record := range f.Recorded() {
 		sent = append(sent, record.Request)
 	}

@@ -95,7 +95,7 @@ func filterCases() []filterCase {
 }
 
 func taskTitles(tasks []task) []string {
-	out := []string{}
+	out := make([]string, 0, len(tasks))
 	for _, row := range tasks {
 		out = append(out, row.Title)
 	}
@@ -336,7 +336,7 @@ func TestUUIDKeysFilterAndComeBackTyped(t *testing.T) {
 }
 
 func subjects(tickets []ticket) []string {
-	got := []string{}
+	got := make([]string, 0, len(tickets))
 	for _, row := range tickets {
 		got = append(got, row.Subject)
 	}

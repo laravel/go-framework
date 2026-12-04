@@ -9,6 +9,24 @@ permissions:
   contents: read
 
 jobs:
+  quality:
+    # The full-repo lint debt is tracked separately; gate PRs on their own
+    # changes only so pre-existing findings in other packages don't block them.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go build ./...
+      - run: go vet ./...
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.15.0
+          args: --timeout=5m
+          only-new-issues: true
+
   tests:
     runs-on: ubuntu-latest
     services:

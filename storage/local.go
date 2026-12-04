@@ -50,7 +50,7 @@ func (l *local) open(_ context.Context, name string) (*File, error) {
 		err = &fs.PathError{Op: "open", Path: name, Err: fs.ErrNotExist}
 	}
 	if err != nil {
-		file.Close()
+		_ = file.Close()
 		return nil, err
 	}
 

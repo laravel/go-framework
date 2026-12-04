@@ -98,10 +98,10 @@ func TestDueTasksRunAndOthersDont(t *testing.T) {
 // tasks run at the same time.
 func sameSet(a, b string) bool {
 	count := map[string]int{}
-	for _, w := range strings.Fields(a) {
+	for w := range strings.FieldsSeq(a) {
 		count[w]++
 	}
-	for _, w := range strings.Fields(b) {
+	for w := range strings.FieldsSeq(b) {
 		count[w]--
 	}
 	for _, n := range count {
@@ -276,7 +276,7 @@ func TestWithoutOverlappingSkipsWhileAnEarlierRunHoldsTheLock(t *testing.T) {
 		toMinute(t, "2026-10-06 12:00")
 		first := make(chan struct{})
 		go func() {
-			s.Run(t.Context(), nil)
+			_, _ = s.Run(t.Context(), nil)
 			close(first)
 		}()
 		toMinute(t, "2026-10-06 12:01")
@@ -310,10 +310,10 @@ func TestOnOneRunnerRunsOnTheFirstServerOnly(t *testing.T) {
 
 		toMinute(t, "2026-10-06 12:00")
 		var both sync.WaitGroup
-		both.Go(func() { a.Run(t.Context(), nil) })
+		both.Go(func() { _, _ = a.Run(t.Context(), nil) })
 		both.Go(func() {
 			time.Sleep(time.Second)
-			b.Run(t.Context(), nil)
+			_, _ = b.Run(t.Context(), nil)
 		})
 		both.Wait()
 
@@ -338,8 +338,8 @@ func TestUseCacheSharesTheLocksOfServersWithCachesOfTheirOwn(t *testing.T) {
 		a, b := server("a"), server("b")
 
 		toMinute(t, "2026-10-06 12:00")
-		a.Run(t.Context(), nil)
-		b.Run(t.Context(), nil)
+		_, _ = a.Run(t.Context(), nil)
+		_, _ = b.Run(t.Context(), nil)
 
 		if ran.String() != "a" {
 			t.Errorf("ran %q, want only the first server's run", ran.String())

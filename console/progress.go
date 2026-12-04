@@ -321,9 +321,9 @@ func (b *board) close() {
 	}
 	if b.c.board.CompareAndSwap(b, nil) {
 		b.mu.Lock()
-		var clear strings.Builder
-		b.clear(&clear)
-		io.WriteString(b.c.stderr, clear.String())
+		var cleared strings.Builder
+		b.clear(&cleared)
+		io.WriteString(b.c.stderr, cleared.String())
 		b.mu.Unlock()
 	}
 }
@@ -488,9 +488,9 @@ func (c *Console) above(write func()) {
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	var clear strings.Builder
-	b.clear(&clear)
-	io.WriteString(c.stderr, clear.String())
+	var cleared strings.Builder
+	b.clear(&cleared)
+	io.WriteString(c.stderr, cleared.String())
 	write()
 	if b.shown() {
 		b.draw()

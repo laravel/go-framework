@@ -93,7 +93,7 @@ func Write(path string, mode Mode) error {
 	if err != nil {
 		return err
 	}
-	defer os.Remove(temporary)
+	defer func() { _ = os.Remove(temporary) }()
 	_, err = file.Write(data)
 	if err := errors.Join(err, file.Close()); err != nil {
 		return err

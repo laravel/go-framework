@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -107,9 +108,9 @@ func (t Tone) Paint(text string, colors Colors) string {
 	case Plain:
 		return text
 	case ANSI:
-		code = fmt.Sprint(30 + shade.ansi)
+		code = strconv.FormatUint(uint64(30+shade.ansi), 10)
 		if shade.ansi >= 8 {
-			code = fmt.Sprint(90 + shade.ansi - 8)
+			code = strconv.FormatUint(uint64(90+shade.ansi-8), 10)
 		}
 	case Indexed:
 		code = fmt.Sprintf("38;5;%d", shade.indexed)

@@ -251,8 +251,7 @@ func (invalidError) TraceSummary() (string, string) { return "invalid", "the HTT
 // connectionError returns the error of an attempt that got no response.
 func connectionError(ctx, attemptCtx context.Context, u *url.URL, err error) error {
 	// The standard error repeats the URL with its query string.
-	var urlErr *url.Error
-	if errors.As(err, &urlErr) {
+	if urlErr, ok := errors.AsType[*url.Error](err); ok {
 		err = urlErr.Err
 	}
 	if errors.Is(err, ErrNotFaked) {
@@ -264,7 +263,7 @@ func connectionError(ctx, attemptCtx context.Context, u *url.URL, err error) err
 	switch {
 	case ctx.Err() != nil:
 		failed.Err = cause.Of(ctx)
-	case context.Cause(attemptCtx) == errTimedOut:
+	case errors.Is(context.Cause(attemptCtx), errTimedOut):
 		failed.Err, failed.timeout = context.DeadlineExceeded, true
 	case errors.As(err, &netErr) && netErr.Timeout():
 		failed.timeout = true
@@ -348,7 +347,7 @@ func (b *idleBody) Read(p []byte) (int, error) {
 		b.watch.reset()
 		return n, nil
 	}
-	if err != io.EOF && context.Cause(b.ctx) == errTimedOut {
+	if err != io.EOF && errors.Is(context.Cause(b.ctx), errTimedOut) {
 		err = &ConnectionError{URL: b.url, Err: context.DeadlineExceeded, timeout: true}
 	}
 	b.finishSpan(err)

@@ -102,6 +102,7 @@ func databaseFromEnv(env *Env, cloud bool) Database {
 
 	return Database{
 		Default: env.String("DB_CONNECTION", ""),
+		//nolint:modernize // embedlit: a keyed embedded field still needs its type.
 		Connection: Connection{
 			URL:            url,
 			MaxConnections: env.Value("DB_MAX_CONNECTIONS", 10, parseCount),

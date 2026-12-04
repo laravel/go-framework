@@ -33,7 +33,7 @@ func (t *readThrough) open(ctx context.Context, path string) (*File, error) {
 	if err != nil || t.promotion == config.PromoteNever {
 		return file, err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	spool, err := os.CreateTemp("", "laravel-storage-*")
 	if err != nil {
@@ -41,7 +41,7 @@ func (t *readThrough) open(ctx context.Context, path string) (*File, error) {
 	}
 	spooled := &spooledFile{File: spool}
 	if promoted, err := t.promote(ctx, path, file, spool); promoted != nil || err != nil {
-		spooled.Close()
+		_ = spooled.Close()
 		return promoted, err
 	}
 

@@ -108,7 +108,7 @@ func TestEnginesAnswerSearchesForReal(t *testing.T) {
 			if err != nil || everything.Total() != 4 || len(everything.Items()) != 4 {
 				t.Errorf("an empty search found %d of %d posts, %v, want all 4", len(everything.Items()), everything.Total(), err)
 			} else {
-				var listed []string
+				listed := make([]string, 0, len(everything.Items()))
 				for _, p := range everything.Items() {
 					listed = append(listed, p.Title)
 				}
@@ -292,7 +292,7 @@ func TestEnginesEmbedNativelyForReal(t *testing.T) {
 					semantic = semantic.MinSimilarity(0)
 				}
 				found, err := semantic.Get(ctx)
-				var titles []string
+				titles := make([]string, 0, len(found))
 				for _, p := range found {
 					titles = append(titles, p.Title)
 				}
@@ -309,7 +309,7 @@ func TestEnginesEmbedNativelyForReal(t *testing.T) {
 				time.Sleep(time.Second)
 			}
 			hybrid, err := search.Query[post]("carbonara").Hybrid().Get(ctx)
-			var titles []string
+			titles := make([]string, 0, len(hybrid))
 			for _, p := range hybrid {
 				titles = append(titles, p.Title)
 			}
@@ -331,7 +331,7 @@ func eventually[T any](t *testing.T, ctx context.Context, what string, s *search
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		found, err := s.Get(ctx)
-		got := []string{}
+		got := make([]string, 0, len(found))
 		for _, m := range found {
 			got = append(got, reflect.ValueOf(m).FieldByName("Title").String())
 		}

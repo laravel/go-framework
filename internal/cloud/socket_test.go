@@ -43,7 +43,7 @@ func TestSocketReconnectsOnceAfterPeerDisconnect(t *testing.T) {
 		if err != nil {
 			return
 		}
-		defer second.Close()
+		defer func() { _ = second.Close() }()
 		if line, err := bufio.NewReader(second).ReadString('\n'); err == nil {
 			received <- line
 		}

@@ -68,6 +68,7 @@ func Once(ctx context.Context, function string, key any, compute func(ctx contex
 			u.values[key] = m
 		case !isDone(m) && u.cycles(m, chain):
 			u.mu.Unlock()
+			//nolint:perfsprint // concatenating here trips a staticcheck SA4023 crash on Go 1.27.
 			panic(fmt.Sprintf("%s: the function calls itself with the same key while it computes the value, directly or through another value it needs, so it would wait for itself forever; compute the inner value with another function or key", function))
 		default:
 			u.count(chain, m, 1)

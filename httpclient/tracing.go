@@ -88,14 +88,14 @@ func endSpan(span trace.Span, result sent, err error) {
 	}
 }
 
-func statusFailure(status int) error {
+func statusFailure(status int) telemetry.Failure {
 	return telemetry.Failure{Type: strconv.Itoa(status), Description: "HTTP " + strconv.Itoa(status)}
 }
 
 // TraceSummary describes the failure by the response's status, never its
 // body.
 func (e *StatusError) TraceSummary() (string, string) {
-	failure := statusFailure(e.Response.Status).(telemetry.Failure)
+	failure := statusFailure(e.Response.Status)
 
 	return failure.Type, failure.Description
 }

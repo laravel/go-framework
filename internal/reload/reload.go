@@ -76,6 +76,7 @@ func viewsChanged(base string) time.Time {
 	var latest time.Time
 	_ = filepath.WalkDir(filepath.Join(base, "resources", "views"), func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
+			//nolint:nilerr // a missing or unreadable view doesn't change the version.
 			return nil
 		}
 		if info, err := entry.Info(); err == nil && info.ModTime().After(latest) {

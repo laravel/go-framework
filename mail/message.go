@@ -214,7 +214,7 @@ func checkLine(value, what string) error {
 // tag names and values.
 func checkToken(value, what string) error {
 	valid := value != "" && len(value) <= 256 && !strings.ContainsFunc(value, func(r rune) bool {
-		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-')
+		return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '_' && r != '-'
 	})
 	if !valid {
 		return fmt.Errorf("mail: %s %q must be 1 to 256 ASCII letters, digits, _, or -", what, value)

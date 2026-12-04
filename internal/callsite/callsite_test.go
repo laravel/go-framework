@@ -66,7 +66,7 @@ func TestMethodIsWhereItsOwnTypeDeclaresIt(t *testing.T) {
 
 func recovered(work func()) (stack []byte) {
 	defer func() {
-		recover()
+		_ = recover()
 		stack = Stack()
 	}()
 	work()

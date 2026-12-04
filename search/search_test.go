@@ -373,7 +373,9 @@ func TestAModelsKeyMayComeFromAnEmbeddedStruct(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
 		client := laraveltest.New(t, laravel.Options{Config: cfg, Drivers: drivers, Searchable: []any{shared{}}})
 		ctx := client.Context()
+		//nolint:modernize // embedlit: a keyed embedded field still needs its type.
 		first := shared{postFields: postFields{Title: "Carbonara at home", Slug: "carbonara"}}
+		//nolint:modernize // embedlit: a keyed embedded field still needs its type.
 		second := shared{postFields: postFields{Title: "Carbonara for two", Slug: "for-two"}}
 		for _, p := range []*shared{&first, &second} {
 			if err := model.Create(ctx, p); err != nil {
@@ -514,7 +516,7 @@ func TestTiesStayInKeyOrderAfterExplicitOrders(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
 		ctx := newClient(t, cfg).Context()
 		at := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
-		var keys []any
+		keys := make([]any, 0, 3)
 		for _, title := range []string{"Tied one", "Tied two", "Tied three"} {
 			p := post{Title: title, Slug: "tied", CreatedAt: at}
 			if err := model.Create(ctx, &p); err != nil {
@@ -544,7 +546,7 @@ func TestQueuedSyncsOfAppsWithOtherPrefixesDontReplaceEachOther(t *testing.T) {
 		other := *cfg
 		cfg.Search.Prefix, other.Search.Prefix = "blog_", "docs_"
 
-		var clients []*laraveltest.Client
+		clients := make([]*laraveltest.Client, 0, 2)
 		for _, c := range []*config.Config{cfg, &other} {
 			client := newClient(t, c)
 			newMemory(t, client)

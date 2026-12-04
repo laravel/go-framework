@@ -30,8 +30,8 @@ func AfterLast(s, search string) string {
 	if search == "" {
 		return s
 	}
-	if i := strings.LastIndex(s, search); i >= 0 {
-		return s[i+len(search):]
+	if _, after, ok := strings.CutLast(s, search); ok {
+		return after
 	}
 
 	return s
@@ -56,8 +56,8 @@ func BeforeLast(s, search string) string {
 	if search == "" {
 		return s
 	}
-	if i := strings.LastIndex(s, search); i >= 0 {
-		return s[:i]
+	if before, _, ok := strings.CutLast(s, search); ok {
+		return before
 	}
 
 	return s
@@ -123,18 +123,18 @@ func Start(s, prefix string) string {
 	return prefix + s
 }
 
-// Finish ensures that s ends with a single instance of cap, collapsing any
+// Finish ensures that s ends with a single instance of suffix, collapsing any
 // repeated trailing copies. For example, both Finish("this/string", "/") and
 // Finish("this/string//", "/") return "this/string/".
-func Finish(s, cap string) string {
-	if cap == "" {
+func Finish(s, suffix string) string {
+	if suffix == "" {
 		return s
 	}
-	for strings.HasSuffix(s, cap) {
-		s = s[:len(s)-len(cap)]
+	for strings.HasSuffix(s, suffix) {
+		s = s[:len(s)-len(suffix)]
 	}
 
-	return s + cap
+	return s + suffix
 }
 
 // ReplaceLast replaces only the final occurrence of search in s with replace.
