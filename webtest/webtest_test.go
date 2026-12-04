@@ -525,6 +525,32 @@ func TestDeleteJSONSendsAcceptAndOptionalJSONBody(t *testing.T) {
 		AssertSee(`DELETE|application/json|application/json|{"reason":"duplicate"}`)
 }
 
+func TestJSONMethodsEncodeMapsWithSortedKeys(t *testing.T) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		_, _ = fmt.Fprintf(w, "%s|%s", r.Method, string(body))
+	})
+	client := webtest.New(t, handler)
+	body := map[string]any{}
+	var want strings.Builder
+	want.WriteString("{")
+	for letter := 'a'; letter <= 'z'; letter++ {
+		body[string(letter)] = map[string]int{"y": 2, "x": 1}
+		if letter > 'a' {
+			want.WriteString(",")
+		}
+		fmt.Fprintf(&want, `"%c":{"x":1,"y":2}`, letter)
+	}
+	want.WriteString("}")
+
+	for range 5 {
+		client.PostJSON("/hooks", body).AssertOK().AssertSee("POST|" + want.String())
+		client.PutJSON("/hooks", body).AssertOK().AssertSee("PUT|" + want.String())
+		client.PatchJSON("/hooks", body).AssertOK().AssertSee("PATCH|" + want.String())
+		client.DeleteJSON("/hooks", body).AssertOK().AssertSee("DELETE|" + want.String())
+	}
+}
+
 func TestInertiaAssertionsRevivePreservedBigIntegers(t *testing.T) {
 	type order struct {
 		ID     int64 `json:"id"`
