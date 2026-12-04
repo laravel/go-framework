@@ -221,6 +221,8 @@ func TestListFunctionsExplainMistakes(t *testing.T) {
 		{"a list that isn't one", `{{first .}}`, "text", "a list is needed, not string"},
 		{"seq with no step", `{{seq 1 0 5}}`, nil, "seq's step can't be 0"},
 		{"date of text", `{{date .}}`, "2026-10-05", "a time.Time or date.Date is needed, not string"},
+		{"date in a location that isn't a name", `{{date "Jan 2, 15:04" . now}}`, time.FixedZone("CST", -6*60*60), "the location must be a name, such as UTC or America/Chicago, not *time.Location"},
+		{"date in a number for a location", `{{date "Jan 2, 15:04" 5 now}}`, nil, "the location must be a name, such as UTC or America/Chicago, not int"},
 		{"sum of a decimal and a float", `{{sum .}}`, []any{numeric.MustParse("1.5"), 0.25}, "sum can't add a float to a numeric.Decimal exactly"},
 	}
 	for _, test := range tests {
