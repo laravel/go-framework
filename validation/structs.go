@@ -45,7 +45,7 @@ var rulesType = reflect.TypeFor[interface{ Rules() Rules }]()
 // slice, and map ancestors are recorded in optional so omitted default-bearing
 // nested structs skip implicit presence rules while still running non-implicit
 // rules against their defaults.
-func (r *run) gatherValue(v reflect.Value, base []string, optional []int, seen map[uintptr]bool) error {
+func (r *run) gatherValue(v reflect.Value, base []string, optional []int, seen map[uintptr]bool, synthetic map[reflect.Type]bool) error {
 	depth := len(base)
 	crossedPtr := false
 	for {
@@ -101,7 +101,7 @@ func (r *run) gatherValue(v reflect.Value, base []string, optional []int, seen m
 			if len(keys) == v.Len() {
 				key = keys[i]
 			}
-			if err := r.gatherValue(v.Index(i), append(slices.Clip(base), key), elemOpt, seen); err != nil {
+			if err := r.gatherValue(v.Index(i), append(slices.Clip(base), key), elemOpt, seen, synthetic); err != nil {
 				return err
 			}
 		}
@@ -118,7 +118,7 @@ func (r *run) gatherValue(v reflect.Value, base []string, optional []int, seen m
 			keys = arrayKeys(nil, v.Len())
 		}
 		for i := range v.Len() {
-			if err := r.gatherValue(v.Index(i), append(slices.Clip(base), keys[i]), elemOpt, seen); err != nil {
+			if err := r.gatherValue(v.Index(i), append(slices.Clip(base), keys[i]), elemOpt, seen, synthetic); err != nil {
 				return err
 			}
 		}
@@ -137,7 +137,7 @@ func (r *run) gatherValue(v reflect.Value, base []string, optional []int, seen m
 		slices.Sort(keys)
 		for _, key := range keys {
 			mv := v.MapIndex(reflect.ValueOf(key).Convert(v.Type().Key()))
-			if err := r.gatherValue(mv, append(slices.Clip(base), key), elemOpt, seen); err != nil {
+			if err := r.gatherValue(mv, append(slices.Clip(base), key), elemOpt, seen, synthetic); err != nil {
 				return err
 			}
 		}
@@ -145,6 +145,13 @@ func (r *run) gatherValue(v reflect.Value, base []string, optional []int, seen m
 		t := v.Type()
 		if len(base) > 0 && !isPlainStruct(t) {
 			return nil
+		}
+		if synthetic != nil {
+			if synthetic[t] {
+				return nil
+			}
+			synthetic[t] = true
+			defer delete(synthetic, t)
 		}
 		if len(base) > 0 && definesOwnMethod(t, "Rules") {
 			rs, ok, err := r.rulesOf(structPointer(v), t)
@@ -165,12 +172,16 @@ func (r *run) gatherValue(v reflect.Value, base []string, optional []int, seen m
 				if len(base) > 0 && !slices.Contains(fieldOpt, len(base)) {
 					fieldOpt = append(slices.Clip(fieldOpt), len(base))
 				}
-				if err := r.gatherValue(reflect.New(field.Type).Elem(), append(slices.Clip(base), field.Name), fieldOpt, seen); err != nil {
+				nextSynthetic := synthetic
+				if nextSynthetic == nil {
+					nextSynthetic = map[reflect.Type]bool{t: true}
+				}
+				if err := r.gatherValue(reflect.New(field.Type).Elem(), append(slices.Clip(base), field.Name), fieldOpt, seen, nextSynthetic); err != nil {
 					return err
 				}
 				continue
 			}
-			if err := r.gatherValue(fv, append(slices.Clip(base), field.Name), optional, seen); err != nil {
+			if err := r.gatherValue(fv, append(slices.Clip(base), field.Name), optional, seen, synthetic); err != nil {
 				return err
 			}
 		}

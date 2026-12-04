@@ -408,7 +408,7 @@ func (v Validator) prepare(in Input, rv reflect.Value) (*run, error) {
 	if own.set {
 		run.addRules(nil, nil, own, nil)
 	}
-	if err := run.gatherValue(rv, nil, nil, map[uintptr]bool{}); err != nil {
+	if err := run.gatherValue(rv, nil, nil, map[uintptr]bool{}, nil); err != nil {
 		return nil, err
 	}
 
