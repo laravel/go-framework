@@ -50,7 +50,9 @@ type Middleware struct {
 	// user. It runs before the handler, and any error it returns fails the
 	// request. A page's own prop replaces a shared prop with the same name, while
 	// a dotted key such as "auth.can" merges into a shared "auth" prop even when
-	// "auth" is a [Func].
+	// "auth" is a [Func]. Share may call [ViewData], [Share], [WithoutSSR], and
+	// the other functions that change the request's pages; a prop it returns
+	// replaces one it shared with [Share] under the same name.
 	Share func(r *web.Request) (Props, error)
 	// Version returns the current asset version string. When an Inertia GET visit
 	// sends a different version, Middleware replies with a 409 Conflict and
@@ -117,8 +119,10 @@ func mustFrom(r *web.Request, caller string) *state {
 	return st
 }
 
-// Handle attaches Inertia state and shared props to r, runs next, and adapts
-// the resulting response to the Inertia protocol.
+// Handle attaches Inertia state to r before running [Middleware.Share], so
+// Share may call [ViewData], [Share], and the other per-request functions,
+// then adds the shared props, runs next, and adapts the resulting response to
+// the Inertia protocol.
 func (m Middleware) Handle(r *web.Request, next web.Next) *web.Response {
 	visit := r.Header.Get(headerInertia) != ""
 	version := m.version(r)
@@ -126,21 +130,22 @@ func (m Middleware) Handle(r *web.Request, next web.Next) *web.Response {
 		return versionChanged(r, version)
 	}
 
-	shared, err := m.shared(r)
-	if err != nil {
-		return web.Fail(err)
-	}
 	st := &state{
 		view:     m.RootView,
 		rootID:   cmp.Or(m.RootID, "app"),
-		shared:   shared,
+		shared:   Props{},
 		version:  version,
 		encrypt:  m.EncryptHistory,
 		bigInts:  m.PreserveBigIntegers,
 		viewData: map[string]any{},
 	}
-
 	r = r.WithContext(context.WithValue(r.Context(), contextKey{}, st))
+
+	shared, err := m.shared(r)
+	if err != nil {
+		return web.Fail(err)
+	}
+	maps.Copy(st.shared, shared)
 	res := m.errorPage(r, next(r))
 	vary(res)
 	if isRedirect(res.Status) && r.HasSession() && r.Session().Has(flashKey) {

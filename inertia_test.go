@@ -1167,3 +1167,25 @@ func TestShareAddsPerRequestSharedProps(t *testing.T) {
 	client.Get("/api/no-inertia").AssertOK().
 		AssertSee("inertia.Share: GET /api/no-inertia has no Inertia")
 }
+
+func TestMiddlewareShareMayChangeTheRequestsPages(t *testing.T) {
+	client := inertiaApp(t, inertiaOptions{
+		middleware: inertia.Middleware{
+			RootView: "themed",
+			Share: func(r *web.Request) (inertia.Props, error) {
+				inertia.ViewData(r, "theme", "dark")
+				inertia.Share(r, "tenant", "acme")
+				inertia.Share(r, "locale", "en")
+				return inertia.Props{"locale": "ar"}, nil
+			},
+		},
+		routes: func(route *routing.Router, _ *config.Config) {
+			route.Inertia("/dashboard", "Dashboard")
+		},
+	})
+
+	client.Get("/dashboard").AssertOK().AssertSee(`<html class="dark">`)
+	visit(client).Get("/dashboard").AssertOK().
+		AssertProp("tenant", "acme").
+		AssertProp("locale", "ar")
+}
