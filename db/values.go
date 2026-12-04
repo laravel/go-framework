@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"sync"
 	"time"
 
 	"go.laravel.com/crypt"
@@ -124,17 +125,34 @@ var (
 // and a type with a Value or Scan method decides for itself, so those keep
 // their own way.
 func textual(t reflect.Type) bool {
+	return traitsOf(t).textual
+}
+
+// traits is how a type binds and scans. Queries ask for every column of
+// every row, and Implements is slow, so each type's traits are cached.
+type traits struct {
+	textual   bool
+	encrypted bool
+}
+
+var typeTraits sync.Map
+
+func traitsOf(t reflect.Type) traits {
+	if cached, ok := typeTraits.Load(t); ok {
+		return cached.(traits)
+	}
+	found := traits{encrypted: reflect.PointerTo(t).Implements(encryptedColumnType)}
 	switch t.Kind() {
 	case reflect.Bool, reflect.String, reflect.Float32, reflect.Float64,
 		reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
 		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
-		return false
+	default:
+		found.textual = t != timeType && !t.Implements(valuerType) && !reflect.PointerTo(t).Implements(scannerType) &&
+			t.Implements(textMarshalerType) && reflect.PointerTo(t).Implements(textUnmarshalerType)
 	}
-	if t == timeType || t.Implements(valuerType) || reflect.PointerTo(t).Implements(scannerType) {
-		return false
-	}
+	typeTraits.Store(t, found)
 
-	return t.Implements(textMarshalerType) && reflect.PointerTo(t).Implements(textUnmarshalerType)
+	return found
 }
 
 var errNoEncrypter = errors.New("db: a crypt.Encrypted column needs an encrypter, but this connection has none; the application's connections have its encrypter when APP_KEY holds a valid key, and a connection you open yourself takes one from WithEncrypter")
@@ -159,12 +177,13 @@ func (d *DB) target(v reflect.Value) any {
 	if t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
-	switch {
-	case t == timeType && d.dialect == SQLite:
+	if t == timeType && d.dialect == SQLite {
 		return fieldScanner{v, readSQLiteTime}
-	case textual(t):
+	}
+	switch traits := traitsOf(t); {
+	case traits.textual:
 		return fieldScanner{v, readText}
-	case reflect.PointerTo(t).Implements(encryptedColumnType):
+	case traits.encrypted:
 		return fieldScanner{v, d.readEncrypted}
 	}
 
