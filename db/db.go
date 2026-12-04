@@ -824,7 +824,13 @@ func (d *DB) wrap(query string, err error) error {
 		return nil
 	}
 
-	return &QueryError{SQL: query, Err: err, Failure: d.driver.Failure(err), Code: d.driver.Code(err)}
+	code := d.driver.Code(err)
+	var hint string
+	if d.dialect == MySQL && code == "1064" && strings.Contains(err.Error(), "MariaDB") {
+		hint = "if you're connecting to MariaDB, use a mariadb:// URL instead of mysql://"
+	}
+
+	return &QueryError{SQL: query, Err: err, Failure: d.driver.Failure(err), Code: code, hint: hint}
 }
 
 // QueryError wraps an error returned by the database driver along with the SQL
@@ -842,6 +848,7 @@ type QueryError struct {
 	// Code is the database's code for Err, such as PostgreSQL's SQLSTATE
 	// 22P02 or MySQL's error number 1366, or "" when it has none.
 	Code string
+	hint string
 }
 
 // TraceSummary returns the error.type and status description that a span
@@ -859,6 +866,9 @@ func (e *QueryError) TraceSummary() (string, string) {
 func (e *QueryError) Error() string {
 	if e.Failure == ConnectionFailure || e.Failure == MissingDatabase {
 		return e.Err.Error()
+	}
+	if e.hint != "" {
+		return fmt.Sprintf("%v (%s) (SQL: %s)", e.Err, e.hint, e.SQL)
 	}
 
 	return fmt.Sprintf("%v (SQL: %s)", e.Err, e.SQL)

@@ -3,6 +3,7 @@ package db_test
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"iter"
@@ -2394,4 +2395,111 @@ func TestUnpreparedRunsMultipleStatements(t *testing.T) {
 			t.Errorf("messages after Unprepared differ (-want +got):\n%s", diff)
 		}
 	})
+}
+
+func TestMySQLSyntaxErrorFromMariaDBSuggestsMariaDBScheme(t *testing.T) {
+	mariaUpsertErr := errors.New("Error 1064 (42000): You have an error in your SQL syntax; check the manual that corresponds to your MariaDB server version for the right syntax to use near 'as `laravel_upsert` on duplicate key update `name` = `laravel_upsert`.`name`' at line 1")
+	mysqlSyntaxErr := errors.New("Error 1064 (42000): You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near '???' at line 1")
+
+	cases := []struct {
+		name     string
+		url      string
+		code     string
+		err      error
+		wantHint bool
+	}{
+		{
+			name:     "mysql url against MariaDB server on 1064",
+			url:      "mysql://root@127.0.0.1/app",
+			code:     "1064",
+			err:      mariaUpsertErr,
+			wantHint: true,
+		},
+		{
+			name:     "mysql url against MySQL server on 1064",
+			url:      "mysql://root@127.0.0.1/app",
+			code:     "1064",
+			err:      mysqlSyntaxErr,
+			wantHint: false,
+		},
+		{
+			name:     "mysql url against MariaDB server on non-1064 error",
+			url:      "mysql://root@127.0.0.1/app",
+			code:     "1062",
+			err:      errors.New("Error 1062 (23000): MariaDB duplicate entry"),
+			wantHint: false,
+		},
+		{
+			name:     "mariadb url on 1064",
+			url:      "mariadb://root@127.0.0.1/app",
+			code:     "1064",
+			err:      mariaUpsertErr,
+			wantHint: false,
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			conn, err := db.Open(db.Config{URL: c.url}, syntaxErrorDriver{code: c.code, err: c.err})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = conn.Close() })
+
+			_, err = db.Table("users").On(conn).Upsert(t.Context(), []db.Values{{"id": 1, "name": "Taylor"}}, []string{"id"}, nil)
+			if err == nil {
+				t.Fatal("Upsert succeeded, want an error")
+			}
+
+			var queryErr *db.QueryError
+			if !errors.As(err, &queryErr) {
+				t.Fatalf("got %T, want *db.QueryError", err)
+			}
+			if queryErr.Code != c.code {
+				t.Errorf("Code = %q, want %q", queryErr.Code, c.code)
+			}
+			if !errors.Is(err, c.err) {
+				t.Errorf("errors.Is(%v, %v) = false, want true", err, c.err)
+			}
+			if gotHint := strings.Contains(err.Error(), "mariadb://"); gotHint != c.wantHint {
+				t.Errorf("err.Error() = %q, want mariadb:// hint = %v", err.Error(), c.wantHint)
+			}
+		})
+	}
+}
+
+type syntaxErrorDriver struct {
+	code string
+	err  error
+}
+
+func (syntaxErrorDriver) Schemes() []string { return []string{"mysql", "mariadb"} }
+
+func (d syntaxErrorDriver) Open(cfg db.Config) (*sql.DB, db.Dialect, error) {
+	dialect := db.MySQL
+	if strings.HasPrefix(strings.ToLower(cfg.URL), "mariadb:") {
+		dialect = db.MariaDB
+	}
+	return sql.OpenDB(syntaxErrorConnector{err: d.err}), dialect, nil
+}
+
+func (syntaxErrorDriver) Failure(error) db.Failure { return db.OtherFailure }
+func (d syntaxErrorDriver) Code(error) string      { return d.code }
+
+type syntaxErrorConnector struct{ err error }
+
+func (c syntaxErrorConnector) Connect(context.Context) (driver.Conn, error) {
+	return syntaxErrorConn{err: c.err}, nil
+}
+func (c syntaxErrorConnector) Driver() driver.Driver { return nil }
+
+type syntaxErrorConn struct{ err error }
+
+func (syntaxErrorConn) Prepare(string) (driver.Stmt, error) {
+	return nil, errors.New("unexpected Prepare")
+}
+func (syntaxErrorConn) Close() error              { return nil }
+func (syntaxErrorConn) Begin() (driver.Tx, error) { return nil, errors.New("unexpected Begin") }
+func (c syntaxErrorConn) ExecContext(context.Context, string, []driver.NamedValue) (driver.Result, error) {
+	return nil, c.err
 }
