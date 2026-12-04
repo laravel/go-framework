@@ -26,6 +26,7 @@ import (
 	"go.laravel.com/search"
 	"go.laravel.com/session"
 	"go.laravel.com/slack"
+	"go.laravel.com/sms"
 	"go.laravel.com/web"
 	"go.laravel.com/workflow"
 )
@@ -70,6 +71,7 @@ type Registrar struct {
 
 	listeners        []Listener
 	mailers          map[string]mail.Transport
+	smsSenders       map[string]sms.Sender
 	searchEngines    map[string]search.Engine
 	jobs             []any
 	queueConnections map[string]queue.Connection
@@ -230,6 +232,28 @@ func (r *Registrar) Mailer(name string, transport mail.Transport) {
 			r.mailers = map[string]mail.Transport{}
 		}
 		r.mailers[name] = transport
+	}
+}
+
+// SMSSender registers a named [sms.Sender] that SMS_SENDER and [sms.Use] can
+// select, such as a gateway Laravel doesn't include. A sender registered in
+// [Options.Register] replaces a package's sender, and a sender named like a
+// built-in one, such as telnyx, replaces it. Passing an empty name, a nil
+// sender, or a name already taken by another package causes [New] to return
+// an error.
+func (r *Registrar) SMSSender(name string, sender sms.Sender) {
+	switch {
+	case name == "":
+		r.problems = append(r.problems, errors.New("the SMS sender has no name: give it a name, such as vonage"))
+	case sender == nil:
+		r.problems = append(r.problems, fmt.Errorf("the SMS sender %s is nil: give it an sms.Sender value", name))
+	case !r.app && r.smsSenders[name] != nil:
+		r.problems = append(r.problems, fmt.Errorf("the SMS sender %s is already taken by another package", name))
+	default:
+		if r.smsSenders == nil {
+			r.smsSenders = map[string]sms.Sender{}
+		}
+		r.smsSenders[name] = sender
 	}
 }
 

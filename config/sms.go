@@ -10,9 +10,10 @@ import (
 // origin number, and Telnyx sender credentials.
 type SMS struct {
 	// Sender names the default SMS sender, read from SMS_SENDER. Built-in
-	// senders are log and telnyx, and applications may add named senders in
-	// [SMS.Senders]. It defaults to log, which records messages without
-	// sending them.
+	// senders are log and telnyx, and applications may add named Telnyx
+	// senders in [SMS.Senders] or senders of their own with
+	// laravel.Registrar.SMSSender. It defaults to log, which records messages
+	// without sending them.
 	Sender string
 	// From is the default phone number, short code, or sender ID used when
 	// neither the sender nor the message specifies one, read from SMS_FROM.
