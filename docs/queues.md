@@ -27,6 +27,8 @@
 - [Job middleware](#job-middleware)
     - [Defining middleware](#defining-middleware)
     - [Assigning middleware to jobs](#assigning-middleware-to-jobs)
+    - [Skipping and releasing jobs](#skipping-and-releasing-jobs)
+    - [Failing on errors](#failing-on-errors)
 - [Job chains](#job-chains)
     - [Adding jobs to the chain](#adding-jobs-to-the-chain)
     - [Chain failures](#chain-failures)
@@ -792,6 +794,61 @@ func (j SendNewsletter) Middleware() []queue.Middleware {
 ```
 
 A job's [`Timeout`](#job-options) applies to its middleware and `Handle` together. Middleware runs wherever the job executes, including on the `sync` connection, with `DispatchSync`, and in [test attempts](#testing-a-job).
+
+<a name="skipping-and-releasing-jobs"></a>
+### Skipping and releasing jobs
+
+The `queue` package includes middleware for the most common guards. `queue.SkipWhen` skips the job when its condition is true, and `queue.SkipUnless` skips it when its condition is false. A skipped job doesn't run, but its attempt ends as if it had succeeded, so the job leaves the queue and the rest of its chain runs:
+
+```go
+func (j SendNewsletter) Middleware() []queue.Middleware {
+	return []queue.Middleware{queue.SkipWhen(j.Unsubscribed)}
+}
+```
+
+The condition may be a `bool` or a `func(ctx context.Context) bool`. The middleware calls a function with the attempt's `ctx` each time the job runs, so it may query the database:
+
+```go
+func (j SendNewsletter) Middleware() []queue.Middleware {
+	return []queue.Middleware{queue.SkipUnless(func(ctx context.Context) bool {
+		subscribed, err := db.Table("subscribers").WhereEq("user_id", j.UserID).Exists(ctx)
+		return err == nil && subscribed
+	})}
+}
+```
+
+`queue.ReleaseWhen` and `queue.ReleaseUnless` take the same conditions, but put the job back onto the queue instead of skipping it, as [`queue.Release`](#releasing-deleting-and-failing) would. Pass a delay to make the job wait before it runs again; without one, the job is available again at once. Each release counts toward the job's `Tries`:
+
+```go
+func (j SyncContacts) Middleware() []queue.Middleware {
+	return []queue.Middleware{queue.ReleaseWhen(j.ProviderPaused, time.Minute)}
+}
+```
+
+The worker skips the jobs of a [cancelled batch](#adding-jobs-and-cancelling-batches) when it reserves them. `queue.SkipIfBatchCancelled()` checks the batch again as the attempt starts, after any middleware listed before it, and deletes the job without running it when its batch has been cancelled in the meantime. A job outside a batch runs as usual.
+
+<a name="failing-on-errors"></a>
+### Failing on errors
+
+Some errors won't go away however often a job is retried, such as a declined card. `queue.FailOnError` fails the job for good, without retrying it, when `Handle` returns an error matching one of its targets by `errors.Is`. Other errors are retried as usual:
+
+```go
+func (j ChargeCard) Middleware() []queue.Middleware {
+	return []queue.Middleware{queue.FailOnError(ErrCardDeclined, ErrAccountClosed)}
+}
+```
+
+To match an error by its type, use `queue.FailOnErrorType[*json.SyntaxError]()`, which matches with `errors.As`. To decide with your own logic, including the job's fields, pass a function to `queue.FailOnErrorFunc`:
+
+```go
+func (j ImportFeed) Middleware() []queue.Middleware {
+	return []queue.Middleware{queue.FailOnErrorFunc(func(err error) bool {
+		return j.Source == "legacy"
+	})}
+}
+```
+
+A panic in the job reaches the function as a `*queue.PanicError`. `queue.Release`, `queue.Delete`, `queue.Fail`, and a rate limit's refusal already say how the attempt ends, so the function isn't called for them.
 
 <a name="job-chains"></a>
 ## Job chains
