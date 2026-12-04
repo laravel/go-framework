@@ -1049,6 +1049,123 @@ func TestChunkingInTheQuerysOrderAndBackwards(t *testing.T) {
 	})
 }
 
+func TestChunkByIDFiltersEveryQueryOfAUnion(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		posts := db.Table("dbtest_posts").On(conn).Select("id", "title")
+
+		for _, c := range []struct {
+			name string
+			q    *db.Query
+			size int
+			asc  [][]string
+			desc [][]string
+		}{
+			{
+				name: "union",
+				q:    posts.Where("title", "=", "Popular").Union(posts.Where("title", "<>", "Popular")),
+				size: 1,
+				asc:  [][]string{{"Hello"}, {"Popular"}, {"Draft"}},
+				desc: [][]string{{"Draft"}, {"Popular"}, {"Hello"}},
+			},
+			{
+				name: "union all",
+				q:    posts.Where("votes", ">", 400).UnionAll(posts.Where("votes", "<", 100)),
+				size: 2,
+				asc:  [][]string{{"Hello", "Popular"}, {"Draft"}},
+				desc: [][]string{{"Draft", "Popular"}, {"Hello"}},
+			},
+			{
+				name: "nested union",
+				q:    posts.Where("votes", ">", 400).Union(posts.Where("votes", "=", 99).Union(posts.Where("votes", "=", 12))),
+				size: 1,
+				asc:  [][]string{{"Hello"}, {"Popular"}, {"Draft"}},
+				desc: [][]string{{"Draft"}, {"Popular"}, {"Hello"}},
+			},
+			{
+				name: "union branch with or condition",
+				q:    posts.Where("title", "=", "Popular").Union(posts.Where("title", "=", "Hello").OrWhere("title", "=", "Draft")),
+				size: 1,
+				asc:  [][]string{{"Hello"}, {"Popular"}, {"Draft"}},
+				desc: [][]string{{"Draft"}, {"Popular"}, {"Hello"}},
+			},
+			{
+				// The branch's own limit picks its rows before the key condition
+				// leaves out rows from earlier pages.
+				name: "union branch with limit",
+				q:    posts.Where("title", "=", "Popular").Union(posts.OrderBy("votes").Limit(2)),
+				size: 1,
+				asc:  [][]string{{"Hello"}, {"Popular"}},
+				desc: [][]string{{"Popular"}, {"Hello"}},
+			},
+			{
+				name: "union with outer offset and limit",
+				q:    posts.Where("title", "=", "Popular").Union(posts.Where("title", "<>", "Popular")).Offset(1).Limit(2),
+				size: 1,
+				asc:  [][]string{{"Popular"}, {"Draft"}},
+				desc: [][]string{{"Popular"}, {"Hello"}},
+			},
+		} {
+			var asc [][]string
+			for page, err := range c.q.ChunkByID[Post](ctx, c.size, "id") {
+				if err != nil {
+					t.Fatalf("%s ChunkByID: %v", c.name, err)
+				}
+				asc = append(asc, postTitles(page))
+				if len(asc) > 5 {
+					t.Fatalf("%s ChunkByID did not terminate: %v", c.name, asc)
+				}
+			}
+			if diff := cmp.Diff(c.asc, asc); diff != "" {
+				t.Errorf("%s ChunkByID pages differ (-want +got):\n%s", c.name, diff)
+			}
+
+			var desc [][]string
+			for page, err := range c.q.ChunkByIDDesc[Post](ctx, c.size, "id") {
+				if err != nil {
+					t.Fatalf("%s ChunkByIDDesc: %v", c.name, err)
+				}
+				desc = append(desc, postTitles(page))
+				if len(desc) > 5 {
+					t.Fatalf("%s ChunkByIDDesc did not terminate: %v", c.name, desc)
+				}
+			}
+			if diff := cmp.Diff(c.desc, desc); diff != "" {
+				t.Errorf("%s ChunkByIDDesc pages differ (-want +got):\n%s", c.name, diff)
+			}
+		}
+
+		union := posts.Where("votes", ">", 400).Union(posts.Where("votes", "<", 100))
+		var lazy []string
+		for post, err := range union.LazyByID[Post](ctx, 1, "id") {
+			if err != nil {
+				t.Fatal(err)
+			}
+			lazy = append(lazy, post.Title)
+			if len(lazy) > 5 {
+				t.Fatalf("LazyByID on union did not terminate: %v", lazy)
+			}
+		}
+		if diff := cmp.Diff([]string{"Hello", "Popular", "Draft"}, lazy); diff != "" {
+			t.Errorf("LazyByID on union differs (-want +got):\n%s", diff)
+		}
+
+		var lazyDesc []string
+		for post, err := range union.LazyByIDDesc[Post](ctx, 1, "id") {
+			if err != nil {
+				t.Fatal(err)
+			}
+			lazyDesc = append(lazyDesc, post.Title)
+			if len(lazyDesc) > 5 {
+				t.Fatalf("LazyByIDDesc on union did not terminate: %v", lazyDesc)
+			}
+		}
+		if diff := cmp.Diff([]string{"Draft", "Popular", "Hello"}, lazyDesc); diff != "" {
+			t.Errorf("LazyByIDDesc on union differs (-want +got):\n%s", diff)
+		}
+	})
+}
+
 func TestCursorYieldsEveryRowOfOneQuery(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())

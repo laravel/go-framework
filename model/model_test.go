@@ -1597,6 +1597,20 @@ func TestSelectOfAUnionIsASubquery(t *testing.T) {
 		if diff := cmp.Diff([]string{"popular"}, slugs); diff != "" {
 			t.Errorf("posts outside the union differ (-want +got):\n%s", diff)
 		}
+
+		var pages [][]string
+		for chunk, err := range either.ChunkByID(ctx, 1) {
+			if err != nil {
+				t.Fatal(err)
+			}
+			pages = append(pages, titles(chunk))
+			if len(pages) > 5 {
+				t.Fatalf("ChunkByID on union did not terminate: %v", pages)
+			}
+		}
+		if diff := cmp.Diff([][]string{{"Hello"}, {"Draft"}}, pages); diff != "" {
+			t.Errorf("ChunkByID on union differs (-want +got):\n%s", diff)
+		}
 	})
 }
 

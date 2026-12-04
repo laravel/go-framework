@@ -281,10 +281,10 @@ func (q *Query) cursorPage(orders []order, cursor pagination.Cursor, backwards b
 }
 
 // everyQuery returns q with the conditions that add adds, in parentheses,
-// on q and on each query of its unions, nested ones too, since the order
-// a cursor follows applies to every row of a union. A query's own limit
-// picks its rows before the cursor leaves some out, so such a query is read
-// as a subquery.
+// on q and on each query of its unions, nested ones too, since a page's
+// order applies to every row of a union. A query's own limit picks its rows
+// before a page condition leaves some out, so such a query is read as a
+// subquery.
 func everyQuery(q *Query, add func(g *Query) *Query) *Query {
 	c := q.grouped().WhereGroup(add)
 	for i, u := range c.unions {
