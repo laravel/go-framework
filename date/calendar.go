@@ -171,6 +171,15 @@ func DiffInMonths(a, b time.Time) int {
 	return months
 }
 
+// DiffInYears returns the number of whole calendar years from a to b, returning
+// a negative count when b is earlier than a. A year completes on the same day
+// and time of the following year, counted like [DiffInMonths], so a year that
+// starts on February 29 completes on March 1 when the following year isn't a
+// leap year.
+func DiffInYears(a, b time.Time) int {
+	return DiffInMonths(a, b) / 12
+}
+
 // datesBetween returns how many dates b's date is after a's, each in its
 // own location.
 func datesBetween(a, b time.Time) int {

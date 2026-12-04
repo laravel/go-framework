@@ -95,6 +95,26 @@ func (d Date) DaysUntil(other Date) int {
 	return datesBetween(d.In(time.UTC), other.In(time.UTC))
 }
 
+// MonthsUntil returns the number of whole calendar months from d to other,
+// returning a negative count when other is earlier than d. A month completes on
+// the same day of the following month, counted like [DiffInMonths], so January
+// 31 to February 29 counts as 0 whole months.
+func (d Date) MonthsUntil(other Date) int {
+	return DiffInMonths(d.In(time.UTC), other.In(time.UTC))
+}
+
+// YearsUntil returns the number of whole calendar years from d to other,
+// returning a negative count when other is earlier than d. For example, a
+// user's age is their birthday's years until today's date in their location:
+//
+//	age := user.Birthday.YearsUntil(date.TodayIn(r, loc))
+//
+// A year completes on the same day of the following year, so someone born on
+// February 29 turns a year older on March 1 when the year isn't a leap year.
+func (d Date) YearsUntil(other Date) int {
+	return DiffInYears(d.In(time.UTC), other.In(time.UTC))
+}
+
 // ForHumans describes how far in the past or future d is relative to [Today],
 // expressed in the largest whole unit, such as "today", "in 3 days",
 // "2 weeks ago", or "in 1 month". To compare against a user's local day, use
