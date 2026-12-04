@@ -2,6 +2,7 @@
 
 - [Introduction](#introduction)
 - [Exporting traces](#exporting-traces)
+- [HTTP metrics](#http-metrics)
     - [Sentry](#sentry)
     - [Sampling](#sampling)
 - [What's traced](#whats-traced)
@@ -214,3 +215,12 @@ func main() {
 When you set a provider, Laravel uses it instead of the `OTEL_*` exporter and shuts it down cleanly when your application exits. Setting the provider in `main.go` rather than `bootstrap/app.go` keeps your tests from printing spans.
 
 Because `main` builds your provider before Laravel reads `.env`, OpenTelemetry's SDK reads variables such as `OTEL_SERVICE_NAME` and `OTEL_TRACES_SAMPLER` only from the process's environment, not from your `.env` file. To name your service in code instead, pass the provider a resource with `sdktrace.WithResource`.
+
+<a name="http-metrics"></a>
+## HTTP metrics
+
+Laravel also exports the OpenTelemetry `http.server.request.duration` histogram when an OTLP endpoint is configured. No middleware is needed. Each completed request contributes a duration in seconds, including time spent sending a stream. Measurements are independent of trace sampling. The histogram uses the [HTTP semantic conventions' recommended boundaries](https://opentelemetry.io/docs/specs/semconv/http/http-metrics/).
+
+Metrics use OTLP over HTTP with protobuf encoding. `OTEL_EXPORTER_OTLP_ENDPOINT` supplies the base URL and Laravel appends `/v1/metrics`. Set `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` to a full URL to override it. `OTEL_EXPORTER_OTLP_METRICS_HEADERS` overrides matching keys from `OTEL_EXPORTER_OTLP_HEADERS`. The service name and resource attributes use the same settings as traces. Set `OTEL_METRICS_EXPORTER=none` to disable metrics independently, or `OTEL_SDK_DISABLED=true` to disable both signals. Without an endpoint Laravel does not export metrics. Transport and periodic reader settings such as `OTEL_METRIC_EXPORT_INTERVAL` are read by the OpenTelemetry SDK from the process environment.
+
+The histogram includes the normalized HTTP method, scheme, response status when sent, and matched route template when available. Unmatched requests do not include a route or raw URL. Server errors include a bounded `error.type`; a disconnected client is recorded as `client_closed` unless a server error already occurred. Unknown methods are grouped under `_OTHER`. The metric includes health checks and completed reload streams. Call `App.Close` after the server has drained its requests to flush pending measurements; `App.Serve` drains the server but does not close the application for you.

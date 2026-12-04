@@ -56,6 +56,7 @@ type Config struct {
 	Redis       Redis
 	Search      Search
 	Tracing     Tracing
+	Metrics     Metrics
 	Workflow    Workflow
 
 	// Cloud holds the endpoints and reporting settings that Laravel Cloud uses
@@ -342,6 +343,7 @@ func FromEnv(env *Env) *Config {
 		Redis:       redisFromEnv(env),
 		Search:      searchFromEnv(env),
 		Tracing:     tracingFromEnv(env),
+		Metrics:     metricsFromEnv(env),
 		Workflow:    workflowFromEnv(env),
 
 		Cloud: cloudFromEnv(env),
