@@ -204,12 +204,12 @@ err := storage.Use("s3").Put(r, "reports/monthly.csv", []byte("name,total\nTaylo
 
 Storage functions work anywhere your application runs, including handlers, [console commands](console.md), and [queued jobs](queues.md). Outside a handler, pass the `ctx` you received. Paths are relative to the disk's root, so `reports/monthly.csv` on the `local` disk maps to `storage/app/private/reports/monthly.csv`. A path that starts with `/` or contains a `..` segment fails with an error that matches `fs.ErrInvalid`.
 
-A few functions take a disk rather than a disk's name, like `web.DiskDownload`. For those, `storage.From(ctx)` returns the default disk, and its `Disk` method returns another disk by name (`storage.From(r).Disk("public")`).
+A few functions take a disk rather than a disk's name, like `web.DiskDownload`. Pass `storage.From(r)` for the default disk, or `storage.Use("public")` for a named disk.
 
 <a name="on-demand-disks"></a>
 ### On-demand disks
 
-When you need a disk that isn't defined in your configuration (for example, a directory passed to a console command), build one with the `Build` method of `storage.From(ctx)`:
+When you need a disk that isn't defined in your configuration (for example, a directory passed to a console command), build one with `storage.Build`:
 
 ```go
 import (
@@ -217,7 +217,7 @@ import (
 	"go.laravel.com/storage"
 )
 
-imports, err := storage.From(ctx).Build(config.LocalDisk{Root: "/var/imports"})
+imports, err := storage.Build(ctx, config.LocalDisk{Root: "/var/imports"})
 if err != nil {
 	return err
 }
@@ -358,14 +358,14 @@ return web.JSON(map[string]any{
 <a name="file-metadata"></a>
 ### File metadata
 
-Use `Size`, `LastModified`, and `MimeType` to read one of a file's details, or a disk's `Metadata` method to read all three in one call. `Metadata` returns a `storage.Metadata` with `Size`, `ContentType`, and `LastModified` fields:
+Use `Size`, `LastModified`, and `MimeType` to read one of a file's details, or `Stat` to read all three in one call. `Stat` returns a `storage.Metadata` with `Size`, `ContentType`, and `LastModified` fields:
 
 ```go
 size, err := storage.Size(r, "reports/monthly.csv")
 modified, err := storage.LastModified(r, "reports/monthly.csv")
 mimeType, err := storage.MimeType(r, "reports/monthly.csv")
 
-metadata, err := storage.From(r).Metadata(r, "reports/monthly.csv")
+metadata, err := storage.Stat(r, "reports/monthly.csv")
 ```
 
 Because the MIME type comes from the file's name or from the storage service rather than from the file's bytes, don't rely on `MimeType` for security checks.

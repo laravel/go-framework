@@ -279,7 +279,7 @@ If your package [broadcasts](broadcasting.md) on private or presence channels (f
 
 ```go
 app.Channels(func(channel *routing.Channels) {
-	channel.Private("billing.invoices.{invoice}", b.AuthorizeInvoice)
+	channel.PrivateRequest("billing.invoices.{invoice}", b.AuthorizeInvoice)
 })
 ```
 

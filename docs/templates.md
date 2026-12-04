@@ -436,7 +436,19 @@ Reusable components often need to accept extra HTML attributes, like a class or 
 <button class="btn mr-2" data-order="42" disabled type="submit">Ship order</button>
 ```
 
-`merge` escapes each attribute's value, as `{{...}}` does. A value of `true` writes the bare name (`disabled`), and `false` leaves the attribute out.
+Boolean attributes like `disabled` render without a value when `true` and are omitted when `false`.
+
+`merge` escapes every attribute value using Go's `html/template` rules for that attribute. If you need to pass a trusted URL, script, or style through `merge`, wrap it in `template.URL`, `template.JS`, or `template.CSS` in your handler:
+
+```go
+return web.View("orders.show", map[string]any{
+	"PhoneURL": template.URL("tel:+15550100"),
+})
+```
+
+```html
+{{template "components.link" (dict "Label" "Call support" "Attrs" (dict "href" .PhoneURL))}}
+```
 
 <a name="laravels-helpers"></a>
 ## Laravel's helpers

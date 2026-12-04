@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -348,6 +349,16 @@ func TestHasFiltersThroughPolymorphicRelationships(t *testing.T) {
 		if got := bodies(onVideos); !slices.Equal(got, []string{"Nice"}) {
 			t.Errorf("WhereHas of videos kept %v, want Nice", got)
 		}
+		notOnIntro := remarks.WhereDoesntHave("commentable", func(q *model.Builder[Episode]) *model.Builder[Episode] {
+			return q.Where("title", "=", "Intro")
+		})
+		if got := bodies(notOnIntro); !slices.Equal(got, []string{"Nice", "Orphan"}) {
+			t.Errorf("WhereDoesntHave of episodes titled Intro kept %v, want Nice and Orphan", got)
+		}
+		niceOrOrphan := remarks.Where("body", "=", "Nice").OrDoesntHave("commentable")
+		if got := bodies(niceOrOrphan); !slices.Equal(got, []string{"Nice", "Orphan"}) {
+			t.Errorf("OrDoesntHave kept %v, want Nice and Orphan", got)
+		}
 
 		loose, err := model.Query[Cover]().DoesntHave("imageable").Pluck[string](ctx, "url")
 		if err != nil || !slices.Equal(loose, []string{"loose.png"}) {
@@ -588,4 +599,52 @@ func TestPolymorphicMistakesPanicWithTheFix(t *testing.T) {
 			c.use()
 		})
 	}
+}
+
+func TestMorphDoesntHavePlansAntiJoinOnPostgres(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		if conn.Dialect() != db.Postgres {
+			t.Skip("checks PostgreSQL query plans")
+		}
+		conn, _ = morphed(t, conn)
+		ctx := conn.Context(t.Context())
+
+		if _, err := conn.Exec(ctx, "insert into morphtest_episodes (title) select 'Ep ' || g from generate_series(1, 5000) g"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.Exec(ctx, "insert into morphtest_videos (name) select 'Vid ' || g from generate_series(1, 5000) g"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.Exec(ctx, "insert into morphtest_remarks (commentable_type, commentable_id, body) select case when g % 2 = 0 then 'episode' else 'clip' end, g, 'Body ' || g from generate_series(1, 2000) g"); err != nil {
+			t.Fatal(err)
+		}
+		for _, table := range []string{"morphtest_episodes", "morphtest_videos", "morphtest_remarks"} {
+			if _, err := conn.Exec(ctx, "analyze "+table); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		err := db.Transaction(ctx, func(ctx context.Context) error {
+			if _, err := db.Exec(ctx, "set local work_mem = '64kB'"); err != nil {
+				return err
+			}
+			sql, args, err := model.Query[Remark]().DoesntHave("commentable").ToSQL(ctx)
+			if err != nil {
+				return err
+			}
+			lines, err := db.Select[string](ctx, "explain "+sql, args...)
+			if err != nil {
+				return err
+			}
+			plan := strings.Join(lines, "\n")
+			if !strings.Contains(plan, "Anti Join") || strings.Contains(plan, "SubPlan") {
+				t.Errorf("morph_to DoesntHave plan did not use Anti Join without SubPlan:\n%s", plan)
+			}
+
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
 }

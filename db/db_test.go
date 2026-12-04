@@ -306,22 +306,24 @@ func TestTheBuilderFiltersOrdersAndAggregates(t *testing.T) {
 		}
 
 		counts := map[string]*db.Query{
-			"published":      posts.Where("published_at", "<>", nil),
-			"drafts":         posts.Where("published_at", "=", nil),
-			"in":             posts.WhereIn("title", []string{"Hello", "Draft"}),
-			"empty in":       posts.WhereIn("title", []string{}),
-			"empty not in":   posts.WhereNotIn("title", []string{}),
-			"between":        posts.WhereBetween("votes", 12, 99),
-			"raw between":    posts.WhereBetween("votes", db.Raw("? + 2", 10), db.Raw("?", 99)),
-			"raw in":         posts.WhereIn("votes", []any{db.Raw("? * 4", 3), 500}),
-			"subquery":       posts.WhereIn("user_id", db.Table("dbtest_users").On(conn).Select("id").Where("name", "=", "Taylor")),
-			"offset only":    posts.OrderBy("id").Offset(1),
-			"limit, offset":  posts.OrderBy("id").Limit(2).Offset(2),
-			"limit zero":     posts.Limit(0),
-			"limit negative": posts.Limit(-1),
-			"limit, grouped": posts.Select("user_id").GroupBy("user_id"),
+			"published":        posts.Where("published_at", "<>", nil),
+			"drafts":           posts.Where("published_at", "=", nil),
+			"drafts, typed":    posts.Where("published_at", "=", (*time.Time)(nil)),
+			"published, typed": posts.Where("published_at", "<>", (*string)(nil)),
+			"in":               posts.WhereIn("title", []string{"Hello", "Draft"}),
+			"empty in":         posts.WhereIn("title", []string{}),
+			"empty not in":     posts.WhereNotIn("title", []string{}),
+			"between":          posts.WhereBetween("votes", 12, 99),
+			"raw between":      posts.WhereBetween("votes", db.Raw("? + 2", 10), db.Raw("?", 99)),
+			"raw in":           posts.WhereIn("votes", []any{db.Raw("? * 4", 3), 500}),
+			"subquery":         posts.WhereIn("user_id", db.Table("dbtest_users").On(conn).Select("id").Where("name", "=", "Taylor")),
+			"offset only":      posts.OrderBy("id").Offset(1),
+			"limit, offset":    posts.OrderBy("id").Limit(2).Offset(2),
+			"limit zero":       posts.Limit(0),
+			"limit negative":   posts.Limit(-1),
+			"limit, grouped":   posts.Select("user_id").GroupBy("user_id"),
 		}
-		want := map[string]int{"published": 2, "drafts": 1, "in": 2, "empty in": 0, "empty not in": 3, "between": 2, "raw between": 2, "raw in": 2, "subquery": 3, "offset only": 2, "limit, offset": 1, "limit zero": 0, "limit negative": 0, "limit, grouped": 1}
+		want := map[string]int{"published": 2, "drafts": 1, "drafts, typed": 1, "published, typed": 2, "in": 2, "empty in": 0, "empty not in": 3, "between": 2, "raw between": 2, "raw in": 2, "subquery": 3, "offset only": 2, "limit, offset": 1, "limit zero": 0, "limit negative": 0, "limit, grouped": 1}
 		for name, q := range counts {
 			count, err := q.Count(ctx)
 			if err != nil {

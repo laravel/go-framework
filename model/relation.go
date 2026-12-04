@@ -625,22 +625,23 @@ func (s *schema) has(q *db.Query, path []string, exists bool, query constraint, 
 	case query != nil:
 		sub, _ = query(sub)
 	}
-	sub = sub.Select(k.remote).WhereNotNull(k.remote)
-
 	if exists {
-		return q.WhereIn(s.table+"."+k.local, sub)
+		return q.WhereIn(s.table+"."+k.local, sub.Reselect(k.remote).WhereNotNull(k.remote))
 	}
 
-	return whereNotIn(q, s.table+"."+k.local, sub)
+	return whereNotExists(q, s.table+"."+k.local, sub.Reselect(k.remote+" as laravel_key"))
 }
 
-// whereNotIn keeps the rows whose local key isn't among sub's. A null key
-// has no related row, but not in compares it with null, which matches
-// nothing, so the condition keeps null keys too.
-func whereNotIn(q *db.Query, local string, sub *db.Query) *db.Query {
-	return q.WhereGroup(func(g *db.Query) *db.Query {
-		return g.WhereNull(local).OrWhereGroup(func(g *db.Query) *db.Query { return g.WhereNotIn(local, sub) })
-	})
+// whereNotExists keeps the rows whose local key isn't among sub's laravel_key
+// values. Wrapping sub in a derived table keeps self-referencing relations from
+// shadowing the outer table, preserves null local keys naturally, and lets
+// PostgreSQL plan a relational anti-join instead of an unhashable SubPlan.
+func whereNotExists(q *db.Query, local string, sub *db.Query) *db.Query {
+	return q.WhereNotExists(
+		db.TableSub(sub, "laravel_exists").
+			SelectRaw("1").
+			WhereColumn("laravel_exists.laravel_key", "=", local),
+	)
 }
 
 // Has keeps models that have at least one related model on relation:
@@ -884,6 +885,12 @@ func (s *schema) hasCount(q *db.Query, path []string, operator string, count int
 	if query != nil {
 		sub, _ = query(sub)
 	}
+	// A zero-only count condition matches the same rows as DoesntHave, so it
+	// can skip grouping and aggregating related rows altogether.
+	if operator == "=" && count == 0 || operator == "<=" && count == 0 || operator == "<" && count == 1 {
+		return whereNotExists(q, s.table+"."+k.local, sub.Reselect(k.remote+" as laravel_key").Reorder())
+	}
+
 	// A model without related rows has none in the subquery's groups, so
 	// when no rows compare, the condition keeps the models outside the
 	// groups that don't.
@@ -891,13 +898,15 @@ func (s *schema) hasCount(q *db.Query, path []string, operator string, count int
 	if zero {
 		operator = counts[operator]
 	}
-	sub = sub.Select(k.remote).WhereNotNull(k.remote).GroupBy(k.remote).HavingRaw("count(*) "+operator+" ?", count)
 
 	if !zero {
+		sub = sub.Reselect(k.remote).WhereNotNull(k.remote).GroupBy(k.remote).HavingRaw("count(*) "+operator+" ?", count).Reorder()
 		return q.WhereIn(s.table+"."+k.local, sub)
 	}
 
-	return whereNotIn(q, s.table+"."+k.local, sub)
+	sub = sub.Reselect(k.remote+" as laravel_key").WhereNotNull(k.remote).GroupBy(k.remote).HavingRaw("count(*) "+operator+" ?", count).Reorder()
+
+	return whereNotExists(q, s.table+"."+k.local, sub)
 }
 
 // OrderByCount sorts models by their related row count on relation in
@@ -932,7 +941,8 @@ func (b *Builder[T]) orderByCount(relation, direction string) *Builder[T] {
 		Select(k.remote + " as laravel_parent").
 		SelectRaw("count(*) as laravel_count").
 		WhereNotNull(k.remote).
-		GroupBy(k.remote)
+		GroupBy(k.remote).
+		Reorder()
 	q := b.query.LeftJoinSub(counts, alias, alias+".laravel_parent", "=", s.table+"."+k.local)
 
 	return b.with(q.OrderByRaw("coalesce(" + alias + ".laravel_count, 0) " + direction))

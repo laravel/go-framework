@@ -101,6 +101,15 @@ func (f *Failure) Error() string {
 	return cmp.Or(f.Message, "the "+f.Rule+" rule failed")
 }
 
+// Validation stops collecting errors after this many bytes of error keys and
+// messages (always keeping at least the first error), so a large list of bad
+// items or a long key over many items can't inflate a 422 response.
+const maxErrorBytes = 256 << 10
+
+func errorsFull(count, bytes int) bool {
+	return count > 0 && bytes >= maxErrorBytes
+}
+
 // FieldError holds the validation error messages for a single failed field.
 type FieldError struct {
 	Field    string
@@ -212,6 +221,10 @@ type Input struct {
 	// RuleResolver optionally invokes caller-specific Rules signatures on the
 	// root form, embedded structs, and nested structs.
 	RuleResolver RuleResolver
+	// Fields optionally supplies inline field rules built with
+	// [go.laravel.com/validation/rule.Field] for Target, replacing Target's own
+	// Rules method when non-empty.
+	Fields []FieldRules
 }
 
 // Validate checks target's fields directly, without an HTTP request, and
@@ -266,12 +279,18 @@ func (v Validator) Validate(ctx context.Context, in Input) (Errors, error) {
 	if !rv.IsValid() || rv.Kind() != reflect.Pointer || rv.IsNil() || rv.Elem().Kind() != reflect.Struct {
 		panic(fmt.Sprintf("validation: Input.Target must be a non-nil pointer to a struct, not %T", in.Target))
 	}
+	if !v.Rules.set && len(in.Fields) > 0 {
+		v.Rules = forTarget(in.Target, in.Fields...)
+	}
 
 	run, err := v.prepare(in, rv)
 	if err != nil {
 		return nil, err
 	}
-	failed := run.mismatches(in)
+	failed, failedBytes := run.mismatches(in)
+	if errorsFull(len(failed), failedBytes) {
+		return run.ordered(failed), nil
+	}
 
 	// Group expanded matches by concrete pointer so rules from multiple
 	// declarations targeting the same field share Bail state cleanly.
@@ -313,6 +332,9 @@ func (v Validator) Validate(ctx context.Context, in Input) (Errors, error) {
 	}
 
 	for _, ptr := range order {
+		if errorsFull(len(failed), failedBytes) {
+			break
+		}
 		entries := byPointer[ptr]
 		bail := slices.ContainsFunc(entries, func(p planned) bool {
 			return slices.ContainsFunc(p.group.rules, isBail)
@@ -346,10 +368,20 @@ func (v Validator) Validate(ctx context.Context, in Input) (Errors, error) {
 			}
 		}
 		if len(messages) > 0 {
+			existing, had := failed[ptr]
+			if !had {
+				failedBytes += len(ptr)
+			}
 			if failure, invalid := in.Invalid[ptr]; invalid && failure.Rule == "required" {
+				for _, msg := range existing {
+					failedBytes -= len(msg)
+				}
 				failed[ptr] = messages
 			} else {
-				failed[ptr] = append(failed[ptr], messages...)
+				failed[ptr] = append(existing, messages...)
+			}
+			for _, msg := range messages {
+				failedBytes += len(msg)
 			}
 		}
 	}
@@ -387,8 +419,9 @@ func (v Validator) prepare(in Input, rv reflect.Value) (*run, error) {
 // the struct fields in in.Target, without running any validation rules.
 func (in Input) Mismatches() Errors {
 	run := newRun(in)
+	failed, _ := run.mismatches(in)
 
-	return run.ordered(run.mismatches(in))
+	return run.ordered(failed)
 }
 
 // newRun returns a run over in with no rules yet.
@@ -417,9 +450,11 @@ func newRun(in Input) *run {
 	}
 }
 
-// mismatches returns the message of each value in in.Invalid, by pointer.
-func (r *run) mismatches(in Input) map[jsontext.Pointer][]string {
+// mismatches returns the message of each value in in.Invalid, by pointer,
+// along with the approximate byte size of the accumulated keys and messages.
+func (r *run) mismatches(in Input) (map[jsontext.Pointer][]string, int) {
 	failed := map[jsontext.Pointer][]string{}
+	bytes := 0
 	for ptr, failure := range in.Invalid {
 		field := r.field(ptr)
 		if failure.Rule != "required" {
@@ -427,10 +462,12 @@ func (r *run) mismatches(in Input) map[jsontext.Pointer][]string {
 				failure.Message = text
 			}
 		}
-		failed[ptr] = []string{r.message(field, &failure)}
+		msg := r.message(field, &failure)
+		failed[ptr] = []string{msg}
+		bytes += len(field.Path) + len(msg)
 	}
 
-	return failed
+	return failed, bytes
 }
 
 type repeatKey struct {
@@ -743,13 +780,28 @@ func (r *run) ordered(failed map[jsontext.Pointer][]string) Errors {
 	})
 
 	var fields Errors
+	seen := make(map[string]int, len(ptrs))
+	bytes := 0
 	for _, ptr := range ptrs {
 		path := strings.Join(segmentsOf(ptr), ".")
+		idx, exists := seen[path]
+		if !exists && errorsFull(len(fields), bytes) {
+			break
+		}
 		for _, message := range failed[ptr] {
+			if !exists {
+				idx = len(fields)
+				seen[path] = idx
+				fields = append(fields, FieldError{Field: path, Messages: []string{message}})
+				bytes += len(path) + len(message)
+				exists = true
+				continue
+			}
 			// A field shows each message once, as in Laravel, even when two
 			// rules or two keys give it the same one.
-			if !slices.Contains(fields.Messages(path), message) {
-				fields.Add(path, message)
+			if !slices.Contains(fields[idx].Messages, message) {
+				fields[idx].Messages = append(fields[idx].Messages, message)
+				bytes += len(message)
 			}
 		}
 	}

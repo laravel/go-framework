@@ -924,7 +924,7 @@ func TestASyncJobWaitsForTheRowsLock(t *testing.T) {
 	ctx := client.Context()
 	job, lock := search.SyncJobOf(ctx, "post", int64(7))
 
-	row := cache.Lock(ctx, lock, time.Minute)
+	row := cache.Lock(lock, time.Minute)
 	if held, err := row.Acquire(ctx); err != nil || !held {
 		t.Fatalf("the lock wasn't acquired: %v", err)
 	}

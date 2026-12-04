@@ -139,7 +139,9 @@ const NoLimit = -1
 // [NoLimit] (or any negative value) to disable a limit.
 type Limits struct {
 	// Body is the maximum size in bytes for non-multipart request bodies and
-	// for total text fields in multipart requests.
+	// for total text fields in multipart requests. For JSON bodies, Body also
+	// caps the cumulative byte length of all keys and array indexes (each
+	// counted with its enclosing keys) at ten times Body (20 MiB by default).
 	Body int64
 	// Uploads is the maximum total size in bytes for multipart request bodies,
 	// including uploaded files.

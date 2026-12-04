@@ -189,7 +189,7 @@ type Options struct {
 	// [cache.Store]. When nil, Laravel uses the store named by CACHE_STORE.
 	Cache cache.Store
 	// CacheStores registers additional named cache stores, such as a Memcached
-	// store. CACHE_STORE, CACHE_FAILOVER_STORES, and [cache.Named] can select
+	// store. CACHE_STORE, CACHE_FAILOVER_STORES, and [cache.Use] can select
 	// them, and a store using a built-in name such as redis replaces the
 	// built-in store.
 	CacheStores map[string]cache.Store
@@ -971,7 +971,7 @@ type Middleware struct {
 	// API runs on routes registered in [Routes.API].
 	API web.Stack
 	// Proxies lists IP addresses and CIDR networks whose X-Forwarded-* headers
-	// Laravel trusts, such as 10.0.0.0/8. Use "*" to trust every proxy. On
+	// Laravel trusts, such as 10.0.0.0/8. Use "*" to trust the calling proxy. On
 	// Laravel Cloud, Proxies defaults to "*".
 	Proxies []string
 }

@@ -299,21 +299,26 @@ func everyQuery(q *Query, add func(g *Query) *Query) *Query {
 }
 
 // past adds the condition that a row comes past values in the order: past
-// the first column's value, or equal to it and past the rest.
+// the first column's value, or equal to it and past the rest. PostgreSQL
+// can't start an index scan from that or, so it would read and discard
+// every row before the cursor. The condition also bounds the first column
+// on its own, as in a <= ? and (a < ? or (a = ? and id < ?)), which matches
+// the same rows and lets the scan start at the cursor.
 func past(q *Query, orders []order, values map[string]any, backwards bool) *Query {
 	o := orders[0]
 	operator := ">"
 	if o.desc != backwards {
 		operator = "<"
 	}
-	q = q.Where(o.column, operator, values[o.column])
 	if len(orders) == 1 {
-		return q
+		return q.Where(o.column, operator, values[o.column])
 	}
 
-	return q.OrWhereGroup(func(g *Query) *Query {
-		return g.Where(o.column, "=", values[o.column]).WhereGroup(func(g *Query) *Query {
-			return past(g, orders[1:], values, backwards)
+	return q.Where(o.column, operator+"=", values[o.column]).WhereGroup(func(g *Query) *Query {
+		return g.Where(o.column, operator, values[o.column]).OrWhereGroup(func(g *Query) *Query {
+			return g.Where(o.column, "=", values[o.column]).WhereGroup(func(g *Query) *Query {
+				return past(g, orders[1:], values, backwards)
+			})
 		})
 	})
 }

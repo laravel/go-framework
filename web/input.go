@@ -48,9 +48,7 @@ func (r *Request) ParseInput() error {
 		return err
 	}
 
-	for _, transform := range in.transforms {
-		transformMap(body, "", "", in.trackNumberChanges(transform))
-	}
+	in.applyTransforms(body, len(in.numberText) > 0)
 	if body == nil {
 		body = map[string]any{}
 	}
@@ -192,46 +190,64 @@ func assign(current any, path []string, value any) any {
 }
 
 func (in *input) transform(data map[string]any) {
-	for _, transform := range in.transforms {
-		transformMap(data, "", "", func(key string, _ jsontext.Pointer, value any) any {
-			return transform(key, value)
-		})
-	}
+	in.applyTransforms(data, false)
 }
 
-func transformMap(data map[string]any, prefix string, ptr jsontext.Pointer, transform func(string, jsontext.Pointer, any) any) {
+func (in *input) applyTransforms(data map[string]any, trackNumbers bool) {
+	if len(data) == 0 || len(in.transforms) == 0 {
+		return
+	}
+	transformMap(data, "", "", in.transforms, trackNumbers, in.numberText)
+}
+
+func transformMap(data map[string]any, prefix string, ptr jsontext.Pointer, transforms []func(string, any) any, trackNumbers bool, numberText map[jsontext.Pointer]string) {
 	for key, value := range data {
-		data[key] = transformValue(value, prefix+key, ptr.AppendToken(key), transform)
+		var childPtr jsontext.Pointer
+		if trackNumbers {
+			childPtr = ptr.AppendToken(key)
+		}
+		data[key] = transformValue(value, prefix+key, childPtr, transforms, trackNumbers, numberText)
 	}
 }
 
-func transformValue(value any, key string, ptr jsontext.Pointer, transform func(string, jsontext.Pointer, any) any) any {
+func transformValue(value any, key string, ptr jsontext.Pointer, transforms []func(string, any) any, trackNumbers bool, numberText map[jsontext.Pointer]string) any {
 	switch value := value.(type) {
 	case map[string]any:
-		transformMap(value, key+".", ptr, transform)
+		transformMap(value, key+".", ptr, transforms, trackNumbers, numberText)
 		return value
 	case []any:
 		for i, item := range value {
 			index := strconv.Itoa(i)
-			value[i] = transformValue(item, key+"."+index, ptr.AppendToken(index), transform)
+			var childPtr jsontext.Pointer
+			if trackNumbers {
+				childPtr = ptr.AppendToken(index)
+			}
+			value[i] = transformValue(item, key+"."+index, childPtr, transforms, trackNumbers, numberText)
 		}
 		return value
 	default:
-		return transform(key, ptr, value)
-	}
-}
-
-func (in *input) trackNumberChanges(transform func(string, any) any) func(string, jsontext.Pointer, any) any {
-	return func(key string, ptr jsontext.Pointer, value any) any {
-		changed := transform(key, value)
-		if _, tracked := in.numberText[ptr]; tracked {
-			before, wasNumber := value.(float64)
-			after, isNumber := changed.(float64)
-			if wasNumber && (!isNumber || math.Float64bits(before) != math.Float64bits(after)) {
-				delete(in.numberText, ptr)
+		current := value
+		for i, transform := range transforms {
+			changed := transform(key, current)
+			if trackNumbers {
+				if _, tracked := numberText[ptr]; tracked {
+					before, wasNumber := current.(float64)
+					after, isNumber := changed.(float64)
+					if wasNumber && (!isNumber || math.Float64bits(before) != math.Float64bits(after)) {
+						delete(numberText, ptr)
+					}
+				}
+			}
+			current = changed
+			if i+1 < len(transforms) {
+				switch current.(type) {
+				case map[string]any, []any:
+					return transformValue(current, key, ptr, transforms[i+1:], trackNumbers, numberText)
+				}
 			}
 		}
-		return changed
+
+		return current
 	}
 }
 
@@ -243,8 +259,11 @@ func (in *input) trackNumberChanges(transform func(string, any) any) func(string
 func (r *Request) Transform(transform func(key string, value any) any) {
 	in := &r.state.input
 	in.transforms = append(in.transforms, transform)
-	transformMap(in.query, "", "", func(key string, _ jsontext.Pointer, value any) any {
-		return transform(key, value)
-	})
-	transformMap(in.data, "", "", in.trackNumberChanges(transform))
+	one := []func(string, any) any{transform}
+	if len(in.query) > 0 {
+		transformMap(in.query, "", "", one, false, nil)
+	}
+	if len(in.data) > 0 {
+		transformMap(in.data, "", "", one, len(in.numberText) > 0, in.numberText)
+	}
 }

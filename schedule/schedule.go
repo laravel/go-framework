@@ -99,7 +99,7 @@ func New(config Config) *Schedule {
 // instead of the application's default cache. Use this when CACHE_STORE points
 // to a single-process store:
 //
-//	s.UseCache(cache.Named(ctx, "database"))
+//	s.UseCache(cache.Use("database"))
 //
 // UseCache applies to every task on the schedule regardless of whether it is
 // called before or after registering tasks.

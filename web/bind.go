@@ -47,7 +47,30 @@ func (r *Request) Bind[T any]() (T, error) {
 // BindInto decodes the request's body input into the struct pointed to by dst.
 // BindInto panics if dst is not a non-nil pointer.
 func (r *Request) BindInto(dst any) error {
-	return r.check(dst, false)
+	return r.check(dst, false, nil)
+}
+
+const maxBindErrorBytes = 256 << 10
+
+type bindFailures struct {
+	entries map[jsontext.Pointer]validation.Failure
+	bytes   int
+}
+
+func newBindFailures() *bindFailures {
+	return &bindFailures{entries: map[jsontext.Pointer]validation.Failure{}}
+}
+
+func (f *bindFailures) record(path jsontext.Pointer, failure validation.Failure) {
+	if _, exists := f.entries[path]; exists {
+		f.entries[path] = failure
+		return
+	}
+	if len(f.entries) > 0 && f.bytes >= maxBindErrorBytes {
+		return
+	}
+	f.entries[path] = failure
+	f.bytes += len(path)*2 + 32
 }
 
 // A binder decodes input into a struct. A value it can't store fails as
@@ -56,7 +79,7 @@ func (r *Request) BindInto(dst any) error {
 type binder struct {
 	files            map[jsontext.Pointer][]*Upload
 	mixed            map[jsontext.Pointer]bool
-	failed           map[jsontext.Pointer]validation.Failure
+	failed           *bindFailures
 	numberText       map[jsontext.Pointer]string
 	preserveDefaults bool
 	transform        string
@@ -183,7 +206,7 @@ func isTransformableStringType(t reflect.Type, seen map[reflect.Type]bool) bool 
 }
 
 func (b *binder) fail(path jsontext.Pointer, rule string) {
-	b.failed[path] = validation.Failure{Rule: rule}
+	b.failed.record(path, validation.Failure{Rule: rule})
 }
 
 func (b *binder) decode(target reflect.Value, value any, path jsontext.Pointer) {
@@ -269,7 +292,7 @@ func (b *binder) decode(target reflect.Value, value any, path jsontext.Pointer) 
 		number, negative, ok := scalar.ParseUint(value, b.numberText[path])
 		switch {
 		case negative:
-			b.failed[path] = validation.Failure{Rule: "min", Replace: map[string]string{"min": "0"}}
+			b.failed.record(path, validation.Failure{Rule: "min", Replace: map[string]string{"min": "0"}})
 		case ok && !target.OverflowUint(number):
 			target.SetUint(number)
 		default:
@@ -306,10 +329,10 @@ func (b *binder) decode(target reflect.Value, value any, path jsontext.Pointer) 
 			return
 		}
 		if len(items) > target.Len() {
-			b.failed[path] = validation.Failure{
+			b.failed.record(path, validation.Failure{
 				Rule:    "max",
 				Replace: map[string]string{"max": strconv.Itoa(target.Len())},
-			}
+			})
 			return
 		}
 		elemBinder := *b

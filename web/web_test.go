@@ -875,6 +875,15 @@ func TestForwardedHeadersCountOnlyFromTrustedProxies(t *testing.T) {
 	trusting.Proxies = proxies
 	forwarded(webtest.New(t, trusting)).AssertSee(`198.51.100.7 https://shop.example.com "203.0.113.9, 198.51.100.7, 10.0.0.2"`)
 
+	// "*" trusts only the calling proxy, so the visitor can't pick its
+	// address by sending X-Forwarded-For itself.
+	anyProxy, _ := kernel(describe)
+	anyProxy.Proxies, _ = web.ParseProxies("*")
+	request := httptest.NewRequest(http.MethodGet, "/", nil)
+	request.RemoteAddr = "10.0.0.5:4000"
+	request.Header.Set("X-Forwarded-For", "198.51.100.9, 203.0.113.7, 10.0.0.5")
+	webtest.New(t, anyProxy).Do(request).AssertSee(`203.0.113.7 `)
+
 	if _, err := web.ParseProxies("10.0.0.0/8", "not-an-address"); err == nil {
 		t.Error("ParseProxies accepted not-an-address")
 	}

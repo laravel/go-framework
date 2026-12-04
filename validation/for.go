@@ -45,10 +45,15 @@ type eachRule interface {
 // For also panics if a referenced field's path uses a JSON name containing a
 // dot or the literal name "*". Use JSON names without validation path syntax.
 func For[S any](target *S, fields ...FieldRules) Rules {
-	if target == nil {
-		panic(fmt.Sprintf("validation: For requires a non-nil pointer to a struct, not nil %T", target))
+	return forTarget(target, fields...)
+}
+
+func forTarget(target any, fields ...FieldRules) Rules {
+	rv := reflect.ValueOf(target)
+	if !rv.IsValid() || rv.Kind() != reflect.Pointer || rv.IsNil() {
+		panic(fmt.Sprintf("validation: For requires a non-nil pointer to a struct, not %T", target))
 	}
-	elem := reflect.ValueOf(target).Elem()
+	elem := rv.Elem()
 	if elem.Kind() != reflect.Struct {
 		panic(fmt.Sprintf("validation: For requires a pointer to a struct, not %T", target))
 	}
