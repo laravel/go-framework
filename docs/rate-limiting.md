@@ -364,6 +364,8 @@ func (j SendNewsletter) Handle(ctx context.Context) error {
 
 Because a rate-limited job may be released many times before it runs, give the job a `RetryFor` rather than a fixed number of tries. If the next available attempt falls past the job's `RetryFor`, the worker fails the job right away with the `*rate.TooManyAttemptsError` rather than letting it wait. To also cap genuine failures while allowing releases, set `MaxErrors` as described in [limiting errors](queues.md#limiting-errors).
 
+To limit a job before its `Handle` runs at all, without counting attempts yourself, attach the [`queue.RateLimited` job middleware](queues.md#rate-limiting).
+
 If you want custom behavior when a job hits a rate limit (dropping the newsletter, for example), check for the error with `errors.AsType` instead of returning it. Returning `nil` finishes the job without sending anything:
 
 ```go

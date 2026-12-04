@@ -27,6 +27,7 @@
 - [Job middleware](#job-middleware)
     - [Defining middleware](#defining-middleware)
     - [Assigning middleware to jobs](#assigning-middleware-to-jobs)
+    - [Rate limiting](#rate-limiting)
 - [Job chains](#job-chains)
     - [Adding jobs to the chain](#adding-jobs-to-the-chain)
     - [Chain failures](#chain-failures)
@@ -792,6 +793,50 @@ func (j SendNewsletter) Middleware() []queue.Middleware {
 ```
 
 A job's [`Timeout`](#job-options) applies to its middleware and `Handle` together. Middleware runs wherever the job executes, including on the `sync` connection, with `DispatchSync`, and in [test attempts](#testing-a-job).
+
+<a name="rate-limiting"></a>
+### Rate limiting
+
+Instead of writing your own rate limiting middleware, you may use `queue.RateLimited`. It takes a name, which identifies the counts in your [cache](cache.md), and a function that returns the limits for the job. For example, you may allow customers on the free plan to back up their data once an hour while premium customers have no limit:
+
+```go
+type BackupData struct {
+	UserID  int64
+	Premium bool
+}
+
+func (BackupData) JobOptions() queue.Options {
+	return queue.Options{RetryFor: 24 * time.Hour}
+}
+
+func (j BackupData) Middleware() []queue.Middleware {
+	return []queue.Middleware{queue.RateLimited("backups", func(ctx context.Context) ([]queue.RateLimit, error) {
+		if j.Premium {
+			return nil, nil
+		}
+
+		return []queue.RateLimit{{Limit: rate.PerHour(1), By: strconv.FormatInt(j.UserID, 10)}}, nil
+	})}
+}
+```
+
+Each `queue.RateLimit` pairs a `rate.Limit` with an optional `By` key, so limits with different keys count separately: here, each user gets one backup an hour. Returning no limits lets the job run unlimited. The function receives the attempt's `ctx`, so it may look up the user's plan in the database; an error it returns fails the attempt. When every job using the middleware shares one fixed limit, use the `queue.RateLimitedTo` shorthand:
+
+```go
+return []queue.Middleware{queue.RateLimitedTo("newsletters", rate.PerSecond(14))}
+```
+
+All limits are checked before any of them counts the job, so a job held back by one limit, such as a tenant's, doesn't use up the others, such as a global one. Middleware with the same name shares its counts across every job and worker that uses it.
+
+A job over its limit doesn't run. By default, the worker releases it back onto the queue until the limit allows it to run, as for any [`*rate.TooManyAttemptsError`](#releasing-deleting-and-failing), so give rate-limited jobs a `RetryFor`. To release the job for a delay of your own instead, pass `queue.ReleaseAfter`. To delete the job without running it, pass `queue.DontRelease`:
+
+```go
+queue.RateLimitedTo("backups", rate.PerHour(1), queue.ReleaseAfter(time.Minute))
+
+queue.RateLimitedTo("backups", rate.PerHour(1), queue.DontRelease())
+```
+
+If your cache store is [Redis](cache.md), the counts live in Redis, and every worker sharing that store shares the limits.
 
 <a name="job-chains"></a>
 ## Job chains
