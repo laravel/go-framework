@@ -895,6 +895,67 @@ func TestDocumentStructsHoldTheFieldsTheyTag(t *testing.T) {
 	}
 }
 
+type featuredArticle struct {
+	ID        int64
+	UserID    int64
+	Title     string `search:"text"`
+	Slug      string
+	Body      string
+	Published bool
+	Views     int64
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+func (featuredArticle) TableName() string   { return "searchtest_posts" }
+func (featuredArticle) SearchIndex() string { return "featured_articles" }
+
+func (featuredArticle) SearchIndexed(q *model.Builder[featuredArticle]) *model.Builder[featuredArticle] {
+	return q.WhereEq("published", true).OrWhereGt("views", 100)
+}
+
+func TestSyncKeepsSearchIndexedOrWhere(t *testing.T) {
+	file := "sqlite://" + filepath.Join(t.TempDir(), "database.sqlite")
+	conn, err := db.Open(db.Config{URL: file}, drivers...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	createTables(t, conn)
+	cfg := laraveltest.Config()
+	cfg.Database.URL = file
+	client := laraveltest.New(t, laravel.Options{Config: cfg, Drivers: drivers, Searchable: []any{featuredArticle{}}})
+	ctx := client.Context()
+
+	taylor := author{Name: "Taylor"}
+	if err := model.Create(ctx, &taylor); err != nil {
+		t.Fatal(err)
+	}
+	live := featuredArticle{UserID: taylor.ID, Title: "Published", Slug: "published", Published: true, Views: 5}
+	viral := featuredArticle{UserID: taylor.ID, Title: "Viral", Slug: "viral", Published: false, Views: 200}
+	draft := featuredArticle{UserID: taylor.ID, Title: "Draft", Slug: "draft", Published: false, Views: 0}
+	for _, post := range []*featuredArticle{&live, &viral, &draft} {
+		if err := model.Create(ctx, post); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	index := newMemory(t, client)
+	if err := search.Sync(ctx, draft); err != nil {
+		t.Fatal(err)
+	}
+	if documents := index.Documents[featuredArticle](); len(documents) != 0 {
+		t.Errorf("syncing a draft indexed %v, want none", documents)
+	}
+	if err := search.Sync(ctx, viral); err != nil {
+		t.Fatal(err)
+	}
+	documents := index.Documents[featuredArticle]()
+	if len(documents) != 1 || documents[0]["id"] != viral.ID {
+		t.Errorf("syncing the viral post indexed %v, want only id %d", documents, viral.ID)
+	}
+}
+
 func TestNewRejectsSearchTagsBesideADocumentStruct(t *testing.T) {
 	_, err := laravel.New(laravel.Options{Config: laraveltest.Config(), Searchable: []any{taggedArticle{}}})
 	if want := "search: search_test.taggedArticle has a SearchDocument method, so the index holds search_test.articleDocument's tagged fields, and search_test.taggedArticle.Title's search tag does nothing: move it to search_test.articleDocument"; err == nil || !strings.Contains(err.Error(), want) {

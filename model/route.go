@@ -103,7 +103,9 @@ func (b *Builder[T]) findBy(ctx context.Context, f field, text string) (T, error
 		return zero, &db.NotFoundError{Table: b.schema.table}
 	}
 
-	return b.Where(f.Column, "=", key).First(ctx)
+	return b.Scope(func(b *Builder[T]) *Builder[T] {
+		return b.Where(f.Column, "=", key)
+	}).First(ctx)
 }
 
 // routeKey returns the field that a route parameter finds the model by.
