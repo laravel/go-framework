@@ -675,6 +675,20 @@ func New(options Options) (*App, error) {
 		return nil, err
 	}
 
+	if len(packages.validators) > 0 {
+		ctx := app.Context(context.Background())
+		var errs []error
+		for _, check := range packages.validators {
+			if err := check(ctx); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		if err := errors.Join(errs...); err != nil {
+			_ = app.Close()
+			return nil, err
+		}
+	}
+
 	return app, nil
 }
 

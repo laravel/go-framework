@@ -253,6 +253,10 @@ quote := inspire.From(r).Random()
 `From` panics if the application didn't list your package in `bootstrap.Options`, because that mistake is in the application's setup, not in any one request.
 
 <a name="routes"></a>
+### Validating resolved services
+
+Register a startup check with `app.Validate(func(ctx context.Context) error)` when a package needs to check a resolved service. The callback receives the application context, so it can inspect services such as `cache.From(ctx).Store()`, including a store supplied through the application's options. Laravel runs these checks in registration order after building the application. If a check fails, `laravel.New` closes the application and returns the errors from the checks.
+
 ## Routes
 
 Add routes to the web group with `app.Web`, or to the API group under `/api` with `app.API`. For endpoints that shouldn't carry the `/api` prefix or run the web group's session and CSRF middleware, such as a payment provider's webhook, use `app.Bare`. Each method takes a function shaped like the ones in an application's route files, which receives the router and the application's configuration, and the routes run the middleware of the group you add them to:
