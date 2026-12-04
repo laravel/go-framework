@@ -200,9 +200,10 @@ func (s *schemaDumpCommand) Run(ctx context.Context, c *console.Console) error {
 	return nil
 }
 
-// pruneMigrations deletes every Go file of the migrations directory except
-// migrations.go and tests, and empties its All list, so the package still
-// builds. It returns how many of the deleted files were migrations.
+// pruneMigrations deletes the migrations in the migrations directory and
+// empties the All list in its migrations.go, so the package still builds.
+// Files that aren't migrations, such as helper source files, stay. It returns
+// how many migrations it deleted.
 func (a *App) pruneMigrations() (int, error) {
 	dir := filepath.Join(a.Config().App.BasePath, migrationsDir)
 	list := filepath.Join(dir, "migrations.go")
@@ -237,15 +238,13 @@ func (a *App) pruneMigrations() (int, error) {
 	pruned := 0
 	for _, entry := range entries {
 		name := entry.Name()
-		if entry.IsDir() || filepath.Ext(name) != ".go" || name == "migrations.go" || strings.HasSuffix(name, "_test.go") {
+		if entry.IsDir() || !migrationFile.MatchString(name) || strings.HasSuffix(name, "_test.go") {
 			continue
 		}
 		if err := os.Remove(filepath.Join(dir, name)); err != nil {
 			return pruned, err
 		}
-		if migrationFile.MatchString(name) {
-			pruned++
-		}
+		pruned++
 	}
 
 	if emptied == nil {

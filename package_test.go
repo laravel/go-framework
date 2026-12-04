@@ -19,6 +19,9 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+	"go.opentelemetry.io/otel/trace"
+
 	laravel "go.laravel.com"
 	"go.laravel.com/auth/social"
 	"go.laravel.com/cache"
@@ -289,6 +292,18 @@ func TestAPackagesJobsAndTheApplicationsHandlersReachItsServices(t *testing.T) {
 }
 
 func TestPackageMistakesStopTheApplication(t *testing.T) {
+	var (
+		nilTransport *recordingTransport
+		nilEngine    *search.Discard
+		nilDriver    *nilQueueDriver
+		nilCache     *cache.MemoryStore
+		nilSession   *session.MemoryStore
+		nilFeature   *feature.MemoryStore
+		nilService   *ledger
+		nilFlag      *feature.Flag[feature.Global, bool]
+		nilListener  *laravel.QueuedListener[tallied, tallyJob]
+		nilJob       *ledgerJob
+	)
 	for _, test := range []struct {
 		name     string
 		packages []laravel.Package
@@ -324,6 +339,19 @@ func TestPackageMistakesStopTheApplication(t *testing.T) {
 			registerFunc(func(app *laravel.Registrar) { app.SessionStore("vault", session.NewMemoryStore(time.Hour)) }),
 			registerFunc(func(app *laravel.Registrar) { app.SessionStore("vault", session.NewMemoryStore(time.Hour)) }),
 		}, "the session store vault is already taken by another package"},
+		{"typed nil mailer", []laravel.Package{registerFunc(func(app *laravel.Registrar) { app.Mailer("postmark", nilTransport) })}, "the mailer postmark has no transport"},
+		{"typed nil search engine", []laravel.Package{registerFunc(func(app *laravel.Registrar) { app.SearchEngine("algolia", nilEngine) })}, "the search engine algolia is nil"},
+		{"typed nil queue driver", []laravel.Package{registerFunc(func(app *laravel.Registrar) {
+			app.QueueConnection("cloudflare", queue.Connection{Driver: nilDriver})
+		})}, "the queue connection cloudflare has no driver"},
+		{"typed nil cache store", []laravel.Package{registerFunc(func(app *laravel.Registrar) { app.CacheStore("vault", nilCache) })}, "the cache store vault is nil"},
+		{"typed nil session store", []laravel.Package{registerFunc(func(app *laravel.Registrar) { app.SessionStore("vault", nilSession) })}, "the session store vault is nil"},
+		{"typed nil feature store", []laravel.Package{registerFunc(func(app *laravel.Registrar) { app.FeatureStore("vault", nilFeature) })}, "the feature store vault is nil"},
+		{"typed nil service", []laravel.Package{registerFunc(func(app *laravel.Registrar) { app.Services(nilService) })}, "Services is given nil"},
+		{"typed nil feature", []laravel.Package{registerFunc(func(app *laravel.Registrar) { app.Features(nilFlag) })}, "a feature is a nil"},
+		{"typed nil listener", []laravel.Package{registerFunc(func(app *laravel.Registrar) { app.Listeners(nilListener) })}, "a listener is a nil"},
+		{"seeder without Run", []laravel.Package{registerFunc(func(app *laravel.Registrar) { app.Seeders(laravel.Seeder{Name: "broken"}) })}, "the seeder broken has no Run function"},
+		{"typed nil job", []laravel.Package{registerFunc(func(app *laravel.Registrar) { app.Jobs(nilJob) })}, "a job is a nil"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			_, err := laravel.New(laravel.Options{Config: laraveltest.Config(), Packages: test.packages})
@@ -746,6 +774,177 @@ func TestPackageRegisterSeesResolvedDefaultDatabaseConnection(t *testing.T) {
 	_ = app.Close()
 	if seenURL != "sqlite::memory:" {
 		t.Errorf("package Register saw Database.URL = %q, want sqlite::memory:", seenURL)
+	}
+}
+
+func TestDBConnectionKeepsEveryFieldOfTheNamedConnection(t *testing.T) {
+	connection := config.Connection{
+		MaxConnections: 42,
+		WriteURL:       "postgres://writer@127.0.0.1/reporting",
+		ReadHosts:      []string{"replica-1:5432", "replica-2:5432"},
+		Sticky:         true,
+		TimePrecision:  time.Millisecond,
+		MaxLifetime:    time.Hour,
+		Init:           []string{"set search_path to reporting, public"},
+	}
+	cfg := laraveltest.Config()
+	cfg.Database.Default = "reporting"
+	cfg.Database.Connections = map[string]config.Connection{"reporting": connection}
+
+	app, err := laravel.New(laravel.Options{Config: cfg})
+	if err != nil {
+		t.Fatalf("New returned %v", err)
+	}
+	defer func() { _ = app.Close() }()
+
+	database := app.Config().Database
+	if database.Default != "reporting" {
+		t.Errorf("DB_CONNECTION is %q, want reporting", database.Default)
+	}
+	if diff := cmp.Diff(connection, database.Connection); diff != "" {
+		t.Errorf("DB_CONNECTION lost fields of the reporting connection (-want +got):\n%s", diff)
+	}
+}
+
+// nilProvider is a typed nil [trace.TracerProvider], which is not == nil.
+type nilProvider struct{ trace.TracerProvider }
+
+func TestTypedNilOptionalOptionsUseTheirDefaults(t *testing.T) {
+	app, err := laravel.New(laravel.Options{
+		Config:         laraveltest.Config(),
+		DB:             (*db.DB)(nil),
+		Logger:         (*slog.Logger)(nil),
+		Cache:          (*cache.MemoryStore)(nil),
+		FeatureStore:   (*feature.MemoryStore)(nil),
+		TracerProvider: (*nilProvider)(nil),
+	})
+	if err != nil {
+		t.Fatalf("New returned %v", err)
+	}
+	if err := app.Close(); err != nil {
+		t.Errorf("Close returned %v", err)
+	}
+}
+
+func TestTypedNilConfigAndEnvUseTheDefaults(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		options laravel.Options
+	}{
+		{"config", laravel.Options{Config: (*config.Config)(nil), Env: config.NewEnv(nil)}},
+		{"env", laravel.Options{Config: laraveltest.Config(), Env: (*config.Env)(nil)}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			app, err := laravel.New(test.options)
+			if err != nil {
+				t.Fatalf("New returned %v", err)
+			}
+			_ = app.Close()
+		})
+	}
+}
+
+func TestOptionsRejectNilEntries(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		options laravel.Options
+		want    string
+	}{
+		{"driver", laravel.Options{Drivers: []db.Driver{nil}}, "Options.Drivers[0] is nil"},
+		{"users", laravel.Options{Users: []laravel.UserProvider{laravel.Users[testUser](nil)}}, "Options.Users[0] has no users"},
+		{"listener", laravel.Options{Listeners: []laravel.Listener{nil}}, "Options.Listeners[0] is nil"},
+		{"seeder", laravel.Options{Seeders: []laravel.Seeder{{Name: "broken"}}}, "Options.Seeders[0] has no Run function"},
+		{"morph", laravel.Options{Morphs: []any{(*ledger)(nil)}}, "Options.Morphs[0] is nil"},
+		{"searchable", laravel.Options{Searchable: []any{nil}}, "Options.Searchable[0] is nil"},
+		{"job", laravel.Options{Jobs: []any{(*ledgerJob)(nil)}}, "Options.Jobs[0] is nil"},
+		{"feature", laravel.Options{Features: []feature.Definition{(*feature.Flag[feature.Global, bool])(nil)}}, "Options.Features[0] is nil"},
+		{"mailer", laravel.Options{Mailers: map[string]mail.Transport{"postmark": (*recordingTransport)(nil)}}, `Options.Mailers["postmark"] is nil`},
+		{"mailer name", laravel.Options{Mailers: map[string]mail.Transport{"": mail.LogTransport{}}}, "Options.Mailers has a mailer with no name"},
+		{"search engine", laravel.Options{SearchEngines: map[string]search.Engine{"algolia": (*search.Discard)(nil)}}, `Options.SearchEngines["algolia"] is nil`},
+		{"queue connection", laravel.Options{QueueConnections: map[string]queue.Connection{"cloudflare": {Driver: (*nilQueueDriver)(nil)}}}, `Options.QueueConnections["cloudflare"] has no driver`},
+		{"queue connection name", laravel.Options{QueueConnections: map[string]queue.Connection{"": {Driver: queue.SyncDriver}}}, "Options.QueueConnections has a connection with no name"},
+		{"cache store", laravel.Options{CacheStores: map[string]cache.Store{"vault": (*cache.MemoryStore)(nil)}}, `Options.CacheStores["vault"] is nil`},
+		{"session store", laravel.Options{SessionStores: map[string]session.Store{"vault": (*session.MemoryStore)(nil)}}, `Options.SessionStores["vault"] is nil`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := laravel.New(test.options)
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Errorf("New returned %v, want an error containing %q", err, test.want)
+			}
+		})
+	}
+}
+
+type testUser struct{}
+
+// nilQueueDriver is a typed nil queue driver, which is not == nil.
+type nilQueueDriver struct{}
+
+func (*nilQueueDriver) Push(context.Context, string, []byte, time.Duration) error { return nil }
+func (*nilQueueDriver) Reserve(context.Context, []string) (queue.Reserved, error) { return nil, nil }
+func (*nilQueueDriver) Clear(context.Context, string) (int64, error)              { return 0, nil }
+
+// closingDriver is a queue driver that counts its closes.
+type closingDriver struct{ closes *atomic.Int32 }
+
+func (*closingDriver) Push(context.Context, string, []byte, time.Duration) error { return nil }
+func (*closingDriver) Reserve(context.Context, []string) (queue.Reserved, error) { return nil, nil }
+func (*closingDriver) Clear(context.Context, string) (int64, error)              { return 0, nil }
+func (d *closingDriver) Close() error {
+	d.closes.Add(1)
+
+	return nil
+}
+
+func TestCloseIsIdempotent(t *testing.T) {
+	var closes atomic.Int32
+	cfg := laraveltest.Config()
+	cfg.Queue.Default = "counting"
+	cfg.Queue.Connections = map[string]config.QueueConnection{"counting": {Driver: "sync"}}
+	app, err := laravel.New(laravel.Options{
+		Config:           cfg,
+		QueueConnections: map[string]queue.Connection{"counting": {Driver: &closingDriver{closes: &closes}}},
+	})
+	if err != nil {
+		t.Fatalf("New returned %v", err)
+	}
+
+	if err := app.Close(); err != nil {
+		t.Errorf("Close returned %v", err)
+	}
+	if err := app.Close(); err != nil {
+		t.Errorf("second Close returned %v", err)
+	}
+	if got := closes.Load(); got != 1 {
+		t.Errorf("the queue driver closed %d times, want once", got)
+	}
+}
+
+type listenEvent struct{}
+
+type listenJob struct{}
+
+func (listenJob) Handle(context.Context) error { return nil }
+
+func TestNewFailureClosesTheQueue(t *testing.T) {
+	var closes atomic.Int32
+	cfg := laraveltest.Config()
+	cfg.Queue.Default = "counting"
+	cfg.Queue.Connections = map[string]config.QueueConnection{"counting": {Driver: "sync"}}
+	_, err := laravel.New(laravel.Options{
+		Config: cfg,
+		QueueConnections: map[string]queue.Connection{
+			"counting": {Driver: &closingDriver{closes: &closes}},
+		},
+		Listeners: []laravel.Listener{
+			laravel.ListenQueued(func(listenEvent) listenJob { return listenJob{} }).Connection("missing"),
+		},
+	})
+	if err == nil || !strings.Contains(err.Error(), `queue connection "missing"`) {
+		t.Fatalf("New returned %v, want the missing queue connection's error", err)
+	}
+	if got := closes.Load(); got != 1 {
+		t.Errorf("the queue driver closed %d times after New failed, want once", got)
 	}
 }
 

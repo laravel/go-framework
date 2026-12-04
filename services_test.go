@@ -159,6 +159,113 @@ func TestParallelClientsReachTheirOwnServices(t *testing.T) {
 	}
 }
 
+type overrideService struct{ name string }
+
+func TestApplicationServicesOverridePackageServices(t *testing.T) {
+	pkg := registerFunc(func(app *laravel.Registrar) {
+		app.Services(&overrideService{name: "package"})
+	})
+	client := laraveltest.New(t, laravel.Options{
+		Config:   laraveltest.Config(),
+		Packages: []laravel.Package{pkg},
+		Register: func(app *laravel.Registrar) error {
+			app.Services(&overrideService{name: "application"})
+
+			return nil
+		},
+		Routes: laravel.Routes{API: func(route *routing.Router, _ *config.Config) {
+			route.Get("/service", func(r *web.Request) *web.Response {
+				return web.Text(laravel.ServicesOf[*overrideService](r).name)
+			})
+		}},
+	})
+
+	client.Get("/api/service").AssertOK().AssertSee("application")
+}
+
+func TestApplicationServicesRejectDuplicates(t *testing.T) {
+	_, err := laravel.New(laravel.Options{
+		Config: laraveltest.Config(),
+		Register: func(app *laravel.Registrar) error {
+			app.Services(&overrideService{name: "one"})
+			app.Services(&overrideService{name: "two"})
+
+			return nil
+		},
+	})
+	if err == nil || !strings.Contains(err.Error(), "registers *laravel_test.overrideService in Services more than once") {
+		t.Errorf("New returned %v, want an error about the duplicate service", err)
+	}
+}
+
+type pointerService struct{ Name string }
+
+func newPointerService(*config.Env, *laravel.App) *pointerService {
+	return &pointerService{Name: "pointer"}
+}
+
+type valueService struct{ Name string }
+
+func newValueService(*config.Env, *laravel.App) valueService {
+	return valueService{Name: "value"}
+}
+
+func TestBuildServicesStoresPointersAndValues(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		services func(*config.Env, *laravel.App) any
+		of       func(context.Context) string
+		want     string
+	}{
+		{
+			name:     "pointer",
+			services: laravel.BuildServices(newPointerService),
+			of:       func(ctx context.Context) string { return laravel.ServicesOf[*pointerService](ctx).Name },
+			want:     "pointer",
+		},
+		{
+			name:     "value",
+			services: laravel.BuildServices(newValueService),
+			of:       func(ctx context.Context) string { return laravel.ServicesOf[*valueService](ctx).Name },
+			want:     "value",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			client := laraveltest.New(t, laravel.Options{
+				Config:   laraveltest.Config(),
+				Services: test.services,
+				Routes: laravel.Routes{API: func(route *routing.Router, _ *config.Config) {
+					route.Get("/service", func(r *web.Request) *web.Response {
+						return web.Text(test.of(r))
+					})
+				}},
+			})
+
+			client.Get("/api/service").AssertOK().AssertSee(test.want)
+		})
+	}
+}
+
+func TestOptionsServicesMustReturnAValue(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		services func(*config.Env, *laravel.App) any
+	}{
+		{"nil", func(*config.Env, *laravel.App) any { return nil }},
+		{"typed nil", func(*config.Env, *laravel.App) any {
+			var service *overrideService
+			return service
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := laravel.New(laravel.Options{Config: laraveltest.Config(), Services: test.services})
+			if err == nil || !strings.Contains(err.Error(), "Options.Services returned nil") {
+				t.Errorf("New returned %v, want an error about Options.Services", err)
+			}
+		})
+	}
+}
+
 func TestServicesOfAContextWithoutTheApplicationPanicsWithTheFix(t *testing.T) {
 	defer func() {
 		message, _ := recover().(string)

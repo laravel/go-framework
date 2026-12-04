@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -24,33 +25,34 @@ import (
 // packages' connections add their own.
 func newQueue(b base, app *App, jobs []any, packages map[string]queue.Connection, options Options) (*queue.Queue, error) {
 	cfg, logger := b.cfg, b.logger
-	hasDB := options.DB != nil || cfg.Database.URL != ""
+	hasDB := !isNil(options.DB) || cfg.Database.URL != ""
 	database := b.connection
 
 	var errs []error
-	sqsOptions := func(name string, c config.QueueConnection) sqsqueue.Options {
-		options := sqsqueue.Options{Cache: b.cache, Logger: logger}
+	sqsQueueOptions := func(name string, c config.QueueConnection) sqsqueue.Options {
+		settings := sqsqueue.Options{Cache: b.cache, Logger: logger}
 		if c.SQS.OverflowStore != "" {
 			store, err := b.namedCache(c.SQS.OverflowStore)
 			if err != nil {
 				errs = append(errs, fmt.Errorf("laravel: the %s queue connection's OverflowStore can't be used: %w", name, err))
 			}
-			options.Cache = store
+			settings.Cache = store
 		}
 
-		return options
+		return settings
 	}
 	queueConnections := map[string]queue.Connection{}
-	for name, c := range cfg.Queue.Connections {
+	for _, name := range slices.Sorted(maps.Keys(cfg.Queue.Connections)) {
+		c := cfg.Queue.Connections[name]
 		switch c.Driver {
 		case "database":
 			jobsDB, err := database(fmt.Sprintf("the %s queue connection's Connection", name), c.Connection)
 			errs = append(errs, err)
 			queueConnections[name] = queue.Connection{Driver: queue.NewDatabaseDriver(jobsDB, c.Table), Queue: c.Queue}
 		case "sqs":
-			queueConnections[name] = queue.Connection{Driver: sqsqueue.New(c.SQS, sqsOptions(name, c)), Queue: c.Queue}
+			queueConnections[name] = queue.Connection{Driver: sqsqueue.New(c.SQS, sqsQueueOptions(name, c)), Queue: c.Queue}
 		case "cloud":
-			queueConnections[name] = queue.Connection{Driver: sqsqueue.NewCloud(c.SQS, c.Cloud, sqsOptions(name, c)), Queue: c.Queue}
+			queueConnections[name] = queue.Connection{Driver: sqsqueue.NewCloud(c.SQS, c.Cloud, sqsQueueOptions(name, c)), Queue: c.Queue}
 		case "sync":
 			queueConnections[name] = queue.Connection{Driver: queue.SyncDriver, Queue: c.Queue}
 		case "discard":

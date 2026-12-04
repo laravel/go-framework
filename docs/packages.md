@@ -244,7 +244,7 @@ func From(ctx context.Context) *Quotes {
 }
 ```
 
-`laravel.ServicesOf` looks up a service by its type in the application that the context carries, so register a type that belongs to your package. If two packages register services of the same type, the application refuses to start. Your jobs may then reach the quotes from the `ctx` they receive, and an application's handlers may reach them from the request:
+`laravel.ServicesOf` looks up a service by its type in the application that the context carries, so register a type that belongs to your package. If two packages register services of the same type, the application refuses to start; an application service of the same type replaces the package's instead. Your jobs may then reach the quotes from the `ctx` they receive, and an application's handlers may reach them from the request:
 
 ```go
 quote := inspire.From(r).Random()

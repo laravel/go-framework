@@ -229,6 +229,9 @@ type seedRun struct {
 
 // call runs the seeder with ctx, unless it already ran in the run.
 func (run *seedRun) call(ctx context.Context, seeder Seeder) error {
+	if seeder.Run == nil {
+		return fmt.Errorf("seeder `%s` has no Run function", seeder.Name)
+	}
 	if run.ran[seeder.Name] {
 		return nil
 	}
