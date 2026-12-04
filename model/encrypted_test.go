@@ -162,12 +162,35 @@ func TestWritesTakeThePlainValueOfAnEncryptedColumn(t *testing.T) {
 			t.Errorf("after a query update, the token decrypts to %q", token)
 		}
 
-		vault.Token.Value = "ghp_saved"
-		if err := model.Save(ctx, &vault); err != nil {
+		if err := model.Save(ctx, &vault, func(v *Vault) { v.Token.Value = "ghp_saved" }); err != nil {
 			t.Fatal(err)
 		}
 		if token, _, _ := stored(t, conn, current, vault.ID); token != "ghp_saved" || vault.Token.Value != "ghp_saved" {
 			t.Errorf("after Save, the token decrypts to %q and the model holds %q", token, vault.Token.Value)
+		}
+
+		// Save writes an encrypted column only when its edit changes the
+		// plain value, even when the change is inside a slice.
+		if err := model.Save(ctx, &vault, func(v *Vault) { v.Codes = &crypt.Encrypted[[]string]{Value: []string{"7f3a", "9c1e"}} }); err != nil {
+			t.Fatal(err)
+		}
+		ciphertext := func() Ciphertext {
+			t.Helper()
+			row, err := conn.SelectOne[Ciphertext](ctx, "select token, codes, hook from modeltest_vaults where id = ?", vault.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return row
+		}
+		saved := ciphertext()
+		if err := model.Save(ctx, &vault, func(v *Vault) { v.Codes.Value[1] = "0b2d" }); err != nil {
+			t.Fatal(err)
+		}
+		if _, codes, _ := stored(t, conn, current, vault.ID); codes == nil || *codes != `["7f3a","0b2d"]` {
+			t.Errorf("after an edit inside the codes, they decrypt to %v", codes)
+		}
+		if after := ciphertext(); after.Token != saved.Token || after.Hook == nil || *after.Hook != *saved.Hook {
+			t.Error("a save that changed only the codes wrote the token or the hook again")
 		}
 
 		created, _, err := model.FirstOrCreate[Vault](ctx, db.Values{"id": vault.ID + 100}, db.Values{"token": "ghp_created"})
@@ -206,11 +229,23 @@ func TestEncryptedColumnsMoveToTheCurrentKeyWhenWrittenAgain(t *testing.T) {
 			t.Errorf("the rotated key loads %q, previous key %v", loaded.Token.Value, loaded.Token.UsesPreviousKey())
 		}
 
-		if err := model.Update(rotated.Context(ctx), &loaded, db.Values{"token": loaded.Token}); err != nil {
+		// A save whose edit leaves the token alone keeps the previous key's
+		// ciphertext, and one that sets it again moves it to the current key.
+		if err := model.Save(rotated.Context(ctx), &loaded, func(v *Vault) { v.Hook = &crypt.Encrypted[DeployHook]{Value: DeployHook{URL: "https://example.com"}} }); err != nil {
+			t.Fatal(err)
+		}
+		row, err := conn.SelectOne[Ciphertext](ctx, "select token, codes, hook from modeltest_vaults where id = ?", vault.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if token, err := newEncrypter(t, previousKey).DecryptString(row.Token); err != nil || token != "ghp_secret" {
+			t.Errorf("after a save that left the token alone, the previous key decrypts it to %q (%v), want ghp_secret", token, err)
+		}
+		if err := model.Save(rotated.Context(ctx), &loaded, func(v *Vault) { v.Token = crypt.NewEncrypted(v.Token.Value) }); err != nil {
 			t.Fatal(err)
 		}
 		if loaded.Token.UsesPreviousKey() {
-			t.Error("the token still uses the previous key after the update")
+			t.Error("the token still uses the previous key after the save")
 		}
 		if token, _, _ := stored(t, conn, newEncrypter(t, currentKey), vault.ID); token != "ghp_secret" {
 			t.Errorf("the current key alone decrypts the token to %q", token)

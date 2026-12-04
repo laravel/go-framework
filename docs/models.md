@@ -30,7 +30,7 @@
     - [Replicating models](#replicating-models)
 - [Updating models](#updating-models)
     - [Updating only the fields a request sends](#updating-only-the-fields-a-request-sends)
-    - [Saving every column](#saving-every-column)
+    - [Saving changes](#saving-changes)
     - [Incrementing a column](#incrementing-a-column)
     - [Updating many rows](#updating-many-rows)
     - [Reloading from the database](#reloading-from-the-database)
@@ -1018,20 +1018,25 @@ func Update(r *web.Request) *web.Response {
 
 With this form, `{"name": "Taylor"}` updates `name` without touching `bio`, while `{"bio": null}` clears `bio` without touching `name`. Passing `Sometimes` values directly in `db.Values` works across `model.Update`, `model.Query[T]().Update`, `model.UpdateJoinRow`, `model.AttachWith`, and `model.SyncWith`.
 
-<a name="saving-every-column"></a>
-### Saving every column
+<a name="saving-changes"></a>
+### Saving changes
 
-When you have already mutated several fields on a model struct, `model.Save` writes every column except `id` and `created_at`, refreshes `updated_at`, and reloads the stored row:
+When a change is easier to make on the struct itself (such as setting several fields, or calling a method that changes the model), make it in a function you pass to `model.Save`. `Save` runs the function, then writes only the columns whose values it changed, along with `updated_at`, and refreshes those fields on the struct:
 
 ```go
 published := date.Now(r)
-post.Title = "Release notes"
-post.PublishedAt = &published
 
-err := model.Save(r, &post)
+err := model.Save(r, &post, func(p *models.Post) {
+	p.Title = "Release notes"
+	p.PublishedAt = &published
+})
 ```
 
-`Save` only updates existing rows and returns an error if the model has a zero ID; use `model.Create` for new records.
+Because `Save` leaves the other columns alone, it keeps what other requests wrote to them after you read the model. For example, while an editor saves a post's new title, a job that sets the post's word count doesn't undo it, and the editor's save doesn't undo the word count. Setting a field to its zero value, such as `p.Body = nil`, is a change. If the function changes nothing, `Save` runs no query, [hooks](#hooks), or [events](#events).
+
+`Save` compares the model with what it held when `Save` began, so make every change inside the function: a field you set before calling `Save` isn't written. `Save` only updates existing rows and returns an error if the model has a zero ID; use `model.Create` for new records.
+
+When two requests change the same column, the later write still wins. To count, use [`model.Increment`](#incrementing-a-column); to change one key of a JSON column, use [arrow notation](#json-columns) with `model.Update`; and to make one request wait for another to finish, read the row with [`LockForUpdate`](queries.md#pessimistic-locking) inside a transaction.
 
 <a name="incrementing-a-column"></a>
 ### Incrementing a column
@@ -1269,7 +1274,7 @@ func slug(title string) string {
 | `Updating(ctx, values)` | The current model and the `db.Values` being written | Before an update; the update writes any changes made to `values` |
 | `Deleting(ctx)` | The model | Before a delete |
 
-During `Updating`, the model still holds its previous values while `values` contains the incoming changes (or every column for `model.Save`), so read updated fields from `values`.
+`values` holds only the columns the write changes. During `model.Update`, the model still holds its previous values, so read updated fields from `values`; during `model.Save`, it holds the fields as your function left them.
 
 Hooks run inside the same transaction as the write, and `ctx` carries that transaction so any database queries made inside a hook roll back if the write fails. To map a hook error like `ErrLocked` to a specific HTTP status, either check `errors.Is(err, models.ErrLocked)` in your handler or give the error a [`StatusCode() int`](errors.md#errors-with-their-own-status) method.
 

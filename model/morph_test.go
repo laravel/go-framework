@@ -389,15 +389,14 @@ func TestPolymorphicWritesSetTheTypeColumn(t *testing.T) {
 			t.Errorf("CreateRelated set %s %d, want episode %d", remark.CommentableType, remark.CommentableID, b.outro.ID)
 		}
 
-		model.Associate(&remark, "commentable", &b.clip)
+		if err := model.Save(ctx, &remark, func(r *Remark) { model.Associate(r, "commentable", &b.clip) }); err != nil {
+			t.Fatal(err)
+		}
 		if video, ok := remark.Commentable.(*Video); remark.CommentableType != "clip" || remark.CommentableID != b.clip.ID || !ok || video.Name != "Intro clip" {
 			t.Errorf("Associate set %s %d and %v, want clip %d holding the clip", remark.CommentableType, remark.CommentableID, remark.Commentable, b.clip.ID)
 		}
 		if !model.Associated(&remark, "commentable") {
 			t.Error("Associated reported no parent for an associated remark")
-		}
-		if err := model.Save(ctx, &remark); err != nil {
-			t.Fatal(err)
 		}
 		if err := model.Load(ctx, &remark, "commentable"); err != nil || parentOf(remark.Commentable) != "video Intro clip" {
 			t.Errorf("the saved remark loads %s (%v), want the clip", parentOf(remark.Commentable), err)

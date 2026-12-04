@@ -894,12 +894,13 @@ if err := model.Create(r, &post); err != nil {
 }
 ```
 
-To move a post that already exists to another author (for example, when an editor transfers it), associate the new author and save the post with [`model.Save`](models.md#saving-every-column):
+To move a post that already exists to another author (for example, when an editor transfers it), associate the new author inside [`model.Save`](models.md#saving-changes):
 
 ```go
-model.Associate(&post, "user", &author)
-
-if err := model.Save(r, &post); err != nil {
+err := model.Save(r, &post, func(p *models.Post) {
+	model.Associate(p, "user", &author)
+})
+if err != nil {
 	return web.Fail(err)
 }
 ```
@@ -1429,7 +1430,7 @@ if err := model.Create(r, &comment); err != nil {
 }
 ```
 
-To move a comment to another parent, associate the new parent and then save the comment with `model.Save(r, &comment)`.
+To move a comment to another parent, associate the new parent inside [`model.Save`](models.md#saving-changes), as in `model.Save(r, &comment, func(c *models.Comment) { model.Associate(c, "commentable", &video) })`.
 
 Sometimes a form names the parent. For example, an image's edit form might let the user pick the post or user that owns the image from a list. Take the parent's type and key as form fields, and find the parent with `model.FindMorph`. Its type argument is the `morph_to` relationship's interface, and it only finds models in `Morphs` that implement that interface:
 
@@ -1462,9 +1463,10 @@ func UpdateOwner(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	model.Associate(&image, "imageable", owner)
-
-	if err := model.Save(r, &image); err != nil {
+	err = model.Save(r, &image, func(i *models.Image) {
+		model.Associate(i, "imageable", owner)
+	})
+	if err != nil {
 		return web.Fail(err)
 	}
 
