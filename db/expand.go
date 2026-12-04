@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 )
 
@@ -28,8 +29,44 @@ func In(values any) Expr {
 }
 
 // elements returns the elements of a slice or an array, or false for any
-// other value.
+// other value. It copies them, so a query keeps the values it was built
+// with even when the caller changes its slice.
 func elements(values any) ([]any, bool) {
+	switch list := values.(type) {
+	case []any:
+		return slices.Clone(list), true
+	case []string:
+		out := make([]any, len(list))
+		for i, value := range list {
+			out[i] = value
+		}
+		return out, true
+	case []int:
+		out := make([]any, len(list))
+		for i, value := range list {
+			out[i] = value
+		}
+		return out, true
+	case []int64:
+		out := make([]any, len(list))
+		for i, value := range list {
+			out[i] = value
+		}
+		return out, true
+	case []uint64:
+		out := make([]any, len(list))
+		for i, value := range list {
+			out[i] = value
+		}
+		return out, true
+	case []float64:
+		out := make([]any, len(list))
+		for i, value := range list {
+			out[i] = value
+		}
+		return out, true
+	}
+
 	list := reflect.ValueOf(values)
 	if list.Kind() != reflect.Slice && list.Kind() != reflect.Array {
 		return nil, false

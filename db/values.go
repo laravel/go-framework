@@ -31,17 +31,31 @@ func (c clock) value(ctx context.Context) any {
 	return scope.Now(ctx).UTC()
 }
 
-// bound returns the values a statement binds, each as bind converts it.
+// bound returns the values a statement binds, each as bind converts it. A
+// statement whose arguments need no conversion binds the caller's slice
+// as it is, since database/sql only reads it.
 func (d *DB) bound(ctx context.Context, args []any) ([]any, error) {
-	bound := make([]any, len(args))
 	for i, arg := range args {
-		var err error
-		if bound[i], err = d.bind(ctx, arg); err != nil {
+		value, changed, err := d.bindValue(ctx, arg)
+		if err != nil {
 			return nil, err
 		}
+		if !changed {
+			continue
+		}
+		bound := make([]any, len(args))
+		copy(bound, args[:i])
+		bound[i] = value
+		for j := i + 1; j < len(args); j++ {
+			if bound[j], _, err = d.bindValue(ctx, args[j]); err != nil {
+				return nil, err
+			}
+		}
+
+		return bound, nil
 	}
 
-	return bound, nil
+	return args, nil
 }
 
 // bind returns the value the database receives for arg: a clock's time, a
@@ -49,48 +63,67 @@ func (d *DB) bound(ctx context.Context, args []any) ([]any, error) {
 // [textual] value's text. A nil pointer to an encrypted or textual value is
 // NULL. Every other value is database/sql's to convert.
 func (d *DB) bind(ctx context.Context, arg any) (any, error) {
+	value, _, err := d.bindValue(ctx, arg)
+
+	return value, err
+}
+
+// bindValue returns the value the database receives for arg, and whether it
+// converted arg at all.
+func (d *DB) bindValue(ctx context.Context, arg any) (any, bool, error) {
 	switch v := arg.(type) {
 	case nil:
-		return nil, nil
+		return nil, false, nil
 	case clock:
-		return d.bind(ctx, v.value(ctx))
+		value, _, err := d.bindValue(ctx, v.value(ctx))
+		return value, true, err
 	case time.Time:
-		return d.bindTime(v), nil
+		return d.bindTime(v), true, nil
 	case *time.Time:
 		if v == nil {
-			return nil, nil
+			return nil, true, nil
 		}
-		return d.bindTime(*v), nil
+		return d.bindTime(*v), true, nil
 	case sql.NullTime:
 		if !v.Valid {
-			return nil, nil
+			return nil, true, nil
 		}
-		return d.bindTime(v.Time), nil
+		return d.bindTime(v.Time), true, nil
 	case encryptedValue:
 		if rv := reflect.ValueOf(arg); rv.Kind() == reflect.Pointer && rv.IsNil() {
-			return nil, nil
+			return nil, true, nil
 		}
 		if d.encrypter == nil {
-			return nil, errNoEncrypter
+			return nil, false, errNoEncrypter
 		}
-		return v.Encrypt(d.encrypter)
+		value, err := v.Encrypt(d.encrypter)
+		return value, true, err
+	}
+
+	// database/sql binds these itself, so bind needn't reflect over them.
+	switch arg.(type) {
+	case bool, string, []byte,
+		int, int8, int16, int32, int64,
+		uint, uint8, uint16, uint32, uint64, uintptr,
+		float32, float64:
+		return arg, false, nil
 	}
 
 	v := reflect.ValueOf(arg)
 	if v.Kind() == reflect.Pointer && textual(v.Type().Elem()) {
 		if v.IsNil() {
-			return nil, nil
+			return nil, true, nil
 		}
 		v = v.Elem()
 	} else if !textual(v.Type()) {
-		return arg, nil
+		return arg, false, nil
 	}
 	text, err := v.Interface().(encoding.TextMarshaler).MarshalText()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
-	return string(text), nil
+	return string(text), true, nil
 }
 
 // bindTime truncates t to the connection's precision, so the database

@@ -17,7 +17,7 @@ import (
 // the query.
 func (q *Query) ToSQL(ctx context.Context) (string, []any, error) {
 	conn := q.conn(ctx)
-	sql, args, err := q.compileSelect(conn)
+	sql, args, _, err := q.compileSelect(conn)
 	values := make([]any, len(args))
 	for i, arg := range args {
 		if c, ok := arg.(clock); ok {
@@ -29,11 +29,12 @@ func (q *Query) ToSQL(ctx context.Context) (string, []any, error) {
 	return conn.rebind(sql), values, err
 }
 
-// compileSelect writes the select statement with ? placeholders.
-func (q *Query) compileSelect(conn *DB) (string, []any, error) {
+// compileSelect writes the select statement with ? placeholders and returns
+// where its rows come from.
+func (q *Query) compileSelect(conn *DB) (string, []any, source, error) {
 	d := conn.dialect
 	if q.err != nil {
-		return "", nil, q.err
+		return "", nil, source{}, q.err
 	}
 	if len(q.unions) > 0 {
 		return q.compileUnion(conn)
@@ -42,32 +43,32 @@ func (q *Query) compileSelect(conn *DB) (string, []any, error) {
 		return q.compileLimitPer(conn)
 	}
 
-	sql, args, err := q.compileBody(conn)
+	sql, args, from, err := q.compileBody(conn)
 	if err != nil {
-		return "", nil, err
+		return "", nil, source{}, err
 	}
 	order, args, err := orderSQL(conn, q.orders, q.groups, args)
 
-	return sql + order + q.limitSQL(d) + q.lockSQL(d), args, err
+	return sql + order + q.limitSQL(d) + q.lockSQL(d), args, from, err
 }
 
 // compileUnion writes the query and the queries it adds with Union, each
 // in parentheses, then the query's order and limit, which apply to every
 // row. SQLite refuses a union of parenthesized queries, so it selects from
 // each as a subquery.
-func (q *Query) compileUnion(conn *DB) (string, []any, error) {
+func (q *Query) compileUnion(conn *DB) (string, []any, source, error) {
 	d := conn.dialect
 	if q.lock != "" || q.limitPer != "" {
-		return "", nil, errors.New("db: a query with a union can't lock its rows or use LimitPer")
+		return "", nil, source{}, errors.New("db: a query with a union can't lock its rows or use LimitPer")
 	}
 	open := "("
 	if d == SQLite {
 		open = "select * from ("
 	}
 
-	first, args, err := q.compileBody(conn)
+	first, args, from, err := q.compileBody(conn)
 	if err != nil {
-		return "", nil, err
+		return "", nil, source{}, err
 	}
 	sql := open + first + ")"
 	for _, u := range q.unions {
@@ -77,9 +78,9 @@ func (q *Query) compileUnion(conn *DB) (string, []any, error) {
 			query = query.clone()
 			query.keys = q.keys
 		}
-		member, memberArgs, err := query.compileSelect(conn)
+		member, memberArgs, _, err := query.compileSelect(conn)
 		if err != nil {
-			return "", nil, err
+			return "", nil, source{}, err
 		}
 		if u.all {
 			sql += " union all "
@@ -91,7 +92,7 @@ func (q *Query) compileUnion(conn *DB) (string, []any, error) {
 	}
 	order, args, err := orderSQL(conn, unionOrders(q.orders), nil, args)
 
-	return sql + order + q.limitSQL(d), args, err
+	return sql + order + q.limitSQL(d), args, from, err
 }
 
 // unionOrders returns orders with each column named without its table,
@@ -165,16 +166,18 @@ func joined(exprs []Expr) (string, []any) {
 	return strings.Join(sqls, ", "), args
 }
 
-// compileBody writes the select statement up to its having clause.
-func (q *Query) compileBody(conn *DB) (string, []any, error) {
+// compileBody writes the select statement up to its having clause, and
+// returns where its rows come from: the columns it compiles decide whether
+// it reads every column.
+func (q *Query) compileBody(conn *DB) (string, []any, source, error) {
 	d := conn.dialect
 	columns, err := compile(conn, fragments(q.columns))
 	if err != nil {
-		return "", nil, err
+		return "", nil, source{}, err
 	}
 	joins, err := compile(conn, q.joins)
 	if err != nil {
-		return "", nil, err
+		return "", nil, source{}, err
 	}
 
 	var sb strings.Builder
@@ -190,7 +193,7 @@ func (q *Query) compileBody(conn *DB) (string, []any, error) {
 	if q.keys != nil {
 		keys, err := q.keys.keySQL(d)
 		if err != nil {
-			return "", nil, err
+			return "", nil, source{}, err
 		}
 		sb.WriteString(keys)
 	}
@@ -199,7 +202,7 @@ func (q *Query) compileBody(conn *DB) (string, []any, error) {
 	} else {
 		from, err := q.from(conn)
 		if err != nil {
-			return "", nil, err
+			return "", nil, source{}, err
 		}
 		sb.WriteString(" from " + from.SQL)
 		args = append(args, from.Args...)
@@ -212,7 +215,7 @@ func (q *Query) compileBody(conn *DB) (string, []any, error) {
 	if len(q.wheres) > 0 {
 		sql, whereArgs, err := conditionSQL(conn, q.wheres)
 		if err != nil {
-			return "", nil, err
+			return "", nil, source{}, err
 		}
 		sb.WriteString(" where " + sql)
 		args = append(args, whereArgs...)
@@ -220,7 +223,7 @@ func (q *Query) compileBody(conn *DB) (string, []any, error) {
 	for i, column := range q.groups {
 		group, err := d.column(column)
 		if err != nil {
-			return "", nil, err
+			return "", nil, source{}, err
 		}
 		if i == 0 {
 			sb.WriteString(" group by ")
@@ -232,30 +235,38 @@ func (q *Query) compileBody(conn *DB) (string, []any, error) {
 	if len(q.havings) > 0 {
 		sql, havingArgs, err := conditionSQL(conn, q.havings)
 		if err != nil {
-			return "", nil, err
+			return "", nil, source{}, err
 		}
 		sb.WriteString(" having " + sql)
 		args = append(args, havingArgs...)
 	}
 
-	return sb.String(), args, nil
+	return sb.String(), args, source{table: q.table, everyColumn: everyColumn(columns), keys: q.keys}, nil
+}
+
+// everyColumn reports whether columns read every column of a row, since they
+// name none, or only whole tables, as in posts.*.
+func everyColumn(columns []Expr) bool {
+	return !slices.ContainsFunc(columns, func(column Expr) bool {
+		return column.SQL != "*" && !strings.HasSuffix(column.SQL, ".*")
+	})
 }
 
 // compileLimitPer numbers each group's rows in the query's order, and keeps
 // the rows whose numbers fall in the limit and offset.
-func (q *Query) compileLimitPer(conn *DB) (string, []any, error) {
+func (q *Query) compileLimitPer(conn *DB) (string, []any, source, error) {
 	d := conn.dialect
 	partition, err := d.column(q.limitPer)
 	if err != nil {
-		return "", nil, err
+		return "", nil, source{}, err
 	}
 	orders, err := compiledOrders(conn, q.orders, q.groups)
 	if err != nil {
-		return "", nil, err
+		return "", nil, source{}, err
 	}
 	columns, err := compile(conn, fragments(q.columns))
 	if err != nil {
-		return "", nil, err
+		return "", nil, source{}, err
 	}
 	over := "partition by " + partition
 	order, orderArgs := joined(orders)
@@ -278,7 +289,7 @@ func (q *Query) compileLimitPer(conn *DB) (string, []any, error) {
 		inner.columns = []selected{named(q.alias() + ".*")}
 	}
 	inner.columns = append(inner.columns, unnamed(fixed("row_number() over ("+over+") as laravel_row", orderArgs...)))
-	sql, args, err := inner.compileSelect(conn)
+	sql, args, _, err := inner.compileSelect(conn)
 
 	var rows []string
 	if q.offset > 0 {
@@ -288,7 +299,7 @@ func (q *Query) compileLimitPer(conn *DB) (string, []any, error) {
 		rows = append(rows, fmt.Sprintf("laravel_row <= %d", q.offset+*q.limit))
 	}
 
-	return "select " + strings.Join(outer, ", ") + " from (" + sql + ") as laravel_table where " + strings.Join(rows, " and ") + " order by laravel_row", args, err
+	return "select " + strings.Join(outer, ", ") + " from (" + sql + ") as laravel_table where " + strings.Join(rows, " and ") + " order by laravel_row", args, source{table: q.table, everyColumn: everyColumn(columns), keys: q.keys}, err
 }
 
 // outerNames returns the names of columns in the rows of a subquery that
@@ -369,24 +380,24 @@ func (q *Query) lockSQL(d Dialect) string {
 // column when it names none, or only whole tables, as in posts.*.
 func (q *Query) source(conn *DB) source {
 	columns, _ := compile(conn, fragments(q.columns))
-	every := !slices.ContainsFunc(columns, func(column Expr) bool {
-		return column.SQL != "*" && !strings.HasSuffix(column.SQL, ".*")
-	})
 
-	return source{table: q.table, everyColumn: every, keys: q.keys}
+	return source{table: q.table, everyColumn: everyColumn(columns), keys: q.keys}
 }
 
 // query runs the query on conn, holding a transaction's level as kind, and
 // returns its rows and where they come from.
 func (q *Query) query(ctx context.Context, kind holdKind) (*rows, source, error) {
 	conn := q.conn(ctx)
-	sql, args, err := q.compileSelect(conn)
+	sql, args, from, err := q.compileSelect(conn)
 	if err != nil {
 		return nil, source{}, err
 	}
 	rows, err := conn.rows(ctx, kind, conn.rebind(sql), args...)
+	if err != nil {
+		return nil, source{}, err
+	}
 
-	return rows, q.source(conn), err
+	return rows, from, nil
 }
 
 // Get executes the query and returns every matching row scanned as T:
@@ -574,12 +585,12 @@ func (q *Query) Exists(ctx context.Context) (bool, error) {
 	var args []any
 	var err error
 	if len(q.unions) > 0 {
-		sql, args, err = q.compileSelect(conn)
+		sql, args, _, err = q.compileSelect(conn)
 		sql = "select 1 from (" + sql + ") as laravel_union limit 1"
 	} else {
 		c := q.clone()
 		c.columns, c.orders, c.keys = []selected{unnamed(fixed("1"))}, nil, nil
-		sql, args, err = c.Limit(1).compileSelect(conn)
+		sql, args, _, err = c.Limit(1).compileSelect(conn)
 	}
 	if err != nil {
 		return false, err
@@ -671,7 +682,7 @@ func (q *Query) aggregate(ctx context.Context, format, column string, dst any) e
 		if outer, err = c.derivedAggregate(ctx, conn, format, column); err != nil {
 			return err
 		}
-		inner, innerArgs, innerErr := c.compileSelect(conn)
+		inner, innerArgs, _, innerErr := c.compileSelect(conn)
 		sql, args, err = "select "+outer+" from ("+inner+") as laravel_aggregate", innerArgs, innerErr
 	case lockSubquery:
 		outer := format
@@ -686,7 +697,7 @@ func (q *Query) aggregate(ctx context.Context, format, column string, dst any) e
 			c.columns = []selected{unnamed(fixed(columnSQL + " as " + value))}
 			outer = fmt.Sprintf(format, value)
 		}
-		inner, innerArgs, innerErr := c.compileSelect(conn)
+		inner, innerArgs, _, innerErr := c.compileSelect(conn)
 		sql, args, err = "select "+outer+" from ("+inner+") as laravel_aggregate", innerArgs, innerErr
 	default:
 		fn := format
@@ -698,7 +709,7 @@ func (q *Query) aggregate(ctx context.Context, format, column string, dst any) e
 			fn = fmt.Sprintf(format, columnSQL)
 		}
 		c.columns = []selected{unnamed(fixed(fn))}
-		sql, args, err = c.compileSelect(conn)
+		sql, args, _, err = c.compileSelect(conn)
 	}
 	if err != nil {
 		return err
@@ -1007,14 +1018,15 @@ func yieldRows[T any](rows *rows, source source, err error, yield func(T, error)
 		yield(zero, err)
 		return
 	}
-	fields, err := columnFields(reflect.TypeFor[T](), columns, source)
+	plan, err := scanPlanFor(reflect.TypeFor[T](), columns, source, rows.db.dialect)
 	if err != nil {
 		yield(zero, err)
 		return
 	}
+	scanner := newRowScanner(rows.db, plan, nil)
 	for rows.Next() {
 		var row T
-		if err := scanRow(rows, fields, reflect.ValueOf(&row), nil); err != nil {
+		if err := scanner.scan(rows, reflect.ValueOf(&row)); err != nil {
 			yield(zero, err)
 			return
 		}

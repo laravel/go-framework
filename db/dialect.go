@@ -50,7 +50,11 @@ func (d Dialect) Quote(identifier string) string {
 		return d.Quote(name) + " as " + d.quotePart(alias)
 	}
 
-	parts := strings.Split(strings.TrimSpace(identifier), ".")
+	identifier = strings.TrimSpace(identifier)
+	if !strings.Contains(identifier, ".") {
+		return d.quotePart(identifier)
+	}
+	parts := strings.Split(identifier, ".")
 	for i, part := range parts {
 		parts[i] = d.quotePart(part)
 	}
@@ -62,22 +66,31 @@ func (d Dialect) quotePart(part string) string {
 	if part == "*" {
 		return part
 	}
+	quote := `"`
 	if d == MySQL || d == MariaDB {
-		return "`" + strings.ReplaceAll(part, "`", "``") + "`"
+		quote = "`"
+	}
+	if !strings.Contains(part, quote) {
+		return quote + part + quote
 	}
 
-	return `"` + strings.ReplaceAll(part, `"`, `""`) + `"`
+	return quote + strings.ReplaceAll(part, quote, quote+quote) + quote
 }
 
-// cutAlias splits "users as u" into users and u, in any case.
+// cutAlias splits "users as u" into users and u, in any case. It scans for
+// the rightmost " as " without lowercasing the identifier, since quoting
+// every name would otherwise copy each one.
 func cutAlias(identifier string) (name, alias string, ok bool) {
-	lower := strings.ToLower(identifier)
-	i := strings.LastIndex(lower, " as ")
-	if i < 0 {
-		return "", "", false
+	for i := len(identifier) - 4; i >= 0; i-- {
+		if identifier[i] != ' ' || identifier[i+3] != ' ' {
+			continue
+		}
+		if (identifier[i+1] == 'a' || identifier[i+1] == 'A') && (identifier[i+2] == 's' || identifier[i+2] == 'S') {
+			return strings.TrimSpace(identifier[:i]), strings.TrimSpace(identifier[i+4:]), true
+		}
 	}
 
-	return strings.TrimSpace(identifier[:i]), strings.TrimSpace(identifier[i+4:]), true
+	return "", "", false
 }
 
 func (d *DB) quote(identifier string) string {
@@ -89,10 +102,20 @@ func (d *DB) quoteAll(identifiers []string) string {
 }
 
 func quoteAll(d Dialect, identifiers []string) string {
-	quoted := make([]string, len(identifiers))
-	for i, identifier := range identifiers {
-		quoted[i] = d.Quote(identifier)
+	switch len(identifiers) {
+	case 0:
+		return ""
+	case 1:
+		return d.Quote(identifiers[0])
 	}
 
-	return strings.Join(quoted, ", ")
+	var sb strings.Builder
+	for i, identifier := range identifiers {
+		if i > 0 {
+			sb.WriteString(", ")
+		}
+		sb.WriteString(d.Quote(identifier))
+	}
+
+	return sb.String()
 }

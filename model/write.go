@@ -321,6 +321,9 @@ func Update[T any](ctx context.Context, m *T, values db.Values) error {
 		return nil
 	}
 	values = s.touched(ctx, values)
+	if !dispatcher(ctx).HasListeners(ctx, Updated[T]{}) {
+		return updating(ctx, m, values, true, nil)
+	}
 	before := *m
 
 	return updating(ctx, m, values, true, &before)

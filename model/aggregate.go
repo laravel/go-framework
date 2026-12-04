@@ -212,10 +212,7 @@ func (s *schema) loadAggregate(ctx context.Context, models []reflect.Value, a ag
 		if !counts {
 			expr = a.fn + "(" + db.From(ctx).Dialect().Quote(related.column(a.column)) + ")"
 		}
-		rows := reflect.New(reflect.SliceOf(reflect.StructOf([]reflect.StructField{
-			{Name: "LaravelParent", Type: reflect.TypeFor[any](), Tag: `db:"laravel_parent"`},
-			{Name: "LaravelValue", Type: reflect.PointerTo(scanType), Tag: `db:"laravel_value"`},
-		}))).Elem()
+		rows := reflect.New(reflect.SliceOf(related.aggregateRowType(scanType))).Elem()
 		q := r.rows(s, related, keys).WhereIn(k.remote, keys)
 		if a.query != nil {
 			q, _ = a.query(q)

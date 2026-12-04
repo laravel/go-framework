@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"go.laravel.com/db"
 )
@@ -375,7 +376,29 @@ type keys struct {
 	remote string
 }
 
+// A relationKeysKey identifies the keys of one relation between two schemas.
+type relationKeysKey struct {
+	relation *relation
+	parent   *schema
+	related  *schema
+}
+
+// relationKeys caches each relation's keys, which depend only on the
+// relation's options and the two schemas.
+var relationKeys sync.Map
+
 func (r *relation) keys(parent, related *schema) keys {
+	key := relationKeysKey{r, parent, related}
+	if cached, ok := relationKeys.Load(key); ok {
+		return cached.(keys)
+	}
+	computed := r.computeKeys(parent, related)
+	stored, _ := relationKeys.LoadOrStore(key, computed)
+
+	return stored.(keys)
+}
+
+func (r *relation) computeKeys(parent, related *schema) keys {
 	switch r.kind {
 	case belongsTo:
 		local, owner := cmp.Or(r.foreignKey, r.name+"_id"), cmp.Or(r.ownerKey, related.key.Column)
@@ -523,10 +546,33 @@ func applyScope(q *db.Query, t reflect.Type, s *schema, name, field string) *db.
 	return scope(q)
 }
 
+// A scopeKey identifies a model's scope method by its type and name.
+type scopeKey struct {
+	typ  reflect.Type
+	name string
+}
+
+// scopeEntry is a resolved scope: the function that applies it, or false
+// when the model has no scope of that name.
+type scopeEntry struct {
+	fn func(q *db.Query) *db.Query
+	ok bool
+}
+
+// scopes caches each resolved scope, whose method metadata doesn't change
+// once the program compiles.
+var scopes sync.Map
+
 // scopeOf returns the function that adds the clauses of t's method called
 // name to a query, and reports false when t has no method with that name
 // that takes and returns a *Builder of s's model.
 func scopeOf(t reflect.Type, s *schema, name string) (func(q *db.Query) *db.Query, bool) {
+	key := scopeKey{t, name}
+	if cached, ok := scopes.Load(key); ok {
+		entry := cached.(scopeEntry)
+		return entry.fn, entry.ok
+	}
+
 	method := reflect.New(t).MethodByName(name)
 	var b scopeBuilder
 	if method.IsValid() {
@@ -535,17 +581,20 @@ func scopeOf(t reflect.Type, s *schema, name string) (func(q *db.Query) *db.Quer
 			b, _ = reflect.New(mt.In(0).Elem()).Interface().(scopeBuilder)
 		}
 	}
-	if b == nil || b.start(db.Table(s.table)) != s.model {
-		return nil, false
+	entry := scopeEntry{}
+	if b != nil && b.start(db.Table(s.table)) == s.model {
+		entry = scopeEntry{ok: true, fn: func(q *db.Query) *db.Query {
+			return q.Scope(func(q *db.Query) *db.Query {
+				b := reflect.New(method.Type().In(0).Elem()).Interface().(scopeBuilder)
+				b.start(q)
+				return method.Call([]reflect.Value{reflect.ValueOf(b)})[0].Interface().(scopeBuilder).built()
+			})
+		}}
 	}
+	stored, _ := scopes.LoadOrStore(key, entry)
+	entry = stored.(scopeEntry)
 
-	return func(q *db.Query) *db.Query {
-		return q.Scope(func(q *db.Query) *db.Query {
-			b := reflect.New(method.Type().In(0).Elem()).Interface().(scopeBuilder)
-			b.start(q)
-			return method.Call([]reflect.Value{reflect.ValueOf(b)})[0].Interface().(scopeBuilder).built()
-		})
-	}, true
+	return entry.fn, entry.ok
 }
 
 // columns returns the columns a query of the related models selects: the
@@ -598,8 +647,31 @@ func keyValue(v reflect.Value) (any, bool) {
 // types, such as an int64 ID and the int64 or []byte that a driver scans a
 // column of keys into.
 func keyString(value any) string {
-	if b, ok := value.([]byte); ok {
-		return string(b)
+	switch v := value.(type) {
+	case string:
+		return v
+	case []byte:
+		return string(v)
+	case int64:
+		return strconv.FormatInt(v, 10)
+	case uint64:
+		return strconv.FormatUint(v, 10)
+	case int:
+		return strconv.Itoa(v)
+	case int8:
+		return strconv.FormatInt(int64(v), 10)
+	case int16:
+		return strconv.FormatInt(int64(v), 10)
+	case int32:
+		return strconv.FormatInt(int64(v), 10)
+	case uint:
+		return strconv.FormatUint(uint64(v), 10)
+	case uint8:
+		return strconv.FormatUint(uint64(v), 10)
+	case uint16:
+		return strconv.FormatUint(uint64(v), 10)
+	case uint32:
+		return strconv.FormatUint(uint64(v), 10)
 	}
 
 	return fmt.Sprint(value)

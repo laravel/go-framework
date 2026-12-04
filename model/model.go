@@ -131,6 +131,11 @@ type schema struct {
 	// routeColumn is the column a RouteKeyName method names, or "" for the
 	// ID.
 	routeColumn string
+	// byColumn maps each column to its field, so a lookup is O(1).
+	byColumn map[string]field
+	// rowTypes caches the struct that rowType and aggregateRowType build,
+	// which reflect.StructOf would otherwise rebuild on every read.
+	rowTypes sync.Map
 }
 
 // A joinRow is the field of an element type, tagged model:"join", that
@@ -280,6 +285,13 @@ func readSchema(t reflect.Type) *schema {
 			}
 		}
 	}
+	s.byColumn = make(map[string]field, len(s.fields))
+	for _, f := range s.fields {
+		// Keep the first field for a column, as the linear lookup did.
+		if _, exists := s.byColumn[f.Column]; !exists {
+			s.byColumn[f.Column] = f
+		}
+	}
 	if s.key.Index == nil {
 		panic(fmt.Sprintf("model: a model's key is its ID field, but %s has no ID column", t))
 	}
@@ -344,16 +356,84 @@ func holdsJoinRow(t reflect.Type) bool {
 
 // rowType returns the struct that a query of s's models, as values of t,
 // scans each row into: t embedded, then the join row's columns, which the
-// query selects as laravel_join_0 and on, then extra.
+// query selects as laravel_join_0 and on, then extra. The struct is built
+// once for each shape of extra fields and shared, as reflect.StructOf is
+// expensive to repeat on every read.
 func (s *schema) rowType(t reflect.Type, extra ...reflect.StructField) reflect.Type {
-	fields := []reflect.StructField{{Name: "Model", Type: t, Anonymous: true}}
-	if s.join != nil {
-		for i, f := range s.join.fields {
-			fields = append(fields, reflect.StructField{Name: "LaravelJoin" + strconv.Itoa(i), Type: f.typ, Tag: reflect.StructTag(`db:"laravel_join_` + strconv.Itoa(i) + `"`)})
-		}
+	key := rowTypeKey{typ: t, extra: extraFieldsKey(extra)}
+	if cached, ok := s.rowTypes.Load(key); ok {
+		return cached.(reflect.Type)
 	}
 
-	return reflect.StructOf(append(fields, extra...))
+	join := s.joinFields()
+	fields := make([]reflect.StructField, 0, 1+len(join)+len(extra))
+	fields = append(fields, reflect.StructField{Name: "Model", Type: t, Anonymous: true})
+	fields = append(fields, join...)
+	rows := reflect.StructOf(append(fields, extra...))
+	stored, _ := s.rowTypes.LoadOrStore(key, rows)
+
+	return stored.(reflect.Type)
+}
+
+// joinFields returns the fields that hold an element type's join row, as
+// rowType names them.
+func (s *schema) joinFields() []reflect.StructField {
+	if s.join == nil {
+		return nil
+	}
+	fields := make([]reflect.StructField, len(s.join.fields))
+	for i, f := range s.join.fields {
+		fields[i] = reflect.StructField{Name: "LaravelJoin" + strconv.Itoa(i), Type: f.typ, Tag: reflect.StructTag(`db:"laravel_join_` + strconv.Itoa(i) + `"`)}
+	}
+
+	return fields
+}
+
+// aggregateRowType returns the struct that an aggregate reads each row into:
+// the parent key and the aggregate's value.
+func (s *schema) aggregateRowType(scanType reflect.Type) reflect.Type {
+	key := rowTypeKey{typ: scanType, extra: "aggregate"}
+	if cached, ok := s.rowTypes.Load(key); ok {
+		return cached.(reflect.Type)
+	}
+	rows := reflect.StructOf([]reflect.StructField{
+		{Name: "LaravelParent", Type: reflect.TypeFor[any](), Tag: `db:"laravel_parent"`},
+		{Name: "LaravelValue", Type: reflect.PointerTo(scanType), Tag: `db:"laravel_value"`},
+	})
+	stored, _ := s.rowTypes.LoadOrStore(key, rows)
+
+	return stored.(reflect.Type)
+}
+
+// A rowTypeKey identifies a generated row type by the type it embeds and the
+// extra fields it holds.
+type rowTypeKey struct {
+	typ   reflect.Type
+	extra string
+}
+
+// extraFieldsKey returns a key that tells extra fields apart by everything
+// reflect.StructOf reads from them.
+func extraFieldsKey(extra []reflect.StructField) string {
+	if len(extra) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	for _, f := range extra {
+		sb.WriteString(f.Name)
+		sb.WriteByte(0)
+		sb.WriteString(f.Type.String())
+		sb.WriteByte(0)
+		if f.Anonymous {
+			sb.WriteByte('1')
+		} else {
+			sb.WriteByte('0')
+		}
+		sb.WriteString(string(f.Tag))
+		sb.WriteByte(0)
+	}
+
+	return sb.String()
 }
 
 // fromRow returns the model that row, a value of a rowType, holds, with its
@@ -373,12 +453,9 @@ func (s *schema) fromRow(row reflect.Value) reflect.Value {
 // lookup returns the model's field for column, and false when it has
 // none.
 func (s *schema) lookup(column string) (field, bool) {
-	i := slices.IndexFunc(s.fields, func(f field) bool { return f.Column == column })
-	if i < 0 {
-		return field{}, false
-	}
+	f, ok := s.byColumn[column]
 
-	return s.fields[i], true
+	return f, ok
 }
 
 // field returns the model's field for column. It panics when column isn't
