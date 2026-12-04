@@ -17,8 +17,13 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"time"
 )
+
+// mu coordinates reads with writes and removals so concurrent updates on
+// Windows do not collide on the down file with access-denied or sharing errors.
+var mu sync.RWMutex
 
 // CookieName is the name of the cookie that bypasses maintenance mode.
 const CookieName = "laravel_maintenance"
@@ -52,7 +57,7 @@ func Path(storage string) string {
 // Read returns the mode in the down file at path, or nil when there is no
 // file. A file that doesn't parse is still down, with the defaults.
 func Read(path string) (*Mode, error) {
-	data, err := os.ReadFile(path)
+	data, err := readFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -66,6 +71,29 @@ func Read(path string) (*Mode, error) {
 	}
 
 	return mode, nil
+}
+
+func readFile(path string) ([]byte, error) {
+	var data []byte
+	err := retry(func() error {
+		mu.RLock()
+		defer mu.RUnlock()
+
+		var err error
+		data, err = os.ReadFile(path)
+		return err
+	})
+
+	return data, err
+}
+
+func writeLock(op func() error) error {
+	return retry(func() error {
+		mu.Lock()
+		defer mu.Unlock()
+
+		return op()
+	})
 }
 
 // bypass is the bypass cookie's payload, as Laravel Classic signs it.
@@ -99,7 +127,16 @@ func Write(path string, mode Mode) error {
 		return err
 	}
 
-	return os.Rename(temporary, path)
+	return writeLock(func() error {
+		return os.Rename(temporary, path)
+	})
+}
+
+// Remove deletes the down file at path.
+func Remove(path string) error {
+	return writeLock(func() error {
+		return os.Remove(path)
+	})
 }
 
 // BypassCookie returns the cookie that lets its visitor through until

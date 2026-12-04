@@ -92,7 +92,7 @@ func (*upCommand) Name() string        { return "up" }
 func (*upCommand) Description() string { return "Bring the application out of maintenance mode" }
 
 func (u *upCommand) Run(_ context.Context, c *console.Console) error {
-	err := os.Remove(maintenance.Path(u.app.Config().App.StoragePath()))
+	err := maintenance.Remove(maintenance.Path(u.app.Config().App.StoragePath()))
 	if errors.Is(err, os.ErrNotExist) {
 		c.Info("The application is already up.")
 
