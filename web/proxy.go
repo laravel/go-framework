@@ -162,7 +162,8 @@ func isValidHost(value string) bool {
 	host, port := value, ""
 	if rest, bracketed := strings.CutPrefix(value, "["); bracketed {
 		address, after, closed := strings.Cut(rest, "]")
-		if _, err := netip.ParseAddr(address); err != nil || !closed {
+		addr, err := netip.ParseAddr(address)
+		if err != nil || !closed || !addr.Is6() || addr.Zone() != "" {
 			return false
 		}
 		host, port = "", after

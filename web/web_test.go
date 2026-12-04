@@ -893,16 +893,46 @@ func TestAHostThatCouldMisleadURLGenerationIsReplaced(t *testing.T) {
 	c := client(t, func(r *web.Request) *web.Response { return web.Text(r.Root()) })
 
 	for host, want := range map[string]string{
-		"example.com:8080":      "http://example.com:8080",
-		"[::1]:8000":            "http://[::1]:8000",
-		"example.com:@evil.com": "http://localhost",
-		"example.com:123456":    "http://localhost",
-		"exa mple.com":          "http://localhost",
+		"example.com:8080":                  "http://example.com:8080",
+		"[::1]:8000":                        "http://[::1]:8000",
+		"example.com:@evil.com":             "http://localhost",
+		"example.com:123456":                "http://localhost",
+		"exa mple.com":                      "http://localhost",
+		"[::1%eth0]":                        "http://localhost",
+		"[::1%25.example.com]":              "http://localhost",
+		"[2001:db8::1%25.example.com]:8080": "http://localhost",
+		"[::1%@evil.com]":                   "http://localhost",
+		"[127.0.0.1]":                       "http://localhost",
+		"[127.0.0.1]:8080":                  "http://localhost",
 	} {
 		request := httptest.NewRequest(http.MethodGet, "/", nil)
 		request.Host = host
 		if got := c.Do(request).Body; got != want {
 			t.Errorf("host %q gives the root %s, want %s", host, got, want)
+		}
+	}
+
+	// A trusted proxy's X-Forwarded-Host must pass the same host validation so
+	// IPv6 zone identifiers and bracketed IPv4 literals cannot overwrite Host.
+	trusting, _ := kernel(func(r *web.Request) *web.Response { return web.Text(r.Root()) })
+	proxies, err := web.ParseProxies("10.0.0.0/8")
+	if err != nil {
+		t.Fatal(err)
+	}
+	trusting.Proxies = proxies
+	trusted := webtest.New(t, trusting)
+
+	for _, forwarded := range []string{
+		"[::1%eth0]",
+		"[::1%@evil.com]",
+		"[2001:db8::1%25.example.com]",
+		"[127.0.0.1]",
+	} {
+		request := httptest.NewRequest(http.MethodGet, "http://internal.test/", nil)
+		request.RemoteAddr = "10.0.0.5:4000"
+		request.Header.Set("X-Forwarded-Host", forwarded)
+		if got := trusted.Do(request).Body; got != "http://internal.test" {
+			t.Errorf("X-Forwarded-Host %q gives the root %s, want http://internal.test", forwarded, got)
 		}
 	}
 }

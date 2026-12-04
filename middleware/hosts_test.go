@@ -23,17 +23,23 @@ func TestOnlyTrustedHostsAreAnswered(t *testing.T) {
 		{middleware.TrustHosts{}, "app.example.com", http.StatusOK},
 		{middleware.TrustHosts{}, "evil.test", http.StatusBadRequest},
 		{middleware.TrustHosts{}, "evilexample.com", http.StatusBadRequest},
+		{middleware.TrustHosts{}, "[::1%25.example.com]", http.StatusBadRequest},
+		{middleware.TrustHosts{}, "[2001:db8::1%25.example.com]:443", http.StatusBadRequest},
 		{middleware.TrustHosts{Hosts: []string{"shop.test", "*.Shop.test"}}, "shop.test", http.StatusOK},
 		{middleware.TrustHosts{Hosts: []string{"shop.test", "*.Shop.test"}}, "eu.shop.test", http.StatusOK},
+		{middleware.TrustHosts{Hosts: []string{"shop.test", "*.Shop.test"}}, "[::1%25.shop.test]", http.StatusBadRequest},
 		{middleware.TrustHosts{Hosts: []string{"shop.test", "*.Shop.test"}}, "example.com", http.StatusBadRequest},
 		{middleware.TrustHosts{Hosts: []string{"*.shop.test"}}, "shop.test", http.StatusBadRequest},
+		{middleware.TrustHosts{Hosts: []string{"::1"}}, "[::1]:8080", http.StatusOK},
 		{middleware.TrustHosts{Hosts: []string{"*"}}, "evil.test", http.StatusOK},
 	} {
 		cfg := settings()
 		cfg.App.Env = config.Production
 		cfg.App.URL = "https://example.com"
 
-		res := serve(t, cfg, home, test.trust).Do(httptest.NewRequest(http.MethodGet, "http://"+test.host+"/", nil))
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Host = test.host
+		res := serve(t, cfg, home, test.trust).Do(req)
 		if res.Status != test.status {
 			t.Errorf("%+v answered %s with a %d, want %d", test.trust, test.host, res.Status, test.status)
 		}
