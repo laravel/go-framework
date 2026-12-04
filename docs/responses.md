@@ -331,6 +331,12 @@ func Update(r *web.Request) *web.Response {
 }
 ```
 
+When the request has no `Referer` header and the session has no previous page, `web.Back` redirects to your application's home page. To choose a different page for that case, return `web.BackOr` with the path or URL to use instead:
+
+```go
+return web.BackOr("/posts/" + id)
+```
+
 You don't need to redirect back yourself when a submitted form is invalid. When you pass a validation error to `web.Fail`, Laravel redirects the user back to the form with the errors and their input. To learn more, check out the validation guide's section on [validation responses](validation.md#validation-responses).
 
 <a name="redirecting-to-routes"></a>

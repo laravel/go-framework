@@ -126,14 +126,26 @@ func RedirectRoute(name string, params ...any) *Response {
 // page: the request's Referer header, falling back to the session's previous
 // URL, and finally to the application root ("/").
 func Back() *Response {
+	return BackOr("")
+}
+
+// BackOr is like [Back], but redirects to fallback instead of the application
+// root when the request has neither a Referer header nor a previous URL in its
+// session. A relative fallback is resolved against the request's root, and a
+// fallback with a scheme, host, or leading "#" is used unchanged:
+//
+//	return web.BackOr("/posts/" + id).With("status", "Post saved.")
+//
+// An empty fallback behaves like [Back].
+func BackOr(fallback string) *Response {
 	return Redirect("").Then(func(r *Request, res *Response) error {
-		res.Header.Set("Location", r.previousURL())
+		res.Header.Set("Location", r.previousURL(fallback))
 
 		return nil
 	})
 }
 
-func (r *Request) previousURL() string {
+func (r *Request) previousURL(fallback string) string {
 	if referer := r.Header.Get("Referer"); referer != "" {
 		return referer
 	}
@@ -142,8 +154,11 @@ func (r *Request) previousURL() string {
 			return previous
 		}
 	}
+	if link, err := url.Parse(fallback); err == nil && (link.Scheme != "" || link.Host != "") || strings.HasPrefix(fallback, "#") {
+		return fallback
+	}
 
-	return r.Root() + "/"
+	return r.Root() + "/" + strings.TrimLeft(fallback, "/")
 }
 
 // Then registers a finalization hook that runs when the response meets its
