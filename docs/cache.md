@@ -95,6 +95,8 @@ If you need to add the cache tables to an existing application, call `cache.Crea
 
 By default, the `database` store uses the database that `DATABASE_URL` names. You may give the tables other names with `DB_CACHE_TABLE` and `DB_CACHE_LOCK_TABLE`. To keep the cache on another database, add the database to [`cfg.Database.Connections`](database.md#defining-more-connections) and name it in `DB_CACHE_CONNECTION`.
 
+Given a resolved `*cache.DatabaseStore`, call `Connection()` for the values connection and `LockConnection()` for the locks connection.
+
 Locks live on the same database as cached values. If you'd like to keep locks on another database, add that database to `cfg.Database.Connections` as well and name it in `DB_CACHE_LOCK_CONNECTION`:
 
 ```ini
