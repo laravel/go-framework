@@ -179,6 +179,9 @@ var pluralizer = sync.OnceValue(pluralize.NewClient)
 // For compound identifiers, only the final word is inflected, so "BlogPost"
 // becomes "BlogPosts".
 func Plural(word string, count ...int) string {
+	if word == "" || strings.TrimSpace(word) == "" {
+		return word
+	}
 	if len(count) > 0 && (count[0] == 1 || count[0] == -1) {
 		return word
 	}
@@ -190,6 +193,9 @@ func Plural(word string, count ...int) string {
 // Singular("people") returns "person", and Singular("blog_posts") returns
 // "blog_post".
 func Singular(word string) string {
+	if word == "" || strings.TrimSpace(word) == "" {
+		return word
+	}
 	return inflect(word, false)
 }
 
@@ -201,6 +207,10 @@ func inflect(name string, plural bool) string {
 	}
 	last := words[len(words)-1]
 	i := strings.LastIndex(name, last)
+	if i == -1 {
+		// Should never happen, but safety check
+		return name
+	}
 
 	// split breaks pluralized acronyms before their final capital ("APIs" ->
 	// "AP", "Is"; "CPUs" -> "CP", "Us"), whose tail collides with irregular
@@ -300,4 +310,43 @@ func joinLower(words []string, separator string) string {
 
 func isWordRune(r rune) bool {
 	return unicode.IsLetter(r) || unicode.IsDigit(r)
+}
+
+// Truncate cuts s to at most n characters without adding a suffix.
+// For example, Truncate("Hello World", 5) returns "Hello".
+func Truncate(s string, n int) string {
+	if n < 0 {
+		return s
+	}
+	runes := []rune(s)
+	if len(runes) <= n {
+		return s
+	}
+	return string(runes[:n])
+}
+
+// IsEmpty returns true if s has zero length.
+func IsEmpty(s string) bool {
+	return len(s) == 0
+}
+
+// IsBlank returns true if s is empty or contains only whitespace.
+func IsBlank(s string) bool {
+	return strings.TrimSpace(s) == ""
+}
+
+// ContainsIgnoreCase returns true if substr is in s, case-insensitively.
+// For example, ContainsIgnoreCase("Hello World", "WORLD") returns true.
+func ContainsIgnoreCase(s, substr string) bool {
+	return strings.Contains(strings.ToLower(s), strings.ToLower(substr))
+}
+
+// Reverse returns s with its characters in reverse order.
+// For example, Reverse("Hello") returns "olleH".
+func Reverse(s string) string {
+	runes := []rune(s)
+	for i, j := 0, len(runes)-1; i < j; i, j = i+1, j-1 {
+		runes[i], runes[j] = runes[j], runes[i]
+	}
+	return string(runes)
 }
