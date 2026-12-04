@@ -39,12 +39,15 @@ New applications include a `User` model, a migration for the `users` table, and 
 <a name="your-user-type"></a>
 ### Your user type
 
-Your user is a [model](models.md) with an `ID`, a `Password` that holds the password's [hash](hashing.md), and a `RememberToken`. Laravel reads those fields by name. The `User` model in new applications, in `models/user.go`, looks like this:
+Your user is a [model](models.md) that implements `auth.Authenticatable`. Its methods return the user's ID, the password's [hash](hashing.md), and the remember token. The `User` model in new applications, in `models/user.go`, looks like this:
 
 ```go
 package models
 
-import "time"
+import (
+	"strconv"
+	"time"
+)
 
 type User struct {
 	ID              int64      `json:"id"`
@@ -56,7 +59,31 @@ type User struct {
 	CreatedAt       time.Time  `json:"created_at"`
 	UpdatedAt       time.Time  `json:"updated_at"`
 }
+
+func (u User) AuthIdentifier() string {
+	return strconv.FormatInt(u.ID, 10)
+}
+
+func (u User) AuthPassword() string {
+	return u.Password
+}
+
+func (u User) AuthRememberToken() string {
+	if u.RememberToken == nil {
+		return ""
+	}
+
+	return *u.RememberToken
+}
+
+func (u User) WithAuthRememberToken(token string) User {
+	u.RememberToken = &token
+
+	return u
+}
 ```
+
+The methods have value receivers, so `User` itself implements the interface. `WithAuthRememberToken` returns a changed copy of the user instead of changing it in place. The compiler checks the methods wherever authentication logs in your user type, such as `auth.Session[models.User]`, `auth.Via`, `auth.Login`, and `laravel.Users`, so a missing method or a pointer receiver stops the build rather than the first login.
 
 The `json:"-"` tags keep the password hash and the remember token out of every page and JSON response that holds a user, so keep them when you add fields of your own.
 
