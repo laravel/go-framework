@@ -875,6 +875,33 @@ func TestWhereLikeOverridesAMySQLCaseSensitiveCollation(t *testing.T) {
 	})
 }
 
+func TestCaseSensitiveLikeConvertsThePatternOnMySQL(t *testing.T) {
+	// MySQL 8.0 types a bound pattern as binary text, which can't take a
+	// collation. The MySQL 8.4 that CI runs accepts either form.
+	want := "select * from `coupons` where `code` like convert(? using utf8mb4) collate utf8mb4_bin and `code` not like convert(? using utf8mb4) collate utf8mb4_bin"
+
+	for _, url := range []string{"mysql://root@127.0.0.1/app", "mariadb://root@127.0.0.1/app"} {
+		conn, err := db.Open(db.Config{URL: url}, drivers...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sql, args, err := db.Table("coupons").On(conn).
+			WhereLike("code", "SUMMER%", true).
+			WhereNotLike("code", "WINTER%", true).
+			ToSQL(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sql != want {
+			t.Errorf("%s:\ngot  %s\nwant %s", conn.Dialect(), sql, want)
+		}
+		if diff := cmp.Diff([]any{"SUMMER%", "WINTER%"}, args); diff != "" {
+			t.Errorf("args differ (-want +got):\n%s", diff)
+		}
+		_ = conn.Close()
+	}
+}
+
 func TestUpdateOrInsertUpdatesTheMatchOrInsertsOne(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())
