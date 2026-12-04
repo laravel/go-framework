@@ -6,6 +6,55 @@ When upgrading across multiple versions, apply each version section between your
 
 ---
 
+<a name="v0-3-0"></a>
+## v0.3.0
+
+### Breaking API changes
+
+#### `model.Save` takes the changes as a function and writes only the columns they change
+
+`model.Save` used to write every column of the struct, so a request that read a row and saved it later undid what other requests wrote to the row's other columns in between. It now takes a function that makes the changes, and writes only the columns whose values that function changes, along with `updated_at`, like Eloquent's `save()`.
+
+**What to search for:** `model.Save(`.
+
+```go
+// Before
+post.Title = form.Title
+post.PublishedAt = &published
+
+if err := model.Save(r, &post); err != nil {
+	return web.Fail(err)
+}
+
+model.Associate(&comment, "commentable", &video)
+err := model.Save(r, &comment)
+```
+
+```go
+// After
+err := model.Save(r, &post, func(p *models.Post) {
+	p.Title = form.Title
+	p.PublishedAt = &published
+})
+if err != nil {
+	return web.Fail(err)
+}
+
+err = model.Save(r, &comment, func(c *models.Comment) {
+	model.Associate(c, "commentable", &video)
+})
+```
+
+Move every change you used to make before `Save` into the function: `Save` writes only what the function changes. The write also behaves differently in these ways:
+
+- `Save` reads back only the columns it writes, like `model.Update`. Call `model.Refresh` when you need every column as the row stores it.
+- When the function changes nothing, `Save` runs no query, so it no longer moves `updated_at`, runs the `Updating` hook, or dispatches `model.Updated`.
+- The `Updating` hook's `values` holds only the changed columns instead of every column.
+- In a `model.Updated` listener, `Change.Old` is the value the model held before the function ran, not the row as `Save` read it again. `Save` no longer locks and reads the row first when `Updated` has listeners.
+- An encrypted column that the function leaves alone is not encrypted again. Assign the field again, as in `user.Token = crypt.NewEncrypted(user.Token.Value)`, to move it to the current key.
+
+---
+
 <a name="v0-2-0"></a>
 ## v0.2.0
 

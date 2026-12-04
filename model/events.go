@@ -92,16 +92,22 @@ func holds(field reflect.Value, value any) bool {
 	if assign(assigned, value) != nil {
 		return false
 	}
-	current, next := field.Interface(), assigned.Interface()
-	if a, ok := current.(time.Time); ok {
-		return a.Equal(next.(time.Time))
-	}
-	if a, ok := current.(*time.Time); ok {
-		b := next.(*time.Time)
-		return a != nil && b != nil && a.Equal(*b)
+
+	return equal(field.Interface(), assigned.Interface())
+}
+
+// equal reports whether a and b, two values of a field, are the same. Times
+// compare as instants, so a time in another location is the same.
+func equal(a, b any) bool {
+	switch a := a.(type) {
+	case time.Time:
+		return a.Equal(b.(time.Time))
+	case *time.Time:
+		b := b.(*time.Time)
+		return a == b || a != nil && b != nil && a.Equal(*b)
 	}
 
-	return reflect.DeepEqual(current, next)
+	return reflect.DeepEqual(a, b)
 }
 
 // changes returns the columns among values whose fields differ between

@@ -41,7 +41,7 @@ type CreatingHook interface {
 //	}
 //
 // For [Update], the receiver holds the model's fields before the update; for
-// [Save], it holds the fields your code modified. Updating runs inside the
+// [Save], it holds the fields as the edit left them. Updating runs inside the
 // update transaction, and returning an error aborts the update.
 type UpdatingHook interface {
 	Updating(ctx context.Context, values db.Values) error

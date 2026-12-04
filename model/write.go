@@ -262,40 +262,87 @@ func (s *schema) create(ctx context.Context, v reflect.Value) error {
 	return s.insert(ctx, v, values)
 }
 
-// Save updates every non-key, non-created_at column of an existing model,
-// updates UpdatedAt, and reloads m from the stored row. It returns an error if
-// m has a zero ID, or [*db.NotFoundError] if the row no longer exists.
+// Save runs edit on m, then writes the columns whose values edit changed,
+// along with updated_at, and refreshes those fields on m from the database:
 //
-// If *T implements [UpdatingHook], Updating runs first. Save then dispatches
-// an [Updated] event; when listeners are registered, Save locks and reads the
-// previous row in the same transaction to populate [Updated.Changes].
-func Save[T any](ctx context.Context, m *T) error {
+//	err := model.Save(ctx, &post, func(p *Post) {
+//		p.Title = form.Title
+//		p.PublishedAt = &now
+//	})
+//
+// Save leaves the other columns alone, so it keeps what other requests wrote
+// to them after m was read. It writes only the changes edit makes: a field
+// set before Save is not written. Setting a field to its zero value is a
+// change. If edit changes nothing, Save runs no query, skips hooks, and
+// dispatches no event. Save returns an error if m has a zero ID, or
+// [*db.NotFoundError] if the row no longer exists. If *T implements
+// [UpdatingHook], Updating runs before the write, and Save dispatches an
+// [Updated] event afterward, just like [Update].
+func Save[T any](ctx context.Context, m *T, edit func(m *T)) error {
 	s := writeSchema[T]("Save")
 	v := reflect.ValueOf(m).Elem()
 	if err := s.requireID(v, "Save"); err != nil {
 		return err
 	}
-	stamp(v, s.updatedAt, stampTime(ctx), false)
+	before := *m
+	b := reflect.ValueOf(&before).Elem()
+	for _, f := range s.fields {
+		field := unshared(b, f.Index)
+		field.Set(clone(field))
+	}
 
+	edit(m)
 	values := db.Values{}
 	for _, f := range s.fields {
-		if f.Column != s.key.Column && (s.createdAt == nil || f.Column != s.createdAt.Column) {
-			values[f.Column] = f.Value(v).Interface()
+		if value := f.Value(v).Interface(); f.Column != s.key.Column && !equal(f.Value(b).Interface(), value) {
+			values[f.Column] = value
 		}
 	}
-
-	if !dispatcher(ctx).HasListeners(ctx, Updated[T]{}) {
-		return updating(ctx, m, values, false, nil)
+	if len(values) == 0 {
+		return nil
 	}
 
-	return db.Transaction(ctx, func(ctx context.Context) error {
-		before, err := Query[T]().Where(s.key.Column, "=", s.keyOf(v)).LockForUpdate().First(ctx)
-		if err != nil {
-			return err
-		}
+	return updating(ctx, m, s.touched(ctx, values), before)
+}
 
-		return updating(ctx, m, values, false, &before)
-	})
+// clone returns a copy of v that shares no pointers, slices, or maps with
+// it, so changes made through v leave the copy as it was.
+func clone(v reflect.Value) reflect.Value {
+	switch v.Kind() {
+	case reflect.Pointer, reflect.Interface, reflect.Slice, reflect.Map:
+		if v.IsNil() {
+			return v
+		}
+	}
+	c := reflect.New(v.Type()).Elem()
+	switch v.Kind() {
+	case reflect.Pointer:
+		c.Set(reflect.New(v.Type().Elem()))
+		c.Elem().Set(clone(v.Elem()))
+	case reflect.Interface:
+		c.Set(clone(v.Elem()))
+	case reflect.Slice:
+		c.Set(reflect.MakeSlice(v.Type(), v.Len(), v.Len()))
+		for i := range v.Len() {
+			c.Index(i).Set(clone(v.Index(i)))
+		}
+	case reflect.Map:
+		c.Set(reflect.MakeMapWithSize(v.Type(), v.Len()))
+		for key, value := range v.Seq2() {
+			c.SetMapIndex(key, clone(value))
+		}
+	case reflect.Struct:
+		c.Set(v)
+		for i := range c.NumField() {
+			if c.Type().Field(i).IsExported() {
+				c.Field(i).Set(clone(c.Field(i)))
+			}
+		}
+	default:
+		c.Set(v)
+	}
+
+	return c
 }
 
 // Update writes only the columns in values whose new value differs from m's
@@ -320,10 +367,8 @@ func Update[T any](ctx context.Context, m *T, values db.Values) error {
 	if len(values) == 0 {
 		return nil
 	}
-	values = s.touched(ctx, values)
-	before := *m
 
-	return updating(ctx, m, values, true, &before)
+	return updating(ctx, m, s.touched(ctx, values), *m)
 }
 
 type optionalValue interface {
@@ -381,10 +426,10 @@ func adding(ctx context.Context, column string, by int64) db.Expr {
 }
 
 // updating writes values to the model's row, after its Updating hook when
-// it has one, in a transaction with the update. With named, it reads back
-// only the columns it writes, and otherwise every column. With before, the
-// model as its row was, it then dispatches an [Updated] event.
-func updating[T any](ctx context.Context, m *T, values db.Values, named bool, before *T) error {
+// it has one, in a transaction with the update, and reads back the columns
+// it writes. It then dispatches an [Updated] event with the changes from
+// before, the model as its row was.
+func updating[T any](ctx context.Context, m *T, values db.Values, before T) error {
 	s := schemaOf[T]()
 	v := reflect.ValueOf(m).Elem()
 	write := func(ctx context.Context, values db.Values) error {
@@ -392,19 +437,17 @@ func updating[T any](ctx context.Context, m *T, values db.Values, named bool, be
 			return nil
 		}
 		var returned []string
-		if named {
-			for column := range values {
-				if column := jsonColumn(column); !slices.Contains(returned, column) {
-					returned = append(returned, column)
-				}
+		for column := range values {
+			if column := jsonColumn(column); !slices.Contains(returned, column) {
+				returned = append(returned, column)
 			}
-			slices.Sort(returned)
 		}
-		if err := s.update(ctx, v, values, returned); err != nil || before == nil {
+		slices.Sort(returned)
+		if err := s.update(ctx, v, values, returned); err != nil {
 			return err
 		}
 
-		return dispatcher(ctx).Dispatch(ctx, Updated[T]{Model: *m, Changes: s.changes(reflect.ValueOf(before).Elem(), v, values)})
+		return dispatcher(ctx).Dispatch(ctx, Updated[T]{Model: *m, Changes: s.changes(reflect.ValueOf(&before).Elem(), v, values)})
 	}
 
 	hook, ok := v.Addr().Interface().(UpdatingHook)
@@ -845,7 +888,7 @@ func (s *schema) insertDefaults(ctx context.Context, conn *db.DB, v reflect.Valu
 }
 
 // update sets values on the model's row and scans the returned columns of
-// the stored row into v. Nil returned means every column.
+// the stored row into v.
 func (s *schema) update(ctx context.Context, v reflect.Value, values db.Values, returned []string) error {
 	values, err := s.encrypting(values)
 	if err != nil {
@@ -853,10 +896,7 @@ func (s *schema) update(ctx context.Context, v reflect.Value, values db.Values, 
 	}
 
 	conn := db.From(ctx)
-	query := db.Table(s.table).On(conn.Writer()).Where(s.key.Column, "=", s.keyOf(v))
-	if returned != nil {
-		query = query.Select(returned...)
-	}
+	query := db.Table(s.table).On(conn.Writer()).Where(s.key.Column, "=", s.keyOf(v)).Select(returned...)
 	if returns(conn) {
 		return query.UpdateReturningInto(ctx, v.Addr().Interface(), values)
 	}

@@ -629,8 +629,7 @@ func TestWritesReadTheirRowsBackFromTheWriter(t *testing.T) {
 		if err := model.Increment(ctx, &post, "votes", 3); err != nil || post.Votes != 3 {
 			t.Errorf("Increment left %d votes (%v), want 3", post.Votes, err)
 		}
-		post.Status = "published"
-		if err := model.Save(ctx, &post); err != nil || post.Status != "published" || post.UpdatedAt == nil {
+		if err := model.Save(ctx, &post, func(p *Post) { p.Status = "published" }); err != nil || post.Status != "published" || post.UpdatedAt == nil {
 			t.Errorf("after Save the post is %+v (%v), want it published and updated_at set", post, err)
 		}
 
@@ -774,30 +773,66 @@ func TestEmbeddedValuesSpanSeveralColumns(t *testing.T) {
 	}
 }
 
-func TestSaveWritesEveryColumn(t *testing.T) {
+func TestSaveWritesTheColumnsItsEditChanged(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())
-		post := find(t, conn, "draft")
-		created := post.CreatedAt
-		post.Title = "Final"
-		post.PublishedAt = &published
-		post.CreatedAt = time.Time{}
-		stale := published.Add(-24 * time.Hour)
-		post.UpdatedAt = &stale
+		editor, worker := find(t, conn, "draft"), find(t, conn, "draft")
+		before := editor.UpdatedAt
 
-		if err := model.Save(ctx, &post); err != nil {
+		if err := model.Save(ctx, &editor, func(p *Post) {
+			p.Title = "Final"
+			p.PublishedAt = &published
+		}); err != nil {
+			t.Fatal(err)
+		}
+		// The worker read the post before the editor's save. Votes to zero
+		// is a change, and the editor's columns stay as the editor wrote them.
+		if err := model.Save(ctx, &worker, func(p *Post) { p.Votes = 0 }); err != nil {
 			t.Fatal(err)
 		}
 		row := find(t, conn, "draft")
-		if row.Title != "Final" || !row.PublishedAt.Equal(published) || !row.CreatedAt.Equal(created) || !row.UpdatedAt.After(stale) {
-			t.Errorf("after Save the row is %+v", row)
+		if row.Title != "Final" || row.PublishedAt == nil || !row.PublishedAt.Equal(published) || row.Votes != 0 || !row.UpdatedAt.After(*before) {
+			t.Errorf("after both saves the row is %+v, want the editor's title and publish time, 0 votes, and a later updated_at", row)
 		}
-		if diff := cmp.Diff(row, post); diff != "" {
-			t.Errorf("the saved post differs from its row (-row +saved):\n%s", diff)
+		if worker.Votes != 0 || !worker.UpdatedAt.Equal(*row.UpdatedAt) || worker.Title != "Draft" {
+			t.Errorf("the worker's post is %+v, want the columns it wrote refreshed and the rest as it read them", worker)
+		}
+
+		// A change made through a pointer the model shares is a change too.
+		body := "First draft"
+		if err := model.Save(ctx, &editor, func(p *Post) { p.Body = &body }); err != nil {
+			t.Fatal(err)
+		}
+		if err := model.Save(ctx, &editor, func(p *Post) { *p.Body = "Second draft" }); err != nil {
+			t.Fatal(err)
+		}
+		if row := find(t, conn, "draft"); row.Body == nil || *row.Body != "Second draft" {
+			t.Errorf("the body is %v, want the edit made through the pointer", row.Body)
+		}
+
+		// A post read with only some columns writes only what its edit changes.
+		partial, err := model.Query[Post]().Where("slug", "=", "hello").Select("id", "title").First[Post](ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := model.Save(ctx, &partial, func(p *Post) { p.Title = "Hello again" }); err != nil {
+			t.Fatal(err)
+		}
+		if row := find(t, conn, "hello"); row.Title != "Hello again" || row.Slug != "hello" || row.Votes != 12 || row.PublishedAt == nil {
+			t.Errorf("after saving a partly read post the row is %+v, want only its title changed", row)
+		}
+
+		// An edit that changes nothing writes nothing.
+		unchanged := find(t, conn, "hello")
+		if err := model.Save(ctx, &unchanged, func(p *Post) { p.Title = "Hello again" }); err != nil {
+			t.Fatal(err)
+		}
+		if row := find(t, conn, "hello"); !row.UpdatedAt.Equal(*unchanged.UpdatedAt) {
+			t.Errorf("an edit that changed nothing moved updated_at from %v to %v", unchanged.UpdatedAt, row.UpdatedAt)
 		}
 
 		unsaved := Post{Title: "Unsaved", Slug: "unsaved"}
-		if err := model.Save(ctx, &unsaved); err == nil || !strings.Contains(err.Error(), "model.Create") {
+		if err := model.Save(ctx, &unsaved, func(p *Post) { p.Votes = 1 }); err == nil || !strings.Contains(err.Error(), "model.Create") {
 			t.Errorf("Save of a post without an ID returned %v, want an error that says to create it", err)
 		}
 	})
@@ -818,7 +853,7 @@ func TestDeletedModelsAreNotFound(t *testing.T) {
 		for name, err := range map[string]error{
 			"Delete":  model.Delete(ctx, &post),
 			"Update":  model.Update(ctx, &post, db.Values{"title": "Gone"}),
-			"Save":    model.Save(ctx, &post),
+			"Save":    model.Save(ctx, &post, func(p *Post) { p.Title = "Gone" }),
 			"Refresh": model.Refresh(ctx, &post),
 		} {
 			if !errors.As(err, new(*db.NotFoundError)) {
@@ -1316,9 +1351,16 @@ func TestHooksRunInTheWritesTransaction(t *testing.T) {
 		if err := model.Update(ctx, &story, db.Values{"title": "Hooks in Go"}); err != nil || story.Slug != "hooks-in-go" {
 			t.Errorf("Update left the slug %q (%v), want hooks-in-go", story.Slug, err)
 		}
-		story.Title = "Saved Hooks"
-		if err := model.Save(ctx, &story); err != nil || find(t, conn, "saved-hooks").Title != "Saved Hooks" {
+		if err := model.Save(ctx, &story, func(s *Story) { s.Title = "Saved Hooks" }); err != nil || find(t, conn, "saved-hooks").Title != "Saved Hooks" {
 			t.Errorf("Save returned %v, want the slug saved-hooks", err)
+		}
+		// The hook gets only the columns an edit changes, so an edit that
+		// leaves the title alone keeps a slug set by hand.
+		if err := model.Update(ctx, &story, db.Values{"slug": "saved-by-hand"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := model.Save(ctx, &story, func(s *Story) { s.Status = "reviewed" }); err != nil || story.Slug != "saved-by-hand" || find(t, conn, "saved-by-hand").Status != "reviewed" {
+			t.Errorf("Save returned %v and left the slug %q, want the status saved and the slug saved-by-hand", err, story.Slug)
 		}
 
 		// FirstOrCreate runs Creating on the row it inserts, and UpdateOrCreate
@@ -1336,7 +1378,7 @@ func TestHooksRunInTheWritesTransaction(t *testing.T) {
 		if err := model.Update(ctx, &story, db.Values{"status": "locked"}); err != nil {
 			t.Fatal(err)
 		}
-		if err := model.Update(ctx, &story, db.Values{"title": "Changed"}); !errors.Is(err, errLocked) || find(t, conn, "saved-hooks").Title != "Saved Hooks" {
+		if err := model.Update(ctx, &story, db.Values{"title": "Changed"}); !errors.Is(err, errLocked) || find(t, conn, "saved-by-hand").Title != "Saved Hooks" {
 			t.Errorf("updating a locked story returned %v", err)
 		}
 		if err := model.Delete(ctx, &story); !errors.Is(err, errLocked) {
@@ -1400,8 +1442,7 @@ func TestWritesOfOneModelDispatchModelEvents(t *testing.T) {
 		if err := model.Update(ctx, &post, db.Values{"title": "Listeners", "votes": 0}); err != nil {
 			t.Fatal(err)
 		}
-		post.Votes = 7
-		if err := model.Save(ctx, &post); err != nil {
+		if err := model.Save(ctx, &post, func(p *Post) { p.Votes = 7 }); err != nil {
 			t.Fatal(err)
 		}
 		if err := model.Delete(ctx, &post); err != nil {
