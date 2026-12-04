@@ -166,7 +166,7 @@ func (s *schema) hasMorphOn(conn *db.DB, q *db.Query, r *relation, exists bool, 
 	}
 	keys := func(m morphModel, alias string) *db.Query {
 		related := schemaFor(m.typ)
-		sub := db.Table(related.table)
+		sub := related.present(db.Table(related.table).Select(related.table + "." + related.key.Column))
 		if query != nil {
 			sub, _ = query(sub)
 		}
@@ -235,7 +235,7 @@ func (s *schema) loadMorph(ctx context.Context, models []reflect.Value, r *relat
 			continue
 		}
 		related := schemaFor(m.typ)
-		q := db.Table(related.table).Select(related.table+".*").WhereIn(related.table+"."+related.key.Column, keys[m.name])
+		q := related.present(db.Table(related.table).Select(related.table+".*").WhereIn(related.table+"."+related.key.Column, keys[m.name]))
 		var nested loading
 		if query := g.queryFor(m.typ); query != nil {
 			q, nested = query(q)

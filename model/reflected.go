@@ -37,7 +37,7 @@ func KeyField(t reflect.Type) (reflect.StructField, error) {
 func FindAll(ctx context.Context, t reflect.Type, keys []any) (reflect.Value, error) {
 	s := schemaFor(t)
 	models := reflect.New(reflect.SliceOf(t))
-	err := db.Table(s.table).Select(s.table+".*").WhereIn(s.table+"."+s.key.Column, keys).GetInto(ctx, models.Interface())
+	err := s.present(db.Table(s.table).Select(s.table+".*").WhereIn(s.table+"."+s.key.Column, keys)).GetInto(ctx, models.Interface())
 
 	return models.Elem(), err
 }

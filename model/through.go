@@ -49,6 +49,9 @@ func (r *relation) throughBase(parent, related *schema) *db.Query {
 	if first.kind == morphOne || first.kind == morphMany {
 		q = q.Where(intermediate.table+"."+first.morph+"_type", "=", morphNameOf(parent.model))
 	}
+	if first.scope == "" {
+		q = intermediate.present(q)
+	}
 
 	return first.scoped(q, intermediate)
 }

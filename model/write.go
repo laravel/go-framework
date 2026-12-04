@@ -289,7 +289,11 @@ func Save[T any](ctx context.Context, m *T) error {
 	}
 
 	return db.Transaction(ctx, func(ctx context.Context) error {
-		before, err := Query[T]().Where(s.key.Column, "=", s.keyOf(v)).LockForUpdate().First(ctx)
+		q := Query[T]().Where(s.key.Column, "=", s.keyOf(v))
+		if s.deletedAt != nil {
+			q = q.WithTrashed()
+		}
+		before, err := q.LockForUpdate().First(ctx)
 		if err != nil {
 			return err
 		}
@@ -426,24 +430,27 @@ func updating[T any](ctx context.Context, m *T, values db.Values, named bool, be
 	})
 }
 
-// Delete removes m's row from the database. If the row no longer exists,
+// Delete removes m's row from the database. A model with a DeletedAt
+// *time.Time field is soft-deleted: Delete sets deleted_at and leaves the
+// row in place. [ForceDelete] removes that row. If the row no longer exists,
 // Delete returns [*db.NotFoundError]. If *T implements [DeletingHook],
 // Deleting runs inside a transaction with the delete. Delete then dispatches a
 // [Deleted] event.
 func Delete[T any](ctx context.Context, m *T) error {
 	s := writeSchema[T]("Delete")
-	remove := func(ctx context.Context) error {
-		deleted, err := db.Table(s.table).Where(s.key.Column, "=", s.keyOf(reflect.ValueOf(m).Elem())).Delete(ctx)
-		if err == nil && deleted == 0 {
-			return &db.NotFoundError{Table: s.table}
-		}
-		if err != nil {
-			return err
+
+	return withDeleting(ctx, m, func(ctx context.Context) error {
+		if s.deletedAt != nil {
+			return s.markDeleted(ctx, m)
 		}
 
-		return dispatcher(ctx).Dispatch(ctx, Deleted[T]{Model: *m})
-	}
+		return s.remove(ctx, m)
+	})
+}
 
+// withDeleting runs m's Deleting hook, when it has one, in a transaction
+// around remove.
+func withDeleting[T any](ctx context.Context, m *T, remove func(context.Context) error) error {
 	hook, ok := any(m).(DeletingHook)
 	if !ok {
 		return remove(ctx)
@@ -456,6 +463,19 @@ func Delete[T any](ctx context.Context, m *T) error {
 
 		return remove(ctx)
 	})
+}
+
+// remove hard-deletes m's row and dispatches [Deleted].
+func (s *schema) remove[T any](ctx context.Context, m *T) error {
+	deleted, err := db.Table(s.table).Where(s.key.Column, "=", s.keyOf(reflect.ValueOf(m).Elem())).Delete(ctx)
+	if err == nil && deleted == 0 {
+		return &db.NotFoundError{Table: s.table}
+	}
+	if err != nil {
+		return err
+	}
+
+	return dispatcher(ctx).Dispatch(ctx, Deleted[T]{Model: *m})
 }
 
 // Is reports whether a and b represent the same database row by comparing
@@ -487,7 +507,7 @@ func Is[T any](a, b *T) bool {
 func Replicate[T any](m T) T {
 	s := writeSchema[T]("Replicate")
 	v := WithoutRelations(reflect.ValueOf(m))
-	for _, f := range []*field{&s.key, s.createdAt, s.updatedAt} {
+	for _, f := range []*field{&s.key, s.createdAt, s.updatedAt, s.deletedAt} {
 		if f != nil {
 			unshared(v, f.Index).SetZero()
 		}

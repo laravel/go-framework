@@ -7,6 +7,7 @@
     - [Defining fields](#defining-fields)
     - [Database defaults](#database-defaults)
     - [Timestamps](#timestamps)
+    - [Soft deletes](#soft-deletes)
     - [Enum columns](#enum-columns)
     - [JSON columns](#json-columns)
     - [Values over several columns](#values-over-several-columns)
@@ -226,6 +227,33 @@ Because Go cannot distinguish an explicit zero value from an omitted field, use 
 If your model defines `CreatedAt` and `UpdatedAt` fields (as `time.Time` or `*time.Time` to match [`table.Timestamps()`](schema.md#column-types)), Laravel populates both automatically on `model.Create` and refreshes `UpdatedAt` on every update. If you explicitly set a timestamp before creating a model, Laravel preserves your value, which is useful when importing historical records.
 
 Model query methods (`Update`, `Increment`, and `Decrement`) also maintain `updated_at`. Raw [`db.Table`](queries.md) queries do not set timestamps automatically, so supply them explicitly when needed.
+
+<a name="soft-deletes"></a>
+### Soft deletes
+
+Add `DeletedAt *time.Time` to keep a row when it is deleted. The column is the nullable `deleted_at` from [`table.SoftDeletes()`](schema.md#column-types). `model.Delete` and a query's `Delete` set `deleted_at` and `updated_at` instead of removing the row. Queries then skip those rows, including eager loads and aggregates of the relationship:
+
+```go
+type Post struct {
+	ID        int64
+	Title     string
+	DeletedAt *time.Time
+	UpdatedAt time.Time
+}
+```
+
+`WithTrashed` reads every row, and `OnlyTrashed` reads the deleted ones. `Restore` clears `deleted_at`. `ForceDelete` removes the row:
+
+```go
+err := model.Delete(ctx, &post)
+
+posts, err := model.Query[Post]().WithTrashed().Get(ctx)
+trashed, err := model.Query[Post]().OnlyTrashed().Get(ctx)
+err = model.Restore(ctx, &post)
+err = model.ForceDelete(ctx, &post)
+```
+
+A query's `Restore` clears `deleted_at` on the deleted rows it matches. Its `ForceDelete` removes the matching rows, and `WithTrashed` or `OnlyTrashed` decide whether deleted rows are included. `model.Replicate` clears `DeletedAt` on the copy. A `Deleting` hook still runs before a soft delete, and a `Restoring` hook runs before a restore. Raw `db.Table` queries do not apply this filter.
 
 <a name="enum-columns"></a>
 ### Enum columns
@@ -1267,7 +1295,8 @@ func slug(title string) string {
 | --- | --- | --- |
 | `Creating(ctx)` | The model about to be inserted | Before an insert; the insert writes any changes the hook makes |
 | `Updating(ctx, values)` | The current model and the `db.Values` being written | Before an update; the update writes any changes made to `values` |
-| `Deleting(ctx)` | The model | Before a delete |
+| `Deleting(ctx)` | The model | Before a delete, including a soft delete |
+| `Restoring(ctx)` | The model | Before [Restore] clears `deleted_at` |
 
 During `Updating`, the model still holds its previous values while `values` contains the incoming changes (or every column for `model.Save`), so read updated fields from `values`.
 
@@ -1363,7 +1392,9 @@ Hooks and events run only for writes that operate on model instances. Bulk query
 | `model.UpdateOrCreate` | `Creating` on insert, `Updating` on update | `Created` on insert, `Updated` on update |
 | `model.Update`, `model.Save`, `model.Increment`, and `model.Decrement` | `Updating` | `Updated` |
 | `model.Delete` and `model.Destroy` | `Deleting` | `Deleted` for each model |
-| `model.Upsert`, `model.InsertMany`, and `Update` / `Delete` on a query | None | None |
+| `model.ForceDelete` | `Deleting` | `Deleted` |
+| `model.Restore` | `Restoring` | `Restored` |
+| `model.Upsert`, `model.InsertMany`, and `Update` / `Delete` / `Restore` / `ForceDelete` on a query | None | None |
 
 <a name="testing"></a>
 ## Testing

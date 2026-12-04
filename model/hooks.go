@@ -49,9 +49,17 @@ type UpdatingHook interface {
 
 // DeletingHook is implemented by models that run logic before [Delete] removes
 // a row. Deleting runs inside the delete transaction, and returning an error
-// aborts the deletion and returns that error to the caller.
+// aborts the deletion and returns that error to the caller. A soft delete
+// runs it before setting deleted_at.
 type DeletingHook interface {
 	Deleting(ctx context.Context) error
+}
+
+// RestoringHook is implemented by models that run logic before [Restore]
+// clears deleted_at. Restoring runs inside the restore transaction, and
+// returning an error leaves the row deleted.
+type RestoringHook interface {
+	Restoring(ctx context.Context) error
 }
 
 // checkHooks panics when a pointer to t has a method named as a hook whose
@@ -59,9 +67,10 @@ type DeletingHook interface {
 func checkHooks(t reflect.Type) {
 	ptr := reflect.PointerTo(t)
 	for name, hook := range map[string]reflect.Type{
-		"Creating": reflect.TypeFor[CreatingHook](),
-		"Updating": reflect.TypeFor[UpdatingHook](),
-		"Deleting": reflect.TypeFor[DeletingHook](),
+		"Creating":  reflect.TypeFor[CreatingHook](),
+		"Updating":  reflect.TypeFor[UpdatingHook](),
+		"Deleting":  reflect.TypeFor[DeletingHook](),
+		"Restoring": reflect.TypeFor[RestoringHook](),
 	} {
 		if m, ok := ptr.MethodByName(name); ok && !ptr.Implements(hook) {
 			want, _ := hook.MethodByName(name)
