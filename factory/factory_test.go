@@ -189,6 +189,30 @@ func TestForGivesEachModelAParent(t *testing.T) {
 	})
 }
 
+func TestForParentsHoldWhatTheirFactoriesWrote(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB, fake *factory.Faker) {
+		ctx := factory.WithFaker(conn.Context(t.Context()), fake)
+
+		comment, err := comments.For("post", posts.Has("tags", 2, tags)).Create(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(comment.Post.Tags) != 2 {
+			t.Errorf("the comment's post holds %d tags, want the 2 its factory created", len(comment.Post.Tags))
+		}
+
+		// The user holds its posts as they were when it was created, before
+		// this post, and the post's own Has doesn't read the user again.
+		post, err := posts.For("user", users.Has("posts", 2, posts)).Has("tags", 1, tags).Create(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(post.User.Posts) != 2 || len(post.Tags) != 1 {
+			t.Errorf("the post holds %d tags and a user with %d posts, want 1 and the user's 2", len(post.Tags), len(post.User.Posts))
+		}
+	})
+}
+
 func TestHasCreatesNestedChildren(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB, fake *factory.Faker) {
 		writers := users.Has("posts", 2, posts.Has("comments", 3, comments))

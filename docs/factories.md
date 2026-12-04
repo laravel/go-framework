@@ -280,6 +280,8 @@ posts = client.CreateMany(3, factories.Post.For("user", factories.User.State(fac
 
 The first call gives all three posts to `user`. The second call creates an unverified user for each post. In both calls, the `For("user", User)` in the `Post` factory doesn't run, because a later `For` on the same relationship replaces it. To give several models one new parent, create the parent first and pass the model, as the first call does.
 
+A parent that a factory creates holds the relationships its factory wrote, so after `client.Create(factories.Comment.For("post", factories.Post.Has("tags", 2, factories.Tag)))`, the comment's `Post.Tags` holds the two tags. Like a model you pass to `For`, the parent holds them as they were when it was created, so call `model.Load` to read them again.
+
 `For` also accepts a [`morph_to`](model-relationships.md#polymorphic-relationships) relationship, with a model or a factory of any model that implements the relationship's interface. `For` sets the type column along with the key:
 
 ```go
