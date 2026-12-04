@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"go.laravel.com/internal/scalar"
 	"go.laravel.com/numeric"
@@ -122,51 +123,24 @@ var (
 // numeric value for numbers, item count for slices and maps, or kilobytes for
 // uploaded files.
 func Min[T Number](n T) Check {
-	limit, text := exactNumber(n)
-	limitF := float64(n)
-
-	return sized("min", map[string]string{"min": text},
-		func(size float64) bool { return size >= limitF },
-		func(size *big.Rat) bool { return limit != nil && size.Cmp(limit) >= 0 },
-	)
+	return sizedNum("min", n, n, true, false)
 }
 
 // Max requires a field's size to be at most n: Unicode characters for strings,
 // numeric value for numbers, item count for slices and maps, or kilobytes for
 // uploaded files.
 func Max[T Number](n T) Check {
-	limit, text := exactNumber(n)
-	limitF := float64(n)
-
-	return sized("max", map[string]string{"max": text},
-		func(size float64) bool { return size <= limitF },
-		func(size *big.Rat) bool { return limit != nil && size.Cmp(limit) <= 0 },
-	)
+	return sizedNum("max", n, n, false, true)
 }
 
 // Between requires a field's size to fall between min and max, inclusive.
 func Between[T Number](min, max T) Check {
-	low, lowText := exactNumber(min)
-	high, highText := exactNumber(max)
-	lowF, highF := float64(min), float64(max)
-
-	return sized("between", map[string]string{"min": lowText, "max": highText},
-		func(size float64) bool { return size >= lowF && size <= highF },
-		func(size *big.Rat) bool {
-			return low != nil && high != nil && size.Cmp(low) >= 0 && size.Cmp(high) <= 0
-		},
-	)
+	return sizedNum("between", min, max, true, true)
 }
 
 // Size requires a field's size to equal n exactly.
 func Size[T Number](n T) Check {
-	want, text := exactNumber(n)
-	wantF := float64(n)
-
-	return sized("size", map[string]string{"size": text},
-		func(size float64) bool { return size == wantF },
-		func(size *big.Rat) bool { return want != nil && size.Cmp(want) == 0 },
-	)
+	return sizedNum("size", n, n, false, false)
 }
 
 // GT requires the field's size to be strictly greater than the field pointed to
@@ -428,28 +402,187 @@ func isStringInteger(value string, unsigned bool) bool {
 	return err == nil
 }
 
-func sized(name string, replace map[string]string, cmpFloat func(size float64) bool, cmpRat func(size *big.Rat) bool) Check {
+func fastInt64[T Number](n T) (int64, bool) {
+	switch v := any(n).(type) {
+	case int:
+		return int64(v), true
+	case int8:
+		return int64(v), true
+	case int16:
+		return int64(v), true
+	case int32:
+		return int64(v), true
+	case int64:
+		return v, true
+	case uint:
+		if uint64(v) <= math.MaxInt64 {
+			return int64(v), true
+		}
+	case uint8:
+		return int64(v), true
+	case uint16:
+		return int64(v), true
+	case uint32:
+		return int64(v), true
+	case uint64:
+		if v <= math.MaxInt64 {
+			return int64(v), true
+		}
+	}
+	return 0, false
+}
+
+func fieldInt64(f validation.Field) (int64, bool) {
+	switch v := f.Value.(type) {
+	case int:
+		return int64(v), true
+	case int8:
+		return int64(v), true
+	case int16:
+		return int64(v), true
+	case int32:
+		return int64(v), true
+	case int64:
+		return v, true
+	case uint:
+		if uint64(v) <= math.MaxInt64 {
+			return int64(v), true
+		}
+	case uint8:
+		return int64(v), true
+	case uint16:
+		return int64(v), true
+	case uint32:
+		return int64(v), true
+	case uint64:
+		if v <= math.MaxInt64 {
+			return int64(v), true
+		}
+	case float64:
+		if f.NumberText() == "" && !math.IsNaN(v) && !math.IsInf(v, 0) && v == math.Trunc(v) && v >= -9007199254740992 && v <= 9007199254740992 {
+			return int64(v), true
+		}
+	}
+	return 0, false
+}
+
+const smallSizeCacheLimit = 1024
+
+var (
+	minIntCache [smallSizeCacheLimit + 1]atomic.Pointer[Check]
+	maxIntCache [smallSizeCacheLimit + 1]atomic.Pointer[Check]
+)
+
+// sizedNum builds a Min/Max/Between/Size check without eagerly allocating
+// *big.Rat or error-replacement maps on the hot pass path.
+// checkLow/checkHigh select the mode:
+//
+//	(true, false)  -> Min (val >= low)
+//	(false, true)  -> Max (val <= high)
+//	(true, true)   -> Between (val >= low && val <= high)
+//	(false, false) -> Size (val == low)
+func sizedNum[T Number](name string, low, high T, checkLow, checkHigh bool) Check {
+	if checkLow != checkHigh {
+		if iv, ok := any(low).(int); ok && iv >= 0 && iv <= smallSizeCacheLimit {
+			var slot *atomic.Pointer[Check]
+			if checkLow {
+				slot = &minIntCache[iv]
+			} else {
+				slot = &maxIntCache[iv]
+			}
+			if cached := slot.Load(); cached != nil {
+				return *cached
+			}
+			built := buildSizedNum(name, low, high, checkLow, checkHigh)
+			slot.Store(&built)
+			return built
+		}
+	}
+	return buildSizedNum(name, low, high, checkLow, checkHigh)
+}
+
+func buildSizedNum[T Number](name string, low, high T, checkLow, checkHigh bool) Check {
+	lowI, lowIntOK := fastInt64(low)
+	highI, highIntOK := fastInt64(high)
+	lowF, highF := float64(low), float64(high)
+
 	return Check{
 		name: name,
 		passes: func(f validation.Field) bool {
-			if dec, ok := decimalOf(f); ok {
-				val, ok := scalar.ParseRat(dec.String())
-				return ok && cmpRat(val)
-			}
-			if bi, ok := bigIntOf(f); ok {
-				return cmpRat(new(big.Rat).SetInt(bi))
+			if f.Kind() == validation.Number {
+				if lowIntOK && highIntOK {
+					if fi, ok := fieldInt64(f); ok {
+						switch {
+						case checkLow && !checkHigh:
+							return fi >= lowI
+						case !checkLow && checkHigh:
+							return fi <= highI
+						case checkLow && checkHigh:
+							return fi >= lowI && fi <= highI
+						default:
+							return fi == lowI
+						}
+					}
+				}
+				var val *big.Rat
+				if dec, ok := decimalOf(f); ok {
+					var parsed bool
+					val, parsed = scalar.ParseRat(dec.String())
+					if !parsed {
+						return false
+					}
+				} else if bi, ok := bigIntOf(f); ok {
+					val = new(big.Rat).SetInt(bi)
+				} else {
+					size, ok := f.Size()
+					if !ok {
+						return false
+					}
+					val = exact(f, size)
+				}
+				if val == nil {
+					return false
+				}
+				switch {
+				case checkLow && !checkHigh:
+					limit, _ := exactNumber(low)
+					return limit != nil && val.Cmp(limit) >= 0
+				case !checkLow && checkHigh:
+					limit, _ := exactNumber(high)
+					return limit != nil && val.Cmp(limit) <= 0
+				case checkLow && checkHigh:
+					lo, _ := exactNumber(low)
+					hi, _ := exactNumber(high)
+					return lo != nil && hi != nil && val.Cmp(lo) >= 0 && val.Cmp(hi) <= 0
+				default:
+					want, _ := exactNumber(low)
+					return want != nil && val.Cmp(want) == 0
+				}
 			}
 			size, ok := f.Size()
 			if !ok {
 				return false
 			}
-			if f.Kind() == validation.Number {
-				val := exact(f, size)
-				return val != nil && cmpRat(val)
+			switch {
+			case checkLow && !checkHigh:
+				return size >= lowF
+			case !checkLow && checkHigh:
+				return size <= highF
+			case checkLow && checkHigh:
+				return size >= lowF && size <= highF
+			default:
+				return size == lowF
 			}
-			return cmpFloat(size)
 		},
-		replace: fixed(replace),
+		replace: func(validation.Field) map[string]string {
+			if checkLow && checkHigh {
+				_, lowText := exactNumber(low)
+				_, highText := exactNumber(high)
+				return map[string]string{"min": lowText, "max": highText}
+			}
+			_, text := exactNumber(low)
+			return map[string]string{name: text}
+		},
 	}
 }
 
