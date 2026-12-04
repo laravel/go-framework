@@ -141,6 +141,10 @@ func (s *serveCommand) Run(ctx context.Context, c *console.Console) error {
 		port = *s.port
 	}
 
+	if err := s.app.startCompose(ctx, c); err != nil {
+		return err
+	}
+
 	return s.app.serve(ctx, net.JoinHostPort(cmp.Or(s.host, server.Host), strconv.Itoa(port)), c)
 }
 

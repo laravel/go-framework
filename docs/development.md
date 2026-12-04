@@ -2,6 +2,7 @@
 
 - [Introduction](#introduction)
 - [Running your application locally](#running-your-application-locally)
+    - [Starting services with Docker Compose](#starting-services-with-docker-compose)
     - [WebSockets](#websockets)
     - [Verification commands](#verification-commands)
 - [Developing with AI agents](#developing-with-ai-agents)
@@ -40,6 +41,37 @@ Run your application's [console commands](console.md) through the `laravel` CLI 
 ```shell
 go run . route:list
 ```
+
+<a name="starting-services-with-docker-compose"></a>
+### Starting services with Docker Compose
+
+Rather than installing PostgreSQL on your machine, you may let Docker run it for you. New applications include a `compose.yaml` file whose PostgreSQL service matches the `DATABASE_URL` in `.env`. Turn it on in `.env`:
+
+```ini
+DOCKER_COMPOSE_ENABLED=true
+```
+
+From then on, `serve` (and so `laravel dev`) runs `docker compose up --detach --wait` before it starts listening. Docker pulls the images the first time, then starts each service and waits until its health check passes. Once the services are ready, Laravel runs your pending [migrations](migrations.md), so your application starts against an up-to-date database:
+
+```shell
+laravel dev
+```
+
+The services keep running when your application stops, so the restarts that follow each save find them ready. Stop them yourself when you're done for the day:
+
+```shell
+docker compose down
+```
+
+Add any other service your application needs, such as Redis or Mailpit, to `compose.yaml`, and point its variable in `.env` at the port the service publishes. These variables control the integration:
+
+| Variable | Default | What it sets |
+| --- | --- | --- |
+| `DOCKER_COMPOSE_ENABLED` | `false` | Whether `serve` starts the services in your Compose file first. |
+| `DOCKER_COMPOSE_FILE` | `compose.yaml` | The Compose file to start, relative to your application's root directory. |
+| `DOCKER_COMPOSE_MIGRATE` | `true` | Whether `serve` runs your pending migrations once the services are ready. |
+
+You need Docker Desktop, or Docker Engine with its Compose plugin, for this to work. Laravel never starts the services when `APP_ENV` is `production` or `testing`, so your tests and your servers don't depend on Docker.
 
 <a name="websockets"></a>
 ### WebSockets

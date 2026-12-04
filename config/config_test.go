@@ -101,6 +101,7 @@ func TestDefault(t *testing.T) {
 			Turbopuffer: config.Turbopuffer{Region: "gcp-us-central1"},
 		},
 		Tracing: config.Tracing{Sampler: "parentbased_always_on", SamplerRatio: 1},
+		Docker:  config.Docker{Compose: config.Compose{Migrate: true}},
 		Cloud:   config.LaravelCloud{Socket: "unix:///tmp/cloud-init.sock"},
 	}
 
@@ -140,6 +141,9 @@ func TestFromEnv(t *testing.T) {
 		"APP_KEY":                      "base64:c2VjcmV0",
 		"APP_PREVIOUS_KEYS":            "base64:b25l, base64:dHdv,",
 		"APP_CIPHER":                   "AES-128-GCM",
+		"DOCKER_COMPOSE_ENABLED":       "true",
+		"DOCKER_COMPOSE_FILE":          "docker/compose.dev.yaml",
+		"DOCKER_COMPOSE_MIGRATE":       "false",
 		"APP_SIGNED_URL_IGNORE":        "utm_source,utm_medium",
 		"APP_BASE_PATH":                "/srv/orders",
 		"SERVER_HOST":                  "0.0.0.0",
@@ -391,6 +395,9 @@ func TestFromEnv(t *testing.T) {
 			Turbopuffer: config.Turbopuffer{APIKey: "tpuf-key", Region: "aws-eu-central-1", EmbeddingModel: "nvidia/nemotron-3-embed-8b"},
 		},
 		Tracing: config.Tracing{Sampler: "parentbased_always_on", SamplerRatio: 1},
+		Docker: config.Docker{Compose: config.Compose{
+			Enabled: true, File: "docker/compose.dev.yaml", Migrate: false,
+		}},
 		Cloud: config.LaravelCloud{
 			Socket: "unix:///run/cloud-events.sock",
 		},
