@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -64,9 +65,17 @@ func readEnvFiles(dir string, files ...string) *Env {
 
 	for _, name := range files {
 		path := filepath.Join(dir, name)
-		dotenv, err := godotenv.Read(path)
+		data, err := os.ReadFile(path)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
+		}
+		var dotenv map[string]string
+		if err == nil {
+			dotenv, err = godotenv.UnmarshalBytes(data)
+			if err != nil {
+				// godotenv's error quotes the line, which may hold a secret.
+				err = fmt.Errorf("line %d is invalid", invalidLine(data))
+			}
 		}
 		if err != nil {
 			env.record(name, fmt.Errorf("config: %s: %w", path, err))
@@ -85,6 +94,20 @@ func readEnvFiles(dir string, files ...string) *Env {
 	}
 
 	return env
+}
+
+// invalidLine returns the line a .env file stops parsing at: the one after
+// the longest run of lines that parses.
+func invalidLine(data []byte) int {
+	line, end := 1, 0
+	for i, text := range bytes.SplitAfter(data, []byte("\n")) {
+		end += len(text)
+		if _, err := godotenv.UnmarshalBytes(data[:end]); err == nil {
+			line = i + 2
+		}
+	}
+
+	return line
 }
 
 // With returns a copy of e with vars overlaid on top, replacing any existing

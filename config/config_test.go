@@ -608,6 +608,24 @@ func TestReadEnvReportsADotenvThatCantBeParsed(t *testing.T) {
 	}
 }
 
+func TestADotenvErrorNamesTheLineWithoutItsValue(t *testing.T) {
+	for dotenv, line := range map[string]string{
+		"APP_NAME=Orders\nMAIL_PASSWORD sesame\n":     "line 2 is invalid",
+		"APP_NAME=Orders\n\nMAIL_PASSWORD=\"sesame\n": "line 3 is invalid",
+		"A=\"one\ntwo\"\nMAIL_PASSWORD sesame\n":      "line 3 is invalid",
+	} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, ".env"), []byte(dotenv), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		err := config.ReadEnv(dir).Err()
+		if err == nil || !strings.Contains(err.Error(), line) || strings.Contains(err.Error(), "sesame") {
+			t.Errorf("%q: Err() = %v, want %q without the password", dotenv, err, line)
+		}
+	}
+}
+
 func TestPathsResolveBeneathTheBasePath(t *testing.T) {
 	app := config.App{BasePath: "/srv/orders"}
 
