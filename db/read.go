@@ -712,26 +712,26 @@ func (q *Query) aggregate(ctx context.Context, format, column string, dst any) e
 	return scanOne(rows, dst, source{table: q.table})
 }
 
-// derivedAggregate sets the columns of c, a query whose rows an aggregate
+// derivedAggregate sets the columns of q, a query whose rows an aggregate
 // reads as a derived table, and returns the aggregate of column over them.
 // The derived table names each column once, and the aggregate reads the
 // column that the query selects for column: posts.id, not users.id. A
 // column the query doesn't select is added when that keeps the rows the
 // aggregate reads the same.
-func (c *Query) derivedAggregate(ctx context.Context, conn *DB, format, column string) (string, error) {
+func (q *Query) derivedAggregate(ctx context.Context, conn *DB, format, column string) (string, error) {
 	d := conn.dialect
-	if column == "" && len(c.columns) == 0 && len(c.havings) == 0 && !c.distinct && len(c.unions) == 0 {
+	if column == "" && len(q.columns) == 0 && len(q.havings) == 0 && !q.distinct && len(q.unions) == 0 {
 		// A row or group counts once whatever it reads, and reading
 		// every column fails on a grouped query.
-		c.columns = []selected{unnamed(fixed("1"))}
+		q.columns = []selected{unnamed(fixed("1"))}
 		return format, nil
 	}
 
-	covered, wildcard := c.covers(column), len(c.columns) == 0 || slices.ContainsFunc(c.columns, selected.wildcard)
-	if err := c.expandWildcards(ctx, conn); err != nil {
+	covered, wildcard := q.covers(column), len(q.columns) == 0 || slices.ContainsFunc(q.columns, selected.wildcard)
+	if err := q.expandWildcards(ctx, conn); err != nil {
 		return "", err
 	}
-	c.columns = unique(c.columns)
+	q.columns = unique(q.columns)
 	if column == "" {
 		return format, nil
 	}
@@ -740,35 +740,35 @@ func (c *Query) derivedAggregate(ctx context.Context, conn *DB, format, column s
 		sql, err := d.column(name)
 		return fmt.Sprintf(format, sql), err
 	}
-	i, added := c.unionIndex(column), false
+	i, added := q.unionIndex(column), false
 	// Max, min, and a count of distinct values are the same however many
 	// times a value repeats.
 	repeatable := strings.HasPrefix(format, "max(") || strings.HasPrefix(format, "min(") || strings.HasPrefix(format, "count(distinct")
 	unqualified := qualifier(column) == ""
 	switch {
 	case i >= 0:
-	case c.unnamedItems():
+	case q.unnamedItems():
 		// The column may be an alias of raw SQL, such as "sum(votes) as
 		// votes", which the rows name without a table.
 		return byName(withoutTable(column))
-	case len(c.unions) > 0 && (covered || unqualified):
+	case len(q.unions) > 0 && (covered || unqualified):
 		// Each query of the union reads the same columns, which the
 		// union's rows name without a table.
 		return byName(withoutTable(column))
-	case len(c.unions) > 0:
+	case len(q.unions) > 0:
 		return "", fmt.Errorf("db: the aggregate reads %s from the rows of a union, but the union doesn't select it: select it in each query", column)
-	case covered || !c.distinct && len(c.groups) == 0 || slices.Contains(c.groups, column) ||
-		c.distinct && repeatable && len(c.groups) == 0 && c.limit == nil && c.offset == 0:
-		if len(c.columns) == 0 && c.distinct {
+	case covered || !q.distinct && len(q.groups) == 0 || slices.Contains(q.groups, column) ||
+		q.distinct && repeatable && len(q.groups) == 0 && q.limit == nil && q.offset == 0:
+		if len(q.columns) == 0 && q.distinct {
 			// Distinct rows stay rows of every column. MySQL refuses * beside
 			// another column, so it reads the table's columns by name.
-			c.columns = []selected{named("*")}
+			q.columns = []selected{named("*")}
 			if d == MySQL || d == MariaDB {
-				c.columns = []selected{named(c.alias() + ".*")}
+				q.columns = []selected{named(q.alias() + ".*")}
 			}
 		}
-		c.columns = append(c.columns, named(column))
-		i, added = len(c.columns)-1, true
+		q.columns = append(q.columns, named(column))
+		i, added = len(q.columns)-1, true
 	case unqualified:
 		return byName(column)
 	default:
@@ -777,11 +777,11 @@ func (c *Query) derivedAggregate(ctx context.Context, conn *DB, format, column s
 
 	// A column added to the select list, or one beside a whole table, may
 	// share its name with another column, and a JSON path has none.
-	if added || wildcard || c.columns[i].output() == "" {
-		c.columns[i] = c.columns[i].as("laravel_value")
+	if added || wildcard || q.columns[i].output() == "" {
+		q.columns[i] = q.columns[i].as("laravel_value")
 	}
 
-	return byName(c.columns[i].output())
+	return byName(q.columns[i].output())
 }
 
 // withoutTable returns column without its table, as votes for posts.votes,
