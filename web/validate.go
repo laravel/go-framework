@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"fmt"
 	"io"
@@ -15,6 +16,16 @@ import (
 	"go.laravel.com/internal/querycheck"
 	"go.laravel.com/validation"
 )
+
+type validationRequestKey struct{}
+
+// RequestFrom returns the request associated with a validation rule's context.
+// It returns nil and false when the context carries no request.
+func RequestFrom(ctx context.Context) (*Request, bool) {
+	r, ok := ctx.Value(validationRequestKey{}).(*Request)
+
+	return r, ok
+}
 
 // Validate binds request body input into a new value of type T (as
 // [Request.Bind] does) and validates it against the struct's rules. Validate
@@ -629,7 +640,7 @@ func (r *Request) QueryInto(dst any, fields ...validation.FieldRules) error {
 }
 
 func (r *Request) validateQuery(dst any, data map[string]any, invalid map[jsontext.Pointer]validation.Failure, fields []validation.FieldRules) (validation.Errors, *querycheck.Tracker, error) {
-	ctx, tracker := querycheck.With(r.Context())
+	ctx, tracker := querycheck.With(context.WithValue(r.Context(), validationRequestKey{}, r))
 	failed, err := validation.Validator{}.Validate(ctx, validation.Input{
 		Data:               data,
 		Target:             dst,
@@ -880,7 +891,7 @@ func (r *Request) check(dst any, validate bool, fields []validation.FieldRules) 
 		failed = input.Mismatches()
 	} else {
 		var err error
-		if failed, err = (validation.Validator{}).Validate(r.Context(), input); err != nil {
+		if failed, err = (validation.Validator{}).Validate(context.WithValue(r.Context(), validationRequestKey{}, r), input); err != nil {
 			return err
 		}
 	}

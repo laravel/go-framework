@@ -1715,6 +1715,8 @@ return &validation.Failure{
 }
 ```
 
+In a custom rule, `web.RequestFrom(ctx)` returns the request during body or query validation, so the rule can read request data such as the client's IP address. Check the returned boolean if the rule can also run outside a request.
+
 Like the built-in rules, a custom rule skips a field that's missing, blank, or `null`. To check those values too, give the rule an `Implicit() bool` method that returns `true`.
 
 <a name="querying-the-database"></a>
