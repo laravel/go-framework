@@ -178,6 +178,60 @@ func TestTransformRunsBeforeConfirmedCustomDynamicAndCrossFieldRules(t *testing.
 	}).AssertStatus(http.StatusUnprocessableEntity).AssertInvalid("email", "backup_email", "badge", "note")
 }
 
+type textTransformForm struct {
+	SKU      string `json:"sku" transform:"uppercase"`
+	Slug     string `json:"slug" transform:"lowercase"`
+	Username string `json:"username" transform:"uppercase"`
+	Handle   string `json:"handle" transform:"lowercase"`
+}
+
+func (f *textTransformForm) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.SKU, rule.Regex(`^[A-Z]{3}-[0-9]{4}$`)),
+		rule.Field(&f.Slug, rule.StartsWith("post-"), rule.EndsWith("-draft")),
+		rule.Field(&f.Username, rule.NotRegex(`^ROOT`), rule.DoesntStartWith("ADMIN")),
+		rule.Field(&f.Handle, rule.DoesntEndWith("-bot")),
+	)
+}
+
+func TestTransformRunsBeforeRegexAndAffixRules(t *testing.T) {
+	c := client(t, func(r *web.Request) *web.Response {
+		form, err := r.Validate[textTransformForm]()
+		if err != nil {
+			return web.Fail(err)
+		}
+
+		return web.JSON(form)
+	}).WithHeader("Accept", "application/json")
+
+	// Regex, StartsWith, and EndsWith accept the values the handler receives.
+	c.PostJSON("/", map[string]any{
+		"sku":      "abc-1234",
+		"slug":     "POST-Intro-DRAFT",
+		"username": "taylor",
+		"handle":   "Taylor",
+	}).AssertOK().AssertJSON(map[string]any{
+		"sku":      "ABC-1234",
+		"slug":     "post-intro-draft",
+		"username": "TAYLOR",
+		"handle":   "taylor",
+	})
+
+	// NotRegex, DoesntStartWith, and DoesntEndWith reject them too.
+	c.PostJSON("/", map[string]any{
+		"sku":      "ABC-1234",
+		"slug":     "post-intro-draft",
+		"username": "root",
+		"handle":   "Deploy-BOT",
+	}).AssertStatus(http.StatusUnprocessableEntity).AssertInvalid("username", "handle")
+	c.PostJSON("/", map[string]any{
+		"sku":      "ABC-1234",
+		"slug":     "post-intro-draft",
+		"username": "admin1",
+		"handle":   "taylor",
+	}).AssertStatus(http.StatusUnprocessableEntity).AssertInvalid("username")
+}
+
 type bindTransformItem struct {
 	SKU   string  `json:"sku" transform:"uppercase"`
 	Email *string `json:"email" transform:"lowercase"`
