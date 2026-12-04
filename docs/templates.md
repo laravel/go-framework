@@ -660,7 +660,7 @@ Values often need formatting before they reach the page, like a date in your cus
 | --- | --- |
 | `upper`, `lower` | The value's text in upper or lower case. |
 | `title` | Each word capitalized: `{{title "a nice title"}}` is `A Nice Title`. |
-| `date` | A `time.Time` in a [layout](https://pkg.go.dev/time#pkg-constants), `January 2, 2006` unless you give another: `{{date "Jan 2, 15:04" .PlacedAt}}`. Give a location after the layout to show it there: `{{date "Jan 2, 15:04" "America/Chicago" .PlacedAt}}`. Leave the location out for a `date` column, which holds a day rather than a moment. |
+| `date` | A `time.Time` in a [layout](https://pkg.go.dev/time#pkg-constants), `January 2, 2006` unless you give another: `{{date "Jan 2, 15:04" .PlacedAt}}`. Give a location after the layout to show it there, as a name or a `*time.Location`: `{{date "Jan 2, 15:04" "America/Chicago" .PlacedAt}}` or `{{date "Jan 2, 15:04" .User.Location .PlacedAt}}`. Leave the location out for a `date` column, which holds a day rather than a moment. |
 | `forHumans` | How long ago, or until, a time is: `3 minutes ago`, or `in 2 hours`. |
 | `compactForHumans` | How long ago, or until, a time is, with an abbreviated unit: `{{compactForHumans .CreatedAt}}` renders `3m ago` instead of `3 minutes ago`. |
 | `now` | The current time on the application's clock, which [time travel](testing.md#time-travel) moves in tests: `{{date "2006" now}}`. |

@@ -38,15 +38,34 @@ func formatDate(args ...any) (string, error) {
 		}
 	}
 	if len(options) > 1 {
-		name, _ := options[1].(string)
-		location, err := time.LoadLocation(name)
+		location, err := locationOf(options[1])
 		if err != nil {
-			return "", fmt.Errorf("%v isn't a location, such as UTC or America/Chicago", options[1])
+			return "", err
 		}
 		t = t.In(location)
 	}
 
 	return t.Format(layout), nil
+}
+
+// locationOf returns the location a view gives date: a name, such as
+// "America/Chicago", or a *time.Location, such as a user's.
+func locationOf(value any) (*time.Location, error) {
+	switch location := value.(type) {
+	case string:
+		loaded, err := time.LoadLocation(location)
+		if err != nil {
+			return nil, fmt.Errorf("%v isn't a location, such as UTC or America/Chicago", location)
+		}
+		return loaded, nil
+	case *time.Location:
+		if location == nil {
+			return nil, fmt.Errorf("the location is a nil *time.Location")
+		}
+		return location, nil
+	}
+
+	return nil, fmt.Errorf("the location must be a name, such as UTC or America/Chicago, or a *time.Location, not %T", value)
 }
 
 // forHumans says how long ago, or until, a time is, or nothing for a nil or

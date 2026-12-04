@@ -56,6 +56,7 @@ func TestFormattingFunctions(t *testing.T) {
 		{"date in its default layout", `{{date .}}`, createdAt, "October 5, 2026"},
 		{"date in a layout", `{{. | date "Jan 2, 15:04"}}`, createdAt, "Oct 5, 02:30"},
 		{"date in a location", `{{date "Jan 2, 15:04" "America/Chicago" .}}`, createdAt, "Oct 4, 21:30"},
+		{"date in a *time.Location", `{{date "Jan 2, 15:04" .Location .At}}`, map[string]any{"Location": time.FixedZone("CDT", -5*60*60), "At": createdAt}, "Oct 4, 21:30"},
 		{"date of a nil time", `[{{date .}}]`, (*time.Time)(nil), "[]"},
 		{"date of a time's pointer", `{{date .}}`, &createdAt, "October 5, 2026"},
 		{"forHumans", `{{forHumans .}}`, time.Now().Add(-3*time.Minute - time.Second), "3 minutes ago"},
@@ -221,6 +222,8 @@ func TestListFunctionsExplainMistakes(t *testing.T) {
 		{"a list that isn't one", `{{first .}}`, "text", "a list is needed, not string"},
 		{"seq with no step", `{{seq 1 0 5}}`, nil, "seq's step can't be 0"},
 		{"date of text", `{{date .}}`, "2026-10-05", "a time.Time or date.Date is needed, not string"},
+		{"date in a nil location", `{{date "Jan 2, 15:04" . now}}`, (*time.Location)(nil), "the location is a nil *time.Location"},
+		{"date in a number for a location", `{{date "Jan 2, 15:04" 5 now}}`, nil, "the location must be a name, such as UTC or America/Chicago, or a *time.Location, not int"},
 		{"sum of a decimal and a float", `{{sum .}}`, []any{numeric.MustParse("1.5"), 0.25}, "sum can't add a float to a numeric.Decimal exactly"},
 	}
 	for _, test := range tests {
