@@ -3,6 +3,7 @@ package view_test
 import (
 	"html"
 	"html/template"
+	"io"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -133,6 +134,8 @@ func TestListFunctions(t *testing.T) {
 		{"join a nil list", `[{{join ", " .}}]`, []string(nil), "[]"},
 		{"first", `{{first .}}`, []string{"a", "b"}, "a"},
 		{"last", `{{last .}}`, []string{"a", "b"}, "b"},
+		{"ends of an array pointer", `{{first .}}/{{last .}}`, &[2]int{7, 11}, "7/11"},
+		{"last of a nil pointer", `{{with last .}}{{.}}{{else}}none{{end}}`, (*[]int)(nil), "none"},
 		{"first of an empty list", `{{with first .}}{{.}}{{else}}none{{end}}`, []string{}, "none"},
 		{"sort numbers as numbers", `{{sort . | join " "}}`, []int{10, 9, 100}, "9 10 100"},
 		{"sort by a field, nil first", `{{range sort "Author.Name" .}}{{.Number}}{{end}}`, orders, "321"},
@@ -161,6 +164,19 @@ func TestListFunctions(t *testing.T) {
 		got, err := render(t, false, test.source, test.data)
 		if err != nil || got != test.want {
 			t.Errorf("%s: %s rendered %q, %v, want %q", test.name, test.source, got, err, test.want)
+		}
+	}
+}
+
+func BenchmarkFirstAndLast(b *testing.B) {
+	page := template.Must(template.New("page").Funcs(view.Funcs(b.Context())).Parse(`{{first .}} / {{last .}}`))
+	items := make([]int, 1000)
+	for i := range items {
+		items[i] = i
+	}
+	for b.Loop() {
+		if err := page.Execute(io.Discard, items); err != nil {
+			b.Fatal(err)
 		}
 	}
 }
