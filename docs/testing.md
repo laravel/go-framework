@@ -935,6 +935,7 @@ Each subsystem's guide covers its fake and assertions:
 - [Notifications](notifications.md#testing) (`notificationtest.New`)
 - [Processes](processes.md#testing) (`processtest.New`)
 - [Queues](queues.md#faking-the-queue) (`queuetest.New`)
+- [Redis](redis.md#testing) (`redistest.New`)
 - [Slack](slack.md#testing) (`slacktest.New`)
 - [SMS](sms.md#testing) (`smstest.New`)
 
