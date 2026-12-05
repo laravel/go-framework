@@ -309,9 +309,8 @@ func isInteger(t reflect.Type) bool {
 // relation returns the relationship called name. It panics when the model
 // has none by that name, naming the ones it has, as field does for columns.
 func (s *schema) relation(name string) *relation {
-	i := slices.IndexFunc(s.relations, func(r *relation) bool { return r.name == name })
-	if i >= 0 {
-		return s.relations[i]
+	if r, ok := s.relationByName[name]; ok {
+		return r
 	}
 
 	if len(s.relations) == 0 {
@@ -599,8 +598,21 @@ func keyValue(v reflect.Value) (any, bool) {
 // types, such as an int64 ID and the int64 or []byte that a driver scans a
 // column of keys into.
 func keyString(value any) string {
-	if b, ok := value.([]byte); ok {
-		return string(b)
+	switch v := value.(type) {
+	case int64:
+		return strconv.FormatInt(v, 10)
+	case int:
+		return strconv.Itoa(v)
+	case string:
+		return v
+	case []byte:
+		return string(v)
+	case uint64:
+		return strconv.FormatUint(v, 10)
+	case int32:
+		return strconv.FormatInt(int64(v), 10)
+	case uint:
+		return strconv.FormatUint(uint64(v), 10)
 	}
 
 	return fmt.Sprint(value)

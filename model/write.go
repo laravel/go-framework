@@ -250,7 +250,7 @@ func (s *schema) create(ctx context.Context, v reflect.Value) error {
 	stamp(v, s.createdAt, at, true)
 	stamp(v, s.updatedAt, at, true)
 
-	values := db.Values{}
+	values := make(db.Values, len(s.fields))
 	for _, f := range s.fields {
 		value := f.Value(v)
 		if value.IsZero() && (f.fallback || f.Column == s.key.Column) {
@@ -811,7 +811,7 @@ func (s *schema) insert(ctx context.Context, v reflect.Value, values db.Values) 
 		return s.insertDefaults(ctx, conn, v)
 	}
 	if returns(conn) {
-		return db.Table(s.table).Select(s.columnNames...).InsertReturningInto(ctx, v.Addr().Interface(), values)
+		return s.returningQuery.InsertReturningInto(ctx, v.Addr().Interface(), values)
 	}
 
 	key, ok := values[s.key.Column]
