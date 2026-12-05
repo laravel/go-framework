@@ -91,6 +91,14 @@ func StartOfWeek(t time.Time) time.Time {
 	return time.Date(year, month, day-sinceMonday, 0, 0, 0, 0, t.Location())
 }
 
+// EndOfWeek returns the last nanosecond of the Sunday that ends t's week in t's
+// location. Together, [StartOfWeek] and EndOfWeek bound a full calendar week.
+func EndOfWeek(t time.Time) time.Time {
+	year, month, day := StartOfWeek(t).Date()
+
+	return EndOfDay(time.Date(year, month, day+6, 0, 0, 0, 0, t.Location()))
+}
+
 // FirstOfMonth returns midnight on the first day of t's month in t's location.
 func FirstOfMonth(t time.Time) time.Time {
 	year, month, _ := t.Date()
