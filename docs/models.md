@@ -759,6 +759,36 @@ func Show(r *web.Request) *web.Response {
 
 This works across `belongs_to_many` relationships too (for example, `/teams/{team}/members/{user}`), matching only members of that team.
 
+A handler that calls `model.FromRoute` on the child still loads a post of any user. To make the safe form the only form, scope the child on the route. For a resource, call `ScopeBindings` on the group. Each resource then finds its model through the relationship named like the resource, of the model in the parameter before it:
+
+```go
+route.Prefix("/users/{user}").ScopeBindings().Resource("posts", routing.Resource{Show: posts.Show})
+```
+
+For another route, or a relationship with another name, name both with `ScopeBinding`: `route.Prefix("/users/{user}").ScopeBinding("post", "articles").Get("/posts/{post}", posts.Show)`.
+
+After that, `model.FromRoute` and `model.FromRouteBy` panic for that parameter, and so does `Query[T]().FromRoute`. Use `model.FromRouteIn`, which finds the child through its parent:
+
+```go
+func Show(r *web.Request) *web.Response {
+	user, err := model.FromRoute[models.User](r, "user")
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	post, err := model.FromRouteIn[models.Post](r, &user, "post")
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	return inertia.Render("Posts/Show", inertia.Props{"user": user, "post": post})
+}
+```
+
+`FromRouteIn` returns a `404` for another user's post, as `Related` does. It returns a `404` too when `&user` is not the user in the URL, so a handler can't pass the wrong parent. A builder from `Related` may still call `FromRoute`, with more clauses if you like.
+
+Routing can't look up your models, so a wrong relationship name, or one that holds another type, fails on the first request that reaches the handler. A route without a scope makes `FromRouteIn` panic. A type that wraps the request must forward its `RouteScope` and `RouteField` methods, or embed `*web.Request`. Without them, the checks can't see the scope.
+
 <a name="creating-models"></a>
 ## Creating models
 

@@ -35,6 +35,9 @@ type Builder[T any] struct {
 	// unioned reports whether the query has a union, whose order names the
 	// columns without the table.
 	unioned bool
+	// related marks a builder from [Related], which starts inside one
+	// parent's relationship.
+	related bool
 }
 
 // Query starts a new [Builder] for model type T:

@@ -619,6 +619,16 @@ route.Prefix("/photos/{photo}").Name("photos.").Resource("comments", routing.Res
 })
 ```
 
+To make sure a handler finds a comment only through its photo, call `ScopeBindings` on the group. Each resource on it finds its model through the relationship named like the resource (`comments`), of the model in the parameter before it (`photo`). `model.FromRoute` then panics for `comment`, and `model.FromRouteIn` returns a `404` for a comment of another photo. To learn more, check out the models guide's section on [nested models](models.md#nested-models):
+
+```go
+route.Prefix("/photos/{photo}").ScopeBindings().Name("photos.").Resource("comments", routing.Resource{
+	Show: comments.Show,
+})
+```
+
+A resource whose group has no parameter in its prefix is not scoped. For a route that isn't a resource, or a relationship with another name, use `ScopeBinding("comment", "replies")` on a router or a route.
+
 Once a comment exists, its own ID is often enough to find it, without the photo's ID in front. If you'd like shorter URIs in that case, register the actions on a single comment as a resource of their own. The routes for listing and storing comments stay under the photo, because they need to know which photo the comments belong to:
 
 ```go

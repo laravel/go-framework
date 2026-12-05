@@ -3,6 +3,7 @@ package routing_test
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"log/slog"
 	"mime/multipart"
 	"net/http"
@@ -790,6 +791,220 @@ func TestAConstraintOnAMissingParameterStopsTheApplication(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "/fine") {
 		t.Errorf("a router's constraint on a parameter a route lacks is an error: %v", err)
+	}
+}
+
+func TestScopesReachTheRoutesThatDeclareTheParameter(t *testing.T) {
+	seen := map[string]map[string]web.Scope{}
+	record := func(name string) web.Handler {
+		return func(r *web.Request) *web.Response {
+			seen[name] = r.Route().Scopes
+
+			return web.Text(name)
+		}
+	}
+	router := routing.New()
+	teams := router.Prefix("/teams/{team}").ScopeBinding("room", "rooms")
+	teams.Get("/rooms/{room}", record("show"))
+	teams.Get("/members", record("members"))
+	teams.Get("/rooms/{room}/seats/{seat}", record("seat"))
+	teams.Get("/chambers/{room}", record("own")).ScopeBinding("room", "chambers")
+	router.Get("/rooms/{room}/seats/{seat}", record("bare")).ScopeBinding("seat", "seats")
+	handler, err := router.Handler()
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := webtest.New(t, kernel(handler, router))
+
+	client.Get("/teams/1/rooms/2").AssertSee("show")
+	client.Get("/teams/1/members").AssertSee("members")
+	client.Get("/teams/1/rooms/2/seats/3").AssertSee("seat")
+	client.Get("/teams/1/chambers/2").AssertSee("own")
+	client.Get("/rooms/2/seats/3").AssertSee("bare")
+
+	want := map[string]map[string]web.Scope{
+		"show":    {"room": {Relationship: "rooms", Parent: "team"}},
+		"members": nil,
+		// The group's scope reaches the room of a longer path and leaves
+		// the route's own parameter alone.
+		"seat": {"room": {Relationship: "rooms", Parent: "team"}},
+		// A route's scope overrides the group's for the same parameter.
+		"own": {"room": {Relationship: "chambers", Parent: "team"}},
+		// A route's scope on its own parameter has the parameter before it
+		// as its parent.
+		"bare": {"seat": {Relationship: "seats", Parent: "room"}},
+	}
+	if diff := cmp.Diff(want, seen); diff != "" {
+		t.Errorf("Route().Scopes (-want +got):\n%s", diff)
+	}
+}
+
+func TestRequestRouteScopeNamesTheRelationshipAndTheParent(t *testing.T) {
+	var relation, parent, other string
+	router := routing.New()
+	router.Get("/teams/{team}/rooms/{room}", func(r *web.Request) *web.Response {
+		relation, parent = r.RouteScope("room")
+		other, _ = r.RouteScope("team")
+
+		return web.Text("ok")
+	}).ScopeBinding("room", "rooms")
+	handler, err := router.Handler()
+	if err != nil {
+		t.Fatal(err)
+	}
+	webtest.New(t, kernel(handler, router)).Get("/teams/1/rooms/2").AssertOK()
+
+	if relation != "rooms" || parent != "team" || other != "" {
+		t.Errorf("RouteScope = (%q, %q) for room and %q for team, want (rooms, team) and none", relation, parent, other)
+	}
+}
+
+func TestAGroupOfResourcesScopesEachToItsParent(t *testing.T) {
+	seen := map[string]map[string]web.Scope{}
+	record := func(name string) web.Handler {
+		return func(r *web.Request) *web.Response {
+			seen[name] = r.Route().Scopes
+
+			return web.Text(name)
+		}
+	}
+	router := routing.New()
+	teams := router.Prefix("/teams/{team}").ScopeBindings()
+	teams.Resource("rooms", routing.Resource{Index: record("index"), Show: record("show"), Update: record("update")})
+	teams.Resource("blog-posts", routing.Resource{Show: record("blog")})
+	teams.Resource("desks", routing.Resource{Show: record("desk"), Parameter: "slug"})
+	teams.ScopeBinding("room", "chambers").Resource("rooms", routing.Resource{Destroy: record("destroy")})
+	handler, err := router.Handler()
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := webtest.New(t, kernel(handler, router))
+
+	client.Get("/teams/1/rooms").AssertSee("index")
+	client.Get("/teams/1/rooms/2").AssertSee("show")
+	client.Put("/teams/1/rooms/2", nil).AssertSee("update")
+	client.Get("/teams/1/blog-posts/2").AssertSee("blog")
+	client.Get("/teams/1/desks/2").AssertSee("desk")
+	client.Delete("/teams/1/rooms/2").AssertSee("destroy")
+
+	want := map[string]map[string]web.Scope{
+		"index":  nil,
+		"show":   {"room": {Relationship: "rooms", Parent: "team"}},
+		"update": {"room": {Relationship: "rooms", Parent: "team"}},
+		"blog":   {"blog_post": {Relationship: "blog_posts", Parent: "team"}},
+		"desk":   {"slug": {Relationship: "desks", Parent: "team"}},
+		// A relationship that the router names wins over the resource's name.
+		"destroy": {"room": {Relationship: "chambers", Parent: "team"}},
+	}
+	if diff := cmp.Diff(want, seen); diff != "" {
+		t.Errorf("Route().Scopes (-want +got):\n%s", diff)
+	}
+}
+
+func TestAResourceWithoutAParentIsNotScoped(t *testing.T) {
+	var seen map[string]web.Scope
+	router := routing.New()
+	router.ScopeBindings().Resource("photos", routing.Resource{Show: func(r *web.Request) *web.Response {
+		seen = r.Route().Scopes
+
+		return web.Text("photo")
+	}})
+	handler, err := router.Handler()
+	if err != nil {
+		t.Fatal(err)
+	}
+	webtest.New(t, kernel(handler, router)).Get("/photos/1").AssertSee("photo")
+
+	if seen != nil {
+		t.Errorf("Route().Scopes of a resource without a parent = %v, want none", seen)
+	}
+}
+
+func TestAResourceOnAGroupWithoutScopeBindingsIsNotScoped(t *testing.T) {
+	var seen map[string]web.Scope
+	router := routing.New()
+	router.Prefix("/teams/{team}").Resource("rooms", routing.Resource{Show: func(r *web.Request) *web.Response {
+		seen = r.Route().Scopes
+
+		return web.Text("room")
+	}})
+	handler, err := router.Handler()
+	if err != nil {
+		t.Fatal(err)
+	}
+	webtest.New(t, kernel(handler, router)).Get("/teams/1/rooms/2").AssertSee("room")
+
+	if seen != nil {
+		t.Errorf("Route().Scopes of a resource without ScopeBindings = %v, want none", seen)
+	}
+}
+
+func TestAScopeWithoutAParentStopsTheApplication(t *testing.T) {
+	router := routing.New()
+	router.Get("/photos/{photo}", say("photo")).ScopeBinding("photo", "photos")
+	if _, err := router.Handler(); err == nil || !strings.Contains(err.Error(), `it scopes the parameter "photo" to its parent, but no parameter comes before it`) {
+		t.Fatalf("Handler() = %v, want the missing parent named", err)
+	}
+
+	router = routing.New()
+	router.ScopeBinding("photo", "photos").Get("/photos/{photo}", say("photo"))
+	if _, err := router.Handler(); err == nil || !strings.Contains(err.Error(), "no parameter comes before it") {
+		t.Fatalf("Handler() = %v, want the missing parent named", err)
+	}
+}
+
+func TestEachScopedParameterHasTheParameterBeforeItAsItsParent(t *testing.T) {
+	var seen map[string]web.Scope
+	router := routing.New()
+	router.Prefix("/teams/{team}").ScopeBinding("room", "rooms").ScopeBinding("seat", "seats").
+		Get("/rooms/{room}/seats/{seat}", func(r *web.Request) *web.Response {
+			seen = r.Route().Scopes
+
+			return web.Text("seat")
+		})
+	handler, err := router.Handler()
+	if err != nil {
+		t.Fatal(err)
+	}
+	webtest.New(t, kernel(handler, router)).Get("/teams/1/rooms/2/seats/3").AssertSee("seat")
+
+	want := map[string]web.Scope{
+		"room": {Relationship: "rooms", Parent: "team"},
+		"seat": {Relationship: "seats", Parent: "room"},
+	}
+	if diff := cmp.Diff(want, seen); diff != "" {
+		t.Errorf("Route().Scopes (-want +got):\n%s", diff)
+	}
+}
+
+func TestAScopeOnAMissingParameterStopsTheApplication(t *testing.T) {
+	router := routing.New()
+	router.Get("/users/{user}", say("user")).ScopeBinding("post", "posts")
+	router.ScopeBinding("team", "teams").Get("/fine", say("fine"))
+
+	_, err := router.Handler()
+	if err == nil || !strings.Contains(err.Error(), `GET /users/{user}: it scopes the parameter "post", but the route has no such parameter`) {
+		t.Fatalf("Handler() = %v, want the missing parameter named", err)
+	}
+	if strings.Contains(err.Error(), "/fine") {
+		t.Errorf("a router's scope on a parameter a route lacks is an error: %v", err)
+	}
+}
+
+func TestAScopeWithoutARelationshipPanicsAndNamesTheParameter(t *testing.T) {
+	for name, scope := range map[string]func(){
+		"router": func() { routing.New().ScopeBinding("room", "") },
+		"route":  func() { routing.New().Get("/teams/{team}/rooms/{room}", say("x")).ScopeBinding("room", "") },
+	} {
+		func() {
+			defer func() {
+				got := fmt.Sprint(recover())
+				if !strings.Contains(got, `ScopeBinding("room", "") needs the name of the parent's relationship`) {
+					t.Errorf("%s: ScopeBinding with no relationship panicked with %q, want the parameter and the missing relationship named", name, got)
+				}
+			}()
+			scope()
+		}()
 	}
 }
 

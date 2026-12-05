@@ -129,6 +129,9 @@ func (d *dispatcher) add(route *Route) error {
 	if err := route.checkWheres(params); err != nil {
 		return err
 	}
+	if err := route.checkScopes(params); err != nil {
+		return err
+	}
 
 	// A pattern without a method answers them all.
 	methods := route.methods

@@ -128,9 +128,24 @@ type Route struct {
 	// Fields maps route parameter names to their explicit model binding
 	// columns (for example, "{post:slug}" maps "post" to "slug").
 	Fields map[string]string
+	// Scopes maps the route parameters that are scoped to a parent (with
+	// ScopeBinding or ScopeBindings) to their [Scope].
+	Scopes map[string]Scope
 	// JSON reports whether the route always renders errors as JSON regardless
 	// of the Accept header.
 	JSON bool
+}
+
+// Scope tells how a route parameter's model is found from its parent: the
+// parameter "room" of /teams/{team}/rooms/{room} may have the relationship
+// "rooms" and the parent parameter "team".
+type Scope struct {
+	// Relationship names the parent model's relationship that holds the
+	// parameter's model.
+	Relationship string
+	// Parent names the route parameter that holds the parent model: the
+	// parameter before the scoped one.
+	Parent string
 }
 
 // NoLimit disables a limit in [Limits], such as for a route that streams its
@@ -215,6 +230,15 @@ func (r *Request) Route() Route {
 // if none was specified.
 func (r *Request) RouteField(param string) string {
 	return r.state.route.Fields[param]
+}
+
+// RouteScope returns the relationship that finds the model of the route's
+// parameter param from its parent, and the name of the route parameter that
+// holds the parent. Both are "" if the parameter isn't scoped.
+func (r *Request) RouteScope(param string) (relation, parent string) {
+	scope := r.state.route.Scopes[param]
+
+	return scope.Relationship, scope.Parent
 }
 
 // SetRoute records the matched [Route] on r. The router calls SetRoute during
