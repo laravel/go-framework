@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -261,5 +262,56 @@ func TestAnotherBuildKeepsItsOwnManifest(t *testing.T) {
 	}
 	if v.Build("build") != v {
 		t.Error("Build made another Vite for its own build directory")
+	}
+}
+
+func TestAnotherBuildUsesTheDevelopmentServer(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "hot"), "http://localhost:5173")
+	v := vite.New(dir)
+
+	want := strings.Join([]string{
+		`<script type="module" src="http://localhost:5173/@vite/client"></script>`,
+		`<script type="module" src="http://localhost:5173/resources/js/admin.ts"></script>`,
+	}, "\n")
+	if got := tags(t, v.Build("admin-build"), "resources/js/admin.ts"); got != want {
+		t.Errorf("while the server runs, tags for the admin build are\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestAnotherBuildWithoutAManifestIsAnError(t *testing.T) {
+	dir := t.TempDir()
+	build(t, dir, "app.js", 1)
+	v := vite.New(dir)
+
+	if _, err := v.Build("admin-build").Tags(context.Background(), "resources/js/admin.ts"); !errors.Is(err, vite.ErrNoManifest) {
+		t.Errorf("without the admin build, Tags returned %v", err)
+	}
+	if got := tags(t, v); got != `<script type="module" src="/build/assets/app.js"></script>` {
+		t.Errorf("tags for the default build are %s", got)
+	}
+}
+
+func TestBuildIsSafeForConcurrentUse(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "admin-build", ".vite", "manifest.json"), `{"resources/js/admin.ts": {"file": "assets/admin.js"}}`)
+	v := vite.New(dir)
+
+	builds := make([]*vite.Vite, 16)
+	var wg sync.WaitGroup
+	for i := range builds {
+		wg.Go(func() {
+			builds[i] = v.Build("admin-build")
+			if _, err := builds[i].Tags(context.Background(), "resources/js/admin.ts"); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+
+	for _, build := range builds {
+		if build != builds[0] {
+			t.Fatal("concurrent calls to Build made more than one Vite for a directory")
+		}
 	}
 }

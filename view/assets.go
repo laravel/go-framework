@@ -37,8 +37,9 @@ func VendorAsset(ctx context.Context, namespace, name string) string {
 	return link
 }
 
-// viteTags renders the tags that load Vite entry points. Without a build, it
-// renders a comment and logs a warning, so pages still render, as in tests.
+// viteTags renders the tags that load entry points from the assets build, as the
+// vite and viteBuild helpers do. Without a build, it renders a comment and logs
+// a warning, so pages still render, as in tests.
 // While the development server runs in debug mode, the page also reloads
 // when the application restarts or a view changes.
 func viteTags(ctx context.Context, assets *vite.Vite, entries []string) (template.HTML, error) {

@@ -145,6 +145,7 @@ func viewApp(debug bool) laravel.Options {
 			route.View("/broken", "broken", nil)
 			route.View("/assets", "assets", nil)
 			route.View("/secure", "secure", nil).Middleware(web.MiddlewareFunc(contentSecurityPolicy))
+			route.View("/admin", "admin", nil).Middleware(web.MiddlewareFunc(contentSecurityPolicy))
 			route.Get("/forbidden", func(*web.Request) *web.Response { return web.Abort(http.StatusForbidden) })
 			route.Get("/teapot", func(*web.Request) *web.Response { return web.Abort(http.StatusTeapot) })
 			route.Get("/fails", func(*web.Request) *web.Response { return web.Fail(os.ErrPermission) })
@@ -548,18 +549,32 @@ func TestTheLiveReloadScriptGetsTheRequestsNonce(t *testing.T) {
 
 func TestViewsLoadAnotherViteBuild(t *testing.T) {
 	dir := t.TempDir()
-	manifest := filepath.Join(dir, "public", "admin-build", ".vite", "manifest.json")
-	if err := os.MkdirAll(filepath.Dir(manifest), 0o755); err != nil {
-		t.Fatal(err)
+	writeManifest := func(build, manifest string) {
+		t.Helper()
+		path := filepath.Join(dir, "public", build, ".vite", "manifest.json")
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(manifest), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := os.WriteFile(manifest, []byte(`{"resources/js/admin.ts": {"file": "assets/admin-5e6f.js"}}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeManifest("build", `{"resources/js/app.tsx": {"file": "assets/app.js"}}`)
 	t.Chdir(dir)
+	defaultTags := `<script type="module" src="/build/assets/app.js" nonce="r4nd0m"></script>|`
 
+	// Without the admin build, the page still renders, as vite's does.
 	client := laraveltest.New(t, viewApp(false))
-	html, err := view.Render(client.Context(), "admin", nil)
-	if want := `<script type="module" src="/admin-build/assets/admin-5e6f.js"></script>`; string(html) != want || err != nil {
-		t.Errorf("viteBuild rendered %q, %v, want %q", html, err, want)
-	}
+	client.Get("/admin").AssertOK().AssertSee(defaultTags + "<!-- Vite manifest not found -->")
+
+	writeManifest("admin-build", `{
+		"resources/css/admin.css": {"file": "assets/admin.css"},
+		"resources/js/admin.ts": {"file": "assets/admin.js"}
+	}`)
+	// A new application, since outside debug mode the first answer is kept.
+	client = laraveltest.New(t, viewApp(false))
+	client.Get("/admin").AssertOK().
+		AssertSee(defaultTags).
+		AssertSee(`<link rel="stylesheet" href="/admin-build/assets/admin.css" nonce="r4nd0m">`).
+		AssertSee(`<script type="module" src="/admin-build/assets/admin.js" nonce="r4nd0m"></script>`)
 }
