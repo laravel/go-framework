@@ -373,7 +373,7 @@ laravel schema:dump --database=testing --prune
 ```
 
 > [!WARNING]
-> Migration squashing supports PostgreSQL, MySQL, MariaDB, and SQLite, and uses the database's command-line client (`pg_dump` and `psql`, `mysqldump` and `mysql`, or `sqlite3`). Install the client on any machine that dumps or loads a schema, including CI and production servers. In-memory SQLite test databases load the schema file directly without the client.
+> Migration squashing supports PostgreSQL, MySQL, MariaDB, and SQLite, and uses the database's command-line client (`pg_dump` and `psql`, `mysqldump` and `mysql`, `mariadb-dump` and `mariadb`, or `sqlite3`). On MariaDB, Laravel runs `mariadb-dump` and `mariadb`, the names that MariaDB 11's client installs, and falls back to `mysqldump` and `mysql` when only those are installed. Install the client on any machine that dumps or loads a schema, including CI and production servers. In-memory SQLite test databases load the schema file directly without the client.
 
 <a name="testing"></a>
 ## Testing
