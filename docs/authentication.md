@@ -519,7 +519,7 @@ func Web(route *routing.Router, cfg *config.Config) {
 <a name="redirecting-guests"></a>
 ### Redirecting guests
 
-`Authenticate` sends a guest to the route named [`login`](#naming-pages). If the guest was visiting a page with `GET`, `Authenticate` stores that page's URL in the session, so `auth.RedirectIntended` can send them there once they log in. A request that expects JSON, or an application without a `login` route, gets a `401` instead.
+`Authenticate` sends a guest to the route named [`login`](#naming-pages). `Authenticate` stores the URL of the page the guest was visiting in the session, so `auth.RedirectIntended` can send them there once they log in. When the guest submitted a form instead, it stores the page the form was on: the one the `Referer` header names if it's on your site, or else the last page the session recorded. A request that expects JSON, or an application without a `login` route, gets a `401` instead.
 
 A handler or a form may also send a guest to the login page by failing with `auth.ErrUnauthenticated`.
 

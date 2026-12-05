@@ -29,10 +29,12 @@
 package auth
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net/http"
 	"reflect"
+	"strings"
 
 	"go.laravel.com/internal/authguard"
 	"go.laravel.com/urls"
@@ -108,8 +110,8 @@ func Authenticated(ctx context.Context) error {
 // ErrUnauthenticated is returned when a guest attempts to access a resource
 // that requires an authenticated user. Requests expecting JSON receive HTTP
 // 401 Unauthorized. Browser requests redirect to the route named "login" when
-// one is registered, and GET requests save the target URL in the session so
-// [RedirectIntended] can return the user there after login.
+// one is registered, saving the target URL in the session so [RedirectIntended]
+// can return the user there after login.
 var ErrUnauthenticated error = unauthenticated{}
 
 type unauthenticated struct{}
@@ -124,6 +126,20 @@ func (unauthenticated) Respond(r *web.Request) *web.Response {
 	rememberIntended(r)
 
 	return web.RedirectRoute("login")
+}
+
+// previousPage returns the page the request came from, as Laravel's
+// url()->previous() does: the Referer header, then the session's previous URL,
+// then the home page. The Referer names the page even after visits the session
+// doesn't record, such as Inertia's, but one from another site is skipped, so
+// that site can't choose where the user lands after logging in.
+func previousPage(r *web.Request) string {
+	root := r.Root()
+	if referer := r.Header.Get("Referer"); referer == root || strings.HasPrefix(referer, root+"/") {
+		return referer
+	}
+
+	return cmp.Or(r.Session().PreviousURL(), root+"/")
 }
 
 // guardOf returns the request's guard for users of type U. It panics when

@@ -256,6 +256,7 @@ func routes() func(route *routing.Router, cfg *config.Config) {
 
 				return web.Text("Hello, " + user.Name)
 			}).Name("dashboard")
+			route.Post("/notes", func(*web.Request) *web.Response { return web.Text("saved") })
 			route.Middleware(auth.RequireVerifiedEmail{}).Get("/billing", func(*web.Request) *web.Response { return web.Text("billing") })
 			route.Get("/email/verify", func(*web.Request) *web.Response { return web.Text("verify your email") }).Name("verification.notice")
 			route.Get("/email/verify/{id}/{hash}", func(r *web.Request) *web.Response {
@@ -474,6 +475,36 @@ func TestUsersLogInAndReturnToTheirIntendedPage(t *testing.T) {
 	client.Get("/whoami").AssertSee("guest")
 	client.Get("/billing").AssertRedirect("/login")
 	client.Post("/login", url.Values{"email": {"taylor@laravel.com"}, "password": {"secret"}}).AssertRedirect("/billing")
+}
+
+func TestAGuestWhoSubmitsAFormReturnsToItsPageAfterLogin(t *testing.T) {
+	client, _ := newClient(t)
+	createUser(t, client, "Taylor", "taylor@laravel.com", "secret")
+	login := url.Values{"email": {"taylor@laravel.com"}, "password": {"secret"}}
+
+	// Without a page before the form, the user lands on the home page.
+	client.Post("/notes", nil).AssertRedirect("/login")
+	client.Post("/login", login).AssertRedirect("/")
+	client.Post("/logout", nil).AssertRedirect("/")
+
+	// Inertia visits pages with XHR, which the session doesn't record, so the
+	// page comes from the Referer header.
+	client.Get("/whoami").AssertSee("guest")
+	inertia := client.WithHeader("X-Inertia", "true").
+		WithHeader("X-Requested-With", "XMLHttpRequest").
+		WithHeader("Accept", "text/html, application/xhtml+xml")
+	inertia.Get("/guests").AssertSee("Hello, guest")
+	inertia.WithHeader("Referer", "http://example.com/guests").Post("/notes", nil).AssertRedirect("/login")
+	client.Post("/login", login).AssertRedirect("/guests")
+	client.Post("/logout", nil).AssertRedirect("/")
+
+	// A Referer from another site falls back to the session's previous page.
+	for _, referer := range []string{"https://example.org/phishing", "http://example.com.example.org/phishing"} {
+		client.Get("/whoami").AssertSee("guest")
+		client.WithHeader("Referer", referer).Post("/notes", nil).AssertRedirect("/login")
+		client.Post("/login", login).AssertRedirect("/whoami")
+		client.Post("/logout", nil).AssertRedirect("/")
+	}
 }
 
 func TestALoginFormsErrorsStayInItsBag(t *testing.T) {

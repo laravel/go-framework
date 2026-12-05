@@ -54,7 +54,7 @@ func (RedirectIfAuthenticated) Handle(r *web.Request, next web.Next) *web.Respon
 // RequireVerifiedEmail is a middleware that blocks users who have not verified
 // their email address. Guests fail with [ErrUnauthenticated]. Unverified
 // browsers redirect to the route named "verification.notice" (saving the target
-// GET URL in the session), while JSON requests or applications without that
+// URL in the session), while JSON requests or applications without that
 // route receive HTTP 403 Forbidden.
 type RequireVerifiedEmail struct{}
 
@@ -120,7 +120,7 @@ func (m via[U]) Handle(r *web.Request, next web.Next) *web.Response {
 }
 
 // RedirectIntended redirects the user to the URL saved in the session when
-// [Authenticate] or [RequireVerifiedEmail] intercepted their GET request, or
+// [Authenticate] or [RequireVerifiedEmail] intercepted their request, or
 // to fallback if no intended URL is stored:
 //
 //	return auth.RedirectIntended("/dashboard")
@@ -151,9 +151,16 @@ func redirectIntended(res *web.Response) *web.Response {
 }
 
 // rememberIntended stores the page a GET request was for, so
-// RedirectIntended can return to it.
+// RedirectIntended can return to it. As in Laravel, another request, such as a
+// form submission, stores the page the user came from instead, since a redirect
+// can't repeat it.
 func rememberIntended(r *web.Request) {
-	if r.Method == http.MethodGet && r.HasSession() {
-		r.Session().Put(intendedKey, r.FullURL())
+	if !r.HasSession() {
+		return
 	}
+	intended := r.FullURL()
+	if r.Method != http.MethodGet {
+		intended = previousPage(r)
+	}
+	r.Session().Put(intendedKey, intended)
 }
