@@ -724,6 +724,34 @@ func TestHistoryEncryptionAndClearing(t *testing.T) {
 	visit(everywhere).Get("/public").AssertOK().AssertDontSee("encryptHistory")
 }
 
+func TestHistoryFlagsWaitForThePageThroughRedirects(t *testing.T) {
+	client := inertiaApp(t, inertiaOptions{routes: func(route *routing.Router, _ *config.Config) {
+		route.Post("/logout", func(r *web.Request) *web.Response {
+			inertia.ClearHistory(r)
+			return web.Redirect("/")
+		})
+		route.Post("/comments", func(r *web.Request) *web.Response {
+			inertia.PreserveFragment(r)
+			return web.Redirect("/")
+		})
+		// The home page sends a guest on to the login page, as
+		// auth.Authenticate does.
+		route.Get("/", func(*web.Request) *web.Response { return web.Redirect("/login") })
+		route.Inertia("/login", "Login")
+	}})
+	client = client.WithoutRedirects()
+
+	client.Post("/logout", nil).AssertRedirect("/")
+	visit(client).Get("/").AssertRedirect("/login")
+	visit(client).Get("/login").AssertJSONPath("clearHistory", true)
+	visit(client).Get("/login").AssertOK().AssertDontSee("clearHistory")
+
+	client.Post("/comments", nil).AssertRedirect("/")
+	visit(client).Get("/").AssertRedirect("/login")
+	visit(client).Get("/login").AssertJSONPath("preserveFragment", true)
+	visit(client).Get("/login").AssertOK().AssertDontSee("preserveFragment")
+}
+
 func TestServerSideRenderingFillsTheRootView(t *testing.T) {
 	var received string
 	ssr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
