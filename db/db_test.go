@@ -467,6 +467,18 @@ func TestTheBuilderFiltersOrdersAndAggregates(t *testing.T) {
 		if err != nil || !exists {
 			t.Errorf("Exists is %v (%v), want true", exists, err)
 		}
+		for name, q := range map[string]*db.Query{
+			"limit zero":           posts.Limit(0),
+			"limit negative":       posts.Limit(-1),
+			"limit zero per group": posts.Limit(0).LimitPer("user_id"),
+		} {
+			if exists, err := q.Exists(ctx); err != nil || exists {
+				t.Errorf("%s: Exists is %v (%v), want false", name, exists, err)
+			}
+		}
+		if exists, err := posts.OrderBy("id").Limit(2).Offset(2).Exists(ctx); err != nil || !exists {
+			t.Errorf("Exists with a limit and an offset is %v (%v), want true", exists, err)
+		}
 
 		if _, err := posts.Where("votes", "drop table", 1).Count(ctx); err == nil || !strings.Contains(err.Error(), "isn't an operator") {
 			t.Errorf("an unknown operator returned %v, want an error naming it", err)

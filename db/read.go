@@ -832,7 +832,10 @@ func (q *Query) Exists(ctx context.Context) (bool, error) {
 	} else {
 		c := q.clone()
 		c.columns, c.orders, c.keys = []selected{unnamed(fixed("1"))}, nil, nil
-		sql, args, err = c.Limit(1).compileSelect(conn)
+		if !c.hasLimit || c.limit > 1 {
+			c = c.Limit(1)
+		}
+		sql, args, err = c.compileSelect(conn)
 	}
 	if err != nil {
 		return false, err
