@@ -33,6 +33,7 @@ import (
 	"go.laravel.com/routing"
 	"go.laravel.com/session"
 	"go.laravel.com/validation"
+	"go.laravel.com/vite"
 	"go.laravel.com/web"
 	"go.laravel.com/webtest"
 )
@@ -1997,4 +1998,42 @@ func TestWrapMiddlewareDropsUnappliedContentEncodingOnStream(t *testing.T) {
 	if got := res.Header.Get("Content-Encoding"); got != "" {
 		t.Errorf("Content-Encoding = %q, want empty on uncompressed stream", got)
 	}
+}
+
+func TestErrorPagesCarryTheRequestsCSPNonce(t *testing.T) {
+	const nonce = "r4nd0m-n0nce"
+	withNonce := web.MiddlewareFunc(func(r *web.Request, next web.Next) *web.Response {
+		return next(r.WithContext(vite.WithCSPNonce(r.Context(), nonce)))
+	})
+	failing := func(status int) web.Handler {
+		return func(*web.Request) *web.Response {
+			if status == http.StatusInternalServerError {
+				return web.Fail(errors.New("boom"))
+			}
+			return web.Abort(status)
+		}
+	}
+	assertNonced := func(t *testing.T, body string) {
+		t.Helper()
+		tags := strings.Count(body, "<style") + strings.Count(body, "<script")
+		nonced := strings.Count(body, `<style nonce="`+nonce+`">`) + strings.Count(body, `<script nonce="`+nonce+`">`)
+		if tags == 0 || nonced != tags {
+			t.Errorf("%d of %d inline tags carry the nonce:\n%s", nonced, tags, body)
+		}
+	}
+
+	for _, debug := range []bool{true, false} {
+		k, _ := kernel(failing(http.StatusInternalServerError).Through(withNonce))
+		k.Config = config.Default()
+		k.Config.App.Debug = debug
+		assertNonced(t, webtest.New(t, k).Get("/").AssertStatus(http.StatusInternalServerError).Body)
+	}
+
+	k, _ := kernel(failing(http.StatusNotFound).Through(withNonce))
+	assertNonced(t, webtest.New(t, k).Get("/").AssertStatus(http.StatusNotFound).Body)
+
+	client(t, failing(http.StatusNotFound)).Get("/").
+		AssertStatus(http.StatusNotFound).
+		AssertSee("<style>").
+		AssertDontSee("nonce=")
 }
