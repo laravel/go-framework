@@ -192,6 +192,8 @@ func TestScheduleListHandlesCalendarAndRepeatBoundaries(t *testing.T) {
 			s.Shell("report").Cron("0 6 5 * *")
 			s.Shell("heartbeat").EveryTenSeconds().Cron("0 7 * * *")
 		})
+		// The heartbeat repeats every ten seconds, but 07:01 doesn't match its
+		// cron expression, so its next run is the next day at 07:00.
 		time.Sleep(time.Until(time.Date(2026, 1, 5, 7, 0, 59, 900_000_000, time.UTC)))
 
 		stdout, _, err := callCommand(t, app, "schedule:list", "--json")
@@ -206,7 +208,7 @@ func TestScheduleListHandlesCalendarAndRepeatBoundaries(t *testing.T) {
 			t.Fatal(err)
 		}
 		if len(rows) != 3 || rows[1].Next != "2026-02-05 06:00:00 +00:00" || rows[1].Human != "4 weeks from now" ||
-			rows[2].Next != "2026-01-05 07:01:00 +00:00" || rows[2].Human != "0 seconds from now" {
+			rows[2].Next != "2026-01-06 07:00:00 +00:00" || rows[2].Human != "23 hours from now" {
 			t.Errorf("schedule:list --json printed %s", stdout)
 		}
 	})
