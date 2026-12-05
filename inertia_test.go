@@ -610,12 +610,31 @@ func TestErrorsRenderAsTheErrorPage(t *testing.T) {
 		route.Get("/broken", func(*web.Request) *web.Response { return web.Fail(errors.New("the disk is full")) })
 		route.Post("/checkout", func(*web.Request) *web.Response { return web.Fail(cardDeclined{code: "insufficient_funds"}) })
 		route.Fallback(func(*web.Request) *web.Response { return web.Abort(http.StatusNotFound) })
+
+		noStore := web.WrapMiddleware(func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Cache-Control", "no-store")
+				next.ServeHTTP(w, r)
+			})
+		})
+		replace := web.WrapMiddleware(func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				next.ServeHTTP(httptest.NewRecorder(), r)
+				http.Error(w, "Blocked by the firewall.", http.StatusForbidden)
+			})
+		})
+		route.Middleware(noStore).Get("/wrapped/forbidden", func(*web.Request) *web.Response { return web.Abort(http.StatusForbidden) })
+		route.Middleware(replace).Get("/replaced/forbidden", func(*web.Request) *web.Response { return web.Abort(http.StatusForbidden) })
 	}
 	client := inertiaApp(t, inertiaOptions{middleware: inertia.Middleware{ErrorPage: "Error"}, routes: routes})
 
 	client.Get("/nowhere").AssertNotFound().AssertInertia("Error").
 		AssertProp("error", map[string]any{"status": 404, "message": "Not Found"})
 	visit(client).Get("/forbidden").AssertForbidden().AssertHeader("X-Inertia", "true").AssertProp("error.status", 403)
+	// A standard middleware that passes the error through keeps it the error
+	// page, and one that sends its own response keeps that.
+	visit(client).Get("/wrapped/forbidden").AssertForbidden().AssertHeader("Cache-Control", "no-store").AssertProp("error.status", 403)
+	visit(client).Get("/replaced/forbidden").AssertForbidden().AssertHeader("X-Inertia", "").AssertSee("Blocked by the firewall.")
 	client.WithHeader("Accept", "application/json").Get("/forbidden").AssertForbidden().AssertJSONPath("message", "Forbidden")
 	// The page shows the status's reason phrase, except a 403's message.
 	visit(client).Get("/upgrade").AssertStatus(http.StatusPaymentRequired).

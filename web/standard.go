@@ -68,6 +68,11 @@ func (m wrapped) Handle(r *Request, next Next) *Response {
 	res := &Response{Status: recorded.status, Header: recorded.header, Body: recorded.body.Bytes()}
 	if inner != nil {
 		res.cookies = inner.cookies
+		if res.Status == inner.status() && bytes.Equal(res.Body, inner.Body) {
+			// The middleware passed the inner status and body through, so
+			// the error that produced them, if any, still did.
+			res.cause = inner.cause
+		}
 		if inner.stream != nil {
 			// A stream writes directly to the connection after standard
 			// middleware returns, so drop any Content-Encoding the
