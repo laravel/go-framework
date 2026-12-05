@@ -110,7 +110,7 @@ func (w *Worker) Process(ctx context.Context, job Reserved) (Processed, error) {
 		ctx, err = p.restore(ctx)
 	}
 	if err != nil {
-		return w.unreadable(ctx, job, err, started)
+		return w.unreadable(ctx, job, p, err, started)
 	}
 	pl := place{connection: w.connection, queue: job.Queue(), number: job.Attempts()}
 	options := w.q.options(p.Job, p.Data)
@@ -225,6 +225,7 @@ func (w *Worker) settle(ctx, spanCtx context.Context, job Reserved, p *payload, 
 			return Failed, err
 		}
 		if held {
+			w.q.releaseUnique(ctx, p)
 			if !kept {
 				w.q.recordFailed(ctx, FailedJob{ID: p.ID, Connection: pl.connection, Queue: pl.queue, Payload: job.Payload(), Error: res.err.Error(), FailedAt: scope.Now(ctx)})
 			}
@@ -236,7 +237,10 @@ func (w *Worker) settle(ctx, spanCtx context.Context, job Reserved, p *payload, 
 
 		return Failed, nil
 	}
-	_, err := job.Delete(ctx)
+	held, err := job.Delete(ctx)
+	if held {
+		w.q.releaseUnique(ctx, p)
+	}
 	if counted != nil {
 		counted.forget(ctx)
 	}
@@ -256,7 +260,7 @@ func (w *Worker) outOfRetries(ctx context.Context, job Reserved, options Options
 }
 
 // unreadable fails a job whose payload can't be read.
-func (w *Worker) unreadable(ctx context.Context, job Reserved, err error, started time.Time) (Processed, error) {
+func (w *Worker) unreadable(ctx context.Context, job Reserved, p *payload, err error, started time.Time) (Processed, error) {
 	var stored struct {
 		ID  JobID  `json:"id"`
 		Job string `json:"job"`
@@ -275,6 +279,9 @@ func (w *Worker) unreadable(ctx context.Context, job Reserved, err error, starte
 		})
 	}
 	if held {
+		if p != nil {
+			w.q.releaseUnique(ctx, p)
+		}
 		w.q.reportFailure(ctx, "", err)
 	}
 
@@ -424,6 +431,9 @@ func (q *Queue) run(ctx context.Context, p *payload, pl place, options Options) 
 	if err != nil {
 		return q.unrestorable(ctx, options, err), nil
 	}
+	if options.UniqueUntilProcessing {
+		q.releaseUnique(ctx, p)
+	}
 
 	err = runSafely(ctx, func(ctx context.Context) error {
 		next := func(ctx context.Context) error { return call(d.handle, job, ctx) }
@@ -489,7 +499,8 @@ func (q *Queue) continueChain(ctx context.Context, p *payload, a *Attempt) error
 	added, cancel := a.added, a.cancel
 	a.mu.Unlock()
 	if p.Batch == "" {
-		return q.dispatchChain(ctx, rest, "", 0)
+		_, err := q.dispatchChain(ctx, rest, "", 0)
+		return err
 	}
 
 	store := q.shared.cfg.Batches
@@ -523,7 +534,7 @@ func (q *Queue) continueChain(ctx context.Context, p *payload, a *Attempt) error
 		return err
 	}
 	for _, m := range append(addedMembers, rest) {
-		if err := q.dispatchChain(ctx, m, p.Batch, 0); err != nil {
+		if _, err := q.dispatchChain(ctx, m, p.Batch, 0); err != nil {
 			return err
 		}
 	}

@@ -20,6 +20,8 @@ type payload struct {
 	Data         jsontext.Value `json:"data"`
 	DispatchedAt int64          `json:"dispatched_at"`
 	DebounceID   string         `json:"debounce_id,omitempty"`
+	UniqueID     string         `json:"unique_id,omitempty"`
+	UniqueOwner  string         `json:"unique_owner,omitempty"`
 	Chain        chain          `json:"chain,omitzero"`
 	Batch        BatchID        `json:"batch,omitempty"`
 	// Group and DeduplicationID are for SQS: the job's message group, and
@@ -42,6 +44,7 @@ type encoded struct {
 	Job        string         `json:"job"`
 	Data       jsontext.Value `json:"data"`
 	DebounceID string         `json:"debounce_id,omitempty"`
+	UniqueID   string         `json:"unique_id,omitempty"`
 
 	// value is the job that was encoded, for the fake.
 	value any
@@ -89,6 +92,7 @@ func newPayload(ctx context.Context, job encoded) *payload {
 		Job:          job.Job,
 		Data:         job.Data,
 		DebounceID:   job.DebounceID,
+		UniqueID:     job.UniqueID,
 		DispatchedAt: scope.Now(ctx).Unix(),
 	}
 }

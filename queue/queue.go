@@ -357,10 +357,11 @@ func (q *Queue) DefaultConnection() string {
 	return q.shared.cfg.Default
 }
 
-// Dispatch pushes job onto its configured connection and returns its [JobID].
-// On [SyncDriver], the job runs immediately in the current process and
-// Dispatch returns its error. Inside a database transaction, the job is pushed
-// after the outermost transaction commits and is discarded if it rolls back.
+// Dispatch pushes job onto its configured connection and returns its [JobID],
+// or an empty string if the job's unique key is held. On [SyncDriver], the job
+// runs immediately in the current process and Dispatch returns its error.
+// Inside a database transaction, the job is pushed after the outermost
+// transaction commits and is discarded if it rolls back.
 //
 // If the job sets [Options.DebounceFor], each dispatch waits for that duration
 // before running. If a later dispatch with the same DebounceID arrives before
@@ -372,10 +373,17 @@ func (q *Queue) Dispatch(ctx context.Context, job any) (JobID, error) {
 		return "", err
 	}
 	out := q.routed(ctx, e, options)
-
-	return e.ID, db.AfterCommit(ctx, func(ctx context.Context) error {
-		return q.send(ctx, out, q.delayAt(ctx))
+	skipped := false
+	err = db.AfterCommit(ctx, func(ctx context.Context) error {
+		var err error
+		skipped, err = q.send(ctx, out, q.delayAt(ctx))
+		return err
 	})
+	if skipped {
+		return "", err
+	}
+
+	return e.ID, err
 }
 
 // DispatchSync runs job immediately in the current process with its middleware
@@ -396,9 +404,10 @@ func (q *Queue) DispatchSync(ctx context.Context, job any) error {
 }
 
 // Bulk dispatches multiple jobs in as few backend round trips as possible and
-// returns their [JobID] values in order. Each entry in jobs may be a single job
-// or a typed slice of jobs (such as []jobs.ImportChunk). Jobs with a delay,
-// debouncing, or a sync driver are sent individually because
+// returns their [JobID] values in order, with an empty string for each job
+// whose unique key is held. Each entry in jobs may be a single job or a typed
+// slice of jobs (such as []jobs.ImportChunk). Jobs with a delay, debouncing, a
+// unique key, or a sync driver are sent individually because
 // [BulkPusher.PushBulk] sends immediate payloads. If a push fails partway
 // through, earlier jobs may already be queued. Use [Queue.Batch] to track a
 // group of jobs together.
@@ -418,9 +427,17 @@ func (q *Queue) Bulk(ctx context.Context, jobs ...any) ([]JobID, error) {
 		ids[i] = e.ID
 	}
 
-	return ids, db.AfterCommit(ctx, func(ctx context.Context) error {
-		return q.pushAll(ctx, all)
+	var skippedAt []int
+	err := db.AfterCommit(ctx, func(ctx context.Context) error {
+		var err error
+		skippedAt, err = q.pushAll(ctx, all)
+		return err
 	})
+	for _, i := range skippedAt {
+		ids[i] = ""
+	}
+
+	return ids, err
 }
 
 // flattenJobs expands any unnamed slice values (such as []jobs.ImportChunk) in
@@ -468,7 +485,7 @@ func (q *Queue) routed(ctx context.Context, e encoded, options Options) routed {
 }
 
 // pushAll pushes Bulk's jobs, grouping those of one connection and queue.
-func (q *Queue) pushAll(ctx context.Context, all []routed) error {
+func (q *Queue) pushAll(ctx context.Context, all []routed) (skippedAt []int, err error) {
 	delay := q.delayAt(ctx)
 	var group [][]byte
 	var target [2]string
@@ -490,37 +507,42 @@ func (q *Queue) pushAll(ctx context.Context, all []routed) error {
 
 		return nil
 	}
-	for _, job := range all {
+	for i, job := range all {
 		driver := q.shared.cfg.Connections[job.connection].Driver
-		if q.recorded(job, delay) {
+		unique := job.p.UniqueID != ""
+		if !unique && q.recorded(job, delay) {
 			continue
 		}
-		if job.p.DebounceID != "" || driver == SyncDriver || delay > 0 {
+		if unique || job.p.DebounceID != "" || driver == SyncDriver || delay > 0 {
 			if err := flush(); err != nil {
-				return err
+				return skippedAt, err
 			}
-			if err := q.send(ctx, job, delay); err != nil {
-				return err
+			skipped, err := q.send(ctx, job, delay)
+			if err != nil {
+				return skippedAt, err
+			}
+			if skipped {
+				skippedAt = append(skippedAt, i)
 			}
 			continue
 		}
 		if target != [2]string{job.connection, job.queue} {
 			if err := flush(); err != nil {
-				return err
+				return skippedAt, err
 			}
 			target = [2]string{job.connection, job.queue}
 		}
 		if err := job.p.carry(ctx); err != nil {
-			return err
+			return skippedAt, err
 		}
 		data, err := job.p.encode()
 		if err != nil {
-			return err
+			return skippedAt, err
 		}
 		group = append(group, data)
 	}
 
-	return flush()
+	return skippedAt, flush()
 }
 
 // Sizes returns job counts for the named connection and queue. It returns
@@ -598,6 +620,12 @@ func (q *Queue) encode(job any) (encoded, Options, error) {
 			e.DebounceID = d.debounceID(job)
 		}
 	}
+	if options.UniqueFor > 0 {
+		e.UniqueID = d.name
+		if d.uniqueID != nil {
+			e.UniqueID = cmp.Or(d.uniqueID(job), d.name)
+		}
+	}
 
 	return e, options, nil
 }
@@ -655,20 +683,38 @@ func (q *Queue) routeTo(connection, queue string) (string, string) {
 }
 
 // send pushes the job, or runs it on the sync connection.
-func (q *Queue) send(ctx context.Context, job routed, delay time.Duration) error {
-	if q.recorded(job, delay) {
-		return nil
-	}
+func (q *Queue) send(ctx context.Context, job routed, delay time.Duration) (skipped bool, err error) {
 	p := job.p
+	claimed, err := q.claimUnique(ctx, p, job.options)
+	if err != nil {
+		return false, err
+	}
+	if !claimed {
+		return true, nil
+	}
+	if q.recorded(job, delay) {
+		return false, nil
+	}
 	conn, ok := q.shared.cfg.Connections[job.connection]
 	if !ok {
-		return fmt.Errorf("queue: the job's connection %s isn't a queue connection anymore", job.connection)
+		q.releaseUnique(ctx, p)
+		return false, fmt.Errorf("queue: the job's connection %s isn't a queue connection anymore", job.connection)
 	}
-	driver := conn.Driver
-	if driver == SyncDriver {
+	if conn.Driver == SyncDriver {
 		p.DebounceID = ""
-		return q.runOnce(ctx, job)
+		defer q.releaseUnique(ctx, p)
+		return false, q.runOnce(ctx, job)
 	}
+	if err := q.push(ctx, conn.Driver, job, delay); err != nil {
+		q.releaseUnique(ctx, p)
+		return false, err
+	}
+
+	return false, nil
+}
+
+func (q *Queue) push(ctx context.Context, driver Driver, job routed, delay time.Duration) error {
+	p := job.p
 	delay, claim, err := q.claimDebounce(ctx, p, job.options, delay)
 	if err != nil {
 		return err

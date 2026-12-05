@@ -299,7 +299,7 @@ func (q *Queue) dispatchBatch(ctx context.Context, spec *batchSpec, delay time.D
 		member.Connection = cmp.Or(member.Connection, spec.Connection)
 		member.Queue = cmp.Or(member.Queue, spec.Queue)
 		member.Group = cmp.Or(member.Group, spec.Group)
-		if err := q.dispatchChain(ctx, member, spec.ID, delay); err != nil {
+		if _, err := q.dispatchChain(ctx, member, spec.ID, delay); err != nil {
 			return err
 		}
 	}
@@ -315,7 +315,9 @@ func (q *Queue) continueAfter(ctx context.Context, options batchOptions) error {
 		return nil
 	}
 
-	return q.dispatchChain(ctx, *options.Next, "", 0)
+	_, err := q.dispatchChain(ctx, *options.Next, "", 0)
+
+	return err
 }
 
 // callBatch calls each callback's method. A callback isn't queued, so it

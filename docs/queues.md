@@ -19,6 +19,7 @@
     - [Synchronous dispatching](#synchronous-dispatching)
     - [Dispatching jobs in bulk](#dispatching-jobs-in-bulk)
     - [Debounced jobs](#debounced-jobs)
+    - [Unique jobs](#unique-jobs)
 - [Retries and timeouts](#job-options)
     - [Limiting errors](#limiting-errors)
 - [Inside a job](#inside-a-job)
@@ -439,7 +440,7 @@ func Store(r *web.Request) *web.Response {
 }
 ```
 
-`Dispatch` returns the job's `queue.JobID`, matching the ID that `queue.AttemptOf(ctx).ID()` returns and the [failed jobs](#failed-jobs) commands show. You may dispatch jobs from handlers, commands, scheduled tasks, listeners, or other jobs. A handler passes `r`, and the others pass the `ctx` they received.
+`Dispatch` returns the job's `queue.JobID`, matching the ID that `queue.AttemptOf(ctx).ID()` returns and the [failed jobs](#failed-jobs) commands show, or an empty ID when a [unique job's](#unique-jobs) key is held. You may dispatch jobs from handlers, commands, scheduled tasks, listeners, or other jobs. A handler passes `r`, and the others pass the `ctx` they received.
 
 <a name="connections-queues-and-delays"></a>
 ### Connections, queues, and delays
@@ -520,7 +521,7 @@ if _, err := queue.OnQueue("notifications").Bulk(r, notify); err != nil {
 }
 ```
 
-`Bulk` returns the jobs' IDs in order. If pushing fails partway through, earlier jobs may already be queued. When you need to track a group of jobs together or run callbacks once they complete, use a [job batch](#job-batches) instead.
+`Bulk` returns the jobs' IDs in order, with an empty ID for each [unique job](#unique-jobs) whose key is held. If pushing fails partway through, earlier jobs may already be queued. When you need to track a group of jobs together or run callbacks once they complete, use a [job batch](#job-batches) instead.
 
 <a name="debounced-jobs"></a>
 ### Debounced jobs
@@ -557,6 +558,59 @@ return queue.Options{DebounceFor: 30 * time.Second, MaxWait: 2 * time.Minute}
 
 Laravel tracks debounce state in your default [cache](cache.md) store, so make sure you use a shared store like `database` or `redis`. Because the `sync` connection executes jobs immediately, it doesn't debounce dispatches.
 
+<a name="unique-jobs"></a>
+### Unique jobs
+
+When several web servers and workers share one queue, a double click, a retried webhook, or a scheduled task firing on two machines may queue the same work more than once. For expensive work, or work that isn't safe to repeat, you may want only one copy of a job to be pending or running at a time. Set the `UniqueFor` option and add a `UniqueID` method that names what the job is unique by:
+
+```go
+type GenerateInvoice struct {
+	OrderID int64
+}
+
+func (GenerateInvoice) JobOptions() queue.Options {
+	return queue.Options{UniqueFor: time.Hour}
+}
+
+func (j GenerateInvoice) UniqueID() string {
+	return strconv.FormatInt(j.OrderID, 10)
+}
+
+func (j GenerateInvoice) Handle(ctx context.Context) error {
+	// Generate the order's invoice...
+
+	return nil
+}
+```
+
+While an invoice job for an order is pending or running, another dispatch for the same order pushes nothing. Without a `UniqueID` method, or when it returns an empty string, only one job of that type may be pending or running at a time.
+
+When the job's key is held, `Dispatch` returns an empty `JobID` and no error, so you may tell the user that the work is already underway:
+
+```go
+id, err := queue.Dispatch(r, jobs.GenerateInvoice{OrderID: order.ID})
+if err != nil {
+	return web.Fail(err)
+}
+if id == "" {
+	// An invoice for this order is already being generated...
+}
+```
+
+The key is released when the job succeeds or fails permanently. A job that is waiting to be retried, or that [released itself](#releasing-deleting-and-failing), keeps its key. If a worker crashes before the job ends, the key expires once `UniqueFor` has passed since the dispatch, so choose a duration that covers any [delay](#connections-queues-and-delays) plus the longest the job may wait and run. A failed job that you [retry](#failed-jobs) doesn't take its key again.
+
+Sometimes a job should only be unique until a worker picks it up, so that a change made while the job is running may queue it again. Set `UniqueUntilProcessing` to release the key just before `Handle` runs:
+
+```go
+return queue.Options{UniqueFor: time.Hour, UniqueUntilProcessing: true}
+```
+
+Inside a [database transaction](#jobs-and-database-transactions), the key is checked when the transaction commits, so `Dispatch` returns the job's ID, and a job whose key is held at the commit is not pushed. [`DispatchSync`](#synchronous-dispatching) runs the job regardless of its key, and the `sync` connection releases the key as soon as the job has run.
+
+A [chain](#job-chains) stops at a step whose key is held, and `Chain.Dispatch` returns an empty ID when that step is its first. In a [batch](#job-batches), the job and the rest of its chain count as skipped, so the batch can still finish.
+
+Laravel keeps the keys as [atomic locks](cache.md#atomic-locks) in your default [cache](cache.md) store, so make sure you use a shared store like `database` or `redis`. The jobs are unique on every queue connection, unlike a [`DeduplicationID`](#fifo-queues), which only SQS FIFO queues honor. A unique job also differs from a [debounced job](#debounced-jobs): debouncing runs the latest of several dispatches, while a unique job keeps the first and skips the rest.
+
 <a name="job-options"></a>
 ## Retries and timeouts
 
@@ -584,6 +638,8 @@ With these options, a failing job waits 10 seconds before its second attempt and
 | `RetryFor` | Time window after dispatch during which the job may be retried, replacing `Tries` | No limit |
 | `MaxErrors` | Maximum failed attempts before [stopping retries](#limiting-errors) | Governed by `Tries` |
 | `DebounceFor`, `MaxWait` | Deduplication window for [debounced jobs](#debounced-jobs) | Not debounced |
+| `UniqueFor` | Longest a [unique job](#unique-jobs) may hold its key | Not unique |
+| `UniqueUntilProcessing` | Releases a [unique job's](#unique-jobs) key when the job starts | Releases it when the job ends |
 | `FailWhenMissingModels` | Fails the job when [a model row is missing](#models-in-jobs) | Deletes the job |
 
 The worker calls `JobOptions` on the job it reads from the queue, so updating the method applies to jobs already sitting on the queue once you deploy the new code. Because the method receives the job, it may also return options from the job's fields, like a `Tries` value that the dispatching code chose.
@@ -1621,6 +1677,8 @@ func TestUploadingAPodcastQueuesItForProcessing(t *testing.T) {
 The match function receives a `queuetest.Job`, which holds the job in `Job` along with its `ID`, `Connection`, `Queue`, and `Delay`. `Connection` reflects the connection requested at dispatch, and `Delay` is a `time.Duration`, so you may compare it directly (`job.Delay == 10*time.Minute`). You may also assert with `AssertNotPushed[T]()`, which takes the same optional match function, and `AssertNothingPushed()`, and `Pushed[T]()` returns the recorded jobs of a type.
 
 The fake respects database transactions and records jobs only after commit. It also stores and reads back each job as the queue would, so a job the queue can't store fails your test immediately.
+
+The fake skips a second dispatch of a [unique job](#unique-jobs) as the queue would, so `AssertPushedTimes` counts one. Since a recorded job never runs, its key stays held until its `UniqueFor` passes on the client's clock. A faked batch records its jobs without taking their keys.
 
 To fake only specific job types, or fake everything except certain jobs, pass `queuetest.Only` or `queuetest.Except` with a value of each type. Unfaked jobs dispatch normally:
 

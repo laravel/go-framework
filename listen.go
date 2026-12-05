@@ -59,7 +59,7 @@ func ListenAtDispatch[E any](handle func(ctx context.Context, event E) error) Li
 // ListenQueued creates a [QueuedListener] that turns each dispatched event of
 // type E into a job of type J and pushes it onto the application's queue. The
 // returned job is a standard queue job with a Handle method and optional
-// JobOptions, Failed, Middleware, DebounceID, and JobName methods:
+// JobOptions, Failed, Middleware, DebounceID, UniqueID, and JobName methods:
 //
 //	type SendReceipt struct {
 //		OrderID int64
