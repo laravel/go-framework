@@ -2,11 +2,17 @@ package rule
 
 import (
 	"context"
+	"crypto/sha1"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"strconv"
+	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
+	"go.laravel.com/httpclient"
 	"go.laravel.com/internal/scope"
 	"go.laravel.com/validation"
 )
@@ -18,8 +24,8 @@ import (
 //	rule.Field(&f.Password, rule.Required, rule.Password, hash.Password, rule.Confirmed)
 //
 // Chain [PasswordRule.Min], [PasswordRule.Max], [PasswordRule.Letters],
-// [PasswordRule.MixedCase], [PasswordRule.Numbers], or [PasswordRule.Symbols]
-// to set requirements for a specific field or to build the application's
+// [PasswordRule.MixedCase], [PasswordRule.Numbers], [PasswordRule.Symbols], or
+// [PasswordRule.Uncompromised] to set requirements for a specific field or to build the application's
 // default policy:
 //
 //	rule.Field(&f.Password, rule.Required, rule.Password.Min(12).Symbols(), hash.Password, rule.Confirmed)
@@ -36,7 +42,9 @@ type PasswordRule struct {
 	mixedCase bool
 	numbers   bool
 	symbols   bool
-	message   string
+	// uncompromised asks Have I Been Pwned whether the password has leaked.
+	uncompromised bool
+	message       string
 }
 
 type passwordDefaults interface {
@@ -101,6 +109,20 @@ func (p PasswordRule) Symbols() PasswordRule {
 	return p
 }
 
+// Uncompromised returns a copy of p rejecting passwords that have appeared in
+// a data leak, according to the Have I Been Pwned Pwned Passwords API. Only
+// the first five characters of the password's SHA-1 hash leave the
+// application. The check runs after p's other requirements pass. If the API
+// can't be reached, the password passes and the error is reported. Calling
+// Uncompromised overrides the application's default password requirements for
+// this rule.
+func (p PasswordRule) Uncompromised() PasswordRule {
+	p.defaults = false
+	p.uncompromised = true
+
+	return p
+}
+
 // Message returns a copy of p that reports text when any password requirement
 // fails.
 func (p PasswordRule) Message(text string) PasswordRule {
@@ -150,6 +172,9 @@ func (p PasswordRule) Validate(ctx context.Context, f validation.Field) error {
 		failures = append(failures, &validation.Failure{Rule: "password.numbers"})
 	}
 
+	if len(failures) == 0 && effective.uncompromised && compromised(ctx, text) {
+		failures = append(failures, &validation.Failure{Rule: "password.uncompromised"})
+	}
 	if len(failures) == 0 {
 		return nil
 	}
@@ -174,6 +199,47 @@ func (p PasswordRule) resolve(ctx context.Context) PasswordRule {
 	}
 
 	return PasswordRule{min: 8, message: p.message}
+}
+
+// pwnedPasswords is the Pwned Passwords range API, which takes the first five
+// characters of a SHA-1 hash and lists the suffixes of leaked hashes with them.
+const pwnedPasswords = "https://api.pwnedpasswords.com/range/"
+
+// compromised reports whether password appears in the Pwned Passwords data
+// set. Like Laravel, it fails open: an unreachable API reports the error and
+// lets the password pass rather than blocking every sign-up.
+func compromised(ctx context.Context, password string) bool {
+	sum := sha1.Sum([]byte(password))
+	hash := strings.ToUpper(hex.EncodeToString(sum[:]))
+	prefix, suffix := hash[:5], hash[5:]
+
+	client := httpclient.New(httpclient.Options{})
+	if app, ok := scope.Find[interface{ HTTP() *httpclient.Client }](ctx); ok {
+		client = app.HTTP()
+	}
+	// Padding hides the real number of matches from anyone watching the traffic.
+	res, err := client.Header("Add-Padding", "true").Timeout(30*time.Second).Get(ctx, pwnedPasswords+prefix)
+	if err == nil {
+		err = res.EnsureSuccessful()
+	}
+	if err != nil {
+		if app, ok := scope.Find[interface{ Report(context.Context, error) }](ctx); ok {
+			app.Report(ctx, fmt.Errorf("checking password against pwned passwords: %w", err))
+		}
+
+		return false
+	}
+
+	for line := range strings.Lines(res.Text()) {
+		found, count, ok := strings.Cut(strings.TrimSpace(line), ":")
+		if ok && strings.EqualFold(found, suffix) {
+			n, _ := strconv.Atoi(count)
+			// Padding entries have a count of 0.
+			return n > 0
+		}
+	}
+
+	return false
 }
 
 func hasLetter(s string) bool {

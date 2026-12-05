@@ -1307,6 +1307,7 @@ return laravel.Options{
 | `MixedCase()` | At least one uppercase and one lowercase letter |
 | `Numbers()` | At least one number |
 | `Symbols()` | At least one symbol, punctuation character, or space |
+| `Uncompromised()` | Not found in a known data leak |
 
 If a specific form needs different requirements than your application defaults (for example, an admin password requiring 12 characters and a symbol), chain those methods directly onto `rule.Password` on that field:
 
@@ -1315,6 +1316,8 @@ rule.Field(&f.Password, rule.Required, rule.Password.Min(12).Symbols(), hash.Pas
 ```
 
 A password that misses more than one requirement reports a message for each one. Call `Message` to replace them with a single message.
+
+`Uncompromised` checks the password against the [Have I Been Pwned](https://haveibeenpwned.com) Pwned Passwords data set. Only the first five characters of the password's SHA-1 hash are sent, through your application's [HTTP client](http-client.md), so you may fake the response in tests. The check runs only once the password meets its other requirements. If the service can't be reached, the password passes and the error is reported, so an outage doesn't block every sign-up.
 
 <a name="current-password"></a>
 ### Current password
