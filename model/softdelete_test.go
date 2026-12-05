@@ -354,6 +354,10 @@ func TestSoftDeletesDispatchEvents(t *testing.T) {
 				seen = append(seen, "restored "+e.Model.Title+" trashed="+boolString(e.Model.DeletedAt != nil))
 				return nil
 			}),
+			event.Listen(func(_ context.Context, e model.ForceDeleted[Book]) error {
+				seen = append(seen, "force deleted "+e.Model.Title)
+				return nil
+			}),
 		})
 		engines, err := model.Query[Book]().WhereEq("title", "Engines").First(ctx)
 		if err != nil {
@@ -365,7 +369,7 @@ func TestSoftDeletesDispatchEvents(t *testing.T) {
 			}
 		}
 
-		want := []string{"deleted Engines trashed=true", "restored Engines trashed=false", "deleted Engines trashed=false"}
+		want := []string{"deleted Engines trashed=true", "restored Engines trashed=false", "deleted Engines trashed=false", "force deleted Engines"}
 		if diff := cmp.Diff(want, seen); diff != "" {
 			t.Errorf("events differ (-want +got):\n%s", diff)
 		}
@@ -423,6 +427,7 @@ func TestTrashedReadsPanicForModelsThatDontSoftDelete(t *testing.T) {
 		"WithTrashed": func() { model.Query[Post]().WithTrashed() },
 		"OnlyTrashed": func() { model.Query[Post]().OnlyTrashed() },
 		"Restore":     func() { _ = model.Restore(context.Background(), &Post{}) },
+		"Trashed":     func() { model.Trashed(&Post{}) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			defer func() {
@@ -433,4 +438,130 @@ func TestTrashedReadsPanicForModelsThatDontSoftDelete(t *testing.T) {
 			read()
 		})
 	}
+}
+
+// GuardedBook is a book whose hooks record their runs in the context's
+// hookRuns, and refuse to restore or force delete a book titled Kept.
+type GuardedBook struct {
+	ID        int64
+	AuthorID  int64
+	Title     string
+	CreatedAt time.Time
+	UpdatedAt time.Time
+	DeletedAt *time.Time
+}
+
+func (GuardedBook) TableName() string { return "modeltest_soft_books" }
+
+var errKept = errors.New("the book is kept")
+
+type hookRunsKey struct{}
+
+func ranHook(ctx context.Context, hook string, b *GuardedBook) error {
+	if runs, ok := ctx.Value(hookRunsKey{}).(*[]string); ok {
+		*runs = append(*runs, hook+" "+b.Title)
+	}
+	if b.Title == "Kept" && hook != "Deleting" {
+		return errKept
+	}
+
+	return nil
+}
+
+func (b *GuardedBook) Deleting(ctx context.Context) error {
+	return ranHook(ctx, "Deleting", b)
+}
+
+func (b *GuardedBook) ForceDeleting(ctx context.Context) error {
+	return ranHook(ctx, "ForceDeleting", b)
+}
+
+func (b *GuardedBook) Restoring(ctx context.Context) error {
+	return ranHook(ctx, "Restoring", b)
+}
+
+func TestRestoringAndForceDeletingHooks(t *testing.T) {
+	shelf(t, func(t *testing.T, ctx context.Context) {
+		var runs, heard []string
+		ctx = context.WithValue(ctx, hookRunsKey{}, &runs)
+		ctx = withEvents(ctx, []event.Listener{
+			event.Listen(func(_ context.Context, e model.Restored[GuardedBook]) error {
+				heard = append(heard, "restored "+e.Model.Title)
+				return nil
+			}),
+			event.Listen(func(_ context.Context, e model.ForceDeleted[GuardedBook]) error {
+				heard = append(heard, "force deleted "+e.Model.Title)
+				return nil
+			}),
+		})
+
+		notes, err := model.Query[GuardedBook]().OnlyTrashed().WhereEq("title", "Notes").First(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := model.Restore(ctx, &notes); err != nil {
+			t.Fatal(err)
+		}
+		if err := model.ForceDelete(ctx, &notes); err != nil {
+			t.Fatal(err)
+		}
+		// Delete doesn't run ForceDeleting, though it runs Deleting.
+		engines, err := model.Query[GuardedBook]().WhereEq("title", "Engines").First(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := model.Delete(ctx, &engines); err != nil {
+			t.Fatal(err)
+		}
+
+		wantRuns := []string{"Restoring Notes", "ForceDeleting Notes", "Deleting Notes", "Deleting Engines"}
+		if diff := cmp.Diff(wantRuns, runs); diff != "" {
+			t.Errorf("hook runs differ (-want +got):\n%s", diff)
+		}
+		if diff := cmp.Diff([]string{"restored Notes", "force deleted Notes"}, heard); diff != "" {
+			t.Errorf("events differ (-want +got):\n%s", diff)
+		}
+
+		// A hook's error stops the write and rolls back what the hook did.
+		draft, err := model.Query[GuardedBook]().OnlyTrashed().WhereEq("title", "Draft").First(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := model.Query[GuardedBook]().WithTrashed().WhereEq("id", draft.ID).Update(ctx, db.Values{"title": "Kept"}); err != nil {
+			t.Fatal(err)
+		}
+		draft.Title = "Kept"
+		heard = nil
+		if err := model.Restore(ctx, &draft); !errors.Is(err, errKept) {
+			t.Errorf("Restore returned %v, want the Restoring hook's error", err)
+		}
+		if err := model.ForceDelete(ctx, &draft); !errors.Is(err, errKept) {
+			t.Errorf("ForceDelete returned %v, want the ForceDeleting hook's error", err)
+		}
+		stored, err := model.Fresh(ctx, &draft)
+		if err != nil || !model.Trashed(&stored) {
+			t.Errorf("after the hooks refused, Fresh read %+v (%v), want the book still trashed", stored, err)
+		}
+		if len(heard) != 0 {
+			t.Errorf("refused writes dispatched %q, want no events", heard)
+		}
+	})
+}
+
+func TestTrashedReadsTheModelsDeletedAt(t *testing.T) {
+	shelf(t, func(t *testing.T, ctx context.Context) {
+		engines, err := model.Query[Book]().WhereEq("title", "Engines").First(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if model.Trashed(&engines) {
+			t.Error("Trashed reported a book that isn't trashed")
+		}
+		if err := model.Delete(ctx, &engines); err != nil {
+			t.Fatal(err)
+		}
+		if !model.Trashed(&engines) {
+			t.Error("Trashed didn't report the book that Delete just trashed")
+		}
+	})
 }

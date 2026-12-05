@@ -93,18 +93,58 @@ func (c *Client) AssertModelMissing[M any](m *M) *Client {
 	return c
 }
 
+// AssertSoftDeleted fails the test unless m's row exists and is trashed (for
+// example, after a request calls [model.Delete] on a model with a DeletedAt
+// field), and returns c for chaining. It reads the row, so m itself may
+// still hold the values from before the request.
+func (c *Client) AssertSoftDeleted[M any](m *M) *Client {
+	c.t.Helper()
+
+	if row, ok := c.freshModel(m); !ok {
+		c.t.Errorf("the row of %T %+v doesn't exist, want it soft deleted", *m, *m)
+	} else if !model.Trashed(&row) {
+		c.t.Errorf("the row of %T %+v isn't soft deleted", *m, *m)
+	}
+
+	return c
+}
+
+// AssertNotSoftDeleted fails the test unless m's row exists and isn't
+// trashed (for example, after a request calls [model.Restore]), and returns
+// c for chaining.
+func (c *Client) AssertNotSoftDeleted[M any](m *M) *Client {
+	c.t.Helper()
+
+	if row, ok := c.freshModel(m); !ok {
+		c.t.Errorf("the row of %T %+v doesn't exist", *m, *m)
+	} else if model.Trashed(&row) {
+		c.t.Errorf("the row of %T %+v is soft deleted, want it not trashed", *m, *m)
+	}
+
+	return c
+}
+
 func (c *Client) modelExists[M any](m *M) bool {
 	c.t.Helper()
 
-	_, err := model.Fresh(c.Context(), m)
+	_, ok := c.freshModel(m)
+
+	return ok
+}
+
+// freshModel reads m's row, trashed or not, reporting whether it exists.
+func (c *Client) freshModel[M any](m *M) (M, bool) {
+	c.t.Helper()
+
+	row, err := model.Fresh(c.Context(), m)
 	if _, notFound := errors.AsType[*db.NotFoundError](err); notFound {
-		return false
+		return row, false
 	}
 	if err != nil {
 		c.t.Fatalf("finding the row of %T: %v", *m, err)
 	}
 
-	return true
+	return row, true
 }
 
 // fakers holds each running test's seeded faker, whose random values and

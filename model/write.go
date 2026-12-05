@@ -442,7 +442,8 @@ func Delete[T any](ctx context.Context, m *T) error {
 
 // remove deletes m's row, or with a soft-deleting model and not force,
 // trashes it, running the Deleting hook before and dispatching Deleted
-// after.
+// after. With force, the ForceDeleting hook runs first and a ForceDeleted
+// event follows.
 func remove[T any](ctx context.Context, m *T, operation string, force bool) error {
 	s := writeSchema[T](operation)
 	write := func(ctx context.Context) error {
@@ -466,18 +467,30 @@ func remove[T any](ctx context.Context, m *T, operation string, force bool) erro
 		if err != nil {
 			return err
 		}
+		if err := dispatcher(ctx).Dispatch(ctx, Deleted[T]{Model: *m}); err != nil || !force {
+			return err
+		}
 
-		return dispatcher(ctx).Dispatch(ctx, Deleted[T]{Model: *m})
+		return dispatcher(ctx).Dispatch(ctx, ForceDeleted[T]{Model: *m})
 	}
 
-	hook, ok := any(m).(DeletingHook)
-	if !ok {
+	forcing, forces := any(m).(ForceDeletingHook)
+	forces = forces && force
+	hook, deletes := any(m).(DeletingHook)
+	if !forces && !deletes {
 		return write(ctx)
 	}
 
 	return db.Transaction(ctx, func(ctx context.Context) error {
-		if err := hook.Deleting(ctx); err != nil {
-			return err
+		if forces {
+			if err := forcing.ForceDeleting(ctx); err != nil {
+				return err
+			}
+		}
+		if deletes {
+			if err := hook.Deleting(ctx); err != nil {
+				return err
+			}
 		}
 
 		return write(ctx)

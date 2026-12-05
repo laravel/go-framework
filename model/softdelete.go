@@ -26,6 +26,14 @@ type Restored[T any] struct {
 	Model T
 }
 
+// ForceDeleted is the event dispatched after [ForceDelete] removes a model's
+// row for good, following the [Deleted] event that every delete dispatches.
+// Listen for it to tell a row that's gone from one that [Delete] trashed.
+// Model holds the deleted record.
+type ForceDeleted[T any] struct {
+	Model T
+}
+
 // WithTrashed returns a copy of the builder that reads trashed models along
 // with the rest. A model whose DeletedAt field is a *time.Time soft deletes,
 // and its queries leave out the rows that [Delete] trashed unless they ask
@@ -101,16 +109,20 @@ func (b *Builder[T]) final() *db.Query {
 }
 
 // ForceDelete removes m's row from the database, even when T soft deletes. If
-// the row no longer exists, ForceDelete returns [*db.NotFoundError]. Like
-// [Delete], it runs a [DeletingHook] and then dispatches a [Deleted] event.
+// the row no longer exists, ForceDelete returns [*db.NotFoundError]. It runs a
+// [ForceDeletingHook] and then, like [Delete], a [DeletingHook], all in a
+// transaction with the delete. It then dispatches a [Deleted] event followed
+// by a [ForceDeleted] event.
 func ForceDelete[T any](ctx context.Context, m *T) error {
 	return remove(ctx, m, "ForceDelete", true)
 }
 
 // Restore brings back m's trashed row, setting its deleted_at to NULL, and
 // then dispatches a [Restored] event. It sets updated_at too when T has an
-// UpdatedAt field. If m's row isn't trashed, Restore does nothing, and if the
-// row no longer exists, Restore returns [*db.NotFoundError]:
+// UpdatedAt field. If *T implements [RestoringHook], Restoring runs first,
+// inside a transaction with the restore. If m's row isn't trashed, Restore
+// does nothing, and if the row no longer exists, Restore returns
+// [*db.NotFoundError]:
 //
 //	post, err := model.Query[Post]().WithTrashed().FromRoute(r, "post")
 //	if err != nil {
@@ -123,29 +135,59 @@ func ForceDelete[T any](ctx context.Context, m *T) error {
 // Restore panics if T doesn't soft delete.
 func Restore[T any](ctx context.Context, m *T) error {
 	s := writeSchema[T]("Restore").softDeletes("Restore")
-	v := reflect.ValueOf(m).Elem()
-	key := s.keyOf(v)
-	at := stampTime(ctx)
-	values := db.Values{s.deletedAt.Column: nil}
-	if s.updatedAt != nil {
-		values[s.updatedAt.Column] = at
-	}
-
-	restored, err := db.Table(s.table).Where(s.key.Column, "=", key).WhereNotNull(s.deletedAt.Column).Update(ctx, values)
-	if err != nil {
-		return err
-	}
-	if restored == 0 {
-		exists, err := db.Table(s.table).Where(s.key.Column, "=", key).Exists(ctx)
-		if err == nil && !exists {
-			err = &db.NotFoundError{Table: s.table}
+	write := func(ctx context.Context) error {
+		v := reflect.ValueOf(m).Elem()
+		key := s.keyOf(v)
+		at := stampTime(ctx)
+		values := db.Values{s.deletedAt.Column: nil}
+		if s.updatedAt != nil {
+			values[s.updatedAt.Column] = at
 		}
-		return err
-	}
-	s.deletedAt.Value(v).SetZero()
-	stamp(v, s.updatedAt, at, false)
 
-	return dispatcher(ctx).Dispatch(ctx, Restored[T]{Model: *m})
+		restored, err := db.Table(s.table).Where(s.key.Column, "=", key).WhereNotNull(s.deletedAt.Column).Update(ctx, values)
+		if err != nil {
+			return err
+		}
+		if restored == 0 {
+			exists, err := db.Table(s.table).Where(s.key.Column, "=", key).Exists(ctx)
+			if err == nil && !exists {
+				err = &db.NotFoundError{Table: s.table}
+			}
+			return err
+		}
+		s.deletedAt.Value(v).SetZero()
+		stamp(v, s.updatedAt, at, false)
+
+		return dispatcher(ctx).Dispatch(ctx, Restored[T]{Model: *m})
+	}
+
+	hook, ok := any(m).(RestoringHook)
+	if !ok {
+		return write(ctx)
+	}
+
+	return db.Transaction(ctx, func(ctx context.Context) error {
+		if err := hook.Restoring(ctx); err != nil {
+			return err
+		}
+
+		return write(ctx)
+	})
+}
+
+// Trashed reports whether m was soft deleted: whether its DeletedAt field
+// is set, as [Delete] sets it. It reads only m, not its row, so call
+// [Fresh] first to see a delete made elsewhere:
+//
+//	if model.Trashed(&post) {
+//		return web.Abort(http.StatusNotFound)
+//	}
+//
+// Trashed panics if T doesn't soft delete.
+func Trashed[T any](m *T) bool {
+	s := schemaOf[T]().softDeletes("Trashed")
+
+	return !s.deletedAt.Value(reflect.ValueOf(m).Elem()).IsNil()
 }
 
 // softDeletes returns s, and panics when its model doesn't soft delete,
