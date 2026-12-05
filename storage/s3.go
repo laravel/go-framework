@@ -31,6 +31,7 @@ var s3Client = newS3Client()
 func newS3Client() *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.DisableCompression = true
+	transport.MaxIdleConnsPerHost = transport.MaxIdleConns
 
 	return &http.Client{Transport: transport}
 }
