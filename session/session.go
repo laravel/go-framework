@@ -462,8 +462,14 @@ func (s *Session) Regenerate() {
 // Invalidate clears all session data and assigns a new session ID and CSRF
 // token. Call Invalidate when a user signs out.
 func (s *Session) Invalidate() {
-	s.Flush()
-	s.Regenerate()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	// Flush and Regenerate in one critical section so a concurrent Put cannot
+	// land between clearing the data and replacing the ID.
+	s.payload = payload{Token: random(idLength), Data: map[string]any{}}
+	s.destroyed = append(s.destroyed, s.id)
+	s.id = NewID()
 }
 
 // Destroyed returns the previous session IDs replaced by [Session.Regenerate]
