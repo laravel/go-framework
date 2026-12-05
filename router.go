@@ -27,13 +27,13 @@ func newRouter(cfg *config.Config, m *Middleware, packages *Registrar, options O
 	if options.Routes.API != nil {
 		apiRoutes = append(apiRoutes, options.Routes.API)
 	}
-	webGroup := router.Middleware(m.Web...)
+	webGroup := router.InGroup("web").Middleware(m.Web...)
 	for _, routes := range webRoutes {
 		routes(webGroup, cfg)
 	}
 	if len(apiRoutes) > 0 {
 		prefix := "/" + strings.Trim(cmp.Or(options.Routes.APIPrefix, "/api"), "/")
-		api := router.Prefix(prefix).Middleware(m.API...).JSON()
+		api := router.InGroup("api").Prefix(prefix).Middleware(m.API...).JSON()
 		for _, routes := range apiRoutes {
 			routes(api, cfg)
 		}

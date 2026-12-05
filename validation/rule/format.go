@@ -113,7 +113,7 @@ func URLSchemes(schemes ...string) Check {
 	return Check{name: "url", passes: func(f validation.Field) bool {
 		text, ok := stringValue(f.Value)
 		return ok && validURL(text, schemes)
-	}}
+	}, params: anys(schemes)}
 }
 
 // domains checks an email address's domain as DNS would have it.
@@ -228,14 +228,14 @@ func UUIDVersion(version int) Check {
 	return Check{name: "uuid", passes: func(f validation.Field) bool {
 		id, ok := parseUUID(f.String())
 		return ok && int(id[6]>>4) == version
-	}}
+	}, params: []any{version}}
 }
 
 // Regex requires text that matches the regular expression pattern. Patterns
 // use Go's RE2 syntax, which does not support lookarounds or backreferences.
 // Regex panics if pattern is not a valid regular expression.
 func Regex(pattern string) Check {
-	return matching("regex", regexp.MustCompile(pattern))
+	return matching("regex", regexp.MustCompile(pattern)).with(pattern)
 }
 
 // NotRegex requires text that does not match the regular expression pattern.
@@ -246,7 +246,7 @@ func NotRegex(pattern string) Check {
 	return Check{name: "not_regex", passes: func(f validation.Field) bool {
 		text, ok := textOf(f)
 		return ok && !compiled.MatchString(text)
-	}}
+	}, params: []any{pattern}}
 }
 
 // validJSON reports whether text is one JSON value. An object may repeat a

@@ -350,7 +350,7 @@ func (c Check) sizeReplace() map[string]string {
 // uploaded files.
 func Min[T Number](n T) Check {
 	a, ak := packNumBound(n)
-	return Check{name: "min", sizeOp: sizeOpMin, boundA: a, boundAKind: ak}
+	return Check{name: "min", sizeOp: sizeOpMin, boundA: a, boundAKind: ak, params: []any{n}}
 }
 
 // Max requires a field's size to be at most n: Unicode characters for strings,
@@ -358,20 +358,20 @@ func Min[T Number](n T) Check {
 // uploaded files.
 func Max[T Number](n T) Check {
 	a, ak := packNumBound(n)
-	return Check{name: "max", sizeOp: sizeOpMax, boundA: a, boundAKind: ak}
+	return Check{name: "max", sizeOp: sizeOpMax, boundA: a, boundAKind: ak, params: []any{n}}
 }
 
 // Between requires a field's size to fall between min and max, inclusive.
 func Between[T Number](min, max T) Check {
 	a, ak := packNumBound(min)
 	b, bk := packNumBound(max)
-	return Check{name: "between", sizeOp: sizeOpBetween, boundA: a, boundAKind: ak, boundB: b, boundBKind: bk}
+	return Check{name: "between", sizeOp: sizeOpBetween, boundA: a, boundAKind: ak, boundB: b, boundBKind: bk, params: []any{min, max}}
 }
 
 // Size requires a field's size to equal n exactly.
 func Size[T Number](n T) Check {
 	a, ak := packNumBound(n)
-	return Check{name: "size", sizeOp: sizeOpEq, boundA: a, boundAKind: ak}
+	return Check{name: "size", sizeOp: sizeOpEq, boundA: a, boundAKind: ak, params: []any{n}}
 }
 
 // GT requires the field's size to be strictly greater than the field pointed to
@@ -403,13 +403,13 @@ var decimalPlaces = regexp.MustCompile(`^[+-]?\d*\.?(\d*)$`)
 // Decimal requires a number with exactly places decimal digits as submitted,
 // so Decimal(2) accepts "9.99" and rejects "9.9" and "9".
 func Decimal(places int) Check {
-	return decimal(strconv.Itoa(places), places, places)
+	return decimal(strconv.Itoa(places), places, places).with(places)
 }
 
 // DecimalBetween requires a number with between min and max decimal digits,
 // inclusive.
 func DecimalBetween(min, max int) Check {
-	return decimal(strconv.Itoa(min)+"-"+strconv.Itoa(max), min, max)
+	return decimal(strconv.Itoa(min)+"-"+strconv.Itoa(max), min, max).with(min, max)
 }
 
 func decimal(places string, min, max int) Check {
@@ -443,6 +443,7 @@ func MultipleOf[T Number](n T) Check {
 			return ok && new(big.Rat).Quo(val, step).IsInt()
 		},
 		replace: fixed(map[string]string{"value": text}),
+		params:  []any{n},
 	}
 }
 
@@ -482,6 +483,7 @@ func contains[T Scalar](name string, values []T, want bool) Check {
 			return true
 		},
 		replace: fixed(map[string]string{"values": strings.Join(wanted, ", ")}),
+		params:  anys(values),
 	}
 }
 
@@ -506,6 +508,7 @@ func AllowedKeys(keys ...string) Check {
 			unexpected := slices.DeleteFunc(submitted, func(key string) bool { return slices.Contains(keys, key) })
 			return map[string]string{"values": strings.Join(keys, ", "), "unexpected": joinCapped(unexpected, maxUnexpectedKeyBytes)}
 		},
+		params: anys(keys),
 	}
 }
 
@@ -551,6 +554,7 @@ func RequiredKeys(keys ...string) Check {
 			return ok && !slices.ContainsFunc(keys, func(key string) bool { return !slices.Contains(submitted, key) })
 		},
 		replace: fixed(map[string]string{"values": strings.Join(keys, ", ")}),
+		params:  anys(keys),
 	}
 }
 

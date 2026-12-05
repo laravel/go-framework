@@ -67,6 +67,7 @@ func DateFormat(layouts ...string) Check {
 			return false
 		},
 		replace: fixed(map[string]string{"format": strings.Join(layouts, ", ")}),
+		params:  anys(layouts),
 	}
 }
 

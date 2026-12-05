@@ -1,13 +1,17 @@
 package laravel_test
 
 import (
+	"cmp"
+	"context"
 	"net/http"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	laravel "go.laravel.com"
 	"go.laravel.com/config"
+	"go.laravel.com/console"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/middleware"
 	"go.laravel.com/rate"
@@ -107,4 +111,68 @@ func TestThrottleHelpers(t *testing.T) {
 
 	client.Get("/api/combo").AssertOK()
 	client.Get("/api/combo").AssertStatus(http.StatusTooManyRequests)
+}
+
+type routeGroupsCommand struct{}
+
+func (routeGroupsCommand) Name() string        { return "route:groups" }
+func (routeGroupsCommand) Description() string { return "List each route's group" }
+func (routeGroupsCommand) Run(ctx context.Context, c *console.Console) error {
+	for _, route := range laravel.RoutesOf(ctx) {
+		c.Line(route.URI + " " + cmp.Or(route.Group, "-"))
+	}
+
+	return nil
+}
+
+func groupedRoutes() laravel.Routes {
+	return laravel.Routes{
+		Web: func(route *routing.Router, _ *config.Config) {
+			route.Get("/about", recall)
+		},
+		API: func(route *routing.Router, _ *config.Config) {
+			route.Get("/users", recall)
+			route.Prefix("/admin").Get("/stats", recall)
+		},
+		Bare: func(route *routing.Router, _ *config.Config) {
+			route.Get("/hooks", func(r *web.Request) *web.Response {
+				var groups []string
+				for _, route := range laravel.RoutesOf(r) {
+					if route.URI == "/hooks" || route.URI == "/api/users" {
+						groups = append(groups, route.URI+"="+route.Group)
+					}
+				}
+				return web.Text(strings.Join(groups, ","))
+			})
+		},
+	}
+}
+
+func TestRoutesBelongToTheirGroup(t *testing.T) {
+	client := laraveltest.New(t, laravel.Options{
+		Routes:   groupedRoutes(),
+		Commands: []laravel.Command{routeGroupsCommand{}},
+	})
+
+	client.Command("route:groups").AssertSuccessful().
+		AssertOutputContains("/about web").
+		AssertOutputContains("/api/users api").
+		AssertOutputContains("/api/admin/stats api").
+		AssertOutputContains("/hooks -")
+}
+
+func TestAHandlerReadsTheRoutesWhileHandlingARequest(t *testing.T) {
+	client := laraveltest.New(t, laravel.Options{Routes: groupedRoutes()})
+
+	client.Get("/hooks").AssertOK().AssertSee("/api/users=api,/hooks=")
+}
+
+func TestRoutesOfPanicsWithoutAnApplication(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Error("RoutesOf(context.Background()) did not panic")
+		}
+	}()
+
+	laravel.RoutesOf(context.Background())
 }
