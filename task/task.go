@@ -32,6 +32,7 @@ package task
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"sync"
@@ -317,7 +318,7 @@ func Timeout[T any](ctx context.Context, limit time.Duration, fn func(ctx contex
 // is the context ending, so fn returning ctx.Err() at the limit reads as a
 // timeout.
 func timeoutOf(ctx context.Context, err error) error {
-	if err != nil && err == ctx.Err() {
+	if err != nil && ctx.Err() != nil && errors.Is(err, ctx.Err()) {
 		return cause.Of(ctx)
 	}
 
