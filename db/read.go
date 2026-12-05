@@ -10,6 +10,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
+
+	"go.laravel.com/internal/scope"
 )
 
 // ToSQL compiles the query into a SELECT statement for ctx's dialect and
@@ -18,9 +21,13 @@ import (
 func (q *Query) ToSQL(ctx context.Context) (string, []any, error) {
 	conn := q.conn(ctx)
 	sql, args, err := q.compileSelect(conn)
+	var now time.Time
 	for i, arg := range args {
 		if c, ok := arg.(clock); ok {
-			args[i] = c.value(ctx)
+			if now.IsZero() {
+				now = scope.Now(ctx)
+			}
+			args[i] = c.value(now)
 		}
 	}
 

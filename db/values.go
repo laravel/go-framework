@@ -18,30 +18,44 @@ import (
 // [Query.WherePast], binds in place of the current time or today's date,
 // which the query reads from its context when it runs.
 type clock struct {
-	today bool
+	today    bool
+	tomorrow bool
 }
 
-// value returns the time the clock stands for with ctx: now, or today's
-// date in UTC.
-func (c clock) value(ctx context.Context) any {
-	if c.today {
-		return scope.Now(ctx).UTC().Format(time.DateOnly)
+// value returns the time the clock stands for at now: now, today's date in
+// UTC, or the date after it.
+func (c clock) value(now time.Time) any {
+	switch {
+	case c.tomorrow:
+		return now.UTC().AddDate(0, 0, 1).Format(time.DateOnly)
+	case c.today:
+		return now.UTC().Format(time.DateOnly)
 	}
 
-	return scope.Now(ctx).UTC()
+	return now.UTC()
 }
 
-// bound returns the values a statement binds, each as bind converts it.
+// bound returns the values a statement binds, each as bind converts it. Every
+// clock in the statement reads the same instant.
 func (d *DB) bound(ctx context.Context, args []any) ([]any, error) {
 	if len(args) == 0 {
 		return nil, nil
 	}
 	var out []any
+	var now time.Time
 	for i, arg := range args {
-		v, changed, err := d.bindArg(ctx, arg)
+		var fromClock bool
+		if c, ok := arg.(clock); ok {
+			if now.IsZero() {
+				now = scope.Now(ctx)
+			}
+			arg, fromClock = c.value(now), true
+		}
+		v, changed, err := d.bindArg(arg)
 		if err != nil {
 			return nil, err
 		}
+		changed = changed || fromClock
 		if changed && out == nil {
 			out = make([]any, len(args))
 			copy(out[:i], args[:i])
@@ -58,15 +72,12 @@ func (d *DB) bound(ctx context.Context, args []any) ([]any, error) {
 }
 
 // bindArg converts arg for database binding and reports whether the value changed.
-func (d *DB) bindArg(ctx context.Context, arg any) (any, bool, error) {
+func (d *DB) bindArg(arg any) (any, bool, error) {
 	switch v := arg.(type) {
 	case nil, string, int64, int, int32, int16, int8,
 		uint64, uint, uint32, uint16, uint8,
 		bool, float64, float32, []byte:
 		return arg, false, nil
-	case clock:
-		val, _, err := d.bindArg(ctx, v.value(ctx))
-		return val, true, err
 	case time.Time:
 		return d.bindTime(v), true, nil
 	case *time.Time:

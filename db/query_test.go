@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 
 	"go.laravel.com/db"
 	"go.laravel.com/numeric"
@@ -798,14 +799,183 @@ func TestRelativeDatesCompareWithNowWhenTheQueryRuns(t *testing.T) {
 			}
 		}
 
+		// Today and the day after it are bound first, then now. SQLite compares
+		// the date with today's date alone.
 		_, args, err := posts.WhereToday("published_at").WherePast("published_at").ToSQL(ctx)
-		if err != nil || len(args) != 2 || args[0] != now.Format(time.DateOnly) {
+		wantArgs := 2
+		if conn.Dialect() != db.SQLite {
+			wantArgs = 3
+		}
+		if err != nil || len(args) != wantArgs || args[0] != now.Format(time.DateOnly) {
 			t.Fatalf("ToSQL bound %#v (%v), want today's date and the time", args, err)
 		}
-		if bound, ok := args[1].(time.Time); !ok || bound.Before(now) || bound.Location() != time.UTC {
-			t.Errorf("ToSQL bound %#v for now, want the time in UTC when it ran", args[1])
+		if wantArgs == 3 && args[1] != now.AddDate(0, 0, 1).Format(time.DateOnly) {
+			t.Errorf("ToSQL bound %#v after today, want tomorrow's date", args[1])
+		}
+		if bound, ok := args[wantArgs-1].(time.Time); !ok || bound.Before(now) || bound.Location() != time.UTC {
+			t.Errorf("ToSQL bound %#v for now, want the time in UTC when it ran", args[wantArgs-1])
 		}
 	})
+}
+
+func TestDateConditionsKeepBoundaryRows(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		posts := db.Table("dbtest_posts").On(conn)
+		if _, err := posts.Delete(ctx); err != nil {
+			t.Fatal(err)
+		}
+		taylor, err := db.Table("dbtest_users").On(conn).Value[int64](ctx, "id")
+		if err != nil {
+			t.Fatal(err)
+		}
+		at := func(title string, when any) {
+			insert(t, conn, "dbtest_posts", db.Values{"user_id": taylor, "title": title, "published_at": when})
+		}
+		at("before", time.Date(2026, 10, 30, 23, 59, 59, 0, time.UTC))
+		at("start", time.Date(2026, 10, 31, 0, 0, 0, 0, time.UTC))
+		at("end", time.Date(2026, 10, 31, 23, 59, 59, 0, time.UTC))
+		at("next", time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC))
+		at("none", nil)
+		at("2025", time.Date(2025, 12, 31, 23, 59, 59, 0, time.UTC))
+		at("2026 first", time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+		at("2026 last", time.Date(2026, 12, 31, 23, 59, 59, 0, time.UTC))
+		at("2027", time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC))
+		posts = posts.OrderBy("id")
+
+		west := time.Date(2026, 10, 31, 23, 30, 0, 0, time.FixedZone("west", -5*3600))
+		dates := []struct {
+			op   string
+			want []string
+		}{
+			{"=", []string{"start", "end"}},
+			{"<", []string{"2025", "2026 first", "before"}},
+			{"<=", []string{"2025", "2026 first", "before", "start", "end"}},
+			{">", []string{"next", "2026 last", "2027"}},
+			{">=", []string{"start", "end", "next", "2026 last", "2027"}},
+			{"!=", []string{"2025", "2026 first", "before", "next", "2026 last", "2027"}},
+			{"<>", []string{"2025", "2026 first", "before", "next", "2026 last", "2027"}},
+		}
+		for _, c := range dates {
+			for name, value := range map[string]any{"text": "2026-10-31", "time": west} {
+				got := titles(t, posts.WhereDate("published_at", c.op, value))
+				if diff := cmp.Diff(c.want, got, sortStrings); diff != "" {
+					t.Errorf("WhereDate %s %s: titles differ (-want +got):\n%s", c.op, name, diff)
+				}
+			}
+		}
+
+		years := []struct {
+			op   string
+			want []string
+		}{
+			{"=", []string{"2026 first", "2026 last", "before", "start", "end", "next"}},
+			{"<", []string{"2025"}},
+			{"<=", []string{"2025", "2026 first", "2026 last", "before", "start", "end", "next"}},
+			{">", []string{"2027"}},
+			{">=", []string{"2026 first", "2026 last", "2027", "before", "start", "end", "next"}},
+			{"!=", []string{"2025", "2027"}},
+		}
+		for _, c := range years {
+			got := titles(t, posts.WhereYear("published_at", c.op, 2026))
+			if diff := cmp.Diff(c.want, got, sortStrings); diff != "" {
+				t.Errorf("WhereYear %s: titles differ (-want +got):\n%s", c.op, diff)
+			}
+		}
+	})
+}
+
+var sortStrings = cmpopts.SortSlices(func(a, b string) bool { return a < b })
+
+func TestDateConditionsUseAnIndex(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		dialect := conn.Dialect()
+		if dialect == db.SQLite {
+			t.Skip("SQLite wraps the column in a function")
+		}
+		ctx := conn.Context(t.Context())
+		timestamp := "datetime"
+		if dialect == db.Postgres {
+			timestamp = "timestamptz"
+		}
+		for _, statement := range []string{
+			"drop table if exists dbtest_events",
+			"create table dbtest_events (id integer not null, happened_at " + timestamp + " not null)",
+			"create index dbtest_events_happened_at_idx on dbtest_events (happened_at)",
+		} {
+			if _, err := conn.Exec(ctx, statement); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Cleanup(func() { _, _ = conn.Exec(context.Background(), "drop table if exists dbtest_events") })
+
+		// One row a day at noon UTC for 30 years, ending a few days after today.
+		now := time.Now().UTC()
+		last := time.Date(now.Year(), now.Month(), now.Day(), 12, 0, 0, 0, time.UTC).AddDate(0, 0, 4)
+		first := last.AddDate(-30, 0, 0)
+		for n := 0; ; {
+			var values []string
+			var args []any
+			for ; len(values) < 2000 && !first.AddDate(0, 0, n).After(last); n++ {
+				values = append(values, "(?, ?)")
+				args = append(args, n, first.AddDate(0, 0, n))
+			}
+			if len(values) == 0 {
+				break
+			}
+			if _, err := conn.Exec(ctx, "insert into dbtest_events (id, happened_at) values "+strings.Join(values, ", "), args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		analyze := "analyze dbtest_events"
+		if dialect != db.Postgres {
+			analyze = "analyze table dbtest_events"
+		}
+		if _, err := conn.Exec(ctx, analyze); err != nil {
+			t.Fatal(err)
+		}
+
+		events := db.Table("dbtest_events").On(conn)
+		for name, query := range map[string]*db.Query{
+			"today":     events.WhereToday("happened_at"),
+			"date":      events.WhereDate("happened_at", "=", now.AddDate(0, -3, 0)),
+			"this year": events.WhereYear("happened_at", "=", now.Year()),
+		} {
+			sql, args, err := query.ToSQL(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if dialect == db.Postgres {
+				plan, err := db.Select[string](ctx, "explain "+sql, args...)
+				if err != nil {
+					t.Fatal(err)
+				}
+				text := strings.Join(plan, "\n")
+				if !strings.Contains(text, "Index Cond") || strings.Contains(text, "Seq Scan") {
+					t.Errorf("%s plan doesn't use the index on happened_at:\n%s\n%s", name, sql, text)
+				}
+				continue
+			}
+			var plan struct {
+				Type *string `db:"type"`
+				Key  *string `db:"key"`
+			}
+			if err := conn.SelectOneInto(ctx, &plan, "explain "+sql, args...); err != nil {
+				t.Fatal(err)
+			}
+			if plan.Type == nil || *plan.Type != "range" || plan.Key == nil || *plan.Key != "dbtest_events_happened_at_idx" {
+				t.Errorf("%s plan is type %v and key %v, want a range on dbtest_events_happened_at_idx:\n%s", name, deref(plan.Type), deref(plan.Key), sql)
+			}
+		}
+	})
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return "NULL"
+	}
+
+	return *s
 }
 
 func TestNullSafeComparisonsAndCaseSensitiveLikes(t *testing.T) {

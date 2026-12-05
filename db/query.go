@@ -1034,10 +1034,72 @@ func (q *Query) wherePart(p part, column, operator string, value any) *Query {
 		if err != nil {
 			return Expr{}, err
 		}
+		// SQLite keeps the function: it stores times as text in more than one
+		// form, or as numbers, which strftime reads and a text range wouldn't.
+		if d != SQLite && !strings.Contains(column, "->") {
+			if lo, hi, ok := dateRange(p, value); ok {
+				if e, ok := rangeCompare(sql, op, lo, hi); ok {
+					return e, nil
+				}
+			}
+		}
 		operand, err := conn.operand(value)
 
 		return Expr{SQL: d.part(p, sql) + " " + op + " " + operand.SQL, Args: operand.Args}, err
 	})
+}
+
+// dateRange returns the half-open range of text dates [lo, hi) that value
+// stands for in a date or year condition. Comparing the bare column with it
+// lets an index serve the condition, where wrapping the column in a function
+// can't. It reports false for anything else, such as a date in another form.
+// The database reads the text in the session's zone, as it does the date it
+// would take from the column.
+func dateRange(p part, value any) (lo, hi any, ok bool) {
+	switch v := value.(type) {
+	case string:
+		t, err := time.Parse(time.DateOnly, v)
+		if p != datePart || err != nil || t.Format(time.DateOnly) != v || v == "9999-12-31" {
+			return nil, nil, false
+		}
+
+		return v, t.AddDate(0, 0, 1).Format(time.DateOnly), true
+	case clock:
+		if p != datePart || !v.today {
+			return nil, nil, false
+		}
+
+		return v, clock{tomorrow: true}, true
+	case int:
+		if p != yearPart || v < 1 || v > 9998 {
+			return nil, nil, false
+		}
+
+		return fmt.Sprintf("%04d-01-01", v), fmt.Sprintf("%04d-01-01", v+1), true
+	}
+
+	return nil, nil, false
+}
+
+// rangeCompare returns the comparison of sql with the range [lo, hi) that op
+// asks for, or false if op has no range form.
+func rangeCompare(sql, op string, lo, hi any) (Expr, bool) {
+	switch op {
+	case "=":
+		return Expr{SQL: "(" + sql + " >= ? and " + sql + " < ?)", Args: []any{lo, hi}}, true
+	case "<>", "!=":
+		return Expr{SQL: "(" + sql + " < ? or " + sql + " >= ?)", Args: []any{lo, hi}}, true
+	case "<":
+		return Expr{SQL: sql + " < ?", Args: []any{lo}}, true
+	case "<=":
+		return Expr{SQL: sql + " < ?", Args: []any{hi}}, true
+	case ">":
+		return Expr{SQL: sql + " >= ?", Args: []any{hi}}, true
+	case ">=":
+		return Expr{SQL: sql + " >= ?", Args: []any{lo}}, true
+	}
+
+	return Expr{}, false
 }
 
 // part returns the SQL that takes part of a date and time.

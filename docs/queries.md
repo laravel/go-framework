@@ -429,7 +429,7 @@ db.Table("orders").WhereDate("created_at", "=", "2026-10-31")
 db.Table("orders").WhereYear("created_at", "=", 2026)
 ```
 
-These clauses wrap the column in a function, so the database can't use an index on it. On a large table, compare the column with a range instead, like `WhereBetween("created_at", start, end)`.
+On PostgreSQL, MySQL, and MariaDB, `WhereDate` given a date, `WhereYear`, and the today conditions below compare the column with a range of times, so an index on the column serves them. `WhereTime`, `WhereMonth`, `WhereDay`, and every date clause on SQLite wrap the column in a function, which an index can't serve.
 
 Many date conditions compare with the current time: overdue invoices or orders placed today, for example. `WherePast` and `WhereFuture` compare a column with now. `WhereToday`, `WhereBeforeToday`, and `WhereAfterToday` compare its date with today's date:
 
