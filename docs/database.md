@@ -121,6 +121,8 @@ Once your application defines named connections, `DB_CONNECTION` may make one of
 DB_CONNECTION=sqlite
 ```
 
+The named connection then supplies all of the default database's settings, including its pool size and `Init` statements, in place of `DB_MAX_CONNECTIONS`, `DB_TIME_PRECISION`, and `cfg.Database.Init`.
+
 By default, each connection keeps a pool of up to 10 open connections. Under heavy concurrency, you may raise the default connection's pool size with `DB_MAX_CONNECTIONS`, keeping the combined total across every copy of your application below your database server's connection limit:
 
 ```ini
