@@ -166,7 +166,21 @@ func Squish(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
-var pluralizer = sync.OnceValue(pluralize.NewClient)
+var pluralizer = sync.OnceValue(func() *pluralize.Client {
+	c := pluralize.NewClient()
+
+	// go-pluralize pluralizes "virus" with the Latin "-i" rule, but "viri" is
+	// not an English plural.
+	c.AddIrregularRule("virus", "viruses")
+
+	// go-pluralize's "[^aou]us(es)?$" singular rule strips the "-uses"
+	// plurals of "-use" words down to "-us" ("excuses" -> "excus"). The
+	// short words are anchored so "-us" plurals such as "choruses" keep
+	// singularizing to "-us". Rules added later take precedence.
+	c.AddSingularRule(`(?i)(^excuse|^accuse|fuse|^muse|^amuse|^ruse|^peruse|recluse)s$`, `$1`)
+
+	return c
+})
 
 // Plural returns the English plural form of word, such as "categories" for
 // "category" or "children" for "child". Words that are already plural,

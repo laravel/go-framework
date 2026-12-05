@@ -183,6 +183,37 @@ func TestPlurals(t *testing.T) {
 		t.Errorf("Plural(%q) = %q, want %q", "AP Is", got, "AP Are")
 	}
 
+	// Words that were inflected correctly before the switch to go-pluralize.
+	for word, plural := range map[string]string{
+		"excuse":     "excuses",
+		"accuse":     "accuses",
+		"fuse":       "fuses",
+		"refuse":     "refuses",
+		"muse":       "muses",
+		"amuse":      "amuses",
+		"ruse":       "ruses",
+		"recluse":    "recluses",
+		"virus":      "viruses",
+		"UserExcuse": "UserExcuses",
+		"blog_virus": "blog_viruses",
+	} {
+		if got := str.Plural(word); got != plural {
+			t.Errorf("Plural(%q) = %q, want %q", word, got, plural)
+		}
+		if got := str.Singular(plural); got != word {
+			t.Errorf("Singular(%q) = %q, want %q", plural, got, word)
+		}
+	}
+	// Plurals of words ending in "us" keep singularizing to "us".
+	for singular, plural := range map[string]string{
+		"bus": "buses", "campus": "campuses", "chorus": "choruses", "status": "statuses",
+		"walrus": "walruses", "census": "censuses", "plus": "pluses",
+	} {
+		if got := str.Singular(plural); got != singular {
+			t.Errorf("Singular(%q) = %q, want %q", plural, got, singular)
+		}
+	}
+
 	for _, singular := range []string{"house", "bus", "mouse", "series", "address"} {
 		if got := str.Singular(str.Plural(singular)); got != singular {
 			t.Errorf("Singular(Plural(%q)) = %q", singular, got)
