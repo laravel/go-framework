@@ -1798,3 +1798,46 @@ func TestDirectStructTimeDateAndPresenceValidation(t *testing.T) {
 		t.Errorf("expected only non-nil empty slice to fail Min(1), got %v", errs)
 	}
 }
+
+func TestUUIDVersionRequiresVariant(t *testing.T) {
+	type input struct {
+		ID string `json:"id"`
+	}
+
+	valid := []struct {
+		version int
+		value   string
+	}{
+		{4, "550e8400-e29b-41d4-a716-446655440000"},
+		{7, "0195a1b2-c3d4-7000-8000-000000000000"},
+		{0, "00000000-0000-0000-0000-000000000000"},
+		{15, "ffffffff-ffff-ffff-ffff-ffffffffffff"},
+	}
+	for _, tc := range valid {
+		var s input
+		rules := validation.For(&s, rule.Field(&s.ID, rule.UUIDVersion(tc.version)))
+		if got := validateAs(t, reflect.TypeFor[input](), rules, map[string]any{"id": tc.value}); len(got) != 0 {
+			t.Errorf("rule.UUIDVersion(%d) rejected %q: %v", tc.version, tc.value, got)
+		}
+	}
+
+	want := map[string][]string{"id": {"The id field must be a valid UUID."}}
+	invalid := []struct {
+		version int
+		value   string
+	}{
+		{4, "00000000-0000-4000-0000-000000000000"},
+		{4, "550e8400-e29b-41d4-c716-446655440000"},
+		{7, "0195a1b2-c3d4-7000-0000-000000000000"},
+		{0, "11111111-1111-0111-1111-111111111111"},
+		{15, "ffffffff-ffff-ffff-bfff-ffffffffffff"},
+	}
+	for _, tc := range invalid {
+		var s input
+		rules := validation.For(&s, rule.Field(&s.ID, rule.UUIDVersion(tc.version)))
+		got := validateAs(t, reflect.TypeFor[input](), rules, map[string]any{"id": tc.value})
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("rule.UUIDVersion(%d)(%q) errors differ (-want +got):\n%s", tc.version, tc.value, diff)
+		}
+	}
+}
