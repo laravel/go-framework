@@ -65,6 +65,12 @@ To load the entry points on a page, call `vite` in the `<head>` of your layout. 
 > [!NOTE]
 > Until you run `npm run build` or start the development server, `vite` writes an HTML comment in place of the tags and logs a warning. If a page shows up with no styles, check whether you've built your assets yet.
 
+If your application has more than one Vite build, such as a separate build for an admin area, `viteBuild` loads entry points from another build directory inside `public`. Pass the directory first:
+
+```html
+{{viteBuild "admin-build" "resources/js/admin.ts"}}
+```
+
 <a name="processing-static-assets"></a>
 ## Processing static assets
 

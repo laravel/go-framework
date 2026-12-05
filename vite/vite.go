@@ -56,6 +56,31 @@ type Vite struct {
 	mu     sync.Mutex
 	hot    *hot
 	loaded *manifest
+	builds map[string]*Vite
+}
+
+// Build returns a [Vite] for the build output in dir inside PublicDir, for an
+// application with more than one Vite build, such as a separate admin build.
+// It shares v's public directory, hot file and caching, and keeps its own
+// manifest, so calling Build again with the same dir reuses what it loaded.
+func (v *Vite) Build(dir string) *Vite {
+	dir = strings.Trim(dir, "/")
+	if dir == strings.Trim(v.BuildDir, "/") {
+		return v
+	}
+
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	build, ok := v.builds[dir]
+	if !ok {
+		build = &Vite{PublicDir: v.PublicDir, BuildDir: dir, HotFile: v.HotFile, Cache: v.Cache}
+		if v.builds == nil {
+			v.builds = make(map[string]*Vite)
+		}
+		v.builds[dir] = build
+	}
+
+	return build
 }
 
 // From returns the [Vite] instance attached to ctx, configured for the
