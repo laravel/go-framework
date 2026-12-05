@@ -294,7 +294,14 @@ laravel cache:clear
 laravel cache:clear database
 ```
 
-Each running process keeps a `memory` store of its own, so `cache:clear` can't clear the `memory` store of a running web server. Restart the server to clear a `memory` store instead.
+To remove a single key without touching the rest of the store, such as a value that went stale in production, use the `cache:forget` command, passing an optional store name after the key:
+
+```shell
+laravel cache:forget user:42:name
+laravel cache:forget user:42:name database
+```
+
+Each running process keeps a `memory` store of its own, so `cache:clear` and `cache:forget` can't reach the `memory` store of a running web server. Restart the server to clear a `memory` store instead.
 
 > [!WARNING]
 > Flushing ignores `CACHE_PREFIX`. Flushing a `database` store empties the entire cache table, including values written by other applications that share that table.

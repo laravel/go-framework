@@ -36,6 +36,7 @@ func (a *App) commands(program string) []Command {
 		&routeListCommand{app: a},
 		&keyGenerateCommand{app: a},
 		&cacheClearCommand{app: a},
+		&cacheForgetCommand{app: a},
 		&cachePruneCommand{app: a},
 		&migrateCommand{app: a},
 		&migrateCommand{app: a, fresh: true},
@@ -198,6 +199,22 @@ func (*cacheClearCommand) Arguments() []Argument {
 
 func (cmd *cacheClearCommand) Run(ctx context.Context, c *console.Console) error {
 	return cmd.app.clearCache(ctx, c)
+}
+
+type cacheForgetCommand struct{ app *App }
+
+func (*cacheForgetCommand) Name() string        { return "cache:forget" }
+func (*cacheForgetCommand) Description() string { return "Remove an item from the cache" }
+
+func (*cacheForgetCommand) Arguments() []Argument {
+	return []Argument{
+		{Name: "KEY", Description: "The key to remove", Required: true},
+		{Name: "STORE", Description: "The cache store to remove it from; omit it to use the CACHE_STORE store"},
+	}
+}
+
+func (cmd *cacheForgetCommand) Run(ctx context.Context, c *console.Console) error {
+	return cmd.app.forgetCache(ctx, c)
 }
 
 type cachePruneCommand struct{ app *App }
@@ -427,6 +444,24 @@ func (a *App) clearCache(ctx context.Context, c *console.Console) error {
 		c.Warnf("Cache store `%s` only reaches this process, so other processes keep their entries.", name)
 	}
 	c.Successf("Cache store `%s` cleared.", name)
+
+	return nil
+}
+
+func (a *App) forgetCache(ctx context.Context, c *console.Console) error {
+	key := c.Args[0]
+	store, name, err := a.commandCache(c.Args[1:])
+	if err != nil {
+		return err
+	}
+	if err := store.Forget(ctx, key); err != nil {
+		return err
+	}
+
+	if _, ok := store.Store().(*cache.MemoryStore); ok {
+		c.Warnf("Cache store `%s` only reaches this process, so other processes keep their entries.", name)
+	}
+	c.Successf("Key `%s` removed from cache store `%s`.", key, name)
 
 	return nil
 }

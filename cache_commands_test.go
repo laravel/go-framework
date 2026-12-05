@@ -64,6 +64,49 @@ func TestCacheClearEmptiesTheStoreItIsGiven(t *testing.T) {
 	}
 }
 
+func TestCacheForgetRemovesOneKeyFromTheStoreItIsGiven(t *testing.T) {
+	app := databaseCacheApplication(t)
+	ctx := app.Context(t.Context())
+	database := cache.Use("database")
+	for key, value := range map[string]string{"report": "monthly", "summary": "weekly"} {
+		if err := database.Put(ctx, key, value, time.Hour); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := cache.Put(ctx, "report", "kept", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+
+	_, stderr, err := runCommand(t, app, "cache:forget", "report", "database")
+	if want := "Key `report` removed from cache store `database`.\n"; err != nil || stderr != want {
+		t.Errorf("cache:forget report database printed %q (%v), want %q", stderr, err, want)
+	}
+	if has, _ := database.Has(ctx, "report"); has {
+		t.Error("cache:forget report database kept the key")
+	}
+	if has, _ := database.Has(ctx, "summary"); !has {
+		t.Error("cache:forget report database removed another key too")
+	}
+	if has, _ := cache.Has(ctx, "report"); !has {
+		t.Error("cache:forget report database removed the key from the memory store too")
+	}
+
+	_, stderr, err = runCommand(t, app, "cache:forget", "report")
+	if want := "Cache store `memory` only reaches this process, so other processes keep their entries.\nKey `report` removed from cache store `memory`.\n"; err != nil || stderr != want {
+		t.Errorf("cache:forget report printed %q (%v), want %q", stderr, err, want)
+	}
+	if has, _ := cache.Has(ctx, "report"); has {
+		t.Error("cache:forget report kept the key in the default store")
+	}
+
+	if _, _, err := runCommand(t, app, "cache:forget"); err == nil {
+		t.Error("cache:forget without a key succeeded, want an error")
+	}
+	if _, _, err := runCommand(t, app, "cache:forget", "report", "nowhere"); err == nil || !strings.Contains(err.Error(), `"nowhere", which isn't a cache store`) {
+		t.Errorf("cache:forget report nowhere returned %v, want an error that the store doesn't exist", err)
+	}
+}
+
 func TestCachePruneDeletesExpiredRows(t *testing.T) {
 	app := databaseCacheApplication(t)
 	ctx := app.Context(t.Context())
