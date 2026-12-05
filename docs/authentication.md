@@ -111,7 +111,15 @@ m.Web.Append(auth.Session[models.User]{Username: "username"})
 
 If you need to keep specific accounts (like suspended users) out of your application, you may [find users yourself](#finding-users-yourself) or check their account status during [login](#handling-a-failed-login-yourself).
 
-An application has one `auth.Session` middleware, for one user type. For roles such as administrators, store the role on your `User` model and check it in an [ability](authorization.md).
+For roles such as administrators, store the role on your `User` model and check it in an [ability](authorization.md). If administrators are a separate model in their own table, give their routes a second `auth.Session` with its own name, so each guard keeps its user in its own session keys and remember cookie:
+
+```go
+route.Prefix("/admin").Middleware(auth.Session[models.Admin]{}.Named("admin")).Group(func(route *routing.Router) {
+	route.Post("/login", admin.Login)
+})
+```
+
+An unnamed `auth.Session` is the `web` guard. Only the `web` guard's user is recorded in the `user_id` column of database sessions.
 
 <a name="finding-users-yourself"></a>
 ### Finding users yourself

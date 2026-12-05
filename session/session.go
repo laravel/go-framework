@@ -51,8 +51,9 @@ type Session struct {
 	othersOf string
 }
 
-// UserIDKey is the session key where package auth stores the signed-in user's
-// ID as a string. [DatabaseStore] records this value in the user_id column.
+// UserIDKey is the session key where package auth's default guard stores the
+// signed-in user's ID as a string. [DatabaseStore] records this value in the
+// user_id column.
 const UserIDKey = "_auth.web.id"
 
 // payload is what a store keeps for a session: everything but its ID.

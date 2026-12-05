@@ -26,13 +26,10 @@ import (
 )
 
 const (
-	// rememberCookie holds a remembered user's ID, remember token, and
-	// password fingerprint.
-	rememberCookie = "remember_web"
-	// fingerprintKey is the session key of the logged-in user's password
-	// fingerprint, next to [session.UserIDKey].
-	fingerprintKey = "_auth.web.fingerprint"
-	failed         = "These credentials do not match our records."
+	// defaultGuard names an unnamed Session, whose user ID [session.UserIDKey]
+	// holds.
+	defaultGuard = "web"
+	failed       = "These credentials do not match our records."
 )
 
 // Session is a middleware that authenticates users through the HTTP session.
@@ -59,6 +56,21 @@ type Session[U any] struct {
 	// validation errors and as the default [ModelUsers] lookup column. An empty
 	// string defaults to "email".
 	Username string
+
+	name string
+}
+
+// Named returns a copy of m that keeps its user under its own session keys
+// and remember cookie, so a second Session guard, such as one for admins,
+// doesn't log out the first:
+//
+//	route.Prefix("/admin").Middleware(auth.Session[models.Admin]{}.Named("admin"))
+//
+// An unnamed Session is the "web" guard.
+func (m Session[U]) Named(name string) Session[U] {
+	m.name = name
+
+	return m
 }
 
 // Handle loads the session user or remember cookie, attaches the auth guard to
@@ -72,8 +84,8 @@ func (m Session[U]) Handle(r *web.Request, next web.Next) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	g := &guard[U]{accounts: accounts, username: username, session: r.Session()}
-	if sent, err := r.Cookie(rememberCookie); err == nil {
+	g := &guard[U]{accounts: accounts, username: username, name: m.name, session: r.Session()}
+	if sent, err := r.Cookie(g.rememberCookie()); err == nil {
 		var remembered remembered
 		if json.Unmarshal([]byte(sent.Value), &remembered) == nil {
 			g.sent = &remembered
@@ -157,6 +169,8 @@ type guard[U any] struct {
 	// accounts is the zero value on a guard that auth.Via or WithUser made.
 	accounts[U]
 	username string
+	// name is the Session's guard name, or "" for the default guard.
+	name string
 	// session is nil when a request guard authenticated the user on a
 	// route without a session.
 	session *session.Session
@@ -190,8 +204,8 @@ func (g *guard[U]) currentUser() *U {
 // load finds the user whose ID the session holds, or else the one the
 // remember cookie names.
 func (g *guard[U]) load(ctx context.Context) (*U, error) {
-	if id, ok := g.session.Value[string](session.UserIDKey); ok {
-		fingerprint, _ := g.session.Value[string](fingerprintKey)
+	if id, ok := g.session.Value[string](g.sessionKey("id")); ok {
+		fingerprint, _ := g.session.Value[string](g.sessionKey("fingerprint"))
 		user, err := g.users.Find(ctx, id)
 		if err != nil {
 			return nil, err
@@ -384,7 +398,9 @@ func (g *guard[U]) updatePassword(ctx context.Context, password string) error {
 
 	// The new fingerprint keeps this session logged in and ends the others.
 	g.startSession(fresh)
-	g.session.DestroyOtherSessions(fieldsOf(fresh).id())
+	if g.guardName() == defaultGuard {
+		g.session.DestroyOtherSessions(fieldsOf(fresh).id())
+	}
 	if token := g.rememberToken(fresh); token != "" {
 		g.queueRememberCookie(fresh, token)
 	}
@@ -406,8 +422,36 @@ func (g *guard[U]) emailVerified() (verified, loggedIn bool) {
 // working, and stores the user in it.
 func (g *guard[U]) startSession(user *U) {
 	g.session.Regenerate()
-	g.session.Put(session.UserIDKey, fieldsOf(user).id())
-	g.session.Put(fingerprintKey, g.fingerprint(user))
+	g.session.Put(g.sessionKey("id"), fieldsOf(user).id())
+	g.session.Put(g.sessionKey("fingerprint"), g.fingerprint(user))
+}
+
+// guardNameOf returns the name of the request's Session guard for users of
+// type U, "web" when it has none.
+func guardNameOf[U any](r *web.Request) string {
+	if g, ok := authguard.Find(r).(*guard[U]); ok {
+		return g.guardName()
+	}
+
+	return defaultGuard
+}
+
+// guardName returns the Session's guard name, "web" when it has none.
+func (g *guard[U]) guardName() string {
+	return cmp.Or(g.name, defaultGuard)
+}
+
+// sessionKey returns the session key of the guard's field, such as
+// "_auth.web.id", which is [session.UserIDKey], for the default guard's
+// user ID.
+func (g *guard[U]) sessionKey(field string) string {
+	return "_auth." + g.guardName() + "." + field
+}
+
+// rememberCookie returns the name of the cookie that holds a remembered
+// user's ID, remember token, and password fingerprint.
+func (g *guard[U]) rememberCookie() string {
+	return "remember_" + g.guardName()
 }
 
 // rememberToken returns the remember token this request's cookie holds for
@@ -435,7 +479,7 @@ func (g *guard[U]) queueRememberCookie(user *U, token string) {
 	defer g.mu.Unlock()
 
 	g.token = token
-	g.queued = cookie.Forever(rememberCookie, string(value))
+	g.queued = cookie.Forever(g.rememberCookie(), string(value))
 }
 
 func (g *guard[U]) forgetRememberCookie() {
@@ -443,7 +487,7 @@ func (g *guard[U]) forgetRememberCookie() {
 	defer g.mu.Unlock()
 
 	if g.sent != nil || g.token != "" {
-		g.queued = cookie.Forget(rememberCookie)
+		g.queued = cookie.Forget(g.rememberCookie())
 	}
 }
 

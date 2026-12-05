@@ -178,7 +178,7 @@ func ResetPassword[U any](r *web.Request, email, token, password string) (*U, er
 	if fresh == nil {
 		return nil, invalidResetError()
 	}
-	if r.HasSession() {
+	if r.HasSession() && guardNameOf[U](r) == defaultGuard {
 		r.Session().DestroyOtherSessions(fieldsOf(fresh).id())
 	}
 
