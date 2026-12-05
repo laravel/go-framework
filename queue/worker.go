@@ -60,6 +60,7 @@ type Worker struct {
 	q          *Queue
 	connection string
 	driver     Driver
+	defaults   Options
 }
 
 // Worker returns a [*Worker] for the named connection. It returns an error if
@@ -71,6 +72,17 @@ func (q *Queue) Worker(connection string) (*Worker, error) {
 	}
 
 	return &Worker{q: q, connection: connection, driver: conn.Driver}, nil
+}
+
+// WithDefaults returns a copy of the worker that gives each job whose
+// options leave Tries, Timeout or Backoff zero those of defaults, as
+// queue:work's --tries, --timeout and --backoff flags do. Other fields of
+// defaults are ignored.
+func (w *Worker) WithDefaults(defaults Options) *Worker {
+	copied := *w
+	copied.defaults = Options{Tries: defaults.Tries, Timeout: defaults.Timeout, Backoff: slices.Clone(defaults.Backoff)}
+
+	return &copied
 }
 
 // Reserve claims the next available job from the first non-empty queue in
@@ -113,7 +125,7 @@ func (w *Worker) Process(ctx context.Context, job Reserved) (Processed, error) {
 		return w.unreadable(ctx, job, err, started)
 	}
 	pl := place{connection: w.connection, queue: job.Queue(), number: job.Attempts()}
-	options := w.q.options(p.Job, p.Data)
+	options := w.q.options(p.Job, p.Data).withDefaults(w.defaults)
 	var counted *errorCount
 	if options.MaxErrors > 0 {
 		counted = &errorCount{q: w.q, max: options.MaxErrors, id: p.ID}

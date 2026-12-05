@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -44,14 +45,17 @@ type Options struct {
 	// queue.
 	Queue string
 	// Tries is the maximum number of attempts allowed for the job, including
-	// releases. Zero means 1 attempt.
+	// releases. Zero uses the worker's default, which queue:work's --tries
+	// sets and is 1 attempt otherwise.
 	Tries int
 	// Backoff specifies the delay before each retry attempt. Each retry uses
 	// the next entry, and the final entry repeats for any later retries. An
-	// empty slice retries immediately.
+	// empty slice uses the worker's default, which queue:work's --backoff
+	// sets and is to retry immediately otherwise.
 	Backoff []time.Duration
 	// Timeout is the maximum duration for a single attempt, including
-	// middleware. Zero defaults to 60 seconds.
+	// middleware. Zero uses the worker's default, which queue:work's
+	// --timeout sets and is 60 seconds otherwise.
 	Timeout time.Duration
 	// RetryFor is the time window after dispatch during which the job may be
 	// retried. When positive, it replaces Tries as the retry limit, and a
@@ -153,6 +157,18 @@ func (o Options) timeout() time.Duration {
 	}
 
 	return defaultTimeout
+}
+
+// withDefaults returns the options with the Tries, Timeout and Backoff of
+// defaults in place of those they leave zero.
+func (o Options) withDefaults(defaults Options) Options {
+	o.Tries = cmp.Or(o.Tries, defaults.Tries)
+	o.Timeout = cmp.Or(o.Timeout, defaults.Timeout)
+	if len(o.Backoff) == 0 {
+		o.Backoff = defaults.Backoff
+	}
+
+	return o
 }
 
 // backoff returns the wait before the run after attempt.

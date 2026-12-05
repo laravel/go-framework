@@ -1175,6 +1175,9 @@ laravel queue:work --queue=high,default
 | `--max-jobs=1000` | Exit after processing this many jobs | No limit |
 | `--max-time=3600` | Exit after running for this many seconds | No limit |
 | `--stop-when-empty` | Exit once all monitored queues are empty | Off |
+| `--tries=3` | Attempts of a job that sets no `Tries` before it fails | `1` |
+| `--timeout=120` | Seconds a job that sets no `Timeout` may run | `60` |
+| `--backoff=10,60` | Seconds to wait before retrying a failed job that sets no `Backoff`, one per retry, the last repeating | `0` |
 
 Before exiting, the worker finishes any jobs currently in flight.
 

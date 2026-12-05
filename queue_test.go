@@ -137,6 +137,15 @@ func (j optionsJob) Handle(ctx context.Context) error {
 	return errors.New("not yet")
 }
 
+// deadlineJob notes how long its run may take, to the minute.
+type deadlineJob struct{ Key string }
+
+func (j deadlineJob) Handle(ctx context.Context) error {
+	deadline, _ := ctx.Deadline()
+	note(j.Key, time.Until(deadline).Round(time.Minute).String())
+	return nil
+}
+
 // uploadJob releases itself until Uploaded, and deletes itself when Gone.
 type uploadJob struct {
 	Uploaded, Gone bool
@@ -297,7 +306,7 @@ type briefLimitedJob struct{ limitedJob }
 
 func (briefLimitedJob) JobOptions() queue.Options { return queue.Options{RetryFor: 30 * time.Second} }
 
-var testJobs = []any{noteJob{}, retriedJob{}, triedJob{}, waitingJob{}, optionsJob{}, uploadJob{}, slowJob{}, numberJob{}, debouncedJob{}, guardedJob{}, batchNotes{}, chainNotes{}, pollJob{}, limitedJob{}, briefLimitedJob{}}
+var testJobs = []any{noteJob{}, retriedJob{}, triedJob{}, waitingJob{}, optionsJob{}, uploadJob{}, slowJob{}, numberJob{}, debouncedJob{}, guardedJob{}, batchNotes{}, chainNotes{}, pollJob{}, limitedJob{}, briefLimitedJob{}, deadlineJob{}}
 
 func queueOptions(cfg *config.Config) laravel.Options {
 	return laravel.Options{Config: cfg, Jobs: testJobs, Drivers: databaseDrivers}
@@ -718,6 +727,56 @@ func TestAJobThatRunsOutOfItsRetryForKeepsItsLastError(t *testing.T) {
 		client.AssertDatabaseCount("apptest_failed_jobs", 1)
 		client.AssertDatabaseHas("apptest_failed_jobs", db.Values{"error": "queue: go.laravel.com_test.optionsJob has run out of its RetryFor, so it won't be retried: not yet"})
 	})
+}
+
+func TestTheWorkersFlagsSetTheTriesTimeoutAndBackoffOfJobsThatSetNone(t *testing.T) {
+	eachQueueDatabase(t, func(t *testing.T, client *laraveltest.Client, conn *db.DB) {
+		key := noteKey(t)
+		if _, err := queue.Bulk(client.Context(), noteJob{Key: key, Note: "ran", Fail: 10}, triedJob{Key: key + "-own", Tries: 2}); err != nil {
+			t.Fatal(err)
+		}
+		client.Command("queue:work --stop-when-empty --tries=3").AssertSuccessful()
+		if got := noted(key); !slices.Equal(got, []string{"ran", "ran", "ran", "failed: ran failed"}) {
+			t.Errorf("the job without options ran %q, want three runs with --tries=3", got)
+		}
+		if got := noted(key + "-own"); len(got) != 2 {
+			t.Errorf("the job with its own Tries ran %d times, want its 2", len(got))
+		}
+
+		waiting := key + "-waiting"
+		if _, err := queue.Dispatch(client.Context(), noteJob{Key: waiting, Note: "ran", Fail: 10}); err != nil {
+			t.Fatal(err)
+		}
+		client.Command("queue:work --stop-when-empty --tries=2 --backoff=600,3600").AssertSuccessful()
+		if got := noted(waiting); len(got) != 1 {
+			t.Errorf("the job ran %d times before its backoff, want once", len(got))
+		}
+		client.Travel(11 * time.Minute)
+		client.Command("queue:work --stop-when-empty --tries=2 --backoff=600,3600").AssertSuccessful()
+		if got := noted(waiting); !slices.Equal(got, []string{"ran", "ran", "failed: ran failed"}) {
+			t.Errorf("the job ran %q, want a retry after the first backoff of 10 minutes", got)
+		}
+
+		timed := key + "-timed"
+		if _, err := queue.Bulk(client.Context(), deadlineJob{Key: timed}); err != nil {
+			t.Fatal(err)
+		}
+		client.Command("queue:work --stop-when-empty --timeout=120").AssertSuccessful()
+		if got := noted(timed); !slices.Equal(got, []string{"2m0s"}) {
+			t.Errorf("the job's run had %q left, want the 2m0s of --timeout=120", got)
+		}
+	})
+}
+
+func TestTheWorkerRejectsInvalidTriesTimeoutAndBackoff(t *testing.T) {
+	client := laraveltest.New(t, laravel.Options{Jobs: testJobs})
+
+	client.Command("queue:work --tries=0").AssertExitCode(2).
+		AssertErrorOutputContains("invalid value `0` for `--tries`\nexpected a number of at least 1")
+	client.Command("queue:work --timeout=0").AssertExitCode(2).
+		AssertErrorOutputContains("invalid value `0` for `--timeout`\nexpected a number of seconds of at least 1")
+	client.Command("queue:work --backoff=10,soon").AssertExitCode(2).
+		AssertErrorOutputContains("invalid value `10,soon` for `--backoff`\nexpected seconds, or a comma-separated list of them, such as 10,60")
 }
 
 func TestRetryForCountsOnTheApplicationsClock(t *testing.T) {

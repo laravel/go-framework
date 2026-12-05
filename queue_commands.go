@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -58,6 +59,9 @@ type queueWorkCommand struct {
 	maxJobs       int
 	maxTime       int
 	stopWhenEmpty bool
+	tries         int
+	timeout       int
+	backoff       string
 }
 
 func (*queueWorkCommand) Name() string        { return "queue:work" }
@@ -76,16 +80,45 @@ func (w *queueWorkCommand) Flags(flags *flag.FlagSet) {
 	flags.IntVar(&w.maxJobs, "max-jobs", 0, "Stop after taking this `count` of jobs, once they finish")
 	flags.IntVar(&w.maxTime, "max-time", 0, "Stop after this many `seconds`, once running jobs finish")
 	flags.BoolVar(&w.stopWhenEmpty, "stop-when-empty", false, "Stop once the queues are empty")
+	flags.IntVar(&w.tries, "tries", 1, "The `count` of attempts of a job that sets no Tries before it fails")
+	flags.IntVar(&w.timeout, "timeout", 60, "How many `seconds` a job that sets no Timeout may run")
+	flags.StringVar(&w.backoff, "backoff", "0", "The `seconds` to wait before retrying a failed job that sets no Backoff, or a comma-separated list for each retry")
+}
+
+// defaults returns the options that --tries, --timeout and --backoff give
+// jobs that set none of their own.
+func (w *queueWorkCommand) defaults() (queue.Options, error) {
+	if w.tries < 1 {
+		return queue.Options{}, usage(usageError{message: fmt.Sprintf("invalid value `%d` for `--tries`\nexpected a number of at least 1", w.tries)})
+	}
+	if w.timeout < 1 {
+		return queue.Options{}, usage(usageError{message: fmt.Sprintf("invalid value `%d` for `--timeout`\nexpected a number of seconds of at least 1", w.timeout)})
+	}
+	var backoff []time.Duration
+	for part := range strings.SplitSeq(w.backoff, ",") {
+		seconds, err := strconv.Atoi(strings.TrimSpace(part))
+		if err != nil || seconds < 0 {
+			return queue.Options{}, usage(usageError{message: fmt.Sprintf("invalid value `%s` for `--backoff`\nexpected seconds, or a comma-separated list of them, such as 10,60", w.backoff)})
+		}
+		backoff = append(backoff, time.Duration(seconds)*time.Second)
+	}
+
+	return queue.Options{Tries: w.tries, Timeout: time.Duration(w.timeout) * time.Second, Backoff: backoff}, nil
 }
 
 func (w *queueWorkCommand) Run(ctx context.Context, c *console.Console) error {
 	if w.concurrency < 1 || w.concurrency > 65535 {
 		return usage(usageError{message: fmt.Sprintf("invalid value `%d` for `--concurrency`\nexpected a number from 1 to 65535", w.concurrency)})
 	}
+	defaults, err := w.defaults()
+	if err != nil {
+		return err
+	}
 	worker, connection, queues, err := w.worker(ctx, c.Args)
 	if err != nil {
 		return err
 	}
+	worker = worker.WithDefaults(defaults)
 	named := make([]string, len(queues))
 	for i, name := range queues {
 		named[i] = fmt.Sprintf("`%s:%s`", connection, name)
