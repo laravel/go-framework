@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -989,5 +990,131 @@ func TestPruneDeletesExpiredRowsAtOnce(t *testing.T) {
 	}
 	if prunes, err := cache.New(cache.NewMemoryStore(), "").Prune(ctx); err != nil || prunes {
 		t.Errorf("pruning a store that isn't a PruningStore reported %t, %v, want false, nil", prunes, err)
+	}
+}
+
+func openReplicatedCacheDB(t *testing.T, name string) (replicated, writer, replica *db.DB) {
+	t.Helper()
+
+	dir := t.TempDir()
+	writerURL := "sqlite://" + filepath.Join(dir, name+"-writer.sqlite")
+	replicaURL := "sqlite://" + filepath.Join(dir, name+"-replica.sqlite")
+
+	writer = open(t, writerURL)
+	replica = open(t, replicaURL)
+
+	var err error
+	replicated, err = db.Open(db.Config{URL: writerURL, ReadHosts: []string{replicaURL}}, sqlite.Driver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = replicated.Close() })
+
+	return replicated, writer, replica
+}
+
+// TestDatabaseStoreReadsFromTheWriter pairs lagging read replicas with primary
+// writers for both the values and locks connections so cache reads, Touch CAS
+// loops, and lock ownership checks don't observe stale replica rows.
+func TestDatabaseStoreReadsFromTheWriter(t *testing.T) {
+	valuesConn, valuesWriter, valuesReplica := openReplicatedCacheDB(t, "values")
+	locksConn, _, locksReplica := openReplicatedCacheDB(t, "locks")
+
+	ctx := t.Context()
+	future := time.Now().Add(time.Hour)
+
+	// Seed the writer with newer values and the replica with stale copies.
+	if err := db.Table("cachetest_cache").On(valuesWriter).Insert(ctx,
+		db.Values{"key": "app_item", "value": `"fresh"`, "expiration": future},
+		db.Values{"key": "app_writer_only", "value": `"present"`, "expiration": future},
+		db.Values{"key": "app_touch", "value": `"v2"`, "expiration": future},
+	); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Table("cachetest_cache").On(valuesReplica).Insert(ctx,
+		db.Values{"key": "app_item", "value": `"stale"`, "expiration": future},
+		db.Values{"key": "app_touch", "value": `"v1"`, "expiration": future},
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	// Sanity-check that plain selects on valuesConn hit the lagging replica.
+	if got, err := db.Table("cachetest_cache").On(valuesConn).Where("key", "=", "app_item").Pluck[string](db.TrackWrites(ctx), "value"); err != nil || len(got) != 1 || got[0] != `"stale"` {
+		t.Fatalf("plain select on replicated valuesConn read %v (%v), want replica's stale row", got, err)
+	}
+
+	c := cache.New(cache.NewDatabaseStore(valuesConn, "cachetest_cache", locksConn, "cachetest_locks"), "app_")
+
+	// Fresh contexts with no prior writes must still see the writer's rows.
+	if got, ok, err := c.Get[string](db.TrackWrites(ctx), "item"); err != nil || !ok || got != "fresh" {
+		t.Errorf("Get(item) = (%q, %v, %v), want (fresh, true, nil)", got, ok, err)
+	}
+	if got, ok, err := c.Get[string](db.TrackWrites(ctx), "writer_only"); err != nil || !ok || got != "present" {
+		t.Errorf("Get(writer_only) = (%q, %v, %v), want (present, true, nil)", got, ok, err)
+	}
+
+	// Forgetting on the writer must be visible to a subsequent request context
+	// even while the replica still holds the old row.
+	if err := c.Forget(db.TrackWrites(ctx), "item"); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok, err := c.Get[string](db.TrackWrites(ctx), "item"); err != nil || ok {
+		t.Errorf("Get(item) after Forget = (%q, %v, %v), want missing", got, ok, err)
+	}
+
+	// Touch must read the writer's value rather than spinning forever in its
+	// CompareAndSwap loop against a stale replica copy.
+	touchCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if touched, err := c.Touch(touchCtx, "touch", 2*time.Hour); err != nil || !touched {
+		t.Errorf("Touch(touch) = (%v, %v), want (true, nil)", touched, err)
+	}
+
+	// Lock checks on a separate lockConn must read from the lock writer, not
+	// from the lagging lock replica.
+	lock := c.Lock("reports", time.Minute)
+	if ok, err := lock.Acquire(db.TrackWrites(ctx)); err != nil || !ok {
+		t.Fatalf("Acquire = (%v, %v), want (true, nil)", ok, err)
+	}
+	if locked, err := lock.IsLocked(db.TrackWrites(ctx)); err != nil || !locked {
+		t.Errorf("IsLocked after Acquire = (%v, %v), want (true, nil)", locked, err)
+	}
+	if owned, err := lock.IsOwned(db.TrackWrites(ctx)); err != nil || !owned {
+		t.Errorf("IsOwned after Acquire = (%v, %v), want (true, nil)", owned, err)
+	}
+
+	// Seed a stale lock row on the replica after releasing on the writer and
+	// confirm IsLocked/IsOwned still observe the writer's release.
+	if released, err := lock.Release(db.TrackWrites(ctx)); err != nil || !released {
+		t.Fatalf("Release = (%v, %v), want (true, nil)", released, err)
+	}
+	if err := db.Table("cachetest_locks").On(locksReplica).Insert(ctx,
+		db.Values{"key": "app_reports", "owner": lock.Owner(), "expiration": future},
+	); err != nil {
+		t.Fatal(err)
+	}
+	if locked, err := lock.IsLocked(db.TrackWrites(ctx)); err != nil || locked {
+		t.Errorf("IsLocked after Release = (%v, %v), want (false, nil)", locked, err)
+	}
+	if owned, err := lock.IsOwned(db.TrackWrites(ctx)); err != nil || owned {
+		t.Errorf("IsOwned after Release = (%v, %v), want (false, nil)", owned, err)
+	}
+
+	// Wrapping conn with Writer() must keep transaction participation via Within.
+	rollback := errors.New("rollback")
+	err := db.Transaction(valuesConn.Context(ctx), func(ctx context.Context) error {
+		if err := c.Put(ctx, "in_tx", "pending", time.Minute); err != nil {
+			return err
+		}
+		if got, ok, err := c.Get[string](ctx, "in_tx"); err != nil || !ok || got != "pending" {
+			t.Errorf("Get(in_tx) inside transaction = (%q, %v, %v), want (pending, true, nil)", got, ok, err)
+		}
+		return rollback
+	})
+	if !errors.Is(err, rollback) {
+		t.Fatalf("Transaction returned %v, want rollback", err)
+	}
+	if got, ok, err := c.Get[string](ctx, "in_tx"); err != nil || ok {
+		t.Errorf("Get(in_tx) after rollback = (%q, %v, %v), want missing", got, ok, err)
 	}
 }

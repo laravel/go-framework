@@ -35,7 +35,15 @@ type DatabaseStore struct {
 // NewDatabaseStore creates a [DatabaseStore] that keeps cached values in table
 // on conn and distributed locks in lockTable on lockConn, such as "cache" and
 // "cache_locks". Pass the same connection twice to keep both tables together.
+// Both connections use the primary writer so reads, compare-and-swap updates,
+// and lock checks don't observe lagging read replicas.
 func NewDatabaseStore(conn *db.DB, table string, lockConn *db.DB, lockTable string) *DatabaseStore {
+	if conn != nil {
+		conn = conn.Writer()
+	}
+	if lockConn != nil {
+		lockConn = lockConn.Writer()
+	}
 	d := &DatabaseStore{conn: conn, table: table, lockConn: lockConn, lockTable: lockTable}
 	d.pruned.Store(time.Now().Unix())
 
