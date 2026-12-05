@@ -1407,6 +1407,7 @@ A `*web.Upload` field is `nil` when the request sends no file, so the optional `
 | --- | --- |
 | `File` | An uploaded file |
 | `Image` | A JPEG, PNG, GIF, BMP, or WebP image |
+| `Dimensions.MinWidth(200)` | An image within [size limits in pixels](#image-dimensions) |
 | `Mimes("pdf", "video/*")` | A file of one of these types, named by extension (`pdf`) or by MIME type (`video/*` for any video) |
 | `Extensions("csv")` | A file whose name has one of these extensions |
 | `Min(10)` | A file of at least 10 kilobytes |
@@ -1417,6 +1418,29 @@ A `*web.Upload` field is `nil` when the request sends no file, so the optional `
 `Extensions` only looks at the end of the file's name (`.csv`), so it can't tell whether a file named `contacts.csv` really is a CSV. Pair `Extensions` with `Mimes` when the format matters.
 
 By default, a request may be up to 16 MiB and upload at most 20 files, and Laravel rejects a larger form before validation reads it. To accept larger files on a route, check out the routing guide's section on [request limits](routing.md#request-limits).
+
+<a name="image-dimensions"></a>
+#### Image dimensions
+
+`rule.Dimensions` limits an uploaded image's width and height in pixels. Chain the limits the field needs, like a banner at least 1,200 pixels wide and at most 600 pixels high:
+
+```go
+rule.Field(&f.Banner, rule.Required, rule.Image, rule.Dimensions.MinWidth(1200).MaxHeight(600)),
+```
+
+| Method | Requires |
+| --- | --- |
+| `Width(640)` | Exactly 640 pixels wide |
+| `Height(480)` | Exactly 480 pixels high |
+| `MinWidth(100)` | At least 100 pixels wide |
+| `MaxWidth(1000)` | At most 1,000 pixels wide |
+| `MinHeight(100)` | At least 100 pixels high |
+| `MaxHeight(1000)` | At most 1,000 pixels high |
+| `Ratio(3.0/2)` | A width 1.5 times the height |
+
+`Ratio` leaves some room for rounding, the same amount Laravel Classic does, so a 1000 by 667 photo counts as 3:2 and a 1000 by 670 one doesn't.
+
+`Dimensions` reads the size from the image's header without loading the whole image. A file that isn't a JPEG, PNG, GIF, BMP, or WebP image fails it, and so does an SVG.
 
 <a name="conditional-rules"></a>
 ## Conditional rules

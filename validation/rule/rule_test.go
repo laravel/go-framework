@@ -1,6 +1,7 @@
 package rule_test
 
 import (
+	"bytes"
 	"context"
 	"encoding"
 	"encoding/json/jsontext"
@@ -1422,13 +1423,14 @@ type stubFile struct {
 	size        int64
 	contentType string
 	extension   string
+	content     []byte
 }
 
 func (f stubFile) Name() string                 { return f.name }
 func (f stubFile) Size() int64                  { return f.size }
 func (f stubFile) ContentType() string          { return f.contentType }
 func (f stubFile) Extension() string            { return f.extension }
-func (f stubFile) Open() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader("")), nil }
+func (f stubFile) Open() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(f.content)), nil }
 
 func TestMimesAcceptsExtensionsAndMIMETypes(t *testing.T) {
 	pdf := stubFile{name: "resume.pdf", size: 1024, contentType: "application/pdf", extension: "pdf"}
