@@ -105,7 +105,7 @@ type host struct {
 	prefixes  map[string]bool
 	// fallback is the one without a prefix. It stays out of the mux, which
 	// would answer a path that isn't clean, such as /a//b, with a redirect.
-	fallback web.Handler
+	fallback *match
 }
 
 func newHost(pattern string, domain *domain) *host {
@@ -160,7 +160,7 @@ func (d *dispatcher) addFallback(route *Route) error {
 		switch {
 		case prefix == "/{$}":
 			if host.fallback == nil {
-				host.fallback = matched.handler
+				host.fallback = matched
 			}
 		case !host.prefixes[prefix]:
 			host.prefixes[prefix] = true
@@ -399,14 +399,23 @@ func (d *dispatcher) dispatch(r *web.Request) *web.Response {
 		return res
 	}
 	for _, host := range hosts {
-		if matched, _ := find(host.fallbacks, r.Request); matched != nil {
-			return host.serve(r, matched.handler)
-		}
-		if host.fallback != nil {
+		matched, _ := find(host.fallbacks, r.Request)
+		if matched == nil && host.fallback != nil {
+			matched = host.fallback
 			r.SetPathValue("fallback", strings.TrimPrefix(r.URL.Path, "/"))
-
-			return host.serve(r, host.fallback)
 		}
+		if matched == nil {
+			continue
+		}
+		// Only GET and HEAD reach a fallback. Other methods skip its
+		// middleware, such as CSRF protection, but keep its JSON errors.
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			r.SetRoute(web.Route{JSON: matched.route.json})
+
+			return web.Abort(http.StatusNotFound)
+		}
+
+		return host.serve(r, matched.handler)
 	}
 
 	return web.Abort(http.StatusNotFound)

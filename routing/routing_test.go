@@ -411,8 +411,8 @@ func TestRoutesDescribeTheirHandlers(t *testing.T) {
 			Handler:    "go.laravel.com/routing_test.showUser",
 			Middleware: []string{"go.laravel.com/routing_test.audit", "go.laravel.com/routing_test.tag.func1"},
 		},
-		{URI: "/{fallback...}", Handler: "go.laravel.com/routing_test.say.func1"},
-		{URI: "/api/{fallback...}", Handler: "go.laravel.com/routing_test.showUser"},
+		{URI: "/{fallback...}", Methods: []string{"GET", "HEAD"}, Handler: "go.laravel.com/routing_test.say.func1"},
+		{URI: "/api/{fallback...}", Methods: []string{"GET", "HEAD"}, Handler: "go.laravel.com/routing_test.showUser"},
 	}
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("routes (-want +got):\n%s", diff)
@@ -570,7 +570,7 @@ func TestStaticFilesAreServedAfterRoutesAndBeforeTheFallback(t *testing.T) {
 	client.Get("/docs/").AssertSee("docs index")
 	client.Get("/build").AssertSee("fallback")
 	client.Get("/build/").AssertSee("fallback")
-	client.Post("/build/app.css", url.Values{}).AssertSee("fallback")
+	client.Post("/build/app.css", url.Values{}).AssertNotFound()
 
 	request, _ := http.NewRequest(http.MethodGet, "/build/../../"+filepath.Base(filepath.Dir(public))+"/secret.txt", nil)
 	request.URL.Path = "/../secret.txt"
@@ -656,9 +656,9 @@ func TestEveryProblemIsReportedWhenTheHandlerIsBuilt(t *testing.T) {
 		`the domain "https://example.com" must be host labels or {parameters}`,
 		`it redirects to "/new/{id}", but the route has no "id" parameter`,
 		`GET /nil: the handler is nil`,
-		`ANY /teams/{team}/{team}/{fallback...}: the parameter "team" appears twice`,
-		`ANY {team}.example.com/teams/{team}/{fallback...}: the parameter "team" is in both the domain and the path`,
-		`ANY /nil/{fallback...}: the handler is nil`,
+		`GET /teams/{team}/{team}/{fallback...}: the parameter "team" appears twice`,
+		`GET {team}.example.com/teams/{team}/{fallback...}: the parameter "team" is in both the domain and the path`,
+		`GET /nil/{fallback...}: the handler is nil`,
 	} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("the error doesn't mention %q:\n%v", want, err)
