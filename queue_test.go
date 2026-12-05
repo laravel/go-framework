@@ -969,6 +969,27 @@ func TestAPausedQueueKeepsItsJobsUntilItContinues(t *testing.T) {
 	})
 }
 
+func TestQueueClearAsksInProduction(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
+		useQueueTables(t, cfg, conn)
+		cfg.App.Env = config.Production
+		client := laraveltest.New(t, queueOptions(cfg))
+		if _, err := queue.Dispatch(client.Context(), noteJob{Key: noteKey(t), Note: "kept"}); err != nil {
+			t.Fatal(err)
+		}
+
+		client.Command("queue:clear", laraveltest.Answer("Are you sure you want to run this command?", "no")).AssertExitCode(1).
+			AssertErrorOutputContains("The application is in production.").
+			AssertErrorOutputContains("Command cancelled.")
+		client.AssertDatabaseCount("apptest_jobs", 1)
+
+		client.Command("queue:clear --force").AssertSuccessful().
+			AssertErrorOutputContains("1 job cleared from `database:default`.").
+			AssertErrorOutputMissing("production")
+		client.AssertDatabaseCount("apptest_jobs", 0)
+	})
+}
+
 func TestQueueCommandsReportWhatTheyCouldNotDo(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
 		useQueueTables(t, cfg, conn)
