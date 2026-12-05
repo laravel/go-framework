@@ -5,6 +5,7 @@
 - [The root view](#the-root-view)
     - [Using another root view](#using-another-root-view)
 - [Rendering pages](#rendering-pages)
+    - [Generating TypeScript types](#generating-typescript-types)
     - [Props](#props)
     - [Deferred props](#deferred-props)
     - [Load when visible](#load-when-visible)
@@ -255,6 +256,39 @@ func Show(r *web.Request) *web.Response {
 	})
 }
 ```
+
+<a name="generating-typescript-types"></a>
+### Generating TypeScript types
+
+Register the page structs with `InertiaPages` in `bootstrap/app.go`, then generate a declaration file the React pages can import:
+
+```go
+func Options() laravel.Options {
+	return laravel.Options{
+		InertiaPages: []inertia.Page{
+			ShowUserPage{},
+		},
+	}
+}
+```
+
+Packages register theirs with `Registrar.InertiaPages`. From the application directory, run:
+
+```bash
+go run . inertia:types
+```
+
+This writes `resources/js/types/pages.d.ts` (pass `--output` to choose another path). Use the component's entry in `resources/js/pages/Users/Show.tsx`:
+
+```tsx
+import type { Pages } from '../../types/pages';
+
+export default function Show({ user, canEdit }: Pages["Users/Show"]) {
+    return <h1>{user.name}</h1>;
+}
+```
+
+A `*inertia.Prop` field, such as a deferred `posts` prop, is `unknown` and optional, because it is absent from the first response. Inertia sends an integer outside JavaScript's safe range (2^53−1) as a BigInt when [big integers are preserved](#props); the declaration still types every integer as `number`, so keep the Go field as a string when its values can be that large. Run `inertia:types` as part of `npm run check` or CI so a renamed Go field fails the check instead of shipping.
 
 If a page needs no handler logic at all, register it directly in `routes/web.go` with [`route.Inertia`](routing.md#view-and-inertia-routes), giving it the URI and the component's name:
 
