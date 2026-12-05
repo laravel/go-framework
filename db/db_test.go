@@ -1060,6 +1060,74 @@ func TestAQueryOnAnEndedTransactionSaysTheWorkOutlivedIt(t *testing.T) {
 	})
 }
 
+func TestAQueryWaitingOnATransactionThatEndsFailsInsteadOfRunning(t *testing.T) {
+	// The listener runs once a commit or rollback has let go of the
+	// transaction's connection, so a query it runs is one that was waiting for
+	// the connection while the transaction ended.
+	var late func()
+	conn, err := db.Open(db.Config{URL: "sqlite::memory:", Listener: func(_ context.Context, q db.ExecutedQuery) {
+		ends := q.SQL == "commit" || strings.HasPrefix(q.SQL, "release savepoint") || strings.HasPrefix(q.SQL, "rollback to savepoint")
+		if run := late; ends && run != nil {
+			late = nil
+			run()
+		}
+	}}, drivers...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	ctx := conn.Context(t.Context())
+	if _, err := db.Exec(ctx, "create table dbtest_late (n integer)"); err != nil {
+		t.Fatal(err)
+	}
+
+	var lateErr error
+	waiting := func(ctx context.Context) {
+		branch := db.Concurrent(ctx)
+		late = func() {
+			_, lateErr = db.Exec(branch, "insert into dbtest_late (n) values (1)")
+		}
+	}
+	ends := map[string]func(ctx context.Context) error{
+		"a released savepoint": func(ctx context.Context) error {
+			return db.Transaction(ctx, func(ctx context.Context) error {
+				return db.Transaction(ctx, func(ctx context.Context) error {
+					waiting(ctx)
+					return nil
+				})
+			})
+		},
+		"a rolled-back savepoint": func(ctx context.Context) error {
+			return db.Transaction(ctx, func(ctx context.Context) error {
+				_ = db.Transaction(ctx, func(ctx context.Context) error {
+					waiting(ctx)
+					return errors.New("declined")
+				})
+				return nil
+			})
+		},
+		"a committed transaction": func(ctx context.Context) error {
+			return db.Transaction(ctx, func(ctx context.Context) error {
+				waiting(ctx)
+				return nil
+			})
+		},
+	}
+	for name, end := range ends {
+		lateErr = nil
+		if err := end(ctx); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if !errors.Is(lateErr, db.ErrTransactionEnded) {
+			t.Errorf("a query waiting on %s returned %v, want ErrTransactionEnded", name, lateErr)
+		}
+	}
+
+	if count, err := db.Table("dbtest_late").Count(ctx); err != nil || count != 0 {
+		t.Errorf("rows = %d (%v), want 0, since no late insert may run in the parent transaction", count, err)
+	}
+}
+
 func TestOnlyTheOutermostTransactionRetriesADeadlock(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())

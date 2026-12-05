@@ -640,17 +640,18 @@ func (d *DB) ExecContext(ctx context.Context, query string, args ...any) (sql.Re
 		return nil, err
 	}
 
-	return d.execHeld(ctx, release, query, args...)
+	return d.execHeld(ctx, func(error) { release() }, query, args...)
 }
 
 // execHeld runs a statement on the transaction, whose level the caller
-// holds, lets go of the level, and then finishes the statement.
-func (d *DB) execHeld(ctx context.Context, release func(), query string, args ...any) (sql.Result, error) {
+// holds, lets go of the level with the statement's error, and then finishes
+// the statement.
+func (d *DB) execHeld(ctx context.Context, release func(err error), query string, args ...any) (sql.Result, error) {
 	start := time.Now()
 	d.guard(ctx)
 	result, err := d.tx.ExecContext(ctx, query, args...)
 	d.recordWrite(ctx, query, err)
-	release()
+	release(err)
 
 	return result, d.finish(ctx, query, start, err)
 }
