@@ -45,8 +45,14 @@ func (a Address) String() string {
 	if a.Name == "" {
 		return a.Email
 	}
+	address := a.Email
+	if parsed, err := mail.ParseAddress(a.Email); err == nil {
+		// net/mail quotes a local part such as "first last" itself, so it
+		// takes the address without its quotes.
+		address = parsed.Address
+	}
 
-	return (&mail.Address{Name: a.Name, Address: a.Email}).String()
+	return (&mail.Address{Name: a.Name, Address: address}).String()
 }
 
 // ascii returns the address with an international domain in its ASCII
@@ -63,7 +69,9 @@ func (a Address) ascii() Address {
 
 func (a Address) check(role string) error {
 	parsed, err := mail.ParseAddress(a.Email)
-	if err != nil || parsed.Address != a.Email {
+	// A quoted local part, as in "first last"@example.com, parses without
+	// its quotes, and net/mail writes them back.
+	if err != nil || parsed.Address != a.Email && (&mail.Address{Address: parsed.Address}).String() != "<"+a.Email+">" {
 		return fmt.Errorf("mail: the %s address %q isn't a valid email address", role, a.Email)
 	}
 

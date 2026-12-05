@@ -202,6 +202,22 @@ func TestInternationalDomainsSendInTheirASCIIForm(t *testing.T) {
 	}
 }
 
+func TestQuotedLocalPartsSend(t *testing.T) {
+	ctx := appContext(t, nil)
+	email, err := mail.To(mail.Addr(`"first last"@example.com`, "First Last")).Render(ctx, mail.Message{Text: "Hi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := email.MIME(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(string(raw), "To: \"First Last\" <\"first last\"@example.com>\r\n") {
+		t.Errorf("the MIME message is\n%s", raw)
+	}
+}
+
 func TestAnInvalidEmailFailsBeforeReachingTheTransport(t *testing.T) {
 	client := app(t, nil)
 	fake := mailtest.New(client)
