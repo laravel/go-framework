@@ -213,7 +213,7 @@ func (e *Email) MIME(ctx context.Context) ([]byte, error) {
 
 	var out bytes.Buffer
 	_, domain, _ := strings.Cut(e.From.Email, "@")
-	header := func(name, value string) { fmt.Fprintf(&out, "%s: %s\r\n", name, value) }
+	header := func(name, value string) { out.WriteString(fold(name, value) + "\r\n") }
 	header("Message-ID", "<"+e.ID+"@"+domain+">")
 	header("Date", time.Now().Format(time.RFC1123Z))
 	header("From", e.From.String())
@@ -337,6 +337,28 @@ func multipartOf(subtype string, parts []part) part {
 		header: textproto.MIMEHeader{"Content-Type": {"multipart/" + subtype + "; boundary=" + w.Boundary()}},
 		body:   body.Bytes(),
 	}
+}
+
+// fold returns the header line name: value, folded at a space wherever the
+// line would pass 78 characters, as RFC 5322 recommends, so a long subject
+// or list of recipients stays within its limit of 998 characters a line.
+// A fold goes only between two words, and unfolding the header gives the
+// value back as it was.
+func fold(name, value string) string {
+	var line strings.Builder
+	line.WriteString(name + ":")
+	length := line.Len()
+	words := strings.Split(value, " ")
+	for i, word := range words {
+		if i > 0 && word != "" && words[i-1] != "" && length+1+len(word) > 78 {
+			line.WriteString("\r\n")
+			length = 0
+		}
+		line.WriteString(" " + word)
+		length += 1 + len(word)
+	}
+
+	return line.String()
 }
 
 func addressList(addresses []Address) string {

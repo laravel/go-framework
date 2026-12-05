@@ -164,6 +164,49 @@ func TestMIMEHoldsTheBodiesAttachmentsAndInlineImages(t *testing.T) {
 	}
 }
 
+func TestMIMEFoldsLongHeaderLines(t *testing.T) {
+	var to []mail.Address
+	for i := range 30 {
+		to = append(to, mail.Address{Name: fmt.Sprintf("Team Member %02d", i), Email: fmt.Sprintf("member%02d@acme.test", i)})
+	}
+	subject := strings.Repeat("請求書のお支払いが完了しました", 8)
+	email := &mail.Email{
+		ID:      "0190f5b6-0000-7000-8000-000000000000",
+		From:    mail.Address{Email: "billing@acme.test"},
+		To:      to,
+		Subject: subject,
+		Text:    "Thanks",
+	}
+	raw, err := email.MIME(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// RFC 5322 limits a line to 998 characters, and so does SES.
+	header, _, _ := strings.Cut(string(raw), "\r\n\r\n")
+	for line := range strings.SplitSeq(header, "\r\n") {
+		if len(line) > 998 {
+			name, _, _ := strings.Cut(line, ":")
+			t.Errorf("a line of the %s header has %d characters", name, len(line))
+		}
+	}
+
+	// A reader unfolds the headers back into the recipients and subject.
+	message, err := netmail.ReadMessage(strings.NewReader(string(raw)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := message.Header.AddressList("To")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != len(to) || got[29].Name != "Team Member 29" || got[29].Address != "member29@acme.test" {
+		t.Errorf("To reads back as %d addresses, the last %v, want %d", len(got), got[len(got)-1], len(to))
+	}
+	if decoded, err := new(mime.WordDecoder).DecodeHeader(message.Header.Get("Subject")); err != nil || decoded != subject {
+		t.Errorf("the subject reads back as %q (%v), want %q", decoded, err, subject)
+	}
+}
 func TestAMissingAttachmentFailsTheSend(t *testing.T) {
 	email, err := mail.To(mail.Address{Email: "taylor@laravel.com"}).Render(appContext(t, nil), mail.Message{Text: "Hi", Attachments: []mail.Attachment{mail.AttachFS(fstest.MapFS{}, "gone.pdf")}})
 	if err != nil {
