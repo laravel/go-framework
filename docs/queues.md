@@ -1040,7 +1040,7 @@ _, err := queue.NewChain(
 ).Dispatch(r)
 ```
 
-If the batch is cancelled (for example, when one of its jobs fails), the outer chain stops as well.
+If the batch is cancelled (for example, when one of its jobs fails), the outer chain stops as well. When the batch [allows failures](#batch-failures), the outer chain waits until its failed jobs have been retried and succeeded.
 
 <a name="adding-jobs-and-cancelling-batches"></a>
 ### Adding jobs and cancelling batches
