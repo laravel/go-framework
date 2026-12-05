@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"io"
+	"maps"
 	"mime"
 	"net/http"
 	"net/url"
@@ -327,9 +328,8 @@ func (res *Response) finish(r *Request) error {
 // write sends the response to the client.
 func (res *Response) write(w http.ResponseWriter, r *Request) {
 	header := w.Header()
-	for key, values := range res.Header {
-		header[key] = values
-	}
+	maps.Copy(header, res.Header)
+
 	for _, cookie := range res.cookies {
 		http.SetCookie(w, r.finishCookie(cookie))
 	}
@@ -340,12 +340,17 @@ func (res *Response) write(w http.ResponseWriter, r *Request) {
 	}
 
 	status := res.status()
-	if bodyAllowed(status) {
-		header.Set("Content-Length", strconv.Itoa(len(res.Body)))
+	if !bodyAllowed(status) {
+		w.WriteHeader(status)
+		return
 	}
+
+	header.Set("Content-Length", strconv.Itoa(len(res.Body)))
 	w.WriteHeader(status)
-	if bodyAllowed(status) && r.Method != http.MethodHead {
-		w.Write(res.Body)
+
+	// HEAD requests send the same headers as GET but omit the response body.
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(res.Body)
 	}
 }
 
