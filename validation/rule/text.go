@@ -88,26 +88,26 @@ var (
 // []any.
 func In[T Scalar](values ...T) Check {
 	if ss, ok := any(values).([]string); ok {
-		return Check{name: "in", stringListOp: stringListIn, stringList: ss}
+		return Check{name: "in", stringListOp: stringListIn, stringList: ss, params: anys(values)}
 	}
 	allowed := scalarTargets(values)
 
 	return Check{name: "in", passes: func(f validation.Field) bool {
 		return !f.Empty() && everyItem(f, func(item validation.Field) bool { return chosen(allowed, item) })
-	}}
+	}, params: anys(values)}
 }
 
 // NotIn requires the field not to equal any of values. For a list or map
 // field, none of its elements may equal any of values.
 func NotIn[T Scalar](values ...T) Check {
 	if ss, ok := any(values).([]string); ok {
-		return Check{name: "not_in", stringListOp: stringListNotIn, stringList: ss}
+		return Check{name: "not_in", stringListOp: stringListNotIn, stringList: ss, params: anys(values)}
 	}
 	forbidden := scalarTargets(values)
 
 	return Check{name: "not_in", passes: func(f validation.Field) bool {
 		return everyItem(f, func(item validation.Field) bool { return !chosen(forbidden, item) })
-	}}
+	}, params: anys(values)}
 }
 
 func (c Check) checkStringList(f validation.Field) bool {
@@ -237,27 +237,27 @@ func Different[F any](other *F) Check {
 
 // StartsWith requires text that begins with at least one of prefixes.
 func StartsWith(prefixes ...string) Check {
-	return affix("starts_with", prefixes, strings.HasPrefix, true)
+	return affix("starts_with", prefixes, strings.HasPrefix, true).with(anys(prefixes)...)
 }
 
 // EndsWith requires text that ends with at least one of suffixes.
 func EndsWith(suffixes ...string) Check {
-	return affix("ends_with", suffixes, strings.HasSuffix, true)
+	return affix("ends_with", suffixes, strings.HasSuffix, true).with(anys(suffixes)...)
 }
 
 // DoesntStartWith requires text that begins with none of prefixes.
 func DoesntStartWith(prefixes ...string) Check {
-	return affix("doesnt_start_with", prefixes, strings.HasPrefix, false)
+	return affix("doesnt_start_with", prefixes, strings.HasPrefix, false).with(anys(prefixes)...)
 }
 
 // DoesntEndWith requires text that ends with none of suffixes.
 func DoesntEndWith(suffixes ...string) Check {
-	return affix("doesnt_end_with", suffixes, strings.HasSuffix, false)
+	return affix("doesnt_end_with", suffixes, strings.HasSuffix, false).with(anys(suffixes)...)
 }
 
 // Digits requires a value consisting of exactly n ASCII digits, such as a PIN.
 func Digits(n int) Check {
-	return digits("digits", map[string]string{"digits": strconv.Itoa(n)}, func(count int) bool { return count == n })
+	return digits("digits", map[string]string{"digits": strconv.Itoa(n)}, func(count int) bool { return count == n }).with(n)
 }
 
 // DigitsBetween requires a value consisting of between min and max ASCII
@@ -265,17 +265,17 @@ func Digits(n int) Check {
 func DigitsBetween(min, max int) Check {
 	return digits("digits_between", map[string]string{"min": strconv.Itoa(min), "max": strconv.Itoa(max)}, func(count int) bool {
 		return count >= min && count <= max
-	})
+	}).with(min, max)
 }
 
 // MinDigits requires a value consisting of at least n ASCII digits.
 func MinDigits(n int) Check {
-	return digits("min_digits", map[string]string{"min": strconv.Itoa(n)}, func(count int) bool { return count >= n })
+	return digits("min_digits", map[string]string{"min": strconv.Itoa(n)}, func(count int) bool { return count >= n }).with(n)
 }
 
 // MaxDigits requires a value consisting of at most n ASCII digits.
 func MaxDigits(n int) Check {
-	return digits("max_digits", map[string]string{"max": strconv.Itoa(n)}, func(count int) bool { return count <= n })
+	return digits("max_digits", map[string]string{"max": strconv.Itoa(n)}, func(count int) bool { return count <= n }).with(n)
 }
 
 func matching(name string, pattern *regexp.Regexp) Check {

@@ -74,6 +74,8 @@ type Check struct {
 	boundA     uint64
 	boundB     uint64
 	stringList []string
+	// params holds the arguments the rule was built with, for [Describe].
+	params []any
 }
 
 // Message returns a copy of c that reports text instead of the rule's default

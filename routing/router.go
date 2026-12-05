@@ -80,6 +80,7 @@ type scope struct {
 	middleware []web.Middleware
 	without    []web.Middleware
 	json       bool
+	group      string
 	heads      []head.Head
 	limits     web.Limits
 	timeout    time.Duration
@@ -328,6 +329,17 @@ func (rt *Router) JSON() *Router {
 	return scoped
 }
 
+// InGroup returns a router whose routes belong to the named group, reported as
+// [web.Route.Group] so tools reading the routes can tell them apart. The
+// application puts its web routes in the "web" group and its API routes in
+// the "api" group; the routes of [laravel.Routes.Bare] belong to none.
+func (rt *Router) InGroup(name string) *Router {
+	scoped := rt.derive()
+	scoped.scope.group = name
+
+	return scoped
+}
+
 // Group invokes register with rt so grouped routes can be declared inline:
 //
 //	route.Prefix("/admin").Group(func(route *routing.Router) {
@@ -446,6 +458,7 @@ func (route *Route) info() web.Route {
 		Standard:   route.raw,
 		Fields:     fields(route.uri),
 		JSON:       route.json,
+		Group:      route.group,
 	}
 }
 

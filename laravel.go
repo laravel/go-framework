@@ -742,6 +742,22 @@ func (a *App) Routes() []web.Route {
 	return a.router.Routes()
 }
 
+// RoutesOf returns the HTTP routes of the application attached to ctx, in
+// registration order followed by any fallback routes, as [App.Routes] does.
+// Packages use it to read the routes from a request handler or a command,
+// such as to describe the application's API:
+//
+//	for _, route := range laravel.RoutesOf(ctx) {
+//		if route.Group == "api" {
+//			// ...
+//		}
+//	}
+//
+// It panics when ctx does not carry an application scope.
+func RoutesOf(ctx context.Context) []web.Route {
+	return scope.Get[interface{ Routes() []web.Route }](ctx, "laravel.RoutesOf").Routes()
+}
+
 // BuildServices adapts a typed services constructor for [Options.Services].
 // The application stores a pointer to the value that build returns:
 //

@@ -93,6 +93,11 @@ func (a *appScope) Users(user reflect.Type) (any, bool) {
 	return users, ok
 }
 
+// Routes returns the application's routes, for [RoutesOf].
+func (a *appScope) Routes() []web.Route {
+	return a.app.Routes()
+}
+
 func (a *appScope) Services() []any {
 	return a.app.services
 }

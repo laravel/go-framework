@@ -131,6 +131,10 @@ type Route struct {
 	// JSON reports whether the route always renders errors as JSON regardless
 	// of the Accept header.
 	JSON bool
+	// Group names the group the route was registered in: "web" for the
+	// application's web routes, "api" for its API routes, or "" for bare
+	// routes. Routers set it with InGroup.
+	Group string
 }
 
 // NoLimit disables a limit in [Limits], such as for a route that streams its

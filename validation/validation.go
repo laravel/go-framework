@@ -73,6 +73,30 @@ type Rules struct {
 	invalid map[string]string
 }
 
+// Fields returns each field's path and its rules, in the order [For] declared
+// them, so tools such as API document generators can read a form's rules.
+// Paths use the field's json names joined by dots, with "*" for each item of a
+// list or map (from [go.laravel.com/validation/rule.Each]), such as
+// "address.city" or "tags.*". Rules inside a true
+// [go.laravel.com/validation/rule.When] are listed with the field's own rules;
+// use [go.laravel.com/validation/rule.Describe] to read each rule's name and
+// arguments.
+func (rs Rules) Fields() iter.Seq2[string, []Rule] {
+	return func(yield func(string, []Rule) bool) {
+		for _, f := range rs.fields {
+			if !yield(f.pattern, slices.Clone(f.rules)) {
+				return
+			}
+		}
+	}
+}
+
+// Label returns the display label set for the field at path with
+// [go.laravel.com/validation/rule.FieldRules.Label], or "" when it has none.
+func (rs Rules) Label(path string) string {
+	return rs.labels[path]
+}
+
 func (rs *Rules) fieldRulesPtr(pattern string, capHint int) *[]Rule {
 	for i := range rs.fields {
 		if rs.fields[i].pattern == pattern {

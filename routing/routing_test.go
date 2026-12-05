@@ -846,3 +846,22 @@ func TestAFieldOnAWildcardIsAnError(t *testing.T) {
 		t.Errorf("Handler() = %v, want the parameter syntax explained", err)
 	}
 }
+
+func TestRoutesReportTheirGroup(t *testing.T) {
+	ok := func(*web.Request) *web.Response { return web.NoContent() }
+	router := routing.New()
+	router.Get("/", ok)
+	router.InGroup("api").Prefix("/api").Group(func(route *routing.Router) {
+		route.Get("/users", ok)
+		route.InGroup("admin").Get("/stats", ok)
+	})
+
+	var got []string
+	for _, route := range router.Routes() {
+		got = append(got, route.URI+"="+route.Group)
+	}
+	want := []string{"/=", "/api/users=api", "/api/stats=admin"}
+	if !slices.Equal(got, want) {
+		t.Errorf("routes = %q, want %q", got, want)
+	}
+}

@@ -10,6 +10,7 @@
 - [Configuration](#configuration)
 - [Services](#services)
 - [Routes](#routes)
+    - [Reading routes and rules](#reading-routes-and-rules)
 - [Middleware](#middleware)
 - [Views](#views)
 - [Assets](#assets)
@@ -282,6 +283,36 @@ app.Channels(func(channel *routing.Channels) {
 	channel.PrivateRequest("billing.invoices.{invoice}", b.AuthorizeInvoice)
 })
 ```
+
+<a name="reading-routes-and-rules"></a>
+### Reading routes and rules
+
+A package that describes the application, such as one that writes an API document, can read its routes and its forms' validation rules. `laravel.RoutesOf` returns the application's routes from the context of a request or a command. Each route's `Group` is `"web"` for the web routes, `"api"` for the API routes, and empty for bare routes, so you can pick the API's routes whatever their prefix:
+
+```go
+func (c *Describe) Run(ctx context.Context, console *console.Console) error {
+	for _, route := range laravel.RoutesOf(ctx) {
+		if route.Group == "api" {
+			console.Line(strings.Join(route.Methods, "|") + " " + route.URI + " " + route.Handler)
+		}
+	}
+
+	return nil
+}
+```
+
+A form's `Rules` method returns `validation.Rules`, whose `Fields` lists each field's path and rules in the order the form declares them. Paths use the json names joined by dots, with `*` for the items of a list, such as `address.city` or `tags.*`. `rule.Describe` returns a rule's name and the arguments it was built with:
+
+```go
+for path, rules := range new(forms.StorePost).Rules().Fields() {
+	for _, r := range rules {
+		name, params := rule.Describe(r)
+		// "title", "max", [255]
+	}
+}
+```
+
+Rules that compare against another field, such as `rule.Same`, have no arguments, `rule.Unique` and `rule.Exists` report their table and column, and a rule of your own is `"custom"` unless it has a `RuleName() string` method.
 
 <a name="middleware"></a>
 ## Middleware
