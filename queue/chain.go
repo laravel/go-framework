@@ -191,6 +191,8 @@ func (q *Queue) dispatchChain(ctx context.Context, c chain, batch BatchID, delay
 
 	if first.Batch != nil {
 		spec := *first.Batch
+		spec.Connection = cmp.Or(spec.Connection, c.Connection)
+		spec.Queue = cmp.Or(spec.Queue, c.Queue)
 		spec.Group = cmp.Or(spec.Group, c.Group)
 		spec.Options.Next = &rest
 

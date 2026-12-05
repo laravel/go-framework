@@ -1580,3 +1580,63 @@ func TestChainAndBatchChainableRoutingAndDelay(t *testing.T) {
 		return b.Name == "Reports" && b.Connection == "reports" && b.Queue == "imports"
 	})
 }
+
+func TestChainedBatchInheritsChainConnectionAndQueue(t *testing.T) {
+	cfg := laraveltest.Config()
+	cfg.App.Env = config.Production
+	cfg.Database.URL = "sqlite::memory:"
+	cfg.Queue.Default = "database"
+	cfg.Queue.Connections["secondary"] = cfg.Queue.Connections["database"]
+
+	client := laraveltest.New(t, laravel.Options{
+		Config:     cfg,
+		Drivers:    []db.Driver{sqlite.Driver},
+		Jobs:       []any{typedSliceJob{}},
+		Migrations: []db.Migration{{Name: "2026_11_27_000001_queue", Run: queue.CreateTables}},
+	}, laraveltest.RefreshDatabase)
+
+	ctx := client.Context()
+	q := queue.From(ctx)
+
+	if _, err := q.Chain(queue.NewBatch(typedSliceJob{Item: 1})).
+		OnQueue("emails").
+		Dispatch(ctx); err != nil {
+		t.Fatalf("chain dispatch: %v", err)
+	}
+	sizes, ok, err := q.Sizes(ctx, "database", "emails")
+	if err != nil || !ok || sizes.Pending != 1 {
+		t.Fatalf("Sizes(database, emails) = %+v, %t, %v; want Pending=1", sizes, ok, err)
+	}
+
+	// A batch's own queue takes precedence over the enclosing chain's queue.
+	if _, err := q.Chain(queue.NewBatch(typedSliceJob{Item: 2}).OnQueue("priority")).
+		OnQueue("emails").
+		Dispatch(ctx); err != nil {
+		t.Fatalf("chain dispatch with batch override: %v", err)
+	}
+	sizes, ok, err = q.Sizes(ctx, "database", "priority")
+	if err != nil || !ok || sizes.Pending != 1 {
+		t.Fatalf("Sizes(database, priority) = %+v, %t, %v; want Pending=1", sizes, ok, err)
+	}
+
+	fake := queuetest.New(client)
+	if _, err := q.Chain(queue.NewBatch(typedSliceJob{Item: 3}).Name("Inherited")).
+		OnConnection("secondary").
+		OnQueue("emails").
+		Dispatch(ctx); err != nil {
+		t.Fatalf("fake chain dispatch: %v", err)
+	}
+	fake.AssertBatched(func(b queue.Batched) bool {
+		return b.Name == "Inherited" && b.Connection == "secondary" && b.Queue == "emails"
+	})
+
+	if _, err := q.Chain(queue.NewBatch(typedSliceJob{Item: 4}).Name("Overridden").OnConnection("database").OnQueue("priority")).
+		OnConnection("secondary").
+		OnQueue("emails").
+		Dispatch(ctx); err != nil {
+		t.Fatalf("fake chain dispatch with override: %v", err)
+	}
+	fake.AssertBatched(func(b queue.Batched) bool {
+		return b.Name == "Overridden" && b.Connection == "database" && b.Queue == "priority"
+	})
+}
