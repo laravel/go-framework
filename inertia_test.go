@@ -259,6 +259,7 @@ func TestFlashDataLastsUntilAPageShowsIt(t *testing.T) {
 			return inertia.Render("Posts/Index", nil)
 		})
 		route.Get("/articles", func(*web.Request) *web.Response { return web.Redirect("/posts") })
+		route.Get("/reload", func(*web.Request) *web.Response { return inertia.Location("/posts") })
 	}})
 	client = client.WithoutRedirects()
 
@@ -272,6 +273,7 @@ func TestFlashDataLastsUntilAPageShowsIt(t *testing.T) {
 		t.Errorf("the handler ran %d times for a stale version, want 0", got)
 	}
 	client.Get("/articles").AssertRedirect("/posts")
+	visit(client).Get("/reload").AssertStatus(http.StatusConflict).AssertHeader("X-Inertia-Location", "/posts")
 
 	res := client.Get("/posts").AssertOK().AssertFlash("message", "Saved")
 	res.AssertSessionMissing("inertia.flash_data")
