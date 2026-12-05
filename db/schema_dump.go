@@ -29,7 +29,8 @@ type SchemaDump struct {
 // DumpSchema writes the database's schema to the file at path, followed by
 // the rows of its migrations table unless withoutMigrationData is true. It
 // runs the database's command-line client, which must be installed: pg_dump
-// for PostgreSQL, mysqldump for MySQL and MariaDB, and sqlite3 for SQLite.
+// for PostgreSQL, mysqldump for MySQL, mariadb-dump (or mysqldump) for
+// MariaDB, and sqlite3 for SQLite.
 // The client gets the password through PGPASSWORD or a temporary MySQL
 // option file, never its arguments. It reads the schema from the writer,
 // never a read replica.
@@ -91,7 +92,7 @@ func (d *DB) loadSchema(ctx context.Context, dump SchemaDump) error {
 			return err
 		}
 		defer os.Remove(options)
-		_, err = run(ctx, "mysql", []string{"--defaults-extra-file=" + options, "--database=" + database}, nil, dump.Contents)
+		_, err = run(ctx, d.mysqlClient("mysql"), []string{"--defaults-extra-file=" + options, "--database=" + database}, nil, dump.Contents)
 
 		return err
 	}
@@ -199,9 +200,10 @@ func (d *DB) dumpMySQL(ctx context.Context, migrationData bool) ([]byte, error) 
 	base = append(base, database)
 
 	// mysqldump retries without each option that the client rejects.
+	client := d.mysqlClient("mysqldump")
 	mysqldump := func(args ...string) ([]byte, error) {
 		for {
-			out, err := run(ctx, "mysqldump", slices.Concat(base, args), nil, nil)
+			out, err := run(ctx, client, slices.Concat(base, args), nil, nil)
 			message := fmt.Sprint(err)
 			switch {
 			case err != nil && slices.Contains(base, mysqlColumnStatistics) && (strings.Contains(message, "column-statistics") || strings.Contains(message, "column_statistics")):
@@ -225,6 +227,26 @@ func (d *DB) dumpMySQL(ctx context.Context, migrationData bool) ([]byte, error) 
 	data, err := mysqldump(migrationsTable, "--no-create-info", "--skip-extended-insert", "--skip-routines", "--compact", "--complete-insert")
 
 	return append(dump, data...), err
+}
+
+// MariaDB 11 installs the MySQL client names only through an optional package.
+func (d *DB) mysqlClient(name string) string {
+	if d.dialect != MariaDB {
+		return name
+	}
+	mariadb := mariadbClients[name]
+	if _, err := exec.LookPath(mariadb); err != nil {
+		if _, err := exec.LookPath(name); err == nil {
+			return name
+		}
+	}
+
+	return mariadb
+}
+
+var mariadbClients = map[string]string{
+	"mysqldump": "mariadb-dump",
+	"mysql":     "mariadb",
 }
 
 // mysqlOptions writes the connection's credentials to a temporary option
@@ -321,12 +343,14 @@ func (d *DB) sqlitePath() (path string, memory bool) {
 
 // clients names the package that installs each command-line client.
 var clients = map[string]string{
-	"pg_dump":    "PostgreSQL's client, such as the `postgresql-client` package",
-	"pg_restore": "PostgreSQL's client, such as the `postgresql-client` package",
-	"psql":       "PostgreSQL's client, such as the `postgresql-client` package",
-	"mysqldump":  "the MySQL or MariaDB client, such as the `mysql-client` package",
-	"mysql":      "the MySQL or MariaDB client, such as the `mysql-client` package",
-	"sqlite3":    "the `sqlite3` package",
+	"pg_dump":      "PostgreSQL's client, such as the `postgresql-client` package",
+	"pg_restore":   "PostgreSQL's client, such as the `postgresql-client` package",
+	"psql":         "PostgreSQL's client, such as the `postgresql-client` package",
+	"mysqldump":    "the MySQL or MariaDB client, such as the `mysql-client` package",
+	"mysql":        "the MySQL or MariaDB client, such as the `mysql-client` package",
+	"mariadb-dump": "MariaDB's client, such as the `mariadb-client` package",
+	"mariadb":      "MariaDB's client, such as the `mariadb-client` package",
+	"sqlite3":      "the `sqlite3` package",
 }
 
 // run runs a database's command-line client with stdin as its input, and
