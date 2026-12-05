@@ -84,16 +84,18 @@ func (m ModelUsers[U]) FindForLogin(ctx context.Context, login string) (*U, erro
 	return Found(&user, err)
 }
 
-// UpdatePassword updates the password column for user in U's table.
+// UpdatePassword updates the password column for user in U's table. The
+// column is "password", or the one U names with [PasswordProvider].
 func (m ModelUsers[U]) UpdatePassword(ctx context.Context, user *U, hash string) error {
-	return model.Update(ctx, user, db.Values{"password": hash})
+	return model.Update(ctx, user, db.Values{passwordColumn[U](): hash})
 }
 
-// UpdateRememberToken updates the remember_token column for user without
+// UpdateRememberToken updates the remember token column for user, which is
+// "remember_token" or the one U names with [RememberTokenProvider], without
 // modifying updated_at, so signing in and out does not count as an account
 // edit.
 func (m ModelUsers[U]) UpdateRememberToken(ctx context.Context, user *U, token string) error {
-	values := db.Values{"remember_token": token}
+	values := db.Values{rememberTokenColumn[U](): token}
 	if _, ok := reflect.TypeFor[U]().FieldByName("UpdatedAt"); ok {
 		values["updated_at"] = db.Raw("updated_at")
 	}
@@ -127,11 +129,12 @@ func Found[U any](user *U, err error) (*U, error) {
 
 // fields reads and sets the fields of a user that authentication needs.
 type fields struct {
-	v reflect.Value
+	v    reflect.Value
+	user any
 }
 
 func fieldsOf[U any](user *U) fields {
-	return fields{reflect.ValueOf(user).Elem()}
+	return fields{v: reflect.ValueOf(user).Elem(), user: user}
 }
 
 // field returns the user's field called name. It panics when the user type
@@ -151,10 +154,18 @@ func (f fields) id() string {
 }
 
 func (f fields) password() string {
+	if p, ok := f.user.(PasswordProvider); ok {
+		return p.AuthPassword()
+	}
+
 	return f.text("Password")
 }
 
 func (f fields) rememberToken() string {
+	if p, ok := f.user.(RememberTokenProvider); ok {
+		return p.AuthRememberToken()
+	}
+
 	return f.text("RememberToken")
 }
 
@@ -180,6 +191,12 @@ func (f fields) text(name string) string {
 }
 
 func (f fields) setRememberToken(token string) {
+	if p, ok := f.user.(RememberTokenProvider); ok {
+		p.SetAuthRememberToken(token)
+
+		return
+	}
+
 	field := f.field("RememberToken", "*string")
 	if field.Kind() == reflect.Pointer {
 		field.Set(reflect.ValueOf(&token))
