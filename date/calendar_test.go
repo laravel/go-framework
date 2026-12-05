@@ -180,3 +180,29 @@ func TestDiffInMonths(t *testing.T) {
 		}
 	}
 }
+
+func TestDiffInYears(t *testing.T) {
+	at := func(year int, month time.Month, day, hour int) time.Time {
+		return time.Date(year, month, day, hour, 0, 0, 0, time.UTC)
+	}
+
+	tests := []struct {
+		a, b time.Time
+		want int
+	}{
+		{at(2024, 1, 15, 12), at(2025, 1, 15, 11), 0},
+		{at(2024, 1, 15, 12), at(2025, 1, 15, 12), 1},
+		{at(2024, 1, 15, 12), at(2026, 1, 14, 12), 1},
+		{at(2000, 2, 29, 0), at(2001, 2, 28, 0), 0},
+		{at(2000, 2, 29, 0), at(2001, 3, 1, 0), 1},
+		{at(2000, 2, 29, 0), at(2004, 2, 29, 0), 4},
+		{at(2025, 1, 15, 12), at(2024, 1, 16, 12), 0},
+		{at(2025, 1, 15, 12), at(2024, 1, 15, 12), -1},
+		{at(2026, 1, 15, 12), at(2024, 1, 16, 12), -1},
+	}
+	for _, test := range tests {
+		if got := date.DiffInYears(test.a, test.b); got != test.want {
+			t.Errorf("DiffInYears(%v, %v) = %d, want %d", test.a, test.b, got, test.want)
+		}
+	}
+}
