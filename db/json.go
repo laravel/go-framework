@@ -187,6 +187,9 @@ func (d Dialect) compared(column string, values ...any) (string, func(any) any, 
 		}, nil
 	case MySQL, MariaDB:
 		return d.jsonText(path), func(value any) any {
+			if b, ok := value.(*bool); ok && b != nil {
+				value = *b
+			}
 			if b, ok := value.(bool); ok {
 				return strconv.FormatBool(b)
 			}
@@ -197,9 +200,14 @@ func (d Dialect) compared(column string, values ...any) (string, func(any) any, 
 	return d.jsonText(path), same, nil
 }
 
-// jsonScalar reports whether value is a number or a boolean.
+// jsonScalar reports whether value is a number or a boolean, or a pointer to
+// one.
 func jsonScalar(value any) bool {
-	switch reflect.ValueOf(value).Kind() {
+	v := reflect.ValueOf(value)
+	if v.Kind() == reflect.Pointer && !v.IsNil() {
+		v = v.Elem()
+	}
+	switch v.Kind() {
 	case reflect.Bool, reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
 		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Float32, reflect.Float64:
 		return true
