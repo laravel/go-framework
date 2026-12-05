@@ -48,6 +48,8 @@ type state struct {
 	id           string
 	ip           string
 	secure       bool
+	host         string
+	root         string
 	limits       *Limits
 	plainCookies []string
 	captured     *Captured
@@ -158,7 +160,9 @@ type Limits struct {
 // calling a [Handler] directly in unit tests. Requests served through an
 // application are wrapped by its [Kernel] automatically.
 func NewRequest(r *http.Request) *Request {
-	return (&Kernel{}).request(r)
+	req, _ := (&Kernel{}).request(r, nil)
+
+	return req
 }
 
 // WithContext returns a shallow copy of r whose underlying [*http.Request]
@@ -328,6 +332,10 @@ func plainHost(host string) bool {
 
 // Root returns the request's scheme and host, such as "https://example.com".
 func (r *Request) Root() string {
+	if r.Host == r.state.host && r.state.root != "" {
+		return r.state.root
+	}
+
 	return scheme(r.IsSecure()) + "://" + r.Host
 }
 

@@ -255,13 +255,17 @@ func (in *input) jsonNumbers() json.Options {
 			return err
 		}
 		text := string(raw)
-		if integer, err := strconv.ParseInt(text, 10, 64); err == nil && (integer > 1<<53 || integer < -1<<53) {
-			*value = integer
-			return nil
-		}
-		if unsigned, err := strconv.ParseUint(text, 10, 64); err == nil && unsigned > math.MaxInt64 {
-			*value = unsigned
-			return nil
+		if len(text) > 15 && !strings.ContainsAny(text, ".eE") {
+			if integer, err := strconv.ParseInt(text, 10, 64); err == nil && (integer > 1<<53 || integer < -1<<53) {
+				*value = integer
+				return nil
+			}
+			if text[0] != '-' {
+				if unsigned, err := strconv.ParseUint(text, 10, 64); err == nil && unsigned > math.MaxInt64 {
+					*value = unsigned
+					return nil
+				}
+			}
 		}
 
 		number, err := strconv.ParseFloat(text, 64)

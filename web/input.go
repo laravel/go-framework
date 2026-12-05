@@ -14,13 +14,14 @@ import (
 // body is read the first time ParseInput runs; the query string is parsed on
 // demand when Query runs.
 type input struct {
-	query      map[string]any
-	data       map[string]any
-	numberText map[jsontext.Pointer]string
-	files      map[jsontext.Pointer][]*Upload
-	loaded     bool
-	err        error
-	transforms []func(key string, value any) any
+	query            map[string]any
+	data             map[string]any
+	numberText       map[jsontext.Pointer]string
+	files            map[jsontext.Pointer][]*Upload
+	loaded           bool
+	err              error
+	transforms       []func(key string, value any) any
+	inlineTransforms [2]func(key string, value any) any
 }
 
 // ParseInput reads and parses the request body (JSON, URL-encoded form, or
@@ -48,9 +49,8 @@ func (r *Request) ParseInput() error {
 		return err
 	}
 
-	in.applyTransforms(body, len(in.numberText) > 0)
-	if body == nil {
-		body = map[string]any{}
+	if len(body) > 0 {
+		in.applyTransforms(body, len(in.numberText) > 0)
 	}
 	in.data = body
 
@@ -96,18 +96,35 @@ func (r *Request) data() map[string]any {
 // of the user map, tags[] appends to the tags list, and items[0] and
 // items[1] become a list too.
 func nest(values url.Values) map[string]any {
-	data := map[string]any{}
+	data := make(map[string]any, len(values))
+	var segBuf [8]string
+	hasNested := false
 	for _, key := range slices.Sorted(maps.Keys(values)) {
-		path := segments(key)
+		if key == "" {
+			continue
+		}
+		vals := values[key]
+		if len(vals) == 0 {
+			continue
+		}
+		open := strings.IndexByte(key, '[')
+		if open <= 0 || !strings.HasSuffix(key, "]") {
+			data[key] = vals[len(vals)-1]
+			continue
+		}
+		hasNested = true
+		path := segmentsInto(segBuf[:0], key, open)
 		if len(path) == 0 {
 			continue
 		}
-		for _, value := range values[key] {
+		for _, value := range vals {
 			data = assign(data, path, value).(map[string]any)
 		}
 	}
-	for key, value := range data {
-		data[key] = indexed(value)
+	if hasNested {
+		for key, value := range data {
+			data[key] = indexed(value)
+		}
 	}
 
 	return data
@@ -126,6 +143,12 @@ func indexed(value any) any {
 	case map[string]any:
 		for key, item := range value {
 			value[key] = indexed(item)
+		}
+		if len(value) == 0 {
+			return value
+		}
+		if _, ok := value["0"]; !ok {
+			return value
 		}
 		list := make([]any, len(value))
 		for i := range list {
@@ -159,15 +182,23 @@ func segments(name string) []string {
 		return []string{name}
 	}
 
-	path := []string{name[:open]}
-	for part := range strings.SplitSeq(name[open+1:len(name)-1], "][") {
+	return segmentsInto(nil, name, open)
+}
+
+func segmentsInto(dst []string, name string, open int) []string {
+	path := append(dst, name[:open])
+	rest := name[open+1 : len(name)-1]
+	for {
+		idx := strings.Index(rest, "][")
 		if len(path) > maxInputNesting {
 			return nil
 		}
-		path = append(path, part)
+		if idx < 0 {
+			return append(path, rest)
+		}
+		path = append(path, rest[:idx])
+		rest = rest[idx+2:]
 	}
-
-	return path
 }
 
 func assign(current any, path []string, value any) any {
@@ -258,12 +289,17 @@ func transformValue(value any, key string, ptr jsontext.Pointer, transforms []fu
 // Transform without reading the body early.
 func (r *Request) Transform(transform func(key string, value any) any) {
 	in := &r.state.input
-	in.transforms = append(in.transforms, transform)
-	one := []func(string, any) any{transform}
-	if len(in.query) > 0 {
-		transformMap(in.query, "", "", one, false, nil)
+	if in.transforms == nil {
+		in.transforms = in.inlineTransforms[:0]
 	}
-	if len(in.data) > 0 {
-		transformMap(in.data, "", "", one, len(in.numberText) > 0, in.numberText)
+	in.transforms = append(in.transforms, transform)
+	if len(in.query) > 0 || len(in.data) > 0 {
+		one := [1]func(string, any) any{transform}
+		if len(in.query) > 0 {
+			transformMap(in.query, "", "", one[:], false, nil)
+		}
+		if len(in.data) > 0 {
+			transformMap(in.data, "", "", one[:], len(in.numberText) > 0, in.numberText)
+		}
 	}
 }

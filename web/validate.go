@@ -498,7 +498,7 @@ func (r *Request) QueryInto(dst any, fields ...validation.FieldRules) error {
 	defaults := snapshotFields(elem, fieldsList)
 
 	b := binder{failed: newBindFailures(), preserveDefaults: true}
-	b.decode(elem, query, "")
+	b.decode(elem, query)
 
 	failed, tracker, err := r.validateQuery(dst, query, b.failed.entries, fields)
 	if err != nil {
@@ -857,7 +857,7 @@ func (r *Request) check(dst any, validate bool, fields []validation.FieldRules) 
 	in := r.state.input
 	data, mixed := shaped(in.data, in.files)
 	b := binder{files: in.files, mixed: mixed, failed: newBindFailures(), numberText: in.numberText}
-	b.decode(target.Elem(), data, "")
+	b.decode(target.Elem(), data)
 
 	files := make(map[jsontext.Pointer][]validation.File, len(in.files))
 	for path, uploads := range in.files {

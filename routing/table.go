@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 
 	"go.laravel.com/head"
 	"go.laravel.com/urls"
@@ -250,11 +251,15 @@ func (route *Route) pipeline() web.Handler {
 	})
 	handler = route.constrained(route.within(handler.Through(route.stack()...)))
 	info := route.info()
+	hasLimits := route.limits != (web.Limits{})
+	heads := route.heads
 
 	return func(r *web.Request) *web.Response {
 		r.SetRoute(info)
-		r.SetLimits(override(r.Limits(), route.limits))
-		for _, h := range route.heads {
+		if hasLimits {
+			r.SetLimits(override(r.Limits(), route.limits))
+		}
+		for _, h := range heads {
 			head.Merge(r, h)
 		}
 
@@ -281,22 +286,41 @@ type probe struct {
 	matched *match
 }
 
-func (p *probe) Header() http.Header         { return p.header }
+var probePool = sync.Pool{
+	New: func() any { return &probe{} },
+}
+
+func (p *probe) Header() http.Header {
+	if p.header == nil {
+		p.header = http.Header{}
+	}
+
+	return p.header
+}
 func (p *probe) Write(b []byte) (int, error) { return len(b), nil }
 func (p *probe) WriteHeader(int)             {}
 
 // find returns the route in mux that matches r, or the methods that the
 // path does answer. Serving the mux is what fills the request's path values.
 func find(mux *http.ServeMux, r *http.Request) (matched *match, allowed []string) {
-	probe := &probe{header: http.Header{}}
-	mux.ServeHTTP(probe, r)
-	if probe.matched != nil {
-		return probe.matched, nil
+	p := probePool.Get().(*probe)
+	p.matched = nil
+	if p.header != nil {
+		clear(p.header)
+	}
+	mux.ServeHTTP(p, r)
+	matched = p.matched
+	if matched != nil {
+		probePool.Put(p)
+		return matched, nil
 	}
 
-	if allow := probe.header.Get("Allow"); allow != "" {
-		allowed = strings.Split(allow, ", ")
+	if p.header != nil {
+		if allow := p.header.Get("Allow"); allow != "" {
+			allowed = strings.Split(allow, ", ")
+		}
 	}
+	probePool.Put(p)
 
 	return nil, allowed
 }
@@ -317,6 +341,32 @@ func (m hostMatch) serve(r *web.Request, handler web.Handler) *web.Response {
 }
 
 func (d *dispatcher) dispatch(r *web.Request) *web.Response {
+	if len(d.hosts) == 0 {
+		matched, methods := find(d.anyHost.mux, r.Request)
+		if matched != nil {
+			return matched.handler(r)
+		}
+		if len(methods) > 0 {
+			return methodNotAllowed(r, methods, answersJSON(d.anyHost.mux, r.Request, methods))
+		}
+		if res := d.file(r); res != nil {
+			return res
+		}
+		if res := d.assets.serve(r); res != nil {
+			return res
+		}
+		if matched, _ := find(d.anyHost.fallbacks, r.Request); matched != nil {
+			return matched.handler(r)
+		}
+		if d.anyHost.fallback != nil {
+			r.SetPathValue("fallback", strings.TrimPrefix(r.URL.Path, "/"))
+
+			return d.anyHost.fallback(r)
+		}
+
+		return web.Abort(http.StatusNotFound)
+	}
+
 	hostname := r.Hostname()
 	hosts := make([]hostMatch, 0, len(d.hosts)+1)
 	for _, host := range d.hosts {
