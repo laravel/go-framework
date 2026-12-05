@@ -180,3 +180,34 @@ func TestDiffInMonths(t *testing.T) {
 		}
 	}
 }
+
+func TestDaysStartWhenDaylightSavingSkipsMidnight(t *testing.T) {
+	// Clocks in Santiago jump from 00:00 to 01:00 on September 6, 2026.
+	santiago, err := time.LoadLocation("America/Santiago")
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Date(2026, time.September, 6, 1, 0, 0, 0, santiago)
+
+	if got := date.StartOfDay(time.Date(2026, time.September, 6, 12, 0, 0, 0, santiago)); !got.Equal(start) {
+		t.Errorf("StartOfDay = %v, want %v", got, start)
+	}
+	if got := (date.Date{Year: 2026, Month: time.September, Day: 6}).In(santiago); !got.Equal(start) {
+		t.Errorf("Date.In = %v, want %v", got, start)
+	}
+
+	// Clocks in the Azores jump from 00:00 to 01:00 on March 29, 2026.
+	azores, err := time.LoadLocation("Atlantic/Azores")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := (date.Date{Year: 2026, Month: time.March, Day: 29}).In(azores); date.Of(got) != (date.Date{Year: 2026, Month: time.March, Day: 29}) || got.Hour() != 1 {
+		t.Errorf("Date.In = %v, want 01:00 on March 29", got)
+	}
+
+	// March 31, 2024 was the last Sunday of March, so the Azores skipped its
+	// midnight.
+	if got := date.LastOfMonth(time.Date(2024, time.March, 10, 12, 0, 0, 0, azores)); got.Day() != 31 || got.Hour() != 23 {
+		t.Errorf("LastOfMonth = %v, want 23:59:59 on March 31", got)
+	}
+}

@@ -70,7 +70,7 @@ func IsBetween(t, start, end time.Time) bool {
 func StartOfDay(t time.Time) time.Time {
 	year, month, day := t.Date()
 
-	return time.Date(year, month, day, 0, 0, 0, 0, t.Location())
+	return midnight(year, month, day, t.Location())
 }
 
 // EndOfDay returns the last nanosecond (23:59:59.999999999) of t's date in t's
@@ -88,14 +88,14 @@ func StartOfWeek(t time.Time) time.Time {
 	year, month, day := t.Date()
 	sinceMonday := (int(t.Weekday()) + 6) % 7
 
-	return time.Date(year, month, day-sinceMonday, 0, 0, 0, 0, t.Location())
+	return midnight(year, month, day-sinceMonday, t.Location())
 }
 
 // FirstOfMonth returns midnight on the first day of t's month in t's location.
 func FirstOfMonth(t time.Time) time.Time {
 	year, month, _ := t.Date()
 
-	return time.Date(year, month, 1, 0, 0, 0, 0, t.Location())
+	return midnight(year, month, 1, t.Location())
 }
 
 // LastOfMonth returns the last nanosecond of the final day of t's month in t's
@@ -104,7 +104,20 @@ func FirstOfMonth(t time.Time) time.Time {
 func LastOfMonth(t time.Time) time.Time {
 	year, month, _ := t.Date()
 
-	return EndOfDay(time.Date(year, month+1, 0, 0, 0, 0, 0, t.Location()))
+	return time.Date(year, month+1, 0, 23, 59, 59, 999_999_999, t.Location())
+}
+
+// midnight returns the first instant of the date in loc. Where a daylight
+// saving change skips midnight, such as in America/Santiago, time.Date may
+// return the hour before the change, on the previous day, so the day starts
+// at the change instead.
+func midnight(year int, month time.Month, day int, loc *time.Location) time.Time {
+	t := time.Date(year, month, day, 0, 0, 0, 0, loc)
+	if _, _, d := time.Date(year, month, day, 0, 0, 0, 0, time.UTC).Date(); t.Day() != d {
+		_, t = t.ZoneBounds()
+	}
+
+	return t
 }
 
 // AddMonths shifts t forward (or backward for negative values) by the given

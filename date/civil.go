@@ -62,7 +62,7 @@ func (d Date) Format(layout string) string {
 
 // In returns midnight (00:00:00) on date d in the given [time.Location].
 func (d Date) In(loc *time.Location) time.Time {
-	return time.Date(d.Year, d.Month, d.Day, 0, 0, 0, 0, loc)
+	return midnight(d.Year, d.Month, d.Day, loc)
 }
 
 // Weekday returns the day of the week on which d falls.
