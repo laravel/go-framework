@@ -899,6 +899,136 @@ func TestMutedWritesDontSyncUntilSyncRuns(t *testing.T) {
 	})
 }
 
+type orIndexedPost published
+
+func (orIndexedPost) TableName() string   { return "searchtest_posts" }
+func (orIndexedPost) SearchIndex() string { return "or_indexed_posts" }
+
+func (orIndexedPost) SearchIndexed(q *model.Builder[orIndexedPost]) *model.Builder[orIndexedPost] {
+	return q.WhereEq("published", true).OrWhereGt("views", 100)
+}
+
+func TestSyncGroupsOrWhereQueriesAcrossChunksAndSearchIndexed(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
+		client := newClient(t, cfg)
+		index := newMemory(t, client)
+		ctx := client.Context()
+
+		var authors []author
+		for _, name := range []string{"Taylor", "Abigail", "Nuno"} {
+			a := author{Name: name}
+			if err := model.Create(ctx, &a); err != nil {
+				t.Fatal(err)
+			}
+			authors = append(authors, a)
+		}
+
+		// Insert more than one 500-row chunk matching the first OR branch,
+		// plus rows matching the second branch and rows matching neither.
+		now := time.Now().UTC().Truncate(time.Second)
+		rows := make([]db.Values, 0, 505)
+		for i := range 501 {
+			rows = append(rows, db.Values{
+				"user_id":    authors[0].ID,
+				"title":      fmt.Sprintf("Post %d", i),
+				"slug":       fmt.Sprintf("post-%d", i),
+				"body":       "",
+				"published":  true,
+				"views":      0,
+				"created_at": now,
+				"updated_at": now,
+			})
+		}
+		for i := range 2 {
+			rows = append(rows, db.Values{
+				"user_id":    authors[1].ID,
+				"title":      fmt.Sprintf("Second %d", i),
+				"slug":       fmt.Sprintf("second-%d", i),
+				"body":       "",
+				"published":  false,
+				"views":      0,
+				"created_at": now,
+				"updated_at": now,
+			})
+		}
+		for i := range 2 {
+			rows = append(rows, db.Values{
+				"user_id":    authors[2].ID,
+				"title":      fmt.Sprintf("Excluded %d", i),
+				"slug":       fmt.Sprintf("excluded-%d", i),
+				"body":       "",
+				"published":  false,
+				"views":      0,
+				"created_at": now,
+				"updated_at": now,
+			})
+		}
+		if err := db.Table("searchtest_posts").On(conn).Insert(ctx, rows...); err != nil {
+			t.Fatal(err)
+		}
+
+		syncCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		if err := search.Sync(syncCtx, model.Query[post]().WhereEq("user_id", authors[0].ID).OrWhereEq("user_id", authors[1].ID)); err != nil {
+			t.Fatalf("search.Sync with OrWhere across chunks failed: %v", err)
+		}
+
+		all, err := model.Query[post]().OrderBy("id").Get(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range all {
+			if p.UserID == authors[2].ID {
+				index.AssertNotIndexed(p)
+			} else {
+				index.AssertIndexed(p)
+			}
+		}
+	})
+
+	// SearchIndexed with a top-level OrWhere must still constrain reads to the
+	// requested keys rather than loading every row matching the first OR branch.
+	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
+		client := laraveltest.New(t, laravel.Options{
+			Config:     cfg,
+			Drivers:    drivers,
+			Searchable: []any{orIndexedPost{}},
+		})
+		index := newMemory(t, client)
+		ctx := client.Context()
+
+		taylor := author{Name: "Taylor"}
+		if err := model.Create(ctx, &taylor); err != nil {
+			t.Fatal(err)
+		}
+		muted := search.Muted(ctx)
+		p1 := post{UserID: taylor.ID, Title: "Published", Slug: "published", Published: true, Views: 0}
+		p2 := post{UserID: taylor.ID, Title: "Popular draft", Slug: "popular-draft", Published: false, Views: 200}
+		p3 := post{UserID: taylor.ID, Title: "Quiet draft", Slug: "quiet-draft", Published: false, Views: 0}
+		for _, p := range []*post{&p1, &p2, &p3} {
+			if err := model.Create(muted, p); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if err := search.Sync(ctx, orIndexedPost{ID: p3.ID}); err != nil {
+			t.Fatal(err)
+		}
+		index.AssertNothingIndexed[orIndexedPost]()
+
+		if err := search.Sync(ctx, orIndexedPost{ID: p2.ID}); err != nil {
+			t.Fatal(err)
+		}
+		index.AssertIndexed(orIndexedPost{ID: p2.ID})
+		index.AssertNotIndexed(orIndexedPost{ID: p1.ID})
+
+		if err := search.Sync(ctx, orIndexedPost{ID: p1.ID}); err != nil {
+			t.Fatal(err)
+		}
+		index.AssertIndexed(orIndexedPost{ID: p1.ID})
+	})
+}
+
 func TestAFailedQueuedSyncWaitsBeforeItsRetry(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
 		cfg.Search.Queue, cfg.Search.Engine = true, "down"

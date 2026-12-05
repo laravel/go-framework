@@ -505,7 +505,9 @@ func (b *Builder[T]) built() *db.Query {
 }
 
 func (b *Builder[T]) rows(ctx context.Context, column string, keys []any) (reflect.Value, error) {
-	models, err := b.WhereIn(column, keys).Get(ctx)
+	models, err := b.Scope(func(q *Builder[T]) *Builder[T] {
+		return q.WhereIn(column, keys)
+	}).Get(ctx)
 
 	return reflect.ValueOf(models), err
 }
