@@ -39,6 +39,9 @@ type Builder[T any] struct {
 	// by, having, union, or row locks) that prevent folding aggregate subqueries
 	// into its SELECT list.
 	nonInline bool
+	// trashed is which rows of a soft-deleting model the query reads. query
+	// leaves them to final, so that WithTrashed can read them all.
+	trashed trashed
 }
 
 // Query starts a new [Builder] for model type T:
@@ -379,7 +382,7 @@ func (b *Builder[T]) HavingRaw(sql string, args ...any) *Builder[T] {
 // Because UNION compares full rows, PostgreSQL requires jsonb rather than json
 // columns on models used with Union.
 func (b *Builder[T]) Union(other *Builder[T]) *Builder[T] {
-	c := b.withNonInline(b.query.Union(other.query))
+	c := b.withNonInline(b.query.Union(other.final()))
 	c.unioned = true
 
 	return c
@@ -387,7 +390,7 @@ func (b *Builder[T]) Union(other *Builder[T]) *Builder[T] {
 
 // UnionAll combines this query with other while keeping duplicate rows.
 func (b *Builder[T]) UnionAll(other *Builder[T]) *Builder[T] {
-	c := b.withNonInline(b.query.UnionAll(other.query))
+	c := b.withNonInline(b.query.UnionAll(other.final()))
 	c.unioned = true
 
 	return c
@@ -530,7 +533,7 @@ func (b *Builder[T]) Select(columns ...string) *db.Query {
 		qualified[i] = b.schema.column(column)
 	}
 	if !b.unioned {
-		return b.query.Reselect(qualified...)
+		return b.final().Reselect(qualified...)
 	}
 
 	// Each query of a union reads every column, so the columns come from
@@ -539,13 +542,13 @@ func (b *Builder[T]) Select(columns ...string) *db.Query {
 		qualified[i] = strings.TrimPrefix(column, b.schema.table+".")
 	}
 
-	return db.TableSub(b.query, "laravel_union").Select(qualified...)
+	return db.TableSub(b.final(), "laravel_union").Select(qualified...)
 }
 
 // ToSQL returns the generated SQL SELECT statement and its bound arguments for
 // the connection carried by ctx.
 func (b *Builder[T]) ToSQL(ctx context.Context) (string, []any, error) {
-	return b.query.ToSQL(b.context(ctx))
+	return b.final().ToSQL(b.context(ctx))
 }
 
 // Get executes the query and returns all matching models along with any
@@ -553,7 +556,7 @@ func (b *Builder[T]) ToSQL(ctx context.Context) (string, []any, error) {
 // an empty non-nil slice so JSON encoding produces [].
 func (b *Builder[T]) Get(ctx context.Context) ([]T, error) {
 	ctx = b.context(ctx)
-	q, inlined, remaining := b.prepareAggregates(ctx, b.query)
+	q, inlined, remaining := b.prepareAggregates(ctx, b.final())
 	models, err := b.read(ctx, q, inlined)
 	if err != nil || len(models) == 0 || remaining.empty() {
 		return models, err
@@ -628,7 +631,7 @@ func (b *Builder[T]) Sole(ctx context.Context) (T, error) {
 // one is a [*db.MultipleRowsError].
 func (b *Builder[T]) one(ctx context.Context, limit int) (T, error) {
 	ctx = b.context(ctx)
-	q, inlined, remaining := b.prepareAggregates(ctx, b.query)
+	q, inlined, remaining := b.prepareAggregates(ctx, b.final())
 	var m T
 	if limit == 1 && b.schema.join == nil && len(inlined) == 0 {
 		var err error
@@ -656,18 +659,18 @@ func (b *Builder[T]) one(ctx context.Context, limit int) (T, error) {
 
 // Count returns the number of matching models.
 func (b *Builder[T]) Count(ctx context.Context) (int, error) {
-	return b.query.Count(b.context(ctx))
+	return b.final().Count(b.context(ctx))
 }
 
 // Exists reports whether at least one model matches the query.
 func (b *Builder[T]) Exists(ctx context.Context) (bool, error) {
-	return b.query.Exists(b.context(ctx))
+	return b.final().Exists(b.context(ctx))
 }
 
 // CountDistinct returns the number of distinct non-NULL values in column
 // across matching models.
 func (b *Builder[T]) CountDistinct(ctx context.Context, column string) (int, error) {
-	return b.query.CountDistinct(b.context(ctx), b.schema.column(column))
+	return b.final().CountDistinct(b.context(ctx), b.schema.column(column))
 }
 
 // Sum returns the sum of column across matching models as V, returning 0 when
@@ -675,28 +678,28 @@ func (b *Builder[T]) CountDistinct(ctx context.Context, column string) (int, err
 //
 //	votes, err := model.Query[Post]().Where("user_id", "=", user.ID).Sum[int64](ctx, "votes")
 func (b *Builder[T]) Sum[V any](ctx context.Context, column string) (V, error) {
-	return b.query.Sum[V](b.context(ctx), b.schema.column(column))
+	return b.final().Sum[V](b.context(ctx), b.schema.column(column))
 }
 
 // Avg returns the average of column across matching models as V. Use a pointer
 // type such as *float64 when the query may match zero rows, in which case Avg
 // returns nil.
 func (b *Builder[T]) Avg[V any](ctx context.Context, column string) (V, error) {
-	return b.query.Avg[V](b.context(ctx), b.schema.column(column))
+	return b.final().Avg[V](b.context(ctx), b.schema.column(column))
 }
 
 // Min returns the smallest value of column across matching models as V. Use a
 // pointer type when the query may match zero rows, in which case Min returns
 // nil.
 func (b *Builder[T]) Min[V any](ctx context.Context, column string) (V, error) {
-	return b.query.Min[V](b.context(ctx), b.schema.column(column))
+	return b.final().Min[V](b.context(ctx), b.schema.column(column))
 }
 
 // Max returns the largest value of column across matching models as V. Use a
 // pointer type when the query may match zero rows, in which case Max returns
 // nil.
 func (b *Builder[T]) Max[V any](ctx context.Context, column string) (V, error) {
-	return b.query.Max[V](b.context(ctx), b.schema.column(column))
+	return b.final().Max[V](b.context(ctx), b.schema.column(column))
 }
 
 // Value returns a single column from the first matching model as V without
@@ -705,7 +708,7 @@ func (b *Builder[T]) Max[V any](ctx context.Context, column string) (V, error) {
 //
 //	title, err := model.Query[Post]().Latest("votes").Value[string](ctx, "title")
 func (b *Builder[T]) Value[V any](ctx context.Context, column string) (V, error) {
-	return b.query.Value[V](b.context(ctx), b.schema.column(column))
+	return b.final().Value[V](b.context(ctx), b.schema.column(column))
 }
 
 // Pluck returns a slice containing the value of column from every matching
@@ -713,7 +716,7 @@ func (b *Builder[T]) Value[V any](ctx context.Context, column string) (V, error)
 //
 //	titles, err := model.Query[Post]().OrderBy("title").Pluck[string](ctx, "title")
 func (b *Builder[T]) Pluck[V any](ctx context.Context, column string) ([]V, error) {
-	return b.query.Pluck[V](b.context(ctx), b.schema.column(column))
+	return b.final().Pluck[V](b.context(ctx), b.schema.column(column))
 }
 
 // Chunk iterates over matching models in offset-paginated batches of size,
@@ -728,7 +731,7 @@ func (b *Builder[T]) Chunk(ctx context.Context, size int) iter.Seq2[[]T, error] 
 	ctx = b.context(ctx)
 	ordered := b.OrderBy(b.schema.key.Column)
 
-	return ordered.loaded(ctx, ordered.query.ChunkFunc(ctx, size, ordered.get))
+	return ordered.loaded(ctx, ordered.final().ChunkFunc(ctx, size, ordered.get))
 }
 
 // ChunkByID iterates over matching models in batches of size ordered by
@@ -739,7 +742,7 @@ func (b *Builder[T]) Chunk(ctx context.Context, size int) iter.Seq2[[]T, error] 
 func (b *Builder[T]) ChunkByID(ctx context.Context, size int) iter.Seq2[[]T, error] {
 	ctx = b.context(ctx)
 
-	return b.loaded(ctx, b.query.ChunkByIDFunc(ctx, size, b.schema.key.Column, b.get))
+	return b.loaded(ctx, b.final().ChunkByIDFunc(ctx, size, b.schema.key.Column, b.get))
 }
 
 // LazyByID iterates over matching models one by one, fetching batches of size
@@ -796,7 +799,7 @@ func (b *Builder[T]) Update(ctx context.Context, values db.Values) (int64, error
 		return 0, err
 	}
 
-	return b.query.Update(ctx, values)
+	return b.final().Update(ctx, values)
 }
 
 // Increment atomically adds by to column on every matching row directly in the
@@ -818,9 +821,21 @@ func (b *Builder[T]) Decrement(ctx context.Context, column string, by int64) (in
 
 // Delete removes every matching row directly in the database without loading
 // models, running hooks, or dispatching events, and returns the number of
-// deleted rows.
+// deleted rows. When T soft deletes, Delete trashes the matching rows instead,
+// setting deleted_at (and updated_at, when T has an UpdatedAt field), and
+// returns the number trashed. To remove them for good, call
+// [Builder.ForceDelete].
 func (b *Builder[T]) Delete(ctx context.Context) (int64, error) {
-	return b.query.Delete(b.context(ctx))
+	ctx = b.context(ctx)
+	s := b.schema
+	switch {
+	case s.deletedAt == nil:
+		return b.query.Delete(ctx)
+	case b.trashed == onlyTrashed:
+		return 0, nil
+	}
+
+	return s.keep(b.query, withoutTrashed).Update(ctx, s.trashing(stampTime(ctx)))
 }
 
 // touched checks the columns of values and returns them with updated_at

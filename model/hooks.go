@@ -48,8 +48,8 @@ type UpdatingHook interface {
 	Updating(ctx context.Context, values db.Values) error
 }
 
-// DeletingHook is implemented by models that run logic before [Delete] removes
-// a row. Deleting runs inside the delete transaction, and returning an error
+// DeletingHook is implemented by models that run logic before [Delete] or
+// [ForceDelete] removes a row, or before Delete trashes it. Deleting runs inside the delete transaction, and returning an error
 // aborts the deletion and returns that error to the caller.
 type DeletingHook interface {
 	Deleting(ctx context.Context) error

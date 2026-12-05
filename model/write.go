@@ -428,10 +428,36 @@ func updating[T any](ctx context.Context, m *T, values db.Values, named bool, be
 // Delete returns [*db.NotFoundError]. If *T implements [DeletingHook],
 // Deleting runs inside a transaction with the delete. Delete then dispatches a
 // [Deleted] event.
+//
+// When T has a DeletedAt *time.Time field, Delete soft deletes m instead: it
+// sets deleted_at (and updated_at, when T has an UpdatedAt field) on the row
+// and on m, and queries leave the row out from then on. Deleting a row that's
+// already trashed returns [*db.NotFoundError]. To remove the row for good,
+// call [ForceDelete].
 func Delete[T any](ctx context.Context, m *T) error {
-	s := writeSchema[T]("Delete")
-	remove := func(ctx context.Context) error {
-		deleted, err := db.Table(s.table).Where(s.key.Column, "=", s.keyOf(reflect.ValueOf(m).Elem())).Delete(ctx)
+	return remove(ctx, m, "Delete", false)
+}
+
+// remove deletes m's row, or with a soft-deleting model and not force,
+// trashes it, running the Deleting hook before and dispatching Deleted
+// after.
+func remove[T any](ctx context.Context, m *T, operation string, force bool) error {
+	s := writeSchema[T](operation)
+	write := func(ctx context.Context) error {
+		v := reflect.ValueOf(m).Elem()
+		query := db.Table(s.table).Where(s.key.Column, "=", s.keyOf(v))
+		var deleted int64
+		var err error
+		if s.deletedAt == nil || force {
+			deleted, err = query.Delete(ctx)
+		} else {
+			at := stampTime(ctx)
+			deleted, err = query.WhereNull(s.deletedAt.Column).Update(ctx, s.trashing(at))
+			if err == nil && deleted > 0 {
+				stamp(v, s.deletedAt, at, false)
+				stamp(v, s.updatedAt, at, false)
+			}
+		}
 		if err != nil {
 			return err
 		}
@@ -444,7 +470,7 @@ func Delete[T any](ctx context.Context, m *T) error {
 
 	hook, ok := any(m).(DeletingHook)
 	if !ok {
-		return remove(ctx)
+		return write(ctx)
 	}
 
 	return db.Transaction(ctx, func(ctx context.Context) error {
@@ -452,7 +478,7 @@ func Delete[T any](ctx context.Context, m *T) error {
 			return err
 		}
 
-		return remove(ctx)
+		return write(ctx)
 	})
 }
 
@@ -514,8 +540,9 @@ func unshared(v reflect.Value, index []int) reflect.Value {
 }
 
 // Refresh reloads m's row from the database in place and re-fetches any
-// relationships that are currently loaded on m. If the row no longer exists,
-// Refresh returns [*db.NotFoundError] and leaves m unchanged.
+// relationships that are currently loaded on m. It reads m's row even when
+// it's trashed. If the row no longer exists, Refresh returns
+// [*db.NotFoundError] and leaves m unchanged.
 func Refresh[T any](ctx context.Context, m *T) error {
 	s := writeSchema[T]("Refresh")
 	var held []string
@@ -525,7 +552,7 @@ func Refresh[T any](ctx context.Context, m *T) error {
 			held = append(held, r.name)
 		}
 	}
-	fresh, err := Query[T]().With(held...).Where(s.key.Column, "=", s.keyOf(v)).First(ctx)
+	fresh, err := Query[T]().including().With(held...).Where(s.key.Column, "=", s.keyOf(v)).First(ctx)
 	if err == nil {
 		*m = fresh
 	}
@@ -534,12 +561,12 @@ func Refresh[T any](ctx context.Context, m *T) error {
 }
 
 // Fresh fetches a fresh copy of m's row from the database without modifying m
-// or loading relationships. If the row no longer exists, Fresh returns
-// [*db.NotFoundError].
+// or loading relationships, even when the row is trashed. If the row no longer
+// exists, Fresh returns [*db.NotFoundError].
 func Fresh[T any](ctx context.Context, m *T) (T, error) {
 	s := writeSchema[T]("Fresh")
 
-	return Query[T]().Where(s.key.Column, "=", s.keyOf(reflect.ValueOf(m).Elem())).First(ctx)
+	return Query[T]().including().Where(s.key.Column, "=", s.keyOf(reflect.ValueOf(m).Elem())).First(ctx)
 }
 
 // Destroy loads and deletes the models whose primary keys are in keys inside a

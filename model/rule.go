@@ -128,6 +128,14 @@ func (u UniqueRule[T]) WhereGroup(filter func(q *Builder[T]) *Builder[T]) Unique
 	return u
 }
 
+// WithoutTrashed leaves trashed rows out of the uniqueness check, which counts
+// them by default, as a unique index does. It panics if T doesn't soft delete.
+func (u UniqueRule[T]) WithoutTrashed() UniqueRule[T] {
+	u.lookup = u.lookup.withoutTrashed("WithoutTrashed")
+
+	return u
+}
+
 // Message returns a copy of u that reports text when validation fails.
 func (u UniqueRule[T]) Message(text string) UniqueRule[T] {
 	u.lookup.message = text
@@ -209,6 +217,18 @@ func (e ExistsRule[T]) WhereGroup(filter func(q *Builder[T]) *Builder[T]) Exists
 	return e
 }
 
+// WithoutTrashed leaves trashed rows out of the existence check, which counts
+// them by default, so a trashed category no longer passes:
+//
+//	rule.Field(&f.CategoryID, rule.Required, model.Exists[Category]().WithoutTrashed())
+//
+// WithoutTrashed panics if T doesn't soft delete.
+func (e ExistsRule[T]) WithoutTrashed() ExistsRule[T] {
+	e.lookup = e.lookup.withoutTrashed("WithoutTrashed")
+
+	return e
+}
+
 // Message returns a copy of e that reports text when validation fails.
 func (e ExistsRule[T]) Message(text string) ExistsRule[T] {
 	e.lookup.message = text
@@ -266,6 +286,13 @@ func (l ruleLookup[T]) whereGroup(filter func(q *Builder[T]) *Builder[T]) ruleLo
 // check fails the field with rule when a row whose column holds the field's
 // value exists, or doesn't, as failIfFound says. A list, an object, or an
 // upload has no value to compare with a column, so it always fails.
+// withoutTrashed returns l checking only the rows that aren't trashed.
+func (l ruleLookup[T]) withoutTrashed(operation string) ruleLookup[T] {
+	s := l.modelSchema().softDeletes(operation)
+
+	return l.whereGroup(func(q *Builder[T]) *Builder[T] { return q.WhereNull(s.deletedAt.Column) })
+}
+
 func (l ruleLookup[T]) check(ctx context.Context, f validation.Field, rule string, failIfFound bool) error {
 	s := l.modelSchema()
 	col := l.column
@@ -278,15 +305,17 @@ func (l ruleLookup[T]) check(ctx context.Context, f validation.Field, rule strin
 		return &validation.Failure{Rule: rule, Message: l.message}
 	}
 
+	// Like Laravel's table rules, the check counts trashed rows, which a
+	// unique index still holds.
 	var q *Builder[T]
 	if l.ignoreCase {
 		colName := s.column(col)
-		q = Query[T]()
+		q = Query[T]().including()
 		q.query = q.query.WhereGroupOn(func(conn *db.DB, inner *db.Query) *db.Query {
 			return inner.WhereRaw("lower("+conn.Dialect().Quote(colName)+") = lower(?)", value)
 		})
 	} else {
-		q = Query[T]().Where(col, "=", value)
+		q = Query[T]().including().Where(col, "=", value)
 	}
 	for _, filter := range l.filters {
 		q = q.WhereGroup(filter)

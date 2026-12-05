@@ -450,6 +450,9 @@ func (r *relation) base(parent, related *schema) *db.Query {
 // rows starts a query of the related rows that r holds: the rows that base
 // reaches, the ones its scope keeps, and with of_many, the one it picks for
 // each parent. With keys, it picks for the parents with those keys only.
+// It keeps trashed rows, which the caller leaves out with
+// [schema.constrained], unless clauses ask for them. of_many picks from the
+// rows that aren't trashed.
 func (r *relation) rows(parent, related *schema, keys []any) *db.Query {
 	q := r.scoped(r.base(parent, related), related)
 	if r.ofMany == nil {
@@ -463,7 +466,7 @@ func (r *relation) rows(parent, related *schema, keys []any) *db.Query {
 		agg = "max"
 	}
 	scoped := func() *db.Query {
-		sub := r.scoped(r.base(parent, related), related).Reorder()
+		sub := related.keep(r.scoped(r.base(parent, related), related), withoutTrashed).Reorder()
 		if keys != nil {
 			sub = sub.WhereIn(remote, keys)
 		}
@@ -712,11 +715,10 @@ func (s *schema) has(q *db.Query, path []string, exists bool, query constraint, 
 	k := r.keys(s, related)
 
 	sub := r.rows(s, related, nil)
-	switch {
-	case len(path) > 1:
-		sub = related.has(sub, path[1:], true, query, of)
-	case query != nil:
-		sub, _ = query(sub)
+	if len(path) > 1 {
+		sub = related.has(related.keep(sub, withoutTrashed), path[1:], true, query, of)
+	} else {
+		sub, _ = related.constrained(sub, query)
 	}
 	sub = existsSubquery(s.table+"."+k.local, sub.Reselect(k.remote+" as laravel_key").Reorder())
 	if exists {
@@ -968,15 +970,12 @@ func (s *schema) hasCount(q *db.Query, path []string, operator string, count int
 	related := schemaFor(r.related)
 	if len(path) > 1 {
 		return s.has(q, path[:1], true, func(sub *db.Query) (*db.Query, loading) {
-			return related.hasCount(sub, path[1:], operator, count, query), loading{}
+			return related.hasCount(related.keep(sub, withoutTrashed), path[1:], operator, count, query), loading{}
 		}, nil)
 	}
 
 	k := r.keys(s, related)
-	sub := r.rows(s, related, nil)
-	if query != nil {
-		sub, _ = query(sub)
-	}
+	sub, _ := related.constrained(r.rows(s, related, nil), query)
 	local := s.table + "." + k.local
 	keyed := sub.Reselect(k.remote + " as laravel_key").Reorder()
 	// A count condition that only zero meets matches the same rows as
@@ -1028,7 +1027,7 @@ func (b *Builder[T]) orderByCount(relation, direction string) *Builder[T] {
 	related := schemaFor(r.related)
 	k := r.keys(s, related)
 	alias := "laravel_count_" + relation
-	counts := r.rows(s, related, nil).
+	counts := related.keep(r.rows(s, related, nil), withoutTrashed).
 		Select(k.remote + " as laravel_parent").
 		SelectRaw("count(*) as laravel_count").
 		WhereNotNull(k.remote).
