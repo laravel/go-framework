@@ -71,12 +71,24 @@ func (m *Memos) clear(c *Cache) {
 // read returns the key's stored value, from the memo when c has one. A
 // value that check refuses fails the read's span.
 func (c *Cache) read(ctx context.Context, key string, check func(key string, raw []byte) error) ([]byte, error) {
-	raws, err := c.readMany(ctx, []string{key}, check)
+	c = c.in(ctx)
+	var memos *Memos
+	if c.memo {
+		memos = memosOf(ctx)
+		if raw, ok := memos.get(c.root, key); ok {
+			return raw, nil
+		}
+	}
+
+	raw, err := c.ops().Get(ctx, c.prefix+key, check)
 	if err != nil {
 		return nil, err
 	}
+	if memos != nil {
+		memos.put(c.root, key, raw)
+	}
 
-	return raws[0], nil
+	return raw, nil
 }
 
 // readMany returns the keys' values in the order of keys, with nil for
