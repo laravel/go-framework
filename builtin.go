@@ -103,7 +103,8 @@ type serveCommand struct {
 
 	host string
 	// port is nil unless --port is given, since 0 picks a free port.
-	port *int
+	port   *int
+	socket string
 }
 
 func (*serveCommand) Name() string        { return "serve" }
@@ -113,6 +114,7 @@ func (*serveCommand) LongRunning() bool   { return true }
 func (s *serveCommand) Flags(flags *flag.FlagSet) {
 	flags.StringVar(&s.host, "host", "", "Listen on this `address`, instead of the server configuration's")
 	portFlag(flags, &s.port, "Listen on this `port`, instead of the server configuration's")
+	flags.StringVar(&s.socket, "socket", "", "Listen on the Unix domain socket at this `path`, instead of a host and port")
 }
 
 // portFlag defines a --port flag, with usage as its help, that sets *port
@@ -133,13 +135,35 @@ func portFlag(flags *flag.FlagSet, port **int, usage string) {
 }
 
 func (s *serveCommand) Run(ctx context.Context, c *console.Console) error {
+	switch {
+	case s.socket != "" && s.host != "":
+		return console.Usagef("argument `--socket` can't be used with `--host`")
+	case s.socket != "" && s.port != nil:
+		return console.Usagef("argument `--socket` can't be used with `--port`")
+	}
+
+	if socket := s.socketPath(); socket != "" {
+		return s.app.serve(ctx, s.app.listenUnix(socket), c)
+	}
+
 	server := s.app.Config().Server
 	port := server.Port
 	if s.port != nil {
 		port = *s.port
 	}
 
-	return s.app.serve(ctx, net.JoinHostPort(cmp.Or(s.host, server.Host), strconv.Itoa(port)), c)
+	return s.app.serve(ctx, listenTCP(net.JoinHostPort(cmp.Or(s.host, server.Host), strconv.Itoa(port))), c)
+}
+
+// socketPath is the Unix domain socket to listen on: the one --socket gives,
+// or else the configured one, unless --host or --port chooses TCP. It's empty
+// when the server listens on TCP.
+func (s *serveCommand) socketPath() string {
+	if s.socket != "" || s.host != "" || s.port != nil {
+		return s.socket
+	}
+
+	return s.app.Config().Server.Socket
 }
 
 type routeListCommand struct {

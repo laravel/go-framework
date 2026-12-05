@@ -2,6 +2,7 @@ package config_test
 
 import (
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -542,6 +543,51 @@ func TestLaravelCloud(t *testing.T) {
 				t.Errorf("Err() = %v, want nil", err)
 			}
 		})
+	}
+}
+
+func TestServerReadsTheSocketAndItsMode(t *testing.T) {
+	tests := []struct {
+		name   string
+		vars   map[string]string
+		socket string
+		mode   fs.FileMode
+	}{
+		{"unset", nil, "", 0},
+		{"socket", map[string]string{"SERVER_SOCKET": "/run/app/server.sock"}, "/run/app/server.sock", 0},
+		{"socket on cloud", map[string]string{"LARAVEL_CLOUD": "1", "SERVER_SOCKET": "/tmp/app.sock"}, "/tmp/app.sock", 0},
+		{"mode", map[string]string{"SERVER_SOCKET_MODE": "660"}, "", 0o660},
+		{"mode with a leading zero", map[string]string{"SERVER_SOCKET_MODE": "0660"}, "", 0o660},
+		{"mode with 0o", map[string]string{"SERVER_SOCKET_MODE": "0o666"}, "", 0o666},
+		{"mode for everyone", map[string]string{"SERVER_SOCKET_MODE": "777"}, "", 0o777},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env := config.NewEnv(tt.vars)
+
+			server := config.FromEnv(env).Server
+			if server.Socket != tt.socket || server.SocketMode != tt.mode {
+				t.Errorf("the server has socket %q and mode %v, want %q and %v", server.Socket, server.SocketMode, tt.socket, tt.mode)
+			}
+			if err := env.Err(); err != nil {
+				t.Errorf("Err() = %v, want nil", err)
+			}
+		})
+	}
+}
+
+func TestServerReportsASocketModeThatIsntOctal(t *testing.T) {
+	for _, mode := range []string{"rw-rw----", "1777", "680", "0", "-660", ""} {
+		env := config.NewEnv(map[string]string{"SERVER_SOCKET_MODE": mode})
+
+		server := config.FromEnv(env).Server
+		if server.SocketMode != 0 {
+			t.Errorf("SERVER_SOCKET_MODE=%q gave mode %v, want none", mode, server.SocketMode)
+		}
+		if err := env.Err(); mode != "" && (err == nil || !strings.Contains(err.Error(), "SERVER_SOCKET_MODE")) {
+			t.Errorf("SERVER_SOCKET_MODE=%q: Err() = %v, want it reported", mode, err)
+		}
 	}
 }
 

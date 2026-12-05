@@ -346,6 +346,8 @@ func TestCommandLineMistakesAreUsageErrors(t *testing.T) {
 		{[]string{"serve", "--port=web"}, "invalid value `web` for `--port`\nexpected a whole number\n\nFor more information, try `--help`."},
 		{[]string{"serve", "--port", "99999"}, "invalid value `99999` for `--port`\nexpected a number from 0 to 65535\n\nFor more information, try `--help`."},
 		{[]string{"serve", "--port"}, "argument `--port` requires a value\n\nFor more information, try `--help`."},
+		{[]string{"serve", "--socket", "/tmp/app.sock", "--host", "0.0.0.0"}, "argument `--socket` can't be used with `--host`\n\nUsage: app serve [OPTIONS]\n\nFor more information, try `--help`."},
+		{[]string{"serve", "--socket", "/tmp/app.sock", "--port", "9000"}, "argument `--socket` can't be used with `--port`\n\nUsage: app serve [OPTIONS]\n\nFor more information, try `--help`."},
 		{[]string{"help", "rouet:list"}, "unknown command `rouet:list`\n\nUsage: app [OPTIONS] <COMMAND>\n\nFor more information, try `--help`."},
 		{[]string{"list", "-q", "-v"}, "argument `--quiet` can't be used with `--verbose`\n\nUsage: app list [OPTIONS]\n\nFor more information, try `--help`."},
 		{[]string{"make:migration", "create_posts_table", "--create", "posts", "--table", "posts"}, "argument `--create` can't be used with `--table`\n\nUsage: app make:migration [OPTIONS] <NAME>\n\nFor more information, try `--help`."},

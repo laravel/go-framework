@@ -19,6 +19,7 @@ package config
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"net/http"
 	"path/filepath"
 	"strconv"
@@ -172,6 +173,16 @@ type Server struct {
 	Host string
 	// Port is the TCP port the server listens on, read from SERVER_PORT.
 	Port int
+	// Socket is the path of a Unix domain socket to listen on instead of Host
+	// and Port, such as /run/example-app/server.sock, read from SERVER_SOCKET.
+	// A web server on the same machine, such as nginx, forwards requests to
+	// it. Unix-like systems only.
+	Socket string
+	// SocketMode sets the Unix domain socket's permissions, read in octal
+	// from SERVER_SOCKET_MODE, such as 660 to let the socket's group connect.
+	// A web server running as another user needs permission to write to the
+	// socket. Zero leaves the permissions to the process's umask.
+	SocketMode fs.FileMode
 	// ShutdownTimeout is how long in-flight requests have to finish after the
 	// server receives a shutdown signal, read from SERVER_SHUTDOWN_TIMEOUT in
 	// seconds.
@@ -182,7 +193,7 @@ type Server struct {
 	// MaxInputVars limits how many form fields a single request may send, read
 	// from SERVER_MAX_INPUT_VARS.
 	MaxInputVars int
-	// MaxConnections limits how many concurrent TCP connections the server
+	// MaxConnections limits how many concurrent connections the server
 	// accepts, read from SERVER_MAX_CONNECTIONS. Zero disables the limit.
 	MaxConnections int
 }
@@ -368,6 +379,8 @@ func serverFromEnv(env *Env, cloud bool) Server {
 	return Server{
 		Host:            env.String("SERVER_HOST", host),
 		Port:            env.Value("SERVER_PORT", port, parsePort),
+		Socket:          env.String("SERVER_SOCKET", ""),
+		SocketMode:      env.Value("SERVER_SOCKET_MODE", 0, parseSocketMode),
 		ShutdownTimeout: time.Duration(env.Value("SERVER_SHUTDOWN_TIMEOUT", 20, parseCount)) * time.Second,
 		MaxFileUploads:  env.Value("SERVER_MAX_FILE_UPLOADS", 20, parseCount),
 		MaxInputVars:    env.Value("SERVER_MAX_INPUT_VARS", 1000, parseCount),
@@ -391,6 +404,17 @@ func parsePort(value string) (int, error) {
 	}
 
 	return int(port), nil
+}
+
+// parseSocketMode reads permissions in octal, such as 660, 0660, or 0o660.
+func parseSocketMode(value string) (fs.FileMode, error) {
+	digits := strings.TrimPrefix(strings.TrimSpace(value), "0o")
+	mode, err := strconv.ParseUint(digits, 8, 32)
+	if err != nil || mode == 0 || mode > 0o777 {
+		return 0, errors.New("isn't octal permissions, such as 660")
+	}
+
+	return fs.FileMode(mode), nil
 }
 
 func parseCount(value string) (int, error) {
