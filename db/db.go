@@ -353,7 +353,7 @@ func Open(cfg Config, drivers ...Driver) (*DB, error) {
 			d := &DB{database: &database{
 				pool:                pool,
 				readers:             readers,
-				sticky:              cfg.Sticky == config.StickyAfterWrites,
+				sticky:              len(readers) > 0 && cfg.Sticky == config.StickyAfterWrites,
 				dialect:             dialect,
 				driver:              driver,
 				logger:              cfg.Logger,

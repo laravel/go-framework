@@ -31,7 +31,7 @@ func (q *Query) Paginate[T any](ctx context.Context, page pagination.Page) (*pag
 // custom loader to hydrate models and eager-loaded relationships.
 func (q *Query) PaginateFunc[T any](ctx context.Context, page pagination.Page, get func(context.Context, *Query) ([]T, error)) (*pagination.Paginator[T], error) {
 	counted := q.clone()
-	counted.limit, counted.offset = nil, 0
+	counted.limit, counted.hasLimit, counted.offset = 0, false, 0
 	total, err := counted.Count(ctx)
 	if err != nil {
 		return nil, err
@@ -287,12 +287,15 @@ func (q *Query) cursorPage(orders []order, cursor pagination.Cursor, backwards b
 // as a subquery.
 func everyQuery(q *Query, add func(g *Query) *Query) *Query {
 	c := q.grouped().WhereGroup(add)
-	for i, u := range c.unions {
-		member := u.query
-		if member.limit != nil || member.offset > 0 {
-			member = TableSub(member, "laravel_cursor")
+	if len(c.unions) > 0 {
+		c.unions = slices.Clone(c.unions)
+		for i, u := range c.unions {
+			member := u.query
+			if member.hasLimit || member.offset > 0 {
+				member = TableSub(member, "laravel_cursor")
+			}
+			c.unions[i].query = everyQuery(member, add)
 		}
-		c.unions[i].query = everyQuery(member, add)
 	}
 
 	return c

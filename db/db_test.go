@@ -2395,3 +2395,39 @@ func TestUnpreparedRunsMultipleStatements(t *testing.T) {
 		}
 	})
 }
+
+func TestScanReusedSliceZerosUnselectedFields(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		_ = conn.Schema().DropIfExists(ctx, "dbtest_reused_items")
+		t.Cleanup(func() { _ = conn.Schema().DropIfExists(context.Background(), "dbtest_reused_items") })
+
+		if _, err := conn.Exec(ctx, "create table dbtest_reused_items (id integer primary key, title varchar(255), secret varchar(255))"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.Exec(ctx, "insert into dbtest_reused_items (id, title, secret) values (1, 'first', 'classified')"); err != nil {
+			t.Fatal(err)
+		}
+
+		type item struct {
+			ID     int64
+			Title  string
+			Secret string
+		}
+
+		var rows []item
+		if err := conn.SelectInto(ctx, &rows, "select id, title, secret from dbtest_reused_items"); err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 1 || rows[0].Secret != "classified" {
+			t.Fatalf("first scan = %+v, want Secret=classified", rows)
+		}
+
+		if err := conn.SelectInto(ctx, &rows, "select id, title from dbtest_reused_items"); err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 1 || rows[0].Secret != "" {
+			t.Fatalf("second scan reused stale field: %+v, want Secret empty", rows)
+		}
+	})
+}
