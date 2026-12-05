@@ -19,11 +19,21 @@ func shell(ctx context.Context, script string) *exec.Cmd {
 
 // prepare makes the process lead a new process group, so signals reach
 // everything it starts.
-func prepare(process *exec.Cmd) {
+func prepare(process *exec.Cmd) job {
 	process.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+
+	return job{}
 }
 
-func kill(process *exec.Cmd) error {
+// job is empty on Unix, where the process group holds everything that a
+// process starts.
+type job struct{}
+
+func (job) add(*exec.Cmd) {}
+
+func (job) close() {}
+
+func (job) kill(process *exec.Cmd) error {
 	err := syscall.Kill(-process.Process.Pid, syscall.SIGKILL)
 	if errors.Is(err, syscall.ESRCH) {
 		return os.ErrProcessDone

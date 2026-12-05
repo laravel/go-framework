@@ -296,7 +296,9 @@ Some programs react to other signals, such as a server that reloads its configur
 err := server.Signal(syscall.SIGUSR2)
 ```
 
-On Unix, signals, `Stop`, timeouts, and the end of the context also reach the child programs that the process started, including those spawned by a shell command.
+`Stop`, timeouts, and the end of the context also reach the child programs that the process started, including those spawned by a shell command, even when their parent has already exited. On Unix, so do signals. When a shell command exits normally, a program it left running in the background keeps running.
+
+On Windows, the process and everything it starts run in a job object that they can't leave. If a program you run starts a child with the `CREATE_BREAKAWAY_FROM_JOB` flag, Windows refuses with "Access is denied".
 
 <a name="concurrent-processes"></a>
 ## Concurrent processes

@@ -79,8 +79,8 @@ func (r *Running) Wait() (*Result, error) {
 
 // Stop terminates the process gracefully and returns its [*Result]. On Unix,
 // Stop sends SIGTERM to the process group and escalates to SIGKILL if it is
-// still running after grace elapses. On Windows, Stop kills the process
-// immediately.
+// still running after grace elapses. On Windows, Stop immediately kills the
+// process and every process it started.
 //
 // If the process exits on its own before being killed, Stop returns its normal
 // result. Stop does not enforce [Runner.EnsureSuccessful]; a killed process
@@ -181,9 +181,10 @@ func (r *Runner) start(ctx context.Context, cmd *Command, waitable bool) (*Runni
 
 	ctx, cancel := context.WithCancelCause(ctx)
 	process := r.execCmd(ctx, cmd, out)
+	tree := prepare(process)
 	var killed atomic.Bool
 	process.Cancel = func() error {
-		err := kill(process)
+		err := tree.kill(process)
 		killed.Store(err == nil)
 		return err
 	}
@@ -206,12 +207,15 @@ func (r *Runner) start(ctx context.Context, cmd *Command, waitable bool) (*Runni
 	started := time.Now()
 	if err := process.Start(); err != nil {
 		stopTimers()
+		tree.close()
 		cancel(nil)
 		return nil, startError(cmd, err)
 	}
+	tree.add(process)
 
 	go func() {
 		waitErr := process.Wait()
+		tree.close()
 		stopTimers()
 		stopped := cause.Of(ctx)
 		cancel(nil)
@@ -265,7 +269,6 @@ func (r *Runner) execCmd(ctx context.Context, cmd *Command, out *output) *exec.C
 	} else {
 		process = exec.CommandContext(ctx, cmd.Program, cmd.Args...)
 	}
-	prepare(process)
 	process.Dir = cmd.Dir
 	process.Env = environment(cmd)
 	if cmd.Input != "" {

@@ -22,8 +22,11 @@
 //
 // On Unix systems, each process leads its own process group. Signals,
 // [Running.Stop], timeouts, and context cancellation apply to the entire group,
-// stopping any child processes it spawned. Background processes left running
-// after the command exits normally continue running without blocking return.
+// stopping any child processes it spawned. On Windows, each process belongs to
+// its own job object, and [Running.Stop], timeouts, and context cancellation
+// kill the entire job the same way. On both, this reaches child processes
+// whose parent has already exited. Background processes left running after
+// the command exits normally continue running without blocking return.
 package process
 
 import (
