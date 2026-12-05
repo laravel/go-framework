@@ -215,7 +215,9 @@ func (d *Dispatcher) Dispatch(ctx context.Context, event any) error {
 
 	listeners := d.of(reflect.TypeOf(event))
 	if now {
-		return d.run(ctx, listeners, event)
+		_, err := d.run(ctx, listeners, event)
+
+		return err
 	}
 
 	var atDispatch, afterCommit []Listener
@@ -226,16 +228,25 @@ func (d *Dispatcher) Dispatch(ctx context.Context, event any) error {
 			afterCommit = append(afterCommit, l)
 		}
 	}
-	if err := d.run(ctx, atDispatch, event); err != nil {
+	// A listener that continues on error still lets the later listeners run
+	// after the commit.
+	stopped, err := d.run(ctx, atDispatch, event)
+	if stopped || len(afterCommit) == 0 {
 		return err
 	}
-	if len(afterCommit) == 0 {
-		return nil
+	deferred := db.AfterCommit(ctx, func(ctx context.Context) error {
+		_, err := d.run(ctx, afterCommit, event)
+
+		return err
+	})
+	if deferred == nil {
+		return err
+	}
+	if err == nil {
+		return deferred
 	}
 
-	return db.AfterCommit(ctx, func(ctx context.Context) error {
-		return d.run(ctx, afterCommit, event)
-	})
+	return errors.Join(err, deferred)
 }
 
 // runsAtDispatch reports whether the event runs all of its listeners when
@@ -258,21 +269,26 @@ func (d *Dispatcher) HasListeners(ctx context.Context, event any) bool {
 	return (ok && f.Records(event)) || len(d.of(reflect.TypeOf(event))) > 0
 }
 
-func (d *Dispatcher) run(ctx context.Context, listeners []Listener, event any) error {
+// run calls listeners in order and returns whether a listener without
+// [Listener.ContinueOnError] failed, which skips the listeners after it, and
+// their errors.
+func (d *Dispatcher) run(ctx context.Context, listeners []Listener, event any) (bool, error) {
+	var stopped bool
 	var errs []error
 	for _, l := range listeners {
 		if err := l.handle(ctx, event); err != nil {
 			errs = append(errs, err)
 			if !l.continueOnError {
+				stopped = true
 				break
 			}
 		}
 	}
 	if len(errs) == 1 {
-		return errs[0]
+		return stopped, errs[0]
 	}
 
-	return errors.Join(errs...)
+	return stopped, errors.Join(errs...)
 }
 
 // of returns the listeners of events of type t.
