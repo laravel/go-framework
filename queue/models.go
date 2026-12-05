@@ -355,9 +355,9 @@ func keysOf(shape modelShape, stored reflect.Value) []any {
 }
 
 // decode reads a job of d's type from its stored data, and reads the rows
-// of its model fields again, those of the default database through ctx's
-// connection, so a job that [Queue.DispatchSync] runs in a transaction sees
-// the rows the transaction wrote.
+// of its model fields again from their connections, inside ctx's transaction
+// when it is on the same connection, so a job that [Queue.DispatchSync] runs
+// in a transaction sees the rows the transaction wrote.
 func (q *Queue) decode(ctx context.Context, d *definition, data []byte) (any, error) {
 	job, stored, err := d.read(data)
 	if err != nil {
