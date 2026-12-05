@@ -1039,6 +1039,68 @@ func TestOnlyTheLatestDebouncedDispatchRuns(t *testing.T) {
 	})
 }
 
+func TestDebouncedDispatchesWaitUntilMaxWait(t *testing.T) {
+	for _, test := range []struct {
+		name                 string
+		debounceFor, maxWait time.Duration
+	}{
+		{"subsecond", 100 * time.Millisecond, 500 * time.Millisecond},
+		{"fractional second", time.Second, 1500 * time.Millisecond},
+		{"whole seconds", time.Second, 2 * time.Second},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			eachQueueDatabase(t, func(t *testing.T, client *laraveltest.Client, conn *db.DB) {
+				start := time.Date(2030, time.March, 4, 9, 0, 0, 900_000_000, time.UTC)
+				ctx := client.TravelTo(start).Context()
+				job := optionsJob{Options: queue.Options{DebounceFor: test.debounceFor, MaxWait: test.maxWait}}
+				if _, err := queue.Dispatch(ctx, job); err != nil {
+					t.Fatal(err)
+				}
+
+				for _, step := range []struct {
+					after time.Duration
+					wait  bool
+				}{
+					{0, true},
+					{test.maxWait - time.Nanosecond, true},
+					{test.maxWait, false},
+					{test.maxWait + time.Nanosecond, true},
+					{2*test.maxWait + time.Nanosecond, false},
+				} {
+					client.TravelTo(start.Add(step.after))
+					if _, err := queue.Dispatch(ctx, job); err != nil {
+						t.Fatal(err)
+					}
+					queued, err := db.Table("apptest_jobs").On(conn).OrderByDesc("id").First[struct {
+						Payload     string
+						AvailableAt time.Time
+					}](ctx)
+					if err != nil {
+						t.Fatal(err)
+					}
+					var payload struct {
+						DebounceID string `json:"debounce_id"`
+					}
+					if err := json.Unmarshal([]byte(queued.Payload), &payload); err != nil {
+						t.Fatal(err)
+					}
+					if got := payload.DebounceID != ""; got != step.wait {
+						t.Errorf("after %s, the dispatch is debounced=%v, want %v", step.after, got, step.wait)
+					}
+					want := client.Now()
+					if step.wait {
+						want = want.Add(test.debounceFor)
+					}
+					// Database timestamps may round to microseconds.
+					if queued.AvailableAt.Sub(want).Abs() > time.Microsecond {
+						t.Errorf("after %s, the dispatch is available at %s, want %s", step.after, queued.AvailableAt, want)
+					}
+				}
+			})
+		})
+	}
+}
+
 func TestDebouncedBatchMembersFinishWithoutRunningTheirChain(t *testing.T) {
 	eachQueueDatabase(t, func(t *testing.T, client *laraveltest.Client, conn *db.DB) {
 		ctx, key := client.Freeze().Context(), noteKey(t)
