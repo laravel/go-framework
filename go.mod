@@ -3,6 +3,7 @@ module go.laravel.com
 go 1.27
 
 require (
+	github.com/dromara/carbon/v2 v2.7.2
 	github.com/gabriel-vasile/mimetype v1.4.16
 	github.com/gertd/go-pluralize v0.2.1
 	github.com/go-sql-driver/mysql v1.10.1
