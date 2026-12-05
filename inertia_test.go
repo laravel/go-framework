@@ -17,6 +17,7 @@ import (
 	laravel "go.laravel.com"
 	"go.laravel.com/broadcast"
 	"go.laravel.com/config"
+	"go.laravel.com/cookie"
 	"go.laravel.com/inertia"
 	"go.laravel.com/internal/testviews"
 	"go.laravel.com/laraveltest"
@@ -659,6 +660,27 @@ func TestTheErrorPageKeepsSharedPropsNamedStatusAndMessage(t *testing.T) {
 		AssertProp("status", "The page expired.").
 		AssertProp("message", "Welcome back").
 		AssertProp("error", map[string]any{"status": 404, "message": "Not Found"})
+}
+
+func TestTheErrorPageKeepsResponseCookies(t *testing.T) {
+	client := inertiaApp(t, inertiaOptions{
+		middleware: inertia.Middleware{ErrorPage: "Error"},
+		routes: func(route *routing.Router, _ *config.Config) {
+			route.Get("/forbidden", func(*web.Request) *web.Response {
+				return web.Abort(http.StatusForbidden).
+					WithCookie(cookie.Session("notice", "denied")).
+					WithCookie(cookie.Forget("token"))
+			})
+		},
+	})
+
+	client.Get("/forbidden").AssertForbidden().AssertInertia("Error").
+		AssertCookie("notice", "denied").
+		AssertCookieExpired("token")
+
+	visit(client).Get("/forbidden").AssertForbidden().AssertInertia("Error").
+		AssertCookie("notice", "denied").
+		AssertCookieExpired("token")
 }
 
 type cardDeclined struct{ code string }

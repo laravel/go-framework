@@ -249,6 +249,9 @@ func (m Middleware) errorPage(r *web.Request, res *web.Response) *web.Response {
 			page.Header[key] = values
 		}
 	}
+	for _, cookie := range res.Cookies() {
+		page.WithCookie(cookie)
+	}
 
 	return page
 }
