@@ -25,7 +25,7 @@ func (q *Queue) claimDebounce(ctx context.Context, p *payload, options Options, 
 	}
 	c := q.shared.cache
 	latest, waitingSince := debounceKeys(p.Job, p.DebounceID)
-	ttl := max(10*options.DebounceFor, minDebounceTTL)
+	ttl := max(10*options.DebounceFor, minDebounceTTL) + max(delay, 0)
 	if err := c.Put(ctx, latest, p.ID, ttl); err != nil {
 		return 0, nil, err
 	}

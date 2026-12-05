@@ -1039,6 +1039,54 @@ func TestOnlyTheLatestDebouncedDispatchRuns(t *testing.T) {
 	})
 }
 
+func TestDelayedDispatchesKeepOnlyTheLatestDebouncedJob(t *testing.T) {
+	for _, method := range []string{"Delay", "DelayUntil"} {
+		for _, test := range []struct {
+			name       string
+			delay, lag time.Duration
+		}{
+			{"short delay", time.Minute, 0},
+			{"tracking expiry", 5 * time.Minute, 0},
+			{"long delay", 10 * time.Minute, 0},
+			{"late worker", 10 * time.Minute, time.Minute},
+		} {
+			t.Run(method+"/"+test.name, func(t *testing.T) {
+				eachQueueDatabase(t, func(t *testing.T, client *laraveltest.Client, conn *db.DB) {
+					ctx, key := client.Freeze().Context(), noteKey(t)
+					q := queue.From(ctx).Delay(test.delay)
+					if method == "DelayUntil" {
+						q = queue.From(ctx).DelayUntil(client.Now().Add(test.delay))
+					}
+					for _, job := range []debouncedJob{
+						{Key: key, Post: 7, N: 1},
+						{Key: key, Post: 7, N: 2},
+						{Key: key, Post: 8, N: 1},
+					} {
+						if _, err := q.Dispatch(ctx, job); err != nil {
+							t.Fatal(err)
+						}
+					}
+					client.AssertDatabaseCount("apptest_jobs", 3)
+
+					client.Travel(test.delay - time.Second)
+					client.Command("queue:work --stop-when-empty").AssertSuccessful()
+					if got := noted(key); len(got) != 0 {
+						t.Fatalf("the worker ran %q before the delay passed", got)
+					}
+
+					client.Travel(time.Second + test.lag)
+					client.Command("queue:work --stop-when-empty").AssertSuccessful()
+					got := noted(key)
+					slices.Sort(got)
+					if want := []string{"post 7 dispatch 2", "post 8 dispatch 1"}; !slices.Equal(got, want) {
+						t.Errorf("noted %q, want only each post's latest delayed dispatch %q", got, want)
+					}
+				})
+			})
+		}
+	}
+}
+
 func TestDebouncedBatchMembersFinishWithoutRunningTheirChain(t *testing.T) {
 	eachQueueDatabase(t, func(t *testing.T, client *laraveltest.Client, conn *db.DB) {
 		ctx, key := client.Freeze().Context(), noteKey(t)
