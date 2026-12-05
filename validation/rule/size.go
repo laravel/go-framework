@@ -87,7 +87,7 @@ var (
 		}
 		return false
 	}}
-	// Boolean requires true, false, 1, 0, "1", or "0".
+	// Boolean requires true, false, 1, 0, "true", "false", "1", or "0".
 	Boolean = Check{name: "boolean", passes: func(f validation.Field) bool {
 		return f.Value != nil && slices.Contains([]string{"true", "false", "1", "0"}, f.String())
 	}}
