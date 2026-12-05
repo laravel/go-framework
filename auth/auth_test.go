@@ -549,6 +549,20 @@ func TestRememberedUsersLogInAgainAfterTheirSessionEnds(t *testing.T) {
 	client.Do(request).AssertSee("guest").AssertCookieExpired("remember_web")
 }
 
+func TestSessionCanRememberUsersForLessThan400Days(t *testing.T) {
+	app := options()
+	app.Middleware = func(m *laravel.Middleware, cfg *config.Config) {
+		m.Web.Append(auth.Session[User]{RememberFor: 14 * 24 * time.Hour})
+	}
+	client := laraveltest.New(t, app, laraveltest.RefreshDatabase)
+	createUser(t, client, "Taylor", "taylor@laravel.com", "secret")
+
+	res := client.Post("/login", url.Values{"email": {"taylor@laravel.com"}, "password": {"secret"}, "remember": {"1"}})
+	if sent := res.Cookie("remember_web"); sent == nil || sent.MaxAge != 14*24*60*60 {
+		t.Errorf("the remember cookie is %v, want one with a Max-Age of 14 days", sent)
+	}
+}
+
 // rememberOnly returns the remember cookie of a Cookie header.
 func rememberOnly(header string) string {
 	for part := range strings.SplitSeq(header, "; ") {

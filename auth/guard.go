@@ -14,6 +14,7 @@ import (
 	"reflect"
 	"slices"
 	"sync"
+	"time"
 
 	"go.laravel.com/cookie"
 	"go.laravel.com/crypt"
@@ -48,8 +49,9 @@ const (
 //
 // The session stores both the user's ID and a signed fingerprint of their
 // password hash, so changing a password invalidates all other sessions. When a
-// user logs in with remember enabled, Session also issues a 400-day encrypted
-// cookie that restores their session after it expires.
+// user logs in with remember enabled, Session also issues an encrypted cookie,
+// lasting 400 days unless RememberFor says otherwise, that restores their
+// session after it expires.
 //
 // Session loads the authenticated user before the handler runs so subsequent
 // reads with [User] or r.User cannot fail. Any database error during loading
@@ -59,6 +61,9 @@ type Session[U any] struct {
 	// validation errors and as the default [ModelUsers] lookup column. An empty
 	// string defaults to "email".
 	Username string
+	// RememberFor is how long the remember cookie lasts. Zero keeps the
+	// 400-day default, the longest that browsers allow.
+	RememberFor time.Duration
 }
 
 // Handle loads the session user or remember cookie, attaches the auth guard to
@@ -72,7 +77,7 @@ func (m Session[U]) Handle(r *web.Request, next web.Next) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	g := &guard[U]{accounts: accounts, username: username, session: r.Session()}
+	g := &guard[U]{accounts: accounts, username: username, session: r.Session(), rememberFor: m.RememberFor}
 	if sent, err := r.Cookie(rememberCookie); err == nil {
 		var remembered remembered
 		if json.Unmarshal([]byte(sent.Value), &remembered) == nil {
@@ -165,6 +170,8 @@ type guard[U any] struct {
 	// acting reports whether WithUser logged the user in, rather than the
 	// session or a request guard.
 	acting bool
+	// rememberFor is Session.RememberFor.
+	rememberFor time.Duration
 
 	mu   sync.Mutex
 	user *U
@@ -435,7 +442,11 @@ func (g *guard[U]) queueRememberCookie(user *U, token string) {
 	defer g.mu.Unlock()
 
 	g.token = token
-	g.queued = cookie.Forever(rememberCookie, string(value))
+	if g.rememberFor > 0 {
+		g.queued = cookie.New(rememberCookie, string(value), g.rememberFor)
+	} else {
+		g.queued = cookie.Forever(rememberCookie, string(value))
+	}
 }
 
 func (g *guard[U]) forgetRememberCookie() {

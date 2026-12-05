@@ -288,6 +288,12 @@ if err := auth.Attempt(r, form.Email, form.Password, form.Remember); err != nil 
 
 A remembered user gets an encrypted cookie, `remember_web`, that lasts 400 days. After their session expires, the cookie logs them in again on their next visit.
 
+To remember users for less time, set `RememberFor` on the `Session` middleware:
+
+```go
+m.Web.Append(auth.Session[models.User]{RememberFor: 30 * 24 * time.Hour})
+```
+
 <a name="logging-in-a-user-you-already-have"></a>
 ### Logging in a user you already have
 
