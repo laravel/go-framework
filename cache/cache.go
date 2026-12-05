@@ -585,7 +585,7 @@ func (e decodeError) Unwrap() error { return e.error }
 func (decodeError) TraceSummary() (string, string) { return "decode", "cache decode failed" }
 
 func encode(key string, value any) ([]byte, error) {
-	raw, err := json.Marshal(value)
+	raw, err := json.Marshal(value, json.Deterministic(true))
 	if err != nil {
 		return nil, fmt.Errorf("cache: encoding the value of %s: %w", key, err)
 	}

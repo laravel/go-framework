@@ -241,6 +241,22 @@ func TestCompareAndSwapWritesOnlyOverTheExpectedValue(t *testing.T) {
 	})
 }
 
+func TestCompareAndSwapMatchesAMapWhateverOrderItsKeysIterateIn(t *testing.T) {
+	each(t, func(t *testing.T, c *cache.Cache, expire func()) {
+		ctx := t.Context()
+		settings := map[string]string{"theme": "dark", "locale": "en", "timezone": "UTC", "currency": "USD"}
+
+		for range 20 {
+			if err := c.Put(ctx, "settings", settings, time.Minute); err != nil {
+				t.Fatal(err)
+			}
+			if swapped, err := c.CompareAndSwap(ctx, "settings", settings, settings, time.Minute); !swapped || err != nil {
+				t.Fatalf("a swap over an equal map returned %v, %v, want true", swapped, err)
+			}
+		}
+	})
+}
+
 func TestIncrementsThatRaceAddUp(t *testing.T) {
 	each(t, func(t *testing.T, c *cache.Cache, expire func()) {
 		ctx := t.Context()
