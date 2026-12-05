@@ -59,10 +59,8 @@ type Vite struct {
 	builds map[string]*Vite
 }
 
-// Build returns a [Vite] for the build output in dir inside PublicDir, for an
-// application with more than one Vite build, such as a separate admin build.
-// It shares v's public directory, hot file and caching, and keeps its own
-// manifest, so calling Build again with the same dir reuses what it loaded.
+// Build returns a [Vite] for another build output in dir inside PublicDir,
+// such as a separate admin build.
 func (v *Vite) Build(dir string) *Vite {
 	dir = strings.Trim(dir, "/")
 	if dir == strings.Trim(v.BuildDir, "/") {

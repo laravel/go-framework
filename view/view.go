@@ -25,7 +25,8 @@
 // Request-dependent helpers such as csrfField, old, error, session, auth, and
 // head work when rendering a view for an HTTP request. Rendering them in a
 // mail view or background job returns an error. Application-scoped helpers such
-// as route, url, config, vite, viteAsset, and vendorAsset work in any view.
+// as route, url, config, vite, viteBuild, viteAsset, and vendorAsset work in any
+// view.
 //
 // Formatting and list helpers take options first and the value last so they
 // compose cleanly in template pipelines:
