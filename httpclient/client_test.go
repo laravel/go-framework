@@ -175,6 +175,51 @@ func TestFormsFilesAndMultipart(t *testing.T) {
 	}
 }
 
+func TestMissingAttachedFileFailsBeforeSending(t *testing.T) {
+	dir := t.TempDir()
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = io.ReadAll(r.Body)
+	}))
+	t.Cleanup(server.Close)
+
+	client := httpclient.New(httpclient.Options{BasePath: dir}).Retry(3, time.Millisecond)
+
+	_, err := client.Attach("report", httpclient.AttachFile("missing.pdf")).Post(t.Context(), server.URL)
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing attachment err = %v, want os.ErrNotExist", err)
+	}
+	if _, conn := errors.AsType[*httpclient.ConnectionError](err); conn {
+		t.Errorf("missing attachment returned a ConnectionError (%v), want an invalid request error", err)
+	}
+	if hits.Load() != 0 {
+		t.Errorf("missing attachment reached the server %d times, want 0", hits.Load())
+	}
+
+	_, err = client.Attach("report", httpclient.AttachFile(dir)).Post(t.Context(), server.URL)
+	if err == nil {
+		t.Fatal("directory attachment returned nil, want an error")
+	}
+	if _, conn := errors.AsType[*httpclient.ConnectionError](err); conn {
+		t.Errorf("directory attachment returned a ConnectionError (%v), want an invalid request error", err)
+	}
+	if hits.Load() != 0 {
+		t.Errorf("directory attachment reached the server %d times, want 0", hits.Load())
+	}
+
+	_, err = client.BodyFile(dir, "application/octet-stream").Put(t.Context(), server.URL)
+	if err == nil {
+		t.Fatal("directory body file returned nil, want an error")
+	}
+	if _, conn := errors.AsType[*httpclient.ConnectionError](err); conn {
+		t.Errorf("directory body file returned a ConnectionError (%v), want an invalid request error", err)
+	}
+	if hits.Load() != 0 {
+		t.Errorf("directory body file reached the server %d times, want 0", hits.Load())
+	}
+}
+
 func TestStatusesAreResponsesUnlessEnsuredSuccessful(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)

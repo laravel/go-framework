@@ -110,6 +110,9 @@ func (c *Client) body() (*outgoing, error) {
 		if err != nil {
 			return nil, fmt.Errorf("httpclient: the body file can't be read: %w", err)
 		}
+		if info.IsDir() {
+			return nil, fmt.Errorf("httpclient: the body file can't be read: %s is a directory", p.file)
+		}
 		return &outgoing{
 			open:        func() (io.ReadCloser, error) { return os.Open(path) },
 			length:      info.Size(),
@@ -142,12 +145,22 @@ func (c *Client) multipart() (*outgoing, error) {
 			return nil, fmt.Errorf("httpclient: the file name of the %s attachment can't hold a line break or another control character", file.field)
 		}
 	}
-	boundary := multipart.NewWriter(io.Discard).Boundary()
+	files, err := c.openAttachments()
+	if err != nil {
+		return nil, err
+	}
+	closeFiles(files)
 
+	boundary := multipart.NewWriter(io.Discard).Boundary()
 	open := func() (io.ReadCloser, error) {
+		files, err := c.openAttachments()
+		if err != nil {
+			return nil, err
+		}
 		r, w := io.Pipe()
 		go func() {
-			w.CloseWithError(c.writeMultipart(w, boundary))
+			defer closeFiles(files)
+			w.CloseWithError(c.writeMultipart(w, boundary, files))
 		}()
 
 		return r, nil
@@ -156,7 +169,7 @@ func (c *Client) multipart() (*outgoing, error) {
 	return &outgoing{open: open, length: -1, contentType: "multipart/form-data; boundary=" + boundary}, nil
 }
 
-func (c *Client) writeMultipart(w io.Writer, boundary string) error {
+func (c *Client) writeMultipart(w io.Writer, boundary string, files []*os.File) error {
 	form := multipart.NewWriter(w)
 	if err := form.SetBoundary(boundary); err != nil {
 		return err
@@ -170,7 +183,7 @@ func (c *Client) writeMultipart(w io.Writer, boundary string) error {
 		}
 	}
 
-	for _, file := range c.attachments {
+	for i, file := range c.attachments {
 		header := textproto.MIMEHeader{}
 		header.Set("Content-Disposition", fmt.Sprintf(`form-data; name="%s"; filename="%s"`, quoteEscaper.Replace(file.field), quoteEscaper.Replace(file.name)))
 		header.Set("Content-Type", file.ContentType())
@@ -178,7 +191,12 @@ func (c *Client) writeMultipart(w io.Writer, boundary string) error {
 		if err != nil {
 			return err
 		}
-		if err := c.copyAttachment(part, file.Attachment); err != nil {
+		if files[i] != nil {
+			_, err = io.Copy(part, files[i])
+		} else {
+			_, err = part.Write(file.data)
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -188,20 +206,40 @@ func (c *Client) writeMultipart(w io.Writer, boundary string) error {
 
 var quoteEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`)
 
-func (c *Client) copyAttachment(w io.Writer, file Attachment) error {
-	if file.path == "" {
-		_, err := w.Write(file.data)
-		return err
+func (c *Client) openAttachments() ([]*os.File, error) {
+	files := make([]*os.File, len(c.attachments))
+	for i, file := range c.attachments {
+		if file.path == "" {
+			continue
+		}
+		f, err := os.Open(c.path(file.path))
+		if err != nil {
+			closeFiles(files[:i])
+			return nil, fmt.Errorf("httpclient: the %s attachment can't be read: %w", file.name, err)
+		}
+		info, err := f.Stat()
+		if err != nil {
+			_ = f.Close()
+			closeFiles(files[:i])
+			return nil, fmt.Errorf("httpclient: the %s attachment can't be read: %w", file.name, err)
+		}
+		if info.IsDir() {
+			_ = f.Close()
+			closeFiles(files[:i])
+			return nil, fmt.Errorf("httpclient: the %s attachment can't be read: %s is a directory", file.name, file.path)
+		}
+		files[i] = f
 	}
 
-	f, err := os.Open(c.path(file.path))
-	if err != nil {
-		return fmt.Errorf("httpclient: the %s attachment can't be read: %w", file.name, err)
-	}
-	defer f.Close()
-	_, err = io.Copy(w, f)
+	return files, nil
+}
 
-	return err
+func closeFiles(files []*os.File) {
+	for _, f := range files {
+		if f != nil {
+			_ = f.Close()
+		}
+	}
 }
 
 // path returns path, relative to the application's base path unless it's
