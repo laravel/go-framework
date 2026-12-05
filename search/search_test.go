@@ -350,6 +350,38 @@ func TestTheDatabaseEngineRanksFullTextMatches(t *testing.T) {
 	})
 }
 
+func TestTheDatabaseEngineFindsFullTextMatchesThroughTheIndexBesideLikeMatches(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
+		if conn.Dialect() != db.Postgres {
+			t.Skip("only PostgreSQL parses the text of every row when its full-text index goes unused")
+		}
+		ctx := newClient(t, cfg).Context()
+		seed(t, ctx)
+
+		// A post's title and slug match with like, and its body by words. The
+		// like conditions read every row, but the body's words come from its
+		// full-text index rather than from parsing each body.
+		sql, args, err := search.DatabaseSQL(ctx, search.Query[post]("carbonara"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = db.Transaction(ctx, func(ctx context.Context) error {
+			if _, err := db.Exec(ctx, "set local enable_seqscan = off"); err != nil {
+				return err
+			}
+			lines, err := db.Select[string](ctx, "explain "+sql, args...)
+			if plan := strings.Join(lines, "\n"); err == nil && !strings.Contains(plan, "searchtest_posts_body_fulltext") {
+				t.Errorf("the search didn't use searchtest_posts_body_fulltext:\n%s\n%s", sql, plan)
+			}
+
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
 // postFields holds a post's columns, which shared embeds with its ID.
 type postFields struct {
 	ID    int64  `json:"id"`

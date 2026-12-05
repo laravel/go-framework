@@ -487,6 +487,7 @@ func indexedQuery[T any]() *model.Builder[T] {
 func matching[T any](q *model.Builder[T], ix *index, terms string, dialect db.Dialect) *model.Builder[T] {
 	escaped := likeEscaper.Replace(terms)
 	var fullText []string
+	likes := 0
 	for _, f := range ix.Fields {
 		switch {
 		case f.Match == NoMatch, !ix.columns[f.Column]:
@@ -494,13 +495,25 @@ func matching[T any](q *model.Builder[T], ix *index, terms string, dialect db.Di
 			fullText = append(fullText, f.Column)
 		case f.Match == Prefix:
 			q = q.OrWhereRaw(like(dialect, ix.table+"."+f.Column), escaped+"%", likeEscape)
+			likes++
 		default:
 			q = q.OrWhereRaw(like(dialect, ix.table+"."+f.Column), "%"+escaped+"%", likeEscape)
+			likes++
 		}
 	}
 	if len(fullText) > 0 {
+		search := db.FullText{Columns: fullText, Terms: terms}
 		q = q.OrWhereGroup(func(q *model.Builder[T]) *model.Builder[T] {
-			return q.WhereFullText(db.FullText{Columns: fullText, Terms: terms})
+			if likes == 0 {
+				return q.WhereFullText(search)
+			}
+
+			// A like condition reads every row, so beside one PostgreSQL can't
+			// use the full-text index and parses the text of every row. The
+			// keys the index finds are read once instead.
+			key := ix.table + "." + ix.Key.Column
+
+			return q.WhereIn(key, db.Table(ix.table).Select(key).WhereFullText(search))
 		})
 	}
 
