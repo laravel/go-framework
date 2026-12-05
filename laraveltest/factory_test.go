@@ -78,6 +78,52 @@ func TestModelAssertionsFindTheRowByItsID(t *testing.T) {
 	})
 }
 
+type ticket struct {
+	ID        int64
+	Seat      string
+	DeletedAt *time.Time
+}
+
+func (ticket) TableName() string { return "laraveltest_tickets" }
+
+var ticketFactory = factory.New(func(fake *factory.Faker) ticket {
+	return ticket{Seat: fake.Word()}
+})
+
+func TestSoftDeleteAssertionsReadTheRow(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, databaseURL string) {
+		failing := &recorder{TB: t}
+		client := laraveltest.New(failing, flights(databaseURL), laraveltest.RefreshDatabase)
+		kept, trashed, removed := client.Create(ticketFactory), client.Create(ticketFactory), client.Create(ticketFactory)
+		// The assertions read the rows, so the copies they're given can be
+		// stale.
+		stale := trashed
+		if err := model.Delete(client.Context(), &trashed); err != nil {
+			t.Fatal(err)
+		}
+		if err := model.ForceDelete(client.Context(), &removed); err != nil {
+			t.Fatal(err)
+		}
+
+		made := client.Create(ticketFactory, func(t *ticket) { t.DeletedAt = new(client.Faker().Now()) })
+
+		client.AssertSoftDeleted(&stale).AssertSoftDeleted(&made).AssertNotSoftDeleted(&kept).AssertModelExists(&trashed)
+		if len(failing.failures) != 0 {
+			t.Fatalf("the right assertions failed with %q", failing.failures)
+		}
+		client.AssertSoftDeleted(&kept).AssertNotSoftDeleted(&trashed).AssertSoftDeleted(&removed).AssertNotSoftDeleted(&removed)
+		want := []string{"isn't soft deleted", "is soft deleted", "want it soft deleted", "doesn't exist"}
+		if len(failing.failures) != len(want) {
+			t.Fatalf("the wrong assertions reported %q, want %d failures", failing.failures, len(want))
+		}
+		for i, text := range want {
+			if !strings.Contains(failing.failures[i], text) {
+				t.Errorf("failure %d is %q, want it to say %q", i, failing.failures[i], text)
+			}
+		}
+	})
+}
+
 func TestCreateManyKeepsNoneWhenOneFails(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, databaseURL string) {
 		client := laraveltest.New(t, flights(databaseURL), laraveltest.RefreshDatabase)
