@@ -1174,6 +1174,40 @@ func TestAChainContinuesOnTheWorker(t *testing.T) {
 	})
 }
 
+func TestABatchOfEmptyChainsFinishesAndContinues(t *testing.T) {
+	eachQueueDatabase(t, func(t *testing.T, client *laraveltest.Client, conn *db.DB) {
+		ctx := client.Context()
+
+		key := noteKey(t) + "/callbacks"
+		var none []noteJob
+		id, err := queue.NewBatch(queue.NewChain(none), queue.NewChain()).
+			Then(batchNotes{Key: key}).Finally(batchNotes{Key: key}).Dispatch(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := []string{"then 0/0", "finally cancelled=false"}; !slices.Equal(noted(key), want) {
+			t.Errorf("noted %q, want %q", noted(key), want)
+		}
+		batch, ok, err := queue.From(ctx).FindBatch(ctx, id)
+		if err != nil || !ok || !batch.Finished() {
+			t.Errorf("FindBatch returned %+v, %t, %v, want a finished batch", batch, ok, err)
+		}
+
+		key = noteKey(t) + "/chain"
+		_, err = queue.NewChain(
+			queue.NewBatch(queue.NewChain(none)),
+			noteJob{Key: key, Note: "after"},
+		).Dispatch(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		client.Command("queue:work --stop-when-empty").AssertSuccessful()
+		if want := []string{"after"}; !slices.Equal(noted(key), want) {
+			t.Errorf("noted %q, want %q", noted(key), want)
+		}
+	})
+}
+
 func TestABatchCallsItsCallbacksAsItsJobsEnd(t *testing.T) {
 	eachQueueDatabase(t, func(t *testing.T, client *laraveltest.Client, conn *db.DB) {
 		ctx := client.Context()
