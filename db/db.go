@@ -48,6 +48,7 @@ import (
 
 	"go.laravel.com/config"
 	"go.laravel.com/crypt"
+	"go.laravel.com/internal/callsite"
 	"go.laravel.com/internal/querylog"
 	"go.laravel.com/internal/telemetry"
 )
@@ -838,7 +839,8 @@ func (d *DB) wrap(query string, err error) error {
 		return nil
 	}
 
-	return &QueryError{SQL: query, Err: err, Failure: d.driver.Failure(err), Code: d.driver.Code(err)}
+	// Skip wrap...
+	return &QueryError{SQL: query, Err: err, Failure: d.driver.Failure(err), Code: d.driver.Code(err), callers: callsite.Callers(1)}
 }
 
 // QueryError wraps an error returned by the database driver along with the SQL
@@ -856,6 +858,15 @@ type QueryError struct {
 	// Code is the database's code for Err, such as PostgreSQL's SQLSTATE
 	// 22P02 or MySQL's error number 1366, or "" when it has none.
 	Code string
+
+	// callers is the stack that ran the query.
+	callers []uintptr
+}
+
+// StackTrace returns the program counters of the stack that ran the query,
+// which error trackers such as Sentry read to show where a failure happened.
+func (e *QueryError) StackTrace() []uintptr {
+	return e.callers
 }
 
 // TraceSummary returns the error.type and status description that a span

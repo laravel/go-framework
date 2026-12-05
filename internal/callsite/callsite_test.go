@@ -107,3 +107,33 @@ func TestStackStartsWhereItFirstPanickedWhenRecoveredAndPanickedAgain(t *testing
 		t.Errorf("Location = %q, want callsite_test.go:%d", got, want)
 	}
 }
+
+func TestCallersStartsOutsideTheFramework(t *testing.T) {
+	// This test and recordCallers are the framework's own, so the stack
+	// starts at the testing package that called the test.
+	pcs := recordCallers()
+	frame, _ := runtime.CallersFrames(pcs).Next()
+	if frame.Function != "testing.tRunner" {
+		t.Errorf("first frame = %s, want testing.tRunner", frame.Function)
+	}
+}
+
+func recordCallers() []uintptr {
+	return Callers(0)
+}
+
+func TestInFrameworkIsTheFrameworksOwnPackages(t *testing.T) {
+	for fn, want := range map[string]bool{
+		"go.laravel.com/db.(*DB).finish":           true,
+		"go.laravel.com.Report":                    true,
+		"go.laravel.com/internal/callsite.Callers": true,
+		"go.laravel.com/db_test.TestQuery":         false,
+		"app/handlers/orders.Store":                false,
+		"main.main":                                false,
+		"go.laravel.company/x.Y":                   false,
+	} {
+		if got := inFramework(fn); got != want {
+			t.Errorf("inFramework(%q) = %v, want %v", fn, got, want)
+		}
+	}
+}
