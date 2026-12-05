@@ -137,6 +137,7 @@ func accountsOf[U any](r *web.Request) (accounts[U], error) {
 // newAccounts returns the application's accounts of type U, whose
 // ModelUsers find users by the username column.
 func newAccounts[U any](r *web.Request, username string) (accounts[U], error) {
+	checkProviders[U]()
 	encrypter, err := crypt.From(r)
 	if err != nil {
 		return accounts[U]{}, err

@@ -3,6 +3,7 @@
 - [Introduction](#introduction)
 - [Setting up](#setting-up)
     - [Your user type](#your-user-type)
+    - [Naming the password and remember token](#naming-the-password-and-remember-token)
     - [The session middleware](#the-session-middleware)
     - [Finding users yourself](#finding-users-yourself)
     - [Naming pages](#naming-pages)
@@ -39,7 +40,7 @@ New applications include a `User` model, a migration for the `users` table, and 
 <a name="your-user-type"></a>
 ### Your user type
 
-Your user is a [model](models.md) with an `ID`, a `Password` that holds the password's [hash](hashing.md), and a `RememberToken`. Laravel reads those fields by name. The `User` model in new applications, in `models/user.go`, looks like this:
+Your user is a [model](models.md) with an `ID`, a `Password` that holds the password's [hash](hashing.md), and a `RememberToken`. Laravel reads those fields by name, unless your type [names them itself](#naming-the-password-and-remember-token). The `User` model in new applications, in `models/user.go`, looks like this:
 
 ```go
 package models
@@ -83,6 +84,38 @@ func createUsersTable(ctx context.Context) error {
 	})
 }
 ```
+
+<a name="naming-the-password-and-remember-token"></a>
+### Naming the password and remember token
+
+If your user model calls the password hash or the remember token something else, or stores them in other columns, implement the interfaces below. Laravel then uses your methods in place of the `Password` and `RememberToken` field names and the `password` and `remember_token` column names.
+
+`auth.PasswordProvider` names the password hash and its column:
+
+```go
+func (u User) AuthPassword() string     { return u.PassHash }
+func (User) AuthPasswordColumn() string { return "pass_hash" }
+```
+
+`auth.RememberTokenProvider` names the remember token, how to set it, and its column:
+
+```go
+func (u User) AuthRememberToken() string          { return u.Token }
+func (u *User) SetAuthRememberToken(token string) { u.Token = token }
+func (User) AuthRememberTokenColumn() string      { return "token" }
+```
+
+Each interface works alone. Implement one and the other keeps the default names. `SetAuthRememberToken` needs a pointer receiver. Laravel calls the column methods on a zero user, so they must not read the receiver.
+
+A type that has some methods of an interface, but not all of them or with another signature, causes a panic that names the problem the first time Laravel authenticates that type. Without the panic, Laravel would ignore your methods.
+
+`auth.Authenticatable` is both interfaces together. Laravel never requires it. Assert it when your type should name both, and the compiler checks the methods:
+
+```go
+var _ auth.Authenticatable = (*User)(nil)
+```
+
+The `ID`, `Email`, and `EmailVerifiedAt` fields are still read by name.
 
 <a name="the-session-middleware"></a>
 ### The session middleware
