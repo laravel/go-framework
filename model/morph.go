@@ -164,24 +164,22 @@ func (s *schema) hasMorphOn(conn *db.DB, q *db.Query, r *relation, exists bool, 
 			panic(fmt.Sprintf("model: WhereHas reads %s's %s as a %s, but laravel.Options.Morphs doesn't list it: add %[3]s{}", s.name, r.name, of))
 		}
 	}
-	keys := func(m morphModel, alias string) *db.Query {
+	keys := func(m morphModel) *db.Query {
 		related := schemaFor(m.typ)
 		sub := db.Table(related.table)
 		if query != nil {
 			sub, _ = query(sub)
 		}
-		column := related.table + "." + related.key.Column
-		if alias != "" {
-			column += " as " + alias
-		}
 
-		return sub.Reorder().Reselect(column)
+		return sub.Reselect(related.table + "." + related.key.Column + " as laravel_key").Reorder()
 	}
 
 	if exists {
 		return q.WhereGroup(func(g *db.Query) *db.Query {
 			for i, m := range models {
-				refers := func(g *db.Query) *db.Query { return g.Where(typeColumn, "=", m.name).WhereIn(keyColumn, keys(m, "")) }
+				refers := func(g *db.Query) *db.Query {
+					return whereExists(g.Where(typeColumn, "=", m.name), keyColumn, keys(m))
+				}
 				if i == 0 {
 					g = g.WhereGroup(refers)
 				} else {
@@ -194,7 +192,7 @@ func (s *schema) hasMorphOn(conn *db.DB, q *db.Query, r *relation, exists bool, 
 	}
 
 	for _, m := range models {
-		sub := db.TableSub(keys(m, "laravel_key"), "laravel_exists").
+		sub := db.TableSub(keys(m), "laravel_exists").
 			SelectRaw("1").
 			Where(typeColumn, "=", m.name).
 			WhereColumn("laravel_exists.laravel_key", "=", keyColumn)

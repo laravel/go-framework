@@ -366,7 +366,27 @@ func TestHasFiltersThroughPolymorphicRelationships(t *testing.T) {
 		if got := bodies(niceOrOrphan); !slices.Equal(got, []string{"Nice", "Orphan"}) {
 			t.Errorf("OrDoesntHave kept %v, want Nice and Orphan", got)
 		}
+		orphanOrHas := remarks.Where("body", "=", "Orphan").OrHas("commentable")
+		if got := bodies(orphanOrHas); !slices.Equal(got, []string{"First", "Nice", "Orphan", "Second"}) {
+			t.Errorf("OrHas kept %v, want First, Nice, Orphan, and Second", got)
+		}
+		orderedDistinctHas := remarks.WhereHas("commentable", func(q *model.Builder[Episode]) *model.Builder[Episode] {
+			return q.Where("title", "=", "Intro").Latest("id").Distinct()
+		})
+		if got := bodies(orderedDistinctHas); !slices.Equal(got, []string{"First", "Second"}) {
+			t.Errorf("WhereHas with OrderBy+Distinct kept %v, want First and Second", got)
+		}
+		orderedDistinctDoesntHave := remarks.WhereDoesntHave("commentable", func(q *model.Builder[Episode]) *model.Builder[Episode] {
+			return q.Where("title", "=", "Intro").Latest("id").Distinct()
+		})
+		if got := bodies(orderedDistinctDoesntHave); !slices.Equal(got, []string{"Nice", "Orphan"}) {
+			t.Errorf("WhereDoesntHave with OrderBy+Distinct kept %v, want Nice and Orphan", got)
+		}
 
+		attached, err := model.Query[Cover]().Has("imageable").Pluck[string](ctx, "url")
+		if err != nil || !slices.Equal(attached, []string{"intro.png"}) {
+			t.Errorf("Has on nullable columns kept %v (%v), want intro.png", attached, err)
+		}
 		loose, err := model.Query[Cover]().DoesntHave("imageable").Pluck[string](ctx, "url")
 		if err != nil || !slices.Equal(loose, []string{"loose.png"}) {
 			t.Errorf("DoesntHave on null columns kept %v (%v), want loose.png", loose, err)
@@ -646,6 +666,69 @@ func TestMorphDoesntHavePlansAntiJoinOnPostgres(t *testing.T) {
 			plan := strings.Join(lines, "\n")
 			if !strings.Contains(plan, "Anti Join") || strings.Contains(plan, "SubPlan") {
 				t.Errorf("morph_to DoesntHave plan did not use Anti Join without SubPlan:\n%s", plan)
+			}
+
+			// An ordered callback on morph_to WhereDoesntHave still drops ORDER BY
+			// so PostgreSQL can pull up the derived table into an Anti Join.
+			orderedDoesntSQL, orderedDoesntArgs, err := model.Query[Remark]().WhereDoesntHave("commentable", func(q *model.Builder[Episode]) *model.Builder[Episode] {
+				return q.Where("title", "=", "Ep 10").Latest("id")
+			}).ToSQL(ctx)
+			if err != nil {
+				return err
+			}
+			orderedDoesntLines, err := db.Select[string](ctx, "explain "+orderedDoesntSQL, orderedDoesntArgs...)
+			if err != nil {
+				return err
+			}
+			orderedDoesntPlan := strings.Join(orderedDoesntLines, "\n")
+			if !strings.Contains(orderedDoesntPlan, "Anti Join") || strings.Contains(orderedDoesntPlan, "SubPlan") {
+				t.Errorf("ordered morph_to WhereDoesntHave plan did not use Anti Join without SubPlan:\n%s", orderedDoesntPlan)
+			}
+
+			// Multi-type morph_to Has uses correlated EXISTS with index probes instead
+			// of unhashed SubPlan + Materialize scans over every morph table.
+			hasPage, err := model.Query[Remark]().Has("commentable").OrderBy("id").Limit(15).Get(ctx)
+			if err != nil {
+				return err
+			}
+			if len(hasPage) != 15 {
+				t.Errorf("morph_to Has Limit 15 returned %d rows, want 15", len(hasPage))
+			}
+			read, err := db.Select[int64](ctx, "select coalesce(sum(seq_tup_read + idx_tup_fetch), 0) from pg_stat_xact_user_tables where relname in (?, ?)", "morphtest_episodes", "morphtest_videos")
+			if err != nil {
+				return err
+			}
+			if len(read) != 1 || read[0] >= 200 {
+				t.Errorf("morph_to Has Limit 15 read %v parent rows, want < 200 rather than scanning all 10,000+", read)
+			}
+
+			hasSQL, hasArgs, err := model.Query[Remark]().Has("commentable").OrderBy("id").Limit(15).ToSQL(ctx)
+			if err != nil {
+				return err
+			}
+			hasLines, err := db.Select[string](ctx, "explain "+hasSQL, hasArgs...)
+			if err != nil {
+				return err
+			}
+			hasPlan := strings.Join(hasLines, "\n")
+			if strings.Contains(hasPlan, "Materialize") || strings.Contains(hasPlan, "Seq Scan on morphtest_episodes") || strings.Contains(hasPlan, "Seq Scan on morphtest_videos") {
+				t.Errorf("morph_to Has plan materialized or scanned parent tables:\n%s", hasPlan)
+			}
+
+			// Single-type morph_to WhereHas pulls up into a relational join without SubPlan.
+			whereHasSQL, whereHasArgs, err := model.Query[Remark]().WhereHas("commentable", func(q *model.Builder[Episode]) *model.Builder[Episode] {
+				return q.Where("title", "=", "Ep 10")
+			}).ToSQL(ctx)
+			if err != nil {
+				return err
+			}
+			whereHasLines, err := db.Select[string](ctx, "explain "+whereHasSQL, whereHasArgs...)
+			if err != nil {
+				return err
+			}
+			whereHasPlan := strings.Join(whereHasLines, "\n")
+			if strings.Contains(whereHasPlan, "SubPlan") || strings.Contains(whereHasPlan, "Materialize") {
+				t.Errorf("morph_to WhereHas plan unexpectedly used SubPlan or Materialize:\n%s", whereHasPlan)
 			}
 
 			return nil

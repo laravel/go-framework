@@ -626,12 +626,20 @@ func (s *schema) has(q *db.Query, path []string, exists bool, query constraint, 
 	case query != nil:
 		sub, _ = query(sub)
 	}
-	sub = sub.Reorder()
+	sub = sub.Reselect(k.remote + " as laravel_key").Reorder()
 	if exists {
-		return q.WhereIn(s.table+"."+k.local, sub.Reselect(k.remote).WhereNotNull(k.remote))
+		return whereExists(q, s.table+"."+k.local, sub)
 	}
 
-	return whereNotExists(q, s.table+"."+k.local, sub.Reselect(k.remote+" as laravel_key"))
+	return whereNotExists(q, s.table+"."+k.local, sub)
+}
+
+// whereExists keeps the rows whose local key is among sub's laravel_key
+// values. Wrapping sub in a derived table keeps self-referencing relations from
+// shadowing the outer table and lets PostgreSQL plan a relational semi-join or
+// indexed EXISTS probe inside OR instead of an unhashable SubPlan.
+func whereExists(q *db.Query, local string, sub *db.Query) *db.Query {
+	return q.WhereExists(existsSubquery(local, sub))
 }
 
 // whereNotExists keeps the rows whose local key isn't among sub's laravel_key
@@ -639,11 +647,13 @@ func (s *schema) has(q *db.Query, path []string, exists bool, query constraint, 
 // shadowing the outer table, preserves null local keys naturally, and lets
 // PostgreSQL plan a relational anti-join instead of an unhashable SubPlan.
 func whereNotExists(q *db.Query, local string, sub *db.Query) *db.Query {
-	return q.WhereNotExists(
-		db.TableSub(sub, "laravel_exists").
-			SelectRaw("1").
-			WhereColumn("laravel_exists.laravel_key", "=", local),
-	)
+	return q.WhereNotExists(existsSubquery(local, sub))
+}
+
+func existsSubquery(local string, sub *db.Query) *db.Query {
+	return db.TableSub(sub, "laravel_exists").
+		SelectRaw("1").
+		WhereColumn("laravel_exists.laravel_key", "=", local)
 }
 
 // Has keeps models that have at least one related model on relation:
@@ -891,6 +901,12 @@ func (s *schema) hasCount(q *db.Query, path []string, operator string, count int
 	// can skip grouping and aggregating related rows altogether.
 	if operator == "=" && count == 0 || operator == "<=" && count == 0 || operator == "<" && count == 1 {
 		return whereNotExists(q, s.table+"."+k.local, sub.Reselect(k.remote+" as laravel_key").Reorder())
+	}
+
+	// An at-least-one count condition matches the same rows as Has, so it can
+	// skip grouping and aggregating related rows altogether.
+	if operator == ">=" && count == 1 || operator == ">" && count == 0 || (operator == "!=" || operator == "<>") && count == 0 {
+		return whereExists(q, s.table+"."+k.local, sub.Reselect(k.remote+" as laravel_key").Reorder())
 	}
 
 	// A model without related rows has none in the subquery's groups, so
