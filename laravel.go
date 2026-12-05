@@ -544,10 +544,12 @@ func New(options Options) (*App, error) {
 	ticks := slices.Concat(packages.ticks, options.Ticks)
 	ticksErr := checkTicks(ticks)
 	users, usersErr := usersByType(options.Users)
+	modelsErr := checkModels(conn, options)
 	socialProviders, socialErr := socialDrivers(packages.socialProviders, options.SocialProviders)
 	err := errors.Join(
 		ticksErr,
 		usersErr,
+		modelsErr,
 		socialErr,
 		searchErr,
 		prepareErr,
@@ -1122,4 +1124,27 @@ func keepsCookieSessions(m *Middleware) bool {
 
 		return false
 	})
+}
+
+// checkModels checks the models that options registers, and the models that
+// their relationships hold, so a mistake in how a model is written stops the
+// application when it starts rather than when a request first reads the model.
+// It skips what isn't a struct, which search or the user providers report, and
+// a user type with no ID field, which needn't be a model.
+func checkModels(conn *db.DB, options Options) error {
+	var models []any
+	for _, m := range slices.Concat(options.Morphs, options.Searchable) {
+		if t := reflect.Indirect(reflect.ValueOf(m)); t.Kind() == reflect.Struct {
+			models = append(models, m)
+		}
+	}
+	for _, provider := range options.Users {
+		if t := provider.user; t.Kind() == reflect.Struct {
+			if _, ok := t.FieldByName("ID"); ok {
+				models = append(models, reflect.Zero(t).Interface())
+			}
+		}
+	}
+
+	return model.Check(conn, models...)
 }

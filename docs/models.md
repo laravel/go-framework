@@ -10,6 +10,7 @@
     - [Enum columns](#enum-columns)
     - [JSON columns](#json-columns)
     - [Values over several columns](#values-over-several-columns)
+    - [Checking models](#checking-models)
 - [Retrieving models](#retrieving-models)
     - [Filtering models](#filtering-models)
     - [Aggregates](#aggregates)
@@ -325,6 +326,28 @@ large, err := model.Query[models.Order]().WhereGt("total_amount", 1000).Get(r)
 ```
 
 JSON serialization represents embedded fields as nested objects (`"total": {"amount": 1500, "currency": "USD"}`). The `db:",embed"` tag works with [`db.Table`](queries.md) queries as well.
+
+<a name="checking-models"></a>
+### Checking models
+
+Laravel reads a model's fields and relationships the first time your application uses the model. When a model is written wrongly, such as a `belongs_to` field that isn't a pointer, Laravel panics with a message that names the field. The same read covers each model that the relationships hold. So a mistake in a related model appears when you first use the model that holds it, even if no request loads the relationship.
+
+To find mistakes before the first request, Laravel also checks the models that you register when your application starts. These are the models in `laravel.Options.Morphs`, the models in `laravel.Options.Searchable`, and the user models in `laravel.Options.Users`, together with every model that their relationships hold. A `morph_to` relationship also needs a model in `Morphs` that implements its interface. If a model is written wrongly, `laravel.New` returns an error and the application doesn't start. The error names the first mistake in each model that is wrong.
+
+An application that has a model written wrongly, which it never used, now fails to start or panics at the first use of a model that holds it. Before, such a model caused no error until a request used it.
+
+A model that none of these reach isn't read until you first use it. To check it as well, call `model.Check` from a test. It takes the database connection and a zero value of each model:
+
+```go
+func TestModelsAreWrittenCorrectly(t *testing.T) {
+	client := tests.New(t)
+
+	err := model.Check(db.From(client.Context()), models.Post{}, models.Tag{})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+```
 
 <a name="retrieving-models"></a>
 ## Retrieving models

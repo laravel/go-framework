@@ -245,9 +245,38 @@ func schemaFor(t reflect.Type) *schema {
 	if s, ok := schemas.Load(t); ok {
 		return s.(*schema)
 	}
-	s, _ := schemas.LoadOrStore(t, readSchema(t))
+
+	// Read t and the models its relationships hold before keeping any, so a
+	// mistake in one of them keeps none: a model that reaches a bad model
+	// panics each time it's read, not only the first time.
+	read := map[reflect.Type]*schema{}
+	readGraph(t, read)
+	for t, s := range read {
+		schemas.LoadOrStore(t, s)
+	}
+	s, _ := schemas.Load(t)
 
 	return s.(*schema)
+}
+
+// readGraph reads t, and the models that t's relationships hold, into read,
+// skipping what's already kept or read. A relationship loop ends at the schema
+// that's already read. It panics at the first mistake it reads.
+func readGraph(t reflect.Type, read map[reflect.Type]*schema) {
+	if _, ok := schemas.Load(t); ok {
+		return
+	}
+	if _, ok := read[t]; ok {
+		return
+	}
+	s := readSchema(t)
+	read[t] = s
+	for _, r := range s.relations {
+		// A morph_to relationship holds an interface, not one model.
+		if r.kind != morphTo {
+			readGraph(r.related, read)
+		}
+	}
 }
 
 // readSchema reads the fields of the model type t.
