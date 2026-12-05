@@ -1823,10 +1823,11 @@ func (r *ptrZeroRef) IsZero() bool { return r.code == "" }
 
 func TestDirectValidationTreatsIsZeroValueTypesAsEmpty(t *testing.T) {
 	type form struct {
-		Reference zeroRef         `json:"reference"`
-		Optional  zeroRef         `json:"optional"`
-		PtrRef    ptrZeroRef      `json:"ptr_ref"`
-		Amount    numeric.Decimal `json:"amount"`
+		Reference zeroRef               `json:"reference"`
+		Optional  zeroRef               `json:"optional"`
+		PtrRef    ptrZeroRef            `json:"ptr_ref"`
+		PtrRefs   map[string]ptrZeroRef `json:"ptr_refs"`
+		Amount    numeric.Decimal       `json:"amount"`
 	}
 
 	var optionalRan bool
@@ -1841,11 +1842,12 @@ func TestDirectValidationTreatsIsZeroValueTypesAsEmpty(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := form{Amount: amtZero}
+	f := form{PtrRefs: map[string]ptrZeroRef{"a": {}}, Amount: amtZero}
 	errs, err := validation.Validate(t.Context(), &f,
 		rule.Field(&f.Reference, rule.Required),
 		rule.Field(&f.Optional, alwaysFail),
 		rule.Field(&f.PtrRef, rule.Required),
+		rule.Field(&f.PtrRefs, rule.Each(rule.Required)),
 		rule.Field(&f.Amount, rule.Required),
 	)
 	if err != nil {
@@ -1855,8 +1857,9 @@ func TestDirectValidationTreatsIsZeroValueTypesAsEmpty(t *testing.T) {
 		t.Error("expected non-implicit rule to skip zero value type implementing IsZero")
 	}
 	want := map[string][]string{
-		"reference": {"The reference field is required."},
-		"ptr_ref":   {"The ptr ref field is required."},
+		"reference":  {"The reference field is required."},
+		"ptr_ref":    {"The ptr ref field is required."},
+		"ptr_refs.a": {"The ptr refs.a field is required."},
 	}
 	got := map[string][]string{}
 	for field, msgs := range errs.All() {

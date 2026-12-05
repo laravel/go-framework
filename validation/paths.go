@@ -324,6 +324,8 @@ type zeroer interface {
 	IsZero() bool
 }
 
+var zeroerType = reflect.TypeFor[zeroer]()
+
 // isZeroValue reports whether cur is a non-numeric value type whose IsZero
 // method returns true (such as time.Time, date.Date, or a package value type
 // implementing encoding.TextUnmarshaler). numeric.Decimal is excluded because
@@ -335,13 +337,17 @@ func isZeroValue(cur reflect.Value, val any) bool {
 	if z, ok := val.(zeroer); ok {
 		return z.IsZero()
 	}
-	if cur.CanAddr() {
-		if z, ok := cur.Addr().Interface().(zeroer); ok {
-			return z.IsZero()
-		}
+	if !reflect.PointerTo(cur.Type()).Implements(zeroerType) {
+		return false
+	}
+	if !cur.CanAddr() {
+		// Map values aren't addressable, so copy them to call a pointer-receiver IsZero.
+		ptr := reflect.New(cur.Type())
+		ptr.Elem().Set(cur)
+		cur = ptr.Elem()
 	}
 
-	return false
+	return cur.Addr().Interface().(zeroer).IsZero()
 }
 
 // directTargetValue returns the value exposed to rules when validating a Go
