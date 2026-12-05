@@ -289,6 +289,7 @@ When a queued listener needs more than `Handle`, give its job any of the optiona
 | `JobOptions() queue.Options` | Chooses the job's queue, tries, backoff, timeout, and [debouncing](#debouncing-listeners). |
 | `Middleware() []queue.Middleware` | Returns [job middleware](queues.md#job-middleware) that wraps `Handle`. |
 | `DebounceID() string` | Groups [debounced](#debouncing-listeners) runs. |
+| `UniqueID() string` | Names what a [unique job](queues.md#unique-jobs) is unique by. |
 
 For example, this listener awards a gift card for orders of $50 or more (`Total` is in cents), and logs a warning if every try fails:
 

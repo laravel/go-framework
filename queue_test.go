@@ -200,6 +200,43 @@ func (j debouncedJob) Handle(ctx context.Context) error {
 	return nil
 }
 
+type uniqueJob struct {
+	Key             string
+	Order           int
+	UntilProcessing bool
+	Again           bool
+}
+
+func (j uniqueJob) JobOptions() queue.Options {
+	return queue.Options{UniqueFor: time.Hour, UniqueUntilProcessing: j.UntilProcessing}
+}
+
+func (j uniqueJob) UniqueID() string { return fmt.Sprintf("%s/%d", j.Key, j.Order) }
+
+func (j uniqueJob) Handle(ctx context.Context) error {
+	note(j.Key, fmt.Sprintf("order %d", j.Order))
+	if !j.Again {
+		return nil
+	}
+	id, err := queue.Dispatch(ctx, uniqueJob{Key: j.Key, Order: j.Order})
+	if id == "" {
+		note(j.Key, "skipped")
+	}
+
+	return err
+}
+
+type unkeyedUniqueJob struct{ Key string }
+
+func (unkeyedUniqueJob) JobOptions() queue.Options { return queue.Options{UniqueFor: time.Hour} }
+
+func (unkeyedUniqueJob) UniqueID() string { return "" }
+
+func (j unkeyedUniqueJob) Handle(ctx context.Context) error {
+	note(j.Key, "ran")
+	return nil
+}
+
 // guardedJob runs behind middleware that notes around it and skips it
 // when Skip is set.
 type guardedJob struct {
@@ -297,7 +334,7 @@ type briefLimitedJob struct{ limitedJob }
 
 func (briefLimitedJob) JobOptions() queue.Options { return queue.Options{RetryFor: 30 * time.Second} }
 
-var testJobs = []any{noteJob{}, retriedJob{}, triedJob{}, waitingJob{}, optionsJob{}, uploadJob{}, slowJob{}, numberJob{}, debouncedJob{}, guardedJob{}, batchNotes{}, chainNotes{}, pollJob{}, limitedJob{}, briefLimitedJob{}}
+var testJobs = []any{noteJob{}, retriedJob{}, triedJob{}, waitingJob{}, optionsJob{}, uploadJob{}, slowJob{}, numberJob{}, debouncedJob{}, uniqueJob{}, unkeyedUniqueJob{}, guardedJob{}, batchNotes{}, chainNotes{}, pollJob{}, limitedJob{}, briefLimitedJob{}}
 
 func queueOptions(cfg *config.Config) laravel.Options {
 	return laravel.Options{Config: cfg, Jobs: testJobs, Drivers: databaseDrivers}
@@ -1055,6 +1092,334 @@ func TestDebouncedBatchMembersFinishWithoutRunningTheirChain(t *testing.T) {
 			t.Errorf("batch %s noted %q, want %q", id, noted(key), want)
 		}
 	})
+}
+
+func TestASecondDispatchOfAUniqueJobIsSkippedUntilTheFirstEnds(t *testing.T) {
+	eachQueueDatabase(t, func(t *testing.T, client *laraveltest.Client, conn *db.DB) {
+		ctx, key := client.Context(), noteKey(t)
+		first, err := queue.Dispatch(ctx, uniqueJob{Key: key, Order: 42})
+		if err != nil || first == "" {
+			t.Fatalf("Dispatch returned %q, %v, want the job's ID", first, err)
+		}
+		second, err := queue.Dispatch(ctx, uniqueJob{Key: key, Order: 42})
+		if err != nil || second != "" {
+			t.Errorf("Dispatch returned %q, %v, want no ID while the first holds the key", second, err)
+		}
+		other, err := queue.Dispatch(ctx, uniqueJob{Key: key, Order: 43})
+		if err != nil || other == "" {
+			t.Errorf("Dispatch returned %q, %v, want an ID for another order", other, err)
+		}
+		client.AssertDatabaseCount("apptest_jobs", 2)
+
+		client.Command("queue:work --stop-when-empty").AssertSuccessful()
+		if want := []string{"order 42", "order 43"}; !slices.Equal(noted(key), want) {
+			t.Errorf("noted %q, want %q", noted(key), want)
+		}
+
+		third, err := queue.Dispatch(ctx, uniqueJob{Key: key, Order: 42})
+		if err != nil || third == "" {
+			t.Errorf("Dispatch returned %q, %v, want an ID once the first has run", third, err)
+		}
+	})
+}
+
+func TestAUniqueJobWithoutAnIDIsUniqueByItsType(t *testing.T) {
+	eachQueueDatabase(t, func(t *testing.T, client *laraveltest.Client, conn *db.DB) {
+		ctx, key := client.Context(), noteKey(t)
+		options := queue.Options{UniqueFor: time.Hour}
+		if id, err := queue.Dispatch(ctx, optionsJob{Key: key, Options: options}); err != nil || id == "" {
+			t.Errorf("Dispatch returned %q, %v, want an ID for the first job without a UniqueID method", id, err)
+		}
+		if id, err := queue.Dispatch(ctx, optionsJob{Key: key + "/other", Options: options}); err != nil || id != "" {
+			t.Errorf("Dispatch returned %q, %v, want no ID for a second job of that type", id, err)
+		}
+		if id, err := queue.Dispatch(ctx, unkeyedUniqueJob{Key: key}); err != nil || id == "" {
+			t.Errorf("Dispatch returned %q, %v, want an ID for the first job of another type", id, err)
+		}
+		if id, err := queue.Dispatch(ctx, unkeyedUniqueJob{Key: key + "/other"}); err != nil || id != "" {
+			t.Errorf("Dispatch returned %q, %v, want no ID for a second job whose UniqueID is empty", id, err)
+		}
+		client.AssertDatabaseCount("apptest_jobs", 2)
+	})
+}
+
+func TestAUniqueJobKeepsItsKeyWhileItRetriesAndFreesItWhenItFailsForGood(t *testing.T) {
+	eachQueueDatabase(t, func(t *testing.T, client *laraveltest.Client, conn *db.DB) {
+		ctx, key := client.Freeze().Context(), noteKey(t)
+		job := optionsJob{Key: key, Options: queue.Options{Tries: 2, Backoff: []time.Duration{time.Hour}, UniqueFor: 3 * time.Hour}}
+		if id, err := queue.Dispatch(ctx, job); err != nil || id == "" {
+			t.Fatalf("Dispatch returned %q, %v, want the job's ID", id, err)
+		}
+
+		client.Command("queue:work --stop-when-empty").AssertSuccessful().AssertErrorOutputContains("optionsJob retrying")
+		if id, err := queue.Dispatch(ctx, job); err != nil || id != "" {
+			t.Errorf("Dispatch returned %q, %v, want no ID while the job waits to retry", id, err)
+		}
+
+		client.Travel(time.Hour + time.Minute)
+		client.Command("queue:work --stop-when-empty").AssertSuccessful()
+		client.AssertDatabaseCount("apptest_failed_jobs", 1)
+		if id, err := queue.Dispatch(ctx, job); err != nil || id == "" {
+			t.Errorf("Dispatch returned %q, %v, want an ID once the job has failed for good", id, err)
+		}
+	})
+}
+
+func TestAUniqueKeyExpiresAfterUniqueFor(t *testing.T) {
+	eachQueueDatabase(t, func(t *testing.T, client *laraveltest.Client, conn *db.DB) {
+		ctx, key := client.Freeze().Context(), noteKey(t)
+		if _, err := queue.Dispatch(ctx, uniqueJob{Key: key, Order: 42}); err != nil {
+			t.Fatal(err)
+		}
+
+		client.Travel(59 * time.Minute)
+		if id, err := queue.Dispatch(ctx, uniqueJob{Key: key, Order: 42}); err != nil || id != "" {
+			t.Errorf("Dispatch returned %q, %v, want no ID before UniqueFor has passed", id, err)
+		}
+
+		client.Travel(2 * time.Minute)
+		if id, err := queue.Dispatch(ctx, uniqueJob{Key: key, Order: 42}); err != nil || id == "" {
+			t.Errorf("Dispatch returned %q, %v, want an ID after UniqueFor has passed", id, err)
+		}
+		client.AssertDatabaseCount("apptest_jobs", 2)
+	})
+}
+
+func TestAUniqueJobsKeyIsCheckedWhenItsTransactionCommits(t *testing.T) {
+	eachQueueDatabase(t, func(t *testing.T, client *laraveltest.Client, conn *db.DB) {
+		ctx, key := client.Context(), noteKey(t)
+		err := db.Transaction(ctx, func(ctx context.Context) error {
+			for range 2 {
+				if id, err := queue.Dispatch(ctx, uniqueJob{Key: key, Order: 42}); err != nil || id == "" {
+					t.Errorf("Dispatch returned %q, %v, want an ID before the commit", id, err)
+				}
+			}
+			client.AssertDatabaseCount("apptest_jobs", 0)
+
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		client.AssertDatabaseCount("apptest_jobs", 1)
+
+		rolledBack := errors.New("rolled back")
+		err = db.Transaction(ctx, func(ctx context.Context) error {
+			if _, err := queue.Dispatch(ctx, uniqueJob{Key: key, Order: 43}); err != nil {
+				t.Error(err)
+			}
+
+			return rolledBack
+		})
+		if !errors.Is(err, rolledBack) {
+			t.Fatalf("Transaction returned %v, want its closure's error", err)
+		}
+		if id, err := queue.Dispatch(ctx, uniqueJob{Key: key, Order: 43}); err != nil || id == "" {
+			t.Errorf("Dispatch returned %q, %v, want an ID after the rollback left the key free", id, err)
+		}
+		client.AssertDatabaseCount("apptest_jobs", 2)
+	})
+}
+
+func TestTheSyncConnectionFreesAUniqueKeyAfterEachRun(t *testing.T) {
+	ctx, key := syncClient(t).Context(), noteKey(t)
+
+	for _, job := range []uniqueJob{{Key: key, Order: 42}, {Key: key, Order: 42, Again: true}, {Key: key, Order: 42}} {
+		if id, err := queue.Dispatch(ctx, job); err != nil || id == "" {
+			t.Errorf("Dispatch returned %q, %v, want the job's ID", id, err)
+		}
+	}
+
+	if want := []string{"order 42", "order 42", "skipped", "order 42"}; !slices.Equal(noted(key), want) {
+		t.Errorf("noted %q, want %q", noted(key), want)
+	}
+}
+
+func TestBulkSkipsUniqueJobsWhoseKeyIsHeld(t *testing.T) {
+	eachQueueDatabase(t, func(t *testing.T, client *laraveltest.Client, conn *db.DB) {
+		key := noteKey(t)
+		ids, err := queue.Bulk(client.Context(), uniqueJob{Key: key, Order: 42}, uniqueJob{Key: key, Order: 42}, uniqueJob{Key: key, Order: 43}, noteJob{Key: key, Note: "a"})
+		if err != nil || len(ids) != 4 || ids[0] == "" || ids[1] != "" || ids[2] == "" || ids[3] == "" {
+			t.Errorf("Bulk returned %q, %v, want an empty ID for only the second job", ids, err)
+		}
+		client.AssertDatabaseCount("apptest_jobs", 3)
+	})
+}
+
+func TestAChainEndsAtAUniqueStepWhoseKeyIsHeld(t *testing.T) {
+	eachQueueDatabase(t, func(t *testing.T, client *laraveltest.Client, conn *db.DB) {
+		ctx, key := client.Context(), noteKey(t)
+		unique := optionsJob{Key: key, Options: queue.Options{UniqueFor: 3 * time.Hour}}
+		if _, err := queue.Delay(time.Hour).Dispatch(ctx, unique); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := queue.NewChain(noteJob{Key: key, Note: "one"}, unique, noteJob{Key: key, Note: "last"}).Dispatch(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if id, err := queue.NewChain(unique, noteJob{Key: key, Note: "never"}).Dispatch(ctx); err != nil || id != "" {
+			t.Errorf("Dispatch returned %q, %v, want no ID for a chain whose first step's key is held", id, err)
+		}
+
+		client.Command("queue:work --stop-when-empty").AssertSuccessful()
+
+		if want := []string{"one"}; !slices.Equal(noted(key), want) {
+			t.Errorf("noted %q, want %q", noted(key), want)
+		}
+		client.AssertDatabaseCount("apptest_jobs", 1)
+	})
+}
+
+func TestAUniqueBatchMemberWhoseKeyIsHeldCountsAsSkipped(t *testing.T) {
+	eachQueueDatabase(t, func(t *testing.T, client *laraveltest.Client, conn *db.DB) {
+		ctx, key := client.Context(), noteKey(t)
+		if _, err := queue.Delay(time.Hour).Dispatch(ctx, uniqueJob{Key: key, Order: 42}); err != nil {
+			t.Fatal(err)
+		}
+		id, err := queue.NewBatch(
+			queue.NewChain(uniqueJob{Key: key, Order: 42}, noteJob{Key: key, Note: "skipped chain"}),
+			noteJob{Key: key, Note: "a"},
+		).Then(batchNotes{Key: key}).Finally(batchNotes{Key: key}).Dispatch(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		client.Command("queue:work --stop-when-empty").AssertSuccessful()
+
+		if want := []string{"a", "then 3/3", "finally cancelled=false"}; !slices.Equal(noted(key), want) {
+			t.Errorf("noted %q, want %q", noted(key), want)
+		}
+		batch, ok, err := queue.FindBatch(ctx, id)
+		if err != nil || !ok || batch.PendingJobs != 0 || !batch.Finished() {
+			t.Errorf("FindBatch returned %+v, %t, %v, want a finished batch", batch, ok, err)
+		}
+	})
+}
+
+func TestAJobUniqueUntilProcessingFreesItsKeyWhenItStarts(t *testing.T) {
+	eachQueueDatabase(t, func(t *testing.T, client *laraveltest.Client, conn *db.DB) {
+		ctx, key := client.Context(), noteKey(t)
+		job := uniqueJob{Key: key, Order: 42, UntilProcessing: true, Again: true}
+		if _, err := queue.Dispatch(ctx, job); err != nil {
+			t.Fatal(err)
+		}
+		if id, err := queue.Dispatch(ctx, job); err != nil || id != "" {
+			t.Errorf("Dispatch returned %q, %v, want no ID before the first starts", id, err)
+		}
+
+		client.Command("queue:work --stop-when-empty").AssertSuccessful()
+		if want := []string{"order 42", "order 42"}; !slices.Equal(noted(key), want) {
+			t.Errorf("noted %q, want the job that Handle dispatched to run too", noted(key))
+		}
+
+		key = noteKey(t) + "/retrying"
+		retrying := optionsJob{Key: key, Options: queue.Options{Tries: 2, Backoff: []time.Duration{time.Hour}, UniqueFor: 3 * time.Hour, UniqueUntilProcessing: true}}
+		if _, err := queue.Dispatch(ctx, retrying); err != nil {
+			t.Fatal(err)
+		}
+		client.Command("queue:work --stop-when-empty").AssertSuccessful().AssertErrorOutputContains("optionsJob retrying")
+		if id, err := queue.Dispatch(ctx, retrying); err != nil || id == "" {
+			t.Errorf("Dispatch returned %q, %v, want an ID once the first has started", id, err)
+		}
+	})
+}
+
+func TestDispatchSyncRunsAUniqueJobWhoseKeyIsHeld(t *testing.T) {
+	eachQueueDatabase(t, func(t *testing.T, client *laraveltest.Client, conn *db.DB) {
+		ctx, key := client.Context(), noteKey(t)
+		if _, err := queue.Dispatch(ctx, uniqueJob{Key: key, Order: 42}); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := queue.DispatchSync(ctx, uniqueJob{Key: key, Order: 42}); err != nil {
+			t.Fatal(err)
+		}
+		if want := []string{"order 42"}; !slices.Equal(noted(key), want) {
+			t.Errorf("noted %q, want %q", noted(key), want)
+		}
+		if id, err := queue.Dispatch(ctx, uniqueJob{Key: key, Order: 42}); err != nil || id != "" {
+			t.Errorf("Dispatch returned %q, %v, want no ID while the queued job holds the key", id, err)
+		}
+	})
+}
+
+func TestAUniqueKeyIsFreedWhenThePushFails(t *testing.T) {
+	down := errors.New("the queue is down")
+	cfg := laraveltest.Config()
+	cfg.App.Env = config.Production
+	app, err := laravel.New(laravel.Options{Config: cfg, Jobs: testJobs, QueueConnections: map[string]queue.Connection{
+		"down":  {Driver: queue.Unavailable(down)},
+		"later": {Driver: queue.DiscardDriver},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, key := app.Context(t.Context()), noteKey(t)
+
+	if _, err := queue.OnConnection("down").Dispatch(ctx, uniqueJob{Key: key, Order: 42}); !errors.Is(err, down) {
+		t.Fatalf("Dispatch returned %v, want the connection's error", err)
+	}
+	if id, err := queue.OnConnection("later").Dispatch(ctx, uniqueJob{Key: key, Order: 42}); err != nil || id == "" {
+		t.Errorf("Dispatch returned %q, %v, want an ID after the failed push freed the key", id, err)
+	}
+	if id, err := queue.OnConnection("later").Dispatch(ctx, uniqueJob{Key: key, Order: 42}); err != nil || id != "" {
+		t.Errorf("Dispatch returned %q, %v, want no ID while the pushed job holds the key", id, err)
+	}
+}
+
+func TestAUniqueJobWhoseContextCannotBeReadFreesItsKey(t *testing.T) {
+	eachQueueDatabase(t, func(t *testing.T, client *laraveltest.Client, conn *db.DB) {
+		ctx, key := client.Context(), noteKey(t)
+		if _, err := queue.Dispatch(ctx, uniqueJob{Key: key, Order: 42}); err != nil {
+			t.Fatal(err)
+		}
+		payloads, err := db.Table("apptest_jobs").On(conn).Pluck[string](ctx, "payload")
+		if err != nil || len(payloads) != 1 {
+			t.Fatalf("Pluck returned %q, %v, want the job's payload", payloads, err)
+		}
+		unreadable := strings.Replace(payloads[0], `"data":`, `"context":"unreadable","data":`, 1)
+		if _, err := db.Table("apptest_jobs").On(conn).Update(ctx, db.Values{"payload": unreadable}); err != nil {
+			t.Fatal(err)
+		}
+
+		client.Command("queue:work --stop-when-empty")
+		client.AssertDatabaseCount("apptest_failed_jobs", 1)
+		if id, err := queue.Dispatch(ctx, uniqueJob{Key: key, Order: 42}); err != nil || id == "" {
+			t.Errorf("Dispatch returned %q, %v, want an ID once the unreadable job has failed", id, err)
+		}
+	})
+}
+
+func TestTheFakeSkipsASecondDispatchOfAUniqueJob(t *testing.T) {
+	client := syncClient(t)
+	fake := queuetest.New(client)
+	ctx, key := client.Freeze().Context(), noteKey(t)
+
+	if id, err := queue.Dispatch(ctx, uniqueJob{Key: key, Order: 42}); err != nil || id == "" {
+		t.Errorf("Dispatch returned %q, %v, want the job's ID", id, err)
+	}
+	if id, err := queue.Dispatch(ctx, uniqueJob{Key: key, Order: 42}); err != nil || id != "" {
+		t.Errorf("Dispatch returned %q, %v, want no ID while the recorded job holds the key", id, err)
+	}
+	ids, err := queue.Bulk(ctx, uniqueJob{Key: key, Order: 43}, uniqueJob{Key: key, Order: 43})
+	if err != nil || len(ids) != 2 || ids[0] == "" || ids[1] != "" {
+		t.Errorf("Bulk returned %q, %v, want an empty ID for only the second job", ids, err)
+	}
+
+	client.Travel(time.Hour + time.Minute)
+	if id, err := queue.Dispatch(ctx, uniqueJob{Key: key, Order: 42}); err != nil || id == "" {
+		t.Errorf("Dispatch returned %q, %v, want an ID after UniqueFor has passed", id, err)
+	}
+	if _, err := queue.NewBatch(uniqueJob{Key: key, Order: 44}).Dispatch(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if id, err := queue.Dispatch(ctx, uniqueJob{Key: key, Order: 44}); err != nil || id == "" {
+		t.Errorf("Dispatch returned %q, %v, want an ID after a faked batch took no key", id, err)
+	}
+
+	fake.AssertPushedTimes[uniqueJob](4)
+	if got := noted(key); len(got) != 0 {
+		t.Errorf("faked jobs ran: %q", got)
+	}
 }
 
 func TestAChainRunsInOrderAndStopsAtAFailure(t *testing.T) {

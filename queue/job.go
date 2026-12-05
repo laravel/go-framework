@@ -68,7 +68,9 @@ type Options struct {
 	DebounceFor time.Duration
 	// MaxWait runs a debounced job immediately once the oldest waiting
 	// dispatch for the same DebounceID reaches this age.
-	MaxWait time.Duration
+	MaxWait               time.Duration
+	UniqueFor             time.Duration
+	UniqueUntilProcessing bool
 	// FailWhenMissingModels permanently fails the job with a
 	// [*MissingModelsError] when a row referenced by a queue:"model" field no
 	// longer exists. When false, the worker deletes the job without running
@@ -87,6 +89,8 @@ type optionsJSON struct {
 	MaxErrors             int      `json:"max_errors,omitzero"`
 	DebounceFor           string   `json:"debounce_for,omitzero"`
 	MaxWait               string   `json:"max_wait,omitzero"`
+	UniqueFor             string   `json:"unique_for,omitzero"`
+	UniqueUntilProcessing bool     `json:"unique_until_processing,omitzero"`
 	FailWhenMissingModels bool     `json:"fail_when_missing_models,omitzero"`
 }
 
@@ -106,6 +110,7 @@ func (o Options) MarshalJSON() ([]byte, error) {
 	return json.Marshal(optionsJSON{
 		Queue: o.Queue, Tries: o.Tries, Backoff: backoff, Timeout: duration(o.Timeout), RetryFor: duration(o.RetryFor),
 		MaxErrors: o.MaxErrors, DebounceFor: duration(o.DebounceFor), MaxWait: duration(o.MaxWait),
+		UniqueFor: duration(o.UniqueFor), UniqueUntilProcessing: o.UniqueUntilProcessing,
 		FailWhenMissingModels: o.FailWhenMissingModels,
 	})
 }
@@ -128,6 +133,7 @@ func (o *Options) UnmarshalJSON(data []byte) error {
 	*o = Options{
 		Queue: in.Queue, Tries: in.Tries, Timeout: duration(in.Timeout), RetryFor: duration(in.RetryFor),
 		MaxErrors: in.MaxErrors, DebounceFor: duration(in.DebounceFor), MaxWait: duration(in.MaxWait),
+		UniqueFor: duration(in.UniqueFor), UniqueUntilProcessing: in.UniqueUntilProcessing,
 		FailWhenMissingModels: in.FailWhenMissingModels,
 	}
 	for _, wait := range in.Backoff {
@@ -202,6 +208,7 @@ type definition struct {
 	finally    callbackMethod // func(ctx[, *Batch]) error
 	middleware reflect.Value  // func() []Middleware
 	debounceID func(job any) string
+	uniqueID   func(job any) string
 	// models are the job's fields tagged queue:"model", or nil.
 	models *jobModels
 	// failWhenMissingModels is a callback's FailWhenMissingModels option,
@@ -218,8 +225,8 @@ var (
 )
 
 // define reads a job's methods. A job has Handle(ctx) error, and may
-// have Failed, Middleware, DebounceID, JobOptions, and JobName. A callback
-// has one or more of Then, Catch, and Finally.
+// have Failed, Middleware, DebounceID, UniqueID, JobOptions, and JobName. A
+// callback has one or more of Then, Catch, and Finally.
 func define(job any) (*definition, error) {
 	if job == nil {
 		return nil, errors.New("a job is nil: list a value of each job type, such as jobs.ProcessPodcast{}")
@@ -234,6 +241,9 @@ func define(job any) (*definition, error) {
 	d.failWhenMissingModels = options.FailWhenMissingModels
 	if _, ok := job.(interface{ DebounceID() string }); ok {
 		d.debounceID = func(job any) string { return job.(interface{ DebounceID() string }).DebounceID() }
+	}
+	if _, ok := job.(interface{ UniqueID() string }); ok {
+		d.uniqueID = func(job any) string { return job.(interface{ UniqueID() string }).UniqueID() }
 	}
 
 	var errs []error
