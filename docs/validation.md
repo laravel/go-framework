@@ -1704,6 +1704,7 @@ A `validation.Field` gives the rule what it needs to check:
 - `Path` is the field's path (for example, `items.7.slug`).
 - `Other("country")` returns another field of the same struct. In a [nested struct's rules](#nested-objects), `Other("country")` reads the same address's country. Use "dot" notation to reach into a nested object, as in `Other("shipping.country")`.
 - `Input()` returns the whole request's input, for reading a field outside the current struct (like a top-level `currency` from inside an order item's rules).
+- `Submitted()` returns the raw value submitted in the request at the field's exact path (even when a map key contains dots), and reports whether the request sent it.
 
 `Fail`'s message may use `:attribute` for the field's label, and `:index` and `:position` for an item in a list. To replace a custom rule's message on a particular field, wrap the rule with `rule.Message(rules.Slug{}, "Choose a valid :attribute.")`. To add placeholders of your own, return a `*validation.Failure` whose `Replace` fills them in:
 

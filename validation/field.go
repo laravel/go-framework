@@ -270,11 +270,9 @@ func (f Field) NumberText() string {
 		if text, ok := f.run.numbers[f.pointer]; ok {
 			return text
 		}
-		if f.run.hasData {
-			if raw, ok := lookupSegments(f.run.data, f.pathSegments()); ok {
-				if text, ok := raw.(string); ok {
-					return text
-				}
+		if raw, ok := f.Submitted(); ok {
+			if text, ok := raw.(string); ok {
+				return text
 			}
 		}
 	}
@@ -670,6 +668,24 @@ func (f Field) Input() map[string]any {
 	}
 
 	return f.run.data
+}
+
+// Submitted returns the raw value submitted in the request data at this
+// field's exact location, and reports whether the request sent it. Unlike
+// walking [Field.Input] by splitting [Field.Path] on dots, it preserves map
+// keys that contain dots as single path segments. It returns (nil, false)
+// when validating a struct directly without request data or when the field was
+// omitted.
+func (f Field) Submitted() (any, bool) {
+	if f.run == nil || !f.run.hasData {
+		return nil, false
+	}
+	segments := f.pathSegments()
+	if len(segments) == 0 {
+		return nil, false
+	}
+
+	return lookupSegments(f.run.data, segments)
 }
 
 // Name returns the field's path relative to the struct whose Rules method is

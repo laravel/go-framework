@@ -1798,3 +1798,196 @@ func TestDirectStructTimeDateAndPresenceValidation(t *testing.T) {
 		t.Errorf("expected only non-nil empty slice to fail Min(1), got %v", errs)
 	}
 }
+
+type submittedRef struct{ text string }
+
+func (r *submittedRef) UnmarshalText(b []byte) error { r.text = string(b); return nil }
+func (r submittedRef) MarshalText() ([]byte, error)  { return []byte(r.text), nil }
+
+type textSubmittedRule struct{}
+
+func (textSubmittedRule) Validate(_ context.Context, f validation.Field) error {
+	raw, ok := f.Submitted()
+	if !ok {
+		return f.Fail("missing submitted value")
+	}
+	if _, isStr := raw.(string); !isStr {
+		return f.Fail("The :attribute field must be sent as text.")
+	}
+	return nil
+}
+
+type implicitSubmittedProbeRule struct {
+	seen *[]string
+	vals *[]any
+	oks  *[]bool
+}
+
+func (implicitSubmittedProbeRule) Implicit() bool { return true }
+
+func (r implicitSubmittedProbeRule) Validate(_ context.Context, f validation.Field) error {
+	raw, ok := f.Submitted()
+	*r.seen = append(*r.seen, f.Path)
+	*r.vals = append(*r.vals, raw)
+	*r.oks = append(*r.oks, ok)
+	return nil
+}
+
+type submittedPaymentItem struct {
+	Reference submittedRef `json:"reference"`
+}
+
+func (i *submittedPaymentItem) Rules() validation.Rules {
+	return validation.For(i, rule.Field(&i.Reference, textSubmittedRule{}))
+}
+
+type submittedPaymentForm struct {
+	Payments map[string]*submittedPaymentItem `json:"payments"`
+	Code     string                           `json:"code"`
+}
+
+func TestFieldSubmittedUsesExactSegments(t *testing.T) {
+	// Nested Rules() under map keys containing dots distinguish string vs number in raw input.
+	form := &submittedPaymentForm{
+		Payments: map[string]*submittedPaymentItem{
+			"invoice-2026": {Reference: submittedRef{text: "123"}},
+			"invoice.2026": {Reference: submittedRef{text: "123"}},
+			"invoice.2027": {Reference: submittedRef{text: "123"}},
+		},
+	}
+	errs := mustValidate(t, validation.Rules{}, validation.Input{
+		Target: form,
+		Data: map[string]any{
+			"payments": map[string]any{
+				"invoice-2026": map[string]any{"reference": "123"},
+				"invoice.2026": map[string]any{"reference": "123"},
+				"invoice.2027": map[string]any{"reference": float64(123)},
+			},
+		},
+	})
+	want := map[string][]string{
+		"payments.invoice.2027.reference": {"The payments.invoice.2027.reference field must be sent as text."},
+	}
+	got := map[string][]string{}
+	for field, msgs := range errs.All() {
+		got[field] = msgs
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("errors differ (-want +got):\n%s", diff)
+	}
+
+	// Wildcards, Field.Items(), explicit null, DefaultsFromTarget omissions, and uploads.
+	type defaultItem struct {
+		Reference any `json:"reference"`
+	}
+	type defaultForm struct {
+		Payments map[string]*defaultItem `json:"payments"`
+		Mode     string                  `json:"mode"`
+		File     validation.File         `json:"file"`
+	}
+	df := &defaultForm{
+		Payments: map[string]*defaultItem{"invoice.2026": {}},
+		Mode:     "auto",
+	}
+	var seen []string
+	var vals []any
+	var oks []bool
+	probe := implicitSubmittedProbeRule{seen: &seen, vals: &vals, oks: &oks}
+
+	itemRule := rule.Func(func(_ context.Context, f validation.Field) error {
+		for _, child := range f.Items() {
+			raw, ok := child.Submitted()
+			if !ok {
+				return f.Fail("missing item submitted value")
+			}
+			m, isMap := raw.(map[string]any)
+			if !isMap || m["reference"] != nil {
+				return f.Fail("unexpected child raw submitted value")
+			}
+		}
+		return nil
+	})
+	fileRule := rule.Func(func(_ context.Context, f validation.Field) error {
+		raw, ok := f.Submitted()
+		if !ok {
+			return f.Fail("missing file submitted value")
+		}
+		if _, isFile := raw.(validation.File); !isFile {
+			return f.Fail("expected submitted validation.File")
+		}
+		return nil
+	})
+	rules := validation.For(df,
+		rule.Field(&df.Payments, itemRule, rule.Each(probe)),
+		rule.Field(&df.Mode, probe),
+		rule.Field(&df.File, fileRule),
+	)
+	upload := stubFile{name: "doc.pdf", size: 512, contentType: "application/pdf", extension: "pdf"}
+	errs = mustValidate(t, rules, validation.Input{
+		Target:             df,
+		DefaultsFromTarget: true,
+		Files:              map[jsontext.Pointer][]validation.File{"/file": {upload}},
+		Data: map[string]any{
+			"payments": map[string]any{
+				"invoice.2026": map[string]any{"reference": nil},
+			},
+		},
+	})
+	if len(errs) != 0 {
+		t.Fatalf("unexpected errors: %v", errs)
+	}
+	if len(seen) != 2 || seen[0] != "payments.invoice.2026" || !oks[0] {
+		t.Fatalf("expected Each under dotted key to report ok=true, got seen=%v vals=%v oks=%v", seen, vals, oks)
+	}
+	if rawMap, isMap := vals[0].(map[string]any); !isMap || rawMap["reference"] != nil {
+		t.Fatalf("expected raw map at payments.invoice.2026, got %#v", vals[0])
+	}
+	if seen[1] != "mode" || vals[1] != nil || oks[1] {
+		t.Fatalf("expected omitted DefaultsFromTarget field to report ok=false, got seen=%v vals=%v oks=%v", seen, vals, oks)
+	}
+
+	// Explicit null leaf with an Implicit rule reports ok=true and nil.
+	seen = nil
+	vals = nil
+	oks = nil
+	type scalarMapForm struct {
+		Meta map[string]any `json:"meta"`
+	}
+	smf := &scalarMapForm{}
+	errs = mustValidate(t, validation.For(smf, rule.Field(&smf.Meta, rule.Each(probe))), validation.Input{
+		Target: smf,
+		Data: map[string]any{
+			"meta": map[string]any{"a.b": nil},
+		},
+	})
+	if len(errs) != 0 {
+		t.Fatalf("unexpected errors: %v", errs)
+	}
+	if len(seen) != 1 || seen[0] != "meta.a.b" || vals[0] != nil || !oks[0] {
+		t.Fatalf("expected explicit null submitted under dotted key to report (nil, true), got seen=%v vals=%v oks=%v", seen, vals, oks)
+	}
+
+	// Direct struct validation without request data and zero-value Field{}.
+	directForm := &submittedPaymentForm{Code: "abc"}
+	var directOK bool
+	directRules := validation.For(directForm,
+		rule.Field(&directForm.Code, rule.Func(func(_ context.Context, f validation.Field) error {
+			raw, ok := f.Submitted()
+			directOK = ok
+			if raw != nil {
+				t.Fatalf("expected nil raw value in direct validation, got %#v", raw)
+			}
+			return nil
+		})),
+	)
+	if errs := mustValidate(t, directRules, validation.Input{Target: directForm}); len(errs) != 0 {
+		t.Fatalf("unexpected errors in direct validation: %v", errs)
+	}
+	if directOK {
+		t.Fatalf("expected Submitted() to return false when validating directly without Input.Data")
+	}
+
+	if raw, ok := (validation.Field{Value: "abc"}).Submitted(); ok || raw != nil {
+		t.Fatalf("expected zero-run Field.Submitted() to return (nil, false), got (%#v, %v)", raw, ok)
+	}
+}

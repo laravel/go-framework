@@ -1,6 +1,7 @@
 package web_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -1204,4 +1205,56 @@ func TestValidateSeesNoFieldsInARequestWithoutABody(t *testing.T) {
 	c.PostJSON("/", map[string]any{}).AssertNoContent()
 	c.PostJSON("/", map[string]any{"quantity": 0, "note": ""}).AssertStatus(http.StatusUnprocessableEntity).
 		AssertInvalid("quantity", "note")
+}
+
+type submittedRef struct{ text string }
+
+func (r *submittedRef) UnmarshalText(b []byte) error { r.text = string(b); return nil }
+func (r submittedRef) MarshalText() ([]byte, error)  { return []byte(r.text), nil }
+
+type submittedTextOnlyRule struct{}
+
+func (submittedTextOnlyRule) Validate(_ context.Context, f validation.Field) error {
+	raw, ok := f.Submitted()
+	if !ok {
+		return f.Fail("The :attribute field was not submitted.")
+	}
+	if _, isString := raw.(string); !isString {
+		return f.Fail("The :attribute field must be a string.")
+	}
+
+	return nil
+}
+
+type submittedPaymentItem struct {
+	Reference submittedRef `json:"reference"`
+}
+
+func (i *submittedPaymentItem) Rules() validation.Rules {
+	return validation.For(i, rule.Field(&i.Reference, submittedTextOnlyRule{}))
+}
+
+type submittedPaymentForm struct {
+	Payments map[string]*submittedPaymentItem `json:"payments"`
+}
+
+func TestRequestValidationSubmittedSeesRawInputUnderDottedMapKeys(t *testing.T) {
+	c := client(t, func(r *web.Request) *web.Response {
+		form, err := r.Validate[submittedPaymentForm]()
+		if err != nil {
+			return web.Fail(err)
+		}
+
+		return web.JSON(map[string]any{"count": len(form.Payments)})
+	}).WithHeader("Accept", "application/json")
+
+	c.PostBody("/", "application/json", []byte(`{"payments":{"invoice-2026":{"reference":"123"},"invoice.2026":{"reference":"123"}}}`)).
+		AssertOK().
+		AssertJSON(map[string]any{"count": 2})
+
+	c.PostBody("/", "application/json", []byte(`{"payments":{"invoice.2026":{"reference":"123"},"invoice.2027":{"reference":123}}}`)).
+		AssertStatus(http.StatusUnprocessableEntity).
+		AssertJSONPath("errors", map[string]any{
+			"payments.invoice.2027.reference": []string{"The payments.invoice.2027.reference field must be a string."},
+		})
 }
