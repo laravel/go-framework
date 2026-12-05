@@ -100,4 +100,30 @@ func TestPasswordRule(t *testing.T) {
 			t.Errorf("blank password failed without Required: %v", got)
 		}
 	})
+
+	t.Run("accepts defined string types", func(t *testing.T) {
+		type secret string
+		type secretForm struct {
+			Password secret `json:"password"`
+		}
+
+		strong := rule.Password.Min(8).MixedCase().Numbers().Symbols()
+		valid := secretForm{Password: "Abcdef1!"}
+		errs, err := validation.Validate(t.Context(), &valid, rule.Field(&valid.Password, strong))
+		if err != nil {
+			t.Fatalf("Validate(%q) failed: %v", valid.Password, err)
+		}
+		if len(errs) != 0 {
+			t.Errorf("defined string password failed: %v", errs)
+		}
+
+		short := secretForm{Password: "weak"}
+		errs, err = validation.Validate(t.Context(), &short, rule.Field(&short.Password, rule.Password))
+		if err != nil {
+			t.Fatalf("Validate(%q) failed: %v", short.Password, err)
+		}
+		if diff := cmp.Diff([]string{"The password field must be at least 8 characters."}, errs.Messages("password")); diff != "" {
+			t.Errorf("defined string short password errors differ (-want +got):\n%s", diff)
+		}
+	})
 }
