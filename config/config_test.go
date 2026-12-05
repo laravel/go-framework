@@ -22,11 +22,13 @@ import (
 func TestDefault(t *testing.T) {
 	want := &config.Config{
 		App: config.App{
-			Name:     "Laravel",
-			Env:      config.Production,
-			URL:      "http://localhost",
-			Cipher:   crypt.AES256CBC,
-			BasePath: ".",
+			Name:           "Laravel",
+			Env:            config.Production,
+			URL:            "http://localhost",
+			Locale:         "en",
+			FallbackLocale: "en",
+			Cipher:         crypt.AES256CBC,
+			BasePath:       ".",
 		},
 		Server: config.Server{
 			Host:            "127.0.0.1",
@@ -137,6 +139,8 @@ func TestFromEnv(t *testing.T) {
 		"APP_ENV":                      "staging",
 		"APP_DEBUG":                    "On",
 		"APP_URL":                      "https://orders.test/",
+		"APP_LOCALE":                   "pt_BR",
+		"APP_FALLBACK_LOCALE":          "es",
 		"APP_KEY":                      "base64:c2VjcmV0",
 		"APP_PREVIOUS_KEYS":            "base64:b25l, base64:dHdv,",
 		"APP_CIPHER":                   "AES-128-GCM",
@@ -265,6 +269,8 @@ func TestFromEnv(t *testing.T) {
 			Env:             config.Staging,
 			Debug:           true,
 			URL:             "https://orders.test",
+			Locale:          "pt_BR",
+			FallbackLocale:  "es",
 			Key:             "base64:c2VjcmV0",
 			PreviousKeys:    []string{"base64:b25l", "base64:dHdv"},
 			Cipher:          crypt.AES128GCM,

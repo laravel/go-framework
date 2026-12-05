@@ -114,6 +114,12 @@ type App struct {
 	// URL is the application's base URL without a trailing slash, read from
 	// APP_URL.
 	URL string
+	// Locale is the language that the application translates text into by
+	// default, such as en or pt_BR, read from APP_LOCALE.
+	Locale string
+	// FallbackLocale is the language of the translation that the application
+	// uses when [App.Locale] has none, read from APP_FALLBACK_LOCALE.
+	FallbackLocale string
 	// Key is the encryption key used to encrypt cookies, sessions, and
 	// payloads, read from APP_KEY.
 	Key string
@@ -289,6 +295,8 @@ func FromEnv(env *Env) *Config {
 			Env:             Environment(env.String("APP_ENV", string(Production))),
 			Debug:           env.Bool("APP_DEBUG", false),
 			URL:             strings.TrimRight(env.String("APP_URL", "http://localhost"), "/"),
+			Locale:          env.String("APP_LOCALE", "en"),
+			FallbackLocale:  env.String("APP_FALLBACK_LOCALE", "en"),
 			Key:             env.String("APP_KEY", ""),
 			PreviousKeys:    env.List("APP_PREVIOUS_KEYS"),
 			Cipher:          env.Value("APP_CIPHER", crypt.AES256CBC, parseCipher),

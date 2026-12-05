@@ -29,6 +29,7 @@
     - [Users and abilities](#users-and-abilities)
     - [Feature flags](#feature-flags)
     - [Session data](#session-data)
+    - [Translations](#translations)
 - [Formatting values](#formatting-values)
     - [Working with lists](#working-with-lists)
     - [Functions of your own](#functions-of-your-own)
@@ -455,7 +456,7 @@ return web.View("orders.show", map[string]any{
 
 Laravel gives every view functions for the work most pages share, such as loading assets, generating URLs, rendering head metadata, protecting forms, and reading session data. Each helper reads what it needs (like the current request) from the render, so you don't pass the request along yourself.
 
-Every helper works in views that `web.View` renders, and in views that [`view.Render`](views.md#rendering-a-view-to-a-string) renders with a request. A [mail view](mail.md#mail-views), or a view that a job or a command renders, has no request. There, the helpers that read the request fail the render: `csrfField`, `csrfToken`, `old`, `selected`, `checked`, `error`, `errors`, `session`, `auth`, `guest`, `can`, `cannot`, and `head`. The other helpers still work: `user` returns nothing, `feature` works for application-wide flags or when you pass a scope, `route` and `url` build URLs that start with `APP_URL`, and `vite`, `viteAsset`, and `vendorAsset` need only the application.
+Every helper works in views that `web.View` renders, and in views that [`view.Render`](views.md#rendering-a-view-to-a-string) renders with a request. A [mail view](mail.md#mail-views), or a view that a job or a command renders, has no request. There, the helpers that read the request fail the render: `csrfField`, `csrfToken`, `old`, `selected`, `checked`, `error`, `errors`, `session`, `auth`, `guest`, `can`, `cannot`, and `head`. The other helpers still work: `user` returns nothing, `feature` works for application-wide flags or when you pass a scope, `route` and `url` build URLs that start with `APP_URL`, `vite`, `viteAsset`, and `vendorAsset` need only the application, and `__`, `transChoice`, and `locale` translate into the locale of the context that renders the view.
 
 <a name="assets-with-vite"></a>
 ### Assets with Vite
@@ -639,6 +640,18 @@ After a form saves, you'll often show a status message that the redirect [flashe
 `shared` reads a value that a middleware shared with every view (for example, the team the user works in): `{{with shared "team"}}{{.Name}}{{end}}`. To learn how to share one, check out the views guide's section on [sharing data with all views](views.md#sharing-data-with-all-views).
 
 `csrfField`, `csrfToken`, `old`, `selected`, `checked`, `error`, and `session` need a session. On routes outside the `web` middleware group, they render or return nothing.
+
+<a name="translations"></a>
+### Translations
+
+`__` returns a line from your [translation files](localization.md) in the request's locale, filling in its placeholders from the names and values you pass. `transChoice` picks the [form of a line](localization.md#pluralization) that suits a count, and `locale` returns the locale for your layout's `lang` attribute:
+
+```html
+<html lang="{{locale}}">
+	<h1>{{__ "messages.welcome" "name" .User.Name}}</h1>
+	<p>{{transChoice "messages.apples" (len .Apples)}}</p>
+</html>
+```
 
 <a name="formatting-values"></a>
 ## Formatting values
