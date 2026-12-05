@@ -475,7 +475,7 @@ An event may also choose how its broadcast travels by defining these optional me
 
 | Method | Effect |
 | --- | --- |
-| `BroadcastVia() string` | Publishes through the named connection in `cfg.Broadcasting.Connections`. |
+| `BroadcastVia() string` | Publishes through the named connection in `cfg.Broadcasting.Connections`. An empty string keeps the default. |
 | `BroadcastQueue() (connection, queue string)` | Delivers the broadcast through the given queue connection or queue. An empty string keeps the default. |
 
 For example, this event keeps its broadcasts on a queue of their own, so a busy feed doesn't hold up your application's other jobs:

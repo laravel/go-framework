@@ -154,6 +154,33 @@ func TestAnEventsMethodsNameShapeSkipAndRouteItsBroadcast(t *testing.T) {
 	}
 }
 
+type DefaultViaEvent struct {
+	OrderID int `json:"order_id"`
+}
+
+func (DefaultViaEvent) BroadcastOn() []broadcast.Channel {
+	return []broadcast.Channel{broadcast.Public("orders")}
+}
+func (DefaultViaEvent) BroadcastVia() string { return "" }
+
+func TestEmptyBroadcastViaUsesDefaultConnection(t *testing.T) {
+	first, firstEvents := reverb(t, http.StatusOK)
+	second, secondEvents := reverb(t, http.StatusOK)
+	b := broadcast.New(broadcast.Options{Default: "first", Connections: map[string]broadcast.Connection{"first": first, "second": second}})
+
+	if err := b.Event(t.Context(), DefaultViaEvent{OrderID: 42}); err != nil {
+		t.Fatalf("Event with empty BroadcastVia failed: %v", err)
+	}
+
+	want := []published{{Name: "DefaultViaEvent", Channels: []string{"orders"}, Data: `{"order_id":42}`}}
+	if diff := cmp.Diff(want, firstEvents()); diff != "" {
+		t.Errorf("the default connection received (-want +got):\n%s", diff)
+	}
+	if got := secondEvents(); len(got) > 0 {
+		t.Errorf("the second connection received %v", got)
+	}
+}
+
 func TestSendPublishesAMessageThatIsntAnEvent(t *testing.T) {
 	settings, events := reverb(t, http.StatusOK)
 	ctx := broadcast.ExceptSocket(t.Context(), "123.456")

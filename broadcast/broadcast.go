@@ -162,7 +162,7 @@ func isAlphanumeric(r rune) bool {
 //	BroadcastAs() string                        // event name subscribers listen for instead of the type name
 //	BroadcastWith() any                         // custom payload instead of the event itself
 //	BroadcastWhen() bool                        // returns false to skip the broadcast
-//	BroadcastVia() string                       // connection name instead of the default
+//	BroadcastVia() string                       // connection name, or "" for the default
 //	BroadcastNow() bool                         // returns true to publish immediately without the queue
 //	BroadcastQueue() (connection, queue string) // queue connection and queue name, or "" for defaults
 //	BroadcastProps() any                        // updated values for Inertia live props, keyed by prop path
@@ -380,7 +380,7 @@ func (b *Broadcaster) Event(ctx context.Context, event Event) error {
 	}
 	connection := b.connectionName()
 	if via, ok := event.(interface{ BroadcastVia() string }); ok {
-		connection = via.BroadcastVia()
+		connection = cmp.Or(via.BroadcastVia(), connection)
 	}
 
 	var props any
