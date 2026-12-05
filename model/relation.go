@@ -462,7 +462,8 @@ func (r *relation) rows(parent, related *schema, keys []any) *db.Query {
 	if r.ofMany.desc {
 		order = (*db.Query).OrderByDesc
 	}
-	picked := q.Select(key)
+	// The scope's order doesn't decide the pick, of_many's does.
+	picked := q.Select(key).Reorder()
 	if keys != nil {
 		picked = picked.WhereIn(remote, keys)
 	}

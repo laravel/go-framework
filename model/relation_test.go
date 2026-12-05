@@ -757,6 +757,52 @@ func TestOfManyPicksOneRelatedModel(t *testing.T) {
 	})
 }
 
+type rankedArticlesUser struct {
+	ID               int64    `json:"id"`
+	Name             string   `json:"name"`
+	OldestRecent     *Article `json:"oldest_recent,omitzero" model:"has_one,foreign_key=user_id,of_many=oldest,scope=Recent"`
+	LeastVotedRecent *Article `json:"least_voted_recent,omitzero" model:"has_one,foreign_key=user_id,of_many=min:votes,scope=Recent"`
+}
+
+func (rankedArticlesUser) TableName() string { return "modeltest_users" }
+
+func TestOfManyPicksByItsOwnOrderWhenTheScopeOrders(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		b := related(t, conn)
+
+		// Recent orders the articles newest first, but Taylor's oldest
+		// and least voted article is still Hello, not Second.
+		users, err := model.Query[rankedArticlesUser]().With("oldest_recent", "least_voted_recent").OrderBy("id").Get(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		taylor := users[0]
+		if taylor.OldestRecent == nil || taylor.OldestRecent.Title != "Hello" {
+			t.Errorf("of_many=oldest picked %v, want Hello", taylor.OldestRecent)
+		}
+		if taylor.LeastVotedRecent == nil || taylor.LeastVotedRecent.Title != "Hello" {
+			t.Errorf("of_many=min:votes picked %v, want Hello", taylor.LeastVotedRecent)
+		}
+
+		oldest, err := model.Related[Article](&rankedArticlesUser{ID: b.taylor.ID}, "oldest_recent").Get(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff([]string{"Hello"}, names(oldest, articleTitle)); diff != "" {
+			t.Errorf("Related through of_many=oldest (-want +got):\n%s", diff)
+		}
+
+		// A condition applies to the article that of_many picked.
+		lowVoted, err := model.Query[rankedArticlesUser]().WhereRelation("least_voted_recent", "votes", "<", 20).OrderBy("name").Get(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff([]string{"Abigail", "Taylor"}, names(lowVoted, func(u rankedArticlesUser) string { return u.Name })); diff != "" {
+			t.Errorf("users whose least voted article has fewer than 20 votes (-want +got):\n%s", diff)
+		}
+	})
+}
 func TestThroughRelationshipsReachModelsThroughAnother(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())
