@@ -52,6 +52,7 @@ import (
 	"go.laravel.com/internal/socialdrivers"
 	"go.laravel.com/internal/telemetry"
 	"go.laravel.com/internal/version"
+	"go.laravel.com/lang"
 	"go.laravel.com/lottery"
 	"go.laravel.com/mail"
 	"go.laravel.com/middleware"
@@ -148,6 +149,13 @@ type Options struct {
 	// A function with the same name as a built-in or package function replaces
 	// it.
 	ViewFuncs func(ctx context.Context) template.FuncMap
+	// Lang supplies the application's translation files from resources/lang
+	// (typically embedded as resources.Lang), which [lang.Get] and
+	// [lang.Choice] translate text with. Each language's files sit at the
+	// root, such as es.json for lines keyed by their text and es/messages.json
+	// for the lines of the messages group. Laravel reads them once when the
+	// application starts, even when [config.App.Debug] is true.
+	Lang fs.FS
 	// Errors customizes how Laravel reports and renders errors.
 	Errors web.Errors
 	// Password sets the application's default password complexity rules used by
@@ -411,6 +419,7 @@ type App struct {
 	users        map[reflect.Type]any
 	services     []any
 	searcher     *search.Searcher
+	translator   *lang.Translator
 
 	cipher    *crypt.Encrypter
 	cipherErr error
@@ -472,6 +481,7 @@ func New(options Options) (*App, error) {
 	featureConn, featureConnErr := storeConnection(conn, connections, "DB_FEATURE_CONNECTION", cfg.Features.Connection)
 	appFeatures, featuresErr := newFeatures(cfg, featureConn, slices.Concat(packages.features, options.Features), packages.featureStores, options.FeatureStore)
 	disks, storageErr := storage.New(cfg.Filesystems, cfg.App.BasePath, logger)
+	translator, langErr := lang.New(options.Lang)
 	if conn == nil {
 		conn = db.Unavailable(errNoDatabase)
 	}
@@ -568,6 +578,7 @@ func New(options Options) (*App, error) {
 		broadcastErr,
 		storageErr,
 		viewsErr,
+		langErr,
 		mailErr,
 		smsErr,
 		slackErr,
@@ -636,6 +647,7 @@ func New(options Options) (*App, error) {
 		users:        users,
 		services:     slices.Concat(packages.services, []any{workflows, socialProviders, searcher}),
 		searcher:     searcher,
+		translator:   translator,
 
 		cipher:    encrypter,
 		cipherErr: encrypterErr,

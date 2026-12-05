@@ -54,6 +54,7 @@ The `resources` directory holds your frontend's source, which Vite builds into `
 | --- | --- |
 | `resources/js/app.tsx` | Your frontend's entry point, which starts Inertia. |
 | `resources/js/pages/` | Your [Inertia](inertia.md) page components. A handler renders one by name, so `inertia.Render("Welcome", ...)` renders `Welcome.tsx`. `Error.tsx` renders your application's [error pages](inertia.md#error-pages). |
+| `resources/lang/` | Your [translation files](localization.md), when you translate your application into other languages. |
 | `resources/views/app.html` | The [root view](inertia.md#the-root-view), the HTML document that every page renders in. Your other [views](views.md) live in `resources/views` too. |
 | `resources/css/app.css` | Your styles, which import Tailwind. |
 | `resources/images/` | Images your pages import. Vite bundles them with your other assets. |

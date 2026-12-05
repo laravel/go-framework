@@ -3,6 +3,7 @@ package view_test
 import (
 	"html"
 	"html/template"
+	"math"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -10,6 +11,7 @@ import (
 
 	laravel "go.laravel.com"
 	"go.laravel.com/date"
+	"go.laravel.com/lang"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/numeric"
 	"go.laravel.com/view"
@@ -332,6 +334,54 @@ func TestMergeRejectsInvalidAttributeNames(t *testing.T) {
 		_, err := render(t, false, `<a {{merge .attrs nil}}>`, map[string]any{"attrs": map[string]any{name: "x"}})
 		if err == nil || !strings.Contains(err.Error(), "isn't a valid attribute name") {
 			t.Errorf("merge of an attribute named %q failed with %v, want an invalid name error", name, err)
+		}
+	}
+}
+
+func TestTranslationFunctionsWorkWithoutARequest(t *testing.T) {
+	client := laraveltest.New(t, laravel.Options{
+		Views: fstest.MapFS{
+			"mail.html":    {Data: []byte(`<html lang="{{locale}}">{{__ "messages.welcome" "name" .Name}} {{transChoice "messages.apples" .Apples}} {{__ .Status}}</html>`)},
+			"count.html":   {Data: []byte(`{{transChoice "messages.apples" "3"}}`)},
+			"apples.html":  {Data: []byte(`{{transChoice "messages.apples" .}}`)},
+			"welcome.html": {Data: []byte(`{{__ "messages.welcome" "name" .}}`)},
+		},
+		Lang: fstest.MapFS{
+			"pt_BR/messages.json": {Data: []byte(`{"welcome": "Bem-vindo, :name", "apples": "uma maçã|:count maçãs"}`)},
+			"pt_BR.json":          {Data: []byte(`{"paid": "pago"}`)},
+		},
+	})
+	ctx := lang.WithLocale(client.Context(), "pt_BR")
+
+	// sum returns an int64, and a status is a named string.
+	data := struct {
+		Name   string
+		Apples int64
+		Status status
+	}{"<Taylor>", 3, "paid"}
+	html, err := view.Render(ctx, "mail", data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `<html lang="pt-BR">Bem-vindo, &lt;Taylor&gt; 3 maçãs pago</html>`; string(html) != want {
+		t.Errorf("rendered %q, want %q", html, want)
+	}
+
+	if _, err := view.Render(ctx, "count", nil); err == nil || !strings.Contains(err.Error(), "transChoice takes an integer count, not string") {
+		t.Errorf("transChoice with a string count rendered with error %v, want one that asks for an integer", err)
+	}
+	if _, err := view.Render(ctx, "apples", uint64(math.MaxUint64)); err == nil || !strings.Contains(err.Error(), "transChoice takes an integer count") {
+		t.Errorf("transChoice with a count over math.MaxInt rendered with error %v, want one that asks for an integer", err)
+	}
+
+	for data, want := range map[any]string{uint(3): "3 maçãs", new(uint8(1)): "uma maçã"} {
+		if html, err := view.Render(ctx, "apples", data); err != nil || string(html) != want {
+			t.Errorf("transChoice with a %T count rendered %q, %v, want %q", data, html, err, want)
+		}
+	}
+	for data, want := range map[any]string{new("Taylor"): "Bem-vindo, Taylor", (*string)(nil): "Bem-vindo, "} {
+		if html, err := view.Render(ctx, "welcome", data); err != nil || string(html) != want {
+			t.Errorf("__ with a %T value rendered %q, %v, want %q", data, html, err, want)
 		}
 	}
 }

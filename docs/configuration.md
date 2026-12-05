@@ -76,6 +76,8 @@ Each part of the framework has a section of `config.Config`, and each of its fie
 | `App.Env` | `APP_ENV` | `production` | The [environment](#determining-the-current-environment) your application runs in. |
 | `App.Debug` | `APP_DEBUG` | `false` | Whether error pages show [details](#debug-mode). |
 | `App.URL` | `APP_URL` | `http://localhost` | The URL your application is served at. |
+| `App.Locale` | `APP_LOCALE` | `en` | The language your application [translates](localization.md#configuring-the-locale) its text into. |
+| `App.FallbackLocale` | `APP_FALLBACK_LOCALE` | `en` | The language of the translations Laravel uses when `App.Locale` has none. |
 | `App.Key` | `APP_KEY` | none | The [encryption key](encryption.md#configuration). |
 | `Server.Host` | `SERVER_HOST` | `127.0.0.1` | The address the server listens on. |
 | `Server.Port` | `SERVER_PORT` | `8000` | The port the server listens on. |

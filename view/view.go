@@ -25,7 +25,8 @@
 // Request-dependent helpers such as csrfField, old, error, session, auth, and
 // head work when rendering a view for an HTTP request. Rendering them in a
 // mail view or background job returns an error. Application-scoped helpers such
-// as route, url, config, vite, viteAsset, and vendorAsset work in any view.
+// as route, url, config, vite, viteAsset, and vendorAsset, and the translation
+// helpers __, transChoice, and locale, work in any view.
 //
 // Formatting and list helpers take options first and the value last so they
 // compose cleanly in template pipelines:
@@ -46,8 +47,11 @@ package view
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"html/template"
 	"maps"
+	"math"
+	"reflect"
 	"strings"
 	"time"
 
@@ -56,6 +60,7 @@ import (
 	"go.laravel.com/head"
 	"go.laravel.com/internal/scope"
 	"go.laravel.com/internal/viewrequest"
+	"go.laravel.com/lang"
 	"go.laravel.com/mail"
 	"go.laravel.com/str"
 	"go.laravel.com/urls"
@@ -115,6 +120,13 @@ func Funcs(ctx context.Context) template.FuncMap {
 		},
 		"url":    func(path string) string { return urls.To(current(), path) },
 		"config": func() *config.Config { return config.From(current()) },
+
+		"__": func(key any, replace ...any) string { return lang.Get(current(), display(key), replace...) },
+		"transChoice": func(key, count any, replace ...any) (string, error) {
+			return transChoice(current(), key, count, replace)
+		},
+		// An HTML lang attribute separates a locale's parts with a dash.
+		"locale": func() string { return strings.ReplaceAll(lang.Locale(current()), "_", "-") },
 
 		"vite":      func(entries ...string) (template.HTML, error) { return viteTags(current(), entries) },
 		"viteAsset": func(path string) (string, error) { return viteAsset(current(), path) },
@@ -225,6 +237,22 @@ func sessionValue(ctx context.Context, key string) any {
 	value, _ := r.Session().Value[any](key)
 
 	return value
+}
+
+// transChoice returns the form of key's translation that suits count, which
+// may be any integer, such as the int64 that sum returns.
+func transChoice(ctx context.Context, key, count any, replace []any) (string, error) {
+	var n int
+	switch v := indirect(reflect.ValueOf(count)); {
+	case v.CanInt() && v.Int() >= math.MinInt && v.Int() <= math.MaxInt:
+		n = int(v.Int())
+	case v.CanUint() && v.Uint() <= math.MaxInt:
+		n = int(v.Uint())
+	default:
+		return "", fmt.Errorf("transChoice takes an integer count, not %T", count)
+	}
+
+	return lang.Choice(ctx, display(key), n, replace...), nil
 }
 
 // headTags renders the page's head metadata, with title over what the
