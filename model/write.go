@@ -657,7 +657,13 @@ func FirstOrCreate[T any](ctx context.Context, attributes, values db.Values) (m 
 	if db.IsUniqueViolation(err) {
 		// MySQL's plain reads in a transaction see the rows as of its first
 		// read, so only a locking read sees the row another request committed.
-		if existing, findErr := query.SharedLock().First(ctx); findErr == nil {
+		// PostgreSQL's plain reads see it, and a shared lock there deadlocks
+		// the requests that lost the race once they update the row.
+		find := query
+		if dialect := conn.Dialect(); dialect == db.MySQL || dialect == db.MariaDB {
+			find = query.SharedLock()
+		}
+		if existing, findErr := find.First(ctx); findErr == nil {
 			return existing, false, nil
 		}
 	}

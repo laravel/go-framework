@@ -935,6 +935,48 @@ func TestFirstOrCreateInATransactionReturnsARowAnotherRequestCommitted(t *testin
 	})
 }
 
+// RacedPost commits a post with its own slug from another request just before
+// it's inserted, so FirstOrCreate loses the race to that post.
+type RacedPost struct {
+	Post
+}
+
+func (p *RacedPost) Creating(ctx context.Context) error {
+	_, err := db.Exec(db.Outside(ctx), "insert into modeltest_posts (title, slug, created_at) values (?, ?, ?)", "Theirs", p.Slug, published)
+
+	return err
+}
+
+func TestFirstOrCreateInATransactionDoesNotLockTheRowItLostTheRaceTo(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		if conn.Dialect() != db.Postgres {
+			t.Skip("MySQL and MariaDB need the locking read to see the row, and SQLite runs one writer at a time")
+		}
+		ctx := conn.Context(t.Context())
+
+		err := db.Transaction(ctx, func(ctx context.Context) error {
+			post, created, err := model.FirstOrCreate[RacedPost](ctx, db.Values{"slug": "raced"}, db.Values{"title": "Mine"})
+			if err != nil || created || post.Title != "Theirs" {
+				t.Fatalf("FirstOrCreate returned %+v, created %v (%v), want the other request's post", post, created, err)
+			}
+
+			// With a shared lock left on the row, two requests that lost the
+			// race deadlock once both of them update it.
+			return db.Transaction(db.Outside(ctx), func(ctx context.Context) error {
+				if _, err := db.Exec(ctx, "set local lock_timeout = '1s'"); err != nil {
+					return err
+				}
+				_, err := db.Exec(ctx, "update modeltest_posts set votes = 1 where slug = 'raced'")
+
+				return err
+			})
+		})
+		if err != nil {
+			t.Fatalf("another request couldn't update the row FirstOrCreate returned: %v", err)
+		}
+	})
+}
+
 func TestFirstOrCreateAndUpdateOrCreateReadFromTheWriter(t *testing.T) {
 	dir := t.TempDir()
 	writerURL := "sqlite://" + filepath.Join(dir, "writer.sqlite")
