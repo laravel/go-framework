@@ -38,6 +38,9 @@ func TestNumbers(t *testing.T) {
 		{"FileSize in gigabytes", number.FileSize(int64(5 << 30)), "5 GB"},
 		{"Abbreviate below a thousand", number.Abbreviate(950), "950"},
 		{"Abbreviate millions", number.Abbreviate(1_250_000), "1.3M"},
+		{"ForHumans below a thousand", number.ForHumans(950), "950"},
+		{"ForHumans millions", number.ForHumans(1_250_000), "1.3 million"},
+		{"ForHumans negative thousands", number.ForHumans(-1_500), "-1.5 thousand"},
 		{"Percentage", number.Percentage(87.25), "87%"},
 		{"Percentage with decimals", number.Percentage(87.25, 1), "87.3%"},
 	}

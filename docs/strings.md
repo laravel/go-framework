@@ -29,6 +29,7 @@ label := str.Headline("first_name")                                    // First 
 table := str.Plural(str.Snake("BlogPost"))                             // blog_posts
 preview := str.Limit("Thanks for the detailed write-up on queues", 20) // Thanks for the detai...
 views := number.Abbreviate(1_250_000)                                  // 1.3M
+readers := number.ForHumans(1_250_000)                                 // 1.3 million
 ```
 
 All lengths, positions, and widths count Unicode characters rather than bytes, so `str.Take("这是一段中文", 2)` returns `"这是"`.
@@ -208,6 +209,7 @@ When you show a count, a file's size, or a rank, you'll want it formatted the wa
 | `number.Format(1234567)` | `1,234,567` |
 | `number.Format(1234.567, 2)` | `1,234.57` |
 | `number.Abbreviate(1_250_000)` | `1.3M` |
+| `number.ForHumans(1_250_000)` | `1.3 million` |
 | `number.FileSize(1536)` | `1.5 KB` |
 | `number.Percentage(87.25, 1)` | `87.3%` |
 | `number.Ordinal(22)` | `22nd` |

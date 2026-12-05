@@ -160,6 +160,13 @@ func Abbreviate[N Number](n N) string {
 	return scaled(float64(n), 1000, []string{"", "K", "M", "B", "T"})
 }
 
+// ForHumans formats a large number with a spoken unit suffix (thousand,
+// million, billion, or trillion) and up to one decimal place. For example,
+// ForHumans(1_250_000) returns "1.3 million", and ForHumans(950) returns "950".
+func ForHumans[N Number](n N) string {
+	return scaled(float64(n), 1000, []string{"", " thousand", " million", " billion", " trillion"})
+}
+
 func scaled(n, step float64, units []string) string {
 	unit := 0
 	for math.Abs(n) >= step && unit < len(units)-1 {
