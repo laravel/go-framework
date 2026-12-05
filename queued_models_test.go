@@ -444,3 +444,107 @@ func TestAJobCantHoldAModelWithoutAnID(t *testing.T) {
 		t.Errorf("Dispatch returned %v, want an error containing %q", err, want)
 	}
 }
+
+func TestDispatchSyncRespectsDeclaredConnectionsAndNamedTransactions(t *testing.T) {
+	dir := t.TempDir()
+	cfg := laraveltest.Config()
+	cfg.Database.URL = "sqlite://" + filepath.Join(dir, "main.sqlite")
+	cfg.Database.Connections = map[string]config.Connection{
+		"reporting": {URL: "sqlite://" + filepath.Join(dir, "reporting.sqlite")},
+	}
+	client := laraveltest.New(t, laravel.Options{
+		Config:  cfg,
+		Jobs:    []any{greetJob{}, summarizeJob{}},
+		Drivers: databaseDrivers,
+	})
+	ctx := client.Context()
+	mainDB := db.From(ctx)
+	reportingDB := db.From(db.Connection(ctx, "reporting"))
+
+	if _, err := mainDB.Exec(ctx, "create table apptest_job_users (id integer primary key autoincrement, name text not null)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reportingDB.Exec(ctx, "create table apptest_job_regions (id integer primary key autoincrement, name text not null)"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Default-connection model field restores from the default connection even
+	// when DispatchSync is called with a named-connection context.
+	ada := create(t, mainDB, jobUser{Name: "Ada"})
+	key1 := noteKey(t)
+	if err := queue.DispatchSync(db.Connection(ctx, "reporting"), greetJob{Key: key1, User: ada}); err != nil {
+		t.Fatalf("DispatchSync with named-connection ctx failed: %v", err)
+	}
+	if got := noted(key1); len(got) != 1 || got[0] != "Ada, 0 posts loaded, editor none, []" {
+		t.Errorf("default model under named-connection ctx got %v, want [Ada, 0 posts loaded, editor none, []]", got)
+	}
+
+	// 2. Named-connection model field participates in an active transaction on
+	// that named connection so uncommitted rows are visible during DispatchSync.
+	key2 := noteKey(t)
+	err := db.Transaction(db.Connection(ctx, "reporting"), func(txCtx context.Context) error {
+		region := jobRegion{Name: "EMEA"}
+		if err := model.Create(txCtx, &region); err != nil {
+			return err
+		}
+		return queue.DispatchSync(txCtx, summarizeJob{Key: key2, Region: region})
+	})
+	if err != nil {
+		t.Fatalf("DispatchSync inside named-connection transaction failed: %v", err)
+	}
+	if got := noted(key2); len(got) != 1 || got[0] != "summarized EMEA" {
+		t.Errorf("named-connection model in tx got %v, want [summarized EMEA]", got)
+	}
+}
+
+func TestStandaloneQueueRestoresModelsAndRejectsNilDatabases(t *testing.T) {
+	conn, err := db.Open(db.Config{URL: "sqlite://" + filepath.Join(t.TempDir(), "standalone.sqlite")}, databaseDrivers...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.Exec(t.Context(), "create table apptest_job_users (id integer primary key autoincrement, name text not null)"); err != nil {
+		t.Fatal(err)
+	}
+	ada := create(t, conn, jobUser{Name: "Grace"})
+
+	// 3. Standalone queue.New with Config.Databases works with context.Background()
+	// without panicking in db.From(ctx).
+	syncConns := map[string]queue.Connection{
+		"sync": {Driver: queue.SyncDriver},
+	}
+	q, err := queue.New(queue.Config{
+		Default:     "sync",
+		Connections: syncConns,
+		Databases:   map[string]*db.DB{"": conn},
+		Jobs:        []any{greetJob{}},
+	})
+	if err != nil {
+		t.Fatalf("queue.New failed: %v", err)
+	}
+	key := noteKey(t)
+	if err := q.DispatchSync(context.Background(), greetJob{Key: key, User: ada}); err != nil {
+		t.Fatalf("standalone DispatchSync failed: %v", err)
+	}
+	if got := noted(key); len(got) != 1 || got[0] != "Grace, 0 posts loaded, editor none, []" {
+		t.Errorf("standalone DispatchSync got %v, want [Grace, 0 posts loaded, editor none, []]", got)
+	}
+
+	// 4. Nil *db.DB entries in Config.Databases are rejected by check.
+	if _, err := queue.New(queue.Config{
+		Default:     "sync",
+		Connections: syncConns,
+		Databases:   map[string]*db.DB{"archive": nil},
+		Jobs:        []any{unknownConnection{}},
+	}); err == nil {
+		t.Error("expected queue.New to reject nil *db.DB for named connection \"archive\"")
+	}
+	if _, err := queue.New(queue.Config{
+		Default:     "sync",
+		Connections: syncConns,
+		Databases:   map[string]*db.DB{"": nil},
+		Jobs:        []any{greetJob{}},
+	}); err == nil {
+		t.Error("expected queue.New to reject nil *db.DB for default connection \"\"")
+	}
+}
