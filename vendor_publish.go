@@ -54,7 +54,7 @@ func (a *App) publishViews(c *console.Console, namespace string, only []string) 
 		if ext != ".html" && ext != ".txt" {
 			return nil
 		}
-		view := strings.ReplaceAll(strings.TrimSuffix(name, ext), "/", ".")
+		view := strings.ReplaceAll(strings.TrimSuffix(strings.TrimSuffix(name, ext), ".blade"), "/", ".")
 		if len(only) == 0 || slices.Contains(only, view) {
 			names = append(names, name)
 			found[view] = true
