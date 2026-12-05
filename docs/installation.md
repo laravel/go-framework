@@ -24,11 +24,11 @@ Laravel is built directly on Go's standard `net/http` package. Your application 
 <a name="creating-an-application"></a>
 ## Creating an application
 
-Before you create your first Laravel application, install Go, Node.js, and Git on your machine.
-
-Laravel needs Go 1.27 or later. If you don't have Go yet, download the installer for your operating system from the [Go website](https://go.dev/dl/). If you already have Go, run `go version` to check which release you have.
+Before you create your first Laravel application, make sure you have Node.js and Git installed on your machine. You don't need to install Go beforehand, because the Laravel CLI can install it for you when you create a project.
 
 Your application's frontend is built with Node.js. Download the LTS release from the [Node.js website](https://nodejs.org/en/download), which offers graphical installers for macOS and Windows. Most machines already have Git. If yours doesn't, download it from the [Git website](https://git-scm.com/downloads).
+
+Laravel needs Go 1.27 or later. If you already have Go installed, run `go version` to check which release you have, and download a newer release from the [Go website](https://go.dev/dl/) if needed.
 
 <a name="installing-the-laravel-cli"></a>
 ### Installing the Laravel CLI
@@ -68,6 +68,8 @@ Now create your application with `laravel new`. When it asks which language you'
 laravel new example-app
 cd example-app
 ```
+
+If Go isn't installed yet, the CLI offers to install the latest stable release from the [Go website](https://go.dev/dl/) into `~/.laravel/go` and adds it to your shell's `PATH` before creating your application. Once it finishes, `laravel` commands work right away in the same terminal, and opening a new terminal lets you run `go` directly.
 
 The CLI downloads a new application into the `example-app` directory, creates its `.env` file, installs its frontend dependencies, and compiles it, so your first command starts right away. Your new application comes set up with [Inertia](inertia.md), React, TypeScript, Tailwind, and [Vite Plus](https://viteplus.dev/).
 
