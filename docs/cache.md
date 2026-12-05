@@ -200,7 +200,11 @@ titles, err := cache.Remember(r, "posts:titles", time.Hour, func(ctx context.Con
 
 If your function returns an error, `Remember` returns the error without caching anything.
 
-If several requests miss the cache at the same time, each of them calls the function. When the work should only run once at a time, coordinate it with an [atomic lock](#atomic-locks).
+If several requests in the same process miss the same key at the same time, only the first one calls your function. The others wait for it and each receives its own copy of the value, decoded from what was stored, so no two requests share the same map or slice. If the function returns an error, every waiting request receives the error, nothing is cached, and the next request calls the function again.
+
+The function receives a context that keeps the first request's values but not its cancellation, so a request that ends early doesn't fail the others waiting with it. A request that ends early stops waiting and returns its context's error, and the function's context is canceled once no request is left waiting. A request inside a [database transaction](database.md) always calls the function itself, since the function may read writes that other requests mustn't see.
+
+Requests in other processes or on other servers may still each call the function once. When the work should only run once across all of them, coordinate it with an [atomic lock](#atomic-locks).
 
 <a name="stale-while-revalidate"></a>
 ### Stale while revalidate
@@ -219,7 +223,7 @@ posts, err := cache.Flexible(
 )
 ```
 
-For the first 5 minutes, `Flexible` returns the cached value directly. Between 5 and 10 minutes, it returns the stale value right away and calls your function in a new goroutine to replace it, so the request doesn't wait. After 10 minutes, the value expires, and the next request calls the function before `Flexible` returns, as `Remember` does.
+For the first 5 minutes, `Flexible` returns the cached value directly. Between 5 and 10 minutes, it returns the stale value right away and calls your function in a new goroutine to replace it, so the request doesn't wait. After 10 minutes, the value expires, and the next request calls the function before `Flexible` returns, as `Remember` does. Requests that find no value at the same time share that call, just as they do with `Remember`.
 
 Because the background call may finish after the response is sent, it receives a context that the end of the request doesn't cancel. Use that `ctx`, not the request, for the work inside your function. If the background call fails, Laravel logs the error and keeps serving the stale value.
 

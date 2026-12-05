@@ -6,6 +6,15 @@ When upgrading across multiple versions, apply each version section between your
 
 ---
 
+<a name="unreleased"></a>
+## Unreleased
+
+### Behavioral changes and optional cleanups
+
+- **`cache.Remember` and `cache.Flexible` share one call between concurrent misses.** Callers in the same process that miss the same key of the same store while the callback is running now wait for that run instead of each calling the callback, and each gets its own decoded copy of the value. Errors still reach every caller and aren't cached. The callback's context keeps the first caller's values but not its cancellation, and it is canceled once no caller is waiting for it; callers inside a database transaction still run the callback themselves. No code changes are needed. If you wrapped `Remember` in a `cache.Lock` only to stop callers in one process from repeating the work, you may remove the lock; keep it if the work must run only once across processes or servers.
+
+---
+
 <a name="v0-2-0"></a>
 ## v0.2.0
 

@@ -272,6 +272,16 @@ func (c *Cache) Put(ctx context.Context, key string, value any, ttl time.Duratio
 	if err != nil {
 		return err
 	}
+
+	return c.putEncoded(ctx, key, raw, ttl)
+}
+
+// putEncoded stores raw, a value that encode returned, under key for ttl, as
+// [Cache.Put] does.
+func (c *Cache) putEncoded(ctx context.Context, key string, raw []byte, ttl time.Duration) error {
+	if ttl <= 0 {
+		return c.Forget(ctx, key)
+	}
 	defer c.forgetMemo(ctx, key)
 
 	return c.ops().Put(ctx, c.prefix+key, raw, ttl)
@@ -379,19 +389,43 @@ func (c *Cache) IncrementOrAdd(ctx context.Context, key string, by int64, ttl ti
 // without writing to the cache. A stored value that fails to decode into T is
 // treated as a cache miss so deploying a schema change recovers automatically.
 //
-// Concurrent callers that miss at the same time each run fn. Coordinate them
-// with [Cache.Lock] if the work must run only once.
+// Callers in the same process that miss key in the same store while fn is
+// running wait for that run instead of calling fn again. Each of them gets
+// its own copy of the value, decoded from what was stored, so no two callers
+// share a map or slice. fn's context carries the first caller's values but
+// not its cancellation: a caller whose context ends stops waiting and returns
+// its context's error, and fn's context is canceled once no caller is left
+// waiting. An error from fn reaches every waiting caller and isn't cached, so
+// the next call runs fn again. A caller inside a database transaction always
+// runs fn itself. Callers in other processes may each still run fn, so
+// coordinate them with [Cache.Lock] if the work must run only once across
+// servers.
 func (c *Cache) Remember[T any](ctx context.Context, key string, ttl time.Duration, fn func(ctx context.Context) (T, error)) (T, error) {
+	c = c.in(ctx)
 	if value, ok, err := c.decoded[T](ctx, key); err != nil || ok {
 		return value, err
 	}
 
-	value, err := fn(ctx)
-	if err != nil {
-		return value, err
-	}
+	return coalesce(ctx, c, key, false, filled(key, fn, func(ctx context.Context, raw []byte) error {
+		return c.putEncoded(ctx, key, raw, ttl)
+	}))
+}
 
-	return value, c.Put(ctx, key, value, ttl)
+// filled returns a function that calls fn, then encodes its value and keeps
+// the encoding with put, for [coalesce] to share.
+func filled[T any](key string, fn func(ctx context.Context) (T, error), put func(ctx context.Context, raw []byte) error) func(ctx context.Context) (T, []byte, error) {
+	return func(ctx context.Context) (T, []byte, error) {
+		value, err := fn(ctx)
+		if err != nil {
+			return value, nil, err
+		}
+		raw, err := encode(key, value)
+		if err != nil {
+			return value, nil, err
+		}
+
+		return value, raw, put(ctx, raw)
+	}
 }
 
 // Flexible implements stale-while-revalidate caching. While the cached value
@@ -404,6 +438,9 @@ func (c *Cache) Remember[T any](ctx context.Context, key string, ttl time.Durati
 // transaction so it completes after the HTTP response finishes. An internal
 // lock ensures only one caller refreshes a stale key at a time. If a refresh
 // fails, the stale value remains cached and the error is logged.
+//
+// Callers that find no value at all wait for one another's call to fn rather
+// than each calling it, as described by [Cache.Remember].
 func (c *Cache) Flexible[T any](ctx context.Context, key string, fresh, stale time.Duration, fn func(ctx context.Context) (T, error)) (T, error) {
 	c = c.in(ctx)
 	created, found, err := c.Get[int64](ctx, flexibleCreated(key))
@@ -432,12 +469,9 @@ func (c *Cache) Flexible[T any](ctx context.Context, key string, fresh, stale ti
 		}
 	}
 
-	value, err := fn(ctx)
-	if err != nil {
-		return value, err
-	}
-
-	return value, c.putFlexible(ctx, key, value, stale)
+	return coalesce(ctx, c, key, true, filled(key, fn, func(ctx context.Context, raw []byte) error {
+		return c.putFlexible(ctx, key, raw, stale)
+	}))
 }
 
 type background interface {
@@ -477,22 +511,21 @@ func (c *Cache) refreshFlexible[T any](ctx context.Context, key string, created 
 		if err != nil || current != created {
 			return err
 		}
-		value, err := fn(ctx)
-		if err != nil {
-			return err
-		}
+		_, _, err = filled(key, fn, func(ctx context.Context, raw []byte) error {
+			return c.putFlexible(ctx, key, raw, stale)
+		})(ctx)
 
-		return c.putFlexible(ctx, key, value, stale)
+		return err
 	}()
 	if err != nil {
 		scope.Logger(ctx).ErrorContext(telemetry.LoggingError(ctx, err), fmt.Sprintf("refreshing the cache key %s failed: %v", key, err))
 	}
 }
 
-// putFlexible stores a value that [Cache.Flexible] computed, with when it
-// computed it.
-func (c *Cache) putFlexible(ctx context.Context, key string, value any, stale time.Duration) error {
-	if err := c.Put(ctx, key, value, stale); err != nil {
+// putFlexible stores the encoding of a value that [Cache.Flexible] computed,
+// with when it computed it.
+func (c *Cache) putFlexible(ctx context.Context, key string, raw []byte, stale time.Duration) error {
+	if err := c.putEncoded(ctx, key, raw, stale); err != nil {
 		return err
 	}
 

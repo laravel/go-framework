@@ -319,6 +319,282 @@ func TestRememberCallsTheFunctionOnlyOnAMiss(t *testing.T) {
 	})
 }
 
+func TestCallersThatMissTogetherShareOneCall(t *testing.T) {
+	for _, method := range []string{"Remember", "Flexible"} {
+		t.Run(method, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c := cache.New(cache.NewMemoryStore(), "app_")
+				var calls atomic.Int64
+				release := make(chan struct{})
+				titles := func(context.Context) ([]string, error) {
+					calls.Add(1)
+					<-release
+					return []string{"Hello", "World"}, nil
+				}
+				read := func() ([]string, error) {
+					if method == "Flexible" {
+						return c.Flexible(t.Context(), "posts:titles", time.Minute, time.Hour, titles)
+					}
+					return c.Remember(t.Context(), "posts:titles", time.Minute, titles)
+				}
+
+				results := make([][]string, 5)
+				var wg sync.WaitGroup
+				for i := range results {
+					wg.Go(func() {
+						got, err := read()
+						if err != nil {
+							t.Errorf("caller %d failed: %v", i, err)
+						}
+						results[i] = got
+					})
+				}
+				synctest.Wait()
+				close(release)
+				wg.Wait()
+
+				if calls.Load() != 1 {
+					t.Errorf("the function ran %d times for callers that missed together, want 1", calls.Load())
+				}
+				for i, got := range results {
+					if len(got) != 2 || got[0] != "Hello" || got[1] != "World" {
+						t.Errorf("caller %d got %v, want [Hello World]", i, got)
+					}
+				}
+				results[0][0] = "Changed"
+				for i, got := range results[1:] {
+					if got[0] != "Hello" {
+						t.Errorf("caller %d sees another caller's change: %v", i+1, got)
+					}
+				}
+
+				if err := c.Flush(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := read(); err != nil || calls.Load() != 2 {
+					t.Errorf("a miss after the shared call ended returned %v after %d calls, want a new call", err, calls.Load())
+				}
+			})
+		})
+	}
+}
+
+func TestACanceledCallerDoesntFailTheCallersWaitingWithIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := cache.New(cache.NewMemoryStore(), "app_")
+		var calls atomic.Int64
+		release := make(chan struct{})
+		count := func(ctx context.Context) (int, error) {
+			calls.Add(1)
+			<-release
+			if ctx.Err() != nil {
+				t.Errorf("the shared call's context ended with its first caller: %v", ctx.Err())
+			}
+			return 42, nil
+		}
+
+		first, cancel := context.WithCancel(t.Context())
+		var firstErr error
+		var wg sync.WaitGroup
+		wg.Go(func() { _, firstErr = c.Remember(first, "users:count", time.Minute, count) })
+		synctest.Wait()
+		var got int
+		var err error
+		wg.Go(func() { got, err = c.Remember(t.Context(), "users:count", time.Minute, count) })
+		synctest.Wait()
+
+		cancel()
+		synctest.Wait()
+		if !errors.Is(firstErr, context.Canceled) {
+			t.Errorf("the canceled caller returned %v, want context.Canceled", firstErr)
+		}
+		close(release)
+		wg.Wait()
+
+		if got != 42 || err != nil || calls.Load() != 1 {
+			t.Errorf("the waiting caller got %d, %v after %d calls, want 42 after 1", got, err, calls.Load())
+		}
+		if cached, ok, _ := c.Get[int](t.Context(), "users:count"); cached != 42 || !ok {
+			t.Errorf("the cache holds %d, %v, want 42", cached, ok)
+		}
+	})
+}
+
+func TestTheSharedCallIsCanceledOnceNoCallerWaitsForIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := cache.New(cache.NewMemoryStore(), "app_")
+		canceled := make(chan struct{})
+		slow := func(ctx context.Context) (int, error) {
+			<-ctx.Done()
+			close(canceled)
+			return 0, ctx.Err()
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error)
+		go func() {
+			_, err := c.Remember(ctx, "report", time.Minute, slow)
+			done <- err
+		}()
+		synctest.Wait()
+		cancel()
+
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Errorf("Remember returned %v, want context.Canceled", err)
+		}
+		<-canceled
+		got, err := c.Remember(t.Context(), "report", time.Minute, func(context.Context) (int, error) { return 7, nil })
+		if got != 7 || err != nil {
+			t.Errorf("a call after the canceled one returned %d, %v, want 7", got, err)
+		}
+	})
+}
+
+func TestAnErrorReachesEveryWaitingCallerAndTheNextCallRetries(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := cache.New(cache.NewMemoryStore(), "app_")
+		var calls atomic.Int64
+		release := make(chan struct{})
+		down := errors.New("the API is down")
+		weather := func(context.Context) (string, error) {
+			calls.Add(1)
+			<-release
+			return "", down
+		}
+
+		errs := make([]error, 3)
+		var wg sync.WaitGroup
+		for i := range errs {
+			wg.Go(func() { _, errs[i] = c.Remember(t.Context(), "weather", time.Minute, weather) })
+		}
+		synctest.Wait()
+		close(release)
+		wg.Wait()
+
+		for i, err := range errs {
+			if !errors.Is(err, down) {
+				t.Errorf("caller %d returned %v, want the function's error", i, err)
+			}
+		}
+		if calls.Load() != 1 {
+			t.Errorf("the function ran %d times, want 1", calls.Load())
+		}
+		if has, _ := c.Has(t.Context(), "weather"); has {
+			t.Error("Remember stored the result of a function that failed")
+		}
+
+		got, err := c.Remember(t.Context(), "weather", time.Minute, func(context.Context) (string, error) { return "sunny", nil })
+		if got != "sunny" || err != nil {
+			t.Errorf("the next call returned %q, %v, want sunny", got, err)
+		}
+	})
+}
+
+func TestMissesOfDifferentKeysOrStoresDontWaitForEachOther(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		first := cache.New(cache.NewMemoryStore(), "app_")
+		second := cache.New(cache.NewMemoryStore(), "app_")
+		var started sync.WaitGroup
+		started.Add(3)
+		together := func(context.Context) (int, error) {
+			started.Done()
+			started.Wait()
+			return 1, nil
+		}
+
+		var wg sync.WaitGroup
+		for _, call := range []func() (int, error){
+			func() (int, error) { return first.Remember(t.Context(), "a", time.Minute, together) },
+			func() (int, error) { return first.Remember(t.Context(), "b", time.Minute, together) },
+			func() (int, error) { return second.Remember(t.Context(), "a", time.Minute, together) },
+		} {
+			wg.Go(func() {
+				if got, err := call(); got != 1 || err != nil {
+					t.Errorf("Remember returned %d, %v, want 1", got, err)
+				}
+			})
+		}
+		wg.Wait()
+	})
+}
+
+func TestAPanicInASharedCallReachesItsCallers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := cache.New(cache.NewMemoryStore(), "app_")
+		release := make(chan struct{})
+		broken := func(context.Context) (int, error) {
+			<-release
+			panic("the query is broken")
+		}
+
+		recovered := make([]any, 2)
+		var wg sync.WaitGroup
+		for i := range recovered {
+			wg.Go(func() {
+				defer func() { recovered[i] = recover() }()
+				_, _ = c.Remember(t.Context(), "report", time.Minute, broken)
+			})
+		}
+		synctest.Wait()
+		close(release)
+		wg.Wait()
+
+		for i, got := range recovered {
+			if got != "the query is broken" {
+				t.Errorf("caller %d recovered %v, want the function's panic", i, got)
+			}
+		}
+	})
+}
+
+func TestACallerInATransactionRunsTheFunctionItself(t *testing.T) {
+	conn := open(t, "sqlite::memory:")
+	c := cache.New(cache.NewMemoryStore(), "app_")
+	started, release := make(chan struct{}), make(chan struct{})
+	outside := make(chan int)
+	go func() {
+		got, _ := c.Remember(t.Context(), "users:count", time.Minute, func(context.Context) (int, error) {
+			close(started)
+			<-release
+			return 1, nil
+		})
+		outside <- got
+	}()
+	<-started
+
+	inside := make(chan int)
+	go func() {
+		var got int
+		err := db.Transaction(conn.Context(t.Context()), func(ctx context.Context) error {
+			var err error
+			got, err = c.Remember(ctx, "users:count", time.Minute, func(ctx context.Context) (int, error) {
+				if !db.InTransaction(ctx) {
+					t.Error("the function ran outside the caller's transaction")
+				}
+				return 2, nil
+			})
+			return err
+		})
+		if err != nil {
+			t.Error(err)
+		}
+		inside <- got
+	}()
+
+	select {
+	case got := <-inside:
+		if got != 2 {
+			t.Errorf("the caller in a transaction got %d, want its own 2", got)
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("the caller in a transaction waited for another caller's call")
+	}
+	close(release)
+	if got := <-outside; got != 1 {
+		t.Errorf("the caller outside the transaction got %d, want 1", got)
+	}
+}
+
 func TestPullReturnsAValueAndRemovesIt(t *testing.T) {
 	each(t, func(t *testing.T, c *cache.Cache, expire func()) {
 		ctx := t.Context()
