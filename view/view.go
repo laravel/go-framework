@@ -116,7 +116,12 @@ func Funcs(ctx context.Context) template.FuncMap {
 		"url":    func(path string) string { return urls.To(current(), path) },
 		"config": func() *config.Config { return config.From(current()) },
 
-		"vite":      func(entries ...string) (template.HTML, error) { return viteTags(current(), entries) },
+		"vite": func(entries ...string) (template.HTML, error) {
+			return viteTags(current(), vite.From(current()), entries)
+		},
+		"viteBuild": func(dir string, entries ...string) (template.HTML, error) {
+			return viteTags(current(), vite.From(current()).Build(dir), entries)
+		},
 		"viteAsset": func(path string) (string, error) { return viteAsset(current(), path) },
 		"viteReactRefresh": func() template.HTML {
 			return vite.From(current()).ReactRefresh(current())

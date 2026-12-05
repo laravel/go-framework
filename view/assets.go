@@ -41,8 +41,7 @@ func VendorAsset(ctx context.Context, namespace, name string) string {
 // renders a comment and logs a warning, so pages still render, as in tests.
 // While the development server runs in debug mode, the page also reloads
 // when the application restarts or a view changes.
-func viteTags(ctx context.Context, entries []string) (template.HTML, error) {
-	assets := vite.From(ctx)
+func viteTags(ctx context.Context, assets *vite.Vite, entries []string) (template.HTML, error) {
 	tags, err := assets.Tags(ctx, entries...)
 	if errors.Is(err, vite.ErrNoManifest) {
 		scope.Logger(ctx).WarnContext(ctx, "Vite has no build, so pages load no assets: run npm run build, or npm run dev", "error", err)

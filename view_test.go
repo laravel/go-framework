@@ -545,3 +545,21 @@ func TestTheLiveReloadScriptGetsTheRequestsNonce(t *testing.T) {
 	client.Get("/secure").AssertOK().AssertSee(`<script type="module" nonce="r4nd0m">`)
 	client.Get("/assets").AssertOK().AssertSee(`<script type="module">`).AssertDontSee("nonce")
 }
+
+func TestViewsLoadAnotherViteBuild(t *testing.T) {
+	dir := t.TempDir()
+	manifest := filepath.Join(dir, "public", "admin-build", ".vite", "manifest.json")
+	if err := os.MkdirAll(filepath.Dir(manifest), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(manifest, []byte(`{"resources/js/admin.ts": {"file": "assets/admin-5e6f.js"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+
+	client := laraveltest.New(t, viewApp(false))
+	html, err := view.Render(client.Context(), "admin", nil)
+	if want := `<script type="module" src="/admin-build/assets/admin-5e6f.js"></script>`; string(html) != want || err != nil {
+		t.Errorf("viteBuild rendered %q, %v, want %q", html, err, want)
+	}
+}
