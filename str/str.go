@@ -34,12 +34,10 @@ import (
 // Title("a nice title") returns "A Nice Title".
 func Title(s string) string {
 	runes := []rune(s)
-	inWord := false
 	for i, r := range runes {
-		if i == 0 || !inWord && runes[i-1] != '\'' && runes[i-1] != '’' {
+		if i == 0 || !isWordRune(runes[i-1]) && runes[i-1] != '\'' && runes[i-1] != '’' {
 			runes[i] = unicode.ToTitle(r)
 		}
-		inWord = isWordRune(r, inWord)
 	}
 
 	return string(runes)
@@ -139,18 +137,8 @@ func Slug(s string) string {
 // separator. For example, SlugWith("Hello World", "_") returns "hello_world".
 func SlugWith(s, separator string) string {
 	var words []string
-	start := -1
-	for i, r := range s {
-		inWord := start >= 0
-		switch isWord := isWordRune(r, inWord); {
-		case isWord && !inWord:
-			start = i
-		case !isWord && inWord:
-			words, start = append(words, strings.ToLower(s[start:i])), -1
-		}
-	}
-	if start >= 0 {
-		words = append(words, strings.ToLower(s[start:]))
+	for word := range strings.FieldsFuncSeq(s, func(r rune) bool { return !isWordRune(r) }) {
+		words = append(words, strings.ToLower(word))
 	}
 
 	return strings.Join(words, separator)
@@ -279,7 +267,7 @@ func split(s string) []string {
 	var word []rune
 	runes := []rune(s)
 	for i, r := range runes {
-		if !isWordRune(r, len(word) > 0) {
+		if !isWordRune(r) {
 			words, word = flush(words, word), nil
 			continue
 		}
@@ -323,9 +311,8 @@ func joinLower(words []string, separator string) string {
 	return strings.Join(words, separator)
 }
 
-// isWordRune reports whether r is part of a word. A combining mark, such as a
-// Thai tone mark or a decomposed accent, belongs to the word it follows, so
-// inWord says whether the rune before r was part of a word.
-func isWordRune(r rune, inWord bool) bool {
-	return unicode.IsLetter(r) || unicode.IsDigit(r) || inWord && unicode.Is(unicode.M, r)
+// isWordRune reports whether r is part of a word: a letter, a digit, or a
+// combining mark, such as a Thai tone mark or a decomposed accent.
+func isWordRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.Is(unicode.M, r)
 }

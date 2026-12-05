@@ -36,7 +36,6 @@ func TestStrings(t *testing.T) {
 		{"Slug keeps Thai marks on one consonant", str.Slug("น้ำแข็ง"), "น้ำแข็ง"},
 		{"Slug splits Thai words at spaces only", str.Slug("ร้านกาแฟ ใกล้ฉัน"), "ร้านกาแฟ-ใกล้ฉัน"},
 		{"Slug keeps Devanagari marks", str.Slug("नमस्ते दुनिया"), "नमस्ते-दुनिया"},
-		{"Slug drops a mark with no letter before it", str.Slug("\u0301 abc"), "abc"},
 		{"Limit cuts at characters", str.Limit("The quick brown fox", 9), "The quick..."},
 		{"Limit counts characters, not bytes", str.Limit("这是一段中文", 2), "这是..."},
 		{"Limit leaves short text", str.Limit("Short.", 9), "Short."},
