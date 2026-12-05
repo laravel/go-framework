@@ -61,12 +61,14 @@ func (d *DatabaseDriver) PushBulk(ctx context.Context, queue string, payloads []
 }
 
 // available selects the jobs a worker may take now: those due and not
-// reserved, and those whose reservation lapsed.
+// reserved, and those whose reservation lapsed. A job is reserved only once it
+// is due, so every job a worker may take is due. Bounding available_at lets
+// the index skip the jobs that aren't due yet.
 func available(now time.Time) func(q *db.Query) *db.Query {
 	return func(q *db.Query) *db.Query {
-		return q.WhereGroup(func(q *db.Query) *db.Query {
-			return q.WhereNull("reserved_at").Where("available_at", "<=", now)
-		}).OrWhere("reserved_at", "<=", now.Add(-Lease))
+		return q.Where("available_at", "<=", now).WhereGroup(func(q *db.Query) *db.Query {
+			return q.WhereNull("reserved_at").OrWhere("reserved_at", "<=", now.Add(-Lease))
+		})
 	}
 }
 
@@ -111,14 +113,21 @@ func (d *DatabaseDriver) Reserve(ctx context.Context, queues []string) (Reserved
 	return nil, nil
 }
 
-func (d *DatabaseDriver) reserveReturning(ctx context.Context, conn *db.DB, queue string, now time.Time) (Reserved, error) {
-	next := db.Table(d.table).On(conn).
-		Select("id").
+// next selects the columns of the job a worker takes next on queue: the one
+// that came due first, and the lowest id among those that came due together.
+func (d *DatabaseDriver) next(conn *db.DB, queue string, now time.Time, columns ...string) *db.Query {
+	return db.Table(d.table).On(conn).
+		Select(columns...).
 		Where("queue", "=", queue).
 		WhereGroup(available(now)).
+		OrderBy("available_at").
 		OrderBy("id").
 		Limit(1).
 		SkipLocked()
+}
+
+func (d *DatabaseDriver) reserveReturning(ctx context.Context, conn *db.DB, queue string, now time.Time) (Reserved, error) {
+	next := d.next(conn, queue, now, "id")
 
 	// Workers look every few seconds, so the debug log shows the query only
 	// when it claims a job, not every empty poll.
@@ -153,14 +162,7 @@ func (d *DatabaseDriver) reserveLocked(ctx context.Context, conn *db.DB, queue s
 
 	// Workers look every few seconds, so the debug log shows the queries that
 	// claim a job, not every look.
-	rows, err := db.Table(d.table).On(tx).
-		Select("id", "queue", "payload", "attempts").
-		Where("queue", "=", queue).
-		WhereGroup(available(now)).
-		OrderBy("id").
-		Limit(1).
-		SkipLocked().
-		Get[reservedRow](quiet)
+	rows, err := d.next(tx, queue, now, "id", "queue", "payload", "attempts").Get[reservedRow](quiet)
 	if err != nil || len(rows) == 0 {
 		return nil, err
 	}

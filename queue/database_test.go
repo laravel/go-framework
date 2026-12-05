@@ -45,11 +45,16 @@ func eachDatabase(t *testing.T, test func(t *testing.T, conn *db.DB, driver *que
 			case db.Postgres:
 				create = "create table " + testJobsTable + " (id bigserial primary key, queue varchar(255) not null, payload text not null, attempts integer not null default 0, reserved_at timestamp(6), available_at timestamp(6) not null, created_at timestamp(6) not null)"
 			case db.MySQL, db.MariaDB:
-				create = "create table " + testJobsTable + " (id bigint auto_increment primary key, queue varchar(255) not null, payload longtext not null, attempts int not null default 0, reserved_at datetime(6) null, available_at datetime(6) not null, created_at datetime(6) not null, index queuetest_jobs_queue_id_index (queue, id))"
+				create = "create table " + testJobsTable + " (id bigint auto_increment primary key, queue varchar(255) not null, payload longtext not null, attempts int not null default 0, reserved_at datetime(6) null, available_at datetime(6) not null, created_at datetime(6) not null, index queuetest_jobs_queue_available_at_id_index (queue, available_at, id))"
 			default:
 				create = "create table " + testJobsTable + " (id integer primary key autoincrement, queue varchar(255) not null, payload text not null, attempts integer not null default 0, reserved_at datetime, available_at datetime not null, created_at datetime not null)"
 			}
-			for _, statement := range []string{"drop table if exists " + testJobsTable, create} {
+			index := "create index queuetest_jobs_queue_available_at_id_index on " + testJobsTable + " (queue, available_at, id)"
+			statements := []string{"drop table if exists " + testJobsTable, create}
+			if conn.Dialect() != db.MySQL && conn.Dialect() != db.MariaDB {
+				statements = append(statements, index)
+			}
+			for _, statement := range statements {
 				if _, err := conn.Exec(t.Context(), statement); err != nil {
 					t.Fatal(err)
 				}
@@ -239,6 +244,52 @@ func TestDatabaseDriverSkipsLockedJobs(t *testing.T) {
 		first, err := driver.Reserve(ctx, []string{"locked"})
 		if err != nil || first == nil || string(first.Payload()) != "first" || first.Attempts() != 1 {
 			t.Fatalf("Reserve after unlock returned %v, %v, want first job on attempt 1", first, err)
+		}
+	})
+}
+
+func TestDatabaseDriverReservesDueJobsInTheOrderTheyCameDue(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, conn *db.DB, driver *queue.DatabaseDriver) {
+		ctx := t.Context()
+		now := time.Now().UTC().Truncate(time.Second)
+		insert := func(payload string, available time.Time, reserved any) {
+			t.Helper()
+			err := db.Table(testJobsTable).On(conn).Insert(ctx, db.Values{
+				"queue": "due", "payload": payload, "attempts": 0,
+				"available_at": available, "reserved_at": reserved, "created_at": now,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		// The jobs that aren't due have the lowest ids, and the due jobs share
+		// a time so their ids decide the order.
+		insert("later", now.Add(time.Hour), nil)
+		insert("much later", now.Add(2*time.Hour), nil)
+		insert("second", now.Add(-time.Minute), nil)
+		insert("first", now.Add(-2*time.Minute), nil)
+		insert("third", now.Add(-time.Minute), nil)
+
+		for _, want := range []string{"first", "second", "third"} {
+			job, err := driver.Reserve(ctx, []string{"due"})
+			if err != nil || job == nil || string(job.Payload()) != want {
+				t.Fatalf("Reserve = %v, %v, want %q", job, err, want)
+			}
+		}
+		if job, err := driver.Reserve(ctx, []string{"due"}); job != nil || err != nil {
+			t.Fatalf("Reserve with only jobs that aren't due or are reserved = %v, %v, want nil, nil", job, err)
+		}
+
+		// A reservation older than the lease lapsed, and a newer one is live.
+		insert("lapsed", now.Add(-time.Hour), now.Add(-2*queue.Lease))
+		insert("live", now.Add(-time.Hour), now.Add(-queue.Lease/2))
+		job, err := driver.Reserve(ctx, []string{"due"})
+		if err != nil || job == nil || string(job.Payload()) != "lapsed" || job.Attempts() != 1 {
+			t.Fatalf("Reserve = %v, %v, want the lapsed job", job, err)
+		}
+		if job, err := driver.Reserve(ctx, []string{"due"}); job != nil || err != nil {
+			t.Fatalf("Reserve with a live reservation = %v, %v, want nil, nil", job, err)
 		}
 	})
 }

@@ -39,7 +39,7 @@ func CreateTables(ctx context.Context) error {
 		table.Timestamp("available_at")
 		table.Timestamp("created_at")
 
-		table.Index("queue", "id")
+		table.Index("queue", "available_at", "id")
 	})
 	if err != nil {
 		return err

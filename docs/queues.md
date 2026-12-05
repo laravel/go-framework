@@ -115,6 +115,8 @@ The `database` driver stores queued jobs in a `jobs` table and moves permanently
 laravel migrate
 ```
 
+The `database` driver runs a queue's jobs in the order they come due, and jobs that come due together in the order they were dispatched.
+
 If you need to add the queue tables to an existing application, call `queue.CreateTables(ctx)` inside a [migration](migrations.md). It creates `jobs`, `failed_jobs`, `job_batches`, and `job_batch_jobs` using your configured table names (`DB_QUEUE_TABLE` and `DB_QUEUE_FAILED_TABLE`). Permanently failed jobs are written to `failed_jobs` whichever queue driver you use, except on [Laravel Cloud](#laravel-cloud), where managed queues keep failed jobs in the Laravel Cloud dashboard so you can inspect, retry, or delete them there instead. If you'd rather discard failed jobs than store them, set `cfg.Queue.Failed.Discard` in your options' [`configure` function](configuration.md#changing-laravels-configuration):
 
 ```go

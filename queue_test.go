@@ -343,12 +343,13 @@ func createQueueTables(t *testing.T, conn *db.DB) {
 	}{
 		{"apptest_jobs", func(table *db.Blueprint) {
 			table.ID()
-			table.String("queue").Index()
+			table.String("queue")
 			table.LongText("payload")
 			table.Integer("attempts").Default(0)
 			table.Timestamp("reserved_at").Nullable()
 			table.Timestamp("available_at")
 			table.Timestamp("created_at")
+			table.Index("queue", "available_at", "id")
 		}},
 		{"apptest_failed_jobs", func(table *db.Blueprint) {
 			table.ID()

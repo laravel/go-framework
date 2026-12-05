@@ -13,6 +13,14 @@ When upgrading across multiple versions, apply each version section between your
 
 - **Fallbacks handle only `GET` and `HEAD`.** Any other request to an unknown path, such as a form posted to a page that doesn't exist, now gets a `404` without running the fallback or its middleware, so it no longer gets a `419` from `ValidateCSRFToken`. Under the API prefix, that `404` is JSON. If a fallback must accept other methods, such as one that forwards requests to another application, register it with `route.Any("/{path...}", ..)` instead.
 - **Mounted storage disks are regular routes.** `route:list` now shows each mounted local disk as `GET|HEAD|PUT /storage/{path...}` instead of an `ANY` fallback. The route names, such as `storage.public`, don't change.
+- **The `database` queue driver takes jobs in the order they come due.** Workers used to take the due job with the lowest ID, so a delayed or released job ran ahead of jobs that came due before it. Jobs dispatched without a delay still run in the order they were dispatched. The jobs table that `queue.CreateTables` creates now has an index on `queue`, `available_at`, and `id`, so workers read only jobs that are due. If you created the table before this release, add the index in a migration, since without it every poll reads past each job that isn't due yet:
+
+```go
+return schema.Alter(ctx, "jobs", func(table *schema.Blueprint) {
+	table.Index("queue", "available_at", "id")
+})
+```
+
 - **Remove the CSRF workaround on the web fallback (optional).** If you added `.Without(middleware.ValidateCSRFToken{})` to the fallback in `routes/web.go`, remove it:
 
 ```go
