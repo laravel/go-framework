@@ -343,22 +343,9 @@ func (q *Query) writeBody(sb *strings.Builder, args []any, conn *DB) ([]any, err
 // the rows whose numbers fall in the limit and offset.
 func (q *Query) compileLimitPer(conn *DB) (string, []any, error) {
 	d := conn.dialect
-	partition, err := d.column(q.limitPer)
-	if err != nil {
-		return "", nil, err
-	}
-	orders, err := compiledOrders(conn, q.orders, q.groups)
-	if err != nil {
-		return "", nil, err
-	}
 	columns, err := compile(conn, fragments(q.columns))
 	if err != nil {
 		return "", nil, err
-	}
-	over := "partition by " + partition
-	order, orderArgs := joined(orders)
-	if order != "" {
-		over += " order by " + order
 	}
 
 	outer := outerNames(columns)
@@ -375,8 +362,40 @@ func (q *Query) compileLimitPer(conn *DB) (string, []any, error) {
 	if len(inner.columns) == 0 {
 		inner.columns = []selected{named(q.alias() + ".*")}
 	}
-	inner.columns = append(inner.columns, unnamed(fixed("row_number() over ("+over+") as laravel_row", orderArgs...)))
-	sql, args, err := inner.compileSelect(conn)
+
+	limitPer, queryOrders, groups := q.limitPer, q.orders, q.groups
+	if q.distinct {
+		limitPer, queryOrders = distinctLimitPer(inner, limitPer, queryOrders)
+		groups = nil
+	}
+
+	partition, err := d.column(limitPer)
+	if err != nil {
+		return "", nil, err
+	}
+	orders, err := compiledOrders(conn, queryOrders, groups)
+	if err != nil {
+		return "", nil, err
+	}
+	over := "partition by " + partition
+	order, orderArgs := joined(orders)
+	if order != "" {
+		over += " order by " + order
+	}
+
+	var sql string
+	var args []any
+	if q.distinct {
+		dedup, dedupArgs, dedupErr := inner.compileSelect(conn)
+		sql = "select laravel_distinct.*, row_number() over (" + over + ") as laravel_row from (" + dedup + ") as laravel_distinct"
+		args, err = append(orderArgs, dedupArgs...), dedupErr
+	} else {
+		inner.columns = append(inner.columns, unnamed(fixed("row_number() over ("+over+") as laravel_row", orderArgs...)))
+		sql, args, err = inner.compileSelect(conn)
+	}
+	if err != nil {
+		return "", nil, err
+	}
 
 	var rows []string
 	if q.offset > 0 {
@@ -386,7 +405,49 @@ func (q *Query) compileLimitPer(conn *DB) (string, []any, error) {
 		rows = append(rows, fmt.Sprintf("laravel_row <= %d", q.offset+q.limit))
 	}
 
-	return "select " + strings.Join(outer, ", ") + " from (" + sql + ") as laravel_table where " + strings.Join(rows, " and ") + " order by laravel_row", args, err
+	return "select " + strings.Join(outer, ", ") + " from (" + sql + ") as laravel_table where " + strings.Join(rows, " and ") + " order by laravel_row", args, nil
+}
+
+// distinctLimitPer prepares inner to run as a deduplicating derived table
+// before row_number() runs, returning the partition column and orders as that
+// derived table names them.
+func distinctLimitPer(inner *Query, limitPer string, orders []order) (string, []order) {
+	outputOf := func(col string) string {
+		if i := selectedIndex(inner.columns, col); i >= 0 {
+			return inner.columns[i].output()
+		}
+
+		return ""
+	}
+
+	partition := outputOf(limitPer)
+	if partition == "" {
+		if inner.covers(limitPer) {
+			partition = withoutTable(limitPer)
+		} else {
+			inner.columns = append(inner.columns, named(limitPer).as("laravel_partition"))
+			partition = "laravel_partition"
+		}
+	}
+
+	rewritten := slices.Clone(orders)
+	for i, o := range rewritten {
+		if o.column == "" {
+			continue
+		}
+		col := outputOf(o.column)
+		if col == "" {
+			col = withoutTable(o.column)
+		}
+		if col != o.column {
+			rewritten[i].column = col
+			if rewritten[i].sql != nil {
+				rewritten[i].sql = sortedBy(col, o.desc)
+			}
+		}
+	}
+
+	return partition, rewritten
 }
 
 // outerNames returns the names of columns in the rows of a subquery that
@@ -980,6 +1041,9 @@ func (c *Query) derivedAggregate(ctx context.Context, conn *DB, format, column s
 		return format, nil
 	}
 
+	if len(c.columns) == 0 && c.limitPer != "" && (c.hasLimit || c.offset > 0) {
+		c.columns = []selected{named(c.alias() + ".*")}
+	}
 	covered, wildcard := c.covers(column), len(c.columns) == 0 || slices.ContainsFunc(c.columns, selected.wildcard)
 	if err := c.expandWildcards(ctx, conn); err != nil {
 		return "", err

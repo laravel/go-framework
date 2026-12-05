@@ -460,6 +460,40 @@ func TestWithQueryConstrainsAndLimitsEachModelsRelatedModels(t *testing.T) {
 				t.Errorf("%s has the unapproved comments %v, want %d", article.Title, article.Comments, want)
 			}
 		}
+
+		// Distinct deduplicates joined rows before the per-parent Limit counts them.
+		users, err = model.Query[User]().
+			WithQuery("articles", func(q *model.Builder[Article]) *model.Builder[Article] {
+				return q.LeftJoin("modeltest_comments", "modeltest_comments.article_id", "=", "modeltest_articles.id").
+					Distinct().
+					OrderBy("id").
+					Limit(2)
+			}).
+			OrderBy("id").
+			Get(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff([]string{"Hello", "Second"}, names(users[0].Articles, articleTitle)); diff != "" {
+			t.Errorf("Taylor's distinct limited articles differ (-want +got):\n%s", diff)
+		}
+
+		// BelongsToMany partitions by the join table's aliased laravel_parent column.
+		articles, err = model.Query[Article]().
+			WithQuery("tags", func(q *model.Builder[Tag]) *model.Builder[Tag] {
+				return q.LeftJoin("modeltest_comments", "modeltest_comments.article_id", "=", "article_tag.article_id").
+					Distinct().
+					OrderBy("id").
+					Limit(2)
+			}).
+			OrderBy("id").
+			Get(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff([]string{"go", "rust"}, names(articles[0].Tags, tagName)); diff != "" {
+			t.Errorf("Hello's distinct limited tags differ (-want +got):\n%s", diff)
+		}
 	})
 }
 

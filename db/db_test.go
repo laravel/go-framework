@@ -343,6 +343,109 @@ func TestLimitPerLimitsEachGroupOfRows(t *testing.T) {
 	})
 }
 
+func TestLimitPerDeduplicatesBeforeNumbering(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		// Joining dbtest_posts to itself on user_id triples every post row.
+		base := db.Table("dbtest_posts").On(conn).
+			Join("dbtest_posts as dup", "dup.user_id", "=", "dbtest_posts.user_id")
+
+		topTwo, err := base.
+			Select("dbtest_posts.id", "dbtest_posts.title", "dbtest_posts.votes", "dbtest_posts.user_id").
+			Distinct().
+			OrderByDesc("dbtest_posts.votes").
+			Limit(2).
+			LimitPer("dbtest_posts.user_id").
+			Get[post](ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(topTwo) != 2 || topTwo[0].Title != "Draft" || topTwo[1].Title != "Popular" {
+			t.Errorf("top two distinct posts = %+v, want Draft then Popular", topTwo)
+		}
+
+		// Default columns (table.*) with Offset and Limit, plus Count and Sum.
+		afterFirst, err := base.
+			Distinct().
+			OrderByDesc("dbtest_posts.votes").
+			Offset(1).
+			Limit(2).
+			LimitPer("dbtest_posts.user_id").
+			Get[post](ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(afterFirst) != 2 || afterFirst[0].Title != "Popular" || afterFirst[1].Title != "Hello" {
+			t.Errorf("distinct posts after offset 1 = %+v, want Popular then Hello", afterFirst)
+		}
+		allDistinct := base.Distinct().OrderByDesc("dbtest_posts.votes").Limit(5).LimitPer("dbtest_posts.user_id")
+		if count, err := allDistinct.Count(ctx); err != nil || count != 3 {
+			t.Errorf("Count on default-columns distinct LimitPer = (%d, %v), want 3", count, err)
+		}
+		if sum, err := allDistinct.Sum[int64](ctx, "dbtest_posts.votes"); err != nil || sum != 611 {
+			t.Errorf("Sum on default-columns distinct LimitPer = (%d, %v), want 611", sum, err)
+		}
+
+		// Unselected LimitPer column (and Pluck, Count, Exists).
+		perPublished := base.
+			Select("dbtest_posts.title").
+			Distinct().
+			OrderBy("dbtest_posts.title").
+			Limit(2).
+			LimitPer("dbtest_posts.published_at")
+		titles, err := perPublished.Get[string](ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		slices.Sort(titles)
+		if diff := cmp.Diff([]string{"Draft", "Hello", "Popular"}, titles); diff != "" {
+			t.Errorf("distinct titles per published_at differ (-want +got):\n%s", diff)
+		}
+		if count, err := perPublished.Count(ctx); err != nil || count != 3 {
+			t.Errorf("Count on distinct LimitPer = (%d, %v), want 3", count, err)
+		}
+		if exists, err := perPublished.Exists(ctx); err != nil || !exists {
+			t.Errorf("Exists on distinct LimitPer = (%v, %v), want true", exists, err)
+		}
+
+		// Aliased partition and order columns.
+		type aliased struct {
+			Heading string
+			Score   int64
+			Owner   int64
+		}
+		aliasedRows, err := base.
+			Select("dbtest_posts.title as heading", "dbtest_posts.votes as score", "dbtest_posts.user_id as owner").
+			Distinct().
+			OrderByDesc("dbtest_posts.votes").
+			Limit(2).
+			LimitPer("dbtest_posts.user_id").
+			Get[aliased](ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(aliasedRows) != 2 || aliasedRows[0].Heading != "Draft" || aliasedRows[1].Heading != "Popular" {
+			t.Errorf("aliased distinct LimitPer = %+v, want Draft then Popular", aliasedRows)
+		}
+
+		// Bound arguments in both ORDER BY and WHERE keep their placeholder order.
+		ordered, err := base.
+			Select("dbtest_posts.id", "dbtest_posts.title", "dbtest_posts.user_id").
+			Where("dbtest_posts.votes", ">", 0).
+			Distinct().
+			InOrderOf("title", "Popular", "Hello", "Draft").
+			Limit(2).
+			LimitPer("dbtest_posts.user_id").
+			Get[post](ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(ordered) != 2 || ordered[0].Title != "Popular" || ordered[1].Title != "Hello" {
+			t.Errorf("InOrderOf distinct LimitPer = %+v, want Popular then Hello", ordered)
+		}
+	})
+}
+
 type post struct {
 	ID    int64
 	Title string
