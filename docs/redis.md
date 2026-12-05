@@ -12,6 +12,7 @@
 - [Blocking commands](#blocking-commands)
 - [Lost connections](#lost-connections)
 - [Adding connections at runtime](#adding-connections-at-runtime)
+- [Testing](#testing)
 
 <a name="introduction"></a>
 ## Introduction
@@ -369,3 +370,29 @@ if err := redis.Manager(ctx).Remove("team:" + team.Slug); err != nil {
 	return err
 }
 ```
+
+<a name="testing"></a>
+## Testing
+
+`redistest.New` installs a fake in your test's application, as the other [fakes](testing.md#fakes) do. While it is installed, no code reaches a Redis server through `redis.Manager`, `redis.Connection`, or `redis.From`. `Add` and `Remove` record the connection and open nothing. A connection that you did not give a client fails the test, so a test never reaches a real server by accident.
+
+Give the fake the client for each connection the code under test uses. This can be a client of a server that your test starts. Then run the code and assert on the connections it added:
+
+```go
+func TestConnectingATeamsRedis(t *testing.T) {
+	client := tests.New(t)
+	redises := redistest.New(client)
+	redises.Use("team:acme", teamRedis)
+
+	client.Post("/teams/acme/redis", url.Values{"url": {"redis://acme.test:6379"}}).AssertOK()
+
+	redises.AssertAdded(func(c redistest.Connection) bool {
+		return c.Name == "team:acme" && c.Server.URL == "redis://acme.test:6379"
+	})
+	redises.AssertAddedTimes(1)
+}
+```
+
+Use `AssertNothingAdded` to check that code added no connection, and `AssertRemoved("team:acme")` to check that it removed one. `Added` and `Removed` return what the fake recorded.
+
+The [cache](cache.md#the-redis-store), [session](session.md#redis-sessions), and [queue](queues.md#redis) stores get their clients when the application starts, so the fake does not replace them.
