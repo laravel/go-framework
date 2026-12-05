@@ -1063,7 +1063,7 @@ func TestStartingAndResumingARunContinueTheCallersTrace(t *testing.T) {
 			return web.NoContent()
 		})
 	}
-	exporter := traced(&options)
+	exporter := traced(t, &options)
 	client := laraveltest.New(t, options)
 
 	client.Post("/expenses", nil).AssertNoContent()
