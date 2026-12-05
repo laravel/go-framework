@@ -1046,6 +1046,12 @@ type postStats struct {
 	Views int `json:"views"`
 }
 
+// postMeta is shared by the post pages, whose own title hides its title, as
+// in encoding/json.
+type postMeta struct {
+	Title string `json:"title"`
+}
+
 type showPostPage struct {
 	PostAuthor
 	postStats
@@ -1053,6 +1059,10 @@ type showPostPage struct {
 	Draft    bool   `json:"draft,omitzero"`
 	Comments any    `json:"comments"`
 	Ignored  string `json:"-"`
+	postMeta
+	// Props embedded by pointer is the nested prop Props, its funcs
+	// resolved.
+	*inertia.Props
 }
 
 func (showPostPage) Component() string { return "Posts/Show" }
@@ -1079,6 +1089,8 @@ func TestInertiaOptionalPropsAndRenderPage(t *testing.T) {
 						Title:      "Hello",
 						Comments:   inertia.Optional(func(context.Context) (any, error) { return []string{"nice"}, nil }),
 						Ignored:    "secret",
+						postMeta:   postMeta{Title: "Posts"},
+						Props:      &inertia.Props{"related": func(context.Context) (any, error) { return 2, nil }},
 					})
 				})
 			},
@@ -1096,6 +1108,7 @@ func TestInertiaOptionalPropsAndRenderPage(t *testing.T) {
 		AssertProp("title", "Hello").
 		AssertProp("Author", "Taylor").
 		AssertProp("views", 3).
+		AssertProp("Props.related", 2).
 		AssertPropMissing("draft").
 		AssertPropMissing("comments").
 		AssertPropMissing("Ignored")

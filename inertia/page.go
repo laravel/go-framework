@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -53,6 +54,9 @@ type page struct {
 // Exported fields of the struct become page props using their json tag names
 // (or field names when untagged), and fields may hold any value or prop wrapper
 // such as [Defer], [Lazy], [Optional], [Merge], [Once], [Scroll], or [Live].
+// The fields of an embedded struct, or of a struct field tagged
+// `json:",embed"`, are props too, and as in [encoding/json] a field hides any
+// field of the same name deeper in an embedded struct.
 type Page interface {
 	Component() string
 }
@@ -105,34 +109,89 @@ func pageProps(p Page) Props {
 	return props
 }
 
-// collectStructProps adds a struct's exported fields to props, named as
-// their json tags name them, and the fields of an untagged embedded struct
-// as its own. Like encoding/json, it promotes the fields of an unexported
-// embedded struct, but not of a pointer to one.
+// collectStructProps adds the fields of the struct v that encoding/json
+// encodes to props, named as their json tags name them. Like encoding/json,
+// it promotes the fields of a struct, or pointer to one, embedded without a
+// JSON name, exported or not, or held by an exported field tagged
+// `json:",embed"`, and of the fields that share a name it keeps the
+// shallowest, or the one tagged among the shallowest, and otherwise none. A field behind a nil embedded
+// pointer, omitted as empty, or an unexported embedded struct with a JSON
+// name, whose value reflection can't read, still hides the deeper fields of
+// its name.
 func collectStructProps(props Props, v reflect.Value) {
-	for f, fv := range v.Fields() {
-		tag := f.Tag.Get("json")
-		name, opts, _ := strings.Cut(tag, ",")
-		promoted := f.Anonymous && f.Type.Kind() == reflect.Struct && name == ""
-		if (!f.IsExported() && !promoted) || tag == "-" {
+	type embedded struct {
+		t     reflect.Type
+		index []int
+		visit bool
+	}
+	type candidate struct {
+		index []int
+		opts  string
+		rank  int // twice the depth, plus one when untagged: the lowest wins
+		tied  bool
+		deref bool // an untagged embedded field, read through its pointer
+	}
+	candidates := map[string]candidate{}
+	// As in encoding/json, a struct embedded again is read without its own
+	// embedded structs, so a struct that embeds itself ends.
+	seen := map[reflect.Type]bool{v.Type(): true}
+	for queue := []embedded{{v.Type(), nil, true}}; len(queue) > 0; queue = queue[1:] {
+		at := queue[0]
+		for i := range at.t.NumField() {
+			f := at.t.Field(i)
+			tag := f.Tag.Get("json")
+			name, opts, _ := strings.Cut(tag, ",")
+			index := append(slices.Clip(at.index), i)
+			t := f.Type
+			if t.Kind() == reflect.Pointer {
+				t = t.Elem()
+			}
+			switch {
+			case tag == "-":
+			// An embed tag flattens a struct or an unnamed pointer to one, but
+			// a named pointer type stays one prop, as in the encoding/json (v1)
+			// API.
+			case name == "" && (f.Anonymous || opts == "embed" && f.IsExported() && (f.Type.Kind() == reflect.Struct || f.Type.Name() == "")) && t.Kind() == reflect.Struct:
+				if at.visit {
+					queue = append(queue, embedded{t, index, !seen[t]})
+				}
+				seen[t] = true
+			case f.IsExported() || f.Anonymous && t.Kind() == reflect.Struct:
+				rank := 2 * len(index)
+				if name == "" {
+					rank++
+				}
+				c := candidate{index: index, opts: opts, rank: rank, deref: f.Anonymous && name == ""}
+				name = cmp.Or(name, f.Name)
+				switch other, ok := candidates[name]; {
+				case !ok || rank < other.rank:
+					candidates[name] = c
+				case rank == other.rank:
+					other.tied = true
+					candidates[name] = other
+				}
+			}
+		}
+	}
+
+	for name, c := range candidates {
+		if c.tied {
 			continue
 		}
-		if f.Anonymous && name == "" {
-			if fv.Kind() == reflect.Pointer {
-				if fv.IsNil() {
-					continue
-				}
-				fv = fv.Elem()
-			}
-			if fv.Kind() == reflect.Struct {
-				collectStructProps(props, fv)
+		fv, err := v.FieldByIndexErr(c.index)
+		if err != nil || !fv.CanInterface() {
+			continue
+		}
+		if c.deref && fv.Kind() == reflect.Pointer {
+			if fv.IsNil() {
 				continue
 			}
+			fv = fv.Elem()
 		}
-		if (strings.Contains(opts, "omitzero") || strings.Contains(opts, "omitempty")) && fv.IsZero() {
+		if (strings.Contains(c.opts, "omitzero") || strings.Contains(c.opts, "omitempty")) && fv.IsZero() {
 			continue
 		}
-		props[cmp.Or(name, f.Name)] = fv.Interface()
+		props[name] = fv.Interface()
 	}
 }
 

@@ -221,7 +221,7 @@ If a page needs no props beyond your [shared data](#shared-data), you may omit t
 return inertia.Render("Dashboard")
 ```
 
-For pages whose props you want to type-check at compile time, define a struct with `json` tags and a `Component() string` method (satisfying `inertia.Page`), then return `inertia.RenderPage`. Struct fields may hold plain values or `*inertia.Prop` wrappers such as [`inertia.Defer`](#deferred-props), [`inertia.Lazy`](#lazy-deferred-and-other-props), or [`inertia.Optional`](#load-when-visible):
+For pages whose props you want to type-check at compile time, define a struct with `json` tags and a `Component() string` method (satisfying `inertia.Page`), then return `inertia.RenderPage`. The fields of an embedded struct, such as one your pages share, or of a struct field tagged `json:",embed"`, are props too, and as in `encoding/json`, a field of your page hides an embedded field with the same name. Unlike `encoding/json`, the `omitempty` and `omitzero` options leave out a field when it holds its type's zero value, without calling an `IsZero` method, and the `string` option is ignored. Struct fields may hold plain values or `*inertia.Prop` wrappers such as [`inertia.Defer`](#deferred-props), [`inertia.Lazy`](#lazy-deferred-and-other-props), or [`inertia.Optional`](#load-when-visible):
 
 ```go
 type ShowUserPage struct {
