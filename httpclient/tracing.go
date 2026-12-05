@@ -27,7 +27,7 @@ func startSpan(ctx context.Context, method string, u *url.URL, attempt int) (con
 	}
 	_, attrs := telemetry.MethodAttributes(method)
 	attrs = append(attrs,
-		attribute.String("url.full", spanURL(u)),
+		attribute.String("url.full", spanURL(ctx, u)),
 		attribute.String("server.address", u.Hostname()),
 	)
 	if port, err := strconv.Atoi(u.Port()); err == nil {
@@ -44,8 +44,12 @@ func startSpan(ctx context.Context, method string, u *url.URL, attempt int) (con
 
 // spanURL returns u for a span's url.full: without user info or a
 // fragment, and with each query string value replaced by REDACTED, keeping
-// the parameters' names.
-func spanURL(u *url.URL) string {
+// the parameters' names. When ctx came from [telemetry.SecretURL], spanURL
+// returns only the scheme and host.
+func spanURL(ctx context.Context, u *url.URL) string {
+	if telemetry.IsSecretURL(ctx) {
+		return originURL(u)
+	}
 	redacted := *u
 	redacted.User, redacted.Fragment, redacted.RawFragment = nil, "", ""
 	if redacted.RawQuery != "" {

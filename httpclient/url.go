@@ -1,9 +1,12 @@
 package httpclient
 
 import (
+	"context"
 	"fmt"
 	"net/url"
 	"strings"
+
+	"go.laravel.com/internal/telemetry"
 )
 
 // resolve returns the URL a request goes to: rawURL against the base URL,
@@ -127,4 +130,20 @@ func redact(rawURL string) string {
 	}
 
 	return rawURL
+}
+
+// originURL returns u with only its scheme and host, omitting credentials,
+// path, query string, and fragment when the URL itself is a secret.
+func originURL(u *url.URL) string {
+	return (&url.URL{Scheme: u.Scheme, Host: u.Host}).String()
+}
+
+// redactURL returns u for logs and connection errors, keeping only its scheme
+// and host when ctx came from [telemetry.SecretURL].
+func redactURL(ctx context.Context, u *url.URL) string {
+	if telemetry.IsSecretURL(ctx) {
+		return originURL(u)
+	}
+
+	return redact(u.String())
 }

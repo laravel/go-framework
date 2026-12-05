@@ -134,3 +134,20 @@ type localOnlyKey struct{}
 func LocalOnly(ctx context.Context) context.Context {
 	return context.WithValue(ctx, localOnlyKey{}, true)
 }
+
+type secretURLKey struct{}
+
+// SecretURL returns a copy of ctx for outgoing HTTP requests whose URL path
+// carries a secret, such as a Slack incoming webhook or interaction response
+// URL, so spans, debug logs, and connection errors keep only the scheme and
+// host.
+func SecretURL(ctx context.Context) context.Context {
+	return context.WithValue(ctx, secretURLKey{}, true)
+}
+
+// IsSecretURL reports whether ctx came from [SecretURL].
+func IsSecretURL(ctx context.Context) bool {
+	secret, _ := ctx.Value(secretURLKey{}).(bool)
+
+	return secret
+}

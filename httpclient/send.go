@@ -84,7 +84,7 @@ func (c *Client) send(ctx context.Context, method, rawURL string, streaming bool
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return sent{}, &ConnectionError{URL: redact(u.String()), Err: cause.Of(ctx)}
+			return sent{}, &ConnectionError{URL: redactURL(ctx, u), Err: cause.Of(ctx)}
 		case <-timer.C:
 		}
 	}
@@ -187,7 +187,7 @@ func (c *Client) attempt(ctx context.Context, client *http.Client, method string
 		done()
 	default:
 		watch.reset()
-		hres.Body = &idleBody{ReadCloser: hres.Body, ctx: attemptCtx, url: redact(u.String()), done: done, watch: watch}
+		hres.Body = &idleBody{ReadCloser: hres.Body, ctx: attemptCtx, url: redactURL(ctx, u), done: done, watch: watch}
 	}
 	c.log(ctx, req, res.Status, nil, started)
 
@@ -206,7 +206,7 @@ func (c *Client) attempt(ctx context.Context, client *http.Client, method string
 func (c *Client) request(ctx context.Context, method string, u *url.URL, body *outgoing) (*http.Request, error) {
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), nil)
 	if err != nil {
-		return nil, invalidError{fmt.Errorf("httpclient: the request to %s can't be made: %w", redact(u.String()), err)}
+		return nil, invalidError{fmt.Errorf("httpclient: the request to %s can't be made: %w", redactURL(ctx, u), err)}
 	}
 	req.Header = c.header.Clone()
 	telemetry.Propagator.Inject(ctx, propagation.HeaderCarrier(req.Header))
@@ -259,7 +259,7 @@ func connectionError(ctx, attemptCtx context.Context, u *url.URL, err error) err
 		return err
 	}
 
-	failed := &ConnectionError{URL: redact(u.String()), Err: err}
+	failed := &ConnectionError{URL: redactURL(ctx, u), Err: err}
 	var netErr net.Error
 	switch {
 	case ctx.Err() != nil:
@@ -277,7 +277,7 @@ func connectionError(ctx, attemptCtx context.Context, u *url.URL, err error) err
 func (c *Client) log(ctx context.Context, req *http.Request, status int, err error, started time.Time) {
 	elapsed := time.Since(started)
 	durationMS := float64(elapsed.Microseconds()) / 1000
-	target := req.Method + " " + redact(req.URL.String())
+	target := req.Method + " " + redactURL(ctx, req.URL)
 	if err != nil {
 		c.logger.DebugContext(ctx, target+" failed", "error", err, "duration_ms", durationMS)
 		return

@@ -23,6 +23,7 @@ import (
 	"go.laravel.com/queue"
 
 	"go.laravel.com/internal/scope"
+	"go.laravel.com/internal/telemetry"
 )
 
 // Action defines the behavior of an interactive [Button] or menu in a Slack
@@ -147,7 +148,7 @@ func (i *Interaction) post(ctx context.Context, body []byte) error {
 	if i.responseURL == "" {
 		return errors.New("slack: the interaction has no response URL to reply to")
 	}
-	res, err := client(config.From(ctx).Slack).Body(body, "application/json; charset=utf-8").Post(ctx, i.responseURL)
+	res, err := client(config.From(ctx).Slack).Body(body, "application/json; charset=utf-8").Post(telemetry.SecretURL(ctx), i.responseURL)
 	if err != nil {
 		return errors.New("slack: couldn't send the reply to Slack: no response arrived")
 	}

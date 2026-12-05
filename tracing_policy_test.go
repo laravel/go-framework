@@ -38,12 +38,14 @@ import (
 	"go.laravel.com/mail"
 	"go.laravel.com/mail/resend"
 	"go.laravel.com/mail/ses"
+	"go.laravel.com/notification"
 	"go.laravel.com/process"
 	"go.laravel.com/processtest"
 	"go.laravel.com/queue"
 	"go.laravel.com/redis"
 	"go.laravel.com/routing"
 	"go.laravel.com/schedule"
+	"go.laravel.com/slack"
 	"go.laravel.com/sms"
 	"go.laravel.com/web"
 )
@@ -70,6 +72,16 @@ type leakMail struct{}
 
 func (leakMail) Build() mail.Message {
 	return mail.Message{Subject: markerSubject, HTML: "<p>" + markerBody + "</p>", Text: markerBody}
+}
+
+type slackPolicyTarget struct{ webhook string }
+
+func (t slackPolicyTarget) SlackRoute() slack.Route { return slack.Route{Webhook: t.webhook} }
+
+type slackPolicyNotice struct{}
+
+func (slackPolicyNotice) Messages(slackPolicyTarget) (notification.Messages, error) {
+	return notification.Messages{Channels: []any{slack.Message{Text: "Hi"}}}, nil
 }
 
 // echoingProvider rejects every request to Resend's, SES's, and Telnyx's
@@ -594,6 +606,21 @@ var conformance = []conformanceRow{
 		},
 		span: "GET /import", kind: trace.SpanKindServer,
 		failed: true, errorType: "timeout", description: "the process timed out",
+	},
+	{
+		name: "a Slack webhook post",
+		setup: onRoute("/slack", func(r *web.Request) *web.Response {
+			if err := notification.Send(r, slackPolicyNotice{}, slackPolicyTarget{webhook: "https://hooks.slack.com/services/T0/B0/" + markerQuery}); err != nil {
+				return web.Fail(err)
+			}
+			return web.NoContent()
+		}),
+		run: func(_ *testing.T, client *laraveltest.Client) {
+			httpclienttest.New(client).Respond("hooks.slack.com/*", httpclienttest.Text("ok"))
+			client.Get("/slack")
+		},
+		span: "POST", kind: trace.SpanKindClient,
+		attrs: map[string]string{"http.request.method": "POST", "url.full": "https://hooks.slack.com", "server.address": "hooks.slack.com", "server.port": "443", "http.response.status_code": "200"},
 	},
 	{
 		name: "a job that fails without an error",
