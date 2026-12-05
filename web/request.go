@@ -70,6 +70,9 @@ type pipeline struct {
 
 	// bag is the error bag that the request's last ValidateIn chose.
 	bag string
+	// precognitive reports whether middleware marked the request as a
+	// Precognition validation request.
+	precognitive bool
 	// failure is the error that the request's response rendered, for the
 	// request's span.
 	failure error
@@ -430,6 +433,28 @@ func (r *Request) IsPrefetch() bool {
 	return strings.EqualFold(r.Header.Get("X-Moz"), "prefetch") ||
 		strings.EqualFold(r.Header.Get("Purpose"), "prefetch") ||
 		strings.EqualFold(strings.TrimSpace(purpose), "prefetch")
+}
+
+// IsAttemptingPrecognition reports whether the request carries the
+// Precognition: true header, matching Laravel's
+// Request::isAttemptingPrecognition.
+func (r *Request) IsAttemptingPrecognition() bool {
+	return r.Header.Get("Precognition") == "true"
+}
+
+// IsPrecognitive reports whether middleware marked r as a Precognition
+// validation request, matching Laravel's Request::isPrecognitive. A
+// Precognition header alone has no effect until
+// [go.laravel.com/middleware.HandlePrecognitiveRequests] enables it.
+func (r *Request) IsPrecognitive() bool {
+	return r.state.precognitive
+}
+
+// SetPrecognitive marks whether r is handled as a Precognition validation
+// request. [go.laravel.com/middleware.HandlePrecognitiveRequests] calls
+// SetPrecognitive when a request attempts precognition.
+func (r *Request) SetPrecognitive(precognitive bool) {
+	r.state.precognitive = precognitive
 }
 
 // ExpectsJSON reports whether the client expects a JSON response: the matched
