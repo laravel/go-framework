@@ -302,7 +302,7 @@ func (v Validator) Validate(ctx context.Context, in Input) (Errors, error) {
 		v.Rules = forTarget(in.Target, in.Fields...)
 	}
 
-	run, err := v.prepare(in, rv)
+	run, err := v.prepare(ctx, in, rv)
 	if err != nil {
 		return nil, err
 	}
@@ -455,8 +455,10 @@ func (v Validator) Validate(ctx context.Context, in Input) (Errors, error) {
 
 // prepare returns a run over in with v's rules (or the root struct's) and the
 // rules of every embedded and nested struct inside in.Target.
-func (v Validator) prepare(in Input, rv reflect.Value) (*run, error) {
+func (v Validator) prepare(ctx context.Context, in Input, rv reflect.Value) (*run, error) {
 	run := newRun(in)
+	run.ctx = ctx
+	run.messages = resolveMessages(ctx)
 	own := v.Rules
 	t := rv.Elem().Type()
 	run.checkSchemaCached(t, own.set)
@@ -555,6 +557,8 @@ type omittedCheckState struct {
 
 // run is one call to Validate.
 type run struct {
+	ctx                      context.Context
+	messages                 Messages
 	groups                   []ruleGroupEntry
 	labels                   []scopedText
 	invalidMsgs              []scopedText

@@ -32,6 +32,7 @@
 - [Validating lists](#validating-lists)
     - [Contains and distinct](#contains-and-distinct)
 - [Custom messages and labels](#custom-messages-and-labels)
+    - [Translating the default messages](#translating-messages)
 - [Custom rules](#custom-rules)
     - [Querying the database](#querying-the-database)
 - [Validating data without a request](#validating-data-without-a-request)
@@ -1654,6 +1655,31 @@ func (f *StoreTickets) Rules() validation.Rules {
 ```
 
 `Invalid` only replaces the message for a value that doesn't fit the field's type. Failures of the rules you give the field, like `Required` or `Max`, keep their own messages.
+
+<a name="translating-messages"></a>
+### Translating the default messages
+
+To replace Laravel's built-in English messages across your whole application (for example, to localize validation errors), implement `validation.Messages` and pass it to `laravel.Options.ValidationMessages`:
+
+```go
+type turkish map[string]string
+
+func (m turkish) Message(_ context.Context, key string) (string, bool) {
+	text, ok := m[key]
+	return text, ok
+}
+```
+
+```go
+laravel.Options{
+	ValidationMessages: turkish{
+		"required":   ":attribute alanı zorunludur.",
+		"min.string": ":attribute en az :min karakter olmalıdır.",
+	},
+}
+```
+
+For size rules (`min`, `max`, `between`, `size`, `gt`, `gte`, `lt`, `lte`), Laravel looks up `<rule>.<kind>` first (such as `"min.string"`, `"min.numeric"`, `"min.file"`, or `"min.array"`) and then `<rule>` (`"min"`). Returning `false` falls back to Laravel's built-in English message for that key. A message chained onto a rule with `.Message(...)` still takes priority over `ValidationMessages`.
 
 <a name="custom-rules"></a>
 ## Custom rules

@@ -30,6 +30,7 @@ import (
 	"go.laravel.com/sms"
 	"go.laravel.com/storage"
 	"go.laravel.com/urls"
+	"go.laravel.com/validation"
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/vite"
 	"go.laravel.com/web"
@@ -115,6 +116,10 @@ func (a *appScope) Lottery() lottery.Results {
 
 func (a *appScope) PasswordRule() rule.PasswordRule {
 	return a.app.passwordRule
+}
+
+func (a *appScope) ValidationMessages() validation.Messages {
+	return a.app.validationMessages
 }
 
 func (a *appScope) Redis() *redis.Connections {

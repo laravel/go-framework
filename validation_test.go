@@ -726,3 +726,174 @@ func TestTransformPreservesOldInputAndQueriesDatabaseWithTransformedValues(t *te
 		"email": "TAYLOR@EXAMPLE.COM",
 	}).AssertOK().AssertSee("taylor@example.com")
 }
+
+type mapValidationMessages map[string]string
+
+func (m mapValidationMessages) Message(_ context.Context, key string) (string, bool) {
+	text, ok := m[key]
+
+	return text, ok
+}
+
+type localeKey struct{}
+
+type localeValidationMessages map[string]map[string]string
+
+func (m localeValidationMessages) Message(ctx context.Context, key string) (string, bool) {
+	locale, _ := ctx.Value(localeKey{}).(string)
+	text, ok := m[locale][key]
+
+	return text, ok
+}
+
+type nestedAddressForm struct {
+	City string `json:"city"`
+}
+
+func (f *nestedAddressForm) Rules() validation.Rules {
+	return validation.For(f, rule.Field(&f.City, rule.Required))
+}
+
+func TestValidationMessages(t *testing.T) {
+	t.Run("map messages, kind-specific keys, fallback, custom rule message, and nested struct", func(t *testing.T) {
+		client := laraveltest.New(t, laravel.Options{
+			ValidationMessages: mapValidationMessages{
+				"required":   ":attribute alanı zorunludur.",
+				"min.string": ":attribute en az :min karakter olmalı.",
+			},
+		})
+
+		type form struct {
+			Email   string            `json:"email"`
+			Name    string            `json:"name"`
+			Age     int               `json:"age"`
+			Website string            `json:"website"`
+			Custom  string            `json:"custom"`
+			Address nestedAddressForm `json:"address"`
+		}
+		f := form{
+			Email:   "",
+			Name:    "ab",
+			Age:     2,
+			Website: "not-a-url",
+			Custom:  "",
+			Address: nestedAddressForm{City: ""},
+		}
+		errs, err := validation.Validate(client.Context(), &f,
+			rule.Field(&f.Email, rule.Required),
+			rule.Field(&f.Name, rule.Min(3)),
+			rule.Field(&f.Age, rule.Min(3)),
+			rule.Field(&f.Website, rule.URL),
+			rule.Field(&f.Custom, rule.Required.Message("özel")),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		want := map[string]string{
+			"email":        "email alanı zorunludur.",
+			"name":         "name en az 3 karakter olmalı.",
+			"age":          "The age field must be at least 3.",
+			"website":      "The website field must be a valid URL.",
+			"custom":       "özel",
+			"address.city": "address.city alanı zorunludur.",
+		}
+		for field, wantMsg := range want {
+			msgs := errs.Messages(field)
+			if len(msgs) != 1 || msgs[0] != wantMsg {
+				t.Errorf("%s messages = %q, want [%q]", field, msgs, wantMsg)
+			}
+		}
+	})
+
+	t.Run("generic rule key used when kind-specific key is absent", func(t *testing.T) {
+		client := laraveltest.New(t, laravel.Options{
+			ValidationMessages: mapValidationMessages{
+				"min": ":attribute en az :min olmalı.",
+			},
+		})
+
+		type form struct {
+			Name string `json:"name"`
+		}
+		f := form{Name: "ab"}
+		errs, err := validation.Validate(client.Context(), &f, rule.Field(&f.Name, rule.Min(3)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if msgs := errs.Messages("name"); len(msgs) != 1 || msgs[0] != "name en az 3 olmalı." {
+			t.Errorf("name messages = %q, want [%q]", msgs, "name en az 3 olmalı.")
+		}
+	})
+
+	t.Run("Message reads locale from context", func(t *testing.T) {
+		client := laraveltest.New(t, laravel.Options{
+			ValidationMessages: localeValidationMessages{
+				"tr": {"required": ":attribute gerekli."},
+				"de": {"required": ":attribute ist erforderlich."},
+			},
+		})
+
+		type form struct {
+			Email string `json:"email"`
+		}
+		for locale, want := range map[string]string{
+			"tr": "email gerekli.",
+			"de": "email ist erforderlich.",
+		} {
+			f := form{}
+			ctx := context.WithValue(client.Context(), localeKey{}, locale)
+			errs, err := validation.Validate(ctx, &f, rule.Field(&f.Email, rule.Required))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if msgs := errs.Messages("email"); len(msgs) != 1 || msgs[0] != want {
+				t.Errorf("locale %q messages = %q, want [%q]", locale, msgs, want)
+			}
+		}
+	})
+
+	t.Run("type mismatch in HTTP Validate uses translated integer message", func(t *testing.T) {
+		type ageForm struct {
+			Age int `json:"age"`
+		}
+
+		client := laraveltest.New(t, laravel.Options{
+			ValidationMessages: mapValidationMessages{
+				"integer": ":attribute bir tam sayı olmalı.",
+			},
+			Routes: laravel.Routes{
+				API: func(route *routing.Router, _ *config.Config) {
+					route.Post("/age", func(r *web.Request) *web.Response {
+						var form ageForm
+						if err := r.ValidateInto(&form, rule.Field(&form.Age, rule.Required)); err != nil {
+							return web.Fail(err)
+						}
+
+						return web.NoContent()
+					})
+				},
+			},
+		})
+
+		client.PostJSON("/api/age", map[string]any{"age": "abc"}).
+			AssertStatus(http.StatusUnprocessableEntity).
+			AssertJSONPath("errors.age", []string{"age bir tam sayı olmalı."})
+	})
+
+	t.Run("nil ValidationMessages preserves English defaults", func(t *testing.T) {
+		client := laraveltest.New(t, laravel.Options{})
+
+		type form struct {
+			Email string `json:"email"`
+		}
+		f := form{}
+		errs, err := validation.Validate(client.Context(), &f, rule.Field(&f.Email, rule.Required))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if msgs := errs.Messages("email"); len(msgs) != 1 || msgs[0] != "The email field is required." {
+			t.Errorf("nil messages = %q, want default English", msgs)
+		}
+	})
+}
