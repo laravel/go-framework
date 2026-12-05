@@ -32,6 +32,7 @@ import (
 	"github.com/redis/go-redis/v9/logging"
 
 	"go.laravel.com/config"
+	"go.laravel.com/internal/fake"
 	"go.laravel.com/internal/scope"
 )
 
@@ -107,6 +108,7 @@ type Connections struct {
 	servers  map[string]config.RedisConnection
 	clients  map[string]Client
 	replaced []Client
+	fake     fake.Slot[Fake]
 }
 
 // New creates a [Connections] registry from the servers configured in cfg.
@@ -125,6 +127,10 @@ func New(cfg config.Redis) *Connections {
 // Client returns an error if no connection with that name is configured or if
 // the connection's settings are invalid.
 func (c *Connections) Client(name string) (Client, error) {
+	if f, faked := c.fake.Get(); faked {
+		return f.Client(name)
+	}
+
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -155,6 +161,12 @@ func (c *Connections) Client(name string) (Client, error) {
 // stores. Passing the same settings that name already uses keeps the existing
 // client and its connection pool.
 func (c *Connections) Add(name string, server config.RedisConnection) {
+	if f, faked := c.fake.Get(); faked {
+		f.Add(name, server)
+
+		return
+	}
+
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -173,6 +185,12 @@ func (c *Connections) Add(name string, server config.RedisConnection) {
 // a connection only after nothing uses it. Remove returns any error from
 // closing the client.
 func (c *Connections) Remove(name string) error {
+	if f, faked := c.fake.Get(); faked {
+		f.Remove(name)
+
+		return nil
+	}
+
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
