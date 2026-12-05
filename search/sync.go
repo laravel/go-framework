@@ -293,7 +293,9 @@ func (ix *index) eachChunk(ctx context.Context, q *db.Query, fn func(keys []any)
 	for {
 		page := q
 		if last != nil {
-			page = page.Where(ix.keyColumn(), ">", last)
+			page = page.Scope(func(q *db.Query) *db.Query {
+				return q.Where(ix.keyColumn(), ">", last)
+			})
 		}
 		chunk, err := ix.keys(ctx, page)
 		if err != nil || len(chunk) == 0 {
