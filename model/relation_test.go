@@ -2024,42 +2024,6 @@ func TestGroupedRelationQueriesIgnoreOrderBy(t *testing.T) {
 			}
 		})
 
-		t.Run("WhereHasAndWhereDoesntHave", func(t *testing.T) {
-			hasUsers, err := model.Query[orderedArticlesUser]().
-				WhereHas("recent_articles", func(q *model.Builder[Article]) *model.Builder[Article] {
-					return q.Distinct()
-				}).
-				OrderBy("name").
-				Get(ctx)
-			if err != nil {
-				t.Fatalf("WhereHas on ordered relation failed: %v", err)
-			}
-			gotHas := make([]string, len(hasUsers))
-			for i, u := range hasUsers {
-				gotHas[i] = u.Name
-			}
-			if diff := cmp.Diff([]string{"Abigail", "Taylor"}, gotHas); diff != "" {
-				t.Errorf("WhereHas users differ (-want +got):\n%s", diff)
-			}
-
-			doesntHaveUsers, err := model.Query[orderedArticlesUser]().
-				WhereDoesntHave("recent_articles", func(q *model.Builder[Article]) *model.Builder[Article] {
-					return q.Distinct()
-				}).
-				OrderBy("name").
-				Get(ctx)
-			if err != nil {
-				t.Fatalf("WhereDoesntHave on ordered relation failed: %v", err)
-			}
-			gotDoesnt := make([]string, len(doesntHaveUsers))
-			for i, u := range doesntHaveUsers {
-				gotDoesnt[i] = u.Name
-			}
-			if diff := cmp.Diff([]string{"Nuno"}, gotDoesnt); diff != "" {
-				t.Errorf("WhereDoesntHave users differ (-want +got):\n%s", diff)
-			}
-		})
-
 		t.Run("WhereHas and WhereDoesntHave", func(t *testing.T) {
 			distinct := func(q *model.Builder[Article]) *model.Builder[Article] { return q.Distinct() }
 			for name, test := range map[string]struct {
