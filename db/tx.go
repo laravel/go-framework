@@ -426,7 +426,10 @@ func (d *DB) guard(ctx context.Context) {
 // rolling back either the savepoint or the outer transaction discards it.
 // Outside a transaction, AfterCommit invokes fn immediately and returns its
 // error. Registered callbacks run in registration order with ctx bound outside
-// the transaction (see [Outside]), stopping at the first error. [Transaction]
+// the transaction (see [Outside]), stopping at the first error. A held
+// callback's ctx keeps ctx's values but not its cancellation or deadline, so
+// it runs even when the code that registered it has returned and canceled
+// ctx by the commit. [Transaction]
 // reports that error as an [*AfterCommitError] and returns nil, whereas
 // [DB.Commit] returns it directly.
 //
@@ -437,7 +440,7 @@ func AfterCommit(ctx context.Context, fn func(ctx context.Context) error) error 
 	if conn == nil || conn.tx == nil {
 		return fn(ctx)
 	}
-	now, err := conn.tx.frame.hold(work{ctx: ctx, fn: fn})
+	now, err := conn.tx.frame.hold(work{ctx: context.WithoutCancel(ctx), fn: fn})
 	if err != nil || !now {
 		return err
 	}

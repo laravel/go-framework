@@ -760,7 +760,7 @@ err := db.Transaction(ctx, func(ctx context.Context) error {
 })
 ```
 
-Here `app/store` stands for a package of your own. When no transaction is active, the function runs immediately. If the transaction rolls back, Laravel discards it. Inside a savepoint, the function waits until the outermost transaction commits.
+Here `app/store` stands for a package of your own. When no transaction is active, the function runs immediately. If the transaction rolls back, Laravel discards it. Inside a savepoint, the function waits until the outermost transaction commits. It runs even if the `ctx` that registered it was canceled before the commit (for example, by a timeout or when [`task.Run`](tasks.md#running-work-concurrently) returns); its `ctx` keeps the values of the one that registered it, without the cancellation.
 
 If a held function fails, the data is already committed, so there's nothing for the caller to undo. `Transaction` [reports](errors.md#reporting-and-carrying-on) the error as a `*db.AfterCommitError` and returns `nil`, and the held functions after the failed one don't run.
 
