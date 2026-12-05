@@ -79,3 +79,16 @@ func TestTLSChecksTheCertificateAgainstTheURLsHost(t *testing.T) {
 		t.Error("the client sent no TLS hello")
 	}
 }
+
+func TestAUnixSocketOptionDialsTheSocket(t *testing.T) {
+	conn, err := db.Open(db.Config{URL: "mysql://root@localhost/app?unix_socket=/nonexistent/mysql.sock"}, mysql.Driver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	// Nothing listens there: a failed dial names the socket.
+	if _, err := conn.Exec(t.Context(), "select 1"); err == nil || !strings.Contains(err.Error(), "dial unix /nonexistent/mysql.sock") {
+		t.Errorf("Exec failed with %v, want it to dial /nonexistent/mysql.sock", err)
+	}
+}
