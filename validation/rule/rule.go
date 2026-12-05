@@ -244,6 +244,116 @@ func (w whenGroup) UnwrapRules() []validation.Rule {
 	return w.rules
 }
 
+// AnyOf passes when the field satisfies every rule of at least one of the
+// alternatives, like Laravel's Rule::anyOf. A field that may be an email address
+// or a phone number:
+//
+//	rule.Field(&f.Contact, rule.Required, rule.AnyOf(
+//		[]validation.Rule{rule.Email},
+//		[]validation.Rule{rule.Regex(`^\+[1-9][0-9]{7,14}$`)},
+//	))
+//
+// A field that fails every alternative reports a single "any_of" message.
+// Like other rules, AnyOf is skipped for a missing or blank field, so pair it
+// with [Required] when the field must be present. Alternatives may not contain
+// [Each].
+func AnyOf(alternatives ...[]validation.Rule) AnyOfRule {
+	cloned := make([][]validation.Rule, len(alternatives))
+	for i, rules := range alternatives {
+		cloned[i] = flatten(rules)
+	}
+
+	return AnyOfRule{alternatives: cloned}
+}
+
+// AnyOfRule is the [validation.Rule] for [AnyOf].
+type AnyOfRule struct {
+	alternatives [][]validation.Rule
+	message      string
+}
+
+// Message returns a copy of a that reports text when every alternative fails.
+func (a AnyOfRule) Message(text string) AnyOfRule {
+	a.message = text
+
+	return a
+}
+
+// Validate checks f against each alternative in order and stops at the first
+// one that passes. An error that is not a [*validation.Failure] aborts
+// validation.
+func (a AnyOfRule) Validate(ctx context.Context, f validation.Field) error {
+	for _, rules := range a.alternatives {
+		passed, err := allPass(ctx, f, rules)
+		if err != nil {
+			return err
+		}
+		if passed {
+			return nil
+		}
+	}
+
+	return &validation.Failure{Rule: "any_of", Message: a.message}
+}
+
+// ResolveField resolves the sibling field references of the rules inside a,
+// such as [Same], during [validation.For].
+func (a AnyOfRule) ResolveField(resolve func(ptr any) string) validation.Rule {
+	resolved := make([][]validation.Rule, len(a.alternatives))
+	for i, rules := range a.alternatives {
+		resolved[i] = make([]validation.Rule, len(rules))
+		for j, r := range rules {
+			if resolver, ok := r.(interface {
+				ResolveField(func(ptr any) string) validation.Rule
+			}); ok {
+				r = resolver.ResolveField(resolve)
+			}
+			resolved[i][j] = r
+		}
+	}
+	a.alternatives = resolved
+
+	return a
+}
+
+// flatten copies rules, dropping nil rules and expanding groups such as
+// [When], and panics on [Each], which only works inside [validation.For].
+func flatten(rules []validation.Rule) []validation.Rule {
+	out := make([]validation.Rule, 0, len(rules))
+	for _, r := range rules {
+		switch r := r.(type) {
+		case nil:
+		case EachRule:
+			panic("validation: rule.Each can't be used inside rule.AnyOf")
+		case interface{ UnwrapRules() []validation.Rule }:
+			out = append(out, flatten(r.UnwrapRules())...)
+		default:
+			out = append(out, r)
+		}
+	}
+
+	return out
+}
+
+// allPass reports whether f satisfies every rule. It returns an error only
+// when a rule fails with something other than a [*validation.Failure].
+func allPass(ctx context.Context, f validation.Field, rules []validation.Rule) (bool, error) {
+	for _, r := range rules {
+		err := r.Validate(ctx, f)
+		if err == nil {
+			continue
+		}
+		var failure *validation.Failure
+		if !errors.As(err, &failure) {
+			return false, err
+		}
+
+		return false, nil
+	}
+
+	return true, nil
+}
+
 // Message wraps any [validation.Rule] so its failure reports text instead of
 // its default message. Built-in rules also provide a .Message(text) method
 // directly.

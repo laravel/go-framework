@@ -28,6 +28,7 @@
     - [Current password](#current-password)
     - [Files](#files)
 - [Conditional rules](#conditional-rules)
+    - [Any of several rules](#any-of-several-rules)
 - [Nested objects](#nested-objects)
 - [Validating lists](#validating-lists)
     - [Contains and distinct](#contains-and-distinct)
@@ -1448,6 +1449,20 @@ rule.Field(&f.Phone,
 	rule.When(f.Billing != nil && f.Billing.Country == "US", rule.Required),
 )
 ```
+
+<a name="any-of-several-rules"></a>
+### Any of several rules
+
+Sometimes a field may take one of several shapes. For example, a contact field may hold an email address or a phone number. Pass each set of rules to `rule.AnyOf`, and the field passes when it meets every rule of at least one set:
+
+```go
+rule.Field(&f.Contact, rule.Required, rule.AnyOf(
+	[]validation.Rule{rule.Email},
+	[]validation.Rule{rule.Regex(`^\+[1-9][0-9]{7,14}$`)},
+))
+```
+
+A field that fails every set reports one message, "The contact field is invalid." Call `Message` on the rule to replace it. Like most rules, `rule.AnyOf` is skipped when the field is missing or blank, so add `rule.Required` when the field must be filled in. A set may contain `rule.When`, but not `rule.Each`.
 
 <a name="nested-objects"></a>
 ## Nested objects
