@@ -350,8 +350,10 @@ func migrateOnce(databaseURL string, options *laravel.Options, schema *db.Schema
 	}).err
 }
 
-// migrationScope lets migrations run by laraveltest read config.From(ctx)
-// and db.From(ctx) before the full application is built.
+// migrationScope lets migrations run by laraveltest read config.From(ctx),
+// db.From(ctx), and date.Now(ctx) before the full application is built.
+// Migrations run before any test can stop its clock, so they read the
+// system's time, as they do under the migrate command.
 type migrationScope struct {
 	cfg *config.Config
 	db  *db.DB
@@ -359,6 +361,7 @@ type migrationScope struct {
 
 func (s migrationScope) Config() *config.Config { return s.cfg }
 func (s migrationScope) DB() *db.DB             { return s.db }
+func (migrationScope) Clock() *scope.Clock      { return new(scope.Clock) }
 
 func migrationContext(cfg *config.Config, conn *db.DB) context.Context {
 	return scope.With(context.Background(), migrationScope{cfg: cfg, db: conn})

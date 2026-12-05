@@ -23,6 +23,7 @@ import (
 
 	laravel "go.laravel.com"
 	"go.laravel.com/config"
+	"go.laravel.com/date"
 	"go.laravel.com/db"
 	"go.laravel.com/db/mysql"
 	"go.laravel.com/db/postgres"
@@ -725,6 +726,29 @@ func TestRefreshDatabaseMigrationsCanReadConfigFromContext(t *testing.T) {
 	laraveltest.New(t, options, laraveltest.RefreshDatabase)
 	if appName == "" {
 		t.Error("migration did not receive config from ctx")
+	}
+}
+
+func TestRefreshDatabaseMigrationsCanReadTheClockFromContext(t *testing.T) {
+	var now time.Time
+	cfg := config.Default()
+	cfg.Database.URL = "sqlite::memory:"
+	options := laravel.Options{
+		Config:  cfg,
+		Drivers: []db.Driver{sqlite.Driver},
+		Migrations: []db.Migration{
+			{
+				Name: "001_read_clock",
+				Run: func(ctx context.Context) error {
+					now = date.Now(ctx)
+					return nil
+				},
+			},
+		},
+	}
+	laraveltest.New(t, options, laraveltest.RefreshDatabase)
+	if now.IsZero() {
+		t.Error("migration did not read the time from ctx")
 	}
 }
 
