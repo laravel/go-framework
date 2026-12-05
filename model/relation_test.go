@@ -757,6 +757,69 @@ func TestOfManyPicksOneRelatedModel(t *testing.T) {
 	})
 }
 
+func TestOfManyFiltersMatchThePickedModel(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		related(t, conn)
+
+		picks := map[string]func(User) *Article{
+			"latest_article":   func(u User) *Article { return u.LatestArticle },
+			"least_voted":      func(u User) *Article { return u.LeastVoted },
+			"latest_unpopular": func(u User) *Article { return u.LatestUnpopular },
+			"last_edited":      func(u User) *Article { return u.LastEdited },
+		}
+		for relation, pick := range picks {
+			users, err := model.Query[User]().With(relation).OrderBy("name").Get(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			keep := func(match func(*Article) bool) []string {
+				kept := []string{}
+				for _, user := range users {
+					if match(pick(user)) {
+						kept = append(kept, user.Name)
+					}
+				}
+				return kept
+			}
+
+			has, err := model.Query[User]().Has(relation).OrderBy("name").Get(ctx)
+			if diff := cmp.Diff(keep(func(a *Article) bool { return a != nil }), names(has, userName)); err != nil || diff != "" {
+				t.Errorf("Has(%s) (%v) (-want +got):\n%s", relation, err, diff)
+			}
+			doesntHave, err := model.Query[User]().DoesntHave(relation).OrderBy("name").Get(ctx)
+			if diff := cmp.Diff(keep(func(a *Article) bool { return a == nil }), names(doesntHave, userName)); err != nil || diff != "" {
+				t.Errorf("DoesntHave(%s) (%v) (-want +got):\n%s", relation, err, diff)
+			}
+			for _, title := range []string{"Hello", "Second", "Guest"} {
+				titled := model.Query[User]().WhereHas(relation, func(q *model.Builder[Article]) *model.Builder[Article] {
+					return q.Where("title", "=", title)
+				})
+				got, err := titled.OrderBy("name").Get(ctx)
+				if diff := cmp.Diff(keep(func(a *Article) bool { return a != nil && a.Title == title }), names(got, userName)); err != nil || diff != "" {
+					t.Errorf("WhereHas(%s, title %s) (%v) (-want +got):\n%s", relation, title, err, diff)
+				}
+
+				// The pick reads each user's own articles, so the database
+				// finds them by the user's key instead of ranking every
+				// article.
+				sql, _, err := titled.ToSQL(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(strings.NewReplacer(`"`, "", "`", "").Replace(sql), "modeltest_articles.user_id = modeltest_users.id") {
+					t.Errorf("WhereHas(%s) picks among every user's articles: %s", relation, sql)
+				}
+			}
+		}
+
+		withComment, err := model.Query[User]().Has("latest_comment").OrderBy("name").Get(ctx)
+		if diff := cmp.Diff([]string{"Abigail", "Taylor"}, names(withComment, userName)); err != nil || diff != "" {
+			t.Errorf("Has(latest_comment) (%v) (-want +got):\n%s", err, diff)
+		}
+	})
+}
+
 func TestThroughRelationshipsReachModelsThroughAnother(t *testing.T) {
 	each(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())

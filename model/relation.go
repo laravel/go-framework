@@ -457,21 +457,59 @@ func (r *relation) rows(parent, related *schema, keys []any) *db.Query {
 	}
 
 	remote := r.keys(parent, related).remote
+	picked := q
+	if keys != nil {
+		picked = picked.WhereIn(remote, keys)
+	}
+
+	return q.WhereIn(related.table+"."+related.key.Column, r.pick(picked, related).Limit(1).LimitPer(remote))
+}
+
+// rowsOf starts a query of the related rows that r holds for the parent row
+// that local, a column of the outer query, refers to. With of_many, it picks
+// that parent's row from that parent's rows alone, so the database finds them
+// by the parent's key instead of numbering every row of the related table.
+// Only the pick refers to the parent: PostgreSQL turns a query whose own rows
+// refer to it into a join of every parent with every related row.
+func (r *relation) rowsOf(parent, related *schema, local string) *db.Query {
+	q := r.scoped(r.base(parent, related), related)
+	own := q.WhereColumn(r.keys(parent, related).remote, "=", local)
+	if r.ofMany == nil {
+		return own
+	}
+
+	return q.Where(related.table+"."+related.key.Column, "=", r.pick(own, related).Limit(1))
+}
+
+// pick selects the keys of q's rows in the order that r's of_many picks one
+// of them by: its column, then the key, in the same direction.
+func (r *relation) pick(q *db.Query, related *schema) *db.Query {
 	key := related.table + "." + related.key.Column
 	order := (*db.Query).OrderBy
 	if r.ofMany.desc {
 		order = (*db.Query).OrderByDesc
 	}
 	picked := q.Select(key)
-	if keys != nil {
-		picked = picked.WhereIn(remote, keys)
-	}
 	if r.ofMany.column != "" {
 		column := related.column(r.ofMany.column)
 		picked = order(picked.WhereNotNull(column), column)
 	}
 
-	return q.WhereIn(key, order(picked, key).Limit(1).LimitPer(remote))
+	return order(picked, key)
+}
+
+// reads reports whether a query of r's related rows reads table.
+func (r *relation) reads(parent, related *schema, table string) bool {
+	if related.table == table {
+		return true
+	}
+	if r.kind == hasOneThrough {
+		_, intermediate, _ := r.hops(parent, related)
+
+		return intermediate.table == table
+	}
+
+	return false
 }
 
 // scoped returns q, a query of r's related rows, with the clauses of the
@@ -630,20 +668,38 @@ func (s *schema) has(q *db.Query, path []string, exists bool, query constraint, 
 	}
 	related := schemaFor(r.related)
 	k := r.keys(s, related)
+	local := s.table + "." + k.local
 
+	// An of_many relationship picks each parent's row among that parent's
+	// rows, in a subquery that refers to the outer query. MariaDB's derived
+	// tables can't refer to it, so the condition is a plain EXISTS. A
+	// relationship that reads the parent's table would hide the outer one,
+	// so it picks among every parent's rows instead.
+	correlated := r.ofMany != nil && !r.reads(s, related, s.table)
 	sub := r.rows(s, related, nil)
+	if correlated {
+		sub = r.rowsOf(s, related, local)
+	}
 	switch {
 	case len(path) > 1:
 		sub = related.has(sub, path[1:], true, query, of)
 	case query != nil:
 		sub, _ = query(sub)
 	}
+	if correlated {
+		sub = sub.Reselect(k.remote).Reorder()
+		if exists {
+			return q.WhereExists(sub)
+		}
+
+		return q.WhereNotExists(sub)
+	}
 	sub = sub.Reselect(k.remote + " as laravel_key").Reorder()
 	if exists {
-		return whereExists(q, s.table+"."+k.local, sub)
+		return whereExists(q, local, sub)
 	}
 
-	return whereNotExists(q, s.table+"."+k.local, sub)
+	return whereNotExists(q, local, sub)
 }
 
 // whereExists keeps the rows whose local key is among sub's laravel_key
