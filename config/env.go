@@ -1,12 +1,14 @@
 package config
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -43,30 +45,41 @@ func NewEnv(vars map[string]string) *Env {
 }
 
 // ReadEnv loads the process environment and any variables from the .env file
-// in dir. Process environment variables take precedence over .env, and a
-// missing .env file is ignored. If .env exists but cannot be read or parsed,
-// [Env.Err] reports the error.
+// in dir. Process environment variables take precedence over .env, including
+// where a .env value refers to one as ${NAME} or $NAME, and a missing .env file
+// is ignored. If .env exists but cannot be read or parsed, [Env.Err] reports
+// the error.
 func ReadEnv(dir string) *Env {
 	return readEnvFiles(dir, ".env")
 }
 
 // ReadTestingEnv loads the process environment and any variables from
 // .env.testing in dir when it exists, or from .env otherwise. Process
-// environment variables take precedence over the file, and missing files are
-// ignored. If the chosen file exists but cannot be read or parsed, [Env.Err]
-// reports the error.
+// environment variables take precedence over the file, including where a value
+// in it refers to one as ${NAME} or $NAME, and missing files are ignored. If the
+// chosen file exists but cannot be read or parsed, [Env.Err] reports the error.
 func ReadTestingEnv(dir string) *Env {
 	return readEnvFiles(dir, ".env.testing", ".env")
 }
 
 func readEnvFiles(dir string, files ...string) *Env {
+	server := map[string]string{}
+	for _, pair := range os.Environ() {
+		if name, value, ok := strings.Cut(pair, "="); ok {
+			server[name] = value
+		}
+	}
 	env := &Env{vars: map[string]string{}}
 
 	for _, name := range files {
 		path := filepath.Join(dir, name)
-		dotenv, err := godotenv.Read(path)
+		data, err := os.ReadFile(path)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
+		}
+		var dotenv map[string]string
+		if err == nil {
+			dotenv, err = parseDotenv(data, server)
 		}
 		if err != nil {
 			env.record(name, fmt.Errorf("config: %s: %w", path, err))
@@ -78,11 +91,7 @@ func readEnvFiles(dir string, files ...string) *Env {
 		break
 	}
 
-	for _, pair := range os.Environ() {
-		if name, value, ok := strings.Cut(pair, "="); ok {
-			env.vars[name] = value
-		}
-	}
+	maps.Copy(env.vars, server)
 
 	return env
 }
@@ -285,4 +294,74 @@ func unquote(value string) string {
 	}
 
 	return value
+}
+
+// dotenvReference matches the references godotenv expands as written: $NAME,
+// ${NAME} and $(NAME. It misreads one that a double-quoted value only forms
+// once godotenv drops a backslash from it, such as "$\NAME" or "$NA\ME".
+var dotenvReference = regexp.MustCompile(`\$\(?\{?[A-Z0-9_]+`)
+
+// serverPrefix starts the hidden name that parseDotenv gives a reference to a
+// variable the server sets.
+const serverPrefix = "__LARAVEL_SERVER_"
+
+// parseDotenv parses a .env file, resolving a reference to a variable in server
+// to the server's value, which takes precedence over the file's. godotenv
+// resolves a reference only from the file's earlier lines, so parseDotenv
+// renames each such reference to a hidden variable that it defines above the
+// file as a placeholder, then swaps the server's value in for the placeholder.
+func parseDotenv(data []byte, server map[string]string) (map[string]string, error) {
+	// Parse the file as written first, so an error quotes it without renames.
+	dotenv, err := godotenv.UnmarshalBytes(data)
+	if err != nil {
+		return nil, err
+	}
+
+	// The hidden names start with a prefix that neither the file nor its
+	// values contain, so removing the prefix afterwards leaves their own text
+	// alone.
+	text := string(data) + "\x00" + strings.Join(slices.Collect(maps.Values(dotenv)), "\x00")
+	prefix := serverPrefix
+	for strings.Contains(text, prefix) {
+		prefix += "_"
+	}
+	referenced := map[string]string{}
+	renamed := dotenvReference.ReplaceAllFunc(data, func(reference []byte) []byte {
+		name := bytes.TrimLeft(reference, "$({")
+		value, ok := server[string(name)]
+		if !ok {
+			return reference
+		}
+		referenced[string(name)] = value
+
+		return slices.Concat(reference[:len(reference)-len(name)], []byte(prefix), name)
+	})
+	if len(referenced) == 0 {
+		return dotenv, nil
+	}
+
+	// A reference godotenv leaves as written, such as one in single quotes,
+	// gets its name back. A placeholder holds the prefix, so the file's own
+	// text can't match one.
+	swaps := []string{prefix, ""}
+	var hidden []byte
+	for name, value := range referenced {
+		placeholder := "\x00" + prefix + name + "\x00"
+		hidden = fmt.Appendf(hidden, "%s%s='%s'\n", prefix, name, placeholder)
+		swaps = append(swaps, placeholder, value)
+	}
+	dotenv, err = godotenv.UnmarshalBytes(append(hidden, renamed...))
+	if err != nil {
+		return nil, err
+	}
+
+	swap := strings.NewReplacer(swaps...)
+	for name, value := range dotenv {
+		dotenv[name] = swap.Replace(value)
+	}
+	for name := range referenced {
+		delete(dotenv, prefix+name)
+	}
+
+	return dotenv, nil
 }

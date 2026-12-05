@@ -31,7 +31,7 @@ Variables set by your server or process manager take precedence over `.env`, so 
 > [!WARNING]
 > Your `.env` file holds secrets like your encryption key and database password, so don't commit it to source control.
 
-Wrap a value that contains spaces in double quotes. A value may refer to another variable as `${NAME}`. If a value contains a `$` (like a password), place it in single quotes to keep it as written:
+Wrap a value that contains spaces in double quotes. A value may refer to another variable as `${NAME}`, which uses your server's value when your server sets that variable. If a value contains a `$` (like a password), place it in single quotes to keep it as written:
 
 ```ini
 APP_NAME="My Application"

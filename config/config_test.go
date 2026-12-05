@@ -566,6 +566,138 @@ func TestReadEnvReadsDotenvBeneathTheProcessEnvironment(t *testing.T) {
 	}
 }
 
+func TestADotenvReferenceUsesTheServersValue(t *testing.T) {
+	server := "Acme \"Staging\"\n$APP_KEY C:\\Acme\\"
+	t.Setenv("APP_NAME", server)
+	t.Setenv("MAIL_DOMAIN", "acme.test")
+	dotenv := "APP_NAME=Local\n" +
+		"MAIL_FROM_NAME=\"${APP_NAME} Support\"\n" +
+		"MAIL_FROM_ADDRESS=support@$MAIL_DOMAIN\n" +
+		"PAREN=\"$(APP_NAME)\"\n" +
+		"QUOTED='${APP_NAME} $APP_NAME $(APP_NAME)'\n" +
+		"ESCAPED=\"\\${APP_NAME}\"\n"
+	want := map[string]string{
+		"APP_NAME":          server,
+		"MAIL_FROM_NAME":    server + " Support",
+		"MAIL_FROM_ADDRESS": "support@acme.test",
+		// godotenv expands $(NAME too, and leaves the closing parenthesis.
+		"PAREN":   server + ")",
+		"QUOTED":  "${APP_NAME} $APP_NAME $(APP_NAME)",
+		"ESCAPED": "${APP_NAME}",
+	}
+
+	for file, read := range map[string]func(string) *config.Env{".env": config.ReadEnv, ".env.testing": config.ReadTestingEnv} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(dotenv), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		env := read(dir)
+		if err := env.Err(); err != nil {
+			t.Fatalf("%s: %v", file, err)
+		}
+		for name, value := range want {
+			if got := env.String(name, ""); got != value {
+				t.Errorf("%s: %s = %q, want %q", file, name, got, value)
+			}
+		}
+	}
+}
+
+func TestADotenvReferenceToTheServerLeavesTheOtherValuesAsWritten(t *testing.T) {
+	t.Setenv("APP_NAME", "Acme")
+	for _, test := range []struct {
+		dotenv string
+		want   map[string]string
+	}{
+		{
+			// These look like the hidden names that a reference to the
+			// server's variables is read through.
+			dotenv: "__LARAVEL_SERVER_APP_NAME=mine\n" +
+				"__LARAVEL_SERVER__APP_NAME=mine2\n" +
+				"QUOTED='$__LARAVEL_SERVER_APP_NAME ${__LARAVEL_SERVER_APP_NAME}'\n",
+			want: map[string]string{
+				"__LARAVEL_SERVER_APP_NAME":  "mine",
+				"__LARAVEL_SERVER__APP_NAME": "mine2",
+				"QUOTED":                     "$__LARAVEL_SERVER_APP_NAME ${__LARAVEL_SERVER_APP_NAME}",
+			},
+		},
+		{
+			// These form a hidden name only once godotenv expands ${PART}
+			// or drops a backslash, and NUL wraps a name in the bytes that
+			// wrap the placeholder for the server's value.
+			dotenv: "PART=__LARAVEL_\n" +
+				"JOINED=\"${PART}SERVER_X\"\n" +
+				"UNESCAPED=\"__LARAVEL_\\SERVER_\"\n" +
+				"NUL=\"\x00APP_NAME\x00\"\n",
+			want: map[string]string{
+				"JOINED":    "__LARAVEL_SERVER_X",
+				"UNESCAPED": "__LARAVEL_SERVER_",
+				"NUL":       "\x00APP_NAME\x00",
+			},
+		},
+	} {
+		dir := t.TempDir()
+		dotenv := test.dotenv + "MAIL_FROM_NAME=\"${APP_NAME} Support\"\n"
+		if err := os.WriteFile(filepath.Join(dir, ".env"), []byte(dotenv), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		env := config.ReadEnv(dir)
+		if err := env.Err(); err != nil {
+			t.Fatal(err)
+		}
+		test.want["MAIL_FROM_NAME"] = "Acme Support"
+		for name, value := range test.want {
+			if got, _ := env.Lookup(name); got != value {
+				t.Errorf("%s = %q, want %q", name, got, value)
+			}
+		}
+	}
+}
+
+func TestExportCopiesAReferenceResolvedFromTheServer(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("APP_NAME=Local\nMAIL_FROM_NAME=\"${APP_NAME} Support\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("APP_NAME", "Acme")
+	t.Setenv("MAIL_FROM_NAME", "")
+	os.Unsetenv("MAIL_FROM_NAME")
+	before := map[string]bool{}
+	for _, pair := range os.Environ() {
+		before[pair] = true
+	}
+
+	if err := config.ReadEnv(dir).Export(); err != nil {
+		t.Fatal(err)
+	}
+	if got := os.Getenv("MAIL_FROM_NAME"); got != "Acme Support" {
+		t.Errorf("MAIL_FROM_NAME = %q, want Acme Support", got)
+	}
+	for _, pair := range os.Environ() {
+		if !before[pair] && pair != "MAIL_FROM_NAME=Acme Support" {
+			t.Errorf("Export set %q, want it to set only MAIL_FROM_NAME", pair)
+		}
+	}
+}
+
+func TestADotenvErrorIsTheSameWhenTheServerSetsAVariableItRefersTo(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("MAIL_FROM_NAME=\"${APP_NAME} Support\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("APP_NAME", "")
+	os.Unsetenv("APP_NAME")
+	unset := config.ReadEnv(dir).Err()
+
+	t.Setenv("APP_NAME", "Acme")
+	set := config.ReadEnv(dir).Err()
+	if unset == nil || set == nil || set.Error() != unset.Error() {
+		t.Errorf("Err() = %v with APP_NAME set, want %v as without it", set, unset)
+	}
+}
+
 func TestExportKeepsVariablesTheProcessAlreadySet(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("LARAVEL_TEST_SET=dotenv\nLARAVEL_TEST_UNSET=dotenv\n"), 0o600); err != nil {
