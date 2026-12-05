@@ -37,6 +37,32 @@ func TestDateArithmeticFollowsTheCalendar(t *testing.T) {
 	if days := jan31.DaysUntil(date.Date{Year: 2024, Month: time.January, Day: 1}); days != -30 {
 		t.Errorf("January 31 back to January 1 is %d days, want -30", days)
 	}
+	if months := jan31.MonthsUntil(date.Date{Year: 2024, Month: time.February, Day: 29}); months != 0 {
+		t.Errorf("January 31 to February 29, 2024 is %d whole months, want 0", months)
+	}
+	if months := jan31.MonthsUntil(date.Date{Year: 2024, Month: time.March, Day: 31}); months != 2 {
+		t.Errorf("January 31 to March 31, 2024 is %d whole months, want 2", months)
+	}
+	if months := jan31.MonthsUntil(date.Date{Year: 2023, Month: time.December, Day: 31}); months != -1 {
+		t.Errorf("January 31, 2024 back to December 31, 2023 is %d whole months, want -1", months)
+	}
+
+	birthday := date.Date{Year: 2000, Month: time.February, Day: 29}
+	for _, test := range []struct {
+		today date.Date
+		want  int
+	}{
+		{date.Date{Year: 2025, Month: time.February, Day: 28}, 24},
+		{date.Date{Year: 2025, Month: time.March, Day: 1}, 25},
+		{date.Date{Year: 2028, Month: time.February, Day: 29}, 28},
+		{date.Date{Year: 1999, Month: time.March, Day: 1}, 0},
+		{date.Date{Year: 1999, Month: time.February, Day: 28}, -1},
+	} {
+		if got := birthday.YearsUntil(test.today); got != test.want {
+			t.Errorf("February 29, 2000 to %s is %d whole years, want %d", test.today, got, test.want)
+		}
+	}
+
 	if !jan31.Before(jan31.AddDays(1)) || jan31.Before(jan31) || !jan31.AddDays(1).After(jan31) {
 		t.Error("Before and After disagree with the calendar")
 	}

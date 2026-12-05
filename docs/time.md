@@ -168,7 +168,7 @@ if date.IsBetween(date.Now(r), startsAt, endsAt) {
 <a name="the-time-between-dates"></a>
 ### The time between dates
 
-To show how many days a trial has left, count the whole days until it ends with `date.DiffInDays`, or the whole months with `date.DiffInMonths`. The result is negative when the second time is earlier. Both follow the calendar rather than counting hours, so a 23-hour day across a daylight saving change still counts as one day:
+To show how many days a trial has left, count the whole days until it ends with `date.DiffInDays`, the whole months with `date.DiffInMonths`, or the whole years with `date.DiffInYears`. The result is negative when the second time is earlier. All three follow the calendar rather than counting hours, so a 23-hour day across a daylight saving change still counts as one day:
 
 ```go
 trialEndsAt := user.CreatedAt.AddDate(0, 0, 30)
@@ -225,6 +225,12 @@ today := date.TodayIn(r, chicago)
 overdue := invoice.DueOn.Before(today)
 dueToday := invoice.DueOn == today
 daysLeft := today.DaysUntil(invoice.DueOn)
+```
+
+To count whole months or years instead, call `MonthsUntil` or `YearsUntil`. For example, a user's age is the number of whole years from their birthday to today. Someone born on February 29 turns a year older on March 1 when the year isn't a leap year:
+
+```go
+age := user.Birthday.YearsUntil(date.TodayIn(r, chicago))
 ```
 
 To move a date, call its `AddDays`, `AddMonths`, or `AddYears` method. `AddMonths` stops at the end of a short month, as `date.AddMonths` does for a time. To show a date, call `Format` with a layout, `String` for `2026-11-20`, or `ForHumans` for a string like `in 3 days`:
