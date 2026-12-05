@@ -31,6 +31,12 @@ func KeyField(t reflect.Type) (reflect.StructField, error) {
 	return field, nil
 }
 
+// MorphNameOf returns the morph name of model type t, as [MorphName] does,
+// for reflection-based callers such as the database notification channel.
+func MorphNameOf(t reflect.Type) string {
+	return morphNameOf(t)
+}
+
 // FindAll loads all rows of model type t whose primary keys are in keys from
 // ctx's database connection without eager-loading relationships, returning a
 // reflect.Value holding []t in database order and skipping missing keys.
