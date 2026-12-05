@@ -1382,6 +1382,32 @@ func TestAfterCommitWaitsForTheOutermostCommit(t *testing.T) {
 	})
 }
 
+func TestAfterCommitRunsHeldWorkWhoseContextWasCanceledBeforeTheCommit(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		canceled, cancel := context.WithCancel(ctx)
+		cancel()
+		if err := db.AfterCommit(canceled, func(ctx context.Context) error { return ctx.Err() }); !errors.Is(err, context.Canceled) {
+			t.Errorf("outside a transaction, AfterCommit returned %v, want the canceled context's error", err)
+		}
+
+		err := db.Transaction(ctx, func(ctx context.Context) error {
+			ctx, cancel := context.WithCancel(ctx)
+			defer cancel()
+
+			return db.AfterCommit(ctx, func(ctx context.Context) error {
+				return db.Table("dbtest_posts").Insert(ctx, db.Values{"user_id": 1, "title": "Held", "votes": 0})
+			})
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if count, err := db.Table("dbtest_posts").Where("title", "=", "Held").Count(ctx); err != nil || count != 1 {
+			t.Errorf("after the commit, found %d held posts (%v), want 1", count, err)
+		}
+	})
+}
+
 // reporter is an application that records what work after a commit
 // reports.
 type reporter struct{ reported []error }
