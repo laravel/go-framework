@@ -378,6 +378,58 @@ func (q *Queue) Dispatch(ctx context.Context, job any) (JobID, error) {
 	})
 }
 
+// DispatchInTransaction stores job in the jobs table using the transaction or
+// savepoint carried by ctx. The job commits or rolls back with the caller's
+// other writes. If enqueueing fails, return the error from the transaction's
+// callback to roll back those writes too.
+//
+// The job's queue must use [DatabaseDriver] on the same database connection as
+// the transaction. Debounced jobs require a separate cache write and cannot use
+// DispatchInTransaction. Delays are measured from when the job is inserted.
+func (q *Queue) DispatchInTransaction(ctx context.Context, job any) (JobID, error) {
+	if !db.InTransaction(ctx) {
+		return "", errors.New("queue: DispatchInTransaction needs a context from an active database transaction")
+	}
+	e, options, err := q.encode(job)
+	if err != nil {
+		return "", err
+	}
+	out := q.routed(ctx, e, options)
+	driver, ok := q.shared.cfg.Connections[out.connection].Driver.(*DatabaseDriver)
+	if !ok || driver == nil || driver.conn == nil {
+		return "", fmt.Errorf("queue: DispatchInTransaction needs a database queue, but %q has no database driver", out.connection)
+	}
+	tx := driver.conn.Within(ctx)
+	if tx != db.From(ctx) {
+		return "", fmt.Errorf("queue: DispatchInTransaction needs the database connection used by queue connection %q", out.connection)
+	}
+	if out.p.DebounceID != "" {
+		return "", errors.New("queue: DispatchInTransaction can't dispatch a debounced job")
+	}
+	delay := q.delayAt(ctx)
+	if recorder, ok := q.shared.fake.Get(); ok && recorder.Records(out.value) {
+		// The savepoint checks that ctx can still do transactional work. A fake
+		// records only when the transaction would make the job visible.
+		err := db.Transaction(ctx, func(ctx context.Context) error {
+			return db.AfterCommit(scope.DatabaseCommitObserver{Context: ctx}, func(context.Context) error {
+				q.record(recorder, out, delay)
+				return nil
+			})
+		})
+		if err != nil {
+			return "", err
+		}
+		return e.ID, nil
+	}
+
+	bound := *driver
+	bound.conn = tx
+	if err := out.push(ctx, &bound, delay); err != nil {
+		return "", err
+	}
+	return e.ID, nil
+}
+
 // DispatchSync runs job immediately in the current process with its middleware
 // and returns its error, bypassing asynchronous drivers and debouncing.
 func (q *Queue) DispatchSync(ctx context.Context, job any) error {
@@ -673,17 +725,22 @@ func (q *Queue) send(ctx context.Context, job routed, delay time.Duration) error
 	if err != nil {
 		return err
 	}
-	err = p.carry(ctx)
-	var data []byte
-	if err == nil {
-		data, err = p.encode()
-	}
-	if err == nil {
-		err = driver.Push(ctx, job.queue, data, delay)
-	}
+	err = job.push(ctx, driver, delay)
 	if err != nil && claim != nil {
 		claim(ctx)
 	}
 
 	return err
+}
+
+func (job routed) push(ctx context.Context, driver Driver, delay time.Duration) error {
+	if err := job.p.carry(ctx); err != nil {
+		return err
+	}
+	data, err := job.p.encode()
+	if err != nil {
+		return err
+	}
+
+	return driver.Push(ctx, job.queue, data, delay)
 }
