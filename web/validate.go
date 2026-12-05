@@ -884,11 +884,58 @@ func (r *Request) check(dst any, validate bool, fields []validation.FieldRules) 
 			return err
 		}
 	}
+	if validate && r.IsPrecognitive() {
+		failed = filterPrecognitionErrors(failed, r.Header.Get("Precognition-Validate-Only"))
+		if len(failed) == 0 {
+			return precognitionPassed{}
+		}
+
+		return &InputError{Fields: failed, Bag: r.errorBag()}
+	}
 	if len(failed) == 0 {
 		return nil
 	}
 
 	return &InputError{Fields: failed, Bag: r.errorBag()}
+}
+
+// precognitionPassed signals that a precognitive request passed validation so
+// handlers returning web.Fail(err) stop before performing side effects and
+// respond with 204 No Content and Precognition-Success: true.
+type precognitionPassed struct{}
+
+func (precognitionPassed) Error() string {
+	return "web: precognitive request passed validation"
+}
+
+func (precognitionPassed) Respond(_ *Request) *Response {
+	return NoContent().WithHeader("Precognition-Success", "true")
+}
+
+// filterPrecognitionErrors keeps only field errors whose field matches one of
+// the comma-separated names in header or starts with name+".". When header
+// contains no field names, failed is returned unchanged.
+func filterPrecognitionErrors(failed validation.Errors, header string) validation.Errors {
+	var only []string
+	for part := range strings.SplitSeq(header, ",") {
+		if name := strings.TrimSpace(part); name != "" {
+			only = append(only, name)
+		}
+	}
+	if len(only) == 0 {
+		return failed
+	}
+
+	var kept validation.Errors
+	for _, fe := range failed {
+		if slices.ContainsFunc(only, func(name string) bool {
+			return fe.Field == name || strings.HasPrefix(fe.Field, name+".")
+		}) {
+			kept = append(kept, fe)
+		}
+	}
+
+	return kept
 }
 
 // errorBag returns the bag that the request's input errors go in when they

@@ -361,6 +361,10 @@ func isFault(err error) bool {
 		return false
 	}
 
+	if _, ok := errors.AsType[precognitionPassed](err); ok {
+		return false
+	}
+
 	return StatusOf(err) >= 500
 }
 
@@ -460,7 +464,7 @@ func (k *Kernel) errorResponse(r *Request, err error, caller uintptr) *Response 
 		}
 	}
 
-	if invalid, ok := errors.AsType[*InputError](err); ok && StatusOf(err) == http.StatusUnprocessableEntity && r.HasSession() && !r.ExpectsJSON() {
+	if invalid, ok := errors.AsType[*InputError](err); ok && StatusOf(err) == http.StatusUnprocessableEntity && r.HasSession() && !r.ExpectsJSON() && !r.IsPrecognitive() {
 		return redirectInvalid(r, invalid)
 	}
 
@@ -473,7 +477,7 @@ func (k *Kernel) errorResponse(r *Request, err error, caller uintptr) *Response 
 
 	var res *Response
 	switch {
-	case r.ExpectsJSON():
+	case r.ExpectsJSON() || r.IsPrecognitive():
 		res = JSON(errorJSON(err, message, detail))
 	case detail != nil:
 		res = HTML(k.debugErrorPage(r, err, detail, status, message, caller))

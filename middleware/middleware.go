@@ -2,7 +2,8 @@
 // run by default, including [EncryptCookies], [StartSession],
 // [ValidateCSRFToken], [TrustHosts], [HandleCORS], [SpoofMethods],
 // [TrimStrings], [ConvertEmptyStrings], [ValidateSignature], [CacheHeaders],
-// [Throttle], [SecurityHeaders], and [RequireFeature].
+// [Throttle], [SecurityHeaders], [RequireFeature], and
+// [HandlePrecognitiveRequests].
 //
 // Each configurable middleware is a struct whose zero value applies the
 // default settings:

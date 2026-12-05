@@ -17,6 +17,7 @@
 - [Validating in a handler](#validating-in-a-handler)
     - [Adding rules in the handler](#adding-rules-in-the-handler)
     - [Adding errors after validation](#adding-errors-after-validation)
+- [Live validation with Precognition](#precognition)
 - [Available rules](#rules)
     - [Text and choices](#text-and-choices)
     - [Sizes and numbers](#sizes-and-numbers)
@@ -771,6 +772,27 @@ func Store(r *web.Request) *web.Response {
 If the page has [several forms](#pages-with-several-forms), set the error's `Bag` to the form's bag: `&web.InputError{Bag: "booking", Fields: invalid}`.
 
 To validate query string parameters (like search filters that drop bad values, or required OAuth callback parameters), use [`r.Query`](requests.md#query-string-input).
+
+<a name="precognition"></a>
+## Live validation with Precognition
+
+Precognition lets your frontend validate form fields against your server-side rules as the user types, before they submit the form. Laravel's frontend Precognition packages, such as `laravel-precognition-vue`, `laravel-precognition-react`, and their Inertia versions, work with it unchanged.
+
+To enable Precognition on a route, attach `middleware.HandlePrecognitiveRequests{}` to the route:
+
+```go
+route.Middleware(middleware.HandlePrecognitiveRequests{}).Post("/users", users.Store)
+```
+
+Your handler needs no changes as long as it follows the usual `r.Validate` and `web.Fail` pattern. When the client sends a request with `Precognition: true`:
+
+- `Authorize` still runs before validation, returning its usual error response (as JSON) if the user isn't allowed.
+- When validation passes, `Validate` returns an error anyway, so the handler stops at `web.Fail` before saving anything, and Laravel responds with `204 No Content` and `Precognition-Success: true`.
+- When validation fails, Laravel responds with a `422` JSON response that lists the errors, even for a browser form that would normally redirect back.
+- When the client includes a `Precognition-Validate-Only` header (for example, `name,email`), only errors for those fields and their nested paths are returned. If none of the listed fields have errors, the request succeeds with `204 No Content`.
+
+> [!WARNING]
+> Apply `HandlePrecognitiveRequests` only to routes whose handler validates input before performing side effects. A handler that never calls `Validate`, or that writes to the database or calls external services before `Validate`, will still run that work on precognitive requests.
 
 <a name="rules"></a>
 ## Available rules
