@@ -305,7 +305,7 @@ func TestJSONPathsReadCompareAndWriteDocuments(t *testing.T) {
 		})
 		settings := db.Table("dbtest_settings").On(conn)
 		err := settings.Insert(ctx,
-			db.Values{"name": "taylor", "options": `{"language": "en", "languages": ["en", "de"], "size": 3, "notifications": {"mentions": true}, "theme": "dark"}`},
+			db.Values{"name": "taylor", "options": `{"language": "en", "languages": ["en", "de"], "size": 3, "notifications": {"mentions": true}, "theme": "dark", "ids": [9007199254740993]}`},
 			db.Values{"name": "abigail", "options": `{"language": "fr", "languages": ["fr"], "size": 12, "notifications": {"mentions": false}}`},
 		)
 		if err != nil {
@@ -336,6 +336,7 @@ func TestJSONPathsReadCompareAndWriteDocuments(t *testing.T) {
 			{"contains", settings.WhereJSONContains("options->languages", "de"), []string{"taylor"}},
 			{"contains each", settings.WhereJSONContains("options->languages", []string{"de", "en"}), []string{"taylor"}},
 			{"contains some", settings.WhereJSONContains("options->languages", []string{"de", "fr"}), []string{}},
+			{"contains an integer past 2^53", settings.WhereJSONContains("options->ids", int64(9007199254740993)), []string{"taylor"}},
 			{"an array contains no values", settings.WhereJSONContains("options->languages", []string{}), []string{"taylor", "abigail"}},
 			{"a missing path contains no values", settings.WhereJSONContains("options->missing", []string{}), []string{}},
 			{"doesn't contain", settings.WhereJSONDoesntContain("options->languages", "de"), []string{"abigail"}},
