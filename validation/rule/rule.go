@@ -111,6 +111,8 @@ func (c Check) Validate(ctx context.Context, f validation.Field) error {
 	switch {
 	case c.sizeOp != sizeOpNone:
 		failure.Replace = c.sizeReplace()
+	case c.stringListOp != stringListNone:
+		failure.Replace = map[string]string{"values": joined(c.stringList)}
 	case c.replaceRef != nil:
 		failure.Replace = c.replaceRef(f, c.otherPath)
 	case c.replace != nil:

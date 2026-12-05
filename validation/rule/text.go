@@ -94,7 +94,7 @@ func In[T Scalar](values ...T) Check {
 
 	return Check{name: "in", passes: func(f validation.Field) bool {
 		return !f.Empty() && everyItem(f, func(item validation.Field) bool { return chosen(allowed, item) })
-	}}
+	}, replace: valuesOf(values)}
 }
 
 // NotIn requires the field not to equal any of values. For a list or map
@@ -107,7 +107,15 @@ func NotIn[T Scalar](values ...T) Check {
 
 	return Check{name: "not_in", passes: func(f validation.Field) bool {
 		return everyItem(f, func(item validation.Field) bool { return !chosen(forbidden, item) })
-	}}
+	}, replace: valuesOf(values)}
+}
+
+// valuesOf returns the :values placeholder of [In] and [NotIn], built only
+// when the rule fails.
+func valuesOf[T Scalar](values []T) func(validation.Field) map[string]string {
+	return func(validation.Field) map[string]string {
+		return map[string]string{"values": joined(texts(values))}
+	}
 }
 
 func (c Check) checkStringList(f validation.Field) bool {

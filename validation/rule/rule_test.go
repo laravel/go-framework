@@ -836,6 +836,25 @@ func TestAllowedKeysNamesTheUnexpectedKeys(t *testing.T) {
 	}
 }
 
+func TestInAndNotInNameTheirValues(t *testing.T) {
+	o := order{Delivery: "drone", Name: "root", Age: 30}
+	failed := mustValidate(t, validation.For(&o,
+		rule.Field(&o.Delivery, rule.In("pickup", "ship").Message("Choose :values.")),
+		rule.Field(&o.Name, rule.NotIn("admin", "root").Message("Avoid :values.")),
+		rule.Field(&o.Age, rule.In(18, 21).Message("Choose :values.")),
+	), validation.Input{Target: &o})
+
+	for field, want := range map[string]string{
+		"delivery": "Choose pickup, ship.",
+		"name":     "Avoid admin, root.",
+		"age":      "Choose 18, 21.",
+	} {
+		if got := failed.Messages(field); !slices.Equal(got, []string{want}) {
+			t.Errorf("%s messages are %q, want %q", field, got, want)
+		}
+	}
+}
+
 func TestCustomRulesAndRuleMessageWrapper(t *testing.T) {
 	reserved := rule.Func(func(_ context.Context, field validation.Field) error {
 		if field.String() == "admin" {
