@@ -48,6 +48,14 @@ func (rt *Router) Resource(name string, resource Resource) {
 		parameter = strings.ReplaceAll(str.Singular(name), "-", "_")
 	}
 
+	// A resource with no parameter in its prefix has no parent to scope to.
+	if rt.scope.resources && strings.Contains(rt.scope.prefix, "{") {
+		rt = rt.derive()
+		if _, named := rt.scope.scoped[parameter]; !named {
+			rt.scope.scoped = withScope(rt.scope.scoped, parameter, strings.ReplaceAll(name, "-", "_"))
+		}
+	}
+
 	collection := "/" + name
 	member := collection + "/{" + parameter + "}"
 

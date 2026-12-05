@@ -84,6 +84,12 @@ type scope struct {
 	limits     web.Limits
 	timeout    time.Duration
 	wheres     map[string]Constraint
+	// scoped maps a parameter to the relationship that finds it from its
+	// parent, set by [Router.ScopeBindings].
+	scoped map[string]string
+	// resources reports that [Router.Resource] scopes its parameter, set by
+	// [Router.ScopeBindings].
+	resources bool
 }
 
 // New returns an empty [Router].
@@ -367,6 +373,9 @@ type Route struct {
 	// own names the parameters that [Route.Where] restricted, which the
 	// route must have.
 	own []string
+	// ownScoped names the parameters that [Route.ScopeBindings] scoped,
+	// which the route must have.
+	ownScoped []string
 }
 
 // Name assigns a route name, prefixed by any name prefix on its [Router], so
@@ -445,6 +454,7 @@ func (route *Route) info() web.Route {
 		Middleware: route.stack().Names(),
 		Standard:   route.raw,
 		Fields:     fields(route.uri),
+		Scopes:     route.scopes(),
 		JSON:       route.json,
 	}
 }

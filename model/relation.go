@@ -1023,9 +1023,9 @@ func Related[R, T any](m *T, relation string) *Builder[R] {
 	value, ok := keyValue(s.keyField(k.local, r).Value(reflect.ValueOf(m).Elem()))
 	if !ok {
 		q := r.rows(s, related, []any{}).Select(r.columns(s, related)...).WhereRaw("1 = 0")
-		return &Builder[R]{schema: related, query: q}
+		return &Builder[R]{schema: related, query: q, related: true}
 	}
 	q := r.rows(s, related, []any{value}).Select(r.columns(s, related)...).Where(k.remote, "=", value)
 
-	return &Builder[R]{schema: related, query: q}
+	return &Builder[R]{schema: related, query: q, related: true}
 }

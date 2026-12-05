@@ -11,6 +11,14 @@ import (
 // Request is the subset of an HTTP request needed by [FromRoute] and
 // [FromRouteBy]: a context carrying the application scope and a PathValue
 // lookup for route parameters. *web.Request implements Request.
+//
+// A request may also have the methods RouteField(param string) string and
+// RouteScope(param string) (relation, parent string), which report the route's
+// binding columns and parent scopes. *web.Request has them, and so does a type
+// that embeds it. A wrapper that holds a request in a named field must
+// forward both methods: without RouteScope, the guards of a scoped parameter
+// can't see that the route scopes it, and [FromRoute] finds the model of any
+// parent.
 type Request interface {
 	context.Context
 	PathValue(name string) string
@@ -27,7 +35,9 @@ type Request interface {
 // The route key defaults to ID unless T defines a RouteKeyName() string
 // method. The parameter string is parsed into the key field's type; if parsing
 // fails or no row matches, FromRoute returns [*db.NotFoundError], which maps
-// to HTTP 404.
+// to HTTP 404. FromRoute panics if the route scopes param to a parent (with
+// ScopeBinding or ScopeBindings), because a lookup by the route key alone finds
+// the model of any parent; use [FromRouteIn] instead.
 func FromRoute[T any](r Request, param string) (T, error) {
 	return Query[T]().FromRoute(r, param)
 }
@@ -38,6 +48,7 @@ func FromRoute[T any](r Request, param string) (T, error) {
 //	post, err := model.FromRouteBy[models.Post](r, "post", "slug")
 //
 // If parsing fails or no row matches, FromRouteBy returns [*db.NotFoundError].
+// Like [FromRoute], it panics if the route scopes param to a parent.
 func FromRouteBy[T any](r Request, param, column string) (T, error) {
 	return Query[T]().FromRouteBy(r, param, column)
 }
@@ -48,7 +59,17 @@ func FromRouteBy[T any](r Request, param, column string) (T, error) {
 // relationship ensures a nested route returns 404 for another parent's child:
 //
 //	post, err := model.Related[models.Post](&user, "posts").FromRoute(r, "post")
+//
+// FromRoute panics if the route scopes param to a parent (with ScopeBinding or
+// ScopeBindings) and the builder doesn't come from [Related], because other
+// builders may not stay inside the parent. Use [FromRouteIn] for such a route.
+// A builder from [Related] starts inside the parent, but an OrWhere,
+// OrWhereRaw or Union that you add to it can reach rows of other parents, as
+// for any query on a relationship: wrap such conditions in [Builder.WhereGroup].
 func (b *Builder[T]) FromRoute(r Request, param string) (T, error) {
+	if !b.related {
+		refuseScoped(r, param)
+	}
 	if fielded, ok := r.(interface{ RouteField(string) string }); ok {
 		if column := fielded.RouteField(param); column != "" {
 			return b.FromRouteBy(r, param, column)
@@ -60,9 +81,105 @@ func (b *Builder[T]) FromRoute(r Request, param string) (T, error) {
 
 // FromRouteBy resolves the model matching both the builder's clauses and the
 // route parameter param on column, returning [*db.NotFoundError] if parsing
-// fails or no row matches.
+// fails or no row matches. Like [Builder.FromRoute], it panics for a scoped
+// parameter unless the builder comes from [Related].
 func (b *Builder[T]) FromRouteBy(r Request, param, column string) (T, error) {
+	if !b.related {
+		refuseScoped(r, param)
+	}
 	return b.findBy(r, b.schema.field(column), r.PathValue(param))
+}
+
+// FromRouteIn resolves the model of type R that the route parameter param
+// identifies among the children of parent, through the relationship the route
+// names with ScopeBinding or ScopeBindings. It returns [*db.NotFoundError],
+// which maps to HTTP 404, for a model that belongs to another parent, and
+// when parent is not the model that the route's parent parameter names:
+//
+//	route.Prefix("/teams/{team}").ScopeBindings().Resource("rooms", routing.Resource{Show: rooms.Show})
+//
+//	team, err := model.FromRoute[models.Team](r, "team")
+//	if err != nil {
+//		return web.Fail(err)
+//	}
+//
+//	room, err := model.FromRouteIn[models.Room](r, &team, "room")
+//
+// FromRouteIn panics if the route doesn't scope param, because it can't tell
+// which relationship to use; write [Related] and [Builder.FromRoute] for a
+// route that names none. It also panics if the relationship doesn't exist or
+// doesn't hold type R, as [Related] does: a route can't look that up, so the
+// panic comes on the first request that reaches the handler.
+func FromRouteIn[R, P any](r Request, parent *P, param string) (R, error) {
+	relation, parentParam := routeScope(r, param)
+	if relation == "" {
+		panic(fmt.Sprintf("model: the route doesn't scope the parameter %q to a parent: call ScopeBinding(%[1]q, relation) or ScopeBindings() on its router, or find the model with model.Related[%s](parent, relation).FromRoute", param, reflect.TypeFor[R]()))
+	}
+	if parentParam != "" && !isRouteParent(r, parent, parentParam) {
+		var zero R
+
+		return zero, &db.NotFoundError{Table: schemaOf[R]().table}
+	}
+
+	return Related[R](parent, relation).FromRoute(r, param)
+}
+
+// isRouteParent reports whether parent is the model that the route parameter
+// param names: its route key, or the column the route names for param, holds
+// the parameter's value.
+func isRouteParent[P any](r Request, parent *P, param string) bool {
+	s := schemaOf[P]()
+	f := s.routeKey()
+	if fielded, ok := r.(interface{ RouteField(string) string }); ok {
+		if column := fielded.RouteField(param); column != "" {
+			f = s.field(column)
+		}
+	}
+
+	want, ok := parse(f.typ, r.PathValue(param))
+	if !ok {
+		return false
+	}
+	// The copy lets Value allocate a nil embedded pointer without changing
+	// the caller's model.
+	copied := reflect.New(reflect.TypeFor[P]()).Elem()
+	copied.Set(reflect.ValueOf(parent).Elem())
+
+	return text(want) == text(f.Value(copied).Interface())
+}
+
+// text returns the text of a key, following pointers.
+func text(key any) string {
+	v := reflect.ValueOf(key)
+	for v.Kind() == reflect.Pointer {
+		if v.IsNil() {
+			return ""
+		}
+		v = v.Elem()
+	}
+
+	return fmt.Sprint(v.Interface())
+}
+
+// routeScope returns the relationship that scopes the route parameter param
+// to its parent and the parameter that holds the parent, or "" if the route
+// doesn't scope it or r can't say.
+func routeScope(r Request, param string) (relation, parent string) {
+	if scoped, ok := r.(interface {
+		RouteScope(string) (string, string)
+	}); ok {
+		return scoped.RouteScope(param)
+	}
+
+	return "", ""
+}
+
+// refuseScoped panics if the route scopes param to a parent, where a lookup
+// by the parameter alone would find the model of any parent.
+func refuseScoped(r Request, param string) {
+	if relation, _ := routeScope(r, param); relation != "" {
+		panic(fmt.Sprintf("model: the route scopes the parameter %q to its parent through %q, so find it with model.FromRouteIn(r, &parent, %[1]q) or model.Related(&parent, %[2]q).FromRoute(r, %[1]q), and not through the parameter alone", param, relation))
+	}
 }
 
 // RouteKey returns the route parameter value for value: the specified column
