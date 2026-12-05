@@ -46,6 +46,7 @@ import (
 	"go.laravel.com/feature"
 	"go.laravel.com/head"
 	"go.laravel.com/httpclient"
+	"go.laravel.com/inertia"
 	"go.laravel.com/internal/authguard"
 	"go.laravel.com/internal/inertiadevtools"
 	"go.laravel.com/internal/scope"
@@ -249,6 +250,10 @@ type Options struct {
 	// [feature.Active] can evaluate them and feature:purge --except-defined
 	// preserves them.
 	Features []feature.Definition
+	// InertiaPages registers typed Inertia page structs so inertia:types can
+	// generate a TypeScript declaration of their props. Packages register theirs
+	// through [Registrar.InertiaPages].
+	InertiaPages []inertia.Page
 	// FeatureStore overrides the storage backend for feature flags with a
 	// custom [feature.Store]. When nil, Laravel uses the store named by
 	// FEATURE_STORE.
@@ -419,11 +424,12 @@ type App struct {
 	// clock is the application's clock, which a test may stop.
 	clock scope.Clock
 
-	migrations  []db.Migration
-	schema      fs.FS
-	seeders     []Seeder
-	drivers     []db.Driver
-	ownCommands []Command
+	migrations   []db.Migration
+	schema       fs.FS
+	seeders      []Seeder
+	drivers      []db.Driver
+	ownCommands  []Command
+	inertiaPages []inertia.Page
 	// viewNamespaces are the views of Laravel and its packages, which
 	// vendor:publish copies.
 	viewNamespaces map[string]fs.FS
@@ -647,6 +653,7 @@ func New(options Options) (*App, error) {
 		drivers:        options.Drivers,
 		viewNamespaces: namespaces,
 		ownCommands:    ownCommands,
+		inertiaPages:   slices.Concat(packages.inertiaPages, options.InertiaPages),
 
 		stop: sync.OnceFunc(func() { close(stop) }),
 		logs: logs,

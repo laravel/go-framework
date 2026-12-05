@@ -32,6 +32,7 @@ func (a *App) commands(program string) []Command {
 		&serveCommand{app: a},
 		&reverbStartCommand{app: a},
 		&routeListCommand{app: a},
+		&inertiaTypesCommand{app: a},
 		&keyGenerateCommand{app: a},
 		&cacheClearCommand{app: a},
 		&cachePruneCommand{app: a},

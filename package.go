@@ -17,6 +17,7 @@ import (
 	"go.laravel.com/config"
 	"go.laravel.com/db"
 	"go.laravel.com/feature"
+	"go.laravel.com/inertia"
 	"go.laravel.com/internal/views"
 	"go.laravel.com/mail"
 	"go.laravel.com/notification"
@@ -67,6 +68,7 @@ type Registrar struct {
 	commands       []Command
 	channels       []func(channel *routing.Channels)
 	features       []feature.Definition
+	inertiaPages   []inertia.Page
 
 	listeners        []Listener
 	mailers          map[string]mail.Transport
@@ -176,6 +178,13 @@ func (r *Registrar) Channels(channels func(channel *routing.Channels)) {
 // [Options.Features] so feature:purge --except-defined preserves them.
 func (r *Registrar) Features(flags ...feature.Definition) {
 	r.features = append(r.features, flags...)
+}
+
+// InertiaPages registers the package's typed Inertia page structs alongside
+// [Options.InertiaPages] so inertia:types can generate their TypeScript props.
+// Package pages are generated before the application's.
+func (r *Registrar) InertiaPages(pages ...inertia.Page) {
+	r.inertiaPages = append(r.inertiaPages, pages...)
 }
 
 // Assets mounts static files from files (such as stylesheets and scripts) at
