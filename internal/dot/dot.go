@@ -13,7 +13,8 @@ import (
 // Get returns the value at path in data, a map or a slice, and whether it
 // exists. Each dot starts a segment, as validation's paths do, so a key
 // with a dot in it can't answer for the nested field validation checks. A
-// numeric segment indexes a slice.
+// segment indexes a slice only when it is written as an index, such as "1",
+// so "01", "+1" and "-0" find nothing, as they do for [Forget].
 func Get(data any, path string) (any, bool) {
 	current := data
 	for segment := range strings.SplitSeq(path, ".") {
@@ -25,8 +26,8 @@ func Get(data any, path string) (any, bool) {
 			}
 			current = value
 		case []any:
-			index, err := strconv.Atoi(segment)
-			if err != nil || index < 0 || index >= len(node) {
+			index, ok := sliceIndex(segment, len(node))
+			if !ok {
 				return nil, false
 			}
 			current = node[index]
