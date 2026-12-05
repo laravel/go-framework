@@ -313,6 +313,7 @@ A new Laravel application comes with several middleware already registered. Some
 | `SecurityHeaders` | Global | Adds [security headers](#security-headers) to every response. |
 | `TrustHosts` | Global | Rejects requests for [hosts your application doesn't serve](#trusting-hosts). |
 | `HandleCORS` | Global | Answers [cross-origin requests](routing.md#cors) to your API. |
+| `PreventRequestsDuringMaintenance` | Global | Responds with `503 Service Unavailable` while the application is in maintenance mode. |
 | `SpoofMethods` | Global | Lets [HTML forms](routing.md#form-method-spoofing) send `PUT`, `PATCH`, and `DELETE` requests. |
 | `TrimStrings` | Global | Trims whitespace from string input, except passwords. |
 | `ConvertEmptyStrings` | Global | Turns empty string input into `nil`, so a blank field reads as missing. |
