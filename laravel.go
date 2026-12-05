@@ -1007,7 +1007,6 @@ func newMiddleware(cfg *config.Config, conn *db.DB, connections map[string]*db.D
 			middleware.SecurityHeaders{},
 			middleware.TrustHosts{},
 			middleware.HandleCORS{},
-			middleware.PreventRequestsDuringMaintenance{},
 			middleware.SpoofMethods{},
 			middleware.TrimStrings{},
 			middleware.ConvertEmptyStrings{},
