@@ -584,7 +584,9 @@ func (b *Builder[T]) Find(ctx context.Context, key any) (T, error) {
 		return b.findBy(ctx, b.schema.key, text)
 	}
 
-	return b.Where(b.schema.key.Column, "=", key).First(ctx)
+	return b.Scope(func(b *Builder[T]) *Builder[T] {
+		return b.Where(b.schema.key.Column, "=", key)
+	}).First(ctx)
 }
 
 // FindMany returns the models whose primary keys match keys, skipping any
@@ -592,7 +594,9 @@ func (b *Builder[T]) Find(ctx context.Context, key any) (T, error) {
 //
 //	posts, err := model.Query[Post]().FindMany(ctx, form.PostIDs)
 func (b *Builder[T]) FindMany(ctx context.Context, keys any) ([]T, error) {
-	return b.WhereIn(b.schema.key.Column, keys).Get(ctx)
+	return b.Scope(func(b *Builder[T]) *Builder[T] {
+		return b.WhereIn(b.schema.key.Column, keys)
+	}).Get(ctx)
 }
 
 // Sole returns the single matching model. It returns [*db.NotFoundError] if no

@@ -69,6 +69,53 @@ func TestFromRouteFindsTheModelByItsRouteKey(t *testing.T) {
 	})
 }
 
+func TestFindAndFromRouteKeepTheQuerysOrWhere(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		hello := find(t, conn, "hello")
+		popular := find(t, conn, "popular")
+		draft := find(t, conn, "draft")
+
+		unpopular := model.Query[Post]().Where("votes", "<", 50).OrWhere("votes", ">", 400)
+
+		if found, err := unpopular.Find(ctx, popular.ID); !errors.Is(err, sql.ErrNoRows) {
+			t.Errorf("Find by int64 returned %q (%v), want not found", found.Title, err)
+		}
+		if found, err := unpopular.Find(ctx, strconv.FormatInt(popular.ID, 10)); !errors.Is(err, sql.ErrNoRows) {
+			t.Errorf("Find by string returned %q (%v), want not found", found.Title, err)
+		}
+		if found, err := unpopular.Find(ctx, hello.ID); err != nil || found.ID != hello.ID {
+			t.Errorf("Find of matching row returned %q (%v), want Hello", found.Title, err)
+		}
+
+		posts, err := unpopular.OrderBy("title").FindMany(ctx, []int64{popular.ID})
+		if err != nil || len(posts) != 0 {
+			t.Errorf("FindMany of excluded key returned %v (%v), want none", posts, err)
+		}
+		posts, err = unpopular.FindMany(ctx, []int64{})
+		if err != nil || len(posts) != 0 {
+			t.Errorf("FindMany of no keys returned %v (%v), want none", posts, err)
+		}
+		posts, err = unpopular.OrderBy("title").FindMany(ctx, []int64{draft.ID, popular.ID, hello.ID})
+		if err != nil || len(posts) != 2 || posts[0].Title != "Draft" || posts[1].Title != "Hello" {
+			t.Errorf("FindMany returned %v (%v), want [Draft Hello]", posts, err)
+		}
+
+		byID := request{ctx, map[string]string{"post": strconv.FormatInt(popular.ID, 10)}}
+		if found, err := unpopular.FromRoute(byID, "post"); !errors.Is(err, sql.ErrNoRows) {
+			t.Errorf("FromRoute returned %q (%v), want not found", found.Title, err)
+		}
+		bySlug := request{ctx, map[string]string{"post": "popular"}}
+		if found, err := unpopular.FromRouteBy(bySlug, "post", "slug"); !errors.Is(err, sql.ErrNoRows) {
+			t.Errorf("FromRouteBy returned %q (%v), want not found", found.Title, err)
+		}
+		matchingSlug := request{ctx, map[string]string{"post": "draft"}}
+		if found, err := unpopular.FromRouteBy(matchingSlug, "post", "slug"); err != nil || found.ID != draft.ID {
+			t.Errorf("FromRouteBy of matching row returned %q (%v), want Draft", found.Title, err)
+		}
+	})
+}
+
 type PointerRoutePost struct {
 	ID    int64
 	Code  *Code
