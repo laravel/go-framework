@@ -35,6 +35,7 @@
     - [Updating many rows](#updating-many-rows)
     - [Reloading from the database](#reloading-from-the-database)
 - [Deleting models](#deleting-models)
+    - [Soft deleting models](#soft-deleting-models)
 - [Models in transactions](#models-in-transactions)
 - [Serializing models](#serializing-models)
 - [Hooks](#hooks)
@@ -1134,6 +1135,87 @@ To delete matching rows directly in SQL without loading models, call `Delete` on
 deleted, err := model.Query[models.Post]().WhereNull("published_at").Delete(r)
 ```
 
+<a name="soft-deleting-models"></a>
+### Soft deleting models
+
+Instead of removing a row, a model may be "soft deleted": Laravel sets its `deleted_at` column and leaves the row in place, so you can restore it later. Add a nullable `deleted_at` column with the schema builder's [`SoftDeletes()`](schema.md#column-types), and give the model a `DeletedAt *time.Time` field:
+
+```go
+type Post struct {
+	ID        int64      `json:"id"`
+	Title     string     `json:"title"`
+	CreatedAt time.Time  `json:"created_at"`
+	UpdatedAt time.Time  `json:"updated_at"`
+	DeletedAt *time.Time `json:"deleted_at"`
+}
+```
+
+`model.Delete`, `model.Destroy`, and `Delete` on a query then trash rows instead of removing them. `model.Delete` sets `DeletedAt` (and `UpdatedAt`) on the model you pass it, and still runs the `Deleting` hook and dispatches the `Deleted` event. To check whether a model you hold is trashed, call `model.Trashed`:
+
+```go
+if model.Trashed(&post) {
+	// ...
+}
+```
+
+Every query of the model leaves trashed rows out, including `model.Find`, `model.FromRoute`, relationships loaded with `With`, relationship filters such as `Has` and `WhereHas`, and counts such as `WithCount`. To read trashed models too, call `WithTrashed`, and to read only trashed models, call `OnlyTrashed`:
+
+```go
+posts, err := model.Query[models.Post]().WithTrashed().Get(r)
+
+trashed, err := model.Query[models.Post]().OnlyTrashed().Latest("deleted_at").Get(r)
+```
+
+The same methods work on the related models of a constrained relationship, such as loading each user's posts with the trashed ones:
+
+```go
+users, err := model.Query[models.User]().
+	WithQuery("posts", func(q *model.Builder[models.Post]) *model.Builder[models.Post] {
+		return q.WithTrashed()
+	}).
+	Get(r)
+```
+
+`model.Refresh` and `model.Fresh` read a model's row even when it's trashed. The `model.Unique` and `model.Exists` [validation rules](validation.md) count trashed rows, as a unique index does. To leave trashed rows out of a rule, call its `WithoutTrashed` method:
+
+```go
+rule.Field(&f.CategoryID, rule.Required, model.Exists[models.Category]().WithoutTrashed())
+```
+
+To bring back a trashed model, pass it to `model.Restore`, which runs the model's `Restoring` [hook](#hooks), clears `deleted_at`, and dispatches a `model.Restored[M]` event. A route that restores a model finds it with `WithTrashed`:
+
+```go
+func Restore(r *web.Request) *web.Response {
+	post, err := model.Query[models.Post]().WithTrashed().FromRoute(r, "post")
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	if err := model.Restore(r, &post); err != nil {
+		return web.Fail(err)
+	}
+
+	return web.RedirectRoute("posts.show", "post", &post)
+}
+```
+
+To remove a soft-deleting model's row for good, call `model.ForceDelete`. It runs the model's `ForceDeleting` hook and then, like `model.Delete`, the `Deleting` hook. After the row is gone, it dispatches the `Deleted` event followed by a `model.ForceDeleted[M]` event, so a listener can tell a removed row from a trashed one:
+
+```go
+err := model.ForceDelete(r, &post)
+```
+
+`Restore` and `ForceDelete` on a query write every matching row directly in SQL, without hooks or events. `ForceDelete` removes trashed and untrashed rows alike unless you narrow it with `OnlyTrashed`, such as when pruning rows trashed more than a month ago:
+
+```go
+restored, err := model.Query[models.Post]().WhereEq("user_id", user.ID).Restore(r)
+
+pruned, err := model.Query[models.Post]().
+	OnlyTrashed().
+	WhereLt("deleted_at", time.Now().AddDate(0, -1, 0)).
+	ForceDelete(r)
+```
+
 <a name="models-in-transactions"></a>
 ## Models in transactions
 
@@ -1267,7 +1349,9 @@ func slug(title string) string {
 | --- | --- | --- |
 | `Creating(ctx)` | The model about to be inserted | Before an insert; the insert writes any changes the hook makes |
 | `Updating(ctx, values)` | The current model and the `db.Values` being written | Before an update; the update writes any changes made to `values` |
-| `Deleting(ctx)` | The model | Before a delete |
+| `Deleting(ctx)` | The model | Before a delete, including one that trashes a [soft-deleting](#soft-deleting-models) model |
+| `ForceDeleting(ctx)` | The model | Before `model.ForceDelete`, ahead of `Deleting` |
+| `Restoring(ctx)` | The trashed model | Before `model.Restore` |
 
 During `Updating`, the model still holds its previous values while `values` contains the incoming changes (or every column for `model.Save`), so read updated fields from `values`.
 
@@ -1276,7 +1360,7 @@ Hooks run inside the same transaction as the write, and `ctx` carries that trans
 <a name="events"></a>
 ## Events
 
-After each single-model write, Laravel dispatches a `model.Created[M]`, `model.Updated[M]`, or `model.Deleted[M]` [event](events.md). Register a listener to react to model writes without coupling side effects to your handlers (for example, sending a welcome email whenever a new user signs up):
+After each single-model write, Laravel dispatches a `model.Created[M]`, `model.Updated[M]`, or `model.Deleted[M]` [event](events.md), after restoring a [soft-deleted](#soft-deleting-models) model, a `model.Restored[M]` event, and after `model.ForceDelete`, a `model.ForceDeleted[M]` event that follows `Deleted`. Register a listener to react to model writes without coupling side effects to your handlers (for example, sending a welcome email whenever a new user signs up):
 
 ```go
 // listeners/send_welcome_email.go
@@ -1363,7 +1447,9 @@ Hooks and events run only for writes that operate on model instances. Bulk query
 | `model.UpdateOrCreate` | `Creating` on insert, `Updating` on update | `Created` on insert, `Updated` on update |
 | `model.Update`, `model.Save`, `model.Increment`, and `model.Decrement` | `Updating` | `Updated` |
 | `model.Delete` and `model.Destroy` | `Deleting` | `Deleted` for each model |
-| `model.Upsert`, `model.InsertMany`, and `Update` / `Delete` on a query | None | None |
+| `model.ForceDelete` | `ForceDeleting`, then `Deleting` | `Deleted`, then `ForceDeleted` |
+| `model.Restore` | `Restoring` | `Restored` |
+| `model.Upsert`, `model.InsertMany`, and `Update`, `Delete`, `Restore`, or `ForceDelete` on a query | None | None |
 
 <a name="testing"></a>
 ## Testing
@@ -1381,6 +1467,16 @@ func TestUsersCanDeleteTheirPosts(t *testing.T) {
 
 	client.AssertModelMissing(&post)
 }
+```
+
+When `Post` [soft deletes](#soft-deleting-models), the post's row stays, so check that it's trashed with `AssertSoftDeleted` instead. `AssertNotSoftDeleted` checks the opposite, such as after a restore. To start a test with a trashed model, set `DeletedAt` in a factory state:
+
+```go
+client.AssertSoftDeleted(&post)
+
+trashed := client.Create(factories.Post, func(p *models.Post) {
+	p.DeletedAt = new(client.Faker().Now())
+})
 ```
 
 Because auto-increment sequences continue incrementing across tests, assert against the IDs returned by your factories (`post.ID`) rather than hard-coded numbers like `1`. To learn more about database assertions, refreshing and seeding test databases, and testing model events, check out the testing guide's section on [database assertions](testing.md#database-assertions).

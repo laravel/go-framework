@@ -150,7 +150,7 @@ The blueprint has a method for each common column type. Unless the method is sho
 | `DateTime` | A wall-clock date and time without a time zone, such as an appointment at 9:00 wherever it takes place |
 | `Timestamp` | A moment in time, which Laravel writes in UTC: `timestamp` on PostgreSQL, and `datetime` on MySQL, MariaDB, and SQLite |
 | `Timestamps()` | Nullable `created_at` and `updated_at` timestamps |
-| `SoftDeletes()` | A nullable `deleted_at` timestamp |
+| `SoftDeletes()` | A nullable `deleted_at` timestamp, for [soft deleting models](models.md#soft-deleting-models) |
 | `Year` | A year |
 | `Binary` | Binary data |
 | `UUID`, `ULID` | A UUID or ULID |

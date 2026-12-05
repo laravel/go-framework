@@ -47,11 +47,44 @@ type UpdatingHook interface {
 	Updating(ctx context.Context, values db.Values) error
 }
 
-// DeletingHook is implemented by models that run logic before [Delete] removes
-// a row. Deleting runs inside the delete transaction, and returning an error
-// aborts the deletion and returns that error to the caller.
+// DeletingHook is implemented by models that run logic before [Delete] or
+// [ForceDelete] removes a row, or before Delete trashes it. Deleting runs
+// inside the delete transaction, and returning an error aborts the deletion
+// and returns that error to the caller.
 type DeletingHook interface {
 	Deleting(ctx context.Context) error
+}
+
+// ForceDeletingHook is implemented by models that run logic before
+// [ForceDelete] removes a row for good, such as removing the rows that a
+// trashed model kept:
+//
+//	func (p *Post) ForceDeleting(ctx context.Context) error {
+//		_, err := model.Related[Comment](p, "comments").WithTrashed().ForceDelete(ctx)
+//		return err
+//	}
+//
+// ForceDeleting runs inside the delete transaction, before a [DeletingHook],
+// and returning an error aborts the deletion and returns that error to the
+// caller. [Delete] doesn't run it, even for a model that doesn't soft delete.
+type ForceDeletingHook interface {
+	ForceDeleting(ctx context.Context) error
+}
+
+// RestoringHook is implemented by soft-deleting models that run logic before
+// [Restore] brings back a trashed row:
+//
+//	func (p *Post) Restoring(ctx context.Context) error {
+//		if p.Archived {
+//			return ErrArchived
+//		}
+//		return nil
+//	}
+//
+// Restoring runs inside the restore transaction, and returning an error
+// aborts the restore and returns that error to the caller.
+type RestoringHook interface {
+	Restoring(ctx context.Context) error
 }
 
 // checkHooks panics when a pointer to t has a method named as a hook whose
@@ -59,9 +92,11 @@ type DeletingHook interface {
 func checkHooks(t reflect.Type) {
 	ptr := reflect.PointerTo(t)
 	for name, hook := range map[string]reflect.Type{
-		"Creating": reflect.TypeFor[CreatingHook](),
-		"Updating": reflect.TypeFor[UpdatingHook](),
-		"Deleting": reflect.TypeFor[DeletingHook](),
+		"Creating":      reflect.TypeFor[CreatingHook](),
+		"Updating":      reflect.TypeFor[UpdatingHook](),
+		"Deleting":      reflect.TypeFor[DeletingHook](),
+		"ForceDeleting": reflect.TypeFor[ForceDeletingHook](),
+		"Restoring":     reflect.TypeFor[RestoringHook](),
 	} {
 		if m, ok := ptr.MethodByName(name); ok && !ptr.Implements(hook) {
 			want, _ := hook.MethodByName(name)

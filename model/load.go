@@ -27,19 +27,30 @@ type load struct {
 }
 
 // A constraint adds a constrained load's clauses to the query of the
-// related models, and returns what to load into them.
+// related models, keeps the trashed ones its clauses read, and returns what
+// to load into them.
 type constraint func(q *db.Query) (*db.Query, loading)
 
 func constrain[R any](query func(*Builder[R]) *Builder[R]) constraint {
 	return func(q *db.Query) (*db.Query, loading) {
-		var l loading
+		var b *Builder[R]
 		q = q.Scope(func(q *db.Query) *db.Query {
-			b := query(&Builder[R]{schema: schemaOf[R](), query: q})
-			l = b.loading
+			b = query(&Builder[R]{schema: schemaOf[R](), query: q})
 			return b.query
 		})
-		return q, l
+		return b.schema.keep(q, b.trashed), b.loading
 	}
+}
+
+// constrained returns q, a query of s's rows as a relationship reads them,
+// with query's clauses and what they load. Without clauses, it leaves out
+// s's trashed rows, as a query of s's model does.
+func (s *schema) constrained(q *db.Query, query constraint) (*db.Query, loading) {
+	if query == nil {
+		return s.keep(q, withoutTrashed), loading{}
+	}
+
+	return query(q)
 }
 
 // With eager-loads the named relationships into every model returned by the
@@ -273,11 +284,8 @@ func (s *schema) loadRelation(ctx context.Context, models []reflect.Value, g *gr
 			Select(append(r.columns(s, related), k.remote+" as laravel_parent")...).
 			WhereIn(k.remote, keys).
 			LimitPer(k.remote)
-		if g.query != nil {
-			var more loading
-			q, more = g.query(q)
-			nested = loading{slices.Concat(nested.loads, more.loads), more.aggregates}
-		}
+		q, more := related.constrained(q, g.query)
+		nested = loading{slices.Concat(nested.loads, more.loads), more.aggregates}
 		if err := q.GetInto(ctx, rows.Addr().Interface()); err != nil {
 			return err
 		}
