@@ -340,6 +340,30 @@ func (m hostMatch) serve(r *web.Request, handler web.Handler) *web.Response {
 	return handler(r)
 }
 
+func (h *host) matchFallback(r *web.Request) *match {
+	if matched, _ := find(h.fallbacks, r.Request); matched != nil {
+		return matched
+	}
+	if h.fallback != nil {
+		r.SetPathValue("fallback", strings.TrimPrefix(r.URL.Path, "/"))
+		return h.fallback
+	}
+
+	return nil
+}
+
+func (m hostMatch) serveFallback(r *web.Request, matched *match) *web.Response {
+	// Only GET and HEAD reach a fallback. Other methods skip its
+	// middleware, such as CSRF protection, but keep its JSON errors.
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		r.SetRoute(web.Route{JSON: matched.route.json})
+
+		return web.Abort(http.StatusNotFound)
+	}
+
+	return m.serve(r, matched.handler)
+}
+
 func (d *dispatcher) dispatch(r *web.Request) *web.Response {
 	if len(d.hosts) == 0 {
 		matched, methods := find(d.anyHost.mux, r.Request)
@@ -355,13 +379,8 @@ func (d *dispatcher) dispatch(r *web.Request) *web.Response {
 		if res := d.assets.serve(r); res != nil {
 			return res
 		}
-		if matched, _ := find(d.anyHost.fallbacks, r.Request); matched != nil {
-			return matched.handler(r)
-		}
-		if d.anyHost.fallback != nil {
-			r.SetPathValue("fallback", strings.TrimPrefix(r.URL.Path, "/"))
-
-			return d.anyHost.fallback(r)
+		if matched := d.anyHost.matchFallback(r); matched != nil {
+			return (hostMatch{host: d.anyHost}).serveFallback(r, matched)
 		}
 
 		return web.Abort(http.StatusNotFound)
@@ -399,23 +418,9 @@ func (d *dispatcher) dispatch(r *web.Request) *web.Response {
 		return res
 	}
 	for _, host := range hosts {
-		matched, _ := find(host.fallbacks, r.Request)
-		if matched == nil && host.fallback != nil {
-			matched = host.fallback
-			r.SetPathValue("fallback", strings.TrimPrefix(r.URL.Path, "/"))
+		if matched := host.matchFallback(r); matched != nil {
+			return host.serveFallback(r, matched)
 		}
-		if matched == nil {
-			continue
-		}
-		// Only GET and HEAD reach a fallback. Other methods skip its
-		// middleware, such as CSRF protection, but keep its JSON errors.
-		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			r.SetRoute(web.Route{JSON: matched.route.json})
-
-			return web.Abort(http.StatusNotFound)
-		}
-
-		return host.serve(r, matched.handler)
 	}
 
 	return web.Abort(http.StatusNotFound)
