@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -989,5 +990,147 @@ func TestPruneDeletesExpiredRowsAtOnce(t *testing.T) {
 	}
 	if prunes, err := cache.New(cache.NewMemoryStore(), "").Prune(ctx); err != nil || prunes {
 		t.Errorf("pruning a store that isn't a PruningStore reported %t, %v, want false, nil", prunes, err)
+	}
+}
+
+func TestDatabaseStoreReadsValuesAndLocksFromTheWriter(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		sticky config.Sticky
+	}{
+		{"StickyAfterWrites", config.StickyAfterWrites},
+		{"NeverSticky", config.NeverSticky},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writerURL := "sqlite://" + filepath.Join(dir, "writer.sqlite")
+			replicaURL := "sqlite://" + filepath.Join(dir, "replica.sqlite")
+			lockWriterURL := "sqlite://" + filepath.Join(dir, "lock-writer.sqlite")
+			lockReplicaURL := "sqlite://" + filepath.Join(dir, "lock-replica.sqlite")
+
+			// Prepare separate writer and replica SQLite files to simulate lagging replicas.
+			open(t, writerURL)
+			replica := open(t, replicaURL)
+			open(t, lockWriterURL)
+			lockReplica := open(t, lockReplicaURL)
+
+			ctx := t.Context()
+			future := time.Now().Add(time.Hour)
+			if err := db.Table("cachetest_cache").On(replica).Insert(ctx, db.Values{
+				"key":        "app_stale",
+				"value":      `"replica"`,
+				"expiration": future,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Table("cachetest_locks").On(lockReplica).Insert(ctx, db.Values{
+				"key":        "app_job:stale",
+				"owner":      "replica-owner",
+				"expiration": future,
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			valuesConn, err := db.Open(db.Config{
+				URL:       writerURL,
+				ReadHosts: []string{replicaURL},
+				Sticky:    tc.sticky,
+			}, sqlite.Driver)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = valuesConn.Close() })
+
+			locksConn, err := db.Open(db.Config{
+				URL:       lockWriterURL,
+				ReadHosts: []string{lockReplicaURL},
+				Sticky:    tc.sticky,
+			}, sqlite.Driver)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = locksConn.Close() })
+
+			// Confirm ordinary selects on both connections hit their replicas.
+			plainValues, err := db.Table("cachetest_cache").On(valuesConn).Where("key", "=", "app_stale").Pluck[string](db.TrackWrites(ctx), "value")
+			if err != nil || len(plainValues) != 1 || plainValues[0] != `"replica"` {
+				t.Fatalf("plain cache read returned %v (%v), want the replica's stale row", plainValues, err)
+			}
+			plainLocks, err := db.Table("cachetest_locks").On(locksConn).Where("key", "=", "app_job:stale").Pluck[string](db.TrackWrites(ctx), "owner")
+			if err != nil || len(plainLocks) != 1 || plainLocks[0] != "replica-owner" {
+				t.Fatalf("plain lock read returned %v (%v), want the replica's stale row", plainLocks, err)
+			}
+
+			store := cache.NewDatabaseStore(valuesConn, "cachetest_cache", locksConn, "cachetest_locks")
+			c := cache.New(store, "app_")
+
+			reqA := db.TrackWrites(ctx)
+			reqB := db.TrackWrites(ctx)
+
+			// Writes from one request read back from the writer on another request,
+			// overriding any stale row on the replica.
+			if err := c.Put(reqA, "stale", "writer", time.Minute); err != nil {
+				t.Fatal(err)
+			}
+			if got, ok, err := c.Get[string](reqB, "stale"); err != nil || !ok || got != "writer" {
+				t.Fatalf("Get(stale) from another request = (%q, %v, %v), want (writer, true, nil)", got, ok, err)
+			}
+
+			// A write-only key missing on the replica is visible immediately and
+			// supports Get -> CompareAndSwap loops (as rate limiting uses).
+			if err := c.Put(reqA, "counter", 1, time.Minute); err != nil {
+				t.Fatal(err)
+			}
+			gotCount, ok, err := c.Get[int](reqB, "counter")
+			if err != nil || !ok || gotCount != 1 {
+				t.Fatalf("Get(counter) = (%d, %v, %v), want (1, true, nil)", gotCount, ok, err)
+			}
+			swapped, err := c.CompareAndSwap(reqB, "counter", gotCount, 2, time.Minute)
+			if err != nil || !swapped {
+				t.Fatalf("CompareAndSwap(counter) = (%v, %v), want (true, nil)", swapped, err)
+			}
+			if gotCount, ok, err := c.Get[int](reqB, "counter"); err != nil || !ok || gotCount != 2 {
+				t.Fatalf("Get(counter) after CAS = (%d, %v, %v), want (2, true, nil)", gotCount, ok, err)
+			}
+
+			// Lock ownership checks read from the lock connection's writer instead
+			// of a lagging replica, both across requests and after release.
+			lock := c.Lock("job:stale", time.Minute)
+			acquired, err := lock.Acquire(reqA)
+			if err != nil || !acquired {
+				t.Fatalf("Acquire = (%v, %v), want (true, nil)", acquired, err)
+			}
+			if locked, err := lock.IsLocked(reqB); err != nil || !locked {
+				t.Fatalf("IsLocked from another request = (%v, %v), want (true, nil)", locked, err)
+			}
+			if owned, err := lock.IsOwned(reqB); err != nil || !owned {
+				t.Fatalf("IsOwned from another request = (%v, %v), want (true, nil)", owned, err)
+			}
+			if released, err := lock.Release(reqA); err != nil || !released {
+				t.Fatalf("Release = (%v, %v), want (true, nil)", released, err)
+			}
+			if locked, err := lock.IsLocked(reqB); err != nil || locked {
+				t.Fatalf("IsLocked after Release = (%v, %v), want (false, nil)", locked, err)
+			}
+
+			// Inside a transaction on the replicated connection, cache writes and
+			// reads still join the transaction and roll back with it.
+			rollback := errors.New("rollback")
+			err = db.Transaction(valuesConn.Context(reqA), func(txCtx context.Context) error {
+				if err := c.Put(txCtx, "in-tx", "pending", time.Minute); err != nil {
+					return err
+				}
+				if got, ok, err := c.Get[string](txCtx, "in-tx"); err != nil || !ok || got != "pending" {
+					t.Fatalf("in-tx Get = (%q, %v, %v), want (pending, true, nil)", got, ok, err)
+				}
+				return rollback
+			})
+			if !errors.Is(err, rollback) {
+				t.Fatalf("Transaction returned %v, want rollback", err)
+			}
+			if _, ok, err := c.Get[string](reqB, "in-tx"); err != nil || ok {
+				t.Fatalf("Get(in-tx) after rollback = (ok=%v, err=%v), want (false, nil)", ok, err)
+			}
+		})
 	}
 }
