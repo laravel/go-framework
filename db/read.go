@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"go.laravel.com/numeric"
 )
 
 // ToSQL compiles the query into a SELECT statement for ctx's dialect and
@@ -908,6 +910,9 @@ func aggregated[V any](ctx context.Context, q *Query, format, column string) (V,
 // database with row locks is aggregated as a subquery.
 func (q *Query) aggregate(ctx context.Context, format, column string, dst any) error {
 	conn := q.conn(ctx)
+	if strings.Contains(column, "->") && readsNumber(format, dst) {
+		format = conn.dialect.jsonNumber(format)
+	}
 	c := q.clone()
 	c.orders, c.keys = nil, nil
 
@@ -963,6 +968,47 @@ func (q *Query) aggregate(ctx context.Context, format, column string, dst any) e
 	}
 
 	return scanOne(rows, dst, source{table: q.table})
+}
+
+// readsNumber reports whether an aggregate of a JSON path reads the path's
+// value as a number: sum and avg always do, and min and max do when they
+// return a number into dst.
+func readsNumber(format string, dst any) bool {
+	switch {
+	case strings.HasPrefix(format, "coalesce(sum("), strings.HasPrefix(format, "avg("):
+		return true
+	case !strings.HasPrefix(format, "max(") && !strings.HasPrefix(format, "min("):
+		return false
+	}
+	t := reflect.TypeOf(dst).Elem()
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t == reflect.TypeFor[numeric.Decimal]() {
+		return true
+	}
+	switch t.Kind() {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Float32, reflect.Float64:
+		return true
+	}
+
+	return false
+}
+
+// jsonNumber returns an aggregate's format reading the JSON path in place of
+// its %s as a number. PostgreSQL's ->> and MySQL's json_unquote read the
+// path's text, which max and min compare as text, so 3 comes after 12, and
+// which PostgreSQL can't sum. SQLite's json_extract reads a number as one.
+func (d Dialect) jsonNumber(format string) string {
+	switch d {
+	case Postgres:
+		return strings.Replace(format, "%s", "(%s)::numeric", 1)
+	case MySQL, MariaDB:
+		return strings.Replace(format, "%s", "(%s) + 0", 1)
+	}
+
+	return format
 }
 
 // derivedAggregate sets the columns of c, a query whose rows an aggregate

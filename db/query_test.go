@@ -504,6 +504,54 @@ func TestGroupingAndOrderingByTheSameJSONPath(t *testing.T) {
 	})
 }
 
+func TestAggregatesOfAJSONPathReadItsNumbers(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		create(t, conn, "dbtest_json_sizes", func(table *db.Blueprint) {
+			table.ID()
+			table.JSON("options")
+		})
+		sizes := db.Table("dbtest_json_sizes").On(conn)
+		err := sizes.Insert(ctx,
+			db.Values{"options": `{"size": 3, "language": "fr"}`},
+			db.Values{"options": `{"size": 12, "language": "en"}`},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// PostgreSQL and MySQL read a path as text, which compares 12
+		// before 3 and which PostgreSQL can't sum.
+		if largest, err := sizes.Max[int64](ctx, "options->size"); err != nil || largest != 12 {
+			t.Errorf("Max is %d (%v), want 12", largest, err)
+		}
+		if smallest, err := sizes.Min[int64](ctx, "options->size"); err != nil || smallest != 3 {
+			t.Errorf("Min is %d (%v), want 3", smallest, err)
+		}
+		if total, err := sizes.Sum[int64](ctx, "options->size"); err != nil || total != 15 {
+			t.Errorf("Sum is %d (%v), want 15", total, err)
+		}
+		if total, err := sizes.Sum[numeric.Decimal](ctx, "options->size"); err != nil || total.String() != "15" {
+			t.Errorf("Sum as a decimal is %s (%v), want 15", total, err)
+		}
+		if average, err := sizes.Avg[float64](ctx, "options->size"); err != nil || average != 7.5 {
+			t.Errorf("Avg is %v (%v), want 7.5", average, err)
+		}
+		if largest, err := sizes.Where("options->size", ">", 100).Max[*float64](ctx, "options->size"); err != nil || largest != nil {
+			t.Errorf("Max of no rows is %v (%v), want nil", largest, err)
+		}
+
+		// A string still compares as text.
+		if last, err := sizes.Max[string](ctx, "options->language"); err != nil || last != "fr" {
+			t.Errorf("Max of text is %q (%v), want fr", last, err)
+		}
+
+		// So do the aggregates that read the rows as a derived table.
+		if largest, err := sizes.Limit(10).Max[int64](ctx, "options->size"); err != nil || largest != 12 {
+			t.Errorf("Max of limited rows is %d (%v), want 12", largest, err)
+		}
+	})
+}
 func TestFullTextSearchesFindAndRankWords(t *testing.T) {
 	eachDatabase(t, func(t *testing.T, conn *db.DB) {
 		ctx := conn.Context(t.Context())
