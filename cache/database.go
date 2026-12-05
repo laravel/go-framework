@@ -42,6 +42,16 @@ func NewDatabaseStore(conn *db.DB, table string, lockConn *db.DB, lockTable stri
 	return d
 }
 
+// Connection returns the database connection that stores cached values.
+func (d *DatabaseStore) Connection() *db.DB {
+	return d.conn
+}
+
+// LockConnection returns the database connection that stores distributed locks.
+func (d *DatabaseStore) LockConnection() *db.DB {
+	return d.lockConn
+}
+
 // expiration returns when a row written now on conn with ttl expires. It
 // rounds up to conn's precision, which would otherwise truncate the time and
 // shorten the row's life.
