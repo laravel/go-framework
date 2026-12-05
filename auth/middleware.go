@@ -1,9 +1,13 @@
 package auth
 
 import (
+	"cmp"
 	"net/http"
+	"time"
 
+	"go.laravel.com/config"
 	"go.laravel.com/internal/authguard"
+	"go.laravel.com/internal/scope"
 	"go.laravel.com/urls"
 	"go.laravel.com/web"
 )
@@ -75,6 +79,37 @@ func (RequireVerifiedEmail) Handle(r *web.Request, next web.Next) *web.Response 
 	return web.RedirectRoute("verification.notice")
 }
 
+// RequirePassword is a middleware that asks users to enter their password
+// again before a sensitive page, such as one that deletes their account. Put it
+// after [Authenticate]. Once [ConfirmPassword] accepts the password, the user
+// passes until the timeout runs out. Until then, browsers redirect to the route
+// named "password.confirm", saving the target GET URL in the session, while
+// JSON requests, or applications without that route, receive HTTP 423 Locked.
+type RequirePassword struct {
+	// Route names the page that asks for the password. Empty means
+	// "password.confirm".
+	Route string
+	// Timeout is how long a confirmation lasts. Zero means the
+	// AUTH_PASSWORD_TIMEOUT setting, 3 hours by default.
+	Timeout time.Duration
+}
+
+// Handle calls next if the user confirmed their password within the timeout.
+func (m RequirePassword) Handle(r *web.Request, next web.Next) *web.Response {
+	confirmedAt, confirmed := r.Session().Value[int64](PasswordConfirmedKey)
+	timeout := cmp.Or(m.Timeout, config.From(r).Auth.PasswordTimeout)
+	if confirmed && scope.Now(r.Context()).Unix()-confirmedAt <= int64(timeout/time.Second) {
+		return next(r)
+	}
+	route := cmp.Or(m.Route, "password.confirm")
+	if r.ExpectsJSON() || !urls.Has(r, route) {
+		return web.Fail(&web.Error{Status: http.StatusLocked, Message: "Password confirmation required."})
+	}
+	rememberIntended(r)
+
+	return web.RedirectRoute(route)
+}
+
 // Via returns a request-guard middleware that authenticates each request by
 // calling user instead of reading a session, such as for bearer-token API
 // routes. Return nil, nil from user to reject the request with
@@ -84,7 +119,8 @@ func (RequireVerifiedEmail) Handle(r *web.Request, next web.Next) *web.Response 
 //
 // Once authenticated, [User], r.User, [Can], and [Authorize] read the guard's
 // user. Routes using Via do not require a session, so [Attempt], [Login],
-// [Logout], and [UpdatePassword] return an error on stateless routes. Password
+// [Logout], [UpdatePassword], and [ConfirmPassword] return an error on
+// stateless routes, and [RequirePassword] fails there. Password
 // resets and [VerifyEmail] still work using the application's configured
 // [Users] provider.
 func Via[U any](user func(r *web.Request) (*U, error)) web.Middleware {
@@ -124,6 +160,8 @@ func (m via[U]) Handle(r *web.Request, next web.Next) *web.Response {
 // to fallback if no intended URL is stored:
 //
 //	return auth.RedirectIntended("/dashboard")
+//
+// [RequirePassword] saves the URL the same way.
 func RedirectIntended(fallback string) *web.Response {
 	return redirectIntended(web.Redirect(fallback))
 }

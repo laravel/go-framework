@@ -33,6 +33,7 @@ import (
 	"go.laravel.com/validation"
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
+	"go.laravel.com/webtest"
 )
 
 type User struct {
@@ -257,6 +258,23 @@ func routes() func(route *routing.Router, cfg *config.Config) {
 				return web.Text("Hello, " + user.Name)
 			}).Name("dashboard")
 			route.Middleware(auth.RequireVerifiedEmail{}).Get("/billing", func(*web.Request) *web.Response { return web.Text("billing") })
+			route.Middleware(auth.RequirePassword{}).Get("/account", func(*web.Request) *web.Response { return web.Text("account") })
+			route.Middleware(auth.RequirePassword{Timeout: time.Minute}).Get("/account/delete", func(*web.Request) *web.Response { return web.Text("delete account") })
+			route.Middleware(auth.RequirePassword{Route: "dashboard"}).Get("/account/close", func(*web.Request) *web.Response { return web.Text("close account") })
+			route.Get("/confirm-password", func(*web.Request) *web.Response { return web.Text("confirm your password") }).Name("password.confirm")
+			route.Post("/confirm-password", func(r *web.Request) *web.Response {
+				var body struct {
+					Password string `json:"password"`
+				}
+				if err := r.BindInto(&body); err != nil {
+					return web.Fail(err)
+				}
+				if err := auth.ConfirmPassword(r, body.Password); err != nil {
+					return web.Fail(err)
+				}
+
+				return auth.RedirectIntended("/dashboard")
+			})
 			route.Get("/email/verify", func(*web.Request) *web.Response { return web.Text("verify your email") }).Name("verification.notice")
 			route.Get("/email/verify/{id}/{hash}", func(r *web.Request) *web.Response {
 				switch _, err := auth.VerifyEmail[User](r); {
@@ -341,6 +359,7 @@ func apiRoutes(route *routing.Router, cfg *config.Config) {
 
 		return auth.Found(&user, err)
 	})
+	route.Middleware(tokens, auth.RequirePassword{}).Get("/vault", func(*web.Request) *web.Response { return web.Text("vault") })
 	route.Middleware(tokens, middleware.Throttle{Limit: rate.PerMinute(1)}).Get("/me", func(r *web.Request) *web.Response {
 		user := r.User[User]()
 
@@ -579,6 +598,83 @@ func TestUpdatingThePasswordLogsOutOtherDevices(t *testing.T) {
 	laptop.Get("/whoami").AssertSee("Taylor")
 	phone.Get("/whoami").AssertSee("guest")
 	phone.Post("/login", url.Values{"email": {"taylor@laravel.com"}, "password": {"new-secret"}}).AssertRedirect("/dashboard")
+}
+
+func TestSensitivePagesAskForThePasswordAgain(t *testing.T) {
+	client, _ := newClient(t)
+	createUser(t, client, "Taylor", "taylor@laravel.com", "secret")
+	client.Post("/login", url.Values{"email": {"taylor@laravel.com"}, "password": {"secret"}}).AssertRedirect("/dashboard")
+
+	client.Get("/account").AssertRedirect("/confirm-password")
+	client.Get("/account/close").AssertRedirect("/dashboard")
+	client.GetJSON("/account").AssertStatus(http.StatusLocked).AssertJSONPath("message", "Password confirmation required.")
+	// An Inertia visit is an XHR that asks for a page, so it's redirected too.
+	client.WithHeader("X-Inertia", "true").WithHeader("X-Requested-With", "XMLHttpRequest").
+		WithHeader("Accept", "text/html, application/xhtml+xml").Get("/account").AssertRedirect("/confirm-password")
+
+	client.WithHeader("Referer", "/confirm-password").Post("/confirm-password", url.Values{"password": {"wrong"}}).
+		AssertRedirect("/confirm-password").
+		AssertInvalidMessage("password", "The provided password is incorrect.")
+	client.Get("/account").AssertRedirect("/confirm-password")
+
+	client.FreezeSecond().Post("/confirm-password", url.Values{"password": {"secret"}}).AssertRedirect("/account")
+	client.Get("/account").AssertSee("account")
+
+	client.Travel(time.Minute).Get("/account/delete").AssertSee("delete account")
+	client.Travel(time.Second).Get("/account/delete").AssertRedirect("/confirm-password")
+
+	// The default lasts 3 hours. The visits on the way keep the session alive.
+	client.Travel(time.Hour).Get("/account").AssertSee("account")
+	client.Travel(2*time.Hour - time.Minute - time.Second).Get("/account").AssertSee("account")
+	client.Travel(time.Second).Get("/account").AssertRedirect("/confirm-password")
+}
+
+func TestThePasswordTimeoutComesFromTheConfiguration(t *testing.T) {
+	opts := options()
+	opts.Config.Auth.PasswordTimeout = 30 * time.Minute
+	client := laraveltest.New(t, opts, laraveltest.RefreshDatabase)
+	taylor := createUser(t, client, "Taylor", "taylor@laravel.com", "secret")
+	confirmedAt := client.FreezeSecond().Now().Add(-30 * time.Minute).Unix()
+	visit := func(path string, confirmedAt int64) *webtest.Response {
+		return client.NewBrowser().ActingAs(&taylor).WithSession(map[string]any{auth.PasswordConfirmedKey: confirmedAt}).Get(path)
+	}
+
+	visit("/account", confirmedAt).AssertSee("account")
+	visit("/account", confirmedAt-1).AssertRedirect("/confirm-password")
+	// The route's own Timeout wins over the setting.
+	visit("/account/delete", confirmedAt).AssertRedirect("/confirm-password")
+}
+
+func TestAUserWhoNeverConfirmedIsAskedHoweverLongTheTimeout(t *testing.T) {
+	opts := options()
+	opts.Config.Auth.PasswordTimeout = 100 * 365 * 24 * time.Hour
+	client := laraveltest.New(t, opts, laraveltest.RefreshDatabase)
+	taylor := createUser(t, client, "Taylor", "taylor@laravel.com", "secret")
+
+	client.ActingAs(&taylor).Get("/account").AssertRedirect("/confirm-password")
+}
+
+func TestLoggingOutEndsThePasswordConfirmation(t *testing.T) {
+	client, _ := newClient(t)
+	taylor := createUser(t, client, "Taylor", "taylor@laravel.com", "secret")
+	if _, err := db.Table("users").Where("id", "=", taylor.ID).Update(client.Context(), db.Values{"api_token": "token-1"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// A route without a session has nowhere to keep the confirmation.
+	client.WithToken("token-1").GetJSON("/api/vault").AssertStatus(http.StatusInternalServerError)
+
+	// A test can confirm the password through the session.
+	client.NewBrowser().ActingAs(&taylor).WithSession(map[string]any{auth.PasswordConfirmedKey: client.Now().Unix()}).
+		Get("/account").AssertSee("account")
+
+	client.Post("/login", url.Values{"email": {"taylor@laravel.com"}, "password": {"secret"}}).AssertRedirect("/dashboard")
+	client.Post("/confirm-password", url.Values{"password": {"secret"}}).AssertRedirect("/dashboard")
+	client.Get("/account").AssertSee("account")
+
+	client.Post("/logout", nil).AssertRedirect("/")
+	client.Post("/login", url.Values{"email": {"taylor@laravel.com"}, "password": {"secret"}}).AssertRedirect("/dashboard")
+	client.Get("/account").AssertRedirect("/confirm-password")
 }
 
 func TestFormsAuthorizeBeforeTheyValidate(t *testing.T) {
