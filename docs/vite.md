@@ -3,6 +3,7 @@
 - [Introduction](#introduction)
 - [Running Vite](#running-vite)
 - [Loading your scripts and styles](#loading-your-scripts-and-styles)
+    - [Several builds](#several-builds)
 - [Processing static assets](#processing-static-assets)
     - [In JavaScript and CSS](#in-javascript-and-css)
     - [In views](#in-views)
@@ -64,6 +65,17 @@ To load the entry points on a page, call `vite` in the `<head>` of your layout. 
 
 > [!NOTE]
 > Until you run `npm run build` or start the development server, `vite` writes an HTML comment in place of the tags and logs a warning. If a page shows up with no styles, check whether you've built your assets yet.
+
+<a name="several-builds"></a>
+### Several builds
+
+If your application has more than one Vite build, such as a separate build for an admin area, `viteBuild` loads entry points from another build directory inside `public`, matching that build's `build.outDir`. Pass the directory first, then the entry points:
+
+```html
+{{viteBuild "admin-build" "resources/js/admin.ts"}}
+```
+
+`viteBuild` works like `vite`: while the development server runs, its tags point to the server, they carry the request's [nonce](#content-security-policy), and until that build exists it writes an HTML comment and logs a warning. Each build directory keeps its own manifest, so a page may load entry points from both builds. In Go code, `vite.From(ctx).Build("admin-build")` returns the same build's `*vite.Vite`.
 
 <a name="processing-static-assets"></a>
 ## Processing static assets
@@ -164,7 +176,7 @@ Middleware: func(m *laravel.Middleware, cfg *config.Config) {
 },
 ```
 
-The tags that `vite` and `viteReactRefresh` write now carry the nonce, as in `<script type="module" src="/build/assets/app-4f2a.js" nonce="...">`, so your pages and your Inertia root view keep loading their scripts. Laravel's built-in error pages put the nonce on their inline styles and scripts too. With `'strict-dynamic'`, the browser also runs the scripts that your entry points import.
+The tags that `vite`, `viteBuild`, and `viteReactRefresh` write now carry the nonce, as in `<script type="module" src="/build/assets/app-4f2a.js" nonce="...">`, so your pages and your Inertia root view keep loading their scripts. Laravel's built-in error pages put the nonce on their inline styles and scripts too. With `'strict-dynamic'`, the browser also runs the scripts that your entry points import.
 
 A script you write in a view needs the nonce as well, such as a script in your layout that applies the visitor's dark theme before the page draws. `cspNonce` returns the request's nonce in any view:
 
@@ -205,6 +217,6 @@ After your next `npm run build`, each tag that `vite` writes carries its file's 
 <a name="vite-in-tests"></a>
 ## Vite in tests
 
-Your tests don't need a build of your assets. Without a build, `vite` writes its HTML comment and `viteAsset` returns an empty URL, so your pages still render and your assertions still see their content. Both helpers log a warning when that happens.
+Your tests don't need a build of your assets. Without a build, `vite` and `viteBuild` write their HTML comment and `viteAsset` returns an empty URL, so your pages still render and your assertions still see their content. Each helper logs a warning when that happens.
 
 If you've built your assets, the helpers work as they do in production. So when a page's `viteAsset` path isn't in the build, the page fails to render in your test too, which catches a typo in the path before your visitors see a broken image.
