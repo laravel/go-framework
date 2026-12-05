@@ -476,6 +476,115 @@ func (r *Request) Prefers(contentTypes ...string) string {
 	return ""
 }
 
+// PrefersLanguage returns the most preferred language from languages according
+// to the request's Accept-Language header, or "" if none match. A request with
+// no Accept-Language header returns languages[0].
+//
+// Case and the separator don't matter, so en-US matches en_US. A request for a
+// specific language falls back to a general one, so fr-CA matches fr and
+// zh-Hant-TW matches zh_TW, and a request for fr matches fr_CA. A request for
+// pt-PT also matches pt_BR when neither pt_PT nor pt is offered. Among the
+// languages that match the same entry of the header, an exact match beats a
+// looser one. A language the client refuses with q=0, or a regional form of
+// it, is never returned, unless the header accepts that regional form by name,
+// as en-GB, en;q=0 accepts en_GB.
+func (r *Request) PrefersLanguage(languages ...string) string {
+	accepted, refused := r.preferred("Accept-Language")
+	if len(languages) == 0 {
+		return ""
+	}
+	if len(accepted) == 0 && len(refused) == 0 {
+		return languages[0]
+	}
+
+	// As in RFC 4647, the longest range in the header that covers a language
+	// decides whether the client refuses it.
+	refusedTags, acceptedTags := normalizedTags(refused), []string(nil)
+	if len(refused) > 0 {
+		acceptedTags = normalizedTags(accepted)
+	}
+	offered := make([]string, len(languages))
+	allowed := make([]bool, len(languages))
+	for i, language := range languages {
+		offered[i] = languageForms(language)[0]
+		refusal := longestRange(refusedTags, offered[i])
+		allowed[i] = refusal < 0 || refusal < longestRange(acceptedTags, offered[i])
+	}
+	find := func(matches func(offered string) bool) int {
+		for i, o := range offered {
+			if allowed[i] && matches(o) {
+				return i
+			}
+		}
+		return -1
+	}
+
+	for _, accept := range accepted {
+		if accept == "*" {
+			if i := find(func(string) bool { return true }); i >= 0 {
+				return languages[i]
+			}
+			return ""
+		}
+		for _, form := range languageForms(accept) {
+			if i := find(func(o string) bool { return o == form }); i >= 0 {
+				return languages[i]
+			}
+			if i := find(func(o string) bool { return strings.HasPrefix(o, form+"-") }); i >= 0 {
+				return languages[i]
+			}
+		}
+	}
+
+	return ""
+}
+
+// normalizedTags returns tags in the form languageForms gives first.
+func normalizedTags(tags []string) []string {
+	normalized := make([]string, len(tags))
+	for i, tag := range tags {
+		normalized[i] = languageForms(tag)[0]
+	}
+
+	return normalized
+}
+
+// longestRange returns the length of the longest of ranges that covers tag,
+// such as en or en-gb for en-gb, or -1 if none does.
+func longestRange(ranges []string, tag string) int {
+	longest := -1
+	for _, r := range ranges {
+		if tag == r || strings.HasPrefix(tag, r+"-") {
+			longest = max(longest, len(r))
+		}
+	}
+
+	return longest
+}
+
+// languageForms returns the forms of a language tag to look for, most specific
+// first: zh-Hant-TW gives zh-hant-tw, zh-hant, zh-tw, and zh. Anything after
+// the region, such as a variant, is dropped.
+func languageForms(tag string) []string {
+	parts := strings.Split(strings.ToLower(strings.ReplaceAll(tag, "_", "-")), "-")
+	language, script, region := parts[0], "", ""
+	if rest := parts[1:]; len(rest) > 0 {
+		if len(rest[0]) == 4 {
+			script, rest = "-"+rest[0], rest[1:]
+		}
+		if len(rest) > 0 && len(rest[0]) <= 3 {
+			region = "-" + rest[0]
+		}
+	}
+
+	forms := []string{language + script + region}
+	if script != "" {
+		forms = append(forms, language+script, language+region)
+	}
+
+	return slices.Compact(append(forms, language))
+}
+
 func (r *Request) acceptsAnything() bool {
 	accepted := r.accepted()
 
@@ -485,13 +594,22 @@ func (r *Request) acceptsAnything() bool {
 // accepted returns the media types in the Accept header, most preferred
 // first.
 func (r *Request) accepted() []string {
+	accepted, _ := r.preferred("Accept")
+
+	return accepted
+}
+
+// preferred returns the values in a negotiation header such as Accept or
+// Accept-Language, most preferred first, and separately those the client
+// refuses with a quality of 0.
+func (r *Request) preferred(header string) (accepted, refused []string) {
 	type preference struct {
-		mediaType string
-		quality   float64
+		value   string
+		quality float64
 	}
 	var preferences []preference
 
-	for _, value := range r.Header.Values("Accept") {
+	for _, value := range r.Header.Values(header) {
 		for entry := range strings.SplitSeq(value, ",") {
 			mediaType, params, err := mime.ParseMediaType(entry)
 			if err != nil {
@@ -503,6 +621,8 @@ func (r *Request) accepted() []string {
 			}
 			if quality > 0 {
 				preferences = append(preferences, preference{mediaType, quality})
+			} else {
+				refused = append(refused, mediaType)
 			}
 		}
 	}
@@ -511,12 +631,12 @@ func (r *Request) accepted() []string {
 		return int(b.quality*1000) - int(a.quality*1000)
 	})
 
-	accepted := make([]string, len(preferences))
+	accepted = make([]string, len(preferences))
 	for i, preference := range preferences {
-		accepted[i] = preference.mediaType
+		accepted[i] = preference.value
 	}
 
-	return accepted
+	return accepted, refused
 }
 
 func acceptMatches(accept, contentType string) bool {

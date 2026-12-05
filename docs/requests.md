@@ -153,6 +153,22 @@ func Show(r *web.Request) *web.Response {
 }
 ```
 
+Clients also list the languages they read, in the `Accept-Language` header. To answer in whichever of your languages the client prefers, pass them to `r.PrefersLanguage`. Like `r.Prefers`, it returns `""` when the client reads none of them, and the first language you list when there's no `Accept-Language` header. Case and the separator don't matter, so `en-US` matches `en_US`. A request for a regional language falls back to the general one, so a client that asks for `fr-CA` gets `fr`, or to another region when that's all you offer, so a client that asks for `pt-PT` gets `pt_BR`. A language the client refuses with `q=0` is never picked. You get the language back as you wrote it. For example, this handler shows a page in French to clients that read French, and in English to everyone else:
+
+```go
+package pages
+
+import "go.laravel.com/web"
+
+func About(r *web.Request) *web.Response {
+	if r.PrefersLanguage("en", "fr") == "fr" {
+		return web.View("about.fr", nil)
+	}
+
+	return web.View("about.en", nil)
+}
+```
+
 If you only need to know whether to answer with JSON, use `r.ExpectsJSON`. It returns `true` for every request to a route in `routes/api.go`, even when an API client like `curl` sends no `Accept` header, and for any request whose `Accept` header prefers JSON. Laravel makes the same check when it decides whether to render an error as JSON, so use `ExpectsJSON` for a handler that you register in both `routes/web.go` and `routes/api.go`. For example, this handler returns the posts as JSON to API clients, and as a page to everyone else:
 
 ```go

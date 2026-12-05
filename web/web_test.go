@@ -1536,6 +1536,61 @@ func TestContentNegotiation(t *testing.T) {
 	c.WithHeader("X-Requested-With", "XMLHttpRequest").WithHeader("Accept", "*/*").Get("/").AssertSee("expects=true wants=false")
 }
 
+func TestLanguageNegotiation(t *testing.T) {
+	c := client(t, func(r *web.Request) *web.Response {
+		if r.URL.Path == "/english" {
+			return web.Text(r.PrefersLanguage("en_GB", "en"))
+		}
+		if r.URL.Path == "/none" {
+			return web.Text("[" + r.PrefersLanguage() + "]")
+		}
+
+		return web.Text(r.PrefersLanguage("en", "fr", "pt_BR", "zh_Hans", "zh_TW", "es", "es_419"))
+	})
+
+	for header, want := range map[string]string{
+		"":                        "en",
+		"fr":                      "fr",
+		"de, fr;q=0.8":            "fr",
+		"en;q=0.5, fr":            "fr",
+		"fr-CA, en;q=0.8":         "fr",
+		"PT-br":                   "pt_BR",
+		"pt":                      "pt_BR",
+		"pt-PT, en;q=0.8":         "pt_BR",
+		"zh-Hant-TW":              "zh_TW",
+		"zh-Hans-CN, zh-TW;q=0.9": "zh_Hans",
+		"es-419":                  "es_419",
+		"es-MX":                   "es",
+		"de":                      "",
+		"fr;q=0, de":              "",
+		"fr;q=0":                  "",
+		"de, *;q=0.5":             "en",
+		"en;q=0, *":               "fr",
+		"pt;q=0, *":               "en",
+		"pt-BR;q=0, pt":           "",
+		"es, es-419;q=0":          "es",
+		"zh;q=0, *":               "en",
+		"pt-BR, pt;q=0":           "pt_BR",
+		"es-419;q=0.5, es;q=0":    "es_419",
+	} {
+		if got := c.WithHeader("Accept-Language", header).Get("/").Body; got != want {
+			t.Errorf("Accept-Language %q gives %q, want %q", header, got, want)
+		}
+	}
+
+	// Within one entry, an exact match beats a looser one, whatever the order
+	// of the languages.
+	for header, want := range map[string]string{"en": "en", "en-AU": "en", "en-GB": "en_GB", "en, en-GB;q=0": "en", "en-GB;q=0, en": "en", "en-GB, en;q=0": "en_GB", "en, en;q=0": ""} {
+		if got := c.WithHeader("Accept-Language", header).Get("/english").Body; got != want {
+			t.Errorf("Accept-Language %q gives %q, want %q", header, got, want)
+		}
+	}
+
+	for _, header := range []string{"", "*", "fr"} {
+		c.WithHeader("Accept-Language", header).Get("/none").AssertOK().AssertSee("[]")
+	}
+}
+
 func TestResponses(t *testing.T) {
 	c := client(t, func(r *web.Request) *web.Response {
 		switch r.URL.Path {
