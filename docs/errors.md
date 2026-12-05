@@ -444,7 +444,7 @@ func reportError(ctx context.Context, err error) {
 
 If your error tracker integrates with `slog`, such as Sentry, you don't need a `Report` function. Laravel logs every failure at the `error` level, so [adding the tracker's `slog` handler](logging.md#sentry) captures them automatically.
 
-A Go error carries no stack trace. To help you find where a failure happened, Laravel adds a `location` field to the log line, holding the file and line where a handler or middleware called `web.Fail`, `web.Abort`, or `web.Abortf`. Every reported error also records its Go `type`:
+A Go error carries no stack trace of its own. To help you find where a failure happened, Laravel adds a `location` field to the log line. When the error is, or wraps, an error that recorded where it happened, such as a failed query's `*db.QueryError`, the location is the line in your application that ran the query. Otherwise, it is the file and line where a handler or middleware called `web.Fail`, `web.Abort`, or `web.Abortf`. Every reported error also records its Go `type`:
 
 ```text
 level=ERROR msg="charge failed: connection refused" method=POST path=/orders location=/srv/app/handlers/orders/orders.go:42 type=*net.OpError request_id=6f1c0a9d2b3e4f5a8c7d9e0f1a2b3c4d
@@ -522,6 +522,7 @@ Inside your error handler's functions and your tests, you may inspect an error w
 | --- | --- |
 | `web.StatusOf(err)` | The status the error responds with (like `402`), or `500` for an error that chooses none. |
 | `web.PublicMessage(r, err)` | The message the error's response shows the user. |
+| `web.StackOf(err)` | The program counters where the innermost error that recorded its stack happened, such as a failed query, or `nil`. |
 | `errors.Is(err, billing.ErrBelowMinimum)` | Whether the error is or wraps `billing.ErrBelowMinimum`. |
 | `errors.AsType[*billing.DeclinedError](err)` | The underlying `*billing.DeclinedError`, if there is one. |
 | `err.Error()` | Its whole message, including any context you wrapped around it. |
