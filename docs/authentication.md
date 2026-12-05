@@ -16,6 +16,7 @@
 - [Protecting routes](#protecting-routes)
     - [Redirecting guests](#redirecting-guests)
     - [Pages for guests only](#pages-for-guests-only)
+    - [Confirming the password](#confirming-the-password)
 - [Logging out](#logging-out)
     - [Logging out other devices](#logging-out-other-devices)
 - [Changing a password](#changing-a-password)
@@ -163,6 +164,7 @@ Laravel needs to know which routes serve a few core authentication pages, so it 
 | `login` | The login page | [`Authenticate`](#redirecting-guests), for guests |
 | `dashboard`, or else `home` | The logged-in user's home | [`RedirectIfAuthenticated`](#pages-for-guests-only), for logged-in users |
 | `password.reset` | The form that sets a new password | The link in [password reset emails](passwords.md#sending-reset-links) |
+| `password.confirm` | The page that asks for the user's password again | [`RequirePassword`](#confirming-the-password) |
 | `verification.notice` | The page that asks the user to verify their email | [`RequireVerifiedEmail`](verification.md#requiring-a-verified-email) |
 | `verification.verify` | The handler that verifies the email | The link in [verification emails](verification.md#sending-verification-links) |
 
@@ -535,6 +537,74 @@ route.Middleware(auth.RedirectIfAuthenticated{}).Group(func(route *routing.Route
 })
 ```
 
+<a name="confirming-the-password"></a>
+### Confirming the password
+
+Some actions, such as deleting the account, are risky enough that the user should prove it's still them, even though they're logged in. The `auth.RequirePassword` middleware sends the user to your [`password.confirm`](#naming-pages) page to enter their password again, then lets them through for the next three hours, or for the number of seconds in `AUTH_PASSWORD_TIMEOUT`. Put it after `Authenticate`, since it needs a logged-in user:
+
+```go
+route.Middleware(auth.Authenticate{}).Group(func(route *routing.Router) {
+	route.Get("/confirm-password", passwordconfirmations.Create).Name("password.confirm")
+	route.Post("/confirm-password", passwordconfirmations.Store)
+
+	route.Middleware(auth.RequirePassword{}).Group(func(route *routing.Router) {
+		route.Get("/settings/account", account.Edit)
+		route.Delete("/settings/account", account.Destroy)
+	})
+})
+```
+
+The `password.confirm` page shows a form with a password field. Its handler passes the password to `auth.ConfirmPassword`, which checks it and records in the session that the user confirmed it:
+
+```go
+package passwordconfirmations
+
+import (
+	"go.laravel.com/auth"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
+	"go.laravel.com/web"
+)
+
+type ConfirmPassword struct {
+	Password string `json:"password"`
+}
+
+func (f *ConfirmPassword) Rules() validation.Rules {
+	return validation.For(f, rule.Field(&f.Password, rule.Required))
+}
+
+func Store(r *web.Request) *web.Response {
+	form, err := r.Validate[ConfirmPassword]()
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	if err := auth.ConfirmPassword(r, form.Password); err != nil {
+		return web.Fail(err)
+	}
+
+	return auth.RedirectIntendedRoute("dashboard")
+}
+```
+
+When the password is wrong, `ConfirmPassword` returns a validation error, so the browser goes back to the form with "The provided password is incorrect." on the `password` field. Otherwise, if the user was visiting a page with `GET`, `auth.RedirectIntendedRoute` sends them back to the page that `RequirePassword` stopped them on. A request that expects JSON, or an application without a `password.confirm` route, gets a `423` instead of the redirect.
+
+To change the timeout of some routes only, set `Timeout`. To send users to a page with another name, set `Route`:
+
+```go
+route.Middleware(auth.RequirePassword{Route: "admin.password.confirm", Timeout: 15 * time.Minute}).Get("/admin/settings", admin.Settings)
+```
+
+`ConfirmPassword` stores the time of the confirmation in the session, under `auth.PasswordConfirmedKey`. Logging out clears the session, so the user confirms their password again after the next login. In a test, put the key in the session to skip the confirmation page:
+
+```go
+client.ActingAs(&user).
+	WithSession(map[string]any{auth.PasswordConfirmedKey: client.Now().Unix()}).
+	Get("/settings/account").
+	AssertOK()
+```
+
 <a name="logging-out"></a>
 ## Logging out
 
@@ -711,7 +781,7 @@ func Me(r *web.Request) *web.Response {
 }
 ```
 
-A request guard needs no session, so it works on routes in the `api` group. Because there's no session there, `Attempt`, `Login`, `Logout`, and `UpdatePassword` return an error on those routes.
+A request guard needs no session, so it works on routes in the `api` group. Because there's no session there, `Attempt`, `Login`, `Logout`, `UpdatePassword`, and `ConfirmPassword` return an error on those routes, and `RequirePassword` fails.
 
 <a name="testing"></a>
 ## Testing

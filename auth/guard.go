@@ -31,9 +31,15 @@ const (
 	rememberCookie = "remember_web"
 	// fingerprintKey is the session key of the logged-in user's password
 	// fingerprint, next to [session.UserIDKey].
-	fingerprintKey = "_auth.web.fingerprint"
-	failed         = "These credentials do not match our records."
+	fingerprintKey    = "_auth.web.fingerprint"
+	failed            = "These credentials do not match our records."
+	incorrectPassword = "The provided password is incorrect."
 )
+
+// PasswordConfirmedKey is the session key where [ConfirmPassword] stores when
+// the user last confirmed their password, in Unix seconds, and where
+// [RequirePassword] reads it.
+const PasswordConfirmedKey = "auth.password_confirmed_at"
 
 // Session is a middleware that authenticates users through the HTTP session.
 // Append it to the web middleware group after StartSession, parameterized by
@@ -358,6 +364,21 @@ func (g *guard[U]) checkPassword(password string) bool {
 	return user != nil && hash.Check(password, fieldsOf(user).password())
 }
 
+func (g *guard[U]) confirmPassword(ctx context.Context, password string) error {
+	if err := g.requireSession("ConfirmPassword"); err != nil {
+		return err
+	}
+	if g.currentUser() == nil {
+		return ErrUnauthenticated
+	}
+	if !g.checkPassword(password) {
+		return &web.InputError{Fields: validation.Errors{{Field: "password", Messages: []string{incorrectPassword}}}}
+	}
+	g.session.Put(PasswordConfirmedKey, scope.Now(ctx).Unix())
+
+	return nil
+}
+
 func (g *guard[U]) updatePassword(ctx context.Context, password string) error {
 	if err := g.requireSession("UpdatePassword"); err != nil {
 		return err
@@ -559,6 +580,25 @@ func Logout(r *web.Request) error {
 // authentication guard.
 func CheckPassword(r *web.Request, password string) bool {
 	return currentOf(r.Context()).checkPassword(password)
+}
+
+// ConfirmPassword checks password against the authenticated user's and, if it
+// matches, records in the session that the user just confirmed it, so
+// [RequirePassword] lets them through:
+//
+//	if err := auth.ConfirmPassword(r, form.Password); err != nil {
+//		return web.Fail(err)
+//	}
+//
+//	return auth.RedirectIntendedRoute("dashboard")
+//
+// If the password doesn't match, ConfirmPassword returns a [*web.InputError]
+// with "The provided password is incorrect." attached to the password field, so
+// browsers redirect back to the form. It returns [ErrUnauthenticated] for a
+// guest, an error on routes without [Session], and panics if r has no
+// authentication guard.
+func ConfirmPassword(r *web.Request, password string) error {
+	return currentOf(r.Context()).confirmPassword(r.Context(), password)
 }
 
 // UpdatePassword hashes password and stores it for the authenticated user. The

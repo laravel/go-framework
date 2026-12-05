@@ -47,6 +47,7 @@ type current interface {
 	logout(ctx context.Context) error
 	updatePassword(ctx context.Context, password string) error
 	checkPassword(password string) bool
+	confirmPassword(ctx context.Context, password string) error
 	emailVerified() (verified, loggedIn bool)
 }
 
