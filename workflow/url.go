@@ -30,20 +30,27 @@ const (
 type URLOption func(o *urlOptions)
 
 type urlOptions struct {
-	expires time.Time
-	within  time.Duration
-	route   string
-	params  []any
+	sign   func(ctx context.Context, route string, params ...any) (string, error)
+	route  string
+	params []any
 }
 
 // Expires sets a resume URL to expire after duration d.
 func Expires(d time.Duration) URLOption {
-	return func(o *urlOptions) { o.within, o.expires = d, time.Time{} }
+	return func(o *urlOptions) {
+		o.sign = func(ctx context.Context, route string, params ...any) (string, error) {
+			return urls.TemporarySignedRoute(ctx, route, d, params...)
+		}
+	}
 }
 
 // ExpiresAt sets a resume URL to expire at time t.
 func ExpiresAt(t time.Time) URLOption {
-	return func(o *urlOptions) { o.expires, o.within = t, 0 }
+	return func(o *urlOptions) {
+		o.sign = func(ctx context.Context, route string, params ...any) (string, error) {
+			return urls.TemporarySignedRouteUntil(ctx, route, t, params...)
+		}
+	}
 }
 
 // Through targets a named application route instead of the default
@@ -91,7 +98,7 @@ func WebhookURL[T any](ctx context.Context, token Token[T], options ...URLOption
 }
 
 func signURL(ctx context.Context, token, value string, options []URLOption) (string, error) {
-	o := urlOptions{route: RouteName}
+	o := urlOptions{sign: urls.SignedRoute, route: RouteName}
 	for _, option := range options {
 		option(&o)
 	}
@@ -112,14 +119,7 @@ func signURL(ctx context.Context, token, value string, options []URLOption) (str
 		params = append(params, valueParam, value)
 	}
 
-	switch {
-	case o.within > 0:
-		return urls.TemporarySignedRoute(ctx, o.route, o.within, params...)
-	case !o.expires.IsZero():
-		return urls.TemporarySignedRouteUntil(ctx, o.route, o.expires, params...)
-	}
-
-	return urls.SignedRoute(ctx, o.route, params...)
+	return o.sign(ctx, o.route, params...)
 }
 
 // Accepted holds the decoded value and resume outcome returned by [Accept].
