@@ -177,7 +177,7 @@ var pluralizer = sync.OnceValue(func() *pluralize.Client {
 	// plurals of "-use" words down to "-us" ("excuses" -> "excus"). The
 	// short words are anchored so "-us" plurals such as "choruses" keep
 	// singularizing to "-us". Rules added later take precedence.
-	c.AddSingularRule(`(?i)(^excuse|^accuse|fuse|^muse|^amuse|^ruse|^peruse|recluse)s$`, `$1`)
+	c.AddSingularRule(`(?i)(^(?:ex|ac|re)cuse|fuse|^(?:a|be)?muse|^ruse|^peruse|recluse|^(?:mis|dis|re|over|under)use)s$`, `$1`)
 
 	return c
 })
