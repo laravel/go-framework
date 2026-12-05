@@ -96,3 +96,59 @@ func TestJSONColumnsRejectInvalidJSON(t *testing.T) {
 		}
 	})
 }
+
+func TestJSONColumnsScanAnEmptyPHPArrayIntoAnEmptyMap(t *testing.T) {
+	type Settings map[string]string
+	for _, src := range []any{"[]", []byte(" [ ] ")} {
+		var attributes db.JSON[map[string]any]
+		if err := attributes.Scan(src); err != nil {
+			t.Fatalf("scanning %q into a map: %v", src, err)
+		}
+		if attributes.V == nil || len(attributes.V) != 0 {
+			t.Errorf("scanning %q gives %#v, want an empty map", src, attributes.V)
+		}
+
+		var settings db.JSON[Settings]
+		if err := settings.Scan(src); err != nil {
+			t.Fatalf("scanning %q into a named map: %v", src, err)
+		}
+		if settings.V == nil || len(settings.V) != 0 {
+			t.Errorf("scanning %q gives %#v, want an empty map", src, settings.V)
+		}
+	}
+
+	var preferences db.JSON[Preferences]
+	if err := preferences.Scan("[]"); err != nil || preferences.V != (Preferences{}) {
+		t.Errorf("scanning [] into a struct gives %#v and %v, want empty preferences", preferences.V, err)
+	}
+
+	var account db.JSON[struct {
+		Settings map[string]string `json:"settings"`
+		Digest   Preferences       `json:"digest"`
+		Steps    db.JSON[[]string] `json:"steps"`
+		Lists    [][]string        `json:"lists"`
+	}]
+	err := account.Scan(`{"settings": [], "digest": [ ], "steps": [], "lists": [[]]}`)
+	if err != nil {
+		t.Fatalf("scanning nested [] values: %v", err)
+	}
+	if account.V.Settings == nil || len(account.V.Settings) != 0 || account.V.Digest != (Preferences{}) {
+		t.Errorf("scanning nested [] gives %#v, want an empty map and empty preferences", account.V)
+	}
+	if account.V.Steps.V == nil || len(account.V.Lists) != 1 || account.V.Lists[0] == nil {
+		t.Errorf("scanning nested [] lists gives %#v, want empty slices", account.V)
+	}
+
+	var attributes db.JSON[map[string]any]
+	if err := attributes.Scan("[1]"); err == nil {
+		t.Error("scanning a non-empty list into a map succeeded")
+	}
+	if err := preferences.Scan(`{"theme": [1]}`); err == nil {
+		t.Error("scanning a non-empty list into a string succeeded")
+	}
+
+	var steps db.JSON[[]string]
+	if err := steps.Scan("[]"); err != nil || steps.V == nil || len(steps.V) != 0 {
+		t.Errorf("scanning [] into a slice gives %#v and %v, want an empty slice", steps.V, err)
+	}
+}

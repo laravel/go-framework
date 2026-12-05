@@ -1,8 +1,11 @@
 package db
 
 import (
+	"bytes"
 	"database/sql/driver"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"reflect"
 )
@@ -46,7 +49,9 @@ func (j JSON[T]) Value() (driver.Value, error) {
 
 // Scan decodes a string or byte slice JSON column into V. It returns an error
 // if src is NULL (use *db.JSON[T] for nullable columns) or contains invalid
-// JSON for T.
+// JSON for T. An empty JSON array scans into a map or struct, at any depth,
+// as an empty one, since PHP's json_encode writes an empty associative array
+// as [].
 func (j *JSON[T]) Scan(src any) error {
 	var data []byte
 	switch src := src.(type) {
@@ -62,12 +67,45 @@ func (j *JSON[T]) Scan(src any) error {
 
 	var value T
 	if err := json.Unmarshal(data, &value); err != nil {
-		return fmt.Errorf("db: the column isn't the JSON of a %s: %w", reflect.TypeFor[T](), err)
+		value = *new(T)
+		if json.Unmarshal(data, &value, emptyPHPArrays) != nil {
+			return fmt.Errorf("db: the column isn't the JSON of a %s: %w", reflect.TypeFor[T](), err)
+		}
 	}
 	j.V = value
 
 	return nil
 }
+
+// emptyPHPArrays decodes an empty JSON array into a map or struct as an empty
+// one, since PHP's json_encode writes an empty associative array as []. Types
+// that decode themselves, such as a nested JSON, are left to their methods.
+var emptyPHPArrays = json.WithUnmarshalers(json.UnmarshalFromFunc(func(dec *jsontext.Decoder, v any) error {
+	switch v.(type) {
+	case json.Unmarshaler, json.UnmarshalerFrom:
+		return errors.ErrUnsupported
+	}
+
+	target := reflect.ValueOf(v).Elem()
+	if dec.PeekKind() != '[' || (target.Kind() != reflect.Map && target.Kind() != reflect.Struct) {
+		return errors.ErrUnsupported
+	}
+
+	raw, err := dec.ReadValue()
+	if err != nil {
+		return err
+	}
+	if len(bytes.TrimSpace(raw[1:len(raw)-1])) != 0 {
+		return json.Unmarshal(raw, v)
+	}
+	if target.Kind() == reflect.Map {
+		target.Set(reflect.MakeMap(target.Type()))
+	} else {
+		target.SetZero()
+	}
+
+	return nil
+}))
 
 // MarshalJSON encodes V directly as JSON.
 func (j JSON[T]) MarshalJSON() ([]byte, error) {
