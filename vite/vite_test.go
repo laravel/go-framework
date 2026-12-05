@@ -242,3 +242,24 @@ func TestAnAssetIsTheBuildsCopyOrTheDevelopmentServers(t *testing.T) {
 		t.Errorf("while the server runs, Asset returned %q, %v", url, err)
 	}
 }
+
+func TestAnotherBuildKeepsItsOwnManifest(t *testing.T) {
+	dir := t.TempDir()
+	build(t, dir, "app.js", 1)
+	write(t, filepath.Join(dir, "admin-build", ".vite", "manifest.json"), `{"resources/js/admin.ts": {"file": "assets/admin.js"}}`)
+	v := vite.New(dir)
+
+	admin := v.Build("/admin-build/")
+	if got := tags(t, admin, "resources/js/admin.ts"); got != `<script type="module" src="/admin-build/assets/admin.js"></script>` {
+		t.Errorf("tags for the admin build are %s", got)
+	}
+	if got := tags(t, v); got != `<script type="module" src="/build/assets/app.js"></script>` {
+		t.Errorf("tags for the default build are %s", got)
+	}
+	if v.Build("admin-build") != admin {
+		t.Error("Build made another Vite for a directory it already had")
+	}
+	if v.Build("build") != v {
+		t.Error("Build made another Vite for its own build directory")
+	}
+}
