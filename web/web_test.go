@@ -1671,6 +1671,8 @@ func TestResponses(t *testing.T) {
 			return web.Redirect("/login").WithStatus(http.StatusSeeOther).WithFragment("#form")
 		case "/back":
 			return web.Back().WithCookie(&http.Cookie{Name: "seen", Value: "yes"})
+		case "/back-or":
+			return web.BackOr(r.URL.Query().Get("fallback"))
 		case "/split":
 			return web.Redirect("/a\r\nSet-Cookie: x=y")
 		case "/unencodable":
@@ -1688,6 +1690,12 @@ func TestResponses(t *testing.T) {
 	c.Get("/redirect").AssertStatus(http.StatusSeeOther).AssertRedirect("/login#form")
 	c.Get("/back").AssertRedirect("/").AssertHeader("Location", "http://example.com/").AssertCookie("seen", "yes")
 	c.WithHeader("Referer", "http://example.com/posts?page=2").Get("/back").AssertRedirect("/posts?page=2")
+	c.Get("/back-or?fallback=/posts/7").AssertRedirect("/posts/7").AssertHeader("Location", "http://example.com/posts/7")
+	c.Get("/back-or?fallback=posts/7").AssertHeader("Location", "http://example.com/posts/7")
+	c.Get("/back-or?fallback=https://laravel.com/docs").AssertHeader("Location", "https://laravel.com/docs")
+	c.Get("/back-or?fallback=%23comments").AssertHeader("Location", "#comments")
+	c.Get("/back-or").AssertHeader("Location", "http://example.com/")
+	c.WithHeader("Referer", "http://example.com/posts?page=2").Get("/back-or?fallback=/posts/7").AssertRedirect("/posts?page=2")
 	c.Get("/split").AssertStatus(http.StatusInternalServerError).AssertHeaderMissing("Location").AssertHeaderMissing("Set-Cookie")
 	c.Get("/unencodable").AssertStatus(http.StatusInternalServerError).AssertDontSee("channel")
 
