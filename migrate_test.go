@@ -173,6 +173,48 @@ func TestMigrateRunsOnTheConnectionThatDatabaseNames(t *testing.T) {
 	}
 }
 
+func TestMigrateRunsOnTheMigrateURL(t *testing.T) {
+	dir := t.TempDir()
+	sqliteURL := func(name string) string { return "sqlite:" + filepath.Join(dir, name+".sqlite") }
+	cfg := config.Default()
+	cfg.App.Env = config.Local
+	cfg.App.Key = crypt.GenerateKey(cfg.App.Cipher)
+	cfg.App.BasePath = dir
+	cfg.Database.URL, cfg.Database.MigrateURL = sqliteURL("pooled"), sqliteURL("direct")
+	cfg.Database.Connections = map[string]config.Connection{"reporting": {URL: sqliteURL("reporting-pooled"), MigrateURL: sqliteURL("reporting-direct")}}
+	app, err := New(Options{Config: cfg, Drivers: []db.Driver{sqlite.Driver}, Migrations: commandMigrations})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = app.Close() })
+
+	for _, database := range []string{"", "reporting"} {
+		args := []string{"migrate"}
+		if database != "" {
+			args = append(args, "--database", database)
+		}
+		if _, stderr, err := runCommand(t, app, args...); err != nil || !strings.HasSuffix(stderr, "2 migrations ran.\n") {
+			t.Errorf("%v printed %q with error %v", args, stderr, err)
+		}
+		args[0] = "migrate:status"
+		if stdout, _, err := runCommand(t, app, args...); err != nil || !strings.Contains(stdout, "2026_11_10_130000_create_posts_table  1      ran") {
+			t.Errorf("%v printed:\n%s\nwith error %v", args, stdout, err)
+		}
+	}
+
+	for name, want := range map[string]bool{"direct": true, "pooled": false, "reporting-direct": true, "reporting-pooled": false} {
+		conn, err := db.Open(db.Config{URL: sqliteURL(name)}, sqlite.Driver)
+		if err != nil {
+			t.Fatal(err)
+		}
+		has, err := conn.Schema().HasTable(t.Context(), "users")
+		_ = conn.Close()
+		if err != nil || has != want {
+			t.Errorf("%s has a users table: %t (%v), want %t", name, has, err, want)
+		}
+	}
+}
+
 func TestMigrateAsksBeforeChangingAProductionDatabase(t *testing.T) {
 	dir := t.TempDir()
 	app := migratingApp(t, dir, "sqlite:"+filepath.Join(dir, "database.sqlite"), config.Production, commandMigrations)

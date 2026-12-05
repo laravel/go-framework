@@ -7,6 +7,7 @@
     - [Defining more connections](#defining-more-connections)
     - [Time precision](#time-precision)
     - [Driver options](#driver-options)
+    - [Connection poolers](#connection-poolers)
 - [Running queries](#running-queries)
     - [Running a select query](#running-a-select-query)
     - [Running insert, update, and delete statements](#running-insert-update-and-delete-statements)
@@ -183,6 +184,28 @@ DATABASE_URL=mysql://app:secret@db.internal/app?tls=true
 ```
 
 PostgreSQL takes the same parameters as its `psql` tool, such as `sslmode` and `connect_timeout`. MySQL and MariaDB take the [options of Go's MySQL driver](https://github.com/go-sql-driver/mysql#parameters), including `tls` and `timeout`. If your password contains characters like `@`, `/`, or `:`, percent-encode it in the URL, so `p@ss` becomes `p%40ss`.
+
+<a name="connection-poolers"></a>
+### Connection poolers
+
+Each copy of your application keeps its own pool of up to `DB_MAX_CONNECTIONS` connections, so you only need a pooler such as PgBouncer, or the pooled endpoint of Neon or Laravel Cloud's Serverless Postgres, when every copy's connections together would pass your database's connection limit. When you do connect through one in transaction mode, make two changes.
+
+First, run migrations on the database's direct URL. A transaction-mode pooler runs each transaction on whichever of its server connections is free, so a setting that a schema dump makes, such as its empty `search_path`, stays on one server connection for other queries to find. Set `DB_MIGRATE_URL`, and `migrate`, `migrate:status`, `schema:dump`, and `db:seed` connect to it instead of `DATABASE_URL`:
+
+```ini
+DATABASE_URL=postgres://app:secret@app-pooler.db.internal/app
+DB_MIGRATE_URL=postgres://app:secret@app.db.internal/app
+```
+
+For a named connection, set the `MigrateURL` field of its `config.Connection`.
+
+Second, add `default_query_exec_mode=exec` to the pooled URL:
+
+```ini
+DATABASE_URL=postgres://app:secret@app-pooler.db.internal/app?default_query_exec_mode=exec
+```
+
+By default, the PostgreSQL driver prepares each query once per connection and reuses it. Behind a pooler, every client that sends the same SQL shares one prepared statement on each server connection, and the pooler keeps using it after a migration changes a table's columns. Until the pooler replaces its server connections, queries on that table fail with `cached plan must not change result type`. In `exec` mode the driver prepares no named statements, so a query sees the table as it is now.
 
 <a name="running-queries"></a>
 ## Running queries
