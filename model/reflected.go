@@ -42,15 +42,58 @@ func FindAll(ctx context.Context, t reflect.Type, keys []any) (reflect.Value, er
 	return models.Elem(), err
 }
 
-func init() {
-	hooks.ModelScope = func(t reflect.Type, name string) (func(q *db.Query) *db.Query, error) {
-		scope, ok := scopeOf(t, schemaFor(t), name)
-		if !ok {
-			return nil, fmt.Errorf("model: %s has no method func (%[1]s) %[2]s(q *model.Builder[%[1]s]) *model.Builder[%[1]s]", t.Name(), name)
-		}
-
-		return scope, nil
+// NamedScope returns a function that adds the clauses of model type t's
+// scope method called name to a query of t's table, for reflection-based
+// callers such as a package that reads a scope's name from a struct tag. The method is a
+// scope that takes and returns a *Builder of the model:
+//
+//	func (Post) Published(q *model.Builder[Post]) *model.Builder[Post] {
+//		return q.WhereNotNull("published_at")
+//	}
+//
+//	published, err := model.NamedScope(reflect.TypeFor[Post](), "Published")
+//	count, err := published(db.Table("posts")).Count(ctx)
+//
+// t may also be a belongs_to_many element type that embeds the model and
+// holds a join row, whose methods include the model's.
+//
+// The function wraps the method's conditions in parentheses, as
+// [Builder.Scope] does, so an OrWhere inside it can't widen the query. It
+// keeps the joins, orders, and limits that the method adds, but not what a
+// Builder holds outside its query: eager loads from With, aggregates from
+// WithCount, and a connection from On. The method names columns with the
+// model's table, so apply the function to a query of that table, not of an
+// alias. The method runs each time the function is applied, so a mistake
+// inside it, such as a column the model doesn't have, panics then.
+//
+// NamedScope returns an error if t isn't a model or has no method called
+// name, on a value or pointer receiver, that takes and returns a *Builder
+// of the model. It panics, as [Query] does, if t is a join-row element type
+// that's declared wrongly. Any such method resolves, so check names that
+// come from input against the scopes you allow.
+//
+// Unlike Laravel's callNamedScope, NamedScope takes no parameters: a scope
+// with parameters is a function that returns one, such as By(userID), which
+// isn't a method that a name can find.
+func NamedScope(t reflect.Type, name string) (func(q *db.Query) *db.Query, error) {
+	of := t
+	if t.Kind() == reflect.Struct && holdsJoinRow(t) {
+		embedded, _, _ := elementOf(t)
+		of = embedded.Type
 	}
+	if _, err := KeyField(of); err != nil {
+		return nil, err
+	}
+	s := schemaFor(t)
+	scope, ok := scopeOf(t, s, name)
+	if !ok {
+		return nil, fmt.Errorf("model: %s has no method func (%[1]s) %[2]s(q *model.Builder[%[3]s]) *model.Builder[%[3]s]", t, name, s.model)
+	}
+
+	return scope, nil
+}
+
+func init() {
 	hooks.ModelRows = func(ctx context.Context, t reflect.Type, name, column string, keys []any) (reflect.Value, error) {
 		s := schemaFor(t)
 		method := reflect.New(t).MethodByName(name)
