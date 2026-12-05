@@ -15,6 +15,7 @@
 - [Errors and panics](#errors-and-panics)
 - [Framework log lines](#framework-log-lines)
 - [Sending logs elsewhere](#sending-logs-elsewhere)
+    - [OpenTelemetry](#opentelemetry)
     - [Sentry](#sentry)
 
 <a name="introduction"></a>
@@ -302,15 +303,46 @@ LOG_LEVEL=info,web=debug
 <a name="sending-logs-elsewhere"></a>
 ## Sending logs elsewhere
 
-While channels write to standard output or local files, you may also want to forward errors to an external tracker that alerts your team. Any service that provides a `slog.Handler` can receive your logs through the `LogHandler` option in `bootstrap/app.go`. Your function receives the application's own handler as `next`, and returns a handler that passes each record on to `next` as well as to the service, as the [Sentry](#sentry) example shows.
+Laravel can send logs to an [OpenTelemetry collector](#opentelemetry). You may also want to forward errors to an external tracker that alerts your team. Any service that provides a `slog.Handler` can receive your logs through the `LogHandler` option in `bootstrap/app.go`. Your function receives the application's own handler as `next`, and returns a handler that passes each record on to `next` as well as to the service, as the [Sentry](#sentry) example shows.
 
-If you'd rather replace the channels entirely, give your application a logger of its own with the `Logger` option. Wrap its handler with `web.LogHandler`, which adds the request ID, the command, job, or task, and the [values you added](#adding-context) to each line. A logger you supply ignores the `LOG_` variables:
+If you'd rather replace the channels entirely, give your application a logger of its own with the `Logger` option. Wrap its handler with `web.LogHandler`, which adds the request ID, the command, job, or task, and the [values you added](#adding-context) to each line. The handler you supply controls its own level and format:
 
 ```go
 Logger: slog.New(web.LogHandler(slog.NewJSONHandler(os.Stdout, nil))),
 ```
 
-A [package](packages.md) may also add a handler with `app.LogHandler` in its `Register` method. To learn more about adding handlers from a package, check out the package development guide's section on [logging](packages.md#logging). If you'd like to export distributed traces instead of log messages, check out the [tracing guide](tracing.md).
+A [package](packages.md) may also add a handler with `app.LogHandler` in its `Register` method. To learn more about adding handlers from a package, check out the package development guide's section on [logging](packages.md#logging). For distributed traces, see the [tracing guide](tracing.md).
+
+<a name="opentelemetry"></a>
+### OpenTelemetry
+
+Set an OTLP endpoint to send application and framework logs to an OpenTelemetry collector. Laravel adds this output to your existing logger automatically. This works with the configured channels and with the `Logger` option.
+
+```ini
+OTEL_SERVICE_NAME=storefront
+OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
+```
+
+The shared endpoint enables both logs and [traces](tracing.md). To export only logs, use `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT=http://localhost:4318/v1/logs` in place of the shared endpoint. If you already use a shared endpoint for traces and want to keep that setup, set `OTEL_LOGS_EXPORTER=none`.
+
+| Variable | What it sets |
+| --- | --- |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | Shared base URL. Laravel appends `/v1/logs` for HTTP. |
+| `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` | Full URL for logs. This takes precedence over the shared endpoint. |
+| `OTEL_EXPORTER_OTLP_PROTOCOL`, `OTEL_EXPORTER_OTLP_LOGS_PROTOCOL` | `http/protobuf` (the default) or `grpc`. Use an `http://` URL for plaintext gRPC and `https://` for TLS. |
+| `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_EXPORTER_OTLP_LOGS_HEADERS` | Comma-separated headers, such as `x-api-key=secret`. Logs-specific headers override matching shared headers. |
+| `OTEL_EXPORTER_OTLP_COMPRESSION`, `OTEL_EXPORTER_OTLP_LOGS_COMPRESSION` | `none` (the default) or `gzip`. |
+| `OTEL_EXPORTER_OTLP_TIMEOUT`, `OTEL_EXPORTER_OTLP_LOGS_TIMEOUT` | Export timeout in milliseconds. |
+| `OTEL_SERVICE_NAME` | The service name. If unset, Laravel uses `service.name` from `OTEL_RESOURCE_ATTRIBUTES` or falls back to `APP_NAME`. |
+| `OTEL_RESOURCE_ATTRIBUTES` | Resource attributes, such as `deployment.environment.name=production`. |
+| `OTEL_LOGS_EXPORTER` | Defaults to `otlp`. Set to `none` to disable log export. |
+| `OTEL_SDK_DISABLED` | Set to `true` to disable the built-in OpenTelemetry exporters. |
+
+To use gRPC for logs alongside HTTP for traces, set a logs-specific endpoint and protocol. You can set these variables in `.env` or in the process environment. For protocol, compression, and timeout, the logs-specific value takes precedence. For batch settings (`OTEL_BLRP_*`) and the exporter's certificate settings, use the process environment before the application starts. See the [OpenTelemetry exporter specification](https://opentelemetry.io/docs/specs/otel/protocol/exporter/).
+
+The OTLP output uses [`LOG_LEVEL` and its package overrides](#log-levels). Each other output applies its own handler or channel level. Pass the active context to `slog.InfoContext` and similar methods to include trace and span IDs in the OTLP record.
+
+Laravel sends batches in the background and reports export failures directly to standard error. `laravel.Run` closes the app on exit and gives pending OTLP logs up to five seconds to flush. If you create the app with `laravel.New`, call `app.Close()` when it exits.
 
 <a name="sentry"></a>
 ### Sentry

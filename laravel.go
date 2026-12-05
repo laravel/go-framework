@@ -23,7 +23,6 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
-	"io"
 	"io/fs"
 	"log/slog"
 	"maps"
@@ -429,9 +428,8 @@ type App struct {
 	viewNamespaces map[string]fs.FS
 
 	stop func()
-	// logs are the channel outputs that Close closes (the daily log files and
-	// Laravel Cloud's log writer), or nil for a custom Options.Logger.
-	logs io.Closer
+	// logs holds the application-owned outputs that Close closes.
+	logs logOutputs
 
 	ticks    []Tick
 	schedule *schedule.Schedule
@@ -583,9 +581,7 @@ func New(options Options) (*App, error) {
 			_ = other.Close()
 		}
 		_ = redisConnections.Close()
-		if logs != nil {
-			_ = logs.Close()
-		}
+		_ = logs.Close()
 		return nil, err
 	}
 
@@ -720,8 +716,8 @@ func (a *App) Context(ctx context.Context) context.Context {
 	return ctx
 }
 
-// Close flushes pending trace spans (up to five seconds), waits up to five
-// seconds for buffered Laravel Cloud log lines, and closes the application's
+// Close flushes pending trace spans, OTLP logs, and Laravel Cloud log lines
+// (up to five seconds each) and closes the application's
 // database pools, Redis clients, queue connections, and daily log files. It
 // returns any errors joined with [errors.Join].
 func (a *App) Close() error {
@@ -729,9 +725,7 @@ func (a *App) Close() error {
 	for _, conn := range a.connections {
 		errs = append(errs, conn.Close())
 	}
-	if a.logs != nil {
-		errs = append(errs, a.logs.Close())
-	}
+	errs = append(errs, a.logs.Close())
 
 	return errors.Join(errs...)
 }
@@ -775,13 +769,22 @@ func ServicesOf[T any](ctx context.Context) T {
 }
 
 // newAppLogger returns the application's logger: [Options.Logger] or the
-// configured channels', wrapped by the packages' log handlers, then
-// [Options.LogHandler], then the span events of every record. The closer
-// is the channels' outputs, or nil for Options.Logger.
-func newAppLogger(options Options, cfg *config.Config, env *config.Env, packages *Registrar, prepareErr error) (*slog.Logger, io.Closer, error) {
-	logger, logs, err := options.Logger, io.Closer(nil), error(nil)
+// configured channels, plus the optional OTLP output. Package log handlers
+// and [Options.LogHandler] wrap those outputs. The outer handler adds span
+// events once per record.
+func newAppLogger(options Options, cfg *config.Config, env *config.Env, packages *Registrar, prepareErr error) (*slog.Logger, logOutputs, error) {
+	logger, logs, err := options.Logger, logOutputs{}, error(nil)
 	if logger == nil {
 		logger, logs, err = newLogger(cfg)
+	}
+	if cfg.Log.OTLP.Endpoint != "" && prepareErr == nil {
+		handler, shutdown, exportErr := newOTLPLogHandler(cfg)
+		if exportErr != nil {
+			err = errors.Join(err, exportErr)
+		} else {
+			logs.stopOTLP = shutdown
+			logger = slog.New(slog.NewMultiHandler(logger.Handler(), handler))
+		}
 	}
 	logger = packages.logger(logger)
 	if options.LogHandler != nil && prepareErr == nil {
@@ -795,7 +798,11 @@ func newAppLogger(options Options, cfg *config.Config, env *config.Env, packages
 	}
 	events := spanEvents{Handler: logger.Handler()}
 	if options.Logger == nil && len(cfg.Log.Levels) > 0 {
-		events.base, events.overrides = minBaseLevel(cfg), cfg.Log.Levels
+		base := minBaseLevel(cfg)
+		if logs.stopOTLP != nil {
+			base = min(base, cfg.Log.Level)
+		}
+		events.base, events.overrides = base, cfg.Log.Levels
 	}
 
 	return slog.New(events), logs, err

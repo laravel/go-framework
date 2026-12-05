@@ -36,7 +36,7 @@ import (
 //	}
 //
 // Run closes the application after the command finishes, flushing any pending
-// trace spans. If building the application or running the command fails, Run
+// trace spans and logs. If building the application or running the command fails, Run
 // prints the error to stderr and exits with status 1 (or status 2 for invalid
 // CLI usage). A command that returns a [*console.ExitError] exits with its
 // status code, and a command interrupted by a signal exits with status 130.
