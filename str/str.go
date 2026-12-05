@@ -34,10 +34,12 @@ import (
 // Title("a nice title") returns "A Nice Title".
 func Title(s string) string {
 	runes := []rune(s)
+	inWord := false
 	for i, r := range runes {
-		if i == 0 || !isWordRune(runes[i-1]) && runes[i-1] != '\'' && runes[i-1] != '’' {
+		if i == 0 || !inWord && runes[i-1] != '\'' && runes[i-1] != '’' {
 			runes[i] = unicode.ToTitle(r)
 		}
+		inWord = isWordRune(r, inWord)
 	}
 
 	return string(runes)
@@ -137,8 +139,18 @@ func Slug(s string) string {
 // separator. For example, SlugWith("Hello World", "_") returns "hello_world".
 func SlugWith(s, separator string) string {
 	var words []string
-	for word := range strings.FieldsFuncSeq(s, func(r rune) bool { return !isWordRune(r) }) {
-		words = append(words, strings.ToLower(word))
+	start := -1
+	for i, r := range s {
+		inWord := start >= 0
+		switch isWord := isWordRune(r, inWord); {
+		case isWord && !inWord:
+			start = i
+		case !isWord && inWord:
+			words, start = append(words, strings.ToLower(s[start:i])), -1
+		}
+	}
+	if start >= 0 {
+		words = append(words, strings.ToLower(s[start:]))
 	}
 
 	return strings.Join(words, separator)
@@ -267,12 +279,13 @@ func split(s string) []string {
 	var word []rune
 	runes := []rune(s)
 	for i, r := range runes {
-		if !isWordRune(r) {
+		if !isWordRune(r, len(word) > 0) {
 			words, word = flush(words, word), nil
 			continue
 		}
-		startsWord := unicode.IsUpper(r) && i > 0 && len(word) > 0 &&
-			(unicode.IsLower(runes[i-1]) || unicode.IsDigit(runes[i-1]) || i+1 < len(runes) && unicode.IsLower(runes[i+1]))
+		prev := letterBefore(runes, i)
+		startsWord := unicode.IsUpper(r) && len(word) > 0 &&
+			(unicode.IsLower(prev) || unicode.IsDigit(prev) || i+1 < len(runes) && unicode.IsLower(runes[i+1]))
 		if startsWord {
 			words, word = flush(words, word), nil
 		}
@@ -280,6 +293,18 @@ func split(s string) []string {
 	}
 
 	return flush(words, word)
+}
+
+// letterBefore returns the rune before runes[i], skipping combining marks, so
+// "Cafe\u0301ID" splits like "CaféID". It returns 0 when there is none.
+func letterBefore(runes []rune, i int) rune {
+	for i--; i >= 0; i-- {
+		if !unicode.Is(unicode.M, runes[i]) {
+			return runes[i]
+		}
+	}
+
+	return 0
 }
 
 func flush(words []string, word []rune) []string {
@@ -298,6 +323,9 @@ func joinLower(words []string, separator string) string {
 	return strings.Join(words, separator)
 }
 
-func isWordRune(r rune) bool {
-	return unicode.IsLetter(r) || unicode.IsDigit(r)
+// isWordRune reports whether r is part of a word. A combining mark, such as a
+// Thai tone mark or a decomposed accent, belongs to the word it follows, so
+// inWord says whether the rune before r was part of a word.
+func isWordRune(r rune, inWord bool) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || inWord && unicode.Is(unicode.M, r)
 }
