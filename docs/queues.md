@@ -27,6 +27,7 @@
 - [Job middleware](#job-middleware)
     - [Defining middleware](#defining-middleware)
     - [Assigning middleware to jobs](#assigning-middleware-to-jobs)
+    - [Throttling errors](#throttling-errors)
 - [Job chains](#job-chains)
     - [Adding jobs to the chain](#adding-jobs-to-the-chain)
     - [Chain failures](#chain-failures)
@@ -792,6 +793,52 @@ func (j SendNewsletter) Middleware() []queue.Middleware {
 ```
 
 A job's [`Timeout`](#job-options) applies to its middleware and `Handle` together. Middleware runs wherever the job executes, including on the `sync` connection, with `DispatchSync`, and in [test attempts](#testing-a-job).
+
+<a name="throttling-errors"></a>
+### Throttling errors
+
+`queue.ThrottlesExceptions` is a middleware that stops running a job whose `Handle` keeps returning errors, such as a job that calls an unstable third-party API. Each error is counted and the job is released to try again. Once the job has returned the given number of errors within the given time of the first, its later attempts are released without running until that time has passed, so a failing service gets a rest. An attempt that succeeds clears the count:
+
+```go
+func (j SyncContacts) JobOptions() queue.Options {
+	return queue.Options{RetryFor: 12 * time.Hour}
+}
+
+func (j SyncContacts) Middleware() []queue.Middleware {
+	return []queue.Middleware{queue.ThrottlesExceptions(10, 5*time.Minute)}
+}
+```
+
+Passing `0` for either argument uses the defaults of 10 errors in 10 minutes. Because a throttled job is released rather than failed, give it a [`RetryFor`](#job-options) rather than counting on `Tries`. While the job is throttled, it's released until a few seconds after the count expires.
+
+After an error that doesn't reach the maximum, the job is released at once. To wait before the next attempt, pass `queue.Backoff`, or `queue.BackoffWith` to wait depending on the error:
+
+```go
+queue.ThrottlesExceptions(10, 5*time.Minute, queue.Backoff(5*time.Minute))
+```
+
+The errors are counted under the job's [name](#job-names), so every job of the type shares one count. To share a count across job types that call the same service, pass `queue.By` with a key of your own. To count each dispatched job on its own, pass `queue.ByJob()`:
+
+```go
+queue.ThrottlesExceptions(10, 10*time.Minute, queue.By("crm-api"))
+```
+
+More options decide what happens to an error:
+
+- `queue.When(func(err error) bool)` counts only the errors it returns `true` for. Other errors are returned unchanged, so the worker retries or fails the job as usual.
+- `queue.DeleteWhen(func(err error) bool)` deletes the job, as `queue.Delete` does, instead of counting an error it returns `true` for.
+- `queue.FailWhen(func(err error) bool)` fails the job for good, as `queue.Fail` does, instead of counting an error it returns `true` for.
+- `queue.Report()` [reports](errors.md) each error before it's counted. Pass it a `func(err error) bool` to report only the errors it returns `true` for.
+
+```go
+queue.ThrottlesExceptions(10, 10*time.Minute,
+	queue.When(func(err error) bool { return errors.Is(err, crm.ErrUnavailable) }),
+	queue.DeleteWhen(func(err error) bool { return errors.Is(err, crm.ErrContactRemoved) }),
+	queue.Report(),
+)
+```
+
+A job that returns `queue.Release`, `queue.Delete`, `queue.Fail`, or a rate limit's `*rate.TooManyAttemptsError` hasn't hit an error: like a success, it clears the count. The count lives in the application's default [cache](cache.md), so with a Redis or database cache store, every worker shares it.
 
 <a name="job-chains"></a>
 ## Job chains
