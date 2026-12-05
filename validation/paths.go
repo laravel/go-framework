@@ -8,9 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
-	"go.laravel.com/date"
 	"go.laravel.com/internal/dot"
 )
 
@@ -322,9 +320,40 @@ func (r *run) leafValue(ptr jsontext.Pointer, dataNode any, targetNode reflect.V
 	return dataNode, true, leftOut
 }
 
+type zeroer interface {
+	IsZero() bool
+}
+
+var zeroerType = reflect.TypeFor[zeroer]()
+
+// isZeroValue reports whether cur is a non-numeric value type whose IsZero
+// method returns true (such as time.Time, date.Date, or a package value type
+// implementing encoding.TextUnmarshaler). numeric.Decimal is excluded because
+// numeric zero (0 / 0.00) is a valid non-empty number.
+func isZeroValue(cur reflect.Value, val any) bool {
+	if cur.Type() == decimalType {
+		return false
+	}
+	if z, ok := val.(zeroer); ok {
+		return z.IsZero()
+	}
+	if !reflect.PointerTo(cur.Type()).Implements(zeroerType) {
+		return false
+	}
+	if !cur.CanAddr() {
+		// Map values aren't addressable, so copy them to call a pointer-receiver IsZero.
+		ptr := reflect.New(cur.Type())
+		ptr.Elem().Set(cur)
+		cur = ptr.Elem()
+	}
+
+	return cur.Addr().Interface().(zeroer).IsZero()
+}
+
 // directTargetValue returns the value exposed to rules when validating a Go
-// struct directly without a Data map. Nil slices/maps and zero time.Time or
-// date.Date values map to nil so Required fails and optional rules skip them.
+// struct directly without a Data map. Nil slices/maps and zero values
+// implementing IsZero() bool (other than numeric.Decimal) map to nil so
+// Required fails and optional rules skip them.
 func directTargetValue(cur reflect.Value) any {
 	switch cur.Kind() {
 	case reflect.Slice, reflect.Map:
@@ -333,15 +362,8 @@ func directTargetValue(cur reflect.Value) any {
 		}
 	}
 	val := cur.Interface()
-	switch v := val.(type) {
-	case time.Time:
-		if v.IsZero() {
-			return nil
-		}
-	case date.Date:
-		if v == (date.Date{}) {
-			return nil
-		}
+	if isZeroValue(cur, val) {
+		return nil
 	}
 
 	return val
@@ -437,15 +459,8 @@ func (r *run) targetDefaultAt(segments []string) (any, bool) {
 		}
 	}
 	val := cur.Interface()
-	switch typed := val.(type) {
-	case time.Time:
-		if typed.IsZero() {
-			return nil, false
-		}
-	case date.Date:
-		if typed == (date.Date{}) {
-			return nil, false
-		}
+	if isZeroValue(cur, val) {
+		return nil, false
 	}
 
 	return val, true

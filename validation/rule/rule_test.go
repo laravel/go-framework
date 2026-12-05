@@ -21,6 +21,7 @@ import (
 	"go.laravel.com/internal/dot"
 	"go.laravel.com/internal/scalar"
 	"go.laravel.com/laraveltest"
+	"go.laravel.com/numeric"
 	"go.laravel.com/validation"
 	"go.laravel.com/validation/rule"
 )
@@ -1796,5 +1797,97 @@ func TestDirectStructTimeDateAndPresenceValidation(t *testing.T) {
 	errs = mustValidate(t, optRules, validation.Input{Target: &optRow})
 	if len(errs) != 1 || len(errs.Messages("empty")) != 1 {
 		t.Errorf("expected only non-nil empty slice to fail Min(1), got %v", errs)
+	}
+}
+
+type zeroRef struct{ digits [12]byte }
+
+func (r *zeroRef) UnmarshalText(text []byte) error {
+	if len(text) != 12 {
+		return fmt.Errorf("ref: want 12 digits")
+	}
+	copy(r.digits[:], text)
+	return nil
+}
+
+func (r zeroRef) IsZero() bool { return r == zeroRef{} }
+
+type ptrZeroRef struct{ code string }
+
+func (r *ptrZeroRef) UnmarshalText(text []byte) error {
+	r.code = string(text)
+	return nil
+}
+
+func (r *ptrZeroRef) IsZero() bool { return r.code == "" }
+
+func TestDirectValidationTreatsIsZeroValueTypesAsEmpty(t *testing.T) {
+	type form struct {
+		Reference zeroRef               `json:"reference"`
+		Optional  zeroRef               `json:"optional"`
+		PtrRef    ptrZeroRef            `json:"ptr_ref"`
+		PtrRefs   map[string]ptrZeroRef `json:"ptr_refs"`
+		Amount    numeric.Decimal       `json:"amount"`
+	}
+
+	var optionalRan bool
+	alwaysFail := rule.Func(func(context.Context, validation.Field) error {
+		optionalRan = true
+		return &validation.Failure{Rule: "custom", Message: "should be skipped"}
+	})
+
+	// Zero value types implementing IsZero fail Required and skip non-implicit rules,
+	// while numeric.Decimal("0.00") is a valid number and passes Required.
+	amtZero, err := numeric.Parse("0.00")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := form{PtrRefs: map[string]ptrZeroRef{"a": {}}, Amount: amtZero}
+	errs, err := validation.Validate(t.Context(), &f,
+		rule.Field(&f.Reference, rule.Required),
+		rule.Field(&f.Optional, alwaysFail),
+		rule.Field(&f.PtrRef, rule.Required),
+		rule.Field(&f.PtrRefs, rule.Each(rule.Required)),
+		rule.Field(&f.Amount, rule.Required),
+	)
+	if err != nil {
+		t.Fatalf("Validate error = %v", err)
+	}
+	if optionalRan {
+		t.Error("expected non-implicit rule to skip zero value type implementing IsZero")
+	}
+	want := map[string][]string{
+		"reference":  {"The reference field is required."},
+		"ptr_ref":    {"The ptr ref field is required."},
+		"ptr_refs.a": {"The ptr refs.a field is required."},
+	}
+	got := map[string][]string{}
+	for field, msgs := range errs.All() {
+		got[field] = msgs
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("direct validation errors differ (-want +got):\n%s", diff)
+	}
+
+	// Non-zero values pass Required.
+	var validRef zeroRef
+	if err := validRef.UnmarshalText([]byte("123456789012")); err != nil {
+		t.Fatal(err)
+	}
+	f2 := form{
+		Reference: validRef,
+		PtrRef:    ptrZeroRef{code: "ABC"},
+		Amount:    amtZero,
+	}
+	errs, err = validation.Validate(t.Context(), &f2,
+		rule.Field(&f2.Reference, rule.Required),
+		rule.Field(&f2.PtrRef, rule.Required),
+		rule.Field(&f2.Amount, rule.Required),
+	)
+	if err != nil {
+		t.Fatalf("Validate error = %v", err)
+	}
+	if len(errs) != 0 {
+		t.Errorf("expected no errors for non-zero values, got %v", errs)
 	}
 }
