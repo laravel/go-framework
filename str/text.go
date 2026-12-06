@@ -233,12 +233,16 @@ func Limit(s string, n int) string {
 // when characters are removed. For example,
 // LimitWith("The quick brown fox", 9, " →") returns "The quick →".
 func LimitWith(s string, n int, end string) string {
-	runes := []rune(s)
-	if len(runes) <= n {
-		return s
+	n = max(n, 0)
+	count := 0
+	for i := range s {
+		if count == n {
+			return strings.TrimRightFunc(s[:i], unicode.IsSpace) + end
+		}
+		count++
 	}
 
-	return strings.TrimRightFunc(string(runes[:max(n, 0)]), unicode.IsSpace) + end
+	return s
 }
 
 // Words truncates s to at most n whitespace-separated words and appends "..."
@@ -259,7 +263,7 @@ func WordsWith(s string, n int, end string) string {
 			continue
 		}
 		if !inWord {
-			if seen == n {
+			if seen >= n {
 				return strings.TrimRightFunc(s[:i], unicode.IsSpace) + end
 			}
 			seen++
@@ -333,6 +337,7 @@ func indexFold(s, phrase string) (start, end int, found bool) {
 func WordWrap(s string, width int) string {
 	lines := strings.Split(s, "\n")
 	for i, line := range lines {
+		line, hasCR := strings.CutSuffix(line, "\r")
 		var wrapped strings.Builder
 		length := 0
 		for j, word := range strings.Split(line, " ") {
@@ -348,6 +353,9 @@ func WordWrap(s string, width int) string {
 			}
 			wrapped.WriteString(word)
 			length += wordLength
+		}
+		if hasCR {
+			wrapped.WriteByte('\r')
 		}
 		lines[i] = wrapped.String()
 	}

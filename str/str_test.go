@@ -67,10 +67,14 @@ func TestStrings(t *testing.T) {
 		{"Swap skips an empty key", str.Swap("abc", map[string]string{"": "x"}), "abc"},
 
 		{"LimitWith", str.LimitWith("The quick brown fox", 9, " →"), "The quick →"},
+		{"Limit empty string with negative n", str.Limit("", -1), ""},
+		{"Limit with negative n", str.Limit("Taylor", -1), "..."},
 		{"WordsWith", str.WordsWith("Taylor\nOtwell", 1, " (more)"), "Taylor (more)"},
+		{"Words with negative n", str.Words("Taylor Otwell", -1), "..."},
 		{"WordWrap", str.WordWrap("The quick brown fox", 10), "The quick\nbrown fox"},
 		{"WordWrap keeps a long word whole", str.WordWrap("A very long woooooooooooord.", 8), "A very\nlong\nwoooooooooooord."},
 		{"WordWrap keeps line breaks", str.WordWrap("Hello\nthe world", 5), "Hello\nthe\nworld"},
+		{"WordWrap handles CRLF without counting CR in width", str.WordWrap("a b\r\nc", 3), "a b\r\nc"},
 		{"WordWrap keeps a leading space", str.WordWrap(" indented line", 8), " indented\nline"},
 		{"WordWrap breaks a repeated space once", str.WordWrap("two  spaces", 3), "two\n spaces"},
 
