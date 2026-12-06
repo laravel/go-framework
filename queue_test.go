@@ -707,6 +707,33 @@ func TestAJobLogsEachRetryAsAWarningAndOnlyItsLastFailureAsAnError(t *testing.T)
 	})
 }
 
+func TestJobProcessedCarriesTheErrorOfEachFailedAttempt(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, cfg *config.Config, conn *db.DB) {
+		useQueueTables(t, cfg, conn)
+		key := noteKey(t)
+		processed := laravel.Listen(func(_ context.Context, e queue.JobProcessed) error {
+			note(key, fmt.Sprintf("attempt %d %s: %v", e.Job.Attempt, e.Outcome, e.Err))
+			return nil
+		})
+		options := queueOptions(cfg)
+		options.Listeners = []laravel.Listener{processed}
+		client := laraveltest.New(t, options)
+		if _, err := queue.Dispatch(client.Context(), retriedJob{Key: noteKey(t), Fail: 1}); err != nil {
+			t.Fatal(err)
+		}
+
+		client.Command("queue:work --stop-when-empty").AssertSuccessful()
+
+		want := []string{
+			"attempt 1 " + queue.Retrying.String() + ": the service timed out",
+			"attempt 2 " + queue.Succeeded.String() + ": <nil>",
+		}
+		if got := noted(key); !slices.Equal(got, want) {
+			t.Errorf("noted %q, want %q", got, want)
+		}
+	})
+}
+
 func TestAJobThatRunsOutOfItsRetryForKeepsItsLastError(t *testing.T) {
 	eachQueueDatabase(t, func(t *testing.T, client *laraveltest.Client, conn *db.DB) {
 		key := noteKey(t)
