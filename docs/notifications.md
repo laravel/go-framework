@@ -10,6 +10,11 @@
     - [Queueing notifications](#queueing-notifications)
     - [On-demand notifications](#on-demand-notifications)
 - [Choosing channels for each notifiable](#choosing-channels)
+- [Database notifications](#database-notifications)
+    - [The notifications table](#the-notifications-table)
+    - [Storing notifications](#storing-notifications)
+    - [Reading notifications](#reading-notifications)
+    - [Marking notifications as read](#marking-notifications-as-read)
 - [Package channels](#package-channels)
     - [Sending through a package channel](#sending-through-a-package-channel)
     - [Writing a channel](#writing-a-channel)
@@ -20,7 +25,7 @@
 
 When a customer pays an invoice, you might email them, send a text message, and post the payment to their team's Slack channel. A notification describes that event once and builds a message for each channel, and Laravel delivers those messages to every user or team you specify.
 
-Laravel delivers notifications over email, SMS, Slack, and [package channels](#package-channels) like Discord. Email uses [mail](mail.md) and text messages use [SMS](sms.md). Both channels use the configuration and queues from those guides, so configure each channel you plan to use first.
+Laravel delivers notifications over email, SMS, Slack, and [package channels](#package-channels) like Discord, and it can store them in your [database](#database-notifications) for your application to show. Email uses [mail](mail.md) and text messages use [SMS](sms.md). Both channels use the configuration and queues from those guides, so configure each channel you plan to use first.
 
 Keep notifications short and informational. To send one email with its own layout and attachments (like an order receipt), send a [mailable](mail.md) directly.
 
@@ -279,6 +284,108 @@ func (n InvoicePaid) Messages(user *models.User) (notification.Messages, error) 
 
 In this example, every user gets the email, and only users who turned on text alerts get a text, and only for invoices of $100 or more.
 
+<a name="database-notifications"></a>
+## Database notifications
+
+The `database` channel stores notifications in a `notifications` table, so your application can show them in its own interface, such as a list of unread notifications behind a bell icon. Every [model](models.md) can receive database notifications, so a notifiable doesn't need a method for this channel.
+
+<a name="the-notifications-table"></a>
+### The notifications table
+
+Before you store your first notification, create a [migration](migrations.md) that calls `notification.CreateTable(ctx)` and list it in [`migrations.All`](migrations.md#registering-migrations):
+
+```go
+// database/migrations/2026_01_01_000000_create_notifications_table.go
+package migrations
+
+import (
+	"context"
+
+	"go.laravel.com/notification"
+)
+
+func createNotificationsTable(ctx context.Context) error {
+	return notification.CreateTable(ctx)
+}
+```
+
+`notification.CreateTable` creates the table that Laravel's other frameworks use: a UUID `id`, the notification's `type`, the notifiable's `notifiable_type` and `notifiable_id`, its `data` as JSON text, a nullable `read_at`, and the timestamps. Its `notifiable_id` column holds integer keys. If your notifiables have UUID or ULID keys, create the table in your migration yourself, calling `table.UUIDMorphs("notifiable")` or `table.ULIDMorphs("notifiable")` in place of `table.Morphs("notifiable")`.
+
+<a name="storing-notifications"></a>
+### Storing notifications
+
+To store a notification, set the `Database` field of its `notification.Messages` to the data your interface needs. Laravel encodes the value as JSON, so give it `json` tags:
+
+```go
+type InvoicePaidData struct {
+	InvoiceID int64 `json:"invoice_id"`
+	Amount    int64 `json:"amount"`
+}
+
+func (n InvoicePaid) Messages(user *models.User) (notification.Messages, error) {
+	return notification.Messages{
+		Mail:     mails.InvoicePaidEmail{Name: user.Name, InvoiceID: n.Invoice.ID},
+		Database: InvoicePaidData{InvoiceID: n.Invoice.ID, Amount: n.Invoice.Total},
+	}, nil
+}
+```
+
+Laravel stores the notification with its type's name in snake case, such as `invoice_paid`, and the notifiable's [morph name](model-relationships.md#declaring-polymorphic-relationships) and key, such as `user` and `1`. The notification gets its ID when Laravel builds it, so a [queued](#queueing-notifications) delivery that runs again doesn't store it twice. An [on-demand](#on-demand-notifications) notifiable has no row to store notifications under, so Laravel skips the `database` channel for it.
+
+<a name="reading-notifications"></a>
+### Reading notifications
+
+`notification.Stored` returns the notifications stored for a model. Narrow them to the ones the user hasn't read with `Unread`, or to the ones they have with `Read`, then read them with `Get`, newest first, or count them with `Count`:
+
+```go
+func Index(r *web.Request) *web.Response {
+	user := auth.User[models.User](r)
+
+	notifications, err := notification.Stored(user).Unread().Get(r)
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	return inertia.Render("Notifications/Index", inertia.Props{"notifications": notifications})
+}
+```
+
+Each `notification.DatabaseNotification` holds the notification's `ID`, `Type`, `Data`, `ReadAt`, and `CreatedAt`, and encodes to JSON with the `data` inline, so you can pass it to a page or `web.JSON` as it is. To read the data in Go, decode `Data` into the type you stored:
+
+```go
+var data notifications.InvoicePaidData
+if err := json.Unmarshal(stored.Data, &data); err != nil {
+	return web.Fail(err)
+}
+```
+
+`Find` returns one of the model's notifications by its ID. It only finds the model's own notifications, so an ID from a request can't reach someone else's, and it returns a `*db.NotFoundError`, which renders as a `404`, when there's no match. To paginate notifications or add other clauses, start from `Query`, which returns the notifications' [query](queries.md).
+
+<a name="marking-notifications-as-read"></a>
+### Marking notifications as read
+
+To mark one notification as read, call its `MarkAsRead` method. `MarkAsUnread` marks it unread again, and `Delete` deletes it:
+
+```go
+func MarkAsRead(r *web.Request) *web.Response {
+	stored, err := notification.Stored(auth.User[models.User](r)).Find(r, r.PathValue("notification"))
+	if err != nil {
+		return web.Fail(err)
+	}
+	if err := stored.MarkAsRead(r); err != nil {
+		return web.Fail(err)
+	}
+
+	return web.Back()
+}
+```
+
+To mark every notification at once, call `MarkAsRead` on the stored notifications. It returns how many it marked. `MarkAsUnread` and `Delete` work the same way:
+
+```go
+marked, err := notification.Stored(user).Unread().MarkAsRead(r)
+```
+
 <a name="package-channels"></a>
 ## Package channels
 
@@ -461,6 +568,16 @@ sent.AssertSentTo(&customer, func(paid notificationtest.Sent[notifications.Invoi
 	message, ok := paid.Message[discord.Message]()
 
 	return ok && strings.Contains(message.Content, fmt.Sprintf("Invoice #%d", invoice.ID))
+})
+```
+
+A [database notification](#database-notifications) is a `notification.DatabaseMessage`, whose `Data` holds the JSON that Laravel would store:
+
+```go
+sent.AssertSentTo(&customer, func(paid notificationtest.Sent[notifications.InvoicePaid]) bool {
+	message, ok := paid.Message[notification.DatabaseMessage]()
+
+	return ok && message.Type == "invoice_paid" && strings.Contains(string(message.Data), `"amount":120000`)
 })
 ```
 

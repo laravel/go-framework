@@ -1,5 +1,6 @@
 // Package notification sends short updates to users, such as a paid invoice or
-// a team invite, over email and package-registered channels like SMS or Slack.
+// a team invite, over email, database, and package-registered channels
+// like SMS or Slack.
 //
 // Define a notification by implementing [Notification] with a Messages method
 // that builds the channel payloads for one recipient:
@@ -53,6 +54,12 @@ type Messages struct {
 	// Mail is the email delivered to the recipient's [mail.Recipient] address.
 	// Do not set a recipient on the mailable itself.
 	Mail mail.Mailable
+	// Database is the data the database channel stores for the recipient,
+	// such as a struct of the IDs and amounts an in-app list shows. It's
+	// stored as JSON in the notifications table that [CreateTable] creates,
+	// with the notification's type name in snake case, such as invoice_paid.
+	// Every model receives it under its morph name and key.
+	Database any
 	// Channels holds messages for package-registered channels such as SMS or
 	// Discord. Laravel matches each value to the [Channel] registered for its
 	// Go type.
@@ -108,9 +115,9 @@ type Options struct {
 	Queue QueueFunc
 }
 
-// New constructs a [Notifier] with the built-in mail channel and any channels
-// in options.Channels. It returns an error if a channel has an empty name or
-// if two channels share a name or message type.
+// New constructs a [Notifier] with the built-in mail and database channels
+// and any channels in options.Channels. It returns an error if a channel has
+// an empty name or if two channels share a name or message type.
 func New(options Options) (*Notifier, error) {
 	n := &app{
 		mailer:   options.Mailer,
@@ -119,6 +126,7 @@ func New(options Options) (*Notifier, error) {
 		queue:    options.Queue,
 	}
 	n.channels[mailChannel] = n.newMailChannel()
+	n.channels[databaseChannel] = newDatabaseChannel()
 
 	var errs []error
 	for _, channel := range options.Channels {
@@ -300,6 +308,18 @@ func (n *app) prepare(ctx context.Context, notification, notifiable any, message
 			}
 			sent.Mail = email
 			sent.deliveries = append(sent.deliveries, delivery{channel: channel, route: route, message: email})
+		}
+	}
+
+	if messages.Database != nil {
+		channel := n.channels[databaseChannel]
+		if route := channel.routeOf(notifiable); route != nil {
+			message, err := databaseMessage(notification, messages.Database)
+			if err != nil {
+				return Sent{}, err
+			}
+			sent.Messages = append(sent.Messages, message)
+			sent.deliveries = append(sent.deliveries, delivery{channel: channel, route: route, message: message})
 		}
 	}
 
