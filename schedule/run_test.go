@@ -98,10 +98,10 @@ func TestDueTasksRunAndOthersDont(t *testing.T) {
 // tasks run at the same time.
 func sameSet(a, b string) bool {
 	count := map[string]int{}
-	for _, w := range strings.Fields(a) {
+	for w := range strings.FieldsSeq(a) {
 		count[w]++
 	}
-	for _, w := range strings.Fields(b) {
+	for w := range strings.FieldsSeq(b) {
 		count[w]--
 	}
 	for _, n := range count {

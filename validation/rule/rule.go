@@ -282,8 +282,7 @@ func (m customMessage) Validate(ctx context.Context, f validation.Field) error {
 	if err == nil {
 		return nil
 	}
-	var failure *validation.Failure
-	if errors.As(err, &failure) {
+	if failure, ok := errors.AsType[*validation.Failure](err); ok {
 		copyFailure := *failure
 		copyFailure.Message = m.text
 		return &copyFailure

@@ -104,8 +104,8 @@ func (res *Response) redirect(method string) (string, *url.URL) {
 // decrypted automatically when the route encrypts cookies.
 func (res *Response) Cookie(name string) *http.Cookie {
 	chain := res.chain()
-	for i := len(chain) - 1; i >= 0; i-- {
-		if set := chain[i].cookie(name); set != nil {
+	for _, c := range slices.Backward(chain) {
+		if set := c.cookie(name); set != nil {
 			return set
 		}
 	}
@@ -1229,28 +1229,28 @@ func (res *Response) fail(format string, args ...any) {
 // summary describes the response for a failure message: its status, where
 // it redirects, its body, and the validation errors it carries.
 func (res *Response) summary() string {
-	var summary string
+	var summary strings.Builder
 	for _, hop := range res.Redirects {
-		summary += fmt.Sprintf("the client followed %d %s to %s\n", hop.Status, http.StatusText(hop.Status), hop.Header.Get("Location"))
+		summary.WriteString(fmt.Sprintf("the client followed %d %s to %s\n", hop.Status, http.StatusText(hop.Status), hop.Header.Get("Location")))
 	}
-	summary += fmt.Sprintf("the response is %d %s", res.Status, http.StatusText(res.Status))
+	summary.WriteString(fmt.Sprintf("the response is %d %s", res.Status, http.StatusText(res.Status)))
 	if location := res.Header.Get("Location"); location != "" {
-		summary += ", redirecting to " + location
+		summary.WriteString(", redirecting to " + location)
 	}
 	// A server error's page, such as the debug page, shows its cause, which
 	// the summary names instead.
 	cause := res.sent().Cause
 	if res.Body != "" && (cause == nil || res.Status < 500) {
-		summary += "\nbody: " + excerpt(res.Body)
+		summary.WriteString("\nbody: " + excerpt(res.Body))
 	}
 	if errors := res.validationErrors(""); len(errors) > 0 {
-		summary += fmt.Sprintf("\nvalidation errors: %v", errors)
+		summary.WriteString(fmt.Sprintf("\nvalidation errors: %v", errors))
 	}
 	if cause != nil {
-		summary += "\nrendered from the error: " + describeError(cause)
+		summary.WriteString("\nrendered from the error: " + describeError(cause))
 	}
 
-	return summary
+	return summary.String()
 }
 
 // excerpt shortens a body so a failure stays readable. A page starts at its

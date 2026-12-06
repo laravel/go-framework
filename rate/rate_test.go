@@ -47,8 +47,7 @@ func burst(t *testing.T, ctx context.Context, key string, limit rate.Limit) (int
 
 	for allowed := 0; ; allowed++ {
 		_, err := rate.Attempt(ctx, key, limit)
-		var tooMany *rate.TooManyAttemptsError
-		if errors.As(err, &tooMany) {
+		if tooMany, ok := errors.AsType[*rate.TooManyAttemptsError](err); ok {
 			return allowed, tooMany.RetryAfter
 		}
 		if err != nil {

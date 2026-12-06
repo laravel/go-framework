@@ -96,7 +96,7 @@ type label struct {
 
 func parseDomain(pattern string) (*domain, error) {
 	parsed := &domain{}
-	for _, text := range strings.Split(pattern, ".") {
+	for text := range strings.SplitSeq(pattern, ".") {
 		if name, ok := strings.CutPrefix(text, "{"); ok && strings.HasSuffix(name, "}") {
 			name = strings.TrimSuffix(name, "}")
 			if !routepattern.IsName(name) {

@@ -558,9 +558,7 @@ func (r *Run) Go[T any](name string, work func(ctx context.Context) (T, error), 
 		return task
 	}
 
-	r.tasks.Add(1)
-	go func() {
-		defer r.tasks.Done()
+	r.tasks.Go(func() {
 		finished := false
 		defer func() {
 			task.suspended = !finished
@@ -568,7 +566,7 @@ func (r *Run) Go[T any](name string, work func(ctx context.Context) (T, error), 
 		}()
 		task.value, task.err = runStep(r, name, recorded, found, work, options)
 		finished = true
-	}()
+	})
 
 	return task
 }

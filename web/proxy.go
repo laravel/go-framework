@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 )
 
@@ -117,13 +118,13 @@ func (p Proxies) client(values []string, peer netip.Addr) (netip.Addr, bool) {
 		return netip.Addr{}, false
 	}
 
-	for i := len(chain) - 1; i >= 0; i-- {
-		proxy := p.trusts(chain[i])
+	for _, c := range slices.Backward(chain) {
+		proxy := p.trusts(c)
 		if p.all {
-			proxy = chain[i] == peer
+			proxy = c == peer
 		}
 		if !proxy {
-			return chain[i], true
+			return c, true
 		}
 	}
 

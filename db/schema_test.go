@@ -3,6 +3,7 @@ package db_test
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"slices"
@@ -188,9 +189,7 @@ func TestCreatedTablesKeepEveryColumnTypesValues(t *testing.T) {
 		// Columns are not null unless they're nullable, and an enum refuses
 		// a value it doesn't list.
 		missing := db.Values{}
-		for column, value := range values {
-			missing[column] = value
-		}
+		maps.Copy(missing, values)
 		delete(missing, "title")
 		if _, err := db.Table("schematest_columns").On(conn).InsertGetID(t.Context(), missing); err == nil {
 			t.Error("a row without its title was inserted")

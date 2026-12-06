@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/url"
 	"strconv"
@@ -51,9 +52,7 @@ func (driver) Open(cfg db.Config) (*sql.DB, db.Dialect, error) {
 	}
 
 	params := url.Values{"parseTime": {"true"}, "loc": {"UTC"}, "time_zone": {"'+00:00'"}, "clientFoundRows": {"true"}}
-	for key, values := range u.Query() {
-		params[key] = values
-	}
+	maps.Copy(params, u.Query())
 
 	addr := u.Host
 	if u.Port() == "" {

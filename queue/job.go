@@ -328,12 +328,12 @@ func optionsOf(job any) Options {
 
 func paramList(params []reflect.Type) string {
 	names := map[reflect.Type]string{errorType: "err error", batchType: "batch *queue.Batch"}
-	list := ""
+	var list strings.Builder
 	for _, p := range params {
-		list += ", " + names[p]
+		list.WriteString(", " + names[p])
 	}
 
-	return list
+	return list.String()
 }
 
 func deref(t reflect.Type) reflect.Type {
