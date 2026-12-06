@@ -9,29 +9,6 @@ When upgrading across multiple versions, apply each version section between your
 <a name="unreleased"></a>
 ## Unreleased
 
-### Behavioral changes and optional cleanups
-
-- **Fallbacks handle only `GET` and `HEAD`.** Any other request to an unknown path, such as a form posted to a page that doesn't exist, now gets a `404` without running the fallback or its middleware, so it no longer gets a `419` from `ValidateCSRFToken`. Under the API prefix, that `404` is JSON. If a fallback must accept other methods, such as one that forwards requests to another application, register it with `route.Any("/{path...}", ..)` instead.
-- **Mounted storage disks are regular routes.** `route:list` now shows each mounted local disk as `GET|HEAD|PUT /storage/{path...}` instead of an `ANY` fallback. The route names, such as `storage.public`, don't change.
-- **Remove the CSRF workaround on the web fallback (optional).** If you added `.Without(middleware.ValidateCSRFToken{})` to the fallback in `routes/web.go`, remove it:
-
-```go
-// Before
-route.Fallback(func(*web.Request) *web.Response {
-	return web.Abort(http.StatusNotFound)
-}).Without(middleware.ValidateCSRFToken{})
-
-// After
-route.Fallback(func(*web.Request) *web.Response {
-	return web.Abort(http.StatusNotFound)
-})
-```
-
----
-
-<a name="v0-2-0"></a>
-## v0.2.0
-
 ### Breaking API changes
 
 #### Your user type implements `auth.Authenticatable`
@@ -80,7 +57,30 @@ Keep the value receivers. A pointer receiver doesn't satisfy the interface. If y
 
 Laravel also no longer recognizes an `EmailVerified` bool field, or an `EmailVerifiedAt` of type `time.Time` or `sql.NullTime`. Whatever your fields are, `HasVerifiedEmail` now decides.
 
+### Behavioral changes and optional cleanups
+
+- **Fallbacks handle only `GET` and `HEAD`.** Any other request to an unknown path, such as a form posted to a page that doesn't exist, now gets a `404` without running the fallback or its middleware, so it no longer gets a `419` from `ValidateCSRFToken`. Under the API prefix, that `404` is JSON. If a fallback must accept other methods, such as one that forwards requests to another application, register it with `route.Any("/{path...}", ..)` instead.
+- **Mounted storage disks are regular routes.** `route:list` now shows each mounted local disk as `GET|HEAD|PUT /storage/{path...}` instead of an `ANY` fallback. The route names, such as `storage.public`, don't change.
+- **Remove the CSRF workaround on the web fallback (optional).** If you added `.Without(middleware.ValidateCSRFToken{})` to the fallback in `routes/web.go`, remove it:
+
+```go
+// Before
+route.Fallback(func(*web.Request) *web.Response {
+	return web.Abort(http.StatusNotFound)
+}).Without(middleware.ValidateCSRFToken{})
+
+// After
+route.Fallback(func(*web.Request) *web.Response {
+	return web.Abort(http.StatusNotFound)
+})
+```
+
 ---
+
+<a name="v0-2-0"></a>
+## v0.2.0
+
+### Breaking API changes
 
 #### `auth.Ability` and `auth.GuestAbility` receive `context.Context`
 
