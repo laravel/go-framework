@@ -33,6 +33,35 @@ import (
 
 var drivers = []db.Driver{postgres.Driver, mysql.Driver, sqlite.Driver}
 
+func TestFieldsInvalidEmbedPanic(t *testing.T) {
+	tests := []struct {
+		name string
+		typ  reflect.Type
+		want string
+	}{
+		{"scalar", reflect.TypeFor[struct {
+			Value int `db:",embed"`
+		}](), "int"},
+		{"pointer", reflect.TypeFor[struct {
+			Value *struct{} `db:",embed"`
+		}](), "*struct {}"},
+		{"time", reflect.TypeFor[struct {
+			Value time.Time `db:",embed"`
+		}](), "time.Time"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			defer func() {
+				want := fmt.Sprintf("db: .Value is tagged db:\",embed\", so it's a struct whose fields are columns, but it's a %s", tt.want)
+				if got := recover(); got != want {
+					t.Fatalf("panic = %v, want %q", got, want)
+				}
+			}()
+			db.Fields(tt.typ)
+		})
+	}
+}
+
 // each runs test on SQLite in memory, and on PostgreSQL, MySQL, and MariaDB's
 // dialect when LARAVEL_TEST_POSTGRES_URL and LARAVEL_TEST_MYSQL_URL are set. The
 // MariaDB run uses LARAVEL_TEST_MARIADB_URL's server when it's set, and the

@@ -12,6 +12,7 @@
     - [Values over several columns](#values-over-several-columns)
 - [Retrieving models](#retrieving-models)
     - [Filtering models](#filtering-models)
+    - [Typed model queries](#typed-model-queries)
     - [Aggregates](#aggregates)
     - [Comparing with subqueries](#comparing-with-subqueries)
     - [Paginating results](#paginating-results)
@@ -473,6 +474,73 @@ posts, err := model.Query[models.Post]().
 ```
 
 Model queries are immutable values: each clause returns a new builder without modifying the original, so you can store a base query in a variable and derive multiple queries from it.
+
+<a name="typed-model-queries"></a>
+### Typed model queries
+
+Typed fields give your editor field and method completion, and let Go check the model and value types used in a query. To generate them, mark a model and add a
+generation directive in its package:
+
+```go
+//go:generate go run go.laravel.com/devtool/modelgen
+
+//laravel:model
+type Post struct {
+	ID          int64
+	Title       string
+	Votes       int64
+	PublishedAt *time.Time
+	CreatedAt   time.Time
+}
+```
+
+Run `go generate ./...` from the application root, or run the generator directly:
+
+```shell
+go run go.laravel.com/devtool/modelgen --dir=./app/models
+```
+
+The generator writes `post.gen.go` in the model's package. It reads source without connecting to a database or running the model's initialization code. Run it again
+after changing a model. `go build` does not run generation automatically.
+
+Use the generated fields with `WhereExpr` and typed ordering. Multiple predicates passed to `WhereExpr` are joined with AND. You can reuse predicates and combine
+typed and string-based clauses:
+
+```go
+p := models.PostFields
+popular := p.Votes.Ge(100)
+
+posts, err := model.Query[models.Post]().
+	WhereExpr(p.PublishedAt.IsNotNull(), popular).
+	WhereNe("title", "Draft").
+	LatestBy(p.PublishedAt).
+	Limit(10).
+	Get(r)
+```
+
+Fields support `Eq`, `Ne`, `In`, and `NotIn`. Numeric fields also support `Gt`, `Ge`, `Lt`, `Le`, and `Between`. Pointer fields support `IsNull` and `IsNotNull`,
+and their equality methods accept the pointed-to value. String fields support `Like` and `NotLike`, which take a SQL pattern and a case-sensitivity flag. Boolean
+fields support `IsTrue` and `IsFalse`. Time fields support `Before`, `After`, and `Between`. Use `OrderByField`, `OrderByDescField`, `LatestBy`, or `OldestBy` to
+order by a field belonging to the queried model. The existing string-based methods remain available.
+
+The generator follows the model's `db` column tags and excludes fields with a `model` tag. Flattened `db:",embed"` fields use the outer and inner Go field names
+together, such as `TotalAmount` for `Total.Amount`. Generated field sets are variables; treat them as read-only.
+
+Check generated files in CI without changing them:
+
+```shell
+go run go.laravel.com/devtool/modelgen --dir=./app/models --check
+```
+
+Commit generated files if you want builds and CI checks to work without generating first. Alternatively, ignore `*.gen.go` and run generation before building and
+checking in every environment. To generate one model, pass `--model=Post`. Use `--tags=tag1,tag2` for custom build tags; generate and check each build context your
+application supports.
+
+For platform-specific models and types used by their fields, add explicit `//go:build` constraints that match their filename constraints. The generator copies
+explicit constraints, but it doesn't copy constraints implied by filenames such as `_linux.go`. Generate each platform variant in its matching build context.
+
+Typed fields don't check the database schema or authorize access. String clauses still work. Relationships, groups, joins, projections, and updates aren't generated.
+If the generator can't name a field's type, it returns an error instead of guessing. Give that type an exported name.
 
 <a name="aggregates"></a>
 ### Aggregates

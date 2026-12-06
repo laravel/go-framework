@@ -1,6 +1,7 @@
 package db
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -9,6 +10,7 @@ import (
 	"time"
 	"unsafe"
 
+	"go.laravel.com/internal/columnmap"
 	"go.laravel.com/str"
 )
 
@@ -50,84 +52,64 @@ func Fields(t reflect.Type) []Field {
 // typeFields caches [Fields] by struct type.
 var typeFields sync.Map
 
-type rankedField struct {
-	Field
-	depth int
+type dbPayload struct {
+	parent, name, typ string
 }
 
 // fieldsOf computes the column mappings that [Fields] returns.
 func fieldsOf(t reflect.Type) []Field {
-	ranked := collectFields(t, 0)
-	kept := make([]Field, 0, len(ranked))
-	depths := make([]int, 0, len(ranked))
-	at := make(map[string]int, len(ranked))
-	for _, rf := range ranked {
-		if i, ok := at[rf.Column]; ok {
-			if rf.depth < depths[i] {
-				kept[i] = rf.Field
-				depths[i] = rf.depth
-			}
-			continue
+	tree, _ := collectFields(t)
+	columns, err := columnmap.Columns(tree)
+	if err != nil {
+		var invalid *columnmap.NotFlattenableError[dbPayload]
+		if !errors.As(err, &invalid) {
+			panic(err)
 		}
-		at[rf.Column] = len(kept)
-		kept = append(kept, rf.Field)
-		depths = append(depths, rf.depth)
+		p := invalid.Payload
+		panic(fmt.Sprintf("db: %s.%s is tagged db:\",embed\", so it's a struct whose fields are columns, but it's a %s", p.parent, p.name, p.typ))
 	}
-
-	return kept
+	fields := make([]Field, len(columns))
+	for i, col := range columns {
+		fields[i] = Field{Column: col.Column, Index: col.Index}
+	}
+	return fields
 }
 
-func collectFields(t reflect.Type, depth int) []rankedField {
-	var out []rankedField
+func collectFields(t reflect.Type) ([]columnmap.Field[dbPayload], bool) {
+	var out []columnmap.Field[dbPayload]
 	for i := range t.NumField() {
 		f := t.Field(i)
-		tag, options, _ := strings.Cut(f.Tag.Get("db"), ",")
-		if _, relationship := f.Tag.Lookup("model"); tag == "-" || relationship {
-			continue
+		_, relationship := f.Tag.Lookup("model")
+		embedded := f.Type
+		pointer := embedded.Kind() == reflect.Pointer
+		if pointer {
+			embedded = embedded.Elem()
 		}
-		if embedded := f.Type; f.Anonymous && tag == "" {
-			if embedded.Kind() == reflect.Pointer {
-				embedded = embedded.Elem()
-			}
+		mapped := columnmap.Field[dbPayload]{
+			Name:        f.Name,
+			DBTag:       f.Tag.Get("db"),
+			HasModelTag: relationship,
+			Exported:    f.IsExported(),
+			Anonymous:   f.Anonymous,
 			// Reflection can't allocate an unexported embedded pointer.
-			allocatable := f.IsExported() || f.Type.Kind() != reflect.Pointer
-			if embedded.Kind() == reflect.Struct && embedded != timeType && allocatable {
-				for _, inner := range collectFields(embedded, depth+1) {
-					out = append(out, rankedField{
-						Field: Field{Column: inner.Column, Index: append([]int{i}, inner.Index...)},
-						depth: inner.depth,
-					})
-				}
-				continue
-			}
+			Promotable:  embedded.Kind() == reflect.Struct && embedded != timeType && (f.IsExported() || !pointer),
+			Flattenable: f.Type.Kind() == reflect.Struct && f.Type != timeType,
+			LocalIndex:  i,
+			Payload:     dbPayload{parent: t.Name(), name: f.Name, typ: f.Type.String()},
 		}
-		if !f.IsExported() {
-			continue
+		promote, flatten := columnmap.NestedMode(mapped)
+		invalid := flatten && !mapped.Flattenable
+		if promote {
+			mapped.Nested, invalid = collectFields(embedded)
+		} else if flatten && mapped.Flattenable {
+			mapped.Nested, invalid = collectFields(f.Type)
 		}
-
-		column := tag
-		if column == "" {
-			column = ColumnName(f.Name)
+		out = append(out, mapped)
+		if invalid {
+			return out, true
 		}
-		if slices.Contains(strings.Split(options, ","), "embed") {
-			if f.Type.Kind() != reflect.Struct || f.Type == timeType {
-				panic(fmt.Sprintf("db: %s.%s is tagged db:\",embed\", so it's a struct whose fields are columns, but it's a %s", t.Name(), f.Name, f.Type))
-			}
-			for _, inner := range Fields(f.Type) {
-				out = append(out, rankedField{
-					Field: Field{Column: column + "_" + inner.Column, Index: append([]int{i}, inner.Index...)},
-					depth: depth,
-				})
-			}
-			continue
-		}
-		out = append(out, rankedField{
-			Field: Field{Column: column, Index: []int{i}},
-			depth: depth,
-		})
 	}
-
-	return out
+	return out, false
 }
 
 // ColumnName converts a Go struct field name to its snake-case database column
