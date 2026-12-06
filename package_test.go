@@ -993,3 +993,32 @@ func TestOptionsRegisterNamedStoresRespectEnvAndTestDefaults(t *testing.T) {
 		t.Fatalf("isolated cache.Get = (%v, %v), want miss", ok, err)
 	}
 }
+
+func TestStartupChecksSeeResolvedServicesAndJoinErrors(t *testing.T) {
+	store := cache.NewMemoryStore()
+	first, second := errors.New("first startup check"), errors.New("second startup check")
+	var calls int
+
+	app, err := laravel.New(laravel.Options{
+		Cache: store,
+		Register: func(r *laravel.Registrar) error {
+			r.Validate(func(ctx context.Context) error {
+				calls++
+				if cache.From(ctx).Store() != store {
+					t.Error("startup check did not receive the resolved store")
+				}
+				return first
+			})
+			r.Validate(func(context.Context) error {
+				if calls != 1 {
+					t.Error("startup checks ran out of order")
+				}
+				return second
+			})
+			return nil
+		},
+	})
+	if app != nil || !errors.Is(err, first) || !errors.Is(err, second) {
+		t.Fatalf("app = %v, error = %v; want both startup errors", app, err)
+	}
+}

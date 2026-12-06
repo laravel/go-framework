@@ -51,9 +51,8 @@ type Package interface {
 }
 
 // Registrar collects the routes, middleware, views, migrations, commands, and
-// services that a [Package] registers during [Package.Register]. Each method
-// corresponds to a field on [Options], and the application's own options apply
-// after all packages so the application always takes precedence.
+// services that a [Package] registers during [Package.Register]. The application's
+// own options apply after all packages so the application takes precedence.
 type Registrar struct {
 	env *config.Env
 	cfg *config.Config
@@ -78,6 +77,7 @@ type Registrar struct {
 	slackActions         []slack.Action
 	ticks                []Tick
 	schedules            []func(ctx context.Context, s *schedule.Schedule)
+	validators           []func(context.Context) error
 	services             []any
 
 	cacheStores   map[string]cache.Store
@@ -369,6 +369,13 @@ func (r *Registrar) Schedule(define func(ctx context.Context, s *schedule.Schedu
 	if define != nil {
 		r.schedules = append(r.schedules, define)
 	}
+}
+
+// Validate registers a startup check that runs after application services are
+// built. The context carries the resolved services. New runs checks in
+// registration order and returns their joined errors.
+func (r *Registrar) Validate(check func(context.Context) error) {
+	r.validators = append(r.validators, check)
 }
 
 // CacheStore registers a named [cache.Store] that CACHE_STORE or
