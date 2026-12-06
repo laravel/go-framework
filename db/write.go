@@ -321,7 +321,7 @@ func (q *Query) InsertUsing(ctx context.Context, columns []string, query *Query)
 // Keys containing a JSON path such as "options->language" update only that path
 // within the JSON document while preserving other keys, encoding numbers,
 // booleans, and strings with their JSON types. Update returns an error if the
-// query has joins, groups, orders, limits, or offsets.
+// query has distinct, joins, groups, orders, limits, offsets, locks, or unions.
 func (q *Query) Update(ctx context.Context, values Values) (int64, error) {
 	conn := q.conn(ctx)
 	values, _ = resolveValues(values)
@@ -440,8 +440,8 @@ type Number interface {
 }
 
 // Delete removes every matching row and returns the number of deleted rows.
-// Delete returns an error if the query has joins, groups, orders, limits, or
-// offsets.
+// Delete returns an error if the query has distinct, joins, groups, orders,
+// limits, offsets, locks, or unions.
 func (q *Query) Delete(ctx context.Context) (int64, error) {
 	conn := q.conn(ctx)
 	statement, args, err := q.writeSQL(conn, "delete from "+conn.quote(q.table), nil)
@@ -484,8 +484,8 @@ func (q *Query) writeSQL(conn *DB, statement string, args []any) (string, []any,
 	switch err := q.writable(); {
 	case err != nil:
 		return "", nil, err
-	case len(q.joins) > 0 || len(q.groups) > 0 || len(q.havings) > 0 || len(q.orders) > 0 || q.hasLimit || q.offset > 0:
-		return "", nil, errors.New("db: an update or delete can't have joins, groups, an order, or a limit: filter by a subquery instead, such as WhereIn(\"id\", subquery)")
+	case q.distinct || len(q.joins) > 0 || len(q.groups) > 0 || len(q.havings) > 0 || len(q.orders) > 0 || q.hasLimit || q.offset > 0 || q.limitPer != "" || q.lock != "" || q.wait != "" || len(q.unions) > 0:
+		return "", nil, errors.New("db: an update or delete can't have distinct, joins, groups, an order, a limit, a lock, or a union: filter by a subquery instead, such as WhereIn(\"id\", subquery)")
 	}
 
 	if len(q.wheres) > 0 {

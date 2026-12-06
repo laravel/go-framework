@@ -1629,3 +1629,72 @@ func TestLockedAggregatesKeepTheLockOnDerivedQueries(t *testing.T) {
 		}
 	})
 }
+
+func TestUpdatesAndDeletesRejectUnsupportedClauses(t *testing.T) {
+	each(t, func(t *testing.T, conn *db.DB) {
+		ctx := conn.Context(t.Context())
+		posts := db.Table("dbtest_posts").On(conn)
+		other := posts.Where("title", "=", "Hello")
+
+		cases := []struct {
+			name  string
+			build func(*db.Query) *db.Query
+		}{
+			{"Join", func(q *db.Query) *db.Query {
+				return q.Join("dbtest_users", "dbtest_users.id", "=", "dbtest_posts.user_id")
+			}},
+			{"Distinct", func(q *db.Query) *db.Query { return q.Distinct() }},
+			{"GroupBy", func(q *db.Query) *db.Query { return q.GroupBy("user_id") }},
+			{"Having", func(q *db.Query) *db.Query { return q.Having("votes", ">", 0) }},
+			{"OrderBy", func(q *db.Query) *db.Query { return q.OrderBy("id") }},
+			{"Limit", func(q *db.Query) *db.Query { return q.Limit(1) }},
+			{"Offset", func(q *db.Query) *db.Query { return q.Offset(1) }},
+			{"LimitPer", func(q *db.Query) *db.Query { return q.LimitPer("user_id") }},
+			{"LockForUpdate", func(q *db.Query) *db.Query { return q.LockForUpdate() }},
+			{"SharedLock", func(q *db.Query) *db.Query { return q.SharedLock() }},
+			{"SkipLocked", func(q *db.Query) *db.Query { return q.SkipLocked() }},
+			{"NoWait", func(q *db.Query) *db.Query { return q.NoWait() }},
+			{"Union", func(q *db.Query) *db.Query { return q.Union(other) }},
+			{"UnionAll", func(q *db.Query) *db.Query { return q.UnionAll(other) }},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				q := tc.build(posts)
+				if _, err := q.Update(ctx, db.Values{"votes": 1}); err == nil {
+					t.Error("Update succeeded, want error")
+				}
+				if _, err := q.Increment(ctx, "votes", 1); err == nil {
+					t.Error("Increment succeeded, want error")
+				}
+				if _, err := q.Decrement(ctx, "votes", 1); err == nil {
+					t.Error("Decrement succeeded, want error")
+				}
+				if _, err := q.UpdateReturning[[]Post](ctx, db.Values{"votes": 1}); err == nil {
+					t.Error("UpdateReturning succeeded, want error")
+				}
+				if _, err := q.Delete(ctx); err == nil {
+					t.Error("Delete succeeded, want error")
+				}
+				if _, err := q.DeleteReturning[[]Post](ctx); err == nil {
+					t.Error("DeleteReturning succeeded, want error")
+				}
+			})
+		}
+
+		// Select remains allowed because UpdateReturning/DeleteReturning and model updates choose returned columns.
+		if _, err := posts.Select("id").Where("title", "=", "Hello").Update(ctx, db.Values{"votes": 12}); err != nil {
+			t.Errorf("Select Update returned %v, want nil", err)
+		}
+
+		// A union with a base WHERE must also fail and leave rows untouched.
+		if _, err := posts.Where("title", "=", "Draft").Union(other).Delete(ctx); err == nil {
+			t.Error("filtered Union Delete succeeded, want error")
+		}
+		if votes, err := posts.OrderBy("id").Pluck[int64](ctx, "votes"); err != nil {
+			t.Fatal(err)
+		} else if diff := cmp.Diff([]int64{12, 99, 500}, votes); diff != "" {
+			t.Errorf("rejected writes modified rows (-want +got):\n%s", diff)
+		}
+	})
+}
