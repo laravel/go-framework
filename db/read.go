@@ -74,7 +74,8 @@ func (q *Query) compileUnion(conn *DB) (string, []any, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	sql := open + first + ")"
+	var sql strings.Builder
+	sql.WriteString(open + first + ")")
 	for _, u := range q.unions {
 		// Each query of the union reads the page's keys, so every row holds them.
 		query := u.query
@@ -87,16 +88,16 @@ func (q *Query) compileUnion(conn *DB) (string, []any, error) {
 			return "", nil, err
 		}
 		if u.all {
-			sql += " union all "
+			sql.WriteString(" union all ")
 		} else {
-			sql += " union "
+			sql.WriteString(" union ")
 		}
-		sql += open + member + ")"
+		sql.WriteString(open + member + ")")
 		args = append(args, memberArgs...)
 	}
 	order, args, err := orderSQL(conn, unionOrders(q.orders), nil, args)
 
-	return sql + order + q.limitSQL(d), args, err
+	return sql.String() + order + q.limitSQL(d), args, err
 }
 
 // unionOrders returns orders with each column named without its table,

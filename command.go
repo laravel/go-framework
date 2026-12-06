@@ -733,12 +733,13 @@ func isHelp(arg string) bool {
 // usageLine returns the command's usage line, such as app make:migration
 // [OPTIONS] <NAME>.
 func usageLine(program string, c Command, colors terminal.Colors) string {
-	line := terminal.Accent.Paint(program+" "+c.Name(), colors) + " " + terminal.Muted.Paint("[OPTIONS]", colors)
+	var line strings.Builder
+	line.WriteString(terminal.Accent.Paint(program+" "+c.Name(), colors) + " " + terminal.Muted.Paint("[OPTIONS]", colors))
 	for _, argument := range arguments(c) {
-		line += " " + terminal.Muted.Paint(argumentName(argument), colors)
+		line.WriteString(" " + terminal.Muted.Paint(argumentName(argument), colors))
 	}
 
-	return line
+	return line.String()
 }
 
 // argumentName returns an argument as usage shows it: <NAME> when it is

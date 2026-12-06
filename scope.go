@@ -46,9 +46,9 @@ func (a *App) scope() *appScope {
 func (a *App) requestContext(r *web.Request) context.Context {
 	ctx := db.TrackWrites(r.Context())
 	ctx = scope.With(ctx, &requestScope{
-		appScope: appScope{app: a},
-		root:     r.Root(),
-		request:  r,
+		app:     a,
+		root:    r.Root(),
+		request: r,
 	})
 	if vals := r.Header["X-Socket-Id"]; len(vals) > 0 && vals[0] != "" {
 		ctx = broadcast.WithRequestSocket(ctx, vals[0])

@@ -276,8 +276,7 @@ func checkAuthorizeSchema(t reflect.Type, allowAuthorize bool, seen map[authSeen
 			}
 		}
 
-		for i := range t.NumField() {
-			f := t.Field(i)
+		for f := range t.Fields() {
 			if isExportedEmbed(f) {
 				checkAuthorizeSchema(f.Type, allowAuthorize, seen)
 				continue
@@ -351,8 +350,7 @@ func structOrEmbedHasAuthorize(t reflect.Type, seen map[reflect.Type]bool) bool 
 	if _, ok := reflect.PointerTo(t).MethodByName("Authorize"); ok {
 		return true
 	}
-	for i := range t.NumField() {
-		f := t.Field(i)
+	for f := range t.Fields() {
 		if !f.Anonymous {
 			continue
 		}
@@ -409,8 +407,7 @@ func embeddedHasAuthorize(t reflect.Type, seen map[reflect.Type]bool) bool {
 	if definesOwnMethod(t, "Authorize") {
 		return true
 	}
-	for i := range t.NumField() {
-		f := t.Field(i)
+	for f := range t.Fields() {
 		if f.Anonymous && f.IsExported() && f.Type.Kind() == reflect.Interface {
 			if _, ok := f.Type.MethodByName("Authorize"); ok {
 				return true

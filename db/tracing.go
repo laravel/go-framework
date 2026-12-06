@@ -3,6 +3,7 @@ package db
 import (
 	"cmp"
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -264,10 +265,8 @@ func (s *sqlScanner) readTable(first sqlToken) string {
 	if first.kind != sqlWord && first.kind != sqlIdent || first.text == "" {
 		return ""
 	}
-	for _, keyword := range []string{"LATERAL", "SELECT", "VALUES", "WHERE", "SET"} {
-		if first.isKeyword(keyword) {
-			return ""
-		}
+	if slices.ContainsFunc([]string{"LATERAL", "SELECT", "VALUES", "WHERE", "SET"}, first.isKeyword) {
+		return ""
 	}
 	name := first.text
 	for {

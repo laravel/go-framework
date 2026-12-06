@@ -33,7 +33,7 @@ import (
 //		return web.Invalid("email", "The email has already been taken.")
 //	}
 func Unique(table, column string) UniqueRule {
-	return UniqueRule{lookup: lookup{table: table, column: column}}
+	return UniqueRule{table: table, column: column}
 }
 
 // UniqueRule is the [validation.Rule] returned by [Unique].

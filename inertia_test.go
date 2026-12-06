@@ -1064,11 +1064,11 @@ func TestRenderMergesPropsAndRenderPageReadsAStruct(t *testing.T) {
 		})
 		route.Get("/posts/1", func(*web.Request) *web.Response {
 			return inertia.RenderPage(&showPostPage{
-				PostAuthor: PostAuthor{Author: "Taylor"},
-				postStats:  postStats{Views: 3},
-				Title:      "Hello",
-				Comments:   inertia.Optional(func(context.Context) (any, error) { return []string{"nice"}, nil }),
-				Ignored:    "secret",
+				Author:   "Taylor",
+				Views:    3,
+				Title:    "Hello",
+				Comments: inertia.Optional(func(context.Context) (any, error) { return []string{"nice"}, nil }),
+				Ignored:  "secret",
 			})
 		})
 	}})

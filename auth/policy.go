@@ -147,8 +147,7 @@ func AuthorizeFor[U any, A ~func(ctx context.Context, user *U) error](ctx contex
 }
 
 func allowed(err error) (bool, error) {
-	var denial *Denial
-	if errors.As(err, &denial) {
+	if _, ok := errors.AsType[*Denial](err); ok {
 		return false, nil
 	}
 

@@ -227,9 +227,7 @@ func TestViewFuncsContextSurvivesDatabaseQueriesAfterRender(t *testing.T) {
 
 	var wg sync.WaitGroup
 	for range 8 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for range 20 {
 				var cancel context.CancelFunc
 				client.ActingAs(&viewUser{ID: 10}).WithContext(func(ctx context.Context) context.Context {
@@ -245,7 +243,7 @@ func TestViewFuncsContextSurvivesDatabaseQueriesAfterRender(t *testing.T) {
 				}).Get("/items/2").AssertOK().AssertSee("view")
 				cancel2()
 			}
-		}()
+		})
 	}
 	wg.Wait()
 }

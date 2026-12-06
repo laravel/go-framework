@@ -94,7 +94,7 @@ func collectFields(t reflect.Type, depth int) []rankedField {
 			if embedded.Kind() == reflect.Struct && embedded != timeType && allocatable {
 				for _, inner := range collectFields(embedded, depth+1) {
 					out = append(out, rankedField{
-						Field: Field{Column: inner.Column, Index: append([]int{i}, inner.Index...)},
+						Column: inner.Column, Index: append([]int{i}, inner.Index...),
 						depth: inner.depth,
 					})
 				}
@@ -115,14 +115,14 @@ func collectFields(t reflect.Type, depth int) []rankedField {
 			}
 			for _, inner := range Fields(f.Type) {
 				out = append(out, rankedField{
-					Field: Field{Column: column + "_" + inner.Column, Index: append([]int{i}, inner.Index...)},
+					Column: column + "_" + inner.Column, Index: append([]int{i}, inner.Index...),
 					depth: depth,
 				})
 			}
 			continue
 		}
 		out = append(out, rankedField{
-			Field: Field{Column: column, Index: []int{i}},
+			Column: column, Index: []int{i},
 			depth: depth,
 		})
 	}

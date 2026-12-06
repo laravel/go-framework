@@ -235,8 +235,7 @@ func checkSometimes(t reflect.Type, allow bool, seen map[reflect.Type]bool) {
 			checkSometimes(t.Elem(), false, seen)
 		}
 	case reflect.Struct:
-		for i := range t.NumField() {
-			f := t.Field(i)
+		for f := range t.Fields() {
 			if name, ok := Name(f); ok && name == "" {
 				checkSometimes(f.Type, false, seen)
 			}

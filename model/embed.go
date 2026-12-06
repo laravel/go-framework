@@ -24,8 +24,7 @@ type embed struct {
 // tagged db:",embed".
 func embedsOf(t reflect.Type) []embed {
 	var embeds []embed
-	for i := range t.NumField() {
-		f := t.Field(i)
+	for f := range t.Fields() {
 		tag, options, _ := strings.Cut(f.Tag.Get("db"), ",")
 		switch {
 		case slices.Contains(strings.Split(options, ","), "embed"):
