@@ -20,6 +20,11 @@ func TestStrings(t *testing.T) {
 		{"Headline from snake case", str.Headline("first_name"), "First Name"},
 		{"Snake keeps capitals in a row together", str.Snake("UserID"), "user_id"},
 		{"Snake splits an acronym from the next word", str.Snake("HTTPServer"), "http_server"},
+		{"Snake keeps a plural acronym together", str.Snake("UserIDs"), "user_ids"},
+		{"Snake keeps a plural acronym before the next word", str.Snake("APIsEnabled"), "apis_enabled"},
+		{"Snake still splits an acronym from a word starting with s", str.Snake("URLSafe"), "url_safe"},
+		{"Kebab keeps a plural acronym together", str.Kebab("PhotoURLs"), "photo-urls"},
+		{"Headline keeps a plural acronym together", str.Headline("UserIDs"), "User Ids"},
 		{"Snake from words", str.Snake("create posts-table"), "create_posts_table"},
 		{"Kebab", str.Kebab("BlogPost"), "blog-post"},
 		{"Studly", str.Studly("blog_post"), "BlogPost"},
@@ -168,6 +173,16 @@ func TestPlurals(t *testing.T) {
 	for plural, singular := range acronyms {
 		if got := str.Plural(plural); got != plural {
 			t.Errorf("Plural(%q) = %q, want it unchanged", plural, got)
+		}
+		if got := str.Singular(plural); got != singular {
+			t.Errorf("Singular(%q) = %q, want %q", plural, got, singular)
+		}
+	}
+
+	// An acronym inside a mixed-case name takes a lowercase "s".
+	for singular, plural := range map[string]string{"UserID": "UserIDs", "PhotoURL": "PhotoURLs", "user_ID": "user_IDs"} {
+		if got := str.Plural(singular); got != plural {
+			t.Errorf("Plural(%q) = %q, want %q", singular, got, plural)
 		}
 		if got := str.Singular(plural); got != singular {
 			t.Errorf("Singular(%q) = %q, want %q", plural, got, singular)
