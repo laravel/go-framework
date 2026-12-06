@@ -62,7 +62,10 @@ type databaseRoute struct {
 
 func databaseRouteOf(notifiable any) databaseRoute {
 	v := reflect.ValueOf(notifiable)
-	for v.Kind() == reflect.Pointer && !v.IsNil() {
+	for v.Kind() == reflect.Pointer {
+		if v.IsNil() {
+			panic(fmt.Sprintf("notification: the database channel needs a model, but the %T is nil", notifiable))
+		}
 		v = v.Elem()
 	}
 	key, err := model.KeyField(v.Type())
@@ -193,8 +196,8 @@ type DatabaseNotifications struct {
 //
 //	unread, err := notification.Stored(user).Unread().Get(r)
 //
-// Stored panics if notifiable isn't a model.
-func Stored(notifiable any) DatabaseNotifications {
+// Stored panics if T isn't a model or notifiable is nil.
+func Stored[T any](notifiable *T) DatabaseNotifications {
 	return DatabaseNotifications{route: databaseRouteOf(notifiable)}
 }
 

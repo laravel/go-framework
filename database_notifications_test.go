@@ -3,6 +3,8 @@ package laravel_test
 import (
 	"encoding/json/v2"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -234,4 +236,15 @@ func TestTheDatabaseChannelPanicsForANotifiableThatIsntAModel(t *testing.T) {
 	}()
 
 	_ = notification.Send(client.Context(), welcome{}, plainRecipient{Name: "Taylor"})
+}
+
+func TestStoredPanicsForANilNotifiable(t *testing.T) {
+	defer func() {
+		if message := fmt.Sprint(recover()); !strings.Contains(message, "*laravel_test.notifiedUser is nil") {
+			t.Errorf("Stored with a nil user panicked with %q, want it to say the user is nil", message)
+		}
+	}()
+
+	var guest *notifiedUser
+	notification.Stored(guest)
 }
