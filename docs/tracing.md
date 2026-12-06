@@ -20,7 +20,7 @@ You don't need to instrument your application by hand to get started. Requests, 
 <a name="exporting-traces"></a>
 ## Exporting traces
 
-To export traces, configure OpenTelemetry's standard environment variables in your `.env` file. Laravel starts exporting traces as soon as an endpoint is configured:
+To export traces, configure OpenTelemetry's standard environment variables in your `.env` file. Laravel starts exporting traces as soon as an endpoint is configured. A shared endpoint also enables [OTLP log export](logging.md#opentelemetry):
 
 ```ini
 OTEL_SERVICE_NAME=storefront

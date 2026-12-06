@@ -34,7 +34,7 @@ func (a *App) startTracing(cfg *config.Config, logger *slog.Logger, own trace.Tr
 		}
 		provider = sdktrace.NewTracerProvider(
 			sdktrace.WithBatcher(loggedExporter{exporter, logger}),
-			sdktrace.WithResource(serviceResource(cfg)),
+			sdktrace.WithResource(serviceResource(cfg.App.Name, cfg.Tracing.ServiceName, cfg.Tracing.ResourceAttributes)),
 			sdktrace.WithSampler(sampler(cfg.Tracing)),
 		)
 	}
@@ -93,12 +93,12 @@ func (a *App) shutDownTracing() error {
 	return a.stopTracing(ctx)
 }
 
-func serviceResource(cfg *config.Config) *resource.Resource {
+func serviceResource(appName, serviceName string, resourceAttributes map[string]string) *resource.Resource {
 	var attrs []attribute.KeyValue
-	for key, value := range cfg.Tracing.ResourceAttributes {
+	for key, value := range resourceAttributes {
 		attrs = append(attrs, attribute.String(key, value))
 	}
-	name := cmp.Or(cfg.Tracing.ServiceName, cfg.Tracing.ResourceAttributes["service.name"], cfg.App.Name)
+	name := cmp.Or(serviceName, resourceAttributes["service.name"], appName)
 	custom := resource.NewSchemaless(append(attrs, attribute.String("service.name", name))...)
 	merged, err := resource.Merge(resource.Default(), custom)
 	if err != nil {

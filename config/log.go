@@ -29,6 +29,8 @@ type Log struct {
 	// Days sets how many days of log files the daily channel retains, read from
 	// LOG_DAILY_DAYS. Zero keeps all daily log files.
 	Days int
+	// OTLP exports log records using OpenTelemetry, alongside the channels.
+	OTLP OTLPLogs
 }
 
 // LogChannel configures a single log output destination.
@@ -68,6 +70,7 @@ func logFromEnv(env *Env) Log {
 		Format:   env.Value("LOG_FORMAT", "text", parseLogFormat),
 		Channels: channels,
 		Days:     env.Value("LOG_DAILY_DAYS", 14, parseCount),
+		OTLP:     otlpLogsFromEnv(env),
 	}
 }
 

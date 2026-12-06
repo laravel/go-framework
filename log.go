@@ -31,7 +31,7 @@ import (
 // JSON lines with [slog.NewJSONHandler], UTC timestamps, lowercase levels,
 // "message" in place of "msg", and log.With values nested under "context". The
 // error lists the channels that are invalid, which the logger leaves out.
-func newLogger(cfg *config.Config) (*slog.Logger, io.Closer, error) {
+func newLogger(cfg *config.Config) (*slog.Logger, logOutputs, error) {
 	var (
 		textHandlers []slog.Handler
 		jsonHandlers []slog.Handler
@@ -224,16 +224,19 @@ func channelLevels(cfg *config.Config, channel config.LogChannel, handler slog.H
 	return packageLevels{Handler: handler, base: channelLevel(cfg, channel), overrides: cfg.Log.Levels}
 }
 
-// logOutputs are the outputs of the logger's channels that [App.Close]
-// closes: the daily channel's files and the writer to Laravel Cloud's socket,
-// each nil without its channel.
+// logOutputs holds the daily files, the Laravel Cloud writer, and the OTLP
+// log provider that [App.Close] closes.
 type logOutputs struct {
-	files *dailyFiles
-	cloud *cloudWriter
+	files    *dailyFiles
+	cloud    *cloudWriter
+	stopOTLP func(context.Context) error
 }
 
 func (o logOutputs) Close() error {
 	var errs []error
+	if o.stopOTLP != nil {
+		errs = append(errs, shutDownOTLPLogs(o.stopOTLP))
+	}
 	if o.cloud != nil {
 		errs = append(errs, o.cloud.Close())
 	}
@@ -493,6 +496,22 @@ type packageLevels struct {
 	slog.Handler
 	base      slog.Leveler
 	overrides map[string]slog.Level
+}
+
+func (h packageLevels) Enabled(ctx context.Context, level slog.Level) bool {
+	if !h.Handler.Enabled(ctx, level) {
+		return false
+	}
+	if level >= h.base.Level() {
+		return true
+	}
+	// Enabled has no caller PC, so only Handle can choose the package.
+	for _, override := range h.overrides {
+		if level >= override {
+			return true
+		}
+	}
+	return false
 }
 
 func (h packageLevels) Handle(ctx context.Context, record slog.Record) error {
