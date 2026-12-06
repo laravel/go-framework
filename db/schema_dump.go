@@ -242,10 +242,13 @@ func (d *DB) mysqlOptions() (path, database string, err error) {
 		password, _ = u.User.Password()
 	}
 
-	// Go's MySQL driver connects over TCP, so the client does too, even
-	// to localhost.
-	options := fmt.Sprintf("[client]\nprotocol=tcp\nhost=%s\nport=%s\nuser=%s\npassword=%s\n",
-		optionValue(cmp.Or(u.Hostname(), "127.0.0.1")), optionValue(cmp.Or(u.Port(), "3306")), optionValue(user), optionValue(password))
+	// Go's MySQL driver connects over TCP unless the URL sets unix_socket,
+	// so the client does the same, even to localhost.
+	connection := fmt.Sprintf("protocol=tcp\nhost=%s\nport=%s", optionValue(cmp.Or(u.Hostname(), "127.0.0.1")), optionValue(cmp.Or(u.Port(), "3306")))
+	if socket := u.Query().Get("unix_socket"); socket != "" {
+		connection = "protocol=socket\nsocket=" + optionValue(socket)
+	}
+	options := fmt.Sprintf("[client]\n%s\nuser=%s\npassword=%s\n", connection, optionValue(user), optionValue(password))
 
 	file, err := os.CreateTemp("", "laravel-mysql-*.cnf")
 	if err != nil {

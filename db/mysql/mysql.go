@@ -43,7 +43,8 @@ func (driver) Schemes() []string {
 // CURRENT_TIMESTAMP is the time that Go reads back. An update counts the
 // rows it matches, as PostgreSQL and SQLite do, not only the rows it
 // changes. The URL's query may set the driver's other options, such as tls
-// or timeout.
+// or timeout, and unix_socket connects through a Unix socket rather than
+// over TCP.
 func (driver) Open(cfg db.Config) (*sql.DB, db.Dialect, error) {
 	u, err := url.Parse(cfg.URL)
 	if err != nil {
@@ -54,17 +55,24 @@ func (driver) Open(cfg db.Config) (*sql.DB, db.Dialect, error) {
 	for key, values := range u.Query() {
 		params[key] = values
 	}
+	// go-sql-driver sends an option it doesn't know to the server as a
+	// system variable, so unix_socket comes out before parsing.
+	socket := params.Get("unix_socket")
+	params.Del("unix_socket")
 
-	addr := u.Host
+	network, addr := "tcp", u.Host
 	if u.Port() == "" {
 		addr = net.JoinHostPort(u.Hostname(), "3306")
+	}
+	if socket != "" {
+		network, addr = "unix", socket
 	}
 
 	// The URL's query holds the driver's options. Parsing them from a DSN
 	// with only the address keeps the credentials out of the DSN parser.
 	// The address has to be there, or tls=true checks the certificate
 	// against 127.0.0.1.
-	config, err := driverpkg.ParseDSN("tcp(" + addr + ")/?" + params.Encode())
+	config, err := driverpkg.ParseDSN(network + "(" + addr + ")/?" + params.Encode())
 	if err != nil {
 		return nil, 0, fmt.Errorf("db: the MySQL URL's options aren't valid: %w", err)
 	}
