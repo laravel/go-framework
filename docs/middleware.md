@@ -17,6 +17,7 @@
     - [Security headers](#security-headers)
 - [Rate limiting](#rate-limiting)
 - [Cache headers](#cache-headers)
+- [Webhook verification and idempotency](#webhook-verification-and-idempotency)
 - [Standard middleware](#standard-middleware)
 
 <a name="introduction"></a>
@@ -481,3 +482,81 @@ Laravel tells wrapped middleware apart by the function you wrapped. To [exclude]
 > A wrapped middleware can change the body of a response that your handler builds in memory, and it can change the headers of a file or streamed response.
 
 If you'd like to serve a standard `http.Handler` from a route instead, check out the handlers guide's section on [standard handlers](handlers.md#standard-handlers).
+
+<a name="webhook-verification-and-idempotency"></a>
+## Webhook verification and idempotency
+
+Third-party services such as GitHub and Stripe send signed `POST` webhooks and may retry deliveries when requests time out. You may compose `VerifyHMAC` and `Idempotent` independently on webhook routes:
+
+- `VerifyHMAC` validates HMAC-SHA256 signatures in constant time, checks optional timestamp replay windows against `date.Now(r)`, and restores `r.Body` so handlers can still validate or bind the payload.
+- `Idempotent` serializes concurrent deliveries with an atomic cache lock (`cache.AtomicLock`) and replays cached `2xx` responses (`X-Idempotent-Replay: true`) without re-running the handler. Failures (`5xx`, `422`, or panics) release the lock without marking the key completed so retries succeed.
+
+For example, a GitHub webhook route on `routes/api.go`:
+
+```go
+route.Middleware(
+	middleware.VerifyHMAC{
+		Header: "X-Hub-Signature-256",
+		Prefix: "sha256=",
+		SecretsFunc: func(r *web.Request) ([]string, error) {
+			return []string{services.From(r).GitHubWebhookSecret}, nil
+		},
+	},
+	middleware.Idempotent{
+		Header: "X-GitHub-Delivery",
+		Scope:  "github",
+		TTL:    24 * time.Hour,
+	},
+).Post("/webhooks/github", githubwebhooks.Store)
+```
+
+For providers that pack the timestamp and signatures into a single header (such as Stripe's `Stripe-Signature: t=...,v1=...`), use `Extract` and `Message` hooks on `VerifyHMAC`:
+
+```go
+route.Middleware(
+	middleware.VerifyHMAC{
+		Tolerance: 5 * time.Minute,
+		SecretsFunc: func(r *web.Request) ([]string, error) {
+			return []string{services.From(r).StripeWebhookSecret}, nil
+		},
+		Extract: func(r *web.Request) ([]string, time.Time, error) {
+			var ts time.Time
+			var sigs []string
+			for part := range strings.SplitSeq(r.Header.Get("Stripe-Signature"), ",") {
+				k, v, ok := strings.Cut(strings.TrimSpace(part), "=")
+				if !ok {
+					continue
+				}
+				switch k {
+				case "t":
+					if sec, err := strconv.ParseInt(v, 10, 64); err == nil {
+						ts = time.Unix(sec, 0).UTC()
+					}
+				case "v1":
+					sigs = append(sigs, v)
+				}
+			}
+
+			return sigs, ts, nil
+		},
+		Message: func(r *web.Request, body []byte) ([]byte, error) {
+			for part := range strings.SplitSeq(r.Header.Get("Stripe-Signature"), ",") {
+				k, v, _ := strings.Cut(strings.TrimSpace(part), "=")
+				if k == "t" {
+					return []byte(v + "." + string(body)), nil
+				}
+			}
+
+			return body, nil
+		},
+	},
+	middleware.Idempotent{
+		Header: "Stripe-Request-Id",
+		Scope:  "stripe",
+		TTL:    24 * time.Hour,
+	},
+).Post("/webhooks/stripe", stripewebhooks.Store)
+```
+
+> [!NOTE]
+> Always place `VerifyHMAC` before `Idempotent` so unauthenticated requests are rejected before touching your cache or locks, and exclude webhook paths in `ValidateCSRFToken{Except: []string{"webhooks/*"}}` if registered on `routes/web.go`.
