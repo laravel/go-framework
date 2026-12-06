@@ -238,7 +238,9 @@ func (c *Client) Patch(path string, form url.Values) *Response {
 
 // PostJSON marshals body as JSON, sets Content-Type and Accept to
 // application/json, and sends an HTTP POST request to path. It fails the test
-// if body cannot be encoded as JSON.
+// if body cannot be encoded as JSON. Map keys are encoded in sorted order, so
+// the same body always gives the same bytes, as with PutJSON, PatchJSON, and
+// DeleteJSON.
 func (c *Client) PostJSON(path string, body any) *Response {
 	return c.json(http.MethodPost, path, body)
 }
@@ -343,7 +345,7 @@ func (c *Client) form(method, path string, form url.Values) *Response {
 func (c *Client) json(method, path string, body any) *Response {
 	c.t.Helper()
 
-	encoded, err := json.Marshal(body)
+	encoded, err := json.Marshal(body, json.Deterministic(true))
 	if err != nil {
 		c.t.Fatalf("webtest: encoding the body of %s %s: %v", method, path, err)
 	}
